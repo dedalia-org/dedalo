@@ -8,6 +8,7 @@ import type { PendingAnswers } from '../src/provision/init/answers_pending';
 import {
 	allConfirmed,
 	byInstant,
+	confirmedAskedCounts,
 	confirmedAt,
 	confirmedNow,
 	forgetPending,
@@ -431,6 +432,32 @@ describe('using them', () => {
 		confirmedNow(three, answers, [a, b, decision({ id: 'c.three', list: 'change', options: undefined })], LATER);
 		expect([...three.confirmed.values()].map((row) => [row.id, row.asked])).toEqual([['a.one', 2], ['b.two', 3], ['c.three', 3]]);
 		expect(pendingOf(ID, null, newCollector())).toEqual(empty());
+	});
+
+	// beta9 review of 8baab869cf #3/#8: the counts the kept "Apply …?" line quotes — one per distinct
+	// question that confirmed a change still to do (its sha current), ascending; none without answers.
+	test('confirmedAskedCounts: distinct, ascending, only rows of the changes still to do as they are now', () => {
+		const [a, b, c] = ['a.one', 'b.two', 'c.three'].map((id) => decision({ id, list: 'change', options: undefined })) as [Item, Item, Item];
+		const answers: PendingAnswers = {
+			...empty(),
+			confirmed: [
+				{ id: 'a.one', sha: planFingerprint(a), at: AT, asked: 20 },
+				{ id: 'b.two', sha: planFingerprint(b), at: LATER, asked: 7 },
+				{ id: 'c.three', sha: planFingerprint(c), at: AT, asked: 20 },
+				// stale: its change is not as it was confirmed — never quoted
+				{ id: 'c.three', sha: 'e'.repeat(64), at: AT, asked: 5 },
+				// not a change still to do
+				{ id: 'z.done', sha: 'e'.repeat(64), at: AT, asked: 3 },
+			],
+		};
+		expect(confirmedAskedCounts(answers, [a, b, c])).toEqual([7, 20]);
+		expect(confirmedAskedCounts(answers, [c, a])).toEqual([20]);
+		expect(confirmedAskedCounts(answers, [b])).toEqual([7]);
+		expect(confirmedAskedCounts(null, [a, b])).toEqual([]);
+		expect(confirmedAskedCounts(answers, [])).toEqual([]);
+		// ascending by value, not text (100 after 20)
+		const wide: PendingAnswers = { ...empty(), confirmed: [{ id: 'a.one', sha: planFingerprint(a), at: AT, asked: 100 }, { id: 'b.two', sha: planFingerprint(b), at: AT, asked: 20 }] };
+		expect(confirmedAskedCounts(wide, [a, b])).toEqual([20, 100]);
 	});
 });
 

@@ -38,6 +38,7 @@ import {
   footgunProblems,
   INTERRUPTED_ITEM,
   initHostDeps,
+  keptConfirmation,
   PREREQUISITE_STOP_TAIL,
   productionWorld,
   invocationLine,
@@ -1641,7 +1642,7 @@ describe('case 18: hardened hosts', () => {
       (w.world as { exec: InitWorld['exec'] }).exec = new Proxy(exec, {
         get(target, name: string) {
           const value = Reflect.get(target, name);
-          if (name !== 'bunVersion') return typeof value === 'function' ? value.bind(target) : value;
+          if (name !== 'bunVersion' && name !== 'bunVersionProbe') return typeof value === 'function' ? value.bind(target) : value;
           return (bin: string) => {
             if (bin.endsWith('/bun_extract/bun')) atRestart ??= w.host.fapolicydDaemon.loaded.get(INIT_RULES);
             return (value as (bin: string) => ExecResult).call(target, bin);
@@ -1677,12 +1678,12 @@ describe('case 18: hardened hosts', () => {
         configurable: true,
         get: () => ({
           ...exec,
-          fapolicydRulesLoad: () => {
+          fapolicydRulesLoadBounded: () => {
             if (!pending && (w.host.body(INIT_RULES) ?? '').includes('/bun_extract/')) {
               pending = true; // signalled: read on the daemon's own time
               return { code: 0, stdout: '', stderr: '' };
             }
-            return exec.fapolicydRulesLoad();
+            return exec.fapolicydRulesLoadBounded();
           },
         }),
       });
@@ -1691,7 +1692,7 @@ describe('case 18: hardened hosts', () => {
       (w.world as { exec: InitWorld['exec'] }).exec = new Proxy(inner, {
         get(target, name: string) {
           const value = Reflect.get(target, name);
-          if (name !== 'bunVersion') return typeof value === 'function' ? value.bind(target) : value;
+          if (name !== 'bunVersionProbe') return typeof value === 'function' ? value.bind(target) : value;
           return (bin: string) => {
             const result = (value as (bin: string) => ExecResult).call(target, bin);
             if (bin.endsWith('/bun_extract/bun')) {
@@ -1709,6 +1710,49 @@ describe('case 18: hardened hosts', () => {
       expect(probes[0]).not.toBe(0); // the first probe met the old rules
       expect(probes).toContain(0);
       expect(w.host.calls).not.toContain('systemctl try-restart fapolicyd');
+    });
+
+    // beta9 review of 8baab869cf #1: the wiring uses the BOUNDED doors (fagenrules --load and the
+    // probe stop at FAPOLICYD_PROBE_TIMEOUT_MS), and a probe the bound stopped is NOT confirmed:
+    // bun.install fails, the daemon is NOT restarted, nothing probes after it.
+    test('a probe that does not answer within its bound: bun.install NOT confirmed, no restart, no probe after it', async () => {
+      const w = denying(true);
+      const order: string[] = [];
+      const exec = w.host.fapolicydExec;
+      Object.defineProperty(w.host, 'fapolicydExec', {
+        configurable: true,
+        get: () => ({
+          ...exec,
+          fapolicydRulesLoad: () => {
+            order.push('load');
+            return exec.fapolicydRulesLoad();
+          },
+          fapolicydRulesLoadBounded: () => {
+            order.push('load bounded');
+            return exec.fapolicydRulesLoadBounded();
+          },
+        }),
+      });
+      const probes: string[] = [];
+      const inner = w.world.exec;
+      (w.world as { exec: InitWorld['exec'] }).exec = new Proxy(inner, {
+        get(target, name: string) {
+          const value = Reflect.get(target, name);
+          if (name !== 'bunVersionProbe' && name !== 'bunVersion') return typeof value === 'function' ? value.bind(target) : value;
+          return (bin: string) => {
+            if (!bin.endsWith('/bun_extract/bun')) return (value as (bin: string) => ExecResult).call(target, bin);
+            probes.push(name);
+            order.push(name);
+            return { code: 124, stdout: '', stderr: 'timed out after 5000 ms' };
+          };
+        },
+      });
+      expect(await init(w, firstRun(w))).not.toBe(EXIT.OK);
+      expect(probes).toEqual(['bunVersionProbe']);
+      expect(w.host.calls).not.toContain('systemctl try-restart fapolicyd');
+      expect(w.out.concat(w.err ?? []).join('\n')).toContain('is NOT confirmed: its --version did not answer within 5 s');
+      // the reload before the probe was the bounded one (the withdrawal at the run's end is not this door)
+      expect(order.slice(0, 2)).toEqual(['load bounded', 'bunVersionProbe']);
     });
 
     test('control: fapolicyd installed but not running at the step — no init rule written by the step, no restart', async () => {
@@ -5477,6 +5521,23 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
   }
   const keptLines = (w: World) => w.out.filter(line => line.startsWith('kept from the run of '));
   const pendingOfHost = (w: World) => JSON.parse(w.host.body(PENDING) ?? 'null') as { identity: string; decisions: { id: string; sha: string }[]; values: { label: string; value: string }[]; confirmed: unknown[] } | null;
+
+  // beta9 review of 8baab869cf #3/#8: every branch of the kept "Apply …?" line, exactly — the
+  // question AS IT WAS ASKED (one run, as many left / fewer left, the singular), and confirmations
+  // from earlier runs that asked different counts (confirmedAskedCounts: distinct, ascending).
+  describe('keptConfirmation: the kept "Apply …?" line, each branch', () => {
+    const unchanged = 'and none of them changed since';
+    test.each([
+      [[3], 3, `Apply these 3 changes? yes — you confirmed each of these changes then, ${unchanged}`],
+      [[1], 1, `Apply this 1 change? yes — you confirmed each of these changes then, ${unchanged}`],
+      [[20], 3, `Apply these 20 changes? yes — the 3 changes still to do were among them, ${unchanged}`],
+      [[20], 1, `Apply these 20 changes? yes — the 1 change still to do was among them, ${unchanged}`],
+      [[7, 20], 9, `each of the 9 changes still to do was confirmed when earlier runs asked "Apply these 7 changes?" and "Apply these 20 changes?" (yes), ${unchanged}`],
+      [[1, 7, 20], 2, `each of the 2 changes still to do was confirmed when earlier runs asked "Apply this 1 change?" and "Apply these 7 changes?" and "Apply these 20 changes?" (yes), ${unchanged}`],
+    ] as const)('asked %p, %p left', (asked, left, line) => {
+      expect(keptConfirmation(asked, left)).toBe(line);
+    });
+  });
 
   describe('a run that did not converge keeps its acting, non-secret answers for the next run (owner 2026-11-30)', () => {
     test('a failed run: the re-run asks none of the questions already answered, says each answer it took, converges — and forgets them', async () => {

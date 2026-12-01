@@ -11,7 +11,10 @@ each time, nothing on the server was checked. `install.sh` and init now have fap
 rules with `fagenrules --load`, and the same fapolicyd process keeps running. Each time they check
 that fapolicyd really read the change. Only where that does not work (`fagenrules` missing or
 failing, or the check still failing after 5 seconds) is fapolicyd restarted instead, and a line
-says so and why.
+says so and why. A check that gets no answer within 5 seconds (fapolicyd not responding) stops
+the run, says that the change is not confirmed, and does not restart fapolicyd. Before, init
+could wait about 20 minutes and then restart it. When an earlier rule file is put back, it is
+not checked against this run's Bun, so it no longer causes a restart.
 
 Two smaller changes to the same runs:
 

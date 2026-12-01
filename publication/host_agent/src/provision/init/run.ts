@@ -1245,9 +1245,10 @@ function bunAdmitDoor(a: ActWorld): { readonly admit: (extract: string, target: 
         lstat: path => world.fs.lstat(path),
         list: dir => world.fs.readDir(dir),
         io: world.io,
-        load: () => fapolicyd.fapolicydRulesLoad(),
+        // both bounded (FAPOLICYD_PROBE_TIMEOUT_MS, install.sh's PROBE_S): a wedged daemon stops the probing
+        load: () => fapolicyd.fapolicydRulesLoadBounded(),
         // the outcome of the reload: the extracted Bun runs (fapolicyd denied it before the rule was read)
-        admitted: bin => world.exec.bunVersion(bin).code === 0,
+        probe: bin => world.exec.bunVersionProbe(bin),
         wait: ms => Bun.sleepSync(ms),
         restart: () => fapolicyd.fapolicydRestart(),
         say: line => sinks.out(line),
@@ -1538,7 +1539,7 @@ async function confirmChanges(prompter: Prompter, runnable: readonly Item[], kep
  * about 20 changes was quoted as "Apply these 7 changes? yes" once 13 of them were done), and how
  * the changes left stand to it.
  */
-function keptConfirmation(asked: readonly number[], left: number): string {
+export function keptConfirmation(asked: readonly number[], left: number): string {
   const unchanged = 'and none of them changed since';
   const [only] = asked;
   if (asked.length === 1 && only === left) return `${applyQuestion(left)} yes — you confirmed each of these changes then, ${unchanged}`;

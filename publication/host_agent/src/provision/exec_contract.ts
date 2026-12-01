@@ -17,6 +17,17 @@
 /** One finished child: exit code (127 = the binary is absent), captured text. */
 export type ExecResult = { code: number; stdout: string; stderr: string };
 
+/** The exit of a child the door's bound killed (SIGKILL): src/exec.ts provisionSpawner. */
+export const TIMED_OUT_CODE = 124;
+
+/**
+ * One fapolicyd PROBE's bound — install.sh's PROBE_S (5 s; tests/init_install_sh.test.ts holds
+ * them equal): the reload of rules.d (`fagenrules --load`) and the program run to see its outcome
+ * answer in well under a second; a wedged daemon must stop the probing, never stall root's run
+ * (beta9 review of 8baab869cf #1: 20 probes × the generic 60 s was 20 minutes).
+ */
+export const FAPOLICYD_PROBE_TIMEOUT_MS = 5_000;
+
 /**
  * The assets the pinned Bun release ships for the CPUs a publication host may have, in the
  * order `.bun-sha256` lists them (spec §1.3). install.sh's asset table is held equal to it.
@@ -102,13 +113,19 @@ export const RETIRED_SUFFIX = '.dedalo-provision.retired';
 
 /**
  * FAPOLICYD'S CLOSED SET (`provision apply`, root only): its state, its rule compiler and its
- * trust-source update — three fixed argv (src/exec.ts fapolicydExec), no argument from anyone.
+ * trust-source update, its restart — fixed argv (src/exec.ts fapolicydExec), no argument from anyone.
  */
 export interface FapolicydExec {
   /** `systemctl is-active --quiet fapolicyd.service` = 0. */
   fapolicydActive(): boolean;
   /** `fagenrules --load`: rules.d compiled, a running daemon told to read it (the `fapolicyd-rules-load` op). */
   fapolicydRulesLoad(): ExecResult;
+  /**
+   * The same `fagenrules --load`, bounded by FAPOLICYD_PROBE_TIMEOUT_MS (exit 124 past it): init's
+   * reload before `bun.install` runs the Bun it extracts (init/bun_admit.ts) — install.sh's
+   * fapolicyd_load bounds it the same way.
+   */
+  fapolicydRulesLoadBounded(): ExecResult;
   /** `fapolicyd-cli --update`: the daemon rereads its trust sources (the `fapolicyd-update` op, after a retired trust file went). */
   fapolicydUpdate(): ExecResult;
   /**
@@ -336,7 +353,7 @@ export interface AccessRequest {
   readonly need: 'search' | 'list';
 }
 
-/** `provision init`'s closed set (34 commands, spec §2.4). Synchronous, timeout COMMAND_TIMEOUT_MS. */
+/** `provision init`'s closed set (35 commands, spec §2.4). Synchronous, timeout COMMAND_TIMEOUT_MS. */
 export interface InitExec {
   unameMachine(): ExecResult; //                         ['uname','-m']
   passwdDb(): ExecResult; //                             ['getent','passwd']
@@ -357,6 +374,7 @@ export interface InitExec {
   disableApacheModules(mods: readonly string[]): ExecResult; // ['a2dismod','-q',…] — Debian only
   unzipBun(zip: string, asset: string, dest: string): ExecResult; // ['unzip','-q','-o','-j',zip,'<asset>/bun','-d',dest]
   bunVersion(bin: string): ExecResult; //                [bin,'--version']
+  bunVersionProbe(bin: string): ExecResult; //           [bin,'--version'], FAPOLICYD_PROBE_TIMEOUT_MS: a reload's outcome (init/bun_admit.ts)
   pairAsEngine(invocation: PairInvocation): ExecResult; // setsid --wait runuser … (stdin = token, 120 s)
   setsebool(name: string, value: boolean): ExecResult; // ['setsebool','-P',name,'on'|'off']
   webVersion(bin: string): ExecResult; //                [bin,'-v']

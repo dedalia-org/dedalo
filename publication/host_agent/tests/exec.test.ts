@@ -28,6 +28,7 @@ import {
   setExecForTests,
   v2ScratchUnit,
 } from '../src/exec';
+import { FAPOLICYD_PROBE_TIMEOUT_MS } from '../src/provision/exec_contract';
 import { V2_SCRATCH_TEMPLATE_SUFFIX } from '../src/provision/layout';
 import { freshScratch } from './fixtures/instance';
 
@@ -461,11 +462,13 @@ describe("fapolicyd's commands (provision apply, root only — C7 campaign 2026-
         return { code: 0, stdout: '', stderr: '' };
       },
     });
-    expect(Object.keys(t).sort()).toEqual(['fapolicydActive', 'fapolicydRestart', 'fapolicydRulesLoad', 'fapolicydUpdate']);
+    expect(Object.keys(t).sort()).toEqual(['fapolicydActive', 'fapolicydRestart', 'fapolicydRulesLoad', 'fapolicydRulesLoadBounded', 'fapolicydUpdate']);
     expect(t.fapolicydActive()).toBe(true);
     t.fapolicydRulesLoad();
     t.fapolicydUpdate();
     t.fapolicydRestart();
+    const bounded = calls.length;
+    t.fapolicydRulesLoadBounded();
     expect(FAPOLICYD_CLI).toBe('/usr/sbin/fapolicyd-cli');
     expect(FAGENRULES).toBe('/usr/sbin/fagenrules');
     expect(calls.map(c => c.argv)).toEqual([
@@ -473,12 +476,15 @@ describe("fapolicyd's commands (provision apply, root only — C7 campaign 2026-
       [FAGENRULES, '--load'],
       [FAPOLICYD_CLI, '--update'],
       [SYSTEMCTL, 'try-restart', 'fapolicyd.service'],
+      [FAGENRULES, '--load'],
     ]);
     for (const c of calls) {
       expect(c.env).toEqual({ PATH: PROVISION_PATH, LC_ALL: 'C' });
-      expect(c.timeoutMs).toBe(FAPOLICYD_COMMAND_TIMEOUT_MS);
+      // init's reload before bun.install is bounded like a probe (install.sh's PROBE_S; beta9 review of 8baab869cf #1)
+      expect(c.timeoutMs).toBe(calls.indexOf(c) === bounded ? FAPOLICYD_PROBE_TIMEOUT_MS : FAPOLICYD_COMMAND_TIMEOUT_MS);
     }
-    expect([t.fapolicydActive, t.fapolicydRulesLoad, t.fapolicydUpdate, t.fapolicydRestart].map(fn => fn.length)).toEqual([0, 0, 0, 0]);
+    expect(FAPOLICYD_PROBE_TIMEOUT_MS).toBeLessThan(FAPOLICYD_COMMAND_TIMEOUT_MS);
+    expect([t.fapolicydActive, t.fapolicydRulesLoad, t.fapolicydUpdate, t.fapolicydRestart, t.fapolicydRulesLoadBounded].map(fn => fn.length)).toEqual([0, 0, 0, 0, 0]);
   });
 
   test('a daemon that is not active answers false (the exit is the answer)', () => {

@@ -13,8 +13,16 @@
  * the restart stopped the daemon for up to 0.8 s, the host unenforced, on every install run):
  * `fagenrules --load` signals the same daemon, which rereads LATER, so the outcome is probed — the
  * extracted Bun's `--version` runs — every ADMIT_PROBE_MS, ADMIT_PROBES times. Only a load that
- * fails or an outcome that never shows falls back to `systemctl try-restart fapolicyd` (synchronous:
- * Type=notify), said in a line with why — install.sh's fapolicyd_load, the same door:
+ * fails or does not finish, or an outcome that never shows, falls back to `systemctl try-restart
+ * fapolicyd` (synchronous: Type=notify), said in a line with why — install.sh's fapolicyd_load,
+ * the same door, and bounded as it is (beta9 review of 8baab869cf #1/#6): the load and every probe
+ * stop at FAPOLICYD_PROBE_TIMEOUT_MS (install.sh's PROBE_S); a probe stopped by it ends the
+ * probing — NOT confirmed, BunInstallFailed, and NO restart (a wedged daemon is never restarted
+ * by a guess: install.sh's status 3). A probe is read by fapolicyd's denial signature (exit
+ * 126/127, bun_install.ts fapolicydDenial): any other exit means the program RAN — fapolicyd let
+ * it — and what failed is the Bun's, said by the version check that follows, never a reason to
+ * restart. A Bun root may not run (root_program.ts) is refused before anything is written.
+ * The rule file and the probe set:
  *   - the CLOSED directories (judgeClosedRuntimeDir: root's alone all the way up, 0700): the staged
  *     Bun's when it is there (this process may be that Bun: its line is kept), and the extract
  *     directory — run, and open every file, as install.sh's line already gives the stage;
@@ -28,7 +36,7 @@
  * I/O only through the injected ports. No spawn, no fs in this file.
  */
 import { dirname } from 'node:path';
-import type { ExecResult } from '../exec_contract';
+import { type ExecResult, FAPOLICYD_PROBE_TIMEOUT_MS, TIMED_OUT_CODE } from '../exec_contract';
 import { installRunFapolicydRules, runtimeStrangers } from '../fapolicyd_instance';
 import type { FapolicydRules, RootOnlyRuntime, RuntimeLstat } from '../fapolicyd_rules';
 import {
@@ -38,6 +46,7 @@ import {
 	judgeRuntimeDir,
 	renderFapolicydRules,
 } from '../fapolicyd_rules';
+import { rootProgramProblem } from '../root_program';
 import { BunInstallFailed, BunInstallRefused } from './bun_install';
 import { STAGE_DIR_NAME } from './constants';
 import type { InitIo } from './types';
@@ -50,10 +59,10 @@ export interface BunAdmitPorts {
 	/** The names in one directory; null when it could not be listed. */
 	readonly list: (dir: string) => readonly string[] | null;
 	readonly io: Pick<InitIo, 'readOperatorFile' | 'writeBytesAtomic'>;
-	/** `fagenrules --load` (exec_contract.ts FapolicydExec.fapolicydRulesLoad): the reload, tried first. */
+	/** `fagenrules --load` bounded (exec_contract.ts FapolicydExec.fapolicydRulesLoadBounded): the reload, tried first. */
 	readonly load: () => ExecResult;
-	/** The outcome probe: the program at `bin` runs (its `--version` exits 0) — fapolicyd has read the rule. */
-	readonly admitted: (bin: string) => boolean;
+	/** The outcome probe: `<bin> --version`, bounded (InitExec.bunVersionProbe; 124 = it did not answer in time). */
+	readonly probe: (bin: string) => ExecResult;
 	/** Sleeps `ms` between probes (the daemon answers the reload's signal asynchronously). */
 	readonly wait: (ms: number) => void;
 	/** `systemctl try-restart fapolicyd.service` (exec_contract.ts FapolicydExec.fapolicydRestart): the fallback only. */
@@ -66,6 +75,9 @@ const RULES_MODE = 0o644;
 /** The reload's outcome probe: every ADMIT_PROBE_MS, at most ADMIT_PROBES times (5 s, as install.sh's fapolicyd_load). */
 export const ADMIT_PROBES = 20;
 export const ADMIT_PROBE_MS = 250;
+/** A program fapolicyd denied could not be started: these exits (bun_install.ts fapolicydDenial, exec.ts's spawn error). */
+const DENIED_CODES: readonly number[] = [126, 127];
+const PROBE_S = FAPOLICYD_PROBE_TIMEOUT_MS / 1000;
 
 /** The closed directory, or the refusal naming why no rule may let its programs open every file. */
 function closed(dir: string, lstat: RuntimeLstat): RootOnlyRuntime {
@@ -107,6 +119,12 @@ function installedDir(target: string, ports: BunAdmitPorts): RootOnlyRuntime {
  * (neither the reload nor the restart made fapolicyd read it). Returns the file's path.
  */
 export function admitBunInstall(extract: string, target: string, ports: BunAdmitPorts): string {
+	const bin = `${extract}/bun`;
+	const unsafe = rootProgramProblem(bin, ports.lstat);
+	if (unsafe !== null)
+		throw new BunInstallRefused(
+			`bun: '${bin}' was not run (root runs only a program that is root's alone): ${unsafe}; bun_bin unchanged`,
+		);
 	const stage = `${ports.initDir}/${STAGE_DIR_NAME}/bun`;
 	const runtimes = [
 		...(ports.lstat(stage) === null ? [] : [closed(stage, ports.lstat)]),
@@ -115,7 +133,7 @@ export function admitBunInstall(extract: string, target: string, ports: BunAdmit
 	const rules = installRunFapolicydRules(ports.instance, runtimes, [installedDir(target, ports)]);
 	const path = writeOurs(rules, ports);
 	const how = `the Bun being installed may run from ${extract} and ${dirname(target)}, by directory: no trust entry`;
-	const why = reloaded(`${extract}/bun`, path, ports);
+	const why = reloaded(bin, path, ports);
 	if (why === null) {
 		ports.say(
 			`fapolicyd is running: wrote ${path} (${how}) and had fapolicyd read it without a restart (fagenrules --load); it goes when this run ends — the instance's own rule file admits ${target} from then on`,
@@ -126,6 +144,11 @@ export function admitBunInstall(extract: string, target: string, ports: BunAdmit
 		`bun: ${why}: RESTARTING fapolicyd instead to read ${path} (it stops and starts: while it is down, nothing on this host is checked)`,
 	);
 	const restarted = ports.restart();
+	if (restarted.code === TIMED_OUT_CODE) {
+		throw new BunInstallFailed(
+			`bun: fapolicyd's restart to read ${path} did not finish (whether it read the file is NOT confirmed): the Bun being installed is not run on a guess — read why: systemctl status fapolicyd; journalctl -u fapolicyd; bun_bin unchanged`,
+		);
+	}
 	if (restarted.code !== 0) {
 		throw new BunInstallFailed(
 			`bun: fapolicyd did not restart to read ${path} (exit ${restarted.code}): the Bun being installed cannot run until it does — read why: systemctl status fapolicyd; fagenrules --check; bun_bin unchanged`,
@@ -137,15 +160,26 @@ export function admitBunInstall(extract: string, target: string, ports: BunAdmit
 	return path;
 }
 
-/** The reload, probed until `bin` runs: null when it did; else why it did not (the fallback's line). */
+/**
+ * The reload, probed until `bin` is no longer denied: null when it ran; else why the reload did not
+ * show (the fallback's line). A probe that does not answer in time throws: NOT confirmed, no restart.
+ */
 function reloaded(bin: string, path: string, ports: BunAdmitPorts): string | null {
 	const loaded = ports.load();
+	if (loaded.code === TIMED_OUT_CODE) return `fagenrules --load did not finish within ${PROBE_S} s`;
 	if (loaded.code !== 0) return `fagenrules --load failed (exit ${loaded.code})`;
 	for (let probe = 0; probe < ADMIT_PROBES; probe++) {
 		ports.wait(ADMIT_PROBE_MS);
-		if (ports.admitted(bin)) return null;
+		const ran = ports.probe(bin);
+		if (ran.code === TIMED_OUT_CODE) {
+			throw new BunInstallFailed(
+				`bun: wrote ${path} and told fapolicyd to read it (fagenrules --load), but whether it lets ${bin} run is NOT confirmed: its --version did not answer within ${PROBE_S} s — fapolicyd was NOT restarted (a daemon that does not answer is not restarted on a guess); read why: systemctl status fapolicyd; ausearch -m fanotify -ts recent; bun_bin unchanged`,
+			);
+		}
+		// it ran (any exit but the denial's): fapolicyd let it — a failure of its own is the version check's to say
+		if (!DENIED_CODES.includes(ran.code)) return null;
 	}
-	return `fapolicyd did not show it read ${path} within ${(ADMIT_PROBES * ADMIT_PROBE_MS) / 1000} s of fagenrules --load (${bin} does not run)`;
+	return `fapolicyd did not show it read ${path} within ${(ADMIT_PROBES * ADMIT_PROBE_MS) / 1000} s of fagenrules --load (${bin} is still denied)`;
 }
 
 /** The rule file written when its bytes differ — never over a file of that name that is not Dédalo's. Returns its path. */

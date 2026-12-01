@@ -59,6 +59,7 @@ import {
   CANDIDATE_UNIT_PATTERNS,
   DATABASE_CREATE_OPTIONS,
   DATABASE_NAME,
+  FAPOLICYD_PROBE_TIMEOUT_MS,
   MARIADB_ACCOUNTS_STATEMENT,
   MARIADB_CLIENT_CANDIDATES,
   MARIADB_CONNECT_SECONDS,
@@ -415,6 +416,7 @@ export function fapolicydExec(spawner: SyncSpawner = provisionSpawner): Fapolicy
   return Object.freeze({
     fapolicydActive: () => spawner.run([SYSTEMCTL, 'is-active', '--quiet', FAPOLICYD_UNIT], options).code === 0,
     fapolicydRulesLoad: () => spawner.run([FAGENRULES, '--load'], options),
+    fapolicydRulesLoadBounded: () => spawner.run([FAGENRULES, '--load'], { env, timeoutMs: FAPOLICYD_PROBE_TIMEOUT_MS }),
     fapolicydUpdate: () => spawner.run([FAPOLICYD_CLI, '--update'], options),
     fapolicydRestart: () => spawner.run([SYSTEMCTL, 'try-restart', FAPOLICYD_UNIT], options),
   });
@@ -1259,6 +1261,7 @@ export function initExec(spawner: SyncSpawner = provisionSpawner, probe: ExecPro
       return run(['unzip', '-q', '-o', '-j', zip, `${asset}/bun`, '-d', dest]);
     },
     bunVersion: (bin: string) => run([rootOnlyProgram(probe, 'bun binary', bin), '--version']),
+    bunVersionProbe: (bin: string) => run([rootOnlyProgram(probe, 'bun binary', bin), '--version'], FAPOLICYD_PROBE_TIMEOUT_MS),
     pairAsEngine(invocation: PairInvocation): ExecResult {
       const { argv, env, cwd } = pairArgv(invocation);
       return runWithInput(argv, new TextEncoder().encode(invocation.token), cwd, env, PAIR_TIMEOUT_MS);

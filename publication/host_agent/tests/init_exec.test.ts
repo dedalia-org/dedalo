@@ -10,7 +10,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { ExecProbe, ExecResult, SyncSpawnOptions, SyncSpawner } from '../src/exec';
 import { COMMAND_TIMEOUT_MS, PAIR_SCRIPT, PROVISION_PATH, UNIT_JOB_TIMEOUT_MS, initExec, provisionExec, provisionSpawner } from '../src/exec';
 import type { PairInvocation } from '../src/provision/exec_contract';
-import { CANDIDATE_UNIT_PATTERNS, PAIR_TIMEOUT_MS, UNIT_SHOW_PROPERTIES } from '../src/provision/exec_contract';
+import { CANDIDATE_UNIT_PATTERNS, FAPOLICYD_PROBE_TIMEOUT_MS, PAIR_TIMEOUT_MS, UNIT_SHOW_PROPERTIES } from '../src/provision/exec_contract';
 import { PAIR_CHILD_PATH } from '../src/provision/init/pair';
 
 function recording(answer: (argv: readonly string[]) => ExecResult = () => ({ code: 0, stdout: '', stderr: '' })) {
@@ -90,6 +90,7 @@ describe('bunVersion spawns only a program that is root\'s alone (RCX-112)', () 
       const { spawner, calls } = recording();
       expect(() => initExec(spawner, chain(over)).bunVersion(BUN)).toThrow(why);
       expect(() => initExec(spawner, chain(over)).bunVersion(BUN)).toThrow(/is not run as root/);
+      expect(() => initExec(spawner, chain(over)).bunVersionProbe(BUN)).toThrow(why);
       expect(calls).toEqual([]);
     });
   }
@@ -98,6 +99,16 @@ describe('bunVersion spawns only a program that is root\'s alone (RCX-112)', () 
     const { spawner, calls } = recording();
     initExec(spawner, chain({})).bunVersion(BUN);
     expect(calls.map(c => c.argv)).toEqual([[BUN, '--version']]);
+  });
+
+  // beta9 review of 8baab869cf #1: the reload's outcome probe is the same argv, bounded by
+  // FAPOLICYD_PROBE_TIMEOUT_MS (install.sh's PROBE_S) — never the generic 60 s.
+  test('bunVersionProbe: the same argv, bounded like a fapolicyd probe', () => {
+    const { spawner, calls } = recording();
+    initExec(spawner, chain({})).bunVersionProbe(BUN);
+    expect(calls.map(c => c.argv)).toEqual([[BUN, '--version']]);
+    expect(calls[0]?.options).toEqual({ env: { PATH: PROVISION_PATH, LC_ALL: 'C' }, timeoutMs: FAPOLICYD_PROBE_TIMEOUT_MS });
+    expect(FAPOLICYD_PROBE_TIMEOUT_MS).toBe(5_000);
   });
 
   /**
@@ -151,6 +162,7 @@ test('the closed set: exactly these named commands (spec §2.4)', () => {
     'apacheModules',
     'apacheVhosts',
     'bunVersion',
+    'bunVersionProbe',
     'disableApacheModules',
     'enableApacheModules',
     'engineGroupCreate',

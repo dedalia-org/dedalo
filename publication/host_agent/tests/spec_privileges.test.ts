@@ -120,12 +120,13 @@ describe('spec §9 (provision init) states what the code is', () => {
     expect(specItem(5).replace(/\s+/g, ' ')).toContain(`\`start\` of \`${HOST_MAP_UNIT}.service\``);
   });
 
-  test('item 5: fapolicyd adds NO polkit pair (the retired trust oneshot is named nowhere in it); §9.3 names its closed set and its four commands', () => {
+  test('item 5: fapolicyd adds NO polkit pair (the retired trust oneshot is named nowhere in it); §9.3 names its closed set and its five commands', () => {
     const item = specItem(5).replace(/\s+/g, ' ');
     expect(item).toContain('fapolicyd adds NO pair');
     expect(item).not.toContain('dedalo-pubhost-trust');
     const text = specSubsection(3).replace(/\s+/g, ' ');
-    expect(Object.keys(fapolicydExec())).toHaveLength(4);
+    expect(Object.keys(fapolicydExec())).toHaveLength(5);
+    expect(text).toContain('`fagenrules --load` bounded by `FAPOLICYD_PROBE_TIMEOUT_MS`');
     for (const command of ['`systemctl is-active --quiet fapolicyd.service`', '`fagenrules --load`', '`fapolicyd-cli --update`', '`systemctl try-restart fapolicyd.service`']) expect(text).toContain(command);
     expect(text).not.toContain('--dump-db');
   });

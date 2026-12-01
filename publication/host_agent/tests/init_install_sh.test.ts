@@ -23,7 +23,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync,
 import { basename, dirname, join } from 'node:path';
 import { scratchDir } from '../../../test/helpers/scratch_dir';
 import { INIT_HANDOVER_NAME, INIT_RULE_KEPT_NAME } from '../src/provision/cli';
-import { BUN_ASSETS } from '../src/provision/exec_contract';
+import { BUN_ASSETS, FAPOLICYD_PROBE_TIMEOUT_MS } from '../src/provision/exec_contract';
 import { INIT_FLAGS } from '../src/provision/init/args';
 import { invocationLine } from '../src/provision/init/run';
 import { BUN_RELEASE_BASE, SHA_TABLE_PIN_LINE, SHA_TABLE_SIGNED_BY_LINE, sha256Hex } from '../src/provision/init/bun_asset';
@@ -955,12 +955,13 @@ describe('install.sh --abort: forgets the kept answers with no source and no Bun
       expect(parsePending(text), name).toBeNull();
       shellSays(text, [T1], name);
     }
-    // and one init reads that install.sh does not: rows or keys in another order, another layout
+    // and one init reads that install.sh does not: keys in another order
     const reordered = one.replace(`{"id":"web.vhost.ab12","option":"act","sha":"${SHA}","at":"${T1}"}`, `{"at":"${T1}","id":"web.vhost.ab12","option":"act","sha":"${SHA}"}`);
     expect(pendingRunTimes(reordered)).toEqual([T1]);
     shellSays(reordered, null, 'reordered');
+    // another layout (not the writer's bytes): refused by BOTH since beta9 review of 8baab869cf #5
     const pretty = `${JSON.stringify(WRITTEN.one, null, 2)}\n`;
-    expect(pendingRunTimes(pretty)).toEqual([T1]);
+    expect(parsePending(pretty)).toBeNull();
     shellSays(pretty, null, 'pretty');
   });
 
@@ -972,6 +973,24 @@ describe('install.sh --abort: forgets the kept answers with no source and no Bun
       const sh = spawnSync('grep', ['-Eqx', re], { input: `${at}\n`, env: { LC_ALL: 'C', PATH: '/usr/bin:/bin' } }).status === 0;
       expect(sh, at).toBe(init);
     }
+  });
+
+  // beta9 review of 8baab869cf #5: `asked` (C11 S4 F3) held the same way — one probe set, init's
+  // grammar (parsePending, the row as JSON text) against the sh regex kept_answers_read uses.
+  test("PENDING_ASKED_RE admits exactly the counts init's grammar admits (and kept_answers_read uses it)", () => {
+    const re = shConst('PENDING_ASKED_RE');
+    expect(readFileSync(INSTALL_SH, 'utf8')).toContain('\\"asked\\":$PENDING_ASKED_RE\\\\}');
+    const row = written({ ...(WRITTEN.empty as PendingAnswers), confirmed: [{ id: 'a.b', sha: SHA, at: T1, asked: 1 }] });
+    expect(row).toContain('"asked":1}');
+    const probes = ['1', '7', '20', '999999999', '1000000000', '9007199254740991', '0', '-1', '01', '00', '2.5', '1.0', '1e3', '1E3', '"20"', '+1', ' 1', 'null', 'true', '٢'];
+    let admitted = 0;
+    for (const asked of probes) {
+      const init = parsePending(row.replace('"asked":1}', `"asked":${asked}}`)) !== null;
+      const sh = spawnSync('grep', ['-Eqx', re], { input: `${asked}\n`, env: { LC_ALL: 'C', PATH: '/usr/bin:/bin' } }).status === 0;
+      expect(sh, asked).toBe(init);
+      if (init) admitted += 1;
+    }
+    expect(admitted).toBe(4); // the probe set has both sides: 1, 7, 20, 999999999
   });
 });
 
@@ -1020,6 +1039,13 @@ describe('install.sh fapolicyd_gate', () => {
    * fapolicyd active or not (a `systemctl` shim that logs), and a fake Bun whose read is `reads`:
    * 'yes', 'no', or 'after_rules' (denied until the rule file is there AND fapolicyd was restarted).
    */
+  /**
+   * Every systemctl call the shim logged but is-active — try-restart, restart, stop, start, kill,
+   * reload-or-restart… (beta9 review of 8baab869cf #4): a "no restart" leg holds by ANY verb, not
+   * only the one the door's fallback uses.
+   */
+  const systemctlChanges = (log: string) => log.split('\n').filter(line => line !== '' && line !== 'load' && !line.startsWith('is-active ')).length; // 'load': the fagenrules stand-in's own line
+
   function gate(active: boolean, reads: 'yes' | 'no' | 'after_rules', options: { bun?: string; prelude?: string } = {}): { code: number; out: string; err: string; ran: boolean; restarts: number } {
     rmSync(calls, { force: true });
     writeFileSync(join(shims, 'systemctl'), `#!/bin/sh\necho "$*" >> ${calls}\n[ "$*" = 'is-active --quiet fapolicyd' ] && exit ${active ? 0 : 3}\n[ "$*" = 'try-restart fapolicyd' ] && exit 0\nexit 1\n`);
@@ -1035,7 +1061,7 @@ describe('install.sh fapolicyd_gate', () => {
       { encoding: 'utf8', env: { PATH: `${shims}:/usr/bin:/bin:/usr/sbin:/sbin`, LC_ALL: 'C' } },
     );
     const log = existsSync(calls) ? readFileSync(calls, 'utf8') : '';
-    return { code: run.status ?? -1, out: run.stdout, err: run.stderr, ran: existsSync(marker), restarts: log.split('\n').filter(line => line === 'try-restart fapolicyd').length };
+    return { code: run.status ?? -1, out: run.stdout, err: run.stderr, ran: existsSync(marker), restarts: systemctlChanges(log) };
   }
   const fresh = () => {
     rmSync(rules, { recursive: true, force: true });
@@ -1139,7 +1165,7 @@ describe('install.sh fapolicyd_gate', () => {
         { encoding: 'utf8', env: { PATH: `${shims}:/usr/bin:/bin:/usr/sbin:/sbin`, LC_ALL: 'C' } },
       );
       const log = existsSync(calls) ? readFileSync(calls, 'utf8') : '';
-      return { code: run.status ?? -1, out: run.stdout, err: run.stderr, restarts: log.split('\n').filter(line => line === 'try-restart fapolicyd').length };
+      return { code: run.status ?? -1, out: run.stdout, err: run.stderr, restarts: systemctlChanges(log) };
     }
     const noInitRule = () => expect(readdirSync(rules).filter(name => name.includes('pubhost-init-'))).toEqual([]);
 
@@ -1245,7 +1271,7 @@ describe('install.sh fapolicyd_gate', () => {
       );
       chmodSync(rules, 0o755);
       const log = existsSync(calls) ? readFileSync(calls, 'utf8') : '';
-      return { code: run.status ?? -1, out: run.stdout, err: run.stderr, took: Date.now() - started, restarts: log.split('\n').filter(line => line === 'try-restart fapolicyd').length };
+      return { code: run.status ?? -1, out: run.stdout, err: run.stderr, took: Date.now() - started, restarts: systemctlChanges(log) };
     }
     /** rules.d as fapolicyd would read it: every name and its text. */
     const seen = () => readdirSync(rules).sort().map(name => [name, readFileSync(join(rules, name), 'utf8')]);
@@ -1406,7 +1432,7 @@ describe('install.sh fapolicyd_gate', () => {
       const before = seen();
       const got = bounded(bun, 'deniedThenAllowed', ['hangs']);
       expect(got).toMatchObject({ code: 3, restarts: 2 });
-      expect(got.err).toEndWith(`. ${UNDO_HUNG(`${file} was put back as it was`, "to read rules.d without this run's rule", 'that it no longer lets the staged Bun run is NOT confirmed')}\n`);
+      expect(got.err).toEndWith(`. ${UNDO_HUNG(`${file} was put back as it was`, "to read rules.d without this run's rule", 'what fapolicyd has read is NOT confirmed')}\n`);
       expect(seen()).toEqual(before);
     }, 20000);
 
@@ -1447,7 +1473,7 @@ describe('install.sh fapolicyd_gate', () => {
       child.kill(signal);
       const ended = await done;
       const log = existsSync(calls) ? readFileSync(calls, 'utf8') : '';
-      return { ended, err, took: Date.now() - started, restarts: log.split('\n').filter(line => line === 'try-restart fapolicyd').length };
+      return { ended, err, took: Date.now() - started, restarts: systemctlChanges(log) };
     }
 
     test('TERM during the hung restart: the rule undone (removed, fapolicyd restarted), said, and the run dies of TERM — rules.d as before', async () => {
@@ -1630,7 +1656,7 @@ describe('install.sh fapolicyd_gate', () => {
         expect(seen()).toEqual(before);
       }, 20000);
 
-      test('an earlier file put back, read by the reload: probed denied again, no restart', () => {
+      test('an earlier file put back, read by the reload: not probed (what it lets run is its own), no restart', () => {
         fresh();
         writeFileSync(file, earlierText);
         const before = seen();
@@ -1638,6 +1664,24 @@ describe('install.sh fapolicyd_gate', () => {
         expect(got).toMatchObject({ code: 0, restarts: 0 });
         expect(loads()).toBe(2);
         expect(got.err).toBe(`install.sh: stopped with ${file} written. ${file} was put back as it was, and fapolicyd read rules.d without this run's rule (fagenrules --load, no restart)\n`);
+        expect(seen()).toEqual(before);
+      }, 20000);
+
+      // beta9 review of 8baab869cf #7: an earlier file of the same name, other bytes, that itself
+      // names the stage (another run's, an older renderer's): put back, it ADMITS the staged Bun —
+      // the undo once expected 'deny', never saw it, and restarted fapolicyd for nothing, saying it
+      // "did not show it read rules.d". Put back, what it lets run is its own: read, not probed.
+      test('an earlier file that itself admits the stage, put back: read by the reload, no restart, no "did not show" line', () => {
+        fresh();
+        const admitting = `# dedalo-fapolicyd-rules: ${initFapolicydRulesName('museum_org')}\n# an older text\nallow perm=execute all : dir=${join(stage, 'bun')}/\nallow perm=open dir=${join(stage, 'bun')}/ : all\n`;
+        writeFileSync(file, admitting);
+        const before = seen();
+        const got = bounded(bun, 'deniedThenAllowed', ['loads'], `${reload('reads')}STAGED_HOLD=1; `);
+        expect(got).toMatchObject({ code: 0, restarts: 0 });
+        expect(loads()).toBe(2);
+        expect(got.err).toBe(`install.sh: stopped with ${file} written. ${file} was put back as it was, and fapolicyd read rules.d without this run's rule (fagenrules --load, no restart)\n`);
+        expect(got.out + got.err).not.toMatch(/did not show|RESTARTING/);
+        expect(existsSync(restartedFlag)).toBe(true); // the earlier file admits the stage: as before this run
         expect(seen()).toEqual(before);
       }, 20000);
 
@@ -1704,6 +1748,23 @@ describe('install.sh fapolicyd_gate', () => {
         // questions_restore_line PRINTS a remedy for root to paste (where the automatic undo already failed); it runs nothing
         expect(outside(/try-restart|FAPOLICYD_SYSTEMCTL"? (try-)?restart|systemctl (try-)?restart fapolicyd\s*($|;|&&|\|\|)/, 'fapolicyd_restart', 'questions_restore_line')).toEqual([]);
         expect(live(bodyOf('fapolicyd_load')).filter(line => /fapolicyd_restart/.test(line))).toHaveLength(1);
+        // beta9 review of 8baab869cf #2: the RELOAD half too — `fagenrules --load` is RUN only inside
+        // the door, once, bounded. Quoted text is blanked first (a line that only prints the words —
+        // the rule file's header, a remedy, a said line — runs nothing); a quoted variable alone
+        // ("$FAPOLICYD_FAGENRULES") is a command word and stays.
+        const unquoted = (line: string) =>
+          line.replace(/'[^']*'/g, "''").replace(/"(\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)"|"(?:[^"\\]|\\.)*"/g, (all, variable) => (variable === undefined ? '""' : all));
+        const RUNS_FAGENRULES = /(^|[\s;&|(`])("?\$\{?FAPOLICYD_FAGENRULES\}?"?|fagenrules)\s+--load\b/;
+        const runsFagenrules = (lines: readonly string[]) => lines.filter(line => RUNS_FAGENRULES.test(unquoted(line)));
+        expect(runsFagenrules(outside(/fagenrules|FAPOLICYD_FAGENRULES/, 'fapolicyd_load'))).toEqual([]);
+        const inDoor = runsFagenrules(live(bodyOf('fapolicyd_load')));
+        expect(inDoor).toHaveLength(1);
+        expect(inDoor[0]?.trim()).toStartWith('timeout --foreground -k 1 "$PROBE_S" "$FAPOLICYD_FAGENRULES" --load');
+        // the census sees what it is for (a planted bare call, either spelling, is caught)
+        for (const planted of ['  fagenrules --load >/dev/null 2>&1', '  "$FAPOLICYD_FAGENRULES" --load', '  x=1; fagenrules --load']) expect(runsFagenrules([planted])).toEqual([planted]);
+        for (const printed of ["  printf 'fapolicyd read it (fagenrules --load)'", '    UNDO_SAID="$2 (fagenrules --load, no restart)"']) expect(runsFagenrules([printed])).toEqual([]);
+        // the bound IS init's (exec_contract.ts FAPOLICYD_PROBE_TIMEOUT_MS: bun_admit's load and probes)
+        expect(/^PROBE_S=(\d+)$/m.exec(text)?.[1]).toBe(String(FAPOLICYD_PROBE_TIMEOUT_MS / 1000));
       });
     });
 

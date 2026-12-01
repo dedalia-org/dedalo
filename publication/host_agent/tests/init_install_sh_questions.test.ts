@@ -104,7 +104,10 @@ function host(opts: { readonly fapolicyd: boolean; readonly fagenrules?: 'reload
     : opts.restartFails === true
       ? `echo 'restart failed' >> '${log}'; exit 1`
       : `echo restarted >> '${log}'; for _r in '${rules}'/*; do [ -e "$_r" ] || continue; printf '%s\\n' "\${_r##*/}"; cat "$_r"; done > '${loaded}'`;
-  writeFileSync(join(root, 'systemctl'), `#!/bin/sh\n[ "$*" = 'try-restart fapolicyd' ] || exit 2\n${restart}\n`, { mode: 0o755 });
+  // EVERY call but is-active is logged as `systemctl <verb> …` (beta9 review of 8baab869cf #4): a
+  // restart, stop, start, kill or reload-or-restart by ANY route is seen by systemctlCalls(), not
+  // only the one verb the door's fallback uses
+  writeFileSync(join(root, 'systemctl'), `#!/bin/sh\ncase "$1" in is-active) ;; *) echo "systemctl $*" >> '${log}' ;; esac\n[ "$*" = 'try-restart fapolicyd' ] || exit 2\n${restart}\n`, { mode: 0o755 });
   // fagenrules --load (C10 S4 F1, C11 S4 F1): the SAME process rereads rules.d — at once (reloads), or
   // as the real daemon does, LATER: 0.6 s after the signal (late, review6 #2/#5: a probe right away,
   // or 20 without the wait between them, still sees the old rules); or it is not installed (missing:
@@ -200,7 +203,7 @@ exit ${opts.initExit ?? 0}
     'root_only_dir() { :; }',
     `id() { if [ "$1" = -Z ]; then echo u:r:unconfined_t:s0; else command id "$@"; fi; }`,
     `fapolicyd_read_rules() { for _r in '${rules}'/*; do [ -e "$_r" ] || continue; printf '%s\\n' "\${_r##*/}"; cat "$_r"; done > '${loaded}'; }`,
-    `systemctl() { case "$1" in is-active) ${opts.fapolicyd ? 'return 0' : 'return 3'} ;; esac; }`,
+    `systemctl() { case "$1" in is-active) ${opts.fapolicyd ? 'return 0' : 'return 3'} ;; *) echo "systemctl $*" >> '${log}' ;; esac; }`,
     // the restart runs bounded (timeout → FAPOLICYD_SYSTEMCTL, a program: main resets PATH, and
     // timeout runs no shell function): this stand-in restarts — the rules dir read — or fails, or
     // hangs (restartHangs: a restart systemd never finishes); the limit is 2 s here, 300 s shipped
@@ -229,6 +232,8 @@ exit ${opts.initExit ?? 0}
   /** The host as a snapshot: the tree under INIT_BASE, the rules dir, what fapolicyd read. */
   const seen = () => ({ base: snapshot(base), rules: snapshot(rules), loaded: readFileSync(loaded, 'utf8') });
   const said = () => readFileSync(log, 'utf8').split('\n').filter(Boolean);
+  /** Every systemctl call but is-active, by the function or the program: a restart by any route. */
+  const systemctlCalls = () => said().filter(line => line.startsWith('systemctl '));
   /** fapolicyd reads the rules dir as it is now (a restart before the run). */
   const loadNow = () => writeFileSync(loaded, readdirSync(rules).sort().map(name => `${name}\n${readFileSync(join(rules, name), 'utf8')}`).join(''));
   loadNow();
@@ -277,7 +282,7 @@ exit ${opts.initExit ?? 0}
   };
   /** Main with other arguments than the source run's (a kit, a re-run). */
   const runWith = (args: readonly string[], more = '', timeout?: number) => runMain(base, args, `${extra}\n${more}`, {}, timeout);
-  return { root, base, rules, state, run, runWith, spawn, terminal, onTerminal, seen, said, env, loadNow, source, draft, zipPath, extra, argsOf };
+  return { root, base, rules, state, run, runWith, spawn, terminal, onTerminal, seen, said, systemctlCalls, env, loadNow, source, draft, zipPath, extra, argsOf };
 }
 
 /** The digest main asks for (no terminal): taken from its own refusal — a refusal that, too, must leave nothing. */
@@ -311,6 +316,7 @@ describe('install.sh --questions changes nothing on the host (C9 #5)', () => {
     // (C10 S4 F1: MainPID changed twice): fagenrules --load, the same process rereads rules.d
     expect(h.said().filter(line => line === 'reloaded')).toHaveLength(2);
     expect(h.said()).not.toContain('restarted');
+    expect(h.systemctlCalls()).toEqual([]);
     expect(run.out).toContain('had fapolicyd read it without a restart (fagenrules --load); --questions puts the rules back as they were');
     expect(run.err).toContain('and fapolicyd has read its rules again, without a restart (fagenrules --load)');
     expect(h.seen()).toEqual(before);
@@ -326,6 +332,7 @@ describe('install.sh --questions changes nothing on the host (C9 #5)', () => {
     expect(h.said().filter(line => line.startsWith('init '))).toHaveLength(1);
     expect(h.said().filter(line => line === 'reloaded')).toHaveLength(2);
     expect(h.said()).not.toContain('restarted');
+    expect(h.systemctlCalls()).toEqual([]);
     expect(run.out).toContain('had fapolicyd read it without a restart (fagenrules --load)');
     expect(run.err).toContain('and fapolicyd has read its rules again, without a restart (fagenrules --load)');
     expect(h.seen()).toEqual(before);
@@ -342,6 +349,7 @@ describe('install.sh --questions changes nothing on the host (C9 #5)', () => {
       expect(h.said().filter(line => line.startsWith('init '))).toHaveLength(1);
       expect(run.out).toContain('RESTARTED fapolicyd to read it (fagenrules --load did not make it read the file)');
       expect(h.said().filter(line => line === 'restarted')).toHaveLength(2);
+      expect(h.systemctlCalls()).toEqual(Array(2).fill('systemctl try-restart fapolicyd'));
       // ignored: tried once at the setup only — the undo does not trust it again
       expect(h.said().filter(line => line === 'fagenrules ignored')).toHaveLength(how === 'ignored' ? 1 : 0);
       expect(run.err).toContain('and fapolicyd was RESTARTED to read its rules again (fagenrules --load did not make it read them)');
@@ -374,6 +382,7 @@ describe('install.sh --questions changes nothing on the host (C9 #5)', () => {
       expect(run.out).toContain('had fapolicyd read it without a restart (fagenrules --load)');
       expect(h.said().filter(line => line === 'reloaded')).toHaveLength(1);
       expect(h.said().filter(line => line === 'restarted')).toHaveLength(1);
+      expect(h.systemctlCalls()).toEqual(Array(1).fill('systemctl try-restart fapolicyd'));
       expect(run.err).toContain('is as it was, and fapolicyd was RESTARTED to read its rules again (fagenrules --load did not make it read them)');
       expect(h.seen()).toEqual(before);
     }, 30000);
@@ -395,6 +404,7 @@ describe('install.sh --questions changes nothing on the host (C9 #5)', () => {
     expect(run.out).toContain('had fapolicyd read it without a restart (fagenrules --load)');
     expect(run.err).toContain('is as it was, and fapolicyd was told to read its rules again (fagenrules --load), but that it did is NOT confirmed: the check did not answer within 5 s. As root, to be sure: systemctl restart fapolicyd — and read why the check hung: systemctl status fapolicyd; ausearch -m fanotify -ts recent');
     expect(h.said()).not.toContain('restarted');
+    expect(h.systemctlCalls()).toEqual([]);
     expect(h.seen()).toEqual(before);
   }, 30000);
 
@@ -444,6 +454,7 @@ describe('install.sh --questions changes nothing on the host (C9 #5)', () => {
     expect(run.code, run.err).toBe(0);
     expect(h.said().filter(line => line.startsWith('init '))).toHaveLength(1);
     expect(h.said()).not.toContain('restarted'); // fapolicyd not running: never restarted
+    expect(h.systemctlCalls()).toEqual([]);
     expect(h.seen()).toEqual(before);
   });
 
@@ -739,6 +750,7 @@ stat() { _hooked=$(shim_stat "$@"); _rc=$?; if [ "$3" = '${target}' ] && [ ! -e 
     expect(run.code).toBe(3);
     expect(run.err).toContain('loading it changes this host, which --questions never does');
     expect(h.said()).not.toContain('restarted');
+    expect(h.systemctlCalls()).toEqual([]);
     expect(h.seen()).toEqual(before);
   });
 
@@ -1002,6 +1014,7 @@ describe('install.sh leaves no staged fapolicyd rule behind init unless init kee
     expect(h.said().filter(line => line.startsWith('init '))).toHaveLength(0);
     expect(ruleState(h)).toEqual(before);
     expect(h.said()).not.toContain('restarted'); // C11 S4 F1: fapolicyd's MainPID unchanged — reloads only
+    expect(h.systemctlCalls()).toEqual([]);
     expect(notStarted(run.err)).toEqual([`install.sh: init did not start (status 127) with ${join(h.rules, RULE)} written. ${join(h.rules, RULE)} was removed again, and fapolicyd read rules.d without this run's rule (fagenrules --load, no restart)`]);
     // C11 S4 F4: the stage is this run's, and nothing in it must stay: removed
     expect(existsSync(join(h.state('museo'), STAGE_DIR_NAME))).toBe(false);
@@ -1023,6 +1036,7 @@ describe('install.sh leaves no staged fapolicyd rule behind init unless init kee
     expect(at).toBeGreaterThan(-1);
     expect(lines[at + 1]).toMatch(/^then re-run: cd \S+ && sh \S+ museo --source .* -- --decide account\.engine_group=nonsense$/);
     expect(h.said()).not.toContain('restarted');
+    expect(h.systemctlCalls()).toEqual([]);
     expect(h.said().filter(line => line === 'reloaded')).toHaveLength(2); // the rule read, then withdrawn
     expect(existsSync(join(h.state('museo'), STAGE_DIR_NAME))).toBe(false);
     expect(ruleState(h)).toEqual(before);
@@ -1036,6 +1050,9 @@ describe('install.sh leaves no staged fapolicyd rule behind init unless init kee
     expect(notStarted(run.err)).toHaveLength(1);
     expect(run.err).toContain('\nthen re-run: cd ');
     expect(existsSync(join(h.state('museo'), STAGE_DIR_NAME))).toBe(false);
+    // the undo (the backstop: init never took the hand-over) by the reload: no systemctl verb but is-active
+    expect(h.said().filter(line => line === 'reloaded')).toHaveLength(2);
+    expect(h.systemctlCalls()).toEqual([]);
   });
 
   test('init never started and the undo is NOT confirmed (fapolicyd does not reread): said, the run ends 3', () => {
@@ -1059,6 +1076,7 @@ describe('install.sh leaves no staged fapolicyd rule behind init unless init kee
     expect(run.code, run.err).toBe(127);
     expect(ruleState(h)).toEqual(before);
     expect(h.said()).not.toContain('restarted');
+    expect(h.systemctlCalls()).toEqual([]);
     expect(notStarted(run.err)).toEqual([`install.sh: init did not start (status 127) with ${left} written. ${left} was put back as it was, and fapolicyd read rules.d without this run's rule (fagenrules --load, no restart)`]);
   });
 
@@ -1095,6 +1113,7 @@ describe('install.sh leaves no staged fapolicyd rule behind init unless init kee
     expect(ruleState(h)).toEqual(before);
     expect(notStarted(run.err)).toEqual([]);
     expect(h.said()).not.toContain('restarted');
+    expect(h.systemctlCalls()).toEqual([]);
     expect(notKept(run.err)).toEqual([`install.sh: init ended (status 0) without keeping ${join(h.rules, RULE)} (no ${INIT_RULE_KEPT_NAME} from init): ${join(h.rules, RULE)} was removed again, and fapolicyd read rules.d without this run's rule (fagenrules --load, no restart)`]);
   });
 
@@ -1109,6 +1128,7 @@ describe('install.sh leaves no staged fapolicyd rule behind init unless init kee
     expect(ruleState(h)).toEqual(before);
     expect(notKept(run.err)).toEqual([]); // init did withdraw it: never said as "without keeping"
     expect(h.said()).not.toContain('restarted');
+    expect(h.systemctlCalls()).toEqual([]);
     expect(withdrew(run.err)).toEqual([`install.sh: init withdrew its rule (status 0); the earlier ${join(h.rules, RULE)}: ${join(h.rules, RULE)} was put back as it was, and fapolicyd read rules.d without this run's rule (fagenrules --load, no restart)`]);
   });
 

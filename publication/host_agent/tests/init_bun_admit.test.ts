@@ -18,6 +18,16 @@ const STAGE_BUN = `${INIT}/stage/bun`;
 const EXTRACT = `${INIT}/bun_extract`;
 const TARGET = '/home/www/vhosts/site/.bun/bin/bun';
 const RULES = '/etc/fapolicyd/rules.d/40-dedalo-pubhost-init-inst.rules';
+const OK: ExecResult = { code: 0, stdout: '1.4.5\n', stderr: '' };
+/** fapolicyd's denial: the loader could not open libc (exit 127, as RHEL 10.2 answered). */
+const DENIED: ExecResult = {
+	code: 127,
+	stdout: '',
+	stderr: 'error while loading shared libraries: Operation not permitted',
+};
+/** The door's bound killed it (exec.ts provisionSpawner). */
+const TIMED_OUT: ExecResult = { code: 124, stdout: '', stderr: 'bun: timed out after 5000 ms' };
+const RESTART = 'systemctl try-restart fapolicyd';
 
 interface Fact {
 	type: string;
@@ -58,6 +68,7 @@ function world(): World {
 	}
 	for (const dir of [INIT, `${INIT}/stage`, STAGE_BUN, EXTRACT])
 		facts.set(dir, { type: 'dir', uid: 0, mode: 0o700 });
+	facts.set(`${EXTRACT}/bun`, { type: 'file', uid: 0, mode: 0o755 });
 	return {
 		facts,
 		files: new Map(),
@@ -94,9 +105,9 @@ function ports(w: World): BunAdmitPorts {
 			if (w.load.code === 0 && w.rereads) w.read = true;
 			return w.load;
 		},
-		admitted: (bin) => {
+		probe: (bin) => {
 			w.calls.push(`run ${bin}`);
-			return w.read;
+			return w.read ? OK : DENIED;
 		},
 		wait: (ms) => w.calls.push(`wait ${ms}`),
 		restart: () => {
@@ -143,10 +154,10 @@ describe('admitBunInstall', () => {
 		const port = ports(w);
 		admitBunInstall(EXTRACT, TARGET, {
 			...port,
-			admitted: (bin) => {
-				port.admitted(bin);
+			probe: (bin) => {
+				port.probe(bin);
 				probes += 1;
-				return probes >= 3;
+				return probes >= 3 ? OK : DENIED;
 			},
 		});
 		expect(probes).toBe(3);
@@ -162,7 +173,12 @@ describe('admitBunInstall', () => {
 		[
 			'the reload is never seen (the extracted Bun never runs)',
 			(w: World) => (w.rereads = false),
-			`fapolicyd did not show it read ${RULES} within 5 s of fagenrules --load (${EXTRACT}/bun does not run)`,
+			`fapolicyd did not show it read ${RULES} within 5 s of fagenrules --load (${EXTRACT}/bun is still denied)`,
+		],
+		[
+			'the reload does not finish within its bound (exit 124)',
+			(w: World) => (w.load = TIMED_OUT),
+			'fagenrules --load did not finish within 5 s',
 		],
 	] as const)
 		test(`${what}: ONE restart, the fallback said in a line with why`, () => {
@@ -263,6 +279,104 @@ describe('admitBunInstall', () => {
 		const w = world();
 		admitBunInstall(EXTRACT, '/opt/dedalo/bun/1.4.5/bun', ports(w));
 		expect(w.files.get(RULES)).toContain('allow perm=execute all : dir=/opt/dedalo/bun/1.4.5/');
+	});
+
+	// beta9 review of 8baab869cf #1: a probe the bound stopped (a wedged daemon holds the exec in
+	// its permission wait) ends the probing — NOT confirmed, and the daemon is NOT restarted on a
+	// guess (install.sh's fapolicyd_load status 3). Before: read as "not yet", 20 × 60 s, then a restart.
+	test('a probe that does not answer within its bound (124): probing stops at once, NOT confirmed, NO restart', () => {
+		for (const at of [1, 3]) {
+			const w = world();
+			w.rereads = false;
+			let probes = 0;
+			const port = ports(w);
+			let message = '';
+			try {
+				admitBunInstall(EXTRACT, TARGET, {
+					...port,
+					probe: (bin) => {
+						port.probe(bin);
+						probes += 1;
+						return probes === at ? TIMED_OUT : DENIED;
+					},
+				});
+			} catch (error) {
+				expect(error).toBeInstanceOf(BunInstallFailed);
+				message = (error as Error).message;
+			}
+			expect(message).toBe(
+				`bun: wrote ${RULES} and told fapolicyd to read it (fagenrules --load), but whether it lets ${EXTRACT}/bun run is NOT confirmed: its --version did not answer within 5 s — fapolicyd was NOT restarted (a daemon that does not answer is not restarted on a guess); read why: systemctl status fapolicyd; ausearch -m fanotify -ts recent; bun_bin unchanged`,
+			);
+			expect(probes).toBe(at); // none after the one that timed out
+			expect(w.calls).not.toContain(RESTART);
+			expect(w.calls.at(-1)).toBe(`run ${EXTRACT}/bun`);
+			expect(w.said).toEqual([]);
+		}
+	});
+
+	// #6: a Bun that RAN and failed (glibc too old: exit 1; a signal: -1) was let run by fapolicyd —
+	// its failure is the version check's to say (bun_install.ts versionOf), never a reason to restart.
+	test('the extracted Bun runs but fails on its own (not the denial signature): admitted, NO restart, one probe', () => {
+		for (const code of [1, 2, -1]) {
+			const w = world();
+			const port = ports(w);
+			const path = admitBunInstall(EXTRACT, TARGET, {
+				...port,
+				probe: (bin) => {
+					port.probe(bin);
+					return { code, stdout: '', stderr: 'GLIBC_2.27 not found' };
+				},
+			});
+			expect(path).toBe(RULES);
+			expect(w.calls.filter((call) => call.startsWith('run '))).toHaveLength(1);
+			expect(w.calls).not.toContain(RESTART);
+			expect(w.said.join('\n')).not.toContain('RESTART');
+		}
+	});
+
+	test('a denial (126 or 127) is read as "not read yet": probed again', () => {
+		for (const code of [126, 127]) {
+			const w = world();
+			let probes = 0;
+			const port = ports(w);
+			admitBunInstall(EXTRACT, TARGET, {
+				...port,
+				probe: (bin) => {
+					port.probe(bin);
+					probes += 1;
+					return probes < 2 ? { code, stdout: '', stderr: '' } : OK;
+				},
+			});
+			expect(probes).toBe(2);
+			expect(w.calls).not.toContain(RESTART);
+		}
+	});
+
+	test('the restart (the fallback) does not finish (124): NOT confirmed, said as such', () => {
+		const w = world();
+		w.load = { code: 1, stdout: '', stderr: '' };
+		w.restart = TIMED_OUT;
+		expect(() => admitBunInstall(EXTRACT, TARGET, ports(w))).toThrow(
+			/restart to read .* did not finish \(whether it read the file is NOT confirmed\)/,
+		);
+	});
+
+	// #6: the extracted Bun root may not run (a link, an account's file) is refused BEFORE anything is
+	// written or loaded — as BunInstallRefused, never the exec door's plain Error out of a probe.
+	test("an extracted Bun that is not root's alone: refused before the rule file, the load or a probe", () => {
+		for (const fact of [
+			{ type: 'symlink', uid: 0, mode: 0o777 },
+			{ type: 'file', uid: 1001, mode: 0o755 },
+			{ type: 'file', uid: 0, mode: 0o777 },
+		]) {
+			const w = world();
+			w.facts.set(`${EXTRACT}/bun`, fact);
+			expect(() => admitBunInstall(EXTRACT, TARGET, ports(w))).toThrow(BunInstallRefused);
+			expect(() => admitBunInstall(EXTRACT, TARGET, ports(w))).toThrow(
+				/was not run \(root runs only a program that is root's alone\)/,
+			);
+			expect(w.calls).toEqual([]);
+		}
 	});
 
 	test('neither the reload nor the restart: FAILED, naming the file and where to read why', () => {

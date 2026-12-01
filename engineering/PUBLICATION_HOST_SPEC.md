@@ -589,18 +589,29 @@ already guarded by one fact, and deleting v1 deletes those branches.
   way it went (`fapolicyd_load`, FAPOLICYD_LOAD reload|restart). A run that INSTALLS goes through
   the SAME door (C11 S4 F1, beta9 ruling: every real `--source` run stopped and started the daemon
   1-2 times, MainPID=0 for up to 0.8 s each — the host unenforced): `fapolicyd_load` is the ONE way
-  install.sh has fapolicyd read rules.d — the rule write (want allow), its undo whether removed or
-  put back (want deny; a file this run left unchanged: none), the installed Bun's unloaded rule
-  file (allow). `fagenrules --load` is bounded like a probe (`timeout --foreground -k 1 PROBE_S`,
+  install.sh has fapolicyd read rules.d — the rule write (want allow), its undo (removed: want
+  deny, the denial the gate measured before it wrote; an earlier file put back, or one this run
+  left unchanged: none — what that file lets run is its own, never probed for: beta9 review of
+  8baab869cf #7, 'deny' after an earlier file that admits the stage never showed and the
+  fallback restarted the daemon for nothing), the installed Bun's unloaded rule file (allow). `fagenrules --load` is bounded like a probe (`timeout --foreground -k 1 PROBE_S`,
   `FAPOLICYD_FAGENRULES` the seam); the restart (`fapolicyd_restart`) is only its fallback —
   fagenrules missing, failing or unfinished, or the outcome never shown — and is said in a line
   with why (`install.sh: <why>: RESTARTING fapolicyd instead …`), every line after saying which way
   it went. init's own load before `bun.install` runs the extracted Bun (`init/bun_admit.ts`) is the
   same: reload, the extracted Bun's `--version` probed every 250 ms up to 5 s, restart only as the
-  fallback, said. Census (`init_install_sh.test.ts` "census: fapolicyd_restart is called only by
+  fallback, said — and bounded the same (beta9 review of 8baab869cf #1/#6): the load and every
+  probe stop at `FAPOLICYD_PROBE_TIMEOUT_MS` (= PROBE_S, held equal by a test); a probe stopped by
+  it ends the probing, NOT confirmed, `bun.install` fails and the daemon is NOT restarted; a probe
+  is read by fapolicyd's denial signature (exit 126/127) — any other exit means the Bun ran, and its
+  failure is the version check's to say, never a reason to restart; an extracted Bun that is not
+  root's alone is refused before anything is written. Census (`init_install_sh.test.ts` "census: fapolicyd_restart is called only by
   fapolicyd_load"): no other executed line restarts fapolicyd (`questions_restore_line` only prints
-  a root remedy). Gates: the reload legs (restart count 0 on every successful path, the fake daemon's
-  read state probed), the fallback legs (one restart, the line). Every probe is bounded (review7 #3: the undo
+  a root remedy) — nor RUNS `fagenrules --load` outside the door (quoted text, which only prints
+  the words, aside; the door's one call is under `timeout`), and `PROBE_S` equals init's
+  `FAPOLICYD_PROBE_TIMEOUT_MS` (review of 8baab869cf #2). Gates: the reload legs (on every
+  successful path NO systemctl call but is-active — the stand-ins log every verb, so a restart,
+  stop or start by any route is seen, not only `try-restart`; the fake daemon's read state
+  probed), the fallback legs (one restart, the line). Every probe is bounded (review7 #3: the undo
   probes inside the EXIT trap): `timeout --foreground -k 1 PROBE_S` (5 s), and a probe stopped by
   it ends the probing — the load is then NOT confirmed, never read as allowed or denied, and the
   line says so with its remedy (`systemctl restart fapolicyd`); at the setup the run stops. One
@@ -1125,7 +1136,7 @@ Every command of both sets spawns with a finite timeout (SIGKILL, exit 124): `CO
 `UNIT_JOB_TIMEOUT_MS` for the systemd jobs, `RELABEL_TIMEOUT_MS` for `semanage import` /
 `restorecon` / `semodule -E|-i|-r` / the tree removal — init runs several of
 them while it holds the host web lock (`tests/provision_exec.test.ts`). `initExec()` is a separate closed
-set of **34** commands for init alone (discovery, the account creators, `a2enmod`/`a2dismod`
+set of **35** commands for init alone (discovery, the account creators, `a2enmod`/`a2dismod`
 on Debian, `setsebool`, the Bun unpack, the three of the agent's socket group on one machine —
 `/usr/sbin/groupadd --system <account>_pubagent`, `/usr/sbin/usermod -aG <account>_pubagent
 <account>` (an account into its own dedicated group, never root, no other group) and the restart
@@ -1144,9 +1155,12 @@ coreutils) answers from the permission bits alone (C8 campaign S3 F1: a granted 
 `account.media_web_access`)). The two sets are disjoint (`publication/host_agent/tests/init_exec.test.ts`); the
 counts here are held to the code (`publication/host_agent/tests/spec_privileges.test.ts`). The
 `provision apply`'s fapolicyd ops (§9.11) have their own closed set, `fapolicydExec()`: `systemctl
-is-active --quiet fapolicyd.service`, `fagenrules --load`, `fapolicyd-cli --update` and `systemctl
-try-restart fapolicyd.service` (init's `bun.install`: the Bun it extracts and installs runs only after
-fapolicyd has READ the rule that admits it — `init/bun_admit.ts`), fixed argv, root PATH, `FAPOLICYD_COMMAND_TIMEOUT_MS` (`publication/host_agent/tests/exec.test.ts`).
+is-active --quiet fapolicyd.service`, `fagenrules --load`, `fapolicyd-cli --update`, `systemctl
+try-restart fapolicyd.service` and init's own `fagenrules --load` bounded by `FAPOLICYD_PROBE_TIMEOUT_MS`
+(5 s, install.sh's PROBE_S — init's `bun.install`: the Bun it extracts and installs runs only after
+fapolicyd has READ the rule that admits it, `init/bun_admit.ts`; its outcome probe, the extracted
+Bun's `--version`, is initExec's `bunVersionProbe`, bounded the same), fixed argv, root PATH,
+`FAPOLICYD_COMMAND_TIMEOUT_MS` for the rest (`publication/host_agent/tests/exec.test.ts`).
 
 **The two doors of init's last screen** (clarity plan P4, 2026-11-29; `init/final_screen.ts`).
 Both only read, neither changes the run's exit code, and nothing they send leaves the host.

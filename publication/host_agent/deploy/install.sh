@@ -95,6 +95,9 @@ PENDING_AT_RE='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z'
 # read, the corrupt ones init refuses are not (init_install_sh.test.ts).
 PENDING_WORD_RE='"[a-z0-9_.-]{1,128}"'
 PENDING_HEX_RE='"[0-9a-f]{64}"'
+# How many changes the confirming question named (answers_pending.ts ASKED_MAX: 1 to 9 digits, no
+# leading zero — the probe set of init_install_sh.test.ts holds the two grammars equal).
+PENDING_ASKED_RE='[1-9][0-9]{0,8}'
 PENDING_TEXT_RE='"([^"\\[:cntrl:]]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*"'
 INVOCATION_NAME=invocation
 # the hand-over mark (src/provision/init/handover.ts INIT_HANDOVER_NAME): written in the stage before
@@ -823,13 +826,21 @@ staged_rules_undo() {
   fi
   # the file is as it was: from here a stop leaves only the reading of rules.d to do
   _undo_by_hand="As root: $_undo_restart"
-  if [ -n "$STAGED_PROBE_BUN" ]; then
+  # 'deny' is the outcome only where it is KNOWN: the gate proved fapolicyd denied the staged Bun
+  # before this run wrote a file, so with that file removed again the denial must come back. An
+  # earlier file put back may itself admit the stage (another run's, an older text naming the same
+  # directory): what it lets run is its own, never probed for — 'none' (beta9 review of 8baab869cf
+  # #7: 'deny' there never showed, and the fallback restarted the daemon for nothing).
+  if [ "$_undo_was" = 'removed again' ] && [ -n "$STAGED_PROBE_BUN" ]; then
     fapolicyd_load deny "$STAGED_PROBE_BUN" "$STAGED_PROBE_ENTRY" "$STAGED_PROBE_BUNFIG"
   else
     fapolicyd_load none
   fi
-  undo_loaded "$?" "$_undo_file was $_undo_was, and fapolicyd read rules.d without this run's rule" \
-    "$_undo_file was $_undo_was, but" "to read rules.d without this run's rule" 'that it no longer lets the staged Bun run is NOT confirmed'
+  _undo_rc=$?
+  _undo_unconfirmed='that it no longer lets the staged Bun run is NOT confirmed'
+  [ "$_undo_was" = 'removed again' ] || _undo_unconfirmed='what fapolicyd has read is NOT confirmed'
+  undo_loaded "$_undo_rc" "$_undo_file was $_undo_was, and fapolicyd read rules.d without this run's rule" \
+    "$_undo_file was $_undo_was, but" "to read rules.d without this run's rule" "$_undo_unconfirmed"
 }
 
 # undo_loaded <fapolicyd_load status> <said when read> <head> <what for> <what is not confirmed>:
@@ -1332,7 +1343,7 @@ kept_answers_read() {
   _at="\"$PENDING_AT_RE\""
   _decision="\\{\"id\":$PENDING_WORD_RE,\"option\":$PENDING_WORD_RE,\"sha\":$PENDING_HEX_RE,\"at\":$_at\\}"
   _value="\\{\"label\":$PENDING_TEXT_RE,\"enter\":(null|$PENDING_TEXT_RE),\"value\":$PENDING_TEXT_RE,\"at\":$_at\\}"
-  _confirmed="\\{\"id\":$PENDING_WORD_RE,\"sha\":$PENDING_HEX_RE,\"at\":$_at,\"asked\":[1-9][0-9]{0,8}\\}"
+  _confirmed="\\{\"id\":$PENDING_WORD_RE,\"sha\":$PENDING_HEX_RE,\"at\":$_at,\"asked\":$PENDING_ASKED_RE\\}"
   _shape="\\{\"v\":1,\"identity\":$PENDING_HEX_RE,\"decisions\":\\[($_decision(,$_decision)*)?\\],\"values\":\\[($_value(,$_value)*)?\\],\"confirmed\":\\[($_confirmed(,$_confirmed)*)?\\]\\}"
   [ "$(LC_ALL=C awk 'END { print NR }' "$1")" = 1 ] && LC_ALL=C grep -Eqx "$_shape" "$1"
 }

@@ -155,6 +155,12 @@ const WORD = /^[a-z0-9_.-]{1,128}$/;
 // Exactly what init writes (Date#toISOString: milliseconds always, three digits) — no other spelling
 // of a time is read back (review5 #1), so one instant has one spelling in an accepted file.
 const AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+/**
+ * The largest `asked` a row may hold: 9 digits, as install.sh's PENDING_ASKED_RE reads it (its
+ * `--abort` lists a file only when every row is as this grammar admits — init_install_sh.test.ts
+ * holds the two equal over one probe set; beta9 review of 8baab869cf #5). A plan never nears it.
+ */
+export const ASKED_MAX = 999_999_999;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is refused
 const TEXT = /^[^\u0000-\u001f\u007f]{0,1024}$/;
 
@@ -184,7 +190,8 @@ const CONFIRMATION_ROW: RowGrammar = {
 	id: matches(WORD),
 	sha: matches(HEX64),
 	at: matches(AT),
-	asked: (value) => Number.isSafeInteger(value) && (value as number) >= 1,
+	asked: (value) =>
+		Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= ASKED_MAX,
 };
 
 /** The row when it is exactly what its grammar admits. */
@@ -217,6 +224,10 @@ export function parsePending(text: string): PendingAnswers | null {
 	const json = jsonOf(text);
 	if (!isRecord(json) || rowUnder(HEADER, { v: json.v, identity: json.identity }) === null)
 		return null;
+	// As init WRITES it, not only what it means: JSON.parse forgets a number's spelling ("asked":1.0,
+	// 1e3, 01-free but spaced text), install.sh's reader does not — one line, the writer's bytes
+	// (beta9 review of 8baab869cf #5: the two grammars held equal over one probe set).
+	if (JSON.stringify(json) !== text.replace(/\n$/, '')) return null;
 	const decisions = rowsOf<KeptDecision>(json.decisions, DECISION_ROW);
 	const values = rowsOf<KeptValue>(json.values, VALUE_ROW);
 	const confirmed = rowsOf<KeptConfirmation>(json.confirmed, CONFIRMATION_ROW);

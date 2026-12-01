@@ -559,6 +559,8 @@ export class FakeHost implements ProvisionIo {
     return {
       fapolicydActive: () => this.fapolicydDaemon.active,
       fapolicydRulesLoad: () => this.fapolicydRead('fagenrules --load'),
+      // the same command, bounded (a fake daemon answers at once): logged as the same call
+      fapolicydRulesLoadBounded: () => this.fapolicydRead('fagenrules --load'),
       fapolicydUpdate: () => this.command('fapolicyd-cli --update'),
       // try-restart: a stopped daemon stays stopped (and reads the rules when it starts).
       fapolicydRestart: () => (this.fapolicydDaemon.active ? this.fapolicydRead('systemctl try-restart fapolicyd') : this.command('systemctl try-restart fapolicyd')),
@@ -916,6 +918,16 @@ export class FakeInitHost extends FakeHost implements InitIo {
     this.procFiles.delete(`/proc/${pid}/status`);
   }
 
+  /** `<bin> --version`: denied (127) while a running fapolicyd has not read a rule admitting it. */
+  private bunVersionRun(bin: string): ExecResult {
+    this.calls.push(`bun --version ${bin}`);
+    if (this.fapolicydDeniesUnadmitted && this.fapolicydDaemon.active && !this.fapolicydAdmits(bin)) {
+      return { code: 127, stdout: '', stderr: `${bin}: error while loading shared libraries: libc.so.6: cannot open shared object file: Operation not permitted` };
+    }
+    const version = this.entries.get(bin)?.type === 'file' ? this.bunVersions.get(bin) : undefined;
+    return version === undefined ? { code: 1, stdout: '', stderr: 'no bun' } : { code: 0, stdout: `${version}\n`, stderr: '' };
+  }
+
   protected override buildExec(): ProvisionExec & InitExec {
     const base = super.buildExec();
     const scripted = (name: string): ExecResult => {
@@ -1019,14 +1031,9 @@ export class FakeInitHost extends FakeHost implements InitIo {
         return result;
       },
       unzipBun: (zip, asset, dest) => this.command(`unzip ${zip} ${asset} ${dest}`),
-      bunVersion: bin => {
-        this.calls.push(`bun --version ${bin}`);
-        if (this.fapolicydDeniesUnadmitted && this.fapolicydDaemon.active && !this.fapolicydAdmits(bin)) {
-          return { code: 127, stdout: '', stderr: `${bin}: error while loading shared libraries: libc.so.6: cannot open shared object file: Operation not permitted` };
-        }
-        const version = this.entries.get(bin)?.type === 'file' ? this.bunVersions.get(bin) : undefined;
-        return version === undefined ? { code: 1, stdout: '', stderr: 'no bun' } : { code: 0, stdout: `${version}\n`, stderr: '' };
-      },
+      bunVersion: bin => this.bunVersionRun(bin),
+      // the same run, bounded (a fake Bun answers at once): logged as the same call
+      bunVersionProbe: bin => this.bunVersionRun(bin),
       pairAsEngine: invocation => {
         this.calls.push(`pair ${invocation.verb} ${invocation.name}${invocation.dryRun ? ' --dry-run' : ''}`);
         this.pairCalls.push(invocation);
