@@ -37,8 +37,10 @@ const NOTE_CHECK_IDS = ['bun_version', 'media_mount', 'reachable'] as const;
  */
 const STATE_NOTE_KEYS = [
 	'publication_hosts_note_public_gate_unknown',
-	// C8 S1 F1: "UNKNOWN unverified_owner_group" said neither why the agent cannot tell nor what proves it
+	// C8 S1 F1 / C10: unknown = a fact the agent could not read, and what proves it then
 	'publication_hosts_note_media_web_traversable_unknown',
+	// C10: blocked = a level closed to the web server's account, and where the setfacl line is
+	'publication_hosts_note_media_web_traversable_blocked',
 ] as const;
 const PROBE_FACT_KEYS = probe_facts({
 	public_probe: { state: 'failed', at: 'x', detail: 'y' },
@@ -105,6 +107,25 @@ describe('publication_hosts client labels', () => {
 		expect(read).toBeGreaterThanOrEqual(18);
 		expect(master.publication_hosts_none).not.toContain('Pair one on this server with');
 		expect(master.publication_hosts_lead).not.toContain('paired on the command line');
+	});
+
+	// C10 (C9 F4): the agent now computes the web server's access (ACL, groups); the unknown note may no
+	// longer say it reads only the permission bits, and the blocked note points at the setfacl line.
+	test('media_web_traversable notes: unknown no longer claims bits-only; blocked names setfacl, in every language', () => {
+		expect(master.publication_hosts_note_media_web_traversable_unknown).not.toContain('permission bits, which do not show');
+		expect(master.publication_hosts_note_media_web_traversable_unknown).toContain('access list');
+		let read = 0;
+		for (const name of ['master.json', ...readdirSync(join(LABELS_DIR, 'catalog')).sort()]) {
+			const catalog = readJson(
+				name === 'master.json' ? join(LABELS_DIR, name) : join(LABELS_DIR, 'catalog', name),
+			);
+			const blocked = catalog.publication_hosts_note_media_web_traversable_blocked;
+			if (blocked === undefined) continue; // the master-source lang: a sparse override
+			read += 1;
+			expect(blocked, name).toContain('setfacl');
+			expect(catalog.publication_hosts_note_media_web_traversable_unknown, name).not.toContain('setfacl)');
+		}
+		expect(read).toBeGreaterThanOrEqual(18);
 	});
 
 	test('every dynamically resolved key is translated in every non-master catalog', () => {

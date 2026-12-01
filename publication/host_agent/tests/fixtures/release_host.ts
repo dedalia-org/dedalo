@@ -155,6 +155,9 @@ export function fakeReleaseHost(): FakeReleaseHost {
     startHostMap: async () => {
       throw new Error('release tests never start the host map renderer');
     },
+    mediaAccessLists: async () => {
+      throw new Error('release tests never read a media access list');
+    },
     v2Restart: async () => {
       state.restarts++;
       state.live = currentRelease('v2');

@@ -167,6 +167,7 @@ function mediaProbe(over: Partial<MediaProbe> = {}): MediaProbe {
 		read_only: true,
 		pub_readable: true,
 		web_traversable: true,
+		web_account: 'www-data',
 		publication_dir: true,
 		own_filesystem: true,
 		pub_markers: 3,
@@ -1307,6 +1308,25 @@ describe('probe and rollback_api', () => {
 		}
 	});
 
+	// C10: the web account is agent text — only a POSIX account name passes, anything else is 'malformed'.
+	test('probe carries web_account only as an account name: hostile text is malformed, null stays null', async () => {
+		const cases: [string | null, string | null][] = [
+			['www-data', 'www-data'],
+			['apache', 'apache'],
+			[null, null],
+			['www-data\n[publication_hosts] FORGED', 'malformed'],
+			['<img src=x>', 'malformed'],
+			['x'.repeat(40), 'malformed'],
+		];
+		for (const [web_account, expected] of cases) {
+			const h = harness([record('pub_a')], {
+				hostMediaProbe: async () => mediaProbe({ web_account }),
+			});
+			const response = await run(h, 'probe', { name: 'pub_a' });
+			expect((response.data as { probe: MediaProbe }).probe.web_account).toBe(expected);
+		}
+	});
+
 	test('probe output is BOUNDED: known fields only, problems capped in count and length, printable only, a bad root is malformed', async () => {
 		const hostile = {
 			...mediaProbe({
@@ -1333,6 +1353,7 @@ describe('probe and rollback_api', () => {
 				'read_only',
 				'root',
 				'web_traversable',
+				'web_account',
 			].sort(),
 		);
 		expect(probe.root).toBe('malformed');

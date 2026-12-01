@@ -102,6 +102,7 @@ export const MOCK_PROBE = Object.freeze({
 	read_only: true,
 	pub_readable: true,
 	web_traversable: true,
+	web_account: 'www-data',
 	publication_dir: true,
 	own_filesystem: true,
 	pub_markers: 2,

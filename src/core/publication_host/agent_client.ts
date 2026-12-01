@@ -107,13 +107,18 @@ export interface MediaProbe {
 	read_only: boolean | null;
 	pub_readable: boolean | null;
 	/**
-	 * Every directory from the media root down to `.publication/pub` grants o+x, so the web
-	 * server's own user can stat a marker (Rule B) and traverse to a file. `false`: a dir is
-	 * dark to the web server and EVERY published file 404s (the agent adds a problems[] line
-	 * naming it); `null`: not measured (mode `none`, root absent). Required: no compat with an
-	 * agent that predates it (PUBLICATION_HOST_SPEC §6, the `served_apis` precedent).
+	 * The web server's account (`web_account`) may SEARCH every directory from `/` down to
+	 * `.publication/pub`, so it can stat a marker (Rule B) and traverse to a file — the kernel's
+	 * discretionary answer computed by the agent from each level's owner, group, mode and access
+	 * list and the account's groups (host_agent `src/media/web_access.ts`; C10). `false`: a level
+	 * refuses it and EVERY published file 404s (the agent adds a problems[] line naming the level
+	 * and the setfacl that grants it); `null`: not measured (mode `none`, root absent, or a fact
+	 * could not be read — said in problems[]). Required: no compat with an agent that predates it
+	 * (PUBLICATION_HOST_SPEC §6, the `served_apis` precedent).
 	 */
 	web_traversable: boolean | null;
+	/** The account `web_traversable` was judged for (www-data, apache, nginx); `null`: not measured. Required. */
+	web_account: string | null;
 	pub_markers: number | null;
 	/**
 	 * `<root>/.publication` is a directory, and the root is on another device than its parent
@@ -583,6 +588,7 @@ function isProbeTail(value: Record<string, unknown>): boolean {
 		isNullableBoolean(value.read_only) &&
 		isNullableBoolean(value.pub_readable) &&
 		isNullableBoolean(value.web_traversable) &&
+		isNullableString(value.web_account) &&
 		isNullableBoolean(value.publication_dir) &&
 		isNullableBoolean(value.own_filesystem) &&
 		isNullableCount(value.pub_markers)

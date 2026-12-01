@@ -975,9 +975,10 @@ describe('publicGateCheck / attachProbe (pure panel rows; detail is a FACT, neve
 		).toEqual({ id: PUBLIC_GATE_CHECK_ID, state: 'unknown', detail: 'not_set_up' });
 	});
 
-	// C8 S1 F1: after the setfacl lines init printed for www-data, the panel stayed UNKNOWN
-	// unverified_owner_group while init (asking the kernel as www-data) said "reachable".
-	test('a fresh ok public gate PROVES the web server reaches a shared tree: unverified_owner_group → ok proven_by_public_gate', () => {
+	// C8 S1 F1 / C10: the agent computes the kernel's answer itself now; when a fact it reads cannot
+	// be read (an access list, an account outside /etc/passwd) the row is unknown unmeasured, and the
+	// web server itself — a published file served through the public URL — can still prove it.
+	test('a fresh ok public gate PROVES the web server reaches a tree the agent could not measure: unmeasured → ok proven_by_public_gate', () => {
 		const at = new Date(NOW - 60_000).toISOString();
 		const proved = {
 			...NEVER_PROBED,
@@ -993,7 +994,7 @@ describe('publicGateCheck / attachProbe (pure panel rows; detail is a FACT, neve
 				{ id: 'media_web_traversable' as const, state, detail },
 			],
 		});
-		const web = (probe: typeof proved, from = row('unknown', 'unverified_owner_group')) =>
+		const web = (probe: typeof proved, from = row('unknown', 'unmeasured')) =>
 			attachProbe(from, probe, NOW, PROBE_MAX_AGE_MS).checks.find(
 				(check) => check.id === 'media_web_traversable',
 			);
@@ -1006,7 +1007,7 @@ describe('publicGateCheck / attachProbe (pure panel rows; detail is a FACT, neve
 		const unknown = {
 			id: 'media_web_traversable' as const,
 			state: 'unknown' as const,
-			detail: 'unverified_owner_group',
+			detail: 'unmeasured',
 		};
 		expect(web({ ...NEVER_PROBED } as typeof proved)).toEqual(unknown);
 		expect(web({ ...proved, state: 'failed' as never, unpublished_status: 200 })).toEqual(unknown);
@@ -1016,13 +1017,14 @@ describe('publicGateCheck / attachProbe (pure panel rows; detail is a FACT, neve
 		expect(web({ ...proved, at: new Date(NOW - PROBE_MAX_AGE_MS - 1).toISOString() })).toEqual(
 			unknown,
 		);
-		// …and only THAT finding is replaced: a copy host's block, an unmeasured tree and an ok row stay
+		// …and only THAT finding is replaced: a measured block (the kernel's rule: a contradiction is
+		// shown, never smoothed), an unreachable agent and an ok row stay
 		expect(web(proved, row('blocked', 'not_web_traversable'))?.state).toBe('blocked');
-		expect(web(proved, row('unknown', 'unmeasured'))?.detail).toBe('unmeasured');
+		expect(web(proved, row('unknown', 'status_unavailable'))?.detail).toBe('status_unavailable');
 		expect(web(proved, row('ok', 'traversable'))?.detail).toBe('traversable');
 		// the other checks are handed on untouched
 		expect(
-			attachProbe(row('unknown', 'unverified_owner_group'), proved, NOW, PROBE_MAX_AGE_MS)
+			attachProbe(row('unknown', 'unmeasured'), proved, NOW, PROBE_MAX_AGE_MS)
 				.checks[0],
 		).toEqual({
 			id: 'media_mount',

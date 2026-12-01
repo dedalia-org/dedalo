@@ -1137,6 +1137,8 @@ export const PROBE_PROBLEMS_MAX = 16;
 export const PROBE_TEXT_MAX = 300;
 /** An absolute path of printable ASCII: the only media-root shape passed through (E7). */
 const PROBE_ROOT = /^\/[\x20-\x7e]*$/;
+/** A POSIX account name (useradd's portable set): the only web-account shape passed through (E7). */
+const PROBE_ACCOUNT = /^[a-z_][a-z0-9_-]{0,31}$/;
 
 /** Agent prose, made display-safe: control/format characters out, length capped. */
 function probeText(text: string): string {
@@ -1167,6 +1169,7 @@ export function boundMediaProbe(probe: MediaProbe): MediaProbe {
 		read_only: probe.read_only,
 		pub_readable: probe.pub_readable,
 		web_traversable: probe.web_traversable,
+		web_account: probe.web_account === null || PROBE_ACCOUNT.test(probe.web_account) ? probe.web_account : 'malformed',
 		publication_dir: probe.publication_dir,
 		own_filesystem: probe.own_filesystem,
 		pub_markers: probe.pub_markers,

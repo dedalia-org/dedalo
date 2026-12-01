@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test';
-import { chmodSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative } from 'node:path';
 import { config } from '../src/config';
 import { ConflictError, HostActionFailedError, ValidationError } from '../src/errors';
 import {
   CHILD_PATH,
+  GETFACL,
   type Exec,
   type ExecResult,
   type SpawnOptions,
@@ -211,6 +212,32 @@ describe('the named commands', () => {
     ]);
   });
 
+  // C10: the media probe's access-list reader — the media root's chain only, no route path.
+  test('mediaAccessLists: getfacl --absolute-names --numeric on the media root chain only; any other path refused, nothing run', async () => {
+    const { spawner, calls } = recordingSpawner();
+    const root = await stateTree('ex_getfacl');
+    const media = join(root, 'media');
+    mkdirSync(media);
+    const real = realpathSync(media);
+    const x = createExec({ ...config, MEDIA_MODE: 'shared' as const, MEDIA_ROOT: media }, spawner);
+    for (const outside of ['/etc', `${real}/image`, `${real}/../etc`, 'relative']) {
+      await expect(x.mediaAccessLists(['/', outside])).rejects.toThrow("it is not a directory of the media root's chain");
+    }
+    await expect(x.mediaAccessLists([])).rejects.toThrow('no path');
+    await expect(createExec({ ...config, MEDIA_MODE: 'none' as const }, spawner).mediaAccessLists(['/'])).rejects.toThrow('no media root');
+    expect(calls).toEqual([]);
+    const chain = ['/', real, `${real}/.publication/pub`];
+    const answered = await x.mediaAccessLists(chain);
+    if (existsSync(GETFACL)) {
+      expect(answered).not.toBeNull();
+      expect(calls.map(c => c.argv)).toEqual([[GETFACL, '--absolute-names', '--numeric', '--', ...chain]]);
+      expect(calls[0]?.options.env).toEqual({ PATH: CHILD_PATH, LANG: 'C' });
+    } else {
+      expect([answered, calls]).toEqual([null, []]); // no acl package: nothing to run
+    }
+    expect(GETFACL).toBe('/usr/bin/getfacl');
+  });
+
   test('apache configtest runs the configured candidate: apache2ctl (Debian/Ubuntu) or apachectl (RHEL)', async () => {
     for (const bin of ['/usr/sbin/apache2ctl', '/usr/sbin/apachectl']) {
       const { spawner, calls } = recordingSpawner();
@@ -352,8 +379,9 @@ describe('the named commands', () => {
 });
 
 describe('the host-map commands (spec §13.5)', () => {
-  test('the agent set is closed: exactly these seven commands', () => {
+  test('the agent set is closed: exactly these eight commands', () => {
     expect(Object.keys(createExec(config, recordingSpawner().spawner)).sort()).toEqual([
+      'mediaAccessLists',
       'phpLint',
       'startHostMap',
       'v2Restart',
@@ -465,6 +493,7 @@ describe('the test override', () => {
       v2ScratchBoot: async () => ({ unit: 'stand-in', stop: async () => {} }),
       v2ScratchStopOrphans: async () => [],
       startHostMap: async () => ({ code: 0, stdout: '', stderr: '' }),
+      mediaAccessLists: async () => null,
     };
     const restore = setExecForTests(standIn);
     expect(exec()).toBe(standIn);

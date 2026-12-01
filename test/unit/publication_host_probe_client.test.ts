@@ -68,6 +68,7 @@ describe('media.probe shape guard: web_traversable', () => {
 		read_only: false,
 		pub_readable: true,
 		web_traversable: true,
+		web_account: 'www-data',
 		publication_dir: true,
 		own_filesystem: true,
 		pub_markers: 3,
@@ -91,6 +92,18 @@ describe('media.probe shape guard: web_traversable', () => {
 			for (const value of ['yes', 1, 0, {}, undefined]) {
 				expect(isMediaProbe({ ...probe, [field]: value })).toBe(false);
 			}
+		}
+	});
+
+	// C10: the account web_traversable was judged for — a string, or null when not measured.
+	test('web_account: a string and null are accepted; absent and a non-string are refused', () => {
+		for (const web_account of ['www-data', 'apache', null]) {
+			expect(isMediaProbe({ ...probe, web_account })).toBe(true);
+		}
+		const { web_account: _absent, ...older } = probe;
+		expect(isMediaProbe(older)).toBe(false);
+		for (const web_account of [true, 33, {}, undefined]) {
+			expect(isMediaProbe({ ...probe, web_account })).toBe(false);
 		}
 	});
 

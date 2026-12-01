@@ -140,6 +140,9 @@ function installFakeExec(script: { configtest?: number[]; reload?: number[]; con
   const reload = [...(script.reload ?? [])];
   const state: FakeExec = { calls: [], seenAtConfigtest: [] };
   const fake: Exec = {
+    async mediaAccessLists() {
+      throw new Error('rules tests never read a media access list');
+    },
     async webConfigtest(): Promise<ExecResult> {
       state.calls.push('configtest');
       callLog.push('configtest');

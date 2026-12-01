@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { chmod, mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { config } from '../src/config';
+import { existsSync, realpathSync } from 'node:fs';
+import { type AccessList, SEARCH, identityOf, mediaChain, parseAccessLists, permits, webAccountFor } from '../src/media/web_access';
 import {
   PROBE_FILE_PREFIX,
   PUB_DIR,
@@ -23,6 +25,8 @@ import { resetInstance, roots } from './fixtures/instance';
 const BASE = '/publication/host_agent';
 const AUTH = { authorization: `Bearer ${config.SERVICE_TOKEN}` };
 const ROOT = '/srv/dedalo_media_fake';
+/** The web server's account as Debian's group database lists it. */
+const WWW = { account: 'www-data', uid: 33, gids: [33] } as const;
 
 beforeEach(resetInstance);
 afterEach(resetInstance);
@@ -43,7 +47,11 @@ function fakeFs(over: Partial<ProbeFs> = {}): { fs: ProbeFs; created: string[]; 
       removed.push(path);
     },
     countFiles: async () => 3,
-    modeOf: async () => 0o40755,
+    // root:root 0755 everywhere, the web server's account www-data (uid 33), no access lists read
+    statOf: async () => ({ uid: 0, gid: 0, mode: 0o40755 }),
+    realpath: async path => path,
+    webIdentity: async () => WWW,
+    accessLists: async () => null,
     // The root on its own device (a mounted export), its parent on another.
     deviceOf: async (path) => (path === ROOT ? 64 : 2),
     ...over,
@@ -59,7 +67,10 @@ const untouchable: ProbeFs = {
   createExclusive: refuse,
   remove: refuse,
   countFiles: refuse,
-  modeOf: refuse,
+  statOf: refuse,
+  realpath: refuse,
+  webIdentity: refuse,
+  accessLists: refuse,
   deviceOf: refuse,
 };
 
@@ -73,6 +84,7 @@ describe('probeMediaTarget — modes without a root', () => {
       pub_readable: null,
       pub_markers: null,
       web_traversable: null,
+      web_account: null,
       publication_dir: null,
       own_filesystem: null,
       problems: [],
@@ -101,6 +113,7 @@ describe('probeMediaTarget — present', () => {
       pub_readable: null,
       pub_markers: null,
       web_traversable: null,
+      web_account: null,
       publication_dir: null,
       own_filesystem: null,
       problems: [`media root ${ROOT} is not a directory: the read-only mount is missing`],
@@ -143,6 +156,7 @@ describe('probeMediaTarget — read_only is measured by a write that must fail',
         pub_readable: true,
         pub_markers: 3,
         web_traversable: true,
+        web_account: 'www-data',
         publication_dir: true,
         own_filesystem: true,
         problems: [],
@@ -239,7 +253,7 @@ describe('probeMediaTarget — the two facts the panel tells "nothing published"
       countFiles: async () => {
         throw errno('ENOENT');
       },
-      modeOf: async (path) => (path === ROOT ? 0o40755 : null),
+      statOf: async (path) => (path === ROOT || !path.startsWith(ROOT) ? { uid: 0, gid: 0, mode: 0o40755 } : null),
       deviceOf: async () => 2,
       ...over,
     });
@@ -350,63 +364,198 @@ describe('probeMediaTarget — pub/', () => {
   });
 });
 
-describe('probeMediaTarget — web_traversable (the web user must search every level down to pub/)', () => {
-  const dark = (path: string) =>
-    `${path} has no search bit for others (mode 750): the web server cannot stat the markers below it and the generated rules answer 404 for every media file`;
-
-  test('every level 0755 ⇒ true, no problem', async () => {
-    const probe = await probeMediaTarget({ mode: 'copy', root: ROOT }, fakeFs().fs);
-    expect(probe.web_traversable).toBe(true);
-    expect(probe.problems).toEqual([]);
-  });
-
-  test('a 0750 pub/ ⇒ false, the problem names pub/', async () => {
-    const pub = join(ROOT, PUB_DIR);
-    const { fs } = fakeFs({ modeOf: async path => (path === pub ? 0o40750 : 0o40755) });
-    const probe = await probeMediaTarget({ mode: 'copy', root: ROOT }, fs);
-    expect(probe.web_traversable).toBe(false);
-    expect(probe.problems).toEqual([dark(pub)]);
-  });
-
-  test('the FIRST dark level is named; an absent level ends the walk (deepest existing)', async () => {
-    const dot = join(ROOT, '.publication');
-    const { fs } = fakeFs({ modeOf: async path => (path === ROOT ? 0o40755 : path === dot ? 0o40750 : null) });
-    expect((await probeMediaTarget({ mode: 'copy', root: ROOT }, fs)).problems).toEqual([dark(dot)]);
-    const absent = fakeFs({ modeOf: async path => (path === ROOT ? 0o40755 : null) });
-    expect((await probeMediaTarget({ mode: 'copy', root: ROOT }, absent.fs)).web_traversable).toBe(true);
-  });
-
-  test('shared mode: a dark level is still false, but the line is ADVISORY (owner/group access not verified)', async () => {
-    const { fs } = fakeFs({
+// C10 (all VMs; C9 F4, C8 S1 F1): the web server's account must SEARCH every level from / down to
+// .publication/pub. The kernel's answer is computed from owner/group/mode, the access list and the
+// account's groups — the same question init asks as that account. The real cases: an access list
+// entry for www-data, and www-data in the directory's group (the C10 nginx host).
+describe('probeMediaTarget — web_traversable: the web server account through every level, as the kernel judges it', () => {
+  const HOME = '/home/ded_museo';
+  const MEDIA = `${HOME}/dedalo/media`;
+  const PUB = `${MEDIA}/${PUB_DIR}`;
+  /** A home 0750 ded_museo:ded_museo (uid/gid 1001) above a 0755 media tree, as the guided install leaves it. */
+  const homeTree = (over: Partial<ProbeFs> = {}) =>
+    fakeFs({
       createExclusive: async () => {
         throw errno('EROFS');
       },
-      modeOf: async path => (path === ROOT ? 0o40750 : 0o40755),
-    });
-    const probe = await probeMediaTarget({ mode: 'shared', root: ROOT }, fs);
-    expect(probe.web_traversable).toBe(false);
-    // C8 S1 F1: the line names the access list too (it went on saying "owner or group" after the
-    // operator had run init's setfacl lines), says THIS agent cannot tell, and who can. And it
-    // fits what the panel shows of a problem line (publication_hosts.ts PROBE_TEXT_MAX) with a
-    // root as long as a real one.
-    const line = `${ROOT} has no search bit for others (mode 750) (advisory: this agent cannot see an access list or a group that lets the web server in; 'provision init' checks it as the web server's account): if it cannot pass, every media file answers 404`;
-    expect(probe.problems).toEqual([line]);
-    expect(line.length - ROOT.length + '/home/dedalo/dev/dedalo/private/media/.publication/pub'.length).toBeLessThan(300);
+      statOf: async path => (path === HOME ? { uid: 1001, gid: 1001, mode: 0o40750 } : { uid: path.startsWith(HOME) ? 1001 : 0, gid: path.startsWith(HOME) ? 1001 : 0, mode: 0o40755 }),
+      ...over,
+    }).fs;
+  const lists = (entries: Record<string, Partial<AccessList>>) => async (paths: readonly string[]) => {
+    const map = new Map<string, AccessList>();
+    for (const path of paths) {
+      const base = path === HOME ? { userObj: 7, groupObj: 5, other: 0 } : { userObj: 7, groupObj: 5, other: 5 };
+      map.set(path, { mask: null, users: new Map(), groups: new Map(), ...base, ...entries[path] });
+    }
+    return map;
+  };
+  const refused = (path: string, why: string) =>
+    `${path} does not let the web server's account www-data pass (${why}): every media file answers 404 — grant it, as root: setfacl -m u:www-data:x ${path}`;
+
+  test('the home 0750 with nothing for www-data: false, the home named with the grant', async () => {
+    const probe = await probeMediaTarget({ mode: 'shared', root: MEDIA }, homeTree({ accessLists: lists({}) }));
+    expect(probe).toMatchObject({ web_traversable: false, web_account: 'www-data' });
+    expect(probe.problems).toEqual([refused(HOME, 'owner uid 1001, group gid 1001, mode 750')]);
   });
 
-  test('an uninspectable level is null, explained', async () => {
-    const { fs } = fakeFs({
-      modeOf: async () => {
-        throw errno('EACCES');
+  test('an access list entry user:www-data:--x on the home (the setfacl line init prints): true, no problem', async () => {
+    const probe = await probeMediaTarget(
+      { mode: 'shared', root: MEDIA },
+      homeTree({ accessLists: lists({ [HOME]: { users: new Map([[33, 1]]), mask: 5 } }) }),
+    );
+    expect(probe).toMatchObject({ web_traversable: true, web_account: 'www-data', problems: [] });
+  });
+
+  test('www-data in the home directory\'s group (ded_museo): true, no problem', async () => {
+    const probe = await probeMediaTarget(
+      { mode: 'shared', root: MEDIA },
+      homeTree({ webIdentity: async () => ({ ...WWW, gids: [33, 1001] }), accessLists: lists({}) }),
+    );
+    expect(probe).toMatchObject({ web_traversable: true, problems: [] });
+  });
+
+  test('a named-group entry for a group www-data holds: true; the mask can take it away again', async () => {
+    const inGroup = { webIdentity: async () => ({ ...WWW, gids: [33, 2000] }) };
+    const granted = homeTree({ ...inGroup, accessLists: lists({ [HOME]: { groups: new Map([[2000, 5]]), mask: 5 } }) });
+    expect((await probeMediaTarget({ mode: 'shared', root: MEDIA }, granted)).web_traversable).toBe(true);
+    const masked = homeTree({ ...inGroup, accessLists: lists({ [HOME]: { groups: new Map([[2000, 5]]), mask: 4 } }) });
+    const probe = await probeMediaTarget({ mode: 'shared', root: MEDIA }, masked);
+    expect(probe.web_traversable).toBe(false);
+    expect(probe.problems).toEqual([refused(HOME, 'owner uid 1001, group gid 1001, mode 750, with an access list')]);
+  });
+
+  test('a named user entry that CLOSES what "others" opens refuses (the kernel never falls through to others)', async () => {
+    const probe = await probeMediaTarget(
+      { mode: 'copy', root: MEDIA },
+      fakeFs({
+        accessLists: async paths =>
+          new Map(paths.map(path => [path, { userObj: 7, groupObj: 5, other: 5, mask: path === PUB ? 7 : null, users: new Map(path === PUB ? [[33, 4]] : []), groups: new Map() }])),
+      }).fs,
+    );
+    expect(probe.web_traversable).toBe(false);
+    expect(probe.problems[0]).toStartWith(`${PUB} does not let the web server's account www-data pass`);
+  });
+
+  test('every level from / down is judged, and nothing below the deepest that exists', async () => {
+    const asked: string[] = [];
+    const fs = fakeFs({
+      statOf: async path => {
+        asked.push(path);
+        return path === PUB ? null : { uid: 0, gid: 0, mode: 0o40755 };
       },
-    });
-    const probe = await probeMediaTarget({ mode: 'copy', root: ROOT }, fs);
-    expect(probe.web_traversable).toBeNull();
-    expect(probe.problems).toEqual([`web traversability of ${ROOT} cannot be measured (EACCES)`]);
+    }).fs;
+    expect((await probeMediaTarget({ mode: 'copy', root: MEDIA }, fs)).web_traversable).toBe(true);
+    expect(asked).toEqual(['/', '/home', HOME, `${HOME}/dedalo`, MEDIA, `${MEDIA}/.publication`, PUB]);
+  });
+
+  test('the levels are those of the REAL path (the kernel walks the resolved one)', async () => {
+    const asked: string[] = [];
+    const fs = fakeFs({
+      realpath: async () => '/data/media',
+      statOf: async path => {
+        asked.push(path);
+        return { uid: 0, gid: 0, mode: 0o40755 };
+      },
+    }).fs;
+    await probeMediaTarget({ mode: 'shared', root: MEDIA }, fs);
+    expect(asked).toEqual(['/', '/data', '/data/media', '/data/media/.publication', `/data/media/${PUB_DIR}`]);
+  });
+
+  test('no getfacl on the host: the bits judged for the account (owner / group / others), and the line says so', async () => {
+    const probe = await probeMediaTarget({ mode: 'shared', root: MEDIA }, homeTree());
+    expect(probe.web_traversable).toBe(false);
+    expect(probe.problems).toEqual([refused(HOME, 'owner uid 1001, group gid 1001, mode 750; getfacl is not installed: judged without access lists')]);
+    const grouped = await probeMediaTarget({ mode: 'shared', root: MEDIA }, homeTree({ webIdentity: async () => ({ ...WWW, gids: [33, 1001] }) }));
+    expect(grouped).toMatchObject({ web_traversable: true, problems: [] });
+  });
+
+  test('UNKNOWN only when a fact cannot be read: an access list unread, the account not in /etc/passwd, a stat refused', async () => {
+    const unread = await probeMediaTarget({ mode: 'shared', root: MEDIA }, homeTree({ accessLists: async () => new Map() }));
+    expect(unread).toMatchObject({ web_traversable: null, web_account: 'www-data' });
+    expect(unread.problems).toEqual([`the access list of / could not be read: whether the web server's account www-data passes it is not known`]);
+    const noAccount = await probeMediaTarget(
+      { mode: 'shared', root: MEDIA },
+      homeTree({ webIdentity: async () => ({ unknown: 'the web server\'s account www-data is not in /etc/passwd (x)', account: 'www-data' }) }),
+    );
+    expect(noAccount).toMatchObject({ web_traversable: null, web_account: 'www-data', problems: ['the web server\'s account www-data is not in /etc/passwd (x)'] });
+    const refusedStat = await probeMediaTarget({ mode: 'copy', root: ROOT }, fakeFs({ statOf: async () => { throw errno('EACCES'); } }).fs);
+    expect(refusedStat).toMatchObject({ web_traversable: null, problems: [`whether the web server reaches ${ROOT} cannot be measured (EACCES)`] });
+  });
+});
+
+describe('web_access — the pure parts', () => {
+  test('getfacl --numeric output, named entries and their #effective comments, an escaped name', () => {
+    const text = [
+      '# file: /home/ded\\040museo',
+      '# owner: 1001',
+      '# group: 1001',
+      '# flags: -s-',
+      'user::rwx',
+      'user:33:--x',
+      'group::r-x\t#effective:r--',
+      'group:2000:r-x\t\t#effective:r--',
+      'mask::r--',
+      'other::---',
+      'default:user::rwx',
+      '',
+      '# file: /',
+      'user::rwx',
+      'group::r-x',
+      'other::r-x',
+      '',
+    ].join('\n');
+    const parsed = parseAccessLists(text);
+    expect([...parsed.keys()]).toEqual(['/home/ded museo', '/']);
+    const home = parsed.get('/home/ded museo') as AccessList;
+    expect([home.userObj, home.groupObj, home.other, home.mask, [...home.users], [...home.groups]]).toEqual([7, 5, 0, 4, [[33, 1]], [[2000, 5]]]);
+    expect(parseAccessLists('# file: /x\nuser::rwz\ngroup::r-x\nother::r-x\n').size).toBe(0); // never half-read
+  });
+
+  test('the group database: primary group and every group listing the account', () => {
+    const passwd = 'root:x:0:0::/root:/bin/sh\nwww-data:x:33:33:www-data:/var/www:/usr/sbin/nologin\n';
+    const group = 'www-data:x:33:\nded_museo:x:1001:ded_museo,www-data\nother:x:5:wwwdata\n';
+    expect(identityOf('www-data', passwd, group)).toEqual({ account: 'www-data', uid: 33, gids: [33, 1001] });
+    expect(identityOf('nginx', passwd, group)).toBeNull();
+  });
+
+  test('the account: www-data on the Debian family, the server\'s own on EL', () => {
+    expect(webAccountFor('ID=ubuntu\nID_LIKE=debian\n', 'nginx')).toBe('www-data');
+    expect(webAccountFor('ID=debian\n', 'apache')).toBe('www-data');
+    expect(webAccountFor('ID="rhel"\nID_LIKE="fedora"\n', 'apache')).toBe('apache');
+    expect(webAccountFor('ID="almalinux"\nID_LIKE="rhel centos fedora"\n', 'nginx')).toBe('nginx');
+  });
+
+  test('mediaChain: / then every directory to the root, then the two marker levels', () => {
+    expect(mediaChain('/srv/m')).toEqual(['/', '/srv', '/srv/m', '/srv/m/.publication', '/srv/m/.publication/pub']);
+  });
+
+  test('permits: owner bits decide for the owner even when others would grant; root passes', () => {
+    const facts = { uid: 33, gid: 0, mode: 0o40075 };
+    expect(permits({ uid: 33, gids: [33] }, facts, null, SEARCH)).toBe(false);
+    expect(permits({ uid: 0, gids: [0] }, { uid: 5, gid: 5, mode: 0o40700 }, null, SEARCH)).toBe(true);
+  });
+
+  // The real reader, where the host has one (Linux CI: the acl package): an entry set by setfacl is
+  // read back and counted; without it the same directory refuses.
+  const SETFACL = '/usr/bin/setfacl';
+  test.if(existsSync(SETFACL) && existsSync('/usr/bin/getfacl'))('real setfacl/getfacl: a user entry with --x is counted (skipped without the acl tools)', async () => {
+    const dir = join(roots.stateRoot, 'media_probe_acl');
+    await mkdir(dir, { recursive: true });
+    await chmod(dir, 0o750);
+    const read = () => Bun.spawnSync(['/usr/bin/getfacl', '--absolute-names', '--numeric', '--', dir]).stdout.toString();
+    const who = { uid: 54321, gids: [54321] };
+    const facts = { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0, mode: 0o40750 };
+    expect(permits(who, facts, parseAccessLists(read()).get(dir) ?? null, SEARCH)).toBe(false);
+    expect(Bun.spawnSync([SETFACL, '-m', `u:${who.uid}:x`, dir]).exitCode).toBe(0);
+    expect(permits(who, facts, parseAccessLists(read()).get(dir) ?? null, SEARCH)).toBe(true);
   });
 });
 
 describe('nodeProbeFs — the real filesystem', () => {
+  // The real stat and realpath; the web server's account is the suite's own (it owns the scratch
+  // tree; Darwin has no www-data), no access lists (the real reader has its own leg below).
+  const ME_UID = process.getuid?.() ?? 0;
+  const asMe: ProbeFs = { ...nodeProbeFs, webIdentity: async () => ({ account: 'me', uid: ME_UID, gids: [process.getgid?.() ?? 0] }), accessLists: async () => null };
   // The real-fs cases create dirs by plain mkdir: pin the umask so a hardened runner (0027,
   // 0077) does not turn a "healthy" fixture dark. Restored whatever the test did.
   let savedUmask = 0o022;
@@ -424,7 +573,7 @@ describe('nodeProbeFs — the real filesystem', () => {
     await writeFile(join(root, PUB_DIR, 'test3_2'), '');
     await mkdir(join(root, PUB_DIR, 'not_a_marker'));
 
-    const probe = await probeMediaTarget({ mode: 'copy', root }, nodeProbeFs);
+    const probe = await probeMediaTarget({ mode: 'copy', root }, asMe);
 
     expect(probe).toEqual({
       mode: 'copy',
@@ -434,6 +583,7 @@ describe('nodeProbeFs — the real filesystem', () => {
       pub_readable: true,
       pub_markers: 2,
       web_traversable: true,
+      web_account: 'me',
       publication_dir: true,
       // A scratch directory of the suite: on the device of its parent, nothing mounted on it.
       own_filesystem: false,
@@ -442,15 +592,20 @@ describe('nodeProbeFs — the real filesystem', () => {
     expect((await readdir(root)).filter((name) => name.startsWith(PROBE_FILE_PREFIX))).toEqual([]);
   });
 
-  test('a real 0750 pub/ is not web-traversable and is named', async () => {
+  test('a real pub/ its owner cannot search (0650) refuses the owner and is named; the levels above pass', async () => {
     const root = join(roots.stateRoot, 'media_probe_dark');
     await mkdir(join(root, PUB_DIR), { recursive: true });
-    await chmod(join(root, PUB_DIR), 0o750);
-    const probe = await probeMediaTarget({ mode: 'copy', root }, nodeProbeFs);
-    expect(probe.web_traversable).toBe(false);
-    expect(probe.problems).toEqual([
-      `${join(root, PUB_DIR)} has no search bit for others (mode 750): the web server cannot stat the markers below it and the generated rules answer 404 for every media file`,
-    ]);
+    await chmod(join(root, PUB_DIR), 0o650);
+    try {
+      const probe = await probeMediaTarget({ mode: 'copy', root }, asMe);
+      expect(probe.web_traversable).toBe(false);
+      const pub = join(realpathSync(root), PUB_DIR);
+      expect(probe.problems.filter(line => line.includes('does not let'))).toEqual([
+        `${pub} does not let the web server's account me pass (owner uid ${ME_UID}, group gid ${process.getgid?.() ?? 0}, mode 650; getfacl is not installed: judged without access lists): every media file answers 404 — grant it, as root: setfacl -m u:me:x ${pub}`,
+      ]);
+    } finally {
+      await chmod(join(root, PUB_DIR), 0o755);
+    }
   });
 
   test('a missing root and a path through a file are both "not a directory"', async () => {

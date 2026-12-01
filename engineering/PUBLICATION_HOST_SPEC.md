@@ -312,15 +312,16 @@ then be enough to drive the host. With mTLS it is useless without the engine's c
   build tail) is `blocked`, as is a value not shaped like a Bun version (`malformed`); an
   unreachable or unproved agent (`status_unavailable`), an empty value (`not_reported`) and
   an unpinned work host (`unpinned`) are `unknown`. `media_web_traversable` reads the probe's
-  `web_traversable` (§6): `false` in COPY mode is `blocked` `not_web_traversable` (the agent
-  owns those levels; a dir dark to the web server's user makes every published file 404
-  while the agent itself reads it fine); `false` in SHARED mode is `unknown`
-  `unverified_owner_group` (the read-only export is the work host's, and the web user may
-  reach it as its owner, through its group or through an access list, none of which o+x shows
-  and none of which the unprivileged agent can read) — turned `ok` `proven_by_public_gate` by
-  `attachProbe` while the public-URL probe (§7) holds a fresh `ok`: a published file fetched
-  through the web server was reached by that very identity; `null` on a serving host is
-  `unknown` `unmeasured`, mode `none` is `ok`. `media_mount` of a SHARED host that lists its
+  `web_traversable` (§6): `false` is `blocked` `not_web_traversable` in BOTH modes (the agent
+  computes the kernel's discretionary answer for the web server's account — owner, group, mode
+  and access list of each level, the account's groups — so a level that refuses that account
+  makes every published file 404 while the agent itself may read it fine; WC-2026-12-01-
+  publication-host-web-access-computed retired the shared-mode `unknown`
+  `unverified_owner_group`); `null` on a serving host is `unknown` `unmeasured` (root absent, or
+  a fact the agent could not read: an access list, an account the group database files do not
+  list) — turned `ok` `proven_by_public_gate` by `attachProbe` while the public-URL probe (§7)
+  holds a fresh `ok`: a published file fetched through the web server was reached by that very
+  identity; mode `none` is `ok`. `media_mount` of a SHARED host that lists its
   store and counts no marker is decided WITH THE WORK SYSTEM'S OWN STORE (review febefad040 F3;
   `HostStatusInput.workStore`, read once per panel by `media/protection.ts markerStoreFacts`):
   zero markers is what a host nothing was published to answers and exactly what an unmounted
@@ -817,7 +818,7 @@ are spelled out one per API (the copy-mode media path travels in the query of
 |---|---|---|
 | (pairing) | `GET /health` | liveness + `instance_fingerprint` (§2.3); unauthenticated |
 | `status` | `GET /v1/status` | agent + Bun version, platform, fingerprint, per-API `current`/`previous` release, applied rule hash, media probe, state-root free bytes |
-| `media.probe` | `GET /v1/media/probe` | mount present, read-only, `pub/` readable (as the agent), `web_traversable` (every dir from the media root to `.publication/pub` grants o+x, so the web server can stat a marker: `false` = a dark dir, with a `problems[]` line naming it — in copy mode every published file 404s; in shared mode the line is advisory, owner/group access not verified; `null` = not measured — mode `none`, root absent; mode bits only, ACLs/SELinux are not judged), marker count, `publication_dir` (`<root>/.publication` is a directory) and `own_filesystem` (the root is on another device than its parent directory — `st_dev`, not the mount table: the agent's unit runs in its own mount namespace, where systemd binds the paths it grants, so the root is a mount point there whatever is mounted on the host, while a bind keeps the device of what it binds). The agent judges neither of the last two: they are the facts the panel's `media_mount` needs (§2.3). The engine REQUIRES every field: a probe or status from an agent that predates one is unreadable (`agent_client.ts isMediaProbe`) — engine and agent ship from one tree, no skew window is carried (TS-era beta) |
+| `media.probe` | `GET /v1/media/probe` | mount present, read-only, `pub/` readable (as the agent), `web_traversable` and `web_account` (the web server's account — www-data on Debian/Ubuntu, else `apache`/`nginx` — may SEARCH every directory from `/` down to `.publication/pub` of the media root's real path, so it can stat a marker: the agent computes the kernel's discretionary answer from each level's owner, group, mode and POSIX access list — `getfacl`, the exec door's `mediaAccessLists`, confined to exactly that chain — and the account's uid and groups from /etc/passwd and /etc/group (`src/media/web_access.ts`); without getfacl installed the mode bits are the list, said in the line. `false` = a level refuses the account, with a `problems[]` line naming it and the `setfacl` that grants it — every published file 404s; `null` = not measured — mode `none`, root absent, an access list or the account could not be read, said in `problems[]`; SELinux labels the web server's domain, not its account, and is not judged), marker count, `publication_dir` (`<root>/.publication` is a directory) and `own_filesystem` (the root is on another device than its parent directory — `st_dev`, not the mount table: the agent's unit runs in its own mount namespace, where systemd binds the paths it grants, so the root is a mount point there whatever is mounted on the host, while a bind keeps the device of what it binds). The agent judges neither of the last two: they are the facts the panel's `media_mount` needs (§2.3). The engine REQUIRES every field: a probe or status from an agent that predates one is unreadable (`agent_client.ts isMediaProbe`) — engine and agent ship from one tree, no skew window is carried (TS-era beta) |
 | `rules.apply {server, text, hash}` | `POST /v1/rules/apply` | write the include, `configtest`, reload; on a failed configtest restore the previous file, re-run configtest, never reload |
 | `rules.map {text, hash}` | `POST /v1/rules/map` | nginx only (§9.7). Validate the pushed http{} map against the closed map grammar, write THIS instance's contribution (one envelope) into the host-wide sticky `contrib/` store, start the root map renderer (`dedalo-pubhost-map.service`) and answer from its `result.json`: `{hash, host_hash, contributions, reloaded}`. The agent never writes the live map. `map_unmanaged` (409) when the host's `web.nginx_map` is `none`; `server_mismatch` on apache |
 | `release.install {api: v1, release, sha256, bundle}` | `POST /v1/releases/v1` | §3 install of a v1 release; the bundle is the request body; a release the host already holds is promoted with NO body (D9: recorded sha = `X-Bundle-Sha256`, body unread) — an absent body (`Content-Length: 0`, `req.body === null`) is refused `body_invalid` only when the release must be staged |

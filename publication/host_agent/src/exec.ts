@@ -1,5 +1,5 @@
 /**
- * THE ONLY SPAWNER. Every child process the agent starts is one of the six named
+ * THE ONLY SPAWNER. Every child process the agent starts is one of the eight named
  * commands below; no exported function takes a free argv. tests/exec.test.ts fails when
  * any other file under src/ spawns. Four more closed sets follow, none reached by a route:
  * rendererExec() (the root host-map oneshot, spec §13.5), fapolicydExec() (provision apply's
@@ -38,6 +38,7 @@ import { basename, dirname, join, sep } from 'node:path';
 import type { AgentConfig } from './config';
 import { ConflictError, HostActionFailedError, ValidationError } from './errors';
 import { PUBLICATION_API_DIR } from './instance/roots';
+import { mediaChain } from './media/web_access';
 import { rootProgramProblem } from './provision/root_program';
 import type {
   AccessRequest,
@@ -134,7 +135,18 @@ export interface Exec {
    * renders the host-wide nginx map from every contribution; polkit grants exactly this pair.
    */
   startHostMap(): Promise<ExecResult>;
+  /**
+   * C10 (all VMs): `getfacl --absolute-names --numeric -- <path>…` — the access lists the media
+   * probe needs to compute what the kernel answers the web server's account (media/web_access.ts).
+   * Only paths of the configured media root's chain (web_access.ts mediaChain of its real path):
+   * no route passes a path. null: getfacl is not installed (the `acl` package, which setfacl is
+   * part of, is absent — so no access list was set with it).
+   */
+  mediaAccessLists(paths: readonly string[]): Promise<ExecResult | null>;
 }
+
+/** The access-list reader (the `acl` package, the same path on Debian, Ubuntu and EL). */
+export const GETFACL = '/usr/bin/getfacl';
 
 export const SUDO = '/usr/bin/sudo';
 export const SYSTEMCTL = '/usr/bin/systemctl';
@@ -201,7 +213,7 @@ function realOrRefuse(path: string, what: string): string {
   }
 }
 
-/** The six named commands, bound to one configuration and one spawner. */
+/** The eight named commands, bound to one configuration and one spawner. */
 export function createExec(cfg: AgentConfig, spawner: Spawner = bunSpawner): Exec {
   const env = (): Record<string, string> => ({ PATH: CHILD_PATH, LANG: 'C' });
   return {
@@ -272,6 +284,18 @@ export function createExec(cfg: AgentConfig, spawner: Spawner = bunSpawner): Exe
           stopped = true;
         },
       };
+    },
+    mediaAccessLists: async paths => {
+      if (cfg.MEDIA_MODE === 'none' || cfg.MEDIA_ROOT === undefined) {
+        throw new ValidationError('mediaAccessLists refuses: this host has no media root.');
+      }
+      const allowed = new Set(mediaChain(realOrRefuse(cfg.MEDIA_ROOT, 'MEDIA_ROOT')));
+      for (const path of paths) {
+        if (!allowed.has(path)) throw new ValidationError(`mediaAccessLists refuses '${path}': it is not a directory of the media root's chain.`);
+      }
+      if (paths.length === 0) throw new ValidationError('mediaAccessLists refuses: no path.');
+      if (!existsSync(GETFACL)) return null;
+      return spawner.run([GETFACL, '--absolute-names', '--numeric', '--', ...paths], { env: env() });
     },
     v2ScratchStopOrphans: async () => {
       const prefix = `${cfg.V2_UNIT}${V2_SCRATCH_TEMPLATE_SUFFIX}`;

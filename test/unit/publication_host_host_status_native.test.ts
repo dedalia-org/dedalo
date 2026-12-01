@@ -86,6 +86,7 @@ function agentStatus(patch: StatusPatch = {}): AgentStatus {
 			read_only: true,
 			pub_readable: true,
 			web_traversable: true,
+			web_account: 'www-data',
 			publication_dir: true,
 			own_filesystem: true,
 			pub_markers: 3,
@@ -495,14 +496,29 @@ describe('media', () => {
 		expect(checks.every((entry) => entry.state === 'ok')).toBe(false);
 	});
 
-	test('a SHARED root without o+x is unknown, not blocked: the web user may reach the export as its owner or group, which the probe cannot see', () => {
+	// C10 (all three VMs, C9 F4): the agent now computes the kernel's answer for the web server's
+	// account (ACL, groups) — a SHARED `false` is that answer, not a guess: blocked, as in copy mode.
+	test('a SHARED tree the web server\'s account cannot pass (web_traversable false) is blocked: every file 404s', () => {
 		const shared = { mode: 'shared' as const, read_only: true, web_traversable: false };
 		const checks = buildHostChecks(withStatus({ media: shared }));
 		expect(byId(checks).media_web_traversable).toEqual({
-			state: 'unknown',
-			detail: 'unverified_owner_group',
+			state: 'blocked',
+			detail: 'not_web_traversable',
 		});
-		expect(checks.some((entry) => entry.state === 'blocked')).toBe(false);
+	});
+
+	test('the retired detail unverified_owner_group is never produced, in any mode', () => {
+		for (const mode of ['shared', 'copy'] as const)
+			for (const web_traversable of [true, false, null]) {
+				const row = checkOf(
+					withStatus({ media: { mode, read_only: mode === 'shared', web_traversable } }),
+					'media_web_traversable',
+				);
+				expect(row.detail).not.toBe('unverified_owner_group');
+				expect(row.state).toBe(
+					web_traversable === true ? 'ok' : web_traversable === false ? 'blocked' : 'unknown',
+				);
+			}
 	});
 
 	test('a traversable tree is ok, an unmeasured one unknown', () => {

@@ -123,6 +123,7 @@ function mediaBody(state: State) {
 		read_only: state.mode === 'none' ? null : state.mode === 'shared',
 		pub_readable: state.mode !== 'none',
 		web_traversable: state.mode !== 'none' ? true : null,
+		web_account: state.mode !== 'none' ? 'www-data' : null,
 		publication_dir: true,
 		own_filesystem: true,
 		pub_markers: state.markers.size,

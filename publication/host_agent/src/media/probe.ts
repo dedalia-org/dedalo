@@ -32,18 +32,18 @@
  *   binds the paths it grants — the root is a "mount point" there whether or not anything is
  *   mounted on the host, but a bind keeps the device of what it binds. The panel
  *   (host_status.ts) compares with the work system's own store.
- * - web_traversable: pub_readable is measured AS THE AGENT, so it cannot see what the web
- *   server sees. The rules stat `.publication/pub/<key>` as the web user, who is not the
- *   agent and not in its group: every level root → `.publication` → `pub` (down to the deepest
- *   that exists) needs the search bit for OTHERS (o+x), or every media file 404s (T0-6: dirs
- *   minted 0750 under the unit's UMask=0027). false names the FIRST dark level — a fault in
- *   copy mode (the agent owns those levels); ADVISORY in shared mode (the web user may reach
- *   the work host's export as its owner, through its group or through an access list — none of
- *   which these bits show). A mode-bit check, not an identity switch — the agent is an
- *   unprivileged, sandboxed account: ACLs and SELinux labels are not measured here. Who CAN
- *   tell: `provision init` (root: it asks the kernel as the web server's account), and the web
- *   server itself — the work system's panel turns the advisory `false` into OK once its public
- *   gate probe fetched a published file (host_status.ts provenByPublicGate).
+ * - web_traversable / web_account: pub_readable is measured AS THE AGENT, so it cannot see what
+ *   the web server sees. The rules stat `.publication/pub/<key>` as the web server's account: it
+ *   must SEARCH every directory from `/` down to `.publication/pub` (the deepest that exists), or
+ *   every media file 404s. The agent cannot switch identity, but every fact the kernel decides by
+ *   is readable to it — each level's owner, group and mode, its access list (getfacl, through the
+ *   exec door), and the account's uid and groups — so the kernel's answer is COMPUTED
+ *   (web_access.ts), the same question `provision init` asks as that account (C10, all VMs: the
+ *   old o+x-only reading stayed false/UNKNOWN after the setfacl lines init printed, and with the
+ *   web account in the directory's group). false names the first level it cannot pass, why, and
+ *   the grant; null only when a fact cannot be read (the account not in /etc/passwd, an access
+ *   list unread), said. No getfacl on the host: no `acl` package, so no access list was set with
+ *   setfacl — the bits are judged for the account (owner / group / others), and the line says so.
  *
  * Expectation by mode: `shared` (§5.1) must be read-only — a writable export lets the
  * publication host rewrite the work host's media; `copy` (§5.2) must be writable — the agent
@@ -55,10 +55,12 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { opendir, stat, unlink } from 'node:fs/promises';
+import { opendir, readFile, realpath, stat, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { config } from '../config';
+import { exec } from '../exec';
 import { PRIVATE_FILE_MODE, createFileExact } from './fs_modes';
+import { type AccessList, type FileFacts, type WebIdentity, SEARCH, identityOf, mediaChain, parseAccessLists, permits, webAccountFor, whyRefused } from './web_access';
 
 export interface MediaProbe {
   mode: 'shared' | 'copy' | 'none';
@@ -67,8 +69,10 @@ export interface MediaProbe {
   read_only: boolean | null;
   pub_readable: boolean | null;
   pub_markers: number | null;
-  /** Every level root → `.publication/pub` (deepest existing) has o+x; null when unmeasured. */
+  /** The web server's account passes every level `/` → `.publication/pub` (deepest existing); null when unmeasured. */
   web_traversable: boolean | null;
+  /** The account web_traversable was judged for (www-data, apache, nginx); null when not judged. */
+  web_account: string | null;
   /** `<root>/.publication` is a directory; null when unmeasured (mode none, root absent, or it cannot be inspected). */
   publication_dir: boolean | null;
   /** The root is on another device than its parent directory: a filesystem is mounted there. null when unmeasured. */
@@ -83,7 +87,7 @@ export interface ProbeTarget {
   root: string | null;
 }
 
-/** The six filesystem questions the probe asks — nothing else is reachable through it. */
+/** The filesystem questions the probe asks — nothing else is reachable through it. */
 export interface ProbeFs {
   /** true for a directory; false for ENOENT/ENOTDIR/not-a-directory; throws on any other errno. */
   isDirectory(path: string): Promise<boolean>;
@@ -92,8 +96,14 @@ export interface ProbeFs {
   remove(path: string): Promise<void>;
   /** Regular files directly inside `dir` (subdirectories are not markers). */
   countFiles(dir: string): Promise<number>;
-  /** st_mode of `path` (stat: the web server follows links too); null for ENOENT/ENOTDIR. */
-  modeOf(path: string): Promise<number | null>;
+  /** owner, group and st_mode of `path` (stat: the web server follows links too); null for ENOENT/ENOTDIR. */
+  statOf(path: string): Promise<FileFacts | null>;
+  /** The real path of `path`. */
+  realpath(path: string): Promise<string>;
+  /** The web server's account (group database files); `unknown` says why it cannot be judged. */
+  webIdentity(): Promise<WebIdentity | { readonly unknown: string; readonly account: string | null }>;
+  /** The access lists of `paths` (getfacl); null: getfacl is not installed. A path missing from the map was not read. */
+  accessLists(paths: readonly string[]): Promise<ReadonlyMap<string, AccessList> | null>;
   /** st_dev of `path` (stat); null for ENOENT/ENOTDIR. */
   deviceOf(path: string): Promise<number | null>;
 }
@@ -132,14 +142,25 @@ export const nodeProbeFs: ProbeFs = {
     }
     return count;
   },
-  async modeOf(path) {
+  async statOf(path) {
     try {
-      return (await stat(path)).mode;
+      const facts = await stat(path);
+      return { uid: facts.uid, gid: facts.gid, mode: facts.mode };
     } catch (error) {
       const code = errorCode(error);
       if (code === 'ENOENT' || code === 'ENOTDIR') return null;
       throw error;
     }
+  },
+  realpath: path => realpath(path),
+  async webIdentity() {
+    const account = webAccountFor(await readFile('/etc/os-release', 'utf8'), config.WEB_SERVER);
+    const identity = identityOf(account, await readFile('/etc/passwd', 'utf8'), await readFile('/etc/group', 'utf8'));
+    return identity ?? { unknown: `the web server's account ${account} is not in /etc/passwd (an account from another directory service cannot be judged here)`, account };
+  },
+  async accessLists(paths) {
+    const result = await exec().mediaAccessLists(paths);
+    return result === null ? null : parseAccessLists(result.stdout);
   },
   async deviceOf(path) {
     try {
@@ -172,46 +193,45 @@ async function probeReadOnly(root: string, fs: ProbeFs, problems: string[]): Pro
   return false;
 }
 
-/** The first level root → `.publication` → `pub` without o+x; null when all (that exist) have it. */
-async function firstDarkLevel(root: string, fs: ProbeFs): Promise<{ path: string; mode: number } | null> {
-  for (const path of [root, join(root, '.publication'), join(root, PUB_DIR)]) {
-    const mode = await fs.modeOf(path);
-    if (mode === null) return null;
-    if ((mode & 0o001) === 0) return { path, mode };
-  }
-  return null;
-}
-
-/**
- * Copy mode: the agent owns these levels and the web user is "others" — a dark level is a
- * fault. Shared mode: the export is the work host's and the web user may reach it as its
- * owner or group, which mode bits for others cannot tell — the line is ADVISORY.
- */
-function darkLevelProblem(mode: MediaMode, path: string, bits: number): string {
-  const head = `${path} has no search bit for others (mode ${(bits & 0o777).toString(8)})`;
-  if (mode === 'copy') {
-    return `${head}: the web server cannot stat the markers below it and the generated rules answer 404 for every media file`;
-  }
-  // C8 S1 F1: the old line named "owner or group" only, and went on saying so after the operator
-  // had run the setfacl lines init printed — an access list is the third way in, and none of the
-  // three shows in the bits this unprivileged agent can read. It says who CAN tell. Kept short:
-  // the panel shows 300 characters of a problem line.
+/** What stands where the web server's account stops: the problem line (kept short: the panel shows 300 characters). */
+function refusedLine(who: WebIdentity, path: string, facts: FileFacts, list: AccessList | null, listsRead: boolean): string {
+  const judged = listsRead ? '' : '; getfacl is not installed: judged without access lists';
   return (
-    `${head} (advisory: this agent cannot see an access list or a group that lets the web server in; ` +
-    `'provision init' checks it as the web server's account): if it cannot pass, every media file answers 404`
+    `${path} does not let the web server's account ${who.account} pass (${whyRefused(who, facts, list)}${judged}): ` +
+    `every media file answers 404 — grant it, as root: setfacl -m u:${who.account}:x ${path}`
   );
 }
 
-async function probeTraversable(target: ProbeTarget & { root: string }, fs: ProbeFs, problems: string[]): Promise<boolean | null> {
-  const root = target.root;
+/** The web server's account through every level `/` → `.publication/pub` (see the header). */
+async function probeWebAccess(root: string, fs: ProbeFs, problems: string[]): Promise<{ web_traversable: boolean | null; web_account: string | null }> {
   try {
-    const dark = await firstDarkLevel(root, fs);
-    if (dark === null) return true;
-    problems.push(darkLevelProblem(target.mode, dark.path, dark.mode));
-    return false;
+    const who = await fs.webIdentity();
+    if ('unknown' in who) {
+      problems.push(who.unknown);
+      return { web_traversable: null, web_account: who.account };
+    }
+    const levels: { path: string; facts: FileFacts }[] = [];
+    for (const path of mediaChain(await fs.realpath(root))) {
+      const facts = await fs.statOf(path);
+      if (facts === null) break;
+      levels.push({ path, facts });
+    }
+    const lists = await fs.accessLists(levels.map(level => level.path));
+    for (const { path, facts } of levels) {
+      const list = lists === null ? null : lists.get(path);
+      if (list === undefined) {
+        problems.push(`the access list of ${path} could not be read: whether the web server's account ${who.account} passes it is not known`);
+        return { web_traversable: null, web_account: who.account };
+      }
+      if (!permits(who, facts, list, SEARCH)) {
+        problems.push(refusedLine(who, path, facts, list, lists !== null));
+        return { web_traversable: false, web_account: who.account };
+      }
+    }
+    return { web_traversable: true, web_account: who.account };
   } catch (error) {
-    problems.push(`web traversability of ${root} cannot be measured (${errorCode(error)})`);
-    return null;
+    problems.push(`whether the web server reaches ${root} cannot be measured (${errorCode(error)})`);
+    return { web_traversable: null, web_account: null };
   }
 }
 
@@ -238,7 +258,7 @@ async function probeOwnFilesystem(root: string, fs: ProbeFs): Promise<boolean | 
 
 export async function probeMediaTarget(target: ProbeTarget, fs: ProbeFs): Promise<MediaProbe> {
   const problems: string[] = [];
-  const unmeasured = { read_only: null, pub_readable: null, pub_markers: null, web_traversable: null, publication_dir: null, own_filesystem: null } as const;
+  const unmeasured = { read_only: null, pub_readable: null, pub_markers: null, web_traversable: null, web_account: null, publication_dir: null, own_filesystem: null } as const;
 
   if (target.mode === 'none') {
     return { mode: 'none', root: null, present: false, ...unmeasured, problems };
@@ -292,10 +312,10 @@ export async function probeMediaTarget(target: ProbeTarget, fs: ProbeFs): Promis
     }
   }
 
-  const web_traversable = await probeTraversable({ mode: target.mode, root }, fs, problems);
+  const { web_traversable, web_account } = await probeWebAccess(root, fs, problems);
   const publication_dir = await probePublicationDir(root, fs, problems);
   const own_filesystem = await probeOwnFilesystem(root, fs);
-  return { mode: target.mode, root, present: true, read_only, pub_readable, pub_markers, web_traversable, publication_dir, own_filesystem, problems };
+  return { mode: target.mode, root, present: true, read_only, pub_readable, pub_markers, web_traversable, web_account, publication_dir, own_filesystem, problems };
 }
 
 /** The configured media root, probed with the real filesystem. No route passes a path. */

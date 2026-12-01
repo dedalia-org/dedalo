@@ -100,6 +100,9 @@ function install(options: { server?: 'apache' | 'nginx'; mode?: 'conf_d' | 'none
     },
   };
   const exec: Exec = {
+    mediaAccessLists: async () => {
+      throw new Error('rules.map never reads a media access list');
+    },
     webConfigtest: async () => {
       throw new Error('rules.map never runs the agent configtest');
     },
