@@ -4396,27 +4396,79 @@ describe('`provision init --questions`: every question this host would be asked,
     expect(hostMutations(w)).toHaveLength(before);
   });
 
-  // C10 S2 F3: no service runs Dédalo; one run added ded_museo to the group and said to start Dédalo
-  // again from a new login — a LATER run converged and said nothing, the panel stayed "unreachable".
-  test('C10 S2 F3: a later converging run says the restart again, and why init cannot see it; the joining run says it once', async () => {
+  // C10 S2 F3 → C11 S1#2/S2#1: no service runs Dédalo. One run adds ded_museo to the group and says
+  // to start Dédalo again from a new login. Every later run said "it has no process of Dédalo it
+  // can name; until it is, the panel shows this host as unreachable" — beside a Dédalo restarted
+  // WITH the group (Groups: 984 989) and a panel saying Reachable OK. Now it reads the processes.
+  const CHECKOUT = PANEL_ONE_MACHINE_DRAFT.work.checkout;
+  async function joinedThenRerun(between: (w: World) => void, before: (w: World) => void = () => {}): Promise<World> {
     const w = referenceHost();
+    before(w);
     w.prompter = scriptedPrompter({ confirm: true, choices: { 'account.engine_group': SCRIPTED_ENTER, [vhostId(w)]: 'act', 'home.root': 'act' } });
     expect(await init(w, firstRun(w, PANEL_ONE_MACHINE_DRAFT as DraftDeclaration))).toBe(EXIT.OK);
-    const restart = restartByHandLine('ded_museo', 'ded_museo_pubagent');
-    // The joining run: its outcome line says it; the last screen does not repeat it as "an earlier run".
-    expect(w.out.some(line => line.includes(restart))).toBe(true);
-    expect(w.out.join('\n')).not.toContain('an earlier run of init');
+    // The joining run: its outcome line says it; its last screen adds nothing about an earlier run.
+    expect(w.out.some(line => line.includes(restartByHandLine('ded_museo', 'ded_museo_pubagent')))).toBe(true);
+    expect(w.out.join('\n')).not.toContain('Dédalo and the group');
+    between(w);
     seedSource(w.host);
     w.out.length = 0;
     w.prompter = scriptedPrompter({});
     expect(await init(w, firstRun(w, PANEL_ONE_MACHINE_DRAFT as DraftDeclaration))).toBe(EXIT.OK);
+    expect(w.out).toContain("provision init: instance 'test' is right; nothing was changed");
+    // Never a claim about the panel: init does not read it.
+    expect(w.out.join('\n')).not.toMatch(/panel shows this host as unreachable|no process of Dédalo it can name/);
+    return w;
+  }
+  const restartLine = `  ${restartByHandLine('ded_museo', 'ded_museo_pubagent')}`;
+  /** The last screen's lines about Dédalo and the group, from the converged line on. */
+  const restartPart = (w: World) => {
     const end = w.out.slice(w.out.indexOf("provision init: instance 'test' is right; nothing was changed"));
-    const at = end.findIndex(line => line.startsWith('Dédalo and the group ded_museo_pubagent: an earlier run of init ('));
-    expect(at).toBeGreaterThan(-1);
-    expect(end[at]).toContain('init cannot see whether Dédalo was started again since');
-    expect(end[at + 1]).toBe(`  ${restart}`);
-    // Before the next step (the pairing), which stays last.
-    expect(end.findIndex(line => line.startsWith('Pairing: '))).toBeGreaterThan(at);
+    const at = end.findIndex(line => /^Dédalo (and the group|runs without the group)/.test(line));
+    if (at >= 0) expect(end.findIndex(line => line.startsWith('Pairing: '))).toBeGreaterThan(at);
+    return at < 0 ? [] : end.slice(at, at + 2);
+  };
+
+  test('C11 S2#1: Dédalo restarted from a new login (its process holds the group) — nothing is said', async () => {
+    let old = 0;
+    const w = await joinedThenRerun(
+      w => {
+        // The operator stops it and starts it again from a new login: the new process has the group.
+        w.host.stopProcess(old);
+        w.host.startDraftProcess('ded_museo', 1500, CHECKOUT);
+      },
+      w => {
+        old = w.host.startDraftProcess('ded_museo', 1500, CHECKOUT);
+      },
+    );
+    expect(restartPart(w)).toEqual([]);
+  });
+
+  test('C11 S2#1: Dédalo still runs as started before the join — the pid, and the restart text', async () => {
+    let old = 0;
+    const w = await joinedThenRerun(() => {}, w => {
+      old = w.host.startDraftProcess('ded_museo', 1500, CHECKOUT);
+      // A shell of the account in the checkout is not Dédalo (Name bash): never judged.
+      w.host.startDraftProcess('ded_museo', 1500, CHECKOUT, 'bash');
+    });
+    expect(restartPart(w)).toEqual([
+      `Dédalo runs without the group ded_museo_pubagent: its process ${old} (ded_museo, in ${CHECKOUT}) was started before ded_museo joined it, and cannot reach the publication agent.`,
+      restartLine,
+    ]);
+  });
+
+  test('C11 S2#1: no running Dédalo found — says exactly what was looked for; /proc unreadable — says so', async () => {
+    const none = await joinedThenRerun(w => {
+      w.host.seedDir('/proc');
+      w.host.startDraftProcess('other', 1600, CHECKOUT); // another account's bun there: not ded_museo's
+      w.host.startDraftProcess('ded_museo', 1500, '/tmp'); // ded_museo's bun elsewhere: not this checkout
+    });
+    const [said, line] = restartPart(none);
+    expect(said).toMatch(/^Dédalo and the group ded_museo_pubagent: an earlier run of init \(\S+\) added ded_museo to ded_museo_pubagent\. init found no running Dédalo of ded_museo \(a bun process of ded_museo working in \/home\/dedalo\/v7\/master_dedalo\)/);
+    expect(line).toBe(restartLine);
+    const unread = await joinedThenRerun(w => {
+      w.host.entries.delete('/proc'); // the listing fails
+    });
+    expect(restartPart(unread)[0]).toContain("init could not read this server's processes (/proc), so it cannot tell whether Dédalo was started again since");
   });
 
   // Review C10-3 §2: the owed restart is said only while the group item is RIGHT. A later run that

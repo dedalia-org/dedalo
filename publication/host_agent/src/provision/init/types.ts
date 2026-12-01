@@ -221,6 +221,20 @@ export interface WorkUnit {
    * draft's work block (no unit, so no process init can name).
    */
   readonly processGroups?: readonly number[] | null;
+  /**
+   * The draft's work system only (no unit, so no MainPID): its RUNNING processes, found in /proc —
+   * every pid whose status names the account (effective uid) and the draft's bun (Name), and whose
+   * working directory resolves to the checkout — with the gids each holds (C11 S1#2/S2#1: init
+   * said "no process of Dédalo it can name" beside a Dédalo restarted with the group). null = /proc
+   * could not be listed; absent = not looked at (a unit's work system).
+   */
+  readonly processes?: readonly WorkProcess[] | null;
+}
+
+/** One running process of a work system no unit runs (WorkUnit.processes). */
+export interface WorkProcess {
+  readonly pid: number;
+  readonly groups: readonly number[];
 }
 
 export type SelinuxMode = 'absent' | 'disabled' | 'permissive' | 'enforcing';

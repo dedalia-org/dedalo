@@ -26,7 +26,7 @@
  * I/O: imports anything but src/config.ts (init/* never does).
  */
 import { readdirSync, realpathSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import {
   contributionOf,
   isMapRefusal,
@@ -81,6 +81,7 @@ import {
   parseNsswitch,
   parsePasswd,
   parseStatusGroups,
+  parseStatusIdentity,
   sssdHasDomains,
 } from './parse/accounts';
 import {
@@ -167,6 +168,7 @@ import type {
   SecretFileMeta,
   UnitSandbox,
   Vhost,
+  WorkProcess,
   WorkUnit,
 } from './types';
 import { DRAFT_WORK_UNIT } from './types';
@@ -1107,10 +1109,39 @@ function observeWork(
         privateDir,
         privateUid: ownerOf(fs, privateDir),
         fragmentPending,
+        processes: draftWorkProcesses(ports, primary?.uid ?? null, work.bun, work.checkout),
       }),
     );
   }
   return out;
+}
+
+/** The comm a process gets from an executable: its basename, truncated by the kernel to 15 bytes. */
+const COMM_MAX = 15;
+
+/**
+ * The running processes of a work system no unit runs (WorkUnit.processes): /proc listed, each
+ * pid's status read through the allowlisted door — the account (effective uid) and the draft's bun
+ * (Name) — and its working directory resolved: the checkout. A shell of the account sitting in the
+ * checkout is not Dédalo (its Name is not bun). null when /proc cannot be listed or the account
+ * has no uid here.
+ */
+export function draftWorkProcesses(ports: Pick<ObservePorts, 'io' | 'fs'>, uid: number | null, bun: string, checkout: string): WorkProcess[] | null {
+  if (uid === null) return null;
+  const pids = ports.fs.readDir('/proc');
+  if (pids === null) return null;
+  const comm = basename(bun).slice(0, COMM_MAX);
+  const home = ports.fs.realpath(checkout) ?? checkout;
+  const found: WorkProcess[] = [];
+  for (const entry of pids) {
+    if (!/^[1-9][0-9]{0,9}$/.test(entry)) continue;
+    const status = ports.io.readProcFile(`/proc/${entry}/status`);
+    const identity = status === null ? null : parseStatusIdentity(status);
+    if (identity === null || identity.uid !== uid || identity.name !== comm) continue;
+    if (ports.fs.realpath(`/proc/${entry}/cwd`) !== home) continue;
+    found.push(Object.freeze({ pid: Number(entry), groups: Object.freeze(parseStatusGroups(status as string) ?? []) }));
+  }
+  return found;
 }
 
 /* ── pass 2 ──────────────────────────────────────────────────────────────────────── */

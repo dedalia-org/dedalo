@@ -113,6 +113,13 @@ export function groupHolders(group: string, users: readonly PasswdRow[], groups:
  * group does not have that group, whatever the group database says now. null when the text has
  * neither line (not a status file, or the process is gone).
  */
+/** A /proc/<pid>/status's command name (Name) and effective uid, or null when either is missing. */
+export function parseStatusIdentity(text: string): { readonly name: string; readonly uid: number } | null {
+  const name = /^Name:\t(.*)$/m.exec(text)?.[1];
+  const uid = (/^Uid:\s*(.*)$/m.exec(text)?.[1] ?? '').split(/\s+/).filter(field => /^\d+$/.test(field)).map(Number)[1];
+  return name === undefined || uid === undefined ? null : { name, uid };
+}
+
 export function parseStatusGroups(text: string): number[] | null {
   const numbers = (line: string | undefined): number[] => (line ?? '').split(/\s+/).filter(field => /^\d+$/.test(field)).map(Number);
   const gid = /^Gid:\s*(.*)$/m.exec(text);

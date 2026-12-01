@@ -893,6 +893,27 @@ export class FakeInitHost extends FakeHost implements InitIo {
     this.procFiles.set(`/proc/${pid}/status`, `Name:\tbun\nUid:\t1500\t1500\t1500\t1500\nGid:\t${held.primary}\t${held.primary}\t${held.primary}\t${held.primary}\nGroups:\t${held.all.join(' ')} \n`);
   }
 
+  /**
+   * A work system NO unit runs, started NOW by `user` (uid) from `checkout`: a new pid in /proc,
+   * its status naming the account and `bun`, its cwd the checkout, and the groups the account has
+   * in the databases at this moment (as a new login's initgroups would). Returns the pid.
+   */
+  startDraftProcess(user: string, uid: number, checkout: string, name = 'bun'): number {
+    const held = this.accountGroups.get(user) ?? { primary: 0, all: [] };
+    const pid = this.nextPid++;
+    if (!this.entries.has('/proc')) this.seedDir('/proc');
+    this.seedDir(`/proc/${pid}`);
+    this.seedLink(`/proc/${pid}/cwd`, checkout, checkout);
+    this.procFiles.set(`/proc/${pid}/status`, `Name:\t${name}\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\nGid:\t${held.primary}\t${held.primary}\t${held.primary}\t${held.primary}\nGroups:\t${held.all.join(' ')} \n`);
+    return pid;
+  }
+
+  /** The process `pid` ends (its /proc entries go). */
+  stopProcess(pid: number): void {
+    for (const path of [...this.entries.keys()]) if (path === `/proc/${pid}` || path.startsWith(`/proc/${pid}/`)) this.entries.delete(path);
+    this.procFiles.delete(`/proc/${pid}/status`);
+  }
+
   protected override buildExec(): ProvisionExec & InitExec {
     const base = super.buildExec();
     const scripted = (name: string): ExecResult => {

@@ -1629,27 +1629,37 @@ function auditContact(world: InitWorld, layout: AgentLayout, since: string): Tra
 }
 
 /**
- * A RESTART AN EARLIER RUN LEFT TO THE OPERATOR, said again (C10 S2 F3). A run of init that puts
- * the account in the agent's group where no service runs Dédalo says to start Dédalo again from a
- * new login — in its own outcome lines; when the install converges on a LATER run, that run said
- * nothing, and the panel stayed "unreachable" with no word why. Where a unit runs Dédalo, its
- * process is read (engineGroupNeed: a stale one is restarted, observed). Without one, no process
- * of Dédalo has a name init can read: the restart cannot be observed, so it is said on every
- * converging run since the join — with why init cannot see it.
+ * THE RESTART OF A DÉDALO NO SERVICE RUNS, said as MEASURED (C10 S2 F3; C11 S1#2/S2#1). A run of
+ * init that puts the account in the agent's group says, in its own outcome lines, to start Dédalo
+ * again from a new login. Every later converging run reads Dédalo's running processes
+ * (observe.ts draftWorkProcesses: the account's bun working in the checkout) and their groups:
+ *   - every one holds the group → it was restarted: nothing is said;
+ *   - one does not → it was not: the pid, and the restart text;
+ *   - none found, or /proc not readable, after a join init made → exactly what was not found,
+ *     and the restart text. Never a claim about the panel: init does not read it.
+ * A unit's Dédalo is judged by engineGroupNeed (its MainPID; a stale one is restarted).
  */
 function owedGroupRestart(history: readonly JournalRecord[], computed: Computed): string[] {
-  const joined = history.filter(record => record.item === 'account.engine_group' && record.phase === 'done' && record.detail.joined === true && record.detail.unit === undefined).at(-1);
-  if (joined === undefined) return [];
-  const { user, group } = joined.detail as { user?: unknown; group?: unknown };
-  if (typeof user !== 'string' || typeof group !== 'string') return [];
-  // A unit that runs Dédalo now is observed (compare); only the work system no service runs is owed.
-  const work = computed.facts.work.find(row => row.user === user);
-  if (work === undefined || work.origin !== 'draft') return [];
+  const group = computed.completion.layout?.identity.engineGroup ?? null;
+  const work = computed.facts.work.find(row => row.origin === 'draft');
+  if (group === null || work === undefined) return [];
   if (!computed.items.some(item => item.id === 'account.engine_group' && item.list === 'right')) return [];
-  return [
-    `Dédalo and the group ${group}: an earlier run of init (${joined.at}) added ${user} to it. No service runs Dédalo here, so init cannot see whether Dédalo was started again since (it has no process of Dédalo it can name); until it is, the work system's panel shows this host as unreachable.`,
-    `  ${restartByHandLine(user, group)}`,
-  ];
+  const user = work.user;
+  const restart = `  ${restartByHandLine(user, group)}`;
+  const gid = computed.facts.accounts.groups.find(row => row.name === group)?.gid;
+  const processes = work.processes ?? null;
+  if (processes !== null && processes.length > 0 && gid !== undefined) {
+    const stale = processes.filter(process => !process.groups.includes(gid));
+    if (stale.length === 0) return [];
+    const pids = stale.map(process => process.pid).join(', ');
+    return [`Dédalo runs without the group ${group}: its process${stale.length === 1 ? '' : 'es'} ${pids} (${user}, in ${work.checkout}) ${stale.length === 1 ? 'was' : 'were'} started before ${user} joined it, and cannot reach the publication agent.`, restart];
+  }
+  const joined = history.filter(record => record.item === 'account.engine_group' && record.phase === 'done' && record.detail.joined === true && record.detail.unit === undefined && record.detail.user === user && record.detail.group === group).at(-1);
+  if (joined === undefined) return [];
+  const since = `an earlier run of init (${joined.at}) added ${user} to ${group}`;
+  return processes === null
+    ? [`Dédalo and the group ${group}: ${since}. init could not read this server's processes (/proc), so it cannot tell whether Dédalo was started again since.`, restart]
+    : [`Dédalo and the group ${group}: ${since}. init found no running Dédalo of ${user} (a ${basename(work.bun)} process of ${user} working in ${work.checkout}), so it cannot tell whether it was started again since: it is not running, or runs from elsewhere.`, restart];
 }
 
 /**
