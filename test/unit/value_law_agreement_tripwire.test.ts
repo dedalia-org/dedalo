@@ -314,7 +314,10 @@ describe('DATA-33 — getSectionRealTipo is the ONE virtual→real law', () => {
 			// to section/buttons.ts sectionButtonRows — listed above — the ONE
 			// virtual-aware + exclude_elements-aware button resolution; it no
 			// longer names the law because it no longer borrows by itself)
-			'src/diffusion/resolve/resolver.ts',
+			// (diffusion/resolve/resolver.ts LEFT this list with c880e527fe: the publication
+			// flag lookup now DELEGATES to diffusion_bridge/publication_flag.ts — the ONE
+			// virtual-aware publication-flag rule, read by the runner and the delete door alike)
+			'src/core/diffusion_bridge/publication_flag.ts',
 			'src/ai/mcp/tools/discovery.ts',
 		]) {
 			expect(borrowers, `${rel} no longer resolves through getSectionRealTipo`).toContain(rel);
