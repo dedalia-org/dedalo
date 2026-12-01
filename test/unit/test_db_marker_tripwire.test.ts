@@ -195,6 +195,8 @@ const EXEMPT_WRITERS: Readonly<Record<string, string>> = {
 		'WRITES NO DATA — it creates the suite MEDIA root and plants its `.dedalo_test_media` marker. It is the filesystem twin of this file and holds no database connection at all (importing config.ts there would freeze the connection before the preload repoints it); its own guard is test/unit/test_media_root_tripwire.test.ts.',
 	'test/helpers/suite_run_lock.ts':
 		'WRITES NO DATA — it creates one lock file under the OS temp dir naming the process that holds the suite database (one suite run at a time). No database connection; its own gate is test/unit/feature_crawl_tripwire.test.ts §5.',
+	'test/helpers/suite_run_root.ts':
+		"WRITES NO DATA — one scratch root per suite run for the isolated daemon packages (site_builder, host_agent): a mkdtemp directory through scratch_dir.ts's door (or a caller's absolute one), a VERBATIM copy of the package's committed `.env.test` into it, and its ownership; the package preload removes it. Filesystem only, no database connection, no config import; the daemons' suites never touch the suite database. Its own gate is test/unit/suite_run_root_native.test.ts.",
 	'test/helpers/scratch_dir.ts':
 		"WRITES NO DATA — the ONE door to OS-temp scratch space: `mkdtempSync` (atomic, random suffix, 0700) and the removal of a `dedalo_*` dir directly under the temp dir (refusing any other path). It creates and removes empty directories only, holds no database connection and imports no config; what a gate writes INTO a scratch dir goes through that gate's own guarded doors. Its own gate is test/unit/predictable_tmp_tripwire.test.ts.",
 	'test/helpers/media_scratch_root.ts':

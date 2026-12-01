@@ -522,13 +522,52 @@ const EXEMPT: Readonly<
 	},
 });
 
+/**
+ * THE ENUMERATED ESCAPE EXEMPTIONS — a `process.<member>` outside `PROCESS_INERT` that a file
+ * needs and that starts no process and loads no module, with its EXACT occurrences (the sorted
+ * escape list must equal it, both directions) and the reason. Only an exact match is lifted: one
+ * more `process.chdir`, or any other escape in the same file, leaves the file in the census red.
+ * Kept apart from `PROCESS_INERT` on purpose: `chdir` changes what every later relative path and
+ * every spawn that inherits the working directory means, so it is a decision per file, never a
+ * global "inert".
+ */
+const ESCAPE_EXEMPT: Readonly<
+	Record<string, { readonly escapes: readonly string[]; readonly reason: string }>
+> = Object.freeze({
+	'provision/pinned_path.ts': {
+		escapes: ['process.chdir', 'process.chdir', 'process.chdir'],
+		reason:
+			'the PROVISIONER (operator-run root, not the daemon) pinning each directory it mutates: ' +
+			'node:fs has no openat/fchdir, so it opens a component O_DIRECTORY|O_NOFOLLOW, chdirs into ' +
+			"it and proves '.' is that dev+ino (fchdir by construction); one chdir per step, one to '/' " +
+			'at a walk restart, one restoring the caller’s directory. It starts nothing and loads nothing.',
+	},
+});
+
+/** The reach with its exempted escapes lifted — only when the file's escapes equal them EXACTLY. */
+function withoutExemptEscapes(reach: ProcessReach): ProcessReach {
+	const exempt = ESCAPE_EXEMPT[reach.file];
+	if (!exempt) return reach;
+	const same =
+		JSON.stringify([...reach.escapes].sort()) === JSON.stringify([...exempt.escapes].sort());
+	return same ? { ...reach, escapes: [] } : reach;
+}
+
+/** Still a process reacher once its exempted escapes are lifted. */
+const stillReaches = (reach: ProcessReach) =>
+	reach.staticImports > 0 ||
+	reach.unresolvable.length > 0 ||
+	reach.refs > 0 ||
+	reach.escapes.length > 0;
+
 /* ────────────────────────────────────────────────────────────────────────────────────
  * §1 The census
  * ──────────────────────────────────────────────────────────────────────────────────── */
 
 describe('every process the site-builder daemon starts is accounted for', () => {
 	const files = siteBuilderDaemonFiles();
-	const reachers = processReachers(files, SOURCE_ROOT);
+	const scanned = processReachers(files, SOURCE_ROOT);
+	const reachers = scanned.map(withoutExemptEscapes).filter(stillReaches);
 	const describeReach = (reach: ProcessReach) =>
 		`${reach.file}: ${reach.staticImports} import(s), ${reach.refs} ref(s)` +
 		`${reach.unresolvable.length ? `, ${reach.unresolvable.join(', ')}` : ''}` +
@@ -581,6 +620,36 @@ describe('every process the site-builder daemon starts is accounted for', () => 
 				stated: reason.length > 60,
 			}).toEqual({ file, refs, imports, stated: true });
 		}
+	});
+
+	test('every escape exemption is live at its EXACT escapes, with a reason, and lifts nothing else', () => {
+		const raw = Object.fromEntries(scanned.map((reach) => [reach.file, reach]));
+		for (const [file, { escapes, reason }] of Object.entries(ESCAPE_EXEMPT)) {
+			// Shrink-only both ways: a stale entry (file no longer escapes) would silently cover
+			// the next escape added to it; a grown one is a new decision.
+			expect({
+				file,
+				escapes: [...(raw[file]?.escapes ?? [])].sort(),
+				stated: reason.length > 60,
+			}).toEqual({ file, escapes: [...escapes].sort(), stated: true });
+		}
+		// The lift is exact: one more escape of the same member keeps the file red.
+		const grown = withoutExemptEscapes({
+			file: 'provision/pinned_path.ts',
+			staticImports: 0,
+			refs: 0,
+			unresolvable: [],
+			escapes: ['process.chdir', 'process.chdir', 'process.chdir', 'process.chdir'],
+		} as ProcessReach);
+		expect(stillReaches(grown)).toBe(true);
+		const other = withoutExemptEscapes({
+			file: 'provision/pinned_path.ts',
+			staticImports: 0,
+			refs: 0,
+			unresolvable: [],
+			escapes: ['process.chdir', 'process.chdir', 'process.binding'],
+		} as ProcessReach);
+		expect(stillReaches(other)).toBe(true);
 	});
 
 	test('the scanner really finds an offender — every respelling of a spawn is reported', () => {
@@ -1561,6 +1630,11 @@ function fsReach(code: string): FsReach {
 }
 
 const RAW_FS_EXEMPT: Readonly<Record<string, string>> = Object.freeze({
+	'provision/pinned_path.ts':
+		'The PROVISIONER (operator-run root, never the daemon or a turn) pinning each directory it ' +
+		'mutates: every call acts on a BARE NAME in a working directory it just entered and proved by ' +
+		"dev+ino (O_DIRECTORY|O_NOFOLLOW open, chdir, stat '.'), or on /proc/self/fd/<fd>/<name> " +
+		'(renameat). It is the pinned door apply.ts routes its host writes through, not a write by path.',
 	'audit.ts':
 		'The actor trail under `AUDIT_DIR` — a PROVISIONED root outside `SITES_ROOT`, owned by ' +
 		'the service user, 0700 with a 0600 file, and named by no path an agent turn can write ' +
@@ -1712,6 +1786,17 @@ function callKeys(code: string, side: 'writes' | 'reads'): string[] {
  * Its keys are the exemption's keys, both ways.
  */
 const RAW_FS_CALLS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+	'provision/pinned_path.ts': [
+		// mkdir -p: a missing component made by NAME in the pinned directory, then entered like any other.
+		'mkdirSync(name)',
+		// READ-ONLY opens (counted because `openSync` can create): the pin itself.
+		'openSync(".", constants.O_RDONLY | constants.O_DIRECTORY)',
+		'openSync(name, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_NONBLOCK)',
+		// rename: same pinned parent; Linux renameat via /proc/self/fd/<fd>; the macOS-dev residual.
+		'renameSync(`${via}/${fromName}`, toName)',
+		'renameSync(from, toName)',
+		'renameSync(fromName, toName)',
+	],
 	'audit.ts': ['appendFile(auditPath(), serialized + `)', 'mkdir(config.AUDIT_DIR, {…})'],
 	// THE ONE write: the declared-unconfined run's HOME (`AGENT_CONFINEMENT=none` only).
 	'drivers/confinement.ts': [
@@ -1724,22 +1809,25 @@ const RAW_FS_CALLS: Readonly<Record<string, readonly string[]>> = Object.freeze(
 		'renameSync(from, to)',
 	],
 	'provision/apply.ts': [
-		'chmodSync(path, mode)',
-		'chmodSync(temporary, mode)',
-		'mkdirSync(path, {…})',
+		// RCX-113: every host write reaches its directory PINNED (provision/pinned_path.ts); what is
+		// left here acts on a bare NAME in the pinned parent, or on a no-follow handle.
+		'openSync(dirname(path), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)',
 		// READ-ONLY opens (counted because `openSync` can create): the observer's no-follow reads
-		// in an identity-writable turn HOME — `listRealDirectory` and `readRegularFileNoFollow`.
+		// in an identity-writable turn HOME — `listRealDirectory` and `readRegularFileNoFollow`,
+		// and `chmodNoFollow`'s handle (fchmod on it, never a path chmod).
 		'openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)',
+		'openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)',
 		'openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)',
 		// …and `readRegularFile` (hostIo().readFile): O_RDONLY|O_NONBLOCK, never a create — a FIFO
 		// opens at once and is refused on the handle, never waited on (tests/provision_host_read_nonblocking R1).
 		'openSync(path, constants.O_RDONLY | constants.O_NONBLOCK)',
-		'renameSync(from, to)',
+		// writeFileAtomic: O_EXCL|O_NOFOLLOW temp (fchmod + write + fsync on the handle), then rename.
+		'openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode)',
 		'renameSync(temporary, path)',
-		'symlinkSync(target, path)',
-		'unlinkSync(path)',
+		'symlinkSync(target, name)',
+		'unlinkSync(name)',
 		'unlinkSync(temporary)',
-		'writeFileSync(temporary, body, {…})',
+		'writeFileSync(fd, body, {…})',
 	],
 	'provision/remove.ts': ['unlinkSync(path)'],
 	'provision/adopt.ts': ['renameSync(from, to)'],

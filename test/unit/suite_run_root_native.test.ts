@@ -90,7 +90,7 @@ interface Run {
 }
 
 async function runSuite(pkg: Package, env: Record<string, string>): Promise<Run> {
-	const child = Bun.spawn(['bun', 'test', ...pkg.files], {
+	const child = Bun.spawn([process.execPath, 'test', ...pkg.files], {
 		cwd: join(REPO, 'publication', pkg.name),
 		env,
 		stdout: 'pipe',
