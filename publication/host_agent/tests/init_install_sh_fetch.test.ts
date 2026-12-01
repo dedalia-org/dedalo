@@ -234,6 +234,23 @@ describe('install.sh: every download has a connect and a total deadline', () => 
 		expect(missing.err).toContain('failed (curl exit 22)');
 	}, 30_000);
 
+	test('3c. either failure ends with the command that runs install.sh again (C11 S4b F6)', async () => {
+		const rerun = "cd /root && sh install.sh museo --source '/src dir' -- --dry-run";
+		const failures = [
+			[`https://127.0.0.1:${tls.port}/stall/x.zip`, 1, 'timed out'],
+			[`https://127.0.0.1:${tls.port}/missing/x.zip`, 5, 'failed (curl exit 22)'],
+		] as const;
+		for (const [url, seconds, said] of failures) {
+			const result = await run(
+				`RERUN_TEXT="${rerun.replace(/"/g, '\\"')}"; fetch_https '${url}' '${join(scratch, 'c')}' 1000000 ${seconds}`,
+				{ connect: 5, zip: 5, sums: 5 },
+			);
+			expect(result.code).toBe(3);
+			expect(result.err).toContain(said);
+			expect(result.err.trimEnd().split('\n').at(-1)).toBe(`then re-run: ${rerun}`);
+		}
+	}, 30_000);
+
 	test('4. the production deadlines are positive and ordered', () => {
 		const connect = shInt('FETCH_CONNECT_S');
 		const sums = shInt('BUN_SUMS_MAX_S');

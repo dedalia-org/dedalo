@@ -242,14 +242,20 @@ hold_install_lock() {
 # fetch_https <url> <out> <max bytes> <max seconds>: THE one download door (no other curl in this
 # file). HTTPS only (redirects too), TLS 1.2+, size-capped, and time-bounded: no connection within
 # FETCH_CONNECT_S, or no whole transfer within <max seconds>, dies (exit 3) naming the deadline and
-# the ways on; any other failure dies naming curl's exit.
+# the ways on; any other failure dies naming curl's exit. Either way followed by the command that
+# runs it again (C11 S4b F6: a download failed once by a server answer, the retry passed).
 fetch_https() {
   curl -fsSL --proto =https --proto-redir =https --tlsv1.2 --max-filesize "$3" \
     --connect-timeout "$FETCH_CONNECT_S" --max-time "$4" -o "$2" "$1"
   _rc=$?
   [ "$_rc" -eq 0 ] && return 0
-  [ "$_rc" -eq 28 ] && die "download of $1 timed out (no connection within ${FETCH_CONNECT_S}s, or not complete within ${4}s): retry, or use --mirror <https base url> or --offline <bun zip> [<SHASUMS256.txt>]"
-  die "download of $1 failed (curl exit $_rc)"
+  if [ "$_rc" -eq 28 ]; then
+    _fetch_failed="download of $1 timed out (no connection within ${FETCH_CONNECT_S}s, or not complete within ${4}s): retry, or use --mirror <https base url> or --offline <bun zip> [<SHASUMS256.txt>]"
+  else
+    _fetch_failed="download of $1 failed (curl exit $_rc)"
+  fi
+  printf 'install.sh: %s\nthen re-run: %s\n' "$_fetch_failed" "$RERUN_TEXT" >&2
+  exit 3
 }
 
 # pkg_hint <family>: the command that installs the tools main needs.
