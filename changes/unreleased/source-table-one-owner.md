@@ -3,6 +3,7 @@ title: Two sections can no longer publish into one database table
 type: fixed
 audience: admin
 date: 2026-11-30
+wc: WC-2026-11-30-source-table-one-owner
 ---
 A published table holds one section's records, keyed by record number and language only.
 When two sections were configured to publish into the same table name in one publication
