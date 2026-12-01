@@ -20,4 +20,4 @@ file of that name that was there before, and restarts fapolicyd. A stopped run u
 in place until a later run removed it. If this cannot be confirmed, the message says so and gives
 the command to run as root. When an earlier file could not be put back, its text is kept next to
 the installer's working directory, the command restores it from there, and the installer refuses
-to run again until that is done.
+to run again, saying why, until that is done.

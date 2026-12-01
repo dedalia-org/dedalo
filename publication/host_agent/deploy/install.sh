@@ -475,7 +475,7 @@ fapolicyd_read_known() {
   probe_timed_out "$_probe_rc" || return 1
   [ -z "$4" ] ||
     gate_die "whether fapolicyd lets $1 read the code it runs ($2) with $4 loaded is NOT confirmed: the check did not answer within $PROBE_S s — read why: systemctl status fapolicyd; ausearch -m fanotify -ts recent; then run install.sh again"
-  gate_die "whether fapolicyd lets $1 read the code it runs ($2) is NOT confirmed: the check did not answer within $PROBE_S s. fapolicyd and its rules were not touched — read why: systemctl status fapolicyd; ausearch -m fanotify -ts recent; then run install.sh again"
+  die "whether fapolicyd lets $1 read the code it runs ($2) is NOT confirmed: the check did not answer within $PROBE_S s. fapolicyd and its rules were not touched — read why: systemctl status fapolicyd; ausearch -m fanotify -ts recent; then run install.sh again"
 }
 
 # questions_fapolicyd_load <want> <bun> <entry> <bunfig>: --questions has the running fapolicyd
@@ -576,7 +576,7 @@ gate_die() {
 
 # gate_signal <signal>: INT/TERM/HUP in the window — undo, say so, and die of that same signal.
 gate_signal() {
-  trap - INT TERM HUP
+  trap - EXIT INT TERM HUP
   if [ -n "$STAGED_RULES" ]; then
     staged_rules_undo
     printf 'install.sh: stopped by SIG%s with %s written. %s\n' "$1" "$STAGED_FILE_SAID" "$UNDO_SAID" >&2
@@ -584,14 +584,24 @@ gate_signal() {
   kill -s "$1" $$
 }
 
-# staged_window <on|off>: the window's signal traps.
+# gate_exit: EXIT in the window by any other way (an `exit` or a `die` in the gate or anything it
+# calls — review cc24d90150 #1/#2): undo, and say so after what ended the run.
+gate_exit() {
+  trap - EXIT
+  [ -n "$STAGED_RULES" ] || return 0
+  staged_rules_undo
+  printf 'install.sh: stopped with %s written. %s\n' "$STAGED_FILE_SAID" "$UNDO_SAID" >&2
+}
+
+# staged_window <on|off>: the window's traps — every way out of it undoes the rule.
 staged_window() {
   if [ "$1" = on ]; then
+    trap gate_exit EXIT
     trap 'gate_signal INT' INT
     trap 'gate_signal TERM' TERM
     trap 'gate_signal HUP' HUP
   else
-    trap - INT TERM HUP
+    trap - EXIT INT TERM HUP
   fi
 }
 
@@ -611,12 +621,15 @@ staged_rules_undo() {
   else
     _undo_by_hand="As root: rm -f $(sh_quote "$_undo_file") && $_undo_restart"
   fi
+  trap - EXIT
   trap "staged_undo_stopped INT" INT
   trap "staged_undo_stopped TERM" TERM
   trap "staged_undo_stopped HUP" HUP
   if [ -e "$STAGED_KEPT" ] || [ -L "$STAGED_KEPT" ]; then
     if cmp -s "$STAGED_KEPT" "$_undo_file" 2>/dev/null; then
       rm -f "$STAGED_KEPT"
+      # the file is as it was (and its copy gone): from here a stop leaves only the restart to do
+      _undo_by_hand="As root: $_undo_restart"
       if [ -z "$STAGED_RESTARTED" ]; then
         UNDO_SAID="$_undo_file was there with this text before this run, and is left as it was; this run did not restart fapolicyd"
         staged_window off
@@ -632,7 +645,8 @@ staged_rules_undo() {
       staged_window off
       return 1
     fi
-    if ! { cp -pP "$STAGED_KEPT" "$_undo_file.new" && mv -f "$_undo_file.new" "$_undo_file"; } 2>/dev/null; then
+    # per-command redirections: a trap that runs here must still reach the operator's stderr
+    if ! { cp -pP "$STAGED_KEPT" "$_undo_file.new" 2>/dev/null && mv -f "$_undo_file.new" "$_undo_file" 2>/dev/null; }; then
       rm -f "$_undo_file.new" 2>/dev/null
       # the earlier text must survive the next run (it clears the stage): kept beside it
       if mv -f "$STAGED_KEPT" "$STAGED_KEPT_OUT" 2>/dev/null; then
@@ -648,6 +662,11 @@ staged_rules_undo() {
     rm -f "$STAGED_KEPT"
     _undo_was='put back as it was'
   else
+    if [ -z "$STAGED_RESTARTED" ] && [ ! -e "$_undo_file" ] && [ ! -L "$_undo_file" ]; then
+      UNDO_SAID="this run had not written $_undo_file, nor restarted fapolicyd: nothing to undo"
+      staged_window off
+      return 0
+    fi
     rm -f "$_undo_file" 2>/dev/null
     if [ -e "$_undo_file" ] || [ -L "$_undo_file" ]; then
       UNDO_SAID="$_undo_file (this run's rule for the staged Bun) could not be removed: that fapolicyd no longer lets the staged Bun run is NOT confirmed. $_undo_by_hand"
@@ -671,7 +690,8 @@ staged_rules_undo() {
 # staged_undo_stopped <signal>: a signal during staged_rules_undo — it is not finished: say what is
 # left to do, and die of that signal.
 staged_undo_stopped() {
-  trap - INT TERM HUP
+  trap - EXIT INT TERM HUP
+  rm -f "$_undo_file.new" 2>/dev/null
   printf 'install.sh: stopped by SIG%s while undoing %s: that it is undone is NOT confirmed. %s\n' "$1" "$_undo_file" "$_undo_by_hand" >&2
   kill -s "$1" $$
 }
@@ -725,6 +745,15 @@ installed_bun_gate() {
 # not closed, and provision apply's own rule file (40-dedalo-pubhost-<instance>.rules) names it —
 # installed_bun_gate.
 fapolicyd_gate() {
+  # an earlier run could not put the init rule file back as it was: its earlier text waits for root.
+  # Looked at FIRST (review cc24d90150 #3): before fapolicyd's state or the probe — a probe this
+  # run's leftover rule lets through would otherwise pass over it, and it would wait forever. Never
+  # reconciled here (which text is right is root's to say): refused, every run, until done.
+  STAGED_KEPT_OUT=$(dirname "$5")/${FAPOLICYD_RULES_PREFIX}pubhost-init-$4.rules.before
+  if [ -e "$STAGED_KEPT_OUT" ] || [ -L "$STAGED_KEPT_OUT" ]; then
+    _kept_for=$FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}pubhost-init-$4.rules
+    die "refused: an earlier run could not put $_kept_for back as it was; its earlier text is kept in $STAGED_KEPT_OUT. Nothing was changed (this run does not choose between the two texts). As root: cp -p $(sh_quote "$STAGED_KEPT_OUT") $(sh_quote "$_kept_for") && rm -f $(sh_quote "$STAGED_KEPT_OUT") && systemctl restart fapolicyd — then run install.sh again"
+  fi
   fapolicyd_active || return 0
   fapolicyd_read_known "$1" "$2" "$3" && return 0
   _runtime=$(dirname "$1")
@@ -739,11 +768,6 @@ fapolicyd_gate() {
   root_only_dir "$_runtime"
   _text=$(init_rules_text "$4" "$_runtime")
   _file=$FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}pubhost-init-$4.rules
-  # an earlier run could not put this file back as it was: its earlier text waits for root
-  STAGED_KEPT_OUT=$(dirname "$5")/${FAPOLICYD_RULES_PREFIX}pubhost-init-$4.rules.before
-  if [ -e "$STAGED_KEPT_OUT" ] || [ -L "$STAGED_KEPT_OUT" ]; then
-    die "an earlier run could not put $_file back as it was; its earlier text is kept in $STAGED_KEPT_OUT. Nothing was changed. As root: cp -p $(sh_quote "$STAGED_KEPT_OUT") $(sh_quote "$_file") && rm -f $(sh_quote "$STAGED_KEPT_OUT") && systemctl restart fapolicyd — then run install.sh again"
-  fi
   if [ -n "$Q_ARMED" ]; then
     # --questions: the file as it was (a run that died may have left one), put back by questions_undo
     if [ -e "$_file" ] || [ -L "$_file" ]; then cp -pP "$_file" "$5/rules.before" || die "cannot keep a copy of $_file"; fi

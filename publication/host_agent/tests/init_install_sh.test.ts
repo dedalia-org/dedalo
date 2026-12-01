@@ -16,7 +16,7 @@
  *
  * The shipped file has no test bypass: library mode only defines functions.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -1187,6 +1187,9 @@ describe('install.sh fapolicyd_gate', () => {
     const installedDir = join(dir, 'installed_bounded');
     const installed = join(installedDir, 'bun');
     const restartedFlag = join(dir, 'restarted');
+    // the kept-out copy (review cc24d90150 #6): no leg leaves it for the next, pass or fail
+    const keptOut = join(dirname(stage), `${basename(file)}.before`);
+    afterEach(() => rmSync(keptOut, { force: true }));
     const instanceFile = join(rules, `${FAPOLICYD_RULES_PREFIX}${fapolicydRulesName('museum_org')}.rules`);
     type Restart = 'loads' | 'hangs' | 'fails' | 'locks';
     const RESTART: Record<Restart, string> = {
@@ -1200,7 +1203,7 @@ describe('install.sh fapolicyd_gate', () => {
      * probe: hangs | denied | deniedThenHangs / deniedThenAllowed (denied until a restart);
      * restarts: what the 1st, 2nd… `try-restart` does (the last one repeats).
      */
-    function bounded(target: string, probe: 'hangs' | 'denied' | 'deniedThenHangs' | 'deniedThenAllowed', restarts: Restart[]) {
+    function bounded(target: string, probe: 'allowed' | 'hangs' | 'denied' | 'deniedThenHangs' | 'deniedThenAllowed', restarts: Restart[], prelude = '') {
       rmSync(calls, { force: true });
       rmSync(restartedFlag, { force: true });
       mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
@@ -1211,6 +1214,7 @@ describe('install.sh fapolicyd_gate', () => {
       );
       chmodSync(join(shims, 'systemctl'), 0o755);
       const script = {
+        allowed: 'exit 0',
         hangs: 'exec sleep 600',
         denied: 'exit 1',
         deniedThenHangs: `[ -e ${restartedFlag} ] && exec sleep 600\nexit 1`,
@@ -1221,7 +1225,7 @@ describe('install.sh fapolicyd_gate', () => {
       const started = Date.now();
       const run = spawnSync(
         'sh',
-        ['-c', `script=$0; set -- --lib "$@"; . "$script"; shift; ${TIMEOUT_SHIM}\n${JUDGED}FAPOLICYD_RULES_DIR='${rules}'; PROBE_S=1; FAPOLICYD_RESTART_LIMIT=2; fapolicyd_gate "$@"`, INSTALL_SH, target, '/opt/x/src/provision/cli.ts', '/opt/x/empty.bunfig.toml', 'museum_org', stage],
+        ['-c', `script=$0; set -- --lib "$@"; . "$script"; shift; ${TIMEOUT_SHIM}\n${JUDGED}${prelude}FAPOLICYD_RULES_DIR='${rules}'; PROBE_S=1; FAPOLICYD_RESTART_LIMIT=2; fapolicyd_gate "$@"`, INSTALL_SH, target, '/opt/x/src/provision/cli.ts', '/opt/x/empty.bunfig.toml', 'museum_org', stage],
         { encoding: 'utf8', env: { PATH: `${shims}:/usr/bin:/bin:/usr/sbin:/sbin`, LC_ALL: 'C' }, timeout: 15000 },
       );
       chmodSync(rules, 0o755);
@@ -1340,7 +1344,6 @@ describe('install.sh fapolicyd_gate', () => {
     /** The text this run writes for the staged Bun (write_init_rules: printf '%s\n' "$(init_rules_text …)"). */
     const thisRunsText = () =>
       `${spawnSync('sh', ['-c', `script=$0; set -- --lib; . "$script"; FAPOLICYD_RULES_DIR='${rules}'; init_rules_text museum_org '${join(stage, 'bun')}'`, INSTALL_SH], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' } }).stdout.replace(/\n+$/, '')}\n`;
-    const keptOut = join(dirname(stage), `${basename(file)}.before`);
     const earlierText = `# dedalo-fapolicyd-rules: ${initFapolicydRulesName('museum_org')}\nallow perm=execute all : dir=/opt/earlier/\n`;
 
     test('a file of this name with THIS run\'s text was there: left as it was, and fapolicyd restarted again — this run\'s restart may have loaded it', () => {
@@ -1364,11 +1367,15 @@ describe('install.sh fapolicyd_gate', () => {
       expect(got.err).not.toContain('rm -f ' + file);
       expect(readFileSync(keptOut, 'utf8')).toBe(earlierText);
       // the next run: the stage is cleared, the kept text is not — and nothing is written over it
+      const refusal = `install.sh: refused: an earlier run could not put ${file} back as it was; its earlier text is kept in ${keptOut}. Nothing was changed (this run does not choose between the two texts). As root: cp -p ${keptOut} ${file} && rm -f ${keptOut} && systemctl restart fapolicyd — then run install.sh again\n`;
+      const rulesThen = seen();
       const next = bounded(bun, 'deniedThenAllowed', ['loads']);
-      expect(next).toMatchObject({ code: 3, restarts: 0 });
-      expect(next.err).toBe(`install.sh: an earlier run could not put ${file} back as it was; its earlier text is kept in ${keptOut}. Nothing was changed. As root: cp -p ${keptOut} ${file} && rm -f ${keptOut} && systemctl restart fapolicyd — then run install.sh again\n`);
+      expect(next).toMatchObject({ code: 3, restarts: 0, err: refusal });
+      // review cc24d90150 #3: a run whose probe PASSES (this run's leftover rule is loaded) is refused the same
+      const passing = bounded(bun, 'allowed', ['loads']);
+      expect(passing).toMatchObject({ code: 3, restarts: 0, err: refusal });
       expect(readFileSync(keptOut, 'utf8')).toBe(earlierText);
-      rmSync(keptOut, { force: true });
+      expect(seen()).toEqual(rulesThen);
     }, 20000);
 
     test('put back, but the undo\'s restart never finishes: NOT confirmed — the root command only restarts (the file is already right)', () => {
@@ -1392,9 +1399,11 @@ describe('install.sh fapolicyd_gate', () => {
     }, 20000);
 
     /** install.sh run async; `signal` sent once the n-th `try-restart` has started (it hangs). */
-    async function signalled(restarts: Restart[], atRestart: number, signal: NodeJS.Signals) {
+    async function signalled(restarts: Restart[], atRestart: number, signal: NodeJS.Signals, options: { prepare?: () => void; path?: string; ready?: () => boolean } = {}) {
+      fresh();
       bounded(bun, 'deniedThenAllowed', ['loads']); // writes the shims
       fresh();
+      options.prepare?.();
       rmSync(calls, { force: true });
       rmSync(restartedFlag, { force: true });
       const cases = restarts.map((what, at) => `${at === restarts.length - 1 ? '*' : at + 1}) ${RESTART[what]} ;;`).join(' ');
@@ -1402,13 +1411,14 @@ describe('install.sh fapolicyd_gate', () => {
       const child = spawn(
         'sh',
         ['-c', `script=$0; set -- --lib "$@"; . "$script"; shift; ${TIMEOUT_SHIM}\n${JUDGED}FAPOLICYD_RULES_DIR='${rules}'; PROBE_S=1; FAPOLICYD_RESTART_LIMIT=2; fapolicyd_gate "$@"`, INSTALL_SH, bun, '/opt/x/src/provision/cli.ts', '/opt/x/empty.bunfig.toml', 'museum_org', stage],
-        { env: { PATH: `${shims}:/usr/bin:/bin:/usr/sbin:/sbin`, LC_ALL: 'C' } },
+        { env: { PATH: `${options.path ? `${options.path}:` : ''}${shims}:/usr/bin:/bin:/usr/sbin:/sbin`, LC_ALL: 'C' } },
       );
       let err = '';
       child.stderr.on('data', chunk => (err += chunk));
       const done = new Promise<NodeJS.Signals | number | null>(resolve => child.on('close', (code, sig) => resolve(sig ?? code)));
       const started = Date.now();
-      while ((existsSync(calls) ? readFileSync(calls, 'utf8').split('\n').filter(line => line === 'try-restart fapolicyd').length : 0) < atRestart) {
+      const ready = options.ready ?? (() => (existsSync(calls) ? readFileSync(calls, 'utf8').split('\n').filter(line => line === 'try-restart fapolicyd').length : 0) >= atRestart);
+      while (!ready()) {
         if (Date.now() - started > 8000) break;
         await Bun.sleep(50);
       }
@@ -1439,11 +1449,61 @@ describe('install.sh fapolicyd_gate', () => {
       expect(seen()).toEqual(before);
     }, 20000);
 
-    // Review 8b19d99a87 #1: "every death in the window undoes the rule" is a census, not a list of
-    // today's sites — every `die` from STAGED_RULES=$_file to `# through:` (and in the probe helper
-    // the window calls) is gate_die, or a named exemption with its reason.
-    test('census: every death in the staged window is gate_die or a named exemption', () => {
+    test('same text, and the undo\'s restart never finishes: NOT confirmed — the root command only restarts (review cc24d90150 #5)', () => {
+      fresh();
+      writeFileSync(file, thisRunsText());
+      const before = seen();
+      const got = bounded(bun, 'deniedThenAllowed', ['fails', 'hangs']);
+      expect(got).toMatchObject({ code: 3, restarts: 2 });
+      expect(got.took).toBeLessThan(10000);
+      expect(got.err).toEndWith(`. ${file} was there with this text before this run, and is left as it was, but fapolicyd's restart to read rules.d as it is did not finish (within 2 s): what fapolicyd has loaded is NOT confirmed. As root: systemctl restart fapolicyd — and read why: systemctl status fapolicyd; journalctl -u fapolicyd\n`);
+      expect(seen()).toEqual(before);
+      expect(existsSync(join(stage, 'rules.before'))).toBe(false);
+    }, 20000);
+
+    test('HUP during the same-text undo\'s restart: the remedy follows what IS left — only the restart, never a cp from the copy it removed (review cc24d90150 #4)', async () => {
+      const got = await signalled(['fails', 'hangs'], 2, 'SIGHUP', { prepare: () => writeFileSync(file, thisRunsText()) });
+      expect(got.ended).toBe('SIGHUP');
+      expect(got.err).toEndWith(`install.sh: stopped by SIGHUP while undoing ${file}: that it is undone is NOT confirmed. As root: systemctl restart fapolicyd\n`);
+      expect(got.err).not.toContain('cp -p');
+      expect(readFileSync(file, 'utf8')).toBe(thisRunsText());
+    }, 20000);
+
+    test('INT during the undo BEFORE the earlier file is put back: the remedy restores it from the copy that is still there (review cc24d90150 #7)', async () => {
+      const slow = join(dir, 'slow_cp');
+      const cpLog = join(dir, 'cp.log');
+      rmSync(slow, { recursive: true, force: true });
+      rmSync(cpLog, { force: true });
+      mkdirSync(slow);
+      // the first cp (the copy kept before the write) is plain; the second (the put-back) takes 2 s
+      writeFileSync(join(slow, 'cp'), `#!/bin/sh\necho x >> ${cpLog}\n[ "$(grep -c x ${cpLog})" -ge 2 ] && sleep 2\nexec /bin/cp "$@"\n`);
+      chmodSync(join(slow, 'cp'), 0o755);
+      try {
+        const got = await signalled(['fails', 'loads'], 1, 'SIGINT', {
+          prepare: () => writeFileSync(file, earlierText),
+          path: slow,
+          ready: () => existsSync(cpLog) && readFileSync(cpLog, 'utf8').split('\n').filter(Boolean).length >= 2,
+        });
+        expect(got.ended).toBe('SIGINT');
+        expect(got.restarts).toBe(1);
+        expect(got.err).toEndWith(`install.sh: stopped by SIGINT while undoing ${file}: that it is undone is NOT confirmed. As root: cp -p ${join(stage, 'rules.before')} ${file} && systemctl restart fapolicyd\n`);
+        // the copy the command names is there, holds the earlier text; no half-written file in rules.d
+        expect(readFileSync(join(stage, 'rules.before'), 'utf8')).toBe(earlierText);
+        expect(readdirSync(rules)).toEqual([basename(file)]);
+      } finally {
+        rmSync(slow, { recursive: true, force: true });
+        rmSync(cpLog, { force: true });
+      }
+    }, 20000);
+
+    // Review 8b19d99a87 #1 / cc24d90150 #1/#2: "every way out of the window undoes the rule". The
+    // guarantee is structural (gate_exit on EXIT, gate_signal on INT/TERM/HUP) and measured by the
+    // outcome legs (a callee that exits / dies after its write, the signal legs). This census walks
+    // the window AND every function it calls (transitively): every `die` / `exit` there is gate_die
+    // or a named exemption with its reason — a new one is red until it is named.
+    test('census: every way out of the staged window and its callees is gate_die or a named exemption', () => {
       const text = readFileSync(INSTALL_SH, 'utf8');
+      const defined = [...text.matchAll(/^([a-z_][a-z0-9_]*)\(\) \{$/gm)].map(match => match[1] as string);
       const body = (name: string) => {
         const at = text.indexOf(`\n${name}() {\n`);
         expect(at).toBeGreaterThan(-1);
@@ -1455,25 +1515,57 @@ describe('install.sh fapolicyd_gate', () => {
       expect(from).toBeGreaterThan(-1);
       expect(to).toBeGreaterThan(from);
       const window = gateBody.slice(from, to);
-      const readKnown = body('fapolicyd_read_known');
-      const deaths = (part: string) => [...part.matchAll(/(?<![\w_])(gate_)?die\b/g)].map(match => match[0]);
+      // the ways out themselves (they ARE the undo), and the --questions branch's own loader (its
+      // EXIT trap, questions_undo, puts the file back however that run ends)
+      const NOT_WALKED: Record<string, string> = {
+        die: 'the plain way out — what is counted',
+        gate_die: 'undoes, then dies',
+        gate_exit: 'the window EXIT trap: the undo',
+        gate_signal: 'the window signal trap: the undo',
+        staged_rules_undo: 'the undo',
+        staged_undo_stopped: 'a signal during the undo',
+        staged_window: 'arms / lifts the traps',
+        questions_fapolicyd_load: '--questions only: questions_undo on EXIT',
+      };
+      const calls = (part: string) => defined.filter(name => new RegExp(`(?<![\\w$-])${name}(?![\\w-])`).test(part));
+      const walked = new Set<string>();
+      const queue = calls(window);
+      while (queue.length > 0) {
+        const name = queue.shift() as string;
+        if (walked.has(name) || name in NOT_WALKED || name === 'fapolicyd_gate') continue;
+        walked.add(name);
+        queue.push(...calls(body(name)));
+      }
+      // floor: the walk reaches the callees that run inside the window today
+      for (const name of ['write_init_rules', 'fapolicyd_restart', 'fapolicyd_read_known', 'fapolicyd_reads']) expect(walked.has(name)).toBe(true);
       const EXEMPT: Record<string, string> = {
-        // --questions: its EXIT trap (questions_undo) puts the file back however the run ends
         'die "fapolicyd was told to read $_file': '--questions: questions_undo on EXIT',
         'die "fapolicyd did not read $_file: fagenrules --load did not make it, and its restart': '--questions: questions_undo on EXIT',
         'die "fapolicyd did not read $_file: fagenrules --load did not make it, and it did not restart': '--questions: questions_undo on EXIT',
+        'die "$_file is not Dédalo\'s': 'write_init_rules: an operator\'s file refused before this run wrote anything (and gate_exit undoes on EXIT)',
+        'die "cannot write $_file"': 'write_init_rules: the write failed, nothing of this run in place (and gate_exit undoes on EXIT)',
+        'die "whether fapolicyd lets $1 read the code it runs ($2) is NOT confirmed: the check did not answer within $PROBE_S s. fapolicyd and its rules were not touched': 'fapolicyd_read_known without a loaded file: the FIRST probe, before the window',
       };
-      const plain = window.split('\n').filter(line => /(?<![\w_])die\b/.test(line));
-      const unexempt = plain.filter(line => !Object.keys(EXEMPT).some(key => line.includes(key)));
-      expect(unexempt).toEqual([]);
-      expect(plain.length).toBe(Object.keys(EXEMPT).length);
-      // write_init_rules dies only before anything of this run is in rules.d (foreign file / failed write)
-      expect(window).toContain('write_init_rules "$FAPOLICYD_RULES_DIR" "$4" "$_text"');
-      const gated = deaths(window).filter(word => word === 'gate_die').length + deaths(readKnown).filter(word => word === 'gate_die').length;
-      expect(gated).toBeGreaterThanOrEqual(2);
-      // the probe helper the window calls: its deaths are all gate_die (outside the window it is die)
-      expect(deaths(readKnown).filter(word => word === 'die')).toEqual([]);
+      const parts = [window, ...[...walked].map(body)];
+      const outs = parts.flatMap(part => part.split('\n').filter(line => /(?<![\w$-])(die|exit)(?![\w-])/.test(line) && !line.trim().startsWith('#')));
+      const unnamed = outs.filter(line => !/(?<![\w-])gate_die(?![\w-])/.test(line) && !Object.keys(EXEMPT).some(key => line.includes(key)));
+      expect(unnamed).toEqual([]);
+      // every exemption still names a live line (a stale one would excuse nothing)
+      for (const key of Object.keys(EXEMPT)) expect(outs.filter(line => line.includes(key)).length).toBe(1);
+      // floor: the walk reads the window's gate_die sites (restart, still denies, probe after load)
+      expect(parts.flatMap(part => part.split('\n')).filter(line => /(?<![\w-])gate_die(?![\w-])/.test(line) && !line.trim().startsWith('#')).length).toBeGreaterThanOrEqual(3);
     });
+
+    test('any other way out of the window — a callee that exits, or dies, after its write — undoes the rule (gate_exit)', () => {
+      for (const end of ['exit 3', 'die "planted after the write"']) {
+        fresh();
+        const before = seen();
+        const got = bounded(bun, 'deniedThenAllowed', ['loads'], `write_init_rules() { (umask 022 && printf '%s\\n' "$3" > "$1/${FAPOLICYD_RULES_PREFIX}pubhost-init-$2.rules"); ${end}; }; `);
+        expect(got).toMatchObject({ code: 3, restarts: 1 });
+        expect(got.err).toEndWith(`install.sh: stopped with ${file} written. ${UNDONE}\n`);
+        expect(seen()).toEqual(before);
+      }
+    }, 20000);
 
     test('the INSTALLED Bun\'s restart never finishes: "did not restart (within 2 s)", its rule file as it was', () => {
       fresh();
