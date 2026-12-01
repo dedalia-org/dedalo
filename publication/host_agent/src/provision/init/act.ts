@@ -1375,8 +1375,16 @@ export function cleanupAfterSuccess(ctx: Pick<ActContext, 'initDir' | 'io' | 'ls
  * The guided install's own fapolicyd rule file (40-dedalo-pubhost-init-<instance>.rules: written
  * by deploy/install.sh for the STAGED Bun, fapolicyd_rules.ts header) goes with the stage: the
  * directory it names is removed, so it would name nothing. Only OUR file (its first line), removed
- * by the hash just read; then fapolicyd reads its rules again. Called LAST: this process is that
- * Bun. Returns what to tell the operator, or null when no such file is there.
+ * by the hash just read; then fapolicyd is told to read its rules again. Called LAST: this process is
+ * that Bun. Returns what to tell the operator, or null when no such file is there.
+ *
+ * C11 S4b F4: `fagenrules --load` answering 0 is the daemon SIGNALLED, not the rules applied — the
+ * daemon rereads LATER (its 'Daemon rules updated' came up to 0.36 s after the line that claimed
+ * it). Removing a rule is only observable as a DENIAL of what it let run — the staged Bun, which
+ * is this process, in a stage a converged run has already removed — so no probe is run: the line
+ * says the load was SENT and that it was read is NOT confirmed, never an outcome it did not observe
+ * (bun_admit.ts, whose rule ADMITS a program it can run, probes; install.sh words its own unprobed
+ * load the same way).
  */
 export function removeInstallerFapolicydRules(ctx: Pick<ActContext, 'instance' | 'io' | 'lstat'>, stageGone = true): string | null {
   const name = initFapolicydRulesName(ctx.instance);
@@ -1388,7 +1396,7 @@ export function removeInstallerFapolicydRules(ctx: Pick<ActContext, 'instance' |
   const load = ctx.io.fapolicydExec?.fapolicydRulesLoad() ?? null;
   // A run that did not converge keeps its stage: the next `sh install.sh` writes the file again for it.
   const why = stageGone ? 'the rule that let the staged Bun of this install run: the stage is gone' : 'the rule that let the Bun of this run run; install.sh writes it again when it runs again';
-  if (load?.code === 0) return `removed ${path} (${why}) and fapolicyd read its rules again`;
+  if (load?.code === 0) return `removed ${path} (${why}); fapolicyd was told to read its rules again (fagenrules --load), but that it did is NOT confirmed: the daemon applies a load moments later, and init does not wait to see it`;
   return `removed ${path} (${why}), but fapolicyd did not read its rules again: it still holds that rule. Run: fagenrules --load`;
 }
 

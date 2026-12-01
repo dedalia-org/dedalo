@@ -1189,15 +1189,34 @@ describe("removeInstallerFapolicydRules: the guided install's own rule file goes
   const RULES = '/etc/fapolicyd/rules.d/40-dedalo-pubhost-init-test.rules';
   const OURS = '# dedalo-fapolicyd-rules: pubhost-init-test\nallow perm=execute all : dir=/var/lib/x/stage/bun/\nallow perm=open dir=/var/lib/x/stage/bun/ : all\n';
 
-  test('ours: removed, then fapolicyd reads its rules again — said in one line', () => {
+  const SENT = '; fapolicyd was told to read its rules again (fagenrules --load), but that it did is NOT confirmed: the daemon applies a load moments later, and init does not wait to see it';
+
+  test('ours: removed, then fapolicyd told to read its rules again — said in one line, the outcome NOT claimed', () => {
     const w = makeWorld();
     w.host.seedFile(RULES, OURS);
     w.host.fapolicydExec.fapolicydRulesLoad();
     expect(w.host.fapolicydDaemon.loaded.has(RULES)).toBe(true);
     const said = removeInstallerFapolicydRules(w.ctx);
-    expect(said).toBe(`removed ${RULES} (the rule that let the staged Bun of this install run: the stage is gone) and fapolicyd read its rules again`);
+    expect(said).toBe(`removed ${RULES} (the rule that let the staged Bun of this install run: the stage is gone)${SENT}`);
     expect(w.host.lstat(RULES)).toBeNull();
     expect(w.host.fapolicydDaemon.loaded.has(RULES)).toBe(false);
+  });
+
+  // C11 S4b F4: the line said "fapolicyd read its rules again" up to 0.36 s before the daemon
+  // applied them (2/6). With a daemon that applies a load LATER (as the real one does), the line
+  // printed must not claim an outcome that has not happened: the daemon still holds the rule then.
+  test('a daemon that applies the load LATER: when the line is said it still holds the rule — and the line claims no read', () => {
+    const w = makeWorld();
+    w.host.seedFile(RULES, OURS);
+    w.host.fapolicydExec.fapolicydRulesLoad();
+    w.host.fapolicydReadsLater = true;
+    const said = removeInstallerFapolicydRules(w.ctx) ?? '';
+    expect(w.host.fapolicydDaemon.loaded.has(RULES)).toBe(true); // the world the line is said in
+    expect(said).not.toMatch(/and fapolicyd (has )?read its rules again/);
+    expect(said).toContain('NOT confirmed');
+    expect(said).toContain('fapolicyd was told to read its rules again (fagenrules --load)');
+    w.host.fapolicydApplyPending();
+    expect(w.host.fapolicydDaemon.loaded.has(RULES)).toBe(false); // the fake does read it, later
   });
 
   test('no such file: nothing is done, nothing is said, fapolicyd is not touched', () => {

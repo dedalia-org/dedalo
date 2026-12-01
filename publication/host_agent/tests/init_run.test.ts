@@ -2462,7 +2462,7 @@ describe('the kit install.sh was given: offered for removal once the install con
   describe("the guided install's own fapolicyd rule file goes however a converged run ends", () => {
     const INIT_RULES = '/etc/fapolicyd/rules.d/40-dedalo-pubhost-init-test.rules';
     const INIT_RULES_TEXT = `# dedalo-fapolicyd-rules: pubhost-init-test\nallow perm=execute all : dir=${STAGE}/bun/\nallow perm=open dir=${STAGE}/bun/ : all\n`;
-    const WITHDRAWN = `provision init: removed ${INIT_RULES} (the rule that let the staged Bun of this install run: the stage is gone) and fapolicyd read its rules again`;
+    const WITHDRAWN = `provision init: removed ${INIT_RULES} (the rule that let the staged Bun of this install run: the stage is gone); fapolicyd was told to read its rules again (fagenrules --load), but that it did is NOT confirmed: the daemon applies a load moments later, and init does not wait to see it`;
     /** A first run on a host where install.sh wrote its rule file and fapolicyd loaded it. */
     function staged(): World {
       const w = makeWorld();
@@ -2601,7 +2601,7 @@ describe('the kit install.sh was given: offered for removal once the install con
     // C8 campaign S4 F7: Ctrl-C before convergence (and every other run that did not converge) left
     // the file loaded until a later run converged; F2: so did the census, which said "nothing was
     // changed". The file is for the run it was written for: it goes as that run ends.
-    const NOT_CONVERGED = `provision init: removed ${INIT_RULES} (the rule that let the Bun of this run run; install.sh writes it again when it runs again) and fapolicyd read its rules again`;
+    const NOT_CONVERGED = `provision init: removed ${INIT_RULES} (the rule that let the Bun of this run run; install.sh writes it again when it runs again); fapolicyd was told to read its rules again (fagenrules --load), but that it did is NOT confirmed: the daemon applies a load moments later, and init does not wait to see it`;
 
     test('a run that did NOT converge (refused) withdraws it too, LAST — after the refusal is said; install.sh writes it again for the next run', async () => {
       const w = staged();

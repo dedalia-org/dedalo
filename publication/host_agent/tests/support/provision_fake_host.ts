@@ -543,13 +543,30 @@ export class FakeHost implements ProvisionIo {
     );
   }
 
+  /**
+   * The real daemon's way with a LOAD (C11 S4b F4): `fagenrules --load` answers 0 once the daemon is
+   * signalled, and the daemon applies the rules LATER ('Daemon rules updated' up to 0.36 s after).
+   * Opt-in: a load then leaves `loaded` as it was until fapolicydApplyPending(). A restart stays
+   * synchronous (Type=notify).
+   */
+  fapolicydReadsLater = false;
+  private fapolicydPending: Map<string, string> | null = null;
+
+  /** The daemon applies the load it was signalled for (fapolicydReadsLater). */
+  fapolicydApplyPending(): void {
+    if (this.fapolicydPending !== null) this.fapolicydDaemon.loaded = this.fapolicydPending;
+    this.fapolicydPending = null;
+  }
+
   /** The daemon reads every rules.d file of this tree (a load, or a restart of a running daemon). */
   private fapolicydRead(call: string): ExecResult {
     const result = this.command(call);
     if (result.code === 0) {
-      this.fapolicydDaemon.loaded = new Map(
+      const rules = new Map(
         [...this.entries].filter(([path, entry]) => entry.type === 'file' && dirname(path) === '/etc/fapolicyd/rules.d').map(([path, entry]) => [path, entry.body]),
       );
+      if (this.fapolicydReadsLater && call === 'fagenrules --load') this.fapolicydPending = rules;
+      else this.fapolicydDaemon.loaded = rules;
     }
     return result;
   }
