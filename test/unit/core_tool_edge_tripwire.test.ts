@@ -95,6 +95,16 @@ const LEDGERED_NAMES: Record<string, { names: Readonly<Record<string, number>>; 
 			reason:
 				'The generative RAG spend (closure Step 3, TOOLS-4 budget half) asks the caller’s profile for THE tool that opens the generative answer (`GENERATIVE_RAG_TOOL`): dd_rag_api is the server half of tool_rag (which has no ToolServerModule of its own; retrieval stays ungranted core search), so its grant is named where its door is. A real name-keyed coupling, ADDED 2026-10-01 with owner-visible reason (WC-2026-10-01-ai-spend-budget). Clears when tool_rag gets a ToolServerModule whose actions are these and the dispatch asks the grant by construction.',
 		},
+		'src/core/security/write_door.ts': {
+			names: { tool_time_machine: 2 },
+			reason:
+				'MEMBERSHIP_BY_CALLER_DOORS — the CLOSED list of door ids whose caller asks step 4b (section membership) by its own finer law: the Time Machine key restores (apply_value, bulk_revert_process), whose law serves a removal / shrink of a foreign key and resolves aliases the TM way. A door id names its tool by construction; the list is the security boundary (any other door delegating is internal.invariant), so it must be data here, not a registration a tool could widen. ADDED 2026-12-01 with owner-visible reason (WC-2026-11-30-write-door-membership addendum 2026-12-01). Clears if the ToolServerModule contract gains a reviewed membership-delegation declaration.',
+		},
+		'src/core/ontology/hierarchy_state.ts': {
+			names: { tool_hierarchy: 1 },
+			reason:
+				'The write-door id (`tool_hierarchy.name_root`) under which ensure names a root term it does not own (RCX-111, WC-2026-11-30-hierarchy-root-name-write-grant): the door id names the tool whose Generate action reaches this core path, for the grant log line and the census. A door label, no branch keys on it. Clears if the naming moves into tool_hierarchy’s server module.',
+		},
 		'src/core/db/matrix_index_policy.ts': {
 			names: { tool_time_machine: 1 },
 			reason:

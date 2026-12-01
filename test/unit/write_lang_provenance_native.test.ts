@@ -295,6 +295,14 @@ const SAVE_DOORS: ReadonlyMap<string, { lang: string; reason: string }> = new Ma
 		},
 	],
 	[
+		'src/core/ontology/hierarchy_state.ts',
+		{
+			lang: 'items',
+			reason:
+				'ensure naming a root term it does not own (RCX-111, principalRootNameWriter): one save PER LANGUAGE the hierarchy name items carry (itemsByLang) — each slice written is the language its own items name, nothing else replaced.',
+		},
+	],
+	[
 		'src/core/media/ingest/companion_writes.ts',
 		{ lang: 'nolan', reason: 'Media companion metadata — structural, never translated.' },
 	],
