@@ -1211,12 +1211,34 @@ describe("removeInstallerFapolicydRules: the guided install's own rule file goes
     w.host.fapolicydExec.fapolicydRulesLoad();
     w.host.fapolicydReadsLater = true;
     const said = removeInstallerFapolicydRules(w.ctx) ?? '';
-    expect(w.host.fapolicydDaemon.loaded.has(RULES)).toBe(true); // the world the line is said in
+    // harness premise (init never reads the fake's daemon state): the daemon has NOT applied the load yet
+    expect(w.host.fapolicydDaemon.loaded.has(RULES)).toBe(true);
+    // the gate: in that world the line claims no read, and says it is not confirmed
     expect(said).not.toMatch(/and fapolicyd (has )?read its rules again/);
     expect(said).toContain('NOT confirmed');
     expect(said).toContain('fapolicyd was told to read its rules again (fagenrules --load)');
+    // harness premise: the fake does apply it, later
     w.host.fapolicydApplyPending();
-    expect(w.host.fapolicydDaemon.loaded.has(RULES)).toBe(false); // the fake does read it, later
+    expect(w.host.fapolicydDaemon.loaded.has(RULES)).toBe(false);
+  });
+
+  // review of 37ec020fc4 #2: the reads-later fake never applies a stale snapshot — it reads rules.d
+  // when it applies, and a restart (synchronous) leaves no load pending.
+  test('harness: the reads-later daemon applies rules.d as it is THEN, and a restart supersedes a pending load', () => {
+    const w = makeWorld();
+    w.host.fapolicydReadsLater = true;
+    w.host.seedFile(RULES, OURS);
+    w.host.fapolicydExec.fapolicydRulesLoad(); // signalled while the file is there
+    w.host.removeOperatorFile(RULES, w.host.readOperatorFile(RULES).sha);
+    w.host.fapolicydApplyPending();
+    expect(w.host.fapolicydDaemon.loaded.has(RULES)).toBe(false); // read at apply time, not at signal time
+    w.host.seedFile(RULES, OURS);
+    w.host.fapolicydExec.fapolicydRulesLoad(); // pending, with the file there
+    w.host.removeOperatorFile(RULES, w.host.readOperatorFile(RULES).sha);
+    w.host.fapolicydExec.fapolicydRestart(); // reads now: without it
+    w.host.seedFile(RULES, OURS); // written again, never loaded
+    w.host.fapolicydApplyPending(); // nothing left pending
+    expect(w.host.fapolicydDaemon.loaded.has(RULES)).toBe(false);
   });
 
   test('no such file: nothing is done, nothing is said, fapolicyd is not touched', () => {

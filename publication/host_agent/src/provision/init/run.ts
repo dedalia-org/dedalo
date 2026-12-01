@@ -2014,6 +2014,12 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
       // A TERM/HUP while a question waited is told as a Ctrl-C there is (C11 S4b F2); elsewhere the
       // run's own failure door, or the shell's line for a signal between steps, says it.
       if (signal === 'SIGINT' || world.prompter.asking?.() !== true) return;
+      // the process ends before the question's `finally`: leave it as its Ctrl-C would (review #5)
+      try {
+        world.prompter.abandon?.();
+      } catch {
+        // the terminal may be gone (SIGHUP): the journal record and the lines still go
+      }
       interrupted(journalOfRun, deps, converged, converged ? null : rerunOfRun, SIGNAL_CAUSES[signal]);
     });
     // The working directory is install.sh's stage, which a converging run REMOVES (cleanupAfterSuccess)

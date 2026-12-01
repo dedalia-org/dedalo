@@ -23,8 +23,8 @@ function child(dir: string, asking: boolean, say = false) {
   writeFileSync(
     script,
     `import { armStopWithdrawal, processStopSignals } from ${JSON.stringify(MODULE)};
-import { writeFileSync } from 'node:fs';
-armStopWithdrawal(processStopSignals, () => writeFileSync(${JSON.stringify(join(dir, 'withdrawn'))}, 'yes'), () => ${asking}${say ? ", (signal) => { process.stderr.write('STOPPED by ' + signal + '\\n'); throw new Error('the terminal is gone'); }" : ''});
+import { existsSync, writeFileSync } from 'node:fs';
+armStopWithdrawal(processStopSignals, () => writeFileSync(${JSON.stringify(join(dir, 'withdrawn'))}, 'yes'), () => ${asking}${say ? `, (signal) => { process.stderr.write('STOPPED by ' + signal + ' withdrawn=' + existsSync(${JSON.stringify(join(dir, 'withdrawn'))}) + '\\n'); throw new Error('the terminal is gone'); }` : ''});
 ${asking ? "process.on('SIGINT', () => process.stdout.write('int seen\\n'));\nprocess.on('SIGUSR2', () => { process.stdout.write('lived\\n'); process.exit(0); });" : ''}
 process.stdout.write('armed\\n');
 setInterval(() => {}, 1 << 30);
@@ -73,7 +73,7 @@ describe('stop_signals: the real process', () => {
         proc.kill(signal);
         await proc.exited;
         expect(proc.signalCode).toBe(signal);
-        expect(await new Response(proc.stderr as ReadableStream<Uint8Array>).text()).toBe(`STOPPED by ${signal}\n`);
+        expect(await new Response(proc.stderr as ReadableStream<Uint8Array>).text()).toBe(`STOPPED by ${signal} withdrawn=false\n`); // said BEFORE the withdrawal (review #3/#7)
         expect(existsSync(join(dir, 'withdrawn'))).toBe(true);
       } finally {
         proc.kill('SIGKILL');

@@ -546,27 +546,35 @@ export class FakeHost implements ProvisionIo {
   /**
    * The real daemon's way with a LOAD (C11 S4b F4): `fagenrules --load` answers 0 once the daemon is
    * signalled, and the daemon applies the rules LATER ('Daemon rules updated' up to 0.36 s after).
-   * Opt-in: a load then leaves `loaded` as it was until fapolicydApplyPending(). A restart stays
-   * synchronous (Type=notify).
+   * Opt-in: a load then leaves `loaded` as it was until fapolicydApplyPending(), which reads rules.d
+   * as it is THEN (the daemon reads the files when it acts, not when it was signalled). A restart
+   * stays synchronous (Type=notify) and supersedes a pending load (review of 37ec020fc4 #2).
    */
   fapolicydReadsLater = false;
-  private fapolicydPending: Map<string, string> | null = null;
+  private fapolicydLoadPending = false;
 
-  /** The daemon applies the load it was signalled for (fapolicydReadsLater). */
+  /** rules.d as the daemon reads it now. */
+  private fapolicydRulesNow(): Map<string, string> {
+    return new Map(
+      [...this.entries].filter(([path, entry]) => entry.type === 'file' && dirname(path) === '/etc/fapolicyd/rules.d').map(([path, entry]) => [path, entry.body]),
+    );
+  }
+
+  /** The daemon applies the load it was signalled for (fapolicydReadsLater): rules.d read now. */
   fapolicydApplyPending(): void {
-    if (this.fapolicydPending !== null) this.fapolicydDaemon.loaded = this.fapolicydPending;
-    this.fapolicydPending = null;
+    if (this.fapolicydLoadPending) this.fapolicydDaemon.loaded = this.fapolicydRulesNow();
+    this.fapolicydLoadPending = false;
   }
 
   /** The daemon reads every rules.d file of this tree (a load, or a restart of a running daemon). */
   private fapolicydRead(call: string): ExecResult {
     const result = this.command(call);
     if (result.code === 0) {
-      const rules = new Map(
-        [...this.entries].filter(([path, entry]) => entry.type === 'file' && dirname(path) === '/etc/fapolicyd/rules.d').map(([path, entry]) => [path, entry.body]),
-      );
-      if (this.fapolicydReadsLater && call === 'fagenrules --load') this.fapolicydPending = rules;
-      else this.fapolicydDaemon.loaded = rules;
+      if (this.fapolicydReadsLater && call === 'fagenrules --load') this.fapolicydLoadPending = true;
+      else {
+        this.fapolicydDaemon.loaded = this.fapolicydRulesNow();
+        this.fapolicydLoadPending = false; // a restart read everything: nothing left to apply
+      }
     }
     return result;
   }

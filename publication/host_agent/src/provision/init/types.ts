@@ -799,6 +799,12 @@ export interface Prompter {
   keeps?(label: string, defaultValue: string | null): boolean;
   /** A question is open on the terminal now: its Ctrl-C is the question's (stop_signals.ts). Absent: never. */
   asking?(): boolean;
+  /**
+   * SYNCHRONOUSLY leaves an open question as its Ctrl-C does — the terminal back in cooked mode and
+   * the prompt's line ended — for a stop that ends the process before the question's own `finally`
+   * runs (a TERM/HUP re-raised: stop_signals.ts; C11 S4b F2 review #5). No question open: nothing.
+   */
+  abandon?(): void;
 }
 
 /* ── the I/O doors (init/host_io.ts, spec §2.2) ──────────────────────────────────────── */

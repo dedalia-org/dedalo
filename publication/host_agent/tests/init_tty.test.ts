@@ -413,6 +413,27 @@ describe('ttyPrompter', () => {
   });
 });
 
+describe('abandon (a TERM/HUP at an open question: C11 S4b F2 review #5)', () => {
+  test('an open question is left as its Ctrl-C leaves it: cooked mode again, the prompt line ended', async () => {
+    const t = terminal();
+    void t.prompter.confirm('Apply 3 changes?');
+    await Promise.resolve();
+    expect(t.prompter.asking?.()).toBe(true);
+    expect(t.input.rawNow).toBe(true);
+    t.prompter.abandon?.();
+    expect(t.input.rawNow).toBe(false);
+    expect(t.output.text).toBe('Apply 3 changes? [y/N] \n');
+  });
+  test('no question open: nothing written, the mode untouched', async () => {
+    const t = terminal('y\r');
+    expect(await t.prompter.confirm('Apply?')).toBe(true);
+    const [text, modes] = [t.output.text, [...t.input.raw]];
+    t.prompter.abandon?.();
+    expect(t.output.text).toBe(text);
+    expect(t.input.raw).toEqual(modes);
+  });
+});
+
 describe('scriptedPrompter', () => {
   test('answers from its script and records every question', async () => {
     const p = scriptedPrompter({ confirm: true, choices: { 'declaration.layout': 'system' }, visible: { host: 'db1' }, secrets: { pw: 'x' } });
