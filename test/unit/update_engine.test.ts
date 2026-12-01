@@ -16,7 +16,6 @@
  */
 
 import { afterAll, afterEach, describe, expect, mock, test } from 'bun:test';
-import { config } from '../../src/config/config.ts';
 import {
 	chmodSync,
 	existsSync,
@@ -31,6 +30,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Glob } from 'bun';
 import * as realConfigModule from '../../src/config/config.ts';
+import { config } from '../../src/config/config.ts';
 import { processEnvValue, readEnv, seedProcessEnv, unsetProcessEnv } from '../../src/config/env.ts';
 import * as realBackupModule from '../../src/core/area_maintenance/backup.ts';
 import {

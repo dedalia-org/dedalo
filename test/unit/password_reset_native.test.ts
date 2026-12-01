@@ -239,7 +239,11 @@ describe('RCX-291 — another account claiming the same email cannot disable rec
 		const claimant = userColumns(`${RUN_TAG}_claimant`, ownerName, '1');
 		(claimant.string.dd133[0] as { value: string }).value = hash;
 		const ownerId = await insertMatrixRecordWithCounter(USERS_TABLE, USERS_SECTION_TIPO, owner);
-		const claimantId = await insertMatrixRecordWithCounter(USERS_TABLE, USERS_SECTION_TIPO, claimant);
+		const claimantId = await insertMatrixRecordWithCounter(
+			USERS_TABLE,
+			USERS_SECTION_TIPO,
+			claimant,
+		);
 		try {
 			sentMails.length = 0;
 			const byUsername = await requestPasswordReset(ownerName, IP);

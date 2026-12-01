@@ -138,7 +138,11 @@ function liveBuild(manager: MediaJobManager, target: JobTarget): () => void {
 	const gate = new Promise<void>((resolve) => {
 		release = resolve;
 	});
-	manager.submit('test_live_build', async () => await gate, { lane: 'maintenance', userId: -1, target });
+	manager.submit('test_live_build', async () => await gate, {
+		lane: 'maintenance',
+		userId: -1,
+		target,
+	});
 	releases.push(release);
 	return release;
 }

@@ -26,7 +26,6 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { dirname, join as joinPosix, normalize as normalizePosix } from 'node:path/posix';
 import { parse } from '@babel/parser';
-import { Glob } from 'bun';
 import { seedProcessEnv, unsetProcessEnv } from '../../src/config/env.ts';
 import { isInTransaction, withTransaction } from '../../src/core/db/postgres.ts';
 import {
@@ -49,6 +48,7 @@ import { listSecurityCaches, type SecurityCache } from '../../src/core/security/
 import '../../src/core/tools/registry.ts';
 import { type AstNode, nameOf, walkAst } from '../helpers/ast_walk.ts';
 import { plantEager, plantWrappedListener } from '../helpers/cache_census_plants.ts';
+import { writePathSourceFiles } from '../helpers/write_path_corpus.ts';
 
 /** A key no production read uses: a user id no record holds, or the registry key. */
 function scratchKeyOf(cache: SecurityCache<unknown, unknown>): unknown {
@@ -199,7 +199,8 @@ describe('a load run inside an open transaction is never memoized (S1-14 rule)',
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const SELF = 'test/unit/security_cache_generation_native.test.ts';
 const PLANTS = 'test/helpers/cache_census_plants.ts';
-const CENSUS_SCOPE = ['src/core/security/**/*.ts', 'src/core/tools/registry.ts'];
+/** The census scope, as repo-relative path prefixes (a directory ends in `/`, a module is exact). */
+const CENSUS_SCOPE = ['src/core/security/', 'src/core/tools/registry.ts'];
 const SECURITY_CACHE_MODULE = 'src/core/security/security_cache.ts';
 /** The raw factories and the two invalidation channels — what builds an invalidated cache. */
 const RAW_FACTORIES: ReadonlySet<string> = new Set([
@@ -226,12 +227,11 @@ interface SourceSite {
 	kind: 'raw' | 'wrapper';
 }
 
+/** The scope, narrowed from the registered write-path lister (census_derivation_tripwire: a gate never chooses its own walk root). */
 function scopeFiles(): string[] {
-	const files: string[] = [];
-	for (const pattern of CENSUS_SCOPE) {
-		for (const file of new Glob(pattern).scanSync({ cwd: REPO_ROOT })) files.push(file);
-	}
-	return files.sort();
+	return writePathSourceFiles().filter((file) =>
+		CENSUS_SCOPE.some((prefix) => file.startsWith(prefix)),
+	);
 }
 
 interface ModuleFacts {
