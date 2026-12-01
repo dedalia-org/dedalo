@@ -89,7 +89,7 @@ function snapshot(root: string): string[] {
  * files at the last restart) and whether fapolicyd runs; a source checkout, an offline Bun archive
  * whose `bun` is the stand-in init, and a draft.
  */
-function host(opts: { readonly fapolicyd: boolean; readonly fagenrules?: 'reloads' | 'late' | 'missing' | 'fails' | 'ignored' | 'once' | 'onceThenIgnored'; readonly restartFails?: boolean; readonly initExit?: number; readonly hang?: boolean; readonly meanwhile?: (base: string) => string }) {
+function host(opts: { readonly fapolicyd: boolean; readonly fagenrules?: 'reloads' | 'late' | 'missing' | 'fails' | 'ignored' | 'once' | 'onceThenIgnored'; readonly restartFails?: boolean; readonly probeHangsAfterInit?: boolean; readonly initExit?: number; readonly hang?: boolean; readonly meanwhile?: (base: string) => string }) {
   const root = fresh('host');
   const base = join(root, 'init_base');
   const rules = join(root, 'rules.d');
@@ -106,8 +106,15 @@ function host(opts: { readonly fapolicyd: boolean; readonly fagenrules?: 'reload
   // the stand-in, the stand-in in `sleep 0.05`).
   // The stand-in init: `--version` as Bun answers it; else what a Bun running init leaves (a cache
   // under HOME, a file in its working directory), its HOME, cwd and argv logged — and init's status.
+  // probeHangsAfterInit (review7 #3): the REAL fapolicyd_reads runs this Bun with -e (no stub): it
+  // answers as fapolicyd would — allowed once a rule naming its directory was read — until init has
+  // run; from then on it never answers (fapolicyd slow on the permission event, a hung Bun).
+  const probe = opts.probeHangsAfterInit === true
+    ? `case " $* " in *" -e "*) [ -e '${root}/init_ran' ] && exec sleep 30; grep -Fq "allow perm=open dir=$(dirname "$0")/ : all" '${root}/loaded'; exit $? ;; esac\n`
+    : '';
   const bun = `#!/bin/sh
 [ "$1" = --version ] && { printf '%s\\n' '${PIN}'; exit 0; }
+${probe}: > '${root}/init_ran'
 printf 'init HOME=%s cwd=%s argv=%s\\n' "$HOME" "$(pwd -P)" "$*" >> '${log}'
 env | LC_ALL=C sort > '${root}/init.env'
 ${opts.meanwhile?.(base) ?? ''}
@@ -156,7 +163,7 @@ exit ${opts.initExit ?? 0}
       once: [`fagenrules() { if [ -e '${root}/loaded_once' ]; then echo 'fagenrules failed' >> '${log}'; return 1; fi; : > '${root}/loaded_once'; echo reloaded >> '${log}'; fapolicyd_read_rules; }`],
       onceThenIgnored: [`fagenrules() { if [ -e '${root}/loaded_once' ]; then echo 'fagenrules ignored' >> '${log}'; return 0; fi; : > '${root}/loaded_once'; echo reloaded >> '${log}'; fapolicyd_read_rules; }`],
     } as const)[opts.fagenrules ?? 'reloads'],
-    `fapolicyd_reads() { grep -Fq "allow perm=open dir=$(dirname "$1")/ : all" '${loaded}'; }`,
+    ...(opts.probeHangsAfterInit === true ? [] : [`fapolicyd_reads() { grep -Fq "allow perm=open dir=$(dirname "$1")/ : all" '${loaded}'; }`]),
     `FAPOLICYD_RULES_DIR='${rules}'`,
   ].join('\n');
   const state = (instance: string) => join(base, instance);
@@ -216,7 +223,7 @@ exit ${opts.initExit ?? 0}
     return ended.screen;
   };
   /** Main with other arguments than the source run's (a kit, a re-run). */
-  const runWith = (args: readonly string[], more = '') => runMain(base, args, `${extra}\n${more}`);
+  const runWith = (args: readonly string[], more = '', timeout?: number) => runMain(base, args, `${extra}\n${more}`, {}, timeout);
   return { root, base, rules, state, run, runWith, spawn, terminal, onTerminal, seen, said, env, loadNow, source, draft, zipPath, extra, argsOf };
 }
 
@@ -318,6 +325,25 @@ describe('install.sh --questions changes nothing on the host (C9 #5)', () => {
       expect(h.seen()).toEqual(before);
     }, 30000);
   }
+
+  // review7 #3: the undo probes inside the EXIT trap — a probe that never answers is stopped by its
+  // bound (5 s, then KILL), the run ends, the line says the reread is NOT confirmed with the remedy,
+  // and the host is as before. Unbounded, the 20 probes would hang ~10 min (the leg's bound is 25 s).
+  test('the undo\'s probe never answers: stopped by its bound, the run ends, "not confirmed" + the remedy; everything as before', () => {
+    const h = host({ fapolicyd: true, probeHangsAfterInit: true });
+    const before = h.seen();
+    const digest = digestOf(h, 'museo');
+    const started = Date.now();
+    const run = h.runWith(h.argsOf('museo', ['--source-digest', digest, '--', '--questions']), '', 25000);
+    const took = Date.now() - started;
+    expect(took).toBeLessThan(20000);
+    expect(run.code, run.err).toBe(0);
+    expect(h.said().filter(line => line.startsWith('init '))).toHaveLength(1);
+    expect(run.out).toContain('had fapolicyd read it without a restart (fagenrules --load)');
+    expect(run.err).toContain('is as it was, and fapolicyd was told to read its rules again (fagenrules --load), but that it did is NOT confirmed: the check did not answer within 5 s. As root, to be sure: systemctl restart fapolicyd — and read why the check hung: systemctl status fapolicyd; ausearch -m fanotify -ts recent');
+    expect(h.said()).not.toContain('restarted');
+    expect(h.seen()).toEqual(before);
+  }, 30000);
 
   test('the undo cannot load the rules (fagenrules fails, the restart fails): the files as before, the daemon said to still hold them, the remedy a restart', () => {
     const h = host({ fapolicyd: true, fagenrules: 'once', restartFails: true });

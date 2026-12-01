@@ -44,7 +44,7 @@ import { FAPOLICYD_RULES_DIR, FAPOLICYD_RULES_PREFIX, judgeClosedRuntimeDir, ren
 import { BUN_KERNEL_FLOOR, fapolicydRulesName, initFapolicydRulesName, INSTANCE_PATTERN } from '../src/provision/layout';
 import { INIT_BASE } from '../src/provision/lock';
 import { fakeBunZip, shaTable } from './fixtures/bun/zip_store';
-import { LOCK_IDENTITY_SHIMS, runMain } from './support/install_sh_main';
+import { LOCK_IDENTITY_SHIMS, runMain, TIMEOUT_SHIM } from './support/install_sh_main';
 import { abortForgotLine, abortNothingLine, INSTALL_SH_SPEAKER } from './support/kept_answers_words';
 
 const INSTALL_SH = join(import.meta.dir, '..', 'deploy', 'install.sh');
@@ -1016,7 +1016,7 @@ describe('install.sh fapolicyd_gate', () => {
     rmSync(marker, { force: true });
     const run = spawnSync(
       'sh',
-      ['-c', `script=$0; set -- --lib "$@"; . "$script"; shift; ${options.prelude ?? JUDGED}FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate "$@"`, INSTALL_SH, target, '/opt/x/src/provision/cli.ts', '/opt/x/empty.bunfig.toml', 'museum_org', stage],
+      ['-c', `script=$0; set -- --lib "$@"; . "$script"; shift; ${TIMEOUT_SHIM}\n${options.prelude ?? JUDGED}FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate "$@"`, INSTALL_SH, target, '/opt/x/src/provision/cli.ts', '/opt/x/empty.bunfig.toml', 'museum_org', stage],
       { encoding: 'utf8', env: { PATH: `${shims}:/usr/bin:/bin:/usr/sbin:/sbin`, LC_ALL: 'C' } },
     );
     const log = existsSync(calls) ? readFileSync(calls, 'utf8') : '';
@@ -1115,7 +1115,7 @@ describe('install.sh fapolicyd_gate', () => {
       chmodSync(installed, 0o755);
       const run = spawnSync(
         'sh',
-        ['-c', `script=$0; set -- --lib "$@"; . "$script"; shift; ${JUDGED}FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate "$@"`, INSTALL_SH, installed, '/opt/x/src/provision/cli.ts', '/opt/x/empty.bunfig.toml', 'museum_org', stage],
+        ['-c', `script=$0; set -- --lib "$@"; . "$script"; shift; ${TIMEOUT_SHIM}\n${JUDGED}FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate "$@"`, INSTALL_SH, installed, '/opt/x/src/provision/cli.ts', '/opt/x/empty.bunfig.toml', 'museum_org', stage],
         { encoding: 'utf8', env: { PATH: `${shims}:/usr/bin:/bin:/usr/sbin:/sbin`, LC_ALL: 'C' } },
       );
       const log = existsSync(calls) ? readFileSync(calls, 'utf8') : '';

@@ -587,7 +587,11 @@ already guarded by one fact, and deleting v1 deletes those branches.
   Both loads failing: the setup dies, the undo says the daemon may still let the run's Bun run and
   gives a restart as the remedy, never the step that just failed (review6). Every line says which
   way it went (`questions_fapolicyd_load`, FAPOLICYD_LOAD reload|restart). A run that INSTALLS
-  keeps the restart (synchronous: Type=notify).
+  keeps the restart (synchronous: Type=notify). Every probe is bounded (review7 #3: the undo
+  probes inside the EXIT trap): `timeout --foreground -k 1 PROBE_S` (5 s), and a probe stopped by
+  it ends the probing — the load is then NOT confirmed, never read as allowed or denied, and the
+  line says so with its remedy (`systemctl restart fapolicyd`); at the setup the run stops. One
+  load is bounded by one probe. `timeout` (coreutils) joins install.sh's tool census.
 - **A run that did not converge keeps its answers (owner decision 2026-11-30, "Yes, keep
   them").** `init/answers_pending.ts`: once a terminal run confirmed its plan, its ACTING,
   NON-SECRET answers — decisions answered at the terminal with an option that is not `manual`

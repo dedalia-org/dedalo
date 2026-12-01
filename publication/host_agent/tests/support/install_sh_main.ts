@@ -26,7 +26,16 @@ export const LOCK_IDENTITY_SHIMS = [
   `[ -d /proc/self/fd ] || lock_fd_identity() { perl -e 'open(my $h, "<&=", 9) or exit 1; my @s = stat($h) or exit 1; print "$s[0] $s[1]\\n"'; }`,
 ].join('\n');
 
+/**
+ * coreutils `timeout --foreground -k <k> <s> <cmd…>` where the host has none (Darwin; every Linux
+ * target has coreutils' own, which then runs): the same contract — the command run as a child, TERM
+ * after <s> seconds, KILL <k> seconds later; status 124 when TERM ended it, 137 when KILL did, else
+ * the command's own. A shell function (main resets PATH, so a PATH shim would be lost).
+ */
+export const TIMEOUT_SHIM = `command -v timeout >/dev/null 2>&1 || timeout() { perl -MTime::HiRes=time,sleep -MPOSIX=:sys_wait_h -e 'my $k = 0; while (@ARGV && $ARGV[0] =~ /^-/) { my $o = shift @ARGV; $k = shift @ARGV if $o eq "-k"; } my $s = shift @ARGV; my $pid = fork() // exit 125; if (!$pid) { exec { $ARGV[0] } @ARGV or exit 127; } my $end = time + $s; while (1) { if (waitpid($pid, WNOHANG) == $pid) { exit(WIFSIGNALED($?) ? 128 + WTERMSIG($?) : WEXITSTATUS($?)); } last if time >= $end; sleep 0.05; } kill "TERM", $pid; my $kend = time + $k; while (time < $kend) { exit 124 if waitpid($pid, WNOHANG) == $pid; sleep 0.05; } kill "KILL", $pid; waitpid($pid, 0); exit 137;' -- "$@"; }`;
+
 export const MAIN_SHIMS = [
+  TIMEOUT_SHIM,
   'refuse_host() { :; }',
   LOCK_IDENTITY_SHIMS,
   `command -v flock >/dev/null 2>&1 || flock() { perl -MFcntl=:flock -e 'open(my $h, "<&=", $ARGV[1]) or exit 1; flock($h, LOCK_EX|LOCK_NB) ? exit 0 : exit 1' -- "$@"; }`,
