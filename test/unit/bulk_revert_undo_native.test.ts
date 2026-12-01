@@ -1452,6 +1452,36 @@ describe('the dataframe cascade of a run (D3)', () => {
 		}
 	});
 
+	test('SOFT, a wiped target whose image holds a FOREIGN key: the whole-record restore puts it back (membership delegated, W5 checkpoint review #4)', async () => {
+		// A soft-cascade restore writes the target's whole wiped image back. Its
+		// keys are judged by the write door with step 4b DELEGATED (membership:
+		// 'caller' — a whole-record image is exempt from the key membership law by
+		// the TM decision). A legacy key of another section (FTEXT is FSECTION's)
+		// in the image must not turn the record's restore into `out_of_scope`.
+		const host = await rec();
+		const [t1, role] = [await rec(), await rec()];
+		await setText(role, 'lg-spa', 'role record');
+		await seed(role, 'string', FTEXT, [{ id: 1, lang: 'lg-spa', value: 'foreign legacy' }]);
+		await seed(host, 'relation', SMAIN, [locator(1, t1, SMAIN)]);
+		await seed(host, 'relation', SSLOT, [{ id: 1, ...frame(1, role, SMAIN, SSLOT) }]);
+		const run = await mint();
+		await save(host, SSLOT, 'lg-nolan', [{ action: 'remove', id: 1, value: null }], { bulk: run });
+		// FLOOR: the cascade wiped the member key; it leaves a key the section does
+		// not declare in place — so the foreign key is taken out of the row behind
+		// the run's back (the snapshot still holds it): it is part of what the
+		// whole-record restore puts back.
+		expect(texts(await stored(role, 'string', TEXT))).not.toEqual(['lg-spa:role record']);
+		expect(texts(await stored(role, 'string', FTEXT))).toEqual(['lg-spa:foreign legacy']);
+		await sql.unsafe(
+			`UPDATE "${TABLE}" SET string = string - $3 WHERE section_tipo = $1 AND section_id = $2`,
+			[SECTION, role, FTEXT],
+		);
+		const data = await revert(run);
+		expect(data.skipped.map((entry) => entry.reason)).not.toContain('out_of_scope');
+		expect(texts(await stored(role, 'string', TEXT))).toEqual(['lg-spa:role record']);
+		expect(texts(await stored(role, 'string', FTEXT))).toEqual(['lg-spa:foreign legacy']);
+	});
+
 	test('SOFT, via a MAIN item removal: the cascade carries the run id, and the revert restores main, frame and the wiped target together', async () => {
 		// §2.3 item 7 (M1): the cascade a main removal fires must reach the revert,
 		// or the restored frame points at a record whose data is gone.
