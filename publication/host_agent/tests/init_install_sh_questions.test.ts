@@ -243,7 +243,7 @@ exit ${opts.initExit ?? 0}
    * its traps) is answered <answer> once the question shows. Waits (bounded) for the run to end AND
    * for <until> on the screen; returns the screen and the status.
    */
-  const terminal = async (args: readonly string[], answer: string | null | { readonly signal: 'SIGTERM' | 'SIGHUP' }, until: RegExp, shell = 'sh', endsWithinMs = 25000): Promise<{ screen: string; code: number }> => {
+  const terminal = async (args: readonly string[], answer: string | null | { readonly signal: 'SIGTERM' | 'SIGHUP'; readonly to?: 'group' | 'pid' }, until: RegExp, shell = 'sh', endsWithinMs = 25000): Promise<{ screen: string; code: number }> => {
     let screen = '';
     let sent = 0;
     const stub = answer === null ? `\nconfirm_terminal() { printf 'QUESTION<%s>\\n' "$1"; return 1; }` : '';
@@ -253,7 +253,7 @@ exit ${opts.initExit ?? 0}
     // relies on the reader receiving it). A Ctrl-C is the byte the
     // terminal turns into SIGINT for its foreground group; a TERM or a HUP (a dropped session) is
     // sent to that group (the run leads its own, on the pty).
-    const proc: ReturnType<typeof Bun.spawn> = Bun.spawn(mainArgv(args, `${extra}${stub}`, shell), {
+    const proc: ReturnType<typeof Bun.spawn> = Bun.spawn(['/bin/sh', '-c', SESSION, 'session', ...mainArgv(args, `${extra}${stub}`, shell)], {
       env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'C', T_BASE: base },
       terminal: {
         cols: 400,
@@ -262,7 +262,7 @@ exit ${opts.initExit ?? 0}
           screen += new TextDecoder().decode(bytes);
           if (answer === null || sent !== 0 || !screen.includes('Continue? [y/N] ')) return;
           sent = Date.now();
-          if (typeof answer === 'object') process.kill(-proc.pid, answer.signal);
+          if (typeof answer === 'object') process.kill(answer.to === 'pid' ? runPid(proc.pid) : -proc.pid, answer.signal);
           else term.write(answer === '\x03' ? answer : `${answer}\n`);
         },
       },
@@ -300,6 +300,34 @@ exit ${opts.initExit ?? 0}
   /** Main with other arguments than the source run's (a kit, a re-run). */
   const runWith = (args: readonly string[], more = '', timeout?: number) => runMain(base, args, `${extra}\n${more}`, {}, timeout);
   return { root, base, rules, state, run, runWith, spawn, terminal, onTerminal, seen, said, systemctlCalls, env, loadNow, source, draft, zipPath, extra, argsOf };
+}
+
+/**
+ * The terminal's session, as an operator's login shell holds it: the run is its FOREGROUND child
+ * (same group), and the session outlives the run — so a reader the run leaves behind is not ended
+ * by the hang-up the kernel sends when a session leader exits (it would be, were the run the
+ * leader, and a leftover could not be seen). Its traps are handlers (`:`), which a child does not
+ * inherit (an ignored signal it would). Once the run ended, a process still in the group is said
+ * on the screen (`LEFT ON THE TERMINAL:`) and the session ends 99; else with the run's status.
+ */
+const SESSION = `trap : INT TERM HUP
+"$@"; s=$?
+left=''
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  pgrep -g $$ >"\${TMPDIR:-/tmp}/dd_session.$$" 2>/dev/null
+  left=$(grep -vx "$$" "\${TMPDIR:-/tmp}/dd_session.$$" | tr '\n' ' ')
+  [ -z "$left" ] && break
+  sleep 0.1
+done
+if [ -n "$left" ]; then printf '\nLEFT ON THE TERMINAL: %s\n' "$(ps -o pid=,command= -p "$(printf '%s' "$left" | tr ' ' ',' | sed 's/,$//')")"; rm -f "\${TMPDIR:-/tmp}/dd_session.$$"; exit 99; fi
+rm -f "\${TMPDIR:-/tmp}/dd_session.$$"
+exit "$s"`;
+
+/** install.sh's own pid: the session's one child (a TERM or HUP sent to it ALONE). */
+function runPid(session: number): number {
+  const child = spawnSync('pgrep', ['-P', String(session)], { encoding: 'utf8' }).stdout.trim().split('\n')[0];
+  if (!child) throw new Error(`no run under the session ${session}`);
+  return Number(child);
 }
 
 /** The processes under <pid> (itself first): `pid command`, from ps. */
@@ -959,13 +987,16 @@ describe('install.sh stopped at its confirmation leaves nothing it made (C10 S3 
   // dropped session) are stops like Ctrl-C (review5 #5).
   // One stop of each kind, the instant the question shows (bash): the contract read one run at a
   // time. The gap that lost such a stop (a bash child catches a signal between its fork and its
-  // exec, and drops it at the exec) is measured by THE GATE below, under load, many runs.
-  for (const [stop, signal, status] of [['Ctrl-C', 'SIGINT', 130], ['TERM', 'SIGTERM', 143], ['HUP', 'SIGHUP', 129]] as const) {
+  // exec, and drops it at the exec) is measured by THE GATE below, under load, many runs. A TERM or
+  // HUP goes to the run's group (a service stop, a dropped session) or to install.sh's pid ALONE
+  // (`kill <pid>` from a second terminal — C11 S4b F1: it reached only the main shell, which ran its
+  // trap only after a typed line); either way the run ends and leaves no reader on the terminal.
+  for (const [stop, signal, status, to] of [['Ctrl-C', 'SIGINT', 130, 'group'], ['TERM', 'SIGTERM', 143, 'group'], ['HUP', 'SIGHUP', 129, 'group'], ['TERM to the pid alone', 'SIGTERM', 143, 'pid'], ['HUP to the pid alone', 'SIGHUP', 129, 'pid']] as const) {
     test.if(HAS_BASH)(`${stop} at the source question (bash; skipped without /bin/bash): stopped, said with the re-run command, nothing left, status ${status}`, async () => {
       const h = host({ fapolicyd: false });
       const before = h.seen();
       const args = h.argsOf('museo', ['--', '--dry-run']);
-      const ended = await h.terminal(args, signal === 'SIGINT' ? '\x03' : { signal }, /then re-run: /, BASH);
+      const ended = await h.terminal(args, signal === 'SIGINT' ? '\x03' : { signal, to }, /then re-run: /, BASH);
       expect(ended.code).toBe(status);
       expect(ended.screen).toContain(`install.sh: stopped at the question (${signal}): nothing was run\n${rerunOf(args)}`);
       expect(h.seen()).toEqual(before);
@@ -976,7 +1007,9 @@ describe('install.sh stopped at its confirmation leaves nothing it made (C10 S3 
   // shows ends the run, every time — measured where the gap was widest (bash, the run forking
   // under load: the exec of the reader is slow). In-test fork load (FORK_LOAD loops forking
   // /usr/bin/true, their group killed after), STOP_REPS runs, each bounded (5 s after the stop; a
-  // normal one ends in ~20 ms) and named by its processes when it does not end. Measured
+  // normal one ends in ~20 ms) and named by its processes when it does not end, or when it ends
+  // but leaves a process in its group (the reader orphaned on the terminal). The stops rotate:
+  // Ctrl-C, TERM and HUP to the group, TERM and HUP to install.sh's pid alone. Measured
   // 2026-12-01 (macOS, bash 3.2): green 0/50 three times, ~19 s; red with the reader exec'd from the
   // subshell (57e43bb95e) 22/50, with `trap -` in that subshell 22/50, with the trap ending the
   // reader by TERM instead of KILL 24/50.
@@ -988,7 +1021,7 @@ describe('install.sh stopped at its confirmation leaves nothing it made (C10 S3 
     try {
       const h = host({ fapolicyd: false });
       const args = h.argsOf('museo', ['--', '--dry-run']);
-      const stops = [['\x03', 130], [{ signal: 'SIGTERM' }, 143], [{ signal: 'SIGHUP' }, 129]] as const;
+      const stops = [['\x03', 130], [{ signal: 'SIGTERM' }, 143], [{ signal: 'SIGHUP' }, 129], [{ signal: 'SIGTERM', to: 'pid' }, 143], [{ signal: 'SIGHUP', to: 'pid' }, 129]] as const;
       for (let rep = 0; rep < STOP_REPS; rep++) {
         const [answer, status] = stops[rep % stops.length] as (typeof stops)[number];
         try {

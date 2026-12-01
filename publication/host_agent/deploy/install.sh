@@ -125,6 +125,8 @@ QUESTIONS_STAGE_PREFIX=questions.
 Q_ARMED=
 # how this run last had fapolicyd read rules.d: '' (not yet) | reload | restart (fapolicyd_load)
 FAPOLICYD_LOAD=
+# set while confirm_terminal's reader runs (`$!`): confirm_stopped ends it
+CONFIRM_READING=
 
 die() {
   printf 'install.sh: %s\n' "$*" >&2
@@ -1238,34 +1240,32 @@ confirm_terminal() {
   trap 'confirm_stopped 130 INT' INT
   trap 'confirm_stopped 143 TERM' TERM
   trap 'confirm_stopped 129 HUP' HUP
-  # The line is read by a CHILD (head) — a shell's own `read` is restarted after a trapped signal
-  # (bash), so the question would wait on — inside a subshell that NEVER relies on a process
-  # receiving the stop: it traps INT/TERM/HUP itself, starts the reader in the background, prints
-  # the question (fd 3: this run's standard output), then waits. A trapped signal interrupts `wait`
-  # (POSIX); its trap ends the reader with KILL and the subshell; this shell's trap above then runs.
-  # Why not a signal to the reader: a forked child holds its shell's signal handling until it execs,
-  # and bash 3.2 there CATCHES the signal and drops it at the exec — a stop landing in that window
-  # (sent the instant the question shows, a slow exec under load) was lost and head read on
-  # (2026-12-01: 10 runs in 50 hung; resetting the traps in the child, 7 in 50; signalling the
-  # reader by TERM from the trap, 41 in 90). KILL cannot be caught: 0 in 150 (bash 3.2), 0 in 60
-  # (dash). A stop before the subshell's trap is set (the question not yet shown) can be lost by
-  # it the same way: the question then shows, and a stop there ends the run. `$!` before the reader
-  # starts is this run's last background job: it starts none (the reader is its only `&`).
-  { _answer=$(
-    trap 'kill -s KILL "$!" 2>/dev/null; exit 1' INT TERM HUP
-    head -n 1 2>/dev/null </dev/tty &
-    printf '%s' "$1" >&3
-    wait "$!"
-  ) || _answer=''; } 3>&1
+  # The line is read by a CHILD — a shell's own `read` is restarted after a trapped signal (bash),
+  # so the question would wait on — started in the BACKGROUND, so this shell is in `wait` while it
+  # reads: a trapped signal interrupts `wait` (POSIX) and the trap above runs AT ONCE, whoever the
+  # signal was sent to. (Held in a command substitution, this shell ran its trap only after the
+  # reader returned: a TERM or HUP sent to its pid alone waited for a typed line — C11 S4b F1, 5 of
+  # 5.) confirm_stopped ends the reader by KILL: the reader is never trusted to receive the stop
+  # itself (a forked child holds its shell's signal handling until it execs, and bash 3.2 catches
+  # and drops a signal there; a background job ignores SIGINT). The reader is ONE process, awk,
+  # whose status is the answer (0: y/yes, else 1; end-of-file or no terminal: 1), so nothing it read
+  # outlives it. The question is printed after the reader started: a stop from then on ends the run.
+  # `$!` is the reader: it is this run's only background job (its only `&`).
+  CONFIRM_READING=1
+  LC_ALL=C awk 'NR == 1 { exit ($0 ~ /^(y|Y|yes|YES)$/) ? 0 : 1 } END { if (NR == 0) exit 1 }' 2>/dev/null </dev/tty &
+  printf '%s' "$1"
+  if wait "$!"; then _answer=yes; else _answer=''; fi
+  CONFIRM_READING=''
   trap - HUP
   arm_exit
-  case "$_answer" in y | Y | yes | YES) return 0 ;; *) return 1 ;; esac
+  [ -n "$_answer" ]
 }
 
 # confirm_stopped <status> <signal>: a signal at the question — the run leaves nothing it made (the
 # --questions undo on EXIT, or nothing_ran_undo), says so with the re-run command, ends of <status>.
 confirm_stopped() {
   trap - INT TERM HUP
+  if [ -n "$CONFIRM_READING" ]; then kill -s KILL "$!" 2>/dev/null; fi
   arm_exit
   nothing_ran_undo
   printf '\ninstall.sh: stopped at the question (SIG%s): %s\nthen re-run: %s\n' "$2" "$CONFIRM_LEAVES" "$RERUN_TEXT" >&2
