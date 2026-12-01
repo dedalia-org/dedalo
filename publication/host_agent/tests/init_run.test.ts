@@ -25,6 +25,7 @@ import { lastKept } from '../src/provision/init/draft_kept';
 import { registeredDecisionItem } from '../src/provision/init/pair';
 import { decodeJournal, encodeRecord } from '../src/provision/init/journal_format';
 import { parseRestoreconDryRun } from '../src/provision/init/parse/selinux';
+import { questionLines } from '../src/provision/init/questions';
 import type { InitWorld, Unasked } from '../src/provision/init/run';
 import { READ_CAP_BYTES } from '../src/provision/init/host_io';
 import { AUDIT_SCAN_BUDGET_BYTES } from '../src/provision/init/types';
@@ -4480,6 +4481,28 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
       const kind = { 'a numbered choice': 'choice', 'a numbered choice, confirmed by typing yes': 'typed_choice', 'a value you type': 'value', 'a secret: typed twice, never shown': 'secret', 'yes or no': 'confirm' }[match[2] as string];
       return [`${kind}: ${(match[1] as string).replace(/^Apply these \d+ changes\?$/, 'Apply these <n> changes?')}`];
     });
+
+  // C10 S2 F5: the vhost question's answers say "the two lines shown above" — and the census showed
+  // none; a host asked one question read "the 1 questions".
+  test('C10 S2 F5: `--questions` shows what a question\'s answers call "shown above", before them', async () => {
+    const w = campaignHost();
+    expect(await init(w, [...firstRun(w, NO_DATABASES as DraftDeclaration), '--questions'])).toBe(EXIT.OK);
+    const head = w.out.findIndex(line => /^ {2}\d+\. add the instance's include to /.test(line));
+    expect(head).toBeGreaterThan(-1);
+    const block = w.out.slice(head + 1, w.out.findIndex((line, index) => index > head && /^ {2}\d+\. /.test(line)));
+    const firstOption = block.findIndex(line => /^ {7}1\) /.test(line));
+    const before = block.slice(0, firstOption).join('\n');
+    expect(block[firstOption + 1]).toContain('the two lines shown above');
+    expect(before).toContain('$ # dedalo-provision: test vhost_reference');
+    expect(before).toMatch(/\$ IncludeOptional \S+\/web\.apache\.conf/);
+    expect(before).toMatch(/diff \/etc\/apache2\/sites-enabled\/example\.org\.conf:/);
+  });
+
+  test('C10 S2 F5: one question is "the one question", never "the 1 questions"', () => {
+    const lines = questionLines([{ kind: 'confirm', title: 'Apply these 3 changes?', why: 'w', options: [] }]);
+    expect(lines[0]).toBe('provision init: the one question this host would be asked (nothing was changed, nothing was typed):');
+    expect(lines.join('\n')).not.toMatch(/\b1 questions\b/);
+  });
 
   test('RATCHET: 11 → 8 → 6 (5 where the site home is already root\'s or does not exist yet) — the logs, how v1 reaches MariaDB, v1\'s default database, v1\'s account, and now the APIs\' account and its password are no longer asked', async () => {
     const w = campaignHost();

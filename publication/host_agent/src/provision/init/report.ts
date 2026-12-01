@@ -166,6 +166,20 @@ export function decideHint(item: Item): string {
   return `to answer it without being asked: --decide ${item.id}=${ids.length === 1 ? ids[0] : `<${ids.join(' | ')}>`}`;
 }
 
+/**
+ * What an item SHOWS with it — its commands and the diff of the file it edits — the lines its
+ * options call "shown above". ONE source for the report and the census (`--questions`, C10 S2 F5:
+ * the census said "the two lines shown above" and showed none).
+ */
+export function itemShownLines(item: Item): string[] {
+  const lines = item.commands.map(command => `      $ ${sanitizeLine(command)}`);
+  if (item.diff !== undefined) {
+    lines.push(`      diff ${sanitizeLine(item.diff.path)}:`);
+    for (const line of item.diff.unified.replace(/\n$/, '').split('\n')) lines.push(`        ${factLine(line)}`);
+  }
+  return lines;
+}
+
 function itemLines(item: Item, answers: ReadonlyMap<string, string>): string[] {
   const lines: string[] = [];
   const flags = flagWords(item);
@@ -174,11 +188,7 @@ function itemLines(item: Item, answers: ReadonlyMap<string, string>): string[] {
   // outcome lines and the journal name the same id).
   lines.push(`  ${decision ? '' : `[${item.id}] `}${sanitizeLine(item.title)}${flags.length > 0 ? ` (${flags.join('; ')})` : ''}`);
   for (const fact of item.facts) lines.push(...bullet('      - ', fact));
-  for (const command of item.commands) lines.push(`      $ ${sanitizeLine(command)}`);
-  if (item.diff !== undefined) {
-    lines.push(`      diff ${sanitizeLine(item.diff.path)}:`);
-    for (const line of item.diff.unified.replace(/\n$/, '').split('\n')) lines.push(`        ${factLine(line)}`);
-  }
+  lines.push(...itemShownLines(item));
   if (decision) {
     const { kind, enter } = classifyDecision(item);
     if (kind === 'needs_action') {

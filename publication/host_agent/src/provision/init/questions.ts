@@ -18,7 +18,7 @@
 import { allApiQuestions } from './api_questions';
 import { classifyDecision, isTypedOption } from './decision_class';
 import { helpLine } from './help';
-import { decideHint } from './report';
+import { decideHint, itemShownLines } from './report';
 import type { Item, Prompter } from './types';
 
 /** How a question is answered. */
@@ -42,6 +42,8 @@ export interface AskedQuestion {
 	readonly hint?: string;
 	/** A decision's troubleshooting address (help.ts helpLine). */
 	readonly help?: string;
+	/** What the decision shows with it (report.ts itemShownLines): what its options call "shown above". */
+	readonly shown?: readonly string[];
 }
 
 /** Stand-ins for the values that have no default (each inside its grammar; never written anywhere). */
@@ -73,6 +75,7 @@ function decisionQuestion(item: Item): AskedQuestion {
 		why: item.why ?? '',
 		hint: decideHint(item),
 		help: helpLine(item.id),
+		shown: itemShownLines(item),
 		options: (item.options ?? []).map((option) => ({
 			label: option.label,
 			effect: option.effect,
@@ -139,6 +142,8 @@ function questionBlock(question: AskedQuestion, number: number): string[] {
 		`       Why: ${question.why}`,
 	];
 	if (question.enter !== undefined) lines.push(`       Enter takes: ${question.enter}`);
+	// Before the options, which refer to these lines as "shown above" (indented under the question).
+	for (const line of question.shown ?? []) lines.push(`   ${line}`);
 	question.options.forEach((option, index) => {
 		const marks = [
 			option.recommended ? 'recommended' : null,
@@ -208,7 +213,9 @@ export function questionLines(
 	lines.push(
 		asked.length === 0
 			? 'provision init: this host would be asked nothing'
-			: `provision init: the ${asked.length} questions this host would be asked, in order (nothing was changed, nothing was typed):`,
+			: asked.length === 1
+				? 'provision init: the one question this host would be asked (nothing was changed, nothing was typed):'
+				: `provision init: the ${asked.length} questions this host would be asked, in order (nothing was changed, nothing was typed):`,
 		...asked.flatMap((question, index) => questionBlock(question, index + 1)),
 	);
 	for (const { when, question } of conditional) {

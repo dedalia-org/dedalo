@@ -338,7 +338,8 @@ provision init: 5 in all: numbered choices 2 (of them confirmed by typing yes: 1
 The list is made by running init's own questions with nobody answering: a choice takes what
 Enter takes, a secret is not asked for. Another answer than Enter's can bring another question
 (*TCP* for v1 brings back the question of where v2 reaches MariaDB). What init finds on the
-host is said, never asked: the local MariaDB socket file is one such fact.
+host is said, never asked: the local MariaDB socket file is one such fact. A question about a
+change to one of your files shows that change with it, before its answers, as the run does.
 
 Through `install.sh`, `--questions` changes nothing on the server: the source and the Bun it
 stages for the listing go in a directory of their own and are removed when the listing ends
