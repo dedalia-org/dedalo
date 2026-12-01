@@ -12,6 +12,7 @@ import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { ERROR_CODES } from '../../src/core/errors/registry.ts';
 import type { AgentStatus, MediaProbe } from '../../src/core/publication_host/agent_client.ts';
 import {
+	attachProbe,
 	buildHostChecks,
 	buildHostPanelRow,
 	DECORATOR_CHECK_IDS,
@@ -26,6 +27,7 @@ import {
 	withNginxMapCheck,
 } from '../../src/core/publication_host/host_status.ts';
 import { publicationHostFingerprint } from '../../src/core/publication_host/pairing.ts';
+import { NEVER_PROBED, PROBE_MAX_AGE_MS } from '../../src/core/publication_host/probe.ts';
 import type { PublicationHostRecord } from '../../src/core/publication_host/registry.ts';
 import { registryError } from '../../src/core/publication_host/wire.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../../src/core/update/version.ts';
@@ -504,6 +506,29 @@ describe('media', () => {
 		expect(byId(checks).media_web_traversable).toEqual({
 			state: 'blocked',
 			detail: 'not_web_traversable',
+		});
+	});
+
+	// review2 #3: on a network/FUSE export the agent does not compute (its server decides): null.
+	// The row must then be one a fresh ok public-gate proof can turn ok — never a hard block.
+	test('a SHARED network-FS export (web_traversable null) + a fresh ok public gate → ok proven_by_public_gate', () => {
+		const shared = { mode: 'shared' as const, read_only: true, web_traversable: null };
+		const checks = buildHostChecks(withStatus({ media: shared }));
+		expect(byId(checks).media_web_traversable).toEqual({ state: 'unknown', detail: 'unmeasured' });
+		const now = Date.parse('2026-12-01T12:00:00.000Z');
+		const proof = {
+			...NEVER_PROBED,
+			state: 'ok' as const,
+			at: new Date(now - 60_000).toISOString(),
+			published_status: 200,
+			unpublished_status: 404,
+			detail: null,
+		};
+		const row = attachProbe({ checks }, proof, now, PROBE_MAX_AGE_MS);
+		expect(row.checks.find((check) => check.id === 'media_web_traversable')).toEqual({
+			id: 'media_web_traversable',
+			state: 'ok',
+			detail: 'proven_by_public_gate',
 		});
 	});
 

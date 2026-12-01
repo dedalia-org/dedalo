@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSy
 import { isAbsolute, join, relative } from 'node:path';
 import { config } from '../src/config';
 import { ConflictError, HostActionFailedError, ValidationError } from '../src/errors';
+import { parseAccessLists } from '../src/media/web_access';
 import {
   CHILD_PATH,
   GETFACL,
@@ -226,16 +227,40 @@ describe('the named commands', () => {
     await expect(x.mediaAccessLists([])).rejects.toThrow('no path');
     await expect(createExec({ ...config, MEDIA_MODE: 'none' as const }, spawner).mediaAccessLists(['/'])).rejects.toThrow('no media root');
     expect(calls).toEqual([]);
-    const chain = ['/', real, `${real}/.publication/pub`];
-    const answered = await x.mediaAccessLists(chain);
-    if (existsSync(GETFACL)) {
-      expect(answered).not.toBeNull();
-      expect(calls.map(c => c.argv)).toEqual([[GETFACL, '--absolute-names', '--numeric', '--', ...chain]]);
-      expect(calls[0]?.options.env).toEqual({ PATH: CHILD_PATH, LANG: 'C' });
-    } else {
-      expect([answered, calls]).toEqual([null, []]); // no acl package: nothing to run
-    }
     expect(GETFACL).toBe('/usr/bin/getfacl');
+  });
+
+  // review2 #2: both branches hermetic (the existence of getfacl injected), every tier runs them.
+  test('mediaAccessLists with getfacl installed: exactly its argv and env, the chain passed whole (hermetic)', async () => {
+    const { spawner, calls } = recordingSpawner();
+    const media = join(await stateTree('ex_getfacl_on'), 'media');
+    mkdirSync(media);
+    const real = realpathSync(media);
+    const x = createExec({ ...config, MEDIA_MODE: 'shared' as const, MEDIA_ROOT: media }, spawner, path => path === GETFACL);
+    const chain = ['/', real, `${real}/.publication/pub`];
+    expect(await x.mediaAccessLists(chain)).not.toBeNull();
+    expect(calls.map(c => c.argv)).toEqual([[GETFACL, '--absolute-names', '--numeric', '--', ...chain]]);
+    expect(calls[0]?.options.env).toEqual({ PATH: CHILD_PATH, LANG: 'C' });
+  });
+
+  test('mediaAccessLists without getfacl (no acl package): null, nothing run (hermetic)', async () => {
+    const { spawner, calls } = recordingSpawner();
+    const media = join(await stateTree('ex_getfacl_off'), 'media');
+    mkdirSync(media);
+    const x = createExec({ ...config, MEDIA_MODE: 'shared' as const, MEDIA_ROOT: media }, spawner, () => false);
+    expect([await x.mediaAccessLists(['/']), calls]).toEqual([null, []]);
+  });
+
+  // The REAL getfacl, where installed: Linux with the acl package (CI once ci/image.json carries
+  // acl; skipped on the macOS desk and in today's image, which has none).
+  test.if(existsSync(GETFACL))('mediaAccessLists runs the REAL getfacl and its output parses for every level (Linux + acl package only)', async () => {
+    const media = join(await stateTree('ex_getfacl_real'), 'media');
+    mkdirSync(media);
+    const real = realpathSync(media);
+    const x = createExec({ ...config, MEDIA_MODE: 'shared' as const, MEDIA_ROOT: media });
+    const answered = await x.mediaAccessLists(['/', real]);
+    expect(answered?.code).toBe(0);
+    expect([...parseAccessLists(answered?.stdout ?? '').keys()]).toEqual(['/', real]);
   });
 
   test('apache configtest runs the configured candidate: apache2ctl (Debian/Ubuntu) or apachectl (RHEL)', async () => {

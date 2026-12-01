@@ -49,3 +49,20 @@
   `test/unit/publication_host_probe_client.test.ts`,
   `test/unit/publication_host_widget_native.test.ts`,
   `test/unit/publication_hosts_client_labels.test.ts`.
+
+## Addendum 2026-12-01 — network and FUSE mounts are not computed (review 2 #3)
+
+- A level of the chain on a network or FUSE filesystem (`nfs`, `nfs4`, `cifs`, `smb3`, `autofs`,
+  `fuse`, `fuse.*` — `init/parse/mounts.ts isNetworkFs`, read from the agent's
+  `/proc/self/mountinfo`; a bind keeps the type of what it binds) is decided by ITS SERVER (NFS:
+  the ACCESS call, idmapping, NFSv4 access lists getfacl cannot show; sshfs: the remote side), not
+  by what this host displays. The agent no longer computes it: `web_traversable: null`, with a
+  `problems[]` line naming the level and its type; the panel reads `unknown` `unmeasured`, which a
+  fresh ok public-gate proof turns `ok` `proven_by_public_gate`. A LOCAL level above it that refuses
+  the account is still `false`. An unreadable mount table is `null`, said.
+- No getfacl on the host: the refused line names the package first (`install the acl package (apt
+  install acl / dnf install acl), then grant it …`): setfacl ships with getfacl.
+- Gates: `media_probe.test.ts` (nfs4 / nfs / fuse.sshfs / cifs root → null; local refusal above →
+  false; mount table unreadable → null; the production adapter `createNodeProbeFs` over recorded
+  system files and a recorded exec door), `exec.test.ts` (both getfacl branches hermetic),
+  `publication_host_host_status_native.test.ts` (shared null + ok proof → proven_by_public_gate).

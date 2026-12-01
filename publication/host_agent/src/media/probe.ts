@@ -61,6 +61,8 @@ import { config } from '../config';
 import { exec } from '../exec';
 import { PRIVATE_FILE_MODE, createFileExact } from './fs_modes';
 import { type AccessList, type FileFacts, type WebIdentity, SEARCH, identityOf, mediaChain, parseAccessLists, permits, webAccountFor, whyRefused } from './web_access';
+import { fsTypeOf, isNetworkFs, parseMountinfo } from '../provision/init/parse/mounts';
+import type { MountRow } from '../provision/init/types';
 
 export interface MediaProbe {
   mode: 'shared' | 'copy' | 'none';
@@ -106,6 +108,8 @@ export interface ProbeFs {
   accessLists(paths: readonly string[]): Promise<ReadonlyMap<string, AccessList> | null>;
   /** st_dev of `path` (stat); null for ENOENT/ENOTDIR. */
   deviceOf(path: string): Promise<number | null>;
+  /** The agent's mount table (/proc/self/mountinfo: a bind keeps the type of what it binds); null when it cannot be read. */
+  mounts(): Promise<readonly MountRow[] | null>;
 }
 
 export const PROBE_FILE_PREFIX = '.dedalo_host_agent_probe.';
@@ -119,7 +123,22 @@ function errorCode(error: unknown): string {
   return typeof code === 'string' ? code : 'unknown error';
 }
 
-export const nodeProbeFs: ProbeFs = {
+/** Reads a system file as text (the group database, os-release, mountinfo). */
+export type ReadText = (path: string) => Promise<string>;
+
+/** The web server's account from the system files <read> returns, judged for <server> (see the header). */
+export async function systemWebIdentity(read: ReadText, server: 'apache' | 'nginx'): ReturnType<ProbeFs['webIdentity']> {
+  const account = webAccountFor(await read('/etc/os-release'), server);
+  const identity = identityOf(account, await read('/etc/passwd'), await read('/etc/group'));
+  return identity ?? { unknown: `the web server's account ${account} is not in /etc/passwd (an account from another directory service cannot be judged here)`, account };
+}
+
+/**
+ * The real ProbeFs, its system files read through <read> (tests hand it recorded files; production
+ * reads the host's). getfacl goes through the exec door (exec(): setExecForTests in tests).
+ */
+export function createNodeProbeFs(read: ReadText): ProbeFs {
+  return {
   async isDirectory(path) {
     try {
       return (await stat(path)).isDirectory();
@@ -153,11 +172,7 @@ export const nodeProbeFs: ProbeFs = {
     }
   },
   realpath: path => realpath(path),
-  async webIdentity() {
-    const account = webAccountFor(await readFile('/etc/os-release', 'utf8'), config.WEB_SERVER);
-    const identity = identityOf(account, await readFile('/etc/passwd', 'utf8'), await readFile('/etc/group', 'utf8'));
-    return identity ?? { unknown: `the web server's account ${account} is not in /etc/passwd (an account from another directory service cannot be judged here)`, account };
-  },
+  webIdentity: () => systemWebIdentity(read, config.WEB_SERVER),
   async accessLists(paths) {
     const result = await exec().mediaAccessLists(paths);
     return result === null ? null : parseAccessLists(result.stdout);
@@ -171,7 +186,17 @@ export const nodeProbeFs: ProbeFs = {
       throw error;
     }
   },
-};
+  async mounts() {
+    try {
+      return parseMountinfo(await read('/proc/self/mountinfo'));
+    } catch {
+      return null;
+    }
+  },
+  };
+}
+
+export const nodeProbeFs: ProbeFs = createNodeProbeFs(path => readFile(path, 'utf8'));
 
 async function probeReadOnly(root: string, fs: ProbeFs, problems: string[]): Promise<boolean | null> {
   const probePath = join(root, `${PROBE_FILE_PREFIX}${process.pid}.${randomBytes(8).toString('hex')}`);
@@ -196,9 +221,23 @@ async function probeReadOnly(root: string, fs: ProbeFs, problems: string[]): Pro
 /** What stands where the web server's account stops: the problem line (kept short: the panel shows 300 characters). */
 function refusedLine(who: WebIdentity, path: string, facts: FileFacts, list: AccessList | null, listsRead: boolean): string {
   const judged = listsRead ? '' : '; getfacl is not installed: judged without access lists';
+  // setfacl ships with getfacl (the acl package): where getfacl is missing, so is setfacl (review2 #7)
+  const install = listsRead ? '' : 'install the acl package (apt install acl / dnf install acl), then ';
   return (
     `${path} does not let the web server's account ${who.account} pass (${whyRefused(who, facts, list)}${judged}): ` +
-    `every media file answers 404 — grant it, as root: setfacl -m u:${who.account}:x ${path}`
+    `every media file answers 404 — ${install}grant it, as root: setfacl -m u:${who.account}:x ${path}`
+  );
+}
+
+/**
+ * A level on a network or FUSE filesystem (review2 #3): ITS SERVER decides who passes (NFS: the
+ * ACCESS call, idmapping, NFSv4 access lists getfacl cannot show; sshfs: the remote side), never
+ * this host's view of the owner, mode and access list — so the agent does not compute it.
+ */
+function networkFsLine(account: string, path: string, fsType: string): string {
+  return (
+    `${path} is on a ${fsType} mount: its server decides whether the web server's account ${account} passes, not this host's ` +
+    'permissions — not judged here; Probe public gate proves it through the web server'
   );
 }
 
@@ -217,7 +256,17 @@ async function probeWebAccess(root: string, fs: ProbeFs, problems: string[]): Pr
       levels.push({ path, facts });
     }
     const lists = await fs.accessLists(levels.map(level => level.path));
+    const mounts = await fs.mounts();
+    if (mounts === null) {
+      problems.push(`the mount table could not be read: whether the web server's account ${who.account} reaches ${root} is not known`);
+      return { web_traversable: null, web_account: who.account };
+    }
     for (const { path, facts } of levels) {
+      const fsType = fsTypeOf(path, mounts);
+      if (fsType !== null && isNetworkFs(fsType)) {
+        problems.push(networkFsLine(who.account, path, fsType));
+        return { web_traversable: null, web_account: who.account };
+      }
       const list = lists === null ? null : lists.get(path);
       if (list === undefined) {
         problems.push(`the access list of ${path} could not be read: whether the web server's account ${who.account} passes it is not known`);

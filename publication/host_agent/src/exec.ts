@@ -214,7 +214,11 @@ function realOrRefuse(path: string, what: string): string {
 }
 
 /** The eight named commands, bound to one configuration and one spawner. */
-export function createExec(cfg: AgentConfig, spawner: Spawner = bunSpawner): Exec {
+/**
+ * `programExists`: whether an optional program (getfacl, the `acl` package) is installed — the
+ * host's own answer in production; tests hand both answers to prove each branch hermetically.
+ */
+export function createExec(cfg: AgentConfig, spawner: Spawner = bunSpawner, programExists: (path: string) => boolean = existsSync): Exec {
   const env = (): Record<string, string> => ({ PATH: CHILD_PATH, LANG: 'C' });
   return {
     webConfigtest: () => {
@@ -294,7 +298,7 @@ export function createExec(cfg: AgentConfig, spawner: Spawner = bunSpawner): Exe
         if (!allowed.has(path)) throw new ValidationError(`mediaAccessLists refuses '${path}': it is not a directory of the media root's chain.`);
       }
       if (paths.length === 0) throw new ValidationError('mediaAccessLists refuses: no path.');
-      if (!existsSync(GETFACL)) return null;
+      if (!programExists(GETFACL)) return null;
       return spawner.run([GETFACL, '--absolute-names', '--numeric', '--', ...paths], { env: env() });
     },
     v2ScratchStopOrphans: async () => {

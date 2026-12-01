@@ -9,7 +9,11 @@ import { join } from 'node:path';
 import { config } from '../src/config';
 import { existsSync, realpathSync } from 'node:fs';
 import { type AccessList, SEARCH, identityOf, mediaChain, parseAccessLists, permits, webAccountFor } from '../src/media/web_access';
+import { type Exec, setExecForTests } from '../src/exec';
+import { statSync } from 'node:fs';
 import {
+  createNodeProbeFs,
+  systemWebIdentity,
   PROBE_FILE_PREFIX,
   PUB_DIR,
   READ_ONLY_CODES,
@@ -20,11 +24,16 @@ import {
   type ProbeFs,
 } from '../src/media/probe';
 import { routeRequest } from '../src/router';
+import type { MountRow } from '../src/provision/init/types';
 import { resetInstance, roots } from './fixtures/instance';
 
 const BASE = '/publication/host_agent';
 const AUTH = { authorization: `Bearer ${config.SERVICE_TOKEN}` };
 const ROOT = '/srv/dedalo_media_fake';
+/** One local filesystem under everything (ext4 at /). */
+const mount = (mountPoint: string, fsType: string): MountRow =>
+  ({ mountPoint, fsType, readOnly: false, noexec: false, seclabel: false, context: null });
+const LOCAL_MOUNTS: readonly MountRow[] = [mount('/', 'ext4')];
 /** The web server's account as Debian's group database lists it. */
 const WWW = { account: 'www-data', uid: 33, gids: [33] } as const;
 
@@ -54,6 +63,7 @@ function fakeFs(over: Partial<ProbeFs> = {}): { fs: ProbeFs; created: string[]; 
     accessLists: async () => null,
     // The root on its own device (a mounted export), its parent on another.
     deviceOf: async (path) => (path === ROOT ? 64 : 2),
+    mounts: async () => LOCAL_MOUNTS,
     ...over,
   };
   return { fs, created, removed };
@@ -72,6 +82,7 @@ const untouchable: ProbeFs = {
   webIdentity: refuse,
   accessLists: refuse,
   deviceOf: refuse,
+  mounts: refuse,
 };
 
 describe('probeMediaTarget — modes without a root', () => {
@@ -464,9 +475,49 @@ describe('probeMediaTarget — web_traversable: the web server account through e
   test('no getfacl on the host: the bits judged for the account (owner / group / others), and the line says so', async () => {
     const probe = await probeMediaTarget({ mode: 'shared', root: MEDIA }, homeTree());
     expect(probe.web_traversable).toBe(false);
-    expect(probe.problems).toEqual([refused(HOME, 'owner uid 1001, group gid 1001, mode 750; getfacl is not installed: judged without access lists')]);
+    // review2 #7: setfacl ships with getfacl — the line names the package and its install first
+    expect(probe.problems).toEqual([
+      `${HOME} does not let the web server's account www-data pass (owner uid 1001, group gid 1001, mode 750; getfacl is not installed: judged without access lists): every media file answers 404 — install the acl package (apt install acl / dnf install acl), then grant it, as root: setfacl -m u:www-data:x ${HOME}`,
+    ]);
     const grouped = await probeMediaTarget({ mode: 'shared', root: MEDIA }, homeTree({ webIdentity: async () => ({ ...WWW, gids: [33, 1001] }) }));
     expect(grouped).toMatchObject({ web_traversable: true, problems: [] });
+  });
+
+  // review2 #3: on a network or FUSE filesystem its SERVER decides (NFS ACCESS + NFSv4 lists getfacl
+  // cannot show; sshfs: the remote side): never computed here — null, so the panel says unknown and
+  // the public gate can prove it.
+  test('a level on a network or FUSE mount (nfs4, fuse.sshfs, cifs): null, said, never computed from what it displays', async () => {
+    for (const fsType of ['nfs4', 'nfs', 'fuse.sshfs', 'cifs']) {
+      // the export shows uid 1000 mode 0750 and www-data holds nothing: locally that would refuse
+      const probe = await probeMediaTarget(
+        { mode: 'shared', root: MEDIA },
+        homeTree({
+          // the home grants www-data (the setfacl line init prints); the export below it does not, locally
+          accessLists: lists({ [HOME]: { users: new Map([[33, 1]]) }, [MEDIA]: { other: 0 } }),
+          statOf: async path => (path.startsWith(MEDIA) ? { uid: 1000, gid: 1000, mode: 0o40750 } : path === HOME ? { uid: 1001, gid: 1001, mode: 0o40750 } : { uid: 0, gid: 0, mode: 0o40755 }),
+          mounts: async () => [...LOCAL_MOUNTS, mount(MEDIA, fsType)],
+        }),
+      );
+      expect(probe).toMatchObject({ web_traversable: null, web_account: 'www-data' });
+      expect(probe.problems).toEqual([
+        `${MEDIA} is on a ${fsType} mount: its server decides whether the web server's account www-data passes, not this host's permissions — not judged here; Probe public gate proves it through the web server`,
+      ]);
+    }
+  });
+
+  test('a LOCAL level above the network mount that refuses still refuses (false: no server can grant it)', async () => {
+    const probe = await probeMediaTarget(
+      { mode: 'shared', root: MEDIA },
+      homeTree({ accessLists: lists({}), mounts: async () => [...LOCAL_MOUNTS, mount(MEDIA, 'nfs4')] }),
+    );
+    expect(probe.web_traversable).toBe(false);
+    expect(probe.problems).toEqual([refused(HOME, 'owner uid 1001, group gid 1001, mode 750')]);
+  });
+
+  test('the mount table unreadable: null, said (whether a level is a network mount is not known)', async () => {
+    const probe = await probeMediaTarget({ mode: 'shared', root: MEDIA }, homeTree({ accessLists: lists({}), mounts: async () => null }));
+    expect(probe).toMatchObject({ web_traversable: null, web_account: 'www-data' });
+    expect(probe.problems).toEqual([`the mount table could not be read: whether the web server's account www-data reaches ${MEDIA} is not known`]);
   });
 
   test('UNKNOWN only when a fact cannot be read: an access list unread, the account not in /etc/passwd, a stat refused', async () => {
@@ -538,7 +589,7 @@ describe('web_access — the pure parts', () => {
   // The real reader, where the host has one (Linux CI: the acl package): an entry set by setfacl is
   // read back and counted; without it the same directory refuses.
   const SETFACL = '/usr/bin/setfacl';
-  test.if(existsSync(SETFACL) && existsSync('/usr/bin/getfacl'))('real setfacl/getfacl: a user entry with --x is counted (skipped without the acl tools)', async () => {
+  test.if(existsSync(SETFACL) && existsSync('/usr/bin/getfacl'))('real setfacl/getfacl: a user entry with --x is counted (Linux + acl package only: CI once ci/image.json carries acl; skipped on the macOS desk and in today\'s image)', async () => {
     const dir = join(roots.stateRoot, 'media_probe_acl');
     await mkdir(dir, { recursive: true });
     await chmod(dir, 0o750);
@@ -555,7 +606,12 @@ describe('nodeProbeFs — the real filesystem', () => {
   // The real stat and realpath; the web server's account is the suite's own (it owns the scratch
   // tree; Darwin has no www-data), no access lists (the real reader has its own leg below).
   const ME_UID = process.getuid?.() ?? 0;
-  const asMe: ProbeFs = { ...nodeProbeFs, webIdentity: async () => ({ account: 'me', uid: ME_UID, gids: [process.getgid?.() ?? 0] }), accessLists: async () => null };
+  const asMe: ProbeFs = {
+    ...nodeProbeFs,
+    webIdentity: async () => ({ account: 'me', uid: ME_UID, gids: [process.getgid?.() ?? 0] }),
+    accessLists: async () => null,
+    mounts: async () => LOCAL_MOUNTS, // Darwin has no /proc; the real reader has its own leg below
+  };
   // The real-fs cases create dirs by plain mkdir: pin the umask so a hardened runner (0027,
   // 0077) does not turn a "healthy" fixture dark. Restored whatever the test did.
   let savedUmask = 0o022;
@@ -601,7 +657,7 @@ describe('nodeProbeFs — the real filesystem', () => {
       expect(probe.web_traversable).toBe(false);
       const pub = join(realpathSync(root), PUB_DIR);
       expect(probe.problems.filter(line => line.includes('does not let'))).toEqual([
-        `${pub} does not let the web server's account me pass (owner uid ${ME_UID}, group gid ${process.getgid?.() ?? 0}, mode 650; getfacl is not installed: judged without access lists): every media file answers 404 — grant it, as root: setfacl -m u:me:x ${pub}`,
+        `${pub} does not let the web server's account me pass (owner uid ${ME_UID}, group gid ${process.getgid?.() ?? 0}, mode 650; getfacl is not installed: judged without access lists): every media file answers 404 — install the acl package (apt install acl / dnf install acl), then grant it, as root: setfacl -m u:me:x ${pub}`,
       ]);
     } finally {
       await chmod(join(root, PUB_DIR), 0o755);
@@ -621,6 +677,118 @@ describe('nodeProbeFs — the real filesystem', () => {
     await writeFile(file, 'keep');
     await expect(nodeProbeFs.createExclusive(file)).rejects.toMatchObject({ code: 'EEXIST' });
     expect(await Bun.file(file).text()).toBe('keep');
+  });
+});
+
+/**
+ * THE PRODUCTION ADAPTER (review2 #1/#8): createNodeProbeFs is nodeProbeFs with its system files
+ * read through an injected reader — every other probe leg stubs webIdentity/accessLists/mounts, so
+ * these legs run the real ones: the group database and os-release through webAccountFor/identityOf,
+ * getfacl through the exec door (setExecForTests: argv recorded, getfacl's output format served),
+ * the mount table through parseMountinfo. Hermetic: no getfacl, no /proc needed on the desk.
+ */
+describe('createNodeProbeFs — the production adapter, its system files recorded', () => {
+  const DEBIAN = {
+    '/etc/os-release': 'PRETTY_NAME="Ubuntu 24.04.3 LTS"\nNAME="Ubuntu"\nID=ubuntu\nID_LIKE=debian\n',
+    '/etc/passwd': 'root:x:0:0:root:/root:/bin/bash\nwww-data:x:54321:54321:www-data:/var/www:/usr/sbin/nologin\n',
+    '/etc/group': 'root:x:0:\nwww-data:x:54321:\nded_museo:x:1001:www-data\n',
+    '/proc/self/mountinfo': '22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw,errors=remount-ro\n',
+  } as Record<string, string>;
+  const reader = (files: Record<string, string>) => async (path: string) => {
+    const text = files[path];
+    if (text === undefined) throw Object.assign(new Error(`ENOENT ${path}`), { code: 'ENOENT' });
+    return text;
+  };
+  /** getfacl --absolute-names --numeric, as acl 2.3 writes it: every path its block, user:54321:--x on each. */
+  const getfaclOutput = (paths: readonly string[]) =>
+    paths
+      .map(path => {
+        const st = statSync(path);
+        const bits = (n: number) => `${n & 4 ? 'r' : '-'}${n & 2 ? 'w' : '-'}${n & 1 ? 'x' : '-'}`;
+        return [
+          `# file: ${path.replace(/ /g, '\\040')}`,
+          `# owner: ${st.uid}`,
+          `# group: ${st.gid}`,
+          `user::${bits((st.mode >> 6) & 7)}`,
+          'user:54321:--x',
+          `group::${bits((st.mode >> 3) & 7)}`,
+          'mask::r-x',
+          `other::${bits(st.mode & 7)}`,
+          '',
+        ].join('\n');
+      })
+      .join('\n');
+  const standIn = (mediaAccessLists: Exec['mediaAccessLists']): Exec =>
+    new Proxy({ mediaAccessLists } as Partial<Exec>, {
+      get: (target, key) =>
+        key in target
+          ? target[key as keyof Exec]
+          : async () => {
+              throw new Error(`the probe adapter never calls exec().${String(key)}`);
+            },
+    }) as Exec;
+
+  test('the account from os-release + the group database: Debian www-data with its groups, EL the server\'s own, unlisted → unknown', async () => {
+    expect(await systemWebIdentity(reader(DEBIAN), 'apache')).toEqual({ account: 'www-data', uid: 54321, gids: [1001, 54321] });
+    const el = {
+      '/etc/os-release': 'NAME="Red Hat Enterprise Linux"\nID="rhel"\nID_LIKE="centos fedora"\n',
+      '/etc/passwd': 'apache:x:48:48:Apache:/usr/share/httpd:/sbin/nologin\nnginx:x:990:990::/var/lib/nginx:/sbin/nologin\n',
+      '/etc/group': 'apache:x:48:\nnginx:x:990:\n',
+    };
+    expect(await systemWebIdentity(reader(el), 'apache')).toEqual({ account: 'apache', uid: 48, gids: [48] });
+    expect(await systemWebIdentity(reader(el), 'nginx')).toEqual({ account: 'nginx', uid: 990, gids: [990] });
+    expect(await systemWebIdentity(reader({ ...el, '/etc/passwd': '' }), 'apache')).toMatchObject({ account: 'apache', unknown: expect.stringContaining('not in /etc/passwd') });
+  });
+
+  test('a real scratch tree closed to www-data by its bits, opened by access lists the door reads: true; the door asked for exactly the chain', async () => {
+    const root = join(roots.stateRoot, 'media_probe_adapter');
+    await mkdir(join(root, '.publication'), { recursive: true }); // no pub/: the chain stops at .publication
+    await chmod(join(root, '.publication'), 0o750);
+    const asked: (readonly string[])[] = [];
+    const restore = setExecForTests(
+      standIn(async paths => {
+        asked.push(paths);
+        return { code: 0, stdout: getfaclOutput(paths), stderr: '' };
+      }),
+    );
+    try {
+      const fs = { ...createNodeProbeFs(reader(DEBIAN)), createExclusive: async () => { throw errno('EROFS'); } };
+      const probe = await probeMediaTarget({ mode: 'shared', root }, fs);
+      expect(probe).toMatchObject({ web_traversable: true, web_account: 'www-data' });
+      expect(asked).toEqual([mediaChain(realpathSync(root)).slice(0, -1)]);
+      // the same tree with the door answering "no getfacl": judged by the bits, refused at .publication (0750)
+      const restoreNone = setExecForTests(standIn(async () => null));
+      try {
+        const bitsOnly = await probeMediaTarget({ mode: 'shared', root }, fs);
+        expect(bitsOnly.web_traversable).toBe(false);
+        expect(bitsOnly.problems.join('\n')).toContain('getfacl is not installed');
+      } finally {
+        restoreNone();
+      }
+    } finally {
+      restore();
+      await chmod(join(root, '.publication'), 0o755);
+    }
+  });
+
+  test('the mount table through /proc/self/mountinfo: the root on an nfs4 export is not judged (null); unreadable → null', async () => {
+    const root = join(roots.stateRoot, 'media_probe_adapter_nfs');
+    await mkdir(root, { recursive: true });
+    const real = realpathSync(root);
+    const restore = setExecForTests(standIn(async paths => ({ code: 0, stdout: getfaclOutput(paths), stderr: '' })));
+    try {
+      const nfs = { ...DEBIAN, '/proc/self/mountinfo': `${DEBIAN['/proc/self/mountinfo']}98 22 0:52 /media ${real.replace(/ /g, '\\040')} ro,relatime shared:60 - nfs4 work:/srv/media ro,vers=4.2\n` };
+      const fs = { ...createNodeProbeFs(reader(nfs)), createExclusive: async () => { throw errno('EROFS'); } };
+      const probe = await probeMediaTarget({ mode: 'shared', root }, fs);
+      expect(probe.web_traversable).toBeNull();
+      expect(probe.problems.join('\n')).toContain(`${real} is on a nfs4 mount`);
+      const { '/proc/self/mountinfo': _gone, ...noProc } = DEBIAN;
+      const blind = await probeMediaTarget({ mode: 'shared', root }, { ...createNodeProbeFs(reader(noProc)), createExclusive: fs.createExclusive });
+      expect(blind.web_traversable).toBeNull();
+      expect(blind.problems.join('\n')).toContain('the mount table could not be read');
+    } finally {
+      restore();
+    }
   });
 });
 
