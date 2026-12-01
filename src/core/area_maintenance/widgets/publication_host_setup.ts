@@ -626,15 +626,9 @@ const proposeDraftAction: Action = async (options, principal, loadDeps) => {
 		machines,
 		listenHost,
 		apis,
-		engineAccount: machines === 'one' ? deps.engineAccount() : null,
-		mediaRoot: machines === 'one' ? deps.engineMediaRoot() : null,
-		// one machine: the publication site is one more site of the work system's own web server
-		webServer: machines === 'one' ? await deps.engineWebServer() : null,
-		// one machine: a work system the installer laid out in /opt and /srv suggests the same layout
-		systemInstall: machines === 'one' && (await deps.engineInstallInstance()) !== null,
+		...(await engineFacts(deps, machines)),
 		databases: targets.databases,
-		// publishes into no database at all: a NEW name, as the guided install proposes it
-		...(targets.databases.length === 0 && targets.invalid.length === 0 ? { newDatabase: { entity: deps.engineEntity() } } : {}),
+		...newDatabaseRequest(targets, deps.engineEntity),
 	};
 	let proposal: ReturnType<typeof deps.proposeDraft>;
 	try {
@@ -649,11 +643,47 @@ const proposeDraftAction: Action = async (options, principal, loadDeps) => {
 			...proposal,
 			target_databases: targets.databases,
 			invalid_target_databases: targets.invalid,
-			// the new name proposed (the work system publishes nowhere yet), so the form says it is new
-			new_database: input.newDatabase === undefined ? null : (proposal.draft.databases?.v2?.[0] ?? null),
+			new_database: proposedNewDatabase(input, proposal.draft),
 		},
 	};
 };
+
+/**
+ * What this work system's own host tells a ONE-machine proposal (on two machines the other server
+ * is not this one's to know: nothing): its account, its media root, the web server it runs behind
+ * (the publication site is one more site of it), and whether the installer laid it out in /opt and
+ * /srv (the same layout is suggested).
+ */
+export async function engineFacts(
+	deps: Pick<SetupDeps, 'engineAccount' | 'engineMediaRoot' | 'engineWebServer' | 'engineInstallInstance'>,
+	machines: 'one' | 'two',
+): Promise<{ engineAccount: string | null; mediaRoot: string | null; webServer: 'apache' | 'nginx' | null; systemInstall: boolean }> {
+	if (machines !== 'one') return { engineAccount: null, mediaRoot: null, webServer: null, systemInstall: false };
+	return {
+		engineAccount: deps.engineAccount(),
+		mediaRoot: deps.engineMediaRoot(),
+		webServer: await deps.engineWebServer(),
+		systemInstall: (await deps.engineInstallInstance()) !== null,
+	};
+}
+
+/**
+ * A work system that publishes into NO database at all (no target, not even a label that yields
+ * no name) asks for a NEW name, as the guided install proposes it (drafts.ts newDatabaseNames, on
+ * this work system's entity). One that publishes somewhere asks for none.
+ */
+export function newDatabaseRequest(
+	targets: { readonly databases: readonly string[]; readonly invalid: readonly string[] },
+	entity: () => string | null,
+): { newDatabase?: { entity: string | null } } {
+	return targets.databases.length === 0 && targets.invalid.length === 0 ? { newDatabase: { entity: entity() } } : {};
+}
+
+/** The new name the draft was given (the form says it is new), or null when none was asked for or none could be proposed. */
+export function proposedNewDatabase(input: { readonly newDatabase?: unknown }, draft: Pick<PanelDraft, 'databases'>): string | null {
+	if (input.newDatabase === undefined) return null;
+	return draft.databases?.v2?.[0] ?? null;
+}
 
 const saveDraftAction: Action = async (options, principal, loadDeps) => {
 	requireRoot(principal, 'save_draft');

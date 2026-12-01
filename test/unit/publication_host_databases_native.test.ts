@@ -29,7 +29,10 @@ import { parseDraft } from '../../publication/host_agent/src/provision/init/draf
 import { proposedDatabase } from '../../publication/host_agent/src/provision/init/api_ask.ts';
 import {
 	createSetupActions,
+	engineFacts,
 	loadDefaultSetupDeps,
+	newDatabaseRequest,
+	proposedNewDatabase,
 	type SetupDeps,
 } from '../../src/core/area_maintenance/widgets/publication_host_setup.ts';
 import {
@@ -313,5 +316,40 @@ describe('no target, or names init would refuse: the draft omits them — or, pu
 		expect(proposedDatabases({ apis: 'v1_and_v2', databases: [] })).toBeNull();
 		expect(proposedDatabases({ apis: 'v2_only' })).toBeNull();
 		expect(proposedDatabases({ apis: 'v2_only', databases: ['x'.repeat(81)] })).toBeNull();
+	});
+});
+
+// propose_draft's parts, each on its own (the CRAP cap split them out of the action): what the
+// host tells a one-machine proposal, when a NEW database name is asked for, and the name answered.
+describe('propose_draft\'s parts', () => {
+	test('engineFacts: one machine reads the host; two machines read nothing (never asked)', async () => {
+		const asked: string[] = [];
+		const deps = {
+			engineAccount: () => (asked.push('account'), 'dedalo'),
+			engineMediaRoot: () => (asked.push('media'), '/srv/dedalo/media'),
+			engineWebServer: async () => (asked.push('web'), 'nginx' as const),
+			engineInstallInstance: async () => (asked.push('install'), 'museo'),
+		};
+		expect(await engineFacts(deps, 'one')).toEqual({ engineAccount: 'dedalo', mediaRoot: '/srv/dedalo/media', webServer: 'nginx', systemInstall: true });
+		expect(await engineFacts({ ...deps, engineInstallInstance: async () => null }, 'one')).toMatchObject({ systemInstall: false });
+		asked.length = 0;
+		expect(await engineFacts(deps, 'two')).toEqual({ engineAccount: null, mediaRoot: null, webServer: null, systemInstall: false });
+		expect(asked).toEqual([]);
+	});
+
+	test('newDatabaseRequest: only a work system publishing into NO database asks (the entity read then, not before)', () => {
+		let reads = 0;
+		const entity = () => (reads++, 'museo');
+		expect(newDatabaseRequest({ databases: [], invalid: [] }, entity)).toEqual({ newDatabase: { entity: 'museo' } });
+		expect(newDatabaseRequest({ databases: ['web_real'], invalid: [] }, entity)).toEqual({});
+		expect(newDatabaseRequest({ databases: [], invalid: ['a label'] }, entity)).toEqual({});
+		expect(reads).toBe(1);
+	});
+
+	test('proposedNewDatabase: the draft\'s first name when a new one was asked for; else null', () => {
+		const draft = { databases: { v2: ['web_museo'] } };
+		expect(proposedNewDatabase({ newDatabase: { entity: 'museo' } }, draft)).toBe('web_museo');
+		expect(proposedNewDatabase({}, draft)).toBeNull(); // targets: their names are not new
+		expect(proposedNewDatabase({ newDatabase: { entity: null } }, {})).toBeNull(); // asked, none admissible
 	});
 });
