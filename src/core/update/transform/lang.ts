@@ -67,14 +67,23 @@ export async function executeMoveLang(
 
 	for (const item of items) {
 		const move = langMoveOf(item, dataLangDefault, recorder);
-		if (move === null) continue;
-		// The component's items live in one of the typed columns under its tipo;
-		// every matrix table that could carry it is walked.
-		for (const table of BULK_WRITABLE_MATRIX_TABLES) {
-			if (table === 'matrix_counter' || table === 'matrix_counter_dd') continue;
-			for (const column of MATRIX_JSONB_COLUMNS) {
-				await relabelLang(table, column, move, recorder, options);
-			}
+		if (move !== null) await relabelEverywhere(move, recorder, options);
+	}
+}
+
+/**
+ * The component's items live in one of the typed columns under its tipo; every
+ * matrix table that could carry it (the counters cannot) is walked.
+ */
+async function relabelEverywhere(
+	move: LangMove,
+	recorder: TransformRecorder,
+	options: MoveLangOptions,
+): Promise<void> {
+	for (const table of BULK_WRITABLE_MATRIX_TABLES) {
+		if (table === 'matrix_counter' || table === 'matrix_counter_dd') continue;
+		for (const column of MATRIX_JSONB_COLUMNS) {
+			await relabelLang(table, column, move, recorder, options);
 		}
 	}
 }
@@ -94,13 +103,26 @@ function langMoveOf(
 		recorder.error(`move_lang: invalid component tipo ${tipo}`);
 		return null;
 	}
-	const fromLang = item.to_nolan ? dataLangDefault : (item.from_lang ?? dataLangDefault);
-	const toLang = item.to_nolan ? NOLAN : (item.to_lang ?? NOLAN);
-	if (!LANG_RE.test(fromLang) || (toLang !== NOLAN && !LANG_RE.test(toLang))) {
+	const { fromLang, toLang } = langEndpoints(item, dataLangDefault);
+	if (!validLangPair(fromLang, toLang)) {
 		recorder.error(`move_lang: invalid lang ${fromLang}→${toLang}`);
 		return null;
 	}
 	return fromLang === toLang ? null : { tipo, fromLang, toLang };
+}
+
+/** The item's source and target langs: `to_nolan` forces default→nolan, else each end falls back. */
+function langEndpoints(
+	item: LangMoveItem,
+	dataLangDefault: string,
+): { fromLang: string; toLang: string } {
+	if (item.to_nolan) return { fromLang: dataLangDefault, toLang: NOLAN };
+	return { fromLang: item.from_lang ?? dataLangDefault, toLang: item.to_lang ?? NOLAN };
+}
+
+/** A real lang on the source end; a real lang or nolan on the target end. */
+function validLangPair(fromLang: string, toLang: string): boolean {
+	return LANG_RE.test(fromLang) && (toLang === NOLAN || LANG_RE.test(toLang));
 }
 
 /** One validated item of a move_lang definition. */
