@@ -116,7 +116,7 @@ describe('renderLists: three lists, whole, in order', () => {
   ];
 
   test('the headers carry the counts; lists 1 and 2 keep the id as their tag; a DECISION prints its title, flags in words, why, numbered options with their effect, and its id only in the --decide hint', () => {
-    const lines = renderLists(items, { answers: new Map([['web.vhost_reference', 'manual']]), interactive: true });
+    const lines = renderLists(items, { answers: new Map(), interactive: true });
     expect(lines.filter(line => /^[123]\. /.test(line))).toEqual(['1. already right (1)', '2. will change (1)', '3. needs your decision (2)']);
     expect(lines).toContain('  [host.os] Debian 12');
     expect(lines).toContain('      - debian 12: supported');
@@ -133,7 +133,7 @@ describe('renderLists: three lists, whole, in order', () => {
     expect(lines).toContain('      1) do it (recommended)');
     expect(lines).toContain('           init adds the line');
     expect(lines).toContain('           and reloads the web server');
-    expect(lines).toContain('      2) by hand (your answer)');
+    expect(lines).toContain('      2) by hand');
     expect(lines).toContain('           you add the line yourself');
     expect(lines).toContain(
       '      to answer it without being asked: --decide web.vhost_reference=<act | manual>',
@@ -152,6 +152,22 @@ describe('renderLists: three lists, whole, in order', () => {
     const at = (text: string) => lines.findIndex(line => line.includes(text));
     expect(at('[host.os]')).toBeLessThan(at('2. will change'));
     expect(at('[accounts.agent]')).toBeLessThan(at('3. needs your decision'));
+  });
+
+  // C11 S3#4: a kept (or --decide) answer is not asked — never under "needs your decision", never
+  // counted there; shown apart with what it shows (the diff) and the answer with what it does.
+  test('C11 S3#4: an answered decision is not under "needs your decision": counted out, shown apart with its diff and the answer', () => {
+    const lines = renderLists(items, { answers: new Map([['web.vhost_reference', 'act']]), interactive: true });
+    expect(lines.filter(line => /^[123]\. /.test(line))).toEqual(['1. already right (1)', '2. will change (1)', '3. needs your decision (1)']);
+    const at = lines.indexOf('   answered already (1) — not asked:');
+    expect(at).toBeGreaterThan(lines.findIndex(line => line.startsWith('  let httpd into the home')));
+    const block = lines.slice(at + 1);
+    expect(block[0]).toBe('  reference the include from the vhost');
+    expect(block).toContain('        +Include /etc/x.conf');
+    expect(block).toContain('      your answer: do it — init adds the line');
+    expect(block.some(line => /^\s+\d\) /.test(line))).toBe(false); // no options to choose from
+    expect(lines.join('\n')).not.toContain('your answer)');
+    expect(lines.join('\n')).not.toContain(SECRET);
   });
 
   test('a multi-line fact is indented under its bullet; a title cannot carry an escape', () => {

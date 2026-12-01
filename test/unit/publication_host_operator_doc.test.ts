@@ -408,6 +408,15 @@ describe('the guided install (provision init) states what the code does', () => 
 		expect(entry).toContain('`then re-run:`');
 	});
 
+	// C11 S3#4: an answered decision (kept, --decide) is not under "needs your decision" (report.ts
+	// renderLists); C11 S2#5: the prerequisite stop's words as run.ts prerequisiteStopLines prints them.
+	test('init.md: an answered decision is shown apart, not counted under "needs your decision"; the stop\'s words are the run\'s', () => {
+		const init = readFileSync(join(repoRoot, 'docs/install/publication_host_init.md'), 'utf8');
+		expect(init).toMatch(/It is shown under \*answered already — not\s+asked\*/);
+		expect(init).not.toContain('do them (the commands are above), then:');
+		expect(init).toMatch(/do them \(their commands are above, under "needs\s+your action"\), then run init again:\*, followed by `then re-run:`/);
+	});
+
 	test('host.mariadb: a later run whose MariaDB has stopped stops too — never "already right"', () => {
 		const text = readFileSync(join(repoRoot, 'docs/install/publication_host_troubleshooting.md'), 'utf8');
 		expect(text).toMatch(/The same stop comes on a later run, when MariaDB has stopped since\./);

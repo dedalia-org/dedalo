@@ -5046,8 +5046,14 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
       const keptVhost = out.findIndex(line => line.startsWith('kept from the run of ') && line.includes("add the instance's include"));
       expect(keptVhost).toBeGreaterThan(-1);
       expect(keptVhost).toBeLessThan(reportAt); // settled before the report
-      // the report shows the kept answer AS the answer (marked), never as a choice still to make
-      expect(out.slice(reportAt).some(line => line.startsWith('      1) Add the two lines') && line.includes('your answer'))).toBe(true);
+      // the report shows the kept answer AS the answer, never as a choice still to make (C11 S3#4:
+      // it was listed under "needs your decision (1)", marked "your answer", though not asked)
+      expect(out).toContain('3. needs your decision (0)');
+      const answeredAt = out.indexOf('   answered already (1) — not asked:');
+      expect(answeredAt).toBeGreaterThan(reportAt);
+      expect(out[answeredAt + 1]).toStartWith("  add the instance's include to ");
+      expect(out.slice(answeredAt).some(line => line.startsWith('      your answer: Add the two lines — '))).toBe(true);
+      expect(out.some(line => line.startsWith('      1) Add the two lines'))).toBe(false);
       expect(out.filter(line => line.startsWith('provision init: init will do') && line.includes('you decide'))).toEqual([]);
       expect(out.join('\n')).not.toContain('the report with your answers');
       // a kept value: said, and no "Why this is asked" for it

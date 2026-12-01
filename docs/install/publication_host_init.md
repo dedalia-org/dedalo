@@ -263,7 +263,9 @@ Before it changes anything, init prints the whole report:
    options, then the one line that answers it without a terminal: `to answer it without being
    asked: --decide <item-id>=<option>`. An item that touches every site on the host (an
    SELinux boolean, fapolicyd), or a file of yours (the vhost, a hand-written nginx map), is
-   always a decision.
+   always a decision. A decision already answered, by `--decide` or by an answer kept from an
+   earlier run, is not asked: it is not counted here. It is shown under *answered already — not
+   asked*, with its diff and `your answer: <option> — <what it does>`.
 4. **Needs your action** (only when there is one, on a terminal): what init cannot do, with the
    facts and the commands to do it by hand. These are not asked.
 
@@ -274,8 +276,8 @@ left it says `everything is already right: nothing is left to do`.
 question as the terminal prints it, and which questions ask for a typed `yes`.
 
 When a blocking item needs your action, init stops before it changes anything: *these need
-your action before anything is done: <titles> — do them (the commands are above), then:
-<command>*. A run that ends with items left to do by hand lists them again under *needs your
+your action before anything is done: <titles> — do them (their commands are above, under "needs
+your action"), then run init again:*, followed by `then re-run:` and the command. A run that ends with items left to do by hand lists them again under *needs your
 action*, followed by `then re-run:` and the command to run init again: `sh
 /home/museum.org/host_agent/deploy/install.sh museum_org` once init has installed the agent's
 code, or, before that, the same `install.sh` command with its `--source` or `--kit`.

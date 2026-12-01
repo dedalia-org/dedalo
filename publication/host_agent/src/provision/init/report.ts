@@ -207,6 +207,18 @@ function itemLines(item: Item, answers: ReadonlyMap<string, string>): string[] {
   return lines;
 }
 
+/** A decision already answered: its title, what it shows (commands, diff), and the answer with what it does. */
+function answeredLines(item: Item, option: NonNullable<Item['options']>[number]): string[] {
+  return [
+    `  ${sanitizeLine(item.title)}`,
+    ...item.facts.flatMap(fact => bullet('      - ', fact)),
+    ...itemShownLines(item),
+    ...bullet('      your answer: ', `${option.label} — ${option.effect}`),
+    `      ${decideHint(item)}`,
+    `      ${helpLine(item.id)}`,
+  ];
+}
+
 /** A decision init can do nothing about (decision_class.ts needs_action) — list 4 only on a terminal. */
 function needsAction(item: Item, interactive: boolean): boolean {
   return interactive && item.list === 'decision' && classifyDecision(item).kind === 'needs_action';
@@ -228,8 +240,17 @@ export function renderLists(items: readonly Item[], options: RenderOptions): str
   for (const item of right) lines.push(...itemLines(item, answers));
   lines.push(`2. will change (${change.length})`);
   for (const item of change) lines.push(...itemLines(item, answers));
-  lines.push(`3. needs your decision (${decision.length})`);
-  for (const item of decision) lines.push(...itemLines(item, answers));
+  // C11 S3#4: a decision already answered (`--decide`, or an earlier run's kept answer) is not
+  // asked: never under "needs your decision". It is shown apart — what it does, and the answer.
+  const chosen = (item: Item) => item.options?.find(option => option.id === answers.get(item.id));
+  const open = decision.filter(item => chosen(item) === undefined);
+  const answered = decision.filter(item => chosen(item) !== undefined);
+  lines.push(`3. needs your decision (${open.length})`);
+  for (const item of open) lines.push(...itemLines(item, answers));
+  if (answered.length > 0) {
+    lines.push(`   answered already (${answered.length}) — not asked:`);
+    for (const item of answered) lines.push(...answeredLines(item, chosen(item) as NonNullable<ReturnType<typeof chosen>>));
+  }
   if (action.length > 0) {
     lines.push(`4. needs your action (${action.length}) — init cannot do these; they are not asked`);
     for (const item of action) lines.push(...itemLines(item, answers));
