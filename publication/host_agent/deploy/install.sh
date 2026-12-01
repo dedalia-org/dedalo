@@ -1323,7 +1323,7 @@ rerun_text() {
   printf '\n'
 }
 
-# one_line_command <args...>: this command is written as ONE line to run again (RERUN_ARGS_NAME,
+# one_line_command <script> <args...>: this command is written as ONE line to run again (RERUN_ARGS_NAME,
 # INVOCATION_NAME), so a newline in any word, or in the working directory, is refused before
 # anything is made (beta9 on 6cb2f1f0d6: sh_quote keeps a newline, and the file became two lines).
 # The directory is read whole: $(pwd -P) alone drops trailing newlines.
@@ -1449,7 +1449,7 @@ main() {
   umask 077
   refuse_host "$(id -u)" "$(uname -s)"
   [ $# -ge 1 ] || usage
-  one_line_command "$@"
+  one_line_command "$0" "$@"
   INVOCATION=$(invocation_text "$(pwd -P)" "$0" "$@") || exit 3
   RERUN_TEXT=$(rerun_text "$(pwd -P)" "$0" "$@") || exit 3
   INSTANCE=$1

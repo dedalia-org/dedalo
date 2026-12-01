@@ -15,7 +15,7 @@
  *   - readProcFile serves only the /proc allowlist.
  */
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
-import { chmodSync, closeSync, linkSync, openSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { type Stats, chmodSync, closeSync, fstatSync, linkSync, openSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { ProvisionExec } from '../src/provision/exec_contract';
@@ -644,5 +644,27 @@ describe('readStageFileAt: a stage file read as data', () => {
     const alias = join(away, '..', 'alias');
     symlinkSync(away, alias);
     expect(why(alias)).toContain('is not a real directory');
+  });
+  // beta9 review of 93bebcd72d #1/#4: the owner set is root or the uid running init — a stage or a
+  // file of ANOTHER owner is refused (off root there is no such file to make: the stat reports it)
+  test('a stage of another owner, and a file of another owner, are refused; the same as this uid read', async () => {
+    const self = process.geteuid?.() ?? 0;
+    const dir = await stage();
+    file(dir);
+    const foreign = (stats: Stats): Stats => Object.assign(stats, { uid: 4242 });
+    const read = (seam: Parameters<typeof readStageFileAt>[3]) => readStageFileAt(dir, 'rerun_args', 8192, seam);
+    expect(read({ selfUid: self })).toEqual({ text: 'cd /x && sh install.sh t\n' });
+    const stageWhy = read({ selfUid: self, lstat: path => foreign(lstatSync(path)) });
+    expect('why' in stageWhy ? stageWhy.why : '').toContain("is not root's own 0700 stage (uid 4242");
+    const fileWhy = read({ selfUid: self, fstat: fd => foreign(fstatSync(fd)) });
+    expect('why' in fileWhy ? fileWhy.why : '').toContain("is not root's own 0600 file (uid 4242");
+  });
+  // #2: decoded fatally — a byte that is not UTF-8 would print as U+FFFD, not the word given
+  test('a file that is not UTF-8: refused, said (never U+FFFD in a printed word)', async () => {
+    const dir = await stage();
+    writeFileSync(join(dir, 'rerun_args'), Buffer.from([0x63, 0x64, 0x20, 0xff, 0x0a]), { mode: 0o600 });
+    chmodSync(join(dir, 'rerun_args'), 0o600);
+    const read = readStageFileAt(dir, 'rerun_args', 8192);
+    expect('why' in read ? read.why : JSON.stringify(read)).toContain('is not UTF-8');
   });
 });

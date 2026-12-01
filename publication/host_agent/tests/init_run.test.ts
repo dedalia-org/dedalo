@@ -6619,6 +6619,14 @@ describe('the re-run line after a refused command (rerun_args.ts)', () => {
       expect(said[0]).toContain(why);
     });
   }
+  test('the stage and the file of the uid init runs as (not root): read — the owner set is root or that uid', async () => {
+    const w = makeWorld();
+    w.host.selfUid = 1000;
+    w.host.entries.set(STAGE, { type: 'dir', uid: 1000, gid: 0, mode: 0o700, body: '' });
+    w.host.seedFile(ARGS, `${HEAD} -- --decide bogus\n`, 0o600, 1000);
+    expect(await init(w, ['test', '--decide', 'bogus'])).toBe(EXIT.USAGE);
+    expect(w.err.slice(-1)).toEqual([`then re-run: ${HEAD} --`]);
+  });
   test('outside an install stage (init run by hand): nothing about a re-run is said', async () => {
     const w = makeWorld();
     (w.world as { cwd: string }).cwd = '/root';

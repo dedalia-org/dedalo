@@ -1382,18 +1382,22 @@ export class FakeInitHost extends FakeHost implements InitIo {
     }
   }
 
-  /** InitIo.readStageFile, as the real door: the stage root's own 0700 directory, the file root's own 0600, regular, bounded. */
+  /** The uid init runs as, beside root (host_io readStageFileAt's owner set: root or this). */
+  selfUid = 0;
+
+  /** host_io readStageFileAt, as the real door: the stage 0700 and the file 0600, each owned by root or selfUid; regular, bounded. */
   readStageFile(dir: string, name: string, capBytes: number): { readonly text: string } | { readonly absent: true } | { readonly why: string } {
+    const owners = new Set([0, this.selfUid]);
     const path = `${dir}/${name}`;
     this.opened.add(path);
     const stage = this.entries.get(dir);
     if (stage?.type !== 'dir') return { why: `'${dir}' is not a real directory` };
-    if (stage.uid !== 0 || stage.mode !== 0o700) return { why: `'${dir}' is not root's own 0700 stage (uid ${stage.uid}, mode ${stage.mode.toString(8)})` };
+    if (!owners.has(stage.uid) || stage.mode !== 0o700) return { why: `'${dir}' is not root's own 0700 stage (uid ${stage.uid}, mode ${stage.mode.toString(8)})` };
     const entry = this.entries.get(path);
     if (entry === undefined) return { absent: true };
     if (entry.type === 'symlink') return { why: `refusing '${path}': it is a symbolic link — root never follows a link it did not create` };
     if (entry.type !== 'file') return { why: `refusing '${path}': not a regular file` };
-    if (entry.uid !== 0 || entry.mode !== 0o600) return { why: `'${path}' is not root's own 0600 file (uid ${entry.uid}, mode ${entry.mode.toString(8)})` };
+    if (!owners.has(entry.uid) || entry.mode !== 0o600) return { why: `'${path}' is not root's own 0600 file (uid ${entry.uid}, mode ${entry.mode.toString(8)})` };
     if (Buffer.byteLength(entry.body) > capBytes) return { why: `refusing '${path}': ${Buffer.byteLength(entry.body)} bytes is over the ${capBytes}-byte cap` };
     return { text: entry.body };
   }

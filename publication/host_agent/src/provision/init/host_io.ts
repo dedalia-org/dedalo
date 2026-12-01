@@ -251,13 +251,25 @@ function fsyncDirTree(root: string): void {
  * on every supported host). The stage is judged by itself, not by its ancestry (the guards judge
  * INIT_BASE's chain, later): a real directory owned by root or by the uid running init (the line
  * install.sh → init runs as one account), 0700; the file opened without following a link, regular,
- * one link, the same owner, 0600, at most `capBytes`. `absent` only for "no such file".
+ * one link, the same owner, 0600, at most `capBytes`, and valid UTF-8 (decoded fatally: a byte
+ * that is not would become U+FFFD, and the word printed would not be the one given — beta9 review
+ * of 93bebcd72d #2). `absent` only for "no such file".
+ * `seam` (gates): root's uid and the uid running init (default: 0 and this process's euid), and the
+ * two stat calls — a gate off root has no file of another owner to stat.
  */
-export function readStageFileAt(dir: string, name: string, capBytes: number, rootUid = 0): StageRead {
+export interface StageReadSeam {
+  readonly rootUid?: number;
+  readonly selfUid?: number;
+  readonly lstat?: (path: string) => Stats;
+  readonly fstat?: (fd: number) => Stats;
+}
+
+export function readStageFileAt(dir: string, name: string, capBytes: number, seam: StageReadSeam = {}): StageRead {
   const path = join(dir, name);
-  const owners = new Set([rootUid, typeof process.geteuid === 'function' ? process.geteuid() : rootUid]);
+  const rootUid = seam.rootUid ?? 0;
+  const owners = new Set([rootUid, seam.selfUid ?? (typeof process.geteuid === 'function' ? process.geteuid() : rootUid)]);
   try {
-    const stage = lstatSync(dir);
+    const stage = (seam.lstat ?? lstatSync)(dir);
     if (stage.isSymbolicLink() || !stage.isDirectory()) throw new Error(`'${dir}' is not a real directory`);
     if (!owners.has(stage.uid) || (stage.mode & 0o777) !== 0o700) throw new Error(`'${dir}' is not root's own 0700 stage (uid ${stage.uid}, mode ${(stage.mode & 0o777).toString(8)})`);
     let fd: number;
@@ -269,10 +281,15 @@ export function readStageFileAt(dir: string, name: string, capBytes: number, roo
       throw new Error(code === 'ELOOP' || code === 'EMLINK' ? `'${path}' is a symbolic link` : `cannot open '${path}' (${code})`);
     }
     try {
-      const stats = fstatSync(fd);
+      const stats = (seam.fstat ?? fstatSync)(fd);
       if (!stats.isFile() || stats.nlink !== 1) throw new Error(`'${path}' is not a regular file with one link`);
       if (!owners.has(stats.uid) || (stats.mode & 0o7777) !== 0o600) throw new Error(`'${path}' is not root's own 0600 file (uid ${stats.uid}, mode ${(stats.mode & 0o7777).toString(8)})`);
-      return { text: Buffer.from(readAll(fd, stats.size, path, capBytes)).toString('utf8') };
+      const bytes = readAll(fd, stats.size, path, capBytes);
+      try {
+        return { text: new TextDecoder('utf-8', { fatal: true }).decode(bytes) };
+      } catch {
+        throw new Error(`'${path}' is not UTF-8`);
+      }
     } finally {
       closeSync(fd);
     }

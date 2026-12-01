@@ -48,7 +48,7 @@ import { FAPOLICYD_RULES_DIR, FAPOLICYD_RULES_PREFIX, judgeClosedRuntimeDir, ren
 import { BUN_KERNEL_FLOOR, fapolicydRulesName, initFapolicydRulesName, INSTANCE_PATTERN } from '../src/provision/layout';
 import { INIT_BASE } from '../src/provision/lock';
 import { fakeBunZip, shaTable } from './fixtures/bun/zip_store';
-import { LOCK_IDENTITY_SHIMS, runMain, shQuote, TIMEOUT_SHIM } from './support/install_sh_main';
+import { LOCK_IDENTITY_SHIMS, mainArgv, runMain, shQuote, TIMEOUT_SHIM } from './support/install_sh_main';
 import { abortForgotLine, abortNothingLine, INSTALL_SH_SPEAKER } from './support/kept_answers_words';
 
 const INSTALL_SH = join(import.meta.dir, '..', 'deploy', 'install.sh');
@@ -849,6 +849,17 @@ describe('install.sh --abort: forgets the kept answers with no source and no Bun
       expect(readdirSync(at.dir)).toEqual(before);
     });
   }
+  // beta9 review of 93bebcd72d #3: the script path ($0) is a word of the written command too
+  test('main refuses a newline in the script path it was run by ($0): exit 3, said, nothing made', () => {
+    const at = instance();
+    const before = readdirSync(at.dir);
+    const argv = mainArgv([at.name, '--', '--abort']);
+    argv[3] = 'sh\nx'; // the `sh -c` name: main's $0
+    const run = spawnSync(argv[0] as string, argv.slice(1), { encoding: 'utf8', env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'C', T_BASE: mainBase } });
+    expect([run.status, run.stdout]).toEqual([3, '']);
+    expect(run.stderr).toBe('install.sh: a word of this command has a newline in it: give every word without one (the command is written as one line to run again)\n');
+    expect(readdirSync(at.dir)).toEqual(before);
+  });
   test('positive control: the same --abort from a plain directory with plain words runs', () => {
     const at = instance();
     const here = join(mainBase, `plain${instances}`);
