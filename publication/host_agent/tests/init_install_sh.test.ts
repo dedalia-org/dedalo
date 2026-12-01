@@ -22,6 +22,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { scratchDir } from '../../../test/helpers/scratch_dir';
+import { INIT_HANDOVER_NAME } from '../src/provision/cli';
 import { BUN_ASSETS } from '../src/provision/exec_contract';
 import { INIT_FLAGS } from '../src/provision/init/args';
 import { invocationLine } from '../src/provision/init/run';
@@ -111,6 +112,7 @@ describe('install.sh constants equal the TS ones', () => {
     for (const flag of INIT_FLAGS_HANDOVER) expect(INIT_FLAGS.map(f => f.flag)).toContain(flag);
     expect(shConst('BUN_HANDOVER_FLAGS').split(' ')).toEqual([...BUN_HANDOVER_FLAGS]);
     expect(shConst('EMPTY_BUNFIG_NAME')).toBe(EMPTY_BUNFIG_NAME);
+    expect(shConst('INIT_HANDOVER_NAME')).toBe(INIT_HANDOVER_NAME);
     expect(shConst('STAGE_DIR_NAME')).toBe(STAGE_DIR_NAME);
     expect(shConst('RERUN_ENV_NAME')).toBe(RERUN_ENV_NAME);
     expect(shConst('PENDING_ANSWERS_NAME')).toBe(PENDING_ANSWERS_NAME);
@@ -1561,9 +1563,10 @@ describe('install.sh fapolicyd_gate', () => {
       expect(readdirSync(rules)).toEqual([basename(file)]);
     }, 20000);
 
-    // The window holds to main's exec (STAGED_HOLD): a shell that ends after the gate without init
-    // replacing it (a failed exec) still undoes the rule — init, which removes it, never ran.
-    test('held to the hand-over: the shell ends after the gate without init — the rule undone', () => {
+    // The window holds past the gate (STAGED_HOLD) — library path: a shell that ends after the gate
+    // with no hand-over still undoes the rule. main's own hand-over (init as a child, its mark) is
+    // driven end to end in init_install_sh_questions.test.ts (review4 802b6157df).
+    test('held past the gate: the shell ends after the gate without a hand-over — the rule undone', () => {
       fresh();
       const before = seen();
       const got = bounded(bun, 'deniedThenAllowed', ['loads'], 'STAGED_HOLD=1; ');
@@ -1705,8 +1708,9 @@ describe('install.sh fapolicyd_gate', () => {
   });
 
   test('main calls it right before the hand-over, with the stage', () => {
-    // STAGED_HOLD: the staged window holds until init's exec replaces the shell
-    expect(TEXT).toMatch(/cd "\$STAGE" \|\| die "cannot enter \$STAGE"\n {2}# the staged window holds until init replaces this shell \(STAGED_HOLD\)\n {2}STAGED_HOLD=1\n {2}fapolicyd_gate "\$BUNX" "\$ENTRY" "\$STAGE\/\$EMPTY_BUNFIG_NAME" "\$INSTANCE" "\$STAGE"\n/);
+    // STAGED_HOLD set before the gate (the order is what holds the window; its outcome is gated in
+    // init_install_sh_questions.test.ts, review4 802b6157df)
+    expect(TEXT).toMatch(/cd "\$STAGE" \|\| die "cannot enter \$STAGE"\n(?: {2}#[^\n]*\n)* {2}STAGED_HOLD=1\n {2}fapolicyd_gate "\$BUNX" "\$ENTRY" "\$STAGE\/\$EMPTY_BUNFIG_NAME" "\$INSTANCE" "\$STAGE"\n/);
     expect(TEXT).not.toMatch(/fapolicyd-cli --file|fapolicyd-cli --update|trust-file|trust\.d/);
   });
 });

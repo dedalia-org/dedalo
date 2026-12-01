@@ -22,6 +22,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { scratchDir } from '../../../test/helpers/scratch_dir';
+import { INIT_HANDOVER_NAME } from '../src/provision/cli';
 import { sha256Hex } from '../src/provision/init/bun_asset';
 import { EMPTY_BUNFIG_NAME, INSTALL_LOCK_NAME, RERUN_ENV_NAME, STAGE_DIR_NAME } from '../src/provision/init/constants';
 import { shaTable, zipStore } from './fixtures/bun/zip_store';
@@ -89,7 +90,7 @@ function snapshot(root: string): string[] {
  * files at the last restart) and whether fapolicyd runs; a source checkout, an offline Bun archive
  * whose `bun` is the stand-in init, and a draft.
  */
-function host(opts: { readonly fapolicyd: boolean; readonly fagenrules?: 'reloads' | 'late' | 'missing' | 'fails' | 'ignored' | 'once' | 'onceThenIgnored'; readonly restartFails?: boolean; readonly restartHangs?: boolean; readonly probeHangsAfterInit?: boolean; readonly initExit?: number; readonly hang?: boolean; readonly meanwhile?: (base: string) => string }) {
+function host(opts: { readonly fapolicyd: boolean; readonly fagenrules?: 'reloads' | 'late' | 'missing' | 'fails' | 'ignored' | 'once' | 'onceThenIgnored'; readonly restartFails?: boolean; readonly restartHangs?: boolean; readonly probeHangsAfterInit?: boolean; readonly initExit?: number; readonly hang?: boolean; readonly meanwhile?: (base: string) => string; readonly takesHandover?: boolean; readonly vanish?: boolean }) {
   const root = fresh('host');
   const base = join(root, 'init_base');
   const rules = join(root, 'rules.d');
@@ -118,9 +119,14 @@ function host(opts: { readonly fapolicyd: boolean; readonly fagenrules?: 'reload
   const probe = opts.probeHangsAfterInit === true
     ? `case " $* " in *" -e "*) [ -e '${root}/init_ran' ] && exec sleep 30; grep -Fq "allow perm=open dir=$(dirname "$0")/ : all" '${root}/loaded'; exit $? ;; esac\n`
     : '';
+  // takesHandover (default): as cli.ts does at init's entry, the hand-over mark in its cwd (the
+  // stage) is removed first thing; false: an init that dies before its first act.
+  // vanish: the staged Bun is gone once fapolicyd lets it run (the gate passes, then `env -i <bun>`
+  // finds no binary: 127) — a real failed start, not a stand-in's exit status.
   const bun = `#!/bin/sh
 [ "$1" = --version ] && { printf '%s\\n' '${PIN}'; exit 0; }
-${probe}: > '${root}/init_ran'
+${probe}${opts.takesHandover === false ? '' : `rm -f ./${INIT_HANDOVER_NAME}
+`}: > '${root}/init_ran'
 printf 'init HOME=%s cwd=%s argv=%s\\n' "$HOME" "$(pwd -P)" "$*" >> '${log}'
 env | LC_ALL=C sort > '${root}/init.env'
 ${opts.meanwhile?.(base) ?? ''}
@@ -174,7 +180,7 @@ exit ${opts.initExit ?? 0}
       once: [`fagenrules() { if [ -e '${root}/loaded_once' ]; then echo 'fagenrules failed' >> '${log}'; return 1; fi; : > '${root}/loaded_once'; echo reloaded >> '${log}'; fapolicyd_read_rules; }`],
       onceThenIgnored: [`fagenrules() { if [ -e '${root}/loaded_once' ]; then echo 'fagenrules ignored' >> '${log}'; return 0; fi; : > '${root}/loaded_once'; echo reloaded >> '${log}'; fapolicyd_read_rules; }`],
     } as const)[opts.fagenrules ?? 'reloads'],
-    ...(opts.probeHangsAfterInit === true ? [] : [`fapolicyd_reads() { grep -Fq "allow perm=open dir=$(dirname "$1")/ : all" '${loaded}'; }`]),
+    ...(opts.probeHangsAfterInit === true ? [] : [`fapolicyd_reads() { grep -Fq "allow perm=open dir=$(dirname "$1")/ : all" '${loaded}' || return 1; ${opts.vanish === true ? 'rm -f "$1"; ' : ''}}`]),
     `FAPOLICYD_RULES_DIR='${rules}'`,
   ].join('\n');
   const state = (instance: string) => join(base, instance);
@@ -903,4 +909,146 @@ describe('install.sh stopped at its confirmation leaves nothing it made (C10 S3 
     expect(ended.screen).toContain(`install.sh: stopped at the question (SIGINT): nothing was extracted\n${rerunOf(args)}`);
     expect(h.seen()).toEqual(before);
   }, 60000);
+});
+
+// review4 of 802b6157df (S2): main `exec`ed init while its fapolicyd rule was staged — no trap survives
+// an exec, so an init that never started (a Bun fapolicyd still denies, ENOEXEC, a missing binary:
+// 126/127) left the rule in rules.d, said by nothing. main now runs init as a CHILD while the window
+// is held and decides after it returns, by init's hand-over mark (cli.ts takes it first thing), never
+// by the status. MAIN itself driven, its real gate (fapolicyd stand-ins), a real `env -i`.
+describe('install.sh hands its staged fapolicyd rule to init only once init started (review4 802b6157df)', () => {
+  const RULE = '40-dedalo-pubhost-init-museo.rules';
+  const ruleState = (h: ReturnType<typeof host>) => {
+    const { rules, loaded } = h.seen();
+    return { rules, loaded };
+  };
+  const stops = (err: string) => err.split('\n').filter(line => line.startsWith('install.sh: init did not start'));
+
+  test('the staged Bun cannot be started (env -i finds no binary, 127): the rule undone, fapolicyd reads rules.d as before, said once', () => {
+    const h = host({ fapolicyd: true, vanish: true });
+    const before = ruleState(h);
+    const digest = digestOf(h, 'museo');
+    const run = h.run('museo', '--source-digest', digest, '--', '--dry-run');
+    expect(run.code, run.err).toBe(127);
+    expect(h.said().filter(line => line.startsWith('init '))).toHaveLength(0);
+    expect(ruleState(h)).toEqual(before);
+    expect(stops(run.err)).toEqual([`install.sh: init did not start (status 127) with ${join(h.rules, RULE)} written. ${join(h.rules, RULE)} was removed again, and fapolicyd restarted to read rules.d without this run's rule`]);
+    expect(existsSync(join(h.state('museo'), STAGE_DIR_NAME, INIT_HANDOVER_NAME))).toBe(false);
+  });
+
+  test("init started: the rule is init's (kept, never undone here), the mark taken, the status init's", () => {
+    const h = host({ fapolicyd: true, initExit: 5 });
+    const digest = digestOf(h, 'museo');
+    const run = h.run('museo', '--source-digest', digest, '--', '--dry-run');
+    expect(run.code, run.err).toBe(5);
+    expect(h.said().filter(line => line.startsWith('init '))).toHaveLength(1);
+    expect(stops(run.err)).toEqual([]);
+    expect(run.err).not.toContain('removed again');
+    expect(h.seen().rules.some(row => row.includes(` ${RULE} `))).toBe(true);
+    expect(h.seen().loaded).toContain(RULE);
+    expect(existsSync(join(h.state('museo'), STAGE_DIR_NAME, INIT_HANDOVER_NAME))).toBe(false);
+  });
+
+  test('init started on a terminal: its standard input is the terminal (it can ask), the window released', async () => {
+    const h = host({ fapolicyd: true, meanwhile: base => `[ -t 0 ] && echo 'init stdin tty' >> '${base}/../log'` });
+    const digest = digestOf(h, 'museo');
+    const ended = await h.terminal(h.argsOf('museo', ['--source-digest', digest, '--', '--dry-run']), 'y', /./);
+    expect(ended.code, ended.screen).toBe(0);
+    expect(h.said()).toContain('init stdin tty');
+    expect(ended.screen).not.toContain('init did not start');
+    expect(h.seen().rules.some(row => row.includes(` ${RULE} `))).toBe(true);
+  }, 60000);
+
+  test('a process that exits without taking the hand-over (no mark removed): undone, though its status is 0', () => {
+    const h = host({ fapolicyd: true, takesHandover: false });
+    const before = ruleState(h);
+    const digest = digestOf(h, 'museo');
+    const run = h.run('museo', '--source-digest', digest, '--', '--dry-run');
+    expect(run.code, run.err).toBe(0);
+    expect(ruleState(h)).toEqual(before);
+    expect(stops(run.err)).toHaveLength(1);
+    expect(stops(run.err)[0]).toStartWith('install.sh: init did not start (status 0) with ');
+  });
+
+  test("an earlier run's file under the hold: put back byte for byte from what it kept, when init never started", () => {
+    const h = host({ fapolicyd: true, vanish: true });
+    const left = join(h.rules, RULE);
+    writeFileSync(left, '# dedalo-fapolicyd-rules: pubhost-init-museo\nallow perm=execute all : dir=/elsewhere/\n');
+    h.loadNow();
+    const before = ruleState(h);
+    const digest = digestOf(h, 'museo');
+    const run = h.run('museo', '--source-digest', digest, '--', '--dry-run');
+    expect(run.code, run.err).toBe(127);
+    expect(ruleState(h)).toEqual(before);
+    expect(stops(run.err)).toEqual([`install.sh: init did not start (status 127) with ${left} written. ${left} was put back as it was, and fapolicyd restarted to read rules.d without this run's rule`]);
+    expect(readdirSync(h.rules).filter(name => name.endsWith('.before'))).toEqual([]);
+  });
+
+  // A TERM to the SHELL alone while init runs (kill <pid of sh>): the shell is not killed under init —
+  // init runs to its end (its census written), then the run dies of the TERM it noted, never of
+  // init's 0; the hand-over taken, the rule is init's.
+  test('TERM to the shell alone while init runs: init finishes, then the run ends of the TERM, the rule left to init', async () => {
+    const h = host({ fapolicyd: true, meanwhile: base => `echo 'init waits' >> '${base}/../log'; sleep 1` });
+    const digest = digestOf(h, 'museo');
+    const child = h.spawn('museo', '--source-digest', digest, '--', '--dry-run');
+    try {
+      const until = Date.now() + 15000;
+      while (!h.said().includes('init waits') && Date.now() < until) await Bun.sleep(20);
+      expect(h.said()).toContain('init waits');
+      process.kill(child.pid, 'SIGTERM');
+      const code = await child.exited;
+      const err = await new Response(child.stderr).text();
+      expect(code, err).toBe(143);
+      expect(existsSync(join(h.state('museo'), STAGE_DIR_NAME, 'census.tmp'))).toBe(true); // init ran to its end
+      expect(stops(err)).toEqual([]);
+      expect(h.seen().rules.some(row => row.includes(` ${RULE} `))).toBe(true);
+    } finally {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        // ESRCH: the group is gone
+      }
+    }
+  }, 30000);
+
+  // A TERM to the run's group while init runs (a service stop, a kill of the group): it reaches init
+  // itself — the shell is not killed first — and the shell decides once init is gone: after the
+  // hand-over the rule is init's (no undo here); before it, undone exactly once. The run dies of it.
+  for (const takes of [true, false]) {
+    test(`TERM while ${takes ? 'init runs (hand-over taken): forwarded to init, the rule left to it, no undo' : 'a process that never took the hand-over runs: undone once'}`, async () => {
+      const h = host({ fapolicyd: true, hang: true, takesHandover: takes });
+      const before = ruleState(h);
+      const digest = digestOf(h, 'museo');
+      const child = h.spawn('museo', '--source-digest', digest, '--', '--dry-run');
+      const kill = () => {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch {
+          // ESRCH: the group is gone
+        }
+      };
+      try {
+        const until = Date.now() + 15000;
+        while (!h.said().includes('hanging') && Date.now() < until) await Bun.sleep(20);
+        expect(h.said()).toContain('hanging');
+        process.kill(-child.pid, 'SIGTERM');
+        const timer = setTimeout(kill, 10000);
+        const code = await child.exited;
+        clearTimeout(timer);
+        const err = await new Response(child.stderr).text();
+        expect(code, err).toBe(143);
+        if (takes) {
+          expect(stops(err)).toEqual([]);
+          expect(err).not.toContain('removed again');
+          expect(h.seen().rules.some(row => row.includes(` ${RULE} `))).toBe(true);
+        } else {
+          expect(stops(err)).toHaveLength(1);
+          expect(err.split('removed again')).toHaveLength(2);
+          expect(ruleState(h)).toEqual(before);
+        }
+      } finally {
+        kill();
+      }
+    }, 30000);
+  }
 });

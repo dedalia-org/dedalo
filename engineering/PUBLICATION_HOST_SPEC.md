@@ -619,8 +619,23 @@ already guarded by one fact, and deleting v1 deletes those branches.
   `gate_die` or a named exemption (the --questions branch: its EXIT undo; write_init_rules' two
   refusals before anything of this run is written; the first probe, before the window).
   Review 51124c2a30: no walked callee touches the traps (`trap`, `staged_window`, `arm_exit`), and
-  a leg measures the traps armed at the restart and lifted once through. The window ends at main's
-  `exec` of init (`STAGED_HOLD`): a failed exec still undoes. The undo's own traps are armed before
+  a leg measures, for the library caller (no `STAGED_HOLD`), the traps armed at the restart and
+  lifted once through. Under main (`STAGED_HOLD`) the window does not end at the gate, and main
+  never `exec`s init while it holds a rule (review4 802b6157df: no trap survives an exec, so a Bun
+  that never started — fapolicyd still denying it, ENOEXEC, a missing binary, 126/127 — left the
+  rule, said by nothing): `staged_handover` writes the hand-over mark `<stage>/init_handover`
+  (`INIT_HANDOVER_NAME`, one constant on both sides), runs init as a FOREGROUND child — standard
+  input and terminal the run's, default signal dispositions, in the run's foreground group, so a
+  terminal or a group/cgroup signal reaches init itself — and only notes INT/TERM/HUP meanwhile
+  (the shell is not killed under init). The decision is the mark, never the status: the CLI entry
+  (`cli.ts takeInitHandover`, before any init work) removes it from a `stage` cwd; removed → init
+  took the rule over, the window ends and the run ends with init's status or the noted signal; still
+  there → `staged_rules_undo` once, said as "init did not start (status N) <what it found>. <undo>".
+  A signal sent to the shell's pid ALONE is acted on when init returns (a foreground wait runs no
+  trap). Without a held rule main still `exec`s init. OPEN (init side, `init/run.ts`): init's
+  own withdrawal arms only once its footgun guards and INIT_BASE ancestry passed (`worldOfRun`), so
+  an init that took the mark and then ended at USAGE (a bad flag) or one of those refusals leaves
+  the rule — as the `exec` did before. The undo's own traps are armed before
   it clears the window's marker or forks, so a signal at any point is never silent. Its line follows
   what it found — "with <file> written", "with <file> unchanged", "before writing <file>" — and a
   write that failed (nothing of this run in rules.d, no restart) is nothing to undo: no restart.

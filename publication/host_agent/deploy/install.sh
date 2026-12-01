@@ -97,6 +97,9 @@ PENDING_WORD_RE='"[a-z0-9_.-]{1,128}"'
 PENDING_HEX_RE='"[0-9a-f]{64}"'
 PENDING_TEXT_RE='"([^"\\[:cntrl:]]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*"'
 INVOCATION_NAME=invocation
+# the hand-over mark (src/provision/cli.ts INIT_HANDOVER_NAME): written in the stage before init
+# starts, removed by init as its FIRST act — the one sign that init took the staged rule over
+INIT_HANDOVER_NAME=init_handover
 INSTANCE_RE='^[a-z][a-z0-9_]{1,31}$'
 PIN_RE='^[0-9]+\.[0-9]+\.[0-9]+$'
 TABLE_PIN_RE='^# bun-v[0-9]+\.[0-9]+\.[0-9]+$'
@@ -566,9 +569,10 @@ STAGED_RULES=
 STAGED_KEPT=
 STAGED_KEPT_OUT=
 STAGED_RESTARTED=
-# STAGED_HOLD: main sets it — the window then ends only at main's `exec` of init (which replaces
-# this shell, traps and all): a failed exec, or a signal before it, still undoes the rule (init,
-# which removes it when its run ends, never started). Unset (a library caller), it ends at the gate.
+# STAGED_HOLD: main sets it — the window then does not end at the gate: main hands over in
+# staged_handover (init as a CHILD, never exec: no trap survives an exec — review 802b6157df), and
+# the window ends only when init has taken the rule over (it removes INIT_HANDOVER_NAME first
+# thing), or init never started and the rule is undone. Unset (a library caller), it ends at the gate.
 STAGED_HOLD=
 
 # gate_die <reason>: die — after undoing the staged Bun's init rule file when this run wrote it.
@@ -607,6 +611,42 @@ staged_window() {
   else
     trap - EXIT INT TERM HUP
   fi
+}
+
+# staged_handover <bun> <entry> <bunfig> <instance> <init flags…>: main's hand-over while the
+# staged window is held (STAGED_RULES set). init runs as a CHILD in the foreground — its standard
+# input and terminal are this run's, and a signal from the terminal or a service stop reaches it
+# itself (it is in this foreground group, with the default dispositions an exec would give it). This
+# shell is not killed first: INT/TERM/HUP are only noted while init runs. Then, decided by the
+# hand-over mark and never by the status: removed → init took the rule over (by its contract it
+# removes it when its run ends) — the window ends and this run ends with init's status (or of the
+# signal noted); still there → init never started (a Bun that cannot run, a missing binary,
+# 126/127, a death before its first act) — the rule is undone, once, and said.
+staged_handover() {
+  _handover=$STAGE/$INIT_HANDOVER_NAME
+  (umask 077 && : >"$_handover") || gate_die "cannot write $_handover (the mark init removes when it starts)"
+  STAGED_NOTED=
+  trap 'STAGED_NOTED=INT' INT
+  trap 'STAGED_NOTED=TERM' TERM
+  trap 'STAGED_NOTED=HUP' HUP
+  _bun=$1 _entry=$2 _bunfig=$3 _instance=$4
+  shift 4
+  # shellcheck disable=SC2086 # BUN_HANDOVER_FLAGS is a constant list of flags
+  env -i PATH=$HANDOVER_PATH HOME=/root LC_ALL=C \
+    "$_bun" $BUN_HANDOVER_FLAGS --config="$_bunfig" "$_entry" init "$_instance" "$@"
+  _init_status=$?
+  if [ -e "$_handover" ] || [ -L "$_handover" ]; then
+    rm -f "$_handover"
+    staged_rules_undo
+    printf 'install.sh: init did not start (status %s) %s. %s\n' "$_init_status" "$STAGED_FILE_SAID" "$UNDO_SAID" >&2
+  else
+    staged_window off
+    STAGED_RULES=
+    rm -f "$STAGED_KEPT"
+  fi
+  trap - EXIT INT TERM HUP
+  [ -z "$STAGED_NOTED" ] || kill -s "$STAGED_NOTED" $$
+  exit "$_init_status"
 }
 
 # staged_rules_undo: put STAGED_RULES back as it was before this run (removed, or this run's copy
@@ -819,7 +859,7 @@ fapolicyd_gate() {
   fapolicyd_read_known "$1" "$2" "$3" "$_file" ||
     gate_die "fapolicyd still denies $1 the code it runs ($2) with $_file loaded: a rule read before it decides (the first rule that matches wins). See which: ausearch -m fanotify -ts recent; fapolicyd-cli --list"
   # through: from here init owns the file (it removes it when its run ends) — under STAGED_HOLD
-  # (main) once its exec has replaced this shell; until then the window's traps stay armed
+  # (main) once init has taken it over (staged_handover); until then the window's traps stay armed
   if [ -n "$STAGED_RULES" ] && [ -z "$STAGED_HOLD" ]; then
     staged_window off
     STAGED_RULES=
@@ -1499,7 +1539,7 @@ main() {
   [ -z "$DRAFT" ] || set -- --draft "$STAGE/draft.json" "$@"
 
   cd "$STAGE" || die "cannot enter $STAGE"
-  # the staged window holds until init replaces this shell (STAGED_HOLD)
+  # the staged window holds past the gate, until init takes the rule over (STAGED_HOLD, staged_handover)
   STAGED_HOLD=1
   fapolicyd_gate "$BUNX" "$ENTRY" "$STAGE/$EMPTY_BUNFIG_NAME" "$INSTANCE" "$STAGE"
   # --config=<file> ONLY: measured on bun 1.4.2, `-c <file>` takes <file> as the ENTRY (nothing
@@ -1514,6 +1554,8 @@ main() {
       "$BUNX" $BUN_HANDOVER_FLAGS --config="$STAGE/$EMPTY_BUNFIG_NAME" "$ENTRY" init "$INSTANCE" "$@"
     exit $?
   fi
+  # the staged window held (a rule of this run in rules.d): init as a child, never exec
+  [ -z "$STAGED_RULES" ] || staged_handover "$BUNX" "$ENTRY" "$STAGE/$EMPTY_BUNFIG_NAME" "$INSTANCE" "$@"
   # shellcheck disable=SC2086 # BUN_HANDOVER_FLAGS is a constant list of flags
   exec env -i PATH=$HANDOVER_PATH HOME=/root LC_ALL=C \
     "$BUNX" $BUN_HANDOVER_FLAGS --config="$STAGE/$EMPTY_BUNFIG_NAME" "$ENTRY" init "$INSTANCE" "$@"
