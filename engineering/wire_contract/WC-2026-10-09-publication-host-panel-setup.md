@@ -57,3 +57,47 @@ the topology and `pair_package`'s names First use
 (`WC-2026-11-25-publication-host-one-machine-install`); a two-machine draft's `listen.host` may
 be a private IPv6, canonicalized, and the pairing binding compares hosts canonically
 (`WC-2026-11-25-publication-host-ipv6-listener`).
+
+## Addendum 2026-12-01 — the draft's database names, and the new name Propose proposes
+
+The panel draft gained an optional **`databases`** block (owner decision 2026-11-28: names only,
+never an account or a password), and `propose_draft`'s answer three keys around it. Shapes as
+`src/core/publication_host/drafts.ts` and `src/core/area_maintenance/widgets/publication_host_setup.ts`
+emit them:
+
+- **`draft.databases`** — in every panel draft (`propose_draft`'s `data.draft`, `save_draft`'s
+  input and answer, root's `get_value` `drafts[].draft`): `{v2?: string[], v1?: string}`, absent
+  when the draft names no database. `v2` a non-empty list of distinct names, `v1` one name and
+  only when `apis` is `v1_and_v2`; any other key is refused (`draft_invalid`, field
+  `databases.v2`/`databases.v1`). Each name is judged by the agent's own rule
+  (`api_config.ts` `databaseNamesProblem`, the `VALUE_GRAMMARS.db` grammar), so what the panel
+  saves is what `provision init` accepts.
+- **`propose_draft` → `data.draft.databases`** — present when there is a name to propose:
+  1. the work system publishes into databases: every name of its diffusion domain's targets
+     (`publicationTargetDatabases`), repeats collapsed, names outside the grammar left out, as
+     `v2`; with `apis: 'v1_and_v2'` the first of them also as `v1`;
+  2. the work system publishes into NO database at all (no target, and no target label that
+     yields no name): ONE new name, the guided install's own proposal (api_ask.ts
+     `proposedDatabase`: `web_<entity>`), where the entity is this work system's `DEDALO_ENTITY`
+     when it is a valid entity name (`draftEntity`, the draft file's `entity`) and the instance
+     otherwise — exactly as init reads it (`completion.entity ?? instance`); as `v2: [name]`,
+     plus `v1: name` with `apis: 'v1_and_v2'`; left out when that name falls outside the grammar.
+  Otherwise absent (targets whose names are all inadmissible: no block, init asks for the names).
+- **`data.target_databases: string[]`** — always present: the admissible target names of case 1
+  (`[]` when none), so the form can say which databases this Dédalo publishes to.
+- **`data.invalid_target_databases: string[]`** — always present: the target labels that yield
+  no database identifier (`[]` when none).
+- **`data.new_database: string | null`** — always present: the new name of case 2 when it was
+  proposed, else `null`. The form then fills the field with it and says it is new (label
+  `publication_hosts_proposed_databases_new`, master + every catalog, followed by `: <name>`);
+  with no target and no new name it keeps `publication_hosts_proposed_databases_none`.
+
+Reason: C11 S4 (RHEL 10) — init proposed `web_museo` while the panel's Propose left the field
+empty, the one question of that install the panel could have answered. Gates:
+`test/unit/publication_host_databases_native.test.ts` (5: the new name + v1 copy +
+`new_database`; 5b: an inadmissible entity falls back to the instance, inadmissible-only targets
+propose nothing, a real target proposes no new name; `proposedDatabases` unit),
+`test/unit/labels_tripwire.test.ts` (the new label in master and every catalog), and
+`client/dedalo/test/client/js/test_publication_host_setup.js` (the new name filled, said as new,
+saved; none known keeps the fields empty). No parity gate covers this TS-only channel; no
+fixture changes, no re-harvest.
