@@ -12,3 +12,5 @@ therefore be accepted on any record the user could edit. The shared permission c
 write passes now asks the same question and refuses such a request with nothing written. A user
 without permission still gets the permission refusal first, so the answer never reveals how the
 ontology is built. In the propagate tool, a refused row now says why it was refused.
+Time Machine restores keep their own, finer rule: removing or shrinking a value stored under such
+a field is still allowed (it cures the record), and a field reached through an alias is restored.
