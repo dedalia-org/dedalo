@@ -2320,8 +2320,10 @@ interface StopFacts {
  */
 function stopBeforeAnything(sinks: Sinks, stop: StopFacts, rerun: string): never {
   const prerequisite = stop.blockingAction.length > 0;
-  const shown = prerequisite ? stop.blockingAction : stop.needsAction;
-  for (const line of renderNeedsAction(shown, rerun)) sinks.out(line);
+  // A prerequisite stop: the report's "needs your action" (list 4), printed just above, shows each
+  // with its commands — said once (C11 S2#5: the items twice, the command twice). The refusal
+  // names them and gives the command once.
+  if (!prerequisite) for (const line of renderNeedsAction(stop.needsAction, rerun)) sinks.out(line);
   // A prerequisite stop is about an ACTION: its help entry is refused.action, never the decision's (C9 S4 F7).
   throw prerequisite ? refuse('refused.action', ...prerequisiteStopLines(stop, rerun)) : refuse('refused.decision', ...openDecisionLines(stop.blockingOpen, rerun));
 }
@@ -2332,7 +2334,8 @@ function prerequisiteStopLines(stop: StopFacts, rerun: string): string[] {
   return [
     ...openDecisionLines(stop.asked ? [] : stop.blockingOpen, rerun),
     ...(next.length > 0 ? [`provision init: once these are done, init asks about: ${titles(next)}`] : []),
-    `provision init: these need your action before anything is done: ${titles(stop.blockingAction)} — do them (the commands are above), then run: ${rerun}`,
+    `provision init: these need your action before anything is done: ${titles(stop.blockingAction)} — do them (their commands are above, under "needs your action"), then run init again:`,
+    `then re-run: ${rerun}`,
   ];
 }
 

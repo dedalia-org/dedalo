@@ -2706,16 +2706,18 @@ describe('P2 in a whole run', () => {
     // Init answered it, not the operator: nothing is done this time (no confirmation even asked).
     expect(hostMutations(w).length).toBe(mutationsBefore);
     expect(w.prompter.asked?.some(line => line.startsWith('confirm '))).toBe(false);
-    expect(w.err.at(-2)).toContain(
+    expect(w.err.at(-3)).toContain(
       'these need your action before anything is done: provision apply is refused',
     );
-    const at = w.out.findIndex(line => line.startsWith('needs your action ('));
+    // C11 S2#5: shown once — in the report's list 4 — and the command once, in the refusal.
+    const at = w.out.findIndex(line => line.startsWith('4. needs your action ('));
     expect(at).toBeGreaterThanOrEqual(0);
     const summary = w.out.slice(at);
-    expect(summary).toContain('  provision apply is refused');
+    expect(summary).toContain('  provision apply is refused (nothing is changed until this is settled)');
     expect(summary.join('\n')).toContain(`parent directory '${dirname(missing)}' of '${missing}' does not exist`);
-    expect(summary.at(-1)).toStartWith('then re-run: sh ');
-    expect(summary.at(-1)).toContain(' test');
+    expect(w.out.some(line => line.startsWith('needs your action ('))).toBe(false);
+    expect(w.err.at(-2)).toStartWith('then re-run: sh ');
+    expect(w.err.at(-2)).toContain(' test');
     expect(journalText(w)).not.toContain('api_config.v2_env');
   });
 
@@ -2731,11 +2733,13 @@ describe('P2 in a whole run', () => {
     expect(w.prompter.asked?.some(line => line.includes('declaration.vhost'))).toBe(false);
     expect(hostMutations(w)).toEqual([]);
     expect(w.out.join('\n')).not.toContain('converged');
-    const at = w.out.findIndex(line => line.startsWith('needs your action ('));
-    expect(w.out.slice(at)).toContain('  the vhost that serves example.org');
-    // C8 S2 F1: a stop shows only what stops it — an optional item (the pairing by hand) belongs to
+    const at = w.out.findIndex(line => line.startsWith('4. needs your action ('));
+    expect(w.out.slice(at).some(line => line.startsWith('  the vhost that serves example.org'))).toBe(true);
+    // C8 S2 F1: a stop names only what stops it — an optional item (the pairing by hand) belongs to
     // the run that gets through, and may name what this install has not created yet.
-    expect(w.out.slice(at)).not.toContain('  pair the agent with the work system (by hand)');
+    const stop = w.err.find(line => line.includes('these need your action before anything is done: ')) as string;
+    expect(stop).toContain('the vhost that serves example.org');
+    expect(stop).not.toContain('pair the agent with the work system');
   });
 
   test('without a terminal nothing is answered for the operator (--yes resolves no decision): the blocking manual-only decision stays open', async () => {
@@ -2880,7 +2884,7 @@ describe('provision.apply refused by a hand-edited file: init never answers it a
     expect(code).toBe(EXIT.REFUSED);
     expect(hostMutations(w).length).toBe(before);
     expect(w.prompter.asked?.some((line) => line.includes('provision.apply'))).toBe(false);
-    expect(w.err.at(-2)).toContain(
+    expect(w.err.at(-3)).toContain(
       'these need your action before anything is done: a provisioned file was edited by hand',
     );
   });
@@ -4703,9 +4707,9 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
     expect(prompter.asked).toEqual([]);
     expect(hostMutations(w)).toEqual([]);
     expect(w.err.some(line => line.includes('need your action before anything is done: MariaDB is not installed on this server'))).toBe(true);
-    const at = w.out.findIndex(line => line.startsWith('needs your action ('));
-    const block = w.out.slice(at);
-    expect(block).toContain('  MariaDB is not installed on this server');
+    const at = w.out.findIndex(line => line.startsWith('4. needs your action ('));
+    const block = w.out.slice(at, w.out.findIndex((line, index) => index > at && !/^ {2}/.test(line)));
+    expect(block).toContain('  MariaDB is not installed on this server (nothing is changed until this is settled)');
     expect(block).toContain('      $ apt install mariadb-server');
     expect(block.some(line => line.startsWith('      Why: the public APIs read the published data from MariaDB'))).toBe(true);
     expect(block.join('\n')).toContain('--decide host.mariadb=elsewhere');
@@ -4716,7 +4720,10 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
     expect(all).not.toContain('need your decision');
     expect(all).not.toContain('the report with your answers');
     expect(w.err.some(line => line.startsWith('provision init: once these are done, init asks about: '))).toBe(true);
-    expect(block.filter(line => /^ {2}\S/.test(line))).toEqual(['  MariaDB is not installed on this server']);
+    // Said once (C11 S2#5): no second "needs your action" block; the stop names only the prerequisite.
+    expect(w.out.some(line => line.startsWith('needs your action ('))).toBe(false);
+    expect(w.err.find(line => line.includes('these need your action before anything is done: '))).toContain('these need your action before anything is done: MariaDB is not installed on this server — ');
+    expect(w.err.filter(line => line.startsWith('then re-run: '))).toHaveLength(1);
     // C9 S4 F7: the line names EVERY question the next run asks — the vhost's (not blocking) included —
     // and the help is the action's, never the decision's.
     const next = w.err.find(line => line.startsWith('provision init: once these are done, init asks about: ')) as string;
@@ -4778,7 +4785,9 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
     w.host.seedFile(`${INIT}/test/stage/invocation`, `${line}\n`, 0o600);
     w.prompter = scriptedPrompter(operator(w));
     expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.REFUSED);
-    expect(w.err.some(line2 => line2.endsWith(`then run: ${line}`))).toBe(true);
+    expect(w.err).toContain(`then re-run: ${line}`);
+    // C11 S2#5: the command once on the whole screen.
+    expect([...w.out, ...w.err].filter(said => said.includes(line))).toHaveLength(1);
     expect([...w.out, ...w.err].join('\n')).not.toContain('with the same --source or --kit');
   });
 
