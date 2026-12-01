@@ -417,7 +417,28 @@ never `immutable`) and the media rule includes (§3.1). A reduced site breaks
 exactly those routes: slow API calls time out, export downloads 404, and the
 staging drills fail on the proxy, not on the engine.
 
-Its `http2 on;` line is not decoration: the client boots as a static ES module
+The client-statics block is the one most often abridged when a vhost is copied
+by hand, and its header is the one that matters: the client tree is re-synced
+IN PLACE (not content-hashed), so text assets must revalidate (etag → 304) and
+are never `immutable` — without `no-cache`, browsers cache main.css/index.html
+heuristically and keep stale styles after a code update. As shipped in
+`deploy/nginx.conf`:
+
+```nginx
+location /dedalo/ {
+    alias /opt/dedalo/master_dedalo/client/dedalo/;
+    etag on;
+    add_header Cache-Control "no-cache";   # revalidate; 304s are cheap
+    gzip on;
+    gzip_types text/css application/javascript application/json image/svg+xml;
+    gzip_min_length 1024;
+    location ~* \.(png|jpe?g|gif|webp|ico|woff2?|ttf|otf)$ {
+        add_header Cache-Control "public, max-age=3600";
+    }
+}
+```
+
+The site's `http2 on;` line is not decoration: the client boots as a static ES module
 graph of 35 modules, 5 import levels deep, 39 requests before the first API
 call (measured and pinned by `test/unit/page_load_budget_native.test.ts`). h2
 multiplexes them onto one connection. A PLAIN-HTTP front end cannot have it —
