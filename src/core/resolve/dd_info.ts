@@ -159,6 +159,13 @@ export async function isThesaurusTarget(sectionTipo: string): Promise<boolean> {
 }
 
 /**
+ * One address of the ancestor chain. KEPT UNION (the ONE declaration of this
+ * module's chain): canonical int, or — for a non-convertible stored parent id —
+ * the stored value VERBATIM (see getParentChainLocators), never a wrong address.
+ */
+export type ChainAddress = { section_tipo: string; section_id: number | string };
+
+/**
  * EVERY ancestor of one thesaurus record, nearest generation first — the walk
  * behind the relation_search ancestor INDEX (relations/save.ts
  * deriveRelationSearch). Each record's parents are read through its own
@@ -182,8 +189,8 @@ export async function isThesaurusTarget(sectionTipo: string): Promise<boolean> {
 export async function getParentChainLocators(
 	targetSectionTipo: string,
 	targetSectionId: number | string,
-): Promise<{ section_tipo: string; section_id: number | string }[]> {
-	type Address = { section_tipo: string; section_id: number | string };
+): Promise<ChainAddress[]> {
+	type Address = ChainAddress;
 	const start: Address = {
 		section_tipo: targetSectionTipo,
 		section_id: canonicalizeStoredSectionId(targetSectionId) as number | string,
@@ -206,15 +213,12 @@ export async function getParentChainLocators(
 	return chain;
 }
 
-function addressKey(address: { section_tipo: string; section_id: number | string }): string {
+function addressKey(address: ChainAddress): string {
 	return `${address.section_tipo}|${String(address.section_id)}`;
 }
 
 /** One record's direct parents (its section_map parent slot), canonical, malformed ones skipped. */
-async function directParentAddresses(node: {
-	section_tipo: string;
-	section_id: number | string;
-}): Promise<{ section_tipo: string; section_id: number | string }[]> {
+async function directParentAddresses(node: ChainAddress): Promise<ChainAddress[]> {
 	const table = await getMatrixTableFromTipo(node.section_tipo);
 	// an external (non-integer) address has no row here to read parents from
 	if (table === null || !Number.isInteger(Number(node.section_id))) return [];

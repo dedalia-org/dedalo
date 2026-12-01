@@ -118,7 +118,8 @@ const DECL_CEILINGS = new Map<string, number>([
 	['src/core/relations/request_config/filters.ts', 1],
 	['src/core/relations/save.ts', 2],
 	['src/core/resolve/component_data.ts', 1],
-	['src/core/resolve/dd_info.ts', 4],
+	// dd_info.ts 4→2 (2026-12-01): the ancestor chain's address is ONE KEPT-UNION type (ChainAddress).
+	['src/core/resolve/dd_info.ts', 2],
 	['src/core/resolve/related_sections.ts', 1],
 	['src/core/search/search_related.ts', 1],
 	['src/core/section/indexation_grid.ts', 2],
