@@ -2364,7 +2364,11 @@ export async function recomputeExternalRelation(
 		// then the grow-only merge (every existing entry kept in place + the
 		// additions appended).
 		// The withheld merge passes the save rules too (AS IT WILL BE STORED, above).
-		const finalData = withheld ? await asStored([...existing, ...additions]) : replaced;
+		const finalData = await persistedObserverValue(
+			withheld,
+			{ existing, additions, replaced },
+			asStored,
+		);
 		if (JSON.stringify(finalData) === JSON.stringify(existing)) {
 			// Pure withheld shrink: nothing to persist. `after` = the law's
 			// target count (what an undegraded seed would write), like the dry run.
@@ -2478,6 +2482,21 @@ function refuseUnmaterializedFreeze(
 		refusedBigResult: true,
 		...index,
 	};
+}
+
+/**
+ * What an observer write persists: the full law (`replaced`), or — when this
+ * record's degraded seed withheld the drops — the grow-only merge (every
+ * existing entry kept in place + the additions appended), passed through the
+ * save rules AS IT WILL BE STORED.
+ */
+async function persistedObserverValue(
+	withheld: boolean,
+	values: { existing: unknown[]; additions: unknown[]; replaced: unknown[] },
+	asStored: (value: unknown[]) => Promise<unknown[]>,
+): Promise<unknown[]> {
+	if (!withheld) return values.replaced;
+	return await asStored([...values.existing, ...values.additions]);
 }
 
 function exceedsReferencesFreeze(freeze: boolean, referenceCount: number): boolean {

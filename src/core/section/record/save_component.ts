@@ -1063,17 +1063,15 @@ function withoutItemId(items: unknown[], targetId: number | string): unknown[] {
  * appends, as it always did.
  */
 function storedIdNamedByValue(change: ChangedDataItem, candidates: readonly unknown[]): unknown {
-	const value = change.value;
-	if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
-	const named = normalizeItemId((value as { id?: unknown }).id ?? null);
+	const named = plainItemId(change.value);
 	if (named === null || named === '') return null;
-	const stored = candidates.some(
-		(item) =>
-			item !== null &&
-			typeof item === 'object' &&
-			normalizeItemId((item as { id?: unknown }).id) === named,
-	);
-	return stored ? named : null;
+	return candidates.some((item) => plainItemId(item) === named) ? named : null;
+}
+
+/** The normalized `id` of a plain (non-array) object item; null for anything else. */
+function plainItemId(item: unknown): unknown {
+	if (item === null || typeof item !== 'object' || Array.isArray(item)) return null;
+	return normalizeItemId((item as { id?: unknown }).id ?? null);
 }
 
 export function applyUpdate(

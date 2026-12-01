@@ -313,16 +313,25 @@ function dropCopiedComponents(
 	claimed: Map<string, number>,
 ): void {
 	if (tipos.size === 0) return;
+	dropKeysFromColumns(tipos, values);
+	for (const tipo of tipos) claimed.delete(tipo);
+	const kept = copied.filter((component) => !tipos.has(component.tipo));
+	copied.splice(0, copied.length, ...kept);
+	const relation = values.relation as Record<string, unknown> | null | undefined;
+	if (relation === undefined || relation === null) return;
+	dropOrphanedFrames(relation, tipos);
+	followRelationDrop(copied, relation);
+}
+
+/** Delete `tipos` from every jsonb column object of `values`. */
+function dropKeysFromColumns(
+	tipos: ReadonlySet<string>,
+	values: Partial<Record<MatrixJsonbColumn, unknown>>,
+): void {
 	for (const columnData of Object.values(values)) {
 		if (columnData === null || typeof columnData !== 'object') continue;
 		for (const tipo of tipos) delete (columnData as Record<string, unknown>)[tipo];
 	}
-	const relation = values.relation as Record<string, unknown> | undefined;
-	if (relation !== undefined && relation !== null) dropOrphanedFrames(relation, tipos);
-	for (const tipo of tipos) claimed.delete(tipo);
-	const kept = copied.filter((component) => !tipos.has(component.tipo));
-	copied.splice(0, copied.length, ...kept);
-	if (relation !== undefined && relation !== null) followRelationDrop(copied, relation);
 }
 
 /** Remove the frames whose main is a dropped component; an emptied slot goes. */

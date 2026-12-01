@@ -745,25 +745,9 @@ export async function absorbComponentItemIds(
 			coordinates: { table: tableName, key: componentTipo },
 		});
 	}
-	let maxId = 0;
-	for (const item of items) {
-		const id = Number((item as { id?: unknown } | null)?.id);
-		if (Number.isFinite(id) && id > maxId) maxId = Math.trunc(id);
-	}
+	const maxId = maxItemId(items);
 	if (maxId <= 0) return;
-	if (maxId > INT4_MAX) {
-		// Typed, never a 22003 out of the cast (RCX-155): an id the counter column
-		// cannot hold names no item the engine could ever have minted.
-		throw new DedaloError('request.invalid_data', {
-			message: `absorbComponentItemIds: item id ${maxId} of '${componentTipo}' on ${sectionTipo}/${sectionId} is past the int4 item counter`,
-			coordinates: {
-				table: tableName,
-				section_tipo: sectionTipo,
-				section_id: sectionId,
-				tipo: componentTipo,
-			},
-		});
-	}
+	assertItemIdFitsCounter(maxId, tableName, sectionTipo, sectionId, componentTipo);
 	// Single guarded UPDATE: GREATEST + the WHERE recheck make the raise
 	// atomic at the row level (never lowers, never lost between engines —
 	// there is only this one since the 2026-07-11 cutover).
@@ -779,6 +763,39 @@ export async function absorbComponentItemIds(
 		   AND COALESCE((meta->'${componentTipo}'->0->>'count')::int, 0) < $3::int`,
 		[sectionTipo, sectionId, maxId],
 	);
+}
+
+/** The highest finite numeric item `id` in `items` (truncated), 0 when none. */
+function maxItemId(items: readonly unknown[]): number {
+	let maxId = 0;
+	for (const item of items) {
+		const id = Number((item as { id?: unknown } | null)?.id);
+		if (Number.isFinite(id) && id > maxId) maxId = Math.trunc(id);
+	}
+	return maxId;
+}
+
+/**
+ * Typed, never a 22003 out of the cast (RCX-155): an id the int4 counter column
+ * cannot hold names no item the engine could ever have minted.
+ */
+function assertItemIdFitsCounter(
+	maxId: number,
+	tableName: string,
+	sectionTipo: string,
+	sectionId: number,
+	componentTipo: string,
+): void {
+	if (maxId <= INT4_MAX) return;
+	throw new DedaloError('request.invalid_data', {
+		message: `absorbComponentItemIds: item id ${maxId} of '${componentTipo}' on ${sectionTipo}/${sectionId} is past the int4 item counter`,
+		coordinates: {
+			table: tableName,
+			section_tipo: sectionTipo,
+			section_id: sectionId,
+			tipo: componentTipo,
+		},
+	});
 }
 
 /**
