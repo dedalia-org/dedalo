@@ -2751,6 +2751,28 @@ describe('the kit install.sh was given: offered for removal once the install con
       expect(controlRows.every(row => !row.markThere)).toBe(true); // armed after the take, never before
       expect(control.host.calls).toContain('takeHandover');
     });
+    // install.sh's backstop (f0931a3ea7) reads the verdict IN the stage after init returns: a run
+    // that keeps the rule must leave the stage (and the verdict in it), or install.sh sees no
+    // init_rule_kept and undoes a rule another run is using. Every path that writes it: a dry run
+    // and a real run refused at the instance lock — neither holds the lock, and only a run that
+    // holds it and converged removes the stage (cleanupAfterSuccess).
+    for (const [label, dry] of [['a dry run', true], ['a real run refused at the busy lock', false]] as const) {
+      test(`the kept verdict outlives the run (${label}): stage, verdict and rule all there when init returns; the mark taken`, async () => {
+        const w = staged();
+        w.host.seedFile(`${STAGE}/${INIT_HANDOVER_NAME}`, '', 0o600);
+        const holder = acquireInstanceLockSync('test', 'ex', { base: w.world.initBase, io: w.world.lock, verb: 'init', uid: w.world.root.uid, gid: w.world.root.gid });
+        try {
+          await init(w, dry ? [...firstRun(w, DRAFT), '--dry-run'] : firstRun(w, DRAFT));
+        } finally {
+          holder.release();
+        }
+        expect(w.host.lstat(`${STAGE}/${INIT_HANDOVER_NAME}`)).toBeNull(); // the subject: the mark was taken
+        expect(w.host.calls.filter(call => call.startsWith('markRuleKept '))).toEqual([`markRuleKept ${STAGE}`]);
+        expect(w.host.lstat(STAGE)?.type).toBe('dir');
+        expect(w.host.body(`${STAGE}/${INIT_RULE_KEPT_NAME}`)).toBe("another run of init holds the instance 'test': its rule file may be what that run runs by\n");
+        expect(w.host.body(INIT_RULES)).toBe(INIT_RULES_TEXT);
+      });
+    }
     // The one rule init KEEPS on purpose — another run holds the instance — is said to install.sh in
     // the stage it took the mark from (`init_rule_kept`), never inferred.
     test('a run that took the mark and finds another run holding the instance writes init_rule_kept in the stage, with why', async () => {
@@ -3476,7 +3498,9 @@ describe('init creates the databases and the read-only account itself, where it 
 
   test('C11 review #3: the configuration reads a MariaDB on another machine — a stopped local unit is not its MariaDB: no host.mariadb stop', async () => {
     const w = await convergedThen('stopped', null, 'db.example.org');
-    await init(w, ['test']);
+    // C11 review2 #1: the run went on to its normal end — never another refusal or a crash.
+    expect(await init(w, ['test'])).toBe(EXIT.OK);
+    expect(w.out).toContain("provision init: instance 'test' is right; nothing was changed");
     expect(said(w)).not.toContain('MariaDB is not running on this server');
     expect(said(w)).not.toContain(MARIADB_CONFIGURED_FACT);
   });
@@ -3490,16 +3514,52 @@ describe('init creates the databases and the read-only account itself, where it 
 
   test('C11 review #7: a socket file of its own (a container\'s, bind-mounted) and no MariaDB installed — not judged: no "install MariaDB" stop', async () => {
     const w = await convergedThen('absent', '/srv/db/mysqld.sock', 'localhost');
-    await init(w, ['test']);
+    // C11 review2 #1: the run went on to its normal end — never another refusal or a crash.
+    expect(await init(w, ['test'])).toBe(EXIT.OK);
+    expect(w.out).toContain("provision init: instance 'test' is right; nothing was changed");
     expect(said(w)).not.toContain('MariaDB is not installed on this server');
     expect(said(w)).not.toContain(MARIADB_CONFIGURED_FACT);
   });
 
   test('C11 review #7: an address of this machine over TCP and no MariaDB installed (a container\'s published port) — not judged: no "install MariaDB" stop', async () => {
     const w = await convergedThen('absent', null, '127.0.0.1');
-    await init(w, ['test']);
+    // C11 review2 #1: the run went on to its normal end — never another refusal or a crash.
+    expect(await init(w, ['test'])).toBe(EXIT.OK);
+    expect(w.out).toContain("provision init: instance 'test' is right; nothing was changed");
     expect(said(w)).not.toContain('MariaDB is not installed on this server');
     expect(said(w)).not.toContain(MARIADB_CONFIGURED_FACT);
+  });
+
+  // C11 review2 #3: the other half of #7 — a foreign socket with this server's own unit STOPPED is
+  // still not this server's MariaDB (not judged as an address of this machine).
+  test('C11 review2 #3: a socket file of its own and a stopped local unit — not judged: no "not running" stop', async () => {
+    const w = await convergedThen('stopped', '/srv/db/mysqld.sock', 'localhost');
+    expect(await init(w, ['test'])).toBe(EXIT.OK);
+    expect(w.out).toContain("provision init: instance 'test' is right; nothing was changed");
+    expect(said(w)).not.toContain('MariaDB is not running on this server');
+    expect(said(w)).not.toContain(MARIADB_CONFIGURED_FACT);
+  });
+
+  // C11 review2 #2: v1 is PHP — mysqli/PDO read host `localhost` as the DEFAULT SOCKET, never TCP:
+  // the distribution's own MariaDB. Uninstalled since, it is the stop (it read "already right").
+  test('C11 review2 #2: v1 reading `localhost` (no socket) and MariaDB uninstalled — the stop, with the configured Why', async () => {
+    const w = await convergedThen('absent', null, 'db.example.org');
+    expect(w.layout.v1).not.toBeNull(); // the subject: a v1 configuration on this server
+    const v1 = join((w.layout.v1 as NonNullable<AgentLayout['v1']>).dirs.shared, 'server_config_api.php');
+    const text = (w.host.body(v1) ?? '').replace(/^(\s*define\(\s*'MYSQL_DEDALO_HOSTNAME_CONN'\s*,\s*)'[^']*'/m, "$1'localhost'");
+    expect(text).toContain("'MYSQL_DEDALO_HOSTNAME_CONN', 'localhost'");
+    (w.host.entries.get(v1) as { body: string }).body = text;
+    expect(await init(w, ['test'])).toBe(EXIT.REFUSED);
+    expect(said(w)).toContain('MariaDB is not installed on this server');
+    expect(said(w)).toContain(MARIADB_CONFIGURED_FACT);
+    expect(said(w)).not.toContain('is right; nothing was changed');
+  });
+
+  test('C11 review2 #2: the socket spelled through Debian\'s /var/run (a symlink to /run) and MariaDB uninstalled — the stop', async () => {
+    const w = await convergedThen('absent', '/var/run/mysqld/mysqld.sock', 'localhost');
+    expect(await init(w, ['test'])).toBe(EXIT.REFUSED);
+    expect(said(w)).toContain('MariaDB is not installed on this server');
+    expect(said(w)).toContain(MARIADB_CONFIGURED_FACT);
   });
 
   // C11 review #4/#9: the stop's forecast is the census, run on the stop path — a census that

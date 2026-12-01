@@ -39,7 +39,8 @@ export interface MariadbNeed {
 	 * A configuration file already on this server reads from a MariaDB of this machine (run.ts
 	 * configuredHere, C11 S3#1): a converged instance whose MariaDB stopped is not "already right" —
 	 * its APIs answer 503 until MariaDB runs again. `socket`: through the distribution's own socket
-	 * path (MARIADB_SOCKET_CANDIDATES); `tcp`: to one of THIS_MACHINE_HOSTS. Any other socket file (a
+	 * path (MARIADB_SOCKET_CANDIDATES, or v1's `localhost`: PHP's default socket); `tcp`: to one of
+	 * THIS_MACHINE_HOSTS. Any other socket file (a
 	 * container's, bind-mounted; a path of its own) is not judged: null (C11 review #7).
 	 */
 	readonly configuredHere?: 'socket' | 'tcp' | null;

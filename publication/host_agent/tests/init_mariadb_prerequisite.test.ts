@@ -25,6 +25,23 @@ const need = (patch: Partial<Parameters<typeof mariadbMissing>[1]> = {}) => ({
 });
 
 describe('mariadbMissing', () => {
+	// C11 review2 #3: a converged instance (nothing written by this run) is judged by WHERE its
+	// configuration reads MariaDB: the distribution's socket → absent or stopped; an address of this
+	// machine (maybe a container's published port) → only a stopped local unit; anything else → never.
+	test('configured here: socket judges absent and stopped; tcp only stopped; null (foreign socket, remote host) never', () => {
+		const converged = (configuredHere: 'socket' | 'tcp' | null) => need({ v2Configured: true, configuredHere });
+		const rows = (['socket', 'tcp', null] as const).flatMap(kind =>
+			(['absent', 'stopped'] as const).map(server => [kind, server, mariadbMissing({ ...NONE, server }, converged(kind))]),
+		);
+		expect(rows).toEqual([
+			['socket', 'absent', 'absent'],
+			['socket', 'stopped', 'stopped'],
+			['tcp', 'absent', null],
+			['tcp', 'stopped', 'stopped'],
+			[null, 'absent', null],
+			[null, 'stopped', null],
+		]);
+	});
 	test('what systemd said, when this run writes a configuration file that reaches a MariaDB of this server', () => {
 		expect(mariadbMissing({ ...NONE, server: 'absent' }, need())).toBe('absent');
 		expect(mariadbMissing({ ...NONE, server: 'stopped' }, need())).toBe('stopped');

@@ -630,7 +630,9 @@ function heldAccounts(world: InitWorld, layout: AgentLayout | null, declared: De
 
 /**
  * Does an API configuration file ALREADY on this server read from a MariaDB of this machine (C11
- * S3#1)? Read by root, as the last screen reads it: a socket file, or localhost / 127.0.0.1 / ::1.
+ * S3#1)? Read by root, as the last screen reads it: 'socket' — the distribution's own socket file,
+ * or v1's `localhost` (PHP's default socket); 'tcp' — an address of this machine (THIS_MACHINE_HOSTS);
+ * null — a socket file of its own, another host.
  * A file that could not be read, or does not read as init writes it, says nothing (false): the
  * last screen names it (heldConnection). Measured, so a converged instance whose MariaDB stopped
  * meets the same prerequisite as a first run — never "everything is already right".
@@ -644,8 +646,12 @@ function configuredHere(world: InitWorld, layout: AgentLayout | null, declared: 
     const connection = from === 'v2' ? readV2Connection(read.text, parseEnvFile, String(MARIADB_TCP_PORT)) : readV1Connection(read.text, String(MARIADB_TCP_PORT));
     if (connection === null) return null;
     // A socket file: this machine's own MariaDB only at the distribution's own path (C11 review #7:
-    // a container's bind-mounted socket, or a path of its own, is not judged).
-    if (connection.socket !== null) return (MARIADB_SOCKET_CANDIDATES as readonly string[]).includes(connection.socket) ? 'socket' : null;
+    // a container's bind-mounted socket, or a path of its own, is not judged). Debian's /var/run is
+    // a symlink to /run: the same file (C11 review2 #2).
+    if (connection.socket !== null) return (MARIADB_SOCKET_CANDIDATES as readonly string[]).includes(connection.socket.replace(/^\/var\/run\//, '/run/')) ? 'socket' : null;
+    // v1 is PHP: mysqli and PDO read host `localhost` as "the default socket", never TCP (whatever
+    // the port) — the distribution's own MariaDB, never a container's published port (C11 review2 #2).
+    if (from === 'v1' && connection.host === 'localhost') return 'socket';
     return THIS_MACHINE_HOSTS.has(connection.host) ? 'tcp' : null;
   });
   return kinds.includes('socket') ? 'socket' : kinds.includes('tcp') ? 'tcp' : null;
@@ -2544,7 +2550,10 @@ function withdrawAtTheEnd(world: InitWorld | null, phase: 'running' | 'converged
     taken = acquireInstanceLockSync(instance, 'ex', { base: world.initBase, io: world.lock, verb: 'init', uid: world.root.uid, gid: world.root.gid, waitMs: 0 });
   } catch {
     // Another run holds the instance: the file may be what it runs by. Kept DELIBERATELY — said to
-    // install.sh in its stage (INIT_RULE_KEPT_NAME), never left for it to infer.
+    // install.sh in its stage (INIT_RULE_KEPT_NAME), never left for it to infer. The stage STAYS:
+    // install.sh reads the verdict there after init returns. Only a run that holds the lock and
+    // converged removes it (cleanupAfterSuccess) — never one that reaches here (no lock held).
+    // Gate: init_run.test.ts "the kept verdict outlives the run".
     keep(`another run of init holds the instance '${instance}': its rule file may be what that run runs by`);
     return;
   }

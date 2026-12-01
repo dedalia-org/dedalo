@@ -357,7 +357,6 @@ describe('the account a configuration file already on this server holds', () => 
 	});
 });
 
-/** C8 S1 F3 / S2 F6 / S3 F5: `[done] api_config.database_account: done` named nothing it created. */
 // C11 review #2: "never a DROP of what init did not create" — the undo of a stopped run takes back
 // only a database absent before this run and an account created now. An operator abandoning the
 // install runs these lines: one too many drops published data or an account init never made.
@@ -378,6 +377,7 @@ describe('accountUndo: only what this run created', () => {
 	});
 });
 
+/** C8 S1 F3 / S2 F6 / S3 F5: `[done] api_config.database_account: done` named nothing it created. */
 describe('accountDoneLine: what the step did, by name', () => {
 	const plan = {
 		databases: ['web_museo', 'web_shop'],
