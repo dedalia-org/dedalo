@@ -72,10 +72,19 @@ export function asIfMariadbInstalled(facts: HostFacts, el: boolean): HostFacts {
 }
 
 /**
- * Where a socket file named as a fact comes from — said as measured (C10 S2 F4: "found on this
- * server" while MariaDB was stopped and /run/mysqld empty): found now, or where the distribution's
- * MariaDB puts it once it runs (facts.mariadb.socketExpected, set by asIfMariadbInstalled).
+ * What was MEASURED of a socket file a sentence names (C10 S2 F4, C11 S1#3/S2#2):
+ *   found    — a socket is at that path now (looked at when the sentence is made);
+ *   expected — not measured: where the distribution's MariaDB puts it once it runs
+ *              (facts.mariadb.socketExpected, set by asIfMariadbInstalled);
+ *   gone     — this run found it when it started, and it is not there now (MariaDB stopped after
+ *              the report: the API configuration is asked after Apply).
  */
-export function socketWhere(expected: boolean): string {
-	return expected ? "where this distribution's MariaDB puts it once it runs (no socket file is there now)" : 'found on this server';
+export type SocketState = 'found' | 'expected' | 'gone';
+
+/** The words for a socket file's state, said after its path. */
+export function socketWhere(state: SocketState | boolean): string {
+	const said = state === true ? 'expected' : state === false ? 'found' : state;
+	if (said === 'expected') return "where this distribution's MariaDB puts it once it runs (no socket file is there now)";
+	if (said === 'gone') return 'which this run found when it started and which is not there now: MariaDB is not running';
+	return 'found on this server';
 }

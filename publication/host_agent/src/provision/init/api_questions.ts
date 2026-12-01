@@ -21,6 +21,7 @@
  */
 import { accountHostPart, PASSWORD_PLACEHOLDER, readOnlyAccountStatements } from './api_config';
 import { createDatabaseStatement } from './grants';
+import type { SocketState } from './mariadb_prerequisite';
 import { socketWhere } from './mariadb_prerequisite';
 
 /** One typed question: the prompt's label, and why it is asked (printed before it). */
@@ -198,12 +199,12 @@ export function connectionFact(
  * The socket file discovery found, said INSTEAD of asking it (owner 2026-11-29: never ask what the
  * machine knows). Says how to have it asked after all, for a MariaDB on another machine.
  */
-export function foundSocketFact(api: 'v2' | 'v1', socket: string, expected = false): string {
+export function foundSocketFact(api: 'v2' | 'v1', socket: string, state: SocketState = 'found'): string {
 	const elsewhere =
 		api === 'v2'
 			? "For a MariaDB on another machine, set DB_HOST and DB_PORT and empty DB_SOCKET in API v2's configuration file after the run"
 			: 'For a MariaDB on another machine, choose the network in how v1 reaches MariaDB';
-	return `  API ${api} reaches MariaDB through the socket file ${socket}, ${socketWhere(expected)} (not asked). ${elsewhere}`;
+	return `  API ${api} reaches MariaDB through the socket file ${socket}, ${socketWhere(state)} (not asked). ${elsewhere}`;
 }
 
 /** v1's default database, said instead of asked: v2 reads exactly one, so there is nothing to choose. */

@@ -2562,7 +2562,12 @@ function refusalParts(account: Extract<AccountSettling, { how: 'init' }>): { rea
 function databaseAccountItem(env: Env, account: Extract<AccountSettling, { how: 'init' }>, after: readonly string[]): ComparedItem {
   const named = namedDatabases(env);
   const missing = named.filter(name => !account.existing.includes(name));
-  const reach = `init is the administrator of this server's MariaDB (root, through the socket file ${account.socket}, with no password), so it does this itself instead of asking you to`;
+  // Said as measured: under the facts of a MariaDB still to be installed or started, init is its
+  // administrator only once it runs (C11 S1#3: said as a fact while MariaDB was down).
+  const reach =
+    env.facts.mariadb.socketExpected === true
+      ? `once MariaDB runs, init is its administrator (root, through the socket file ${account.socket}, ${socketWhere('expected')}; with no password, as the distribution installs it), so it does this itself instead of asking you to`
+      : `init is the administrator of this server's MariaDB (root, through the socket file ${account.socket}, with no password), so it does this itself instead of asking you to`;
   const shared = [reach, databasesFact(named, missing), `the account gets the right to read (SELECT) ${named.length === 0 ? 'the named databases' : named.join(', ')} and nothing else, on nothing else`];
   if (onlyGrants(account)) return grantOnlyItem(account, shared, after);
   const refusal = refusalParts(account);

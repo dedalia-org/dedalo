@@ -4758,6 +4758,9 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
     expect(all).not.toMatch(/socket[^\n]*found on this server/);
     expect(all).not.toContain('one answers on this server (its socket file');
     expect(all).toContain(SOCKET_ONCE_RUNNING);
+    // C11 S1#3: the database account item said init IS the administrator of a MariaDB that was down.
+    expect(all).not.toContain("init is the administrator of this server's MariaDB");
+    expect(all).toContain('once MariaDB runs, init is its administrator (root, through the socket file');
   });
 
   test('C10 S2 F4 control: the same host with MariaDB RUNNING — its socket is said as found on this server', async () => {
@@ -5124,6 +5127,32 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
         w.host.adminProvisionRefusal = null;
         return w;
       }
+
+      // C11 S1#3/S2#2 (C10 F4 path 779f138ce2 missed): MariaDB stopped AT the Apply confirmation —
+      // the API conversation after it said the socket was "found on this server" over an empty
+      // /run/mysqld. The socket is looked at again when it is said.
+      test('C11 S2#2: MariaDB stopped at Apply — the socket is said as not there now, never "found on this server"', async () => {
+        const w = campaignHost();
+        w.host.adminProvisionRefusal = NOT_REACHED;
+        const prompter = scriptedPrompter(CAMPAIGN_OPERATOR(w));
+        const confirm = prompter.confirm.bind(prompter);
+        let stopped = false;
+        prompter.confirm = async (question: string) => {
+          if (/^Apply these \d+ changes\?/.test(question)) {
+            w.host.entries.delete('/run/mysqld/mysqld.sock'); // systemctl stop mariadb
+            stopped = true;
+          }
+          return confirm(question);
+        };
+        w.prompter = prompter;
+        expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.FAILED);
+        expect(stopped).toBe(true);
+        const all = [...w.out, ...w.err].join('\n');
+        expect(all).toContain(foundSocketFact('v2', '/run/mysqld/mysqld.sock', 'gone'));
+        expect(all).toContain('which this run found when it started and which is not there now: MariaDB is not running');
+        const afterApply = w.out.slice(w.out.findIndex(line => /API v2 reaches MariaDB/.test(line))).join('\n');
+        expect(afterApply).not.toMatch(/socket file[^\n]*found on this server/);
+      });
 
       test('the failed run says MariaDB is not running, names the unit to start, and that the next run tries again by itself — never "by hand"', async () => {
         const w = await stoppedOnce();

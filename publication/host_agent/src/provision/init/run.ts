@@ -128,6 +128,7 @@ import { initHostIo } from './host_io';
 import type { Journal } from './journal';
 import { JOURNAL_NAME, openJournal } from './journal';
 import { decodeJournal, JournalFormatError, unfinished as unfinishedOf } from './journal_format';
+import type { SocketState } from './mariadb_prerequisite';
 import { asIfMariadbInstalled, MARIADB_ITEM } from './mariadb_prerequisite';
 import type { DeclaredPorts, ObserveFs } from './observe';
 import { hostObserveFs, observeDeclared, observeHostWide } from './observe';
@@ -819,6 +820,16 @@ function titles(items: readonly Item[]): string {
 export { SECRET_PROMPTS };
 
 /**
+ * The socket file's state WHEN THE API CONVERSATION SAYS IT — after Apply, which may be minutes
+ * after discovery (C11 S1#3/S2#2: MariaDB stopped at the confirmation, and the screen after it said
+ * the socket was "found on this server" over an empty /run/mysqld). Looked at again now.
+ */
+function socketStateNow(world: InitWorld, mariadb: HostFacts['mariadb']): SocketState {
+  if (mariadb.socketExpected === true) return 'expected';
+  return mariadb.socket !== null && world.fs.lstat(mariadb.socket)?.type !== 'other' ? 'gone' : 'found';
+}
+
+/**
  * What the API-configuration conversation (api_ask.ts) has to settle in this run: which of the
  * two files are to be written, v1's transport as its decision settled it, the local socket
  * discovery found, and the database names the draft carries (facts: never asked).
@@ -831,7 +842,7 @@ function apiNeed(world: InitWorld, runnable: readonly Item[], computed: Computed
   return {
     entity,
     found: computed.facts.mariadb.socket,
-    foundExpected: computed.facts.mariadb.socketExpected === true,
+    foundState: socketStateNow(world, computed.facts.mariadb),
     databases: computed.completion.databases,
     v2: secretItems.some(row => row.secret === 'v2_env'),
     v1: v1?.kind === 'v1_config' ? { transport: v1.transport } : null,
