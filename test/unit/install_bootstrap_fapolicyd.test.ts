@@ -1629,10 +1629,17 @@ ${before}${answer}
 			const at = rig({ fagenrules });
 			const started = Date.now();
 			const run = lib(`${at.gate}; start_installer sh -c 'exit 0'`, at.path, 30000);
-			// review of e7c43aa163 #6 / review2 #7: the write's load waits at most SHOW_S + PROBE_S + 1 = 7 s
-			// (the removal restarts at once) — 20 s leaves room for a loaded machine, and a load that
-			// polled 20 times without a window still overruns it with the real Bun per probe
+			// review of e7c43aa163 #6 / review2 #7 / review3 #2: the write's load waits at most
+			// SHOW_S + PROBE_S + 1 = 7 s (the removal restarts at once); 20 s leaves room for a loaded
+			// machine. This bound catches a HANG only — a load that polled its whole cap (20) without a
+			// clock window still fits in it: the slow leg's probe count is what proves the window. Here:
+			// the window WAS polled (reads-nothing: at least one probe after the load), never past its cap.
 			expect(Date.now() - started).toBeLessThan(20000);
+			if (fagenrules === 'reads-nothing') {
+				const probes = at.calls().filter((line) => line === 'probe').length;
+				expect(probes).toBeGreaterThanOrEqual(2); // the check before the write + the window's
+				expect(probes).toBeLessThanOrEqual(1 + 5 * 4);
+			}
 			expect(run.code, run.stderr).toBe(0);
 			expect(restarts(at.calls())).toBe(2);
 			expect(run.stderr).toContain(`install.sh: ${why}: ${RESTARTING}`);
@@ -1677,8 +1684,14 @@ ${before}${answer}
 
 	// review2 #1: at the SHIPPED ratio (SHOW_S = PROBE_S; here both 2 s, scaled) a probe that hangs is
 	// still NO answer — status 3, no restart — whenever in the window it started: the window never
-	// shortens a probe's own bound (a whole-second clock made almost every hung probe a "window over")
-	for (const bun of ['hangs-after-first', 'deny-then-hang'] as const) {
+	// shortens a probe's own bound (a whole-second clock made almost every hung probe a "window over").
+	// review3 #3: deterministic — the window's clock is a file that never advances (FAPOLICYD_UPTIME),
+	// so the window ends only at its poll cap (SHOW_S * 4 = 8) and the hanging probe always starts in
+	// it; the run reached status 3 THROUGH that probe (the stand-in counted it).
+	for (const [bun, hangsAt] of [
+		['hangs-after-first', 2],
+		['deny-then-hang', 3],
+	] as const) {
 		test(`at the shipped ratio, a probe that hangs (${bun}): NOT confirmed, status 3 — never a restart`, () => {
 			const at = rig({
 				bun,
@@ -1686,8 +1699,13 @@ ${before}${answer}
 				probeS: 2,
 				showS: 2,
 			});
-			const run = lib(`${at.gate}; echo went-on`, at.path, 30000);
+			const clock = join(at.bin, 'uptime');
+			writeFileSync(clock, '1000.00 1.00\n');
+			const run = lib(`FAPOLICYD_UPTIME='${clock}'; ${at.gate}; echo went-on`, at.path, 30000);
 			expect([run.code, run.stdout]).toEqual([3, '']);
+			// the hanging probe was the last of the gate's; the withdrawal (EXIT trap) then makes one more
+			// (it hangs too: its removal is NOT confirmed either)
+			expect(at.calls().filter((line) => line === 'probe').length).toBe(hangsAt + 1);
 			expect(restarts(at.calls())).toBe(0);
 			expect(run.stderr).not.toContain('RESTARTING');
 			expect(run.stderr).toContain(
@@ -1831,19 +1849,83 @@ ${before}${answer}
 	});
 
 	// review2 #2, the floor under it: every root Bun run in install.sh is one of these six, and each
-	// pins its bunfig (--config=), runs inside the verified release (install_deps' `cd "$2"`), or is
-	// a named exemption (`--version` reads no bunfig). A new Bun run fails here until it is classed.
+	// pins its bunfig (--config= after the Bun), runs inside the verified release (install_deps'
+	// `cd "$2"`), or is a named exemption (`--version` reads no bunfig). A new Bun run fails here until
+	// it is classed. review3 #1: the Bun is found the way the script hands it on, not by its name —
+	// every variable assigned from provide_bun / shared_bun / unpack_bun / another Bun variable, every
+	// function parameter a Bun is passed to, and any path ending in /bun; in any spelling ($V, "$V",
+	// ${V}, "${V}", ${V:-…}) at the start of a command.
 	test('census: every root Bun run pins its bunfig, runs in the verified release, or is a named exemption', () => {
 		const lines = readFileSync(INSTALL_SH, 'utf8').split('\n');
 		const code = lines
 			.map((line, at) => ({ at: at + 1, text: line.trim() }))
-			.filter((line) => !line.text.startsWith('#'));
-		const RUN =
-			/(?:^|\(|&& |\$\(|-- |[A-Z_]+="[^"]*" |start_installer |exec )\s*"\$(?:\d\/bun|_run|1|FAPOLICYD_PROBE_BUN|BUN)"\s+(?:install|run|x|exec|-e|--[a-z][a-z-]*)\b/;
-		const runs = code.filter((line) => RUN.test(line.text));
-		// a Bun spelled another way still carries one of Bun's own words (outside a single-quoted
-		// message): each such line is a run above
+			.filter((line) => line.text !== '' && !line.text.startsWith('#'));
+		// the function each line is in (sh functions here open with `name() {` and close with `}`)
+		const fnAt = new Map<number, string>();
+		const functions = new Set<string>();
+		let inside: string | null = null;
+		lines.forEach((line, at) => {
+			const open = /^([a-z_][a-z0-9_]*)\(\) \{$/.exec(line);
+			if (open) {
+				inside = open[1] as string;
+				functions.add(inside);
+			} else if (line === '}') inside = null;
+			else if (inside !== null) fnAt.set(at + 1, inside);
+		});
+		const bunVars = new Set<string>();
+		const bunParams = new Map<string, Set<string>>();
+		const namesAt = (at: number) => [...bunVars, ...(bunParams.get(fnAt.get(at) ?? '') ?? [])];
+		const ref = (names: readonly string[]) =>
+			names.length === 0
+				? '(?!)'
+				: `"?\\$(?:(?:${names.join('|')})\\b|\\{(?:${names.join('|')})(?::-[^}]*)?\\})"?`;
+		const BUN_PATH = '"?\\$\\{?\\w+\\}?\\/bun"?';
+		const isBun = (word: string, at: number) =>
+			new RegExp(`^(?:${ref(namesAt(at))}|${BUN_PATH})$`).test(word);
+		// shell words, quotes kept
+		const words = (text: string) => text.match(/(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s"'])+/g) ?? [];
+		for (let changed = true; changed; ) {
+			changed = false;
+			for (const line of code) {
+				const assigned = /^([A-Za-z_]\w*)=(.*)$/.exec(line.text);
+				// the value: one shell word (an `|| …` after it is the assignment's own fallback)
+				const value = words((assigned?.[2] ?? '').replace(/\s+\|\|.*$/, ''));
+				if (
+					assigned &&
+					!bunVars.has(assigned[1] as string) &&
+					(/^"?\$\((?:provide_bun|shared_bun|unpack_bun)\b/.test(assigned[2] as string) ||
+						(value.length === 1 && isBun(value[0] as string, line.at)))
+				) {
+					bunVars.add(assigned[1] as string);
+					changed = true;
+				}
+				for (const command of line.text.split(/;|&&|\|\||\$\(|\(/)) {
+					const [name, ...args] = words(command.trim());
+					if (name === undefined || !functions.has(name)) continue;
+					args.forEach((arg, index) => {
+						if (!isBun(arg, line.at)) return;
+						const params = bunParams.get(name) ?? new Set<string>();
+						if (!params.has(String(index + 1))) {
+							params.add(String(index + 1));
+							bunParams.set(name, params);
+							changed = true;
+						}
+					});
+				}
+			}
+		}
+		const COMMAND_START =
+			'(?:^|[(;&|]\\s*|\\$\\(\\s*|\\bexec\\s+|\\bstart_installer\\s+|\\s--\\s+)(?:[A-Za-z_]\\w*=(?:"[^"]*"|[^\\s;&|()$"]+)\\s+)*';
+		const runs = code.flatMap((line) => {
+			const found = new RegExp(
+				`${COMMAND_START}(?:${ref(namesAt(line.at))}|${BUN_PATH})\\s+[^\\s|&;<>)]`,
+			).exec(line.text);
+			return found ? [{ ...line, after: line.text.slice(found.index) }] : [];
+		});
+		// a Bun spelled in a way the walk above did not follow still carries one of Bun's own words:
+		// each such line is a run above (quoted text emptied first — a message may name them)
 		const BUNNISH = /--no-env-file|install --frozen-lockfile|"" --version|--no-install/;
+		const BUN_WORD = /\bbun\w*\}?"?\s+(?:run|x|exec|-e)\b/i;
 		// the line with every quoted span emptied, sh's way ('…' literal, "…" with \ escapes)
 		const unquoted = (text: string) => {
 			let out = '';
@@ -1861,27 +1943,25 @@ ${before}${answer}
 			}
 			return out;
 		};
-		for (const line of code.filter((each) => BUNNISH.test(unquoted(each.text))))
+		const singleQuotedEmptied = (text: string) => unquoted(text.replace(/"(\$\{?\w+\}?)"/g, '$1'));
+		for (const line of code.filter(
+			(each) => BUNNISH.test(unquoted(each.text)) || BUN_WORD.test(singleQuotedEmptied(each.text)),
+		))
 			expect(
 				runs.map((run) => run.at),
 				line.text,
 			).toContain(line.at);
-		const source = lines.join('\n');
-		const depsStart = source.indexOf('\ninstall_deps() {');
-		const depsEnd = source.indexOf('\n}\n', depsStart);
-		const inDeps = (at: number) => {
-			const offset = lines.slice(0, at - 1).join('\n').length;
-			return offset > depsStart && offset < depsEnd;
-		};
 		const classes = runs.map((run) =>
-			run.text.includes('--config=')
+			run.after.includes('--config=')
 				? 'pinned'
-				: run.text.startsWith('(cd "$2" && ') && inDeps(run.at)
+				: run.text.startsWith('(cd "$2" && ') && fnAt.get(run.at) === 'install_deps'
 					? 'verified release'
-					: /"\$\d\/bun" --version\b/.test(run.text)
+					: /^\$\(\s*"\$\d\/bun" --version\b/.test(run.after)
 						? 'exempt: --version'
 						: `UNCLASSED: ${run.text}`,
 		);
+		// the walk found the Bun where it is handed on (never an empty walk passing)
+		expect([...bunVars].sort()).toEqual(['BUN', 'FAPOLICYD_PROBE_BUN', '_run']);
 		expect(classes.sort()).toEqual([
 			'exempt: --version',
 			'pinned',
