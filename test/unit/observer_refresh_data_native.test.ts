@@ -704,7 +704,13 @@ describe('the clear, end to end through the save door', () => {
 		// instant (not the stored one) would see no later write and clear (RCX-104)
 		await Bun.sleep(1100);
 		expect(
-			await applyRefreshDataClear(MILESTONE_FIELD, host1, USER_ID, new Date(), replayGuard(earlier)),
+			await applyRefreshDataClear(
+				MILESTONE_FIELD,
+				host1,
+				USER_ID,
+				new Date(),
+				replayGuard(earlier),
+			),
 		).toEqual({ kind: 'replay_superseded' });
 		expect(counter('observers_refresh_data_replay_superseded') - supersededBefore).toBe(1);
 		expect(await milestoneOnHost()).toEqual([expect.objectContaining({ section_id: milestone1 })]);

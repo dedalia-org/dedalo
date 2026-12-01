@@ -29,7 +29,7 @@ import type {
 } from '../../tools/tool_time_machine/server/bulk_revert_plan.ts';
 import { assignCascadeMarkers } from '../../tools/tool_time_machine/server/bulk_revert_records.ts';
 
-const SECTIONS = ['zza1', 'zza2'];
+const SECTIONS = ['zzbrmi1', 'zzbrmi2'];
 
 let rowId = 0;
 const row = (
@@ -41,7 +41,7 @@ const row = (
 	id: ++rowId,
 	section_id: sectionId,
 	section_tipo: sectionTipo,
-	tipo: 'zza9',
+	tipo: 'zzbrmi9',
 	lang: 'lg-nolan',
 	data,
 	data_absent: false,
@@ -52,20 +52,20 @@ const locator = (sectionTipo: string, sectionId: number | string) => ({
 	type: 'dd151',
 	section_tipo: sectionTipo,
 	section_id: sectionId,
-	from_component_tipo: 'zza9',
+	from_component_tipo: 'zzbrmi9',
 });
 
 const marker = (sectionTipo: string, sectionId: number, links: unknown[]): RecordMarker => ({
 	sectionTipo,
 	sectionId,
-	row: row(sectionTipo, sectionId, { relation: { zza9: links } }, TM_ROLE.cascadeDelete),
+	row: row(sectionTipo, sectionId, { relation: { zzbrmi9: links } }, TM_ROLE.cascadeDelete),
 });
 
 const unit = (sectionTipo: string, sectionId: number, before: unknown[]): RevertUnit => {
 	const key: RevertKey = {
 		sectionTipo,
 		sectionId,
-		tipo: 'zza9',
+		tipo: 'zzbrmi9',
 		model: 'component_portal',
 		sliced: false,
 		lang: 'lg-nolan',
@@ -168,7 +168,7 @@ function randomCase(seed: number) {
 		return random() < 0.2
 			? locator(pick(SECTIONS), String(id))
 			: random() < 0.1
-				? locator('zzother', id)
+				? locator('zzbrmo1', id)
 				: locator(pick(SECTIONS), id);
 	};
 	const links = () => Array.from({ length: Math.floor(random() * 3) }, anyLink);
@@ -211,8 +211,8 @@ describe('cascade markers are placed by address (RCX-147)', () => {
 		const markers: RecordMarker[] = [];
 		const units: RevertUnit[] = [];
 		for (let id = 1; id <= count; id++) {
-			markers.push(marker('zza1', id, [locator('zza1', id + 1)]));
-			units.push(unit('zza1', id, [locator('zza2', id)]));
+			markers.push(marker('zzbrmi1', id, [locator('zzbrmi1', id + 1)]));
+			units.push(unit('zzbrmi1', id, [locator('zzbrmi2', id)]));
 		}
 		// half of them free of any unit: the root search runs over 15 000
 		const owning = units.slice(0, count / 2);
