@@ -733,6 +733,31 @@ questions_undo() {
   fi
 }
 
+# nothing_ran <message>: the run stops at the confirmation of the source or kit — the operator said
+# no, or the digest/sha256 was not confirmed — before anything of it ran or was extracted. The run
+# leaves nothing it made (C10 S3 #4), by the --questions undo's ownership rule: its own
+# stage (it cleared and made it under the lock), the install lock file only when its create made it,
+# the state dir and INIT_BASE only when its mkdir made them, and those by rmdir — what another
+# process put there stays, and is said. Under --questions the armed undo does all of it on EXIT.
+# Then exit 3 with <message>.
+nothing_ran() {
+  if [ -z "$QUESTIONS" ]; then
+    rm -rf "$STAGE"
+    [ -z "$HOLD_LOCK_MADE" ] || rm -f "$STATE/$INSTALL_LOCK_NAME"
+    if [ -n "$_made_state" ] && ! rmdir "$STATE" 2>/dev/null; then
+      printf 'install.sh: left %s: it holds what another process put there (%s)\n' "$STATE" "$(ls -A "$STATE" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')" >&2
+    fi
+    if [ -n "$_made_base" ] && [ -d "$INIT_BASE" ] && ! rmdir "$INIT_BASE" 2>/dev/null; then
+      if [ "$(ls -A "$INIT_BASE" 2>/dev/null)" = "${STATE##*/}" ]; then
+        printf 'install.sh: left %s: it holds %s (above)\n' "$INIT_BASE" "$STATE" >&2
+      else
+        printf 'install.sh: left %s: another instance has its state there now\n' "$INIT_BASE" >&2
+      fi
+    fi
+  fi
+  die "$1"
+}
+
 # confirm_terminal <question>: 0 only when the operator answers y/yes AT THE TERMINAL, AFTER the
 # question was printed. The answer is one fresh line of /dev/tty: never the standard input (a
 # pipe or a paste may feed it), never a line that was already waiting (discard_typed_ahead).
@@ -1018,12 +1043,12 @@ main() {
     KIT_SHA=$(sha_of "$_kitcopy")
     if [ -n "$KIT_SHA_GIVEN" ]; then
       [ "$KIT_SHA_GIVEN" = "$KIT_SHA" ] ||
-        die "the kit $KIT has sha256 $KIT_SHA, not the --kit-sha256 $KIT_SHA_GIVEN the work host printed: refusing it (nothing was extracted)"
+        nothing_ran "the kit $KIT has sha256 $KIT_SHA, not the --kit-sha256 $KIT_SHA_GIVEN the work host printed: refusing it (nothing was extracted)"
     elif [ -t 0 ] && [ -t 1 ]; then
       confirm_terminal "Kit $KIT (sha256 $KIT_SHA): compare it with the sha256 the work host printed. Its code $AS_ROOT. Continue? [y/N] " ||
-        die 'declined: nothing was extracted'
+        nothing_ran 'declined: nothing was extracted'
     else
-      die "not a terminal: confirm the kit with --kit-sha256 <the sha256 the work host printed> (this file is $KIT_SHA)"
+      nothing_ran "not a terminal: confirm the kit with --kit-sha256 <the sha256 the work host printed> (this file is $KIT_SHA)"
     fi
     tar -tzf "$_kitcopy" >"$STAGE/kit.list" || die 'the kit is not a gzip-compressed tar archive'
     kit_names_ok "$STAGE/kit.list"
@@ -1084,9 +1109,9 @@ main() {
       printf 'source %s: git %s, %s uncommitted change(s)\n' "$SOURCE" "${_head:-unknown}" "${_dirty:-?}"
     fi
     if [ -t 0 ] && [ -t 1 ]; then
-      confirm_terminal "Code from $SOURCE (digest $DIGEST) $AS_ROOT. Continue? [y/N] " || die 'declined: nothing was run'
+      confirm_terminal "Code from $SOURCE (digest $DIGEST) $AS_ROOT. Continue? [y/N] " || nothing_ran 'declined: nothing was run'
     else
-      [ "$DIGEST_GIVEN" = "$DIGEST" ] || die "not a terminal: confirm the source with --source-digest $DIGEST"
+      [ "$DIGEST_GIVEN" = "$DIGEST" ] || nothing_ran "not a terminal: confirm the source with --source-digest $DIGEST"
     fi
   fi
 

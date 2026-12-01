@@ -635,3 +635,78 @@ stat() { _hooked=$(shim_stat "$@"); _rc=$?; if [ "$3" = '${target}' ] && [ ! -e 
     expect(existsSync(join(h.state('museo'), STAGE_DIR_NAME, 'census.tmp'))).toBe(true);
   });
 });
+
+// C10 S3 #4: a run stopped at the confirmation of its source or kit — declined, or not confirmed off a
+// terminal — said "nothing was run" yet left its stage and install lock. It leaves nothing it made:
+// its own stage, the lock file / state dir / INIT_BASE only when it made them (dirs by rmdir).
+describe('install.sh stopped at its confirmation leaves nothing it made (C10 S3 #4)', () => {
+  test('declined at a terminal, first run: INIT_BASE as before (absent)', async () => {
+    const h = host({ fapolicyd: false });
+    const before = h.seen();
+    expect(before.base).toEqual(['(absent)']);
+    const screen = await h.onTerminal('museo', '--', '--dry-run');
+    expect(screen).toContain('declined: nothing was run');
+    expect(h.seen()).toEqual(before);
+  }, 60000);
+
+  test('not a terminal and no --source-digest: refused, INIT_BASE as before', () => {
+    const h = host({ fapolicyd: false });
+    const before = h.seen();
+    const run = h.run('museo', '--', '--dry-run');
+    expect(run.code).toBe(3);
+    expect(run.err).toContain('not a terminal: confirm the source with --source-digest');
+    expect(h.seen()).toEqual(before);
+  });
+
+  test('a kit declined at a terminal, or its sha256 not the one given: INIT_BASE as before', async () => {
+    const h = host({ fapolicyd: false });
+    const kit = join(h.root, 'museo-kit.tar.gz');
+    writeFileSync(kit, 'not looked into before the question\n');
+    const before = h.seen();
+    const declined = await h.terminal(['museo', '--kit', kit, '--', '--dry-run'], null, /declined: nothing was extracted/);
+    expect(declined.code).toBe(3);
+    expect(h.seen()).toEqual(before);
+    const wrong = h.runWith(['museo', '--kit', kit, '--kit-sha256', 'b'.repeat(64), '--', '--dry-run']);
+    expect(wrong.code).toBe(3);
+    expect(wrong.err).toContain('refusing it (nothing was extracted)');
+    expect(h.seen()).toEqual(before);
+  }, 60000);
+
+  test('an instance with a state already (lock, journal): declined — its files as they were, no stage left', async () => {
+    const h = host({ fapolicyd: false });
+    const state = h.state('museo');
+    mkdirSync(state, { recursive: true, mode: 0o700 });
+    chmodSync(h.base, 0o700);
+    writeFileSync(join(state, INSTALL_LOCK_NAME), '');
+    writeFileSync(join(state, 'journal.jsonl'), '{"seq":1}\n', { mode: 0o600 });
+    const before = h.seen();
+    await h.onTerminal('museo', '--', '--dry-run');
+    expect(h.seen()).toEqual(before);
+  }, 60000);
+
+  test('declined while another process put something in the state dir this run made: that kept, and said', async () => {
+    const h = host({ fapolicyd: false });
+    const state = h.state('museo');
+    const ended = await h.terminal(h.argsOf('museo', ['--', '--dry-run']), null, /declined: nothing was run/);
+    expect(ended.code).toBe(3);
+    expect(h.seen().base).toEqual(['(absent)']); // first: nothing left
+    // the stand-in question: another process writes into the state dir as the operator says no
+    const extra = `confirm_terminal() { printf 'x' > '${state}/other.lock'; printf 'QUESTION<%s>\\n' "$1"; return 1; }`;
+    let screen = '';
+    const proc = Bun.spawn(mainArgv(h.argsOf('museo', ['--', '--dry-run']), `${h.extra}\n${extra}`), {
+      env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'C', T_BASE: h.base },
+      terminal: { cols: 400, rows: 50, data(_terminal, bytes) { screen += new TextDecoder().decode(bytes); } },
+    });
+    try {
+      expect(await proc.exited).toBe(3);
+      const deadline = Date.now() + 10000;
+      while (!screen.includes('declined: nothing was run') && Date.now() < deadline) await Bun.sleep(20);
+    } finally {
+      proc.terminal?.close();
+    }
+    const text = screen.replace(/\r/g, '');
+    expect(text).toContain(`install.sh: left ${state}: it holds what another process put there (other.lock)\n`);
+    expect(text).toContain(`install.sh: left ${h.base}: it holds ${state} (above)\n`);
+    expect(snapshot(h.base).map(row => row.split(' ').slice(0, 2).join(' '))).toEqual(['D museo', 'F museo/other.lock']);
+  }, 60000);
+});
