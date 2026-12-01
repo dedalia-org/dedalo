@@ -15,3 +15,15 @@
   answer for them.
 - **Gate reconciliation:** no frozen fixture holds a multi-parent or >20-deep target; no fixture
   change.
+
+## Addendum 2026-12-01 (W5 checkpoint review #1) — the chain is int, a non-convertible parent is not indexed
+
+- **Shape after:** `getParentChainLocators` emits `{section_tipo, section_id: number}` only
+  (`ChainAddress`, narrowed — no `number | string` union). A stored parent locator whose
+  section_id converts to no safe integer (`canonicalizeStoredSectionId` would keep it verbatim)
+  addresses no matrix record and has no ancestors to walk: it is NOT emitted, so it no longer
+  lands in `relation_search[tipo]`. A target id that converts to no integer has no ancestors.
+- **Before:** such a parent was emitted verbatim (a string `section_id`) into the ancestor index.
+- **Gate:** `ancestor_index_every_parent_native` N (parents 301, '302', 'abc' → index [301, 302],
+  every id a JSON number; red before). `section_id_int_tripwire` ceiling for dd_info.ts drained
+  4 → 1 by the narrowing (the earlier 4 → 2 was a type alias, not a narrowing).

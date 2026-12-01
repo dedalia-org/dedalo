@@ -13,6 +13,10 @@
  *   D. DEPTH — a chain of 25 broader terms: every one of the 25 is indexed.
  *   C. CYCLE — A under B under A: the walk ends; the index holds B (and A, the
  *      target, is not its own ancestor).
+ *   N. CANONICAL INTS ONLY — a parent list holding 301, the PHP-era numeric
+ *      string '302' and a NON-CONVERTIBLE 'abc': the index holds 301 and 302 as
+ *      ints; 'abc' addresses no record (no row, no ancestors) and is not indexed
+ *      (W5 checkpoint review #1: the chain's section_id is `number`, narrowed).
  *
  * Situation: the scratch `zzanc` TLD (a thesaurus-shaped section, its parent
  * component and section_map, an autocomplete_hi holder) with its term records;
@@ -79,6 +83,33 @@ const S = situation({
 		...DEEP,
 		term(200, 201),
 		term(201, 200),
+		{
+			section_tipo: SECTION,
+			section_id: 300,
+			columns: {
+				relation: {
+					[PARENT]: [
+						...parentOf(301),
+						{
+							id: 2,
+							type: 'dd47',
+							section_tipo: SECTION,
+							section_id: '302',
+							from_component_tipo: PARENT,
+						},
+						{
+							id: 3,
+							type: 'dd47',
+							section_tipo: SECTION,
+							section_id: 'abc',
+							from_component_tipo: PARENT,
+						},
+					],
+				},
+			},
+		},
+		term(301),
+		term(302),
 		term(HOLDER),
 	],
 });
@@ -108,6 +139,15 @@ async function indexFor(target: number): Promise<number[]> {
 	return (rows[0]?.v ?? []).map((item) => Number(item.section_id)).sort((a, b) => a - b);
 }
 
+/** The index's raw section_id values (their JSON types), for leg N. */
+async function rawIndexIds(): Promise<unknown[]> {
+	const rows = (await sql.unsafe(
+		`SELECT relation_search->$3 AS v FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+		[SECTION, HOLDER, HI],
+	)) as { v: { section_id: unknown }[] | null }[];
+	return (rows[0]?.v ?? []).map((item) => item.section_id);
+}
+
 async function fullWalk(target: number): Promise<number[]> {
 	const { ancestors } = await getParentsRecursive(target, SECTION, PARENT);
 	return ancestors.map((a) => Number(a.section_id)).sort((a, b) => a - b);
@@ -135,5 +175,12 @@ describe('the ancestor index holds every ancestor (RCX-043)', () => {
 
 	test('C. a cycle ends the walk; the target is not its own ancestor', async () => {
 		expect(await indexFor(200)).toEqual([201]);
+	}, 30_000);
+
+	test('N. the index holds canonical int ids only; a non-convertible parent is not indexed', async () => {
+		expect(await indexFor(300)).toEqual([301, 302]); // FLOOR: both convertible parents indexed
+		const raw = await rawIndexIds();
+		expect(raw.length).toBe(2);
+		for (const id of raw) expect(typeof id).toBe('number');
 	}, 30_000);
 });

@@ -159,11 +159,17 @@ export async function isThesaurusTarget(sectionTipo: string): Promise<boolean> {
 }
 
 /**
- * One address of the ancestor chain. KEPT UNION (the ONE declaration of this
- * module's chain): canonical int, or — for a non-convertible stored parent id —
- * the stored value VERBATIM (see getParentChainLocators), never a wrong address.
+ * One address of the ancestor chain — a canonical int (W5 checkpoint review #1:
+ * narrowed, no union). A stored parent whose id converts to no integer addresses
+ * no record of the matrix, has no ancestors to walk and is not emitted.
  */
-export type ChainAddress = { section_tipo: string; section_id: number | string };
+export type ChainAddress = { section_tipo: string; section_id: number };
+
+/** A stored section id as a chain id: its canonical safe integer, else null. */
+function chainIdOf(value: unknown): number | null {
+	const canonical = canonicalizeStoredSectionId(value);
+	return typeof canonical === 'number' && Number.isSafeInteger(canonical) ? canonical : null;
+}
 
 /**
  * EVERY ancestor of one thesaurus record, nearest generation first — the walk
@@ -181,20 +187,20 @@ export type ChainAddress = { section_tipo: string; section_id: number | string }
  * WC-2026-08-10-section-id-int-canonical) — it feeds the relation_search
  * ancestor INDEX, so its type is storage-visible.
  *
- * KEPT UNION on the emitted section_id: the ids come from
- * canonicalizeStoredSectionId over the STORED parent locator, whose contract is
- * "convertible → int, anything else VERBATIM" — a non-convertible stored id is
- * passed on unchanged rather than corrupted into a wrong address.
+ * The emitted section_id is an INT: a stored parent id that converts to no
+ * integer (canonicalizeStoredSectionId would keep it verbatim) addresses no
+ * record — it is dropped, never indexed and never corrupted into a wrong
+ * address (W5 checkpoint review #1; it was emitted verbatim).
  */
 export async function getParentChainLocators(
 	targetSectionTipo: string,
 	targetSectionId: number | string,
 ): Promise<ChainAddress[]> {
 	type Address = ChainAddress;
-	const start: Address = {
-		section_tipo: targetSectionTipo,
-		section_id: canonicalizeStoredSectionId(targetSectionId) as number | string,
-	};
+	const startId = chainIdOf(targetSectionId);
+	// a target that addresses no record has no ancestors
+	if (startId === null) return [];
+	const start: Address = { section_tipo: targetSectionTipo, section_id: startId };
 	const seen = new Set<string>([addressKey(start)]);
 	const chain: Address[] = [];
 	let generation: Address[] = [start];
@@ -217,29 +223,23 @@ function addressKey(address: ChainAddress): string {
 	return `${address.section_tipo}|${String(address.section_id)}`;
 }
 
-/** One record's direct parents (its section_map parent slot), canonical, malformed ones skipped. */
+/** One record's direct parents (its section_map parent slot), canonical ints, malformed ones skipped. */
 async function directParentAddresses(node: ChainAddress): Promise<ChainAddress[]> {
 	const table = await getMatrixTableFromTipo(node.section_tipo);
-	// an external (non-integer) address has no row here to read parents from
-	if (table === null || !Number.isInteger(Number(node.section_id))) return [];
+	if (table === null) return [];
 	const map = await getThesaurusMap(node.section_tipo);
 	const rows = (await sql.unsafe(
 		`SELECT relation->$3 AS parents FROM "${table}" WHERE section_tipo = $1 AND section_id = $2`,
-		[node.section_tipo, Number(node.section_id), map.parent],
-		// KEPT UNION: raw stored jsonb parent locator — an unswept hierarchy
-		// row still holds the legacy string form.
+		[node.section_tipo, node.section_id, map.parent],
 	)) as { parents: { section_tipo?: unknown; section_id?: unknown }[] | null }[];
 	const parents = rows[0]?.parents;
-	return (Array.isArray(parents) ? parents : [])
-		.filter(
-			(parent) =>
-				typeof parent?.section_tipo === 'string' &&
-				(typeof parent.section_id === 'number' || typeof parent.section_id === 'string'),
-		)
-		.map((parent) => ({
-			section_tipo: parent.section_tipo as string,
-			section_id: canonicalizeStoredSectionId(parent.section_id as number | string) as
-				| number
-				| string,
-		}));
+	const addresses: ChainAddress[] = [];
+	for (const parent of Array.isArray(parents) ? parents : []) {
+		// the raw stored locator may hold the legacy string form: chainIdOf reads it
+		const id = chainIdOf(parent?.section_id);
+		if (typeof parent?.section_tipo === 'string' && id !== null) {
+			addresses.push({ section_tipo: parent.section_tipo, section_id: id });
+		}
+	}
+	return addresses;
 }
