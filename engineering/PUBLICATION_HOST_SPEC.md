@@ -641,7 +641,11 @@ already guarded by one fact, and deleting v1 deletes those branches.
   question (one at a question is the question's, whose Ctrl-C ends the run through its
   `finally`) withdraw the rule, then the handler comes off and the signal is raised again, so
   init ends AS that signal (gates: `init_run.test.ts` per signal, `init_stop_signals.test.ts` on
-  the real process). A rule init deliberately KEEPS is said, never inferred: init writes
+  the real process). That holds in a CONVERGED run's tail too — the kit question and the last
+  screen, after the stage is gone and before the end's own withdrawal: the handler judges the rule
+  by its actual state (the file there and ours), never by the run's `converged` flag (gate:
+  `init_run.test.ts` "at the kit question / during the last screen of a CONVERGED run"). The
+  production doors are gated on a real filesystem (`init_handover.test.ts`). A rule init deliberately KEEPS is said, never inferred: init writes
   `<stage>/init_rule_kept` (`INIT_RULE_KEPT_NAME`, root 0600, one line: why) — today only when its
   way out finds another run holding the instance, whose rule file it may be running by. The
   census (`--questions`) writes no verdict: its file is install.sh's (`questions_undo`). The undo's own traps are armed before

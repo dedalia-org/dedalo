@@ -10,6 +10,8 @@
  */
 
 import { FakeStopSignals } from './support/fake_stop_signals';
+import { INIT_HANDOVER_NAME, INIT_RULE_KEPT_NAME } from '../src/provision/init/handover';
+import { STOP_SIGNALS } from '../src/provision/init/stop_signals';
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -2443,6 +2445,8 @@ describe('the kit install.sh was given: offered for removal once the install con
         `provision init: ${INIT_RULES} (the rule that let the staged Bun of this install run) could not be removed: EROFS: read-only file system. Remove it: rm ${INIT_RULES} && fagenrules --load`,
       );
       expect(w.err[1]).toContain('STOPPED — you pressed Ctrl-C');
+      // the end's attempt settles the rule: the run's `finally` does not try (and say) it again
+      expect(w.err.filter(line => line.includes('could not be removed'))).toHaveLength(1);
     });
 
     // C8 campaign S4 F7: Ctrl-C before convergence (and every other run that did not converge) left
@@ -2524,13 +2528,16 @@ describe('the kit install.sh was given: offered for removal once the install con
     // or at INIT_BASE's ancestry left the staged rule, said by nothing. init takes it only once it
     // can own the rule (worldOfRun): every earlier exit leaves it, and install.sh undoes.
     test('the hand-over mark: every exit before the run owns the rule leaves it; a run past the guards takes it', async () => {
-      const MARK = `${STAGE}/init_handover`;
+      const MARK = `${STAGE}/${INIT_HANDOVER_NAME}`;
       const marked = (w: World): World => { w.host.seedFile(MARK, '', 0o600); return w; };
       const leaves = async (label: string, w: World, argv: readonly string[], code: number, said: string, world: boolean = true) => {
         w.host.cwd = w.world.cwd;
         const ran = world ? await init(w, argv) : await runInit(argv, { out: line => w.out.push(line), err: line => w.err.push(line) });
         expect(ran, label).toBe(code);
         expect(w.err.join('\n'), label).toContain(said); // refused for THIS reason, not another
+        // Review of 5d5736d463 S3 #6: a run given NO world never reached this host — the door to
+        // the mark is the world's own (InitIo.takeHandover): for it only the refusal is measured.
+        if (!world) return;
         expect(w.host.lstat(MARK), label).not.toBeNull();
         expect(w.host.calls, label).not.toContain('takeHandover');
       };
@@ -2550,13 +2557,13 @@ describe('the kit install.sh was given: offered for removal once the install con
       trust.host.seedFile('/opt/run/bun', '', 0o755);
       trust.host.seedDir('/opt/run/init');
       trust.host.seedDir('/opt/run/stage');
-      trust.host.seedFile('/opt/run/stage/init_handover', '', 0o600);
+      trust.host.seedFile(`/opt/run/stage/${INIT_HANDOVER_NAME}`, '', 0o600);
       trust.proc.set('/proc/self/cmdline', '/opt/run/bun\0--no-env-file\0--no-install\0--config=/opt/run/stage/empty.bunfig.toml\0cli.ts\0init\0test\0');
       trust.host.entries.set('/var/lib', { type: 'dir', uid: 1000, gid: 1000, mode: 0o755, body: '' });
       trust.host.cwd = trust.world.cwd;
       expect(await init(trust, [...firstRun(trust, DRAFT), '--dry-run'])).toBe(EXIT.REFUSED);
       expect(trust.err.join('\n')).toContain("above the guided install's state directory");
-      expect(trust.host.lstat('/opt/run/stage/init_handover')).not.toBeNull();
+      expect(trust.host.lstat(`/opt/run/stage/${INIT_HANDOVER_NAME}`)).not.toBeNull();
       expect(trust.host.calls).not.toContain('takeHandover');
       // past the guards: taken, before the run leaves the stage
       const owned = marked(staged());
@@ -2589,13 +2596,66 @@ describe('the kit install.sh was given: offered for removal once the install con
     for (const signal of ['SIGTERM', 'SIGHUP', 'SIGINT'] as const) {
       test(`${signal} after the take (not at a question): the rule withdrawn at once, the signal raised again — the process ends as ${signal}`, async () => {
         const w = staged();
-        w.host.seedFile(`${STAGE}/init_handover`, '', 0o600);
+        w.host.seedFile(`${STAGE}/${INIT_HANDOVER_NAME}`, '', 0o600);
         const seen = stoppedAtApply(w, signal);
         await init(w, firstRun(w, DRAFT));
         expect(seen.ruleAtDelivery).toBeNull(); // withdrawn in the handler, before the default disposition
         expect(seen.raisedAfter).toEqual([signal]);
-        expect(w.host.lstat(`${STAGE}/init_handover`)).toBeNull();
+        expect(w.host.lstat(`${STAGE}/${INIT_HANDOVER_NAME}`)).toBeNull();
         expect(signalsOf(w).armed()).toBe(0); // disarmed: the re-raise meets the default disposition
+      });
+    }
+    // Review of 5d5736d463 S2 #4/#5: `converged = true` is set BEFORE endConverged's kit question
+    // and last screen, and the handler took that flag for "withdrawn" — a TERM/HUP (or an INT with
+    // no question open) there left the rule, the stage gone, said by nothing. The rule goes by its
+    // actual state: at the kit question and during the last screen alike.
+    for (const signal of ['SIGTERM', 'SIGHUP', 'SIGINT'] as const) {
+      test(`${signal} at the kit question of a CONVERGED run: the rule withdrawn at delivery, said once, the signal raised again`, async () => {
+        const w = staged();
+        w.host.seedFile(`${STAGE}/${INIT_HANDOVER_NAME}`, '', 0o600);
+        const scripted = scriptedPrompter(operator(w));
+        const seen = { ruleAtDelivery: 'unset' as string | null, raisedAfter: [] as string[], stageAtDelivery: 'unset' as string | null };
+        w.prompter = {
+          ...scripted,
+          asking: () => false, // TERM/HUP never belong to a question; this INT is outside one
+          confirm: async (question: string) => {
+            if (!question.includes(`Remove the kit ${KIT}`)) return scripted.confirm(question);
+            seen.stageAtDelivery = w.host.lstat(STAGE) === null ? null : 'there';
+            signalsOf(w).deliver(signal);
+            seen.ruleAtDelivery = w.host.lstat(INIT_RULES) === null ? null : 'there';
+            signalsOf(w).runLater();
+            seen.raisedAfter = [...signalsOf(w).raised];
+            return false;
+          },
+        } as World['prompter'];
+        await init(w, firstRun(w, DRAFT, kitArgs()));
+        expect(seen.stageAtDelivery).toBeNull(); // the subject: converged, the stage already removed
+        expect(seen.ruleAtDelivery).toBeNull();
+        expect(w.host.fapolicydDaemon.loaded.has(INIT_RULES)).toBe(false);
+        expect(seen.raisedAfter).toEqual([signal]);
+        expect(w.out.filter(line => line === WITHDRAWN)).toHaveLength(1); // the end's own attempt finds it gone: said once
+      });
+      test(`${signal} during the last screen of a CONVERGED run: the rule withdrawn at delivery, the signal raised again`, async () => {
+        const w = staged();
+        w.host.seedFile(`${STAGE}/${INIT_HANDOVER_NAME}`, '', 0o600);
+        w.prompter = { ...scriptedPrompter(operator(w)), asking: () => false } as World['prompter'];
+        const seen = { ruleAtDelivery: 'unset' as string | null, raisedAfter: [] as string[] };
+        const code = await runInit(firstRun(w, DRAFT, kitArgs()), {
+          out: line => {
+            w.out.push(line);
+            if (line !== "provision init: instance 'test' converged") return;
+            signalsOf(w).deliver(signal);
+            seen.ruleAtDelivery = w.host.lstat(INIT_RULES) === null ? null : 'there';
+            signalsOf(w).runLater();
+            seen.raisedAfter = [...signalsOf(w).raised];
+          },
+          err: line => w.err.push(line),
+          world: () => w.world,
+        });
+        expect(code).toBe(EXIT.OK); // the fake raise kills nothing: the run goes on to its end
+        expect(seen.ruleAtDelivery).toBeNull();
+        expect(seen.raisedAfter).toEqual([signal]);
+        expect(w.out.filter(line => line === WITHDRAWN)).toHaveLength(1);
       });
     }
     test('SIGINT while a question is open is the question\'s: not withdrawn by the handler, not raised (its Ctrl-C ends the run through `finally`)', async () => {
@@ -2607,21 +2667,38 @@ describe('the kit install.sh was given: offered for removal once the install con
       expect(w.host.lstat(INIT_RULES)).toBeNull(); // the run's own way out withdrew it
       expect(signalsOf(w).armed()).toBe(0);
     });
-    test('no handler before the take: a run refused by the guards arms nothing', async () => {
-      const w = staged();
-      w.proc.set('/proc/self/environ', 'PATH=/usr/bin\0BUN_OPTIONS=--preload x\0');
-      let armedDuring = -1;
-      const port = signalsOf(w);
-      const on = port.on.bind(port);
-      port.on = (signal, listener) => { armedDuring = 1; on(signal, listener); };
-      expect(await init(w, [...firstRun(w, DRAFT), '--dry-run'])).toBe(EXIT.REFUSED);
-      expect(armedDuring).toBe(-1);
+    // Review of 5d5736d463 S3 #9: WHICH guard refused is pinned, and a positive control shows the
+    // arming depends on it; arming comes right after the take (the mark gone when it arms).
+    test('no handler before the take: a run refused by the guards arms nothing; the same run past them arms every stop signal, right after the take', async () => {
+      const armings = (w: World): { signal: string; markThere: boolean }[] => {
+        const rows: { signal: string; markThere: boolean }[] = [];
+        const port = signalsOf(w);
+        const on = port.on.bind(port);
+        port.on = (signal, listener) => { rows.push({ signal, markThere: w.host.lstat(`${STAGE}/${INIT_HANDOVER_NAME}`) !== null }); on(signal, listener); };
+        return rows;
+      };
+      const refused = staged();
+      refused.host.seedFile(`${STAGE}/${INIT_HANDOVER_NAME}`, '', 0o600);
+      refused.proc.set('/proc/self/environ', 'PATH=/usr/bin\0BUN_OPTIONS=--preload x\0');
+      const refusedRows = armings(refused);
+      expect(await init(refused, [...firstRun(refused, DRAFT), '--dry-run'])).toBe(EXIT.REFUSED);
+      expect(refused.err.join('\n')).toContain('BUN_OPTIONS'); // THIS guard, not another refusal
+      expect(refusedRows).toEqual([]);
+      expect(refused.host.lstat(`${STAGE}/${INIT_HANDOVER_NAME}`)).not.toBeNull();
+      // control: the same world without BUN_OPTIONS
+      const control = staged();
+      control.host.seedFile(`${STAGE}/${INIT_HANDOVER_NAME}`, '', 0o600);
+      const controlRows = armings(control);
+      await init(control, [...firstRun(control, DRAFT), '--dry-run']);
+      expect(controlRows.map(row => row.signal)).toEqual([...STOP_SIGNALS]);
+      expect(controlRows.every(row => !row.markThere)).toBe(true); // armed after the take, never before
+      expect(control.host.calls).toContain('takeHandover');
     });
     // The one rule init KEEPS on purpose — another run holds the instance — is said to install.sh in
     // the stage it took the mark from (`init_rule_kept`), never inferred.
     test('a run that took the mark and finds another run holding the instance writes init_rule_kept in the stage, with why', async () => {
       const w = staged();
-      w.host.seedFile(`${STAGE}/init_handover`, '', 0o600);
+      w.host.seedFile(`${STAGE}/${INIT_HANDOVER_NAME}`, '', 0o600);
       const holder = acquireInstanceLockSync('test', 'ex', { base: w.world.initBase, io: w.world.lock, verb: 'init', uid: w.world.root.uid, gid: w.world.root.gid });
       try {
         await init(w, [...firstRun(w, DRAFT), '--dry-run']);
@@ -2629,7 +2706,7 @@ describe('the kit install.sh was given: offered for removal once the install con
         holder.release();
       }
       expect(w.host.body(INIT_RULES)).toBe(INIT_RULES_TEXT);
-      expect(w.host.body(`${STAGE}/init_rule_kept`)).toBe("another run of init holds the instance 'test': its rule file may be what that run runs by\n");
+      expect(w.host.body(`${STAGE}/${INIT_RULE_KEPT_NAME}`)).toBe("another run of init holds the instance 'test': its rule file may be what that run runs by\n");
       // without a mark taken (not under install.sh's window), nothing is written
       const bare = staged();
       const other = acquireInstanceLockSync('test', 'ex', { base: bare.world.initBase, io: bare.world.lock, verb: 'init', uid: 0, gid: 0 });
@@ -2638,7 +2715,7 @@ describe('the kit install.sh was given: offered for removal once the install con
       } finally {
         other.release();
       }
-      expect(bare.host.lstat(`${STAGE}/init_rule_kept`)).toBeNull();
+      expect(bare.host.lstat(`${STAGE}/${INIT_RULE_KEPT_NAME}`)).toBeNull();
     });
 
     // Review 11 S2 #1: the dry run's own withdrawal (no lock held → taken for that alone, without

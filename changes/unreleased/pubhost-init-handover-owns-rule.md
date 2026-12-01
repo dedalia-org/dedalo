@@ -13,5 +13,6 @@ to `provision init`. Two cases could leave that rule in place without saying so:
 
 init now takes the rule over only once it has passed its start checks. Until then, `install.sh`
 removes the rule itself. Once init has taken it over, a SIGTERM, a SIGHUP or a Ctrl-C outside a
-question removes the rule before init ends with that signal. When init keeps the rule on purpose
+question removes the rule before init ends with that signal. That includes a signal at the
+question about removing the kit, or while the last screen prints, after the install converged. When init keeps the rule on purpose
 because another run holds the instance, it says so in the stage (`init_rule_kept`).

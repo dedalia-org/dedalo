@@ -35,6 +35,8 @@ import { AGENT_TREE_WALK_CAP } from '../../src/provision/plan';
 import { INIT_TEMP_SUFFIX, procPathAllowed, READ_CAP_BYTES, readLinesBackwardOver } from '../../src/provision/init/host_io';
 import type { BackwardRead } from '../../src/provision/init/types';
 import type { InitIo, MountRow, OperatorFile, SelinuxMode } from '../../src/provision/init/types';
+import { STAGE_DIR_NAME } from '../../src/provision/init/constants';
+import { INIT_HANDOVER_NAME, INIT_RULE_KEPT_NAME } from '../../src/provision/init/handover';
 
 interface Entry {
   type: 'dir' | 'file' | 'symlink';
@@ -1358,14 +1360,14 @@ export class FakeInitHost extends FakeHost implements InitIo {
   /** InitIo.takeHandover: the mark removed from a stage cwd (handover.ts), as the real door does. */
   takeHandover(_say: (line: string) => void): string | null {
     this.calls.push('takeHandover');
-    if (this.cwd === null || this.cwd.split('/').at(-1) !== 'stage') return null;
-    return this.entries.delete(`${this.cwd}/init_handover`) ? this.cwd : null;
+    if (this.cwd === null || this.cwd.split('/').at(-1) !== STAGE_DIR_NAME) return null;
+    return this.entries.delete(`${this.cwd}/${INIT_HANDOVER_NAME}`) ? this.cwd : null;
   }
 
   /** InitIo.markRuleKept: the verdict file in the stage (handover.ts writeRuleKept). */
   markRuleKept(dir: string, why: string, _say: (line: string) => void): void {
     this.calls.push(`markRuleKept ${dir}`);
-    this.seedFile(`${dir}/init_rule_kept`, `${why}\n`, 0o600);
+    this.seedFile(`${dir}/${INIT_RULE_KEPT_NAME}`, `${why.replace(/\n/g, ' ')}\n`, 0o600);
   }
 
   /** process.chdir('/') (InitIo.leaveWorkingDirectory). */

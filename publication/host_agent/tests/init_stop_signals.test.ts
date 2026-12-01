@@ -11,7 +11,12 @@ import { removeScratchDir, scratchDir } from '../../../test/helpers/scratch_dir'
 
 const MODULE = join(import.meta.dir, '..', 'src', 'provision', 'init', 'stop_signals.ts');
 
-/** The child: arms the withdrawal (it writes `withdrawn`), says `armed`, then waits. */
+/**
+ * The child: arms the withdrawal (it writes `withdrawn`), says `armed`, then lives with NO deadline
+ * (review of 5d5736d463 S3 #10: a 1500 ms self-exit raced the parent under load). With `asking`, it
+ * also says `int seen` once a SIGINT reached it, and ends (exit 0) only on the parent's SIGUSR2 —
+ * every step a marker, never a clock.
+ */
 function child(dir: string, asking: boolean) {
   const script = join(dir, 'child.ts');
   writeFileSync(
@@ -19,32 +24,37 @@ function child(dir: string, asking: boolean) {
     `import { armStopWithdrawal, processStopSignals } from ${JSON.stringify(MODULE)};
 import { writeFileSync } from 'node:fs';
 armStopWithdrawal(processStopSignals, () => writeFileSync(${JSON.stringify(join(dir, 'withdrawn'))}, 'yes'), () => ${asking});
+${asking ? "process.on('SIGINT', () => process.stdout.write('int seen\\n'));\nprocess.on('SIGUSR2', () => { process.stdout.write('lived\\n'); process.exit(0); });" : ''}
 process.stdout.write('armed\\n');
-setTimeout(() => { process.stdout.write('lived\\n'); process.exit(0); }, 1500);
+setInterval(() => {}, 1 << 30);
 `,
   );
   return Bun.spawn([process.execPath, script], { stdout: 'pipe', stderr: 'pipe' });
 }
 
-async function armedLine(proc: ReturnType<typeof child>): Promise<string> {
-  const reader = (proc.stdout as ReadableStream<Uint8Array>).getReader();
-  const { value } = await reader.read();
-  reader.releaseLock();
-  return new TextDecoder().decode(value);
+/** Reads the child's stdout up to (and including) the line `line`. */
+async function until(reader: { read(): Promise<{ value?: Uint8Array; done: boolean }> }, seen: { text: string }, line: string): Promise<void> {
+  while (!seen.text.split('\n').includes(line)) {
+    const { value, done } = await reader.read();
+    if (done) throw new Error(`the child ended before saying '${line}': ${JSON.stringify(seen.text)}`);
+    seen.text += new TextDecoder().decode(value);
+  }
 }
 
 describe('stop_signals: the real process', () => {
   for (const signal of ['SIGTERM', 'SIGHUP', 'SIGINT'] as const) {
     test(`${signal}: the withdrawal ran, and the process ended as ${signal}`, async () => {
       const dir = scratchDir('init_stop_signals');
+      const proc = child(dir, false);
       try {
-        const proc = child(dir, false);
-        expect(await armedLine(proc)).toStartWith('armed');
+        const seen = { text: '' };
+        await until((proc.stdout as ReadableStream<Uint8Array>).getReader(), seen, 'armed');
         proc.kill(signal);
         await proc.exited;
         expect(proc.signalCode).toBe(signal);
         expect(existsSync(join(dir, 'withdrawn'))).toBe(true);
       } finally {
+        proc.kill('SIGKILL'); // cleanup only: an ended child ignores it
         removeScratchDir(dir);
       }
     });
@@ -52,14 +62,22 @@ describe('stop_signals: the real process', () => {
 
   test('SIGINT while a question is open: left to the question — nothing withdrawn here, the process goes on', async () => {
     const dir = scratchDir('init_stop_signals');
+    const proc = child(dir, true);
     try {
-      const proc = child(dir, true);
-      expect(await armedLine(proc)).toStartWith('armed');
+      const reader = (proc.stdout as ReadableStream<Uint8Array>).getReader();
+      const seen = { text: '' };
+      await until(reader, seen, 'armed');
       proc.kill('SIGINT');
+      await until(reader, seen, 'int seen'); // delivered, and the process still here
+      expect(existsSync(join(dir, 'withdrawn'))).toBe(false);
+      proc.kill('SIGUSR2');
+      await until(reader, seen, 'lived');
       await proc.exited;
       expect(proc.exitCode).toBe(0);
+      expect(proc.signalCode).toBeNull();
       expect(existsSync(join(dir, 'withdrawn'))).toBe(false);
     } finally {
+      proc.kill('SIGKILL');
       removeScratchDir(dir);
     }
   });

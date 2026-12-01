@@ -1880,14 +1880,18 @@ function withdrawInstallerRulesOnTheWayOut(world: InitWorld, instance: string, s
  * The end of a converged run (`last`: the kit question, the verdict, the last screen), with the
  * installer's rule file withdrawn AFTER it on the happy path and on every other way out of it.
  */
-async function endConverged(world: InitWorld, args: InitArgs, sinks: Sinks, last: () => Promise<void>): Promise<void> {
+async function endConverged(world: InitWorld, args: InitArgs, sinks: Sinks, last: () => Promise<void>, settle: () => void): Promise<void> {
   let ended = false;
   try {
     await last();
     ended = true;
   } finally {
-    if (!ended) withdrawInstallerRulesOnTheWayOut(world, args.instance, sinks);
+    if (!ended) {
+      settle();
+      withdrawInstallerRulesOnTheWayOut(world, args.instance, sinks);
+    }
   }
+  settle();
   withdrawInstallerRules(world, args.instance, sinks);
 }
 
@@ -1926,6 +1930,11 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
   let journalOfRun: Journal | null = null;
   // The install converged and its stage was removed: what a Ctrl-C after that point may truthfully say.
   let converged = false;
+  // endConverged has made its attempt at the rule (done or said): until then a converged run still
+  // holds it — a stop signal during the kit question or the last screen withdraws it (beta9 review
+  // of 5d5736d463 S2 #4/#5: the `converged` flag alone said "withdrawn" while it was not).
+  let settledAtEnd = false;
+  const phaseOfRun = (): 'running' | 'converged' | 'settled' => (!converged ? 'running' : settledAtEnd ? 'settled' : 'converged');
   // The host this run acts on, once its guards passed: the way out withdraws the guided install's
   // rule file there. Never before (review 5efca2cddb..1f2927897d #4): a run refused by the footgun
   // guards or by INIT_BASE's ancestry takes no lock and touches no file under a chain it refused.
@@ -1958,7 +1967,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     // …and from the same moment a stop signal (TERM, HUP, INT outside a question) withdraws the
     // rule before the process ends as that signal (stop_signals.ts, beta9 review5 S2): the default
     // disposition skipped this `finally`.
-    disarmStop = armStopWithdrawal(world.signals ?? processStopSignals, () => withdrawAtTheEnd(worldOfRun, converged, args.questions, args.instance, sinks, lock, keepRule), () => world.prompter.asking?.() === true);
+    disarmStop = armStopWithdrawal(world.signals ?? processStopSignals, () => withdrawAtTheEnd(worldOfRun, phaseOfRun(), args.questions, args.instance, sinks, lock, keepRule), () => world.prompter.asking?.() === true);
     // The working directory is install.sh's stage, which a converging run REMOVES (cleanupAfterSuccess)
     // before its last screen: from then on process.cwd() throws and every child inherits a removed
     // directory (C10 S2/S3 F1 — the pinned read failed there, silently). The guards have judged it;
@@ -2229,7 +2238,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
       sinks.out(`provision init: instance '${args.instance}' ${runnable.length === 0 ? 'is right; nothing was changed' : 'converged'}`);
       // 9. The last screen: the end is proved from outside.
       printFinalScreen(world, sinks, computed, args, report, secrets, rerun(), inputs.history);
-    });
+    }, () => { settledAtEnd = true; });
     return EXIT.OK;
   } catch (error) {
     return failureExit(error, deps, journalOfRun, converged, converged ? null : rerunOfRun);
@@ -2241,7 +2250,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     // run) leaves it: a run that holds the lock may be using it. The census (--questions) never
     // touches it: install.sh puts it back as it was (questions_undo).
     disarmStop();
-    withdrawAtTheEnd(worldOfRun, converged, args.questions, args.instance, sinks, lock, keepRule);
+    withdrawAtTheEnd(worldOfRun, phaseOfRun(), args.questions, args.instance, sinks, lock, keepRule);
     lock?.release();
   }
 }
@@ -2494,8 +2503,15 @@ function printUndo(sinks: Sinks, undo: readonly string[]): void {
  * admit), install.sh put it there for this run and puts it back as it was however the run ends
  * (questions_undo); a file a dead run left is the next real run's.
  */
-function withdrawAtTheEnd(world: InitWorld | null, converged: boolean, census: boolean, instance: string, sinks: Sinks, lock: LockHandle | null, keep: (why: string) => void = () => {}): void {
-  if (world === null || converged) return; // no host known yet, or a converged run (endConverged withdrew it)
+function withdrawAtTheEnd(world: InitWorld | null, phase: 'running' | 'converged' | 'settled', census: boolean, instance: string, sinks: Sinks, lock: LockHandle | null, keep: (why: string) => void = () => {}): void {
+  if (world === null || phase === 'settled') return; // no host known yet, or endConverged made its attempt (done or said)
+  // Converged (the stage is gone, the lock held), endConverged not there yet: a stop signal during
+  // the kit question or the last screen. The rule goes by its ACTUAL state — the file there and
+  // ours (removeInstallerFapolicydRules) — never by what the flag assumed.
+  if (phase === 'converged') {
+    withdrawInstallerRulesOnTheWayOut(world, instance, sinks, true);
+    return;
+  }
   if (census) return; // --questions writes nothing: install.sh restores the file (questions_undo)
   if (lock !== null) {
     withdrawInstallerRulesOnTheWayOut(world, instance, sinks, false);

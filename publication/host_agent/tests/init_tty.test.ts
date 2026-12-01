@@ -376,6 +376,36 @@ describe('ttyPrompter', () => {
     expect(t.signals.listeners).toEqual([]); // the handler is removed with the question
   });
 
+  // Review of 5d5736d463 S3 #7: stop_signals.ts leaves a SIGINT to an OPEN question (asking()). A
+  // count left raised swallows every later Ctrl-C outside a question (nothing withdrawn, no stop).
+  test('asking(): true only while a question is open — false before, and after an answer, an abort (Ctrl-D), a Ctrl-C and a throw; a non-TTY prompter never asks', async () => {
+    const t = terminal();
+    expect(t.prompter.asking?.()).toBe(false);
+    const answered = t.prompter.confirm('Apply?');
+    await Promise.resolve();
+    expect(t.prompter.asking?.()).toBe(true);
+    t.input.type('y\r');
+    expect(await answered).toBe(true);
+    expect(t.prompter.asking?.()).toBe(false);
+    const aborted = terminal('\x04');
+    expect(await aborted.prompter.choose(DECISION)).toBeNull();
+    expect(aborted.prompter.asking?.()).toBe(false);
+    const stopped = terminal('\x03');
+    await expect(stopped.prompter.secret('pw')).rejects.toBeInstanceOf(Interrupted);
+    expect(stopped.prompter.asking?.()).toBe(false);
+    const broken = terminal('y\r');
+    broken.output.write = () => { throw new Error('the terminal went away'); };
+    await expect(broken.prompter.confirm('Apply?')).rejects.toThrow('the terminal went away');
+    expect(broken.prompter.asking?.()).toBe(false);
+    const pipe = terminal('y\r');
+    pipe.input.isTTY = false;
+    const notTty = ttyPrompter({ input: pipe.input, output: pipe.output, signals: pipe.signals });
+    const unasked = notTty.confirm('Apply?');
+    expect(notTty.asking?.()).toBe(false);
+    expect(await unasked).toBe(false);
+    expect(notTty.asking?.()).toBe(false);
+  });
+
   test('control keys are not part of an answer', async () => {
     // The cursor key's sequence goes whole (it once left '[A' in the answer: init_tty_escape.test.ts).
     const t = terminal('a\x1b[Ab\tc\r');
