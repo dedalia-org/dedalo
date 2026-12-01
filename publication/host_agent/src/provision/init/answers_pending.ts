@@ -219,15 +219,26 @@ function jsonOf(text: string): unknown {
 	}
 }
 
+/**
+ * JSON text with the TEXT values blanked (a value row's label, enter, value): every other byte —
+ * keys, words, hashes, times, numbers, layout — as spelled. A text may be spelled with any JSON
+ * escape (install.sh's PENDING_TEXT_RE admits them all; JSON.parse reads them as the same text);
+ * every other string's grammar admits only characters JSON.stringify never escapes, so its one
+ * spelling is the literal one, as install.sh's PENDING_WORD_RE / PENDING_HEX_RE / PENDING_AT_RE read it.
+ */
+const skeleton = (json: string): string =>
+	json.replace(/("(?:label|enter|value)":)"(?:[^"\\]|\\.)*"/g, '$1""');
+
 /** The file's text under its grammar, or null. */
 export function parsePending(text: string): PendingAnswers | null {
 	const json = jsonOf(text);
 	if (!isRecord(json) || rowUnder(HEADER, { v: json.v, identity: json.identity }) === null)
 		return null;
 	// As init WRITES it, not only what it means: JSON.parse forgets a number's spelling ("asked":1.0,
-	// 1e3, 01-free but spaced text), install.sh's reader does not — one line, the writer's bytes
-	// (beta9 review of 8baab869cf #5: the two grammars held equal over one probe set).
-	if (JSON.stringify(json) !== text.replace(/\n$/, '')) return null;
+	// 1e3), the layout (spaces, line breaks) and a word's escapes ("\u0061.b"), install.sh's reader
+	// does not — the writer's bytes (beta9 review of 8baab869cf #5), but for a TEXT's escapes, which
+	// both readers admit (\/, \uXXXX: the same text whoever wrote it — review of 57e43bb95e #2/#3).
+	if (skeleton(JSON.stringify(json)) !== skeleton(text.replace(/\n$/, ''))) return null;
 	const decisions = rowsOf<KeptDecision>(json.decisions, DECISION_ROW);
 	const values = rowsOf<KeptValue>(json.values, VALUE_ROW);
 	const confirmed = rowsOf<KeptConfirmation>(json.confirmed, CONFIRMATION_ROW);

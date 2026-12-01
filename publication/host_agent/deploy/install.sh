@@ -1238,13 +1238,25 @@ confirm_terminal() {
   trap 'confirm_stopped 130 INT' INT
   trap 'confirm_stopped 143 TERM' TERM
   trap 'confirm_stopped 129 HUP' HUP
-  # the line is read by a CHILD (head): a Ctrl-C ends it, and the trap above runs — a shell's own
-  # `read` is restarted after a trapped signal (bash), so the question would wait on. The question
-  # is printed BY that child (fd 3: this run's standard output), so a signal sent once it shows
-  # finds the reader already there (the subshell resets the trapped signals to their default): a
-  # Ctrl-C between this shell's printf and the reader's start reached this shell alone, and the
-  # reader then waited for a line nobody typed (measured: bash, ~1 run in 24)
-  { _answer=$(printf '%s' "$1" >&3; exec head -n 1 2>/dev/null </dev/tty) || _answer=''; } 3>&1
+  # The line is read by a CHILD (head) — a shell's own `read` is restarted after a trapped signal
+  # (bash), so the question would wait on — inside a subshell that NEVER relies on a process
+  # receiving the stop: it traps INT/TERM/HUP itself, starts the reader in the background, prints
+  # the question (fd 3: this run's standard output), then waits. A trapped signal interrupts `wait`
+  # (POSIX); its trap ends the reader with KILL and the subshell; this shell's trap above then runs.
+  # Why not a signal to the reader: a forked child holds its shell's signal handling until it execs,
+  # and bash 3.2 there CATCHES the signal and drops it at the exec — a stop landing in that window
+  # (sent the instant the question shows, a slow exec under load) was lost and head read on
+  # (2026-12-01: 10 runs in 50 hung; resetting the traps in the child, 7 in 50; signalling the
+  # reader by TERM from the trap, 41 in 90). KILL cannot be caught: 0 in 150 (bash 3.2), 0 in 60
+  # (dash). A stop before the subshell's trap is set (the question not yet shown) can be lost by
+  # it the same way: the question then shows, and a stop there ends the run. `$!` before the reader
+  # starts is this run's last background job: it starts none (the reader is its only `&`).
+  { _answer=$(
+    trap 'kill -s KILL "$!" 2>/dev/null; exit 1' INT TERM HUP
+    head -n 1 2>/dev/null </dev/tty &
+    printf '%s' "$1" >&3
+    wait "$!"
+  ) || _answer=''; } 3>&1
   trap - HUP
   arm_exit
   case "$_answer" in y | Y | yes | YES) return 0 ;; *) return 1 ;; esac

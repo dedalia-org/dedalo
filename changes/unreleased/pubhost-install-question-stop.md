@@ -9,5 +9,6 @@ also prints the exact command that runs the installer again. Pressing Ctrl-C at 
 end the installer silently and leave a copy of the whole source in its working directory. It now
 removes what that run made, says that nothing was run, prints the same command, and ends with
 status 130. A TERM (a service stop) or a dropped session at the question does the same, ending with
-status 143 or 129. A Ctrl-C pressed the moment the question appeared could also be lost, and the
-question kept waiting; it now always ends the run.
+status 143 or 129. A Ctrl-C, TERM or dropped session arriving the moment the question appeared
+could also be lost, most often on a busy server, and the question kept waiting for an answer; it
+now always ends the run.

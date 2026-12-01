@@ -941,6 +941,34 @@ describe('install.sh --abort: forgets the kept answers with no source and no Bun
     }
   });
 
+  // Review of 57e43bb95e #2/#3: how a string is SPELLED. A text (label, enter, value) may use any
+  // JSON escape — both readers admit it (the same text, whoever wrote it); a word, a hash or a time
+  // has one spelling, the literal one — both readers refuse an escaped one. One probe set, both
+  // readers, each spelling its own case; the one split left (an escape that decodes to a control
+  // character: install.sh's regex cannot decode) is pinned below as init-only.
+  test('a string spelled with JSON escapes: both readers agree, spelling by spelling', () => {
+    const value = (spelling: string) => written({ ...(WRITTEN.empty as PendingAnswers), values: [{ label: L1, enter: null, value: 'x', at: T1 }] }).replace('"value":"x"', `"value":"${spelling}"`);
+    const word = (spelling: string) => written(WRITTEN.one as PendingAnswers).replace('"id":"web.vhost.ab12"', `"id":"${spelling}"`);
+    const both: readonly (readonly [string, string, boolean])[] = [
+      ['value: solidus escaped', value('a\\/b'), true],
+      ['value: a letter as \\u0041', value('\\u0041'), true],
+      ['value: é as \\u00e9', value('caf\\u00e9'), true],
+      ['value: é as \\u00E9 (upper hex)', value('caf\\u00E9'), true],
+      ['value: é raw', value('café'), true],
+      ['value: quote and backslash', value('\\"\\\\'), true],
+      ['value: a surrogate pair', value('\\ud83d\\ude00'), true],
+      ['value: a bad escape', value('\\x41'), false],
+      ['value: a short \\u', value('\\u41'), false],
+      ['id: a letter as \\u0061', word('\\u0061.b'), false],
+      ['id: solidus escaped', word('a\\/b'), false],
+      ['id: literal', word('a.b'), true],
+    ];
+    for (const [name, text, read] of both) {
+      expect(parsePending(text) !== null, name).toBe(read);
+      shellSays(text, read ? [T1] : null, name);
+    }
+  });
+
   // What install.sh's shape check does not hold (it has no JSON decoder and no question list): a
   // file init's writer never makes. Pinned, so a change on either side is seen.
   test('the files only init refuses — none of them its writer makes — are pinned', () => {
@@ -950,6 +978,10 @@ describe('install.sh --abort: forgets the kept answers with no source and no Bun
       unknown_label: withValue('x', 'Not a question init asks'),
       escaped_control: withValue('x').replace('"value":"x"', '"value":"\\u0001"'),
       over_1024: withValue('x'.repeat(1025)),
+      // a TEXT escape that decodes to a control character: JSON's own spelling, so install.sh's
+      // regex admits it; what it decodes to is not a text init keeps (review of 57e43bb95e #2/#3)
+      escaped_tab: withValue('x').replace('"value":"x"', '"value":"a\\tb"'),
+      escaped_newline: withValue('x').replace('"value":"x"', '"value":"a\\nb"'),
     };
     for (const [name, text] of Object.entries(only)) {
       expect(parsePending(text), name).toBeNull();
@@ -1044,7 +1076,7 @@ describe('install.sh fapolicyd_gate', () => {
    * reload-or-restart… (beta9 review of 8baab869cf #4): a "no restart" leg holds by ANY verb, not
    * only the one the door's fallback uses.
    */
-  const systemctlChanges = (log: string) => log.split('\n').filter(line => line !== '' && line !== 'load' && !line.startsWith('is-active ')).length; // 'load': the fagenrules stand-in's own line
+  const systemctlChanges = (log: string) => log.split('\n').filter(line => line !== '' && line !== 'load' && line !== 'probe' && !line.startsWith('is-active ')).length; // 'load' / 'probe': the fagenrules and staged-Bun stand-ins' own lines
 
   function gate(active: boolean, reads: 'yes' | 'no' | 'after_rules', options: { bun?: string; prelude?: string } = {}): { code: number; out: string; err: string; ran: boolean; restarts: number } {
     rmSync(calls, { force: true });
@@ -1261,7 +1293,8 @@ describe('install.sh fapolicyd_gate', () => {
         deniedThenHangs: `[ -e ${restartedFlag} ] && exec sleep 600\nexit 1`,
         deniedThenAllowed: `[ -e ${restartedFlag} ] && exit 0\nexit 1`,
       }[probe];
-      writeFileSync(target, `#!/bin/sh\n${script}\n`);
+      // every run of the staged Bun (each fapolicyd probe) logged in order with the loads and systemctl
+      writeFileSync(target, `#!/bin/sh\necho probe >> ${calls}\n${script}\n`);
       chmodSync(target, 0o755);
       const started = Date.now();
       const run = spawnSync(
@@ -1653,6 +1686,9 @@ describe('install.sh fapolicyd_gate', () => {
         expect(loads()).toBe(2);
         expect(got.err).toBe(`install.sh: stopped with ${file} written. ${file} was removed again, and fapolicyd read rules.d without this run's rule (fagenrules --load, no restart)\n`);
         expect(existsSync(restartedFlag)).toBe(false); // fapolicyd no longer holds the rule
+        // removed again: the denial the gate measured is probed for after the undo's reload (the put-back leg's control)
+        const order = readFileSync(calls, 'utf8').split('\n').filter(line => line === 'load' || line === 'probe');
+        expect(order.slice(order.lastIndexOf('load') + 1)).toContain('probe');
         expect(seen()).toEqual(before);
       }, 20000);
 
@@ -1663,6 +1699,11 @@ describe('install.sh fapolicyd_gate', () => {
         const got = bounded(bun, 'deniedThenAllowed', ['loads'], `${reload('reads')}STAGED_HOLD=1; `);
         expect(got).toMatchObject({ code: 0, restarts: 0 });
         expect(loads()).toBe(2);
+        // review of 57e43bb95e #1: measured — the staged Bun is probed by the gate (before and after its
+        // load), never after the undo's reload
+        const order = readFileSync(calls, 'utf8').split('\n').filter(line => line === 'load' || line === 'probe');
+        expect(order.lastIndexOf('load')).toBe(order.length - 1);
+        expect(order.filter(line => line === 'probe').length).toBeGreaterThan(0);
         expect(got.err).toBe(`install.sh: stopped with ${file} written. ${file} was put back as it was, and fapolicyd read rules.d without this run's rule (fagenrules --load, no restart)\n`);
         expect(seen()).toEqual(before);
       }, 20000);

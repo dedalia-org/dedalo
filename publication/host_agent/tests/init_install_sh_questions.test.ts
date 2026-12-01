@@ -243,27 +243,43 @@ exit ${opts.initExit ?? 0}
    * its traps) is answered <answer> once the question shows. Waits (bounded) for the run to end AND
    * for <until> on the screen; returns the screen and the status.
    */
-  const terminal = async (args: readonly string[], answer: string | null | { readonly signal: 'SIGTERM' | 'SIGHUP' }, until: RegExp, shell = 'sh'): Promise<{ screen: string; code: number }> => {
+  const terminal = async (args: readonly string[], answer: string | null | { readonly signal: 'SIGTERM' | 'SIGHUP' }, until: RegExp, shell = 'sh', endsWithinMs = 25000): Promise<{ screen: string; code: number }> => {
     let screen = '';
+    let sent = 0;
     const stub = answer === null ? `\nconfirm_terminal() { printf 'QUESTION<%s>\\n' "$1"; return 1; }` : '';
-    const proc = Bun.spawn(mainArgv(args, `${extra}${stub}`, shell), {
+    // The answer goes THE INSTANT the question shows — from the terminal's own data callback, not
+    // a poll: a stop must end the run whenever after the question it lands (2026-12-01: a stop in
+    // the reader's fork-to-exec window was lost, the run waited for a line; install.sh no longer
+    // relies on the reader receiving it). A Ctrl-C is the byte the
+    // terminal turns into SIGINT for its foreground group; a TERM or a HUP (a dropped session) is
+    // sent to that group (the run leads its own, on the pty).
+    const proc: ReturnType<typeof Bun.spawn> = Bun.spawn(mainArgv(args, `${extra}${stub}`, shell), {
       env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'C', T_BASE: base },
-      terminal: { cols: 400, rows: 50, data(_terminal, bytes) { screen += new TextDecoder().decode(bytes); } },
+      terminal: {
+        cols: 400,
+        rows: 50,
+        data(term, bytes) {
+          screen += new TextDecoder().decode(bytes);
+          if (answer === null || sent !== 0 || !screen.includes('Continue? [y/N] ')) return;
+          sent = Date.now();
+          if (typeof answer === 'object') process.kill(-proc.pid, answer.signal);
+          else term.write(answer === '\x03' ? answer : `${answer}\n`);
+        },
+      },
     });
     const timer = setTimeout(() => proc.kill('SIGKILL'), 30000);
     try {
       const deadline = Date.now() + 25000;
       if (answer !== null) {
-        while (!screen.includes('Continue? [y/N] ')) {
+        while (sent === 0) {
           if (Date.now() > deadline) throw new Error(`the question never came: ${JSON.stringify(screen)}`);
-          await Bun.sleep(20);
+          await Bun.sleep(5);
         }
-        // a Ctrl-C is the byte the terminal turns into SIGINT for its foreground group; a TERM or
-        // a HUP (a dropped session) is sent to that group (the run leads its own, on the pty)
-        if (typeof answer === 'object') process.kill(-proc.pid, answer.signal);
-        else proc.terminal?.write(answer === '\x03' ? answer : `${answer}\n`);
       }
-      const code = await proc.exited;
+      // bounded, and a run that outlives it is shown as it stands (its processes), not as a bare timeout
+      const bound = Math.min(deadline, (sent || Date.now()) + endsWithinMs) - Date.now();
+      const code = await Promise.race([proc.exited, Bun.sleep(Math.max(0, bound)).then(() => null)]);
+      if (code === null) throw new Error(`the run did not end within ${endsWithinMs} ms of the answer: ${descendants(proc.pid).join(' / ')} — screen ${JSON.stringify(screen.slice(-300))}`);
       while (!until.test(screen.replace(/\r/g, ''))) {
         if (Date.now() > deadline) throw new Error(`never shown ${until}: ${JSON.stringify(screen)}`);
         await Bun.sleep(20);
@@ -271,6 +287,7 @@ exit ${opts.initExit ?? 0}
       return { screen: screen.replace(/\r/g, ''), code };
     } finally {
       clearTimeout(timer);
+      if (proc.exitCode === null) proc.kill('SIGKILL');
       proc.terminal?.close();
     }
   };
@@ -283,6 +300,17 @@ exit ${opts.initExit ?? 0}
   /** Main with other arguments than the source run's (a kit, a re-run). */
   const runWith = (args: readonly string[], more = '', timeout?: number) => runMain(base, args, `${extra}\n${more}`, {}, timeout);
   return { root, base, rules, state, run, runWith, spawn, terminal, onTerminal, seen, said, systemctlCalls, env, loadNow, source, draft, zipPath, extra, argsOf };
+}
+
+/** The processes under <pid> (itself first): `pid command`, from ps. */
+function descendants(pid: number): string[] {
+  const rows = spawnSync('ps', ['-A', '-o', 'pid=,ppid=,command='], { encoding: 'utf8' }).stdout.split('\n').map(line => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line)).filter(row => row !== null);
+  const ids = new Set([String(pid)]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const row of rows) if (ids.has(row[2] as string) && !ids.has(row[1] as string)) { ids.add(row[1] as string); grew = true; }
+  }
+  return rows.filter(row => ids.has(row[1] as string)).map(row => `${row[1]} ${(row[3] as string).slice(0, 80)}`);
 }
 
 /** The digest main asks for (no terminal): taken from its own refusal — a refusal that, too, must leave nothing. */
@@ -929,14 +957,9 @@ describe('install.sh stopped at its confirmation leaves nothing it made (C10 S3 
   // trapped signal interrupts — bash restarts its own `read`, and the question waited on): the
   // answer's read must end at the signal whatever /bin/sh is. TERM (a service stop) and HUP (a
   // dropped session) are stops like Ctrl-C (review5 #5).
-  // NOT DETERMINISTIC for one fix (review f0931a3ea7 #2/#6), said here as the gap it is: install.sh
-  // prints the question FROM the reader child, so a signal sent once the question shows always finds
-  // the reader. The reverted order (printf in the shell, then fork the reader) loses a signal that
-  // lands between the shell's printf and the child's reset of its trapped signals — measured on
-  // bash 3.2 (2026-12-01): 1 run of these legs in 24 hung; with the fix 60 of 60 passed. That window
-  // is inside fork(): no stand-in can widen it (main pins PATH, and a delay in the shell runs the
-  // pending trap at once), so these legs catch a revert only by that rate. Re-measure by looping
-  // `bun test … -t 'at the source question'`.
+  // One stop of each kind, the instant the question shows (bash): the contract read one run at a
+  // time. The gap that lost such a stop (a bash child catches a signal between its fork and its
+  // exec, and drops it at the exec) is measured by THE GATE below, under load, many runs.
   for (const [stop, signal, status] of [['Ctrl-C', 'SIGINT', 130], ['TERM', 'SIGTERM', 143], ['HUP', 'SIGHUP', 129]] as const) {
     test.if(HAS_BASH)(`${stop} at the source question (bash; skipped without /bin/bash): stopped, said with the re-run command, nothing left, status ${status}`, async () => {
       const h = host({ fapolicyd: false });
@@ -948,6 +971,45 @@ describe('install.sh stopped at its confirmation leaves nothing it made (C10 S3 
       expect(h.seen()).toEqual(before);
     }, 60000);
   }
+
+  // THE GATE for the reader's gap (2026-12-01, beta9 ruling): a stop sent the instant the question
+  // shows ends the run, every time — measured where the gap was widest (bash, the run forking
+  // under load: the exec of the reader is slow). In-test fork load (FORK_LOAD loops forking
+  // /usr/bin/true, their group killed after), STOP_REPS runs, each bounded (5 s after the stop; a
+  // normal one ends in ~20 ms) and named by its processes when it does not end. Measured
+  // 2026-12-01 (macOS, bash 3.2): green 0/50 three times, ~19 s; red with the reader exec'd from the
+  // subshell (57e43bb95e) 22/50, with `trap -` in that subshell 22/50, with the trap ending the
+  // reader by TERM instead of KILL 24/50.
+  const STOP_REPS = Number(process.env.DD_STOP_REPS ?? 50);
+  const FORK_LOAD = 6;
+  test.if(HAS_BASH)(`a stop the instant the question shows ends the run — ${STOP_REPS} runs under fork load (bash; skipped without /bin/bash)`, async () => {
+    const load = Array.from({ length: FORK_LOAD }, () => Bun.spawn(['/bin/sh', '-c', 'while :; do /usr/bin/true; done'], { stdout: 'ignore', stderr: 'ignore', detached: true }));
+    const hung: string[] = [];
+    try {
+      const h = host({ fapolicyd: false });
+      const args = h.argsOf('museo', ['--', '--dry-run']);
+      const stops = [['\x03', 130], [{ signal: 'SIGTERM' }, 143], [{ signal: 'SIGHUP' }, 129]] as const;
+      for (let rep = 0; rep < STOP_REPS; rep++) {
+        const [answer, status] = stops[rep % stops.length] as (typeof stops)[number];
+        try {
+          const ended = await h.terminal(args, answer, /then re-run: /, BASH, 5000);
+          if (ended.code !== status) hung.push(`run ${rep}: status ${ended.code}, not ${status}`);
+        } catch (error) {
+          hung.push(`run ${rep}: ${(error as Error).message.slice(0, 400)}`);
+        }
+      }
+      expect(hung).toEqual([]);
+      expect(h.seen().base).toEqual(['(absent)']); // each run that stopped left nothing
+    } finally {
+      for (const loader of load) {
+        try {
+          process.kill(-loader.pid, 'SIGKILL');
+        } catch {
+          // already gone
+        }
+      }
+    }
+  }, STOP_REPS * 7000 + 30000);
 
   test.if(HAS_BASH)('Ctrl-C at the question under --questions (bash; skipped without /bin/bash): the same, its own command re-run (--questions kept), nothing left', async () => {
     const h = host({ fapolicyd: false });
