@@ -14,8 +14,10 @@ the read is NOT confirmed, before it changes anything, and names what to read
 time is reported as "fapolicyd did not restart (within 300 s)".
 
 When the installer stops after writing the rule that lets its staged Bun run (the restart did not
-finish or failed, or the Bun is still denied), it now removes that rule again, or puts back the file
-that was there before, and restarts fapolicyd so it no longer allows that Bun. A stopped run used to
-leave the rule in place until a later run removed it. If the removal or that restart cannot be
-confirmed, the message says so and gives the command to run as root
-(`rm -f <file> && systemctl restart fapolicyd`).
+finish or failed, the Bun is still denied, or the run is interrupted with Ctrl-C, TERM or a dropped
+session), it now puts rules.d back as it was before the run: it removes that rule, or puts back the
+file of that name that was there before, and restarts fapolicyd. A stopped run used to leave the rule
+in place until a later run removed it. If this cannot be confirmed, the message says so and gives
+the command to run as root. When an earlier file could not be put back, its text is kept next to
+the installer's working directory, the command restores it from there, and the installer refuses
+to run again until that is done.

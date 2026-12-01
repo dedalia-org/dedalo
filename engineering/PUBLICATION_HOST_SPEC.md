@@ -600,12 +600,19 @@ already guarded by one fact, and deleting v1 deletes those branches.
   first probe the run stops before any rule file or restart; after a load it names the file
   loaded. A restart that does not finish there stops the run with "did not restart (within N s)".
   A refused installing run never leaves the staged Bun's trust rule in rules.d (ruling on
-  9670b68a47: "a later run removes it" assumes a later run): from its write until the gate is
-  through, every death of the gate (restart failed or timed out, still denied, probe NOT
-  confirmed) first undoes the file THIS run wrote — removed, or this run's copy of an earlier
-  file put back (`STAGED_KEPT`) — then the bounded restart (`gate_die` → `staged_rules_undo`). An
-  undo it cannot confirm (removal failed, restart failed or timed out) is NOT confirmed, and the
-  line names the file and the root command (`rm -f <file> && systemctl restart fapolicyd`).
+  9670b68a47: "a later run removes it" assumes a later run). From its write until the gate is
+  through (the window), every way out first undoes the file THIS run wrote — a death through
+  `gate_die`, and INT/TERM/HUP through `gate_signal` (review 8b19d99a87 #4/#6: armed for the
+  window, the undo then dies of the same signal) — then the bounded restart
+  (`staged_rules_undo`): no earlier file → removed; an earlier file with other text → this run's
+  copy (`STAGED_KEPT`) put back; one with this run's text → left, and fapolicyd restarted again
+  when this run restarted it (its restart may have loaded the file; #7). An undo it cannot confirm
+  is NOT confirmed, and the line names the file and the root command that finishes it — which
+  never deletes an earlier file it should have put back (#5): its text is moved beside the stage
+  (`<rules name>.before`, which no run clears), the command is `cp -p <kept> <file> && rm -f
+  <kept> && systemctl restart fapolicyd`, and every later run refuses before writing until root
+  has done it. A signal during the undo says what is left to do. Census (#1): every `die` in the
+  window is `gate_die` or a named exemption (the --questions branch: its EXIT undo).
   Once through, init owns the file (it removes it when its run ends).
 - **A run that did not converge keeps its answers (owner decision 2026-11-30, "Yes, keep
   them").** `init/answers_pending.ts`: once a terminal run confirmed its plan, its ACTING,
