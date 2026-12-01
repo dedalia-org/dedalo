@@ -100,6 +100,9 @@ PENDING_HEX_RE='"[0-9a-f]{64}"'
 PENDING_ASKED_RE='[1-9][0-9]{0,8}'
 PENDING_TEXT_RE='"([^"\\[:cntrl:]]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*"'
 INVOCATION_NAME=invocation
+# the run's own re-run command (src/provision/init/constants.ts RERUN_ARGS_NAME): RERUN_TEXT, one
+# line, written fresh into the stage of every run (a temporary file in the stage renamed over it, 0600)
+RERUN_ARGS_NAME=rerun_args
 # the hand-over mark (src/provision/init/handover.ts INIT_HANDOVER_NAME): written in the stage before
 # init starts, removed by init once it can own the staged rule (init/run.ts, past its guards) — the
 # sign that init STARTED, never that it cleaned up (staged_handover)
@@ -1593,6 +1596,13 @@ main() {
   fi
   if ! : >"$STAGE/$EMPTY_BUNFIG_NAME" || ! chmod 0600 "$STAGE/$EMPTY_BUNFIG_NAME"; then die 'cannot write the empty bunfig'; fi
   if ! printf '%s\n' "$INVOCATION" >"$STAGE/$INVOCATION_NAME" || ! chmod 0600 "$STAGE/$INVOCATION_NAME"; then die 'cannot write the invocation'; fi
+  # the re-run command, whole: written aside and renamed over the name (never a half-written file
+  # under it); the stage was made by this run, so no earlier run's file is there to stand for it
+  _rerun_args=$STAGE/.$RERUN_ARGS_NAME.$$
+  if ! printf '%s\n' "$RERUN_TEXT" >"$_rerun_args" || ! chmod 0600 "$_rerun_args" || ! mv -f "$_rerun_args" "$STAGE/$RERUN_ARGS_NAME"; then
+    rm -f "$_rerun_args"
+    die 'cannot write the re-run command'
+  fi
 
   if [ -n "$DRAFT" ]; then
     if [ -L "$DRAFT" ] || [ ! -f "$DRAFT" ]; then die "--draft $DRAFT must be a regular file (not a symlink)"; fi

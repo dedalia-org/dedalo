@@ -92,6 +92,14 @@ export const INSTALL_LOCK_NAME = 'install.lock';
  * first command instead of quoting it). root:root 0600.
  */
 export const INVOCATION_NAME = 'invocation';
+/**
+ * The run's own re-run command (C11 S4b F5 follow-up): RERUN_TEXT exactly as install.sh's rerun_text
+ * builds it (`cd <dir> && sh <script> <args…>`, every word shell-quoted, nothing left out), one line,
+ * written FRESH into the stage of every run — a temporary file in the stage renamed over the name,
+ * root:root 0600 — so an earlier run's file never stands for this run. The words init quotes when
+ * it prints the re-run line itself.
+ */
+export const RERUN_ARGS_NAME = 'rerun_args';
 /** The re-run trampoline file (spec §1.1 step 2): `BUN=` and `AGENT=` lines, root:root 0600. */
 export const RERUN_ENV_NAME = 'rerun.env';
 /** Root copies of the source's templates kept for re-runs without --source (spec §1.2). */

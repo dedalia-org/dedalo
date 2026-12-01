@@ -19,12 +19,12 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { scratchDir } from '../../../test/helpers/scratch_dir';
 import { INIT_HANDOVER_NAME, INIT_RULE_KEPT_NAME } from '../src/provision/cli';
 import { sha256Hex } from '../src/provision/init/bun_asset';
-import { EMPTY_BUNFIG_NAME, INSTALL_LOCK_NAME, RERUN_ENV_NAME, STAGE_DIR_NAME } from '../src/provision/init/constants';
+import { EMPTY_BUNFIG_NAME, INSTALL_LOCK_NAME, RERUN_ARGS_NAME, RERUN_ENV_NAME, STAGE_DIR_NAME } from '../src/provision/init/constants';
 import { shaTable, zipStore } from './fixtures/bun/zip_store';
 import { INSTALL_SH, LOCK_IDENTITY_SHIMS, mainArgv, rerunLineOf, runMain } from './support/install_sh_main';
 
@@ -169,6 +169,7 @@ exec '${process.execPath}' "$@"
 ${probe}${real}${opts.takesHandover === false ? '' : `rm -f ./${INIT_HANDOVER_NAME}
 `}: > '${root}/init_ran'
 printf 'init HOME=%s cwd=%s argv=%s\\n' "$HOME" "$(pwd -P)" "$*" >> '${log}'
+[ -f ./${RERUN_ARGS_NAME} ] && cp -p ./${RERUN_ARGS_NAME} '${root}/rerun_args.seen'
 [ -e ./${INIT_RULE_KEPT_NAME} ] && echo 'verdict seen by init' >> '${log}'
 env | LC_ALL=C sort > '${root}/init.env'
 ${opts.meanwhile?.(base) ?? ''}
@@ -904,6 +905,69 @@ stat() { _hooked=$(shim_stat "$@"); _rc=$?; if [ "$3" = '${target}' ] && [ ! -e 
     const [line] = h.said().filter(each => each.startsWith('init '));
     expect(line).toContain(`HOME=/root cwd=${h.state('museo')}/${STAGE_DIR_NAME} `);
     expect(existsSync(join(h.state('museo'), STAGE_DIR_NAME, 'census.tmp'))).toBe(true);
+  });
+});
+
+// C11 S4b F5 follow-up (beta9): the run's own re-run command, RERUN_TEXT, in the stage as
+// RERUN_ARGS_NAME — for init to quote. Fresh every run (an earlier run's file never stands for this
+// run), whole (written aside, renamed over the name: no temporary left), root:root 0600.
+describe("install.sh writes the run's re-run command into the stage (rerun_args)", () => {
+  const stageOf = (h: ReturnType<typeof host>) => join(h.state('museo'), STAGE_DIR_NAME);
+  const rerunText = (args: readonly string[]) => `${rerunLine(args).slice('then re-run: '.length)}\n`;
+  const fileOf = (path: string) => ({ text: readFileSync(path, 'utf8'), mode: lstatSync(path).mode & 0o777, regular: lstatSync(path).isFile() });
+
+  // main's own `umask 077` turned into 022 (a function in its place): the file is 0600 by its own
+  // chmod, not by the run's umask alone
+  test('an installing run: the re-run command exactly as the re-run line quotes it, every --decide kept, 0600 under any umask, no temporary left', () => {
+    const h = host({ fapolicyd: false });
+    const flags = ['--source-digest', digestOf(h, 'museo'), '--', '--dry-run', '--decide', 'a.b=c', "it's $(id)"];
+    const run = h.runWith(h.argsOf('museo', flags), 'umask() { command umask 022; }');
+    expect(run.code, run.err).toBe(0);
+    expect(fileOf(join(stageOf(h), RERUN_ARGS_NAME))).toEqual({ text: rerunText(h.argsOf('museo', flags)), mode: 0o600, regular: true });
+    expect(readdirSync(stageOf(h)).filter(name => name.includes(RERUN_ARGS_NAME))).toEqual([RERUN_ARGS_NAME]);
+  });
+
+  test("an earlier run's file, a link in its place, its temporary: none survives into this run; the link's target untouched", () => {
+    const h = host({ fapolicyd: false });
+    const stage = stageOf(h);
+    mkdirSync(stage, { recursive: true, mode: 0o700 });
+    chmodSync(h.base, 0o700);
+    chmodSync(h.state('museo'), 0o700);
+    writeFileSync(join(stage, RERUN_ARGS_NAME), 'cd /elsewhere && sh install.sh earlier\n', { mode: 0o644 });
+    const outside = join(h.root, 'outside');
+    writeFileSync(outside, "not the stage's\n");
+    for (const pid of ['1', '99999']) symlinkSync(outside, join(stage, `.${RERUN_ARGS_NAME}.${pid}`));
+    const flags = ['--source-digest', digestOf(h, 'museo'), '--', '--dry-run'];
+    const run = h.run('museo', ...flags);
+    expect(run.code, run.err).toBe(0);
+    expect(fileOf(join(stage, RERUN_ARGS_NAME))).toEqual({ text: rerunText(h.argsOf('museo', flags)), mode: 0o600, regular: true });
+    expect(readdirSync(stage).filter(name => name.includes(RERUN_ARGS_NAME))).toEqual([RERUN_ARGS_NAME]);
+    expect(readFileSync(outside, 'utf8')).toBe("not the stage's\n");
+  });
+
+  test("a link in place of the file itself: replaced by this run's file, its target untouched", () => {
+    const h = host({ fapolicyd: false });
+    const stage = stageOf(h);
+    mkdirSync(stage, { recursive: true, mode: 0o700 });
+    chmodSync(h.base, 0o700);
+    chmodSync(h.state('museo'), 0o700);
+    const outside = join(h.root, 'outside');
+    writeFileSync(outside, 'cd /elsewhere && sh install.sh earlier\n');
+    symlinkSync(outside, join(stage, RERUN_ARGS_NAME));
+    const flags = ['--source-digest', digestOf(h, 'museo'), '--', '--dry-run'];
+    const run = h.run('museo', ...flags);
+    expect(run.code, run.err).toBe(0);
+    expect(fileOf(join(stage, RERUN_ARGS_NAME))).toEqual({ text: rerunText(h.argsOf('museo', flags)), mode: 0o600, regular: true });
+    expect(readFileSync(outside, 'utf8')).toBe('cd /elsewhere && sh install.sh earlier\n');
+  });
+
+  test('a --questions run (its own stage): init finds the same command there, --questions and all, 0600', () => {
+    const h = host({ fapolicyd: false });
+    const flags = ['--source-digest', digestOf(h, 'museo'), '--', '--questions', '--decide', 'a.b=c'];
+    const run = h.run('museo', ...flags);
+    expect(run.code, run.err).toBe(0);
+    expect(h.said().filter(line => line.startsWith('init '))).toHaveLength(1);
+    expect(fileOf(join(h.root, 'rerun_args.seen'))).toEqual({ text: rerunText(h.argsOf('museo', flags)), mode: 0o600, regular: true });
   });
 });
 

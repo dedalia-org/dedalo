@@ -33,6 +33,7 @@ import {
   INIT_FLAGS_HANDOVER,
   INSTALL_LOCK_NAME,
   INVOCATION_NAME,
+  RERUN_ARGS_NAME,
   RERUN_ENV_NAME,
   SOURCE_MANIFEST,
   STAGE_DIR_NAME,
@@ -118,6 +119,7 @@ describe('install.sh constants equal the TS ones', () => {
     expect(shConst('RERUN_ENV_NAME')).toBe(RERUN_ENV_NAME);
     expect(shConst('PENDING_ANSWERS_NAME')).toBe(PENDING_ANSWERS_NAME);
     expect(shConst('INVOCATION_NAME')).toBe(INVOCATION_NAME);
+    expect(shConst('RERUN_ARGS_NAME')).toBe(RERUN_ARGS_NAME);
     expect(shConst('INSTALL_LOCK_NAME')).toBe(INSTALL_LOCK_NAME);
     expect(shConst('ENTRY_REL')).toBe('publication/host_agent/src/provision/cli.ts');
   });
