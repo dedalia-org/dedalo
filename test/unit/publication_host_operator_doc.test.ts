@@ -571,6 +571,11 @@ describe('the manual path follows decision A (the v1 pool) and the host map (Q1)
 		expect(step9).toContain(`IncludeOptional ${layout.instanceDir}/web.apache.conf`);
 		const a2enmod = step9.match(/^a2enmod (.+)$/m)?.[1]?.split(' ') ?? [];
 		expect(new Set(a2enmod)).toEqual(new Set(APACHE_MODULES));
+		// review5: the EL sentence ('`httpd -M` must list …') is a second copy of the list — the same set
+		const elSentence = step9.match(/`httpd -M` must list ([\s\S]+?):/)?.[1] ?? '';
+		const listed = [...elSentence.matchAll(/`(\w+_module)`/g)].map(m => m[1]);
+		expect(new Set(listed)).toEqual(new Set(APACHE_MODULES.map(m => `${m}_module`)));
+		expect(listed.length).toBe(APACHE_MODULES.length);
 		expect(step9).toContain(NGINX_MAP_INCLUDE_PATH);
 	});
 

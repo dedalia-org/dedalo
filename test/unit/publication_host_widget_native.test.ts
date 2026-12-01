@@ -29,6 +29,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { PROBLEM_LINE_MAX } from '../../publication/host_agent/src/media/probe.ts';
 import { DEFAULT_API_PATHS } from '../../publication/host_agent/src/provision/layout.ts';
 import { publicApiUrls } from '../../publication/host_agent/src/provision/public_urls.ts';
 import { publicationApiDocs } from '../../src/core/area_maintenance/widgets/publication_api.ts';
@@ -1365,6 +1366,12 @@ describe('probe and rollback_api', () => {
 			expect(/[\p{Cc}\p{Cf}]/u.test(line)).toBe(false);
 		}
 		expect(response.msg).toBe("Media probe on 'pub_a' found 40 problem(s).");
+	});
+
+	// review4 #3: the agent writes its refusal line to fit the panel's cut (command first, whole):
+	// the two caps are one number, or a line the agent measured as fitting is cut anyway.
+	test('the agent\'s PROBLEM_LINE_MAX is the panel\'s PROBE_TEXT_MAX', () => {
+		expect(PROBLEM_LINE_MAX).toBe(PROBE_TEXT_MAX);
 	});
 
 	test('rollback_api: api validated before any load; the swap is reported', async () => {

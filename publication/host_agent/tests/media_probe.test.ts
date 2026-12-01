@@ -15,6 +15,7 @@ import {
   createNodeProbeFs,
   systemWebIdentity,
   PROBE_FILE_PREFIX,
+  PROBLEM_LINE_MAX,
   PUB_DIR,
   READ_ONLY_CODES,
   nodeProbeFs,
@@ -401,7 +402,7 @@ describe('probeMediaTarget — web_traversable: the web server account through e
     return map;
   };
   const refused = (path: string, why: string) =>
-    `${path} does not let the web server's account www-data pass (${why}): every media file answers 404 — grant it, as root: setfacl -m u:www-data:x ${path}`;
+    `as root: setfacl -m u:www-data:x ${path} — the web server's account www-data cannot pass it (${why}), so every media file answers 404`;
 
   test('the home 0750 with nothing for www-data: false, the home named with the grant', async () => {
     const probe = await probeMediaTarget({ mode: 'shared', root: MEDIA }, homeTree({ accessLists: lists({}) }));
@@ -444,7 +445,7 @@ describe('probeMediaTarget — web_traversable: the web server account through e
       }).fs,
     );
     expect(probe.web_traversable).toBe(false);
-    expect(probe.problems[0]).toStartWith(`${PUB} does not let the web server's account www-data pass`);
+    expect(probe.problems[0]).toStartWith(`as root: setfacl -m u:www-data:x ${PUB} — the web server's account www-data cannot pass it`);
   });
 
   test('every level from / down is judged, and nothing below the deepest that exists', async () => {
@@ -477,10 +478,35 @@ describe('probeMediaTarget — web_traversable: the web server account through e
     expect(probe.web_traversable).toBe(false);
     // review2 #7: setfacl ships with getfacl — the line names the package and its install first
     expect(probe.problems).toEqual([
-      `${HOME} does not let the web server's account www-data pass (owner uid 1001, group gid 1001, mode 750; getfacl is not installed: judged without access lists): every media file answers 404 — install the acl package (apt install acl / dnf install acl), then grant it, as root: setfacl -m u:www-data:x ${HOME}`,
+      `as root: apt install acl (or dnf install acl), then setfacl -m u:www-data:x ${HOME} — the web server's account www-data cannot pass it (owner uid 1001, group gid 1001, mode 750; no getfacl: mode bits only), so every media file answers 404`,
     ]);
     const grouped = await probeMediaTarget({ mode: 'shared', root: MEDIA }, homeTree({ webIdentity: async () => ({ ...WWW, gids: [33, 1001] }) }));
     expect(grouped).toMatchObject({ web_traversable: true, problems: [] });
+  });
+
+  // review4 #3: the panel cuts a line at PROBLEM_LINE_MAX; the command came last and lost its path.
+  // The longest line a real install writes (a 62-character home, 6-digit uid/gid, the longest web
+  // account webAccountFor names — www-data —, no getfacl so the install is named) fits; a longer path loses only the
+  // explanation — the command, first, stays whole.
+  test('the refusal line fits the panel cap, and a longer path cuts only the explanation, never the command', async () => {
+    const account = 'www-data';
+    const tree = (home: string, acls: boolean) =>
+      fakeFs({
+        realpath: async () => `${home}/m`,
+        statOf: async path => (path === home ? { uid: 100000, gid: 100000, mode: 0o40750 } : { uid: 0, gid: 0, mode: 0o40755 }),
+        webIdentity: async () => ({ account, uid: 999999, gids: [999999] }),
+        ...(acls ? { accessLists: async (paths: readonly string[]) => new Map(paths.map(path => [path, { userObj: 7, groupObj: 5, other: path === home ? 0 : 5, mask: 5, users: new Map([[1, 7]]), groups: new Map() }])) } : {}),
+      }).fs;
+    for (const acls of [false, true]) {
+      const home = `/home/${'h'.repeat(56)}`;
+      const refusal = async (root: string, at: string) => (await probeMediaTarget({ mode: 'copy', root }, tree(at, acls))).problems.find(line => line.includes(`:x ${at} `)) ?? '';
+      const line = await refusal(`${home}/m`, home);
+      expect(line).toContain('cannot pass it');
+      expect(line.length).toBeLessThanOrEqual(PROBLEM_LINE_MAX);
+      const long = `/srv/${'d'.repeat(180)}`;
+      const cut = (await refusal(`${long}/m`, long)).slice(0, PROBLEM_LINE_MAX - 1);
+      expect(cut).toStartWith(`as root: ${acls ? '' : 'apt install acl (or dnf install acl), then '}setfacl -m u:${account}:x ${long} — `);
+    }
   });
 
   // review2 #3: on a network or FUSE filesystem its SERVER decides (NFS ACCESS + NFSv4 lists getfacl
@@ -656,8 +682,8 @@ describe('nodeProbeFs — the real filesystem', () => {
       const probe = await probeMediaTarget({ mode: 'copy', root }, asMe);
       expect(probe.web_traversable).toBe(false);
       const pub = join(realpathSync(root), PUB_DIR);
-      expect(probe.problems.filter(line => line.includes('does not let'))).toEqual([
-        `${pub} does not let the web server's account me pass (owner uid ${ME_UID}, group gid ${process.getgid?.() ?? 0}, mode 650; getfacl is not installed: judged without access lists): every media file answers 404 — install the acl package (apt install acl / dnf install acl), then grant it, as root: setfacl -m u:me:x ${pub}`,
+      expect(probe.problems.filter(line => line.includes('cannot pass it'))).toEqual([
+        `as root: apt install acl (or dnf install acl), then setfacl -m u:me:x ${pub} — the web server's account me cannot pass it (owner uid ${ME_UID}, group gid ${process.getgid?.() ?? 0}, mode 650; no getfacl: mode bits only), so every media file answers 404`,
       ]);
     } finally {
       await chmod(join(root, PUB_DIR), 0o755);
@@ -761,7 +787,7 @@ describe('createNodeProbeFs — the production adapter, its system files recorde
       try {
         const bitsOnly = await probeMediaTarget({ mode: 'shared', root }, fs);
         expect(bitsOnly.web_traversable).toBe(false);
-        expect(bitsOnly.problems.join('\n')).toContain('getfacl is not installed');
+        expect(bitsOnly.problems.join('\n')).toContain('no getfacl: mode bits only');
       } finally {
         restoreNone();
       }

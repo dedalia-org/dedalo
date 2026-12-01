@@ -218,15 +218,20 @@ async function probeReadOnly(root: string, fs: ProbeFs, problems: string[]): Pro
   return false;
 }
 
-/** What stands where the web server's account stops: the problem line (kept short: the panel shows 300 characters). */
+/** The panel's cap on one problem line (src/core/area_maintenance/widgets/publication_hosts.ts PROBE_TEXT_MAX). */
+export const PROBLEM_LINE_MAX = 300;
+
+/**
+ * What stands where the web server's account stops: the problem line. The panel cuts a line at
+ * PROBLEM_LINE_MAX characters, so the COMMAND comes first, whole (review4 #3: last, it was cut off
+ * mid-path); only the explanation after it can be lost to a long path.
+ */
 function refusedLine(who: WebIdentity, path: string, facts: FileFacts, list: AccessList | null, listsRead: boolean): string {
-  const judged = listsRead ? '' : '; getfacl is not installed: judged without access lists';
+  const grant = `setfacl -m u:${who.account}:x ${path}`;
   // setfacl ships with getfacl (the acl package): where getfacl is missing, so is setfacl (review2 #7)
-  const install = listsRead ? '' : 'install the acl package (apt install acl / dnf install acl), then ';
-  return (
-    `${path} does not let the web server's account ${who.account} pass (${whyRefused(who, facts, list)}${judged}): ` +
-    `every media file answers 404 — ${install}grant it, as root: setfacl -m u:${who.account}:x ${path}`
-  );
+  const remedy = listsRead ? `as root: ${grant}` : `as root: apt install acl (or dnf install acl), then ${grant}`;
+  const judged = listsRead ? '' : '; no getfacl: mode bits only';
+  return `${remedy} — the web server's account ${who.account} cannot pass it (${whyRefused(who, facts, list)}${judged}), so every media file answers 404`;
 }
 
 /**
