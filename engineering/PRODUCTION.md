@@ -1691,9 +1691,15 @@ published, so a heritage installation's correct default is permanence. What was
 missing was not a deletion policy but a STATED one with a door the engine can
 open (audit 2026-08-26 P2-9 / SEC-21 / PUB-14).
 
-**Rate ceiling at the proxy.** The shipped nginx configs declare
-`limit_req_zone $binary_remote_addr zone=dedalo_api:10m rate=20r/s` and apply it
-with `burst=40 nodelay` on the API location. It is the cheapest of the three
+**Rate ceiling at the proxy.** The shipped nginx configs declare a
+`dedalo_api` zone keyed by the source address (`rate=20r/s`) and apply it with
+`burst=40 nodelay` on the API location. Upload chunks — requests carrying
+`Content-Range`, split off by a `map` — count against a separate `dedalo_upload`
+zone (`rate=100r/s`, `burst=100`), so the client's 50 concurrent chunks fit; the
+client retries the rare 503 left (very small chunks on a fast LAN, an unbounded
+pool, several uploaders behind one NAT). The header is client-set: any request
+may claim the upload allowance, so the per-address ceiling is effectively
+100 r/s, not 20 — still finite, beside the login bucket. It is the cheapest of the three
 walls in front of the audit trail — the other two being the request-scalar
 bounds at the parse door and the source-global login bucket.
 

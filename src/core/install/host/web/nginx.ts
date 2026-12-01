@@ -86,6 +86,7 @@ function httpServer(input: SiteInput): string[] {
 function apiLocation(name: string): string[] {
 	return proxied(name, '~ ^/(api/v1/|dedalo/core/api/)', [
 		`limit_req zone=dedalo_${name}_api burst=40 nodelay;`,
+		`limit_req zone=dedalo_${name}_upload burst=100 nodelay;`,
 		'proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
 		'proxy_set_header X-Forwarded-Proto $scheme;',
 		'proxy_read_timeout 300s;',
@@ -204,7 +205,13 @@ export function renderNginxSite(input: SiteInput): string {
 	const name = input.paths.instance;
 	return [
 		...siteHeader(input),
-		`limit_req_zone $binary_remote_addr zone=dedalo_${name}_api:10m rate=20r/s;`,
+		// Upload chunks (the only requests with Content-Range) get their own, larger
+		// allowance: 50 concurrent chunks against the API's burst of 40 refused parts
+		// of large uploads with 503. An empty key is not counted by its zone.
+		`map $http_content_range $dedalo_${name}_api_key { "" $binary_remote_addr; default ""; }`,
+		`map $http_content_range $dedalo_${name}_upload_key { "" ""; default $binary_remote_addr; }`,
+		`limit_req_zone $dedalo_${name}_api_key zone=dedalo_${name}_api:10m rate=20r/s;`,
+		`limit_req_zone $dedalo_${name}_upload_key zone=dedalo_${name}_upload:10m rate=100r/s;`,
 		`upstream dedalo_${name} { server unix:${input.paths.socket}; }`,
 		'',
 		...httpServer(input),

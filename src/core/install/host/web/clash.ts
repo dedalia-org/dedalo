@@ -214,7 +214,7 @@ export function nginxHttpNames(dump: string): HttpName[] {
 
 /** The names this instance's nginx site defines at http scope (web/nginx.ts renderNginxSite). */
 export function instanceHttpNames(instance: string): string[] {
-	return [`dedalo_${instance}`, `dedalo_${instance}_api`];
+	return [`dedalo_${instance}`, `dedalo_${instance}_api`, `dedalo_${instance}_upload`];
 }
 
 /** The first of `names` another file already defines, or null. */
