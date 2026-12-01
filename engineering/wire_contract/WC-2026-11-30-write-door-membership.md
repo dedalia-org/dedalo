@@ -58,3 +58,25 @@
   (authorizeRow, exported for the gate); the run continues past each. Honest limit: the
   membership sentence equals the door's publicMessage words today, so an echo mutant is
   equivalent there.
+
+## Addendum 2026-12-01 (W5 checkpoint 071c84322e) — the TM key restores ask membership themselves
+
+- **Shape after:** `RecordAccessOptions.membership: 'caller'` delegates step 4b to the caller's own
+  law. It is accepted ONLY for `MEMBERSHIP_BY_CALLER_DOORS` = `tool_time_machine.apply_value`,
+  `tool_time_machine.bulk_revert_process`; any other door naming it → `internal.invariant` before
+  anything is read. Those doors' law (`restore_common.ts` `assertRestoredKeysStored`,
+  WC-2026-11-28-save-section-membership addendum, ac973e5cbc) serves a REMOVAL (null) or a SHRINK of
+  a foreign key, resolves a member alias the TM way, and refuses a value under a foreign key with
+  `request.invalid_data` inside the restore's transaction. Step 4b had preempted it: removals,
+  shrinks, alias-reached keys and an undeclared live dataframe slot's emptying were refused, and a
+  bulk revert reported a foreign-key value as `out_of_scope` (the door refusal) instead of
+  `failed` + `request.invalid_data` (the restore's). Restored as before step 4b.
+- **Gates:** `write_door_membership_native` (the closed list pinned; a listed door with the
+  delegation served on a foreign tipo, without it refused; an unlisted door with it
+  `internal.invariant`; mutants red: list check off, delegation ignored);
+  `tm_restore_section_membership_native` T3/T4/T5/T7/T8, `tm_save_order_native` undeclared live
+  slot (red before, green after).
+- **Gate reconciliation:** `media_timecode` tool_tc change_all_timecodes — an unknown component
+  ('nope999', no node) now answers `request.invalid_data` (step 4b, before tool_tc's own
+  `request.invalid_tipo` check), as the shape-after section above states for every tool door.
+- **Response shape:** TM restores as before step 4b; other doors unchanged.

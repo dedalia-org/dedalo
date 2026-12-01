@@ -1231,6 +1231,9 @@ async function mayWriteWipedKeys(
 					level: 2,
 					sectionFloor: 1,
 					door: 'tool_time_machine.bulk_revert_process',
+					// a whole-record image: exempt from the key membership law by the TM
+					// decision (restore_common.ts header), so step 4b is not asked here either
+					membership: 'caller',
 					...(key.model === DATAFRAME_MODEL ? { frameOf: { everyMain: true } } : {}),
 				},
 			);

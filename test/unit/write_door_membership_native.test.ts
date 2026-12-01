@@ -31,6 +31,12 @@
  *   zzwdm20  VIRTUAL of zzwdm1
  *     zzwdm21  exclude_elements → [zzwdm3]
  *
+ * DELEGATED (W5 checkpoint 071c84322e): a door in MEMBERSHIP_BY_CALLER_DOORS
+ * (the TM key restores, whose own law serves a removal / shrink of a foreign
+ * key and resolves aliases the TM way) passes `membership: 'caller'` and step
+ * 4b is not asked; the list is CLOSED and pinned here, and any other door
+ * naming the delegation is `internal.invariant` before anything is read.
+ *
  * Gate: RED with step 4b removed (every refusal below is served).
  */
 
@@ -41,6 +47,7 @@ import {
 	authorizeRecordAccess,
 	isMembershipRefusal,
 	isRecordDoorRefusal,
+	MEMBERSHIP_BY_CALLER_DOORS,
 } from '../../src/core/security/write_door.ts';
 import {
 	dropSituation,
@@ -220,6 +227,32 @@ describe.if(DB_READY)('the write door asks the section-membership law (step 4b)'
 		expect(isRecordDoorRefusal(refusal)).toBe(true);
 		expect(isMembershipRefusal(refusal)).toBe(false);
 		expect(isRecordDoorRefusal(new Error('db down'))).toBe(false);
+	});
+
+	test('a DELEGATED membership: a closed list of doors, every other door refused loudly', async () => {
+		expect([...MEMBERSHIP_BY_CALLER_DOORS].sort()).toEqual(
+			['tool_time_machine.apply_value', 'tool_time_machine.bulk_revert_process'].sort(),
+		);
+		const delegated = (door: string) =>
+			authorizeRecordAccess(
+				superuser,
+				{ section_tipo: REAL, component_tipo: FOREIGN, section_id: RECORD_ID },
+				{ mode: 'write', level: 2, sectionFloor: 1, door, membership: 'caller' },
+			);
+		for (const door of MEMBERSHIP_BY_CALLER_DOORS) {
+			// the caller asks its own law: the door does not refuse the foreign tipo
+			expect((await delegated(door)).componentTipo).toBe(FOREIGN);
+			// without the delegation, the same listed door asks step 4b
+			const refusal = await refusalOf(
+				authorizeRecordAccess(
+					superuser,
+					{ section_tipo: REAL, component_tipo: FOREIGN, section_id: RECORD_ID },
+					{ mode: 'write', level: 2, sectionFloor: 1, door },
+				),
+			);
+			expect(isMembershipRefusal(refusal)).toBe(true);
+		}
+		expect((await refusalOf(delegated(DOOR))).code).toBe('internal.invariant');
 	});
 
 	test('read mode is not asked (the read door owns its own law)', async () => {

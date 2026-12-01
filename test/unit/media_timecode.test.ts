@@ -168,8 +168,11 @@ describe('tool_tc change_all_timecodes validation', () => {
 	});
 
 	test('an unknown component / missing record fails cleanly (no save)', async () => {
-		// An unknown component is an invalid TIPO; a missing record is not-found —
-		// two different registered codes where the legacy body had two sentences.
+		// An unknown component is refused by the write door's membership step 4b
+		// (a tipo with no node is no component of the section: request.invalid_data,
+		// WC-2026-11-30-write-door-membership — the door answers before tool_tc's own
+		// invalid_tipo check); a missing record is not-found — two different
+		// registered codes where the legacy body had two sentences.
 		const unknownTipo = await refusalOf(
 			Promise.resolve(
 				drive({
@@ -180,7 +183,7 @@ describe('tool_tc change_all_timecodes validation', () => {
 				}),
 			),
 		);
-		expect(unknownTipo.code).toBe('request.invalid_tipo');
+		expect(unknownTipo.code).toBe('request.invalid_data');
 		const missingRecord = await refusalOf(
 			Promise.resolve(
 				drive({

@@ -799,6 +799,10 @@ async function authorizeKeyWrite(
 				level: 2,
 				sectionFloor: 1,
 				door: 'tool_time_machine.bulk_revert_process',
+				// Step 4b is asked by the restore's own law (assertRestoredKeysStored,
+				// writeRevertedKey / writeComposedUnit): a removal / shrink of a foreign
+				// key is served, an alias resolved, a value under one `failed` + its code.
+				membership: 'caller',
 				// A FIXED dataframe slot (dd560) is judged against its main (T0-4): the
 				// key's main for a slot of it; a key that IS the slot (a slot-keyed
 				// history row) rewrites the whole slot — bound by every main.

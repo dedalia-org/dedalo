@@ -693,6 +693,9 @@ async function authorizeComponentWrite(
 			level: 2,
 			sectionFloor: 1,
 			door: 'tool_time_machine.apply_value',
+			// Step 4b is asked by the restore's own law (assertRestoredKeysStored):
+			// a removal / shrink of a foreign key is served, an alias resolved.
+			membership: 'caller',
 			// A FIXED dataframe slot (dd560) is judged against its main (T0-4).
 			...(frameOf === undefined ? {} : { frameOf }),
 		},

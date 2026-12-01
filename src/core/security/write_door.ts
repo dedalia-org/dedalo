@@ -38,7 +38,9 @@
  *   4b. MEMBER  write only: the component is one the section STORES (the
  *               save door's membership law, stored_members.ts) — a foreign
  *               tipo is `request.invalid_data`; asked after 2-4 so a caller
- *               without the grant never learns the ontology's shape.
+ *               without the grant never learns the ontology's shape. A door
+ *               in MEMBERSHIP_BY_CALLER_DOORS (the TM key restores) delegates
+ *               it to its caller's finer law (`membership: 'caller'`).
  *   5. GRANT    a frozen, branded {@link RecordGrant} — the effect is built
  *               from the grant, never from the request it was authorized from;
  *               it NAMES THE ACTOR it authorized (`userId`), so an effect typed
@@ -271,6 +273,42 @@ export interface RecordAccessOptions {
 	 * a fixed-slot write → `request.invalid_source`: never a silent 2.
 	 */
 	readonly frameOf?: FrameOf;
+	/**
+	 * `'caller'`: step 4b (membership) is asked by the CALLER's own, finer law
+	 * inside the write's transaction, not here. Accepted ONLY for a door listed
+	 * in {@link MEMBERSHIP_BY_CALLER_DOORS} — any other door naming it is refused
+	 * as `internal.invariant` before anything is read.
+	 */
+	readonly membership?: 'caller';
+}
+
+/**
+ * The ONLY doors whose caller asks the section-membership law itself (step 4b
+ * delegated): the Time Machine key restores. Their law (tool_time_machine
+ * restore_common.ts assertRestoredKeysStored, RCD-50 TM twin, ac973e5cbc) is the
+ * door's PLUS what a restore needs: a REMOVAL (null) or a SHRINK of the live key
+ * is served — the cure of a foreign key, never a write of one — and a key reached
+ * through a member alias is resolved the TM way (aliasDoorsOf). The door's plain
+ * law refused all three (W5 checkpoint 071c84322e). Asked inside the restore's
+ * transaction before any key is written; a value under a foreign key stays
+ * `request.invalid_data`. Whole-record images (a soft-cascade wiped key) are
+ * exempt by the TM decision recorded there. SHRINK-ONLY: write_door_membership_native
+ * pins this list.
+ */
+export const MEMBERSHIP_BY_CALLER_DOORS: readonly string[] = Object.freeze([
+	'tool_time_machine.apply_value',
+	'tool_time_machine.bulk_revert_process',
+]);
+
+/** A delegated membership for an unlisted door is a programming error, refused loudly. */
+function assertMembershipDelegationAllowed(options: RecordAccessOptions): void {
+	if (options.membership === undefined || MEMBERSHIP_BY_CALLER_DOORS.includes(options.door)) {
+		return;
+	}
+	throw new DedaloError('internal.invariant', {
+		message: `${options.door}: membership 'caller' is reserved for the named doors (${MEMBERSHIP_BY_CALLER_DOORS.join(', ')})`,
+		coordinates: { door: options.door },
+	});
 }
 
 /** Which main(s) bound a fixed dataframe slot write — see {@link RecordAccessOptions.frameOf}. */
@@ -552,6 +590,12 @@ async function assertComponentOfSection(target: Target, door: string): Promise<v
 	});
 }
 
+/** Step 4b's dispatch: write mode only, and not when a listed door's caller asks it. */
+async function askMembership(target: Target, options: RecordAccessOptions): Promise<void> {
+	if (options.mode !== 'write' || options.membership === 'caller') return;
+	await assertComponentOfSection(target, options.door);
+}
+
 /** The log-only coordinate naming step 4b's refusal (never a wire field). */
 const MEMBERSHIP_LAW = 'section_membership';
 
@@ -600,12 +644,13 @@ export async function authorizeRecordAccess(
 ): Promise<RecordGrant> {
 	const { door, mode, level } = options;
 	assertFloorAllowed(options); // 0. the floor-0 exception is a closed list
+	assertMembershipDelegationAllowed(options); // 0. so is the delegated membership
 	const target = parseRecordTarget(raw, door); // 1. grammar
 	const selfService = mode === 'write' && selfServiceOf(principal, target);
 	await assertSectionFloor(principal, target, options.sectionFloor, selfService, door); // 2.
 	await assertPair(principal, target, options); // 3.
 	await assertScope(principal, target, mode, selfService, door); // 4.
-	if (mode === 'write') await assertComponentOfSection(target, door); // 4b. membership
+	await askMembership(target, options); // 4b. membership
 	// 5. Every grant field is TYPE-CHECKED before the brand is cast on: the cast
 	// alone would accept a grant missing a field (e.g. its actor).
 	const fields: Omit<RecordGrant, typeof grantBrand> = {
