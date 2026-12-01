@@ -20,7 +20,6 @@ import {
 	readOnlyAccountStatements,
 } from '../../publication/host_agent/src/provision/init/api_config';
 import { INIT_FLAGS } from '../../publication/host_agent/src/provision/init/args';
-import { PREREQUISITE_STOP_TAIL } from '../../publication/host_agent/src/provision/init/run';
 import {
 	ITEM_ID_FAMILIES,
 	ITEM_IDS,
@@ -43,7 +42,10 @@ import {
 	RECOMMENDED_MARK,
 	TYPED_MARK,
 } from '../../publication/host_agent/src/provision/init/report';
-import { rerunCommand } from '../../publication/host_agent/src/provision/init/run';
+import {
+	PREREQUISITE_STOP_TAIL,
+	rerunCommand,
+} from '../../publication/host_agent/src/provision/init/run';
 import { TYPED_CONFIRM_PROMPT } from '../../publication/host_agent/src/provision/init/tty';
 import {
 	AUDIT_SCAN_BUDGET_BYTES,
@@ -402,9 +404,17 @@ describe('the guided install (provision init) states what the code does', () => 
 	// C11 S3#3: the stop's forecast is the next run's questions (run.ts nextRunQuestions, the census),
 	// the confirmation and the typed values included; the re-run line is `then re-run:` (C11 S2#5).
 	test('refused.action: the forecast names the confirmation and the typed values; the command follows `then re-run:`', () => {
-		const text = readFileSync(join(repoRoot, 'docs/install/publication_host_troubleshooting.md'), 'utf8');
-		const entry = text.slice(text.indexOf('{#init-refused-action}'), text.indexOf('{#init-refused-declined}'));
-		expect(entry).toMatch(/its decisions, the\s+confirmation \(\*Apply these N changes\?\*\) and each value it asks you to type/);
+		const text = readFileSync(
+			join(repoRoot, 'docs/install/publication_host_troubleshooting.md'),
+			'utf8',
+		);
+		const entry = text.slice(
+			text.indexOf('{#init-refused-action}'),
+			text.indexOf('{#init-refused-declined}'),
+		);
+		expect(entry).toMatch(
+			/its decisions, the\s+confirmation \(\*Apply these N changes\?\*\) and each value it asks you to type/,
+		);
 		expect(text).not.toContain('`then run:`'); // no stop prints it (run.ts: `then re-run:`)
 		expect(entry).toContain('`then re-run:`');
 	});
@@ -417,17 +427,27 @@ describe('the guided install (provision init) states what the code does', () => 
 		expect(init).not.toContain('do them (the commands are above), then:');
 		// C11 review #5: the run's OWN words (one constant, also asserted on the run's screen in
 		// init_run.test.ts), never a second spelling of them here.
-		expect(init.replace(/\s+/g, ' ')).toContain(`${PREREQUISITE_STOP_TAIL}*, followed by \`then re-run:\``);
+		expect(init.replace(/\s+/g, ' ')).toContain(
+			`${PREREQUISITE_STOP_TAIL}*, followed by \`then re-run:\``,
+		);
 	});
 
 	// C11 S3#5: the live question shows the change with it (tty.ts choose → decisionLines + itemShownLines).
 	test('one_machine.md: a question about a change to your file shows that change with it', () => {
-		const one = readFileSync(join(repoRoot, 'docs/install/publication_host_one_machine.md'), 'utf8');
-		expect(one).toMatch(/shows that change with it, between `Why:` and the options:\s+its diff and its commands/);
+		const one = readFileSync(
+			join(repoRoot, 'docs/install/publication_host_one_machine.md'),
+			'utf8',
+		);
+		expect(one).toMatch(
+			/shows that change with it, between `Why:` and the options:\s+its diff and its commands/,
+		);
 	});
 
 	test('host.mariadb: a later run whose MariaDB has stopped stops too — never "already right"', () => {
-		const text = readFileSync(join(repoRoot, 'docs/install/publication_host_troubleshooting.md'), 'utf8');
+		const text = readFileSync(
+			join(repoRoot, 'docs/install/publication_host_troubleshooting.md'),
+			'utf8',
+		);
 		expect(text).toMatch(/The same stop comes on a later run, when MariaDB has stopped since\./);
 		expect(text).toMatch(/never says \*everything is already right\*/);
 	});
@@ -435,9 +455,16 @@ describe('the guided install (provision init) states what the code does', () => 
 	test('the read-only check runs on EVERY run, as every page says (never "asks MariaDB nothing")', () => {
 		expect(page).not.toMatch(/writes no API configuration asks MariaDB nothing/);
 		const init = readFileSync(join(repoRoot, 'docs/install/publication_host_init.md'), 'utf8');
-		const one = readFileSync(join(repoRoot, 'docs/install/publication_host_one_machine.md'), 'utf8');
-		expect(init).toMatch(/The check runs on every run: a later run that writes\s+no API configuration reads the account and its password from the APIs' configuration files/);
-		expect(one).toMatch(/on every run: a run that typed no\s+account reads it from the APIs' configuration files/);
+		const one = readFileSync(
+			join(repoRoot, 'docs/install/publication_host_one_machine.md'),
+			'utf8',
+		);
+		expect(init).toMatch(
+			/The check runs on every run: a later run that writes\s+no API configuration reads the account and its password from the APIs' configuration files/,
+		);
+		expect(one).toMatch(
+			/on every run: a run that typed no\s+account reads it from the APIs' configuration files/,
+		);
 	});
 
 	test('the two layouts are layout.ts layoutPaths; the home command uses HOME_ROOT_MODE', () => {
