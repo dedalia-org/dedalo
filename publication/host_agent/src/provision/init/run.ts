@@ -88,7 +88,7 @@ import { FINGERPRINT_PENDING } from '../render/engine_fragment';
 import { DeclarationError, parseDeclaration } from '../schema';
 import { escapeSpec, REMOVABLE_SELINUX_TYPES } from '../selinux';
 import type { Sibling } from '../siblings';
-import type { ActContext, ActPorts, ActReport, PortResult } from './act';
+import type { ActContext, ActPorts, ActReport, OperatorAction, PortResult } from './act';
 import { cleanupAfterSuccess, executeItems, removeInstallerFapolicydRules, rerunEnvText, resumeOpen, sharedPin } from './act';
 import { ANSWER_KEPT_ITEM, ANSWER_STATED_ITEM, isKeptAnswer, keptAnswerDetail, keptAnswers, statedAnswerRecords, statedAnswers, withKeptAnswer } from './answers_kept';
 import type { PendingAnswers, PendingCollector, PendingIo, PendingRead } from './answers_pending';
@@ -1534,7 +1534,9 @@ async function listQuestions(world: InitWorld, sinks: Sinks, inputs: Inputs, com
   const provided = { ...resolution, open: resolution.open.filter(item => !stopped.includes(item)), manual: resolution.manual.filter(item => !stopped.includes(item)) };
   const conditional = await askActs(world, prompter, inputs, settled, provided, { pending, say: sinks.out });
   const first = [...missingMariadb, ...stopped].map(item => ({ title: item.title, commands: item.commands }));
-  for (const line of questionLines(census.asked, first, conditional)) sinks.out(line);
+  // What the run lists at its end as yours, not asked (C11 S1#5: the census named none of it).
+  const yours = needsActionOf(provided, unasked).map(item => ({ title: item.title, commands: item.commands }));
+  for (const line of questionLines(census.asked, first, conditional, yours)) sinks.out(line);
   return EXIT.OK;
 }
 
@@ -2019,7 +2021,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     // does: the operator typed nothing, so an unsupported OS or a missing vhost must not let the
     // independent changes run (only an explicit `manual` — typed or --decide — lets them, the
     // pre-P2 rule, heldBackByManual). A non-blocking one is listed at the end of the run.
-    const needsAction = resolution.manual.filter(item => unasked.needsAction.has(item.id));
+    const needsAction = needsActionOf(resolution, unasked);
     const blockingAction = needsAction.filter(item => item.blocking && !item.optional);
     const rerun = () => rerunCommand(args.instance, computed.completion.layout?.agentDir ?? null, world.fs.lstat(join(initDir, RERUN_ENV_NAME)) !== null, world.io.readRootFile(join(initDir, STAGE_DIR_NAME, INVOCATION_NAME)));
     // What the next run REALLY asks (C10 S1 F2, S4 F2: the stop named a kept vhost answer, and the
@@ -2113,14 +2115,18 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
       }
     });
     if (unread !== null) sinks.out(`provision init: this server could not be read again after the changes (${sanitizeLine(unread)}): what needs your action is listed as it was judged before them`);
-    if (stillNeeded.length > 0) for (const line of renderNeedsAction(stillNeeded, rerun())) sinks.out(line);
+    // ONE list of what only the operator can do (C11 S1#5): the needs-action decisions, and the
+    // remedy of a step that failed for a reason of theirs (MariaDB not running: it was only in the
+    // [failed] line).
+    const closing = [...stillNeeded, ...report.outcomes.flatMap(outcome => (outcome.yours === undefined ? [] : [failureNeed(outcome.item, outcome.yours)]))];
+    if (closing.length > 0) for (const line of renderNeedsAction(closing, rerun())) sinks.out(line);
     const requiredOpen = stillOpen.filter(item => !item.optional);
     const requiredNotReached = notReached.filter(item => !item.optional);
     // EVERY stop gives the command that runs init again (C10 S3 F3: a failed run that changed
     // nothing and needs nothing by hand — MariaDB stopped at the database question — printed none).
     // The needs-action list above already ends with it: once, never twice.
     const stops = !report.ok || requiredOpen.length > 0 || requiredNotReached.length > 0;
-    if (stops && stillNeeded.length === 0) sinks.out(`then re-run: ${sanitizeLine(rerun())}`);
+    if (stops && closing.length === 0) sinks.out(`then re-run: ${sanitizeLine(rerun())}`);
     if (!report.ok) return report.exit;
     if (requiredOpen.length > 0) {
       // An id is named only where a script needs it: the --decide hint of each open decision.
@@ -2354,6 +2360,19 @@ function openDecisionLines(open: readonly Item[], rerun: string): string[] {
  * shows them as judged. A run that FAILED after changing something is judged again too (C9 S3 F5:
  * it created the agent's account, failed later, and still said the account did not exist yet).
  */
+/**
+ * THE needs-your-action decisions of a resolution: settled `manual` without asking (decision_class
+ * needs_action). ONE source for the run's closing list and the census (`--questions`).
+ */
+function needsActionOf(resolution: Pick<ReturnType<typeof resolve>, 'manual'>, unasked: Pick<Unasked, 'needsAction'>): Item[] {
+  return resolution.manual.filter(item => unasked.needsAction.has(item.id));
+}
+
+/** A failed step's operator remedy (act.ts OperatorAction) as an entry of the needs-your-action list. */
+function failureNeed(id: string, yours: OperatorAction): Item {
+  return Object.freeze({ id, list: 'decision' as const, area: id.split('.')[0] as Item['area'], title: yours.title, facts: [], commands: [...yours.commands], after: [], blocking: false, optional: false, operatorFile: false, hostWide: false });
+}
+
 function needsActionAfter(needsAction: readonly Item[], changed: boolean, rejudge: () => readonly Item[]): readonly Item[] {
   if (needsAction.length === 0 || !changed) return needsAction;
   const ids = new Set(needsAction.map(item => item.id));

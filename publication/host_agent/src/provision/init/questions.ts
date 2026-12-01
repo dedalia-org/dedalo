@@ -196,6 +196,7 @@ export function questionLines(
 	asked: readonly AskedQuestion[],
 	first: readonly Prerequisite[] = [],
 	conditional: readonly ConditionalQuestion[] = [],
+	yours: readonly Prerequisite[] = [],
 ): string[] {
 	const counts = questionCounts(asked);
 	const lines: string[] = [];
@@ -223,6 +224,12 @@ export function questionLines(
 			`provision init: asked only if ${when}:`,
 			...questionBlock(question, 1).map((line) => line.replace(/^ {2}1\. /, '  - ')),
 		);
+	}
+	if (yours.length > 0) {
+		lines.push('provision init: and what init cannot do, which is not asked — the run lists it at its end, with what to run:');
+		for (const { title, commands } of yours) {
+			lines.push(`  - ${title}`, ...commands.map((command) => `      $ ${command}`));
+		}
 	}
 	if (asked.length > 0) {
 		lines.push(

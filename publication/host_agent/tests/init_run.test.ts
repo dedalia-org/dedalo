@@ -5186,6 +5186,18 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
         return w;
       }
 
+      // C11 S1#5: "start MariaDB" was only in the [failed] line; the closing list named setfacl alone.
+      test('C11 S1#5: MariaDB not running — its start command is under "needs your action", with the re-run once', async () => {
+        const w = await stoppedOnce();
+        const at = w.out.findIndex(line => line.startsWith('needs your action ('));
+        expect(at).toBeGreaterThan(-1);
+        const block = w.out.slice(at);
+        expect(block).toContain('  start MariaDB: it is installed and not running');
+        expect(block).toContain('      $ systemctl start mariadb');
+        expect(w.out.filter(line => line.startsWith('then re-run: '))).toHaveLength(1);
+        expect(w.out.at(-1)).toStartWith('then re-run: ');
+      });
+
       // C11 S1#3/S2#2 (C10 F4 path 779f138ce2 missed): MariaDB stopped AT the Apply confirmation —
       // the API conversation after it said the socket was "found on this server" over an empty
       // /run/mysqld. The socket is looked at again when it is said.
@@ -5231,7 +5243,8 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
         w.prompter = scriptedPrompter({ confirm: true, choices: {}, secrets: { [SECRET_PROMPTS.v1.webUserCode]: WEB_CODE } });
         expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.FAILED);
         expect(w.err.join('\n')).toContain('[failed] api_config.database_account: MariaDB is not running');
-        expect(w.out.join('\n')).not.toContain('needs your action');
+        // C11 S1#5: the remedy is the operator's: listed under "needs your action" (once), never only in the [failed] line.
+        expect(w.out.filter(line => line.startsWith('needs your action ('))).toEqual(['needs your action (1) — init cannot do these; do them, then run init again:']);
         const rerunLines = [...w.out, ...w.err].filter(line => line.startsWith('then re-run: '));
         expect(rerunLines).toEqual([expect.stringMatching(/^then re-run: .*install\.sh test\b/)]);
         expect(w.out.at(-1)).toBe(rerunLines[0]);
@@ -5457,6 +5470,29 @@ describe('C6: the shared media root under a home the agent cannot enter (0750) �
     expect(at).toBeGreaterThan(-1);
     expect(w.out.slice(at)).toContain('      $ setfacl -m u:www-data:x /home/ded_museo');
     expect(w.out.at(-1)).toStartWith('then re-run: ');
+  });
+
+  // C11 S1#5: `--questions` named none of what the run then lists as yours. One source: the census
+  // lists exactly the run's needs-your-action titles.
+  test('C11 S1#5: `--questions` lists the same needs-your-action items the run lists at its end', async () => {
+    const titlesAfter = (lines: readonly string[], head: (line: string) => boolean, item: RegExp) => {
+      const at = lines.findIndex(head);
+      expect(at).toBeGreaterThan(-1);
+      const rest = lines.slice(at + 1);
+      const end = rest.findIndex(line => !/^ {2}/.test(line));
+      return (end < 0 ? rest : rest.slice(0, end)).flatMap(line => item.exec(line)?.[1] ?? []);
+    };
+    const census = mediaHost();
+    expect(await init(census, [...firstRun(census, mediaDraft), '--questions'])).toBe(EXIT.OK);
+    const listed = titlesAfter(census.out, line => line.startsWith('provision init: and what init cannot do, which is not asked'), /^ {2}- (.*)$/);
+    const run = mediaHost();
+    run.prompter = scriptedPrompter(operator(run));
+    expect(await init(run, firstRun(run, mediaDraft))).toBe(EXIT.OK);
+    const closing = titlesAfter(run.out, line => line.startsWith('needs your action ('), /^ {2}(\S.*)$/);
+    expect(listed.length).toBeGreaterThan(0);
+    expect(listed).toEqual(closing);
+    expect(census.out.join('\n')).toContain('      $ setfacl -m u:www-data:x /home/ded_museo');
+    expect(census.out.at(-1)).toMatch(/^provision init: \d+ in all: /);
   });
 
   test('named under "needs your action" with the setfacl line; nothing is asked for it; the install still converges', async () => {

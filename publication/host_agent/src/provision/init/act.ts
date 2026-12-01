@@ -194,6 +194,14 @@ export interface ActOutcome {
   readonly detail: string;
   /** What the program that refused printed (the web server's configtest), shown under the line as it said it. */
   readonly said?: readonly string[];
+  /** What only the operator can do so that this step goes through (C11 S1#5): listed under "needs your action". */
+  readonly yours?: OperatorAction;
+}
+
+/** Something only the operator can do, with its commands (a failed step's remedy). */
+export interface OperatorAction {
+  readonly title: string;
+  readonly commands: readonly string[];
 }
 
 export interface ActReport {
@@ -229,13 +237,15 @@ class StepError extends Error {
   readonly rolledBack: boolean;
   /** Lines a program printed that the operator must see (a web server's configtest error): shown under the outcome, never journaled. */
   readonly said: readonly string[];
-  constructor(message: string, options: { refused?: boolean; detail?: Record<string, unknown>; rolledBack?: boolean; said?: readonly string[] } = {}) {
+  readonly yours: OperatorAction | null;
+  constructor(message: string, options: { refused?: boolean; detail?: Record<string, unknown>; rolledBack?: boolean; said?: readonly string[]; yours?: OperatorAction } = {}) {
     super(message);
     this.name = 'StepError';
     this.refused = options.refused ?? false;
     this.detail = options.detail ?? {};
     this.rolledBack = options.rolledBack ?? false;
     this.said = options.said ?? [];
+    this.yours = options.yours ?? null;
   }
 }
 
@@ -757,7 +767,7 @@ function notRunning(ctx: ActContext, plan: AdminProvisionRequest, stderr: string
   const unit = mariadbUnitHere(ctx);
   return new StepError(
     `MariaDB is not running: it did not answer through its socket file ${plan.socket} (ERROR ${error}), so nothing was sent to it and the API configuration was not written. Start it — systemctl start ${unit} — then run init again: it tries again by itself, asking nothing`,
-    { detail: { ...detail, unit } },
+    { detail: { ...detail, unit }, yours: { title: 'start MariaDB: it is installed and not running', commands: [`systemctl start ${unit}`] } },
   );
 }
 
@@ -1330,7 +1340,7 @@ export function executeItems(items: readonly Item[], ctx: ActContext): ActReport
       } catch {
         ctx.journal.append(item.id, phase, { reason: 'the failure detail is not journalable; see the output' });
       }
-      outcomes.push({ item: item.id, status: failure.refused ? 'refused' : phase, detail: failure.message, ...(failure.said.length > 0 ? { said: failure.said } : {}) });
+      outcomes.push({ item: item.id, status: failure.refused ? 'refused' : phase, detail: failure.message, ...(failure.said.length > 0 ? { said: failure.said } : {}), ...(failure.yours === null ? {} : { yours: failure.yours }) });
       exit = failure.refused ? EXIT_REFUSED : EXIT_FAILED;
       for (const line of restoreTrees(ctx, state)) outcomes.push({ item: item.id, status: 'rolled_back', detail: line });
     }
