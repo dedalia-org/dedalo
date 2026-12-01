@@ -2011,8 +2011,14 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     // The host as this run left it, read again whole (the declaration it wrote, the journal it kept).
     const stillNeeded = needsActionAfter(needsAction, report.outcomes.some(outcome => outcome.status === 'done'), () => compute(world, readInputs(world, args, initDir, journal, lockState), observe(), answers).items);
     if (stillNeeded.length > 0) for (const line of renderNeedsAction(stillNeeded, rerun())) sinks.out(line);
-    if (!report.ok) return report.exit;
     const requiredOpen = stillOpen.filter(item => !item.optional);
+    const requiredNotReached = notReached.filter(item => !item.optional);
+    // EVERY stop gives the command that runs init again (C10 S3 F3: a failed run that changed
+    // nothing and needs nothing by hand — MariaDB stopped at the database question — printed none).
+    // The needs-action list above already ends with it: once, never twice.
+    const stops = !report.ok || requiredOpen.length > 0 || requiredNotReached.length > 0;
+    if (stops && stillNeeded.length === 0) sinks.out(`then re-run: ${sanitizeLine(rerun())}`);
+    if (!report.ok) return report.exit;
     if (requiredOpen.length > 0) {
       // An id is named only where a script needs it: the --decide hint of each open decision.
       for (const item of requiredOpen.filter((row) => (row.options?.length ?? 0) > 0))
@@ -2021,7 +2027,6 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
       sinks.err(refusalHelp('refused.open'));
       return EXIT.REFUSED;
     }
-    const requiredNotReached = notReached.filter(item => !item.optional);
     if (requiredNotReached.length > 0) {
       const first = [...new Set(requiredNotReached.flatMap(item => manualPrerequisites(item, resolution.manual, computed.items)))];
       sinks.err(

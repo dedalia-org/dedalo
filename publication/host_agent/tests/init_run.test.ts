@@ -4863,6 +4863,22 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
         expect(w.host.body(JOURNAL)).toContain('MariaDB is not running: it did not answer through its socket file');
       });
 
+      // C10 S3 F3: MariaDB stopped AGAIN on the next run — a failed stop with nothing by hand to do
+      // and nothing changed printed no re-run command at all. Every stop gives it, once.
+      test('C10 S3 F3: a failed stop with no needs-action still ends with the exact re-run command, once', async () => {
+        const w = await stoppedOnce();
+        w.out.length = 0;
+        w.err.length = 0;
+        w.host.adminProvisionRefusal = NOT_REACHED;
+        w.prompter = scriptedPrompter({ confirm: true, choices: {}, secrets: { [SECRET_PROMPTS.v1.webUserCode]: WEB_CODE } });
+        expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.FAILED);
+        expect(w.err.join('\n')).toContain('[failed] api_config.database_account: MariaDB is not running');
+        expect(w.out.join('\n')).not.toContain('needs your action');
+        const rerunLines = [...w.out, ...w.err].filter(line => line.startsWith('then re-run: '));
+        expect(rerunLines).toEqual([expect.stringMatching(/^then re-run: .*install\.sh test\b/)]);
+        expect(w.out.at(-1)).toBe(rerunLines[0]);
+      });
+
       test('the next run (MariaDB back) asks NO MariaDB question, creates the account and converges; the census lists the same', async () => {
         const w = await stoppedOnce();
         w.out.length = 0;
