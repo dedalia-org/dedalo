@@ -22,12 +22,13 @@
  */
 
 import { describe, test, expect, afterEach } from 'bun:test';
-import { chmodSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, rmdirSync, fstatSync, fsyncSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
 import { SCRATCH_ROOT } from './fixtures/instance';
 import * as applyModule from '../src/provision/apply';
 import { chmodNoFollow, hostIo, writeFileAtomic } from '../src/provision/apply';
-import { renamePinned, syncOf } from '../src/provision/pinned_path';
+import { mkdirPinned, renamePinned, syncOf } from '../src/provision/pinned_path';
 
 /** This gate's own corner, outside every root, so no reset walks over it. */
 const GATE_DIR = join(SCRATCH_ROOT, 'host_io_gate');
@@ -753,5 +754,30 @@ describe('the rest of the seam', () => {
     const link = join(GATE_DIR, 'link');
     hostIo().symlink(link, target);
     expect(hostIo().stat(link)?.type).toBe('symlink');
+  });
+});
+
+// The provisioner runs from a directory its caller may remove before it is done (an installer's
+// stage, cleaned up on success). Every pinned door chdirs and puts the working directory back; it
+// read `process.cwd()` first, which THROWS (ENOENT) once that directory is gone — every pinned
+// mkdir, write and rename failed. Same class as host_agent's returnDirOf. It goes back to '/'.
+describe('a removed working directory never fails a pinned door', () => {
+  test('cwd removed: a pinned mkdir, write and rename still land, and the process ends in /', () => {
+    const target = dir();
+    const home = process.cwd();
+    const gone = mkdtempSync(join(tmpdir(), 'sb-gone-cwd-'));
+    process.chdir(gone);
+    rmdirSync(gone);
+    try {
+      expect(() => process.cwd()).toThrow(/ENOENT/);
+      mkdirPinned(join(target, 'a', 'b'));
+      hostIo().writeFile(join(target, 'a', 'b', 'f.txt'), 'body', 0o640);
+      renamePinned(join(target, 'a', 'b', 'f.txt'), join(target, 'a', 'g.txt'));
+      expect(readFileSync(join(target, 'a', 'g.txt'), 'utf8')).toBe('body');
+      expect(existsSync(join(target, 'a', 'b', 'f.txt'))).toBe(false);
+      expect(process.cwd()).toBe('/');
+    } finally {
+      process.chdir(home);
+    }
   });
 });

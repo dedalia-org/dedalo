@@ -241,9 +241,22 @@ function stepIntoRoot(trustedUid: number): Pinned {
   return { fd, dev: opened.dev, ino: opened.ino, trusted: Number(opened.uid) === trustedUid && (Number(opened.mode) & 0o022) === 0 };
 }
 
-/** Run `fn` and put the working directory back, whatever happened. */
+/**
+ * The directory to come back to: the caller's working directory, or `/` when it was removed (an
+ * installer's stage, cleaned up before the provisioner is done). `process.cwd()` THROWS (ENOENT) on
+ * a removed one, which failed every pinned door; nothing can return to it anyway.
+ */
+export function returnDirOf(cwd: () => string = () => process.cwd()): string {
+  try {
+    return cwd();
+  } catch {
+    return '/';
+  }
+}
+
+/** Run `fn` and put the working directory back (`/` when it was removed), whatever happened. */
 function restoringCwd<T>(fn: () => T): T {
-  const before = process.cwd();
+  const before = returnDirOf();
   try {
     return fn();
   } finally {
