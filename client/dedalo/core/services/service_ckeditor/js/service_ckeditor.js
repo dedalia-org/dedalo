@@ -395,7 +395,26 @@ export const service_ckeditor = function() {
 						component_tipo	: self.caller.tipo
 					})
 				},
-				placeholder: self.fallback_value
+				placeholder: self.fallback_value,
+				link: {
+					// every external (http/https) link gets target="_blank" automatically
+					// addTargetToExternalLinks: true,
+
+					// or a per-link "Open in a new tab" switch in the link balloon
+					decorators: {
+						openInNewTab: {
+							mode: 'manual',
+							label: 'Open in a new tab',
+							attributes: {
+								target: '_blank',
+								rel: 'noopener noreferrer'
+							}
+						}
+					},
+
+					// protocol added when the user types a bare URL
+					defaultProtocol: 'https://'
+				}
 			})
 			.then( editor => {
 
