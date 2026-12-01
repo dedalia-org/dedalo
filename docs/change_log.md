@@ -618,7 +618,7 @@ Merged since the last release; these ship with the next one.
     the server's choice: saving or restoring a hash with any other settings is refused (the save names
     the rule `hash_parameters`), a login never checks a stored hash above a fixed ceiling (it answers
     as a wrong password and counts against the login throttle), and an older hash within the ceiling —
-    for example one carried over from the PHP version — is rewritten with the current settings at the
+    for example one created by an earlier Dédalo version (t=4) — is rewritten with the current settings at the
     account's next successful login. See [the password component](./core/components/component_password.md).
 
     Wire contract: `WC-2026-11-30-argon2-params-server-owned`.
@@ -1562,6 +1562,14 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **The publication host's guided install checks Apache's alias module too**
+
+    The web include the guided install writes for Apache uses `Alias` (the media rules, the v1 API)
+    and `RedirectMatch` (the v2 address without its final slash), both from `mod_alias`, but the
+    install did not check that module. On a site where it is disabled Apache refused the include.
+    The guided install now checks `alias` with the other modules and, on Debian and Ubuntu, enables
+    it with them.
+
 - **Saying no at a publication-host install's confirmation leaves nothing behind**
 
     Answering `n` when `sh install.sh <instance> …` asked to confirm the source's digest (or the kit's
@@ -1577,6 +1585,11 @@ Merged since the last release; these ship with the next one.
     MariaDB stopped while init was asking for the database names) ended with the failed item and no
     `then re-run:` command. Every run that stops now ends with that command, once.
 
+    The same holds for a stop while init reads the server (a command such as `apachectl -t` failing:
+    its message is now shown whole, every line, instead of cut before the cause), for a rolled-back
+    web-server change, and for Ctrl-C at a question, which printed "run the same command again"
+    instead of the command itself.
+
 - **Answers a publication-host init run keeps are dated by the run, not by each answer**
 
     The answers a `provision init` run that did not finish keeps for the next run each carried the
@@ -1591,6 +1604,13 @@ Merged since the last release; these ship with the next one.
     decide; a kept value no longer prints the "Why this is asked" paragraph of a question it does not
     ask; and "pairing proved" is said once, not twice.
 
+- **The publication-host init question list shows the lines its answers refer to**
+
+    `provision init --questions` listed the question about your virtual host with answers that speak
+    of "the two lines shown above", and showed no lines. Each question now shows, before its answers,
+    the commands and the change to your file that the run shows with it. A host asked a single
+    question no longer reads "the 1 questions".
+
 - **A publication-host init re-run says again whether the database account can only read**
 
     The last screen of `provision init` names the MariaDB account the APIs use and whether it can only
@@ -1601,6 +1621,20 @@ Merged since the last release; these ship with the next one.
     cannot be read, or does not read as init writes it), the last screen names the file and why
     instead of saying nothing.
 
+- **Publication-host init repeats the Dédalo restart it cannot see**
+
+    Where no service runs Dédalo, `provision init` adds the Dédalo account to the agent's group and
+    says to start Dédalo again from a new login. When the install finished on a later run, that run
+    said nothing more, and the work system's panel kept showing the host as unreachable. Every later
+    run that finishes now says it again on its last screen, and says why init cannot check it: no
+    service runs Dédalo, so init has no process of it to look at.
+
+- **Publication-host init no longer says a stopped MariaDB's socket was found**
+
+    With MariaDB installed but stopped, `provision init` said the MariaDB socket file was "found on
+    this server" and that a MariaDB "answers on this server", although no socket file existed. It now
+    says where the distribution's MariaDB puts the socket file once it runs, and that none is there now.
+
 - **A publication-host init stop for MariaDB names only the questions the next run really asks**
 
     When `provision init` stopped because MariaDB was not running, its "once these are done, init
@@ -1609,6 +1643,58 @@ Merged since the last release; these ship with the next one.
     running MariaDB answers. On RHEL the report even recommended v1 over TCP and its SELinux switch,
     which no later run asked. While MariaDB is missing, the report and that line now describe the
     server as it will be once MariaDB runs, and leave out what an earlier run's kept answer settles.
+
+- **The publication host panel now knows whether the web server reaches shared media**
+
+    *Media reachable by the web server* stayed *unknown*, and **Probe media** said the media was not
+    traversable, on hosts where the web server reached the media through an access list (the
+    `setfacl` lines the guided install prints) or through a group. The agent looked only at the
+    permission bits for "others". It now works the answer out the way the system does: each
+    directory's owner, group, permission bits and access list from `/` down to the publication
+    markers, and the groups the web server's account belongs to. The row is OK when the web server
+    passes, red when a directory is closed to it (Probe media's line starts with the `setfacl`
+    command that opens the directory, so it is never cut off), and unknown when one of those facts cannot be read or the media is on a network mount (NFS, SMB, sshfs), where the file server decides — Probe public gate then proves it. The agent needs
+    `getfacl` (package `acl`) for access lists; without it, the permission bits are judged and the
+    line says to install the package first. Update the publication host's agent with the work system: an older agent's status is
+    not read.
+
+    Wire contract: `WC-2026-12-01-publication-host-web-access-computed`.
+
+- **Probe media on a publication host shows its findings in words, not as raw data**
+
+    In Maintenance › Publication hosts, **Probe media** printed the agent's answer as raw JSON. It now
+    shows the server's sentence, then one labelled line per fact (media mode, media directory, present,
+    read-only, the `.publication` folder, a mounted filesystem, markers readable and counted, whether
+    the web server's account reaches the media and which account), and the problems last, one per line.
+    A fact the agent could not measure is said as such.
+
+- **Listing the publication host's questions no longer restarts fapolicyd**
+
+    On a RHEL-family publication host with fapolicyd running, `install.sh … -- --questions` restarted
+    fapolicyd twice: once to admit the Bun it stages for the listing, and once to put the rules back
+    afterwards. The listing is meant to change nothing on the server. It now has fapolicyd reread its
+    rules with `fagenrules --load`, and the same fapolicyd process keeps running. fapolicyd is
+    restarted only where that does not work (`fagenrules` missing or failing, or the staged Bun still
+    denied a few seconds later), and the line says so. A run that installs still restarts fapolicyd
+    to load its rules.
+
+- **The Publication API v2 address without its final slash no longer answers "not found" on Apache**
+
+    On a publication host served by Apache, `https://<site>/dedalo/publication/server_api/v2` (no slash
+    at the end) answered 404 while `…/v2/` worked. The web include the guided install writes now sends
+    the address without the slash to the one with it (a permanent redirect, the query kept). nginx
+    already did this by itself. Re-run the guided install on the publication host to get the new
+    include.
+
+- **The Publication server API panel says its settings are this work system's**
+
+    Under the API docs buttons, the **Publication server API** panel lists the diffusion domain, the
+    publication languages, the resolve levels, the API v1 databases and the published sections. These
+    are this work system's own settings, but next to a paired publication host *API v1 databases:
+    none* read as a fact about that host. The panel now says above the list that the settings are this
+    work system's and that each publication host's APIs, releases and databases are in
+    Maintenance › Publication › Publication hosts. The line reads *API v1 databases of this work
+    system*, and an empty one reads *none on this work system*.
 
 - **Restoring an archive now updates the records that depend on the restored ones.**
 
@@ -3244,7 +3330,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-27-indexation-grid-tool-mode`.
 
-??? note "Wire contract — 118 entries"
+??? note "Wire contract — 119 entries"
 
     - `WC-2026-11-27-implicit-section-ddo-own-mode`
     - `WC-2026-11-27-indexation-grid-tool-mode`
@@ -3364,6 +3450,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-11-30-tm-user-locator-int`
     - `WC-2026-11-30-update-code-run-readiness`
     - `WC-2026-11-30-write-door-membership`
+    - `WC-2026-12-01-publication-host-web-access-computed`
 
 ## 7.0.0-beta.9 — 2026-11-26
 
