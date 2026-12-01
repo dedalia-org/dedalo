@@ -308,7 +308,7 @@ export function leftLine(
  * The end of a run that left `needs_action` decisions (run.ts): each with its facts and commands
  * (redacted and sanitized like the report), then the one command that runs init again.
  */
-export function renderNeedsAction(items: readonly Item[], rerun: string): string[] {
+export function renderNeedsAction(items: readonly Item[], rerun: string | null): string[] {
   if (items.length === 0) return [];
   const lines = [`needs your action (${items.length}) — init cannot do these; do them, then run init again:`];
   for (const item of items) {
@@ -318,6 +318,7 @@ export function renderNeedsAction(items: readonly Item[], rerun: string): string
     for (const command of item.commands) lines.push(`      $ ${sanitizeLine(command)}`);
     lines.push(`      ${helpLine(item.id)}`);
   }
-  lines.push(`then re-run: ${sanitizeLine(rerun)}`);
+  // null: the caller says the re-run itself, once (run.ts prerequisiteStopLines).
+  if (rerun !== null) lines.push(`then re-run: ${sanitizeLine(rerun)}`);
   return lines;
 }

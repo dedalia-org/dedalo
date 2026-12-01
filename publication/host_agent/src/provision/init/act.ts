@@ -744,9 +744,14 @@ function accountProof(ctx: ActContext, plan: AdminProvisionRequest, password: st
 
 /** The unit of this server's MariaDB as systemd knows it (the first of its names that is loaded), else the package's own name. */
 function mariadbUnitHere(ctx: ActContext): string {
+  return mariadbUnitOn(ctx.exec);
+}
+
+/** The MariaDB unit systemd has on this server, under any of its names; MARIADB_UNIT when none answers. */
+export function mariadbUnitOn(exec: Pick<ActContext['exec'], 'unitShow'>): string {
   for (const name of MARIADB_UNIT_NAMES) {
     try {
-      const load = parseUnitShow(ctx.exec.unitShow(name).stdout).get('LoadState');
+      const load = parseUnitShow(exec.unitShow(name).stdout).get('LoadState');
       if (load !== undefined && load !== 'not-found') return name;
     } catch {
       // no answer for that name: the next one

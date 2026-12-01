@@ -89,7 +89,7 @@ import { DeclarationError, parseDeclaration } from '../schema';
 import { escapeSpec, REMOVABLE_SELINUX_TYPES } from '../selinux';
 import type { Sibling } from '../siblings';
 import type { ActContext, ActPorts, ActReport, OperatorAction, PortResult } from './act';
-import { cleanupAfterSuccess, executeItems, removeInstallerFapolicydRules, rerunEnvText, resumeOpen, sharedPin } from './act';
+import { cleanupAfterSuccess, executeItems, mariadbUnitOn, removeInstallerFapolicydRules, rerunEnvText, resumeOpen, sharedPin } from './act';
 import { ANSWER_KEPT_ITEM, ANSWER_STATED_ITEM, isKeptAnswer, keptAnswerDetail, keptAnswers, statedAnswerRecords, statedAnswers, withKeptAnswer } from './answers_kept';
 import type { PendingAnswers, PendingCollector, PendingIo, PendingRead } from './answers_pending';
 import { allConfirmed, confirmedAt, confirmedNow, forgetPending, keptDecision, keptLine, keptPrompter, newCollector, pendingIdentity, pendingOf, pendingPath, pendingRunTimes, readPending, runsPhrase, writePending } from './answers_pending';
@@ -109,6 +109,7 @@ import {
   EMPTY_BUNFIG_NAME,
   INVOCATION_NAME,
   KEPT_DIR_NAME,
+  MARIADB_SOCKET_CANDIDATES,
   MARIADB_TCP_PORT,
   RERUN_ENV_NAME,
   STAGE_DIR_NAME,
@@ -129,7 +130,7 @@ import type { Journal } from './journal';
 import { JOURNAL_NAME, openJournal } from './journal';
 import { decodeJournal, JournalFormatError, unfinished as unfinishedOf } from './journal_format';
 import type { SocketState } from './mariadb_prerequisite';
-import { asIfMariadbInstalled, MARIADB_ITEM } from './mariadb_prerequisite';
+import { asIfMariadbInstalled, MARIADB_ITEM, THIS_MACHINE_HOSTS } from './mariadb_prerequisite';
 import type { DeclaredPorts, ObserveFs } from './observe';
 import { hostObserveFs, observeDeclared, observeHostWide } from './observe';
 import {
@@ -627,9 +628,6 @@ function heldAccounts(world: InitWorld, layout: AgentLayout | null, declared: De
   return held === null ? {} : { [from]: { user: held.user, accepted: acceptedAt(world, socket, held) } };
 }
 
-/** The addresses that are this machine: a configuration naming one reads from a MariaDB of this server. */
-const THIS_MACHINE = new Set(['localhost', '127.0.0.1', '::1']);
-
 /**
  * Does an API configuration file ALREADY on this server read from a MariaDB of this machine (C11
  * S3#1)? Read by root, as the last screen reads it: a socket file, or localhost / 127.0.0.1 / ::1.
@@ -637,15 +635,20 @@ const THIS_MACHINE = new Set(['localhost', '127.0.0.1', '::1']);
  * last screen names it (heldConnection). Measured, so a converged instance whose MariaDB stopped
  * meets the same prerequisite as a first run — never "everything is already right".
  */
-function configuredHere(world: InitWorld, layout: AgentLayout | null, declared: DeclaredFacts | null): boolean {
-  if (layout === null || declared === null) return false;
-  return (['v2', 'v1'] as const).some(from => {
-    if (declared.apiConfig[from]?.exists !== true) return false;
+function configuredHere(world: InitWorld, layout: AgentLayout | null, declared: DeclaredFacts | null): 'socket' | 'tcp' | null {
+  if (layout === null || declared === null) return null;
+  const kinds = (['v2', 'v1'] as const).map(from => {
+    if (declared.apiConfig[from]?.exists !== true) return null;
     const read = apiConfigRead(world, layout, from);
-    if (read === null || !('text' in read)) return false;
+    if (read === null || !('text' in read)) return null;
     const connection = from === 'v2' ? readV2Connection(read.text, parseEnvFile, String(MARIADB_TCP_PORT)) : readV1Connection(read.text, String(MARIADB_TCP_PORT));
-    return connection !== null && (connection.socket !== null || THIS_MACHINE.has(connection.host));
+    if (connection === null) return null;
+    // A socket file: this machine's own MariaDB only at the distribution's own path (C11 review #7:
+    // a container's bind-mounted socket, or a path of its own, is not judged).
+    if (connection.socket !== null) return (MARIADB_SOCKET_CANDIDATES as readonly string[]).includes(connection.socket) ? 'socket' : null;
+    return THIS_MACHINE_HOSTS.has(connection.host) ? 'tcp' : null;
   });
+  return kinds.includes('socket') ? 'socket' : kinds.includes('tcp') ? 'tcp' : null;
 }
 
 function compute(world: InitWorld, inputs: Inputs, facts: HostFacts, answers: ReadonlyMap<string, string>): Computed {
@@ -1746,7 +1749,7 @@ function printFinalScreen(world: InitWorld, sinks: Sinks, computed: Computed, ar
       rerun,
       restartOwed: owedGroupRestart(history, computed),
     },
-    { probe: request => world.exec.publicProbe(request), grants: request => world.exec.mariadbShowGrants(request), databases: request => world.exec.mariadbShowDatabases(request), exists: path => world.fs.lstat(path) !== null },
+    { probe: request => world.exec.publicProbe(request), grants: request => world.exec.mariadbShowGrants(request), databases: request => world.exec.mariadbShowDatabases(request), exists: path => world.fs.lstat(path) !== null, mariadbUnit: () => mariadbUnitOn(world.exec) },
   );
   for (const lines of parts) {
     try {
@@ -2067,7 +2070,13 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     // the report listed them under "needs your decision" and its summary said "you decide", the
     // line before "kept from the run of …" answered them): the report shows what will happen.
     if (interactive) computed = await settleKept(world, inputs, computed, answers, prompter, pending.answers);
-    printReport(sinks, onceMariadbRuns(world, inputs, computed, answers), answers, world.prompter.interactive);
+    const reported = onceMariadbRuns(world, inputs, computed, answers);
+    printReport(sinks, reported, answers, world.prompter.interactive);
+    // What the report's list 4 SHOWED (each needs-action item with its commands): a prerequisite
+    // stop points at it, and prints what an answer brought after it (C11 review #1).
+    // By WHAT was shown, not only the id: an answer can change an item it brings back under the same
+    // id (host.web_version: "the apache version could not be read" → "nginx 1.12.2 is below 1.14").
+    const shownAction = new Set(world.prompter.interactive ? reported.filter(item => item.list === 'decision' && classifyDecision(item).kind === 'needs_action').map(shownAs) : []);
     if (interactive) {
       const before = new Map(answers);
       computed = await askDecisions(world, inputs, computed, answers, observe, unasked, prompter);
@@ -2106,7 +2115,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
       // prerequisite is done — the decisions, the confirmation, the values — never a kept answer.
       // Only for a terminal prerequisite stop: without one the open decisions are still open.
       const next = interactive && blockingAction.length > 0 ? await forecastNextRun(world, inputs, computed, answers, observe, pending.answers) : null;
-      stopBeforeAnything(sinks, { blockingOpen, blockingAction, needsAction, next, asked: interactive }, rerun());
+      stopBeforeAnything(sinks, { blockingOpen, blockingAction, needsAction, next, asked: interactive, shownAction }, rerun());
     }
     // A blocking item answered `manual` holds back what runs after it, exactly as an open decision does.
     const heldBack = heldBackByManual(resolution.acts, resolution.manual, computed.items);
@@ -2387,6 +2396,8 @@ interface StopFacts {
    * confirmation and the database names were).
    */
   readonly next: { readonly questions: readonly string[] } | { readonly unknown: string } | null;
+  /** What the printed report's list 4 showed, each item as `shownAs` (C11 review #1). */
+  readonly shownAction: ReadonlySet<string>;
   /** A terminal run: the open decisions were left unasked by the stop, never declined. */
   readonly asked: boolean;
 }
@@ -2403,19 +2414,29 @@ interface StopFacts {
 function stopBeforeAnything(sinks: Sinks, stop: StopFacts, rerun: string): never {
   const prerequisite = stop.blockingAction.length > 0;
   // A prerequisite stop: the report's "needs your action" (list 4), printed just above, shows each
-  // with its commands — said once (C11 S2#5: the items twice, the command twice). The refusal
-  // names them and gives the command once.
+  // with its commands — said once (C11 S2#5: the items twice, the command twice). One an ANSWER
+  // brought (the recompute after host.web=nginx adds host.web_version) was never in that report:
+  // it is printed here, with its commands (C11 review #1). The refusal gives the re-run once.
   if (!prerequisite) for (const line of renderNeedsAction(stop.needsAction, rerun)) sinks.out(line);
+  else for (const line of renderNeedsAction(stop.blockingAction.filter(item => !stop.shownAction.has(shownAs(item))), null)) sinks.out(line);
   // A prerequisite stop is about an ACTION: its help entry is refused.action, never the decision's (C9 S4 F7).
   throw prerequisite ? refuse('refused.action', ...prerequisiteStopLines(stop, rerun)) : refuse('refused.decision', ...openDecisionLines(stop.blockingOpen, rerun));
 }
+
+/** An item as the report shows it to the operator: its id, title, facts and commands. */
+function shownAs(item: Item): string {
+  return JSON.stringify([item.id, item.title, item.facts, item.commands]);
+}
+
+/** The prerequisite stop's own words after the titles: the doc quotes them (operator_doc gate reads THIS constant). */
+export const PREREQUISITE_STOP_TAIL = 'do them (their commands are above, under "needs your action"), then run init again:';
 
 /** The refusal of a prerequisite stop: on a terminal the open decisions come NEXT (unasked), without one they are still open. */
 function prerequisiteStopLines(stop: StopFacts, rerun: string): string[] {
   return [
     ...openDecisionLines(stop.asked ? [] : stop.blockingOpen, rerun),
     ...forecastLines(stop.next),
-    `provision init: these need your action before anything is done: ${titles(stop.blockingAction)} — do them (their commands are above, under "needs your action"), then run init again:`,
+    `provision init: these need your action before anything is done: ${titles(stop.blockingAction)} — ${PREREQUISITE_STOP_TAIL}`,
     `then re-run: ${rerun}`,
   ];
 }

@@ -20,6 +20,7 @@ import {
 	readOnlyAccountStatements,
 } from '../../publication/host_agent/src/provision/init/api_config';
 import { INIT_FLAGS } from '../../publication/host_agent/src/provision/init/args';
+import { PREREQUISITE_STOP_TAIL } from '../../publication/host_agent/src/provision/init/run';
 import {
 	ITEM_ID_FAMILIES,
 	ITEM_IDS,
@@ -414,7 +415,9 @@ describe('the guided install (provision init) states what the code does', () => 
 		const init = readFileSync(join(repoRoot, 'docs/install/publication_host_init.md'), 'utf8');
 		expect(init).toMatch(/It is shown under \*answered already — not\s+asked\*/);
 		expect(init).not.toContain('do them (the commands are above), then:');
-		expect(init).toMatch(/do them \(their commands are above, under "needs\s+your action"\), then run init again:\*, followed by `then re-run:`/);
+		// C11 review #5: the run's OWN words (one constant, also asserted on the run's screen in
+		// init_run.test.ts), never a second spelling of them here.
+		expect(init.replace(/\s+/g, ' ')).toContain(`${PREREQUISITE_STOP_TAIL}*, followed by \`then re-run:\``);
 	});
 
 	// C11 S3#5: the live question shows the change with it (tty.ts choose → decisionLines + itemShownLines).

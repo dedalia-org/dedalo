@@ -581,7 +581,7 @@ function mariadbItems(env: Env, install: (packages: string) => string): Compared
     v2Configured: declared?.apiConfig.v2?.exists === true,
     v1Pending: layout?.v1 != null && declared?.apiConfig.v1?.exists !== true,
     v1OverNetwork: env.answers.get('api_config.v1_db_transport') === 'tcp',
-    configuredHere: env.ctx.account?.configuredHere === true,
+    configuredHere: env.ctx.account?.configuredHere ?? null,
   });
   if (missing === null) return [];
   if (env.answers.get(MARIADB_ITEM) === MARIADB_ELSEWHERE) {
@@ -591,7 +591,7 @@ function mariadbItems(env: Env, install: (packages: string) => string): Compared
   const { title, found, command } = missing === 'absent' ? mariadbAbsent(install) : mariadbStopped(facts.mariadb.serverUnit ?? MARIADB_UNIT);
   // C11 S3#1: an instance already configured against this MariaDB is not "already right" while it
   // is gone — said as such, beside what was measured of the server itself.
-  const configured = env.ctx.account?.configuredHere === true ? [MARIADB_CONFIGURED_FACT] : [];
+  const configured = (env.ctx.account?.configuredHere ?? null) !== null ? [MARIADB_CONFIGURED_FACT] : [];
   return [blocked(MARIADB_ITEM, 'host', title, [found, ...configured, elsewhere], [command], { options: [BY_HAND_ONLY_STOP, MARIADB_ELSEWHERE_OPTION], why: mariadbWhy(missing, configured.length > 0) })];
 }
 

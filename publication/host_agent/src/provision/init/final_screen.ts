@@ -32,6 +32,7 @@ import type { DatabasesVerdict, GrantsVerdict } from './grants';
 import { databasesLines, grantsLines, judgeDatabases, judgeGrants } from './grants';
 import type { ProbeAnswer, ProbeContext, ProbeVerdict } from './public_probe';
 import { certificateRefused, connectionRefused, judgeProbe, readProbe } from './public_probe';
+import { THIS_MACHINE_HOSTS } from './mariadb_prerequisite';
 import type { Vhost } from './types';
 
 /* ── where the request is sent ───────────────────────────────────────────────────── */
@@ -348,6 +349,8 @@ export interface FinalScreenPorts {
 	readonly databases: (request: GrantsRequest) => ExecResult;
 	/** lstat, never followed: is a path there? */
 	readonly exists: (path: string) => boolean;
+	/** The MariaDB unit of this server (act.ts mariadbUnitOn), asked only when an account's MariaDB here was not reached. */
+	readonly mariadbUnit?: () => string;
 }
 
 /** An API configuration file whose account the last screen could not check, and why. */
@@ -386,7 +389,7 @@ function accountVerdicts(account: GrantsAccount, ports: FinalScreenPorts): Accou
 	return {
 		user: account.request.user,
 		// Not reached: whether the start command is this server's (the account's socket file or localhost).
-		verdict: verdict.kind === 'note' && verdict.notReached === true ? { ...verdict, here: connectsHere(account.request) } : verdict,
+		verdict: verdict.kind === 'note' && verdict.notReached === true ? notReachedAt(verdict, account.request, ports) : verdict,
 		databases:
 			answered.code === 0
 				? judgeDatabases(ports.databases(account.request), answered, account.databases)
@@ -395,9 +398,15 @@ function accountVerdicts(account: GrantsAccount, ports: FinalScreenPorts): Accou
 	};
 }
 
-/** The account connects to this machine: a socket file, or localhost / 127.0.0.1 / ::1. */
+/** The account connects to this machine: a socket file, or one of its addresses (THIS_MACHINE_HOSTS). */
 function connectsHere(request: GrantsRequest): boolean {
-	return request.socket !== null || ['localhost', '127.0.0.1', '::1'].includes(request.host);
+	return request.socket !== null || THIS_MACHINE_HOSTS.has(request.host);
+}
+
+/** A MariaDB not reached: here (with the unit to start) or elsewhere. */
+function notReachedAt(verdict: GrantsVerdict & { kind: 'note' }, request: GrantsRequest, ports: FinalScreenPorts): GrantsVerdict {
+	if (!connectsHere(request)) return { ...verdict, here: false };
+	return { ...verdict, here: true, ...(ports.mariadbUnit === undefined ? {} : { unit: ports.mariadbUnit() }) };
 }
 
 /** The screen of a converged run: what is installed, the fetches, the grants. */

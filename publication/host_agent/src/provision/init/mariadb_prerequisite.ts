@@ -20,6 +20,9 @@
 import { MARIADB_SOCKET_CANDIDATES } from './constants';
 import type { HostFacts } from './types';
 
+/** The addresses that are this machine: a configuration naming one reads from this server. */
+export const THIS_MACHINE_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '::1']);
+
 /** The decision's id, and the answer that says MariaDB is on another machine (`--decide host.mariadb=elsewhere`). */
 export const MARIADB_ITEM = 'host.mariadb';
 export const MARIADB_ELSEWHERE = 'elsewhere';
@@ -35,9 +38,11 @@ export interface MariadbNeed {
 	/**
 	 * A configuration file already on this server reads from a MariaDB of this machine (run.ts
 	 * configuredHere, C11 S3#1): a converged instance whose MariaDB stopped is not "already right" —
-	 * its APIs answer 503 until MariaDB runs again.
+	 * its APIs answer 503 until MariaDB runs again. `socket`: through the distribution's own socket
+	 * path (MARIADB_SOCKET_CANDIDATES); `tcp`: to one of THIS_MACHINE_HOSTS. Any other socket file (a
+	 * container's, bind-mounted; a path of its own) is not judged: null (C11 review #7).
 	 */
-	readonly configuredHere?: boolean;
+	readonly configuredHere?: 'socket' | 'tcp' | null;
 }
 
 /**
@@ -52,7 +57,13 @@ export function mariadbMissing(
 ): 'absent' | 'stopped' | null {
 	if (mariadb.server === undefined) return null;
 	const writesOne = !need.v2Configured || (need.v1Pending && !need.v1OverNetwork);
-	return writesOne || need.configuredHere === true ? mariadb.server : null;
+	if (writesOne) return mariadb.server;
+	// Configured here (C11 review #7): the packaged socket path says this machine's own MariaDB —
+	// absent (uninstalled since) or stopped. An address of this machine may be a container's
+	// published port: judged only when a local unit exists and is stopped.
+	if (need.configuredHere === 'socket') return mariadb.server;
+	if (need.configuredHere === 'tcp' && mariadb.server === 'stopped') return mariadb.server;
+	return null;
 }
 
 /** The socket file the distribution's own package uses: RHEL-family keeps it under /var/lib/mysql. */

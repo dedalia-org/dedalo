@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import { parseEnvFile } from '../src/env_file';
 import { adminProvisionStatements } from '../src/exec';
 import type { ExecResult } from '../src/provision/exec_contract';
-import { accountDoneLine } from '../src/provision/init/act';
+import { accountDoneLine, accountUndo } from '../src/provision/init/act';
 import {
 	GENERATED_PASSWORD_ALPHABET,
 	GENERATED_PASSWORD_CLASSES,
@@ -358,6 +358,26 @@ describe('the account a configuration file already on this server holds', () => 
 });
 
 /** C8 S1 F3 / S2 F6 / S3 F5: `[done] api_config.database_account: done` named nothing it created. */
+// C11 review #2: "never a DROP of what init did not create" — the undo of a stopped run takes back
+// only a database absent before this run and an account created now. An operator abandoning the
+// install runs these lines: one too many drops published data or an account init never made.
+describe('accountUndo: only what this run created', () => {
+	const plan = { socket: '/run/mysqld/mysqld.sock', databases: ['web_museo', 'web_shop'], user: 'museo_ro', hosts: ['localhost', '127.0.0.1'], account: 'create' as const };
+	const drop = (statement: string) => `mariadb --socket=/run/mysqld/mysqld.sock -e "${statement}"`;
+	const dropDb = (name: string) => `mariadb --socket=/run/mysqld/mysqld.sock -e 'DROP DATABASE \`${name}\`'`;
+	test('a database there before is never dropped; one absent before is', () => {
+		expect(accountUndo(plan, ['web_museo'])).toEqual([dropDb('web_shop'), drop("DROP USER 'museo_ro'@'localhost'"), drop("DROP USER 'museo_ro'@'127.0.0.1'")]);
+		expect(accountUndo(plan, ['web_museo', 'web_shop']).some(line => line.includes('DROP DATABASE'))).toBe(false);
+	});
+	test('a before-state unknown (MariaDB did not answer) drops no database', () => {
+		expect(accountUndo(plan, null).some(line => line.includes('DROP DATABASE'))).toBe(false);
+	});
+	test('a kept or re-passworded account is never dropped; a created one, once per host', () => {
+		for (const account of ['keep', 'reset'] as const) expect(accountUndo({ ...plan, account }, ['web_museo', 'web_shop'])).toEqual([]);
+		expect(accountUndo(plan, ['web_museo', 'web_shop'])).toEqual([drop("DROP USER 'museo_ro'@'localhost'"), drop("DROP USER 'museo_ro'@'127.0.0.1'")]);
+	});
+});
+
 describe('accountDoneLine: what the step did, by name', () => {
 	const plan = {
 		databases: ['web_museo', 'web_shop'],

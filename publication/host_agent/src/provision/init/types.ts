@@ -572,7 +572,7 @@ export interface AccountKnown {
    * request, written by this run or not (C11 S3#1). False when no such file was read — never
    * guessed from a file init could not read.
    */
-  readonly configuredHere?: boolean;
+  readonly configuredHere?: 'socket' | 'tcp' | null;
 }
 export interface HeldAccount {
   readonly user: string;

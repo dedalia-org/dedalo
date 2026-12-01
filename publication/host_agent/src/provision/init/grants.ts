@@ -367,7 +367,7 @@ export type GrantsVerdict =
 	 * account connects to this machine (its socket file, or localhost), so the start command is this
 	 * server's.
 	 */
-	| { readonly kind: 'note'; readonly reason: string; readonly notReached?: true; readonly here?: boolean };
+	| { readonly kind: 'note'; readonly reason: string; readonly notReached?: true; readonly here?: boolean; readonly unit?: string };
 
 /**
  * The client's errors that say MariaDB was NOT REACHED — nothing was sent to it, nothing refused
@@ -431,7 +431,8 @@ export function grantsLines(user: string, verdict: GrantsVerdict): string[] {
 	if (verdict.kind === 'read_only')
 		return [`the MariaDB account ${user} can only read (SELECT): as it should be`];
 	if (verdict.kind === 'note' && verdict.notReached === true) {
-		const start = verdict.here === true ? `Start it — systemctl start ${MARIADB_UNIT} — then run init again` : 'Once it answers there, run init again';
+		// The unit systemd has on this server (C11 review #6: `mysql`/`mysqld` hosts), MARIADB_UNIT when unknown.
+		const start = verdict.here === true ? `Start it — systemctl start ${verdict.unit ?? MARIADB_UNIT} — then run init again` : 'Once it answers there, run init again';
 		return [
 			`the MariaDB account ${user} was not checked: ${verdict.reason}, so nothing was asked of the account — MariaDB is not running there, or cannot be reached. ${start}: it checks the account then.`,
 		];

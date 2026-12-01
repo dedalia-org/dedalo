@@ -12,6 +12,7 @@
 import { FakeStopSignals } from './support/fake_stop_signals';
 import { INIT_HANDOVER_NAME, INIT_RULE_KEPT_NAME } from '../src/provision/init/handover';
 import { STOP_SIGNALS } from '../src/provision/init/stop_signals';
+import { MARIADB_CONFIGURED_FACT } from '../src/provision/init/compare';
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -37,6 +38,7 @@ import {
   footgunProblems,
   INTERRUPTED_ITEM,
   initHostDeps,
+  PREREQUISITE_STOP_TAIL,
   productionWorld,
   invocationLine,
   rerunCommand,
@@ -1041,6 +1043,11 @@ describe('case 5: a failing configtest restores, (Debian) disables the modules i
     expect(after.some(call => call.startsWith('reload '))).toBe(false);
     expect(w.host.apacheMods.has('rewrite')).toBe(false);
     expect(journalText(w)).toContain('"item":"web.modules","phase":"rolled_back"');
+    // C11 review #8: the cause of THIS branch (fails only with init's change), the configtest's own words under it.
+    const at = w.err.findIndex(line => line.startsWith('[rolled_back] web.modules: '));
+    expect(w.err[at]).toContain('nothing was reloaded: it fails with this change and passes without it');
+    expect(w.err[at]).not.toContain('already broken before this change');
+    expect(w.err.slice(at + 1, at + 3)).toEqual(["    the web server's configuration test said:", '      syntax error']);
   });
 
   test('el: the vhost transaction restores the file and never runs a2dismod', async () => {
@@ -1519,6 +1526,26 @@ describe('case 17b: apache2 and nginx both installed (measured: Ubuntu 24.04 kee
     expect(w.out.join('\n')).toMatch(/both apache and nginx are installed/);
     expect(w.out.some((line) => /^ {6}\d\) nginx \(recommended\)$/.test(line))).toBe(true);
     expect(declared(w).web).toMatchObject({ server: 'nginx', unit: 'nginx' });
+  });
+
+  // C11 review #1 (regression from 369d2fea22): a prerequisite stop pointed at "their commands
+  // above, under needs your action", but the report was printed BEFORE the answers: host.web=nginx
+  // brought host.web_version (nginx below its floor) afterwards, and its command was printed nowhere.
+  test('C11 review #1: a prerequisite an answer brought (nginx below its floor) is printed at the stop, with its command', async () => {
+    const w = bothWorld(true);
+    w.host.outputs.set(`web -v ${w.profile.dumpBin}`, { code: 0, stdout: '', stderr: 'nginx version: nginx/1.12.2\n' });
+    useOperator(w, { 'host.web': 'nginx' });
+    expect(await init(w, firstRun(w))).toBe(EXIT.REFUSED);
+    const reportEnd = w.out.findIndex(line => line.startsWith('provision init: ') && !line.startsWith('provision init: with your answers'));
+    // not in the report printed before the answer (there, the same item said apache's version was unread)…
+    expect(w.out.slice(0, reportEnd).some(line => line.includes('nginx 1.12.2 is below'))).toBe(false);
+    expect(w.out.slice(0, reportEnd).some(line => line.includes('the apache version could not be read'))).toBe(true);
+    // …so the stop prints it, with its command, once; and the refusal names it, the re-run once
+    const all = [...w.out, ...w.err];
+    expect(all.filter(line => line === '      $ apt install nginx')).toHaveLength(1);
+    expect(all.some(line => line.includes('nginx 1.12.2 is below 1.14'))).toBe(true);
+    expect(w.err.find(line => line.includes('these need your action before anything is done: '))).toBe(`provision init: these need your action before anything is done: web server version — ${PREREQUISITE_STOP_TAIL}`);
+    expect(all.filter(line => line.startsWith('then re-run: '))).toHaveLength(1);
   });
 
   test('both running: the answer to host.web is OBSERVED again (its vhost, its binaries), not only declared', async () => {
@@ -2415,6 +2442,36 @@ describe('the kit install.sh was given: offered for removal once the install con
       expect(w.host.lstat(INIT_RULES)).toBeNull();
       expect(loadsAfterRemoval(w)).toBe(true);
       expect(w.out).toContain(WITHDRAWN);
+    });
+
+    // Beta9 on c9f663f151 (S3): the happy path's own removal failing (EROFS) is the end's attempt —
+    // the run's `finally` neither tries it again nor says it a second time after FAILED.
+    test('a converged, uninterrupted run whose rule removal fails: ONE attempt, FAILED with the cause, no second "could not be removed" after it', async () => {
+      const w = staged();
+      const io = w.world.io;
+      let attempts = 0;
+      (w.world as { io: InitWorld['io'] }).io = new Proxy(io, {
+        get(target, name: string) {
+          if (name === 'removeOperatorFile') {
+            return (path: string, digest: string) => {
+              if (path === INIT_RULES) {
+                attempts += 1;
+                throw new Error('EROFS: read-only file system');
+              }
+              return target.removeOperatorFile(path, digest);
+            };
+          }
+          const value = Reflect.get(target, name);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      expect(await init(w, firstRun(w, DRAFT, kitArgs()))).toBe(EXIT.FAILED);
+      expect(w.out).toContain("provision init: instance 'test' converged"); // the subject: the happy path reached its end
+      expect(attempts).toBe(1);
+      const failedAt = w.err.findIndex(line => line.startsWith('provision init: FAILED: '));
+      expect(w.err[failedAt]).toContain('EROFS: read-only file system');
+      expect(w.err.slice(failedAt + 1).filter(line => line.includes('could not be removed'))).toEqual([]);
+      expect(w.err.filter(line => line.includes('could not be removed'))).toHaveLength(0);
     });
 
     test('a withdrawal that itself fails on the way out never replaces what ended the run: 130 stays 130, and the file and the command are named', async () => {
@@ -3387,6 +3444,96 @@ describe('init creates the databases and the read-only account itself, where it 
     w.prompter = scriptedPrompter({ interactive: false });
     expect(await init(w, ['test', '--yes'])).toBe(EXIT.OK);
     expect(w.out.join('\n')).not.toContain('MariaDB is not running');
+  });
+
+  // C11 review #3/#7/#10: WHERE the APIs' configuration reads MariaDB decides — measured from the
+  // files, both ways. A converged host, then the configuration repointed and MariaDB taken away.
+  async function convergedThen(mariadb: 'stopped' | 'absent', socket: string | null, host: string): Promise<World> {
+    const w = adminHost();
+    operate(w);
+    expect(await init(w, firstRun(w, DRAFTED))).toBe(EXIT.OK);
+    const v2 = join(w.layout.state.apis.v2.shared, 'v2.env');
+    const v2Text = (w.host.body(v2) ?? '').replace(/^DB_SOCKET=.*$/m, `DB_SOCKET=${socket === null ? "''" : `'${socket}'`}`).replace(/^DB_HOST=.*$/m, `DB_HOST='${host}'`);
+    (w.host.entries.get(v2) as { body: string }).body = v2Text;
+    if (w.layout.v1 !== null) {
+      const v1 = join(w.layout.v1.dirs.shared, 'server_config_api.php');
+      const v1Text = (w.host.body(v1) ?? '')
+        .replace(/^.*'MYSQL_DEDALO_SOCKET_CONN'.*$/m, socket === null ? '' : `define('MYSQL_DEDALO_SOCKET_CONN', '${socket}');`)
+        .replace(/^(\s*define\(\s*'MYSQL_DEDALO_HOSTNAME_CONN'\s*,\s*)'[^']*'/m, `$1'${host}'`);
+      (w.host.entries.get(v1) as { body: string }).body = v1Text;
+    }
+    for (const path of [...w.host.entries.keys()]) if (path.endsWith('.sock') && path.includes('mysql')) w.host.entries.delete(path);
+    w.host.mariadbModel = null;
+    if (mariadb === 'absent') w.host.unitProps.delete('mariadb');
+    else w.host.unitProps.set('mariadb', { LoadState: 'loaded', ActiveState: 'inactive' });
+    w.out.length = 0;
+    w.err.length = 0;
+    rerunMode(w);
+    w.prompter = scriptedPrompter({});
+    return w;
+  }
+  const said = (w: World) => [...w.out, ...w.err].join('\n');
+
+  test('C11 review #3: the configuration reads a MariaDB on another machine — a stopped local unit is not its MariaDB: no host.mariadb stop', async () => {
+    const w = await convergedThen('stopped', null, 'db.example.org');
+    await init(w, ['test']);
+    expect(said(w)).not.toContain('MariaDB is not running on this server');
+    expect(said(w)).not.toContain(MARIADB_CONFIGURED_FACT);
+  });
+
+  test('C11 review #3 control: the configuration reads 127.0.0.1 and the local unit is stopped — the stop', async () => {
+    const w = await convergedThen('stopped', null, '127.0.0.1');
+    expect(await init(w, ['test'])).toBe(EXIT.REFUSED);
+    expect(said(w)).toContain('MariaDB is not running on this server');
+    expect(said(w)).toContain(MARIADB_CONFIGURED_FACT);
+  });
+
+  test('C11 review #7: a socket file of its own (a container\'s, bind-mounted) and no MariaDB installed — not judged: no "install MariaDB" stop', async () => {
+    const w = await convergedThen('absent', '/srv/db/mysqld.sock', 'localhost');
+    await init(w, ['test']);
+    expect(said(w)).not.toContain('MariaDB is not installed on this server');
+    expect(said(w)).not.toContain(MARIADB_CONFIGURED_FACT);
+  });
+
+  test('C11 review #7: an address of this machine over TCP and no MariaDB installed (a container\'s published port) — not judged: no "install MariaDB" stop', async () => {
+    const w = await convergedThen('absent', null, '127.0.0.1');
+    await init(w, ['test']);
+    expect(said(w)).not.toContain('MariaDB is not installed on this server');
+    expect(said(w)).not.toContain(MARIADB_CONFIGURED_FACT);
+  });
+
+  // C11 review #4/#9: the stop's forecast is the census, run on the stop path — a census that
+  // throws must cost one line, never the stop screen; a next run that asks nothing says so.
+  test('C11 review #4/#9: a census that throws while forecasting — the stop still printed, ONE "could not be listed" line, then re-run', async () => {
+    const w = await convergedThen('stopped', null, '127.0.0.1');
+    const lstat = w.world.fs.lstat.bind(w.world.fs);
+    // Only the forecast's census (nextRunQuestions on the stack) meets the failing read.
+    (w.world.fs as { lstat: typeof lstat }).lstat = (path: string) => {
+      if ((new Error().stack ?? '').includes('nextRunQuestions')) throw new Error('EIO: the census read failed\nsecond line');
+      return lstat(path);
+    };
+    expect(await init(w, ['test'])).toBe(EXIT.REFUSED);
+    expect(said(w)).toContain('MariaDB is not running on this server');
+    const unknown = [...w.out, ...w.err].filter(line => line.includes('could not be listed'));
+    expect(unknown).toEqual(['provision init: what the next run asks could not be listed (EIO: the census read failed): --questions lists it once these are done']);
+    expect(said(w)).not.toContain('init asks nothing more');
+    expect(w.err.filter(line => line.startsWith('then re-run: '))).toHaveLength(1);
+  });
+
+  test('C11 review #4/#9: a stop whose next run asks nothing — "init asks nothing more", never an empty "asks about:"', async () => {
+    const w = await convergedThen('stopped', null, '127.0.0.1');
+    expect(await init(w, ['test'])).toBe(EXIT.REFUSED);
+    expect([...w.out, ...w.err].filter(line => line.startsWith('provision init: once these are done, init asks'))).toEqual(['provision init: once these are done, init asks nothing more']);
+  });
+
+  test('C11 review #10: the distribution\'s socket configured and MariaDB uninstalled since — the stop, with the absent-and-configured Why', async () => {
+    const w = await convergedThen('absent', '/run/mysqld/mysqld.sock', 'localhost');
+    expect(await init(w, ['test'])).toBe(EXIT.REFUSED);
+    expect(said(w)).not.toContain('everything is already right');
+    expect(said(w)).toContain('MariaDB is not installed on this server');
+    expect(said(w)).toContain(MARIADB_CONFIGURED_FACT);
+    expect(said(w)).toContain('$ apt install mariadb-server');
+    expect(said(w)).toContain('are configured to read the published data from a MariaDB of this server, and none is installed now');
   });
 
   // C10 S2/S3 F1 (Debian 13, Ubuntu 26), END TO END on the modelled working directory: each run
@@ -4368,6 +4515,18 @@ describe('P4: the last screen — the end is proved from outside', () => {
       expect(w.out).toContain('the MariaDB account web_user was not checked: MariaDB does not answer where the API configuration says it is, so nothing was asked of the account — MariaDB is not running there, or cannot be reached. Start it — systemctl start mariadb — then run init again: it checks the account then.');
       expect(w.out.join('\n')).not.toContain('Nothing is wrong with the install');
       expect(w.out.join('\n')).not.toContain('once the account exists');
+    });
+
+    // C11 review #6: the last screen's start command is the unit THIS server has ('mysql' here), as the run's own failure line says it.
+    test("MariaDB not reached at the last screen on a host whose MariaDB unit is 'mysql': 'systemctl start mysql', never mariadb", async () => {
+      const w = localMariadb();
+      const active = w.host.unitProps.get('mariadb') ?? { LoadState: 'loaded', ActiveState: 'active' };
+      w.host.unitProps.delete('mariadb');
+      w.host.unitProps.set('mysql', active);
+      w.host.grantsResult = { code: 1, stdout: '', stderr: "ERROR 2002 (HY000): Can't connect to local server through socket" };
+      await converged(w);
+      expect(w.out).toContain('the MariaDB account web_user was not checked: MariaDB does not answer where the API configuration says it is, so nothing was asked of the account — MariaDB is not running there, or cannot be reached. Start it — systemctl start mysql — then run init again: it checks the account then.');
+      expect(w.out.join('\n')).not.toContain('systemctl start mariadb');
     });
 
     test('a different account for v1 is checked too — and again by a run that writes no API configuration (C8 S1 F4: read from the files on this server)', async () => {
