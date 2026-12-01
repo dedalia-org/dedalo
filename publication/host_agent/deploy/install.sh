@@ -464,6 +464,20 @@ probe_timed_out() {
   [ "$1" -eq 124 ] || [ "$1" -eq 137 ]
 }
 
+# fapolicyd_read_known <bun> <entry> <bunfig> [<loaded file>]: fapolicyd_reads on the installing
+# paths — 0 allowed, 1 denied. A probe stopped by its bound is neither (checkpoint review
+# 071c84322e-bb6fea9c8c #3): the run ends saying the read is NOT confirmed, before any restart or
+# rule file a denial would bring. <loaded file>: the rule file just loaded, named in that line.
+fapolicyd_read_known() {
+  fapolicyd_reads "$1" "$2" "$3"
+  _probe_rc=$?
+  [ "$_probe_rc" -ne 0 ] || return 0
+  probe_timed_out "$_probe_rc" || return 1
+  [ -z "$4" ] ||
+    die "whether fapolicyd lets $1 read the code it runs ($2) with $4 loaded is NOT confirmed: the check did not answer within $PROBE_S s — read why: systemctl status fapolicyd; ausearch -m fanotify -ts recent; then run install.sh again"
+  die "whether fapolicyd lets $1 read the code it runs ($2) is NOT confirmed: the check did not answer within $PROBE_S s. fapolicyd and its rules were not touched — read why: systemctl status fapolicyd; ausearch -m fanotify -ts recent; then run install.sh again"
+}
+
 # questions_fapolicyd_load <want> <bun> <entry> <bunfig>: --questions has the running fapolicyd
 # read rules.d WITHOUT restarting it (C10 S4 F1: two restarts, MainPID changed, for a run that
 # changes nothing): `fagenrules --load` compiles rules.d and signals the daemon, which rereads its
@@ -571,7 +585,7 @@ installed_bun_gate() {
   [ -z "$Q_ARMED" ] ||
     die "fapolicyd has not loaded $_own (the rule file of this instance), so the installed Bun cannot run; loading it changes this host, which --questions never does: run install.sh without --questions once (it loads the file), then ask again"
   fapolicyd_restart || die "fapolicyd did not restart (within ${FAPOLICYD_RESTART_LIMIT} s) to load $_own — read why: systemctl status fapolicyd; fagenrules --check"
-  fapolicyd_reads "$1" "$2" "$3" ||
+  fapolicyd_read_known "$1" "$2" "$3" "$_own" ||
     die "fapolicyd still denies $1 the code it runs ($2) with $_own loaded: a rule read before it decides (the first rule that matches wins), or the file is of an older version — run install.sh again with the kit (--kit, or --source). See which rule decided: ausearch -m fanotify -ts recent; fapolicyd-cli --list"
   printf 'fapolicyd is running and had not loaded %s (the rule file of this instance): restarted fapolicyd to load it\n' "$_own"
 }
@@ -589,7 +603,7 @@ installed_bun_gate() {
 # installed_bun_gate.
 fapolicyd_gate() {
   fapolicyd_active || return 0
-  fapolicyd_reads "$1" "$2" "$3" && return 0
+  fapolicyd_read_known "$1" "$2" "$3" && return 0
   _runtime=$(dirname "$1")
   if [ "$_runtime" != "$5/bun" ]; then
     installed_bun_gate "$1" "$2" "$3" "$4"
@@ -623,7 +637,7 @@ fapolicyd_gate() {
   else
     fapolicyd_restart || die "fapolicyd did not restart (within ${FAPOLICYD_RESTART_LIMIT} s) with $_file — read why: systemctl status fapolicyd; fagenrules --check"
   fi
-  fapolicyd_reads "$1" "$2" "$3" ||
+  fapolicyd_read_known "$1" "$2" "$3" "$_file" ||
     die "fapolicyd still denies $1 the code it runs ($2) with $_file loaded: a rule read before it decides (the first rule that matches wins). See which: ausearch -m fanotify -ts recent; fapolicyd-cli --list"
   if [ -n "$Q_ARMED" ] && [ "$FAPOLICYD_LOAD" = reload ]; then
     printf 'fapolicyd is running: wrote %s (the staged Bun may run and read, by directory: no trust entry) and had fapolicyd read it without a restart (fagenrules --load); --questions puts the rules back as they were, and has fapolicyd read them again, when it ends\n' "$_file"

@@ -595,6 +595,11 @@ already guarded by one fact, and deleting v1 deletes those branches.
   `systemctl try-restart fapolicyd` is bounded as the work system's installer bounds it
   (`timeout --foreground FAPOLICYD_RESTART_LIMIT`, 300 s, the same value and reason): a restart
   that does not finish is NOT confirmed — the setup stops, the undo says so with the remedy.
+  The INSTALLING paths read a probe the same way (checkpoint review 071c84322e-bb6fea9c8c #3,
+  `fapolicyd_read_known`): a timed-out probe is NOT confirmed, never "still denies" — at the
+  first probe the run stops before any rule file or restart; after a load it names the file
+  loaded. A restart that does not finish there stops the run with "did not restart (within N s)";
+  the staged Bun's init rule file then stays, as after any stop before init (init removes it).
 - **A run that did not converge keeps its answers (owner decision 2026-11-30, "Yes, keep
   them").** `init/answers_pending.ts`: once a terminal run confirmed its plan, its ACTING,
   NON-SECRET answers — decisions answered at the terminal with an option that is not `manual`

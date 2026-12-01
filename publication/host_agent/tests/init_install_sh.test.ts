@@ -20,7 +20,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { scratchDir } from '../../../test/helpers/scratch_dir';
 import { BUN_ASSETS } from '../src/provision/exec_contract';
 import { INIT_FLAGS } from '../src/provision/init/args';
@@ -1170,6 +1170,94 @@ describe('install.sh fapolicyd_gate', () => {
       expect(failed.err).toContain('fapolicyd did not restart (within 300 s) to load');
       noInitRule();
     });
+  });
+
+  // Checkpoint review #3/#5: every probe (PROBE_S, 1 s here) and every restart (FAPOLICYD_RESTART_LIMIT,
+  // 2 s here) on the INSTALLING paths is bounded, and a bound that is hit is "NOT confirmed" — never
+  // read as denied (no restart, no rule written for a probe nobody answered, no "still denies").
+  describe('bounded: a probe or a restart that never answers', () => {
+    const installedDir = join(dir, 'installed_bounded');
+    const installed = join(installedDir, 'bun');
+    const restartedFlag = join(dir, 'restarted');
+    const instanceFile = join(rules, `${FAPOLICYD_RULES_PREFIX}${fapolicydRulesName('museum_org')}.rules`);
+    /** probe: hangs | deniedThenHangs (denied until a restart, then never answers); restart: loads | hangs. */
+    function bounded(target: string, probe: 'hangs' | 'deniedThenHangs' | 'deniedThenAllowed', restart: 'loads' | 'hangs') {
+      rmSync(calls, { force: true });
+      rmSync(restartedFlag, { force: true });
+      mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+      writeFileSync(
+        join(shims, 'systemctl'),
+        `#!/bin/sh\necho "$*" >> ${calls}\n[ "$*" = 'is-active --quiet fapolicyd' ] && exit 0\nif [ "$*" = 'try-restart fapolicyd' ]; then ${restart === 'hangs' ? 'exec sleep 600' : `: > ${restartedFlag}; exit 0`}; fi\nexit 1\n`,
+      );
+      chmodSync(join(shims, 'systemctl'), 0o755);
+      const after = probe === 'deniedThenAllowed' ? 'exit 0' : 'exec sleep 600';
+      writeFileSync(target, probe === 'hangs' ? '#!/bin/sh\nexec sleep 600\n' : `#!/bin/sh\n[ -e ${restartedFlag} ] && ${after}\nexit 1\n`);
+      chmodSync(target, 0o755);
+      const started = Date.now();
+      const run = spawnSync(
+        'sh',
+        ['-c', `script=$0; set -- --lib "$@"; . "$script"; shift; ${TIMEOUT_SHIM}\n${JUDGED}FAPOLICYD_RULES_DIR='${rules}'; PROBE_S=1; FAPOLICYD_RESTART_LIMIT=2; fapolicyd_gate "$@"`, INSTALL_SH, target, '/opt/x/src/provision/cli.ts', '/opt/x/empty.bunfig.toml', 'museum_org', stage],
+        { encoding: 'utf8', env: { PATH: `${shims}:/usr/bin:/bin:/usr/sbin:/sbin`, LC_ALL: 'C' }, timeout: 15000 },
+      );
+      const log = existsSync(calls) ? readFileSync(calls, 'utf8') : '';
+      return { code: run.status ?? -1, err: run.stderr, took: Date.now() - started, restarts: log.split('\n').filter(line => line === 'try-restart fapolicyd').length };
+    }
+    const ourInstanceRules = () => `# dedalo-fapolicyd-rules: ${fapolicydRulesName('museum_org')}\nallow perm=execute all : dir=${installedDir}/\n`;
+
+    test('the staged Bun\'s FIRST probe never answers: stopped at its bound, NOT confirmed — no rule written, no restart', () => {
+      fresh();
+      const got = bounded(bun, 'hangs', 'loads');
+      expect(got).toMatchObject({ code: 3, restarts: 0 });
+      expect(got.took).toBeLessThan(10000);
+      expect(got.err).toBe(`install.sh: whether fapolicyd lets ${bun} read the code it runs (/opt/x/src/provision/cli.ts) is NOT confirmed: the check did not answer within 1 s. fapolicyd and its rules were not touched — read why: systemctl status fapolicyd; ausearch -m fanotify -ts recent; then run install.sh again\n`);
+      expect(readdirSync(rules)).toEqual([]);
+    }, 20000);
+
+    test('the staged Bun\'s probe AFTER the load never answers: NOT confirmed, never "still denies"', () => {
+      fresh();
+      const got = bounded(bun, 'deniedThenHangs', 'loads');
+      expect(got).toMatchObject({ code: 3, restarts: 1 });
+      expect(got.took).toBeLessThan(10000);
+      expect(got.err).toBe(`install.sh: whether fapolicyd lets ${bun} read the code it runs (/opt/x/src/provision/cli.ts) with ${file} loaded is NOT confirmed: the check did not answer within 1 s — read why: systemctl status fapolicyd; ausearch -m fanotify -ts recent; then run install.sh again\n`);
+    }, 20000);
+
+    test('the INSTALLED Bun\'s first probe never answers: NOT confirmed — fapolicyd not restarted, its rule file as it was', () => {
+      fresh();
+      writeFileSync(instanceFile, ourInstanceRules());
+      const got = bounded(installed, 'hangs', 'loads');
+      expect(got).toMatchObject({ code: 3, restarts: 0 });
+      expect(got.took).toBeLessThan(10000);
+      expect(got.err).toContain(`whether fapolicyd lets ${installed} read the code it runs (/opt/x/src/provision/cli.ts) is NOT confirmed: the check did not answer within 1 s`);
+      expect(readdirSync(rules)).toEqual([basename(instanceFile)]);
+      expect(readFileSync(instanceFile, 'utf8')).toBe(ourInstanceRules());
+    }, 20000);
+
+    test('the INSTALLED Bun\'s probe after loading its rule file never answers: NOT confirmed, never "still denies"', () => {
+      fresh();
+      writeFileSync(instanceFile, ourInstanceRules());
+      const got = bounded(installed, 'deniedThenHangs', 'loads');
+      expect(got).toMatchObject({ code: 3, restarts: 1 });
+      expect(got.err).toContain(`with ${instanceFile} loaded is NOT confirmed: the check did not answer within 1 s`);
+      expect(got.err).not.toContain('still denies');
+    }, 20000);
+
+    test('a restart that never finishes, staged and installed: stopped at the bound, "did not restart (within 2 s)"', () => {
+      fresh();
+      const staged = bounded(bun, 'deniedThenAllowed', 'hangs');
+      expect(staged).toMatchObject({ code: 3, restarts: 1 });
+      expect(staged.took).toBeLessThan(10000);
+      expect(staged.err).toBe(`install.sh: fapolicyd did not restart (within 2 s) with ${file} — read why: systemctl status fapolicyd; fagenrules --check\n`);
+      // the run's rule file stays, as after any stop before init: the next run rewrites it, init removes it
+      expect(readdirSync(rules)).toEqual([basename(file)]);
+      fresh();
+      writeFileSync(instanceFile, ourInstanceRules());
+      const rerun = bounded(installed, 'deniedThenAllowed', 'hangs');
+      expect(rerun).toMatchObject({ code: 3, restarts: 1 });
+      expect(rerun.took).toBeLessThan(10000);
+      expect(rerun.err).toBe(`install.sh: fapolicyd did not restart (within 2 s) to load ${instanceFile} — read why: systemctl status fapolicyd; fagenrules --check\n`);
+      expect(readdirSync(rules)).toEqual([basename(instanceFile)]);
+      expect(readFileSync(instanceFile, 'utf8')).toBe(ourInstanceRules());
+    }, 20000);
   });
 
   test('the gate judges the directory before it writes: this account\'s scratch stage is not root\'s, so nothing is written (the judgements unstubbed)', () => {
