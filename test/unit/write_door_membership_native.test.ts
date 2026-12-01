@@ -319,6 +319,17 @@ function delegationsIn(source: string): string[] {
 	return found;
 }
 
+/**
+ * One corpus file's delegations, EXACTLY as the census reads it: the cheap
+ * pre-filter, then the AST walk. The pre-filter matches the bare WORD, so a
+ * shorthand `{ door, membership }` and a quoted `'membership': …` key reach the
+ * walk (W5 review bf7af50147 S3: a `membership\s*:` filter skipped both).
+ */
+function censusOf(source: string): string[] {
+	if (!/\bmembership\b/.test(source)) return [];
+	return delegationsIn(source);
+}
+
 describe('the delegated membership: every call site censused (W5 checkpoint review #2)', () => {
 	test('PLANTED: a literal site is read, a computed one is unresolved', () => {
 		expect(delegationsIn(`f({ door: 'x.y', membership: 'caller' });`)).toEqual(['x.y']);
@@ -332,6 +343,11 @@ describe('the delegated membership: every call site censused (W5 checkpoint revi
 		// another vocabulary: a create access's membership rule
 		expect(delegationsIn(`f({ mode: 'create', membership: 'structural' });`)).toEqual([]);
 		expect(() => delegationsIn('function broken( {')).toThrow();
+		// through the census's own path (pre-filter + walk): the other spellings
+		expect(censusOf(`f({ door, level: 2, membership });`)).toEqual(['<unresolved null/null>']);
+		expect(censusOf(`f({ 'door': 'x.y', 'membership': 'caller' });`)).toEqual(['x.y']);
+		expect(censusOf(`f({ door: 'x.y', "membership": 'caller' });`)).toEqual(['x.y']);
+		expect(censusOf(`f({ door: 'x.y' });`)).toEqual([]); // no delegation: nothing
 	});
 
 	test('the delegating sites are exactly the pinned ones, each on a listed door', () => {
@@ -341,8 +357,7 @@ describe('the delegated membership: every call site censused (W5 checkpoint revi
 		for (const path of files) {
 			if (path === 'src/core/security/write_door.ts') continue; // the declaration itself
 			const source = readFileSync(join(REPO_ROOT, path), 'utf8');
-			if (!/membership\s*:/.test(source)) continue; // cheap pre-filter; the AST decides
-			const doors = delegationsIn(source);
+			const doors = censusOf(source);
 			if (doors.length > 0) sites[path] = doors.sort();
 		}
 		expect(sites).toEqual(DELEGATING_SITES as Record<string, string[]>);
