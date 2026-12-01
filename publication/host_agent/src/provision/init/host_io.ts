@@ -367,8 +367,17 @@ export function initHostIo(exec: ProvisionExec, options: InitHostIoOptions = {})
         }),
       };
     } catch (error) {
-      if (lstatFacts(path) === null) return { absent: true };
-      return { why: error instanceof Error ? error.message : String(error) };
+      const read = error instanceof Error ? error.message : String(error);
+      // ONLY "no such file" is absent (review C10 S3): EIO, EACCES/ENOTDIR/ELOOP on a component and
+      // the like are a file init could not inspect — said, never taken for "there is none".
+      let inspected: string | null = null;
+      try {
+        lstatSync(path);
+      } catch (lstatError) {
+        if (errno(lstatError) === 'ENOENT') return { absent: true };
+        inspected = errno(lstatError);
+      }
+      return { why: inspected === null ? read : `${read}; it cannot be inspected either (${inspected})` };
     }
   };
 

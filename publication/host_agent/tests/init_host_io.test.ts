@@ -161,6 +161,44 @@ describe('the ancestry is judged at the moment of every write', () => {
     expect(io.readRootFile(join(shared, 'link'), sharedRow(shared))).toBeNull();
   });
 
+  // Review C10 (S2/S3): readRootFileOrWhy's absent/why split, on the REAL door — readRootFile folds
+  // both into null, so only this tells "no such file" (said nothing) from "refused" (named on the
+  // last screen). Only ENOENT is absent.
+  test('readRootFileOrWhy: absent ONLY for no such file; every refusal or failure is a why naming it', () => {
+    const shared = nested('publication_api', 'v2', 'shared');
+    chmodSync(join(root, 'publication_api', 'v2'), 0o777);
+    chmodSync(shared, 0o750);
+    const file = join(shared, 'v2.env');
+    writeFileSync(file, 'DB_USER=museo_ro\n');
+    const why = (got: unknown) => (got as { why?: string }).why ?? `NOT A WHY: ${JSON.stringify(got)}`;
+    expect(io.readRootFileOrWhy(file, sharedRow(shared))).toEqual({ text: 'DB_USER=museo_ro\n' });
+    expect(io.readRootFileOrWhy(join(shared, 'missing.env'), sharedRow(shared))).toEqual({ absent: true });
+    expect(why(io.readRootFileOrWhy(file))).toContain('no pinned parent was stated');
+    expect(why(io.readRootFileOrWhy(file, sharedRow(join(root, 'publication_api', 'v2'))))).toContain('the pinned parent stated is');
+    symlinkSync(file, join(shared, 'link'));
+    expect(why(io.readRootFileOrWhy(join(shared, 'link'), sharedRow(shared)))).toContain('symbolic link');
+    mkdirSync(join(shared, 'adir'));
+    expect(why(io.readRootFileOrWhy(join(shared, 'adir'), sharedRow(shared)))).toContain('not a regular file');
+    writeFileSync(join(shared, 'big.env'), 'x'.repeat(READ_CAP_BYTES + 1));
+    expect(why(io.readRootFileOrWhy(join(shared, 'big.env'), sharedRow(shared)))).toContain(join(shared, 'big.env'));
+    // An unreadable regular file, and one whose parent cannot be searched (lstat EACCES): a why,
+    // never absent. A non-root gate only (root reads past any mode); CI's tiers run as uid 1001.
+    if (UID !== 0) {
+      writeFileSync(join(shared, 'closed.env'), 'x\n');
+      chmodSync(join(shared, 'closed.env'), 0o000);
+      expect(why(io.readRootFileOrWhy(join(shared, 'closed.env'), sharedRow(shared)))).toContain('EACCES');
+      const sealed = nested('sealed');
+      writeFileSync(join(sealed, 'f.env'), 'x\n');
+      chmodSync(sealed, 0o000);
+      try {
+        const got = io.readRootFileOrWhy(join(sealed, 'f.env'));
+        expect(why(got)).toContain('cannot be inspected either (EACCES)');
+      } finally {
+        chmodSync(sealed, 0o755);
+      }
+    }
+  });
+
   // C10 S2/S3 F1 (Debian 13, Ubuntu 26): the pinned read above passed here and failed on every real
   // re-run — init runs IN install.sh's stage and removes it (cleanupAfterSuccess) before the last
   // screen, so withPinnedDir's process.cwd() threw ENOENT, caught as "no file": no read-only line.
