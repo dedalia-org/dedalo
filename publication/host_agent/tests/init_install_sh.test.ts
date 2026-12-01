@@ -22,7 +22,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { scratchDir } from '../../../test/helpers/scratch_dir';
-import { INIT_HANDOVER_NAME } from '../src/provision/cli';
+import { INIT_HANDOVER_NAME, INIT_RULE_KEPT_NAME } from '../src/provision/cli';
 import { BUN_ASSETS } from '../src/provision/exec_contract';
 import { INIT_FLAGS } from '../src/provision/init/args';
 import { invocationLine } from '../src/provision/init/run';
@@ -113,6 +113,7 @@ describe('install.sh constants equal the TS ones', () => {
     expect(shConst('BUN_HANDOVER_FLAGS').split(' ')).toEqual([...BUN_HANDOVER_FLAGS]);
     expect(shConst('EMPTY_BUNFIG_NAME')).toBe(EMPTY_BUNFIG_NAME);
     expect(shConst('INIT_HANDOVER_NAME')).toBe(INIT_HANDOVER_NAME);
+    expect(shConst('INIT_RULE_KEPT_NAME')).toBe(INIT_RULE_KEPT_NAME);
     expect(shConst('STAGE_DIR_NAME')).toBe(STAGE_DIR_NAME);
     expect(shConst('RERUN_ENV_NAME')).toBe(RERUN_ENV_NAME);
     expect(shConst('PENDING_ANSWERS_NAME')).toBe(PENDING_ANSWERS_NAME);
@@ -1790,8 +1791,8 @@ describe('install.sh confirm_terminal: a pasted block does not answer the questi
     expect(TEXT).toContain(`confirm_terminal "Code from $SOURCE (digest $DIGEST) $AS_ROOT. Continue? [y/N] " 'nothing was run' || declined 'nothing was run'`);
     // the kit's says the same of its code (what each says: init_install_sh_questions.test.ts, by outcome)
     expect(TEXT).toContain('Its code $AS_ROOT. Continue? [y/N] ');
-    expect(TEXT).not.toMatch(/read -r _answer/);
-    expect(TEXT).toContain("_answer=$(head -n 1 2>/dev/null </dev/tty) || _answer=''");
+    // HOW the answer is read is gated by outcome under bash (init_install_sh_questions.test.ts, the
+    // stop legs: a shell `read` there waits on after a trapped signal) — no spelling pinned here
   });
 
   // Review febefad040 F7. (a) `cmd </dev/tty 2>/dev/null`: the shell opens the input FIRST, so a

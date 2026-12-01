@@ -97,9 +97,14 @@ PENDING_WORD_RE='"[a-z0-9_.-]{1,128}"'
 PENDING_HEX_RE='"[0-9a-f]{64}"'
 PENDING_TEXT_RE='"([^"\\[:cntrl:]]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*"'
 INVOCATION_NAME=invocation
-# the hand-over mark (src/provision/cli.ts INIT_HANDOVER_NAME): written in the stage before init
-# starts, removed by init as its FIRST act — the one sign that init took the staged rule over
+# the hand-over mark (src/provision/init/handover.ts INIT_HANDOVER_NAME): written in the stage before
+# init starts, removed by init once it can own the staged rule (init/run.ts, past its guards) — the
+# sign that init STARTED, never that it cleaned up (staged_handover)
 INIT_HANDOVER_NAME=init_handover
+# init's verdict that it KEEPS this run's rule by design (init/handover.ts INIT_RULE_KEPT_NAME, in the
+# stage, one line of why; written by init only on a deliberate keep): without it, a rule (or this run's copy of an earlier file) still there when init
+# returns is undone here — the mark proves init started, never that it cleaned up (review5)
+INIT_RULE_KEPT_NAME=init_rule_kept
 INSTANCE_RE='^[a-z][a-z0-9_]{1,31}$'
 PIN_RE='^[0-9]+\.[0-9]+\.[0-9]+$'
 TABLE_PIN_RE='^# bun-v[0-9]+\.[0-9]+\.[0-9]+$'
@@ -571,8 +576,8 @@ STAGED_KEPT_OUT=
 STAGED_RESTARTED=
 # STAGED_HOLD: main sets it — the window then does not end at the gate: main hands over in
 # staged_handover (init as a CHILD, never exec: no trap survives an exec — review 802b6157df), and
-# the window ends only when init has taken the rule over (it removes INIT_HANDOVER_NAME first
-# thing), or init never started and the rule is undone. Unset (a library caller), it ends at the gate.
+# the window ends only when init has returned: its rule left to init only on init's verdict
+# (INIT_RULE_KEPT_NAME), else undone if still there. Unset (a library caller), it ends at the gate.
 STAGED_HOLD=
 
 # gate_die <reason>: die — after undoing the staged Bun's init rule file when this run wrote it.
@@ -617,13 +622,18 @@ staged_window() {
 # staged window is held (STAGED_RULES set). init runs as a CHILD in the foreground — its standard
 # input and terminal are this run's, and a signal from the terminal or a service stop reaches it
 # itself (it is in this foreground group, with the default dispositions an exec would give it). This
-# shell is not killed first: INT/TERM/HUP are only noted while init runs. Then, decided by the
-# hand-over mark and never by the status: removed → init took the rule over (by its contract it
-# removes it when its run ends) — the window ends and this run ends with init's status (or of the
-# signal noted); still there → init never started (a Bun that cannot run, a missing binary,
-# 126/127, a death before its first act) — the rule is undone, once, and said.
+# shell is not killed first: INT/TERM/HUP are only noted while init runs. Then, whatever the status
+# or signal, decided by what is THERE, never inferred: the hand-over mark still there → init never
+# started (a Bun that cannot run, a missing binary, 126/127, a death before its first act); removed
+# → init started, which does not prove it cleaned up (review5: killed by TERM/HUP, an early USAGE).
+# Either way, unless init left its verdict INIT_RULE_KEPT_NAME (a deliberate keep), this run's rule
+# — or this run's copy of an earlier file, STAGED_KEPT — still there is undone, once, and said;
+# then the run ends with init's status, or of the signal noted.
 staged_handover() {
   _handover=$STAGE/$INIT_HANDOVER_NAME
+  _kept_verdict=$STAGE/$INIT_RULE_KEPT_NAME
+  # a verdict is only ever this init's: none may be there before it starts
+  rm -f "$_kept_verdict" || gate_die "cannot remove $_kept_verdict (init's verdict that it keeps the rule)"
   (umask 077 && : >"$_handover") || gate_die "cannot write $_handover (the mark init removes when it starts)"
   STAGED_NOTED=
   trap 'STAGED_NOTED=INT' INT
@@ -635,14 +645,29 @@ staged_handover() {
   env -i PATH=$HANDOVER_PATH HOME=/root LC_ALL=C \
     "$_bun" $BUN_HANDOVER_FLAGS --config="$_bunfig" "$_entry" init "$_instance" "$@"
   _init_status=$?
+  _noted=${STAGED_NOTED:+, SIG$STAGED_NOTED noted}
   if [ -e "$_handover" ] || [ -L "$_handover" ]; then
     rm -f "$_handover"
     staged_rules_undo
-    printf 'install.sh: init did not start (status %s) %s. %s\n' "$_init_status" "$STAGED_FILE_SAID" "$UNDO_SAID" >&2
-  else
+    printf 'install.sh: init did not start (status %s%s) %s. %s\n' "$_init_status" "$_noted" "$STAGED_FILE_SAID" "$UNDO_SAID" >&2
+  elif [ -f "$_kept_verdict" ] && [ ! -L "$_kept_verdict" ]; then
+    # init's deliberate keep (another run of this instance holds its lock and may run by the file):
+    # the rule is no longer this run's — said with init's reason; this run's copy of an earlier file
+    # is never put back over it
+    _kept_reason=$(head -n 1 "$_kept_verdict" 2>/dev/null | LC_ALL=C tr -d '\000-\037\177')
+    printf 'install.sh: init kept %s (%s): %s\n' "$STAGED_RULES" "$INIT_RULE_KEPT_NAME" "${_kept_reason:-no reason given}" >&2
     staged_window off
     STAGED_RULES=
     rm -f "$STAGED_KEPT"
+  elif [ -e "$STAGED_RULES" ] || [ -L "$STAGED_RULES" ] || [ -e "$STAGED_KEPT" ] || [ -L "$STAGED_KEPT" ]; then
+    # init started and did not keep it, yet this run's rule (or the copy of what it replaced) is
+    # still there: init did not clean up — undone here
+    staged_rules_undo
+    printf 'install.sh: init ended (status %s%s) without keeping %s (no %s from init): %s\n' "$_init_status" "$_noted" "$_undo_file" "$INIT_RULE_KEPT_NAME" "$UNDO_SAID" >&2
+  else
+    # init withdrew it: nothing of this run is left in rules.d
+    staged_window off
+    STAGED_RULES=
   fi
   trap - EXIT INT TERM HUP
   [ -z "$STAGED_NOTED" ] || kill -s "$STAGED_NOTED" $$
@@ -1108,10 +1133,13 @@ confirm_terminal() {
   trap 'confirm_stopped 130 INT' INT
   trap 'confirm_stopped 143 TERM' TERM
   trap 'confirm_stopped 129 HUP' HUP
-  printf '%s' "$1"
   # the line is read by a CHILD (head): a Ctrl-C ends it, and the trap above runs — a shell's own
-  # `read` is restarted after a trapped signal (bash), so the question would wait on
-  _answer=$(head -n 1 2>/dev/null </dev/tty) || _answer=''
+  # `read` is restarted after a trapped signal (bash), so the question would wait on. The question
+  # is printed BY that child (fd 3: this run's standard output), so a signal sent once it shows
+  # finds the reader already there (the subshell resets the trapped signals to their default): a
+  # Ctrl-C between this shell's printf and the reader's start reached this shell alone, and the
+  # reader then waited for a line nobody typed (measured: bash, ~1 run in 24)
+  { _answer=$(printf '%s' "$1" >&3; exec head -n 1 2>/dev/null </dev/tty) || _answer=''; } 3>&1
   trap - HUP
   arm_exit
   case "$_answer" in y | Y | yes | YES) return 0 ;; *) return 1 ;; esac

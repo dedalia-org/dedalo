@@ -23,5 +23,8 @@ installer says that nothing was changed and does not restart fapolicyd. If this 
 the command to run as root. When an earlier file could not be put back, its text is kept next to
 the installer's working directory, the command restores it from there, and the installer refuses
 to run again, saying why, until that is done.
-Once the setup step has started, an interruption reaches the setup step itself, and the installer
-leaves the rule to it.
+Once the setup step has started, an interruption reaches the setup step itself. When the setup
+step ends, however it ends, the installer checks rules.d: if the rule (or the copy of the file it
+replaced) is still there and the setup step did not say it keeps it on purpose, the installer puts
+rules.d back as it was and says so. When the setup step keeps it on purpose (another run of the same
+instance is using it), the installer prints the setup step's reason and leaves it.
