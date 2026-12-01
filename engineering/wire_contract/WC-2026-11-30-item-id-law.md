@@ -36,3 +36,17 @@
 - **Not migrated:** stored duplicates and stored over-bound ids stay as they are; a curator can
   still edit them (leg B judges only what a save introduces).
 - **Gate reconciliation:** TS-native only; no frozen fixture replays these saves.
+
+## Addendum 2026-12-01 (W5 checkpoint 071c84322e #5) — leg A is not asked of an append-import save
+
+- **Shape after:** `assertClientItemIds` (leg A) returns without judging when the save is an
+  APPEND IMPORT (`SaveRequest.appendImport`, set only by the CSV and RDF import executors). Its
+  incoming ids are FILE ids — pairing keys for the executor's `appendedIdMap`, e.g. the iri label
+  key `#t012-label:<lang>:<n>` (import_iri_label.ts `appendLabelKey`) — and the merge strips every
+  one before anything is stored (append_merge.ts). The ids an append stores are the engine's
+  allocation or the executor's pre-allocated ones; leg B still judges the written value.
+- **Before:** leg A refused the label key (`item id "#t012-label:lg-nolan:0" is not an integer`),
+  so a CSV APPEND of a labelled iri rolled the row back.
+- **Gates:** `import_iri_label_native` CSV APPEND 9 / 9b (red before, green after);
+  `item_id_law_native` (a non-append save naming a non-integer id still refused).
+- **Response shape:** unchanged for every non-append save.

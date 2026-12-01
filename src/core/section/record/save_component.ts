@@ -1474,9 +1474,17 @@ function ownedSaveRequest(request: SaveRequest): SaveRequest {
 // can leave a NEW activity row or bulk-run BIRTH marker behind.
 // ---------------------------------------------------------------------------
 
-/** The item-id law's refusal (item_id_law.ts), the component named. */
-/** Leg A of the item-id law, thrown typed (clientItemIdRefusal). */
+/**
+ * Leg A of the item-id law, thrown typed (clientItemIdRefusal). NOT asked of an
+ * APPEND-IMPORT save: its incoming ids are FILE ids — pairing keys for the
+ * executor's `appendedIdMap` (a CSV id, tool_import's `appendLabelKey`
+ * '#t012-label:<lang>:<n>') that the merge strips before anything is stored
+ * (append_merge.ts; AppendImportOptions: "a file id is never a stored id"). The
+ * ids it does store are the engine's (allocation) or the executor's
+ * pre-allocated ones; leg B still judges the written value under the lock.
+ */
 function assertClientItemIds(request: SaveRequest, model: string | null): void {
+	if (isAppendImport(request)) return;
 	const why = clientItemIdRefusal(request.changedData);
 	if (why !== null) throw itemIdLawError(request, model, why);
 }
