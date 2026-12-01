@@ -2099,7 +2099,20 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     // and commands, and how to run init again once they are done (rerun.env is read NOW: this run's
     // keep_ref may just have written it).
     // The host as this run left it, read again whole (the declaration it wrote, the journal it kept).
-    const stillNeeded = needsActionAfter(needsAction, report.outcomes.some(outcome => outcome.status === 'done'), () => compute(world, readInputs(world, args, initDir, journal, lockState), observe(), answers).items);
+    // A host that cannot be read again (C11 S1#1: the web server's configuration broken in a file
+    // init does not manage — `apache2ctl -S` fails) never replaces this screen with a FAILED line
+    // blaming the reading: the outcomes above say what failed, and what needs action is as judged
+    // before the run, said so.
+    let unread: string | null = null;
+    const stillNeeded = needsActionAfter(needsAction, report.outcomes.some(outcome => outcome.status === 'done'), () => {
+      try {
+        return compute(world, readInputs(world, args, initDir, journal, lockState), observe(), answers).items;
+      } catch (error) {
+        unread = (error instanceof Error ? error.message : String(error)).split('\n', 1)[0] ?? '';
+        return needsAction;
+      }
+    });
+    if (unread !== null) sinks.out(`provision init: this server could not be read again after the changes (${sanitizeLine(unread)}): what needs your action is listed as it was judged before them`);
     if (stillNeeded.length > 0) for (const line of renderNeedsAction(stillNeeded, rerun())) sinks.out(line);
     const requiredOpen = stillOpen.filter(item => !item.optional);
     const requiredNotReached = notReached.filter(item => !item.optional);

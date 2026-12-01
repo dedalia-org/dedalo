@@ -41,6 +41,8 @@ import type { V1Values, V2Values } from './api_config';
 import { ApiConfigRefused, renderV1Config, renderV2Env, verifyV2RoundTrip } from './api_config';
 import { mariadbNotReached, parseDatabases } from './grants';
 import { parseUnitShow } from './parse/systemd';
+import { shellWord } from './item_rules';
+import { configtestLines } from './web_txn';
 import { restartByHandLine } from './item_text';
 import { KEPT_DIR_NAME, MARIADB_TCP_PORT, MARIADB_UNIT, MARIADB_UNIT_NAMES, RERUN_ENV_NAME, STAGE_DIR_NAME } from './constants';
 import { fapolicydRulesPath, isOurFapolicydRules, RECOMMENDED_RUNTIME_ROOT } from '../fapolicyd_rules';
@@ -241,6 +243,8 @@ interface StepDone {
   readonly outcome: 'done' | 'noop';
   readonly detail?: Readonly<Record<string, unknown>>;
   readonly line?: string;
+  /** What this step created, each with the command that takes it back (oldest first; printed newest first). */
+  readonly undo?: readonly string[];
 }
 
 function sha256(bytes: Uint8Array | string): string {
@@ -704,7 +708,8 @@ function apiConfig(ctx: ActContext, action: Extract<InitAction, { kind: 'v2_env'
   }
   const mode = action.kind === 'v2_env' ? MODES.v2Env.mode : MODES.v1Config.mode;
   ctx.io.writeBytesAtomic(action.path, bytes, mode, uid, gid, sharedPin(ctx, action.path));
-  return { outcome: 'done', detail: secretMeta(ctx, action.path) };
+  // Written only where none was (above): taking it back is removing it.
+  return { outcome: 'done', detail: secretMeta(ctx, action.path), undo: [`rm -f -- ${shellWord(action.path) ?? action.path}`] };
 }
 
 /* ── the databases and the APIs' account (owner decision 2026-11-30) ────────────────── */
@@ -823,7 +828,25 @@ function mariadbAccount(ctx: ActContext, action: Extract<InitAction, { kind: 'ma
   if (!accountAnswers(ctx, plan, password)) {
     throw new StepError(`MariaDB took the statements but does not let ${plan.user} in with the password init ${kept ? 'was given' : 'gave it'}; the API configuration was not written. Run init again`, { detail });
   }
-  return { outcome: 'done', detail: { ...detail, outcome: ACCOUNT_OUTCOMES[plan.account] }, line: accountDoneLine(plan, before) };
+  return { outcome: 'done', detail: { ...detail, outcome: ACCOUNT_OUTCOMES[plan.account] }, line: accountDoneLine(plan, before), undo: accountUndo(plan, before) };
+}
+
+/**
+ * What the step created in MariaDB, each with the statement that takes it back (C11 S1#1: a run that
+ * created the database and the account, then stopped, listed no undo): a database that was absent
+ * before (empty when created), an account created now. A kept or re-passworded account, a database
+ * found, or a before-state unknown take nothing back: never a DROP of what init did not create.
+ * The names passed the value grammar (api_config.ts checkValue) before any statement was built.
+ */
+export function accountUndo(plan: Pick<AdminProvisionRequest, 'socket' | 'databases' | 'user' | 'hosts' | 'account'>, before: readonly string[] | null): string[] {
+  // A statement with quotes of its own goes in double quotes: the names are grammar-checked (no $, `, " or \).
+  const quoted = (statement: string) => (statement.includes("'") && !/[$`"\\]/.test(statement) ? `"${statement}"` : (shellWord(statement) ?? statement));
+  const sql = (statement: string) => `mariadb --socket=${shellWord(plan.socket) ?? plan.socket} -e ${quoted(statement)}`;
+  const created = before === null ? [] : plan.databases.filter(name => !before.includes(name));
+  return [
+    ...created.map(name => sql(`DROP DATABASE \`${name}\``)),
+    ...(plan.account === 'create' ? plan.hosts.map(host => sql(`DROP USER '${plan.user}'@'${host}'`)) : []),
+  ];
 }
 
 /** The databases MariaDB holds now, as its administrator sees them; null when it did not answer (the line then says less, never more). */
@@ -862,13 +885,26 @@ export function accountDoneLine(plan: Pick<AdminProvisionRequest, 'databases' | 
  * configtest `undo()` runs and configtest is repeated; on an inactive master after the reload
  * `undo()` runs, then configtest and restart (the EL AVC case, spec §5.9).
  */
-function configtestAndReload(ctx: ActContext, undo: () => void): { outcome: 'done' | 'rolled_back'; reason?: string; exit1?: number; exit2?: number } {
+function configtestAndReload(ctx: ActContext, undo: () => void): { outcome: 'done' | 'rolled_back'; reason?: string; said?: readonly string[]; exit1?: number; exit2?: number } {
   const server = ctx.layout.web.server;
   const first = ctx.exec.webConfigtest(ctx.layout.web.configtestBin, server);
   if (first.code !== 0) {
     undo();
     const second = ctx.exec.webConfigtest(ctx.layout.web.configtestBin, server);
-    return { outcome: 'rolled_back', reason: `configtest failed (exit ${first.code}); restored, configtest again exit ${second.code}`, exit1: first.code, exit2: second.code };
+    // Failing again without init's change: the error is in a file init does not manage (C11 S1#1:
+    // "configtest failed (exit 1); restored, configtest again exit 1" said no cause). As the vhost
+    // transaction says it (web_txn.ts, C9 S4 F6), with the configtest's own words under the line.
+    const cause =
+      second.code === 0
+        ? 'it fails with this change and passes without it'
+        : 'the configuration was already broken before this change: it fails without it too, so the error below is not in what init changed — fix it, then run init again';
+    return {
+      outcome: 'rolled_back',
+      reason: `the web server's configtest failed (exit ${first.code}); init's change was put back (configtest after that: exit ${second.code}); nothing was reloaded: ${cause}`,
+      said: configtestLines(first),
+      exit1: first.code,
+      exit2: second.code,
+    };
   }
   const reload = ctx.exec.reloadUnit(ctx.layout.web.unit);
   if (reload.code === 0 && pollActive(ctx, ctx.layout.web.unit)) return { outcome: 'done' };
@@ -896,7 +932,7 @@ function apacheModules(ctx: ActContext, action: Extract<InitAction, { kind: 'apa
       ctx.exec.disableApacheModules(action.mods);
     });
     if (result.outcome === 'rolled_back') {
-      throw new StepError(result.reason as string, { rolledBack: true, detail: { mods: action.mods, exit1: result.exit1 ?? 0, exit2: result.exit2 ?? 0 } });
+      throw new StepError(result.reason as string, { rolledBack: true, said: result.said ?? [], detail: { mods: action.mods, exit1: result.exit1 ?? 0, exit2: result.exit2 ?? 0 } });
     }
     return { outcome: 'done', detail: { mods: action.mods, modsEnabled: action.mods } };
   } finally {
@@ -1105,6 +1141,12 @@ function fromPort(result: PortResult, what: string): StepDone {
   throw new StepError(result.reason ?? `${what} ${result.outcome}`, { refused: result.outcome === 'refused' });
 }
 
+/** A step that names what it created (StepDone.undo): kept for a run that does not finish. */
+function withUndo(state: RunState, done: StepDone): StepDone {
+  if (done.outcome === 'done') for (const line of done.undo ?? []) state.undo.push(line);
+  return done;
+}
+
 /** A step that created something: its undo line, kept for a run that does not finish (printed newest first). */
 function undoneBy(state: RunState, done: StepDone, undo: string): StepDone {
   if (done.outcome === 'done') state.undo.push(undo);
@@ -1170,10 +1212,10 @@ function step(ctx: ActContext, item: Item, action: InitAction, state: RunState):
       return done;
     }
     case 'mariadb_account':
-      return mariadbAccount(ctx, action);
+      return withUndo(state, mariadbAccount(ctx, action));
     case 'v2_env':
     case 'v1_config':
-      return apiConfig(ctx, action);
+      return withUndo(state, apiConfig(ctx, action));
     case 'apache_modules':
       return apacheModules(ctx, action);
     case 'vhost_reference':

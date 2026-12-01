@@ -5094,6 +5094,64 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
       expect(w.out.at(-1)).toStartWith('then re-run: ');
     });
 
+    // C11 S1#1 (Ubuntu 24.04): a conf-enabled file broken AFTER the report (planted before Apply).
+    // The run created the database, the account and the API configuration, then web.modules was
+    // rolled back ("configtest failed (exit 1); restored, configtest again exit 1": no cause), and
+    // the screen ended "FAILED: init observe: apache2ctl -S exited 1" — no undo list, no
+    // needs-your-action: re-reading the host threw over the stop screen.
+    test('C11 S1#1: a configuration broken mid-run — the cause on the rollback line, the undo of what was created, no FAILED blaming the reading', async () => {
+      const w = campaignHost();
+      // Run A: MariaDB down at the account: everything before it done, the API configuration not.
+      w.host.adminProvisionRefusal = { code: 1, stdout: '', stderr: 'ERROR 2002' };
+      w.prompter = scriptedPrompter(CAMPAIGN_OPERATOR(w));
+      expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.FAILED);
+      w.host.adminProvisionRefusal = null;
+      seedSource(w.host);
+      w.out.length = 0;
+      w.err.length = 0;
+      // Run C.
+      const BROKEN = '/etc/apache2/conf-enabled/zz_c11_bad.conf';
+      const prompter = scriptedPrompter(CAMPAIGN_OPERATOR(w));
+      const secret = prompter.secret.bind(prompter);
+      let planted = false;
+      // After Apply (the API values are asked after it), before anything is done.
+      prompter.secret = async (...args: Parameters<typeof secret>) => {
+        if (!planted) {
+          w.host.seedFile(BROKEN, 'C11BogusDirective on\n');
+          w.host.configtestBreakers.push('C11BogusDirective');
+          planted = true;
+        }
+        return secret(...args);
+      };
+      w.prompter = prompter;
+      const exec = w.world.exec;
+      (w.world as { -readonly [K in keyof InitWorld]: InitWorld[K] }).exec = new Proxy(exec, {
+        get(target, name: string) {
+          if (name === 'apacheVhosts' && planted) return () => ({ code: 1, stdout: '', stderr: `AH00526: Syntax error on line 1 of ${BROKEN}:\nInvalid command 'C11BogusDirective'\n` });
+          const value = Reflect.get(target, name);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.FAILED);
+      expect(planted).toBe(true);
+      // The rollback line names the cause, the configtest's own words under it.
+      const at = w.err.findIndex(line => line.startsWith('[rolled_back] web.modules: '));
+      expect(w.err[at]).toContain('the configuration was already broken before this change: it fails without it too, so the error below is not in what init changed — fix it, then run init again');
+      expect(w.err.slice(at + 1, at + 3)).toEqual(["    the web server's configuration test said:", '      configtest apache: syntax error (a breaker is in the tree)']);
+      // The undo of what THIS run created, newest first: the two files, then the account, then the database.
+      const undoAt = w.out.indexOf('to undo what this run changed — ONLY if you abandon the install (a re-run keeps these changes and goes on; do not run them to finish):');
+      expect(undoAt).toBeGreaterThan(-1);
+      expect(w.out.slice(undoAt + 1, undoAt + 5)).toEqual([
+        `  $ rm -f -- ${w.layout.v1?.dirs.shared}/server_config_api.php`,
+        `  $ rm -f -- ${w.layout.state.apis.v2.shared}/v2.env`,
+        `  $ mariadb --socket=/run/mysqld/mysqld.sock -e "DROP USER 'museo_ro'@'localhost'"`,
+        "  $ mariadb --socket=/run/mysqld/mysqld.sock -e 'DROP DATABASE `museo_web`'",
+      ]);
+      // Never a FAILED blaming the reading of the host.
+      expect([...w.out, ...w.err].join('\n')).not.toMatch(/FAILED: init observe/);
+      expect(w.out.at(-1)).toStartWith('then re-run: ');
+    });
+
     // C10 S4 F5a (RHEL 10): a web server configuration broken BEFORE init (a conf.d file) — its own
     // `-S` refused while init read the host. The screen cut the cause at "…zz-c10-break.conf:" and
     // gave no re-run command. The cause whole, then the command.
@@ -5375,6 +5433,31 @@ describe('C6: the shared media root under a home the agent cannot enter (0750) �
   const mediaDraft = { ...DRAFT, media: { mode: 'shared', root: MEDIA } } as DraftDeclaration;
   /** The account the fake Apache runs as (its `-S` output). */
   const WEB_ACCOUNT = 'www-data';
+
+  // C11 S1#1: the host could not be read again after a failed run (the web server's own `-S`
+  // refusing a configuration broken outside init): the needs-your-action list was lost under a
+  // "FAILED: init observe" line. It is kept, as judged before the run, and the reading said once.
+  test('C11 S1#1: a failed run whose host cannot be read again still lists what needs your action', async () => {
+    const w = mediaHost();
+    w.prompter = scriptedPrompter(operator(w));
+    w.configtestFails = host => host.apacheMods.has('rewrite');
+    const exec = w.world.exec;
+    (w.world as { -readonly [K in keyof InitWorld]: InitWorld[K] }).exec = new Proxy(exec, {
+      get(target, name: string) {
+        if (name === 'apacheVhosts' && w.host.calls.some(call => call.startsWith('a2dismod'))) return () => ({ code: 1, stdout: '', stderr: 'AH00526: Syntax error on line 1 of /etc/apache2/conf-enabled/zz.conf:\n' });
+        const value = Reflect.get(target, name);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    expect(await init(w, firstRun(w, mediaDraft))).toBe(EXIT.FAILED);
+    const all = [...w.out, ...w.err].join('\n');
+    expect(all).not.toMatch(/FAILED: init observe/);
+    expect(w.out.some(line => line.startsWith('provision init: this server could not be read again after the changes (init observe: '))).toBe(true);
+    const at = w.out.findIndex(line => line.startsWith('needs your action ('));
+    expect(at).toBeGreaterThan(-1);
+    expect(w.out.slice(at)).toContain('      $ setfacl -m u:www-data:x /home/ded_museo');
+    expect(w.out.at(-1)).toStartWith('then re-run: ');
+  });
 
   test('named under "needs your action" with the setfacl line; nothing is asked for it; the install still converges', async () => {
     const w = mediaHost();
