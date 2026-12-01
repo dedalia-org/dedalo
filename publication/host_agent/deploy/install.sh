@@ -439,6 +439,20 @@ fapolicyd_active() {
 # (`timeout --foreground`: the Bun stays in the terminal's group, Ctrl-C still reaches it). Status
 # 124 or 137: it did not answer (probe_timed_out) — never read as allowed, nor as denied.
 PROBE_S=5
+# fapolicyd's restart is bounded as the work system's installer bounds it (install.sh at the repo
+# root, FAPOLICYD_RESTART_LIMIT): 300 s is above systemd's default stop + start timeouts (90 s each)
+# and a restart behind a queued job, so a restart systemd still runs is not cut short — past it the
+# run stops, or the undo says so. Run under `timeout --foreground`: plain `timeout` puts systemctl in
+# a process group of its own, where the terminal's Ctrl-C never reaches it. FAPOLICYD_SYSTEMCTL is
+# the command run (the test seam: a stand-in script, since main resets PATH).
+FAPOLICYD_RESTART_LIMIT=300
+FAPOLICYD_SYSTEMCTL=systemctl
+
+# fapolicyd_restart: `systemctl try-restart fapolicyd`, bounded. Status 124/137: it did not finish
+# within the limit (restart_timed_out) — whether fapolicyd read its rules is then NOT known.
+fapolicyd_restart() {
+  timeout --foreground "$FAPOLICYD_RESTART_LIMIT" "$FAPOLICYD_SYSTEMCTL" try-restart fapolicyd
+}
 fapolicyd_reads() {
   # shellcheck disable=SC2086 # BUN_HANDOVER_FLAGS is a constant list of flags
   timeout --foreground -k 1 "$PROBE_S" env -i PATH=$HANDOVER_PATH HOME="$BUN_HOME" LC_ALL=C "$1" $BUN_HANDOVER_FLAGS --config="$3" \
@@ -460,7 +474,8 @@ probe_timed_out() {
 # run's rules: nothing to tell apart). Where fagenrules is missing or fails, the outcome never
 # shows, or the setup itself needed a restart (the reload is known not to work here), the unit is
 # restarted (its ExecStartPre runs fagenrules; Type=notify: synchronous). FAPOLICYD_LOAD says
-# which: reload | restart. Status 1: neither made fapolicyd read rules.d; 3: a probe did not answer
+# which: reload | restart. Status 1: neither made fapolicyd read rules.d; 4: the restart did not
+# finish within FAPOLICYD_RESTART_LIMIT (not confirmed); 3: a probe did not answer
 # within PROBE_S — the reload stands, unconfirmed, and no further probe is run (the whole load is
 # then bounded by one probe: PROBE_S + 1 s).
 questions_fapolicyd_load() {
@@ -481,7 +496,10 @@ questions_fapolicyd_load() {
     done
   fi
   FAPOLICYD_LOAD=restart
-  systemctl try-restart fapolicyd
+  fapolicyd_restart
+  _rc=$?
+  ! probe_timed_out "$_rc" || return 4
+  return "$_rc"
 }
 
 # init_rules_text <instance> <runtime dir>: the rule file of the guided install's own Bun — the
@@ -552,7 +570,7 @@ installed_bun_gate() {
   fi
   [ -z "$Q_ARMED" ] ||
     die "fapolicyd has not loaded $_own (the rule file of this instance), so the installed Bun cannot run; loading it changes this host, which --questions never does: run install.sh without --questions once (it loads the file), then ask again"
-  systemctl try-restart fapolicyd || die "fapolicyd did not restart to load $_own — read why: systemctl status fapolicyd; fagenrules --check"
+  fapolicyd_restart || die "fapolicyd did not restart (within ${FAPOLICYD_RESTART_LIMIT} s) to load $_own — read why: systemctl status fapolicyd; fagenrules --check"
   fapolicyd_reads "$1" "$2" "$3" ||
     die "fapolicyd still denies $1 the code it runs ($2) with $_own loaded: a rule read before it decides (the first rule that matches wins), or the file is of an older version — run install.sh again with the kit (--kit, or --source). See which rule decided: ausearch -m fanotify -ts recent; fapolicyd-cli --list"
   printf 'fapolicyd is running and had not loaded %s (the rule file of this instance): restarted fapolicyd to load it\n' "$_own"
@@ -599,10 +617,11 @@ fapolicyd_gate() {
     case $? in
       0) ;;
       3) die "fapolicyd was told to read $_file (fagenrules --load), but whether it lets the staged Bun read its code is not known: the check did not answer within $PROBE_S s — read why: systemctl status fapolicyd; ausearch -m fanotify -ts recent" ;;
+      4) die "fapolicyd did not read $_file: fagenrules --load did not make it, and its restart did not finish within ${FAPOLICYD_RESTART_LIMIT} s (whether it read the file is NOT confirmed) — read why: systemctl status fapolicyd; journalctl -u fapolicyd; fagenrules --check" ;;
       *) die "fapolicyd did not read $_file: fagenrules --load did not make it, and it did not restart — read why: systemctl status fapolicyd; fagenrules --check" ;;
     esac
   else
-    systemctl try-restart fapolicyd || die "fapolicyd did not restart with $_file — read why: systemctl status fapolicyd; fagenrules --check"
+    fapolicyd_restart || die "fapolicyd did not restart (within ${FAPOLICYD_RESTART_LIMIT} s) with $_file — read why: systemctl status fapolicyd; fagenrules --check"
   fi
   fapolicyd_reads "$1" "$2" "$3" ||
     die "fapolicyd still denies $1 the code it runs ($2) with $_file loaded: a rule read before it decides (the first rule that matches wins). See which: ausearch -m fanotify -ts recent; fapolicyd-cli --list"
@@ -773,7 +792,9 @@ questions_undo() {
     if [ -n "$Q_KEPT" ] || [ -z "${Q_PROBE_BUN-}" ]; then _want=none; else _want=deny; fi
     questions_fapolicyd_load "$_want" "${Q_PROBE_BUN-}" "${Q_PROBE_ENTRY-}" "${Q_PROBE_BUNFIG-}" 2>/dev/null
     _loaded=$?
-    if [ "$_loaded" -eq 3 ]; then
+    if [ "$_loaded" -eq 4 ]; then
+      printf 'install.sh: --questions: %s %s, but fapolicyd'"'"'s restart did not finish within %s s: that it read its rules again is NOT confirmed, and it may still let this run'"'"'s Bun run. As root: systemctl restart fapolicyd — and read why: systemctl status fapolicyd; journalctl -u fapolicyd\n' "$Q_RULES" "$_was" "$FAPOLICYD_RESTART_LIMIT" >&2
+    elif [ "$_loaded" -eq 3 ]; then
       printf 'install.sh: --questions: %s %s, and fapolicyd was told to read its rules again (fagenrules --load), but that it did is NOT confirmed: the check did not answer within %s s. As root, to be sure: systemctl restart fapolicyd — and read why the check hung: systemctl status fapolicyd; ausearch -m fanotify -ts recent\n' "$Q_RULES" "$_was" "$PROBE_S" >&2
     elif [ "$_loaded" -ne 0 ]; then
       printf 'install.sh: --questions: %s %s, but fapolicyd did not read its rules again: it may still let this run'"'"'s Bun run. As root: systemctl restart fapolicyd — and read why it did not: systemctl status fapolicyd; fagenrules --check\n' "$Q_RULES" "$_was" >&2

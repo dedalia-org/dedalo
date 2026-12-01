@@ -1167,7 +1167,7 @@ describe('install.sh fapolicyd_gate', () => {
       rmSync(loaded, { force: true });
       const failed = rerun(true);
       expect(failed).toMatchObject({ code: 3, restarts: 1 });
-      expect(failed.err).toContain('fapolicyd did not restart to load');
+      expect(failed.err).toContain('fapolicyd did not restart (within 300 s) to load');
       noInitRule();
     });
   });

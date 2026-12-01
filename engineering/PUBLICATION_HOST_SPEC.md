@@ -591,7 +591,10 @@ already guarded by one fact, and deleting v1 deletes those branches.
   probes inside the EXIT trap): `timeout --foreground -k 1 PROBE_S` (5 s), and a probe stopped by
   it ends the probing — the load is then NOT confirmed, never read as allowed or denied, and the
   line says so with its remedy (`systemctl restart fapolicyd`); at the setup the run stops. One
-  load is bounded by one probe. `timeout` (coreutils) joins install.sh's tool census.
+  load is bounded by one probe. `timeout` (coreutils) joins install.sh's tool census. Every
+  `systemctl try-restart fapolicyd` is bounded as the work system's installer bounds it
+  (`timeout --foreground FAPOLICYD_RESTART_LIMIT`, 300 s, the same value and reason): a restart
+  that does not finish is NOT confirmed — the setup stops, the undo says so with the remedy.
 - **A run that did not converge keeps its answers (owner decision 2026-11-30, "Yes, keep
   them").** `init/answers_pending.ts`: once a terminal run confirmed its plan, its ACTING,
   NON-SECRET answers — decisions answered at the terminal with an option that is not `manual`

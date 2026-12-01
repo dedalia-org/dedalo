@@ -89,13 +89,19 @@ function snapshot(root: string): string[] {
  * files at the last restart) and whether fapolicyd runs; a source checkout, an offline Bun archive
  * whose `bun` is the stand-in init, and a draft.
  */
-function host(opts: { readonly fapolicyd: boolean; readonly fagenrules?: 'reloads' | 'late' | 'missing' | 'fails' | 'ignored' | 'once' | 'onceThenIgnored'; readonly restartFails?: boolean; readonly probeHangsAfterInit?: boolean; readonly initExit?: number; readonly hang?: boolean; readonly meanwhile?: (base: string) => string }) {
+function host(opts: { readonly fapolicyd: boolean; readonly fagenrules?: 'reloads' | 'late' | 'missing' | 'fails' | 'ignored' | 'once' | 'onceThenIgnored'; readonly restartFails?: boolean; readonly restartHangs?: boolean; readonly probeHangsAfterInit?: boolean; readonly initExit?: number; readonly hang?: boolean; readonly meanwhile?: (base: string) => string }) {
   const root = fresh('host');
   const base = join(root, 'init_base');
   const rules = join(root, 'rules.d');
   const loaded = join(root, 'loaded');
   const log = join(root, 'log');
   mkdirSync(rules);
+  const restart = opts.restartHangs === true
+    ? `echo 'restart hangs' >> '${log}'; exec sleep 600`
+    : opts.restartFails === true
+      ? `echo 'restart failed' >> '${log}'; exit 1`
+      : `echo restarted >> '${log}'; for _r in '${rules}'/*; do [ -e "$_r" ] || continue; printf '%s\\n' "\${_r##*/}"; cat "$_r"; done > '${loaded}'`;
+  writeFileSync(join(root, 'systemctl'), `#!/bin/sh\n[ "$*" = 'try-restart fapolicyd' ] || exit 2\n${restart}\n`, { mode: 0o755 });
   writeFileSync(join(rules, '10-languages.rules'), 'deny perm=any all : ftype=text/x-java\n');
   writeFileSync(log, '');
   // hang: init BECOMES one process that says 'hanging' and sleeps (exec perl), so a signal sent once
@@ -148,7 +154,12 @@ exit ${opts.initExit ?? 0}
     'root_only_dir() { :; }',
     `id() { if [ "$1" = -Z ]; then echo u:r:unconfined_t:s0; else command id "$@"; fi; }`,
     `fapolicyd_read_rules() { for _r in '${rules}'/*; do [ -e "$_r" ] || continue; printf '%s\\n' "\${_r##*/}"; cat "$_r"; done > '${loaded}'; }`,
-    `systemctl() { case "$1" in is-active) ${opts.fapolicyd ? 'return 0' : 'return 3'} ;; try-restart) ${opts.restartFails === true ? `echo 'restart failed' >> '${log}'; return 1` : `echo restarted >> '${log}'; fapolicyd_read_rules`} ;; esac; }`,
+    `systemctl() { case "$1" in is-active) ${opts.fapolicyd ? 'return 0' : 'return 3'} ;; esac; }`,
+    // the restart runs bounded (timeout → FAPOLICYD_SYSTEMCTL, a program: main resets PATH, and
+    // timeout runs no shell function): this stand-in restarts — the rules dir read — or fails, or
+    // hangs (restartHangs: a restart systemd never finishes); the limit is 2 s here, 300 s shipped
+    `FAPOLICYD_SYSTEMCTL='${root}/systemctl'`,
+    ...(opts.restartHangs === true ? ['FAPOLICYD_RESTART_LIMIT=2'] : []),
     // fagenrules --load (C10 S4 F1): the SAME process rereads rules.d — at once (reloads), or as the
     // real daemon does, LATER: 0.6 s after the signal (late, review6 #2/#5: a probe right away, or 20
     // without the wait between them, still sees the old rules); or it is not
@@ -342,6 +353,24 @@ describe('install.sh --questions changes nothing on the host (C9 #5)', () => {
     expect(run.out).toContain('had fapolicyd read it without a restart (fagenrules --load)');
     expect(run.err).toContain('is as it was, and fapolicyd was told to read its rules again (fagenrules --load), but that it did is NOT confirmed: the check did not answer within 5 s. As root, to be sure: systemctl restart fapolicyd — and read why the check hung: systemctl status fapolicyd; ausearch -m fanotify -ts recent');
     expect(h.said()).not.toContain('restarted');
+    expect(h.seen()).toEqual(before);
+  }, 30000);
+
+  // the restart is bounded like the work system's installer's (FAPOLICYD_RESTART_LIMIT, 300 s
+  // shipped, 2 s here): a restart that never finishes stops the setup, saying so; the undo's own
+  // restart is bounded too, says "NOT confirmed" with the remedy; the host as before.
+  test('a restart that never finishes: bounded at the setup (refused, said) and at the undo (not confirmed, said); everything as before', () => {
+    const h = host({ fapolicyd: true, fagenrules: 'fails', restartHangs: true });
+    const before = h.seen();
+    const digest = digestOf(h, 'museo');
+    const started = Date.now();
+    const run = h.runWith(h.argsOf('museo', ['--source-digest', digest, '--', '--questions']), '', 25000);
+    expect(Date.now() - started).toBeLessThan(15000);
+    expect(run.code, run.err).toBe(3);
+    expect(h.said().filter(line => line.startsWith('init '))).toHaveLength(0);
+    expect(h.said().filter(line => line === 'restart hangs')).toHaveLength(2);
+    expect(run.err).toMatch(/install\.sh: fapolicyd did not read \S+40-dedalo-pubhost-init-museo\.rules: fagenrules --load did not make it, and its restart did not finish within 2 s \(whether it read the file is NOT confirmed\) — read why: systemctl status fapolicyd; journalctl -u fapolicyd; fagenrules --check/);
+    expect(run.err).toContain("is as it was, but fapolicyd's restart did not finish within 2 s: that it read its rules again is NOT confirmed, and it may still let this run's Bun run. As root: systemctl restart fapolicyd — and read why: systemctl status fapolicyd; journalctl -u fapolicyd");
     expect(h.seen()).toEqual(before);
   }, 30000);
 
