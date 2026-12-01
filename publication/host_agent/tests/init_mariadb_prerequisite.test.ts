@@ -86,6 +86,8 @@ describe('the host once the package is installed', () => {
 		const provided = asIfMariadbInstalled(facts, false);
 		expect(provided.mariadb).toEqual({
 			socket: '/run/mysqld/mysqld.sock',
+			// C10 S2 F4: not measured — said as where MariaDB puts it once it runs, never "found".
+			socketExpected: true,
 			tcp3306: true,
 			admin: { reachable: true, databases: [], accounts: [] },
 		});
