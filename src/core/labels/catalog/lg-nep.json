@@ -861,6 +861,7 @@
 	"publication_hosts_propose_probe": "जाँच फाइलहरू प्रस्ताव गर्नुहोस्",
 	"publication_hosts_proposed": "प्रस्ताव गरियो। हरेक फिल्ड जाँच्नुहोस्, त्यसपछि मस्यौदा सुरक्षित गर्नुहोस्।",
 	"publication_hosts_proposed_databases": "यो Dédalo ले यी MariaDB डाटाबेसहरूमा प्रकाशन गर्छ",
+	"publication_hosts_proposed_databases_new": "यो Dédalo ले अहिलेसम्म कुनै MariaDB डाटाबेसमा प्रकाशन गर्दैन। निर्देशित स्थापनाले प्रस्ताव गरेजस्तै एउटा नयाँ डाटाबेस प्रस्ताव गरिएको छ (प्रकाशन सर्भरले यसलाई खाली बनाउँछ; Dédalo ले त्यस नामको डाटाबेसमा प्रकाशन गरेपछि यसलाई भर्छ)",
 	"publication_hosts_proposed_databases_none": "यो Dédalo ले अहिलेसम्म कुनै MariaDB डाटाबेसमा प्रकाशन गर्दैन: डाटाबेसका फिल्डहरू खाली रहन्छन् र निर्देशित स्थापनाले नामहरू सोध्छ।",
 	"publication_hosts_proposed_kept": "तपाईंले लेखेको राखियो",
 	"publication_hosts_public_api": "API का सार्वजनिक ठेगानाहरू",

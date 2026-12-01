@@ -26,6 +26,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { parseDraft } from '../../publication/host_agent/src/provision/init/draft_schema.ts';
+import { proposedDatabase } from '../../publication/host_agent/src/provision/init/api_ask.ts';
 import {
 	createSetupActions,
 	loadDefaultSetupDeps,
@@ -81,6 +82,7 @@ function keysOf(value: unknown): string[] {
 /** The panel's actions over a work system whose diffusion domain is the built one. */
 async function actionsOver(
 	databases: SetupDeps['publicationDatabases'],
+	entity: string | null = null,
 ): Promise<ReturnType<typeof createSetupActions>> {
 	const real = await loadDefaultSetupDeps();
 	const deps: SetupDeps = {
@@ -90,6 +92,7 @@ async function actionsOver(
 		engineAccount: () => 'dedalo',
 		engineMediaRoot: () => '/srv/dedalo/media',
 		publicationDatabases: databases,
+		engineEntity: () => entity,
 	};
 	return createSetupActions(async () => deps);
 }
@@ -99,6 +102,7 @@ interface Proposal {
 	draft: PanelDraft;
 	target_databases: string[];
 	invalid_target_databases: string[];
+	new_database: string | null;
 }
 
 describe('the names come from a BUILT diffusion situation (generic zzdif domain)', () => {
@@ -268,16 +272,35 @@ describe('names only: a credential beside them is refused, by the panel and by t
 	});
 });
 
-describe('no target, or names init would refuse: the draft omits them', () => {
-	test('5. propose_draft with no MariaDB target: no `databases` key at all, and the proposal says none exists', async () => {
-		const actions = await actionsOver(async () => ({ databases: [], invalid: [] }));
+describe('no target, or names init would refuse: the draft omits them — or, publishing nowhere, proposes init\'s new name', () => {
+	// C11 S4 (RHEL 10): init proposed web_museo, the panel's Propose left the field empty. The
+	// panel proposes the SAME name init would (api_ask.ts proposedDatabase on the draft's entity).
+	test('5. propose_draft publishing into NO database: the new name init proposes (web_<entity>), said as new; v1 reads it too', async () => {
+		const actions = await actionsOver(async () => ({ databases: [], invalid: [] }), 'museo');
 		const answer = await actions.propose_draft(
 			{ domain: 'museum.org', machines: 'one', apis: 'v1_and_v2' },
 			ROOT,
 		);
 		const proposal = answer.data as Proposal;
-		expect('databases' in proposal.draft).toBe(false);
+		expect(proposal.draft.databases).toEqual({ v2: [proposedDatabase('museo') as string], v1: 'web_museo' });
+		expect(proposal.new_database).toBe('web_museo');
 		expect(proposal.target_databases).toEqual([]);
+	});
+
+	test('5b. the entity as init reads it: an inadmissible entity → the instance (web_museum_org); a target named → no new name', async () => {
+		const bad = await actionsOver(async () => ({ databases: [], invalid: [] }), 'not an entity!');
+		const fromInstance = (await bad.propose_draft({ domain: 'museum.org', machines: 'one', apis: 'v2_only' }, ROOT)).data as Proposal;
+		expect(fromInstance.draft.databases).toEqual({ v2: [proposedDatabase('museum_org') as string] });
+		expect(fromInstance.new_database).toBe('web_museum_org');
+		// a target with a name init refuses: the work system publishes somewhere — no invented name
+		const refusedOnly = await actionsOver(async () => ({ databases: [], invalid: ['some label'] }), 'museo');
+		const none = (await refusedOnly.propose_draft({ domain: 'museum.org', machines: 'one', apis: 'v2_only' }, ROOT)).data as Proposal;
+		expect('databases' in none.draft).toBe(false);
+		expect(none.new_database).toBeNull();
+		const published = await actionsOver(async () => ({ databases: ['web_real'], invalid: [] }), 'museo');
+		const targets = (await published.propose_draft({ domain: 'museum.org', machines: 'one', apis: 'v2_only' }, ROOT)).data as Proposal;
+		expect(targets.draft.databases).toEqual({ v2: ['web_real'] });
+		expect(targets.new_database).toBeNull();
 	});
 
 	test('proposedDatabases: repeats collapse; a name outside the grammar is left out, never the whole draft refused', () => {

@@ -861,6 +861,7 @@
 	"publication_hosts_propose_probe": "Предложить тестовые файлы",
 	"publication_hosts_proposed": "Предложено. Проверьте каждое поле, затем сохраните черновик.",
 	"publication_hosts_proposed_databases": "Этот Dédalo публикует в эти базы данных MariaDB",
+	"publication_hosts_proposed_databases_new": "Этот Dédalo пока не публикует ни в одну базу данных MariaDB. Предлагается, так же как её предлагает управляемая установка, новая база данных (сервер публикации создаёт её пустой; Dédalo заполняет её, когда публикует в базу данных с этим именем)",
 	"publication_hosts_proposed_databases_none": "Этот Dédalo пока не публикует ни в одну базу данных MariaDB: поля баз данных остаются пустыми, и пошаговая установка спросит имена.",
 	"publication_hosts_proposed_kept": "Сохранено то, что вы ввели в",
 	"publication_hosts_public_api": "Публичные адреса API",

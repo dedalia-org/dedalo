@@ -861,6 +861,7 @@
 	"publication_hosts_propose_probe": "Testdateien vorschlagen",
 	"publication_hosts_proposed": "Vorgeschlagen. Prüfen Sie jedes Feld und speichern Sie dann den Entwurf.",
 	"publication_hosts_proposed_databases": "Dieses Dédalo veröffentlicht in diese MariaDB-Datenbanken",
+	"publication_hosts_proposed_databases_new": "Dieses Dédalo veröffentlicht noch in keine MariaDB-Datenbank. Vorgeschlagen, wie die geführte Installation sie vorschlägt, wird eine neue Datenbank (der Veröffentlichungsserver legt sie leer an; Dédalo füllt sie, sobald es in eine Datenbank dieses Namens veröffentlicht)",
 	"publication_hosts_proposed_databases_none": "Dieses Dédalo veröffentlicht noch in keine MariaDB-Datenbank: Die Datenbankfelder bleiben leer, und die geführte Installation fragt nach den Namen.",
 	"publication_hosts_proposed_kept": "Beibehalten, was Sie eingegeben haben in",
 	"publication_hosts_public_api": "Öffentliche API-Adressen",

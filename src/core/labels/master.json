@@ -861,6 +861,7 @@
 	"publication_hosts_propose_probe": "Propose probe files",
 	"publication_hosts_proposed": "Proposed. Review every field, then save the draft.",
 	"publication_hosts_proposed_databases": "This Dédalo publishes to these MariaDB databases",
+	"publication_hosts_proposed_databases_new": "This Dédalo publishes to no MariaDB database yet. Proposed, as the guided install proposes it, a new database (the publication server creates it empty; Dédalo fills it once it publishes to a database of that name)",
 	"publication_hosts_proposed_databases_none": "This Dédalo publishes to no MariaDB database yet: the database fields stay empty, and the guided install asks for the names.",
 	"publication_hosts_proposed_kept": "Kept what you typed in",
 	"publication_hosts_public_api": "Public API addresses",

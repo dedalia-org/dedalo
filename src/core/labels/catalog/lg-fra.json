@@ -861,6 +861,7 @@
 	"publication_hosts_propose_probe": "Proposer des fichiers de test",
 	"publication_hosts_proposed": "Proposé. Vérifiez chaque champ, puis enregistrez le brouillon.",
 	"publication_hosts_proposed_databases": "Ce Dédalo publie dans ces bases de données MariaDB",
+	"publication_hosts_proposed_databases_new": "Ce Dédalo ne publie encore dans aucune base de données MariaDB. Proposée, comme le propose l'installation guidée : une nouvelle base de données (le serveur de publication la crée vide ; Dédalo la remplit dès qu'il publie dans une base de données de ce nom)",
 	"publication_hosts_proposed_databases_none": "Ce Dédalo ne publie encore dans aucune base de données MariaDB : les champs de bases de données restent vides et l'installation guidée demandera les noms.",
 	"publication_hosts_proposed_kept": "Conservé ce que vous avez saisi dans",
 	"publication_hosts_public_api": "Adresses publiques de l'API",

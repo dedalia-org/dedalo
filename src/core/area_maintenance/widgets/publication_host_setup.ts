@@ -173,6 +173,8 @@ export interface SetupDeps {
 	engineWebServer(): Promise<'apache' | 'nginx' | null>;
 	/** The instance Dédalo's installer made this work system as (system directories), or null (one machine: the draft's layout). */
 	engineInstallInstance(): Promise<string | null>;
+	/** This work system's entity name (config.entity, DEDALO_ENTITY): the draft file's `entity`, and the new database name's. */
+	engineEntity(): string | null;
 	/**
 	 * The NAMES of the MariaDB databases this work system publishes into (its diffusion domain's
 	 * targets), and the labels that name no database. Names only: the panel never reads, and a
@@ -263,6 +265,7 @@ export async function loadDefaultSetupDeps(): Promise<SetupDeps> {
 			const { workInstallInstance } = await import('../../publication_host/work_web_server.ts');
 			return workInstallInstance();
 		},
+		engineEntity: () => config.entity ?? null,
 		// Through the diffusion FACADE, lazily (the boundary every core widget keeps): the same
 		// names the publish path writes to, each through its identifier chokepoint.
 		publicationDatabases: async () => {
@@ -630,6 +633,8 @@ const proposeDraftAction: Action = async (options, principal, loadDeps) => {
 		// one machine: a work system the installer laid out in /opt and /srv suggests the same layout
 		systemInstall: machines === 'one' && (await deps.engineInstallInstance()) !== null,
 		databases: targets.databases,
+		// publishes into no database at all: a NEW name, as the guided install proposes it
+		...(targets.databases.length === 0 && targets.invalid.length === 0 ? { newDatabase: { entity: deps.engineEntity() } } : {}),
 	};
 	let proposal: ReturnType<typeof deps.proposeDraft>;
 	try {
@@ -644,6 +649,8 @@ const proposeDraftAction: Action = async (options, principal, loadDeps) => {
 			...proposal,
 			target_databases: targets.databases,
 			invalid_target_databases: targets.invalid,
+			// the new name proposed (the work system publishes nowhere yet), so the form says it is new
+			new_database: input.newDatabase === undefined ? null : (proposal.draft.databases?.v2?.[0] ?? null),
 		},
 	};
 };

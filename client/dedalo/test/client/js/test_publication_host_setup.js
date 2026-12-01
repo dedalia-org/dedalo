@@ -465,6 +465,31 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 		assert.notProperty(read_draft_form(inputs).draft, 'databases');
 	});
 
+	// C11 S4 (RHEL 10): init proposed web_museo while the panel's Propose left the field empty. A
+	// work system publishing nowhere yet is proposed the NEW name, as the guided install proposes it,
+	// and the form says it is new (never "publishes to" a database that does not exist).
+	it('the databases: publishing nowhere yet → Propose fills the NEW name the guided install would propose, said as new, and Save sends it', async () => {
+		const self = build_widget(value([]));
+		const content = await mount(self);
+		const inputs = inputs_of(content);
+		inputs['site.domain'].value = 'museum.org';
+		self.next_response = {
+			ok: true,
+			data: { name: 'museum_org', draft: { ...DRAFT, databases: { v2: ['web_museo'] } }, target_databases: [], new_database: 'web_museo' },
+		};
+		content.querySelector('.button_propose_draft').click();
+		await settle();
+		assert.strictEqual(inputs['databases.v2'].value, 'web_museo');
+		const said = (window.get_label || {}).publication_hosts_proposed_databases_new ||
+			'This Dédalo publishes to no MariaDB database yet. Proposed, as the guided install proposes it, a new database (the publication server creates it empty; Dédalo fills it once it publishes to a database of that name)';
+		assert.include(content.textContent, `${said}: web_museo`);
+		assert.notInclude(content.textContent, 'the database fields stay empty');
+		self.next_response = { ok: true, data: { name: 'museum_org' }, msg: 'OK. Draft saved.' };
+		content.querySelector('.button_save_draft').click();
+		await settle();
+		assert.deepEqual(self.calls[1].options.draft.databases, { v2: ['web_museo'] });
+	});
+
 	it('a refused save marks the named fields and shows the label and the sentence', async () => {
 		const self = build_widget(value([]));
 		const content = await mount(self);

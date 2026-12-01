@@ -46,11 +46,9 @@ const render = async (value) => {
 	return node;
 };
 
-const facts = (node) => {
-	const terms = [...node.querySelectorAll('dl.publication_api_facts > dt')].map((dt) => dt.textContent);
-	const values = [...node.querySelectorAll('dl.publication_api_facts > dd')].map((dd) => dd.textContent);
-	return Object.fromEntries(terms.map((term, i) => [term, values[i]]));
-};
+const facts = (node) => Object.fromEntries(
+	[...node.querySelectorAll('.publication_api_facts > .dd_row')].map((row) => [row.querySelector('.dd_k').textContent, row.querySelector('.dd_v').textContent]),
+);
 
 describe('PUBLICATION SERVER API PANEL — facts in words, never a JSON dump', function () {
 
@@ -104,7 +102,26 @@ describe('PUBLICATION SERVER API PANEL — facts in words, never a JSON dump', f
 		assert.include(scope.textContent, 'This work system');
 		assert.include(scope.textContent, 'Publication hosts');
 		// placed before the list it scopes
-		assert.isTrue(Boolean(scope.compareDocumentPosition(node.querySelector('dl.publication_api_facts')) & Node.DOCUMENT_POSITION_FOLLOWING));
+		assert.isTrue(Boolean(scope.compareDocumentPosition(node.querySelector('.publication_api_facts')) & Node.DOCUMENT_POSITION_FOLLOWING));
+	});
+
+	// C11 S4 F6 (RHEL 10): the facts rendered as unstyled, run-together small lines — the kit's
+	// readout, as every other maintenance widget: measured on the REAL main.css (a two-column grid,
+	// each label beside its value), never on a class name alone.
+	it('the facts are laid out as the maintenance kit\'s labelled readout: label beside value, one row per fact', async function () {
+		const node = await render(make_value());
+		const list = node.querySelector('.publication_api_facts');
+		assert.equal(getComputedStyle(list).display, 'grid');
+		assert.equal(getComputedStyle(list).gridTemplateColumns.split(' ').length, 2);
+		const rows = [...list.querySelectorAll(':scope > .dd_row')];
+		assert.equal(rows.length, 5);
+		for (const row of rows) {
+			const key = row.querySelector('.dd_k').getBoundingClientRect();
+			const value = row.querySelector('.dd_v').getBoundingClientRect();
+			assert.isAbove(value.left, key.left, row.textContent); // side by side, never stacked
+			assert.equal(Math.round(value.top), Math.round(key.top), row.textContent); // on one row
+		}
+		assert.notEqual(getComputedStyle(rows[0].querySelector('.dd_k')).textTransform, 'none'); // the kit's micro-label
 	});
 
 	it('a value is text, never markup', async function () {

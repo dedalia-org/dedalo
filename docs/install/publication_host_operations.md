@@ -161,8 +161,10 @@ things and stay.
    more site of that server. When this server does not tell (Dédalo was not set up by its
    installer), and for a website on another server, it proposes Apache: choose nginx yourself
    when that is what the publication host runs. **Propose** also fills in the names of the MariaDB databases this Dédalo publishes
-   to, and says which exist: keep the ones this website serves (empty: the guided install asks
-   for the names). A draft holds no password and no token, and no database account: the guided
+   to, and says which exist: keep the ones this website serves. A Dédalo that publishes to no
+   database yet is proposed a new one, the same `web_<entity>` the guided install proposes, and
+   the panel says it is new: the publication host creates it empty (fields left empty: the
+   guided install asks for the names). A draft holds no password and no token, and no database account: the guided
    install creates a read-only account for the public APIs on the publication host, never the
    one Dédalo uses, and asks for an account only where it cannot create one
    ([the database account of the public APIs](publication_host_one_machine.md#the-database-account-of-the-public-apis)).

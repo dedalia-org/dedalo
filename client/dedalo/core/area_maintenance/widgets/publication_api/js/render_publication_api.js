@@ -196,7 +196,9 @@ export const render_publication_api_docs = function(value, parent) {
 /**
 * RENDER_PUBLICATION_API_FACTS
 * Appends what THIS WORK SYSTEM publishes with (said so above the list: never a publication host's
-* facts), one labelled line per fact, to `parent`: the diffusion
+* facts), one labelled row per fact in the maintenance kit's key/value readout (`.dd_readout` >
+* `.dd_row` > `.dd_k` + `.dd_v`, as every other widget: C11 S4 F6, the bare <dl> rendered as
+* run-together small lines), to `parent`: the diffusion
 * domain, the publication languages, the resolve levels, the API v1 databases (by name: an access
 * code is never shown) and the number of sections the ontology publishes. An unset value is said
 * as such ("not set"), never left blank. Every value is text, never HTML.
@@ -212,19 +214,20 @@ export const render_publication_api_facts = function(value, parent) {
 	// in Maintenance › Publication › Publication hosts.
 	ui.create_dom_element({
 		element_type	: 'div',
-		class_name		: 'publication_api_facts_scope',
+		class_name		: 'dd_note publication_api_facts_scope',
 		text_content	: 'This work system\'s publication settings. Each publication host\'s APIs, releases and databases: Maintenance › Publication › Publication hosts.',
 		parent			: parent
 	})
 
 	const list = ui.create_dom_element({
-		element_type	: 'dl',
-		class_name		: 'publication_api_facts',
+		element_type	: 'div',
+		class_name		: 'dd_readout publication_api_facts',
 		parent			: parent
 	})
 	const fact = (label, text) => {
-		ui.create_dom_element({ element_type : 'dt', text_content : label, parent : list })
-		ui.create_dom_element({ element_type : 'dd', text_content : text, parent : list })
+		const row = ui.create_dom_element({ element_type : 'div', class_name : 'dd_row', parent : list })
+		ui.create_dom_element({ element_type : 'span', class_name : 'dd_k', text_content : label, parent : row })
+		ui.create_dom_element({ element_type : 'span', class_name : 'dd_v', text_content : text, parent : row })
 	}
 	const listed = (items) => items.length > 0 ? items.join(', ') : 'none'
 

@@ -861,6 +861,7 @@
 	"publication_hosts_propose_probe": "점검 파일 제안",
 	"publication_hosts_proposed": "제안되었습니다. 모든 항목을 검토한 후 초안을 저장하십시오.",
 	"publication_hosts_proposed_databases": "이 Dédalo는 다음 MariaDB 데이터베이스에 게시합니다",
+	"publication_hosts_proposed_databases_new": "이 Dédalo는 아직 어떤 MariaDB 데이터베이스에도 게시하지 않습니다. 안내식 설치가 제안하는 것과 같이 새 데이터베이스를 제안합니다(게시 서버가 빈 상태로 만들고, Dédalo가 그 이름의 데이터베이스에 게시하면 채워집니다)",
 	"publication_hosts_proposed_databases_none": "이 Dédalo는 아직 어떤 MariaDB 데이터베이스에도 게시하지 않습니다. 데이터베이스 필드는 비어 있게 되며 안내식 설치가 이름을 묻습니다.",
 	"publication_hosts_proposed_kept": "입력하신 내용을 유지했습니다",
 	"publication_hosts_public_api": "API 공개 주소",

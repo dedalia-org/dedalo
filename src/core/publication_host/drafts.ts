@@ -81,6 +81,7 @@ import {
 	withJsonFileLock,
 	writeJsonFileAtomic,
 } from '../files/atomic_json.ts';
+import { proposedDatabase } from '../../../publication/host_agent/src/provision/init/api_ask.ts';
 import { V2_DEPS_INSTALL_ARGS } from './api_bundles.ts';
 import {
 	HOST_NAME,
@@ -806,6 +807,14 @@ export interface ProposalInput {
 	 * not tell (a checkout run from a home, two machines).
 	 */
 	systemInstall?: boolean;
+	/**
+	 * Present only when this work system publishes into NO database at all (no target, not even
+	 * one whose name init would refuse): the draft then proposes a NEW name exactly as the guided
+	 * install does when its draft names none (api_ask.ts proposedDatabase: `web_<entity>`, the
+	 * entity being the draft file's own — this work system's DEDALO_ENTITY when admissible, else
+	 * the instance). C11 S4: the panel left the field empty while init proposed web_museo.
+	 */
+	newDatabase?: { readonly entity: string | null };
 }
 
 /**
@@ -840,7 +849,7 @@ export function proposeDraft(
 	};
 	if (listen.kind === 'unix') draft.engine_group = proposedEngineGroup(input.engineAccount);
 	if (input.apis === 'v1_and_v2') draft.v1 = { user: DEFAULTS.v1User(instance) };
-	const databases = proposedDatabases(input);
+	const databases = proposedDatabases(input, instance);
 	if (databases !== null) draft.databases = databases;
 	return { name: instance, draft };
 }
@@ -885,14 +894,29 @@ function proposedWebServer(
  * the guided install asks for the names. Never an account, never a password.
  */
 export function proposedDatabases(
-	input: Pick<ProposalInput, 'apis' | 'databases'>,
+	input: Pick<ProposalInput, 'apis' | 'databases' | 'newDatabase'>,
+	instance?: string,
 ): { v2: string[]; v1?: string } | null {
-	const names = [...new Set(input.databases ?? [])].filter(
+	const targets = [...new Set(input.databases ?? [])].filter(
 		(name) => draftDatabasesProblem({ v2: [name] }) === null,
 	);
+	const names = targets.length === 0 ? newDatabaseNames(input, instance) : targets;
 	const first = names[0];
 	if (first === undefined) return null;
 	return input.apis === 'v1_and_v2' ? { v2: names, v1: first } : { v2: names };
+}
+
+/**
+ * The new name a work system that publishes nowhere yet is proposed — the guided install's own
+ * (proposedDatabase), on the entity its draft file carries (draftEntity: the work system's, when
+ * admissible) or else the instance, as init reads it (`completion.entity ?? instance`). None when
+ * the work system publishes somewhere, or the name falls outside the grammar.
+ */
+function newDatabaseNames(input: Pick<ProposalInput, 'newDatabase'>, instance: string | undefined): string[] {
+	if (input.newDatabase === undefined || instance === undefined) return [];
+	const entity = draftEntity(input.newDatabase.entity).entity ?? instance;
+	const name = proposedDatabase(entity);
+	return name !== null && draftDatabasesProblem({ v2: [name] }) === null ? [name] : [];
 }
 
 /**

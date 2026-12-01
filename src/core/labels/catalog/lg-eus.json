@@ -861,6 +861,7 @@
 	"publication_hosts_propose_probe": "Proposatu proba-fitxategiak",
 	"publication_hosts_proposed": "Proposatua. Berrikusi eremu guztiak eta gero gorde zirriborroa.",
 	"publication_hosts_proposed_databases": "Dédalo honek MariaDB datu-base hauetan argitaratzen du",
+	"publication_hosts_proposed_databases_new": "Dédalo honek oraindik ez du MariaDB datu-baserik argitaratzen. Datu-base berri bat proposatzen da, instalazio gidatuak proposatzen duen bezala (argitalpen-zerbitzariak hutsik sortzen du; Dédalok betetzen du izen hori duen datu-base batean argitaratzen duenean)",
 	"publication_hosts_proposed_databases_none": "Dédalo honek oraindik ez du MariaDB datu-baserik argitaratzen: datu-baseen eremuak hutsik geratzen dira eta instalazio gidatuak izenak eskatuko ditu.",
 	"publication_hosts_proposed_kept": "Idatzitakoa gorde da hemen",
 	"publication_hosts_public_api": "APIaren helbide publikoak",

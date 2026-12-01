@@ -861,6 +861,7 @@
 	"publication_hosts_propose_probe": "اقتراح ملفات الفحص",
 	"publication_hosts_proposed": "تم الاقتراح. راجع كل حقل ثم احفظ المسودة.",
 	"publication_hosts_proposed_databases": "ينشر هذا Dédalo في قواعد بيانات MariaDB التالية",
+	"publication_hosts_proposed_databases_new": "لا ينشر هذا Dédalo في أي قاعدة بيانات MariaDB بعد. يُقترح، كما يقترحها التثبيت الموجّه، قاعدة بيانات جديدة (ينشئها خادم النشر فارغة؛ ويملؤها Dédalo عندما ينشر في قاعدة بيانات بهذا الاسم)",
 	"publication_hosts_proposed_databases_none": "لا ينشر هذا Dédalo في أي قاعدة بيانات MariaDB بعد: تبقى حقول قواعد البيانات فارغة ويطلب التثبيت الموجَّه الأسماء.",
 	"publication_hosts_proposed_kept": "تم الاحتفاظ بما كتبته في",
 	"publication_hosts_public_api": "عناوين واجهة API العامة",

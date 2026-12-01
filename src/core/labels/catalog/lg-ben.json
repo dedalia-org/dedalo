@@ -861,6 +861,7 @@
 	"publication_hosts_propose_probe": "যাচাই ফাইল প্রস্তাব করুন",
 	"publication_hosts_proposed": "প্রস্তাবিত। প্রতিটি ঘর পর্যালোচনা করুন, তারপর খসড়াটি সংরক্ষণ করুন।",
 	"publication_hosts_proposed_databases": "এই Dédalo এই MariaDB ডেটাবেসগুলোতে প্রকাশ করে",
+	"publication_hosts_proposed_databases_new": "এই Dédalo এখনো কোনো MariaDB ডেটাবেসে প্রকাশ করে না। নির্দেশিত ইনস্টলেশন যেভাবে প্রস্তাব করে, সেভাবেই একটি নতুন ডেটাবেস প্রস্তাবিত (প্রকাশনা সার্ভার এটি খালি তৈরি করে; Dédalo সেই নামের ডেটাবেসে প্রকাশ করলে এটি পূরণ করে)",
 	"publication_hosts_proposed_databases_none": "এই Dédalo এখনো কোনো MariaDB ডেটাবেসে প্রকাশ করে না: ডেটাবেসের ঘরগুলো খালি থাকে এবং নির্দেশিত ইনস্টলেশন নামগুলো জিজ্ঞাসা করবে।",
 	"publication_hosts_proposed_kept": "আপনি যা লিখেছেন তা রাখা হয়েছে",
 	"publication_hosts_public_api": "API-এর সর্বজনীন ঠিকানা",

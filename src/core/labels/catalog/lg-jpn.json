@@ -861,6 +861,7 @@
 	"publication_hosts_propose_probe": "確認用ファイルを提案",
 	"publication_hosts_proposed": "提案しました。すべての項目を確認してから下書きを保存してください。",
 	"publication_hosts_proposed_databases": "この Dédalo は次の MariaDB データベースに公開しています",
+	"publication_hosts_proposed_databases_new": "この Dédalo はまだどの MariaDB データベースにも公開していません。ガイド付きインストールと同じく、新しいデータベースを提案します（公開サーバーが空で作成し、Dédalo がその名前のデータベースに公開すると内容が入ります）",
 	"publication_hosts_proposed_databases_none": "この Dédalo はまだどの MariaDB データベースにも公開していません。データベースの欄は空のままになり、ガイド付きインストールが名前を尋ねます。",
 	"publication_hosts_proposed_kept": "入力した内容を保持しました",
 	"publication_hosts_public_api": "API の公開アドレス",

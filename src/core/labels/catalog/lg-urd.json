@@ -861,6 +861,7 @@
 	"publication_hosts_propose_probe": "جانچ فائلیں تجویز کریں",
 	"publication_hosts_proposed": "تجویز کر دیا گیا۔ ہر خانے کا جائزہ لیں، پھر مسودہ محفوظ کریں۔",
 	"publication_hosts_proposed_databases": "یہ Dédalo ان MariaDB ڈیٹابیس میں شائع کرتا ہے",
+	"publication_hosts_proposed_databases_new": "یہ Dédalo ابھی کسی MariaDB ڈیٹابیس میں شائع نہیں کرتا۔ رہنمائی والی تنصیب کی طرح ایک نیا ڈیٹابیس تجویز کیا گیا ہے (اشاعتی سرور اسے خالی بناتا ہے؛ Dédalo اسے بھرتا ہے جب وہ اس نام کے ڈیٹابیس میں شائع کرتا ہے)",
 	"publication_hosts_proposed_databases_none": "یہ Dédalo ابھی کسی MariaDB ڈیٹابیس میں شائع نہیں کرتا: ڈیٹابیس کے خانے خالی رہتے ہیں اور رہنما تنصیب نام پوچھے گی۔",
 	"publication_hosts_proposed_kept": "آپ نے جو لکھا وہ رکھا گیا",
 	"publication_hosts_public_api": "API کے عوامی پتے",

@@ -1020,12 +1020,21 @@ const render_draft_form = function (self, parent, body_response) {
  * TARGET_DATABASES_LINE
  * What the proposal says about the databases: the MariaDB databases this
  * installation publishes to (so the operator can tell which apply to this
- * website), or that there is none and the guided install will ask.
- * @param {{target_databases?: string[]}} proposal
+ * website); publishing nowhere yet, the NEW name proposed (new_database); or that
+ * there is none and the guided install will ask.
+ * @param {{target_databases?: string[], new_database?: string|null}} proposal
  * @returns {string}
  */
 export const target_databases_line = function (proposal) {
 	const known = Array.isArray(proposal?.target_databases) ? proposal.target_databases : [];
+	// C11 S4: publishing nowhere yet, the draft proposes a NEW name, as the guided install does
+	const fresh = typeof proposal?.new_database === 'string' && proposal.new_database !== '' ? proposal.new_database : null;
+	if (known.length === 0 && fresh !== null) {
+		return `${
+			get_label.publication_hosts_proposed_databases_new ||
+			'This Dédalo publishes to no MariaDB database yet. Proposed, as the guided install proposes it, a new database (the publication server creates it empty; Dédalo fills it once it publishes to a database of that name)'
+		}: ${fresh}`;
+	}
 	if (known.length === 0) {
 		return (
 			get_label.publication_hosts_proposed_databases_none ||

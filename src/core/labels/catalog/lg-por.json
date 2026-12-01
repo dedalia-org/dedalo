@@ -861,6 +861,7 @@
 	"publication_hosts_propose_probe": "Propor ficheiros de teste",
 	"publication_hosts_proposed": "Proposto. Reveja todos os campos e depois guarde o rascunho.",
 	"publication_hosts_proposed_databases": "Este Dédalo publica nestas bases de dados MariaDB",
+	"publication_hosts_proposed_databases_new": "Este Dédalo ainda não publica em nenhuma base de dados MariaDB. Propõe-se, tal como a instalação guiada a propõe, uma base de dados nova (o servidor de publicação cria-a vazia; o Dédalo preenche-a quando publica numa base de dados com esse nome)",
 	"publication_hosts_proposed_databases_none": "Este Dédalo ainda não publica em nenhuma base de dados MariaDB: os campos de bases de dados ficam vazios e a instalação guiada pede os nomes.",
 	"publication_hosts_proposed_kept": "Mantido o que escreveu em",
 	"publication_hosts_public_api": "Endereços públicos da API",

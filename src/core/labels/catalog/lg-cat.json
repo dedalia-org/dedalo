@@ -861,6 +861,7 @@
 	"publication_hosts_propose_probe": "Proposa fitxers de prova",
 	"publication_hosts_proposed": "Proposat. Reviseu cada camp i després deseu l'esborrany.",
 	"publication_hosts_proposed_databases": "Aquest Dédalo publica en aquestes bases de dades MariaDB",
+	"publication_hosts_proposed_databases_new": "Aquest Dédalo encara no publica en cap base de dades MariaDB. Es proposa, com ho proposa la instal·lació guiada, una base de dades nova (el servidor de publicació la crea buida; Dédalo l'omple quan publica en una base de dades amb aquest nom)",
 	"publication_hosts_proposed_databases_none": "Aquest Dédalo encara no publica en cap base de dades MariaDB: els camps de bases de dades queden buits i la instal·lació guiada demana els noms.",
 	"publication_hosts_proposed_kept": "S'ha conservat el que heu escrit a",
 	"publication_hosts_public_api": "Adreces públiques de l'API",

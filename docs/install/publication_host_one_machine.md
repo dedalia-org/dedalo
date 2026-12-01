@@ -101,8 +101,9 @@ the databases and the read-only account of the public APIs itself
 ([below](#the-database-account-of-the-public-apis)). When the site's home already exists and belongs to the
 site's account, init also asks before it gives that directory to root
 ([`home.root`](publication_host_troubleshooting.md#init-home-root)). A site that also serves API v1 adds v1's access code. A
-work system that publishes to no database yet adds the database names (init proposes a new
-one, `web_<entity>`: Enter takes it). On RHEL an SELinux
+work system that publishes to no database yet, with a draft that names none, adds the database
+names (init proposes a new one, `web_<entity>`: Enter takes it; the panel's **Propose** already
+puts that name in the draft). On RHEL an SELinux
 boolean is asked too. Everything else is read from the host and said as a fact: where MariaDB
 is, how v1 reaches it, which database v1 reads when only one is named, that v1 uses the same
 account, and that logs in the web server's own log directory are already rotated.
@@ -178,8 +179,9 @@ So a draft carries only the **names** of the databases, never an account or a pa
 work system's panel fills them in from its own publication targets (the `databases` block of
 [the draft](publication_host_init.md#the-draft)); init states them as facts and does not ask for them. Without the
 block, init asks for the names. A work system that publishes nowhere yet has no name to give:
-the name is then a new one. init proposes `web_<entity>` (Enter takes it), creates that
-database empty, and the work system fills it once it publishes to a database of that name.
+the name is then a new one, `web_<entity>`. The panel proposes it in the draft (and says it is
+new); without it in the draft, init proposes it (Enter takes it). init creates that database
+empty, and the work system fills it once it publishes to a database of that name.
 After it acted, init's line for the step names what it did: *created the empty database
 web_museum; created the MariaDB account museum_ro@localhost — it can only read: SELECT on
 web_museum*.

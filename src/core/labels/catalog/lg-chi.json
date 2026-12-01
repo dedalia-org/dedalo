@@ -861,6 +861,7 @@
 	"publication_hosts_propose_probe": "建议探测文件",
 	"publication_hosts_proposed": "已生成建议。请检查每个字段，然后保存草稿。",
 	"publication_hosts_proposed_databases": "此 Dédalo 发布到这些 MariaDB 数据库",
+	"publication_hosts_proposed_databases_new": "此 Dédalo 尚未发布到任何 MariaDB 数据库。按引导式安装的方式，建议使用一个新数据库（发布服务器将其创建为空库；Dédalo 发布到该名称的数据库时会填充它）",
 	"publication_hosts_proposed_databases_none": "此 Dédalo 尚未发布到任何 MariaDB 数据库：数据库字段保持为空，引导式安装会询问名称。",
 	"publication_hosts_proposed_kept": "已保留您在以下字段中输入的内容",
 	"publication_hosts_public_api": "API 公共地址",

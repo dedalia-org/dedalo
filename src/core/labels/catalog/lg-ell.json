@@ -861,6 +861,7 @@
 	"publication_hosts_propose_probe": "Πρόταση αρχείων ελέγχου",
 	"publication_hosts_proposed": "Προτάθηκε. Ελέγξτε κάθε πεδίο και μετά αποθηκεύστε το προσχέδιο.",
 	"publication_hosts_proposed_databases": "Αυτό το Dédalo δημοσιεύει σε αυτές τις βάσεις δεδομένων MariaDB",
+	"publication_hosts_proposed_databases_new": "Αυτό το Dédalo δεν δημοσιεύει ακόμη σε καμία βάση δεδομένων MariaDB. Προτείνεται, όπως την προτείνει η καθοδηγούμενη εγκατάσταση, μια νέα βάση δεδομένων (ο διακομιστής δημοσίευσης τη δημιουργεί κενή· το Dédalo τη γεμίζει μόλις δημοσιεύσει σε βάση δεδομένων με αυτό το όνομα)",
 	"publication_hosts_proposed_databases_none": "Αυτό το Dédalo δεν δημοσιεύει ακόμη σε καμία βάση δεδομένων MariaDB: τα πεδία βάσεων δεδομένων μένουν κενά και η καθοδηγούμενη εγκατάσταση ζητά τα ονόματα.",
 	"publication_hosts_proposed_kept": "Διατηρήθηκαν όσα πληκτρολογήσατε στα",
 	"publication_hosts_public_api": "Δημόσιες διευθύνσεις του API",
