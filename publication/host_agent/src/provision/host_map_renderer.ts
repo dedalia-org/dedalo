@@ -32,6 +32,7 @@ export const MAP_RENDERER_FILES: readonly string[] = Object.freeze([
   'src/errors.ts',
   'src/exec.ts',
   'src/instance/roots.ts',
+  'src/media/web_access.ts',
   'src/provision/exec_contract.ts',
   'src/provision/fapolicyd_rules.ts',
   'src/provision/flock.ts',

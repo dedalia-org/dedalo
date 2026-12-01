@@ -142,6 +142,19 @@ describe('Apache', () => {
     expect(lines.filter(line => line.startsWith('AllowOverride'))).toEqual(['AllowOverride None']);
   });
 
+  // C10 S2: `<v2>` without its slash fell through to the site (404); a real Apache proves the 301 in
+  // test/unit/publication_host_v2_slash_redirect.test.ts.
+  test('the bare v2 path is redirected to <v2>/ (exact match only), before the proxy', () => {
+    const at = (needle: string) => lines.findIndex(line => line.startsWith(needle));
+    expect(lines).toContain('RedirectMatch 301 ^/dedalo/publication/server_api/v2$ /dedalo/publication/server_api/v2/');
+    expect(at('RedirectMatch')).toBeLessThan(at('<Location'));
+    const custom = apacheWebInclude(derive({
+      ...unixDeclaration(),
+      site: { domain: 'museum.example.org', api_paths: { v1: '/api/v1', v2: '/api/v.2' }, fpm: { flavor: 'debian', version: '8.2' } },
+    }));
+    expect(custom).toContain('RedirectMatch 301 ^/api/v\\.2$ /api/v.2/');
+  });
+
   test('declared API paths are used', () => {
     const custom = derive({
       ...unixDeclaration(),

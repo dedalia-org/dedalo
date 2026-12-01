@@ -16,6 +16,12 @@
  * explicit URI rather than none: with a URI nginx passes the NORMALIZED path it matched the location
  * against (dot segments resolved, slashes merged), so v2 routes exactly the path nginx judged; without
  * one it would pass the client's raw request line.
+ * THE MOUNT PATH WITHOUT ITS SLASH (C10 S2): Apache's `<Location <v2 path>/>` matches only below the
+ * path, so `<v2 path>` itself fell through to the site and answered 404. The Apache include sends it
+ * to `<v2 path>/` with `RedirectMatch 301 ^<path>$ <path>/` (mod_alias, a base module of every
+ * supported distribution; the query is kept). nginx needs nothing: a prefix location ending in `/`
+ * served by proxy_pass answers the bare path with that 301 itself, the query kept, even against a
+ * site regex location (measured; test/unit/publication_host_v2_slash_redirect.test.ts pins both).
  * Effect `reload_web`, validator `web`: apply.ts renames it into place under the host web lock,
  * runs the server's configtest, restores the previous bytes on failure, and reloads only after a
  * passing configtest (with the post-reload active poll).
@@ -227,6 +233,8 @@ export function apacheWebInclude(layout: AgentLayout): string {
     '',
     ...(v.v1 === null ? [] : apacheV1(v.v1)),
     `# Publication API v2, on 127.0.0.1:${v.v2Port}. The path passes unchanged: v2 runs with BASE_PATH=${v.v2Path}.`,
+    `# ${v.v2Path} without its slash is sent to ${v.v2Path}/ (the Location below matches only below it; the query is kept).`,
+    `RedirectMatch 301 ^${regexLiteral(v.v2Path)}$ ${v.v2Path}/`,
     `<Location ${v.v2Path}/>`,
     `    ProxyPass        http://127.0.0.1:${v.v2Port}${v.v2Path}/`,
     `    ProxyPassReverse http://127.0.0.1:${v.v2Port}${v.v2Path}/`,
@@ -245,6 +253,7 @@ export function nginxWebInclude(layout: AgentLayout): string {
     '',
     ...(v.v1 === null ? [] : nginxV1(v.v1)),
     `# Publication API v2, on 127.0.0.1:${v.v2Port}. The path passes unchanged: v2 runs with BASE_PATH=${v.v2Path}.`,
+    `# ${v.v2Path} without its slash: nginx itself answers 301 ${v.v2Path}/ (a proxied prefix location ending in /).`,
     "# ^~: no regex location of the site (a `~* \\.(css|js)$` static block) takes the docs pages' assets.",
     `location ^~ ${v.v2Path}/ {`,
     `    proxy_pass http://127.0.0.1:${v.v2Port}${v.v2Path}/;`,

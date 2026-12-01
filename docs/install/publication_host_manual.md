@@ -1084,6 +1084,8 @@ Alias /dedalo/publication/server_api/v1 /home/museum.org/dedalo/publication_api/
 </Directory>
 
 # Publication API v2, on 127.0.0.1:3100. The path passes unchanged: v2 runs with BASE_PATH=/dedalo/publication/server_api/v2.
+# /dedalo/publication/server_api/v2 without its slash is sent to /dedalo/publication/server_api/v2/ (the Location below matches only below it; the query is kept).
+RedirectMatch 301 ^/dedalo/publication/server_api/v2$ /dedalo/publication/server_api/v2/
 <Location /dedalo/publication/server_api/v2/>
     ProxyPass        http://127.0.0.1:3100/dedalo/publication/server_api/v2/
     ProxyPassReverse http://127.0.0.1:3100/dedalo/publication/server_api/v2/
@@ -1101,6 +1103,8 @@ no PHP handler:
 IncludeOptional /home/museum.org/dedalo/rules/dedalo_media_publication.apache.conf
 
 # Publication API v2, on 127.0.0.1:3100. The path passes unchanged: v2 runs with BASE_PATH=/dedalo/publication/server_api/v2.
+# /dedalo/publication/server_api/v2 without its slash is sent to /dedalo/publication/server_api/v2/ (the Location below matches only below it; the query is kept).
+RedirectMatch 301 ^/dedalo/publication/server_api/v2$ /dedalo/publication/server_api/v2/
 <Location /dedalo/publication/server_api/v2/>
     ProxyPass        http://127.0.0.1:3100/dedalo/publication/server_api/v2/
     ProxyPassReverse http://127.0.0.1:3100/dedalo/publication/server_api/v2/

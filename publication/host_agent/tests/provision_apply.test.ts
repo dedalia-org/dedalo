@@ -4,7 +4,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { ProvisionExec } from '../src/provision/exec_contract';
 import { MAP_RENDERER_FILES, rendererDigest } from '../src/provision/host_map_renderer';
 import { BACKUP_SUFFIX, CREATED_SUFFIX, RELOAD_POLL, TEMP_SUFFIX, apply, hostIo, lockHostProvision, observeHost } from '../src/provision/apply';
@@ -623,7 +623,11 @@ describe('observeHost + hostIo on a real scratch tree (spec S9-S11, §5.9 facts)
     for (const sub of ['bin', 'agent/src/rules', 'agent/src/provision', 'agent/src/instance', 'conf.d', 'host/nginx_map/contrib', 'host/map_renderer', 'srv/media', 'etc/test']) {
       mkdirSync(join(root, sub), { recursive: true });
     }
-    for (const file of MAP_RENDERER_FILES) writeFileSync(join(root, 'agent', file), `// ${file}\n`);
+    for (const file of MAP_RENDERER_FILES) {
+      // every directory of the closure, whatever it grows to (src/media/web_access.ts, C10)
+      mkdirSync(dirname(join(root, 'agent', file)), { recursive: true });
+      writeFileSync(join(root, 'agent', file), `// ${file}\n`);
+    }
     writeFileSync(join(root, 'bin/bun'), 'BUN-BYTES');
     chmodSync(join(root, 'bin/bun'), 0o755);
     writeFileSync(join(root, 'host/nginx_map/contrib/test.json'), '{}');

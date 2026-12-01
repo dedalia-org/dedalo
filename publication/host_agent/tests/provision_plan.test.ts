@@ -922,7 +922,7 @@ describe('nginx conf_d (spec §13.5, §13.6): identities, the sweep, the rendere
     const install = plan(l, { ...host.state(), renderer: { installed: null, ownDigest: digest } }).find(a => a.op === 'renderer-install') as RendererInstallAction;
     expect(install).toMatchObject({ dir: l.host.mapRendererDir, sourceDir: l.agentDir, bun: l.bunBin, why: 'absent' });
     expect(install.files).toEqual([...MAP_RENDERER_FILES]);
-    expect(install.subdirs).toEqual(['src', 'src/instance', 'src/provision', 'src/rules']);
+    expect(install.subdirs).toEqual(['src', 'src/instance', 'src/media', 'src/provision', 'src/rules']);
     expect(JSON.parse(install.versionBody)).toEqual({ digest, from: 'test', grammar: MAP_GRAMMAR });
     const newer = JSON.stringify({ digest: 'b'.repeat(64), from: 'other', grammar: MAP_GRAMMAR + 1 });
     expect(plan(l, { ...host.state(), renderer: { installed: newer, ownDigest: digest } }).some(a => a.op === 'renderer-install')).toBe(false);
