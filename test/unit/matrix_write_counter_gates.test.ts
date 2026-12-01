@@ -18,7 +18,9 @@
  *  3. absorbComponentItemIds: explicit item ids (numeric AND numeric-string —
  *     imports/migrations carry both) raise the component item-id counter so
  *     allocateComponentItemId never re-mints them; absorb never LOWERS the
- *     counter; id-less items are a no-op (no meta key materialized).
+ *     counter; id-less items are a no-op (no meta key materialized); an id
+ *     past the int4 item counter is a typed request.invalid_data naming the
+ *     component, counter untouched — 2147483647 itself is absorbed (RCX-155).
  *  4. Two CONCURRENT counter-driven inserts on one tipo allocate distinct ids
  *     and both rows land (the single-statement counter CTE serializes on the
  *     counter row).
@@ -49,6 +51,7 @@ import {
 	updateMatrixRecord,
 } from '../../src/core/db/matrix_write.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { cleanScratchTipo } from '../helpers/test_data.ts';
 
 const TEST_TABLE = 'matrix_test';
@@ -206,6 +209,29 @@ describe('absorbComponentItemIds — explicit item ids are absorbed, never re-mi
 		expect(await itemCounter(FRESH_COMPONENT)).toBeNull();
 		// And the existing component's counter is untouched by the no-ops.
 		expect(await itemCounter(COMPONENT)).toBe(9);
+	}, 30000);
+
+	test('an id past the int4 item counter is a typed refusal; the counter is untouched (RCX-155)', async () => {
+		let caught: unknown = null;
+		try {
+			await absorbComponentItemIds(TEST_TABLE, ABSORB_TIPO, RECORD_ID, COMPONENT, [
+				{ id: 2147483648, value: 'past int4' },
+			]);
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toBeInstanceOf(DedaloError);
+		expect((caught as DedaloError).code).toBe('request.invalid_data');
+		expect((caught as DedaloError).coordinates?.tipo).toBe(COMPONENT);
+		expect(await itemCounter(COMPONENT)).toBe(9); // untouched: never a 22003, never a partial raise
+	}, 30000);
+
+	test('the int4 boundary itself (2147483647) is absorbed', async () => {
+		const EDGE_COMPONENT = 'testcomp3';
+		await absorbComponentItemIds(TEST_TABLE, ABSORB_TIPO, RECORD_ID, EDGE_COMPONENT, [
+			{ id: 2147483647, value: 'int4 max' },
+		]);
+		expect(await itemCounter(EDGE_COMPONENT)).toBe(2147483647);
 	}, 30000);
 });
 
