@@ -327,7 +327,10 @@ afterAll(async () => {
 	await dropTables();
 }, 60_000);
 
-type Pair = { probed: { rows: number; bytes: number }; read: { rows: number; bytes: number } | null };
+type Pair = {
+	probed: { rows: number; bytes: number };
+	read: { rows: number; bytes: number } | null;
+};
 
 /** Every probe was followed by ITS read, and measured exactly what that read returned. */
 function expectPairsAgree(pairs: Pair[], count: number, slackPerRow = 0): void {
@@ -378,7 +381,7 @@ describe('Publication API v2: a read is bounded before it happens (W7 #5, #7)', 
 	}, 60_000);
 });
 
-describe('Publication API v2: every call shape\'s probe measures its own read (W7 review 2)', () => {
+describe("Publication API v2: every call shape's probe measures its own read (W7 review 2)", () => {
 	test('F: fulltext on a table with its own `relevance` column — served, the score answered, probe = read', async () => {
 		const result = (await runLeg('F')) as { rows: number; relevance: string[]; pairs: Pair[] };
 		expect(result.rows).toBe(3);
