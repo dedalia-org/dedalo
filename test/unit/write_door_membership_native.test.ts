@@ -37,10 +37,21 @@
  * 4b is not asked; the list is CLOSED and pinned here, and any other door
  * naming the delegation is `internal.invariant` before anything is read.
  *
+ * CENSUS of the delegating CALL SITES (W5 checkpoint review #2): every object
+ * literal of the write-path corpus carrying a `membership` property beside a
+ * `door`, `level` or `sectionFloor` (the record-access-options shape) is found (Babel AST, no error
+ * recovery); each must be `'caller'` beside a literal `door` that the list
+ * names, and the sites are pinned EXACTLY (file → doors): a new delegating
+ * site, a moved one or a computed value is red. HONEST LIMIT: options built
+ * in pieces (a spread of an object holding `membership` alone) are not seen.
+ *
  * Gate: RED with step 4b removed (every refusal below is served).
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parse } from '@babel/parser';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import {
@@ -55,7 +66,13 @@ import {
 	residueOf,
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
+import { type AstNode, literalSpecifier, nameOf, walkAst } from '../helpers/ast_walk.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
+import {
+	REPO_ROOT,
+	WRITE_PATH_CORPUS_FLOOR,
+	writePathSourceFiles,
+} from '../helpers/write_path_corpus.ts';
 
 const REAL = 'zzwdm1';
 const MEMBER = 'zzwdm2';
@@ -262,5 +279,75 @@ describe.if(DB_READY)('the write door asks the section-membership law (step 4b)'
 			{ mode: 'read', level: 1, sectionFloor: 1, door: DOOR },
 		);
 		expect(grant.mode).toBe('read');
+	});
+});
+
+/** The delegating call sites, file → their doors, EXACT (W5 checkpoint review #2). */
+const DELEGATING_SITES: Readonly<Record<string, readonly string[]>> = {
+	'tools/tool_time_machine/server/bulk_revert_records.ts': [
+		'tool_time_machine.bulk_revert_process',
+	],
+	'tools/tool_time_machine/server/bulk_revert_undo.ts': ['tool_time_machine.bulk_revert_process'],
+	'tools/tool_time_machine/server/tool_time_machine.ts': ['tool_time_machine.apply_value'],
+};
+
+/** Every object literal with a `membership` key in `source`: its value and its sibling door. */
+function delegationsIn(source: string): string[] {
+	const ast = parse(source, {
+		sourceType: 'module',
+		plugins: ['typescript'],
+	}) as unknown as AstNode;
+	const found: string[] = [];
+	walkAst(ast.program as AstNode, [], (node) => {
+		if (node.type !== 'ObjectExpression') return;
+		const properties = node.properties as AstNode[];
+		const keyed = (key: string) =>
+			properties.find((p) => p.type === 'ObjectProperty' && nameOf(p.key) === key);
+		const membership = keyed('membership');
+		// the record-access-options shape only (a `door`, `level` or `sectionFloor`
+		// beside it): other `membership` keys of the corpus (a create access's
+		// target_sections / structural rule) are another vocabulary
+		if (membership === undefined) return;
+		if (!['door', 'level', 'sectionFloor'].some((key) => keyed(key) !== undefined)) return;
+		const value = literalSpecifier(membership.value);
+		const door = keyed('door');
+		const doorName = door === undefined ? null : literalSpecifier(door.value);
+		found.push(
+			value === 'caller' && doorName !== null ? doorName : `<unresolved ${value}/${doorName}>`,
+		);
+	});
+	return found;
+}
+
+describe('the delegated membership: every call site censused (W5 checkpoint review #2)', () => {
+	test('PLANTED: a literal site is read, a computed one is unresolved', () => {
+		expect(delegationsIn(`f({ door: 'x.y', membership: 'caller' });`)).toEqual(['x.y']);
+		expect(delegationsIn(`f({ door: d, membership: 'caller' });`)).toEqual([
+			'<unresolved caller/null>',
+		]);
+		expect(delegationsIn(`f({ door: 'x', membership: m });`)).toEqual(['<unresolved null/x>']);
+		expect(delegationsIn(`f({ level: 2, membership: 'caller' });`)).toEqual([
+			'<unresolved caller/null>',
+		]);
+		// another vocabulary: a create access's membership rule
+		expect(delegationsIn(`f({ mode: 'create', membership: 'structural' });`)).toEqual([]);
+		expect(() => delegationsIn('function broken( {')).toThrow();
+	});
+
+	test('the delegating sites are exactly the pinned ones, each on a listed door', () => {
+		const files = writePathSourceFiles();
+		expect(files.length).toBeGreaterThanOrEqual(WRITE_PATH_CORPUS_FLOOR);
+		const sites: Record<string, string[]> = {};
+		for (const path of files) {
+			if (path === 'src/core/security/write_door.ts') continue; // the declaration itself
+			const source = readFileSync(join(REPO_ROOT, path), 'utf8');
+			if (!/membership\s*:/.test(source)) continue; // cheap pre-filter; the AST decides
+			const doors = delegationsIn(source);
+			if (doors.length > 0) sites[path] = doors.sort();
+		}
+		expect(sites).toEqual(DELEGATING_SITES as Record<string, string[]>);
+		const used = new Set(Object.values(sites).flat());
+		for (const door of MEMBERSHIP_BY_CALLER_DOORS) expect(used.has(door), door).toBe(true);
+		for (const door of used) expect(MEMBERSHIP_BY_CALLER_DOORS).toContain(door);
 	});
 });
