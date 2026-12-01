@@ -1,5 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global it, describe, afterEach, assert */
+/*global it, describe, afterEach, assert, Node */
 /*eslint no-undef: "error"*/
 
 /**
@@ -64,7 +64,7 @@ describe('PUBLICATION SERVER API PANEL — facts in words, never a JSON dump', f
 			'Diffusion domain': 'museo',
 			'Publication languages': 'lg-spa, lg-eng',
 			'Resolve levels': '2',
-			'API v1 databases': 'web_museo',
+			'API v1 databases of this work system': 'web_museo',
 			'Sections the ontology publishes': '3',
 		});
 	});
@@ -91,9 +91,20 @@ describe('PUBLICATION SERVER API PANEL — facts in words, never a JSON dump', f
 			'Diffusion domain': 'not set',
 			'Publication languages': 'none',
 			'Resolve levels': 'not set (the default applies)',
-			'API v1 databases': 'none',
+			'API v1 databases of this work system': 'none on this work system',
 			'Sections the ontology publishes': '0',
 		});
+	});
+
+	// C10 S1 F5: the facts are the work system's — said above them, never read as a paired host's
+	it('the facts are labelled as this work system\'s, and point to where each host\'s are', async function () {
+		const node = await render(make_value());
+		const scope = node.querySelector('.publication_api_facts_scope');
+		assert.isNotNull(scope);
+		assert.include(scope.textContent, 'This work system');
+		assert.include(scope.textContent, 'Publication hosts');
+		// placed before the list it scopes
+		assert.isTrue(Boolean(scope.compareDocumentPosition(node.querySelector('dl.publication_api_facts')) & Node.DOCUMENT_POSITION_FOLLOWING));
 	});
 
 	it('a value is text, never markup', async function () {

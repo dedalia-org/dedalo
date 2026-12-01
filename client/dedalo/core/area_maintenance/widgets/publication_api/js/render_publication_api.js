@@ -195,7 +195,8 @@ export const render_publication_api_docs = function(value, parent) {
 
 /**
 * RENDER_PUBLICATION_API_FACTS
-* Appends what the publication runs with, one labelled line per fact, to `parent`: the diffusion
+* Appends what THIS WORK SYSTEM publishes with (said so above the list: never a publication host's
+* facts), one labelled line per fact, to `parent`: the diffusion
 * domain, the publication languages, the resolve levels, the API v1 databases (by name: an access
 * code is never shown) and the number of sections the ontology publishes. An unset value is said
 * as such ("not set"), never left blank. Every value is text, never HTML.
@@ -204,6 +205,17 @@ export const render_publication_api_docs = function(value, parent) {
 * @returns {HTMLElement} the facts list
 */
 export const render_publication_api_facts = function(value, parent) {
+
+	// WHOSE facts (C10 S1 F5): these are THIS work system's publication settings, read from its own
+	// configuration — never a publication host's. "API v1 databases: none" beside a paired host whose
+	// v1 reads a database read as a fact of that host; each host's APIs, releases and databases are
+	// in Maintenance › Publication › Publication hosts.
+	ui.create_dom_element({
+		element_type	: 'div',
+		class_name		: 'publication_api_facts_scope',
+		text_content	: 'This work system\'s publication settings. Each publication host\'s APIs, releases and databases: Maintenance › Publication › Publication hosts.',
+		parent			: parent
+	})
 
 	const list = ui.create_dom_element({
 		element_type	: 'dl',
@@ -226,7 +238,8 @@ export const render_publication_api_facts = function(value, parent) {
 	fact('Resolve levels', (levels === null || levels === undefined) ? 'not set (the default applies)' : String(levels))
 
 	const users = Array.isArray(value.api_web_user_code_multiple) ? value.api_web_user_code_multiple : []
-	fact('API v1 databases', listed(users.filter(Boolean).map(user => String(user.db_name))))
+	const v1_databases = users.filter(Boolean).map(user => String(user.db_name))
+	fact('API v1 databases of this work system', v1_databases.length > 0 ? v1_databases.join(', ') : 'none on this work system')
 
 	const sections = value.diffusion_map && Array.isArray(value.diffusion_map.sections)
 		? value.diffusion_map.sections.length
