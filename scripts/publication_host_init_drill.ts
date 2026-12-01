@@ -2563,7 +2563,6 @@ export const LEGS: readonly Leg[] = Object.freeze([
 			const retiredUnit = `dedalo-pubhost-trust-${INSTANCE}.service`;
 			const socket = `/run/dedalo_publication_host/${INSTANCE}/agent.sock`;
 			const conf = '/etc/fapolicyd/fapolicyd.conf';
-			const bunDir = unit.bunBin.slice(0, unit.bunBin.lastIndexOf('/'));
 			const releases = `${unit.stateRoot}/publication_api/v2/releases`;
 			const runsAs = async (user: string, bin: string): Promise<boolean> =>
 				(await ctx.runner.sh(`runuser -u ${user} -- ${q(bin)} --version`)).code === 0;
@@ -2581,12 +2580,17 @@ export const LEGS: readonly Leg[] = Object.freeze([
 				rules.startsWith(`# dedalo-fapolicyd-rules: pubhost-${INSTANCE}\n`),
 				`${rulesFile} does not start with our marker:\n${rules.slice(0, 300)}`,
 			);
-			for (const line of [
-				`allow perm=execute all : dir=${bunDir}/`,
-				`allow perm=open dir=${bunDir}/ : dir=${unit.agentDir}/`,
-				`allow perm=open dir=${bunDir}/ : dir=${releases}/`,
-			])
-				check(rules.split('\n').includes(line), `${rulesFile} lacks '${line}':\n${rules}`);
+			// What the file must LET bun_bin do — run, and open agent_dir and the v2 releases — read by
+			// the engine's own reader, never a spelling: since a039471f07 the file is a census whose
+			// tree lines name the directories that CONTAIN these (e.g. dir=<home>/dedalo/). The
+			// enforcement steps below stay the outcome proof.
+			const uncovered = fapolicydStaticProblems(
+				rules,
+				unit.bunBin,
+				[unit.agentDir, releases],
+				await engineRulesCover(rules, unit.bunBin, [unit.agentDir, releases]),
+			);
+			check(uncovered.length === 0, `${rulesFile}: ${uncovered.join('; ')}:\n${rules}`);
 			check(
 				(
 					await ctx.runner.sh(
@@ -3368,6 +3372,41 @@ export const LEGS: readonly Leg[] = Object.freeze([
 	},
 ]);
 
+/**
+ * The fapolicyd leg's static verdict on an instance's rule file: every `opens` directory must be one
+ * the file lets `bun` run and open, as `covers` judges it (the engine's fapolicydRulesCover, through
+ * engineRulesCover; a test passes it directly). The problems, one per directory it does not cover.
+ */
+export function fapolicydStaticProblems(
+	rules: string,
+	bun: string,
+	opens: readonly string[],
+	covers: (texts: readonly string[], bun: string, path: string) => boolean,
+): string[] {
+	return opens
+		.filter((path) => !covers([rules], bun, path))
+		.map((path) => `no rule lets ${bun} run and open ${path}/`);
+}
+
+/** The engine's fapolicydRulesCover, from the agent package in a CHILD: its answers for `paths`, as a judge. */
+async function engineRulesCover(
+	rules: string,
+	bun: string,
+	paths: readonly string[],
+): Promise<(texts: readonly string[], bun: string, path: string) => boolean> {
+	const probe = [
+		`const { fapolicydRulesCover } = await import(${JSON.stringify(join(AGENT_DIR, 'src/provision/fapolicyd_rules.ts'))});`,
+		'const text = await Bun.stdin.text();',
+		`console.log(JSON.stringify(${JSON.stringify(paths)}.filter((path) => fapolicydRulesCover([text], ${JSON.stringify(bun)}, path))));`,
+	].join('\n');
+	const done = await spawnText([process.execPath, '-e', probe], { cwd: AGENT_DIR, stdin: rules });
+	if (done.code !== 0)
+		throw new LegFailure(`judging the rule file through fapolicydRulesCover: ${done.err}`);
+	const covered = new Set(JSON.parse(done.out) as string[]);
+	return (texts, judged, path) =>
+		texts.length === 1 && texts[0] === rules && judged === bun && covered.has(path);
+}
+
 /** The S9 rules of an instance's final declaration, from the agent package in a CHILD. */
 async function s9Rules(
 	instance: string,
@@ -4014,6 +4053,34 @@ async function inPlaceWorld(
 	return { runner, source: '/opt/dedalo/master_dedalo', mirror, stop };
 }
 
+/**
+ * What the EL drill VM must run BEFORE the drill, said up front (--plan) and refused otherwise: a
+ * MariaDB on this server is init's prerequisite since d9b050e858 (init stops at "needs your action"
+ * without it — it installs no server), and the web server init configures and reloads must be
+ * running (a fresh RHEL has httpd installed and stopped; the drill does not start it). Like the
+ * Debian VM's package list: a prerequisite of the VM, never provisioned silently by the drill.
+ */
+export const EL_PREREQUISITES_COMMAND =
+	'dnf install -y mariadb-server httpd && systemctl enable --now mariadb httpd';
+
+/** One line per missing EL prerequisite (elPrerequisiteRefusal reads them). */
+export const EL_PREREQUISITES_PROBE = [
+	"rpm -q mariadb-server >/dev/null 2>&1 || echo 'mariadb-server is not installed'",
+	"systemctl is-active --quiet mariadb || echo 'mariadb is not running'",
+	"rpm -q httpd >/dev/null 2>&1 || echo 'httpd is not installed'",
+	"systemctl is-active --quiet httpd || echo 'httpd is not running'",
+].join('; ');
+
+/** The refusal for the EL drill VM from EL_PREREQUISITES_PROBE's output, or null when nothing is missing. */
+export function elPrerequisiteRefusal(probeOut: string): string | null {
+	const missing = probeOut
+		.split('\n')
+		.map((line) => line.trim())
+		.filter(Boolean);
+	if (missing.length === 0) return null;
+	return `the EL drill VM is not ready: ${missing.join(', ')} (init stops at "needs your action" without them). As root, first: ${EL_PREREQUISITES_COMMAND}`;
+}
+
 function elWorld(
 	args: DrillArgs,
 	scratch: string,
@@ -4028,6 +4095,8 @@ function elWorld(
 		) {
 			throw new CannotRun('the EL drill needs RHEL, Rocky or Alma 9 or 10');
 		}
+		const refusal = elPrerequisiteRefusal((await runner.sh(EL_PREREQUISITES_PROBE)).out);
+		if (refusal !== null) throw new CannotRun(refusal);
 	});
 }
 
@@ -4142,6 +4211,10 @@ export async function main(argv: readonly string[]): Promise<number> {
 		return 2;
 	}
 	if (args.plan) {
+		if (args.family === 'el')
+			console.log(
+				`before the drill, on the EL VM (refused otherwise): ${EL_PREREQUISITES_COMMAND}`,
+			);
 		for (const leg of legs)
 			console.log(`${leg.name}${leg.required ? '' : ' (optional)'} [${leg.family}] — ${leg.what}`);
 		return 0;
