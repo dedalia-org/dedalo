@@ -116,7 +116,9 @@ and asks nothing about a MariaDB that is not there.
 ### How a decision is asked {#how-a-decision-is-asked}
 
 Each question shows its title, why it matters (`Why:`) and its options, numbered from 1,
-each with what choosing it does on the line below it. The option init recommends is marked
+each with what choosing it does on the line below it. A question about a change to one of your
+files, such as the vhost's include, shows that change with it, between `Why:` and the options:
+its diff and its commands, which the options call *shown above*. The option init recommends is marked
 `(recommended)`. On one machine the socket group question looks like this:
 
 ```text

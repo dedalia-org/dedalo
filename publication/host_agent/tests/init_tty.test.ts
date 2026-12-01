@@ -173,6 +173,35 @@ describe('ttyPrompter', () => {
     expect(shown).not.toContain('\x1b');
   });
 
+  // C11 S3#5 (Ubuntu 26): the vhost question said "the two lines shown above" while they were ~30
+  // lines up, in the report. The question shows what it changes WITH it — the diff and the
+  // commands, after Why and before the options that call them "shown above" — as the census does.
+  test('choose: a decision that changes a file shows that change with it, before its options', async () => {
+    const t = terminal('1\r');
+    const vhost: Item = {
+      ...DECISION,
+      title: "add the instance's include to /etc/nginx/sites-available/example.org",
+      commands: ['nginx -t'],
+      diff: { path: '/etc/nginx/sites-available/example.org', unified: '@@ -1 +1,2 @@\n server {\n+    include /etc/x.conf;\n' },
+    };
+    expect(await t.prompter.choose(vhost)).toBe('home');
+    const shown = t.output.text;
+    const why = shown.indexOf('  Why: it decides where the install lives\n');
+    const diff = shown.indexOf('      diff /etc/nginx/sites-available/example.org:\n');
+    const added = shown.indexOf('        +    include /etc/x.conf;\n');
+    const command = shown.indexOf('      $ nginx -t\n');
+    const first = shown.indexOf('  1) the per-site home');
+    expect(why).toBeGreaterThan(-1);
+    for (const at of [command, diff, added]) {
+      expect(at).toBeGreaterThan(why);
+      expect(at).toBeLessThan(first);
+    }
+    // a decision that shows nothing prints nothing more
+    const plain = terminal('1\r');
+    await plain.prompter.choose(DECISION);
+    expect(plain.output.text).not.toContain('diff ');
+  });
+
   test('choose: a number answers; an unknown answer asks again; an option id is accepted too (scripts)', async () => {
     const t = terminal('nope\r', '7\r', '0\r', 'system\r');
     expect(await t.prompter.choose(DECISION)).toBe('system');

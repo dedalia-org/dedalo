@@ -144,9 +144,12 @@ export const TYPED_MARK = 'asks you to type yes';
  * so the two cannot drift: why it matters, then the options numbered from 1, each with its marks
  * and, under it, what choosing it does; then why init recommends none, when it does not.
  */
-export function decisionLines(item: Item, indent: string, answered?: string): string[] {
+export function decisionLines(item: Item, indent: string, answered?: string, shown: readonly string[] = []): string[] {
   const lines: string[] = [];
   if (item.why !== undefined) lines.push(...bullet(`${indent}Why: `, item.why));
+  // What the decision shows (itemShownLines), before the options that call it "shown above": the
+  // prompt passes it (C11 S3#5); the report printed it under the title already.
+  lines.push(...shown);
   (item.options ?? []).forEach((option, index) => {
     const marks = [
       option.id === item.defaultOption ? RECOMMENDED_MARK : null,

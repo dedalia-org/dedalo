@@ -417,6 +417,12 @@ describe('the guided install (provision init) states what the code does', () => 
 		expect(init).toMatch(/do them \(their commands are above, under "needs\s+your action"\), then run init again:\*, followed by `then re-run:`/);
 	});
 
+	// C11 S3#5: the live question shows the change with it (tty.ts choose → decisionLines + itemShownLines).
+	test('one_machine.md: a question about a change to your file shows that change with it', () => {
+		const one = readFileSync(join(repoRoot, 'docs/install/publication_host_one_machine.md'), 'utf8');
+		expect(one).toMatch(/shows that change with it, between `Why:` and the options:\s+its diff and its commands/);
+	});
+
 	test('host.mariadb: a later run whose MariaDB has stopped stops too — never "already right"', () => {
 		const text = readFileSync(join(repoRoot, 'docs/install/publication_host_troubleshooting.md'), 'utf8');
 		expect(text).toMatch(/The same stop comes on a later run, when MariaDB has stopped since\./);

@@ -29,7 +29,7 @@
  * I/O: the streams are injected (production: process.stdin/stdout); nothing else is touched.
  */
 import { classifyDecision, isTypedOption } from './decision_class';
-import { decisionLines, sanitizeLine } from './report';
+import { decisionLines, itemShownLines, sanitizeLine } from './report';
 import type { Item, Prompter } from './types';
 
 /** The input side of a terminal (process.stdin's shape). */
@@ -263,7 +263,10 @@ export function ttyPrompter(streams: TtyStreams = { input: process.stdin, output
         // the report): its title, why it matters, the numbered options with what each does. The
         // item's id is NOT shown: an operator answers with a number, a script with --decide.
         write(`\n${item.title}\n`);
-        for (const line of decisionLines(item, '  ')) write(`${line}\n`);
+        // …and WITH it what it shows — the change to your file, its commands — before the options
+        // that say "shown above" (C11 S3#5: the two lines were ~30 lines up, in the report; the
+        // census, questions.ts, shows them with the question: the same lines here).
+        for (const line of decisionLines(item, '  ', undefined, itemShownLines(item))) write(`${line}\n`);
         const ids = options.map(option => option.id);
         const recommended = options.findIndex(option => option.id === item.defaultOption);
         const range = options.length === 1 ? '1' : `1-${options.length}`;
