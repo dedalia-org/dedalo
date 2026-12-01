@@ -6,7 +6,9 @@
  *     fixed check id AND every decorator check id (phase 5: media_copy);
  *   - `publication_hosts_lead` through the System Map's map_tool_desc;
  *   - the phase-6 probe fact labels through probe_view.js probe_facts (its own keys,
- *     read off a full probe — never copied here).
+ *     read off a full probe — never copied here);
+ *   - the Probe media lines through probe_view.js media_probe_lines (C10 S3 #5: every key it
+ *     asks for, recorded off probes covering each branch — never copied here).
  * Each key must be defined in master.json and translated in every catalog except
  * the master-source lang. CHECK_IDS IS host_status.ts HOST_CHECK_IDS (imported, never
  * copied): a new id ships red here until its label exists.
@@ -14,7 +16,10 @@
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { probe_facts } from '../../client/dedalo/core/area_maintenance/widgets/publication_hosts/js/probe_view.js';
+import {
+	media_probe_lines,
+	probe_facts,
+} from '../../client/dedalo/core/area_maintenance/widgets/publication_hosts/js/probe_view.js';
 import { MASTER_SOURCE_LANG } from '../../src/core/labels/catalog.ts';
 import {
 	DECORATOR_CHECK_IDS,
@@ -45,6 +50,36 @@ const STATE_NOTE_KEYS = [
 const PROBE_FACT_KEYS = probe_facts({
 	public_probe: { state: 'failed', at: 'x', detail: 'y' },
 }).map(([key]) => key);
+/** Every key media_probe_lines asks the dictionary for, over probes that take each branch. */
+const MEDIA_PROBE_KEYS = (() => {
+	const asked = new Set<string>();
+	const labels = new Proxy({} as Record<string, string>, {
+		get: (_target, key) => {
+			if (typeof key === 'string') asked.add(key);
+			return undefined;
+		},
+	});
+	const base = {
+		mode: 'shared',
+		root: '/srv/m',
+		present: true,
+		read_only: true,
+		pub_readable: true,
+		web_traversable: true,
+		web_account: 'www-data',
+		publication_dir: true,
+		own_filesystem: true,
+		pub_markers: 1,
+		problems: ['x'],
+	};
+	for (const probe of [
+		base,
+		{ ...base, mode: 'copy', present: false, problems: [] },
+		{ ...base, mode: 'none', root: null, pub_markers: null, web_traversable: null },
+	])
+		media_probe_lines(probe, labels);
+	return [...asked].sort();
+})();
 const DYNAMIC_KEYS = [
 	...CHECK_IDS.map((id) => `publication_hosts_check_${id}`),
 	'publication_hosts_lead',
@@ -52,6 +87,14 @@ const DYNAMIC_KEYS = [
 	// check_row's `<prefix>_note_<id>`: what a row that is not ok says under its state.
 	...NOTE_CHECK_IDS.map((id) => `publication_hosts_note_${id}`),
 	...STATE_NOTE_KEYS,
+];
+/** What the coverage loops read: the list above plus the Probe media keys (some are shared). */
+const RESOLVED_KEYS = [
+	...new Set([
+		...DYNAMIC_KEYS,
+		// `yes` / `no` are the generic words, catalogued with the rest of the program
+		...MEDIA_PROBE_KEYS.filter((key) => key !== 'yes' && key !== 'no'),
+	]),
 ];
 
 const readJson = (path: string): Record<string, string> =>
@@ -80,7 +123,9 @@ describe('publication_hosts client labels', () => {
 		expect(master.publication_hosts_note_reachable).toContain(
 			'publication_host_troubleshooting/#panel-reachable-group',
 		);
-		expect(DYNAMIC_KEYS.filter((key) => master[key] === undefined)).toEqual([]);
+		// the Probe media lines ask for 17 keys, own or shared (probes covering every branch)
+		expect(MEDIA_PROBE_KEYS.length).toBeGreaterThanOrEqual(17);
+		expect(RESOLVED_KEYS.filter((key) => master[key] === undefined)).toEqual([]);
 	});
 
 	// C6 RHEL 10 F11: with no host paired the panel said "Pair one on this server with
@@ -136,7 +181,7 @@ describe('publication_hosts client labels', () => {
 			if (lang === MASTER_SOURCE_LANG) continue;
 			const catalog = readJson(join(LABELS_DIR, 'catalog', name));
 			scanned.push(lang);
-			for (const key of DYNAMIC_KEYS) {
+			for (const key of RESOLVED_KEYS) {
 				if (catalog[key] === undefined) gaps.push(`${lang}:${key}`);
 			}
 		}

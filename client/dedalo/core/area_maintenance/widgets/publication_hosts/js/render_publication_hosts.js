@@ -13,7 +13,7 @@ import { error_lines, error_text } from '../../../../common/js/render_api_error.
 import { ui } from '../../../../common/js/ui.js';
 import { check_row, fact_row, section } from '../../update_code/js/render_update_status.js';
 import { has_media_copy } from './media_copy_view.js';
-import { probe_facts } from './probe_view.js';
+import { media_probe_lines, probe_facts } from './probe_view.js';
 import { render_public_api } from './public_api_view.js';
 import { follow_push } from './push_wait.js';
 import { render_api_lockstep, render_runtime_invalid } from './render_api_lockstep.js';
@@ -488,6 +488,14 @@ const render_actions = function (self, host, card, body_response) {
 			action: 'probe',
 			options: { name: host.name },
 			confirm_text: null, // read-only on the agent
+			// the server's sentence, then the facts in words (C10 S3 #5: never the raw JSON)
+			result_text: (api_response) =>
+				[
+					String(response_extension(api_response, 'msg') || ''),
+					...media_probe_lines(response_data(api_response)?.probe, get_label),
+				]
+					.filter((line) => line !== '')
+					.join('\n'),
 			reload: false,
 		});
 	});

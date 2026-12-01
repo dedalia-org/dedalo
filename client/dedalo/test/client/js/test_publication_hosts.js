@@ -1,5 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global it, describe, afterEach, assert */
+/*global it, describe, afterEach, assert, get_label */
 /*eslint no-undef: "error"*/
 
 /**
@@ -834,6 +834,9 @@ describe('PUBLICATION_HOSTS WIDGET', function () {
 						pub_readable: true,
 						pub_markers: 3,
 						web_traversable: true,
+						web_account: 'www-data',
+						publication_dir: true,
+						own_filesystem: true,
 						problems: [],
 					},
 				},
@@ -846,7 +849,17 @@ describe('PUBLICATION_HOSTS WIDGET', function () {
 			assert.strictEqual(self.confirms.length, 0, 'a read-only probe asks nothing');
 			assert.deepEqual(self.calls, [{ action: 'probe', options: { name: 'www' } }]);
 			assert.strictEqual(self.reloads, 0);
-			assert.include(content.querySelector('.body_response').textContent, '"pub_markers": 3');
+			// C10 S3 #5: labelled facts, never the raw JSON
+			const shown = content.querySelector('.body_response').textContent;
+			// in the suite's language: the label the catalog gives, else the English fallback
+			const label = (key, fallback) => get_label[key] || fallback;
+			assert.include(shown, `${label('publication_hosts_probe_markers', 'Publication markers')}: 3`);
+			assert.include(
+				shown,
+				`${label('publication_hosts_check_media_web_traversable', 'Media reachable by the web server')}: `,
+			);
+			assert.notInclude(shown, '"pub_markers"');
+			assert.notInclude(shown, '{');
 		});
 
 		it('rollback_api sends the selected API, confirm-gated, and reloads', async function () {
