@@ -170,20 +170,31 @@ describe('install.sh: every download has a connect and a total deadline', () => 
 		expect(MAIN_FETCHES[1]).toMatch(/SHASUMS256\.txt" "\$SUMS" \d+ "\$BUN_SUMS_MAX_S"$/);
 	});
 
-	test("2a. a body that stalls: each of main's fetches dies at its total deadline", async () => {
+	test("2a. a body that stalls: each of main's fetches dies at its total deadline, then main's own re-run line", async () => {
 		expect(MAIN_FETCHES).toHaveLength(2); // anti-vacuity: the loop below runs main's two fetches
+		// the re-run command as MAIN builds it (its own capture line, on an operator's words)
+		const capture = MAIN.split('\n')
+			.map((line) => line.trim())
+			.find((line) => line.startsWith('RERUN_TEXT=$(rerun_text '));
+		expect(capture, 'main captures no RERUN_TEXT').toBeDefined();
+		const words = 'set -- museo --offline /root/bun.zip -- --dry-run';
+		const expected = `then re-run: cd ${realpathSync(process.cwd())} && sh ${INSTALL_SH} museo --offline /root/bun.zip -- --dry-run`;
 		for (const statement of MAIN_FETCHES) {
-			const result = await run(mainStatement(statement, `https://127.0.0.1:${tls.port}/stall`), {
-				connect: 5,
-				zip: 2,
-				sums: 2,
-			});
+			const result = await run(
+				`${words}\n${capture}\n${mainStatement(statement, `https://127.0.0.1:${tls.port}/stall`)}`,
+				{
+					connect: 5,
+					zip: 2,
+					sums: 2,
+				},
+			);
 			expect(
 				result.hung,
 				`still downloading after ${HANG_MS} ms from a stalled body — no total deadline:\n${statement}`,
 			).toBe(false);
 			expect(result.code, result.err).toBe(3);
 			expect(result.err).toContain('timed out');
+			expect(result.err.trimEnd().split('\n').at(-1)).toBe(expected);
 		}
 	}, 60_000);
 

@@ -308,14 +308,22 @@ exit ${opts.initExit ?? 0}
  * by the hang-up the kernel sends when a session leader exits (it would be, were the run the
  * leader, and a leftover could not be seen). Its traps are handlers (`:`), which a child does not
  * inherit (an ignored signal it would). Once the run ended, a process still in the group is said
- * on the screen (`LEFT ON THE TERMINAL:`) and the session ends 99; else with the run's status.
+ * on the screen (`LEFT ON THE TERMINAL:`) and the session ends 99; a group listing that failed
+ * ends it 98 (`SESSION CHECK FAILED`); else it ends with the run's status.
  */
 const SESSION = `trap : INT TERM HUP
 "$@"; s=$?
 left=''
 for _ in 1 2 3 4 5 6 7 8 9 10; do
-  pgrep -g $$ >"\${TMPDIR:-/tmp}/dd_session.$$" 2>/dev/null
-  left=$(grep -vx "$$" "\${TMPDIR:-/tmp}/dd_session.$$" | tr '\n' ' ')
+  # the group from ps (pgrep differs: macOS leaves out its ancestors, the session among them). The
+  # session itself is always in its group: ps failing, or not listing it, is a check that did not
+  # run — said and red (98), never read as "nothing left". The ps itself is the one member left out.
+  if ! ps -A -o pid= -o pgid= -o comm= >"\${TMPDIR:-/tmp}/dd_session.$$" || ! awk -v g="$$" '$1 == g && $2 == g { found = 1 } END { exit !found }' "\${TMPDIR:-/tmp}/dd_session.$$"; then
+    printf '\nSESSION CHECK FAILED: ps did not list the session %s in its group\n' "$$"; rm -f "\${TMPDIR:-/tmp}/dd_session.$$"; exit 98
+  fi
+  if ! left=$(awk -v g="$$" '$2 == g && $1 != g && $3 != "ps" && substr($3, length($3) - 2) != "/ps" { printf "%s ", $1 }' "\${TMPDIR:-/tmp}/dd_session.$$"); then
+    printf '\nSESSION CHECK FAILED: the group of %s could not be read\n' "$$"; rm -f "\${TMPDIR:-/tmp}/dd_session.$$"; exit 98
+  fi
   [ -z "$left" ] && break
   sleep 0.1
 done
@@ -340,6 +348,11 @@ function descendants(pid: number): string[] {
   }
   return rows.filter(row => ids.has(row[1] as string)).map(row => `${row[1]} ${(row[3] as string).slice(0, 80)}`);
 }
+
+const REFUSED = 'install.sh: init refused this command (status 2; what it named is above): correct it after --, then run it again';
+const WITHOUT_DECIDE = 'the command below is this one without --decide: the run asks those questions instead';
+/** The re-run line of main run with <args> from this cwd (its $0 is `sh`: mainArgv), safe words only. */
+const rerunLine = (args: readonly string[]) => `then re-run: cd ${realpathSync(process.cwd())} && sh sh ${args.join(' ')}`;
 
 /** The digest main asks for (no terminal): taken from its own refusal — a refusal that, too, must leave nothing. */
 function digestOf(h: ReturnType<typeof host>, instance: string): string {
@@ -1127,14 +1140,43 @@ describe('install.sh leaves no staged fapolicyd rule behind init unless init kee
     expect(run.code, run.err).toBe(2);
     expect(h.said().filter(line => line.startsWith('init '))).toHaveLength(1);
     const lines = run.err.split('\n');
-    const at = lines.indexOf('install.sh: init refused this command (status 2; what it named is above): correct it after --, then run it again');
+    const at = lines.indexOf(`${REFUSED} — ${WITHOUT_DECIDE}`);
     expect(at).toBeGreaterThan(-1);
-    expect(lines[at + 1]).toMatch(/^then re-run: cd \S+ && sh \S+ museo --source .* -- --decide account\.engine_group=nonsense$/);
+    expect(lines[at + 1]).toBe(rerunLine(h.argsOf('museo', ['--source-digest', digest, '--']))); // C11 S4b F5: the refused --decide is not repeated
     expect(h.said()).not.toContain('restarted');
     expect(h.systemctlCalls()).toEqual([]);
     expect(h.said().filter(line => line === 'reloaded')).toHaveLength(2); // the rule read, then withdrawn
     expect(existsSync(join(h.state('museo'), STAGE_DIR_NAME))).toBe(false);
     expect(ruleState(h)).toEqual(before);
+  });
+
+  // C11 S4b F5 (beta9 ruling): the re-run line after a refused command (status 2) carries no
+  // --decide — whichever part init refused (a value it does not offer, an item it does not have, a
+  // pair it cannot read): the run then asks those questions. Every other word as given; a command
+  // with no --decide is repeated as is, with the line as it was. (The line is install.sh's where
+  // init runs as its child: a host where fapolicyd runs. Elsewhere install.sh execs init.)
+  for (const [what, decide] of [['a refused value', ['--decide', 'account.engine_group=nonsense']], ['an unknown item', ['--decide', 'nosuch.item=yes']], ['a malformed pair', ['--decide', 'bogus']], ['the = spelling', ['--decide=host.web=apache']]] as const) {
+    test(`status 2 with ${what}: the re-run line has no --decide, every other word intact, and says so`, () => {
+      const h = host({ fapolicyd: true, rule: 'withdraws', initExit: 2 });
+      const digest = digestOf(h, 'museo');
+      const run = h.run('museo', '--source-digest', digest, '--', '--dry-run', ...decide, '--yes');
+      expect(run.code, run.err).toBe(2);
+      const lines = run.err.split('\n');
+      const at = lines.indexOf(`${REFUSED} — ${WITHOUT_DECIDE}`);
+      expect(at, run.err).toBeGreaterThan(-1);
+      expect(lines[at + 1]).toBe(rerunLine(h.argsOf('museo', ['--source-digest', digest, '--', '--dry-run', '--yes'])));
+    });
+  }
+  test('status 2 with no --decide: the line and the re-run command as they were (the whole command)', () => {
+    const h = host({ fapolicyd: true, rule: 'withdraws', initExit: 2 });
+    const digest = digestOf(h, 'museo');
+    const run = h.run('museo', '--source-digest', digest, '--', '--dry-run', '--bogus');
+    expect(run.code, run.err).toBe(2);
+    const lines = run.err.split('\n');
+    const at = lines.indexOf(REFUSED);
+    expect(at, run.err).toBeGreaterThan(-1);
+    expect(lines[at + 1]).toBe(rerunLine(h.argsOf('museo', ['--source-digest', digest, '--', '--dry-run', '--bogus'])));
+    expect(run.err).not.toContain(WITHOUT_DECIDE);
   });
 
   test('init that never started with status 2 (its USAGE): the same — then re-run, the stage removed', () => {
@@ -1433,8 +1475,10 @@ describe('install.sh under the REAL init: no staged rule outlives the run (revie
       expect(run.err).toContain(variant === 'takes at entry' ? 'install.sh: init ended (status 2) without keeping ' : 'install.sh: init did not start (status 2) ');
       expect(run.err.split('was put back as it was')).toHaveLength(2);
       expect(ruleState(h)).toEqual(before);
-      // C11 S4 F2/F4: the command to run again once corrected; the stage this run made, removed
-      expect(run.err).toMatch(/\nthen re-run: cd \S+ && sh .* -- --dry-run --decide no\.such\.item=x\n$/);
+      // C11 S4 F2/F4: the command to run again; the stage this run made, removed. C11 S4b F5: without
+      // the refused --decide (the run asks instead), said so
+      expect(run.err).toContain(`\n${REFUSED} — ${WITHOUT_DECIDE}\n`);
+      expect(run.err).toMatch(/\nthen re-run: cd \S+ && sh .* -- --dry-run\n$/);
       expect(existsSync(join(h.state('museo'), STAGE_DIR_NAME))).toBe(false);
     }, 60000);
   }

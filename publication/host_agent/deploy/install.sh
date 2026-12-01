@@ -714,7 +714,11 @@ staged_stage_settle() {
     cd / && rm -rf "$STAGE" 2>/dev/null
   fi
   if [ -z "$STAGED_NOTED" ] && [ "$_init_status" -eq 2 ]; then
-    printf 'install.sh: init refused this command (status 2; what it named is above): correct it after --, then run it again\nthen re-run: %s\n' "$RERUN_TEXT" >&2
+    if [ "$RERUN_UNDECIDED" = "$RERUN_TEXT" ]; then
+      printf 'install.sh: init refused this command (status 2; what it named is above): correct it after --, then run it again\nthen re-run: %s\n' "$RERUN_TEXT" >&2
+    else
+      printf 'install.sh: init refused this command (status 2; what it named is above): correct it after --, then run it again — the command below is this one without --decide: the run asks those questions instead\nthen re-run: %s\n' "$RERUN_UNDECIDED" >&2
+    fi
   fi
 }
 
@@ -1323,6 +1327,33 @@ rerun_text() {
   printf '\n'
 }
 
+# rerun_undecided_text <cwd> <script> <args...>: rerun_text without any `--decide` after `--` (the
+# flag and its value — the next word unless it is a flag — and any `--decide=…` word); every other
+# word as given. For a command init refused (status 2): the refused part may be a --decide, which
+# sh cannot read (init's grammar, no second copy here), and the line repeated as is fails again
+# (C11 S4b F5); without --decide, the run asks those questions, with their options shown.
+rerun_undecided_text() {
+  _cwd=$1
+  shift
+  printf 'cd %s && sh' "$(sh_quote "$_cwd")"
+  _after='' _drop=''
+  for _word in "$@"; do
+    if [ -n "$_drop" ]; then
+      _drop=''
+      case $_word in --*) ;; *) continue ;; esac
+    fi
+    if [ -n "$_after" ]; then
+      case $_word in
+        --decide) _drop=1; continue ;;
+        --decide=*) continue ;;
+      esac
+    fi
+    [ "$_word" != -- ] || _after=1
+    printf ' %s' "$(sh_quote "$_word")"
+  done
+  printf '\n'
+}
+
 # invocation_text <cwd> <script> <args...>: the command that ran this install as ONE line a root
 # shell runs again from anywhere — `cd <cwd> && sh <script> <args...>`. After `--`, --dry-run,
 # --questions and --abort are left out (the line is for the run that changes the host). init quotes it as its
@@ -1431,6 +1462,7 @@ main() {
   [ $# -ge 1 ] || usage
   INVOCATION=$(invocation_text "$(pwd -P)" "$0" "$@") || exit 3
   RERUN_TEXT=$(rerun_text "$(pwd -P)" "$0" "$@") || exit 3
+  RERUN_UNDECIDED=$(rerun_undecided_text "$(pwd -P)" "$0" "$@") || exit 3
   INSTANCE=$1
   shift
   printf '%s\n' "$INSTANCE" | grep -Eq "$INSTANCE_RE" || die "instance '$INSTANCE' must match $INSTANCE_RE"

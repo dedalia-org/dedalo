@@ -653,6 +653,36 @@ describe('install.sh invocation_text: the operator\'s command, one line a shell 
 });
 
 /**
+ * C11 S4b F5 (beta9 ruling): after init refused the command (status 2), the re-run line repeated the
+ * refused `--decide` and failed again as is. rerun_undecided_text is rerun_text without any
+ * `--decide` after `--` — the flag, its value (the next word unless it is a flag) and any
+ * `--decide=…` word; every other word byte-exact. Never a copy of init's grammar: it drops them all.
+ */
+describe('install.sh rerun_undecided_text: the re-run after a refused command, without --decide', () => {
+  const run = (...words: string[]) => lib('rerun_undecided_text', '/root/my dir', 'install.sh', ...words).out;
+  test('every --decide after `--` dropped with its value; every other word as rerun_text writes it', () => {
+    const words = ['museum_org', '--source', "/src it's", '--', '--dry-run', '--decide', 'a.b=c', '--yes', '--decide', 'bogus', '--decide=x=y', '$(id)', ''];
+    const kept = words.filter((_, at) => ![5, 6, 8, 9, 10].includes(at));
+    expect(run(...words)).toBe(lib('rerun_text', '/root/my dir', 'install.sh', ...kept).out);
+    expect(run(...words)).toBe("cd '/root/my dir' && sh install.sh museum_org --source '/src it'\\''s' -- --dry-run --yes '$(id)' ''\n");
+  });
+  test('a --decide with no value (the next word a flag, or none): the flag dropped, the next word kept', () => {
+    expect(run('m', '--', '--decide', '--yes')).toBe("cd '/root/my dir' && sh install.sh m -- --yes\n");
+    expect(run('m', '--', '--decide')).toBe("cd '/root/my dir' && sh install.sh m --\n");
+  });
+  test('no --decide: exactly rerun_text; before `--` nothing is dropped', () => {
+    const words = ['m', '--draft', '--decide', '--', '--dry-run'];
+    expect(run(...words)).toBe(lib('rerun_text', '/root/my dir', 'install.sh', ...words).out);
+    expect(run('m', '--kit', 'k.tar.gz')).toBe(lib('rerun_text', '/root/my dir', 'install.sh', 'm', '--kit', 'k.tar.gz').out);
+  });
+  test('main: captured beside RERUN_TEXT, before any argument is shifted', () => {
+    const captured = TEXT.indexOf('RERUN_UNDECIDED=$(rerun_undecided_text "$(pwd -P)" "$0" "$@") || exit 3');
+    expect(captured).toBeGreaterThan(-1);
+    expect(captured).toBeLessThan(TEXT.indexOf('  INSTANCE=$1\n  shift'));
+  });
+});
+
+/**
  * C9 S3 F4: after a failed FIRST run (no rerun.env: init.keep_ref never ran) the documented
  * `install.sh <instance> -- --abort` was refused ("no --source and no rerun.env"). Forgetting the
  * kept answers never needs the source: install.sh does it itself, with no Bun, whatever the state.
@@ -1976,7 +2006,7 @@ describe('install.sh confirm_terminal: a pasted block does not answer the questi
       await Bun.sleep(20);
     }
     await Bun.sleep(300);
-    terminal.write(`${answer}\n`);
+    terminal.write(answer === '\x04' ? answer : `${answer}\n`); // Ctrl-D alone: end-of-file, no line
     while (!/RESULT-(ACCEPTED|DECLINED)/.test(screen)) {
       if (Date.now() > deadline) throw new Error(`no result: ${JSON.stringify(screen)}`);
       await Bun.sleep(20);
@@ -2015,6 +2045,21 @@ describe('install.sh confirm_terminal: a pasted block does not answer the questi
     expect(await paste(block(''), '')).toContain('RESULT-DECLINED');
     expect(await paste(block(''), 'yep')).toContain('RESULT-DECLINED');
     expect(await paste(block(''), 'yes')).toContain('RESULT-ACCEPTED');
+  });
+
+  // beta9 review of bc955ae795 S3 #1: the reader's status IS the answer — every spelling of yes it
+  // takes, and end-of-file (Ctrl-D: no line at all) a NO, never a yes (a root run without consent)
+  test.each([
+    ['Y', 'RESULT-ACCEPTED'],
+    ['YES', 'RESULT-ACCEPTED'],
+    ['y', 'RESULT-ACCEPTED'],
+    ['\x04', 'RESULT-DECLINED'],
+    ['Yes', 'RESULT-DECLINED'],
+    [' y', 'RESULT-DECLINED'],
+  ])('answered %j: %s', async (answer, result) => {
+    const screen = await paste(block(''), answer);
+    expect(screen).toContain(result);
+    expect(screen).not.toContain(result === 'RESULT-ACCEPTED' ? 'RESULT-DECLINED' : 'RESULT-ACCEPTED');
   });
 
   test('both questions of main go through it; no bare `read` answers a prompt', () => {
