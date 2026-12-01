@@ -852,18 +852,28 @@ forget_kept_answers() {
   fi
   _read=
   _times=
+  _runs=0
   if kept_answers_read "$_pending"; then
     _read=1
-    # a key's quotes are never inside a string (stringify escapes them): each match is a row's time
-    _times=$(grep -Eo "\"at\":\"$PENDING_AT_RE\"" "$_pending" | sed 's/^"at":"//; s/"$//' | sort -u | paste -s -d, - | sed 's/,/, /g')
+    # a key's quotes are never inside a string (stringify escapes them): each match is a row's time;
+    # one run is one instant (init stamps every answer of a run with the run's time), so the distinct
+    # times are the runs, oldest first, said as a list: 'X', 'X and Y', 'X, Y and Z'
+    _list=$(grep -Eo "\"at\":\"$PENDING_AT_RE\"" "$_pending" | sed 's/^"at":"//; s/"$//' | sort -u)
+    if [ -n "$_list" ]; then
+      _runs=$(printf '%s\n' "$_list" | awk 'END { print NR }')
+      _times=$(printf '%s\n' "$_list" | awk '{ t[NR] = $0 } END { for (i = 1; i <= NR; i++) printf "%s%s", (i == 1 ? "" : (i == NR ? " and " : ", ")), t[i] }')
+    fi
   fi
   rm -f "$_pending" || die "cannot remove $_pending"
-  case $_read$_times in
-    '') _whose='a file of kept answers install.sh could not read' ;;
-    1) _whose='the kept answers (the file held none)' ;;
-    *', '*) _whose="the answers kept from the runs of $_times" ;;
-    *) _whose="the answers kept from the run of $_times" ;;
-  esac
+  if [ -z "$_read" ]; then
+    _whose='a file of kept answers install.sh could not read'
+  elif [ "$_runs" -eq 0 ]; then
+    _whose='the kept answers (the file held none)'
+  elif [ "$_runs" -eq 1 ]; then
+    _whose="the answers kept from the run of $_times"
+  else
+    _whose="the answers kept from the runs of $_times"
+  fi
   printf 'install.sh: --abort forgot %s (removed %s): the next run asks every question again. --abort removed nothing else\n' "$_whose" "$_pending"
 }
 

@@ -285,15 +285,21 @@ export function byInstant(times: readonly string[]): string[] {
 	return [...seen.entries()].sort(([a], [b]) => a - b).map(([, time]) => time);
 }
 
+/** Times said as a list: 'X', 'X and Y', 'X, Y and Z' (the one join: install.sh's awk matches it, gate-held). */
+export function timeList(times: readonly string[]): string {
+	if (times.length <= 1) return times.join('');
+	return `${times.slice(0, -1).join(', ')} and ${times.at(-1)}`;
+}
+
 /**
- * "the run of X" / "the runs of X, Y" — one time per RUN: every row a run keeps carries that run's
+ * "the run of X" / "the runs of X and Y" — one time per RUN: every row a run keeps carries that run's
  * one instant (run.ts stamps them all with it), so one failed run never reads as several (C10 S1
  * F3, S3 #5: five answers of one run read as "the runs of" five times). The words are install.sh's
  * forget_kept_answers' too (tests/support/kept_answers_words.ts holds both speakers to them).
  */
 export function runsPhrase(times: readonly string[]): string {
 	const runs = byInstant(times);
-	return `the run${runs.length > 1 ? 's' : ''} of ${runs.join(', ')}`;
+	return `the run${runs.length > 1 ? 's' : ''} of ${timeList(runs)}`;
 }
 
 /** Removes the file; true when there was one. */

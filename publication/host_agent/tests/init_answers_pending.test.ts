@@ -22,6 +22,8 @@ import {
 	pendingRunTimes,
 	planFingerprint,
 	readPending,
+	runsPhrase,
+	timeList,
 	VALUE_LABELS,
 	writePending,
 } from '../src/provision/init/answers_pending';
@@ -420,5 +422,17 @@ describe('using them', () => {
 			{ id: 'b.two', sha: planFingerprint(b), at: LATER },
 		]);
 		expect(pendingOf(ID, null, newCollector())).toEqual(empty());
+	});
+});
+
+// C10: the runs said as a list — one run 'the run of X', two 'X and Y', three 'X, Y and Z' (the one
+// join; install.sh's awk is held to it through tests/support/kept_answers_words.ts).
+describe('runsPhrase / timeList', () => {
+	test('one, two and three runs, each instant once, oldest first', () => {
+		const [a, b, c] = ['2026-11-29T09:00:00.000Z', '2026-11-30T12:00:00.000Z', '2026-12-01T08:00:00.000Z'];
+		expect(timeList([])).toBe('');
+		expect(runsPhrase([a, a])).toBe(`the run of ${a}`);
+		expect(runsPhrase([b, a, b])).toBe(`the runs of ${a} and ${b}`);
+		expect(runsPhrase([c, a, b])).toBe(`the runs of ${a}, ${b} and ${c}`);
 	});
 });

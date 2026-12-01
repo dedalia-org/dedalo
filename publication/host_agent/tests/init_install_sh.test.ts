@@ -670,11 +670,20 @@ describe('install.sh --abort: forgets the kept answers with no source and no Bun
   const tail = (dir: string) => `(removed ${join(dir, PENDING_ANSWERS_NAME)}): the next run asks every question again. --abort removed nothing else\n`;
   const pending = (...ats: string[]) => JSON.stringify({ v: 1, identity: 'a'.repeat(64), decisions: [], values: [], confirmed: ats.map((at, i) => ({ id: `x.y${i}`, sha: 'b'.repeat(64), at })) });
 
+  // C10 (after 6919355ff6: one stamp per run): one run → 'the run of X'; three → 'X, Y and Z'.
+  test('one run said as one; three runs as a list ending in "and"', () => {
+    const T3 = '2026-12-01T08:00:00.000Z';
+    const one = state(pending(T1, T1, T1));
+    expect(lib('forget_kept_answers', one).out).toBe(`install.sh: --abort forgot the answers kept from the run of ${T1} ${tail(one)}`);
+    const three = state(pending(T3, T1, T2, T1));
+    expect(lib('forget_kept_answers', three).out).toBe(`install.sh: --abort forgot the answers kept from the runs of ${T1}, ${T2} and ${T3} ${tail(three)}`);
+  });
+
   test('the runs whose answers they were — each once, oldest first — then the file is gone', () => {
     const dir = state(pending(T2, T1, T2));
     const run = lib('forget_kept_answers', dir);
     expect([run.code, run.err]).toEqual([0, '']);
-    expect(run.out).toBe(`install.sh: --abort forgot the answers kept from the runs of ${T1}, ${T2} ${tail(dir)}`);
+    expect(run.out).toBe(`install.sh: --abort forgot the answers kept from the runs of ${T1} and ${T2} ${tail(dir)}`);
     expect(existsSync(join(dir, PENDING_ANSWERS_NAME))).toBe(false);
     expect(readdirSync(dir)).toEqual([]); // nothing else touched, nothing created
   });
