@@ -38,12 +38,16 @@
  */
 
 import { describe, expect, spyOn, test } from 'bun:test';
-import { dirname } from 'node:path';
+import { chmodSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fapolicydRulesCover } from '../../publication/host_agent/src/provision/fapolicyd_rules.ts';
 import {
 	BOGUS_DIRECTIVE,
+	CannotRun,
 	COPY_MEDIA_KEY,
 	COPY_MEDIA_PATH,
+	containerHostCheck,
+	debianHostCheck,
 	directiveProbeOutput,
 	directiveProbeScript,
 	directiveProbeUnit,
@@ -51,14 +55,18 @@ import {
 	drillDockerfile,
 	drillVerdict,
 	drillWorldOf,
+	elHostCheck,
+	engineRulesCover,
 	fapolicydStaticProblems,
 	legsFor,
+	MARIADB_NOT_RUNNING,
 	main,
 	modeMismatches,
 	PREREQUISITES,
 	parseDrillArgs,
 	prerequisiteRefusal,
 	prerequisitesPlanLine,
+	type Runner,
 	SCAFFOLD_DIRECTIVE,
 	unknownSkips,
 } from '../../scripts/publication_host_init_drill.ts';
@@ -66,7 +74,7 @@ import {
 	getDefaultPublicQualities,
 	MEDIA_FILENAME_GRAMMAR,
 } from '../../src/core/media/protection.ts';
-import { removeScratchDir, scratchFile } from '../helpers/scratch_dir.ts';
+import { removeScratchDir, scratchDir, scratchFile } from '../helpers/scratch_dir.ts';
 
 describe('the directive probe: accepted only when it ran clean', () => {
 	test('a refusal is refused, whatever the status', () => {
@@ -285,6 +293,55 @@ describe('the fapolicyd leg judges what the rule file lets the Bun do, not its s
 	});
 });
 
+// The prerequisite probes RUN (review 7083628bc8 #1/#4/#5): each world's host check is driven with a
+// runner whose prerequisite probe goes through the real `sh`, with PATH holding only stub rpm / dpkg /
+// systemctl — a systemctl that says active only for the units named, an rpm/dpkg that knows only the
+// packages named — and every other command the check sends answered as a ready host would.
+const ACTIVE_ALL = ['mariadb', 'httpd', 'apache2'];
+async function probed(
+	world: 'el' | 'debian-vm' | 'debian-container',
+	host: { readonly active: readonly string[]; readonly packages: readonly string[] },
+): Promise<string | null> {
+	const dir = scratchDir('drill_prereq');
+	try {
+		writeFileSync(
+			join(dir, 'systemctl'),
+			`#!/bin/sh\n[ "$1 $2" = 'is-active --quiet' ] || exit 2\ncase " ${host.active.join(' ')} " in *" $3 "*) exit 0 ;; esac\nexit 3\n`,
+		);
+		for (const tool of ['rpm', 'dpkg'])
+			writeFileSync(
+				join(dir, tool),
+				`#!/bin/sh\ncase " ${host.packages.join(' ')} " in *" $2 "*) exit 0 ;; esac\nexit 1\n`,
+			);
+		for (const tool of ['systemctl', 'rpm', 'dpkg']) chmodSync(join(dir, tool), 0o755);
+		const runner: Runner = {
+			where: 'stub host',
+			sh: async (script) => {
+				if (script === PREREQUISITES[world].probe) {
+					const done = Bun.spawnSync(['/bin/sh', '-c', script], { env: { PATH: dir } });
+					return { code: done.exitCode, out: done.stdout.toString(), err: done.stderr.toString() };
+				}
+				if (script === 'getenforce') return { code: 0, out: 'Enforcing\n', err: '' };
+				return { code: 0, out: '', err: '' }; // the Debian VM's binaries: all there
+			},
+			interactive: () => [],
+		};
+		const release =
+			world === 'el' ? 'ID="rhel"\nVERSION_ID="9.6"\n' : 'ID=debian\nVERSION_ID="13"\n';
+		try {
+			if (world === 'el') await elHostCheck(runner, release);
+			else if (world === 'debian-vm') await debianHostCheck(runner, release);
+			else await containerHostCheck(runner);
+			return null;
+		} catch (error) {
+			if (!(error instanceof CannotRun)) throw error;
+			return error.message;
+		}
+	} finally {
+		removeScratchDir(dir);
+	}
+}
+
 describe("each drill world's prerequisites: said first by --plan, refused before any leg", () => {
 	const worlds = [
 		{
@@ -293,7 +350,6 @@ describe("each drill world's prerequisites: said first by --plan, refused before
 			where: 'the EL drill VM',
 			command: 'dnf install -y mariadb-server httpd && systemctl enable --now mariadb httpd',
 			web: 'httpd',
-			installed: 'rpm -q',
 		},
 		{
 			world: 'debian-vm',
@@ -302,7 +358,6 @@ describe("each drill world's prerequisites: said first by --plan, refused before
 			command:
 				'apt-get install -y mariadb-server apache2 && systemctl enable --now mariadb apache2',
 			web: 'apache2',
-			installed: 'dpkg -s',
 		},
 		{
 			world: 'debian-container',
@@ -311,12 +366,11 @@ describe("each drill world's prerequisites: said first by --plan, refused before
 			command:
 				'apt-get install -y mariadb-server apache2 && systemctl enable --now mariadb apache2',
 			web: 'apache2',
-			installed: 'dpkg -s',
 		},
 	] as const;
 
 	for (const w of worlds) {
-		test(`${w.world}: the run's world, its commands, nothing missing → no refusal`, () => {
+		test(`${w.world}: the run's world and its commands; the pure refusal is null on nothing missing`, () => {
 			const args = parseDrillArgs(w.argv);
 			if ('error' in args) throw new Error(args.error);
 			expect(drillWorldOf(args)).toBe(w.world);
@@ -325,31 +379,30 @@ describe("each drill world's prerequisites: said first by --plan, refused before
 			expect(prerequisiteRefusal(w.world, '\n')).toBeNull();
 		});
 
-		test(`${w.world}: MariaDB absent, the web server stopped → refused, each named, with the exact commands`, () => {
-			expect(
-				prerequisiteRefusal(
-					w.world,
-					`mariadb-server is not installed\nmariadb is not running\n${w.web} is not running\n`,
-				),
-			).toBe(
-				`${w.where} is not ready: mariadb-server is not installed, mariadb is not running, ${w.web} is not running (init stops at "needs your action" without them). As root, first: ${w.command}`,
+		test(`${w.world}: a fresh host (no MariaDB, no ${w.web}) — the host check refuses, naming each, with the exact commands`, async () => {
+			expect(await probed(w.world, { active: [], packages: [] })).toBe(
+				`${w.where} is not ready: ${MARIADB_NOT_RUNNING}, ${w.web} is not installed, ${w.web} is not running (init stops at "needs your action" without them). As root, first: ${w.command}`,
 			);
 		});
 
-		test(`${w.world}: the probe prints exactly the lines the refusal reads, one per package and service`, () => {
-			const probe = PREREQUISITES[w.world].probe;
-			for (const [pkg, service] of [
-				['mariadb-server', 'mariadb'],
-				[w.web, w.web],
-			]) {
-				expect(probe).toContain(
-					`${w.installed} ${pkg} >/dev/null 2>&1 || echo '${pkg} is not installed'`,
-				);
-				expect(probe).toContain(
-					`systemctl is-active --quiet ${service} || echo '${service} is not running'`,
-				);
-			}
+		test(`${w.world}: ${w.web} installed but stopped — refused for that alone`, async () => {
+			expect(await probed(w.world, { active: ['mariadb'], packages: [w.web] })).toBe(
+				`${w.where} is not ready: ${w.web} is not running (init stops at "needs your action" without them). As root, first: ${w.command}`,
+			);
 		});
+
+		test(`${w.world}: everything running — the host check passes`, async () => {
+			expect(await probed(w.world, { active: ACTIVE_ALL, packages: [w.web] })).toBeNull();
+		});
+
+		// review #5: MariaDB is judged as init judges it — a server running here — not by a package
+		// name (MariaDB.org's MariaDB-server runs mysqld/mysql units under another package)
+		for (const unit of ['mysqld', 'mysql'])
+			test(`${w.world}: MariaDB from another package, running as ${unit} — not refused`, async () => {
+				expect(
+					await probed(w.world, { active: [unit, w.web], packages: ['MariaDB-server', w.web] }),
+				).toBeNull();
+			});
 
 		test(`${w.world}: --plan says the prerequisites first, touching nothing`, async () => {
 			const lines: string[] = [];
@@ -375,4 +428,30 @@ describe("each drill world's prerequisites: said first by --plan, refused before
 		expect(installs).toMatch(/\bapache2\b/);
 		expect(image).toContain('systemctl disable nginx');
 	});
+});
+
+// review 7083628bc8 #2/#3: the judge the fapolicyd leg USES — engineRulesCover, the engine's
+// fapolicydRulesCover in a CHILD `bun -e` — run for real, and agreeing with the in-process reader.
+describe("the fapolicyd leg's real judge (the child) agrees with the engine's reader", () => {
+	const WITHOUT = CENSUS.split('\n')
+		.filter((line) => !line.endsWith(' : dir=/home/museum.test/dedalo/'))
+		.join('\n');
+	for (const [name, rules, expected] of [
+		['the census', CENSUS, []],
+		[
+			'the census without the tree holding the releases',
+			WITHOUT,
+			[`no rule lets ${BUN} run and open ${RELEASES}/`],
+		],
+	] as const)
+		test(`${name}: the child's verdict is the in-process one`, async () => {
+			const judge = await engineRulesCover(rules, BUN, [AGENT_DIR, RELEASES]);
+			const viaChild = fapolicydStaticProblems(rules, BUN, [AGENT_DIR, RELEASES], judge);
+			expect(viaChild).toEqual(
+				fapolicydStaticProblems(rules, BUN, [AGENT_DIR, RELEASES], fapolicydRulesCover),
+			);
+			expect(viaChild).toEqual([...expected]);
+			// the judge answers only for what it was asked
+			expect(judge([rules], '/elsewhere/bun', AGENT_DIR)).toBe(false);
+		}, 30000);
 });

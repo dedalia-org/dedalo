@@ -3389,7 +3389,7 @@ export function fapolicydStaticProblems(
 }
 
 /** The engine's fapolicydRulesCover, from the agent package in a CHILD: its answers for `paths`, as a judge. */
-async function engineRulesCover(
+export async function engineRulesCover(
 	rules: string,
 	bun: string,
 	paths: readonly string[],
@@ -3903,7 +3903,7 @@ async function debianWorld(
 	// /run/credentials/<unit>; systemd 259, Ubuntu 26.04, mounts it differently and is unaffected).
 	// The host the drill models has / shared.
 	try {
-		await refuseWithoutPrerequisites(runner, 'debian-container');
+		await containerHostCheck(runner);
 	} catch (refused) {
 		await stop(); // a refused container is not left behind (unless --keep)
 		throw refused;
@@ -4017,7 +4017,8 @@ async function startMirror(runner: Runner, scratch: string): Promise<string> {
 	return 'https://mirror.drill:8443';
 }
 
-class CannotRun extends Error {}
+/** The drill cannot run here (exit 2): RED, never a skip. */
+export class CannotRun extends Error {}
 
 /**
  * THE IN-PLACE WORLD — the drill runs AS ROOT ON a disposable VM (EL: always; Debian: `--in-place`,
@@ -4079,33 +4080,30 @@ export interface Prerequisites {
 }
 
 /** The probe: per package `<package> is not installed`, per service `<service> is not running`. */
-function prerequisiteProbe(
-	installed: string,
-	packages: readonly (readonly [string, string])[],
-): string {
-	return packages
-		.flatMap(([pkg, service]) => [
-			`${installed} ${pkg} >/dev/null 2>&1 || echo '${pkg} is not installed'`,
-			`systemctl is-active --quiet ${service} || echo '${service} is not running'`,
-		])
-		.join('; ');
+function prerequisiteProbe(installed: string, web: string): string {
+	return [
+		// MariaDB is judged as init judges it — a server RUNNING here — never by a package name: the
+		// distribution's mariadb-server and MariaDB.org's MariaDB-server both run one of these units
+		`systemctl is-active --quiet mariadb || systemctl is-active --quiet mysqld || systemctl is-active --quiet mysql || echo '${MARIADB_NOT_RUNNING}'`,
+		// the web server's package name is fixed on its family
+		`${installed} ${web} >/dev/null 2>&1 || echo '${web} is not installed'`,
+		`systemctl is-active --quiet ${web} || echo '${web} is not running'`,
+	].join('; ');
 }
+
+/** The probe's line for a MariaDB that does not run here. */
+export const MARIADB_NOT_RUNNING =
+	'no MariaDB server is running here (unit mariadb, mysqld or mysql)';
 
 const DEBIAN_PREREQUISITES_COMMAND =
 	'apt-get install -y mariadb-server apache2 && systemctl enable --now mariadb apache2';
-const DEBIAN_PREREQUISITES_PROBE = prerequisiteProbe('dpkg -s', [
-	['mariadb-server', 'mariadb'],
-	['apache2', 'apache2'],
-]);
+const DEBIAN_PREREQUISITES_PROBE = prerequisiteProbe('dpkg -s', 'apache2');
 
 export const PREREQUISITES: Readonly<Record<DrillWorld, Prerequisites>> = Object.freeze({
 	el: {
 		where: 'the EL drill VM',
 		command: 'dnf install -y mariadb-server httpd && systemctl enable --now mariadb httpd',
-		probe: prerequisiteProbe('rpm -q', [
-			['mariadb-server', 'mariadb'],
-			['httpd', 'httpd'],
-		]),
+		probe: prerequisiteProbe('rpm -q', 'httpd'),
 	},
 	// apache2 is the web server the Debian legs start from (the image disables nginx; a leg switches)
 	'debian-vm': {
@@ -4142,27 +4140,35 @@ export function prerequisiteRefusal(world: DrillWorld, probeOut: string): string
 }
 
 /** Probe the world's prerequisites through its runner; refuse (CannotRun, exit 2) when one is missing. */
-async function refuseWithoutPrerequisites(runner: Runner, world: DrillWorld): Promise<void> {
+export async function refuseWithoutPrerequisites(runner: Runner, world: DrillWorld): Promise<void> {
 	const refusal = prerequisiteRefusal(world, (await runner.sh(PREREQUISITES[world].probe)).out);
 	if (refusal !== null) throw new CannotRun(refusal);
+}
+
+/** The Debian container's host check, once its systemd runs: the prerequisites its image provides. */
+export async function containerHostCheck(runner: Runner): Promise<void> {
+	await refuseWithoutPrerequisites(runner, 'debian-container');
+}
+
+/** The EL VM's host check (inPlaceWorld's hostCheck): enforcing, a supported release, its prerequisites. */
+export async function elHostCheck(runner: Runner, release: string): Promise<void> {
+	const mode = (await runner.sh('getenforce')).out.trim();
+	if (mode !== 'Enforcing')
+		throw new CannotRun(`getenforce says '${mode}': the EL drill needs SELinux enforcing`);
+	if (
+		!/^ID="?(rhel|rocky|almalinux)"?$/m.test(release) ||
+		!/^VERSION_ID="?(9|10)(\.\d+)?"?$/m.test(release)
+	) {
+		throw new CannotRun('the EL drill needs RHEL, Rocky or Alma 9 or 10');
+	}
+	await refuseWithoutPrerequisites(runner, 'el');
 }
 
 function elWorld(
 	args: DrillArgs,
 	scratch: string,
 ): Promise<{ runner: Runner; source: string; mirror: string; stop: () => Promise<void> }> {
-	return inPlaceWorld(args, scratch, async (runner, release) => {
-		const mode = (await runner.sh('getenforce')).out.trim();
-		if (mode !== 'Enforcing')
-			throw new CannotRun(`getenforce says '${mode}': the EL drill needs SELinux enforcing`);
-		if (
-			!/^ID="?(rhel|rocky|almalinux)"?$/m.test(release) ||
-			!/^VERSION_ID="?(9|10)(\.\d+)?"?$/m.test(release)
-		) {
-			throw new CannotRun('the EL drill needs RHEL, Rocky or Alma 9 or 10');
-		}
-		await refuseWithoutPrerequisites(runner, 'el');
-	});
+	return inPlaceWorld(args, scratch, elHostCheck);
 }
 
 /** A Debian-family VM: Debian or Ubuntu by its os-release, the packages the container image carries. */
@@ -4172,24 +4178,27 @@ export function debianInPlaceRefusal(release: string): string | null {
 	return null;
 }
 
+/** The Debian VM's host check (inPlaceWorld's hostCheck): Debian/Ubuntu, its packages, its prerequisites. */
+export async function debianHostCheck(runner: Runner, release: string): Promise<void> {
+	const refusal = debianInPlaceRefusal(release);
+	if (refusal !== null) throw new CannotRun(refusal);
+	const missing = await runner.sh(
+		'for b in apache2ctl nginx pkaction sudo script logrotate rsync curl unzip openssl chattr; do command -v $b >/dev/null || echo $b; done; ' +
+			'ls /usr/sbin/php-fpm* >/dev/null 2>&1 || echo php-fpm',
+	);
+	const absent = missing.out.trim();
+	if (absent !== '')
+		throw new CannotRun(
+			`the drill VM lacks ${absent.split('\n').join(', ')} (apt-get install apache2 nginx php-fpm php-cli polkitd sudo logrotate e2fsprogs rsync curl unzip openssl)`,
+		);
+	await refuseWithoutPrerequisites(runner, 'debian-vm');
+}
+
 function debianInPlaceWorld(
 	args: DrillArgs,
 	scratch: string,
 ): Promise<{ runner: Runner; source: string; mirror: string; stop: () => Promise<void> }> {
-	return inPlaceWorld(args, scratch, async (runner, release) => {
-		const refusal = debianInPlaceRefusal(release);
-		if (refusal !== null) throw new CannotRun(refusal);
-		const missing = await runner.sh(
-			'for b in apache2ctl nginx pkaction sudo script logrotate rsync curl unzip openssl chattr; do command -v $b >/dev/null || echo $b; done; ' +
-				'ls /usr/sbin/php-fpm* >/dev/null 2>&1 || echo php-fpm',
-		);
-		const absent = missing.out.trim();
-		if (absent !== '')
-			throw new CannotRun(
-				`the drill VM lacks ${absent.split('\n').join(', ')} (apt-get install apache2 nginx php-fpm php-cli polkitd sudo logrotate e2fsprogs rsync curl unzip openssl)`,
-			);
-		await refuseWithoutPrerequisites(runner, 'debian-vm');
-	});
+	return inPlaceWorld(args, scratch, debianHostCheck);
 }
 
 /* ── main ──────────────────────────────────────────────────────────────────────────── */
