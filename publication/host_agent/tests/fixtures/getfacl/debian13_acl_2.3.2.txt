@@ -1,0 +1,53 @@
+# file: /
+# owner: 0
+# group: 0
+user::rwx
+group::r-x
+other::r-x
+
+# file: /tmp
+# owner: 0
+# group: 0
+# flags: --t
+user::rwx
+group::rwx
+other::rwx
+
+# file: /tmp/zz-getfacl-fixture
+# owner: 1000
+# group: 1000
+user::rwx
+group::r-x
+other::r-x
+
+# file: /tmp/zz-getfacl-fixture/media root
+# owner: 1000
+# group: 1000
+user::rwx
+user:33:--x
+group::r-x
+group:100:r-x
+mask::r-x
+other::---
+
+# file: /tmp/zz-getfacl-fixture/media root/.publication
+# owner: 1000
+# group: 1000
+user::rwx
+user:33:--x
+group::r-x
+mask::r-x
+other::r-x
+default:user::rwx
+default:user:33:r-x
+default:group::r-x
+default:mask::r-x
+default:other::r-x
+
+# file: /tmp/zz-getfacl-fixture/media root/.publication/pub
+# owner: 1000
+# group: 1000
+user::rwx
+group::--x
+other::--x
+

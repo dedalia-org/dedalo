@@ -7,10 +7,9 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { chmod, mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { config } from '../src/config';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { type AccessList, SEARCH, identityOf, mediaChain, parseAccessLists, permits, webAccountFor } from '../src/media/web_access';
 import { type Exec, setExecForTests } from '../src/exec';
-import { statSync } from 'node:fs';
 import {
   createNodeProbeFs,
   systemWebIdentity,
@@ -714,36 +713,44 @@ describe('nodeProbeFs — the real filesystem', () => {
  * the mount table through parseMountinfo. Hermetic: no getfacl, no /proc needed on the desk.
  */
 describe('createNodeProbeFs — the production adapter, its system files recorded', () => {
-  const DEBIAN = {
+  const DEBIAN_BASE = (uid: number): Record<string, string> => ({
     '/etc/os-release': 'PRETTY_NAME="Ubuntu 24.04.3 LTS"\nNAME="Ubuntu"\nID=ubuntu\nID_LIKE=debian\n',
-    '/etc/passwd': 'root:x:0:0:root:/root:/bin/bash\nwww-data:x:54321:54321:www-data:/var/www:/usr/sbin/nologin\n',
-    '/etc/group': 'root:x:0:\nwww-data:x:54321:\nded_museo:x:1001:www-data\n',
+    '/etc/passwd': `root:x:0:0:root:/root:/bin/bash\nwww-data:x:${uid}:${uid}:www-data:/var/www:/usr/sbin/nologin\n`,
+    '/etc/group': `root:x:0:\nwww-data:x:${uid}:\nded_museo:x:1001:www-data\n`,
     '/proc/self/mountinfo': '22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw,errors=remount-ro\n',
-  } as Record<string, string>;
+  });
+  const DEBIAN = DEBIAN_BASE(54321);
   const reader = (files: Record<string, string>) => async (path: string) => {
     const text = files[path];
     if (text === undefined) throw Object.assign(new Error(`ENOENT ${path}`), { code: 'ENOENT' });
     return text;
   };
-  /** getfacl --absolute-names --numeric, as acl 2.3 writes it: every path its block, user:54321:--x on each. */
-  const getfaclOutput = (paths: readonly string[]) =>
-    paths
-      .map(path => {
-        const st = statSync(path);
-        const bits = (n: number) => `${n & 4 ? 'r' : '-'}${n & 2 ? 'w' : '-'}${n & 1 ? 'x' : '-'}`;
-        return [
-          `# file: ${path.replace(/ /g, '\\040')}`,
-          `# owner: ${st.uid}`,
-          `# group: ${st.gid}`,
-          `user::${bits((st.mode >> 6) & 7)}`,
-          'user:54321:--x',
-          `group::${bits((st.mode >> 3) & 7)}`,
-          'mask::r-x',
-          `other::${bits(st.mode & 7)}`,
-          '',
-        ].join('\n');
-      })
-      .join('\n');
+  /**
+   * getfacl's REAL output, verbatim (review4 #1/#2/#4 — it replaced a generated stand-in that wrote
+   * `\040` for a space, which acl 2.3.2 does not). Captured 2026-12-01 on the Debian 13.7 test VM,
+   * package acl 2.3.2-2+b1 (`getfacl 2.3.2`), as an unprivileged user in a scratch tree removed after:
+   *   mkdir -p "$B/media root/.publication/pub"; chmod 750 "$B/media root"
+   *   setfacl -m u:33:x,g:100:rx "$B/media root"
+   *   setfacl -m u:33:x -m d:u:33:rx "$B/media root/.publication"; chmod 711 "$B/media root/.publication/pub"
+   *   getfacl --absolute-names --numeric -- / /tmp "$B" "$B/media root" "$B/media root/.publication" "$B/media root/.publication/pub"
+   * with B=/tmp/zz-getfacl-fixture — exactly the argv the exec door runs (exec.ts mediaAccessLists)
+   * over the media chain of B/media root. Two captures were byte-identical. The sha pins the bytes.
+   * STAT: `stat -c '%u %g %f'` of the same paths at the same instant (www-data is uid 33 there).
+   */
+  const GETFACL_FIXTURE = join(import.meta.dir, 'fixtures', 'getfacl', 'debian13_acl_2.3.2.txt');
+  const GETFACL_SHA256 = 'bfc6df38c6737f1e31e913dca87fb728eb2a8fca484ebe68a9e70393c2f9ac3a';
+  const getfaclVerbatim = readFileSync(GETFACL_FIXTURE, 'utf8');
+  const VM_B = '/tmp/zz-getfacl-fixture';
+  const VM_ROOT = `${VM_B}/media root`;
+  const VM_STAT: Record<string, { uid: number; gid: number; mode: number }> = {
+    '/': { uid: 0, gid: 0, mode: 0x41ed },
+    '/tmp': { uid: 0, gid: 0, mode: 0x43ff },
+    [VM_B]: { uid: 1000, gid: 1000, mode: 0x41ed },
+    [VM_ROOT]: { uid: 1000, gid: 1000, mode: 0x41e8 },
+    [`${VM_ROOT}/.publication`]: { uid: 1000, gid: 1000, mode: 0x41ed },
+    [`${VM_ROOT}/${PUB_DIR}`]: { uid: 1000, gid: 1000, mode: 0x41c9 },
+  };
+  const VM_DEBIAN = { ...DEBIAN_BASE(33), '/etc/group': 'root:x:0:\nwww-data:x:33:\nusers:x:100:dedalo\n' };
   const standIn = (mediaAccessLists: Exec['mediaAccessLists']): Exec =>
     new Proxy({ mediaAccessLists } as Partial<Exec>, {
       get: (target, key) =>
@@ -766,34 +773,67 @@ describe('createNodeProbeFs — the production adapter, its system files recorde
     expect(await systemWebIdentity(reader({ ...el, '/etc/passwd': '' }), 'apache')).toMatchObject({ account: 'apache', unknown: expect.stringContaining('not in /etc/passwd') });
   });
 
-  test('a real scratch tree closed to www-data by its bits, opened by access lists the door reads: true; the door asked for exactly the chain', async () => {
-    const root = join(roots.stateRoot, 'media_probe_adapter');
-    await mkdir(join(root, '.publication'), { recursive: true }); // no pub/: the chain stops at .publication
-    await chmod(join(root, '.publication'), 0o750);
+  test('the captured getfacl bytes are what the fixture holds, and parse to exactly the lists set on the VM (a space in a path read as written, default: entries and flags ignored)', () => {
+    expect(new Bun.CryptoHasher('sha256').update(getfaclVerbatim).digest('hex')).toBe(GETFACL_SHA256);
+    const lists = parseAccessLists(getfaclVerbatim);
+    const plain = (u: number, g: number, o: number) => ({ userObj: u, groupObj: g, other: o, mask: null, users: new Map(), groups: new Map() });
+    expect(lists).toEqual(
+      new Map<string, AccessList>([
+        ['/', plain(7, 5, 5)],
+        ['/tmp', plain(7, 7, 7)],
+        [VM_B, plain(7, 5, 5)],
+        [VM_ROOT, { userObj: 7, groupObj: 5, other: 0, mask: 5, users: new Map([[33, 1]]), groups: new Map([[100, 5]]) }],
+        [`${VM_ROOT}/.publication`, { userObj: 7, groupObj: 5, other: 5, mask: 5, users: new Map([[33, 1]]), groups: new Map() }],
+        [`${VM_ROOT}/${PUB_DIR}`, plain(7, 1, 1)],
+      ]),
+    );
+  });
+
+  test('the production adapter over the captured output: www-data passes by its named entry (bits alone refuse the 0750 root); the door asked for exactly the chain', async () => {
     const asked: (readonly string[])[] = [];
+    const vmFs = (files: Record<string, string>) => ({
+      ...createNodeProbeFs(reader(files)),
+      realpath: async (path: string) => path,
+      statOf: async (path: string) => VM_STAT[path] ?? null,
+      // the VM's tree, not this desk's: every filesystem read answers from the capture
+      isDirectory: async (path: string) => VM_STAT[path] !== undefined,
+      deviceOf: async () => 2,
+      countFiles: async () => 0,
+      createExclusive: async () => {
+        throw errno('EROFS');
+      },
+    });
     const restore = setExecForTests(
       standIn(async paths => {
         asked.push(paths);
-        return { code: 0, stdout: getfaclOutput(paths), stderr: '' };
+        return { code: 0, stdout: getfaclVerbatim, stderr: '' };
       }),
     );
     try {
-      const fs = { ...createNodeProbeFs(reader(DEBIAN)), createExclusive: async () => { throw errno('EROFS'); } };
-      const probe = await probeMediaTarget({ mode: 'shared', root }, fs);
+      const probe = await probeMediaTarget({ mode: 'shared', root: VM_ROOT }, vmFs(VM_DEBIAN));
       expect(probe).toMatchObject({ web_traversable: true, web_account: 'www-data' });
-      expect(asked).toEqual([mediaChain(realpathSync(root)).slice(0, -1)]);
-      // the same tree with the door answering "no getfacl": judged by the bits, refused at .publication (0750)
-      const restoreNone = setExecForTests(standIn(async () => null));
-      try {
-        const bitsOnly = await probeMediaTarget({ mode: 'shared', root }, fs);
-        expect(bitsOnly.web_traversable).toBe(false);
-        expect(bitsOnly.problems.join('\n')).toContain('no getfacl: mode bits only');
-      } finally {
-        restoreNone();
-      }
+      expect(asked).toEqual([mediaChain(VM_ROOT)]);
+      // another uid for www-data: no named entry for it, not in group 100 → refused at the root, named
+      const other = await probeMediaTarget({ mode: 'shared', root: VM_ROOT }, vmFs(DEBIAN_BASE(34)));
+      expect(other.web_traversable).toBe(false);
+      expect(other.problems).toContain(
+        `as root: setfacl -m u:www-data:x ${VM_ROOT} — the web server's account www-data cannot pass it (owner uid 1000, group gid 1000, mode 750, with an access list), so every media file answers 404`,
+      );
+      // …but in group 100 (the named group entry g:100:r-x under mask r-x): passes
+      const grouped = await probeMediaTarget({ mode: 'shared', root: VM_ROOT }, vmFs({ ...DEBIAN_BASE(34), '/etc/group': 'www-data:x:34:\nusers:x:100:www-data\n' }));
+      expect(grouped.web_traversable).toBe(true);
     } finally {
       restore();
-      await chmod(join(root, '.publication'), 0o755);
+    }
+    // the same tree with the door answering "no getfacl": judged by the bits, refused at the 0750 root
+    const restoreNone = setExecForTests(standIn(async () => null));
+    try {
+      const bitsOnly = await probeMediaTarget({ mode: 'shared', root: VM_ROOT }, vmFs(VM_DEBIAN));
+      expect(bitsOnly.web_traversable).toBe(false);
+      expect(bitsOnly.problems.join('\n')).toContain(`setfacl -m u:www-data:x ${VM_ROOT} — `);
+      expect(bitsOnly.problems.join('\n')).toContain('no getfacl: mode bits only');
+    } finally {
+      restoreNone();
     }
   });
 
@@ -801,15 +841,17 @@ describe('createNodeProbeFs — the production adapter, its system files recorde
     const root = join(roots.stateRoot, 'media_probe_adapter_nfs');
     await mkdir(root, { recursive: true });
     const real = realpathSync(root);
-    const restore = setExecForTests(standIn(async paths => ({ code: 0, stdout: getfaclOutput(paths), stderr: '' })));
+    // every level stat'ed as root:root 0755, the door "no getfacl": only the mount table decides here
+    const restore = setExecForTests(standIn(async () => null));
+    const open = async () => ({ uid: 0, gid: 0, mode: 0o40755 });
     try {
       const nfs = { ...DEBIAN, '/proc/self/mountinfo': `${DEBIAN['/proc/self/mountinfo']}98 22 0:52 /media ${real.replace(/ /g, '\\040')} ro,relatime shared:60 - nfs4 work:/srv/media ro,vers=4.2\n` };
-      const fs = { ...createNodeProbeFs(reader(nfs)), createExclusive: async () => { throw errno('EROFS'); } };
+      const fs = { ...createNodeProbeFs(reader(nfs)), statOf: open, createExclusive: async () => { throw errno('EROFS'); } };
       const probe = await probeMediaTarget({ mode: 'shared', root }, fs);
       expect(probe.web_traversable).toBeNull();
       expect(probe.problems.join('\n')).toContain(`${real} is on a nfs4 mount`);
       const { '/proc/self/mountinfo': _gone, ...noProc } = DEBIAN;
-      const blind = await probeMediaTarget({ mode: 'shared', root }, { ...createNodeProbeFs(reader(noProc)), createExclusive: fs.createExclusive });
+      const blind = await probeMediaTarget({ mode: 'shared', root }, { ...createNodeProbeFs(reader(noProc)), statOf: open, createExclusive: fs.createExclusive });
       expect(blind.web_traversable).toBeNull();
       expect(blind.problems.join('\n')).toContain('the mount table could not be read');
     } finally {
