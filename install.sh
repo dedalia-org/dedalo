@@ -530,14 +530,22 @@ fapolicyd_active() {
 # second later (`timeout --foreground`: Ctrl-C still reaches it). Status 124 or 137: it did not
 # finish — never read as allowed, nor as denied.
 FAPOLICYD_PROBE_S=5
+# How long a load waits for the outcome to show, by the CLOCK (review of e7c43aa163 #7: a count of
+# tries is no bound when each probe is slow): the probes stop once it has passed, and a probe runs
+# no longer than the time left.
+FAPOLICYD_SHOW_S=5
 # The commands run (test seams: stand-ins — timeout runs no shell function).
 FAPOLICYD_FAGENRULES=fagenrules
 FAPOLICYD_SYSTEMCTL=systemctl
-# What the probe runs: the bootstrap's Bun, reading the installer's entry (fapolicyd_gate sets both).
+# What the probe runs: the bootstrap's Bun, reading the installer's entry, with an EMPTY bunfig of
+# the root-only cache from / (fapolicyd_gate sets all three): a bunfig.toml in the directory root
+# runs this from is never read — its preload would run as root (review of e7c43aa163 #2).
 FAPOLICYD_PROBE_BUN=
 FAPOLICYD_PROBE_FILE=
-# The probe's answer before this run's rule file was written: allow | deny | '' (not known — the file
-# was already there, or the probe did not answer). It decides what each load waits to see.
+FAPOLICYD_PROBE_CONFIG=
+# The probe's answer before this run's rule file was written (whether or not a file of that name
+# was there): allow | deny | '' (not known — the probe did not answer, or failed otherwise). It
+# decides what each load waits to see.
 FAPOLICYD_BEFORE=
 # How this run last had fapolicyd read rules.d: '' | reload | restart (fapolicyd_load).
 FAPOLICYD_LOAD=
@@ -548,13 +556,28 @@ fapolicyd_timed_out() {
 	[ "$1" -eq 124 ] || [ "$1" -eq 137 ]
 }
 
-# fapolicyd_reads: may the bootstrap's Bun read the installer's code? (0 yes, else no; 124/137: no
-# answer.) Under fapolicyd's default rules root may run an untrusted Bun, but that Bun may not OPEN
-# the TypeScript it runs (a language file): reading the entry is what the rule file changes.
+# fapolicyd_reads [<seconds>]: may the bootstrap's Bun read the installer's code? Its status, read by
+# fapolicyd_seen. Under fapolicyd's default rules root may run an untrusted Bun, but that Bun may not
+# OPEN the TypeScript it runs (a language file): reading the entry is what the rule file changes.
+# A refused open is status 42 (EPERM/EACCES); any other failure is not a denial. Bounded by
+# <seconds> (default FAPOLICYD_PROBE_S); run from / with the pinned empty bunfig.
 fapolicyd_reads() {
 	[ -n "$FAPOLICYD_PROBE_BUN" ] || return 2
-	timeout --foreground -k 1 "$FAPOLICYD_PROBE_S" env -i PATH="$PATH" HOME=/nonexistent BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
-		"$FAPOLICYD_PROBE_BUN" --no-env-file -e "require('node:fs').readFileSync('$FAPOLICYD_PROBE_FILE')" >/dev/null 2>&1
+	(cd / && timeout --foreground -k 1 "${1:-$FAPOLICYD_PROBE_S}" env -i PATH="$PATH" HOME=/nonexistent BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
+		"$FAPOLICYD_PROBE_BUN" --no-env-file --config="$FAPOLICYD_PROBE_CONFIG" \
+		-e "try { require('node:fs').readFileSync('$FAPOLICYD_PROBE_FILE') } catch (e) { process.exit(e.code === 'EPERM' || e.code === 'EACCES' ? 42 : 1) }") >/dev/null 2>&1
+}
+
+# fapolicyd_seen <status>: a fapolicyd_reads status in words — allow (0), deny (42: the open refused;
+# 126: env could not run the Bun, refused its execute), timeout (124/137: it did not finish), or
+# unknown (anything else: a Bun gone, a crash — never taken for a denial, review of e7c43aa163 #9).
+fapolicyd_seen() {
+	case $1 in
+		0) echo allow ;;
+		42 | 126) echo deny ;;
+		124 | 137) echo timeout ;;
+		*) echo unknown ;;
+	esac
 }
 
 # fapolicyd_restart: `systemctl try-restart fapolicyd`, bounded by FAPOLICYD_RESTART_LIMIT. Called ONLY
@@ -565,36 +588,52 @@ fapolicyd_restart() {
 
 # fapolicyd_load <want>: THE ONE DOOR by which this run has the running fapolicyd read rules.d.
 # `fagenrules --load` (bounded) signals the daemon, which rereads LATER, so the outcome is probed
-# until it shows (every 0.25 s, at most 5 s): <want> allow = the Bun may now read its code, deny =
-# it may not any more, none = nothing to tell apart (the Bun read its code before the change, or
-# that was not known) — then fagenrules' own success is the answer. The restart is the fallback
-# ONLY — fagenrules missing, failing or not finishing, the outcome never showing, or an earlier load
-# of this run that needed it — and a line says so, with why. Status 0: read (FAPOLICYD_LOAD says
-# how); 3: a probe did not answer — the reload stands, NOT confirmed, nothing more is run; 4: the
-# restart did not finish within FAPOLICYD_RESTART_LIMIT; other: neither made fapolicyd read rules.d.
+# until it shows (every 0.25 s, for FAPOLICYD_SHOW_S by the clock): <want> allow = the Bun may now
+# read its code, deny = it may not any more, none = nothing to tell apart (the Bun read its code
+# before the change) — then fagenrules' own success is all there is: fapolicyd was TOLD
+# (FAPOLICYD_LOAD=told); unknown = whether it could before is not known, so nothing would show it:
+# the restart, which returns once the daemon read rules.d (fagenrules answering 0 is the daemon
+# signalled, not the rules applied — 37ec020fc4). The restart is the fallback ONLY — that, fagenrules
+# missing, failing or not finishing, the outcome never showing, or an earlier load of this run that
+# needed it — and a line says so, with why. Status 0: read (FAPOLICYD_LOAD says how); 3: a probe gave
+# no answer (did not finish, or failed otherwise) — the reload stands, NOT confirmed, nothing more is
+# run; 4: the restart did not finish within FAPOLICYD_RESTART_LIMIT; other: neither made fapolicyd
+# read rules.d.
 fapolicyd_load() {
 	_want=$1
 	if [ "$FAPOLICYD_LOAD" = restart ]; then
 		_why='fagenrules --load did not make fapolicyd read rules.d earlier in this run'
 	elif ! command -v "$FAPOLICYD_FAGENRULES" >/dev/null 2>&1; then
 		_why='fagenrules is not installed'
+	elif [ "$_want" = unknown ]; then
+		_why="whether this run's Bun could read its code before the change is not known (the check gave no answer), so a reload could not be shown to have worked"
 	else
 		_rc=0
 		timeout --foreground -k 1 "$FAPOLICYD_PROBE_S" "$FAPOLICYD_FAGENRULES" --load >/dev/null 2>&1 || _rc=$?
 		if [ "$_rc" -eq 0 ]; then
-			FAPOLICYD_LOAD=reload
+			FAPOLICYD_LOAD=told
 			[ "$_want" != none ] || return 0
-			_try=0
-			while [ "$_try" -lt 20 ]; do
+			FAPOLICYD_LOAD=reload
+			_end=$(($(date +%s) + FAPOLICYD_SHOW_S))
+			while :; do
 				sleep 0.25
+				_left=$((_end - $(date +%s)))
+				[ "$_left" -gt 0 ] || break
+				# a probe cut short by the window's end and stopped by that bound: the window is over,
+				# not a probe that gave no answer
+				_cut=
+				if [ "$_left" -lt "$FAPOLICYD_PROBE_S" ]; then _cut=1; else _left=$FAPOLICYD_PROBE_S; fi
 				_rc=0
-				fapolicyd_reads || _rc=$?
-				! fapolicyd_timed_out "$_rc" || return 3
-				if [ "$_rc" -eq 0 ]; then _seen=allow; else _seen=deny; fi
+				fapolicyd_reads "$_left" || _rc=$?
+				_seen=$(fapolicyd_seen "$_rc")
 				[ "$_seen" != "$_want" ] || return 0
-				_try=$((_try + 1))
+				case $_seen in
+					allow | deny) ;;
+					timeout) if [ -n "$_cut" ]; then break; fi; return 3 ;;
+					*) return 3 ;;
+				esac
 			done
-			_why='fapolicyd did not show it read rules.d within 5 s of fagenrules --load'
+			_why="fapolicyd did not show it read rules.d within $FAPOLICYD_SHOW_S s of fagenrules --load"
 		elif fapolicyd_timed_out "$_rc"; then
 			_why="fagenrules --load did not finish within $FAPOLICYD_PROBE_S s"
 		else
@@ -609,16 +648,21 @@ fapolicyd_load() {
 	return "$_rc"
 }
 
-# fapolicyd_how: how the last fapolicyd_load had fapolicyd read rules.d, in words.
+# fapolicyd_how: how the last fapolicyd_load had fapolicyd read rules.d, in words — told: signalled
+# only, with nothing this run could see change (37ec020fc4 F4: never claimed read).
 fapolicyd_how() {
-	if [ "$FAPOLICYD_LOAD" = restart ]; then printf 'restarted fapolicyd'; else printf 'had fapolicyd read its rules again (fagenrules --load, no restart)'; fi
+	case $FAPOLICYD_LOAD in
+		restart) printf 'restarted fapolicyd' ;;
+		told) printf 'told fapolicyd to read its rules again (fagenrules --load, no restart)' ;;
+		*) printf 'had fapolicyd read its rules again (fagenrules --load, no restart)' ;;
+	esac
 }
 
 # fapolicyd_load_failed <status> <what>: the words for a fapolicyd_load that did not make fapolicyd
 # read <what> (its status 3, 4 or another).
 fapolicyd_load_failed() {
 	case $1 in
-		3) printf 'fapolicyd was told to read %s (fagenrules --load), but whether it did is NOT confirmed: the check did not answer within %s s — read why: systemctl status fapolicyd; ausearch -m fanotify -ts recent' "$2" "$FAPOLICYD_PROBE_S" ;;
+		3) printf 'fapolicyd was told to read %s (fagenrules --load), but whether it did is NOT confirmed: the check gave no answer (it did not finish in time, or failed otherwise) — read why: systemctl status fapolicyd; ausearch -m fanotify -ts recent' "$2" ;;
 		4) printf 'fapolicyd did not read %s: fagenrules --load did not make it, and its restart did not finish within %s s (whether it read it is NOT confirmed) — read why: systemctl status fapolicyd; journalctl -u fapolicyd; fagenrules --check' "$2" "$FAPOLICYD_RESTART_LIMIT" ;;
 		*) printf 'fapolicyd did not read %s: fagenrules --load did not make it, and it did not restart — read why: systemctl status fapolicyd; fagenrules --check' "$2" ;;
 	esac
@@ -717,9 +761,11 @@ fapolicyd_gate() {
 		fi
 	fi
 	_text=$(fapolicyd_rules_text installer "install.sh (the installer's bootstrap)" "$_runtimes" "$_trees") || exit 3
-	# the probe of every load (fapolicyd_load): this Bun reading the installer's entry
+	# the probe of every load (fapolicyd_load): this Bun reading the installer's entry, with the
+	# cache's empty bunfig (root's: the gate runs as root only)
 	FAPOLICYD_PROBE_BUN=${5:-}
 	FAPOLICYD_PROBE_FILE=$_tree/scripts/install.ts
+	FAPOLICYD_PROBE_CONFIG=$(empty_bunfig "$2") || exit 3
 	# This run relies on the file from here: a SHARED hold on FAPOLICYD_HOLD_LOCK (descriptor 7).
 	# Holding it MEANS "my text is in the file": it is taken only once the file holds this run's text,
 	# still under the compare-and-write lock (descriptor 8) — a run merely queued for that lock holds
@@ -752,13 +798,17 @@ fapolicyd_gate() {
 		# descriptor 7 wrote that text: under descriptor 8 nobody else is between its write and its hold.)
 		flock -x -n 7 || die "fapolicyd: another run of this installer, still running, holds $_file with ITS directories (another checkout, cache or checkout owner than this run's: $_trees). Replacing them would deny that run's Bun its own release half-way. Let it end, then run this again"
 	fi
-	# What the probe said BEFORE this run's file (none there yet): what the load waits for, and what
-	# its removal waits to see again. A file already there, a probe that did not answer: not known.
+	# What the probe says BEFORE this run's text is in place — no file yet, or another run's stale one
+	# (review of e7c43aa163 #3: that branch waited for nothing): what the load waits for, and what its
+	# removal waits to see again. A probe that gave no answer: not known (the load then restarts).
 	FAPOLICYD_BEFORE=
-	if [ -n "$FAPOLICYD_PROBE_BUN" ] && [ ! -e "$_file" ]; then
+	if [ -n "$FAPOLICYD_PROBE_BUN" ]; then
 		_rc=0
 		fapolicyd_reads || _rc=$?
-		if [ "$_rc" -eq 0 ]; then FAPOLICYD_BEFORE=allow; elif ! fapolicyd_timed_out "$_rc"; then FAPOLICYD_BEFORE=deny; fi
+		case $(fapolicyd_seen "$_rc") in
+			allow) FAPOLICYD_BEFORE=allow ;;
+			deny) FAPOLICYD_BEFORE=deny ;;
+		esac
 	fi
 	_wrote=
 	if fapolicyd_write_rules "$FAPOLICYD_RULES_DIR" installer "$_text"; then _wrote=1; fi
@@ -772,9 +822,11 @@ fapolicyd_gate() {
 	# that fails or runs out dies UNDER descriptor 8: the withdrawal (EXIT trap) removes the file
 	# fapolicyd never read under that same hold, so no queued run takes it as read (review6 #4).
 	if [ -n "$_wrote" ]; then
-		_want=allow
-		[ -n "$FAPOLICYD_BEFORE" ] && [ -n "$FAPOLICYD_PROBE_BUN" ] || _want=none
-		[ "$FAPOLICYD_BEFORE" != allow ] || _want=none
+		case $FAPOLICYD_BEFORE in
+			allow) _want=none ;;
+			deny) _want=allow ;;
+			*) _want=unknown ;;
+		esac
 		_rc=0
 		fapolicyd_load "$_want" || _rc=$?
 		[ "$_rc" -eq 0 ] || die "$(fapolicyd_load_failed "$_rc" "$_file")"
@@ -998,14 +1050,20 @@ production_os_gate() {
 	die "$_name is not supported — the production route supports $SUPPORTED_PRODUCTION_WORDS (newest releases only)"
 }
 
+# empty_bunfig <cache>: an empty bunfig in <cache> (its path) — what a Bun run with no release
+# bunfig reads instead of one from the directory it runs in.
+empty_bunfig() {
+	: >"$1/empty.bunfig.toml" || die 'cannot write an empty bunfig'
+	echo "$1/empty.bunfig.toml"
+}
+
 # bun_config <tree> <cache>: the release's own bunfig (an empty one when it has none).
 bun_config() {
 	if [ -f "$1/bunfig.toml" ]; then
 		echo "$1/bunfig.toml"
 		return 0
 	fi
-	: >"$2/empty.bunfig.toml" || die 'cannot write an empty bunfig'
-	echo "$2/empty.bunfig.toml"
+	empty_bunfig "$2"
 }
 
 # ── the arguments ─────────────────────────────────────────────────────────────
