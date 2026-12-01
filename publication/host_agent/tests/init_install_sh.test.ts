@@ -45,7 +45,7 @@ import { FAPOLICYD_RULES_DIR, FAPOLICYD_RULES_PREFIX, judgeClosedRuntimeDir, ren
 import { BUN_KERNEL_FLOOR, fapolicydRulesName, initFapolicydRulesName, INSTANCE_PATTERN } from '../src/provision/layout';
 import { INIT_BASE } from '../src/provision/lock';
 import { fakeBunZip, shaTable } from './fixtures/bun/zip_store';
-import { LOCK_IDENTITY_SHIMS, runMain, TIMEOUT_SHIM } from './support/install_sh_main';
+import { LOCK_IDENTITY_SHIMS, runMain, shQuote, TIMEOUT_SHIM } from './support/install_sh_main';
 import { abortForgotLine, abortNothingLine, INSTALL_SH_SPEAKER } from './support/kept_answers_words';
 
 const INSTALL_SH = join(import.meta.dir, '..', 'deploy', 'install.sh');
@@ -675,10 +675,10 @@ describe('install.sh rerun_undecided_text: the re-run after a refused command, w
     expect(run(...words)).toBe(lib('rerun_text', '/root/my dir', 'install.sh', ...words).out);
     expect(run('m', '--kit', 'k.tar.gz')).toBe(lib('rerun_text', '/root/my dir', 'install.sh', 'm', '--kit', 'k.tar.gz').out);
   });
-  test('main: captured beside RERUN_TEXT, before any argument is shifted', () => {
-    const captured = TEXT.indexOf('RERUN_UNDECIDED=$(rerun_undecided_text "$(pwd -P)" "$0" "$@") || exit 3');
-    expect(captured).toBeGreaterThan(-1);
-    expect(captured).toBeLessThan(TEXT.indexOf('  INSTANCE=$1\n  shift'));
+  test("the gates' shQuote is install.sh's sh_quote, word for word (the expected re-run lines are built with it)", () => {
+    for (const word of ['plain', '/a/b-c_d.e', 'a=b:c@d+e,f', '', 'with space', "it's", '$(id)', '`id`', 'tab\there', 'ñ', '*', '~x']) {
+      expect(shQuote(word), JSON.stringify(word)).toBe(lib('sh_quote', word).out);
+    }
   });
 });
 

@@ -26,7 +26,7 @@ import { INIT_HANDOVER_NAME, INIT_RULE_KEPT_NAME } from '../src/provision/cli';
 import { sha256Hex } from '../src/provision/init/bun_asset';
 import { EMPTY_BUNFIG_NAME, INSTALL_LOCK_NAME, RERUN_ENV_NAME, STAGE_DIR_NAME } from '../src/provision/init/constants';
 import { shaTable, zipStore } from './fixtures/bun/zip_store';
-import { INSTALL_SH, LOCK_IDENTITY_SHIMS, mainArgv, runMain } from './support/install_sh_main';
+import { INSTALL_SH, LOCK_IDENTITY_SHIMS, mainArgv, rerunLineOf, runMain } from './support/install_sh_main';
 
 const PIN = '9.9.9';
 const ASSET = 'bun-linux-x64';
@@ -352,7 +352,7 @@ function descendants(pid: number): string[] {
 const REFUSED = 'install.sh: init refused this command (status 2; what it named is above): correct it after --, then run it again';
 const WITHOUT_DECIDE = 'the command below is this one without --decide: the run asks those questions instead';
 /** The re-run line of main run with <args> from this cwd (its $0 is `sh`: mainArgv), safe words only. */
-const rerunLine = (args: readonly string[]) => `then re-run: cd ${realpathSync(process.cwd())} && sh sh ${args.join(' ')}`;
+const rerunLine = (args: readonly string[]) => rerunLineOf(realpathSync(process.cwd()), 'sh', args);
 
 /** The digest main asks for (no terminal): taken from its own refusal — a refusal that, too, must leave nothing. */
 function digestOf(h: ReturnType<typeof host>, instance: string): string {
@@ -984,7 +984,7 @@ describe('install.sh stopped at its confirmation leaves nothing it made (C10 S3 
   // C11 S2 F4 / S1 F5: a stop at the question says the exact command that runs it again; a Ctrl-C there
   // (it printed nothing and left a stage holding the whole source) is a stop like a "no": nothing
   // this run made is left, it is said, and the run ends of 130.
-  const rerunOf = (args: readonly string[]) => `then re-run: cd ${realpathSync(process.cwd())} && sh sh ${args.join(' ')}\n`;
+  const rerunOf = (args: readonly string[]) => `${rerunLine(args)}\n`;
 
   test('declined: the exact re-run command follows', async () => {
     const h = host({ fapolicyd: false });

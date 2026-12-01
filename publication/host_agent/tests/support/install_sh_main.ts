@@ -18,6 +18,18 @@ import { join } from 'node:path';
 
 export const INSTALL_SH = join(import.meta.dir, '..', '..', 'deploy', 'install.sh');
 
+/**
+ * <word> as install.sh's sh_quote writes it: bare when it is non-empty and holds only
+ * [A-Za-z0-9._/=:@+,-], else single-quoted with each ' written '\''. The ONE helper by which the gates
+ * build an expected `then re-run:` line, so a checkout path with a shell-unsafe character still
+ * compares byte for byte.
+ */
+export const shQuote = (word: string): string => (/^[A-Za-z0-9._/=:@+,-]+$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`);
+
+/** The `then re-run:` line install.sh prints for <script> <args> run from <cwd> (rerun_text). */
+export const rerunLineOf = (cwd: string, script: string, args: readonly string[]): string =>
+  `then re-run: cd ${shQuote(cwd)} && sh ${[script, ...args].map(shQuote).join(' ')}`;
+
 /** stat -c (uid→root, %d/%i) and lock_fd_identity where the host lacks them: take_install_lock's recheck, honest on Darwin. */
 export const LOCK_IDENTITY_SHIMS = [
   `stat() { if [ "$1" = -c ]; then _sf=$2; _sp=$3; _sm=$(command stat -c %a "$_sp" 2>/dev/null || command stat -f %Lp "$_sp") || return 1; _so=$(command stat -c %u "$_sp" 2>/dev/null || command stat -f %u "$_sp"); _sg=$(command stat -c %g "$_sp" 2>/dev/null || command stat -f %g "$_sp"); _sd=$(command stat -c %d "$_sp" 2>/dev/null || command stat -f %d "$_sp"); _si=$(command stat -c %i "$_sp" 2>/dev/null || command stat -f %i "$_sp"); _sn=$_so; if [ "$_so" = "$(command id -u)" ]; then _so=0; _sg=0; _sn=root; fi; printf '%s\\n' "$_sf" | sed "s/%u/$_so/; s/%g/$_sg/; s/%a/$_sm/; s/%U/$_sn/; s/%d/$_sd/; s/%i/$_si/"; else command stat "$@"; fi; }`,

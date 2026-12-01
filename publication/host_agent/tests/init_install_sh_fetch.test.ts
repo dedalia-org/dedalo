@@ -24,6 +24,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { rerunLineOf } from './support/install_sh_main';
 
 const INSTALL_SH = join(import.meta.dir, '..', 'deploy', 'install.sh');
 const TEXT = readFileSync(INSTALL_SH, 'utf8');
@@ -178,7 +179,7 @@ describe('install.sh: every download has a connect and a total deadline', () => 
 			.find((line) => line.startsWith('RERUN_TEXT=$(rerun_text '));
 		expect(capture, 'main captures no RERUN_TEXT').toBeDefined();
 		const words = 'set -- museo --offline /root/bun.zip -- --dry-run';
-		const expected = `then re-run: cd ${realpathSync(process.cwd())} && sh ${INSTALL_SH} museo --offline /root/bun.zip -- --dry-run`;
+		const expected = rerunLineOf(realpathSync(process.cwd()), INSTALL_SH, ['museo', '--offline', '/root/bun.zip', '--', '--dry-run']);
 		for (const statement of MAIN_FETCHES) {
 			const result = await run(
 				`${words}\n${capture}\n${mainStatement(statement, `https://127.0.0.1:${tls.port}/stall`)}`,

@@ -327,7 +327,10 @@ Each starts with the line `# dedalo-fapolicyd-rules: <name>`; a file of that nam
 yours, and Dédalo never replaces it.
 
 - The installer's bootstrap (`install.sh`, run as root) writes `40-dedalo-installer.rules` for its
-  own Bun under `/var/lib/dedalo-install`, then restarts fapolicyd. Run as another account it
+  own Bun under `/var/lib/dedalo-install`, then has fapolicyd read it with `fagenrules --load`
+  (fapolicyd keeps running) and checks that its Bun may now read the installer's code. It removes
+  the file again the same way when the installer ends. Only where that does not work does it
+  restart fapolicyd instead, and it prints a line saying so and why. Run as another account it
   stops and asks to be run as root: that account's Bun is under its own cache, and no rule is
   ever written for a directory an unprivileged account can write (see below).
 - The work system's production install writes `40-dedalo-instance-<instance>.rules`: the Bun

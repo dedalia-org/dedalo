@@ -6,7 +6,8 @@
  *
  *   - its rule file IS fapolicyd_rules.ts's (constants and bytes — the shell twin cannot drift);
  *   - the file is written only when it changed, and a file of our name that is not ours is refused;
- *   - with fapolicyd running, root writes it and restarts fapolicyd — only for runtime directories
+ *   - with fapolicyd running, root writes it and has fapolicyd read it (fapolicyd_load: a reload,
+ *     the restart only its fallback — C11 S4b F3) — only for runtime directories
  *     that are root's alone, all the way up (root_only_dir: an execute rule lets every account run
  *     any program under the directory it names); another account is refused and told to run as
  *     root, with NO rule for the Bun under its own cache; with fapolicyd not running nothing happens;
@@ -75,7 +76,7 @@ function fakeSystemctl(active: boolean): { bin: string; log: string } {
  * stand-ins with the same semantics for the forms install.sh uses:
  *   - `flock [-s|-x] [-n|-w <s>] <fd>`: perl's flock(2) on the INHERITED descriptor, so the lock sits
  *     on the shell's open file description and outlives the stand-in, exactly as with util-linux;
- *   - `timeout [--foreground] <s> <cmd…>`: <cmd> killed (TERM, then KILL) after <s> seconds, status
+ *   - `timeout [--foreground] [-k <k>] <s> <cmd…>`: <cmd> killed (TERM, then KILL <k> s later, 1 by default) after <s> seconds, status
  *     124; without --foreground it leaves the caller's process group first, as coreutils' does (the
  *     terminal's Ctrl-C then never reaches <cmd>: review6 #5);
  *   - `flock -w <s>`: a BLOCKING flock(2) cut by an alarm, as util-linux (the kernel wakes a waiter).
@@ -101,7 +102,7 @@ exec perl -MFcntl=:flock -e 'my ($m,$n,$fd,$w)=(LOCK_EX,0,undef,undef); while (@
 		writeFileSync(
 			join(bin, 'timeout'),
 			`#!/bin/sh
-exec perl -e 'my $fg=0; while (@ARGV && $ARGV[0] =~ /^--/) { my $o=shift @ARGV; if ($o eq "--foreground") {$fg=1} else { die "timeout stand-in: $o\\n" } } my $s=shift @ARGV; setpgrp(0,0) unless $fg; my $pid=fork; if (!$pid) { exec @ARGV or exit 127 } $SIG{ALRM}=sub { kill "TERM",$pid; sleep 1; kill "KILL",$pid; waitpid($pid,0); exit 124 }; alarm $s; waitpid($pid,0); exit(($? & 127) ? 128+($? & 127) : $? >> 8)' -- "$@"
+exec perl -e 'my ($fg,$k)=(0,1); while (@ARGV && $ARGV[0] =~ /^-/) { my $o=shift @ARGV; if ($o eq "--foreground") {$fg=1} elsif ($o eq "-k") {$k=shift @ARGV} else { die "timeout stand-in: $o\\n" } } my $s=shift @ARGV; setpgrp(0,0) unless $fg; my $pid=fork; if (!$pid) { exec @ARGV or exit 127 } $SIG{ALRM}=sub { kill "TERM",$pid; sleep $k; kill "KILL",$pid; waitpid($pid,0); exit 124 }; alarm $s; waitpid($pid,0); exit(($? & 127) ? 128+($? & 127) : $? >> 8)' -- "$@"
 `,
 		);
 		chmodSync(join(bin, 'timeout'), 0o755);
@@ -981,7 +982,7 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 				`fapolicyd: left ${at.file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} in place — \\S+\\.write cannot be opened`,
 			),
 		);
-		expect(run.stderr).toContain(`as root: rm -f ${at.file} && systemctl try-restart fapolicyd`);
+		expect(run.stderr).toContain(`as root: rm -f ${at.file} && fagenrules --load`);
 		expect(run.stderr).not.toContain('fapolicyd: removed');
 		expect(at.restarts()).toBe(1); // the write's only: nothing was withdrawn
 		rmSync(at.file);
@@ -1020,7 +1021,7 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 			expect(told).toContain(`fapolicyd: ${holder}`);
 			// B's own withdrawal (its EXIT trap) waited too, bounded: the file is A's, left, with the remedy.
 			expect(told).toContain(`fapolicyd: left ${at.file} in place — ${holder}`);
-			expect(told).toContain(`as root: rm -f ${at.file} && systemctl try-restart fapolicyd`);
+			expect(told).toContain(`as root: rm -f ${at.file} && fagenrules --load`);
 			expect(existsSync(at.file)).toBe(true);
 			rig.unblock();
 			expect(await firstLine(a.reader)).toBe('started\n');
@@ -1044,7 +1045,9 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 			await waitFor(rig.isBlocked, "A's gate to be held in a restart that never returns");
 			expect(await a.end()).toBe(3);
 			const said = await new Response(a.first.stderr).text();
-			expect(said).toContain('fapolicyd did not restart (within 2 s)');
+			expect(said).toContain(
+				'its restart did not finish within 2 s (whether it read it is NOT confirmed)',
+			);
 			expect(said).toContain(`fapolicyd: removed ${at.file} and restarted fapolicyd`);
 			expect(existsSync(at.file)).toBe(false);
 		} finally {
@@ -1068,9 +1071,9 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 			expect(existsSync(at.file)).toBe(false);
 			const said = await new Response(a.first.stderr).text();
 			expect(said).toContain(
-				`fapolicyd: ${at.file} is removed, but fapolicyd did not restart (within 2 s) to read its rules again`,
+				`fapolicyd: ${at.file} is removed, but fapolicyd did not read rules.d without it: fagenrules --load did not make it, and its restart did not finish within 2 s`,
 			);
-			expect(said).toContain('As root: systemctl try-restart fapolicyd');
+			expect(said).toContain('As root: fagenrules --load');
 			expect(said).not.toContain('fapolicyd: removed');
 		} finally {
 			await a.end();
@@ -1277,7 +1280,7 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 			expect(said).toContain(
 				`fapolicyd: left ${at.file} in place — another run of this installer held ${a.hold}.write for 1 s`,
 			);
-			expect(said).toContain(`as root: rm -f ${at.file} && systemctl try-restart fapolicyd`);
+			expect(said).toContain(`as root: rm -f ${at.file} && fagenrules --load`);
 			expect(said).not.toContain('fapolicyd: removed');
 		} finally {
 			await x?.release();
@@ -1300,8 +1303,10 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 			`${bin}:/usr/bin:/bin`,
 		);
 		expect(run.code).toBe(0);
-		expect(run.stderr).toContain('is removed, but fapolicyd did not restart');
-		expect(run.stderr).toContain('As root: systemctl try-restart fapolicyd');
+		expect(run.stderr).toContain(
+			'is removed, but fapolicyd did not read rules.d without it: fagenrules --load did not make it, and it did not restart',
+		);
+		expect(run.stderr).toContain('As root: fagenrules --load');
 		expect(run.stderr).not.toContain('fapolicyd: removed');
 	});
 
@@ -1333,6 +1338,185 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 			'\texec 8>&-',
 		]);
 		expect(code.filter((line) => /^\s*(\[.*\|\| )?exec (?!\d+[<>])/.test(line)).length).toBe(1);
+	});
+});
+
+/**
+ * C11 S4b F3 (beta9 ruling): the work-system bootstrap RESTARTED fapolicyd twice per install (its rule
+ * file written, then removed; MainPID=0 sampled, ~1.5 s each, RHEL 10) — nothing on the host checked
+ * meanwhile. Now ONE door, fapolicyd_load: `fagenrules --load` (bounded), the outcome probed (the
+ * bootstrap's Bun reading the installer's entry), the restart ONLY as the fallback, said with why.
+ * A fake fapolicyd: rules.d is READ (a snapshot, `loaded`) by fagenrules or by a restart; the fake Bun
+ * may read its code only while the snapshot holds the bootstrap's rule. Every verb is logged.
+ */
+describe('fapolicyd reads the rule file by a reload, never a restart, when the reload works (C11 S4b F3)', () => {
+	const cache = dir('r_cache');
+	const tree = dir('r_tree');
+	const ROOTS_ALONE = 'root_only_dir() { :; }; ';
+	type Fagenrules = 'reads' | 'fails' | 'reads-nothing' | 'absent';
+	const rig = (
+		opts: {
+			readonly fagenrules?: Fagenrules;
+			readonly bun?: 'by-rules' | 'always' | 'hangs-after-first';
+		} = {},
+	) => {
+		const bin = dir('r_bin');
+		const rules = dir('r_rules');
+		const log = join(bin, 'calls.log');
+		const loaded = join(bin, 'loaded');
+		writeFileSync(loaded, '');
+		const snapshot = `cat '${rules}'/*.rules > '${loaded}' 2>/dev/null || : > '${loaded}'`;
+		writeFileSync(
+			join(bin, 'systemctl'),
+			`#!/bin/sh\ncase "$1" in is-active) exit 0 ;; esac\necho "systemctl $*" >> '${log}'\n[ "$1" = try-restart ] && ${snapshot}\nexit 0\n`,
+		);
+		const fagenrules = opts.fagenrules ?? 'reads';
+		if (fagenrules !== 'absent') {
+			const body = { reads: `${snapshot}; exit 0`, fails: 'exit 1', 'reads-nothing': 'exit 0' }[
+				fagenrules
+			];
+			writeFileSync(
+				join(bin, 'fagenrules'),
+				`#!/bin/sh\necho "fagenrules $*" >> '${log}'\n${body}\n`,
+			);
+		}
+		const bunMode = opts.bun ?? 'by-rules';
+		const answer =
+			bunMode === 'always'
+				? 'exit 0'
+				: `grep -q '^# dedalo-fapolicyd-rules: installer' '${loaded}'`;
+		const hang =
+			bunMode === 'hangs-after-first'
+				? `[ -e '${bin}/probed' ] && exec sleep 60\n: > '${bin}/probed'\n`
+				: '';
+		writeFileSync(join(bin, 'bun'), `#!/bin/sh\necho probe >> '${log}'\n${hang}${answer}\n`);
+		for (const name of ['systemctl', 'fagenrules', 'bun'])
+			if (existsSync(join(bin, name))) chmodSync(join(bin, name), 0o755);
+		const file = join(rules, `${FAPOLICYD_RULES_PREFIX}installer.rules`);
+		const gate = `${ROOTS_ALONE}FAPOLICYD_RULES_DIR='${rules}'; FAPOLICYD_PROBE_S=1; fapolicyd_gate 0 '${cache}' '${tree}' Darwin '${bin}/bun'`;
+		const calls = () =>
+			existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) : [];
+		return { bin, file, gate, calls, path: `${bin}:/usr/bin:/bin` };
+	};
+	const restarts = (calls: readonly string[]) =>
+		calls.filter((line) => line === 'systemctl try-restart fapolicyd').length;
+	const loads = (calls: readonly string[]) =>
+		calls.filter((line) => line === 'fagenrules --load').length;
+	const RELOADED = 'had fapolicyd read its rules again (fagenrules --load, no restart)';
+
+	test('the reload works: written and read, removed and read again — fapolicyd never restarted; each change seen by the probe', () => {
+		const at = rig();
+		const run = lib(
+			`${at.gate}; start_installer sh -c 'test -e "$1" && echo held' installer '${at.file}'`,
+			at.path,
+		);
+		expect(run.code, run.stderr).toBe(0);
+		expect(run.stdout).toBe('held\n');
+		expect(existsSync(at.file)).toBe(false);
+		const calls = at.calls();
+		expect(restarts(calls)).toBe(0);
+		expect(calls.filter((line) => line.startsWith('systemctl '))).toEqual([]); // no verb at all but is-active
+		expect(loads(calls)).toBe(2);
+		// the probe: denied before the file; read after its load; denied again after the removal's
+		expect(calls).toEqual(['probe', 'fagenrules --load', 'probe', 'fagenrules --load', 'probe']);
+		expect(run.stderr).toContain(`fapolicyd is running: wrote ${at.file}`);
+		expect(run.stderr).toContain(`${RELOADED} to read it`);
+		expect(run.stderr).toContain(`fapolicyd: removed ${at.file} and ${RELOADED}`);
+		expect(run.stderr).not.toContain('RESTARTING');
+	});
+
+	test('a Bun the rules already let read its code: nothing to tell apart — the loads are not probed, still no restart', () => {
+		const at = rig({ bun: 'always' });
+		const run = lib(`${at.gate}; start_installer sh -c 'exit 0'`, at.path);
+		expect(run.code, run.stderr).toBe(0);
+		expect(at.calls()).toEqual(['probe', 'fagenrules --load', 'fagenrules --load']);
+	});
+
+	for (const [fagenrules, why] of [
+		['fails', 'fagenrules --load failed (status 1)'],
+		['absent', 'fagenrules is not installed'],
+		['reads-nothing', 'fapolicyd did not show it read rules.d within 5 s of fagenrules --load'],
+	] as const) {
+		test(`the reload does not work (${fagenrules}): fapolicyd RESTARTED instead, said with why — and the removal restarts it too`, () => {
+			const at = rig({ fagenrules });
+			const run = lib(`${at.gate}; start_installer sh -c 'exit 0'`, at.path, 30000);
+			expect(run.code, run.stderr).toBe(0);
+			expect(restarts(at.calls())).toBe(2);
+			expect(run.stderr).toContain(
+				`install.sh: ${why}: RESTARTING fapolicyd instead to read rules.d (it stops and starts: while it is down, nothing on this host is checked)`,
+			);
+			expect(run.stderr).toContain(
+				'install.sh: fagenrules --load did not make fapolicyd read rules.d earlier in this run: RESTARTING fapolicyd instead',
+			);
+			expect(run.stderr).toContain(`fapolicyd: removed ${at.file} and restarted fapolicyd`);
+		}, 30000);
+	}
+
+	test('a probe that does not answer after the reload: the run stops, NOT confirmed — no restart; the removal says it is not confirmed either', () => {
+		const at = rig({ bun: 'hangs-after-first' });
+		const started = Date.now();
+		const run = lib(`${at.gate}; echo went-on`, at.path, 30000);
+		expect(Date.now() - started).toBeLessThan(15000); // each probe bounded (FAPOLICYD_PROBE_S=1)
+		expect([run.code, run.stdout]).toEqual([3, '']);
+		expect(restarts(at.calls())).toBe(0);
+		expect(run.stderr).toContain(
+			`install.sh: fapolicyd was told to read ${at.file} (fagenrules --load), but whether it did is NOT confirmed`,
+		);
+		expect(run.stderr).toContain(
+			`fapolicyd: ${at.file} is removed, but fapolicyd was told to read rules.d without it (fagenrules --load), but whether it did is NOT confirmed`,
+		);
+		expect(existsSync(at.file)).toBe(false);
+	}, 30000);
+
+	test('census: fapolicyd is restarted only by fapolicyd_restart, called only by fapolicyd_load; `fagenrules --load` runs only there, bounded', () => {
+		const source = readFileSync(INSTALL_SH, 'utf8');
+		// the code: no comment lines, and every quoted text blanked (a message may name a command) but
+		// the four variables the doors run with
+		const KEPT = new Set([
+			'"$FAPOLICYD_FAGENRULES"',
+			'"$FAPOLICYD_SYSTEMCTL"',
+			'"$FAPOLICYD_RESTART_LIMIT"',
+			'"$FAPOLICYD_PROBE_S"',
+		]);
+		const code = source
+			.split('\n')
+			.filter((line) => !line.trimStart().startsWith('#'))
+			.map((line) =>
+				line
+					.replace(/'[^']*'/g, "''")
+					.replace(/"(?:[^"\\]|\\.)*"/g, (quoted) => (KEPT.has(quoted) ? quoted : '""')),
+			)
+			.join('\n');
+		const body = (name: string) => {
+			const start = code.indexOf(`\n${name}() {`);
+			expect(start, name).toBeGreaterThan(-1);
+			return code.slice(start, code.indexOf('\n}\n', start));
+		};
+		expect(code.match(/try-restart/g)?.length).toBe(1);
+		expect(body('fapolicyd_restart')).toContain(
+			'timeout --foreground "$FAPOLICYD_RESTART_LIMIT" "$FAPOLICYD_SYSTEMCTL" try-restart fapolicyd',
+		);
+		expect(code.match(/\bfapolicyd_restart\b(?!\(\))/g)?.length).toBe(1);
+		expect(body('fapolicyd_load')).toMatch(/\bfapolicyd_restart\b/);
+		// the seam's default is the one other bare word (the program it names)
+		expect(code).toContain('\nFAPOLICYD_FAGENRULES=fagenrules\n');
+		expect(
+			code
+				.replace('\nFAPOLICYD_FAGENRULES=fagenrules\n', '\n')
+				.match(/fagenrules|FAPOLICYD_FAGENRULES" --load/g),
+		).toEqual(['FAPOLICYD_FAGENRULES" --load']);
+		expect(body('fapolicyd_load')).toContain(
+			'timeout --foreground -k 1 "$FAPOLICYD_PROBE_S" "$FAPOLICYD_FAGENRULES" --load',
+		);
+		expect(code).not.toMatch(/\bsystemctl\s+(restart|stop|start|reload)\b/);
+	});
+
+	test('main hands the gate its Bun (the probe)', () => {
+		const source = readFileSync(INSTALL_SH, 'utf8');
+		expect(source).toContain('\tfapolicyd_gate "$_uid" "$CACHE" "$SRC" "$KERNEL" "$BUN"\n');
+		expect(source.indexOf('BUN=$(provide_bun ')).toBeLessThan(
+			source.indexOf('\tfapolicyd_gate "$_uid"'),
+		);
 	});
 });
 
