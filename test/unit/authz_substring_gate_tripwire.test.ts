@@ -133,19 +133,6 @@ const EXEMPTIONS: Record<string, Exemption> = {
 			],
 		},
 	},
-	'test/unit/diffusion_scope_tripwire.test.ts': {
-		reason:
-			'DIFF-B pins WHERE the diffuse action strips skip_publication_state_check and clamps levels; the twin drives both with a resolved non-admin and a resolved global admin and reads the stored job spec.',
-		pins: {
-			[ROLE_FLAG_MEMBER]: [
-				{
-					file: 'test/unit/diffusion_diffuse_scope_native.test.ts',
-					case: "a non-admin's skip_publication_state_check VANISHES from the stored spec",
-					covers: 'DIFF-B — principal.isGlobalAdmin gates the bypass; levels clamped for everyone',
-				},
-			],
-		},
-	},
 	'test/unit/security_audit_2026_07_23_tripwire.test.ts': {
 		reason:
 			"AUTHZ-05 pins WHERE the inverse-reference scan is scoped (record_scope + the related-count door, and the door registry's scope call — scopeInverseReferenceHits / scopeRecordHits / the set-shaped anyRowInScope and rowScopeFor); AUTHZ-06's facade pin left the map with T0-4 (it now names sourceComponentLevel, not a derived authz symbol — filter_projects_scope_native and subdatum_own_level_iri_native drive it); the file itself drives scopeInverseReferenceHits only as a global admin. The isRecordInScope pin is GONE (PERF-01): the projects leg is pinned as the SHARED PREDICATE (one buildSearchSql site, both doors routed through it), its behavioural twin count_native.test.ts. The AUTHZ-06 datalist pins (getUserProjects, the admin ternary) are GONE (READ-1): filter_projects_scope_native / filter_projects_membership_native hold the narrowing as outcomes.",
@@ -198,8 +185,8 @@ const EXEMPTIONS: Record<string, Exemption> = {
  * shapes made visible — human_write_scope's scopeIfRecordTargeted and dd128's
  * isRecordInScope — counted the day the census learned to see them.)
  */
-const EXEMPTION_FILE_CEILING = 4;
-const EXEMPTION_PIN_CEILING = 9;
+const EXEMPTION_FILE_CEILING = 3;
+const EXEMPTION_PIN_CEILING = 7;
 
 // --- planted material (never borrowed from the tree) --------------------------
 
