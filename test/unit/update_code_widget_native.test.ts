@@ -21,7 +21,6 @@
  */
 
 import { afterAll, describe, expect, mock, test } from 'bun:test';
-import { config } from '../../src/config/config.ts';
 import {
 	chmodSync,
 	mkdirSync,
@@ -33,6 +32,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { config } from '../../src/config/config.ts';
 import * as realDataIoModule from '../../src/core/ontology/data_io_import.ts';
 
 const REAL_DATA_IO = { ...realDataIoModule };

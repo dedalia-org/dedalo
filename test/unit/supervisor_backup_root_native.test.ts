@@ -109,7 +109,7 @@ describe('the code-backup root the swap uses is the one the supervisor reads (RC
 
 	test('(c) a manifest predating code_backup_root pins the layout root', () => {
 		const old = JSON.parse(rendered) as Record<string, unknown>;
-		delete old.code_backup_root;
+		old.code_backup_root = undefined; // JSON.stringify omits it: the manifest has no key
 		const manifest = manifestFile('old.json', JSON.stringify(old));
 		const layout = join(projectRoot, '..', 'backups', 'code');
 		expect(supervisorBackupRootRefusal(layout, manifest)).toBeNull();

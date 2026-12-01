@@ -67,7 +67,6 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { config } from '../../src/config/config.ts';
 import {
 	chmodSync,
 	copyFileSync,
@@ -80,6 +79,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { config } from '../../src/config/config.ts';
 import {
 	type BackupVerdictReason,
 	newestUsableBackup,

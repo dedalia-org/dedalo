@@ -13,13 +13,13 @@
  * re-authenticating. Definition of the subsystem: engineering/MEDIA_PROTECTION.md.
  */
 
+import { unitsRefreshCommand } from '../../../config/units_refresh_command.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 // TYPE-only: the module itself stays a dynamic import (the widget is loaded on a
 // request path and protection.ts pulls the rule generators in with it).
 import type { MediaAccessMode } from '../../media/protection.ts';
-import type { Principal } from '../../security/permissions.ts';
-import { unitsRefreshCommand } from '../../../config/units_refresh_command.ts';
 import type { ServedRulesState } from '../../media/served_rule_copies.ts';
+import type { Principal } from '../../security/permissions.ts';
 import { failAction, refuseAction, type WidgetModule, type WidgetResponse } from './support.ts';
 
 /**

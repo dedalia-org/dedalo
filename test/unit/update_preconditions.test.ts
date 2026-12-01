@@ -8,9 +8,9 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { config } from '../../src/config/config.ts';
 import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { config } from '../../src/config/config.ts';
 import { readEnv } from '../../src/config/env.ts';
 import { dispatchWidgetRequest } from '../../src/core/area_maintenance/widgets/registry.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
