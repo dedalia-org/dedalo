@@ -248,9 +248,10 @@ describe('pgvector below 0.8 is refused, never silently short (rag.store_unsuppo
 			const run = async (version: string | null) => {
 				await transaction.unsafe('DELETE FROM pg_temp.pg_extension');
 				if (version !== null) {
-					await transaction.unsafe("INSERT INTO pg_temp.pg_extension (extname, extversion) VALUES ('vector', $1)", [
-						version,
-					]);
+					await transaction.unsafe(
+						"INSERT INTO pg_temp.pg_extension (extname, extversion) VALUES ('vector', $1)",
+						[version],
+					);
 				}
 				await transaction.unsafe("SELECT set_config('hnsw.iterative_scan', 'off', true)");
 				let code: string | null = null;

@@ -261,10 +261,10 @@ describe('the judge refuses by construction', () => {
 	/** One catalog entry per provider kind, as a deployer would write it. */
 	function entryFor(kind: (typeof AGENT_PROVIDER_KINDS)[number]): Record<string, unknown> {
 		return kind === 'anthropic'
-			? { id: 'zz-a', label: 'zz', provider: kind, model: 'm', api_key_env: FAKE_KEY_ENV }
+			? { id: 'census-a', label: 'census', provider: kind, model: 'm', api_key_env: FAKE_KEY_ENV }
 			: {
-					id: 'zz-o',
-					label: 'zz',
+					id: 'census-o',
+					label: 'census',
 					provider: kind,
 					model: 'm',
 					endpoint: 'http://127.0.0.1:1/v1',
@@ -274,7 +274,7 @@ describe('the judge refuses by construction', () => {
 
 	/** What resolveProvider REALLY builds, per kind — the outcome, not a spelling. */
 	function resolvedProviderClasses(): Record<string, string> {
-		process.env[FAKE_KEY_ENV] = 'zz-not-a-key';
+		process.env[FAKE_KEY_ENV] = 'census-not-a-key';
 		try {
 			const built: Record<string, string> = {};
 			for (const kind of AGENT_PROVIDER_KINDS) {
@@ -304,7 +304,7 @@ describe('the judge refuses by construction', () => {
 
 	for (const name of Object.keys(REAL_PROVIDERS)) {
 		test(`${name} refuses a request the judge did not produce — no byte sent`, async () => {
-			process.env[FAKE_KEY_ENV] = 'zz-not-a-key';
+			process.env[FAKE_KEY_ENV] = 'census-not-a-key';
 			let sent = false;
 			const globalFetch = spyOn(globalThis, 'fetch').mockImplementation((async () => {
 				sent = true;
