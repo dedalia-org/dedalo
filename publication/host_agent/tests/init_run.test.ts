@@ -4620,6 +4620,31 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
     expect(all).not.toMatch(/init asks about: [^\n]*how v1 reaches MariaDB/);
   });
 
+  // C10 S2 F4: with MariaDB stopped and no socket file on disk, init said the socket was "found on
+  // this server". What is said is what was measured: where MariaDB puts it once it runs.
+  const SOCKET_ONCE_RUNNING = "where this distribution's MariaDB puts it once it runs (no socket file is there now)";
+  test('C10 S2 F4: a stopped MariaDB — the report never says its socket was found on this server; it says where it will be', async () => {
+    const w = makeWorld({ os: 'el' });
+    for (const path of [...w.host.entries.keys()]) if (path.endsWith('.sock') && path.includes('mysql')) w.host.entries.delete(path);
+    w.host.mariadbModel = null;
+    w.host.unitProps.set('mariadb', { LoadState: 'loaded', ActiveState: 'inactive' });
+    w.prompter = scriptedPrompter(operator(w));
+    expect(await init(w, firstRun(w))).toBe(EXIT.REFUSED);
+    const all = [...w.out, ...w.err].join('\n');
+    expect(all).not.toMatch(/socket[^\n]*found on this server/);
+    expect(all).not.toContain('one answers on this server (its socket file');
+    expect(all).toContain(SOCKET_ONCE_RUNNING);
+  });
+
+  test('C10 S2 F4 control: the same host with MariaDB RUNNING — its socket is said as found on this server', async () => {
+    const w = makeWorld({ os: 'el' });
+    w.prompter = scriptedPrompter(operator(w));
+    await init(w, firstRun(w));
+    const all = [...w.out, ...w.err].join('\n');
+    expect(all).toMatch(/socket[^\n]*found on this server/);
+    expect(all).not.toContain(SOCKET_ONCE_RUNNING);
+  });
+
   test('C8 S2 F2: the stop quotes the operator\'s own install.sh line (stage/invocation) as the command to run again', async () => {
     const w = withoutMariadb();
     const line = `cd /root && sh install.sh test --kit 'my kit.tar.gz' --kit-sha256 ${'b'.repeat(64)}`;

@@ -830,6 +830,7 @@ function apiNeed(world: InitWorld, runnable: readonly Item[], computed: Computed
   return {
     entity,
     found: computed.facts.mariadb.socket,
+    foundExpected: computed.facts.mariadb.socketExpected === true,
     databases: computed.completion.databases,
     v2: secretItems.some(row => row.secret === 'v2_env'),
     v1: v1?.kind === 'v1_config' ? { transport: v1.transport } : null,

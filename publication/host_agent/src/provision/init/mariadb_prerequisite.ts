@@ -59,6 +59,8 @@ export function asIfMariadbInstalled(facts: HostFacts, el: boolean): HostFacts {
 		...facts,
 		mariadb: Object.freeze({
 			socket: packagedSocket(el),
+			// Not measured: where the package puts it once MariaDB runs (said so, never "found").
+			socketExpected: true as const,
 			tcp3306: true,
 			admin: Object.freeze({
 				reachable: true as const,
@@ -67,4 +69,13 @@ export function asIfMariadbInstalled(facts: HostFacts, el: boolean): HostFacts {
 			}),
 		}),
 	});
+}
+
+/**
+ * Where a socket file named as a fact comes from — said as measured (C10 S2 F4: "found on this
+ * server" while MariaDB was stopped and /run/mysqld empty): found now, or where the distribution's
+ * MariaDB puts it once it runs (facts.mariadb.socketExpected, set by asIfMariadbInstalled).
+ */
+export function socketWhere(expected: boolean): string {
+	return expected ? "where this distribution's MariaDB puts it once it runs (no socket file is there now)" : 'found on this server';
 }

@@ -63,7 +63,7 @@ import {
 } from '../selinux_module';
 import { proposedAccount } from './api_ask';
 import { MARIADB_SERVER_PACKAGE, MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_HOST, MARIADB_TCP_PORT, MARIADB_UNIT, MARIADB_UNIT_NAMES } from './constants';
-import { MARIADB_ELSEWHERE, MARIADB_ITEM, mariadbMissing } from './mariadb_prerequisite';
+import { MARIADB_ELSEWHERE, MARIADB_ITEM, mariadbMissing, socketWhere } from './mariadb_prerequisite';
 import { lineEditDiff, unifiedDiff } from './diff';
 import type { DraftCompletion, DraftDecision } from './draft';
 import {
@@ -1825,7 +1825,7 @@ function selinuxItems(env: Env): ComparedItem[] {
   if (decl !== null && env.v1 && !v1Right && v1SocketKnown) {
     out.push(
       right('api_config.v1_db_transport', 'api_config', 'how v1 reaches MariaDB', [
-        `through the local socket file ${facts.mariadb.socket}, found on this server: no network and no port (not asked)`,
+        `through the local socket file ${facts.mariadb.socket}, ${socketWhere(facts.mariadb.socketExpected === true)}: no network and no port (not asked)`,
         'when the MariaDB that v1 reads runs on another machine, run init with --decide api_config.v1_db_transport=tcp: it then asks its host and port',
       ]),
     );
@@ -1835,7 +1835,9 @@ function selinuxItems(env: Env): ComparedItem[] {
       item('api_config.v1_db_transport', 'api_config', 'decision', 'how v1 reaches MariaDB', {
         facts: [
           found !== null
-            ? `a local MariaDB socket: ${found}`
+            ? facts.mariadb.socketExpected === true
+              ? `a local MariaDB socket, once MariaDB runs: ${found} (${socketWhere(true)})`
+              : `a local MariaDB socket: ${found}`
             : `no local MariaDB socket (looked at ${MARIADB_SOCKET_CANDIDATES.join(', ')}); the default is TCP ${MARIADB_TCP_HOST}:${MARIADB_TCP_PORT}`,
           ...(found === null
             ? [
@@ -2292,7 +2294,9 @@ function databaseFacts(env: Env, secret: 'v2_env' | 'v1_config', account: Accoun
   const socket = env.facts.mariadb.socket;
   const found =
     socket !== null
-      ? `one answers on this server (its socket file is ${socket})`
+      ? env.facts.mariadb.socketExpected === true
+        ? `one will answer on this server once it runs (its socket file ${socket}, ${socketWhere(true)})`
+        : `one answers on this server (its socket file is ${socket})`
       : env.facts.mariadb.tcp3306
         ? 'one answers on this server, on TCP port 3306'
         : 'none was found on this server: install MariaDB first, or have the address of the one the work system publishes to at hand';

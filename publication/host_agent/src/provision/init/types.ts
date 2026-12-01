@@ -352,6 +352,13 @@ export interface HostFacts {
     readonly server?: 'absent' | 'stopped';
     /** With `server: 'stopped'`: the unit systemd has and does not run (no `.service`), to start. */
     readonly serverUnit?: string;
+    /**
+     * Set ONLY on the facts as a MariaDB still to be installed or started will leave them
+     * (mariadb_prerequisite.ts asIfMariadbInstalled): `socket` is where the distribution's package
+     * puts its socket file once MariaDB runs — NOT a file found on this server (C10 S2 F4). Every
+     * sentence about the socket says which of the two it is.
+     */
+    readonly socketExpected?: true;
   };
   readonly work: readonly WorkUnit[];
 }

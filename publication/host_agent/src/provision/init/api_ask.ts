@@ -61,6 +61,8 @@ export interface ApiNeed {
 	readonly entity: string;
 	/** The local MariaDB socket discovery found (facts.mariadb.socket), or null. */
 	readonly found: string | null;
+	/** `found` is where MariaDB puts its socket once it runs, not a file found now (facts.mariadb.socketExpected). */
+	readonly foundExpected?: boolean;
 	/** The draft's `databases` block: its names are facts, never asked. */
 	readonly databases: DraftDatabases | null;
 	/** v2.env is to be written in this run. */
@@ -175,7 +177,7 @@ function knownSocket(need: ApiNeed): string | null {
 async function v2Connection(ask: Asker, need: ApiNeed): Promise<Connection> {
 	const known = knownSocket(need);
 	if (known !== null) {
-		ask.say([foundSocketFact('v2', known)]);
+		ask.say([foundSocketFact('v2', known, need.foundExpected === true)]);
 		return { socket: known, host: 'localhost', port: DEFAULT_PORT };
 	}
 	const socket = await ask.visible(API_QUESTIONS.v2.socket, need.found ?? '');
@@ -192,19 +194,20 @@ async function v1Connection(
 	transport: 'socket' | 'tcp',
 	found: string | null,
 	v2: Connection | null,
+	expected = false,
 ): Promise<Connection> {
 	if (v2 !== null && (v2.socket !== null) === (transport === 'socket')) {
 		ask.say([connectionFact('v1', v2)]);
 		return v2;
 	}
 	if (transport === 'tcp') return overNetwork(ask, 'v1');
-	return v1Socket(ask, found);
+	return v1Socket(ask, found, expected);
 }
 
 /** v1 on its socket: the file discovery found is a fact; asked (proposing the first candidate) only without one. */
-async function v1Socket(ask: Asker, found: string | null): Promise<Connection> {
+async function v1Socket(ask: Asker, found: string | null, expected: boolean): Promise<Connection> {
 	if (found !== null) {
-		ask.say([foundSocketFact('v1', found)]);
+		ask.say([foundSocketFact('v1', found, expected)]);
 		return { socket: found, host: 'localhost', port: DEFAULT_PORT };
 	}
 	const socket = await ask.visible(API_QUESTIONS.v1.socket, MARIADB_SOCKET_CANDIDATES[0] ?? null);
@@ -495,7 +498,7 @@ async function converse(ask: Asker, need: ApiNeed): Promise<ApiTyped> {
 	const v2Conn = need.v2 ? await v2Connection(ask, need) : null;
 	const names = need.v2 ? await v2Names(ask, need) : null;
 	const v1Conn =
-		need.v1 !== null ? await v1Connection(ask, need.v1.transport, need.found, v2Conn) : null;
+		need.v1 !== null ? await v1Connection(ask, need.v1.transport, need.found, v2Conn, need.foundExpected === true) : null;
 	const v1Db = need.v1 !== null ? await v1Database(ask, need.databases, names) : null;
 
 	const plan: AccountPlan = need.account ?? { mode: 'ask', reason: null };
