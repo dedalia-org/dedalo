@@ -26,6 +26,7 @@ import { registeredDecisionItem } from '../src/provision/init/pair';
 import { decodeJournal, encodeRecord } from '../src/provision/init/journal_format';
 import { parseRestoreconDryRun } from '../src/provision/init/parse/selinux';
 import { questionLines } from '../src/provision/init/questions';
+import { restartByHandLine } from '../src/provision/init/item_text';
 import type { InitWorld, Unasked } from '../src/provision/init/run';
 import { READ_CAP_BYTES } from '../src/provision/init/host_io';
 import { AUDIT_SCAN_BUDGET_BYTES } from '../src/provision/init/types';
@@ -1921,6 +1922,8 @@ describe("the socket group: the work system's installer put www-data in the acco
     expect(await init(w, ['test', '--yes'])).toBe(EXIT.OK);
     expect(listOf(w, 'account.engine_group')).toBe(1);
     expect(hostMutations(w).slice(mutations)).toEqual([]);
+    // C10 S2 F3 control: a unit runs Dédalo — its restart was OBSERVED (its process holds the group): nothing owed is said.
+    expect(w.out.join('\n')).not.toContain('an earlier run of init');
   });
 
   test('the draft init fills itself (no engine_group): the same dedicated group is proposed, never the shared one', async () => {
@@ -4391,6 +4394,29 @@ describe('`provision init --questions`: every question this host would be asked,
     expect(w.out).toContain("provision init: instance 'test' is right; nothing was changed");
     expect(w.out.filter(line => /^\d\. /.test(line)).slice(1)).toEqual(['2. will change (0)', '3. needs your decision (0)']);
     expect(hostMutations(w)).toHaveLength(before);
+  });
+
+  // C10 S2 F3: no service runs Dédalo; one run added ded_museo to the group and said to start Dédalo
+  // again from a new login — a LATER run converged and said nothing, the panel stayed "unreachable".
+  test('C10 S2 F3: a later converging run says the restart again, and why init cannot see it; the joining run says it once', async () => {
+    const w = referenceHost();
+    w.prompter = scriptedPrompter({ confirm: true, choices: { 'account.engine_group': SCRIPTED_ENTER, [vhostId(w)]: 'act', 'home.root': 'act' } });
+    expect(await init(w, firstRun(w, PANEL_ONE_MACHINE_DRAFT as DraftDeclaration))).toBe(EXIT.OK);
+    const restart = restartByHandLine('ded_museo', 'ded_museo_pubagent');
+    // The joining run: its outcome line says it; the last screen does not repeat it as "an earlier run".
+    expect(w.out.some(line => line.includes(restart))).toBe(true);
+    expect(w.out.join('\n')).not.toContain('an earlier run of init');
+    seedSource(w.host);
+    w.out.length = 0;
+    w.prompter = scriptedPrompter({});
+    expect(await init(w, firstRun(w, PANEL_ONE_MACHINE_DRAFT as DraftDeclaration))).toBe(EXIT.OK);
+    const end = w.out.slice(w.out.indexOf("provision init: instance 'test' is right; nothing was changed"));
+    const at = end.findIndex(line => line.startsWith('Dédalo and the group ded_museo_pubagent: an earlier run of init ('));
+    expect(at).toBeGreaterThan(-1);
+    expect(end[at]).toContain('init cannot see whether Dédalo was started again since');
+    expect(end[at + 1]).toBe(`  ${restart}`);
+    // Before the next step (the pairing), which stays last.
+    expect(end.findIndex(line => line.startsWith('Pairing: '))).toBeGreaterThan(at);
   });
 
   /**

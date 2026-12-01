@@ -371,6 +371,8 @@ export interface FinalScreenInput {
 	readonly pairing: PairingState;
 	readonly pairName: string;
 	readonly rerun: string;
+	/** A restart of Dédalo an EARLIER run left to the operator and no run could observe (run.ts owedGroupRestart): said again, before the next step. */
+	readonly restartOwed?: readonly string[];
 }
 
 /**
@@ -475,5 +477,6 @@ export function finalScreenParts(input: FinalScreenInput, ports: FinalScreenPort
 		),
 	);
 	const unchecked = (input.unchecked ?? []).map((row) => [uncheckedAccountLine(row)]);
-	return [addresses, ...grants, ...unchecked, pairingLines(input.pairing, input.pairName, apis, input.rerun)];
+	const restart = input.restartOwed === undefined || input.restartOwed.length === 0 ? [] : [[...input.restartOwed]];
+	return [addresses, ...grants, ...unchecked, ...restart, pairingLines(input.pairing, input.pairName, apis, input.rerun)];
 }

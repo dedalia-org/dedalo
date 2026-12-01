@@ -123,6 +123,7 @@ import { finalScreenParts, siteOrigin } from './final_screen';
 import { mariadbNotReached, parseDatabases } from './grants';
 import type { RefusalId } from './help';
 import { helpLine } from './help';
+import { restartByHandLine } from './item_text';
 import { initHostIo } from './host_io';
 import type { Journal } from './journal';
 import { JOURNAL_NAME, openJournal } from './journal';
@@ -1628,15 +1629,47 @@ function auditContact(world: InitWorld, layout: AgentLayout, since: string): Tra
 }
 
 /**
+ * A RESTART AN EARLIER RUN LEFT TO THE OPERATOR, said again (C10 S2 F3). A run of init that puts
+ * the account in the agent's group where no service runs Dédalo says to start Dédalo again from a
+ * new login — in its own outcome lines; when the install converges on a LATER run, that run said
+ * nothing, and the panel stayed "unreachable" with no word why. Where a unit runs Dédalo, its
+ * process is read (engineGroupNeed: a stale one is restarted, observed). Without one, no process
+ * of Dédalo has a name init can read: the restart cannot be observed, so it is said on every
+ * converging run since the join — with why init cannot see it.
+ */
+function owedGroupRestart(history: readonly JournalRecord[], computed: Computed): string[] {
+  const joined = history.filter(record => record.item === 'account.engine_group' && record.phase === 'done' && record.detail.joined === true && record.detail.unit === undefined).at(-1);
+  if (joined === undefined) return [];
+  const { user, group } = joined.detail as { user?: unknown; group?: unknown };
+  if (typeof user !== 'string' || typeof group !== 'string') return [];
+  // A unit that runs Dédalo now is observed (compare); only the work system no service runs is owed.
+  const work = computed.facts.work.find(row => row.user === user);
+  if (work === undefined || work.origin !== 'draft') return [];
+  if (!computed.items.some(item => item.id === 'account.engine_group' && item.list === 'right')) return [];
+  return [
+    `Dédalo and the group ${group}: an earlier run of init (${joined.at}) added ${user} to it. No service runs Dédalo here, so init cannot see whether Dédalo was started again since (it has no process of Dédalo it can name); until it is, the work system's panel shows this host as unreachable.`,
+    `  ${restartByHandLine(user, group)}`,
+  ];
+}
+
+/**
  * Step 9, in parts (final_screen.ts finalScreenParts): a door that throws, or a line the output
  * guard refuses, loses its own part only — the grants WARNING and the next step are always said.
  * The install itself is done.
  */
-function printFinalScreen(world: InitWorld, sinks: Sinks, computed: Computed, args: InitArgs, report: ActReport, secrets: ActContext['secrets'], rerun: string): void {
+function printFinalScreen(world: InitWorld, sinks: Sinks, computed: Computed, args: InitArgs, report: ActReport, secrets: ActContext['secrets'], rerun: string, history: readonly JournalRecord[]): void {
   const layout = computed.completion.layout;
   if (layout === null) return;
   const parts = finalScreenParts(
-    { layout, vhost: computed.completion.vhost, ...screenAccounts(world, layout, secrets), pairing: pairingState(world, layout, computed.items, report), pairName: args.pairName, rerun },
+    {
+      layout,
+      vhost: computed.completion.vhost,
+      ...screenAccounts(world, layout, secrets),
+      pairing: pairingState(world, layout, computed.items, report),
+      pairName: args.pairName,
+      rerun,
+      restartOwed: owedGroupRestart(history, computed),
+    },
     { probe: request => world.exec.publicProbe(request), grants: request => world.exec.mariadbShowGrants(request), databases: request => world.exec.mariadbShowDatabases(request), exists: path => world.fs.lstat(path) !== null },
   );
   for (const lines of parts) {
@@ -2087,7 +2120,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
       await offerKitRemoval(world, args, sinks, journal);
       sinks.out(`provision init: instance '${args.instance}' ${runnable.length === 0 ? 'is right; nothing was changed' : 'converged'}`);
       // 9. The last screen: the end is proved from outside.
-      printFinalScreen(world, sinks, computed, args, report, secrets, rerun());
+      printFinalScreen(world, sinks, computed, args, report, secrets, rerun(), inputs.history);
     });
     return EXIT.OK;
   } catch (error) {
