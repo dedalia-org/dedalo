@@ -514,8 +514,8 @@ describe('media', () => {
 					withStatus({ media: { mode, read_only: mode === 'shared', web_traversable } }),
 					'media_web_traversable',
 				);
-				expect(row.detail).not.toBe('unverified_owner_group');
-				expect(row.state).toBe(
+				expect(row?.detail).not.toBe('unverified_owner_group');
+				expect(row?.state).toBe(
 					web_traversable === true ? 'ok' : web_traversable === false ? 'blocked' : 'unknown',
 				);
 			}

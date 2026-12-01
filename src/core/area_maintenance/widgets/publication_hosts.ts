@@ -1146,6 +1146,18 @@ function probeText(text: string): string {
 	return flat.length > PROBE_TEXT_MAX ? `${flat.slice(0, PROBE_TEXT_MAX - 1)}…` : flat;
 }
 
+/** The media root as the wire carries it: a printable absolute path within the cap, else 'malformed'. */
+function boundProbeRoot(root: string | null): string | null {
+	if (root === null) return null;
+	return PROBE_ROOT.test(root) && root.length <= PROBE_TEXT_MAX ? root : 'malformed';
+}
+
+/** The web account as the wire carries it: a POSIX account name, else 'malformed'. */
+function boundProbeAccount(account: string | null): string | null {
+	if (account === null) return null;
+	return PROBE_ACCOUNT.test(account) ? account : 'malformed';
+}
+
 /**
  * The agent's MediaProbe as the wire carries it (E7: an agent string is checked, never
  * trusted). Only the known fields are copied — an extra key the shape guard let through
@@ -1156,20 +1168,14 @@ function probeText(text: string): string {
 export function boundMediaProbe(probe: MediaProbe): MediaProbe {
 	const lines = probe.problems.slice(0, PROBE_PROBLEMS_MAX).map(probeText);
 	const extra = probe.problems.length - lines.length;
-	const root =
-		probe.root === null
-			? null
-			: PROBE_ROOT.test(probe.root) && probe.root.length <= PROBE_TEXT_MAX
-				? probe.root
-				: 'malformed';
 	return {
 		mode: probe.mode,
-		root,
+		root: boundProbeRoot(probe.root),
 		present: probe.present,
 		read_only: probe.read_only,
 		pub_readable: probe.pub_readable,
 		web_traversable: probe.web_traversable,
-		web_account: probe.web_account === null || PROBE_ACCOUNT.test(probe.web_account) ? probe.web_account : 'malformed',
+		web_account: boundProbeAccount(probe.web_account),
 		publication_dir: probe.publication_dir,
 		own_filesystem: probe.own_filesystem,
 		pub_markers: probe.pub_markers,

@@ -56,6 +56,7 @@ function status(
 			read_only: mode === 'shared',
 			pub_readable: root !== null,
 			web_traversable: root !== null ? true : null,
+			web_account: root !== null ? 'www-data' : null,
 			publication_dir: true,
 			own_filesystem: true,
 			pub_markers: 0,

@@ -52,6 +52,7 @@ function agentStatus(server: string, media: Partial<MediaProbe> = {}): AgentStat
 			read_only: true,
 			pub_readable: true,
 			web_traversable: true,
+			web_account: 'www-data',
 			publication_dir: true,
 			own_filesystem: true,
 			pub_markers: 0,

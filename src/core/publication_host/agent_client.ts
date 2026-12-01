@@ -583,20 +583,24 @@ function isProbeHead(value: Record<string, unknown>): boolean {
 	);
 }
 
+/** The tree facts: read-only, `pub/` readable, the marker count. */
 function isProbeTail(value: Record<string, unknown>): boolean {
 	return (
 		isNullableBoolean(value.read_only) &&
 		isNullableBoolean(value.pub_readable) &&
-		isNullableBoolean(value.web_traversable) &&
-		isNullableString(value.web_account) &&
 		isNullableBoolean(value.publication_dir) &&
 		isNullableBoolean(value.own_filesystem) &&
 		isNullableCount(value.pub_markers)
 	);
 }
 
+/** The web server's access: whether its account passes, and which account. */
+function isProbeWebAccess(value: Record<string, unknown>): boolean {
+	return isNullableBoolean(value.web_traversable) && isNullableString(value.web_account);
+}
+
 export function isMediaProbe(value: unknown): value is MediaProbe {
-	return isRecord(value) && isProbeHead(value) && isProbeTail(value);
+	return isRecord(value) && isProbeHead(value) && isProbeTail(value) && isProbeWebAccess(value);
 }
 
 function isApiSlot(value: unknown): boolean {
