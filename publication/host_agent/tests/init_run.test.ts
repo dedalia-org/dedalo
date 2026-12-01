@@ -4599,6 +4599,24 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
     expect(all).not.toContain('#init-refused-decision');
   });
 
+  // C10 S4 F2 (RHEL 10): MariaDB installed but stopped — the report and the stop's forecast said
+  // "how v1 reaches MariaDB … Over TCP (recommended)" and "let v1 reach MariaDB over TCP", derived
+  // from the socket a stopped MariaDB has not made yet; once it ran, neither was asked.
+  test('C10 S4 F2: a stopped MariaDB — the plan said is the host once it runs: no v1-over-TCP question derived from its missing socket', async () => {
+    const w = makeWorld({ os: 'el' });
+    for (const path of [...w.host.entries.keys()]) if (path.endsWith('.sock') && path.includes('mysql')) w.host.entries.delete(path);
+    w.host.mariadbModel = null;
+    w.host.unitProps.set('mariadb', { LoadState: 'loaded', ActiveState: 'inactive' });
+    expect(w.layout.v1).not.toBeNull(); // the subject: v1 is installed
+    w.prompter = scriptedPrompter(operator(w));
+    expect(await init(w, firstRun(w))).toBe(EXIT.REFUSED);
+    const all = [...w.out, ...w.err].join('\n');
+    expect(all).toContain('MariaDB is not running on this server');
+    expect(all).not.toContain('Over TCP (host and port) (recommended)');
+    expect(all).not.toContain('let v1 reach MariaDB over TCP');
+    expect(all).not.toMatch(/init asks about: [^\n]*how v1 reaches MariaDB/);
+  });
+
   test('C8 S2 F2: the stop quotes the operator\'s own install.sh line (stage/invocation) as the command to run again', async () => {
     const w = withoutMariadb();
     const line = `cd /root && sh install.sh test --kit 'my kit.tar.gz' --kit-sha256 ${'b'.repeat(64)}`;

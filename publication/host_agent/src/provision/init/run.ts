@@ -102,7 +102,7 @@ import { initUsageLines, parseInitArgs } from './args';
 import { admitBunInstall } from './bun_admit';
 import { BunInstallFailed, BunInstallRefused, installBun } from './bun_install';
 import type { ComparedItem } from './compare';
-import { accountsAfterEngineGroup, ASKED_ONLY_WITHOUT_MARIADB_SOCKET, compare, DATABASE_ACCOUNT_ITEM, isKnownItemId, unknownAnswers } from './compare';
+import { accountsAfterEngineGroup, compare, DATABASE_ACCOUNT_ITEM, isKnownItemId, unknownAnswers } from './compare';
 import {
   BUN_CONFIG_FLAG_PREFIX,
   BUN_HANDOVER_FLAGS,
@@ -1911,7 +1911,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     // the report listed them under "needs your decision" and its summary said "you decide", the
     // line before "kept from the run of …" answered them): the report shows what will happen.
     if (interactive) computed = await settleKept(world, inputs, computed, answers, prompter, pending.answers);
-    printReport(sinks, computed.items, answers, world.prompter.interactive);
+    printReport(sinks, onceMariadbRuns(world, inputs, computed, answers), answers, world.prompter.interactive);
     if (interactive) {
       const before = new Map(answers);
       computed = await askDecisions(world, inputs, computed, answers, observe, unasked, prompter);
@@ -1945,13 +1945,12 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     const needsAction = resolution.manual.filter(item => unasked.needsAction.has(item.id));
     const blockingAction = needsAction.filter(item => item.blocking && !item.optional);
     const rerun = () => rerunCommand(args.instance, computed.completion.layout?.agentDir ?? null, world.fs.lstat(join(initDir, RERUN_ENV_NAME)) !== null, world.io.readRootFile(join(initDir, STAGE_DIR_NAME, INVOCATION_NAME)));
-    // What the next run REALLY asks (C10 S1 F2: the stop named a kept vhost answer and the v1
-    // transport, which a socket found answers): never a decision an earlier run's kept answer
-    // settles, never one that exists only while MariaDB — the prerequisite of this stop — is down.
-    const forMariadb = blockingAction.some(item => item.id === MARIADB_ITEM);
-    const unaskedOpen = resolution.open.filter(
-      item => !unasked.needsAction.has(item.id) && keptDecision(pending.answers, item) === null && !(forMariadb && ASKED_ONLY_WITHOUT_MARIADB_SOCKET.has(item.id)),
-    );
+    // What the next run REALLY asks (C10 S1 F2, S4 F2: the stop named a kept vhost answer, and the
+    // v1-over-TCP questions a stopped MariaDB's missing socket brought, which a running one never
+    // asks): the plan of the host once MariaDB runs (as the census reads it), never a decision an
+    // earlier run's kept answer settles.
+    const nextPlan = resolve(onceMariadbRuns(world, inputs, computed, answers), answers);
+    const unaskedOpen = nextPlan.open.filter(item => !unasked.needsAction.has(item.id) && keptDecision(pending.answers, item) === null);
     if (blockingOpen.length > 0 || blockingAction.length > 0) stopBeforeAnything(sinks, { blockingOpen, blockingAction, needsAction, unaskedOpen, asked: interactive }, rerun());
     // A blocking item answered `manual` holds back what runs after it, exactly as an open decision does.
     const heldBack = heldBackByManual(resolution.acts, resolution.manual, computed.items);
@@ -2151,6 +2150,21 @@ function abortRun(world: InitWorld, sinks: Sinks, initDir: string): number {
         : `the answers kept from ${runsPhrase(times)}`;
   sinks.out(`provision init: --abort forgot ${whose} (removed ${path}): the next run asks every question again. --abort removed nothing else`);
   return EXIT.OK;
+}
+
+/**
+ * The plan as the operator is told it while MariaDB is missing (host.mariadb: not installed, not
+ * running): the prerequisite itself, then every other item judged on the host as the shown command
+ * leaves it (asIfMariadbInstalled — what the census lists, and what the next run finds). Never a
+ * question derived from the socket a stopped MariaDB has not made yet (C10 S4 F2: "how v1 reaches
+ * MariaDB … Over TCP (recommended)" and its SELinux boolean, asked by no later run). Only what is
+ * SAID: the run itself stops at the prerequisite and acts on nothing of this.
+ */
+function onceMariadbRuns(world: InitWorld, inputs: Inputs, computed: Computed, answers: ReadonlyMap<string, string>): readonly ComparedItem[] {
+  const missing = computed.items.filter(isMissingMariadb);
+  if (missing.length === 0) return computed.items;
+  const provided = compute(world, inputs, asIfMariadbInstalled(computed.facts, computed.facts.os.family === 'el'), new Map(answers));
+  return [...missing, ...provided.items.filter(item => item.id !== MARIADB_ITEM)];
 }
 
 /**
