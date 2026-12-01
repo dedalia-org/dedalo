@@ -1072,11 +1072,13 @@ describe('install.sh fapolicyd_gate', () => {
     expect(readdirSync(rules)).toEqual([`${FAPOLICYD_RULES_PREFIX}pubhost-init-museum_org.rules`]);
   });
 
-  test('still denied with the file loaded: exit 3, the file named, and how to see which rule decided', () => {
+  test('still denied with the file loaded: exit 3, the file named, and how to see which rule decided — the file undone', () => {
     fresh();
     const got = gate(true, 'no');
     expect(got.code).toBe(3);
-    expect(got.restarts).toBe(1);
+    // the load, then the undo's restart without this run's rule (ruling on 9670b68a47)
+    expect(got.restarts).toBe(2);
+    expect(readdirSync(rules)).toEqual([]);
     expect(got.err).toContain(`fapolicyd still denies ${bun} the code it runs (/opt/x/src/provision/cli.ts) with ${file} loaded`);
     expect(got.err).toContain('ausearch -m fanotify -ts recent');
     expect(got.err).not.toMatch(/fapolicyd-cli --file|trust-file/);
@@ -1175,23 +1177,43 @@ describe('install.sh fapolicyd_gate', () => {
   // Checkpoint review #3/#5: every probe (PROBE_S, 1 s here) and every restart (FAPOLICYD_RESTART_LIMIT,
   // 2 s here) on the INSTALLING paths is bounded, and a bound that is hit is "NOT confirmed" — never
   // read as denied (no restart, no rule written for a probe nobody answered, no "still denies").
+  // Ruling on 9670b68a47: a refused run never leaves the staged Bun's trust rule in rules.d — the
+  // gate undoes the file it wrote (removed, or this run's copy put back) and restarts, bounded; an
+  // undo it cannot confirm names the file and the root command that finishes it.
   describe('bounded: a probe or a restart that never answers', () => {
     const installedDir = join(dir, 'installed_bounded');
     const installed = join(installedDir, 'bun');
     const restartedFlag = join(dir, 'restarted');
     const instanceFile = join(rules, `${FAPOLICYD_RULES_PREFIX}${fapolicydRulesName('museum_org')}.rules`);
-    /** probe: hangs | deniedThenHangs (denied until a restart, then never answers); restart: loads | hangs. */
-    function bounded(target: string, probe: 'hangs' | 'deniedThenHangs' | 'deniedThenAllowed', restart: 'loads' | 'hangs') {
+    type Restart = 'loads' | 'hangs' | 'fails' | 'locks';
+    const RESTART: Record<Restart, string> = {
+      loads: `: > ${restartedFlag}; exit 0`,
+      hangs: 'exec sleep 600',
+      fails: 'exit 1',
+      // the rules directory can no longer be written (the undo's removal fails), and the restart fails
+      locks: `chmod 555 ${rules}; exit 1`,
+    };
+    /**
+     * probe: hangs | denied | deniedThenHangs / deniedThenAllowed (denied until a restart);
+     * restarts: what the 1st, 2nd… `try-restart` does (the last one repeats).
+     */
+    function bounded(target: string, probe: 'hangs' | 'denied' | 'deniedThenHangs' | 'deniedThenAllowed', restarts: Restart[]) {
       rmSync(calls, { force: true });
       rmSync(restartedFlag, { force: true });
       mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+      const cases = restarts.map((what, at) => `${at === restarts.length - 1 ? '*' : at + 1}) ${RESTART[what]} ;;`).join(' ');
       writeFileSync(
         join(shims, 'systemctl'),
-        `#!/bin/sh\necho "$*" >> ${calls}\n[ "$*" = 'is-active --quiet fapolicyd' ] && exit 0\nif [ "$*" = 'try-restart fapolicyd' ]; then ${restart === 'hangs' ? 'exec sleep 600' : `: > ${restartedFlag}; exit 0`}; fi\nexit 1\n`,
+        `#!/bin/sh\necho "$*" >> ${calls}\n[ "$*" = 'is-active --quiet fapolicyd' ] && exit 0\nif [ "$*" = 'try-restart fapolicyd' ]; then\n  case $(grep -cx 'try-restart fapolicyd' ${calls}) in ${cases} esac\nfi\nexit 1\n`,
       );
       chmodSync(join(shims, 'systemctl'), 0o755);
-      const after = probe === 'deniedThenAllowed' ? 'exit 0' : 'exec sleep 600';
-      writeFileSync(target, probe === 'hangs' ? '#!/bin/sh\nexec sleep 600\n' : `#!/bin/sh\n[ -e ${restartedFlag} ] && ${after}\nexit 1\n`);
+      const script = {
+        hangs: 'exec sleep 600',
+        denied: 'exit 1',
+        deniedThenHangs: `[ -e ${restartedFlag} ] && exec sleep 600\nexit 1`,
+        deniedThenAllowed: `[ -e ${restartedFlag} ] && exit 0\nexit 1`,
+      }[probe];
+      writeFileSync(target, `#!/bin/sh\n${script}\n`);
       chmodSync(target, 0o755);
       const started = Date.now();
       const run = spawnSync(
@@ -1199,64 +1221,126 @@ describe('install.sh fapolicyd_gate', () => {
         ['-c', `script=$0; set -- --lib "$@"; . "$script"; shift; ${TIMEOUT_SHIM}\n${JUDGED}FAPOLICYD_RULES_DIR='${rules}'; PROBE_S=1; FAPOLICYD_RESTART_LIMIT=2; fapolicyd_gate "$@"`, INSTALL_SH, target, '/opt/x/src/provision/cli.ts', '/opt/x/empty.bunfig.toml', 'museum_org', stage],
         { encoding: 'utf8', env: { PATH: `${shims}:/usr/bin:/bin:/usr/sbin:/sbin`, LC_ALL: 'C' }, timeout: 15000 },
       );
+      chmodSync(rules, 0o755);
       const log = existsSync(calls) ? readFileSync(calls, 'utf8') : '';
       return { code: run.status ?? -1, err: run.stderr, took: Date.now() - started, restarts: log.split('\n').filter(line => line === 'try-restart fapolicyd').length };
     }
+    /** rules.d as fapolicyd would read it: every name and its text. */
+    const seen = () => readdirSync(rules).sort().map(name => [name, readFileSync(join(rules, name), 'utf8')]);
     const ourInstanceRules = () => `# dedalo-fapolicyd-rules: ${fapolicydRulesName('museum_org')}\nallow perm=execute all : dir=${installedDir}/\n`;
+    const READ_WHY = 'read why: systemctl status fapolicyd; fagenrules --check';
+    const BY_HAND = `As root: rm -f ${file} && systemctl restart fapolicyd`; // sh_quote: a plain path stays bare
+    const UNDONE = `${file} was removed again, and fapolicyd restarted to read rules.d without this run's rule`;
 
     test('the staged Bun\'s FIRST probe never answers: stopped at its bound, NOT confirmed — no rule written, no restart', () => {
       fresh();
-      const got = bounded(bun, 'hangs', 'loads');
+      const before = seen();
+      const got = bounded(bun, 'hangs', ['loads']);
       expect(got).toMatchObject({ code: 3, restarts: 0 });
       expect(got.took).toBeLessThan(10000);
       expect(got.err).toBe(`install.sh: whether fapolicyd lets ${bun} read the code it runs (/opt/x/src/provision/cli.ts) is NOT confirmed: the check did not answer within 1 s. fapolicyd and its rules were not touched — read why: systemctl status fapolicyd; ausearch -m fanotify -ts recent; then run install.sh again\n`);
-      expect(readdirSync(rules)).toEqual([]);
+      expect(seen()).toEqual(before);
     }, 20000);
 
-    test('the staged Bun\'s probe AFTER the load never answers: NOT confirmed, never "still denies"', () => {
+    test('the staged Bun\'s probe AFTER the load never answers: NOT confirmed, never "still denies" — and its rule undone', () => {
       fresh();
-      const got = bounded(bun, 'deniedThenHangs', 'loads');
-      expect(got).toMatchObject({ code: 3, restarts: 1 });
+      const before = seen();
+      const got = bounded(bun, 'deniedThenHangs', ['loads']);
+      expect(got).toMatchObject({ code: 3, restarts: 2 });
       expect(got.took).toBeLessThan(10000);
-      expect(got.err).toBe(`install.sh: whether fapolicyd lets ${bun} read the code it runs (/opt/x/src/provision/cli.ts) with ${file} loaded is NOT confirmed: the check did not answer within 1 s — read why: systemctl status fapolicyd; ausearch -m fanotify -ts recent; then run install.sh again\n`);
+      expect(got.err).toBe(`install.sh: whether fapolicyd lets ${bun} read the code it runs (/opt/x/src/provision/cli.ts) with ${file} loaded is NOT confirmed: the check did not answer within 1 s — read why: systemctl status fapolicyd; ausearch -m fanotify -ts recent; then run install.sh again. ${UNDONE}\n`);
+      expect(seen()).toEqual(before);
+    }, 20000);
+
+    test('the staged Bun still denied with its rule loaded: the rule is undone, rules.d as before', () => {
+      fresh();
+      const before = seen();
+      const got = bounded(bun, 'denied', ['loads']);
+      expect(got).toMatchObject({ code: 3, restarts: 2 });
+      expect(got.err).toContain(`fapolicyd still denies ${bun} the code it runs (/opt/x/src/provision/cli.ts) with ${file} loaded`);
+      expect(got.err).toEndWith(`. ${UNDONE}\n`);
+      expect(seen()).toEqual(before);
     }, 20000);
 
     test('the INSTALLED Bun\'s first probe never answers: NOT confirmed — fapolicyd not restarted, its rule file as it was', () => {
       fresh();
       writeFileSync(instanceFile, ourInstanceRules());
-      const got = bounded(installed, 'hangs', 'loads');
+      const before = seen();
+      const got = bounded(installed, 'hangs', ['loads']);
       expect(got).toMatchObject({ code: 3, restarts: 0 });
       expect(got.took).toBeLessThan(10000);
       expect(got.err).toContain(`whether fapolicyd lets ${installed} read the code it runs (/opt/x/src/provision/cli.ts) is NOT confirmed: the check did not answer within 1 s`);
-      expect(readdirSync(rules)).toEqual([basename(instanceFile)]);
-      expect(readFileSync(instanceFile, 'utf8')).toBe(ourInstanceRules());
+      expect(seen()).toEqual(before);
     }, 20000);
 
     test('the INSTALLED Bun\'s probe after loading its rule file never answers: NOT confirmed, never "still denies"', () => {
       fresh();
       writeFileSync(instanceFile, ourInstanceRules());
-      const got = bounded(installed, 'deniedThenHangs', 'loads');
+      const before = seen();
+      const got = bounded(installed, 'deniedThenHangs', ['loads']);
       expect(got).toMatchObject({ code: 3, restarts: 1 });
       expect(got.err).toContain(`with ${instanceFile} loaded is NOT confirmed: the check did not answer within 1 s`);
       expect(got.err).not.toContain('still denies');
+      expect(seen()).toEqual(before);
     }, 20000);
 
-    test('a restart that never finishes, staged and installed: stopped at the bound, "did not restart (within 2 s)"', () => {
+    test('a restart that never finishes, then the undo\'s restart does: "did not restart (within 2 s)", the rule undone, rules.d as before', () => {
       fresh();
-      const staged = bounded(bun, 'deniedThenAllowed', 'hangs');
-      expect(staged).toMatchObject({ code: 3, restarts: 1 });
-      expect(staged.took).toBeLessThan(10000);
-      expect(staged.err).toBe(`install.sh: fapolicyd did not restart (within 2 s) with ${file} — read why: systemctl status fapolicyd; fagenrules --check\n`);
-      // the run's rule file stays, as after any stop before init: the next run rewrites it, init removes it
+      const before = seen();
+      const got = bounded(bun, 'deniedThenAllowed', ['hangs', 'loads']);
+      expect(got).toMatchObject({ code: 3, restarts: 2 });
+      expect(got.took).toBeLessThan(10000);
+      expect(got.err).toBe(`install.sh: fapolicyd did not restart (within 2 s) with ${file} — ${READ_WHY}. ${UNDONE}\n`);
+      expect(seen()).toEqual(before);
+    }, 20000);
+
+    test('a restart that fails, then the undo\'s restart does: the rule undone, rules.d as before', () => {
+      fresh();
+      const before = seen();
+      const got = bounded(bun, 'deniedThenAllowed', ['fails', 'loads']);
+      expect(got).toMatchObject({ code: 3, restarts: 2 });
+      expect(got.err).toBe(`install.sh: fapolicyd did not restart (within 2 s) with ${file} — ${READ_WHY}. ${UNDONE}\n`);
+      expect(seen()).toEqual(before);
+    }, 20000);
+
+    test('a file of this name from an earlier run, other text: put back as it was, not removed', () => {
+      fresh();
+      const earlier = `# dedalo-fapolicyd-rules: ${initFapolicydRulesName('museum_org')}\nallow perm=execute all : dir=/opt/earlier/\n`;
+      writeFileSync(file, earlier);
+      const before = seen();
+      const got = bounded(bun, 'deniedThenAllowed', ['fails', 'loads']);
+      expect(got).toMatchObject({ code: 3, restarts: 2 });
+      expect(got.err).toEndWith(`. ${file} was put back as it was, and fapolicyd restarted to read rules.d without this run's rule\n`);
+      expect(seen()).toEqual(before);
+    }, 20000);
+
+    test('the undo\'s restart never finishes either: the file is gone, the restart NOT confirmed — the line names the file and the root command', () => {
+      fresh();
+      const before = seen();
+      const got = bounded(bun, 'deniedThenAllowed', ['hangs']);
+      expect(got).toMatchObject({ code: 3, restarts: 2 });
+      expect(got.took).toBeLessThan(10000);
+      expect(got.err).toBe(`install.sh: fapolicyd did not restart (within 2 s) with ${file} — ${READ_WHY}. ${file} was removed again, but fapolicyd's restart to read rules.d without this run's rule did not finish (within 2 s): that it no longer lets the staged Bun run is NOT confirmed. ${BY_HAND} — and read why: systemctl status fapolicyd; journalctl -u fapolicyd\n`);
+      expect(seen()).toEqual(before);
+    }, 20000);
+
+    test('the undo cannot remove the file: NOT confirmed — the line names the file and the root command, no second restart', () => {
+      fresh();
+      const got = bounded(bun, 'deniedThenAllowed', ['locks']);
+      expect(got).toMatchObject({ code: 3, restarts: 1 });
+      expect(got.err).toBe(`install.sh: fapolicyd did not restart (within 2 s) with ${file} — ${READ_WHY}. ${file} (this run's rule for the staged Bun) could not be removed: that fapolicyd no longer lets the staged Bun run is NOT confirmed. ${BY_HAND}\n`);
       expect(readdirSync(rules)).toEqual([basename(file)]);
+    }, 20000);
+
+    test('the INSTALLED Bun\'s restart never finishes: "did not restart (within 2 s)", its rule file as it was', () => {
       fresh();
       writeFileSync(instanceFile, ourInstanceRules());
-      const rerun = bounded(installed, 'deniedThenAllowed', 'hangs');
-      expect(rerun).toMatchObject({ code: 3, restarts: 1 });
-      expect(rerun.took).toBeLessThan(10000);
-      expect(rerun.err).toBe(`install.sh: fapolicyd did not restart (within 2 s) to load ${instanceFile} — read why: systemctl status fapolicyd; fagenrules --check\n`);
-      expect(readdirSync(rules)).toEqual([basename(instanceFile)]);
-      expect(readFileSync(instanceFile, 'utf8')).toBe(ourInstanceRules());
+      const before = seen();
+      const got = bounded(installed, 'deniedThenAllowed', ['hangs']);
+      expect(got).toMatchObject({ code: 3, restarts: 1 });
+      expect(got.took).toBeLessThan(10000);
+      expect(got.err).toBe(`install.sh: fapolicyd did not restart (within 2 s) to load ${instanceFile} — ${READ_WHY}\n`);
+      expect(seen()).toEqual(before);
     }, 20000);
   });
 

@@ -598,8 +598,15 @@ already guarded by one fact, and deleting v1 deletes those branches.
   The INSTALLING paths read a probe the same way (checkpoint review 071c84322e-bb6fea9c8c #3,
   `fapolicyd_read_known`): a timed-out probe is NOT confirmed, never "still denies" — at the
   first probe the run stops before any rule file or restart; after a load it names the file
-  loaded. A restart that does not finish there stops the run with "did not restart (within N s)";
-  the staged Bun's init rule file then stays, as after any stop before init (init removes it).
+  loaded. A restart that does not finish there stops the run with "did not restart (within N s)".
+  A refused installing run never leaves the staged Bun's trust rule in rules.d (ruling on
+  9670b68a47: "a later run removes it" assumes a later run): from its write until the gate is
+  through, every death of the gate (restart failed or timed out, still denied, probe NOT
+  confirmed) first undoes the file THIS run wrote — removed, or this run's copy of an earlier
+  file put back (`STAGED_KEPT`) — then the bounded restart (`gate_die` → `staged_rules_undo`). An
+  undo it cannot confirm (removal failed, restart failed or timed out) is NOT confirmed, and the
+  line names the file and the root command (`rm -f <file> && systemctl restart fapolicyd`).
+  Once through, init owns the file (it removes it when its run ends).
 - **A run that did not converge keeps its answers (owner decision 2026-11-30, "Yes, keep
   them").** `init/answers_pending.ts`: once a terminal run confirmed its plan, its ACTING,
   NON-SECRET answers — decisions answered at the terminal with an option that is not `manual`

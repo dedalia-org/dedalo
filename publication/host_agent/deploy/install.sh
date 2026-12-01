@@ -474,7 +474,7 @@ fapolicyd_read_known() {
   [ "$_probe_rc" -ne 0 ] || return 0
   probe_timed_out "$_probe_rc" || return 1
   [ -z "$4" ] ||
-    die "whether fapolicyd lets $1 read the code it runs ($2) with $4 loaded is NOT confirmed: the check did not answer within $PROBE_S s — read why: systemctl status fapolicyd; ausearch -m fanotify -ts recent; then run install.sh again"
+    gate_die "whether fapolicyd lets $1 read the code it runs ($2) with $4 loaded is NOT confirmed: the check did not answer within $PROBE_S s — read why: systemctl status fapolicyd; ausearch -m fanotify -ts recent; then run install.sh again"
   die "whether fapolicyd lets $1 read the code it runs ($2) is NOT confirmed: the check did not answer within $PROBE_S s. fapolicyd and its rules were not touched — read why: systemctl status fapolicyd; ausearch -m fanotify -ts recent; then run install.sh again"
 }
 
@@ -553,6 +553,55 @@ root_only_dir() {
   done
 }
 
+# The staged Bun's init rule file on an INSTALLING run (not --questions, whose EXIT trap undoes its
+# own): from its write until the gate is through, a death undoes it first (checkpoint ruling
+# 9670b68a47: a refused run must not leave a trust rule in rules.d — "a later run removes it"
+# assumes a later run). STAGED_RULES: the file; STAGED_KEPT: this run's copy of it as it was
+# (absent: there was none).
+STAGED_RULES=
+STAGED_KEPT=
+
+# gate_die <reason>: die — after undoing the staged Bun's init rule file when this run wrote it.
+gate_die() {
+  [ -n "$STAGED_RULES" ] || die "$1"
+  staged_rules_undo
+  die "$1. $UNDO_SAID"
+}
+
+# staged_rules_undo: put STAGED_RULES back as it was before this run (removed, or this run's copy
+# put back), then the bounded restart so fapolicyd reads rules.d without it. Sets UNDO_SAID; status
+# 0 confirmed, 1 NOT confirmed — that line names the file and the root command that finishes it.
+staged_rules_undo() {
+  _undo_file=$STAGED_RULES
+  STAGED_RULES=
+  _undo_by_hand="As root: rm -f $(sh_quote "$_undo_file") && systemctl restart fapolicyd"
+  if [ -e "$STAGED_KEPT" ] || [ -L "$STAGED_KEPT" ]; then
+    if cmp -s "$STAGED_KEPT" "$_undo_file" 2>/dev/null; then
+      UNDO_SAID="$_undo_file was there with this text before this run, and is left as it was"
+      return 0
+    fi
+    if ! { cp -pP "$STAGED_KEPT" "$_undo_file.new" && mv -f "$_undo_file.new" "$_undo_file"; } 2>/dev/null; then
+      rm -f "$_undo_file.new" 2>/dev/null
+      UNDO_SAID="$_undo_file (this run's rule for the staged Bun) could not be put back as it was: that fapolicyd no longer lets the staged Bun run is NOT confirmed. $_undo_by_hand"
+      return 1
+    fi
+    _undo_was='put back as it was'
+  else
+    rm -f "$_undo_file" 2>/dev/null
+    if [ -e "$_undo_file" ] || [ -L "$_undo_file" ]; then
+      UNDO_SAID="$_undo_file (this run's rule for the staged Bun) could not be removed: that fapolicyd no longer lets the staged Bun run is NOT confirmed. $_undo_by_hand"
+      return 1
+    fi
+    _undo_was='removed again'
+  fi
+  if fapolicyd_restart; then
+    UNDO_SAID="$_undo_file was $_undo_was, and fapolicyd restarted to read rules.d without this run's rule"
+    return 0
+  fi
+  UNDO_SAID="$_undo_file was $_undo_was, but fapolicyd's restart to read rules.d without this run's rule did not finish (within ${FAPOLICYD_RESTART_LIMIT} s): that it no longer lets the staged Bun run is NOT confirmed. $_undo_by_hand — and read why: systemctl status fapolicyd; journalctl -u fapolicyd"
+  return 1
+}
+
 # write_init_rules <rules dir> <instance> <text>: write the file unless it already holds <text>.
 # A file of that name without Dédalo's first line is the operator's: refused, kept.
 write_init_rules() {
@@ -620,6 +669,12 @@ fapolicyd_gate() {
     # --questions: the file as it was (a run that died may have left one), put back by questions_undo
     if [ -e "$_file" ] || [ -L "$_file" ]; then cp -pP "$_file" "$5/rules.before" || die "cannot keep a copy of $_file"; fi
     Q_RULES=$_file
+  else
+    # an installing run: the file as it was, put back by staged_rules_undo if the gate dies
+    STAGED_KEPT=$5/rules.before
+    rm -f "$STAGED_KEPT" || die "cannot clear $STAGED_KEPT"
+    if [ -e "$_file" ] || [ -L "$_file" ]; then cp -pP "$_file" "$STAGED_KEPT" || die "cannot keep a copy of $_file"; fi
+    STAGED_RULES=$_file
   fi
   write_init_rules "$FAPOLICYD_RULES_DIR" "$4" "$_text"
   if [ -n "$Q_ARMED" ]; then
@@ -635,10 +690,15 @@ fapolicyd_gate() {
       *) die "fapolicyd did not read $_file: fagenrules --load did not make it, and it did not restart — read why: systemctl status fapolicyd; fagenrules --check" ;;
     esac
   else
-    fapolicyd_restart || die "fapolicyd did not restart (within ${FAPOLICYD_RESTART_LIMIT} s) with $_file — read why: systemctl status fapolicyd; fagenrules --check"
+    fapolicyd_restart || gate_die "fapolicyd did not restart (within ${FAPOLICYD_RESTART_LIMIT} s) with $_file — read why: systemctl status fapolicyd; fagenrules --check"
   fi
   fapolicyd_read_known "$1" "$2" "$3" "$_file" ||
-    die "fapolicyd still denies $1 the code it runs ($2) with $_file loaded: a rule read before it decides (the first rule that matches wins). See which: ausearch -m fanotify -ts recent; fapolicyd-cli --list"
+    gate_die "fapolicyd still denies $1 the code it runs ($2) with $_file loaded: a rule read before it decides (the first rule that matches wins). See which: ausearch -m fanotify -ts recent; fapolicyd-cli --list"
+  # through: from here init owns the file (it removes it when its run ends)
+  if [ -n "$STAGED_RULES" ]; then
+    STAGED_RULES=
+    rm -f "$STAGED_KEPT"
+  fi
   if [ -n "$Q_ARMED" ] && [ "$FAPOLICYD_LOAD" = reload ]; then
     printf 'fapolicyd is running: wrote %s (the staged Bun may run and read, by directory: no trust entry) and had fapolicyd read it without a restart (fagenrules --load); --questions puts the rules back as they were, and has fapolicyd read them again, when it ends\n' "$_file"
   elif [ -n "$Q_ARMED" ]; then
