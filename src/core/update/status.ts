@@ -647,7 +647,7 @@ export async function readRestorePoints(backupRoot: string): Promise<RestorePoin
 		const points = (
 			await Promise.all(names.map((name) => readRestorePoint(backupRoot, name)))
 		).sort((a, b) => b.stamp - a.stamp);
-		const sentinelBackup = sentinelBackupNameIn(backupRoot);
+		const sentinelBackup = await sentinelBackupNameIn(backupRoot);
 		// DELETABILITY IS A PROPERTY OF THE SET, not of one directory: the point
 		// that must survive is the newest BOOTABLE one, which cannot be known
 		// while mapping a single entry. Same shape as `restorable` — the panel
@@ -667,11 +667,11 @@ export async function readRestorePoints(backupRoot: string): Promise<RestorePoin
  * The basename of the backupDir the sentinel in `backupRoot` names (the tree the
  * last swap replaced), or null — absent, torn, or naming no dir (RCX-151).
  */
-function sentinelBackupNameIn(backupRoot: string): string | null {
+async function sentinelBackupNameIn(backupRoot: string): Promise<string | null> {
 	try {
-		const sentinel = JSON.parse(
-			readFileSync(join(backupRoot, 'last_code_update.json'), 'utf8'),
-		) as Partial<CodeUpdateSentinel>;
+		const sentinel = (await Bun.file(
+			join(backupRoot, 'last_code_update.json'),
+		).json()) as Partial<CodeUpdateSentinel>;
 		return typeof sentinel.backupDir === 'string' ? basename(sentinel.backupDir) || null : null;
 	} catch {
 		return null;

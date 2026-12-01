@@ -41,6 +41,7 @@
  */
 
 import { getComponentModel } from '../../components/registry.ts';
+import { canonicalizeStoredSectionId } from '../../concepts/section_id.ts';
 import { sql } from '../../db/postgres.ts';
 import { DedaloError } from '../../errors/index.ts';
 import {
@@ -323,7 +324,8 @@ function referenceNeedles(
 		return (hook.value as Record<string, unknown>[]).map((locator) => ({
 			...(typeof locator.type === 'string' ? { type: locator.type } : {}),
 			section_tipo: locator.section_tipo,
-			section_id: String(locator.section_id),
+			// the canonical int form; the match compares text (jsonb_each_text vs ->>), so '7' and 7 match alike
+			section_id: canonicalizeStoredSectionId(locator.section_id),
 			from_component_tipo: hook.componentTipo,
 		}));
 	}
