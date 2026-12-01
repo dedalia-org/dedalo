@@ -618,6 +618,12 @@ already guarded by one fact, and deleting v1 deletes those branches.
   Census (#1): the window and every function it calls are walked; every `die`/`exit` there is
   `gate_die` or a named exemption (the --questions branch: its EXIT undo; write_init_rules' two
   refusals before anything of this run is written; the first probe, before the window).
+  Review 51124c2a30: no walked callee touches the traps (`trap`, `staged_window`, `arm_exit`), and
+  a leg measures the traps armed at the restart and lifted once through. The window ends at main's
+  `exec` of init (`STAGED_HOLD`): a failed exec still undoes. The undo's own traps are armed before
+  it clears the window's marker or forks, so a signal at any point is never silent. Its line follows
+  what it found — "with <file> written", "with <file> unchanged", "before writing <file>" — and a
+  write that failed (nothing of this run in rules.d, no restart) is nothing to undo: no restart.
   Once through, init owns the file (it removes it when its run ends).
 - **A run that did not converge keeps its answers (owner decision 2026-11-30, "Yes, keep
   them").** `init/answers_pending.ts`: once a terminal run confirmed its plan, its ACTING,

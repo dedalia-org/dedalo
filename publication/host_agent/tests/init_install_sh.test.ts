@@ -1203,14 +1203,14 @@ describe('install.sh fapolicyd_gate', () => {
      * probe: hangs | denied | deniedThenHangs / deniedThenAllowed (denied until a restart);
      * restarts: what the 1st, 2nd… `try-restart` does (the last one repeats).
      */
-    function bounded(target: string, probe: 'allowed' | 'hangs' | 'denied' | 'deniedThenHangs' | 'deniedThenAllowed', restarts: Restart[], prelude = '') {
+    function bounded(target: string, probe: 'allowed' | 'hangs' | 'denied' | 'deniedThenHangs' | 'deniedThenAllowed', restarts: Restart[], prelude = '', active = true) {
       rmSync(calls, { force: true });
       rmSync(restartedFlag, { force: true });
       mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
       const cases = restarts.map((what, at) => `${at === restarts.length - 1 ? '*' : at + 1}) ${RESTART[what]} ;;`).join(' ');
       writeFileSync(
         join(shims, 'systemctl'),
-        `#!/bin/sh\necho "$*" >> ${calls}\n[ "$*" = 'is-active --quiet fapolicyd' ] && exit 0\nif [ "$*" = 'try-restart fapolicyd' ]; then\n  case $(grep -cx 'try-restart fapolicyd' ${calls}) in ${cases} esac\nfi\nexit 1\n`,
+        `#!/bin/sh\necho "$*" >> ${calls}\n[ "$*" = 'is-active --quiet fapolicyd' ] && exit ${active ? 0 : 3}\nif [ "$*" = 'try-restart fapolicyd' ]; then\n  case $(grep -cx 'try-restart fapolicyd' ${calls}) in ${cases} esac\nfi\nexit 1\n`,
       );
       chmodSync(join(shims, 'systemctl'), 0o755);
       const script = {
@@ -1352,7 +1352,7 @@ describe('install.sh fapolicyd_gate', () => {
       const before = seen();
       const got = bounded(bun, 'deniedThenAllowed', ['fails', 'loads']);
       expect(got).toMatchObject({ code: 3, restarts: 2 });
-      expect(got.err).toEndWith(`. ${file} was there with this text before this run, and is left as it was; fapolicyd restarted again to read rules.d as it is (this run's restart may have loaded it)\n`);
+      expect(got.err).toEndWith(`. ${file} is as it was before this run (this run did not change it); fapolicyd restarted again to read rules.d as it is (this run's restart may have loaded it)\n`);
       expect(seen()).toEqual(before);
       expect(existsSync(join(stage, 'rules.before'))).toBe(false);
     }, 20000);
@@ -1364,7 +1364,7 @@ describe('install.sh fapolicyd_gate', () => {
       const got = bounded(bun, 'deniedThenAllowed', ['locks']);
       expect(got).toMatchObject({ code: 3, restarts: 1 });
       expect(got.err).toBe(`install.sh: fapolicyd did not restart (within 2 s) with ${file} — ${READ_WHY}. ${file} (this run's rule for the staged Bun) could not be put back as it was: that fapolicyd no longer lets the staged Bun run is NOT confirmed. Its earlier text is kept in ${keptOut}. As root: cp -p ${keptOut} ${file} && rm -f ${keptOut} && systemctl restart fapolicyd\n`);
-      expect(got.err).not.toContain('rm -f ' + file);
+      expect(got.err).not.toContain(`rm -f ${file}`);
       expect(readFileSync(keptOut, 'utf8')).toBe(earlierText);
       // the next run: the stage is cleared, the kept text is not — and nothing is written over it
       const refusal = `install.sh: refused: an earlier run could not put ${file} back as it was; its earlier text is kept in ${keptOut}. Nothing was changed (this run does not choose between the two texts). As root: cp -p ${keptOut} ${file} && rm -f ${keptOut} && systemctl restart fapolicyd — then run install.sh again\n`;
@@ -1374,6 +1374,9 @@ describe('install.sh fapolicyd_gate', () => {
       // review cc24d90150 #3: a run whose probe PASSES (this run's leftover rule is loaded) is refused the same
       const passing = bounded(bun, 'allowed', ['loads']);
       expect(passing).toMatchObject({ code: 3, restarts: 0, err: refusal });
+      // review 51124c2a30 #2: and before fapolicyd's state — a host where fapolicyd is stopped is refused the same
+      const stopped = bounded(bun, 'allowed', ['loads'], '', false);
+      expect(stopped).toMatchObject({ code: 3, restarts: 0, err: refusal });
       expect(readFileSync(keptOut, 'utf8')).toBe(earlierText);
       expect(seen()).toEqual(rulesThen);
     }, 20000);
@@ -1399,7 +1402,7 @@ describe('install.sh fapolicyd_gate', () => {
     }, 20000);
 
     /** install.sh run async; `signal` sent once the n-th `try-restart` has started (it hangs). */
-    async function signalled(restarts: Restart[], atRestart: number, signal: NodeJS.Signals, options: { prepare?: () => void; path?: string; ready?: () => boolean } = {}) {
+    async function signalled(restarts: Restart[], atRestart: number, signal: NodeJS.Signals, options: { prepare?: () => void; path?: string; ready?: () => boolean; prelude?: string } = {}) {
       fresh();
       bounded(bun, 'deniedThenAllowed', ['loads']); // writes the shims
       fresh();
@@ -1410,7 +1413,7 @@ describe('install.sh fapolicyd_gate', () => {
       writeFileSync(join(shims, 'systemctl'), `#!/bin/sh\necho "$*" >> ${calls}\n[ "$*" = 'is-active --quiet fapolicyd' ] && exit 0\nif [ "$*" = 'try-restart fapolicyd' ]; then\n  case $(grep -cx 'try-restart fapolicyd' ${calls}) in ${cases} esac\nfi\nexit 1\n`);
       const child = spawn(
         'sh',
-        ['-c', `script=$0; set -- --lib "$@"; . "$script"; shift; ${TIMEOUT_SHIM}\n${JUDGED}FAPOLICYD_RULES_DIR='${rules}'; PROBE_S=1; FAPOLICYD_RESTART_LIMIT=2; fapolicyd_gate "$@"`, INSTALL_SH, bun, '/opt/x/src/provision/cli.ts', '/opt/x/empty.bunfig.toml', 'museum_org', stage],
+        ['-c', `script=$0; set -- --lib "$@"; . "$script"; shift; ${TIMEOUT_SHIM}\n${JUDGED}${options.prelude ?? ''}FAPOLICYD_RULES_DIR='${rules}'; PROBE_S=1; FAPOLICYD_RESTART_LIMIT=2; fapolicyd_gate "$@"`, INSTALL_SH, bun, '/opt/x/src/provision/cli.ts', '/opt/x/empty.bunfig.toml', 'museum_org', stage],
         { env: { PATH: `${options.path ? `${options.path}:` : ''}${shims}:/usr/bin:/bin:/usr/sbin:/sbin`, LC_ALL: 'C' } },
       );
       let err = '';
@@ -1456,7 +1459,7 @@ describe('install.sh fapolicyd_gate', () => {
       const got = bounded(bun, 'deniedThenAllowed', ['fails', 'hangs']);
       expect(got).toMatchObject({ code: 3, restarts: 2 });
       expect(got.took).toBeLessThan(10000);
-      expect(got.err).toEndWith(`. ${file} was there with this text before this run, and is left as it was, but fapolicyd's restart to read rules.d as it is did not finish (within 2 s): what fapolicyd has loaded is NOT confirmed. As root: systemctl restart fapolicyd — and read why: systemctl status fapolicyd; journalctl -u fapolicyd\n`);
+      expect(got.err).toEndWith(`. ${file} is as it was before this run (this run did not change it), but fapolicyd's restart to read rules.d as it is did not finish (within 2 s): what fapolicyd has loaded is NOT confirmed. As root: systemctl restart fapolicyd — and read why: systemctl status fapolicyd; journalctl -u fapolicyd\n`);
       expect(seen()).toEqual(before);
       expect(existsSync(join(stage, 'rules.before'))).toBe(false);
     }, 20000);
@@ -1494,6 +1497,89 @@ describe('install.sh fapolicyd_gate', () => {
         rmSync(slow, { recursive: true, force: true });
         rmSync(cpLog, { force: true });
       }
+    }, 20000);
+
+    // Review 51124c2a30 #1/#5/#6: the write itself fails, no earlier file — nothing of this run is
+    // in rules.d and fapolicyd was not restarted: nothing undone, no restart, and the line says so.
+    test('the write fails, no earlier file: "stopped before writing" — nothing to undo, no restart, no stray .new', () => {
+      fresh();
+      const before = seen();
+      // printf done, mv failed: the half-written .new is what a failed write can leave
+      const got = bounded(bun, 'denied', ['loads'], `write_init_rules() { _file=$1/${FAPOLICYD_RULES_PREFIX}pubhost-init-$2.rules; printf '%s\\n' "$3" > "$_file.new"; die "cannot write $_file"; }; `);
+      expect(got).toMatchObject({ code: 3, restarts: 0 });
+      expect(got.err).toBe(`install.sh: cannot write ${file}\ninstall.sh: stopped before writing ${file}. this run had not written it, nor restarted fapolicyd: nothing to undo\n`);
+      expect(seen()).toEqual(before);
+    }, 20000);
+
+    test.skipIf(asRoot)('the write fails for real (rules.d not writable): the same — nothing to undo, no restart (needs a non-root runner: chmod does not bind root)', () => {
+      fresh();
+      chmodSync(rules, 0o555);
+      const got = bounded(bun, 'denied', ['loads']);
+      expect(got).toMatchObject({ code: 3, restarts: 0 });
+      expect(got.err).toEndWith(`install.sh: cannot write ${file}\ninstall.sh: stopped before writing ${file}. this run had not written it, nor restarted fapolicyd: nothing to undo\n`);
+      expect(readdirSync(rules)).toEqual([]);
+    }, 20000);
+
+    // Review 51124c2a30 #4: a signal in the undo's first lines (here: while it quotes the remedy)
+    // is never silent — the undo's own trap is armed before anything forks.
+    test('TERM while the undo is still building its remedy: said, with what is left to do', async () => {
+      const quoting = join(dir, 'quoting');
+      rmSync(quoting, { force: true });
+      fresh();
+      bounded(bun, 'deniedThenAllowed', ['loads']); // the shims
+      const got = await signalled(['fails', 'loads'], 1, 'SIGTERM', {
+        prelude: `sh_quote() { : > ${quoting}; sleep 1; printf '%s' "$1"; }; `,
+        ready: () => existsSync(quoting),
+      });
+      rmSync(quoting, { force: true });
+      expect(got.ended).toBe('SIGTERM');
+      expect(got.err).toBe(`install.sh: stopped by SIGTERM while undoing ${file}: that it is undone is NOT confirmed. As root: rm -f ${file} && systemctl restart fapolicyd\n`);
+    }, 20000);
+
+    // Review 51124c2a30 #3: the real way out is the EXIT trap — measured armed while STAGED_RULES is
+    // set (at the restart, a callee of the window) and lifted once the gate is through.
+    test('the window\'s traps are armed in step with the rule: armed at the restart, lifted when through', () => {
+      fresh();
+      const during = join(dir, 'traps_during');
+      const after = join(dir, 'traps_after');
+      rmSync(during, { force: true });
+      rmSync(after, { force: true });
+      bounded(bun, 'deniedThenAllowed', ['loads']); // the shims
+      fresh();
+      rmSync(restartedFlag, { force: true });
+      const run = spawnSync(
+        'sh',
+        ['-c', `script=$0; set -- --lib "$@"; . "$script"; shift; ${TIMEOUT_SHIM}\n${JUDGED}FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_restart() { trap > ${during}; : > ${restartedFlag}; }; fapolicyd_gate "$@"; trap > ${after}`, INSTALL_SH, bun, '/opt/x/src/provision/cli.ts', '/opt/x/empty.bunfig.toml', 'museum_org', stage],
+        { encoding: 'utf8', env: { PATH: `${shims}:/usr/bin:/bin:/usr/sbin:/sbin`, LC_ALL: 'C' }, timeout: 15000 },
+      );
+      expect(run.status).toBe(0);
+      const armed = readFileSync(during, 'utf8');
+      for (const [handler, signal] of [['gate_exit', 'EXIT'], ['gate_signal INT', 'INT'], ['gate_signal TERM', 'TERM'], ['gate_signal HUP', 'HUP']]) {
+        expect(armed).toMatch(new RegExp(`${handler}.* ${signal}\\b`));
+      }
+      expect(readFileSync(after, 'utf8')).not.toMatch(/gate_exit|gate_signal|staged_undo_stopped/);
+      expect(readdirSync(rules)).toEqual([basename(file)]);
+    }, 20000);
+
+    // The window holds to main's exec (STAGED_HOLD): a shell that ends after the gate without init
+    // replacing it (a failed exec) still undoes the rule — init, which removes it, never ran.
+    test('held to the hand-over: the shell ends after the gate without init — the rule undone', () => {
+      fresh();
+      const before = seen();
+      const got = bounded(bun, 'deniedThenAllowed', ['loads'], 'STAGED_HOLD=1; ');
+      expect(got).toMatchObject({ code: 0, restarts: 2 });
+      expect(got.err).toBe(`install.sh: stopped with ${file} written. ${UNDONE}\n`);
+      expect(seen()).toEqual(before);
+    }, 20000);
+
+    test('an operator\'s file of that name: refused and kept, and the window\'s line says it is unchanged — nothing undone, no restart', () => {
+      fresh();
+      writeFileSync(file, '# mine\nallow perm=any all : all\n');
+      const got = bounded(bun, 'denied', ['loads']);
+      expect(got).toMatchObject({ code: 3, restarts: 0 });
+      expect(got.err).toBe(`install.sh: ${file} is not Dédalo's (its first line is not '# dedalo-fapolicyd-rules: pubhost-init-museum_org'): left as it is — rename yours, then run install.sh again\ninstall.sh: stopped with ${file} unchanged. ${file} is as it was before this run (this run did not change it), and this run did not restart fapolicyd: nothing to undo\n`);
+      expect(readFileSync(file, 'utf8')).toBe('# mine\nallow perm=any all : all\n');
+      expect(existsSync(join(stage, 'rules.before'))).toBe(false);
     }, 20000);
 
     // Review 8b19d99a87 #1 / cc24d90150 #1/#2: "every way out of the window undoes the rule". The
@@ -1538,6 +1624,8 @@ describe('install.sh fapolicyd_gate', () => {
       }
       // floor: the walk reaches the callees that run inside the window today
       for (const name of ['write_init_rules', 'fapolicyd_restart', 'fapolicyd_read_known', 'fapolicyd_reads']) expect(walked.has(name)).toBe(true);
+      // review 51124c2a30 #3: no walked callee touches the traps that ARE the way out
+      for (const name of walked) expect([name, /(?<![\w-])(trap|staged_window|arm_exit|discard_typed_ahead|on_exit)(?![\w-])/.test(body(name))]).toEqual([name, false]);
       const EXEMPT: Record<string, string> = {
         'die "fapolicyd was told to read $_file': '--questions: questions_undo on EXIT',
         'die "fapolicyd did not read $_file: fagenrules --load did not make it, and its restart': '--questions: questions_undo on EXIT',
@@ -1617,7 +1705,8 @@ describe('install.sh fapolicyd_gate', () => {
   });
 
   test('main calls it right before the hand-over, with the stage', () => {
-    expect(TEXT).toMatch(/cd "\$STAGE" \|\| die "cannot enter \$STAGE"\n {2}fapolicyd_gate "\$BUNX" "\$ENTRY" "\$STAGE\/\$EMPTY_BUNFIG_NAME" "\$INSTANCE" "\$STAGE"\n/);
+    // STAGED_HOLD: the staged window holds until init's exec replaces the shell
+    expect(TEXT).toMatch(/cd "\$STAGE" \|\| die "cannot enter \$STAGE"\n {2}# the staged window holds until init replaces this shell \(STAGED_HOLD\)\n {2}STAGED_HOLD=1\n {2}fapolicyd_gate "\$BUNX" "\$ENTRY" "\$STAGE\/\$EMPTY_BUNFIG_NAME" "\$INSTANCE" "\$STAGE"\n/);
     expect(TEXT).not.toMatch(/fapolicyd-cli --file|fapolicyd-cli --update|trust-file|trust\.d/);
   });
 });

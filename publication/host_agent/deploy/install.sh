@@ -566,6 +566,10 @@ STAGED_RULES=
 STAGED_KEPT=
 STAGED_KEPT_OUT=
 STAGED_RESTARTED=
+# STAGED_HOLD: main sets it — the window then ends only at main's `exec` of init (which replaces
+# this shell, traps and all): a failed exec, or a signal before it, still undoes the rule (init,
+# which removes it when its run ends, never started). Unset (a library caller), it ends at the gate.
+STAGED_HOLD=
 
 # gate_die <reason>: die — after undoing the staged Bun's init rule file when this run wrote it.
 gate_die() {
@@ -579,7 +583,7 @@ gate_signal() {
   trap - EXIT INT TERM HUP
   if [ -n "$STAGED_RULES" ]; then
     staged_rules_undo
-    printf 'install.sh: stopped by SIG%s with %s written. %s\n' "$1" "$STAGED_FILE_SAID" "$UNDO_SAID" >&2
+    printf 'install.sh: stopped by SIG%s %s. %s\n' "$1" "$STAGED_FILE_SAID" "$UNDO_SAID" >&2
   fi
   kill -s "$1" $$
 }
@@ -590,7 +594,7 @@ gate_exit() {
   trap - EXIT
   [ -n "$STAGED_RULES" ] || return 0
   staged_rules_undo
-  printf 'install.sh: stopped with %s written. %s\n' "$STAGED_FILE_SAID" "$UNDO_SAID" >&2
+  printf 'install.sh: stopped %s. %s\n' "$STAGED_FILE_SAID" "$UNDO_SAID" >&2
 }
 
 # staged_window <on|off>: the window's traps — every way out of it undoes the rule.
@@ -606,42 +610,55 @@ staged_window() {
 }
 
 # staged_rules_undo: put STAGED_RULES back as it was before this run (removed, or this run's copy
-# put back), then the bounded restart, so fapolicyd reads rules.d as it was. Sets UNDO_SAID; status
-# 0 confirmed, 1 NOT confirmed — that line names the file and the root command that finishes it,
-# which never deletes an earlier file it should have put back. A signal during the undo stops it,
-# saying so with the same command.
+# put back), then the bounded restart, so fapolicyd reads rules.d as it was. Sets UNDO_SAID, and
+# STAGED_FILE_SAID from what it FOUND (review 51124c2a30 #5: "with <file> written", "with <file>
+# unchanged", "before writing <file>"); status 0 confirmed, 1 NOT confirmed — that line names the
+# file and the root command for what is left, which never deletes an earlier file it should have
+# put back. A signal during the undo stops it, saying so with that command.
 staged_rules_undo() {
   _undo_file=$STAGED_RULES
-  STAGED_FILE_SAID=$_undo_file
-  STAGED_RULES=
   _undo_restart='systemctl restart fapolicyd'
   _undo_why='read why: systemctl status fapolicyd; journalctl -u fapolicyd'
+  # the remedy and the undo's own signal traps come FIRST, before the window's marker is cleared and
+  # before anything forks (review 51124c2a30 #4): a signal before this line finds STAGED_RULES still
+  # set (gate_signal runs the whole undo); after it, staged_undo_stopped says what is left. Refined
+  # (quoted) below.
   if [ -e "$STAGED_KEPT" ] || [ -L "$STAGED_KEPT" ]; then
-    _undo_by_hand="As root: cp -p $(sh_quote "$STAGED_KEPT") $(sh_quote "$_undo_file") && $_undo_restart"
+    _undo_by_hand="As root: cp -p $STAGED_KEPT $_undo_file && $_undo_restart"
   else
-    _undo_by_hand="As root: rm -f $(sh_quote "$_undo_file") && $_undo_restart"
+    _undo_by_hand="As root: rm -f $_undo_file && $_undo_restart"
   fi
   trap - EXIT
   trap "staged_undo_stopped INT" INT
   trap "staged_undo_stopped TERM" TERM
   trap "staged_undo_stopped HUP" HUP
+  STAGED_RULES=
+  STAGED_FILE_SAID="with $_undo_file written"
+  # a write that failed half-way (write_init_rules: printf done, mv not) leaves no stray file
+  rm -f "$_undo_file.new" 2>/dev/null
+  if [ -e "$STAGED_KEPT" ] || [ -L "$STAGED_KEPT" ]; then
+    _undo_by_hand="As root: cp -p $(sh_quote "$STAGED_KEPT") $(sh_quote "$_undo_file") && $_undo_restart"
+  else
+    _undo_by_hand="As root: rm -f $(sh_quote "$_undo_file") && $_undo_restart"
+  fi
   if [ -e "$STAGED_KEPT" ] || [ -L "$STAGED_KEPT" ]; then
     if cmp -s "$STAGED_KEPT" "$_undo_file" 2>/dev/null; then
       rm -f "$STAGED_KEPT"
+      STAGED_FILE_SAID="with $_undo_file unchanged"
       # the file is as it was (and its copy gone): from here a stop leaves only the restart to do
       _undo_by_hand="As root: $_undo_restart"
       if [ -z "$STAGED_RESTARTED" ]; then
-        UNDO_SAID="$_undo_file was there with this text before this run, and is left as it was; this run did not restart fapolicyd"
+        UNDO_SAID="$_undo_file is as it was before this run (this run did not change it), and this run did not restart fapolicyd: nothing to undo"
         staged_window off
         return 0
       fi
       # this run's restart may have loaded a file fapolicyd had not read: it reads rules.d as it is
       if fapolicyd_restart; then
-        UNDO_SAID="$_undo_file was there with this text before this run, and is left as it was; fapolicyd restarted again to read rules.d as it is (this run's restart may have loaded it)"
+        UNDO_SAID="$_undo_file is as it was before this run (this run did not change it); fapolicyd restarted again to read rules.d as it is (this run's restart may have loaded it)"
         staged_window off
         return 0
       fi
-      UNDO_SAID="$_undo_file was there with this text before this run, and is left as it was, but fapolicyd's restart to read rules.d as it is did not finish (within ${FAPOLICYD_RESTART_LIMIT} s): what fapolicyd has loaded is NOT confirmed. As root: $_undo_restart — and $_undo_why"
+      UNDO_SAID="$_undo_file is as it was before this run (this run did not change it), but fapolicyd's restart to read rules.d as it is did not finish (within ${FAPOLICYD_RESTART_LIMIT} s): what fapolicyd has loaded is NOT confirmed. As root: $_undo_restart — and $_undo_why"
       staged_window off
       return 1
     fi
@@ -663,7 +680,8 @@ staged_rules_undo() {
     _undo_was='put back as it was'
   else
     if [ -z "$STAGED_RESTARTED" ] && [ ! -e "$_undo_file" ] && [ ! -L "$_undo_file" ]; then
-      UNDO_SAID="this run had not written $_undo_file, nor restarted fapolicyd: nothing to undo"
+      STAGED_FILE_SAID="before writing $_undo_file"
+      UNDO_SAID="this run had not written it, nor restarted fapolicyd: nothing to undo"
       staged_window off
       return 0
     fi
@@ -800,8 +818,9 @@ fapolicyd_gate() {
   fi
   fapolicyd_read_known "$1" "$2" "$3" "$_file" ||
     gate_die "fapolicyd still denies $1 the code it runs ($2) with $_file loaded: a rule read before it decides (the first rule that matches wins). See which: ausearch -m fanotify -ts recent; fapolicyd-cli --list"
-  # through: from here init owns the file (it removes it when its run ends)
-  if [ -n "$STAGED_RULES" ]; then
+  # through: from here init owns the file (it removes it when its run ends) — under STAGED_HOLD
+  # (main) once its exec has replaced this shell; until then the window's traps stay armed
+  if [ -n "$STAGED_RULES" ] && [ -z "$STAGED_HOLD" ]; then
     staged_window off
     STAGED_RULES=
     rm -f "$STAGED_KEPT"
@@ -1434,6 +1453,8 @@ main() {
   [ -z "$DRAFT" ] || set -- --draft "$STAGE/draft.json" "$@"
 
   cd "$STAGE" || die "cannot enter $STAGE"
+  # the staged window holds until init replaces this shell (STAGED_HOLD)
+  STAGED_HOLD=1
   fapolicyd_gate "$BUNX" "$ENTRY" "$STAGE/$EMPTY_BUNFIG_NAME" "$INSTANCE" "$STAGE"
   # --config=<file> ONLY: measured on bun 1.4.2, `-c <file>` takes <file> as the ENTRY (nothing
   # of ours runs) and `-c=<file>` still loads $cwd/bunfig.toml (a preload there runs) — only the
