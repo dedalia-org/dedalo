@@ -2851,6 +2851,31 @@ describe('the kit install.sh was given: offered for removal once the install con
         expect(signalsOf(w).armed()).toBe(0);
       });
     }
+    // Review2 of 74c1c15c8d #1/#2: the terminal gone with the HUP — abandon() throws (EIO). The stop is
+    // still said and recorded, the rule still withdrawn, the signal still raised once.
+    for (const signal of ['SIGTERM', 'SIGHUP'] as const) {
+      test(`${signal} at an open question whose terminal is gone (abandon throws EIO): stop line once, journal record, then re-run:, withdrawn, raised once`, async () => {
+        const w = staged();
+        w.host.seedFile(`${STAGE}/${INIT_HANDOVER_NAME}`, '', 0o600);
+        const seen = stoppedAtApply(w, signal, true);
+        const thrown: string[] = [];
+        (w.prompter as { abandon?: () => void }).abandon = () => {
+          thrown.push('EIO');
+          throw Object.assign(new Error('write EIO'), { code: 'EIO' });
+        };
+        await init(w, firstRun(w, DRAFT));
+        expect(thrown).toEqual(['EIO']); // the subject: abandon was reached, and threw
+        const stops = w.err.filter(line => line.startsWith(`provision init: STOPPED — init received ${signal}`));
+        expect(stops).toHaveLength(1);
+        const at = w.err.indexOf(stops[0] as string);
+        expect(w.err[at + 2]).toMatch(/^then re-run: .*install\.sh test\b/);
+        const records = decodeJournal(w.host.body(JOURNAL) ?? '').records;
+        expect(records).toContainEqual(expect.objectContaining({ item: INTERRUPTED_ITEM, detail: { reason: `stopped by ${signal} at a question: nothing was changed after this point` } }));
+        expect(seen.ruleAtDelivery).toBeNull();
+        expect(seen.raisedAfter).toEqual([signal]);
+        expect(signalsOf(w).armed()).toBe(0);
+      });
+    }
     // Review of 65653ae3d5 #2/#4: the CONVERGED side — a TERM/HUP while the kit question waits is said
     // by interruptedAfterConverging with the signal's cause: no `then re-run:` (nothing to go on with).
     for (const [signal, said] of [
@@ -2862,13 +2887,13 @@ describe('the kit install.sh was given: offered for removal once the install con
         w.host.seedFile(`${STAGE}/${INIT_HANDOVER_NAME}`, '', 0o600);
         const scripted = scriptedPrompter(operator(w));
         const stop = `provision init: STOPPED — ${said}. The install had already converged and nothing of it was undone; the kit was left in place and the last screen was not printed.`;
-        const seen = { ruleAtDelivery: 'unset' as string | null, raisedAfter: [] as string[], ruleAtStop: [] as (string | null)[], abandoned: 0 };
+        const seen = { ruleAtDelivery: 'unset' as string | null, raisedAfter: [] as string[], ruleAtStop: [] as (string | null)[], abandoned: [] as { stopSaid: boolean }[] };
         let atKit = false;
         w.prompter = {
           ...scripted,
           asking: () => atKit,
           abandon: () => {
-            seen.abandoned += 1;
+            seen.abandoned.push({ stopSaid: w.err.includes(stop) }); // review2 #3: its order, not only its count
           },
           confirm: async (question: string) => {
             if (!question.includes(`Remove the kit ${KIT}`)) return scripted.confirm(question);
@@ -2889,7 +2914,7 @@ describe('the kit install.sh was given: offered for removal once the install con
         await init(w, firstRun(w, DRAFT, kitArgs()));
         expect(w.err.filter(line => line === stop)).toHaveLength(1);
         expect(seen.ruleAtStop).toEqual(['there']); // said before the withdrawal
-        expect(seen.abandoned).toBe(1);
+        expect(seen.abandoned).toEqual([{ stopSaid: false }]);
         expect(w.err.filter(line => line.startsWith('then re-run: '))).toEqual([]);
         expect(w.err.join('\n')).not.toContain('you pressed Ctrl-C');
         const records = decodeJournal(w.host.body(JOURNAL) ?? '').records;
