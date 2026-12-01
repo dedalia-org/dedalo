@@ -1815,9 +1815,9 @@ else {
 				'the pin script asks the VENDORED browser runtime (vendor/transformers/dist/transformers.js, by its joined absolute path) which files a model pin covers (ModelRegistry.get_model_files, offline); a third-party browser bundle, no matrix writer.',
 		},
 		'scripts/tool_viewport_check.ts': {
-			sites: 7,
+			sites: 8,
 			reason:
-				'every site runs INSIDE page.evaluate: a browser-side import of a SERVED client URL (/dedalo/…/instances.js, a tool module) in headless Chrome — not a server module, no matrix writer.',
+				'every site runs INSIDE page.evaluate: a browser-side import of a SERVED client URL (/dedalo/…/instances.js, a tool module) in headless Chrome — not a server module, no matrix writer. The 8th (discardExport) reaches the open tool_export instance to call its client delete_export_job — an API request from the page through the guarded server door.',
 		},
 		'scripts/feature_crawl.ts': {
 			sites: 4,

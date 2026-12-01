@@ -35,6 +35,7 @@ import puppeteer, { type ElementHandle, type Page } from 'puppeteer';
 import { readEnv } from '../src/config/env.ts';
 import { compareLocators, type Locator } from '../src/core/concepts/locator.ts';
 import { acquireSuiteRunLock } from '../test/helpers/suite_run_lock.ts';
+import { testExportArtifactsRootPath } from '../test/helpers/test_media_root.ts';
 import {
 	type AfterOpen,
 	attachMarkerSelector,
@@ -57,7 +58,6 @@ import {
 	resolveSuiteDatabase,
 	startClientTestServer,
 } from './client_test_server.ts';
-import { testExportArtifactsRootPath } from '../test/helpers/test_media_root.ts';
 import { guardDialogs, onConsoleError, onPageError } from './lib/browser_probe.ts';
 
 const args = Bun.argv.slice(2);
