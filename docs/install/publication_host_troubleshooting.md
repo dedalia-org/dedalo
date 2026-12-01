@@ -65,6 +65,11 @@ by (`mariadb.service`, `mysql.service`, `mysqld.service`, or an instance such as
 `systemctl enable --now` line for it), then run init again: it creates the databases and the
 read-only account itself.
 
+The same stop comes on a later run, when MariaDB has stopped since. The APIs' configuration
+files on this server read from this machine's MariaDB, so the instance is not right while it is
+down: API v2's health check answers 503. init then stops before anything, with the
+`systemctl enable --now` line, and never says *everything is already right*.
+
 When MariaDB is reachable somewhere init does not look, run init with
 `--decide host.mariadb=elsewhere`. That covers a MariaDB on another machine, one in a
 container (it has no unit of those names), and one on a socket file or a port of its own. init

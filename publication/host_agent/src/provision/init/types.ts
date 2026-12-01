@@ -566,6 +566,13 @@ export interface CompareCtx {
 export interface AccountKnown {
   readonly refused: string | null;
   readonly held: { readonly v2?: HeldAccount; readonly v1?: HeldAccount };
+  /**
+   * An API configuration file ALREADY on this server, read by root, connects to a MariaDB of THIS
+   * machine (a socket file, or localhost / 127.0.0.1 / ::1): the APIs read from it on every
+   * request, written by this run or not (C11 S3#1). False when no such file was read — never
+   * guessed from a file init could not read.
+   */
+  readonly configuredHere?: boolean;
 }
 export interface HeldAccount {
   readonly user: string;

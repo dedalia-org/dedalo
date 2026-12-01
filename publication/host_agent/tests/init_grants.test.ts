@@ -327,6 +327,19 @@ describe('grantsLines', () => {
 		expect(lines.join('\n')).not.toContain(HASH);
 	});
 
+	test('C11 S3#1: MariaDB not reached — nothing said of the account; the start command only when it connects here', () => {
+		const reached = (stderr: string) => judgeGrants({ code: 1, stdout: '', stderr }, WEB);
+		for (const error of ['2002', '2003', '2006', '2013']) expect(reached(`ERROR ${error} (HY000): x`)).toMatchObject({ kind: 'note', notReached: true });
+		expect(reached('ERROR 1045 (28000): x')).not.toHaveProperty('notReached');
+		const here = grantsLines('web_ro', { ...reached('ERROR 2002 (HY000): x'), here: true } as never).join('\n');
+		expect(here).toContain('Start it — systemctl start mariadb — then run init again');
+		expect(here).not.toContain('Nothing is wrong with the install');
+		expect(here).not.toContain(SHOW_GRANTS_BY_HAND);
+		const elsewhere = grantsLines('web_ro', { ...reached('ERROR 2003 (HY000): x'), here: false } as never).join('\n');
+		expect(elsewhere).toContain('Once it answers there, run init again');
+		expect(elsewhere).not.toContain('systemctl');
+	});
+
 	test('a note: why, that nothing is wrong, and how to look by hand', () => {
 		const lines = grantsLines('web_ro', { kind: 'note', reason: 'MariaDB did not answer in time' });
 		expect(lines[0]).toContain(

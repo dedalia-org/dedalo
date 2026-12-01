@@ -382,15 +382,22 @@ export interface FinalScreenInput {
  */
 function accountVerdicts(account: GrantsAccount, ports: FinalScreenPorts): AccountVerdicts {
 	const answered = ports.grants(account.request);
+	const verdict = judgeGrants(answered, account.databases);
 	return {
 		user: account.request.user,
-		verdict: judgeGrants(answered, account.databases),
+		// Not reached: whether the start command is this server's (the account's socket file or localhost).
+		verdict: verdict.kind === 'note' && verdict.notReached === true ? { ...verdict, here: connectsHere(account.request) } : verdict,
 		databases:
 			answered.code === 0
 				? judgeDatabases(ports.databases(account.request), answered, account.databases)
 				: { kind: 'unknown' },
 		hostPart: accountHostPart(account.request),
 	};
+}
+
+/** The account connects to this machine: a socket file, or localhost / 127.0.0.1 / ::1. */
+function connectsHere(request: GrantsRequest): boolean {
+	return request.socket !== null || ['localhost', '127.0.0.1', '::1'].includes(request.host);
 }
 
 /** The screen of a converged run: what is installed, the fetches, the grants. */

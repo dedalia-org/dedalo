@@ -623,6 +623,27 @@ function heldAccounts(world: InitWorld, layout: AgentLayout | null, declared: De
   return held === null ? {} : { [from]: { user: held.user, accepted: acceptedAt(world, socket, held) } };
 }
 
+/** The addresses that are this machine: a configuration naming one reads from a MariaDB of this server. */
+const THIS_MACHINE = new Set(['localhost', '127.0.0.1', '::1']);
+
+/**
+ * Does an API configuration file ALREADY on this server read from a MariaDB of this machine (C11
+ * S3#1)? Read by root, as the last screen reads it: a socket file, or localhost / 127.0.0.1 / ::1.
+ * A file that could not be read, or does not read as init writes it, says nothing (false): the
+ * last screen names it (heldConnection). Measured, so a converged instance whose MariaDB stopped
+ * meets the same prerequisite as a first run — never "everything is already right".
+ */
+function configuredHere(world: InitWorld, layout: AgentLayout | null, declared: DeclaredFacts | null): boolean {
+  if (layout === null || declared === null) return false;
+  return (['v2', 'v1'] as const).some(from => {
+    if (declared.apiConfig[from]?.exists !== true) return false;
+    const read = apiConfigRead(world, layout, from);
+    if (read === null || !('text' in read)) return false;
+    const connection = from === 'v2' ? readV2Connection(read.text, parseEnvFile, String(MARIADB_TCP_PORT)) : readV1Connection(read.text, String(MARIADB_TCP_PORT));
+    return connection !== null && (connection.socket !== null || THIS_MACHINE.has(connection.host));
+  });
+}
+
 function compute(world: InitWorld, inputs: Inputs, facts: HostFacts, answers: ReadonlyMap<string, string>): Computed {
   const options = { existing: inputs.existing, answers };
   let completion = completeDraft(inputs.draft, facts, options);
@@ -649,7 +670,7 @@ function compute(world: InitWorld, inputs: Inputs, facts: HostFacts, answers: Re
     args: inputs.args,
     journalOpen: inputs.journalOpen,
     lock: inputs.lockState,
-    account: { refused: lastAccountRefusal(inputs.history), held: heldAccounts(world, completion.layout, declared, facts.mariadb.socket) },
+    account: { refused: lastAccountRefusal(inputs.history), held: heldAccounts(world, completion.layout, declared, facts.mariadb.socket), configuredHere: configuredHere(world, completion.layout, declared) },
   };
   const compared = adjustPairing(compare(facts, completion, declared, ctx), facts, completion, inputs, world);
   const items = keptTemplates(withKeptAnswers(compared, inputs), world, inputs, completion.layout);

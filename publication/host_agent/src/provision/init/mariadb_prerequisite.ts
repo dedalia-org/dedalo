@@ -32,12 +32,19 @@ export interface MariadbNeed {
 	readonly v1Pending: boolean;
 	/** `--decide api_config.v1_db_transport=tcp`: the MariaDB v1 reads is reached over the network. */
 	readonly v1OverNetwork: boolean;
+	/**
+	 * A configuration file already on this server reads from a MariaDB of this machine (run.ts
+	 * configuredHere, C11 S3#1): a converged instance whose MariaDB stopped is not "already right" —
+	 * its APIs answer 503 until MariaDB runs again.
+	 */
+	readonly configuredHere?: boolean;
 }
 
 /**
  * The state of the missing MariaDB (`absent` or `stopped`), or null when nothing is missing: a
- * MariaDB was found, systemd did not tell, or no configuration file that this run writes reaches
- * a MariaDB of this server (both exist already; or only v1's is missing and it goes over the network).
+ * MariaDB was found, systemd did not tell, or no configuration file reaches a MariaDB of this
+ * server — neither one this run writes (both exist already; or only v1's is missing and it goes
+ * over the network) nor one already here (`configuredHere`).
  */
 export function mariadbMissing(
 	mariadb: HostFacts['mariadb'],
@@ -45,7 +52,7 @@ export function mariadbMissing(
 ): 'absent' | 'stopped' | null {
 	if (mariadb.server === undefined) return null;
 	const writesOne = !need.v2Configured || (need.v1Pending && !need.v1OverNetwork);
-	return writesOne ? mariadb.server : null;
+	return writesOne || need.configuredHere === true ? mariadb.server : null;
 }
 
 /** The socket file the distribution's own package uses: RHEL-family keeps it under /var/lib/mysql. */

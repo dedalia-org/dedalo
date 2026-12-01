@@ -581,6 +581,7 @@ function mariadbItems(env: Env, install: (packages: string) => string): Compared
     v2Configured: declared?.apiConfig.v2?.exists === true,
     v1Pending: layout?.v1 != null && declared?.apiConfig.v1?.exists !== true,
     v1OverNetwork: env.answers.get('api_config.v1_db_transport') === 'tcp',
+    configuredHere: env.ctx.account?.configuredHere === true,
   });
   if (missing === null) return [];
   if (env.answers.get(MARIADB_ITEM) === MARIADB_ELSEWHERE) {
@@ -588,7 +589,29 @@ function mariadbItems(env: Env, install: (packages: string) => string): Compared
   }
   const elsewhere = `a MariaDB that is reachable elsewhere instead (another machine, a container, a socket file or a port of its own): run init again with --decide ${MARIADB_ITEM}=${MARIADB_ELSEWHERE}, and it asks where — its socket file, or its host and port. The answer is remembered`;
   const { title, found, command } = missing === 'absent' ? mariadbAbsent(install) : mariadbStopped(facts.mariadb.serverUnit ?? MARIADB_UNIT);
-  return [blocked(MARIADB_ITEM, 'host', title, [found, elsewhere], [command], { options: [BY_HAND_ONLY_STOP, MARIADB_ELSEWHERE_OPTION] })];
+  // C11 S3#1: an instance already configured against this MariaDB is not "already right" while it
+  // is gone — said as such, beside what was measured of the server itself.
+  const configured = env.ctx.account?.configuredHere === true ? [MARIADB_CONFIGURED_FACT] : [];
+  return [blocked(MARIADB_ITEM, 'host', title, [found, ...configured, elsewhere], [command], { options: [BY_HAND_ONLY_STOP, MARIADB_ELSEWHERE_OPTION], why: mariadbWhy(missing, configured.length > 0) })];
+}
+
+/** Said when an API configuration file on this server reads from this machine's MariaDB (run.ts configuredHere). */
+export const MARIADB_CONFIGURED_FACT =
+  "the public APIs' configuration on this server reads from this machine's MariaDB (its socket file, or this machine's address): until MariaDB runs here, they cannot answer — API v2's health check answers 503";
+
+/**
+ * WHY, by what was measured (C10 F8, C11 S3#2): a MariaDB that is installed and stopped is never
+ * explained as one to install. item_text.ts WHY['host.mariadb'] is the absent, not-configured case.
+ */
+function mariadbWhy(missing: 'absent' | 'stopped', configured: boolean): string | undefined {
+  if (missing === 'absent') {
+    return configured
+      ? 'the public APIs of this instance are configured to read the published data from a MariaDB of this server, and none is installed now: until there is one, they cannot answer. Installing a database server is yours to do: init installs none'
+      : whyOf(MARIADB_ITEM);
+  }
+  return configured
+    ? 'the public APIs of this instance read the published data from the MariaDB of this server, which is installed and not running: until it runs again, they cannot answer. Starting it is yours to do: init never runs a database server'
+    : 'the public APIs read the published data from MariaDB, and the one of this server is installed and not running. Starting it is yours to do: init never runs a database server. Once it runs, init creates the databases and the read-only account of the public APIs itself';
 }
 
 interface MariadbStop {

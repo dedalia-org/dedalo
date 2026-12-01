@@ -152,7 +152,12 @@ describe('judgeProbe: ok, or what is wrong AND what to do', () => {
 		);
 		const health = judgeProbe(byId('v2.health'), answered(503, 'application/json'), CTX);
 		expect(health.problem).toBe('API v2 runs but cannot read one of its databases');
-		expect(health.fix).toContain('GRANT SELECT');
+		// C11 S3#1: never a typed password or printed statements init may not have made.
+		expect(health.fix).toBe(
+			`the line about the MariaDB account below says what MariaDB answered when init asked as that account; API v2's log names the database it cannot read: journalctl -u ${LAYOUT.v2.unit} -n 50`,
+		);
+		expect(health.fix).not.toContain('typed here');
+		expect(health.fix).not.toContain('init printed');
 		expect(judgeProbe(byId('v2.docs'), answered(500), CTX)).toMatchObject({
 			status: 'HTTP 500',
 			fix: `read its log: journalctl -u ${LAYOUT.v2.unit} -n 50`,

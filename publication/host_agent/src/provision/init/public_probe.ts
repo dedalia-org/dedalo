@@ -180,7 +180,10 @@ function serverError(entry: PublicUrl, status: number, ctx: ProbeContext): Probe
 		return wrong(
 			named,
 			'API v2 runs but cannot read one of its databases',
-			'check that the MariaDB account exists with the password typed here and may read each database (the CREATE USER and GRANT SELECT statements init printed)',
+			// C11 S3#1: never "the password typed here" / "the statements init printed" — init may have
+			// created the account itself, and MariaDB may be what is down. The account line below
+			// says what MariaDB answered when init asked as that account; the log names the database.
+			`the line about the MariaDB account below says what MariaDB answered when init asked as that account; API v2's log names the database it cannot read: journalctl -u ${apiUnit(entry, ctx)} -n 50`,
 		);
 	}
 	if (status === 502 || status === 503 || status === 504) {

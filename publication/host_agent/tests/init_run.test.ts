@@ -3144,6 +3144,49 @@ describe('init creates the databases and the read-only account itself, where it 
     expect(w.out.join('\n')).not.toContain(GENERATED);
   });
 
+  // C11 S3#1 (Ubuntu 26): a converged host whose MariaDB was STOPPED exited 0 "everything is already
+  // right" while API v2's health answered 503, and blamed the account ("the password typed here",
+  // "the statements init printed") — init had created it, nobody typed a password. The APIs'
+  // configuration on this server reads from this machine's MariaDB: measured, it is the same
+  // prerequisite as a first run's — said with its cause and its command, never "already right".
+  test('C11 S3#1: the converged host with MariaDB stopped — not "already right": MariaDB is not running, the start command, the Why of a stopped server', async () => {
+    const w = adminHost();
+    operate(w);
+    expect(await init(w, firstRun(w, DRAFTED))).toBe(EXIT.OK);
+    for (const path of [...w.host.entries.keys()]) if (path.endsWith('.sock') && path.includes('mysql')) w.host.entries.delete(path);
+    w.host.mariadbModel = null;
+    w.host.unitProps.set('mariadb', { LoadState: 'loaded', ActiveState: 'inactive' });
+    w.out.length = 0;
+    w.err.length = 0;
+    rerunMode(w);
+    const second = scriptedPrompter({});
+    w.prompter = second;
+    expect(await init(w, ['test'])).toBe(EXIT.REFUSED);
+    expect(questions(second)).toEqual([]);
+    const all = [...w.out, ...w.err].join('\n');
+    expect(all).not.toContain('everything is already right');
+    expect(all).not.toContain('the password typed here');
+    expect(all).not.toContain('Nothing is wrong with the install');
+    expect(all).toContain('MariaDB is not running on this server');
+    expect(all).toContain("the public APIs' configuration on this server reads from this machine's MariaDB");
+    expect(all).toContain('$ systemctl enable --now mariadb');
+    // C11 S3#2 (C10 F8): the Why of a stopped server is never the one of a server to install.
+    expect(all).not.toContain('Installing a database server is yours to do');
+    expect(all).toContain('which is installed and not running: until it runs again, they cannot answer');
+    expect(w.err.filter(line => line.startsWith('then re-run: '))).toHaveLength(1);
+  });
+
+  test('C11 S3#1 control: the same converged host with MariaDB RUNNING is already right', async () => {
+    const w = adminHost();
+    operate(w);
+    expect(await init(w, firstRun(w, DRAFTED))).toBe(EXIT.OK);
+    w.out.length = 0;
+    rerunMode(w);
+    w.prompter = scriptedPrompter({ interactive: false });
+    expect(await init(w, ['test', '--yes'])).toBe(EXIT.OK);
+    expect(w.out.join('\n')).not.toContain('MariaDB is not running');
+  });
+
   // C10 S2/S3 F1 (Debian 13, Ubuntu 26), END TO END on the modelled working directory: each run
   // starts IN install.sh's stage, and a converging run REMOVES it (cleanupAfterSuccess) before its
   // last screen. The re-run's read of v2.env (pinned: its grandparent is the agent's) failed there
@@ -4101,7 +4144,6 @@ describe('P4: the last screen — the end is proved from outside', () => {
     test('the account does not exist yet / MariaDB does not answer / no client: a NOTE, never a block', async () => {
       for (const [result, reason] of [
         [{ code: 1, stdout: '', stderr: "ERROR 1045 (28000): Access denied for user 'web_user'@'localhost' (using password: YES)" }, 'MariaDB refused the account: it does not exist yet, or its password is not the one typed here'],
-        [{ code: 1, stdout: '', stderr: "ERROR 2002 (HY000): Can't connect to local server through socket" }, 'MariaDB does not answer where the API configuration says it is'],
         [{ code: 127, stdout: '', stderr: 'no MariaDB client' }, 'this server has no MariaDB command-line client (mariadb), so the check did not run'],
       ] as const) {
         const w = localMariadb();
@@ -4112,6 +4154,18 @@ describe('P4: the last screen — the end is proved from outside', () => {
         expect(w.out.join('\n')).not.toContain('Access denied');
         expect(everywhere(w)).not.toContain(PASSWORD);
       }
+    });
+
+    // C11 S3#1: MariaDB NOT REACHED (it stopped after the run looked) — nothing was asked of the
+    // account, so nothing is said of it ("once the account exists" of an account that exists); the
+    // account connects here, so the start command is this server's.
+    test('MariaDB not reached at the last screen: no "nothing is wrong" / "once the account exists" — MariaDB is not running there, the start command', async () => {
+      const w = localMariadb();
+      w.host.grantsResult = { code: 1, stdout: '', stderr: "ERROR 2002 (HY000): Can't connect to local server through socket" };
+      await converged(w);
+      expect(w.out).toContain('the MariaDB account web_user was not checked: MariaDB does not answer where the API configuration says it is, so nothing was asked of the account — MariaDB is not running there, or cannot be reached. Start it — systemctl start mariadb — then run init again: it checks the account then.');
+      expect(w.out.join('\n')).not.toContain('Nothing is wrong with the install');
+      expect(w.out.join('\n')).not.toContain('once the account exists');
     });
 
     test('a different account for v1 is checked too — and again by a run that writes no API configuration (C8 S1 F4: read from the files on this server)', async () => {
@@ -4746,6 +4800,9 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
     expect(await init(w, firstRun(w))).toBe(EXIT.REFUSED);
     const all = [...w.out, ...w.err].join('\n');
     expect(all).toContain('MariaDB is not running on this server');
+    // C11 S3#2 (C10 F8 STILL): installed and stopped is never explained as a server to install.
+    expect(all).not.toContain('Installing a database server is yours to do');
+    expect(all).toContain('the one of this server is installed and not running. Starting it is yours to do');
     expect(all).not.toContain('Over TCP (host and port) (recommended)');
     expect(all).not.toContain('let v1 reach MariaDB over TCP');
     expect(all).not.toMatch(/init asks about: [^\n]*how v1 reaches MariaDB/);

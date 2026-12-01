@@ -53,6 +53,7 @@ import {
 	MARIADB_DOOR_GRAMMARS,
 	MARIADB_HOST_PART,
 } from '../exec_contract';
+import { MARIADB_UNIT } from './constants';
 import type { MariadbAccountRow, MariadbAdmin } from './types';
 
 /** One `GRANT … ON … TO …` line, as far as it is read. */
@@ -359,8 +360,14 @@ export function grantExcess(parsed: ParsedGrants, wanted: readonly string[]): Gr
 export type GrantsVerdict =
 	| { readonly kind: 'read_only' }
 	| { readonly kind: 'excess'; readonly excess: readonly GrantExcess[] }
-	/** Not checked: why, in words, and what to do. Never a failure of the install. */
-	| { readonly kind: 'note'; readonly reason: string };
+	/**
+	 * Not checked: why, in words, and what to do. `notReached`: MariaDB itself was not reached
+	 * (MARIADB_NOT_REACHED) — nothing was asked of the account, so nothing is said of it (C11 S3#1:
+	 * "once the account exists" of an account that exists, on a stopped MariaDB); `here`: the
+	 * account connects to this machine (its socket file, or localhost), so the start command is this
+	 * server's.
+	 */
+	| { readonly kind: 'note'; readonly reason: string; readonly notReached?: true; readonly here?: boolean };
 
 /**
  * The client's errors that say MariaDB was NOT REACHED — nothing was sent to it, nothing refused
@@ -399,7 +406,11 @@ function notAnswered(result: ExecResult): string {
 
 /** The verdict of one `SHOW GRANTS` answer, for an account meant to read `wanted` only. */
 export function judgeGrants(result: ExecResult, wanted: readonly string[]): GrantsVerdict {
-	if (result.code !== 0) return { kind: 'note', reason: notAnswered(result) };
+	if (result.code !== 0) {
+		const error = clientError(result.stderr);
+		const notReached = error !== null && (MARIADB_NOT_REACHED as readonly number[]).includes(error);
+		return notReached ? { kind: 'note', reason: notAnswered(result), notReached: true } : { kind: 'note', reason: notAnswered(result) };
+	}
 	const parsed = parseGrants(result.stdout);
 	const excess = grantExcess(parsed, wanted);
 	if (excess.length > 0) return { kind: 'excess', excess };
@@ -419,6 +430,12 @@ export const SHOW_GRANTS_BY_HAND = 'SHOW GRANTS FOR CURRENT_USER;';
 export function grantsLines(user: string, verdict: GrantsVerdict): string[] {
 	if (verdict.kind === 'read_only')
 		return [`the MariaDB account ${user} can only read (SELECT): as it should be`];
+	if (verdict.kind === 'note' && verdict.notReached === true) {
+		const start = verdict.here === true ? `Start it — systemctl start ${MARIADB_UNIT} — then run init again` : 'Once it answers there, run init again';
+		return [
+			`the MariaDB account ${user} was not checked: ${verdict.reason}, so nothing was asked of the account — MariaDB is not running there, or cannot be reached. ${start}: it checks the account then.`,
+		];
+	}
 	if (verdict.kind === 'note') {
 		return [
 			`the MariaDB account ${user} was not checked: ${verdict.reason}. Nothing is wrong with the install; once the account exists, see what it may do by connecting as it and running`,

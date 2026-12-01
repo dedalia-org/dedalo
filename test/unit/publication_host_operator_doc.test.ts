@@ -396,6 +396,14 @@ describe('the guided install (provision init) states what the code does', () => 
 	// C11 S2#3: init.md said a run that writes no API configuration "asks MariaDB nothing", while
 	// one_machine.md (and init: run.ts screenAccounts reads the files root holds) check it on every
 	// run. One statement across the pages.
+	// C11 S3#1: a converged host whose MariaDB stopped said "everything is already right". The
+	// prerequisite now holds on a re-run too (run.ts configuredHere); the page says so.
+	test('host.mariadb: a later run whose MariaDB has stopped stops too — never "already right"', () => {
+		const text = readFileSync(join(repoRoot, 'docs/install/publication_host_troubleshooting.md'), 'utf8');
+		expect(text).toMatch(/The same stop comes on a later run, when MariaDB has stopped since\./);
+		expect(text).toMatch(/never says \*everything is already right\*/);
+	});
+
 	test('the read-only check runs on EVERY run, as every page says (never "asks MariaDB nothing")', () => {
 		expect(page).not.toMatch(/writes no API configuration asks MariaDB nothing/);
 		const init = readFileSync(join(repoRoot, 'docs/install/publication_host_init.md'), 'utf8');
