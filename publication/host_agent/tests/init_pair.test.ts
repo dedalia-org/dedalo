@@ -373,6 +373,18 @@ describe('pairOneMachine (spec §6 B5 steps 4-5)', () => {
     expect(outcome.lines).toEqual([`${TAG} pairing proved`, `${TAG} added 'museum_org'`]);
   });
 
+  // C10 S1 F4 / S3 #5 (C9 F10): the REAL CLI proves the channel on the real run too (pairFromCli's
+  // onProved), so "pairing proved" was printed twice. Each fact once; a different line still relayed.
+  test('the real run\'s repeat of the proof\'s own line is relayed once; its other lines all', () => {
+    const PROVED = `${TAG} pairing proved: 'museum_org' → unix:/run/x/agent.sock (the agent published the expected fingerprint on this channel; no bearer was sent).`;
+    const r = runner([
+      { code: 0, stdout: `${PROVED}\n${TAG} --dry-run: nothing was kept (the proof's transient staging was removed).`, stderr: '' },
+      { code: 0, stdout: `${PROVED}\n${TAG} added 'museum_org'`, stderr: '' },
+    ]);
+    const outcome = pairOneMachine(INV, UNIX, r.ports);
+    expect(outcome.lines).toEqual([PROVED, `${TAG} added 'museum_org'`]);
+  });
+
   test('dryRunOnly stops after the proof — and then its closing line IS the truth, and is kept', () => {
     const r = runner([{ code: 0, stdout: `${TAG} pairing proved\n${TAG} --dry-run: nothing was kept (the proof's transient staging was removed).`, stderr: '' }]);
     const outcome = pairOneMachine(INV, UNIX, r.ports, { dryRunOnly: true });

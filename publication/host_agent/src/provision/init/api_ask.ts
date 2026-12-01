@@ -143,7 +143,7 @@ function asker(prompter: Prompter, say: (line: string) => void): Asker {
 	return {
 		say: (lines) => lines.forEach(say),
 		visible: async (question, defaultValue) => {
-			say(`Why this is asked: ${question.why}`);
+			if (prompter.keeps?.(question.label, defaultValue) !== true) say(`Why this is asked: ${question.why}`);
 			return answered(await prompter.visible(question.label, defaultValue));
 		},
 		secret: async (question) => {

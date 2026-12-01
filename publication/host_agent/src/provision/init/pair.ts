@@ -785,7 +785,9 @@ export function pairOneMachine(
       return { kind: 'refused', lines: [...collected, ...childLines(message, '', token, ports.sanitize)] };
     }
     const lines = childLines(result.stdout, result.stderr, token, ports.sanitize);
-    collected.push(...relayed(lines, { dryRun, dryRunOnly: options.dryRunOnly === true, code: result.code }));
+    // Each fact once (C10 S1 F4 / S3 #5 = C9 F10): the real pairing proves the channel again and
+    // says so in the very words of the proof before it — a line already relayed is not relayed twice.
+    collected.push(...relayed(lines, { dryRun, dryRunOnly: options.dryRunOnly === true, code: result.code }).filter(line => dryRun || !collected.includes(line)));
     if (result.code === PAIR_EXIT.ok) continue;
     const text = lines.join('\n');
     if (result.code === PAIR_EXIT.refused) {

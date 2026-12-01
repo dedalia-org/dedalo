@@ -382,6 +382,7 @@ export function keptPrompter(
 	return {
 		interactive: prompter.interactive,
 		showOnce: (lines) => prompter.showOnce(lines),
+		keeps: (label, enter) => keptValue(answers, label, enter) !== null,
 		confirm: (question) => prompter.confirm(question),
 		secret: (label) => prompter.secret(label),
 		choose: async (item) =>

@@ -4755,6 +4755,48 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
       expect(w.host.lstat(PENDING)).toBeNull();
     });
 
+    // C10 S3 #5 / S1 F4: one report, each fact once — a decision a kept answer settles is settled
+    // BEFORE the report (never "needs your decision" + "you decide" the line before "kept from"),
+    // a kept value's question says no "Why this is asked", and answering never reprints the report.
+    test('C10 S3 #5: kept answers settle before the ONE report; no "you decide" for them; no why above a kept value', async () => {
+      const w = await vhostFailedOnce();
+      const keptValues = pendingOfHost(w)?.values.map(row => row.label) ?? [];
+      // the failed run's apply never reached MariaDB in the shape of S3 run 4: the values are asked again
+      for (const file of [join(w.layout.state.apis.v2.shared, 'v2.env'), ...(w.layout.v1 === null ? [] : [join(w.layout.v1.dirs.shared, 'server_config_api.php')])]) w.host.entries.delete(file);
+      w.host.mariadbModel?.accounts.delete('museo_ro');
+      w.prompter = scriptedPrompter({ secrets: { [SECRET_PROMPTS.v1.webUserCode]: WEB_CODE } });
+      expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.OK);
+      const out = w.out;
+      expect(out.filter(line => line.startsWith('1. already right'))).toHaveLength(1);
+      const reportAt = out.findIndex(line => line.startsWith('1. already right'));
+      const keptVhost = out.findIndex(line => line.startsWith('kept from the run of ') && line.includes("add the instance's include"));
+      expect(keptVhost).toBeGreaterThan(-1);
+      expect(keptVhost).toBeLessThan(reportAt); // settled before the report
+      // the report shows the kept answer AS the answer (marked), never as a choice still to make
+      expect(out.slice(reportAt).some(line => line.startsWith('      1) Add the two lines') && line.includes('your answer'))).toBe(true);
+      expect(out.filter(line => line.startsWith('provision init: init will do') && line.includes('you decide'))).toEqual([]);
+      expect(out.join('\n')).not.toContain('the report with your answers');
+      // a kept value: said, and no "Why this is asked" for it
+      expect(keptValues.length).toBeGreaterThan(0);
+      for (const label of keptValues) {
+        const at = out.findIndex(line => line.startsWith('kept from the run of ') && line.includes(`${label}: `));
+        expect(at).toBeGreaterThan(-1);
+        expect(out[at - 1] ?? '').not.toStartWith('Why this is asked');
+      }
+    });
+
+    test('C10 S3 #5: decisions answered live — the report is printed ONCE; the answers are summed up in one line', async () => {
+      const w = campaignHost();
+      const prompter = scriptedPrompter(CAMPAIGN_OPERATOR(w));
+      w.prompter = prompter;
+      expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.OK);
+      expect(questionsOf(prompter).filter(line => line.startsWith('choose')).length).toBeGreaterThan(0); // answered live
+      expect(w.out.filter(line => line.startsWith('1. already right'))).toHaveLength(1);
+      const summary = w.out.filter(line => line.startsWith('provision init: with your answers: '));
+      expect(summary).toHaveLength(1);
+      expect(summary[0]).not.toContain('you decide');
+    });
+
     // C10 S1 F2: MariaDB stopped before the re-run — the exit-3 stop said the next run "asks about"
     // the vhost (kept: never asked) and how v1 reaches MariaDB (a socket found answers it).
     test('C10 S1 F2: a stop for MariaDB forecasts only what the next run really asks — no kept answer, no socket-only question', async () => {

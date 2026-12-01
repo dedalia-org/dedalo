@@ -1899,7 +1899,6 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     if (args.questions) return await listQuestions(world, sinks, inputs, computed, answers, observe, pending.answers);
 
     // 5. The report; the decisions; the confirmation; the secrets.
-    printReport(sinks, computed.items, answers, world.prompter.interactive);
     // ONE instant per run (C10 S1 F3, S3 #5): every answer this run keeps is stamped with it, so a
     // later run and --abort tell runs apart — never one timestamp per answer, which made one failed
     // run read as three to five.
@@ -1908,6 +1907,11 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     const collector = newCollector();
     const prompter = keptPrompter(world.prompter, pending.answers, collector, sinks.out, now);
     const unasked: Unasked = { needsAction: new Set(), auto: new Map() };
+    // The decisions an earlier run's kept answer settles are settled BEFORE the report (C10 S3 #5:
+    // the report listed them under "needs your decision" and its summary said "you decide", the
+    // line before "kept from the run of …" answered them): the report shows what will happen.
+    if (interactive) computed = await settleKept(world, inputs, computed, answers, prompter, pending.answers);
+    printReport(sinks, computed.items, answers, world.prompter.interactive);
     if (interactive) {
       const before = new Map(answers);
       computed = await askDecisions(world, inputs, computed, answers, observe, unasked, prompter);
@@ -2150,9 +2154,28 @@ function abortRun(world: InitWorld, sinks: Sinks, initDir: string): number {
 }
 
 /**
- * "the report with your answers": printed again only when the operator ANSWERED something — the
- * needs-action items init settles by itself without asking are not answers (C8 S2 F2: a stop
- * before any question printed the whole report twice).
+ * The open decisions an earlier run's kept answer settles (keptDecision: the same plan, an acting
+ * option), answered through the kept prompter — which says each on its "kept from the run of" line
+ * and collects it — and the plan recomputed with them, until none is left (a recompute may bring
+ * one more). Never one `--decide` already answered.
+ */
+async function settleKept(world: InitWorld, inputs: Inputs, computed: Computed, answers: Map<string, string>, prompter: Prompter, kept: PendingAnswers | null): Promise<Computed> {
+  let current = computed;
+  for (;;) {
+    const next = current.items.find(item => item.list === 'decision' && !answers.has(item.id) && keptDecision(kept, item) !== null);
+    if (next === undefined) return current;
+    const option = await prompter.choose(next);
+    if (option === null) return current;
+    answers.set(next.id, option);
+    current = compute(world, inputs, current.facts, answers);
+  }
+}
+
+/**
+ * After answering: the summary with the answers, ONCE — never the whole report again (C10 S3 #5:
+ * 546 lines, the report twice; each fact once). Only when the operator ANSWERED something now:
+ * the needs-action items init settles by itself and the kept answers (said on their own lines,
+ * before the report) are not.
  */
 function reprintWithAnswers(sinks: Sinks, items: readonly Item[], answers: ReadonlyMap<string, string>, before: ReadonlyMap<string, string>, unasked: Unasked, keptAnswers: PendingAnswers | null): void {
   // An answer KEPT from an earlier run was not given now (C9 S4 F7: the report printed twice when
@@ -2163,8 +2186,7 @@ function reprintWithAnswers(sinks: Sinks, items: readonly Item[], answers: Reado
   };
   const given = [...answers.keys()].filter(id => !before.has(id) && !unasked.needsAction.has(id) && !keptNow(id));
   if (given.length === 0) return;
-  sinks.out('provision init: the report with your answers:');
-  printReport(sinks, items, answers, true);
+  sinks.out(`provision init: with your answers: ${leftLine(items, true, answers, notDoneThisRun(items, answers))}`);
 }
 
 interface StopFacts {

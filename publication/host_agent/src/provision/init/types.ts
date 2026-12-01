@@ -763,6 +763,12 @@ export interface Prompter {
    * shows nothing.
    */
   showOnce(lines: readonly string[]): void;
+  /**
+   * True when `visible(label, defaultValue)` will be answered WITHOUT asking (a kept answer:
+   * answers_pending.ts keptPrompter) — then the question's "Why this is asked" is not said (C10 S3
+   * #5: the paragraph stood above a question that was not asked). Absent: every question is asked.
+   */
+  keeps?(label: string, defaultValue: string | null): boolean;
 }
 
 /* ── the I/O doors (init/host_io.ts, spec §2.2) ──────────────────────────────────────── */
