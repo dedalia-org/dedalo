@@ -90,8 +90,8 @@ three behaviours layered on top of that plain string storage:
       8 passes, 4 lanes) or one the engine cannot parse: the login answers it
       as a wrong password and counts it against the throttle;
     - a stored hash inside the ceiling but not at the engine's parameters (a
-      PHP-era `t=4` hash, an older runtime's `t=2`) is rewritten at the
-      account's next successful login.
+      `t=4` hash from an earlier Dédalo version, an older runtime's `t=2`) is
+      rewritten at the account's next successful login.
 
 **Why it exists.** Dédalo needs to authenticate users without ever holding a
 recoverable copy of their password. This component is the credential field:

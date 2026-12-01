@@ -11,5 +11,5 @@ login attempts for that account could then stall or crash the server for everyon
 the server's choice: saving or restoring a hash with any other settings is refused (the save names
 the rule `hash_parameters`), a login never checks a stored hash above a fixed ceiling (it answers
 as a wrong password and counts against the login throttle), and an older hash within the ceiling —
-for example one carried over from the PHP version — is rewritten with the current settings at the
+for example one created by an earlier Dédalo version (t=4) — is rewritten with the current settings at the
 account's next successful login. See [the password component](./core/components/component_password.md).
