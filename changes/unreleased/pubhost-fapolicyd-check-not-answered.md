@@ -26,5 +26,6 @@ to run again, saying why, until that is done.
 Once the setup step has started, an interruption reaches the setup step itself. When the setup
 step ends, however it ends, the installer checks rules.d: if the rule (or the copy of the file it
 replaced) is still there and the setup step did not say it keeps it on purpose, the installer puts
-rules.d back as it was and says so. When the setup step keeps it on purpose (another run of the same
+rules.d back as it was and says so. If it cannot confirm that, the run ends with status 3 even when
+the setup step itself succeeded. When the setup step keeps it on purpose (another run of the same
 instance is using it), the installer prints the setup step's reason and leaves it.

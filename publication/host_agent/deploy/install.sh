@@ -646,32 +646,45 @@ staged_handover() {
     "$_bun" $BUN_HANDOVER_FLAGS --config="$_bunfig" "$_entry" init "$_instance" "$@"
   _init_status=$?
   _noted=${STAGED_NOTED:+, SIG$STAGED_NOTED noted}
+  _undo_status=0
+  staged_handover_settle
+  trap - EXIT INT TERM HUP
+  [ -z "$STAGED_NOTED" ] || kill -s "$STAGED_NOTED" $$
+  # an undo NOT confirmed is never a success, whatever init's status (its line says what is left)
+  [ "$_undo_status" -eq 0 ] || exit 3
+  exit "$_init_status"
+}
+
+# staged_handover_settle: after init returned (staged_handover) — what is THERE decides, the undo's
+# status in _undo_status (1: NOT confirmed).
+staged_handover_settle() {
   if [ -e "$_handover" ] || [ -L "$_handover" ]; then
     rm -f "$_handover"
-    staged_rules_undo
+    staged_rules_undo || _undo_status=1
     printf 'install.sh: init did not start (status %s%s) %s. %s\n' "$_init_status" "$_noted" "$STAGED_FILE_SAID" "$UNDO_SAID" >&2
   elif [ -f "$_kept_verdict" ] && [ ! -L "$_kept_verdict" ]; then
     # init's deliberate keep (another run of this instance holds its lock and may run by the file):
-    # the rule is no longer this run's — said with init's reason; this run's copy of an earlier file
-    # is never put back over it
+    # the rule is no longer this run's — said with init's reason (control bytes dropped: it reaches
+    # the operator's terminal); this run's copy of an earlier file is never put back over it
     _kept_reason=$(head -n 1 "$_kept_verdict" 2>/dev/null | LC_ALL=C tr -d '\000-\037\177')
     printf 'install.sh: init kept %s (%s): %s\n' "$STAGED_RULES" "$INIT_RULE_KEPT_NAME" "${_kept_reason:-no reason given}" >&2
     staged_window off
     STAGED_RULES=
     rm -f "$STAGED_KEPT"
-  elif [ -e "$STAGED_RULES" ] || [ -L "$STAGED_RULES" ] || [ -e "$STAGED_KEPT" ] || [ -L "$STAGED_KEPT" ]; then
-    # init started and did not keep it, yet this run's rule (or the copy of what it replaced) is
-    # still there: init did not clean up — undone here
-    staged_rules_undo
+  elif [ -e "$STAGED_RULES" ] || [ -L "$STAGED_RULES" ]; then
+    # init started and did not keep it, yet this run's rule is still there: init did not clean up
+    staged_rules_undo || _undo_status=1
     printf 'install.sh: init ended (status %s%s) without keeping %s (no %s from init): %s\n' "$_init_status" "$_noted" "$_undo_file" "$INIT_RULE_KEPT_NAME" "$UNDO_SAID" >&2
+  elif [ -e "$STAGED_KEPT" ] || [ -L "$STAGED_KEPT" ]; then
+    # init withdrew its rule (as it should); an earlier file of that name was there before this
+    # run: this run's copy of it is put back
+    staged_rules_undo || _undo_status=1
+    printf 'install.sh: init withdrew its rule (status %s%s); the earlier %s: %s\n' "$_init_status" "$_noted" "$_undo_file" "$UNDO_SAID" >&2
   else
     # init withdrew it: nothing of this run is left in rules.d
     staged_window off
     STAGED_RULES=
   fi
-  trap - EXIT INT TERM HUP
-  [ -z "$STAGED_NOTED" ] || kill -s "$STAGED_NOTED" $$
-  exit "$_init_status"
 }
 
 # staged_rules_undo: put STAGED_RULES back as it was before this run (removed, or this run's copy

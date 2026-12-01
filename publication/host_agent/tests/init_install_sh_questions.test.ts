@@ -92,7 +92,7 @@ function snapshot(root: string): string[] {
  * files at the last restart) and whether fapolicyd runs; a source checkout, an offline Bun archive
  * whose `bun` is the stand-in init, and a draft.
  */
-function host(opts: { readonly fapolicyd: boolean; readonly fagenrules?: 'reloads' | 'late' | 'missing' | 'fails' | 'ignored' | 'once' | 'onceThenIgnored'; readonly restartFails?: boolean; readonly restartHangs?: boolean; readonly probeHangsAfterInit?: boolean; readonly initExit?: number; readonly hang?: boolean; readonly meanwhile?: (base: string) => string; readonly takesHandover?: boolean; readonly vanish?: boolean; readonly rule?: 'withdraws' | 'keeps' | 'leaves'; readonly staleVerdict?: boolean; readonly realInit?: { readonly entry: string; readonly preload: string } }) {
+function host(opts: { readonly fapolicyd: boolean; readonly fagenrules?: 'reloads' | 'late' | 'missing' | 'fails' | 'ignored' | 'once' | 'onceThenIgnored'; readonly restartFails?: boolean; readonly restartOnce?: boolean; readonly restartHangs?: boolean; readonly probeHangsAfterInit?: boolean; readonly initExit?: number; readonly hang?: boolean; readonly meanwhile?: (base: string) => string; readonly takesHandover?: boolean; readonly vanish?: boolean; readonly rule?: 'withdraws' | 'keeps' | 'keepsLinked' | 'keepsNoisy' | 'leaves'; readonly staleVerdict?: boolean; readonly realInit?: { readonly entry: string; readonly preload: string } }) {
   const root = fresh('host');
   const base = join(root, 'init_base');
   const rules = join(root, 'rules.d');
@@ -103,6 +103,9 @@ function host(opts: { readonly fapolicyd: boolean; readonly fagenrules?: 'reload
     ? `echo 'restart hangs' >> '${log}'; exec sleep 600`
     : opts.restartFails === true
       ? `echo 'restart failed' >> '${log}'; exit 1`
+      : opts.restartOnce === true
+        // restartOnce: the gate's restart works; every later one fails (an undo NOT confirmed)
+        ? `if [ -e '${root}/restarted_once' ]; then echo 'restart failed' >> '${log}'; exit 1; fi; : > '${root}/restarted_once'; echo restarted >> '${log}'; for _r in '${rules}'/*; do [ -e "$_r" ] || continue; printf '%s\\n' "\${_r##*/}"; cat "$_r"; done > '${loaded}'`
       : `echo restarted >> '${log}'; for _r in '${rules}'/*; do [ -e "$_r" ] || continue; printf '%s\\n' "\${_r##*/}"; cat "$_r"; done > '${loaded}'`;
   writeFileSync(join(root, 'systemctl'), `#!/bin/sh\n[ "$*" = 'try-restart fapolicyd' ] || exit 2\n${restart}\n`, { mode: 0o755 });
   writeFileSync(join(rules, '10-languages.rules'), 'deny perm=any all : ftype=text/x-java\n');
@@ -133,6 +136,10 @@ function host(opts: { readonly fapolicyd: boolean; readonly fagenrules?: 'reload
   const ruleEnd = {
     withdraws: `rm -f '${rules}'/40-dedalo-pubhost-init-*.rules; '${root}/systemctl' try-restart fapolicyd`,
     keeps: `printf 'another run of this instance holds its lock and may run by it\\n' > ./${INIT_RULE_KEPT_NAME}`,
+    // a verdict that is a symbolic link (to a file holding a reason): not init's verdict
+    keepsLinked: `printf 'a reason elsewhere\\n' > '${root}/elsewhere'; ln -s '${root}/elsewhere' ./${INIT_RULE_KEPT_NAME}`,
+    // a reason carrying terminal control bytes (ESC sequence, BEL, DEL)
+    keepsNoisy: `printf 'held \\033[31mby\\007 another\\177 run\\n' > ./${INIT_RULE_KEPT_NAME}`,
     leaves: '',
   }[opts.rule ?? 'leaves'];
   const real = opts.realInit === undefined
@@ -146,6 +153,7 @@ exec '${process.execPath}' "$@"
 ${probe}${real}${opts.takesHandover === false ? '' : `rm -f ./${INIT_HANDOVER_NAME}
 `}: > '${root}/init_ran'
 printf 'init HOME=%s cwd=%s argv=%s\\n' "$HOME" "$(pwd -P)" "$*" >> '${log}'
+[ -e ./${INIT_RULE_KEPT_NAME} ] && echo 'verdict seen by init' >> '${log}'
 env | LC_ALL=C sort > '${root}/init.env'
 ${opts.meanwhile?.(base) ?? ''}
 case "$HOME" in '${root}'/*) mkdir -p "$HOME/.bun/install/cache" && printf 'cache' > "$HOME/.bun/install/cache/x.ts" ;; esac
@@ -199,7 +207,7 @@ exit ${opts.initExit ?? 0}
       once: [`fagenrules() { if [ -e '${root}/loaded_once' ]; then echo 'fagenrules failed' >> '${log}'; return 1; fi; : > '${root}/loaded_once'; echo reloaded >> '${log}'; fapolicyd_read_rules; }`],
       onceThenIgnored: [`fagenrules() { if [ -e '${root}/loaded_once' ]; then echo 'fagenrules ignored' >> '${log}'; return 0; fi; : > '${root}/loaded_once'; echo reloaded >> '${log}'; fapolicyd_read_rules; }`],
     } as const)[opts.fagenrules ?? 'reloads'],
-    ...(opts.probeHangsAfterInit === true ? [] : [`fapolicyd_reads() { grep -Fq "allow perm=open dir=$(dirname "$1")/ : all" '${loaded}' || return 1; ${opts.vanish === true ? 'rm -f "$1"; ' : ''}${opts.staleVerdict === true ? `printf 'kept by an earlier init\\n' > "$STAGE/${INIT_RULE_KEPT_NAME}"; echo 'stale verdict planted' >> '${log}'; ` : ''}}`]),
+    ...(opts.probeHangsAfterInit === true ? [] : [`fapolicyd_reads() { grep -Fq "allow perm=open dir=$(dirname "$1")/ : all" '${loaded}' || return 1; ${opts.vanish === true ? 'rm -f "$1"; ' : ''}${opts.staleVerdict === true ? `printf 'kept by an earlier init\\n' > "$STAGE/${INIT_RULE_KEPT_NAME}" && echo 'stale verdict planted' >> '${log}'; ` : ''}}`]),
     `FAPOLICYD_RULES_DIR='${rules}'`,
   ].join('\n');
   const state = (instance: string) => join(base, instance);
@@ -903,6 +911,14 @@ describe('install.sh stopped at its confirmation leaves nothing it made (C10 S3 
   // trapped signal interrupts — bash restarts its own `read`, and the question waited on): the
   // answer's read must end at the signal whatever /bin/sh is. TERM (a service stop) and HUP (a
   // dropped session) are stops like Ctrl-C (review5 #5).
+  // NOT DETERMINISTIC for one fix (review f0931a3ea7 #2/#6), said here as the gap it is: install.sh
+  // prints the question FROM the reader child, so a signal sent once the question shows always finds
+  // the reader. The reverted order (printf in the shell, then fork the reader) loses a signal that
+  // lands between the shell's printf and the child's reset of its trapped signals — measured on
+  // bash 3.2 (2026-12-01): 1 run of these legs in 24 hung; with the fix 60 of 60 passed. That window
+  // is inside fork(): no stand-in can widen it (main pins PATH, and a delay in the shell runs the
+  // pending trap at once), so these legs catch a revert only by that rate. Re-measure by looping
+  // `bun test … -t 'at the source question'`.
   for (const [stop, signal, status] of [['Ctrl-C', 'SIGINT', 130], ['TERM', 'SIGTERM', 143], ['HUP', 'SIGHUP', 129]] as const) {
     test.if(HAS_BASH)(`${stop} at the source question (bash; skipped without /bin/bash): stopped, said with the re-run command, nothing left, status ${status}`, async () => {
       const h = host({ fapolicyd: false });
@@ -957,6 +973,7 @@ describe('install.sh leaves no staged fapolicyd rule behind init unless init kee
   const notStarted = (err: string) => err.split('\n').filter(line => line.startsWith('install.sh: init did not start'));
   const notKept = (err: string) => err.split('\n').filter(line => line.startsWith('install.sh: init ended ('));
   const kept = (err: string) => err.split('\n').filter(line => line.startsWith('install.sh: init kept '));
+  const withdrew = (err: string) => err.split('\n').filter(line => line.startsWith('install.sh: init withdrew its rule '));
   /** An earlier run's file of that name, read by fapolicyd: what this run's copy must put back. */
   const earlier = (h: ReturnType<typeof host>) => {
     writeFileSync(join(h.rules, RULE), EARLIER);
@@ -980,6 +997,16 @@ describe('install.sh leaves no staged fapolicyd rule behind init unless init kee
     expect(ruleState(h)).toEqual(before);
     expect(notStarted(run.err)).toEqual([`install.sh: init did not start (status 127) with ${join(h.rules, RULE)} written. ${join(h.rules, RULE)} was removed again, and fapolicyd restarted to read rules.d without this run's rule`]);
     expect(existsSync(join(h.state('museo'), STAGE_DIR_NAME, INIT_HANDOVER_NAME))).toBe(false);
+  });
+
+  test('init never started and the undo is NOT confirmed (fapolicyd does not reread): said, the run ends 3', () => {
+    const h = host({ fapolicyd: true, vanish: true, restartOnce: true });
+    const digest = digestOf(h, 'museo');
+    const run = h.run('museo', '--source-digest', digest, '--', '--dry-run');
+    expect(run.code, run.err).toBe(3);
+    expect(notStarted(run.err)).toHaveLength(1);
+    expect(notStarted(run.err)[0]).toContain('(status 127)');
+    expect(notStarted(run.err)[0]).toContain('NOT confirmed');
   });
 
   test("an earlier run's file, init never started: put back byte for byte from what this run kept", () => {
@@ -1038,9 +1065,27 @@ describe('install.sh leaves no staged fapolicyd rule behind init unless init kee
     const run = h.run('museo', '--source-digest', digest, '--', '--dry-run');
     expect(run.code, run.err).toBe(0);
     expect(ruleState(h)).toEqual(before);
-    expect(notKept(run.err)).toHaveLength(1);
-    expect(notKept(run.err)[0]).toContain('was put back as it was');
+    expect(notKept(run.err)).toEqual([]); // init did withdraw it: never said as "without keeping"
+    expect(withdrew(run.err)).toEqual([`install.sh: init withdrew its rule (status 0); the earlier ${join(h.rules, RULE)}: ${join(h.rules, RULE)} was put back as it was, and fapolicyd restarted to read rules.d without this run's rule`]);
   });
+
+  // review f0931a3ea7 #3: an undo that is NOT confirmed is never a success — init's 0 or not
+  for (const [what, opts, withEarlier] of [
+    ['init left the rule', { rule: 'leaves' }, false],
+    ["init withdrew it, the earlier file's put-back", { rule: 'withdraws' }, true],
+  ] as const) {
+    test(`${what}, the undo NOT confirmed (fapolicyd does not reread): the line says so, the run ends 3 though init's status is 0`, () => {
+      const h = host({ fapolicyd: true, restartOnce: true, ...opts });
+      if (withEarlier) earlier(h);
+      const digest = digestOf(h, 'museo');
+      const run = h.run('museo', '--source-digest', digest, '--', '--dry-run');
+      expect(run.code, run.err).toBe(3);
+      const lines = withEarlier ? withdrew(run.err) : notKept(run.err);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain('(status 0)');
+      expect(lines[0]).toContain('NOT confirmed');
+    });
+  }
 
   // the verdict (init/run.ts: another run holds the instance lock at init's way out and may run by
   // the file): the rule is init's — kept, said with init's reason, no earlier copy put back over it
@@ -1059,13 +1104,37 @@ describe('install.sh leaves no staged fapolicyd rule behind init unless init kee
     });
   }
 
+  test("init's verdict as a symbolic link is not a verdict: the rule undone, nothing said as kept", () => {
+    const h = host({ fapolicyd: true, rule: 'keepsLinked' });
+    const before = ruleState(h);
+    const digest = digestOf(h, 'museo');
+    const run = h.run('museo', '--source-digest', digest, '--', '--dry-run');
+    expect(run.code, run.err).toBe(0);
+    expect(lstatSync(join(h.state('museo'), STAGE_DIR_NAME, INIT_RULE_KEPT_NAME)).isSymbolicLink()).toBe(true); // planted
+    expect(kept(run.err)).toEqual([]);
+    expect(run.err).not.toContain('a reason elsewhere');
+    expect(notKept(run.err)).toHaveLength(1);
+    expect(ruleState(h)).toEqual(before);
+  });
+
+  test("init's reason reaches the terminal without its control bytes", () => {
+    const h = host({ fapolicyd: true, rule: 'keepsNoisy' });
+    const digest = digestOf(h, 'museo');
+    const run = h.run('museo', '--source-digest', digest, '--', '--dry-run');
+    expect(run.code, run.err).toBe(0);
+    expect(kept(run.err)).toEqual([`install.sh: init kept ${join(h.rules, RULE)} (${INIT_RULE_KEPT_NAME}): held [31mby another run`]);
+    const control = [...run.err].filter(char => char !== '\n' && (char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f));
+    expect(control).toEqual([]);
+  });
+
   test("a verdict a PREVIOUS init left in the stage is not this init's: removed before init starts, the rule undone", () => {
     const h = host({ fapolicyd: true, rule: 'leaves', staleVerdict: true });
     const before = ruleState(h);
     const digest = digestOf(h, 'museo');
     const run = h.run('museo', '--source-digest', digest, '--', '--dry-run');
     expect(run.code, run.err).toBe(0);
-    expect(h.said()).toContain('stale verdict planted');
+    expect(h.said()).toContain('stale verdict planted'); // the plant succeeded…
+    expect(h.said()).not.toContain('verdict seen by init'); // …and was gone before init started
     expect(kept(run.err)).toEqual([]);
     expect(notKept(run.err)).toHaveLength(1);
     expect(ruleState(h)).toEqual(before);
@@ -1148,8 +1217,7 @@ describe('install.sh leaves no staged fapolicyd rule behind init unless init kee
 // so a start that took the mark and then dies (a TERM/HUP) or ends early (USAGE, a refusal) is
 // measured whatever init's own order and handlers are: install.sh's backstop alone leaves rules.d as
 // before. A preload stalls the process right after it removed the mark (the window in which a signal
-// finds init started and not cleaned up); an init that never takes it (the guards refuse first, as
-// they do off a root host) just ends — rules.d as before all the same.
+// finds init started and not cleaned up).
 describe('install.sh under the REAL init: no staged rule outlives the run (review5 S2)', () => {
   const RULE = '40-dedalo-pubhost-init-museo.rules';
   const EARLIER = '# dedalo-fapolicyd-rules: pubhost-init-museo\nallow perm=execute all : dir=/elsewhere/\n';
@@ -1178,69 +1246,86 @@ describe('install.sh under the REAL init: no staged rule outlives the run (revie
     return { rules, loaded };
   };
 
-  for (const variant of ['cli.ts', 'takes at entry'] as const) {
-    const real = (dir: string, stalled: boolean) => ({ entry: variant === 'cli.ts' ? CLI : takesAtEntry(dir), preload: stalled ? stall(dir) : noPreload(dir) });
+  const ROOT = process.geteuid?.() === 0;
+  const realOf = (variant: 'cli.ts' | 'takes at entry', dir: string, stalled: boolean) => ({ entry: variant === 'cli.ts' ? CLI : takesAtEntry(dir), preload: stalled ? stall(dir) : noPreload(dir) });
+  /** The host with an earlier run's file of the rule's name, read by fapolicyd. */
+  const hostWithEarlier = (realInit: { readonly entry: string; readonly preload: string }) => {
+    const h = host({ fapolicyd: true, realInit });
+    writeFileSync(join(h.rules, RULE), EARLIER);
+    h.loadNow();
+    return h;
+  };
 
+  for (const variant of ['cli.ts', 'takes at entry'] as const) {
     test(`${variant}: an early USAGE after the start (an unknown --decide) — rules.d as before`, () => {
-      const dir = fresh('real');
-      const h = host({ fapolicyd: true, realInit: real(dir, false) });
-      writeFileSync(join(h.rules, RULE), EARLIER);
-      h.loadNow();
+      const h = hostWithEarlier(realOf(variant, fresh('real'), false));
       const before = ruleState(h);
       const digest = digestOf(h, 'museo');
       const run = h.run('museo', '--source-digest', digest, '--', '--dry-run', '--decide', 'no.such.item=x');
       expect(h.said()).toContain('real init');
       expect(run.code, run.err).toBe(2); // init's own USAGE
       expect(run.err).toContain('provision init: --decide no.such.item: no such item');
-      // the entry variant took the mark (init started, did not clean up); init's own order keeps it
-      // (or takes it: either way the backstop's line is one of the two)
-      if (variant === 'takes at entry') expect(run.err).toContain('install.sh: init ended (status 2) without keeping ');
-      else expect(run.err).toMatch(/install\.sh: init (did not start|ended) \(status 2\)/);
+      // the entry variant took the mark (started, did not clean up); init's own order (5d5736d463)
+      // takes it only past its guards, after the arguments: the mark is still there
+      expect(run.err).toContain(variant === 'takes at entry' ? 'install.sh: init ended (status 2) without keeping ' : 'install.sh: init did not start (status 2) ');
       expect(run.err.split('was put back as it was')).toHaveLength(2);
       expect(ruleState(h)).toEqual(before);
     }, 60000);
-
-    for (const [signal, status] of [['SIGTERM', 143], ['SIGHUP', 129]] as const) {
-      test(`${variant}: ${signal} to the group once init took the mark — the earlier file put back, rules.d as before`, async () => {
-        const dir = fresh('real');
-        const h = host({ fapolicyd: true, realInit: real(dir, true) });
-        writeFileSync(join(h.rules, RULE), EARLIER);
-        h.loadNow();
-        const before = ruleState(h);
-        const digest = digestOf(h, 'museo');
-        const child = h.spawn('museo', '--source-digest', digest, '--', '--dry-run');
-        try {
-          const until = Date.now() + 20000;
-          let ended = false;
-          void child.exited.then(() => {
-            ended = true;
-          });
-          while (!existsSync(join(dir, 'taken')) && !ended && Date.now() < until) await Bun.sleep(20);
-          const took = existsSync(join(dir, 'taken'));
-          // the entry variant always takes it; the real cli.ts takes it only past its guards
-          if (variant === 'takes at entry') expect(took).toBe(true);
-          if (took) process.kill(-child.pid, signal);
-          const timer = setTimeout(() => {
-            try {
-              process.kill(-child.pid, 'SIGKILL');
-            } catch {
-              // ESRCH
-            }
-          }, 15000);
-          const code = await child.exited;
-          clearTimeout(timer);
-          const err = await new Response(child.stderr).text();
-          if (took) expect(code, err).toBe(status);
-          expect(err.split('was put back as it was')).toHaveLength(2);
-          expect(ruleState(h)).toEqual(before);
-        } finally {
-          try {
-            process.kill(-child.pid, 'SIGKILL');
-          } catch {
-            // ESRCH: the group is gone
-          }
-        }
-      }, 60000);
-    }
   }
+
+  // A signal once init took the mark: the stall preload holds the process right after the take, the
+  // signal is sent to the group, the run dies of it and rules.d is as before. The REAL cli.ts takes
+  // the mark only past its guards, which refuse off root (the euid guard) — there it is measured on
+  // root only (skipped elsewhere, said in the name); off root its honest leg is the refusal below.
+  const signalAfterTake = async (variant: 'cli.ts' | 'takes at entry', signal: 'SIGTERM' | 'SIGHUP', status: number) => {
+    const dir = fresh('real');
+    const h = hostWithEarlier(realOf(variant, dir, true));
+    const before = ruleState(h);
+    const digest = digestOf(h, 'museo');
+    const child = h.spawn('museo', '--source-digest', digest, '--', '--dry-run');
+    const kill = () => {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        // ESRCH: the group is gone
+      }
+    };
+    try {
+      let ended = false;
+      void child.exited.then(() => {
+        ended = true;
+      });
+      const until = Date.now() + 20000;
+      while (!existsSync(join(dir, 'taken')) && !ended && Date.now() < until) await Bun.sleep(20);
+      expect(existsSync(join(dir, 'taken'))).toBe(true);
+      process.kill(-child.pid, signal);
+      const timer = setTimeout(kill, 15000);
+      const code = await child.exited;
+      clearTimeout(timer);
+      const err = await new Response(child.stderr).text();
+      expect(code, err).toBe(status);
+      expect(err.split('was put back as it was')).toHaveLength(2);
+      expect(ruleState(h)).toEqual(before);
+    } finally {
+      kill();
+    }
+  };
+  for (const [signal, status] of [['SIGTERM', 143], ['SIGHUP', 129]] as const) {
+    test(`takes at entry: ${signal} to the group once init took the mark — the earlier file put back, rules.d as before`, () => signalAfterTake('takes at entry', signal, status), 60000);
+    test.if(ROOT)(`cli.ts (root only; skipped off root, where init's guards refuse before the take): ${signal} to the group once init took the mark — rules.d as before`, () => signalAfterTake('cli.ts', signal, status), 60000);
+  }
+
+  test.if(!ROOT)("cli.ts off root: init's guards refuse before the take — the mark kept, no signal sent, the did-not-start undo, rules.d as before", () => {
+    const dir = fresh('real');
+    const h = hostWithEarlier(realOf('cli.ts', dir, true));
+    const before = ruleState(h);
+    const digest = digestOf(h, 'museo');
+    const run = h.run('museo', '--source-digest', digest, '--', '--dry-run');
+    expect(h.said()).toContain('real init');
+    expect(existsSync(join(dir, 'taken'))).toBe(false);
+    expect(run.code, run.err).toBe(3); // REFUSED by the guards
+    expect(run.err).toContain('install.sh: init did not start (status 3) ');
+    expect(run.err.split('was put back as it was')).toHaveLength(2);
+    expect(ruleState(h)).toEqual(before);
+  }, 60000);
 });
