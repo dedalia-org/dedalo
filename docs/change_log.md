@@ -1188,6 +1188,26 @@ Merged since the last release; these ship with the next one.
 
     `TRUSTED_PROXY_HOPS=2   # CDN + nginx` used to be read with the comment kept, so the number did not parse and the default (`1`) applied with no message: every client then shared one login throttle. Other tuning keys (`DB_POOL_MAX`, `DB_STATEMENT_TIMEOUT_MS`, `DEDALO_MEDIA_ACCESS_MODE`) failed the same way. The server now refuses to start and names the line and key. **Action:** put each comment on its own line, or quote the value if the `#` is part of it (`KEY="a # b"`). The [production tuning example](./install/production.md#tuning-env) shows the form.
 
+- **The server no longer builds the media folders at start when the media volume looks unmounted; it reports it instead.**
+
+    At every start the server checks the media folder tree and adds any folder that is
+    missing. It now does that only for a tree that is already installed, one that holds at
+    least one media type folder (`image`, `av`, `pdf`, `svg` or `3d`).
+
+    If the media root holds none of them, or does not exist, the server creates nothing and
+    writes an error to its log beginning `[media tree] boot created NOTHING`. That is what an
+    unmounted media volume looks like: its empty mount point, or the empty folder Docker
+    creates for a missing volume. Filling it would hide the problem, and a database restore
+    would then read the empty folders as "no media files" and could give new records the
+    numbers of existing files.
+
+    What to do: mount the media volume and restart the server. On a new installation, run the
+    installer, which creates the folder tree. The message says whether the root sits on the
+    same disk as its parent folder, which helps tell a missing mount from a single-disk
+    installation.
+
+    Wire contract: `WC-2026-11-30-media-tree-boot-never-from-nothing`.
+
 - **The posterframe image type setting accepts only jpg, jpeg, png or webp; any other value stops the server at start.** *(action needed)*
 
     `DEDALO_AV_POSTERFRAME_EXTENSION` names the image type of the audiovisual and 3D posterframes.
@@ -1256,6 +1276,17 @@ Merged since the last release; these ship with the next one.
     home with `--yes` must add that option
     ([`home.root`](./install/publication_host_troubleshooting.md#init-home-root)).
 
+- **A guided publication-host install that did not finish keeps your answers for the next run**
+
+    When `provision init` stopped after you had confirmed its changes (a step failed, MariaDB refused
+    a statement, the web server did not come back after a reload), the next run asked you everything
+    again: the vhost edit you had confirmed by typing `yes`, the database names, *Apply these N
+    changes?*. It now keeps those answers until the instance converges, each with a fingerprint of
+    exactly what you answered, and uses one only while its question is unchanged, saying so in a
+    line (`kept from the run of <time>: …`). A changed change is asked again; a password or v1's
+    access code is never kept; `--yes` never uses a kept answer; `-- --abort` forgets them all
+    ([details](./install/publication_host_init.md#a-run-that-did-not-finish-keeps-your-answers)).
+
 - **The publication host form explains its Layout choice and proposes the one that fits the server**
 
     **New publication host › Create a draft** offered *Layout: /home/&lt;domain&gt; | /opt and
@@ -1290,7 +1321,7 @@ Merged since the last release; these ship with the next one.
 
 - **Rebuilding the ontology recovery file keeps earlier copies and refuses a damaged ontology.**
 
-    The recovery file is what the offline ontology repair restores from, so rebuilding it can no longer destroy a good one. The file being replaced is kept (the newest three), and a build is refused, leaving the file as it was, when the current ontology looks damaged compared with the previous file: rows left out, the `dd` TLD empty, a TLD that held rows now empty, or a TLD that shrank below half. When a shrink is intended, rebuild with `accept_shrink`. Only the superuser can rebuild it. See [Maintenance area](./core/areas/area_maintenance.md).
+    The recovery file is what the offline ontology repair restores from, so rebuilding it can no longer destroy a good one. The file being replaced is kept (the newest three), and a build is refused, leaving the file as it was, when the current ontology looks damaged compared with the previous file: rows left out, the `dd` TLD empty, a TLD that held rows now empty, or a TLD that shrank below half. When a shrink is intended, rebuild with `accept_shrink`. Only the superuser can rebuild it. On a disk that cannot hard-link (an exFAT or FAT external disk, some network mounts) the replaced file is copied aside instead of failing every rebuild. See [Maintenance area](./core/areas/area_maintenance.md).
 
     Wire contract: `WC-2026-11-30-recovery-file-generations`.
 
@@ -1531,6 +1562,54 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Saying no at a publication-host install's confirmation leaves nothing behind**
+
+    Answering `n` when `sh install.sh <instance> …` asked to confirm the source's digest (or the kit's
+    sha256) said *declined: nothing was run*, yet left a copy of the source and the draft, and the
+    instance's install lock, under `/var/lib/dedalo_publication_host_init`. The same happened when the
+    digest or sha256 was not confirmed off a terminal. Now the run removes what it made there: its
+    staging folder, and the lock file and folders when it was the run that created them. Anything
+    another process put there stays, and the run says so.
+
+- **Every stop of a publication-host init run ends with the command that runs it again**
+
+    A `provision init` run that failed without leaving anything for you to do by hand (for example,
+    MariaDB stopped while init was asking for the database names) ended with the failed item and no
+    `then re-run:` command. Every run that stops now ends with that command, once.
+
+- **Answers a publication-host init run keeps are dated by the run, not by each answer**
+
+    The answers a `provision init` run that did not finish keeps for the next run each carried the
+    moment it was typed, so one failed run read as several: `--abort` said it forgot "the answers kept
+    from the runs of" five times. Every answer a run keeps now carries that run's one time.
+
+- **A publication-host init run prints its report once, and each fact once**
+
+    After you answered the decisions, `provision init` printed the whole report a second time (several
+    hundred lines); it now sums up your answers in one line. A decision an earlier run's kept answer
+    settles is taken before the report, so the report shows it as answered instead of asking you to
+    decide; a kept value no longer prints the "Why this is asked" paragraph of a question it does not
+    ask; and "pairing proved" is said once, not twice.
+
+- **A publication-host init re-run says again whether the database account can only read**
+
+    The last screen of `provision init` names the MariaDB account the APIs use and whether it can only
+    read. On every run after the first it said nothing about it: init removes its own staging directory
+    (the one install.sh starts it in) before that screen, and reading the API's configuration file then
+    failed silently. Init now leaves that directory as soon as it has checked it, and the read no
+    longer depends on it, so every run says it again. When the account cannot be checked (the file
+    cannot be read, or does not read as init writes it), the last screen names the file and why
+    instead of saying nothing.
+
+- **A publication-host init stop for MariaDB names only the questions the next run really asks**
+
+    When `provision init` stopped because MariaDB was not running, its "once these are done, init
+    asks about" line named questions the next run would not ask: one an earlier run's kept answer
+    settles (the web server include), and how API v1 reaches MariaDB, which the socket file of a
+    running MariaDB answers. On RHEL the report even recommended v1 over TCP and its SELinux switch,
+    which no later run asked. While MariaDB is missing, the report and that line now describe the
+    server as it will be once MariaDB runs, and leave out what an earlier run's kept answer settles.
+
 - **Restoring an archive now updates the records that depend on the restored ones.**
 
     Some fields are calculated from other records — for example a term that lists the records
@@ -1663,6 +1742,17 @@ Merged since the last release; these ship with the next one.
     still installing, the second removed that file as it ended, and the first then failed part-way
     with *Operation not permitted*. Each run now marks that it is using the file, and only the last
     run to end removes it. The run that ends first says it left the file in place.
+    The file names each run's own folders, so a second run from another checkout, cache or owner no
+    longer replaces them while the first run still installs (the first run's Bun then lost its own
+    release, *Operation not permitted*): that second run is now refused and says why. Run it again once
+    the first has ended.
+    Two runs started at the same moment, on a file left by a run that was killed, are no longer refused:
+    a run counts as using the file only once the file holds its folders.
+    A run that starts while another is ending now waits for that run to finish removing the file, instead
+    of being refused and leaving the file behind on the server.
+    A run that has to wait for another one now says so, and waits a bounded time for each run ahead of
+    it: if one run's fapolicyd restart never ends, the waiting run stops and names that run instead of
+    hanging silently. Ctrl-C now stops a run at once while fapolicyd restarts.
 
 - **The installer no longer leaves its own fapolicyd rule file on the server.**
 
@@ -1712,6 +1802,31 @@ Merged since the last release; these ship with the next one.
 - **The boot refusal for a moved DEDALO_BACKUP_DIR now names the right value to set back.**
 
     The installer writes `DEDALO_BACKUP_DIR=<backup directory>/db` into `.env`, but the writable-roots manifest recorded the planned value without `/db`. When the key had been moved, the boot refusal therefore told you to set it back to the wrong directory. The manifest now records the same `<backup directory>/db`. Re-render the units with `--refresh-units` to update an existing manifest. The hand-install manifest in [Manual install](./install/manual_install.md) is corrected too, and now carries `code_backup_root`.
+
+- **The Publication server API panel lists its settings in words instead of raw JSON**
+
+    Maintenance › Publication server API printed its whole configuration as raw JSON under the
+    buttons, including the access code of every API v1 database. It now lists the diffusion domain,
+    the publication languages, the resolve levels, the API v1 databases by name and how many sections
+    the ontology publishes, one labelled line each; a setting that is not set reads *not set*
+    ([publication API](./diffusion/publication_api/publication_api.md)).
+
+- **The publication API v1 documentation page no longer contacts validator.swagger.io**
+
+    The interactive documentation of the publication API v1 (`docu/ui/`) asked
+    validator.swagger.io for a validity badge, sending it the address of the site's API
+    description. The page now switches that off, as the API v2 documentation already did, and
+    loads nothing from another server.
+
+- **Forgetting a publication-host install's kept answers no longer needs the source**
+
+    After a first `provision init` run that failed, `sh install.sh <instance> -- --abort` (as the
+    [guide](./install/publication_host_init.md#a-run-that-did-not-finish-keeps-your-answers) shows it)
+    was refused with *no --source and no rerun.env*: it worked only with `--source` and `--draft` again.
+    `--abort` now needs only the instance, whatever state the earlier run left: `install.sh` removes the
+    kept answers itself, names the runs they came from (or says the file held none, or that it could
+    not read it — then it quotes no time), in init's own words, and changes nothing else. It is refused, and
+    says why, with `--source`, `--kit`, `--draft` or another init flag.
 
 - **A publication host's fapolicyd rule file that was written but never loaded is loaded by the next run**
 
@@ -1822,6 +1937,16 @@ Merged since the last release; these ship with the next one.
     where it stopped, and the exit code is 130. Running the same command again goes on from what
     the server shows then ([exit codes](./install/publication_host_init.md#exit-codes-and-flags)).
 
+- **A failed run of a publication host's guided install says how to take back what it created, and why the web server refused a change**
+
+    When a run stopped at a failed change, its *to undo what this run changed* list named only an
+    owner it had changed, or nothing, although the run had created accounts and groups. It now
+    lists the commands that remove each account and group the run created, newest first. When the
+    web server's configuration test refused a change to the virtual host, the change was put back
+    with only an exit code; the test's own error lines are now printed under it, and when the
+    configuration was already broken in another file, the install says so
+    ([exit codes](./install/publication_host_init.md)).
+
 - **The guided install finds a MariaDB under another unit name, and remembers that MariaDB is elsewhere**
 
     The publication host's guided install stops before its first question when the server has no
@@ -1849,6 +1974,29 @@ Merged since the last release; these ship with the next one.
     When the draft names no database, the question no longer points at publication targets that
     may not exist: it says that a work system that publishes nowhere yet needs a new name, and
     proposes one, `web_<entity>`.
+
+- **A MariaDB that is not running no longer sends the guided install of a publication host down the by-hand path**
+
+    When MariaDB stopped while the guided install was creating the read-only account (*ERROR
+    2002*), the install reported that MariaDB had refused it, and the next run asked whether to
+    create the account by hand, recommending typed SQL and a password of your own. Nothing had
+    been refused. The install now says that MariaDB is not running, names the command that starts
+    it on this server, and the next run creates the account by itself without a question. Only a
+    real refusal by MariaDB still offers the by-hand way
+    ([MariaDB refuses what init sends](./install/publication_host_one_machine.md#mariadb-refuses-what-init-sends)).
+
+- **The guided install of a publication host counts the access you granted the agent on the media directory**
+
+    After the `setfacl` lines the guided install prints for the agent's account on a shared media
+    directory, every later run still listed them under *needs your action* and never said that
+    everything was already right, although the agent could read the directory. The check ran
+    from the install's own working directory, which the agent's account may not enter, and the
+    program it used reported that as a failure. It now runs from `/`, and the system's answer
+    decides at every directory, access lists included
+    ([`account.media_access`](./install/publication_host_troubleshooting.md#init-account-media-access)).
+
+    A run that created the agent's account and then stopped at a later change also prints those
+    lines now, instead of saying the account did not exist yet.
 
 - **Publication host init checks that the web server can reach the media directory, and installs setfacl first when it is missing**
 
@@ -1900,6 +2048,13 @@ Merged since the last release; these ship with the next one.
     every question the run asks once it is done
     ([the questions, listed beforehand](./install/publication_host_init.md)).
 
+- **Every run of a publication host's guided install checks again that the APIs' MariaDB account can only read**
+
+    The last screen said *the MariaDB account … can only read (SELECT): as it should be* only on
+    the run that created the account. A later run could not read the APIs' configuration files,
+    which sit in a directory of the agent's, and left the line out without saying why. It now
+    reads them the same guarded way it writes them, so the check is on every run's last screen.
+
 - **The guided install's own fapolicyd rule file is removed however a converged run ends**
 
     On a host with fapolicyd, `install.sh` writes a rule file for the Bun it stages, and the guided
@@ -1917,6 +2072,16 @@ Merged since the last release; these ship with the next one.
     already there, the account, and what it may read. The last screen's check that the account can
     only read now runs on every run, not only the one that created it: a later run reads the
     account from the APIs' configuration files on the server.
+
+- **A publication host's guided install no longer repeats itself or names answered questions as still open**
+
+    The guided install of a publication host now asks *Apply this 1 change?* for a single change.
+    The summary printed before the confirmation lists an answered decision under what the install
+    will do (or under what only you can do), never again under *you decide*. Nor does it list, under what the install will do, a change that a skipped decision drops or that waits for something you chose to do by hand. When every answer was
+    kept from an earlier run, the report is no longer printed a second time. A run that stops for
+    something only you can do (a missing virtual host, MariaDB not installed) names every question
+    the next run asks, and links its own help entry instead of the one for open decisions
+    ([troubleshooting](./install/publication_host_troubleshooting.md#init-refused-action)).
 
 - **The guided publication-host install's stop screen asks nothing it did not ask, and quotes the command to run again.**
 
@@ -1937,6 +2102,17 @@ Merged since the last release; these ship with the next one.
     were printed under *still to do*. They read as steps: running them undid decisions just taken.
     They are now printed apart, under *to undo what this run changed — ONLY if you abandon the
     install*. A re-run keeps those changes and goes on from them.
+
+- **A publication host's guided install names an audit trail it cannot read instead of saying "not paired yet"**
+
+    After writing a sealed pairing package, the guided install reads the agent's audit trail to
+    tell whether a work system has used it. When that file existed but could not be read (for
+    example, larger than the install reads), the install said no work system had used the package
+    and that the host was not paired yet. It now names the file it could not read, and its last
+    screen says the pairing is not known
+    ([troubleshooting](./install/publication_host_troubleshooting.md#init-pair-package)).
+    The install reads the trail from its end, so a large trail no longer stops it from seeing
+    recent use; when the newest part it reads cannot answer, it says so.
 
 - **The publication host's install block can be pasted whole, and a RHEL host no longer needs a hand-run fapolicyd trust entry**
 
@@ -2066,6 +2242,27 @@ Merged since the last release; these ship with the next one.
     few seconds whether it had ended. One failed check (a network blip, a busy server) stopped the
     wait after five seconds with *this panel stopped waiting*, and the next step ran before the push
     ended. A failed check is now skipped and the panel keeps waiting.
+
+- **Listing a publication-host install's questions no longer changes the server**
+
+    `sh install.sh <instance> … -- --questions` promised to change nothing, yet left a full copy of
+    the source and Bun (about 170 MB) under `/var/lib/dedalo_publication_host_init`, Bun's caches under
+    `/root/.bun`, and, where fapolicyd runs, restarted it with a rule file of its own. It now stages
+    into a directory of its own and removes it, and the instance's directory when it made it, however
+    the listing ends; an earlier run's stage, and the state of another instance installing meanwhile,
+    are left as they were. Where fapolicyd had to be told about
+    the staged Bun, the rule file is put back as it was and fapolicyd reads it again — both said; if it
+    cannot be, the listing says the file still holds its rules and prints the command that restores
+    the copy it kept. The digest
+    or sha256 is still confirmed first (the listing runs that code as root), and the question says so.
+
+- **Listing a publication-host install's questions no longer leaves an instance lock behind**
+
+    Where fapolicyd runs, `sh install.sh <instance> … -- --questions` let init take the instance's lock
+    on its way out to withdraw install.sh's rule file, which created
+    `/var/lib/dedalo_publication_host_init/<instance>/init.lock` — so on a fresh server the listing left
+    that directory behind. The listing now creates nothing: init leaves the rule file to install.sh,
+    which puts it back as it was.
 
 - **Publication host: "unreachable" after the install now says that Dédalo must be started from a new login**
 
@@ -2206,7 +2403,7 @@ Merged since the last release; these ship with the next one.
 
 - **A republished record is no longer removed by an older pending unpublish**
 
-    When a publication run withdrew a record (for example because the element's own rules excluded it) and could not finish the removal, it left a pending removal for the retry queue. If the record was then published again by the same element, that pending removal stayed open, and the next retry removed the freshly published record from the public site. A publication run now closes every pending removal of the records it publishes, for its element, in the same step as the write; a retry that waited for the run sees the closed entry and removes nothing.
+    When a publication run withdrew a record (for example because the element's own rules excluded it) and could not finish the removal, it left a pending removal for the retry queue. If the record was then published again by the same element, that pending removal stayed open, and the next retry removed the freshly published record from the public site. A publication run now closes the pending removals that publication runs left for the records it publishes, for its element, in the same step as the write; a retry that waited for the run sees the closed entry and removes nothing. A removal owed because someone deleted the record is never closed by a run, even when the delete lands while the run is writing that record: the record is still removed from the public site.
 
 - **The installer refuses an instance name that is one of its own directory names.**
 
@@ -2265,7 +2462,7 @@ Merged since the last release; these ship with the next one.
 
 - **A failing media or tree backup no longer fills the backup volume with partial copies, and two runs into one destination no longer collide.**
 
-    `dedalo-tree-backup.sh` builds each generation under an `.incomplete_<stamp>` name and keeps that tree when the copy fails. Before, every failed night added another partial tree and none was ever removed. Now each run removes the earlier `.incomplete_` trees before it copies, so at most one, the newest failure's, remains. Finished generations, `latest` and anything else you keep in the destination are never touched. A run now also holds a lock on its destination: a second run started against the same `--dest` while one is still copying, for example by hand during the nightly job, stops with an error and copies nothing, instead of deleting the running copy's tree. The lock is a `.tree-backup.lock.d` directory holding the run's pid, taken by every run; where the host has `flock`, the run also holds `.tree-backup.lock`. A run started by another user, such as the root nightly job, counts as running even though your account cannot signal it. A lock left by a run that crashed is taken over by the next run, and only one of two runs that start together gets it. If a run refuses and names a lock that no running backup holds, remove that lock by hand.
+    `dedalo-tree-backup.sh` builds each generation under an `.incomplete_<stamp>` name and keeps that tree when the copy fails. Before, every failed night added another partial tree and none was ever removed. Now each run removes the earlier `.incomplete_` trees before it copies, so at most one, the newest failure's, remains. Finished generations, `latest` and anything else you keep in the destination are never touched. A run now also holds a lock on its destination: a second run started against the same `--dest` while one is still copying, for example by hand during the nightly job, stops with an error and copies nothing, instead of deleting the running copy's tree. The lock is a `.tree-backup.lock.d` directory holding the run's pid, taken by every run; where the host has `flock`, the run also holds `.tree-backup.lock`. A run started by another user, such as the root nightly job, counts as running even though your account cannot signal it. A lock left by a run that crashed is taken over by the next run, and only one of two runs that start together gets it. Where the host has `flock`, this includes a lock directory left empty by a run killed the moment it created it, once that directory is more than a minute old. A lock that names a running backup is never taken over, however old, and neither is one whose pid file the run cannot read. If a run refuses and names a lock that no running backup holds, remove that lock by hand.
 
 - **On the trial Docker stack, the engine now sees the nightly database backups.**
 
@@ -2317,7 +2514,7 @@ Merged since the last release; these ship with the next one.
 
 - **A refused image update request is now explained in the reader's language.**
 
-    When an image update request (on an installation that runs from a container image) was refused, the Update code panel always showed the server's English sentence, because the reason never reached the browser. The panel now gets the reason and shows its own translated explanation, such as "run Update data first" or "the host updater is not running". See [Updates](./administration/updates/index.md).
+    When an image update request (on an installation that runs from a container image) was refused, the Update code panel always showed the server's English sentence, because the reason never reached the browser. The panel now gets the reason and shows its own translated explanation, such as "run Update data first" or "the host updater is not running". Each situation has its own explanation: a request for a nightly build says that Docker installations run tagged releases only, and a database that is newer than the code, or too old to update, gets its own advice instead of "run Update data first". See [Updates](./administration/updates/index.md).
 
     Wire contract: `WC-2026-11-30-image-request-refusal-details`.
 
@@ -2329,7 +2526,7 @@ Merged since the last release; these ship with the next one.
 
 - **A record move's "Moved from" stamp now works for URL and link references, and is never created for an empty move.**
 
-    A `move_locator` definition that stamps the moved records with a reference held in a URL or a link field (the denomination move ships two) failed on every execute, and a re-run would have created a second reference. The reference is now written in the field's own shape and found again by its value. A move that moved no record creates no reference, and a reference whose text is in no installed language is refused instead of being created empty (a URL is stored language-neutral). See [Maintenance area](./core/areas/area_maintenance.md).
+    A `move_locator` definition that stamps the moved records with a reference held in a URL or a link field (the denomination move ships two) failed on every execute, and a re-run would have created a second reference. The reference is now written in the field's own shape and found again by its value. A move that moved no record creates no reference, and a reference whose text is in no installed language is refused before anything is created (a URL is stored language-neutral). An existing reference is reused only when it holds the whole value, every link or text of it; one holding only part of it no longer gets the moved records' stamp. A reference held in a field that is not translated now keeps the value of its first installed language; previously the move was refused, or a value in another language replaced it. See [Maintenance area](./core/areas/area_maintenance.md).
 
     Wire contract: `WC-2026-11-30-move-identification-written`.
 
@@ -2341,7 +2538,7 @@ Merged since the last release; these ship with the next one.
 
 - **Moving a component's language now behaves like any other save, and a locator move no longer overwrites a concurrent edit.**
 
-    After a language move (`move_lang`), lists, search indexes and calculated fields now show the moved language straight away instead of after a restart, and the move runs in batches, so a large installation is not put at risk. A record whose history already holds the target language is refused and reported, so two languages' histories are never mixed. A locator move (`move_locator`) run while people are editing no longer discards a save made during the move. See [Maintenance area](./core/areas/area_maintenance.md).
+    After a language move (`move_lang`), lists, search indexes and calculated fields now show the moved language straight away instead of after a restart, and the move runs in batches, so a large installation is not put at risk. A record whose history already holds the target language is refused and reported, so two languages' histories are never mixed. A locator move (`move_locator`) run while people are editing no longer discards a save made during the move, and its moved and re-pointed records now refresh lists, search indexes and calculated fields the same way. Both moves now refuse to run without the operator who started them, so every change they make is attributed to that person. See [Maintenance area](./core/areas/area_maintenance.md).
 
     Wire contract: `WC-2026-11-30-move-lang-record-obligations`.
 
@@ -2353,7 +2550,7 @@ Merged since the last release; these ship with the next one.
 
 - **The move_locator transform no longer loads every referencing record into memory at once.**
 
-    Rebasing the references to a moved section read every matching row of a table — all of its data columns — in one go, which on a large installation could exhaust the server's memory and abort the move. The walk now reads the rows in pages of 500, in the same transaction, so its memory use stays bounded whatever the size of the section.
+    Rebasing the references to a moved section read every matching row of a table — all of its data columns — in one go, which on a large installation could exhaust the server's memory and abort the move. The walk now reads the rows in pages of 500, in the same transaction, so its memory use stays bounded whatever the size of the section. A definition line that moves a section onto itself (the same old and new tipo) is now refused and reported; before, it re-keyed the same rows without end. A record moved into a section that keeps a derived copy field (one filled from the record's own data) has that field recomputed at its new address instead of keeping its old copy.
 
 - **Rebuilding the ontology recovery file never leaves the recovery slot empty, and a damaged counts file stops the rebuild.**
 
@@ -3047,7 +3244,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-27-indexation-grid-tool-mode`.
 
-??? note "Wire contract — 117 entries"
+??? note "Wire contract — 118 entries"
 
     - `WC-2026-11-27-implicit-section-ddo-own-mode`
     - `WC-2026-11-27-indexation-grid-tool-mode`
@@ -3139,6 +3336,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-11-30-long-process-dev-only`
     - `WC-2026-11-30-maintenance-door-superuser-flag`
     - `WC-2026-11-30-maintenance-root-and-preauth`
+    - `WC-2026-11-30-media-tree-boot-never-from-nothing`
     - `WC-2026-11-30-move-identification-written`
     - `WC-2026-11-30-move-lang-record-obligations`
     - `WC-2026-11-30-move-lang-v7-items`
