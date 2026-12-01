@@ -686,8 +686,11 @@ describe('Ctrl-C at a question stops the whole run', () => {
     expect(records.at(-1)).toMatchObject({ item: INTERRUPTED_ITEM, phase: 'noop', detail: { reason: 'stopped by the operator (Ctrl-C) at a question: nothing was changed after this point' } });
     expect(w.err).toEqual([
       'provision init: STOPPED — you pressed Ctrl-C at a question. Nothing was changed after that point, and no later question was answered for you.',
-      'provision init: the journal records where it stopped. Run the same command again to go on: init reads this server again and asks what is still open.',
+      'provision init: the journal records where it stopped. Run init again to go on (the command below): init reads this server again and asks what is still open.',
+      expect.stringMatching(/^then re-run: .*install\.sh test\b/),
     ]);
+    // C10 S4 F4: the exact command, never "the same command" to reconstruct.
+    expect(w.err.join('\n')).not.toContain('Run the same command again');
     expect(w.err.join('\n')).not.toMatch(/REFUSED|FAILED|need your decision/);
   });
 
@@ -4930,6 +4933,31 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
       expect(w.err.slice(at + 1, at + 3)).toEqual(["    the web server's configuration test said:", '      configtest apache: syntax error (a breaker is in the tree)']);
       // Never journaled: the web server's words may quote a configuration line.
       expect(w.host.body(JOURNAL)).not.toContain('a breaker is in the tree');
+      // C10 S4 F5b: this stop too ends with the command that runs init again.
+      expect(w.out.filter(line => line.startsWith('then re-run: '))).toHaveLength(1);
+      expect(w.out.at(-1)).toStartWith('then re-run: ');
+    });
+
+    // C10 S4 F5a (RHEL 10): a web server configuration broken BEFORE init (a conf.d file) — its own
+    // `-S` refused while init read the host. The screen cut the cause at "…zz-c10-break.conf:" and
+    // gave no re-run command. The cause whole, then the command.
+    test('C10 S4 F5a: a reading command that fails — its own words whole, then the exact re-run command', async () => {
+      const w = campaignHost();
+      const exec = w.world.exec;
+      (w.world as { -readonly [K in keyof InitWorld]: InitWorld[K] }).exec = new Proxy(exec, {
+        get(target, name: string) {
+          if (name === 'apacheVhosts') return () => ({ code: 1, stdout: '', stderr: 'AH00526: Syntax error on line 1 of /etc/apache2/conf-enabled/zz-break.conf:\nInvalid command \'InvalidDirective\', perhaps misspelled or defined by a module not included in the server configuration\n' });
+          const value = Reflect.get(target, name);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      w.prompter = scriptedPrompter(CAMPAIGN_OPERATOR(w));
+      expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.FAILED);
+      const said = w.err.join('\n');
+      expect(said).toContain('AH00526: Syntax error on line 1 of /etc/apache2/conf-enabled/zz-break.conf:');
+      expect(said).toContain("Invalid command 'InvalidDirective', perhaps misspelled");
+      expect(w.err.at(-1)).toStartWith('then re-run: ');
+      expect(w.err.at(-1)).toContain('install.sh test');
     });
 
     describe('C9 S2 F2: MariaDB not running when the account is created (ERROR 2002) is not a refusal', () => {

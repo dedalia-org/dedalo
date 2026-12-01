@@ -484,7 +484,7 @@ describe('observeHostWide — SELinux branches and loud failures', () => {
   test('loud: a getent that fails, an unreadable kernel release, a failing semanage; a failed -tt is a fact', () => {
     const failing = elHost();
     failing.handlers.passwdDb = () => r('', 2, 'getent: boom');
-    expect(() => observeHostWide(EL_DRAFT, ports(failing))).toThrow('getent passwd exited 2: getent: boom');
+    expect(() => observeHostWide(EL_DRAFT, ports(failing))).toThrow('getent passwd exited 2 — it said:\n    getent: boom');
     const noKernel = elHost();
     noKernel.proc.delete('/proc/sys/kernel/osrelease');
     expect(() => observeHostWide(EL_DRAFT, ports(noKernel))).toThrow('osrelease is unreadable');

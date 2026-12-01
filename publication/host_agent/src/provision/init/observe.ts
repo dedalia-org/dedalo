@@ -171,7 +171,7 @@ import type {
 } from './types';
 import { DRAFT_WORK_UNIT } from './types';
 import { HOST_MAP_LIVE_NAME } from '../render/nginx_map_include';
-import { handMapLines } from './web_txn';
+import { configtestLines, handMapLines } from './web_txn';
 
 /* ── the doors ───────────────────────────────────────────────────────────────────── */
 
@@ -255,10 +255,15 @@ function both(result: ExecResult): string {
   return `${result.stdout}\n${result.stderr}`;
 }
 
+/**
+ * A reading command that must succeed. Its failure carries the command's OWN words, every line of
+ * them (C10 S4 F5a: `httpd -S` cut at "Syntax error on line 1 of …conf:", the cause on the next
+ * line lost) — one per message line, as the web server's configtest is shown (configtestLines).
+ */
 function must(result: ExecResult, what: string): ExecResult {
   if (result.code !== 0) {
-    const line = (result.stderr.trim() || result.stdout.trim()).split('\n')[0] ?? '';
-    throw new Error(`init observe: ${what} exited ${result.code}: ${line.slice(0, 200)}`);
+    const said = configtestLines(result);
+    throw new Error([`init observe: ${what} exited ${result.code}${said.length > 0 ? ' — it said:' : ''}`, ...said.map(line => `    ${line}`)].join('\n'));
   }
   return result;
 }

@@ -1675,7 +1675,7 @@ export const INTERRUPTED_ITEM = 'init.interrupted';
  * gets one more record saying where the run stopped (a dry run has no journal and changed
  * nothing). Exit 130.
  */
-function interrupted(journal: Journal | null, deps: Pick<InitDeps, 'err'>, converged: boolean): number {
+function interrupted(journal: Journal | null, deps: Pick<InitDeps, 'err'>, converged: boolean, rerun: (() => string) | null = null): number {
   if (converged) return interruptedAfterConverging(journal, deps);
   const reason = 'stopped by the operator (Ctrl-C) at a question: nothing was changed after this point';
   let journaled = journal !== null;
@@ -1685,11 +1685,12 @@ function interrupted(journal: Journal | null, deps: Pick<InitDeps, 'err'>, conve
     journaled = false;
   }
   deps.err('provision init: STOPPED — you pressed Ctrl-C at a question. Nothing was changed after that point, and no later question was answered for you.');
-  deps.err(
-    journaled
-      ? 'provision init: the journal records where it stopped. Run the same command again to go on: init reads this server again and asks what is still open.'
-      : 'provision init: run the same command again to go on: init reads this server again and asks what is still open.',
-  );
+  // The exact command (C10 S4 F4: "run the same command again" is no command to copy).
+  const command = rerunOrNull(rerun);
+  const goOn = command === null ? 'run the same command again to go on' : 'run init again to go on (the command below)';
+  const sentence = `${goOn}: init reads this server again and asks what is still open.`;
+  deps.err(journaled ? `provision init: the journal records where it stopped. ${sentence[0]?.toUpperCase()}${sentence.slice(1)}` : `provision init: ${sentence}`);
+  if (command !== null) deps.err(`then re-run: ${sanitizeLine(command)}`);
   return EXIT.INTERRUPTED;
 }
 
@@ -1711,8 +1712,8 @@ function interruptedAfterConverging(journal: Journal | null, deps: Pick<InitDeps
 }
 
 /** How a run that threw ends: stopped by the operator, refused (its lines and where to read more), or failed. */
-function failureExit(error: unknown, deps: Pick<InitDeps, 'err'>, journal: Journal | null, converged = false): number {
-  if (error instanceof Interrupted) return interrupted(journal, deps, converged);
+function failureExit(error: unknown, deps: Pick<InitDeps, 'err'>, journal: Journal | null, converged = false, rerun: (() => string) | null = null): number {
+  if (error instanceof Interrupted) return interrupted(journal, deps, converged, rerun);
   if (error instanceof Refusal) {
     for (const line of [...error.lines, refusalHelp(error.id)]) deps.err(sanitizeLine(line));
     return error.code;
@@ -1722,8 +1723,23 @@ function failureExit(error: unknown, deps: Pick<InitDeps, 'err'>, journal: Journ
     return EXIT.REFUSED;
   }
   const message = error instanceof Error ? error.message : String(error);
-  deps.err(sanitizeLine(`provision init: FAILED: ${message.split('\n')[0]}`));
+  // The cause WHOLE (C10 S4 F5a: a reading command's own words were cut at its first line), then
+  // how to run init again: every stop gives it (C10 S3 F3 / S4 F5).
+  const [first = '', ...rest] = message.split('\n');
+  deps.err(sanitizeLine(`provision init: FAILED: ${first}`));
+  for (const line of rest) deps.err(sanitizeLine(line));
+  const command = rerunOrNull(rerun);
+  if (command !== null) deps.err(`then re-run: ${sanitizeLine(command)}`);
   return EXIT.FAILED;
+}
+
+/** The re-run command, or null when the run never got far enough to know it (or reading it failed). */
+function rerunOrNull(rerun: (() => string) | null): string | null {
+  try {
+    return rerun?.() ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /** The guided install's own fapolicyd rule file goes with the stage (act.ts removeInstallerFapolicydRules), said in one line. */
@@ -1804,6 +1820,10 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
   // rule file there. Never before (review 5efca2cddb..1f2927897d #4): a run refused by the footgun
   // guards or by INIT_BASE's ancestry takes no lock and touches no file under a chain it refused.
   let worldOfRun: InitWorld | null = null;
+  // How to run init again, once the run knows (its instance directory; the agent's directory once
+  // the plan derives a layout): what a failure that ends the run says last (failureExit).
+  let rerunOfRun: (() => string) | null = null;
+  let agentDirOfRun: string | null = null;
   try {
     const world = deps.world();
     // 1. The footgun guards, before any other work.
@@ -1820,6 +1840,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     // nothing after them is relative to it. Leave it for `/` now, once.
     world.io.leaveWorkingDirectory();
     const initDir = join(world.initBase, args.instance);
+    rerunOfRun = () => rerunCommand(args.instance, agentDirOfRun, world.fs.lstat(join(initDir, RERUN_ENV_NAME)) !== null, world.io.readRootFile(join(initDir, STAGE_DIR_NAME, INVOCATION_NAME)));
     // `--abort` for an instance init never ran here: nothing to forget — and no lock file, no
     // directory is created to say so (review3 #6).
     if (args.abort && world.fs.lstat(initDir) === null) return abortRun(world, sinks, initDir);
@@ -1870,6 +1891,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     const answers = answersOfRun(journal, inputs, args);
     const observe = () => observeHostWide(observedDraft(inputs.draft, answers), world);
     let computed = compute(world, inputs, observe(), answers);
+    agentDirOfRun = computed.completion.layout?.agentDir ?? null;
     if (args.resume && journal !== null && journal.openUnfinished.length > 0) {
       const layout = computed.completion.layout;
       if (layout === null) throw refuse('refused.unfinished', 'provision init: --resume needs a declaration whose layout derives; fix the draft first');
@@ -2068,7 +2090,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     });
     return EXIT.OK;
   } catch (error) {
-    return failureExit(error, deps, journalOfRun, converged);
+    return failureExit(error, deps, journalOfRun, converged, converged ? null : rerunOfRun);
   } finally {
     // C8 campaign (S4 F2/F7): the guided install's own rule file (install.sh's, for the staged Bun;
     // rewritten by bun.install for the Bun it installs) is for THIS run — it goes however a run
