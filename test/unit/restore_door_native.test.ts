@@ -106,7 +106,7 @@ import {
 	readDatabaseIdentity,
 } from '../../src/core/area_maintenance/restore_sidecar_identity.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
-import { formatMediaTreeProblems, provisionMediaTree } from '../../src/core/install/media_tree.ts';
+import { provisionMediaTreeOrRefuse } from '../../src/core/install/media_tree.ts';
 import {
 	connArgs,
 	type DbConnDescriptor,
@@ -280,7 +280,7 @@ beforeAll(async () => {
 	// tree: an INSTALLED root (the type folders the installer provisions), built here
 	// through the installer's own door — never inherited from a file that ran first. A
 	// root with no type folder is EMPTY (unjudgeable, held), a different situation.
-	// ASSERTED, not assumed: provisionMediaTree reports per-directory failures
+	// ASSERTED, not assumed (provisionMediaTreeOrRefuse): provisionMediaTree reports per-directory failures
 	// instead of throwing, and a half-built root would surface later as an
 	// unrelated `held` mismatch (counters_media EMPTY) instead of its cause.
 	// Named, never ambient (media_tree_provision_native: every test call names its
@@ -288,12 +288,7 @@ beforeAll(async () => {
 	const suiteMediaRoot = config.media.testRoot;
 	if (suiteMediaRoot === null)
 		throw new Error('restore_door_native: the test-media seam is not armed');
-	const tree = provisionMediaTree({ root: suiteMediaRoot });
-	if (!tree.result) {
-		throw new Error(
-			`restore_door_native: the suite media root is not installable — ${formatMediaTreeProblems(tree, 'error').join('; ')}`,
-		);
-	}
+	provisionMediaTreeOrRefuse({ root: suiteMediaRoot }, 'restore_door_native');
 	// The orphan shape that once escaped the sweep (a 5-digit stamp, a dead pid):
 	// planted, then the sweep must drop it (red on the old {6}-only grammar).
 	let deadPid = 99_000;

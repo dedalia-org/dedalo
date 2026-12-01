@@ -39,6 +39,7 @@ import {
 	mediaTreeEntries,
 	provisionMediaTree,
 	provisionMediaTreeAtBoot,
+	provisionMediaTreeOrRefuse,
 	summarizeMediaTreeReport,
 	verifyMediaTree,
 } from '../../src/core/install/media_tree.ts';
@@ -829,6 +830,7 @@ const MEDIA_ROOT_DOORS: Readonly<Record<string, RegExp>> = Object.freeze({
 	checkDirectories: /\bmediaRoot\s*[:,}]/,
 	provisionMediaTree: /\broot\s*[:,}]/,
 	provisionMediaTreeAtBoot: /\broot\s*[:,}]/,
+	provisionMediaTreeOrRefuse: /\broot\s*[:,}]/,
 	verifyMediaTree: /\S/, // one positional argument: the root
 	mediaTreeEntries: /\S/, // the declared tree OF a root (the export path is root-relative)
 });
@@ -1180,6 +1182,39 @@ describe('MEDIA_DIR_MODE census (the "no mode literals" invariant)', () => {
  * media-counter reconcile still sees it EMPTY. A partial tree is an installed one,
  * and boot repairs it.
  */
+describe('provision, or refuse — a precondition caller never reads a half-built root', () => {
+	test('an ERROR report THROWS, naming the caller and the failing entry; nothing is reported as ready', () => {
+		withScratchRoot((root) => {
+			// A FILE where the `image` type folder belongs: provisionMediaTree reports
+			// not_a_directory (error) instead of throwing — the door must not.
+			writeFileSync(join(root, 'image'), 'not a folder');
+			expect(provisionMediaTree({ root }).result).toBe(false);
+			expect(() => provisionMediaTreeOrRefuse({ root }, 'the_caller')).toThrow(
+				/the_caller: the media root .* could not be provisioned — .*ERROR not_a_directory: .*image/,
+			);
+		});
+	});
+
+	test('control: a clean root returns the green report', () => {
+		withScratchRoot((root) => {
+			const report = provisionMediaTreeOrRefuse({ root }, 'the_caller');
+			expect(report.result).toBe(true);
+			expect(report.problems).toEqual([]);
+			expect(existsSync(join(root, 'image'))).toBe(true);
+		});
+	});
+
+	test('the suite setup refuses through this door — never a bare, unread provisionMediaTree', () => {
+		const source = stripLiteralsAndComments(
+			readFileSync(join(REPO_ROOT, 'scripts/test_db_setup.ts'), 'utf8'),
+		);
+		expect(callArguments(source, 'provisionMediaTreeOrRefuse').length).toBe(1);
+		expect(callArguments(source, 'provisionMediaTree')).toEqual([]);
+		// The refusal ENDS the script: its catch exits non-zero, never falls through to 'ready'.
+		expect(source).toMatch(/catch\s*\([^)]*\)\s*\{[^}]*process\.exit\(1\)/);
+	});
+});
+
 describe('media tree boot: repair, never install', () => {
 	test('an EMPTY root at boot: nothing created, a bare_root error, a loud line', () => {
 		withScratchRoot((root) => {

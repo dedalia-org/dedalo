@@ -110,6 +110,7 @@ import {
 	mediaTypeOf,
 	thumbQuality,
 } from '../concepts/media.ts';
+import { DedaloError } from '../errors/dedalo_error.ts';
 import {
 	assertTestMediaRoot,
 	mediaRootIsMarked,
@@ -796,6 +797,27 @@ export function formatMediaTreeProblems(
 			(problem) =>
 				`[media tree] ${problem.severity.toUpperCase()} ${problem.kind}: ${problem.absolute} — ${problem.detail}`,
 		);
+}
+
+/**
+ * PROVISION, OR REFUSE: for a caller whose precondition IS an installed tree (the
+ * suite's `test:db:setup`, a gate's beforeAll), where a per-entry failure must not
+ * stay a line in a report nobody reads. `provisionMediaTree` reports instead of
+ * throwing (S1-15 — the installer and the boot must go on); this door turns any
+ * ERROR-severity problem into a throw naming the caller and every error, so a
+ * half-built root fails where it was built, never later as an unrelated symptom.
+ */
+export function provisionMediaTreeOrRefuse(
+	options: ProvisionMediaTreeOptions,
+	caller: string,
+): MediaTreeReport {
+	const report = provisionMediaTree(options);
+	if (!report.result) {
+		throw new DedaloError('install.step_failed', {
+			message: `${caller}: the media root '${report.root}' could not be provisioned — ${formatMediaTreeProblems(report, 'error').join('; ')}`,
+		});
+	}
+	return report;
 }
 
 /**

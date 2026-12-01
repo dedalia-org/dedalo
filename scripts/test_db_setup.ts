@@ -520,15 +520,14 @@ console.log(`[test-db] ${restored.msg}`);
 // volume looks like, and the media-counter reconcile holds it as unjudgeable; a fresh
 // suite root must not read that way, nor depend on whichever gate mkdirs `image/` first.
 // A failed provisioning is a failed fixture: never 'ready' over a half-built root.
-const { formatMediaTreeProblems, provisionMediaTree, summarizeMediaTreeReport } = await import(
+const { provisionMediaTreeOrRefuse, summarizeMediaTreeReport } = await import(
 	'../src/core/install/media_tree.ts'
 );
-const mediaTree = provisionMediaTree({ root: mediaRoot });
-console.log(`[test-db] ${summarizeMediaTreeReport(mediaTree)}`);
-if (!mediaTree.result) {
-	for (const line of formatMediaTreeProblems(mediaTree, 'error'))
-		console.error(`[test-db] ${line}`);
-	console.error('[test-db] REFUSED: the suite media root could not be provisioned (above).');
+try {
+	const mediaTree = provisionMediaTreeOrRefuse({ root: mediaRoot }, 'test:db:setup');
+	console.log(`[test-db] ${summarizeMediaTreeReport(mediaTree)}`);
+} catch (error) {
+	console.error(`[test-db] REFUSED: ${error instanceof Error ? error.message : String(error)}`);
 	process.exit(1);
 }
 
