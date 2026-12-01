@@ -15,7 +15,7 @@
  *   - readProcFile serves only the /proc allowlist.
  */
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
-import { chmodSync, closeSync, linkSync, openSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, linkSync, openSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { ProvisionExec } from '../src/provision/exec_contract';
@@ -159,6 +159,36 @@ describe('the ancestry is judged at the moment of every write', () => {
     expect(io.readRootFile(file, { ...sharedRow(shared), mode: 0o755 })).toBeNull();
     symlinkSync(file, join(shared, 'link'));
     expect(io.readRootFile(join(shared, 'link'), sharedRow(shared))).toBeNull();
+  });
+
+  // C10 S2/S3 F1 (Debian 13, Ubuntu 26): the pinned read above passed here and failed on every real
+  // re-run — init runs IN install.sh's stage and removes it (cleanupAfterSuccess) before the last
+  // screen, so withPinnedDir's process.cwd() threw ENOENT, caught as "no file": no read-only line.
+  // The real situation: a removed working directory, the file as init writes it (v2Env row 0640 in
+  // a v2Shared-row 0750 directory under an untrusted grandparent), read AND written through the pin.
+  test('a REMOVED working directory (init removed its own stage): the pinned read and write still land; the process ends in /', () => {
+    const shared = nested('publication_api', 'v2', 'shared');
+    chmodSync(join(root, 'publication_api', 'v2'), 0o777);
+    chmodSync(shared, MODES.v2Shared.mode);
+    const file = join(shared, 'v2.env');
+    writeFileSync(file, 'DB_USER=museo_ro\n', { mode: MODES.v2Env.mode });
+    chmodSync(file, MODES.v2Env.mode);
+    const stage = nested('init', 'stage');
+    const cwd = process.cwd();
+    try {
+      process.chdir(stage);
+      rmdirSync(stage);
+      expect(() => process.cwd()).toThrow(); // the situation is real: the cwd is gone
+      expect(io.readRootFile(file, sharedRow(shared))).toBe('DB_USER=museo_ro\n');
+      expect(process.cwd()).toBe('/');
+      process.chdir(nested('init', 'stage2'));
+      rmdirSync(join(root, 'init', 'stage2'));
+      io.writeBytesAtomic(join(shared, 'v1.txt'), new TextEncoder().encode('x\n'), 0o640, UID, GID, sharedRow(shared));
+      expect(readFileSync(join(shared, 'v1.txt'), 'utf8')).toBe('x\n');
+      expect(process.cwd()).toBe('/');
+    } finally {
+      process.chdir(cwd);
+    }
   });
 
   // C9 follow-up: the agent's AUDIT TRAIL (pairingState / the package item) is NOT behind an

@@ -829,7 +829,7 @@ export function pinMismatch(stats: { uid: number; gid: number; mode: number; dev
 
 /**
  * Runs `fn` with the working directory pinned to `expect.parent` (see pinnedParentOf); the previous
- * one is restored. The directory must be the one EXPECTED (PinExpectation), and on the same device
+ * one is restored (`/` when it was removed meanwhile: it cannot be returned to). The directory must be the one EXPECTED (PinExpectation), and on the same device
  * as its own parent — a mount over the name (FUSE needs only an owned mountpoint: the agent could
  * rename the root directory away, make its own, mount a filesystem that reports root:root over it)
  * is a different device from the grandparent it sits in. `onPinned` (gates only) runs between the
@@ -843,7 +843,16 @@ export function withPinnedDir<T>(expect: PinExpectation, rootUid: number, fn: ()
   } catch (error) {
     throw new Error(`${who}: refusing to write in '${dir}': it cannot be opened as a real directory without following a link (${errno(error)})`);
   }
-  const before = process.cwd();
+  // The directory to return to. It may be GONE (C10 S2/S3 F1): `provision init` runs in install.sh's
+  // stage and removes that stage (cleanupAfterSuccess) before its last screen, where process.cwd()
+  // throws ENOENT — every pinned read there failed, caught as "no file", and every re-run lost its
+  // read-only account line. A removed directory cannot be returned to: the process goes to `/`.
+  let before: string;
+  try {
+    before = process.cwd();
+  } catch {
+    before = '/';
+  }
   let moved = false;
   try {
     const pinned = fstatSync(fd);
