@@ -398,6 +398,16 @@ describe('the guided install (provision init) states what the code does', () => 
 	// run. One statement across the pages.
 	// C11 S3#1: a converged host whose MariaDB stopped said "everything is already right". The
 	// prerequisite now holds on a re-run too (run.ts configuredHere); the page says so.
+	// C11 S3#3: the stop's forecast is the next run's questions (run.ts nextRunQuestions, the census),
+	// the confirmation and the typed values included; the re-run line is `then re-run:` (C11 S2#5).
+	test('refused.action: the forecast names the confirmation and the typed values; the command follows `then re-run:`', () => {
+		const text = readFileSync(join(repoRoot, 'docs/install/publication_host_troubleshooting.md'), 'utf8');
+		const entry = text.slice(text.indexOf('{#init-refused-action}'), text.indexOf('{#init-refused-declined}'));
+		expect(entry).toMatch(/its decisions, the\s+confirmation \(\*Apply these N changes\?\*\) and each value it asks you to type/);
+		expect(text).not.toContain('`then run:`'); // no stop prints it (run.ts: `then re-run:`)
+		expect(entry).toContain('`then re-run:`');
+	});
+
 	test('host.mariadb: a later run whose MariaDB has stopped stops too — never "already right"', () => {
 		const text = readFileSync(join(repoRoot, 'docs/install/publication_host_troubleshooting.md'), 'utf8');
 		expect(text).toMatch(/The same stop comes on a later run, when MariaDB has stopped since\./);

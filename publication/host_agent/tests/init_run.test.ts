@@ -4848,6 +4848,41 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
     expect([...w.out, ...w.err].join('\n')).not.toContain('with the same --source or --kit');
   });
 
+  // C11 S3#3 (Ubuntu 26): the MariaDB stop forecast only the vhost question; the next run also asked
+  // "Apply these 6 changes?" and the database names. The forecast is the census: EXACTLY what the
+  // next run asks, in order — the decisions, the confirmation, the values not kept.
+  test('C11 S3#3: the MariaDB stop forecasts exactly the next run\'s questions — decisions, Apply, values — in order', async () => {
+    const w = withoutMariadb('stopped');
+    w.prompter = scriptedPrompter(CAMPAIGN_OPERATOR(w));
+    expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.REFUSED);
+    const next = w.err.find(line => line.startsWith('provision init: once these are done, init asks about: ')) as string;
+    expect(next).toBeDefined();
+    // MariaDB started: the run that follows.
+    w.host.seedDir('/run/mysqld');
+    w.host.entries.set('/run/mysqld/mysqld.sock', { type: 'other' as never, uid: 0, gid: 0, mode: 0o777, body: '' });
+    w.host.unitProps.set('mariadb', { LoadState: 'loaded', ActiveState: 'active' });
+    w.host.mariadbModel = { databases: new Set(), accounts: new Map() };
+    const after = scriptedPrompter(CAMPAIGN_OPERATOR(w));
+    w.prompter = after;
+    w.out.length = 0;
+    const code = await init(w, firstRun(w, NO_DATABASES as DraftDeclaration));
+    expect(code).toBe(EXIT.OK);
+    // A decision is logged by id: its title, as this host's plan names it.
+    const decisionTitles: Record<string, string> = {
+      'account.engine_group': 'the group that may reach the publication agent (ded_museo_pubagent)',
+      'home.root': 'give /home/example.org to root',
+      [vhostId(w)]: "add the instance's include to /etc/apache2/sites-enabled/example.org.conf",
+    };
+    const titleOf = (line: string): string => {
+      const choose = /^choose (\S+)$/.exec(line);
+      return choose === null ? line.replace(/^(confirm|visible|secret) /, '') : (decisionTitles[choose[1] as string] ?? line);
+    };
+    const asked = after.asked.filter(line => /^(choose|confirm|visible|secret) /.test(line) && !line.startsWith('confirm The install converged')).map(titleOf);
+    expect(asked.some(title => /^Apply these \d+ changes\?$/.test(title))).toBe(true);
+    expect(asked).toContain(SECRET_PROMPTS.v2.names);
+    expect(next).toBe(`provision init: once these are done, init asks about: ${asked.join('; ')}`);
+  });
+
   test('C7: a MariaDB that is installed but stopped is told apart: the command starts it', async () => {
     const w = withoutMariadb('stopped');
     expect(await init(w, [...firstRun(w, NO_DATABASES as DraftDeclaration), '--questions'])).toBe(EXIT.OK);

@@ -727,12 +727,14 @@ above.
 
 *these need your action before anything is done*: nothing was changed. Something only you can
 do comes first (an unsupported system, a missing virtual host, a MariaDB that is not installed
-or not running): do what its commands say, then run the command init prints after `then run:`.
+or not running): do what its commands say, then run the command init prints after `then re-run:`.
 Each named item has its own entry above.
 
 The run stops before it asks anything and lists only those actions, then *once these are done,
-init asks about: …*, naming every question the next run asks: those questions come in the run
-that follows, with no `--decide` needed. The command after `then run:` is your own
+init asks about: …*, naming every question the next run asks, in order: its decisions, the
+confirmation (*Apply these N changes?*) and each value it asks you to type. An answer kept from
+an earlier run is not named, as the next run does not ask it. Those questions come in the run
+that follows, with no `--decide` needed. The command after `then re-run:` is your own
 `install.sh` command, quoted as you typed it, with the directory you ran it from (`cd /root &&
 sh install.sh museum_org --kit …`). Copy it whole. Once the agent code is installed, it is the
 installed `install.sh`, which needs no kit.
@@ -774,7 +776,7 @@ again.
 | init refuses with *start init through deploy/install.sh* | it was started by hand, with an environment, a working directory or flags `install.sh` never uses | start it through `install.sh`, never with `bun …/cli.ts init` |
 | init refuses: an unfinished run | the journal shows a change that began and did not end (a power cut, `kill`) | run it again with `-- --resume` |
 | init refuses: *these need your decision before anything is done* | `--yes` never answers a decision | answer each with `-- --decide <item-id>=<option>` (the line under each one names it), or run it on a terminal |
-| init stops: *these need your action before anything is done* | a blocking item can only be done by hand (an unsupported system, a missing vhost…); nothing was changed | do what each item's commands say, then run the command init prints after `then run:` (your own `install.sh` command, quoted) |
+| init stops: *these need your action before anything is done* | a blocking item can only be done by hand (an unsupported system, a missing vhost…); nothing was changed | do what each item's commands say, then run the command init prints after `then re-run:` (your own `install.sh` command, quoted) |
 | init says *no option is recommended (…): type a number* | the decision recommends none of its options (several virtual hosts and no single TLS one, or a work system service whose `EnvironmentFile` init never reads), so Enter alone takes nothing | read why under `No option is recommended:`, then type the number of the option you want ([how a decision is asked](publication_host_one_machine.md#how-a-decision-is-asked)) |
 | init asks *type yes to confirm, anything else to go back* | the option you chose edits a file of yours, removes a secret or replaces a pairing | type `yes` to take it; anything else prints *not confirmed: nothing was chosen* and shows the choices again |
 | `declaration.vhost`: *only redirects claim it* | every virtual host named after the domain only redirects (the `:80` block certbot writes); the TLS one is missing | create the TLS virtual host (certbot does), then run init again ([the site's virtual host](publication_host_init.md#the-sites-virtual-host)) |

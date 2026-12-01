@@ -149,7 +149,7 @@ import {
 import { parseGroup, parsePasswd } from './parse/accounts';
 import { fsTypeOf } from './parse/mounts';
 import { parseSelinuxContext } from './parse/selinux';
-import type { AskedQuestion, ConditionalQuestion } from './questions';
+import type { AskedQuestion, ConditionalQuestion, Prerequisite } from './questions';
 import { censusPrompter, questionLines } from './questions';
 import { decideHint, leftLine, renderLists, renderNeedsAction, sanitizeLine } from './report';
 import { confirmedDigestProblem, readStagedSource, SourceRefused } from './source';
@@ -1535,9 +1535,26 @@ async function replaceQuestion(name: string): Promise<ConditionalQuestion> {
  * the questions the run asks once it is provided.
  */
 async function listQuestions(world: InitWorld, sinks: Sinks, inputs: Inputs, computed: Computed, answers: Map<string, string>, observe: () => HostFacts, pending: PendingAnswers | null): Promise<number> {
+  const census = await takeCensus(world, sinks.out, inputs, computed, answers, observe, pending);
+  for (const line of questionLines(census.asked, census.first, census.conditional, census.yours)) sinks.out(line);
+  return EXIT.OK;
+}
+
+interface Census {
+  readonly asked: readonly AskedQuestion[];
+  readonly first: readonly Prerequisite[];
+  readonly conditional: readonly ConditionalQuestion[];
+  readonly yours: readonly Prerequisite[];
+}
+
+/**
+ * THE CENSUS — the run's own asking code on the census prompter (listQuestions prints it; a stop
+ * before anything forecasts the next run from it, C11 S3#3). `say`: where a kept answer's line goes.
+ */
+async function takeCensus(world: InitWorld, say: (line: string) => void, inputs: Inputs, computed: Computed, answers: Map<string, string>, observe: () => HostFacts, pending: PendingAnswers | null): Promise<Census> {
   const census = censusPrompter();
   // An earlier run's kept answers are read as the run reads them (answers_pending.ts): what they answer is not listed, it is said.
-  const prompter = keptPrompter(census.prompter, pending, newCollector(), sinks.out, () => world.now().toISOString());
+  const prompter = keptPrompter(census.prompter, pending, newCollector(), say, () => world.now().toISOString());
   const unasked: Unasked = { needsAction: new Set(), auto: new Map() };
   // A MariaDB this server does not have yet (host.mariadb) is named first, and what is listed is
   // what the run asks ONCE IT IS INSTALLED: the host's facts as the command shown leaves them
@@ -1553,12 +1570,23 @@ async function listQuestions(world: InitWorld, sinks: Sinks, inputs: Inputs, com
   const resolution = resolve(settled.items, answers);
   const stopped = [...resolution.open.filter(item => item.blocking), ...resolution.manual.filter(item => unasked.needsAction.has(item.id) && item.blocking && !item.optional)];
   const provided = { ...resolution, open: resolution.open.filter(item => !stopped.includes(item)), manual: resolution.manual.filter(item => !stopped.includes(item)) };
-  const conditional = await askActs(world, prompter, inputs, settled, provided, { pending, say: sinks.out });
+  const conditional = await askActs(world, prompter, inputs, settled, provided, { pending, say });
   const first = [...missingMariadb, ...stopped].map(item => ({ title: item.title, commands: item.commands }));
   // What the run lists at its end as yours, not asked (C11 S1#5: the census named none of it).
   const yours = needsActionOf(provided, unasked).map(item => ({ title: item.title, commands: item.commands }));
-  for (const line of questionLines(census.asked, first, conditional, yours)) sinks.out(line);
-  return EXIT.OK;
+  return { asked: census.asked, first, conditional, yours };
+}
+
+/**
+ * WHAT THE NEXT RUN ASKS, once the stop's prerequisites are done (C11 S3#3: the MariaDB stop
+ * forecast the vhost question only; the next run also asked "Apply these 6 changes?" and the
+ * database names). The census itself — the same asking code, on the host as the prerequisite's
+ * command leaves it, with this run's answers and the kept ones — so the forecast IS the questions
+ * a terminal run puts: the decisions, the confirmation, the values not kept. Nothing is printed.
+ */
+async function nextRunQuestions(world: InitWorld, inputs: Inputs, computed: Computed, answers: ReadonlyMap<string, string>, observe: () => HostFacts, pending: PendingAnswers | null): Promise<string[]> {
+  const census = await takeCensus(world, () => {}, inputs, computed, new Map(answers), observe, pending);
+  return census.asked.map(question => question.title);
 }
 
 /** The census past the decisions: the confirmation, the API values, the kit — and the questions only a reply would bring. */
@@ -2045,13 +2073,13 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     const needsAction = needsActionOf(resolution, unasked);
     const blockingAction = needsAction.filter(item => item.blocking && !item.optional);
     const rerun = () => rerunCommand(args.instance, computed.completion.layout?.agentDir ?? null, world.fs.lstat(join(initDir, RERUN_ENV_NAME)) !== null, world.io.readRootFile(join(initDir, STAGE_DIR_NAME, INVOCATION_NAME)));
-    // What the next run REALLY asks (C10 S1 F2, S4 F2: the stop named a kept vhost answer, and the
-    // v1-over-TCP questions a stopped MariaDB's missing socket brought, which a running one never
-    // asks): the plan of the host once MariaDB runs (as the census reads it), never a decision an
-    // earlier run's kept answer settles.
-    const nextPlan = resolve(onceMariadbRuns(world, inputs, computed, answers), answers);
-    const unaskedOpen = nextPlan.open.filter(item => !unasked.needsAction.has(item.id) && keptDecision(pending.answers, item) === null);
-    if (blockingOpen.length > 0 || blockingAction.length > 0) stopBeforeAnything(sinks, { blockingOpen, blockingAction, needsAction, unaskedOpen, asked: interactive }, rerun());
+    if (blockingOpen.length > 0 || blockingAction.length > 0) {
+      // What the next run REALLY asks (C10 S1 F2, S4 F2; C11 S3#3): the census on the host once the
+      // prerequisite is done — the decisions, the confirmation, the values — never a kept answer.
+      // Only for a terminal prerequisite stop: without one the open decisions are still open.
+      const next = interactive && blockingAction.length > 0 ? await forecastNextRun(world, inputs, computed, answers, observe, pending.answers) : null;
+      stopBeforeAnything(sinks, { blockingOpen, blockingAction, needsAction, next, asked: interactive }, rerun());
+    }
     // A blocking item answered `manual` holds back what runs after it, exactly as an open decision does.
     const heldBack = heldBackByManual(resolution.acts, resolution.manual, computed.items);
     let runnable = independent(resolution.acts, resolution.open, computed.items).filter(item => !heldBack.includes(item));
@@ -2324,8 +2352,12 @@ interface StopFacts {
   readonly blockingOpen: readonly Item[];
   readonly blockingAction: readonly Item[];
   readonly needsAction: readonly Item[];
-  /** Every decision still open that a terminal run asks (blocking or not): what "once these are done, init asks about" names (C9 S4 F7: the vhost question was left out). */
-  readonly unaskedOpen: readonly Item[];
+  /**
+   * What the next run asks once the prerequisites are done (nextRunQuestions: the census), or why it
+   * is not known; null when not forecast (C9 S4 F7: the vhost question was left out; C11 S3#3: the
+   * confirmation and the database names were).
+   */
+  readonly next: { readonly questions: readonly string[] } | { readonly unknown: string } | null;
   /** A terminal run: the open decisions were left unasked by the stop, never declined. */
   readonly asked: boolean;
 }
@@ -2351,13 +2383,29 @@ function stopBeforeAnything(sinks: Sinks, stop: StopFacts, rerun: string): never
 
 /** The refusal of a prerequisite stop: on a terminal the open decisions come NEXT (unasked), without one they are still open. */
 function prerequisiteStopLines(stop: StopFacts, rerun: string): string[] {
-  const next = stop.asked ? stop.unaskedOpen : [];
   return [
     ...openDecisionLines(stop.asked ? [] : stop.blockingOpen, rerun),
-    ...(next.length > 0 ? [`provision init: once these are done, init asks about: ${titles(next)}`] : []),
+    ...forecastLines(stop.next),
     `provision init: these need your action before anything is done: ${titles(stop.blockingAction)} — do them (their commands are above, under "needs your action"), then run init again:`,
     `then re-run: ${rerun}`,
   ];
+}
+
+/** The forecast's line: the next run's questions in order, or why they are not known. */
+function forecastLines(next: StopFacts['next']): string[] {
+  if (next === null) return [];
+  if ('unknown' in next) return [`provision init: what the next run asks could not be listed (${next.unknown}): --questions lists it once these are done`];
+  if (next.questions.length === 0) return ['provision init: once these are done, init asks nothing more'];
+  return [`provision init: once these are done, init asks about: ${next.questions.join('; ')}`];
+}
+
+/** nextRunQuestions, or why it could not be listed (one line: a door that threw). */
+async function forecastNextRun(world: InitWorld, inputs: Inputs, computed: Computed, answers: ReadonlyMap<string, string>, observe: () => HostFacts, pending: PendingAnswers | null): Promise<NonNullable<StopFacts['next']>> {
+  try {
+    return { questions: await nextRunQuestions(world, inputs, computed, answers, observe, pending) };
+  } catch (error) {
+    return { unknown: ((error instanceof Error ? error.message : String(error)).split('\n', 1)[0] ?? '') };
+  }
 }
 
 /**
