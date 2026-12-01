@@ -508,6 +508,27 @@ describe('probeMediaTarget — web_traversable: the web server account through e
     }
   });
 
+  // review6 #4: the command is pasted as root — a path with a space, a quote or a shell sign is ONE
+  // word of it (run through a real sh with setfacl standing in); a control character prints no command.
+  test('the printed setfacl is one pasteable command: a path with a space, a quote and $( stays one argument', async () => {
+    const tree = (home: string) =>
+      fakeFs({
+        realpath: async () => `${home}/m`,
+        statOf: async path => (path === home ? { uid: 1001, gid: 1001, mode: 0o40750 } : { uid: 0, gid: 0, mode: 0o40755 }),
+        accessLists: async (paths: readonly string[]) => new Map(paths.map(path => [path, { userObj: 7, groupObj: 5, other: path === home ? 0 : 5, mask: null, users: new Map(), groups: new Map() }])),
+      }).fs;
+    const home = "/srv/it's a $(touch x) `dir`; rm"; // never run: setfacl is a stand-in that prints its arguments
+    const line = (await probeMediaTarget({ mode: 'copy', root: `${home}/m` }, tree(home))).problems.find(l => l.includes('cannot pass it')) ?? '';
+    const command = line.slice('as root: '.length, line.indexOf(' — '));
+    const ran = Bun.spawnSync(['sh', '-c', `setfacl() { printf '<%s>\\n' "$@"; }\n${command}`]);
+    expect([ran.exitCode, ran.stdout.toString(), ran.stderr.toString()]).toEqual([0, `<-m>\n<u:www-data:x>\n<${home}>\n`, '']);
+    const control = '/srv/a\nb';
+    const said = (await probeMediaTarget({ mode: 'copy', root: `${control}/m` }, tree(control))).problems.find(l => l.includes('cannot pass it')) ?? '';
+    expect(said).toStartWith(`"/srv/a\\nb": the web server's account www-data cannot pass it`);
+    expect(said).toContain('no command is printed');
+    expect(said).not.toContain('setfacl -m');
+  });
+
   // review2 #3: on a network or FUSE filesystem its SERVER decides (NFS ACCESS + NFSv4 lists getfacl
   // cannot show; sshfs: the remote side): never computed here — null, so the panel says unknown and
   // the public gate can prove it.
@@ -817,7 +838,7 @@ describe('createNodeProbeFs — the production adapter, its system files recorde
       const other = await probeMediaTarget({ mode: 'shared', root: VM_ROOT }, vmFs(DEBIAN_BASE(34)));
       expect(other.web_traversable).toBe(false);
       expect(other.problems).toContain(
-        `as root: setfacl -m u:www-data:x ${VM_ROOT} — the web server's account www-data cannot pass it (owner uid 1000, group gid 1000, mode 750, with an access list), so every media file answers 404`,
+        `as root: setfacl -m u:www-data:x '${VM_ROOT}' — the web server's account www-data cannot pass it (owner uid 1000, group gid 1000, mode 750, with an access list), so every media file answers 404`,
       );
       // …but in group 100 (the named group entry g:100:r-x under mask r-x): passes
       const grouped = await probeMediaTarget({ mode: 'shared', root: VM_ROOT }, vmFs({ ...DEBIAN_BASE(34), '/etc/group': 'www-data:x:34:\nusers:x:100:www-data\n' }));
@@ -830,7 +851,7 @@ describe('createNodeProbeFs — the production adapter, its system files recorde
     try {
       const bitsOnly = await probeMediaTarget({ mode: 'shared', root: VM_ROOT }, vmFs(VM_DEBIAN));
       expect(bitsOnly.web_traversable).toBe(false);
-      expect(bitsOnly.problems.join('\n')).toContain(`setfacl -m u:www-data:x ${VM_ROOT} — `);
+      expect(bitsOnly.problems.join('\n')).toContain(`setfacl -m u:www-data:x '${VM_ROOT}' — `);
       expect(bitsOnly.problems.join('\n')).toContain('no getfacl: mode bits only');
     } finally {
       restoreNone();

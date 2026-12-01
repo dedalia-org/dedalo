@@ -62,6 +62,7 @@ import { exec } from '../exec';
 import { PRIVATE_FILE_MODE, createFileExact } from './fs_modes';
 import { type AccessList, type FileFacts, type WebIdentity, SEARCH, identityOf, mediaChain, parseAccessLists, permits, webAccountFor, whyRefused } from './web_access';
 import { fsTypeOf, isNetworkFs, parseMountinfo } from '../provision/init/parse/mounts';
+import { shellWord } from '../provision/init/item_rules';
 import type { MountRow } from '../provision/init/types';
 
 export interface MediaProbe {
@@ -222,16 +223,29 @@ async function probeReadOnly(root: string, fs: ProbeFs, problems: string[]): Pro
 export const PROBLEM_LINE_MAX = 300;
 
 /**
+ * The command that opens <path> to <account>, as ONE pasteable line (review6 #4: a raw path with a
+ * space or a shell sign ran setfacl on other words); null when the path holds a control character
+ * (no quoting makes that safe to print).
+ */
+function grantCommand(account: string, path: string, listsRead: boolean): string | null {
+  const word = shellWord(path);
+  if (word === null) return null;
+  // setfacl ships with getfacl (the acl package): where getfacl is missing, so is setfacl (review2 #7)
+  const install = listsRead ? '' : 'apt install acl (or dnf install acl), then ';
+  return `as root: ${install}setfacl -m u:${account}:x ${word}`;
+}
+
+/**
  * What stands where the web server's account stops: the problem line. The panel cuts a line at
  * PROBLEM_LINE_MAX characters, so the COMMAND comes first, whole (review4 #3: last, it was cut off
  * mid-path); only the explanation after it can be lost to a long path.
  */
 function refusedLine(who: WebIdentity, path: string, facts: FileFacts, list: AccessList | null, listsRead: boolean): string {
-  const grant = `setfacl -m u:${who.account}:x ${path}`;
-  // setfacl ships with getfacl (the acl package): where getfacl is missing, so is setfacl (review2 #7)
-  const remedy = listsRead ? `as root: ${grant}` : `as root: apt install acl (or dnf install acl), then ${grant}`;
   const judged = listsRead ? '' : '; no getfacl: mode bits only';
-  return `${remedy} — the web server's account ${who.account} cannot pass it (${whyRefused(who, facts, list)}${judged}), so every media file answers 404`;
+  const why = `the web server's account ${who.account} cannot pass it (${whyRefused(who, facts, list)}${judged}), so every media file answers 404`;
+  const command = grantCommand(who.account, path, listsRead);
+  if (command === null) return `${JSON.stringify(path)}: ${why}; its name holds a control character, so no command is printed — grant u:${who.account}:x on it with setfacl`;
+  return `${command} — ${why}`;
 }
 
 /**

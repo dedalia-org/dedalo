@@ -578,11 +578,16 @@ already guarded by one fact, and deleting v1 deletes those branches.
   terminal-confirmed digest, the child's env/argv as received.
   fapolicyd is never restarted by the listing where it can be avoided (C10 S4 F1: two restarts
   changed its MainPID): both loads (the staged Bun's rule, then the rules as they were) are
-  `fagenrules --load` — compiled, the SAME daemon signalled to reread — and the staged Bun's read
-  is probed until it passes (≤ 5 s, the signal is answered asynchronously); only a missing or
-  failing `fagenrules`, or a read still denied, falls back to `systemctl try-restart fapolicyd`,
-  and the line says which (`questions_fapolicyd_load`, FAPOLICYD_LOAD reload|restart). A run that
-  INSTALLS keeps the restart (synchronous: Type=notify).
+  `fagenrules --load` — compiled, the SAME daemon signalled to reread — and the OUTCOME is probed
+  until it shows (≤ 5 s, the signal is answered asynchronously): after the setup the staged Bun
+  may read its code, after the undo it may not any more (it was denied before, or no rule file
+  would have been written; one denial is logged by that probe). Only a missing or failing
+  `fagenrules`, or an outcome that never shows, falls back to `systemctl try-restart fapolicyd`;
+  once the setup needed that, the undo restarts too (the reload is known not to work there).
+  Both loads failing: the setup dies, the undo says the daemon may still let the run's Bun run and
+  gives a restart as the remedy, never the step that just failed (review6). Every line says which
+  way it went (`questions_fapolicyd_load`, FAPOLICYD_LOAD reload|restart). A run that INSTALLS
+  keeps the restart (synchronous: Type=notify).
 - **A run that did not converge keeps its answers (owner decision 2026-11-30, "Yes, keep
   them").** `init/answers_pending.ts`: once a terminal run confirmed its plan, its ACTING,
   NON-SECRET answers — decisions answered at the terminal with an option that is not `manual`
