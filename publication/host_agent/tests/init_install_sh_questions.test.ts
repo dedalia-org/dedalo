@@ -92,7 +92,7 @@ function snapshot(root: string): string[] {
  * files at the last restart) and whether fapolicyd runs; a source checkout, an offline Bun archive
  * whose `bun` is the stand-in init, and a draft.
  */
-function host(opts: { readonly fapolicyd: boolean; readonly fagenrules?: 'reloads' | 'late' | 'missing' | 'fails' | 'ignored' | 'once' | 'onceThenIgnored'; readonly restartFails?: boolean; readonly restartOnce?: boolean; readonly restartHangs?: boolean; readonly probeHangsAfterInit?: boolean; readonly initExit?: number; readonly hang?: boolean; readonly meanwhile?: (base: string) => string; readonly takesHandover?: boolean; readonly vanish?: boolean; readonly rule?: 'withdraws' | 'keeps' | 'keepsLinked' | 'keepsNoisy' | 'leaves'; readonly staleVerdict?: boolean; readonly realInit?: { readonly entry: string; readonly preload: string } }) {
+function host(opts: { readonly fapolicyd: boolean; readonly fagenrules?: 'reloads' | 'late' | 'missing' | 'fails' | 'ignored' | 'once' | 'onceThenIgnored'; readonly restartFails?: boolean; readonly restartHangs?: boolean; readonly probeHangsAfterInit?: boolean; readonly initExit?: number; readonly hang?: boolean; readonly meanwhile?: (base: string) => string; readonly takesHandover?: boolean; readonly vanish?: boolean; readonly rule?: 'withdraws' | 'keeps' | 'keepsLinked' | 'keepsNoisy' | 'leaves'; readonly staleVerdict?: boolean; readonly realInit?: { readonly entry: string; readonly preload: string } }) {
   const root = fresh('host');
   const base = join(root, 'init_base');
   const rules = join(root, 'rules.d');
@@ -103,11 +103,24 @@ function host(opts: { readonly fapolicyd: boolean; readonly fagenrules?: 'reload
     ? `echo 'restart hangs' >> '${log}'; exec sleep 600`
     : opts.restartFails === true
       ? `echo 'restart failed' >> '${log}'; exit 1`
-      : opts.restartOnce === true
-        // restartOnce: the gate's restart works; every later one fails (an undo NOT confirmed)
-        ? `if [ -e '${root}/restarted_once' ]; then echo 'restart failed' >> '${log}'; exit 1; fi; : > '${root}/restarted_once'; echo restarted >> '${log}'; for _r in '${rules}'/*; do [ -e "$_r" ] || continue; printf '%s\\n' "\${_r##*/}"; cat "$_r"; done > '${loaded}'`
       : `echo restarted >> '${log}'; for _r in '${rules}'/*; do [ -e "$_r" ] || continue; printf '%s\\n' "\${_r##*/}"; cat "$_r"; done > '${loaded}'`;
   writeFileSync(join(root, 'systemctl'), `#!/bin/sh\n[ "$*" = 'try-restart fapolicyd' ] || exit 2\n${restart}\n`, { mode: 0o755 });
+  // fagenrules --load (C10 S4 F1, C11 S4 F1): the SAME process rereads rules.d — at once (reloads), or
+  // as the real daemon does, LATER: 0.6 s after the signal (late, review6 #2/#5: a probe right away,
+  // or 20 without the wait between them, still sees the old rules); or it is not installed (missing:
+  // FAPOLICYD_FAGENRULES names no file), fails, exits 0 and the daemon never reads (ignored), or works
+  // once and then fails / is ignored (once, onceThenIgnored: the undo's load)
+  const readRules = `for _r in '${rules}'/*; do [ -e "$_r" ] || continue; printf '%s\\n' "\${_r##*/}"; cat "$_r"; done > '${loaded}'`;
+  const fagenrules = ({
+    reloads: `echo reloaded >> '${log}'; ${readRules}`,
+    late: `echo reloaded >> '${log}'; ( sleep 0.6; ${readRules} ) >/dev/null 2>&1 &`,
+    missing: 'exit 127',
+    fails: `echo 'fagenrules failed' >> '${log}'; exit 1`,
+    ignored: `echo 'fagenrules ignored' >> '${log}'; exit 0`,
+    once: `if [ -e '${root}/loaded_once' ]; then echo 'fagenrules failed' >> '${log}'; exit 1; fi; : > '${root}/loaded_once'; echo reloaded >> '${log}'; ${readRules}`,
+    onceThenIgnored: `if [ -e '${root}/loaded_once' ]; then echo 'fagenrules ignored' >> '${log}'; exit 0; fi; : > '${root}/loaded_once'; echo reloaded >> '${log}'; ${readRules}`,
+  } as const)[opts.fagenrules ?? 'reloads'];
+  writeFileSync(join(root, 'fagenrules'), `#!/bin/sh\n[ "$1" = --load ] || exit 2\n${fagenrules}\n`, { mode: 0o755 });
   writeFileSync(join(rules, '10-languages.rules'), 'deny perm=any all : ftype=text/x-java\n');
   writeFileSync(log, '');
   // hang: init BECOMES one process that says 'hanging' and sleeps (exec perl), so a signal sent once
@@ -129,12 +142,12 @@ function host(opts: { readonly fapolicyd: boolean; readonly fagenrules?: 'reload
   // vanish: the staged Bun is gone once fapolicyd lets it run (the gate passes, then `env -i <bun>`
   // finds no binary: 127) — a real failed start, not a stand-in's exit status.
   // rule (what init does with the staged rule when it ends normally): withdraws — removes it and
-  // has fapolicyd read rules.d, as init's way out does; keeps — its verdict INIT_RULE_KEPT_NAME
+  // has fapolicyd read rules.d (fagenrules --load), as init's way out does; keeps — its verdict INIT_RULE_KEPT_NAME
   // with a reason (another run holds the instance lock); leaves (default) — neither.
   // realInit: not a stand-in — the REAL Bun runs <entry> (the real cli.ts, or a variant of it) in
   // place of the staged entry, with <preload>, under main's own env -i and flags.
   const ruleEnd = {
-    withdraws: `rm -f '${rules}'/40-dedalo-pubhost-init-*.rules; '${root}/systemctl' try-restart fapolicyd`,
+    withdraws: `rm -f '${rules}'/40-dedalo-pubhost-init-*.rules; '${root}/fagenrules' --load`,
     keeps: `printf 'another run of this instance holds its lock and may run by it\\n' > ./${INIT_RULE_KEPT_NAME}`,
     // a verdict that is a symbolic link (to a file holding a reason): not init's verdict
     keepsLinked: `printf 'a reason elsewhere\\n' > '${root}/elsewhere'; ln -s '${root}/elsewhere' ./${INIT_RULE_KEPT_NAME}`,
@@ -198,15 +211,8 @@ exit ${opts.initExit ?? 0}
     // without the wait between them, still sees the old rules); or it is not
     // installed (missing: no function, none on PATH), fails, exits 0 and the daemon never reads
     // (ignored), or works once and then fails (once: the undo's load fails)
-    ...({
-      reloads: [`fagenrules() { [ "$1" = --load ] || return 2; echo reloaded >> '${log}'; fapolicyd_read_rules; }`],
-      late: [`fagenrules() { [ "$1" = --load ] || return 2; echo reloaded >> '${log}'; ( sleep 0.6; fapolicyd_read_rules ) & }`],
-      missing: [],
-      fails: [`fagenrules() { echo 'fagenrules failed' >> '${log}'; return 1; }`],
-      ignored: [`fagenrules() { echo 'fagenrules ignored' >> '${log}'; return 0; }`],
-      once: [`fagenrules() { if [ -e '${root}/loaded_once' ]; then echo 'fagenrules failed' >> '${log}'; return 1; fi; : > '${root}/loaded_once'; echo reloaded >> '${log}'; fapolicyd_read_rules; }`],
-      onceThenIgnored: [`fagenrules() { if [ -e '${root}/loaded_once' ]; then echo 'fagenrules ignored' >> '${log}'; return 0; fi; : > '${root}/loaded_once'; echo reloaded >> '${log}'; fapolicyd_read_rules; }`],
-    } as const)[opts.fagenrules ?? 'reloads'],
+    // a program, not a function: the door runs it bounded (timeout runs no shell function)
+    ...(opts.fagenrules === 'missing' ? [`FAPOLICYD_FAGENRULES='${root}/no_fagenrules'`] : [`FAPOLICYD_FAGENRULES='${root}/fagenrules'`]),
     ...(opts.probeHangsAfterInit === true ? [] : [`fapolicyd_reads() { grep -Fq "allow perm=open dir=$(dirname "$1")/ : all" '${loaded}' || return 1; ${opts.vanish === true ? 'rm -f "$1"; ' : ''}${opts.staleVerdict === true ? `printf 'kept by an earlier init\\n' > "$STAGE/${INIT_RULE_KEPT_NAME}" && echo 'stale verdict planted' >> '${log}'; ` : ''}}`]),
     `FAPOLICYD_RULES_DIR='${rules}'`,
   ].join('\n');
@@ -995,18 +1001,52 @@ describe('install.sh leaves no staged fapolicyd rule behind init unless init kee
     expect(run.code, run.err).toBe(127);
     expect(h.said().filter(line => line.startsWith('init '))).toHaveLength(0);
     expect(ruleState(h)).toEqual(before);
-    expect(notStarted(run.err)).toEqual([`install.sh: init did not start (status 127) with ${join(h.rules, RULE)} written. ${join(h.rules, RULE)} was removed again, and fapolicyd restarted to read rules.d without this run's rule`]);
-    expect(existsSync(join(h.state('museo'), STAGE_DIR_NAME, INIT_HANDOVER_NAME))).toBe(false);
+    expect(h.said()).not.toContain('restarted'); // C11 S4 F1: fapolicyd's MainPID unchanged — reloads only
+    expect(notStarted(run.err)).toEqual([`install.sh: init did not start (status 127) with ${join(h.rules, RULE)} written. ${join(h.rules, RULE)} was removed again, and fapolicyd read rules.d without this run's rule (fagenrules --load, no restart)`]);
+    // C11 S4 F4: the stage is this run's, and nothing in it must stay: removed
+    expect(existsSync(join(h.state('museo'), STAGE_DIR_NAME))).toBe(false);
+  });
+
+  // C11 S4 F2 (beta9 ruling: a stated limit): a --decide VALUE init does not offer is init's to refuse
+  // — after it observed the host, so after the stage and one rule reload; never a second copy of
+  // its grammar in sh. What the run owes then: exit 2, the command to run again, fapolicyd never
+  // restarted (MainPID unchanged), the stage removed, rules.d as before.
+  test('a --decide value init refuses (status 2, after it took the rule): then re-run, no restart, the stage removed, rules.d as before', () => {
+    const h = host({ fapolicyd: true, rule: 'withdraws', initExit: 2 });
+    const before = ruleState(h);
+    const digest = digestOf(h, 'museo');
+    const run = h.run('museo', '--source-digest', digest, '--', '--decide', 'account.engine_group=nonsense');
+    expect(run.code, run.err).toBe(2);
+    expect(h.said().filter(line => line.startsWith('init '))).toHaveLength(1);
+    const lines = run.err.split('\n');
+    const at = lines.indexOf('install.sh: init refused this command (status 2; what it named is above): correct it after --, then run it again');
+    expect(at).toBeGreaterThan(-1);
+    expect(lines[at + 1]).toMatch(/^then re-run: cd \S+ && sh \S+ museo --source .* -- --decide account\.engine_group=nonsense$/);
+    expect(h.said()).not.toContain('restarted');
+    expect(h.said().filter(line => line === 'reloaded')).toHaveLength(2); // the rule read, then withdrawn
+    expect(existsSync(join(h.state('museo'), STAGE_DIR_NAME))).toBe(false);
+    expect(ruleState(h)).toEqual(before);
+  });
+
+  test('init that never started with status 2 (its USAGE): the same — then re-run, the stage removed', () => {
+    const h = host({ fapolicyd: true, takesHandover: false, initExit: 2 });
+    const digest = digestOf(h, 'museo');
+    const run = h.run('museo', '--source-digest', digest, '--', '--decide', 'bogus');
+    expect(run.code, run.err).toBe(2);
+    expect(notStarted(run.err)).toHaveLength(1);
+    expect(run.err).toContain('\nthen re-run: cd ');
+    expect(existsSync(join(h.state('museo'), STAGE_DIR_NAME))).toBe(false);
   });
 
   test('init never started and the undo is NOT confirmed (fapolicyd does not reread): said, the run ends 3', () => {
-    const h = host({ fapolicyd: true, vanish: true, restartOnce: true });
+    const h = host({ fapolicyd: true, vanish: true, fagenrules: 'once', restartFails: true });
     const digest = digestOf(h, 'museo');
     const run = h.run('museo', '--source-digest', digest, '--', '--dry-run');
     expect(run.code, run.err).toBe(3);
     expect(notStarted(run.err)).toHaveLength(1);
     expect(notStarted(run.err)[0]).toContain('(status 127)');
     expect(notStarted(run.err)[0]).toContain('NOT confirmed');
+    expect(existsSync(join(h.state('museo'), STAGE_DIR_NAME))).toBe(true); // an undo NOT confirmed: the stage stays
   });
 
   test("an earlier run's file, init never started: put back byte for byte from what this run kept", () => {
@@ -1018,7 +1058,8 @@ describe('install.sh leaves no staged fapolicyd rule behind init unless init kee
     const run = h.run('museo', '--source-digest', digest, '--', '--dry-run');
     expect(run.code, run.err).toBe(127);
     expect(ruleState(h)).toEqual(before);
-    expect(notStarted(run.err)).toEqual([`install.sh: init did not start (status 127) with ${left} written. ${left} was put back as it was, and fapolicyd restarted to read rules.d without this run's rule`]);
+    expect(h.said()).not.toContain('restarted');
+    expect(notStarted(run.err)).toEqual([`install.sh: init did not start (status 127) with ${left} written. ${left} was put back as it was, and fapolicyd read rules.d without this run's rule (fagenrules --load, no restart)`]);
   });
 
   test('a process that exits without taking the hand-over (no mark removed): undone, though its status is 0', () => {
@@ -1053,7 +1094,8 @@ describe('install.sh leaves no staged fapolicyd rule behind init unless init kee
     expect(run.code, run.err).toBe(0);
     expect(ruleState(h)).toEqual(before);
     expect(notStarted(run.err)).toEqual([]);
-    expect(notKept(run.err)).toEqual([`install.sh: init ended (status 0) without keeping ${join(h.rules, RULE)} (no ${INIT_RULE_KEPT_NAME} from init): ${join(h.rules, RULE)} was removed again, and fapolicyd restarted to read rules.d without this run's rule`]);
+    expect(h.said()).not.toContain('restarted');
+    expect(notKept(run.err)).toEqual([`install.sh: init ended (status 0) without keeping ${join(h.rules, RULE)} (no ${INIT_RULE_KEPT_NAME} from init): ${join(h.rules, RULE)} was removed again, and fapolicyd read rules.d without this run's rule (fagenrules --load, no restart)`]);
   });
 
   // init withdrew this run's rule, but an earlier run's file was there before: this run's copy puts it back
@@ -1066,7 +1108,8 @@ describe('install.sh leaves no staged fapolicyd rule behind init unless init kee
     expect(run.code, run.err).toBe(0);
     expect(ruleState(h)).toEqual(before);
     expect(notKept(run.err)).toEqual([]); // init did withdraw it: never said as "without keeping"
-    expect(withdrew(run.err)).toEqual([`install.sh: init withdrew its rule (status 0); the earlier ${join(h.rules, RULE)}: ${join(h.rules, RULE)} was put back as it was, and fapolicyd restarted to read rules.d without this run's rule`]);
+    expect(h.said()).not.toContain('restarted');
+    expect(withdrew(run.err)).toEqual([`install.sh: init withdrew its rule (status 0); the earlier ${join(h.rules, RULE)}: ${join(h.rules, RULE)} was put back as it was, and fapolicyd read rules.d without this run's rule (fagenrules --load, no restart)`]);
   });
 
   // review f0931a3ea7 #3: an undo that is NOT confirmed is never a success — init's 0 or not
@@ -1075,7 +1118,7 @@ describe('install.sh leaves no staged fapolicyd rule behind init unless init kee
     ["init withdrew it, the earlier file's put-back", { rule: 'withdraws' }, true],
   ] as const) {
     test(`${what}, the undo NOT confirmed (fapolicyd does not reread): the line says so, the run ends 3 though init's status is 0`, () => {
-      const h = host({ fapolicyd: true, restartOnce: true, ...opts });
+      const h = host({ fapolicyd: true, fagenrules: 'once', restartFails: true, ...opts });
       if (withEarlier) earlier(h);
       const digest = digestOf(h, 'museo');
       const run = h.run('museo', '--source-digest', digest, '--', '--dry-run');
@@ -1101,6 +1144,8 @@ describe('install.sh leaves no staged fapolicyd rule behind init unless init kee
       expect(hasRule(h)).toBe(true);
       expect(readFileSync(join(h.rules, RULE), 'utf8')).not.toBe(EARLIER); // this run's rule, not the copy
       expect(existsSync(join(h.state('museo'), STAGE_DIR_NAME, 'rules.before'))).toBe(false);
+      // the verdict's stage outlives the run (the kept rule may name it): never removed here
+      expect(existsSync(join(h.state('museo'), STAGE_DIR_NAME, INIT_RULE_KEPT_NAME))).toBe(true);
     });
   }
 
@@ -1169,7 +1214,9 @@ describe('install.sh leaves no staged fapolicyd rule behind init unless init kee
       const code = await child.exited;
       const err = await new Response(child.stderr).text();
       expect(code, err).toBe(143);
-      expect(existsSync(join(h.state('museo'), STAGE_DIR_NAME, 'census.tmp'))).toBe(true); // init ran to its end
+      // init ran to its end: its withdrawal (a reload) came after the wait was released
+      expect(h.said().lastIndexOf('reloaded')).toBeGreaterThan(h.said().indexOf('init waits'));
+      expect(existsSync(join(h.state('museo'), STAGE_DIR_NAME))).toBe(false); // C11 S4 F4: then the stage removed
       expect([...notStarted(err), ...notKept(err)]).toEqual([]);
       expect(ruleState(h)).toEqual(before);
     } finally {
@@ -1204,6 +1251,7 @@ describe('install.sh leaves no staged fapolicyd rule behind init unless init kee
           expect(lines[0]).toContain(`, ${signal} noted)`);
           expect(err.split('was put back as it was')).toHaveLength(2);
           expect(ruleState(h)).toEqual(before);
+          expect(existsSync(join(h.state('museo'), STAGE_DIR_NAME))).toBe(false); // C11 S4 F4
         } finally {
           killGroup(child.pid);
         }
@@ -1270,6 +1318,9 @@ describe('install.sh under the REAL init: no staged rule outlives the run (revie
       expect(run.err).toContain(variant === 'takes at entry' ? 'install.sh: init ended (status 2) without keeping ' : 'install.sh: init did not start (status 2) ');
       expect(run.err.split('was put back as it was')).toHaveLength(2);
       expect(ruleState(h)).toEqual(before);
+      // C11 S4 F2/F4: the command to run again once corrected; the stage this run made, removed
+      expect(run.err).toMatch(/\nthen re-run: cd \S+ && sh .* -- --dry-run --decide no\.such\.item=x\n$/);
+      expect(existsSync(join(h.state('museo'), STAGE_DIR_NAME))).toBe(false);
     }, 60000);
   }
 

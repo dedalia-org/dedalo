@@ -120,7 +120,7 @@ BUN_HOME=/root
 # the stage a run that installs left is never cleared for it.
 QUESTIONS_STAGE_PREFIX=questions.
 Q_ARMED=
-# how --questions last had fapolicyd read rules.d: '' (not yet) | reload | restart (questions_fapolicyd_load)
+# how this run last had fapolicyd read rules.d: '' (not yet) | reload | restart (fapolicyd_load)
 FAPOLICYD_LOAD=
 
 die() {
@@ -457,7 +457,8 @@ FAPOLICYD_RESTART_LIMIT=300
 FAPOLICYD_SYSTEMCTL=systemctl
 
 # fapolicyd_restart: `systemctl try-restart fapolicyd`, bounded. Status 124/137: it did not finish
-# within the limit (restart_timed_out) — whether fapolicyd read its rules is then NOT known.
+# within the limit (restart_timed_out) — whether fapolicyd read its rules is then NOT known. Called
+# ONLY by fapolicyd_load, as its fallback (C11 S4 F1; census: init_install_sh.test.ts).
 fapolicyd_restart() {
   timeout --foreground "$FAPOLICYD_RESTART_LIMIT" "$FAPOLICYD_SYSTEMCTL" try-restart fapolicyd
 }
@@ -486,42 +487,71 @@ fapolicyd_read_known() {
   die "whether fapolicyd lets $1 read the code it runs ($2) is NOT confirmed: the check did not answer within $PROBE_S s. fapolicyd and its rules were not touched — read why: systemctl status fapolicyd; ausearch -m fanotify -ts recent; then run install.sh again"
 }
 
-# questions_fapolicyd_load <want> <bun> <entry> <bunfig>: --questions has the running fapolicyd
-# read rules.d WITHOUT restarting it (C10 S4 F1: two restarts, MainPID changed, for a run that
-# changes nothing): `fagenrules --load` compiles rules.d and signals the daemon, which rereads its
-# rules in the same process — LATER (the signal is answered asynchronously), so the outcome is
-# probed until it shows (<= 5 s): <want> allow = the staged Bun may now read its code (the run's
-# rule read), deny = it may not any more (the rules as they were read: before them it was denied,
-# or no rule file would have been written), none = not probed (the live file still holds this
-# run's rules: nothing to tell apart). Where fagenrules is missing or fails, the outcome never
-# shows, or the setup itself needed a restart (the reload is known not to work here), the unit is
-# restarted (its ExecStartPre runs fagenrules; Type=notify: synchronous). FAPOLICYD_LOAD says
-# which: reload | restart. Status 1: neither made fapolicyd read rules.d; 4: the restart did not
-# finish within FAPOLICYD_RESTART_LIMIT (not confirmed); 3: a probe did not answer
-# within PROBE_S — the reload stands, unconfirmed, and no further probe is run (the whole load is
-# then bounded by one probe: PROBE_S + 1 s).
-questions_fapolicyd_load() {
+# fapolicyd_load <want> <bun> <entry> <bunfig>: THE ONE DOOR by which this run has the running
+# fapolicyd read rules.d — every path: --questions' setup and undo, an installing run's rule write
+# and its undo (put back, removed), the installed Bun's rule file (C11 S4 F1: every installing run
+# stopped and started the daemon 1-2 times, MainPID=0 for up to 0.8 s each — the host unenforced —
+# while --questions had proved the reload enough). `fagenrules --load` (bounded: PROBE_S, then TERM,
+# then KILL) compiles rules.d and signals the daemon, which rereads its rules in the same process —
+# LATER (the signal is answered asynchronously), so the outcome is probed until it shows (<= 5 s):
+# <want> allow = the Bun may now read its code (the rule read), deny = it may not any more (the
+# rules as they were read: before them it was denied, or no rule file would have been written),
+# none = not probed (nothing to tell apart). The restart (fapolicyd_restart: its ExecStartPre runs
+# fagenrules; Type=notify: synchronous) is ONLY the fallback — fagenrules missing, failing or not
+# finishing, the outcome never showing, or the reload known not to work here (an earlier load of
+# this run needed the restart) — and it is said, in a line, with why. FAPOLICYD_LOAD says which way
+# it went: reload | restart. Status 1: neither made fapolicyd read rules.d; 4: the restart did not
+# finish within FAPOLICYD_RESTART_LIMIT (NOT confirmed); 3: a probe did not answer within PROBE_S —
+# the reload stands, NOT confirmed, and no further probe is run (the whole load is then bounded by
+# one fagenrules and one probe). FAPOLICYD_FAGENRULES is the command run (the test seam: a stand-in
+# script — timeout runs no shell function).
+FAPOLICYD_FAGENRULES=fagenrules
+fapolicyd_load() {
   _want=$1
   shift
-  if [ "$FAPOLICYD_LOAD" != restart ] && command -v fagenrules >/dev/null 2>&1 && fagenrules --load >/dev/null 2>&1; then
-    FAPOLICYD_LOAD=reload
-    [ "$_want" != none ] || return 0
-    _try=0
-    while [ "$_try" -lt 20 ]; do
-      sleep 0.25
-      fapolicyd_reads "$@"
-      _rc=$?
-      ! probe_timed_out "$_rc" || return 3
-      if [ "$_rc" -eq 0 ]; then _seen=allow; else _seen=deny; fi
-      [ "$_seen" != "$_want" ] || return 0
-      _try=$((_try + 1))
-    done
+  if [ "$FAPOLICYD_LOAD" = restart ]; then
+    _why='fagenrules --load did not make fapolicyd read rules.d earlier in this run'
+  elif ! command -v "$FAPOLICYD_FAGENRULES" >/dev/null 2>&1; then
+    _why='fagenrules is not installed'
+  else
+    timeout --foreground -k 1 "$PROBE_S" "$FAPOLICYD_FAGENRULES" --load >/dev/null 2>&1
+    _rc=$?
+    if [ "$_rc" -eq 0 ]; then
+      FAPOLICYD_LOAD=reload
+      [ "$_want" != none ] || return 0
+      _try=0
+      while [ "$_try" -lt 20 ]; do
+        sleep 0.25
+        fapolicyd_reads "$@"
+        _rc=$?
+        ! probe_timed_out "$_rc" || return 3
+        if [ "$_rc" -eq 0 ]; then _seen=allow; else _seen=deny; fi
+        [ "$_seen" != "$_want" ] || return 0
+        _try=$((_try + 1))
+      done
+      _why='fapolicyd did not show it read rules.d within 5 s of fagenrules --load'
+    elif probe_timed_out "$_rc"; then
+      _why="fagenrules --load did not finish within $PROBE_S s"
+    else
+      _why="fagenrules --load failed (status $_rc)"
+    fi
   fi
   FAPOLICYD_LOAD=restart
+  printf 'install.sh: %s: RESTARTING fapolicyd instead to read rules.d (it stops and starts: while it is down, nothing on this host is checked)\n' "$_why"
   fapolicyd_restart
   _rc=$?
   ! probe_timed_out "$_rc" || return 4
   return "$_rc"
+}
+
+# fapolicyd_load_failed <status> <file> <whose code>: the words for a fapolicyd_load that did not
+# make fapolicyd read <file> (its status 3, 4 or another) — the caller dies with them.
+fapolicyd_load_failed() {
+  case $1 in
+    3) printf 'fapolicyd was told to read %s (fagenrules --load), but whether it lets %s read its code is NOT confirmed: the check did not answer within %s s — read why: systemctl status fapolicyd; ausearch -m fanotify -ts recent' "$2" "$3" "$PROBE_S" ;;
+    4) printf 'fapolicyd did not read %s: fagenrules --load did not make it, and its restart did not finish within %s s (whether it read the file is NOT confirmed) — read why: systemctl status fapolicyd; journalctl -u fapolicyd; fagenrules --check' "$2" "$FAPOLICYD_RESTART_LIMIT" ;;
+    *) printf 'fapolicyd did not read %s: fagenrules --load did not make it, and it did not restart — read why: systemctl status fapolicyd; fagenrules --check' "$2" ;;
+  esac
 }
 
 # init_rules_text <instance> <runtime dir>: the rule file of the guided install's own Bun — the
@@ -565,15 +595,19 @@ root_only_dir() {
 # own): from its write until the gate is through (the window), every way out undoes it first
 # (checkpoint ruling 9670b68a47: a refused run must not leave a trust rule in rules.d — "a later
 # run removes it" assumes a later run): a death through gate_die, and INT/TERM/HUP through
-# gate_signal (review 8b19d99a87 #4/#6: the restart alone may take FAPOLICYD_RESTART_LIMIT s).
+# gate_signal (review 8b19d99a87 #4/#6: a fallback restart alone may take FAPOLICYD_RESTART_LIMIT s).
 # STAGED_RULES: the file; STAGED_KEPT: this run's copy of it as it was (absent: there was none);
-# STAGED_RESTARTED: this run asked fapolicyd to restart with it. STAGED_KEPT_OUT: where the copy
+# STAGED_LOADED: this run had fapolicyd read rules.d with it (fapolicyd_load); STAGED_PROBE_*: the
+# Bun, entry and bunfig whose read shows what fapolicyd has read. STAGED_KEPT_OUT: where the copy
 # goes when it could not be put back — beside the stage, never cleared by a run: the next run
 # refuses until root has put it back (review 8b19d99a87 #5).
 STAGED_RULES=
 STAGED_KEPT=
 STAGED_KEPT_OUT=
-STAGED_RESTARTED=
+STAGED_LOADED=
+STAGED_PROBE_BUN=
+STAGED_PROBE_ENTRY=
+STAGED_PROBE_BUNFIG=
 # STAGED_HOLD: main sets it — the window then does not end at the gate: main hands over in
 # staged_handover (init as a CHILD, never exec: no trap survives an exec — review 802b6157df), and
 # the window ends only when init has returned: its rule left to init only on init's verdict
@@ -649,10 +683,28 @@ staged_handover() {
   _undo_status=0
   staged_handover_settle
   trap - EXIT INT TERM HUP
+  staged_stage_settle
   [ -z "$STAGED_NOTED" ] || kill -s "$STAGED_NOTED" $$
   # an undo NOT confirmed is never a success, whatever init's status (its line says what is left)
   [ "$_undo_status" -eq 0 ] || exit 3
   exit "$_init_status"
+}
+
+# staged_stage_settle: after init returned and the rule is settled (staged_handover) — C11 S4 F2/F4.
+# The stage is THIS run's (it cleared and made it under the install lock, which it still holds):
+# removed whatever init's status or signal — a run init refused, a Ctrl-C, a failure — unless it
+# must stay: init's verdict init_rule_kept is there (the stage it is in outlives the run: the
+# kept rule may name it), or the undo is NOT confirmed (this run's copy of an earlier file may
+# still be in it). A converged init removed it already. Then a status 2 (init refused the command
+# line: a bad flag, a --decide init does not offer — its words are above) gets the command to run
+# again once corrected, as every stop does.
+staged_stage_settle() {
+  if [ "$_undo_status" -eq 0 ] && [ ! -e "$_kept_verdict" ] && [ ! -L "$_kept_verdict" ] && [ -d "$STAGE" ]; then
+    cd / && rm -rf "$STAGE" 2>/dev/null
+  fi
+  if [ -z "$STAGED_NOTED" ] && [ "$_init_status" -eq 2 ]; then
+    printf 'install.sh: init refused this command (status 2; what it named is above): correct it after --, then run it again\nthen re-run: %s\n' "$RERUN_TEXT" >&2
+  fi
 }
 
 # staged_handover_settle: after init returned (staged_handover) — what is THERE decides, the undo's
@@ -688,7 +740,8 @@ staged_handover_settle() {
 }
 
 # staged_rules_undo: put STAGED_RULES back as it was before this run (removed, or this run's copy
-# put back), then the bounded restart, so fapolicyd reads rules.d as it was. Sets UNDO_SAID, and
+# put back), then fapolicyd_load (the reload, the restart only as its fallback), so fapolicyd reads
+# rules.d as it was — probed: the staged Bun denied again. Sets UNDO_SAID, and
 # STAGED_FILE_SAID from what it FOUND (review 51124c2a30 #5: "with <file> written", "with <file>
 # unchanged", "before writing <file>"); status 0 confirmed, 1 NOT confirmed — that line names the
 # file and the root command for what is left, which never deletes an earlier file it should have
@@ -725,20 +778,17 @@ staged_rules_undo() {
       STAGED_FILE_SAID="with $_undo_file unchanged"
       # the file is as it was (and its copy gone): from here a stop leaves only the restart to do
       _undo_by_hand="As root: $_undo_restart"
-      if [ -z "$STAGED_RESTARTED" ]; then
-        UNDO_SAID="$_undo_file is as it was before this run (this run did not change it), and this run did not restart fapolicyd: nothing to undo"
+      if [ -z "$STAGED_LOADED" ]; then
+        UNDO_SAID="$_undo_file is as it was before this run (this run did not change it), and this run did not have fapolicyd read it: nothing to undo"
         staged_window off
         return 0
       fi
-      # this run's restart may have loaded a file fapolicyd had not read: it reads rules.d as it is
-      if fapolicyd_restart; then
-        UNDO_SAID="$_undo_file is as it was before this run (this run did not change it); fapolicyd restarted again to read rules.d as it is (this run's restart may have loaded it)"
-        staged_window off
-        return 0
-      fi
-      UNDO_SAID="$_undo_file is as it was before this run (this run did not change it), but fapolicyd's restart to read rules.d as it is did not finish (within ${FAPOLICYD_RESTART_LIMIT} s): what fapolicyd has loaded is NOT confirmed. As root: $_undo_restart — and $_undo_why"
-      staged_window off
-      return 1
+      # this run's load may have read a file fapolicyd had not read: it reads rules.d as it is (the
+      # Bun's outcome tells nothing apart here: not probed)
+      fapolicyd_load none
+      undo_loaded "$?" "$_undo_file is as it was before this run (this run did not change it); fapolicyd read rules.d again as it is (this run's load may have read it)" \
+        "$_undo_file is as it was before this run (this run did not change it), but" 'to read rules.d as it is' 'what fapolicyd has read is NOT confirmed'
+      return
     fi
     # per-command redirections: a trap that runs here must still reach the operator's stderr
     if ! { cp -pP "$STAGED_KEPT" "$_undo_file.new" 2>/dev/null && mv -f "$_undo_file.new" "$_undo_file" 2>/dev/null; }; then
@@ -757,9 +807,9 @@ staged_rules_undo() {
     rm -f "$STAGED_KEPT"
     _undo_was='put back as it was'
   else
-    if [ -z "$STAGED_RESTARTED" ] && [ ! -e "$_undo_file" ] && [ ! -L "$_undo_file" ]; then
+    if [ -z "$STAGED_LOADED" ] && [ ! -e "$_undo_file" ] && [ ! -L "$_undo_file" ]; then
       STAGED_FILE_SAID="before writing $_undo_file"
-      UNDO_SAID="this run had not written it, nor restarted fapolicyd: nothing to undo"
+      UNDO_SAID="this run had not written it, nor had fapolicyd read rules.d: nothing to undo"
       staged_window off
       return 0
     fi
@@ -771,15 +821,36 @@ staged_rules_undo() {
     fi
     _undo_was='removed again'
   fi
-  # the file is as it was: from here a stop leaves only the restart to do
+  # the file is as it was: from here a stop leaves only the reading of rules.d to do
   _undo_by_hand="As root: $_undo_restart"
-  if fapolicyd_restart; then
-    UNDO_SAID="$_undo_file was $_undo_was, and fapolicyd restarted to read rules.d without this run's rule"
-    staged_window off
-    return 0
+  if [ -n "$STAGED_PROBE_BUN" ]; then
+    fapolicyd_load deny "$STAGED_PROBE_BUN" "$STAGED_PROBE_ENTRY" "$STAGED_PROBE_BUNFIG"
+  else
+    fapolicyd_load none
   fi
-  UNDO_SAID="$_undo_file was $_undo_was, but fapolicyd's restart to read rules.d without this run's rule did not finish (within ${FAPOLICYD_RESTART_LIMIT} s): that it no longer lets the staged Bun run is NOT confirmed. $_undo_by_hand — and $_undo_why"
+  undo_loaded "$?" "$_undo_file was $_undo_was, and fapolicyd read rules.d without this run's rule" \
+    "$_undo_file was $_undo_was, but" "to read rules.d without this run's rule" 'that it no longer lets the staged Bun run is NOT confirmed'
+}
+
+# undo_loaded <fapolicyd_load status> <said when read> <head> <what for> <what is not confirmed>:
+# staged_rules_undo's last step — UNDO_SAID by the way fapolicyd read rules.d (FAPOLICYD_LOAD:
+# reload, or the fallback restart), the window lifted; status 0 confirmed, 1 NOT confirmed (with
+# the remedy for what is left: the restart, by hand).
+undo_loaded() {
   staged_window off
+  case $1 in
+    0)
+      if [ "$FAPOLICYD_LOAD" = restart ]; then
+        UNDO_SAID="$2 (RESTARTED: fagenrules --load did not make it)"
+      else
+        UNDO_SAID="$2 (fagenrules --load, no restart)"
+      fi
+      return 0
+      ;;
+    3) UNDO_SAID="$3 fapolicyd was told $4 (fagenrules --load) and the check did not answer within $PROBE_S s: $5. $_undo_by_hand — and read why the check hung: systemctl status fapolicyd; ausearch -m fanotify -ts recent" ;;
+    4) UNDO_SAID="$3 fagenrules --load did not make fapolicyd read rules.d, and its restart $4 did not finish (within ${FAPOLICYD_RESTART_LIMIT} s): $5. $_undo_by_hand — and $_undo_why" ;;
+    *) UNDO_SAID="$3 fagenrules --load did not make fapolicyd read rules.d, and its restart $4 failed: $5. $_undo_by_hand — and $_undo_why" ;;
+  esac
   return 1
 }
 
@@ -810,8 +881,8 @@ write_init_rules() {
 # then has fapolicyd load it). Two states, told apart by the file (review febefad040 F2):
 #   - the file is there and Dédalo's: it was written and never loaded (the run that wrote it
 #     stopped before its load, or the load failed). init is what asks for that load — and init
-#     cannot start. So the load is done HERE, before the hand-over: fapolicyd is restarted (as for
-#     the staged Bun's file) and the read probed again; init then records the load itself.
+#     cannot start. So the load is done HERE, before the hand-over: fapolicyd_load (as for the
+#     staged Bun's file) and the read probed again; init then records the load itself.
 #   - no such file: nothing on this host admits that Bun, and no re-run can write the file. The
 #     way through is the run that brings its own admission: install.sh with the kit (or --source),
 #     whose staged Bun gets a rule of its own, and whose init writes and loads the instance's.
@@ -823,10 +894,16 @@ installed_bun_gate() {
   fi
   [ -z "$Q_ARMED" ] ||
     die "fapolicyd has not loaded $_own (the rule file of this instance), so the installed Bun cannot run; loading it changes this host, which --questions never does: run install.sh without --questions once (it loads the file), then ask again"
-  fapolicyd_restart || die "fapolicyd did not restart (within ${FAPOLICYD_RESTART_LIMIT} s) to load $_own — read why: systemctl status fapolicyd; fagenrules --check"
+  fapolicyd_load allow "$1" "$2" "$3"
+  _loaded=$?
+  [ "$_loaded" -eq 0 ] || die "$(fapolicyd_load_failed "$_loaded" "$_own" "$1")"
   fapolicyd_read_known "$1" "$2" "$3" "$_own" ||
     die "fapolicyd still denies $1 the code it runs ($2) with $_own loaded: a rule read before it decides (the first rule that matches wins), or the file is of an older version — run install.sh again with the kit (--kit, or --source). See which rule decided: ausearch -m fanotify -ts recent; fapolicyd-cli --list"
-  printf 'fapolicyd is running and had not loaded %s (the rule file of this instance): restarted fapolicyd to load it\n' "$_own"
+  if [ "$FAPOLICYD_LOAD" = restart ]; then
+    printf 'fapolicyd is running and had not loaded %s (the rule file of this instance): RESTARTED fapolicyd to load it (fagenrules --load did not make it)\n' "$_own"
+  else
+    printf 'fapolicyd is running and had not loaded %s (the rule file of this instance): had fapolicyd read it without a restart (fagenrules --load)\n' "$_own"
+  fi
 }
 
 # fapolicyd_gate <bun> <entry> <bunfig> <instance> <stage>: with fapolicyd running and the read
@@ -834,8 +911,8 @@ installed_bun_gate() {
 # root reaches) is let run and read by ONE rule file of the instance's own,
 # 40-dedalo-pubhost-init-<instance>.rules — by directory, no trust entry, nothing run by hand (C7
 # campaign 2026-11-30, S4: the hand-run trust entry for that Bun (file dedalo_init_<i>)
-# was the last stop of a RHEL install). fapolicyd is restarted to read it (its ExecStartPre runs
-# fagenrules; Type=notify: back once the rules are loaded) and the read is probed again: still
+# was the last stop of a RHEL install). fapolicyd reads it through fapolicyd_load (the reload, probed
+# until the staged Bun may read its code; the restart only as the fallback) and the read is probed again: still
 # denied is said with what shows which rule decided. init removes the file when its run ends —
 # converged, failed, stopped, or the census (C8 campaign S4 F2/F7). The INSTALLED Bun (a re-run) is never given this rule: its directory is
 # not closed, and provision apply's own rule file (40-dedalo-pubhost-<instance>.rules) names it —
@@ -873,7 +950,10 @@ fapolicyd_gate() {
     STAGED_KEPT=$5/rules.before
     rm -f "$STAGED_KEPT" || die "cannot clear $STAGED_KEPT"
     if [ -e "$_file" ] || [ -L "$_file" ]; then cp -pP "$_file" "$STAGED_KEPT" || die "cannot keep a copy of $_file"; fi
-    STAGED_RESTARTED=
+    STAGED_LOADED=
+    STAGED_PROBE_BUN=$1
+    STAGED_PROBE_ENTRY=$2
+    STAGED_PROBE_BUNFIG=$3
     STAGED_RULES=$_file
     staged_window on
   fi
@@ -883,16 +963,14 @@ fapolicyd_gate() {
     Q_PROBE_BUN=$1
     Q_PROBE_ENTRY=$2
     Q_PROBE_BUNFIG=$3
-    questions_fapolicyd_load allow "$1" "$2" "$3"
-    case $? in
-      0) ;;
-      3) die "fapolicyd was told to read $_file (fagenrules --load), but whether it lets the staged Bun read its code is not known: the check did not answer within $PROBE_S s — read why: systemctl status fapolicyd; ausearch -m fanotify -ts recent" ;;
-      4) die "fapolicyd did not read $_file: fagenrules --load did not make it, and its restart did not finish within ${FAPOLICYD_RESTART_LIMIT} s (whether it read the file is NOT confirmed) — read why: systemctl status fapolicyd; journalctl -u fapolicyd; fagenrules --check" ;;
-      *) die "fapolicyd did not read $_file: fagenrules --load did not make it, and it did not restart — read why: systemctl status fapolicyd; fagenrules --check" ;;
-    esac
+    fapolicyd_load allow "$1" "$2" "$3"
+    _loaded=$?
+    [ "$_loaded" -eq 0 ] || die "$(fapolicyd_load_failed "$_loaded" "$_file" 'the staged Bun')"
   else
-    STAGED_RESTARTED=1
-    fapolicyd_restart || gate_die "fapolicyd did not restart (within ${FAPOLICYD_RESTART_LIMIT} s) with $_file — read why: systemctl status fapolicyd; fagenrules --check"
+    STAGED_LOADED=1
+    fapolicyd_load allow "$1" "$2" "$3"
+    _loaded=$?
+    [ "$_loaded" -eq 0 ] || gate_die "$(fapolicyd_load_failed "$_loaded" "$_file" 'the staged Bun')"
   fi
   fapolicyd_read_known "$1" "$2" "$3" "$_file" ||
     gate_die "fapolicyd still denies $1 the code it runs ($2) with $_file loaded: a rule read before it decides (the first rule that matches wins). See which: ausearch -m fanotify -ts recent; fapolicyd-cli --list"
@@ -903,12 +981,15 @@ fapolicyd_gate() {
     STAGED_RULES=
     rm -f "$STAGED_KEPT"
   fi
-  if [ -n "$Q_ARMED" ] && [ "$FAPOLICYD_LOAD" = reload ]; then
-    printf 'fapolicyd is running: wrote %s (the staged Bun may run and read, by directory: no trust entry) and had fapolicyd read it without a restart (fagenrules --load); --questions puts the rules back as they were, and has fapolicyd read them again, when it ends\n' "$_file"
-  elif [ -n "$Q_ARMED" ]; then
-    printf 'fapolicyd is running: wrote %s (the staged Bun may run and read, by directory: no trust entry) and RESTARTED fapolicyd to read it (fagenrules --load did not make it read the file); --questions puts the rules back as they were, and has fapolicyd read them again, when it ends\n' "$_file"
+  if [ "$FAPOLICYD_LOAD" = reload ]; then
+    _how='had fapolicyd read it without a restart (fagenrules --load)'
   else
-    printf 'fapolicyd is running: wrote %s (the staged Bun may run and read, by directory: no trust entry) and restarted fapolicyd to read it; init removes the file when its run ends, however it ends\n' "$_file"
+    _how='RESTARTED fapolicyd to read it (fagenrules --load did not make it read the file)'
+  fi
+  if [ -n "$Q_ARMED" ]; then
+    printf 'fapolicyd is running: wrote %s (the staged Bun may run and read, by directory: no trust entry) and %s; --questions puts the rules back as they were, and has fapolicyd read them again, when it ends\n' "$_file" "$_how"
+  else
+    printf 'fapolicyd is running: wrote %s (the staged Bun may run and read, by directory: no trust entry) and %s; init removes the file when its run ends, however it ends\n' "$_file" "$_how"
   fi
 }
 
@@ -1068,7 +1149,7 @@ questions_undo() {
     fi
     # put back: the staged Bun is denied again once fapolicyd read them (probed); still ours: not probed
     if [ -n "$Q_KEPT" ] || [ -z "${Q_PROBE_BUN-}" ]; then _want=none; else _want=deny; fi
-    questions_fapolicyd_load "$_want" "${Q_PROBE_BUN-}" "${Q_PROBE_ENTRY-}" "${Q_PROBE_BUNFIG-}" 2>/dev/null
+    fapolicyd_load "$_want" "${Q_PROBE_BUN-}" "${Q_PROBE_ENTRY-}" "${Q_PROBE_BUNFIG-}" 2>/dev/null
     _loaded=$?
     if [ "$_loaded" -eq 4 ]; then
       printf 'install.sh: --questions: %s %s, but fapolicyd'"'"'s restart did not finish within %s s: that it read its rules again is NOT confirmed, and it may still let this run'"'"'s Bun run. As root: systemctl restart fapolicyd — and read why: systemctl status fapolicyd; journalctl -u fapolicyd\n' "$Q_RULES" "$_was" "$FAPOLICYD_RESTART_LIMIT" >&2
@@ -1251,7 +1332,7 @@ kept_answers_read() {
   _at="\"$PENDING_AT_RE\""
   _decision="\\{\"id\":$PENDING_WORD_RE,\"option\":$PENDING_WORD_RE,\"sha\":$PENDING_HEX_RE,\"at\":$_at\\}"
   _value="\\{\"label\":$PENDING_TEXT_RE,\"enter\":(null|$PENDING_TEXT_RE),\"value\":$PENDING_TEXT_RE,\"at\":$_at\\}"
-  _confirmed="\\{\"id\":$PENDING_WORD_RE,\"sha\":$PENDING_HEX_RE,\"at\":$_at\\}"
+  _confirmed="\\{\"id\":$PENDING_WORD_RE,\"sha\":$PENDING_HEX_RE,\"at\":$_at,\"asked\":[1-9][0-9]{0,8}\\}"
   _shape="\\{\"v\":1,\"identity\":$PENDING_HEX_RE,\"decisions\":\\[($_decision(,$_decision)*)?\\],\"values\":\\[($_value(,$_value)*)?\\],\"confirmed\":\\[($_confirmed(,$_confirmed)*)?\\]\\}"
   [ "$(LC_ALL=C awk 'END { print NR }' "$1")" = 1 ] && LC_ALL=C grep -Eqx "$_shape" "$1"
 }

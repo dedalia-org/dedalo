@@ -1633,7 +1633,7 @@ describe('case 18: hardened hosts', () => {
       return w;
     }
 
-    test('converges: the init rule file is written and READ (try-restart) before the extracted Bun first runs, and names dirname(bun_bin) execute-only', async () => {
+    test('converges: the init rule file is written and READ (the reload: fagenrules --load, NO restart — C11 S4 F1) before the extracted Bun first runs, and names dirname(bun_bin) execute-only', async () => {
       const w = denying(true);
       // What the daemon had READ of the init rule file when the extracted Bun first ran.
       let atRestart: string | undefined;
@@ -1651,16 +1651,64 @@ describe('case 18: hardened hosts', () => {
       expect(await init(w, firstRun(w))).toBe(EXIT.OK);
       const calls = w.host.calls;
       const unzip = calls.findIndex(call => call.startsWith('unzip '));
-      const restart = calls.indexOf('systemctl try-restart fapolicyd');
+      const load = calls.findIndex((call, at) => at > unzip && call === 'fagenrules --load');
       const extractRun = calls.findIndex(call => call.startsWith('bun --version ') && call.endsWith('/bun_extract/bun'));
       expect(unzip).toBeGreaterThan(-1);
-      expect(restart).toBeGreaterThan(unzip);
-      expect(extractRun).toBeGreaterThan(restart);
+      expect(load).toBeGreaterThan(unzip);
+      expect(extractRun).toBeGreaterThan(load);
+      // fapolicyd never stopped: no restart anywhere in the run (its MainPID unchanged)
+      expect(calls).not.toContain('systemctl try-restart fapolicyd');
+      expect(w.out.join('\n')).toContain('and had fapolicyd read it without a restart (fagenrules --load)');
       const allows = (atRestart ?? '').split('\n').filter(line => line.startsWith('allow '));
       const binDir = `${dirname(w.layout.bunBin)}/`;
       expect(allows).toContain(`allow perm=execute all : dir=${binDir}`);
       expect(allows.some(line => line.startsWith(`allow perm=open dir=${binDir}`))).toBe(false);
       expect(calls).toContain(`bun --version ${w.layout.bunBin}`);
+    });
+
+    // C11 S4 F1: the real daemon rereads LATER than `fagenrules --load` returns — the run's wiring
+    // must PROBE the outcome (the extracted Bun runs), never take the load's exit as proof. Here the
+    // load of the bun.install rule file is read by the daemon only after a first, denied probe.
+    test('the daemon reads the reload LATER: the extracted Bun is probed until it runs — still no restart, converges', async () => {
+      const w = denying(true);
+      const exec = w.host.fapolicydExec;
+      let pending = false;
+      Object.defineProperty(w.host, 'fapolicydExec', {
+        configurable: true,
+        get: () => ({
+          ...exec,
+          fapolicydRulesLoad: () => {
+            if (!pending && (w.host.body(INIT_RULES) ?? '').includes('/bun_extract/')) {
+              pending = true; // signalled: read on the daemon's own time
+              return { code: 0, stdout: '', stderr: '' };
+            }
+            return exec.fapolicydRulesLoad();
+          },
+        }),
+      });
+      const probes: number[] = [];
+      const inner = w.world.exec;
+      (w.world as { exec: InitWorld['exec'] }).exec = new Proxy(inner, {
+        get(target, name: string) {
+          const value = Reflect.get(target, name);
+          if (name !== 'bunVersion') return typeof value === 'function' ? value.bind(target) : value;
+          return (bin: string) => {
+            const result = (value as (bin: string) => ExecResult).call(target, bin);
+            if (bin.endsWith('/bun_extract/bun')) {
+              probes.push(result.code);
+              if (pending && result.code !== 0) {
+                pending = false;
+                exec.fapolicydRulesLoad(); // the daemon now reads what it was told to
+              }
+            }
+            return result;
+          };
+        },
+      });
+      expect(await init(w, firstRun(w))).toBe(EXIT.OK);
+      expect(probes[0]).not.toBe(0); // the first probe met the old rules
+      expect(probes).toContain(0);
+      expect(w.host.calls).not.toContain('systemctl try-restart fapolicyd');
     });
 
     test('control: fapolicyd installed but not running at the step — no init rule written by the step, no restart', async () => {
@@ -5443,7 +5491,8 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
       // Nothing is silent: the typed vhost edit and the confirmation, each said with the run that gave it.
       expect(keptLines(w)).toEqual([
         "kept from the run of 2026-10-08T12:00:00.000Z: add the instance's include to /etc/apache2/sites-enabled/example.org.conf: Add the two lines",
-        'kept from the run of 2026-10-08T12:00:00.000Z: Apply these 3 changes? yes — you confirmed each of these changes then, and none of them changed since',
+        // C11 S4 F3: the question AS IT WAS ASKED (the failed run asked about 20), never rebuilt from today's 3
+        'kept from the run of 2026-10-08T12:00:00.000Z: Apply these 20 changes? yes — the 3 changes still to do were among them, and none of them changed since',
       ]);
       expect(w.host.body(w.profile.vhost)).toContain(MARKER);
       // Converged: forgotten. The next run on this host keeps nothing from it.
@@ -5896,7 +5945,7 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
       };
       const T1 = '2026-10-07T09:00:00.000Z';
       const T2 = '2026-10-08T12:00:00.000Z';
-      const row = (id: string, at: string) => ({ id, sha: 'b'.repeat(64), at });
+      const row = (id: string, at: string) => ({ id, sha: 'b'.repeat(64), at, asked: 2 });
       const file = (identity: string, ...ats: string[]) => JSON.stringify({ v: 1, identity, decisions: [], values: [], confirmed: ats.map((at, n) => row(`a.b${n}`, at)) });
       const none = await said(null);
       expect(none.line).toBe(abortNothingLine(INIT_SPEAKER));

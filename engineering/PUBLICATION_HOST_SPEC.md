@@ -586,8 +586,21 @@ already guarded by one fact, and deleting v1 deletes those branches.
   once the setup needed that, the undo restarts too (the reload is known not to work there).
   Both loads failing: the setup dies, the undo says the daemon may still let the run's Bun run and
   gives a restart as the remedy, never the step that just failed (review6). Every line says which
-  way it went (`questions_fapolicyd_load`, FAPOLICYD_LOAD reload|restart). A run that INSTALLS
-  keeps the restart (synchronous: Type=notify). Every probe is bounded (review7 #3: the undo
+  way it went (`fapolicyd_load`, FAPOLICYD_LOAD reload|restart). A run that INSTALLS goes through
+  the SAME door (C11 S4 F1, beta9 ruling: every real `--source` run stopped and started the daemon
+  1-2 times, MainPID=0 for up to 0.8 s each — the host unenforced): `fapolicyd_load` is the ONE way
+  install.sh has fapolicyd read rules.d — the rule write (want allow), its undo whether removed or
+  put back (want deny; a file this run left unchanged: none), the installed Bun's unloaded rule
+  file (allow). `fagenrules --load` is bounded like a probe (`timeout --foreground -k 1 PROBE_S`,
+  `FAPOLICYD_FAGENRULES` the seam); the restart (`fapolicyd_restart`) is only its fallback —
+  fagenrules missing, failing or unfinished, or the outcome never shown — and is said in a line
+  with why (`install.sh: <why>: RESTARTING fapolicyd instead …`), every line after saying which way
+  it went. init's own load before `bun.install` runs the extracted Bun (`init/bun_admit.ts`) is the
+  same: reload, the extracted Bun's `--version` probed every 250 ms up to 5 s, restart only as the
+  fallback, said. Census (`init_install_sh.test.ts` "census: fapolicyd_restart is called only by
+  fapolicyd_load"): no other executed line restarts fapolicyd (`questions_restore_line` only prints
+  a root remedy). Gates: the reload legs (restart count 0 on every successful path, the fake daemon's
+  read state probed), the fallback legs (one restart, the line). Every probe is bounded (review7 #3: the undo
   probes inside the EXIT trap): `timeout --foreground -k 1 PROBE_S` (5 s), and a probe stopped by
   it ends the probing — the load is then NOT confirmed, never read as allowed or denied, and the
   line says so with its remedy (`systemctl restart fapolicyd`); at the setup the run stops. One
@@ -604,10 +617,10 @@ already guarded by one fact, and deleting v1 deletes those branches.
   through (the window), every way out first undoes the file THIS run wrote — a death through
   `gate_die`; INT/TERM/HUP through `gate_signal` (review 8b19d99a87 #4/#6: the undo then dies of
   the same signal); and any other EXIT (an `exit`, or a `die` in the gate or anything it calls)
-  through `gate_exit` (review cc24d90150 #1/#2) — then the bounded restart
+  through `gate_exit` (review cc24d90150 #1/#2) — then `fapolicyd_load`
   (`staged_rules_undo`): no earlier file → removed; an earlier file with other text → this run's
-  copy (`STAGED_KEPT`) put back; one with this run's text → left, and fapolicyd restarted again
-  when this run restarted it (its restart may have loaded the file; #7). An undo it cannot confirm
+  copy (`STAGED_KEPT`) put back; one with this run's text → left, and fapolicyd made to read rules.d
+  again when this run had it read (its load may have read the file; #7). An undo it cannot confirm
   is NOT confirmed, and the line names the file and the root command for what is ACTUALLY left
   (review cc24d90150 #4: once the file is right, only the restart) — never deleting an earlier file
   it should have put back (#5): its text is moved beside the stage (`<rules name>.before`, which no
@@ -651,8 +664,21 @@ already guarded by one fact, and deleting v1 deletes those branches.
   census (`--questions`) writes no verdict: its file is install.sh's (`questions_undo`). The undo's own traps are armed before
   it clears the window's marker or forks, so a signal at any point is never silent. Its line follows
   what it found — "with <file> written", "with <file> unchanged", "before writing <file>" — and a
-  write that failed (nothing of this run in rules.d, no restart) is nothing to undo: no restart.
+  write that failed (nothing of this run in rules.d, nothing read) is nothing to undo: no load.
   Once through, init owns the file (it removes it when its run ends).
+  After init returns and the rule is settled (`staged_stage_settle`, C11 S4 F4), the stage — THIS
+  run's: it cleared and made it under the install lock it still holds — is removed, whatever init's
+  status or signal (a refusal, a Ctrl-C, a failure), unless init's verdict `init_rule_kept` is in
+  it (that stage outlives the run) or the undo is NOT confirmed (this run's copy of an earlier file
+  may still be in it); a converged init removed it already. Without a held rule (no fapolicyd)
+  main still `exec`s init, and the stage stays until the next run clears it. A status 2 (init
+  refused its command line) is followed by `then re-run: <this run's command>`, to correct.
+  A stated limit (C11 S4 F2, beta9 ruling): a `--decide` VALUE the emitted decision does not offer
+  is refused by init itself — `compare.ts unknownAnswers` needs the items init emits after it
+  observed the host, so after the stage and, under fapolicyd, one rule reload (no restart). install.sh
+  carries no second copy of that grammar. The run then ends 2 with init's words, the re-run line,
+  fapolicyd never restarted, the stage removed, rules.d as before (gate: init_install_sh_questions
+  "a --decide value init refuses").
 - **A run that did not converge keeps its answers (owner decision 2026-11-30, "Yes, keep
   them").** `init/answers_pending.ts`: once a terminal run confirmed its plan, its ACTING,
   NON-SECRET answers — decisions answered at the terminal with an option that is not `manual`

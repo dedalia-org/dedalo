@@ -135,7 +135,7 @@ describe('the file: read back under its grammar, never trusted because root wrot
 		identity: ID,
 		decisions: [{ id: 'web.vhost.0123abcd', option: 'act', sha: 'a'.repeat(64), at: AT }],
 		values: [{ label: API_QUESTIONS.v2.names.label, enter: 'web_x', value: 'museo_web', at: AT }],
-		confirmed: [{ id: 'bun.install', sha: 'b'.repeat(64), at: AT }],
+		confirmed: [{ id: 'bun.install', sha: 'b'.repeat(64), at: AT, asked: 2 }],
 	});
 
 	test('what init writes, it reads', () => {
@@ -163,8 +163,13 @@ describe('the file: read back under its grammar, never trusted because root wrot
 			{ ...good(), decisions: [{ id: 'web.vhost', option: 'act', sha: 'zz', at: AT }] },
 			{ ...good(), decisions: [{ id: 'Web Vhost', option: 'act', sha: 'a'.repeat(64), at: AT }] },
 			{ ...good(), decisions: ['x'] },
-			{ ...good(), confirmed: [{ id: 'bun.install', sha: 'b'.repeat(64), at: 'yesterday' }] },
+			{ ...good(), confirmed: [{ id: 'bun.install', sha: 'b'.repeat(64), at: 'yesterday', asked: 2 }] },
 			{ ...good(), confirmed: [null] },
+			// C11 S4 F3: a confirmation says how many changes its question named — a whole count, one at least
+			{ ...good(), confirmed: [{ id: 'bun.install', sha: 'b'.repeat(64), at: AT }] },
+			{ ...good(), confirmed: [{ id: 'bun.install', sha: 'b'.repeat(64), at: AT, asked: 0 }] },
+			{ ...good(), confirmed: [{ id: 'bun.install', sha: 'b'.repeat(64), at: AT, asked: '20' }] },
+			{ ...good(), confirmed: [{ id: 'bun.install', sha: 'b'.repeat(64), at: AT, asked: 2.5 }] },
 			{ ...good(), confirmed: {} },
 			{ ...good(), v: 2 },
 			{ ...good(), identity: 'x' },
@@ -187,9 +192,9 @@ describe('the file: read back under its grammar, never trusted because root wrot
 			],
 			values: [{ label: API_QUESTIONS.v2.names.label, enter: null, value: 'museo_web', at: AT }],
 			confirmed: [
-				{ id: 'bun.install', sha: 'b'.repeat(64), at: LATER },
-				{ id: 'bun.shared', sha: 'b'.repeat(64), at: EARLY },
-				{ id: 'bun.other', sha: 'b'.repeat(64), at: AT },
+				{ id: 'bun.install', sha: 'b'.repeat(64), at: LATER, asked: 2 },
+				{ id: 'bun.shared', sha: 'b'.repeat(64), at: EARLY, asked: 2 },
+				{ id: 'bun.other', sha: 'b'.repeat(64), at: AT, asked: 2 },
 			],
 		};
 		expect(pendingRunTimes(JSON.stringify(two))).toEqual([EARLY, AT, LATER, NOON]);
@@ -205,7 +210,7 @@ describe('the file: read back under its grammar, never trusted because root wrot
 	test('a time is read back only as init writes it: milliseconds, three digits', () => {
 		const spelled = (at: string) =>
 			parsePending(
-				JSON.stringify({ ...good(), confirmed: [{ id: 'bun.install', sha: 'b'.repeat(64), at }] }),
+				JSON.stringify({ ...good(), confirmed: [{ id: 'bun.install', sha: 'b'.repeat(64), at, asked: 2 }] }),
 			);
 		expect(spelled('2026-11-30T10:00:00.000Z')).not.toBeNull();
 		for (const other of [
@@ -316,8 +321,8 @@ describe('using them', () => {
 		const answers: PendingAnswers = {
 			...empty(),
 			confirmed: [
-				{ id: 'a.one', sha: planFingerprint(a), at: AT },
-				{ id: 'b.two', sha: planFingerprint(b), at: LATER },
+				{ id: 'a.one', sha: planFingerprint(a), at: AT, asked: 2 },
+				{ id: 'b.two', sha: planFingerprint(b), at: LATER, asked: 2 },
 			],
 		};
 		expect(allConfirmed(answers, [a, b])).toBe(true);
@@ -328,8 +333,8 @@ describe('using them', () => {
 		const spelled: PendingAnswers = {
 			...empty(),
 			confirmed: [
-				{ id: 'a.one', sha: planFingerprint(a), at: '2026-11-30T10:00:00.500Z' },
-				{ id: 'b.two', sha: planFingerprint(b), at: '2026-11-30T10:00:00Z' },
+				{ id: 'a.one', sha: planFingerprint(a), at: '2026-11-30T10:00:00.500Z', asked: 2 },
+				{ id: 'b.two', sha: planFingerprint(b), at: '2026-11-30T10:00:00Z', asked: 2 },
 			],
 		};
 		expect(confirmedAt(spelled, [a, b])).toBe('2026-11-30T10:00:00.500Z');
@@ -410,17 +415,21 @@ describe('using them', () => {
 		const answers: PendingAnswers = {
 			...empty(),
 			confirmed: [
-				{ id: 'a.one', sha: planFingerprint(a), at: AT },
-				{ id: 'z.done', sha: 'e'.repeat(64), at: AT },
+				{ id: 'a.one', sha: planFingerprint(a), at: AT, asked: 2 },
+				{ id: 'z.done', sha: 'e'.repeat(64), at: AT, asked: 2 },
 			],
 		};
 		const collector = newCollector();
 		confirmedNow(collector, answers, [a, b], LATER);
 		expect(pendingOf(ID, answers, collector).confirmed).toEqual([
-			{ id: 'a.one', sha: planFingerprint(a), at: AT },
-			{ id: 'z.done', sha: 'e'.repeat(64), at: AT },
-			{ id: 'b.two', sha: planFingerprint(b), at: LATER },
+			{ id: 'a.one', sha: planFingerprint(a), at: AT, asked: 2 },
+			{ id: 'z.done', sha: 'e'.repeat(64), at: AT, asked: 2 },
+			{ id: 'b.two', sha: planFingerprint(b), at: LATER, asked: 2 },
 		]);
+		// the question asked now named 3: the row asked now says 3, the one taken as confirmed keeps its own
+		const three = newCollector();
+		confirmedNow(three, answers, [a, b, decision({ id: 'c.three', list: 'change', options: undefined })], LATER);
+		expect([...three.confirmed.values()].map((row) => [row.id, row.asked])).toEqual([['a.one', 2], ['b.two', 3], ['c.three', 3]]);
 		expect(pendingOf(ID, null, newCollector())).toEqual(empty());
 	});
 });

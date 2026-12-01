@@ -92,7 +92,7 @@ import type { ActContext, ActPorts, ActReport, OperatorAction, PortResult } from
 import { cleanupAfterSuccess, executeItems, mariadbUnitOn, removeInstallerFapolicydRules, rerunEnvText, resumeOpen, sharedPin } from './act';
 import { ANSWER_KEPT_ITEM, ANSWER_STATED_ITEM, isKeptAnswer, keptAnswerDetail, keptAnswers, statedAnswerRecords, statedAnswers, withKeptAnswer } from './answers_kept';
 import type { PendingAnswers, PendingCollector, PendingIo, PendingRead } from './answers_pending';
-import { allConfirmed, confirmedAt, confirmedNow, forgetPending, keptDecision, keptLine, keptPrompter, newCollector, pendingIdentity, pendingOf, pendingPath, pendingRunTimes, readPending, runsPhrase, writePending } from './answers_pending';
+import { allConfirmed, confirmedAskedCounts, confirmedAt, confirmedNow, forgetPending, keptDecision, keptLine, keptPrompter, newCollector, pendingIdentity, pendingOf, pendingPath, pendingRunTimes, readPending, runsPhrase, writePending } from './answers_pending';
 import type { AccountPlan, ApiNeed, ApiTyped } from './api_ask';
 import { askApiValues, proposedAccount } from './api_ask';
 import type { HeldConnection, V1Values, V2Values, WrittenAccount } from './api_config';
@@ -1245,6 +1245,10 @@ function bunAdmitDoor(a: ActWorld): { readonly admit: (extract: string, target: 
         lstat: path => world.fs.lstat(path),
         list: dir => world.fs.readDir(dir),
         io: world.io,
+        load: () => fapolicyd.fapolicydRulesLoad(),
+        // the outcome of the reload: the extracted Bun runs (fapolicyd denied it before the rule was read)
+        admitted: bin => world.exec.bunVersion(bin).code === 0,
+        wait: ms => Bun.sleepSync(ms),
         restart: () => fapolicyd.fapolicydRestart(),
         say: line => sinks.out(line),
       }),
@@ -1525,8 +1529,21 @@ interface KeptConfirmations {
  */
 async function confirmChanges(prompter: Prompter, runnable: readonly Item[], kept: KeptConfirmations): Promise<boolean> {
   if (!allConfirmed(kept.pending, runnable)) return prompter.confirm(applyQuestion(runnable.length));
-  kept.say(keptLine(confirmedAt(kept.pending, runnable), `${applyQuestion(runnable.length)} yes — you confirmed each of these changes then, and none of them changed since`));
+  kept.say(keptLine(confirmedAt(kept.pending, runnable), keptConfirmation(confirmedAskedCounts(kept.pending, runnable), runnable.length)));
   return true;
+}
+
+/**
+ * What a kept "Apply …?" says: the question AS IT WAS ASKED (C11 S4 F3 / C10 F6 — a run that asked
+ * about 20 changes was quoted as "Apply these 7 changes? yes" once 13 of them were done), and how
+ * the changes left stand to it.
+ */
+function keptConfirmation(asked: readonly number[], left: number): string {
+  const unchanged = 'and none of them changed since';
+  const [only] = asked;
+  if (asked.length === 1 && only === left) return `${applyQuestion(left)} yes — you confirmed each of these changes then, ${unchanged}`;
+  if (asked.length === 1 && only !== undefined) return `${applyQuestion(only)} yes — ${left === 1 ? 'the 1 change still to do was' : `the ${left} changes still to do were`} among them, ${unchanged}`;
+  return `each of the ${left} changes still to do was confirmed when earlier runs asked ${asked.map(count => `"${applyQuestion(count)}"`).join(' and ')} (yes), ${unchanged}`;
 }
 
 /**

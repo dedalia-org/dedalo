@@ -10,5 +10,5 @@ afterwards. The listing is meant to change nothing on the server. It now has fap
 rules with `fagenrules --load`, and the same fapolicyd process keeps running. The listing checks
 that fapolicyd really read them each time. fapolicyd is restarted only where that does not work
 (`fagenrules` missing or failing, or the check still failing a few seconds later), and then also
-to put the rules back. Every line says which way it went. A run that installs still restarts fapolicyd
-to load its rules.
+to put the rules back. Every line says which way it went. A run that installs now does the same
+(see *Installing the publication host no longer restarts fapolicyd*).

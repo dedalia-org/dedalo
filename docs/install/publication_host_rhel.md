@@ -144,10 +144,12 @@ it itself, in two steps, and **nothing is done by hand**:
 
 1. `install.sh` probes, before it hands over, whether fapolicyd lets the Bun it staged read the
    installer's code. If not, it writes one rule file of the instance's own,
-   `/etc/fapolicyd/rules.d/40-dedalo-pubhost-init-<instance>.rules`, restarts fapolicyd to read
-   it, probes again and goes on. The listing of the questions (`--questions`) has fapolicyd read
-   the file with `fagenrules --load` instead, without a restart, and restarts it only where that
-   does not work; it says which. The file lets the Bun under the stage directory run and open
+   `/etc/fapolicyd/rules.d/40-dedalo-pubhost-init-<instance>.rules`, has fapolicyd read it with
+   `fagenrules --load`, probes again and goes on. fapolicyd keeps running throughout: it is
+   never stopped, so the host is never left unchecked. Only where the reload does not work
+   (`fagenrules` missing or failing, or fapolicyd not showing within 5 seconds that it read the
+   file) does `install.sh` restart fapolicyd instead, and it prints a line saying so and why.
+   Every other change to the file (putting it back, removing it) is read the same way. The file lets the Bun under the stage directory run and open
    every file: the guided install is run by root and reads the host it configures. That
    directory is root's, mode `0700`, all the way up from `/`, so no other account reaches that
    Bun; `install.sh` checks it and writes nothing otherwise. No file is added to fapolicyd's
@@ -158,12 +160,12 @@ it itself, in two steps, and **nothing is done by hand**:
    converged run also removes the stage. While init installs the site's Bun it rewrites the same
    file, so the Bun it unpacks (in `bun_extract/`, beside the stage, also `0700`) and the Bun at
    its final place (only to run: its version is checked there) can run before the instance's own
-   rule file exists; fapolicyd is restarted to read it before either runs. That place must be
+   rule file exists; fapolicyd reads it (`fagenrules --load`, the same fallback) before either runs. That place must be
    root's all the way up and hold only Bun, as step 2 requires too. A re-run uses
    the installed Bun, which runs by the instance's rule file (step 2), never by this one. If
    fapolicyd denies that Bun on a re-run, `install.sh` looks at the instance's rule file. When
-   the file is there, fapolicyd had not loaded it: `install.sh` restarts fapolicyd, checks
-   again and goes on. When it is not there, `install.sh` stops and tells you to run it with the
+   the file is there, fapolicyd had not loaded it: `install.sh` has fapolicyd read it (the same
+   reload), checks again and goes on. When it is not there, `install.sh` stops and tells you to run it with the
    kit, because only the run that brings its own Bun can write that file.
 2. Nothing is trusted file by file. On a host where
    fapolicyd is installed (running or not), `provision apply` writes one rule file per instance,

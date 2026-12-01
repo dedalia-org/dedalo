@@ -77,6 +77,12 @@ export interface KeptConfirmation {
 	readonly id: string;
 	readonly sha: string;
 	readonly at: string;
+	/**
+	 * How many changes the question answered named ("Apply these 20 changes?"): a later run with
+	 * fewer left quotes the question AS IT WAS ASKED, never one rebuilt from today's count (C11 S4
+	 * F3, C10 F6: "Apply these 7 changes? yes" kept from a run that asked about 20).
+	 */
+	readonly asked: number;
 }
 export interface PendingAnswers {
 	readonly v: 1;
@@ -174,7 +180,12 @@ const VALUE_ROW: RowGrammar = {
 	at: matches(AT),
 };
 const HEADER: RowGrammar = { v: (value) => value === 1, identity: matches(HEX64) };
-const CONFIRMATION_ROW: RowGrammar = { id: matches(WORD), sha: matches(HEX64), at: matches(AT) };
+const CONFIRMATION_ROW: RowGrammar = {
+	id: matches(WORD),
+	sha: matches(HEX64),
+	at: matches(AT),
+	asked: (value) => Number.isSafeInteger(value) && (value as number) >= 1,
+};
 
 /** The row when it is exactly what its grammar admits. */
 function rowUnder<T>(grammar: RowGrammar, row: unknown): T | null {
@@ -368,6 +379,16 @@ export function confirmedAt(answers: PendingAnswers | null, runnable: readonly I
 	return byInstant(times).at(-1) ?? '';
 }
 
+/** How many changes each question that confirmed these named, distinct, in order (one when one run asked). */
+export function confirmedAskedCounts(
+	answers: PendingAnswers | null,
+	runnable: readonly Item[],
+): number[] {
+	const shas = new Map(runnable.map((item) => [item.id, planFingerprint(item)]));
+	const rows = (answers?.confirmed ?? []).filter((row) => shas.get(row.id) === row.sha);
+	return [...new Set(rows.map((row) => row.asked))].sort((a, b) => a - b);
+}
+
 /** The line that says an answer was taken from the earlier run. */
 export const keptLine = (at: string, what: string): string => `kept from the run of ${at}: ${what}`;
 
@@ -470,7 +491,11 @@ export function confirmedNow(
 	for (const item of runnable) {
 		const sha = planFingerprint(item);
 		const before = answers?.confirmed.find((row) => row.id === item.id && row.sha === sha);
-		collector.confirmed.set(item.id, { id: item.id, sha, at: before?.at ?? now });
+		// Taken as confirmed: the earlier question stays the one quoted; asked now: this question.
+		collector.confirmed.set(
+			item.id,
+			before ?? { id: item.id, sha, at: now, asked: runnable.length },
+		);
 	}
 }
 

@@ -9,8 +9,12 @@
  *
  * So, while fapolicyd runs, the guided install's own rule file (40-dedalo-pubhost-init-<i>.rules,
  * fapolicyd_instance.ts installRunFapolicydRules) is rewritten BEFORE the first of those runs, and
- * fapolicyd restarted so it has READ it when the program starts (a `fagenrules --load` only
- * signals the daemon):
+ * fapolicyd made to READ it before the program starts — by the RELOAD (C11 S4 F1, beta9 ruling:
+ * the restart stopped the daemon for up to 0.8 s, the host unenforced, on every install run):
+ * `fagenrules --load` signals the same daemon, which rereads LATER, so the outcome is probed — the
+ * extracted Bun's `--version` runs — every ADMIT_PROBE_MS, ADMIT_PROBES times. Only a load that
+ * fails or an outcome that never shows falls back to `systemctl try-restart fapolicyd` (synchronous:
+ * Type=notify), said in a line with why — install.sh's fapolicyd_load, the same door:
  *   - the CLOSED directories (judgeClosedRuntimeDir: root's alone all the way up, 0700): the staged
  *     Bun's when it is there (this process may be that Bun: its line is kept), and the extract
  *     directory — run, and open every file, as install.sh's line already gives the stage;
@@ -46,13 +50,22 @@ export interface BunAdmitPorts {
 	/** The names in one directory; null when it could not be listed. */
 	readonly list: (dir: string) => readonly string[] | null;
 	readonly io: Pick<InitIo, 'readOperatorFile' | 'writeBytesAtomic'>;
-	/** `systemctl try-restart fapolicyd.service` (exec_contract.ts FapolicydExec.fapolicydRestart). */
+	/** `fagenrules --load` (exec_contract.ts FapolicydExec.fapolicydRulesLoad): the reload, tried first. */
+	readonly load: () => ExecResult;
+	/** The outcome probe: the program at `bin` runs (its `--version` exits 0) — fapolicyd has read the rule. */
+	readonly admitted: (bin: string) => boolean;
+	/** Sleeps `ms` between probes (the daemon answers the reload's signal asynchronously). */
+	readonly wait: (ms: number) => void;
+	/** `systemctl try-restart fapolicyd.service` (exec_contract.ts FapolicydExec.fapolicydRestart): the fallback only. */
 	readonly restart: () => ExecResult;
 	/** What is told to the operator. */
 	readonly say: (line: string) => void;
 }
 
 const RULES_MODE = 0o644;
+/** The reload's outcome probe: every ADMIT_PROBE_MS, at most ADMIT_PROBES times (5 s, as install.sh's fapolicyd_load). */
+export const ADMIT_PROBES = 20;
+export const ADMIT_PROBE_MS = 250;
 
 /** The closed directory, or the refusal naming why no rule may let its programs open every file. */
 function closed(dir: string, lstat: RuntimeLstat): RootOnlyRuntime {
@@ -89,8 +102,9 @@ function installedDir(target: string, ports: BunAdmitPorts): RootOnlyRuntime {
 
 /**
  * admitBunInstall(extract, target, ports): the rule file rewritten (when its bytes differ) and
- * read by fapolicyd. Throws BunInstallRefused (a directory no rule may name; a file of that name
- * that is not Dédalo's) or BunInstallFailed (fapolicyd did not restart). Returns the file's path.
+ * read by fapolicyd — reloaded, the restart only as the fallback. Throws BunInstallRefused (a
+ * directory no rule may name; a file of that name that is not Dédalo's) or BunInstallFailed
+ * (neither the reload nor the restart made fapolicyd read it). Returns the file's path.
  */
 export function admitBunInstall(extract: string, target: string, ports: BunAdmitPorts): string {
 	const stage = `${ports.initDir}/${STAGE_DIR_NAME}/bun`;
@@ -100,6 +114,17 @@ export function admitBunInstall(extract: string, target: string, ports: BunAdmit
 	];
 	const rules = installRunFapolicydRules(ports.instance, runtimes, [installedDir(target, ports)]);
 	const path = writeOurs(rules, ports);
+	const how = `the Bun being installed may run from ${extract} and ${dirname(target)}, by directory: no trust entry`;
+	const why = reloaded(`${extract}/bun`, path, ports);
+	if (why === null) {
+		ports.say(
+			`fapolicyd is running: wrote ${path} (${how}) and had fapolicyd read it without a restart (fagenrules --load); it goes when this run ends — the instance's own rule file admits ${target} from then on`,
+		);
+		return path;
+	}
+	ports.say(
+		`bun: ${why}: RESTARTING fapolicyd instead to read ${path} (it stops and starts: while it is down, nothing on this host is checked)`,
+	);
 	const restarted = ports.restart();
 	if (restarted.code !== 0) {
 		throw new BunInstallFailed(
@@ -107,9 +132,20 @@ export function admitBunInstall(extract: string, target: string, ports: BunAdmit
 		);
 	}
 	ports.say(
-		`fapolicyd is running: wrote ${path} (the Bun being installed may run from ${extract} and ${dirname(target)}, by directory: no trust entry) and restarted fapolicyd to read it; it goes when this run ends — the instance's own rule file admits ${target} from then on`,
+		`fapolicyd is running: wrote ${path} (${how}) and RESTARTED fapolicyd to read it (fagenrules --load did not make it); it goes when this run ends — the instance's own rule file admits ${target} from then on`,
 	);
 	return path;
+}
+
+/** The reload, probed until `bin` runs: null when it did; else why it did not (the fallback's line). */
+function reloaded(bin: string, path: string, ports: BunAdmitPorts): string | null {
+	const loaded = ports.load();
+	if (loaded.code !== 0) return `fagenrules --load failed (exit ${loaded.code})`;
+	for (let probe = 0; probe < ADMIT_PROBES; probe++) {
+		ports.wait(ADMIT_PROBE_MS);
+		if (ports.admitted(bin)) return null;
+	}
+	return `fapolicyd did not show it read ${path} within ${(ADMIT_PROBES * ADMIT_PROBE_MS) / 1000} s of fagenrules --load (${bin} does not run)`;
 }
 
 /** The rule file written when its bytes differ — never over a file of that name that is not Dédalo's. Returns its path. */

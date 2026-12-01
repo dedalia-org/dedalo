@@ -1,7 +1,8 @@
 /**
  * bun_admit.ts — C8 campaign 2026-11-30, S4 F1 (RHEL 10.2, default fapolicyd): the Bun
  * `bun.install` extracts and the one it installs are admitted by the guided install's own rule
- * file, READ by fapolicyd (a restart, not a signal) before either runs. The closed directories
+ * file, READ by fapolicyd before either runs — by the reload (`fagenrules --load`), its outcome
+ * probed; the restart only as the fallback, said (C11 S4 F1). The closed directories
  * (the stage's Bun, the extract directory) run and open every file; dirname(bun_bin) only runs,
  * and only when it is root's alone and holds nothing but the Bun. A file of that name that is not
  * Dédalo's is never replaced.
@@ -31,6 +32,11 @@ interface World {
 	calls: string[];
 	said: string[];
 	restart: ExecResult;
+	/** what `fagenrules --load` answers, and whether the daemon then rereads (reads), never (ignored) */
+	load: ExecResult;
+	rereads: boolean;
+	/** what the daemon has read of the rule file: a program it admits runs */
+	read: boolean;
 }
 
 function world(): World {
@@ -59,6 +65,9 @@ function world(): World {
 		calls: [],
 		said: [],
 		restart: { code: 0, stdout: '', stderr: '' },
+		load: { code: 0, stdout: '', stderr: '' },
+		rereads: true,
+		read: false,
 	};
 }
 
@@ -80,8 +89,19 @@ function ports(w: World): BunAdmitPorts {
 				w.facts.set(path, { type: 'file', uid, mode });
 			},
 		},
+		load: () => {
+			w.calls.push('fagenrules --load');
+			if (w.load.code === 0 && w.rereads) w.read = true;
+			return w.load;
+		},
+		admitted: (bin) => {
+			w.calls.push(`run ${bin}`);
+			return w.read;
+		},
+		wait: (ms) => w.calls.push(`wait ${ms}`),
 		restart: () => {
 			w.calls.push('systemctl try-restart fapolicyd');
+			if (w.restart.code === 0) w.read = true;
 			return w.restart;
 		},
 		say: (line) => w.said.push(line),
@@ -89,10 +109,15 @@ function ports(w: World): BunAdmitPorts {
 }
 
 describe('admitBunInstall', () => {
-	test('writes the rule, THEN restarts fapolicyd: the stage and the extract directory run and open every file; the bun_bin directory only runs', () => {
+	test('writes the rule, THEN has fapolicyd READ it by the reload — probed, no restart (MainPID unchanged): the stage and the extract directory run and open every file; the bun_bin directory only runs', () => {
 		const w = world();
 		expect(admitBunInstall(EXTRACT, TARGET, ports(w))).toBe(RULES);
-		expect(w.calls).toEqual([`write ${RULES} 644 0:0`, 'systemctl try-restart fapolicyd']);
+		expect(w.calls).toEqual([
+			`write ${RULES} 644 0:0`,
+			'fagenrules --load',
+			'wait 250',
+			`run ${EXTRACT}/bun`,
+		]);
 		const text = w.files.get(RULES) ?? '';
 		expect(text.split('\n')[0]).toBe('# dedalo-fapolicyd-rules: pubhost-init-inst');
 		const rules = text.split('\n').filter((line) => line.startsWith('allow'));
@@ -106,10 +131,55 @@ describe('admitBunInstall', () => {
 		// the installed Bun's directory opens nothing by this file
 		expect(fapolicydRulesCover([text], TARGET, '/etc/shadow')).toBe(false);
 		expect(fapolicydRulesCover([text], `${EXTRACT}/bun`, '/etc/shadow')).toBe(true);
-		expect(w.said.join('\n')).toContain(
-			`restarted fapolicyd to read it; it goes when this run ends`,
-		);
+		expect(w.said).toEqual([
+			`fapolicyd is running: wrote ${RULES} (the Bun being installed may run from ${EXTRACT} and /home/www/vhosts/site/.bun/bin, by directory: no trust entry) and had fapolicyd read it without a restart (fagenrules --load); it goes when this run ends — the instance's own rule file admits ${TARGET} from then on`,
+		]);
 	});
+
+	test('the daemon rereads LATER than the signal: probed until it shows, still no restart', () => {
+		const w = world();
+		w.rereads = false;
+		let probes = 0;
+		const port = ports(w);
+		admitBunInstall(EXTRACT, TARGET, {
+			...port,
+			admitted: (bin) => {
+				port.admitted(bin);
+				probes += 1;
+				return probes >= 3;
+			},
+		});
+		expect(probes).toBe(3);
+		expect(w.calls).not.toContain('systemctl try-restart fapolicyd');
+	});
+
+	for (const [what, change, why] of [
+		[
+			'the reload fails',
+			(w: World) => (w.load = { code: 1, stdout: '', stderr: '' }),
+			'fagenrules --load failed (exit 1)',
+		],
+		[
+			'the reload is never seen (the extracted Bun never runs)',
+			(w: World) => (w.rereads = false),
+			`fapolicyd did not show it read ${RULES} within 5 s of fagenrules --load (${EXTRACT}/bun does not run)`,
+		],
+	] as const)
+		test(`${what}: ONE restart, the fallback said in a line with why`, () => {
+			const w = world();
+			change(w);
+			admitBunInstall(EXTRACT, TARGET, ports(w));
+			expect(w.calls.filter((call) => call === 'systemctl try-restart fapolicyd')).toHaveLength(1);
+			expect(w.calls.filter((call) => call.startsWith('run ')).length).toBe(
+				w.load.code === 0 ? 20 : 0,
+			);
+			expect(w.said[0]).toBe(
+				`bun: ${why}: RESTARTING fapolicyd instead to read ${RULES} (it stops and starts: while it is down, nothing on this host is checked)`,
+			);
+			expect(w.said[1]).toContain(
+				'and RESTARTED fapolicyd to read it (fagenrules --load did not make it)',
+			);
+		});
 
 	test('no stage (a run of the installed Bun): the extract directory and the bun_bin directory alone', () => {
 		const w = world();
@@ -118,12 +188,12 @@ describe('admitBunInstall', () => {
 		expect((w.files.get(RULES) ?? '').includes('/stage/')).toBe(false);
 	});
 
-	test('the same bytes already there: not rewritten, fapolicyd restarted all the same (a file written by a run that died is not proof it was read)', () => {
+	test('the same bytes already there: not rewritten, fapolicyd made to read it all the same (a file written by a run that died is not proof it was read)', () => {
 		const w = world();
 		admitBunInstall(EXTRACT, TARGET, ports(w));
 		w.calls.length = 0;
 		admitBunInstall(EXTRACT, TARGET, ports(w));
-		expect(w.calls).toEqual(['systemctl try-restart fapolicyd']);
+		expect(w.calls).toEqual(['fagenrules --load', 'wait 250', `run ${EXTRACT}/bun`]);
 	});
 
 	test("install.sh's own bytes (the stage alone) are replaced by the run's", () => {
@@ -195,8 +265,9 @@ describe('admitBunInstall', () => {
 		expect(w.files.get(RULES)).toContain('allow perm=execute all : dir=/opt/dedalo/bun/1.4.5/');
 	});
 
-	test('fapolicyd that does not restart: FAILED, naming the file and where to read why', () => {
+	test('neither the reload nor the restart: FAILED, naming the file and where to read why', () => {
 		const w = world();
+		w.load = { code: 1, stdout: '', stderr: '' };
 		w.restart = { code: 1, stdout: '', stderr: '' };
 		expect(() => admitBunInstall(EXTRACT, TARGET, ports(w))).toThrow(BunInstallFailed);
 		expect(() => admitBunInstall(EXTRACT, TARGET, ports(w))).toThrow(/systemctl status fapolicyd/);

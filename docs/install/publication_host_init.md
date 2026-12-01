@@ -312,7 +312,7 @@ by id, in [troubleshooting](publication_host_troubleshooting.md#init-items).
 | `--kit-file <file>` | the kit you gave `install.sh --kit` (`install.sh` passes it): once the install converged, init offers to remove it |
 | `--kit-digest-confirmed <sha256>` | the kit's sha256 `install.sh` verified (`install.sh` passes it): only a file that still has it is removed |
 | `--yes` | apply every *will change* item without asking. It never answers a decision, never edits a file of yours, never sets an SELinux boolean and never types a secret |
-| `--decide <item-id>=<option>` | answer one decision, for example `--decide declaration.layout=system`. Repeat it for each |
+| `--decide <item-id>=<option>` | answer one decision, for example `--decide declaration.layout=system`. Repeat it for each. Through `install.sh`, an option the decision does not offer is refused by init, so only after the source and Bun are staged and, where fapolicyd runs, its rule file is read (no restart): the run then ends with exit 2, says which options there are and the command to run again, removes the stage and leaves fapolicyd's rules as they were |
 | `--resume` | continue a run that stopped halfway (the journal shows it); without it such a run is refused |
 | `--dry-run` | look and compare only; write nothing, not even the journal. On a terminal the report is the one the real run would print, *needs your action* included |
 | `--questions` | list every question this host would be asked, in order, each with why it is asked and what each answer does; write nothing. It takes neither `--yes` nor `--resume` |
