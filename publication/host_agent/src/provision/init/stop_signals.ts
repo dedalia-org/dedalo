@@ -7,6 +7,9 @@
  * the rule left in rules.d, said by nothing.
  *
  * From the moment the mark is taken (run.ts, right after it), each of those signals:
+ *   0. is SAID, as a Ctrl-C at a question is (`say`: run.ts prints the stop line and the command
+ *      to run again when a question was open — C11 S4b F2: a TERM/HUP at a question ended
+ *      143/129 with only the shell's "Terminated"/"Hangup");
  *   1. withdraws the rule (the run's own way out: withdrawAtTheEnd — under the instance lock);
  *   2. takes this handler off and sends the signal again to this process once nothing else
  *      listens, so the process ends AS that signal (the exit status says it: 143, 129, 130).
@@ -42,8 +45,10 @@ export const processStopSignals: StopSignalPort = Object.freeze({
 /**
  * Arms the withdrawal on a stop signal; returns the disarm (the run's own way out takes over).
  * `withdraw` never throws (its failure is said by the run's own door). `asking`: a question is open.
+ * `say`: what the run tells of the stop, BEFORE the withdrawal (as a Ctrl-C's stop line comes before
+ * its `finally`); a failure to say never keeps the rule nor the signal from ending the process.
  */
-export function armStopWithdrawal(port: StopSignalPort, withdraw: () => void, asking: () => boolean): () => void {
+export function armStopWithdrawal(port: StopSignalPort, withdraw: () => void, asking: () => boolean, say: (signal: StopSignal) => void = () => {}): () => void {
   let armed = true;
   const disarm = (): void => {
     if (!armed) return;
@@ -54,6 +59,11 @@ export function armStopWithdrawal(port: StopSignalPort, withdraw: () => void, as
     if (signal === 'SIGINT' && asking()) return; // the question's own Ctrl-C ends the run through its `finally`
     disarm();
     try {
+      try {
+        say(signal);
+      } catch {
+        // the terminal may be gone (SIGHUP): the rule and the signal still go their way
+      }
       withdraw();
     } finally {
       port.later(() => {

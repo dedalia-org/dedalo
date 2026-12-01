@@ -15,15 +15,16 @@ const MODULE = join(import.meta.dir, '..', 'src', 'provision', 'init', 'stop_sig
  * The child: arms the withdrawal (it writes `withdrawn`), says `armed`, then lives with NO deadline
  * (review of 5d5736d463 S3 #10: a 1500 ms self-exit raced the parent under load). With `asking`, it
  * also says `int seen` once a SIGINT reached it, and ends (exit 0) only on the parent's SIGUSR2 —
- * every step a marker, never a clock.
+ * every step a marker, never a clock. With `say`, the run's stop line goes to stderr and the say then
+ * THROWS (a terminal gone with the HUP): the withdrawal and the re-raise still follow.
  */
-function child(dir: string, asking: boolean) {
+function child(dir: string, asking: boolean, say = false) {
   const script = join(dir, 'child.ts');
   writeFileSync(
     script,
     `import { armStopWithdrawal, processStopSignals } from ${JSON.stringify(MODULE)};
 import { writeFileSync } from 'node:fs';
-armStopWithdrawal(processStopSignals, () => writeFileSync(${JSON.stringify(join(dir, 'withdrawn'))}, 'yes'), () => ${asking});
+armStopWithdrawal(processStopSignals, () => writeFileSync(${JSON.stringify(join(dir, 'withdrawn'))}, 'yes'), () => ${asking}${say ? ", (signal) => { process.stderr.write('STOPPED by ' + signal + '\\n'); throw new Error('the terminal is gone'); }" : ''});
 ${asking ? "process.on('SIGINT', () => process.stdout.write('int seen\\n'));\nprocess.on('SIGUSR2', () => { process.stdout.write('lived\\n'); process.exit(0); });" : ''}
 process.stdout.write('armed\\n');
 setInterval(() => {}, 1 << 30);
@@ -55,6 +56,27 @@ describe('stop_signals: the real process', () => {
         expect(existsSync(join(dir, 'withdrawn'))).toBe(true);
       } finally {
         proc.kill('SIGKILL'); // cleanup only: an ended child ignores it
+        removeScratchDir(dir);
+      }
+    });
+  }
+
+  // C11 S4b F2: a TERM/HUP at a question is SAID before it ends the process — and a say that fails
+  // (the terminal went with the HUP) keeps neither the rule nor the signal.
+  for (const signal of ['SIGTERM', 'SIGHUP'] as const) {
+    test(`${signal} at an open question: said first (even by a say that throws), then withdrawn, then the process ends as ${signal}`, async () => {
+      const dir = scratchDir('init_stop_signals');
+      const proc = child(dir, true, true);
+      try {
+        const seen = { text: '' };
+        await until((proc.stdout as ReadableStream<Uint8Array>).getReader(), seen, 'armed');
+        proc.kill(signal);
+        await proc.exited;
+        expect(proc.signalCode).toBe(signal);
+        expect(await new Response(proc.stderr as ReadableStream<Uint8Array>).text()).toBe(`STOPPED by ${signal}\n`);
+        expect(existsSync(join(dir, 'withdrawn'))).toBe(true);
+      } finally {
+        proc.kill('SIGKILL');
         removeScratchDir(dir);
       }
     });

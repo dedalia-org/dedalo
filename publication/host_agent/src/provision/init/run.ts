@@ -1812,16 +1812,32 @@ export const INTERRUPTED_ITEM = 'init.interrupted';
  * gets one more record saying where the run stopped (a dry run has no journal and changed
  * nothing). Exit 130.
  */
-function interrupted(journal: Journal | null, deps: Pick<InitDeps, 'err'>, converged: boolean, rerun: (() => string) | null = null): number {
-  if (converged) return interruptedAfterConverging(journal, deps);
-  const reason = 'stopped by the operator (Ctrl-C) at a question: nothing was changed after this point';
+/** How the run was stopped at a question: what the stop line says the operator saw, and what the journal records. */
+interface StopCause {
+  readonly said: string;
+  readonly recorded: string;
+}
+const CTRL_C: StopCause = { said: 'you pressed Ctrl-C at a question', recorded: 'stopped by the operator (Ctrl-C)' };
+/**
+ * A TERM or HUP while a question waited (C11 S4b F2: it ended 143/129 with only the shell's
+ * "Terminated"/"Hangup", no stop line and no command to run again): said as a Ctrl-C there is,
+ * naming the signal and where such a signal comes from.
+ */
+const SIGNAL_CAUSES: Readonly<Record<'SIGTERM' | 'SIGHUP', StopCause>> = {
+  SIGTERM: { said: 'init received SIGTERM (a stop sent from outside — kill, a service manager) while a question waited', recorded: 'stopped by SIGTERM' },
+  SIGHUP: { said: 'init received SIGHUP (its terminal or ssh session went away) while a question waited', recorded: 'stopped by SIGHUP' },
+};
+
+function interrupted(journal: Journal | null, deps: Pick<InitDeps, 'err'>, converged: boolean, rerun: (() => string) | null = null, cause: StopCause = CTRL_C): number {
+  if (converged) return interruptedAfterConverging(journal, deps, cause);
+  const reason = `${cause.recorded} at a question: nothing was changed after this point`;
   let journaled = journal !== null;
   try {
     journal?.append(INTERRUPTED_ITEM, 'noop', { reason });
   } catch {
     journaled = false;
   }
-  deps.err('provision init: STOPPED — you pressed Ctrl-C at a question. Nothing was changed after that point, and no later question was answered for you.');
+  deps.err(`provision init: STOPPED — ${cause.said}. Nothing was changed after that point, and no later question was answered for you.`);
   // The exact command (C10 S4 F4: "run the same command again" is no command to copy).
   const command = rerunOrNull(rerun);
   const goOn = command === null ? 'run the same command again to go on' : 'run init again to go on (the command below)';
@@ -1837,13 +1853,13 @@ function interrupted(journal: Journal | null, deps: Pick<InitDeps, 'err'>, conve
  * was withdrawn on the way out (runInit's `finally`), so "nothing was changed after that point"
  * would not be true here. Said as it is. Exit 130.
  */
-function interruptedAfterConverging(journal: Journal | null, deps: Pick<InitDeps, 'err'>): number {
+function interruptedAfterConverging(journal: Journal | null, deps: Pick<InitDeps, 'err'>, cause: StopCause = CTRL_C): number {
   try {
-    journal?.append(INTERRUPTED_ITEM, 'noop', { reason: 'stopped by the operator (Ctrl-C) at the question about the kit: the install had converged' });
+    journal?.append(INTERRUPTED_ITEM, 'noop', { reason: `${cause.recorded} at the question about the kit: the install had converged` });
   } catch {
     // The journal is a record, never a condition of stopping.
   }
-  deps.err('provision init: STOPPED — you pressed Ctrl-C at a question. The install had already converged and nothing of it was undone; the kit was left in place and the last screen was not printed.');
+  deps.err(`provision init: STOPPED — ${cause.said}. The install had already converged and nothing of it was undone; the kit was left in place and the last screen was not printed.`);
   deps.err('provision init: run the same command again to see the last screen: init reads this server again and changes nothing that is right.');
   return EXIT.INTERRUPTED;
 }
@@ -1994,7 +2010,12 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     // …and from the same moment a stop signal (TERM, HUP, INT outside a question) withdraws the
     // rule before the process ends as that signal (stop_signals.ts, beta9 review5 S2): the default
     // disposition skipped this `finally`.
-    disarmStop = armStopWithdrawal(world.signals ?? processStopSignals, () => withdrawAtTheEnd(worldOfRun, phaseOfRun(), args.questions, args.instance, sinks, lock, keepRule), () => world.prompter.asking?.() === true);
+    disarmStop = armStopWithdrawal(world.signals ?? processStopSignals, () => withdrawAtTheEnd(worldOfRun, phaseOfRun(), args.questions, args.instance, sinks, lock, keepRule), () => world.prompter.asking?.() === true, (signal) => {
+      // A TERM/HUP while a question waited is told as a Ctrl-C there is (C11 S4b F2); elsewhere the
+      // run's own failure door, or the shell's line for a signal between steps, says it.
+      if (signal === 'SIGINT' || world.prompter.asking?.() !== true) return;
+      interrupted(journalOfRun, deps, converged, converged ? null : rerunOfRun, SIGNAL_CAUSES[signal]);
+    });
     // The working directory is install.sh's stage, which a converging run REMOVES (cleanupAfterSuccess)
     // before its last screen: from then on process.cwd() throws and every child inherits a removed
     // directory (C10 S2/S3 F1 — the pinned read failed there, silently). The guards have judged it;

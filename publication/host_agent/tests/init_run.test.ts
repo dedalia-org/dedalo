@@ -2807,6 +2807,31 @@ describe('the kit install.sh was given: offered for removal once the install con
         expect(w.out.filter(line => line === WITHDRAWN)).toHaveLength(1);
       });
     }
+    // C11 S4b F2: a TERM/HUP while init waited at a question ended 143/129 with only the shell's
+    // "Terminated"/"Hangup" — no stop line, no command to run again. Said as a Ctrl-C there is
+    // (stop line naming the signal, journal record, `then re-run:`), BEFORE the withdrawal and the re-raise.
+    for (const [signal, said] of [
+      ['SIGTERM', 'init received SIGTERM (a stop sent from outside — kill, a service manager) while a question waited'],
+      ['SIGHUP', 'init received SIGHUP (its terminal or ssh session went away) while a question waited'],
+    ] as const) {
+      test(`${signal} at an open question: the same stop line and \`then re-run:\` as a Ctrl-C there, then the rule withdrawn and ${signal} raised again`, async () => {
+        const w = staged();
+        w.host.seedFile(`${STAGE}/${INIT_HANDOVER_NAME}`, '', 0o600);
+        const seen = stoppedAtApply(w, signal, true);
+        await init(w, firstRun(w, DRAFT));
+        const stop = `provision init: STOPPED — ${said}. Nothing was changed after that point, and no later question was answered for you.`;
+        expect(w.err.filter(line => line === stop)).toHaveLength(1);
+        const at = w.err.indexOf(stop);
+        expect(w.err[at + 1]).toStartWith('provision init: the journal records where it stopped.');
+        expect(w.err[at + 2]).toMatch(/^then re-run: .*install\.sh test\b/);
+        const records = decodeJournal(w.host.body(JOURNAL) ?? '').records;
+        expect(records).toContainEqual(expect.objectContaining({ item: INTERRUPTED_ITEM, phase: 'noop', detail: { reason: `stopped by ${signal} at a question: nothing was changed after this point` } }));
+        expect(w.err.join('\n')).not.toContain('you pressed Ctrl-C');
+        expect(seen.ruleAtDelivery).toBeNull(); // still withdrawn in the handler
+        expect(seen.raisedAfter).toEqual([signal]); // still ends AS the signal
+        expect(signalsOf(w).armed()).toBe(0);
+      });
+    }
     test('SIGINT while a question is open is the question\'s: not withdrawn by the handler, not raised (its Ctrl-C ends the run through `finally`)', async () => {
       const w = staged();
       const seen = stoppedAtApply(w, 'SIGINT', true);
