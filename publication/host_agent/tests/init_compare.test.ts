@@ -703,7 +703,7 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['…and an account that exists after a refusal gets "by hand" beside keep and reset', () => ({ facts: mariadbAdmin(['demo_ro']), ctx: known({ refused: REFUSED }) }), 'api_config.database_account', { list: 'decision', options: ['keep', 'reset', 'by_hand'], defaultOption: 'keep' }],
   ['no refusal on record: "by hand" is not an answer (a plain change)', () => ({ facts: mariadbAdmin(), answers: { 'api_config.database_account': 'by_hand' } }), 'api_config.database_account', { list: 'change', action: 'mariadb_account' }],
   // web.modules
-  ['modules debian missing', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, modules: ['ssl_module', 'proxy_module'] } } }), 'web.modules', { list: 'change', action: 'apache_modules', command: /^a2enmod -q proxy_http proxy_fcgi headers rewrite$/ }],
+  ['modules debian missing', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, modules: ['ssl_module', 'proxy_module'] } } }), 'web.modules', { list: 'change', action: 'apache_modules', command: /^a2enmod -q alias proxy_http proxy_fcgi headers rewrite$/ }],
   ['modules el ssl', () => ({ facts: { ...elHost(), web: { ...elHost().web, modules: ['proxy_module', 'proxy_http_module', 'proxy_fcgi_module', 'headers_module', 'rewrite_module'] } } }), 'web.modules', { blocking: true, command: /^dnf install mod_ssl$/ }],
   ['modules el commented', () => ({ facts: { ...elHost(), web: { ...elHost().web, modules: ['ssl_module', 'proxy_module', 'proxy_http_module', 'headers_module', 'rewrite_module'], modulesD: [{ file: '/etc/httpd/conf.modules.d/00-proxy.conf', line: 9, module: 'proxy_fcgi_module', commented: true }] } } }), 'web.modules', { blocking: true, fact: /00-proxy\.conf:9/ }],
   ['modules el gone', () => ({ facts: { ...elHost(), web: { ...elHost().web, modules: ['ssl_module'] } } }), 'web.modules', { blocking: true, command: /dnf reinstall httpd/ }],
@@ -779,8 +779,8 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['v2 only: no v1 db connect boolean', () => ({ facts: { ...elHost(), mariadb: { socket: null, tcp3306: true, admin: { reachable: false, reason: 'no_socket' } } }, draft: v2Draft() }), 'selinux.db_connect', { absent: true }],
   ['v2 only: no v1 config', () => ({ draft: v2Draft() }), 'api_config.v1_config', { absent: true }],
   ['v2 only: the v2 env stays', () => ({ draft: v2Draft() }), 'api_config.v2_env', { list: 'change', action: 'v2_env' }],
-  ['v2 only: proxy_fcgi is not needed', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, modules: ['ssl_module', 'proxy_module', 'proxy_http_module', 'headers_module', 'rewrite_module'] } }, draft: v2Draft() }), 'web.modules', { list: 'right', fact: /^ssl, proxy, proxy_http, headers, rewrite are loaded$/ }],
-  ['v1: proxy_fcgi is needed', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, modules: ['ssl_module', 'proxy_module', 'proxy_http_module', 'headers_module', 'rewrite_module'] } } }), 'web.modules', { list: 'change', command: /^a2enmod -q proxy_fcgi$/ }],
+  ['v2 only: proxy_fcgi is not needed', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, modules: ['ssl_module', 'alias_module', 'proxy_module', 'proxy_http_module', 'headers_module', 'rewrite_module'] } }, draft: v2Draft() }), 'web.modules', { list: 'right', fact: /^ssl, alias, proxy, proxy_http, headers, rewrite are loaded$/ }],
+  ['v1: proxy_fcgi is needed', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, modules: ['ssl_module', 'alias_module', 'proxy_module', 'proxy_http_module', 'headers_module', 'rewrite_module'] } } }), 'web.modules', { list: 'change', command: /^a2enmod -q proxy_fcgi$/ }],
   ['v2 only: keeps no v1 sample', () => ({ draft: v2Draft() }), 'init.keep_ref', { list: 'change', fact: /the v2 API's sample/ }],
 ];
 

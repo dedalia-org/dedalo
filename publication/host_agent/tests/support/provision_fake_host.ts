@@ -809,7 +809,7 @@ export class FakeInitHost extends FakeHost implements InitIo {
   readonly listedInactive = new Set<string>();
   readonly shells = new Map<string, string>();
   /** Debian: enabled Apache modules (a2enmod/a2dismod mutate it). */
-  readonly apacheMods = new Set<string>(['ssl', 'proxy', 'proxy_http', 'headers']);
+  readonly apacheMods = new Set<string>(['ssl', 'alias', 'proxy', 'proxy_http', 'headers']);
   /** `bun --version` per binary path (absent = the binary prints nothing and exits 1). */
   readonly bunVersions = new Map<string, string>();
   /** Units whose master dies on reload (systemctl reload exits 0, then the unit is inactive). */

@@ -18,8 +18,8 @@
  * one it would pass the client's raw request line.
  * THE MOUNT PATH WITHOUT ITS SLASH (C10 S2): Apache's `<Location <v2 path>/>` matches only below the
  * path, so `<v2 path>` itself fell through to the site and answered 404. The Apache include sends it
- * to `<v2 path>/` with `RedirectMatch 301 ^<path>$ <path>/` (mod_alias, a base module of every
- * supported distribution; the query is kept). nginx needs nothing: a prefix location ending in `/`
+ * to `<v2 path>/` with `RedirectMatch 301 ^<path>$ <path>/` (mod_alias: in APACHE_MODULES, which init
+ * enables/checks — test/unit/publication_host_apache_modules_census.test.ts counts it; the query is kept). nginx needs nothing: a prefix location ending in `/`
  * served by proxy_pass answers the bare path with that 301 itself, the query kept, even against a
  * site regex location (measured; test/unit/publication_host_v2_slash_redirect.test.ts pins both).
  * Effect `reload_web`, validator `web`: apply.ts renames it into place under the host web lock,

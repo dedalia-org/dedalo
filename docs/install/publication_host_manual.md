@@ -1003,14 +1003,15 @@ The document root stays the website. Everything Dédalo adds to the site is in o
 step 4's `apply` wrote, `/etc/dedalo_publication_host/museum_org/web.apache.conf`: the agent's
 media rules, the v2 API and, when declared, the v1 API. The virtual host only includes it.
 Enable the modules it needs (the media rules refuse to serve without `rewrite` and `headers`;
-`proxy_fcgi` is the v1 handler's, so a v2-only site does not need it):
+`alias` carries the media rules' and the v1 API's `Alias` and the redirect of the v2 address
+without its final slash; `proxy_fcgi` is the v1 handler's, so a v2-only site does not need it):
 
 ```bash
 # publication host, as root
-a2enmod ssl proxy proxy_http proxy_fcgi headers rewrite
+a2enmod ssl alias proxy proxy_http proxy_fcgi headers rewrite
 ```
 
-On RHEL, Rocky and Alma, `httpd -M` must list `ssl_module`, `proxy_module`,
+On RHEL, Rocky and Alma, `httpd -M` must list `ssl_module`, `alias_module`, `proxy_module`,
 `proxy_http_module`, `proxy_fcgi_module`, `headers_module` and `rewrite_module`: `dnf install
 mod_ssl` for the first, and for the others the `LoadModule` line in
 `/etc/httpd/conf.modules.d/` that is commented out.

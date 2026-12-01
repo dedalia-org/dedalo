@@ -49,7 +49,8 @@ export const SELINUX_READ_ONLY_BOOLEANS: readonly SelinuxBoolean[] = Object.free
  * (spec §2.4). init enables only these (Debian a2enmod), never on EL; a root census
  * (test/unit/publication_host_apache_modules_census.test.ts) holds the set equal to the needs.
  */
-export const APACHE_MODULES = Object.freeze(['ssl', 'proxy', 'proxy_http', 'proxy_fcgi', 'headers', 'rewrite'] as const);
+// alias: the media rules' `Alias /dedalo/media`, the v1 `Alias` and the v2 `RedirectMatch` (C10 review3 #1)
+export const APACHE_MODULES = Object.freeze(['ssl', 'alias', 'proxy', 'proxy_http', 'proxy_fcgi', 'headers', 'rewrite'] as const);
 export type ApacheModule = (typeof APACHE_MODULES)[number];
 
 /**

@@ -220,7 +220,7 @@ export function debianHost(): HostFacts {
       unitSandbox: SANDBOX,
       runUser: 'www-data',
       runGroup: 'www-data',
-      modules: ['ssl_module', 'proxy_module', 'proxy_http_module', 'proxy_fcgi_module', 'headers_module', 'rewrite_module'],
+      modules: ['ssl_module', 'alias_module', 'proxy_module', 'proxy_http_module', 'proxy_fcgi_module', 'headers_module', 'rewrite_module'],
       modulesD: [],
       phpModule: false,
       phpModuleOnly: false,
