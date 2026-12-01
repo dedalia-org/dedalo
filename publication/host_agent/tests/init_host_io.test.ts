@@ -20,7 +20,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { ProvisionExec } from '../src/provision/exec_contract';
 import { flockIo } from '../src/provision/flock';
-import { INIT_TEMP_SUFFIX, READ_CAP_BYTES, initHostIo, readLinesBackward, readLinesBackwardOver, initTempPath, lstatFacts, PROC_ALLOWLIST, procPathAllowed, ensureDir } from '../src/provision/init/host_io';
+import { INIT_TEMP_SUFFIX, READ_CAP_BYTES, initHostIo, readStageFileAt, readLinesBackward, readLinesBackwardOver, initTempPath, lstatFacts, PROC_ALLOWLIST, procPathAllowed, ensureDir } from '../src/provision/init/host_io';
 import type { InitIo } from '../src/provision/init/types';
 import type { PinExpectation } from '../src/provision/plan';
 import { BINARY_READ_CAP_BYTES } from '../src/provision/init/types';
@@ -589,5 +589,60 @@ describe('flock.ts refuses a planted link at the lock paths (O_NOFOLLOW)', () =>
       symlinkSync(victim, join(root, name));
       expect(() => lockIo.openLockFile(join(root, name), { uid: UID, gid: GID, mode: 0o600, create: true })).toThrow();
     }
+  });
+});
+
+// C11 S4b F5 (beta9 condition a/b): install.sh's rerun_args read as DATA from the stage init started
+// in, before any world (rootUid 0 — and this uid, the account install.sh → init runs as): the stage
+// a real 0700 directory of that owner; the file regular, one link, 0600, that owner, bounded.
+describe('readStageFileAt: a stage file read as data', () => {
+  let n = 0;
+  const stage = async () => {
+    const dir = join(await freshScratch(`stage_read_${n++}`), 'stage');
+    mkdirSync(dir, { mode: 0o700 });
+    chmodSync(dir, 0o700);
+    return dir;
+  };
+  const file = (dir: string, body = 'cd /x && sh install.sh t\n', mode = 0o600) => {
+    writeFileSync(join(dir, 'rerun_args'), body, { mode });
+    chmodSync(join(dir, 'rerun_args'), mode);
+  };
+  test('the file as install.sh writes it: its text', async () => {
+    const dir = await stage();
+    file(dir);
+    expect(readStageFileAt(dir, 'rerun_args', 8192)).toEqual({ text: 'cd /x && sh install.sh t\n' });
+  });
+  test('nothing there: absent (only then)', async () => {
+    expect(readStageFileAt(await stage(), 'rerun_args', 8192)).toEqual({ absent: true });
+  });
+  test('refused, said: not 0600, a link, two links, over the cap, a stage not 0700, a stage that is a link', async () => {
+    const why = (dir: string) => {
+      const read = readStageFileAt(dir, 'rerun_args', 64);
+      return 'why' in read ? read.why : JSON.stringify(read);
+    };
+    const loose = await stage();
+    file(loose, 'x\n', 0o644);
+    expect(why(loose)).toContain("is not root's own 0600 file");
+    const linked = await stage();
+    file(linked);
+    renameSync(join(linked, 'rerun_args'), join(linked, 'real'));
+    symlinkSync(join(linked, 'real'), join(linked, 'rerun_args'));
+    expect(why(linked)).toContain('is a symbolic link');
+    const hard = await stage();
+    file(hard);
+    linkSync(join(hard, 'rerun_args'), join(hard, 'other'));
+    expect(why(hard)).toContain('not a regular file with one link');
+    const big = await stage();
+    file(big, `${'a'.repeat(100)}\n`);
+    expect(why(big)).toContain('over the 64-byte cap');
+    const open = await stage();
+    file(open);
+    chmodSync(open, 0o755);
+    expect(why(open)).toContain("is not root's own 0700 stage");
+    const away = await stage();
+    file(away);
+    const alias = join(away, '..', 'alias');
+    symlinkSync(away, alias);
+    expect(why(alias)).toContain('is not a real directory');
   });
 });

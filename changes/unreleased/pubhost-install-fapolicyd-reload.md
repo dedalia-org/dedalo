@@ -18,12 +18,16 @@ not checked against this run's Bun, so it no longer causes a restart.
 
 Two smaller changes to the same runs:
 
-- When init refuses the command line (exit 2, for example a `--decide` option the decision does
-  not offer), `install.sh` now prints the command to run again (`then re-run:`). If the command
-  had `--decide` options, the printed command leaves all of them out, and the line says so: the
-  run then asks those questions and shows their options, so the command works as printed. Every
-  other argument is kept exactly. Such an option can only be checked by init, after the source
-  is staged: the run then leaves fapolicyd's rules as they were.
+- When init refuses the command line (exit 2: a `--decide` option the decision does not offer,
+  an unknown item, a malformed `--decide` pair, a flag init does not know), init now prints the
+  command to run again (`then re-run:`), after its own explanation, on every host, with or
+  without fapolicyd. Before, nothing was printed where fapolicyd was not running. The line
+  starts with `provision init: this command was refused`. If the command had `--decide` options,
+  the printed command leaves all of them out and the line says so. The run then asks those
+  questions and shows their options, so the command works as printed. Every other argument is
+  kept exactly. init takes the command from a file `install.sh` writes for the same run, and
+  checks that the file belongs to this run. If it cannot confirm that, it prints no command and
+  says why. Where fapolicyd runs, the run also leaves fapolicyd's rules as they were.
 - A run that stops (refused, failed, or stopped with Ctrl-C) now removes the stage directory it
   made under `/var/lib/dedalo_publication_host_init/<instance>/`. It is kept only when init kept
   its rule file for another run, or when undoing the rule could not be confirmed.

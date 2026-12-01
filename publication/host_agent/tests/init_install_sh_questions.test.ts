@@ -350,7 +350,11 @@ function descendants(pid: number): string[] {
   return rows.filter(row => ids.has(row[1] as string)).map(row => `${row[1]} ${(row[3] as string).slice(0, 80)}`);
 }
 
-const REFUSED = 'install.sh: init refused this command (status 2; what it named is above): correct it after --, then run it again';
+// C11 S4b F5, option A (a deliberate contract edit, beta9 2026-12-01): the status-2 re-run line is
+// INIT's, in its own voice, on the exec and the child path alike (init/rerun_args.ts); install.sh's
+// own 'install.sh: init refused this command …' line and its sh builder are gone.
+const REFUSED = 'provision init: this command was refused (what it named is above): correct it after --, then run it again';
+const SH_REFUSED = 'install.sh: init refused this command';
 const WITHOUT_DECIDE = 'the command below is this one without --decide: the run asks those questions instead';
 /** The re-run line of main run with <args> from this cwd (its $0 is `sh`: mainArgv), safe words only. */
 const rerunLine = (args: readonly string[]) => rerunLineOf(realpathSync(process.cwd()), 'sh', args);
@@ -1203,44 +1207,14 @@ describe('install.sh leaves no staged fapolicyd rule behind init unless init kee
     const run = h.run('museo', '--source-digest', digest, '--', '--decide', 'account.engine_group=nonsense');
     expect(run.code, run.err).toBe(2);
     expect(h.said().filter(line => line.startsWith('init '))).toHaveLength(1);
-    const lines = run.err.split('\n');
-    const at = lines.indexOf(`${REFUSED} — ${WITHOUT_DECIDE}`);
-    expect(at).toBeGreaterThan(-1);
-    expect(lines[at + 1]).toBe(rerunLine(h.argsOf('museo', ['--source-digest', digest, '--']))); // C11 S4b F5: the refused --decide is not repeated
+    // C11 S4b F5 option A: the re-run line is init's (a stand-in here, which prints none); install.sh adds none
+    expect(run.err).not.toContain(SH_REFUSED);
+    expect(run.err).not.toContain('then re-run:');
     expect(h.said()).not.toContain('restarted');
     expect(h.systemctlCalls()).toEqual([]);
     expect(h.said().filter(line => line === 'reloaded')).toHaveLength(2); // the rule read, then withdrawn
     expect(existsSync(join(h.state('museo'), STAGE_DIR_NAME))).toBe(false);
     expect(ruleState(h)).toEqual(before);
-  });
-
-  // C11 S4b F5 (beta9 ruling): the re-run line after a refused command (status 2) carries no
-  // --decide — whichever part init refused (a value it does not offer, an item it does not have, a
-  // pair it cannot read): the run then asks those questions. Every other word as given; a command
-  // with no --decide is repeated as is, with the line as it was. (The line is install.sh's where
-  // init runs as its child: a host where fapolicyd runs. Elsewhere install.sh execs init.)
-  for (const [what, decide] of [['a refused value', ['--decide', 'account.engine_group=nonsense']], ['an unknown item', ['--decide', 'nosuch.item=yes']], ['a malformed pair', ['--decide', 'bogus']], ['the = spelling', ['--decide=host.web=apache']]] as const) {
-    test(`status 2 with ${what}: the re-run line has no --decide, every other word intact, and says so`, () => {
-      const h = host({ fapolicyd: true, rule: 'withdraws', initExit: 2 });
-      const digest = digestOf(h, 'museo');
-      const run = h.run('museo', '--source-digest', digest, '--', '--dry-run', ...decide, '--yes');
-      expect(run.code, run.err).toBe(2);
-      const lines = run.err.split('\n');
-      const at = lines.indexOf(`${REFUSED} — ${WITHOUT_DECIDE}`);
-      expect(at, run.err).toBeGreaterThan(-1);
-      expect(lines[at + 1]).toBe(rerunLine(h.argsOf('museo', ['--source-digest', digest, '--', '--dry-run', '--yes'])));
-    });
-  }
-  test('status 2 with no --decide: the line and the re-run command as they were (the whole command)', () => {
-    const h = host({ fapolicyd: true, rule: 'withdraws', initExit: 2 });
-    const digest = digestOf(h, 'museo');
-    const run = h.run('museo', '--source-digest', digest, '--', '--dry-run', '--bogus');
-    expect(run.code, run.err).toBe(2);
-    const lines = run.err.split('\n');
-    const at = lines.indexOf(REFUSED);
-    expect(at, run.err).toBeGreaterThan(-1);
-    expect(lines[at + 1]).toBe(rerunLine(h.argsOf('museo', ['--source-digest', digest, '--', '--dry-run', '--bogus'])));
-    expect(run.err).not.toContain(WITHOUT_DECIDE);
   });
 
   test('init that never started with status 2 (its USAGE): the same — then re-run, the stage removed', () => {
@@ -1249,7 +1223,9 @@ describe('install.sh leaves no staged fapolicyd rule behind init unless init kee
     const run = h.run('museo', '--source-digest', digest, '--', '--decide', 'bogus');
     expect(run.code, run.err).toBe(2);
     expect(notStarted(run.err)).toHaveLength(1);
-    expect(run.err).toContain('\nthen re-run: cd ');
+    // C11 S4b F5 option A: an init that never started says nothing, and install.sh no longer speaks for it
+    expect(run.err).not.toContain(SH_REFUSED);
+    expect(run.err).not.toContain('then re-run:');
     expect(existsSync(join(h.state('museo'), STAGE_DIR_NAME))).toBe(false);
     // the undo (the backstop: init never took the hand-over) by the reload: no systemctl verb but is-active
     expect(h.said().filter(line => line === 'reloaded')).toHaveLength(2);
@@ -1525,6 +1501,69 @@ describe('install.sh under the REAL init: no staged rule outlives the run (revie
     return h;
   };
 
+  // C11 S4b F5 (beta9 ruling, option A): the re-run line after a refused command (status 2) is
+  // INIT's, built from install.sh's own rerun_args: no --decide — whichever part init refused (an
+  // item it does not have, a pair it cannot read, the = spelling) — every other word as given, and
+  // said; a command with no --decide repeated whole. The REAL init, on BOTH of install.sh's paths:
+  // EXEC (no fapolicyd) and CHILD (fapolicyd running: init's line comes BEFORE install.sh's settle
+  // lines, and install.sh prints no status-2 line of its own). (A value init does not offer is
+  // refused past its guards, which refuse off root: init_run.test.ts gates that refusal.)
+  /** <dir>/plant.ts: replaces the stage's rerun_args with <text> (another run's, another instance's) before init runs. */
+  const plantRerunArgs = (dir: string, text: string) => {
+    const preload = join(dir, 'plant.ts');
+    writeFileSync(preload, `require('node:fs').writeFileSync(process.cwd() + '/${RERUN_ARGS_NAME}', ${JSON.stringify(text)});\n`);
+    return preload;
+  };
+  const realRefusal = (path: 'exec' | 'child') => host({ fapolicyd: path === 'child', realInit: { entry: CLI, preload: noPreload(fresh('real')) } });
+  for (const path of ['exec', 'child'] as const) {
+    for (const [what, decide] of [['an unknown item', ['--decide', 'nosuch.item=yes']], ['a malformed pair', ['--decide', 'bogus']], ['the = spelling', ['--decide=host.web=apache']]] as const) {
+      test(`${path} path, status 2 with ${what}: init's re-run line has no --decide, every other word intact, and says so`, () => {
+        const h = realRefusal(path);
+        const digest = digestOf(h, 'museo');
+        const run = h.run('museo', '--source-digest', digest, '--', '--dry-run', ...decide, '--yes');
+        expect(h.said()).toContain('real init');
+        expect(run.code, run.err).toBe(2);
+        const lines = run.err.split('\n');
+        const at = lines.indexOf(`${REFUSED} — ${WITHOUT_DECIDE}`);
+        expect(at, run.err).toBeGreaterThan(-1);
+        expect(lines[at + 1]).toBe(rerunLine(h.argsOf('museo', ['--source-digest', digest, '--', '--dry-run', '--yes'])));
+        expect(lines.filter(line => line.startsWith('then re-run: '))).toHaveLength(1);
+        expect(run.err).not.toContain(SH_REFUSED);
+        // the child path: install.sh's settle line (the rule put back) comes AFTER init's
+        if (path === 'child') expect(lines.findIndex(line => /^install\.sh: init (did not start|ended) \(status 2\)/.test(line))).toBeGreaterThan(at + 1);
+      }, 60000);
+    }
+    test(`${path} path, status 2 with no --decide: init's line and the whole command`, () => {
+      const h = realRefusal(path);
+      const digest = digestOf(h, 'museo');
+      const run = h.run('museo', '--source-digest', digest, '--', '--dry-run', '--bogus');
+      expect(run.code, run.err).toBe(2);
+      const lines = run.err.split('\n');
+      const at = lines.indexOf(REFUSED);
+      expect(at, run.err).toBeGreaterThan(-1);
+      expect(lines[at + 1]).toBe(rerunLine(h.argsOf('museo', ['--source-digest', digest, '--', '--dry-run', '--bogus'])));
+      expect(run.err).not.toContain(WITHOUT_DECIDE);
+      expect(run.err).not.toContain(SH_REFUSED);
+    }, 60000);
+  }
+  // beta9 condition 2: a rerun_args that is not THIS run's — another run's words, another instance —
+  // gives no re-run line, and says why (never a wrong command). The REAL init reads the file the
+  // stand-in Bun planted in the stage before it execs init.
+  for (const [what, planted, why] of [
+    ['another run\'s words', (cwd: string) => `cd ${cwd} && sh install.sh museo -- --dry-run --resume\n`, "the words after its -- are not the ones this init was given: another run's"],
+    ['another instance', (cwd: string) => `cd ${cwd} && sh install.sh other_org -- --dry-run --decide bogus\n`, "it names the instance 'other_org', not 'museo'"],
+  ] as const) {
+    test(`a stage file that is not this run's (${what}): no re-run line, said why`, () => {
+      const h = host({ fapolicyd: false, realInit: { entry: CLI, preload: plantRerunArgs(fresh('real'), planted('/x')) } });
+      const digest = digestOf(h, 'museo');
+      const run = h.run('museo', '--source-digest', digest, '--', '--dry-run', '--decide', 'bogus');
+      expect(run.code, run.err).toBe(2);
+      expect(run.err).not.toContain('then re-run:');
+      expect(run.err).toContain(`provision init: no command to run again is shown: `);
+      expect(run.err).toContain(why);
+    }, 60000);
+  }
+
   for (const variant of ['cli.ts', 'takes at entry'] as const) {
     test(`${variant}: an early USAGE after the start (an unknown --decide) — rules.d as before`, () => {
       const h = hostWithEarlier(realOf(variant, fresh('real'), false));
@@ -1539,10 +1578,15 @@ describe('install.sh under the REAL init: no staged rule outlives the run (revie
       expect(run.err).toContain(variant === 'takes at entry' ? 'install.sh: init ended (status 2) without keeping ' : 'install.sh: init did not start (status 2) ');
       expect(run.err.split('was put back as it was')).toHaveLength(2);
       expect(ruleState(h)).toEqual(before);
-      // C11 S4 F2/F4: the command to run again; the stage this run made, removed. C11 S4b F5: without
-      // the refused --decide (the run asks instead), said so
-      expect(run.err).toContain(`\n${REFUSED} — ${WITHOUT_DECIDE}\n`);
-      expect(run.err).toMatch(/\nthen re-run: cd \S+ && sh .* -- --dry-run\n$/);
+      // C11 S4 F2/F4: the command to run again; the stage this run made, removed. C11 S4b F5 (option
+      // A): init's line, without the refused --decide (the run asks instead), said so — BEFORE
+      // install.sh's settle line, which adds no status-2 line of its own
+      const lines = run.err.split('\n');
+      const at = lines.indexOf(`${REFUSED} — ${WITHOUT_DECIDE}`);
+      expect(at, run.err).toBeGreaterThan(-1);
+      expect(lines[at + 1]).toBe(rerunLine(h.argsOf('museo', ['--source-digest', digest, '--', '--dry-run'])));
+      expect(lines.findIndex(line => line.includes('was put back as it was'))).toBeGreaterThan(at + 1);
+      expect(run.err).not.toContain(SH_REFUSED);
       expect(existsSync(join(h.state('museo'), STAGE_DIR_NAME))).toBe(false);
     }, 60000);
   }

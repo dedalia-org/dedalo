@@ -71,11 +71,12 @@ export const mainArgv = (args: readonly string[], extra = '', shell = 'sh'): str
   ...args,
 ];
 
-/** `main <args…>` with INIT_BASE=<base>, the shims, then <extra> (more shell, after sourcing). */
-export function runMain(base: string, args: readonly string[], extra = '', env: Readonly<Record<string, string>> = {}, timeout = 60000): MainRun {
+/** `main <args…>` with INIT_BASE=<base>, the shims, then <extra> (more shell, after sourcing); `cwd`: where it runs (default: this process's). */
+export function runMain(base: string, args: readonly string[], extra = '', env: Readonly<Record<string, string>> = {}, timeout = 60000, cwd?: string): MainRun {
   const [command, ...rest] = mainArgv(args, extra) as [string, ...string[]];
   const run = spawnSync(command, rest, {
     encoding: 'utf8',
+    ...(cwd === undefined ? {} : { cwd }),
     env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'C', T_BASE: base, ...env },
     timeout,
   });

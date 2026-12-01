@@ -111,9 +111,11 @@ import {
   KEPT_DIR_NAME,
   MARIADB_SOCKET_CANDIDATES,
   MARIADB_TCP_PORT,
+  RERUN_ARGS_NAME,
   RERUN_ENV_NAME,
   STAGE_DIR_NAME,
 } from './constants';
+import { RERUN_ARGS_MAX, rerunAfterRefusal } from './rerun_args';
 import { classifyDecision } from './decision_class';
 import type { DraftCompletion, DraftDeclaration } from './draft';
 import { completeDraft } from './draft';
@@ -125,7 +127,7 @@ import { mariadbNotReached, parseDatabases } from './grants';
 import type { RefusalId } from './help';
 import { helpLine } from './help';
 import { restartByHandLine } from './item_text';
-import { initHostIo } from './host_io';
+import { initHostIo, readStageFileAt } from './host_io';
 import type { Journal } from './journal';
 import { JOURNAL_NAME, openJournal } from './journal';
 import { decodeJournal, JournalFormatError, unfinished as unfinishedOf } from './journal_format';
@@ -169,6 +171,7 @@ import type {
   KeptRef,
   Prompter,
   StagedSource,
+  StageDoor,
 } from './types';
 import type { HealthFetch } from './verify';
 import { verifyAgent, verifyPortResult } from './verify';
@@ -215,8 +218,10 @@ export interface InitWorld extends InitPorts {
 export interface InitDeps {
   readonly out: (line: string) => void;
   readonly err: (line: string) => void;
-  /** Built on demand (production: spawns `id -u root` while building), so USAGE touches nothing. */
+  /** Built on demand (production: spawns `id -u root` while building), so USAGE builds no world. */
   readonly world?: () => InitWorld;
+  /** install.sh's stage as found at the start (rerun_args.ts): read only after a refused command. Absent: no re-run line. */
+  readonly stage?: StageDoor;
 }
 
 /** The production world. */
@@ -255,6 +260,7 @@ export function initHostDeps(): InitDeps {
     out: line => console.log(line),
     err: line => console.error(line),
     world: productionWorld,
+    stage: { cwd: process.cwd(), read: (dir, name, cap) => readStageFileAt(dir, name, cap) },
   };
 }
 
@@ -1865,10 +1871,13 @@ function interruptedAfterConverging(journal: Journal | null, deps: Pick<InitDeps
 }
 
 /** How a run that threw ends: stopped by the operator, refused (its lines and where to read more), or failed. */
-function failureExit(error: unknown, deps: Pick<InitDeps, 'err'>, journal: Journal | null, converged = false, rerun: (() => string) | null = null): number {
+function failureExit(error: unknown, deps: Pick<InitDeps, 'err'>, journal: Journal | null, converged = false, rerun: (() => string) | null = null, refusedRerun: () => readonly string[] = () => []): number {
   if (error instanceof Interrupted) return interrupted(journal, deps, converged, rerun);
   if (error instanceof Refusal) {
-    for (const line of [...error.lines, refusalHelp(error.id)]) deps.err(sanitizeLine(line));
+    for (const line of error.lines) deps.err(sanitizeLine(line));
+    // a command init refused (USAGE): the command to run again, before the address of the fix (rerun_args.ts)
+    if (error.code === EXIT.USAGE) for (const line of refusedRerun()) deps.err(line);
+    deps.err(sanitizeLine(refusalHelp(error.id)));
     return error.code;
   }
   if (error instanceof SecretOutputRefused) {
@@ -1948,6 +1957,22 @@ function answersOfRun(journal: Journal | null, inputs: Inputs, args: InitArgs): 
   return new Map([...statedAnswers(inputs.history), ...args.decide]);
 }
 
+/**
+ * After a command init refused (USAGE): the command to run again without its --decide, or why
+ * there is none (rerun_args.ts: C11 S4b F5, ONE source on both of install.sh's paths) — read from
+ * the stage init STARTED in (`deps.stage`, taken before any world is built), to the operator's
+ * terminal only (never the journal). Outside an install stage, or with no stage door: nothing.
+ */
+function refusedRerunLines(argv: readonly string[], deps: InitDeps): readonly string[] {
+  const stage = deps.stage;
+  if (stage === undefined) return [];
+  try {
+    return rerunAfterRefusal(stage.cwd, () => stage.read(stage.cwd, RERUN_ARGS_NAME, RERUN_ARGS_MAX), argv);
+  } catch (error) {
+    return [`provision init: no command to run again is shown: ${error instanceof Error ? (error.message.split('\n')[0] ?? '') : String(error)}`];
+  }
+}
+
 export async function runInit(argv: readonly string[], deps: InitDeps = initHostDeps()): Promise<number> {
   const guardedOut = guarded(deps.out);
   const guardedErr = guarded(deps.err);
@@ -1956,11 +1981,13 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
   if ('error' in args) {
     deps.err(`provision init: ${args.error}`);
     for (const line of initUsageLines()) deps.err(line);
+    for (const line of refusedRerunLines(argv, deps)) deps.err(line);
     return EXIT.USAGE;
   }
   for (const id of args.decide.keys()) {
     if (!isKnownItemId(id)) {
       deps.err(`provision init: --decide ${id}: no such item`);
+      for (const line of refusedRerunLines(argv, deps)) deps.err(line);
       return EXIT.USAGE;
     }
   }
@@ -2301,7 +2328,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     }, () => { settledAtEnd = true; });
     return EXIT.OK;
   } catch (error) {
-    return failureExit(error, deps, journalOfRun, converged, converged ? null : rerunOfRun);
+    return failureExit(error, deps, journalOfRun, converged, converged ? null : rerunOfRun, () => refusedRerunLines(argv, deps));
   } finally {
     // C8 campaign (S4 F2/F7): the guided install's own rule file (install.sh's, for the staged Bun;
     // rewritten by bun.install for the Bun it installs) is for THIS run — it goes however a run

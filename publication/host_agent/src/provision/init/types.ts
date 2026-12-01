@@ -832,6 +832,15 @@ export const AUDIT_SCAN_BUDGET_BYTES = 8 * 1024 * 1024;
 /** "the newest 8 MiB" — that bound in words. */
 export const scanBoundWords = (budgetBytes: number): string => `the newest ${Math.round(budgetBytes / (1024 * 1024))} MiB`;
 
+/** A stage file read as data (host_io.ts readStageFileAt): the text, nothing there, or why it was refused. */
+export type StageRead = { readonly text: string } | { readonly absent: true } | { readonly why: string };
+
+/** install.sh's stage as init found it at its start (rerun_args.ts): its working directory, and the read of a file in it. */
+export interface StageDoor {
+  readonly cwd: string;
+  read(dir: string, name: string, capBytes: number): StageRead;
+}
+
 /** How a backward read ended (InitIo.readRootFileBackward). */
 export type BackwardRead = 'stopped' | 'start' | 'budget';
 

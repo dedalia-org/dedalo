@@ -33,6 +33,8 @@ import { questionLines } from '../src/provision/init/questions';
 import { restartByHandLine } from '../src/provision/init/item_text';
 import type { InitWorld, Unasked } from '../src/provision/init/run';
 import { READ_CAP_BYTES } from '../src/provision/init/host_io';
+import { QUESTIONS_STAGE_PREFIX, RERUN_ARGS_NAME } from '../src/provision/init/constants';
+import { RERUN_ARGS_MAX } from '../src/provision/init/rerun_args';
 import { AUDIT_SCAN_BUDGET_BYTES } from '../src/provision/init/types';
 import {
   footgunProblems,
@@ -595,6 +597,8 @@ async function init(w: World, argv: readonly string[]): Promise<number> {
     out: (line) => w.out.push(line),
     err: (line) => w.err.push(line),
     world: () => w.world,
+    // install.sh's stage as the process found it (rerun_args.ts): the fake host's door, as the real one judges
+    stage: { cwd: w.world.cwd, read: (dir, name, cap) => w.host.readStageFile(dir, name, cap) },
   });
   for (const line of [...w.out, ...w.err]) PRINTED.add(line);
   if (installed) judgeOpened(w, new Set(w.host.opened));
@@ -6525,6 +6529,110 @@ describe('clarity plan §3.5: every stop links its fix', () => {
     expect(at).toBeGreaterThanOrEqual(0);
     expect(w.err[at + 1]).toBe(`    what this means and how to fix it: ${URL}#init-web-vhost`);
     expect(w.err.some(line => line.endsWith('#init-refused-open'))).toBe(true);
+  });
+});
+
+// C11 S4b F5 (beta9 ruling, option A): after a command init refused (USAGE), INIT prints the
+// command to run again — install.sh's own words from the stage's rerun_args, minus every --decide
+// after `--` — on install.sh's exec and child path alike (install.sh's status-2 line is gone).
+// beta9's conditions: (a) only THIS run's file (the stage's own 0700 dir, a 0600 root file, no
+// link; its instance and its words after `--` those of this init's argv), else no line and why;
+// (b) data — one line, bounded, sh_quote's grammar only; (c) the terminal only, never the journal.
+describe('the re-run line after a refused command (rerun_args.ts)', () => {
+  const REFUSED = 'provision init: this command was refused (what it named is above): correct it after --, then run it again';
+  const WITHOUT = `${REFUSED} — the command below is this one without --decide: the run asks those questions instead`;
+  const ARGS = `${STAGE}/${RERUN_ARGS_NAME}`;
+  const URL = 'https://dedalo.dev/docs/v7/install/publication_host_troubleshooting/';
+  const HEAD = "cd '/root/my kit' && sh install.sh test --source /root/src";
+  /** The stage as install.sh leaves it: root's 0700, its rerun_args 0600 holding <line>. */
+  const stageWith = (w: World, line: string | null, mode = 0o600, uid = 0) => {
+    w.host.entries.set(STAGE, { type: 'dir', uid: 0, gid: 0, mode: 0o700, body: '' });
+    if (line !== null) w.host.seedFile(ARGS, line, mode, uid);
+  };
+  const afterRefusal = (w: World) => w.err.slice(w.err.findIndex(line => line.startsWith('provision init: this command was refused') || line.startsWith('provision init: no command to run again')));
+
+  for (const [what, words, kept] of [
+    ['a malformed pair', ['--dry-run', '--decide', 'bogus', '--yes'], '--dry-run --yes'],
+    ['an unknown item', ['--dry-run', '--decide', 'nosuch.item=yes'], '--dry-run'],
+    ['the = spelling', ['--decide=nosuch.item=yes', '--dry-run'], '--dry-run'],
+  ] as const) {
+    test(`${what}: USAGE, then the command without --decide, said so`, async () => {
+      const w = makeWorld();
+      stageWith(w, `${HEAD} -- ${words.join(' ')}\n`);
+      expect(await init(w, ['test', ...words])).toBe(EXIT.USAGE);
+      expect(w.err.slice(-2)).toEqual([WITHOUT, `then re-run: ${HEAD} -- ${kept}`]);
+    });
+  }
+  test('an option the item does not offer (refused past the guards): the command without --decide BEFORE the address of the fix; the journal holds none of it', async () => {
+    const w = makeWorld();
+    useOperator(w);
+    const decide = ['--decide', `${vhostId(w)}=nonsense`];
+    stageWith(w, `${HEAD} -- ${decide.join(' ')}\n`);
+    expect(await init(w, firstRun(w, DRAFT, decide))).toBe(EXIT.USAGE);
+    expect(w.err.slice(-3)).toEqual([WITHOUT, `then re-run: ${HEAD} --`, `provision init: what this means and how to fix it: ${URL}#init-refused-answer`]);
+    expect(w.host.body(JOURNAL) ?? '').not.toContain('then re-run');
+    expect(w.host.body(JOURNAL) ?? '').not.toContain('/root/my kit');
+  });
+  test('no --decide (a flag init does not know): the line, and the whole command', async () => {
+    const w = makeWorld();
+    stageWith(w, `${HEAD} -- --dry-run --bogus\n`);
+    expect(await init(w, ['test', '--dry-run', '--bogus'])).toBe(EXIT.USAGE);
+    expect(w.err.slice(-2)).toEqual([REFUSED, `then re-run: ${HEAD} -- --dry-run --bogus`]);
+  });
+  test('install.sh PREPENDS to init\'s words (--source, --draft, …): only the words after its -- must end init\'s argv', async () => {
+    const w = makeWorld();
+    stageWith(w, `${HEAD} -- --decide bogus\n`);
+    expect(await init(w, ['test', '--draft', '/stage/draft.json', '--source', '/stage/source', '--decide', 'bogus'])).toBe(EXIT.USAGE);
+    expect(w.err.slice(-1)).toEqual([`then re-run: ${HEAD} --`]);
+  });
+
+  // (a) + (b): never a wrong command — no line, and why
+  const NONE = `provision init: no command to run again is shown: ${ARGS}`;
+  for (const [what, arrange, argv, why] of [
+    ['missing', (w: World) => stageWith(w, null), ['test', '--decide', 'bogus'], 'is not there (install.sh writes it for the run it starts)'],
+    ["another run's words", (w: World) => stageWith(w, `${HEAD} -- --resume\n`), ['test', '--decide', 'bogus'], "the words after its -- are not the ones this init was given: another run's"],
+    ['another instance', (w: World) => stageWith(w, "cd /x && sh install.sh other -- --decide bogus\n"), ['test', '--decide', 'bogus'], "it names the instance 'other', not 'test'"],
+    ['not 0600', (w: World) => stageWith(w, `${HEAD} -- --decide bogus\n`, 0o644), ['test', '--decide', 'bogus'], "is not root's own 0600 file"],
+    ['not root\'s', (w: World) => stageWith(w, `${HEAD} -- --decide bogus\n`, 0o600, 1000), ['test', '--decide', 'bogus'], "is not root's own 0600 file"],
+    ['a symbolic link', (w: World) => {
+      stageWith(w, null);
+      w.host.entries.set(ARGS, { type: 'symlink', uid: 0, gid: 0, mode: 0o777, body: '/etc/passwd' });
+    }, ['test', '--decide', 'bogus'], 'it is a symbolic link'],
+    ['a stage that is not 0700', (w: World) => {
+      stageWith(w, `${HEAD} -- --decide bogus\n`);
+      w.host.entries.set(STAGE, { type: 'dir', uid: 0, gid: 0, mode: 0o755, body: '' });
+    }, ['test', '--decide', 'bogus'], "is not root's own 0700 stage"],
+    ['two lines', (w: World) => stageWith(w, `${HEAD} -- --decide bogus\nrm -rf /\n`), ['test', '--decide', 'bogus'], 'is not one line without control characters'],
+    ['a control character', (w: World) => stageWith(w, `${HEAD} -- --decide bogus\u001b[2J\n`), ['test', '--decide', 'bogus'], 'is not one line without control characters'],
+    ['no final newline', (w: World) => stageWith(w, `${HEAD} -- --decide bogus`), ['test', '--decide', 'bogus'], 'is not one line without control characters'],
+    ['over the bound', (w: World) => stageWith(w, `${HEAD} -- --decide bogus ${'a'.repeat(RERUN_ARGS_MAX)}\n`), ['test', '--decide', 'bogus', 'a'.repeat(RERUN_ARGS_MAX)], `is over the ${RERUN_ARGS_MAX}-byte cap`],
+    ['not sh_quote\'s grammar', (w: World) => stageWith(w, 'cd /x; reboot && sh install.sh test -- --decide bogus\n'), ['test', '--decide', 'bogus'], 'is not a command as install.sh writes it'],
+    ['an unquoted metacharacter', (w: World) => stageWith(w, `${HEAD} -- --decide bogus $(id)\n`), ['test', '--decide', 'bogus', '$(id)'], 'is not a command as install.sh writes it'],
+  ] as const) {
+    test(`a rerun_args that is not this run's or not data (${what}): USAGE, no re-run line, said why`, async () => {
+      const w = makeWorld();
+      arrange(w);
+      expect(await init(w, [...argv])).toBe(EXIT.USAGE);
+      expect(w.err.filter(line => line.startsWith('then re-run:'))).toEqual([]);
+      const said = afterRefusal(w);
+      expect(said[0]).toStartWith(NONE);
+      expect(said[0]).toContain(why);
+    });
+  }
+  test('outside an install stage (init run by hand): nothing about a re-run is said', async () => {
+    const w = makeWorld();
+    (w.world as { cwd: string }).cwd = '/root';
+    expect(await init(w, ['test', '--decide', 'bogus'])).toBe(EXIT.USAGE);
+    expect(w.err.join('\n')).not.toMatch(/then re-run:|no command to run again|this command was refused/);
+  });
+  test('a --questions run\'s own stage (questions.<pid>) is an install stage too', async () => {
+    const w = makeWorld();
+    const qstage = `${INIT}/test/${QUESTIONS_STAGE_PREFIX}4242`;
+    (w.world as { cwd: string }).cwd = qstage;
+    w.host.entries.set(qstage, { type: 'dir', uid: 0, gid: 0, mode: 0o700, body: '' });
+    w.host.seedFile(`${qstage}/${RERUN_ARGS_NAME}`, `${HEAD} -- --questions --decide bogus\n`, 0o600);
+    expect(await init(w, ['test', '--questions', '--decide', 'bogus'])).toBe(EXIT.USAGE);
+    expect(w.err.slice(-1)).toEqual([`then re-run: ${HEAD} -- --questions`]);
   });
 });
 

@@ -709,19 +709,12 @@ staged_handover() {
 # removed whatever init's status or signal — a run init refused, a Ctrl-C, a failure — unless it
 # must stay: init's verdict init_rule_kept is there (the stage it is in outlives the run: the
 # kept rule may name it), or the undo is NOT confirmed (this run's copy of an earlier file may
-# still be in it). A converged init removed it already. Then a status 2 (init refused the command
-# line: a bad flag, a --decide init does not offer — its words are above) gets the command to run
-# again once corrected, as every stop does.
+# still be in it). A converged init removed it already. A status 2 (init refused the command line)
+# says nothing more here: init printed the command to run again itself, from RERUN_ARGS_NAME
+# (init/rerun_args.ts — ONE source on the exec and the child path, C11 S4b F5).
 staged_stage_settle() {
   if [ "$_undo_status" -eq 0 ] && [ ! -e "$_kept_verdict" ] && [ ! -L "$_kept_verdict" ] && [ -d "$STAGE" ]; then
     cd / && rm -rf "$STAGE" 2>/dev/null
-  fi
-  if [ -z "$STAGED_NOTED" ] && [ "$_init_status" -eq 2 ]; then
-    if [ "$RERUN_UNDECIDED" = "$RERUN_TEXT" ]; then
-      printf 'install.sh: init refused this command (status 2; what it named is above): correct it after --, then run it again\nthen re-run: %s\n' "$RERUN_TEXT" >&2
-    else
-      printf 'install.sh: init refused this command (status 2; what it named is above): correct it after --, then run it again — the command below is this one without --decide: the run asks those questions instead\nthen re-run: %s\n' "$RERUN_UNDECIDED" >&2
-    fi
   fi
 }
 
@@ -1330,31 +1323,24 @@ rerun_text() {
   printf '\n'
 }
 
-# rerun_undecided_text <cwd> <script> <args...>: rerun_text without any `--decide` after `--` (the
-# flag and its value — the next word unless it is a flag — and any `--decide=…` word); every other
-# word as given. For a command init refused (status 2): the refused part may be a --decide, which
-# sh cannot read (init's grammar, no second copy here), and the line repeated as is fails again
-# (C11 S4b F5); without --decide, the run asks those questions, with their options shown.
-rerun_undecided_text() {
-  _cwd=$1
-  shift
-  printf 'cd %s && sh' "$(sh_quote "$_cwd")"
-  _after='' _drop=''
+# one_line_command <args...>: this command is written as ONE line to run again (RERUN_ARGS_NAME,
+# INVOCATION_NAME), so a newline in any word, or in the working directory, is refused before
+# anything is made (beta9 on 6cb2f1f0d6: sh_quote keeps a newline, and the file became two lines).
+# The directory is read whole: $(pwd -P) alone drops trailing newlines.
+one_line_command() {
+  _nl='
+'
+  _here=$(pwd -P && printf x) || die 'cannot read the working directory'
+  _here=${_here%x}
+  _here=${_here%"$_nl"}
+  case $_here in
+    *"$_nl"*) die 'the working directory has a newline in its path: run install.sh from a directory whose path has none (the command is written as one line to run again)' ;;
+  esac
   for _word in "$@"; do
-    if [ -n "$_drop" ]; then
-      _drop=''
-      case $_word in --*) ;; *) continue ;; esac
-    fi
-    if [ -n "$_after" ]; then
-      case $_word in
-        --decide) _drop=1; continue ;;
-        --decide=*) continue ;;
-      esac
-    fi
-    [ "$_word" != -- ] || _after=1
-    printf ' %s' "$(sh_quote "$_word")"
+    case $_word in
+      *"$_nl"*) die 'a word of this command has a newline in it: give every word without one (the command is written as one line to run again)' ;;
+    esac
   done
-  printf '\n'
 }
 
 # invocation_text <cwd> <script> <args...>: the command that ran this install as ONE line a root
@@ -1463,9 +1449,9 @@ main() {
   umask 077
   refuse_host "$(id -u)" "$(uname -s)"
   [ $# -ge 1 ] || usage
+  one_line_command "$@"
   INVOCATION=$(invocation_text "$(pwd -P)" "$0" "$@") || exit 3
   RERUN_TEXT=$(rerun_text "$(pwd -P)" "$0" "$@") || exit 3
-  RERUN_UNDECIDED=$(rerun_undecided_text "$(pwd -P)" "$0" "$@") || exit 3
   INSTANCE=$1
   shift
   printf '%s\n' "$INSTANCE" | grep -Eq "$INSTANCE_RE" || die "instance '$INSTANCE' must match $INSTANCE_RE"

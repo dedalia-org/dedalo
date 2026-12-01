@@ -50,7 +50,7 @@ import type { ProvisionExec } from '../exec_contract';
 import { fsyncDir, hostIo, pinnedParentOf, withPinnedDir, writeAllSync } from '../apply';
 import type { PathFacts, PinExpectation } from '../plan';
 import { ancestorsBelow, trustProblem } from '../plan';
-import type { BackwardRead, InitIo, OperatorFile } from './types';
+import type { BackwardRead, InitIo, OperatorFile, StageRead } from './types';
 import { BINARY_READ_CAP_BYTES } from './types';
 import { takeInitHandover, writeRuleKept } from './handover';
 
@@ -242,6 +242,42 @@ function fsyncDirTree(root: string): void {
         // vanished: nothing to sync
       }
     }
+  }
+}
+
+/**
+ * A file install.sh wrote into the stage `dir` it started init in (rerun_args.ts), read as DATA —
+ * on a USAGE exit, before init builds its world (no `id -u root` spawned: root is uid `rootUid`, 0
+ * on every supported host). The stage is judged by itself, not by its ancestry (the guards judge
+ * INIT_BASE's chain, later): a real directory owned by root or by the uid running init (the line
+ * install.sh → init runs as one account), 0700; the file opened without following a link, regular,
+ * one link, the same owner, 0600, at most `capBytes`. `absent` only for "no such file".
+ */
+export function readStageFileAt(dir: string, name: string, capBytes: number, rootUid = 0): StageRead {
+  const path = join(dir, name);
+  const owners = new Set([rootUid, typeof process.geteuid === 'function' ? process.geteuid() : rootUid]);
+  try {
+    const stage = lstatSync(dir);
+    if (stage.isSymbolicLink() || !stage.isDirectory()) throw new Error(`'${dir}' is not a real directory`);
+    if (!owners.has(stage.uid) || (stage.mode & 0o777) !== 0o700) throw new Error(`'${dir}' is not root's own 0700 stage (uid ${stage.uid}, mode ${(stage.mode & 0o777).toString(8)})`);
+    let fd: number;
+    try {
+      fd = openSync(path, FS.O_RDONLY | FS.O_NOFOLLOW | FS.O_NONBLOCK);
+    } catch (error) {
+      const code = errno(error);
+      if (code === 'ENOENT') return { absent: true };
+      throw new Error(code === 'ELOOP' || code === 'EMLINK' ? `'${path}' is a symbolic link` : `cannot open '${path}' (${code})`);
+    }
+    try {
+      const stats = fstatSync(fd);
+      if (!stats.isFile() || stats.nlink !== 1) throw new Error(`'${path}' is not a regular file with one link`);
+      if (!owners.has(stats.uid) || (stats.mode & 0o7777) !== 0o600) throw new Error(`'${path}' is not root's own 0600 file (uid ${stats.uid}, mode ${(stats.mode & 0o7777).toString(8)})`);
+      return { text: Buffer.from(readAll(fd, stats.size, path, capBytes)).toString('utf8') };
+    } finally {
+      closeSync(fd);
+    }
+  } catch (error) {
+    return { why: (error instanceof Error ? error.message : String(error)).replace(/^init io: refusing /, '') };
   }
 }
 

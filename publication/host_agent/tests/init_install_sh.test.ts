@@ -25,6 +25,7 @@ import { scratchDir } from '../../../test/helpers/scratch_dir';
 import { INIT_HANDOVER_NAME, INIT_RULE_KEPT_NAME } from '../src/provision/cli';
 import { BUN_ASSETS, FAPOLICYD_PROBE_TIMEOUT_MS } from '../src/provision/exec_contract';
 import { INIT_FLAGS } from '../src/provision/init/args';
+import { parseRerunLine, withoutDecide } from '../src/provision/init/rerun_args';
 import { invocationLine } from '../src/provision/init/run';
 import { BUN_RELEASE_BASE, SHA_TABLE_PIN_LINE, SHA_TABLE_SIGNED_BY_LINE, sha256Hex } from '../src/provision/init/bun_asset';
 import {
@@ -33,6 +34,7 @@ import {
   INIT_FLAGS_HANDOVER,
   INSTALL_LOCK_NAME,
   INVOCATION_NAME,
+  QUESTIONS_STAGE_PREFIX,
   RERUN_ARGS_NAME,
   RERUN_ENV_NAME,
   SOURCE_MANIFEST,
@@ -109,6 +111,7 @@ describe('install.sh constants equal the TS ones', () => {
   });
 
   test('the hand-over: flags, Bun flags, stage names', () => {
+    expect(shConst('QUESTIONS_STAGE_PREFIX')).toBe(QUESTIONS_STAGE_PREFIX);
     expect(shConst('HANDOVER_FLAGS').split(' ')).toEqual([...INIT_FLAGS_HANDOVER]);
     for (const flag of INIT_FLAGS_HANDOVER) expect(INIT_FLAGS.map(f => f.flag)).toContain(flag);
     expect(shConst('BUN_HANDOVER_FLAGS').split(' ')).toEqual([...BUN_HANDOVER_FLAGS]);
@@ -655,17 +658,25 @@ describe('install.sh invocation_text: the operator\'s command, one line a shell 
 });
 
 /**
- * C11 S4b F5 (beta9 ruling): after init refused the command (status 2), the re-run line repeated the
- * refused `--decide` and failed again as is. rerun_undecided_text is rerun_text without any
- * `--decide` after `--` — the flag, its value (the next word unless it is a flag) and any
- * `--decide=…` word; every other word byte-exact. Never a copy of init's grammar: it drops them all.
+ * C11 S4b F5 (beta9 ruling, option A): after init refused the command (status 2), the re-run line
+ * repeated the refused `--decide` and failed again as is. Init prints the line itself now, from
+ * install.sh's own RERUN_TEXT (the stage's rerun_args, rerun_text's bytes): rerun_args.ts
+ * withoutDecide drops every `--decide` after `--` — the flag, its value (the next word unless it is
+ * a flag) and any `--decide=…` word; every other word byte-exact. The SAME table that gated the sh
+ * twin (rerun_undecided_text, deleted with this move): input = rerun_text's line, expected = the line
+ * rerun_text writes for the words kept.
  */
-describe('install.sh rerun_undecided_text: the re-run after a refused command, without --decide', () => {
-  const run = (...words: string[]) => lib('rerun_undecided_text', '/root/my dir', 'install.sh', ...words).out;
+describe("init's re-run line after a refused command (rerun_args.ts withoutDecide), on install.sh's rerun_text", () => {
+  const text = (...words: string[]) => lib('rerun_text', '/root/my dir', 'install.sh', ...words).out;
+  const run = (...words: string[]) => {
+    const parsed = parseRerunLine(text(...words).replace(/\n$/, ''));
+    if (parsed === null) throw new Error(`rerun_text's line did not parse: ${text(...words)}`);
+    return `${withoutDecide(parsed).line}\n`;
+  };
   test('every --decide after `--` dropped with its value; every other word as rerun_text writes it', () => {
     const words = ['museum_org', '--source', "/src it's", '--', '--dry-run', '--decide', 'a.b=c', '--yes', '--decide', 'bogus', '--decide=x=y', '$(id)', ''];
     const kept = words.filter((_, at) => ![5, 6, 8, 9, 10].includes(at));
-    expect(run(...words)).toBe(lib('rerun_text', '/root/my dir', 'install.sh', ...kept).out);
+    expect(run(...words)).toBe(text(...kept));
     expect(run(...words)).toBe("cd '/root/my dir' && sh install.sh museum_org --source '/src it'\\''s' -- --dry-run --yes '$(id)' ''\n");
   });
   test('a --decide with no value (the next word a flag, or none): the flag dropped, the next word kept', () => {
@@ -674,13 +685,18 @@ describe('install.sh rerun_undecided_text: the re-run after a refused command, w
   });
   test('no --decide: exactly rerun_text; before `--` nothing is dropped', () => {
     const words = ['m', '--draft', '--decide', '--', '--dry-run'];
-    expect(run(...words)).toBe(lib('rerun_text', '/root/my dir', 'install.sh', ...words).out);
-    expect(run('m', '--kit', 'k.tar.gz')).toBe(lib('rerun_text', '/root/my dir', 'install.sh', 'm', '--kit', 'k.tar.gz').out);
+    expect(run(...words)).toBe(text(...words));
+    expect(run('m', '--kit', 'k.tar.gz')).toBe(text('m', '--kit', 'k.tar.gz'));
   });
   test("the gates' shQuote is install.sh's sh_quote, word for word (the expected re-run lines are built with it)", () => {
     for (const word of ['plain', '/a/b-c_d.e', 'a=b:c@d+e,f', '', 'with space', "it's", '$(id)', '`id`', 'tab\there', 'ñ', '*', '~x']) {
       expect(shQuote(word), JSON.stringify(word)).toBe(lib('sh_quote', word).out);
     }
+  });
+  test("every word sh_quote writes is read back as that word (init's parser is sh_quote's grammar)", () => {
+    const words = ['plain', '', 'with space', "it's", "''", '$(id)', '`id`', 'ñ', '*', '~x', "a'b'c", '--decide=x'];
+    const parsed = parseRerunLine(text(...words).replace(/\n$/, ''));
+    expect(parsed?.words.map(word => word.value)).toEqual(['install.sh', ...words]);
   });
 });
 
@@ -804,6 +820,41 @@ describe('install.sh --abort: forgets the kept answers with no source and no Bun
     if (body !== null) writeFileSync(join(dir, PENDING_ANSWERS_NAME), body, { mode: 0o600 });
     return { name, dir, file: join(dir, PENDING_ANSWERS_NAME) };
   };
+
+  // beta9 on 6cb2f1f0d6: rerun_args and invocation are ONE line, but sh_quote keeps a newline — so
+  // main refuses a newline in any word, or in the working directory, before it makes anything.
+  for (const [what, args] of [
+    ['an init word after --', ['--', '--decide', 'a\nb']],
+    ['an install flag before --', ['--draft', '/tmp/x\ny', '--', '--abort']],
+    ['a word that ENDS in a newline', ['--', '--decide', 'x=y\n']],
+  ] as const) {
+    test(`main refuses a newline in ${what}: exit 3, said, nothing made`, () => {
+      const at = instance();
+      const before = readdirSync(at.dir);
+      const run = main(at.name, ...args);
+      expect([run.code, run.out]).toEqual([3, '']);
+      expect(run.err).toBe('install.sh: a word of this command has a newline in it: give every word without one (the command is written as one line to run again)\n');
+      expect(readdirSync(at.dir)).toEqual(before);
+    });
+  }
+  for (const [what, name] of [['inside', 'new\nline'], ['at its end', 'trailing\n']] as const) {
+    test(`main refuses a working directory with a newline ${what} of its path: exit 3, said, nothing made`, () => {
+      const at = instance();
+      const before = readdirSync(at.dir);
+      const here = join(mainBase, `cwd${instances}${name}`);
+      mkdirSync(here);
+      const run = runMain(mainBase, [at.name, '--', '--abort'], '', {}, 60000, here);
+      expect([run.code, run.out]).toEqual([3, '']);
+      expect(run.err).toBe('install.sh: the working directory has a newline in its path: run install.sh from a directory whose path has none (the command is written as one line to run again)\n');
+      expect(readdirSync(at.dir)).toEqual(before);
+    });
+  }
+  test('positive control: the same --abort from a plain directory with plain words runs', () => {
+    const at = instance();
+    const here = join(mainBase, `plain${instances}`);
+    mkdirSync(here);
+    expect(runMain(mainBase, [at.name, '--', '--abort'], '', {}, 60000, here).code).toBe(0);
+  });
 
   test('main --abort: the kept answers forgotten, said, nothing else touched or created', () => {
     const at = instance();

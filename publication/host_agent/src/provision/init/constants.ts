@@ -100,6 +100,8 @@ export const INVOCATION_NAME = 'invocation';
  * it prints the re-run line itself.
  */
 export const RERUN_ARGS_NAME = 'rerun_args';
+/** A `--questions` run's own stage under `<INIT_BASE>/<instance>/`: this prefix + install.sh's pid (install.sh QUESTIONS_STAGE_PREFIX). */
+export const QUESTIONS_STAGE_PREFIX = 'questions.';
 /** The re-run trampoline file (spec §1.1 step 2): `BUN=` and `AGENT=` lines, root:root 0600. */
 export const RERUN_ENV_NAME = 'rerun.env';
 /** Root copies of the source's templates kept for re-runs without --source (spec §1.2). */
