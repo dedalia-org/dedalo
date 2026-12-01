@@ -393,6 +393,17 @@ describe('the guided install (provision init) states what the code does', () => 
 		expect(text).toContain("'museum_ro'@'127.0.0.1'");
 	});
 
+	// C11 S2#3: init.md said a run that writes no API configuration "asks MariaDB nothing", while
+	// one_machine.md (and init: run.ts screenAccounts reads the files root holds) check it on every
+	// run. One statement across the pages.
+	test('the read-only check runs on EVERY run, as every page says (never "asks MariaDB nothing")', () => {
+		expect(page).not.toMatch(/writes no API configuration asks MariaDB nothing/);
+		const init = readFileSync(join(repoRoot, 'docs/install/publication_host_init.md'), 'utf8');
+		const one = readFileSync(join(repoRoot, 'docs/install/publication_host_one_machine.md'), 'utf8');
+		expect(init).toMatch(/The check runs on every run: a later run that writes\s+no API configuration reads the account and its password from the APIs' configuration files/);
+		expect(one).toMatch(/on every run: a run that typed no\s+account reads it from the APIs' configuration files/);
+	});
+
 	test('the two layouts are layout.ts layoutPaths; the home command uses HOME_ROOT_MODE', () => {
 		const home = layoutPaths('home', 'museum_org', '/home/museum.org');
 		const system = layoutPaths('system', 'museum_org', null);

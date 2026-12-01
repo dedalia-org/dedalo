@@ -473,8 +473,10 @@ how to look by hand: the account may be created later. The password reaches the 
 client in a file only root can read, removed before init goes on, also when the run is stopped
 (Ctrl-C, `systemctl stop`, `kill`): never on a command line, never in the journal. A run that
 could not remove it (killed with `kill -9`, a power cut) leaves it under
-`/run/dedalo_mariadb_grants.*`; the next run removes it first and says so. A later run that writes no API configuration asks MariaDB nothing (init
-does not keep the password).
+`/run/dedalo_mariadb_grants.*`; the next run removes it first and says so. The check runs on every run: a later run that writes
+no API configuration reads the account and its password from the APIs' configuration files on
+this server (as root) and checks it the same way. A configuration file init cannot read is named
+on the screen, never left out.
 
 The screen only reads. It never changes the exit code: the install converged, and the screen
 says what to do next.
