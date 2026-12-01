@@ -1034,6 +1034,12 @@ questions_undo() {
 # process put there stays, and is said. Under --questions the armed undo does all of it on EXIT.
 # Then exit 3 with <message>.
 nothing_ran() {
+  nothing_ran_undo
+  die "$1"
+}
+
+# nothing_ran_undo: what nothing_ran removes (outside --questions; there the armed undo does it on EXIT).
+nothing_ran_undo() {
   if [ -z "$QUESTIONS" ]; then
     rm -rf "$STAGE"
     [ -z "$HOLD_LOCK_MADE" ] || rm -f "$STATE/$INSTALL_LOCK_NAME"
@@ -1048,17 +1054,45 @@ nothing_ran() {
       fi
     fi
   fi
-  die "$1"
 }
 
-# confirm_terminal <question>: 0 only when the operator answers y/yes AT THE TERMINAL, AFTER the
-# question was printed. The answer is one fresh line of /dev/tty: never the standard input (a
-# pipe or a paste may feed it), never a line that was already waiting (discard_typed_ahead).
+# confirm_terminal <question> <what a stop leaves>: 0 only when the operator answers y/yes AT THE
+# TERMINAL, AFTER the question was printed. The answer is one fresh line of /dev/tty: never the
+# standard input (a pipe or a paste may feed it), never a line that was already waiting
+# (discard_typed_ahead). A Ctrl-C (or TERM/HUP) at the question is a stop like a "no" (C11 S1 F5:
+# it printed nothing and left the stage): what the run made is removed, it is said, with the
+# command that runs it again — and the run ends of 130 (143, 129).
 confirm_terminal() {
   discard_typed_ahead
+  CONFIRM_LEAVES=$2
+  trap 'confirm_stopped 130 INT' INT
+  trap 'confirm_stopped 143 TERM' TERM
+  trap 'confirm_stopped 129 HUP' HUP
   printf '%s' "$1"
-  read -r _answer 2>/dev/null </dev/tty || _answer=''
+  # the line is read by a CHILD (head): a Ctrl-C ends it, and the trap above runs — a shell's own
+  # `read` is restarted after a trapped signal (bash), so the question would wait on
+  _answer=$(head -n 1 2>/dev/null </dev/tty) || _answer=''
+  trap - HUP
+  arm_exit
   case "$_answer" in y | Y | yes | YES) return 0 ;; *) return 1 ;; esac
+}
+
+# confirm_stopped <status> <signal>: a signal at the question — the run leaves nothing it made (the
+# --questions undo on EXIT, or nothing_ran_undo), says so with the re-run command, ends of <status>.
+confirm_stopped() {
+  trap - INT TERM HUP
+  arm_exit
+  nothing_ran_undo
+  printf '\ninstall.sh: stopped at the question (SIG%s): %s\nthen re-run: %s\n' "$2" "$CONFIRM_LEAVES" "$RERUN_TEXT" >&2
+  exit "$1"
+}
+
+# declined <what it leaves>: the operator said no at the question — as nothing_ran, and the exact
+# command that runs it again (C11 S2 F4: the stop had no re-run line).
+declined() {
+  nothing_ran_undo
+  printf 'install.sh: declined: %s\nthen re-run: %s\n' "$1" "$RERUN_TEXT" >&2
+  exit 3
 }
 
 # trusted_chain <path>: the path and every ancestor up to / root-owned, not g/o-writable, no symlink.
@@ -1085,6 +1119,17 @@ sh_quote() {
     '' | *[!A-Za-z0-9._/=:@+,-]*) printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;;
     *) printf '%s' "$1" ;;
   esac
+}
+
+# rerun_text <cwd> <script> <args...>: this run's own command as ONE line a root shell runs again
+# from anywhere — every word as given (a stop at the question re-runs the same thing, --questions
+# and --dry-run included; invocation_text below is init's, for the run that changes the host).
+rerun_text() {
+  _cwd=$1
+  shift
+  printf 'cd %s && sh' "$(sh_quote "$_cwd")"
+  for _word in "$@"; do printf ' %s' "$(sh_quote "$_word")"; done
+  printf '\n'
 }
 
 # invocation_text <cwd> <script> <args...>: the command that ran this install as ONE line a root
@@ -1194,6 +1239,7 @@ main() {
   refuse_host "$(id -u)" "$(uname -s)"
   [ $# -ge 1 ] || usage
   INVOCATION=$(invocation_text "$(pwd -P)" "$0" "$@") || exit 3
+  RERUN_TEXT=$(rerun_text "$(pwd -P)" "$0" "$@") || exit 3
   INSTANCE=$1
   shift
   printf '%s\n' "$INSTANCE" | grep -Eq "$INSTANCE_RE" || die "instance '$INSTANCE' must match $INSTANCE_RE"
@@ -1348,8 +1394,8 @@ main() {
       [ "$KIT_SHA_GIVEN" = "$KIT_SHA" ] ||
         nothing_ran "the kit $KIT has sha256 $KIT_SHA, not the --kit-sha256 $KIT_SHA_GIVEN the work host printed: refusing it (nothing was extracted)"
     elif [ -t 0 ] && [ -t 1 ]; then
-      confirm_terminal "Kit $KIT (sha256 $KIT_SHA): compare it with the sha256 the work host printed. Its code $AS_ROOT. Continue? [y/N] " ||
-        nothing_ran 'declined: nothing was extracted'
+      confirm_terminal "Kit $KIT (sha256 $KIT_SHA): compare it with the sha256 the work host printed. Its code $AS_ROOT. Continue? [y/N] " 'nothing was extracted' ||
+        declined 'nothing was extracted'
     else
       nothing_ran "not a terminal: confirm the kit with --kit-sha256 <the sha256 the work host printed> (this file is $KIT_SHA)"
     fi
@@ -1412,7 +1458,7 @@ main() {
       printf 'source %s: git %s, %s uncommitted change(s)\n' "$SOURCE" "${_head:-unknown}" "${_dirty:-?}"
     fi
     if [ -t 0 ] && [ -t 1 ]; then
-      confirm_terminal "Code from $SOURCE (digest $DIGEST) $AS_ROOT. Continue? [y/N] " || nothing_ran 'declined: nothing was run'
+      confirm_terminal "Code from $SOURCE (digest $DIGEST) $AS_ROOT. Continue? [y/N] " 'nothing was run' || declined 'nothing was run'
     else
       [ "$DIGEST_GIVEN" = "$DIGEST" ] || nothing_ran "not a terminal: confirm the source with --source-digest $DIGEST"
     fi

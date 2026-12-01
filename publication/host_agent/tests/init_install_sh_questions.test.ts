@@ -19,7 +19,7 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { scratchDir } from '../../../test/helpers/scratch_dir';
 import { sha256Hex } from '../src/provision/init/bun_asset';
@@ -214,7 +214,8 @@ exit ${opts.initExit ?? 0}
           if (Date.now() > deadline) throw new Error(`the question never came: ${JSON.stringify(screen)}`);
           await Bun.sleep(20);
         }
-        proc.terminal?.write(`${answer}\n`);
+        // a Ctrl-C is the byte the terminal turns into SIGINT for its foreground group
+        proc.terminal?.write(answer === '\x03' ? answer : `${answer}\n`);
       }
       const code = await proc.exited;
       while (!until.test(screen.replace(/\r/g, ''))) {
@@ -856,5 +857,50 @@ describe('install.sh stopped at its confirmation leaves nothing it made (C10 S3 
     expect(text).toContain(`install.sh: left ${state}: it holds what another process put there (other.lock)\n`);
     expect(text).toContain(`install.sh: left ${h.base}: it holds ${state} (above)\n`);
     expect(snapshot(h.base).map(row => row.split(' ').slice(0, 2).join(' '))).toEqual(['D museo', 'F museo/other.lock']);
+  }, 60000);
+
+  // C11 S2 F4 / S1 F5: a stop at the question says the exact command that runs it again; a Ctrl-C there
+  // (it printed nothing and left a stage holding the whole source) is a stop like a "no": nothing
+  // this run made is left, it is said, and the run ends of 130.
+  const rerunOf = (args: readonly string[]) => `then re-run: cd ${realpathSync(process.cwd())} && sh sh ${args.join(' ')}\n`;
+
+  test('declined: the exact re-run command follows', async () => {
+    const h = host({ fapolicyd: false });
+    const args = h.argsOf('museo', ['--', '--dry-run']);
+    const ended = await h.terminal(args, null, /then re-run: /);
+    expect(ended.code).toBe(3);
+    expect(ended.screen).toContain(`install.sh: declined: nothing was run\n${rerunOf(args)}`);
+  }, 60000);
+
+  test('Ctrl-C at the source question: stopped, said with the re-run command, nothing left, status 130', async () => {
+    const h = host({ fapolicyd: false });
+    const before = h.seen();
+    const args = h.argsOf('museo', ['--', '--dry-run']);
+    const ended = await h.terminal(args, '\x03', /then re-run: /);
+    expect(ended.code).toBe(130);
+    expect(ended.screen).toContain(`install.sh: stopped at the question (SIGINT): nothing was run\n${rerunOf(args)}`);
+    expect(h.seen()).toEqual(before);
+  }, 60000);
+
+  test('Ctrl-C at the question under --questions: the same, its own command re-run (--questions kept), nothing left', async () => {
+    const h = host({ fapolicyd: false });
+    const before = h.seen();
+    const args = h.argsOf('museo', ['--', '--questions']);
+    const ended = await h.terminal(args, '\x03', /then re-run: /);
+    expect(ended.code).toBe(130);
+    expect(ended.screen).toContain(`install.sh: stopped at the question (SIGINT): nothing was run\n${rerunOf(args)}`);
+    expect(h.seen()).toEqual(before);
+  }, 60000);
+
+  test('Ctrl-C at the kit question: "nothing was extracted", nothing left, status 130', async () => {
+    const h = host({ fapolicyd: false });
+    const kit = join(h.root, 'museo-kit.tar.gz');
+    writeFileSync(kit, 'not looked into before the question\n');
+    const before = h.seen();
+    const args = ['museo', '--kit', kit, '--', '--dry-run'];
+    const ended = await h.terminal(args, '\x03', /then re-run: /);
+    expect(ended.code).toBe(130);
+    expect(ended.screen).toContain(`install.sh: stopped at the question (SIGINT): nothing was extracted\n${rerunOf(args)}`);
+    expect(h.seen()).toEqual(before);
   }, 60000);
 });

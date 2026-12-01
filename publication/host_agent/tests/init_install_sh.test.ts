@@ -1783,11 +1783,11 @@ describe('install.sh confirm_terminal: a pasted block does not answer the questi
 
   test('both questions of main go through it; no bare `read` answers a prompt', () => {
     expect(TEXT.match(/confirm_terminal "/g)?.length).toBe(2);
-    expect(TEXT).toContain(`confirm_terminal "Code from $SOURCE (digest $DIGEST) $AS_ROOT. Continue? [y/N] " || nothing_ran 'declined: nothing was run'`);
+    expect(TEXT).toContain(`confirm_terminal "Code from $SOURCE (digest $DIGEST) $AS_ROOT. Continue? [y/N] " 'nothing was run' || declined 'nothing was run'`);
     // the kit's says the same of its code (what each says: init_install_sh_questions.test.ts, by outcome)
     expect(TEXT).toContain('Its code $AS_ROOT. Continue? [y/N] ');
-    expect(TEXT).not.toMatch(/read -r _answer \|\|/);
-    expect(TEXT).toContain('read -r _answer 2>/dev/null </dev/tty');
+    expect(TEXT).not.toMatch(/read -r _answer/);
+    expect(TEXT).toContain("_answer=$(head -n 1 2>/dev/null </dev/tty) || _answer=''");
   });
 
   // Review febefad040 F7. (a) `cmd </dev/tty 2>/dev/null`: the shell opens the input FIRST, so a
