@@ -578,6 +578,9 @@ async function init(w: World, argv: readonly string[]): Promise<number> {
   // The installed Bun runs this case (rerunMode): what it opens is the census's.
   const installed = w.world.execPath === w.layout.bunBin;
   w.host.opened.clear();
+  // Each run is a new process, started by install.sh IN its stage (C10 S2/S3 F1: the working
+  // directory is modelled — a removed one throws as Bun's process.cwd() does).
+  w.host.cwd = w.world.cwd;
   const code = await runInit(argv, {
     out: (line) => w.out.push(line),
     err: (line) => w.err.push(line),
@@ -3128,6 +3131,46 @@ describe('init creates the databases and the read-only account itself, where it 
     // configuration files on this server, since this run typed and wrote none.
     expect(w.out).toContain('the MariaDB account test_ro can only read (SELECT): as it should be');
     expect(w.out.join('\n')).not.toContain(GENERATED);
+  });
+
+  // C10 S2/S3 F1 (Debian 13, Ubuntu 26), END TO END on the modelled working directory: each run
+  // starts IN install.sh's stage, and a converging run REMOVES it (cleanupAfterSuccess) before its
+  // last screen. The re-run's read of v2.env (pinned: its grandparent is the agent's) failed there
+  // — process.cwd() threw — and the read-only line was lost, silently, on every real re-run.
+  test('C10 F1: the re-run whose stage is removed under it still checks the account — no child starts in a removed directory', async () => {
+    const w = adminHost();
+    operate(w);
+    expect(await init(w, firstRun(w, DRAFTED))).toBe(EXIT.OK);
+    expect(w.host.lstat(STAGE)).toBeNull(); // the converging run removed its own working directory
+    w.out.length = 0;
+    rerunMode(w);
+    w.prompter = scriptedPrompter({ interactive: false });
+    expect(await init(w, ['test', '--yes'])).toBe(EXIT.OK);
+    expect(w.host.lstat(STAGE)).toBeNull(); // removed again, under the re-run (not vacuous)
+    expect(w.host.calls).toContain(`removeTree ${STAGE}`);
+    expect(w.out).toContain('the MariaDB account test_ro can only read (SELECT): as it should be');
+    expect(w.out.join('\n')).not.toContain('was not checked');
+    expect(w.host.spawnedInGoneCwd).toEqual([]);
+  });
+
+  // C10 follow-up: an account the last screen cannot check is NAMED — the file, and why — never silent.
+  test('an API configuration file the re-run cannot read, or that does not read as init writes it, is named in one line', async () => {
+    for (const [break_, why] of [
+      [(w: World, path: string) => w.host.readFails.add(path), `init could not read it (init io: refusing '${'PATH'}': cannot read it (EIO))`],
+      [(w: World, path: string) => { (w.host.entries.get(path) as { body: string }).body = 'NOT AN ENV FILE\n'; }, 'its database settings do not read as init writes them'],
+    ] as const) {
+      const w = adminHost();
+      operate(w);
+      expect(await init(w, firstRun(w, DRAFTED))).toBe(EXIT.OK);
+      const path = join(w.layout.state.apis.v2.shared, 'v2.env');
+      break_(w, path);
+      w.out.length = 0;
+      rerunMode(w);
+      w.prompter = scriptedPrompter({ interactive: false });
+      expect(await init(w, ['test', '--yes'])).toBe(EXIT.OK);
+      expect(w.out).toContain(`the MariaDB account in ${path} was not checked (whether it can only read is not known): ${why.replace('PATH', path)}`);
+      expect(w.out.join('\n')).not.toContain('can only read (SELECT): as it should be');
+    }
   });
 
   test('MUTATION: without the door\'s answer (root is not let in) the same host is asked the account and its password, by hand — and told why', async () => {

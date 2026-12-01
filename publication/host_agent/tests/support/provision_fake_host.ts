@@ -25,7 +25,7 @@ import { SELINUX_BOOLEANS } from '../../src/provision/exec_contract';
 import type { SelinuxModuleObserved } from '../../src/provision/selinux_module';
 import { SELINUX_MODULE_NAME, V2_TREE_TYPE } from '../../src/provision/selinux_module';
 import type { ProvisionIo } from '../../src/provision/apply';
-import { TEMP_SUFFIX } from '../../src/provision/apply';
+import { returnDirOf, TEMP_SUFFIX } from '../../src/provision/apply';
 import type { AgentLayout, HostDeclaration } from '../../src/provision/layout';
 import { canonicalDeclaration } from '../../src/provision/layout';
 import type { AccountGroups } from '../../src/provision/access';
@@ -168,7 +168,7 @@ export class FakeHost implements ProvisionIo {
       this.entries.set(bin, { type: 'file', uid: 0, gid: 0, mode: 0o755, body: '' });
     }
     this.entries.set(layout.agentEntry, { type: 'file', uid: 0, gid: 0, mode: 0o644, body: '' });
-    this.exec = this.buildExec();
+    this.exec = this.watchedForCwd(this.buildExec());
     this.lockIo = new FakeLockIo(path => {
       const entry = this.entries.get(path);
       return entry === undefined ? null : { type: entry.type, uid: entry.uid, mode: entry.mode };
@@ -178,6 +178,53 @@ export class FakeHost implements ProvisionIo {
   /** ProvisionIo.sleepSync: the reload polls advance the lock door's fake clock, never the wall clock. */
   sleepSync(ms: number): void {
     this.lockIo.sleepSync(ms);
+  }
+
+  /**
+   * THE PROCESS'S WORKING DIRECTORY (C10 S2/S3 F1), modelled as Bun has it: null = not modelled
+   * (a gate that never sets it); a path = where the process is. Once that directory is gone from
+   * `entries`, processCwd() throws ENOENT exactly as Bun's process.cwd() does, and every child the
+   * exec door starts then is recorded in `spawnedInGoneCwd` (it inherits a removed directory).
+   */
+  cwd: string | null = null;
+  readonly spawnedInGoneCwd: string[] = [];
+
+  cwdGone(): boolean {
+    return this.cwd !== null && this.cwd !== '/' && this.entries.get(this.cwd)?.type !== 'dir';
+  }
+
+  processCwd(): string {
+    if (this.cwd === null) return '/';
+    if (this.cwdGone()) throw new Error('ENOENT: process.cwd failed with error no such file or directory, the current working directory was likely removed without changing the working directory, uv_cwd');
+    return this.cwd;
+  }
+
+  /** Every exec door call, recorded when made from a removed working directory. */
+  private watchedForCwd<T extends object>(exec: T): T {
+    return new Proxy(exec, {
+      get: (target, name, receiver) => {
+        const value = Reflect.get(target, name, receiver);
+        if (typeof value !== 'function') return value;
+        return (...args: unknown[]) => {
+          if (this.cwdGone()) this.spawnedInGoneCwd.push(String(name));
+          return (value as (...a: unknown[]) => unknown).apply(target, args);
+        };
+      },
+    });
+  }
+
+  /**
+   * A pinned door, as the real one (apply.ts withPinnedDir): the directory to return to is taken
+   * through THE SAME guard (returnDirOf) from the modelled working directory, then the process ends
+   * there (the real door chdirs back). An unguarded process.cwd() throws here as it does in Bun.
+   */
+  protected throughPin<T>(fn: () => T): T {
+    const before = returnDirOf(() => this.processCwd());
+    try {
+      return fn();
+    } finally {
+      if (this.cwd !== null) this.cwd = before;
+    }
   }
 
   /** One recorded command: exit 1 when `failOn` names it, else 0. */
@@ -1173,6 +1220,14 @@ export class FakeInitHost extends FakeHost implements InitIo {
   }
 
   writeBytesAtomic(path: string, bytes: Uint8Array, mode: number, uid: number, gid: number, pin?: PinExpectation): void {
+    if (pin !== undefined && this.pinnedRead(path)) {
+      this.throughPin(() => this.writeBytesAtomicHere(path, bytes, mode, uid, gid, pin));
+      return;
+    }
+    this.writeBytesAtomicHere(path, bytes, mode, uid, gid, pin);
+  }
+
+  private writeBytesAtomicHere(path: string, bytes: Uint8Array, mode: number, uid: number, gid: number, pin?: PinExpectation): void {
     if (pin !== undefined) this.pins.set(`writeBytesAtomic ${path}`, pin);
     this.calls.push(`writeBytesAtomic ${path}`);
     if (this.failOn === `writeBytesAtomic ${path}`) throw new Error(`EIO: simulated failure writing ${path}`);
@@ -1246,12 +1301,42 @@ export class FakeInitHost extends FakeHost implements InitIo {
    * exception, an untrusted grandparent, read only through the pin the caller states for the parent.
    */
   readRootFile(path: string, pin?: PinExpectation): string | null {
+    const read = this.readRootFileOrWhy(path, pin);
+    return 'text' in read ? read.text : null;
+  }
+
+  /** As the real door: the text, `absent`, or WHY it was refused (the door's own words). */
+  readRootFileOrWhy(path: string, pin?: PinExpectation): { readonly text: string } | { readonly absent: true } | { readonly why: string } {
     this.opened.add(path);
-    if (this.untrustedRead(path, pin) || this.readFails.has(path)) return null;
-    const entry = this.entries.get(path);
-    // As the real door: a file over READ_CAP_BYTES is refused (host_io.ts readAll).
-    if (entry?.type === 'file' && Buffer.byteLength(entry.body) > READ_CAP_BYTES) return null;
-    return entry?.type === 'file' ? entry.body : null;
+    try {
+      if (this.untrustedRead(path, pin)) throw new Error(`init io: refusing '${path}': its grandparent is not root's, and no pinned parent was stated`);
+      if (this.readFails.has(path)) throw new Error(`init io: refusing '${path}': cannot read it (EIO)`);
+      const read = () => {
+        const entry = this.entries.get(path);
+        if (entry === undefined) return null;
+        if (entry.type !== 'file') throw new Error(`init io: refusing '${path}': not a regular file`);
+        // As the real door: a file over READ_CAP_BYTES is refused (host_io.ts readAll).
+        if (Buffer.byteLength(entry.body) > READ_CAP_BYTES) throw new Error(`init io: refusing '${path}': larger than ${READ_CAP_BYTES} bytes`);
+        return entry.body;
+      };
+      const text = pin !== undefined && this.pinnedRead(path) ? this.throughPin(read) : read();
+      return text === null ? { absent: true } : { text };
+    } catch (error) {
+      if (!this.entries.has(path)) return { absent: true };
+      return { why: (error as Error).message };
+    }
+  }
+
+  /** Does the real door read `path` through withPinnedDir (its grandparent untrusted)? */
+  private pinnedRead(path: string): boolean {
+    const grandparent = dirname(dirname(path));
+    const entry = this.entries.get(grandparent);
+    return entry !== undefined && (entry.type !== 'dir' || entry.uid !== 0 || (entry.mode & 0o022) !== 0);
+  }
+
+  /** process.chdir('/') (InitIo.leaveWorkingDirectory). */
+  leaveWorkingDirectory(): void {
+    if (this.cwd !== null) this.cwd = '/';
   }
 
   /** Paths whose read fails with an I/O error (EIO): the real read doors catch it and answer null. */

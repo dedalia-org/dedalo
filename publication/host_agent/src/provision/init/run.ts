@@ -118,7 +118,7 @@ import type { DraftCompletion, DraftDeclaration } from './draft';
 import { completeDraft } from './draft';
 import { DRAFT_KEPT_ITEM, keptDetail, keptOf, lastKept, sameKept, withKept } from './draft_kept';
 import { DraftError, parseDraft } from './draft_schema';
-import type { GrantsAccount, PairingState } from './final_screen';
+import type { GrantsAccount, PairingState, UncheckedAccount } from './final_screen';
 import { finalScreenParts, siteOrigin } from './final_screen';
 import { mariadbNotReached, parseDatabases } from './grants';
 import type { RefusalId } from './help';
@@ -896,9 +896,15 @@ function siblingPath(layout: AgentLayout, from: 'v2' | 'v1'): string | null {
  * one the file was written under (act.ts sharedPin). Null when there is none.
  */
 function apiConfigText(world: InitWorld, layout: AgentLayout, from: 'v2' | 'v1'): string | null {
+  const read = apiConfigRead(world, layout, from);
+  return read !== null && 'text' in read ? read.text : null;
+}
+
+/** apiConfigText with what refused the read (null: this instance has no such file path). */
+function apiConfigRead(world: InitWorld, layout: AgentLayout, from: 'v2' | 'v1'): ({ readonly path: string } & ({ readonly text: string } | { readonly absent: true } | { readonly why: string })) | null {
   const path = siblingPath(layout, from);
   if (path === null) return null;
-  return world.io.readRootFile(path, sharedPin({ layout, exec: world.exec, root: world.root }, path));
+  return { path, ...world.io.readRootFileOrWhy(path, sharedPin({ layout, exec: world.exec, root: world.root }, path)) };
 }
 
 /** The account that file holds, read by root: every value under the grammar it was written with, nothing of it printed. */
@@ -1560,21 +1566,33 @@ function addAccount(accounts: ScreenAccount[], request: GrantsRequest, databases
  * did not write (a re-run, C8 S1 F4 / S2 F5 / S3 F3: the read-only line was on the first run's
  * screen only) — the account its configuration file on this server holds, read by root.
  */
-function screenAccounts(world: InitWorld, layout: AgentLayout, secrets: ActContext['secrets']): GrantsAccount[] {
+function screenAccounts(world: InitWorld, layout: AgentLayout, secrets: ActContext['secrets']): { accounts: GrantsAccount[]; unchecked: UncheckedAccount[] } {
   const accounts = writtenAccounts(secrets) as ScreenAccount[];
+  const unchecked: UncheckedAccount[] = [];
   for (const from of ['v2', 'v1'] as const) {
     if (secrets[from] !== undefined) continue;
     const held = heldConnection(world, layout, from);
-    if (held !== null) addAccount(accounts, { socket: held.socket, host: held.host, port: held.port, user: held.user, password: held.password }, held.databases);
+    if ('unchecked' in held) unchecked.push(held.unchecked);
+    else if (held.connection !== null) {
+      const { connection } = held;
+      addAccount(accounts, { socket: connection.socket, host: connection.host, port: connection.port, user: connection.user, password: connection.password }, connection.databases);
+    }
   }
-  return accounts;
+  return { accounts, unchecked };
 }
 
-/** The connection one API's configuration file holds, read by root; null when there is none or it does not read as init wrote it. */
-function heldConnection(world: InitWorld, layout: AgentLayout, from: 'v2' | 'v1'): HeldConnection | null {
-  const text = apiConfigText(world, layout, from);
-  if (text === null) return null;
-  return from === 'v2' ? readV2Connection(text, parseEnvFile, String(MARIADB_TCP_PORT)) : readV1Connection(text, String(MARIADB_TCP_PORT));
+/**
+ * The connection one API's configuration file holds, read by root: null when there is no such
+ * file; `unchecked` — NAMED on the last screen, never silent (C10 S2/S3 F1: a refused read lost the
+ * account line on every re-run, and nothing said so) — when the file is there but could not be
+ * read, or does not read as init writes it.
+ */
+function heldConnection(world: InitWorld, layout: AgentLayout, from: 'v2' | 'v1'): { connection: HeldConnection | null } | { unchecked: UncheckedAccount } {
+  const read = apiConfigRead(world, layout, from);
+  if (read === null || 'absent' in read) return { connection: null };
+  if ('why' in read) return { unchecked: { path: read.path, why: `init could not read it (${read.why})` } };
+  const connection = from === 'v2' ? readV2Connection(read.text, parseEnvFile, String(MARIADB_TCP_PORT)) : readV1Connection(read.text, String(MARIADB_TCP_PORT));
+  return connection === null ? { unchecked: { path: read.path, why: 'its database settings do not read as init writes them' } } : { connection };
 }
 
 /** How the host stands with a work system now: this run's pairing, an earlier one's, or the agent's own record of a work-host command (two machines). */
@@ -1617,7 +1635,7 @@ function printFinalScreen(world: InitWorld, sinks: Sinks, computed: Computed, ar
   const layout = computed.completion.layout;
   if (layout === null) return;
   const parts = finalScreenParts(
-    { layout, vhost: computed.completion.vhost, accounts: screenAccounts(world, layout, secrets), pairing: pairingState(world, layout, computed.items, report), pairName: args.pairName, rerun },
+    { layout, vhost: computed.completion.vhost, ...screenAccounts(world, layout, secrets), pairing: pairingState(world, layout, computed.items, report), pairName: args.pairName, rerun },
     { probe: request => world.exec.publicProbe(request), grants: request => world.exec.mariadbShowGrants(request), databases: request => world.exec.mariadbShowDatabases(request), exists: path => world.fs.lstat(path) !== null },
   );
   for (const lines of parts) {
@@ -1796,6 +1814,11 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     const ancestry = judgeAncestors(`the guided install's state directory '${world.initBase}'`, join(world.initBase, args.instance), world.trustRoot, p => world.fs.lstat(p), world.root.uid, new Set());
     if (ancestry.length > 0) throw refuse('refused.trust', ...ancestry.map(line => `provision init: ${line}`));
     worldOfRun = world;
+    // The working directory is install.sh's stage, which a converging run REMOVES (cleanupAfterSuccess)
+    // before its last screen: from then on process.cwd() throws and every child inherits a removed
+    // directory (C10 S2/S3 F1 — the pinned read failed there, silently). The guards have judged it;
+    // nothing after them is relative to it. Leave it for `/` now, once.
+    world.io.leaveWorkingDirectory();
     const initDir = join(world.initBase, args.instance);
     // `--abort` for an instance init never ran here: nothing to forget — and no lock file, no
     // directory is created to say so (review3 #6).

@@ -819,6 +819,18 @@ export interface InitIo extends ProvisionIo {
    */
   readRootFile(path: string, pin?: PinExpectation): string | null;
   /**
+   * readRootFile with the REASON when there is no text: `absent` when nothing is at `path`, else
+   * `why` names what refused or failed (the door's own message) — for a caller that must say what it
+   * could not read instead of saying nothing (C10 S2/S3 F1: the re-run's account line was lost silently).
+   */
+  readRootFileOrWhy(path: string, pin?: PinExpectation): { readonly text: string } | { readonly absent: true } | { readonly why: string };
+  /**
+   * Moves the process OUT of the directory it was started in, to `/` (C10 audit): init runs in
+   * install.sh's stage and removes it on success, and a process — or a child it spawns — whose
+   * working directory is gone fails any getcwd. Called once the footgun guards have judged it.
+   */
+  leaveWorkingDirectory(): void;
+  /**
    * A root-only file read FROM ITS END, newest line first, through the same door as readRootFile
    * (trusted ancestry or the pinned parent, O_NOFOLLOW, a regular file): each complete line is
    * handed to `visit` until it answers true (stop), the start of the file is reached, or

@@ -828,6 +828,21 @@ export function pinMismatch(stats: { uid: number; gid: number; mode: number; dev
 }
 
 /**
+ * The directory withPinnedDir returns to: the process's working directory, or `/` when it is GONE
+ * (C10 S2/S3 F1: `provision init` ran in install.sh's stage and removed it before its last screen;
+ * process.cwd() threw ENOENT there, every pinned read was caught as "no file", and every re-run lost
+ * its read-only account line). A removed directory cannot be returned to. `cwd` is a seam: the fake
+ * host's working directory (tests/support/provision_fake_host.ts) runs through this same guard.
+ */
+export function returnDirOf(cwd: () => string = () => process.cwd()): string {
+  try {
+    return cwd();
+  } catch {
+    return '/';
+  }
+}
+
+/**
  * Runs `fn` with the working directory pinned to `expect.parent` (see pinnedParentOf); the previous
  * one is restored (`/` when it was removed meanwhile: it cannot be returned to). The directory must be the one EXPECTED (PinExpectation), and on the same device
  * as its own parent — a mount over the name (FUSE needs only an owned mountpoint: the agent could
@@ -843,16 +858,7 @@ export function withPinnedDir<T>(expect: PinExpectation, rootUid: number, fn: ()
   } catch (error) {
     throw new Error(`${who}: refusing to write in '${dir}': it cannot be opened as a real directory without following a link (${errno(error)})`);
   }
-  // The directory to return to. It may be GONE (C10 S2/S3 F1): `provision init` runs in install.sh's
-  // stage and removes that stage (cleanupAfterSuccess) before its last screen, where process.cwd()
-  // throws ENOENT — every pinned read there failed, caught as "no file", and every re-run lost its
-  // read-only account line. A removed directory cannot be returned to: the process goes to `/`.
-  let before: string;
-  try {
-    before = process.cwd();
-  } catch {
-    before = '/';
-  }
+  const before = returnDirOf();
   let moved = false;
   try {
     const pinned = fstatSync(fd);

@@ -350,11 +350,24 @@ export interface FinalScreenPorts {
 	readonly exists: (path: string) => boolean;
 }
 
+/** An API configuration file whose account the last screen could not check, and why. */
+export interface UncheckedAccount {
+	readonly path: string;
+	readonly why: string;
+}
+
+/** The one line for it: what could not be checked, from which file, and why. */
+export function uncheckedAccountLine(unchecked: UncheckedAccount): string {
+	return `the MariaDB account in ${unchecked.path} was not checked (whether it can only read is not known): ${unchecked.why}`;
+}
+
 export interface FinalScreenInput {
 	readonly layout: AgentLayout;
 	readonly vhost: Vhost | null;
 	/** The accounts whose configuration THIS run wrote (their passwords are in memory only now). */
 	readonly accounts: readonly GrantsAccount[];
+	/** An API configuration file on this server whose account could not be checked: said, never silent (C10 S2/S3 F1). */
+	readonly unchecked?: readonly UncheckedAccount[];
 	readonly pairing: PairingState;
 	readonly pairName: string;
 	readonly rerun: string;
@@ -461,5 +474,6 @@ export function finalScreenParts(input: FinalScreenInput, ports: FinalScreenPort
 				}),
 		),
 	);
-	return [addresses, ...grants, pairingLines(input.pairing, input.pairName, apis, input.rerun)];
+	const unchecked = (input.unchecked ?? []).map((row) => [uncheckedAccountLine(row)]);
+	return [addresses, ...grants, ...unchecked, pairingLines(input.pairing, input.pairName, apis, input.rerun)];
 }

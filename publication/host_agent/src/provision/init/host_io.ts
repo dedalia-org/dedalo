@@ -340,6 +340,38 @@ export function initHostIo(exec: ProvisionExec, options: InitHostIoOptions = {})
     rmdirSync(path);
   };
 
+  /** InitIo.readRootFileOrWhy: the root-file read, with what refused it. */
+  const readRootFileOrWhy = (path: string, pin?: PinExpectation): { readonly text: string } | { readonly absent: true } | { readonly why: string } => {
+    try {
+      // C9 campaign S1 F3 / S2 F3 / S3 F3 / S4 F4: the API files have an untrusted grandparent,
+      // so rule 1 refused this read and every re-run's last screen lost its read-only line. Read
+      // by name inside the pinned parent, exactly as writeBytesAtomic writes there.
+      const pinned = pinnedParent(path);
+      if (pinned !== null) {
+        if (pin === undefined) throw new Error(`init io: refusing '${path}': its grandparent is not root's, and no pinned parent was stated`);
+        if (pin.parent !== pinned) throw new Error(`init io: refusing '${path}': the pinned parent stated is '${pin.parent}', not '${pinned}'`);
+        return {
+          text: withPinnedDir(pin, rootUid, () =>
+            openNoFollow(basename(path), FS.O_RDONLY, (fd, stats) => {
+              regularFile(path, stats);
+              return Buffer.from(readAll(fd, stats.size, path)).toString('utf8');
+            }),
+          'init io'),
+        };
+      }
+      safeParent(path);
+      return {
+        text: openNoFollow(path, FS.O_RDONLY, (fd, stats) => {
+          regularFile(path, stats);
+          return Buffer.from(readAll(fd, stats.size, path)).toString('utf8');
+        }),
+      };
+    } catch (error) {
+      if (lstatFacts(path) === null) return { absent: true };
+      return { why: error instanceof Error ? error.message : String(error) };
+    }
+  };
+
   return Object.freeze({
     ...base,
     writeBytesAtomic(path: string, bytes: Uint8Array, mode: number, uid: number, gid: number, pin?: PinExpectation): void {
@@ -467,29 +499,13 @@ export function initHostIo(exec: ProvisionExec, options: InitHostIoOptions = {})
       });
     },
     readRootFile(path: string, pin?: PinExpectation): string | null {
-      try {
-        // C9 campaign S1 F3 / S2 F3 / S3 F3 / S4 F4: the API files have an untrusted grandparent,
-        // so rule 1 refused this read and every re-run's last screen lost its read-only line. Read
-        // by name inside the pinned parent, exactly as writeBytesAtomic writes there.
-        const pinned = pinnedParent(path);
-        if (pinned !== null) {
-          if (pin === undefined || pin.parent !== pinned) return null;
-          return withPinnedDir(pin, rootUid, () =>
-            openNoFollow(basename(path), FS.O_RDONLY, (fd, stats) => {
-              regularFile(path, stats);
-              return Buffer.from(readAll(fd, stats.size, path)).toString('utf8');
-            }),
-          'init io');
-        }
-        safeParent(path);
-        return openNoFollow(path, FS.O_RDONLY, (fd, stats) => {
-          regularFile(path, stats);
-          return Buffer.from(readAll(fd, stats.size, path)).toString('utf8');
-        });
-      } catch {
-        return null;
-      }
+      const read = readRootFileOrWhy(path, pin);
+      return 'text' in read ? read.text : null;
     },
+    leaveWorkingDirectory(): void {
+      process.chdir('/');
+    },
+    readRootFileOrWhy,
     readRootFileBackward(path: string, visit: (line: string) => boolean, budgetBytes: number, pin?: PinExpectation): BackwardRead | null {
       try {
         const pinned = pinnedParent(path);
