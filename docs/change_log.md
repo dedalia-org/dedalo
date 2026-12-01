@@ -898,6 +898,8 @@ Merged since the last release; these ship with the next one.
     write passes now asks the same question and refuses such a request with nothing written. A user
     without permission still gets the permission refusal first, so the answer never reveals how the
     ontology is built. In the propagate tool, a refused row now says why it was refused.
+    Time Machine restores keep their own, finer rule: removing or shrinking a value stored under such
+    a field is still allowed (it cures the record), and a field reached through an alias is restored.
 
     Wire contract: `WC-2026-11-30-write-door-membership`.
 
@@ -1579,6 +1581,48 @@ Merged since the last release; these ship with the next one.
     staging folder, and the lock file and folders when it was the run that created them. Anything
     another process put there stays, and the run says so.
 
+- **The publication host installer no longer reports an unanswered fapolicyd check as a denial**
+
+    On a RHEL-family publication host with fapolicyd running, `install.sh` checks whether fapolicyd lets
+    the Bun it hands over to read its own code. Each check now has a time limit (5 s), and so does each
+    fapolicyd restart (300 s, as in the work system's installer). A check that does not answer in
+    time used to be reported as "fapolicyd still denies …", and on the first check the installer then
+    wrote a rule file and restarted fapolicyd for a denial nobody had seen. It now stops and says that
+    the read is NOT confirmed, before it changes anything, and names what to read
+    (`systemctl status fapolicyd`, `ausearch -m fanotify -ts recent`). A restart that does not finish in
+    time is reported as "fapolicyd did not restart (within 300 s)".
+
+    When the installer stops after writing the rule that lets its staged Bun run (the restart did not
+    finish or failed, the Bun is still denied, the setup step never starts — a Bun that cannot run or a
+    missing binary, said as "init did not start" — or the run is
+    interrupted with Ctrl-C, TERM or a dropped session before the setup step starts), it now puts rules.d back as it was before the run: it removes that rule, or puts back the
+    file of that name that was there before, and restarts fapolicyd. A stopped run used to leave the rule
+    in place until a later run removed it. If the rule could not be written in the first place, the
+    installer says that nothing was changed and does not restart fapolicyd. If this cannot be confirmed, the message says so and gives
+    the command to run as root. When an earlier file could not be put back, its text is kept next to
+    the installer's working directory, the command restores it from there, and the installer refuses
+    to run again, saying why, until that is done.
+    Once the setup step has started, an interruption reaches the setup step itself. When the setup
+    step ends, however it ends, the installer checks rules.d: if the rule (or the copy of the file it
+    replaced) is still there and the setup step did not say it keeps it on purpose, the installer puts
+    rules.d back as it was and says so. If it cannot confirm that, the run ends with status 3 even when
+    the setup step itself succeeded. When the setup step keeps it on purpose (another run of the same
+    instance is using it), the installer prints the setup step's reason and leaves it.
+
+- **The publication-host init report no longer lists an answered decision as one you still need to make**
+
+    When an answer was kept from an earlier run (or given with `--decide`), the report of
+    `provision init` still listed that question under *needs your decision*, marked *your answer*,
+    although the run did not ask it. Such a decision is now left out of that list and its count. It
+    is shown under *answered already — not asked*, with its diff and the answer with what it does.
+
+- **The publication-host init page says the read-only account check runs on every run**
+
+    The `provision init` page said a later run that writes no API configuration asks MariaDB nothing.
+    The one-machine page and init itself check the account on every run: a run where you typed no
+    account reads it from the APIs' configuration files on this server. The init page now says this,
+    and names any configuration file init could not read.
+
 - **Every stop of a publication-host init run ends with the command that runs it again**
 
     A `provision init` run that failed without leaving anything for you to do by hand (for example,
@@ -1590,11 +1634,75 @@ Merged since the last release; these ship with the next one.
     web-server change, and for Ctrl-C at a question, which printed "run the same command again"
     instead of the command itself.
 
+- **Publication-host init removes the installer's fapolicyd rule when it is stopped or refuses to start**
+
+    On a host with fapolicyd, `install.sh` allows its staged Bun with a temporary rule and hands it
+    to `provision init`. Two cases could leave that rule in place without saying so:
+
+    - init exited early because of a bad flag or a start check.
+    - init was stopped by a terminal hang-up (a dropped ssh session), by `kill`, or by Ctrl-C outside
+      a question.
+
+    init now takes the rule over only once it has passed its start checks. Until then, `install.sh`
+    removes the rule itself. Once init has taken it over, a SIGTERM, a SIGHUP or a Ctrl-C outside a
+    question removes the rule before init ends with that signal. That includes a signal at the
+    question about removing the kit, or while the last screen prints, after the install converged. When init keeps the rule on purpose
+    because another run holds the instance, it says so in the stage (`init_rule_kept`).
+
 - **Answers a publication-host init run keeps are dated by the run, not by each answer**
 
     The answers a `provision init` run that did not finish keeps for the next run each carried the
     moment it was typed, so one failed run read as several: `--abort` said it forgot "the answers kept
     from the runs of" five times. Every answer a run keeps now carries that run's one time.
+
+- **A kept "Apply these changes?" answer quotes the question as it was asked**
+
+    When a publication-host init run that did not finish is run again, it reuses your earlier yes to
+    *Apply these N changes?* if none of the changes left has changed. It quoted that question with
+    today's count: after a run that asked about 20 changes had done 13 of them, the next run said
+    *Apply these 7 changes? yes*, a question you were never asked. It now quotes the question as it
+    was asked, *Apply these 20 changes? yes*, and says that the 7 changes still to do were among them.
+    When the changes left were confirmed across several runs, it names each question.
+
+- **Publication-host init judges only its own server's MariaDB and shows every command a stop needs**
+
+    On a server that `provision init` had already installed, a stopped or missing MariaDB could stop
+    a later run even when that MariaDB was not the one the APIs use. init now stops only when the
+    APIs' configuration reads MariaDB on this server, in one of two ways:
+
+    - through the distribution's own socket file, or, for API v1, through `localhost`, which PHP reads
+      as that socket;
+    - through an address of this machine, while a local MariaDB service is installed but stopped.
+
+    A configuration pointing at another machine, at a container's socket file or at a container's
+    published port is left alone.
+
+    When a run stops because something has to be done by hand first, it now prints the commands of
+    every item that blocks it. Before, an item that appeared only after one of your answers was named
+    but its commands were not shown.
+
+    When MariaDB does not answer at the end of a run, the command to start it now names the MariaDB
+    service this server actually has (for example `mysql`), not always `mariadb`.
+
+- **A publication-host init re-run with MariaDB stopped says so, and never "everything is already right"**
+
+    When MariaDB had stopped on an installed publication host, a re-run of `provision init` said
+    *everything is already right* and exited 0, while API v2's health check answered 503. Its advice
+    blamed the account: a password "typed here" and statements "init printed", although init had
+    created the account itself. init now reads the APIs' configuration files on the server. When they
+    read from this machine's MariaDB and it is not running, the run stops before anything and prints
+    the `systemctl enable --now` line. A MariaDB that is installed but stopped is no longer explained
+    as one to install. When MariaDB stops during a run, the last screen says that it could not be
+    reached, with the start command, instead of advice about the account.
+
+- **Publication-host init lists everything you must do yourself, before and after the run**
+
+    `provision init --questions` now ends with what init cannot do and does not ask, with the commands
+    to run. For example, the `setfacl` lines that let the web server reach the media directory. This
+    is the same list the run prints at its end.
+
+    When a run stops because MariaDB is not running, `systemctl start` is now listed under "needs your
+    action". Before, that command appeared only in the failure line.
 
 - **A publication-host init run prints its report once, and each fact once**
 
@@ -1603,6 +1711,13 @@ Merged since the last release; these ship with the next one.
     settles is taken before the report, so the report shows it as answered instead of asking you to
     decide; a kept value no longer prints the "Why this is asked" paragraph of a question it does not
     ask; and "pairing proved" is said once, not twice.
+
+- **A publication-host init question about a change to your file shows that change with it**
+
+    The `provision init` question about the vhost's include said "the two lines shown above", but
+    the lines were only in the report, about 30 lines higher. At the terminal, a question about a
+    change to one of your files now shows its diff and commands between *Why* and the options, as
+    `--questions` already did.
 
 - **The publication-host init question list shows the lines its answers refer to**
 
@@ -1621,6 +1736,17 @@ Merged since the last release; these ship with the next one.
     cannot be read, or does not read as init writes it), the last screen names the file and why
     instead of saying nothing.
 
+- **Publication-host init checks whether Dédalo was restarted with the agent's group**
+
+    Where no service runs Dédalo, every run of `provision init` after the one that added the Dédalo
+    account to the agent's group said that init could not see a restart and that the work system's
+    panel showed the host as unreachable. It said so even after Dédalo had been restarted with the
+    group and the panel showed it reachable. init now looks at the running Dédalo processes of that
+    account (a `bun` process working in the work system's checkout) and the groups each holds:
+    - if every process has the group, nothing is said;
+    - if one does not, init names its process id and repeats how to restart Dédalo;
+    - if init finds none, or cannot read the processes, it says exactly that.
+
 - **Publication-host init repeats the Dédalo restart it cannot see**
 
     Where no service runs Dédalo, `provision init` adds the Dédalo account to the agent's group and
@@ -1629,11 +1755,29 @@ Merged since the last release; these ship with the next one.
     run that finishes now says it again on its last screen, and says why init cannot check it: no
     service runs Dédalo, so init has no process of it to look at.
 
+- **Publication-host init checks the MariaDB socket again when it names it after Apply**
+
+    If MariaDB stopped after `provision init` printed its report, the screen after "Apply these
+    changes?" still said the MariaDB socket file was "found on this server". init now looks at the
+    socket file again when it names it. If the file is gone, init says this run found it when it
+    started, that it is not there now, and that MariaDB is not running.
+
+    While MariaDB is not running, the plan also stops saying that init is the administrator of this
+    server's MariaDB. It says init will be, once MariaDB runs.
+
 - **Publication-host init no longer says a stopped MariaDB's socket was found**
 
     With MariaDB installed but stopped, `provision init` said the MariaDB socket file was "found on
     this server" and that a MariaDB "answers on this server", although no socket file existed. It now
     says where the distribution's MariaDB puts the socket file once it runs, and that none is there now.
+
+- **The publication-host init stop lists every question the next run asks**
+
+    When `provision init` stopped before its first question (for example, MariaDB not running), the
+    line *once these are done, init asks about* named only the decisions. The next run also asked
+    *Apply these N changes?* and the database names. The line now lists the next run's questions in
+    order: the decisions, the confirmation and each value you type. An answer kept from an earlier
+    run is left out, because the next run does not ask it.
 
 - **A publication-host init stop for MariaDB names only the questions the next run really asks**
 
@@ -1644,6 +1788,60 @@ Merged since the last release; these ship with the next one.
     which no later run asked. While MariaDB is missing, the report and that line now describe the
     server as it will be once MariaDB runs, and leave out what an earlier run's kept answer settles.
 
+- **A publication-host init run that stops lists the undo of everything it created**
+
+    When a `provision init` run created the database, the read-only account and the API configuration
+    files and then stopped, it listed no way to take them back. Its undo list now names them: the
+    `rm -f` of each configuration file it wrote, and the `DROP USER` and `DROP DATABASE` of the account
+    and the empty database it created. Nothing that existed before is in that list.
+
+    When the web server's configuration test failed, the rolled-back line now says whether the error is
+    in init's change or was already in a file init does not manage. The test's own words are shown under
+    it. If init then cannot read the server again, the stop screen still ends with what needs your action
+    and the re-run command, instead of a FAILED line about that reading.
+
+- **The publication-host init stop before the first question says each thing once**
+
+    When `provision init` stopped before its first question (for example, polkit or MariaDB not
+    installed), the screen listed what you have to do twice and gave the re-run command twice. The
+    items and their commands now appear once, under "needs your action" in the report. The stop names
+    them and ends with one `then re-run:` line.
+
+- **Installing the publication host no longer restarts fapolicyd**
+
+    On a RHEL-family publication host with fapolicyd running, every `install.sh --source` or `--kit`
+    run stopped and started fapolicyd once or twice: to admit the Bun it stages, to withdraw that rule
+    again, and when init installed the site's Bun. While fapolicyd was stopped, for up to a second
+    each time, nothing on the server was checked. `install.sh` and init now have fapolicyd reread its
+    rules with `fagenrules --load`, and the same fapolicyd process keeps running. Each time they check
+    that fapolicyd really read the change. Only where that does not work (`fagenrules` missing or
+    failing, or the check still failing after 5 seconds) is fapolicyd restarted instead, and a line
+    says so and why. A check that gets no answer within 5 seconds (fapolicyd not responding) stops
+    the run, says that the change is not confirmed, and does not restart fapolicyd. Before, init
+    could wait about 20 minutes and then restart it. When an earlier rule file is put back, it is
+    not checked against this run's Bun, so it no longer causes a restart.
+
+    Two smaller changes to the same runs:
+
+    - When init refuses the command line (exit 2, for example a `--decide` option the decision does
+      not offer), `install.sh` now prints the command to run again (`then re-run:`) for you to
+      correct. Such an option can only be checked by init, after the source is staged: the run then
+      leaves fapolicyd's rules as they were.
+    - A run that stops (refused, failed, or stopped with Ctrl-C) now removes the stage directory it
+      made under `/var/lib/dedalo_publication_host_init/<instance>/`. It is kept only when init kept
+      its rule file for another run, or when undoing the rule could not be confirmed.
+
+- **Stopping the publication host installer at its first question now says how to run it again**
+
+    `install.sh` asks you to confirm the code (or the kit) before it runs anything. Answering `n` now
+    also prints the exact command that runs the installer again. Pressing Ctrl-C at that question used to
+    end the installer silently and leave a copy of the whole source in its working directory. It now
+    removes what that run made, says that nothing was run, prints the same command, and ends with
+    status 130. A TERM (a service stop) or a dropped session at the question does the same, ending with
+    status 143 or 129. A Ctrl-C, TERM or dropped session arriving the moment the question appeared
+    could also be lost, most often on a busy server, and the question kept waiting for an answer; it
+    now always ends the run.
+
 - **The publication host panel now knows whether the web server reaches shared media**
 
     *Media reachable by the web server* stayed *unknown*, and **Probe media** said the media was not
@@ -1653,12 +1851,23 @@ Merged since the last release; these ship with the next one.
     directory's owner, group, permission bits and access list from `/` down to the publication
     markers, and the groups the web server's account belongs to. The row is OK when the web server
     passes, red when a directory is closed to it (Probe media's line starts with the `setfacl`
-    command that opens the directory, so it is never cut off), and unknown when one of those facts cannot be read or the media is on a network mount (NFS, SMB, sshfs), where the file server decides — Probe public gate then proves it. The agent needs
+    command that opens the directory, so it is never cut off, with the path quoted so it can be pasted as it is), and unknown when one of those facts cannot be read or the media is on a network mount (NFS, SMB, sshfs), where the file server decides — Probe public gate then proves it. The agent needs
     `getfacl` (package `acl`) for access lists; without it, the permission bits are judged and the
     line says to install the package first. Update the publication host's agent with the work system: an older agent's status is
     not read.
 
     Wire contract: `WC-2026-12-01-publication-host-web-access-computed`.
+
+- **The publication panel shows its API facts as labelled rows and proposes a new database name**
+
+    In Maintenance › Publication › Publication server API, this work system's publication settings
+    (diffusion domain, publication languages, resolve levels, API v1 databases, published sections)
+    now appear as labelled rows, like the other maintenance panels. Before, they ran together as
+    small unstyled lines.
+
+    When a Dédalo publishes to no MariaDB database yet, **Propose** in Publication hosts now fills in
+    a new database name, the same `web_<entity>` the guided install proposes, and says that it is a
+    new database. Before, the field stayed empty and the guided install asked for the name.
 
 - **Probe media on a publication host shows its findings in words, not as raw data**
 
@@ -1673,10 +1882,11 @@ Merged since the last release; these ship with the next one.
     On a RHEL-family publication host with fapolicyd running, `install.sh … -- --questions` restarted
     fapolicyd twice: once to admit the Bun it stages for the listing, and once to put the rules back
     afterwards. The listing is meant to change nothing on the server. It now has fapolicyd reread its
-    rules with `fagenrules --load`, and the same fapolicyd process keeps running. fapolicyd is
-    restarted only where that does not work (`fagenrules` missing or failing, or the staged Bun still
-    denied a few seconds later), and the line says so. A run that installs still restarts fapolicyd
-    to load its rules.
+    rules with `fagenrules --load`, and the same fapolicyd process keeps running. The listing checks
+    that fapolicyd really read them each time. fapolicyd is restarted only where that does not work
+    (`fagenrules` missing or failing, or the check still failing a few seconds later), and then also
+    to put the rules back. Every line says which way it went. A run that installs now does the same
+    (see *Installing the publication host no longer restarts fapolicyd*).
 
 - **The Publication API v2 address without its final slash no longer answers "not found" on Apache**
 
@@ -1695,6 +1905,12 @@ Merged since the last release; these ship with the next one.
     work system's and that each publication host's APIs, releases and databases are in
     Maintenance › Publication › Publication hosts. The line reads *API v1 databases of this work
     system*, and an empty one reads *none on this work system*.
+
+- **The site builder's provisioner no longer fails when its starting directory is removed**
+
+    When the directory the site builder's provisioner was started from was removed while it ran (an
+    installer's own stage, cleaned up before the end), every directory it created, file it wrote and
+    file it renamed failed with "no such file or directory". It now carries on and ends in `/`.
 
 - **Restoring an archive now updates the records that depend on the restored ones.**
 
@@ -1764,6 +1980,8 @@ Merged since the last release; these ship with the next one.
 - **One badly named file on a copy-mode publication host no longer stops that host's media copy.**
 
     A file left in a copy host's media folder with a name the engine cannot address, for example one with a backslash or a line break in it or a path longer than 1024 bytes, made every media round for that host fail until someone deleted it by hand. No new publication's media reached the host, and files of withdrawn records were never removed. The publication agent now counts such a file separately as unaddressable and leaves it alone, and the engine copies and verifies everything else. However many there are, the agent reports their number and the first hundred names, and writes them to its journal (`[media.manifest] unaddressable`), so a folder full of them can no longer make the report itself too large to deliver. Remove the file on the publication machine when you find it.
+
+    Wire contract: `WC-2026-11-30-publication-agent-manifest-unaddressable-bounded`.
 
 - **The nightly database backup now removes old dumps instead of filling the disk.** *(action needed)*
 
@@ -2533,6 +2751,8 @@ Merged since the last release; these ship with the next one.
     untouched and reports why, the media-index rebuild leaves its markers as they are and
     reports the table, and the public-tier check lists it instead of comparing it.
 
+    Wire contract: `WC-2026-11-30-source-table-one-owner`.
+
 - **A restored record no longer shows an unpublish as pending**
 
     When a deleted record is restored before its pending unpublish is retried, the unpublish is set aside. The record's inspector kept showing "unpublish pending", and the pending count in Maintenance → Diffusion kept counting it, although nothing would ever be retried. Both now treat it as settled: the inspector shows the record's previous publication state, and the count includes only unpublishes that are still owed.
@@ -3246,6 +3466,17 @@ Merged since the last release; these ship with the next one.
 - **Publication API v2 reports version 2.2.0**
 
     The Publication API changed what clients receive in this release: it added the `413` and `405` answers, and the processing time moved from `meta.response_time_ms` to the `X-Response-Time` header. It now reports version `2.2.0` in its index, in `/health`, in the MCP handshake and in its OpenAPI document. Before, it still reported `2.1.0`. The OpenAPI document also lists the `413` answer on every endpoint that reads records.
+
+- **The test ontology's cloned publication databases get their own names**
+
+    The suite's `test` ontology clones some shipped publication elements, and each cloned database
+    kept its source's name, so a clone published into the same database and table as the element it
+    was copied from. Now that two sections may no longer publish into one table, that refused the
+    shipped element on the suite database. Every cloned database is now named after its own node,
+    `<test tipo>_<source name>` (for example `test6884_web_default`), so a clone never shares a table
+    with its source. Only the suite's fixture changes; an installation receives no test ontology.
+
+    Wire contract: `WC-2026-11-30-test-tld-clone-database-names`.
 
 - **"A save request that names no language is saved in the request's data language, not in the no-language slot."**
 
