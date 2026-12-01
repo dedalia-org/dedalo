@@ -882,10 +882,7 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 			expect(existsSync(at.file)).toBe(false); // A removed it, under the write lock
 			const b = await holdingRun(at, at.gate, a.hold, { path: rig.path });
 			runs.push(b);
-			await waitFor(
-				() => rig.count(rig.queued(b.first.pid)) >= 1,
-				'B to queue for the write lock',
-			);
+			await waitFor(() => rig.count(rig.queued(b.first.pid)) >= 1, 'B to queue for the write lock');
 			rig.unblock();
 			await waitFor(
 				() => existsSync(tail.withdrawn) || a.first.exitCode !== null,
@@ -954,10 +951,7 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 			await waitFor(rig.isBlocked, "A's gate to be held in its fapolicyd restart");
 			const b = await holdingRun(at, at.gate, a.hold, { path: rig.path });
 			runs.push(b);
-			await waitFor(
-				() => rig.count(rig.queued(b.first.pid)) >= 1,
-				'B to queue for the write lock',
-			);
+			await waitFor(() => rig.count(rig.queued(b.first.pid)) >= 1, 'B to queue for the write lock');
 			rig.unblock();
 			expect([await firstLine(a.reader), await firstLine(b.reader)]).toEqual([
 				'started\n',
@@ -1098,10 +1092,7 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 			await waitFor(rig.isBlocked, "A's gate to be held in a restart that never returns");
 			const b = await holdingRun(at, at.gate, a.hold, { path: rig.path });
 			runs.push(b);
-			await waitFor(
-				() => rig.count(rig.queued(b.first.pid)) >= 1,
-				'B to queue for the write lock',
-			);
+			await waitFor(() => rig.count(rig.queued(b.first.pid)) >= 1, 'B to queue for the write lock');
 			expect(await a.end()).toBe(3);
 			expect(await firstLine(b.reader)).toBe('started\n');
 			expect(rig.count(`${b.first.pid} restarted`)).toBe(1); // B had fapolicyd read its own write
@@ -1230,7 +1221,9 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 			const started = Date.now();
 			x.turn(); // the holder marks now: C read the file empty
 			// Its own bound ends it (end() would kill it at 5 s, before two bounds could show).
-			expect(await Promise.race([c.first.exited, Bun.sleep(12000).then(() => 'still waiting')])).toBe(3);
+			expect(
+				await Promise.race([c.first.exited, Bun.sleep(12000).then(() => 'still waiting')]),
+			).toBe(3);
 			const took = (Date.now() - started) / 1000;
 			// Within one bound (4 s) of the mark + one slice to see it; two bounds would be 8 s.
 			expect(took).toBeGreaterThanOrEqual(4);

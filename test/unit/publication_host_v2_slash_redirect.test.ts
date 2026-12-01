@@ -24,19 +24,12 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {
-	type HostDeclaration,
-	derive,
-} from '../../publication/host_agent/src/provision/layout.ts';
+import { derive, type HostDeclaration } from '../../publication/host_agent/src/provision/layout.ts';
 import {
 	apacheWebInclude,
 	nginxWebInclude,
 } from '../../publication/host_agent/src/provision/render/web_include.ts';
-import {
-	apacheBinary,
-	apacheMainConf,
-	freePort,
-} from '../../scripts/lib/web_server_harness.ts';
+import { apacheBinary, apacheMainConf, freePort } from '../../scripts/lib/web_server_harness.ts';
 
 const LINUX = process.platform === 'linux';
 const NGINX =
@@ -57,7 +50,10 @@ function layoutFor(server: 'apache' | 'nginx', port: number, root: string) {
 		agent_user: 'dedalo-pubhost',
 		engine_group: 'dedalo',
 		agent_dir: '/opt/dedalo/publication/host_agent',
-		web: server === 'apache' ? { server: 'apache', unit: 'apache2' } : { server: 'nginx', unit: 'nginx' },
+		web:
+			server === 'apache'
+				? { server: 'apache', unit: 'apache2' }
+				: { server: 'nginx', unit: 'nginx' },
 		state_root: join(root, 'state'),
 		media: { mode: 'shared', root: '/mnt/dedalo_media' },
 		bun_bin: '/usr/local/bin/bun',
@@ -140,7 +136,9 @@ describe.skipIf(nginxMissing && !LINUX)('nginx: <v2> without its slash → 301 <
 				'events { worker_connections 64; }',
 				'http {',
 				'\taccess_log off;',
-				...['client_body', 'proxy', 'fastcgi', 'uwsgi', 'scgi'].map((t) => `\t${t}_temp_path ${tmp}/${t};`),
+				...['client_body', 'proxy', 'fastcgi', 'uwsgi', 'scgi'].map(
+					(t) => `\t${t}_temp_path ${tmp}/${t};`,
+				),
 				// HOSTILE: a site regex location that would take any path ending like the mount
 				`\tserver { listen 127.0.0.1:${port}; server_name 127.0.0.1; root ${root};`,
 				'\t\tlocation ~ /v2$ { return 404; }',
@@ -177,7 +175,10 @@ describe.skipIf(apacheMissing && !LINUX)('Apache: <v2> without its slash → 301
 		mkdirSync(join(root, 'www'), { recursive: true });
 		const v2Port = freePort();
 		const port = freePort();
-		writeFileSync(join(root, 'web.apache.conf'), apacheWebInclude(layoutFor('apache', v2Port, root)));
+		writeFileSync(
+			join(root, 'web.apache.conf'),
+			apacheWebInclude(layoutFor('apache', v2Port, root)),
+		);
 		writeFileSync(
 			join(root, 'httpd.conf'),
 			apacheMainConf(root, port, join(root, 'web.apache.conf'), false, {
@@ -185,11 +186,14 @@ describe.skipIf(apacheMissing && !LINUX)('Apache: <v2> without its slash → 301
 			}),
 		);
 		const v2 = fakeV2(v2Port);
-		const server = Bun.spawn([apacheBinary(), '-d', root, '-f', join(root, 'httpd.conf'), '-DFOREGROUND'], {
-			stdin: 'ignore',
-			stdout: 'pipe',
-			stderr: 'pipe',
-		});
+		const server = Bun.spawn(
+			[apacheBinary(), '-d', root, '-f', join(root, 'httpd.conf'), '-DFOREGROUND'],
+			{
+				stdin: 'ignore',
+				stdout: 'pipe',
+				stderr: 'pipe',
+			},
+		);
 		try {
 			await waitUp(`http://127.0.0.1:${port}`, join(root, 'httpd_error.log'));
 			await legs(`http://127.0.0.1:${port}`);

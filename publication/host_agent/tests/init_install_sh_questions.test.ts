@@ -89,7 +89,7 @@ function snapshot(root: string): string[] {
  * files at the last restart) and whether fapolicyd runs; a source checkout, an offline Bun archive
  * whose `bun` is the stand-in init, and a draft.
  */
-function host(opts: { readonly fapolicyd: boolean; readonly fagenrules?: 'reloads' | 'late' | 'missing' | 'fails' | 'ignored' | 'once'; readonly restartFails?: boolean; readonly initExit?: number; readonly hang?: boolean; readonly meanwhile?: (base: string) => string }) {
+function host(opts: { readonly fapolicyd: boolean; readonly fagenrules?: 'reloads' | 'late' | 'missing' | 'fails' | 'ignored' | 'once' | 'onceThenIgnored'; readonly restartFails?: boolean; readonly initExit?: number; readonly hang?: boolean; readonly meanwhile?: (base: string) => string }) {
   const root = fresh('host');
   const base = join(root, 'init_base');
   const rules = join(root, 'rules.d');
@@ -154,6 +154,7 @@ exit ${opts.initExit ?? 0}
       fails: [`fagenrules() { echo 'fagenrules failed' >> '${log}'; return 1; }`],
       ignored: [`fagenrules() { echo 'fagenrules ignored' >> '${log}'; return 0; }`],
       once: [`fagenrules() { if [ -e '${root}/loaded_once' ]; then echo 'fagenrules failed' >> '${log}'; return 1; fi; : > '${root}/loaded_once'; echo reloaded >> '${log}'; fapolicyd_read_rules; }`],
+      onceThenIgnored: [`fagenrules() { if [ -e '${root}/loaded_once' ]; then echo 'fagenrules ignored' >> '${log}'; return 0; fi; : > '${root}/loaded_once'; echo reloaded >> '${log}'; fapolicyd_read_rules; }`],
     } as const)[opts.fagenrules ?? 'reloads'],
     `fapolicyd_reads() { grep -Fq "allow perm=open dir=$(dirname "$1")/ : all" '${loaded}'; }`,
     `FAPOLICYD_RULES_DIR='${rules}'`,
@@ -301,6 +302,22 @@ describe('install.sh --questions changes nothing on the host (C9 #5)', () => {
     expect(run.err).toContain("but fapolicyd did not read its rules again: it may still let this run's Bun run. As root: systemctl restart fapolicyd — and read why it did not: systemctl status fapolicyd; fagenrules --check");
     expect(h.seen()).toEqual(before);
   });
+
+  // review7 #2: the setup reloaded; at the undo the reload fails (once) or exits 0 and is never
+  // answered (onceThenIgnored: the deny probe times out) — a restart, said, and everything as before.
+  for (const how of ['once', 'onceThenIgnored'] as const) {
+    test(`the undo's reload ${how === 'once' ? 'fails' : 'is never answered'}: fapolicyd restarted for the putting back, said; everything as before`, () => {
+      const h = host({ fapolicyd: true, fagenrules: how });
+      const before = h.seen();
+      const run = h.run('museo', '--source-digest', digestOf(h, 'museo'), '--', '--questions');
+      expect(run.code, run.err).toBe(0);
+      expect(run.out).toContain('had fapolicyd read it without a restart (fagenrules --load)');
+      expect(h.said().filter(line => line === 'reloaded')).toHaveLength(1);
+      expect(h.said().filter(line => line === 'restarted')).toHaveLength(1);
+      expect(run.err).toContain('is as it was, and fapolicyd was RESTARTED to read its rules again (fagenrules --load did not make it read them)');
+      expect(h.seen()).toEqual(before);
+    }, 30000);
+  }
 
   test('the undo cannot load the rules (fagenrules fails, the restart fails): the files as before, the daemon said to still hold them, the remedy a restart', () => {
     const h = host({ fapolicyd: true, fagenrules: 'once', restartFails: true });

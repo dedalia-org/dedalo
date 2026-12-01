@@ -11,7 +11,10 @@ import { join } from 'node:path';
 import { MARIADB_SERVER_PACKAGE } from '../../publication/host_agent/src/provision/init/constants';
 
 const ROOT = join(import.meta.dir, '..', '..');
-const compare = readFileSync(join(ROOT, 'publication/host_agent/src/provision/init/compare.ts'), 'utf-8');
+const compare = readFileSync(
+	join(ROOT, 'publication/host_agent/src/provision/init/compare.ts'),
+	'utf-8',
+);
 const page = readFileSync(join(ROOT, 'docs/install/publication_host_one_machine.md'), 'utf-8');
 
 /** The page's section, from its heading to the next `## `. */
@@ -24,10 +27,18 @@ function section(heading: string): string {
 
 /** What init prints for a missing polkit and a missing setfacl, per family, from compare.ts. */
 function initPackages(): { debian: string[]; el: string[] } {
-	const polkit = compare.match(/blocked\('host\.polkit'[^\n]*\[install\(el \? '([a-z0-9-]+)' : '([a-z0-9-]+)'\)\]/);
+	const polkit = compare.match(
+		/blocked\('host\.polkit'[^\n]*\[install\(el \? '([a-z0-9-]+)' : '([a-z0-9-]+)'\)\]/,
+	);
 	const acl = compare.match(/`\$\{env\.pkg\} install ([a-z0-9-]+)`/);
-	if (!polkit || !acl) throw new Error('compare.ts no longer spells the polkit / acl install commands this gate reads: re-anchor it');
-	return { debian: [polkit[2]!, MARIADB_SERVER_PACKAGE, acl[1]!], el: [polkit[1]!, MARIADB_SERVER_PACKAGE, acl[1]!] };
+	if (!polkit || !acl)
+		throw new Error(
+			'compare.ts no longer spells the polkit / acl install commands this gate reads: re-anchor it',
+		);
+	return {
+		debian: [polkit[2]!, MARIADB_SERVER_PACKAGE, acl[1]!],
+		el: [polkit[1]!, MARIADB_SERVER_PACKAGE, acl[1]!],
+	};
 }
 
 describe('publication host, one machine: prerequisites are named before the paste', () => {
@@ -48,8 +59,10 @@ describe('publication host, one machine: prerequisites are named before the past
 		expect(apt.length).toBe(1);
 		expect(dnf.length).toBe(1);
 		const missing: string[] = [];
-		for (const name of packages.debian) if (!apt[0]!.split(/\s+/).includes(name)) missing.push(`apt: ${name}`);
-		for (const name of packages.el) if (!dnf[0]!.split(/\s+/).includes(name)) missing.push(`dnf: ${name}`);
+		for (const name of packages.debian)
+			if (!apt[0]!.split(/\s+/).includes(name)) missing.push(`apt: ${name}`);
+		for (const name of packages.el)
+			if (!dnf[0]!.split(/\s+/).includes(name)) missing.push(`dnf: ${name}`);
 		expect(missing).toEqual([]);
 	});
 

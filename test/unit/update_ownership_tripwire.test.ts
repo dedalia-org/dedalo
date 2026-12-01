@@ -123,7 +123,7 @@ const ENGINE_NATIVE: Record<string, string> = {
 	'publication_hosts.probe_public':
 		'TS-native publication-host public-URL probe (phase 6): two bounded GETs through the public door (fetchGuardedText) + the runtime observation file — root-only, writes no gate, media or registry',
 	'publication_hosts.propose_probe':
-		'TS-native probe-file proposal for the publication-host edit form: a bounded listing of the work media tree\'s public-quality folders + pub/ marker stats — root-only, writes nothing, dials nothing, no PHP-tree surface',
+		"TS-native probe-file proposal for the publication-host edit form: a bounded listing of the work media tree's public-quality folders + pub/ marker stats — root-only, writes nothing, dials nothing, no PHP-tree surface",
 	'publication_hosts.propose_draft':
 		'TS-native "New publication host" form proposal: reads the publication-host registry + drafts file — root-only, writes nothing, no PHP-tree surface',
 	'publication_hosts.save_draft':

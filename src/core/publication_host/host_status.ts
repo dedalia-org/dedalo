@@ -700,7 +700,9 @@ export const PROVEN_BY_PUBLIC_GATE = 'proven_by_public_gate';
  */
 function provenByPublicGate(check: HostCheck, gate: HostCheck): HostCheck {
 	const unmeasured =
-		check.id === 'media_web_traversable' && check.state === 'unknown' && check.detail === 'unmeasured';
+		check.id === 'media_web_traversable' &&
+		check.state === 'unknown' &&
+		check.detail === 'unmeasured';
 	return unmeasured && gate.state === 'ok'
 		? { ...check, state: 'ok', detail: PROVEN_BY_PUBLIC_GATE }
 		: check;

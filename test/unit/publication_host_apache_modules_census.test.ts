@@ -59,7 +59,11 @@ const V2_ONLY_INCLUDE = apacheWebInclude(
 /** mod_alias's directives (an `Alias` line, `AliasMatch`, `Redirect`, `RedirectMatch`, …). */
 function aliasNeeds(text: string): string[] {
 	const lines = text.split('\n').map((line) => line.trim());
-	return lines.some((line) => /^(Alias|AliasMatch|ScriptAlias|ScriptAliasMatch|Redirect|RedirectMatch|RedirectPermanent|RedirectTemp)\s/.test(line))
+	return lines.some((line) =>
+		/^(Alias|AliasMatch|ScriptAlias|ScriptAliasMatch|Redirect|RedirectMatch|RedirectPermanent|RedirectTemp)\s/.test(
+			line,
+		),
+	)
 		? ['alias']
 		: [];
 }
@@ -108,7 +112,11 @@ describe('APACHE_MODULES is exactly what the publication host Apache texts need'
 	test('the v2-only include: alias (RedirectMatch), proxy, proxy_http — no PHP, no rewrite', () => {
 		expect(V2_ONLY_INCLUDE).not.toContain('Alias ');
 		expect(V2_ONLY_INCLUDE).toContain('RedirectMatch 301 ');
-		expect([...new Set(includeNeeds(V2_ONLY_INCLUDE))].sort()).toEqual(['alias', 'proxy', 'proxy_http']);
+		expect([...new Set(includeNeeds(V2_ONLY_INCLUDE))].sort()).toEqual([
+			'alias',
+			'proxy',
+			'proxy_http',
+		]);
 	});
 
 	test('the union, plus ssl for the TLS vhost the include is referenced from, EQUALS APACHE_MODULES', () => {

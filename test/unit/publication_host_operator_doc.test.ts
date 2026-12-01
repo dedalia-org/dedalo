@@ -38,13 +38,16 @@ import {
 	TROUBLESHOOTING_URL,
 } from '../../publication/host_agent/src/provision/init/help';
 import { OS_SUPPORT } from '../../publication/host_agent/src/provision/init/parse/os';
-import { AUDIT_SCAN_BUDGET_BYTES, scanBoundWords } from '../../publication/host_agent/src/provision/init/types';
 import {
 	RECOMMENDED_MARK,
 	TYPED_MARK,
 } from '../../publication/host_agent/src/provision/init/report';
 import { rerunCommand } from '../../publication/host_agent/src/provision/init/run';
 import { TYPED_CONFIRM_PROMPT } from '../../publication/host_agent/src/provision/init/tty';
+import {
+	AUDIT_SCAN_BUDGET_BYTES,
+	scanBoundWords,
+} from '../../publication/host_agent/src/provision/init/types';
 import type { HostDeclaration } from '../../publication/host_agent/src/provision/layout';
 import {
 	BUN_KERNEL_FLOOR,
@@ -573,8 +576,8 @@ describe('the manual path follows decision A (the v1 pool) and the host map (Q1)
 		expect(new Set(a2enmod)).toEqual(new Set(APACHE_MODULES));
 		// review5: the EL sentence ('`httpd -M` must list …') is a second copy of the list — the same set
 		const elSentence = step9.match(/`httpd -M` must list ([\s\S]+?):/)?.[1] ?? '';
-		const listed = [...elSentence.matchAll(/`(\w+_module)`/g)].map(m => m[1]);
-		expect(new Set(listed)).toEqual(new Set(APACHE_MODULES.map(m => `${m}_module`)));
+		const listed = [...elSentence.matchAll(/`(\w+_module)`/g)].map((m) => m[1]);
+		expect(new Set(listed)).toEqual(new Set(APACHE_MODULES.map((m) => `${m}_module`)));
 		expect(listed.length).toBe(APACHE_MODULES.length);
 		expect(step9).toContain(NGINX_MAP_INCLUDE_PATH);
 	});
@@ -718,6 +721,8 @@ describe('the audit-trail read bound in the manual is the engine constant', () =
 		expect(start).toBeGreaterThan(-1);
 		expect(end).toBeGreaterThan(start);
 		const section = trouble.slice(start, end);
-		expect(section.replace(/\s+/g, ' ')).toContain(`init reads at most ${scanBoundWords(AUDIT_SCAN_BUDGET_BYTES)}`);
+		expect(section.replace(/\s+/g, ' ')).toContain(
+			`init reads at most ${scanBoundWords(AUDIT_SCAN_BUDGET_BYTES)}`,
+		);
 	});
 });

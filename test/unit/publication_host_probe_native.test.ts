@@ -1024,8 +1024,7 @@ describe('publicGateCheck / attachProbe (pure panel rows; detail is a FACT, neve
 		expect(web(proved, row('ok', 'traversable'))?.detail).toBe('traversable');
 		// the other checks are handed on untouched
 		expect(
-			attachProbe(row('unknown', 'unmeasured'), proved, NOW, PROBE_MAX_AGE_MS)
-				.checks[0],
+			attachProbe(row('unknown', 'unmeasured'), proved, NOW, PROBE_MAX_AGE_MS).checks[0],
 		).toEqual({
 			id: 'media_mount',
 			state: 'ok',

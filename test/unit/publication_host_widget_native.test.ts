@@ -1370,7 +1370,7 @@ describe('probe and rollback_api', () => {
 
 	// review4 #3: the agent writes its refusal line to fit the panel's cut (command first, whole):
 	// the two caps are one number, or a line the agent measured as fitting is cut anyway.
-	test('the agent\'s PROBLEM_LINE_MAX is the panel\'s PROBE_TEXT_MAX', () => {
+	test("the agent's PROBLEM_LINE_MAX is the panel's PROBE_TEXT_MAX", () => {
 		expect(PROBLEM_LINE_MAX).toBe(PROBE_TEXT_MAX);
 	});
 

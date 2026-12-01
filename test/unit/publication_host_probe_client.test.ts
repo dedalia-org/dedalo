@@ -136,7 +136,7 @@ describe('Probe media result: labelled facts, never raw JSON', () => {
 		publication_dir: true,
 		own_filesystem: null,
 		pub_markers: 3,
-		problems: ['/srv does not let the web server\'s account www-data pass', 'second'],
+		problems: ["/srv does not let the web server's account www-data pass", 'second'],
 	};
 
 	test('one labelled line per fact, booleans in words, null said as not measured, problems last', () => {
@@ -176,14 +176,18 @@ describe('Probe media result: labelled facts, never raw JSON', () => {
 	});
 
 	test('unmeasured web access names no account; a non-probe value yields no lines', () => {
-		const lines = media_probe_lines({ ...probe, web_traversable: null, web_account: null, root: null }, {});
+		const lines = media_probe_lines(
+			{ ...probe, web_traversable: null, web_account: null, root: null },
+			{},
+		);
 		expect(lines).toContain('Media reachable by the web server: not measured');
 		expect(lines).toContain('Media directory on the publication host: not measured');
-		for (const value of [null, undefined, {}, 'x', { probe }]) expect(media_probe_lines(value, {})).toEqual([]);
+		for (const value of [null, undefined, {}, 'x', { probe }])
+			expect(media_probe_lines(value, {})).toEqual([]);
 	});
 
 	test('the Probe media button shows the sentence + the lines, never a JSON dump', () => {
-		const start = render.indexOf("const button_probe = action_button(");
+		const start = render.indexOf('const button_probe = action_button(');
 		const block = render.slice(start, render.indexOf('render_rollback(', start));
 		expect(start).toBeGreaterThan(0);
 		expect(block).toContain("action: 'probe'");

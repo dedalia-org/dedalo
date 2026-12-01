@@ -22,11 +22,14 @@ const page = readFileSync(join(UI, 'index.html'), 'utf-8');
 
 /** Every href/src/action value of `html`, quoted ("…", '…') or not. */
 const addressesOf = (html: string): string[] =>
-	[...html.matchAll(/\b(?:href|src|action)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)].map(match => (match[1] ?? match[2] ?? match[3] ?? '').trim());
+	[...html.matchAll(/\b(?:href|src|action)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)].map(
+		(match) => (match[1] ?? match[2] ?? match[3] ?? '').trim(),
+	);
 
 /** ONE definition of an inline script: any `<script …>` WITHOUT a src= (type=module included) — its body. */
 const INLINE_SCRIPT = /<script\b(?![^>]*\bsrc\s*=)[^>]*>([\s\S]*?)<\/script>/gi;
-const inlineScripts = (html: string): string[] => [...html.matchAll(INLINE_SCRIPT)].map(match => match[1] as string);
+const inlineScripts = (html: string): string[] =>
+	[...html.matchAll(INLINE_SCRIPT)].map((match) => match[1] as string);
 
 /**
  * Every absolute address in `text` — markup, CSS url()/@import, text AND executed script bodies:
@@ -34,7 +37,11 @@ const inlineScripts = (html: string): string[] => [...html.matchAll(INLINE_SCRIP
  * JavaScript `// comment` is not one unless its first word is a dotted host name).
  */
 const absoluteIn = (text: string): string[] =>
-	[...text.matchAll(/(?:\b[a-z][a-z0-9+.-]*:\/\/|(?<=["'`(=,\s[+^}])\/\/(?=[a-z0-9-]+(?:\.[a-z0-9-]+)+))[^\s"'<>()`]*/gi)].map((match) => match[0]);
+	[
+		...text.matchAll(
+			/(?:\b[a-z][a-z0-9+.-]*:\/\/|(?<=["'`(=,\s[+^}])\/\/(?=[a-z0-9-]+(?:\.[a-z0-9-]+)+))[^\s"'<>()`]*/gi,
+		),
+	].map((match) => match[0]);
 
 describe('publication API v1 docs: Swagger UI reaches no server of the vendor', () => {
 	test('validatorUrl is null in the options the page really passes; the bundle reads that option', () => {
@@ -49,15 +56,26 @@ describe('publication API v1 docs: Swagger UI reaches no server of the vendor', 
 			{ presets: { apis: 'apis' }, plugins: { DownloadUrl: 'download' } },
 		);
 		const win: { onload?: () => void; ui?: unknown; location: Record<string, string> } = {
-			location: { origin: 'https://archive.example.org', pathname: '/api/v1/docu/ui/', search: '', host: 'archive.example.org' },
+			location: {
+				origin: 'https://archive.example.org',
+				pathname: '/api/v1/docu/ui/',
+				search: '',
+				host: 'archive.example.org',
+			},
 		};
-		new Function('window', 'SwaggerUIBundle', 'SwaggerUIStandalonePreset', scripts[0]!)(win, bundle, 'standalone');
+		new Function('window', 'SwaggerUIBundle', 'SwaggerUIStandalonePreset', scripts[0]!)(
+			win,
+			bundle,
+			'standalone',
+		);
 		win.onload?.();
 		expect(calls.length).toBe(1);
 		expect(Object.hasOwn(calls[0]!, 'validatorUrl')).toBe(true);
 		expect(calls[0]!.validatorUrl).toBeNull();
 		// the spec is this site's own (not vacuous: the stand-in really ran the page's onload)
-		expect(String(calls[0]!.url).startsWith('https://archive.example.org/api/v1/docu/ui/json/json.php')).toBe(true);
+		expect(
+			String(calls[0]!.url).startsWith('https://archive.example.org/api/v1/docu/ui/json/json.php'),
+		).toBe(true);
 	});
 
 	test("the vendored bundle's read sites of validatorUrl, by spelling (see the header: a presence check of three sites, not a run)", () => {
@@ -71,7 +89,13 @@ describe('publication API v1 docs: Swagger UI reaches no server of the vendor', 
 	});
 
 	test('no absolute URL anywhere in the page, its inline scripts included — and the walk read the page (its vendored addresses are seen)', () => {
-		expect(addressesOf(page)).toEqual(expect.arrayContaining(['./swagger-ui/swagger-ui-bundle.js', './swagger-ui/swagger-ui-standalone-preset.js', './swagger-ui/swagger-ui.css']));
+		expect(addressesOf(page)).toEqual(
+			expect.arrayContaining([
+				'./swagger-ui/swagger-ui-bundle.js',
+				'./swagger-ui/swagger-ui-standalone-preset.js',
+				'./swagger-ui/swagger-ui.css',
+			]),
+		);
 		expect(inlineScripts(page).join('')).toContain('SwaggerUIBundle('); // the executed script is part of the subject
 		expect(absoluteIn(page)).toEqual([]);
 	});
@@ -98,15 +122,22 @@ describe('publication API v1 docs: Swagger UI reaches no server of the vendor', 
 			'https://v.example/e.png',
 		]);
 		// executed script bodies are scanned too: a module script's import, a classic script's string
-		const scripts = '<script type="module">import "https://m.example/x.js";</script><script>const u = "//w.example/y";</script>';
+		const scripts =
+			'<script type="module">import "https://m.example/x.js";</script><script>const u = "//w.example/y";</script>';
 		expect(inlineScripts(scripts)).toHaveLength(2);
 		expect(absoluteIn(scripts)).toEqual(['https://m.example/x.js', '//w.example/y']);
 		// a template literal, an array element, a concatenation (review 11 #2-#4)
 		expect(absoluteIn('<script>fetch(`//t.example/z`)</script>')).toEqual(['//t.example/z']);
 		// the rest of the set, each in a STRING (an unquoted `[//…` or `x+//…` would be a JS comment):
 		// a template's substitution end, a regular-expression class, a concatenated string
-		expect(absoluteIn('<script>fetch(`${location.protocol}//cdn.example/x`)</script>')).toEqual(['//cdn.example/x']);
-		expect(absoluteIn('<script>const r = /[//c.example/k ]/; const u = "a"+"b^//h.example/c ";</script>')).toEqual(['//c.example/k', '//h.example/c']);
+		expect(absoluteIn('<script>fetch(`${location.protocol}//cdn.example/x`)</script>')).toEqual([
+			'//cdn.example/x',
+		]);
+		expect(
+			absoluteIn(
+				'<script>const r = /[//c.example/k ]/; const u = "a"+"b^//h.example/c ";</script>',
+			),
+		).toEqual(['//c.example/k', '//h.example/c']);
 		expect(absoluteIn('<script>const s = "x+//p.example/q ";</script>')).toEqual(['//p.example/q']);
 		// a comment line whose first word is no dotted host is not an address
 		expect(absoluteIn('<script>const a = [\n//no\n];</script>')).toEqual([]);

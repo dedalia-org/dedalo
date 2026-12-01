@@ -500,7 +500,7 @@ describe('media', () => {
 
 	// C10 (all three VMs, C9 F4): the agent now computes the kernel's answer for the web server's
 	// account (ACL, groups) — a SHARED `false` is that answer, not a guess: blocked, as in copy mode.
-	test('a SHARED tree the web server\'s account cannot pass (web_traversable false) is blocked: every file 404s', () => {
+	test("a SHARED tree the web server's account cannot pass (web_traversable false) is blocked: every file 404s", () => {
 		const shared = { mode: 'shared' as const, read_only: true, web_traversable: false };
 		const checks = buildHostChecks(withStatus({ media: shared }));
 		expect(byId(checks).media_web_traversable).toEqual({

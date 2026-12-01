@@ -2588,8 +2588,11 @@ export const LEGS: readonly Leg[] = Object.freeze([
 			])
 				check(rules.split('\n').includes(line), `${rulesFile} lacks '${line}':\n${rules}`);
 			check(
-				(await ctx.runner.sh(`test -e ${retiredTrust} || systemctl cat ${retiredUnit} >/dev/null 2>&1`))
-					.code !== 0,
+				(
+					await ctx.runner.sh(
+						`test -e ${retiredTrust} || systemctl cat ${retiredUnit} >/dev/null 2>&1`,
+					)
+				).code !== 0,
 				`the retired trust file ${retiredTrust} or its oneshot ${retiredUnit} is on this host`,
 			);
 			check(
@@ -2600,7 +2603,9 @@ export const LEGS: readonly Leg[] = Object.freeze([
 				).code !== 0,
 				'the polkit rule still grants the start of the retired trust oneshot',
 			);
-			const rulesDigest = (await must(ctx, `sha256sum ${rulesFile}`, 'hash the rule file')).split(' ')[0];
+			const rulesDigest = (await must(ctx, `sha256sum ${rulesFile}`, 'hash the rule file')).split(
+				' ',
+			)[0];
 			const original = await must(ctx, `cat ${conf}`, 'read fapolicyd.conf');
 			// Written BEFORE fapolicyd starts: the drill's own Bun is under no rule, so a child of it could not read its TypeScript after.
 			const r1 = await miniV2Release(ctx, 'r1');
@@ -2624,7 +2629,11 @@ export const LEGS: readonly Leg[] = Object.freeze([
 					180_000,
 				);
 				// 3. The control: the same Bun at a path no rule names is denied to the agent; bun_bin is not.
-				await must(ctx, `install -m 0755 ${q(unit.bunBin)} ${copy}`, 'a copy of the Bun outside the rule');
+				await must(
+					ctx,
+					`install -m 0755 ${q(unit.bunBin)} ${copy}`,
+					'a copy of the Bun outside the rule',
+				);
 				check(
 					!(await runsAs(`${INSTANCE}_agent`, copy)),
 					`a copy of ${unit.bunBin} outside the rule runs as ${INSTANCE}_agent: fapolicyd does not enforce, the leg proves nothing`,
@@ -2646,12 +2655,24 @@ export const LEGS: readonly Leg[] = Object.freeze([
 					"count the instance's paths in the trust database",
 					120_000,
 				);
-				check(trusted.trim() === '0', `${trusted.trim()} path(s) of the instance are in fapolicyd's trust database`);
+				check(
+					trusted.trim() === '0',
+					`${trusted.trim()} path(s) of the instance are in fapolicyd's trust database`,
+				);
 				// 4. Without its rule file the instance's units do not run: the agent restarted then stays down
 				//    (the rule file, not luck, is what lets the sandboxed agent run) — and install.sh's
 				//    pre-hand-over gate (before any unit exists root must read the code) refuses the installed Bun.
-				await must(ctx, `mv ${rulesFile} ${aside} && fagenrules --load`, 'move the rule file aside');
-				await untilRuns(`${INSTANCE}_agent`, unit.bunBin, false, `${unit.bunBin} is denied without the rule file`);
+				await must(
+					ctx,
+					`mv ${rulesFile} ${aside} && fagenrules --load`,
+					'move the rule file aside',
+				);
+				await untilRuns(
+					`${INSTANCE}_agent`,
+					unit.bunBin,
+					false,
+					`${unit.bunBin} is denied without the rule file`,
+				);
 				await ctx.runner.sh(`systemctl restart ${unit.agent}`, { timeoutMs: 60_000 });
 				const down = await ctx.runner.sh(
 					`for i in $(seq 1 10); do curl -fsS --max-time 2 --unix-socket ${socket} http://localhost/publication/host_agent/health >/dev/null 2>&1 && exit 1; sleep 0.5; done; exit 0`,
@@ -2670,7 +2691,12 @@ export const LEGS: readonly Leg[] = Object.freeze([
 					`install.sh did not refuse the Bun no rule lets run: exit ${gated.code}\n${gated.out.slice(-1500)}${gated.err.slice(-1500)}`,
 				);
 				await must(ctx, `mv ${aside} ${rulesFile} && fagenrules --load`, 'restore the rule file');
-				await untilRuns(`${INSTANCE}_agent`, unit.bunBin, true, `${unit.bunBin} runs again with its rule file`);
+				await untilRuns(
+					`${INSTANCE}_agent`,
+					unit.bunBin,
+					true,
+					`${unit.bunBin} runs again with its rule file`,
+				);
 				// 5. The agent under fapolicyd, and init's re-run: host.fapolicyd right, nothing to run by hand.
 				await must(
 					ctx,

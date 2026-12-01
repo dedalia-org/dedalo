@@ -157,7 +157,9 @@ describe('publication_hosts client labels', () => {
 	// C10 (C9 F4): the agent now computes the web server's access (ACL, groups); the unknown note may no
 	// longer say it reads only the permission bits, and the blocked note points at the setfacl line.
 	test('media_web_traversable notes: unknown no longer claims bits-only; blocked names setfacl, in every language', () => {
-		expect(master.publication_hosts_note_media_web_traversable_unknown).not.toContain('permission bits, which do not show');
+		expect(master.publication_hosts_note_media_web_traversable_unknown).not.toContain(
+			'permission bits, which do not show',
+		);
 		expect(master.publication_hosts_note_media_web_traversable_unknown).toContain('access list');
 		let read = 0;
 		for (const name of ['master.json', ...readdirSync(join(LABELS_DIR, 'catalog')).sort()]) {
@@ -168,7 +170,9 @@ describe('publication_hosts client labels', () => {
 			if (blocked === undefined) continue; // the master-source lang: a sparse override
 			read += 1;
 			expect(blocked, name).toContain('setfacl');
-			expect(catalog.publication_hosts_note_media_web_traversable_unknown, name).not.toContain('setfacl)');
+			expect(catalog.publication_hosts_note_media_web_traversable_unknown, name).not.toContain(
+				'setfacl)',
+			);
 		}
 		expect(read).toBeGreaterThanOrEqual(18);
 	});

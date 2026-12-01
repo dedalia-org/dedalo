@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { chmod, mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { config } from '../src/config';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { type AccessList, SEARCH, identityOf, mediaChain, parseAccessLists, permits, webAccountFor } from '../src/media/web_access';
 import { type Exec, setExecForTests } from '../src/exec';
 import {
@@ -517,11 +518,21 @@ describe('probeMediaTarget — web_traversable: the web server account through e
         statOf: async path => (path === home ? { uid: 1001, gid: 1001, mode: 0o40750 } : { uid: 0, gid: 0, mode: 0o40755 }),
         accessLists: async (paths: readonly string[]) => new Map(paths.map(path => [path, { userObj: 7, groupObj: 5, other: path === home ? 0 : 5, mask: null, users: new Map(), groups: new Map() }])),
       }).fs;
-    const home = "/srv/it's a $(touch x) `dir`; rm"; // never run: setfacl is a stand-in that prints its arguments
-    const line = (await probeMediaTarget({ mode: 'copy', root: `${home}/m` }, tree(home))).problems.find(l => l.includes('cannot pass it')) ?? '';
-    const command = line.slice('as root: '.length, line.indexOf(' — '));
-    const ran = Bun.spawnSync(['sh', '-c', `setfacl() { printf '<%s>\\n' "$@"; }\n${command}`]);
-    expect([ran.exitCode, ran.stdout.toString(), ran.stderr.toString()]).toEqual([0, `<-m>\n<u:www-data:x>\n<${home}>\n`, '']);
+    // review7 #1: a command substitution in the path runs BEFORE the stand-in setfacl — so the run
+    // happens in a scratch dir of its own, the payload only touches a sentinel there, and the
+    // sentinel's absence is the measured outcome (an unquoted or double-quoted path creates it).
+    const scratch = mkdtempSync(join(tmpdir(), 'zz-setfacl-paste-'));
+    try {
+      for (const home of ['/srv/a dir $(touch "$SCRATCH/pwned"); x', "/srv/it's a $(touch \"$SCRATCH/pwned\") `touch \"$SCRATCH/pwned\"`; rm"]) {
+        const line = (await probeMediaTarget({ mode: 'copy', root: `${home}/m` }, tree(home))).problems.find(l => l.includes('cannot pass it')) ?? '';
+        const command = line.slice('as root: '.length, line.indexOf(' — '));
+        const ran = Bun.spawnSync(['sh', '-c', `setfacl() { printf '<%s>\\n' "$@"; }\n${command}`], { cwd: scratch, env: { PATH: '/usr/bin:/bin', SCRATCH: scratch } });
+        expect(readdirSync(scratch)).toEqual([]);
+        expect([ran.exitCode, ran.stdout.toString(), ran.stderr.toString()]).toEqual([0, `<-m>\n<u:www-data:x>\n<${home}>\n`, '']);
+      }
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
     const control = '/srv/a\nb';
     const said = (await probeMediaTarget({ mode: 'copy', root: `${control}/m` }, tree(control))).problems.find(l => l.includes('cannot pass it')) ?? '';
     expect(said).toStartWith(`"/srv/a\\nb": the web server's account www-data cannot pass it`);
