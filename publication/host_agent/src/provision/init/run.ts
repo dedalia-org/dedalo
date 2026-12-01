@@ -92,7 +92,7 @@ import type { ActContext, ActPorts, ActReport, PortResult } from './act';
 import { cleanupAfterSuccess, executeItems, removeInstallerFapolicydRules, rerunEnvText, resumeOpen, sharedPin } from './act';
 import { ANSWER_KEPT_ITEM, ANSWER_STATED_ITEM, isKeptAnswer, keptAnswerDetail, keptAnswers, statedAnswerRecords, statedAnswers, withKeptAnswer } from './answers_kept';
 import type { PendingAnswers, PendingCollector, PendingIo, PendingRead } from './answers_pending';
-import { allConfirmed, confirmedAt, confirmedNow, forgetPending, keptDecision, keptLine, keptPrompter, newCollector, pendingIdentity, pendingOf, pendingPath, pendingRunTimes, readPending, writePending } from './answers_pending';
+import { allConfirmed, confirmedAt, confirmedNow, forgetPending, keptDecision, keptLine, keptPrompter, newCollector, pendingIdentity, pendingOf, pendingPath, pendingRunTimes, readPending, runsPhrase, writePending } from './answers_pending';
 import type { AccountPlan, ApiNeed, ApiTyped } from './api_ask';
 import { askApiValues, proposedAccount } from './api_ask';
 import type { HeldConnection, V1Values, V2Values, WrittenAccount } from './api_config';
@@ -1900,7 +1900,11 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
 
     // 5. The report; the decisions; the confirmation; the secrets.
     printReport(sinks, computed.items, answers, world.prompter.interactive);
-    const now = () => world.now().toISOString();
+    // ONE instant per run (C10 S1 F3, S3 #5): every answer this run keeps is stamped with it, so a
+    // later run and --abort tell runs apart — never one timestamp per answer, which made one failed
+    // run read as three to five.
+    const runAt = world.now().toISOString();
+    const now = () => runAt;
     const collector = newCollector();
     const prompter = keptPrompter(world.prompter, pending.answers, collector, sinks.out, now);
     const unasked: Unasked = { needsAction: new Set(), auto: new Map() };
@@ -2140,7 +2144,7 @@ function abortRun(world: InitWorld, sinks: Sinks, initDir: string): number {
       ? 'a file of kept answers init could not read'
       : times.length === 0
         ? 'the kept answers (the file held none)'
-        : `the answers kept from the run${times.length > 1 ? 's' : ''} of ${times.join(', ')}`;
+        : `the answers kept from ${runsPhrase(times)}`;
   sinks.out(`provision init: --abort forgot ${whose} (removed ${path}): the next run asks every question again. --abort removed nothing else`);
   return EXIT.OK;
 }

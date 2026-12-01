@@ -285,6 +285,17 @@ export function byInstant(times: readonly string[]): string[] {
 	return [...seen.entries()].sort(([a], [b]) => a - b).map(([, time]) => time);
 }
 
+/**
+ * "the run of X" / "the runs of X, Y" — one time per RUN: every row a run keeps carries that run's
+ * one instant (run.ts stamps them all with it), so one failed run never reads as several (C10 S1
+ * F3, S3 #5: five answers of one run read as "the runs of" five times). The words are install.sh's
+ * forget_kept_answers' too (tests/support/kept_answers_words.ts holds both speakers to them).
+ */
+export function runsPhrase(times: readonly string[]): string {
+	const runs = byInstant(times);
+	return `the run${runs.length > 1 ? 's' : ''} of ${runs.join(', ')}`;
+}
+
 /** Removes the file; true when there was one. */
 export function forgetPending(
 	io: Pick<PendingIo, 'readSha' | 'removeOperatorFile'>,

@@ -4972,6 +4972,26 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
       expect(await init(w, ['test', '--abort', '--yes'])).toBe(EXIT.USAGE);
     });
 
+    // C10 S1 F3 / S3 #5: each kept answer carried the moment it was ANSWERED, so one failed run read
+    // as five ("the runs of 08:21:08, 08:21:15, …"). One run is one instant: every row, every line.
+    test('C10 S1 F3: one failed run keeps its answers under ONE instant — --abort and the kept lines name one run', async () => {
+      const w = campaignHost();
+      let tick = Date.parse('2026-10-08T12:00:00.000Z');
+      (w.world as { -readonly [K in keyof InitWorld]: InitWorld[K] }).now = () => new Date((tick += 7000));
+      w.reloadKills = (unit, host) => unit === 'apache2' && (host.body(w.profile.vhost) ?? '').includes(MARKER);
+      w.prompter = scriptedPrompter(CAMPAIGN_OPERATOR(w));
+      expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.FAILED);
+      w.reloadKills = () => false;
+      const held = pendingOfHost(w) as unknown as { decisions: { at: string }[]; values: { at: string }[]; confirmed: { at: string }[] };
+      const stamps = new Set([...held.decisions, ...held.values, ...held.confirmed].map(row => row.at));
+      expect(held.decisions.length).toBeGreaterThan(1); // several answers (not vacuous)
+      expect(stamps.size).toBe(1);
+      w.out.length = 0;
+      w.prompter = scriptedPrompter({ interactive: false });
+      expect(await init(w, ['test', '--abort'])).toBe(EXIT.OK);
+      expect(w.out.at(-1)).toStartWith(`provision init: --abort forgot the answers kept from the run of ${[...stamps][0]} (removed `);
+    });
+
     test('review3 #6: --abort for an instance init never ran here creates nothing (no directory, no lock file); a journal init cannot read does not stop it', async () => {
       const w = campaignHost();
       const before = hostMutations(w).length;
