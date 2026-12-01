@@ -1370,9 +1370,21 @@ describe('fapolicyd reads the rule file by a reload, never a restart, when the r
 	const OURS = `allow perm=execute all : dir=${realpathSync(cache)}/bun/`;
 	const ROOTS_ALONE = 'root_only_dir() { :; }; ';
 	type Fagenrules = 'reads' | 'late' | 'fails' | 'reads-nothing' | 'absent';
-	type Probe = 'by-rules' | 'always' | 'hangs-after-first' | 'hangs' | 'fails' | 'slow';
+	type Probe =
+		| 'by-rules'
+		| 'always'
+		| 'hangs-after-first'
+		| 'deny-then-hang'
+		| 'hangs'
+		| 'fails'
+		| 'slow';
 	const rig = (
-		opts: { readonly fagenrules?: Fagenrules; readonly bun?: Probe; readonly probeS?: number } = {},
+		opts: {
+			readonly fagenrules?: Fagenrules;
+			readonly bun?: Probe;
+			readonly probeS?: number;
+			readonly showS?: number;
+		} = {},
 	) => {
 		const bin = dir('r_bin');
 		const rules = dir('r_rules');
@@ -1405,11 +1417,21 @@ describe('fapolicyd reads the rule file by a reload, never a restart, when the r
 			hangs: 'exec sleep 60\n',
 			fails: 'exit 5\n',
 			'hangs-after-first': `[ -e '${bin}/probed' ] && exec sleep 60\n: > '${bin}/probed'\n`,
+			// the check before the write and the first after the load answer (denied); the next hangs
+			'deny-then-hang': `n=$(cat '${bin}/count' 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > '${bin}/count'; [ "$n" -ge 3 ] && exec sleep 60\n`,
 		}[bunMode];
 		const entry = join(realpathSync(tree), 'scripts', 'install.ts'); // as the gate names it (rule_dir)
 		writeFileSync(
 			join(bin, 'bun'),
 			`#!/bin/sh
+# the other root Bun runs (review2 #2): the dependency install, the installer — each a real Bun
+# started where and as install.sh starts it (its directory, its --config), on no code
+case "$1" in install) echo "bun install in $(pwd -P)" >> '${log}'; exec '${process.execPath}' -e 1 ;; esac
+case " $* " in *" --no-install "*)
+	echo installer >> '${log}'; flags=''
+	for a do case $a in --no-env-file | --config=*) flags="$flags $a" ;; esac; done
+	exec '${process.execPath}' $flags -e 1 ;;
+esac
 echo probe >> '${log}'
 echo "$0" >> '${bin}/probed_by'
 refuse() { echo "probe refused: $1" >> '${log}'; exit 97; }
@@ -1426,7 +1448,7 @@ ${before}${answer}
 		);
 		for (const name of ['systemctl', 'fagenrules', 'bun']) chmodSync(join(bin, name), 0o755);
 		const file = join(rules, `${FAPOLICYD_RULES_PREFIX}installer.rules`);
-		const seams = `${ROOTS_ALONE}FAPOLICYD_RULES_DIR='${rules}'; FAPOLICYD_PROBE_S=${opts.probeS ?? 1}; ${fagenrules === 'absent' ? '' : `FAPOLICYD_FAGENRULES='${bin}/fagenrules'; `}`;
+		const seams = `${ROOTS_ALONE}FAPOLICYD_RULES_DIR='${rules}'; FAPOLICYD_PROBE_S=${opts.probeS ?? 1}; FAPOLICYD_SHOW_S=${opts.showS ?? 5}; ${fagenrules === 'absent' ? '' : `FAPOLICYD_FAGENRULES='${bin}/fagenrules'; `}`;
 		const gate = `${seams}fapolicyd_gate 0 '${cache}' '${tree}' Darwin '${bin}/bun'`;
 		const calls = () =>
 			existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) : [];
@@ -1497,28 +1519,46 @@ ${before}${answer}
 		expect(run.stderr).toContain(`${RELOADED} to read it`);
 	});
 
-	// review of e7c43aa163 #1: the probe's command proven by outcome with the REAL Bun — its JS, its
-	// quoting, its status words (fapolicyd_seen)
-	test('the probe, run by the real Bun: a file it reads → allow; a file that is not there → unknown (never a denial); an open refused → deny', () => {
+	// review of e7c43aa163 #1: the probe's command proven by outcome with the REAL Bun — its JS and
+	// its status words (fapolicyd_seen). A path with a quote never reaches it: rule_dir refuses the
+	// tree first (the leg after these).
+	const realProbe = (here: string) => (file: string) => {
+		const run = lib(
+			`FAPOLICYD_PROBE_BUN='${process.execPath}'; FAPOLICYD_PROBE_CONFIG=$(empty_bunfig '${here}'); FAPOLICYD_PROBE_FILE='${file}'; FAPOLICYD_PROBE_S=20; _rc=0; fapolicyd_reads || _rc=$?; fapolicyd_seen "$_rc"`,
+		);
+		expect(run.stderr).toBe('');
+		return run.stdout.trim();
+	};
+	test('the probe, run by the real Bun: a file it reads → allow; a file that is not there → unknown (never a denial)', () => {
 		const here = dir('r_real_probe');
 		writeFileSync(join(here, 'there.ts'), 'x\n');
-		writeFileSync(join(here, "it's.ts"), 'x\n');
-		const probe = (file: string) => {
-			const run = lib(
-				`FAPOLICYD_PROBE_BUN='${process.execPath}'; FAPOLICYD_PROBE_CONFIG=$(empty_bunfig '${here}'); FAPOLICYD_PROBE_FILE='${file}'; FAPOLICYD_PROBE_S=20; _rc=0; fapolicyd_reads || _rc=$?; fapolicyd_seen "$_rc"`,
-			);
-			expect(run.stderr).toBe('');
-			return run.stdout.trim();
-		};
-		expect(probe(join(here, 'there.ts'))).toBe('allow');
-		expect(probe(join(here, 'not_there.ts'))).toBe('unknown');
-		if (process.getuid?.() !== 0) {
-			// as root a mode does not refuse the open — fapolicyd does, which no gate here can be
+		expect(realProbe(here)(join(here, 'there.ts'))).toBe('allow');
+		expect(realProbe(here)(join(here, 'not_there.ts'))).toBe('unknown');
+	});
+
+	// review2 #3: as root a mode does not refuse the open (fapolicyd does, which no gate here can be):
+	// the runner says this leg is skipped, never a silent pass
+	test.if(process.getuid?.() !== 0)(
+		'the probe, run by the real Bun: an open refused (mode 000) → deny (non-root only: root reads past a mode)',
+		() => {
+			const here = dir('r_real_probe_shut');
 			const shut = join(here, 'shut.ts');
 			writeFileSync(shut, 'x\n');
 			chmodSync(shut, 0);
-			expect(probe(shut)).toBe('deny');
-		}
+			expect(realProbe(here)(shut)).toBe('deny');
+		},
+	);
+
+	test("a tree whose path holds a quote: refused before any probe (rule_dir) — the probe's JS never sees it", () => {
+		const at = rig();
+		const quoted = dir("r_tree_it's");
+		const run = lib(
+			`${at.seams}fapolicyd_gate 0 '${cache}' "${quoted}" Darwin '${at.bin}/bun'; echo went-on`,
+			at.path,
+		);
+		expect([run.code, run.stdout]).toEqual([3, '']);
+		expect(run.stderr).toContain('cannot be named in a rule');
+		expect(at.calls()).toEqual([]);
 	});
 
 	test('fapolicyd_seen: 0 allow, 42/126 deny, 124/137 timeout, anything else unknown', () => {
@@ -1589,8 +1629,10 @@ ${before}${answer}
 			const at = rig({ fagenrules });
 			const started = Date.now();
 			const run = lib(`${at.gate}; start_installer sh -c 'exit 0'`, at.path, 30000);
-			// review of e7c43aa163 #6: the 5 s window measured (the write's load; the removal restarts at once)
-			expect(Date.now() - started).toBeLessThan(9000);
+			// review of e7c43aa163 #6 / review2 #7: the write's load waits at most SHOW_S + PROBE_S + 1 = 7 s
+			// (the removal restarts at once) — 20 s leaves room for a loaded machine, and a load that
+			// polled 20 times without a window still overruns it with the real Bun per probe
+			expect(Date.now() - started).toBeLessThan(20000);
 			expect(run.code, run.stderr).toBe(0);
 			expect(restarts(at.calls())).toBe(2);
 			expect(run.stderr).toContain(`install.sh: ${why}: ${RESTARTING}`);
@@ -1602,12 +1644,14 @@ ${before}${answer}
 	}
 
 	// review of e7c43aa163 #7: the window is the CLOCK's — a probe that answers slowly (1 s each) is
-	// not tried 20 times (~25 s); the run goes on to the restart within the stated 5 s
+	// not tried 20 times (~25 s); the run goes on to the restart once the 5 s are over. Measured by the
+	// probe COUNT (review2 #7: no wall bound to flake): the check before the write + at most 5 in the
+	// window (one started per ≥ 1.25 s); the loose wall bound only catches a hang.
 	test('a slow probe (1 s per answer): the outcome window stays 5 s by the clock, then the restart', () => {
 		const at = rig({ fagenrules: 'reads-nothing', bun: 'slow', probeS: 3 });
 		const started = Date.now();
 		const run = lib(`${at.gate}; start_installer sh -c 'exit 0'`, at.path, 60000);
-		expect(Date.now() - started).toBeLessThan(10000); // before-probe 1 s + window 5 s + one probe's tail
+		expect(Date.now() - started).toBeLessThan(30000);
 		expect(run.code, run.stderr).toBe(0);
 		expect(at.calls().filter((line) => line === 'probe').length).toBeLessThanOrEqual(6);
 		expect(run.stderr).toContain(
@@ -1631,6 +1675,66 @@ ${before}${answer}
 		expect(existsSync(at.file)).toBe(false);
 	}, 30000);
 
+	// review2 #1: at the SHIPPED ratio (SHOW_S = PROBE_S; here both 2 s, scaled) a probe that hangs is
+	// still NO answer — status 3, no restart — whenever in the window it started: the window never
+	// shortens a probe's own bound (a whole-second clock made almost every hung probe a "window over")
+	for (const bun of ['hangs-after-first', 'deny-then-hang'] as const) {
+		test(`at the shipped ratio, a probe that hangs (${bun}): NOT confirmed, status 3 — never a restart`, () => {
+			const at = rig({
+				bun,
+				fagenrules: bun === 'deny-then-hang' ? 'reads-nothing' : 'reads',
+				probeS: 2,
+				showS: 2,
+			});
+			const run = lib(`${at.gate}; echo went-on`, at.path, 30000);
+			expect([run.code, run.stdout]).toEqual([3, '']);
+			expect(restarts(at.calls())).toBe(0);
+			expect(run.stderr).not.toContain('RESTARTING');
+			expect(run.stderr).toContain(
+				`install.sh: fapolicyd was told to read ${at.file} (fagenrules --load), but whether it did is NOT confirmed`,
+			);
+		}, 30000);
+	}
+
+	// review2 #5: the window does not stretch when the clock steps BACK (a wall clock, off Linux), and
+	// a clock that stands still still ends it after SHOW_S * 4 polls
+	for (const [clock, script] of [
+		[
+			'steps back an hour',
+			`if [ -e '$BIN/stepped' ]; then echo $(( $(/bin/date +%s) - 3600 )); else : > '$BIN/stepped'; /bin/date +%s; fi`,
+		],
+		['stands still', 'echo 1000000000'],
+	] as const) {
+		test(`the clock ${clock}: the window still ends — the restart, not an hour of polling`, () => {
+			const at = rig({ fagenrules: 'reads-nothing', showS: 1 });
+			writeFileSync(join(at.bin, 'date'), `#!/bin/sh\n${script.replaceAll('$BIN', at.bin)}\n`);
+			chmodSync(join(at.bin, 'date'), 0o755);
+			const run = lib(
+				`FAPOLICYD_UPTIME=/nonexistent; ${at.gate}; start_installer sh -c 'exit 0'`,
+				at.path,
+				30000,
+			);
+			expect(run.code, run.stderr).toBe(0);
+			const probes = at.calls().filter((line) => line === 'probe').length;
+			// the check before the write; then 0 polls probed (stepped back), or at most SHOW_S * 4 = 4
+			expect(probes).toBeLessThanOrEqual(clock === 'stands still' ? 5 : 1);
+			expect(run.stderr).toContain(
+				`install.sh: fapolicyd did not show it read rules.d within 1 s of fagenrules --load: ${RESTARTING}`,
+			);
+		}, 30000);
+	}
+
+	test('fapolicyd_now_cs reads /proc/uptime (seconds since boot) in hundredths', () => {
+		const here = dir('r_uptime');
+		const at = (text: string) => {
+			writeFileSync(join(here, 'uptime'), text);
+			return lib(`FAPOLICYD_UPTIME='${join(here, 'uptime')}'; fapolicyd_now_cs`).stdout;
+		};
+		expect(at('12345.67 99999.01\n')).toBe('1234567\n');
+		expect(at('5.0 1.00\n')).toBe('500\n');
+		expect(at('7.5 0.5\n')).toBe('750\n');
+	});
+
 	// review of e7c43aa163 #9: a probe that FAILS (its Bun gone) is no denial — the removal is not
 	// claimed read
 	test("the probe's Bun gone before the removal: the removal says NOT confirmed, never that fapolicyd read rules.d", () => {
@@ -1647,10 +1751,10 @@ ${before}${answer}
 
 	// review of e7c43aa163 #4: by outcome — main's own run, every step around the gate a stand-in but
 	// the gate itself and the Bun provide_bun hands back
-	test('main probes with the Bun provide_bun returned, before the first load', () => {
-		const at = rig();
+	// every step of main around the gate a stand-in, but those named in <real> (main's own code)
+	const mainStubs = (at: ReturnType<typeof rig>, real: readonly string[] = []) => {
 		const log = join(at.bin, 'calls.log');
-		const stubs = [
+		return [
 			'uname() { echo Darwin; }',
 			'refuse_kernel() { :; }',
 			'refuse_musl() { :; }',
@@ -1670,12 +1774,16 @@ ${before}${answer}
 			`install_deps() { echo "install_deps $1" >> '${log}'; }`,
 			'bun_config() { echo /nonexistent; }',
 			'root_bun_env() { :; }',
-		].join('; ');
-		// main is defined past library mode's return: its OWN text, taken from the file, is run
-		const run = lib(
-			`${stubs}; ${at.seams}eval "$(sed -n '/^main() {$/,/^}$/p' '${INSTALL_SH}')"; main`,
-			at.path,
-		);
+		]
+			.filter((stub) => !real.some((name) => stub.startsWith(`${name}() `)))
+			.join('; ');
+	};
+	// main is defined past library mode's return: its OWN text, taken from the file, is run
+	const MAIN = `eval "$(sed -n '/^main() {$/,/^}$/p' '${INSTALL_SH}')"`;
+
+	test('main probes with the Bun provide_bun returned, before the first load', () => {
+		const at = rig();
+		const run = lib(`${mainStubs(at)}; ${at.seams}${MAIN}; main`, at.path);
 		expect(run.code, run.stderr).toBe(0);
 		expect(at.calls()).toEqual([
 			'provide_bun',
@@ -1687,6 +1795,101 @@ ${before}${answer}
 			'probe',
 		]);
 		expect(new Set(at.probedBy())).toEqual(new Set([`${at.bin}/bun`]));
+	});
+
+	// review2 #2: the rule the probe broke — a root Bun never reads a bunfig from the directory root ran
+	// install.sh in — held for EVERY root Bun run, by outcome: main's own text and its last line (the
+	// installer), the dependency install and the installer real Bun runs (the stand-in starts the real
+	// Bun where and with the --config install.sh gives it), run from a directory whose bunfig.toml
+	// preload writes a marker
+	test('main and the installer it starts, from a directory holding a bunfig.toml preload: no root Bun run reads it', () => {
+		const at = rig();
+		const here = dir('r_cwd_main');
+		const marker = join(here, 'PRELOAD_RAN');
+		writeFileSync(join(here, 'bunfig.toml'), 'preload = ["./p.js"]\n');
+		writeFileSync(
+			join(here, 'p.js'),
+			`require('node:fs').appendFileSync(${JSON.stringify(marker)}, 'ran\\n')\n`,
+		);
+		const last = `eval "$(sed -n '/^start_installer "\\$BUN" /p' '${INSTALL_SH}')"`;
+		const run = lib(
+			`cd '${here}' && ${mainStubs(at, ['install_deps', 'bun_config', 'root_bun_env'])}; ${at.seams}${MAIN}; set --; main && ${last}`,
+			at.path,
+		);
+		expect(run.code, run.stderr).toBe(0);
+		expect(existsSync(marker)).toBe(false);
+		expect(at.calls()).toEqual([
+			'provide_bun',
+			'probe',
+			'fagenrules --load',
+			'probe',
+			`bun install in ${realpathSync(tree)}`,
+			'installer',
+			'fagenrules --load',
+			'probe',
+		]);
+	});
+
+	// review2 #2, the floor under it: every root Bun run in install.sh is one of these six, and each
+	// pins its bunfig (--config=), runs inside the verified release (install_deps' `cd "$2"`), or is
+	// a named exemption (`--version` reads no bunfig). A new Bun run fails here until it is classed.
+	test('census: every root Bun run pins its bunfig, runs in the verified release, or is a named exemption', () => {
+		const lines = readFileSync(INSTALL_SH, 'utf8').split('\n');
+		const code = lines
+			.map((line, at) => ({ at: at + 1, text: line.trim() }))
+			.filter((line) => !line.text.startsWith('#'));
+		const RUN =
+			/(?:^|\(|&& |\$\(|-- |[A-Z_]+="[^"]*" |start_installer |exec )\s*"\$(?:\d\/bun|_run|1|FAPOLICYD_PROBE_BUN|BUN)"\s+(?:install|run|x|exec|-e|--[a-z][a-z-]*)\b/;
+		const runs = code.filter((line) => RUN.test(line.text));
+		// a Bun spelled another way still carries one of Bun's own words (outside a single-quoted
+		// message): each such line is a run above
+		const BUNNISH = /--no-env-file|install --frozen-lockfile|"" --version|--no-install/;
+		// the line with every quoted span emptied, sh's way ('…' literal, "…" with \ escapes)
+		const unquoted = (text: string) => {
+			let out = '';
+			let quote: string | null = null;
+			for (let at = 0; at < text.length; at++) {
+				const char = text[at] as string;
+				if (quote === null) {
+					if (char === "'" || char === '"') quote = char;
+					out += char;
+				} else if (quote === '"' && char === '\\') at++;
+				else if (char === quote) {
+					quote = null;
+					out += char;
+				}
+			}
+			return out;
+		};
+		for (const line of code.filter((each) => BUNNISH.test(unquoted(each.text))))
+			expect(
+				runs.map((run) => run.at),
+				line.text,
+			).toContain(line.at);
+		const source = lines.join('\n');
+		const depsStart = source.indexOf('\ninstall_deps() {');
+		const depsEnd = source.indexOf('\n}\n', depsStart);
+		const inDeps = (at: number) => {
+			const offset = lines.slice(0, at - 1).join('\n').length;
+			return offset > depsStart && offset < depsEnd;
+		};
+		const classes = runs.map((run) =>
+			run.text.includes('--config=')
+				? 'pinned'
+				: run.text.startsWith('(cd "$2" && ') && inDeps(run.at)
+					? 'verified release'
+					: /"\$\d\/bun" --version\b/.test(run.text)
+						? 'exempt: --version'
+						: `UNCLASSED: ${run.text}`,
+		);
+		expect(classes.sort()).toEqual([
+			'exempt: --version',
+			'pinned',
+			'pinned',
+			'verified release',
+			'verified release',
+			'verified release',
+		]);
 	});
 
 	test('census: fapolicyd is restarted only by fapolicyd_restart, called only by fapolicyd_load; `fagenrules --load` runs only there, bounded', () => {

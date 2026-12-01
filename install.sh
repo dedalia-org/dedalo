@@ -530,10 +530,16 @@ fapolicyd_active() {
 # second later (`timeout --foreground`: Ctrl-C still reaches it). Status 124 or 137: it did not
 # finish — never read as allowed, nor as denied.
 FAPOLICYD_PROBE_S=5
-# How long a load waits for the outcome to show, by the CLOCK (review of e7c43aa163 #7: a count of
-# tries is no bound when each probe is slow): the probes stop once it has passed, and a probe runs
-# no longer than the time left.
+# How long a load waits for the outcome to show: no probe STARTS once FAPOLICYD_SHOW_S seconds have
+# passed on a clock that never steps back (fapolicyd_now_cs) — nor after FAPOLICYD_SHOW_S * 4 polls,
+# whatever the clock says (review of e7c43aa163 #7, review2 #5). A probe that started keeps its own
+# whole bound: one that does not finish gave NO answer (status 3), never "the window ended" (review2
+# #1). A load waits at most FAPOLICYD_SHOW_S + FAPOLICYD_PROBE_S + 1 s for its outcome.
 FAPOLICYD_SHOW_S=5
+# The clock the window is counted on: Linux's /proc/uptime (seconds since boot — CLOCK_BOOTTIME: a
+# clock step of chronyd/ntpd never moves it; fapolicyd runs on Linux only). Without it (the gates on
+# macOS) the wall clock, read as over once it steps back.
+FAPOLICYD_UPTIME=/proc/uptime
 # The commands run (test seams: stand-ins — timeout runs no shell function).
 FAPOLICYD_FAGENRULES=fagenrules
 FAPOLICYD_SYSTEMCTL=systemctl
@@ -556,16 +562,25 @@ fapolicyd_timed_out() {
 	[ "$1" -eq 124 ] || [ "$1" -eq 137 ]
 }
 
-# fapolicyd_reads [<seconds>]: may the bootstrap's Bun read the installer's code? Its status, read by
+# fapolicyd_reads: may the bootstrap's Bun read the installer's code? Its status, read by
 # fapolicyd_seen. Under fapolicyd's default rules root may run an untrusted Bun, but that Bun may not
 # OPEN the TypeScript it runs (a language file): reading the entry is what the rule file changes.
 # A refused open is status 42 (EPERM/EACCES); any other failure is not a denial. Bounded by
-# <seconds> (default FAPOLICYD_PROBE_S); run from / with the pinned empty bunfig.
+# FAPOLICYD_PROBE_S; run from / with the pinned empty bunfig.
 fapolicyd_reads() {
 	[ -n "$FAPOLICYD_PROBE_BUN" ] || return 2
-	(cd / && timeout --foreground -k 1 "${1:-$FAPOLICYD_PROBE_S}" env -i PATH="$PATH" HOME=/nonexistent BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
+	(cd / && timeout --foreground -k 1 "$FAPOLICYD_PROBE_S" env -i PATH="$PATH" HOME=/nonexistent BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
 		"$FAPOLICYD_PROBE_BUN" --no-env-file --config="$FAPOLICYD_PROBE_CONFIG" \
 		-e "try { require('node:fs').readFileSync('$FAPOLICYD_PROBE_FILE') } catch (e) { process.exit(e.code === 'EPERM' || e.code === 'EACCES' ? 42 : 1) }") >/dev/null 2>&1
+}
+
+# fapolicyd_now_cs: now, in hundredths of a second, on FAPOLICYD_UPTIME's clock (else the wall clock's).
+fapolicyd_now_cs() {
+	if [ -r "$FAPOLICYD_UPTIME" ]; then
+		awk '{ split($1, t, "."); printf "%d\n", t[1] * 100 + substr(t[2] "00", 1, 2) }' "$FAPOLICYD_UPTIME"
+	else
+		echo $(($(date +%s) * 100))
+	fi
 }
 
 # fapolicyd_seen <status>: a fapolicyd_reads status in words — allow (0), deny (42: the open refused;
@@ -588,7 +603,7 @@ fapolicyd_restart() {
 
 # fapolicyd_load <want>: THE ONE DOOR by which this run has the running fapolicyd read rules.d.
 # `fagenrules --load` (bounded) signals the daemon, which rereads LATER, so the outcome is probed
-# until it shows (every 0.25 s, for FAPOLICYD_SHOW_S by the clock): <want> allow = the Bun may now
+# until it shows (every 0.25 s, while FAPOLICYD_SHOW_S lasts): <want> allow = the Bun may now
 # read its code, deny = it may not any more, none = nothing to tell apart (the Bun read its code
 # before the change) — then fagenrules' own success is all there is: fapolicyd was TOLD
 # (FAPOLICYD_LOAD=told); unknown = whether it could before is not known, so nothing would show it:
@@ -614,24 +629,20 @@ fapolicyd_load() {
 			FAPOLICYD_LOAD=told
 			[ "$_want" != none ] || return 0
 			FAPOLICYD_LOAD=reload
-			_end=$(($(date +%s) + FAPOLICYD_SHOW_S))
+			_start=$(fapolicyd_now_cs)
+			_polls=0
 			while :; do
 				sleep 0.25
-				_left=$((_end - $(date +%s)))
-				[ "$_left" -gt 0 ] || break
-				# a probe cut short by the window's end and stopped by that bound: the window is over,
-				# not a probe that gave no answer
-				_cut=
-				if [ "$_left" -lt "$FAPOLICYD_PROBE_S" ]; then _cut=1; else _left=$FAPOLICYD_PROBE_S; fi
+				_polls=$((_polls + 1))
+				_now=$(fapolicyd_now_cs)
+				# the window is over: its time passed, the clock stepped back, or its polls are spent
+				[ "$_now" -ge "$_start" ] && [ $((_now - _start)) -lt $((FAPOLICYD_SHOW_S * 100)) ] &&
+					[ "$_polls" -le $((FAPOLICYD_SHOW_S * 4)) ] || break
 				_rc=0
-				fapolicyd_reads "$_left" || _rc=$?
+				fapolicyd_reads || _rc=$?
 				_seen=$(fapolicyd_seen "$_rc")
 				[ "$_seen" != "$_want" ] || return 0
-				case $_seen in
-					allow | deny) ;;
-					timeout) if [ -n "$_cut" ]; then break; fi; return 3 ;;
-					*) return 3 ;;
-				esac
+				case $_seen in allow | deny) ;; *) return 3 ;; esac
 			done
 			_why="fapolicyd did not show it read rules.d within $FAPOLICYD_SHOW_S s of fagenrules --load"
 		elif fapolicyd_timed_out "$_rc"; then
