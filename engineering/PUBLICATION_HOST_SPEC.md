@@ -556,7 +556,7 @@ already guarded by one fact, and deleting v1 deletes those branches.
   into its own `<state>/questions.<pid>` (never clears the install stage), runs Bun with HOME inside
   that stage, keeps a copy (`cp -p`) of the pubhost-init rule file, runs init as a CHILD, and on
   every way out (EXIT; INT/TERM/HUP exit through it; discard_typed_ahead re-arms) puts the rule file
-  back (beside it + rename) and restarts fapolicyd, removes its stage, then its lock file, and the
+  back (beside it + rename) and has fapolicyd reread it, removes its stage, then its lock file, and the
   state dir and INIT_BASE it made by `rmdir` only — what another process (another instance's run)
   put there stays, and is said. A rule file that cannot be put back is said as it is: the live
   file still holds this run's rules, the stage stays as the copy (`rules.before`), the command to
@@ -576,6 +576,13 @@ already guarded by one fact, and deleting v1 deletes those branches.
   instance rule file, a held lock (and what its holder writes meanwhile), the lock file or the
   state dir / INIT_BASE removed under the run as it takes them, another instance appearing mid-run, INT/TERM/HUP (dash), a
   terminal-confirmed digest, the child's env/argv as received.
+  fapolicyd is never restarted by the listing where it can be avoided (C10 S4 F1: two restarts
+  changed its MainPID): both loads (the staged Bun's rule, then the rules as they were) are
+  `fagenrules --load` — compiled, the SAME daemon signalled to reread — and the staged Bun's read
+  is probed until it passes (≤ 5 s, the signal is answered asynchronously); only a missing or
+  failing `fagenrules`, or a read still denied, falls back to `systemctl try-restart fapolicyd`,
+  and the line says which (`questions_fapolicyd_load`, FAPOLICYD_LOAD reload|restart). A run that
+  INSTALLS keeps the restart (synchronous: Type=notify).
 - **A run that did not converge keeps its answers (owner decision 2026-11-30, "Yes, keep
   them").** `init/answers_pending.ts`: once a terminal run confirmed its plan, its ACTING,
   NON-SECRET answers — decisions answered at the terminal with an option that is not `manual`

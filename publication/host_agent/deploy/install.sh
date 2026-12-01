@@ -438,6 +438,28 @@ fapolicyd_reads() {
     -e "require('node:fs').readFileSync('$2')" >/dev/null 2>&1
 }
 
+# questions_fapolicyd_load <bun> <entry> <bunfig>: --questions has the running fapolicyd read
+# rules.d WITHOUT restarting it (C10 S4 F1: two restarts, MainPID changed, for a run that changes
+# nothing): `fagenrules --load` compiles rules.d and signals the daemon, which rereads its rules in
+# the same process. The signal is answered later, so the read is probed until it passes (a few
+# seconds). Only where fagenrules is missing, fails, or the read is still denied is the unit
+# restarted (its ExecStartPre runs fagenrules; Type=notify) — FAPOLICYD_LOAD says which: reload | restart.
+# Without <bun> (the undo) nothing is probed: what the rules allow no longer runs.
+questions_fapolicyd_load() {
+  FAPOLICYD_LOAD=reload
+  if command -v fagenrules >/dev/null 2>&1 && fagenrules --load >/dev/null 2>&1; then
+    [ -n "${1-}" ] || return 0
+    _try=0
+    while [ "$_try" -lt 20 ]; do
+      sleep 0.25
+      fapolicyd_reads "$1" "$2" "$3" && return 0
+      _try=$((_try + 1))
+    done
+  fi
+  FAPOLICYD_LOAD=restart
+  systemctl try-restart fapolicyd
+}
+
 # init_rules_text <instance> <runtime dir>: the rule file of the guided install's own Bun — the
 # twin of fapolicyd_rules.ts renderFapolicydRules for fapolicyd_instance.ts installerFapolicydRules
 # (byte-equal, tests/init_install_sh.test.ts). That Bun may run, and open every file: what the
@@ -544,11 +566,17 @@ fapolicyd_gate() {
     Q_RULES=$_file
   fi
   write_init_rules "$FAPOLICYD_RULES_DIR" "$4" "$_text"
-  systemctl try-restart fapolicyd || die "fapolicyd did not restart with $_file — read why: systemctl status fapolicyd; fagenrules --check"
+  if [ -n "$Q_ARMED" ]; then
+    questions_fapolicyd_load "$1" "$2" "$3" || die "fapolicyd did not read $_file (fagenrules --load, then a restart) — read why: systemctl status fapolicyd; fagenrules --check"
+  else
+    systemctl try-restart fapolicyd || die "fapolicyd did not restart with $_file — read why: systemctl status fapolicyd; fagenrules --check"
+  fi
   fapolicyd_reads "$1" "$2" "$3" ||
     die "fapolicyd still denies $1 the code it runs ($2) with $_file loaded: a rule read before it decides (the first rule that matches wins). See which: ausearch -m fanotify -ts recent; fapolicyd-cli --list"
-  if [ -n "$Q_ARMED" ]; then
-    printf 'fapolicyd is running: wrote %s (the staged Bun may run and read, by directory: no trust entry) and restarted fapolicyd to read it; --questions puts the rules back as they were, and has fapolicyd read them again, when it ends\n' "$_file"
+  if [ -n "$Q_ARMED" ] && [ "$FAPOLICYD_LOAD" = reload ]; then
+    printf 'fapolicyd is running: wrote %s (the staged Bun may run and read, by directory: no trust entry) and had fapolicyd read it without a restart (fagenrules --load); --questions puts the rules back as they were, and has fapolicyd read them again, when it ends\n' "$_file"
+  elif [ -n "$Q_ARMED" ]; then
+    printf 'fapolicyd is running: wrote %s (the staged Bun may run and read, by directory: no trust entry) and RESTARTED fapolicyd to read it (fagenrules --load did not make it read the file); --questions puts the rules back as they were, and has fapolicyd read them again, when it ends\n' "$_file"
   else
     printf 'fapolicyd is running: wrote %s (the staged Bun may run and read, by directory: no trust entry) and restarted fapolicyd to read it; init removes the file when its run ends, however it ends\n' "$_file"
   fi
@@ -670,10 +698,10 @@ questions_arm() {
 }
 
 # questions_restore_line: the command that puts the kept copy back as the undo would have — beside
-# the live file and renamed over it (never cp onto it in place), fapolicyd made to read it, then
+# the live file and renamed over it (never cp onto it in place), fapolicyd told to read it (no restart), then
 # the kept stage removed; every path quoted, each step only after the last one succeeded.
 questions_restore_line() {
-  printf 'cp -pP %s %s && mv -f %s %s && systemctl try-restart fapolicyd && rm -rf %s' \
+  printf 'cp -pP %s %s && mv -f %s %s && fagenrules --load && rm -rf %s' \
     "$(sh_quote "$Q_KEPT/rules.before")" "$(sh_quote "$Q_RULES.new")" "$(sh_quote "$Q_RULES.new")" \
     "$(sh_quote "$Q_RULES")" "$(sh_quote "$Q_KEPT")"
 }
@@ -707,10 +735,12 @@ questions_undo() {
     else
       _was='is as it was'
     fi
-    if systemctl try-restart fapolicyd 2>/dev/null; then
-      printf 'install.sh: --questions: %s %s, and fapolicyd has read its rules again\n' "$Q_RULES" "$_was" >&2
+    if ! questions_fapolicyd_load 2>/dev/null; then
+      printf 'install.sh: --questions: %s %s, but fapolicyd did not read its rules again. As root: fagenrules --load\n' "$Q_RULES" "$_was" >&2
+    elif [ "$FAPOLICYD_LOAD" = reload ]; then
+      printf 'install.sh: --questions: %s %s, and fapolicyd was told to read its rules again, without a restart (fagenrules --load)\n' "$Q_RULES" "$_was" >&2
     else
-      printf 'install.sh: --questions: %s %s, but fapolicyd did not restart to read its rules again. As root: systemctl try-restart fapolicyd\n' "$Q_RULES" "$_was" >&2
+      printf 'install.sh: --questions: %s %s, and fapolicyd was RESTARTED to read its rules again (fagenrules --load failed)\n' "$Q_RULES" "$_was" >&2
     fi
   fi
   [ -z "$Q_STAGE" ] || rm -rf "$Q_STAGE"

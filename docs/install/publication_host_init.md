@@ -344,8 +344,11 @@ change to one of your files shows that change with it, before its answers, as th
 Through `install.sh`, `--questions` changes nothing on the server: the source and the Bun it
 stages for the listing go in a directory of their own and are removed when the listing ends
 (an earlier run's stage is left as it was), and so is the directory of the instance when the
-listing made it. Where fapolicyd runs and has to be told about that Bun, the rule file is put
-back as it was and fapolicyd is restarted again to read it — both said as they happen.
+listing made it. Where fapolicyd runs and has to be told about that Bun, the listing writes a
+rule file for it and, when it ends, puts that file back as it was. Both times fapolicyd is told
+to read its rules with `fagenrules --load`, without a restart: the same fapolicyd process keeps
+running. It is restarted only where that does not make it read the file (`fagenrules` missing or
+failing, or the Bun still denied a few seconds later). Each step says which way it went.
 It still asks you to confirm the source's digest (or the kit's sha256) first, as every run does:
 the listing runs that code as root. The question says so, and that the listing changes nothing.
 

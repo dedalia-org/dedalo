@@ -577,8 +577,8 @@ describe('install.sh library', () => {
     writeFileSync(join(kept, 'rules.before'), 'as it was\n', { mode: 0o640 });
     chmodSync(join(kept, 'rules.before'), 0o640);
     writeFileSync(rules, 'this run\n');
-    const run = lockLib(dir, ['Q_KEPT=$(printf %s "$d/kept it\'s here"); Q_RULES="$d/rules d/init x.rules"', 'line=$(questions_restore_line)', 'systemctl() { echo restart; }', 'eval "$line"; echo "rc=$?"']);
-    expect([run.code, run.out, run.err]).toEqual([0, 'restart\nrc=0\n', '']);
+    const run = lockLib(dir, ['Q_KEPT=$(printf %s "$d/kept it\'s here"); Q_RULES="$d/rules d/init x.rules"', 'line=$(questions_restore_line)', 'fagenrules() { echo "load $1"; }', 'eval "$line"; echo "rc=$?"']);
+    expect([run.code, run.out, run.err]).toEqual([0, 'load --load\nrc=0\n', '']);
     expect(readFileSync(rules, 'utf8')).toBe('as it was\n');
     expect((lstatSync(rules).mode & 0o777).toString(8)).toBe('640');
     expect(readdirSync(join(dir, 'rules d'))).toEqual(['init x.rules']);

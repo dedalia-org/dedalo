@@ -145,7 +145,9 @@ it itself, in two steps, and **nothing is done by hand**:
 1. `install.sh` probes, before it hands over, whether fapolicyd lets the Bun it staged read the
    installer's code. If not, it writes one rule file of the instance's own,
    `/etc/fapolicyd/rules.d/40-dedalo-pubhost-init-<instance>.rules`, restarts fapolicyd to read
-   it, probes again and goes on. The file lets the Bun under the stage directory run and open
+   it, probes again and goes on. The listing of the questions (`--questions`) has fapolicyd read
+   the file with `fagenrules --load` instead, without a restart, and restarts it only where that
+   does not work; it says which. The file lets the Bun under the stage directory run and open
    every file: the guided install is run by root and reads the host it configures. That
    directory is root's, mode `0700`, all the way up from `/`, so no other account reaches that
    Bun; `install.sh` checks it and writes nothing otherwise. No file is added to fapolicyd's
