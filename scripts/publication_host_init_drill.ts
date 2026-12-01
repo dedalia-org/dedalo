@@ -3840,7 +3840,7 @@ export function drillDockerfile(): string {
 		`FROM ${ciBaseImage()}`,
 		'ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8',
 		'RUN set -eux; apt-get update; apt-get install -y --no-install-recommends \\',
-		'      systemd systemd-sysv dbus polkitd sudo apache2 nginx php-fpm php-cli \\',
+		'      systemd systemd-sysv dbus polkitd sudo apache2 nginx php-fpm php-cli mariadb-server \\',
 		'      curl unzip e2fsprogs logrotate ca-certificates openssl procps util-linux passwd coreutils findutils; \\',
 		'    systemctl disable nginx; systemctl mask getty@tty1.service; \\',
 		'    rm -rf /var/lib/apt/lists/*',
@@ -3902,6 +3902,12 @@ async function debianWorld(
 	// reaches the service, so the agent finds no SERVICE_TOKEN (measured: an empty
 	// /run/credentials/<unit>; systemd 259, Ubuntu 26.04, mounts it differently and is unaffected).
 	// The host the drill models has / shared.
+	try {
+		await refuseWithoutPrerequisites(runner, 'debian-container');
+	} catch (refused) {
+		await stop(); // a refused container is not left behind (unless --keep)
+		throw refused;
+	}
 	const shared = await runner.sh('mount --make-rshared /');
 	if (shared.code !== 0) throw new Error(`mount --make-rshared /: ${shared.err}`);
 	// The source, as a non-root work user owns it (the warning's case: init must still run it as root only after consent).
@@ -4054,31 +4060,91 @@ async function inPlaceWorld(
 }
 
 /**
- * What the EL drill VM must run BEFORE the drill, said up front (--plan) and refused otherwise: a
- * MariaDB on this server is init's prerequisite since d9b050e858 (init stops at "needs your action"
- * without it — it installs no server), and the web server init configures and reloads must be
- * running (a fresh RHEL has httpd installed and stopped; the drill does not start it). Like the
- * Debian VM's package list: a prerequisite of the VM, never provisioned silently by the drill.
+ * What each drill world must run BEFORE the drill, said first by --plan and refused otherwise (exit
+ * 2): a MariaDB on this server is init's prerequisite since d9b050e858 (init stops at "needs your
+ * action" without it — it installs no server), and the web server the world's legs start from must
+ * be running (a fresh RHEL has httpd installed and stopped; the drill starts none). A VM's are the
+ * operator's (like the Debian VM's package list); the container's are its IMAGE's (drillDockerfile),
+ * and a container without them is refused the same way. Never provisioned silently by the drill.
  */
-export const EL_PREREQUISITES_COMMAND =
-	'dnf install -y mariadb-server httpd && systemctl enable --now mariadb httpd';
+export type DrillWorld = 'el' | 'debian-vm' | 'debian-container';
 
-/** One line per missing EL prerequisite (elPrerequisiteRefusal reads them). */
-export const EL_PREREQUISITES_PROBE = [
-	"rpm -q mariadb-server >/dev/null 2>&1 || echo 'mariadb-server is not installed'",
-	"systemctl is-active --quiet mariadb || echo 'mariadb is not running'",
-	"rpm -q httpd >/dev/null 2>&1 || echo 'httpd is not installed'",
-	"systemctl is-active --quiet httpd || echo 'httpd is not running'",
-].join('; ');
+export interface Prerequisites {
+	/** Where they belong, as the refusal and --plan say it. */
+	readonly where: string;
+	/** The exact commands that provide them. */
+	readonly command: string;
+	/** A shell probe printing one line per missing prerequisite (prerequisiteRefusal reads them). */
+	readonly probe: string;
+}
 
-/** The refusal for the EL drill VM from EL_PREREQUISITES_PROBE's output, or null when nothing is missing. */
-export function elPrerequisiteRefusal(probeOut: string): string | null {
+/** The probe: per package `<package> is not installed`, per service `<service> is not running`. */
+function prerequisiteProbe(
+	installed: string,
+	packages: readonly (readonly [string, string])[],
+): string {
+	return packages
+		.flatMap(([pkg, service]) => [
+			`${installed} ${pkg} >/dev/null 2>&1 || echo '${pkg} is not installed'`,
+			`systemctl is-active --quiet ${service} || echo '${service} is not running'`,
+		])
+		.join('; ');
+}
+
+const DEBIAN_PREREQUISITES_COMMAND =
+	'apt-get install -y mariadb-server apache2 && systemctl enable --now mariadb apache2';
+const DEBIAN_PREREQUISITES_PROBE = prerequisiteProbe('dpkg -s', [
+	['mariadb-server', 'mariadb'],
+	['apache2', 'apache2'],
+]);
+
+export const PREREQUISITES: Readonly<Record<DrillWorld, Prerequisites>> = Object.freeze({
+	el: {
+		where: 'the EL drill VM',
+		command: 'dnf install -y mariadb-server httpd && systemctl enable --now mariadb httpd',
+		probe: prerequisiteProbe('rpm -q', [
+			['mariadb-server', 'mariadb'],
+			['httpd', 'httpd'],
+		]),
+	},
+	// apache2 is the web server the Debian legs start from (the image disables nginx; a leg switches)
+	'debian-vm': {
+		where: 'the Debian drill VM',
+		command: DEBIAN_PREREQUISITES_COMMAND,
+		probe: DEBIAN_PREREQUISITES_PROBE,
+	},
+	'debian-container': {
+		where: 'the Debian drill container (its image, drillDockerfile, provides them)',
+		command: DEBIAN_PREREQUISITES_COMMAND,
+		probe: DEBIAN_PREREQUISITES_PROBE,
+	},
+});
+
+/** The world a run drives. */
+export function drillWorldOf(args: Pick<DrillArgs, 'family' | 'inPlace'>): DrillWorld {
+	if (args.family === 'el') return 'el';
+	return args.inPlace ? 'debian-vm' : 'debian-container';
+}
+
+/** --plan's first line: what the world must run before the drill. */
+export function prerequisitesPlanLine(world: DrillWorld): string {
+	return `before the drill, in ${PREREQUISITES[world].where} (refused otherwise): ${PREREQUISITES[world].command}`;
+}
+
+/** The refusal from the world's probe output, or null when nothing is missing. */
+export function prerequisiteRefusal(world: DrillWorld, probeOut: string): string | null {
 	const missing = probeOut
 		.split('\n')
 		.map((line) => line.trim())
 		.filter(Boolean);
 	if (missing.length === 0) return null;
-	return `the EL drill VM is not ready: ${missing.join(', ')} (init stops at "needs your action" without them). As root, first: ${EL_PREREQUISITES_COMMAND}`;
+	return `${PREREQUISITES[world].where} is not ready: ${missing.join(', ')} (init stops at "needs your action" without them). As root, first: ${PREREQUISITES[world].command}`;
+}
+
+/** Probe the world's prerequisites through its runner; refuse (CannotRun, exit 2) when one is missing. */
+async function refuseWithoutPrerequisites(runner: Runner, world: DrillWorld): Promise<void> {
+	const refusal = prerequisiteRefusal(world, (await runner.sh(PREREQUISITES[world].probe)).out);
+	if (refusal !== null) throw new CannotRun(refusal);
 }
 
 function elWorld(
@@ -4095,8 +4161,7 @@ function elWorld(
 		) {
 			throw new CannotRun('the EL drill needs RHEL, Rocky or Alma 9 or 10');
 		}
-		const refusal = elPrerequisiteRefusal((await runner.sh(EL_PREREQUISITES_PROBE)).out);
-		if (refusal !== null) throw new CannotRun(refusal);
+		await refuseWithoutPrerequisites(runner, 'el');
 	});
 }
 
@@ -4123,6 +4188,7 @@ function debianInPlaceWorld(
 			throw new CannotRun(
 				`the drill VM lacks ${absent.split('\n').join(', ')} (apt-get install apache2 nginx php-fpm php-cli polkitd sudo logrotate e2fsprogs rsync curl unzip openssl)`,
 			);
+		await refuseWithoutPrerequisites(runner, 'debian-vm');
 	});
 }
 
@@ -4211,10 +4277,7 @@ export async function main(argv: readonly string[]): Promise<number> {
 		return 2;
 	}
 	if (args.plan) {
-		if (args.family === 'el')
-			console.log(
-				`before the drill, on the EL VM (refused otherwise): ${EL_PREREQUISITES_COMMAND}`,
-			);
+		console.log(prerequisitesPlanLine(drillWorldOf(args)));
 		for (const leg of legs)
 			console.log(`${leg.name}${leg.required ? '' : ' (optional)'} [${leg.family}] — ${leg.what}`);
 		return 0;

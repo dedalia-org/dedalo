@@ -26,8 +26,10 @@
  *    (`dir=/home/<domain>/dedalo/`): the EL9 drill at b18b07dbba went red on a correct file and
  *    measured nothing after. It now asks what the file LETS the Bun do, judged by the engine's own
  *    reader (fapolicydRulesCover). The census below is the file the provisioner wrote on that VM.
- * 5. THE EL VM PREREQUISITES: a MariaDB on this server (init's prerequisite since d9b050e858) and a
- *    running httpd — said by --plan, refused before any leg with the exact commands.
+ * 5. EACH WORLD'S PREREQUISITES (EL VM, Debian VM, Debian container): a MariaDB on this server
+ *    (init's prerequisite since d9b050e858) and the web server the legs start from, installed and
+ *    running — said first by --plan, refused (exit 2) before any leg with the exact commands; the
+ *    container's image provides them.
  *
  * HERMETIC: the probe script runs through `sh` on THIS host — where no
  * systemd-analyze exists (macOS, the CI image), which is exactly the "probe
@@ -46,15 +48,17 @@ import {
 	directiveProbeScript,
 	directiveProbeUnit,
 	directiveProbeVerdict,
+	drillDockerfile,
 	drillVerdict,
-	EL_PREREQUISITES_COMMAND,
-	EL_PREREQUISITES_PROBE,
-	elPrerequisiteRefusal,
+	drillWorldOf,
 	fapolicydStaticProblems,
 	legsFor,
 	main,
 	modeMismatches,
+	PREREQUISITES,
 	parseDrillArgs,
+	prerequisiteRefusal,
+	prerequisitesPlanLine,
 	SCAFFOLD_DIRECTIVE,
 	unknownSkips,
 } from '../../scripts/publication_host_init_drill.ts';
@@ -281,45 +285,94 @@ describe('the fapolicyd leg judges what the rule file lets the Bun do, not its s
 	});
 });
 
-describe('the EL drill VM prerequisites: said by --plan, refused before any leg', () => {
-	test('nothing missing: no refusal', () => {
-		expect(elPrerequisiteRefusal('')).toBeNull();
-		expect(elPrerequisiteRefusal('\n')).toBeNull();
-	});
+describe("each drill world's prerequisites: said first by --plan, refused before any leg", () => {
+	const worlds = [
+		{
+			world: 'el',
+			argv: ['--family', 'el', '--in-place'],
+			where: 'the EL drill VM',
+			command: 'dnf install -y mariadb-server httpd && systemctl enable --now mariadb httpd',
+			web: 'httpd',
+			installed: 'rpm -q',
+		},
+		{
+			world: 'debian-vm',
+			argv: ['--family', 'debian', '--in-place'],
+			where: 'the Debian drill VM',
+			command:
+				'apt-get install -y mariadb-server apache2 && systemctl enable --now mariadb apache2',
+			web: 'apache2',
+			installed: 'dpkg -s',
+		},
+		{
+			world: 'debian-container',
+			argv: ['--family', 'debian'],
+			where: 'the Debian drill container (its image, drillDockerfile, provides them)',
+			command:
+				'apt-get install -y mariadb-server apache2 && systemctl enable --now mariadb apache2',
+			web: 'apache2',
+			installed: 'dpkg -s',
+		},
+	] as const;
 
-	test('a fresh RHEL (no MariaDB, httpd stopped): refused, each named, with the exact commands', () => {
-		const refusal = elPrerequisiteRefusal(
-			'mariadb-server is not installed\nmariadb is not running\nhttpd is not running\n',
-		);
-		expect(refusal).toBe(
-			`the EL drill VM is not ready: mariadb-server is not installed, mariadb is not running, httpd is not running (init stops at "needs your action" without them). As root, first: ${EL_PREREQUISITES_COMMAND}`,
-		);
-		expect(EL_PREREQUISITES_COMMAND).toBe(
-			'dnf install -y mariadb-server httpd && systemctl enable --now mariadb httpd',
-		);
-	});
+	for (const w of worlds) {
+		test(`${w.world}: the run's world, its commands, nothing missing → no refusal`, () => {
+			const args = parseDrillArgs(w.argv);
+			if ('error' in args) throw new Error(args.error);
+			expect(drillWorldOf(args)).toBe(w.world);
+			expect(PREREQUISITES[w.world].command).toBe(w.command);
+			expect(prerequisiteRefusal(w.world, '')).toBeNull();
+			expect(prerequisiteRefusal(w.world, '\n')).toBeNull();
+		});
 
-	test('the probe prints exactly the lines the refusal reads, one per prerequisite', () => {
-		for (const line of [
-			'mariadb-server is not installed',
-			'mariadb is not running',
-			'httpd is not installed',
-			'httpd is not running',
-		])
-			expect(EL_PREREQUISITES_PROBE).toContain(`echo '${line}'`);
-	});
+		test(`${w.world}: MariaDB absent, the web server stopped → refused, each named, with the exact commands`, () => {
+			expect(
+				prerequisiteRefusal(
+					w.world,
+					`mariadb-server is not installed\nmariadb is not running\n${w.web} is not running\n`,
+				),
+			).toBe(
+				`${w.where} is not ready: mariadb-server is not installed, mariadb is not running, ${w.web} is not running (init stops at "needs your action" without them). As root, first: ${w.command}`,
+			);
+		});
 
-	test('--plan (EL) says the prerequisites first, touching nothing', async () => {
-		const lines: string[] = [];
-		const log = console.log;
-		console.log = (line: string) => lines.push(line);
-		try {
-			expect(await main(['--family', 'el', '--in-place', '--plan'])).toBe(0);
-		} finally {
-			console.log = log;
-		}
-		expect(lines[0]).toBe(
-			`before the drill, on the EL VM (refused otherwise): ${EL_PREREQUISITES_COMMAND}`,
+		test(`${w.world}: the probe prints exactly the lines the refusal reads, one per package and service`, () => {
+			const probe = PREREQUISITES[w.world].probe;
+			for (const [pkg, service] of [
+				['mariadb-server', 'mariadb'],
+				[w.web, w.web],
+			]) {
+				expect(probe).toContain(
+					`${w.installed} ${pkg} >/dev/null 2>&1 || echo '${pkg} is not installed'`,
+				);
+				expect(probe).toContain(
+					`systemctl is-active --quiet ${service} || echo '${service} is not running'`,
+				);
+			}
+		});
+
+		test(`${w.world}: --plan says the prerequisites first, touching nothing`, async () => {
+			const lines: string[] = [];
+			const log = console.log;
+			console.log = (line: string) => lines.push(line);
+			try {
+				expect(await main([...w.argv, '--plan'])).toBe(0);
+			} finally {
+				console.log = log;
+			}
+			expect(lines[0]).toBe(prerequisitesPlanLine(w.world));
+			expect(lines[0]).toBe(`before the drill, in ${w.where} (refused otherwise): ${w.command}`);
+		});
+	}
+
+	test("the container's image provides them: mariadb-server and apache2 installed, nginx (not the legs' start) disabled", () => {
+		const image = drillDockerfile();
+		const installs = image.slice(
+			image.indexOf('apt-get install'),
+			image.indexOf('systemctl disable nginx'),
 		);
+		expect(installs).toMatch(/\bmariadb-server\b/);
+		expect(installs).toMatch(/\bapache2\b/);
+		expect(image).toContain('systemctl disable nginx');
 	});
 });
