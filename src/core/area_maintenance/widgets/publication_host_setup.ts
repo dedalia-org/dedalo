@@ -655,10 +655,19 @@ const proposeDraftAction: Action = async (options, principal, loadDeps) => {
  * /srv (the same layout is suggested).
  */
 export async function engineFacts(
-	deps: Pick<SetupDeps, 'engineAccount' | 'engineMediaRoot' | 'engineWebServer' | 'engineInstallInstance'>,
+	deps: Pick<
+		SetupDeps,
+		'engineAccount' | 'engineMediaRoot' | 'engineWebServer' | 'engineInstallInstance'
+	>,
 	machines: 'one' | 'two',
-): Promise<{ engineAccount: string | null; mediaRoot: string | null; webServer: 'apache' | 'nginx' | null; systemInstall: boolean }> {
-	if (machines !== 'one') return { engineAccount: null, mediaRoot: null, webServer: null, systemInstall: false };
+): Promise<{
+	engineAccount: string | null;
+	mediaRoot: string | null;
+	webServer: 'apache' | 'nginx' | null;
+	systemInstall: boolean;
+}> {
+	if (machines !== 'one')
+		return { engineAccount: null, mediaRoot: null, webServer: null, systemInstall: false };
 	return {
 		engineAccount: deps.engineAccount(),
 		mediaRoot: deps.engineMediaRoot(),
@@ -676,11 +685,16 @@ export function newDatabaseRequest(
 	targets: { readonly databases: readonly string[]; readonly invalid: readonly string[] },
 	entity: () => string | null,
 ): { newDatabase?: { entity: string | null } } {
-	return targets.databases.length === 0 && targets.invalid.length === 0 ? { newDatabase: { entity: entity() } } : {};
+	return targets.databases.length === 0 && targets.invalid.length === 0
+		? { newDatabase: { entity: entity() } }
+		: {};
 }
 
 /** The new name the draft was given (the form says it is new), or null when none was asked for or none could be proposed. */
-export function proposedNewDatabase(input: { readonly newDatabase?: unknown }, draft: Pick<PanelDraft, 'databases'>): string | null {
+export function proposedNewDatabase(
+	input: { readonly newDatabase?: unknown },
+	draft: Pick<PanelDraft, 'databases'>,
+): string | null {
 	if (input.newDatabase === undefined) return null;
 	return draft.databases?.v2?.[0] ?? null;
 }

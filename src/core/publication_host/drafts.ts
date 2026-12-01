@@ -46,6 +46,7 @@
 
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
+import { proposedDatabase } from '../../../publication/host_agent/src/provision/init/api_ask.ts';
 import {
 	DEFAULTS,
 	type DraftDeclaration,
@@ -81,7 +82,6 @@ import {
 	withJsonFileLock,
 	writeJsonFileAtomic,
 } from '../files/atomic_json.ts';
-import { proposedDatabase } from '../../../publication/host_agent/src/provision/init/api_ask.ts';
 import { V2_DEPS_INSTALL_ARGS } from './api_bundles.ts';
 import {
 	HOST_NAME,
@@ -912,7 +912,10 @@ export function proposedDatabases(
  * admissible) or else the instance, as init reads it (`completion.entity ?? instance`). None when
  * the work system publishes somewhere, or the name falls outside the grammar.
  */
-function newDatabaseNames(input: Pick<ProposalInput, 'newDatabase'>, instance: string | undefined): string[] {
+function newDatabaseNames(
+	input: Pick<ProposalInput, 'newDatabase'>,
+	instance: string | undefined,
+): string[] {
 	if (input.newDatabase === undefined || instance === undefined) return [];
 	const entity = draftEntity(input.newDatabase.entity).entity ?? instance;
 	const name = proposedDatabase(entity);
