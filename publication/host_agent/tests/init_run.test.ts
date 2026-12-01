@@ -4419,6 +4419,29 @@ describe('`provision init --questions`: every question this host would be asked,
     expect(end.findIndex(line => line.startsWith('Pairing: '))).toBeGreaterThan(at);
   });
 
+  // Review C10-3 §2: the owed restart is said only while the group item is RIGHT. A later run that
+  // finds the account out of the group re-joins it itself: ITS outcome line says the restart, and
+  // the last screen never adds "an earlier run" over it.
+  test('C10 S2 F3 negative: a later run whose group item is not right (the account dropped, joined again) — no "an earlier run" line', async () => {
+    const w = referenceHost();
+    w.prompter = scriptedPrompter({ confirm: true, choices: { 'account.engine_group': SCRIPTED_ENTER, [vhostId(w)]: 'act', 'home.root': 'act' } });
+    expect(await init(w, firstRun(w, PANEL_ONE_MACHINE_DRAFT as DraftDeclaration))).toBe(EXIT.OK);
+    // Somebody took ded_museo out of the group after the joining run.
+    w.host.groupMembers.set('ded_museo_pubagent', []);
+    seedSource(w.host);
+    w.out.length = 0;
+    const later = scriptedPrompter({ confirm: true, choices: { 'account.engine_group': SCRIPTED_ENTER } });
+    w.prompter = later;
+    expect(await init(w, firstRun(w, PANEL_ONE_MACHINE_DRAFT as DraftDeclaration))).toBe(EXIT.OK);
+    // The group item was NOT right: it was asked and acted on again, and the run reached its last screen.
+    expect(w.out).toContain("      - the group 'ded_museo_pubagent' exists and ded_museo, the account that runs Dédalo, is not in it yet");
+    expect(askedOf(later).map(row => row.kind)).toEqual(['choice', 'confirm']);
+    expect(w.host.groupMembers.get('ded_museo_pubagent')).toEqual(['ded_museo']);
+    expect(w.out.some(line => line.startsWith('Pairing: '))).toBe(true);
+    expect(w.out.some(line => line.includes(restartByHandLine('ded_museo', 'ded_museo_pubagent')))).toBe(true);
+    expect(w.out.join('\n')).not.toContain('an earlier run of init');
+  });
+
   /**
    * THE SAME RATCHET for a site that also serves API v1 (review 2026-11-29: the v2-only fixture
    * alone let a v1 question grow unseen). SHRINK-ONLY as above.
