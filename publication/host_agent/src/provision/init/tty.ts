@@ -226,10 +226,14 @@ async function readLine(reader: RawReader, output: TtyOutput, echo: boolean): Pr
 /** The production prompter on process.stdin/stdout. */
 export function ttyPrompter(streams: TtyStreams = { input: process.stdin, output: process.stdout, signals: process }): Prompter {
   const interactive = streams.input.isTTY === true && streams.output.isTTY === true && typeof streams.input.setRawMode === 'function';
+  // How many questions are open (one at a time; a count is exact either way): stop_signals.ts
+  // leaves a SIGINT to an open question, whose Ctrl-C ends the run through its `finally`.
+  let open = 0;
   const ask = async <T>(body: (reader: RawReader) => Promise<T>): Promise<T | null> => {
     if (!interactive) return null;
     const reader = new RawReader(streams);
     reader.open();
+    open += 1;
     try {
       return await body(reader);
     } catch (error) {
@@ -239,12 +243,14 @@ export function ttyPrompter(streams: TtyStreams = { input: process.stdin, output
       }
       throw error;
     } finally {
+      open -= 1;
       reader.close();
     }
   };
   const write = (text: string) => streams.output.write(sanitizeLine(text));
   return {
     interactive,
+    asking: () => open > 0,
     showOnce: lines => {
       if (!interactive) return;
       for (const line of lines) write(`${line}\n`);

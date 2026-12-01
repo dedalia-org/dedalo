@@ -627,15 +627,24 @@ already guarded by one fact, and deleting v1 deletes those branches.
   (`INIT_HANDOVER_NAME`, one constant on both sides), runs init as a FOREGROUND child — standard
   input and terminal the run's, default signal dispositions, in the run's foreground group, so a
   terminal or a group/cgroup signal reaches init itself — and only notes INT/TERM/HUP meanwhile
-  (the shell is not killed under init). The decision is the mark, never the status: the CLI entry
-  (`cli.ts takeInitHandover`, before any init work) removes it from a `stage` cwd; removed → init
+  (the shell is not killed under init). The decision is the mark, never the status: init removes
+  it from a `stage` cwd (`init/handover.ts`, through `InitIo.takeHandover`) only once it can own
+  the rule — `init/run.ts`, right after its footgun guards and INIT_BASE's ancestry passed
+  (`worldOfRun`), the point from which its way out withdraws the rule; the CLI entry takes nothing.
+  Every earlier exit (USAGE — a bad flag, an unknown `--decide` —, no world, a guard or ancestry
+  refusal) leaves the mark (gate: `init_run.test.ts` "the hand-over mark"). Removed → init
   took the rule over, the window ends and the run ends with init's status or the noted signal; still
   there → `staged_rules_undo` once, said as "init did not start (status N) <what it found>. <undo>".
   A signal sent to the shell's pid ALONE is acted on when init returns (a foreground wait runs no
-  trap). Without a held rule main still `exec`s init. OPEN (init side, `init/run.ts`): init's
-  own withdrawal arms only once its footgun guards and INIT_BASE ancestry passed (`worldOfRun`), so
-  an init that took the mark and then ended at USAGE (a bad flag) or one of those refusals leaves
-  the rule — as the `exec` did before. The undo's own traps are armed before
+  trap). Without a held rule main still `exec`s init. From the take on, init's way out covers the
+  signals too (`init/stop_signals.ts`, beta9 review5 S2): SIGTERM, SIGHUP and a SIGINT outside a
+  question (one at a question is the question's, whose Ctrl-C ends the run through its
+  `finally`) withdraw the rule, then the handler comes off and the signal is raised again, so
+  init ends AS that signal (gates: `init_run.test.ts` per signal, `init_stop_signals.test.ts` on
+  the real process). A rule init deliberately KEEPS is said, never inferred: init writes
+  `<stage>/init_rule_kept` (`INIT_RULE_KEPT_NAME`, root 0600, one line: why) — today only when its
+  way out finds another run holding the instance, whose rule file it may be running by. The
+  census (`--questions`) writes no verdict: its file is install.sh's (`questions_undo`). The undo's own traps are armed before
   it clears the window's marker or forks, so a signal at any point is never silent. Its line follows
   what it found — "with <file> written", "with <file> unchanged", "before writing <file>" — and a
   write that failed (nothing of this run in rules.d, no restart) is nothing to undo: no restart.

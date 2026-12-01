@@ -259,9 +259,11 @@ describe('init dispatch (spec §2.3)', () => {
   });
 
   // review4 of 802b6157df: install.sh runs init as a child while its fapolicyd rule is staged and
-  // reads init's start from ONE sign — the hand-over mark in the stage (its cwd), removed by the
-  // entry before any init work (here: before the footgun guards refuse a hand start).
-  test("the entry takes install.sh's hand-over mark first thing on `init`, from a stage only; never on another verb", () => {
+  // reads ONE sign — the hand-over mark in the stage (its cwd). beta9 review4 S2 follow-up: the
+  // entry takes NOTHING; init takes it only once it can own the rule (run.ts, after the guards and
+  // INIT_BASE's ancestry: init_run.test.ts). An init ending earlier — a bad flag, the guards — leaves
+  // it, and install.sh undoes the rule itself.
+  test("the entry never takes install.sh's hand-over mark: a bad flag or a guard refusal leaves it; another verb too", () => {
     const root = scratchDir('cli_handover', { realpath: true });
     try {
       const stage = join(root, STAGE_DIR_NAME);
@@ -274,8 +276,11 @@ describe('init dispatch (spec §2.3)', () => {
         return Bun.spawnSync({ cmd: [process.execPath, cli, ...argv], cwd, env: { PATH: '/usr/bin:/bin' }, stdout: 'pipe', stderr: 'pipe' });
       };
       const refused = start(stage, 'init', 'test', '--dry-run');
-      expect(refused.exitCode).toBe(EXIT.REFUSED); // the guards refused — after the hand-over was taken
-      expect(existsSync(join(stage, INIT_HANDOVER_NAME))).toBe(false);
+      expect(refused.exitCode).toBe(EXIT.REFUSED); // the guards refused a hand start: init never owned the rule
+      expect(existsSync(join(stage, INIT_HANDOVER_NAME))).toBe(true);
+      const usage = start(stage, 'init', 'test', '--no-such-flag');
+      expect(usage.exitCode).toBe(EXIT.USAGE);
+      expect(existsSync(join(stage, INIT_HANDOVER_NAME))).toBe(true);
       start(elsewhere, 'init', 'test', '--dry-run');
       expect(existsSync(join(elsewhere, INIT_HANDOVER_NAME))).toBe(true); // not a stage: not ours
       start(stage, 'check', '--declaration', '/x');

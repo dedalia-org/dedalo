@@ -797,6 +797,8 @@ export interface Prompter {
    * #5: the paragraph stood above a question that was not asked). Absent: every question is asked.
    */
   keeps?(label: string, defaultValue: string | null): boolean;
+  /** A question is open on the terminal now: its Ctrl-C is the question's (stop_signals.ts). Absent: never. */
+  asking?(): boolean;
 }
 
 /* ── the I/O doors (init/host_io.ts, spec §2.2) ──────────────────────────────────────── */
@@ -864,6 +866,16 @@ export interface InitIo extends ProvisionIo {
    * working directory is gone fails any getcwd. Called once the footgun guards have judged it.
    */
   leaveWorkingDirectory(): void;
+  /**
+   * Takes install.sh's hand-over mark (handover.ts) from the working directory, when it is an
+   * install stage: init now owns the staged fapolicyd rule. Returns that stage when a mark was
+   * taken, else null. Called ONCE, by run.ts, right after the
+   * guards and INIT_BASE's ancestry passed (worldOfRun), before leaveWorkingDirectory. `say`: a
+   * mark that could not be removed.
+   */
+  takeHandover(say: (line: string) => void): string | null;
+  /** handover.ts writeRuleKept: init deliberately leaves the installer's rule, said in the stage `dir`. */
+  markRuleKept(dir: string, why: string, say: (line: string) => void): void;
   /**
    * A root-only file read FROM ITS END, newest line first, through the same door as readRootFile
    * (trusted ancestry or the pinned parent, O_NOFOLLOW, a regular file): each complete line is

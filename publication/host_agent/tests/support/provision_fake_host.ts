@@ -1355,6 +1355,19 @@ export class FakeInitHost extends FakeHost implements InitIo {
     return entry !== undefined && (entry.type !== 'dir' || entry.uid !== 0 || (entry.mode & 0o022) !== 0);
   }
 
+  /** InitIo.takeHandover: the mark removed from a stage cwd (handover.ts), as the real door does. */
+  takeHandover(_say: (line: string) => void): string | null {
+    this.calls.push('takeHandover');
+    if (this.cwd === null || this.cwd.split('/').at(-1) !== 'stage') return null;
+    return this.entries.delete(`${this.cwd}/init_handover`) ? this.cwd : null;
+  }
+
+  /** InitIo.markRuleKept: the verdict file in the stage (handover.ts writeRuleKept). */
+  markRuleKept(dir: string, why: string, _say: (line: string) => void): void {
+    this.calls.push(`markRuleKept ${dir}`);
+    this.seedFile(`${dir}/init_rule_kept`, `${why}\n`, 0o600);
+  }
+
   /** process.chdir('/') (InitIo.leaveWorkingDirectory). */
   leaveWorkingDirectory(): void {
     if (this.cwd !== null) this.cwd = '/';

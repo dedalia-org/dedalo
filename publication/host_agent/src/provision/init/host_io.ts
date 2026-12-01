@@ -52,6 +52,7 @@ import type { PathFacts, PinExpectation } from '../plan';
 import { ancestorsBelow, trustProblem } from '../plan';
 import type { BackwardRead, InitIo, OperatorFile } from './types';
 import { BINARY_READ_CAP_BYTES } from './types';
+import { takeInitHandover, writeRuleKept } from './handover';
 
 /** Suffix of every temp init writes. `removeInitTemp` refuses anything else. */
 export const INIT_TEMP_SUFFIX = '.dedalo-init.tmp';
@@ -513,6 +514,12 @@ export function initHostIo(exec: ProvisionExec, options: InitHostIoOptions = {})
     },
     leaveWorkingDirectory(): void {
       process.chdir('/');
+    },
+    takeHandover(say: (line: string) => void): string | null {
+      return takeInitHandover(process.cwd(), say);
+    },
+    markRuleKept(dir: string, why: string, say: (line: string) => void): void {
+      writeRuleKept(dir, why, say);
     },
     readRootFileOrWhy,
     readRootFileBackward(path: string, visit: (line: string) => boolean, budgetBytes: number, pin?: PinExpectation): BackwardRead | null {

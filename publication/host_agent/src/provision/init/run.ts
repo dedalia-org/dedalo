@@ -174,6 +174,8 @@ import { verifyAgent, verifyPortResult } from './verify';
 import { insertApacheReference, insertNginxReference, removeManualLines } from './web_edit';
 import type { WebTxnPorts } from './web_txn';
 import { editOperatorFile, seedNginxMap } from './web_txn';
+import type { StopSignalPort } from './stop_signals';
+import { armStopWithdrawal, processStopSignals } from './stop_signals';
 
 /* ── the world ───────────────────────────────────────────────────────────────────── */
 
@@ -205,6 +207,8 @@ export interface InitWorld extends InitPorts {
   readonly trustRoot: string;
   /** The random bytes a generated password is drawn from (default: node:crypto randomBytes; a gate fixes it). */
   readonly random?: (count: number) => Uint8Array;
+  /** The process's stop signals (stop_signals.ts; default: the process's own). A gate passes a fake. */
+  readonly signals?: StopSignalPort;
 }
 
 export interface InitDeps {
@@ -1930,6 +1934,13 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
   // the plan derives a layout): what a failure that ends the run says last (failureExit).
   let rerunOfRun: (() => string) | null = null;
   let agentDirOfRun: string | null = null;
+  // install.sh's stage whose hand-over mark this run took (handover.ts), or null: where a rule this
+  // run deliberately leaves is said (INIT_RULE_KEPT_NAME); and the stop-signal withdrawal's disarm.
+  let handoverDir: string | null = null;
+  let disarmStop: () => void = () => {};
+  const keepRule = (why: string): void => {
+    if (handoverDir !== null && worldOfRun !== null) worldOfRun.io.markRuleKept(handoverDir, why, line => sinks.err(line));
+  };
   try {
     const world = deps.world();
     // 1. The footgun guards, before any other work.
@@ -1940,6 +1951,14 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     const ancestry = judgeAncestors(`the guided install's state directory '${world.initBase}'`, join(world.initBase, args.instance), world.trustRoot, p => world.fs.lstat(p), world.root.uid, new Set());
     if (ancestry.length > 0) throw refuse('refused.trust', ...ancestry.map(line => `provision init: ${line}`));
     worldOfRun = world;
+    // From here the way out withdraws the guided install's rule (withdrawAtTheEnd): take
+    // install.sh's hand-over mark NOW, never before (handover.ts) — every earlier exit leaves it,
+    // and install.sh undoes. Still in the stage: before leaving it.
+    handoverDir = world.io.takeHandover(line => sinks.err(line));
+    // …and from the same moment a stop signal (TERM, HUP, INT outside a question) withdraws the
+    // rule before the process ends as that signal (stop_signals.ts, beta9 review5 S2): the default
+    // disposition skipped this `finally`.
+    disarmStop = armStopWithdrawal(world.signals ?? processStopSignals, () => withdrawAtTheEnd(worldOfRun, converged, args.questions, args.instance, sinks, lock, keepRule), () => world.prompter.asking?.() === true);
     // The working directory is install.sh's stage, which a converging run REMOVES (cleanupAfterSuccess)
     // before its last screen: from then on process.cwd() throws and every child inherits a removed
     // directory (C10 S2/S3 F1 — the pinned read failed there, silently). The guards have judged it;
@@ -2221,7 +2240,8 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     // already (endConverged). LAST: this process may be that Bun. A run without the lock (a dry
     // run) leaves it: a run that holds the lock may be using it. The census (--questions) never
     // touches it: install.sh puts it back as it was (questions_undo).
-    withdrawAtTheEnd(worldOfRun, converged, args.questions, args.instance, sinks, lock);
+    disarmStop();
+    withdrawAtTheEnd(worldOfRun, converged, args.questions, args.instance, sinks, lock, keepRule);
     lock?.release();
   }
 }
@@ -2474,7 +2494,7 @@ function printUndo(sinks: Sinks, undo: readonly string[]): void {
  * admit), install.sh put it there for this run and puts it back as it was however the run ends
  * (questions_undo); a file a dead run left is the next real run's.
  */
-function withdrawAtTheEnd(world: InitWorld | null, converged: boolean, census: boolean, instance: string, sinks: Sinks, lock: LockHandle | null): void {
+function withdrawAtTheEnd(world: InitWorld | null, converged: boolean, census: boolean, instance: string, sinks: Sinks, lock: LockHandle | null, keep: (why: string) => void = () => {}): void {
   if (world === null || converged) return; // no host known yet, or a converged run (endConverged withdrew it)
   if (census) return; // --questions writes nothing: install.sh restores the file (questions_undo)
   if (lock !== null) {
@@ -2486,7 +2506,10 @@ function withdrawAtTheEnd(world: InitWorld | null, converged: boolean, census: b
   try {
     taken = acquireInstanceLockSync(instance, 'ex', { base: world.initBase, io: world.lock, verb: 'init', uid: world.root.uid, gid: world.root.gid, waitMs: 0 });
   } catch {
-    return; // another run holds the instance: the file may be what it runs by
+    // Another run holds the instance: the file may be what it runs by. Kept DELIBERATELY — said to
+    // install.sh in its stage (INIT_RULE_KEPT_NAME), never left for it to infer.
+    keep(`another run of init holds the instance '${instance}': its rule file may be what that run runs by`);
+    return;
   }
   try {
     withdrawInstallerRulesOnTheWayOut(world, instance, sinks, false);

@@ -712,33 +712,10 @@ export function run(argv: readonly string[], options: RunOptions = {}): number {
   }
 }
 
-/**
- * deploy/install.sh's hand-over mark (its INIT_HANDOVER_NAME): while a fapolicyd rule of the
- * install is staged, install.sh runs init as a child from the stage (its cwd) and writes this file
- * first. Removing it is init's FIRST act — the one sign install.sh reads that init started and took
- * the rule over (init removes it when its run ends); a mark still there means init never started
- * and install.sh undoes the rule itself. Never guessed from an exit status (review 802b6157df).
- */
-export const INIT_HANDOVER_NAME = 'init_handover';
-
-/**
- * Take the hand-over: remove the mark in `dir` when `dir` is an install stage (install.sh runs
- * init from there — nowhere else is a file of that name ours) and the mark is there; any other
- * failure is said, never thrown.
- */
-export function takeInitHandover(dir: string, say: (line: string) => void = line => process.stderr.write(`${line}\n`)): void {
-  if (basename(dir) !== STAGE_DIR_NAME) return;
-  try {
-    unlinkSync(join(dir, INIT_HANDOVER_NAME));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
-    say(`provision init: cannot remove the hand-over mark ${join(dir, INIT_HANDOVER_NAME)}: ${error instanceof Error ? error.message : String(error)}`);
-  }
-}
+// The hand-over mark: taken by init itself once it can own the rule (init/handover.ts), never here.
+export { INIT_HANDOVER_NAME, INIT_RULE_KEPT_NAME, takeInitHandover } from './init/handover';
 
 if (import.meta.main) {
   const argv = process.argv.slice(2);
-  // init's earliest entry, before any init work: the hand-over from install.sh's staged window
-  if (argv[0] === INIT_VERB) takeInitHandover(process.cwd());
   process.exit(argv[0] === INIT_VERB ? await runInit(argv.slice(1)) : run(argv));
 }

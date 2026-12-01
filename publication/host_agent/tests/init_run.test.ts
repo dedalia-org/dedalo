@@ -9,6 +9,7 @@
  * hooks on the fake exec (a configtest that fails, a master that dies on reload).
  */
 
+import { FakeStopSignals } from './support/fake_stop_signals';
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -470,6 +471,8 @@ function makeWorld(options: WorldOptions = {}): World {
     initBase: INIT,
     root: { uid: 0, gid: 0 },
     trustRoot: '/',
+    // Never the test process's own signals: a gate delivers them (stop_signals.ts).
+    signals: new FakeStopSignals(),
   };
   (w as { world: InitWorld }).world = world;
   return w;
@@ -2514,6 +2517,128 @@ describe('the kit install.sh was given: offered for removal once the install con
         expect(w.host.calls.filter(call => /lock|removeOperatorFile|fagenrules/.test(call)), id).toEqual([]);
         expect(w.host.lockIo.calls, id).toEqual([]); // the lock door: no mkdir, no open, no owner record
       }
+    });
+
+    // beta9 review4 S2 follow-up: install.sh decides by its hand-over mark (<stage>/init_handover).
+    // Taken at the CLI entry, an init that then ended at USAGE, with no world, at a footgun guard
+    // or at INIT_BASE's ancestry left the staged rule, said by nothing. init takes it only once it
+    // can own the rule (worldOfRun): every earlier exit leaves it, and install.sh undoes.
+    test('the hand-over mark: every exit before the run owns the rule leaves it; a run past the guards takes it', async () => {
+      const MARK = `${STAGE}/init_handover`;
+      const marked = (w: World): World => { w.host.seedFile(MARK, '', 0o600); return w; };
+      const leaves = async (label: string, w: World, argv: readonly string[], code: number, said: string, world: boolean = true) => {
+        w.host.cwd = w.world.cwd;
+        const ran = world ? await init(w, argv) : await runInit(argv, { out: line => w.out.push(line), err: line => w.err.push(line) });
+        expect(ran, label).toBe(code);
+        expect(w.err.join('\n'), label).toContain(said); // refused for THIS reason, not another
+        expect(w.host.lstat(MARK), label).not.toBeNull();
+        expect(w.host.calls, label).not.toContain('takeHandover');
+      };
+      expect(staged().world.cwd).toBe(STAGE); // the subject: init runs in the stage
+      await leaves('bad flag', marked(staged()), ['test', '--no-such-flag'], EXIT.USAGE, '--no-such-flag');
+      await leaves('unknown --decide', marked(staged()), ['test', '--decide', 'no.such=act'], EXIT.USAGE, '--decide no.such: no such item');
+      await leaves('no world', marked(staged()), ['test'], EXIT.USAGE, 'no host to act on', false);
+      const footgun = marked(staged());
+      footgun.proc.set('/proc/self/environ', 'PATH=/usr/bin\0BUN_OPTIONS=--preload x\0');
+      await leaves('footgun guard', footgun, [...firstRun(footgun, DRAFT), '--dry-run'], EXIT.REFUSED, 'BUN_OPTIONS');
+      // INIT_BASE's chain alone fails: the Bun, the code and the stage (the cwd) elsewhere, trusted
+      const trust = staged();
+      const away = trust.world as { -readonly [K in keyof InitWorld]: InitWorld[K] };
+      away.execPath = '/opt/run/bun';
+      away.codeDir = '/opt/run/init';
+      away.cwd = '/opt/run/stage';
+      trust.host.seedFile('/opt/run/bun', '', 0o755);
+      trust.host.seedDir('/opt/run/init');
+      trust.host.seedDir('/opt/run/stage');
+      trust.host.seedFile('/opt/run/stage/init_handover', '', 0o600);
+      trust.proc.set('/proc/self/cmdline', '/opt/run/bun\0--no-env-file\0--no-install\0--config=/opt/run/stage/empty.bunfig.toml\0cli.ts\0init\0test\0');
+      trust.host.entries.set('/var/lib', { type: 'dir', uid: 1000, gid: 1000, mode: 0o755, body: '' });
+      trust.host.cwd = trust.world.cwd;
+      expect(await init(trust, [...firstRun(trust, DRAFT), '--dry-run'])).toBe(EXIT.REFUSED);
+      expect(trust.err.join('\n')).toContain("above the guided install's state directory");
+      expect(trust.host.lstat('/opt/run/stage/init_handover')).not.toBeNull();
+      expect(trust.host.calls).not.toContain('takeHandover');
+      // past the guards: taken, before the run leaves the stage
+      const owned = marked(staged());
+      await init(owned, [...firstRun(owned, DRAFT), '--dry-run']);
+      expect(owned.host.lstat(MARK)).toBeNull();
+      expect(owned.host.calls).toContain('takeHandover');
+    });
+
+    // beta9 review5 S2: once init took the mark, a TERM (scope stop, group kill), a HUP (the ssh
+    // session dropped) or a SIGINT outside a question killed it with the default disposition — no
+    // `finally`, the rule left in rules.d, said by nothing. From the take on, each withdraws the
+    // rule, then the process ends AS that signal (re-raised once nothing else listens).
+    const signalsOf = (w: World): FakeStopSignals => w.world.signals as FakeStopSignals;
+    /** A real run that receives `signal` at its Apply confirmation; `asking`: the question owns Ctrl-C. */
+    const stoppedAtApply = (w: World, signal: 'SIGTERM' | 'SIGHUP' | 'SIGINT', asking = false) => {
+      const seen = { ruleAtDelivery: null as string | null, raisedAfter: [] as string[] };
+      w.prompter = {
+        ...scriptedPrompter(operator(w)),
+        asking: () => asking,
+        confirm: async () => {
+          signalsOf(w).deliver(signal);
+          seen.ruleAtDelivery = w.host.lstat(INIT_RULES) === null ? null : 'there';
+          signalsOf(w).runLater();
+          seen.raisedAfter = [...signalsOf(w).raised];
+          return false;
+        },
+      } as World['prompter'];
+      return seen;
+    };
+    for (const signal of ['SIGTERM', 'SIGHUP', 'SIGINT'] as const) {
+      test(`${signal} after the take (not at a question): the rule withdrawn at once, the signal raised again — the process ends as ${signal}`, async () => {
+        const w = staged();
+        w.host.seedFile(`${STAGE}/init_handover`, '', 0o600);
+        const seen = stoppedAtApply(w, signal);
+        await init(w, firstRun(w, DRAFT));
+        expect(seen.ruleAtDelivery).toBeNull(); // withdrawn in the handler, before the default disposition
+        expect(seen.raisedAfter).toEqual([signal]);
+        expect(w.host.lstat(`${STAGE}/init_handover`)).toBeNull();
+        expect(signalsOf(w).armed()).toBe(0); // disarmed: the re-raise meets the default disposition
+      });
+    }
+    test('SIGINT while a question is open is the question\'s: not withdrawn by the handler, not raised (its Ctrl-C ends the run through `finally`)', async () => {
+      const w = staged();
+      const seen = stoppedAtApply(w, 'SIGINT', true);
+      await init(w, firstRun(w, DRAFT));
+      expect(seen.ruleAtDelivery).toBe('there');
+      expect(seen.raisedAfter).toEqual([]);
+      expect(w.host.lstat(INIT_RULES)).toBeNull(); // the run's own way out withdrew it
+      expect(signalsOf(w).armed()).toBe(0);
+    });
+    test('no handler before the take: a run refused by the guards arms nothing', async () => {
+      const w = staged();
+      w.proc.set('/proc/self/environ', 'PATH=/usr/bin\0BUN_OPTIONS=--preload x\0');
+      let armedDuring = -1;
+      const port = signalsOf(w);
+      const on = port.on.bind(port);
+      port.on = (signal, listener) => { armedDuring = 1; on(signal, listener); };
+      expect(await init(w, [...firstRun(w, DRAFT), '--dry-run'])).toBe(EXIT.REFUSED);
+      expect(armedDuring).toBe(-1);
+    });
+    // The one rule init KEEPS on purpose — another run holds the instance — is said to install.sh in
+    // the stage it took the mark from (`init_rule_kept`), never inferred.
+    test('a run that took the mark and finds another run holding the instance writes init_rule_kept in the stage, with why', async () => {
+      const w = staged();
+      w.host.seedFile(`${STAGE}/init_handover`, '', 0o600);
+      const holder = acquireInstanceLockSync('test', 'ex', { base: w.world.initBase, io: w.world.lock, verb: 'init', uid: w.world.root.uid, gid: w.world.root.gid });
+      try {
+        await init(w, [...firstRun(w, DRAFT), '--dry-run']);
+      } finally {
+        holder.release();
+      }
+      expect(w.host.body(INIT_RULES)).toBe(INIT_RULES_TEXT);
+      expect(w.host.body(`${STAGE}/init_rule_kept`)).toBe("another run of init holds the instance 'test': its rule file may be what that run runs by\n");
+      // without a mark taken (not under install.sh's window), nothing is written
+      const bare = staged();
+      const other = acquireInstanceLockSync('test', 'ex', { base: bare.world.initBase, io: bare.world.lock, verb: 'init', uid: 0, gid: 0 });
+      try {
+        await init(bare, [...firstRun(bare, DRAFT), '--dry-run']);
+      } finally {
+        other.release();
+      }
+      expect(bare.host.lstat(`${STAGE}/init_rule_kept`)).toBeNull();
     });
 
     // Review 11 S2 #1: the dry run's own withdrawal (no lock held → taken for that alone, without
