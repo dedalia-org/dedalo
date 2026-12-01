@@ -1,5 +1,5 @@
 {
-	"inputs_digest": "ce69971ddcceac5ffa0aedd877740b71407528aec5e1390b78e22617a2702c74",
+	"inputs_digest": "9d78f402497ed64f86c440eaee9478f4b1f6a346cbe7a095885b45336e032eee",
 	"hosts": [
 		{
 			"os": "el10",
@@ -7,8 +7,8 @@
 			"version": "10.2",
 			"kernel": "6.12.0-211.7.3.el10_2.aarch64",
 			"selinux": "enforcing",
-			"sha": "1d0ee521315f66f7e74f05dc0fcf6b811db17db4",
-			"at": "2026-11-25T23:34:14.890Z",
+			"sha": "90dbbe0a2552427a6b96f6505d1b639797b3a1fd",
+			"at": "2026-12-01T16:26:34.440Z",
 			"measured": {
 				"booleans": {
 					"httpd_can_network_relay": {
@@ -44,7 +44,6 @@
 						"[Service] StandardOutput=",
 						"[Service] StandardError=",
 						"[Service] SyslogIdentifier=",
-						"[Service] ReadWritePaths=",
 						"[Unit] Documentation=",
 						"[Unit] AssertPathIsDirectory=",
 						"[Unit] AssertFileIsExecutable=",
@@ -66,7 +65,8 @@
 						"[Service] SupplementaryGroups=",
 						"[Service] RuntimeDirectory=",
 						"[Service] RuntimeDirectoryMode=",
-						"[Service] LoadCredential="
+						"[Service] LoadCredential=",
+						"[Service] ReadWritePaths="
 					]
 				},
 				"home_traverse_type": "home_root_t",
@@ -87,6 +87,7 @@
 				"home-v2-migration",
 				"kill-resume",
 				"kit-install",
+				"last-screen-after-first-use",
 				"mixed-version-map",
 				"network-media",
 				"nginx-host-map",
@@ -101,18 +102,18 @@
 			],
 			"skipped": [],
 			"legs_inputs": {
-				"publication/host_agent/src/audit_actions.ts": "1ff63f7142d4030e451b4565e1e10850bca5acf1815670dd773c753a2babfea3",
-				"publication/host_agent/src/media/copy.ts": "abbf805cedcbfa0d68900713cddedd048a1f205fc8195aa3f4ba6d1b2244d570",
+				"publication/host_agent/src/audit_actions.ts": "e58effbf7aced7f4255fa38f664c98e856f598e37fd78ae96336fca37c0963c5",
+				"publication/host_agent/src/media/copy.ts": "7cc1df60ce1066265a18c5419497b323cb235a2f9d0531b6d0013ba410c0350b",
 				"publication/host_agent/src/media/fs_modes.ts": "9e7ae681d4c58317501b183ba4a5014c30ce3f152f7243548d51b145e69dc0e9",
-				"publication/host_agent/src/media/probe.ts": "b9720f713357f010ef0533953363c53023ae925424444440e6561d45b92b443d",
+				"publication/host_agent/src/media/probe.ts": "3c85dcbabc119cd20c319ac8e31c49eb1445c7b71bc8e2a76d629cf162f1f3a8",
 				"publication/host_agent/src/media/repair.ts": "652fc79a3519bfdab9a4f38445e598b5a3873dc79d7cc3d04a1fd509a60ccc89",
 				"publication/host_agent/src/media/sha_index.ts": "1394654dee5818731dd23bd81c7941b903e48a2f12661ffd32667e92175585d7",
-				"scripts/publication_host_init_drill.ts": "a22bc9a2a5eccbfaad6308a21a5bdea79382f10161d6bd734dcee8e8e8eed808",
-				"src/core/media/protection.ts": "3ea410673e31c4ca44498349de8acc47ce7d7cbad140aa42e2535d5d3c58e180",
+				"scripts/publication_host_init_drill.ts": "409edc1cb083c14b8face804da7ea708353f6734ce874324fc4b4acba80b06a4",
+				"src/core/media/protection.ts": "49115574f917ecbcb4169b8b6ec600f668953a8967c316ed0355b046df417353",
 				"src/core/media/publication_host_rules.ts": "e643d340e01844df85ecf912441985dbc1ba1c70448d8d6ee0f3b159ebd2aaab",
 				"src/core/publication_host/rules.ts": "2d670b39f91a92151ca072ce54d0e775c468cf21463113ec3155a3f02ae5295d"
 			},
-			"legs_digest": "1f38ade2c5677b880d8f7a1cb861cf01acb0a2d907929fac99e76dc043a46a7c",
+			"legs_digest": "44f167c4666572e4aa96bb73640ae840eaf41cbd4617ba8bb30d1650a494288c",
 			"tree_dirty": false
 		},
 		{
@@ -121,8 +122,8 @@
 			"version": "9.8",
 			"kernel": "5.14.0-687.5.3.el9_8.aarch64",
 			"selinux": "enforcing",
-			"sha": "1d0ee521315f66f7e74f05dc0fcf6b811db17db4",
-			"at": "2026-11-25T23:44:19.799Z",
+			"sha": "90dbbe0a2552427a6b96f6505d1b639797b3a1fd",
+			"at": "2026-12-01T16:24:51.788Z",
 			"measured": {
 				"booleans": {
 					"httpd_can_network_relay": {
@@ -158,7 +159,6 @@
 						"[Service] StandardOutput=",
 						"[Service] StandardError=",
 						"[Service] SyslogIdentifier=",
-						"[Service] ReadWritePaths=",
 						"[Unit] Documentation=",
 						"[Unit] AssertPathIsDirectory=",
 						"[Unit] AssertFileIsExecutable=",
@@ -180,7 +180,8 @@
 						"[Service] SupplementaryGroups=",
 						"[Service] RuntimeDirectory=",
 						"[Service] RuntimeDirectoryMode=",
-						"[Service] LoadCredential="
+						"[Service] LoadCredential=",
+						"[Service] ReadWritePaths="
 					]
 				},
 				"home_traverse_type": "home_root_t",
@@ -201,6 +202,7 @@
 				"home-v2-migration",
 				"kill-resume",
 				"kit-install",
+				"last-screen-after-first-use",
 				"mixed-version-map",
 				"network-media",
 				"nginx-host-map",
@@ -215,18 +217,18 @@
 			],
 			"skipped": [],
 			"legs_inputs": {
-				"publication/host_agent/src/audit_actions.ts": "1ff63f7142d4030e451b4565e1e10850bca5acf1815670dd773c753a2babfea3",
-				"publication/host_agent/src/media/copy.ts": "abbf805cedcbfa0d68900713cddedd048a1f205fc8195aa3f4ba6d1b2244d570",
+				"publication/host_agent/src/audit_actions.ts": "e58effbf7aced7f4255fa38f664c98e856f598e37fd78ae96336fca37c0963c5",
+				"publication/host_agent/src/media/copy.ts": "7cc1df60ce1066265a18c5419497b323cb235a2f9d0531b6d0013ba410c0350b",
 				"publication/host_agent/src/media/fs_modes.ts": "9e7ae681d4c58317501b183ba4a5014c30ce3f152f7243548d51b145e69dc0e9",
-				"publication/host_agent/src/media/probe.ts": "b9720f713357f010ef0533953363c53023ae925424444440e6561d45b92b443d",
+				"publication/host_agent/src/media/probe.ts": "3c85dcbabc119cd20c319ac8e31c49eb1445c7b71bc8e2a76d629cf162f1f3a8",
 				"publication/host_agent/src/media/repair.ts": "652fc79a3519bfdab9a4f38445e598b5a3873dc79d7cc3d04a1fd509a60ccc89",
 				"publication/host_agent/src/media/sha_index.ts": "1394654dee5818731dd23bd81c7941b903e48a2f12661ffd32667e92175585d7",
-				"scripts/publication_host_init_drill.ts": "a22bc9a2a5eccbfaad6308a21a5bdea79382f10161d6bd734dcee8e8e8eed808",
-				"src/core/media/protection.ts": "3ea410673e31c4ca44498349de8acc47ce7d7cbad140aa42e2535d5d3c58e180",
+				"scripts/publication_host_init_drill.ts": "409edc1cb083c14b8face804da7ea708353f6734ce874324fc4b4acba80b06a4",
+				"src/core/media/protection.ts": "49115574f917ecbcb4169b8b6ec600f668953a8967c316ed0355b046df417353",
 				"src/core/media/publication_host_rules.ts": "e643d340e01844df85ecf912441985dbc1ba1c70448d8d6ee0f3b159ebd2aaab",
 				"src/core/publication_host/rules.ts": "2d670b39f91a92151ca072ce54d0e775c468cf21463113ec3155a3f02ae5295d"
 			},
-			"legs_digest": "1f38ade2c5677b880d8f7a1cb861cf01acb0a2d907929fac99e76dc043a46a7c",
+			"legs_digest": "44f167c4666572e4aa96bb73640ae840eaf41cbd4617ba8bb30d1650a494288c",
 			"tree_dirty": false
 		}
 	]
