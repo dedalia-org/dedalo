@@ -105,6 +105,11 @@ const LEDGERED_NAMES: Record<string, { names: Readonly<Record<string, number>>; 
 			reason:
 				'Prose in media-folder `reason`/`consumer` strings and one warning: they name the tool that writes into the folder the installer provisions. Descriptive only; no branch.',
 		},
+		'src/core/install/runtime_paths.ts': {
+			names: { tool_export: 1 },
+			reason:
+				'The writable-roots census (RCX-186) entry for DEDALO_EXPORT_ARTIFACTS_DIR names its consumer (`consumer` string, required by runtime_paths_census_tripwire): the tool that writes there. Descriptive only; no branch. Clears when a ToolServerModule can contribute its own writable root to the census.',
+		},
 		'src/core/media/ontology_path.ts': {
 			names: { tool_export: 1 },
 			reason:
