@@ -60,13 +60,14 @@
  *     write_door_native (the door's level-1 grant).
  */
 
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, mock, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TOOL_REGISTRY } from '../../src/ai/mcp/registry.ts';
 import { listRegisteredActions } from '../../src/core/api/dispatch.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { internalPathReadScope, readPathValues } from '../../src/core/identify/path_read.ts';
+import * as realResolver from '../../src/core/ontology/resolver.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import {
 	authorizeComponentRead,
@@ -340,6 +341,8 @@ describe('E — the door predicate, no database', () => {
 		const scope = {
 			principal,
 			door: 'gate',
+			// The section itself is granted (the pair's first leg); a1 is the one
+			// component the caller may read.
 			grant: async (_p: Principal, s: string) => {
 				asked.push(s);
 				return 3;
@@ -366,6 +369,26 @@ describe('E — the door predicate, no database', () => {
 	});
 
 	test('projectAuthorizedColumns keeps EXACTLY the granted keys; a null column stays null, an emptied one is {}', async () => {
+		// The projection ends in the secret-value redaction (RCX-134, security/secret_value.ts), which
+		// asks the ONTOLOGY each key's model — a database read this no-database leg (run in the
+		// hermetic tier) cannot make. The keys here are synthetic: their model is answered as
+		// "none" (not secret) for this leg only, the real resolver restored after. The redaction
+		// itself is gated on the suite DB by secret_value_never_raw_native.
+		const SYNTHETIC = new Set(['a1', 'b1', 'c1']);
+		const REAL_RESOLVER = { ...realResolver };
+		mock.module('../../src/core/ontology/resolver.ts', () => ({
+			...REAL_RESOLVER,
+			getModelByTipo: async (tipo: string) =>
+				SYNTHETIC.has(tipo) ? null : REAL_RESOLVER.getModelByTipo(tipo),
+		}));
+		try {
+			await projectionLegs();
+		} finally {
+			mock.module('../../src/core/ontology/resolver.ts', () => REAL_RESOLVER);
+		}
+	});
+
+	async function projectionLegs(): Promise<void> {
 		const columns = {
 			string: { a1: ['keep'], b1: ['drop'] },
 			relation: { b1: [{ section_tipo: 'x', section_id: 1 }] },
@@ -375,8 +398,6 @@ describe('E — the door predicate, no database', () => {
 		const scope = {
 			principal,
 			door: 'gate',
-			// The section itself is granted (the pair's first leg); a1 is the one
-			// component the caller may read.
 			grant: async (_p: Principal, _s: string, componentTipo: string) =>
 				componentTipo === 'a1' || componentTipo === 'test3' ? 1 : 0,
 		};
@@ -401,7 +422,7 @@ describe('E — the door predicate, no database', () => {
 				columns,
 			),
 		).toEqual(columns);
-	});
+	}
 });
 
 describe('F — the human read’s write side goes through ONE grant', () => {

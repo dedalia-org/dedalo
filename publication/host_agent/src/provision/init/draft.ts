@@ -35,25 +35,25 @@ import type {
 } from '../layout';
 import {
   ABSOLUTE_PATH_PATTERN,
+  dedicatedEngineGroup,
+  derive,
+  ENGINE_GROUP_SUFFIX,
   FORBIDDEN_HOMES,
   FORBIDDEN_V1_USERS,
+  familyOfFlavor,
+  fpmLayout,
   HOME_LAYOUT_NAMES,
   HOME_RELOCATED_NAMES,
+  inferLayout,
   LayoutError,
+  layoutPaths,
   UNIT_NAME_PATTERN,
   UNIX_NAME_PATTERN,
   V1_PHP_FLOOR,
-  derive,
-  fpmLayout,
-  inferLayout,
-  layoutPaths,
-  dedicatedEngineGroup,
-  ENGINE_GROUP_SUFFIX,
-  familyOfFlavor,
   webLogBase,
 } from '../layout';
 import { labelScope } from '../selinux';
-import { databaseNamesProblem, VALUE_GRAMMARS } from './api_config';
+import { ApiConfigRefused, checkValue, databaseNamesProblem, VALUE_GRAMMARS } from './api_config';
 import { BY_HAND, BY_HAND_ONLY_STOP, SOCKET_GROUP_WHY } from './item_text';
 import { unitOptionId, workUnitLabel } from './pair';
 import { groupHolders } from './parse/accounts';
@@ -71,6 +71,23 @@ export { isNetworkFs, mountOf, sandboxHides, unitOptionId };
  * PHP anywhere) or `v1_and_v2` (the legacy Publication API v1 too, for a v6-era website).
  */
 export type DraftApis = 'v2_only' | 'v1_and_v2';
+
+/**
+ * The name proposed when the draft names no database (Enter takes it): `web_<entity>` — a work
+ * system that publishes nowhere yet has no name to give, so this one is new (C7 S3 F6: the
+ * question pointed at publication targets that did not exist). Null when the entity gives no name
+ * inside the database grammar. HERE, beside DEFAULTS, because the engine's maintenance panel
+ * proposes the same name for a draft (src/core/publication_host/drafts.ts) — one rule, and the
+ * engine never reaches init's interactive question module (api_ask.ts) for it.
+ */
+export function proposedDatabase(entity: string): string | null {
+	try {
+		return checkValue('the database', 'db', `web_${entity}`);
+	} catch (error) {
+		if (error instanceof ApiConfigRefused) return null;
+		throw error;
+	}
+}
 
 /** Does this draft serve v1? `apis` when given, else the draft's own `v1` block (a declaration's rule). */
 export function draftServesV1(draft: Pick<DraftDeclaration, 'apis' | 'v1'>): boolean {

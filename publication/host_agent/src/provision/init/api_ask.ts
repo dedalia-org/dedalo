@@ -52,7 +52,7 @@ import {
 	sameAccountFact,
 } from './api_questions';
 import { MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_HOST, MARIADB_TCP_PORT } from './constants';
-import type { DraftDatabases } from './draft';
+import { type DraftDatabases, proposedDatabase } from './draft';
 import type { SocketState } from './mariadb_prerequisite';
 import type { Prompter } from './types';
 
@@ -235,21 +235,6 @@ function namesOf(typed: string): string[] {
 async function v2Names(ask: Asker, need: ApiNeed): Promise<string[]> {
 	if (need.databases?.v2 !== undefined) return [...need.databases.v2];
 	return namesOf(await ask.visible(API_QUESTIONS.v2.names, proposedDatabase(need.entity)));
-}
-
-/**
- * The name proposed when the draft names no database (Enter takes it): `web_<entity>` — a work
- * system that publishes nowhere yet has no name to give, so this one is new (C7 S3 F6: the
- * question pointed at publication targets that did not exist). Null when the entity gives no name
- * inside the database grammar.
- */
-export function proposedDatabase(entity: string): string | null {
-	try {
-		return checkValue('the database', 'db', `web_${entity}`);
-	} catch (error) {
-		if (error instanceof ApiConfigRefused) return null;
-		throw error;
-	}
 }
 
 async function v1Database(

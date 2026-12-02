@@ -10,7 +10,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { ApiNeed } from '../src/provision/init/api_ask';
-import { askApiValues, NO_SOCKET, proposedAccount, proposedDatabase } from '../src/provision/init/api_ask';
+import { askApiValues, NO_SOCKET, proposedAccount } from '../src/provision/init/api_ask';
 import {
 	ApiConfigRefused,
 	accountHostPart,
@@ -31,6 +31,7 @@ import {
 	SECRET_PROMPTS,
 	sameAccountFact,
 } from '../src/provision/init/api_questions';
+import { proposedDatabase } from '../src/provision/init/draft';
 import {
 	DRAFT_KEPT_ITEM,
 	keptDetail,

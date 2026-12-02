@@ -216,8 +216,10 @@ function isLinted(directory: string, configPath: string = CONFIG): boolean {
 		// `var` (style/noVar) and `debugger` (suspicious/noDebugger) are both
 		// recommended-preset rules this repo declares explicitly.
 		writeFileSync(probe, 'var zzProbe = 1;\ndebugger;\nexport default zzProbe;\n');
-		// The repo's own biome (bunx from the mirror would resolve another one).
-		const run = Bun.spawnSync([BIOME, 'lint', `--config-path=${mirror}`, probe], {
+		// The repo's own biome (bunx from the mirror would resolve another one), run BY BUN:
+		// node_modules/.bin/biome is a `#!/usr/bin/env node` shim and the CI image has no node —
+		// spawned bare it died ENOENT there, every probe read "not linted".
+		const run = Bun.spawnSync([process.execPath, BIOME, 'lint', `--config-path=${mirror}`, probe], {
 			cwd: mirror,
 			stdout: 'pipe',
 			stderr: 'pipe',

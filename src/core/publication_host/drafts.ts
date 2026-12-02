@@ -46,7 +46,6 @@
 
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
-import { proposedDatabase } from '../../../publication/host_agent/src/provision/init/api_ask.ts';
 import {
 	DEFAULTS,
 	type DraftDeclaration,
@@ -55,6 +54,7 @@ import {
 	draftEntityProblem,
 	draftServesV1,
 	draftWorkProblem,
+	proposedDatabase,
 } from '../../../publication/host_agent/src/provision/init/draft.ts';
 import {
 	type AgentLayout,

@@ -25,7 +25,7 @@
  *   - publicationTargetDatabases reading the configured domain instead of the named one → (1) red.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { proposedDatabase } from '../../publication/host_agent/src/provision/init/api_ask.ts';
+import { proposedDatabase } from '../../publication/host_agent/src/provision/init/draft.ts';
 import { parseDraft } from '../../publication/host_agent/src/provision/init/draft_schema.ts';
 import {
 	createSetupActions,

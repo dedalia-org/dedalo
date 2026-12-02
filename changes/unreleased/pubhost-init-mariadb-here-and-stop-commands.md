@@ -8,7 +8,7 @@ On a server that `provision init` had already installed, a stopped or missing Ma
 a later run even when that MariaDB was not the one the APIs use. init now stops only when the
 APIs' configuration reads MariaDB on this server, in one of two ways:
 
-- through the distribution's own socket file, or, for API v1, through `localhost`, which PHP reads
+- through the distribution's own socket file, or, for API v1, through `localhost`, which API v1 reads
   as that socket;
 - through an address of this machine, while a local MariaDB service is installed but stopped.
 
