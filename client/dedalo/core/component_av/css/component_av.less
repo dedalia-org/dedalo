@@ -42,6 +42,35 @@
 		}
 	}
 
+	// A BUILD IS PRODUCING THIS COMPONENT'S FILE (view_default_edit_av.js
+	// render_running_build): the shared readout (layout/job_progress.less) over the
+	// placeholder, which is not clickable meanwhile. Placed against the wrapper,
+	// as the quality selector is, so the media box keeps its own layout.
+	.media_build_progress {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 2.5rem;
+		display: flex;
+		justify-content: center;
+		pointer-events: none;
+		z-index: 1;
+
+		.job_progress {
+			font-size: 0.95rem;
+			gap: 0.4rem;
+			padding: 0.6rem 1.25rem;
+			border-radius: var(--radius-md);
+			background-color: var(--bg_surface);
+			box-shadow: var(--shadow-2);
+
+			.job_progress_track {
+				width: min(18rem, 60vw);
+				height: 4px;
+			}
+		}
+	}
+
 	&.search {
 
 		>.content_data {

@@ -174,7 +174,8 @@ const BANK = {
 		// 2026-10-29: 266 — tool_common dead .node_info_save_msg styles removed (52d85b3dc2).
 		// 2026-10-31: 265 — measured at 71770c7462 (the CSS landed since 9154be154b, row box stages 4/5 among it, net one site fewer).
 		// 2026-11-10: 264 — measured at 480df63561 (net one site fewer).
-		paint_literals: 264,
+		// 2026-12-01: 262 — tool_upload's fixed green/red status colours became --color_success/--color_danger.
+		paint_literals: 262,
 	},
 	js: {
 		has_token: 27,

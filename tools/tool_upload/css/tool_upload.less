@@ -31,15 +31,26 @@
 			position: relative;
 			padding-bottom: 1rem;
 
-			// response_msg
+			// response_msg (theme tokens: fixed green/red were unreadable in dark)
 			.info {
 
 				&.success {
-					color: green;
+					color: var(--color_success);
 				}
 				&.failed {
-					color: red;
+					color: var(--color_danger);
 				}
+				// imported, but some derivatives failed (the lines below say which)
+				&.warning {
+					color: var(--color_warning);
+				}
+			}
+
+			// a derivative that could not be built: the upload stands, the reason must read
+			.process_file_error {
+				color: var(--color_danger);
+				margin-top: 0.5rem;
+				overflow-wrap: anywhere;
 			}
 		}
 

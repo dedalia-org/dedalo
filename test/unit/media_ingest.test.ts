@@ -16,6 +16,7 @@ import { config } from '../../src/config/config.ts';
 import { AUDIO_TR_QUALITY, mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { updateMatrixKeysData } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { probeStreams } from '../../src/core/media/engine/ffmpeg.ts';
 import { getDimensions, resolveMagick } from '../../src/core/media/engine/imagemagick.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import { addFile, sanitizeSegment, stagingDir } from '../../src/core/media/ingest/add_file.ts';
@@ -133,6 +134,63 @@ async function stageSilentVideo(tmpName: string): Promise<void> {
 			'libx264',
 			'-pix_fmt',
 			'yuv420p',
+			`${dir}/${tmpName}`,
+		],
+		{ nice: false },
+	);
+}
+
+/** Stage a real audio-only mp3 (an oral-history interview, in miniature). */
+async function stageAudioOnly(tmpName: string): Promise<void> {
+	const dir = stagingDir(USER_ID, 'kdav', ROOT);
+	mkdirSync(dir, { recursive: true });
+	await runBinary(
+		[
+			config.media.binaries.ffmpeg,
+			'-y',
+			'-f',
+			'lavfi',
+			'-i',
+			'anullsrc',
+			'-t',
+			'1',
+			`${dir}/${tmpName}`,
+		],
+		{ nice: false },
+	);
+}
+
+/**
+ * Stage a real mp3 WITH EMBEDDED COVER ART: ffprobe reports the cover as a
+ * `video` (mjpeg) stream flagged disposition.attached_pic — a still, not video.
+ */
+async function stageAudioWithCover(tmpName: string): Promise<void> {
+	const dir = stagingDir(USER_ID, 'kdav', ROOT);
+	mkdirSync(dir, { recursive: true });
+	await runBinary(
+		[
+			config.media.binaries.ffmpeg,
+			'-y',
+			'-f',
+			'lavfi',
+			'-i',
+			'anullsrc',
+			'-f',
+			'lavfi',
+			'-i',
+			'color=red:s=300x300',
+			'-t',
+			'1',
+			'-frames:v',
+			'1',
+			'-map',
+			'0:a',
+			'-map',
+			'1:v',
+			'-c:v',
+			'mjpeg',
+			'-disposition:v',
+			'attached_pic',
 			`${dir}/${tmpName}`,
 		],
 		{ nice: false },
@@ -769,6 +827,81 @@ describe('processUploadedFile (ingest → derivatives → files_info)', () => {
 			).absolutePath;
 			expect(existsSync(q404)).toBe(true);
 			expect(existsSync(audio)).toBe(false);
+		},
+	);
+
+	test.if(HAVE_FFMPEG)(
+		'av ingest of an AUDIO-ONLY master (mp3) is a clean success: no posterframe error, default + audio tiers built',
+		async () => {
+			// Regression: the upload reported "imported, but a derivative could not be
+			// built — posterframe of …: no video frame" for every MP3, and the transcode
+			// died on the video tier ("Output file does not contain any stream").
+			await stageAudioOnly('upaudioonly.mp3');
+			const idAv: MediaIdentity = {
+				componentTipo: 'test94',
+				sectionTipo: 'test3',
+				sectionId: 46,
+				lang: null,
+			};
+			const result = await processUploadedFile({
+				spec: av,
+				identity: idAv,
+				pathOpts,
+				userId: USER_ID,
+				keyDir: 'kdav',
+				tmpName: 'upaudioonly.mp3',
+				extension: 'mp3',
+			});
+			expect(result.derivativeErrors).toEqual([]);
+			const jobId = mustGet(result.startTranscode, 'startTranscode')();
+			await awaitJob(jobId);
+			const job = mediaJobs.status(jobId);
+			expect(job?.errors ?? ['no job']).toEqual([]);
+			expect(job?.status).toBe('done');
+			const tier = (quality: string): string =>
+				buildMediaLocation(av, idAv, quality, av.defaultExtension, pathOpts).absolutePath;
+			expect(existsSync(tier(av.defaultQuality))).toBe(true);
+			expect(existsSync(tier('audio'))).toBe(true);
+		},
+	);
+
+	test.if(HAVE_FFMPEG)(
+		'an mp3 with COVER ART is audio-only too: the picture is not video (no 404_pal_4x3 encode, no posterframe)',
+		async () => {
+			// Regression: the cover probed as a video stream, so the 404 tier ran the
+			// two-pass x264 encode ("Could not find tag for codec h264 … not currently
+			// supported in container") and the posterframe died in the mjpeg encoder.
+			await stageAudioWithCover('upcover.mp3');
+			const idAv: MediaIdentity = {
+				componentTipo: 'test94',
+				sectionTipo: 'test3',
+				sectionId: 47,
+				lang: null,
+			};
+			const result = await processUploadedFile({
+				spec: av,
+				identity: idAv,
+				pathOpts,
+				userId: USER_ID,
+				keyDir: 'kdav',
+				tmpName: 'upcover.mp3',
+				extension: 'mp3',
+			});
+			expect(result.derivativeErrors).toEqual([]);
+			const jobId = mustGet(result.startTranscode, 'startTranscode')();
+			await awaitJob(jobId);
+			const job = mediaJobs.status(jobId);
+			expect(job?.errors ?? ['no job']).toEqual([]);
+			expect(job?.status).toBe('done');
+			const q404 = buildMediaLocation(
+				av,
+				idAv,
+				av.defaultQuality,
+				av.defaultExtension,
+				pathOpts,
+			).absolutePath;
+			const streams = (await probeStreams(q404))?.streams ?? [];
+			expect(streams.map((stream) => stream.codec_type)).toEqual(['audio']);
 		},
 	);
 });

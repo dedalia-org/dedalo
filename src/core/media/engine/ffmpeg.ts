@@ -408,12 +408,24 @@ export interface MediaStream {
 	duration?: string;
 	channels?: number;
 	sample_rate?: string;
+	disposition?: { attached_pic?: number };
+}
+
+/**
+ * A stream that carries MOVING PICTURE. An MP3/M4A's embedded cover art probes as
+ * a `video` stream (mjpeg/png) flagged `disposition.attached_pic` — a still image,
+ * not video: encoding it as the 404 tier dies ("codec not currently supported in
+ * container"), and a posterframe of it fails in the mjpeg encoder. Every "has
+ * video?" question goes through here.
+ */
+export function isMotionVideo(stream: MediaStream): boolean {
+	return stream.codec_type === 'video' && stream.disposition?.attached_pic !== 1;
 }
 
 /** Whether the source has a video stream (PHP posterframe guard :1108-1114). */
 export async function hasVideoStream(source: string): Promise<boolean> {
 	const probe = await probeStreams(source);
-	return probe?.streams?.some((s) => s.codec_type === 'video') ?? false;
+	return probe?.streams?.some(isMotionVideo) ?? false;
 }
 
 /**
@@ -524,7 +536,7 @@ export async function createPosterframe(
 ): Promise<boolean> {
 	// Single probe: video presence + duration (avoids a second hasVideoStream probe).
 	const probe = await probeStreams(source);
-	const video = probe?.streams?.find((s) => s.codec_type === 'video');
+	const video = probe?.streams?.find(isMotionVideo);
 	if (video === undefined) return false; // audio-only source → no posterframe.
 
 	// Clamp the requested seek into the source's valid range. ffmpeg input-seeking

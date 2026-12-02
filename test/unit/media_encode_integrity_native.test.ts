@@ -156,6 +156,15 @@ async function warmExec(bin: string): Promise<void> {
 
 const FAKE_FFMPEG = join(BIN, 'ffmpeg');
 const FAKE_FASTSTART = join(BIN, 'qt-faststart');
+const FAKE_FFPROBE = join(BIN, 'ffprobe');
+
+/** The fake prober: every source is a PAL 16:9 video with audio (the build preflight refuses a stream-less one). */
+function installFakeFfprobe(): void {
+	writeScript(
+		'ffprobe',
+		`echo '{"streams":[{"codec_type":"video","width":1024,"height":576,"avg_frame_rate":"25/1"},{"codec_type":"audio"}]}'`,
+	);
+}
 
 /**
  * The fake encoder. Resolves the OUTPUT as the last argv token (true of ffmpeg
@@ -256,6 +265,7 @@ function useFakeBinaries(): void {
 					...REAL_CONFIG.media.binaries,
 					ffmpeg: FAKE_FFMPEG,
 					qtFaststart: FAKE_FASTSTART,
+					ffprobe: FAKE_FFPROBE,
 				},
 			},
 		},
@@ -292,6 +302,7 @@ beforeAll(() => {
 	mkdirSync(BIN, { recursive: true });
 	installFakeFfmpeg();
 	installFakeFaststart();
+	installFakeFfprobe();
 	useFakeBinaries();
 });
 afterEach(() => {
@@ -584,6 +595,27 @@ describe('a bad encode never reaches the archive', () => {
 		expect(readFileSync(target, 'utf8')).toBe('THE GOOD DERIVATIVE');
 		expect(leftoversBeside(target)).toEqual([]);
 	}, 30_000);
+});
+
+describe('audio-only source', () => {
+	test('a video tier is still BUILT, as an audio-only file (no two-pass, no faststart)', async () => {
+		ffmpegMode('ok');
+		const { encodeAvQuality } = await import('../../src/core/media/av_versions.ts');
+		const target = await qualityPath('240');
+		rmSync(target, { force: true });
+
+		const outcome = await encodeAvQuality(av, identity, pathOpts, '240', join(ROOT, 'src.mp3'), {
+			...sourceProfile,
+			aspect: null,
+			hasVideo: false,
+		});
+
+		// Before: ffmpeg pass 1 "Output file does not contain any stream" — no default tier.
+		expect(outcome).toEqual({ built: target, faststart: null });
+		expect(readFileSync(target, 'utf8')).toBe('ENCODED');
+		expect(existsSync(FASTSTART_LOG)).toBe(false);
+		expect(leftoversBeside(target)).toEqual([]);
+	});
 });
 
 // ── 4. qt-faststart is part of AV derivative generation ────────────────────

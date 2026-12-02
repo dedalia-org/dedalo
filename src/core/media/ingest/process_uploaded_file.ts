@@ -34,7 +34,7 @@ import { DedaloError } from '../../errors/dedalo_error.ts';
 import { currentDataLang } from '../../resolve/request_lang.ts';
 // The av encoder lives in ../av_versions.ts — ONE encoder for ingest and for the
 // media-versions tool's per-quality build (see that module's header).
-import { avIngestTarget, submitAvTranscode } from '../av_versions.ts';
+import { avIngestTarget, probeAvSource, submitAvTranscode } from '../av_versions.ts';
 import { fileFingerprint, stillSameFile } from '../file_fingerprint.ts';
 import { moveToDeleted } from '../file_ops.ts';
 import { type FileInfoEntry, scanContextFromItem, scanFilesInfo } from '../files_info.ts';
@@ -848,10 +848,14 @@ async function ingestStaged(
 		if (isMaster) {
 			derivativeErrors.push(...retireStalePosterframeAndThumb(spec, identity, pathOpts));
 			try {
-				const { rebuildThumb } = await import('../thumb.ts');
-				await rebuildThumb({ spec, identity, pathOpts });
+				// AUDIO-ONLY is a complete upload, not a failure: there is no picture to
+				// mint, so nothing is reported (an MP3 interview is a normal av master).
+				if ((await probeAvSource(added.originalFilePath)).hasVideo) {
+					const { rebuildThumb } = await import('../thumb.ts');
+					await rebuildThumb({ spec, identity, pathOpts });
+				}
 			} catch (error) {
-				// Audio-only, or a source ffmpeg cannot read a frame from: the upload
+				// An unreadable source, or one ffmpeg cannot read a frame from: the upload
 				// stands, the record is honestly pictureless, and the reason travels.
 				derivativeErrors.push(
 					`posterframe of ${buildMediaIdentifier(identity)}: ${(error as Error).message}`,

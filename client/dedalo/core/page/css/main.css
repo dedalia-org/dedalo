@@ -7828,6 +7828,62 @@ body:has(.component_av.view_viewer) {
   visibility: hidden;
 }
 /**
+* JOB_PROGRESS
+*
+* Included from main.less file
+*/
+.job_progress {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.15rem;
+  font-size: 0.75rem;
+  line-height: 1.2;
+}
+.job_progress .job_progress_label {
+  color: var(--color_grey_7);
+  white-space: nowrap;
+}
+.job_progress .job_progress_track {
+  position: relative;
+  width: 3.5rem;
+  height: 3px;
+  border-radius: 2px;
+  background-color: var(--color_grey_3);
+  overflow: hidden;
+}
+.job_progress .job_progress_track .job_progress_fill {
+  display: block;
+  height: 100%;
+  width: 0;
+  background-color: var(--color_green_success);
+  transition: width 0.3s linear;
+}
+.job_progress .job_progress_track.indeterminate .job_progress_fill {
+  animation: job_progress_sweep 1.4s ease-in-out infinite;
+  transition: none;
+}
+.job_progress .job_progress_elapsed {
+  color: var(--color_grey_6);
+  font-variant-numeric: tabular-nums;
+}
+.job_progress .job_progress_owner {
+  color: var(--color_grey_6);
+  font-style: italic;
+  max-width: 6rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@keyframes job_progress_sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+/**
 * request_activity
 *
 * The ONE slow-server cue (core/page/js/request_activity_indicator.js): a state,
@@ -23748,6 +23804,28 @@ body.inspector_resizing {
 }
 .component_av.edit.disabled_component .content_data {
   pointer-events: initial !important;
+}
+.component_av .media_build_progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 2.5rem;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 1;
+}
+.component_av .media_build_progress .job_progress {
+  font-size: 0.95rem;
+  gap: 0.4rem;
+  padding: 0.6rem 1.25rem;
+  border-radius: var(--radius-md);
+  background-color: var(--bg_surface);
+  box-shadow: var(--shadow-2);
+}
+.component_av .media_build_progress .job_progress .job_progress_track {
+  width: min(18rem, 60vw);
+  height: 4px;
 }
 .component_av.search > .content_data {
   min-height: unset;

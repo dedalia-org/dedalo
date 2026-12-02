@@ -10,7 +10,7 @@
 	import {ui} from '../../../core/common/js/ui.js'
 	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
 	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
-	import {error_text, render_error_inline} from '../../../core/common/js/render_api_error.js'
+	import {error_debug_suffix, error_text} from '../../../core/common/js/render_api_error.js'
 
 
 
@@ -252,8 +252,7 @@ render_tool_upload.prototype.upload_done = async function (options) {
 		spinner.remove()
 
 	// reset classes
-		process_file_info.classList.remove('failed')
-		process_file_info.classList.remove('success')
+		process_file_info.classList.remove('failed', 'success', 'warning')
 
 	// response payload (envelope v2). `response_data` is the ONE accessor:
 	// `data` on a v2 success, the compat `result` mirror while it lasts, and
@@ -284,24 +283,33 @@ render_tool_upload.prototype.upload_done = async function (options) {
 		// Envelope v2 has NO prose `msg` on success, and tool_upload's server does
 		// not compose one either (its payload is original_file_name / extension /
 		// files_info / derivative_errors — tools/tool_upload/server/index.ts:96-104).
-		// The sentence is therefore the client's own.
-		// SEC-XSS-005
-		process_file_info.textContent = 'Processing file done successfully.'
-		process_file_info.classList.add('success')
-
-	// derivative_errors. The upload LANDED (the file was moved and indexed) but one
-	// or more derivatives could not be built, so the server reports them BESIDE the
-	// success instead of failing the envelope (server/index.ts:85-95). Each entry is
-	// its own line so a multi-derivative failure stays readable.
+		// The sentence is therefore the client's own — and it must agree with the
+		// lines under it: "done successfully" above red derivative errors read as a
+		// contradiction, so a partial result says so and is styled as a warning.
+		// derivative_errors: the upload LANDED (the file was moved and indexed) but one
+		// or more derivatives could not be built, so the server reports them BESIDE the
+		// success instead of failing the envelope (server/index.ts). Each entry is its
+		// own line so a multi-derivative failure stays readable.
 		const derivative_errors = Array.isArray(response_data_value.derivative_errors)
 			? response_data_value.derivative_errors
 			: []
+		// SEC-XSS-005
+		process_file_info.textContent = derivative_errors.length > 0
+			? 'File imported, but some versions could not be built:'
+			: 'Processing file done successfully.'
+		process_file_info.classList.add(derivative_errors.length > 0 ? 'warning' : 'success')
 		for (const entry of derivative_errors) {
-			// The SAME surface the failure branch above uses (handle_api_error →
-			// render_error_inline into this wrapper), so the two kinds of bad news
-			// read alike. A bare string prints as-is; a coded entry resolves through
-			// the ONE renderer (label in the user's language, message, then code).
-			render_error_inline(self.process_file, entry)
+			// A LINE IN THE FLOW, beside the notices — not ui.show_message's
+			// .component_message: that overlay is positioned for a component wrapper
+			// (top: -height) and here it sat over the status lines, clipped to one
+			// unreadable red bar. Text as render_error_inline builds it: a bare string
+			// as-is; a coded entry through the ONE resolver (label, message, code).
+			ui.create_dom_element({
+				element_type	: 'div',
+				class_name		: 'process_file_error',
+				text_content	: error_text(entry) + error_debug_suffix(entry), // textContent, never an HTML sink
+				parent			: self.process_file
+			})
 		}
 
 	// ingest_notices (T0-11). What the upload did that the curator must know and
@@ -375,6 +383,8 @@ render_tool_upload.prototype.upload_done = async function (options) {
 
 			// preview. Add rendered component node
 				self.preview_component_container.appendChild(component_node)
+			// (av: the transcode is still running here — the component itself shows
+			// its progress and re-renders when it ends, view_default_edit_av.js)
 		}
 
 
