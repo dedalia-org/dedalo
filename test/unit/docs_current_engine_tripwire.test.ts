@@ -33,15 +33,27 @@
  * WHY A RAW SUBSTRING, NOT `\bphp\b`: no English word contains the letters p-h-p, so the
  * raw substring is false-positive-free — while the word-boundary form would sail past
  * `phpMyAdmin`, `php-fpm` and `index.php5`.
+ *
+ * THE CORPUS IS WHAT SHIPS (2026-12-02): the scanned tree is the manual the build serves —
+ * every file under `docs/` minus mkdocs.yml's `exclude_docs` globs, read through the ONE
+ * implementation of that rule (`scripts/lib/docs_paths.ts`, the same one the publisher uses).
+ * `docs/superpowers/` is a gitignored scratch folder for internal design specs and is
+ * excluded there because it is NOT part of the manual; reading it made this gate refuse to
+ * publish over a file no reader can reach — green on a clone, red on the machine that keeps
+ * the scratch folder, which is the shape of a gate people delete.
  */
 
 import { describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { Glob } from 'bun';
+import { excludedDocsPatterns, isExcluded } from '../../scripts/lib/docs_paths.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const DOCS_DIR = join(REPO_ROOT, 'docs');
+
+/** The build's own exclusion rule — a path in `exclude_docs` is never built nor published. */
+const EXCLUDED_DOCS = excludedDocsPatterns(readFileSync(join(REPO_ROOT, 'mkdocs.yml'), 'utf8'));
 
 /**
  * The ONLY pages that may name PHP, each because PHP is its SUBJECT or its INPUT — never
@@ -103,6 +115,9 @@ const PHP_ALLOWLIST: Record<string, string> = {
  * the SVG diagrams: four architecture diagrams labelled the work server "PHP" right next
  * to "PostgreSQL", so a reader who never read a word of prose still learned PHP existed.
  * Prose-only scanning would have missed them entirely.
+ *
+ * "Ships" is literal: `exclude_docs` is subtracted in {@link docsTextFiles}, so a scratch
+ * folder the build skips is not scanned — see the header.
  */
 const DOCS_TEXT_GLOB = '**/*.{md,css,js,yaml,yml,svg}';
 
@@ -138,7 +153,9 @@ function stripCode(text: string): string {
 
 function docsTextFiles(): string[] {
 	const glob = new Glob(DOCS_TEXT_GLOB);
-	return [...glob.scanSync({ cwd: DOCS_DIR })].sort();
+	return [...glob.scanSync({ cwd: DOCS_DIR })]
+		.filter((file) => !isExcluded(file, EXCLUDED_DOCS))
+		.sort();
 }
 
 /** `file` is docs-relative; returns the offending lines as "path:line: text". */
@@ -267,6 +284,22 @@ function legacyEnvelopeHits(file: string): string[] {
 }
 
 describe('docs current-engine tripwire', () => {
+	test('the corpus is the SHIPPED manual — exclude_docs is subtracted, and cannot swallow it', () => {
+		// Anti-vacuity for the subtraction itself: a pattern that matched the manual would
+		// make every assertion below pass by seeing nothing.
+		expect(
+			EXCLUDED_DOCS.length,
+			'exclude_docs is empty — has the block moved shape?',
+		).toBeGreaterThan(0);
+		expect(
+			isExcluded('superpowers/specs/x.md', EXCLUDED_DOCS),
+			'the gitignored scratch folder must be out',
+		).toBe(true);
+		const files = docsTextFiles();
+		expect(files.length, 'the scanned corpus shrank to nothing').toBeGreaterThan(300);
+		expect(files).toContain('index.md');
+	});
+
 	test('no PHP reference in docs/, outside the reason-stamped allowlist', () => {
 		const offenders: string[] = [];
 		for (const file of docsTextFiles()) {

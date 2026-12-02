@@ -297,8 +297,6 @@ const FLOORLESS_WALK_BASELINE: Readonly<Record<string, string>> = {
 	'test/unit/config_env_tripwire.test.ts': 'DEBT: the {src,tools,scripts} glob is never floored.',
 	'test/unit/crap_complexity_ratchet.test.ts':
 		'DEBT: the CRAP scan (`scripts/crap_baseline.ts` over `scripts/lib/complexity.ts`) is never floored — the 200 floor is on the committed baseline JSON, not on the files the scan visited.',
-	'test/unit/docs_current_engine_tripwire.test.ts':
-		'DEBT: `docsTextFiles()` is never floored (the only floor is on allowlist reasons).',
 	'test/unit/date_flat_value_single_source_tripwire.test.ts':
 		'DEBT: the recursive `readdirSync` walk is never floored.',
 	'test/unit/diffusion_boundaries.test.ts': 'DEBT: the src/ boundary glob is never floored.',
@@ -551,7 +549,7 @@ const SHARED_LISTERS: Readonly<Record<string, SharedLister>> = {
 	'scripts/lib/docs_paths.ts': {
 		roots: [['docs']],
 		scope:
-			'the doc pages the SITE serves — every `**/*.md` under docs/ minus the mkdocs.yml `exclude_docs` globs. The ONE implementation of that rule, imported by scripts/docs_publish.ts and by docs_versioning_tripwire (a second scan is how the two once disagreed).',
+			'the doc pages the SITE serves — every `**/*.md` under docs/ minus the mkdocs.yml `exclude_docs` globs. The ONE implementation of that rule, imported by the publisher and by every docs gate that judges the shipped manual (a second scan is how the two once disagreed).',
 	},
 	'test/helpers/css_reference_corpus.ts': {
 		roots: [['.']],

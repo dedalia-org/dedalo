@@ -11,7 +11,8 @@
  * The gate caught it, but the cure is not a third copy of the rule: it is this
  * module, imported by both. ("Link, never duplicate", AGENTS.md.)
  *
- * Consumers: scripts/docs_publish.ts, test/unit/docs_versioning_tripwire.test.ts.
+ * Consumers: every importer of this module (grep `docs_paths`) — not listed
+ * here, because a hand-kept list drifts the moment a gate adopts the rule.
  */
 
 import { readFileSync } from 'node:fs';
