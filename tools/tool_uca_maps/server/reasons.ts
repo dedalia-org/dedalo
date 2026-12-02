@@ -64,6 +64,7 @@ export const REASON_KEYS = {
 		'Cadastral parcels in the Canary Islands cannot be looked up from the map yet.',
 	admin_units_unavailable: 'The administrative units service did not answer properly.',
 	place_search_unavailable: 'The place search service did not answer properly.',
+	pdf_too_long: 'The object holds too much to fit in one PDF sheet.',
 } as const satisfies Readonly<Record<string, string>>;
 
 export type ReasonKey = keyof typeof REASON_KEYS;

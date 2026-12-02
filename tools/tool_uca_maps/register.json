@@ -1,7 +1,7 @@
 {
 	"$schema": "../../src/core/tools/register.schema.json",
 	"name": "tool_uca_maps",
-	"version": "1.0.0",
+	"version": "1.1.0",
 	"label": {
 		"lg-eng": "UCA Maps",
 		"lg-spa": "Mapas UCA"
@@ -56,6 +56,15 @@
 
 		{ "lang": "lg-eng", "name": "pdf_image_forbidden", "value": "Not included: you may not read this record." },
 		{ "lang": "lg-spa", "name": "pdf_image_forbidden", "value": "No incluida: no tiene permiso de lectura sobre esta ficha." },
+
+		{ "lang": "lg-eng", "name": "pdf_image_too_large", "value": "Not included: this image is too large to embed." },
+		{ "lang": "lg-spa", "name": "pdf_image_too_large", "value": "No incluida: esta imagen es demasiado grande para incrustarla." },
+
+		{ "lang": "lg-eng", "name": "pdf_vertices", "value": "Vertices" },
+		{ "lang": "lg-spa", "name": "pdf_vertices", "value": "Vértices" },
+
+		{ "lang": "lg-eng", "name": "pdf_geometry_not_printed", "value": "Too many vertices to print here: download the object as GeoJSON for its coordinates." },
+		{ "lang": "lg-spa", "name": "pdf_geometry_not_printed", "value": "Demasiados vértices para imprimirlos aquí: descarga el objeto como GeoJSON para ver sus coordenadas." },
 
 		{ "lang": "lg-eng", "name": "object_images_title", "value": "Associate image" },
 		{ "lang": "lg-spa", "name": "object_images_title", "value": "Asociar imagen" },
@@ -747,6 +756,9 @@
 
 		{ "lang": "lg-eng", "name": "reason_place_search_unavailable", "value": "The place search service did not answer properly." },
 		{ "lang": "lg-spa", "name": "reason_place_search_unavailable", "value": "El servicio de búsqueda de lugares no ha respondido correctamente." },
+
+		{ "lang": "lg-eng", "name": "reason_pdf_too_long", "value": "The object holds too much to fit in one PDF sheet." },
+		{ "lang": "lg-spa", "name": "reason_pdf_too_long", "value": "El objeto tiene demasiado contenido para caber en una ficha PDF." },
 
 		{ "lang": "lg-eng", "name": "reason_search_text_invalid", "value": "The search text holds characters that cannot be searched." },
 		{ "lang": "lg-spa", "name": "reason_search_text_invalid", "value": "El texto de búsqueda tiene caracteres que no se pueden buscar." },
