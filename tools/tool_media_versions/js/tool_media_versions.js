@@ -11,6 +11,7 @@
 	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
 	import {common, create_source} from '../../../core/common/js/common.js'
 	import {create_job_follower_group} from '../../../core/common/js/job_follow.js'
+	import {get_record_jobs} from '../../../core/common/js/job_progress.js'
 	import {tool_common} from '../../../core/tools_common/js/tool_common.js'
 	import {render_tool_media_versions} from './render_tool_media_versions.js' // self tool rendered (called from render common)
 
@@ -707,36 +708,9 @@ tool_media_versions.prototype.get_job_status = async function(job_id) {
 *   failure — a discovery that cannot answer must degrade to "nothing known",
 *   never break the panel that renders the files themselves.
 */
-tool_media_versions.prototype.get_record_jobs = async function() {
+tool_media_versions.prototype.get_record_jobs = function() {
 
-	const self = this
-
-	const rqo = {
-		dd_api	: 'dd_utils_api',
-		action	: 'get_record_jobs',
-		options	: {
-			section_tipo	: self.main_element.section_tipo,
-			section_id		: self.main_element.section_id
-		}
-	}
-
-	return new Promise(function(resolve){
-		data_manager.request({
-			body : rqo
-		})
-		.then(function(response){
-			if(SHOW_DEVELOPER===true) {
-				dd_console("-> get_record_jobs API response:",'DEBUG',response);
-			}
-			// envelope v2: `data===true` with the owned top-level `jobs` extension key
-			resolve((response && response_data(response)===true && Array.isArray(response.jobs))
-				? response.jobs
-				: [])
-		})
-		.catch(function(){
-			resolve([])
-		})
-	})
+	return get_record_jobs(this.main_element.section_tipo, this.main_element.section_id)
 }//end get_record_jobs
 
 

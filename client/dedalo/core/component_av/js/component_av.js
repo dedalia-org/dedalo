@@ -43,6 +43,7 @@
 	import {data_manager} from '../../common/js/data_manager.js'
 	import {object_to_url_vars, open_window, download_file} from '../../common/js/utils/index.js'
 	import {common, create_source} from '../../common/js/common.js'
+	import {create_job_follower_group} from '../../common/js/job_follow.js'
 	import {component_common} from '../../component_common/js/component_common.js'
 	import {render_edit_component_av} from '../../component_av/js/render_edit_component_av.js'
 	import {render_list_component_av} from '../../component_av/js/render_list_component_av.js'
@@ -91,6 +92,11 @@ export const component_av = function(){
 	this.quality  // active quality label, e.g. 'low' | 'medium' | 'high'
 
 	this.fragment = null  // optional in-progress fragment definition; null = no active fragment
+
+	// a running build's stream (own job) / re-check timer (another operator's) — view_default_edit_av
+	this.job_followers			= create_job_follower_group()
+	this.build_recheck_timer	= null
+	this.build_watch_token		= null
 }//end  component_av
 
 
@@ -115,6 +121,10 @@ export const component_av = function(){
 	// (see component_image.destroy for the same fix).
 	component_av.prototype.destroy				= function(delete_self, delete_dependencies, remove_dom) {
 		const self = this
+		// release a followed build stream (the connection, not just the callback) + re-check timer
+		self.job_followers.cancel_all()
+		clearTimeout(self.build_recheck_timer)
+		self.build_watch_token = null
 		if (self.video) {
 			try {
 				self.video.pause()

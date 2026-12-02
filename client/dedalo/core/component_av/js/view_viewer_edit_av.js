@@ -197,9 +197,12 @@ view_viewer_edit_av.render = async function(self, options) {
 
 	// window fit to the real stream ratio. Audio-only media reports 0×0 and
 	// keeps the poster ratio already applied.
-		if (self.video) {
-			self.video.addEventListener('loadedmetadata', () => {
-				fit_viewer_window(self.video.videoWidth, self.video.videoHeight)
+		// The element, not self.video: a destroy before the metadata arrives nulls
+		// self.video, and the late event then threw reading videoWidth of null.
+		const video = self.video
+		if (video) {
+			video.addEventListener('loadedmetadata', () => {
+				fit_viewer_window(video.videoWidth, video.videoHeight)
 			}, { once: true })
 		}
 

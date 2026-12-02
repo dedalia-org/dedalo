@@ -20,7 +20,7 @@ import {
 } from '../../concepts/media.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { writeAtomically } from '../atomic.ts';
-import { createPosterframe, probeFormat, probeStreams } from '../engine/ffmpeg.ts';
+import { createPosterframe, isMotionVideo, probeFormat, probeStreams } from '../engine/ffmpeg.ts';
 import { verifyFileContent } from '../engine/verify_content.ts';
 import { moveToDeleted } from '../file_ops.ts';
 import { type FileInfoEntry, scanFilesInfo } from '../files_info.ts';
@@ -102,7 +102,7 @@ export async function createIdentifyingImageCore(
 
 	// Frame size = the source video dimensions (PHP derived it internally).
 	const probe = await probeStreams(source);
-	const video = probe?.streams?.find((s) => s.codec_type === 'video');
+	const video = probe?.streams?.find(isMotionVideo);
 	if (video?.width == null || video?.height == null) {
 		return { created: false, posterframePath: null, filesInfo: [] };
 	}
@@ -241,7 +241,7 @@ export async function createAvPosterframe(av: MediaContext, timecode: string): P
 
 	// Frame size = the source video dimensions; no video stream ⇒ nothing to do.
 	const probe = await probeStreams(source);
-	const video = probe?.streams?.find((s) => s.codec_type === 'video');
+	const video = probe?.streams?.find(isMotionVideo);
 	if (video?.width == null || video?.height == null) return false;
 
 	const target = posterframeAbsolutePath(av.spec, av.identity, av.pathOpts);

@@ -683,7 +683,10 @@ render > "$SITE" <<'EOF'
 # compares this file with its own render: change the answers and re-run the installer;
 # a by-hand host edits it only where manual_install.md says.
 
-limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_api:10m rate=20r/s;
+map $http_content_range $dedalo_@@INSTANCE@@_api_key { "" $binary_remote_addr; default ""; }
+map $http_content_range $dedalo_@@INSTANCE@@_upload_key { "" ""; default $binary_remote_addr; }
+limit_req_zone $dedalo_@@INSTANCE@@_api_key zone=dedalo_@@INSTANCE@@_api:10m rate=20r/s;
+limit_req_zone $dedalo_@@INSTANCE@@_upload_key zone=dedalo_@@INSTANCE@@_upload:10m rate=100r/s;
 upstream dedalo_@@INSTANCE@@ { server unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock; }
 
 server {
@@ -834,7 +837,10 @@ render > "$SITE" <<'EOF'
 # compares this file with its own render: change the answers and re-run the installer;
 # a by-hand host edits it only where manual_install.md says.
 
-limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_api:10m rate=20r/s;
+map $http_content_range $dedalo_@@INSTANCE@@_api_key { "" $binary_remote_addr; default ""; }
+map $http_content_range $dedalo_@@INSTANCE@@_upload_key { "" ""; default $binary_remote_addr; }
+limit_req_zone $dedalo_@@INSTANCE@@_api_key zone=dedalo_@@INSTANCE@@_api:10m rate=20r/s;
+limit_req_zone $dedalo_@@INSTANCE@@_upload_key zone=dedalo_@@INSTANCE@@_upload:10m rate=100r/s;
 upstream dedalo_@@INSTANCE@@ { server unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock; }
 
 server {
@@ -883,6 +889,7 @@ server {
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
 		limit_req zone=dedalo_@@INSTANCE@@_api burst=40 nodelay;
+		limit_req zone=dedalo_@@INSTANCE@@_upload burst=100 nodelay;
 		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 		proxy_set_header X-Forwarded-Proto $scheme;
 		proxy_read_timeout 300s;

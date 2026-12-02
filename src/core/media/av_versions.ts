@@ -19,6 +19,7 @@
  */
 
 import { existsSync } from 'node:fs';
+import { basename } from 'node:path';
 import { AUDIO_TR_QUALITY, assertValidQuality, type MediaTypeSpec } from '../concepts/media.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { writeAtomically } from './atomic.ts';
@@ -27,6 +28,7 @@ import {
 	applyFaststart,
 	extractAudio,
 	type FaststartOutcome,
+	isMotionVideo,
 	probeStreams,
 	standardFromFps,
 	transcodeTwoPass,
@@ -65,19 +67,24 @@ export interface AvSourceProfile {
 /**
  * Probe the source once; both encode branches read the result.
  *
- * A NULL probe is a FAILED probe, never an empty source: `probeStreams` returns
- * null only when ffprobe's output would not parse (a killed or crashed probe) —
- * a genuinely stream-less file still answers `{"streams":[]}`. Guessing from it
+ * A probe with no `streams` array is a FAILED probe, never an empty source:
+ * `probeStreams` returns null when ffprobe's output would not parse (a killed or
+ * crashed probe), and an UNREADABLE file (truncated before its moov, junk with a
+ * media extension) answers a bare `{}` — an unreadable master must fail the job
+ * with this reason, not be guessed into some encode. Guessing from it
  * would silently narrow the encode: no audio stream detected ⇒ the audio tier is
  * SKIPPED, and an oral-history interview whose whole value is its audio would be
  * transcoded to a silent video with nothing anywhere saying why.
  */
 export async function probeAvSource(source: string): Promise<AvSourceProfile> {
 	const probe = await probeStreams(source);
-	if (probe === null) {
-		throw new Error(`ffprobe could not read the streams of ${source} — refusing to guess`);
+	if (!Array.isArray(probe?.streams)) {
+		// The file NAME, never the path: this text reaches the upload screen and the job tray.
+		throw new Error(
+			`ffprobe could not read the streams of ${basename(source)} — refusing to guess`,
+		);
 	}
-	const video = probe?.streams?.find((entry) => entry.codec_type === 'video');
+	const video = probe?.streams?.find(isMotionVideo);
 	return {
 		standard: standardFromFps(video?.avg_frame_rate),
 		aspect: pickAspect(video?.width, video?.height),
@@ -216,6 +223,14 @@ async function encodeVideoTier(input: {
 }): Promise<AvEncodeOutcome> {
 	const { identity, quality, source, profile, spawnOptions, onFraction, target } = input;
 
+	// AUDIO-ONLY SOURCE (an MP3 interview): the tier is still BUILT — the default
+	// quality is what the player loads — as an audio-only file, never a picture we
+	// invent. PHP build_av_alternate_command did the same ("CASE ORIGINAL HAVE ONLY
+	// AUDIO"); the two-pass video encode would die "Output file does not contain any stream".
+	if (!profile.hasVideo) {
+		await extractAudio(source, target, 'audio', spawnOptions);
+		return { built: target, faststart: null };
+	}
 	const profileName = settingName(quality, profile.standard, profile.aspect);
 	const ffmpegProfile = getFfmpegProfile(profileName);
 	if (ffmpegProfile === null) return { skipped: 'no_profile' };

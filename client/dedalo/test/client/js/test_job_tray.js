@@ -36,6 +36,7 @@ import {create_job_follower_group, follow_job, format_elapsed} from '../../../co
 import {data_manager, release_stream_reader} from '../../../core/common/js/data_manager.js'
 import {get_floating_dock} from '../../../core/common/js/floating_dock.js'
 import {render_job_tray} from '../../../core/page/js/job_tray.js'
+import {render_job_progress} from '../../../core/common/js/job_progress.js'
 import {ERROR_SIGNAL, reset_error_dispatch_state} from '../../../core/common/js/error_dispatch.js'
 
 
@@ -346,6 +347,35 @@ describe('JOB TRAY / LONG-PROCESS MONITORING CLIENT TEST', function() {
 			}
 		})
 	}
+})
+
+/**
+* RENDER_JOB_PROGRESS (core/common/js/job_progress.js)
+* The ONE running-build readout (tool_media_versions tier cells, component_av's
+* empty player): determinate only when a percentage was reported, and another
+* operator's name as TEXT — it is their self-editable display name.
+*/
+describe('RENDER_JOB_PROGRESS', function() {
+
+	it('determinate with a percentage, indeterminate without one', function() {
+		const parent	= document.createElement('div')
+		const ui_bar	= render_job_progress({progress : null, started_at : Date.now()}, parent)
+		const track		= parent.querySelector('.job_progress_track')
+		assert.ok(track.classList.contains('indeterminate'), 'expected an indeterminate bar without a percentage')
+		ui_bar.update(40)
+		assert.ok(!track.classList.contains('indeterminate'), 'expected a determinate bar with one')
+		assert.equal(parent.querySelector('.job_progress_fill').style.width, '40%')
+		ui_bar.stop()
+	})
+
+	it('renders the owner name as text, never markup', function() {
+		const parent	= document.createElement('div')
+		const ui_bar	= render_job_progress({progress : 10, started_at : Date.now(), owner_name : '<img src=x>'}, parent)
+		const owner		= parent.querySelector('.job_progress_owner')
+		assert.equal(owner.textContent, '<img src=x>')
+		assert.equal(owner.querySelector('img'), null, 'expected no element parsed from the name')
+		ui_bar.stop()
+	})
 })
 
 // @license-end

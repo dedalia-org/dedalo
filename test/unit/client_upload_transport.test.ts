@@ -669,6 +669,28 @@ else {
 			expect(percents[percents.length - 1]).toBe(100);
 		});
 
+		test('a refused last chunk never reports 100% (no "Upload done." on failure)', async () => {
+			// Forum 2026-12: nginx 503'd a chunk AFTER its body was sent; its bytes
+			// counted, the bar read 100% / "Upload done." while the part was failing.
+			reset((record) => {
+				const index = Number(record.fields.find((f) => f[0] === 'chunk_index')?.[1] ?? 0);
+				return index === 1 ? { status: 503, body: '' } : ok_chunk(record);
+			});
+			const percents: number[] = [];
+			const handle = transport.create_transfer({
+				file: make_file(2 * 1024 * 1024),
+				key_dir: 'image',
+				chunk_size_mb: 1,
+				max_retry: 0,
+				pool: transport.create_connection_pool(1),
+				callbacks: { on_progress: (p: { percent: number }) => percents.push(p.percent) },
+			});
+			const response = await handle.start();
+			expect(response.ok).toBe(false);
+			expect(response.error.status).toBe(503);
+			expect(Math.max(...percents)).toBe(99);
+		});
+
 		test('progress is byte-weighted and monotonic across unequal chunks', async () => {
 			reset(ok_chunk);
 			const percents: number[] = [];

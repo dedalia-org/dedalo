@@ -22,9 +22,17 @@
   padding-bottom: 1rem;
 }
 .wrapper_tool.tool_upload > .content_data > .process_file .info.success {
-  color: green;
+  color: var(--color_success);
 }
 .wrapper_tool.tool_upload > .content_data > .process_file .info.failed {
-  color: red;
+  color: var(--color_danger);
+}
+.wrapper_tool.tool_upload > .content_data > .process_file .info.warning {
+  color: var(--color_warning);
+}
+.wrapper_tool.tool_upload > .content_data > .process_file .process_file_error {
+  color: var(--color_danger);
+  margin-top: 0.5rem;
+  overflow-wrap: anywhere;
 }
 /*# sourceMappingURL=tool_upload.css.map */

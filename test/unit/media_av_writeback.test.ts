@@ -35,6 +35,7 @@ import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { submitAvTranscode } from '../../src/core/media/av_versions.ts';
+import { probeStreams } from '../../src/core/media/engine/ffmpeg.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import { scanFilesInfo } from '../../src/core/media/files_info.ts';
 import { mediaJobs } from '../../src/core/media/jobs.ts';
@@ -93,6 +94,17 @@ async function seedOriginal(identity: MediaIdentity): Promise<string> {
 			'yuv420p',
 			target,
 		],
+		{ nice: false },
+	);
+	return target;
+}
+
+/** Put a real tiny audio-only mp3 into the ORIGINAL tier (an oral-history interview, in miniature). */
+async function seedAudioOnlyOriginal(identity: MediaIdentity): Promise<string> {
+	const target = buildMediaLocation(av, identity, av.originalQuality, 'mp3', pathOpts).absolutePath;
+	mkdirSync(target.slice(0, target.lastIndexOf('/')), { recursive: true });
+	await runBinary(
+		[config.media.binaries.ffmpeg, '-y', '-f', 'lavfi', '-i', 'anullsrc', '-t', '1', target],
 		{ nice: false },
 	);
 	return target;
@@ -234,6 +246,79 @@ describe('av transcode → files_info write-back', () => {
 				(job?.data as { persist_error?: string | null } | null)?.persist_error ?? null,
 			).toBeNull();
 			expect(await readStoredMediaItems(SCRATCH_SECTION, sectionId, AV_COMPONENT)).toEqual([]);
+		},
+		90_000,
+	);
+
+	test.if(HAVE_FFMPEG)(
+		'an AUDIO-ONLY master still gets its default tier (audio-only) + the audio tier, both recorded',
+		async () => {
+			const sectionId = await createSectionRecord(SCRATCH_SECTION, -1);
+			scratchIds.push(sectionId);
+			const identity: MediaIdentity = {
+				componentTipo: AV_COMPONENT,
+				sectionTipo: SCRATCH_SECTION,
+				sectionId,
+				lang: null,
+			};
+			await seedAudioOnlyOriginal(identity);
+			const normalizedName = `${AV_COMPONENT}_${SCRATCH_SECTION}_${sectionId}.mp3`;
+			await persistUploadedMedia({
+				sectionTipo: SCRATCH_SECTION,
+				sectionId,
+				componentTipo: AV_COMPONENT,
+				lang: null,
+				filesInfo: scanFilesInfo(av, identity, pathOpts, {
+					originalNormalizedName: normalizedName,
+				}),
+				originalFileName: 'interview.mp3',
+				originalNormalizedName: normalizedName,
+			});
+
+			const jobId = submitAvTranscode(av, identity, pathOpts, 'mp3');
+			await awaitJob(jobId);
+			const job = mediaJobs.status(jobId);
+			// Before the fix: 'error' — "ffmpeg pass 1 failed (404_pal) … does not contain any stream".
+			expect(job?.errors ?? ['no job']).toEqual([]);
+			expect(job?.status).toBe('done');
+			const defaultTier = buildMediaLocation(
+				av,
+				identity,
+				av.defaultQuality,
+				av.defaultExtension,
+				pathOpts,
+			).absolutePath;
+			// The player's tier exists, and it carries the sound — no invented picture.
+			const streams = (await probeStreams(defaultTier))?.streams ?? [];
+			expect(streams).toHaveLength(1);
+			expect(streams.map((stream) => stream.codec_type)).toEqual(['audio']);
+			const after = await readStoredMediaItems(SCRATCH_SECTION, sectionId, AV_COMPONENT);
+			expect(qualitiesOf(after)).toContain('audio');
+			expect(qualitiesOf(after)).toContain(av.defaultQuality);
+		},
+		90_000,
+	);
+
+	test.if(HAVE_FFMPEG)(
+		'an UNREADABLE master (truncated before its moov) FAILS the job, never a silent empty success',
+		async () => {
+			const sectionId = await createSectionRecord(SCRATCH_SECTION, -1);
+			scratchIds.push(sectionId);
+			const identity: MediaIdentity = {
+				componentTipo: AV_COMPONENT,
+				sectionTipo: SCRATCH_SECTION,
+				sectionId,
+				lang: null,
+			};
+			const original = await seedOriginal(identity);
+			// ffprobe answers a bare `{}` for this — read as "no streams" it would skip both tiers.
+			await Bun.write(original, (await Bun.file(original).bytes()).slice(0, 600));
+
+			const jobId = submitAvTranscode(av, identity, pathOpts, 'mp4');
+			await awaitJob(jobId);
+			const job = mediaJobs.status(jobId);
+			expect(job?.status).toBe('error');
+			expect((job?.errors ?? []).join(' ')).toMatch(/could not read the streams/);
 		},
 		90_000,
 	);

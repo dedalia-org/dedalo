@@ -149,6 +149,10 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Audio-only files (MP3…) uploaded to an audiovisual field are processed completely again.**
+
+    Uploading a file with sound but no picture (an MP3 interview, for example) to an audiovisual field used to go wrong twice. The upload said "imported, but a derivative could not be built — posterframe of …: no video frame", and the processing job then failed with "Output file does not contain any stream". The record was left with only its original file: nothing the player could load and no file list saved. Now an audio-only upload simply succeeds. The default quality the player loads is built as a sound-only file (no picture is invented), the audio version is built too, and the record lists its files. No posterframe is made, since there is no picture to take one from. While an audiovisual file is still being processed, its field now shows a progress bar where the player will be (the same one the media versions panel uses, with the name of whoever started it when it is someone else), instead of a placeholder that invited a second upload. When processing ends, the player appears on its own — in the upload window, on the record page and after a reload. A file that was imported but whose extra versions could not all be built now says so ("File imported, but some versions could not be built:" instead of "Processing file done successfully.") and shows the full reasons as readable lines (they used to be a clipped red bar over the status text, unreadable in the dark theme). Other qualities can be built from the media versions panel the same way. This includes MP3 files with embedded cover art: the cover picture is no longer mistaken for a video track (which made every one of those uploads fail). A file the system cannot read at all now fails its processing job with a clear reason instead of finishing with nothing built.
+
 - **An acquisition import can now be undone as one operation.**
 
     Importing a batch of auction lots or of journal publications created and changed many records
@@ -487,6 +491,10 @@ Merged since the last release; these ship with the next one.
     rendered, protected and removed as before.
 
     Wire contract: `WC-077`.
+
+- **Editing a text with thousands of tags no longer freezes the page for seconds.**
+
+    When a transcription or description field opened its editor, every tag badge (time codes, index marks…) was loaded at once, and each one forced the editor to recalculate its layout: with 3000 tags the page froze for about 11 seconds. Badges now load only as they scroll into view, also when the text is saved. The saved text is unchanged.
 
 - **Shifting all timecodes no longer undoes a transcription edit saved at the same moment.**
 
@@ -1564,6 +1572,27 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Installing the work system no longer restarts fapolicyd**
+
+    On a RHEL-family server with fapolicyd running, `sudo sh install.sh` restarted fapolicyd twice
+    per install: once after writing its own rule file (`40-dedalo-installer.rules`) and once after
+    removing it. Each restart stopped fapolicyd for about a second and a half, and nothing on the
+    server was checked while it was down. `install.sh` now has fapolicyd reread its rules with
+    `fagenrules --load`, and the same fapolicyd process keeps running. Each time it checks that the
+    change took effect: its Bun may read the installer's code after the write and, if it could not
+    before, may not after the removal. This holds as well when an earlier run left its file behind:
+    the run waits until fapolicyd has read the new text. Only where that does not work (`fagenrules`
+    missing or failing, the change not seen within 5 seconds, or the check before the change giving
+    no answer) is fapolicyd restarted instead, and a line says so and why. A check that gets no
+    answer after the change — it does not finish, or fails for a reason other than fapolicyd's
+    refusal — stops the run and says that the change is not confirmed, without restarting
+    fapolicyd. The check runs from `/` with an empty Bun configuration, so a `bunfig.toml` in the
+    directory you run `install.sh` from is never read.
+
+- **Large chunked uploads no longer stall at 100% behind the nginx rate limit.**
+
+    The installer's nginx site allowed the API a burst of 40 requests, while the upload client sends up to 50 chunks at once (`DEDALO_UPLOAD_SERVICE_MAX_CONCURRENT`). On a fast link nginx refused chunks with 503, a large file could lose one for good, and the bar still read 100% / "Upload done." without ever joining the file. Upload chunks (the requests carrying `Content-Range`) now count against their own zone (`dedalo_<instance>_upload`, 100 r/s, burst 100); the rest of the API keeps 20 r/s, burst 40. The header is set by the client, so any request can claim the larger allowance: the per-address ceiling is effectively 100 r/s. The progress bar stops at 99% until every chunk is accepted, and a chunk that fails for good now shows the server's refusal instead of a generic error. Existing installations: re-run the installer to re-render the site file, or apply the same `map` + `limit_req_zone` + `limit_req` lines by hand (see `docs/install/manual_install.md`).
+
 - **The publication host's guided install checks Apache's alias module too**
 
     The web include the guided install writes for Apache uses `Alias` (the media rules, the v1 API)
@@ -1633,6 +1662,15 @@ Merged since the last release; these ship with the next one.
     its message is now shown whole, every line, instead of cut before the cause), for a rolled-back
     web-server change, and for Ctrl-C at a question, which printed "run the same command again"
     instead of the command itself.
+
+- **Init no longer claims fapolicyd applied the removal of its rule before it did**
+
+    At its end, `provision init` removes the guided install's own fapolicyd rule and asks fapolicyd to
+    read its rules again. It used to say that fapolicyd "read its rules again", sometimes up to a third
+    of a second before the daemon actually applied them. The line now says that fapolicyd was told to
+    read its rules again and that this is not confirmed, because the daemon applies a reload shortly
+    afterwards and init does not wait to see it. When the reload itself fails, init still says so and
+    prints the command to run.
 
 - **Publication-host init removes the installer's fapolicyd rule when it is stopped or refuses to start**
 
@@ -1755,6 +1793,16 @@ Merged since the last release; these ship with the next one.
     run that finishes now says it again on its last screen, and says why init cannot check it: no
     service runs Dédalo, so init has no process of it to look at.
 
+- **A stop signal at an init question now says how to run init again**
+
+    When `provision init` was waiting at a question and received a TERM (a `kill` or a service stop) or
+    a HUP (the terminal or ssh session went away), it ended with status 143 or 129 and printed only the
+    shell's "Terminated" or "Hangup". It now prints the same stop line a Ctrl-C at a question prints,
+    naming the signal, and records the stop in the journal. Before an install converges it also prints the
+    exact command to run init again. It then removes its fapolicyd rule and ends as that signal. The
+    terminal is put back to normal first and the stop line starts on a new line, instead of following
+    the question's prompt.
+
 - **Publication-host init checks the MariaDB socket again when it names it after Apply**
 
     If MariaDB stopped after `provision init` printed its report, the screen after "Apply these
@@ -1807,6 +1855,13 @@ Merged since the last release; these ship with the next one.
     items and their commands now appear once, under "needs your action" in the report. The stop names
     them and ends with one `then re-run:` line.
 
+- **A failed Bun download on the publication host now says how to run the installer again**
+
+    When `install.sh` could not download Bun or its `SHASUMS256.txt` (the server answered with an
+    error, or the download timed out), it ended with status 3 and only the reason. It now also prints
+    `then re-run:` with the exact command, as a stop at its question or a decline already does.
+    Such a failure is often temporary, so running that command again is usually enough.
+
 - **Installing the publication host no longer restarts fapolicyd**
 
     On a RHEL-family publication host with fapolicyd running, every `install.sh --source` or `--kit`
@@ -1823,13 +1878,26 @@ Merged since the last release; these ship with the next one.
 
     Two smaller changes to the same runs:
 
-    - When init refuses the command line (exit 2, for example a `--decide` option the decision does
-      not offer), `install.sh` now prints the command to run again (`then re-run:`) for you to
-      correct. Such an option can only be checked by init, after the source is staged: the run then
-      leaves fapolicyd's rules as they were.
+    - When init refuses the command line (exit 2: a `--decide` option the decision does not offer,
+      an unknown item, a malformed `--decide` pair, a flag init does not know), init now prints the
+      command to run again (`then re-run:`), after its own explanation, on every host, with or
+      without fapolicyd. Before, nothing was printed where fapolicyd was not running. The line
+      starts with `provision init: this command was refused`. If the command had `--decide` options,
+      the printed command leaves all of them out and the line says so. The run then asks those
+      questions and shows their options, so the command works as printed. Every other argument is
+      kept exactly. init takes the command from a file `install.sh` writes for the same run, and
+      checks that the file belongs to this run. If it cannot confirm that, it prints no command and
+      says why. Where fapolicyd runs, the run also leaves fapolicyd's rules as they were.
     - A run that stops (refused, failed, or stopped with Ctrl-C) now removes the stage directory it
       made under `/var/lib/dedalo_publication_host_init/<instance>/`. It is kept only when init kept
       its rule file for another run, or when undoing the rule could not be confirmed.
+
+- **The publication host installer refuses a newline in its command**
+
+    `install.sh` writes the command it was run with as one line, so that it can print the command
+    to run again. A newline in an argument, or in the path of the directory it was run from, split
+    that line in two. `install.sh` now refuses such a command before it does anything, with status 3,
+    and says which part holds the newline.
 
 - **Stopping the publication host installer at its first question now says how to run it again**
 
@@ -1840,7 +1908,9 @@ Merged since the last release; these ship with the next one.
     status 130. A TERM (a service stop) or a dropped session at the question does the same, ending with
     status 143 or 129. A Ctrl-C, TERM or dropped session arriving the moment the question appeared
     could also be lost, most often on a busy server, and the question kept waiting for an answer; it
-    now always ends the run.
+    now always ends the run. So does a TERM or HUP sent to the installer's own process alone (for
+    example `kill <pid>` from a second terminal), which before was honoured only after a line was
+    typed.
 
 - **The publication host panel now knows whether the web server reaches shared media**
 
@@ -2064,13 +2134,13 @@ Merged since the last release; these ship with the next one.
     `/etc/fapolicyd/rules.d/40-dedalo-installer.rules` so that the installer's own Bun (under
     `/var/lib/dedalo-install/`) may run. That file stayed after the install, without a word, and it
     also named the package cache of the account that owns the checkout. It is now for that run
-    only: `install.sh` says so when it writes it, removes it and restarts fapolicyd when the
-    installer ends (a finished install, a refusal, Ctrl-C), and says that too. The installed
+    only: `install.sh` says so when it writes it, removes it and has fapolicyd read its rules again
+    when the installer ends (a finished install, a refusal, Ctrl-C), and says that too. The installed
     instance is not affected: it runs the Bun under `/opt/dedalo/bun/` through its own rule file,
     `40-dedalo-instance-<instance>.rules`.
 
     A server installed before this change still has the file. It is safe to remove:
-    `rm -f /etc/fapolicyd/rules.d/40-dedalo-installer.rules && systemctl try-restart fapolicyd`
+    `rm -f /etc/fapolicyd/rules.d/40-dedalo-installer.rules && fagenrules --load`
     (the next `sudo sh install.sh` also removes it when it ends).
 
 - **Saving a record that thousands of others point to no longer holds it locked while all of them are listed.**

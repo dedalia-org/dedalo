@@ -9,6 +9,7 @@
 	import {open_tool} from '../../../core/tools_common/js/tool_common.js'
 	import {when_in_viewport} from '../../common/js/events.js'
 	import {get_media_url} from '../../component_media_common/js/media_url.js'
+	import {get_record_jobs, render_job_progress} from '../../common/js/job_progress.js'
 
 
 
@@ -172,6 +173,92 @@ const get_content_data_edit = function(self) {
 
 
 /**
+* RENDER_RUNNING_BUILD
+* While a media build holds THIS component (the upload's transcode, a version
+* build — one per component, A1-01), show its progress where the player will be,
+* and re-render when it ends; otherwise hand the area back to the upload click.
+*
+* The live stream (get_job_events) is OWNER-only, so another operator's build is
+* re-checked through the record-scoped get_record_jobs instead (`owner_name` is
+* set only on a job that is not the reader's own). Both handles die with the
+* instance (component_av destroy).
+*
+* @param {Object} self - component_av instance
+* @param {HTMLElement} content_value
+* @param {Function} enable_upload - offers the upload click (no build running)
+* @returns {Promise<void>}
+*/
+const render_running_build = async function(self, content_value, enable_upload) {
+
+	// the hold is keyed by lang: null (the untranslatable slot) unless translatable
+	const lang = self.context?.translatable===true && self.lang && self.lang!=='lg-nolan'
+		? self.lang
+		: null
+	const find_build = (jobs) => jobs.find(job =>
+		job
+		&& job.record
+		&& job.record.component_tipo===self.tipo
+		&& (job.record.lang ?? null)===lang
+		&& job.scope==='component'
+		&& (job.status==='running' || job.status==='queued')
+	) || null
+
+	// a re-render or destroy while the question was in flight makes this answer stale:
+	// following its job then would leave a stream nobody releases
+	const token = {}
+	self.build_watch_token = token
+	const job = find_build(await get_record_jobs(self.section_tipo, self.section_id))
+	if (self.build_watch_token!==token) {
+		return
+	}
+	if (!job) {
+		enable_upload()
+		return
+	}
+
+	const build_node = ui.create_dom_element({
+		element_type	: 'div',
+		class_name		: 'media_build_progress',
+		parent			: content_value
+	})
+	const progress_ui = render_job_progress(job, build_node)
+	const finish = () => {
+		progress_ui.stop()
+		if (self.status==='rendered') {
+			self.refresh({ build_autoload : true })
+		}
+	}
+
+	if (!job.owner_name) {
+		self.job_followers.follow(job.job_id, {
+			on_frame : (frame) => {
+				if (frame && typeof frame.progress==='number') {
+					progress_ui.update(frame.progress)
+				}
+			},
+			on_done : finish
+		})
+		return
+	}
+	// another operator's build: no stream for us — look again until it is gone
+	const recheck = async () => {
+		const current = find_build(await get_record_jobs(self.section_tipo, self.section_id))
+		if (self.build_watch_token!==token) {
+			return
+		}
+		if (!current) {
+			finish()
+			return
+		}
+		progress_ui.update(current.progress)
+		self.build_recheck_timer = setTimeout(recheck, 10000)
+	}
+	self.build_recheck_timer = setTimeout(recheck, 10000)
+}//end render_running_build
+
+
+
+/**
 * GET_CONTENT_VALUE
 * Builds a single .content_value element for one AV entry.
 *
@@ -317,19 +404,24 @@ const get_content_value = (i, current_value, self) => {
 			)
 		}else{
 
-			posterframe_img.classList.add('link')
-			// mousedown event
-			const mousedown_handler = (e) => {
-				e.stopPropagation();
+			// No playable file. It may simply not exist yet: an upload's transcode
+			// (or a version build) may be producing it right now. Ask BEFORE offering
+			// the upload click — an upload over a running build is refused
+			// (media.build_running) and reads as the empty record it is not.
+			const enable_upload = () => {
+				posterframe_img.classList.add('link')
+				posterframe_img.addEventListener('mousedown', (e) => {
+					e.stopPropagation();
 
-				const tool_upload = self.tools.find(el => el.model==='tool_upload')
-				// open_tool (tool_common)
-				open_tool({
-					tool_context	: tool_upload,
-					caller			: self
+					const tool_upload = self.tools.find(el => el.model==='tool_upload')
+					// open_tool (tool_common)
+					open_tool({
+						tool_context	: tool_upload,
+						caller			: self
+					})
 				})
 			}
-			posterframe_img.addEventListener('mousedown', mousedown_handler)
+			render_running_build(self, content_value, enable_upload)
 		}
 
 	// quality_selector

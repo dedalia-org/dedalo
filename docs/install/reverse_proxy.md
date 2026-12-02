@@ -219,8 +219,12 @@ upstream dedalo_ts {
 # what one request may carry; this bounds how many arrive, and it costs the
 # engine nothing because nginx refuses before the proxy hop. `nodelay` releases
 # the burst immediately — a page load fans out into a dozen parallel component
-# reads, so a burst is normal and only a flood is refused.
-limit_req_zone $binary_remote_addr zone=dedalo_api:10m rate=20r/s;
+# reads, so a burst is normal and only a flood is refused. Upload chunks (they
+# carry Content-Range) get their own, larger zone: the client sends up to 50 at once.
+map $http_content_range $dedalo_api_key { "" $binary_remote_addr; default ""; }
+map $http_content_range $dedalo_upload_key { "" ""; default $binary_remote_addr; }
+limit_req_zone $dedalo_api_key zone=dedalo_api:10m rate=20r/s;
+limit_req_zone $dedalo_upload_key zone=dedalo_upload:10m rate=100r/s;
 
 server {
 	listen 80;
@@ -264,6 +268,7 @@ server {
 	# this keeps precedence over the /dedalo/ static alias below.
 	location ~ ^/(api/v1/|dedalo/core/api/) {
 		limit_req zone=dedalo_api burst=40 nodelay;
+		limit_req zone=dedalo_upload burst=100 nodelay;
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host              $host;

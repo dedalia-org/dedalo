@@ -8,6 +8,7 @@
 	import {event_manager} from '../../../core/common/js/event_manager.js'
 	import {dd_request_idle_callback} from '../../../core/common/js/events.js'
 	import {format_elapsed} from '../../../core/common/js/job_follow.js'
+	import {render_job_progress} from '../../../core/common/js/job_progress.js'
 	import {ui} from '../../../core/common/js/ui.js'
 	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
 	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
@@ -1623,95 +1624,6 @@ export const grey_component_gears = function(self, building) {
 		grey_gear(gear, reason)
 	}
 }//end grey_component_gears
-
-
-
-/**
-* RENDER_JOB_PROGRESS
-* The busy readout for one tier: a label, a bar, and the elapsed time.
-*
-* Determinate ONLY when the server reported a percentage. A tier whose source
-* declares no duration yields progress null, and an indeterminate bar is the
-* honest rendering — a made-up number is the frozen-70% lie in a new costume.
-*
-* @param {Object} job - activity row {label, progress, started_at, owner_name}
-* @param {HTMLElement} parent
-* @returns {Object} {node, update(frame_progress)}
-*/
-const render_job_progress = function(job, parent) {
-
-	const wrapper = ui.create_dom_element({
-		element_type	: 'span',
-		class_name		: 'job_progress',
-		parent			: parent
-	})
-
-	const label = ui.create_dom_element({
-		element_type	: 'span',
-		class_name		: 'job_progress_label blink',
-		inner_html		: get_label.processing || 'Processing',
-		parent			: wrapper
-	})
-
-	const bar_track = ui.create_dom_element({
-		element_type	: 'span',
-		class_name		: 'job_progress_track',
-		parent			: wrapper
-	})
-	const bar_fill = ui.create_dom_element({
-		element_type	: 'span',
-		class_name		: 'job_progress_fill',
-		parent			: bar_track
-	})
-
-	const elapsed_node = ui.create_dom_element({
-		element_type	: 'span',
-		class_name		: 'job_progress_elapsed',
-		parent			: wrapper
-	})
-
-	// WHOSE work this is, but only when it is not the reader's own. An operator
-	// looking at a tier someone else is building needs to know that before they
-	// go hunting for why their gear is disabled.
-	if (job.owner_name) {
-		const owner_node = ui.create_dom_element({
-			element_type	: 'span',
-			class_name		: 'job_progress_owner',
-			parent			: wrapper
-		})
-		// textContent: owner_name is ANOTHER USER'S self-editable display name
-		// (dd132). Through innerHTML it is stored cross-user XSS.
-		owner_node.textContent = String(job.owner_name)
-	}
-
-	const apply = function(progress) {
-		if (typeof progress==='number' && isFinite(progress)) {
-			bar_track.classList.remove('indeterminate')
-			bar_fill.style.width = `${Math.max(0, Math.min(100, progress))}%`
-			label.textContent = `${(get_label.processing || 'Processing')} ${Math.round(progress)}%`
-		}else{
-			// No percentage is knowable — say "working", not a number.
-			bar_track.classList.add('indeterminate')
-			bar_fill.style.width = '100%'
-			label.innerHTML = get_label.processing || 'Processing'
-		}
-		elapsed_node.innerHTML = format_elapsed(job.started_at)
-	}
-	apply(job.progress)
-
-	// The elapsed readout ticks on its own: SSE frames arrive on state CHANGES,
-	// and a long encode legitimately reports nothing for a while. A frozen clock
-	// during that silence reads as a dead job.
-	const ticker = setInterval(() => {
-		elapsed_node.innerHTML = format_elapsed(job.started_at)
-	}, 1000)
-
-	return {
-		node	: wrapper,
-		update	: apply,
-		stop	: () => clearInterval(ticker)
-	}
-}//end render_job_progress
 
 
 

@@ -634,7 +634,7 @@ export const create_transfer = function(options) {
 		const chunk_loaded	= []
 		let last_percent	= -1
 		let last_loaded		= 0
-		// Part accounting, used ONLY as the zero-byte fallback denominator below.
+		// Part accounting: the zero-byte fallback denominator AND the 99/100 ceiling below.
 		let total_parts		= 1
 		let done_parts		= 0
 
@@ -655,9 +655,13 @@ export const create_transfer = function(options) {
 			// the only meaningful denominator when total_bytes is 0. (The single-file
 			// service masks this because it publishes 100 itself on completion; a
 			// Phase 3 queue row driven by on_progress alone does not.)
+			// 100 only once every part is ACCEPTED: a refused part (a proxy 503)
+			// already counted its sent bytes, and 100 reads as "Upload done."
+			// while that part is still retrying — or about to fail.
+			const ceiling	= done_parts >= (total_parts || 1) ? 100 : 99
 			const percent	= total_bytes
-				? Math.min(100, Math.round(loaded / total_bytes * 100))
-				: Math.min(100, Math.round(done_parts / (total_parts || 1) * 100))
+				? Math.min(ceiling, Math.round(loaded / total_bytes * 100))
+				: Math.min(ceiling, Math.round(done_parts / (total_parts || 1) * 100))
 			// Dedupe on the integer percent: one XHR emits hundreds of progress
 			// events and each one would otherwise be a DOM write.
 			if (percent === last_percent) {
@@ -918,9 +922,12 @@ export const create_transfer = function(options) {
 					return outcome
 				}
 				if (attempt >= max_retry) {
+					// keep the last refusal (e.g. the proxy's 503): settle_failure
+					// renders it instead of a generic 'Error on upload file'
 					return {
-						ok	: false,
-						msg	: 'Upload failed after ' + max_retry + ' retries'
+						ok		: false,
+						error	: outcome.error,
+						msg		: 'Upload failed after ' + max_retry + ' retries'
 					}
 				}
 				attempt++
@@ -1031,8 +1038,8 @@ export const create_transfer = function(options) {
 						settle_failure(outcome)
 					}
 					if (outcome.ok) {
-						// Only feeds the zero-byte progress fallback; the byte-weighted
-						// path is already driven by chunk_loaded.
+						// Feeds the zero-byte fallback and lifts the 99% ceiling once
+						// every part is accepted; bytes are already in chunk_loaded.
 						done_parts++
 						publish_progress()
 					}

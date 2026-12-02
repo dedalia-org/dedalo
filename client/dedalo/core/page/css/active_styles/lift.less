@@ -196,6 +196,42 @@
 		border-bottom-right-radius: 0;
 	}
 
+	// SAVE-STATUS LINES (layout.less .modified::after, general.less .save_success::before)
+	// sit at the box top (0–4px): the risen card / band moved the header ABOVE it,
+	// so the line cut through the label + tools. Ride the card's visual top instead,
+	// inset by the corner radius (a straight line over a rounded edge sticks out).
+	&.modified::after,
+	&.save_success::before {
+		left: 10px;
+		width: calc(100% - 20px);
+	}
+	&:not(.tab_lifted):not(.component_text_area):not(.fullscreen) {
+		&.modified::after,
+		&.save_success::before {
+			top: calc(-1 * var(--lift_rise));
+		}
+	}
+	&.tab_lifted:not(.fullscreen):has(>.buttons_container>*),
+	&.component_text_area:not(.view_line):not(.fullscreen):has(>.buttons_container>*) {
+		&.modified::after,
+		&.save_success::before {
+			top: calc(-1 * var(--lift_band_height));
+		}
+	}
+	&.component_text_area.tab_lifted:not(.view_line):not(.fullscreen):has(>.buttons_container>*) {
+		&.modified::after,
+		&.save_success::before {
+			top: calc(-1 * (var(--lift_band_height) + var(--component_label_height)));
+		}
+	}
+	&.fullscreen {
+		&.modified::after,
+		&.save_success::before {
+			left: 0;
+			width: 100%;
+		}
+	}
+
 	// FULLSCREEN (layout.less .fullscreen): the field IS the viewport, pinned at
 	// its top — nothing to lift above (the rise and the band are excluded above,
 	// or they went off screen). The label keeps the plain label row; the tools
