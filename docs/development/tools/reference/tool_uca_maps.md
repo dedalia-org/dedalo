@@ -350,7 +350,7 @@ from core's `nominatim_search` entry):
 
 ## Related
 
-- [User guide](../../../tools/using_uca_maps.md) — the panels, step by step.
+- [User guide](../../../using/tools/using_uca_maps.md) — the panels, step by step.
 - [component_geolocation](../../../core/components/component_geolocation.md) — the map, its
   `sources`/`legend` entry and its save path.
 - [tool_upload](tool_upload.md) — the ingest an uploaded or linked image goes through.
