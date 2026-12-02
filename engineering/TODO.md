@@ -138,3 +138,16 @@ to start to work.
 - [x] TODO-073: component_security_access: add a button to discard changes (include an alert to prevent accidental click). Sometimes, admins accidentally change a value. (2026-10-29: Cancel button beside Save, confirm(discard_changes) then refresh() reloads the stored value; client gate in test_component_security_access.js.)
 - [ ] TODO-078: tool_update_cache: Check if the tool is working properly. The changes applied to component_image from the tool_update_cache and from inside the tool_image_media_versions should be consistent.
 - [ ] TODO-079: Time machine for media. Implement user able to use time machine media data (images, audiovisual, 3d, etc.) (review 2026-11-16: feature, not a task — needs a first step and a done criterion before it is picked up.)
+
+- [ ] TODO-100: Importing hierarchies like 'es' fails (area_maintenance -> add_hierarchy) because:
+data_manager request failed [maintenance.action_failed]: ApiError: 1 hierarchy(ies) failed (es: hierarchy45: root ambiguous — es1 holds several records without a parent; choose the root and link it in hierarchy45 (nothing was changed)) [object Object]
+ApiError: 1 hierarchy(ies) failed (es: hierarchy45: root ambiguous — es1 holds several records without a parent; choose the root and link it in hierarchy45 (nothing was changed))
+    at normalize_api_error (https://dedalopro.render.es/dedalo/core/common/js/api_error.js:235:10)
+    at fetch_api (https://dedalopro.render.es/dedalo/core/common/js/api_transport.js:220:20)
+    at async execute_request (https://dedalopro.render.es/dedalo/core/common/js/data_manager.js:718:22)
+    at async api_call_with_spinner (https://dedalopro.render.es/dedalo/core/area_maintenance/widgets/add_hierarchy/js/render_hierarchies_import.js:154:23)
+    at async HTMLButtonElement.fn_import_hierarchies (https://dedalopro.render.es/dedalo/core/area_maintenance/widgets/add_hierarchy/js/render_hierarchies_import.js:562:26)
+
+- [ ] TODO-101: Publication API v2 resolve_relations should pass the lang filter to the column -> table resolution, in case the user has selected a lang
+    e.g. https://www.dedalopro.render.es/publication/server_api/v2/web_default/tables/interview/records?lang=lg-eng&resolve_relations=%7B%22audiovisual%22%3A%22audiovisual%22%2C%22informant%22%3A%22informant%22%7D
+
