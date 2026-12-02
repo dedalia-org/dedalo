@@ -11,6 +11,7 @@
  */
 
 import { resolve_error_policy } from '../../../core/common/js/error_policy.js';
+import { event_manager } from '../../../core/common/js/event_manager.js';
 import { error_text } from '../../../core/common/js/render_api_error.js';
 import {
 	IMAGE_COMPONENT_TIPO,
@@ -406,12 +407,9 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 		[40.45 + side_deg, -3.655],
 	];
 
-	// what edit() reads of a tool that went through init()
-	const run_edit = function () {
-		tool.type = 'tool';
-		tool.mode = 'edit';
-		tool.context = { label: 'Mapas UCA' };
-		return tool.edit({});
+	// core's attach path calls attach() after init() and build(); here on the hand-wired tool
+	const run_attach = function () {
+		return tool.attach();
 	};
 
 	it('attach_console adds exactly one control and one hidden panel, idempotently', function () {
@@ -1397,134 +1395,99 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 		);
 	});
 
-	it('on_close_actions keeps the console alive; on_geolocation_destroyed is the real teardown', async function () {
-		tool.attach_console();
+	it('detach() takes the console off and keeps the map component; a second attach() puts it back once', async function () {
+		await run_attach();
+		const container = geolocation.map.getContainer();
+		assert.equal(container.querySelectorAll('.uca-maps-control').length, 1, 'expected attached');
+
+		await tool.detach();
+		assert.equal(container.querySelectorAll('.uca-maps-control').length, 0, 'expected it off');
+		assert.isNull(tool.console_control, 'expected console_control cleared');
+		assert.isNull(tool._toolbar_bar, 'expected the bar gone with its last button');
+		assert.strictEqual(
+			tool.geolocation,
+			geolocation,
+			'expected the map component kept for the next attach',
+		);
+
+		// core attaches again after every re-render of the component
+		assert.isTrue(await run_attach(), 'expected attach() to resolve true again');
 		assert.equal(
-			geolocation.map.getContainer().querySelectorAll('.uca-maps-control').length,
+			container.querySelectorAll('.uca-maps-control').length,
 			1,
-			'expected the control attached',
-		);
-
-		// the tool's own modal closing must NOT tear the console down (tool_uca_maps.js on_close_actions)
-		tool.on_close_actions();
-		assert.equal(
-			geolocation.map.getContainer().querySelectorAll('.uca-maps-control').length,
-			1,
-			'expected the control to survive on_close_actions',
-		);
-		assert.isOk(tool.geolocation, 'expected the geolocation reference to survive on_close_actions');
-		assert.isOk(tool.console_panel, 'expected console_panel to survive on_close_actions');
-
-		// component_geolocation itself being torn down IS the real teardown trigger
-		const map_container_node = geolocation.map.getContainer();
-		await tool.on_geolocation_destroyed();
-
-		assert.equal(
-			map_container_node.querySelectorAll('.uca-maps-control').length,
-			0,
-			'expected the control removed by real teardown',
-		);
-		assert.equal(tool.geolocation, null, 'expected the geolocation reference cleared');
-		assert.equal(tool.console_panel, null, 'expected console_panel cleared');
-		assert.equal(tool.console_control, null, 'expected console_control cleared');
-	});
-
-	// core's spinner covers the load, so the modal closes at the first idle
-	// tick, not after a fixed wait; it stays open only to say why there is no map
-	const stub_modal = function () {
-		const modal = {
-			closed: 0,
-			transient: false,
-			close() {
-				this.closed++;
-			},
-		};
-		tool.node = { modal: modal };
-		return modal;
-	};
-	// past dd_request_idle_callback's own 1 s ceiling, short of the old 2 s wait
-	const within_idle = function (modal) {
-		const deadline = Date.now() + 1500;
-		return new Promise(function (resolve) {
-			const poll = function () {
-				if (modal.closed > 0 || Date.now() > deadline) {
-					resolve();
-					return;
-				}
-				setTimeout(poll, 25);
-			};
-			poll();
-		});
-	};
-
-	it('a ready map closes the modal at the first idle tick, with an empty body', async function () {
-		const modal = stub_modal();
-		const wrapper = await run_edit();
-		await within_idle(modal);
-
-		assert.equal(modal.closed, 1, 'expected the modal closed once, without a fixed wait');
-		assert.isTrue(modal.transient, 'expected the unsaved-data guard skipped');
-		assert.isNull(
-			wrapper.querySelector('.map_status_container'),
-			'expected no status box on a ready map',
+			'expected exactly one control after the second attach',
 		);
 	});
 
-	it('a map that never became ready keeps the modal open with its notice', async function () {
-		tool.map_ready = false;
-		const modal = stub_modal();
-		const wrapper = await run_edit();
-		await within_idle(modal);
+	// read off the event manager: a token a detach forgot would still be found here,
+	// and each re-attach would add one more reapply per draw-data update
+	it("attach/detach cycles leave each feature's updated_layer_data subscription once while attached and none after", async function () {
+		const event_name = `updated_layer_data_${geolocation.id_base}`;
+		const subscriptions = () =>
+			[...event_manager.tokenMap].filter(([, entry]) => entry.event_name === event_name).length;
+		const before = subscriptions();
 
-		assert.equal(modal.closed, 0, 'expected the modal left open to be read');
-		const notice = wrapper.querySelector('.map_status_container .notice.notice_warning');
-		assert.isOk(notice, 'expected the notice');
-		// read after wait_for_map gave up: it says the map did not load, never "waiting"
-		assert.equal(
-			notice.textContent,
-			'The map did not finish loading. Close the tool and open it again with the map in view.',
-			'expected the notice to say the map did not load and what to do',
-		);
+		for (let cycle = 0; cycle < 3; cycle++) {
+			await run_attach();
+			// the console's, the object viewer's and the image overlays'
+			assert.equal(subscriptions() - before, 3, 'expected three while attached, cycle ' + cycle);
+			await tool.detach();
+			assert.equal(subscriptions(), before, 'expected none left after detach, cycle ' + cycle);
+		}
 	});
 
-	it('a tool with no map component keeps the modal open with its error', async function () {
-		tool.geolocation = null;
-		const modal = stub_modal();
+	// a map the component never built: attach() throws the labelled reason, which
+	// core shows once and then releases the tool (tool_common.js report_attach_failure)
+	it('attach() on a map that never loaded throws the client error that says so, and attaches nothing', async function () {
+		tool.wait_for_map = async () => false;
+		let thrown = null;
 		try {
-			const wrapper = await run_edit();
-			await within_idle(modal);
+			await run_attach();
+		} catch (error) {
+			thrown = error;
+		}
+		assert.isOk(thrown, 'expected attach() to throw');
+		assert.equal(thrown.code, 'client.tool_uca_maps_failed', 'expected the tool client code');
+		assert.equal(
+			thrown.message,
+			'The map did not finish loading. Click the tool button again with the map in view.',
+			'expected the reason and what to do',
+		);
+		assert.isNotOk(
+			geolocation.map.getContainer().querySelector('.uca-maps-toolbar-button'),
+			'expected no button on the map',
+		);
+	});
 
-			assert.equal(modal.closed, 0, 'expected the modal left open to be read');
-			assert.isOk(
-				wrapper.querySelector('.map_status_container .notice.notice_error'),
-				'expected the error notice',
-			);
+	it('attach() with no map component throws the client error that says so', async function () {
+		tool.geolocation = null;
+		let thrown = null;
+		try {
+			await run_attach();
+		} catch (error) {
+			thrown = error;
 		} finally {
 			tool.geolocation = geolocation; // afterEach tears down through it
 		}
+		assert.isOk(thrown, 'expected attach() to throw');
+		assert.equal(thrown.message, 'No map component found for this tool.');
 	});
 
 	/**
 	 * Destroys the map component as core does, the map dropped BEFORE its destroy
-	 * event is announced, and waits for the tool teardown that event starts: every
-	 * detach_* runs against a map that is already gone.
+	 * event is announced, then tears the tool down as core's attach path does on
+	 * that event (detach, then destroy): every detach_* runs against a map that is
+	 * already gone.
 	 */
 	const destroy_map_component = async function () {
-		let teardown = null;
-		const on_destroyed = tool.on_geolocation_destroyed;
-		tool.on_geolocation_destroyed = function () {
-			teardown = on_destroyed.call(this);
-			return teardown;
-		};
-
 		await geolocation.destroy(true);
 		assert.isNull(geolocation.map, 'precondition: the map is gone before the tool hears of it');
-		assert.isOk(teardown, "expected the component's destroy event to reach the tool");
-		await teardown; // a detach_* that needs the map rejects here
+		await tool.detach(); // a detach_* that needs the map rejects here
+		await tool.destroy(true, true, true);
 	}; //end destroy_map_component
 
 	// the other tests wire the tool by hand: this is the production init + build
-	it('init finds the map component up its caller chain, and build waits for its map', async function () {
+	it('init finds the map component up its caller chain, and the attach wait sees its map', async function () {
 		const cell = { model: 'section_record', caller: geolocation }; // what a list cell or portal puts between
 		const real = new tool_uca_maps();
 		const sheets_before = new Set(document.querySelectorAll('link[rel=stylesheet]'));
@@ -1535,8 +1498,8 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 			assert.strictEqual(real.geolocation, geolocation, 'expected the map component, not its cell');
 
 			await real.build(false);
-			assert.isTrue(real.map_ready, 'expected build to see the live map');
 			assert.deepEqual(real.ar_instances, [], 'expected no ddo_map clone of the component');
+			assert.isTrue(await real.wait_for_map(), "expected attach()'s wait to see the live map");
 		} finally {
 			// build loads the tool CSS; the suite runs without it
 			for (const link of document.querySelectorAll('link[rel=stylesheet]')) {
@@ -1547,10 +1510,10 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 		}
 	});
 
-	it('destroying the map component tears the tool down through its event, with the map already gone', async function () {
+	it("destroying the map component tears the tool down as core's attach path does, with the map already gone", async function () {
 		geolocation.section_lang = 'lg-spa'; // gates Catastro and UA in
 		offer_catastro();
-		await run_edit();
+		await run_attach();
 		const released = [
 			'console_control',
 			'console_panel',
@@ -1570,7 +1533,7 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 			'_toolbar_bar',
 		];
 		for (const key of released) {
-			assert.isOk(tool[key], 'precondition: edit() built ' + key);
+			assert.isOk(tool[key], 'precondition: attach() built ' + key);
 		}
 
 		await destroy_map_component();
@@ -1595,7 +1558,7 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 		it(`destroying the map component with ${armed.key} armed leaves none of its armed-layer state on the tool`, async function () {
 			geolocation.section_lang = 'lg-spa'; // gates Catastro and UA in
 			offer_catastro();
-			await run_edit();
+			await run_attach();
 			tool[armed.control].getContainer().click(); // arm
 			assert.equal(
 				tool._armed_layer && tool._armed_layer.key,
@@ -2904,7 +2867,7 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 	// TOOLBAR (toolbar.js) — one Leaflet bar, one button per functionality,
 	// one panel open at a time.
 
-	it('edit() stacks the buttons in attach order; an es/cat/eus section_lang adds Catastro and UA after WMS', async function () {
+	it('attach() stacks the buttons in attach order; an es/cat/eus section_lang adds Catastro and UA after WMS', async function () {
 		const NAMES = {
 			'uca-maps-control': 'UCA',
 			'uca-maps-map-image-control': 'IMG',
@@ -2951,9 +2914,9 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 			offer_catastro();
 			assert.isNotOk(
 				geolocation.map.getContainer().querySelector('.uca-maps-toolbar-button'),
-				'expected no button before edit() runs',
+				'expected no button before attach() runs',
 			);
-			await run_edit();
+			await run_attach();
 
 			const corner = tool.console_control.getContainer().closest('.leaflet-top.leaflet-left');
 			assert.isOk(corner, 'expected the "UCA" button inside Leaflet\'s topleft corner');
@@ -3101,7 +3064,7 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 		await with_tool_css(async () => {
 			geolocation.section_lang = 'lg-spa'; // gates Catastro and UA in
 			offer_catastro();
-			await run_edit();
+			await run_attach();
 
 			const corner = tool.console_control.getContainer().closest('.leaflet-top.leaflet-left');
 			assert.equal(corner.querySelectorAll('.uca-maps-toolbar').length, 1, 'expected ONE bar');
@@ -3580,7 +3543,7 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 		['roman_panel', 'roman_control'],
 	];
 
-	/** The whole bar as edit() builds it, Catastro and UA included; the table must name every panel. */
+	/** The whole bar as attach() builds it, Catastro and UA included; the table must name every panel. */
 	const attach_whole_bar = async function () {
 		geolocation.section_lang = 'lg-spa'; // gates Catastro and UA in
 		offer_catastro();
@@ -3588,7 +3551,7 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 			ok: true,
 			data: { gazetteers: structuredClone(WITH_PLEIADES) },
 		});
-		await run_edit();
+		await run_attach();
 		assert.sameMembers(
 			TOOLBAR_PANELS.map(([panel_key]) => tool[panel_key]),
 			tool._toolbar_nodes.filter((node) => node.classList.contains('uca-maps-panel')),

@@ -4,14 +4,14 @@
 
 /**
  * TOOL_UCA_MAPS
- * Native port of v6 `tool_leaflet_special_tools`. The modal is transient: edit()
- * attaches one toolbar button (+ panel) per functionality to the LIVE map and
- * closes the modal; the instance lives until component_geolocation is destroyed.
+ * Native port of v6 `tool_leaflet_special_tools`, opened as `attach`: attach() puts
+ * one toolbar button (+ panel) per functionality on the LIVE map, detach() takes
+ * them off and gives the map back as it was. Core calls both (tool_common.js
+ * view_attach): on the tool's button, and around every re-render of the component.
  */
 
 import { common } from '../../../core/common/js/common.js';
 import { event_manager } from '../../../core/common/js/event_manager.js';
-import { dd_request_idle_callback } from '../../../core/common/js/events.js';
 // imports
 import { pause } from '../../../core/common/js/utils/index.js';
 import { get_caller_by_model } from '../../../core/common/js/utils/util.js';
@@ -21,6 +21,7 @@ import {
 	detach_administrative_units,
 } from './administrative_units.js';
 import { attach_catastro, detach_catastro } from './catastro.js';
+import { client_error } from './client_error.js';
 import { attach_geolocate, detach_geolocate } from './geolocate.js';
 import { is_image_editing, set_image_interactive } from './image_edit.js';
 import {
@@ -99,7 +100,6 @@ import {
 	focus_place_result,
 	search_places,
 } from './place_search.js';
-import { render_tool_uca_maps } from './render_tool_uca_maps.js';
 import { LOOKUP_TIMEOUT_MS } from './request_budgets.js';
 import {
 	add_roman_result,
@@ -164,12 +164,14 @@ export const tool_uca_maps = function () {
 	this._click_handler = null;
 	this._pmcreate_handler = null;
 	this._pmremove_handler = null;
+	this._console_data_token = null;
 	this.map_image_control = null;
 	this.map_image_panel = null;
 	this._map_image_direct_line = null;
 	this._map_image_layers_handler = null;
 	this.object_viewer_control = null;
 	this.object_viewer_panel = null;
+	this._object_viewer_data_token = null;
 	this.onexone_control = null;
 	this._onexone_popupopen_handler = null;
 	this._onexone_pmremove_handler = null;
@@ -179,10 +181,12 @@ export const tool_uca_maps = function () {
 	this._xyz_tile_layers = null;
 	this._xyz_took_over_tiles = false;
 	this._xyz_created_layer_control = false;
+	this._xyz_core_base = null;
 	this.wms_control = null;
 	this.wms_panel = null;
 	this._wms_search_results = null;
 	this._source_opacity = null;
+	this._source_opacity_restore = null;
 	this._wms_layeradd_handler = null;
 	this.catastro_control = null;
 	this._catastro_tile_layer = null;
@@ -215,9 +219,9 @@ export const tool_uca_maps = function () {
 }; //end tool_uca_maps
 
 // wire_tool performs the standard prototype assignments (render/destroy/refresh/
-// tool_request from tool_common/common, edit from render_tool_uca_maps). destroy is then
-// overridden below to add the map-control teardown.
-wire_tool(tool_uca_maps, render_tool_uca_maps);
+// tool_request from tool_common/common). No render module: an attach tool is never
+// rendered. destroy is then overridden below to add the map teardown.
+wire_tool(tool_uca_maps);
 
 /**
  * INIT
@@ -265,21 +269,93 @@ tool_uca_maps.prototype.init = async function (options) {
 tool_uca_maps.prototype.build = async function (autoload = false) {
 	const self = this;
 
-	const common_build = await tool_common.prototype.build.call(this, autoload, {
+	return tool_common.prototype.build.call(this, autoload, {
 		load_ddo_map: async () => {
 			self.ar_instances = [];
 		},
 	});
+}; //end build
 
-	try {
-		self.map_ready = await self.wait_for_map();
-	} catch (error) {
-		self.error = error;
-		console.error(error);
+/**
+ * ATTACH
+ * Waits for the map, then adds every functionality to it. Core calls it again after
+ * each re-render of the component, which builds a new map, so the wait is here and
+ * not in build(). A map that never comes throws the labelled reason, shown once by
+ * core, which then releases the tool.
+ *
+ * @returns {Promise<boolean>} true once everything is on the map
+ * @throws {ApiError} when there is no map component or its map did not load
+ */
+tool_uca_maps.prototype.attach = async function () {
+	const self = this;
+
+	self.map_ready = await self.wait_for_map();
+	if (!self.map_ready) {
+		throw client_error(
+			self.geolocation
+				? self.get_tool_label('map_not_ready') ||
+						'The map did not finish loading. Click the tool button again with the map in view.'
+				: self.get_tool_label('map_not_found') || 'No map component found for this tool.',
+		);
 	}
 
-	return common_build;
-}; //end build
+	// ORDER MATTERS: every button appends to one shared bar (toolbar.js), so
+	// this is the top-to-bottom order. New buttons were appended, never slotted
+	// in, so a known order does not move; that is why Legend sits lower than in
+	// v6. Catastro/UA are gated on the record's language (catastro.js), as in v6.
+	self.attach_console();
+	self.attach_map_image_download_control();
+	self.attach_object_viewer();
+	self.attach_onexone();
+	self.attach_xyz_basemaps();
+	self.attach_wms_services();
+	self.attach_catastro();
+	self.attach_administrative_units();
+	self.attach_file_upload();
+	self.attach_place_search();
+	self.attach_geolocate();
+	self.attach_legend();
+	self.attach_roman_empire();
+	// not a button: permanent map furniture in the bottom-right corner (scale_bar.js)
+	self.attach_scale_bar();
+	// not a button: the image half's own lifecycle hook, which rebuilds the
+	// overlays already saved on this record and keeps them following their
+	// carrier objects (image_upload.js)
+	self.attach_image_overlays();
+
+	return true;
+}; //end attach
+
+/**
+ * DETACH
+ * Every detach_X, in the reverse order of attach(): each takes off what its attach
+ * added (buttons, panels, listeners, subscriptions, overlays) and gives back what
+ * it took over. Tolerates a map already gone: core detaches after the component
+ * dropped it. Keeps self.geolocation, which the next attach() needs.
+ *
+ * @returns {Promise<boolean>} always true
+ */
+tool_uca_maps.prototype.detach = async function () {
+	const self = this;
+
+	detach_image_overlays(self);
+	detach_scale_bar(self);
+	detach_roman_empire(self);
+	detach_legend(self);
+	detach_geolocate(self);
+	detach_place_search(self);
+	detach_file_upload(self);
+	detach_administrative_units(self);
+	detach_catastro(self);
+	detach_wms_services(self);
+	detach_xyz_basemaps(self);
+	detach_onexone(self);
+	detach_object_viewer(self);
+	detach_map_image_download_control(self);
+	detach_console(self);
+
+	return true;
+}; //end detach
 
 /**
  * WAIT_FOR_MAP
@@ -342,8 +418,8 @@ tool_uca_maps.prototype.get_capabilities = async function () {
 /**
  * WRAPPERS
  * The render files call these self.<method> wrappers instead of importing the
- * logic modules: each X.js already imports its render_X.js (as this file imports
- * render_tool_uca_maps.js), and the reverse import would close a cycle.
+ * logic modules: each X.js already imports its render_X.js, and the reverse import
+ * would close a cycle.
  */
 
 /** object_console.js / map_image_download.js / object_viewer.js / onexone.js attach,
@@ -708,44 +784,10 @@ tool_uca_maps.prototype.set_geoman_edition = function (layer, enabled) {
 }; //end set_geoman_edition
 
 /**
- * ON_CLOSE_ACTIONS
- * view_modal runs this instead of its default destroy+refresh on close. Does
- * nothing on purpose: the modal is transient (close_transient_modal) and the
- * instance must survive it. Real teardown is on_geolocation_destroyed().
- *
- * @returns {boolean} always true
- */
-tool_uca_maps.prototype.on_close_actions = function () {
-	return true;
-}; //end on_close_actions
-
-/**
- * CLOSE_TRANSIENT_MODAL
- * Closes the modal once the tool is on the map: core's spinner already covered the load,
- * so v6's fixed wait (loading.gif + 3 s) is gone. Deferred to an idle callback: view_modal
- * sets `self.node.modal` only after render() resolves. `transient = true` skips
- * <dd-modal>'s unsaved-data guard: this modal owns no editable data.
- *
- * @returns {void}
- */
-tool_uca_maps.prototype.close_transient_modal = function () {
-	const self = this;
-
-	dd_request_idle_callback(() => {
-		const modal = self.node && self.node.modal;
-		if (modal && typeof modal.close === 'function') {
-			modal.transient = true;
-			modal.close();
-		}
-	});
-}; //end close_transient_modal
-
-/**
  * DESTROY
- * Detaches every button, panel and listener this tool put on the map. The map
- * belongs to component_geolocation and outlives the tool, so anything left
- * behind would stay stuck to it (the v6 defect). Every detach_* tolerates an
- * already-gone map; common.prototype.destroy then unsubscribes events_tokens.
+ * Core detaches before it destroys; detach() again is a no-op then, and it is what
+ * keeps a destroy that comes another way from leaving anything stuck to the map,
+ * which belongs to component_geolocation and outlives the tool (the v6 defect).
  *
  * @param {boolean} [delete_self=true]
  * @param {boolean} [delete_dependencies=false]
@@ -755,21 +797,7 @@ tool_uca_maps.prototype.close_transient_modal = function () {
 tool_uca_maps.prototype.destroy = async function (delete_self, delete_dependencies, remove_dom) {
 	const self = this;
 
-	detach_console(self);
-	detach_map_image_download_control(self);
-	detach_object_viewer(self);
-	detach_onexone(self);
-	detach_xyz_basemaps(self);
-	detach_wms_services(self);
-	detach_catastro(self);
-	detach_administrative_units(self);
-	detach_file_upload(self);
-	detach_image_overlays(self);
-	detach_place_search(self);
-	detach_geolocate(self);
-	detach_scale_bar(self);
-	detach_legend(self);
-	detach_roman_empire(self);
+	await self.detach();
 	self.geolocation = null;
 
 	// common.destroy drops events_tokens only with delete_self; with the map
@@ -783,17 +811,5 @@ tool_uca_maps.prototype.destroy = async function (delete_self, delete_dependenci
 	// destroy override; an omitted argument takes common's default there
 	return common.prototype.destroy.call(self, delete_self, delete_dependencies, remove_dom);
 }; //end destroy
-
-/**
- * ON_GEOLOCATION_DESTROYED
- * Subscribed in render_tool_uca_maps.js to 'destroy_' + geolocation.id: the only
- * real teardown trigger, since the modal closes itself. Returns destroy()'s
- * promise so a caller awaiting it waits for teardown and sees its rejections.
- *
- * @returns {Promise<Object>} same shape as destroy()/common.prototype.destroy
- */
-tool_uca_maps.prototype.on_geolocation_destroyed = async function () {
-	return this.destroy(true, true, true);
-}; //end on_geolocation_destroyed
 
 // @license-end

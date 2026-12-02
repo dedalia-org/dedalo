@@ -52,6 +52,7 @@ export const attach_wms_services = function (self) {
 
 	self._wms_search_results = null;
 	self._source_opacity = {};
+	self._source_opacity_restore = new Map();
 
 	const title = self.get_tool_label('wms_control_title') || 'WMS services';
 
@@ -86,11 +87,29 @@ export const attach_wms_services = function (self) {
 const apply_session_opacity = function (self, layer) {
 	for (const [id, opacity] of Object.entries(self._source_opacity || {})) {
 		if (source_layer(self, Number(id)) === layer) {
-			layer.setOpacity(opacity);
+			set_session_opacity(self, layer, opacity);
 			return;
 		}
 	}
 }; //end apply_session_opacity
+
+/**
+ * SET_SESSION_OPACITY
+ * The one place the tool changes a source layer's opacity. Keeps the layer's own value
+ * from before the first change, which detach puts back: the component draws its
+ * sources at its own opacity, and the tool's is for the session only.
+ *
+ * @param {Object} self
+ * @param {Object} layer - a source layer of the component
+ * @param {number} opacity - 0-1
+ * @returns {void}
+ */
+const set_session_opacity = function (self, layer, opacity) {
+	if (self._source_opacity_restore && !self._source_opacity_restore.has(layer)) {
+		self._source_opacity_restore.set(layer, layer.options.opacity);
+	}
+	layer.setOpacity(opacity);
+}; //end set_session_opacity
 
 /**
  * TOGGLE_WMS_PANEL
@@ -329,7 +348,10 @@ export const add_wms_layer = async function (self, { url, name, title, version, 
 	// add_source already put it on the map, before it had a session opacity
 	if (result.id && self._source_opacity[result.id] === undefined) {
 		self._source_opacity[result.id] = DEFAULT_WMS_OPACITY;
-		source_layer(self, result.id)?.setOpacity(DEFAULT_WMS_OPACITY);
+		const layer = source_layer(self, result.id);
+		if (layer) {
+			set_session_opacity(self, layer, DEFAULT_WMS_OPACITY);
+		}
 	}
 
 	return { ok: true };
@@ -399,7 +421,7 @@ export const set_wms_layer_opacity = function (self, id, opacity) {
 	}
 
 	self._source_opacity[id] = value;
-	layer.setOpacity(value);
+	set_session_opacity(self, layer, value);
 
 	return { ok: true };
 }; //end set_wms_layer_opacity
@@ -432,7 +454,8 @@ export const delete_wms_layer = async function (self, id) {
 /**
  * DETACH_WMS_SERVICES
  * Button and panel go. The layers stay: they are the record's, drawn by the component and
- * switched in its layer control, which outlives the tool.
+ * switched in its layer control, which outlives the tool. Each goes back to the opacity
+ * it had before the tool changed it.
  *
  * @param {Object} self
  * @returns {void}
@@ -441,6 +464,9 @@ export const detach_wms_services = function (self) {
 	if (self.geolocation && self.geolocation.map) {
 		remove_map_listeners(self, 'detach_wms_services', [['layeradd', '_wms_layeradd_handler']]);
 	}
+	for (const [layer, opacity] of self._source_opacity_restore || []) {
+		layer.setOpacity(opacity);
+	}
 	remove_toolbar_button(self, self.wms_control);
 	remove_toolbar_panel(self, self.wms_panel);
 
@@ -448,6 +474,7 @@ export const detach_wms_services = function (self) {
 	self.wms_panel = null;
 	self._wms_search_results = null;
 	self._source_opacity = null;
+	self._source_opacity_restore = null;
 	self._wms_layeradd_handler = null;
 }; //end detach_wms_services
 

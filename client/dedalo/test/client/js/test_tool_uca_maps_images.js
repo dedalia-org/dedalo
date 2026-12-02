@@ -1164,7 +1164,7 @@ describe('TOOL_UCA_MAPS (live map: images)', function () {
 		);
 	});
 
-	it('detach_object_viewer removes the control and panel; destroy drops its updated_layer_data subscription', async function () {
+	it('detach_object_viewer removes the control and panel and drops its updated_layer_data subscription', async function () {
 		// read off the event manager, not events_tokens: a token the tool
 		// forgot to keep would outlive the tool and still be found here
 		const event_name = `updated_layer_data_${geolocation.id_base}`;
@@ -1183,8 +1183,8 @@ describe('TOOL_UCA_MAPS (live map: images)', function () {
 			'expected the button in the DOM before teardown',
 		);
 
-		// on_geolocation_destroyed's own call: only delete_self unsubscribes events_tokens
-		await tool.destroy(true, true, true);
+		// detach alone: core detaches before every re-render, and attaches again after it
+		await tool.detach();
 
 		assert.equal(tool.object_viewer_control, null, 'expected object_viewer_control cleared');
 		assert.equal(tool.object_viewer_panel, null, 'expected object_viewer_panel cleared');
@@ -1194,7 +1194,7 @@ describe('TOOL_UCA_MAPS (live map: images)', function () {
 		);
 		assert.isFalse(
 			event_manager.tokenMap.has(added[0]),
-			'expected the updated_layer_data subscription dropped with the tool',
+			'expected the updated_layer_data subscription dropped by the detach',
 		);
 	});
 
@@ -1893,8 +1893,8 @@ describe('TOOL_UCA_MAPS (live map: images)', function () {
 	it('destroy(false) leaves no subscription of the tool behind', async function () {
 		tool.attach_console();
 		tool.attach_object_viewer();
-		const tokens = [...tool.events_tokens];
-		assert.isAtLeast(tokens.length, 2, 'expected the console and the viewer subscribed');
+		const tokens = [tool._console_data_token, tool._object_viewer_data_token];
+		assert.isTrue(tokens.every(Boolean), 'expected the console and the viewer subscribed');
 		const live = () => event_manager.get_events().filter((event) => tokens.includes(event.token));
 		assert.equal(live().length, tokens.length, 'expected every token live before teardown');
 

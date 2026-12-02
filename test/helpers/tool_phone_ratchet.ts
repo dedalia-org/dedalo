@@ -285,11 +285,11 @@ export const PHONE_CASES: Record<string, ToolPhoneProbe> = {
 	},
 	tool_transcription: { kind: 'section_tool', section_tool: 'test6877', build: 'target' },
 	tool_update_cache: test3Section(),
-	// 2026-10-22: the tool lives on the map, not in .wrapper_tool (its modal
-	// only bridges the load). Judged: its largest panel, which must be OPEN (the
-	// last tap needs it visible). Not its bar: on a phone it keeps the 30px
-	// squares of the map's other controls (Leaflet's zoom, Geoman, both core),
-	// as one set of map chrome, and scrolls in its own box instead
+	// open_as 'attach': the tool lives on the map, with no .wrapper_tool. A click
+	// probe, not the attach branch, because the judged surface is its largest panel,
+	// which must be OPEN (the last tap needs it visible). Not its bar: on a phone it
+	// keeps the 30px squares of the map's other controls (Leaflet's zoom, Geoman,
+	// both core), as one set of map chrome, and scrolls in its own box instead
 	tool_uca_maps: {
 		kind: 'click',
 		url: 'tipo=test3&section_id=1&mode=edit',

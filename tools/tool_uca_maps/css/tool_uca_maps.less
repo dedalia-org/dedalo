@@ -242,41 +242,12 @@
 	color: var(--fg_muted);
 }//end uca-maps-subtitle
 
-// tool wrapper: scopes the tool's content against core. The modal is
-// transient (it closes once the panels are attached), so content_data only
-// holds the map-status notice; every panel hangs from the MAP's container.
-.wrapper_tool.tool_uca_maps {
-
-	>.content_data {
-
-		>.map_status_container {
-			padding: 1rem 0;
-
-			>.notice {
-				padding: 0.75rem 1rem;
-				border-radius: 0.25rem;
-				font-size: 1rem;
-
-				&.notice_warning {
-					background-color: var(--uca_maps_msg_warning_bg);
-					color: var(--uca_maps_msg_warning_fg);
-				}
-				&.notice_error {
-					background-color: var(--uca_maps_msg_error_bg);
-					color: var(--uca_maps_msg_error_fg);
-				}
-			}
-		}//end map_status_container
-
-	}//end content_data
-}//end wrapper_tool
-
 // LEFT TOOLBAR: every functionality gets its OWN toggle button and, when it
 // needs one, its OWN anchored panel, both through toolbar.js. Below is the
 // SHARED chrome; each functionality adds only its identity class.
 
-// shared button chrome, scoped to the map: the buttons live outside the tool's
-// DOM and outlive its modal. Leaflet's `.leaflet-bar a` paints the squares of
+// shared button chrome, scoped to the map: the tool renders no DOM of its own,
+// its buttons hang from the map. Leaflet's `.leaflet-bar a` paints the squares of
 // the one bar; Geoman's box (border-box, 5px padding) is the model, so the
 // hairline does not make a square taller. 5px below the zoom bar, not Leaflet's
 // 10px: the core's edit map (about 29.5rem) is barely taller than the column.
@@ -372,9 +343,9 @@
 	padding: 0.2rem 0;
 }
 
-// shared panel chrome, anchored to the live map's container, NOT the tool's
-// modal, which closes itself as in v6. toolbar.js anchor_panel_to_button
-// places it by its OWN button, never at a hardcoded offset.
+// shared panel chrome, anchored to the live map's container: the tool opens no
+// modal. toolbar.js anchor_panel_to_button places it by its OWN button, never at
+// a hardcoded offset.
 .uca-maps-panel {
 	position: absolute;
 	z-index: 1000;

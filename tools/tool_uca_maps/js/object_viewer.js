@@ -52,14 +52,15 @@ export const attach_object_viewer = function (self) {
 	render_object_viewer_panel(self, self.object_viewer_panel);
 
 	// Geoman's toolbar stays usable with this panel open (v6's modal blocked it), so
-	// re-list on every draw-data update. common destroy() drops events_tokens.
-	const token = event_manager.subscribe('updated_layer_data_' + self.geolocation.id_base, () => {
-		if (is_toolbar_panel_visible(self.object_viewer_panel)) {
-			populate_object_viewer(self, self.object_viewer_panel);
-		}
-	});
-	self.events_tokens = self.events_tokens || [];
-	self.events_tokens.push(token);
+	// re-list on every draw-data update. Its own slot: detach_object_viewer drops it.
+	self._object_viewer_data_token = event_manager.subscribe(
+		'updated_layer_data_' + self.geolocation.id_base,
+		() => {
+			if (is_toolbar_panel_visible(self.object_viewer_panel)) {
+				populate_object_viewer(self, self.object_viewer_panel);
+			}
+		},
+	);
 }; //end attach_object_viewer
 
 /**
@@ -93,6 +94,10 @@ const toggle_object_viewer_panel = function (self) {
  * @returns {void}
  */
 export const detach_object_viewer = function (self) {
+	if (self._object_viewer_data_token) {
+		event_manager.unsubscribe(self._object_viewer_data_token);
+		self._object_viewer_data_token = null;
+	}
 	remove_toolbar_button(self, self.object_viewer_control);
 	remove_toolbar_panel(self, self.object_viewer_panel);
 
