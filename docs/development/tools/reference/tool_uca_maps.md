@@ -280,8 +280,9 @@ The button renders inline on every map component (`getElementTools`, `src/core/t
 licence is accepted by the institution that turns it on). The Catastro button appears only when the
 map component's ontology node lists a `catastro` entry in `properties.map_sources` **and** the
 record's data language is Spanish, Catalan or Basque. Two more entries are optional: `ign_unidades`
-(IGN administrative units with names, CC BY 4.0) and `arcgis` (sends the tool's ArcGIS basemap
-through the tile proxy, so it is included in the map image). On a real installation, set them in a
+(IGN administrative units with names, CC BY 4.0) and `arcgis` (the tool's ArcGIS basemap, drawn
+through the tile proxy, so it is included in the map image; without it the tool offers no ArcGIS
+basemap and the page never requests an Esri tile). On a real installation, set them in a
 local override (`docs/core/ontology/local_ontology_overrides.md`), then process the node:
 
 ```json

@@ -27,11 +27,8 @@ import {
 
 /** v6's defaults (`class.tool_leaflet_special_tools.php`) for a non-numisdata
  * `section_tipo`, WITHOUT Google Maps: `mt1.google.com` is no documented endpoint, and
- * requesting its tiles bypasses the official Map Tiles API, which its terms forbid. */
-/** A constant, not `basemap.url`: the CSP gate proves the host of every direct layer. */
-const ARCGIS_TILE_URL =
-	'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
-
+ * requesting its tiles bypasses the official Map Tiles API, which its terms forbid.
+ * Every one comes through core's tile proxy: none is fetched by the page itself. */
 // exported for the client gate
 export const DEFAULT_BASEMAPS = [
 	// core's built-in, through the tile proxy (or straight from OpenStreetMap where the
@@ -42,11 +39,10 @@ export const DEFAULT_BASEMAPS = [
 		minzoom: 0,
 		maxzoom: 19,
 	},
-	// straight from Esri (core does not relay it: its terms forbid it), so missing from
-	// the map image, unless the component configures an `arcgis` default (`default_id`),
-	// which is drawn through the tile proxy
+	// only where the component configures an `arcgis` default (`default_id`): core
+	// relays no Esri tile of its own (its terms), and a request from the page would
+	// hand Esri the user's address and view and leave the map image blank
 	{
-		url: ARCGIS_TILE_URL,
 		default_id: 'arcgis',
 		name: 'ARCGIS',
 		attribution:
@@ -71,7 +67,9 @@ export const attach_xyz_basemaps = function (self) {
 		return;
 	}
 
-	self.basemaps = DEFAULT_BASEMAPS.map((basemap) => ({ ...basemap }));
+	self.basemaps = DEFAULT_BASEMAPS.filter(
+		(basemap) => !basemap.default_id || default_source(self, basemap.default_id),
+	).map((basemap) => ({ ...basemap }));
 
 	const title = self.get_tool_label('xyz_control_title') || 'XYZ basemaps';
 
@@ -173,25 +171,23 @@ const rebuild_xyz_layer_control = function (self, { activate_index = 0 } = {}) {
 
 	self._xyz_tile_layers = self.basemaps.map((basemap) => {
 		const zooms = { minZoom: basemap.minzoom, maxZoom: basemap.maxzoom };
+		// never null: attach seeds a `default_id` entry only when it is configured
 		const configured = basemap.default_id ? default_source(self, basemap.default_id) : null;
 		const tile_layer = basemap.builtin
 			? geolocation.get_builtin_layer(basemap.builtin, zooms)
-			: configured
-				? // a base layer, not one of the record's overlays (is_base_tile_layer)
-					geolocation.get_source_layer(
-						{
-							...configured,
-							attribution: configured.attribution || basemap.attribution,
-							// an entry with no last zoom of its own asks no further than the
-							// provider serves (Esri: 19), and Leaflet scales those up
-							params: Number.isInteger(configured.params?.max_zoom)
-								? configured.params
-								: { ...configured.params, max_zoom: basemap.maxzoom },
-						},
-						{ dedalo_source: false },
-					)
-				: // the one default that is neither built in nor proxied: ARCGIS
-					L.tileLayer(ARCGIS_TILE_URL, { attribution: basemap.attribution, ...zooms });
+			: // a base layer, not one of the record's overlays (is_base_tile_layer)
+				geolocation.get_source_layer(
+					{
+						...configured,
+						attribution: configured.attribution || basemap.attribution,
+						// an entry with no last zoom of its own asks no further than the
+						// provider serves (Esri: 19), and Leaflet scales those up
+						params: Number.isInteger(configured.params?.max_zoom)
+							? configured.params
+							: { ...configured.params, max_zoom: basemap.maxzoom },
+					},
+					{ dedalo_source: false },
+				);
 		// the name is text (the panel list sets it as textContent), Leaflet's
 		// control writes it as innerHTML
 		layer_control.addBaseLayer(tile_layer, escape_html(basemap.name));

@@ -257,14 +257,18 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		}
 	});
 
-	it("attach_xyz_basemaps seeds v6's defaults minus Google, replaces the core's arcgis/osm (no duplicate), activates the first", function () {
+	it("attach_xyz_basemaps seeds v6's defaults minus Google and the unconfigured ARCGIS, replaces the core's arcgis/osm (no duplicate), activates the first", function () {
 		tool.attach_xyz_basemaps();
 
 		const control = geolocation.map.getContainer().querySelector('.uca-maps-xyz-control');
 		assert.isOk(control, 'expected the "XYZ" toggle button');
 		assert.isOk(tool.xyz_panel, 'expected the xyz panel built');
 		assert.equal(tool.xyz_panel.hidden, true, 'expected the panel hidden by default');
-		assert.deepEqual(tool.basemaps, DEFAULT_BASEMAPS, 'expected the defaults seeded');
+		assert.deepEqual(
+			tool.basemaps,
+			DEFAULT_BASEMAPS.filter((basemap) => !basemap.default_id),
+			'expected the defaults seeded, but no ARCGIS: the fixture configures none',
+		);
 
 		// no leftover arcgis/osm from the core's own VARIOUS branch
 		const tile_entries = Object.values(geolocation.layer_control._layers).filter(
@@ -272,13 +276,13 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		);
 		assert.equal(
 			tile_entries.length,
-			2,
-			'expected exactly 2 base layers registered, no leftovers/duplicates',
+			1,
+			'expected exactly 1 base layer registered, no leftovers/duplicates',
 		);
 		assert.deepEqual(
-			tile_entries.map((entry) => entry.name).sort(),
-			['ARCGIS', 'OSM'],
-			'expected exactly the default names, no duplicate "OSM"',
+			tile_entries.map((entry) => entry.name),
+			['OSM'],
+			'expected exactly the default name, no duplicate "OSM" and no core ArcGIS left',
 		);
 
 		// v6 shipped a third default fetched from mt1.google.com, an
@@ -314,11 +318,6 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 			geolocation.map.hasLayer(tool._xyz_tile_layers[0]),
 			true,
 			'expected the first basemap (OSM) active on the map',
-		);
-		assert.equal(
-			geolocation.map.hasLayer(tool._xyz_tile_layers[1]),
-			false,
-			'expected the other basemap NOT active',
 		);
 	});
 
@@ -460,7 +459,7 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		assert.include(layer._url, '/api/v1/map_tile?', 'expected its tiles through the proxy');
 		assert.include(layer._url, 'source_id=101');
 		assert.notInclude(layer._url, 'tiles.example.org', 'expected no provider address in the page');
-		assert.equal(tool.basemaps.length, 2, 'expected the session base maps untouched');
+		assert.equal(tool.basemaps.length, 1, 'expected the session base maps untouched');
 		assert.equal(geolocation.is_data_changed, false, 'expected nothing left to save');
 
 		// the same layer again is not saved twice (the server would number a copy): it is switched on
@@ -505,6 +504,10 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 			}
 		};
 
+		// two base maps, so a move rebuilds them
+		offer_defaults([
+			{ id: 'arcgis', label: 'ArcGIS', type: 'xyz', attribution: 'Esri test credit' },
+		]);
 		tool.attach_xyz_basemaps();
 		fake_component_save();
 		await tool.add_basemap({ url: XYZ_URL, attribution: 'Example Org', minzoom: 0, maxzoom: 18 });
@@ -651,6 +654,10 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 	});
 
 	it("the take-over and every rebuild of the base maps leave the record's own layers alone", async function () {
+		// two base maps, so a move and a delete each rebuild them
+		offer_defaults([
+			{ id: 'arcgis', label: 'ArcGIS', type: 'xyz', attribution: 'Esri test credit' },
+		]);
 		tool.attach_xyz_basemaps();
 		fake_component_save();
 		await tool.add_basemap({ url: XYZ_URL, attribution: 'Example Org', minzoom: 0, maxzoom: 18 });
@@ -729,6 +736,9 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 	});
 
 	it('delete_basemap refuses to remove the last remaining basemap; removes any other and reactivates index 0', function () {
+		offer_defaults([
+			{ id: 'arcgis', label: 'ArcGIS', type: 'xyz', attribution: 'Esri test credit' },
+		]);
 		tool.attach_xyz_basemaps();
 
 		assert.deepEqual(tool.delete_basemap(1), { ok: true }); // ARCGIS gone
@@ -747,6 +757,9 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 	});
 
 	it('move_basemap swaps two adjacent entries and reactivates whatever ends up at index 0', function () {
+		offer_defaults([
+			{ id: 'arcgis', label: 'ArcGIS', type: 'xyz', attribution: 'Esri test credit' },
+		]);
 		tool.attach_xyz_basemaps();
 
 		assert.deepEqual(tool.move_basemap(0, 1), { ok: true }); // OSM<->ARCGIS
@@ -808,8 +821,8 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		assert.equal(
 			panel.querySelectorAll('.uca-maps-xyz-list:not(.uca-maps-xyz-saved-list) .uca-maps-xyz-item')
 				.length,
-			2,
-			'expected the session base maps listed apart',
+			1,
+			'expected the session base map (OSM, no ArcGIS configured) listed apart',
 		);
 
 		saved()[0].querySelector('.uca-maps-xyz-delete').click();
@@ -2897,17 +2910,25 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		}
 	});
 
-	it('ARCGIS loads straight from Esri unless the component configures an `arcgis` default, then it comes through the tile proxy', function () {
+	it('ARCGIS is offered only when the component configures an `arcgis` default, and then through the tile proxy', function () {
 		const arcgis_layer = () =>
 			Object.values(geolocation.layer_control._layers).find((entry) => entry.name === 'ARCGIS')
 				.layer;
 
 		tool.attach_xyz_basemaps();
-		assert.include(
-			String(arcgis_layer()._url),
-			'server.arcgisonline.com',
-			'expected the direct Esri tiles without a configured default',
+		assert.notInclude(
+			tool.basemaps.map((basemap) => basemap.name),
+			'ARCGIS',
+			'expected no ARCGIS basemap without a configured default',
 		);
+		const reaches_esri = [];
+		geolocation.map.eachLayer((layer) => {
+			if (String(layer._url || '').includes('arcgisonline')) reaches_esri.push(layer._url);
+		});
+		for (const entry of Object.values(geolocation.layer_control._layers)) {
+			if (String(entry.layer._url || '').includes('arcgisonline')) reaches_esri.push(entry.name);
+		}
+		assert.deepEqual(reaches_esri, [], 'expected no layer, on the map or offered, that asks Esri');
 		detach_xyz_basemaps(tool);
 
 		offer_defaults([

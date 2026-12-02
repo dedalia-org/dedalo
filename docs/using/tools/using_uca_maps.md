@@ -145,10 +145,14 @@ A scale bar sits in the bottom-right corner of the map, also on the record's sma
     after a reload.
 
 !!! note "Layers that load straight from their provider"
-    Some basemaps load directly from their provider (ArcGIS by default, and DARE) and cannot be
-    drawn into a downloaded image. The download panel names them. An administrator can route
-    ArcGIS through the server (see below), or you can add the layer to the record from the XYZ
-    panel.
+    Some layers load directly from their provider (DARE, for example) and cannot be drawn into a
+    downloaded image. The download panel names them. You can add the layer to the record from the
+    XYZ panel, which draws it through the server.
+
+!!! note "ArcGIS satellite imagery"
+    The ArcGIS basemap is offered only when an administrator has enabled it for the map (see
+    below): it then goes through the server and appears in downloaded images. Without it, the
+    tool's basemap is OSM, plus any you add.
 
 !!! note "Removing an image from the map keeps its image record"
     The image record created by an upload stays in the image section when you remove the image from
@@ -196,8 +200,9 @@ or root user:
    ```
    `catastro` enables the Catastro button. `ign_unidades` is optional: without it, Administrative
    Units shows the built-in boundaries layer (lines only); with it, the IGN layer with unit names.
-   `arcgis` is also optional: with it, the tool's ArcGIS basemap goes through the server and is
-   included in downloaded images. Keep only the entries you want.
+   `arcgis` is also optional: with it, the tool offers an ArcGIS basemap, which goes through the
+   server and is included in downloaded images; without it, the tool offers no ArcGIS basemap.
+   Keep only the entries you want.
 3. Process the change: in the inspector, the row under the top buttons has an unlabelled icon
    (**Ontology** on hover, or Ctrl+S) → **Process**. Saving without processing changes nothing.
 4. Reload the record: the Catastro button appears.
