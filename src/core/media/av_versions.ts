@@ -80,7 +80,9 @@ export async function probeAvSource(source: string): Promise<AvSourceProfile> {
 	const probe = await probeStreams(source);
 	if (!Array.isArray(probe?.streams)) {
 		// The file NAME, never the path: this text reaches the upload screen and the job tray.
-		throw new Error(`ffprobe could not read the streams of ${basename(source)} — refusing to guess`);
+		throw new Error(
+			`ffprobe could not read the streams of ${basename(source)} — refusing to guess`,
+		);
 	}
 	const video = probe?.streams?.find(isMotionVideo);
 	return {
