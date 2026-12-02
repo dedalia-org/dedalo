@@ -9,13 +9,21 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { converterAdmission } from '../../src/core/media/engine/admission.ts';
 import type { GatedToolActionSpec } from '../../src/core/tools/module.ts';
 import { unguarded } from '../../src/core/tools/reason_keys.ts';
 import { OBJECT_GEOJSON_KEY_DIR } from '../../tools/tool_uca_maps/js/upload_formats.js';
 import {
+	countVertices,
 	IMAGE_READ_GATE,
+	MAX_EMBEDDED_IMAGE_BYTES,
+	MAX_PDF_PAGES,
+	MAX_PRINTED_COORDINATE_CHARS,
+	MAX_PRINTED_VERTICES,
+	MAX_PROPERTY_CHARS,
 	objectPdfReport,
 	printableProperties,
+	printableText,
 	readRequestedImages,
 	reprojectCoordinates,
 } from '../../tools/tool_uca_maps/server/pdf_report.ts';
@@ -32,6 +40,7 @@ import {
 	dataOf,
 	expectCode,
 	loadAction,
+	refusal,
 	runFixtureBinary,
 	stagedJson,
 	sweptStaging,
@@ -469,3 +478,330 @@ describe('objectPdfReport — the whole document', () => {
 		},
 	);
 });
+
+describe('objectPdfReport — bounded, whatever the object holds', () => {
+	test('countVertices counts the pairs at any depth, and stops just past its limit', () => {
+		expect(countVertices([1, 2], 10)).toBe(1);
+		expect(
+			countVertices(
+				[
+					[
+						[0, 0],
+						[1, 0],
+						[1, 1],
+					],
+					[[5, 5]],
+				],
+				10,
+			),
+		).toBe(4);
+		expect(countVertices(null, 10)).toBe(0);
+		const ring = Array.from({ length: 50 }, (_unused, index) => [index, index]);
+		expect(countVertices([ring, ring], 7)).toBe(8);
+	});
+
+	test('printableText cuts a key or value at its limit, counted in characters, not UTF-16 units', () => {
+		expect(printableText('Muralla')).toBe('Muralla');
+		const long = `${'a'.repeat(MAX_PROPERTY_CHARS)}TAIL`;
+		expect(printableText(long)).toBe(`${'a'.repeat(MAX_PROPERTY_CHARS)}…`);
+		// an astral character is two UTF-16 units: exactly the limit is kept whole
+		const astral = '𐌀'.repeat(MAX_PROPERTY_CHARS);
+		expect(printableText(astral)).toBe(astral);
+		expect(printableText(`${astral}𐌀`)).toBe(`${astral}…`);
+		expect(printableText(`${astral}x`)).toBe(`${astral}…`);
+	});
+
+	test('a writer told its page limit refuses the page past it, with a reason the user reads', async () => {
+		const pdf = new PdfDocument({ maxPages: 2 });
+		await refusal(
+			() => {
+				for (let line = 0; line < 400; line++) pdf.text(`line ${line}`);
+			},
+			'media.too_large',
+			'pdf_too_long',
+		);
+	});
+
+	test('the page limit also holds for what is not text: a rule or an image starts no page past it', async () => {
+		const pdf = new PdfDocument({ maxPages: 2 });
+		await refusal(
+			() => {
+				for (let rule = 0; rule < 400; rule++) pdf.rule();
+			},
+			'media.too_large',
+			'pdf_too_long',
+		);
+	});
+
+	test('a text longer than the pages left can hold is refused before it is wrapped', async () => {
+		const pdf = new PdfDocument({ maxPages: 2 });
+		const started = performance.now();
+		// one word: wrapping it would cut it piece by piece across every page
+		await refusal(() => pdf.text('9'.repeat(5_000_000)), 'media.too_large', 'pdf_too_long');
+		expect(performance.now() - started).toBeLessThan(1000);
+		// what one page holds is still written
+		pdf.text('9'.repeat(3000), { size: 9 });
+	});
+
+	test('a geometry past the vertex limit is summarized, never printed in both projections', async () => {
+		const ring = Array.from({ length: MAX_PRINTED_VERTICES + 1 }, (_unused, index) => [
+			-0.2 + index / 1e5,
+			39.6,
+		]);
+		const file_data = staged({
+			type: 'Feature',
+			properties: { name: 'Costa' },
+			geometry: { type: 'LineString', coordinates: ring },
+		});
+		const response = await objectPdfReport(contextOf({ file_data }));
+		const text = await pdfText(
+			new Uint8Array(
+				Buffer.from(dataOf<{ content_base64: string }>(response).content_base64, 'base64'),
+			),
+			'too_many_vertices',
+		);
+		expect(text).toContain('Type: LineString');
+		expect(text).toContain(`Vertices: > ${MAX_PRINTED_VERTICES}`);
+		expect(text).toContain('download the object as GeoJSON');
+		expect(text).not.toContain('EPSG:4326');
+		expect(text).not.toContain('EPSG:3857');
+	});
+
+	test('a geometry AT the vertex limit is still printed in full', async () => {
+		const ring = Array.from({ length: MAX_PRINTED_VERTICES }, (_unused, index) => [index, 1]);
+		const file_data = staged({
+			type: 'Feature',
+			properties: {},
+			geometry: { type: 'LineString', coordinates: ring },
+		});
+		const response = await objectPdfReport(contextOf({ file_data }));
+		const text = await pdfText(
+			new Uint8Array(
+				Buffer.from(dataOf<{ content_base64: string }>(response).content_base64, 'base64'),
+			),
+			'at_vertex_limit',
+		);
+		expect(text).toContain('EPSG:4326');
+		expect(text).toContain('EPSG:3857');
+		expect(text).not.toContain('Vertices:');
+	});
+
+	test("a position's extra members count against the character bound: few vertices, still summarized", async () => {
+		const bloated = [0, 0, 'x'.repeat(MAX_PRINTED_COORDINATE_CHARS)];
+		const file_data = staged({
+			type: 'Feature',
+			properties: {},
+			geometry: { type: 'LineString', coordinates: [bloated, [1, 1], [2, 2]] },
+		});
+		const text = await sheetText(contextOf({ file_data }), 'extra_members');
+		expect(text).toContain('Vertices: 3');
+		expect(text).toContain('download the object as GeoJSON');
+		expect(text).not.toContain('EPSG:4326');
+	});
+
+	test('the summary prints in the labels the client sends', async () => {
+		const ring = Array.from({ length: MAX_PRINTED_VERTICES + 1 }, (_unused, index) => [index, 1]);
+		const file_data = staged({
+			type: 'Feature',
+			properties: {},
+			geometry: { type: 'LineString', coordinates: ring },
+		});
+		const text = await sheetText(
+			contextOf({
+				file_data,
+				labels: { vertices: 'Vértices', geometry_not_printed: 'NOPRINT-ES' },
+			}),
+			'summary_labels',
+		);
+		expect(text).toContain(`Vértices: > ${MAX_PRINTED_VERTICES}`);
+		expect(text).toContain('NOPRINT-ES');
+		expect(text).not.toContain('download the object as GeoJSON');
+	});
+
+	// each marker is its own word: a split one would make not.toContain vacuous
+	const tailed = (marker: string) => `${'word '.repeat(MAX_PROPERTY_CHARS / 5)}${marker}`;
+
+	test('every printed text the request supplies is cut at its limit: value, key, type, label, caption', async () => {
+		const file_data = stagedJson(
+			OBJECT_GEOJSON_KEY_DIR,
+			{
+				type: 'Feature',
+				properties: { note: tailed('VALUETAIL'), [tailed('KEYTAIL')]: 'x' },
+				geometry: { type: tailed('TYPETAIL'), coordinates: [0, 0] },
+			},
+			7,
+		);
+		// a caller who may not read the image: its caption is printed before the gate
+		const text = await sheetText(
+			contextOf(
+				{
+					file_data,
+					labels: { title: tailed('LABELTAIL') },
+					images: [
+						{ section_tipo: 'test3', tipo: 'test99', section_id: 905104, name: tailed('NAMETAIL') },
+					],
+				},
+				7,
+				{ admin: false },
+			),
+			'long_texts',
+		);
+		expect(text).toContain('word word');
+		expect(text).toContain('…');
+		for (const marker of ['VALUETAIL', 'KEYTAIL', 'TYPETAIL', 'LABELTAIL', 'NAMETAIL']) {
+			expect(text).not.toContain(marker);
+		}
+	});
+
+	test('an object whose sheet would run past the page limit is refused, not built', async () => {
+		const properties = Object.fromEntries(
+			Array.from({ length: MAX_PDF_PAGES * 40 }, (_unused, index) => [`p${index}`, 'value']),
+		);
+		const file_data = staged({
+			type: 'Feature',
+			properties,
+			geometry: { type: 'Point', coordinates: [0, 0] },
+		});
+		await refusal(objectPdfReport(contextOf({ file_data })), 'media.too_large', 'pdf_too_long');
+		// refused or not, the staged object is consumed
+		expect(existsSync(resolve(OBJECTS, file_data.tmp_name))).toBe(false);
+	});
+
+	test('the sheet waits for a converter slot: with every permit held, it is queued until one is free', async () => {
+		const admission = converterAdmission();
+		const releases: Array<() => void> = [];
+		const holders = Array.from({ length: admission.concurrency }, () =>
+			admission.run(
+				'test.hold',
+				() =>
+					new Promise<void>((done) => {
+						releases.push(done);
+					}),
+			),
+		);
+		try {
+			while (admission.active < admission.concurrency) await Bun.sleep(5);
+			// an object the layout refuses: laid out before the permit, it would
+			// already have settled, so the wait proves the layout is inside it
+			const properties = Object.fromEntries(
+				Array.from({ length: MAX_PDF_PAGES * 40 }, (_unused, index) => [`p${index}`, 'value']),
+			);
+			const file_data = staged({
+				type: 'Feature',
+				properties,
+				geometry: { type: 'Point', coordinates: [0, 0] },
+			});
+			let settled = false;
+			const report = objectPdfReport(contextOf({ file_data }));
+			report.then(
+				() => {
+					settled = true;
+				},
+				() => {
+					settled = true;
+				},
+			);
+			const deadline = Date.now() + 2000;
+			while (admission.queued === 0 && !settled && Date.now() < deadline) await Bun.sleep(5);
+			await Bun.sleep(50);
+			expect(settled).toBe(false);
+			expect(admission.queued).toBe(1);
+			// queued, it has not read the staged object yet
+			expect(existsSync(resolve(OBJECTS, file_data.tmp_name))).toBe(true);
+
+			for (const release of releases) release();
+			await refusal(report, 'media.too_large', 'pdf_too_long');
+			await Promise.all(holders);
+			// the refusal gave its permit back
+			expect(admission.active).toBe(0);
+		} finally {
+			for (const release of releases) release();
+			await Promise.all(holders);
+		}
+	});
+
+	test.skipIf(!HAVE_MAGICK)(
+		'an image file past the embed limit is named, never read into the sheet (needs ImageMagick)',
+		async () => {
+			const IMAGE = { section_tipo: 'test3', tipo: 'test99', section_id: 905104 };
+			const sheetWith = async (bytes: Uint8Array): Promise<Uint8Array> =>
+				withImageFiles(
+					IMAGE,
+					[{ quality: 'default', extension: 'jpg', bytes }] as const,
+					async () => {
+						const response = await objectPdfReport(
+							contextOf(
+								{
+									file_data: stagedJson(
+										OBJECT_GEOJSON_KEY_DIR,
+										{
+											type: 'Feature',
+											properties: {},
+											geometry: { type: 'Point', coordinates: [0, 0] },
+										},
+										-1,
+									),
+									images: [{ ...IMAGE, name: 'enorme.jpg' }],
+									labels: { image_too_large: 'GRANDE-ES' },
+								},
+								-1,
+								{ admin: true },
+							),
+						);
+						return new Uint8Array(
+							Buffer.from(dataOf<{ content_base64: string }>(response).content_base64, 'base64'),
+						);
+					},
+				);
+
+			const tiny = await realJpeg('padded');
+			// still a JPEG the writer accepts: trailing bytes after its end marker
+			const padded = new Uint8Array(MAX_EMBEDDED_IMAGE_BYTES + 1);
+			padded.set(tiny, 0);
+			const refused = await sheetWith(padded);
+			expect(await pdfText(refused, 'too_large_image')).toContain('GRANDE-ES');
+			expect((await pdfImages(refused, 'too_large_image')).rows).toHaveLength(0);
+
+			// control: the same JPEG under the limit is embedded
+			const embedded = await sheetWith(tiny);
+			expect(await pdfText(embedded, 'small_image')).not.toContain('Not included');
+			expect((await pdfImages(embedded, 'small_image')).rows).toHaveLength(1);
+		},
+	);
+
+	test('an image the caller may read but whose file is gone is named as not embedded', async () => {
+		const IMAGE = { section_tipo: 'test3', tipo: 'test99', section_id: 905104 };
+		const text = await sheetText(
+			contextOf(
+				{
+					file_data: stagedJson(
+						OBJECT_GEOJSON_KEY_DIR,
+						{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [0, 0] } },
+						-1,
+					),
+					images: [{ ...IMAGE, name: 'perdida.jpg' }],
+					labels: { image_missing: 'PERDIDA-ES' },
+				},
+				-1,
+				{ admin: true },
+			),
+			'missing_image',
+		);
+		expect(text).toContain('perdida.jpg');
+		expect(text).toContain('PERDIDA-ES');
+	});
+});
+
+/** The text Poppler reads from the sheet the action answered. */
+async function sheetText(
+	ctx: Parameters<typeof objectPdfReport>[0],
+	name: string,
+): Promise<string> {
+	const response = await objectPdfReport(ctx);
+	return pdfText(
+		new Uint8Array(
+			Buffer.from(dataOf<{ content_base64: string }>(response).content_base64, 'base64'),
+		),
+		name,
+	);
+}

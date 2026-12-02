@@ -904,6 +904,9 @@ export const download_object_pdf = async function (self, layer) {
 					image_missing: self.get_tool_label('pdf_image_missing'),
 					image_format: self.get_tool_label('pdf_image_format'),
 					image_forbidden: self.get_tool_label('pdf_image_forbidden'),
+					image_too_large: self.get_tool_label('pdf_image_too_large'),
+					vertices: self.get_tool_label('pdf_vertices'),
+					geometry_not_printed: self.get_tool_label('pdf_geometry_not_printed'),
 				},
 			},
 		});

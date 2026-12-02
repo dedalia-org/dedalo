@@ -6,6 +6,7 @@
  */
 
 import { WIN_ANSI_HIGH } from './cp1252.ts';
+import { tooLarge } from './reasons.ts';
 
 /** Standard-14 Helvetica advance widths, in 1/1000 em, for the ASCII range —
  * enough to wrap a line honestly. Anything outside it is assumed 556, the
@@ -308,6 +309,11 @@ interface EmbeddedImage {
 	info: JpegInfo;
 }
 
+/** More characters than one page holds at 9 pt, the smallest size used, even
+ * in the narrowest glyph: a text longer than the pages left is refused before
+ * it is wrapped, so the page limit bounds the work as well as the file. */
+const MAX_CHARS_PER_PAGE = 20_000;
+
 const PAGE_WIDTH = 595; // A4, points
 const PAGE_HEIGHT = 842;
 const MARGIN = 56;
@@ -328,19 +334,28 @@ function streamObject(id: number, entries: string, bytes: Uint8Array): Uint8Arra
 
 /**
  * A flowing, paginated document. Callers add text and images in order; the
- * builder breaks pages when the cursor runs out of room.
+ * builder breaks pages when the cursor runs out of room, and refuses the page
+ * past `maxPages`: the whole file is built in memory before it is sent.
  */
 export class PdfDocument {
 	private pages: PageContent[] = [];
 	private current!: PageContent;
 	private cursorY!: number;
 	private images: EmbeddedImage[] = [];
+	private readonly maxPages: number;
 
-	constructor() {
+	constructor(options: { maxPages?: number } = {}) {
+		this.maxPages = options.maxPages ?? Number.POSITIVE_INFINITY;
 		this.newPage();
 	}
 
 	private newPage(): void {
+		if (this.pages.length >= this.maxPages) {
+			throw tooLarge(
+				`tool_uca_maps: the document would run past ${this.maxPages} pages`,
+				'pdf_too_long',
+			);
+		}
 		this.current = { operators: [], images: [] };
 		this.pages.push(this.current);
 		this.cursorY = PAGE_HEIGHT - MARGIN;
@@ -357,6 +372,13 @@ export class PdfDocument {
 
 	/** One block of text, wrapped, at the given size/weight. */
 	text(value: string, options: { size?: number; bold?: boolean; gap?: number } = {}): void {
+		const pagesLeft = this.maxPages - this.pages.length + 1;
+		if (value.length > pagesLeft * MAX_CHARS_PER_PAGE) {
+			throw tooLarge(
+				`tool_uca_maps: ${value.length} characters cannot fit in the ${pagesLeft} pages left`,
+				'pdf_too_long',
+			);
+		}
 		const size = options.size ?? 10;
 		const bold = options.bold === true;
 		const leading = size * 1.35;

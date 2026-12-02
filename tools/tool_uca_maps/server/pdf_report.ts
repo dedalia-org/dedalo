@@ -6,6 +6,7 @@
  * gate as `get_image_file`; a refused image is named in the document.
  */
 
+import { withConverterSlot } from '../../../src/core/media/engine/admission.ts';
 import type { ToolActionContext, ToolResponse } from '../../../src/core/tools/module.ts';
 import { assertActionPermission } from '../../../src/core/tools/security.ts';
 import { OBJECT_GEOJSON_KEY_DIR } from '../js/upload_formats.js';
@@ -18,6 +19,25 @@ import { toWebMercator } from './web_mercator.ts';
 
 /** v6's own cap for the same document ("Imágenes asociadas (Max. 30)"). */
 const MAX_IMAGES = 30;
+
+/** Past this the sheet prints the vertex count, not both projections (some 17
+ * pages of coordinates): the staged object may be a 64 MB coastline. */
+export const MAX_PRINTED_VERTICES = 2000;
+
+/** The same bound in characters, for what counting pairs misses: a position's
+ * extra members. 2000 vertices at full double precision stay under it. */
+export const MAX_PRINTED_COORDINATE_CHARS = 100_000;
+
+/** A property's key or value is printed up to here, then cut with an ellipsis. */
+export const MAX_PROPERTY_CHARS = 2000;
+
+/** The sheet asks for the thumbnail, then the default tier: an original it
+ * fell back to is named in the document, never read whole. */
+export const MAX_EMBEDDED_IMAGE_BYTES = 4 * 1024 * 1024;
+
+/** The geometry, the properties and 30 images fit well inside; the file is
+ * built and base64-encoded in memory, so its size is refused, never streamed. */
+export const MAX_PDF_PAGES = 100;
 
 /** The gate every embedded image passes: the spec `get_image_file` declares in
  * `index.ts`, pinned equal to it by a unit gate so the two cannot drift. */
@@ -67,6 +87,31 @@ export function printableProperties(properties: unknown): Array<[string, string]
 	return rows;
 }
 
+/** The coordinate pairs in a GeoJSON coordinate tree, counted only up to
+ * `limit + 1`: the caller needs to know whether it is over, not by how much. */
+export function countVertices(coordinates: unknown, limit: number): number {
+	let count = 0;
+	const walk = (node: unknown): void => {
+		if (count > limit || !Array.isArray(node)) return;
+		if (typeof node[0] === 'number' && typeof node[1] === 'number') {
+			count++;
+			return;
+		}
+		for (const entry of node) walk(entry);
+	};
+	walk(coordinates);
+	return count;
+}
+
+/** One printed key or value, cut at `MAX_PROPERTY_CHARS` code points. */
+export function printableText(value: string): string {
+	// a code point is one or two UTF-16 units: only the first 2N units are split
+	if (value.length <= MAX_PROPERTY_CHARS) return value;
+	const chars = Array.from(value.slice(0, MAX_PROPERTY_CHARS * 2));
+	if (chars.length <= MAX_PROPERTY_CHARS && value.length <= MAX_PROPERTY_CHARS * 2) return value;
+	return `${chars.slice(0, MAX_PROPERTY_CHARS).join('')}…`;
+}
+
 /** One image the caller asked to embed, as it arrives in the request. */
 interface RequestedImage {
 	section_tipo: string;
@@ -107,23 +152,40 @@ export function readRequestedImages(raw: unknown): RequestedImage[] {
 }
 
 export async function objectPdfReport(ctx: ToolActionContext): Promise<ToolResponse> {
-	const options = ctx.options;
-	// staged, not in options: a detailed object outgrows them, and the sheet prints every vertex
-	const geojson = (await takeStagedJson(
-		ctx,
-		OBJECT_GEOJSON_KEY_DIR,
-		'tool_uca_maps.objectPdfReport',
-	)) as Record<string, unknown> | null;
-	if (typeof geojson !== 'object' || geojson === null) {
-		throw invalidOptions('tool_uca_maps: object_pdf_report needs the object as GeoJSON');
-	}
+	// one permit for the parsed object, the layout and its base64 copy: a queued
+	// request holds only its staged file. Nothing inside takes a second permit
+	// (that would deadlock at concurrency 1)
+	const content = await withConverterSlot('tool_uca_maps.object_pdf_report', async () => {
+		// staged, not in options: a detailed object outgrows them
+		const geojson = (await takeStagedJson(
+			ctx,
+			OBJECT_GEOJSON_KEY_DIR,
+			'tool_uca_maps.objectPdfReport',
+		)) as Record<string, unknown> | null;
+		if (typeof geojson !== 'object' || geojson === null) {
+			throw invalidOptions('tool_uca_maps: object_pdf_report needs the object as GeoJSON');
+		}
+		return Buffer.from(await composeReport(ctx, geojson)).toString('base64');
+	});
 
+	return downloadAnswer(ctx, content, 'uca_maps_object.pdf', 'application/pdf');
+}
+
+/** The sheet itself: properties, geometry and images, in the client's labels. */
+async function composeReport(
+	ctx: ToolActionContext,
+	geojson: Record<string, unknown>,
+): Promise<Uint8Array> {
+	const options = ctx.options;
 	const geometry = (geojson.geometry ?? {}) as Record<string, unknown>;
 	const labels = (options.labels ?? {}) as Record<string, unknown>;
+	// the client sends them, so they are cut like any other printed text
 	const label = (key: string, fallback: string): string =>
-		typeof labels[key] === 'string' && labels[key] !== '' ? (labels[key] as string) : fallback;
+		typeof labels[key] === 'string' && labels[key] !== ''
+			? printableText(labels[key] as string)
+			: fallback;
 
-	const pdf = new PdfDocument();
+	const pdf = new PdfDocument({ maxPages: MAX_PDF_PAGES });
 
 	pdf.text(label('title', 'Object properties'), { size: 18, bold: true, gap: 4 });
 	pdf.text([options.tipo, options.section_tipo, options.section_id].filter(Boolean).join(' - '), {
@@ -142,21 +204,37 @@ export async function objectPdfReport(ctx: ToolActionContext): Promise<ToolRespo
 		pdf.text(label('no_properties', 'This object has no properties.'), { size: 10, gap: 6 });
 	} else {
 		for (const [key, value] of rows) {
-			pdf.text(key, { size: 10, bold: true });
-			pdf.text(value, { size: 10, gap: 4 });
+			pdf.text(printableText(key), { size: 10, bold: true });
+			pdf.text(printableText(value), { size: 10, gap: 4 });
 		}
 	}
 
 	pdf.text(label('geometry', 'Geometry'), { size: 14, bold: true, gap: 2 });
 	pdf.rule();
-	pdf.text(`${label('type', 'Type')}: ${String(geometry.type ?? '—')}`, { size: 10, gap: 4 });
-	pdf.text('EPSG:4326', { size: 10, bold: true });
-	pdf.text(JSON.stringify(geometry.coordinates ?? null), { size: 9, gap: 4 });
-	pdf.text('EPSG:3857', { size: 10, bold: true });
-	pdf.text(JSON.stringify(reprojectCoordinates(geometry.coordinates ?? null)), {
-		size: 9,
-		gap: 6,
+	pdf.text(`${label('type', 'Type')}: ${printableText(String(geometry.type ?? '—'))}`, {
+		size: 10,
+		gap: 4,
 	});
+	const coordinates = geometry.coordinates ?? null;
+	const vertices = countVertices(coordinates, MAX_PRINTED_VERTICES);
+	// stringified only once the count allows it: never a 64 MB string for nothing
+	const printed = vertices > MAX_PRINTED_VERTICES ? null : JSON.stringify(coordinates);
+	if (printed === null || printed.length > MAX_PRINTED_COORDINATE_CHARS) {
+		const count = printed === null ? `> ${MAX_PRINTED_VERTICES}` : String(vertices);
+		pdf.text(`${label('vertices', 'Vertices')}: ${count}`, { size: 10 });
+		pdf.text(
+			label(
+				'geometry_not_printed',
+				'Too many vertices to print here: download the object as GeoJSON for its coordinates.',
+			),
+			{ size: 9, gap: 6 },
+		);
+	} else {
+		pdf.text('EPSG:4326', { size: 10, bold: true });
+		pdf.text(printed, { size: 9, gap: 4 });
+		pdf.text('EPSG:3857', { size: 10, bold: true });
+		pdf.text(JSON.stringify(reprojectCoordinates(coordinates)), { size: 9, gap: 6 });
+	}
 
 	const requested = readRequestedImages(options.images);
 	if (requested.length > 0) {
@@ -169,7 +247,7 @@ export async function objectPdfReport(ctx: ToolActionContext): Promise<ToolRespo
 
 		for (const image of requested) {
 			const caption = image.name ?? `${image.section_tipo} ${image.section_id}`;
-			pdf.text(caption, { size: 10, bold: true });
+			pdf.text(printableText(caption), { size: 10, bold: true });
 
 			const imageOptions = {
 				section_tipo: image.section_tipo,
@@ -186,43 +264,40 @@ export async function objectPdfReport(ctx: ToolActionContext): Promise<ToolRespo
 				continue;
 			}
 
-			let embedded = false;
-			let reason: EmbedRefusal = 'missing';
-			try {
-				const resolved = await resolveEmbeddableImage(imageOptions);
-				if (typeof resolved === 'string') {
-					reason = resolved;
-				} else {
-					const file = Bun.file(resolved.absolutePath);
-					if (await file.exists()) {
-						embedded = pdf.image(new Uint8Array(await file.arrayBuffer()));
-						// the file IS a jpeg by extension but the writer refused
-						// it — a CMYK frame, or a truncated upload
-						if (!embedded) reason = 'format';
-					}
-				}
-			} catch {
-				// a deleted record, a swept file, a tier that vanished: named
-				// below, never a failed report
-			}
-
-			if (!embedded) {
+			const jpeg = await readEmbeddableJpeg(imageOptions);
+			// the writer refuses a file that IS a jpeg by extension: a CMYK frame,
+			// or a truncated upload
+			const refusal = jpeg instanceof Uint8Array ? (pdf.image(jpeg) ? null : 'format') : jpeg;
+			if (refusal !== null) {
 				pdf.text(
-					reason === 'format'
+					refusal === 'format'
 						? label('image_format', 'Not included: this image format cannot be embedded.')
-						: label('image_missing', 'Not included: this image could not be embedded.'),
+						: refusal === 'too_large'
+							? label('image_too_large', 'Not included: this image is too large to embed.')
+							: label('image_missing', 'Not included: this image could not be embedded.'),
 					{ size: 9, gap: 4 },
 				);
 			}
 		}
 	}
 
-	const bytes = pdf.build();
+	return pdf.build();
+}
 
-	return downloadAnswer(
-		ctx,
-		Buffer.from(bytes).toString('base64'),
-		'uca_maps_object.pdf',
-		'application/pdf',
-	);
+/** The bytes the sheet embeds for one image, or why there are none. */
+async function readEmbeddableJpeg(
+	imageOptions: Record<string, unknown>,
+): Promise<Uint8Array | EmbedRefusal | 'too_large'> {
+	try {
+		const resolved = await resolveEmbeddableImage(imageOptions);
+		if (typeof resolved === 'string') return resolved;
+		const file = Bun.file(resolved.absolutePath);
+		if (!(await file.exists())) return 'missing';
+		if (file.size > MAX_EMBEDDED_IMAGE_BYTES) return 'too_large';
+		return new Uint8Array(await file.arrayBuffer());
+	} catch {
+		// a deleted record, a swept file, a tier that vanished: named in the
+		// document, never a failed report
+		return 'missing';
+	}
 }
