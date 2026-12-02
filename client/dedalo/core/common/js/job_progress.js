@@ -5,8 +5,8 @@
 
 
 // imports
-	import {data_manager} from './data_manager.js'
 	import {response_data} from './api_error.js'
+	import {data_manager} from './data_manager.js'
 	import {format_elapsed} from './job_follow.js'
 	import {ui} from './ui.js'
 	import {dd_console} from './utils/index.js'

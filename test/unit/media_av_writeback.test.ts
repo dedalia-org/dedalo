@@ -290,6 +290,7 @@ describe('av transcode → files_info write-back', () => {
 			).absolutePath;
 			// The player's tier exists, and it carries the sound — no invented picture.
 			const streams = (await probeStreams(defaultTier))?.streams ?? [];
+			expect(streams).toHaveLength(1);
 			expect(streams.map((stream) => stream.codec_type)).toEqual(['audio']);
 			const after = await readStoredMediaItems(SCRATCH_SECTION, sectionId, AV_COMPONENT);
 			expect(qualitiesOf(after)).toContain('audio');

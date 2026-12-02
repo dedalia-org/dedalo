@@ -205,7 +205,8 @@ const render_running_build = async function(self, content_value, enable_upload) 
 
 	// a re-render or destroy while the question was in flight makes this answer stale:
 	// following its job then would leave a stream nobody releases
-	const token = self.build_watch_token = {}
+	const token = {}
+	self.build_watch_token = token
 	const job = find_build(await get_record_jobs(self.section_tipo, self.section_id))
 	if (self.build_watch_token!==token) {
 		return

@@ -238,6 +238,30 @@ export interface IngestResult {
  * around it — see isMasterTier.
  */
 /**
+ * MINT the posterframe + thumb off the master already on disk. Returns non-fatal
+ * messages only — the upload stands, the record is honestly pictureless.
+ */
+async function mintPosterframe(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	pathOpts: MediaPathOptions,
+	sourcePath: string,
+): Promise<string[]> {
+	try {
+		// AUDIO-ONLY is a complete upload, not a failure: there is no picture to
+		// mint, so nothing is reported (an MP3 interview is a normal av master).
+		if ((await probeAvSource(sourcePath)).hasVideo) {
+			const { rebuildThumb } = await import('../thumb.ts');
+			await rebuildThumb({ spec, identity, pathOpts });
+		}
+		return [];
+	} catch (error) {
+		// An unreadable source, or one ffmpeg cannot read a frame from: the reason travels.
+		return [`posterframe of ${buildMediaIdentifier(identity)}: ${(error as Error).message}`];
+	}
+}
+
+/**
  * RETIRE the posterframe and the thumb that depict a master this record no longer
  * holds — the invalidation half of the thumb rule (thumb.ts), for the two models
  * whose thumb does not come from the delivered file.
@@ -847,20 +871,9 @@ async function ingestStaged(
 		// upload milliseconds and does not depend on the transcode at all.
 		if (isMaster) {
 			derivativeErrors.push(...retireStalePosterframeAndThumb(spec, identity, pathOpts));
-			try {
-				// AUDIO-ONLY is a complete upload, not a failure: there is no picture to
-				// mint, so nothing is reported (an MP3 interview is a normal av master).
-				if ((await probeAvSource(added.originalFilePath)).hasVideo) {
-					const { rebuildThumb } = await import('../thumb.ts');
-					await rebuildThumb({ spec, identity, pathOpts });
-				}
-			} catch (error) {
-				// An unreadable source, or one ffmpeg cannot read a frame from: the upload
-				// stands, the record is honestly pictureless, and the reason travels.
-				derivativeErrors.push(
-					`posterframe of ${buildMediaIdentifier(identity)}: ${(error as Error).message}`,
-				);
-			}
+			derivativeErrors.push(
+				...(await mintPosterframe(spec, identity, pathOpts, added.originalFilePath)),
+			);
 		}
 	}
 
