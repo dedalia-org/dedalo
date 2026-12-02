@@ -43,11 +43,11 @@ const VECTOR_UPLOAD_FORMATS: Readonly<
 // v6 parity (`process_uploaded_vector`'s own $response->size check).
 const MAX_UPLOAD_BYTES = 10_000_000;
 
-// What a shapefile zip may inflate to (GDAL reads it), and what of ogr2ogr's
-// output is read back whole into this process and the browser: neither may
-// grow unbounded behind the 10 MB upload. 20x the upload covers a padded .dbf.
+// What a shapefile zip may inflate to (GDAL reads it): 20x the upload covers a
+// padded .dbf. ogr2ogr's output is parsed whole here and drawn in the browser:
+// 5x the upload is the GeoJSON text of a full 10 MB of coordinates.
 const MAX_INFLATED_BYTES = 200_000_000;
-const MAX_OUTPUT_BYTES = 200_000_000;
+export const MAX_OUTPUT_BYTES = 5 * MAX_UPLOAD_BYTES;
 
 /** v6's manual projection: GDAL applies the EPSG; zone+band describe a UTM one. */
 interface ManualProjection {

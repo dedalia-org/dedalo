@@ -29,6 +29,7 @@ import {
 	explodeToSingleParts,
 	findPositionOutsideLonLat,
 	type GeoJsonFeatureCollection,
+	MAX_OUTPUT_BYTES,
 	outsideLonLatRefusal,
 	parseManualProjection,
 	readConvertedLayer,
@@ -759,20 +760,21 @@ describe("tool_uca_maps upload_vector_layer — ogr2ogr's output, checked before
 		}
 	});
 
-	test('an output over 200 MB is refused before it is read', async () => {
+	test('an output over 5x the upload (50 MB) is refused before it is parsed', async () => {
+		expect(MAX_OUTPUT_BYTES).toBe(50_000_000);
 		const refusal = await failureOf(
 			withScratchDir(async (dir) => {
 				const outputFile = resolve(dir, 'out.geojson');
 				const inputFile = resolve(dir, 'in.geojson');
 				writeFileSync(outputFile, '');
-				truncateSync(outputFile, 200_000_001);
+				truncateSync(outputFile, MAX_OUTPUT_BYTES + 1);
 				writeFileSync(inputFile, pointsAt([-0.375, 39.47]));
 				return readConvertedLayer(dir, outputFile, inputFile, 'geojson', null);
 			}),
 		);
 		expectCode(refusal, 'media.too_large');
 		expect(refusal.details?.reason_key).toBe('converted_layer_too_large');
-		expect(refusal.message).toMatch(/converted layer \(200000001 bytes\) exceeds/);
+		expect(refusal.message).toMatch(/converted layer \(50000001 bytes\) exceeds/);
 	});
 
 	test('a position that is not longitude/latitude is refused, not answered', async () => {

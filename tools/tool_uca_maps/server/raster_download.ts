@@ -7,7 +7,6 @@
  */
 
 import { join } from 'node:path';
-import { withConverterSlot } from '../../../src/core/media/engine/admission.ts';
 import {
 	magickPolicyEnv,
 	magickResourceLimitArgs,
@@ -24,8 +23,47 @@ import {
 	runToolBinary,
 	withScratchDir,
 } from './gdal.ts';
-import { invalidOptions } from './reasons.ts';
+import { invalidOptions, tooLarge } from './reasons.ts';
 import { claimStagedUpload } from './staged_upload.ts';
+
+/** A 4K map's capture is some 20 MB of PNG: an 8K screen's still fits. */
+export const MAX_CAPTURE_BYTES = 64 * 1024 * 1024;
+
+/** The capture is the map at scale 1, so a screen bounds it (8K: 33 Mpx). A small
+ * PNG may declare a huge size; GDAL would write it out as a TIFF that big. */
+export const MAX_CAPTURE_PIXELS = 40_000_000;
+
+/** The size a PNG declares in its IHDR chunk, which the format puts first:
+ * null for anything that is not a PNG. */
+export function pngDimensions(header: Uint8Array): { width: number; height: number } | null {
+	const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+	if (header.length < 24 || signature.some((byte, index) => header[index] !== byte)) return null;
+	if (String.fromCharCode(...header.subarray(12, 16)) !== 'IHDR') return null;
+	const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
+	return { width: view.getUint32(16), height: view.getUint32(20) };
+}
+
+/** The staged capture, refused before any copy or conversion when it is too
+ * heavy, is no PNG, or declares more pixels than a screen holds. */
+async function assertCaptureBounded(path: string): Promise<void> {
+	const file = Bun.file(path);
+	if (file.size > MAX_CAPTURE_BYTES) {
+		throw tooLarge(
+			`The map capture (${file.size} bytes) exceeds the ${MAX_CAPTURE_BYTES}-byte limit`,
+			'map_image_too_large',
+		);
+	}
+	const size = pngDimensions(new Uint8Array(await file.slice(0, 24).arrayBuffer()));
+	if (size === null) {
+		throw invalidOptions('raster_download: the staged capture is not a PNG');
+	}
+	if (size.width * size.height > MAX_CAPTURE_PIXELS) {
+		throw tooLarge(
+			`The map capture (${size.width}x${size.height}) exceeds ${MAX_CAPTURE_PIXELS} pixels`,
+			'map_image_too_large',
+		);
+	}
+}
 
 /** Each format's MIME and the extension its file gets (a geotiff is `.tif`). */
 const RASTER_FORMATS: Readonly<Record<string, { mime: string; extension: string }>> = {
@@ -67,9 +105,9 @@ function parseBounds(value: unknown): RasterBounds {
 
 /**
  * JPG/GIF/WebP via ImageMagick. On the client's bytes the spawn carries core's
- * hardened policy, the install's `-limit` argv (before the image) and a converter
- * permit, the last two gated here as `magick_policy_tripwire` walks only
- * `src/core/media/`; the `.png` input name pins the decoder (defence in depth).
+ * hardened policy and the install's `-limit` argv (before the image), the latter
+ * passed here as `magick_policy_tripwire` walks only `src/core/media/`; its
+ * converter permit is `runToolBinary`'s. The `.png` input name pins the decoder.
  */
 async function convertWithImageMagick(
 	dir: string,
@@ -82,13 +120,11 @@ async function convertWithImageMagick(
 	// transparent area shows through (core's buildConvertArgv does the same)
 	const flatten = format === 'jpg' ? ['-background', 'white', '-flatten'] : [];
 	const argv = [magick, ...magickResourceLimitArgs(), inputFile, ...flatten, outputFile];
-	await withConverterSlot('magick', () =>
-		runToolBinary(argv, `raster_download (${format})`, {
-			scratchDir: dir,
-			env: magickPolicyEnv(dir),
-			expectedOutput: outputFile,
-		}),
-	);
+	await runToolBinary(argv, `raster_download (${format})`, {
+		scratchDir: dir,
+		env: magickPolicyEnv(dir),
+		expectedOutput: outputFile,
+	});
 	return readFileBase64(outputFile);
 }
 
@@ -137,6 +173,7 @@ export async function rasterDownload(ctx: ToolActionContext): Promise<ToolRespon
 		// spend a GDAL invocation to discover it was invalid.
 		const bounds = format === 'geotiff' ? parseBounds(ctx.options.bounds) : null;
 		const baseName = downloadBaseName(ctx.options.file_name, DEFAULT_MAP_IMAGE_NAME);
+		await assertCaptureBounded(capture.path);
 
 		const content = await withScratchDir(async (dir) => {
 			const inputFile = join(dir, 'uca_maps_map.png');

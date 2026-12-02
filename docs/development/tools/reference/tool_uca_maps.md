@@ -79,8 +79,11 @@ orphaned scratch directories idle for an hour, at boot and then hourly. GDAL is 
   produced in the browser. The browser stages its PNG capture through the upload door (key_dir
   `uca_maps_map_image`: a real map is larger than a request's options may carry) and sends, for a
   GeoTIFF, the view's corners already in EPSG:3857 metres, so `gdal_translate -a_srs EPSG:3857
-  -a_ullr` georeferences without a resampling `gdalwarp`. The action deletes the capture it read
-  (and the caller's captures over an hour old), so it is not `readOnly`.
+  -a_ullr` georeferences without a resampling `gdalwarp`. The capture is refused before any copy
+  when it weighs over 64 MB, is not a PNG, or declares more than 40 megapixels in its header (more
+  than an 8K screen: GDAL would write a small, highly compressible PNG out as a TIFF that large).
+  The action deletes the capture it read (and the caller's captures over an hour old), so it is
+  not `readOnly`.
 - `image_download`: an uploaded image in its current placement, without the display opacity, as
   GeoTIFF, PNG or JPG. The served file is warped into EPSG:3857 with its three corners as control
   points; `width` is a quality factor over the on-screen size. A CMYK source is refused with a reason.
@@ -95,14 +98,24 @@ orphaned scratch directories idle for an hour, at boot and then hourly. GDAL is 
   of embedded, and a document past 100 pages is refused (`pdf_too_long`, `media.too_large`).
 
 Every download answers `{content_base64, filename, mime}` (`server/download_answer.ts`). The
-download name is sanitized on the server by the same rule the browser runs
-(`js/download_filename.js`); it never becomes a path.
+generated file is read whole and base64-encoded, so one over 100 MB is refused unread
+(`download_too_large`). The download name is sanitized on the server by the same rule the browser
+runs (`js/download_filename.js`); it never becomes a path. Every GDAL/OGR and ImageMagick run that
+decodes or writes (`runToolBinary`: `gdal_translate`, `gdalwarp`, `ogr2ogr`, `magick`) holds one of
+core's converter permits around the spawn itself, so the tool's conversions share the install's
+`DEDALO_MEDIA_CONVERT_CONCURRENCY` with the engine's own. It never queues for one: with every permit
+in use the action is refused with `rate.limited` (retryable), since an action runs up to four
+binaries in a row and a wait before each would outlast the request. A header read (`gdalinfo
+-json`, `ogrinfo -so`, `gdalsrsinfo`) decodes nothing and takes no permit, as core's `pdfinfo` and
+`ffprobe` take none, so the overlay of an image already ingested is never refused for load. A GIF
+is the exception: GDAL decodes it whole to open it, so its `gdalinfo` takes a permit.
 
 **Vector upload.** `upload_vector_layer` reads a file the browser already staged through core's
 upload door (`file_data.tmp_name` under key_dir `uca_maps_vector`, resolved inside the caller's own
 staging directory) and deletes it, converted or refused, with the caller's uploads over an hour old.
 It accepts `.zip` (shapefile), `.geojson` and `.kml` up to 10 MB, checks a zip's inflated size
-before GDAL opens it (200 MB), and parses a GeoJSON as strict JSON (a lenient file is refused). A
+before GDAL opens it (200 MB), refuses a converted layer over 50 MB before parsing it, and parses a
+GeoJSON as strict JSON (a lenient file is refused). A
 GeoJSON's bytes go through core's ingest decoder (`decodeIngestBytes`): one that is not UTF-8 is read
 as windows-1252 and the answer says so (`read_as`, which the panel shows as a warning to check the
 texts); a binary file, or one already carrying U+FFFD, is refused. One

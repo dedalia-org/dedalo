@@ -7,9 +7,11 @@
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { chmodSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DedaloError } from '../../src/core/errors/index.ts';
+import { converterAdmission } from '../../src/core/media/engine/admission.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import {
 	MAP_IMAGE_KEY_DIR,
@@ -157,6 +159,104 @@ describe('tool_uca_maps GeoJSON crs — only what GDAL resolves offline (pure)',
 			const error = thrownBy(() => parseStrictGeoJson(text));
 			expectCode(error, 'request.invalid_options');
 			expect((error as DedaloError).message).toMatch(pattern);
+		}
+	});
+});
+
+/** Holds `count` of core's converter permits until `release` is awaited. */
+function holdPermits(count: number) {
+	const admission = converterAdmission();
+	let open = (): void => {};
+	const gate = new Promise<void>((resolve) => {
+		open = resolve;
+	});
+	const holders = Array.from({ length: count }, () => admission.run('test_hold', () => gate));
+	return {
+		admission,
+		release: async () => {
+			open();
+			await Promise.all(holders);
+		},
+	};
+}
+
+describe('tool_uca_maps runToolBinary — the converter permit (no GDAL needed)', () => {
+	const sh = mustGet(Bun.which('sh'), 'sh binary');
+
+	test('a converting run holds one permit for as long as it runs, and gives it back', async () => {
+		const admission = converterAdmission();
+		const before = admission.active;
+		const run = runToolBinary([sh, '-c', 'sleep 0.3'], 'probe hold', { scratchDir: '/tmp' });
+		expect(admission.active).toBe(before + 1);
+		await run;
+		expect(admission.active).toBe(before);
+	});
+
+	test('the check and the take share one turn: with one permit left, of two runs one converts, one is refused', async () => {
+		const held = holdPermits(converterAdmission().concurrency - 1);
+		try {
+			const outcomes = await Promise.allSettled([
+				runToolBinary([sh, '-c', 'sleep 0.1'], 'probe a', { scratchDir: '/tmp' }),
+				runToolBinary([sh, '-c', 'sleep 0.1'], 'probe b', { scratchDir: '/tmp' }),
+			]);
+			expect(outcomes.map((outcome) => outcome.status).sort()).toEqual(['fulfilled', 'rejected']);
+			const refused = outcomes.find((outcome) => outcome.status === 'rejected');
+			expectCode((refused as PromiseRejectedResult).reason, 'rate.limited');
+		} finally {
+			await held.release();
+		}
+	});
+
+	test('with every permit taken a converting run is refused at once, and a header read still runs', async () => {
+		const held = holdPermits(converterAdmission().concurrency);
+		try {
+			expectCode(
+				await failureOf(runToolBinary([sh, '-c', 'true'], 'probe busy', { scratchDir: '/tmp' })),
+				'rate.limited',
+			);
+			// a stand-in named as a header reader: it runs, and is never refused for load
+			const dir = mkdtempSync(join(tmpdir(), 'uca_header_read_'));
+			try {
+				const reader = join(dir, 'gdalsrsinfo');
+				writeFileSync(reader, '#!/bin/sh\nexit 0\n');
+				chmodSync(reader, 0o755);
+				const read = await runToolBinary([reader, '-o', 'proj4', 'EPSG:25830'], 'probe read', {
+					scratchDir: dir,
+				});
+				expect(read.exitCode).toBe(0);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		} finally {
+			await held.release();
+		}
+	});
+
+	test('a header read through a driver that decodes the whole file takes a permit: GIF', async () => {
+		const held = holdPermits(converterAdmission().concurrency);
+		try {
+			// refused for load before any spawn, so the path need not exist
+			expectCode(
+				await failureOf(
+					runToolBinary(['/nonexistent/gdalinfo', '-if', 'GIF', '-json', 'in.gif'], 'probe gif', {
+						scratchDir: '/tmp',
+					}),
+				),
+				'rate.limited',
+			);
+		} finally {
+			await held.release();
+		}
+	});
+
+	test('a header read that would decode is refused: it holds no permit', async () => {
+		for (const argv of [
+			['/nonexistent/gdalinfo', '-if', 'GTiff', '-json', '-stats', 'in.tif'],
+			['/nonexistent/ogrinfo', '-if', 'GeoJSON', '-json', '-ro', 'in.geojson'],
+		]) {
+			const error = await failureOf(runToolBinary(argv, 'probe decode', { scratchDir: '/tmp' }));
+			expectCode(error, 'internal.invariant');
+			expect((error as DedaloError).message).toMatch(/header read/);
 		}
 	});
 });
@@ -491,7 +591,8 @@ describe.skipIf(!HAVE_GDAL)(
 								),
 							),
 						),
-						'tool.action_failed',
+						// no PNG signature: refused before GDAL is ever started
+						'request.invalid_options',
 					);
 
 					const tif = resolve(dir, 'overlay.tif');

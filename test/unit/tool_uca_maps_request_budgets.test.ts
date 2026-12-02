@@ -277,7 +277,8 @@ function probeTimeoutMs(): number {
 }
 
 /**
- * The calls that wait on this server, priced: a binary run, gdal.ts's probe
+ * The calls that wait on this server, priced: a binary run (its deadline: it
+ * takes a free converter permit or is refused, never queues), gdal.ts's probe
  * before one, a converter slot (core's queue, at its default). Every other
  * function's price is what its body calls, so a wrapper is never free.
  */

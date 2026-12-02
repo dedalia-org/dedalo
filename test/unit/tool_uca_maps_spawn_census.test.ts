@@ -9,6 +9,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { Glob } from 'bun';
+import { HEADER_READERS } from '../../tools/tool_uca_maps/server/gdal.ts';
 
 /** Server files that may spawn outside `runToolBinary`, each with its reason. */
 const SPAWN_EXEMPT: Readonly<Record<string, string>> = {
@@ -24,7 +25,7 @@ const PROCESS_MODULES = new Set(['bun', 'node:child_process', 'child_process']);
 const ENGINE_DIR = resolve(import.meta.dir, '../../src/core/media/engine');
 /** Engine exports that start no process, by module. Closed: a new import is a spawn until listed. */
 const ENGINE_INERT: Readonly<Record<string, readonly string[]>> = {
-	'admission.ts': ['withConverterSlot'],
+	'admission.ts': ['converterAdmission', 'withConverterSlot'],
 	'binaries.ts': [
 		'identifyAvailable',
 		'magickPolicyEnv',
@@ -230,9 +231,14 @@ describe('tool_uca_maps spawn census — every binary runs through runToolBinary
 			]),
 		);
 		expect(census).toEqual(expected);
-		// and gdal.ts's one reference is runToolBinary's own call
+		// and gdal.ts's one reference is runToolBinary's own call, inside core's
+		// converter permit: no GDAL or ImageMagick run escapes the admission pool
 		const gdal = readFileSync(join(SERVER, 'gdal.ts'), 'utf-8');
 		const from = gdal.slice(gdal.indexOf('export async function runToolBinary('));
-		expect(from.slice(0, from.indexOf('\n}\n'))).toContain('await runBinary(argv,');
+		const body = from.slice(0, from.indexOf('\n}\n')).replace(/\s+/g, ' ');
+		expect(body).toContain('const spawn = () => runBinary(argv,');
+		expect(body).toContain('await withConverterSlot(context, spawn)');
+		// the runs that take no permit, each a header read: a new one is a decision
+		expect(Object.keys(HEADER_READERS).sort()).toEqual(['gdalinfo', 'gdalsrsinfo', 'ogrinfo']);
 	});
 });
