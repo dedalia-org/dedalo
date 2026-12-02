@@ -760,6 +760,12 @@
 		{ "lang": "lg-eng", "name": "reason_pdf_too_long", "value": "The object holds too much to fit in one PDF sheet." },
 		{ "lang": "lg-spa", "name": "reason_pdf_too_long", "value": "El objeto tiene demasiado contenido para caber en una ficha PDF." },
 
+		{ "lang": "lg-eng", "name": "reason_download_too_large", "value": "The file to download is larger than 100 MB." },
+		{ "lang": "lg-spa", "name": "reason_download_too_large", "value": "El fichero que se va a descargar ocupa más de 100 MB." },
+
+		{ "lang": "lg-eng", "name": "reason_map_image_too_large", "value": "The map image is too large: make the map smaller and download it again." },
+		{ "lang": "lg-spa", "name": "reason_map_image_too_large", "value": "La imagen del mapa es demasiado grande: haz el mapa más pequeño y vuelve a descargarla." },
+
 		{ "lang": "lg-eng", "name": "reason_search_text_invalid", "value": "The search text holds characters that cannot be searched." },
 		{ "lang": "lg-spa", "name": "reason_search_text_invalid", "value": "El texto de búsqueda tiene caracteres que no se pueden buscar." },
 

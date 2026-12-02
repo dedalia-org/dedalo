@@ -65,6 +65,8 @@ export const REASON_KEYS = {
 	admin_units_unavailable: 'The administrative units service did not answer properly.',
 	place_search_unavailable: 'The place search service did not answer properly.',
 	pdf_too_long: 'The object holds too much to fit in one PDF sheet.',
+	download_too_large: 'The file to download is larger than 100 MB.',
+	map_image_too_large: 'The map image is too large: make the map smaller and download it again.',
 } as const satisfies Readonly<Record<string, string>>;
 
 export type ReasonKey = keyof typeof REASON_KEYS;

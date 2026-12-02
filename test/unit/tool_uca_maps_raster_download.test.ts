@@ -7,15 +7,26 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { existsSync, readFileSync, rmSync, utimesSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { deflateSync } from 'node:zlib';
 import { config } from '../../src/config/config.ts';
 import { converterAdmission } from '../../src/core/media/engine/admission.ts';
 import { identifyAvailable } from '../../src/core/media/engine/binaries.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import type { ToolResponse } from '../../src/core/tools/module.ts';
 import { MAP_IMAGE_KEY_DIR } from '../../tools/tool_uca_maps/js/upload_formats.js';
-import { resolveMagickBinary, withScratchDir } from '../../tools/tool_uca_maps/server/gdal.ts';
+import {
+	MAX_DOWNLOAD_BYTES,
+	readFileBase64,
+	resolveMagickBinary,
+	withScratchDir,
+} from '../../tools/tool_uca_maps/server/gdal.ts';
+import {
+	MAX_CAPTURE_BYTES,
+	MAX_CAPTURE_PIXELS,
+	pngDimensions,
+} from '../../tools/tool_uca_maps/server/raster_download.ts';
 import { ORPHAN_UPLOAD_AGE_MS } from '../../tools/tool_uca_maps/server/staged_upload.ts';
 import {
 	contextOf,
@@ -24,6 +35,7 @@ import {
 	failureOf,
 	haveGdal,
 	loadAction,
+	refusal,
 	stageFile,
 	stagingOf,
 	sweptStaging,
@@ -58,6 +70,85 @@ function staged(base64: string): { key_dir: string; tmp_name: string } {
 	stageFile(-1, tmp_name, Buffer.from(base64, 'base64'), MAP_IMAGE_KEY_DIR);
 	return { key_dir: MAP_IMAGE_KEY_DIR, tmp_name };
 }
+
+/** The 24 bytes a PNG opens with, declaring `width` x `height`: all the
+ * capture check reads, so the rest need not exist. */
+function pngHeader(width: number, height: number): Uint8Array {
+	const header = new Uint8Array(33);
+	header.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13], 0);
+	header.set(
+		[...'IHDR'].map((char) => char.charCodeAt(0)),
+		12,
+	);
+	const view = new DataView(header.buffer);
+	view.setUint32(16, width);
+	view.setUint32(20, height);
+	header.set([8, 6, 0, 0, 0], 24);
+	return header;
+}
+
+describe('tool_uca_maps raster_download — the capture and the answer are bounded (no binary needed)', () => {
+	test('pngDimensions reads the size a PNG declares, and nothing from what is not one', () => {
+		expect(pngDimensions(pngHeader(1920, 1080))).toEqual({ width: 1920, height: 1080 });
+		expect(pngDimensions(new Uint8Array(Buffer.from(SAMPLE_PNG_BASE64, 'base64')))).toEqual({
+			width: 4,
+			height: 4,
+		});
+		expect(pngDimensions(new Uint8Array(Buffer.from('GIF89a' + 'x'.repeat(30))))).toBeNull();
+		expect(pngDimensions(pngHeader(1, 1).subarray(0, 20))).toBeNull();
+	});
+
+	test('a capture heavier than the limit is refused before it is copied, and released', async () => {
+		const file_data = staged(SAMPLE_PNG_BASE64);
+		const path = resolve(CAPTURES, file_data.tmp_name);
+		truncateSync(path, MAX_CAPTURE_BYTES + 1);
+		await refusal(download({ format: 'jpg', file_data }), 'media.too_large', 'map_image_too_large');
+		expect(existsSync(path)).toBe(false);
+	});
+
+	test('a small PNG declaring more pixels than a screen holds is refused in every format', async () => {
+		const side = Math.ceil(Math.sqrt(MAX_CAPTURE_PIXELS)) + 1;
+		for (const format of ['jpg', 'gif', 'webp', 'geotiff']) {
+			const file_data = staged(Buffer.from(pngHeader(side, side)).toString('base64'));
+			await refusal(
+				download({ format, file_data, bounds: SAMPLE_BOUNDS }),
+				'media.too_large',
+				'map_image_too_large',
+			);
+		}
+	});
+
+	test('a sequence posing as the capture is refused in every format before any conversion', async () => {
+		const sequence = gifOfFrames(3);
+		for (const format of ['jpg', 'gif', 'webp', 'geotiff']) {
+			await expect(
+				download({ format, file_data: staged(sequence), bounds: SAMPLE_BOUNDS }),
+			).rejects.toMatchObject({
+				code: 'request.invalid_options',
+				message: expect.stringMatching(/not a PNG/),
+			});
+		}
+	});
+
+	test('the bounds keep room for what they were sized for: an 8K screen, a 4K GeoTIFF', () => {
+		expect(MAX_CAPTURE_PIXELS).toBeGreaterThanOrEqual(7680 * 4320);
+		expect(MAX_CAPTURE_BYTES).toBeGreaterThanOrEqual(32 * 1024 * 1024);
+		expect(MAX_DOWNLOAD_BYTES).toBeGreaterThanOrEqual(32 * 1024 * 1024);
+	});
+
+	test('a generated file heavier than the download limit is refused, never read', async () => {
+		await withScratchDir(async (dir) => {
+			const big = join(dir, 'big.tif');
+			writeFileSync(big, '');
+			truncateSync(big, MAX_DOWNLOAD_BYTES + 1);
+			await refusal(readFileBase64(big), 'media.too_large', 'download_too_large');
+
+			const small = join(dir, 'small.tif');
+			writeFileSync(small, 'tif');
+			expect(await readFileBase64(small)).toBe(Buffer.from('tif').toString('base64'));
+		});
+	});
+});
 
 describe('tool_uca_maps raster_download — caller-fault validation (no binary needed)', () => {
 	// a key every object inherits is no format: the format table is read by own keys only
@@ -249,9 +340,34 @@ describe.skipIf(!HAVE_MAGICK)(
 	},
 );
 
-/** A GIF89a of `frames` 1x1 scenes, built by hand. The image bytes come from
- * the client and ImageMagick sniffs them, so a "screenshot" may be any
- * sequence; a sequence is what `-limit list-length` bounds. */
+/** A real red RGB PNG of `width` x `height`, written here: the system's own
+ * ImageMagick policy may cap the width this gate needs to cross. Base64. */
+async function realPng(width: number, height: number): Promise<string> {
+	const chunk = (type: string, data: Uint8Array): Buffer => {
+		const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+		const out = Buffer.alloc(body.length + 8);
+		out.writeUInt32BE(data.length, 0);
+		body.copy(out, 4);
+		out.writeUInt32BE(Bun.hash.crc32(body), body.length + 4);
+		return out;
+	};
+	const ihdr = Buffer.alloc(13);
+	ihdr.writeUInt32BE(width, 0);
+	ihdr.writeUInt32BE(height, 4);
+	ihdr.set([8, 2, 0, 0, 0], 8);
+	const row = Buffer.alloc(1 + width * 3);
+	for (let x = 0; x < width; x++) row[1 + x * 3] = 0xff;
+	const raw = Buffer.concat(Array.from({ length: height }, () => row));
+	return Buffer.concat([
+		Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+		chunk('IHDR', ihdr),
+		chunk('IDAT', deflateSync(raw)),
+		chunk('IEND', new Uint8Array(0)),
+	]).toString('base64');
+}
+
+/** A GIF89a of `frames` 1x1 scenes, built by hand: a sequence posing as the
+ * capture, which the PNG signature check refuses before any conversion. */
 function gifOfFrames(frames: number): string {
 	const header = [
 		0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0x80, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff,
@@ -266,58 +382,72 @@ function gifOfFrames(frames: number): string {
 describe.skipIf(!HAVE_MAGICK)(
 	'tool_uca_maps raster_download — the install operating limits (needs ImageMagick)',
 	() => {
-		// The policy's ceiling lets far more scenes through than the operating
-		// default: only the spliced `-limit` argv can refuse in that gap.
-		const listLength = config.media.magickLimits.listLength;
+		// The policy's ceiling lets far wider images through than the operating
+		// default: only the spliced `-limit` argv can refuse in that gap, and a
+		// one-row PNG reaches it far under the capture's own pixel bound
+		const width = config.media.magickLimits.width;
 		const policy = readFileSync(
 			new URL('../../src/core/media/engine/imagemagick-policy/policy.xml', import.meta.url),
 			'utf8',
 		);
-		const ceiling = Number(/name="list-length" value="(\d+)"/.exec(policy)?.[1]);
+		const ceiling = Number(/name="width" value="(\d+)"/.exec(policy)?.[1]);
 
-		// four ImageMagick runs over thousands of frames: ~5 s alone, at bun's default
-		// timeout, so it failed by load, not by behaviour
-		test('a sequence over the list-length limit is refused in every format, one well under it converts', async () => {
-			expect(listLength + 1).toBeLessThan(ceiling);
-
-			const under = await download({
-				format: 'gif',
-				file_data: staged(gifOfFrames(Math.floor(listLength / 2))),
-			});
-			expect(under.ok).toBe(true);
-
-			const over = gifOfFrames(listLength + 1);
+		test('a capture wider than the install limit is refused by that limit in every format', async () => {
+			expect(width + 1).toBeLessThan(ceiling);
+			expect(width + 1).toBeLessThan(MAX_CAPTURE_PIXELS);
+			const over = await realPng(width + 1, 1);
 			for (const format of ['jpg', 'gif', 'webp']) {
 				await expect(download({ format, file_data: staged(over) })).rejects.toMatchObject({
 					code: 'tool.action_failed',
-					message: expect.stringMatching(/list length exceeds limit/i),
+					// libpng's user limit, which ImageMagick sets from that same width
+					message: expect.stringMatching(/width exceeds user limit/i),
 				});
 			}
 		}, 30_000);
 
-		test('the conversion waits for a converter permit like every engine spawn', async () => {
+		const holdPermits = (count: number) => {
 			const admission = converterAdmission();
-			// hold every permit, so the export can only queue behind them
 			let release = (): void => {};
 			const gate = new Promise<void>((resolve) => {
 				release = resolve;
 			});
-			const holders = Array.from({ length: admission.concurrency }, () =>
-				admission.run('test_hold', () => gate),
-			);
-			try {
-				const exported = download({ format: 'gif', file_data: staged(SAMPLE_PNG_BASE64) });
-				const deadline = performance.now() + 2000;
-				while (admission.queued === 0 && performance.now() < deadline) {
-					await Bun.sleep(10);
-				}
-				expect(admission.queued).toBe(1);
+			const holders = Array.from({ length: count }, () => admission.run('test_hold', () => gate));
+			return {
+				admission,
+				release: async () => {
+					release();
+					await Promise.all(holders);
+				},
+			};
+		};
 
-				release();
-				expect((await exported).ok).toBe(true);
+		test('with every converter permit taken, the export is refused at once, never queued', async () => {
+			const held = holdPermits(converterAdmission().concurrency);
+			try {
+				expect(held.admission.active).toBe(held.admission.concurrency);
+				const started = performance.now();
+				await expect(
+					download({ format: 'gif', file_data: staged(SAMPLE_PNG_BASE64) }),
+				).rejects.toMatchObject({ code: 'rate.limited' });
+				// core's queue would hold it for DEDALO_MEDIA_CONVERT_QUEUE_SECONDS first
+				expect(performance.now() - started).toBeLessThan(1000);
 			} finally {
-				release();
-				await Promise.all(holders);
+				await held.release();
+			}
+			expect((await download({ format: 'gif', file_data: staged(SAMPLE_PNG_BASE64) })).ok).toBe(
+				true,
+			);
+		});
+
+		// a permit taken around runToolBinary as well would find none left
+		test('with one permit left, the export holds exactly one: it converts', async () => {
+			const held = holdPermits(converterAdmission().concurrency - 1);
+			try {
+				expect((await download({ format: 'jpg', file_data: staged(SAMPLE_PNG_BASE64) })).ok).toBe(
+					true,
+				);
+			} finally {
+				await held.release();
 			}
 		});
 	},
@@ -326,6 +456,53 @@ describe.skipIf(!HAVE_MAGICK)(
 describe.skipIf(!HAVE_GDAL)(
 	'tool_uca_maps raster_download — real GeoTIFF georeference (needs gdal_translate)',
 	() => {
+		test('the GDAL run takes a permit: with every one taken, it is refused at once', async () => {
+			const admission = converterAdmission();
+			let release = (): void => {};
+			const gate = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			const holders = Array.from({ length: admission.concurrency }, () =>
+				admission.run('test_hold', () => gate),
+			);
+			try {
+				const started = performance.now();
+				await expect(
+					download({
+						format: 'geotiff',
+						file_data: staged(SAMPLE_PNG_BASE64),
+						bounds: SAMPLE_BOUNDS,
+					}),
+				).rejects.toMatchObject({ code: 'rate.limited' });
+				expect(performance.now() - started).toBeLessThan(1000);
+			} finally {
+				release();
+				await Promise.all(holders);
+			}
+		});
+
+		test('the GDAL run holds no more than one permit: with one left, it converts', async () => {
+			const admission = converterAdmission();
+			let release = (): void => {};
+			const gate = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			const holders = Array.from({ length: admission.concurrency - 1 }, () =>
+				admission.run('test_hold', () => gate),
+			);
+			try {
+				const exported = await download({
+					format: 'geotiff',
+					file_data: staged(SAMPLE_PNG_BASE64),
+					bounds: SAMPLE_BOUNDS,
+				});
+				expect(exported.ok).toBe(true);
+			} finally {
+				release();
+				await Promise.all(holders);
+			}
+		});
+
 		test("geotiff: assigns the REAL EPSG:3857 corners sent in bounds, not v6's degrees-as-meters", async () => {
 			const response: ToolResponse = await download({
 				format: 'geotiff',

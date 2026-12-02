@@ -10,6 +10,7 @@ import { basename, extname, join } from 'node:path';
 import { config } from '../../../src/config/config.ts';
 import { DedaloError } from '../../../src/core/errors/index.ts';
 import { MEDIA_DIR_MODE } from '../../../src/core/install/media_tree.ts';
+import { converterAdmission, withConverterSlot } from '../../../src/core/media/engine/admission.ts';
 import { identifyAvailable, resolveMagick } from '../../../src/core/media/engine/binaries.ts';
 import {
 	assertSpawnOk,
@@ -19,7 +20,7 @@ import {
 import { assertTestMediaRoot } from '../../../src/core/media/test_media_root.ts';
 import type { ToolBootHandle } from '../../../src/core/tools/module.ts';
 import { GDAL_MIN_VERSION, meetsGdalMinVersion, probeOnPath } from './capabilities.ts';
-import { invalidOptions } from './reasons.ts';
+import { invalidOptions, tooLarge } from './reasons.ts';
 
 /** Bounded — these are single-object/single-screenshot conversions, never a
  * multi-GB media transcode; a stuck GDAL/ImageMagick process must not hold
@@ -58,6 +59,20 @@ const GDAL_FILE_READERS: ReadonlySet<string> = new Set([
 	'gdal_translate',
 	'gdalwarp',
 ]);
+
+/** The runs that read a header and decode nothing, so take no converter permit,
+ * as core's pdfinfo and ffprobe take none; every other binary takes one. Each
+ * is held to that by the flags that would make it decode (`runToolBinary`). */
+export const HEADER_READERS: Readonly<Record<string, (argv: readonly string[]) => boolean>> = {
+	gdalinfo: (argv) =>
+		!argv.some((arg) => ['-stats', '-approx_stats', '-hist', '-checksum', '-mm'].includes(arg)),
+	ogrinfo: (argv) => argv.includes('-so'),
+	gdalsrsinfo: () => true,
+};
+
+/** Drivers that decode the whole file to open it (GDAL's GIF driver does): a
+ * header read through one of them takes a converter permit like a conversion. */
+const DECODING_DRIVERS: ReadonlySet<string> = new Set(['GIF']);
 
 /** `-if` for each driver GDAL may open the input with, and no other. */
 export function inputDrivers(...drivers: readonly string[]): string[] {
@@ -312,7 +327,8 @@ interface RunToolBinaryOptions {
  * Run one GDAL/OGR or ImageMagick binary and assert it succeeded (and left
  * `expectedOutput`, when given). Every spawn goes through here (bar
  * `probeOnPath`'s bounded `--version`) so none inherits `spawn.ts`'s
- * 10-minute default instead of TOOL_BINARY_TIMEOUT_MS.
+ * 10-minute default instead of TOOL_BINARY_TIMEOUT_MS, and each holds core's
+ * converter permit around the spawn itself.
  */
 export async function runToolBinary(
 	argv: readonly string[],
@@ -324,17 +340,44 @@ export async function runToolBinary(
 			message: `${context}: a GDAL input is opened only with its driver named (-if)`,
 		});
 	}
-	const result = await runBinary(argv, {
-		timeoutMs: TOOL_BINARY_TIMEOUT_MS,
-		nice: false,
-		env: {
-			...options.env,
-			CPL_TMPDIR: options.scratchDir,
-			TMPDIR: options.scratchDir,
-			...OFFLINE_ENV,
-			...GDAL_READ_ENV,
-		},
-	});
+	const spawn = () =>
+		runBinary(argv, {
+			timeoutMs: TOOL_BINARY_TIMEOUT_MS,
+			nice: false,
+			env: {
+				...options.env,
+				CPL_TMPDIR: options.scratchDir,
+				TMPDIR: options.scratchDir,
+				...OFFLINE_ENV,
+				...GDAL_READ_ENV,
+			},
+		});
+	const reader = Object.hasOwn(HEADER_READERS, basename(argv[0] ?? ''))
+		? (HEADER_READERS[basename(argv[0] ?? '')] as (argv: readonly string[]) => boolean)
+		: null;
+	if (reader !== null && !reader(argv)) {
+		throw new DedaloError('internal.invariant', {
+			message: `${context}: a header read runs without a converter permit, so it may not decode`,
+		});
+	}
+	const decodingDriver = argv.some(
+		(arg, index) => arg === '-if' && DECODING_DRIVERS.has(argv[index + 1] ?? ''),
+	);
+	let result: SpawnResult;
+	if (reader !== null && !decodingDriver) {
+		result = await spawn();
+	} else {
+		// a free permit or a refusal, never core's queue: an action runs up to four
+		// binaries in a row, and a wait before each would outlast the request. The
+		// check and the take share one synchronous turn, so the permit is granted
+		const admission = converterAdmission();
+		if (admission.active >= admission.concurrency) {
+			throw new DedaloError('rate.limited', {
+				message: `${context}: every converter permit is in use, and the tool does not queue`,
+			});
+		}
+		result = await withConverterSlot(context, spawn);
+	}
 	try {
 		assertSpawnOk(result, context);
 	} catch (error) {
@@ -374,10 +417,20 @@ export async function readGdalInfoJson(
 	}
 }
 
+/** What a download may weigh: read whole and base64-encoded in this process.
+ * A 4K map as GeoTIFF is some 10-30 MB. */
+export const MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024;
+
 /** A generated file, base64 for the envelope: a tool has no download route of
  * its own (v6 wrote to a web-exposed `downloads/` folder and returned a URL).
- * Exports are one object or one image, so the overhead does not matter. */
+ * Sized before it is read, so the copy is bounded. */
 export async function readFileBase64(path: string): Promise<string> {
-	const bytes = await Bun.file(path).arrayBuffer();
-	return Buffer.from(bytes).toString('base64');
+	const file = Bun.file(path);
+	if (file.size > MAX_DOWNLOAD_BYTES) {
+		throw tooLarge(
+			`The generated file (${file.size} bytes) exceeds the ${MAX_DOWNLOAD_BYTES}-byte limit`,
+			'download_too_large',
+		);
+	}
+	return Buffer.from(await file.arrayBuffer()).toString('base64');
 }
