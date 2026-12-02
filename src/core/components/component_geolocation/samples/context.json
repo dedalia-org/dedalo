@@ -66,11 +66,7 @@
 			"section_tipo": "dd1324",
 			"mode": "edit",
 			"properties": {
-				"open_as": "modal",
-				"windowFeatures": {
-					"width": "60rem",
-					"maxWidth": "100%"
-				}
+				"open_as": "attach"
 			},
 			"css": {
 				"url": "/v7/tools/tool_uca_maps/css/tool_uca_maps.css"

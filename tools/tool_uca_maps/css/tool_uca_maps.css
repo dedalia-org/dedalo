@@ -50,22 +50,6 @@
   --uca_maps_msg_error_bg: #4a1f24;
   --uca_maps_msg_error_fg: #f5b7bd;
 }
-.wrapper_tool.tool_uca_maps > .content_data > .map_status_container {
-  padding: 1rem 0;
-}
-.wrapper_tool.tool_uca_maps > .content_data > .map_status_container > .notice {
-  padding: 0.75rem 1rem;
-  border-radius: 0.25rem;
-  font-size: 1rem;
-}
-.wrapper_tool.tool_uca_maps > .content_data > .map_status_container > .notice.notice_warning {
-  background-color: var(--uca_maps_msg_warning_bg);
-  color: var(--uca_maps_msg_warning_fg);
-}
-.wrapper_tool.tool_uca_maps > .content_data > .map_status_container > .notice.notice_error {
-  background-color: var(--uca_maps_msg_error_bg);
-  color: var(--uca_maps_msg_error_fg);
-}
 .leaflet-control.uca-maps-toolbar {
   margin-top: 5px;
 }

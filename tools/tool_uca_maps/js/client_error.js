@@ -13,28 +13,37 @@ import { ApiError } from '../../../core/common/js/api_error.js';
 import { event_manager } from '../../../core/common/js/event_manager.js';
 
 /**
+ * CLIENT_ERROR
+ * The ApiError of a client-side failure with no envelope to read. The `client.`
+ * prefix marks it client-origin and falls through error_policy.js's '*' wildcard,
+ * so nothing needs registering. Thrown from attach(), core's attach path shows it
+ * once, with this message (tool_common.js report_attach_failure).
+ *
+ * @param {string} message
+ * @returns {ApiError}
+ */
+export const client_error = function (message) {
+	return new ApiError({
+		code: 'client.tool_uca_maps_failed',
+		message: message,
+		source: 'client',
+		// NOT a transport (network/CSRF/retry) failure — the `client.` prefix
+		// defaults `transport` to true, which is the wrong default for "a
+		// screenshot capture or a decode threw", so it is overridden explicitly.
+		transport: false,
+	});
+}; //end client_error
+
+/**
  * REPORT_CLIENT_ERROR
- * Surfaces a thrown client-side exception (no envelope to read) through the same
- * global toast as server failures (`api_error`, subscribed in page.js). The
- * `client.` prefix marks it client-origin and falls through error_policy.js's '*'
- * wildcard, so nothing needs registering.
+ * Surfaces a thrown client-side exception through the same global toast as server
+ * failures (`api_error`, subscribed in page.js).
  *
  * @param {string} message
  * @returns {void}
  */
 export const report_client_error = function (message) {
-	event_manager.publish(
-		'api_error',
-		new ApiError({
-			code: 'client.tool_uca_maps_failed',
-			message: message,
-			source: 'client',
-			// NOT a transport (network/CSRF/retry) failure — the `client.` prefix
-			// defaults `transport` to true, which is the wrong default for "a
-			// screenshot capture or a decode threw", so it is overridden explicitly.
-			transport: false,
-		}),
-	);
+	event_manager.publish('api_error', client_error(message));
 }; //end report_client_error
 
 // @license-end

@@ -23,6 +23,7 @@ import {
 	remove_toolbar_button,
 	remove_toolbar_panel,
 	set_toolbar_panel_visible,
+	unregister_toolbar_node,
 } from './toolbar.js';
 
 /** v6's defaults (`class.tool_leaflet_special_tools.php`) for a non-numisdata
@@ -54,6 +55,10 @@ export const DEFAULT_BASEMAPS = [
 
 /** Below every overlay: `L.control.layers` numbers its layers from 1 up. */
 const BASEMAP_Z_INDEX = 0;
+
+/** What core's OSM-branch theme observer watches (component_geolocation.js get_map),
+ * to observe it again once the tool gives the base layer back. */
+const THEME_OBSERVED = { attributes: true, attributeFilter: ['data-theme'] };
 
 /**
  * ATTACH_XYZ_BASEMAPS
@@ -137,9 +142,14 @@ const rebuild_xyz_layer_control = function (self, { activate_index = 0 } = {}) {
 	// one-time takeover sweeps map.eachLayer(), not the OSM branch's `tile_layer`:
 	// GOOGLE/ARCGIS keep their base layer on no property, so a name check would
 	// leave an untracked layer bleeding through. The theme observer would re-add OSM.
+	// What it takes is kept, for detach to give back (restore_core_base).
 	if (!self._xyz_took_over_tiles) {
-		if (geolocation.theme_observer && typeof geolocation.theme_observer.disconnect === 'function') {
-			geolocation.theme_observer.disconnect();
+		const theme_observer =
+			geolocation.theme_observer && typeof geolocation.theme_observer.disconnect === 'function'
+				? geolocation.theme_observer
+				: null;
+		if (theme_observer) {
+			theme_observer.disconnect();
 		}
 		const raw_tile_layers = [];
 		map.eachLayer((layer) => {
@@ -148,6 +158,15 @@ const rebuild_xyz_layer_control = function (self, { activate_index = 0 } = {}) {
 		for (const layer of raw_tile_layers) {
 			map.removeLayer(layer);
 		}
+		self._xyz_core_base = {
+			on_map: raw_tile_layers,
+			entries: geolocation.layer_control
+				? Object.values(geolocation.layer_control._layers || {})
+						.filter((entry) => is_base_tile_layer(entry.layer))
+						.map((entry) => ({ layer: entry.layer, name: entry.name }))
+				: [],
+			theme_observer: theme_observer,
+		};
 		self._xyz_took_over_tiles = true;
 	}
 
@@ -384,8 +403,9 @@ export const move_basemap = function (self, index, direction) {
 
 /**
  * DETACH_XYZ_BASEMAPS
- * Removes every tile layer this tool added, and the layer_control only if this tool
- * created it: a provider's own control is left, emptied of ours.
+ * Removes every tile layer this tool added and gives core's base back
+ * (restore_core_base). The layer_control goes only if this tool created it and it
+ * is empty: core puts the record's sources in whatever control the map has.
  *
  * @param {Object} self
  * @returns {void}
@@ -405,9 +425,14 @@ export const detach_xyz_basemaps = function (self) {
 				map.removeLayer(tile_layer);
 			}
 		}
-		if (self._xyz_created_layer_control && geolocation.layer_control) {
-			map.removeControl(geolocation.layer_control);
-			geolocation.layer_control = false;
+		restore_core_base(self, map);
+		const control = geolocation.layer_control;
+		if (self._xyz_created_layer_control && control) {
+			unregister_toolbar_node(self, control.getContainer());
+			if (Object.values(control._layers || {}).length === 0) {
+				map.removeControl(control);
+				geolocation.layer_control = false;
+			}
 		}
 	}
 
@@ -417,6 +442,43 @@ export const detach_xyz_basemaps = function (self) {
 	self._xyz_tile_layers = null;
 	self._xyz_took_over_tiles = false;
 	self._xyz_created_layer_control = false;
+	self._xyz_core_base = null;
 }; //end detach_xyz_basemaps
+
+/**
+ * RESTORE_CORE_BASE
+ * Gives back what the takeover took: core's base entries return to the control in
+ * their order, ahead of the overlays as core builds it, then its base layer to the
+ * map (the control ticks it) and the theme observer to the page.
+ *
+ * @param {Object} self
+ * @param {Object} map - the live Leaflet map
+ * @returns {void}
+ */
+const restore_core_base = function (self, map) {
+	const core = self._xyz_core_base;
+	if (!core) {
+		return;
+	}
+	const control = self.geolocation.layer_control;
+	if (control && core.entries.length > 0) {
+		const overlays = Object.values(control._layers || {}).filter((entry) => entry.overlay);
+		for (const entry of overlays) {
+			control.removeLayer(entry.layer);
+		}
+		for (const entry of core.entries) {
+			control.addBaseLayer(entry.layer, entry.name);
+		}
+		for (const entry of overlays) {
+			control.addOverlay(entry.layer, entry.name);
+		}
+	}
+	for (const layer of core.on_map) {
+		layer.addTo(map);
+	}
+	if (core.theme_observer && typeof core.theme_observer.observe === 'function') {
+		core.theme_observer.observe(document.documentElement, THEME_OBSERVED);
+	}
+}; //end restore_core_base
 
 // @license-end

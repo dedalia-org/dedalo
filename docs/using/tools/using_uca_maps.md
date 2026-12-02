@@ -45,10 +45,10 @@ When NOT to use it:
 ## Where to find it
 
 The tool appears **inline on map components** (`component_geolocation`) in edit mode, where your
-profile is authorized for it. Click its button on the map: a short modal opens while the tool
-loads, and its buttons then appear in a vertical bar on the left of the map. Most buttons open
-their own panel, and only one panel is open at a time; Catastro and Create 1x1 polygon are on/off
-modes without a panel.
+profile is authorized for it. Click its button on the map: its buttons appear in a vertical bar on
+the left of the map. Most buttons open their own panel, and only one panel is open at a time;
+Catastro and Create 1x1 polygon are on/off modes without a panel. Click the tool's button again to
+take the bar off: the map goes back to how it was, with the component's own basemaps.
 
 The map tool works best with the map in full screen (the map component's own full-screen button).
 

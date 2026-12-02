@@ -10,6 +10,7 @@
  */
 
 import { request_failed } from '../../../core/common/js/api_error.js';
+import { event_manager } from '../../../core/common/js/event_manager.js';
 import {
 	check_administrative_unit_at_point,
 	detach_administrative_units,
@@ -902,6 +903,191 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		assert.isNotOk(
 			map_container_node.querySelector('.leaflet-control-layers'),
 			'expected the layer_control removed from the DOM — no control left stuck to the map',
+		);
+	});
+
+	// DETACH GIVES THE MAP BACK. open_as 'attach': the second click of the tool's
+	// button detaches it, and core detaches/attaches around every re-render, so the
+	// map the user goes on with must be the one the component built.
+
+	/** What the component's map shows, by layer identity (L.stamp): the layer control's
+	 * entries in order, with each layer's opacity, the stacking those entries give (ranked by
+	 * z-index: the control numbers its layers as they join it), the tile layers on the map,
+	 * and the attribution line. */
+	const map_state = function () {
+		const map = geolocation.map;
+		const tiles = [];
+		map.eachLayer((layer) => {
+			if (layer instanceof L.TileLayer) {
+				tiles.push(L.stamp(layer));
+			}
+		});
+		const control = geolocation.layer_control;
+		const entries = control ? control._layers : [];
+		return {
+			control: control ? L.stamp(control) : null,
+			entries: entries.map(
+				(entry) =>
+					L.stamp(entry.layer) +
+					'|' +
+					entry.name +
+					(entry.overlay ? '|overlay' : '') +
+					'@' +
+					entry.layer.options.opacity,
+			),
+			stacking: entries
+				.filter((entry) => typeof entry.layer.options.zIndex === 'number')
+				.sort((a, b) => a.layer.options.zIndex - b.layer.options.zIndex)
+				.map((entry) => L.stamp(entry.layer)),
+			tiles: tiles,
+			attribution: map.attributionControl.getContainer().innerHTML,
+		};
+	};
+
+	it('detach() gives the map back as it was, cycle after cycle: base layers, control entries, their order and stacking, attribution, WMS opacity', async function () {
+		geolocation.section_lang = 'lg-spa'; // gates Catastro in, whose armed layer is credited
+		// a WMS layer the record already holds, switched on: the tool changes its opacity
+		geolocation.data.entries[0].sources = [
+			{
+				id: 101,
+				type: 'wms',
+				url: 'https://example.com/geoserver/wms',
+				params: { layers: 'topo:layer1', version: '1.3.0', crs: 'EPSG:3857' },
+				attribution: 'Layer One',
+			},
+		];
+		offer_defaults([
+			CATASTRO_DEFAULT,
+			{ id: 'arcgis', label: 'ArcGIS', type: 'xyz', attribution: 'Esri test credit' },
+		]);
+		const wms = geolocation.source_layers['stored:101'].layer;
+		wms.addTo(geolocation.map);
+
+		const pristine = map_state();
+		assert.include(
+			pristine.entries.join(' '),
+			'|arcgis@',
+			"precondition: core's own base entries in the control",
+		);
+		for (let cycle = 0; cycle < 3; cycle++) {
+			await tool.attach();
+			assert.notDeepEqual(map_state(), pristine, 'precondition: the tool took the base over');
+			// the session choices a user makes while it is on; the opacity twice, so
+			// what comes back is the layer's own value, not the first one the tool set
+			assert.deepEqual(tool.set_wms_layer_opacity(101, '0.3'), { ok: true });
+			assert.deepEqual(tool.set_wms_layer_opacity(101, '0.5'), { ok: true });
+			assert.deepEqual(tool.move_basemap(1, -1), { ok: true }, 'ARCGIS first, so active');
+			tool.catastro_control.getContainer().click(); // armed: its layer and its credit
+			assert.isOk(tool._armed_layer, 'precondition: Catastro armed');
+
+			await tool.detach();
+			assert.deepEqual(map_state(), pristine, 'expected the map as it was, cycle ' + cycle);
+		}
+	});
+
+	// core detaches before every re-render of the component, its map already dropped
+	// (component_geolocation destroy), and attaches again on the map the render builds
+	it("a re-render's cycle: detach with the map gone, attach on the new map, which detach then gives back", async function () {
+		const event_name = `updated_layer_data_${geolocation.id_base}`;
+		const subscriptions = () =>
+			[...event_manager.tokenMap].filter(([, entry]) => entry.event_name === event_name).length;
+		const before = subscriptions();
+
+		await tool.attach();
+		for (let cycle = 0; cycle < 2; cycle++) {
+			geolocation.map.off();
+			geolocation.map.remove();
+			geolocation.map = null;
+			geolocation.layer_control = false;
+			await tool.detach();
+			assert.equal(subscriptions(), before, 'expected no subscription left, cycle ' + cycle);
+			assert.isNull(tool._toolbar_bar, 'expected the bar released, cycle ' + cycle);
+			assert.deepEqual(tool._toolbar_nodes, [], 'expected no node kept, cycle ' + cycle);
+			assert.isNull(tool._xyz_core_base, 'expected no takeover kept, cycle ' + cycle);
+
+			await geolocation.get_map(map_container, 0);
+			const pristine = map_state();
+			await tool.attach();
+			assert.equal(
+				geolocation.map.getContainer().querySelectorAll('.uca-maps-toolbar').length,
+				1,
+				'expected one bar on the new map, cycle ' + cycle,
+			);
+			assert.equal(subscriptions() - before, 3, 'expected each subscription once, cycle ' + cycle);
+			const taken = tool._xyz_core_base.on_map;
+			assert.isAbove(taken.length, 0, "expected the new map's base taken over, cycle " + cycle);
+			for (const layer of taken) {
+				assert.isFalse(geolocation.map.hasLayer(layer), 'expected it off the new map');
+			}
+
+			await tool.detach();
+			assert.deepEqual(map_state(), pristine, 'expected the new map given back, cycle ' + cycle);
+			await tool.attach();
+		}
+	});
+
+	// the core's OSM branch: no control, one raw tile layer, a theme observer that
+	// swaps it; a real observer here, so its watching again is what is asserted
+	it('detach() gives an OSM-provider map back: its raw layer, no control, and the theme observer watching again', async function () {
+		geolocation.map.removeControl(geolocation.layer_control);
+		geolocation.layer_control = false;
+		const raw = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(
+			geolocation.map,
+		);
+		let swaps = 0;
+		geolocation.theme_observer = new MutationObserver(() => swaps++);
+		geolocation.theme_observer.observe(document.documentElement, {
+			attributes: true,
+			attributeFilter: ['data-theme'],
+		});
+		const theme = document.documentElement.getAttribute('data-theme');
+		const flip_theme = async () => {
+			document.documentElement.setAttribute('data-theme', 'uca_maps_test');
+			if (theme === null) {
+				document.documentElement.removeAttribute('data-theme');
+			} else {
+				document.documentElement.setAttribute('data-theme', theme);
+			}
+			await new Promise((resolve) => setTimeout(resolve, 0)); // observers run as microtasks
+		};
+
+		try {
+			await tool.attach();
+			assert.isFalse(geolocation.map.hasLayer(raw), 'precondition: the raw layer taken over');
+			await flip_theme();
+			assert.equal(swaps, 0, 'expected the observer off while the tool holds the base');
+
+			await tool.detach();
+			assert.isTrue(geolocation.map.hasLayer(raw), 'expected the raw layer back on the map');
+			assert.isFalse(geolocation.layer_control, 'expected no control left: core had none');
+			await flip_theme();
+			assert.isAbove(swaps, 0, 'expected the observer watching the theme again');
+		} finally {
+			geolocation.theme_observer.disconnect();
+		}
+	});
+
+	// core puts the record's sources in whatever control the map has (ensure_layer_control)
+	it('a control this tool created stays when core put a source in it meanwhile; only the base entries go', async function () {
+		geolocation.map.removeControl(geolocation.layer_control);
+		geolocation.layer_control = false;
+		L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(geolocation.map);
+
+		await tool.attach();
+		assert.isTrue(tool._xyz_created_layer_control, 'precondition: this tool created it');
+		const control = geolocation.layer_control;
+		offer_catastro(); // core offers a default: an overlay in the tool's control
+
+		await tool.detach();
+		assert.strictEqual(geolocation.layer_control, control, 'expected the control kept');
+		assert.deepEqual(
+			control._layers.map((entry) => Boolean(entry.overlay)),
+			[true],
+			"expected core's source left, alone",
+		);
+		assert.isFalse(
+			tool._toolbar_nodes.includes(control.getContainer()),
+			"expected it no longer counted as the tool's node",
 		);
 	});
 

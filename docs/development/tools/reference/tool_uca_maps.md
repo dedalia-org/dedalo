@@ -190,11 +190,14 @@ the closed list and every resolved file is prefix-checked against the store.
 
 ### Client
 
-`tools/tool_uca_maps/js/tool_uca_maps.js` wires the standard lifecycle through `tool_common`. `init`
-finds the live map with `get_caller_by_model(self.caller, 'component_geolocation')`, never a fixed
-caller depth: the chain differs between edit, a list cell and a portal. The modal is transient:
-`edit()` (`render_tool_uca_maps.js`) attaches the features to the component's map, then closes the
-modal; the instance lives until the component is destroyed.
+`tools/tool_uca_maps/js/tool_uca_maps.js` opens as `attach` (see
+[JS lifecycle](../js_lifecycle.md#the-attach-lifecycle)): no modal and no window. `init` finds the
+live map with `get_caller_by_model(self.caller, 'component_geolocation')`, never a fixed caller
+depth: the chain differs between edit, a list cell and a portal. `attach()` waits for the map, which
+the component builds only once it is in view, and adds every feature to it; core calls it again
+after each re-render of the component. `detach()`, on the second click of the tool button or before
+a re-render, gives the map back as it was: core's base layers and their entries in the layer
+control, in their order, the attribution, the theme observer, and each WMS layer's opacity.
 
 Each feature is one `X.js` (logic, `attach_X`/`detach_X`) and one `render_X.js` (DOM). The buttons
 share one bar (`js/toolbar.js`), and the attach order is the visual order, top to bottom: object
@@ -202,8 +205,9 @@ console, map image download, objects, 1x1 polygon, XYZ basemaps, WMS services, C
 administrative units, file upload, place search, geolocation, legend, Roman Empire. Then two
 non-buttons: the scale bar (bottom right) and the image overlays' own lifecycle hook, which rebuilds
 the overlays saved on the record. One panel is open at a time; every node the tool creates goes to
-`self._toolbar_nodes`, which the map image capture skips. `destroy` calls every `detach_X`, which
-removes listeners, controls, overlays, panels and in-flight followers: the map outlives the tool.
+`self._toolbar_nodes`, which the map image capture skips. `detach()` calls every `detach_X`, in the
+reverse order, which removes listeners, subscriptions, controls, overlays, panels and in-flight
+followers: the map outlives the tool.
 
 Per-object state lives in `layer.feature.properties.uca_maps` (`js/uca_maps_data.js`): style,
 centroid and uncertainty flags, associated images, an image overlay's carrier descriptor.
@@ -265,13 +269,14 @@ the caller's project scope (`src/core/tools/module.ts`). Refusals are `DedaloErr
   (`lg-spa`), `developer`: Universidad de Cádiz / Museu de Prehistòria de València.
 - `affected_models`: `["component_geolocation"]`, `show_in_component`: `true`,
   `show_in_inspector`: `false`, `active`: `true`.
-- `properties`: `{"open_as": "modal", "windowFeatures": {"width": "60rem", "maxWidth": "100%"}}`.
+- `properties`: `{"open_as": "attach"}`.
 - `default_config`: `gazetteer_data_path` (empty: the Roman-world local searches report the store
   missing) and `external_images_enabled` (`true`).
 - `labels`: every UI string, in `lg-eng` and `lg-spa` only. Another interface language shows the
   English fallback each call carries. The browser reads the copy the tools register keeps in the
-  database (`dd1324`, labels field `dd1372`), so the `version` is raised on every label change:
-  Register tools copies labels only for a new version.
+  database (`dd1324`, labels field `dd1372`). Register tools, an install and every code update
+  rewrite that copy whatever the `version`; the Register tools panel flags a tool whose `version`
+  differs from the registered one, so a release that changes labels changes the `version`.
 
 The button renders inline on every map component (`getElementTools`, `src/core/tools/registry.ts`);
 `isAvailable` refuses a request addressed from any other model.

@@ -44,7 +44,7 @@ export const register_toolbar_node = function (self, node) {
  * @param {HTMLElement} node
  * @returns {void}
  */
-const unregister_toolbar_node = function (self, node) {
+export const unregister_toolbar_node = function (self, node) {
 	if (!self._toolbar_nodes) {
 		return;
 	}

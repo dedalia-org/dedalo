@@ -4,8 +4,8 @@
 
 /**
  * OBJECT_CONSOLE
- * The per-object console ("UCA" button + panel), anchored to the LIVE map so it
- * outlives the transient modal. Selection rides the map's 'popupopen': the core
+ * The per-object console ("UCA" button + panel), anchored to the LIVE map.
+ * Selection rides the map's 'popupopen': the core
  * already binds a popup to every geometry, so no second click listener fights
  * its own (`init_feature`).
  */
@@ -194,14 +194,17 @@ const hydrate = function (self) {
 	};
 	self.geolocation.map.on('pm:remove', self._pmremove_handler);
 
-	const token = event_manager.subscribe('updated_layer_data_' + self.geolocation.id_base, () => {
-		reapply_all(self);
-		if (self.active_console_layer) {
-			render_selected_object(self, self.active_console_layer);
-		}
-	});
-	self.events_tokens = self.events_tokens || [];
-	self.events_tokens.push(token);
+	// its own slot, dropped by detach_console: core attaches again after every
+	// re-render of the component, and a kept token would double each reapply
+	self._console_data_token = event_manager.subscribe(
+		'updated_layer_data_' + self.geolocation.id_base,
+		() => {
+			reapply_all(self);
+			if (self.active_console_layer) {
+				render_selected_object(self, self.active_console_layer);
+			}
+		},
+	);
 }; //end hydrate
 
 /**
@@ -1285,6 +1288,11 @@ export const detach_console = function (self) {
 	// the deferred geoman re-assert may still be queued — run after teardown,
 	// it would touch a map this tool no longer owns
 	self._geoman_reassert = null;
+
+	if (self._console_data_token) {
+		event_manager.unsubscribe(self._console_data_token);
+		self._console_data_token = null;
+	}
 
 	remove_toolbar_button(self, self.console_control);
 	remove_toolbar_panel(self, self.console_panel);
