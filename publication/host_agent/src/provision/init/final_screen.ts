@@ -27,13 +27,13 @@ import type { AgentLayout } from '../layout';
 import type { PublicUrl } from '../public_urls';
 import { publicApiUrls } from '../public_urls';
 import { accountHostPart } from './api_config';
-import { scanBoundWords } from './types';
 import type { DatabasesVerdict, GrantsVerdict } from './grants';
 import { databasesLines, grantsLines, judgeDatabases, judgeGrants } from './grants';
+import { THIS_MACHINE_HOSTS } from './mariadb_prerequisite';
 import type { ProbeAnswer, ProbeContext, ProbeVerdict } from './public_probe';
 import { certificateRefused, connectionRefused, judgeProbe, readProbe } from './public_probe';
-import { THIS_MACHINE_HOSTS } from './mariadb_prerequisite';
 import type { Vhost } from './types';
+import { scanBoundWords } from './types';
 
 /* ── where the request is sent ───────────────────────────────────────────────────── */
 
@@ -389,7 +389,10 @@ function accountVerdicts(account: GrantsAccount, ports: FinalScreenPorts): Accou
 	return {
 		user: account.request.user,
 		// Not reached: whether the start command is this server's (the account's socket file or localhost).
-		verdict: verdict.kind === 'note' && verdict.notReached === true ? notReachedAt(verdict, account.request, ports) : verdict,
+		verdict:
+			verdict.kind === 'note' && verdict.notReached === true
+				? notReachedAt(verdict, account.request, ports)
+				: verdict,
 		databases:
 			answered.code === 0
 				? judgeDatabases(ports.databases(account.request), answered, account.databases)
@@ -404,9 +407,17 @@ function connectsHere(request: GrantsRequest): boolean {
 }
 
 /** A MariaDB not reached: here (with the unit to start) or elsewhere. */
-function notReachedAt(verdict: GrantsVerdict & { kind: 'note' }, request: GrantsRequest, ports: FinalScreenPorts): GrantsVerdict {
+function notReachedAt(
+	verdict: GrantsVerdict & { kind: 'note' },
+	request: GrantsRequest,
+	ports: FinalScreenPorts,
+): GrantsVerdict {
 	if (!connectsHere(request)) return { ...verdict, here: false };
-	return { ...verdict, here: true, ...(ports.mariadbUnit === undefined ? {} : { unit: ports.mariadbUnit() }) };
+	return {
+		...verdict,
+		here: true,
+		...(ports.mariadbUnit === undefined ? {} : { unit: ports.mariadbUnit() }),
+	};
 }
 
 /** The screen of a converged run: what is installed, the fetches, the grants. */
@@ -493,6 +504,15 @@ export function finalScreenParts(input: FinalScreenInput, ports: FinalScreenPort
 		),
 	);
 	const unchecked = (input.unchecked ?? []).map((row) => [uncheckedAccountLine(row)]);
-	const restart = input.restartOwed === undefined || input.restartOwed.length === 0 ? [] : [[...input.restartOwed]];
-	return [addresses, ...grants, ...unchecked, ...restart, pairingLines(input.pairing, input.pairName, apis, input.rerun)];
+	const restart =
+		input.restartOwed === undefined || input.restartOwed.length === 0
+			? []
+			: [[...input.restartOwed]];
+	return [
+		addresses,
+		...grants,
+		...unchecked,
+		...restart,
+		pairingLines(input.pairing, input.pairName, apis, input.rerun),
+	];
 }

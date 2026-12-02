@@ -24,9 +24,11 @@ import { basename, dirname, join } from 'node:path';
 import { scratchDir } from '../../../test/helpers/scratch_dir';
 import { INIT_HANDOVER_NAME, INIT_RULE_KEPT_NAME } from '../src/provision/cli';
 import { BUN_ASSETS, FAPOLICYD_PROBE_TIMEOUT_MS } from '../src/provision/exec_contract';
+import { installerFapolicydRules } from '../src/provision/fapolicyd_instance';
+import { FAPOLICYD_RULES_DIR, FAPOLICYD_RULES_PREFIX, judgeClosedRuntimeDir, renderFapolicydRules } from '../src/provision/fapolicyd_rules';
+import type { PendingAnswers } from '../src/provision/init/answers_pending';
+import { PENDING_ANSWERS_NAME, parsePending, pendingRunTimes, VALUE_LABELS, writePending } from '../src/provision/init/answers_pending';
 import { INIT_FLAGS } from '../src/provision/init/args';
-import { parseRerunLine, withoutDecide } from '../src/provision/init/rerun_args';
-import { invocationLine } from '../src/provision/init/run';
 import { BUN_RELEASE_BASE, SHA_TABLE_PIN_LINE, SHA_TABLE_SIGNED_BY_LINE, sha256Hex } from '../src/provision/init/bun_asset';
 import {
   BUN_HANDOVER_FLAGS,
@@ -40,12 +42,10 @@ import {
   SOURCE_MANIFEST,
   STAGE_DIR_NAME,
 } from '../src/provision/init/constants';
-import type { PendingAnswers } from '../src/provision/init/answers_pending';
-import { PENDING_ANSWERS_NAME, parsePending, pendingRunTimes, VALUE_LABELS, writePending } from '../src/provision/init/answers_pending';
 import { OS_SUPPORT } from '../src/provision/init/parse/os';
-import { installerFapolicydRules } from '../src/provision/fapolicyd_instance';
-import { FAPOLICYD_RULES_DIR, FAPOLICYD_RULES_PREFIX, judgeClosedRuntimeDir, renderFapolicydRules } from '../src/provision/fapolicyd_rules';
-import { BUN_KERNEL_FLOOR, fapolicydRulesName, initFapolicydRulesName, INSTANCE_PATTERN } from '../src/provision/layout';
+import { parseRerunLine, withoutDecide } from '../src/provision/init/rerun_args';
+import { invocationLine } from '../src/provision/init/run';
+import { BUN_KERNEL_FLOOR, fapolicydRulesName, INSTANCE_PATTERN, initFapolicydRulesName } from '../src/provision/layout';
 import { INIT_BASE } from '../src/provision/lock';
 import { fakeBunZip, shaTable } from './fixtures/bun/zip_store';
 import { LOCK_IDENTITY_SHIMS, mainArgv, runMain, shQuote, TIMEOUT_SHIM } from './support/install_sh_main';

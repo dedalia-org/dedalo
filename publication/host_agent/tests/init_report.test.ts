@@ -3,7 +3,7 @@
  * redactor. Every rule is held by a line it must change AND a neighbour it must leave alone; the
  * redacted output must pass cli.ts `guarded` (the placeholder sits below its secret floor).
  */
-import { notDoneThisRun } from '../src/provision/init/run';
+
 import { describe, expect, test } from 'bun:test';
 import { guarded } from '../src/provision/cli';
 import {
@@ -14,6 +14,7 @@ import {
   renderNeedsAction,
   sanitizeLine,
 } from '../src/provision/init/report';
+import { notDoneThisRun } from '../src/provision/init/run';
 import type { Item } from '../src/provision/init/types';
 
 const SECRET = 'Zq7pX2kN9wLm4vRt';

@@ -311,7 +311,11 @@ function issuedDirs(list: readonly RootOnlyRuntime[]): string[] {
 }
 
 /** The installer's rule lines: each CLOSED runtime may run, and open every file; an execute-only runtime may run. Nothing else fits beside them. */
-function everyFileLines(rules: FapolicydRules, runtimes: readonly string[], executeOnly: readonly string[]): string[] {
+function everyFileLines(
+	rules: FapolicydRules,
+	runtimes: readonly string[],
+	executeOnly: readonly string[],
+): string[] {
 	const open = rules.runtimes.find((runtime) => !CLOSED.has(runtime));
 	if (open !== undefined)
 		throw new Error(

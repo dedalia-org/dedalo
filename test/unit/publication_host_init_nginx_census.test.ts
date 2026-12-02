@@ -395,11 +395,18 @@ const EDGE_CASES: readonly (readonly [string, 'accepted' | 'refused'])[] = [
 describe("the lexer's rules against nginx itself", () => {
 	const dir = mkdtempSync(join(tmpdir(), 'zz-init-nginx-lexer-'));
 	afterAll(() => rmSync(dir, { recursive: true, force: true }));
+	// A non-root `nginx -t` (the CI image's uid 1001) still creates the compiled-in temp dirs
+	// (/var/lib/nginx/body …) and fails on EACCES before any verdict on the body: every case read
+	// "refused". Each temp path in the scratch dir keeps the verdict about the body alone.
+	const TEMP_PATHS = (root: string): string =>
+		['client_body', 'proxy', 'fastcgi', 'uwsgi', 'scgi']
+			.map((kind) => `\t${kind}_temp_path ${root}/${kind}_temp;\n`)
+			.join('');
 	const nginxSays = (body: string): 'accepted' | 'refused' => {
 		const path = join(dir, 'case.conf');
 		writeFileSync(
 			path,
-			`pid ${dir}/nginx.pid;\nerror_log ${dir}/error.log;\nevents {}\nhttp {\n\taccess_log off;\n\tserver {\n\t\tlisten 127.0.0.1:18990;\n\t\t${body}\n\t}\n}\n`,
+			`pid ${dir}/nginx.pid;\nerror_log ${dir}/error.log;\nevents {}\nhttp {\n\taccess_log off;\n${TEMP_PATHS(dir)}\tserver {\n\t\tlisten 127.0.0.1:18990;\n\t\t${body}\n\t}\n}\n`,
 		);
 		return sh([NGINX as string, '-t', '-p', dir, '-c', path]).code === 0 ? 'accepted' : 'refused';
 	};

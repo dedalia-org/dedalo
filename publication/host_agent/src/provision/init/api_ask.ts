@@ -52,8 +52,8 @@ import {
 	sameAccountFact,
 } from './api_questions';
 import { MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_HOST, MARIADB_TCP_PORT } from './constants';
-import type { SocketState } from './mariadb_prerequisite';
 import type { DraftDatabases } from './draft';
+import type { SocketState } from './mariadb_prerequisite';
 import type { Prompter } from './types';
 
 /** What is to be configured, and what is already known. */
@@ -146,7 +146,8 @@ function asker(prompter: Prompter, say: (line: string) => void): Asker {
 	return {
 		say: (lines) => lines.forEach(say),
 		visible: async (question, defaultValue) => {
-			if (prompter.keeps?.(question.label, defaultValue) !== true) say(`Why this is asked: ${question.why}`);
+			if (prompter.keeps?.(question.label, defaultValue) !== true)
+				say(`Why this is asked: ${question.why}`);
 			return answered(await prompter.visible(question.label, defaultValue));
 		},
 		secret: async (question) => {
@@ -499,7 +500,9 @@ async function converse(ask: Asker, need: ApiNeed): Promise<ApiTyped> {
 	const v2Conn = need.v2 ? await v2Connection(ask, need) : null;
 	const names = need.v2 ? await v2Names(ask, need) : null;
 	const v1Conn =
-		need.v1 !== null ? await v1Connection(ask, need.v1.transport, need.found, v2Conn, need.foundState) : null;
+		need.v1 !== null
+			? await v1Connection(ask, need.v1.transport, need.found, v2Conn, need.foundState)
+			: null;
 	const v1Db = need.v1 !== null ? await v1Database(ask, need.databases, names) : null;
 
 	const plan: AccountPlan = need.account ?? { mode: 'ask', reason: null };

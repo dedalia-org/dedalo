@@ -6076,7 +6076,10 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
     test('C10 S1 F3: one failed run keeps its answers under ONE instant — --abort and the kept lines name one run', async () => {
       const w = campaignHost();
       let tick = Date.parse('2026-10-08T12:00:00.000Z');
-      (w.world as { -readonly [K in keyof InitWorld]: InitWorld[K] }).now = () => new Date((tick += 7000));
+      (w.world as { -readonly [K in keyof InitWorld]: InitWorld[K] }).now = () => {
+        tick += 7000;
+        return new Date(tick);
+      };
       w.reloadKills = (unit, host) => unit === 'apache2' && (host.body(w.profile.vhost) ?? '').includes(MARKER);
       w.prompter = scriptedPrompter(CAMPAIGN_OPERATOR(w));
       expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.FAILED);

@@ -164,7 +164,10 @@ describe('the file: read back under its grammar, never trusted because root wrot
 			{ ...good(), decisions: [{ id: 'web.vhost', option: 'act', sha: 'zz', at: AT }] },
 			{ ...good(), decisions: [{ id: 'Web Vhost', option: 'act', sha: 'a'.repeat(64), at: AT }] },
 			{ ...good(), decisions: ['x'] },
-			{ ...good(), confirmed: [{ id: 'bun.install', sha: 'b'.repeat(64), at: 'yesterday', asked: 2 }] },
+			{
+				...good(),
+				confirmed: [{ id: 'bun.install', sha: 'b'.repeat(64), at: 'yesterday', asked: 2 }],
+			},
 			{ ...good(), confirmed: [null] },
 			// C11 S4 F3: a confirmation says how many changes its question named — a whole count, one at least
 			{ ...good(), confirmed: [{ id: 'bun.install', sha: 'b'.repeat(64), at: AT }] },
@@ -211,7 +214,10 @@ describe('the file: read back under its grammar, never trusted because root wrot
 	test('a time is read back only as init writes it: milliseconds, three digits', () => {
 		const spelled = (at: string) =>
 			parsePending(
-				JSON.stringify({ ...good(), confirmed: [{ id: 'bun.install', sha: 'b'.repeat(64), at, asked: 2 }] }),
+				JSON.stringify({
+					...good(),
+					confirmed: [{ id: 'bun.install', sha: 'b'.repeat(64), at, asked: 2 }],
+				}),
 			);
 		expect(spelled('2026-11-30T10:00:00.000Z')).not.toBeNull();
 		for (const other of [
@@ -429,15 +435,26 @@ describe('using them', () => {
 		]);
 		// the question asked now named 3: the row asked now says 3, the one taken as confirmed keeps its own
 		const three = newCollector();
-		confirmedNow(three, answers, [a, b, decision({ id: 'c.three', list: 'change', options: undefined })], LATER);
-		expect([...three.confirmed.values()].map((row) => [row.id, row.asked])).toEqual([['a.one', 2], ['b.two', 3], ['c.three', 3]]);
+		confirmedNow(
+			three,
+			answers,
+			[a, b, decision({ id: 'c.three', list: 'change', options: undefined })],
+			LATER,
+		);
+		expect([...three.confirmed.values()].map((row) => [row.id, row.asked])).toEqual([
+			['a.one', 2],
+			['b.two', 3],
+			['c.three', 3],
+		]);
 		expect(pendingOf(ID, null, newCollector())).toEqual(empty());
 	});
 
 	// beta9 review of 8baab869cf #3/#8: the counts the kept "Apply …?" line quotes — one per distinct
 	// question that confirmed a change still to do (its sha current), ascending; none without answers.
 	test('confirmedAskedCounts: distinct, ascending, only rows of the changes still to do as they are now', () => {
-		const [a, b, c] = ['a.one', 'b.two', 'c.three'].map((id) => decision({ id, list: 'change', options: undefined })) as [Item, Item, Item];
+		const [a, b, c] = ['a.one', 'b.two', 'c.three'].map((id) =>
+			decision({ id, list: 'change', options: undefined }),
+		) as [Item, Item, Item];
 		const answers: PendingAnswers = {
 			...empty(),
 			confirmed: [
@@ -456,7 +473,13 @@ describe('using them', () => {
 		expect(confirmedAskedCounts(null, [a, b])).toEqual([]);
 		expect(confirmedAskedCounts(answers, [])).toEqual([]);
 		// ascending by value, not text (100 after 20)
-		const wide: PendingAnswers = { ...empty(), confirmed: [{ id: 'a.one', sha: planFingerprint(a), at: AT, asked: 100 }, { id: 'b.two', sha: planFingerprint(b), at: AT, asked: 20 }] };
+		const wide: PendingAnswers = {
+			...empty(),
+			confirmed: [
+				{ id: 'a.one', sha: planFingerprint(a), at: AT, asked: 100 },
+				{ id: 'b.two', sha: planFingerprint(b), at: AT, asked: 20 },
+			],
+		};
 		expect(confirmedAskedCounts(wide, [a, b])).toEqual([20, 100]);
 	});
 });
@@ -465,7 +488,11 @@ describe('using them', () => {
 // join; install.sh's awk is held to it through tests/support/kept_answers_words.ts).
 describe('runsPhrase / timeList', () => {
 	test('one, two and three runs, each instant once, oldest first', () => {
-		const [a, b, c] = ['2026-11-29T09:00:00.000Z', '2026-11-30T12:00:00.000Z', '2026-12-01T08:00:00.000Z'];
+		const [a, b, c] = [
+			'2026-11-29T09:00:00.000Z',
+			'2026-11-30T12:00:00.000Z',
+			'2026-12-01T08:00:00.000Z',
+		];
 		expect(timeList([])).toBe('');
 		expect(runsPhrase([a, a])).toBe(`the run of ${a}`);
 		expect(runsPhrase([b, a, b])).toBe(`the runs of ${a} and ${b}`);

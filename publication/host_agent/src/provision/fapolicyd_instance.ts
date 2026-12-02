@@ -61,14 +61,19 @@
  */
 import { basename, dirname } from 'node:path';
 import type { FapolicydRules, RootOnlyRuntime, RuntimeLstat } from './fapolicyd_rules';
-import { FAPOLICYD_RULE_DIR, fapolicydRulesCover, judgeRuntimeDir, RECOMMENDED_RUNTIME_ROOT } from './fapolicyd_rules';
+import {
+	FAPOLICYD_RULE_DIR,
+	fapolicydRulesCover,
+	judgeRuntimeDir,
+	RECOMMENDED_RUNTIME_ROOT,
+} from './fapolicyd_rules';
 import type { AgentLayout } from './layout';
 import { initFapolicydRulesName } from './layout';
 import { INIT_BASE } from './lock';
 
 /** Who the rendered file names as its writer. */
 export function instanceRulesWriter(instance: string): string {
-  return `the publication host provisioner (instance ${instance})`;
+	return `the publication host provisioner (instance ${instance})`;
 }
 
 /**
@@ -76,8 +81,14 @@ export function instanceRulesWriter(instance: string): string {
  * staged Bun's directory may run, and open every file. `runtime` is judgeClosedRuntimeDir's.
  * deploy/install.sh writes these bytes (its twin `init_rules_text`).
  */
-export function installerFapolicydRules(instance: string, runtime: RootOnlyRuntime): FapolicydRules {
-  return { ...installRunFapolicydRules(instance, [runtime], []), writer: `deploy/install.sh (the guided install of instance ${instance})` };
+export function installerFapolicydRules(
+	instance: string,
+	runtime: RootOnlyRuntime,
+): FapolicydRules {
+	return {
+		...installRunFapolicydRules(instance, [runtime], []),
+		writer: `deploy/install.sh (the guided install of instance ${instance})`,
+	};
 }
 
 /**
@@ -87,34 +98,42 @@ export function installerFapolicydRules(instance: string, runtime: RootOnlyRunti
  * of the guided install's) — install.sh's next run puts its own bytes back, init withdraws it when
  * its run ends.
  */
-export function installRunFapolicydRules(instance: string, closed: readonly RootOnlyRuntime[], executeOnly: readonly RootOnlyRuntime[]): FapolicydRules {
-  return {
-    name: initFapolicydRulesName(instance),
-    writer: `provision init (the guided install of instance ${instance}, installing its Bun)`,
-    runtimes: closed,
-    trees: [],
-    ...(executeOnly.length > 0 ? { executeOnly } : {}),
-    everyFile: true,
-  };
+export function installRunFapolicydRules(
+	instance: string,
+	closed: readonly RootOnlyRuntime[],
+	executeOnly: readonly RootOnlyRuntime[],
+): FapolicydRules {
+	return {
+		name: initFapolicydRulesName(instance),
+		writer: `provision init (the guided install of instance ${instance}, installing its Bun)`,
+		runtimes: closed,
+		trees: [],
+		...(executeOnly.length > 0 ? { executeOnly } : {}),
+		everyFile: true,
+	};
 }
 
 /** The directories whose Bun the rules let run: the instance's, and on nginx `conf_d` root's host-map renderer's. */
-export function instanceRuntimeDirs(layout: AgentLayout): { readonly dir: string; readonly created: boolean }[] {
-  return [
-    { dir: dirname(layout.bunBin), created: false },
-    // The plan creates the renderer's directory itself (root 0755): a level not there yet is its own.
-    ...(layout.web.nginxMap === 'conf_d' ? [{ dir: layout.host.mapRendererDir, created: true }] : []),
-  ];
+export function instanceRuntimeDirs(
+	layout: AgentLayout,
+): { readonly dir: string; readonly created: boolean }[] {
+	return [
+		{ dir: dirname(layout.bunBin), created: false },
+		// The plan creates the renderer's directory itself (root 0755): a level not there yet is its own.
+		...(layout.web.nginxMap === 'conf_d'
+			? [{ dir: layout.host.mapRendererDir, created: true }]
+			: []),
+	];
 }
 
 /** `<INIT_BASE>/<instance>`: the guided install's own state (its journal, rerun.env, the kept templates, the stage). */
 export function initStateDir(instance: string): string {
-  return `${INIT_BASE}/${instance}`;
+	return `${INIT_BASE}/${instance}`;
 }
 
 /** `path` is `tree` or lies under it. */
 function within(tree: string, path: string): boolean {
-  return path === tree || path.startsWith(`${tree}/`);
+	return path === tree || path.startsWith(`${tree}/`);
 }
 
 /**
@@ -123,21 +142,36 @@ function within(tree: string, path: string): boolean {
  * own copy lies there). A tree inside another named one is not named twice.
  */
 export function instanceTrees(layout: AgentLayout): string[] {
-  const all = [layout.agentDir, layout.state.root, layout.instanceDir, initStateDir(layout.instance), layout.host.base];
-  return all.filter((tree, index) => !all.some((other, at) => at !== index && within(other, tree) && (other !== tree || at < index)));
+	const all = [
+		layout.agentDir,
+		layout.state.root,
+		layout.instanceDir,
+		initStateDir(layout.instance),
+		layout.host.base,
+	];
+	return all.filter(
+		(tree, index) =>
+			!all.some(
+				(other, at) => at !== index && within(other, tree) && (other !== tree || at < index),
+			),
+	);
 }
 
 /** The single files those runtimes open: the declaration (its directory holds every instance's). */
 export function instanceRuntimeFiles(layout: AgentLayout): string[] {
-  return instanceTrees(layout).some(tree => within(tree, layout.declarationPath)) ? [] : [layout.declarationPath];
+	return instanceTrees(layout).some((tree) => within(tree, layout.declarationPath))
+		? []
+		: [layout.declarationPath];
 }
 
 /** The v1 trees, when v1 is served: PHP, opened by programs that are not Bun — the releases, and the config they require. */
 export function instanceOpenTrees(layout: AgentLayout): string[] {
-  return layout.v1 === null ? [] : [layout.v1.dirs.releases, layout.v1.dirs.shared];
+	return layout.v1 === null ? [] : [layout.v1.dirs.releases, layout.v1.dirs.shared];
 }
 
-export type InstanceRules = { readonly ok: true; readonly rules: FapolicydRules } | { readonly ok: false; readonly reasons: readonly string[] };
+export type InstanceRules =
+	| { readonly ok: true; readonly rules: FapolicydRules }
+	| { readonly ok: false; readonly reasons: readonly string[] };
 
 /** The names in one directory, or null when it could not be listed. */
 export type RuntimeListing = (dir: string) => readonly string[] | null;
@@ -155,62 +189,100 @@ const STRANGERS_NAMED = 5;
  * binary through (host_io.ts initTempPath: a crash's leftover, removed by the next install).
  */
 export function runtimeStrangers(bunBin: string, names: readonly string[]): string[] {
-  const bun = basename(bunBin);
-  const own = new Set([bun, 'bunx', `.${bun}.dedalo-init.tmp`]);
-  return names.filter(name => !own.has(name)).sort();
+	const bun = basename(bunBin);
+	const own = new Set([bun, 'bunx', `.${bun}.dedalo-init.tmp`]);
+	return names.filter((name) => !own.has(name)).sort();
 }
 
 /** Why the Bun's directory may not be named for what else it holds, or null. */
 function strangersProblem(layout: AgentLayout, dir: string, list: RuntimeListing): string | null {
-  const names = list(dir);
-  if (names === null) return `${dir} could not be listed (what else it holds is unknown)`;
-  const strangers = runtimeStrangers(layout.bunBin, names);
-  if (strangers.length === 0) return null;
-  const shown = strangers.slice(0, STRANGERS_NAMED).map(name => JSON.stringify(name).slice(1, -1));
-  const rest = strangers.length > shown.length ? ` and ${strangers.length - shown.length} more` : '';
-  return `${dir} also holds ${shown.join(', ')}${rest}, which the same rule would let every account run. Bun belongs in a directory of its own: install it under ${RECOMMENDED_RUNTIME_ROOT}/<version>/ (root-owned, mode 0755), declare that path as bun_bin, then run the guided install again`;
+	const names = list(dir);
+	if (names === null) return `${dir} could not be listed (what else it holds is unknown)`;
+	const strangers = runtimeStrangers(layout.bunBin, names);
+	if (strangers.length === 0) return null;
+	const shown = strangers
+		.slice(0, STRANGERS_NAMED)
+		.map((name) => JSON.stringify(name).slice(1, -1));
+	const rest =
+		strangers.length > shown.length ? ` and ${strangers.length - shown.length} more` : '';
+	return `${dir} also holds ${shown.join(', ')}${rest}, which the same rule would let every account run. Bun belongs in a directory of its own: install it under ${RECOMMENDED_RUNTIME_ROOT}/<version>/ (root-owned, mode 0755), declare that path as bun_bin, then run the guided install again`;
 }
 
 /** One runtime directory judged: the value an execute rule may name, or why none is rendered for it. */
-function judgedRuntime(layout: AgentLayout, entry: { readonly dir: string; readonly created: boolean }, lstat: RuntimeLstat, list: RuntimeListing): RootOnlyRuntime | string {
-  const verdict = judgeRuntimeDir(entry.dir, lstat, entry.created ? { absent: 'root_creates' } : {});
-  if (!verdict.ok) return `${verdict.reason}. A rule lets every account run any program under the directory it names, so that directory and every one above it must be root's alone`;
-  // The renderer's directory is created and filled by the plan itself: nothing of anyone else's is in it.
-  if (entry.created) return verdict.runtime;
-  return strangersProblem(layout, entry.dir, list) ?? verdict.runtime;
+function judgedRuntime(
+	layout: AgentLayout,
+	entry: { readonly dir: string; readonly created: boolean },
+	lstat: RuntimeLstat,
+	list: RuntimeListing,
+): RootOnlyRuntime | string {
+	const verdict = judgeRuntimeDir(
+		entry.dir,
+		lstat,
+		entry.created ? { absent: 'root_creates' } : {},
+	);
+	if (!verdict.ok)
+		return `${verdict.reason}. A rule lets every account run any program under the directory it names, so that directory and every one above it must be root's alone`;
+	// The renderer's directory is created and filled by the plan itself: nothing of anyone else's is in it.
+	if (entry.created) return verdict.runtime;
+	return strangersProblem(layout, entry.dir, list) ?? verdict.runtime;
 }
 
 /** Each runtime directory judged root's alone — and the Bun's, the Bun's alone; a refusal is said with what the rule would have given away. */
-function judgedRuntimes(layout: AgentLayout, lstat: RuntimeLstat, list: RuntimeListing, reasons: string[]): RootOnlyRuntime[] {
-  const runtimes: RootOnlyRuntime[] = [];
-  for (const entry of instanceRuntimeDirs(layout)) {
-    const judged = judgedRuntime(layout, entry, lstat, list);
-    if (typeof judged === 'string') reasons.push(`fapolicyd: no rule can let the Bun under ${entry.dir} run — ${judged}`);
-    else runtimes.push(judged);
-  }
-  return runtimes;
+function judgedRuntimes(
+	layout: AgentLayout,
+	lstat: RuntimeLstat,
+	list: RuntimeListing,
+	reasons: string[],
+): RootOnlyRuntime[] {
+	const runtimes: RootOnlyRuntime[] = [];
+	for (const entry of instanceRuntimeDirs(layout)) {
+		const judged = judgedRuntime(layout, entry, lstat, list);
+		if (typeof judged === 'string')
+			reasons.push(`fapolicyd: no rule can let the Bun under ${entry.dir} run — ${judged}`);
+		else runtimes.push(judged);
+	}
+	return runtimes;
 }
 
 /** The paths a rule line cannot carry, said by name. */
 function unnameable(paths: readonly string[]): string[] {
-  return paths
-    .filter(path => !FAPOLICYD_RULE_DIR.test(path))
-    .map(path => `fapolicyd: '${JSON.stringify(path).slice(1, -1)}' cannot be named in a rule (a space or a sign fapolicyd reads apart) — move it to a plain path`);
+	return paths
+		.filter((path) => !FAPOLICYD_RULE_DIR.test(path))
+		.map(
+			(path) =>
+				`fapolicyd: '${JSON.stringify(path).slice(1, -1)}' cannot be named in a rule (a space or a sign fapolicyd reads apart) — move it to a plain path`,
+		);
 }
 
 /** THE DERIVATION (see the header). `lstat`: the host as observed, never followed; `list`: what the Bun's directory holds. */
-export function instanceFapolicydRules(layout: AgentLayout, lstat: RuntimeLstat, list: RuntimeListing): InstanceRules {
-  const fapolicyd = layout.fapolicyd;
-  if (fapolicyd === null) throw new Error(`fapolicyd rules: '${layout.instance}' has none (fapolicyd is not installed)`);
-  const reasons: string[] = [];
-  const runtimes = judgedRuntimes(layout, lstat, list, reasons);
-  const trees = instanceTrees(layout);
-  const openTrees = instanceOpenTrees(layout);
-  const runtimeFiles = instanceRuntimeFiles(layout);
-  const openFiles = [layout.polkitPath];
-  reasons.push(...unnameable([...trees, ...runtimeFiles, ...openTrees, ...openFiles]));
-  if (reasons.length > 0) return { ok: false, reasons };
-  return { ok: true, rules: { name: fapolicyd.rulesName, writer: instanceRulesWriter(layout.instance), runtimes, trees, runtimeFiles, openTrees, openFiles } };
+export function instanceFapolicydRules(
+	layout: AgentLayout,
+	lstat: RuntimeLstat,
+	list: RuntimeListing,
+): InstanceRules {
+	const fapolicyd = layout.fapolicyd;
+	if (fapolicyd === null)
+		throw new Error(`fapolicyd rules: '${layout.instance}' has none (fapolicyd is not installed)`);
+	const reasons: string[] = [];
+	const runtimes = judgedRuntimes(layout, lstat, list, reasons);
+	const trees = instanceTrees(layout);
+	const openTrees = instanceOpenTrees(layout);
+	const runtimeFiles = instanceRuntimeFiles(layout);
+	const openFiles = [layout.polkitPath];
+	reasons.push(...unnameable([...trees, ...runtimeFiles, ...openTrees, ...openFiles]));
+	if (reasons.length > 0) return { ok: false, reasons };
+	return {
+		ok: true,
+		rules: {
+			name: fapolicyd.rulesName,
+			writer: instanceRulesWriter(layout.instance),
+			runtimes,
+			trees,
+			runtimeFiles,
+			openTrees,
+			openFiles,
+		},
+	};
 }
 
 /**
@@ -221,7 +293,13 @@ export function instanceFapolicydRules(layout: AgentLayout, lstat: RuntimeLstat,
  * is for, and no rule of an instance may open another program's configuration tree. NOT here, and
  * so held to the rule file: every directory that is Dédalo's alone.
  */
-export const HOST_OWN_READS: readonly RegExp[] = Object.freeze([/^\/proc\//, /^\/sys\//, /^\/etc\//, /^\/usr\/lib\//, /^\/run\//]);
+export const HOST_OWN_READS: readonly RegExp[] = Object.freeze([
+	/^\/proc\//,
+	/^\/sys\//,
+	/^\/etc\//,
+	/^\/usr\/lib\//,
+	/^\/run\//,
+]);
 
 export type RuntimeOpenClass = 'rule' | 'declaration' | 'host';
 
@@ -234,8 +312,13 @@ export type RuntimeOpenClass = 'rule' | 'declaration' | 'host';
  *                  host-wide facts, parsed as JSON or refused — never a language file;
  *   'host'         the host's own (HOST_OWN_READS), outside Dédalo's configuration base.
  */
-export function runtimeOpenClass(layout: AgentLayout, rulesText: string, path: string): RuntimeOpenClass | null {
-  if (fapolicydRulesCover([rulesText], layout.bunBin, path)) return 'rule';
-  if (within(layout.configBase, path)) return dirname(path) === layout.configBase && path.endsWith('.json') ? 'declaration' : null;
-  return HOST_OWN_READS.some(pattern => pattern.test(path)) ? 'host' : null;
+export function runtimeOpenClass(
+	layout: AgentLayout,
+	rulesText: string,
+	path: string,
+): RuntimeOpenClass | null {
+	if (fapolicydRulesCover([rulesText], layout.bunBin, path)) return 'rule';
+	if (within(layout.configBase, path))
+		return dirname(path) === layout.configBase && path.endsWith('.json') ? 'declaration' : null;
+	return HOST_OWN_READS.some((pattern) => pattern.test(path)) ? 'host' : null;
 }

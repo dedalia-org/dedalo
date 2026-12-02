@@ -103,7 +103,9 @@ export type SocketState = 'found' | 'expected' | 'gone';
 /** The words for a socket file's state, said after its path. */
 export function socketWhere(state: SocketState | boolean): string {
 	const said = state === true ? 'expected' : state === false ? 'found' : state;
-	if (said === 'expected') return "where this distribution's MariaDB puts it once it runs (no socket file is there now)";
-	if (said === 'gone') return 'which this run found when it started and which is not there now: MariaDB is not running';
+	if (said === 'expected')
+		return "where this distribution's MariaDB puts it once it runs (no socket file is there now)";
+	if (said === 'gone')
+		return 'which this run found when it started and which is not there now: MariaDB is not running';
 	return 'found on this server';
 }

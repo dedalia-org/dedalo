@@ -29,9 +29,14 @@ describe('mariadbMissing', () => {
 	// configuration reads MariaDB: the distribution's socket → absent or stopped; an address of this
 	// machine (maybe a container's published port) → only a stopped local unit; anything else → never.
 	test('configured here: socket judges absent and stopped; tcp only stopped; null (foreign socket, remote host) never', () => {
-		const converged = (configuredHere: 'socket' | 'tcp' | null) => need({ v2Configured: true, configuredHere });
-		const rows = (['socket', 'tcp', null] as const).flatMap(kind =>
-			(['absent', 'stopped'] as const).map(server => [kind, server, mariadbMissing({ ...NONE, server }, converged(kind))]),
+		const converged = (configuredHere: 'socket' | 'tcp' | null) =>
+			need({ v2Configured: true, configuredHere });
+		const rows = (['socket', 'tcp', null] as const).flatMap((kind) =>
+			(['absent', 'stopped'] as const).map((server) => [
+				kind,
+				server,
+				mariadbMissing({ ...NONE, server }, converged(kind)),
+			]),
 		);
 		expect(rows).toEqual([
 			['socket', 'absent', 'absent'],

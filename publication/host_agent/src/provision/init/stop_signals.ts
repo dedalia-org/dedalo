@@ -25,21 +25,22 @@ export type StopSignal = (typeof STOP_SIGNALS)[number];
 
 /** Signal registration and the re-raise (process's shape). */
 export interface StopSignalPort {
-  on(signal: StopSignal, listener: (signal: StopSignal) => void): unknown;
-  removeListener(signal: StopSignal, listener: (signal: StopSignal) => void): unknown;
-  listenerCount(signal: StopSignal): number;
-  /** The signal sent again to this process: with no listener left, its default disposition ends it. */
-  raise(signal: StopSignal): void;
-  /** After the current turn: the other listeners of the same delivery run first. */
-  later(task: () => void): void;
+	on(signal: StopSignal, listener: (signal: StopSignal) => void): unknown;
+	removeListener(signal: StopSignal, listener: (signal: StopSignal) => void): unknown;
+	listenerCount(signal: StopSignal): number;
+	/** The signal sent again to this process: with no listener left, its default disposition ends it. */
+	raise(signal: StopSignal): void;
+	/** After the current turn: the other listeners of the same delivery run first. */
+	later(task: () => void): void;
 }
 
 export const processStopSignals: StopSignalPort = Object.freeze({
-  on: (signal: StopSignal, listener: (signal: StopSignal) => void) => process.on(signal, listener),
-  removeListener: (signal: StopSignal, listener: (signal: StopSignal) => void) => process.removeListener(signal, listener),
-  listenerCount: (signal: StopSignal) => process.listenerCount(signal),
-  raise: (signal: StopSignal) => void process.kill(process.pid, signal),
-  later: (task: () => void) => void setImmediate(task),
+	on: (signal: StopSignal, listener: (signal: StopSignal) => void) => process.on(signal, listener),
+	removeListener: (signal: StopSignal, listener: (signal: StopSignal) => void) =>
+		process.removeListener(signal, listener),
+	listenerCount: (signal: StopSignal) => process.listenerCount(signal),
+	raise: (signal: StopSignal) => void process.kill(process.pid, signal),
+	later: (task: () => void) => void setImmediate(task),
 });
 
 /**
@@ -48,29 +49,34 @@ export const processStopSignals: StopSignalPort = Object.freeze({
  * `say`: what the run tells of the stop, BEFORE the withdrawal (as a Ctrl-C's stop line comes before
  * its `finally`); a failure to say never keeps the rule nor the signal from ending the process.
  */
-export function armStopWithdrawal(port: StopSignalPort, withdraw: () => void, asking: () => boolean, say: (signal: StopSignal) => void = () => {}): () => void {
-  let armed = true;
-  const disarm = (): void => {
-    if (!armed) return;
-    armed = false;
-    for (const signal of STOP_SIGNALS) port.removeListener(signal, onSignal);
-  };
-  function onSignal(signal: StopSignal): void {
-    if (signal === 'SIGINT' && asking()) return; // the question's own Ctrl-C ends the run through its `finally`
-    disarm();
-    try {
-      try {
-        say(signal);
-      } catch {
-        // the terminal may be gone (SIGHUP): the rule and the signal still go their way
-      }
-      withdraw();
-    } finally {
-      port.later(() => {
-        if (port.listenerCount(signal) === 0) port.raise(signal);
-      });
-    }
-  }
-  for (const signal of STOP_SIGNALS) port.on(signal, onSignal);
-  return disarm;
+export function armStopWithdrawal(
+	port: StopSignalPort,
+	withdraw: () => void,
+	asking: () => boolean,
+	say: (signal: StopSignal) => void = () => {},
+): () => void {
+	let armed = true;
+	const disarm = (): void => {
+		if (!armed) return;
+		armed = false;
+		for (const signal of STOP_SIGNALS) port.removeListener(signal, onSignal);
+	};
+	function onSignal(signal: StopSignal): void {
+		if (signal === 'SIGINT' && asking()) return; // the question's own Ctrl-C ends the run through its `finally`
+		disarm();
+		try {
+			try {
+				say(signal);
+			} catch {
+				// the terminal may be gone (SIGHUP): the rule and the signal still go their way
+			}
+			withdraw();
+		} finally {
+			port.later(() => {
+				if (port.listenerCount(signal) === 0) port.raise(signal);
+			});
+		}
+	}
+	for (const signal of STOP_SIGNALS) port.on(signal, onSignal);
+	return disarm;
 }

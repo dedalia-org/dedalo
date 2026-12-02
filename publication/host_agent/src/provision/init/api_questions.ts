@@ -199,7 +199,11 @@ export function connectionFact(
  * The socket file discovery found, said INSTEAD of asking it (owner 2026-11-29: never ask what the
  * machine knows). Says how to have it asked after all, for a MariaDB on another machine.
  */
-export function foundSocketFact(api: 'v2' | 'v1', socket: string, state: SocketState = 'found'): string {
+export function foundSocketFact(
+	api: 'v2' | 'v1',
+	socket: string,
+	state: SocketState = 'found',
+): string {
 	const elsewhere =
 		api === 'v2'
 			? "For a MariaDB on another machine, set DB_HOST and DB_PORT and empty DB_SOCKET in API v2's configuration file after the run"

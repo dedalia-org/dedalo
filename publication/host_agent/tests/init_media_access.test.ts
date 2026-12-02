@@ -4,7 +4,17 @@
  * mode 0750; the agent could not stat it, init said nothing, the panel said "BLOCKED absent".
  */
 import { describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	chmodSync,
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import type { SyncSpawnOptions } from '../src/exec';
@@ -39,10 +49,16 @@ function tree(home = 0o750): Map<string, PathFacts> {
 const AGENT = { uid: 902, gids: [984, 985] };
 /** The kernel, as far as the bits go: what a host without any access list answers for `who`. */
 const kernelOf =
-	(paths: Map<string, PathFacts>, who: { uid: number | null; gids: readonly number[] }, granted: readonly string[] = []) =>
+	(
+		paths: Map<string, PathFacts>,
+		who: { uid: number | null; gids: readonly number[] },
+		granted: readonly string[] = [],
+	) =>
 	(level: AccessLevel): boolean => {
 		const facts = paths.get(level.path);
-		return granted.includes(level.path) || (facts !== undefined && modeAllows(facts, who, level.need));
+		return (
+			granted.includes(level.path) || (facts !== undefined && modeAllows(facts, who, level.need))
+		);
 	};
 
 describe('media_access: what the agent needs of each directory', () => {
@@ -124,10 +140,17 @@ describe('media_access: what the agent needs of each directory', () => {
 		// The kernel is asked at every level down to the one it refuses — never past it.
 		expect(asked).toEqual(['search /home', 'search /home/dedalo']);
 		// One line, x only: no `rx` line is ever printed for the web server.
-		expect(aclCommands(access, 'www-data').every((line) => line.startsWith('setfacl -m u:www-data:x '))).toBe(true);
+		expect(
+			aclCommands(access, 'www-data').every((line) => line.startsWith('setfacl -m u:www-data:x ')),
+		).toBe(true);
 		expect(aclCommands(access, 'www-data')).toHaveLength(1);
 		// The agent's own judgement is unchanged by the parameter's default.
-		expect(judgeMediaAccess(ROOT, AGENT, { lstat: (path) => paths.get(path) ?? null, asAgent: null }).levels.some((level) => level.need === 'list')).toBe(true);
+		expect(
+			judgeMediaAccess(ROOT, AGENT, {
+				lstat: (path) => paths.get(path) ?? null,
+				asAgent: null,
+			}).levels.some((level) => level.need === 'list'),
+		).toBe(true);
 	});
 
 	test('an ACL the operator added is SEEN (the kernel is asked as the agent): init never keeps asking for what is granted', () => {
@@ -172,9 +195,14 @@ describe('media_access: what the agent needs of each directory', () => {
 			lstat: (path: string) => paths.get(path) ?? null,
 			asAgent: () => (asked++, true),
 		};
-		expect(judgeMediaAccess(ROOT, AGENT, ports)).toMatchObject({ blocked: null, judgedBy: 'kernel' });
+		expect(judgeMediaAccess(ROOT, AGENT, ports)).toMatchObject({
+			blocked: null,
+			judgedBy: 'kernel',
+		});
 		expect(asked).toBe(paths.size);
-		expect(judgeMediaAccess(ROOT, { uid: null, gids: [] }, { ...ports, asAgent: null })).toMatchObject({ blocked: null, judgedBy: 'mode' });
+		expect(
+			judgeMediaAccess(ROOT, { uid: null, gids: [] }, { ...ports, asAgent: null }),
+		).toMatchObject({ blocked: null, judgedBy: 'mode' });
 		expect(judgeMediaAccess('/mnt/missing', AGENT, ports)).toMatchObject({
 			levels: [],
 			blocked: null,
@@ -191,11 +219,19 @@ describe('media_access: what the agent needs of each directory', () => {
  * door now starts its child in `/` (exec.ts ACCESS_CWD), whatever directory init runs from.
  */
 describe('C9 S2 F1: the access door answers what the kernel allows, wherever init runs from', () => {
-	const request = { user: 'nobody', group: 'nogroup', groups: [], path: '/', need: 'list' as const };
+	const request = {
+		user: 'nobody',
+		group: 'nogroup',
+		groups: [],
+		path: '/',
+		need: 'list' as const,
+	};
 	/** GNU find (Linux): the find whose exit code depends on the directory it starts in. */
 	const gnuFind = (() => {
 		try {
-			return Bun.spawnSync([ACCESS_LIST, '--version'], { stdout: 'pipe', stderr: 'ignore' }).stdout.toString().includes('GNU findutils');
+			return Bun.spawnSync([ACCESS_LIST, '--version'], { stdout: 'pipe', stderr: 'ignore' })
+				.stdout.toString()
+				.includes('GNU findutils');
 		} catch {
 			return false;
 		}
@@ -219,7 +255,9 @@ describe('C9 S2 F1: the access door answers what the kernel allows, wherever ini
 
 	test('the door starts its child in a directory EVERY account may enter (root-owned, others may search it) — never the one init runs from', () => {
 		const seen: SyncSpawnOptions[] = [];
-		const exec = initExec({ run: (_argv, options) => (seen.push(options), { code: 0, stdout: '', stderr: '' }) });
+		const exec = initExec({
+			run: (_argv, options) => (seen.push(options), { code: 0, stdout: '', stderr: '' }),
+		});
 		exec.accessAs({ ...request, path: '/srv' });
 		exec.accessAs({ ...request, path: '/srv', need: 'search' });
 		expect(seen).toHaveLength(2);
@@ -239,13 +277,21 @@ describe('C9 S2 F1: the access door answers what the kernel allows, wherever ini
 			try {
 				const tail = (argv: readonly string[]) => argv.slice(argv.indexOf('--') + 1);
 				// The door's own spawn options, its runuser prefix dropped (this account is the identity).
-				const exec = initExec({ run: (argv, options) => provisionSpawner.run(tail(argv), options) });
+				const exec = initExec({
+					run: (argv, options) => provisionSpawner.run(tail(argv), options),
+				});
 				const { inherited, door } = fromAClosedDirectory(() => ({
-					inherited: Bun.spawnSync(tail(accessAsArgv({ ...request, path: open })), { stdout: 'ignore', stderr: 'pipe' }),
+					inherited: Bun.spawnSync(tail(accessAsArgv({ ...request, path: open })), {
+						stdout: 'ignore',
+						stderr: 'pipe',
+					}),
 					door: exec.accessAs({ ...request, path: open }),
 				}));
 				// The campaign's failure, here: the read was allowed, the exit code said no.
-				expect([inherited.exitCode, inherited.stderr.toString()]).toEqual([1, expect.stringContaining('Failed to restore initial working directory')]);
+				expect([inherited.exitCode, inherited.stderr.toString()]).toEqual([
+					1,
+					expect.stringContaining('Failed to restore initial working directory'),
+				]);
 				expect(door.code).toBe(0);
 			} finally {
 				rmSync(open, { recursive: true, force: true });
@@ -330,30 +376,36 @@ describe('the accessAs door: read-only, every value judged first', () => {
 	test.skipIf(process.getuid?.() === 0)(
 		"the door's programs answer what the KERNEL allows this account (run here, without runuser) — skipped as root: root passes every mode bit, nothing to tell apart",
 		() => {
-		const base = mkdtempSync(join(tmpdir(), 'dd_access_'));
-		const open = join(base, 'open');
-		const searchOnly = join(base, 'search_only');
-		const closed = join(base, 'closed');
-		try {
-			for (const [path, mode] of [[open, 0o700], [searchOnly, 0o100], [closed, 0o000]] as const) {
-				mkdirSync(path);
-				chmodSync(path, mode);
+			const base = mkdtempSync(join(tmpdir(), 'dd_access_'));
+			const open = join(base, 'open');
+			const searchOnly = join(base, 'search_only');
+			const closed = join(base, 'closed');
+			try {
+				for (const [path, mode] of [
+					[open, 0o700],
+					[searchOnly, 0o100],
+					[closed, 0o000],
+				] as const) {
+					mkdirSync(path);
+					chmodSync(path, mode);
+				}
+				const answers = (path: string, need: 'search' | 'list') => {
+					const argv = accessAsArgv({ user: 'u', group: 'g', groups: [], path, need });
+					const [program = '', ...rest] = argv.slice(argv.indexOf('--') + 1);
+					// macOS keeps both programs in /bin (the door's /usr/bin is Linux's merged /usr).
+					const here = existsSync(program) ? program : join('/bin', basename(program));
+					return (
+						Bun.spawnSync([here, ...rest], { stdout: 'ignore', stderr: 'ignore' }).exitCode === 0
+					);
+				};
+				expect([answers(open, 'search'), answers(open, 'list')]).toEqual([true, true]);
+				expect([answers(searchOnly, 'search'), answers(searchOnly, 'list')]).toEqual([true, false]);
+				expect([answers(closed, 'search'), answers(closed, 'list')]).toEqual([false, false]);
+			} finally {
+				for (const path of [open, searchOnly, closed]) chmodSync(path, 0o700);
+				rmSync(base, { recursive: true, force: true });
 			}
-			const answers = (path: string, need: 'search' | 'list') => {
-				const argv = accessAsArgv({ user: 'u', group: 'g', groups: [], path, need });
-				const [program = '', ...rest] = argv.slice(argv.indexOf('--') + 1);
-				// macOS keeps both programs in /bin (the door's /usr/bin is Linux's merged /usr).
-				const here = existsSync(program) ? program : join('/bin', basename(program));
-				return Bun.spawnSync([here, ...rest], { stdout: 'ignore', stderr: 'ignore' }).exitCode === 0;
-			};
-			expect([answers(open, 'search'), answers(open, 'list')]).toEqual([true, true]);
-			expect([answers(searchOnly, 'search'), answers(searchOnly, 'list')]).toEqual([true, false]);
-			expect([answers(closed, 'search'), answers(closed, 'list')]).toEqual([false, false]);
-		} finally {
-			for (const path of [open, searchOnly, closed]) chmodSync(path, 0o700);
-			rmSync(base, { recursive: true, force: true });
-		}
-	},
+		},
 	);
 
 	/*
@@ -376,10 +428,20 @@ describe('the accessAs door: read-only, every value judged first', () => {
 			// The empty directory a fresh marker store is: readable, so yes — nothing to print.
 			const empty = join(base, 'empty');
 			mkdirSync(empty);
-			const argvEmpty = accessAsArgv({ user: 'u', group: 'g', groups: [], path: empty, need: 'list' });
+			const argvEmpty = accessAsArgv({
+				user: 'u',
+				group: 'g',
+				groups: [],
+				path: empty,
+				need: 'list',
+			});
 			const tail = argvEmpty.slice(argvEmpty.indexOf('--') + 1);
-			const prog = existsSync(tail[0] ?? '') ? (tail[0] ?? '') : join('/bin', basename(tail[0] ?? ''));
-			expect(Bun.spawnSync([prog, ...tail.slice(1)], { stdout: 'ignore', stderr: 'ignore' }).exitCode).toBe(0);
+			const prog = existsSync(tail[0] ?? '')
+				? (tail[0] ?? '')
+				: join('/bin', basename(tail[0] ?? ''));
+			expect(
+				Bun.spawnSync([prog, ...tail.slice(1)], { stdout: 'ignore', stderr: 'ignore' }).exitCode,
+			).toBe(0);
 		} finally {
 			rmSync(base, { recursive: true, force: true });
 		}

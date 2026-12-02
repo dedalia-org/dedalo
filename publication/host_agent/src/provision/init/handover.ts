@@ -31,23 +31,27 @@ export const INIT_RULE_KEPT_NAME = 'init_rule_kept';
  * failure is said, never thrown.
  */
 export function takeInitHandover(dir: string, say: (line: string) => void): string | null {
-  if (basename(dir) !== STAGE_DIR_NAME) return null;
-  try {
-    unlinkSync(join(dir, INIT_HANDOVER_NAME));
-    return dir;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    say(`provision init: cannot remove the hand-over mark ${join(dir, INIT_HANDOVER_NAME)}: ${error instanceof Error ? error.message : String(error)}`);
-    return null;
-  }
+	if (basename(dir) !== STAGE_DIR_NAME) return null;
+	try {
+		unlinkSync(join(dir, INIT_HANDOVER_NAME));
+		return dir;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+		say(
+			`provision init: cannot remove the hand-over mark ${join(dir, INIT_HANDOVER_NAME)}: ${error instanceof Error ? error.message : String(error)}`,
+		);
+		return null;
+	}
 }
 
 /** Writes the KEPT verdict into `dir` (root, 0600, the reason as one line); a failure is said, never thrown. */
 export function writeRuleKept(dir: string, why: string, say: (line: string) => void): void {
-  const path = join(dir, INIT_RULE_KEPT_NAME);
-  try {
-    writeFileSync(path, `${why.replace(/\n/g, ' ')}\n`, { mode: 0o600 });
-  } catch (error) {
-    say(`provision init: cannot write ${path} (init keeps the installer's rule: ${why}): ${error instanceof Error ? error.message : String(error)}`);
-  }
+	const path = join(dir, INIT_RULE_KEPT_NAME);
+	try {
+		writeFileSync(path, `${why.replace(/\n/g, ' ')}\n`, { mode: 0o600 });
+	} catch (error) {
+		say(
+			`provision init: cannot write ${path} (init keeps the installer's rule: ${why}): ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
 }

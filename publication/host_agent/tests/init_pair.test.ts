@@ -5,17 +5,17 @@
  * law (sanitized, the token never returned). The real child runs in
  * test/unit/publication_host_init_pair_native.test.ts.
  */
-import { readLinesBackwardOver } from '../src/provision/init/host_io';
+
 import { describe, expect, test } from 'bun:test';
 import { AUDIT_ACTION_ORIGIN, type AuditAction } from '../src/audit';
 import type { SyncSpawner, SyncSpawnOptions } from '../src/exec';
 import { initExec } from '../src/exec';
 import type { ExecResult, PairInvocation } from '../src/provision/exec_contract';
 import { classifyDecision, typedMarkProblems } from '../src/provision/init/decision_class';
+import { readLinesBackwardOver } from '../src/provision/init/host_io';
 import {
   ALREADY_REGISTERED,
   detectWorkSystem,
-  trailContact,
   PACKAGE_KEEP,
   PACKAGE_REMOVE,
   PAIR_CHILD_PATH,
@@ -31,6 +31,7 @@ import {
   pairPreconditions,
   SAME_AGENT_REGISTERED,
   TWIN_REGISTERED,
+  trailContact,
   twoMachineInstructions,
   unitOptionId,
   writePairingPackage,

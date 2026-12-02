@@ -17,7 +17,7 @@
  * python3 is REQUIRED on Linux (the CI image has it: ocrmypdf); elsewhere a skip.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { Subprocess } from 'bun';
@@ -35,13 +35,31 @@ function runner() {
 	return systemRunner({ children: new Set<Subprocess>(), redactions: () => [] });
 }
 
+/**
+ * Still RUNNING. kill(pid, 0) also succeeds on a zombie — a killed grandchild reparented to a PID 1
+ * that has not reaped it yet (a container's init under a loaded tier) — so on Linux the process
+ * state decides: 'Z' (zombie) and 'X' (dead) are gone.
+ */
 function alive(pid: number): boolean {
 	try {
 		process.kill(pid, 0);
-		return true;
 	} catch {
 		return false;
 	}
+	if (!LINUX) return true;
+	try {
+		const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+		const state = stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3);
+		return state !== 'Z' && state !== 'X';
+	} catch {
+		return false; // reaped between the two reads
+	}
+}
+
+/** Polls until `pid` is gone, up to 5 s (a loaded tier) — returns as soon as it is. */
+async function gone(pid: number): Promise<boolean> {
+	for (let i = 0; i < 250 && alive(pid); i++) await Bun.sleep(20);
+	return !alive(pid);
 }
 
 /** Run `script` (a bun file) as the session leader of a fresh pty; its whole output. */
@@ -106,8 +124,7 @@ describe('a runner child takes its process group with it (RCX-088)', () => {
 		const grandchild = Number(result.stdout.trim());
 		expect(grandchild).toBeGreaterThan(1);
 		// SIGKILL is asynchronous to the reaper: give the kernel a moment.
-		for (let i = 0; i < 50 && alive(grandchild); i++) await Bun.sleep(20);
-		expect(alive(grandchild)).toBe(false);
+		expect(await gone(grandchild)).toBe(true);
 	});
 
 	test('(c) on timeout the whole group dies, not only the child', async () => {
@@ -118,7 +135,6 @@ describe('a runner child takes its process group with it (RCX-088)', () => {
 		});
 		expect(result.timedOut).toBe(true);
 		const grandchild = Number((await Bun.file(marker).text()).trim());
-		for (let i = 0; i < 50 && alive(grandchild); i++) await Bun.sleep(20);
-		expect(alive(grandchild)).toBe(false);
+		expect(await gone(grandchild)).toBe(true);
 	});
 });

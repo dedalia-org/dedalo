@@ -89,9 +89,14 @@ export function apacheMainConf(
 	const modules = sh(['apxs', '-q', 'LIBEXECDIR']).out.trim();
 	const names = ['mpm_event', 'unixd', 'authz_core', 'alias', 'mime', 'headers'];
 	if (withRewrite) names.push('rewrite');
+	// A module is present as a loadable .so OR compiled into the binary (`-l`): Debian's apache2
+	// builds mod_log_config in, so it has no .so to load and needs no LoadModule.
+	const compiledIn = sh([apacheBinary(), '-l']).out;
 	for (const extra of options.modules ?? []) {
-		if (!existsSync(join(modules, `mod_${extra}.so`)))
-			throw new Error(`Apache module mod_${extra}.so is not installed in ${modules}`);
+		if (!existsSync(join(modules, `mod_${extra}.so`)) && !compiledIn.includes(`mod_${extra}.c`))
+			throw new Error(
+				`Apache module mod_${extra} is neither installed in ${modules} nor compiled in`,
+			);
 		if (!names.includes(extra)) names.push(extra);
 	}
 	const loads = names

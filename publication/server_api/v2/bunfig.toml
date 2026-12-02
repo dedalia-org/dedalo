@@ -6,6 +6,10 @@ auto = "disable"
 [test]
 coverage = true
 coverageThreshold = { lines = 0.8, functions = 0.8 }
+# The sibling host_agent modules a gate imports (tests/docs-mount-path.test.ts pins the
+# mount path against the agent's own validator) are the AGENT's code, held to the same
+# per-file floor by its own suite — not this package's. Measured here they read ~0%.
+coveragePathIgnorePatterns = ["../../host_agent/**"]
 
 [run]
 bun = true

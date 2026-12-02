@@ -179,7 +179,13 @@ describe('install.sh: every download has a connect and a total deadline', () => 
 			.find((line) => line.startsWith('RERUN_TEXT=$(rerun_text '));
 		expect(capture, 'main captures no RERUN_TEXT').toBeDefined();
 		const words = 'set -- museo --offline /root/bun.zip -- --dry-run';
-		const expected = rerunLineOf(realpathSync(process.cwd()), INSTALL_SH, ['museo', '--offline', '/root/bun.zip', '--', '--dry-run']);
+		const expected = rerunLineOf(realpathSync(process.cwd()), INSTALL_SH, [
+			'museo',
+			'--offline',
+			'/root/bun.zip',
+			'--',
+			'--dry-run',
+		]);
 		for (const statement of MAIN_FETCHES) {
 			const result = await run(
 				`${words}\n${capture}\n${mainStatement(statement, `https://127.0.0.1:${tls.port}/stall`)}`,

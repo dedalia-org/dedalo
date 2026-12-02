@@ -9,10 +9,10 @@ import { describe, expect, test } from 'bun:test';
 import type { TtyInput, TtyOutput, TtySignals } from '../src/provision/init/tty';
 import {
   enterAnswer,
+  Interrupted,
   SCRIPTED_ENTER,
   SECRET_ATTEMPTS,
   scriptedPrompter,
-  Interrupted,
   TYPED_CONFIRM_PROMPT,
   ttyPrompter,
 } from '../src/provision/init/tty';

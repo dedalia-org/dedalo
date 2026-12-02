@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { installerFapolicydRules } from '../src/provision/fapolicyd_instance';
 import {
 	FAPOLICYD_RULES_DIR,
 	fapolicydRuleLines,
@@ -26,7 +27,6 @@ import {
 	renderFapolicydRules,
 	runtimeRefusedAdvice,
 } from '../src/provision/fapolicyd_rules';
-import { installerFapolicydRules } from '../src/provision/fapolicyd_instance';
 
 const ROOT_DIR: RuntimePathFact = { type: 'dir', uid: 0, mode: 0o755 };
 /** A host where every directory is root's, 0755 — but for the rows given. */
@@ -92,7 +92,10 @@ describe('the rule file', () => {
 		expect(sorted[at - 1]).toBe('40-bad-elf.rules');
 		expect(sorted[at + 1]).toBe('41-shared-obj.rules');
 		// fagenrules' own order (`ls -1v` / `sort -V`) agrees with the comparison above.
-		const versionSorted = spawnSync('sort', ['-V'], { input: `${[...sample, '40-dedalo-installer.rules'].join('\n')}\n`, encoding: 'utf8' });
+		const versionSorted = spawnSync('sort', ['-V'], {
+			input: `${[...sample, '40-dedalo-installer.rules'].join('\n')}\n`,
+			encoding: 'utf8',
+		});
 		expect(versionSorted.status).toBe(0);
 		expect(versionSorted.stdout.trim().split('\n')).toEqual(sorted);
 	});
@@ -295,49 +298,98 @@ describe('the commands init prints', () => {
 
 /** C7 campaign 2026-11-30, S4 F6: the guided install's own staged Bun, by rule (no hand-run trust entry). */
 describe("the installer's own runtime: every file, for a directory closed to every account but root", () => {
-  const STAGE_BUN = '/var/lib/dedalo_publication_host_init/museum_org/stage/bun';
-  const closedHost = (mode: number) => (path: string) => ({ type: 'dir', uid: 0, mode: path === STAGE_BUN ? mode : 0o755 }) as RuntimePathFact;
-  const closed = (): RootOnlyRuntime => {
-    const verdict = judgeClosedRuntimeDir(STAGE_BUN, closedHost(0o700));
-    if (!verdict.ok) throw new Error(verdict.reason);
-    return verdict.runtime;
-  };
+	const STAGE_BUN = '/var/lib/dedalo_publication_host_init/museum_org/stage/bun';
+	const closedHost = (mode: number) => (path: string) =>
+		({ type: 'dir', uid: 0, mode: path === STAGE_BUN ? mode : 0o755 }) as RuntimePathFact;
+	const closed = (): RootOnlyRuntime => {
+		const verdict = judgeClosedRuntimeDir(STAGE_BUN, closedHost(0o700));
+		if (!verdict.ok) throw new Error(verdict.reason);
+		return verdict.runtime;
+	};
 
-  test('the two lines: the directory may run, and open every file', () => {
-    const rules = installerFapolicydRules('museum_org', closed());
-    expect(rules.name).toBe('pubhost-init-museum_org');
-    expect(fapolicydRuleLines(rules)).toEqual([`allow perm=execute all : dir=${STAGE_BUN}/`, `allow perm=open dir=${STAGE_BUN}/ : all`]);
-    const text = renderFapolicydRules(rules);
-    expect(text.split('\n')[0]).toBe('# dedalo-fapolicyd-rules: pubhost-init-museum_org');
-    expect(text).toContain('closed to every account');
-    expect(text).not.toContain('open the named');
-    expect(isOurFapolicydRules(text, 'pubhost-init-museum_org')).toBe(true);
-  });
+	test('the two lines: the directory may run, and open every file', () => {
+		const rules = installerFapolicydRules('museum_org', closed());
+		expect(rules.name).toBe('pubhost-init-museum_org');
+		expect(fapolicydRuleLines(rules)).toEqual([
+			`allow perm=execute all : dir=${STAGE_BUN}/`,
+			`allow perm=open dir=${STAGE_BUN}/ : all`,
+		]);
+		const text = renderFapolicydRules(rules);
+		expect(text.split('\n')[0]).toBe('# dedalo-fapolicyd-rules: pubhost-init-museum_org');
+		expect(text).toContain('closed to every account');
+		expect(text).not.toContain('open the named');
+		expect(isOurFapolicydRules(text, 'pubhost-init-museum_org')).toBe(true);
+	});
 
-  test.each([0o750, 0o710, 0o701, 0o755, 0o704])('a directory group or others can enter or read (0%o) is refused', mode => {
-    const verdict = judgeClosedRuntimeDir(STAGE_BUN, closedHost(mode));
-    expect(verdict.ok).toBe(false);
-    if (!verdict.ok) expect(verdict.reason).toContain(`${STAGE_BUN} can be entered or read by group or others (0${mode.toString(8)})`);
-  });
+	test.each([0o750, 0o710, 0o701, 0o755, 0o704])(
+		'a directory group or others can enter or read (0%o) is refused',
+		(mode) => {
+			const verdict = judgeClosedRuntimeDir(STAGE_BUN, closedHost(mode));
+			expect(verdict.ok).toBe(false);
+			if (!verdict.ok)
+				expect(verdict.reason).toContain(
+					`${STAGE_BUN} can be entered or read by group or others (0${mode.toString(8)})`,
+				);
+		},
+	);
 
-  test("a closed directory that is not root's all the way up is refused as any runtime is", () => {
-    const verdict = judgeClosedRuntimeDir(STAGE_BUN, path => ({ type: 'dir', uid: path === '/var/lib' ? 1000 : 0, mode: path === STAGE_BUN ? 0o700 : 0o755 }));
-    expect(verdict).toEqual({ ok: false, reason: "/var/lib is not root's (uid 1000)" });
-  });
+	test("a closed directory that is not root's all the way up is refused as any runtime is", () => {
+		const verdict = judgeClosedRuntimeDir(STAGE_BUN, (path) => ({
+			type: 'dir',
+			uid: path === '/var/lib' ? 1000 : 0,
+			mode: path === STAGE_BUN ? 0o700 : 0o755,
+		}));
+		expect(verdict).toEqual({ ok: false, reason: "/var/lib is not root's (uid 1000)" });
+	});
 
-  test("every-file is rendered only for a runtime judged CLOSED: root's alone is not enough", () => {
-    expect(() => fapolicydRuleLines({ name: 'x', writer: 'w', runtimes: [rootOnly(STAGE_BUN)], trees: [], everyFile: true })).toThrow(/was not judged closed to every account but root/);
-  });
+	test("every-file is rendered only for a runtime judged CLOSED: root's alone is not enough", () => {
+		expect(() =>
+			fapolicydRuleLines({
+				name: 'x',
+				writer: 'w',
+				runtimes: [rootOnly(STAGE_BUN)],
+				trees: [],
+				everyFile: true,
+			}),
+		).toThrow(/was not judged closed to every account but root/);
+	});
 
-  test('every-file names no tree and no file beside it, and at least one runtime', () => {
-    const runtime = closed();
-    expect(() => fapolicydRuleLines({ name: 'x', writer: 'w', runtimes: [runtime], trees: ['/srv/x'], everyFile: true })).toThrow(/no tree or file/);
-    expect(() => fapolicydRuleLines({ name: 'x', writer: 'w', runtimes: [runtime], trees: [], openFiles: ['/etc/x'], everyFile: true })).toThrow(/no tree or file/);
-    expect(() => fapolicydRuleLines({ name: 'x', writer: 'w', runtimes: [], trees: [], everyFile: true })).toThrow(/at least one runtime/);
-  });
+	test('every-file names no tree and no file beside it, and at least one runtime', () => {
+		const runtime = closed();
+		expect(() =>
+			fapolicydRuleLines({
+				name: 'x',
+				writer: 'w',
+				runtimes: [runtime],
+				trees: ['/srv/x'],
+				everyFile: true,
+			}),
+		).toThrow(/no tree or file/);
+		expect(() =>
+			fapolicydRuleLines({
+				name: 'x',
+				writer: 'w',
+				runtimes: [runtime],
+				trees: [],
+				openFiles: ['/etc/x'],
+				everyFile: true,
+			}),
+		).toThrow(/no tree or file/);
+		expect(() =>
+			fapolicydRuleLines({ name: 'x', writer: 'w', runtimes: [], trees: [], everyFile: true }),
+		).toThrow(/at least one runtime/);
+	});
 
-  test('a rule set without every-file never gains an ": all" object for a runtime, closed or not', () => {
-    const lines = fapolicydRuleLines({ name: 'x', writer: 'w', runtimes: [closed()], trees: ['/srv/x'] });
-    expect(lines).toEqual([`allow perm=execute all : dir=${STAGE_BUN}/`, `allow perm=open dir=${STAGE_BUN}/ : dir=/srv/x/`]);
-  });
+	test('a rule set without every-file never gains an ": all" object for a runtime, closed or not', () => {
+		const lines = fapolicydRuleLines({
+			name: 'x',
+			writer: 'w',
+			runtimes: [closed()],
+			trees: ['/srv/x'],
+		});
+		expect(lines).toEqual([
+			`allow perm=execute all : dir=${STAGE_BUN}/`,
+			`allow perm=open dir=${STAGE_BUN}/ : dir=/srv/x/`,
+		]);
+	});
 });

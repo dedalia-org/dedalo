@@ -101,6 +101,8 @@ import { parseCpu } from './parse/cpu';
 
 /** Debian's Apache environment file, sourced by apache2ctl (parse/apache.ts parseApacheEnvvars). */
 export const APACHE_ENVVARS = '/etc/apache2/envvars';
+
+import { HOST_MAP_LIVE_NAME } from '../render/nginx_map_include';
 import { parseFapolicydConf } from './parse/fapolicyd';
 import type { FpmDumpPool } from './parse/fpm';
 import {
@@ -172,7 +174,6 @@ import type {
   WorkUnit,
 } from './types';
 import { DRAFT_WORK_UNIT } from './types';
-import { HOST_MAP_LIVE_NAME } from '../render/nginx_map_include';
 import { configtestLines, handMapLines } from './web_txn';
 
 /* ── the doors ───────────────────────────────────────────────────────────────────── */

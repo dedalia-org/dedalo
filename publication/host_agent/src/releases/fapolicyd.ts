@@ -29,34 +29,35 @@ import type { ApiName } from './ustar';
 
 /** What fapolicyd types as a language (10-languages.rules) among what a release carries, per API. */
 export const PROBE_EXTENSIONS: Readonly<Record<ApiName, readonly string[]>> = Object.freeze({
-  v1: Object.freeze(['.php']),
-  v2: Object.freeze(['.ts', '.js', '.mjs', '.cjs']),
+	v1: Object.freeze(['.php']),
+	v2: Object.freeze(['.ts', '.js', '.mjs', '.cjs']),
 });
 
 export type OpenForRead = (path: string) => void;
-const realOpen: OpenForRead = path => closeSync(openSync(path, 'r'));
+const realOpen: OpenForRead = (path) => closeSync(openSync(path, 'r'));
 
 interface Seam {
-  /** The rule file of a fapolicyd host; null = a host without fapolicyd. */
-  readonly rulesFile: string | null;
-  /** The open the probe makes (default: the real one). */
-  readonly open?: OpenForRead;
+	/** The rule file of a fapolicyd host; null = a host without fapolicyd. */
+	readonly rulesFile: string | null;
+	/** The open the probe makes (default: the real one). */
+	readonly open?: OpenForRead;
 }
 let seam: Seam | undefined;
 
 /** Test seam: a fapolicyd host's key (and what its open answers) without a second env file. Refused outside NODE_ENV=test. */
 export function setFapolicydSeamForTests(value: Seam | undefined): () => void {
-  if (config.NODE_ENV !== 'test') throw new Error('setFapolicydSeamForTests is refused outside NODE_ENV=test');
-  const previous = seam;
-  seam = value;
-  return () => {
-    seam = previous;
-  };
+	if (config.NODE_ENV !== 'test')
+		throw new Error('setFapolicydSeamForTests is refused outside NODE_ENV=test');
+	const previous = seam;
+	seam = value;
+	return () => {
+		seam = previous;
+	};
 }
 
 /** The instance's fapolicyd rule file, or null on a host without fapolicyd. */
 export function fapolicydRulesFile(): string | null {
-  return seam !== undefined ? seam.rulesFile : (config.FAPOLICYD_RULES_FILE ?? null);
+	return seam !== undefined ? seam.rulesFile : (config.FAPOLICYD_RULES_FILE ?? null);
 }
 
 /**
@@ -65,17 +66,24 @@ export function fapolicydRulesFile(): string | null {
  * null = the release carries none (nothing fapolicyd would deny).
  */
 export function probeFile(api: ApiName, releaseDir: string): string | null {
-  const wanted = PROBE_EXTENSIONS[api];
-  const isWanted = (name: string): boolean => wanted.some(extension => name.toLowerCase().endsWith(extension));
-  const queue = [releaseDir];
-  while (queue.length > 0) {
-    const dir = queue.shift() as string;
-    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    const found = entries.find(entry => entry.isFile() && isWanted(entry.name));
-    if (found !== undefined) return join(dir, found.name);
-    queue.push(...entries.filter(entry => entry.isDirectory() && entry.name !== 'node_modules').map(entry => join(dir, entry.name)));
-  }
-  return null;
+	const wanted = PROBE_EXTENSIONS[api];
+	const isWanted = (name: string): boolean =>
+		wanted.some((extension) => name.toLowerCase().endsWith(extension));
+	const queue = [releaseDir];
+	while (queue.length > 0) {
+		const dir = queue.shift() as string;
+		const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+			a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+		);
+		const found = entries.find((entry) => entry.isFile() && isWanted(entry.name));
+		if (found !== undefined) return join(dir, found.name);
+		queue.push(
+			...entries
+				.filter((entry) => entry.isDirectory() && entry.name !== 'node_modules')
+				.map((entry) => join(dir, entry.name)),
+		);
+	}
+	return null;
 }
 
 /** What fanotify's deny (fapolicyd) answers an open with. */
@@ -86,24 +94,29 @@ export const FAPOLICYD_DENIAL_ERRNO = 'EPERM';
  * operation `what` is refused `fapolicyd_denied` before anything runs the release. null = no
  * fapolicyd on this host (nothing probed); `probed: null` = the release carries no language file.
  */
-export function requireFapolicydAdmits(api: ApiName, releaseId: string, releaseDir: string, what: string): { probed: string | null } | null {
-  const rulesFile = fapolicydRulesFile();
-  if (rulesFile === null) return null;
-  const file = probeFile(api, releaseDir);
-  if (file === null) return { probed: null };
-  try {
-    (seam?.open ?? realOpen)(file);
-  } catch (error) {
-    // Anything else (a mode bit, SELinux, a file gone) is not fapolicyd's answer: the lint and the boot say it.
-    if ((error as NodeJS.ErrnoException).code !== FAPOLICYD_DENIAL_ERRNO) return { probed: file };
-    throw new ReleaseRefusedError(
-      'fapolicyd_denied',
-      `fapolicyd denied this agent's Bun (${process.execPath}) the file ${file} of ${api} release ${releaseId} (EPERM, 'Operation not permitted'), so ${what} was refused before it ran; the previous release still serves. ` +
-        `The rule file ${rulesFile} is what lets that Bun open the releases, by directory: it is missing, fapolicyd has not loaded it, or a rule read before it denies the file. ` +
-        `On the publication host, as root: fapolicyd-cli --list (the rules, in the order fapolicyd obeys them); ausearch -m fanotify -ts recent (what was denied, and by which rule); journalctl -u fapolicyd; ` +
-        `'provision apply' for this instance rewrites the file and loads it`,
-      { fapolicyd: { rules_file: rulesFile, denied: file } },
-    );
-  }
-  return { probed: file };
+export function requireFapolicydAdmits(
+	api: ApiName,
+	releaseId: string,
+	releaseDir: string,
+	what: string,
+): { probed: string | null } | null {
+	const rulesFile = fapolicydRulesFile();
+	if (rulesFile === null) return null;
+	const file = probeFile(api, releaseDir);
+	if (file === null) return { probed: null };
+	try {
+		(seam?.open ?? realOpen)(file);
+	} catch (error) {
+		// Anything else (a mode bit, SELinux, a file gone) is not fapolicyd's answer: the lint and the boot say it.
+		if ((error as NodeJS.ErrnoException).code !== FAPOLICYD_DENIAL_ERRNO) return { probed: file };
+		throw new ReleaseRefusedError(
+			'fapolicyd_denied',
+			`fapolicyd denied this agent's Bun (${process.execPath}) the file ${file} of ${api} release ${releaseId} (EPERM, 'Operation not permitted'), so ${what} was refused before it ran; the previous release still serves. ` +
+				`The rule file ${rulesFile} is what lets that Bun open the releases, by directory: it is missing, fapolicyd has not loaded it, or a rule read before it denies the file. ` +
+				`On the publication host, as root: fapolicyd-cli --list (the rules, in the order fapolicyd obeys them); ausearch -m fanotify -ts recent (what was denied, and by which rule); journalctl -u fapolicyd; ` +
+				`'provision apply' for this instance rewrites the file and loads it`,
+			{ fapolicyd: { rules_file: rulesFile, denied: file } },
+		);
+	}
+	return { probed: file };
 }

@@ -168,6 +168,7 @@ const CONFIGTEST_LINE_CHARS = 300;
 export function configtestLines(result: { readonly stdout: string; readonly stderr: string }): string[] {
   return `${result.stderr}\n${result.stdout}`
     .split('\n')
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is removed
     .map(line => line.replace(/[\x00-\x1f\x7f]/g, ' ').trim())
     .filter(line => line !== '' && !/^Syntax OK$|test is successful$/.test(line))
     .slice(0, CONFIGTEST_LINES)

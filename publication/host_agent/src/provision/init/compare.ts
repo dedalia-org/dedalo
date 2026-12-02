@@ -34,10 +34,10 @@ import {
   dedicatedEngineGroup,
   ENGINE_ACCOUNT_PLACEHOLDER,
   FAPOLICYD_CONF,
-  instanceFapolicydRulesPath,
   HOME_LAYOUT_NAMES,
   HOME_RELOCATED_NAMES,
   HOME_ROOT_MODE,
+  instanceFapolicydRulesPath,
   MODES,
   NGINX_FLOOR,
   PUBHOST_GROUP,
@@ -63,7 +63,6 @@ import {
 } from '../selinux_module';
 import { proposedAccount } from './api_ask';
 import { MARIADB_SERVER_PACKAGE, MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_HOST, MARIADB_TCP_PORT, MARIADB_UNIT, MARIADB_UNIT_NAMES } from './constants';
-import { MARIADB_ELSEWHERE, MARIADB_ITEM, mariadbMissing, socketWhere } from './mariadb_prerequisite';
 import { lineEditDiff, unifiedDiff } from './diff';
 import type { DraftCompletion, DraftDecision } from './draft';
 import {
@@ -83,11 +82,11 @@ import { siteOrigin } from './final_screen';
 import { DOCS_BASE } from './help';
 import { assertExplained, assertNoSkipTrap, shellWord, skipTrapChains } from './item_rules';
 import { BY_HAND, BY_HAND_LABEL, BY_HAND_ONLY_STOP, leaveIt, restartByHandLine, whyOf } from './item_text';
+import { MARIADB_ELSEWHERE, MARIADB_ITEM, mariadbMissing, socketWhere } from './mariadb_prerequisite';
 import type { MediaAccess } from './media_access';
 import { aclCommands, aclUnprintable } from './media_access';
 import { pairItem, pairPlan, WORK_PAIR_SOURCE, workRuleFiles, workUnitLabel } from './pair';
 import { groupHolders } from './parse/accounts';
-import { isUnresolvedLog, judgeSiteLogs } from './web_logs';
 import { unsupportedReason } from './parse/os';
 import { POLKIT_DBUS_SERVICE, POLKIT_JS_FLOOR, POLKIT_UNIT } from './parse/polkit';
 import type {
@@ -97,8 +96,8 @@ import type {
   DeclaredFacts,
   FpmInstall,
   HostFacts,
-  InstallerMap,
   InitAction,
+  InstallerMap,
   Item,
   ItemArea,
   ItemList,
@@ -110,6 +109,7 @@ import type {
 } from './types';
 import { ITEM_ID_PATTERN } from './types';
 import { REFERENCE_MARKER } from './web_edit';
+import { isUnresolvedLog, judgeSiteLogs } from './web_logs';
 
 /**
  * What allow_filesystem_mark = 1 does to polkit (measured, RHEL 10.2 two-machine drill, 2026-10-09):

@@ -115,7 +115,6 @@ import {
   RERUN_ENV_NAME,
   STAGE_DIR_NAME,
 } from './constants';
-import { RERUN_ARGS_MAX, rerunAfterRefusal } from './rerun_args';
 import { classifyDecision } from './decision_class';
 import type { DraftCompletion, DraftDeclaration } from './draft';
 import { completeDraft } from './draft';
@@ -126,8 +125,8 @@ import { finalScreenParts, siteOrigin } from './final_screen';
 import { mariadbNotReached, parseDatabases } from './grants';
 import type { RefusalId } from './help';
 import { helpLine } from './help';
-import { restartByHandLine } from './item_text';
 import { initHostIo, readStageFileAt } from './host_io';
+import { restartByHandLine } from './item_text';
 import type { Journal } from './journal';
 import { JOURNAL_NAME, openJournal } from './journal';
 import { decodeJournal, JournalFormatError, unfinished as unfinishedOf } from './journal_format';
@@ -136,8 +135,6 @@ import { asIfMariadbInstalled, MARIADB_ITEM, THIS_MACHINE_HOSTS } from './mariad
 import type { DeclaredPorts, ObserveFs } from './observe';
 import { hostObserveFs, observeDeclared, observeHostWide } from './observe';
 import {
-  trailContact,
-  type TrailContact,
   PACKAGE_REMOVE,
   pairItem,
   pairOneMachine,
@@ -145,6 +142,8 @@ import {
   pairPortResult,
   registeredDecisionItem,
   replaceOptions,
+  type TrailContact,
+  trailContact,
   twoMachineInstructions,
   writePairingPackage,
   writtenPackageItem,
@@ -155,7 +154,10 @@ import { parseSelinuxContext } from './parse/selinux';
 import type { AskedQuestion, ConditionalQuestion, Prerequisite } from './questions';
 import { censusPrompter, questionLines } from './questions';
 import { decideHint, leftLine, renderLists, renderNeedsAction, sanitizeLine } from './report';
+import { RERUN_ARGS_MAX, rerunAfterRefusal } from './rerun_args';
 import { confirmedDigestProblem, readStagedSource, SourceRefused } from './source';
+import type { StopSignalPort } from './stop_signals';
+import { armStopWithdrawal, processStopSignals } from './stop_signals';
 import { hostTreeReader, hostTreeWriter, type TreeReader, type TreeWriter } from './tree_copy';
 import { Interrupted, ttyPrompter } from './tty';
 import type {
@@ -170,16 +172,14 @@ import type {
   JournalRecord,
   KeptRef,
   Prompter,
-  StagedSource,
   StageDoor,
+  StagedSource,
 } from './types';
 import type { HealthFetch } from './verify';
 import { verifyAgent, verifyPortResult } from './verify';
 import { insertApacheReference, insertNginxReference, removeManualLines } from './web_edit';
 import type { WebTxnPorts } from './web_txn';
 import { editOperatorFile, seedNginxMap } from './web_txn';
-import type { StopSignalPort } from './stop_signals';
-import { armStopWithdrawal, processStopSignals } from './stop_signals';
 
 /* ── the world ───────────────────────────────────────────────────────────────────── */
 

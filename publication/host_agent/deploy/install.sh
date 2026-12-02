@@ -1137,6 +1137,13 @@ questions_restore_line() {
     "$(sh_quote "$Q_RULES")" "$(sh_quote "$Q_KEPT")"
 }
 
+# names_in DIR [SKIP]: DIR's entries on one line, space-separated, SKIP (a name) left out — what a
+# message SAYS is left there, never parsed. Nothing when DIR cannot be read.
+names_in() {
+  # shellcheck disable=SC2010,SC2012 # names said to the operator, never parsed: ls -A is the listing they would type
+  if [ -z "${2-}" ]; then ls -A "$1" 2>/dev/null; else ls -A "$1" 2>/dev/null | grep -Fxv -- "$2"; fi | tr '\n' ' ' | sed 's/ $//'
+}
+
 # questions_undo: a --questions run ends, however it ends, still holding the install lock — the
 # fapolicyd rule file as it was before (written beside it and renamed over, as write_init_rules
 # writes it; fapolicyd made to read it again, as the run made it read ours), the run's own stage
@@ -1188,7 +1195,7 @@ questions_undo() {
   # the lock file last of what is in the state dir: until here this run holds it
   [ -z "$Q_MADE_LOCK" ] || rm -f "$Q_STATE/$INSTALL_LOCK_NAME"
   if [ -n "$Q_MADE_STATE" ] && ! rmdir "$Q_STATE" 2>/dev/null; then
-    _others=$(ls -A "$Q_STATE" 2>/dev/null | { [ -z "$Q_KEPT" ] && cat || grep -Fxv -- "${Q_KEPT##*/}"; } | tr '\n' ' ' | sed 's/ $//')
+    _others=$(names_in "$Q_STATE" "${Q_KEPT##*/}")
     if [ -n "$Q_KEPT" ]; then
       printf 'install.sh: --questions left %s: it holds this run'"'"'s copy of the rule file as it was (%s)%s\n' "$Q_STATE" "$Q_KEPT/rules.before" "${_others:+, and what another process put there ($_others)}" >&2
     else
@@ -1222,7 +1229,7 @@ nothing_ran_undo() {
     rm -rf "$STAGE"
     [ -z "$HOLD_LOCK_MADE" ] || rm -f "$STATE/$INSTALL_LOCK_NAME"
     if [ -n "$_made_state" ] && ! rmdir "$STATE" 2>/dev/null; then
-      printf 'install.sh: left %s: it holds what another process put there (%s)\n' "$STATE" "$(ls -A "$STATE" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')" >&2
+      printf 'install.sh: left %s: it holds what another process put there (%s)\n' "$STATE" "$(names_in "$STATE")" >&2
     fi
     if [ -n "$_made_base" ] && [ -d "$INIT_BASE" ] && ! rmdir "$INIT_BASE" 2>/dev/null; then
       if [ "$(ls -A "$INIT_BASE" 2>/dev/null)" = "${STATE##*/}" ]; then

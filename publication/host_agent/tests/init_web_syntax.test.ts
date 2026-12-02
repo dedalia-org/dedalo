@@ -29,8 +29,8 @@ import { fpmPoolBody } from '../src/provision/render/fpm_pool';
 import { nginxMapIncludeRenderer } from '../src/provision/render/nginx_map_include';
 import { PENDING_FACTS } from '../src/provision/render/types';
 import { apacheWebInclude, nginxWebInclude, webIncludePath } from '../src/provision/render/web_include';
-import { tlsDeclaration, unixDeclaration } from './fixtures/provision_declaration';
 import { scratchPath } from './fixtures/instance';
+import { tlsDeclaration, unixDeclaration } from './fixtures/provision_declaration';
 
 const LINUX = process.platform === 'linux';
 const has = (cmd: string) => sh(['sh', '-c', `command -v ${cmd}`]).code === 0;

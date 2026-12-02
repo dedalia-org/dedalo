@@ -226,7 +226,9 @@ export function questionLines(
 		);
 	}
 	if (yours.length > 0) {
-		lines.push('provision init: and what init cannot do, which is not asked — the run lists it at its end, with what to run:');
+		lines.push(
+			'provision init: and what init cannot do, which is not asked — the run lists it at its end, with what to run:',
+		);
 		for (const { title, commands } of yours) {
 			lines.push(`  - ${title}`, ...commands.map((command) => `      $ ${command}`));
 		}
