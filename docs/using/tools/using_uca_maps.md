@@ -1,6 +1,6 @@
 # UCA Maps (`tool_uca_maps`)
 
-> See also: [Tools user guide](index.md) · [Developer reference](../development/tools/reference/tool_uca_maps.md)
+> See also: [Tools user guide](index.md) · [Developer reference](../../development/tools/reference/tool_uca_maps.md)
 
 A cartography toolbar for the map component: inspect, style and export each drawn object, add
 your own basemaps and WMS layers, upload vector files and georeferenced images, look up cadastral
@@ -173,7 +173,7 @@ or root user:
 
 1. In the ontology, open the node of the map component (for example `rsc900`, the map of the
    Entities section `rsc295`). On a production install, prefer a
-   [local ontology override](../core/ontology/local_ontology_overrides.md): an ontology update
+   [local ontology override](../../core/ontology/local_ontology_overrides.md): an ontology update
    overwrites the shared node.
 2. In **Properties**, add a `map_sources` key next to the existing ones and save:
    ```json
@@ -232,5 +232,5 @@ rest of the tool works.
   its image record.
 - **[Media versions](using_media_versions.md)**: manage the image records the tool creates for
   uploaded and linked images.
-- **[Developer reference](../development/tools/reference/tool_uca_maps.md)**: the server actions,
+- **[Developer reference](../../development/tools/reference/tool_uca_maps.md)**: the server actions,
   their permission gates, the external services and the GDAL conversions.
