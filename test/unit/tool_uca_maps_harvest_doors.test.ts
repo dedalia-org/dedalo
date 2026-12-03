@@ -1,7 +1,7 @@
 /**
- * tool_uca_maps — its three fetches from other sites (a WMS GetCapabilities, a Pleiades
- * place, the Pleiades dumps) go through `harvestFetch` (engineering/OUTBOUND_SPEC.md §2-3),
- * here against a SCRIPTED site: no network, no wait. Pinned is the tool's half (host policy,
+ * tool_uca_maps — its fetches from other sites (a WMS GetCapabilities, a Pleiades place,
+ * the Pleiades dumps, the Pelagios layers) go through `harvestFetch` (engineering/OUTBOUND_SPEC.md
+ * §2-3), here against a SCRIPTED site: no network, no wait. Pinned is the tool's half (host policy,
  * redirect, robots.txt, non-2xx, oversized body), not the door (`harvest_door_native.test.ts`).
  * Robots verdicts and the pace are process-wide: cleared around every test.
  */
@@ -11,9 +11,14 @@ import { DedaloError } from '../../src/core/errors/index.ts';
 import type { HarvestDeps } from '../../src/core/harvest/harvest.ts';
 import { clearPacingForTests } from '../../src/core/harvest/pacing.ts';
 import {
+	PELAGIOS_DATASETS,
+	PELAGIOS_LAYER_MAX_BYTES,
+	PELAGIOS_LAYER_SHA256,
 	PLEIADES_DUMP_MAX_BYTES,
 	PLEIADES_DUMP_MAX_EXPANDED_BYTES,
+	pelagiosLayerUrl,
 	readDump,
+	readPelagiosLayer,
 } from '../../tools/tool_uca_maps/gazetteers/provision.ts';
 import { getPleiadesPlace } from '../../tools/tool_uca_maps/server/roman_empire.ts';
 import { getWmsLayers } from '../../tools/tool_uca_maps/server/wms.ts';
@@ -256,6 +261,78 @@ describe('tool_uca_maps provision.ts — the Pleiades dumps, capped', () => {
 			const error = await failureOf(readDump(url, site.deps));
 			expect(error.code).toBe('harvest.refused');
 			expect(site.sent.some((sent) => sent === url)).toBe(false);
+		}
+	});
+});
+
+describe('tool_uca_maps provision.ts — the Pelagios layers, pinned by hash', () => {
+	const LAYER = pelagiosLayerUrl('provinces');
+	const BODY = '{"type":"FeatureCollection","features":[]}';
+	const sha256 = (text: string) => new Bun.CryptoHasher('sha256').update(text).digest('hex');
+
+	test('every layer comes from one commit of its source, each with its own hash', () => {
+		for (const dataset of PELAGIOS_DATASETS) {
+			expect(pelagiosLayerUrl(dataset)).toBe(
+				`https://raw.githubusercontent.com/klokantech/roman-empire/78008b33fc96123c1833df030966fccd9fdbe429/data/${dataset}.geojson`,
+			);
+			expect(PELAGIOS_LAYER_SHA256[dataset]).toMatch(/^[0-9a-f]{64}$/);
+		}
+		expect(new Set(Object.values(PELAGIOS_LAYER_SHA256)).size).toBe(PELAGIOS_DATASETS.length);
+	});
+
+	test('a layer that is the pinned file is read under the declared ceiling', async () => {
+		const site = cappedSite({ [LAYER]: { status: 200, body: BODY } });
+		const bytes = await readPelagiosLayer('provinces', site.deps, { provinces: sha256(BODY) });
+		expect(new TextDecoder().decode(bytes)).toBe(BODY);
+		expect(site.ceilings.get(LAYER)).toBe(PELAGIOS_LAYER_MAX_BYTES);
+	});
+
+	test('a layer that differs from the pinned file is refused', async () => {
+		const site = cappedSite({ [LAYER]: { status: 200, body: `${BODY}\n` } });
+		const error = await failureOf(
+			readPelagiosLayer('provinces', site.deps, { provinces: sha256(BODY) }),
+		);
+		expect(error.code).toBe('security.outbound_failed');
+		expect(error.message).toContain(`expected ${sha256(BODY)}`);
+	});
+
+	test('the real pins refuse a body that is not the pinned file', async () => {
+		const site = cappedSite({ [LAYER]: { status: 200, body: BODY } });
+		const error = await failureOf(readPelagiosLayer('provinces', site.deps));
+		expect(error.code).toBe('security.outbound_failed');
+		expect(error.message).toContain(`expected ${PELAGIOS_LAYER_SHA256.provinces}`);
+	});
+
+	test('a layer past the byte ceiling is refused, not read into memory', async () => {
+		const site = cappedSite({
+			[LAYER]: { status: 200, body: new Uint8Array(PELAGIOS_LAYER_MAX_BYTES + 1) },
+		});
+		const error = await failureOf(readPelagiosLayer('provinces', site.deps));
+		expect(error.code).toBe('harvest.too_large');
+	});
+
+	test('a layer that does not answer 2xx is a plain failure', async () => {
+		const site = cappedSite({ [LAYER]: { status: 404 } });
+		const error = await failureOf(readPelagiosLayer('provinces', site.deps));
+		expect(error.code).toBe('tool.action_failed');
+	});
+
+	test.each([
+		['https://mirror.example/data/provinces.geojson', 302],
+		[LAYER.replace('https:', 'http:'), 301],
+	])('a redirect to %s is refused, never followed', async (location, status) => {
+		const site = cappedSite({ [LAYER]: { status, location } });
+		const error = await failureOf(readPelagiosLayer('provinces', site.deps));
+		expect(error.code).toBe('harvest.refused');
+		expect(site.sent).not.toContain(location);
+	});
+
+	test('a layer outside the pinned list is refused before any request', async () => {
+		for (const dataset of ['../provinces', 'hasOwnProperty', 'roads']) {
+			const site = cappedSite({});
+			const error = await failureOf(readPelagiosLayer(dataset, site.deps));
+			expect(error.code).toBe('request.invalid_options');
+			expect(site.sent).toEqual([]);
 		}
 	});
 });

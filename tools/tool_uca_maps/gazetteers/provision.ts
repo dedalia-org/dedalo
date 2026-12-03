@@ -1,12 +1,12 @@
 /**
  * Fills the dir the `gazetteer_data_path` option names (the tool ships no gazetteer
  * data); ops tooling, never on a request path. Pleiades' index is rebuilt from its own
- * dumps (atlantides.org); Pelagios' layers are copied from a v6 checkout, as no
- * canonical download URL for them could be verified. Usage:
- *   bun tools/tool_uca_maps/gazetteers/provision.ts --out <dir> [--from-v6 <v6 tool>]
+ * dumps (atlantides.org, CC BY 3.0); the Pelagios layers are fetched from their source
+ * at a pinned commit (below). Usage:
+ *   bun tools/tool_uca_maps/gazetteers/provision.ts --out <dir>
  */
 
-import { existsSync, mkdirSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { DedaloError } from '../../../src/core/errors/index.ts';
@@ -27,23 +27,44 @@ const PLEIADES_DUMPS = [
 	'https://atlantides.org/downloads/pleiades/dumps/pleiades-names-latest.csv.gz',
 ];
 
-/** The layers `gazetteer_store.ts` serves, copied rather than imported: that
+/**
+ * The Pelagios layers are Klokan Technologies' Roman Empire vector map data
+ * (github.com/klokantech/roman-empire, `data/`), the files v6 shipped. The repo declares
+ * no data licence (its BSD-2-Clause is the code's): places, roads, provinces and
+ * fortifications come from DARE (Johan Åhlfeldt, CC BY), the `10m_*` layers from
+ * Natural Earth (public domain). The commit is the last that changed them.
+ */
+const PELAGIOS_HOST = 'raw.githubusercontent.com';
+const PELAGIOS_COMMIT = '78008b33fc96123c1833df030966fccd9fdbe429';
+
+/** The largest layer weighs ~4.8 MB. */
+export const PELAGIOS_LAYER_MAX_BYTES = 16 * 1024 * 1024;
+
+/** Each layer's sha256 at PELAGIOS_COMMIT: a file that differs is refused, never installed. */
+export const PELAGIOS_LAYER_SHA256: Readonly<Record<string, string>> = Object.freeze({
+	places_high: '4b41782d3d1b6093fc6327d7f1e3dd44eafe455b87b2182017f237036d1d002e',
+	places_medium: 'e701e7f209b9ed2d7927c820206db2d08b66ffa1bd98a5ffb924984112781a17',
+	places_low: '9d61db1f7fcac438fdd0902e152a7c3ebb7795ca733b2fa0b4f49dc4468d5840',
+	places_subsites: 'e3f49eb0bc9eebe970c2ee40904798dcd33e1a68ee13b9eaa9fcd84ebf0bd1f1',
+	fortifications: 'f20449fc3a72594d10a88294d0d2c8d3c6b27312a8d6691ab53701674a0bc98d',
+	provinces: 'f148ca97f708b2a074112ff4ad6471526b0d683d948d940f27a71fb9114abcc7',
+	provinces_label: '16f260976469e840883fb57c04a964704d22633fdd5b078fa8882be613701a71',
+	roads_high: '84f324caa58126bc7d0296304f152d283aec8e54125225567b8504ecd86f2f6a',
+	roads_low: '3b464fb5c26dbf6797e46d5be753582b950c6350f7a105520af35cf2b3238ee3',
+	'10m_lakes': '4d2891cbe7aca4cbcfcc0b652463261e290004bae19c6f0a38abdc21d7ba873a',
+	'10m_lakes_label': '7fc0454cc8612dab204eff285bbcf5f65810ddb51ced94a9b075bcf25a22bf27',
+	'10m_rivers_lake_centerlines': 'b943fcffae2f97244bd4c291bc3e5b3a926458847899072767f973aaee29d594',
+});
+
+/** The layers `gazetteer_store.ts` serves, kept here rather than imported: that
  * module loads the engine's database config, which this script never needs.
  * Exported for the gate that keeps the two lists equal. */
-export const PELAGIOS_DATASETS = [
-	'places_high',
-	'places_medium',
-	'places_low',
-	'places_subsites',
-	'fortifications',
-	'provinces',
-	'provinces_label',
-	'roads_high',
-	'roads_low',
-	'10m_lakes',
-	'10m_lakes_label',
-	'10m_rivers_lake_centerlines',
-];
+export const PELAGIOS_DATASETS = Object.keys(PELAGIOS_LAYER_SHA256);
+
+/** Where one layer is served at the pinned commit. */
+export function pelagiosLayerUrl(dataset: string): string {
+	return `https://${PELAGIOS_HOST}/klokantech/roman-empire/${PELAGIOS_COMMIT}/data/${dataset}.geojson`;
+}
 
 function arg(name: string): string | undefined {
 	const index = Bun.argv.indexOf(name);
@@ -150,49 +171,69 @@ async function buildPleiadesIndex(outDir: string): Promise<void> {
 	console.log(`wrote ${target} (${index.length} names)`);
 }
 
-async function copyPelagiosLayers(outDir: string, v6Dir: string): Promise<void> {
-	const source = join(v6Dir, 'services', 'pelagios', 'data');
-	if (!existsSync(source)) {
+/**
+ * One Pelagios layer, refused unless it is byte for byte the pinned file. Same door
+ * as the dumps: https only, the one host, an explicit byte ceiling. `deps` scripts
+ * the site in tests, and `hashes` lets one pin a body it can build.
+ */
+export async function readPelagiosLayer(
+	dataset: string,
+	deps: HarvestDeps = {},
+	hashes: Readonly<Record<string, string>> = PELAGIOS_LAYER_SHA256,
+): Promise<Uint8Array> {
+	const expected = Object.hasOwn(hashes, dataset) ? hashes[dataset] : undefined;
+	if (expected === undefined) {
 		throw new DedaloError('request.invalid_options', {
-			message: `no Pelagios data under ${source}`,
+			message: `unknown Pelagios layer ${dataset}`,
 		});
 	}
+	const url = pelagiosLayerUrl(dataset);
+	console.log(`fetching ${dataset}.geojson…`);
+	const response = await harvestFetch(
+		{
+			url,
+			hosts: [PELAGIOS_HOST],
+			requireHttps: true,
+			maxBytes: PELAGIOS_LAYER_MAX_BYTES,
+		},
+		deps,
+	);
+	if (!response.ok) {
+		throw new DedaloError('tool.action_failed', {
+			coordinates: { tool: 'tool_uca_maps' },
+			message: `${url} answered ${String(response.status)}`,
+		});
+	}
+	const actual = new Bun.CryptoHasher('sha256').update(response.bytes).digest('hex');
+	if (actual !== expected) {
+		throw new DedaloError('security.outbound_failed', {
+			message: `${url}: sha256 ${actual}, expected ${expected}`,
+		});
+	}
+	return response.bytes;
+}
+
+async function installPelagiosLayers(outDir: string): Promise<void> {
 	const target = join(outDir, 'pelagios');
 	mkdirSync(target, { recursive: true });
-
-	let copied = 0;
 	for (const dataset of PELAGIOS_DATASETS) {
-		const file = join(source, `${dataset}.geojson`);
-		if (!existsSync(file)) {
-			console.log(`skipped ${dataset}: not in this v6 checkout`);
-			continue;
-		}
-		await Bun.write(join(target, `${dataset}.geojson`), Bun.file(file));
-		copied++;
+		await Bun.write(join(target, `${dataset}.geojson`), await readPelagiosLayer(dataset));
 	}
-	console.log(`copied ${copied} Pelagios layers into ${target}`);
+	console.log(`wrote ${PELAGIOS_DATASETS.length} Pelagios layers into ${target}`);
 }
 
 // a script, and a module its test imports: run only when invoked
 if (import.meta.main) {
 	const out = arg('--out');
 	if (!out) {
-		console.error('usage: --out <dir> [--from-v6 <path to tool_leaflet_special_tools>]');
+		console.error('usage: --out <dir>');
 		process.exit(1);
 	}
 	const outDir = resolve(out);
 	mkdirSync(outDir, { recursive: true });
 
 	await buildPleiadesIndex(outDir);
-
-	const v6 = arg('--from-v6');
-	if (v6) {
-		await copyPelagiosLayers(outDir, resolve(v6));
-	} else {
-		console.log(
-			'no --from-v6 given: the Pelagios layers are not installed (Pleiades and DARE still work).',
-		);
-	}
+	await installPelagiosLayers(outDir);
 
 	console.log(`Set the tool option "gazetteer_data_path" to: ${outDir}`);
 }
