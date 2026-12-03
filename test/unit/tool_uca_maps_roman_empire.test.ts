@@ -11,7 +11,6 @@ import {
 	mkdtempSync,
 	realpathSync,
 	rmSync,
-	statSync,
 	symlinkSync,
 	utimesSync,
 	writeFileSync,
@@ -501,13 +500,14 @@ describe('gazetteer reads: each file parsed once per version on disk', () => {
 	});
 
 	test('a new mtime is a new version, at the same size', async () => {
-		store = configuredStore({ 'pleiades.json': JSON.stringify([['Saguntum', '265849']]) });
+		const first = JSON.stringify([['Saguntum', '265849']]);
+		const second = JSON.stringify([['Saguntun', '265849']]);
+		expect(Buffer.byteLength(second)).toBe(Buffer.byteLength(first));
+		store = configuredStore({ 'pleiades.json': first });
 		const index = join(store.dir, 'pleiades.json');
 		pinMtime(index);
 		expect(await names('sagunt')).toEqual(['Saguntum']);
-		const size = statSync(index).size;
-		writeFileSync(index, JSON.stringify([['Saguntun', '265849']]));
-		expect(statSync(index).size).toBe(size);
+		writeFileSync(index, second);
 		utimesSync(index, 1_700_000_100, 1_700_000_100);
 		expect(await names('sagunt')).toEqual(['Saguntun']);
 		expect(readCount()).toBe(2);
