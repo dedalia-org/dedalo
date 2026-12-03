@@ -12,6 +12,8 @@
  */
 
 import { request_failed } from '../../../core/common/js/api_error.js';
+import { deregister_unsaved_instance } from '../../../core/common/js/events.js';
+import { clone, is_equal } from '../../../core/common/js/utils/util.js';
 import { is_control_code, MAX_ATTRIBUTION_LENGTH } from './core_limits.js';
 
 /**
@@ -95,11 +97,67 @@ export const source_layer = function (self, id) {
 }; //end source_layer
 
 /**
+ * IS_BUSY
+ * A save of the component is running or queued (the fields core's settle() reads, and
+ * change_value's own queue guard). The tool's Leaflet buttons and the keyboard still reach
+ * the panels during a save, and a call core queues is answered at once with a Function,
+ * not by the server.
+ *
+ * @param {Object} geolocation - component_geolocation instance
+ * @returns {boolean}
+ */
+const is_busy = function (geolocation) {
+	return Boolean(
+		geolocation.change_value_promise ||
+			geolocation.saving_promise ||
+			geolocation.changing === true ||
+			geolocation.status === 'changing' ||
+			(Array.isArray(geolocation.change_value_pool) && geolocation.change_value_pool.length > 0),
+	);
+}; //end is_busy
+
+const MAX_WAIT_ROUNDS = 200;
+
+/**
+ * RETIRE_REFUSED
+ * Core keeps a refused item to send again first on the next save, and marks the record
+ * unsaved. The tool has said the layer was not saved: nothing of it is retried (on a record
+ * with no value, that retry would store an entry nobody entered). What the user has pending
+ * stays queued; a degraded answer had emptied the queue.
+ *
+ * @param {Object} geolocation - component_geolocation instance
+ * @param {Object} item - the refused changed_data item
+ * @param {boolean} pending_queue - the queue held the user's edits before the save
+ * @returns {void}
+ */
+const retire_refused = function (geolocation, item, pending_queue) {
+	if (Array.isArray(geolocation.failed_changed_data)) {
+		const kept = geolocation.failed_changed_data.filter((one) => one !== item);
+		geolocation.failed_changed_data = kept.length > 0 ? kept : null;
+	}
+	if (geolocation.data && Array.isArray(geolocation.data.changed_data)) {
+		geolocation.data.changed_data = geolocation.data.changed_data.filter((one) => one !== item);
+	}
+	if (pending_queue && geolocation.current_value && geolocation.current_value[0]) {
+		geolocation.set_changed_data(geolocation.build_changed_data_item(0));
+	}
+	const pending =
+		Array.isArray(geolocation.failed_changed_data) ||
+		(geolocation.data &&
+			Array.isArray(geolocation.data.changed_data) &&
+			geolocation.data.changed_data.length > 0);
+	if (!pending) {
+		deregister_unsaved_instance(geolocation);
+	}
+	geolocation.update_changed_indicator(0);
+}; //end retire_refused
+
+/**
  * SAVE_SOURCES
- * Replaces the entry's `sources` with `edit(current)` and saves the component. The save
- * sends the whole entry buffer, so edits pending in it (view, drawings) are committed with
- * it, exactly as the component's own save button does; a refused save puts the previous
- * list back in the buffer and leaves the dirty flag alone.
+ * Saves the STORED entry with only its `sources` replaced by `edit(current)`: other map
+ * edits pending in the buffer (view, drawings, legend) stay pending, never committed by
+ * adding a layer. The buffer is not written before the answer, so a refused save has
+ * nothing to take back there; only what change_value and core's retry queue kept.
  *
  * @param {Object} self - tool_uca_maps instance
  * @param {function(Array<Object>): Array<Object>} edit - gets a copy, returns the new list
@@ -107,38 +165,73 @@ export const source_layer = function (self, id) {
  */
 const save_sources = async function (self, edit) {
 	const geolocation = self.geolocation;
+	// settle() would save what is pending. The last check and change_value run with no
+	// await between them: two calls waiting on one save both wake to an idle component
+	for (let round = 0; is_busy(geolocation); round++) {
+		if (round >= MAX_WAIT_ROUNDS) {
+			return { ok: false };
+		}
+		const running = geolocation.change_value_promise || geolocation.saving_promise;
+		await (running
+			? Promise.allSettled([running])
+			: new Promise((resolve) => setTimeout(resolve, 0)));
+	}
 	const before_ids = new Set(stored_sources(self).map((source) => source.id));
 
-	const buffer = geolocation.get_entry_buffer(0);
-	const previous = buffer.sources;
-	const next = edit(Array.isArray(previous) ? previous.map((source) => ({ ...source })) : []);
+	const stored = geolocation.get_stored_entry(0);
+	const value = stored ? clone(stored) : {};
+	const next = edit(Array.isArray(value.sources) ? value.sources : []);
 	if (next.length > 0) {
-		buffer.sources = next;
+		value.sources = next;
 	} else {
 		// biome-ignore lint/performance/noDelete: no own sources is no `sources` key in the stored value, never an undefined one
-		delete buffer.sources;
+		delete value.sources;
 	}
 
-	const changed_data_item = geolocation.build_changed_data_item(0);
-	const api_response = changed_data_item
-		? await geolocation.change_value({ changed_data: [changed_data_item], refresh: false })
-		: false;
+	// learn_saved_map_definition puts the stored legend back in the buffer after the save,
+	// and the save empties core's queue: both are what the user has not saved yet
+	const buffer = geolocation.current_value && geolocation.current_value[0];
+	const pending_legend =
+		buffer && !is_equal(buffer.legend, stored ? stored.legend : undefined)
+			? { legend: buffer.legend }
+			: null;
+	const pending_queue =
+		Array.isArray(geolocation.data.changed_data) && geolocation.data.changed_data.length > 0;
+
+	const entry_id = stored && stored.id !== undefined && stored.id !== null ? stored.id : null;
+	const item = Object.freeze({ action: 'update', key: 0, id: entry_id, value });
+	const api_response = await geolocation.change_value({ changed_data: [item], refresh: false });
 
 	if (!api_response || request_failed(api_response) || geolocation.data_degraded === true) {
-		const live = geolocation.current_value && geolocation.current_value[0];
-		if (live) {
-			if (previous === undefined) {
-				// biome-ignore lint/performance/noDelete: the rollback restores the value as it was, and it had no `sources` key
-				delete live.sources;
+		// change_value put `value` in core's model: in the stored entry's place, or appended
+		// when it had no id (update_data_value's rule)
+		const entries = geolocation.data && geolocation.data.entries;
+		const at = Array.isArray(entries) ? entries.indexOf(value) : -1;
+		if (at !== -1) {
+			if (entry_id !== null) {
+				entries[at] = stored;
 			} else {
-				live.sources = previous;
+				entries.splice(at, 1);
 			}
 		}
+		retire_refused(geolocation, item, pending_queue);
 		return { ok: false };
 	}
 
-	// the whole buffer was committed: nothing left to save
-	geolocation.is_data_changed = false;
+	const live = geolocation.current_value && geolocation.current_value[0];
+	if (live) {
+		if (pending_legend) {
+			if (pending_legend.legend === undefined) {
+				// biome-ignore lint/performance/noDelete: the pending buffer had no legend, so it gets none back
+				delete live.legend;
+			} else {
+				live.legend = pending_legend.legend;
+			}
+		}
+		if (pending_queue) {
+			geolocation.set_changed_data(geolocation.build_changed_data_item(0));
+		}
+	}
 
 	const new_ids = stored_sources(self)
 		.map((source) => source.id)

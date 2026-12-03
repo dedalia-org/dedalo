@@ -10,7 +10,9 @@
  */
 
 import { request_failed } from '../../../core/common/js/api_error.js';
+import { data_manager } from '../../../core/common/js/data_manager.js';
 import { event_manager } from '../../../core/common/js/event_manager.js';
+import { get_unsaved_instances } from '../../../core/common/js/events.js';
 import {
 	check_administrative_unit_at_point,
 	detach_administrative_units,
@@ -21,6 +23,7 @@ import {
 	is_catastro_enabled,
 } from '../../../tools/tool_uca_maps/js/catastro.js';
 import { default_symbol_icon } from '../../../tools/tool_uca_maps/js/legend.js';
+import { add_source, delete_source } from '../../../tools/tool_uca_maps/js/map_sources.js';
 import { search_places } from '../../../tools/tool_uca_maps/js/place_search.js';
 import { show_ua_message } from '../../../tools/tool_uca_maps/js/render_administrative_units.js';
 import { populate_place_search_results } from '../../../tools/tool_uca_maps/js/render_place_search.js';
@@ -150,15 +153,20 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 	/**
 	 * Stands in for the component's save of a map source: the echo a server sends (an
 	 * id-less source numbered, or given the number of an equal one already stored), then
-	 * the component's own steps after a confirmed save. `fail` answers a refusal instead;
-	 * `hold`, a promise, keeps the answer on the wire until it settles. Returns the values
-	 * sent, in order.
+	 * the component's own steps after a confirmed save. As core's change_value, the value
+	 * goes into the model BEFORE the answer and a confirmed save empties the queue. `fail`
+	 * answers a refusal instead; `hold`, a promise, keeps the answer on the wire until it
+	 * settles. Returns the values sent, in order.
 	 */
 	const fake_component_save = function ({ fail = false, hold = null, degraded = false } = {}) {
 		const sent = [];
 		let next_id = 101;
 		geolocation.change_value = async function ({ changed_data }) {
 			sent.push(JSON.parse(JSON.stringify(changed_data[0].value)));
+			// what the server holds: read before the model takes the value
+			const stored = geolocation.get_stored_entry(0);
+			const held = (stored && stored.sources) || [];
+			geolocation.update_data_value(changed_data[0]);
 			if (hold) {
 				await hold;
 			}
@@ -169,6 +177,7 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 			// answered, but the component could not read its value back
 			if (degraded) {
 				geolocation.data_degraded = true;
+				geolocation.data.changed_data = [];
 				return { ok: true, data: {} };
 			}
 			// the server's attribution rule (checkPlainText): control characters refused, trimmed
@@ -183,8 +192,6 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 			for (const source of value.sources || []) {
 				source.attribution = (source.attribution || '').trim();
 			}
-			const stored = geolocation.get_stored_entry(0);
-			const held = (stored && stored.sources) || [];
 			for (const source of value.sources || []) {
 				if (held.some((kept) => kept.id === source.id)) {
 					continue;
@@ -200,9 +207,73 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 			geolocation.data.entries = [value];
 			geolocation.learn_saved_map_definition(0);
 			geolocation.build_source_layers(0);
+			geolocation.data.changed_data = [];
 			return { ok: true, data: {} };
 		};
 		return sent;
+	};
+
+	/**
+	 * Stands in for the SERVER only: core's own change_value, save, retry queue and unsaved
+	 * marks run for real. The "server" applies each update in order (an id-less source gets
+	 * the next number) and echoes the record; `refuse` answers a refusal; `hold`, a promise,
+	 * keeps each answer on the wire until it settles. `requests` holds the values each save
+	 * sent, `server()` what the server holds. Call `restore()` in a finally.
+	 */
+	const real_transport = function ({ refuse = false, hold = null } = {}) {
+		const original = data_manager.request;
+		let server_entries = JSON.parse(JSON.stringify(geolocation.data.entries || []));
+		const transport = {
+			refuse,
+			requests: [],
+			server: () => JSON.parse(JSON.stringify(server_entries)),
+			restore: () => (data_manager.request = original),
+		};
+		// numbered after what the server already holds, as a server numbers
+		let next_id =
+			1 +
+			Math.max(
+				100,
+				...server_entries.flatMap((entry) =>
+					((entry && entry.sources) || []).map((source) => source.id).filter(Number.isInteger),
+				),
+			);
+		data_manager.request = async function (options) {
+			const rqo = options && options.body;
+			if (!rqo || rqo.action !== 'save') {
+				return original.call(this, options);
+			}
+			const changed_data = JSON.parse(JSON.stringify(rqo.data.changed_data || []));
+			// as sent: the server below numbers the same objects
+			transport.requests.push(JSON.parse(JSON.stringify(changed_data.map((item) => item.value))));
+			if (hold) {
+				await hold;
+			}
+			if (transport.refuse) {
+				return api_refusal('request.invalid', 'Invalid data.');
+			}
+			for (const item of changed_data) {
+				const value = item.value;
+				for (const source of value.sources || []) {
+					if (!Number.isInteger(source.id)) {
+						source.id = next_id++;
+					}
+				}
+				const at = server_entries.findIndex((entry) => entry && entry.id === item.id);
+				if (item.id !== null && item.id !== undefined && at !== -1) {
+					server_entries[at] = value;
+				} else {
+					server_entries.push({ ...value, id: value.id ?? 9001 });
+				}
+			}
+			server_entries = JSON.parse(JSON.stringify(server_entries));
+			const { changed_data: _sent, ...record } = rqo.data;
+			return {
+				ok: true,
+				data: { data: [{ ...record, entries: JSON.parse(JSON.stringify(server_entries)) }] },
+			};
+		};
+		return transport;
 	};
 
 	const XYZ_URL = 'https://tiles.example.org/{z}/{x}/{y}.png';
@@ -448,8 +519,12 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 			],
 			'expected an id-less xyz source of plain text, with integer zooms',
 		);
-		assert.equal(sent[0].id, 9001, 'expected the whole entry sent: the save replaces it');
-		assert.equal(sent[0].lib_data.length, 3, 'expected the drawn layers sent with it, not dropped');
+		assert.equal(sent[0].id, 9001, 'expected the stored entry sent: the save replaces it');
+		assert.equal(
+			sent[0].lib_data.length,
+			3,
+			'expected the stored drawings sent with it, not dropped',
+		);
 
 		const layer = geolocation.source_layers['stored:101'].layer;
 		assert.equal(
@@ -524,9 +599,10 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		assert_above_base(layer, 'after the take-over of a map that already offers it');
 	});
 
-	it('a refused save of a base map says so and leaves the layer out of the buffer', async function () {
+	it("a refused save of a base map says so and leaves the layer out of the buffer and of core's model", async function () {
 		tool.attach_xyz_basemaps();
 		fake_component_save({ fail: true });
+		const stored_before = geolocation.get_stored_entry(0);
 
 		const result = await tool.add_basemap({
 			url: XYZ_URL,
@@ -538,14 +614,20 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		assert.deepEqual(result, { ok: false, error: 'The base map could not be saved.' });
 		assert.isUndefined(
 			geolocation.current_value[0].sources,
-			'expected the refused source taken back out of the buffer',
+			'expected the refused source never in the buffer',
 		);
+		assert.strictEqual(
+			geolocation.get_stored_entry(0),
+			stored_before,
+			"expected core's stored entry put back, the very object change_value replaced",
+		);
+		assert.notProperty(stored_before, 'sources', 'expected the stored entry itself untouched');
 		assert.deepEqual(geolocation.source_layers, {}, 'expected no layer offered for it');
 	});
 
 	// every other save gate answers from a stand-in: this one sends what the tool builds to
 	// the suite's own server, on the suite's own record, and puts that record back after
-	it('core accepts the base map and the legend the tool saves: a real save, the record restored after', async function () {
+	it('core accepts the base map and the legend the tool saves, each by its own save: a real save, the record restored after', async function () {
 		this.timeout(30000);
 		// the record as the server holds it, not the seeded stand-in of beforeEach
 		const reader = await geolocation_instance('uca_real_save_');
@@ -562,6 +644,16 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		geolocation.current_value = [];
 		let body_error = null;
 		try {
+			// the legend editor writes the buffer; the component's own save sends it
+			tool.attach_legend();
+			tool.set_legend_title('Roman roads');
+			tool.add_legend_group();
+			tool.set_legend_group_name(0, 'Surface');
+			tool.add_legend_symbol(0);
+			tool.set_legend_symbol_label(0, 0, 'Paved');
+			const stored_legend = JSON.stringify(geolocation.get_stored_entry(0)?.legend);
+
+			// adding a layer meanwhile saves the layer alone: core's own save, not a stand-in
 			tool.attach_xyz_basemaps();
 			const added = await tool.add_basemap({
 				url: XYZ_URL,
@@ -575,14 +667,26 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 			);
 			assert.isOk(source, 'expected it stored');
 			assert.isTrue(Number.isInteger(source.id), 'expected it numbered by the server');
+			assert.equal(
+				JSON.stringify(geolocation.get_stored_entry(0)?.legend),
+				stored_legend,
+				'expected the pending legend not saved with the layer',
+			);
+			assert.equal(
+				geolocation.current_value[0].legend?.title,
+				'Roman roads',
+				'expected the legend still pending in the buffer',
+			);
+			assert.lengthOf(
+				geolocation.data.changed_data,
+				1,
+				"expected the legend queued again after core's save emptied the queue",
+			);
+			assert.isTrue(
+				geolocation.node.classList.contains('modified'),
+				"expected core's unsaved line back for the pending legend: core's save took it off",
+			);
 
-			// the legend editor writes the buffer; the component's own save sends it
-			tool.attach_legend();
-			tool.set_legend_title('Roman roads');
-			tool.add_legend_group();
-			tool.set_legend_group_name(0, 'Surface');
-			tool.add_legend_symbol(0);
-			tool.set_legend_symbol_label(0, 0, 'Paved');
 			const response = await geolocation.change_value({
 				changed_data: [geolocation.build_changed_data_item(0)],
 				refresh: false,
@@ -632,13 +736,15 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		assert.deepEqual(after, original, 'expected the suite record exactly as it was');
 	});
 
-	it('a save answered degraded is a refused one: the buffer gets the previous list back', async function () {
+	it("a save answered degraded is a refused one: core's model gets the previous list back, the buffer keeps it", async function () {
 		tool.attach_xyz_basemaps();
 		fake_component_save();
 		await tool.add_basemap({ url: XYZ_URL, attribution: 'Example Org', minzoom: 0, maxzoom: 18 });
 		const kept = JSON.parse(JSON.stringify(geolocation.current_value[0].sources));
 		assert.lengthOf(kept, 1, 'expected one source saved first');
 
+		tool.attach_legend();
+		tool.set_legend_title('Roman roads');
 		fake_component_save({ degraded: true });
 		const result = await tool.add_basemap({
 			url: 'https://other.example.org/{z}/{x}/{y}.png',
@@ -650,7 +756,417 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		assert.deepEqual(
 			geolocation.current_value[0].sources,
 			kept,
-			'expected the previous list back in the buffer',
+			'expected the previous list kept in the buffer',
+		);
+		assert.deepEqual(
+			geolocation.get_stored_entry(0).sources,
+			kept,
+			"expected the previous list back in core's model",
+		);
+		assert.lengthOf(
+			geolocation.data.changed_data,
+			1,
+			'expected the pending legend queued again: the degraded answer emptied the queue',
+		);
+	});
+
+	it("on a record with no stored value, a refused save leaves core's model empty", async function () {
+		geolocation.data.entries = [];
+		geolocation.current_value = [];
+		tool.attach_xyz_basemaps();
+		const sent = fake_component_save({ fail: true });
+
+		const result = await tool.add_basemap({
+			url: XYZ_URL,
+			attribution: 'Example Org',
+			minzoom: 0,
+			maxzoom: 18,
+		});
+		assert.isFalse(result.ok);
+		assert.equal(sent.length, 1, 'expected the save tried');
+		assert.deepEqual(geolocation.data.entries, [], "expected no entry left in core's model");
+		assert.isUndefined(geolocation.current_value[0], 'expected no buffer made for it');
+	});
+
+	it("a stored entry without an id (older data) is not doubled in core's model by a refused save", async function () {
+		const stored = { lib_data: geolocation.data.entries[0].lib_data };
+		geolocation.data.entries = [stored];
+		tool.attach_xyz_basemaps();
+		fake_component_save({ fail: true });
+
+		const result = await tool.add_basemap({
+			url: XYZ_URL,
+			attribution: 'Example Org',
+			minzoom: 0,
+			maxzoom: 18,
+		});
+		assert.isFalse(result.ok);
+		assert.lengthOf(geolocation.data.entries, 1, 'expected the one stored entry, not two');
+		assert.strictEqual(geolocation.data.entries[0], stored, 'expected the stored entry itself');
+	});
+
+	it('a legend emptied but not saved stays emptied when a layer is saved', async function () {
+		const saved = { title: 'Saved', groups: [] };
+		geolocation.data.entries[0].legend = saved;
+		geolocation.get_entry_buffer(0).legend = structuredClone(saved);
+		tool.attach_xyz_basemaps();
+		tool.attach_legend();
+		fake_component_save();
+
+		tool.set_legend_title('');
+		assert.notProperty(
+			geolocation.current_value[0],
+			'legend',
+			'expected the emptied legend pending',
+		);
+
+		assert.deepEqual(
+			await tool.add_basemap({ url: XYZ_URL, attribution: 'Example Org', minzoom: 0, maxzoom: 18 }),
+			{ ok: true },
+		);
+		assert.deepEqual(
+			geolocation.get_stored_entry(0).legend,
+			saved,
+			'expected the stored legend not saved over',
+		);
+		assert.notProperty(
+			geolocation.current_value[0],
+			'legend',
+			'expected the buffer still without a legend, not given the stored one back',
+		);
+	});
+
+	it("a refused layer save is not retried: core's unsaved sweep sends nothing and the stored layers stay", async function () {
+		tool.attach_xyz_basemaps();
+		const transport = real_transport();
+		try {
+			assert.isTrue(
+				(
+					await tool.add_basemap({
+						url: XYZ_URL,
+						attribution: 'Example Org',
+						minzoom: 0,
+						maxzoom: 18,
+					})
+				).ok,
+				'expected a layer stored first',
+			);
+			transport.refuse = true;
+			const refused = await tool.add_basemap({
+				url: 'https://other.example.org/{z}/{x}/{y}.png',
+				attribution: 'Other',
+				minzoom: 0,
+				maxzoom: 18,
+			});
+			assert.isFalse(refused.ok, 'expected the refusal answered');
+			assert.lengthOf(transport.requests, 2, 'expected the refused save sent');
+			assert.isNull(geolocation.failed_changed_data, "expected no retry kept in core's queue");
+			assert.deepEqual(geolocation.data.changed_data, [], 'expected nothing queued');
+			assert.isFalse(
+				geolocation.node.classList.contains('modified'),
+				'expected no unsaved line: nothing is left to save',
+			);
+			assert.notInclude(
+				get_unsaved_instances(),
+				geolocation,
+				'expected the record not marked unsaved: leaving it warns of nothing',
+			);
+
+			// what core sends when the user leaves the record (save_unsaved_components)
+			transport.refuse = false;
+			await geolocation.save();
+			assert.lengthOf(transport.requests, 2, 'expected nothing sent');
+			assert.deepEqual(
+				transport.server()[0].sources.map((source) => [source.id, source.url]),
+				[[101, XYZ_URL]],
+				'expected the stored layer, and only it',
+			);
+		} finally {
+			transport.restore();
+		}
+	});
+
+	it('on a record with no stored value, a refused layer save leaves nothing that would store an entry', async function () {
+		geolocation.data.entries = [];
+		geolocation.current_value = [];
+		tool.attach_xyz_basemaps();
+		const transport = real_transport({ refuse: true });
+		try {
+			const result = await tool.add_basemap({
+				url: XYZ_URL,
+				attribution: 'Example Org',
+				minzoom: 0,
+				maxzoom: 18,
+			});
+			assert.isFalse(result.ok);
+			assert.lengthOf(transport.requests, 1, 'expected the save sent');
+			transport.refuse = false;
+			await geolocation.save();
+			assert.lengthOf(transport.requests, 1, 'expected nothing sent when the record is left');
+			assert.deepEqual(transport.server(), [], 'expected no entry stored');
+		} finally {
+			transport.restore();
+		}
+	});
+
+	it('a layer deleted while another layer is on the wire waits its turn: both saved, the pending legend kept', async function () {
+		tool.attach_xyz_basemaps();
+		tool.attach_legend();
+		const first = real_transport();
+		try {
+			await tool.add_basemap({ url: XYZ_URL, attribution: 'Example Org', minzoom: 0, maxzoom: 18 });
+		} finally {
+			first.restore();
+		}
+
+		let release = null;
+		const hold = new Promise((resolve) => {
+			release = resolve;
+		});
+		const transport = real_transport({ hold });
+		try {
+			tool.set_legend_title('Roman roads');
+			const other = 'https://other.example.org/{z}/{x}/{y}.png';
+			const adding = tool.add_basemap({
+				url: other,
+				attribution: 'Other',
+				minzoom: 0,
+				maxzoom: 18,
+			});
+			assert.isTrue(
+				await until(() => transport.requests.length === 1),
+				'expected the add on the wire',
+			);
+			const deleting = delete_source(tool, 101);
+			release();
+			assert.deepEqual(await adding, { ok: true });
+			assert.deepEqual(await deleting, { ok: true });
+
+			assert.lengthOf(transport.requests, 2, 'expected the two saves, one after the other');
+			assert.deepEqual(
+				geolocation.get_stored_entry(0).sources.map((source) => source.url),
+				[other],
+				'expected the added layer stored and the deleted one gone',
+			);
+			assert.equal(
+				geolocation.current_value[0].legend?.title,
+				'Roman roads',
+				'expected the legend still pending',
+			);
+			assert.lengthOf(geolocation.data.changed_data, 1, 'expected it still queued');
+		} finally {
+			release();
+			transport.restore();
+		}
+	});
+
+	it('two layer saves waiting on the same save go one at a time, each answered by the server', async function () {
+		tool.attach_xyz_basemaps();
+		const first = real_transport();
+		try {
+			await tool.add_basemap({ url: XYZ_URL, attribution: 'Example Org', minzoom: 0, maxzoom: 18 });
+		} finally {
+			first.restore();
+		}
+
+		let release = null;
+		const hold = new Promise((resolve) => {
+			release = resolve;
+		});
+		const transport = real_transport({ hold });
+		try {
+			const other = 'https://other.example.org/{z}/{x}/{y}.png';
+			const third = 'https://third.example.org/{z}/{x}/{y}.png';
+			const adding = add_source(tool, { type: 'xyz', url: other, attribution: 'Other' });
+			assert.isTrue(
+				await until(() => transport.requests.length === 1),
+				'expected the first add on the wire',
+			);
+			const deleting = delete_source(tool, 101);
+			const adding_third = add_source(tool, { type: 'xyz', url: third, attribution: 'Third' });
+			release();
+			assert.deepEqual(await adding, { ok: true, id: 102 });
+			assert.deepEqual(await deleting, { ok: true });
+			assert.deepEqual(
+				await adding_third,
+				{ ok: true, id: 103 },
+				"expected the server's number: a call core queued is answered before the server",
+			);
+
+			const ids_sent = transport.requests.map((values) =>
+				values[0].sources.map((source) => source.id ?? null),
+			);
+			assert.deepEqual(
+				ids_sent,
+				[[101, null], [102], [102, null]],
+				'expected each save built on the answer of the one before',
+			);
+			assert.deepEqual(
+				transport.server()[0].sources.map((source) => [source.id, source.url]),
+				[
+					[102, other],
+					[103, third],
+				],
+			);
+			assert.isTrue(
+				geolocation.map.hasLayer(geolocation.source_layers['stored:103'].layer),
+				'expected the third layer switched on',
+			);
+			assert.isNull(geolocation.failed_changed_data, 'expected no retry kept');
+			assert.notInclude(get_unsaved_instances(), geolocation);
+		} finally {
+			release();
+			transport.restore();
+		}
+	});
+
+	it("a refused layer save leaves the user's pending edits unsaved: the record still warns, the next save sends them and not the layer", async function () {
+		tool.attach_xyz_basemaps();
+		tool.attach_legend();
+		const transport = real_transport({ refuse: true });
+		try {
+			tool.set_legend_title('Roman roads');
+			const result = await tool.add_basemap({
+				url: XYZ_URL,
+				attribution: 'Example Org',
+				minzoom: 0,
+				maxzoom: 18,
+			});
+			assert.isFalse(result.ok);
+			assert.isNull(
+				geolocation.failed_changed_data,
+				"expected the layer's save not kept for a retry",
+			);
+			assert.lengthOf(geolocation.data.changed_data, 1, 'expected the legend still queued');
+			assert.equal(geolocation.data.changed_data[0].value.legend?.title, 'Roman roads');
+			assert.include(
+				get_unsaved_instances(),
+				geolocation,
+				'expected the record still marked unsaved: leaving it warns',
+			);
+
+			// what core sends when the user leaves the record (save_unsaved_components)
+			transport.refuse = false;
+			await geolocation.save();
+			assert.lengthOf(transport.requests, 2);
+			assert.equal(transport.requests[1][0].legend?.title, 'Roman roads');
+			assert.deepEqual(
+				(transport.server()[0].sources || []).filter((source) => source.url === XYZ_URL),
+				[],
+				'expected the refused layer never stored',
+			);
+		} finally {
+			transport.restore();
+		}
+	});
+
+	it('a refused layer save leaves an earlier failed save of the user in the retry queue', async function () {
+		tool.attach_xyz_basemaps();
+		tool.attach_legend();
+		const transport = real_transport({ refuse: true });
+		try {
+			tool.set_legend_title('Roman roads');
+			// the map's own save button, refused
+			await geolocation.change_value({
+				changed_data: [geolocation.build_changed_data_item(0)],
+				refresh: false,
+			});
+			assert.lengthOf(geolocation.failed_changed_data, 1, 'expected the user save kept to retry');
+			const user_item = geolocation.failed_changed_data[0];
+
+			assert.isFalse(
+				(
+					await tool.add_basemap({
+						url: XYZ_URL,
+						attribution: 'Example Org',
+						minzoom: 0,
+						maxzoom: 18,
+					})
+				).ok,
+			);
+			assert.deepEqual(
+				geolocation.failed_changed_data,
+				[user_item],
+				"expected only the layer's save retired",
+			);
+			assert.include(
+				get_unsaved_instances(),
+				geolocation,
+				'expected the record still marked unsaved',
+			);
+
+			transport.refuse = false;
+			await geolocation.save();
+			assert.equal(transport.requests.at(-1)[0].legend?.title, 'Roman roads');
+			assert.deepEqual(
+				(transport.server()[0].sources || []).filter((source) => source.url === XYZ_URL),
+				[],
+				'expected the refused layer never stored',
+			);
+		} finally {
+			transport.restore();
+		}
+	});
+
+	// adding a layer is a save of its own: whatever else waits for the map's save button keeps waiting
+	it('a layer added while other edits wait saves only the layer; the edits stay pending, the next save sends them', async function () {
+		Object.assign(geolocation.data.entries[0], { lat: 40.4, lon: -3.7, zoom: 9 });
+		const stored_before = JSON.parse(JSON.stringify(geolocation.data.entries[0]));
+		tool.attach_xyz_basemaps();
+		tool.attach_legend();
+		const sent = fake_component_save();
+
+		geolocation.handle_coord_change(0, 'lat', 39.5);
+		tool.set_legend_title('Roman roads');
+		assert.lengthOf(
+			geolocation.data.changed_data,
+			1,
+			'expected the legend queued for the save button',
+		);
+
+		const result = await tool.add_basemap({
+			url: XYZ_URL,
+			attribution: 'Example Org',
+			minzoom: 0,
+			maxzoom: 18,
+		});
+		assert.deepEqual(result, { ok: true });
+		assert.equal(sent.length, 1, 'expected ONE save');
+		const { sources: sent_sources, ...sent_rest } = sent[0];
+		assert.deepEqual(
+			sent_rest,
+			stored_before,
+			'expected the stored entry sent as stored: no pending legend, the stored view',
+		);
+		assert.lengthOf(sent_sources, 1, 'expected the layer sent');
+
+		const buffer = geolocation.current_value[0];
+		assert.equal(
+			buffer.legend && buffer.legend.title,
+			'Roman roads',
+			'expected the legend still pending',
+		);
+		assert.equal(buffer.lat, 39.5, 'expected the view still pending');
+		assert.deepEqual(
+			buffer.sources.map((source) => source.id),
+			[101],
+			'expected the saved layer in the buffer with its number',
+		);
+		assert.isTrue(geolocation.is_data_changed, 'expected the component still dirty');
+		assert.lengthOf(geolocation.data.changed_data, 1, 'expected the pending edits queued again');
+
+		// the map's own save button: the waiting edits, and the layer under its number
+		await geolocation.change_value({
+			changed_data: [geolocation.build_changed_data_item(0)],
+			refresh: false,
+		});
+		assert.equal(sent.length, 2);
+		assert.equal(sent[1].legend.title, 'Roman roads');
+		assert.equal(sent[1].lat, 39.5);
+		assert.deepEqual(
+			sent[1].sources.map((source) => source.id),
+			[101],
+			'expected the layer sent numbered, so the server keeps its number',
 		);
 	});
 
