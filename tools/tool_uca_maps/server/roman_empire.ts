@@ -30,6 +30,14 @@ import { invalidOptions, sourceUnavailable } from './reasons.ts';
 /** v6's own result count for all three searches (10 result slots per panel). */
 const RESULT_LIMIT = 10;
 
+/** Pleiades' own citation and licence (pleiades.stoa.org/downloads: CC BY 3.0). */
+export const PLEIADES_ATTRIBUTION =
+	'Pleiades, R. Bagnall et al. (eds.), pleiades.stoa.org, CC BY 3.0';
+
+/** The Pelagios layers' maker and the atlas they are drawn from (`gazetteers/provision.ts`). */
+export const PELAGIOS_ATTRIBUTION =
+	'Roman Empire vector map, Klokan Technologies, from DARE (Johan Åhlfeldt), CC BY';
+
 type DareService = 'dare_search_modern' | 'dare_search_ancient';
 
 /** DARE's two name fields (modern / ancient place name) → core's service for each. */
@@ -336,7 +344,10 @@ export async function searchPleiades(ctx: ToolActionContext): Promise<ToolRespon
 	}
 
 	const text = await readGazetteerFile(path);
-	return ok({ results: matchPleiadesIndex(text, type, value) }, { requestId: toolRequestId(ctx) });
+	return ok(
+		{ results: matchPleiadesIndex(text, type, value), attribution: PLEIADES_ATTRIBUTION },
+		{ requestId: toolRequestId(ctx) },
+	);
 }
 
 /** `deps` scripts the site in tests; the action binds the real door. */
@@ -424,7 +435,7 @@ export async function searchPelagios(ctx: ToolActionContext): Promise<ToolRespon
 		results.push(...matchPelagiosFeatures(text, dataset, query, RESULT_LIMIT - results.length));
 	}
 
-	return ok({ results }, { requestId: toolRequestId(ctx) });
+	return ok({ results, attribution: PELAGIOS_ATTRIBUTION }, { requestId: toolRequestId(ctx) });
 }
 
 export async function searchDare(ctx: ToolActionContext): Promise<ToolResponse> {

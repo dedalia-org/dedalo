@@ -45,6 +45,9 @@ const PLEIADES_INDEX = JSON.stringify([
 	['Tarraco', '246343'],
 ]);
 
+/** Pleiades' citation and licence, as its downloads page asks (CC BY 3.0). */
+const PLEIADES_CREDIT = 'Pleiades, R. Bagnall et al. (eds.), pleiades.stoa.org, CC BY 3.0';
+
 const PELAGIOS_PLACES = JSON.stringify({
 	type: 'FeatureCollection',
 	features: [
@@ -331,16 +334,18 @@ describe('searchPleiades', () => {
 			store = null;
 		});
 
-		test('searches the index by name and by id', async () => {
+		test('searches the index by name and by id, with the credit CC BY asks for', async () => {
 			store = configuredStore({ 'pleiades.json': PLEIADES_INDEX });
 			expect(dataOf(await searchPleiades(searching({ type: 'name', value: 'eme' })))).toEqual({
 				results: [
 					{ name: 'Augusta Emerita', id: '256155' },
 					{ name: 'Emerita', id: '256155' },
 				],
+				attribution: PLEIADES_CREDIT,
 			});
 			expect(dataOf(await searchPleiades(searching({ type: 'id', value: '246343' })))).toEqual({
 				results: [{ name: 'Tarraco', id: '246343' }],
+				attribution: PLEIADES_CREDIT,
 			});
 		});
 
@@ -384,6 +389,15 @@ describe('searchPelagios against a configured store', () => {
 			await searchPelagios(searching('Baetica', ['roads_high', 'provinces'])),
 		);
 		expect(results.map(({ name }) => name)).toEqual(['Baetica']);
+	});
+
+	test("the answer carries the layers' credit", async () => {
+		const { attribution } = dataOf<{ attribution: string }>(
+			await searchPelagios(searching('Baetica', ['provinces'])),
+		);
+		expect(attribution).toBe(
+			'Roman Empire vector map, Klokan Technologies, from DARE (Johan Åhlfeldt), CC BY',
+		);
 	});
 });
 
