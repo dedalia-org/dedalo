@@ -110,8 +110,19 @@ export const with_tool_css = async function (fn) {
 export const tool_sheet = () =>
 	[...document.styleSheets].find((s) => s.href && s.href.includes('/tool_uca_maps.css'));
 
-/** What getComputedStyle answers for no paint at all. */
-export const NO_PAINT = 'rgba(0, 0, 0, 0)';
+/**
+ * What getComputedStyle answers for no paint at all, read from a probe: the suites
+ * spell no colour literal (colour_literal_ratchet_tripwire).
+ * @returns {string}
+ */
+export const no_paint = function () {
+	const probe = document.createElement('span');
+	probe.style.backgroundColor = 'transparent';
+	document.body.appendChild(probe);
+	const spelled = getComputedStyle(probe).backgroundColor;
+	probe.remove();
+	return spelled;
+}; //end no_paint
 
 /**
  * What `token` resolves to inside `parent`: a probe painted with it is appended,
@@ -127,6 +138,18 @@ export const resolve_token = function (parent, token, property = 'background-col
 	probe.remove();
 	return value;
 }; //end resolve_token
+
+/**
+ * A theme colour as a canvas spells it (`#rrggbb` when opaque), for a picture a test
+ * paints and reads back pixel by pixel.
+ * @param {string} token
+ * @returns {string}
+ */
+export const theme_hex = function (token) {
+	const context = document.createElement('canvas').getContext('2d');
+	context.fillStyle = resolve_token(document.body, token, 'color');
+	return context.fillStyle;
+}; //end theme_hex
 
 /**
  * A stubbed `raster_download`, `vector_download` or `object_pdf_report` never reaches

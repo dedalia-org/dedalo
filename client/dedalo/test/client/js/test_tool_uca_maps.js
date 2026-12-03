@@ -67,7 +67,7 @@ import {
 	api_refusal,
 	capture_download,
 	layer_by_uid,
-	NO_PAINT,
+	no_paint,
 	picked_colour,
 	release_staged_payload,
 	resolve_token,
@@ -3266,7 +3266,7 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 			const fill = resolve_token(tool.xyz_panel, '--tool_fill');
 			assert.notEqual(
 				fill,
-				NO_PAINT,
+				no_paint(),
 				'expected the generated tool fill to resolve, or the equality proves nothing',
 			);
 			assert.equal(
@@ -3332,11 +3332,20 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 			const buttons = dropdown.querySelectorAll('.uca-maps-roman-result-button');
 			assert.equal(buttons.length, 2, 'expected the two seeded suggestions');
 
-			const [fill, ink] = ['rgb(1, 2, 3)', 'rgb(4, 5, 6)'];
+			// two palette hues the tool never paints, unlike each other in both themes,
+			// and not on the active row until the tokens bring them
+			const fill = resolve_token(dropdown, '--color_purple');
+			const ink = resolve_token(dropdown, '--color_info', 'color');
+			assert.notEqual(fill, ink, 'expected a fill and an ink to tell apart');
+			// the row fades between colours: without the fade, no read lands mid-way
+			buttons[0].style.transition = 'none';
+			buttons[0].classList.add('is-active');
+			const before = getComputedStyle(buttons[0]);
+			assert.notEqual(before.backgroundColor, fill, 'expected the fill only from the token');
+			assert.notEqual(before.color, ink, 'expected the ink only from the token');
 			dropdown.style.setProperty('--tool_fill', fill);
 			dropdown.style.setProperty('--tool_on_fill', ink);
 			try {
-				buttons[0].classList.add('is-active');
 				const active = getComputedStyle(buttons[0]);
 				assert.equal(
 					active.backgroundColor,
@@ -3352,6 +3361,7 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 			} finally {
 				dropdown.style.removeProperty('--tool_fill');
 				dropdown.style.removeProperty('--tool_on_fill');
+				buttons[0].style.removeProperty('transition');
 			}
 		});
 	});
@@ -3927,7 +3937,7 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 			scope.remove();
 			assert.notEqual(
 				fill,
-				NO_PAINT,
+				no_paint(),
 				"expected main.css's generated tokens loaded, or this proves nothing",
 			);
 

@@ -29,11 +29,12 @@ import { attach_scale_bar, detach_scale_bar } from '../../../tools/tool_uca_maps
 import { is_toolbar_node } from '../../../tools/tool_uca_maps/js/toolbar.js';
 import {
 	api_error,
-	NO_PAINT,
+	no_paint,
 	one_pixel_png,
 	pick_file,
 	picked_colour,
 	resolve_token,
+	theme_hex,
 	tick,
 	toasts_during,
 	tool_sheet,
@@ -945,9 +946,10 @@ describe('TOOL_UCA_MAPS (live map: place and legend)', function () {
 		);
 
 		// a large JPEG: kept as a PNG that fits 36 px, its proportions kept
-		const red = '#c0392b';
+		const paint = theme_hex('--color_danger');
 		assert.isTrue(
-			(await tool.set_legend_symbol_icon(0, 0, await painted_file(400, 200, red, 'image/jpeg'))).ok,
+			(await tool.set_legend_symbol_icon(0, 0, await painted_file(400, 200, paint, 'image/jpeg')))
+				.ok,
 		);
 		const kept = tool.legend.groups[0].symbols[0].icon;
 		const image = new Image();
@@ -962,7 +964,7 @@ describe('TOOL_UCA_MAPS (live map: place and legend)', function () {
 		assert.isNotNull(await icon_pixel(kept, 18, 9), 'expected the picture drawn');
 
 		// a small image is not enlarged; an SVG is redrawn as a PNG too
-		assert.isTrue((await tool.set_legend_symbol_icon(0, 0, await painted_file(10, 12, red))).ok);
+		assert.isTrue((await tool.set_legend_symbol_icon(0, 0, await painted_file(10, 12, paint))).ok);
 		const small = new Image();
 		small.src = tool.legend.groups[0].symbols[0].icon;
 		await small.decode();
@@ -974,7 +976,7 @@ describe('TOOL_UCA_MAPS (live map: place and legend)', function () {
 
 		const svg = new File(
 			[
-				`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" fill="${red}"/></svg>`,
+				`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" fill="${paint}"/></svg>`,
 			],
 			'a.svg',
 			{ type: 'image/svg+xml' },
@@ -982,7 +984,7 @@ describe('TOOL_UCA_MAPS (live map: place and legend)', function () {
 		assert.isTrue((await tool.set_legend_symbol_icon(0, 0, svg)).ok, 'expected an SVG accepted');
 		assert.equal(
 			await icon_pixel(tool.legend.groups[0].symbols[0].icon, 12, 12),
-			red,
+			paint,
 			'expected the SVG kept as a PNG of the same picture',
 		);
 	});
@@ -1805,7 +1807,7 @@ describe('TOOL_UCA_MAPS (live map: place and legend)', function () {
 					node.classList.add('uca-test-hover');
 					assert.equal(
 						getComputedStyle(node).backgroundColor,
-						NO_PAINT,
+						no_paint(),
 						label + ': expected no fill under the pointer',
 					);
 				}
