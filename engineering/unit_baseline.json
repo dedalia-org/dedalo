@@ -8030,9 +8030,9 @@
 			"assertions": 109
 		},
 		"test/unit/tool_uca_maps_click_params.test.ts": {
-			"tests": 4,
+			"tests": 9,
 			"skipped": 0,
-			"assertions": 11
+			"assertions": 31
 		},
 		"test/unit/tool_uca_maps_core_limits.test.ts": {
 			"tests": 6,
@@ -8045,9 +8045,9 @@
 			"assertions": 6
 		},
 		"test/unit/tool_uca_maps_download_filename.test.ts": {
-			"tests": 16,
+			"tests": 17,
 			"skipped": 0,
-			"assertions": 29
+			"assertions": 37
 		},
 		"test/unit/tool_uca_maps_error_disclosure.test.ts": {
 			"tests": 7,
@@ -8065,14 +8065,14 @@
 			"assertions": 14
 		},
 		"test/unit/tool_uca_maps_gdal_offline.test.ts": {
-			"tests": 25,
+			"tests": 30,
 			"skipped": 5,
-			"assertions": 141
+			"assertions": 161
 		},
 		"test/unit/tool_uca_maps_get_capabilities.test.ts": {
-			"tests": 14,
+			"tests": 20,
 			"skipped": 0,
-			"assertions": 48
+			"assertions": 53
 		},
 		"test/unit/tool_uca_maps_get_catastro_parcel.test.ts": {
 			"tests": 14,
@@ -8092,17 +8092,17 @@
 		"test/unit/tool_uca_maps_get_wms_layers.test.ts": {
 			"tests": 7,
 			"skipped": 0,
-			"assertions": 28
+			"assertions": 38
 		},
 		"test/unit/tool_uca_maps_harvest_doors.test.ts": {
-			"tests": 18,
+			"tests": 27,
 			"skipped": 0,
-			"assertions": 59
+			"assertions": 111
 		},
 		"test/unit/tool_uca_maps_image_download.test.ts": {
-			"tests": 38,
+			"tests": 41,
 			"skipped": 9,
-			"assertions": 31
+			"assertions": 48
 		},
 		"test/unit/tool_uca_maps_image_overlay.test.ts": {
 			"tests": 13,
@@ -8110,14 +8110,14 @@
 			"assertions": 28
 		},
 		"test/unit/tool_uca_maps_object_pdf_report.test.ts": {
-			"tests": 27,
+			"tests": 42,
 			"skipped": 0,
-			"assertions": 2310
+			"assertions": 2405
 		},
 		"test/unit/tool_uca_maps_raster_download.test.ts": {
-			"tests": 25,
-			"skipped": 1,
-			"assertions": 78
+			"tests": 34,
+			"skipped": 3,
+			"assertions": 118
 		},
 		"test/unit/tool_uca_maps_register.test.ts": {
 			"tests": 6,
@@ -8130,9 +8130,9 @@
 			"assertions": 196
 		},
 		"test/unit/tool_uca_maps_roman_empire.test.ts": {
-			"tests": 21,
+			"tests": 50,
 			"skipped": 0,
-			"assertions": 54
+			"assertions": 190
 		},
 		"test/unit/tool_uca_maps_rotated_overlay.test.ts": {
 			"tests": 8,
@@ -8157,12 +8157,12 @@
 		"test/unit/tool_uca_maps_spawn_census.test.ts": {
 			"tests": 27,
 			"skipped": 0,
-			"assertions": 37
+			"assertions": 40
 		},
 		"test/unit/tool_uca_maps_upload_vector_layer.test.ts": {
 			"tests": 52,
 			"skipped": 9,
-			"assertions": 179
+			"assertions": 264
 		},
 		"test/unit/tool_uca_maps_vector_download.test.ts": {
 			"tests": 12,
@@ -8172,7 +8172,7 @@
 		"test/unit/tool_uca_maps_zip_inflated_size.test.ts": {
 			"tests": 9,
 			"skipped": 0,
-			"assertions": 51
+			"assertions": 65
 		},
 		"test/unit/tool_update_cache.test.ts": {
 			"tests": 11,
