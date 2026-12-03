@@ -3334,7 +3334,7 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 
 			// two palette hues the tool never paints, unlike each other in both themes,
 			// and not on the active row until the tokens bring them
-			const fill = resolve_token(dropdown, '--color_purple');
+			const fill = resolve_token(dropdown, '--color_danger');
 			const ink = resolve_token(dropdown, '--color_info', 'color');
 			assert.notEqual(fill, ink, 'expected a fill and an ink to tell apart');
 			// the row fades between colours: without the fade, no read lands mid-way
