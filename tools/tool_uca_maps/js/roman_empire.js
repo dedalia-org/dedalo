@@ -292,7 +292,7 @@ export const search_roman = async function (self, source, params) {
 
 		self._roman_results = results;
 		self._roman_source = source;
-		// DARE's credit; the two local gazetteers answer none
+		// each source's own credit, shown under its results
 		self._roman_attribution =
 			data && typeof data.attribution === 'string' ? data.attribution : null;
 
