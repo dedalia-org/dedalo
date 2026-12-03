@@ -60,8 +60,10 @@ Key behaviours to know:
 
 **Diagnostics.** `get_capabilities` probes `gdalinfo`, `ogr2ogr` and `gdal_translate` on `$PATH`
 (GDAL 3.2 at least: below it every action would fail on `-if`), core's resolved ImageMagick, the
-gazetteer store, and the `external_images_enabled` option. It never throws: a failed option read is
-logged and reported as off. The client greys out what the install cannot serve.
+gazetteer store, and the `external_images_enabled` option. A GDAL binary is reported by whether it
+works and its version number, ImageMagick by whether it works; never by path or full banner. It
+never throws: a failed option read is logged and reported as off. The client greys out what the
+install cannot serve.
 
 **Scratch and binaries** (`server/gdal.ts`). `withScratchDir` creates a `scratch_*` directory
 under `<media root>/<upload tmp subdir>/tool_uca_maps/` (the media volume, never the OS temp
