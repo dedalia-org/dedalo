@@ -19,9 +19,9 @@ import {
 	GAZETTEER_CONFIG_KEY,
 	gazetteerUnavailable,
 	PELAGIOS_DATASETS,
-	pelagiosDatasetPath,
-	pleiadesIndexPath,
-	readGazetteerFile,
+	PLEIADES_INDEX_FILE,
+	pelagiosDatasetFile,
+	readGazetteerParsed,
 	resolveGazetteerDir,
 } from './gazetteer_store.ts';
 import { askGeoService, geoData, geoParamAccepts } from './geo_call.ts';
@@ -64,10 +64,10 @@ export interface GazetteerResult {
  * Up to `limit` of what `toResult` makes of `items`, in order (null skips one).
  * The mapper stops at the limit: nothing past the last hit is read.
  */
-function collectUpTo(
-	items: readonly unknown[],
+function collectUpTo<T>(
+	items: readonly T[],
 	limit: number,
-	toResult: (item: unknown) => GazetteerResult | null,
+	toResult: (item: T) => GazetteerResult | null,
 ): GazetteerResult[] {
 	const results: GazetteerResult[] = [];
 	if (limit <= 0) {
@@ -91,17 +91,19 @@ function geometryTypeOf(feature: { geometry?: { type?: unknown } }): string | un
 	return typeof feature.geometry?.type === 'string' ? feature.geometry.type : undefined;
 }
 
+/** One usable entry of the Pleiades index. */
+export interface PleiadesEntry {
+	readonly name: string;
+	readonly id: string;
+	/** `name` lower-cased once, for the substring search. */
+	readonly lower: string;
+}
+
 /**
- * Pleiades index (v6 shape: a flat array of [name, id] pairs) → up to `limit`
- * hits. `type` 'name' is a case-insensitive substring search, 'id' an exact id
- * match: v6's own two radio options.
+ * Pleiades index (v6 shape: a flat array of [name, id] pairs) → its usable
+ * entries. A malformed index is an install fault, never zero results.
  */
-export function matchPleiadesIndex(
-	text: string,
-	type: 'name' | 'id',
-	value: string,
-	limit = RESULT_LIMIT,
-): GazetteerResult[] {
+export function parsePleiadesIndex(text: string): readonly PleiadesEntry[] {
 	let payload: unknown;
 	try {
 		payload = JSON.parse(text);
@@ -111,17 +113,33 @@ export function matchPleiadesIndex(
 	if (!Array.isArray(payload)) {
 		throw gazetteerUnavailable('The Pleiades index has an unexpected shape.');
 	}
-	const needle = value.toLowerCase();
-	return collectUpTo(payload, limit, (entry) => {
+	const entries: PleiadesEntry[] = [];
+	for (const entry of payload) {
 		if (!Array.isArray(entry) || entry.length < 2) {
-			return null;
+			continue;
 		}
 		const name = String(entry[0] ?? '');
 		const id = String(entry[1] ?? '');
-		if (name === '' || id === '') {
-			return null;
+		if (name !== '' && id !== '') {
+			entries.push(Object.freeze({ name, id, lower: name.toLowerCase() }));
 		}
-		const hit = type === 'id' ? id === value : name.toLowerCase().includes(needle);
+	}
+	return Object.freeze(entries);
+}
+
+/**
+ * The parsed index → up to `limit` hits. `type` 'name' is a case-insensitive
+ * substring search, 'id' an exact id match: v6's own two radio options.
+ */
+export function matchPleiadesIndex(
+	index: readonly PleiadesEntry[],
+	type: 'name' | 'id',
+	value: string,
+	limit = RESULT_LIMIT,
+): GazetteerResult[] {
+	const needle = value.toLowerCase();
+	return collectUpTo(index, limit, ({ name, id, lower }) => {
+		const hit = type === 'id' ? id === value : lower.includes(needle);
 		return hit ? { name, id } : null;
 	});
 }
@@ -143,31 +161,37 @@ function pelagiosNames(properties: Record<string, unknown>): {
 	return { label, searchable: [name, upper, modern, latin].filter((value) => value !== '') };
 }
 
+/** One named feature of a Pelagios layer. */
+export interface PelagiosEntry {
+	readonly label: string;
+	/** Every name it is found by, lower-cased once. */
+	readonly searchable: readonly string[];
+	readonly geometry_type: string | undefined;
+	readonly feature: unknown;
+}
+
 /**
- * One Pelagios dataset → up to `limit` hits whose name contains `query`. Every
- * match counts towards the shared limit, where v6 keeps one hit per dataset
- * (its `$exists` check compares the FILE name, not the feature).
+ * One Pelagios layer → its named features. A feature with no name is never a
+ * hit, so it is dropped here; an unreadable layer is an install fault.
  */
-export function matchPelagiosFeatures(
-	text: string,
-	dataset: string,
-	query: string,
-	limit = RESULT_LIMIT,
-): GazetteerResult[] {
+export function parsePelagiosLayer(text: string, dataset: string): readonly PelagiosEntry[] {
 	let payload: unknown;
 	try {
 		payload = JSON.parse(text);
 	} catch {
 		throw gazetteerUnavailable(`The "${dataset}" dataset is not readable.`);
 	}
-	const features = (payload as { features?: unknown }).features;
+	const features =
+		typeof payload === 'object' && payload !== null
+			? (payload as { features?: unknown }).features
+			: undefined;
 	if (!Array.isArray(features)) {
 		throw gazetteerUnavailable(`The "${dataset}" dataset has an unexpected shape.`);
 	}
-	const needle = query.toLowerCase();
-	return collectUpTo(features, limit, (feature) => {
+	const entries: PelagiosEntry[] = [];
+	for (const feature of features) {
 		if (typeof feature !== 'object' || feature === null) {
-			return null;
+			continue;
 		}
 		const typed = feature as { properties?: unknown; geometry?: { type?: unknown } };
 		const properties =
@@ -175,11 +199,37 @@ export function matchPelagiosFeatures(
 				? (typed.properties as Record<string, unknown>)
 				: {};
 		const { label, searchable } = pelagiosNames(properties);
-		if (!searchable.some((value) => value.toLowerCase().includes(needle))) {
-			return null;
+		if (searchable.length > 0) {
+			entries.push(
+				Object.freeze({
+					label,
+					searchable: Object.freeze(searchable.map((value) => value.toLowerCase())),
+					geometry_type: geometryTypeOf(typed),
+					feature,
+				}),
+			);
 		}
-		return { name: label, dataset, geometry_type: geometryTypeOf(typed), feature };
-	});
+	}
+	return Object.freeze(entries);
+}
+
+/**
+ * One parsed layer → up to `limit` hits whose name contains `query`. Every
+ * match counts towards the shared limit, where v6 keeps one hit per dataset
+ * (its `$exists` check compares the FILE name, not the feature).
+ */
+export function matchPelagiosFeatures(
+	entries: readonly PelagiosEntry[],
+	dataset: string,
+	query: string,
+	limit = RESULT_LIMIT,
+): GazetteerResult[] {
+	const needle = query.toLowerCase();
+	return collectUpTo(entries, limit, (entry) =>
+		entry.searchable.some((value) => value.includes(needle))
+			? { name: entry.label, dataset, geometry_type: entry.geometry_type, feature: entry.feature }
+			: null,
+	);
 }
 
 /** A DARE search: core's service for the name field, and the two filters. */
@@ -338,14 +388,12 @@ export async function searchPleiades(ctx: ToolActionContext): Promise<ToolRespon
 	const value = requireQuery(ctx.options.value, roman_min_query('pleiades', type));
 
 	const dir = await requireGazetteerDir();
-	const path = pleiadesIndexPath(dir);
-	if (path === null) {
+	const index = await readGazetteerParsed(dir, PLEIADES_INDEX_FILE, parsePleiadesIndex);
+	if (index === null) {
 		throw gazetteerUnavailable('The Pleiades index is missing from the gazetteer data directory.');
 	}
-
-	const text = await readGazetteerFile(path);
 	return ok(
-		{ results: matchPleiadesIndex(text, type, value), attribution: PLEIADES_ATTRIBUTION },
+		{ results: matchPleiadesIndex(index, type, value), attribution: PLEIADES_ATTRIBUTION },
 		{ requestId: toolRequestId(ctx) },
 	);
 }
@@ -425,14 +473,15 @@ export async function searchPelagios(ctx: ToolActionContext): Promise<ToolRespon
 		if (results.length >= RESULT_LIMIT) {
 			break;
 		}
-		const path = pelagiosDatasetPath(dir, dataset);
-		if (path === null) {
+		const file = pelagiosDatasetFile(dataset);
+		const entries =
+			file === null
+				? null
+				: await readGazetteerParsed(dir, file, (text) => parsePelagiosLayer(text, dataset));
+		if (entries === null) {
 			continue; // an absent layer is not an error: capabilities already said so
 		}
-		// parsed every time, as v6 did: a raw-text pre-filter misses the names a
-		// layer spells as JSON escapes (places_subsites)
-		const text = await readGazetteerFile(path);
-		results.push(...matchPelagiosFeatures(text, dataset, query, RESULT_LIMIT - results.length));
+		results.push(...matchPelagiosFeatures(entries, dataset, query, RESULT_LIMIT - results.length));
 	}
 
 	return ok({ results, attribution: PELAGIOS_ATTRIBUTION }, { requestId: toolRequestId(ctx) });

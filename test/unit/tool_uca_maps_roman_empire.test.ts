@@ -6,14 +6,26 @@
  */
 
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	mkdirSync,
+	mkdtempSync,
+	realpathSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	utimesSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fireSaveEvent } from '../../src/core/section_record/save_event.ts';
 import * as toolConfig from '../../src/core/tools/config.ts';
 import { roman_min_query } from '../../tools/tool_uca_maps/js/roman_min_query.js';
 import {
 	GAZETTEER_CONFIG_KEY,
+	PLEIADES_INDEX_FILE,
 	probeGazetteers,
+	readGazetteerParsed,
 } from '../../tools/tool_uca_maps/server/gazetteer_store.ts';
 import {
 	dareQuery,
@@ -22,10 +34,13 @@ import {
 	matchPelagiosFeatures,
 	matchPleiadesIndex,
 	parseDareResults,
+	parsePelagiosLayer,
+	parsePleiadesIndex,
 	searchDare,
 	searchPelagios,
 	searchPleiades,
 } from '../../tools/tool_uca_maps/server/roman_empire.ts';
+import * as utf8File from '../../tools/tool_uca_maps/server/utf8_file.ts';
 import {
 	contextOf,
 	dataOf,
@@ -77,31 +92,33 @@ const PELAGIOS_PROVINCES = JSON.stringify({
 });
 
 describe('matchPleiadesIndex', () => {
+	const PLEIADES = parsePleiadesIndex(PLEIADES_INDEX);
+
 	test('searches names case-insensitively, as substrings', () => {
-		expect(matchPleiadesIndex(PLEIADES_INDEX, 'name', 'gad')).toEqual([
+		expect(matchPleiadesIndex(PLEIADES, 'name', 'gad')).toEqual([
 			{ name: 'Gades', id: '256135' },
 			{ name: 'Gadir', id: '256135' },
 		]);
 	});
 
 	test('searches ids by exact match, never as a substring', () => {
-		expect(matchPleiadesIndex(PLEIADES_INDEX, 'id', '256155')).toEqual([
+		expect(matchPleiadesIndex(PLEIADES, 'id', '256155')).toEqual([
 			{ name: 'Augusta Emerita', id: '256155' },
 			{ name: 'Emerita', id: '256155' },
 		]);
-		expect(matchPleiadesIndex(PLEIADES_INDEX, 'id', '2561')).toEqual([]);
+		expect(matchPleiadesIndex(PLEIADES, 'id', '2561')).toEqual([]);
 	});
 
 	test('honours the result limit', () => {
-		expect(matchPleiadesIndex(PLEIADES_INDEX, 'name', 'a', 2)).toHaveLength(2);
+		expect(matchPleiadesIndex(PLEIADES, 'name', 'a', 2)).toHaveLength(2);
 	});
 
 	test('a malformed or non-array index is an install fault, not zero results', () => {
-		expect(() => matchPleiadesIndex('{not json', 'name', 'gad')).toThrow(/not readable/);
-		expect(() => matchPleiadesIndex('{"a":1}', 'name', 'gad')).toThrow(/unexpected shape/);
+		expect(() => parsePleiadesIndex('{not json')).toThrow(/not readable/);
+		expect(() => parsePleiadesIndex('{"a":1}')).toThrow(/unexpected shape/);
 		for (const text of ['{not json', '{"a":1}']) {
 			expectCode(
-				thrownBy(() => matchPleiadesIndex(text, 'name', 'gad')),
+				thrownBy(() => parsePleiadesIndex(text)),
 				'tool.dependency_unavailable',
 			);
 		}
@@ -109,8 +126,10 @@ describe('matchPleiadesIndex', () => {
 });
 
 describe('matchPelagiosFeatures', () => {
+	const PLACES = parsePelagiosLayer(PELAGIOS_PLACES, 'places_high');
+
 	test('matches the modern name and labels the hit with it', () => {
-		const [hit] = matchPelagiosFeatures(PELAGIOS_PLACES, 'places_high', 'trier');
+		const [hit] = matchPelagiosFeatures(PLACES, 'places_high', 'trier');
 		expect(hit?.name).toBe('Trier');
 		expect(hit?.dataset).toBe('places_high');
 		expect(hit?.geometry_type).toBe('Point');
@@ -118,34 +137,38 @@ describe('matchPelagiosFeatures', () => {
 	});
 
 	test('matches the ancient (latin) name too, still labelled by the modern one', () => {
-		const [hit] = matchPelagiosFeatures(PELAGIOS_PLACES, 'places_high', 'treverorum');
+		const [hit] = matchPelagiosFeatures(PLACES, 'places_high', 'treverorum');
 		expect(hit?.name).toBe('Trier');
 	});
 
 	test('matches the `name` property of the boundary layers', () => {
-		const [hit] = matchPelagiosFeatures(PELAGIOS_PROVINCES, 'provinces', 'baet');
+		const [hit] = matchPelagiosFeatures(
+			parsePelagiosLayer(PELAGIOS_PROVINCES, 'provinces'),
+			'provinces',
+			'baet',
+		);
 		expect(hit?.name).toBe('Baetica');
 	});
 
 	test('a feature with no name at all is skipped, never returned unnamed', () => {
-		expect(matchPelagiosFeatures(PELAGIOS_PLACES, 'places_high', '')).toHaveLength(2);
+		expect(matchPelagiosFeatures(PLACES, 'places_high', '')).toHaveLength(2);
 	});
 
 	test('DIVERGENCE FROM v6: several hits from the SAME dataset all count', () => {
 		// v6 keeps one hit per file (its `$exists` check compares the file
 		// name), so this search would answer with Trier alone
-		const hits = matchPelagiosFeatures(PELAGIOS_PLACES, 'places_high', 'augusta');
+		const hits = matchPelagiosFeatures(PLACES, 'places_high', 'augusta');
 		expect(hits.map((hit) => hit.name)).toEqual(['Trier', 'Mérida']);
 	});
 
 	test('an unreadable dataset is an install fault, not zero results', () => {
-		expect(() => matchPelagiosFeatures('{not json', 'places_high', 'x')).toThrow(/not readable/);
-		expect(() => matchPelagiosFeatures('{"type":"X"}', 'places_high', 'x')).toThrow(
-			/unexpected shape/,
-		);
-		for (const text of ['{not json', '{"type":"X"}']) {
+		expect(() => parsePelagiosLayer('{not json', 'places_high')).toThrow(/not readable/);
+		for (const text of ['{"type":"X"}', 'null', '7']) {
+			expect(() => parsePelagiosLayer(text, 'places_high')).toThrow(/unexpected shape/);
+		}
+		for (const text of ['{not json', '{"type":"X"}', 'null']) {
 			expectCode(
-				thrownBy(() => matchPelagiosFeatures(text, 'places_high', 'x')),
+				thrownBy(() => parsePelagiosLayer(text, 'places_high')),
 				'tool.dependency_unavailable',
 			);
 		}
@@ -430,6 +453,170 @@ describe('searchPelagios over a layer that escapes its names', () => {
 			),
 		);
 		expect(results.map(({ name }) => name)).toEqual(['Römische Siedlung']);
+	});
+});
+
+describe('gazetteer reads: each file parsed once per version on disk', () => {
+	let store: { dir: string; restore: () => void } | null = null;
+	let reads: { mock: { calls: unknown[] }; mockRestore: () => void } | null = null;
+	beforeEach(() => {
+		reads = spyOn(utf8File, 'readUtf8File');
+	});
+	afterEach(() => {
+		reads?.mockRestore();
+		reads = null;
+		store?.restore();
+		store = null;
+	});
+	const readCount = () => reads?.mock.calls.length;
+	const names = async (value: string) =>
+		dataOf<{ results: { name: string }[] }>(
+			await searchPleiades(contextOf({ type: 'name', value }, -1, { record: false })),
+		).results.map(({ name }) => name);
+	/** One fixed mtime, so a test can rewrite a file without moving it. */
+	const pinMtime = (path: string) => utimesSync(path, 1_700_000_000, 1_700_000_000);
+
+	test('an unchanged file is read once, however many searches ask', async () => {
+		store = configuredStore({ 'pleiades.json': PLEIADES_INDEX });
+		expect(await names('eme')).toEqual(['Augusta Emerita', 'Emerita']);
+		expect(await names('gad')).toEqual(['Gades', 'Gadir']);
+		expect(readCount()).toBe(1);
+	});
+
+	test('searches that arrive together share one read', async () => {
+		store = configuredStore({ 'pleiades.json': PLEIADES_INDEX });
+		await Promise.all([names('eme'), names('gad'), names('tarr')]);
+		expect(readCount()).toBe(1);
+	});
+
+	test('a new size is a new version, under the same mtime', async () => {
+		store = configuredStore({ 'pleiades.json': PLEIADES_INDEX });
+		const index = join(store.dir, 'pleiades.json');
+		pinMtime(index);
+		expect(await names('sagunt')).toEqual([]);
+		writeFileSync(index, JSON.stringify([['Saguntum', '265849']]));
+		pinMtime(index);
+		expect(await names('sagunt')).toEqual(['Saguntum']);
+		expect(readCount()).toBe(2);
+	});
+
+	test('a new mtime is a new version, at the same size', async () => {
+		store = configuredStore({ 'pleiades.json': JSON.stringify([['Saguntum', '265849']]) });
+		const index = join(store.dir, 'pleiades.json');
+		pinMtime(index);
+		expect(await names('sagunt')).toEqual(['Saguntum']);
+		const size = statSync(index).size;
+		writeFileSync(index, JSON.stringify([['Saguntun', '265849']]));
+		expect(statSync(index).size).toBe(size);
+		utimesSync(index, 1_700_000_100, 1_700_000_100);
+		expect(await names('sagunt')).toEqual(['Saguntun']);
+		expect(readCount()).toBe(2);
+	});
+
+	test('a tool-config write forgets every parsed file: the store may have moved', async () => {
+		store = configuredStore({ 'pleiades.json': PLEIADES_INDEX });
+		await names('eme');
+		await fireSaveEvent('test3');
+		await names('eme');
+		expect(readCount()).toBe(1);
+		for (const [sectionTipo, count] of [
+			['dd996', 2],
+			['dd1324', 3],
+		] as const) {
+			await fireSaveEvent(sectionTipo);
+			await names('eme');
+			expect(readCount()).toBe(count);
+		}
+	});
+
+	test('a failed parse is not kept: the next search reads the file again', async () => {
+		store = configuredStore({ 'pleiades.json': '{not json' });
+		for (const count of [1, 2]) {
+			expectCode(
+				await failureOf(
+					searchPleiades(contextOf({ type: 'name', value: 'eme' }, -1, { record: false })),
+				),
+				'tool.dependency_unavailable',
+			);
+			expect(readCount()).toBe(count);
+		}
+	});
+
+	test('a Pelagios layer is read once too', async () => {
+		store = configuredStore({ 'pelagios/provinces.geojson': PELAGIOS_PROVINCES });
+		for (const query of ['baet', 'tica']) {
+			const { results } = dataOf<{ results: { name: string }[] }>(
+				await searchPelagios(contextOf({ query, datasets: ['provinces'] }, -1, { record: false })),
+			);
+			expect(results.map(({ name }) => name)).toEqual(['Baetica']);
+		}
+		expect(readCount()).toBe(1);
+	});
+
+	test('layers searched together are each read once, each with its own names', async () => {
+		store = configuredStore({
+			'pelagios/places_high.geojson': PELAGIOS_PLACES,
+			'pelagios/provinces.geojson': PELAGIOS_PROVINCES,
+		});
+		for (const [query, found] of [
+			['emer', 'Mérida'],
+			['baet', 'Baetica'],
+		] as const) {
+			const { results } = dataOf<{ results: { name: string }[] }>(
+				await searchPelagios(
+					contextOf({ query, datasets: ['places_high', 'provinces'] }, -1, { record: false }),
+				),
+			);
+			expect(results.map(({ name }) => name)).toEqual([found]);
+		}
+		expect(readCount()).toBe(2);
+	});
+
+	test('two store names that resolve to one file keep their own parse', async () => {
+		store = configuredStore({ 'pelagios/provinces.geojson': PELAGIOS_PROVINCES });
+		symlinkSync(join(store.dir, 'pelagios/provinces.geojson'), join(store.dir, 'pleiades.json'));
+		const { results } = dataOf<{ results: { name: string }[] }>(
+			await searchPelagios(
+				contextOf({ query: 'baet', datasets: ['provinces'] }, -1, { record: false }),
+			),
+		);
+		expect(results.map(({ name }) => name)).toEqual(['Baetica']);
+		// the layer is no index: the install fault, never a crash on the layer's entries
+		const error = await failureOf(
+			searchPleiades(contextOf({ type: 'name', value: 'baet' }, -1, { record: false })),
+		);
+		expectCode(error, 'tool.dependency_unavailable');
+		expect(error.message).toMatch(/unexpected shape/);
+	});
+
+	test('a parsed file is shared: never parsed again while it is unchanged', async () => {
+		store = configuredStore({ 'pleiades.json': PLEIADES_INDEX });
+		let parses = 0;
+		const parse = (text: string) => {
+			parses++;
+			return parsePleiadesIndex(text);
+		};
+		const first = await readGazetteerParsed(store.dir, PLEIADES_INDEX_FILE, parse);
+		expect(await readGazetteerParsed(store.dir, PLEIADES_INDEX_FILE, parse)).toBe(first);
+		expect(parses).toBe(1);
+	});
+
+	test('a store that moved keeps one entry per file: going back reads it again', async () => {
+		const dirs = [0, 1].map(() => realpathSync(mkdtempSync(join(tmpdir(), 'uca_roman_moved_'))));
+		try {
+			for (const dir of dirs) writeFileSync(join(dir, PLEIADES_INDEX_FILE), PLEIADES_INDEX);
+			let parses = 0;
+			const parse = (text: string) => {
+				parses++;
+				return parsePleiadesIndex(text);
+			};
+			for (const dir of [dirs[0], dirs[1], dirs[0]] as string[]) {
+				await readGazetteerParsed(dir, PLEIADES_INDEX_FILE, parse);
+			}
+			expect(parses).toBe(3);
+		} finally {
+			for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
 
