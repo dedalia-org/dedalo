@@ -9,14 +9,19 @@
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { basename, isAbsolute, resolve, sep } from 'node:path';
 import { DedaloError } from '../../../src/core/errors/index.ts';
+import { createDataCache } from '../../../src/core/ontology/cache_factory.ts';
 import { getToolConfigValue } from '../../../src/core/tools/config.ts';
+import {
+	TOOLS_CONFIG_SECTION_TIPO,
+	TOOLS_REGISTER_SECTION_TIPO,
+} from '../../../src/core/tools/ontology_map.ts';
 import { readUtf8File } from './utf8_file.ts';
 
 /** The tool-config option naming the directory that holds the data files. */
 export const GAZETTEER_CONFIG_KEY = 'gazetteer_data_path';
 
 /** v6: `services/pleiades/pleiades.json` — a flat array of [name, id] pairs. */
-const PLEIADES_INDEX_FILE = 'pleiades.json';
+export const PLEIADES_INDEX_FILE = 'pleiades.json';
 
 /**
  * The twelve layers v6 offers as checkboxes (`special_tools_roman_empire.js`
@@ -57,6 +62,54 @@ export async function readGazetteerFile(path: string): Promise<string> {
 		throw gazetteerUnavailable(`The gazetteer file ${basename(path)} is not UTF-8.`);
 	}
 	return text;
+}
+
+/** One store file's parse, and the version of the file it was parsed from. */
+interface ParsedFile {
+	path: string;
+	mtimeMs: number;
+	size: number;
+	parsed: Promise<unknown>;
+}
+
+/**
+ * Parsed store files by their name in the store: at most one entry per listed file,
+ * whatever path it resolves to. The data depends on neither user nor language; a
+ * tool-config write empties it (the store may have moved).
+ */
+const parsedFiles = createDataCache<string, ParsedFile>((cache, sectionTipo) => {
+	if (sectionTipo === TOOLS_CONFIG_SECTION_TIPO || sectionTipo === TOOLS_REGISTER_SECTION_TIPO) {
+		cache.clear();
+	}
+});
+
+/**
+ * Store file `name` (`PLEIADES_INDEX_FILE` or a `pelagiosDatasetFile`) through
+ * `parse`, or null when the store lacks it. Parsed once per version on disk (its
+ * path, mtime and size); a failed parse is not kept.
+ */
+export async function readGazetteerParsed<T>(
+	dir: string,
+	name: string,
+	parse: (text: string) => T,
+): Promise<T | null> {
+	const path = gazetteerFilePath(dir, name);
+	if (path === null) {
+		return null;
+	}
+	const { mtimeMs, size } = await Bun.file(path).stat();
+	const hit = parsedFiles.get(name);
+	if (hit !== undefined && hit.path === path && hit.mtimeMs === mtimeMs && hit.size === size) {
+		return hit.parsed as Promise<T>;
+	}
+	const parsed = readGazetteerFile(path).then(parse);
+	parsedFiles.set(name, { path, mtimeMs, size, parsed });
+	parsed.catch(() => {
+		if (parsedFiles.get(name)?.parsed === parsed) {
+			parsedFiles.delete(name);
+		}
+	});
+	return parsed;
 }
 
 /**
@@ -102,12 +155,15 @@ export function pleiadesIndexPath(dir: string): string | null {
 	return gazetteerFilePath(dir, PLEIADES_INDEX_FILE);
 }
 
+/** One Pelagios dataset's name in the store, or null when it is not on the list. */
+export function pelagiosDatasetFile(dataset: string): string | null {
+	return PELAGIOS_DATASETS.includes(dataset) ? `${PELAGIOS_SUBDIR}/${dataset}.geojson` : null;
+}
+
 /** Path of one Pelagios dataset inside `dir`, or null if absent/unknown. */
 export function pelagiosDatasetPath(dir: string, dataset: string): string | null {
-	if (!PELAGIOS_DATASETS.includes(dataset)) {
-		return null;
-	}
-	return gazetteerFilePath(dir, `${PELAGIOS_SUBDIR}/${dataset}.geojson`);
+	const file = pelagiosDatasetFile(dataset);
+	return file === null ? null : gazetteerFilePath(dir, file);
 }
 
 /** What `get_capabilities` reports about the local gazetteer store. */
