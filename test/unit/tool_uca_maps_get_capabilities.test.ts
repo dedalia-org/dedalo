@@ -11,6 +11,8 @@ import {
 	gdalCapability,
 	probeCapabilities,
 	probeOnPath,
+	reportedBinary,
+	versionNumber,
 } from '../../tools/tool_uca_maps/server/capabilities.ts';
 import * as externalImage from '../../tools/tool_uca_maps/server/external_image.ts';
 import { contextOf, dataOf, loadAction } from './fixtures/tool_uca_maps/helpers.ts';
@@ -64,21 +66,19 @@ describe('tool_uca_maps get_capabilities — handler contract', () => {
 			['ogr2ogr', 'ogr2ogr'],
 			['gdalTranslate', 'gdal_translate'],
 		] as const) {
-			expect(data[key]).toEqual(gdalCapability(await probeOnPath(name, ['--version'])));
+			expect(data[key]).toEqual(
+				reportedBinary(gdalCapability(await probeOnPath(name, ['--version']))),
+			);
 		}
 		for (const key of ['gdal', 'ogr2ogr', 'gdalTranslate'] as const) {
-			const binary = data[key] as { available: unknown; path: unknown; version: unknown };
-			expect(Object.keys(binary).sort()).toEqual(['available', 'path', 'version']);
+			const binary = data[key] as { available: unknown; version: unknown };
+			expect(Object.keys(binary).sort()).toEqual(['available', 'version']);
 			expect(typeof binary.available).toBe('boolean');
-			expect(binary.path === null || typeof binary.path === 'string').toBe(true);
-			expect(binary.version === null || typeof binary.version === 'string').toBe(true);
+			expect(binary.version === null || /^\d+(\.\d+)+$/.test(String(binary.version))).toBe(true);
 		}
 
-		const imagemagick = data.imagemagick as { available: unknown; path: unknown };
-		expect(Object.keys(imagemagick).sort()).toEqual(['available', 'path']);
-		expect(imagemagick.available).toBe(imagemagick.path !== null);
-		// the predicate the conversions gate on (`resolveMagickBinary`)
-		expect(imagemagick.available).toBe(identifyAvailable());
+		// the predicate the conversions gate on (`resolveMagickBinary`), and nothing else
+		expect(data.imagemagick).toEqual({ available: identifyAvailable() });
 
 		// importing an object's linked images is on unless an install turns it
 		// off, and the suite never does
@@ -126,6 +126,35 @@ describe('tool_uca_maps get_capabilities — handler contract', () => {
 			for (const spy of spies) spy.mockRestore();
 		}
 		expect(lines.filter((line) => line.startsWith('[tool_uca_maps]'))).toHaveLength(1);
+	});
+});
+
+describe('tool_uca_maps get_capabilities — what reaches the browser', () => {
+	test.each([
+		['GDAL 3.6.2, released 2023/01/02', '3.6.2'],
+		['GDAL 3.13.0dev-1a2b3c, released 2026/05/01', '3.13.0'],
+		['GDAL 3.2, released 2020/11/02', '3.2'],
+		['no version here', null],
+		[null, null],
+	] as const)('the banner %p names version %p', (banner, version) => {
+		expect(versionNumber(banner)).toBe(version);
+	});
+
+	test('a binary is reported by availability and version number, never path or banner', async () => {
+		const capabilities = await probeCapabilities({
+			probe: async () => ({
+				available: true,
+				path: '/opt/uca_maps_probe/bin/gdalinfo',
+				version: 'GDAL 3.13.2 "Uca", released 2026/09/01',
+			}),
+			externalImagesOn: async () => true,
+		});
+		for (const key of ['gdal', 'ogr2ogr', 'gdalTranslate'] as const) {
+			expect(capabilities[key]).toEqual({ available: true, version: '3.13.2' });
+		}
+		const wire = JSON.stringify(capabilities);
+		expect(wire).not.toContain('/opt/uca_maps_probe');
+		expect(wire).not.toContain('released');
 	});
 });
 

@@ -7,7 +7,7 @@
  */
 
 import { DedaloError, logError, ok, toDedaloError } from '../../../src/core/errors/index.ts';
-import { identifyAvailable, resolveIdentify } from '../../../src/core/media/engine/binaries.ts';
+import { identifyAvailable } from '../../../src/core/media/engine/binaries.ts';
 import { runBinary } from '../../../src/core/media/engine/spawn.ts';
 import {
 	type ToolActionContext,
@@ -17,7 +17,8 @@ import {
 import { externalImagesEnabled } from './external_image.ts';
 import { type GazetteerCapability, probeGazetteers } from './gazetteer_store.ts';
 
-/** One external binary's availability, resolved path and self-reported version. */
+/** One external binary's availability, resolved path and self-reported version: what
+ * `gdal.ts` resolves through, never sent to the browser as is. */
 export interface BinaryCapability {
 	available: boolean;
 	path: string | null;
@@ -76,16 +77,36 @@ export function gdalCapability(probe: BinaryCapability): BinaryCapability {
 	return { ...probe, available: probe.available && meetsGdalMinVersion(probe.version) };
 }
 
+/**
+ * A binary as `get_capabilities` reports it to any reader of the record: whether it
+ * works and its version number. Its path and full banner describe the server, not
+ * what the tool can do, so they stay on it.
+ */
+export interface ReportedBinary {
+	available: boolean;
+	version: string | null;
+}
+
+/** The version number a banner names ("GDAL 3.6.2, released 2023/01/02" → "3.6.2"). */
+export function versionNumber(banner: string | null): string | null {
+	return /\d+(?:\.\d+)+/.exec(banner ?? '')?.[0] ?? null;
+}
+
+/** A probe as the browser sees it. */
+export function reportedBinary(probe: BinaryCapability): ReportedBinary {
+	return { available: probe.available, version: versionNumber(probe.version) };
+}
+
 /** The capabilities `get_capabilities` reports. */
 export interface UcaMapsCapabilities {
 	/** `gdalinfo` — raster probing, and the GDAL version every driver shares. */
-	gdal: BinaryCapability;
+	gdal: ReportedBinary;
 	/** `ogr2ogr` — vector format conversion (SHP/KML downloads, vector uploads). */
-	ogr2ogr: BinaryCapability;
+	ogr2ogr: ReportedBinary;
 	/** `gdal_translate` — raster conversion (GeoTIFF export, image download). */
-	gdalTranslate: BinaryCapability;
+	gdalTranslate: ReportedBinary;
 	/** Core-resolved ImageMagick (the map image as jpg/gif/webp). */
-	imagemagick: { available: boolean; path: string | null };
+	imagemagick: { available: boolean };
 	/** The local gazetteer store: a data directory an install configures, not a
 	 * binary (`gazetteer_store.ts`). The client greys out what it cannot serve. */
 	gazetteers: GazetteerCapability;
@@ -122,19 +143,18 @@ async function externalImagesOrOff(read: () => Promise<boolean>): Promise<boolea
 export async function probeCapabilities(deps: CapabilitiesDeps = {}): Promise<UcaMapsCapabilities> {
 	const probe = deps.probe ?? probeOnPath;
 	const [gdal, ogr2ogr, gdalTranslate, gazetteers, externalImages] = await Promise.all([
-		probe('gdalinfo', ['--version']).then(gdalCapability),
-		probe('ogr2ogr', ['--version']).then(gdalCapability),
-		probe('gdal_translate', ['--version']).then(gdalCapability),
+		probe('gdalinfo', ['--version']).then(gdalCapability).then(reportedBinary),
+		probe('ogr2ogr', ['--version']).then(gdalCapability).then(reportedBinary),
+		probe('gdal_translate', ['--version']).then(gdalCapability).then(reportedBinary),
 		probeGazetteers(),
 		externalImagesOrOff(deps.externalImagesOn ?? externalImagesEnabled),
 	]);
-	// the predicate `resolveMagickBinary` gates on, so the two never disagree
-	const available = identifyAvailable();
 	return {
 		gdal,
 		ogr2ogr,
 		gdalTranslate,
-		imagemagick: { available, path: available ? (resolveIdentify()[0] ?? null) : null },
+		// the predicate `resolveMagickBinary` gates on, so the two never disagree
+		imagemagick: { available: identifyAvailable() },
 		gazetteers,
 		externalImages,
 	};
