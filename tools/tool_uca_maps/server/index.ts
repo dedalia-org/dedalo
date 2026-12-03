@@ -72,13 +72,16 @@ export const tool: ToolServerModule = {
 			minLevel: 1,
 			handler: uploadVectorLayer,
 		},
+		// readOnly though it writes on the media volume: a `scratch_*` dir (gdal.ts
+		// `withScratchDir`) that the same call removes, never a record's media file
 		get_image_overlay: {
 			permission: 'record_tipo',
 			minLevel: 1,
 			readOnly: true,
 			handler: getImageOverlay,
 		},
-		// options name the IMAGE record, as get_image_overlay's do
+		// options name the IMAGE record, and its scratch dir is readOnly's exception,
+		// as get_image_overlay's are
 		image_download: {
 			permission: 'record_tipo',
 			minLevel: 1,
