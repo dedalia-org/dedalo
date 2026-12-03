@@ -31,8 +31,9 @@ Key behaviours to know:
   image ingest and is gated at write level.
 - **Nothing is saved on pan, zoom or a drawing gesture.** A gesture marks the component dirty and the
   component's save button commits it. Adding or deleting an XYZ/WMS layer is itself the commit
-  ("Add and save"): the tile proxy can only serve a source the server has numbered, and that save
-  sends the whole entry buffer, pending drawings included.
+  ("Add and save"): the tile proxy can only serve a source the server has numbered. That save
+  sends the stored entry with only its `sources` changed; the other edits pending in the buffer
+  (view, drawings, legend) stay pending.
 - **User layers and the legend live in the record**, as the geolocation entry's `sources` and
   `legend`, and the component draws them through core's tile proxy. A WMS layer's opacity is a
   session setting: the stored source schema is closed (`id, type, url, params, attribution`,

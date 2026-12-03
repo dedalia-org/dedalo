@@ -52,11 +52,11 @@ take the bar off: the map goes back to how it was, with the component's own base
 
 The map tool works best with the map in full screen (the map component's own full-screen button).
 
-!!! warning "Most changes wait for the map's save button"
-    Drawing, styling, uploading, editing the legend or moving the map mark it as changed; only
-    the map component's own **save** button writes them to the record, and leaving the record
-    without saving loses them. The exception is adding or deleting an XYZ basemap or a WMS
-    layer: that saves the map at once, together with any change still pending on it.
+!!! warning "Most changes are saved with the map, not one by one"
+    Drawing, styling, uploading, editing the legend or moving the map mark it as changed (an
+    orange line along its top edge). They stay pending until the map is saved: with the map
+    component's own **save** button, or by Dédalo itself when you leave the field or the record.
+    Adding or deleting an XYZ basemap or a WMS layer saves the layer at once, and only the layer.
 
 ## Using it, button by button
 

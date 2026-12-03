@@ -918,6 +918,17 @@ else {
 			},
 		},
 
+		'tools/tool_uca_maps/js/map_sources.js :: save_sources': {
+			doors: {
+				'.change_value(': {
+					verdict: 'lossless',
+					readVerified: true,
+					reason:
+						'sends a structuredClone of the STORED geolocation entry with only `sources` replaced (the one XYZ/WMS source the user added or removed in the panel), as one update atom carrying the stored id: every other stored key goes back as stored, and the edits pending in the buffer (view, drawings, legend) are not sent — they wait for the component’s save button. It waits until no save of the component runs or is queued, and calls change_value with no await after that check, so the stored entry it reads is the one the last save left. A refused or degraded save puts the stored entry back in core’s model and retires the refused item from core’s retry queue and unsaved mark, so nothing of it is sent later (client gates in test_tool_uca_maps_layers.js: the waits, the refusals and the unsaved marks through core’s own save with only the transport stubbed; what a layer save sends and the degraded answer, against a stand-in of change_value).',
+				},
+			},
+		},
+
 		// --- OPERATOR-VALUE (not a write-back) --------------------------------
 		'tools/tool_cataloging/js/tool_cataloging.js :: tool_cataloging.prototype.init': {
 			doors: {
@@ -976,15 +987,6 @@ else {
 					},
 				},
 			},
-		'tools/tool_uca_maps/js/map_sources.js :: save_sources': {
-			doors: {
-				'.change_value(': {
-					verdict: 'operator-value',
-					reason:
-						'adds or removes the one XYZ/WMS source the user chose in the panel, on a copy of the entry’s `sources` list; the rest of the geolocation entry is the component’s own buffer, sent through build_changed_data_item as its save button would. Nothing stored is transformed, and a refused save puts the previous list back.',
-				},
-			},
-		},
 		'tools/tool_import_files/server/index.ts :: setComponentsData': {
 			doors: {
 				saveComponentData: {
