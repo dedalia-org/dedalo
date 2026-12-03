@@ -185,8 +185,9 @@ the internal DNS. The XML goes back raw and `js/wms_services.js` parses it with 
 
 The tool ships no gazetteer data: the install points the `gazetteer_data_path` option at a directory
 it owns, and `tools/tool_uca_maps/gazetteers/provision.ts` fills it (ops tooling, never on a request
-path). The Pleiades index is built from Pleiades' own dumps; the Pelagios layers are copied from a
-checkout of the previous version of the tool. Dataset names from the browser are checked against
+path). The Pleiades index is built from Pleiades' own dumps; the Pelagios layers are Klokan
+Technologies' Roman Empire vector map data, fetched from a pinned commit of its repository and
+refused unless each file matches its sha256. Dataset names from the browser are checked against
 the closed list and every resolved file is prefix-checked against the store.
 
 ### Client
