@@ -83,6 +83,8 @@ const EXPECTED_EXCLUSIONS = [
 	'!**/rewrite',
 	'!**/.superpowers',
 	'!**/.test-tmp',
+	// `.tmp_*` developer scratch (gitignored, never on a clone).
+	'!**/.tmp_*',
 	'!**/docs',
 	// Frozen fixture bytes — reformatting one is a wire-contract edit.
 	'!**/test/parity/fixtures/**/*.response.json',
