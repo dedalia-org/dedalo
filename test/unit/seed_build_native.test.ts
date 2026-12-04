@@ -29,8 +29,7 @@ import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { isDedaloError } from '../../src/core/errors/index.ts';
 import { SEED_MANIFEST_PATH } from '../../src/core/install/paths.ts';
-import { resolvePgBinary } from '../../src/core/install/pg_bin.ts';
-import { connArgs, type DbConnDescriptor, pgClientEnv } from '../../src/core/install/pg_exec.ts';
+import type { DbConnDescriptor } from '../../src/core/install/pg_exec.ts';
 import {
 	buildInstallVersion,
 	childEnv,
@@ -54,6 +53,7 @@ import {
 } from '../../src/core/install/seed_sources.ts';
 import { sweepOrphanScratchDatabases } from '../helpers/scratch_database.ts';
 import { assertSeedContract, column, restoreSeedRaw } from '../helpers/seed_contract.ts';
+import { holdSeedBuildLock } from '../helpers/seed_lock_holder.ts';
 
 const CHECK_PREFIX = 'dedalo_seedcheck_';
 const CHECK_DB = `${CHECK_PREFIX}${process.pid}`;
@@ -158,16 +158,8 @@ describe('seed compiler — repo sources → a seed that installs', () => {
 
 describe('seed compiler — one compile per cluster', () => {
 	test('a held advisory lock refuses a second compile, and nothing is written', async () => {
-		const holder = Bun.spawn(
-			[resolvePgBinary('psql'), '--dbname=postgres', ...connArgs(admin), '-X', '-q', '-tA'],
-			{ stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: pgClientEnv(admin) },
-		);
-		holder.stdin.write("SELECT pg_try_advisory_lock(hashtext('dedalo_seed_build'));\n");
-		await holder.stdin.flush();
-		const reader = holder.stdout.getReader();
-		const { value } = await reader.read();
-		reader.releaseLock();
-		expect(new TextDecoder().decode(value).trim()).toBe('t');
+		const holder = await holdSeedBuildLock(admin, 'try');
+		expect(holder.answer).toBe('t');
 		try {
 			const refusedOut = join(workDir, 'refused.pgsql.gz');
 			const refusal = await buildInstallVersion({ conn: admin, outFile: refusedOut }).then(
@@ -185,8 +177,7 @@ describe('seed compiler — one compile per cluster', () => {
 			});
 			expect(existsSync(refusedOut)).toBe(false);
 		} finally {
-			holder.stdin.end();
-			await holder.exited;
+			await holder.release();
 		}
 	});
 });

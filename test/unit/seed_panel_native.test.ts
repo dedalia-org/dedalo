@@ -17,9 +17,8 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { projectRoot } from '../../src/config/env.ts';
 import { copyLocalRelease } from '../../src/core/install/ontology_release_pull.ts';
-import { resolvePgBinary } from '../../src/core/install/pg_bin.ts';
-import { connArgs, connFromConfig, pgClientEnv } from '../../src/core/install/pg_exec.ts';
-import { buildInstallVersion, SEED_BUILD_LOCK_KEY } from '../../src/core/install/seed_build.ts';
+import { connFromConfig } from '../../src/core/install/pg_exec.ts';
+import { buildInstallVersion } from '../../src/core/install/seed_build.ts';
 import { seedSourceDigests } from '../../src/core/install/seed_manifest.ts';
 import {
 	type PreflightDeps,
@@ -33,6 +32,7 @@ import {
 import { ONTOLOGY_RELEASE_DIR } from '../../src/core/install/seed_sources.ts';
 import type { ManifestResult } from '../../src/core/ontology/ontology_manifest.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../../src/core/update/version.ts';
+import { holdSeedBuildLock } from '../helpers/seed_lock_holder.ts';
 
 const roots: string[] = [];
 afterEach(() => {
@@ -266,16 +266,7 @@ describe('pruneOlderBuilds', () => {
 
 describe('buildInstallVersion — the release is prepared only under the cluster lock', () => {
 	test('lock held elsewhere → refused before prepareRelease runs; nothing written', async () => {
-		const conn = connFromConfig();
-		const holder = Bun.spawn(
-			[resolvePgBinary('psql'), '--dbname=postgres', ...connArgs(conn), '-X', '-w', '-q', '-tA'],
-			{ stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: pgClientEnv(conn) },
-		);
-		holder.stdin.write(`SELECT pg_advisory_lock(hashtext('${SEED_BUILD_LOCK_KEY}'));\n`);
-		await holder.stdin.flush();
-		const reader = holder.stdout.getReader();
-		await reader.read(); // the lock is held once psql answers
-		reader.releaseLock();
+		const holder = await holdSeedBuildLock(connFromConfig(), 'wait');
 		const out = join(scratch(), 'seed.pgsql.gz');
 		let prepared = 0;
 		let promoted = 0;
@@ -296,29 +287,15 @@ describe('buildInstallVersion — the release is prepared only under the cluster
 			expect(promoted).toBe(0);
 			expect(() => readFileSync(out)).toThrow();
 		} finally {
-			holder.stdin.end();
-			await holder.exited;
+			await holder.release();
 		}
 	});
 });
 
 describe('the stop signal and the lock probe, on the real cluster', () => {
-	/** A psql session holding the seed build lock until `release()`. */
+	/** A session holding the seed build lock until `release()` (bounded: seed_lock_holder). */
 	async function holdLock(): Promise<() => Promise<void>> {
-		const conn = connFromConfig();
-		const holder = Bun.spawn(
-			[resolvePgBinary('psql'), '--dbname=postgres', ...connArgs(conn), '-X', '-w', '-q', '-tA'],
-			{ stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: pgClientEnv(conn) },
-		);
-		holder.stdin.write(`SELECT pg_advisory_lock(hashtext('${SEED_BUILD_LOCK_KEY}'));\n`);
-		await holder.stdin.flush();
-		const reader = holder.stdout.getReader();
-		await reader.read();
-		reader.releaseLock();
-		return async () => {
-			holder.stdin.end();
-			await holder.exited;
-		};
+		return (await holdSeedBuildLock(connFromConfig(), 'wait')).release;
 	}
 
 	const lockRow = async () =>

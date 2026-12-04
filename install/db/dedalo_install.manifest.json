@@ -3,8 +3,8 @@
 	"engine_version": "7.0.0",
 	"seed": {
 		"file": "install/db/dedalo_install.pgsql.gz",
-		"bytes": 1822788,
-		"sha256": "4b88efbe75d99d36147966400edf47bfc3c845a7704733aec47d1498f44543b7",
+		"bytes": 1822790,
+		"sha256": "340070b9b2cd510ec0f2c2249d76e73218a3dc62657a808e709e1b0b7f3ad01f",
 		"content_sha256": "0795ba12db1981769eec134f2954a36259691af53f847d3dbb09d61dfb14bfa9",
 		"pg_dump_version": "18.4 (Homebrew)"
 	},
@@ -39,7 +39,7 @@
 		"install/import/ontology/7.0/rsc.copy.gz": "57796870c0bb74a79dd3657f14c895592123fe8ae62e8a555696ab972dd903f8",
 		"scripts/seed_build_child.ts": "c352b3c246a13eb58b3ecc58e1704cf1d01b95ed6d0904b8bdf36644d8438035",
 		"src/core/install/copy_section_ids.ts": "f9a9efa56897f0bc862b64343cca5dfc3e175f44b38537d789e85225ec0ce4cc",
-		"src/core/install/seed_build.ts": "015e2773a4444aabd9e59a68aed0e1e67d0c8160001b634f036607971591cf3b",
+		"src/core/install/seed_build.ts": "2fb45aa81284ddf2f055aef250c1dd3288761713cc7fafd566f4ff781b6ffc02",
 		"src/core/install/seed_sources.ts": "64d9af586ba6c61a5e9f103b163e36f48a3119d2fba6ac4187be588a704edae6"
 	},
 	"rules_digest": "37c08ceda16f2f743df6a6d847629b1548280378d712b5f26a0c2a9ef74ae34e",

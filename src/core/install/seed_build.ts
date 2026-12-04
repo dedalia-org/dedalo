@@ -96,6 +96,11 @@ import {
 	runPsql,
 	runPsqlScript,
 } from './pg_exec.ts';
+import { acquireClusterLock, type ClusterLock } from './seed_build_lock.ts';
+
+// The lock key's one home is the lock door; re-exported for the panel's probe.
+export { SEED_BUILD_LOCK_KEY } from './seed_build_lock.ts';
+
 import { buildSeedManifest, type SeedManifest, writeSeedManifest } from './seed_manifest.ts';
 import {
 	DD_ONTOLOGY_SCAFFOLD_COLUMNS,
@@ -226,7 +231,6 @@ export interface ChildAnswer {
 
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
 const SAFE_PATH = /^[A-Za-z0-9_/.-]+$/;
-export const SEED_BUILD_LOCK_KEY = 'dedalo_seed_build';
 const CHILD_SCRIPT = join(projectRoot, 'scripts/seed_build_child.ts');
 
 /** A refused / failed step: the operator's sentence, under the registered code. */
@@ -237,6 +241,8 @@ function fail(sentence: string): never {
 /** The operator's sentence of a caught failure: ours verbatim; anything else is logged, not echoed. */
 function failureSentence(error: unknown): string {
 	if (isDedaloError(error) && error.publicMessage !== undefined) return error.publicMessage;
+	if (error instanceof Error && error.name === 'AbortError')
+		return 'the compile was stopped; the seed was not replaced';
 	console.error('seed_build: unexpected failure', error);
 	return 'an unexpected failure (see the server log)';
 }
@@ -318,25 +324,6 @@ function safePath(path: string): string {
 // The lock and the scratch databases
 // ---------------------------------------------------------------------------
 
-/** Held until `release()`: a psql session owning the cluster-wide advisory lock. */
-interface ClusterLock {
-	/** The backend holding the lock — re-checked before the seed is replaced. */
-	pid: string;
-	release: () => Promise<void>;
-}
-
-/** One `\n`-terminated line from a stream (a chunk is not a line). */
-async function readLine(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<string> {
-	const decoder = new TextDecoder();
-	let text = '';
-	while (!text.includes('\n')) {
-		const { value, done } = await reader.read();
-		if (done) break;
-		text += decoder.decode(value, { stream: true });
-	}
-	return text.split('\n')[0]?.trim() ?? '';
-}
-
 /** Refuse to replace the seed unless this run still holds the cluster lock. */
 async function assertLockHeld(conn: DbConnDescriptor, lock: ClusterLock): Promise<void> {
 	const held = await psqlColumn(
@@ -346,44 +333,6 @@ async function assertLockHeld(conn: DbConnDescriptor, lock: ClusterLock): Promis
 		'check the seed compile lock',
 	);
 	if (held.length === 0) fail('the seed compile lock was lost during the run — nothing written');
-}
-
-async function acquireClusterLock(conn: DbConnDescriptor): Promise<ClusterLock> {
-	const session = Bun.spawn(
-		[
-			resolvePgBinary('psql'),
-			'--dbname=postgres',
-			...connArgs(conn),
-			'-X',
-			'-w',
-			'-q',
-			'-tA',
-			'-v',
-			'ON_ERROR_STOP=1',
-		],
-		{ stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: pgClientEnv(conn) },
-	);
-	session.stdin.write(
-		`SELECT pg_try_advisory_lock(hashtext('${SEED_BUILD_LOCK_KEY}'));\nSELECT pg_backend_pid();\n`,
-	);
-	await session.stdin.flush();
-	const reader = session.stdout.getReader();
-	const answer = await readLine(reader);
-	const pid = await readLine(reader);
-	reader.releaseLock();
-	const release = async () => {
-		session.stdin.end();
-		await session.exited;
-	};
-	if (answer !== 't') {
-		await release();
-		fail(
-			answer === 'f'
-				? 'another seed compile is running on this cluster (advisory lock held)'
-				: `cannot take the seed compile lock: ${(await new Response(session.stderr).text()).trim()}`,
-		);
-	}
-	return { pid, release };
 }
 
 async function isMarked(conn: DbConnDescriptor, database: string): Promise<boolean> {
@@ -1354,7 +1303,7 @@ export async function buildInstallVersion(
 	let lock: ClusterLock | null = null;
 	try {
 		safePath(build.partFile);
-		lock = await acquireClusterLock(build.conn);
+		lock = await acquireClusterLock(build.conn, options.signal);
 		await sweepOrphans(build.conn, build.readout.findings);
 		const manifest = await runLockedPhases(build, lock, options);
 		return {

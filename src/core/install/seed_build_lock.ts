@@ -1,0 +1,193 @@
+/**
+ * THE SEED COMPILE'S CLUSTER LOCK — one psql session holding
+ * `pg_try_advisory_lock(hashtext('dedalo_seed_build'))` for the whole compile.
+ *
+ * The lock is cluster-wide, so a session that outlives its build blocks every
+ * other compile on the cluster (and every shard of the suite sharing it). A
+ * build stopped at its first phase once left the session alive for 87 min in
+ * CI: the release waited on psql's exit after an EOF that never arrived. So
+ * every door here SETTLES within a bound, whatever psql does:
+ *
+ *  - an already-stopped build never opens the session (`signal` checked first);
+ *  - every read of the session's answers has a deadline, and a stop while
+ *    waiting settles too — either ends the session before the refusal;
+ *  - the end UNLOCKS and quits explicitly (`\q`, not EOF alone), and a session
+ *    still alive past its deadline is SIGKILLed — the backend then loses its
+ *    client and drops the lock with it.
+ *
+ * The session's application_name carries this process's pid, so a gate can
+ * see its own build's lock row among other processes' (pg_stat_activity).
+ */
+
+import type { Subprocess } from 'bun';
+import { DedaloError } from '../errors/index.ts';
+import { resolvePgBinary } from './pg_bin.ts';
+import { connArgs, type DbConnDescriptor, pgClientEnv } from './pg_exec.ts';
+
+export const SEED_BUILD_LOCK_KEY = 'dedalo_seed_build';
+
+/** The lock session's application_name: this process's own, among other processes' builds. */
+export const SEED_LOCK_APP_NAME = `dedalo_seed_lock_${process.pid}`;
+
+/** How long one answer of the lock session may take. */
+export const LOCK_READ_DEADLINE_MS = 15_000;
+
+/** How long an ended lock session may take to exit before it is killed. */
+export const LOCK_END_DEADLINE_MS = 5_000;
+
+type LockSession = Subprocess<'pipe', 'pipe', 'pipe'>;
+
+/** Held until `release()`: a psql session owning the cluster-wide advisory lock. */
+export interface ClusterLock {
+	/** The backend holding the lock — re-checked before the seed is replaced. */
+	pid: string;
+	/** Ends the session; always settles within LOCK_END_DEADLINE_MS (+ the kill). */
+	release: () => Promise<void>;
+}
+
+function refuse(sentence: string): never {
+	throw new DedaloError('maintenance.action_failed', { publicMessage: `Error. ${sentence}` });
+}
+
+/**
+ * `work`, or a rejection once `ms` pass or `signal` aborts — whichever comes
+ * first. The timer and the listener never outlive the race.
+ */
+export async function settleWithin<T>(
+	work: Promise<T>,
+	ms: number,
+	what: string,
+	signal?: AbortSignal,
+): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let onAbort: (() => void) | undefined;
+	const bound = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => reject(new Error(`${what}: no answer within ${ms} ms`)), ms);
+		onAbort = () => reject(signal?.reason ?? new Error(`${what}: stopped`));
+		signal?.addEventListener('abort', onAbort, { once: true });
+	});
+	try {
+		return await Promise.race([work, bound]);
+	} finally {
+		clearTimeout(timer);
+		if (onAbort) signal?.removeEventListener('abort', onAbort);
+	}
+}
+
+/** One `\n`-terminated line from a stream (a chunk is not a line). */
+async function readLine(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<string> {
+	const decoder = new TextDecoder();
+	let text = '';
+	while (!text.includes('\n')) {
+		const { value, done } = await reader.read();
+		if (done) break;
+		text += decoder.decode(value, { stream: true });
+	}
+	return text.split('\n')[0]?.trim() ?? '';
+}
+
+/** A write to a session that may already be gone (EPIPE) is not a failure of the end. */
+function tryWrite(session: LockSession, text: string): void {
+	try {
+		session.stdin.write(text);
+		session.stdin.end();
+	} catch {
+		// the session is gone: its exit is what the caller waits on next
+	}
+}
+
+/**
+ * End a lock session: unlock, `\q`, EOF; still alive after `deadlineMs` →
+ * SIGKILL. ALWAYS settles (the kill cannot be ignored), so no caller waits on
+ * a psql that never read its EOF.
+ */
+export async function endLockSession(
+	session: LockSession,
+	deadlineMs: number = LOCK_END_DEADLINE_MS,
+): Promise<void> {
+	tryWrite(session, 'SELECT pg_advisory_unlock_all();\n\\q\n');
+	try {
+		await settleWithin(session.exited, deadlineMs, 'the seed compile lock session');
+	} catch {
+		session.kill('SIGKILL');
+		await session.exited;
+	}
+}
+
+function spawnLockSession(conn: DbConnDescriptor): LockSession {
+	return Bun.spawn(
+		[
+			resolvePgBinary('psql'),
+			'--dbname=postgres',
+			...connArgs(conn),
+			'-X',
+			'-w',
+			'-q',
+			'-tA',
+			'-v',
+			'ON_ERROR_STOP=1',
+		],
+		{
+			stdin: 'pipe',
+			stdout: 'pipe',
+			stderr: 'pipe',
+			env: { ...pgClientEnv(conn), PGAPPNAME: SEED_LOCK_APP_NAME },
+		},
+	);
+}
+
+/** The session's two answers (lock taken?, backend pid), each within the read deadline. */
+async function readAnswers(
+	session: LockSession,
+	signal: AbortSignal | undefined,
+): Promise<{ answer: string; pid: string }> {
+	const reader = session.stdout.getReader();
+	try {
+		const read = () =>
+			settleWithin(readLine(reader), LOCK_READ_DEADLINE_MS, 'the seed compile lock', signal);
+		return { answer: await read(), pid: await read() };
+	} finally {
+		reader.releaseLock();
+	}
+}
+
+/** Session stderr for the refusal, bounded like every other read. */
+async function stderrText(session: LockSession): Promise<string> {
+	try {
+		return (await settleWithin(new Response(session.stderr).text(), 1_000, 'stderr')).trim();
+	} catch {
+		return '(no answer from psql)';
+	}
+}
+
+/**
+ * Take the cluster-wide seed compile lock, or refuse. A stopped `signal`
+ * refuses before any session opens; a stop or a silent server while waiting
+ * ends the session, then rejects.
+ */
+export async function acquireClusterLock(
+	conn: DbConnDescriptor,
+	signal?: AbortSignal,
+): Promise<ClusterLock> {
+	signal?.throwIfAborted();
+	const session = spawnLockSession(conn);
+	const release = () => endLockSession(session);
+	let answers: { answer: string; pid: string };
+	try {
+		session.stdin.write(
+			`SELECT pg_try_advisory_lock(hashtext('${SEED_BUILD_LOCK_KEY}'));\nSELECT pg_backend_pid();\n`,
+		);
+		await session.stdin.flush();
+		answers = await readAnswers(session, signal);
+	} catch (error) {
+		await release();
+		throw error;
+	}
+	if (answers.answer === 't') return { pid: answers.pid, release };
+	await release();
+	refuse(
+		answers.answer === 'f'
+			? 'another seed compile is running on this cluster (advisory lock held)'
+			: `cannot take the seed compile lock: ${await stderrText(session)}`,
+	);
+}
