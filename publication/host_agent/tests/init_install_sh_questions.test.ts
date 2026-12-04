@@ -1543,7 +1543,8 @@ describe('install.sh stopped at its confirmation leaves nothing it made (C10 S3 
 	// reader it kills (never left for a machine whose PID 1 does not reap), and the group check
 	// counts no zombie (a killed child is dead: it reads nothing — the rule of
 	// test/unit/install_host_runner_session.test.ts). A leftover is now named with WHY it was
-	// red ("status 99 … LEFT ON THE TERMINAL: <pid> <command>"), never a bare status.
+	// red ("status 99 … LEFT ON THE TERMINAL: <pid> <command>"), never a bare status. The reap is
+	// gated on its own below ('confirm_stopped REAPS …'): the group check here cannot see it.
 	const STOP_REPS = Number(process.env.DD_STOP_REPS ?? 50);
 	const FORK_LOAD = 6;
 	test.if(HAS_BASH)(
@@ -1626,6 +1627,89 @@ describe('install.sh stopped at its confirmation leaves nothing it made (C10 S3 
 				`install.sh: stopped at the question (SIGINT): nothing was extracted\n${rerunOf(args)}`,
 			);
 			expect(h.seen()).toEqual(before);
+		},
+		60000,
+	);
+
+	// beta9 review of c2ec420fc2..7530f1ecb1: confirm_stopped REAPS the reader it KILLs (`wait "$!"`),
+	// never leaving it for the machine's PID 1 (a container's init does not reap). The session check
+	// above counts no zombie, and after the run a reaping PID 1 (launchd) removes the evidence — so
+	// the reap is read HERE: install.sh's own children, listed from outside while it is halted at the
+	// last step before its exit (nothing_ran_undo). The halt is an EXEC — the same pid, so the same
+	// children — into a program that never waits (perl: it ends when the test has listed, status 7).
+	// Never a halt in the shell: dash reaps a finished child at its next foreground wait (any
+	// fork), between the commands of a loop, and when the child's SIGCHLD interrupts a blocking
+	// fifo read (measured 2026-12-04: a planted zombie gone 8/30, the mutant green 1/30) — each
+	// hides a missing reap. Under dash (Debian's /bin/sh) only: bash also reaps on SIGCHLD at no
+	// fixed moment, so it cannot show a missing `wait` every time. Measured with the exec halt:
+	// green 30/30, `wait "$!"` deleted red 30/30, the planted zombie seen 30/30.
+	const HALTED_RUN = `script=$0; dir=$1; plant=$2; set -- --lib; . "$script"
+arm_exit() { :; }
+nothing_ran_undo() {
+  exec perl -e 'open(my $h, ">", "$ARGV[0]/halted") or die; print $h "$$\\n"; close $h; for (1 .. 2000) { last if -e "$ARGV[0]/go"; select(undef, undef, undef, 0.01) } exit 7' "$dir"
+}
+CONFIRM_LEAVES='nothing was run'; RERUN_TEXT='sh install.sh museo'
+sleep 30 </dev/null >/dev/null 2>&1 &
+if [ "$plant" = plant ]; then kill -s KILL "$!"; nothing_ran_undo; exit 0; fi
+CONFIRM_READING=1
+confirm_stopped 143 TERM`;
+
+	/** The run halted before its exit: its children (pid + ps state), listed until `settled` holds. */
+	async function childrenWhenHalted(plant: 'plant' | 'reader', settled: (states: string[]) => boolean) {
+		const dir = join(SCRATCH, `halted.${++serial}`);
+		mkdirSync(dir);
+		const run = Bun.spawn([DASH, '-c', HALTED_RUN, INSTALL_SH, dir, plant], {
+			env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'C' },
+			stdout: 'pipe',
+			stderr: 'pipe',
+		});
+		const timer = setTimeout(() => run.kill('SIGKILL'), 20000);
+		try {
+			const deadline = Date.now() + 10000;
+			while (!existsSync(join(dir, 'halted')) && Date.now() < deadline) await Bun.sleep(10);
+			const pid = readFileSync(join(dir, 'halted'), 'utf8').trim();
+			let children: string[] = [];
+			for (let poll = 0; poll < 40; poll++) {
+				const ps = spawnSync('ps', ['-A', '-o', 'ppid=', '-o', 'pid=', '-o', 'stat='], { encoding: 'utf8' });
+				expect(ps.status, ps.stderr).toBe(0);
+				// ps must list the halted run itself: a listing without it reads nothing
+				expect(ps.stdout.split('\n').some((line) => line.trim().split(/\s+/)[1] === pid)).toBe(true);
+				children = ps.stdout
+					.split('\n')
+					.map((line) => line.trim().split(/\s+/))
+					.filter((cols) => cols[0] === pid)
+					.map((cols) => `${cols[1]} ${(cols[2] ?? '').slice(0, 1)}`);
+				if (settled(children)) break;
+				await Bun.sleep(50);
+			}
+			writeFileSync(join(dir, 'go'), '');
+			const code = await run.exited;
+			return { children, code, err: await new Response(run.stderr).text() };
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+
+	test.if(HAS_DASH)(
+		'confirm_stopped REAPS the reader it KILLs: no child of install.sh left at its exit (dash; skipped without /bin/dash)',
+		async () => {
+			const halted = await childrenWhenHalted('reader', (states) => states.length > 0);
+			expect(halted.children).toEqual([]); // not a zombie, not a reader: nothing
+			expect(halted.code, halted.err).toBe(7); // halted, listed, then ended by the test
+		},
+		60000,
+	);
+
+	test.if(HAS_DASH)(
+		'the check sees a killed child left unreaped (a planted zombie; dash; skipped without /bin/dash)',
+		async () => {
+			const halted = await childrenWhenHalted(
+				'plant',
+				(states) => states.length === 1 && states[0]?.endsWith(' Z') === true,
+			);
+			expect(halted.children).toHaveLength(1);
+			expect(halted.children[0]).toMatch(/^\d+ Z$/);
+			expect(halted.code, halted.err).toBe(7);
 		},
 		60000,
 	);
