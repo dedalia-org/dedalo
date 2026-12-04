@@ -1278,7 +1278,13 @@ confirm_terminal() {
 # --questions undo on EXIT, or nothing_ran_undo), says so with the re-run command, ends of <status>.
 confirm_stopped() {
   trap - INT TERM HUP
-  if [ -n "$CONFIRM_READING" ]; then kill -s KILL "$!" 2>/dev/null; fi
+  if [ -n "$CONFIRM_READING" ]; then
+    kill -s KILL "$!" 2>/dev/null
+    # reaped HERE, not left to the machine's PID 1 (a container's init does not reap): the reader
+    # this run killed must not stand in its group when the run ends (C10 S3 #4). Silent: the
+    # "Killed" job notice is not for the operator.
+    wait "$!" 2>/dev/null
+  fi
   arm_exit
   nothing_ran_undo
   printf '\ninstall.sh: stopped at the question (SIG%s): %s\nthen re-run: %s\n' "$2" "$CONFIRM_LEAVES" "$RERUN_TEXT" >&2

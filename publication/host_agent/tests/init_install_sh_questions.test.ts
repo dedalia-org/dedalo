@@ -472,13 +472,15 @@ const SESSION = `trap : INT TERM HUP
 "$@"; s=$?
 left=''
 for _ in 1 2 3 4 5 6 7 8 9 10; do
-  # the group from ps (pgrep differs: macOS leaves out its ancestors, the session among them). The
+  # The group from ps (pgrep differs: macOS leaves out its ancestors, the session among them). The
   # session itself is always in its group: ps failing, or not listing it, is a check that did not
   # run — said and red (98), never read as "nothing left". The ps itself is the one member left out.
-  if ! ps -A -o pid= -o pgid= -o comm= >"\${TMPDIR:-/tmp}/dd_session.$$" || ! awk -v g="$$" '$1 == g && $2 == g { found = 1 } END { exit !found }' "\${TMPDIR:-/tmp}/dd_session.$$"; then
+  # A ZOMBIE is not a process left on the terminal (install_host_runner_session.test.ts' rule: a
+  # killed child of a reaping-less PID 1 — a container's init — sits as Z for ever; it reads nothing).
+  if ! ps -A -o pid= -o pgid= -o stat= -o comm= >"\${TMPDIR:-/tmp}/dd_session.$$" || ! awk -v g="$$" '$1 == g && $2 == g { found = 1 } END { exit !found }' "\${TMPDIR:-/tmp}/dd_session.$$"; then
     printf '\nSESSION CHECK FAILED: ps did not list the session %s in its group\n' "$$"; rm -f "\${TMPDIR:-/tmp}/dd_session.$$"; exit 98
   fi
-  if ! left=$(awk -v g="$$" '$2 == g && $1 != g && $3 != "ps" && substr($3, length($3) - 2) != "/ps" { printf "%s ", $1 }' "\${TMPDIR:-/tmp}/dd_session.$$"); then
+  if ! left=$(awk -v g="$$" '$2 == g && $1 != g && substr($3, 1, 1) != "Z" && substr($3, 1, 1) != "X" && $4 != "ps" && substr($4, length($4) - 2) != "/ps" { printf "%s ", $1 }' "\${TMPDIR:-/tmp}/dd_session.$$"); then
     printf '\nSESSION CHECK FAILED: the group of %s could not be read\n' "$$"; rm -f "\${TMPDIR:-/tmp}/dd_session.$$"; exit 98
   fi
   [ -z "$left" ] && break
@@ -1534,6 +1536,14 @@ describe('install.sh stopped at its confirmation leaves nothing it made (C10 S3 
 	// 2026-12-01 (macOS, bash 3.2): green 0/50 three times, ~19 s; red with the reader exec'd from the
 	// subshell (57e43bb95e) 22/50, with `trap -` in that subshell 22/50, with the trap ending the
 	// reader by TERM instead of KILL 24/50.
+	//
+	// 2026-12-04, the CI runner (50 reps, the image's own bash 5.2): one run ended 99 — a process in
+	// the group the session still found. Not reproduced here (3 200 runs, the CI image, a
+	// reaping-less PID 1 and 16 fork loops), so both ends of it are closed: install.sh REAPS the
+	// reader it kills (never left for a machine whose PID 1 does not reap), and the group check
+	// counts no zombie (a killed child is dead: it reads nothing — the rule of
+	// test/unit/install_host_runner_session.test.ts). A leftover is now named with WHY it was
+	// red ("status 99 … LEFT ON THE TERMINAL: <pid> <command>"), never a bare status.
 	const STOP_REPS = Number(process.env.DD_STOP_REPS ?? 50);
 	const FORK_LOAD = 6;
 	test.if(HAS_BASH)(
@@ -1561,7 +1571,12 @@ describe('install.sh stopped at its confirmation leaves nothing it made (C10 S3 
 					const [answer, status] = stops[rep % stops.length] as (typeof stops)[number];
 					try {
 						const ended = await h.terminal(args, answer, /then re-run: /, BASH, 5000);
-						if (ended.code !== status) hung.push(`run ${rep}: status ${ended.code}, not ${status}`);
+						if (ended.code !== status) {
+							const why =
+								/LEFT ON THE TERMINAL:[^\n]*|SESSION CHECK FAILED:[^\n]*/.exec(ended.screen)?.[0] ??
+								'';
+							hung.push(`run ${rep}: status ${ended.code}, not ${status} — ${why}`);
+						}
 					} catch (error) {
 						hung.push(`run ${rep}: ${(error as Error).message.slice(0, 400)}`);
 					}
