@@ -149,6 +149,8 @@ export function probeAll(
  */
 export type PairingState =
 	| 'paired'
+	/** Paired by an EARLIER run (the journal says so); this run did not verify it — `at` is that run's record. */
+	| { readonly recordedAt: string }
 	| 'package'
 	| 'not_paired'
 	| { readonly unreadAudit: string }
@@ -238,6 +240,12 @@ function pairingLines(
 	apis: ReturnType<typeof apisState> = NO_APIS,
 	rerun = '',
 ): string[] {
+	if (typeof state === 'object' && 'recordedAt' in state) {
+		return [
+			`Pairing: a run of ${state.recordedAt} paired this host with the work system as '${pairName}'; this run did not verify it, and the work system can remove a host without telling this one.`,
+			`${pairedNextStep(pairName, apis, rerun)} If it does not hold '${pairName}', pair again (re-adding this agent): ${rerun} --decide pair.engine=replace`,
+		];
+	}
 	if (typeof state === 'object' && 'beyondAudit' in state) {
 		return [
 			`Pairing: not known — ${scanBoundWords(state.budgetBytes)} of the agent's audit trail (${state.beyondAudit}) record no work-host command; init does not read further back.`,

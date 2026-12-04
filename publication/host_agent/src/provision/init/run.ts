@@ -484,8 +484,17 @@ function declaredPorts(world: InitWorld): DeclaredPorts {
  * Pairing on a FRESH host: the engine fragment does not exist until `provision apply` writes it
  * later in this same run, so pair.ts's preconditions name it missing. When that is the ONLY reason
  * and apply is a change, the item is a change whose invocation is computed after apply (B5 runs
- * after B4). A pairing done in an earlier run (the journal says so) is right: re-pairing needs
- * `--decide pair.engine=replace`.
+ * after B4).
+ *
+ * A JOURNAL RECORD IS A RECORD, NOT A PROOF (2026-12-03). `pair.engine done` proves a run paired
+ * once; it does not prove the work system still holds this agent — the operator may remove the host
+ * in its panel and the host is never told (measured: the registry emptied, this run marked the item
+ * right and the last screen claimed a pairing that no longer existed). So the item is right ONLY as
+ * a RECORD, its fact and the last screen say the record's date and that this run did not verify it,
+ * and `--decide pair.engine=replace` pairs again — `add`, which re-adds an agent the registry lost
+ * and answers SAME_AGENT_REGISTERED when it still holds it. Re-pairing on EVERY run would verify
+ * always, but a converged run touches nothing by design (init_run.test.ts: "the second run: all
+ * right, nothing touched"), so the proof is the operator's call.
  */
 function adjustPairing(items: ComparedItem[], facts: HostFacts, completion: DraftCompletion, inputs: Inputs, world: InitWorld): ComparedItem[] {
   const layout = completion.layout;
@@ -496,13 +505,16 @@ function adjustPairing(items: ComparedItem[], facts: HostFacts, completion: Draf
   const replace = inputs.args.decide.get('pair.engine') === 'replace';
   // `history` was read before this run appended anything: every record in it is an earlier run's.
   // `noop`: the work system already held this very agent under this name (paired by hand).
-  const paired = inputs.history.some(record => record.item === 'pair.engine' && (record.phase === 'done' || record.phase === 'noop'));
-  if (paired && !replace && current.list === 'change') {
+  const record = inputs.history.filter(entry => entry.item === 'pair.engine' && (entry.phase === 'done' || entry.phase === 'noop')).at(-1);
+  if (record !== undefined && !replace && current.list === 'change') {
     items[index] = Object.freeze({
       ...current,
       list: 'right',
-      title: 'paired with the work system',
-      facts: ['this agent is already paired with the work system (an earlier run recorded it); to pair it again: --decide pair.engine=replace'],
+      title: 'paired with the work system (recorded, not verified by this run)',
+      facts: [
+        `a run of ${record.at} paired this agent with the work system; this run did not verify it, and the work system can remove a host without telling it`,
+        'to pair again — re-adding this agent if the work system no longer holds it: --decide pair.engine=replace',
+      ],
       commands: [],
       action: undefined,
     }) as ComparedItem;
@@ -1697,11 +1709,14 @@ function heldConnection(world: InitWorld, layout: AgentLayout, from: 'v2' | 'v1'
 }
 
 /** How the host stands with a work system now: this run's pairing, an earlier one's, or the agent's own record of a work-host command (two machines). */
-function pairingState(world: InitWorld, layout: AgentLayout, items: readonly Item[], report: ActReport): PairingState {
-  const paired =
-    report.outcomes.some(outcome => outcome.item === 'pair.engine' && (outcome.status === 'done' || outcome.status === 'noop')) ||
-    items.some(item => item.id === 'pair.engine' && item.list === 'right');
-  if (paired) return 'paired';
+function pairingState(world: InitWorld, layout: AgentLayout, items: readonly Item[], report: ActReport, history: readonly JournalRecord[]): PairingState {
+  if (report.outcomes.some(outcome => outcome.item === 'pair.engine' && (outcome.status === 'done' || outcome.status === 'noop'))) return 'paired';
+  if (items.some(item => item.id === 'pair.engine' && item.list === 'right')) {
+    // Right from an earlier run's journal record (adjustPairing): a record, never a proof. The
+    // screen names that run and says so.
+    const record = history.filter(entry => entry.item === 'pair.engine' && (entry.phase === 'done' || entry.phase === 'noop')).at(-1);
+    return { recordedAt: record?.at ?? 'an earlier run' };
+  }
   if (!items.some(item => item.id === 'pair.package')) return 'not_paired';
   const trail = auditContact(world, layout, '');
   switch (trail.kind) {
@@ -1774,7 +1789,7 @@ function printFinalScreen(world: InitWorld, sinks: Sinks, computed: Computed, ar
       layout,
       vhost: computed.completion.vhost,
       ...screenAccounts(world, layout, secrets),
-      pairing: pairingState(world, layout, computed.items, report),
+      pairing: pairingState(world, layout, computed.items, report, history),
       pairName: args.pairName,
       rerun,
       restartOwed: owedGroupRestart(history, computed),

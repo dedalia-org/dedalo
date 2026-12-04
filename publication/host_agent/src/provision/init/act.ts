@@ -981,11 +981,16 @@ function webIncludePath(ctx: ActContext, server: WebServer): string {
 function vhostAfter(ctx: ActContext, action: Extract<InitAction, { kind: 'vhost_reference' | 'vhost_manual_removal' }>, text: string): string {
   if (action.kind === 'vhost_manual_removal') return ctx.ports.webEdit.removeManualLines(text, action.lines);
   const include = webIncludePath(ctx, action.server);
+  // The guide's hand-written lines go FIRST, in the same transaction: their discovery line
+  // numbers then shift every opener below them by exactly what fell above it.
+  const removed = action.removeLines ?? [];
+  let after = removed.length === 0 ? text : ctx.ports.webEdit.removeManualLines(text, removed);
   // The site's address-family twins in this file (compare siteFiles) are inserted in the same
   // edit, BOTTOM-UP: an insertion shifts only the lines below it, so every opener line still
   // names its opener when its turn comes. Each insertion is idempotent per opener.
-  const openers = [...new Set([action.line, ...(action.alsoLines ?? [])])].sort((x, y) => y - x);
-  let after = text;
+  const openers = [...new Set([action.line, ...(action.alsoLines ?? [])])]
+    .map(line => line - removed.filter(entry => entry < line).length)
+    .sort((x, y) => y - x);
   for (const line of openers) {
     after =
       action.server === 'apache'

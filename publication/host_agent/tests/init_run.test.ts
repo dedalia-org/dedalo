@@ -1879,13 +1879,15 @@ describe('B5: a work engine on this machine', () => {
     ]);
     expect(w.host.pairCalls.every(call => call.token === FAKE_TOKEN && call.user === 'dedalo')).toBe(true);
     expect(JSON.stringify(w.host.pairCalls.map(call => call.env))).not.toContain('hunter2');
-    // Paired in an earlier run: the second run does not pair again.
+    // Paired in an earlier run: the second run does not pair again (a converged run touches
+    // nothing) — and the record is reported AS a record, never as a proof (adjustPairing).
     rerunMode(w);
     w.out.length = 0;
     w.prompter = scriptedPrompter({ interactive: false });
     expect(await init(w, ['test', '--yes'])).toBe(EXIT.OK);
     expect(listOf(w, 'pair.engine')).toBe(1);
     expect(w.host.pairCalls).toHaveLength(2);
+    expect(w.out.join('\n')).toContain('this run did not verify it');
   });
 
   test("'already registered' from the engine: REFUSED, naming --decide pair.engine=replace", async () => {
@@ -4628,9 +4630,14 @@ describe('P4: the last screen — the end is proved from outside', () => {
       "Pairing: this host is paired with the work system as 'test'.",
       "Next step: in the work system, open Maintenance, Publication hosts, find 'test' and press First use. It pushes the API releases and the media rules to this host and checks it.",
     ]);
-    // A later run reads the pairing from the journal: still paired.
+    // A later run reads the pairing from the journal: a RECORD, and the screen says so — the work
+    // system can remove a host without telling it (measured 2026-12-03: the registry emptied and a
+    // re-run still claimed a pairing that no longer existed).
     expect(await again(w)).toBe(EXIT.OK);
-    expect(w.out.at(-2)).toBe("Pairing: this host is paired with the work system as 'test'.");
+    expect(w.out.at(-2)).toBe(
+      "Pairing: a run of 2026-10-08T12:00:00.000Z paired this host with the work system as 'test'; this run did not verify it, and the work system can remove a host without telling this one.",
+    );
+    expect(w.out.at(-1)).toContain('--decide pair.engine=replace');
   });
 
   describe('is the APIs\' MariaDB account really read-only? (asked of MariaDB, as that account)', () => {

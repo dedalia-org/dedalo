@@ -726,6 +726,10 @@ export type InitAction =
    * `alsoLines`: the openers of the same site's address-family twins IN THE SAME FILE (draft.ts
    * vhostTwins): one edit of the file, one transaction, so the second insertion never meets a
    * beforeSha the first one already changed. Absent = `line` only.
+   * `removeLines`: the guide's hand-written lines this file also holds, removed in the SAME edit
+   * (their discovery line numbers; the openers are shifted by what fell above them). Two items on
+   * one file would carry the same beforeSha, and the second would always meet "changed since
+   * shown" — the rule compare.ts states for the twins.
    */
   | {
       readonly kind: 'vhost_reference';
@@ -735,6 +739,7 @@ export type InitAction =
       readonly edit: 'reference';
       readonly line: number;
       readonly alsoLines?: readonly number[];
+      readonly removeLines?: readonly number[];
     }
   | {
       readonly kind: 'vhost_manual_removal';

@@ -710,7 +710,8 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['modules right', () => ({}), 'web.modules', { list: 'right' }],
   ['modules nginx: absent', () => ({ facts: nginx() }), 'web.modules', { absent: true }],
   // web.manual_lines / nginx_manual_map / vhost
-  ['manual lines', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ manualLines: [{ line: 7, text: '  Alias /dedalo/publication/server_api/v1 /x' }] })] } } }), `web.manual_lines.${vhostSha8(vhost())}`, { list: 'decision', operatorFile: true, options: ['act', 'manual'], action: 'vhost_manual_removal' }],
+  ['manual lines', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ manualLines: [{ line: 7, text: '  Alias /dedalo/publication/server_api/v1 /x' }], ourReference: true })] } } }), `web.manual_lines.${vhostSha8(vhost())}`, { list: 'decision', operatorFile: true, options: ['act', 'manual'], action: 'vhost_manual_removal' }],
+  ['manual lines in a file that also needs the include: ONE item (the vhost edit), never two on one file', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ manualLines: [{ line: 7, text: '  Alias /dedalo/publication/server_api/v1 /x' }] })] } } }), `web.manual_lines.${vhostSha8(vhost())}`, { absent: true }],
   ['manual lines untrusted', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ manualLines: [{ line: 7, text: 'x' }], fileTrust: ['/etc/apache2/sites-available is group-writable'] })] } } }), `web.manual_lines.${vhostSha8(vhost())}`, { blocking: true, fact: /never edited/ }],
   ['nginx hand map, hashed', () => ({ facts: nginx({ foreignMaps: [{ file: '/etc/nginx/conf.d/dedalo_map.conf', line: 1, variable: 'dedalo_auth_key', fileSha: 'b'.repeat(64), standalone: true } as never] }) }), `web.nginx_manual_map.${sha8('/etc/nginx/conf.d/dedalo_map.conf')}`, { list: 'decision', operatorFile: true, options: ['act', 'manual'], action: 'nginx_map_seed' }],
   ['nginx hand map, not hashed', () => ({ facts: nginx({ foreignMaps: [{ file: '/etc/nginx/nginx.conf', line: 30, variable: 'dedalo_svg_csp' }] }) }), `web.nginx_manual_map.${sha8('/etc/nginx/nginx.conf')}`, { blocking: true, fact: /did not hash/ }],
@@ -863,10 +864,14 @@ describe('compare: a dual-stack site (address-family twins, draft.ts vhostTwins)
   });
 
   test("a twin's own hand-written lines, an untrusted twin file, and a twin's logs are judged like the chosen vhost's", () => {
+    // One file, one transaction: the twin's own lines go in the SAME edit as its include.
     const manual = run(site(v4(), v6({ manualLines: [{ line: 5, text: '  Alias /dedalo/publication/server_api/v1 /x' }] })));
-    const removal = manual.get(`web.manual_lines.${vhostSha8(v6())}`);
-    expect(removal?.action).toEqual({ kind: 'vhost_manual_removal', path: V6, beforeSha: 'b'.repeat(64), server: 'apache', edit: 'remove_manual', lines: [5] });
-    expect(manual.get(`web.vhost.${vhostSha8(v6())}`)?.after).toContain(`web.manual_lines.${vhostSha8(v6())}`);
+    expect(manual.get(`web.manual_lines.${vhostSha8(v6())}`)).toBeUndefined();
+    expect(manual.get(`web.vhost.${vhostSha8(v6())}`)?.action).toEqual({ kind: 'vhost_reference', path: V6, beforeSha: 'b'.repeat(64), server: 'apache', edit: 'reference', line: 2, removeLines: [5] });
+    expect(manual.get(`web.vhost.${vhostSha8(v6())}`)?.diff?.unified).toContain('-  Alias /dedalo/publication/server_api/v1 /x');
+    // The same lines in a file whose include is already there: the removal is its own item.
+    const alone = run(site(v4(), v6({ ourReference: true, manualLines: [{ line: 5, text: '  Alias /dedalo/publication/server_api/v1 /x' }] })));
+    expect(alone.get(`web.manual_lines.${vhostSha8(v6())}`)?.action).toEqual({ kind: 'vhost_manual_removal', path: V6, beforeSha: 'b'.repeat(64), server: 'apache', edit: 'remove_manual', lines: [5] });
     const untrusted = run(site(v4(), v6({ fileTrust: ['owned by uid 1002'] })));
     expect(untrusted.get(`web.vhost.${vhostSha8(v6())}`)).toMatchObject({ blocking: true });
     expect(untrusted.get(`web.vhost.${vhostSha8(v4())}`)?.list).toBe('decision');

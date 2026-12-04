@@ -2848,11 +2848,17 @@ function webItems(env: Env): ComparedItem[] {
 
   const groups = vhost === null ? [] : siteFiles(vhost, env.vhostTwins);
 
-  // web.manual_lines.<sha8>: one item per file of the site (the guide's lines may sit in every block).
+  // web.manual_lines.<sha8>: one item per file of the site (the guide's lines may sit in every block)
+  // — unless the same file also needs the include: one file is ONE transaction (web.vhost below).
   const manualIds: string[] = [];
+  const mergedManual = new Map<string, readonly { readonly line: number; readonly text: string }[]>();
   for (const { lead, rows } of groups) {
     const manualLines = rows.flatMap(row => row.manualLines).sort((x, y) => x.line - y.line);
     if (manualLines.length === 0) continue;
+    if (lead.fileTrust.length === 0 && rows.some(row => !row.ourReference)) {
+      mergedManual.set(lead.realpath, manualLines);
+      continue;
+    }
     const id = `web.manual_lines.${vhostSha8(lead)}`;
     manualIds.push(id);
     out.push(
@@ -2939,21 +2945,34 @@ function webItems(env: Env): ComparedItem[] {
     else {
       const [first, ...also] = pending as [Vhost, ...Vhost[]];
       const opener = server === 'apache' ? '<VirtualHost>' : 'server {';
+      // The guide's hand-written lines this file also holds: removed in the SAME edit (one file,
+      // one beforeSha, one transaction — a second item would always meet "changed since shown").
+      const removedLines = mergedManual.get(lead.realpath) ?? [];
+      const alsoRemoved = removedLines.length > 0 ? ` and removes the ${plural(removedLines.length, 'hand-written line')} shown above` : '';
       out.push(
         item(id, 'web', 'decision', `add the instance's include to ${lead.realpath}`, {
           facts: [
             ...pending.map(row => `${where(row)}: two lines after the ${opener} line; a removed instance never breaks the server (zero-match include)`),
+            ...(removedLines.length > 0
+              ? [`${plural(removedLines.length, 'line')} from the manual guide are removed in the same edit: the provisioned include replaces them`]
+              : []),
             ...twinFact,
           ],
           commands: lines,
-          diff: { path: lead.realpath, unified: lineEditDiff(lead.realpath, { inserted: pending.map(row => ({ after: row.line, lines })) }) },
+          diff: {
+            path: lead.realpath,
+            unified: lineEditDiff(lead.realpath, {
+              ...(removedLines.length > 0 ? { removed: removedLines } : {}),
+              inserted: pending.map(row => ({ after: row.line, lines })),
+            }),
+          },
           options: [
             actOnYourFile(
               'Add the two lines',
-              `init adds the two lines shown above to ${lead.realpath}, keeps a backup, tests the web server's configuration and reloads it. If the test fails the file is put back exactly as it was`,
+              `init adds the two lines shown above to ${lead.realpath}${alsoRemoved}, keeps a backup, tests the web server's configuration and reloads it. If the test fails the file is put back exactly as it was`,
             ),
             byHand(
-              'you add the two lines yourself (they are shown above) and reload the web server. init does everything else now; run it again afterwards so it can check the result',
+              `you make the change yourself (it is shown above)${removedLines.length > 0 ? ', removing those lines too' : ''} and reload the web server. init does everything else now; run it again afterwards so it can check the result`,
             ),
           ],
           defaultOption: 'act',
@@ -2965,6 +2984,7 @@ function webItems(env: Env): ComparedItem[] {
             edit: 'reference',
             line: first.line,
             ...(also.length > 0 ? { alsoLines: also.map(row => row.line) } : {}),
+            ...(removedLines.length > 0 ? { removeLines: removedLines.map(row => row.line) } : {}),
           },
           operatorFile: true,
           after: ['provision.apply', 'web.modules', ...manualIds, ...mapIds],

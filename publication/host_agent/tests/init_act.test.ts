@@ -1154,6 +1154,16 @@ describe('operator files (§5.10)', () => {
     expect(Buffer.from(n.edits[0]?.after ?? []).toString()).toContain('include /etc/dedalo_publication_host/test/web.nginx.con[f];');
   });
 
+  test('the guide\'s lines and the include in ONE edit: removed first, the opener shifted by what fell above it', () => {
+    const w = vhostWorld();
+    executeItems([item({ kind: 'vhost_reference', path: VHOST, beforeSha: sha(VHOST_TEXT), server: 'apache', edit: 'reference', line: 2, removeLines: [1, 4] }, 'change', 'web.vhost.0a1b2c3d')], w.ctx);
+    const body = w.host.body(VHOST) as string;
+    expect(body).not.toContain('Alias /dedalo/media');
+    expect(body).not.toContain('<IfModule mod_ssl.c>');
+    // line 1 went, so the opener moved to 1: the two lines sit right after it.
+    expect(body.split('\n').slice(0, 4)).toEqual(['<VirtualHost *:443>', '# dedalo-provision: test vhost_reference', 'IncludeOptional /etc/dedalo_publication_host/test/web.apache.conf', '  ServerName example.org']);
+  });
+
   test('nginx_map_seed: re-read under TOCTOU, the seeded paths named up front (the include only when absent)', () => {
     const n = makeWorld({ decl: siteHomeDeclaration({ web: { server: 'nginx', unit: 'nginx' } }) });
     const map = '/etc/nginx/conf.d/dedalo_map.conf';

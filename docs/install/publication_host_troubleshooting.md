@@ -579,6 +579,9 @@ left is removed by the next `apply`, and its empty directory is left where it is
 the include now carries. Removing them asks you to type `yes`; init keeps a backup, tests and
 reloads. It only reports (never edits) a file that is not root's or is writable by others.
 
+When the same file also needs the include (`web.vhost.<sha8>`), there is no separate item:
+the vhost edit removes those lines too, in one backup, one test and one reload.
+
 #### `web.nginx_manual_map.<sha8>` {#init-web-nginx-manual-map}
 
 *move the media map from <file> into the host map*: a map you placed by hand, moved in one
@@ -615,7 +618,10 @@ pairing command filled in. When the work system's service reads an `EnvironmentF
 never reads, it asks and recommends neither answer. A name the work system already holds for
 another agent is asked about on a terminal (*the work system already has a publication host
 named …*: a numbered choice; replacing asks for a typed `yes`); without a terminal the run
-stops until you answer `--decide pair.engine=replace`. The same agent registered under another name
+stops until you answer `--decide pair.engine=replace`. A pairing an earlier run recorded is
+listed as *recorded, not verified by this run*: the work system can remove a host without telling
+it, so if the panel no longer lists the host, answer `--decide pair.engine=replace` to pair it
+again. The same agent registered under another name
 prints the `remove` and `add` commands. See
 [pairing, done by init](publication_host_one_machine.md#pairing-on-one-machine).
 
