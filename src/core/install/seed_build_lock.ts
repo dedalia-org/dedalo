@@ -89,19 +89,23 @@ async function runTeardownStep(
 	onFailure: (what: string, error: unknown) => void,
 ): Promise<void> {
 	const deadline = new AbortController();
-	const work = step.run(deadline.signal);
+	// Started INSIDE the try: a step that throws synchronously is a failed step
+	// (reported, the rest still run), never an escape past the remaining steps.
+	let work: Promise<void> | undefined;
 	try {
+		work = step.run(deadline.signal);
 		await settleWithin(work, bounds.stepDeadlineMs, step.what);
 	} catch (error) {
 		deadline.abort();
 		// The step's own cleanup (a stopped DROP terminates its backend) finishes
 		// HERE, under the lock — never detached after the release, where a process
 		// exit could cut it off. Bounded: a step that ignores its stop is abandoned.
-		await settleWithin(
-			work.catch(() => {}),
-			bounds.stopGraceMs,
-			`${step.what} (stopping)`,
-		).catch(() => {});
+		if (work)
+			await settleWithin(
+				work.catch(() => {}),
+				bounds.stopGraceMs,
+				`${step.what} (stopping)`,
+			).catch(() => {});
 		onFailure(step.what, error);
 	}
 }

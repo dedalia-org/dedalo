@@ -350,6 +350,12 @@ describe('teardown under the lock, then the release (teardownThenRelease)', () =
 							throw new Error('boom');
 						},
 					},
+					{
+						what: 'throws at once',
+						run: () => {
+							throw new Error('sync boom');
+						},
+					},
 					{ what: 'after', run: async () => void events.push('after') },
 				],
 				async () => void events.push('release'),
@@ -363,6 +369,7 @@ describe('teardown under the lock, then the release (teardownThenRelease)', () =
 		expect(failures).toEqual([
 			'stalls: Error. stalls: no answer within 200 ms',
 			'throws: Error: boom',
+			'throws at once: Error: sync boom',
 		]);
 		expect(events).toEqual(['after', 'release']);
 		expect(stalledSignal?.aborted).toBe(true); // the stalled step's child is told to die
@@ -413,7 +420,16 @@ describe('the orphan sweep: gone, invalid, and a DROP in progress', () => {
 			[],
 		)) as { datname: string; datconnlimit: number }[];
 		for (const { datname, datconnlimit } of rows) {
-			if (await stalePlant(conn, datname, datconnlimit)) await sweepOrphan(conn, datname, []);
+			// Best-effort housekeeping: a plant that cannot be judged or dropped is
+			// REPORTED, never a red for this file's legs (which plant their own).
+			const findings: string[] = [];
+			try {
+				if (await stalePlant(conn, datname, datconnlimit))
+					await sweepOrphan(conn, datname, findings);
+				for (const finding of findings) console.warn(`[seed_build_lock_native] ${finding}`);
+			} catch (error) {
+				console.warn(`[seed_build_lock_native] stale plant '${datname}' left: ${String(error)}`);
+			}
 		}
 	});
 	afterAll(async () => {
@@ -584,23 +600,28 @@ describe('the orphan sweep: gone, invalid, and a DROP in progress', () => {
 		const scratch = await createScratch(conn, uniqueName(), 'gate');
 		const unblock = await blockDrops(conn, scratch.name);
 		let atRelease = null as (string | null)[] | null;
+		let sawWaiting = false;
 		const failures: string[] = [];
 		try {
-			await settleWithin(
-				teardownThenRelease(
-					[scratchTeardownStep(conn, scratch)],
-					async () => {
-						atRelease = await dropping();
-					},
-					(what) => failures.push(what),
-					{ stepDeadlineMs: 1_000, stopGraceMs: 15_000 },
-				),
-				30_000,
-				'the teardown',
+			const teardown = teardownThenRelease(
+				[scratchTeardownStep(conn, scratch)],
+				async () => {
+					atRelease = await dropping();
+				},
+				(what) => failures.push(what),
+				{ stepDeadlineMs: 1_000, stopGraceMs: 15_000 },
 			);
+			// While the step runs: its DROP backend must be SEEN waiting, or an empty
+			// list at release proves nothing (a DROP that never started leaves none).
+			while (atRelease === null && !sawWaiting) {
+				sawWaiting = (await dropping()).includes('Lock');
+				if (!sawWaiting) await Bun.sleep(25);
+			}
+			await settleWithin(teardown, 30_000, 'the teardown');
 		} finally {
 			await unblock();
 		}
+		expect(sawWaiting).toBe(true); // anti-vacuity: the DROP really was waiting under the step
 		expect(failures).toEqual([`drop the scratch database '${scratch.name}'`]); // the deadline really hit
 		expect(atRelease).not.toBeNull(); // the release ran and looked
 		expect(atRelease ?? ['unseen']).toHaveLength(0); // the stopped DROP's backend was already terminated
