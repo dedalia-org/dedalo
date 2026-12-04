@@ -1583,6 +1583,10 @@ Merged since the last release; these ship with the next one.
     work system removed the host. It now says the pairing is recorded, not verified, and names
     `--decide pair.engine=replace` to pair again.
 
+- **A stopped seed compile no longer keeps the cluster-wide compile lock.**
+
+    Before, stopping a Build database version job could leave its lock session running, and every later compile on the same PostgreSQL cluster was refused as "another seed compile is running". Now a job that is already stopped never takes the lock. A stop during the compile releases it within seconds: the lock session is unlocked and closed, and it is killed if it does not exit. The job then reports that the compile was stopped and the seed was not replaced.
+
 - **Installing the work system no longer restarts fapolicyd**
 
     On a RHEL-family server with fapolicyd running, `sudo sh install.sh` restarted fapolicyd twice
