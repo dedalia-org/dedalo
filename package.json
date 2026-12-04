@@ -11,9 +11,9 @@
 	},
 	"scripts": {
 		"start": "bun run src/server.ts",
-		"start:supervised": "while true; do DEDALO_SUPERVISED=true bun run src/server.ts; code=$?; [ $code -eq 75 ] || exit $code; echo '[supervisor] restart requested (exit 75, code update) — rebooting'; done",
+		"start:supervised": "while true; do cd \"$PWD\" || exit 1; DEDALO_SUPERVISED=true bun run src/server.ts; code=$?; [ $code -eq 75 ] || exit $code; echo '[supervisor] restart requested (exit 75, code update) — rebooting'; done",
 		"dev": "DEDALO_SUPERVISED=true bun run scripts/dev.ts",
-		"dev:server": "while true; do DEDALO_SUPERVISED=true bun run --watch src/server.ts; code=$?; [ $code -eq 75 ] || exit $code; echo '[supervisor] restart requested (exit 75, code update) — rebooting'; done",
+		"dev:server": "while true; do cd \"$PWD\" || exit 1; DEDALO_SUPERVISED=true bun run --watch src/server.ts; code=$?; [ $code -eq 75 ] || exit $code; echo '[supervisor] restart requested (exit 75, code update) — rebooting'; done",
 		"css:build": "bun run scripts/build_css.ts",
 		"css:watch": "bun run scripts/build_css.ts --watch",
 		"css:check": "bun run scripts/build_css.ts --check",

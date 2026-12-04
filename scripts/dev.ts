@@ -35,7 +35,14 @@
 // drift that `install_restart_supervisor_tripwire.test.ts` exists to catch.
 import { RESTART_EXIT_CODE } from '../src/core/update/restart.ts';
 
+// The install path as TEXT, read once before any update. A code update renames the live tree
+// into backups/code/… and our inherited cwd follows that inode; respawning by this path lands
+// in the NEW tree (a bare respawn booted the old one from the backup → ../private/.env missing → 78).
+const ROOT = process.cwd();
+
+// shortcut: not respawned after an update, so it keeps watching the backed-up tree until `bun run dev` restarts.
 const cssWatcher = Bun.spawn(['bun', 'run', 'scripts/build_css.ts', '--watch'], {
+	cwd: ROOT,
 	stdio: ['ignore', 'inherit', 'inherit'],
 });
 
@@ -84,6 +91,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
 try {
 	while (!shuttingDown) {
 		server = Bun.spawn(['bun', 'run', '--watch', 'src/server.ts'], {
+			cwd: ROOT,
 			stdio: ['inherit', 'inherit', 'inherit'],
 		});
 		const code = await server.exited;
