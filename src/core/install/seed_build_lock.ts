@@ -54,7 +54,11 @@ export interface LockSessionOptions {
 	endDeadlineMs?: number;
 }
 
-const LOCK_KEY_NAME = /^[a-z_][a-z0-9_]*$/;
+/** A lock key is a NAME, spliced into `hashtext('<key>')`: never quoted text. */
+export const LOCK_KEY_NAME = /^[a-z_][a-z0-9_]*$/;
+
+/** How long one teardown step under the lock (a scratch DROP) may take. */
+export const TEARDOWN_STEP_DEADLINE_MS = 60_000;
 
 /** Held until `release()`: a psql session owning the cluster-wide advisory lock. */
 export interface ClusterLock {
@@ -62,6 +66,45 @@ export interface ClusterLock {
 	pid: string;
 	/** Ends the session; always settles within the end deadline (+ the kill). */
 	release: () => Promise<void>;
+	/**
+	 * True only for THE compile lock taken by the engine's own session — the
+	 * only state in which "every scratch-named database is an orphan" holds, so
+	 * the only one in which the orphan sweep may drop anything. A gate's key or
+	 * session (LockSessionOptions) is never authoritative.
+	 */
+	authoritative: boolean;
+}
+
+/** One teardown step that runs while the lock is still held. */
+export interface TeardownStep {
+	what: string;
+	run: () => Promise<void>;
+}
+
+/**
+ * The end of a build: every teardown step UNDER the lock (so the next compile's
+ * orphan sweep never meets this run's scratches mid-DROP), each bounded by
+ * `stepDeadlineMs` — a failure or a stall is reported, never waited out — and
+ * the lock released LAST, in a finally: it is always freed, within the sum of
+ * the bounds.
+ */
+export async function teardownThenRelease(
+	steps: readonly TeardownStep[],
+	release: (() => Promise<void>) | undefined,
+	onFailure: (what: string, error: unknown) => void,
+	stepDeadlineMs: number = TEARDOWN_STEP_DEADLINE_MS,
+): Promise<void> {
+	try {
+		for (const step of steps) {
+			try {
+				await settleWithin(step.run(), stepDeadlineMs, step.what);
+			} catch (error) {
+				onFailure(step.what, error);
+			}
+		}
+	} finally {
+		await release?.();
+	}
 }
 
 function refuse(sentence: string): never {
@@ -227,22 +270,36 @@ export async function acquireClusterLock(
 	const key = lockKey(options);
 	const session = (options.spawn ?? spawnLockSession)(conn);
 	const release = () => endLockSession(session, options.endDeadlineMs);
-	let answers: { answer: string; pid: string };
-	try {
-		session.stdin.write(
-			`SELECT pg_try_advisory_lock(hashtext('${key}'));\nSELECT pg_backend_pid();\n`,
-		);
-		await session.stdin.flush();
-		answers = await readAnswers(session, options.readDeadlineMs ?? LOCK_READ_DEADLINE_MS, signal);
-	} catch (error) {
+	const answers = await askForLock(session, key, options, signal).catch(async (error: unknown) => {
 		await release();
 		throw error;
+	});
+	if (answers.answer === 't') {
+		return { pid: answers.pid, release, authoritative: isAuthoritative(key, options) };
 	}
-	if (answers.answer === 't') return { pid: answers.pid, release };
 	await release();
 	refuse(
 		answers.answer === 'f'
 			? 'another seed compile is running on this cluster (advisory lock held)'
 			: `cannot take the seed compile lock: ${await stderrText(session)}`,
 	);
+}
+
+/** THE compile lock, taken by the engine's own session — never a gate's key or session. */
+function isAuthoritative(key: string, options: LockSessionOptions): boolean {
+	return key === SEED_BUILD_LOCK_KEY && options.spawn === undefined;
+}
+
+/** Send the lock call and read its two answers, within the read deadline or the stop. */
+async function askForLock(
+	session: LockSession,
+	key: string,
+	options: LockSessionOptions,
+	signal: AbortSignal | undefined,
+): Promise<{ answer: string; pid: string }> {
+	session.stdin.write(
+		`SELECT pg_try_advisory_lock(hashtext('${key}'));\nSELECT pg_backend_pid();\n`,
+	);
+	await session.stdin.flush();
+	return readAnswers(session, options.readDeadlineMs ?? LOCK_READ_DEADLINE_MS, signal);
 }

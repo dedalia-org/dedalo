@@ -10,6 +10,7 @@ import { resolvePgBinary } from '../../src/core/install/pg_bin.ts';
 import { connArgs, type DbConnDescriptor, pgClientEnv } from '../../src/core/install/pg_exec.ts';
 import {
 	endLockSession,
+	LOCK_KEY_NAME,
 	LOCK_READ_DEADLINE_MS,
 	SEED_BUILD_LOCK_KEY,
 	settleWithin,
@@ -32,7 +33,7 @@ export async function holdSeedBuildLock(
 	/** A gate-scoped key (no sibling shard contends for it). Default: the compile's own key. */
 	key: string = SEED_BUILD_LOCK_KEY,
 ): Promise<SeedLockHolder> {
-	if (!/^[a-z_][a-z0-9_]*$/.test(key)) throw new Error(`bad lock key '${key}'`);
+	if (!LOCK_KEY_NAME.test(key)) throw new Error(`bad lock key '${key}'`);
 	const holder = Bun.spawn(
 		[resolvePgBinary('psql'), '--dbname=postgres', ...connArgs(conn), '-X', '-w', '-q', '-tA'],
 		{ stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: pgClientEnv(conn) },

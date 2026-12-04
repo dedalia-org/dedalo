@@ -25,14 +25,19 @@
  * is found by its application_name (`dedalo_seed_lock_<pid>`).
  */
 
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sql } from '../../src/core/db/postgres.ts';
 import { isDedaloError } from '../../src/core/errors/index.ts';
 import { connFromConfig, type DbConnDescriptor } from '../../src/core/install/pg_exec.ts';
-import { buildInstallVersion } from '../../src/core/install/seed_build.ts';
+import {
+	buildInstallVersion,
+	createScratch,
+	dropScratch,
+	sweepOrphan,
+} from '../../src/core/install/seed_build.ts';
 import {
 	acquireClusterLock,
 	endLockSession,
@@ -40,7 +45,9 @@ import {
 	lineReader,
 	SEED_LOCK_APP_NAME,
 	settleWithin,
+	teardownThenRelease,
 } from '../../src/core/install/seed_build_lock.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { holdSeedBuildLock } from '../helpers/seed_lock_holder.ts';
 
 const workDir = mkdtempSync(join(tmpdir(), 'dedalo_seed_lock_gate_'));
@@ -57,6 +64,13 @@ const UNREACHABLE: DbConnDescriptor = {
 	password: '',
 };
 
+/** Every fake session of the file: whatever a red leg left alive is killed after it. */
+const allFakes: LockSession[] = [];
+afterEach(() => {
+	for (const session of allFakes.splice(0))
+		if (session.exitCode === null && session.signalCode === null) session.kill('SIGKILL');
+});
+
 /** A fake lock session running `script`; `spawned` holds it for the assertions. */
 function fakeSession(script: string): { spawn: () => LockSession; spawned: LockSession[] } {
 	const spawned: LockSession[] = [];
@@ -67,6 +81,7 @@ function fakeSession(script: string): { spawn: () => LockSession; spawned: LockS
 			stderr: 'pipe',
 		});
 		spawned.push(session);
+		allFakes.push(session);
 		return session;
 	};
 	return { spawn, spawned };
@@ -225,7 +240,151 @@ describe('the build, on fake sessions (unreachable cluster)', () => {
 		);
 		expect(sentence(refusal)).toContain('no answer within 300 ms');
 		expect(sentence(refusal)).not.toContain('unexpected failure');
+		expect(fake.spawned[0]?.signalCode).toBe('SIGKILL');
 	});
+});
+
+describe('the lock key and the authority of a lock', () => {
+	test('a key that is not a name is refused before any session opens', async () => {
+		const fake = fakeSession(ANSWERS_THEN_DEAF);
+		const refusal = await outcome(
+			acquireClusterLock(UNREACHABLE, undefined, { key: "x'); SELECT 1; --", spawn: fake.spawn }),
+			5_000,
+			'acquire',
+		);
+		expect(isDedaloError(refusal) && refusal.code).toBe('maintenance.action_failed');
+		expect(sentence(refusal)).toContain('refusing seed compile lock key');
+		expect(fake.spawned).toHaveLength(0);
+	});
+
+	test('a gate session or a gate key is never authoritative; the engine session on the real key is', async () => {
+		const fake = fakeSession(ANSWERS_THEN_DEAF);
+		const faked = await acquireClusterLock(UNREACHABLE, undefined, {
+			spawn: fake.spawn,
+			endDeadlineMs: 300,
+		});
+		expect(faked.authoritative).toBe(false);
+		await faked.release();
+		const scoped = await acquireClusterLock(connFromConfig(), undefined, {
+			key: `seed_lock_scoped_${process.pid}`,
+		});
+		try {
+			expect(scoped.authoritative).toBe(false);
+		} finally {
+			await scoped.release();
+		}
+	});
+
+	test('a build under a gate lock never sweeps the cluster (the finding says so)', async () => {
+		const fake = fakeSession(ANSWERS_THEN_DEAF);
+		const stop = new AbortController();
+		let prepared = 0;
+		const refusal = await outcome(
+			buildInstallVersion({
+				outFile: join(workDir, 'gate_lock.pgsql.gz'),
+				signal: stop.signal,
+				lockSession: { spawn: fake.spawn, readDeadlineMs: 2_000, endDeadlineMs: 300 },
+				prepareRelease: async () => {
+					prepared++;
+					stop.abort();
+					return null;
+				},
+			}),
+			30_000,
+			'the gate-lock build',
+		);
+		expect(prepared).toBe(1); // anti-vacuity: the build got past the lock and the sweep step
+		const findings = isDedaloError(refusal) ? (refusal.extend?.findings as string[]) : [];
+		expect(findings).toContain('orphan sweep skipped: not the compile lock (gate lock session)');
+		expect(fake.spawned[0]?.signalCode).toBe('SIGKILL');
+	});
+});
+
+describe('teardown under the lock, then the release (teardownThenRelease)', () => {
+	test('every step runs while the lock is held; the release comes last', async () => {
+		const events: string[] = [];
+		await teardownThenRelease(
+			[
+				{ what: 'a', run: async () => void events.push('a') },
+				{ what: 'b', run: async () => void events.push('b') },
+			],
+			async () => void events.push('release'),
+			() => events.push('failed'),
+		);
+		expect(events).toEqual(['a', 'b', 'release']);
+	});
+
+	test('a stalled step is reported at its deadline; a throwing one too; the lock is still released', async () => {
+		const events: string[] = [];
+		const failures: string[] = [];
+		const started = Date.now();
+		await settleWithin(
+			teardownThenRelease(
+				[
+					{ what: 'stalls', run: () => new Promise<void>(() => {}) },
+					{
+						what: 'throws',
+						run: async () => {
+							throw new Error('boom');
+						},
+					},
+					{ what: 'after', run: async () => void events.push('after') },
+				],
+				async () => void events.push('release'),
+				(what, error) => failures.push(`${what}: ${sentence(error) || String(error)}`),
+				200,
+			),
+			5_000,
+			'teardown',
+		);
+		expect(Date.now() - started).toBeLessThan(5_000);
+		expect(failures).toEqual([
+			'stalls: Error. stalls: no answer within 200 ms',
+			'throws: Error: boom',
+		]);
+		expect(events).toEqual(['after', 'release']);
+	});
+});
+
+describe('the orphan sweep meets a DROP in progress (two runs, one scratch)', () => {
+	test('a listed scratch gone by the time of its probe is skipped, not a failure', async () => {
+		await assertTestDatabase('seed_build_lock_native');
+		const name = `dedalo_seed_verify_9${process.pid}99`;
+		const findings: string[] = [];
+		const gone = (await sql.unsafe('SELECT 1 FROM pg_database WHERE datname = $1', [
+			name,
+		])) as unknown[];
+		expect(gone).toHaveLength(0); // anti-vacuity: the probe really meets a missing database
+		expect(
+			await outcome(sweepOrphan(connFromConfig(), name, findings), 30_000, 'sweep'),
+		).toBeNull();
+		expect(findings).toHaveLength(0);
+	});
+
+	test('sweeping a marked scratch while its own run drops it: neither fails nor reports', async () => {
+		await assertTestDatabase('seed_build_lock_native');
+		const conn = connFromConfig();
+		// The drop starts at a different moment of the sweep's probe each round, so
+		// some round lands while the probe is connected (DROP … WITH (FORCE)
+		// terminates it) and some while the DROP holds the database invalid.
+		for (let round = 0; round < 24; round++) {
+			const name = `dedalo_seed_verify_9${process.pid}${round}`;
+			const scratch = await createScratch(conn, name, 'gate');
+			const findings: string[] = [];
+			const sweep = sweepOrphan(conn, name, findings);
+			await Bun.sleep((round % 12) * 4);
+			const settled = await Promise.allSettled([dropScratch(conn, scratch), sweep]);
+			const reasons = settled.map((result) =>
+				result.status === 'rejected' ? sentence(result.reason) || String(result.reason) : 'ok',
+			);
+			expect(reasons, `round ${round}`).toEqual(['ok', 'ok']);
+			expect(findings, `round ${round}`).toHaveLength(0);
+			const left = (await sql.unsafe('SELECT 1 FROM pg_database WHERE datname = $1', [
+				name,
+			])) as unknown[];
+			expect(left, `round ${round}`).toHaveLength(0);
+		}
+	}, 240_000);
 });
 
 describe('the compile lock on the real cluster', () => {

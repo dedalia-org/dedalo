@@ -100,6 +100,8 @@ import {
 	acquireClusterLock,
 	type ClusterLock,
 	type LockSessionOptions,
+	type TeardownStep,
+	teardownThenRelease,
 } from './seed_build_lock.ts';
 
 // The lock key's one home is the lock door; re-exported for the panel's probe.
@@ -352,9 +354,24 @@ async function isMarked(conn: DbConnDescriptor, database: string): Promise<boole
 }
 
 /**
- * isMarked for a database a LISTING named: null when it no longer exists (dropped between
- * the listing and the probe — by its own run's teardown, an operator), which is what a
- * sweep wants anyway. Any other probe failure still fails, loudly.
+ * Is `database` still a live database? false when gone, or INVALID — a DROP
+ * in progress marks it `datconnlimit = -2` before it removes the row.
+ */
+async function isLive(conn: DbConnDescriptor, database: string): Promise<boolean> {
+	const rows = await psqlColumn(
+		conn,
+		'postgres',
+		`SELECT 1 FROM pg_database WHERE datname = '${database}' AND datconnlimit <> -2`,
+		`re-list '${database}'`,
+	);
+	return rows.length > 0;
+}
+
+/**
+ * isMarked for a database a LISTING named: null when it is no longer live —
+ * dropped, or being dropped, since the listing (its own run's teardown, an
+ * operator; a DROP … WITH (FORCE) terminates this probe's connection) — which
+ * is what a sweep wants anyway. Any other probe failure still fails, loudly.
  */
 async function isMarkedIfPresent(
 	conn: DbConnDescriptor,
@@ -363,14 +380,25 @@ async function isMarkedIfPresent(
 	try {
 		return await isMarked(conn, database);
 	} catch (error) {
-		const still = await psqlColumn(
-			conn,
-			'postgres',
-			`SELECT 1 FROM pg_database WHERE datname = '${database}'`,
-			`re-list '${database}'`,
-		);
-		if (still.length === 0) return null;
+		if (!(await isLive(conn, database))) return null;
 		throw error;
+	}
+}
+
+/**
+ * DROP a scratch-named database, tolerating a concurrent DROP of the same one
+ * (another run's teardown or sweep): IF EXISTS, and a failure after which the
+ * database is no longer live is that other DROP winning — the goal holds.
+ */
+async function dropDatabaseIfPresent(
+	conn: DbConnDescriptor,
+	database: string,
+	what: string,
+): Promise<void> {
+	try {
+		await psqlSqlOk(conn, 'postgres', `DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`, what);
+	} catch (error) {
+		if (await isLive(conn, database)) throw error;
 	}
 }
 
@@ -420,12 +448,13 @@ export async function dropScratch(conn: DbConnDescriptor, scratch: Scratch): Pro
 	if (oid !== scratch.oid) {
 		fail(`'${scratch.name}' is not the database this run created (oid ${oid} ≠ ${scratch.oid})`);
 	}
-	await psqlSqlOk(
-		conn,
-		'postgres',
-		`DROP DATABASE "${scratch.name}" WITH (FORCE)`,
-		'drop the scratch database',
-	);
+	await dropDatabaseIfPresent(conn, scratch.name, 'drop the scratch database');
+}
+
+/** The orphan sweep runs only under THE lock (ClusterLock.authoritative); a gate's lock is said, not swept. */
+async function sweepUnderLock(build: SeedBuild, lock: ClusterLock): Promise<void> {
+	if (lock.authoritative) return sweepOrphans(build.conn, build.readout.findings);
+	build.readout.findings.push('orphan sweep skipped: not the compile lock (gate lock session)');
 }
 
 /**
@@ -441,21 +470,26 @@ async function sweepOrphans(conn: DbConnDescriptor, findings: string[]): Promise
 		'list orphaned scratch databases',
 	);
 	for (const name of names.filter((candidate) => IDENTIFIER.test(candidate))) {
-		const marked = await isMarkedIfPresent(conn, name);
-		if (marked === null) continue; // dropped between the listing and the probe: already gone
-		if (marked) {
-			await psqlSqlOk(
-				conn,
-				'postgres',
-				`DROP DATABASE "${name}" WITH (FORCE)`,
-				`drop orphan '${name}'`,
-			);
-		} else {
-			findings.push(
-				`left alone: database '${name}' has the scratch naming but no ${SEED_BUILD_MARKER_TABLE}`,
-			);
-		}
+		await sweepOrphan(conn, name, findings);
 	}
+}
+
+/**
+ * One listed scratch-named database: dropped when MARKED, named when not;
+ * one gone or being dropped since the listing is skipped. Exported for the
+ * concurrent-drop gate (it runs on ONE database it created, never a listing).
+ */
+export async function sweepOrphan(
+	conn: DbConnDescriptor,
+	name: string,
+	findings: string[],
+): Promise<void> {
+	const marked = await isMarkedIfPresent(conn, name);
+	if (marked === null) return; // dropped, or being dropped, since the listing
+	if (marked) return dropDatabaseIfPresent(conn, name, `drop orphan '${name}'`);
+	findings.push(
+		`left alone: database '${name}' has the scratch naming but no ${SEED_BUILD_MARKER_TABLE}`,
+	);
 }
 
 // ---------------------------------------------------------------------------
@@ -1247,17 +1281,24 @@ async function verifyByInstall(build: SeedBuild): Promise<string[]> {
 	return verified.checks;
 }
 
-/** Teardown that must run whatever happened. */
-async function finishBuild(build: SeedBuild): Promise<void> {
-	rmSync(build.partFile, { force: true });
-	rmSync(build.stagingDir, { recursive: true, force: true });
-	for (const scratch of build.scratches) {
-		try {
-			await dropScratch(build.conn, scratch);
-		} catch (error) {
-			build.readout.findings.push(`scratch database not dropped: ${failureSentence(error)}`);
-		}
-	}
+/**
+ * Teardown that must run whatever happened, UNDER the lock (teardownThenRelease):
+ * the staging files, then each scratch database — bounded, failures reported.
+ */
+function teardownSteps(build: SeedBuild): TeardownStep[] {
+	return [
+		{
+			what: 'remove the staging files',
+			run: async () => {
+				rmSync(build.partFile, { force: true });
+				rmSync(build.stagingDir, { recursive: true, force: true });
+			},
+		},
+		...build.scratches.map((scratch) => ({
+			what: `drop the scratch database '${scratch.name}'`,
+			run: () => dropScratch(build.conn, scratch),
+		})),
+	];
 }
 
 /** Step 7: the manifest is built from `.part` FIRST, then `.part` → seed, then the manifest. */
@@ -1310,7 +1351,7 @@ export async function buildInstallVersion(
 	try {
 		safePath(build.partFile);
 		lock = await acquireClusterLock(build.conn, options.signal, options.lockSession);
-		await sweepOrphans(build.conn, build.readout.findings);
+		await sweepUnderLock(build, lock);
 		const manifest = await runLockedPhases(build, lock, options);
 		return {
 			msg: successMessage(build),
@@ -1322,14 +1363,9 @@ export async function buildInstallVersion(
 	} catch (error) {
 		throw withReadout(error, build.readout);
 	} finally {
-		// The cluster lock goes FIRST and whatever the cleanup does: a stalled
-		// scratch DROP must not hold every other compile on the cluster (an
-		// orphaned scratch is swept by the next run, under its lock).
-		try {
-			await lock?.release();
-		} finally {
-			await finishBuild(build);
-		}
+		await teardownThenRelease(teardownSteps(build), lock?.release, (what, error) =>
+			build.readout.findings.push(`not done (${what}): ${failureSentence(error)}`),
+		);
 	}
 }
 
