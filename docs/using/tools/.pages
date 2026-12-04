@@ -22,6 +22,8 @@ nav:
     - using_image_rotation.md
     - using_upload.md
     - using_qr.md
+  - Maps:
+    - using_uca_maps.md
   - Thesaurus and ontology:
     - using_hierarchy.md
     - using_cataloging.md
