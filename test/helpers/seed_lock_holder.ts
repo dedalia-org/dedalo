@@ -29,13 +29,16 @@ export interface SeedLockHolder {
 export async function holdSeedBuildLock(
 	conn: DbConnDescriptor,
 	mode: 'try' | 'wait',
+	/** A gate-scoped key (no sibling shard contends for it). Default: the compile's own key. */
+	key: string = SEED_BUILD_LOCK_KEY,
 ): Promise<SeedLockHolder> {
+	if (!/^[a-z_][a-z0-9_]*$/.test(key)) throw new Error(`bad lock key '${key}'`);
 	const holder = Bun.spawn(
 		[resolvePgBinary('psql'), '--dbname=postgres', ...connArgs(conn), '-X', '-w', '-q', '-tA'],
 		{ stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: pgClientEnv(conn) },
 	);
 	const call = mode === 'try' ? 'pg_try_advisory_lock' : 'pg_advisory_lock';
-	holder.stdin.write(`SELECT ${call}(hashtext('${SEED_BUILD_LOCK_KEY}'));\n`);
+	holder.stdin.write(`SELECT ${call}(hashtext('${key}'));\n`);
 	await holder.stdin.flush();
 	const reader = holder.stdout.getReader();
 	const release = () => endLockSession(holder);

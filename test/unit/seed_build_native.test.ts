@@ -158,11 +158,18 @@ describe('seed compiler — repo sources → a seed that installs', () => {
 
 describe('seed compiler — one compile per cluster', () => {
 	test('a held advisory lock refuses a second compile, and nothing is written', async () => {
-		const holder = await holdSeedBuildLock(admin, 'try');
+		// A gate-scoped key: the refusal is the same door, and no sibling shard's
+		// compile (the real key is cluster-wide) can turn this leg red or be refused by it.
+		const key = `seed_lock_refusal_${process.pid}`;
+		const holder = await holdSeedBuildLock(admin, 'try', key);
 		expect(holder.answer).toBe('t');
 		try {
 			const refusedOut = join(workDir, 'refused.pgsql.gz');
-			const refusal = await buildInstallVersion({ conn: admin, outFile: refusedOut }).then(
+			const refusal = await buildInstallVersion({
+				conn: admin,
+				outFile: refusedOut,
+				lockSession: { key },
+			}).then(
 				() => null,
 				(error: unknown) => error,
 			);

@@ -96,7 +96,11 @@ import {
 	runPsql,
 	runPsqlScript,
 } from './pg_exec.ts';
-import { acquireClusterLock, type ClusterLock } from './seed_build_lock.ts';
+import {
+	acquireClusterLock,
+	type ClusterLock,
+	type LockSessionOptions,
+} from './seed_build_lock.ts';
 
 // The lock key's one home is the lock door; re-exported for the panel's probe.
 export { SEED_BUILD_LOCK_KEY } from './seed_build_lock.ts';
@@ -174,6 +178,8 @@ export interface SeedBuildOptions {
 	 * compile, the verify, the promotion, the landing — so a stopped build writes nothing more.
 	 */
 	signal?: AbortSignal;
+	/** GATE SEAM of the cluster lock session (seed_build_lock.ts) — production passes none. */
+	lockSession?: LockSessionOptions;
 }
 
 /** The ontology release manifest entry for one TLD (ontology.json active_ontologies). */
@@ -1303,7 +1309,7 @@ export async function buildInstallVersion(
 	let lock: ClusterLock | null = null;
 	try {
 		safePath(build.partFile);
-		lock = await acquireClusterLock(build.conn, options.signal);
+		lock = await acquireClusterLock(build.conn, options.signal, options.lockSession);
 		await sweepOrphans(build.conn, build.readout.findings);
 		const manifest = await runLockedPhases(build, lock, options);
 		return {
@@ -1316,8 +1322,14 @@ export async function buildInstallVersion(
 	} catch (error) {
 		throw withReadout(error, build.readout);
 	} finally {
-		await finishBuild(build);
-		await lock?.release();
+		// The cluster lock goes FIRST and whatever the cleanup does: a stalled
+		// scratch DROP must not hold every other compile on the cluster (an
+		// orphaned scratch is swept by the next run, under its lock).
+		try {
+			await lock?.release();
+		} finally {
+			await finishBuild(build);
+		}
 	}
 }
 

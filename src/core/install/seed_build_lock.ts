@@ -35,13 +35,32 @@ export const LOCK_READ_DEADLINE_MS = 15_000;
 /** How long an ended lock session may take to exit before it is killed. */
 export const LOCK_END_DEADLINE_MS = 5_000;
 
-type LockSession = Subprocess<'pipe', 'pipe', 'pipe'>;
+export type LockSession = Subprocess<'pipe', 'pipe', 'pipe'>;
+
+/**
+ * GATE SEAMS of the lock session — production passes none. A gate supplies its
+ * own session (a child that answers and then ignores stdin, or never answers),
+ * short deadlines, or a key of its own so it never contends with a sibling
+ * shard's compile on the shared cluster (the key is cluster-wide).
+ */
+export interface LockSessionOptions {
+	/** The advisory key name (`[a-z_][a-z0-9_]*`). Default: SEED_BUILD_LOCK_KEY. */
+	key?: string;
+	/** Opens the session. Default: psql on `postgres` as this process's lock session. */
+	spawn?: (conn: DbConnDescriptor) => LockSession;
+	/** Default: LOCK_READ_DEADLINE_MS. */
+	readDeadlineMs?: number;
+	/** Default: LOCK_END_DEADLINE_MS. */
+	endDeadlineMs?: number;
+}
+
+const LOCK_KEY_NAME = /^[a-z_][a-z0-9_]*$/;
 
 /** Held until `release()`: a psql session owning the cluster-wide advisory lock. */
 export interface ClusterLock {
 	/** The backend holding the lock — re-checked before the seed is replaced. */
 	pid: string;
-	/** Ends the session; always settles within LOCK_END_DEADLINE_MS (+ the kill). */
+	/** Ends the session; always settles within the end deadline (+ the kill). */
 	release: () => Promise<void>;
 }
 
@@ -49,9 +68,25 @@ function refuse(sentence: string): never {
 	throw new DedaloError('maintenance.action_failed', { publicMessage: `Error. ${sentence}` });
 }
 
+/** A stop's rejection: the signal's own AbortError, or one naming `what` (failureSentence maps the name). */
+function stopError(signal: AbortSignal, what: string): Error {
+	const reason: unknown = signal.reason;
+	return reason instanceof Error && reason.name === 'AbortError'
+		? reason
+		: new DOMException(`${what}: stopped`, 'AbortError');
+}
+
+/** A silent peer past its deadline: the operator's sentence, under the registered code. */
+function deadlineError(what: string, ms: number): DedaloError {
+	return new DedaloError('maintenance.action_failed', {
+		publicMessage: `Error. ${what}: no answer within ${ms} ms`,
+	});
+}
+
 /**
- * `work`, or a rejection once `ms` pass or `signal` aborts — whichever comes
- * first. The timer and the listener never outlive the race.
+ * `work`, or a rejection once `ms` pass (DedaloError) or `signal` aborts
+ * (AbortError; already aborted = at once) — whichever comes first. The timer
+ * and the listener never outlive the race.
  */
 export async function settleWithin<T>(
 	work: Promise<T>,
@@ -59,11 +94,12 @@ export async function settleWithin<T>(
 	what: string,
 	signal?: AbortSignal,
 ): Promise<T> {
+	if (signal?.aborted) throw stopError(signal, what);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let onAbort: (() => void) | undefined;
 	const bound = new Promise<never>((_, reject) => {
-		timer = setTimeout(() => reject(new Error(`${what}: no answer within ${ms} ms`)), ms);
-		onAbort = () => reject(signal?.reason ?? new Error(`${what}: stopped`));
+		timer = setTimeout(() => reject(deadlineError(what, ms)), ms);
+		onAbort = () => reject(stopError(signal as AbortSignal, what));
 		signal?.addEventListener('abort', onAbort, { once: true });
 	});
 	try {
@@ -74,16 +110,25 @@ export async function settleWithin<T>(
 	}
 }
 
-/** One `\n`-terminated line from a stream (a chunk is not a line). */
-async function readLine(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<string> {
+/**
+ * Successive `\n`-terminated lines of one stream. ONE buffer for the whole
+ * session: a chunk may hold several lines (psql's two answers arrive together
+ * under load), and what follows a line is kept for the next call.
+ */
+export function lineReader(reader: ReadableStreamDefaultReader<Uint8Array>): () => Promise<string> {
 	const decoder = new TextDecoder();
-	let text = '';
-	while (!text.includes('\n')) {
-		const { value, done } = await reader.read();
-		if (done) break;
-		text += decoder.decode(value, { stream: true });
-	}
-	return text.split('\n')[0]?.trim() ?? '';
+	let buffered = '';
+	return async () => {
+		while (!buffered.includes('\n')) {
+			const { value, done } = await reader.read();
+			if (done) break;
+			buffered += decoder.decode(value, { stream: true });
+		}
+		const cut = buffered.indexOf('\n');
+		const line = cut === -1 ? buffered : buffered.slice(0, cut);
+		buffered = cut === -1 ? '' : buffered.slice(cut + 1);
+		return line.trim();
+	};
 }
 
 /** A write to a session that may already be gone (EPIPE) is not a failure of the end. */
@@ -139,12 +184,13 @@ function spawnLockSession(conn: DbConnDescriptor): LockSession {
 /** The session's two answers (lock taken?, backend pid), each within the read deadline. */
 async function readAnswers(
 	session: LockSession,
+	deadlineMs: number,
 	signal: AbortSignal | undefined,
 ): Promise<{ answer: string; pid: string }> {
 	const reader = session.stdout.getReader();
+	const next = lineReader(reader);
 	try {
-		const read = () =>
-			settleWithin(readLine(reader), LOCK_READ_DEADLINE_MS, 'the seed compile lock', signal);
+		const read = () => settleWithin(next(), deadlineMs, 'the seed compile lock', signal);
 		return { answer: await read(), pid: await read() };
 	} finally {
 		reader.releaseLock();
@@ -160,6 +206,13 @@ async function stderrText(session: LockSession): Promise<string> {
 	}
 }
 
+/** The key's SQL literal: a name only, never quoted text. */
+function lockKey(options: LockSessionOptions): string {
+	const key = options.key ?? SEED_BUILD_LOCK_KEY;
+	if (!LOCK_KEY_NAME.test(key)) refuse(`refusing seed compile lock key '${key}'`);
+	return key;
+}
+
 /**
  * Take the cluster-wide seed compile lock, or refuse. A stopped `signal`
  * refuses before any session opens; a stop or a silent server while waiting
@@ -168,17 +221,19 @@ async function stderrText(session: LockSession): Promise<string> {
 export async function acquireClusterLock(
 	conn: DbConnDescriptor,
 	signal?: AbortSignal,
+	options: LockSessionOptions = {},
 ): Promise<ClusterLock> {
 	signal?.throwIfAborted();
-	const session = spawnLockSession(conn);
-	const release = () => endLockSession(session);
+	const key = lockKey(options);
+	const session = (options.spawn ?? spawnLockSession)(conn);
+	const release = () => endLockSession(session, options.endDeadlineMs);
 	let answers: { answer: string; pid: string };
 	try {
 		session.stdin.write(
-			`SELECT pg_try_advisory_lock(hashtext('${SEED_BUILD_LOCK_KEY}'));\nSELECT pg_backend_pid();\n`,
+			`SELECT pg_try_advisory_lock(hashtext('${key}'));\nSELECT pg_backend_pid();\n`,
 		);
 		await session.stdin.flush();
-		answers = await readAnswers(session, signal);
+		answers = await readAnswers(session, options.readDeadlineMs ?? LOCK_READ_DEADLINE_MS, signal);
 	} catch (error) {
 		await release();
 		throw error;
