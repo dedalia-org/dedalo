@@ -26,12 +26,19 @@
  */
 
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
+import { randomInt } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sql } from '../../src/core/db/postgres.ts';
 import { isDedaloError } from '../../src/core/errors/index.ts';
-import { connFromConfig, type DbConnDescriptor } from '../../src/core/install/pg_exec.ts';
+import { resolvePgBinary } from '../../src/core/install/pg_bin.ts';
+import {
+	connArgs,
+	connFromConfig,
+	type DbConnDescriptor,
+	pgClientEnv,
+} from '../../src/core/install/pg_exec.ts';
 import {
 	buildInstallVersion,
 	createScratch,
@@ -257,7 +264,7 @@ describe('the lock key and the authority of a lock', () => {
 		expect(fake.spawned).toHaveLength(0);
 	});
 
-	test('a gate session or a gate key is never authoritative; the engine session on the real key is', async () => {
+	test('a gate session or a gate key is never authoritative', async () => {
 		const fake = fakeSession(ANSWERS_THEN_DEAF);
 		const faked = await acquireClusterLock(UNREACHABLE, undefined, {
 			spawn: fake.spawn,
@@ -317,11 +324,18 @@ describe('teardown under the lock, then the release (teardownThenRelease)', () =
 	test('a stalled step is reported at its deadline; a throwing one too; the lock is still released', async () => {
 		const events: string[] = [];
 		const failures: string[] = [];
+		let stalledSignal: AbortSignal | undefined;
 		const started = Date.now();
 		await settleWithin(
 			teardownThenRelease(
 				[
-					{ what: 'stalls', run: () => new Promise<void>(() => {}) },
+					{
+						what: 'stalls',
+						run: (signal) => {
+							stalledSignal = signal;
+							return new Promise<void>(() => {});
+						},
+					},
 					{
 						what: 'throws',
 						run: async () => {
@@ -343,48 +357,204 @@ describe('teardown under the lock, then the release (teardownThenRelease)', () =
 			'throws: Error: boom',
 		]);
 		expect(events).toEqual(['after', 'release']);
+		expect(stalledSignal?.aborted).toBe(true); // the stalled step's child is told to die
 	});
 });
 
-describe('the orphan sweep meets a DROP in progress (two runs, one scratch)', () => {
+describe('the orphan sweep: gone, invalid, and a DROP in progress', () => {
+	/** Every database these legs create: whatever a red leg left is dropped after the file. */
+	const planted = new Set<string>();
+	afterAll(async () => {
+		for (const name of planted)
+			await sql.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`, []);
+	});
+
+	/** A scratch-named database name unique to this run (shards share the cluster). */
+	const uniqueName = () => {
+		const name = `dedalo_seed_verify_9${process.pid}${randomInt(1_000_000_000)}`;
+		planted.add(name);
+		return name;
+	};
+	const listed = async (name: string) =>
+		((await sql.unsafe('SELECT 1 FROM pg_database WHERE datname = $1', [name])) as unknown[])
+			.length;
+
+	/** Mark `name` INVALID, as an interrupted DROP leaves it (the suite role is superuser). */
+	async function invalidate(name: string): Promise<void> {
+		await sql.unsafe('UPDATE pg_database SET datconnlimit = -2 WHERE datname = $1', [name]);
+		const [row] = (await sql.unsafe('SELECT datconnlimit FROM pg_database WHERE datname = $1', [
+			name,
+		])) as { datconnlimit: number }[];
+		expect(row?.datconnlimit).toBe(-2); // anti-vacuity: the database really is invalid
+	}
+
 	test('a listed scratch gone by the time of its probe is skipped, not a failure', async () => {
 		await assertTestDatabase('seed_build_lock_native');
-		const name = `dedalo_seed_verify_9${process.pid}99`;
+		const name = uniqueName();
 		const findings: string[] = [];
-		const gone = (await sql.unsafe('SELECT 1 FROM pg_database WHERE datname = $1', [
-			name,
-		])) as unknown[];
-		expect(gone).toHaveLength(0); // anti-vacuity: the probe really meets a missing database
+		expect(await listed(name)).toBe(0); // anti-vacuity: the probe really meets a missing database
 		expect(
 			await outcome(sweepOrphan(connFromConfig(), name, findings), 30_000, 'sweep'),
 		).toBeNull();
 		expect(findings).toHaveLength(0);
 	});
 
+	test('an INVALID scratch (an interrupted DROP) is dropped by the sweep, never skipped', async () => {
+		await assertTestDatabase('seed_build_lock_native');
+		const conn = connFromConfig();
+		const name = uniqueName();
+		await createScratch(conn, name, 'gate');
+		await invalidate(name);
+		const findings: string[] = [];
+		expect(await outcome(sweepOrphan(conn, name, findings), 30_000, 'sweep')).toBeNull();
+		expect(findings).toHaveLength(0);
+		expect(await listed(name)).toBe(0);
+	});
+
+	test('an INVALID scratch of this run is dropped by its teardown, not reported as dropped while it stays', async () => {
+		await assertTestDatabase('seed_build_lock_native');
+		const conn = connFromConfig();
+		const name = uniqueName();
+		const scratch = await createScratch(conn, name, 'gate');
+		await invalidate(name);
+		expect(await outcome(dropScratch(conn, scratch), 30_000, 'drop')).toBeNull();
+		expect(await listed(name)).toBe(0);
+	});
+
+	test('a probe that fails because a DROP raced it is judged by the re-list: gone = skipped, invalid = dropped, valid = fails', async () => {
+		await assertTestDatabase('seed_build_lock_native');
+		const conn = connFromConfig();
+		const terminated = () => new Error('terminating connection due to administrator command');
+		const dropped = uniqueName();
+		await createScratch(conn, dropped, 'gate');
+		const findings: string[] = [];
+		const droppedOutcome = await outcome(
+			sweepOrphan(conn, dropped, findings, async () => {
+				await sql.unsafe(`DROP DATABASE "${dropped}" WITH (FORCE)`, []);
+				throw terminated();
+			}),
+			30_000,
+			'sweep (dropped)',
+		);
+		expect(droppedOutcome).toBeNull();
+		const halfDropped = uniqueName();
+		await createScratch(conn, halfDropped, 'gate');
+		const invalidOutcome = await outcome(
+			sweepOrphan(conn, halfDropped, findings, async () => {
+				await invalidate(halfDropped);
+				throw terminated();
+			}),
+			30_000,
+			'sweep (invalid)',
+		);
+		expect(invalidOutcome).toBeNull();
+		expect(await listed(halfDropped)).toBe(0);
+		const valid = uniqueName();
+		await createScratch(conn, valid, 'gate');
+		const validOutcome = await outcome(
+			sweepOrphan(conn, valid, findings, async () => {
+				throw terminated();
+			}),
+			30_000,
+			'sweep (valid)',
+		);
+		expect(String(validOutcome)).toContain('terminating connection');
+		expect(await listed(valid)).toBe(1); // a failure on a live database never drops it
+		expect(findings).toHaveLength(0);
+	});
+
+	test('a DROP that fails on an INVALID scratch is reported, never taken for done', async () => {
+		await assertTestDatabase('seed_build_lock_native');
+		const conn = connFromConfig();
+		const name = uniqueName();
+		const scratch = await createScratch(conn, name, 'gate');
+		await invalidate(name);
+		// A template cannot be dropped: the DROP fails and the database stays, invalid.
+		await sql.unsafe('UPDATE pg_database SET datistemplate = true WHERE datname = $1', [name]);
+		try {
+			const refusal = await outcome(dropScratch(conn, scratch), 30_000, 'drop');
+			expect(sentence(refusal)).toContain('drop the scratch database');
+			expect(await listed(name)).toBe(1);
+		} finally {
+			await sql.unsafe('UPDATE pg_database SET datistemplate = false WHERE datname = $1', [name]);
+		}
+	});
+
 	test('sweeping a marked scratch while its own run drops it: neither fails nor reports', async () => {
 		await assertTestDatabase('seed_build_lock_native');
 		const conn = connFromConfig();
-		// The drop starts at a different moment of the sweep's probe each round, so
-		// some round lands while the probe is connected (DROP … WITH (FORCE)
-		// terminates it) and some while the DROP holds the database invalid.
+		let overlapped = 0;
+		// The drop starts at a different moment of the sweep each round, so some
+		// round lands while the probe is connected (DROP … WITH (FORCE) terminates
+		// it) and some while the DROP holds the database invalid.
 		for (let round = 0; round < 24; round++) {
-			const name = `dedalo_seed_verify_9${process.pid}${round}`;
+			const name = uniqueName();
 			const scratch = await createScratch(conn, name, 'gate');
 			const findings: string[] = [];
-			const sweep = sweepOrphan(conn, name, findings);
+			let sweepEnded = Number.POSITIVE_INFINITY;
+			const sweep = sweepOrphan(conn, name, findings).finally(() => {
+				sweepEnded = performance.now();
+			});
 			await Bun.sleep((round % 12) * 4);
+			const dropStarted = performance.now();
 			const settled = await Promise.allSettled([dropScratch(conn, scratch), sweep]);
+			if (dropStarted < sweepEnded) overlapped++;
 			const reasons = settled.map((result) =>
 				result.status === 'rejected' ? sentence(result.reason) || String(result.reason) : 'ok',
 			);
 			expect(reasons, `round ${round}`).toEqual(['ok', 'ok']);
 			expect(findings, `round ${round}`).toHaveLength(0);
-			const left = (await sql.unsafe('SELECT 1 FROM pg_database WHERE datname = $1', [
-				name,
-			])) as unknown[];
-			expect(left, `round ${round}`).toHaveLength(0);
+			expect(await listed(name), `round ${round}`).toBe(0);
 		}
+		expect(overlapped).toBeGreaterThan(0); // anti-vacuity: the two really ran at once
 	}, 240_000);
+});
+
+describe('the build tears down UNDER the lock (the call site)', () => {
+	test('a build failing after its scratch exists: the scratch is gone before the lock session ends', async () => {
+		await assertTestDatabase('seed_build_lock_native');
+		const conn = connFromConfig();
+		const scratchName = `dedalo_seed_build_${process.pid}`;
+		const seenAtRelease = join(workDir, 'seen_at_release');
+		const psql = [resolvePgBinary('psql'), '--dbname=postgres', ...connArgs(conn), '-X', '-tA']
+			.map((arg) => `'${arg.replaceAll("'", `'\\''`)}'`)
+			.join(' ');
+		// Answers, skips acquire's own two lines, then at the release's first line
+		// (the unlock) records whether the compile scratch still exists, then turns
+		// deaf (the release kills it).
+		const script = `printf 't\\n4242\\n'; read lock_call; read pid_call; read unlock; ${psql} -c "SELECT count(*) FROM pg_database WHERE datname = '${scratchName}'" > '${seenAtRelease}'; exec sleep 600`;
+		const spawned: LockSession[] = [];
+		const spawn = () => {
+			const session = Bun.spawn(['sh', '-c', script], {
+				stdin: 'pipe',
+				stdout: 'pipe',
+				stderr: 'pipe',
+				env: pgClientEnv(conn),
+			});
+			spawned.push(session);
+			allFakes.push(session);
+			return session;
+		};
+		const refusal = await outcome(
+			buildInstallVersion({
+				outFile: join(workDir, 'teardown_order.pgsql.gz'),
+				lockSession: { spawn, readDeadlineMs: 5_000, endDeadlineMs: 5_000 },
+				onStep: (line) => {
+					if (line.includes(`into '${scratchName}'`))
+						throw new Error('stop once the scratch exists');
+				},
+			}),
+			120_000,
+			'the build',
+		);
+		expect(isDedaloError(refusal) && refusal.code).toBe('maintenance.action_failed');
+		expect(readFileSync(seenAtRelease, 'utf8').trim()).toBe('0'); // the scratch was dropped first
+		expect(spawned[0]?.signalCode).toBe('SIGKILL');
+		const left = (await sql.unsafe('SELECT 1 FROM pg_database WHERE datname = $1', [
+			scratchName,
+		])) as unknown[];
+		expect(left).toHaveLength(0);
+	}, 150_000);
 });
 
 describe('the compile lock on the real cluster', () => {

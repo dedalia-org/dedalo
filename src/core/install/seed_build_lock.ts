@@ -78,7 +78,23 @@ export interface ClusterLock {
 /** One teardown step that runs while the lock is still held. */
 export interface TeardownStep {
 	what: string;
-	run: () => Promise<void>;
+	/** `signal` aborts at the step's deadline: a step kills its own child (a stalled DROP's psql) on it. */
+	run: (signal: AbortSignal) => Promise<void>;
+}
+
+/** One step within its deadline; at the deadline its signal aborts (the step's child is killed). */
+async function runTeardownStep(
+	step: TeardownStep,
+	deadlineMs: number,
+	onFailure: (what: string, error: unknown) => void,
+): Promise<void> {
+	const deadline = new AbortController();
+	try {
+		await settleWithin(step.run(deadline.signal), deadlineMs, step.what);
+	} catch (error) {
+		deadline.abort();
+		onFailure(step.what, error);
+	}
 }
 
 /**
@@ -95,13 +111,7 @@ export async function teardownThenRelease(
 	stepDeadlineMs: number = TEARDOWN_STEP_DEADLINE_MS,
 ): Promise<void> {
 	try {
-		for (const step of steps) {
-			try {
-				await settleWithin(step.run(), stepDeadlineMs, step.what);
-			} catch (error) {
-				onFailure(step.what, error);
-			}
-		}
+		for (const step of steps) await runTeardownStep(step, stepDeadlineMs, onFailure);
 	} finally {
 		await release?.();
 	}

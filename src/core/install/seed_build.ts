@@ -291,8 +291,9 @@ async function psqlSqlOk(
 	sql: string,
 	what: string,
 	flags: readonly string[] = [],
+	signal?: AbortSignal,
 ): Promise<string> {
-	const run = await runPsqlScript(conn, sql, { flags: ['-q', ...flags], database });
+	const run = await runPsqlScript(conn, sql, { flags: ['-q', ...flags], database, signal });
 	return stdoutOrFail(run, what);
 }
 
@@ -302,8 +303,9 @@ async function psqlColumn(
 	database: string,
 	query: string,
 	what: string,
+	signal?: AbortSignal,
 ): Promise<string[]> {
-	const out = await psqlSqlOk(conn, database, query, what, ['-tA']);
+	const out = await psqlSqlOk(conn, database, query, what, ['-tA'], signal);
 	return out === '' ? [] : out.split('\n');
 }
 
@@ -354,51 +356,98 @@ async function isMarked(conn: DbConnDescriptor, database: string): Promise<boole
 }
 
 /**
- * Is `database` still a live database? false when gone, or INVALID — a DROP
- * in progress marks it `datconnlimit = -2` before it removes the row.
+ * A listed database now: `gone`, `invalid` (`datconnlimit = -2` — a DROP in
+ * progress, or one that was INTERRUPTED and left it for good: nothing can
+ * connect, only DROP works), or `valid`.
  */
-async function isLive(conn: DbConnDescriptor, database: string): Promise<boolean> {
-	const rows = await psqlColumn(
-		conn,
-		'postgres',
-		`SELECT 1 FROM pg_database WHERE datname = '${database}' AND datconnlimit <> -2`,
-		`re-list '${database}'`,
-	);
-	return rows.length > 0;
-}
-
-/**
- * isMarked for a database a LISTING named: null when it is no longer live —
- * dropped, or being dropped, since the listing (its own run's teardown, an
- * operator; a DROP … WITH (FORCE) terminates this probe's connection) — which
- * is what a sweep wants anyway. Any other probe failure still fails, loudly.
- */
-async function isMarkedIfPresent(
+async function databaseState(
 	conn: DbConnDescriptor,
 	database: string,
-): Promise<boolean | null> {
+	signal?: AbortSignal,
+): Promise<'gone' | 'invalid' | 'valid'> {
+	const [limit] = await psqlColumn(
+		conn,
+		'postgres',
+		`SELECT datconnlimit FROM pg_database WHERE datname = '${database}'`,
+		`re-list '${database}'`,
+		signal,
+	);
+	if (limit === undefined) return 'gone';
+	return limit === '-2' ? 'invalid' : 'valid';
+}
+
+/** Reads a database's scratch marker (isMarked; a gate's probe stands in for a DROP racing it). */
+export type MarkerProbe = (conn: DbConnDescriptor, database: string) => Promise<boolean>;
+
+/** A probe that failed on a still-valid database is re-judged this often, this far apart. */
+const PROBE_RETRIES = 20;
+const PROBE_RETRY_MS = 100;
+
+/**
+ * What a sweep does with a database a LISTING named: `gone` (dropped since the
+ * listing — its own run's teardown, an operator), `drop` (MARKED, or INVALID:
+ * an interrupted DROP leaks forever unless finished, and its marker cannot be
+ * read — no connection is allowed), `leave` (unmarked: someone else's).
+ * A probe that FAILS is re-judged from the state: a racing DROP … WITH (FORCE)
+ * terminates the probe BEFORE it marks the database invalid, so for a moment
+ * the database still reads valid. Still valid and still failing after
+ * PROBE_RETRIES (~2 s) is a real failure, and fails loudly.
+ */
+async function orphanVerdict(
+	conn: DbConnDescriptor,
+	database: string,
+	probe: MarkerProbe,
+): Promise<'gone' | 'drop' | 'leave'> {
+	for (let attempt = 0; ; attempt++) {
+		const state = await databaseState(conn, database);
+		if (state !== 'valid') return STATE_VERDICT[state];
+		const verdict = await probeVerdict(conn, database, probe, attempt >= PROBE_RETRIES);
+		if (verdict !== null) return verdict;
+		await Bun.sleep(PROBE_RETRY_MS);
+	}
+}
+
+/** A database that is not valid needs no probe: gone is skipped, invalid is dropped. */
+const STATE_VERDICT = { gone: 'gone', invalid: 'drop' } as const;
+
+/** The marker's verdict; a failed probe is null (re-judge) — or, on the last attempt, the failure. */
+async function probeVerdict(
+	conn: DbConnDescriptor,
+	database: string,
+	probe: MarkerProbe,
+	last: boolean,
+): Promise<'drop' | 'leave' | null> {
 	try {
-		return await isMarked(conn, database);
+		return (await probe(conn, database)) ? 'drop' : 'leave';
 	} catch (error) {
-		if (!(await isLive(conn, database))) return null;
-		throw error;
+		if (last) throw error;
+		return null;
 	}
 }
 
 /**
- * DROP a scratch-named database, tolerating a concurrent DROP of the same one
- * (another run's teardown or sweep): IF EXISTS, and a failure after which the
- * database is no longer live is that other DROP winning — the goal holds.
+ * DROP a scratch-named database (an invalid one included), tolerating a
+ * concurrent DROP of the same one: IF EXISTS, and a failure after which the
+ * database is GONE is that other DROP winning. Still there (invalid or not) =
+ * not dropped: it fails, so the caller reports it.
  */
 async function dropDatabaseIfPresent(
 	conn: DbConnDescriptor,
 	database: string,
 	what: string,
+	signal?: AbortSignal,
 ): Promise<void> {
 	try {
-		await psqlSqlOk(conn, 'postgres', `DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`, what);
+		await psqlSqlOk(
+			conn,
+			'postgres',
+			`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`,
+			what,
+			[],
+			signal,
+		);
 	} catch (error) {
-		if (await isLive(conn, database)) throw error;
+		if ((await databaseState(conn, database)) !== 'gone') throw error;
 	}
 }
 
@@ -437,18 +486,23 @@ export async function createScratch(
 }
 
 /** Drop a database this run created — by the identity captured at CREATE, marker or not. */
-export async function dropScratch(conn: DbConnDescriptor, scratch: Scratch): Promise<void> {
+export async function dropScratch(
+	conn: DbConnDescriptor,
+	scratch: Scratch,
+	signal?: AbortSignal,
+): Promise<void> {
 	const [oid] = await psqlColumn(
 		conn,
 		'postgres',
 		`SELECT oid FROM pg_database WHERE datname = '${scratch.name}'`,
 		'probe the scratch database',
+		signal,
 	);
 	if (oid === undefined) return;
 	if (oid !== scratch.oid) {
 		fail(`'${scratch.name}' is not the database this run created (oid ${oid} ≠ ${scratch.oid})`);
 	}
-	await dropDatabaseIfPresent(conn, scratch.name, 'drop the scratch database');
+	await dropDatabaseIfPresent(conn, scratch.name, 'drop the scratch database', signal);
 }
 
 /** The orphan sweep runs only under THE lock (ClusterLock.authoritative); a gate's lock is said, not swept. */
@@ -475,18 +529,19 @@ async function sweepOrphans(conn: DbConnDescriptor, findings: string[]): Promise
 }
 
 /**
- * One listed scratch-named database: dropped when MARKED, named when not;
- * one gone or being dropped since the listing is skipped. Exported for the
+ * One listed scratch-named database, by its verdict (orphanVerdict): dropped
+ * when MARKED or INVALID, named when unmarked, skipped when gone. Exported for the
  * concurrent-drop gate (it runs on ONE database it created, never a listing).
  */
 export async function sweepOrphan(
 	conn: DbConnDescriptor,
 	name: string,
 	findings: string[],
+	probe: MarkerProbe = isMarked,
 ): Promise<void> {
-	const marked = await isMarkedIfPresent(conn, name);
-	if (marked === null) return; // dropped, or being dropped, since the listing
-	if (marked) return dropDatabaseIfPresent(conn, name, `drop orphan '${name}'`);
+	const verdict = await orphanVerdict(conn, name, probe);
+	if (verdict === 'gone') return;
+	if (verdict === 'drop') return dropDatabaseIfPresent(conn, name, `drop orphan '${name}'`);
 	findings.push(
 		`left alone: database '${name}' has the scratch naming but no ${SEED_BUILD_MARKER_TABLE}`,
 	);
@@ -1296,7 +1351,7 @@ function teardownSteps(build: SeedBuild): TeardownStep[] {
 		},
 		...build.scratches.map((scratch) => ({
 			what: `drop the scratch database '${scratch.name}'`,
-			run: () => dropScratch(build.conn, scratch),
+			run: (signal: AbortSignal) => dropScratch(build.conn, scratch, signal),
 		})),
 	];
 }
