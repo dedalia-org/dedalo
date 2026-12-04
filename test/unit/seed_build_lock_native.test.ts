@@ -25,7 +25,7 @@
  * is found by its application_name (`dedalo_seed_lock_<pid>`).
  */
 
-import { afterAll, afterEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { randomInt } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -38,6 +38,7 @@ import {
 	connFromConfig,
 	type DbConnDescriptor,
 	pgClientEnv,
+	runPsqlScript,
 } from '../../src/core/install/pg_exec.ts';
 import {
 	buildInstallVersion,
@@ -60,6 +61,7 @@ import {
 	settleWithin,
 	teardownThenRelease,
 } from '../../src/core/install/seed_build_lock.ts';
+import { SEED_BUILD_MARKER_TABLE } from '../../src/core/install/seed_sources.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { holdSeedBuildLock } from '../helpers/seed_lock_holder.ts';
 
@@ -352,7 +354,7 @@ describe('teardown under the lock, then the release (teardownThenRelease)', () =
 				],
 				async () => void events.push('release'),
 				(what, error) => failures.push(`${what}: ${sentence(error) || String(error)}`),
-				200,
+				{ stepDeadlineMs: 200, stopGraceMs: 200 },
 			),
 			5_000,
 			'teardown',
@@ -367,9 +369,53 @@ describe('teardown under the lock, then the release (teardownThenRelease)', () =
 	});
 });
 
+/** A process that no longer runs on this host. */
+function processGone(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return false;
+	} catch (error) {
+		return (error as { code?: string }).code === 'ESRCH';
+	}
+}
+
+/** Is a `dedalo_seed_gate_<pid>_<n>` plant an earlier, killed run's? */
+async function stalePlant(
+	conn: DbConnDescriptor,
+	name: string,
+	connLimit: number,
+): Promise<boolean> {
+	const pid = Number(name.split('_')[3]);
+	if (pid === process.pid) return false;
+	if (connLimit === -2) return processGone(pid);
+	const run = await runPsqlScript(
+		conn,
+		`SELECT created_at < now() - interval '1 hour' FROM ${SEED_BUILD_MARKER_TABLE}`,
+		{ flags: ['-q', '-tA'], database: name, signal: AbortSignal.timeout(10_000) },
+	);
+	return run.exitCode === 0 && run.stdout.trim() === 't';
+}
+
 describe('the orphan sweep: gone, invalid, and a DROP in progress', () => {
 	/** Every database these legs create: whatever a red leg left is dropped after the file. */
 	const planted = new Set<string>();
+	/**
+	 * A killed earlier run never reached its afterAll, and these plants are off
+	 * the compile sweep's pattern: sweep THEM here — marked or invalid ones only
+	 * (sweepOrphan leaves an unmarked one), and only a stale run's: its marker
+	 * older than an hour, or (invalid, no marker readable) its process gone.
+	 */
+	beforeAll(async () => {
+		await assertTestDatabase('seed_build_lock_native');
+		const conn = connFromConfig();
+		const rows = (await sql.unsafe(
+			`SELECT datname, datconnlimit FROM pg_database WHERE datname ~ '^dedalo_seed_gate_[0-9]+_[0-9]+$'`,
+			[],
+		)) as { datname: string; datconnlimit: number }[];
+		for (const { datname, datconnlimit } of rows) {
+			if (await stalePlant(conn, datname, datconnlimit)) await sweepOrphan(conn, datname, []);
+		}
+	});
 	afterAll(async () => {
 		for (const name of planted)
 			await sql.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`, []);
@@ -386,6 +432,34 @@ describe('the orphan sweep: gone, invalid, and a DROP in progress', () => {
 	const listed = async (name: string) =>
 		((await sql.unsafe('SELECT 1 FROM pg_database WHERE datname = $1', [name])) as unknown[])
 			.length;
+
+	/** The scratch DROP backends of this process (their wait events). */
+	const dropping = async () =>
+		(
+			(await sql.unsafe(
+				'SELECT wait_event_type FROM pg_stat_activity WHERE application_name = $1',
+				[SCRATCH_DROP_APP_NAME],
+			)) as { wait_event_type: string | null }[]
+		).map((row) => row.wait_event_type);
+
+	/**
+	 * Block every DROP of `name`: a session on `postgres` (FORCE terminates only
+	 * the target's sessions) holds a lock on the database object in an open
+	 * transaction. Answers its end (the transaction goes with it).
+	 */
+	async function blockDrops(conn: DbConnDescriptor, name: string): Promise<() => Promise<void>> {
+		const blocker = Bun.spawn(
+			[resolvePgBinary('psql'), '--dbname=postgres', ...connArgs(conn), '-X', '-w', '-q', '-tA'],
+			{ stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: pgClientEnv(conn) },
+		);
+		allFakes.push(blocker);
+		blocker.stdin.write(`BEGIN;\nCOMMENT ON DATABASE "${name}" IS 'gate';\nSELECT 1;\n`);
+		await blocker.stdin.flush();
+		const reader = blocker.stdout.getReader();
+		expect(await settleWithin(lineReader(reader)(), 10_000, 'the blocker')).toBe('1');
+		reader.releaseLock();
+		return () => endLockSession(blocker, 2_000);
+	}
 
 	/** Mark `name` INVALID, as an interrupted DROP leaves it (the suite role is superuser). */
 	async function invalidate(name: string): Promise<void> {
@@ -480,26 +554,8 @@ describe('the orphan sweep: gone, invalid, and a DROP in progress', () => {
 		await assertTestDatabase('seed_build_lock_native');
 		const conn = connFromConfig();
 		const scratch = await createScratch(conn, uniqueName(), 'gate');
-		// A session on `postgres` (FORCE terminates only the target's sessions) holds a
-		// lock on the database object in an open transaction: the DROP waits on it.
-		const blocker = Bun.spawn(
-			[resolvePgBinary('psql'), '--dbname=postgres', ...connArgs(conn), '-X', '-w', '-q', '-tA'],
-			{ stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: pgClientEnv(conn) },
-		);
-		allFakes.push(blocker);
-		const dropping = async () =>
-			(
-				(await sql.unsafe(
-					'SELECT wait_event_type FROM pg_stat_activity WHERE application_name = $1',
-					[SCRATCH_DROP_APP_NAME],
-				)) as { wait_event_type: string | null }[]
-			).map((row) => row.wait_event_type);
+		const unblock = await blockDrops(conn, scratch.name);
 		try {
-			blocker.stdin.write(`BEGIN;\nCOMMENT ON DATABASE "${scratch.name}" IS 'gate';\nSELECT 1;\n`);
-			await blocker.stdin.flush();
-			const reader = blocker.stdout.getReader();
-			expect(await settleWithin(lineReader(reader)(), 10_000, 'the blocker')).toBe('1');
-			reader.releaseLock();
 			const stop = new AbortController();
 			const pending = outcome(dropScratch(conn, scratch, stop.signal), 20_000, 'the stopped DROP');
 			let waits: (string | null)[] = [];
@@ -514,17 +570,42 @@ describe('the orphan sweep: gone, invalid, and a DROP in progress', () => {
 			expect(isDedaloError(result) || result instanceof Error).toBe(true);
 			expect(sentence(result)).not.toContain('no answer within'); // settled by the stop, not the gate bound
 			expect(Date.now() - stoppedAt).toBeLessThan(5_000);
-			let left = await dropping();
-			for (let poll = 0; poll < 40 && left.length > 0; poll++) {
-				await Bun.sleep(50);
-				left = await dropping();
-			}
-			expect(left).toHaveLength(0); // no backend left waiting to DROP later
+			expect(await dropping()).toHaveLength(0); // no backend left waiting to DROP later
 		} finally {
-			await endLockSession(blocker, 2_000); // ends the transaction: nothing waits for it any more
+			await unblock();
 		}
 		await Bun.sleep(200);
 		expect(await listed(scratch.name)).toBe(1); // the stopped DROP never happened
+	});
+
+	test('a teardown step stopped at its deadline finishes its cleanup UNDER the lock: no DROP backend at release', async () => {
+		await assertTestDatabase('seed_build_lock_native');
+		const conn = connFromConfig();
+		const scratch = await createScratch(conn, uniqueName(), 'gate');
+		const unblock = await blockDrops(conn, scratch.name);
+		let atRelease = null as (string | null)[] | null;
+		const failures: string[] = [];
+		try {
+			await settleWithin(
+				teardownThenRelease(
+					[scratchTeardownStep(conn, scratch)],
+					async () => {
+						atRelease = await dropping();
+					},
+					(what) => failures.push(what),
+					{ stepDeadlineMs: 1_000, stopGraceMs: 15_000 },
+				),
+				30_000,
+				'the teardown',
+			);
+		} finally {
+			await unblock();
+		}
+		expect(failures).toEqual([`drop the scratch database '${scratch.name}'`]); // the deadline really hit
+		expect(atRelease).not.toBeNull(); // the release ran and looked
+		expect(atRelease ?? ['unseen']).toHaveLength(0); // the stopped DROP's backend was already terminated
+		await Bun.sleep(200);
+		expect(await listed(scratch.name)).toBe(1);
 	});
 
 	test('a stopped teardown kills the DROP: rejects at once, the scratch stays, no DROP left running', async () => {
@@ -563,6 +644,23 @@ describe('the orphan sweep: gone, invalid, and a DROP in progress', () => {
 			const refusal = await outcome(dropScratch(conn, scratch), 30_000, 'drop');
 			expect(sentence(refusal)).toContain('drop the scratch database');
 			expect(await listed(name)).toBe(1);
+		} finally {
+			await sql.unsafe('UPDATE pg_database SET datistemplate = false WHERE datname = $1', [name]);
+		}
+	});
+
+	test('an orphan the sweep cannot drop is refused naming the by-hand DROP', async () => {
+		await assertTestDatabase('seed_build_lock_native');
+		const conn = connFromConfig();
+		const name = uniqueName();
+		await createScratch(conn, name, 'gate');
+		await invalidate(name);
+		await sql.unsafe('UPDATE pg_database SET datistemplate = true WHERE datname = $1', [name]);
+		try {
+			const refusal = await outcome(sweepOrphan(conn, name, []), 30_000, 'sweep');
+			expect(sentence(refusal)).toContain(
+				`drop it by hand as a superuser: DROP DATABASE "${name}" WITH (FORCE)`,
+			);
 		} finally {
 			await sql.unsafe('UPDATE pg_database SET datistemplate = false WHERE datname = $1', [name]);
 		}
@@ -678,6 +776,11 @@ describe('the compile lock on the real cluster', () => {
 
 	test('a stop mid-run (under the lock) rejects within a bound; no session, no lock left', async () => {
 		const out = join(workDir, 'stopped.pgsql.gz');
+		// A MARKED orphan on the real scratch pattern: the authoritative build must sweep
+		// it (a killed run leaving it is harmless — the next real compile sweeps it).
+		await assertTestDatabase('seed_build_lock_native');
+		const orphan = `dedalo_seed_verify_8${process.pid}${randomInt(1_000_000_000)}`;
+		await createScratch(connFromConfig(), orphan, 'gate orphan');
 		let seenUnderLock: [number, number] = [-1, -1];
 		let refusal: unknown = null;
 		// The real key is cluster-wide: a sibling shard's compile may hold it for minutes.
@@ -705,6 +808,12 @@ describe('the compile lock on the real cluster', () => {
 		const findings = isDedaloError(refusal) ? ((refusal.extend?.findings as string[]) ?? []) : [];
 		expect(isDedaloError(refusal)).toBe(true);
 		expect(findings.filter((line) => line.startsWith('orphan sweep skipped'))).toHaveLength(0);
+		const steps = isDedaloError(refusal) ? ((refusal.extend?.steps as string[]) ?? []) : [];
+		expect(steps.filter((line) => line.startsWith('orphan sweep:'))).toHaveLength(1);
+		const orphanLeft = (await sql.unsafe('SELECT 1 FROM pg_database WHERE datname = $1', [
+			orphan,
+		])) as unknown[];
+		expect(orphanLeft).toHaveLength(0); // the sweep RAN: the planted orphan is gone
 		expect(sentence(refusal)).toContain('stopped');
 		expect(await ownLockSessionsSettled()).toEqual([0, 0]);
 		expect(() => readFileSync(out)).toThrow();

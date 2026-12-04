@@ -533,15 +533,20 @@ export async function dropScratch(
 
 /** The orphan sweep runs only under THE lock (ClusterLock.authoritative); a gate's lock is said, not swept. */
 async function sweepUnderLock(build: SeedBuild, lock: ClusterLock): Promise<void> {
-	if (lock.authoritative) return sweepOrphans(build.conn, build.readout.findings);
+	if (lock.authoritative) {
+		const checked = await sweepOrphans(build.conn, build.readout.findings);
+		build.step(`orphan sweep: ${checked} scratch-named database(s) checked`);
+		return;
+	}
 	build.readout.findings.push('orphan sweep skipped: not the compile lock (gate lock session)');
 }
 
 /**
  * Under the lock, any `<prefix><digits>` database is an orphan of a run that
  * died — dropped when MARKED; an unmarked one is someone else's and only named.
+ * Answers how many were listed (the build's step line says the sweep ran).
  */
-async function sweepOrphans(conn: DbConnDescriptor, findings: string[]): Promise<void> {
+async function sweepOrphans(conn: DbConnDescriptor, findings: string[]): Promise<number> {
 	const alternatives = SEED_SCRATCH_PREFIXES.join('|');
 	const names = await psqlColumn(
 		conn,
@@ -549,9 +554,9 @@ async function sweepOrphans(conn: DbConnDescriptor, findings: string[]): Promise
 		`SELECT datname FROM pg_database WHERE datname ~ '^(${alternatives})[0-9]+$'`,
 		'list orphaned scratch databases',
 	);
-	for (const name of names.filter((candidate) => IDENTIFIER.test(candidate))) {
-		await sweepOrphan(conn, name, findings);
-	}
+	const listed = names.filter((candidate) => IDENTIFIER.test(candidate));
+	for (const name of listed) await sweepOrphan(conn, name, findings);
+	return listed.length;
 }
 
 /**

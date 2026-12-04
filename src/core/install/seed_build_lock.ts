@@ -85,16 +85,34 @@ export interface TeardownStep {
 /** One step within its deadline; at the deadline its signal aborts (the step's child is killed). */
 async function runTeardownStep(
 	step: TeardownStep,
-	deadlineMs: number,
+	bounds: TeardownBounds,
 	onFailure: (what: string, error: unknown) => void,
 ): Promise<void> {
 	const deadline = new AbortController();
+	const work = step.run(deadline.signal);
 	try {
-		await settleWithin(step.run(deadline.signal), deadlineMs, step.what);
+		await settleWithin(work, bounds.stepDeadlineMs, step.what);
 	} catch (error) {
 		deadline.abort();
+		// The step's own cleanup (a stopped DROP terminates its backend) finishes
+		// HERE, under the lock — never detached after the release, where a process
+		// exit could cut it off. Bounded: a step that ignores its stop is abandoned.
+		await settleWithin(
+			work.catch(() => {}),
+			bounds.stopGraceMs,
+			`${step.what} (stopping)`,
+		).catch(() => {});
 		onFailure(step.what, error);
 	}
+}
+
+/** How long a stopped teardown step may take to finish its own cleanup. */
+export const TEARDOWN_STOP_GRACE_MS = 15_000;
+
+/** The bounds of one teardown step: its run, then — stopped — its own cleanup. */
+export interface TeardownBounds {
+	stepDeadlineMs: number;
+	stopGraceMs: number;
 }
 
 /**
@@ -108,10 +126,13 @@ export async function teardownThenRelease(
 	steps: readonly TeardownStep[],
 	release: (() => Promise<void>) | undefined,
 	onFailure: (what: string, error: unknown) => void,
-	stepDeadlineMs: number = TEARDOWN_STEP_DEADLINE_MS,
+	bounds: TeardownBounds = {
+		stepDeadlineMs: TEARDOWN_STEP_DEADLINE_MS,
+		stopGraceMs: TEARDOWN_STOP_GRACE_MS,
+	},
 ): Promise<void> {
 	try {
-		for (const step of steps) await runTeardownStep(step, stepDeadlineMs, onFailure);
+		for (const step of steps) await runTeardownStep(step, bounds, onFailure);
 	} finally {
 		await release?.();
 	}
