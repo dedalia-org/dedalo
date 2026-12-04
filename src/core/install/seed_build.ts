@@ -292,8 +292,14 @@ async function psqlSqlOk(
 	what: string,
 	flags: readonly string[] = [],
 	signal?: AbortSignal,
+	appName?: string,
 ): Promise<string> {
-	const run = await runPsqlScript(conn, sql, { flags: ['-q', ...flags], database, signal });
+	const run = await runPsqlScript(conn, sql, {
+		flags: ['-q', ...flags],
+		database,
+		signal,
+		appName,
+	});
 	return stdoutOrFail(run, what);
 }
 
@@ -380,8 +386,8 @@ async function databaseState(
 export type MarkerProbe = (conn: DbConnDescriptor, database: string) => Promise<boolean>;
 
 /** A probe that failed on a still-valid database is re-judged this often, this far apart. */
-const PROBE_RETRIES = 20;
-const PROBE_RETRY_MS = 100;
+export const PROBE_RETRIES = 20;
+export const PROBE_RETRY_MS = 100;
 
 /**
  * What a sweep does with a database a LISTING named: `gone` (dropped since the
@@ -431,7 +437,7 @@ async function probeVerdict(
  * database is GONE is that other DROP winning. Still there (invalid or not) =
  * not dropped: it fails, so the caller reports it.
  */
-async function dropDatabaseIfPresent(
+export async function dropDatabaseIfPresent(
 	conn: DbConnDescriptor,
 	database: string,
 	what: string,
@@ -445,10 +451,30 @@ async function dropDatabaseIfPresent(
 			what,
 			[],
 			signal,
+			SCRATCH_DROP_APP_NAME,
 		);
 	} catch (error) {
-		if ((await databaseState(conn, database)) !== 'gone') throw error;
+		if (signal?.aborted) await terminateStoppedDrop(conn);
+		if ((await databaseState(conn, database, signal)) !== 'gone') throw error;
 	}
+}
+
+/** The scratch DROP sessions' application_name: a stopped DROP's backend is found by it. */
+export const SCRATCH_DROP_APP_NAME = `dedalo_seed_drop_${process.pid}`;
+
+/**
+ * A stopped DROP: its psql is killed, but a backend WAITING (a lock on the
+ * database) never notices its client went — it would DROP later, unasked.
+ * Terminate it; a failure here is only a log line (the stop is reported anyway).
+ */
+async function terminateStoppedDrop(conn: DbConnDescriptor): Promise<void> {
+	const run = await runPsqlScript(
+		conn,
+		`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = '${SCRATCH_DROP_APP_NAME}'`,
+		{ flags: ['-q', '-tA'], database: 'postgres', signal: AbortSignal.timeout(10_000) },
+	);
+	if (run.exitCode !== 0)
+		console.error('seed_build: a stopped scratch DROP not terminated', run.stderr);
 }
 
 /** A scratch database this run created: its name and the oid captured at CREATE. */
@@ -541,7 +567,10 @@ export async function sweepOrphan(
 ): Promise<void> {
 	const verdict = await orphanVerdict(conn, name, probe);
 	if (verdict === 'gone') return;
-	if (verdict === 'drop') return dropDatabaseIfPresent(conn, name, `drop orphan '${name}'`);
+	if (verdict === 'drop') {
+		const byHand = `if it stays, drop it by hand as a superuser: DROP DATABASE "${name}" WITH (FORCE)`;
+		return dropDatabaseIfPresent(conn, name, `drop orphan '${name}' (${byHand})`);
+	}
 	findings.push(
 		`left alone: database '${name}' has the scratch naming but no ${SEED_BUILD_MARKER_TABLE}`,
 	);
@@ -1349,11 +1378,16 @@ function teardownSteps(build: SeedBuild): TeardownStep[] {
 				rmSync(build.stagingDir, { recursive: true, force: true });
 			},
 		},
-		...build.scratches.map((scratch) => ({
-			what: `drop the scratch database '${scratch.name}'`,
-			run: (signal: AbortSignal) => dropScratch(build.conn, scratch, signal),
-		})),
+		...build.scratches.map((scratch) => scratchTeardownStep(build.conn, scratch)),
 	];
+}
+
+/** Drop one scratch of this run; the step's deadline signal kills the DROP's psql. */
+export function scratchTeardownStep(conn: DbConnDescriptor, scratch: Scratch): TeardownStep {
+	return {
+		what: `drop the scratch database '${scratch.name}'`,
+		run: (signal: AbortSignal) => dropScratch(conn, scratch, signal),
+	};
 }
 
 /** Step 7: the manifest is built from `.part` FIRST, then `.part` → seed, then the manifest. */

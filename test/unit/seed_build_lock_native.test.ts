@@ -42,7 +42,13 @@ import {
 import {
 	buildInstallVersion,
 	createScratch,
+	dropDatabaseIfPresent,
 	dropScratch,
+	PROBE_RETRIES,
+	PROBE_RETRY_MS,
+	SCRATCH_DROP_APP_NAME,
+	type Scratch,
+	scratchTeardownStep,
 	sweepOrphan,
 } from '../../src/core/install/seed_build.ts';
 import {
@@ -371,7 +377,9 @@ describe('the orphan sweep: gone, invalid, and a DROP in progress', () => {
 
 	/** A scratch-named database name unique to this run (shards share the cluster). */
 	const uniqueName = () => {
-		const name = `dedalo_seed_verify_9${process.pid}${randomInt(1_000_000_000)}`;
+		// NOT the scratch pattern (`<prefix><digits>`): a sibling shard's sweep never
+		// meets these plants; the legs point sweepOrphan at them by name.
+		const name = `dedalo_seed_gate_${process.pid}_${randomInt(1_000_000_000)}`;
 		planted.add(name);
 		return name;
 	};
@@ -451,8 +459,10 @@ describe('the orphan sweep: gone, invalid, and a DROP in progress', () => {
 		expect(await listed(halfDropped)).toBe(0);
 		const valid = uniqueName();
 		await createScratch(conn, valid, 'gate');
+		let probes = 0;
 		const validOutcome = await outcome(
 			sweepOrphan(conn, valid, findings, async () => {
+				probes++;
 				throw terminated();
 			}),
 			30_000,
@@ -461,6 +471,84 @@ describe('the orphan sweep: gone, invalid, and a DROP in progress', () => {
 		expect(String(validOutcome)).toContain('terminating connection');
 		expect(await listed(valid)).toBe(1); // a failure on a live database never drops it
 		expect(findings).toHaveLength(0);
+		// the re-judge budget is pinned: it must outlast a FORCE drop's terminate → mark-invalid gap
+		expect(probes).toBe(PROBE_RETRIES + 1);
+		expect(PROBE_RETRIES * PROBE_RETRY_MS).toBeGreaterThanOrEqual(2_000);
+	});
+
+	test('a stop DURING the DROP (blocked on a lock) kills its psql AND its backend; the scratch stays', async () => {
+		await assertTestDatabase('seed_build_lock_native');
+		const conn = connFromConfig();
+		const scratch = await createScratch(conn, uniqueName(), 'gate');
+		// A session on `postgres` (FORCE terminates only the target's sessions) holds a
+		// lock on the database object in an open transaction: the DROP waits on it.
+		const blocker = Bun.spawn(
+			[resolvePgBinary('psql'), '--dbname=postgres', ...connArgs(conn), '-X', '-w', '-q', '-tA'],
+			{ stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: pgClientEnv(conn) },
+		);
+		allFakes.push(blocker);
+		const dropping = async () =>
+			(
+				(await sql.unsafe(
+					'SELECT wait_event_type FROM pg_stat_activity WHERE application_name = $1',
+					[SCRATCH_DROP_APP_NAME],
+				)) as { wait_event_type: string | null }[]
+			).map((row) => row.wait_event_type);
+		try {
+			blocker.stdin.write(`BEGIN;\nCOMMENT ON DATABASE "${scratch.name}" IS 'gate';\nSELECT 1;\n`);
+			await blocker.stdin.flush();
+			const reader = blocker.stdout.getReader();
+			expect(await settleWithin(lineReader(reader)(), 10_000, 'the blocker')).toBe('1');
+			reader.releaseLock();
+			const stop = new AbortController();
+			const pending = outcome(dropScratch(conn, scratch, stop.signal), 20_000, 'the stopped DROP');
+			let waits: (string | null)[] = [];
+			for (let poll = 0; poll < 200 && !waits.includes('Lock'); poll++) {
+				await Bun.sleep(25);
+				waits = await dropping();
+			}
+			expect(waits).toContain('Lock'); // anti-vacuity: the DROP really is waiting
+			const stoppedAt = Date.now();
+			stop.abort();
+			const result = await pending;
+			expect(isDedaloError(result) || result instanceof Error).toBe(true);
+			expect(sentence(result)).not.toContain('no answer within'); // settled by the stop, not the gate bound
+			expect(Date.now() - stoppedAt).toBeLessThan(5_000);
+			let left = await dropping();
+			for (let poll = 0; poll < 40 && left.length > 0; poll++) {
+				await Bun.sleep(50);
+				left = await dropping();
+			}
+			expect(left).toHaveLength(0); // no backend left waiting to DROP later
+		} finally {
+			await endLockSession(blocker, 2_000); // ends the transaction: nothing waits for it any more
+		}
+		await Bun.sleep(200);
+		expect(await listed(scratch.name)).toBe(1); // the stopped DROP never happened
+	});
+
+	test('a stopped teardown kills the DROP: rejects at once, the scratch stays, no DROP left running', async () => {
+		await assertTestDatabase('seed_build_lock_native');
+		const conn = connFromConfig();
+		const stopped = AbortSignal.abort();
+		const doors: [string, (scratch: Scratch) => Promise<void>][] = [
+			['the teardown step', (scratch) => scratchTeardownStep(conn, scratch).run(stopped)],
+			['dropScratch', (scratch) => dropScratch(conn, scratch, stopped)],
+			['the DROP itself', (scratch) => dropDatabaseIfPresent(conn, scratch.name, 'drop', stopped)],
+		];
+		for (const [door, drop] of doors) {
+			const scratch = await createScratch(conn, uniqueName(), 'gate');
+			const started = Date.now();
+			const result = await outcome(drop(scratch), 10_000, door);
+			expect(result, door).not.toBeNull(); // rejected: the psql was killed, not waited for
+			expect(Date.now() - started, door).toBeLessThan(5_000);
+			expect(await listed(scratch.name), door).toBe(1);
+			const running = (await sql.unsafe(
+				`SELECT 1 FROM pg_stat_activity WHERE query ILIKE $1 AND pid <> pg_backend_pid()`,
+				[`%DROP DATABASE%${scratch.name}%`],
+			)) as unknown[];
+			expect(running, door).toHaveLength(0);
+		}
 	});
 
 	test('a DROP that fails on an INVALID scratch is reported, never taken for done', async () => {
@@ -613,6 +701,10 @@ describe('the compile lock on the real cluster', () => {
 			await Bun.sleep(2_000);
 		} while (Date.now() < until);
 		expect(seenUnderLock).toEqual([1, 1]); // anti-vacuity: the gate sees this process's lock
+		// the production shape (real key, engine session) is AUTHORITATIVE: the orphan sweep ran
+		const findings = isDedaloError(refusal) ? ((refusal.extend?.findings as string[]) ?? []) : [];
+		expect(isDedaloError(refusal)).toBe(true);
+		expect(findings.filter((line) => line.startsWith('orphan sweep skipped'))).toHaveLength(0);
 		expect(sentence(refusal)).toContain('stopped');
 		expect(await ownLockSessionsSettled()).toEqual([0, 0]);
 		expect(() => readFileSync(out)).toThrow();
