@@ -140,3 +140,6 @@ install/db/*.part
 # Durable hermetic-tier logs (scripts/ci/hermetic.sh HERMETIC_LOG_DIR; ci:local --docker copies
 # them here too). Run output, never source.
 /ci-logs/
+
+# Temporary files
+.tmp_*

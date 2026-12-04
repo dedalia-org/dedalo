@@ -189,6 +189,8 @@ install/import/ontology/*
 install/import/ontology/*/recovery
 install/db/*.part
 ci-logs
+.tmp_*
+**/*/.tmp_*
 publication/host_agent/.env
 publication/host_agent/**/*/.env
 publication/host_agent/node_modules
