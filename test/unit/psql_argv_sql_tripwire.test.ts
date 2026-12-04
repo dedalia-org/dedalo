@@ -91,7 +91,7 @@ const DIRECT_PSQL_BINARY: Readonly<Record<string, { sites: number; reason: strin
 		sites: 1,
 		reason: 'the `psql --version` line of the server-info panel — no SQL.',
 	},
-	'src/core/install/seed_build.ts': {
+	'src/core/install/seed_build_lock.ts': {
 		sites: 1,
 		reason:
 			'the seed compiler’s cluster LOCK session: a long-lived psql whose stdin stays open to hold pg_try_advisory_lock for the run (SQL written to its stdin).',
