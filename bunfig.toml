@@ -29,7 +29,13 @@ root = "test"
 # (the same module-load side effect production boot performs — see
 # src/core/ontology/resolver.ts seam note).
 # ORDER MATTERS.
-# 1. test_media    — sets DEDALO_TEST_MEDIA_ROOT, which repoints the media root AND arms
+# 0. daemon_run_roots — names each daemon package's env file (publication/host_agent,
+#    publication/site_builder: a per-run copy of its .env.test, outside the checkout).
+#    Their configs resolve AT IMPORT and process.exit(1) under NODE_ENV=test when neither
+#    the env file nor the package's own .test-tmp exists — a root test importing them
+#    killed the whole single-process run (no JUnit). Node builtins only, so it may go first.
+#    Gate: test/unit/daemon_run_roots_native.test.ts.
+# 1. test_media   — sets DEDALO_TEST_MEDIA_ROOT, which repoints the media root AND arms
 #    the .dedalo_test_media guard. It is FIRST for a second reason on top of the freeze
 #    rule below: the tree is keyed by the SUITE DATABASE NAME, which it derives as
 #    `<DB_NAME>_test` — so it has to read DB_NAME while it still names the APPLICATION
@@ -69,6 +75,7 @@ root = "test"
 # The DB-touching preloads warn (never throw) when there is no Postgres — the hermetic tier
 # runs on a bare runner, and a throw here would take down all ~2000 tests.
 preload = [
+	"./test/preload/daemon_run_roots.ts",
 	"./test/preload/test_media.ts",
 	"./test/preload/test_database.ts",
 	"./test/preload/suite_mariadb.ts",
