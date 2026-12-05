@@ -124,7 +124,10 @@ describe('API JSON body cap (D2)', () => {
 	test('anonymous: a declared Content-Length over the cap is refused without reading the body', async () => {
 		const { handleRequest } = await import('../../src/server.ts');
 		const body = countingBody(HUGE);
-		const response = await handleRequest(post(body.stream, { 'Content-Length': String(HUGE) }), CTX);
+		const response = await handleRequest(
+			post(body.stream, { 'Content-Length': String(HUGE) }),
+			CTX,
+		);
 		expect(await errorCode(response)).toBe('request.body_too_large');
 		expect(response.status).toBe(400);
 		// Nothing past what the runtime prefetches on its own: the prefix (+ one unit at most),
@@ -154,7 +157,11 @@ describe('API JSON body cap (D2)', () => {
 	test('authenticated: a body over the anonymous cap, in several chunks, is read whole and DISPATCHED; over its own cap it is refused', async () => {
 		const { handleRequest } = await import('../../src/server.ts');
 		const { cookie } = liveCookie();
-		const fits = JSON.stringify({ dd_api: 'dd_core_api', action: 'get_environment', pad: 'a'.repeat(ANON + 1) });
+		const fits = JSON.stringify({
+			dd_api: 'dd_core_api',
+			action: 'get_environment',
+			pad: 'a'.repeat(ANON + 1),
+		});
 
 		expect(await errorCode(await handleRequest(post(fits), CTX))).toBe('request.body_too_large');
 
@@ -172,13 +179,20 @@ describe('API JSON body cap (D2)', () => {
 		const { handleRequest } = await import('../../src/server.ts');
 		const { token, cookie } = liveCookie();
 		destroySession(token);
-		const save = JSON.stringify({ dd_api: 'dd_core_api', action: 'save', pad: 'a'.repeat(ANON + 1) });
+		const save = JSON.stringify({
+			dd_api: 'dd_core_api',
+			action: 'save',
+			pad: 'a'.repeat(ANON + 1),
+		});
 		const streamed = await handleRequest(post(chunkedBody(save, 3), { cookie }), CTX);
 		expect(streamed.status).toBe(401);
 		expect(await errorCode(streamed)).toBe('auth.not_logged');
 
 		const body = countingBody(HUGE);
-		const declared = await handleRequest(post(body.stream, { cookie, 'Content-Length': String(HUGE) }), CTX);
+		const declared = await handleRequest(
+			post(body.stream, { cookie, 'Content-Length': String(HUGE) }),
+			CTX,
+		);
 		expect(await errorCode(declared)).toBe('auth.not_logged');
 		expect(body.pulled()).toBeLessThan(ANON / 2);
 
@@ -208,7 +222,10 @@ describe('API JSON body cap (D2)', () => {
 				flush: (controller) => controller.enqueue(tail),
 			}),
 		);
-		const response = await handleRequest(post(stream, { cookie, 'X-Dedalo-Csrf-Token': csrf }), CTX);
+		const response = await handleRequest(
+			post(stream, { cookie, 'X-Dedalo-Csrf-Token': csrf }),
+			CTX,
+		);
 		expect(await errorCode(response)).toBe('auth.not_logged');
 		expect(response.status).toBe(401);
 	});
@@ -216,10 +233,33 @@ describe('API JSON body cap (D2)', () => {
 
 describe('the body door itself (core/api/json_body.ts)', () => {
 	test('a multi-chunk body under the cap round-trips exactly', async () => {
-		const value = { dd_api: 'dd_core_api', action: 'read', list: Array.from({ length: 4000 }, (_, i) => ({ i, s: `ü${i}` })) };
+		const value = {
+			dd_api: 'dd_core_api',
+			action: 'read',
+			list: Array.from({ length: 4000 }, (_, i) => ({ i, s: `ü${i}` })),
+		};
 		const text = JSON.stringify(value);
 		const parsed = await readJsonBodyWithin(post(chunkedBody(text, 7)), text.length * 2, 10_000);
 		expect(parsed).toEqual(value);
+	});
+
+	test('the deadline stays inside setTimeout range: the catalog clamps it, the door caps what it is handed', async () => {
+		const clamp = SERVER.SERVER_JSON_BODY_READ_TIMEOUT_MS.clamp as { min?: number; max?: number };
+		expect(clamp.max).toBeDefined();
+		expect(clamp.max as number).toBeLessThanOrEqual(2_147_483_647);
+		// an over-range value handed straight to the door must not time a body out at once
+		// (unguarded, setTimeout fires after 1 ms — before this body's 30 ms tail arrives)
+		const slow = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(new TextEncoder().encode('{"a":'));
+				setTimeout(() => {
+					controller.enqueue(new TextEncoder().encode('1}'));
+					controller.close();
+				}, 30);
+			},
+		});
+		const parsed = await readJsonBodyWithin(post(slow), 1024, 3_000_000_000);
+		expect(parsed).toEqual({ a: 1 });
 	});
 
 	test('a body that stops arriving is refused at the deadline (request.body_timeout), not held open', async () => {
@@ -230,7 +270,9 @@ describe('the body door itself (core/api/json_body.ts)', () => {
 			// never closes, never sends more
 		});
 		const started = performance.now();
-		const failure = await readJsonBodyWithin(post(stalled), ANON, 150).catch((error: unknown) => error);
+		const failure = await readJsonBodyWithin(post(stalled), ANON, 150).catch(
+			(error: unknown) => error,
+		);
 		expect((failure as { code?: string }).code).toBe('request.body_timeout');
 		expect(performance.now() - started).toBeLessThan(5_000);
 	});
@@ -246,7 +288,9 @@ describe('the body door itself (core/api/json_body.ts)', () => {
 				clearInterval(timer);
 			},
 		});
-		const failure = await readJsonBodyWithin(post(trickle), ANON, 300).catch((error: unknown) => error);
+		const failure = await readJsonBodyWithin(post(trickle), ANON, 300).catch(
+			(error: unknown) => error,
+		);
 		clearInterval(timer);
 		expect((failure as { code?: string }).code).toBe('request.body_timeout');
 	});

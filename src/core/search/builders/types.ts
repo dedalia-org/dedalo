@@ -164,7 +164,7 @@ function glueStarsToPrevious(text: string): string {
 /**
  * Split a q string into search tokens (PHP split_search_terms): operators and
  * wildcards are glued to their word, then whitespace-split. Linear in `q`
- * (gate: test/unit/search_tokenizer_linear_native.test.ts — a differential
+ * (gate: test/unit/search_bounds_linear_native.test.ts — a differential
  * against the retired regex pair, and N vs 4N timing). More than
  * MAX_SEARCH_TERMS tokens is refused.
  */

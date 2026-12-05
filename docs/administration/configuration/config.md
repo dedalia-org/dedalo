@@ -2989,7 +2989,8 @@ count against it: they travel as multipart chunks on their own path.
 
 Default `120000` (2 minutes): the largest body a logged-in user may send
 (`SERVER_MAX_JSON_BODY_AUTH_BYTES`, 8 MiB) arrives well within it on any working link.
-Raise it only for installations reached over very slow connections.
+Raise it only for installations reached over very slow connections; values are kept between
+`1000` and `3600000` (one hour).
 
 ```bash
 SERVER_JSON_BODY_READ_TIMEOUT_MS=120000

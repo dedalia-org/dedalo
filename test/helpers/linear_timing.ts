@@ -14,7 +14,10 @@
  *    ratio is never taken between two sub-millisecond timer readings — a
  *    fast linear scanner simply gets measured on a larger input;
  *  - N never exceeds `maxN`, the caller's ceiling (an input size the code
- *    under test accepts — a parser bounded at 64 KiB is timed inside it).
+ *    under test accepts — a parser bounded at 64 KiB is timed inside it), nor
+ *    DEFAULT_MAX_N when the caller names none: an input that stays under
+ *    MIN_SMALL_MS even there is too cheap to time (and too cheap to matter) —
+ *    it passes when its 4N run is under FLOOR_MS as well.
  */
 
 /** 4N / N time ratio above which the scan is not linear (quadratic ≈ 16). */
@@ -22,6 +25,9 @@ export const LINEAR_RATIO_CEILING = 8;
 
 const REPEATS = 5;
 const MIN_SMALL_MS = 4;
+const DEFAULT_MAX_N = 1 << 22;
+/** A 4N run under this is not a CPU hazard whatever its ratio (only reached at the N cap). */
+const FLOOR_MS = MIN_SMALL_MS * LINEAR_RATIO_CEILING;
 
 /** The fastest of REPEATS runs of `run(input)`, in ms. */
 function fastestMs<T>(run: (input: T) => unknown, input: T): number {
@@ -39,6 +45,8 @@ export interface ScalingMeasure {
 	readonly smallMs: number;
 	readonly largeMs: number;
 	readonly ratio: number;
+	/** Set when the verdict was the absolute floor, not the ratio (see assertLinear). */
+	readonly tooCheapToTime?: boolean;
 }
 
 /**
@@ -50,7 +58,7 @@ export function measureScaling<T>(
 	make: (n: number) => T,
 	run: (input: T) => unknown,
 	startN: number,
-	maxN = Number.MAX_SAFE_INTEGER,
+	maxN = DEFAULT_MAX_N,
 ): ScalingMeasure {
 	let n = startN;
 	let small = make(n);
@@ -81,6 +89,17 @@ export function assertLinear<T>(
 	maxN?: number,
 ): ScalingMeasure {
 	const measure = measureScaling(make, run, startN, maxN);
+	// The N cap stopped growth with the small run still under the timer's noise floor:
+	// its ratio is not a measurement. The verdict is then ABSOLUTE — the 4N run must be
+	// too cheap to be a CPU hazard (under FLOOR_MS) — and says so; it never reads a
+	// ratio between sub-MIN_SMALL_MS readings. (A small run under MIN_SMALL_MS with a 4N
+	// run over FLOOR_MS is ×8+ by construction: that is non-linear, and red.)
+	if (measure.smallMs < MIN_SMALL_MS) {
+		if (measure.largeMs < FLOOR_MS) return { ...measure, tooCheapToTime: true };
+		throw new Error(
+			`NOT LINEAR — ${describeScaling(label, measure)} (small run under ${MIN_SMALL_MS} ms at the N cap)`,
+		);
+	}
 	if (!(measure.ratio < LINEAR_RATIO_CEILING)) {
 		throw new Error(`NOT LINEAR — ${describeScaling(label, measure)}`);
 	}

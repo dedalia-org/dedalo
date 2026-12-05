@@ -12,4 +12,5 @@ A larger request is refused with `request.body_too_large`; a user whose session 
 is asked to log in again instead, and their save is retried after login. A request whose body
 takes longer than two minutes to arrive is refused with `request.body_timeout`. Media uploads
 are not affected. The limits are configuration keys: `SERVER_MAX_JSON_BODY_ANON_BYTES`,
-`SERVER_MAX_JSON_BODY_AUTH_BYTES` and `SERVER_JSON_BODY_READ_TIMEOUT_MS`.
+`SERVER_MAX_JSON_BODY_AUTH_BYTES` and `SERVER_JSON_BODY_READ_TIMEOUT_MS`. The time limit is kept
+between 1 second and 1 hour.

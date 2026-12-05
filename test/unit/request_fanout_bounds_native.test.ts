@@ -10,6 +10,7 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import { sql } from '../../src/core/db/postgres.ts';
 import {
 	buildSectionElementsContext,
 	MAX_SECTION_ELEMENTS_SECTIONS,
@@ -36,9 +37,30 @@ describe('get_section_elements_context fan-out', () => {
 
 	test(`more than ${MAX_SECTION_ELEMENTS_SECTIONS} DISTINCT sections is request.invalid_options, before any block is built`, async () => {
 		const principal = await resolvePrincipal(-1);
-		const tipos = Array.from({ length: MAX_SECTION_ELEMENTS_SECTIONS + 1 }, (_, at) => `zzfan${at + 1}`);
-		await expect(buildSectionElementsContext(principal, { ar_section_tipo: tipos })).rejects.toMatchObject({
+		// REAL sections the principal reads (the installed ontology's own section nodes),
+		// so a door that built blocks before counting would pay for every one of them.
+		const rows = (await sql`
+			SELECT tipo FROM dd_ontology WHERE model = 'section' ORDER BY tipo LIMIT ${MAX_SECTION_ELEMENTS_SECTIONS + 1}
+		`) as { tipo: string }[];
+		const tipos = rows.map((row) => row.tipo);
+		expect(tipos.length).toBe(MAX_SECTION_ELEMENTS_SECTIONS + 1);
+
+		// AT the cap every block is built: the cost a late refusal would pay.
+		let started = performance.now();
+		const built = await buildSectionElementsContext(principal, {
+			ar_section_tipo: tipos.slice(0, -1),
+		});
+		const atCapMs = performance.now() - started;
+		expect(built.length).toBeGreaterThan(MAX_SECTION_ELEMENTS_SECTIONS);
+
+		started = performance.now();
+		await expect(
+			buildSectionElementsContext(principal, { ar_section_tipo: tipos }),
+		).rejects.toMatchObject({
 			code: 'request.invalid_options',
 		});
+		const refusedMs = performance.now() - started;
+		// before any block: a fraction of the at-cap build, not the same work again
+		expect(refusedMs).toBeLessThan(atCapMs / 10);
 	});
 });

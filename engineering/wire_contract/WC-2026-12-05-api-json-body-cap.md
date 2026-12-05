@@ -25,7 +25,7 @@
     declared; abandoned at the anonymous cap when streamed), never `request.body_too_large`,
     so the client's relogin-then-retry recovery still fires for a large save. A body that fits
     the anonymous cap reaches the dispatcher, which gives the same verdict.
-  - The whole body must arrive within `SERVER_JSON_BODY_READ_TIMEOUT_MS` (default 120000) of
+  - The whole body must arrive within `SERVER_JSON_BODY_READ_TIMEOUT_MS` (default 120000, clamped to 1000–3600000 so it stays inside setTimeout range) of
     wall clock: else HTTP 400 `request.body_timeout` (new code, category `caller`, disclosure
     `operator`, retryable). A trickled body restarts the server's idle timeout on every chunk,
     so the idle timeout alone never ended it.

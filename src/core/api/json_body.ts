@@ -62,7 +62,8 @@ export function jsonBodyCapFor(caps: JsonBodyCaps, caller: BodyCallerClass): num
  */
 export function bodyRefusalFor(error: unknown, caller: BodyCallerClass): DedaloError {
 	if (!(error instanceof DedaloError)) return new DedaloError('request.malformed_body');
-	if (caller === 'dead' && error.code === 'request.body_too_large') return new DedaloError('auth.not_logged');
+	if (caller === 'dead' && error.code === 'request.body_too_large')
+		return new DedaloError('auth.not_logged');
 	return error;
 }
 
@@ -73,10 +74,20 @@ function declaredLength(request: Request): number | null {
 	return Number(header);
 }
 
+/** setTimeout's largest delay (a signed 32-bit millisecond count). */
+const MAX_TIMER_MS = 2_147_483_647;
+
 /** The body bytes, under `maxBytes` and within `deadlineMs` of wall clock. */
-async function readWithin(body: ReadableStream<Uint8Array>, maxBytes: number, deadlineMs: number): Promise<Uint8Array> {
+async function readWithin(
+	body: ReadableStream<Uint8Array>,
+	maxBytes: number,
+	deadlineMs: number,
+): Promise<Uint8Array> {
 	const deadline = new AbortController();
-	const timer = setTimeout(() => deadline.abort(new DedaloError('request.body_timeout')), deadlineMs);
+	// A delay over 2^31-1 ms makes setTimeout fire at once (every body would time out):
+	// the catalog clamps the key to an hour, and this keeps the door safe whatever it is handed.
+	const delayMs = Math.min(deadlineMs, MAX_TIMER_MS);
+	const timer = setTimeout(() => deadline.abort(new DedaloError('request.body_timeout')), delayMs);
 	try {
 		const read = await readBytesCapped(new Response(body), maxBytes, {
 			signal: deadline.signal,
@@ -93,7 +104,11 @@ async function readWithin(body: ReadableStream<Uint8Array>, maxBytes: number, de
  * `request.body_too_large` (over the cap — before any parse), `request.body_timeout`
  * (the deadline passed) or `request.malformed_body` (not JSON).
  */
-export async function readJsonBodyWithin(request: Request, maxBytes: number, deadlineMs: number): Promise<unknown> {
+export async function readJsonBodyWithin(
+	request: Request,
+	maxBytes: number,
+	deadlineMs: number,
+): Promise<unknown> {
 	const declared = declaredLength(request);
 	if (declared !== null && declared > maxBytes) throw new DedaloError('request.body_too_large');
 	if (request.body === null) throw new DedaloError('request.malformed_body');

@@ -11,7 +11,8 @@
 - **Shape after:**
   - preview_html with `options.html` over `MAX_PREVIEW_HTML_BYTES` (= `HARVEST_DEFAULT_MAX_BYTES`,
     20 MiB, UTF-8 bytes — what preview_url would fetch at most) → `request.invalid_options`
-    ("preview_html: "html" exceeds 20971520 bytes."), before any parsing. No new code.
+    — the wire carries the publicMessage "The pasted page is too large to preview; save a single
+    catalogue page." (the log-only message names the byte limit) — before any parsing. No new code.
   - parsePrice / parsePriceRange / parseEuropeanPrice: a cell whose cleaned text exceeds
     `MAX_PRICE_TEXT_CHARS` (256) parses to null (the lot's price / estimate / currency field is
     null), never scanned or truncated. Description-level extractors (weight, diameter, material,

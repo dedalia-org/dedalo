@@ -476,9 +476,24 @@ export function setSessionLangs(
 export function sessionTokenIsLive(rawToken: string): boolean {
 	const row = database
 		.query('SELECT created_at, last_seen FROM sessions WHERE token_hash = ?')
-		.get(sha256Hex(rawToken)) as { created_at: number; last_seen: number } | null;
-	if (row === null) return false;
-	const now = nowSeconds();
+		.get(sha256Hex(rawToken)) as SessionClocks | null;
+	return row !== null && sessionRowIsLive(row, nowSeconds());
+}
+
+/** The two clocks of a session row that decide whether it is alive. */
+interface SessionClocks {
+	readonly created_at: number;
+	readonly last_seen: number;
+}
+
+/**
+ * THE ONE LIVENESS RULE of a stored session row: within the idle TTL of its
+ * last use AND (when configured) within the absolute TTL of its creation (L3).
+ * getSession and the read-only probe sessionTokenIsLive both ask THIS, so the
+ * body cap's caller class can never disagree with the session the dispatcher
+ * gets (712d168dc7 slices review S2 #2/#5; gate: session_liveness_probe_native).
+ */
+function sessionRowIsLive(row: SessionClocks, now: number): boolean {
 	if (now - row.last_seen > SESSION_TTL_SECONDS) return false;
 	return !(SESSION_ABSOLUTE_TTL_SECONDS > 0 && now - row.created_at > SESSION_ABSOLUTE_TTL_SECONDS);
 }
@@ -502,15 +517,8 @@ export function getSession(rawToken: string): Session | null {
 		media_key: string | null;
 	} | null;
 	if (row === null) return null;
-	if (nowSeconds() - row.last_seen > SESSION_TTL_SECONDS) {
-		destroySession(rawToken);
-		return null;
-	}
-	// Absolute lifetime cap (L3): even a continuously-used session must expire.
-	if (
-		SESSION_ABSOLUTE_TTL_SECONDS > 0 &&
-		nowSeconds() - row.created_at > SESSION_ABSOLUTE_TTL_SECONDS
-	) {
+	// Idle TTL + absolute lifetime cap (L3) — the one rule, sessionRowIsLive.
+	if (!sessionRowIsLive(row, nowSeconds())) {
 		destroySession(rawToken);
 		return null;
 	}
@@ -1112,6 +1120,20 @@ export function ageSessionForTests(
 			.query('UPDATE sessions SET created_at = ? WHERE token_hash = ?')
 			.run(now - ages.createdSecondsAgo, sha256Hex(rawToken));
 	}
+}
+
+/**
+ * Test hook: one session row's clocks as stored (null: no row) — what a gate needs to
+ * prove a read did NOT touch `last_seen` and did NOT destroy an expired row. Same
+ * S1-18 guard as the mutators: a test store only.
+ */
+export function sessionClocksForTests(
+	rawToken: string,
+): { created_at: number; last_seen: number } | null {
+	assertTestSessionStore('sessionClocksForTests');
+	return database
+		.query('SELECT created_at, last_seen FROM sessions WHERE token_hash = ?')
+		.get(sha256Hex(rawToken)) as { created_at: number; last_seen: number } | null;
 }
 
 /** The S1-18 guard shared by every test-only mutator here (see resetSessionStoreForTests). */

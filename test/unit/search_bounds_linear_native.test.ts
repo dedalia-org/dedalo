@@ -13,12 +13,14 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import { MATCH_TRIM_PATTERN, trimMatchText } from '../../src/core/concepts/match_text.ts';
 import { rqoSchema } from '../../src/core/concepts/rqo.ts';
 import { SCALAR_BOUNDS } from '../../src/core/concepts/scalar_bounds.ts';
 import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
-import { trimMatchText } from '../../src/core/concepts/match_text.ts';
-import { MATCH_TRIM_PATTERN } from '../../src/core/concepts/match_text.ts';
-import { buildNumberFragment, classifyNumber } from '../../src/core/search/builders/builder_number.ts';
+import {
+	buildNumberFragment,
+	classifyNumber,
+} from '../../src/core/search/builders/builder_number.ts';
 import { MAX_SEARCH_TERMS, splitSearchTerms } from '../../src/core/search/builders/types.ts';
 import { assertLinear } from '../helpers/linear_timing.ts';
 
@@ -49,7 +51,8 @@ const HOSTILE = [' ', ' ', '\t', '\n', ' ', '　', '*', '*', '=', '!', '-', 'a'
 
 function hostile(random: () => number, length: number): string {
 	let out = '';
-	for (let index = 0; index < length; index += 1) out += HOSTILE[Math.floor(random() * HOSTILE.length)];
+	for (let index = 0; index < length; index += 1)
+		out += HOSTILE[Math.floor(random() * HOSTILE.length)];
 	return out;
 }
 
@@ -58,7 +61,10 @@ const NUMBER_CONTEXT = { alias: 't', column: 'number', tipo: 'test1', lang: 'all
 describe('typed q caps', () => {
 	const leafRqo = (q: unknown) => ({
 		action: 'read',
-		sqo: { section_tipo: ['test3'], filter: { $and: [{ q, path: [{ section_tipo: 'test3', component_tipo: 'test52' }] }] } },
+		sqo: {
+			section_tipo: ['test3'],
+			filter: { $and: [{ q, path: [{ section_tipo: 'test3', component_tipo: 'test52' }] }] },
+		},
 	});
 
 	test('wire: a q string over searchQ is refused at the parse; at the bound it passes', () => {
@@ -67,16 +73,30 @@ describe('typed q caps', () => {
 	});
 
 	test('wire: a non-string q over searchQBytes serialized is refused', () => {
-		const locators = Array.from({ length: 2000 }, (_, id) => ({ section_tipo: 'test3', section_id: String(id), from_component_tipo: 'test80' }));
+		const locators = Array.from({ length: 2000 }, (_, id) => ({
+			section_tipo: 'test3',
+			section_id: String(id),
+			from_component_tipo: 'test80',
+		}));
 		expect(rqoSchema.safeParse(leafRqo(locators)).success).toBe(false);
 		expect(rqoSchema.safeParse(leafRqo(locators.slice(0, 50))).success).toBe(true);
 	});
 
 	test('sanitize: any string in a client SQO over searchQ is search.invalid_sqo, wherever it sits', () => {
-		const nested = { section_tipo: ['test3'], filter: { $or: [{ q: [{ value: 'x'.repeat(SCALAR_BOUNDS.searchQ + 1) }] }] } };
-		expect(() => sanitizeClientSqo(nested)).toThrow(expect.objectContaining({ code: 'search.invalid_sqo' }));
-		const flat = { section_tipo: ['test3'], filter: { $or: [{ q: 'x'.repeat(SCALAR_BOUNDS.searchQ + 1) }] } };
-		expect(() => sanitizeClientSqo(flat)).toThrow(expect.objectContaining({ code: 'search.invalid_sqo' }));
+		const nested = {
+			section_tipo: ['test3'],
+			filter: { $or: [{ q: [{ value: 'x'.repeat(SCALAR_BOUNDS.searchQ + 1) }] }] },
+		};
+		expect(() => sanitizeClientSqo(nested)).toThrow(
+			expect.objectContaining({ code: 'search.invalid_sqo' }),
+		);
+		const flat = {
+			section_tipo: ['test3'],
+			filter: { $or: [{ q: 'x'.repeat(SCALAR_BOUNDS.searchQ + 1) }] },
+		};
+		expect(() => sanitizeClientSqo(flat)).toThrow(
+			expect.objectContaining({ code: 'search.invalid_sqo' }),
+		);
 		flat.filter.$or[0] = { q: 'x'.repeat(SCALAR_BOUNDS.searchQ) };
 		expect(() => sanitizeClientSqo(flat)).not.toThrow();
 	});
@@ -101,15 +121,44 @@ describe('splitSearchTerms: same answer as the retired regex, linear time', () =
 	});
 
 	test('a long whitespace run with no `*` (RCX-024 shape) scales linearly', () => {
-		assertLinear('splitSearchTerms ws-run', (n) => `a${' '.repeat(n)}x`, splitSearchTerms, 2000, SCALAR_BOUNDS.searchQ * 64);
+		assertLinear(
+			'splitSearchTerms ws-run',
+			(n) => `a${' '.repeat(n)}x`,
+			splitSearchTerms,
+			2000,
+			SCALAR_BOUNDS.searchQ * 64,
+		);
 	});
 });
 
 describe("number '!=': one operator, linear", () => {
 	test("'!=5' is a different-search; '!=!=5' is refused", () => {
 		expect(classifyNumber('!=5', null).op).toBe('different');
-		expect(() => classifyNumber('!=!=5', null)).toThrow(expect.objectContaining({ code: 'search.invalid_sqo' }));
-		expect(() => classifyNumber('!=5', '!=')).toThrow(expect.objectContaining({ code: 'search.invalid_sqo' }));
+		expect(() => classifyNumber('!=!=5', null)).toThrow(
+			expect.objectContaining({ code: 'search.invalid_sqo' }),
+		);
+		expect(() => classifyNumber('!=5', '!=')).toThrow(
+			expect.objectContaining({ code: 'search.invalid_sqo' }),
+		);
+	});
+
+	test("the RCX-023 shape '!='×N+'5' (quadratic when each '!=' re-classified the rest) is refused in linear time", () => {
+		const refuse = (q: string) => {
+			try {
+				buildNumberFragment(q, null, NUMBER_CONTEXT);
+			} catch (error) {
+				if ((error as { code?: string }).code === 'search.invalid_sqo') return;
+				throw error;
+			}
+			throw new Error(`'!='-chain of ${q.length} chars was not refused`);
+		};
+		assertLinear(
+			"number '!=' chain",
+			(n) => `${'!='.repeat(n)}5`,
+			refuse,
+			2000,
+			SCALAR_BOUNDS.searchQ * 64,
+		);
 	});
 
 	test("the classify + build cost of a '!=' leaf scales linearly in q", () => {
