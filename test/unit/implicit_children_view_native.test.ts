@@ -59,6 +59,7 @@ import {
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { countActivityRows, sweepActivityRows } from '../helpers/activity_rows.ts';
+import { judgedConfig } from '../helpers/judged_config.ts';
 
 const TARGET = 'zzchv1';
 const HOST = 'zzchv10';
@@ -303,7 +304,10 @@ describe('component list config (build_legacy_ddo_map)', () => {
 			tipo: 'zzchv6',
 			sectionTipo: HOST,
 			mode: 'edit',
-			propertiesOverride: { children_view: 'line' },
+			propertiesOverride: await judgedConfig(
+				{ children_view: 'line' },
+				{ tipo: 'zzchv6', sectionTipo: HOST },
+			),
 		});
 		expectAllViews(config, 'line');
 	});

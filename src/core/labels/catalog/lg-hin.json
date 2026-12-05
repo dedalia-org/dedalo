@@ -334,6 +334,7 @@
 	"error_relation_target_deleted": "लिंक किया गया रिकॉर्ड ${section_tipo} हटा दिया गया है: लिंक हटाएँ (या Time Machine से रिकॉर्ड पुनर्स्थापित करें) और फिर से सहेजें",
 	"error_request_body_timeout": "अनुरोध पहुँचने में बहुत समय लगा; फिर से प्रयास करें",
 	"error_request_body_too_large": "यह अनुरोध इस सर्वर के लिए बहुत बड़ा है",
+	"error_request_config_override_refused": "अनुरोध एक ऐसी कॉन्फ़िगरेशन कुंजी बदलने का प्रयास करता है जिसे वह ओवरराइड नहीं कर सकता: ${key}",
 	"error_request_invalid": "अनुरोध अमान्य है",
 	"error_request_invalid_context": "पृष्ठ संदर्भ बनाया नहीं जा सका",
 	"error_request_invalid_data": "अनुरोध डेटा अमान्य या अधूरा है",

@@ -127,6 +127,7 @@ import {
 	type InjectableConfigItem,
 	injectCallerChildren,
 } from './request_config/caller_injection.ts';
+import type { JudgedConfig } from './request_config/client_config.ts';
 import { engineOf, selectLocalConfigItem } from './request_config/engine_select.ts';
 import { partitionDeepSelfDdos } from './request_config/self_depth.ts';
 
@@ -166,8 +167,11 @@ export interface ResolveElementInput {
 	 * outside list/edit/search). Default true.
 	 */
 	readonly useOwnConfig?: boolean;
-	/** An rqo `source.properties` override (top-level component reads only). */
-	readonly propertiesOverride?: unknown;
+	/**
+	 * An rqo `source.properties` override, judged by the client-config door
+	 * (request_config/client_config.ts) — top-level component reads only.
+	 */
+	readonly propertiesOverride?: JudgedConfig;
 	/** The client rqo, when this element is the read's TARGET (stage 1). */
 	readonly rqo?: unknown;
 	/** The actor stage 1 judges client ddos for (undefined = internal resolution). */

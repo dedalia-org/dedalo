@@ -334,6 +334,7 @@
 	"error_relation_target_deleted": "リンク先のレコード ${section_tipo} は削除されています。リンクを外して (または Time Machine からレコードを復元して) から、もう一度保存してください",
 	"error_request_body_timeout": "リクエストの到着に時間がかかりすぎました。もう一度お試しください",
 	"error_request_body_too_large": "リクエストがこのサーバーで受け付けられる大きさを超えています",
+	"error_request_config_override_refused": "このリクエストは上書きできない設定キーを変更しようとしています: ${key}",
 	"error_request_invalid": "リクエストが無効です",
 	"error_request_invalid_context": "ページのコンテキストを作成できませんでした",
 	"error_request_invalid_data": "リクエストのデータが無効または不完全です",

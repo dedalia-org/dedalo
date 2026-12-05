@@ -135,6 +135,14 @@ common.prototype.init = async function(options) {
 
 	// properties
 		self.properties		= options.properties
+	// declared_properties. The properties this instance was CREATED with (a tool
+	// ddo_map entry's, tool_common.js load_ddo_map; a page element's) — the ONLY
+	// properties create_source sends back as source.properties. After build,
+	// self.properties is the server context's echo, which the server never needs
+	// (it is its own ontology config): the client-config door judges whatever is
+	// sent against the server-derivable configs (owner ruling D1,
+	// WC-2026-12-05-client-config-door).
+		self.declared_properties = options.properties || null
 
 	// var containers
 		self.events_tokens	= [] // array of events of current component
@@ -1733,9 +1741,10 @@ export const create_source = function (self, action) {
 		}
 
 
-	// properties
-		if (self.properties) {
-			source.properties = self.properties
+	// properties. Only the DECLARED (creation-time) properties — never the
+	// context echo in self.properties (see init: declared_properties).
+		if (self.declared_properties) {
+			source.properties = self.declared_properties
 		}
 
 

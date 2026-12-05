@@ -392,6 +392,15 @@ const DOORS: readonly { name: string; run: () => Promise<unknown> }[] = [
 			]),
 	},
 	{
+		// Named suite identities with exact grants (test/helpers/profile_identities.ts):
+		// users/profiles/projects at explicit ids — refused, writing nothing.
+		name: 'profileIdentities.install',
+		run: async () =>
+			(await import('../helpers/profile_identities.ts'))
+				.profileIdentities('marker_probe', { probe: { userId: 1, project: 1, grants: [] } })
+				.install(),
+	},
+	{
 		// The maintenance personas (test/helpers/maintenance_persona_fixture.ts):
 		// users/profiles at explicit ids — refused, writing nothing.
 		name: 'installMaintenancePersonas',

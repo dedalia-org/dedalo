@@ -39,6 +39,7 @@
 import type { ApiNotice } from '../../errors/schema.ts';
 import { getModelByTipo, getNode } from '../../ontology/resolver.ts';
 import { buildRequestConfigForElement, findSectionListChild } from './build.ts';
+import type { JudgedConfig } from './client_config.ts';
 import type { ParsedRequestConfigItem } from './explicit.ts';
 import { childrenViewOf } from './implicit.ts';
 
@@ -55,8 +56,12 @@ export interface OwnConfigRequest {
 	readonly lang?: string;
 	/** The owning record (a fixed_filter `component_data` needs it); absent = record-independent. */
 	readonly sectionId?: number | string | null;
-	/** An rqo `source.properties` override — REPLACES the ontology properties (step 1). */
-	readonly propertiesOverride?: unknown;
+	/**
+	 * An rqo `source.properties` override, AS JUDGED by the client-config door
+	 * (client_config.ts resolveClientConfig) — REPLACES the ontology properties
+	 * (step 1). The brand: a raw client object does not type-check here.
+	 */
+	readonly propertiesOverride?: JudgedConfig;
 	/**
 	 * Where a refused level >= 2 'self' ddo reports its notice (self_depth.ts —
 	 * the builder skips the ddo either way). Absent = one log line per map.

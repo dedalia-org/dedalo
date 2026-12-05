@@ -164,6 +164,8 @@ widget_common.prototype.init = async function(options) {
 		self.ipo			= options.ipo
 		self.name			= options.name
 		self.properties		= options.properties
+		// declared_properties: the creation-time properties create_source sends back (common.js init)
+		self.declared_properties = options.properties || null
 		self.caller			= options.caller
 		self.ar_instances	= [] // array of children instances of current instance (used for autocomplete, etc.)
 

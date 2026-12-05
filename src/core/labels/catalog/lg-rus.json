@@ -334,6 +334,7 @@
 	"error_relation_target_deleted": "Связанная запись ${section_tipo} была удалена: удалите ссылку (или восстановите запись из Time Machine) и сохраните снова",
 	"error_request_body_timeout": "Запрос поступал слишком долго; повторите попытку",
 	"error_request_body_too_large": "Запрос слишком велик для этого сервера",
+	"error_request_config_override_refused": "Запрос пытается изменить ключ конфигурации, который ему нельзя переопределять: ${key}",
 	"error_request_invalid": "Недопустимый запрос",
 	"error_request_invalid_context": "Не удалось построить контекст страницы",
 	"error_request_invalid_data": "Данные запроса недопустимы или неполны",

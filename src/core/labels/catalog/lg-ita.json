@@ -334,6 +334,7 @@
 	"error_relation_target_deleted": "Il registro collegato ${section_tipo} è stato eliminato: rimuovi il collegamento (o ripristina il registro da Time Machine) e salva di nuovo",
 	"error_request_body_timeout": "La richiesta ha impiegato troppo tempo ad arrivare; riprova",
 	"error_request_body_too_large": "La richiesta è troppo grande per questo server",
+	"error_request_config_override_refused": "La richiesta tenta di modificare una chiave di configurazione che non può sovrascrivere: ${key}",
 	"error_request_invalid": "La richiesta non è valida",
 	"error_request_invalid_context": "Non è stato possibile costruire il contesto della pagina",
 	"error_request_invalid_data": "I dati della richiesta non sono validi o sono incompleti",

@@ -111,6 +111,9 @@ area_common.prototype.init = async function(options) {
 	self.mode			= options.mode
 	self.lang			= options.lang
 	self.properties		= options.properties
+	// declared_properties: the creation-time properties create_source sends back
+	// (common.js init) — e.g. a tool entry's hierarchy_types narrowing
+	self.declared_properties = options.properties || null
 
 	// DOM
 	self.node			= null

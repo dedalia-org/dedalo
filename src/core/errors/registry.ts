@@ -277,6 +277,20 @@ export const ERROR_REGISTRY = {
 		disclosure: 'operator',
 		retryable: false,
 	},
+	'request.config_override_refused': {
+		category: 'caller',
+		status: 400,
+		label_key: 'error_request_config_override_refused',
+		message:
+			'The request source.properties changes a data-selecting key of the element configuration',
+		severity: 'warn',
+		disclosure: 'operator',
+		retryable: false,
+		details_keys: ['key'],
+		hint:
+			'source.properties may only change presentation keys, pagination, column order and ' +
+			'narrow the configured target sections; send the ontology configuration otherwise.',
+	},
 	'request.invalid_tipo': {
 		category: 'caller',
 		status: 400,

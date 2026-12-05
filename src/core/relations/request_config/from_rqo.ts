@@ -612,15 +612,19 @@ function isInheritedDdo(
 }
 
 /**
- * Undeclared is the section itself for a section element, a component's targets
- * for its direct child — and unjudgeable (null) for a component's grandchild
- * (every locator of its parent, wherever they point).
+ * Undeclared is the section itself for a section element's DIRECT child, a
+ * component's targets for its direct child — and, for a GRANDCHILD, the
+ * sections its parent's locators point at: a section element's grandchild is
+ * judged at its parent component's configured targets (`nestedTargets`,
+ * RCX-016 — judging it at the read section let a public-list read section
+ * stand in for a foreign target), a component's is unjudgeable (null).
  */
 function undeclaredSectionsOf(
 	element: RqoElement,
 	isDirectChild: boolean,
+	nestedTargets: readonly string[] | null,
 ): readonly string[] | null {
-	if (element.kind === 'section') return [element.tipo];
+	if (element.kind === 'section') return isDirectChild ? [element.tipo] : nestedTargets;
 	return isDirectChild ? element.targetSectionTipos : null;
 }
 
@@ -629,11 +633,26 @@ function judgedSectionsOf(
 	entry: unknown,
 	element: RqoElement,
 	isDirectChild: boolean,
+	nestedTargets: readonly string[] | null,
 ): readonly string[] | null {
-	if (entry === undefined) return undeclaredSectionsOf(element, isDirectChild);
-	// 'self' (any spelling) is what 'self' means for the element
-	if (isSelfSectionTipoEntry(entry)) return selfSectionTiposOf(element);
+	if (entry === undefined) return undeclaredSectionsOf(element, isDirectChild, nestedTargets);
+	if (isSelfSectionTipoEntry(entry))
+		return selfJudgedSections(element, isDirectChild, nestedTargets);
 	return typeof entry === 'string' ? [entry] : null;
+}
+
+/**
+ * 'self' (any spelling) is what 'self' means for the element — except a
+ * section element's NESTED 'self' (refused at depth >= 2 upstream): judged like
+ * an undeclared grandchild (its parent's targets), never the read section.
+ */
+function selfJudgedSections(
+	element: RqoElement,
+	isDirectChild: boolean,
+	nestedTargets: readonly string[] | null,
+): readonly string[] | null {
+	if (element.kind === 'section' && !isDirectChild) return nestedTargets;
+	return selfSectionTiposOf(element);
 }
 
 /**
@@ -678,10 +697,16 @@ async function readableSectionTipoOf(
 	isDirectChild: boolean,
 	principal: Principal,
 	verdicts: GrantVerdicts,
+	nestedTargets: readonly string[] | null,
 ): Promise<{ readonly sectionTipo: ConsolidatedDdo['section_tipo'] } | null> {
 	const declared = ddo.section_tipo;
 	const readableEntry = (entry: unknown): Promise<boolean> =>
-		allReadable(principal, judgedSectionsOf(entry, element, isDirectChild), ddo.tipo, verdicts);
+		allReadable(
+			principal,
+			judgedSectionsOf(entry, element, isDirectChild, nestedTargets),
+			ddo.tipo,
+			verdicts,
+		);
 	if (!Array.isArray(declared)) {
 		return (await readableEntry(declared)) ? { sectionTipo: declared } : null;
 	}
@@ -712,6 +737,7 @@ async function buildRequestedDdo(
 	element: RqoElement,
 	principal: Principal | undefined,
 	verdicts: GrantVerdicts,
+	parentTargets: ParentTargets = NO_PARENT_TARGETS,
 ): Promise<
 	{ readonly ddo: ConsolidatedDdo; readonly limitClamped: boolean } | { readonly why: string }
 > {
@@ -729,13 +755,68 @@ async function buildRequestedDdo(
 		return consolidated;
 	}
 	const isDirectChild = isDirectChildParent(ddo.parent, requestedSourceTipo, element);
-	const readable = await readableSectionTipoOf(ddo, element, isDirectChild, principal, verdicts);
+	const readable = await readableSectionTipoOf(
+		ddo,
+		element,
+		isDirectChild,
+		principal,
+		verdicts,
+		await nestedTargetsOf(ddo, element, isDirectChild, parentTargets),
+	);
 	if (readable === null) return { why: 'no read grant' };
 	ddo.section_tipo = readable.sectionTipo;
 	return consolidated;
 }
 
+/**
+ * A section element's grandchild that names no plain section (undeclared /
+ * 'self'): its parent's configured targets (RCX-016); else null — resolved
+ * only when an entry needs it, so a declared map costs no target build.
+ */
+async function nestedTargetsOf(
+	ddo: ConsolidatedDdo,
+	element: RqoElement,
+	isDirectChild: boolean,
+	parentTargets: ParentTargets,
+): Promise<readonly string[] | null> {
+	if (element.kind !== 'section' || isDirectChild) return null;
+	return namesNoPlainSection(ddo.section_tipo) ? parentTargets(ddo.parent) : null;
+}
+
+/** Undeclared, or any 'self' entry — the entries judgedSectionsOf maps to nestedTargets. */
+function namesNoPlainSection(declared: unknown): boolean {
+	if (declared === undefined) return true;
+	const entries = Array.isArray(declared) ? declared : [declared];
+	return entries.some((entry) => entry === undefined || isSelfSectionTipoEntry(entry));
+}
+
 type RequestedDdoOutcome = Awaited<ReturnType<typeof buildRequestedDdo>>;
+
+/** The configured target sections of a map's PARENT component (null = unknown / none). */
+type ParentTargets = (parentTipo: unknown) => Promise<readonly string[] | null>;
+
+const NO_PARENT_TARGETS: ParentTargets = async () => null;
+
+/**
+ * The parent-target resolver of ONE client map (RCX-016): the parent ddo is
+ * looked up in the same map; its section is its declared plain section, else
+ * the read's (`ownerSection`); its targets are its OWN ontology config's
+ * (build.ts getElementTargetSectionTipos) — never the client's.
+ */
+function parentTargetsOf(rawMap: readonly unknown[], ownerSection: string): ParentTargets {
+	return async (parentTipo) => {
+		if (typeof parentTipo !== 'string') return null;
+		const parent = rawMap.find((raw) => isObjectBlock(raw) && raw.tipo === parentTipo);
+		// an orphan (its parent is not in the map) is never expanded: the element, as ever
+		if (parent === undefined) return [ownerSection];
+		const declared = (parent as { section_tipo?: unknown }).section_tipo;
+		const parentSection =
+			typeof declared === 'string' && declared !== 'self' ? declared : ownerSection;
+		const { getElementTargetSectionTipos } = await import('./build.ts');
+		const targets = await getElementTargetSectionTipos(parentTipo, parentSection, 'list');
+		return targets.length > 0 ? targets : null;
+	};
+}
 
 /**
  * Whether a client ddo builds the SAME for every SECTION element of one mode:
@@ -797,9 +878,17 @@ async function buildRequestedMap(
 	const built: ConsolidatedDdo[] = [];
 	const dropped: ReportedDdo[] = [];
 	const clamped: ReportedDdo[] = [];
+	const parentTargets = parentTargetsOf(rawMap, element.tipo);
 	for (const [index, candidate] of rawMap.entries()) {
 		const { outcome, fresh } = await sharedOrBuiltOutcome(candidate, index, outcomes, () =>
-			buildRequestedDdo(candidate, requestedSourceTipo, element, principal, verdicts),
+			buildRequestedDdo(
+				candidate,
+				requestedSourceTipo,
+				element,
+				principal,
+				verdicts,
+				parentTargets,
+			),
 		);
 		// a shared outcome's drop / clamp was reported by the target that built it
 		if (fresh) noteOutcomeIssue(outcome, candidate, dropped, clamped);

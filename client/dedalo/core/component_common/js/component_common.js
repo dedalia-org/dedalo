@@ -221,6 +221,9 @@ component_common.prototype.init = async function(options) {
 
 	// properties
 		self.properties = options.properties
+	// declared_properties (common.js init / create_source): the creation-time
+	// properties, the only ones sent back as source.properties.
+		self.declared_properties = options.properties || null
 
 	// pagination info
 		// self.pagination = (self.data && self.data.pagination)

@@ -334,6 +334,7 @@
 	"error_relation_target_deleted": "El registre enllaçat ${section_tipo} s'ha esborrat: traieu l'enllaç (o restaureu el registre des de Time Machine) i torneu a desar",
 	"error_request_body_timeout": "La petició ha trigat massa a arribar; torneu-ho a provar",
 	"error_request_body_too_large": "La petició és massa gran per a aquest servidor",
+	"error_request_config_override_refused": "La petició intenta canviar una clau de configuració que no pot sobreescriure: ${key}",
 	"error_request_invalid": "La petició no és vàlida",
 	"error_request_invalid_context": "No s'ha pogut construir el context de la pàgina",
 	"error_request_invalid_data": "Les dades de la petició no són vàlides o estan incompletes",

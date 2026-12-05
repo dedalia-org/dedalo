@@ -58,6 +58,7 @@ import { requiredOntologyTld } from '../ontology/tld.ts';
 import { type DataframeDeletePolicy, dataframeDeletePolicyOf } from '../relations/dataframe.ts';
 import type { ElementNode } from '../relations/element_registry.ts';
 import { declaredOrderOf } from '../relations/order_locators.ts';
+import type { JudgedConfig } from '../relations/request_config/client_config.ts';
 import type { ParsedRequestConfigItem } from '../relations/request_config/explicit.ts';
 import type { RqoRequestConfigItem } from '../relations/request_config/from_rqo.ts';
 import { stampSectionContext } from '../section/context.ts';
@@ -730,7 +731,7 @@ export const contextLabelOf = labelByTipo;
  */
 async function resolveEntryColumnsMap(
 	tipo: string,
-	propertiesOverride: Record<string, unknown> | undefined,
+	propertiesOverride: JudgedConfig | undefined,
 	ownConfigProperties: unknown,
 	mode: string,
 ): Promise<unknown[]> {
@@ -1010,7 +1011,7 @@ async function contextRequestConfig(
 		configSectionTipo?: string;
 		mode: string;
 		lang: string;
-		propertiesOverride?: Record<string, unknown>;
+		propertiesOverride?: JudgedConfig;
 		configFrom: ContextConfigSource;
 	},
 	model: string,
@@ -1118,9 +1119,11 @@ export async function buildStructureContext(options: {
 	 * the properties echo, css, view and request_config ALL derive from the
 	 * override (epigraphy coins portal: the override's sqo_config.limit 1
 	 * beats the ontology's 9). Applied at STAMP time only; the cached core
-	 * is never touched. Threaded by the get_data context build.
+	 * is never touched. Threaded by the get_data context build. Only the
+	 * client-config door's output is accepted (request_config/client_config.ts,
+	 * owner ruling D1): a raw `source.properties` does not type-check.
 	 */
-	propertiesOverride?: Record<string, unknown>;
+	propertiesOverride?: JudgedConfig;
 	/**
 	 * TEMPORAL instance (WC-059/WC-079): suppress the component TOOLBAR. Every
 	 * tool on that strip acts on a RECORD — time machine history, propagate this

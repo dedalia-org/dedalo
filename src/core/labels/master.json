@@ -334,6 +334,7 @@
 	"error_relation_target_deleted": "The linked record ${section_tipo} was deleted: remove the link (or restore the record from Time Machine) and save again",
 	"error_request_body_timeout": "The request took too long to arrive; try again",
 	"error_request_body_too_large": "The request is too large for this server",
+	"error_request_config_override_refused": "The request tries to change a configuration key it may not override: ${key}",
 	"error_request_invalid": "The request is invalid",
 	"error_request_invalid_context": "The page context could not be built",
 	"error_request_invalid_data": "The request data is invalid or incomplete",

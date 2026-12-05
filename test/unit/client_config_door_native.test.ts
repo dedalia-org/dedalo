@@ -1,0 +1,378 @@
+/**
+ * THE CLIENT-CONFIG DOOR — behaviour matrix (RC deep audit G1, owner ruling D1
+ * 2026-11-30; src/core/relations/request_config/client_config.ts;
+ * WC-2026-12-05-client-config-door).
+ *
+ * The door judges an rqo `source.properties` against the SERVER-DERIVABLE bases
+ * of the element (its own ontology properties, a tool entry's for a held tool).
+ * Every DATA-SELECTING key the client changes is refused
+ * (`request.config_override_refused`) — show/ddo_map children, ddo targets,
+ * `fixed_filter` (`component_data`, `hierarchy_terms`), `filter_by_list`,
+ * ontology-only sqo sources — for EVERY principal, because a refusal never
+ * depends on a grant. The one data change a client may make is NARROWING the
+ * configured target sections (owner addition): a subset is accepted and each
+ * narrowed section is grant-judged (dropped when not readable; refused when
+ * none is left); a section outside the configuration is refused even when it is
+ * a public list every user reads (dd1324).
+ *
+ * Principals (built here, swept after): OWN (every grant), CROSS_GRANT (no
+ * grant on the second target T2), CROSS_PROJECT (OWN's grants, another
+ * project — section grants are equal, so the door answers as for OWN; the
+ * record scope of what a narrowed config then reads is the search ACL's).
+ *
+ * Plus the end-to-end legs through the real doors: the RCX-013 get_data
+ * exploit, the RCX-017 section-read filter_by_list exploit, and the
+ * presentation / pagination / column-order overrides that must still pass.
+ *
+ * Mutation: make resolveClientConfig mint the client object unjudged → every
+ * refused cell goes red.
+ */
+
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { CLIENT_MAX_LIMIT } from '../../src/core/concepts/sqo.ts';
+import { resolveClientConfig } from '../../src/core/relations/request_config/client_config.ts';
+import { readComponentData, readSection } from '../../src/core/section/read.ts';
+import type { Principal } from '../../src/core/security/permissions.ts';
+import {
+	dropSituation,
+	ensureSituation,
+	situation,
+} from '../../src/core/test_data/situations/situation.ts';
+import { asPrincipal, type Grant, profileIdentities } from '../helpers/profile_identities.ts';
+
+const TLD = 'zzccd';
+const S = `${TLD}1`; // the host section
+const P = `${TLD}2`; // portal in S → [T1, T2]
+const T1 = `${TLD}3`;
+const T2 = `${TLD}4`;
+const F1 = `${TLD}5`; // field of T1
+const F2 = `${TLD}6`; // field of T2
+const SF = `${TLD}7`; // field of S
+const UNCONFIGURED = `${TLD}8`; // a section P does not target
+const PUBLIC_LIST = 'dd1324'; // tools register: RULE_READ for every user
+
+const P_CONFIG = {
+	source: {
+		request_config: [
+			{
+				sqo: { section_tipo: [{ source: 'section', value: [T1, T2] }] },
+				show: {
+					ddo_map: [
+						{ tipo: F1, parent: 'self', section_tipo: T1 },
+						{ tipo: F2, parent: 'self', section_tipo: T2 },
+					],
+				},
+			},
+		],
+	},
+};
+
+const SECTION_NODE = { model: 'section', parent: 'dd14', relations: [{ tipo: 'test24' }] };
+
+const SITUATION = situation({
+	name: 'client-config door matrix',
+	tld: TLD,
+	nodes: [
+		{ tipo: S, ...SECTION_NODE },
+		{ tipo: P, parent: S, model: 'component_portal', properties: P_CONFIG },
+		{ tipo: SF, parent: S, model: 'component_input_text' },
+		{ tipo: T1, ...SECTION_NODE },
+		{ tipo: F1, parent: T1, model: 'component_input_text' },
+		{ tipo: T2, ...SECTION_NODE },
+		{ tipo: F2, parent: T2, model: 'component_input_text' },
+		{ tipo: UNCONFIGURED, ...SECTION_NODE },
+	],
+	records: [
+		{
+			section_tipo: S,
+			section_id: 1,
+			columns: {
+				relation: {
+					[P]: [{ id: 1, type: 'dd151', section_tipo: T1, section_id: 1, from_component_tipo: P }],
+				},
+			},
+		},
+		{
+			section_tipo: T1,
+			section_id: 1,
+			columns: { string: { [F1]: [{ id: 1, lang: 'lg-nolan', value: 'target one' }] } },
+		},
+	],
+});
+
+// ---------------------------------------------------------------- identities
+
+const PROJECT_P = 945121;
+const PROJECT_Q = 945122;
+
+const OWN_GRANTS: Grant[] = [
+	[S, S, 2],
+	[S, P, 2],
+	[S, SF, 2],
+	[T1, T1, 1],
+	[T1, F1, 1],
+	[T2, T2, 1],
+	[T2, F2, 1],
+	[UNCONFIGURED, UNCONFIGURED, 1],
+];
+const CROSS_GRANTS = OWN_GRANTS.filter(([section]) => section !== T2);
+
+const IDENTITY_SPECS = {
+	own: { userId: 945101, project: PROJECT_P, grants: OWN_GRANTS },
+	crossGrant: { userId: 945102, project: PROJECT_P, grants: CROSS_GRANTS },
+	crossProject: { userId: 945103, project: PROJECT_Q, grants: OWN_GRANTS },
+} as const;
+type IdentityName = keyof typeof IDENTITY_SPECS;
+const IDENTITIES = profileIdentities<IdentityName>('client_config_door_native', IDENTITY_SPECS);
+const IDENTITY_NAMES = Object.keys(IDENTITY_SPECS) as IdentityName[];
+
+let principals = {} as Record<IdentityName, Principal>;
+
+beforeAll(async () => {
+	await ensureSituation(SITUATION);
+	principals = await IDENTITIES.install();
+}, 60000);
+
+afterAll(async () => {
+	await IDENTITIES.sweep();
+	expect(await dropSituation(SITUATION)).toBe(0);
+}, 60000);
+
+// ---------------------------------------------------------------- the matrix
+
+/** P's config item with `edit` applied to a clone (the client's forged properties). */
+function forgedConfig(edit: (item: Record<string, any>) => void): Record<string, unknown> {
+	const properties = structuredClone(P_CONFIG) as Record<string, any>;
+	edit(properties.source.request_config[0]);
+	return properties;
+}
+
+const P_TARGET = { tipo: P, sectionTipo: S, mode: 'edit', model: 'component_portal' };
+
+function judge(properties: Record<string, unknown>, principal: Principal) {
+	return resolveClientConfig({ source: { properties } }, principal, P_TARGET);
+}
+
+/** Every DATA-SELECTING change the door must refuse, whoever asks. */
+const REFUSED: Record<string, Record<string, unknown>> = {
+	'show child added': forgedConfig((item) =>
+		item.show.ddo_map.push({ tipo: SF, parent: F1, section_tipo: S }),
+	),
+	'duplicate show child (RCX-021 fan-out)': forgedConfig((item) =>
+		item.show.ddo_map.push({ tipo: F1, parent: 'self', section_tipo: T1 }),
+	),
+	'ddo target moved': forgedConfig((item) => {
+		item.show.ddo_map[0].section_tipo = UNCONFIGURED;
+	}),
+	'ddo mode changed': forgedConfig((item) => {
+		item.show.ddo_map[0].mode = 'search';
+	}),
+	'fixed_filter component_data (RCX-014)': forgedConfig((item) => {
+		item.sqo.fixed_filter = [
+			{ source: 'component_data', value: [{ q: SF, ddo_map: [{ tipo: SF, parent: 'self' }] }] },
+		];
+	}),
+	'fixed_filter hierarchy_terms (RCX-121)': forgedConfig((item) => {
+		item.sqo.fixed_filter = [
+			{ source: 'hierarchy_terms', value: [{ section_tipo: T1, section_id: 1, recursive: true }] },
+		];
+	}),
+	'filter_by_list (RCX-017)': forgedConfig((item) => {
+		item.sqo.filter_by_list = [{ section_tipo: S, component_tipo: P }];
+	}),
+	'sqo section source hierarchy_types (RCX-119)': forgedConfig((item) => {
+		item.sqo.section_tipo = [{ source: 'hierarchy_types', value: [99999] }];
+	}),
+	'sqo section source field_value (RCX-119)': forgedConfig((item) => {
+		item.sqo.section_tipo = [{ source: 'field_value', value: [SF] }];
+	}),
+	'superset: an unconfigured section added': forgedConfig((item) => {
+		item.sqo.section_tipo = [T1, T2, UNCONFIGURED];
+	}),
+	'superset: a public-list section added': forgedConfig((item) => {
+		item.sqo.section_tipo = [T1, PUBLIC_LIST];
+	}),
+	'replacement: only an unconfigured section': forgedConfig((item) => {
+		item.sqo.section_tipo = [UNCONFIGURED];
+	}),
+	'an extra config item': (() => {
+		const properties = structuredClone(P_CONFIG) as Record<string, any>;
+		properties.source.request_config.push(structuredClone(properties.source.request_config[0]));
+		return properties;
+	})(),
+	'a data key outside source (hierarchy_types)': { ...P_CONFIG, hierarchy_types: [1] },
+};
+
+describe('every data-selecting change is refused, for every principal', () => {
+	for (const [name, properties] of Object.entries(REFUSED)) {
+		for (const who of IDENTITY_NAMES) {
+			test(`${name} × ${who}`, async () => {
+				await expect(judge(properties, principals[who])).rejects.toMatchObject({
+					code: 'request.config_override_refused',
+				});
+			});
+		}
+	}
+});
+
+/** The judged item's narrowed sections, or the refusal code. */
+async function narrowedSections(sections: unknown[], who: IdentityName): Promise<unknown> {
+	try {
+		const judged = await judge(
+			forgedConfig((item) => {
+				item.sqo.section_tipo = sections;
+			}),
+			principals[who],
+		);
+		return (judged as any).source.request_config[0].sqo.section_tipo;
+	} catch (error) {
+		return (error as { code?: string }).code;
+	}
+}
+
+describe('narrowing the configured targets (owner addition to D1)', () => {
+	const REFUSED_CODE = 'request.config_override_refused';
+	const cases: [string, unknown[], Record<IdentityName, unknown>][] = [
+		['subset [T1]', [T1], { own: [T1], crossGrant: [T1], crossProject: [T1] }],
+		[
+			'subset [T2] (CROSS_GRANT cannot read T2)',
+			[T2],
+			{ own: [T2], crossGrant: REFUSED_CODE, crossProject: [T2] },
+		],
+		[
+			'the whole set re-spelled [T1, T2]',
+			[T1, T2],
+			{ own: [T1, T2], crossGrant: [T1], crossProject: [T1, T2] },
+		],
+		[
+			'client grammar {source:section}',
+			[{ source: 'section', value: [T1] }],
+			{ own: [T1], crossGrant: [T1], crossProject: [T1] },
+		],
+	];
+	for (const [name, sections, expected] of cases) {
+		for (const who of IDENTITY_NAMES) {
+			test(`${name} × ${who}`, async () => {
+				expect(await narrowedSections(sections, who)).toEqual(expected[who]);
+			});
+		}
+	}
+});
+
+describe('what a client MAY change', () => {
+	test('an exact echo of the ontology config is accepted unchanged', async () => {
+		const judged = await judge(structuredClone(P_CONFIG), principals.crossGrant);
+		expect((judged as any).source).toEqual(P_CONFIG.source);
+	});
+
+	test('presentation keys apply; server-owned tool_config never does', async () => {
+		const judged = await judge(
+			{ ...structuredClone(P_CONFIG), view: 'line', tool_config: { tool_x: { ddo_map: [] } } },
+			principals.own,
+		);
+		expect(judged?.view).toBe('line');
+		expect(judged?.tool_config).toBeUndefined();
+	});
+
+	test('column order + subset: the base ddos, in the client order', async () => {
+		const judged = await judge(
+			forgedConfig((item) => {
+				item.show.ddo_map = [{ ...item.show.ddo_map[1], view: 'text' }];
+			}),
+			principals.own,
+		);
+		expect((judged as any).source.request_config[0].show.ddo_map).toEqual([
+			{ tipo: F2, parent: 'self', section_tipo: T2, view: 'text' },
+		]);
+	});
+
+	test('pagination is clamped at CLIENT_MAX_LIMIT (RCX-119)', async () => {
+		const judged = await judge(
+			forgedConfig((item) => {
+				item.sqo.limit = CLIENT_MAX_LIMIT * 100;
+			}),
+			principals.own,
+		);
+		expect((judged as any).source.request_config[0].sqo.limit).toBe(CLIENT_MAX_LIMIT);
+	});
+
+	test('no source.properties → no override (the builders read the ontology)', async () => {
+		expect(await resolveClientConfig({ source: {} }, principals.own, P_TARGET)).toBeUndefined();
+	});
+});
+
+// ---------------------------------------------------------------- end to end
+
+/** Run a read as `who` (the request context every door reads its principal from). */
+const runAs = <T>(who: IdentityName, work: () => Promise<T>) => asPrincipal(principals[who], work);
+
+describe('end to end through the read doors', () => {
+	test('RCX-013: a get_data whose source.properties adds a show child is refused', async () => {
+		const forged = forgedConfig((item) =>
+			item.show.ddo_map.push({ tipo: SF, parent: F1, section_tipo: S }),
+		);
+		const rqo = {
+			action: 'read',
+			source: {
+				action: 'get_data',
+				model: 'component_portal',
+				tipo: P,
+				section_tipo: S,
+				section_id: 1,
+				mode: 'edit',
+				properties: forged,
+			},
+		};
+		await expect(runAs('crossGrant', () => readComponentData(rqo as never))).rejects.toMatchObject({
+			code: 'request.config_override_refused',
+		});
+	});
+
+	test('RCX-017: a section read whose source.properties carries filter_by_list is refused', async () => {
+		const rqo = {
+			action: 'read',
+			source: {
+				action: 'search',
+				model: 'section',
+				tipo: S,
+				section_tipo: S,
+				mode: 'list',
+				properties: {
+					source: {
+						request_config: [
+							{
+								sqo: {
+									section_tipo: [S],
+									filter_by_list: [{ section_tipo: S, component_tipo: P }],
+								},
+							},
+						],
+					},
+				},
+			},
+			sqo: { section_tipo: [S], limit: 1 },
+		};
+		await expect(
+			runAs('own', () => readSection(rqo as never, principals.own)),
+		).rejects.toMatchObject({
+			code: 'request.config_override_refused',
+		});
+	});
+
+	test('control: the same section read with presentation-only properties is served', async () => {
+		const rqo = {
+			action: 'read',
+			source: {
+				action: 'search',
+				model: 'section',
+				tipo: S,
+				section_tipo: S,
+				mode: 'list',
+				properties: { view: 'mosaic' },
+			},
+			sqo: { section_tipo: [S], limit: 1 },
+		};
+		const result = await runAs('own', () => readSection(rqo as never, principals.own));
+		expect(Array.isArray(result.context)).toBe(true);
+	});
+});

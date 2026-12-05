@@ -334,6 +334,7 @@
 	"error_relation_target_deleted": "حُذف السجل المرتبط ${section_tipo}: أزل الرابط (أو استعد السجل من Time Machine) ثم احفظ مرة أخرى",
 	"error_request_body_timeout": "استغرق وصول الطلب وقتًا طويلاً؛ حاول مرة أخرى",
 	"error_request_body_too_large": "الطلب أكبر مما يقبله هذا الخادم",
+	"error_request_config_override_refused": "يحاول الطلب تغيير مفتاح إعداد لا يجوز له تجاوزه: ${key}",
 	"error_request_invalid": "الطلب غير صالح",
 	"error_request_invalid_context": "تعذّر إنشاء سياق الصفحة",
 	"error_request_invalid_data": "بيانات الطلب غير صالحة أو غير مكتملة",

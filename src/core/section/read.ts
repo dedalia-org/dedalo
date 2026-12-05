@@ -65,6 +65,7 @@ import {
 	type EmitScope,
 } from '../relations/element_registry.ts';
 import { emitDataframeItem, expandPortal } from '../relations/relation_core.ts';
+import type { JudgedConfig } from '../relations/request_config/client_config.ts';
 import type {
 	RqoRequestConfigItem,
 	StageOneTargetsScope,
@@ -601,7 +602,14 @@ async function buildSectionEntry(entry: {
 		// Ignoring the override served the section's plain section_list instead —
 		// different columns, none of them flagged, so the view filtered every one
 		// out and each record rendered as a bare drag handle.
-		propertiesOverride: (source.properties ?? undefined) as Record<string, unknown> | undefined,
+		// Judged by THE client-config door (owner ruling D1).
+		propertiesOverride: await judgedSourceProperties(
+			rqo,
+			callerTipo,
+			source.section_tipo ?? callerTipo,
+			mode,
+			principal,
+		),
 		configFrom: sectionEntryConfigFrom(entry.stageOneConfig, await getModelByTipo(callerTipo)),
 	});
 }
@@ -990,10 +998,11 @@ async function authorizedColumnMap(
 	ddoMap: readonly Ddo[],
 	readSection: string,
 	readsTimeMachine: boolean,
+	frame: UnscopedColumnFrame,
 ): Promise<Ddo[]> {
 	const authorized: Ddo[] = [];
 	for (const ddo of ddoMap) {
-		const gated = await gatedColumnDdo(principal, scope, ddo, readSection, readsTimeMachine);
+		const gated = await gatedColumnDdo(principal, scope, ddo, readSection, readsTimeMachine, frame);
 		if (gated !== null && (await scopedRowsReadable(scope, ddo.tipo))) authorized.push(gated);
 	}
 	return authorized;
@@ -1006,6 +1015,7 @@ async function gatedColumnDdo(
 	ddo: Ddo,
 	readSection: string,
 	readsTimeMachine: boolean,
+	frame: UnscopedColumnFrame,
 ): Promise<Ddo | null> {
 	if (readsTimeMachine) {
 		return (await scopedDdoReadable(principal, scope, TIME_MACHINE_SECTION_TIPO, ddo.tipo))
@@ -1013,9 +1023,132 @@ async function gatedColumnDdo(
 			: null;
 	}
 	if (scope !== undefined) return scopedDeclaredSections(principal, scope, ddo, readSection);
-	return (await scopedDdoReadable(principal, scope, ddoGateSection(ddo, readSection), ddo.tipo))
-		? ddo
-		: null;
+	return (await unscopedColumnReadable(principal, ddo, readSection, frame)) ? ddo : null;
+}
+
+/**
+ * What the UNSCOPED column gate needs beyond the ddo (RC deep audit W1):
+ * the sections the read's ROWS come from (`sqo.section_tipo`, plain strings),
+ * the read's caller tipo (a direct column's parent), the whole map (a nested
+ * ddo's parent) and whether the map is the CLIENT's.
+ */
+interface UnscopedColumnFrame {
+	readonly rowSections: readonly string[];
+	readonly callerTipo: string;
+	readonly ddoMap: readonly Ddo[];
+	readonly clientMap: boolean;
+}
+
+/**
+ * THE UNSCOPED COLUMN GATE — every column judged at the node's OWN section,
+ * never at a section the request chose to name (RCX-015 / RCX-016 / RCX-124):
+ *  - a DIRECT column (parent self / the caller) is emitted from each ROW's
+ *    own record whatever section it declares (read_source.ts emitRow), so it
+ *    is judged at its declared section AND at every row section whose records
+ *    can hold it (rowSectionsAdmit — the scoped path's row rule, made
+ *    universal): a ddo declaring dd1324 / dd655 / a public list over rsc197
+ *    rows, or V1's column over V2 rows, is judged at the row section;
+ *  - a NESTED client ddo with no / 'self' section reads its PARENT's target
+ *    records, so it is judged at the parent's configured targets — never at
+ *    the read section (a public-list read section stood in for any foreign
+ *    target). An ontology map's nested children keep the decision-(d) raise
+ *    (server-derived, raised at emission);
+ *  - anything else at its declared section (ddoGateSection), as before.
+ */
+async function unscopedColumnReadable(
+	principal: Principal,
+	ddo: Ddo,
+	readSection: string,
+	frame: UnscopedColumnFrame,
+): Promise<boolean> {
+	if (isDirectColumn(ddo, frame.callerTipo)) {
+		if (!(await ddoIsAuthorized(principal, ddoGateSection(ddo, readSection), ddo.tipo))) {
+			return false;
+		}
+		return rowSectionsAdmit(principal, frame.rowSections, ddo.tipo);
+	}
+	if (frame.clientMap && declaresNoSection(ddo)) {
+		return nestedTargetsAdmit(principal, ddo, frame.ddoMap, readSection);
+	}
+	return ddoIsAuthorized(principal, ddoGateSection(ddo, readSection), ddo.tipo);
+}
+
+/** A column the row emits from its OWN record (read_source.ts emitRow's test). */
+function isDirectColumn(ddo: Ddo, callerTipo: string): boolean {
+	const parent = ddo.parent ?? SELF_SENTINEL;
+	return parent === SELF_SENTINEL || parent === callerTipo;
+}
+
+/** No section declared, or only 'self' — the ddo reads wherever its parent points. */
+function declaresNoSection(ddo: Ddo): boolean {
+	const declared = ddo.section_tipo as unknown;
+	if (declared === undefined || declared === null || declared === '' || declared === 'self') {
+		return true;
+	}
+	return Array.isArray(declared) && declared.every((entry) => entry === 'self');
+}
+
+/**
+ * Every row section whose records can hold `tipo` must grant it (≥ 1); a row
+ * section that provably holds no such value (the tipo is owned by another real
+ * section — a multi-target map's per-section column) is skipped.
+ */
+async function rowSectionsAdmit(
+	principal: Principal,
+	rowSections: readonly string[],
+	tipo: string,
+): Promise<boolean> {
+	for (const rowSection of rowSections) {
+		if (await provablyNotOnScopedRecord(tipo, rowSection)) continue;
+		if (!(await ddoIsAuthorized(principal, rowSection, tipo))) return false;
+	}
+	return true;
+}
+
+/**
+ * A nested client ddo with no section: judged at EVERY configured target of
+ * its parent component (its own ontology config — build.ts
+ * getElementTargetSectionTipos); no target = refused; an orphan (no parent in
+ * the map, never expanded) at the read section.
+ */
+async function nestedTargetsAdmit(
+	principal: Principal,
+	ddo: Ddo,
+	ddoMap: readonly Ddo[],
+	readSection: string,
+): Promise<boolean> {
+	const parent = ddoMap.find((candidate) => candidate.tipo === ddo.parent);
+	// an orphan (its parent is not in the map) is never expanded: the read section
+	if (parent === undefined) return ddoIsAuthorized(principal, readSection, ddo.tipo);
+	const targets = await parentConfiguredTargets(parent, readSection);
+	if (targets.length === 0) return false;
+	for (const target of targets) {
+		if (!(await ddoIsAuthorized(principal, target, ddo.tipo))) return false;
+	}
+	return true;
+}
+
+/** A map parent's OWN configured targets — at its declared plain section, else the read's. */
+async function parentConfiguredTargets(parent: Ddo, readSection: string): Promise<string[]> {
+	const declared = parent.section_tipo as unknown;
+	const parentSection =
+		typeof declared === 'string' && declared !== 'self' ? declared : readSection;
+	const { getElementTargetSectionTipos } = await import('../relations/request_config/build.ts');
+	return getElementTargetSectionTipos(parent.tipo, parentSection, 'list');
+}
+
+/**
+ * The plain section tipos a read's rows come from (`sqo.section_tipo` strings —
+ * the client grammar; Gate B judged each at section level); the read section
+ * when the sqo names none.
+ */
+function plainSqoSections(sqo: unknown, readSection: string): string[] {
+	const declared = (sqo as { section_tipo?: unknown } | undefined)?.section_tipo;
+	const entries = Array.isArray(declared) ? declared : [declared];
+	const plain = entries.filter(
+		(entry): entry is string => typeof entry === 'string' && entry !== '' && entry !== 'all',
+	);
+	return plain.length > 0 ? [...new Set(plain)] : [readSection];
 }
 
 /** Whose map a read's ROOT is: the client's (a sent show map) or the ontology's. */
@@ -2603,11 +2736,17 @@ async function readComponentDataUnflagged(
 	// the mode. A top-level read has no caller: nothing is injected.
 	const { occurrenceKey, resolveElement } = await import('../relations/element_node.ts');
 	const { currentPrincipal: principalOfRequest } = await import('../security/request_context.ts');
-	const propertiesOverride = source.properties ?? undefined;
 	const portalRoot = await tmPreviewEmission(preview, record);
 	const emission = portalRoot.emission;
 	const data = emission.items;
 	const nodeMode = source.mode ?? 'edit';
+	const propertiesOverride = await judgedSourceProperties(
+		rqo,
+		tipo,
+		sectionTipo,
+		nodeMode,
+		principalOfRequest(),
+	);
 	const node = await resolveElement({
 		ddo: { tipo, section_tipo: sectionTipo, parent: 'self', mode: nodeMode } as Ddo,
 		parentNode: await getDataCallerNode(rqo, emission.nodes, principalOfRequest(), lang),
@@ -3045,6 +3184,36 @@ async function declaredFrameMode(
 }
 
 /**
+ * The rqo `source.properties` AS JUDGED by THE client-config door
+ * (relations/request_config/client_config.ts, owner ruling D1): `undefined`
+ * when the source carries none (the builders then read the ontology), else
+ * the judged properties — or `request.config_override_refused`. Every seam of
+ * this module that feeds a request_config builder goes through here: the
+ * builders accept only the door's branded `JudgedConfig`. The principal is the
+ * explicit one when the door has it, else the request's (ALS) — never "none":
+ * an absent principal would judge without grants.
+ */
+async function judgedSourceProperties(
+	rqo: Rqo,
+	tipo: string,
+	sectionTipo: string,
+	mode: string,
+	principal: Principal | undefined,
+): Promise<JudgedConfig | undefined> {
+	const properties = rqo.source?.properties;
+	if (properties === undefined || properties === null) return undefined;
+	const { resolveClientConfig } = await import('../relations/request_config/client_config.ts');
+	const { currentPrincipal } = await import('../security/request_context.ts');
+	const model = (await getModelByTipo(tipo)) ?? '';
+	return resolveClientConfig(rqo, principal ?? currentPrincipal(), {
+		tipo,
+		sectionTipo,
+		mode,
+		model,
+	});
+}
+
+/**
  * Derive a section's default ddo_map from its ontology request_config when the
  * client sends no explicit show (PHP build_request_config for a section:
  * list mode → section_list columns; edit mode → the full component tree).
@@ -3059,8 +3228,9 @@ export async function deriveSectionDdoMap(
 	 * in the context half (PHP set_properties runs before the config build). The
 	 * two halves MUST agree: the client binds each rendered cell to its context
 	 * by an exact (tipo, mode, section_tipo) match and silently drops the rest.
+	 * Only the client-config door's output (judgedSourceProperties).
 	 */
-	propertiesOverride?: unknown,
+	propertiesOverride?: JudgedConfig,
 	/**
 	 * The response's notice sink (owner decision (c)): a level >= 2 'self' ddo
 	 * the build refuses in the section's OWN map is named here as
@@ -3410,7 +3580,7 @@ async function resolveServerSectionColumnDdoMap(
 		callerTipo,
 		sectionTipo,
 		mode,
-		rqo.source?.properties ?? undefined,
+		await judgedSourceProperties(rqo, callerTipo, sectionTipo, mode, undefined),
 		notices,
 	);
 }
@@ -3439,9 +3609,10 @@ export async function deriveSectionListSqoDefaults(
 	 * It is CLIENT input, so the limit it yields is clamped at CLIENT_MAX_LIMIT
 	 * — these defaults are applied AFTER sanitizeClientSqo, and without the
 	 * clamp a declared `limit` would be the one number on the read that never
-	 * met the sanitizer.
+	 * met the sanitizer. Only the client-config door's output
+	 * (judgedSourceProperties) — the door already clamps client pagination.
 	 */
-	propertiesOverride?: unknown,
+	propertiesOverride?: JudgedConfig,
 	/**
 	 * The response's notice sink — the SAME one the column map was built with
 	 * (deriveSectionDdoMap): this second build of the same config refuses the
@@ -3601,6 +3772,12 @@ export async function readSectionRowsEmission(
 			ddoMap,
 			source.section_tipo ?? callerTipo,
 			readsTimeMachine,
+			{
+				rowSections: plainSqoSections(rqo.sqo, source.section_tipo ?? callerTipo),
+				callerTipo,
+				ddoMap,
+				clientMap: rootMapOrigin(rqo) === 'client',
+			},
 		);
 	}
 	if (rqo.sqo === undefined) {
@@ -3661,7 +3838,13 @@ export async function readSectionRowsEmission(
 				callerTipo,
 				source.section_tipo ?? callerTipo,
 				mode,
-				source.properties ?? undefined,
+				await judgedSourceProperties(
+					rqo,
+					callerTipo,
+					source.section_tipo ?? callerTipo,
+					mode,
+					undefined,
+				),
 				configNotices,
 			)
 		: {};
@@ -4318,7 +4501,7 @@ async function resolveGetDataMainNode(
 		} as Ddo,
 		parentNode: await getDataCallerNode(rqo, nodes, principal, target.lang),
 		ownerSectionTipo: target.sectionTipo,
-		...getDataOwnerFields(rqo.source ?? {}),
+		...(await getDataOwnerFields(rqo, target, principal)),
 		mode: target.mode,
 		lang: target.lang,
 		registry: nodes,
@@ -4382,17 +4565,28 @@ function getDataTarget(rqo: Rqo): {
 	};
 }
 
-/** The owning record and the rqo `source.properties` override, when the source carries them. */
-function getDataOwnerFields(
-	source: NonNullable<Rqo['source']>,
-): Pick<ResolveElementInput, 'ownerSectionId' | 'propertiesOverride'> {
+/**
+ * The owning record and the rqo `source.properties` override AS JUDGED by the
+ * client-config door, when the source carries them.
+ */
+async function getDataOwnerFields(
+	rqo: Rqo,
+	target: GetDataTarget,
+	principal: Principal | undefined,
+): Promise<Pick<ResolveElementInput, 'ownerSectionId' | 'propertiesOverride'>> {
+	const source = rqo.source ?? {};
+	const judged = await judgedSourceProperties(
+		rqo,
+		target.tipo,
+		target.sectionTipo,
+		target.mode,
+		principal,
+	);
 	return {
 		...(source.section_id !== undefined && source.section_id !== null
 			? { ownerSectionId: source.section_id as ResolveElementInput['ownerSectionId'] }
 			: {}),
-		...(source.properties !== undefined && source.properties !== null
-			? { propertiesOverride: source.properties }
-			: {}),
+		...(judged !== undefined ? { propertiesOverride: judged } : {}),
 	};
 }
 
@@ -4418,7 +4612,14 @@ export async function buildGetDataContext(
 	const mainLevel = await getDataMainLevel(source, target, principal);
 	const contexts = new NodeContextSet(nodes);
 	const mainNode = await getDataMainNodeFor(rqo, produced, target, principal);
-	const mainEntry = await buildGetDataMainEntry(source, target, mainLevel, mainNode);
+	const judged = await judgedSourceProperties(
+		rqo,
+		target.tipo,
+		target.sectionTipo,
+		target.mode,
+		principal,
+	);
+	const mainEntry = await buildGetDataMainEntry(source, target, mainLevel, mainNode, judged);
 	if (mainEntry !== null) {
 		contexts.add(mainEntry, mainNode);
 		await stampMainContextOptions(mainEntry, target.tipo, target.sectionTipo, source, target.mode);
@@ -4508,6 +4709,7 @@ function buildGetDataMainEntry(
 	target: GetDataTarget,
 	mainLevel: number,
 	mainNode: ElementNode | null,
+	judged: JudgedConfig | undefined,
 ): Promise<StructureContextEntry | null> {
 	return buildStructureContext({
 		tipo: target.tipo,
@@ -4521,7 +4723,7 @@ function buildGetDataMainEntry(
 		permissions: mainLevel,
 		parent: target.sectionTipo,
 		view: requestedView(source),
-		propertiesOverride: source.properties ?? undefined,
+		propertiesOverride: judged,
 		// WC-079: a temporal clone ships no component toolbar. This is the
 		// get_data door — the one service_tmp_section's children actually use,
 		// so the suppression has to be stamped here and not only on the

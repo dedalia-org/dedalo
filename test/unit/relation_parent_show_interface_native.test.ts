@@ -22,6 +22,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { getNode } from '../../src/core/ontology/resolver.ts';
 import { buildStructureContext } from '../../src/core/resolve/structure_context.ts';
+import { judgedConfig } from '../helpers/judged_config.ts';
 
 const TLD = 'zzrpshow';
 const SECTION = `${TLD}1`;
@@ -96,7 +97,7 @@ afterAll(async () => {
 	await deleteTldNodes(TLD); // fires the hub — no scratch cache state left
 });
 
-const build = (
+const build = async (
 	tipo: string,
 	extra: { addRequestConfig?: boolean; propertiesOverride?: Record<string, unknown> } = {},
 ) =>
@@ -107,7 +108,15 @@ const build = (
 		mode: 'edit',
 		lang: 'lg-eng',
 		permissions: 3,
-		...extra,
+		...(extra.addRequestConfig !== undefined ? { addRequestConfig: extra.addRequestConfig } : {}),
+		...(extra.propertiesOverride !== undefined
+			? {
+					propertiesOverride: await judgedConfig(extra.propertiesOverride, {
+						tipo,
+						sectionTipo: SECTION,
+					}),
+				}
+			: {}),
 	});
 
 const showInterfaceOf = (entry: unknown): Record<string, unknown> | undefined =>

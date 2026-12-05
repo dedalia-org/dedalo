@@ -334,6 +334,7 @@
 	"error_relation_target_deleted": "Η συνδεδεμένη εγγραφή ${section_tipo} διαγράφηκε: αφαιρέστε τον σύνδεσμο (ή επαναφέρετε την εγγραφή από το Time Machine) και αποθηκεύστε ξανά",
 	"error_request_body_timeout": "Το αίτημα άργησε πολύ να φτάσει· δοκιμάστε ξανά",
 	"error_request_body_too_large": "Το αίτημα είναι πολύ μεγάλο για αυτόν τον διακομιστή",
+	"error_request_config_override_refused": "Το αίτημα επιχειρεί να αλλάξει ένα κλειδί ρύθμισης που δεν επιτρέπεται να αντικαταστήσει: ${key}",
 	"error_request_invalid": "Το αίτημα δεν είναι έγκυρο",
 	"error_request_invalid_context": "Δεν ήταν δυνατή η δημιουργία του πλαισίου της σελίδας",
 	"error_request_invalid_data": "Τα δεδομένα του αιτήματος δεν είναι έγκυρα ή είναι ελλιπή",

@@ -426,6 +426,10 @@ tool_cataloging.prototype.load_section = async function(section_to_cataloging) {
 	self.section_to_cataloging = await get_instance(section_options)
 	// add properties to the section instance
 	self.section_to_cataloging.properties = section_to_cataloging.properties
+	// declared_properties: the tool entry's properties are what create_source
+	// sends as source.properties (the server matches them against this tool's
+	// ontology ddo_map entry — client-config door, WC-2026-12-05-client-config-door)
+	self.section_to_cataloging.declared_properties = section_to_cataloging.properties || null
 
 	// store instance
 	self.ar_instances.push(self.section_to_cataloging)

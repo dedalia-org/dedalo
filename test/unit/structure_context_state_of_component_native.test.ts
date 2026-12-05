@@ -37,6 +37,7 @@ import {
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { judgedConfig } from '../helpers/judged_config.ts';
 
 const SECTION = 'zzsoc1';
 const CARRIER = 'zzsoc2';
@@ -105,11 +106,7 @@ afterAll(async () => {
 	expect(await dropSituation(S)).toBe(0);
 });
 
-async function stateIn(
-	lang: string,
-	tipo = CARRIER,
-	propertiesOverride?: Record<string, unknown>,
-): Promise<StateMap> {
+async function stateIn(lang: string, tipo = CARRIER): Promise<StateMap> {
 	const entry = await runWithRequestLangs({ applicationLang: lang, dataLang: lang }, () =>
 		buildStructureContext({
 			configFrom: { source: 'own', reason: 'unit-test' },
@@ -118,7 +115,6 @@ async function stateIn(
 			mode: 'edit',
 			lang: 'lg-nolan',
 			permissions: 2,
-			...(propertiesOverride !== undefined ? { propertiesOverride } : {}),
 		}),
 	);
 	return (entry?.properties as { state_of_component?: StateMap } | undefined)
@@ -176,11 +172,14 @@ describe('state_of_component.msg is resolved, never shipped as a key (T2-SC-1)',
 		expect(lines.some((line) => line.includes(`${CARRIER} state_of_component.orphan`))).toBe(true);
 	});
 
-	test('an RQO properties OVERRIDE cannot ship an unresolved key', async () => {
-		const state = await stateIn('lg-eng', TARGET, {
-			state_of_component: { alternative: { msg: LABEL_KEY, target_component: TARGET } },
-		});
-		expect(state.alternative?.msg).toBe(await expectedText('lg-eng'));
+	test('an RQO properties OVERRIDE of state_of_component is refused at the client-config door (D1)', async () => {
+		// state_of_component is not a presentation key the client may set: the
+		// door refuses it before any builder sees it (it never reaches the wire).
+		const refused = judgedConfig(
+			{ state_of_component: { alternative: { msg: LABEL_KEY, target_component: TARGET } } },
+			{ tipo: TARGET, sectionTipo: SECTION },
+		);
+		await expect(refused).rejects.toMatchObject({ code: 'request.config_override_refused' });
 	});
 
 	test('a GOVERNING ddo’s properties cannot ship an unresolved key either', async () => {

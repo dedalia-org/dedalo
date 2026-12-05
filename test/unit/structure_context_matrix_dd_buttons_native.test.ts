@@ -28,6 +28,7 @@ import {
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { judgedConfig } from '../helpers/judged_config.ts';
 
 const SECTION = 'zzsmd1';
 const SHARED = 'zzsmd2';
@@ -95,7 +96,12 @@ async function showInterface(
 		permissions: 2,
 		...(options.principal !== undefined ? { principal: options.principal } : {}),
 		...(options.propertiesOverride !== undefined
-			? { propertiesOverride: options.propertiesOverride }
+			? {
+					propertiesOverride: await judgedConfig(options.propertiesOverride, {
+						tipo,
+						sectionTipo: SECTION,
+					}),
+				}
 			: {}),
 		...(options.simple === true ? { addRequestConfig: false } : {}),
 	});

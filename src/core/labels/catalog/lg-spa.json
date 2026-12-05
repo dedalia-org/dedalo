@@ -334,6 +334,7 @@
 	"error_relation_target_deleted": "El registro enlazado ${section_tipo} se ha borrado: quite el enlace (o restaure el registro desde Time Machine) y guarde de nuevo",
 	"error_request_body_timeout": "La petición ha tardado demasiado en llegar; inténtelo de nuevo",
 	"error_request_body_too_large": "La petición es demasiado grande para este servidor",
+	"error_request_config_override_refused": "La petición intenta cambiar una clave de configuración que no puede sobrescribir: ${key}",
 	"error_request_invalid": "La petición no es válida",
 	"error_request_invalid_context": "No se pudo construir el contexto de la página",
 	"error_request_invalid_data": "Los datos de la petición no son válidos o están incompletos",

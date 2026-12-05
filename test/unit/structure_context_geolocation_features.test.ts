@@ -37,6 +37,7 @@ import '../../src/core/components/registry.ts';
 import { config } from '../../src/config/config.ts';
 import { reachablePublicOrigin } from '../../src/core/resolve/public_reach.ts';
 import { buildStructureContext } from '../../src/core/resolve/structure_context.ts';
+import { judgedConfig } from '../helpers/judged_config.ts';
 import { PUBLIC_ORIGIN_TABLE } from '../helpers/public_origin_table.ts';
 
 const GEO = { tipo: 'test100', sectionTipo: 'test3', mode: 'edit', lang: 'lg-spa', permissions: 3 };
@@ -63,7 +64,9 @@ async function geoFeatures(propertiesOverride?: Record<string, unknown>, full = 
 		await buildStructureContext({
 			configFrom: { source: 'own', reason: 'unit-test' },
 			...GEO,
-			propertiesOverride,
+			...(propertiesOverride !== undefined
+				? { propertiesOverride: await judgedConfig(propertiesOverride, GEO) }
+				: {}),
 			...(full ? {} : { addRequestConfig: false }),
 		}),
 	);

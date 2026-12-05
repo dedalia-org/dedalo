@@ -31,6 +31,7 @@ import {
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { judgedConfig } from '../helpers/judged_config.ts';
 
 const SECTION = 'zzslo1';
 
@@ -95,6 +96,10 @@ async function labelIn(
 	lang: string,
 	propertiesOverride?: Record<string, unknown>,
 ): Promise<unknown> {
+	const judged =
+		propertiesOverride !== undefined
+			? await judgedConfig(propertiesOverride, { tipo, sectionTipo: SECTION })
+			: undefined;
 	const entry = await runWithRequestLangs({ applicationLang: lang, dataLang: lang }, () =>
 		buildStructureContext({
 			configFrom: { source: 'own', reason: 'unit-test' },
@@ -103,7 +108,7 @@ async function labelIn(
 			mode: 'edit',
 			lang: 'lg-nolan',
 			permissions: 2,
-			...(propertiesOverride !== undefined ? { propertiesOverride } : {}),
+			...(judged !== undefined ? { propertiesOverride: judged } : {}),
 		}),
 	);
 	return entry?.label;

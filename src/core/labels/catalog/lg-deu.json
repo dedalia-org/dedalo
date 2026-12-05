@@ -334,6 +334,7 @@
 	"error_relation_target_deleted": "Der verknüpfte Eintrag ${section_tipo} wurde gelöscht: Entfernen Sie die Verknüpfung (oder stellen Sie den Eintrag über Time Machine wieder her) und speichern Sie erneut",
 	"error_request_body_timeout": "Die Anfrage hat zu lange gebraucht; bitte erneut versuchen",
 	"error_request_body_too_large": "Die Anfrage ist für diesen Server zu groß",
+	"error_request_config_override_refused": "Die Anfrage versucht, einen Konfigurationsschlüssel zu ändern, den sie nicht überschreiben darf: ${key}",
 	"error_request_invalid": "Die Anfrage ist ungültig",
 	"error_request_invalid_context": "Der Seitenkontext konnte nicht aufgebaut werden",
 	"error_request_invalid_data": "Die Anfragedaten sind ungültig oder unvollständig",

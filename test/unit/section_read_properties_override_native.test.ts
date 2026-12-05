@@ -32,8 +32,16 @@
  *      that never met the sanitizer;
  *   5. a read WITHOUT an override is unchanged.
  *
+ * SINCE THE CLIENT-CONFIG DOOR (owner ruling D1, 2026-12-05): the override is
+ * honoured ONLY because a TOOL's ontology `tool_config` ddo_map entry declares
+ * exactly these properties for test3 (the scratch node below) — the door
+ * judges `source.properties` against that server-derivable base. The same
+ * properties with no declaring tool entry are refused
+ * (`request.config_override_refused`), pinned last.
+ *
  * FIXTURE: the generic `test` TLD playground section `test3` and its own
- * component `test52` — no install's records, no install's TLD.
+ * component `test52` — no install's records, no install's TLD — plus a
+ * scratch `zztoe` node carrying the declaring tool_config.
  */
 
 import { afterAll, beforeAll, expect, test } from 'bun:test';
@@ -43,6 +51,7 @@ import {
 	ensureSituation,
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
+import { judgedConfig } from '../helpers/judged_config.ts';
 
 const SECTION = 'test3';
 const OVERRIDE_COLUMN = 'test52';
@@ -92,6 +101,30 @@ const TOOL_PROPERTIES = {
 	},
 };
 
+/**
+ * The TOOL that declares TOOL_PROPERTIES for test3 — an ontology tool_config
+ * bag on a scratch node (the declaring element is any node: the door indexes
+ * every bag). Internal reads (no principal) hold every tool.
+ */
+const TOOL_ENTRY = situation({
+	name: 'a tool ddo_map entry declaring a layout for test3',
+	tld: 'zztoe',
+	nodes: [
+		{
+			tipo: 'zztoe1',
+			parent: 'test1',
+			model: 'section',
+			properties: {
+				tool_config: {
+					tool_cataloging: {
+						ddo_map: [{ tipo: SECTION, section_tipo: SECTION, properties: TOOL_PROPERTIES }],
+					},
+				},
+			},
+		},
+	],
+});
+
 const columnsOf = (context: unknown[]): Ddo[] =>
 	((context[0] as { request_config?: { show?: { ddo_map?: Ddo[] } }[] } | undefined)
 		?.request_config?.[0]?.show?.ddo_map ?? []) as Ddo[];
@@ -102,6 +135,14 @@ const emittedTipos = (data: unknown[]): Set<string> =>
 			.filter((item) => (item as { typo?: string }).typo !== 'sections')
 			.map((item) => String((item as { tipo?: unknown }).tipo)),
 	);
+
+beforeAll(async () => {
+	await ensureSituation(TOOL_ENTRY);
+}, 60000);
+
+afterAll(async () => {
+	expect(await dropSituation(TOOL_ENTRY)).toBe(0);
+}, 60000);
 
 test('WITHOUT an override the section serves its ontology default columns', async () => {
 	const { context, data } = await readSection(baseRqo());
@@ -175,7 +216,8 @@ test('a page size declared by the CLIENT is clamped like any client limit', asyn
 
 	// These defaults are applied AFTER sanitizeClientSqo — the clamp has to
 	// happen here or it happens nowhere.
-	expect((await deriveSectionListSqoDefaults(SECTION, SECTION, 'list', greedy)).limit).toBe(
+	const judged = await judgedConfig(greedy, { tipo: SECTION, sectionTipo: SECTION, mode: 'list' });
+	expect((await deriveSectionListSqoDefaults(SECTION, SECTION, 'list', judged)).limit).toBe(
 		CLIENT_MAX_LIMIT,
 	);
 });
@@ -234,4 +276,15 @@ test("the ONTOLOGY's own configured page size is never clamped", async () => {
 	expect((await deriveSectionListSqoDefaults(BIG_SECTION, BIG_SECTION, 'list')).limit).toBe(
 		BIG_LIMIT,
 	);
+});
+
+test('the same layout with NO declaring tool entry is refused at the door (D1)', async () => {
+	const undeclared = structuredClone(TOOL_PROPERTIES);
+	const firstItem = undeclared.source.request_config[0];
+	if (firstItem === undefined) throw new Error('fixture lost its request_config');
+	// A column the declaring entry does not name: no server-derivable base has it.
+	firstItem.show.ddo_map[0] = { ...firstItem.show.ddo_map[0], tipo: REPLACED_COLUMN } as never;
+	await expect(readSection(baseRqo(undeclared))).rejects.toMatchObject({
+		code: 'request.config_override_refused',
+	});
 });
