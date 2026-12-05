@@ -46,11 +46,18 @@ function ports(
 	};
 	return {
 		read,
-		dirFacts: async (path) => (read.push(`dir ${path}`), state.dir),
-		readText: async (path) => (
-			read.push(path),
-			path === '/proc/self/status' ? state.status : path === '/etc/group' ? state.group : null
-		),
+		dirFacts: async (path) => {
+			read.push(`dir ${path}`);
+			return state.dir;
+		},
+		readText: async (path) => {
+			read.push(path);
+			return path === '/proc/self/status'
+				? state.status
+				: path === '/etc/group'
+					? state.group
+					: null;
+		},
 		euid: () => state.euid,
 	};
 }

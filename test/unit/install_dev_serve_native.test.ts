@@ -809,11 +809,12 @@ describe('E. the final screen — from the written keys, one text source, derive
 		};
 		const block = /<!-- dev-final-screen -->\n```text\n([\s\S]*?)```/.exec(QUICKSTART)?.[1];
 		expect(block, 'dev_quickstart.md has the marked final-screen block').toBeDefined();
-		expect(block).toBe(
-			[`✔ ${DONE_TEXT.complete(true)}.`, '', ...DONE_TEXT.served(view).map((l) => `  ${l}`)].join(
-				'\n',
-			) + '\n',
-		);
+		const expected = [
+			`✔ ${DONE_TEXT.complete(true)}.`,
+			'',
+			...DONE_TEXT.served(view).map((l) => `  ${l}`),
+		].join('\n');
+		expect(block).toBe(`${expected}\n`);
 	});
 
 	test('dev_quickstart.md’s key table IS the developer plan’s Development-only section, per TLS mode', () => {

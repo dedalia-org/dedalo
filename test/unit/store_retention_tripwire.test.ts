@@ -214,7 +214,7 @@ describe('store retention tripwire (audit 2026-08-26 P2-9)', () => {
  */
 const PLACEHOLDER = String.raw`(\$\{(?:[^{}]|\{[^{}]*\})*\}|\$\d+)(?:::[a-z ]+?\b)?`;
 const COLUMN = String.raw`(?:"timestamp"|\btimestamp\b)`;
-const OPERATOR = String.raw`(?:<=|>=|<|>)`;
+const OPERATOR = '(?:<=|>=|<|>)';
 /**
  * The three shapes a bound comparison takes (W8b #2): column-op-placeholder,
  * placeholder-op-column (reversed operands), and `column BETWEEN p AND p`.
