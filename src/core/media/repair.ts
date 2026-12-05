@@ -532,7 +532,7 @@ export async function regenerateMissingDerivatives(
  * persisted envelope must embed the CURRENT default-quality relative raster URL
  * (an install that moved/renamed its media dir leaves stale hrefs behind).
  */
-function fixEnvelopeRasterPath(
+export function fixEnvelopeRasterPath(
 	overlayPath: string,
 	spec: MediaTypeSpec,
 	identity: MediaIdentity,

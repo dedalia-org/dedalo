@@ -401,10 +401,32 @@ function disagreements<T>(
 	actual: (input: string) => T,
 	oracle: (input: string) => T,
 ): { input: string; actual: T; oracle: T }[] {
+	// The corpus floor: an empty verdict over an empty corpus would prove nothing.
+	expect(inputs.length).toBeGreaterThan(0);
 	return inputs
 		.map((input) => ({ input, actual: actual(input), oracle: oracle(input) }))
 		.filter((row) => !Bun.deepEquals(row.actual, row.oracle));
 }
+
+describe('D0 — the differential can fail', () => {
+	test('a planted divergence is reported, an identical pair is not', () => {
+		expect(INPUTS.length).toBeGreaterThan(1000);
+		expect(
+			disagreements(
+				['a', 'b'],
+				(s) => s,
+				(s) => (s === 'b' ? 'x' : s),
+			),
+		).toHaveLength(1);
+		expect(
+			disagreements(
+				['a', 'b'],
+				(s) => s,
+				(s) => s,
+			),
+		).toHaveLength(0);
+	});
+});
 
 describe('T — every acquisition extractor scales linearly on adversarial runs', () => {
 	test('T1 biddr listing card price (parsePrice through biddrAdapter.parseLots — the RCX-007 repro)', () => {

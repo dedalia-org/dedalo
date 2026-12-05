@@ -61,6 +61,8 @@ function disagreements(
 	rewritten: (s: string) => unknown,
 	oracle: (s: string) => unknown,
 ): string[] {
+	// The corpus floor: an empty verdict over an empty corpus would prove nothing.
+	expect(inputs.length).toBeGreaterThan(0);
 	const bad: string[] = [];
 	for (const input of inputs) {
 		const got = JSON.stringify(rewritten(input));
@@ -72,6 +74,26 @@ function disagreements(
 }
 
 const WS = [' ', '\t', '\n', '\r', '\u00a0', '\u2028', '\ufeff'];
+
+describe('the differential can fail', () => {
+	test('a planted divergence is reported, an identical pair is not', () => {
+		expect(draws(['a'], 4, 0)).toHaveLength(DRAWS);
+		expect(
+			disagreements(
+				['a', 'b'],
+				(s) => s,
+				(s) => (s === 'b' ? 'x' : s),
+			),
+		).toHaveLength(1);
+		expect(
+			disagreements(
+				['a', 'b'],
+				(s) => s,
+				(s) => s,
+			),
+		).toHaveLength(0);
+	});
+});
 
 describe('linear_text helpers = the retired `X+$` regexes', () => {
 	test('trimEndChars / trimStartChars / trimChars', () => {

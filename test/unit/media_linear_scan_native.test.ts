@@ -21,6 +21,7 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import {
 	closeSync,
+	mkdirSync,
 	mkdtempSync,
 	openSync,
 	readFileSync,
@@ -29,20 +30,24 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { type MediaTypeSpec, mediaTypeOf } from '../../src/core/concepts/media.ts';
 import {
 	MAX_TOP_LEVEL_CHUNKS,
 	verifyFileContent,
 } from '../../src/core/media/engine/verify_content.ts';
-import { envelopeRasterHref } from '../../src/core/media/repair.ts';
+import type { MediaIdentity, MediaPathOptions } from '../../src/core/media/path.ts';
+import { envelopeRasterHref, fixEnvelopeRasterPath } from '../../src/core/media/repair.ts';
 import {
 	dropQueryAndFragment,
 	imgSrcs,
 	parseLegacyWebImageSrc,
 	rewriteImgSrcs,
 } from '../../src/core/media/rich_text_image_reconcile.ts';
+import { defaultRasterUrl, svgOverlayLocation } from '../../src/core/media/svg_overlay.ts';
 import { detectActiveSvgContent, ENVELOPE_REFUSALS } from '../../src/core/media/svg_safety.ts';
 import { assertLinear, measureScaling } from '../helpers/linear_timing.ts';
+import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 
 /** Deterministic PRNG (mulberry32) so a failure replays. */
 function prng(seed: number): () => number {
@@ -167,16 +172,52 @@ function retiredRasterHref(content: string, extension: string): string | null {
 }
 
 describe('RCX-010 repair: the envelope raster href lookup is linear', () => {
-	test('the repair call site (fixEnvelopeRasterPath) reads the href through envelopeRasterHref, never a regex', () => {
-		// The door writes into a media tree and runs regenerate's whole repair; its one
-		// scan is pinned here at the source so reverting the call site cannot stay green
-		// behind the helper-level legs below.
-		const source = readFileSync(new URL('../../src/core/media/repair.ts', import.meta.url), 'utf8');
-		const start = source.indexOf('function fixEnvelopeRasterPath(');
-		expect(start).toBeGreaterThan(-1);
-		const body = source.slice(start, source.indexOf('\n}\n', start));
-		expect(body).toContain('envelopeRasterHref(content, spec.defaultExtension)');
-		expect(body).not.toMatch(/new RegExp\(|\.match\(|\.matchAll\(|\.exec\(/);
+	// The repair door itself (regenerate → fixEnvelopeRasterPath), on a marked scratch root:
+	// a hostile client-written envelope is read in linear time and left untouched; a real
+	// drifted href is still rewritten to the current default-quality raster URL.
+	const envelopeRoot = scratchMediaRoot('rcx010_envelope');
+	afterAll(() => rmSync(envelopeRoot, { recursive: true, force: true }));
+	const envelopeSpec = mediaTypeOf('component_image') as MediaTypeSpec;
+	const envelopeIdentity: MediaIdentity = {
+		componentTipo: 'test99',
+		sectionTipo: 'test3',
+		sectionId: 1,
+		lang: null,
+	};
+	const envelopeOpts: MediaPathOptions = {
+		initialMediaPath: '',
+		maxItemsFolder: null,
+		mediaRoot: envelopeRoot,
+	};
+	const overlayPath = svgOverlayLocation(envelopeSpec, envelopeIdentity, envelopeOpts).absolutePath;
+	const writeOverlay = (content: string): string => {
+		mkdirSync(dirname(overlayPath), { recursive: true });
+		writeFileSync(overlayPath, content);
+		return overlayPath;
+	};
+	const repairEnvelope = (path: string) =>
+		fixEnvelopeRasterPath(path, envelopeSpec, envelopeIdentity, envelopeOpts);
+
+	test('the repair door (fixEnvelopeRasterPath) on a hostile envelope: linear, file untouched', () => {
+		const hostile = `<svg>${'xlink:href="'.repeat(1000)}`;
+		repairEnvelope(writeOverlay(hostile));
+		expect(readFileSync(overlayPath, 'utf8')).toBe(hostile);
+		assertLinear(
+			'fixEnvelopeRasterPath xlink:href=" × n',
+			(n) => writeOverlay(`<svg>${'xlink:href="'.repeat(n)}`),
+			repairEnvelope,
+			256,
+			1 << 20,
+		);
+	});
+
+	test('the repair door still rewrites a drifted raster href (and nothing else)', () => {
+		const expected = defaultRasterUrl(envelopeSpec, envelopeIdentity, envelopeOpts);
+		const drifted = `<svg><image xlink:href="/old/media/x.${envelopeSpec.defaultExtension}" width="1"/></svg>`;
+		repairEnvelope(writeOverlay(drifted));
+		expect(readFileSync(overlayPath, 'utf8')).toBe(
+			drifted.replace(`/old/media/x.${envelopeSpec.defaultExtension}`, expected),
+		);
 	});
 
 	test('repeated xlink:href=" (the 8 MiB envelope payload)', () => {

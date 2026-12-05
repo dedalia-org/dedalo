@@ -143,15 +143,10 @@ describe("number '!=': one operator, linear", () => {
 	});
 
 	test("the RCX-023 shape '!='×N+'5' (quadratic when each '!=' re-classified the rest) is refused in linear time", () => {
-		const refuse = (q: string) => {
-			try {
-				buildNumberFragment(q, null, NUMBER_CONTEXT);
-			} catch (error) {
-				if ((error as { code?: string }).code === 'search.invalid_sqo') return;
-				throw error;
-			}
-			throw new Error(`'!='-chain of ${q.length} chars was not refused`);
-		};
+		const refuse = (q: string) =>
+			expect(() => buildNumberFragment(q, null, NUMBER_CONTEXT)).toThrow(
+				expect.objectContaining({ code: 'search.invalid_sqo' }),
+			);
 		assertLinear(
 			"number '!=' chain",
 			(n) => `${'!='.repeat(n)}5`,
