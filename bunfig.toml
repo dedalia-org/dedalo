@@ -36,8 +36,9 @@ root = "test"
 #    killed the whole single-process run (no JUnit). Node builtins only, so it may go first.
 #    Gate: test/unit/daemon_run_roots_native.test.ts.
 # 1. test_media   — sets DEDALO_TEST_MEDIA_ROOT, which repoints the media root AND arms
-#    the .dedalo_test_media guard. It is FIRST for a second reason on top of the freeze
-#    rule below: the tree is keyed by the SUITE DATABASE NAME, which it derives as
+#    the .dedalo_test_media guard. It is the FIRST preload that rewrites process.env for
+#    src/config (only src-free preloads, like 0, may precede it), for a second reason on top
+#    of the freeze rule below: the tree is keyed by the SUITE DATABASE NAME, which it derives as
 #    `<DB_NAME>_test` — so it has to read DB_NAME while it still names the APPLICATION
 #    database, i.e. before test_database rewrites it.
 # 2. test_database — repoints DB_NAME at the dedicated test DB. Both of these have to

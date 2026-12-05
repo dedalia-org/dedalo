@@ -485,7 +485,7 @@ const AMBIENT_KEYS: readonly string[] = ['DEDALO_SITE_INSTANCE', 'NODE_ENV', 'LO
  * Ambient names that are NOT configuration: they say where the configuration is. They must
  * never reach the parse, or `strict()` would refuse them as unknown keys.
  */
-const ENV_FILE_VAR = 'DEDALO_SITE_ENV_FILE';
+export const ENV_FILE_VAR = 'DEDALO_SITE_ENV_FILE';
 const CREDENTIALS_DIR_VAR = 'CREDENTIALS_DIRECTORY';
 
 /** Where one resolved value came from — reported, never its content. */

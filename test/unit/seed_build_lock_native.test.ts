@@ -609,15 +609,24 @@ describe('the orphan sweep: gone, invalid, and a DROP in progress', () => {
 					atRelease = await dropping();
 				},
 				(what) => failures.push(what),
-				{ stepDeadlineMs: 1_000, stopGraceMs: 15_000 },
+				{ stepDeadlineMs: 3_000, stopGraceMs: 15_000 },
 			);
 			// While the step runs: its DROP backend must be SEEN waiting, or an empty
 			// list at release proves nothing (a DROP that never started leaves none).
-			while (atRelease === null && !sawWaiting) {
-				sawWaiting = (await dropping()).includes('Lock');
-				if (!sawWaiting) await Bun.sleep(25);
+			// Bounded (~5 s); the teardown's settle is observed even if the poll throws.
+			const settled = teardown.then(
+				() => null,
+				(error: unknown) => error,
+			);
+			try {
+				for (let poll = 0; poll < 200 && atRelease === null && !sawWaiting; poll++) {
+					sawWaiting = (await dropping()).includes('Lock');
+					if (!sawWaiting) await Bun.sleep(25);
+				}
+			} finally {
+				const failure = await settleWithin(settled, 30_000, 'the teardown');
+				if (failure !== null) throw failure;
 			}
-			await settleWithin(teardown, 30_000, 'the teardown');
 		} finally {
 			await unblock();
 		}
