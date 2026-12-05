@@ -117,9 +117,39 @@ export function parseLegacyWebImageSrc(
 	const marker = `/${relDir}/`;
 	const at = path.indexOf(marker);
 	if (at === -1) return null;
-	const rest = decodeHtmlSpecialChars(path.slice(at + marker.length).replace(/[?#].*$/, ''));
+	// A linear strip, never `/[?#].*$/` (RCX-102 — see dropQueryAndFragment).
+	const rest = decodeHtmlSpecialChars(dropQueryAndFragment(path.slice(at + marker.length)));
 	if (rest === '' || rest.includes('/')) return null;
 	return decodeFileName(rest);
+}
+
+/**
+ * `path` without its query / fragment: the answer of the RETIRED
+ * `path.replace(/[?#].*$/, '')`, in linear time (RCX-102 — that regex retried
+ * every `?`/`#` up to a line break, O(n²) on `?` × n + `\n`). Without the `m` flag
+ * `.*$` has to reach the END of the string and `.` stops at a line terminator, so
+ * the cut is the first `?`/`#` after the LAST line terminator — or nothing.
+ */
+export function dropQueryAndFragment(path: string): string {
+	const lineStart =
+		Math.max(
+			path.lastIndexOf('\n'),
+			path.lastIndexOf('\r'),
+			path.lastIndexOf('\u2028'),
+			path.lastIndexOf('\u2029'),
+		) + 1;
+	const cut = firstIndexOf(path, ['?', '#'], lineStart);
+	return cut === -1 ? path : path.slice(0, cut);
+}
+
+/** The smallest index ≥ `from` of any of `needles`, or -1. */
+function firstIndexOf(text: string, needles: readonly string[], from: number): number {
+	let first = -1;
+	for (const needle of needles) {
+		const at = text.indexOf(needle, from);
+		if (at !== -1 && (first === -1 || at < first)) first = at;
+	}
+	return first;
 }
 
 /** The STORED `src` of a web-folder file (WC-042 / TODO-067: same-origin relative, never webBase). */
@@ -134,15 +164,72 @@ export function storedWebImageSrc(fileName: string, relDir: string): string {
  * left as is, upgrade if a corpus shows one.
  */
 export function rewriteImgSrcs(html: string, map: (src: string) => string | null): string {
-	return html.replace(/(<img\b[^>]*?\ssrc=")([^"]*)(")/gi, (whole, open, src, close) => {
-		const next = map(src);
-		return next === null ? whole : `${open}${next}${close}`;
-	});
+	let out = '';
+	let copiedUpTo = 0;
+	for (const found of imgSrcMatches(html)) {
+		const next = map(html.slice(found.srcStart, found.srcEnd));
+		if (next === null) continue;
+		out += html.slice(copiedUpTo, found.srcStart) + next;
+		copiedUpTo = found.srcEnd;
+	}
+	return out + html.slice(copiedUpTo);
 }
 
 /** Every `<img src>` of an html value (double-quoted, as rewriteImgSrcs). */
 function imgSrcs(html: string): string[] {
-	return [...html.matchAll(/<img\b[^>]*?\ssrc="([^"]*)"/gi)].map((match) => match[1] as string);
+	return Array.from(imgSrcMatches(html), (found) => html.slice(found.srcStart, found.srcEnd));
+}
+
+/** One `<img … src="…"` found by {@link imgSrcMatches}: the src value is `[srcStart, srcEnd)`. */
+interface ImgSrcMatch {
+	readonly srcStart: number;
+	/** The index of the closing `"`. */
+	readonly srcEnd: number;
+}
+
+/** `<img` + a word boundary at `lastIndex` (sticky: one position). */
+const IMG_OPENER = /<img\b/iy;
+/** The first ` src="` OR the tag's closing `>`, whichever comes first (global: resumable). */
+const SRC_OR_TAG_END = /\ssrc="|>/gi;
+
+/**
+ * The matches of the RETIRED global regex `/<img\b[^>]*?\ssrc="([^"]*)"/gi`, left to
+ * right, in LINEAR time (RCX-102).
+ *
+ * Why the regex had to go: web_image_exposure runs it at BOOT over every string of a
+ * keyed record — unsanitized component_input_text included — and on `<img ` × n
+ * with no `>` each `<img` scanned lazily to the end of the string: O(n²), tens of
+ * minutes of a frozen process per start for a few MB an editor can save.
+ *
+ * Same answer, scanned. At an `<img` the lazy `[^>]*?` stops at the FIRST
+ * ` src="` before the tag's first `>`; then `[^"]*"` takes everything up to the
+ * next `"` (which may lie past the `>` — the retired regex allowed that, and so
+ * does this). Two shortcuts keep it linear and change no answer:
+ *  - no ` src="` before the `>`: every later `<img` before that `>` sees a SUFFIX
+ *    of the same tag and fails too — resume after the `>` (or stop: no `>` at all);
+ *  - ` src="` but no `"` after it: every later candidate lies further right — stop.
+ */
+function* imgSrcMatches(html: string): Generator<ImgSrcMatch> {
+	let open = html.indexOf('<');
+	while (open !== -1) {
+		const step = imgSrcAt(html, open);
+		if (step.found !== null) yield step.found;
+		open = step.resumeAt === -1 ? -1 : html.indexOf('<', step.resumeAt);
+	}
+}
+
+/** The verdict at one `<`: the match (if any) and where the next `<` search starts (-1: stop). */
+function imgSrcAt(html: string, open: number): { found: ImgSrcMatch | null; resumeAt: number } {
+	IMG_OPENER.lastIndex = open;
+	if (IMG_OPENER.exec(html) === null) return { found: null, resumeAt: open + 1 };
+	SRC_OR_TAG_END.lastIndex = IMG_OPENER.lastIndex;
+	const stop = SRC_OR_TAG_END.exec(html);
+	if (stop === null) return { found: null, resumeAt: -1 };
+	if (stop[0] === '>') return { found: null, resumeAt: stop.index + 1 };
+	const srcStart = SRC_OR_TAG_END.lastIndex;
+	const srcEnd = html.indexOf('"', srcStart);
+	if (srcEnd === -1) return { found: null, resumeAt: -1 };
+	return { found: { srcStart, srcEnd }, resumeAt: srcEnd + 1 };
 }
 
 /** Record tables a text can live in: the allowlist minus the activity logs (no editor text, and the largest). */

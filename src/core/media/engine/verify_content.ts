@@ -104,6 +104,33 @@ const TAIL_BYTES = 16 << 20;
  */
 const TRAILING_PAD_BYTES = 1 << 20;
 
+/**
+ * The most top-level RIFF chunks / ISO-BMFF boxes a chain walk visits before the
+ * file is REFUSED (RCX-009). Without it a crafted file of empty 8-byte chunks made
+ * the walk cost one step per 8 bytes — 33 M steps for 256 MiB, ~16 s of a frozen
+ * event loop per upload, repeatable by any session.
+ *
+ * The number is set by what REAL files carry, with a wide margin so the cap can
+ * never false-reject: a WAV/WebP is one RIFF chunk, an OpenDML AVI a few dozen
+ * (one RIFF-AVIX per GB); an ordinary MP4/MOV/HEIC a handful of boxes; a
+ * FRAGMENTED MP4 (live capture, CMAF) two boxes per fragment — at one-second
+ * fragments a 24-hour recording is ~170 000. One million is ~139 hours of
+ * one-second fragments, and walking that many headers out of windows costs tens
+ * of milliseconds. Past it the file is refused through the module's one rejection
+ * door (and a refused transfer is quarantined, never deleted — upload.ts).
+ */
+export const MAX_TOP_LEVEL_CHUNKS = 1_000_000;
+
+/**
+ * Chunk/box headers are read out of windows of this size — one readSync per
+ * window, not one per 8–16-byte header (RCX-009). 64 KiB, not WINDOW_BYTES: a
+ * real container's top-level boxes are LARGE (an mdat is the whole video), so
+ * every header of a real file is its own window anyway, and a 1 MiB read per
+ * fragment header would be pure waste; a degenerate chain of 8-byte chunks packs
+ * 8 192 headers into one 64 KiB window.
+ */
+const HEADER_WINDOW_BYTES = 64 << 10;
+
 /** How deeply a content class can be verified without risking a false reject. */
 export type VerificationDepth = 'structural' | 'header';
 
@@ -396,35 +423,45 @@ function acceptTrailingZeroPadding(fd: number, offset: number, size: number, wha
  *     header) is ordinary real-world output; the chain simply ends there.
  */
 function verifyRiffChain(fd: number, size: number): void {
+	const cursor = openChainCursor(fd, size);
 	let offset = 0;
 	while (offset < size) {
-		const header = readAt(fd, offset, 8);
-		// Not (or no longer) a RIFF chunk: the chain has ended. Anything after it is
-		// a trailing tag, which is accepted. (The head sniff already proved offset 0
-		// IS 'RIFF', so this can only fire on genuine trailing data.)
-		if (header.length < 8 || !isAscii(header, 0, 'RIFF')) return;
-		const declared = u32le(header, 4);
-		// The streaming sentinel: an unknown-length chunk that runs to EOF.
-		if (declared === 0xffffffff) return;
-		const payloadEnd = offset + 8 + declared;
-		if (payloadEnd > size) {
-			reject(
-				`a RIFF chunk at offset ${offset} declares ${declared} bytes, past the end of a ${size}-byte file (truncated transfer)`,
-			);
-		}
-		// A pad byte follows an odd-length chunk (RIFF alignment) — but the last
-		// chunk of a file is frequently written without it, so it is clamped, never
-		// required.
-		const next = Math.min(payloadEnd + (declared % 2), size);
-		if (next <= offset) reject(`a RIFF chunk at offset ${offset} makes no progress`);
+		const next = riffChunkEnd(cursor, offset);
+		if (next === null) return;
 		offset = next;
 	}
+}
+
+/** Where the RIFF chunk at `offset` ends, or null when the chain has ended (accepted). */
+function riffChunkEnd(cursor: ChainCursor, offset: number): number | null {
+	const header = headerAt(cursor, offset, 8);
+	// Not (or no longer) a RIFF chunk: the chain has ended. Anything after it is
+	// a trailing tag, which is accepted. (The head sniff already proved offset 0
+	// IS 'RIFF', so this can only fire on genuine trailing data.)
+	if (header.length < 8 || !isAscii(header, 0, 'RIFF')) return null;
+	countTopLevelChunk(cursor, 'RIFF chunks');
+	const declared = u32le(header, 4);
+	// The streaming sentinel: an unknown-length chunk that runs to EOF.
+	if (declared === 0xffffffff) return null;
+	const payloadEnd = offset + 8 + declared;
+	if (payloadEnd > cursor.size) {
+		reject(
+			`a RIFF chunk at offset ${offset} declares ${declared} bytes, past the end of a ${cursor.size}-byte file (truncated transfer)`,
+		);
+	}
+	// A pad byte follows an odd-length chunk (RIFF alignment) — but the last
+	// chunk of a file is frequently written without it, so it is clamped, never
+	// required.
+	const next = Math.min(payloadEnd + (declared % 2), cursor.size);
+	if (next <= offset) reject(`a RIFF chunk at offset ${offset} makes no progress`);
+	return next;
 }
 
 /**
  * ISO-BMFF (mp4/mov/heic/avif): top-level boxes `<u32 be size><4cc type>` (with
  * the 64-bit `size==1` largesize form and the `size==0` extends-to-EOF form).
- * Reading only box headers means a 30 GB video costs a few dozen 16-byte reads.
+ * Reading only box headers means a 30 GB video costs a few dozen header-window
+ * reads; a degenerate chain of tiny boxes is bounded by MAX_TOP_LEVEL_CHUNKS.
  *
  * Refused: a box that declares bytes past EOF (a truncated transfer), and a
  * trailing region that is neither a parsable box nor zero padding.
@@ -435,49 +472,112 @@ function verifyRiffChain(fd: number, size: number): void {
  * card and tape-out masters.
  */
 function verifyBmffChain(fd: number, size: number): void {
+	const cursor = openChainCursor(fd, size);
 	let offset = 0;
 	while (offset < size) {
-		const header = readAt(fd, offset, 16);
-		if (header.length < 8) {
-			acceptTrailingZeroPadding(fd, offset, size, 'a truncated box header');
-			return;
-		}
-		// The 4CC type must be printable. This check runs BEFORE `size==0` is read as
-		// 'extends to EOF', because otherwise a run of appended NUL bytes would parse
-		// as a size-0 box and declare ITSELF the last box. A non-printable type is
-		// therefore the padding/garbage branch, not a box.
-		let printable = true;
-		for (let i = 4; i < 8; i++) {
-			const byte = header[i] as number;
-			// 0xA9 is the legacy QuickTime '©' metadata prefix — tolerated, not required.
-			if ((byte < 0x20 || byte > 0x7e) && byte !== 0xa9) printable = false;
-		}
-		if (!printable) {
-			acceptTrailingZeroPadding(fd, offset, size, 'a non-printable ISO-BMFF box type');
-			return;
-		}
-		let boxSize = u32be(header, 0);
-		let headerSize = 8;
-		if (boxSize === 1) {
-			if (header.length < 16) reject(`truncated 64-bit box header at offset ${offset}`);
-			const large = new DataView(header.buffer, header.byteOffset + 8, 8).getBigUint64(0, false);
-			if (large > BigInt(Number.MAX_SAFE_INTEGER))
-				reject('an ISO-BMFF box declares an absurd size');
-			boxSize = Number(large);
-			headerSize = 16;
-		} else if (boxSize === 0) {
-			// 'to end of file' — legal for the LAST box, and what a non-seekable muxer
-			// writes for `mdat`. Everything from here on belongs to it.
-			return;
-		}
-		if (boxSize < headerSize)
-			reject(`an ISO-BMFF box at offset ${offset} declares an invalid size`);
-		if (offset + boxSize > size) {
-			reject(
-				`an ISO-BMFF box at offset ${offset} declares ${boxSize} bytes, past the end of a ${size}-byte file (truncated transfer)`,
-			);
-		}
-		offset += boxSize;
+		const next = bmffBoxEnd(cursor, offset);
+		if (next === null) return;
+		offset = next;
+	}
+}
+
+/** Where the ISO-BMFF box at `offset` ends, or null when the chain has ended (accepted). */
+function bmffBoxEnd(cursor: ChainCursor, offset: number): number | null {
+	const header = headerAt(cursor, offset, 16);
+	if (header.length < 8) {
+		acceptTrailingZeroPadding(cursor.fd, offset, cursor.size, 'a truncated box header');
+		return null;
+	}
+	// The 4CC type must be printable. This check runs BEFORE `size==0` is read as
+	// 'extends to EOF', because otherwise a run of appended NUL bytes would parse
+	// as a size-0 box and declare ITSELF the last box. A non-printable type is
+	// therefore the padding/garbage branch, not a box.
+	if (!isPrintableBoxType(header)) {
+		acceptTrailingZeroPadding(cursor.fd, offset, cursor.size, 'a non-printable ISO-BMFF box type');
+		return null;
+	}
+	countTopLevelChunk(cursor, 'ISO-BMFF boxes');
+	const box = bmffBoxExtent(header, offset);
+	// 'to end of file' — legal for the LAST box, and what a non-seekable muxer
+	// writes for `mdat`. Everything from here on belongs to it.
+	if (box === null) return null;
+	if (box.boxSize < box.headerSize)
+		reject(`an ISO-BMFF box at offset ${offset} declares an invalid size`);
+	if (offset + box.boxSize > cursor.size) {
+		reject(
+			`an ISO-BMFF box at offset ${offset} declares ${box.boxSize} bytes, past the end of a ${cursor.size}-byte file (truncated transfer)`,
+		);
+	}
+	return offset + box.boxSize;
+}
+
+/** Whether a box header's 4CC type (bytes 4–7) is printable. */
+function isPrintableBoxType(header: Uint8Array): boolean {
+	for (let i = 4; i < 8; i++) {
+		const byte = header[i] as number;
+		// 0xA9 is the legacy QuickTime '©' metadata prefix — tolerated, not required.
+		if ((byte < 0x20 || byte > 0x7e) && byte !== 0xa9) return false;
+	}
+	return true;
+}
+
+/**
+ * A box's declared size and header length: the 32-bit size, or the 64-bit
+ * `size==1` largesize form. Null for `size==0` (extends to EOF).
+ */
+function bmffBoxExtent(
+	header: Uint8Array,
+	offset: number,
+): { boxSize: number; headerSize: number } | null {
+	const boxSize = u32be(header, 0);
+	if (boxSize === 0) return null;
+	if (boxSize !== 1) return { boxSize, headerSize: 8 };
+	if (header.length < 16) reject(`truncated 64-bit box header at offset ${offset}`);
+	const large = new DataView(header.buffer, header.byteOffset + 8, 8).getBigUint64(0, false);
+	if (large > BigInt(Number.MAX_SAFE_INTEGER)) reject('an ISO-BMFF box declares an absurd size');
+	return { boxSize: Number(large), headerSize: 16 };
+}
+
+/**
+ * A chain walk's read position: the current header WINDOW (RCX-009 — one readSync
+ * per HEADER_WINDOW_BYTES, never one per header) and the top-level chunk count
+ * checked against MAX_TOP_LEVEL_CHUNKS.
+ */
+interface ChainCursor {
+	readonly fd: number;
+	readonly size: number;
+	windowStart: number;
+	window: Uint8Array;
+	chunks: number;
+}
+
+function openChainCursor(fd: number, size: number): ChainCursor {
+	return { fd, size, windowStart: 0, window: new Uint8Array(0), chunks: 0 };
+}
+
+/**
+ * Up to `length` bytes at `offset` — the same bytes `readAt(fd, offset, length)`
+ * answers (short only at EOF) — served from the cursor's window, which is refilled
+ * at `offset` when it does not hold the whole span.
+ */
+function headerAt(cursor: ChainCursor, offset: number, length: number): Uint8Array {
+	const from = offset - cursor.windowStart;
+	if (from >= 0 && from + length <= cursor.window.length) {
+		return cursor.window.subarray(from, from + length);
+	}
+	const windowLength = Math.max(length, Math.min(HEADER_WINDOW_BYTES, cursor.size - offset));
+	cursor.windowStart = offset;
+	cursor.window = readAt(cursor.fd, offset, windowLength);
+	return cursor.window.subarray(0, length);
+}
+
+/** Count one top-level chunk/box; past MAX_TOP_LEVEL_CHUNKS the file is refused (RCX-009). */
+function countTopLevelChunk(cursor: ChainCursor, what: string): void {
+	cursor.chunks += 1;
+	if (cursor.chunks > MAX_TOP_LEVEL_CHUNKS) {
+		reject(
+			`more than ${MAX_TOP_LEVEL_CHUNKS} top-level ${what} — no real container carries that many (a degenerate chain)`,
+		);
 	}
 }
 

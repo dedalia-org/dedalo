@@ -84,7 +84,19 @@ export const MEDIA_ACTIVE_DOCUMENT_EXTENSIONS = [
 
 /** The image folder as a path SEGMENT (config stores it with a leading slash). */
 function imageFolderSegment(): string {
-	return config.media.image.folder.replace(/^\/+/, '').replace(/\/+$/, '');
+	return withoutTrailingSlashes(config.media.image.folder.replace(/^\/+/, ''));
+}
+
+/**
+ * `value` without its trailing `/` run. A scan, not `/\/+$/`: that regex retries
+ * every `/` of a run that is not at the end (`/` × n + `x`), O(n²) — the value is
+ * operator config, not request input, but the ReDoS lint holds src/ to "provably
+ * linear" and this costs nothing (RC deep audit W3, with RCX-011).
+ */
+function withoutTrailingSlashes(value: string): string {
+	let end = value.length;
+	while (end > 0 && value[end - 1] === '/') end -= 1;
+	return value.slice(0, end);
 }
 
 /**
@@ -152,8 +164,20 @@ export const ENVELOPE_REFUSALS: readonly { pattern: RegExp; what: string }[] = [
 	// refuses their drawing forever — the stored item replays through this gate on
 	// every later save — is a false positive with no way out.
 	{ pattern: /\son[a-z]+\s*=\s*["']/i, what: 'an inline event handler (on…=)' },
+	// LINEAR BY CONSTRUCTION (RCX-011). The retired spelling `=\s*["']?\s*` put two
+	// `\s*` side by side around an OPTIONAL quote, so both could take the same
+	// whitespace run: `to=` + N blanks and no scheme cost O(N²) backtracking — one
+	// 8 MB upload held the event loop for hours. Folding the second run INTO the
+	// optional group (`(?:["']\s*)?`) leaves every `\s*` separated from the next by a
+	// required character, and decides exactly as before: the scheme words start with
+	// neither whitespace nor a quote, so "blanks, quote?, blanks" and "blanks, (quote,
+	// blanks)?" admit the same strings (seeded differential in
+	// media_linear_scan_native.test.ts). Every other pattern in this table is already
+	// linear — each `\s*` / `[a-z]+` run is followed by a required literal — and the
+	// gate times them all.
 	{
-		pattern: /(?:href|src|from|to|values)\s*=\s*["']?\s*(?:javascript|data:text\/html|vbscript)/i,
+		pattern:
+			/(?:href|src|from|to|values)\s*=\s*(?:["']\s*)?(?:javascript|data:text\/html|vbscript)/i,
 		what: 'a script URL',
 	},
 ];

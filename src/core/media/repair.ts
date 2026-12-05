@@ -539,9 +539,54 @@ function fixEnvelopeRasterPath(
 	pathOpts: MediaPathOptions,
 ): void {
 	const content = readFileSync(overlayPath, 'utf8');
-	const match = content.match(new RegExp(`xlink:href="(\\S+\\.${spec.defaultExtension})"`));
-	if (match?.[1] === undefined) return;
+	// A bounded scan, never a regex over the whole file (RCX-010 — see envelopeRasterHref).
+	const current = envelopeRasterHref(content, spec.defaultExtension);
+	if (current === null) return;
 	const expected = defaultRasterUrl(spec, identity, pathOpts);
-	if (match[1] === expected) return;
-	writeFileSync(overlayPath, content.replace(match[1], expected));
+	if (current === expected) return;
+	writeFileSync(overlayPath, content.replace(current, expected));
+}
+
+const XLINK_HREF_OPEN = 'xlink:href="';
+
+/** The maximal non-whitespace run at `lastIndex` (sticky: one position, linear). */
+const NON_WHITESPACE_RUN = /\S+/y;
+
+/**
+ * The raster URL an envelope embeds: the answer of the RETIRED
+ * `content.match(new RegExp(\`xlink:href="(\\S+\\.${extension})"\`))?.[1]`, in
+ * linear time (RCX-010).
+ *
+ * Why the regex had to go: the envelope is CLIENT-WRITTEN (any level-2 save, up to
+ * 8 MiB), and on `xlink:href="` repeated with no `.ext"` every start let `\S+` run
+ * to the end of the string and backtrack — O(n²), about 50 minutes of a frozen
+ * event loop per Regenerate click at the cap.
+ *
+ * The same answer, scanned: for an `xlink:href="` opener, `\S+\.ext"` matches iff
+ * the non-whitespace run after it holds `.ext"` past its first character, and the
+ * greedy `\S+` takes the LAST such `.ext"` of that run. When it does not, no later
+ * opener INSIDE that run can match either (its run is a suffix of this one), so the
+ * search resumes past the run — every character is visited a bounded number of
+ * times. `extension` is a plain alphanumeric media extension (the retired regex
+ * interpolated it unescaped too).
+ */
+export function envelopeRasterHref(content: string, extension: string): string | null {
+	const closer = `.${extension}"`;
+	let opener = content.indexOf(XLINK_HREF_OPEN);
+	while (opener !== -1) {
+		const valueStart = opener + XLINK_HREF_OPEN.length;
+		const runEnd = nonWhitespaceRunEnd(content, valueStart);
+		const run = content.slice(valueStart, runEnd);
+		const closerAt = run.lastIndexOf(closer);
+		// `\S+` needs at least one character before the `.ext"`.
+		if (closerAt >= 1) return run.slice(0, closerAt + closer.length - 1);
+		opener = content.indexOf(XLINK_HREF_OPEN, Math.max(runEnd, opener + 1));
+	}
+	return null;
+}
+
+/** Where the non-whitespace run starting at `from` ends (`from` itself when it is empty). */
+function nonWhitespaceRunEnd(content: string, from: number): number {
+	NON_WHITESPACE_RUN.lastIndex = from;
+	return NON_WHITESPACE_RUN.exec(content) === null ? from : NON_WHITESPACE_RUN.lastIndex;
 }
