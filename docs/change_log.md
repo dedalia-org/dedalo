@@ -1576,6 +1576,10 @@ Merged since the last release; these ship with the next one.
 
     A code update moves the running tree into `backups/code/…` and asks the server to restart. The `bun run dev` supervisor (and the `dev:server` / `start:supervised` loops) restarted it in the folder it was already in — now the backup — so the old code booted, found no `../private/.env` and stopped with exit 78 ("not installed"). The supervisors now restart by the install's path, so the new tree boots. A terminal that was open in the install folder during the update is in the backup too: `cd` back into the install before running `bun run dev` by hand.
 
+- **A macOS developer install no longer stops when Firefox's profile folder is protected**
+
+    The developer route's trust step reads Firefox's own certificate store, and on macOS the system can refuse access to `~/Library/Application Support/Firefox/Profiles`. The install stopped there with `EPERM`. A folder this process cannot read is now treated as "no profile here": Firefox's store is simply left unchanged (its trust note is unchanged too) and the install goes on.
+
 - **"Publication host guided install: one edit per virtual-host file, and a pairing from an earlier run is no longer claimed as verified."**
 
     When a virtual-host file held both hand-written lines of a manual install and still needed the

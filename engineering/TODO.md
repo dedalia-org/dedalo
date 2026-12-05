@@ -151,3 +151,6 @@ ApiError: 1 hierarchy(ies) failed (es: hierarchy45: root ambiguous — es1 holds
 - [ ] TODO-101: Publication API v2 resolve_relations should pass the lang filter to the column -> table resolution, in case the user has selected a lang
     e.g. https://www.dedalopro.render.es/publication/server_api/v2/web_default/tables/interview/records?lang=lg-eng&resolve_relations=%7B%22audiovisual%22%3A%22audiovisual%22%2C%22informant%22%3A%22informant%22%7D
 
+- [x] TODO-103: Developer install stops at dev_trust_ca with EPERM on macOS:
+    install failed at step [dev_trust_ca]: EPERM: operation not permitted, scandir '~/Library/Application Support/Firefox/Profiles'
+    The folder exists, but macOS privacy protection refuses access to it, and the installer stops at that step. (2026-12-04: `firefoxProfiles` skips a root it cannot list — no readable profile is a trust answer, never a failed install; gate in test/unit/install_dev_tls_native.test.ts.)

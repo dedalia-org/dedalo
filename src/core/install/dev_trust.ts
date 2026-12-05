@@ -43,7 +43,15 @@
  */
 
 import { X509Certificate } from 'node:crypto';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	type Dirent,
+	existsSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { liveProcessEnv, processEnvValue } from '../../config/env.ts';
@@ -486,7 +494,15 @@ export function firefoxProfiles(tenv: TrustEnvironment): string[] {
 	const profiles: string[] = [];
 	for (const root of tenv.firefoxRoots) {
 		if (!existsSync(root)) continue;
-		for (const entry of readdirSync(root, { withFileTypes: true })) {
+		let entries: Dirent[];
+		try {
+			entries = readdirSync(root, { withFileTypes: true });
+		} catch {
+			// macOS privacy protection refuses this directory (EPERM on scandir,
+			// TODO-103): no reachable profile is a trust answer, never a failure.
+			continue;
+		}
+		for (const entry of entries) {
 			const dir = join(root, entry.name);
 			if (entry.isDirectory() && existsSync(join(dir, 'cert9.db'))) profiles.push(dir);
 		}
