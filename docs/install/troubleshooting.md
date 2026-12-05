@@ -700,11 +700,16 @@ at least `SERVER_IDLE_TIMEOUT_S` (255).
 
 ### Uploads fail with `413 Request Entity Too Large`
 
-**Cause.** nginx's `client_max_body_size` defaults to **1 MB**, and the client
-uploads in ~4 MB chunks.
+**Cause.** The upload did not get the upload limit. nginx's `client_max_body_size`
+defaults to **1 MB**, the client uploads in ~4 MB chunks, and the shipped sites
+allow only 9 MB on everything that is not an API multipart upload.
 
-**Fix.** `client_max_body_size 300m;` (Apache's default is unlimited — nothing to
-do there).
+**Fix.** Keep the shipped split: the server-scope `if ($http_content_type …)`
+rewrite to the internal `/__dedalo_upload/` location, which carries the upload
+limit (see [the reverse proxy page](reverse_proxy.md)). A site that dropped the
+rewrite, or moved it inside the API location, refuses every chunk over 9 MB. On
+Apache, keep the two `RewriteCond expr "req('Content-Length') …"` rules of the
+shipped site as they are.
 
 ### A script 404s with `MIME type ('application/json') is not executable`
 

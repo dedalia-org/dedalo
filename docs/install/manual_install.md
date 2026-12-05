@@ -870,7 +870,13 @@ server {
 	# THE ROOT RULE: root + /dedalo/<media dir>/… == MEDIA_PATH/…
 	root /srv/dedalo/@@INSTANCE@@;
 	disable_symlinks if_not_owner;
-	client_max_body_size 300m;
+	# Request bodies (body_limits.ts): 9m everywhere = the engine's
+	# authenticated API JSON cap (SERVER_MAX_JSON_BODY_AUTH_BYTES) + headroom; an API
+	# multipart upload is moved to /__dedalo_upload/ (SERVER_MAX_BODY_BYTES + headroom).
+	client_max_body_size 9m;
+	if ($http_content_type ~* "^multipart/form-data") {
+		rewrite ^/(api/v1/|dedalo/core/api/)(.*)$ /__dedalo_upload/$1$2 last;
+	}
 	add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
 	add_header X-Content-Type-Options "nosniff" always;
 	add_header X-Frame-Options "SAMEORIGIN" always;
@@ -888,6 +894,21 @@ server {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		limit_req zone=dedalo_@@INSTANCE@@_api burst=40 nodelay;
+		limit_req zone=dedalo_@@INSTANCE@@_upload burst=100 nodelay;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
+		proxy_read_timeout 300s;
+		proxy_send_timeout 300s;
+		proxy_buffering off;
+	}
+	location ^~ /__dedalo_upload/ {
+		proxy_pass http://dedalo_@@INSTANCE@@;
+		proxy_http_version 1.1;
+		proxy_set_header Host $host;
+		internal;
+		client_max_body_size 288m;
+		rewrite ^/__dedalo_upload(/.*)$ $1 break;
 		limit_req zone=dedalo_@@INSTANCE@@_api burst=40 nodelay;
 		limit_req zone=dedalo_@@INSTANCE@@_upload burst=100 nodelay;
 		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -1017,11 +1038,18 @@ render > "$SITE" <<'EOF'
 	DocumentRoot /var/www/empty
 	ErrorLog @@LOG_DIR@@/dedalo-@@INSTANCE@@.error.log
 	CustomLog @@LOG_DIR@@/dedalo-@@INSTANCE@@.access.log combined
-	LimitRequestBody 314572800
 	RewriteEngine On
 	# Only this site's own name: any other Host is refused (421), never served.
 	RewriteCond %{HTTP_HOST} !^@@SERVER_NAME_RE@@(:443)?$ [NC]
 	RewriteRule ^ - [R=421,L]
+	# Request bodies (body_limits.ts): the engine's authenticated API JSON cap
+	# (SERVER_MAX_JSON_BODY_AUTH_BYTES) + headroom everywhere; an API multipart
+	# upload gets SERVER_MAX_BODY_BYTES + headroom. Refused on the declared length:
+	# httpd does not apply LimitRequestBody to a proxied request.
+	RewriteCond expr "req('Content-Length') =~ /^[0-9]{1,15}$/ && req('Content-Length') -gt 301989888"
+	RewriteRule ^ - [R=413,L]
+	RewriteCond expr "req('Content-Length') =~ /^[0-9]{1,15}$/ && req('Content-Length') -gt 9437184 && !(%{REQUEST_URI} =~ m#^/(api/v1/|dedalo/core/api/)# && req('Content-Type') =~ m#^multipart/form-data#i)"
+	RewriteRule ^ - [R=413,L]
 	ProxyPreserveHost On
 	ProxyTimeout 300
 	ProxyPass /health unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/health

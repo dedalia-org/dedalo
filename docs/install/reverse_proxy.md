@@ -163,7 +163,7 @@ Apache has no such subtlety: an `Alias` maps the URL onto `MEDIA_PATH` directly.
 | read timeout | **≥ `SERVER_IDLE_TIMEOUT_S`** (255 s; the site uses 300 s) | a large export or a long tool action is killed by the web server one hop before the engine would have finished it |
 | response buffering | **off** on the API location | the assistant chat (SSE), diffusion progress and NDJSON exports stall or die |
 | request rate | **`limit_req` on the API location** (nginx; on Apache, `mod_ratelimit` or `mod_evasive`) | nothing bounds how fast one source may call the API; the engine's login throttle is per account |
-| max request body | **≥ 256 MiB** (nginx `client_max_body_size`, 300 MB in the site; Apache's default is unlimited) | every upload fails with `413` — nginx's default is 1 MB, and the client uploads in ~4 MB chunks |
+| max request body | **the engine's caps + headroom, split by request**: an API multipart upload (one chunk) `SERVER_MAX_BODY_BYTES` + headroom (288 MiB with the defaults), everything else `SERVER_MAX_JSON_BODY_AUTH_BYTES` + headroom (9 MiB). The shipped sites derive both from the engine's catalog. On Apache, `LimitRequestBody` is **not** applied to a proxied request: the sites refuse the declared `Content-Length` with mod_rewrite instead | too low: every upload fails with `413` (nginx's default is 1 MB; the client uploads in ~4 MB chunks). Too high: an oversized body reaches the engine, which then has to refuse it itself |
 | `TRUSTED_PROXY_HOPS` | **the number of proxies that append `X-Forwarded-For`** (default `1`) | the login throttle keys on the wrong address |
 | `open_file_cache` | **off** on the media locations | unpublishing a record does not take effect until the cache expires |
 | socket permissions | `UMask=0007` in the unit, the web server's user in the instance group | `502` on every request — connecting to a unix socket needs **write** permission on it |
@@ -242,7 +242,14 @@ server {
 	ssl_protocols       TLSv1.2 TLSv1.3;
 
 	root /srv;                      # THE ROOT RULE — see above
-	client_max_body_size 300m;      # nginx defaults to 1m; every upload would 413
+	# Request bodies: the engine's caps + headroom (see the table above). 9m for
+	# everything; an API multipart upload is moved to its own location (288m).
+	# SERVER scope on purpose: nginx checks the limit when it picks a location,
+	# before a rewrite inside one could run.
+	client_max_body_size 9m;
+	if ($http_content_type ~* "^multipart/form-data") {
+		rewrite ^/(api/v1/|dedalo/core/api/)(.*)$ /__dedalo_upload/$1$2 last;
+	}
 
 	add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
 	add_header X-Content-Type-Options    "nosniff"    always;
@@ -277,6 +284,25 @@ server {
 		proxy_read_timeout 300s;    # >= SERVER_IDLE_TIMEOUT_S (255)
 		proxy_send_timeout 300s;
 		proxy_buffering off;        # SSE + NDJSON streaming
+	}
+
+	# An API multipart upload (one chunk), moved here by the rewrite above: the
+	# original path is restored, the body limit is the upload one. `internal`:
+	# unreachable from outside.
+	location ^~ /__dedalo_upload/ {
+		internal;
+		client_max_body_size 288m;
+		rewrite ^/__dedalo_upload(/.*)$ $1 break;
+		limit_req zone=dedalo_api burst=40 nodelay;
+		limit_req zone=dedalo_upload burst=100 nodelay;
+		proxy_pass http://dedalo_ts;
+		proxy_http_version 1.1;
+		proxy_set_header Host              $host;
+		proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
+		proxy_read_timeout 300s;
+		proxy_send_timeout 300s;
+		proxy_buffering off;
 	}
 
 	# Dynamic routes that live under /dedalo/ but are NOT static files. No client

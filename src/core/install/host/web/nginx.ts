@@ -31,6 +31,13 @@
  */
 
 import {
+	API_PATH_PATTERN,
+	NGINX_UPLOAD_LOCATION,
+	nginxSize,
+	nginxUploadSplitLines,
+	UPLOAD_BODY_LIMIT_BYTES,
+} from './body_limits.ts';
+import {
 	ENGINE_PREFIXES,
 	httpsOrigin,
 	mediaGated,
@@ -98,9 +105,9 @@ function httpServer(input: SiteInput): string[] {
 	];
 }
 
-/** The API door: rate-limited, long timeouts, streaming. */
-function apiLocation(name: string): string[] {
-	return proxied(name, '~ ^/(api/v1/|dedalo/core/api/)', [
+/** The API door's proxy settings: rate-limited, long timeouts, streaming. */
+function apiProxyLines(name: string): string[] {
+	return [
 		`limit_req zone=dedalo_${name}_api burst=40 nodelay;`,
 		`limit_req zone=dedalo_${name}_upload burst=100 nodelay;`,
 		'proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
@@ -108,6 +115,25 @@ function apiLocation(name: string): string[] {
 		'proxy_read_timeout 300s;',
 		'proxy_send_timeout 300s;',
 		'proxy_buffering off;',
+	];
+}
+
+/** The API door (its body limit is the server's: body_limits.ts API_BODY_LIMIT_BYTES). */
+function apiLocation(name: string): string[] {
+	return proxied(name, `~ ${API_PATH_PATTERN}`, apiProxyLines(name));
+}
+
+/**
+ * The upload door: an API multipart request, moved here at server scope
+ * (nginxUploadSplitLines), proxied back under its original path with the
+ * upload limit. `internal`: unreachable from outside.
+ */
+function uploadLocation(name: string): string[] {
+	return proxied(name, `^~ ${NGINX_UPLOAD_LOCATION}`, [
+		'internal;',
+		`client_max_body_size ${nginxSize(UPLOAD_BODY_LIMIT_BYTES)};`,
+		`rewrite ^${NGINX_UPLOAD_LOCATION.slice(0, -1)}(/.*)$ $1 break;`,
+		...apiProxyLines(name),
 	]);
 }
 
@@ -116,6 +142,7 @@ function engineLocations(name: string): string[] {
 	return [
 		...proxied(name, '= /health'),
 		...apiLocation(name),
+		...uploadLocation(name),
 		...ENGINE_PREFIXES.flatMap((prefix) => proxied(name, prefix)),
 		...proxied(name, '= /dedalo/core/component_text_area/tag/'),
 		...proxied(name, '/dedalo/export/artifact/', ['proxy_buffering off;']),
@@ -204,7 +231,7 @@ function httpsServer(input: SiteInput, cert: { fullchain: string; key: string })
 		'\t# THE ROOT RULE: root + /dedalo/<media dir>/… == MEDIA_PATH/…',
 		`\troot ${paths.webRoot};`,
 		`\t${NGINX_SYMLINK_POLICY}`,
-		'\tclient_max_body_size 300m;',
+		...nginxUploadSplitLines('\t'),
 		...headerLines('\t'),
 		...mediaLines(input),
 		'\topen_file_cache off;',

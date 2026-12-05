@@ -2100,7 +2100,7 @@ The limit is enforced at three points, and it is a ceiling on the FILE, not on o
 
 A transfer refused for size is QUARANTINED, never deleted: the parts already received stay on disk under a rejection marker, and are released by cancelling the upload or by the ordinary 24 h sweep of staged files.
 
-By default the limit is 2 GB (`2147483648`). Raise it for collections of long, high-resolution video — and remember that the web server in front of Dédalo has a limit of its own (`client_max_body_size` in nginx, `LimitRequestBody` in Apache) which must be at least as large, or the upload dies before it reaches the engine. Splitting the file into chunks (DEDALO_UPLOAD_SERVICE_CHUNK_FILES) is what keeps a single request small; it does not raise this ceiling.
+By default the limit is 2 GB (`2147483648`). Raise it for collections of long, high-resolution video. The web server in front of Dédalo limits each upload REQUEST, not the file: the client sends a file in chunks (DEDALO_UPLOAD_SERVICE_CHUNK_FILES), and the shipped sites allow one chunk up to `SERVER_MAX_BODY_BYTES` plus headroom. Chunking is what keeps a single request small; it does not raise this ceiling.
 
 ```bash
 DEDALO_UPLOAD_MAX_SIZE_BYTES=2147483648
@@ -2956,7 +2956,9 @@ refused with `request.body_too_large`. Media uploads do not count against it: th
 as multipart chunks, bounded by `SERVER_MAX_BODY_BYTES`.
 
 Default `8388608` (8 MiB), far above any record save the client sends. Raise it only if a
-legitimate save of one record genuinely needs more.
+legitimate save of one record genuinely needs more — and raise the web server's limit with it:
+the shipped sites allow this default plus headroom (9 MiB) on every request that is not an
+upload, and refuse anything larger before the engine sees it.
 
 ```bash
 SERVER_MAX_JSON_BODY_AUTH_BYTES=8388608

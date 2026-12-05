@@ -282,7 +282,9 @@ refused with \`request.body_too_large\`. Media uploads do not count against it: 
 as multipart chunks, bounded by \`SERVER_MAX_BODY_BYTES\`.
 
 Default \`8388608\` (8 MiB), far above any record save the client sends. Raise it only if a
-legitimate save of one record genuinely needs more.
+legitimate save of one record genuinely needs more — and raise the web server's limit with it:
+the shipped sites allow this default plus headroom (9 MiB) on every request that is not an
+upload, and refuse anything larger before the engine sees it.
 
 \`\`\`bash
 SERVER_MAX_JSON_BODY_AUTH_BYTES=8388608

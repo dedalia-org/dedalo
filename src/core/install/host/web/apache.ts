@@ -24,6 +24,7 @@
  * PURE.
  */
 
+import { apacheBodyLimitLines } from './body_limits.ts';
 import {
 	ENGINE_PREFIXES,
 	httpsOrigin,
@@ -196,9 +197,9 @@ function httpsVhost(input: SiteInput, cert: { fullchain: string; key: string }):
 		`\tDocumentRoot ${APACHE_EMPTY_ROOT}`,
 		`\tErrorLog ${input.logDir}/dedalo-${paths.instance}.error.log`,
 		`\tCustomLog ${input.logDir}/dedalo-${paths.instance}.access.log combined`,
-		'\tLimitRequestBody 314572800',
 		'\tRewriteEngine On',
 		...nameGuard(siteNames(answers), answers.https_port),
+		...apacheBodyLimitLines('\t'),
 		...proxyLines(input),
 		...mediaLines(input),
 		...clientLines(input),
