@@ -332,6 +332,7 @@
 	"error_relation_record_cycle_stopped": "记录 ${section_tipo} ${section_id} 通过 ${tipo} 引用回自身（深度 ${depth}）；重复部分未展开（其他循环：${more}）",
 	"error_relation_subtree_too_large": "请求的子树过大，无法展开（${limit} 上限 ${cap}）",
 	"error_relation_target_deleted": "链接的记录 ${section_tipo} 已被删除：请移除该链接 (或从 Time Machine 恢复该记录)，然后重新保存",
+	"error_request_body_too_large": "请求过大，此服务器无法接受",
 	"error_request_invalid": "请求无效",
 	"error_request_invalid_context": "无法构建页面上下文",
 	"error_request_invalid_data": "请求数据无效或不完整",

@@ -332,6 +332,7 @@
 	"error_relation_record_cycle_stopped": "रिकॉर्ड ${section_tipo} ${section_id} ${tipo} के माध्यम से स्वयं को संदर्भित करता है (गहराई ${depth}); पुनरावृत्ति का विस्तार नहीं किया गया (अन्य चक्र: ${more})",
 	"error_relation_subtree_too_large": "अनुरोधित उप-वृक्ष विस्तार के लिए बहुत बड़ा है (${limit} सीमा ${cap})",
 	"error_relation_target_deleted": "लिंक किया गया रिकॉर्ड ${section_tipo} हटा दिया गया है: लिंक हटाएँ (या Time Machine से रिकॉर्ड पुनर्स्थापित करें) और फिर से सहेजें",
+	"error_request_body_too_large": "यह अनुरोध इस सर्वर के लिए बहुत बड़ा है",
 	"error_request_invalid": "अनुरोध अमान्य है",
 	"error_request_invalid_context": "पृष्ठ संदर्भ बनाया नहीं जा सका",
 	"error_request_invalid_data": "अनुरोध डेटा अमान्य या अधूरा है",

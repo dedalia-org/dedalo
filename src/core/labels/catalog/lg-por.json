@@ -332,6 +332,7 @@
 	"error_relation_record_cycle_stopped": "O registo ${section_tipo} ${section_id} remete para si próprio através de ${tipo} (profundidade ${depth}); a repetição não foi expandida (outros ciclos: ${more})",
 	"error_relation_subtree_too_large": "A subárvore pedida é demasiado grande para ser expandida (${limit} limite ${cap})",
 	"error_relation_target_deleted": "O registo ligado ${section_tipo} foi eliminado: remova a ligação (ou restaure o registo a partir do Time Machine) e guarde novamente",
+	"error_request_body_too_large": "O pedido é demasiado grande para este servidor",
 	"error_request_invalid": "O pedido é inválido",
 	"error_request_invalid_context": "Não foi possível construir o contexto da página",
 	"error_request_invalid_data": "Os dados do pedido são inválidos ou estão incompletos",

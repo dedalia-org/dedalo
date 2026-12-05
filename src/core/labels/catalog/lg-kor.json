@@ -332,6 +332,7 @@
 	"error_relation_record_cycle_stopped": "레코드 ${section_tipo} ${section_id}이(가) ${tipo}을(를) 통해 자기 자신을 다시 참조합니다 (깊이 ${depth}). 반복 부분은 확장되지 않았습니다 (추가 순환: ${more})",
 	"error_relation_subtree_too_large": "요청한 하위 트리가 너무 커서 확장할 수 없습니다 (${limit} 상한 ${cap})",
 	"error_relation_target_deleted": "연결된 레코드 ${section_tipo}이(가) 삭제되었습니다. 링크를 제거하고 (또는 Time Machine에서 레코드를 복원하고) 다시 저장하세요",
+	"error_request_body_too_large": "요청이 이 서버에서 허용하는 크기보다 큽니다",
 	"error_request_invalid": "요청이 유효하지 않습니다",
 	"error_request_invalid_context": "페이지 컨텍스트를 만들 수 없습니다",
 	"error_request_invalid_data": "요청 데이터가 유효하지 않거나 불완전합니다",

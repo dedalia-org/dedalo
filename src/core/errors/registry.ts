@@ -233,6 +233,19 @@ export const ERROR_REGISTRY = {
 		disclosure: 'operator',
 		retryable: false,
 	},
+	// RCX-001 / D2: the API JSON body passed its caller-class cap (anonymous 64 KiB,
+	// authenticated 8 MiB — SERVER_MAX_JSON_BODY_*), refused BEFORE it was read whole
+	// or parsed (core/api/json_body.ts). Category `caller` (400), NOT `limit`, for
+	// harvest.too_large's reason: the same body is refused again; it is not a rate.
+	'request.body_too_large': {
+		category: 'caller',
+		status: 400,
+		label_key: 'error_request_body_too_large',
+		message: 'The request body is larger than this server accepts',
+		severity: 'warn',
+		disclosure: 'operator',
+		retryable: false,
+	},
 	'request.invalid_rqo': {
 		category: 'caller',
 		status: 400,

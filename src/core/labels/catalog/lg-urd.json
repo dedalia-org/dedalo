@@ -332,6 +332,7 @@
 	"error_relation_record_cycle_stopped": "ریکارڈ ${section_tipo} ${section_id} ${tipo} کے ذریعے خود کی طرف واپس اشارہ کرتا ہے (گہرائی ${depth})؛ تکرار کو پھیلایا نہیں گیا (مزید چکر: ${more})",
 	"error_relation_subtree_too_large": "مطلوبہ ذیلی درخت پھیلانے کے لیے بہت بڑا ہے (${limit} حد ${cap})",
 	"error_relation_target_deleted": "منسلک ریکارڈ ${section_tipo} حذف کر دیا گیا ہے: لنک ہٹائیں (یا Time Machine سے ریکارڈ بحال کریں) اور دوبارہ محفوظ کریں",
+	"error_request_body_too_large": "درخواست اس سرور کے لیے بہت بڑی ہے",
 	"error_request_invalid": "درخواست غلط ہے",
 	"error_request_invalid_context": "صفحے کا سیاق بنایا نہیں جا سکا",
 	"error_request_invalid_data": "درخواست کا ڈیٹا غلط یا نامکمل ہے",

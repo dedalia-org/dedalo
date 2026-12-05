@@ -2926,6 +2926,46 @@ SERVER_MAX_BODY_BYTES=268435456
 
 ---
 
+### Defining the maximum API body size for a caller without a session
+
+SERVER_MAX_JSON_BODY_ANON_BYTES `int`
+
+The ceiling, in bytes, on the JSON body of an API request sent WITHOUT a live
+session (the login form, the language picker, anything a visitor can reach). It is checked
+before the body is read into memory and before it is parsed, so a large anonymous body costs
+the server nothing: it is refused with `request.body_too_large`.
+
+Default `65536` (64 KiB): a login carries a user name and a password, nothing more.
+Lower it if you like; there is no legitimate reason to raise it.
+
+```bash
+SERVER_MAX_JSON_BODY_ANON_BYTES=65536
+```
+
+*Default: 65536*
+
+---
+
+### Defining the maximum API body size for a logged-in user
+
+SERVER_MAX_JSON_BODY_AUTH_BYTES `int`
+
+The ceiling, in bytes, on the JSON body of an API request sent WITH a live session.
+It is checked before the body is read into memory and before it is parsed; a larger body is
+refused with `request.body_too_large`. Media uploads do not count against it: they travel
+as multipart chunks, bounded by `SERVER_MAX_BODY_BYTES`.
+
+Default `8388608` (8 MiB), far above any record save the client sends. Raise it only if a
+legitimate save of one record genuinely needs more.
+
+```bash
+SERVER_MAX_JSON_BODY_AUTH_BYTES=8388608
+```
+
+*Default: 8388608*
+
+---
+
 ### Defining the shutdown grace period
 
 SERVER_SHUTDOWN_GRACE_MS `int`

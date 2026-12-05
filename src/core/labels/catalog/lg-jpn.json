@@ -332,6 +332,7 @@
 	"error_relation_record_cycle_stopped": "レコード ${section_tipo} ${section_id} は ${tipo} を介して自身を参照しています（深さ ${depth}）。繰り返し部分は展開されませんでした（その他の循環：${more}）",
 	"error_relation_subtree_too_large": "要求されたサブツリーは大きすぎて展開できません（${limit} 上限 ${cap}）",
 	"error_relation_target_deleted": "リンク先のレコード ${section_tipo} は削除されています。リンクを外して (または Time Machine からレコードを復元して) から、もう一度保存してください",
+	"error_request_body_too_large": "リクエストがこのサーバーで受け付けられる大きさを超えています",
 	"error_request_invalid": "リクエストが無効です",
 	"error_request_invalid_context": "ページのコンテキストを作成できませんでした",
 	"error_request_invalid_data": "リクエストのデータが無効または不完全です",

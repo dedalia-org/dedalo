@@ -37,6 +37,7 @@ import { initRagHooks } from './ai/rag/bootstrap.ts';
 import { refuseBootWhenNotInstalled } from './boot_refusal.ts';
 import { recordOntologyDataIoDefault } from './config/catalog/maintenance.ts';
 import { config } from './config/config.ts';
+import { type JsonBodyCaps, jsonBodyCapFor, readJsonBodyWithin } from './core/api/json_body.ts';
 import { projectRoot, readEnv } from './config/env.ts';
 import { refuseBootOutsideWritableRoots } from './config/writable_roots.ts';
 import { AI_MODEL_URL_PREFIX, serveModelRequest } from './core/ai/model_store.ts';
@@ -408,6 +409,12 @@ const MAX_REQUEST_BODY_BYTES = Math.max(
 	1,
 	Number(readString('SERVER_MAX_BODY_BYTES')) || 256 * 1024 * 1024,
 );
+
+/** The API JSON body caps by caller class (RCX-001 / D2), checked before the parse. */
+const API_JSON_BODY_CAPS: JsonBodyCaps = {
+	anonymousBytes: config.ops.apiJsonBodyAnonBytes,
+	authenticatedBytes: config.ops.apiJsonBodyAuthBytes,
+};
 
 /**
  * The PRE-AUTH LANGUAGE cookie (login-panel change_lang). Anonymous callers have no
@@ -1356,11 +1363,23 @@ export async function handleRequest(request: Request, context: RequestContext): 
 
 	// The API endpoint: parse → validate → dispatch (auth/CSRF/allowlists in dispatch.ts).
 	if (API_PATHS.has(url.pathname) && request.method === 'POST') {
+		// Resolve the session from the TS-native cookie FIRST: it picks the body cap
+		// (D2 — anonymous 64 KiB, authenticated 8 MiB), and the cap is enforced
+		// BEFORE the body is buffered whole or parsed (RCX-001, core/api/json_body.ts).
+		const cookieHeader = request.headers.get('cookie') ?? '';
+		// The dispatcher applies Gate 2b (maintenance) itself — see dispatchSessionFromCookie.
+		const dispatchSession = dispatchSessionFromCookie(cookieHeader);
 		let rawBody: unknown;
 		try {
-			rawBody = await request.json();
-		} catch {
-			return jsonFailureResponse(new DedaloError('request.malformed_body'), context.requestId);
+			rawBody = await readJsonBodyWithin(
+				request,
+				jsonBodyCapFor(API_JSON_BODY_CAPS, dispatchSession.session !== null),
+			);
+		} catch (error) {
+			return jsonFailureResponse(
+				error instanceof DedaloError ? error : new DedaloError('request.malformed_body'),
+				context.requestId,
+			);
 		}
 		const parsedRqo = rqoSchema.safeParse(rawBody);
 		if (!parsedRqo.success) {
@@ -1374,10 +1393,6 @@ export async function handleRequest(request: Request, context: RequestContext): 
 			);
 		}
 
-		// Resolve the session from the TS-native cookie.
-		const cookieHeader = request.headers.get('cookie') ?? '';
-		// The dispatcher applies Gate 2b (maintenance) itself — see dispatchSessionFromCookie.
-		const dispatchSession = dispatchSessionFromCookie(cookieHeader);
 		const apiContext: ApiRequestContext = {
 			requestId: context.requestId,
 			// Behind the reverse proxy the socket has no peer IP; the client IP comes
