@@ -489,20 +489,23 @@ async function trustLinux(
 
 // ── Firefox (NSS) ────────────────────────────────────────────────────────────
 
+/** One root's entries, or none: missing, or refused by the OS. */
+function rootEntries(root: string): Dirent[] {
+	if (!existsSync(root)) return [];
+	try {
+		return readdirSync(root, { withFileTypes: true });
+	} catch {
+		// macOS privacy protection refuses this directory (EPERM on scandir,
+		// TODO-103): no reachable profile is a trust answer, never a failure.
+		return [];
+	}
+}
+
 /** Every Firefox profile directory (one holding an NSS cert9.db). */
 export function firefoxProfiles(tenv: TrustEnvironment): string[] {
 	const profiles: string[] = [];
 	for (const root of tenv.firefoxRoots) {
-		if (!existsSync(root)) continue;
-		let entries: Dirent[];
-		try {
-			entries = readdirSync(root, { withFileTypes: true });
-		} catch {
-			// macOS privacy protection refuses this directory (EPERM on scandir,
-			// TODO-103): no reachable profile is a trust answer, never a failure.
-			continue;
-		}
-		for (const entry of entries) {
+		for (const entry of rootEntries(root)) {
 			const dir = join(root, entry.name);
 			if (entry.isDirectory() && existsSync(join(dir, 'cert9.db'))) profiles.push(dir);
 		}
