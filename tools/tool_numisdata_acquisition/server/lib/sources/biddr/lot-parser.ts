@@ -13,6 +13,14 @@ import {
 	parsePriceRange,
 } from '../../extraction/parser-utils.ts';
 
+/**
+ * "biddr.com - <auction>, lot 12. " ahead of a lot page's own title. The retired pattern had
+ * `-\s*.*?`: two quantifiers over the same whitespace, O(n²) per the ReDoS checker (RCX-142).
+ * `.*?` alone covers that whitespace - identical on the input it sees, which cleanText already
+ * reduced to single spaces (no line terminator for `\s*` to take that `.` could not).
+ */
+export const BIDDR_TITLE_PREFIX = /^biddr\.com\s*-.*?,\s*lot\s*\d+\.\s*/i;
+
 function absoluteUrl(href: string | undefined | null, base: string): string | null {
 	if (!href) return null;
 	try {
@@ -200,9 +208,7 @@ export function parseLotDetail(html: string, sourceUrl: string): ExtractedLot | 
 	const lotNumber = lotNumberText ? (lotNumberText.match(/(\d+)/)?.[1] ?? null) : null;
 
 	const titleText = cleanText($('title').text());
-	const title = titleText
-		? cleanText(titleText.replace(/^biddr\.com\s*-\s*.*?,\s*lot\s*\d+\.\s*/i, ''))
-		: null;
+	const title = titleText ? cleanText(titleText.replace(BIDDR_TITLE_PREFIX, '')) : null;
 
 	const $description = $('.lot-details .lot-description').first().clone();
 	$description.find('.truncatable-expand').remove();

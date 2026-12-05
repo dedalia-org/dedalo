@@ -6,8 +6,11 @@ import {
 	extractDenomination,
 	extractMaterial,
 	extractRulerAndDate,
+	findGramWeight,
+	findMillimetreSize,
 	parseEuropeanDateText,
 	parseEuropeanPrice,
+	splitParenthesizedHeading,
 } from '../../extraction/parser-utils.ts';
 import {
 	jesusvicoLotIdentifier,
@@ -63,17 +66,18 @@ export function parseJesusvicoTotalPages(html: string): number {
  */
 function extractJesusvicoWeight(text: string | null | undefined): string | null {
 	if (!text) return null;
-	// A lookahead, not a literal trailing \s: text has been through cleanText
-	// (trimmed), so "... 6,75 g." at the very end of the string has nothing
-	// after the dot, and \s required there matched nothing at all.
-	const value = text.match(/(\d+(?:[.,]\d+)?)\s*g\.?(?=\s|$|[,;)])/i)?.[1];
+	// The unit may end the text: cleanText trimmed it, so "... 6,75 g." at the very end has
+	// nothing after the dot (findGramWeight's end-of-text terminator). A linear scan, not the
+	// retired regex that re-scanned a digit run from each digit (RCX-142).
+	const value = findGramWeight(text)?.amount;
 	return value !== undefined ? `${value.replace(',', '.')}g` : null;
 }
 
 function extractJesusvicoDiameter(text: string | null | undefined): string | null {
 	if (!text) return null;
-	const value = text.match(/(\d+(?:[.,]\d+)?)\s*mm\.?/i)?.[1];
-	return value !== undefined ? `${value.replace(',', '.')}mm` : null;
+	// findMillimetreSize: `(\d+(?:[.,]\d+)?)\s*mm` (i), scanned linearly (RCX-142).
+	const value = findMillimetreSize(text);
+	return value !== null ? `${value.replace(',', '.')}mm` : null;
 }
 
 /**
@@ -88,11 +92,10 @@ function extractJesusvicoRulerAndDate(text: string | null | undefined): {
 } {
 	if (!text) return { ruler: null, datePeriod: null };
 	const firstSegment = text.split('.')[0]?.trim() ?? '';
-	const match = firstSegment.match(/^(.+?)\s*\(([^)]+)\)$/);
-	const ruler = match?.[1];
-	const datePeriod = match?.[2];
-	if (ruler === undefined || datePeriod === undefined) return { ruler: null, datePeriod: null };
-	return { ruler: ruler.trim(), datePeriod: datePeriod.trim() };
+	// `^(.+?)\s*\(([^)]+)\)$` as a linear scan (RCX-142).
+	const match = splitParenthesizedHeading(firstSegment);
+	if (match === null) return { ruler: null, datePeriod: null };
+	return { ruler: match.ruler.trim(), datePeriod: match.datePeriod.trim() };
 }
 
 /** Extracts auction-level metadata from a jesusvico.com auction listing page. Single auction-house

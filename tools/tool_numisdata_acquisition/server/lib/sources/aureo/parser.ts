@@ -8,6 +8,7 @@ import {
 	extractDenomination,
 	extractMaterial,
 	extractRulerAndDate,
+	findGramWeight,
 	parseEuropeanDateText,
 	parseEuropeanPrice,
 } from '../../extraction/parser-utils.ts';
@@ -32,7 +33,8 @@ function absoluteUrl(href: string | undefined | null, base: string): string | nu
  */
 function extractAureoWeight(text: string | null): string | null {
 	if (!text) return null;
-	const value = text.match(/(\d+(?:[.,]\d+)?)\s*g\.?(?=\s|$|[,;)])/i)?.[1];
+	// findGramWeight: the same pattern, scanned linearly (RCX-142).
+	const value = findGramWeight(text)?.amount;
 	return value !== undefined ? `${value.replace(',', '.')}g` : null;
 }
 

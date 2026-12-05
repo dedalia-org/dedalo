@@ -19,7 +19,11 @@ import {
 	toDedaloError,
 	toErrorBody,
 } from '../../../src/core/errors/index.ts';
-import { type HarvestDeps, harvestFetch } from '../../../src/core/harvest/harvest.ts';
+import {
+	HARVEST_DEFAULT_MAX_BYTES,
+	type HarvestDeps,
+	harvestFetch,
+} from '../../../src/core/harvest/harvest.ts';
 import { stagingDir } from '../../../src/core/media/ingest/add_file.ts';
 import {
 	type DeferredTranscode,
@@ -50,6 +54,7 @@ import {
 	toolRequestId,
 } from '../../../src/core/tools/module.ts';
 import { acquireDedupLock } from './lib/acquisition/lock.ts';
+import { findCatalogueCode, findMetrologyStart } from './lib/extraction/parser-utils.ts';
 import { aureoAdapter } from './lib/sources/aureo/adapter.ts';
 import { biddrAdapter } from './lib/sources/biddr/adapter.ts';
 import { jesusvicoAdapter } from './lib/sources/jesusvico/adapter.ts';
@@ -331,6 +336,30 @@ async function previewUrl(context: CommitContext): Promise<ToolResponse> {
 }
 
 /**
+ * Largest pasted page preview_html parses (RCX-007): the live path's own page ceiling
+ * (HARVEST_DEFAULT_MAX_BYTES, what preview_url would fetch at most), so pasting a page admits no
+ * more than fetching it would. Without it the only bound was the API's request-body cap, which is
+ * not this action's to rely on (it moves with the server's config), and the parse runs on the
+ * serving loop (preview_html is not backgroundRunnable).
+ */
+export const MAX_PREVIEW_HTML_BYTES = HARVEST_DEFAULT_MAX_BYTES;
+
+/** Refuse a pasted page over MAX_PREVIEW_HTML_BYTES (UTF-8) before any parsing. */
+function assertPreviewHtmlSize(html: string): void {
+	// A UTF-16 length over the cap is over it in UTF-8 too (no unit encodes to fewer bytes), so
+	// the byte count is only taken for a string that might fit.
+	const tooLarge =
+		html.length > MAX_PREVIEW_HTML_BYTES ||
+		Buffer.byteLength(html, 'utf8') > MAX_PREVIEW_HTML_BYTES;
+	if (tooLarge) {
+		throw new DedaloError('request.invalid_options', {
+			message: `preview_html: "html" exceeds ${MAX_PREVIEW_HTML_BYTES} bytes.`,
+			publicMessage: 'The pasted page is too large to preview; save a single catalogue page.',
+		});
+	}
+}
+
+/**
  * Parses a page the OPERATOR's own browser already fetched, instead of this
  * tool fetching it live — the fallback for a source whose own defenses block
  * automated retrieval outright (confirmed live for numisbids.com: HTTP 403
@@ -351,6 +380,7 @@ async function previewHtml(context: CommitContext): Promise<ToolResponse> {
 			publicMessage: "Paste or upload the saved page's HTML first.",
 		});
 	}
+	assertPreviewHtmlSize(html);
 
 	const adapter = findAdapterOrThrow(url);
 	// findAdapterOrThrow already confirmed the host belongs to a known source (each adapter's own
@@ -391,6 +421,31 @@ function parseLeadingNumber(value: unknown): number | null {
 	return match ? Number(match[0]) : null;
 }
 
+function trimTrailingPunctuation(text: string): string {
+	return text.trim().replace(/[.,;]\s*$/, '');
+}
+
+/**
+ * The reverse design text after "R/": cut where the metrology tail starts - a metal code or a
+ * bare weight, whichever comes first. A weight at the very end of the description (nothing after
+ * its dot) still counts, or the whole tail bled into the reverse design text. findMetrologyStart
+ * scans it linearly (RCX-142: the retired regex re-scanned a digit run from each digit).
+ */
+function reverseDesignBeforeMetrology(afterReverse: string): string {
+	const metrologyStart = findMetrologyStart(afterReverse);
+	return trimTrailingPunctuation(
+		metrologyStart !== null ? afterReverse.slice(0, metrologyStart) : afterReverse,
+	);
+}
+
+/** Where "A/" and the first "R/" after it start, or null when either is missing. */
+function designMarkers(description: string): { obverseStart: number; reverseStart: number } | null {
+	const obverseStart = description.indexOf('A/');
+	const reverseStart = description.indexOf('R/', obverseStart + 1);
+	if (obverseStart === -1 || reverseStart === -1 || reverseStart <= obverseStart) return null;
+	return { obverseStart, reverseStart };
+}
+
 /**
  * Splits a jesusvico.com description on its "A/" (Anverso) / "R/" (Reverso)
  * markers, cutting the reverse run where the metrology block starts. One
@@ -402,27 +457,11 @@ function splitJesusvicoDesign(description: string | null): {
 	obverse: string | null;
 	reverse: string | null;
 } {
-	if (description === null) return { obverse: null, reverse: null };
-	const obverseStart = description.indexOf('A/');
-	const reverseStart = description.indexOf('R/', obverseStart + 1);
-	if (obverseStart === -1 || reverseStart === -1 || reverseStart <= obverseStart) {
-		return { obverse: null, reverse: null };
-	}
-	const trimTrailingPunctuation = (text: string): string => text.trim().replace(/[.,;]\s*$/, '');
+	const markers = description === null ? null : designMarkers(description);
+	if (description === null || markers === null) return { obverse: null, reverse: null };
+	const { obverseStart, reverseStart } = markers;
 	const obverse = trimTrailingPunctuation(description.slice(obverseStart + 2, reverseStart));
-	const afterReverse = description.slice(reverseStart + 2);
-	// Lookahead, not a literal trailing \s (same fix as extractJesusvicoWeight):
-	// a weight mention at the very end of the description has nothing after the
-	// dot, so a literal \s there never matched and the whole metrology tail
-	// (weight included) bled into the reverse design text instead of being cut.
-	const metrologyMatch = afterReverse.match(
-		/\b(?:AE|AR|AV|AU|BI|Æ)\b|\d+(?:[.,]\d+)?\s*g\.?(?=\s|$|[,;)])/i,
-	);
-	const reverse = trimTrailingPunctuation(
-		metrologyMatch?.index !== undefined
-			? afterReverse.slice(0, metrologyMatch.index)
-			: afterReverse,
-	);
+	const reverse = reverseDesignBeforeMetrology(description.slice(reverseStart + 2));
 	return { obverse: obverse || null, reverse: reverse || null };
 }
 
@@ -1186,9 +1225,9 @@ function extractCatalogueCitation(
 	if (!text) return null;
 	const names = [...catalogueIndex.keys()].sort((a, b) => b.length - a.length);
 	for (const name of names) {
-		const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-		const code = text.match(new RegExp(`\\b${escapedName}[\\s-]+(\\d+(?:[./]\\d+)?)`))?.[1];
-		if (code !== undefined) {
+		// `\b<name>[\s-]+(\d+(?:[./]\d+)?)` as a scan, not a runtime-built RegExp (RCX-142).
+		const code = findCatalogueCode(text, name);
+		if (code !== null) {
 			const catalogueSectionId = catalogueIndex.get(name);
 			if (catalogueSectionId !== undefined) {
 				return { catalogueName: name, catalogueSectionId, code };
