@@ -29,6 +29,7 @@
  * migration runs on.
  */
 
+import { trimEndChars } from '../core/concepts/linear_text.ts';
 import { EXCLUDED_ELEMENTS_LOCATION, parseElementTipoList } from './element_tipo_list.ts';
 import { PHP_KEY_ALIASES, RETIRED_ENV_KEYS } from './env.ts';
 
@@ -207,7 +208,7 @@ const asBinary =
 	};
 
 /** v6 ships a directory with a trailing slash; v7 wants it bare. */
-const asDir = (value: unknown): unknown => String(value ?? '').replace(/\/+$/, '');
+const asDir = (value: unknown): unknown => trimEndChars(String(value ?? ''), '/');
 
 /**
  * A stock v6 config.php ships API_WEB_USER_CODE_MULTIPLE as ONE placeholder entry

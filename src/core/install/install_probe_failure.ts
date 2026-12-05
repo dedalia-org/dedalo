@@ -51,10 +51,39 @@ export const tempFileFailureLog: FailureLogWriter = (what, text) => {
 	}
 };
 
+/** A URL scheme character (`[a-z0-9+.-]` under the retired regex's `i` flag). */
+const SCHEME_CHAR = /^[A-Za-z0-9+.-]$/;
+const SCHEME_LETTER = /^[A-Za-z]$/;
+const WORD_CHAR = /^\w$/;
+
+/** Does a scheme start at `index` — a letter at a word boundary (`\b[a-z]`, flag `i`)? */
+function isSchemeStart(text: string, index: number): boolean {
+	return (
+		SCHEME_LETTER.test(text.charAt(index)) &&
+		(index === 0 || !WORD_CHAR.test(text.charAt(index - 1)))
+	);
+}
+
+/**
+ * Whether the scheme-character run ending just before `colon` holds a scheme
+ * start — what the retired `\b[a-z][a-z0-9+.-]*` before `://` required. Read
+ * backwards from the `://` once (W3 ReDoS lint: the regex started at EVERY
+ * letter of a long run and re-scanned it). Runs of different `://` are
+ * disjoint (`:` is no scheme character), so the whole mask stays linear.
+ */
+function hasSchemeBefore(text: string, colon: number): boolean {
+	for (let index = colon - 1; index >= 0 && SCHEME_CHAR.test(text.charAt(index)); index -= 1) {
+		if (isSchemeStart(text, index)) return true;
+	}
+	return false;
+}
+
 /** Credentials a message may carry by accident: `scheme://user:pass@` and `password=…` pairs. */
 export function maskCredentials(text: string): string {
 	return text
-		.replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]*@/gi, '$1***@')
+		.replace(/:\/\/[^\s/@]*@/g, (userinfo: string, offset: number) =>
+			hasSchemeBefore(text, offset) ? '://***@' : userinfo,
+		)
 		.replace(/\b(pass(?:word)?|pwd|secret|token)(\s*[=:]\s*)\S+/gi, '$1$2***');
 }
 

@@ -38,9 +38,21 @@ import { parseVersionString } from './version.ts';
  * triple over three lines, a probe's bump writes it on one.
  */
 export function parseDeclaredDataTriple(versionTsSource: string): string | null {
-	const matched = /Object\.freeze\(\[\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,?\s*\]\)/.exec(
-		versionTsSource,
-	);
+	FROZEN_TRIPLE.lastIndex = 0;
+	return tripleOf(FROZEN_TRIPLE.exec(versionTsSource));
+}
+
+/**
+ * `Object.freeze([<n>, <n>, <n>[,]])`. The optional trailing comma owns the
+ * whitespace after it (`\s*(?:,\s*)?\]`): the retired `\s*,?\s*\]` let two
+ * whitespace loops split the same run (W3 ReDoS lint), same language.
+ */
+const FROZEN_TRIPLE = /Object\.freeze\(\[\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*)?\]\)/g;
+
+/** The version.ts constant naming the release triple (a source name, not an env key). */
+const RELEASE_CONSTANT = 'DEDALO_NEXT_RELEASE';
+
+function tripleOf(matched: RegExpExecArray | null): string | null {
 	return matched === null ? null : `${matched[1]}.${matched[2]}.${matched[3]}`;
 }
 
@@ -51,11 +63,14 @@ export function parseDeclaredDataTriple(versionTsSource: string): string | null 
  * NOT the data triple, which a code-only release leaves where it was.
  */
 export function parseDeclaredReleaseTriple(versionTsSource: string): string | null {
-	const matched =
-		/DEDALO_NEXT_RELEASE[\s\S]*?Object\.freeze\(\[\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,?\s*\]\)/.exec(
-			versionTsSource,
-		);
-	return matched === null ? null : `${matched[1]}.${matched[2]}.${matched[3]}`;
+	// The retired `/DEDALO_NEXT_RELEASE[\s\S]*?Object\.freeze(…)/` as: the FIRST
+	// DEDALO_NEXT_RELEASE, then the first frozen triple after it (W3 ReDoS lint: the
+	// lazy gap re-scanned the rest of the text from every occurrence; a later
+	// occurrence could only search a subset of the same tail).
+	const name = versionTsSource.indexOf(RELEASE_CONSTANT);
+	if (name === -1) return null;
+	FROZEN_TRIPLE.lastIndex = name + RELEASE_CONSTANT.length;
+	return tripleOf(FROZEN_TRIPLE.exec(versionTsSource));
 }
 
 /** Where the declared triple lives inside any Dédalo tree. */

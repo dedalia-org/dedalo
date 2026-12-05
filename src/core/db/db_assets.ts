@@ -222,9 +222,14 @@ export async function rebuildTemplated(
 const MAX_IDENTIFIER_LENGTH = 63;
 const TEMPORARY_INDEX_SUFFIX = '_rebuild';
 
-/** The leading `CREATE [UNIQUE] INDEX [IF NOT EXISTS] <name> ON` of an index add. */
+/**
+ * The leading `CREATE [UNIQUE] INDEX [IF NOT EXISTS] <name> ON` of an index add.
+ * The name is quoted (group 2) or bare (group 3) — two alternatives instead of
+ * the retired `("?)<name>\2` backreference, which the W3 ReDoS lint's automaton
+ * checker cannot prove; same language.
+ */
 const INDEX_ADD_HEAD =
-	/^CREATE\s+(UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?("?)([A-Za-z_][A-Za-z0-9_]*)\2\s+ON\s/i;
+	/^CREATE\s+(UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"([A-Za-z_][A-Za-z0-9_]*)"|([A-Za-z_][A-Za-z0-9_]*))\s+ON\s/i;
 
 interface IndexSwap {
 	/** The add, building the index under `temporaryName` (no IF NOT EXISTS: a clash fails loudly). */
@@ -239,10 +244,12 @@ interface IndexSwap {
  * constraint, a trigger). A temporary name is truncated so it can never exceed
  * the identifier limit (a silently truncated name could equal the real one).
  */
-function indexSwapPlan(add: string): IndexSwap | null {
+export function indexSwapPlan(add: string): IndexSwap | null {
 	const head = INDEX_ADD_HEAD.exec(add);
 	if (head === null) return null;
-	const [matched, unique = '', quote = '', bareName = ''] = head;
+	const [matched, unique = '', quotedName, plainName = ''] = head;
+	const quote = quotedName === undefined ? '' : '"';
+	const bareName = quotedName ?? plainName;
 	const temporaryBare = `${bareName.slice(0, MAX_IDENTIFIER_LENGTH - TEMPORARY_INDEX_SUFFIX.length)}${TEMPORARY_INDEX_SUFFIX}`;
 	const temporaryName = `${quote}${temporaryBare}${quote}`;
 	return {

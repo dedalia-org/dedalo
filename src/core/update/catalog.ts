@@ -43,7 +43,12 @@
  * binds `$n::text::jsonb`.
  */
 
-import { BODY_SESSION_STATE, DO_BLOCK, stripSqlLiterals } from '../db/sql_lexer.ts';
+import {
+	bodyHoldsSessionStatement,
+	DO_BLOCK,
+	isSessionStateStatement,
+	stripSqlLiterals,
+} from '../db/sql_lexer.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { loadCatalogFile, type ReleasePlan } from './catalog_file.ts';
 import { SCRIPT_REGISTRY } from './scripts.ts';
@@ -210,8 +215,6 @@ const STEP_KINDS: ReadonlySet<string> = new Set<UpdateStepKind>(['SQL_update', '
 /** Statement-leading keywords that end or nest the engine's transaction. */
 const TRANSACTION_CONTROL =
 	/^(BEGIN|START|COMMIT|END|ROLLBACK|ABORT|SAVEPOINT|RELEASE)\b|^PREPARE\s+TRANSACTION\b/i;
-/** A session-level SET (outlives the run) — LOCAL/TRANSACTION/CONSTRAINTS die with it. */
-const SESSION_STATE = /^(SET(?!\s+(LOCAL|TRANSACTION|CONSTRAINTS)\b)|RESET|DISCARD)\b/i;
 /**
  * Forms PostgreSQL refuses inside a transaction block (PreventInTransactionBlock):
  * CONCURRENTLY, VACUUM, REINDEX SCHEMA|DATABASE|SYSTEM, a table-less CLUSTER,
@@ -221,19 +224,18 @@ const SESSION_STATE = /^(SET(?!\s+(LOCAL|TRANSACTION|CONSTRAINTS)\b)|RESET|DISCA
  * Not lexically visible (the run fails at that step with 25001, rolled back):
  * a CLUSTER naming a PARTITIONED table.
  */
-const NOT_IN_TRANSACTION = new RegExp(
-	[
-		String.raw`\bCONCURRENTLY\b`,
-		String.raw`^VACUUM\b`,
-		String.raw`^REINDEX\s+(\([^)]*\)\s*)?(SCHEMA|DATABASE|SYSTEM)\b`,
-		String.raw`^CLUSTER(\s+VERBOSE|\s*\([^)]*\))?\s*$`,
-		String.raw`^ALTER\s+SYSTEM\b`,
-		String.raw`^(CREATE|DROP)\s+(DATABASE|TABLESPACE)\b`,
-		String.raw`^ALTER\s+DATABASE\b[\s\S]*\bSET\s+TABLESPACE\b`,
-		String.raw`^(CREATE|DROP|ALTER)\s+SUBSCRIPTION\b`,
-	].join('|'),
-	'i',
-);
+export const NOT_IN_TRANSACTION: readonly RegExp[] = [
+	// One regex per form, tried in turn: the joined alternation was the same
+	// language, but too large for the W3 ReDoS lint's checker to prove in budget.
+	/\bCONCURRENTLY\b/i,
+	/^VACUUM\b/i,
+	/^REINDEX\s+(\([^)]*\)\s*)?(SCHEMA|DATABASE|SYSTEM)\b/i,
+	/^CLUSTER(\s+VERBOSE|\s*\([^)]*\))?\s*$/i,
+	/^ALTER\s+SYSTEM\b/i,
+	/^(CREATE|DROP)\s+(DATABASE|TABLESPACE)\b/i,
+	/^ALTER\s+DATABASE\b[\s\S]*\bSET\s+TABLESPACE\b/i,
+	/^(CREATE|DROP|ALTER)\s+SUBSCRIPTION\b/i,
+];
 /**
  * The engine owns both timeouts. Matched on the RAW text — inside a literal, a
  * comment or a quoted identifier (`SET LOCAL "lock_timeout" = 0`) too: naming
@@ -251,7 +253,7 @@ const GUC_FUNCTION = /\bset_config\s*\(|\bpg_settings\b/i;
 /**
  * A `DO` block (DO_BLOCK, shared with the pool — db/sql_lexer.ts): its
  * dollar-quoted (or quoted) body is PL/pgSQL the run executes NOW — to the lexer
- * a literal, so the rules below read its RAW text (BODY_SESSION_STATE, shared
+ * a literal, so the rules below read its RAW text (bodyHoldsSessionStatement, shared
  * with the pool's session-state refusal; RAW_GUC_FUNCTION, this door's stricter
  * policy — a descriptor may use no set_config at all).
  */
@@ -306,12 +308,12 @@ const STATEMENT_RULES: readonly {
 		rule: 'session_state',
 		detail: 'a session SET/RESET/DISCARD outlives the run',
 		breaks: ({ body, raw }) =>
-			SESSION_STATE.test(body) || (DO_BLOCK.test(body) && BODY_SESSION_STATE.test(raw)),
+			isSessionStateStatement(body) || (DO_BLOCK.test(body) && bodyHoldsSessionStatement(raw)),
 	},
 	{
 		rule: 'not_in_transaction',
 		detail: 'this form cannot run inside a transaction',
-		breaks: ({ body }) => NOT_IN_TRANSACTION.test(body),
+		breaks: ({ body }) => NOT_IN_TRANSACTION.some((form) => form.test(body)),
 	},
 ];
 

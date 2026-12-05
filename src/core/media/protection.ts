@@ -49,6 +49,7 @@ import { join } from 'node:path';
 import { config } from '../../config/config.ts';
 import { privateDir, readEnv } from '../../config/env.ts';
 import { readString } from '../../config/readers.ts';
+import { trimChars, trimEndChars } from '../concepts/linear_text.ts';
 import { getServerState } from '../resolve/server_state.ts';
 import {
 	imageEnvelopePcre,
@@ -429,7 +430,7 @@ export function resolveModeSource(): string {
  */
 export function getDefaultPublicQualities(): string[] {
 	const media = config.media;
-	const folder = (value: string): string => value.replace(/^\/+|\/+$/g, '');
+	const folder = (value: string): string => trimChars(value, '/');
 	const webFolder = folder(readString('DEDALO_IMAGE_WEB_FOLDER'));
 	return [
 		`${folder(media.av.folder)}/${media.av.defaultQuality}`,
@@ -506,7 +507,7 @@ function masterQualitiesFolded(): ReadonlySet<string> {
 
 /** Whether a BARE quality tier name is an archival master (any letter case). */
 export function isMasterQuality(quality: string): boolean {
-	return masterQualitiesFolded().has(quality.replace(/^\/+|\/+$/g, '').toLowerCase());
+	return masterQualitiesFolded().has(trimChars(quality, '/').toLowerCase());
 }
 
 /**
@@ -519,7 +520,7 @@ export function filterPublicQualities(configured: readonly string[]): string[] {
 
 	const qualities: string[] = [];
 	for (const raw of configured) {
-		const quality = String(raw).replace(/^\/+|\/+$/g, '');
+		const quality = trimChars(String(raw), '/');
 		if (quality === '' || quality.includes('..') || !QUALITY_REGEX.test(quality)) {
 			console.error(`[media_protection] refused invalid public media quality: ${String(raw)}`);
 			continue;
@@ -769,7 +770,7 @@ export function buildHtaccess(
 	qualities: string[] = [],
 	addons: string[] = [],
 ): string {
-	const root = (mediaRoot() ?? '').replace(/\/+$/, '');
+	const root = trimEndChars(mediaRoot() ?? '', '/');
 	const hash = getConfigHash(mode, qualities, addons);
 
 	const lines: string[] = [
@@ -838,7 +839,7 @@ export function buildHtaccess(
  * and rule A fails closed for everyone.
  */
 export function buildNginxConf(mode: RuleMode, qualities: string[] = []): string {
-	const root = (mediaRoot() ?? '').replace(/\/+$/, '');
+	const root = trimEndChars(mediaRoot() ?? '', '/');
 	const url = `/dedalo/${config.mediaDir}`;
 	const hash = getConfigHash(mode, qualities, []);
 

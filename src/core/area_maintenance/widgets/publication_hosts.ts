@@ -86,6 +86,7 @@
  * dependency and the real pure Task 6 functions.
  */
 
+import { trimChars } from '../../concepts/linear_text.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import {
 	AGENT_RELEASE_ID,
@@ -810,7 +811,8 @@ export function normalizeQualities(
 	if (value === null) return null;
 	assertQualityList(value);
 	const kept = filter(value);
-	const refused = value.filter((quality) => !kept.includes(quality.replace(/^\/+|\/+$/g, '')));
+	// Edge `/` runs trimmed linearly (W3 ReDoS lint: the `\/+$` alternative was quadratic).
+	const refused = value.filter((quality) => !kept.includes(trimChars(quality, '/')));
 	if (refused.length > 0) {
 		refuseAction(`Error. Not a public quality: ${refused.join(', ')}.`);
 	}

@@ -27,9 +27,32 @@ export const SYSTEM_CA_BUNDLES: readonly string[] = Object.freeze([
 	'/etc/ssl/cert.pem',
 ]);
 
+const PEM_CERTIFICATE_BEGIN = '-----BEGIN CERTIFICATE-----';
+const PEM_CERTIFICATE_END = '-----END CERTIFICATE-----';
+
+/**
+ * Every `-----BEGIN CERTIFICATE-----…-----END CERTIFICATE-----` block of a text,
+ * in order — the retired `/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g`
+ * as two `indexOf`s per block (W3 ReDoS lint: the lazy body re-scanned the rest
+ * of the text from every BEGIN with no END after it). The body is ≥ 1
+ * character, as `+?` required; a BEGIN with no END after it ends the scan, as
+ * every later start would fail the same way.
+ */
+export function pemCertificateBlocks(text: string): string[] {
+	const blocks: string[] = [];
+	for (let begin = text.indexOf(PEM_CERTIFICATE_BEGIN); begin !== -1; ) {
+		const end = text.indexOf(PEM_CERTIFICATE_END, begin + PEM_CERTIFICATE_BEGIN.length + 1);
+		if (end === -1) break;
+		const blockEnd = end + PEM_CERTIFICATE_END.length;
+		blocks.push(text.slice(begin, blockEnd));
+		begin = text.indexOf(PEM_CERTIFICATE_BEGIN, blockEnd);
+	}
+	return blocks;
+}
+
 /** Every certificate of a PEM text (unparsable blocks skipped). */
 export function pemCertificates(pem: string): X509Certificate[] {
-	const blocks = pem.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? [];
+	const blocks = pemCertificateBlocks(pem);
 	return blocks.flatMap((block) => {
 		try {
 			return [new X509Certificate(block)];

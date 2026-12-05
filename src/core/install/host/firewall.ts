@@ -19,6 +19,12 @@
  * PURE: parsers and the verdict; facts.ts gathers the outputs.
  */
 
+import {
+	isRegexWhitespace,
+	trailingRunStart,
+	trimEndRegexWhitespace,
+} from '../../concepts/linear_text.ts';
+
 /** What the host firewall reported (facts.ts gathers it; read-only commands). */
 export type FirewallFacts =
 	| { tool: 'firewalld'; zone: string; services: string[]; ports: string[] }
@@ -83,8 +89,35 @@ export function parseUfwStatus(output: string): { active: boolean; allowed: stri
 		.split('\n')
 		.map((line) => line.trim().split(/\s{2,}/))
 		.filter((cols) => /^ALLOW\b/.test(cols[1] ?? ''))
-		.map((cols) => (cols[0] as string).replace(/\s*\(v6\)$/, '').replace(/\s+on\s+\S+$/, ''));
+		.map((cols) => withoutInterfaceSuffix(withoutV6Suffix(cols[0] as string)));
 	return { active, allowed: [...new Set(allowed)] };
+}
+
+/** `rule` without a trailing `<ws>(v6)` — the retired `replace(/\s*\(v6\)$/, '')`, linear (W3 ReDoS lint). */
+function withoutV6Suffix(rule: string): string {
+	return rule.endsWith('(v6)') ? trimEndRegexWhitespace(rule.slice(0, -'(v6)'.length)) : rule;
+}
+
+/** Is `char` no `\s` character (a `\S`)? */
+function isNotWhitespace(char: string): boolean {
+	return !isRegexWhitespace(char);
+}
+
+/**
+ * `rule` without a trailing `<ws>on<ws><word>` — the retired
+ * `replace(/\s+on\s+\S+$/, '')` as edge runs read from the end once (W3 ReDoS
+ * lint: the unanchored `\s+` start re-scanned every whitespace run). The word
+ * is the whole trailing non-space run, and both whitespace runs are non-empty,
+ * as the regex required.
+ */
+function withoutInterfaceSuffix(rule: string): string {
+	const word = trailingRunStart(rule, isNotWhitespace);
+	const beforeWord = rule.slice(0, Math.max(word, 0));
+	const gap = trailingRunStart(beforeWord, isRegexWhitespace);
+	if (word === -1 || gap === -1 || !beforeWord.slice(0, gap).endsWith('on')) return rule;
+	const beforeOn = beforeWord.slice(0, gap - 'on'.length);
+	const lead = trailingRunStart(beforeOn, isRegexWhitespace);
+	return lead === -1 ? rule : beforeOn.slice(0, lead);
 }
 
 /** firewalld's `--list-services` / `--list-ports` output → its words. */

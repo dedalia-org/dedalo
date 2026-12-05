@@ -105,6 +105,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { config } from '../../config/config.ts';
 import { liveProcessEnv, privateDir, projectRoot, readEnv } from '../../config/env.ts';
 import { parseWritableRootsManifest } from '../../config/writable_roots.ts';
+import { isRegexWhitespace } from '../concepts/linear_text.ts';
 import { DedaloError, ok } from '../errors/index.ts';
 import type { ApiEnvelope } from '../errors/schema.ts';
 import { holdFileLock } from '../files/atomic_json.ts';
@@ -112,6 +113,7 @@ import { readBoundedSync } from '../files/bounded_read.ts';
 import { writeTextFileDurablyAsync } from '../files/durable_async.ts';
 import { dirIsWritable } from '../install/dir_probe.ts';
 import { runtimePathsInsideTree } from '../install/runtime_paths.ts';
+import { lineTerminatorFrom, skipWhile } from '../install/text_scan.ts';
 import type { Principal } from '../security/permissions.ts';
 import { currentRequestContext } from '../security/request_context.ts';
 import { DEDALO_ENGINE_VERSION, readReleaseIdentityOf } from './build_stamp.ts';
@@ -213,8 +215,50 @@ export const IGNORED_ROOT_ENTRIES: ReadonlySet<string> = new Set([
 	'desktop.ini',
 ]);
 
-/** A root-anchored literal `export-ignore` rule: `/<name> … export-ignore …`. */
-const ROOT_EXPORT_IGNORE_RULE = /^\/([^/\s*?[\\]+)\s+(?:.*\s)?export-ignore(?:\s|$)/;
+/**
+ * A root-anchored literal `export-ignore` rule: `/<name> … export-ignore …` —
+ * the name (ROOT_RULE_NAME), then the attribute list (hasExportIgnoreAttribute).
+ * The retired one-piece `^\/([^/\s*?[\\]+)\s+(?:.*\s)?export-ignore(?:\s|$)`
+ * let `\s+` and `.*\s` split the same whitespace (W3 ReDoS lint).
+ */
+const ROOT_RULE_NAME = /^\/([^/\s*?[\\]+)/;
+const EXPORT_IGNORE = 'export-ignore';
+
+/** The `/<name>` of a root-anchored `export-ignore` rule line, or undefined. */
+export function rootExportIgnoreName(line: string): string | undefined {
+	const head = ROOT_RULE_NAME.exec(line);
+	return head !== null && hasExportIgnoreAttribute(line.slice(head[0].length))
+		? head[1]
+		: undefined;
+}
+
+/**
+ * `\s+(?:.*\s)?export-ignore(?:\s|$)` matched at the start of `rest`: a
+ * whitespace run, then an `export-ignore` word preceded by whitespace and
+ * followed by whitespace or the end, where nothing between the run and the
+ * whitespace before the word is a line break (`.` reads none). One scan of
+ * the occurrences, which stops past the first break.
+ */
+function hasExportIgnoreAttribute(rest: string): boolean {
+	const runEnd = skipWhile(rest, 0, isRegexWhitespace);
+	if (runEnd === 0) return false;
+	const firstBreak = lineTerminatorFrom(rest, runEnd);
+	for (
+		let word = rest.indexOf(EXPORT_IGNORE, runEnd);
+		word !== -1;
+		word = rest.indexOf(EXPORT_IGNORE, word + 1)
+	) {
+		if (firstBreak !== -1 && word - 1 > firstBreak) return false;
+		if (isExportIgnoreWord(rest, word)) return true;
+	}
+	return false;
+}
+
+/** Whitespace before `word`, and whitespace or the end after its `export-ignore`. */
+function isExportIgnoreWord(rest: string, word: number): boolean {
+	const after = rest.charAt(word + EXPORT_IGNORE.length);
+	return isRegexWhitespace(rest.charAt(word - 1)) && (after === '' || isRegexWhitespace(after));
+}
 
 /**
  * Root entries the repo TRACKS but no release ships (2026-10-21): the
@@ -238,7 +282,7 @@ export function releaseExcludedRootEntriesOf(treeRoot: string): ReadonlySet<stri
 	}
 	const names = new Set<string>();
 	for (const line of text.split('\n')) {
-		const name = ROOT_EXPORT_IGNORE_RULE.exec(line.trim())?.[1];
+		const name = rootExportIgnoreName(line.trim());
 		if (name !== undefined && name !== '.' && name !== '..') names.add(name);
 	}
 	return names;

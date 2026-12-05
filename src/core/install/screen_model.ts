@@ -35,6 +35,7 @@
  */
 
 import { check_password } from '../../../client/dedalo/core/component_password/js/password_policy.js';
+import { trimChars } from '../concepts/linear_text.ts';
 import masterLabels from '../labels/master.json';
 import { identifiableOrigin } from '../resolve/public_reach_rule.ts';
 import { devTrustReviewText } from './dev_certificate.ts';
@@ -1086,10 +1087,11 @@ export function entitySlug(text: string): string {
 		.normalize('NFD')
 		.replace(/\p{M}+/gu, '')
 		.toLowerCase()
-		.replace(/[^a-z0-9]+/g, '_')
-		.replace(/^_+|_+$/g, '');
-	if (slug === '') return 'entity';
-	return /^[a-z]/.test(slug) ? slug : `e_${slug}`;
+		.replace(/[^a-z0-9]+/g, '_');
+	// Edge `_` runs trimmed linearly (W3 ReDoS lint: `_+$` was quadratic on a long interior run).
+	const trimmed = trimChars(slug, '_');
+	if (trimmed === '') return 'entity';
+	return /^[a-z]/.test(trimmed) ? trimmed : `e_${trimmed}`;
 }
 
 /**

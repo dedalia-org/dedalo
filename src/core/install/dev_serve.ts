@@ -66,13 +66,16 @@ import type { Subprocess } from 'bun';
 import { devListenerUrls } from '../../config/dev_listener_address.ts';
 import { liveProcessEnv, privateDir as operatorPrivateDir, projectRoot } from '../../config/env.ts';
 import { type DevTcpListener, devTcpListener } from '../../config/tcp_listener.ts';
+import { isRegexWhitespace } from '../concepts/linear_text.ts';
 import { DEV_CA_NAME, machineIpv4Addresses } from './dev_certificate.ts';
 import { ownerRefusal } from './dev_dependencies.ts';
 import { nextFreePort, probeListenPort } from './dev_listener_check.ts';
+import { pemCertificateBlocks } from './host/tls_trust.ts';
 import { installPrivateDir } from './paths.ts';
 import { trackInstallChild } from './pg_exec.ts';
 import type { DevServedView } from './run_events.ts';
 import { readInstallEnv } from './run_files.ts';
+import { isLineTerminator, lineTerminatorFrom, skipWhile } from './text_scan.ts';
 
 export type { DevServedView };
 
@@ -247,11 +250,14 @@ function lastLines(text: string, count: number): string {
 
 type Listening = Pick<DevTcpListener, 'hostname' | 'port'>;
 
-/** One recognisable way the entry dies: its printed pattern, and the cause it names. */
+/** A match's groups (index 0 the whole match), as RegExp.exec gives them. */
+type ExitMatch = readonly (string | undefined)[];
+
+/** One recognisable way the entry dies: how its printed sentence is found, and the cause it names. */
 interface ExitPattern {
-	readonly pattern: RegExp;
+	readonly find: (output: string) => ExitMatch | null;
 	readonly name: (
-		match: RegExpExecArray,
+		match: ExitMatch,
 		listener: Listening,
 		envFile: string,
 	) => {
@@ -263,31 +269,65 @@ interface ExitPattern {
 /** The two keys a certificate refusal of the boot names (tcp_listener.ts). */
 const TLS_KEYS = ['SERVER_TCP_TLS_CERT_FILE', 'SERVER_TCP_TLS_KEY_FILE'] as const;
 
+const BOOT_REFUSED = '[boot] REFUSED — ';
+/** ` (exit <digit>` — what ends the reason of a boot refusal. */
+const EXIT_SUFFIX = / \(exit \d/g;
+
+/**
+ * `/\[boot\] REFUSED — (.+?) \(exit \d+/.exec(output)` as [match, reason]: the
+ * first `[boot] REFUSED — ` whose own line holds a ` (exit <digit>` at least one
+ * character after it — the reason is what lies between (`.+?` reads no line
+ * break). W3 ReDoS lint: the lazy reason re-scanned the rest of the line from
+ * every marker. A later marker on a line that failed fails too (its span is a
+ * subset), so the search resumes at the next line; each line is read once.
+ */
+export function bootRefusal(output: string): ExitMatch | null {
+	for (let marker = output.indexOf(BOOT_REFUSED); marker !== -1; ) {
+		const reasonStart = marker + BOOT_REFUSED.length;
+		const lineEnd = lineTerminatorFrom(output, reasonStart);
+		const line = output.slice(reasonStart, lineEnd === -1 ? output.length : lineEnd);
+		EXIT_SUFFIX.lastIndex = 1;
+		const suffix = EXIT_SUFFIX.exec(line);
+		if (suffix !== null) {
+			const reason = line.slice(0, suffix.index);
+			const digitsEnd = skipWhile(
+				line,
+				suffix.index + suffix[0].length,
+				(char) => char >= '0' && char <= '9',
+			);
+			return [output.slice(marker, reasonStart + digitsEnd), reason];
+		}
+		if (lineEnd === -1) return null;
+		marker = output.indexOf(BOOT_REFUSED, lineEnd);
+	}
+	return null;
+}
+
 /** Each pattern is a sentence THIS engine (or bun's resolver) writes; the first match wins. */
 const EXIT_PATTERNS: readonly ExitPattern[] = [
 	{
-		pattern: /Cannot find (?:package|module) '([^']+)'/,
+		find: (output) => /Cannot find (?:package|module) '([^']+)'/.exec(output),
 		name: (match) => ({
 			cause: 'dev_dependency_missing',
 			msg: `\`${DEV_START_COMMAND}\` stopped: a development dependency is missing (${match[1]}) — install them in the checkout with \`bun install\` (a developer install's install_dev_dependencies step does it)`,
 		}),
 	},
 	{
-		pattern: /\[boot\] REFUSED — (.+?) \(exit \d+/,
+		find: bootRefusal,
 		name: (match) => ({
 			cause: TLS_KEYS.some((key) => match[1]?.includes(key)) ? 'certificate' : 'boot_refused',
 			msg: `the server refused to start: ${match[1]}`,
 		}),
 	},
 	{
-		pattern: /already listening on (\S+) — refusing to steal its socket/,
+		find: (output) => /already listening on (\S+) — refusing to steal its socket/.exec(output),
 		name: (match, _listener, envFile) => ({
 			cause: 'socket_in_use',
 			msg: `another Dédalo server already listens on the unix socket ${match[1]} (SERVER_UNIX_SOCKET): stop it, or give this install its own socket — set SERVER_UNIX_SOCKET=<path> in ${envFile}`,
 		}),
 	},
 	{
-		pattern: /EADDRINUSE|address already in use/i,
+		find: (output) => /EADDRINUSE|address already in use/i.exec(output),
 		name: (_match, listener, envFile) => ({
 			cause: 'port_in_use',
 			msg: `port ${listener.port} (SERVER_TCP_PORT) was taken on ${listener.hostname} while the server started: stop the other program, or set SERVER_TCP_PORT to a free port in ${envFile}`,
@@ -308,8 +348,8 @@ export function exitCause(
 	listener: Listening,
 	envFile = '<private>/.env',
 ): { cause: DevServeCause; msg: string } {
-	for (const { pattern, name } of EXIT_PATTERNS) {
-		const match = pattern.exec(output);
+	for (const { find, name } of EXIT_PATTERNS) {
+		const match = find(output);
 		if (match !== null) return name(match, listener, envFile);
 	}
 	return {
@@ -338,7 +378,68 @@ const CURL_COULD_NOT_CONNECT = 7;
  * several lines) and its stack frames.
  */
 export function crashedBoot(output: string): string | null {
-	return /^(?:error|\w*Error): (.+)$[\s\S]*?^\s+at \S/m.exec(output)?.[1]?.trim() ?? null;
+	const header = firstErrorLine(output);
+	if (header === null || !hasStackFrameAfter(output, header.lineEnd)) return null;
+	return header.message.trim();
+}
+
+/**
+ * The retired `/^(?:error|\w*Error): (.+)$[\s\S]*?^\s+at \S/m`, in two linear
+ * passes (W3 ReDoS lint: the lazy gap and the multiline `^\s+` re-scanned the
+ * rest of the output from every candidate line). FIRST the earliest line that
+ * reads `error: <text>` or `<Word>Error: <text>` (the regex's leftmost start);
+ * a later header could only search a subset of the same tail for its frame, so
+ * the first header decides.
+ */
+const ERROR_HEADER = /^(?:error|\w*Error): (.+)$/;
+
+function firstErrorLine(output: string): { message: string; lineEnd: number } | null {
+	for (let lineStart = 0; lineStart !== -1; ) {
+		const lineEnd = lineTerminatorFrom(output, lineStart);
+		const line = output.slice(lineStart, lineEnd === -1 ? output.length : lineEnd);
+		const header = ERROR_HEADER.exec(line);
+		if (header !== null) return { message: header[1] as string, lineEnd };
+		lineStart = lineEnd === -1 ? -1 : lineEnd + 1;
+	}
+	return null;
+}
+
+/**
+ * THEN `^\s+at \S` at a line start after the header's line (`lineEnd`: its line
+ * break, -1 = none, so no later line): a whitespace run of ≥ 1 that holds a
+ * line start — the header's own break, or a later one, at least one character
+ * before the `at` — then `at ` and a non-space.
+ */
+function hasStackFrameAfter(output: string, lineEnd: number): boolean {
+	if (lineEnd === -1) return false;
+	// The FIRST line break of the current whitespace run (-1: none yet / not in a run).
+	let firstBreak = -1;
+	for (let index = lineEnd; index < output.length; index += 1) {
+		const char = output.charAt(index);
+		if (isRegexWhitespace(char)) {
+			firstBreak = runBreak(firstBreak, char, index);
+			continue;
+		}
+		if (opensFrame(output, index, firstBreak)) return true;
+		firstBreak = -1;
+	}
+	return false;
+}
+
+/** The run's first line break after reading `char` at `index`. */
+function runBreak(firstBreak: number, char: string, index: number): number {
+	return firstBreak === -1 && isLineTerminator(char) ? index : firstBreak;
+}
+
+/** A frame at `index`, with a line start ≥ 1 whitespace before it (the run's break at or before `index - 2`). */
+function opensFrame(output: string, index: number, firstBreak: number): boolean {
+	return firstBreak !== -1 && firstBreak <= index - 2 && isFrameAt(output, index);
+}
+
+/** `at ` and a non-space at `index`. */
+function isFrameAt(output: string, index: number): boolean {
+	const next = output.charAt(index + 3);
+	return output.startsWith('at ', index) && next !== '' && !isRegexWhitespace(next);
 }
 
 /** curl's exits for a TLS handshake or verification failure (curl(1) EXIT CODES). */
@@ -883,9 +984,7 @@ export async function devServedView(
 /** The leaf certificate of a PEM file (its first block), or null when unreadable. */
 function leafOf(certFile: string): X509Certificate | null {
 	try {
-		const pem = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/.exec(
-			readFileSync(certFile, 'utf8'),
-		)?.[0];
+		const pem = pemCertificateBlocks(readFileSync(certFile, 'utf8'))[0];
 		return pem === undefined ? null : new X509Certificate(pem);
 	} catch {
 		return null;

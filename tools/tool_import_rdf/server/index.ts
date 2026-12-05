@@ -24,6 +24,7 @@
  * component pair, creates in linked sections).
  */
 
+import { trimEndChars } from '../../../src/core/concepts/linear_text.ts';
 import {
 	type ApiErrorBody,
 	DedaloError,
@@ -225,7 +226,7 @@ function statusFailure(status: number): DedaloError {
 export function rdfFileUrl(iri: string): string | null {
 	const url = URL.parse(iri);
 	if (url === null || !WEB_PROTOCOLS.has(url.protocol)) return null;
-	const path = url.pathname.replace(/\/+$/, '');
+	const path = trimEndChars(url.pathname, '/');
 	if (path === '' || path.toLowerCase().endsWith('.rdf')) return null;
 	url.hash = '';
 	url.pathname = `${path}.rdf`;

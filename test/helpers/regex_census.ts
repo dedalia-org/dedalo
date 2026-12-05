@@ -1,0 +1,318 @@
+/**
+ * REGEX CENSUS — every regular expression the server tree compiles, found by
+ * AST (comments and strings are not code), for the ReDoS lint
+ * (test/unit/redos_lint_tripwire.test.ts, RC deep audit W3 / the G2 class).
+ *
+ * What counts as a regex SITE:
+ *  - a regex literal `/…/flags`;
+ *  - `new RegExp(pattern, flags)` / `RegExp(pattern, flags)`.
+ *
+ * A constructed pattern is CONSTANT-FOLDED when every part of it is known at
+ * build time: string / template / `String.raw` literals, `+` concatenation,
+ * `const` identifiers of the same file whose initialiser folds (recursively),
+ * `<regexLiteralConst>.source`, `String.fromCharCode(<number>)` and
+ * `[<foldable>, …].join(<foldable>)`. A folded site is checked exactly like a
+ * literal. A site that does not fold (its pattern depends on a runtime value or
+ * an import) is DYNAMIC: the static checker cannot see it, so the lint holds it
+ * to a named exemption with a timing proof.
+ *
+ * Pure: reads files, never imports them.
+ */
+
+import { readFileSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
+import { parse } from '@babel/parser';
+import { Glob } from 'bun';
+
+/** The server tree the lint covers (the remediation plan's scope). */
+export const REGEX_SCAN_GLOBS = ['src/**/*.ts', 'tools/*/server/**/*.ts'] as const;
+
+export interface StaticRegexSite {
+	readonly file: string;
+	readonly line: number;
+	readonly source: string;
+	readonly flags: string;
+	readonly kind: 'literal' | 'folded';
+}
+
+export interface DynamicRegexSite {
+	readonly file: string;
+	readonly line: number;
+}
+
+export interface RegexCensus {
+	readonly statics: StaticRegexSite[];
+	readonly dynamics: DynamicRegexSite[];
+}
+
+// biome-ignore lint/suspicious/noExplicitAny: a babel AST node, walked generically.
+type Node = any;
+
+const NOT_FOLDABLE = Symbol('not-foldable');
+type Folded = string | typeof NOT_FOLDABLE;
+
+/** Every `const NAME = init` of a file (name → init node; a reused name is ambiguous → null). */
+function constInitialisers(program: Node): Map<string, Node | null> {
+	const inits = new Map<string, Node | null>();
+	walk(program, (node) => {
+		if (node.type !== 'VariableDeclaration' || node.kind !== 'const') return;
+		for (const declarator of node.declarations) {
+			if (declarator.id?.type !== 'Identifier' || declarator.init == null) continue;
+			const name = declarator.id.name as string;
+			inits.set(name, inits.has(name) ? null : declarator.init);
+		}
+	});
+	return inits;
+}
+
+/** Depth-first walk over every AST node (skipping location bookkeeping). */
+function walk(node: Node, visit: (node: Node) => void): void {
+	const stack: Node[] = [node];
+	while (stack.length > 0) {
+		const current = stack.pop();
+		if (current === null || typeof current !== 'object') continue;
+		if (Array.isArray(current)) {
+			for (const child of current) stack.push(child);
+			continue;
+		}
+		if (typeof current.type === 'string') visit(current);
+		for (const key of Object.keys(current)) {
+			if (key === 'loc' || key === 'start' || key === 'end' || key === 'extra') continue;
+			const child = current[key];
+			if (child !== null && typeof child === 'object') stack.push(child);
+		}
+	}
+}
+
+/** The folder of one file: resolves a pattern/flags expression to its string, or NOT_FOLDABLE. */
+class Folder {
+	private readonly resolving = new Set<string>();
+	constructor(
+		private readonly inits: Map<string, Node | null>,
+		/** local name → the folder of the module it is imported from + its exported name. */
+		private readonly imports: Map<
+			string,
+			() => { folder: Folder; name: string } | null
+		> = new Map(),
+	) {}
+
+	fold(node: Node): Folded {
+		switch (node?.type) {
+			case 'StringLiteral':
+				return node.value;
+			case 'TemplateLiteral':
+				return this.foldTemplate(node.quasis, node.expressions, 'cooked');
+			case 'TaggedTemplateExpression':
+				return this.foldTagged(node);
+			case 'BinaryExpression':
+				return node.operator === '+' ? this.concat([node.left, node.right]) : NOT_FOLDABLE;
+			case 'Identifier':
+				return this.foldIdentifier(node.name);
+			case 'MemberExpression':
+				return this.foldMember(node);
+			case 'CallExpression':
+				return this.foldCall(node);
+			case 'TSAsExpression':
+			case 'TSSatisfiesExpression':
+			case 'TSNonNullExpression':
+				return this.fold(node.expression);
+			default:
+				return NOT_FOLDABLE;
+		}
+	}
+
+	private concat(parts: readonly Node[]): Folded {
+		let out = '';
+		for (const part of parts) {
+			const value = this.fold(part);
+			if (value === NOT_FOLDABLE) return NOT_FOLDABLE;
+			out += value;
+		}
+		return out;
+	}
+
+	private foldTemplate(quasis: Node[], expressions: Node[], form: 'cooked' | 'raw'): Folded {
+		let out = '';
+		for (let index = 0; index < quasis.length; index += 1) {
+			out += quasis[index].value[form];
+			if (index >= expressions.length) continue;
+			const value = this.fold(expressions[index]);
+			if (value === NOT_FOLDABLE) return NOT_FOLDABLE;
+			out += value;
+		}
+		return out;
+	}
+
+	private foldTagged(node: Node): Folded {
+		const tag = node.tag;
+		const isRaw =
+			tag?.type === 'MemberExpression' &&
+			tag.object?.name === 'String' &&
+			tag.property?.name === 'raw';
+		return isRaw
+			? this.foldTemplate(node.quasi.quasis, node.quasi.expressions, 'raw')
+			: NOT_FOLDABLE;
+	}
+
+	foldIdentifier(name: string): Folded {
+		const init = this.inits.get(name);
+		if (init === undefined) return this.foldImported(name);
+		if (init === null || this.resolving.has(name)) return NOT_FOLDABLE;
+		this.resolving.add(name);
+		try {
+			return this.fold(init);
+		} finally {
+			this.resolving.delete(name);
+		}
+	}
+
+	/** An identifier imported from a relative module: folded in THAT module. */
+	private foldImported(name: string): Folded {
+		const target = this.imports.get(name)?.();
+		return target == null ? NOT_FOLDABLE : target.folder.foldIdentifier(target.name);
+	}
+
+	/** `<const regex literal>.source` */
+	private foldMember(node: Node): Folded {
+		if (node.computed || node.property?.name !== 'source') return NOT_FOLDABLE;
+		if (node.object?.type === 'RegExpLiteral') return node.object.pattern;
+		if (node.object?.type !== 'Identifier') return NOT_FOLDABLE;
+		const init = this.inits.get(node.object.name);
+		return init?.type === 'RegExpLiteral' ? init.pattern : NOT_FOLDABLE;
+		// (an imported regex's .source is not followed: rare, and stays dynamic)
+	}
+
+	/** `String.fromCharCode(n)` and `[…].join(sep)`. */
+	private foldCall(node: Node): Folded {
+		const callee = node.callee;
+		if (callee?.type !== 'MemberExpression' || callee.computed) return NOT_FOLDABLE;
+		if (callee.object?.name === 'String' && callee.property?.name === 'fromCharCode') {
+			const codes = node.arguments.map((arg: Node) =>
+				arg.type === 'NumericLiteral' ? arg.value : NaN,
+			);
+			return codes.some(Number.isNaN) ? NOT_FOLDABLE : String.fromCharCode(...codes);
+		}
+		if (callee.property?.name === 'join' && callee.object?.type === 'ArrayExpression') {
+			return this.foldJoin(callee.object.elements, node.arguments[0]);
+		}
+		return NOT_FOLDABLE;
+	}
+
+	private foldJoin(elements: Node[], separatorNode: Node | undefined): Folded {
+		const separator = separatorNode === undefined ? ',' : this.fold(separatorNode);
+		if (separator === NOT_FOLDABLE) return NOT_FOLDABLE;
+		const parts: string[] = [];
+		for (const element of elements) {
+			const value = this.fold(element);
+			if (value === NOT_FOLDABLE) return NOT_FOLDABLE;
+			parts.push(value);
+		}
+		return parts.join(separator);
+	}
+}
+
+/** `new RegExp(…)` / `RegExp(…)` — the constructor call shapes. */
+function isRegExpConstruction(node: Node): boolean {
+	return (
+		(node.type === 'NewExpression' || node.type === 'CallExpression') &&
+		node.callee?.type === 'Identifier' &&
+		node.callee.name === 'RegExp'
+	);
+}
+
+/** Parsed module + folder per repo-relative file, shared across one census run. */
+class ModuleTable {
+	private readonly folders = new Map<string, Folder | null>();
+	constructor(private readonly repo: string) {}
+
+	folderOf(file: string): Folder | null {
+		if (this.folders.has(file)) return this.folders.get(file) ?? null;
+		this.folders.set(file, null); // cycle guard while building
+		let text: string;
+		try {
+			text = readFileSync(join(this.repo, file), 'utf8');
+		} catch {
+			return null;
+		}
+		const folder = this.buildFolder(file, parseModule(text));
+		this.folders.set(file, folder);
+		return folder;
+	}
+
+	buildFolder(file: string, program: Node): Folder {
+		return new Folder(constInitialisers(program), this.importsOf(file, program));
+	}
+
+	private importsOf(
+		file: string,
+		program: Node,
+	): Map<string, () => { folder: Folder; name: string } | null> {
+		const imports = new Map<string, () => { folder: Folder; name: string } | null>();
+		for (const statement of program.body) {
+			if (statement.type !== 'ImportDeclaration') continue;
+			const from = String(statement.source.value);
+			if (!from.startsWith('.')) continue;
+			const target = relative(this.repo, join(this.repo, dirname(file), from));
+			for (const specifier of statement.specifiers) {
+				if (specifier.type !== 'ImportSpecifier') continue;
+				const exported = specifier.imported.name ?? specifier.imported.value;
+				imports.set(specifier.local.name, () => {
+					const folder = this.folderOf(target);
+					return folder === null ? null : { folder, name: exported };
+				});
+			}
+		}
+		return imports;
+	}
+}
+
+function parseModule(text: string): Node {
+	return parse(text, { sourceType: 'module', plugins: ['typescript'], errorRecovery: true })
+		.program;
+}
+
+/** The census of ONE file (its constants folded, relative imports followed through `table`). */
+function censusOfFile(file: string, table: ModuleTable, text: string): RegexCensus {
+	const program = parseModule(text);
+	const folder = table.buildFolder(file, program);
+	const statics: StaticRegexSite[] = [];
+	const dynamics: DynamicRegexSite[] = [];
+	walk(program, (node) => {
+		const line = node.loc?.start.line ?? 0;
+		if (node.type === 'RegExpLiteral') {
+			statics.push({ file, line, source: node.pattern, flags: node.flags, kind: 'literal' });
+			return;
+		}
+		if (!isRegExpConstruction(node)) return;
+		const [patternNode, flagsNode] = node.arguments;
+		const source = patternNode === undefined ? '' : folder.fold(patternNode);
+		const flags = flagsNode === undefined ? '' : folder.fold(flagsNode);
+		if (source === NOT_FOLDABLE || flags === NOT_FOLDABLE) dynamics.push({ file, line });
+		else statics.push({ file, line, source, flags, kind: 'folded' });
+	});
+	// The walk is a stack (reverse order): report sites in source order.
+	statics.sort((a, b) => a.line - b.line);
+	dynamics.sort((a, b) => a.line - b.line);
+	return { statics, dynamics };
+}
+
+/** The census of one source text (controls / unit legs; relative imports resolve under `repo`). */
+export function censusOfSource(file: string, text: string, repo = process.cwd()): RegexCensus {
+	return censusOfFile(file, new ModuleTable(repo), text);
+}
+
+/** The census of the whole server tree, files in a stable order. */
+export function regexCensus(repo: string): RegexCensus {
+	const table = new ModuleTable(repo);
+	const statics: StaticRegexSite[] = [];
+	const dynamics: DynamicRegexSite[] = [];
+	const files = REGEX_SCAN_GLOBS.flatMap((glob) => [
+		...new Glob(glob).scanSync({ cwd: repo }),
+	]).sort();
+	for (const file of files) {
+		const one = censusOfFile(file, table, readFileSync(join(repo, file), 'utf8'));
+		statics.push(...one.statics);
+		dynamics.push(...one.dynamics);
+	}
+	return { statics, dynamics };
+}

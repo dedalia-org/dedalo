@@ -23,12 +23,17 @@ import type { InstallAnswers } from '../../install_plan.ts';
 import { hostRefuse } from '../refuse.ts';
 import { stackFileOf } from './layout.ts';
 
-/** A pinned image reference: `name:tag@sha256:<64 hex>`, the tag never `latest`. */
-export const PINNED_IMAGE = /^[^@\s:]+:(?!latest@)[^@\s:/]+@sha256:[0-9a-f]{64}$/;
+/**
+ * A pinned image reference: `name:tag@sha256:<64 hex>` (group 1: the tag). The
+ * tag is never `latest` — isPinnedImage's check; the retired `(?!latest@)`
+ * lookahead could not be proven by the W3 ReDoS lint's automaton checker.
+ */
+export const PINNED_IMAGE = /^[^@\s:]+:([^@\s:/]+)@sha256:[0-9a-f]{64}$/;
 
-/** Whether `image` is a pinned reference (PINNED_IMAGE). */
+/** Whether `image` is a pinned reference (PINNED_IMAGE, a tag other than `latest`). */
 export function isPinnedImage(image: string): boolean {
-	return PINNED_IMAGE.test(image);
+	const pinned = PINNED_IMAGE.exec(image);
+	return pinned !== null && pinned[1] !== 'latest';
 }
 
 /**

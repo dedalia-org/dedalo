@@ -22,6 +22,8 @@
  * No module-global mutable state: construct one provider and inject it.
  */
 
+import { trimEndChars } from '../../core/concepts/linear_text.ts';
+
 /** Default LOCAL joint image+text model id. */
 export const DEFAULT_MULTIMODAL_MODEL = 'clip-ViT-B-32';
 
@@ -171,7 +173,7 @@ export class SidecarMultimodalProvider extends BaseMultimodalProvider {
 			config.model ?? DEFAULT_MULTIMODAL_MODEL,
 			config.maxBatch ?? 16,
 		);
-		this.endpoint = config.endpoint.replace(/\/+$/, '');
+		this.endpoint = trimEndChars(config.endpoint, '/');
 		this.apiKey = config.apiKey;
 		this.timeoutMs = config.timeoutMs ?? 60000;
 		this.fetchImpl = config.fetchImpl ?? fetch;

@@ -1,0 +1,279 @@
+/**
+ * LINEAR REWRITES of regexes the ReDoS lint (redos_lint_tripwire) found
+ * super-linear — each new scanner is held to the RETIRED regex, verbatim, as
+ * its oracle on seeded random inputs over a hostile alphabet (the characters
+ * that drive the old backtracking plus the ones that end it), and to linear
+ * scaling on the input that made the old one quadratic (W3, the G2 class).
+ *
+ * A mutant that only gets the common case right (drops the interior-run case,
+ * the empty-body heading, the hyphens between two dots…) diverges from the
+ * oracle within a few hundred draws; 4000 per case keeps that certain.
+ */
+
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { passageLocator } from '../../src/ai/rag/llm_provider.ts';
+import {
+	trimChars,
+	trimEndChars,
+	trimEndRegexWhitespace,
+	trimLeadingZerosBeforeDigit,
+	trimStartChars,
+} from '../../src/core/concepts/linear_text.ts';
+import { dotsAbsorbHyphens } from '../../src/core/diffusion_bridge/published_files.ts';
+import { parseConnectedComponentsReport } from '../../src/core/media/region_split.ts';
+import { PHP_NUMERIC } from '../../src/core/section/record/value_shape.ts';
+import { withoutTrailingSeparator } from '../../src/diffusion/parsers/parser_helper.ts';
+import { phpTrim } from '../../src/diffusion/parsers/php_string.ts';
+import { assertLinear } from '../helpers/linear_timing.ts';
+
+const DRAWS = 4000;
+
+/** Deterministic PRNG (mulberry32): a red run replays. */
+function seeded(seed: number): () => number {
+	let state = seed >>> 0;
+	return () => {
+		state = (state + 0x6d2b79f5) >>> 0;
+		let t = state;
+		t = Math.imul(t ^ (t >>> 15), t | 1);
+		t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+		return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+	};
+}
+
+/** Random strings of length 0..maxLength over `alphabet` (array of code units / short strings). */
+function draws(alphabet: readonly string[], maxLength: number, seed: number): string[] {
+	const random = seeded(seed);
+	const out: string[] = [];
+	for (let draw = 0; draw < DRAWS; draw += 1) {
+		const length = Math.floor(random() * (maxLength + 1));
+		let text = '';
+		for (let index = 0; index < length; index += 1)
+			text += alphabet[Math.floor(random() * alphabet.length)];
+		out.push(text);
+	}
+	return out;
+}
+
+/** Every draw where `rewritten` and `oracle` disagree (first 5). */
+function disagreements(
+	inputs: readonly string[],
+	rewritten: (s: string) => unknown,
+	oracle: (s: string) => unknown,
+): string[] {
+	const bad: string[] = [];
+	for (const input of inputs) {
+		const got = JSON.stringify(rewritten(input));
+		const want = JSON.stringify(oracle(input));
+		if (got !== want && bad.length < 5)
+			bad.push(`${JSON.stringify(input)}: got ${got}, want ${want}`);
+	}
+	return bad;
+}
+
+const WS = [' ', '\t', '\n', '\r', '\u00a0', '\u2028', '\ufeff'];
+
+describe('linear_text helpers = the retired `X+$` regexes', () => {
+	test('trimEndChars / trimStartChars / trimChars', () => {
+		const inputs = draws(['/', '-', '.', 'a', '0', ' ', '\n', '\r'], 14, 1);
+		expect(
+			disagreements(
+				inputs,
+				(s) => trimEndChars(s, '/'),
+				(s) => s.replace(/\/+$/, ''),
+			),
+		).toEqual([]);
+		expect(
+			disagreements(
+				inputs,
+				(s) => trimEndChars(s, '\r\n'),
+				(s) => s.replace(/[\r\n]+$/, ''),
+			),
+		).toEqual([]);
+		expect(
+			disagreements(
+				inputs,
+				(s) => trimEndChars(s, '0'),
+				(s) => s.replace(/0+$/, ''),
+			),
+		).toEqual([]);
+		expect(
+			disagreements(
+				inputs,
+				(s) => trimStartChars(s, '-'),
+				(s) => s.replace(/^-+/, ''),
+			),
+		).toEqual([]);
+		expect(
+			disagreements(
+				inputs,
+				(s) => trimChars(s, '/'),
+				(s) => s.replace(/^\/+|\/+$/g, ''),
+			),
+		).toEqual([]);
+		expect(
+			disagreements(
+				inputs,
+				(s) => trimChars(s, '-.'),
+				(s) => s.replace(/^[-.]+|[-.]+$/g, ''),
+			),
+		).toEqual([]);
+	});
+
+	test('trimEndRegexWhitespace = replace(/\\s+$/, "")', () => {
+		const inputs = draws([...WS, 'a', '\u200b'], 12, 2);
+		expect(disagreements(inputs, trimEndRegexWhitespace, (s) => s.replace(/\s+$/, ''))).toEqual([]);
+	});
+
+	test('trimLeadingZerosBeforeDigit = replace(/^0+(?=\\d)/, "")', () => {
+		const inputs = draws(['0', '1', 'a', '.'], 8, 11);
+		expect(
+			disagreements(inputs, trimLeadingZerosBeforeDigit, (s) => s.replace(/^0+(?=\d)/, '')),
+		).toEqual([]);
+	});
+
+	test('linear on the interior run that made `X+$` quadratic', () => {
+		// The old regex: quadratic on `'/' × n + 'a'`; the scan from the end is O(1) there,
+		// so time the case it does walk — an all-run value.
+		const regexCost = assertLinear(
+			'trimEndChars',
+			(n) => `${'/'.repeat(n)}a`,
+			(s) => trimEndChars(s, '/'),
+			20_000,
+		);
+		expect(regexCost.largeMs).toBeLessThan(50);
+		assertLinear(
+			'trimEndChars all-run',
+			(n) => '/'.repeat(n),
+			(s) => trimEndChars(s, '/'),
+			20_000,
+		);
+		assertLinear(
+			'trimChars',
+			(n) => `a${'-'.repeat(n)}a`,
+			(s) => trimChars(s, '-'),
+			20_000,
+		);
+	});
+});
+
+describe('bespoke rewrites = their retired regex', () => {
+	test('phpTrim', () => {
+		const inputs = draws([' ', '\t', '\n', '\r', '\0', '\x0B', '\u00a0', 'a'], 12, 3);
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: the retired oracle, verbatim.
+		const retired = /^[ \t\n\r\0\x0B]+|[ \t\n\r\0\x0B]+$/g;
+		expect(disagreements(inputs, phpTrim, (s) => s.replace(retired, ''))).toEqual([]);
+	});
+
+	test('passageLocator', () => {
+		const random = seeded(4);
+		const bad: string[] = [];
+		for (const tipo of draws(['-', 'a', '1'], 6, 5)) {
+			const sectionId = Math.floor(random() * 3) - 1;
+			const got = passageLocator({ sectionTipo: tipo, sectionId });
+			const want = `${tipo}-${sectionId}`.replace(/^-+|-+$/g, '');
+			if (got !== want) bad.push(`${tipo}/${sectionId}: ${got} ≠ ${want}`);
+		}
+		expect(bad).toEqual([]);
+	});
+
+	test('dotsAbsorbHyphens = replace(/-*\\.-*/g, ".")', () => {
+		const inputs = draws(['-', '.', 'a'], 14, 6);
+		expect(disagreements(inputs, dotsAbsorbHyphens, (s) => s.replace(/-*\.-*/g, '.'))).toEqual([]);
+		assertLinear('dotsAbsorbHyphens', (n) => `${'-'.repeat(n)}a`, dotsAbsorbHyphens, 20_000);
+	});
+
+	test('withoutTrailingSeparator = replace(/\\s*[,\\-/|]\\s*$/, "")', () => {
+		const inputs = draws([...WS, ',', '-', '/', '|', 'a'], 12, 7);
+		expect(
+			disagreements(inputs, withoutTrailingSeparator, (s) => s.replace(/\s*[,\-/|]\s*$/, '')),
+		).toEqual([]);
+		assertLinear(
+			'withoutTrailingSeparator',
+			(n) => `a${' '.repeat(n)},${' '.repeat(n)}`,
+			withoutTrailingSeparator,
+			20_000,
+		);
+	});
+
+	test('PHP_NUMERIC accepts exactly the retired language, linearly', () => {
+		const retired = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+		const inputs = draws(['1', '0', '.', 'e', 'E', '+', '-', 'x'], 10, 8);
+		expect(
+			disagreements(
+				inputs,
+				(s) => retired.exec(s)?.slice(),
+				(s) => PHP_NUMERIC.exec(s)?.slice(),
+			),
+		).toEqual([]);
+		assertLinear(
+			'PHP_NUMERIC',
+			(n) => `${'1'.repeat(n)}x`,
+			(s) => PHP_NUMERIC.test(s),
+			5_000,
+		);
+	});
+
+	test('parseConnectedComponentsReport: same regions as the unanchored line regex, linearly', () => {
+		const retired = /(\d+)x(\d+)\+(\d+)\+(\d+)\s+[\d.,-]+\s+(\d+)\s+gray\((\d+)\)/;
+		const oracle = (report: string) => {
+			const out: number[][] = [];
+			for (const line of report.split('\n')) {
+				const match = retired.exec(line);
+				if (match === null || Number(match[6]) !== 255) continue;
+				out.push(match.slice(1, 6).map(Number));
+			}
+			return out;
+		};
+		const random = seeded(9);
+		const pieces = ['1', '12', 'x', '+', ' ', '3.5,', 'gray(255)', 'gray(0)', 'a', ':', '\n'];
+		const bad: string[] = [];
+		for (let draw = 0; draw < DRAWS; draw += 1) {
+			let report = '';
+			const length = Math.floor(random() * 24);
+			for (let index = 0; index < length; index += 1)
+				report += pieces[Math.floor(random() * pieces.length)];
+			const got = parseConnectedComponentsReport(report, 0).map((r) => [
+				r.width,
+				r.height,
+				r.x,
+				r.y,
+				r.area,
+			]);
+			if (JSON.stringify(got) !== JSON.stringify(oracle(report)) && bad.length < 5)
+				bad.push(JSON.stringify(report));
+		}
+		expect(bad).toEqual([]);
+		assertLinear(
+			'parseConnectedComponentsReport',
+			(n) => '1'.repeat(n),
+			(s) => parseConnectedComponentsReport(s, 0),
+			5_000,
+		);
+	});
+
+	test('ffmpeg encoder-list pattern: same encoders as the retired `^\\s*` form', () => {
+		const retired = /^\s*A[A-Z.]{5}\s+(\S+)/gm;
+		const current = /^[^\S\n\r\u2028\u2029]*A[A-Z.]{5}\s+(\S+)/gm; // src/core/media/engine/ffmpeg.ts probeAudioCodec
+		// probeAudioCodec is private (it spawns ffmpeg): the gate pins the pattern IN the source.
+		expect(
+			readFileSync(new URL('../../src/core/media/engine/ffmpeg.ts', import.meta.url), 'utf8'),
+		).toContain(`/${current.source}/gm`);
+		const names = (pattern: RegExp, text: string) =>
+			[...text.matchAll(pattern)].map((match) => match[1]);
+		const inputs = draws([' ', '\n', '\r', 'A', 'B', '.', 'aac', '\t'], 20, 10);
+		expect(
+			disagreements(
+				inputs,
+				(s) => names(current, s),
+				(s) => names(retired, s),
+			),
+		).toEqual([]);
+		assertLinear(
+			'ffmpeg encoders',
+			(n) => '\n'.repeat(n),
+			(s) => names(current, s),
+			20_000,
+		);
+	});
+});

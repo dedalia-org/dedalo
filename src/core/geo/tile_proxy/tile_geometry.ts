@@ -33,6 +33,7 @@
  * servers read `1e-7` as a different parameter.
  */
 
+import { trimEndChars } from '../../concepts/linear_text.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { type Checked, fail, pass } from '../checked.ts';
 import type { WmsCrs, WmsVersion } from '../map_source.ts';
@@ -138,7 +139,7 @@ export function plainDecimal(value: number): string {
 		});
 	}
 	const fixed = value.toFixed(DECIMALS);
-	const trimmed = fixed.includes('.') ? fixed.replace(/0+$/, '').replace(/\.$/, '') : fixed;
+	const trimmed = fixed.includes('.') ? trimEndChars(fixed, '0').replace(/\.$/, '') : fixed;
 	return trimmed === '-0' ? '0' : trimmed;
 }
 

@@ -68,6 +68,7 @@ import { hostname } from 'node:os';
 import { resolve, sep } from 'node:path';
 import { config } from '../../../config/config.ts';
 import { readString } from '../../../config/readers.ts';
+import { trimChars } from '../../concepts/linear_text.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { MEDIA_DIR_MODE } from '../../install/media_tree.ts';
 import { sniffAndValidate } from '../engine/mime.ts';
@@ -1581,6 +1582,6 @@ export function claimKeyedWebImage(
 /** `<image folder>/<DEDALO_IMAGE_WEB_FOLDER>`, media-root-relative and sanitized. */
 export function webImageRelDir(): string {
 	return [config.media.image.folder, readString('DEDALO_IMAGE_WEB_FOLDER')]
-		.map((folder) => sanitizeSegment(folder.replace(/^\/+|\/+$/g, '')))
+		.map((folder) => sanitizeSegment(trimChars(folder, '/')))
 		.join('/');
 }

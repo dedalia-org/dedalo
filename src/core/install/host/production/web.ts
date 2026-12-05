@@ -68,7 +68,7 @@ import {
 	renderApacheCatchAll,
 	renderNginxCatchAll,
 } from '../web/catch_all.ts';
-import { nginxSites } from '../web/clash.ts';
+import { APACHE_MODULE_LINE, nginxSites } from '../web/clash.ts';
 import {
 	mapConfigHash,
 	mapInclude,
@@ -484,7 +484,7 @@ async function assertApacheModules(ctx: HostCtx): Promise<void> {
 			`listing Apache's modules failed (\`${query.argv.join(' ')}\`, exit ${result.exitCode}) — fix the Apache configuration, then run the installer with --resume`,
 		);
 	}
-	const loaded = [...result.stdout.matchAll(/^\s*(\w+)_module/gm)].map((m) => m[1] as string);
+	const loaded = [...result.stdout.matchAll(APACHE_MODULE_LINE)].map((m) => m[1] as string);
 	const missing = missingApacheModules(loaded);
 	if (missing.length > 0) {
 		hostRefuse(

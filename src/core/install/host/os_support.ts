@@ -21,6 +21,7 @@
  */
 
 import { debianTesseractPackage, rhelTesseractPackage } from '../../media/engine/ocr_langs.ts';
+import { lineTerminatorFrom } from '../text_scan.ts';
 import { hostRefuse } from './refuse.ts';
 
 /** os-release(5) values this module reads. */
@@ -30,10 +31,22 @@ export interface OsRelease {
 	readonly prettyName: string;
 }
 
+/**
+ * `/^(["']).*\1$/` without the backreference (W3 ReDoS lint: the automaton
+ * checker cannot prove one): the same quote opens and closes, and the inside is
+ * one line (`.` reads no line terminator). Needs `value.length >= 2`, as the
+ * caller checks.
+ */
+export function isQuotedValue(value: string): boolean {
+	const quote = value.charAt(0);
+	if ((quote !== '"' && quote !== "'") || !value.endsWith(quote)) return false;
+	return lineTerminatorFrom(value.slice(1, -1), 0) === -1;
+}
+
 /** shell-like quoting of one os-release value. */
 function unquote(raw: string): string {
 	const value = raw.trim();
-	const quoted = value.length >= 2 && /^(["']).*\1$/.test(value);
+	const quoted = value.length >= 2 && isQuotedValue(value);
 	return quoted ? value.slice(1, -1).replace(/\\([\\"$`])/g, '$1') : value;
 }
 

@@ -514,7 +514,9 @@ async function probeAudioCodec(binary: string): Promise<string | null> {
 		const result = await runBinary([binary, '-hide_banner', '-encoders'], { nice: false });
 		if (!result.ok) return null;
 		const audioEncoders = new Set<string>();
-		for (const match of result.stdout.matchAll(/^\s*A[A-Z.]{5}\s+(\S+)/gm)) {
+		// Leading run = blanks of ONE line: `^\s*` under `m` also spans line breaks, so a
+		// blank-line run was rescanned from every line start: O(run²) (W3 ReDoS lint).
+		for (const match of result.stdout.matchAll(/^[^\S\n\r\u2028\u2029]*A[A-Z.]{5}\s+(\S+)/gm)) {
 			audioEncoders.add(match[1] as string);
 		}
 		if (audioEncoders.size === 0) return null; // not an encoder list: inconclusive

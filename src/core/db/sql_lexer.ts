@@ -23,6 +23,8 @@
  * statement executes NOW.
  */
 
+import { isRegexWhitespace } from '../concepts/linear_text.ts';
+
 /** How a `"…"` quoted identifier is rendered in the stripped text. */
 export type QuotedIdentifierMode =
 	/** `""` — nothing of the name survives (keyword rules must not see it). */
@@ -264,14 +266,75 @@ function skipWhitespace(text: string, from: number): number {
 export const DO_BLOCK = /^DO\b/i;
 
 /**
- * A session SET/RESET/DISCARD inside a DO body, read on the RAW statement:
+ * The words that make a `SET` transaction-scoped (`SET LOCAL`, `SET TRANSACTION`,
+ * `SET CONSTRAINTS` die with the transaction). Read on a short window after the
+ * SET's whitespace run — the window covers the longest word + one character, so
+ * the closing `\b` sees the same neighbour it would in the whole text.
+ */
+const TRANSACTION_SCOPED_SET_WORD = /^(?:LOCAL|TRANSACTION|CONSTRAINTS)\b/i;
+const TRANSACTION_SCOPED_SET_WINDOW = 'CONSTRAINTS'.length + 1;
+
+/**
+ * Whether `text` at `index` (just past a `SET`) holds ≥1 whitespace and then a
+ * TRANSACTION_SCOPED_SET_WORD — the retired lookahead
+ * `(?!\s+(?:LOCAL|TRANSACTION|CONSTRAINTS)\b)`, as a scan that reads the
+ * whitespace run once (W3 ReDoS lint: the automaton checker cannot prove a
+ * lookaround, so the rule is a proven regex plus this plain check).
+ */
+function isTransactionScopedSetTail(text: string, index: number): boolean {
+	let cursor = index;
+	while (cursor < text.length && isRegexWhitespace(text.charAt(cursor))) cursor += 1;
+	if (cursor === index) return false;
+	return TRANSACTION_SCOPED_SET_WORD.test(
+		text.slice(cursor, cursor + TRANSACTION_SCOPED_SET_WINDOW),
+	);
+}
+
+/** A statement-leading SET/RESET/DISCARD (the SET still to be told session vs transaction). */
+const SESSION_STATE_LEAD = /^(SET|RESET|DISCARD)\b/i;
+
+/**
+ * Whether a STRIPPED statement is a session-level SET/RESET/DISCARD — the retired
+ * `/^(SET(?!\s+(LOCAL|TRANSACTION|CONSTRAINTS)\b)|RESET|DISCARD)\b/i`, shared by
+ * db/postgres.ts (the pool's session-state refusal) and update/catalog.ts (the
+ * descriptor validator). Linked, never copied.
+ */
+export function isSessionStateStatement(lead: string): boolean {
+	const head = SESSION_STATE_LEAD.exec(lead);
+	if (head === null) return false;
+	return !(head[0].length === 'SET'.length && isTransactionScopedSetTail(lead, head[0].length));
+}
+
+/**
+ * A SET/RESET/DISCARD inside a DO body, read on the RAW statement:
  * statement-leading (after `;`, the body's opening `$…$`, BEGIN/THEN/ELSE/LOOP)
  * or the first word of a string handed to EXECUTE (`EXECUTE 'SET …'`,
  * `EXECUTE format('RESET …')`). `UPDATE t SET …` / `ALTER … SET DEFAULT` never
- * match: an identifier or keyword other than these precedes their SET.
+ * match: an identifier or keyword other than these precedes their SET. Whether
+ * a SET is session-level is isTransactionScopedSetTail's call.
  */
-export const BODY_SESSION_STATE =
-	/(?:^|[;'$(]|\b(?:BEGIN|THEN|ELSE|LOOP|EXECUTE)\b)\s*(?:SET(?!\s+(?:LOCAL|TRANSACTION|CONSTRAINTS)\b)|RESET|DISCARD)\b/i;
+const BODY_STATE_WORD =
+	/(?:^|[;'$(]|\b(?:BEGIN|THEN|ELSE|LOOP|EXECUTE)\b)\s*(SET|RESET|DISCARD)\b/gi;
+
+/**
+ * Whether a DO body (RAW) issues a session SET/RESET/DISCARD — the retired
+ * BODY_SESSION_STATE lookahead regex. Every start position is tried (a refused
+ * candidate restarts the scan one past its own start), exactly as the
+ * unanchored regex did; each start is matched at most once, so the scan stays
+ * linear.
+ */
+export function bodyHoldsSessionStatement(raw: string): boolean {
+	const scan = BODY_STATE_WORD;
+	scan.lastIndex = 0;
+	for (let hit = scan.exec(raw); hit !== null; hit = scan.exec(raw)) {
+		const wordEnd = hit.index + hit[0].length;
+		if ((hit[1] ?? '').length !== 'SET'.length || !isTransactionScopedSetTail(raw, wordEnd))
+			return true;
+		scan.lastIndex = hit.index + 1;
+	}
+	scan.lastIndex = 0;
+	return false;
+}
 
 /** A `set_config(` call as written (a quoted `"set_config"(` included). */
 const RAW_SET_CONFIG_CALL = /\bset_config"?\s*\(/gi;
@@ -346,13 +409,13 @@ function literalContent(raw: string, from: number, next: number): string | null 
 
 /**
  * Whether a DO statement's body (read RAW, `raw` = the statement as written)
- * holds session state: a session SET/RESET/DISCARD (BODY_SESSION_STATE), or a
+ * holds session state: a session SET/RESET/DISCARD (bodyHoldsSessionStatement), or a
  * `set_config` that is not provably transaction-local — one whose third argument
  * is not a literal `true`, or one the body hides in a string of its own
  * (`EXECUTE 'SELECT set_config(…)'`: counted raw, invisible stripped).
  */
 export function doBodyHoldsSessionState(raw: string): boolean {
-	if (BODY_SESSION_STATE.test(raw)) return true;
+	if (bodyHoldsSessionStatement(raw)) return true;
 	return statementLiterals(raw).some(bodyHoldsSessionSetConfig);
 }
 

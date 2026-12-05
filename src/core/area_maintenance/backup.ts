@@ -1572,7 +1572,20 @@ async function runPgRestore(
  * reader's own corruption messages (pg_backup_archiver.c / pg_backup_custom.c).
  */
 const ARCHIVE_DAMAGE =
-	/could not read from input file: end of file|unexpected end of file|did not find magic string|unsupported version \((?!1\.)\d+\.\d+\)|could not find block ID|possibly corrupt|unrecognized data block type|found unexpected block ID|does not appear to be a valid archive|input file is too short|unrecognized file format|could not (?:un|de)compress data/i;
+	/could not read from input file: end of file|unexpected end of file|did not find magic string|could not find block ID|possibly corrupt|unrecognized data block type|found unexpected block ID|does not appear to be a valid archive|input file is too short|unrecognized file format|could not (?:un|de)compress data/i;
+/** `unsupported version (<major>.<minor>)` — damage unless the major is exactly 1 (see isArchiveDamage). */
+const UNSUPPORTED_VERSION = /unsupported version \((\d+)\.\d+\)/gi;
+
+/**
+ * ARCHIVE_DAMAGE, or an `unsupported version (<major>.<minor>)` whose major is
+ * not exactly `1` — the retired `\((?!1\.)\d+\.\d+\)` lookahead (the W3
+ * ReDoS lint's checker cannot prove one) as a proven regex plus a plain check
+ * of every occurrence (the digit run is the whole major: `.` is no digit).
+ */
+export function isArchiveDamage(detail: string): boolean {
+	if (ARCHIVE_DAMAGE.test(detail)) return true;
+	return [...detail.matchAll(UNSUPPORTED_VERSION)].some((version) => version[1] !== '1');
+}
 
 /**
  * Failures that are about THIS HOST, never the bytes: the backup storage failed
@@ -1580,8 +1593,24 @@ const ARCHIVE_DAMAGE =
  * be opened, or this pg_restore is older than the archive's format (a real
  * archive's format major is always 1). Never a disproof.
  */
-const HOST_BOUND_FAILURE =
-	/could not open input file|could not read from input file: (?!end of file)|unsupported version \(1\.\d+\)/i;
+const HOST_BOUND_FAILURE = /could not open input file|unsupported version \(1\.\d+\)/i;
+/** `could not read from input file: ` — host-bound unless `end of file` follows (see isHostBoundFailure). */
+const INPUT_READ_FAILURE = /could not read from input file: /gi;
+const END_OF_FILE = /^end of file/i;
+
+/**
+ * HOST_BOUND_FAILURE, or a `could not read from input file: ` NOT followed by
+ * `end of file` — the retired `(?!end of file)` lookahead (the W3 ReDoS lint's
+ * checker cannot prove one) as a proven regex plus a check of the 11
+ * characters after each occurrence.
+ */
+export function isHostBoundFailure(detail: string): boolean {
+	if (HOST_BOUND_FAILURE.test(detail)) return true;
+	return [...detail.matchAll(INPUT_READ_FAILURE)].some((failure) => {
+		const after = failure.index + failure[0].length;
+		return !END_OF_FILE.test(detail.slice(after, after + 'end of file'.length));
+	});
+}
 
 /** One pg_restore stage, classified: what the read says about the BYTES. */
 interface StageOutcome {
@@ -1593,8 +1622,8 @@ function classifyRead(run: PgRestoreOutcome): StageOutcome {
 	if (run.timedOut) return { kind: 'timed_out', detail: run.detail };
 	if (run.ok) return { kind: 'passed', detail: '' };
 	if (run.signaled) return { kind: 'read_failed', detail: run.detail };
-	if (HOST_BOUND_FAILURE.test(run.detail)) return { kind: 'read_failed', detail: run.detail };
-	if (ARCHIVE_DAMAGE.test(run.detail)) return { kind: 'damaged', detail: run.detail };
+	if (isHostBoundFailure(run.detail)) return { kind: 'read_failed', detail: run.detail };
+	if (isArchiveDamage(run.detail)) return { kind: 'damaged', detail: run.detail };
 	return { kind: 'unrecognized', detail: run.detail };
 }
 

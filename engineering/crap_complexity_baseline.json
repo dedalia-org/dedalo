@@ -4,8 +4,8 @@
 	"cap": 6,
 	"root": "src/core",
 	"summary": {
-		"files": 1007,
-		"functions": 18710,
+		"files": 1010,
+		"functions": 18864,
 		"functionsOverCap": 622,
 		"filesOverCap": 246
 	},
@@ -490,7 +490,7 @@
 		"src/core/resolve/security_access_datalist.ts": 20,
 		"src/core/resolve/structure_context.ts": 78,
 		"src/core/resolve/tm_filter.ts": 18,
-		"src/core/resolve/truncate_html.ts": 36,
+		"src/core/resolve/truncate_html.ts": 35,
 		"src/core/search/bare_count.ts": 7,
 		"src/core/search/builders/builder_date.ts": 18,
 		"src/core/search/builders/builder_iri.ts": 20,

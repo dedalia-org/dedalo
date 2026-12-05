@@ -77,16 +77,74 @@ function sparseDate(
 	return date.year === undefined ? null : date;
 }
 
+/** A digit slot of {@link scanDateTimeOriginal}; every other slot is a set of separator chars. */
+const DIGITS = 'digits';
+
+/** The slots after the year, in pattern order: separators are optional single chars. */
+const DATE_TIME_ORIGINAL_SLOTS = [
+	'-:/.',
+	DIGITS,
+	'-:/.',
+	DIGITS,
+	' ',
+	DIGITS,
+	':',
+	DIGITS,
+	':',
+	DIGITS,
+] as const;
+
+/** End of the ASCII digit run of `text` starting at `from`. */
+function digitRunEnd(text: string, from: number): number {
+	let index = from;
+	while (index < text.length && text.charAt(index) >= '0' && text.charAt(index) <= '9') index += 1;
+	return index;
+}
+
+/**
+ * The six captures of the retired PHP-ported
+ * `^(-?[0-9]+)[-:/.]?([0-9]+)?[-:/.]?([0-9]+)? ?([0-9]+)?:?([0-9]+)?:?([0-9]+)?$`
+ * (undefined = group skipped), or null — one left-to-right walk (W3 ReDoS
+ * lint, G2 class: the optional separators let a digit run split between up to
+ * six groups, and the `$` failure retried every split — polynomial).
+ *
+ * Greedy is exact here: every slot after the year is optional, so a digit run
+ * taken whole and a separator taken at its EARLIEST fitting slot always leave
+ * a superset of the remaining slots — the regex's first (greedy) path is the
+ * only one that can succeed.
+ */
+export function scanDateTimeOriginal(text: string): Array<string | undefined> | null {
+	const yearDigits = text.startsWith('-') ? 1 : 0;
+	let at = digitRunEnd(text, yearDigits);
+	if (at === yearDigits) return null;
+	const groups: Array<string | undefined> = [text.slice(0, at)];
+	for (const slot of DATE_TIME_ORIGINAL_SLOTS) at = consumeDateSlot(text, at, slot, groups);
+	return at === text.length ? groups : null;
+}
+
+/** One slot of {@link scanDateTimeOriginal} at `at`: the new position (a digit slot pushes its capture). */
+function consumeDateSlot(
+	text: string,
+	at: number,
+	slot: string,
+	groups: Array<string | undefined>,
+): number {
+	if (slot === DIGITS) {
+		const end = digitRunEnd(text, at);
+		groups.push(end > at ? text.slice(at, end) : undefined);
+		return end;
+	}
+	return at < text.length && slot.includes(text.charAt(at)) ? at + 1 : at;
+}
+
 /**
  * PHP ImageMagick::get_date_time_original EXIF regex (:968) over the
  * `%[EXIF:DateTimeOriginal]` output ('2011:05:12 10:30:00').
  */
 export function parseIdentifyDateTimeOriginal(raw: string): DdDate | null {
-	const match =
-		/^(-?[0-9]+)[-:/.]?([0-9]+)?[-:/.]?([0-9]+)? ?([0-9]+)?:?([0-9]+)?:?([0-9]+)?$/.exec(
-			raw.trim(),
-		);
-	if (match === null) return null;
+	const groups = scanDateTimeOriginal(raw.trim());
+	if (groups === null) return null;
+	const match = [raw, ...groups];
 	return sparseDate(
 		{
 			year: match[1],

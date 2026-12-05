@@ -76,6 +76,7 @@ import {
 	type Sibling,
 	siblingRefusals,
 } from '../../../publication/host_agent/src/provision/siblings.ts';
+import { trimChars, trimEndChars } from '../concepts/linear_text.ts';
 import {
 	JsonFileError,
 	readPrivateJsonTextSync,
@@ -741,10 +742,9 @@ const PROPOSED_INSTANCE_PREFIX = 'site_';
  * proposeDraft refuses that, it never proposes empty names.
  */
 export function instanceFromDomain(domain: string): string {
-	const spelled = domain
-		.toLowerCase()
-		.replace(/[^a-z0-9]+/g, '_')
-		.replace(/^_+|_+$/g, '');
+	const underscored = domain.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+	// Edge `_` runs trimmed linearly (W3 ReDoS lint: `_+$` was quadratic on a long interior run).
+	const spelled = trimChars(underscored, '_');
 	if (spelled === '') return '';
 	const instance = shortenedInstance(letterLed(spelled), domain);
 	return INSTANCE_PATTERN.test(instance) && HOST_NAME.test(instance) ? instance : '';
@@ -761,7 +761,7 @@ function letterLed(spelled: string): string {
 function shortenedInstance(instance: string, domain: string): string {
 	if (instance.length <= PROPOSED_INSTANCE_MAX) return instance;
 	const digest = createHash('sha256').update(domain.toLowerCase()).digest('hex').slice(0, 6);
-	const head = instance.slice(0, PROPOSED_INSTANCE_MAX - digest.length - 1).replace(/_+$/, '');
+	const head = trimEndChars(instance.slice(0, PROPOSED_INSTANCE_MAX - digest.length - 1), '_');
 	return `${head}_${digest}`;
 }
 

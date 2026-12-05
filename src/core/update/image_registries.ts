@@ -82,7 +82,19 @@ const ENTRY_KEYS = ['id', 'label', 'role', 'repository', 'provisioned', 'reason'
  * whatever the repository owner created (Docker Hub's are DOCKERHUB_USERNAME /
  * DOCKERHUB_TOKEN); the workflow binds each to an env key of the same name.
  */
-const SECRET_NAME_RE = /^(?!GITHUB_)[A-Z][A-Z0-9_]*$/;
+const SECRET_NAME_SHAPE = /^[A-Z][A-Z0-9_]*$/;
+/** The secret namespace GitHub reserves. */
+const RESERVED_SECRET_PREFIX = 'GITHUB_';
+/** The grammar as the refusal states it (the shape, and not the GITHUB_ namespace). */
+const SECRET_NAME_GRAMMAR = '^(?!GITHUB_)[A-Z][A-Z0-9_]*$';
+
+/**
+ * SECRET_NAME_GRAMMAR as a proven regex plus a prefix check — the retired
+ * `(?!GITHUB_)` lookahead could not be proven by the W3 ReDoS lint's checker.
+ */
+export function isSecretName(value: string): boolean {
+	return SECRET_NAME_SHAPE.test(value) && !value.startsWith(RESERVED_SECRET_PREFIX);
+}
 const ID_RE = /^[a-z][a-z0-9]*(?:[_-][a-z0-9]+)*$/;
 const WORKFLOW_IN_IDENTITY = '/\\.github/workflows/image-release\\.yml@';
 
@@ -243,8 +255,8 @@ function authProblems(where: string, entry: Record<string, unknown>): string[] {
 	return [
 		...unknownKeys(`${where}.auth`, auth, ['kind', 'username_secret', 'password_secret']),
 		...['username_secret', 'password_secret']
-			.filter((key) => typeof auth[key] !== 'string' || !SECRET_NAME_RE.test(auth[key] as string))
-			.map((key) => `${where}.auth.${key}: must match ${SECRET_NAME_RE.source}`),
+			.filter((key) => typeof auth[key] !== 'string' || !isSecretName(auth[key] as string))
+			.map((key) => `${where}.auth.${key}: must match ${SECRET_NAME_GRAMMAR}`),
 	];
 }
 

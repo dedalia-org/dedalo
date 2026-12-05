@@ -13,6 +13,7 @@
  * render). Usage is discovered from the response, never hard-coded.
  */
 
+import { trimChars } from '../../core/concepts/linear_text.ts';
 import { DedaloError } from '../../core/errors/index.ts';
 
 /** One grounding passage handed to the LLM (provenance + the text to cite). */
@@ -75,7 +76,7 @@ export interface LlmProvider {
 export function passageLocator(p: { sectionTipo: string; sectionId: number }): string {
 	const st = (p.sectionTipo ?? '').toString();
 	const sid = p.sectionId ?? 0;
-	return `${st}-${sid}`.replace(/^-+|-+$/g, '');
+	return trimChars(`${st}-${sid}`, '-'); // linear (W3 ReDoS lint)
 }
 
 // ──────────────────────────────── HTTP provider ─────────────────────────────

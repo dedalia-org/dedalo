@@ -57,10 +57,16 @@ const REGISTRY_DIR = `${INSTALL_STATE_ROOT}/instances`;
 
 /** One `Key=value` of a unit text (the LAST assignment wins, as systemd reads it). */
 export function unitValue(text: string, key: string): string | null {
-	const values = [...text.matchAll(new RegExp(`^\\s*${key}=(.*)$`, 'gm'))].map((m) =>
-		(m[1] as string).trim(),
-	);
-	const last = values.at(-1);
+	// Line by line instead of the retired `new RegExp(`^\\s*${key}=(.*)$`, 'gm')`: the
+	// key was spliced in at runtime (the W3 ReDoS lint cannot check that), and its
+	// multiline `^\s*` re-read blank runs from every line start. A line is what `.`
+	// reads (split at every terminator); `trimStart` drops exactly the `\s` run.
+	const assignment = `${key}=`;
+	let last: string | undefined;
+	for (const line of text.split(/[\n\r\u2028\u2029]/)) {
+		const content = line.trimStart();
+		if (content.startsWith(assignment)) last = content.slice(assignment.length).trim();
+	}
 	return last === undefined || last === '' ? null : last;
 }
 

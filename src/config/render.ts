@@ -68,11 +68,62 @@ function templateValue(entry: CatalogEntry): string {
 // install/sample.env
 // ---------------------------------------------------------------------------
 
+/** A Markdown link `[text](target)` whose `[` is at `open`: its end and text, or null. */
+interface MarkdownLink {
+	text: string;
+	end: number;
+}
+
+/**
+ * `text.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')` in one pass (W3 ReDoS lint:
+ * the regex re-scanned the rest of the text from every `[` with no link after
+ * it). A link is a `[`, its text up to the FIRST `]` (≥ 1 character), then `(`
+ * and a target up to the first `)` (≥ 1 character). The next `]` / `)` are
+ * remembered while still ahead, so each character is read O(1) times.
+ */
+export function markdownLinksToText(text: string): string {
+	const linkAt = markdownLinkFinder(text);
+	let plainText = '';
+	let copied = 0;
+	for (let open = text.indexOf('['); open !== -1; ) {
+		const link = linkAt(open);
+		if (link !== null) {
+			plainText += text.slice(copied, open) + link.text;
+			copied = link.end;
+		}
+		open = text.indexOf('[', link === null ? open + 1 : link.end);
+	}
+	return plainText + text.slice(copied);
+}
+
+/** A link reader over `text` for non-decreasing `[` positions (see markdownLinksToText). */
+function markdownLinkFinder(text: string): (open: number) => MarkdownLink | null {
+	const nextClose = memoIndexOf(text, ']');
+	const nextParen = memoIndexOf(text, ')');
+	return (open) => {
+		const close = nextClose(open + 1);
+		if (close <= open + 1 || text.charAt(close + 1) !== '(') return null;
+		const paren = nextParen(close + 2);
+		return paren > close + 2 ? { text: text.slice(open + 1, close), end: paren + 1 } : null;
+	};
+}
+
+/** `text.indexOf(char, from)` for non-decreasing `from`, re-searching only once the last hit is behind. */
+function memoIndexOf(text: string, char: string): (from: number) => number {
+	let searchedFrom = Number.POSITIVE_INFINITY;
+	let found = -1;
+	return (from) => {
+		if (from >= searchedFrom && (found === -1 || from <= found)) return found;
+		found = text.indexOf(char, from);
+		searchedFrom = from;
+		return found;
+	};
+}
+
 /** Markdown → plain text, on ONE line (links to their text, no emphasis marks). */
 function plain(text: string): string {
 	return (
-		text
-			.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1') // links → their text
+		markdownLinksToText(text) // links → their text
 			// Backticks and asterisks are markup here; `_` is NOT — stripping it turned every
 			// key named in prose into DEDALOSMTPUSER. No catalog doc uses _emphasis_.
 			.replace(/[`*]/g, '')

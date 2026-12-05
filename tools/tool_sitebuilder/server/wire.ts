@@ -36,6 +36,7 @@
 
 import type { TurnErrorReason } from '../../../publication/site_builder/src/drivers/turn_errors.ts';
 import type { DaemonReason } from '../../../publication/site_builder/src/errors.ts';
+import { trimEndChars } from '../../../src/core/concepts/linear_text.ts';
 import { DedaloError, type ErrorCode, toErrorBody } from '../../../src/core/errors/index.ts';
 
 /** The daemon's problem+json shape (only the fields we read). */
@@ -375,7 +376,7 @@ export function relaySessionFrames(
 				}
 				if (chunk.done) {
 					buffer += decoder.decode();
-					if (buffer.trim() !== '') emit(controller, buffer.replace(/\n+$/, ''));
+					if (buffer.trim() !== '') emit(controller, trimEndChars(buffer, '\n'));
 					buffer = '';
 					controller.close();
 					return;

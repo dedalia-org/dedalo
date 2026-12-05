@@ -33,6 +33,7 @@
  * re-publish to regenerate).
  */
 
+import { trimEndChars } from '../../core/concepts/linear_text.ts';
 import { mkdirDurably } from '../../core/files/durable.ts';
 import { neutralizeSpreadsheetFormula } from '../../core/files/spreadsheet_formula.ts';
 import type { PublicationPlan, SectionPlan } from '../plan/types.ts';
@@ -151,7 +152,7 @@ function firstCsvField(record: string): string {
 	}
 	const comma = record.indexOf(',');
 	const end = comma === -1 ? record.length : comma;
-	return record.slice(0, end).replace(/[\r\n]+$/, '');
+	return trimEndChars(record.slice(0, end), '\r\n'); // linear (W3 ReDoS lint)
 }
 
 class CsvWriterSession implements WriterSession {

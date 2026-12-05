@@ -63,7 +63,9 @@
  * RDF import plan (tools/tool_import_rdf/server/rdf_import_plan.ts) and the
  * re-save normalizer below cast with it.
  */
-export const PHP_NUMERIC = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+export const PHP_NUMERIC = /^[+-]?(\d+(?:\.\d*)?|\.\d+)([eE][+-]?\d+)?$/;
+// (`\d+\.?\d*` = the same language, but two ways to split a digit run: O(n²) on
+// a long non-numeric digit string — W3 ReDoS lint. The dot now separates them.)
 
 /** The part of a changed_data item this law reads (save_component.ts ChangedDataItem). */
 interface ShapedChange {

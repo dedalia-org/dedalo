@@ -93,7 +93,10 @@ export const AGENT_PUT_PATHS: readonly string[] = Object.freeze(['/v1/media/file
 
 /** The agent's CONTROL_CHAR range (C0 + DEL), as a character-class body. */
 const AGENT_CONTROL_RANGE = '\\u0000-\\u001f\\u007f';
-const MEDIA_SEGMENT = `[^/\\\\${AGENT_CONTROL_RANGE}]+`;
+/** One media path segment: no `/`, no backslash, no C0 control character or DEL. */
+const MEDIA_SEGMENT = new RegExp(`^[^/\\\\${AGENT_CONTROL_RANGE}]+$`);
+/** The most CHARACTERS (code points) a media path may hold. */
+const MEDIA_PATH_MAX_CHARACTERS = 1024;
 
 /**
  * The copy-mode media path (PUT /v1/media/file?path=, and every media.delete path):
@@ -104,23 +107,44 @@ const MEDIA_SEGMENT = `[^/\\\\${AGENT_CONTROL_RANGE}]+`;
  * and one refused path stops a whole round. The engine planner checks the same grammar
  * (isAgentMediaRelpath), so the two never disagree. The agent re-checks it (its
  * grammar.ts, then realpath confinement under its root).
+ *
+ * Plain checks, not the retired one-piece regex
+ * (`^(?!.{1025})(?!(?:.*\/)?\.{1,2}(?:\/|$))SEG(?:\/SEG)*$`, flags `su`), whose
+ * lookaheads the W3 ReDoS lint's checker cannot prove: at most 1024 code
+ * points (the `u` flag's `.`), every `/`-separated segment a MEDIA_SEGMENT,
+ * none `.` or `..`.
  */
-const MEDIA_PUT_PATH = new RegExp(
-	`^(?!.{1025})(?!(?:.*\\/)?\\.{1,2}(?:\\/|$))${MEDIA_SEGMENT}(?:\\/${MEDIA_SEGMENT})*$`,
-	'su',
-);
+function isMediaPutPath(path: string): boolean {
+	return (
+		withinCodePoints(path, MEDIA_PATH_MAX_CHARACTERS) &&
+		path
+			.split('/')
+			.every((segment) => MEDIA_SEGMENT.test(segment) && segment !== '.' && segment !== '..')
+	);
+}
+
+/** Does `text` hold at most `max` code points (a lone surrogate counts as one, as the `u` flag reads it)? */
+function withinCodePoints(text: string, max: number): boolean {
+	if (text.length <= max) return true;
+	let count = 0;
+	for (const _codePoint of text) {
+		count += 1;
+		if (count > max) return false;
+	}
+	return true;
+}
 
 /** The agent's MAX_MEDIA_PATH_BYTES (publication/host_agent/src/media/grammar.ts): UTF-8 BYTES. */
 export const AGENT_MEDIA_PATH_MAX_BYTES = 1024;
 
 /**
- * THE agent media relpath grammar (the door's, see MEDIA_PUT_PATH) — the planner's too.
+ * THE agent media relpath grammar (the door's, see isMediaPutPath) — the planner's too.
  * The regex caps CHARACTERS; the agent caps UTF-8 BYTES, so the byte bound is checked here
  * too (a multibyte path under 1025 characters but over 1024 bytes would pass the door and
  * be refused by the agent on every round).
  */
 export function isAgentMediaRelpath(path: string): boolean {
-	return MEDIA_PUT_PATH.test(path) && Buffer.byteLength(path, 'utf8') <= AGENT_MEDIA_PATH_MAX_BYTES;
+	return isMediaPutPath(path) && Buffer.byteLength(path, 'utf8') <= AGENT_MEDIA_PATH_MAX_BYTES;
 }
 
 /** A query value rule: a RegExp, or a predicate with the same shape. */

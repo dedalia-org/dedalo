@@ -29,6 +29,8 @@
  * test/unit/pg_transport_native.test.ts.
  */
 
+import { trimEndChars } from '../core/concepts/linear_text.ts';
+
 /** The values a connection is described by (a config.db, a posted form, CLI flags). */
 export interface PgEndpointInput {
 	readonly host: string;
@@ -60,7 +62,7 @@ function portOf(raw: string | number): number {
 
 /** A socket transport from a directory or a `.s.PGSQL.<port>` file path. */
 function socketTransport(value: string, port: number): PgTransport {
-	const trimmed = value.length > 1 ? value.replace(/\/+$/, '') : value;
+	const trimmed = value.length > 1 ? trimEndChars(value, '/') : value;
 	const slash = trimmed.lastIndexOf('/');
 	const fileMatch = SOCKET_FILE.exec(trimmed.slice(slash + 1));
 	const directory = fileMatch === null ? trimmed : trimmed.slice(0, slash) || '/';

@@ -72,9 +72,31 @@ export function valueRejection(
 	const { errno, message } = (error as MariadbErrorLike) ?? {};
 	if (errno === undefined || !ERRNOS_VALUE_REJECTED.has(errno)) return null;
 	// 1406/1264: column 'v' at row 2 · 1366: column `db`.`table`.`v` at row 2
-	const match = /column (?:'([^']+)'|(?:`[^`]*`\.)*`([^`]+)`) at row (\d+)/.exec(message ?? '');
+	const match = columnAtRow(message ?? '');
 	if (match === null) return null;
-	return { errno, column: (match[1] ?? match[2]) as string, row: Number(match[3]) };
+	return { errno, column: match.column, row: match.row };
+}
+
+/** `column 'v' at row N` (1406/1264). */
+const QUOTED_COLUMN_AT_ROW = /column '([^']+)' at row (\d+)/;
+/** `column `db`.`table`.`v` at row N` (1366). */
+const BACKTICKED_COLUMN_AT_ROW = /column (?:`[^`]*`\.)*`([^`]+)` at row (\d+)/;
+
+/**
+ * The leftmost of the two refusal spellings — exactly the retired single regex
+ * `column (?:'([^']+)'|(?:`[^`]*`\.)*`([^`]+)`) at row (\d+)`, whose combined
+ * automaton the ReDoS checker could not finish (W3 lint); each half alone is
+ * proven linear. Both cannot start at one index (`'` vs a backtick follows).
+ */
+export function columnAtRow(message: string): { column: string; row: number } | null {
+	const quoted = QUOTED_COLUMN_AT_ROW.exec(message);
+	const backticked = BACKTICKED_COLUMN_AT_ROW.exec(message);
+	const match =
+		quoted !== null && (backticked === null || quoted.index < backticked.index)
+			? quoted
+			: backticked;
+	if (match === null) return null;
+	return { column: match[1] as string, row: Number(match[2]) };
 }
 
 /**

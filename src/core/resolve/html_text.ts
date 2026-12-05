@@ -231,14 +231,9 @@ const LEGACY_CLIENT_ENTITIES: Readonly<Record<string, string>> = Object.freeze({
 	'#34': '"',
 });
 
-/**
- * One alternation over the map's entity BODIES (`&body;`): a single
- * left-to-right pass, as `strtr` — the keys are exact spellings, no numeric
- * normalisation (`&#038;` / `&#x26;` are not in the map, so they stay).
- */
-const LEGACY_CLIENT_ENTITY_PATTERN = new RegExp(
-	`&(${Object.keys(LEGACY_CLIENT_ENTITIES).join('|')});`,
-	'g',
+/** The longest entity body in {@link LEGACY_CLIENT_ENTITIES}. */
+const LEGACY_CLIENT_ENTITY_MAX_BODY = Math.max(
+	...Object.keys(LEGACY_CLIENT_ENTITIES).map((body) => body.length),
 );
 
 /**
@@ -247,9 +242,34 @@ const LEGACY_CLIENT_ENTITY_PATTERN = new RegExp(
  * The export text-cell cleanup's decode (diffusion/export/clean_text.ts).
  */
 export function decodeLegacyClientEntities(text: string): string {
-	if (!text.includes('&')) return text;
-	return text.replace(
-		LEGACY_CLIENT_ENTITY_PATTERN,
-		(entity, body: string) => LEGACY_CLIENT_ENTITIES[body] ?? entity,
-	);
+	let out = '';
+	let from = 0;
+	for (let amp = text.indexOf('&'); amp !== -1; amp = text.indexOf('&', amp + 1)) {
+		const decoded = legacyEntityAt(text, amp);
+		if (decoded === undefined) continue;
+		out += text.slice(from, amp) + decoded.value;
+		from = decoded.end;
+		amp = decoded.end - 1;
+	}
+	return from === 0 ? text : out + text.slice(from);
+}
+
+/**
+ * The map entry spelled at `amp` (`&body;`), or undefined. A single left-to-right
+ * pass, as `strtr` — the former one-alternation `new RegExp` over the map's
+ * keys was a runtime pattern the ReDoS lint cannot see (W3). Same matches: a
+ * body holds no `;`, so the one candidate is the text up to the first `;`
+ * (looked for only within the longest body), and it must be a key exactly —
+ * no numeric normalisation (`&#038;` / `&#x26;` are not in the map, so they stay).
+ */
+function legacyEntityAt(text: string, amp: number): { value: string; end: number } | undefined {
+	// Bounded look-ahead: an unbounded indexOf(';') would rescan the rest of the
+	// text from every `&` of a long `&&&…` run.
+	const window = text.slice(amp + 1, amp + 2 + LEGACY_CLIENT_ENTITY_MAX_BODY);
+	const offset = window.indexOf(';');
+	if (offset === -1) return undefined;
+	const semicolon = amp + 1 + offset;
+	const body = text.slice(amp + 1, semicolon);
+	if (!Object.hasOwn(LEGACY_CLIENT_ENTITIES, body)) return undefined;
+	return { value: LEGACY_CLIENT_ENTITIES[body] as string, end: semicolon + 1 };
 }

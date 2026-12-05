@@ -24,7 +24,14 @@
  */
 
 import { dirname } from 'node:path';
+import { isRegexWhitespace } from '../../../concepts/linear_text.ts';
 import type { InstallAnswers } from '../../install_plan.ts';
+import {
+	isHorizontalWhitespace,
+	isLineTerminator,
+	nextLineStart,
+	skipWhile,
+} from '../../text_scan.ts';
 import type { HostFs, HostStat } from '../fs.ts';
 import { serviceGroupOf } from '../layout.ts';
 import { binaryOf, type OsRow } from '../os_support.ts';
@@ -119,8 +126,39 @@ export function parseGroup(line: string): GroupEntry | null {
 
 /** One numeric login.defs key (the default when absent or malformed). */
 function loginDef(text: string, key: string, fallback: number): number {
-	const value = new RegExp(`^\\s*${key}\\s+(\\d+)\\s*$`, 'm').exec(text)?.[1];
+	const value = loginDefValue(text, key);
 	return value === undefined ? fallback : Number(value);
+}
+
+/**
+ * The value of `/^\s*KEY\s+(\d+)\s*$/m` — the first line (its own leading
+ * whitespace skipped) holding KEY, whitespace (line breaks included, as `\s+`
+ * read them), a digit run, then only horizontal whitespace up to a line break
+ * or the end (where the multiline `\s*$` can stop). The retired `new RegExp`
+ * spliced the key in at runtime, so the W3 ReDoS lint could not check it, and
+ * its multiline `^\s*` re-read blank runs from every line start.
+ */
+function loginDefValue(text: string, key: string): string | undefined {
+	for (let lineStart = 0; lineStart !== -1; lineStart = nextLineStart(text, lineStart)) {
+		const value = loginDefAt(text, skipWhile(text, lineStart, isHorizontalWhitespace), key);
+		if (value !== undefined) return value;
+	}
+	return undefined;
+}
+
+function isAsciiDigit(char: string): boolean {
+	return char >= '0' && char <= '9' && char.length === 1;
+}
+
+/** `KEY\s+(\d+)[horizontal ws]*` ending a line, at `at` (see loginDefValue). */
+function loginDefAt(text: string, at: number, key: string): string | undefined {
+	if (!text.startsWith(key, at)) return undefined;
+	const gap = at + key.length;
+	const digits = skipWhile(text, gap, isRegexWhitespace);
+	const digitsEnd = skipWhile(text, digits, isAsciiDigit);
+	const tail = skipWhile(text, digitsEnd, isHorizontalWhitespace);
+	const endsLine = tail === text.length || isLineTerminator(text.charAt(tail));
+	return digits > gap && digitsEnd > digits && endsLine ? text.slice(digits, digitsEnd) : undefined;
 }
 
 /** /etc/login.defs' regular uid/gid ranges. */

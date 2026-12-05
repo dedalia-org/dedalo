@@ -629,6 +629,10 @@ HERMETIC_TRIPWIRES=(
 	# W5 review 4 #3 (2026-11-30): write-door classifier census, DB-free — a parsed-program
 	#     scan of the write-path corpus plus planted sources (DB_PORT=59999: 5 pass / 0 fail).
 	test/unit/record_door_classifier_census_native.test.ts
+	# W3 (2026-12-05, RC deep G2 class): the static ReDoS lint — every regex literal in
+	#     src/ and tools/*/server/ through the pinned recheck automaton checker, DB-free
+	#     (DB_PORT=59999: 4 pass / 0 fail). Also in the serial lane (its own worker pool).
+	test/unit/redos_lint_tripwire.test.ts
 )
 
 # THE SERIAL LANE — tripwires that cannot share the machine with another test file, run
@@ -641,6 +645,9 @@ HERMETIC_SERIAL_LANE=(
 	# every worker's maintenance gate reads) to prove the destructive doors refuse
 	# outside maintenance: a sibling worker would see the install closed mid-run.
 	test/unit/update_door_precondition_class_tripwire.test.ts
+	# Runs its own worker pool (up to 8 recheck workers, 12 s budget per regex): beside a
+	# parallel batch a starved check runs out of budget and reads UNPROVEN — a false red.
+	test/unit/redos_lint_tripwire.test.ts
 )
 
 echo "== hermetic: bun install (frozen lockfile)"

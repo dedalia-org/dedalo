@@ -16,6 +16,9 @@
  * lines).
  */
 
+import { trimEndChars } from '../../../concepts/linear_text.ts';
+import { lineTerminatorFrom, semicolonDirectiveValues } from '../../text_scan.ts';
+
 export interface SiteTuple {
 	file: string;
 	names: string[];
@@ -69,10 +72,22 @@ function listenBind(value: string): SiteBind | null {
 		: bindOf(withPort[1] as string, withPort[2] as string);
 }
 
+/**
+ * One `apachectl -M` module line (`<name>_module (static|shared)`), group 1 the
+ * name — read by the host facts and the production web step (one rule, linked).
+ * `^[horizontal ws]*`, never a multiline `^\s*` (W3 ReDoS lint): `^\s*` re-read a
+ * blank run from every line start, and lands where the last line start before
+ * it does anyway, so the captures are the same.
+ */
+export const APACHE_MODULE_LINE = /^[^\S\n\r\u2028\u2029]*(\w+)_module/gm;
+
 /** nginx `root` / `alias` values of a server block (nested locations included). */
 export function nginxRoots(body: string): string[] {
-	return [...body.matchAll(/^\s*(?:root|alias)\s+([^;\s]+)\s*;/gm)].map(
-		(m) => (m[1] as string).replace(/^["']|["']$/g, '').replace(/\/+$/, '') || '/',
+	// `^[horizontal ws]*`, never `^\s*` (W3 ReDoS lint): a multiline `^\s*` re-read a
+	// blank run from every line start, and lands on the same first character as the
+	// last line start before it anyway. Trailing `/` trimmed linearly (`\/+$` was quadratic).
+	return [...body.matchAll(/^[^\S\n\r\u2028\u2029]*(?:root|alias)\s+([^;\s]+)\s*;/gm)].map(
+		(m) => trimEndChars((m[1] as string).replace(/^["']|["']$/g, ''), '/') || '/',
 	);
 }
 
@@ -80,9 +95,14 @@ export function nginxRoots(body: string): string[] {
 export function apacheRoots(text: string): string[] {
 	const clean = text.replace(/#[^\n]*/g, '');
 	return [
-		...[...clean.matchAll(/^\s*DocumentRoot\s+"?([^"\s]+)"?/gim)].map((m) => m[1] as string),
-		...[...clean.matchAll(/^\s*Alias\s+\S+\s+"?([^"\s]+)"?/gim)].map((m) => m[1] as string),
-	].map((root) => root.replace(/\/+$/, '') || '/');
+		// Horizontal-only leading run + linear `/` trim — see nginxRoots (W3 ReDoS lint).
+		...[...clean.matchAll(/^[^\S\n\r\u2028\u2029]*DocumentRoot\s+"?([^"\s]+)"?/gim)].map(
+			(m) => m[1] as string,
+		),
+		...[...clean.matchAll(/^[^\S\n\r\u2028\u2029]*Alias\s+\S+\s+"?([^"\s]+)"?/gim)].map(
+			(m) => m[1] as string,
+		),
+	].map((root) => trimEndChars(root, '/') || '/');
 }
 
 /** One nginx `listen` value → its port ('80' when only an address is given). */
@@ -125,13 +145,13 @@ export function nginxIncludes(dump: string): string[] {
 
 /** The `listen` values of one server block's body. */
 function listenValues(body: string): string[] {
-	return [...body.matchAll(/^\s*listen\s+([^;]+);/gm)].map((m) => m[1] as string);
+	return semicolonDirectiveValues(body, 'listen');
 }
 
 /** The directives of one server block's body: names, ports, and the ports it is the default of. */
 function serverDirectives(body: string): string[][] {
-	const names = [...body.matchAll(/^\s*server_name\s+([^;]+);/gm)].flatMap((m) =>
-		(m[1] as string).trim().split(/\s+/),
+	const names = semicolonDirectiveValues(body, 'server_name').flatMap((value) =>
+		value.trim().split(/\s+/),
 	);
 	const listens = listenValues(body);
 	const ports = listens.map(listenPort);
@@ -239,14 +259,66 @@ export function apacheSites(output: string): SiteTuple[] {
 	return sites;
 }
 
+/** `port <n> namevhost <name> (` — the head of a namevhost line; its `(<file>:<line>)` follows. */
+const NAMEVHOST_HEAD = /port (\d+) namevhost (\S+) \(/g;
+/** The `:<line>)` that closes the `(<file>:<line>)` of a namevhost line. */
+const LINE_NUMBER_CLOSE = /:\d+\)/g;
+
+/**
+ * `/port (\d+) namevhost (\S+) \((.+?):\d+\)/.exec(line)`'s groups — a head,
+ * then the FIRST `:<digits>)` at least one character later and before the next
+ * line break (`.+?` reads neither). W3 ReDoS lint: the lazy
+ * file re-scanned the rest of the line from every head. A head whose line holds
+ * no such close fails, and so does every later head on that line (a subset of
+ * the same span): the scan resumes at the line break. The close search is
+ * remembered while it is still ahead, so each character is read O(1) times.
+ */
+export function namevhostMatch(line: string): { port: string; name: string; file: string } | null {
+	NAMEVHOST_HEAD.lastIndex = 0;
+	const closes = firstCloseAfter(line);
+	for (let head = NAMEVHOST_HEAD.exec(line); head !== null; head = NAMEVHOST_HEAD.exec(line)) {
+		const fileStart = head.index + head[0].length;
+		const lineEnd = lineTerminatorFrom(line, fileStart);
+		const close = closes(fileStart + 1);
+		if (closesOnLine(close, lineEnd)) {
+			return {
+				port: head[1] as string,
+				name: head[2] as string,
+				file: line.slice(fileStart, close),
+			};
+		}
+		if (lineEnd === -1 || close === -1) return null;
+		NAMEVHOST_HEAD.lastIndex = lineEnd;
+	}
+	return null;
+}
+
+/** A close found (`close` ≠ -1) before the line break (`lineEnd`, -1 = none). */
+function closesOnLine(close: number, lineEnd: number): boolean {
+	return close !== -1 && (lineEnd === -1 || close < lineEnd);
+}
+
+/** A memo of LINE_NUMBER_CLOSE searches over `line` for non-decreasing `from` positions. */
+function firstCloseAfter(line: string): (from: number) => number {
+	let searchedFrom = Number.POSITIVE_INFINITY;
+	let found = -1;
+	return (from) => {
+		if (from >= searchedFrom && (found === -1 || from <= found)) return found;
+		LINE_NUMBER_CLOSE.lastIndex = from;
+		found = LINE_NUMBER_CLOSE.exec(line)?.index ?? -1;
+		searchedFrom = from;
+		return found;
+	};
+}
+
 /** One `-S` line into `sites` (`scan.group`: the NameVirtualHost address the next namevhost lines belong to). */
 function apacheLine(line: string, sites: SiteTuple[], scan: { group: string | undefined }): void {
 	const header = /^(\S+):\d+\s+is a NameVirtualHost/.exec(line.trim());
-	const vhost = /port (\d+) namevhost (\S+) \((.+?):\d+\)/.exec(line);
+	const vhost = namevhostMatch(line);
 	const single = /^(\S*):(\d+)\s+(\S+) \((.+?):\d+\)/.exec(line.trim());
 	const alias = /^\s+alias (\S+)/.exec(line);
 	if (header) scan.group = header[1];
-	else if (vhost) sites.push(apacheSite(vhost[3], vhost[2], vhost[1], scan.group));
+	else if (vhost) sites.push(apacheSite(vhost.file, vhost.name, vhost.port, scan.group));
 	else if (single) {
 		scan.group = undefined;
 		sites.push(apacheSite(single[4], single[3], single[2], single[1]));

@@ -156,9 +156,33 @@ export async function shippedTemplateNames(source: string = projectRoot): Promis
 export function isReleaseRender(templateSource: string, onDisk: string): boolean {
 	// (a plain `includes`, never a /g regex's stateful `.test` — its lastIndex alternates answers)
 	if (!templateSource.includes(PG_SERVICE_PLACEHOLDER)) return templateSource === onDisk;
-	const escaped = templateSource.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
-	const pattern = new RegExp(`^${escaped.replaceAll(PG_SERVICE_PLACEHOLDER, PG_SERVICE_NAME)}$`);
-	return pattern.test(onDisk);
+	return matchesFilledTemplate(templateSource.split(PG_SERVICE_PLACEHOLDER), onDisk);
+}
+
+/** One PostgreSQL unit name, read at a position (`y`): what fills the placeholder. */
+const PG_SERVICE_NAME_AT = new RegExp(PG_SERVICE_NAME, 'y');
+
+/**
+ * Does `onDisk` read `literals[0] <unit> literals[1] <unit> … literals[n]` —
+ * the retired `new RegExp(`^${escaped template with PG_SERVICE_NAME filled in}$`)`
+ * (W3 ReDoS lint: a pattern built from a runtime text cannot be checked). The
+ * walk is exact, not an approximation: a unit name is `postgresql`, an optional
+ * `-<digits>` and `.service` — after `postgresql` the next character alone
+ * (`-` or `.`) decides, and the digit run ends at the `.` — so each position
+ * has ONE parse and no backtracking can find another.
+ */
+function matchesFilledTemplate(literals: readonly string[], onDisk: string): boolean {
+	let cursor = 0;
+	for (const [index, literal] of literals.entries()) {
+		if (!onDisk.startsWith(literal, cursor)) return false;
+		cursor += literal.length;
+		if (index === literals.length - 1) break;
+		PG_SERVICE_NAME_AT.lastIndex = cursor;
+		const unit = PG_SERVICE_NAME_AT.exec(onDisk);
+		if (unit === null) return false;
+		cursor += unit[0].length;
+	}
+	return cursor === onDisk.length;
 }
 
 /** The manifest, or the state that says why it could not be read. */

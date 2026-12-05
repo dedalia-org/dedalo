@@ -760,11 +760,10 @@ export function sweepSequenceSiblings(expectedOutput: string): string[] {
 	const dot = name.lastIndexOf('.');
 	const stem = dot > 0 ? name.slice(0, dot) : name;
 	const ext = dot > 0 ? name.slice(dot) : ''; // includes the leading dot
-	const pattern = new RegExp(`^${escapeRegExp(stem)}-\\d+${escapeRegExp(ext)}$`);
 	const removed: string[] = [];
 	try {
 		for (const entry of readdirSync(dir)) {
-			if (!pattern.test(entry)) continue;
+			if (!isSequenceSibling(entry, stem, ext)) continue;
 			const path = `${dir}/${entry}`;
 			rmSync(path, { force: true });
 			removed.push(path);
@@ -777,8 +776,21 @@ export function sweepSequenceSiblings(expectedOutput: string): string[] {
 }
 
 /** Escape a literal string for use inside a RegExp. */
-function escapeRegExp(literal: string): string {
-	return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** ASCII digits, one or more — the `\d+` of a sequence index. */
+const SEQUENCE_INDEX = /^[0-9]+$/;
+
+/**
+ * Is `entry` `<stem>-<digits><ext>`? The retired form compiled
+ * `^<escaped stem>-\d+<escaped ext>$` per call — a runtime pattern the ReDoS lint
+ * cannot see (W3, G2 class). Literal frame + fixed-shape middle is the same
+ * test as plain string ops: the stem stays literal (a dotted stem never
+ * reaches a sibling record's files) and the middle's length is forced.
+ */
+export function isSequenceSibling(entry: string, stem: string, ext: string): boolean {
+	const prefix = `${stem}-`;
+	if (entry.length <= prefix.length + ext.length) return false;
+	if (!entry.startsWith(prefix) || !entry.endsWith(ext)) return false;
+	return SEQUENCE_INDEX.test(entry.slice(prefix.length, entry.length - ext.length));
 }
 
 export async function buildThumb(

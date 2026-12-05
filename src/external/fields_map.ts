@@ -292,6 +292,21 @@ const ALLOWED_MARKUP_TAGS: ReadonlySet<string> = new Set([
 /** Elements whose CONTENT is executable/styling, not text — removed wholesale. */
 const RAW_CONTENT_OPENER = /<(script|style|iframe|object|embed|svg|math)\b/iy;
 
+/**
+ * Each raw-content element's closer `</name\s*>`, spelled as literals (W3 ReDoS
+ * lint: the former `new RegExp(`<\\/${name}\\s*>`, 'gi')` per opener was a
+ * runtime pattern the checker cannot prove). Keys = RAW_CONTENT_OPENER's names.
+ */
+const RAW_CONTENT_CLOSERS: Readonly<Record<string, RegExp>> = {
+	script: /<\/script\s*>/gi,
+	style: /<\/style\s*>/gi,
+	iframe: /<\/iframe\s*>/gi,
+	object: /<\/object\s*>/gi,
+	embed: /<\/embed\s*>/gi,
+	svg: /<\/svg\s*>/gi,
+	math: /<\/math\s*>/gi,
+};
+
 /** A tag the re-emitter considers: `<name…>` / `</name…>` up to the first `>`. */
 const MARKUP_TAG_OPENER = /<\/?([a-zA-Z][a-zA-Z0-9]*)\b/y;
 
@@ -317,7 +332,7 @@ function dropRawContent(raw: string): string {
 			open = raw.indexOf('<', open + 1);
 			continue;
 		}
-		const closer = new RegExp(`<\\/${name}\\s*>`, 'gi');
+		const closer = RAW_CONTENT_CLOSERS[name] as RegExp;
 		closer.lastIndex = open + opener[0].length;
 		const closed = closer.exec(raw);
 		if (closed === null) {

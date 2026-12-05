@@ -52,6 +52,7 @@ import {
 	portDefaults,
 } from './web/catch_all.ts';
 import {
+	APACHE_MODULE_LINE,
 	apacheRoots,
 	apacheSites,
 	type HttpName,
@@ -251,7 +252,7 @@ async function apacheFacts(
 		version: /Apache\/(\d+\.\d+\.\d+)/.exec(version.stdout)?.[1] ?? null,
 		sites: apacheSitesWithRoots(sites, fs),
 		httpNames: [],
-		apacheModules: [...modules.matchAll(/^\s*(\w+)_module/gm)].map((m) => m[1] as string),
+		apacheModules: [...modules.matchAll(APACHE_MODULE_LINE)].map((m) => m[1] as string),
 		probeFailures: failures,
 		defaults: [],
 		catchAll: 'absent',
@@ -396,11 +397,17 @@ async function selinuxFacts(runner: CommandRunner, fs: HostFs, row: OsRow): Prom
 	return mode === 'enforcing' || mode === 'permissive' ? mode : 'disabled';
 }
 
+/**
+ * `SELINUXTYPE=<name>` alone on its line. Horizontal whitespace only around it
+ * (W3 ReDoS lint): the retired multiline `^\s*…\s*$` crossed line breaks — the
+ * same lines match, as a multiline `$` stops at the first break of the run.
+ */
+export const SELINUX_TYPE_LINE =
+	/^[^\S\n\r\u2028\u2029]*SELINUXTYPE=([A-Za-z0-9_-]+)[^\S\n\r\u2028\u2029]*$/m;
+
 /** The loaded policy's name (/etc/selinux/config SELINUXTYPE=, else `targeted`). */
 function selinuxPolicy(fs: HostFs): string {
-	const type = /^\s*SELINUXTYPE=([A-Za-z0-9_-]+)\s*$/m.exec(
-		fs.readText('/etc/selinux/config') ?? '',
-	);
+	const type = SELINUX_TYPE_LINE.exec(fs.readText('/etc/selinux/config') ?? '');
 	return type?.[1] ?? 'targeted';
 }
 

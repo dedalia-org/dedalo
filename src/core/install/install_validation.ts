@@ -56,6 +56,7 @@ import {
 import type { InstallAnswers } from './install_plan.ts';
 import { imageSourceRefusedFor, installerIdentity } from './installer_identity.ts';
 import { INSTANCE_PATTERN, instanceNameSentence } from './instance_name.ts';
+import { hasEmailShape } from './text_scan.ts';
 
 /** The instance-name grammar lives in a leaf module (instance_name.ts); re-exported for the plan's readers. */
 export { INSTANCE_PATTERN };
@@ -360,9 +361,32 @@ const ROUTE_TLS: Readonly<Record<string, readonly string[]>> = Object.freeze({
 	trial: ['none'],
 });
 
-/** A DNS name with at least two labels, letters/digits/hyphens (no IP, no localhost). */
-const FQDN_PATTERN =
-	/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
+/** One DNS label: letters/digits/hyphens, no hyphen at either end (its 63-character cap: isDnsLabel). */
+const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
+
+function isDnsLabel(label: string): boolean {
+	return label.length <= 63 && DNS_LABEL.test(label);
+}
+
+/**
+ * A DNS name with at least two labels, letters/digits/hyphens (no IP, no
+ * localhost): ≤ 253 characters, every label a DNS_LABEL of ≤ 63, the last one
+ * letter-led and ≥ 2 long. The retired one-piece regex
+ * (`^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
+ * — a lookahead and nested bounded loops — could not be proven linear by the
+ * W3 ReDoS lint's checker; the label split reads each character once.
+ */
+export function isFqdn(name: string): boolean {
+	if (name.length < 1 || name.length > 253) return false;
+	const labels = name.split('.');
+	const top = labels.pop() ?? '';
+	return labels.length >= 1 && labels.every(isDnsLabel) && isTopLabel(top);
+}
+
+/** The last label: letter-led, ≥ 2 long, a DNS_LABEL. */
+function isTopLabel(label: string): boolean {
+	return /^[a-z]/.test(label) && label.length >= 2 && isDnsLabel(label);
+}
 
 /** One address the operator's browser reaches — what certbot issues for and the site serves. */
 function serverNameErrors(a: InstallAnswers, problems: Problems): void {
@@ -375,7 +399,7 @@ function serverNameErrors(a: InstallAnswers, problems: Problems): void {
 		);
 		return;
 	}
-	if (!FQDN_PATTERN.test(a.server_name)) {
+	if (!isFqdn(a.server_name)) {
 		problems.push(
 			problem(
 				'server_name',
@@ -482,14 +506,14 @@ function extraNameError(name: string, serverName: string): string | null {
 			? `tls_extra_names: ${name} is a loopback address (127.0.0.1 is in every certificate already)`
 			: null;
 	}
-	return FQDN_PATTERN.test(name)
+	return isFqdn(name)
 		? null
 		: `tls_extra_names: '${name}' must be a fully qualified domain name or an IPv4 address`;
 }
 
 /** Let's Encrypt: an address for expiry notices, and the HTTP-01 challenge on port 80. */
 function letsEncryptErrors(a: InstallAnswers, problems: Problems): void {
-	if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(a.letsencrypt_email)) {
+	if (!hasEmailShape(a.letsencrypt_email)) {
 		problems.push(
 			problem(
 				'letsencrypt_email',

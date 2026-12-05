@@ -7,6 +7,7 @@
  * parser_text::text_format (oracle port of PHP class.pattern_replacer.php).
  */
 
+import { isRegexWhitespace, trimEndRegexWhitespace } from '../../core/concepts/linear_text.ts';
 import { stripTags } from '../../core/resolve/html_text.ts';
 import { phpTrim } from './php_string.ts';
 import { recordSlotKey } from './record_slot.ts';
@@ -367,9 +368,9 @@ export function replace(pattern: string, values: (string | null | undefined)[]):
 		const name = placeholderNames[i] as string;
 		const value = values[i];
 		const isEmpty = value === null || value === undefined || value === '';
-		const safeName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-		const phRegex = new RegExp(`\\$\\{${safeName}\\}`, 'g');
-		result = result.replace(phRegex, isEmpty ? EMPTY_MARKER : valueToken(i));
+		// The literal `${name}` (the retired per-name `new RegExp` matched exactly
+		// that text; a string pattern needs no escaping — W3 ReDoS lint).
+		result = result.replaceAll(`\${${name}}`, isEmpty ? EMPTY_MARKER : valueToken(i));
 	}
 
 	// Phase 2: cleanup formatting around removed content, then the values go in
@@ -387,16 +388,15 @@ const VALUE_TOKEN_RE = /\uE000(\d+)\uE001/g;
  */
 export function cleanupFormatting(text: string): string {
 	let result = text;
-	const marker = esc(EMPTY_MARKER);
 
 	// separator+marker / marker+separator pairs, for each separator family
-	for (const sep of [',', '-', '/', '\\|']) {
-		result = result.replace(new RegExp(`\\s*${sep}\\s*${marker}`, 'g'), '');
-		result = result.replace(new RegExp(`${marker}\\s*${sep}\\s*`, 'g'), '');
+	for (const sep of [',', '-', '/', '|']) {
+		result = withoutSeparatorBeforeMarker(result, sep, EMPTY_MARKER);
+		result = withoutMarkerBeforeSeparator(result, EMPTY_MARKER, sep);
 	}
 
 	// Any remaining markers, then whitespace/punctuation normalization
-	result = result.replace(new RegExp(marker, 'g'), '');
+	result = result.replaceAll(EMPTY_MARKER, '');
 	// NO whitespace collapse HERE.
 	// CAUTION — this is NOT "the oracle does not collapse": BOTH oracles do
 	// (frozen v7 parser_helper cleanup_formatting ends with /\s{2,}/ -> ' ' and
@@ -408,12 +408,73 @@ export function cleanupFormatting(text: string): string {
 	// column regressing. Treat as a measured local deviation, not oracle parity;
 	// re-measure before reusing this helper on another path.
 	result = result.replace(/^\s*[,\-/|]\s*/, '');
-	result = result.replace(/\s*[,\-/|]\s*$/, '');
+	result = withoutTrailingSeparator(result);
 
 	return result;
 }
 
-/** Escape a literal for RegExp embedding. */
-function esc(str: string): string {
-	return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Index of the first non-`\s` character of `text` at or after `from`. */
+function skipWhitespace(text: string, from: number): number {
+	let index = from;
+	while (index < text.length && isRegexWhitespace(text.charAt(index))) index += 1;
+	return index;
+}
+
+/**
+ * `text.replace(/\s*<sep>\s*<marker>/g, '')` for a one-character separator and
+ * a literal marker holding neither whitespace nor the separator — linear (W3
+ * ReDoS lint, G2 class: the runtime-built pattern retried `\s*` from every
+ * whitespace of a long run). A match is a separator followed by whitespace and
+ * the marker; it starts where the whitespace run before the separator does
+ * (never before the previous match's end).
+ */
+export function withoutSeparatorBeforeMarker(text: string, sep: string, marker: string): string {
+	let out = '';
+	let from = 0;
+	for (
+		let at = text.indexOf(sep, from);
+		at !== -1;
+		at = text.indexOf(sep, Math.max(at + 1, from))
+	) {
+		const markerAt = skipWhitespace(text, at + 1);
+		if (!text.startsWith(marker, markerAt)) continue;
+		let start = at;
+		while (start > from && isRegexWhitespace(text.charAt(start - 1))) start -= 1;
+		out += text.slice(from, start);
+		from = markerAt + marker.length;
+	}
+	return out + text.slice(from);
+}
+
+/**
+ * The global replace of `<marker>\s*<sep>\s*` with '', same terms as
+ * {@link withoutSeparatorBeforeMarker}: each marker occurrence, left to right,
+ * followed by whitespace, the separator and the whitespace after it.
+ */
+export function withoutMarkerBeforeSeparator(text: string, marker: string, sep: string): string {
+	let out = '';
+	let from = 0;
+	for (
+		let at = text.indexOf(marker);
+		at !== -1;
+		at = text.indexOf(marker, Math.max(at + 1, from))
+	) {
+		const sepAt = skipWhitespace(text, at + marker.length);
+		if (text.charAt(sepAt) !== sep) continue;
+		out += text.slice(from, at);
+		from = skipWhitespace(text, sepAt + 1);
+	}
+	return out + text.slice(from);
+}
+
+/**
+ * `text` without a trailing `\s*[,\-/|]\s*` — the linear form of that `$`-anchored
+ * regex, which retried `\s*` at every whitespace of an interior run: O(run²)
+ * (W3 ReDoS lint). The separator is the last non-whitespace character; the
+ * whitespace on both sides of it goes with it. No separator: `text` unchanged.
+ */
+export function withoutTrailingSeparator(text: string): string {
+	const trimmed = trimEndRegexWhitespace(text);
+	if (trimmed.length === 0 || !',-/|'.includes(trimmed.charAt(trimmed.length - 1))) return text;
+	return trimEndRegexWhitespace(trimmed.slice(0, -1));
 }

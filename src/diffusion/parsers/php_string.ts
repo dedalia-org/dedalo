@@ -19,6 +19,14 @@
  * ENTITY is stripped by the preg_replace above it; the DECODED character is not.
  */
 export function phpTrim(value: string): string {
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: PHP trim's charlist is exactly this — \0 and \x0B included.
-	return value.replace(/^[ \t\n\r\0\x0B]+|[ \t\n\r\0\x0B]+$/g, '');
+	// Index scan, not `/^[…]+|[…]+$/g`: the unanchored `[…]+$` alternative is
+	// O(run²) on a long interior run (W3 ReDoS lint). Inlined: leaf module.
+	let start = 0;
+	let end = value.length;
+	while (start < end && PHP_TRIM_CHARS.includes(value.charAt(start))) start += 1;
+	while (end > start && PHP_TRIM_CHARS.includes(value.charAt(end - 1))) end -= 1;
+	return value.slice(start, end);
 }
+
+/** PHP trim()'s default charlist — \0 and \x0B included. */
+const PHP_TRIM_CHARS = ' \t\n\r\0\x0B';

@@ -33,6 +33,7 @@
 import { dirname } from 'node:path';
 import { unitsRefreshCommand as refreshUnitsVerb } from '../../../../config/units_refresh_command.ts';
 import type { PlannedKey } from '../../../../config/writable_roots.ts';
+import { trimEndChars } from '../../../concepts/linear_text.ts';
 import type { InstallAnswers } from '../../install_plan.ts';
 import { backupDbDir, LOCAL_PG_SOCKET_DIR } from '../../install_plan.ts';
 import type { InstancePaths } from '../layout.ts';
@@ -142,7 +143,8 @@ export function writableRoots(paths: InstancePaths, answers: InstallAnswers): st
 		pgSocketDir,
 		'/tmp',
 		'/var/tmp',
-	].map((root) => (root.length > 1 ? root.replace(/\/+$/, '') : root));
+		// Trailing `/` run trimmed linearly (W3 ReDoS lint: `\/+$` was quadratic).
+	].map((root) => (root.length > 1 ? trimEndChars(root, '/') : root));
 	const roots: string[] = [];
 	for (const root of candidates) {
 		if (root === '' || roots.some((kept) => pathUnderRoot(root, kept))) continue;

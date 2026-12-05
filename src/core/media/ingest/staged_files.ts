@@ -23,6 +23,7 @@
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { isFramedBy } from '../file_ops.ts';
 import { sanitizeSegment, stagingDir } from './add_file.ts';
 import { forgetStagedDisplayName } from './staged_name_record.ts';
 import { cancelStagedUpload, sweepStagedOrphans, UPLOAD_DIR_PREFIX } from './staging_gc.ts';
@@ -189,6 +190,9 @@ export function deleteStagedFile(
 	return removed;
 }
 
+/** The collision suffix the upload ladder appends (upload.ts): 1..8 hex digits. */
+const COLLISION_SUFFIX = /^[0-9a-f]{1,8}$/;
+
 /**
  * Resolve ONE batch-import entry to the staged base NAME on disk.
  *
@@ -231,12 +235,13 @@ export function resolveStagedName(
 	const dot = legacy.lastIndexOf('.');
 	const stem = dot > 0 ? legacy.slice(0, dot) : legacy;
 	const suffix = dot > 0 ? legacy.slice(dot) : '';
-	const collisionSuffixed = new RegExp(
-		`^${stem.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')}-[0-9a-f]{1,8}${suffix.replace(/\./g, '\\.')}$`,
-	);
+	// `<stem>-<1..8 hex><suffix>`, tested as a literal frame (W3 ReDoS lint: no
+	// runtime-built pattern; the stem is [A-Za-z0-9_.-] only — stagedTmpName).
 	let candidates: string[] = [];
 	try {
-		candidates = readdirSync(dir).filter((entry) => collisionSuffixed.test(entry));
+		candidates = readdirSync(dir).filter((entry) =>
+			isFramedBy(entry, `${stem}-`, suffix, COLLISION_SUFFIX),
+		);
 	} catch {
 		return legacy; // no staging dir → the caller reports "staged file not found"
 	}

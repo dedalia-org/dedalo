@@ -34,7 +34,9 @@ export interface Region {
  * the area-threshold already applied inside the ImageMagick call itself).
  */
 export function parseConnectedComponentsReport(report: string, minDimension: number): Region[] {
-	const lineRe = /(\d+)x(\d+)\+(\d+)\+(\d+)\s+[\d.,-]+\s+(\d+)\s+gray\((\d+)\)/;
+	// `(?:^|\D)` = one attempt per digit run (its start), same leftmost match and
+	// groups as the unanchored form, which retried at every digit: O(run²) (W3 ReDoS lint).
+	const lineRe = /(?:^|\D)(\d+)x(\d+)\+(\d+)\+(\d+)\s+[\d.,-]+\s+(\d+)\s+gray\((\d+)\)/;
 	const regions: Region[] = [];
 	for (const line of report.split('\n')) {
 		const match = lineRe.exec(line);

@@ -58,19 +58,8 @@ const SCAN_GLOBS = ['src/**/*.ts', 'tools/*/server/**/*.ts', 'publication/*/src/
 
 /** Files that keep a finding, with the exact count and why. Shrink-only. */
 const EXEMPTIONS: Readonly<Record<string, { readonly count: number; readonly reason: string }>> = {
-	'src/core/resolve/truncate_html.ts': {
-		count: 2,
-		reason:
-			'The PHP preg_match_all pair scan and the open-tag rebuild are TOKENIZERS (tag + text pairs, ' +
-			'alternation), not strips; both read input clamped to MAX_SCAN_CHARS (16 KiB) first — the ' +
-			'bound is the DOS-01 fix, and a list preview of ≤200 chars needs no more.',
-	},
-	'src/diffusion/writers/xml.ts': {
-		count: 1,
-		reason:
-			'The merge reads the root element of a part THIS writer produced (its own `<?xml …?>` ' +
-			'declaration and root tag, record values escaped by escapeXml), never stored or remote text.',
-	},
+	// (empty since W3 RCX ReDoS lint: truncate_html's tokenizers and xml.ts's root read became
+	// linear scanners — stackTagMatches / tagTextPairs / xmlRootElement — no regex left to exempt)
 };
 
 interface Finding {
@@ -267,7 +256,7 @@ describe('html_text tripwire — tag scans and &amp; decodes live in html_text.t
 		for (const entry of Object.values(EXEMPTIONS)) expect(entry.reason.length).toBeGreaterThan(40);
 	});
 
-	test('anti-vacuity: the walk saw the trees (home included) and convicts the live truncate_html tokenizers', () => {
+	test('anti-vacuity: the walk saw the trees (home included) and the detector stays armed', () => {
 		expect(scanned.length).toBeGreaterThan(1000);
 		for (const file of [
 			'src/core/media/tools/subtitles.ts',
@@ -278,9 +267,8 @@ describe('html_text tripwire — tag scans and &amp; decodes live in html_text.t
 		}
 		expect(scanned.some((f) => f.startsWith('tools/') && f.includes('/server/'))).toBe(true);
 		expect(scanned.some((f) => f.startsWith('publication/'))).toBe(true);
-		// Live code the measure must SEE: the bounded truncate_html tokenizers are
-		// convicted (and exempted) — a detector that misses them is blind.
-		expect(findings.filter((f) => f.file === 'src/core/resolve/truncate_html.ts').length).toBe(2);
+		// No live code is exempted any more (EXEMPTIONS is empty): the detector's sight is
+		// proven by the positive controls below, which convict every shape the header names.
 		// The home is censused like every file and is clean on its own merits (no
 		// name exemption): a regex tag scan or a chained decode added there is red.
 		expect(scanned).toContain(HOME);

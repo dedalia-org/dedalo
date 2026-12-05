@@ -87,7 +87,24 @@ export function plain(wire: string, numbers: readonly number[] = []): CanonicalP
  */
 export function formatNumber(value: number): string {
 	if (Math.abs(value) < 1e-8) return '0';
-	return value.toFixed(8).replace(/(?:\.0+|(\.\d*?)0+)$/, '$1');
+	return withoutTrailingFractionZeros(value.toFixed(8));
+}
+
+/**
+ * `text.replace(/(?:\.0+|(\.\d*?)0+)$/, '$1')` as edge trims (W3 ReDoS lint:
+ * the unanchored `0+$` was quadratic on a long interior run): when the text
+ * ends in `.<digits>` with trailing zeros, drop the zeros — and the `.` too
+ * when nothing else is left after it.
+ */
+export function withoutTrailingFractionZeros(text: string): string {
+	const dot = text.lastIndexOf('.');
+	const fraction = text.slice(dot + 1);
+	if (dot === -1 || !/^[0-9]*$/.test(fraction) || !fraction.endsWith('0')) return text;
+	// A local loop, not concepts/linear_text: this module imports nothing outside geo services.
+	let end = text.length;
+	while (text.charAt(end - 1) === '0') end -= 1;
+	const trimmed = text.slice(0, end);
+	return trimmed.length === dot + 1 ? text.slice(0, dot) : trimmed;
 }
 
 function isFiniteNumber(value: unknown): value is number {

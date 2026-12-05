@@ -20,7 +20,7 @@
  *
  * The kit's constants (format line, names, path grammar, the source layout) are READ from
  * install.sh — the verifier's own copy — so packer and verifier cannot drift, and this module
- * imports no agent module. A kit never carries a secret (SECRET_NAME, PRIVATE_KEY_BLOCK): the
+ * imports no agent module. A kit never carries a secret (isSecretPath, holdsPrivateKeyBlock): the
  * database passwords are typed on the publication host (owner decision D6), the service token
  * is minted there.
  *
@@ -28,6 +28,8 @@
  */
 
 import { createHash } from 'node:crypto';
+import { isRegexWhitespace } from '../concepts/linear_text.ts';
+import { isLineTerminator, nextLineStart, skipWhile } from '../install/text_scan.ts';
 import { type BundleWriterEntry, compareBundlePaths, writeBundle } from './bundle_writer.ts';
 
 /**
@@ -69,12 +71,71 @@ export const KIT_DEPS_INSTALL_ARGS: readonly string[] = Object.freeze([
 	'--ignore-scripts',
 ]);
 
-/** A file never carried, by name: credentials, keys, env files other than the shipped examples. */
-const SECRET_NAME =
-	/(^|\/)(\.env(\.(?!example$)[^/]*)?|[^/]*\.(pem|key|p12|pfx|jks)|id_(rsa|ecdsa|ed25519)[^/]*|SERVICE_TOKEN|credentials)$/;
-/** A PEM private key WITH a body (a code constant naming the armour line has none). */
-const PRIVATE_KEY_BLOCK =
-	/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----\s*[A-Za-z0-9+/=\s]{64,}-----END [A-Z0-9 ]*PRIVATE KEY-----/;
+/**
+ * A file never carried, by its LAST path segment: credentials, keys, env files
+ * other than the shipped example (`.env.example` — isSecretPath's check). The
+ * retired whole-path regex (`(^|\/)(\.env(\.(?!example$)[^/]*)?|…)$`) could
+ * only ever match the last segment (no alternative reads a `/`); its lookahead
+ * could not be proven by the W3 ReDoS lint's checker.
+ */
+const SECRET_SEGMENT =
+	/^(?:\.env(?:\.[^/]*)?|[^/]*\.(?:pem|key|p12|pfx|jks)|id_(?:rsa|ecdsa|ed25519)[^/]*|SERVICE_TOKEN|credentials)$/;
+
+export function isSecretPath(path: string): boolean {
+	const segment = path.slice(path.lastIndexOf('/') + 1);
+	return SECRET_SEGMENT.test(segment) && segment !== '.env.example';
+}
+
+/**
+ * A PEM private key WITH a body (a code constant naming the armour line has
+ * none): `-----BEGIN <label>PRIVATE KEY-----`, ≥ 64 base64/whitespace
+ * characters, `-----END <label>PRIVATE KEY-----` — the retired regex
+ * `/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----\s*[A-Za-z0-9+/=\s]{64,}-----END [A-Z0-9 ]*PRIVATE KEY-----/`
+ * as one walk (its `{64,}` could not be proven in the W3 ReDoS lint's budget).
+ * The label and body classes hold no `-`, so each run is read whole and the
+ * next armour must start where it stops; a failed BEGIN leaves no later BEGIN
+ * inside the runs it read, so the walk is linear.
+ */
+const PEM_BEGIN = '-----BEGIN ';
+const PEM_END = '-----END ';
+const PEM_DASHES = '-----';
+const PEM_KEY_LABEL_END = 'PRIVATE KEY';
+const PEM_BODY_MIN = 64;
+
+function isPemLabelChar(char: string): boolean {
+	return /^[A-Z0-9 ]$/.test(char);
+}
+
+function isPemBodyChar(char: string): boolean {
+	return /^[A-Za-z0-9+/=]$/.test(char) || isRegexWhitespace(char);
+}
+
+/** `<label>PRIVATE KEY-----` at `at` (the label `[A-Z0-9 ]*`) — the index past it, or -1. */
+function privateKeyArmourEnd(text: string, at: number): number {
+	const labelEnd = skipWhile(text, at, isPemLabelChar);
+	const named = text.slice(at, labelEnd).endsWith(PEM_KEY_LABEL_END);
+	return named && text.startsWith(PEM_DASHES, labelEnd) ? labelEnd + PEM_DASHES.length : -1;
+}
+
+/** The BEGIN at `begin` opens a whole private-key block. */
+function isPrivateKeyBlockAt(text: string, begin: number): boolean {
+	const bodyStart = privateKeyArmourEnd(text, begin + PEM_BEGIN.length);
+	if (bodyStart === -1) return false;
+	const bodyEnd = skipWhile(text, bodyStart, isPemBodyChar);
+	if (bodyEnd - bodyStart < PEM_BODY_MIN || !text.startsWith(PEM_END, bodyEnd)) return false;
+	return privateKeyArmourEnd(text, bodyEnd + PEM_END.length) !== -1;
+}
+
+export function holdsPrivateKeyBlock(text: string): boolean {
+	for (
+		let begin = text.indexOf(PEM_BEGIN);
+		begin !== -1;
+		begin = text.indexOf(PEM_BEGIN, begin + 1)
+	) {
+		if (isPrivateKeyBlockAt(text, begin)) return true;
+	}
+	return false;
+}
 
 /** A kit refusal (the CLI: exit 3; the panel: publication_host.kit_refused). */
 export class PackRefused extends Error {
@@ -112,10 +173,32 @@ export interface KitConstants {
 	readonly sourceOptional: readonly string[];
 }
 
-function shValue(text: string, name: string): string {
-	const match = new RegExp(`^${name}=(?:'([^']*)'|(\\S+))$`, 'm').exec(text);
-	if (match === null) throw new KitFormatError(`${INSTALL_SH_REL} has no ${name}= line`);
-	return match[1] ?? match[2] ?? '';
+export function shValue(text: string, name: string): string {
+	for (let lineStart = 0; lineStart !== -1; lineStart = nextLineStart(text, lineStart)) {
+		const value = text.startsWith(`${name}=`, lineStart)
+			? shAssignedValue(text, lineStart + name.length + 1)
+			: null;
+		if (value !== null) return value;
+	}
+	throw new KitFormatError(`${INSTALL_SH_REL} has no ${name}= line`);
+}
+
+/** Where a multiline `$` holds: a line terminator or the end. */
+function endsLineAt(text: string, index: number): boolean {
+	return index === text.length || isLineTerminator(text.charAt(index));
+}
+
+/**
+ * The value of `NAME=` at `at` as the retired `new RegExp(`^${name}=(?:'([^']*)'|(\\S+))$`, 'm')`
+ * read it (the W3 ReDoS lint cannot check a pattern built at runtime): a
+ * single-quoted value up to the FIRST `'` (it may span lines, as `[^']` did)
+ * ending a line — else the whole non-space run ending a line; else no match.
+ */
+function shAssignedValue(text: string, at: number): string | null {
+	const close = text.charAt(at) === "'" ? text.indexOf("'", at + 1) : -1;
+	if (close !== -1 && endsLineAt(text, close + 1)) return text.slice(at + 1, close);
+	const runEnd = skipWhile(text, at, (char) => !isRegexWhitespace(char));
+	return runEnd > at && endsLineAt(text, runEnd) ? text.slice(at, runEnd) : null;
 }
 
 export function kitConstants(installSh: string): KitConstants {
@@ -191,9 +274,9 @@ function pathProblems(path: string, constants: KitConstants): string[] {
 
 /** A file named like a credential, or else holding a PEM private key. */
 function secretProblems(file: KitFile): string[] {
-	if (SECRET_NAME.test(file.path))
+	if (isSecretPath(file.path))
 		return [`'${file.path}' is named like a credential: a kit never carries a secret`];
-	if (PRIVATE_KEY_BLOCK.test(Buffer.from(file.bytes).toString('latin1')))
+	if (holdsPrivateKeyBlock(Buffer.from(file.bytes).toString('latin1')))
 		return [`'${file.path}' holds a PEM private key: a kit never carries a secret`];
 	return [];
 }

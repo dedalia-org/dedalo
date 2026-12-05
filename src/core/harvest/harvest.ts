@@ -88,6 +88,7 @@ import {
 	INTERACTIVE_MAX_TIMEOUT_MS,
 	type InteractiveAddressFrom,
 } from './interactive_limits.ts';
+import { metaCharset } from './meta_charset.ts';
 import type { LimiterDeps } from './origin_limiter.ts';
 import {
 	acquireTurn,
@@ -734,7 +735,6 @@ function assertStoppable(): void {
 /** A charset label as the three declaration forms spell it. */
 const CHARSET_LABEL = '([\\w.:-]+)';
 const HEADER_CHARSET = new RegExp(`charset=["']?${CHARSET_LABEL}`, 'i');
-const META_CHARSET = new RegExp(`<meta[^>]+charset=["']?${CHARSET_LABEL}`, 'i');
 const XML_ENCODING = new RegExp(`^\\s*<\\?xml[^>]+encoding=["']${CHARSET_LABEL}`, 'i');
 
 /**
@@ -754,5 +754,5 @@ export function decodeBody(bytes: Uint8Array, contentType: string): string {
 
 function sniffCharset(bytes: Uint8Array): string | undefined {
 	const head = new TextDecoder('latin1').decode(bytes.subarray(0, 1024));
-	return XML_ENCODING.exec(head)?.[1] ?? META_CHARSET.exec(head)?.[1];
+	return XML_ENCODING.exec(head)?.[1] ?? metaCharset(head);
 }

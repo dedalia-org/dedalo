@@ -68,19 +68,81 @@ const REPO_ROOT = join(import.meta.dir, '..', '..', '..');
 
 const origins = new Map<object, CacheOrigin>();
 
-function escapeRegExp(text: string): string {
-	return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** The characters a frame's path cannot hold (`[^:()\n]`): the first one ends it. */
+const FRAME_PATH_STOP = ':()\n';
+
+/**
+ * `index` of the first FRAME_PATH_STOP character at or after `from` (or the
+ * text length), memoised forward: candidates are tried left to right, so a stop
+ * already found past `from` is still the first one.
+ */
+function frameStopFinder(stack: string): (from: number) => number {
+	let found = -1;
+	return (from) => {
+		if (found >= from) return found;
+		found = from;
+		while (found < stack.length && !FRAME_PATH_STOP.includes(stack.charAt(found))) found += 1;
+		return found;
+	};
 }
 
-/** The repo source frames on a stack, innermost first — only paths under `root`. */
+/** End of the ASCII digit run at `from`. */
+function digitRunEnd(text: string, from: number): number {
+	let index = from;
+	while (index < text.length && text.charAt(index) >= '0' && text.charAt(index) <= '9') index += 1;
+	return index;
+}
+
+/** Is the character at `index` a path separator (`[/\\]`)? Past the end is not. */
+function isPathSeparatorAt(text: string, index: number): boolean {
+	const char = text.charAt(index);
+	return char === '/' || char === '\\';
+}
+
+/** Where the `src/` / `test/` path after `rootEnd` starts its body, or -1 (`[/\\](?:src|test)[/\\]`). */
+function frameBodyStart(stack: string, rootEnd: number): number {
+	if (!isPathSeparatorAt(stack, rootEnd)) return -1;
+	const dir = ['src', 'test'].find((name) => stack.startsWith(name, rootEnd + 1));
+	const slashAt = rootEnd + 1 + (dir?.length ?? 0);
+	return dir !== undefined && isPathSeparatorAt(stack, slashAt) ? slashAt + 1 : -1;
+}
+
+/**
+ * The frame at `rootEnd` (just past a root occurrence): `{ module, line, end }`
+ * or null. The body `[^:()\n]+?\.ts:` must end at the FIRST stop character,
+ * which must be the `:` right after `.ts`; then `(\d+)`.
+ */
+function frameAt(
+	stack: string,
+	rootEnd: number,
+	stopFrom: (from: number) => number,
+): (SourceFrame & { end: number }) | null {
+	const bodyStart = frameBodyStart(stack, rootEnd);
+	if (bodyStart === -1) return null;
+	const stop = stopFrom(bodyStart);
+	const ok =
+		stack.charAt(stop) === ':' && stop - 3 > bodyStart && stack.startsWith('.ts', stop - 3);
+	const lineEnd = ok ? digitRunEnd(stack, stop + 1) : -1;
+	if (lineEnd <= stop + 1) return null;
+	const module = stack.slice(rootEnd + 1, stop).replaceAll('\\', '/');
+	return { module, line: Number(stack.slice(stop + 1, lineEnd)), end: lineEnd };
+}
+
+/**
+ * The repo source frames on a stack, innermost first — only paths under `root`.
+ * The matches of the retired global
+ * `<escaped root>[/\\]((?:src|test)[/\\][^:()\n]+?\.ts):(\d+)`, found by a
+ * linear scan (W3 ReDoS lint: a runtime-built pattern the checker cannot see).
+ */
 export function stackFrames(stack: string, root: string = REPO_ROOT): SourceFrame[] {
-	const anchored = new RegExp(
-		`${escapeRegExp(root.endsWith(sep) ? root.slice(0, -1) : root)}[/\\\\]((?:src|test)[/\\\\][^:()\\n]+?\\.ts):(\\d+)`,
-		'g',
-	);
+	const anchor = root.endsWith(sep) ? root.slice(0, -1) : root;
+	const stopFrom = frameStopFinder(stack);
 	const frames: SourceFrame[] = [];
-	for (const match of stack.matchAll(anchored)) {
-		frames.push({ module: (match[1] as string).replaceAll('\\', '/'), line: Number(match[2]) });
+	let at = stack.indexOf(anchor);
+	while (at !== -1 && at < stack.length) {
+		const frame = frameAt(stack, at + anchor.length, stopFrom);
+		if (frame !== null) frames.push({ module: frame.module, line: frame.line });
+		at = stack.indexOf(anchor, frame === null ? at + 1 : frame.end);
 	}
 	return frames;
 }

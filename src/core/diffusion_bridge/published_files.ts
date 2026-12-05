@@ -33,6 +33,7 @@
 
 import { config } from '../../config/config.ts';
 import { readEnv } from '../../config/env.ts';
+import { trimChars, trimEndChars, trimStartChars } from '../concepts/linear_text.ts';
 import { DedaloError } from '../errors/index.ts';
 import { assertTestMediaRoot } from '../media/test_media_root.ts';
 
@@ -96,8 +97,25 @@ export function sanitizePublishedFileName(name: string): string {
 	out = out.replace(/\.{2,}/g, '');
 	out = out.toLowerCase().replace(/[^a-z0-9.]+/g, '-');
 	out = out.replace(/[\s_]+/g, '-').replace(/-+/g, '-');
-	out = out.replace(/-*\.-*/g, '.').replace(/\.{2,}/g, '.');
-	return out.replace(/^[-.]+|[-.]+$/g, '');
+	out = dotsAbsorbHyphens(out).replace(/\.{2,}/g, '.');
+	return trimChars(out, '-.');
+}
+
+/**
+ * Every '.' swallows the hyphens touching it — the linear form of the retired
+ * global replace of "hyphens, dot, hyphens" by a dot, which retried its leading
+ * hyphen run at each hyphen of a dot-less run: O(run²) (W3 ReDoS lint).
+ * A hyphen run between two dots goes with the first dot, as the greedy regex did.
+ */
+export function dotsAbsorbHyphens(text: string): string {
+	const pieces = text.split('.');
+	const last = pieces.length - 1;
+	return pieces
+		.map((piece, index) => {
+			const head = index > 0 ? trimStartChars(piece, '-') : piece;
+			return index < last ? trimEndChars(head, '-') : head;
+		})
+		.join('.');
 }
 
 /**

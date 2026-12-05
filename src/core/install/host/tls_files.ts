@@ -10,6 +10,7 @@
  */
 
 import { createPrivateKey, X509Certificate } from 'node:crypto';
+import { pemCertificateBlocks } from './tls_trust.ts';
 
 export interface TlsFileVerdict {
 	/** Blocking: the run refuses with these sentences. */
@@ -23,7 +24,7 @@ const DAY_MS = 24 * 3600 * 1000;
 
 /** The FIRST certificate of a PEM bundle (the leaf of a fullchain), or null. */
 function leafOf(pem: string): X509Certificate | null {
-	const block = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/.exec(pem)?.[0];
+	const block = pemCertificateBlocks(pem)[0];
 	if (block === undefined) return null;
 	try {
 		return new X509Certificate(block);

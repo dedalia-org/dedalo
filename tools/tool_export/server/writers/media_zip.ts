@@ -334,20 +334,26 @@ async function openFailureLog(
 const CELL_SEPARATOR = ' | ';
 
 /**
- * The grammar with the COMPONENT tipo captured too. Derived from the ONE
- * constant (protection.ts) so it cannot drift from the web-server rules: its
- * greedy prefix `[^/]*` becomes the capture `([^/]*)`, the rest is verbatim
- * (captures: component_tipo, section_tipo, section_id).
+ * The grammar with the COMPONENT tipo captured too: the ONE constant
+ * (protection.ts) with its greedy prefix `[^/]*` turned into the capture
+ * `([^/]*)`, the rest verbatim (captures: component_tipo, section_tipo,
+ * section_id). Spelled as a LITERAL so the ReDoS lint (W3, G2 class) can prove
+ * it linear — a pattern derived at runtime is invisible to the checker — and
+ * held to the constant at load below, so it still cannot drift from the
+ * web-server rules.
  */
 const GRAMMAR_PREFIX = '[^/]*';
-if (!MEDIA_FILENAME_GRAMMAR.startsWith(GRAMMAR_PREFIX)) {
+const FILE_NAME_WITH_COMPONENT =
+	/^([^/]*)_([a-z0-9]+)_([0-9]+)(?:_lg-[a-zA-Z0-9-]{2,12})?\.[A-Za-z0-9]+$/;
+if (
+	!MEDIA_FILENAME_GRAMMAR.startsWith(GRAMMAR_PREFIX) ||
+	FILE_NAME_WITH_COMPONENT.source !==
+		`^([^/]*)${MEDIA_FILENAME_GRAMMAR.slice(GRAMMAR_PREFIX.length)}`
+) {
 	throw new DedaloError('internal.invariant', {
-		message: 'media_zip: MEDIA_FILENAME_GRAMMAR no longer starts with its greedy prefix',
+		message: 'media_zip: FILE_NAME_WITH_COMPONENT drifted from MEDIA_FILENAME_GRAMMAR',
 	});
 }
-const FILE_NAME_WITH_COMPONENT = new RegExp(
-	`^([^/]*)${MEDIA_FILENAME_GRAMMAR.slice(GRAMMAR_PREFIX.length)}`,
-);
 
 export interface MediaRecordAddress {
 	componentTipo: string;
@@ -493,9 +499,34 @@ function cellCandidates(
 	return { candidates: out, unreadable: null };
 }
 
+/** Line terminators: the characters a regex `.` does not cross. */
+const LINE_TERMINATORS = '\n\r\u2028\u2029';
+
+/**
+ * `candidate` without its query / fragment — the retired
+ * `replace(/[?#].*$/, '')`, linear (W3 ReDoS lint, G2 class: the regex retried
+ * `.*$` from every `?`/`#`, quadratic on a run of them before a line break).
+ * `.` stops at a line terminator, so the cut is the first `?`/`#` AFTER the
+ * last line terminator; one before it never reaches the end.
+ */
+export function withoutQueryOrFragment(candidate: string): string {
+	let lastTerminator = -1;
+	for (let index = candidate.length - 1; index >= 0; index -= 1) {
+		if (LINE_TERMINATORS.includes(candidate.charAt(index))) {
+			lastTerminator = index;
+			break;
+		}
+	}
+	for (let index = lastTerminator + 1; index < candidate.length; index += 1) {
+		const char = candidate.charAt(index);
+		if (char === '?' || char === '#') return candidate.slice(0, index);
+	}
+	return candidate;
+}
+
 /** The path part of a candidate (query / fragment dropped) and its decoded twin. */
 function candidatePaths(candidate: string): string[] {
-	const path = candidate.replace(/[?#].*$/, '');
+	const path = withoutQueryOrFragment(candidate);
 	const paths = [path];
 	try {
 		const decoded = decodeURI(path);

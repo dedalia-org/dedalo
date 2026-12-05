@@ -36,6 +36,7 @@
  */
 
 import { existsSync, unlinkSync } from 'node:fs';
+import { isRegexWhitespace } from '../../core/concepts/linear_text.ts';
 import { mkdirDurably } from '../../core/files/durable.ts';
 import type { PublicationPlan, SectionPlan } from '../plan/types.ts';
 import type { ProjectedRow } from '../project/lang_ladder.ts';
@@ -69,13 +70,39 @@ const NOLAN_HEADING = 'nolan';
 /** The run's archive (the old engine's `diffusion_md_<date>.zip` minus the wall-clock tag). */
 const MD_ZIP_NAME = 'diffusion_md.zip';
 
+/** The characters the `m` flag's `^` follows (a line starts after each). */
+const LINE_TERMINATORS = '\n\r\u2028\u2029';
+
+/** An ATX header opener anywhere; {@link startsAtLineHead} keeps the line-leading ones. */
+const ATX_HEADER_CANDIDATE = /#{1,6}\s/g;
+
+/**
+ * Is the `#` run at `at` preceded, back to a line start, only by whitespace?
+ * The retired `/^(\s*)(#{1,6}\s)/gm` asked that with a `\s*` that crosses line
+ * breaks — quadratic on a long run of blank lines (W3 ReDoS lint, G2 class).
+ * Here the maximal whitespace run before `at` is walked once: it reaches the
+ * text start, or holds a line terminator, exactly when some line start sits
+ * in it. A `#` run longer than 6 never qualifies: its candidate match starts
+ * after a `#`, which is not whitespace.
+ */
+function startsAtLineHead(text: string, at: number): boolean {
+	let index = at;
+	while (index > 0 && isRegexWhitespace(text.charAt(index - 1))) {
+		index -= 1;
+		if (LINE_TERMINATORS.includes(text.charAt(index))) return true;
+	}
+	return index === 0;
+}
+
 /**
  * Neutralize only what breaks Markdown structure: line-leading ATX headers
  * and a lone `---` line (PHP sanitize_md_value, verbatim port).
  */
 export function sanitizeMdValue(value: string): string {
 	let out = value.trim();
-	out = out.replace(/^(\s*)(#{1,6}\s)/gm, '$1\\$2');
+	out = out.replace(ATX_HEADER_CANDIDATE, (header: string, at: number, text: string) =>
+		startsAtLineHead(text, at) ? `\\${header}` : header,
+	);
 	out = out.replace(/^---\s*$/gm, '\\-\\-\\-');
 	return out;
 }

@@ -48,6 +48,7 @@
  */
 
 import { existsSync, unlinkSync } from 'node:fs';
+import { isRegexWhitespace } from '../../core/concepts/linear_text.ts';
 import { mkdirDurably } from '../../core/files/durable.ts';
 import type { PublicationPlan, SectionPlan } from '../plan/types.ts';
 import type { ProjectedRow } from '../project/lang_ladder.ts';
@@ -176,6 +177,71 @@ export function langToAlpha2(lang: string): string {
 	return LANG_ALPHA2[lang] ?? lang.replace(/^lg-/, '').slice(0, 2);
 }
 
+/** Can `char` start an element name (`[A-Za-z_]`)? */
+function isNameStart(char: string): boolean {
+	return char === '_' || (char >= 'A' && char <= 'Z') || (char >= 'a' && char <= 'z');
+}
+
+/** Can `char` continue an element name (`[\w:.-]`, ASCII `\w`)? */
+function isNameChar(char: string): boolean {
+	return (
+		isNameStart(char) ||
+		(char >= '0' && char <= '9') ||
+		char === ':' ||
+		char === '.' ||
+		char === '-'
+	);
+}
+
+/**
+ * The element opening at `open` (a `<`): `<([A-Za-z_][\w:.-]*)([^>]*)>` there.
+ * The name run is maximal — a shorter one only hands name characters to
+ * `[^>]*`, which then needs the same `>` — and the attributes run to the first
+ * `>`. One walk, no backtracking.
+ */
+function elementAt(text: string, open: number): { name: string; attrs: string } | null {
+	if (text.charAt(open) !== '<' || !isNameStart(text.charAt(open + 1))) return null;
+	let nameEnd = open + 2;
+	while (nameEnd < text.length && isNameChar(text.charAt(nameEnd))) nameEnd += 1;
+	const close = text.indexOf('>', nameEnd);
+	if (close === -1) return null;
+	return { name: text.slice(open + 1, nameEnd), attrs: text.slice(nameEnd, close) };
+}
+
+/** The element after whitespace from `from` (`\s*<name attrs>`), or null. */
+function elementAfterWhitespace(
+	text: string,
+	from: number,
+): { name: string; attrs: string } | null {
+	let index = from;
+	while (index < text.length && isRegexWhitespace(text.charAt(index))) index += 1;
+	return elementAt(text, index);
+}
+
+/**
+ * The root element of an xml part: the retired
+ * `match(/<\?xml[^>]*\?>\s*<([A-Za-z_][\w:.-]*)([^>]*)>/) ?? match(/^\s*<([A-Za-z_][\w:.-]*)([^>]*)>/)`,
+ * captures included, linear (W3 ReDoS lint, G2 class: the `[\w:.-]*([^>]*)`
+ * overlap was quadratic on a long unclosed name). Leftmost semantics kept:
+ * every `<?xml` is a candidate in order; its declaration ends at the FIRST
+ * `>` after it, which must follow a `?`. Candidates sharing that `>` share the
+ * element after it, so the walk after one `>` runs once.
+ */
+export function xmlRootElement(text: string): { name: string; attrs: string } | null {
+	let lastDeclarationEnd = -1;
+	for (let open = text.indexOf('<?xml'); open !== -1; open = text.indexOf('<?xml', open + 1)) {
+		// The first `>` is shared by every candidate before it: never re-scanned.
+		if (lastDeclarationEnd >= open + 5) continue;
+		const declarationEnd = text.indexOf('>', open + 5);
+		if (declarationEnd === -1) break;
+		lastDeclarationEnd = declarationEnd;
+		if (declarationEnd - 1 < open + 5 || text.charAt(declarationEnd - 1) !== '?') continue;
+		const element = elementAfterWhitespace(text, declarationEnd + 1);
+		if (element !== null) return element;
+	}
+	return elementAfterWhitespace(text, 0);
+}
+
 /** The xml part's inner block under `rootName` (the part trimmed when it has no such root). */
 function xmlInnerBlock(part: string, rootName: string): string {
 	const open = part.indexOf(`<${rootName}`);
@@ -226,11 +292,9 @@ export async function writeMergedXml(
 				continue;
 			}
 			if (parts === 2) {
-				const rootMatch =
-					first.match(/<\?xml[^>]*\?>\s*<([A-Za-z_][\w:.-]*)([^>]*)>/) ??
-					first.match(/^\s*<([A-Za-z_][\w:.-]*)([^>]*)>/);
+				const rootMatch = xmlRootElement(first);
 				if (rootMatch) {
-					root = { name: rootMatch[1] as string, attrs: rootMatch[2] ?? '' };
+					root = rootMatch;
 					await output.write(
 						`<?xml version="1.0" encoding="utf-8"?>\n<${root.name}${root.attrs}>\n\n`,
 					);

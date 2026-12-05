@@ -51,7 +51,6 @@ import {
 	type MediaPathOptions,
 	posterframeLocation,
 } from './path.ts';
-import { escapeRegexLiteral } from './protection.ts';
 
 /**
  * PHP `date('Y-m-d_Hi')` — the `move_deleted_file` stamp, i.e. every soft-delete:
@@ -251,11 +250,25 @@ export function listDeletedVersions(
  * record's soft-deleted bytes, which a restore would then move into this record's
  * live file (T1-10 review).
  */
-function deletedVersionName(stem: string, extension: string): RegExp {
+function deletedVersionName(stem: string, extension: string): { test(name: string): boolean } {
+	const prefix = `${stem}_deleted_`;
 	const suffix = extension === '' ? '' : `.${extension}`;
-	return new RegExp(
-		`^${escapeRegexLiteral(stem)}_deleted_[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{3,6}${escapeRegexLiteral(suffix)}$`,
-	);
+	return { test: (name) => isFramedBy(name, prefix, suffix, DELETED_VERSION_STAMP) };
+}
+
+/** The date + time stamp between a deleted version's stem and its extension. */
+const DELETED_VERSION_STAMP = /^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{3,6}$/;
+
+/**
+ * `name` is `prefix` + a `middle`-shaped run + `suffix` — the retired
+ * `new RegExp('^' + escaped(prefix) + middle + escaped(suffix) + '$')` without
+ * a runtime pattern the ReDoS lint cannot see (W3, G2 class). Exact: the frame
+ * is literal and the middle's length is forced by the name's.
+ */
+export function isFramedBy(name: string, prefix: string, suffix: string, middle: RegExp): boolean {
+	if (name.length < prefix.length + suffix.length) return false;
+	if (!name.startsWith(prefix) || !name.endsWith(suffix)) return false;
+	return middle.test(name.slice(prefix.length, name.length - suffix.length));
 }
 
 /**

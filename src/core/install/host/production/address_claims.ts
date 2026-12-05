@@ -146,10 +146,28 @@ function nginxDefaultProblems(ctx: HostPlanCtx): string[] {
 /** Where a site loads relative to the catch-all: before it, after it, or not tellable. */
 export type LoadOrder = 'before' | 'after' | 'unknown';
 
+/**
+ * `pattern.split(/(\[[^\]]*\])/)` — literal text and `[…]` classes alternating —
+ * as two `indexOf`s per class (W3 ReDoS lint: the regex re-scanned the rest of
+ * the pattern from every `[` with no `]` after it). A class is a `[` up to the
+ * FIRST `]` after it (`[]` included); a `[` with none after it ends the split.
+ */
+export function globParts(pattern: string): string[] {
+	const parts: string[] = [];
+	let literalStart = 0;
+	for (let open = pattern.indexOf('['); open !== -1; open = pattern.indexOf('[', literalStart)) {
+		const close = pattern.indexOf(']', open + 1);
+		if (close === -1) break;
+		parts.push(pattern.slice(literalStart, open), pattern.slice(open, close + 1));
+		literalStart = close + 1;
+	}
+	parts.push(pattern.slice(literalStart));
+	return parts;
+}
+
 /** An nginx `include` glob as an anchored RegExp (`*`/`?` never cross a `/`; `[…]` kept). */
 function globRegExp(pattern: string): RegExp {
-	const body = pattern
-		.split(/(\[[^\]]*\])/)
+	const body = globParts(pattern)
 		.map((part, index) =>
 			index % 2 === 1
 				? part

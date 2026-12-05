@@ -47,6 +47,7 @@ import { type DevCertificatePlan, devCertificateNames } from './dev_certificate.
 import { ownerRefusal } from './dev_dependencies.ts';
 import { DEV_HOST_DEFAULT, DEV_TLS_CERT_NAME, DEV_TLS_KEY_NAME } from './dev_listener.ts';
 import { authorityConflict, authorityFile, authorityNamesFile } from './host/tls_authority.ts';
+import { pemCertificateBlocks } from './host/tls_trust.ts';
 import { devTlsDir } from './paths.ts';
 import { refuseInstall } from './refuse.ts';
 import { installEnvPath } from './run_files.ts';
@@ -97,7 +98,7 @@ export function devAuthorityRefusal(dir: string, names: readonly string[]): stri
 /** The PEM blocks of a file, in order ([] when unreadable). */
 function pemBlocks(path: string): string[] {
 	const text = LOCAL_FS.readText(path) ?? '';
-	return text.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? [];
+	return pemCertificateBlocks(text);
 }
 
 /** A certificate, or null when it does not parse. */

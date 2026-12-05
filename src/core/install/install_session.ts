@@ -1256,13 +1256,21 @@ function reviewWrite(session: Session, round: ReviewRound, path: string): Review
 }
 
 /** The Review's commands: a pattern and what it does (the first match runs). */
+/**
+ * `write <path>` — the retired `^write\s+(.+)$` split by what follows the
+ * whitespace (W3 ReDoS lint: the whitespace run and `.+` overlapped): a
+ * non-space starts the argument (group 1), else a run of ≥ 2 gives its last
+ * non-terminator character back (group 2) — the same capture, case by case.
+ */
+export const REVIEW_WRITE_COMMAND = /^write(?:\s+(\S.*)|\s+([^\S\n\r\u2028\u2029]))$/;
+
 const REVIEW_COMMANDS: readonly {
 	pattern: RegExp;
 	run: (session: Session, round: ReviewRound, argument: string) => ReviewStep | Promise<ReviewStep>;
 }[] = [
 	{ pattern: /^install$/, run: (session, round) => reviewInstall(session, round) },
 	{ pattern: /^edit\s+(\d+)$/, run: reviewEdit },
-	{ pattern: /^write\s+(.+)$/, run: reviewWrite },
+	{ pattern: REVIEW_WRITE_COMMAND, run: reviewWrite },
 	{ pattern: /^quit$/, run: () => ({ kind: 'quit' }) },
 ];
 
@@ -1274,7 +1282,7 @@ async function reviewCommand(
 ): Promise<ReviewStep> {
 	for (const item of REVIEW_COMMANDS) {
 		const match = item.pattern.exec(command);
-		if (match !== null) return item.run(session, round, match[1] ?? '');
+		if (match !== null) return item.run(session, round, match[1] ?? match[2] ?? '');
 	}
 	session.deps.prompter.say([`'${command}' is not a review command`]);
 	return null;

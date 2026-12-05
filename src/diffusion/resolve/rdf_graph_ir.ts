@@ -34,6 +34,8 @@
  */
 
 /** rdf:type, the only predicate the IR treats specially. */
+import { trimEndChars, trimLeadingZerosBeforeDigit } from '../../core/concepts/linear_text.ts';
+
 export const RDF_TYPE_URI = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type';
 
 /** The XSD namespace — Literal\Decimal / Literal\Integer are keyed on it. */
@@ -280,7 +282,7 @@ export type PhpNumberType = 'integer' | 'double';
  * so 5.0 becomes "5." and 0.83 becomes "0.83".
  */
 function phpFloatLiteral(value: number): string {
-	return value.toFixed(6).replace(/0+$/, '');
+	return trimEndChars(value.toFixed(6), '0'); // linear (W3 ReDoS lint)
 }
 
 /** EasyRdf Literal\Decimal::canonicalise (DECIMAL_REGEX, sign/int/fraction). */
@@ -289,7 +291,7 @@ function canonicalDecimal(lexical: string): string | null {
 	if (match === null) return null;
 	const sign = match[1] === '-' ? '-' : '';
 	const integer = (match[2] ?? match[4] ?? '').replace(/^0+/, '') || '0';
-	const fraction = (match[3] ?? '').replace(/0+$/, '') || '0';
+	const fraction = trimEndChars(match[3] ?? '', '0') || '0';
 	return `${sign}${integer}.${fraction}`;
 }
 
@@ -330,7 +332,7 @@ const TIMEZONE = '(Z|[+-]\\d{2}:\\d{2})?';
 
 /** A year as XSD writes it: sign (minus only), at least four digits. */
 function canonicalYear(sign: string, digits: string): string {
-	const trimmed = digits.replace(/^0+(?=\d)/, '');
+	const trimmed = trimLeadingZerosBeforeDigit(digits);
 	return `${sign === '-' ? '-' : ''}${trimmed.padStart(4, '0')}`;
 }
 
@@ -357,7 +359,7 @@ function canonicalLexical(datatype: string, lexical: string): string | null {
 		case 'integer': {
 			const match = /^([+-]?)(\d+)$/.exec(lexical);
 			if (match === null) return null;
-			const digits = (match[2] as string).replace(/^0+(?=\d)/, '');
+			const digits = trimLeadingZerosBeforeDigit(match[2] as string);
 			return digits === '0' ? '0' : `${match[1] === '-' ? '-' : ''}${digits}`;
 		}
 		case 'boolean': {
@@ -404,7 +406,7 @@ function canonicalLexical(datatype: string, lexical: string): string | null {
 			const minute = twoDigits(match[6] as string, 0, 59);
 			const second = twoDigits(match[7] as string, 0, 59);
 			if (date === null || hour === null || minute === null || second === null) return null;
-			const fraction = (match[8] ?? '').replace(/0+$/, '');
+			const fraction = trimEndChars(match[8] ?? '', '0');
 			return `${date}T${hour}:${minute}:${second}${fraction === '.' ? '' : fraction}${match[9] ?? ''}`;
 		}
 		default:

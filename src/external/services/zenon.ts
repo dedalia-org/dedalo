@@ -51,6 +51,7 @@
  * a bare identifier.
  */
 
+import { trimEndChars } from '../../core/concepts/linear_text.ts';
 import { getAlpha2FromCode } from '../../core/resolve/lang_names.ts';
 import type {
 	ExternalRecordRequestContext,
@@ -359,5 +360,5 @@ export const zenon: ExternalServiceModel = {
 	// adding one is config, not code. A value never comes from the ontology.
 	credentialCatalogKey: 'DEDALO_EXTERNAL_ZENON_API_KEY',
 	credentialScheme: 'bearer',
-	uiRecordUrl: (uiBaseUrl, remoteId) => `${uiBaseUrl.replace(/\/+$/, '')}/${remoteId}`,
+	uiRecordUrl: (uiBaseUrl, remoteId) => `${trimEndChars(uiBaseUrl, '/')}/${remoteId}`,
 };

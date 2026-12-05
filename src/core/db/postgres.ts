@@ -43,12 +43,14 @@ import {
 } from '../../config/pg_transport.ts';
 import { suiteDatabaseRefusal } from '../../config/suite_database.ts';
 import { recordPoolWait } from '../api/counters.ts';
+import { isRegexWhitespace, trimEndRegexWhitespace } from '../concepts/linear_text.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { DEDICATED_CONNECTIONS_MAX } from './connection_budget.ts';
 import { observeStatement } from './query_tap.ts';
 import {
 	DO_BLOCK,
 	doBodyHoldsSessionState,
+	isSessionStateStatement,
 	setConfigCalls,
 	sqlStatements,
 	stripLeadingSqlComments,
@@ -716,9 +718,21 @@ function stripLeadingComments(text: string): string {
  * online run SETs and RESETs on it). Residual blind spot (ledgered): dynamic SQL
  * a FUNCTION (not a DO body) EXECUTEs is invisible to any lexer.
  */
-const SESSION_STATE_STATEMENT = /^(SET(?!\s+(LOCAL|TRANSACTION|CONSTRAINTS)\b)|RESET|DISCARD)\b/i;
-const TRANSACTION_CONTROL_STATEMENT =
-	/^(BEGIN|START\s+TRANSACTION|COMMIT|END|ABORT|ROLLBACK(?!\s+(?:(?:WORK|TRANSACTION)\s+)?TO\b)|PREPARE\s+TRANSACTION)\b/i;
+const TRANSACTION_CONTROL_LEAD =
+	/^(BEGIN|START\s+TRANSACTION|COMMIT|END|ABORT|ROLLBACK|PREPARE\s+TRANSACTION)\b/i;
+/** `ROLLBACK [WORK|TRANSACTION] TO` — a savepoint rollback, never transaction control. */
+const ROLLBACK_TO_LEAD = /^ROLLBACK\s+(?:(?:WORK|TRANSACTION)\s+)?TO\b/i;
+
+/**
+ * Whether a stripped statement is transaction control — the retired
+ * `ROLLBACK(?!\s+(?:(?:WORK|TRANSACTION)\s+)?TO\b)` lookahead as a proven
+ * regex plus a plain refusal of the ROLLBACK TO form (W3 ReDoS lint: the
+ * automaton checker cannot prove a lookaround). Only the ROLLBACK alternative
+ * can match a text that starts `ROLLBACK`, so subtracting ROLLBACK TO is exact.
+ */
+export function isTransactionControlStatement(lead: string): boolean {
+	return TRANSACTION_CONTROL_LEAD.test(lead) && !ROLLBACK_TO_LEAD.test(lead);
+}
 
 const SESSION_STATE_REFUSAL =
 	'postgres: a session-level SET/RESET/DISCARD (or a set_config that is not transaction-local) ' +
@@ -748,8 +762,8 @@ function statementViews(text: string): StatementView[] {
 
 /** Why one statement is refused, or null. */
 function statementRefusal({ raw, lead }: StatementView): string | null {
-	if (SESSION_STATE_STATEMENT.test(lead)) return SESSION_STATE_REFUSAL;
-	if (TRANSACTION_CONTROL_STATEMENT.test(lead)) return TRANSACTION_CONTROL_REFUSAL;
+	if (isSessionStateStatement(lead)) return SESSION_STATE_REFUSAL;
+	if (isTransactionControlStatement(lead)) return TRANSACTION_CONTROL_REFUSAL;
 	if (DO_BLOCK.test(lead) && doBodyHoldsSessionState(raw)) return SESSION_STATE_REFUSAL;
 	return null;
 }
@@ -770,11 +784,43 @@ function refuseSessionState(text: string): void {
 	throw new DedaloError('internal.invariant', { message: refusal });
 }
 
-/** `SET LOCAL statement_timeout {=|TO} <value>` — the one directive the recorder parses. */
-const SET_LOCAL_STATEMENT_TIMEOUT =
-	/^SET\s+LOCAL\s+statement_timeout\s*(?:=|\s+TO\s+)\s*([\s\S]*?)\s*;?\s*$/i;
-/** Anything else that may change statement_timeout — the ceiling becomes UNKNOWN (set_config: always). */
-const OTHER_STATEMENT_TIMEOUT_CHANGE = /\b(SET|RESET)\b[\s\S]*\bstatement_timeout\b/i;
+/**
+ * `SET LOCAL statement_timeout {=|TO} ` — the head of the one directive the
+ * recorder parses; the value is the rest, its leading whitespace and its
+ * `\s*;?\s*` tail cut off (withoutStatementTerminator). The retired one-piece
+ * regex (`…\s*(?:=|\s+TO\s+)\s*([\s\S]*?)\s*;?\s*$`) backtracked
+ * quadratically over a whitespace run (W3 ReDoS lint, the G2 class).
+ */
+const SET_LOCAL_STATEMENT_TIMEOUT_HEAD = /^SET\s+LOCAL\s+statement_timeout(?:\s*=|\s+TO\s)/i;
+/** A SET/RESET word, then (anywhere after it) a statement_timeout word — see changesStatementTimeout. */
+const SET_OR_RESET_WORD = /\b(SET|RESET)\b/i;
+const STATEMENT_TIMEOUT_WORD = /\bstatement_timeout\b/gi;
+
+/**
+ * Anything else that may change statement_timeout — the ceiling becomes UNKNOWN
+ * (set_config: always). The retired `\b(SET|RESET)\b[\s\S]*\bstatement_timeout\b`
+ * as two proven scans: the FIRST SET/RESET word ends earliest, so "a
+ * statement_timeout word starts at or after it" is the same question, and the
+ * `\b` before it reads the same preceding character via lastIndex.
+ */
+function changesStatementTimeout(body: string): boolean {
+	const setWord = SET_OR_RESET_WORD.exec(body);
+	if (setWord === null) return false;
+	STATEMENT_TIMEOUT_WORD.lastIndex = setWord.index + setWord[0].length;
+	const found = STATEMENT_TIMEOUT_WORD.test(body);
+	STATEMENT_TIMEOUT_WORD.lastIndex = 0;
+	return found;
+}
+
+/**
+ * `text` without its `\s*;?\s*$` tail (trailing whitespace, ONE `;`, the
+ * whitespace before it) — what the retired `\s*;?\s*$` suffixes left to the
+ * lazy/anchored part, in one linear pass instead of an ambiguous backtrack.
+ */
+function withoutStatementTerminator(text: string): string {
+	const trimmed = trimEndRegexWhitespace(text);
+	return trimmed.endsWith(';') ? trimEndRegexWhitespace(trimmed.slice(0, -1)) : trimmed;
+}
 const TIMEOUT_UNIT_MS: Readonly<Record<string, number>> = {
 	us: 0.001,
 	ms: 1,
@@ -809,15 +855,16 @@ function readStatementTimeoutDirective(text: string): number | null | 'default' 
 	if (/set_config/i.test(text)) return null;
 	if (!/statement_timeout/i.test(text)) return undefined;
 	const body = stripLeadingComments(text);
-	const directive = SET_LOCAL_STATEMENT_TIMEOUT.exec(body);
-	if (directive === null) return OTHER_STATEMENT_TIMEOUT_CHANGE.test(body) ? null : undefined;
-	return parseTimeoutValue((directive[1] ?? '').trim());
+	const head = SET_LOCAL_STATEMENT_TIMEOUT_HEAD.exec(body);
+	if (head === null) return changesStatementTimeout(body) ? null : undefined;
+	return parseTimeoutValue(withoutStatementTerminator(body.slice(head[0].length)).trim());
 }
 
 /** A `statement_timeout` value in ms: an integer (ms), a quoted `'<n><unit>'`, or DEFAULT; null = unparseable. */
 function parseTimeoutValue(value: string): number | null | 'default' {
 	if (/^DEFAULT$/i.test(value)) return 'default';
-	const parsed = /^'?\s*(\d+(?:\.\d+)?)\s*(us|ms|s|min|h|d)?\s*'?$/i.exec(value);
+	// `\s*(unit)?\s*` was ambiguous with no unit (W3 ReDoS lint) — the unit now owns its trailing run.
+	const parsed = /^'?\s*(\d+(?:\.\d+)?)\s*(?:(us|ms|s|min|h|d)\s*)?'?$/i.exec(value);
 	if (parsed === null) return null;
 	const unit = TIMEOUT_UNIT_MS[(parsed[2] ?? 'ms').toLowerCase()] ?? 1;
 	return Math.round(Number(parsed[1]) * unit);
@@ -847,15 +894,20 @@ async function runOnPool<T>(
 	}
 }
 
-/** A savepoint name: an identifier (case-folded) or a quoted identifier (verbatim). */
+/**
+ * A savepoint name: an identifier (case-folded) or a quoted identifier
+ * (verbatim). The statements below are matched on a body whose `\s*;?\s*` tail
+ * withoutStatementTerminator already cut — the retired in-regex tail was
+ * ambiguous (W3 ReDoS lint).
+ */
 const SAVEPOINT_NAME = '(?:"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_$]*))';
-const SAVEPOINT_STATEMENT = new RegExp(String.raw`^SAVEPOINT\s+${SAVEPOINT_NAME}\s*;?\s*$`, 'i');
+const SAVEPOINT_STATEMENT = new RegExp(String.raw`^SAVEPOINT\s+${SAVEPOINT_NAME}$`, 'i');
 const RELEASE_STATEMENT = new RegExp(
-	String.raw`^RELEASE\s+(?:SAVEPOINT\s+)?${SAVEPOINT_NAME}\s*;?\s*$`,
+	String.raw`^RELEASE\s+(?:SAVEPOINT\s+)?${SAVEPOINT_NAME}$`,
 	'i',
 );
 const ROLLBACK_TO_STATEMENT = new RegExp(
-	String.raw`^ROLLBACK\s+(?:WORK\s+|TRANSACTION\s+)?TO\s+(?:SAVEPOINT\s+)?${SAVEPOINT_NAME}\s*;?\s*$`,
+	String.raw`^ROLLBACK\s+(?:WORK\s+|TRANSACTION\s+)?TO\s+(?:SAVEPOINT\s+)?${SAVEPOINT_NAME}$`,
 	'i',
 );
 /** Any ROLLBACK TO (possibly inside a multi-statement text) — the fallback. */
@@ -945,15 +997,26 @@ const SAVEPOINT_HANDLERS: readonly [RegExp, (handle: TransactionHandle, name: st
  */
 function recordSavepointStatement(handle: TransactionHandle, text: string): void {
 	if (!/\b(SAVEPOINT|RELEASE|ROLLBACK)\b/i.test(text)) return;
-	const body = stripLeadingComments(text).trim();
-	for (const [pattern, apply] of SAVEPOINT_HANDLERS) {
-		const match = pattern.exec(body);
-		if (match !== null) {
-			apply(handle, savepointName(match));
-			return;
-		}
+	const statement = savepointStatementOf(text);
+	if (statement !== null) {
+		SAVEPOINT_HANDLERS[statement.handler]?.[1](handle, statement.name);
+		return;
 	}
 	if (ANY_ROLLBACK_TO.test(text)) unpairedRollbackTo(handle);
+}
+
+/**
+ * Which SAVEPOINT_HANDLERS entry `text` is (SAVEPOINT / RELEASE / ROLLBACK TO)
+ * and the savepoint's canonical name, or null. Exported for its differential
+ * against the retired `\s*;?\s*$`-suffixed regexes (redos_timing_proofs_ops_native).
+ */
+export function savepointStatementOf(text: string): { handler: number; name: string } | null {
+	const body = withoutStatementTerminator(stripLeadingComments(text).trim());
+	for (const [handler, [pattern]] of SAVEPOINT_HANDLERS.entries()) {
+		const match = pattern.exec(body);
+		if (match !== null) return { handler, name: savepointName(match) };
+	}
+	return null;
 }
 
 /**
@@ -1022,14 +1085,53 @@ export function nonTransactionalLockClass(text: string): 'weak' | 'strong' {
 const WEAK_LOCK_STATEMENTS: readonly RegExp[] = [
 	/^ANALY[SZ]E\b/i,
 	/^REINDEX\b(?:\s*\([^)]*\))?\s*(?:TABLE|INDEX|SCHEMA|DATABASE|SYSTEM)\s+CONCURRENTLY\b/i,
-	/^REINDEX\s*\([^)]*\bCONCURRENTLY\b(?!\s+(?:false|off|0)\b)[^)]*\)/i,
 	/^CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\b/i,
 	/^DROP\s+INDEX\s+CONCURRENTLY\b/i,
 ];
 
 function isWeakLockStatement(stripped: string): boolean {
 	if (/^VACUUM\b/i.test(stripped)) return !/\bFULL\b/i.test(stripped);
-	return WEAK_LOCK_STATEMENTS.some((rule) => rule.test(stripped));
+	return (
+		WEAK_LOCK_STATEMENTS.some((rule) => rule.test(stripped)) ||
+		isConcurrentReindexOptionList(stripped)
+	);
+}
+
+/** `REINDEX (<options>)` — the option list up to its first `)`. */
+const REINDEX_OPTION_LIST = /^REINDEX\s*\(([^)]*)\)/i;
+const CONCURRENTLY_WORD = /\bCONCURRENTLY\b/gi;
+/** A boolean option value that turns CONCURRENTLY off; read on a short window (longest word + 1). */
+const OFF_OPTION_VALUE = /^(?:false|off|0)\b/i;
+const OFF_OPTION_WINDOW = 'false'.length + 1;
+
+/**
+ * `REINDEX (… CONCURRENTLY …)` with a CONCURRENTLY not switched off — the
+ * retired `^REINDEX\s*\([^)]*\bCONCURRENTLY\b(?!\s+(?:false|off|0)\b)[^)]*\)`
+ * as a proven regex plus plain checks (W3 ReDoS lint: no lookaround). Every
+ * CONCURRENTLY word of the option list is tried, as the regex's backtracking
+ * did; the option list cannot hold a `)`, so the lookahead never left it.
+ */
+function isConcurrentReindexOptionList(stripped: string): boolean {
+	const options = REINDEX_OPTION_LIST.exec(stripped)?.[1];
+	if (options === undefined) return false;
+	CONCURRENTLY_WORD.lastIndex = 0;
+	let found = false;
+	for (
+		let hit = CONCURRENTLY_WORD.exec(options);
+		hit !== null && !found;
+		hit = CONCURRENTLY_WORD.exec(options)
+	) {
+		found = !isSwitchedOff(options, hit.index + hit[0].length);
+	}
+	CONCURRENTLY_WORD.lastIndex = 0;
+	return found;
+}
+
+/** Whether `text` at `index` holds ≥1 whitespace and then an OFF_OPTION_VALUE word. */
+function isSwitchedOff(text: string, index: number): boolean {
+	let cursor = index;
+	while (cursor < text.length && isRegexWhitespace(text.charAt(cursor))) cursor += 1;
+	return cursor > index && OFF_OPTION_VALUE.test(text.slice(cursor, cursor + OFF_OPTION_WINDOW));
 }
 
 /** The default lock-retry schedule of a strong-lock statement (withMaintenanceTransaction's). */

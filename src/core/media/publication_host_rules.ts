@@ -19,6 +19,7 @@
 
 import { createHash } from 'node:crypto';
 import { config } from '../../config/config.ts';
+import { trimChars, trimEndChars } from '../concepts/linear_text.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import {
 	escapeRegexLiteral,
@@ -59,7 +60,7 @@ export function publicationHostMediaUrl(): string {
 export function normalizePublicationHostInput(
 	input: PublicationHostRuleInput,
 ): NormalizedPublicationHostInput {
-	const root = input.root.replace(/\/+$/, '');
+	const root = trimEndChars(input.root, '/');
 	const segments = root.split('/');
 	if (!HOST_ROOT_REGEX.test(root) || segments.includes('..') || segments.includes('.')) {
 		throw new DedaloError('request.invalid_options', {
@@ -67,9 +68,7 @@ export function normalizePublicationHostInput(
 		});
 	}
 	const qualities = filterPublicQualities(input.qualities);
-	const dropped = input.qualities.filter(
-		(raw) => !qualities.includes(String(raw).replace(/^\/+|\/+$/g, '')),
-	);
+	const dropped = input.qualities.filter((raw) => !qualities.includes(trimChars(String(raw), '/')));
 	if (qualities.length === 0) {
 		throw new DedaloError('request.invalid_options', {
 			message: `publication host profile needs at least one public quality folder; none survived the filter (refused: ${dropped.join(', ') || 'none given'})`,

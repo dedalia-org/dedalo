@@ -337,7 +337,16 @@ export const HONOURED_PROPERTY_KEYS: readonly string[] = [
  * numeric suffix, the `______TEST_` prefix, and `_info` for a free note. Such a
  * key is INTENDED to be inert — it is not a defect and never a census offender.
  */
-const DEACTIVATED_KEY_PATTERN = /(^|_|\s)DES(_|\s|$)|_DES$|^DES_|DESACTIV|^______TEST_|9{2,}$/;
+const DEACTIVATED_KEY_PATTERN = /(^|_|\s)DES(_|\s|$)|_DES$|^DES_|DESACTIV|^______TEST_/;
+
+/**
+ * DEACTIVATED_KEY_PATTERN or the `99…` suffix. The suffix was the regex's
+ * `9{2,}$` alternative — quadratic on a long interior run of 9s (W3 ReDoS
+ * lint); "ends with at least two 9s" is exactly `endsWith('99')`.
+ */
+export function isDeactivatedKey(key: string): boolean {
+	return DEACTIVATED_KEY_PATTERN.test(key) || key.endsWith('99');
+}
 
 /** `_info` — the author's own annotation slot, inert by design. */
 const ANNOTATION_KEYS: ReadonlySet<string> = new Set(['_info']);
@@ -361,7 +370,7 @@ const HONOURED_SET: ReadonlySet<string> = new Set(HONOURED_PROPERTY_KEYS);
  * spelling of a live key (`view_DES`) is deactivated, not unknown.
  */
 export function classifyPropertyKey(key: string): PropertyKeyVerdict {
-	if (ANNOTATION_KEYS.has(key) || DEACTIVATED_KEY_PATTERN.test(key)) return 'deactivated';
+	if (ANNOTATION_KEYS.has(key) || isDeactivatedKey(key)) return 'deactivated';
 	if (KEYED_MAP_PATTERN.test(key)) return 'keyed_map';
 	if (RETIRED_PROPERTY_KEYS[key] !== undefined) return 'retired';
 	if (HONOURED_SET.has(key)) return 'honoured';

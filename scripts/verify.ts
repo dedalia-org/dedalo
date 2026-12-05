@@ -505,6 +505,8 @@ const TRIPWIRES = [
 	// W8 review2 #1 — documented docs==code sets (RCX-219 / RCX-215), indexed 2026-11-30.
 	'test/unit/no_login_actions_doc_tripwire.test.ts',
 	'test/unit/retired_keys_doc_tripwire.test.ts',
+	// W3 / G2 — every server-tree regex is proven linear, or exempted with a timing proof (2026-12-05).
+	'test/unit/redos_lint_tripwire.test.ts',
 ];
 
 // ---------------------------------------------------------------------------

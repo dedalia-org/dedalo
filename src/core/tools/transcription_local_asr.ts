@@ -34,6 +34,7 @@
 
 import { isIP } from 'node:net';
 import { readString } from '../../config/readers.ts';
+import { trimEndChars } from '../concepts/linear_text.ts';
 import {
 	extractRfc6052Ipv4,
 	type PackedCidr,
@@ -319,7 +320,7 @@ export function isSafeLocalAsrUrl(uri: string): boolean {
 
 /** Join a base URI and a path without doubling or dropping the separator. */
 function endpoint(uri: string, path: string): string {
-	return `${uri.replace(/\/+$/, '')}/${path.replace(/^\/+/, '')}`;
+	return `${trimEndChars(uri, '/')}/${path.replace(/^\/+/, '')}`;
 }
 
 /** A transcribe request that carries the audio's LOCAL path (bytes, not a URL). */

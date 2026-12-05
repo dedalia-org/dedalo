@@ -20,6 +20,7 @@
  * entry (`emptyIsUnset`) rather than left to whichever reader happened to be called.
  */
 
+import { trimEndChars } from '../core/concepts/linear_text.ts';
 import { catalogEntry } from './catalog/index.ts';
 import type { CatalogEntry, ComputedDefault } from './catalog_types.ts';
 import { readEnv, requireEnv } from './env.ts';
@@ -583,7 +584,7 @@ export function readPublicationApiV2Url(key: string): string | null {
 		);
 		return null;
 	}
-	const url = value.replace(/\/+$/, '');
+	const url = trimEndChars(value, '/');
 	// The host must survive the strip: `https://` alone is no address.
 	if (!/^https?:\/\/[^/]/i.test(url)) {
 		console.error(`[config] ${key} is not an absolute http(s) address — ignoring the value.`);

@@ -174,10 +174,36 @@ async function readStamp(dir: string): Promise<PublishedStamp | null> {
 	}
 }
 
-/** The release directory name a link target `releases/<name>/dedalo` names, when <name> is one of `id`. */
-function releaseNameOf(target: string, id: string): string | null {
-	const match = new RegExp(`^${RELEASES}/(${id}(?:-[a-z0-9]+)?)/${LINK_NAME}$`).exec(target);
-	return match?.[1] ?? null;
+/** The `-<nonce>` a release directory may carry after its id. */
+const RELEASE_NONCE = /^[a-z0-9]+$/;
+
+/**
+ * The release directory name a link target `releases/<name>/dedalo` names, when
+ * <name> is `id` or `id-<nonce>`. String edges instead of the retired
+ * `new RegExp(`^releases/(${id}(?:-[a-z0-9]+)?)/dedalo$`)`: the id was spliced
+ * in at runtime, which the W3 ReDoS lint cannot check (and an id is a hex
+ * digest, clientContentId — no character a regex would have read specially).
+ */
+export function releaseNameOf(target: string, id: string): string | null {
+	const name = releaseDirectoryOf(target);
+	return name !== null && isReleaseOf(name, id) ? name : null;
+}
+
+/** The `<name>` of a `releases/<name>/dedalo` link target, or null. */
+function releaseDirectoryOf(target: string): string | null {
+	const prefix = `${RELEASES}/`;
+	const suffix = `/${LINK_NAME}`;
+	const framed =
+		target.length >= prefix.length + suffix.length &&
+		target.startsWith(prefix) &&
+		target.endsWith(suffix);
+	return framed ? target.slice(prefix.length, target.length - suffix.length) : null;
+}
+
+/** `id` itself, or `id-<nonce>`. */
+function isReleaseOf(name: string, id: string): boolean {
+	if (name === id) return true;
+	return name.startsWith(`${id}-`) && RELEASE_NONCE.test(name.slice(id.length + 1));
 }
 
 /** The release directory name the live link names, when it is a symlink to a release of `id`; else null. */

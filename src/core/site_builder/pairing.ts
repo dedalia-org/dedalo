@@ -63,6 +63,7 @@
 import { Buffer } from 'node:buffer';
 import { timingSafeEqual } from 'node:crypto';
 import type { SiteBuilderConfig } from '../../config/config.ts';
+import { trimEndChars } from '../concepts/linear_text.ts';
 
 /**
  * THE DOMAIN-SEPARATION PREFIX. Byte-identical to the daemon's constant of the same name.
@@ -157,7 +158,7 @@ export function resolveSiteBuilderTransport(
 	// choosing the transport whose access control is a firewall rule over the one whose
 	// access control is file ownership.
 	const base =
-		url === undefined ? `${SOCKET_AUTHORITY}${DEFAULT_DAEMON_BASE_PATH}` : url.replace(/\/+$/, '');
+		url === undefined ? `${SOCKET_AUTHORITY}${DEFAULT_DAEMON_BASE_PATH}` : trimEndChars(url, '/');
 
 	return Object.freeze({
 		base,

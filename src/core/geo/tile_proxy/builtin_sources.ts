@@ -87,6 +87,7 @@
  * built-in is the way to show that map).
  */
 
+import { trimEndChars } from '../../concepts/linear_text.ts';
 import { bareHost } from '../../harvest/follow.ts';
 import { type MapSourceBody, validateMapSource } from '../map_source.ts';
 
@@ -234,7 +235,7 @@ export function termsFor(hostname: string): ProviderTerms {
 
 /** A host as the identity rule compares it: `bareHost`, and EVERY trailing root dot gone. */
 function identityName(hostname: string): string {
-	return bareHost(hostname).replace(/\.+$/, '');
+	return trimEndChars(bareHost(hostname), '.'); // linear (W3 ReDoS lint)
 }
 
 /** The domains of the rows whose provider asks for the installation's own identity, as compared. */

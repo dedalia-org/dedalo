@@ -31,6 +31,7 @@
  * the DB layer without changing call sites.
  */
 
+import { trimEndChars } from '../core/concepts/linear_text.ts';
 import { legacyAwareDefaultDir, parseMediaWebBase } from './catalog/media.ts';
 import { declaredDataLangs, NO_LANG, resolveCurrentDataLang } from './data_langs.ts';
 import { readEnv } from './env.ts';
@@ -873,7 +874,7 @@ function buildMediaConfig(): MediaConfig {
 	const exportBaseRaw = readEnv('DEDALO_MEDIA_EXPORT_BASE');
 	const exportBase =
 		exportBaseRaw !== undefined && exportBaseRaw !== ''
-			? exportBaseRaw.replace(/\/+$/, '')
+			? trimEndChars(exportBaseRaw, '/')
 			: undefined;
 	return Object.freeze({
 		rootPath: mediaRoot,

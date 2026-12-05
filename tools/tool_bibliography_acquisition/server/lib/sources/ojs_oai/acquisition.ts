@@ -1,3 +1,4 @@
+import { trimEndChars } from '../../../../../../src/core/concepts/linear_text.ts';
 import { DedaloError } from '../../../../../../src/core/errors/dedalo_error.ts';
 import { harvestFetch } from '../../../../../../src/core/harvest/harvest.ts';
 import { looksBlocked } from '../../acquisition/block-signals.ts';
@@ -11,7 +12,91 @@ import { failureBody } from './error_summary.ts';
 import { extractArticleIds, extractDownloadUrl, extractGalleyViewUrl } from './parser.ts';
 
 const METADATA_PREFIX = 'oai_dc';
-const ARTICLE_URL_PATTERN = /\/article\/view\/(\d+)(?:\/\d+)?(?:[/?#].*)?$/i;
+/** Line terminators: what a regex `.` does not match. */
+const LINE_TERMINATORS = '\n\r\u2028\u2029';
+
+/** Index of the last line terminator of `text`, or -1. */
+function lastLineTerminator(text: string): number {
+	for (let index = text.length - 1; index >= 0; index -= 1) {
+		if (LINE_TERMINATORS.includes(text.charAt(index))) return index;
+	}
+	return -1;
+}
+
+/** ASCII-only lower-casing — what a non-unicode `i` regex folds (no non-ASCII → ASCII). */
+function asciiLower(text: string): string {
+	return text.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+}
+
+/** End of the ASCII digit run of `text` at `from`. */
+function digitRunEnd(text: string, from: number): number {
+	let index = from;
+	while (index < text.length && text.charAt(index) >= '0' && text.charAt(index) <= '9') index += 1;
+	return index;
+}
+
+const ARTICLE_VIEW = '/article/view/';
+
+/**
+ * The article id of a single-article URL: the retired
+ * `match(/\/article\/view\/(\d+)(?:\/\d+)?(?:[/?#].*)?$/i)?.[1]`, linear (W3
+ * ReDoS lint, G2 class: every `/article/view/` retried the `.*$` tail —
+ * polynomial on a pasted URL repeating the segment). At each occurrence, left
+ * to right: a digit run, then the end of the text or a `/ ? #` whose tail holds
+ * no line terminator (the optional `/<digits>` is subsumed by the `/` case).
+ */
+export function articleIdOfUrl(rawUrl: string): string | null {
+	const folded = asciiLower(rawUrl);
+	const lastTerminator = lastLineTerminator(rawUrl);
+	for (
+		let at = folded.indexOf(ARTICLE_VIEW);
+		at !== -1;
+		at = folded.indexOf(ARTICLE_VIEW, at + 1)
+	) {
+		const idStart = at + ARTICLE_VIEW.length;
+		const idEnd = digitRunEnd(rawUrl, idStart);
+		if (idEnd === idStart) continue;
+		const tailOk =
+			idEnd === rawUrl.length || ('/?#'.includes(rawUrl.charAt(idEnd)) && lastTerminator <= idEnd);
+		if (tailOk) return rawUrl.slice(idStart, idEnd);
+	}
+	return null;
+}
+
+const INDEX_PHP = '/index.php/';
+
+/**
+ * The `<site>/index.php/<journal>` prefix of a path: the retired
+ * `match(/^(.*\/index\.php\/[^/]+)(?:\/.*)?$/i)?.[1]`, linear (W3 ReDoS lint).
+ * The greedy `.*` picks the LAST `/index.php/` with no line terminator before
+ * it; the journal runs to the next `/`, after which the tail holds none.
+ */
+export function ojsJournalPrefix(path: string): string | null {
+	const folded = asciiLower(path);
+	const lastTerminator = lastLineTerminator(path);
+	const firstTerminator = firstLineTerminator(path);
+	for (
+		let at = folded.lastIndexOf(INDEX_PHP);
+		at !== -1;
+		at = at === 0 ? -1 : folded.lastIndexOf(INDEX_PHP, at - 1)
+	) {
+		if (at > firstTerminator) continue;
+		const journalStart = at + INDEX_PHP.length;
+		const slash = path.indexOf('/', journalStart);
+		const journalEnd = slash === -1 ? path.length : slash;
+		if (journalEnd === journalStart) continue;
+		if (slash === -1 || lastTerminator < slash) return path.slice(0, journalEnd);
+	}
+	return null;
+}
+
+/** Index of the first line terminator of `text`, or its length. */
+function firstLineTerminator(text: string): number {
+	for (let index = 0; index < text.length; index += 1) {
+		if (LINE_TERMINATORS.includes(text.charAt(index))) return index;
+	}
+	return text.length;
+}
 // A listing page's article links are UNBOUNDED input (review item G): one GetRecord fetch per
 // article, each paced at least 3s apart by the harvesting door, so a pathological listing (every
 // article a journal ever published, rather than one issue) would otherwise turn one preview into
@@ -126,13 +211,13 @@ export function deriveOaiBaseUrl(rawUrl: string): string | null {
 	} catch {
 		return null;
 	}
-	const trimmedPath = url.pathname.replace(/\/+$/, '');
+	const trimmedPath = trimEndChars(url.pathname, '/');
 	if (/\/oai$/i.test(trimmedPath)) {
 		return `${url.origin}${trimmedPath}`;
 	}
-	const ojsMatch = trimmedPath.match(/^(.*\/index\.php\/[^/]+)(?:\/.*)?$/i);
-	if (ojsMatch) {
-		return `${url.origin}${ojsMatch[1]}/oai`;
+	const journalPrefix = ojsJournalPrefix(trimmedPath);
+	if (journalPrefix !== null) {
+		return `${url.origin}${journalPrefix}/oai`;
 	}
 	return null;
 }
@@ -143,7 +228,7 @@ export function oaiSeriesIdentifier(rawUrl: string): string | null {
 
 /** The numeric article id when `rawUrl` is itself a single-article page, else null. */
 function singleArticleId(rawUrl: string): string | null {
-	return rawUrl.match(ARTICLE_URL_PATTERN)?.[1] ?? null;
+	return articleIdOfUrl(rawUrl);
 }
 
 /** OAI identifiers are "oai:<repository-id>:article/<id>" - the repository id is per-install (every

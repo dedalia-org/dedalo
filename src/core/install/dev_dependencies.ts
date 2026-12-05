@@ -34,7 +34,9 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { liveProcessEnv, projectRoot } from '../../config/env.ts';
 import { installerCommand } from '../../config/units_refresh_command.ts';
+import { isRegexWhitespace } from '../concepts/linear_text.ts';
 import { refuseInstall } from './refuse.ts';
+import { nextLineStart, skipWhile } from './text_scan.ts';
 
 /** The argv after the bun binary: the bootstrap's flags minus `--production`. */
 export const DEV_INSTALL_ARGS: readonly string[] = Object.freeze([
@@ -60,20 +62,34 @@ export function devDependencyNames(tree: string): string[] {
 	return Object.keys(manifest.devDependencies ?? {});
 }
 
-/** Escape a package name for a RegExp (scoped names carry `@` and `/`, `.` is common). */
-function escapeRegExp(text: string): string {
-	return text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
-}
-
 /**
  * The version bun.lock pins for a TOP-LEVEL package: its `packages` entry
  * `"<name>": ["<name>@<version>", …]` (a nested copy is keyed `<parent>/<name>`
  * and so never matches the line-anchored key). null when the lock names none.
  */
 export function lockedVersion(lockText: string, name: string): string | null {
-	const escaped = escapeRegExp(name);
-	const match = new RegExp(`^\\s*"${escaped}": \\["${escaped}@([^"]+)"`, 'm').exec(lockText);
-	return match?.[1] ?? null;
+	// The retired `new RegExp(`^\\s*"<name>": \\["<name>@([^"]+)"`, 'm')` as a line walk:
+	// the name was spliced in at runtime (the W3 ReDoS lint cannot check that), and
+	// the multiline `^\s*` re-read blank runs from every line start. A `^\s*` that
+	// crosses line breaks lands on the first non-space character — so each line
+	// start skips its whitespace and the walk resumes after that character's line
+	// start, never inside the run again.
+	const key = `"${name}": ["${name}@`;
+	for (let lineStart = 0; lineStart !== -1; ) {
+		const keyAt = skipWhile(lockText, lineStart, isRegexWhitespace);
+		const version = quotedValueAfter(lockText, keyAt, key);
+		if (version !== null) return version;
+		lineStart = nextLineStart(lockText, keyAt);
+	}
+	return null;
+}
+
+/** `([^"]+)"` right after `key` at `at` (the version may span lines, as `[^"]` did); else null. */
+function quotedValueAfter(text: string, at: number, key: string): string | null {
+	if (!text.startsWith(key, at)) return null;
+	const valueStart = at + key.length;
+	const close = text.indexOf('"', valueStart);
+	return close > valueStart ? text.slice(valueStart, close) : null;
 }
 
 /** The version installed at node_modules/<name>, or null. */

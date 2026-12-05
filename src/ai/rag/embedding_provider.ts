@@ -9,6 +9,7 @@
  */
 
 import { readString } from '../../config/readers.ts';
+import { trimEndChars } from '../../core/concepts/linear_text.ts';
 
 /** The provider contract: embed a batch of texts into fixed-dimension vectors. */
 export interface EmbeddingProvider {
@@ -93,7 +94,7 @@ export class SidecarEmbeddingProvider implements EmbeddingProvider {
 		timeoutMs?: number;
 		fetchImpl?: typeof fetch;
 	}) {
-		this.endpoint = config.endpoint.replace(/\/+$/, '');
+		this.endpoint = trimEndChars(config.endpoint, '/');
 		this.model = config.model ?? DEFAULT_SIDECAR_MODEL;
 		this.dimension = config.dimension ?? 1024;
 		this.maxBatch = config.maxBatch ?? 32;

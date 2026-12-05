@@ -61,9 +61,19 @@ export const RESERVED_HOST_PREFIX = 'pairing_' as const;
 const INSTANCE_NAME = /^[a-z][a-z0-9_]{1,31}$/;
 /** sha256 lowercase hex — what the agent publishes as `instance_fingerprint`. */
 const FINGERPRINT = /^[0-9a-f]{64}$/;
-/** RFC 1123 host name (IP literals are accepted through `isIP`). */
-const DNS_NAME =
-	/^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
+/** One RFC 1123 label: letters/digits/hyphens, no hyphen at either end (≤ 63: isDnsName). */
+const DNS_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
+
+/**
+ * RFC 1123 host name (IP literals are accepted through `isIP`): 1–253
+ * characters of dot-separated DNS_LABELs of ≤ 63. The retired one-piece regex
+ * (`^(?=.{1,253}$)LABEL(?:\.LABEL)*$` with `{0,61}` loops) — a lookahead and
+ * nested bounded loops — could not be proven by the W3 ReDoS lint's checker.
+ */
+export function isDnsName(host: string): boolean {
+	if (host.length < 1 || host.length > 253) return false;
+	return host.split('.').every((label) => label.length <= 63 && DNS_LABEL.test(label));
+}
 /** An absolute unix socket path, no shell- or URL-significant characters. */
 const SOCKET_PATH = /^\/[A-Za-z0-9._/-]+$/;
 /** sun_path is 104 bytes on macOS (NUL included), 108 on Linux: the stricter target wins. */
@@ -243,7 +253,7 @@ function cleanSegments(path: string, where: string): string {
 }
 
 function validTlsHost(host: unknown): host is string {
-	return typeof host === 'string' && (isIP(host) !== 0 || DNS_NAME.test(host));
+	return typeof host === 'string' && (isIP(host) !== 0 || isDnsName(host));
 }
 
 /**

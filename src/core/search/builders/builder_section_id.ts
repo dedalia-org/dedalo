@@ -10,6 +10,7 @@
  * (RCD-38, int4Comparison).
  */
 
+import { trimLeadingZerosBeforeDigit } from '../../concepts/linear_text.ts';
 import { INT4_MAX } from '../../concepts/section_id.ts';
 import { isEmptyOpenRange, splitOpenRange } from './open_range.ts';
 import type { BuilderContext, BuilderResult, Classified, Fragment } from './types.ts';
@@ -23,7 +24,7 @@ const INT4_MAX_TEXT = String(INT4_MAX);
  * linear scan — no BigInt, no Number rounding.
  */
 export function digitsFitInt4(digits: string): boolean {
-	const significant = digits.replace(/^0+(?=\d)/, '');
+	const significant = trimLeadingZerosBeforeDigit(digits);
 	return (
 		significant.length < INT4_MAX_TEXT.length ||
 		(significant.length === INT4_MAX_TEXT.length && significant <= INT4_MAX_TEXT)

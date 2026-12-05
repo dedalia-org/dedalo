@@ -6,6 +6,7 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { trimEndChars } from '../../core/concepts/linear_text.ts';
 import type { CatalogEntry, CatalogGet } from '../catalog_types.ts';
 import { privateDir, projectRoot, readEnv } from '../env.ts';
 
@@ -225,7 +226,7 @@ export function parseMediaWebBase(raw: string): string {
 		if (value.split('/').some((segment) => segment === '..' || segment === '.')) {
 			return refuse('holds a "." or ".." path segment');
 		}
-		const path = value.replace(/\/+$/, '');
+		const path = trimEndChars(value, '/');
 		return path === '' ? refuse('is the bare root') : path;
 	}
 	if (!/^https?:\/\//i.test(value)) {
@@ -248,7 +249,7 @@ export function parseMediaWebBase(raw: string): string {
 	) {
 		return refuse('holds a "." or ".." path segment');
 	}
-	return value.replace(/\/+$/, '');
+	return trimEndChars(value, '/');
 }
 
 export const MEDIA_KEYS = {

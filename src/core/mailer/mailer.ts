@@ -24,6 +24,7 @@
 import nodemailer from 'nodemailer';
 import { readNumber, readString } from '../../config/readers.ts';
 import type { ErrorCode } from '../errors/index.ts';
+import { hasEmailShape } from '../install/text_scan.ts';
 
 export interface SendMailOptions {
 	/** Recipient address (required). */
@@ -75,9 +76,9 @@ export function cleanEmail(value: string): string {
 	return (angled?.[1] ?? stripped).trim();
 }
 
-/** Pragmatic single-address shape check (PHP component_email::is_valid_email). */
+/** Pragmatic single-address shape check (PHP component_email::is_valid_email) — hasEmailShape. */
 export function isValidEmail(value: string): boolean {
-	return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+	return hasEmailShape(value);
 }
 
 /** The nodemailer message for already-validated From/To (headers CR/LF-stripped). */

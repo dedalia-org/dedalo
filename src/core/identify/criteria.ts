@@ -60,6 +60,7 @@
  * (`id` is stripped by the reader and by normalizeRelationQ:46 anyway).
  */
 
+import { trimEndChars } from '../concepts/linear_text.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import type { SqoFilterLeaf, SqoFilterNode } from '../concepts/sqo.ts';
 import type { Criterion, CriterionPathStep, CriterionValue, ValueLocator } from './types.ts';
@@ -103,7 +104,7 @@ function toNumericLiteral(value: number): string | null {
 	if (!Number.isFinite(value)) return null;
 	const plain = String(value);
 	if (/^-?\d+(\.\d+)?$/.test(plain)) return plain;
-	const fixed = value.toFixed(10).replace(/0+$/, '').replace(/\.$/, '');
+	const fixed = trimEndChars(value.toFixed(10), '0').replace(/\.$/, '');
 	return /^-?\d+(\.\d+)?$/.test(fixed) ? fixed : null;
 }
 

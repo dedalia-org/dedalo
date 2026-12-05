@@ -49,6 +49,7 @@ import {
 import { dirname, join } from 'node:path';
 import { readBoundedSync } from '../files/bounded_read.ts';
 import { fsyncDirectory, writeAllSync } from '../files/durable.ts';
+import { skipWhile } from '../install/text_scan.ts';
 import { HOST_NAME, publicationHostsBase } from './registry.ts';
 
 export const HOST_SECRETS_DIR = 'publication_hosts';
@@ -68,8 +69,6 @@ export const TOKEN_SHAPE = /^[\x21-\x7e]{32,1024}$/;
  * bundle (cert + PKCS#8 key + CA) a few KiB, so a file past this is refused, never read.
  */
 export const SECRET_MAX_BYTES = 64 * 1024;
-const PEM_BLOCK =
-	/-----BEGIN ([A-Z0-9 ]+)-----\r?\n[A-Za-z0-9+/=\r\n]+?-----END \1-----(?:\r?\n|$)/g;
 const BUNDLE_LAYOUT = 'CERTIFICATE|PRIVATE KEY|CERTIFICATE';
 /** open(2) refusals that mean "the engine user may not read this" — a refusal, not a crash. */
 const UNREADABLE_CODES: ReadonlySet<string> = new Set(['EACCES', 'EPERM']);
@@ -242,13 +241,97 @@ function bundleIsCoherent(tls: HostTls): boolean {
 	}
 }
 
+/** One PEM block of a bundle: where it starts/ends, its text, its label. */
+interface PemBlock {
+	start: number;
+	end: number;
+	text: string;
+	label: string;
+}
+
+const PEM_BLOCK_BEGIN = '-----BEGIN ';
+const PEM_BLOCK_DASHES = '-----';
+
+function isPemLabelChar(char: string): boolean {
+	return /^[A-Z0-9 ]$/.test(char);
+}
+
+function isPemBodyChar(char: string): boolean {
+	return /^[A-Za-z0-9+/=\r\n]$/.test(char);
+}
+
+/** `\r?\n` at `at` — the index past it, or -1. */
+function lineBreakEnd(text: string, at: number): number {
+	if (text.startsWith('\r\n', at)) return at + 2;
+	return text.charAt(at) === '\n' ? at + 1 : -1;
+}
+
+/** `\r?\n` or the end at `at` — the index past it, or -1 (`(?:\r?\n|$)`, no `m`). */
+function blockTailEnd(text: string, at: number): number {
+	return at === text.length ? at : lineBreakEnd(text, at);
+}
+
+/**
+ * The block whose `-----BEGIN ` is at `begin`, or null — the retired
+ * `/-----BEGIN ([A-Z0-9 ]+)-----\r?\n[A-Za-z0-9+/=\r\n]+?-----END \1-----(?:\r?\n|$)/`
+ * at one start, without the backreference the W3 ReDoS lint's checker cannot
+ * prove: the label and body classes hold no `-`, so each is its whole run and
+ * the END armour must start where the body stops, naming the SAME label.
+ */
+function pemBlockAt(text: string, begin: number): PemBlock | null {
+	const labelStart = begin + PEM_BLOCK_BEGIN.length;
+	const labelEnd = skipWhile(text, labelStart, isPemLabelChar);
+	const label = text.slice(labelStart, labelEnd);
+	const bodyStart = text.startsWith(PEM_BLOCK_DASHES, labelEnd)
+		? lineBreakEnd(text, labelEnd + PEM_BLOCK_DASHES.length)
+		: -1;
+	if (label === '' || bodyStart === -1) return null;
+	const end = pemBodyAndEndArmourEnd(text, bodyStart, label);
+	return end === -1 ? null : { start: begin, end, text: text.slice(begin, end), label };
+}
+
+/** The body run (≥ 1) from `bodyStart`, then `-----END <label>-----` and its tail — the block's end, or -1. */
+function pemBodyAndEndArmourEnd(text: string, bodyStart: number, label: string): number {
+	const bodyEnd = skipWhile(text, bodyStart, isPemBodyChar);
+	const endArmour = `-----END ${label}-----`;
+	if (bodyEnd === bodyStart || !text.startsWith(endArmour, bodyEnd)) return -1;
+	return blockTailEnd(text, bodyEnd + endArmour.length);
+}
+
+/**
+ * Every block, in order, as the global regex found them: the leftmost BEGIN
+ * that opens a whole block, then the next one after it. A failed BEGIN leaves
+ * no later BEGIN inside the runs it read (none holds a `-`), so the walk reads
+ * each character O(1) times.
+ */
+export function pemBlocks(text: string): PemBlock[] {
+	const blocks: PemBlock[] = [];
+	for (let begin = text.indexOf(PEM_BLOCK_BEGIN); begin !== -1; ) {
+		const block = pemBlockAt(text, begin);
+		if (block !== null) blocks.push(block);
+		begin = text.indexOf(PEM_BLOCK_BEGIN, block === null ? begin + 1 : block.end);
+	}
+	return blocks;
+}
+
+/** `text` without the given blocks (the regex's `replace(PEM_BLOCK, '')`). */
+export function outsideBlocks(text: string, blocks: readonly PemBlock[]): string {
+	let outside = '';
+	let from = 0;
+	for (const block of blocks) {
+		outside += text.slice(from, block.start);
+		from = block.end;
+	}
+	return outside + text.slice(from);
+}
+
 /** The three PEM blocks in bundle order, or null for any other layout or stray text. */
 function bundleBlocks(pem: string): [string, string, string] | null {
-	const blocks = [...pem.matchAll(PEM_BLOCK)];
-	const layout = blocks.map((match) => match[1]).join('|');
-	const outside = pem.replace(PEM_BLOCK, '').trim();
+	const blocks = pemBlocks(pem);
+	const layout = blocks.map((block) => block.label).join('|');
+	const outside = outsideBlocks(pem, blocks).trim();
 	if (layout !== BUNDLE_LAYOUT || outside !== '') return null;
-	const [cert, key, ca] = blocks.map((match) => match[0]);
+	const [cert, key, ca] = blocks.map((block) => block.text);
 	return cert && key && ca ? [cert, key, ca] : null;
 }
 
