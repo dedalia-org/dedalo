@@ -16,6 +16,7 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import { join } from 'node:path';
 import { parseHeadingMarker, splitAtSentenceEnds } from '../../src/ai/rag/chunker.ts';
 import {
 	MARK_TAG_PATTERNS_FOR_TEST,
@@ -47,10 +48,12 @@ import { sanitizeMdValue } from '../../src/diffusion/writers/markdown.ts';
 import { xmlRootElement } from '../../src/diffusion/writers/xml.ts';
 import {
 	articleIdOfUrl,
+	isOaiPmhRootName,
 	ojsJournalPrefix,
 } from '../../tools/tool_bibliography_acquisition/server/lib/sources/ojs_oai/acquisition.ts';
 import { withoutQueryOrFragment } from '../../tools/tool_export/server/writers/media_zip.ts';
 import { assertLinear } from '../helpers/linear_timing.ts';
+import { shippedTipoPatterns } from '../helpers/regex_census.ts';
 
 const DRAWS = 4000;
 
@@ -424,6 +427,27 @@ describe('ojs_oai/acquisition.ts — article id + journal prefix = their retired
 		const oracle = (s: string) => s.match(/^(.*\/index\.php\/[^/]+)(?:\/.*)?$/i)?.[1] ?? null;
 		expect(matchCount(inputs, oracle)).toBeGreaterThan(300);
 		expect(disagreements(inputs, ojsJournalPrefix, oracle)).toEqual([]);
+	});
+
+	test('isOaiPmhRootName = the retired sticky root-name regex at index 0', () => {
+		const retired = /(?:[A-Za-z_][\w.-]*:)?OAI-PMH[\s>/]/y;
+		const oracle = (s: string) => {
+			retired.lastIndex = 0;
+			return retired.test(s);
+		};
+		const names = draws(
+			['OAI-PMH', 'oai', ':', 'a', '_', '.', '-', '1', ' ', '>', '/', 'x'],
+			6,
+			502,
+		);
+		expect(matchCount(names, (s) => (oracle(s) ? s : null))).toBeGreaterThan(50);
+		expect(disagreements(names, (s) => isOaiPmhRootName(s, 0), oracle)).toEqual([]);
+		assertLinear(
+			'isOaiPmhRootName prefix run',
+			(n) => `${'a'.repeat(n)}`,
+			(s) => isOaiPmhRootName(s, 0),
+			20_000,
+		);
 	});
 
 	test('linear on the inputs the retired regexes choked on', () => {
@@ -981,24 +1005,23 @@ describe('ReDoS timing proofs — core / diffusion', () => {
 	});
 
 	test('tipo_match.ts: compiled affected_tipos patterns scale linearly', () => {
-		// The pattern is DATA (a tool registration's `/regex/flags`, PHP
-		// preg_match parity); every one the repo ships is timed on a hostile tipo.
-		const matcher = compileTipoMatcher(
-			['/^(?!localontology0)[a-z]+0$/', '/^ontology[0-9]+$/'],
-			'redos proof',
-		);
-		assertLinear(
-			'tipo matcher letters',
+		// The pattern is DATA (a tool registration's `/regex/flags`, PHP preg_match
+		// parity): EVERY one the repo ships (read from tools/*/register.json, never a
+		// hand copy) is compiled and timed on hostile tipos — letters, digits, both.
+		const shipped = shippedTipoPatterns(join(import.meta.dir, '../..'));
+		expect(shipped.length).toBeGreaterThanOrEqual(2);
+		const hostile: readonly ((n: number) => string)[] = [
 			(n) => 'a'.repeat(n),
-			(s) => matcher.matches(s),
-			20_000,
-		);
-		assertLinear(
-			'tipo matcher digits',
+			(n) => '0'.repeat(n),
 			(n) => `ontology${'1'.repeat(n)}x`,
-			(s) => matcher.matches(s),
-			20_000,
-		);
+			(n) => `${'a0'.repeat(n)}!`,
+		];
+		for (const pattern of shipped) {
+			const matcher = compileTipoMatcher([pattern], 'redos proof');
+			hostile.forEach((make, index) =>
+				assertLinear(`tipo matcher ${pattern} #${index}`, make, (s) => matcher.matches(s), 5_000),
+			);
+		}
 	});
 
 	test('media_copy.ts: the hardening denial and the Rule B classifier scale linearly', () => {

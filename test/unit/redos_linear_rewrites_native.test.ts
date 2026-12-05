@@ -247,14 +247,29 @@ describe('bespoke rewrites = their retired regex', () => {
 			}
 			return out;
 		};
+		// Inputs built from WHOLE report-line templates (the shape `-connected-components`
+		// prints), then mutated: a random prefix (digits, letters, ':', spaces), random gray
+		// level, random corruption — so the oracle finds regions in a large share of draws
+		// and the differential compares real answers, not [] with [] (489c464d57 #4).
 		const random = seeded(9);
-		const pieces = ['1', '12', 'x', '+', ' ', '3.5,', 'gray(255)', 'gray(0)', 'a', ':', '\n'];
+		const pick = <T>(list: readonly T[]): T => list[Math.floor(random() * list.length)] as T;
+		const int = () => String(Math.floor(random() * 300));
+		const line = () => {
+			const prefix = pick(['', '', '  ', '0: ', '12:', 'a', '7', 'x ', ':']);
+			const template = `${prefix}${int()}x${int()}+${int()}+${int()} ${int()}.5,${int()}.5 ${int()} gray(${pick(['255', '255', '0', '128'])})`;
+			const cut = random() < 0.2 ? Math.floor(random() * template.length) : -1;
+			return cut === -1
+				? template
+				: template.slice(0, cut) + pick(['', ' ', 'x', '+', '\t']) + template.slice(cut + 1);
+		};
 		const bad: string[] = [];
+		const answers = new Set<string>();
+		let withRegions = 0;
 		for (let draw = 0; draw < DRAWS; draw += 1) {
-			let report = '';
-			const length = Math.floor(random() * 24);
-			for (let index = 0; index < length; index += 1)
-				report += pieces[Math.floor(random() * pieces.length)];
+			const report = Array.from({ length: 1 + Math.floor(random() * 4) }, line).join('\n');
+			const want = oracle(report);
+			if (want.length > 0) withRegions += 1;
+			answers.add(JSON.stringify(want));
 			const got = parseConnectedComponentsReport(report, 0).map((r) => [
 				r.width,
 				r.height,
@@ -262,9 +277,11 @@ describe('bespoke rewrites = their retired regex', () => {
 				r.y,
 				r.area,
 			]);
-			if (JSON.stringify(got) !== JSON.stringify(oracle(report)) && bad.length < 5)
+			if (JSON.stringify(got) !== JSON.stringify(want) && bad.length < 5)
 				bad.push(JSON.stringify(report));
 		}
+		expect(withRegions).toBeGreaterThan(DRAWS / 4);
+		expect(answers.size).toBeGreaterThan(DRAWS / 4);
 		expect(bad).toEqual([]);
 		assertLinear(
 			'parseConnectedComponentsReport',

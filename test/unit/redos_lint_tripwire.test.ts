@@ -21,19 +21,25 @@
  * `recheck` (pinned devDependency) in AUTOMATON mode (test/helpers/redos_worker.ts):
  *  - `safe`        — proven: no ambiguity backtracking can amplify;
  *  - `vulnerable`  — a polynomial/exponential attack exists: RED;
- *  - `unknown`     — lookaround/backreference the automaton cannot model, or
- *                    the checker's time budget ran out: UNPROVEN, RED.
+ *  - `unknown`     — lookaround/backreference the automaton cannot model:
+ *                    UNPROVEN, RED. (A pattern that only ran out of its parallel
+ *                    budget is re-checked ALONE with no budget first: the
+ *                    verdict never depends on how loaded the machine is.)
+ * A STICKY regex is checked unanchored — the scanner loops that use `y` retry it
+ * position by position, which is what that analysis models.
  * A site whose pattern does not fold (it embeds a runtime value) is DYNAMIC:
  * the checker cannot see it, so it is UNPROVEN too.
  *
  * ── THE RULE: FAIL CLOSED, SHRINK-ONLY, PROVEN EXEMPTIONS ────────────────────
- * The unproven sites of each file must equal UNPROVEN exactly — a count per
- * file, a reason, and a PROOF: the name of a test in PROOF_FILE that drives the
- * code holding that regex with an adversarial input at N and 4N and asserts
- * linear scaling (test/helpers/linear_timing.ts). A new unproven site is red
- * (prove it, rewrite it, or add an exemption WITH its proof); a count that fell
- * is red too (lower it the same commit); a proof name that no test carries is
- * red.
+ * The unproven sites of each file must equal UNPROVEN exactly, SITE BY SITE
+ * (`/source/flags`, or the `new RegExp(…)` as written) — each with a reason and
+ * a PROOF: the title of a REGISTERED test (not `.skip`, not a comment — found by
+ * AST) in a PROOF_GLOB file whose body calls assertLinear, driving the code that
+ * holds that regex at N and 4N (test/helpers/linear_timing.ts). A new unproven
+ * site is red (prove it, rewrite it, or add an exemption WITH its proof), even
+ * when it replaces an exempted one; a stale exemption is red (drop it the same
+ * commit); a proof no registered test carries is red. Every affected_tipos
+ * `/regex/` a tools/<tool>/register.json ships must not be vulnerable.
  *
  * ── HONEST LIMITS ────────────────────────────────────────────────────────────
  * Static: a regex built by a helper in ANOTHER shape (a function returning a
@@ -44,95 +50,165 @@
 
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { availableParallelism } from 'node:os';
+import { availableParallelism, loadavg } from 'node:os';
 import { join } from 'node:path';
 import { Glob } from 'bun';
 import type { RedosRequest, RedosVerdict } from '../helpers/redos_worker.ts';
-import { censusOfSource, regexCensus } from '../helpers/regex_census.ts';
+import {
+	censusOfSource,
+	regexCensus,
+	registeredTests,
+	shippedTipoPatterns,
+} from '../helpers/regex_census.ts';
 
 const REPO = join(import.meta.dir, '../..');
 
 /** Where the exemptions' timing proofs live (one file per area, same name stem). */
 const PROOF_GLOB = 'test/unit/redos_timing_proofs*_native.test.ts';
 
-/** Per-regex checker budget. A pattern that needs more is UNPROVEN. */
+/**
+ * Per-regex checker budget for the parallel pass. A pattern that runs out of it is
+ * re-checked ALONE with no budget before any verdict (see settledVerdicts): the
+ * lint's answer never depends on how loaded the machine is (489c464d57 review #1).
+ */
 const CHECK_TIMEOUT_MS = 12_000;
 
+/** One exempted unproven SITE: its identity, why it is acceptable, and its timing proof. */
+interface Exemption {
+	/** The site as the census names it: a dynamic `new RegExp(…)` as written
+	 * (whitespace collapsed), or a static `/source/flags`. */
+	readonly site: string;
+	readonly reason: string;
+	/** The title of a REGISTERED (not skipped) test in a PROOF_GLOB file that calls assertLinear. */
+	readonly proof: string;
+}
+
 /**
- * Files that keep unproven regex sites: exact count, reason, and the name of the
- * timing proof (a test title in a PROOF_GLOB file). Shrink-only.
+ * The unproven regex SITES each file may keep — per site, never a per-file count:
+ * replacing an exempted site with a new unproven one is red (489c464d57 review #5).
+ * Shrink-only.
  */
-const UNPROVEN: Readonly<
-	Record<string, { readonly count: number; readonly reason: string; readonly proof: string }>
-> = {
-	'src/core/install/host/production/address_claims.ts': {
-		count: 1,
-		reason:
-			'globRegExp turns an nginx include glob (root-owned `nginx -T` output) into ^…$; `*` → [^/]*, ' +
-			'never crossing `/`, tested against filesystem paths. Polynomial only in the glob STAR count.',
-		proof: 'ReDoS proof: address_claims nginx include glob',
-	},
-	'src/core/install/instance_name.ts': {
-		count: 1,
-		reason:
-			'INSTANCE_PATTERN is built from RESERVED_INSTANCE_NAMES (a reserved-name lookahead), anchored, ' +
-			'body bounded {0,27}: a long name fails at the bound. Exported RegExp (its .source is operator text).',
-		proof: 'ReDoS proof: instance_name INSTANCE_PATTERN',
-	},
-	'src/core/publication_host/kit.ts': {
-		count: 2,
-		reason:
-			'KIT_PATH_RE / KIT_DOT_SEGMENT_RE are read from the SHIPPED publication/host_agent/deploy/install.sh ' +
-			'(the one grammar both sides enforce), never from request or stored data.',
-		proof: 'ReDoS proof: kit install.sh path grammar',
-	},
-	'src/core/resolve/html_text.ts': {
-		count: 1,
-		reason:
-			'stripTagsExcept opener `<(?!\\/?(?:keep…)\\b)` (sticky): keep names validated [a-z][a-z0-9]*; the ' +
-			'bounded lookahead is tried once per `<`, htmlTags owns the linear walk.',
-		proof: 'html_text.ts: the stripTagsExcept keep-list opener scales linearly',
-	},
-	'src/core/resolve/tr_mark_scan.ts': {
-		count: 1,
-		reason: 'markShape sticky head: a literal type alternation, every quantifier bounded ({n,6}).',
-		proof: 'tr_mark_scan.ts: the markShape head regex scales linearly',
-	},
-	'src/core/section/record/append_merge.ts': {
-		count: 2,
-		reason:
-			'BRACKET_TAG_HEAD (from the TAG_WIDTHS keys) and the TC_PATTERN.source copy: literal ' +
-			'alternations, bounded quantifiers.',
-		proof: 'append_merge.ts: the bracket-tag head and the TC detector scale linearly',
-	},
-	'src/core/tools/tipo_match.ts': {
-		count: 1,
-		reason:
-			'The pattern IS data: an admin-authored affected_tipos `/regex/flags` (PHP preg_match parity), ' +
-			'tested against a tipo (a short id); every pattern the repo ships is timed.',
-		proof: 'tipo_match.ts: compiled affected_tipos patterns scale linearly',
-	},
-	'src/core/update/image_registries.ts': {
-		count: 1,
-		reason:
-			'identityProblems only COMPILES the operator identity_regexp to validate it (a SyntaxError is the ' +
-			'refusal); the compiled pattern is never run here.',
-		proof: 'ReDoS proof: image_registries identity regexp compile',
-	},
-	'src/diffusion/targets/mediastore/media_copy.ts': {
-		count: 2,
-		reason:
-			'HARDENING_DENIED (an extension alternation from constants) and Rule B (the runtime quality list, ' +
-			'may hold `/`), both anchored.',
-		proof: 'media_copy.ts: the hardening denial and the Rule B classifier scale linearly',
-	},
+const UNPROVEN: Readonly<Record<string, readonly Exemption[]>> = {
+	'src/core/install/host/production/address_claims.ts': [
+		{
+			site: 'new RegExp(`^${body}$`)',
+			reason:
+				'globRegExp turns an nginx include glob (root-owned `nginx -T` output) into ^…$; `*` → [^/]*, ' +
+				'never crossing `/`, tested against filesystem paths. Polynomial only in the glob STAR count.',
+			proof: 'ReDoS proof: address_claims nginx include glob',
+		},
+	],
+	'src/core/install/instance_name.ts': [
+		{
+			site: "new RegExp( `^(?!(?:${RESERVED_INSTANCE_NAMES.join('|')})$)[a-z][a-z0-9_]{0,27}$`, )",
+			reason:
+				'INSTANCE_PATTERN is built from RESERVED_INSTANCE_NAMES (a reserved-name lookahead), anchored, ' +
+				'body bounded {0,27}: a long name fails at the bound. Exported RegExp (its .source is operator text).',
+			proof: 'ReDoS proof: instance_name INSTANCE_PATTERN',
+		},
+	],
+	'src/core/publication_host/kit.ts': [
+		{
+			site: "new RegExp(shValue(installSh, 'KIT_PATH_RE'))",
+			reason:
+				'KIT_PATH_RE / KIT_DOT_SEGMENT_RE are read from the SHIPPED publication/host_agent/deploy/install.sh ' +
+				'(the one grammar both sides enforce), never from request or stored data.',
+			proof: 'ReDoS proof: kit install.sh path grammar',
+		},
+		{
+			site: "new RegExp(shValue(installSh, 'KIT_DOT_SEGMENT_RE'))",
+			reason:
+				'KIT_PATH_RE / KIT_DOT_SEGMENT_RE are read from the SHIPPED publication/host_agent/deploy/install.sh ' +
+				'(the one grammar both sides enforce), never from request or stored data.',
+			proof: 'ReDoS proof: kit install.sh path grammar',
+		},
+	],
+	'src/core/resolve/html_text.ts': [
+		{
+			site: "new RegExp(keep.length === 0 ? '<' : `<(?!\\\\/?(?:${keep.join('|')})\\\\b)`, 'iy')",
+			reason:
+				'stripTagsExcept opener `<(?!\\/?(?:keep…)\\b)` (sticky): keep names validated [a-z][a-z0-9]*; the ' +
+				'bounded lookahead is tried once per `<`, htmlTags owns the linear walk.',
+			proof: 'html_text.ts: the stripTagsExcept keep-list opener scales linearly',
+		},
+	],
+	'src/core/resolve/tr_mark_scan.ts': [
+		{
+			site: "new RegExp(source, 'y')",
+			reason:
+				'markShape sticky head: a literal type alternation, every quantifier bounded ({n,6}).',
+			proof: 'tr_mark_scan.ts: the markShape head regex scales linearly',
+		},
+	],
+	'src/core/section/record/append_merge.ts': [
+		{
+			site: "new RegExp( `\\\\[\\\\/?(?:${TAG_FAMILIES.join('|')})-[a-z]-[0-9]{0,6}(\\\\]|-)`, 'g', )",
+			reason:
+				'BRACKET_TAG_HEAD (from the TAG_WIDTHS keys) and the TC_PATTERN.source copy: literal ' +
+				'alternations, bounded quantifiers.',
+			proof: 'append_merge.ts: the bracket-tag head and the TC detector scale linearly',
+		},
+		{
+			site: 'new RegExp(TC_PATTERN.source)',
+			reason:
+				'BRACKET_TAG_HEAD (from the TAG_WIDTHS keys) and the TC_PATTERN.source copy: literal ' +
+				'alternations, bounded quantifiers.',
+			proof: 'append_merge.ts: the bracket-tag head and the TC detector scale linearly',
+		},
+	],
+	'src/core/tools/tipo_match.ts': [
+		{
+			site: 'new RegExp(delimited[1] as string, delimited[2])',
+			reason:
+				'The pattern IS data: an admin-authored affected_tipos `/regex/flags` (PHP preg_match parity), ' +
+				'tested against a tipo (a short id); every pattern the repo ships is timed.',
+			proof: 'tipo_match.ts: compiled affected_tipos patterns scale linearly',
+		},
+	],
+	'src/core/update/image_registries.ts': [
+		{
+			site: 'new RegExp(value)',
+			reason:
+				'identityProblems only COMPILES the operator identity_regexp to validate it (a SyntaxError is the ' +
+				'refusal); the compiled pattern is never run here.',
+			proof: 'ReDoS proof: image_registries identity regexp compile',
+		},
+	],
+	'src/diffusion/targets/mediastore/media_copy.ts': [
+		{
+			site: "new RegExp( `\\\\.(?:${[...MEDIA_WORKING_FILE_EXTENSIONS, ...MEDIA_ACTIVE_DOCUMENT_EXTENSIONS].join('|')}|${MEDIA_SCRIPT_DENY_PATTERN})$`, 'i', )",
+			reason:
+				'HARDENING_DENIED (an extension alternation from constants) and Rule B (the runtime quality list, ' +
+				'may hold `/`), both anchored.',
+			proof: 'media_copy.ts: the hardening denial and the Rule B classifier scale linearly',
+		},
+		{
+			site: "new RegExp( `^(?:${allowed.map(escapeRegexLiteral).join('|')})/(?:.+/)?${MEDIA_FILENAME_GRAMMAR}`, )",
+			reason:
+				'HARDENING_DENIED (an extension alternation from constants) and Rule B (the runtime quality list, ' +
+				'may hold `/`), both anchored.',
+			proof: 'media_copy.ts: the hardening denial and the Rule B classifier scale linearly',
+		},
+	],
 };
 
-/** Check `requests` on a worker pool; verdicts by id. */
-async function checkAll(requests: readonly RedosRequest[]): Promise<Map<number, RedosVerdict>> {
+/**
+ * Worker-pool size: the cores NOT already busy (load average), at most 8, at least 1.
+ * A smaller pool on a loaded host only makes the pass slower — the verdict is settled
+ * serially for whatever times out (settledVerdicts), so it cannot change the answer.
+ */
+function poolSizeFor(jobs: number): number {
+	const idle = availableParallelism() - 1 - Math.ceil(loadavg()[0] ?? 0);
+	return Math.max(1, Math.min(8, idle, jobs));
+}
+
+/** Check `requests` on a pool of `poolSize` workers; verdicts by id. */
+async function checkAll(
+	requests: readonly RedosRequest[],
+	poolSize = poolSizeFor(requests.length),
+): Promise<Map<number, RedosVerdict>> {
 	const verdicts = new Map<number, RedosVerdict>();
 	const queue = [...requests];
-	const poolSize = Math.max(1, Math.min(8, availableParallelism() - 1, queue.length));
 	const runWorker = async (): Promise<void> => {
 		const worker = new Worker(new URL('../helpers/redos_worker.ts', import.meta.url).href);
 		try {
@@ -149,7 +225,29 @@ async function checkAll(requests: readonly RedosRequest[]): Promise<Map<number, 
 			worker.terminate();
 		}
 	};
-	await Promise.all(Array.from({ length: poolSize }, runWorker));
+	await Promise.all(Array.from({ length: Math.max(1, poolSize) }, runWorker));
+	return verdicts;
+}
+
+/**
+ * The verdicts, independent of machine load: the parallel pass first; then every
+ * pattern whose ONLY problem was the clock (`unknown` / timeout) is re-checked
+ * alone, one worker, with NO budget. `unsupported` (lookaround, backreference)
+ * stays unknown — that is a property of the pattern, not of the machine.
+ */
+async function settledVerdicts(
+	requests: readonly RedosRequest[],
+): Promise<Map<number, RedosVerdict>> {
+	const verdicts = await checkAll(requests);
+	const timedOut = requests.filter((request) => {
+		const verdict = verdicts.get(request.id);
+		return verdict?.status === 'unknown' && verdict.detail === 'timeout';
+	});
+	const retried = await checkAll(
+		timedOut.map((request) => ({ ...request, timeoutMs: null })),
+		1,
+	);
+	for (const [id, verdict] of retried) verdicts.set(id, verdict);
 	return verdicts;
 }
 
@@ -170,6 +268,27 @@ function distinctPatterns(statics: readonly { source: string; flags: string }[])
 	return { requests, idOf: (source, flags) => ids.get(keyOf(source, flags)) as number };
 }
 
+/** Every exemption whose proof is not a registered, assertLinear-calling test in `proofFiles`. */
+function unprovenProofs(
+	exemptions: readonly (readonly [string, Exemption])[],
+	proofFiles: readonly string[],
+): string[] {
+	const proven = new Set(
+		proofFiles.flatMap((text) =>
+			registeredTests(text)
+				.filter((t) => t.assertsLinear)
+				.map((t) => t.title),
+		),
+	);
+	return exemptions
+		.filter(([, exemption]) => exemption.reason.length < 20 || !proven.has(exemption.proof))
+		.map(([file, exemption]) => `${file}: proof '${exemption.proof}'`);
+}
+
+const ALL_EXEMPTIONS = Object.entries(UNPROVEN).flatMap(([file, list]) =>
+	list.map((exemption) => [file, exemption] as const),
+);
+
 describe('ReDoS lint — controls (the checker and the census can fail)', () => {
 	test('a known-quadratic, a known-exponential and a lookaround pattern are not proven; a linear one is', async () => {
 		const verdicts = await checkAll([
@@ -177,14 +296,53 @@ describe('ReDoS lint — controls (the checker and the census can fail)', () => 
 			{ id: 1, source: '(a+)+$', flags: '', timeoutMs: CHECK_TIMEOUT_MS },
 			{ id: 2, source: String.raw`\s+(?=\*)`, flags: 'g', timeoutMs: CHECK_TIMEOUT_MS },
 			{ id: 3, source: String.raw`^[a-z]{1,8}-\d+$`, flags: '', timeoutMs: CHECK_TIMEOUT_MS },
+			// sticky is checked UNANCHORED: a /\s+$/y driven position by position is quadratic
+			{ id: 4, source: String.raw`\s+$`, flags: 'y', timeoutMs: CHECK_TIMEOUT_MS },
 		]);
 		expect(verdicts.get(0)?.status).toBe('vulnerable');
 		expect(verdicts.get(1)?.status).toBe('vulnerable');
 		expect(verdicts.get(2)?.status).not.toBe('safe');
 		expect(verdicts.get(3)?.status).toBe('safe');
+		expect(verdicts.get(4)?.status).toBe('vulnerable');
 	}, 60_000);
 
-	test('the census folds constants and keeps runtime-built patterns dynamic', () => {
+	test('a pattern that only ran out of CLOCK is settled serially, never counted unproven', async () => {
+		const starved = [
+			{ id: 0, source: String.raw`^[a-z]{1,8}-\d+(?:\.[a-z]+)*$`, flags: '', timeoutMs: 0 },
+		];
+		expect((await checkAll(starved, 1)).get(0)).toMatchObject({
+			status: 'unknown',
+			detail: 'timeout',
+		});
+		expect((await settledVerdicts(starved)).get(0)?.status).toBe('safe');
+	}, 120_000);
+
+	test('a proof must be a REGISTERED test that times the code — not skipped, not a comment', () => {
+		const planted = [
+			"test.skip('skipped proof', () => { assertLinear('x', (n) => n, () => 0, 1); });",
+			"// test('commented proof', () => { assertLinear('x', (n) => n, () => 0, 1); });",
+			"const note = 'string proof';",
+			"test('untimed proof', () => { expect(1).toBe(1); });",
+			"test('real proof', () => { assertLinear('x', (n) => n, () => 0, 1); });",
+		].join('\n');
+		const exemption = (proof: string) =>
+			['control.ts', { site: 's', reason: 'a planted control reason', proof }] as const;
+		expect(
+			unprovenProofs(
+				['skipped proof', 'commented proof', 'string proof', 'untimed proof', 'real proof'].map(
+					exemption,
+				),
+				[planted],
+			),
+		).toEqual([
+			"control.ts: proof 'skipped proof'",
+			"control.ts: proof 'commented proof'",
+			"control.ts: proof 'string proof'",
+			"control.ts: proof 'untimed proof'",
+		]);
+	});
+
+	test('the census folds constants and keeps runtime-built patterns dynamic, named as written', () => {
 		const census = censusOfSource(
 			'control.ts',
 			[
@@ -200,54 +358,77 @@ describe('ReDoS lint — controls (the checker and the census can fail)', () => 
 			[String.raw`^\d+mm$`, 'i', 'folded'],
 			[String.raw`\sx+y`, '', 'folded'],
 		]);
-		expect(census.dynamics.map((site) => site.line)).toEqual([5]);
+		expect(census.dynamics.map((site) => [site.line, site.expression])).toEqual([
+			[5, 'new RegExp(`^${name}=`)'],
+		]);
 	});
 });
 
 describe('ReDoS lint — the server tree', () => {
-	test('every unproven regex site is an exemption with a timing proof, and every exemption is live', async () => {
+	test('every unproven regex SITE is an exemption with a timing proof, and every exemption is live', async () => {
 		const census = regexCensus(REPO);
 		expect(census.statics.length).toBeGreaterThan(500); // the census did not go blind
 		const { requests, idOf } = distinctPatterns(census.statics);
-		const verdicts = await checkAll(requests);
+		const verdicts = await settledVerdicts(requests);
 
-		const unprovenByFile = new Map<string, string[]>();
-		const note = (file: string, line: string) =>
-			unprovenByFile.set(file, [...(unprovenByFile.get(file) ?? []), line]);
+		// Unproven sites per file, by identity: `/source/flags` (static) or the
+		// construction as written (dynamic).
+		const unprovenByFile = new Map<string, { site: string; line: string }[]>();
+		const note = (file: string, site: string, line: string) =>
+			unprovenByFile.set(file, [...(unprovenByFile.get(file) ?? []), { site, line }]);
 		for (const site of census.statics) {
 			const verdict = verdicts.get(idOf(site.source, site.flags));
 			if (verdict?.status === 'safe') continue;
 			note(
 				site.file,
+				`/${site.source}/${site.flags}`,
 				`${site.file}:${site.line} /${site.source.slice(0, 90)}/${site.flags} — ${verdict?.status ?? 'unchecked'} ${verdict?.detail ?? ''}`,
 			);
 		}
 		for (const site of census.dynamics)
-			note(site.file, `${site.file}:${site.line} new RegExp(<runtime value>) — dynamic`);
+			note(
+				site.file,
+				site.expression,
+				`${site.file}:${site.line} ${site.expression.slice(0, 120)} — dynamic`,
+			);
 
 		const mismatches: string[] = [];
-		for (const [file, lines] of unprovenByFile) {
-			if (UNPROVEN[file]?.count !== lines.length)
-				mismatches.push(
-					...lines.map((line) => `UNPROVEN (exempted ${UNPROVEN[file]?.count ?? 0}): ${line}`),
-				);
-		}
-		for (const [file, exemption] of Object.entries(UNPROVEN)) {
-			if (!unprovenByFile.has(file))
-				mismatches.push(`STALE exemption: ${file} (count ${exemption.count}) has no unproven site`);
+		for (const file of new Set([...unprovenByFile.keys(), ...Object.keys(UNPROVEN)])) {
+			const unexempted = [...(UNPROVEN[file] ?? [])].map((exemption) => exemption.site);
+			for (const { site, line } of unprovenByFile.get(file) ?? []) {
+				const at = unexempted.indexOf(site);
+				if (at === -1) mismatches.push(`UNPROVEN, not exempted: ${line}`);
+				else unexempted.splice(at, 1);
+			}
+			for (const site of unexempted)
+				mismatches.push(`STALE exemption: ${file} ${site} is no longer an unproven site`);
 		}
 		expect(mismatches).toEqual([]);
-	}, 600_000);
+	}, 900_000);
 
-	test('every exemption names a reason and a timing proof that exists', () => {
-		const proofs = [...new Glob(PROOF_GLOB).scanSync({ cwd: REPO })]
-			.map((file) => readFileSync(join(REPO, file), 'utf8'))
-			.join('\n');
-		const missing = Object.entries(UNPROVEN)
-			.filter(
-				([, exemption]) => exemption.reason.length < 20 || !proofs.includes(`'${exemption.proof}'`),
-			)
-			.map(([file, exemption]) => `${file}: proof '${exemption.proof}'`);
-		expect(missing).toEqual([]);
+	test('every exemption names a reason and a registered timing proof', () => {
+		const proofFiles = [...new Glob(PROOF_GLOB).scanSync({ cwd: REPO })].map((file) =>
+			readFileSync(join(REPO, file), 'utf8'),
+		);
+		expect(proofFiles.length).toBeGreaterThan(1);
+		expect(ALL_EXEMPTIONS.length).toBeGreaterThan(0);
+		expect(unprovenProofs(ALL_EXEMPTIONS, proofFiles)).toEqual([]);
 	});
+
+	test('every affected_tipos pattern a tool registration ships is not vulnerable (they run at runtime)', async () => {
+		const shipped = shippedTipoPatterns(REPO);
+		expect(shipped.length).toBeGreaterThanOrEqual(2);
+		const requests = shipped.map((pattern, id) => {
+			const delimited = /^\/(.+)\/([a-z]*)$/s.exec(pattern) as RegExpExecArray;
+			return {
+				id,
+				source: delimited[1] as string,
+				flags: delimited[2] as string,
+				timeoutMs: CHECK_TIMEOUT_MS,
+			};
+		});
+		const verdicts = await settledVerdicts(requests);
+		const vulnerable = shipped.filter((_, id) => verdicts.get(id)?.status === 'vulnerable');
+		expect(vulnerable).toEqual([]);
+	}, 300_000);
 });

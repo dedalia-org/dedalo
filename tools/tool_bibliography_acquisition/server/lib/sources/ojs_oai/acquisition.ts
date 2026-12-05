@@ -105,10 +105,36 @@ const MAX_ARTICLES = 200;
 
 /** Whitespace the root check skips: the same class the former `\s` regex skipped, tested per char. */
 const PROLOG_WHITESPACE = /\s/;
-/** The root element name after `<`: an optional namespace prefix (`oai:OAI-PMH` - the former
- * regex accepted it, and a prefixed root is still the OAI-PMH root), then `OAI-PMH`, then a char
- * that ends the name. Anchored with the sticky flag at one index; no repetition can backtrack. */
-const OAI_PMH_ROOT_NAME = /(?:[A-Za-z_][\w.-]*:)?OAI-PMH[\s>/]/y;
+/** `[\s>/]`: a char that ends the root element name. */
+const NAME_END = /[\s>/]/;
+/** `[A-Za-z_]` / `[\w.-]`: the first / later chars of a namespace prefix. */
+const PREFIX_START = /[A-Za-z_]/;
+const PREFIX_CHAR = /[\w.-]/;
+
+/** `OAI-PMH` + a name-ending char at `at` (-1: no candidate). */
+function oaiPmhNameAt(body: string, at: number): boolean {
+	return at !== -1 && body.startsWith('OAI-PMH', at) && NAME_END.test(body.charAt(at + 7));
+}
+
+/** Past a `[A-Za-z_][\w.-]*:` namespace prefix at `at`, or -1 when none starts there. */
+function afterNamespacePrefix(body: string, at: number): number {
+	if (!PREFIX_START.test(body.charAt(at))) return -1;
+	let end = at + 1;
+	while (end < body.length && PREFIX_CHAR.test(body.charAt(end))) end += 1;
+	return body.charAt(end) === ':' ? end + 1 : -1;
+}
+
+/**
+ * The root element name after `<` at `at`: the retired sticky
+ * `/(?:[A-Za-z_][\w.-]*:)?OAI-PMH[\s>/]/y` (an optional namespace prefix — `oai:OAI-PMH`
+ * is still the OAI-PMH root — then `OAI-PMH`, then a char that ends the name), as one
+ * forward scan. The prefix run cannot hold `:`, so it is unique: the prefixed form or
+ * the bare one, nothing to backtrack (W3 ReDoS lint: a sticky regex is checked
+ * unanchored, and this one was not provable that way).
+ */
+export function isOaiPmhRootName(body: string, at: number): boolean {
+	return oaiPmhNameAt(body, afterNamespacePrefix(body, at)) || oaiPmhNameAt(body, at);
+}
 
 /**
  * True when `body` starts with an `<OAI-PMH` root: only a BOM, whitespace, an XML declaration or
@@ -137,8 +163,7 @@ function startsWithOaiPmhRoot(body: string): boolean {
 			continue;
 		}
 		if (body.charAt(index) !== '<') return false;
-		OAI_PMH_ROOT_NAME.lastIndex = index + 1;
-		return OAI_PMH_ROOT_NAME.test(body);
+		return isOaiPmhRootName(body, index + 1);
 	}
 }
 

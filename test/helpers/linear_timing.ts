@@ -17,7 +17,12 @@
  *    under test accepts — a parser bounded at 64 KiB is timed inside it), nor
  *    DEFAULT_MAX_N when the caller names none: an input that stays under
  *    MIN_SMALL_MS even there is too cheap to time (and too cheap to matter) —
- *    it passes when its 4N run is under FLOOR_MS as well.
+ *    it passes when its 4N run is under FLOOR_MS as well;
+ *  - the N and 4N runs are INTERLEAVED (N, 4N, N, 4N, …): a burst of contention
+ *    or a GC pause lands on both sizes, not on the 4N block alone;
+ *  - a ratio over the ceiling is re-measured ONCE (a fresh interleaved pair at
+ *    the same N) and is red only when both measurements breach — a real
+ *    quadratic breaches every time, a one-off stall does not (489c464d57 #8).
  */
 
 /** 4N / N time ratio above which the scan is not linear (quadratic ≈ 16). */
@@ -29,15 +34,26 @@ const DEFAULT_MAX_N = 1 << 22;
 /** A 4N run under this is not a CPU hazard whatever its ratio (only reached at the N cap). */
 const FLOOR_MS = MIN_SMALL_MS * LINEAR_RATIO_CEILING;
 
-/** The fastest of REPEATS runs of `run(input)`, in ms. */
-function fastestMs<T>(run: (input: T) => unknown, input: T): number {
-	let best = Number.POSITIVE_INFINITY;
+/** The fastest of REPEATS runs of each input, the two INTERLEAVED (small, large, small, …). */
+function interleavedMs<T>(
+	run: (input: T) => unknown,
+	small: T,
+	large: T,
+): { smallMs: number; largeMs: number } {
+	let smallMs = Number.POSITIVE_INFINITY;
+	let largeMs = Number.POSITIVE_INFINITY;
 	for (let index = 0; index < REPEATS; index += 1) {
-		const started = performance.now();
-		run(input);
-		best = Math.min(best, performance.now() - started);
+		smallMs = Math.min(smallMs, timedMs(run, small));
+		largeMs = Math.min(largeMs, timedMs(run, large));
 	}
-	return best;
+	return { smallMs, largeMs };
+}
+
+/** One run of `run(input)`, in ms. */
+function timedMs<T>(run: (input: T) => unknown, input: T): number {
+	const started = performance.now();
+	run(input);
+	return performance.now() - started;
 }
 
 export interface ScalingMeasure {
@@ -61,20 +77,34 @@ export function measureScaling<T>(
 	maxN = DEFAULT_MAX_N,
 ): ScalingMeasure {
 	let n = startN;
-	let small = make(n);
-	let smallMs = fastestMs(run, small);
-	while (smallMs < MIN_SMALL_MS && n * 8 <= maxN) {
+	// Grown on the SAME interleaved measure the verdict reads, so the N chosen is one
+	// whose small run that measure itself sees as measurable.
+	for (;;) {
+		const measure = measureAt(make, run, n);
+		if (measure.smallMs >= MIN_SMALL_MS || n * 8 > maxN) return measure;
 		n *= 2;
-		small = make(n);
-		smallMs = fastestMs(run, small);
 	}
-	const largeMs = fastestMs(run, make(n * 4));
+}
+
+/** The interleaved N / 4N measure at a fixed N. */
+function measureAt<T>(
+	make: (n: number) => T,
+	run: (input: T) => unknown,
+	n: number,
+): ScalingMeasure {
+	const { smallMs, largeMs } = interleavedMs(run, make(n), make(n * 4));
 	return { n, smallMs, largeMs, ratio: largeMs / Math.max(smallMs, 0.001) };
 }
 
 /** A readable failure line for an expect(...) message. */
 export function describeScaling(label: string, measure: ScalingMeasure): string {
 	return `${label}: N=${measure.n} ${measure.smallMs.toFixed(2)} ms → 4N ${measure.largeMs.toFixed(2)} ms (×${measure.ratio.toFixed(1)}, ceiling ×${LINEAR_RATIO_CEILING})`;
+}
+
+/** Would `measure` be red (the verdict assertLinear applies)? */
+function breachesLinear(measure: ScalingMeasure): boolean {
+	if (measure.smallMs < MIN_SMALL_MS) return measure.largeMs >= FLOOR_MS;
+	return !(measure.ratio < LINEAR_RATIO_CEILING);
 }
 
 /**
@@ -88,7 +118,9 @@ export function assertLinear<T>(
 	startN: number,
 	maxN?: number,
 ): ScalingMeasure {
-	const measure = measureScaling(make, run, startN, maxN);
+	const first = measureScaling(make, run, startN, maxN);
+	// One re-measure at the same N before any red: a stall hits one pair, a quadratic every pair.
+	const measure = breachesLinear(first) ? measureAt(make, run, first.n) : first;
 	// The N cap stopped growth with the small run still under the timer's noise floor:
 	// its ratio is not a measurement. The verdict is then ABSOLUTE — the 4N run must be
 	// too cheap to be a CPU hazard (under FLOOR_MS) — and says so; it never reads a

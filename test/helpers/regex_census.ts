@@ -38,6 +38,8 @@ export interface StaticRegexSite {
 export interface DynamicRegexSite {
 	readonly file: string;
 	readonly line: number;
+	/** The construction as written (`new RegExp(…)`, whitespace collapsed): the site's identity. */
+	readonly expression: string;
 }
 
 export interface RegexCensus {
@@ -287,8 +289,10 @@ function censusOfFile(file: string, table: ModuleTable, text: string): RegexCens
 		const [patternNode, flagsNode] = node.arguments;
 		const source = patternNode === undefined ? '' : folder.fold(patternNode);
 		const flags = flagsNode === undefined ? '' : folder.fold(flagsNode);
-		if (source === NOT_FOLDABLE || flags === NOT_FOLDABLE) dynamics.push({ file, line });
-		else statics.push({ file, line, source, flags, kind: 'folded' });
+		if (source === NOT_FOLDABLE || flags === NOT_FOLDABLE) {
+			const expression = text.slice(node.start, node.end).replace(/\s+/g, ' ');
+			dynamics.push({ file, line, expression });
+		} else statics.push({ file, line, source, flags, kind: 'folded' });
 	});
 	// The walk is a stack (reverse order): report sites in source order.
 	statics.sort((a, b) => a.line - b.line);
@@ -315,4 +319,59 @@ export function regexCensus(repo: string): RegexCensus {
 		dynamics.push(...one.dynamics);
 	}
 	return { statics, dynamics };
+}
+
+/** One `test(…)`/`it(…)` registration of a test file. */
+export interface RegisteredTest {
+	readonly title: string;
+	/** Its callback calls `assertLinear(…)` (directly, at any depth inside it). */
+	readonly assertsLinear: boolean;
+}
+
+/**
+ * The tests a file REGISTERS, by AST: a call whose callee is exactly the
+ * identifier `test` or `it` with a string-literal title. `test.skip` /
+ * `test.todo` / `test.if(…)` (member callees), a title in a comment or a string
+ * elsewhere are NOT registrations — a proof that does not run is no proof.
+ */
+export function registeredTests(text: string): RegisteredTest[] {
+	const found: RegisteredTest[] = [];
+	walk(parseModule(text), (node) => {
+		if (node.type !== 'CallExpression' || node.callee?.type !== 'Identifier') return;
+		if (node.callee.name !== 'test' && node.callee.name !== 'it') return;
+		const [titleNode, body] = node.arguments;
+		if (titleNode?.type !== 'StringLiteral' || body === undefined) return;
+		let assertsLinear = false;
+		walk(body, (inner) => {
+			if (
+				inner.type === 'CallExpression' &&
+				inner.callee?.type === 'Identifier' &&
+				inner.callee.name === 'assertLinear'
+			)
+				assertsLinear = true;
+		});
+		found.push({ title: titleNode.value, assertsLinear });
+	});
+	return found;
+}
+
+/** Every `/regex/flags` a tool registration ships as an affected_tipos entry (dd1350 / affected_tipos). */
+export function shippedTipoPatterns(repo: string): string[] {
+	const found: string[] = [];
+	const visit = (value: unknown, underTipos: boolean): void => {
+		if (typeof value === 'string') {
+			if (underTipos && /^\/.+\/[a-z]*$/s.test(value)) found.push(value);
+			return;
+		}
+		if (Array.isArray(value)) {
+			for (const item of value) visit(item, underTipos);
+			return;
+		}
+		if (value === null || typeof value !== 'object') return;
+		for (const [key, child] of Object.entries(value))
+			visit(child, underTipos || key === 'affected_tipos' || key === 'dd1350');
+	};
+	for (const file of new Glob('tools/*/register.json').scanSync({ cwd: repo }))
+		visit(JSON.parse(readFileSync(join(repo, file), 'utf8')), false);
+	return found;
 }

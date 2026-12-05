@@ -645,8 +645,9 @@ HERMETIC_SERIAL_LANE=(
 	# every worker's maintenance gate reads) to prove the destructive doors refuse
 	# outside maintenance: a sibling worker would see the install closed mid-run.
 	test/unit/update_door_precondition_class_tripwire.test.ts
-	# Runs its own worker pool (up to 8 recheck workers, 12 s budget per regex): beside a
-	# parallel batch a starved check runs out of budget and reads UNPROVEN — a false red.
+	# Runs its own worker pool (up to 8 recheck workers): beside a parallel batch it only
+	# runs SLOWER — a check that runs out of its 12 s budget is re-checked alone with no
+	# budget, so the verdict cannot change — but it would slow its neighbours down.
 	test/unit/redos_lint_tripwire.test.ts
 )
 

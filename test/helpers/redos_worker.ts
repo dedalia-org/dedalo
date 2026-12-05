@@ -23,7 +23,8 @@ export interface RedosRequest {
 	readonly id: number;
 	readonly source: string;
 	readonly flags: string;
-	readonly timeoutMs: number;
+	/** The checker's budget; null = none (the lint's serial re-check of a timed-out pattern). */
+	readonly timeoutMs: number | null;
 }
 
 export interface RedosVerdict {
@@ -36,28 +37,22 @@ export interface RedosVerdict {
 const IRRELEVANT_FLAGS = /[gyd]/g;
 
 /**
- * A STICKY regex makes ONE attempt, at lastIndex — modelled as `^(?:…)` (one
- * attempt at the start). Sound: with `m` the `^` admits every line start, i.e.
- * more attempts than sticky makes, so "safe" still implies safe. A caller that
- * loops a sticky regex over positions is a loop the timing proofs own.
+ * A STICKY regex is checked UNANCHORED, exactly like a global one: the scanner
+ * style that uses `y` re-runs it at position after position, which is the
+ * per-start retry recheck's unanchored analysis models (`/\s+$/y` driven by such a
+ * loop is quadratic, and `^(?:\s+$)` would have hidden it — 489c464d57 review #3).
+ * Over-approximate for a regex tried at ONE index: that one is rewritten or exempted.
  */
-function checkedSource(source: string, flags: string): string {
-	return flags.includes('y') ? `^(?:${source})` : source;
-}
 
 self.onmessage = async (event: MessageEvent<RedosRequest>) => {
 	const { id, source, flags, timeoutMs } = event.data;
 	let verdict: RedosVerdict;
 	try {
 		const { checkSync } = await recheck;
-		const diagnostics = checkSync(
-			checkedSource(source, flags),
-			flags.replace(IRRELEVANT_FLAGS, ''),
-			{
-				checker: 'automaton',
-				timeout: timeoutMs,
-			},
-		);
+		const diagnostics = checkSync(source, flags.replace(IRRELEVANT_FLAGS, ''), {
+			checker: 'automaton',
+			timeout: timeoutMs,
+		});
 		const detail =
 			diagnostics.status === 'vulnerable'
 				? `${diagnostics.complexity.type} (attack ${JSON.stringify(diagnostics.attack.pattern).slice(0, 80)})`
