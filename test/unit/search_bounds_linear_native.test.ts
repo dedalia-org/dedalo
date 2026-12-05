@@ -1,0 +1,138 @@
+/**
+ * SEARCH INPUT BOUNDS — the G2 class at the search door (RCX-022/023/024/044).
+ *
+ *  - TYPED CAP: a filter leaf's `q` is bounded at the wire (rqo schema →
+ *    `request.invalid_rqo`) and at sanitize for every other client SQO
+ *    (`search.invalid_sqo`) — SCALAR_BOUNDS.searchQ / searchQBytes.
+ *  - TOKEN CAP: one q_split leaf fans out to at most MAX_SEARCH_TERMS tokens;
+ *    past it the leaf is REFUSED (`search.invalid_sqo`), never truncated.
+ *  - LINEAR: splitSearchTerms, the number `!=` classifier and the match trim
+ *    scale at most linearly on their adversarial inputs (N vs 4N), and the
+ *    rewritten scanners give the SAME answer as the retired regexes (a seeded
+ *    differential over a hostile alphabet).
+ */
+
+import { describe, expect, test } from 'bun:test';
+import { rqoSchema } from '../../src/core/concepts/rqo.ts';
+import { SCALAR_BOUNDS } from '../../src/core/concepts/scalar_bounds.ts';
+import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
+import { trimMatchText } from '../../src/core/concepts/match_text.ts';
+import { MATCH_TRIM_PATTERN } from '../../src/core/concepts/match_text.ts';
+import { buildNumberFragment, classifyNumber } from '../../src/core/search/builders/builder_number.ts';
+import { MAX_SEARCH_TERMS, splitSearchTerms } from '../../src/core/search/builders/types.ts';
+import { assertLinear } from '../helpers/linear_timing.ts';
+
+/** The retired tokenizer, verbatim — the differential's oracle (short inputs only). */
+function retiredSplit(q: string): string[] {
+	const compacted = q.replace(/(!=|==|!!|!\*|=|-)\s+/g, '$1').replace(/\s+(\*)/g, '$1');
+	return compacted.split(/\s/).filter((token) => token.length > 0);
+}
+
+/** The retired JS match trim, verbatim. */
+function retiredTrim(text: string): string {
+	return text.replace(new RegExp(MATCH_TRIM_PATTERN, 'g'), '');
+}
+
+/** Deterministic PRNG (mulberry32) so a failure replays. */
+function prng(seed: number): () => number {
+	let state = seed >>> 0;
+	return () => {
+		state = (state + 0x6d2b79f5) >>> 0;
+		let t = state;
+		t = Math.imul(t ^ (t >>> 15), t | 1);
+		t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+		return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+	};
+}
+
+const HOSTILE = [' ', ' ', '\t', '\n', ' ', '　', '*', '*', '=', '!', '-', 'a', 'b', '1', ' '];
+
+function hostile(random: () => number, length: number): string {
+	let out = '';
+	for (let index = 0; index < length; index += 1) out += HOSTILE[Math.floor(random() * HOSTILE.length)];
+	return out;
+}
+
+const NUMBER_CONTEXT = { alias: 't', column: 'number', tipo: 'test1', lang: 'all' } as never;
+
+describe('typed q caps', () => {
+	const leafRqo = (q: unknown) => ({
+		action: 'read',
+		sqo: { section_tipo: ['test3'], filter: { $and: [{ q, path: [{ section_tipo: 'test3', component_tipo: 'test52' }] }] } },
+	});
+
+	test('wire: a q string over searchQ is refused at the parse; at the bound it passes', () => {
+		expect(rqoSchema.safeParse(leafRqo('a'.repeat(SCALAR_BOUNDS.searchQ))).success).toBe(true);
+		expect(rqoSchema.safeParse(leafRqo('a'.repeat(SCALAR_BOUNDS.searchQ + 1))).success).toBe(false);
+	});
+
+	test('wire: a non-string q over searchQBytes serialized is refused', () => {
+		const locators = Array.from({ length: 2000 }, (_, id) => ({ section_tipo: 'test3', section_id: String(id), from_component_tipo: 'test80' }));
+		expect(rqoSchema.safeParse(leafRqo(locators)).success).toBe(false);
+		expect(rqoSchema.safeParse(leafRqo(locators.slice(0, 50))).success).toBe(true);
+	});
+
+	test('sanitize: any string in a client SQO over searchQ is search.invalid_sqo, wherever it sits', () => {
+		const nested = { section_tipo: ['test3'], filter: { $or: [{ q: [{ value: 'x'.repeat(SCALAR_BOUNDS.searchQ + 1) }] }] } };
+		expect(() => sanitizeClientSqo(nested)).toThrow(expect.objectContaining({ code: 'search.invalid_sqo' }));
+		const flat = { section_tipo: ['test3'], filter: { $or: [{ q: 'x'.repeat(SCALAR_BOUNDS.searchQ + 1) }] } };
+		expect(() => sanitizeClientSqo(flat)).toThrow(expect.objectContaining({ code: 'search.invalid_sqo' }));
+		flat.filter.$or[0] = { q: 'x'.repeat(SCALAR_BOUNDS.searchQ) };
+		expect(() => sanitizeClientSqo(flat)).not.toThrow();
+	});
+});
+
+describe('q_split token cap', () => {
+	test(`${MAX_SEARCH_TERMS} tokens pass, one more is refused (never truncated)`, () => {
+		expect(splitSearchTerms('a '.repeat(MAX_SEARCH_TERMS))).toHaveLength(MAX_SEARCH_TERMS);
+		expect(() => splitSearchTerms('a '.repeat(MAX_SEARCH_TERMS + 1))).toThrow(
+			expect.objectContaining({ code: 'search.invalid_sqo' }),
+		);
+	});
+});
+
+describe('splitSearchTerms: same answer as the retired regex, linear time', () => {
+	test('seeded differential over a hostile alphabet (5000 cases)', () => {
+		const random = prng(0x5eed);
+		for (let index = 0; index < 5000; index += 1) {
+			const q = hostile(random, 1 + Math.floor(random() * 40));
+			expect({ q, tokens: splitSearchTerms(q) }).toEqual({ q, tokens: retiredSplit(q) });
+		}
+	});
+
+	test('a long whitespace run with no `*` (RCX-024 shape) scales linearly', () => {
+		assertLinear('splitSearchTerms ws-run', (n) => `a${' '.repeat(n)}x`, splitSearchTerms, 2000, SCALAR_BOUNDS.searchQ * 64);
+	});
+});
+
+describe("number '!=': one operator, linear", () => {
+	test("'!=5' is a different-search; '!=!=5' is refused", () => {
+		expect(classifyNumber('!=5', null).op).toBe('different');
+		expect(() => classifyNumber('!=!=5', null)).toThrow(expect.objectContaining({ code: 'search.invalid_sqo' }));
+		expect(() => classifyNumber('!=5', '!=')).toThrow(expect.objectContaining({ code: 'search.invalid_sqo' }));
+	});
+
+	test("the classify + build cost of a '!=' leaf scales linearly in q", () => {
+		assertLinear(
+			"number '!=' leaf",
+			(n) => `!=${'9'.repeat(n)}`,
+			(q) => buildNumberFragment(q, null, NUMBER_CONTEXT),
+			2000,
+			SCALAR_BOUNDS.searchQ * 64,
+		);
+	});
+});
+
+describe('match trim (RCX-044)', () => {
+	test('same answer as the retired regex over the code-point set (5000 cases)', () => {
+		const random = prng(0x7a1e);
+		for (let index = 0; index < 5000; index += 1) {
+			const text = hostile(random, Math.floor(random() * 30));
+			expect({ text, trimmed: trimMatchText(text) }).toEqual({ text, trimmed: retiredTrim(text) });
+		}
+	});
+
+	test('an interior whitespace run scales linearly', () => {
+		assertLinear('trimMatchText', (n) => `a${' '.repeat(n)}b`, trimMatchText, 2000, 1 << 24);
+	});
+});

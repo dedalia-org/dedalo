@@ -81,6 +81,17 @@ export function classifyNumber(rawQ: unknown, qOperator: string | null): Classif
  * (U07 review). section_id answers 'none' for the same input.
  */
 function classifyDifferent(rest: string): Classified<NumberOp> {
+	// ONE '!=' per leaf (RCX-023). A rest that is itself '!=…' used to recurse
+	// here, and the builder re-classified the whole remaining chain at every
+	// level: '!='×20000+'5' (40 KB) held the event loop ~18 s before any SQL.
+	// "not (not 5)" is no number search a curator types: refused, loudly —
+	// never read as something else.
+	if (rest.startsWith('!=')) {
+		throw new DedaloError('search.invalid_sqo', {
+			message: "builder_number: a '!=' search value may not start with another '!='",
+			publicMessage: "A number search may hold only one '!=' operator",
+		});
+	}
 	if (rest === '' || classifyNumber(rest, null).op === 'none') return { kind: 'pos', op: 'none' };
 	return {
 		kind: 'neq',

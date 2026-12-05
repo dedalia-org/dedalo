@@ -25,12 +25,40 @@ const MATCH_SPACE_CODE_POINTS = [
 
 const MATCH_SPACE_CLASS = `[${String.fromCodePoint(...MATCH_SPACE_CODE_POINTS)}]`;
 
-/** The pattern (leading OR trailing run), applied with the global flag on both sides. */
+/**
+ * The pattern (leading OR trailing run), applied with the global flag — the
+ * POSTGRES half only (`regexp_replace`, db/matrix.ts). Postgres' regex engine
+ * is not a backtracking one; JS's is, and on THIS pattern it is O(n²): the
+ * unanchored `[ws]+$` alternative is retried at every space of an INTERIOR
+ * run and rescans the run each time (RCX-044 — 'a' + 40k spaces + 'b' took
+ * 0.8 s, 1M spaces ~8 min, on an import preflight a read-level user reaches).
+ * So the JS half below is an index scan over the SAME code-point set, never
+ * this pattern compiled as a JS RegExp.
+ */
 export const MATCH_TRIM_PATTERN = `^${MATCH_SPACE_CLASS}+|${MATCH_SPACE_CLASS}+$`;
 
-const MATCH_TRIM = new RegExp(MATCH_TRIM_PATTERN, 'g');
+const MATCH_SPACE_UNITS: ReadonlySet<number> = new Set(MATCH_SPACE_CODE_POINTS);
 
-/** A text with the match trim applied (the JS half of the one rule). */
+/**
+ * A text with the match trim applied (the JS half of the one rule): leading
+ * and trailing runs of the match-space set removed, in O(n). Every code point
+ * of the set is a single UTF-16 unit, so a unit scan is exact.
+ */
 export function trimMatchText(text: string): string {
-	return text.replace(MATCH_TRIM, '');
+	const start = firstNonSpace(text);
+	return text.slice(start, lastNonSpaceEnd(text, start));
+}
+
+/** Index of the first unit outside the match-space set (text.length when none). */
+function firstNonSpace(text: string): number {
+	let index = 0;
+	while (index < text.length && MATCH_SPACE_UNITS.has(text.charCodeAt(index))) index += 1;
+	return index;
+}
+
+/** One past the last unit outside the set, scanning back no further than `floor`. */
+function lastNonSpaceEnd(text: string, floor: number): number {
+	let end = text.length;
+	while (end > floor && MATCH_SPACE_UNITS.has(text.charCodeAt(end - 1))) end -= 1;
+	return end;
 }

@@ -29,7 +29,9 @@ import {
 	boundedFreeText,
 	boundedIdentifier,
 	boundedLang,
+	boundedSearchQ,
 	boundedShortName,
+	SCALAR_BOUNDS,
 } from './scalar_bounds.ts';
 
 /** Max rows an untrusted (client) SQO may request. PHP: DEDALO_SEARCH_CLIENT_MAX_LIMIT. */
@@ -77,7 +79,8 @@ export type SqoPathStep = z.infer<typeof sqoPathStepSchema>;
  */
 export const sqoFilterLeafSchema = z
 	.object({
-		q: z.unknown().optional(),
+		// Typed cap (RCX-022/023/024): a string ≤ searchQ chars, else ≤ searchQBytes serialized.
+		q: boundedSearchQ().optional(),
 		// The REAL client sends explicit null for an unset operator (verified in
 		// the browser E2E); accept + treat as absent (see conform.ts `?? null`).
 		q_operator: boundedShortName().nullish(),
@@ -388,6 +391,22 @@ export function sanitizeClientReferencedBySource(untrusted: unknown): Referenced
 }
 
 /**
+ * THE SEARCH STRING BOUND of a client SQO (RCX-022/023/024): no string anywhere
+ * in an untrusted SQO — a leaf's `q` above all — may exceed SCALAR_BOUNDS.searchQ.
+ * The wire schema bounds `q` for the rqo-level sqo; this walk is the same bound
+ * for every SQO that reaches sanitize by another door (an options-bag sqo, a
+ * tool's sqo), so no builder ever reads an unbounded search string.
+ */
+function assertSearchStringBound(value: unknown): void {
+	if (typeof value === 'string' && value.length > SCALAR_BOUNDS.searchQ) {
+		throw new DedaloError('search.invalid_sqo', {
+			message: `sqo: a string of ${value.length} characters exceeds the search value bound (${SCALAR_BOUNDS.searchQ})`,
+			publicMessage: `A search value is longer than the maximum of ${SCALAR_BOUNDS.searchQ} characters`,
+		});
+	}
+}
+
+/**
  * Recursively delete server-only keys from a plain JSON value. Mirrors PHP
  * strip_keys_recursive: nested filter clauses may hide smuggled SQL. Also
  * enforces the depth/node ceilings (L7), throwing on an abusive tree — the
@@ -411,6 +430,7 @@ function stripServerOnlyKeysRecursive(
 			publicMessage: `The search filter holds more than the maximum of ${MAX_SQO_NODES} nodes`,
 		});
 	}
+	assertSearchStringBound(value);
 	if (Array.isArray(value)) {
 		return value.map((entry) => stripServerOnlyKeysRecursive(entry, depth + 1, counter));
 	}

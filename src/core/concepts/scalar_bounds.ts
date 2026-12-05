@@ -67,6 +67,19 @@ export const SCALAR_BOUNDS = {
 	ddoMapEntries: 2048,
 	/** Dropped-entry warnings emitted for ONE ddo_map before they are summarized. */
 	ddoMapWarnings: 5,
+	/**
+	 * Characters of ONE search value: a filter leaf's `q` string, and any string
+	 * inside a client SQO filter tree (RCX-022/023/024). It was `z.unknown()`,
+	 * bounded only by the body cap, and every builder below it read the whole
+	 * string — one leaf was a multi-MB fan-out or a quadratic classify. Sized for
+	 * a pasted list of ids (`1,5,7-20,…` — tens of KB) with room; a search term
+	 * longer than this is not a search.
+	 */
+	searchQ: 64 * 1024,
+	/** Serialized bytes of a NON-string `q` (locator lists, date objects, arrays). */
+	searchQBytes: 64 * 1024,
+	/** Tokens ONE `q_split` leaf may fan out to (each is its own SQL sentence). */
+	searchTerms: 256,
 } as const;
 
 /** An ontology tipo / component / section / model / api / action name. */
@@ -77,6 +90,18 @@ export const boundedLang = (): z.ZodString => z.string().max(SCALAR_BOUNDS.lang)
 export const boundedShortName = (): z.ZodString => z.string().max(SCALAR_BOUNDS.shortName);
 /** A label, separator, correlation id or token. */
 export const boundedLabel = (): z.ZodString => z.string().max(SCALAR_BOUNDS.label);
+/**
+ * A filter leaf's `q`: a string of at most `searchQ` characters, or any other
+ * JSON value whose serialized size stays within `searchQBytes` (early-bail walk).
+ */
+export const boundedSearchQ = (): z.ZodType<unknown> =>
+	z.unknown().refine(
+		(value) =>
+			typeof value === 'string'
+				? value.length <= SCALAR_BOUNDS.searchQ
+				: !serializedSizeExceeds(value, SCALAR_BOUNDS.searchQBytes),
+		{ message: 'q exceeds the search value bound' },
+	);
 /** Any other request-side scalar. */
 export const boundedFreeText = (): z.ZodString => z.string().max(SCALAR_BOUNDS.freeText);
 

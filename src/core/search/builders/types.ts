@@ -17,6 +17,8 @@
  * filters) are built from validated/derived data only.
  */
 
+import { SCALAR_BOUNDS } from '../../concepts/scalar_bounds.ts';
+import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { SqlTipo } from '../identifier_gate.ts';
 
 /** Resolved context for one leaf (everything already gate-validated). */
@@ -119,12 +121,65 @@ export function extractNormalizedQ(q: unknown): string | null {
 }
 
 /**
+ * The most tokens ONE q_split leaf may fan out to (RCX-022). Each token becomes
+ * its own EXISTS sentence and bound parameter: a few MB of `a a a …` used to
+ * build millions of fragments (≈420× amplification, GBs of heap) before a
+ * single statement was sent. A real search is a handful of words; past the cap
+ * the leaf is REFUSED (`search.invalid_sqo`), never truncated — a silently
+ * dropped word would widen the result.
+ */
+export const MAX_SEARCH_TERMS = SCALAR_BOUNDS.searchTerms;
+
+/** One whitespace unit, exactly as the regex `\s` class reads it. */
+const WHITESPACE_RUN = /\s+/y;
+
+/** The end of the whitespace run starting at `index` (== index when there is none). Linear: a sticky greedy run never backtracks. */
+function whitespaceRunEnd(text: string, index: number): number {
+	WHITESPACE_RUN.lastIndex = index;
+	return WHITESPACE_RUN.test(text) ? WHITESPACE_RUN.lastIndex : index;
+}
+
+/**
+ * `text` with every whitespace run that is directly followed by `*` removed —
+ * the linear twin of `.replace(/\s+(\*)/g, '$1')`, which retried at every
+ * space of a run with no `*` after it and rescanned the run: O(run²) (RCX-024,
+ * 1 MB of spaces ≈ 500 s, for a leaf that yields two tokens).
+ */
+function glueStarsToPrevious(text: string): string {
+	let out = '';
+	let index = 0;
+	while (index < text.length) {
+		const runEnd = whitespaceRunEnd(text, index);
+		if (runEnd === index) {
+			out += text[index];
+			index += 1;
+			continue;
+		}
+		if (text[runEnd] !== '*') out += text.slice(index, runEnd);
+		index = runEnd;
+	}
+	return out;
+}
+
+/**
  * Split a q string into search tokens (PHP split_search_terms): operators and
- * wildcards are glued to their word, then whitespace-split.
+ * wildcards are glued to their word, then whitespace-split. Linear in `q`
+ * (gate: test/unit/search_tokenizer_linear_native.test.ts — a differential
+ * against the retired regex pair, and N vs 4N timing). More than
+ * MAX_SEARCH_TERMS tokens is refused.
  */
 export function splitSearchTerms(q: string): string[] {
-	const compacted = q.replace(/(!=|==|!!|!\*|=|-)\s+/g, '$1').replace(/\s+(\*)/g, '$1');
-	return compacted.split(/\s/).filter((token) => token.length > 0);
+	// The operator glue is linear as written: it starts only at an operator and
+	// `\s+` after it always succeeds once it matched one char — no failed retry.
+	const compacted = glueStarsToPrevious(q.replace(/(!=|==|!!|!\*|=|-)\s+/g, '$1'));
+	const tokens = compacted.split(/\s/).filter((token) => token.length > 0);
+	if (tokens.length > MAX_SEARCH_TERMS) {
+		throw new DedaloError('search.invalid_sqo', {
+			message: `sqo: a q_split leaf splits into ${tokens.length} terms (maximum ${MAX_SEARCH_TERMS})`,
+			publicMessage: `The search text holds more than the maximum of ${MAX_SEARCH_TERMS} words`,
+		});
+	}
+	return tokens;
 }
 
 /**
