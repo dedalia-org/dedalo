@@ -148,8 +148,27 @@ const LEGACY_UNPREFIXED: readonly string[] = [
 /** An IRI with a scheme — never resolved against a base. */
 const ABSOLUTE_IRI = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 
+/**
+ * The in-scope namespaces as a PERSISTENT chain: each element that declares
+ * xmlns adds one link holding ONLY its own declarations over the outer chain.
+ *
+ * RCX-083 (RC deep audit 2026-11-29): the scope used to be a flat map copied
+ * as `{ ...outer.ns, ...decls }` for every declaring element — K prefixes in
+ * scope × N declaring children; a 4.6 MB document held the event loop 154 s.
+ * A link now costs O(its own decls). A lookup walks at most one link per
+ * enclosing declaring element, so it is bounded by the nesting depth (maxDepth).
+ * Resolution is exactly the flat map's: the innermost link with the prefix as
+ * an OWN key wins (the spread's override order), and a key the spread never
+ * copied (an `xmlns:__proto__` assignment, which plain-object `decls` ignores)
+ * is absent here too.
+ */
+interface NamespaceScope {
+	readonly declared: Readonly<Record<string, string>>;
+	readonly outer: NamespaceScope | null;
+}
+
 interface Scope {
-	readonly ns: Readonly<Record<string, string>>;
+	readonly ns: NamespaceScope;
 	readonly base: string | null;
 	readonly lang: string | null;
 }
@@ -207,11 +226,20 @@ function resolveIri(ref: string, base: string | null): string {
 	}
 }
 
+/** The namespace bound to `prefix` by the innermost declaring element, or undefined. */
+function lookupNamespace(ns: NamespaceScope, prefix: string): string | undefined {
+	for (let link: NamespaceScope | null = ns; link !== null; link = link.outer) {
+		if (hasOwn(link.declared, prefix)) return link.declared[prefix];
+	}
+	return undefined;
+}
+
 /** `p:local` (or a bare name in the default namespace) → full IRI; null for an undeclared prefix. */
-function expandQName(qname: string, ns: Readonly<Record<string, string>>): string | null {
+function expandQName(qname: string, ns: NamespaceScope): string | null {
 	const idx = qname.indexOf(':');
 	const prefix = idx === -1 ? '' : qname.slice(0, idx);
-	return hasOwn(ns, prefix) ? `${ns[prefix]}${qname.slice(idx + 1)}` : null;
+	const namespace = lookupNamespace(ns, prefix);
+	return namespace === undefined ? null : `${namespace}${qname.slice(idx + 1)}`;
 }
 
 /** An element's full IRI; an unresolvable name stays as written. */
@@ -220,7 +248,7 @@ function elementIri(el: XmlNode, scope: Scope): string {
 }
 
 /** An attribute's full IRI; null for namespace/xml: attributes and unknown unprefixed ones. */
-function attributeIri(name: string, ns: Readonly<Record<string, string>>): string | null {
+function attributeIri(name: string, ns: NamespaceScope): string | null {
 	if (name === 'xmlns' || name.startsWith('xmlns:') || name.startsWith('xml:')) return null;
 	if (!name.includes(':')) return LEGACY_UNPREFIXED.includes(name) ? RDF_NS + name : null;
 	return expandQName(name, ns);
@@ -277,7 +305,7 @@ function scopeOf(el: XmlNode, outer: Scope, state: ParseState): Scope {
 	recordNamespaces(state, decls);
 	const base = el.attrs['xml:base'];
 	return {
-		ns: decls === null ? outer.ns : { ...outer.ns, ...decls },
+		ns: decls === null ? outer.ns : { declared: decls, outer: outer.ns },
 		base: base === undefined ? outer.base : resolveIri(base, outer.base),
 		lang: inheritedLang(el.attrs['xml:lang'], outer.lang),
 	};
@@ -602,7 +630,11 @@ export function parseRdfGraph(text: string, options: RdfGraphOptions = {}): RdfG
 		bnodes: 0,
 	};
 	const top = elementChildren(parseXml(text))[0];
-	const scope: Scope = { ns: { xml: XML_NS }, base: options.baseIri ?? null, lang: null };
+	const scope: Scope = {
+		ns: { declared: { xml: XML_NS }, outer: null },
+		base: options.baseIri ?? null,
+		lang: null,
+	};
 	if (top !== undefined) readDocument(top, scope, state);
 	return buildGraph(state);
 }

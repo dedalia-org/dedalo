@@ -101,6 +101,103 @@ function decodeRecordBytes(bytes: Uint8Array, leader: string): (part: Uint8Array
 	};
 }
 
+/**
+ * RCX-006 (RC deep audit 2026-11-29): the DECODE is bounded, not only the input.
+ *
+ * Nothing used to stop two directory entries from addressing the same data
+ * range: a 110 KB record with 8331 entries all pointing at one 10 KB field of
+ * `\x1fa` decoded that field 8331 times — 41M subfield objects, 2.8 GB RSS.
+ * ISO 2709 fields are disjoint slices of the record's data area, so an honest
+ * record never decodes more bytes than that area holds. We CAP the sum (rather
+ * than requiring entries to be sorted by start): MARC21 orders the directory
+ * by tag, and nothing obliges an exporter to lay the data out in that order —
+ * a sort requirement would refuse genuine records the cap admits.
+ *
+ * The subfield cap bounds the OBJECTS: one subfield needs at least 2 bytes
+ * (delimiter + code), so a record within the ISO 2709 maximum length of
+ * 99,999 bytes holds fewer than 50,000. The field count needs no cap of its
+ * own: it is bounded by the directory, which must end before the 5-digit base
+ * address (≤ 99,999 bytes → ≤ 8,331 entries).
+ */
+export const MARC_MAX_SUBFIELDS_PER_RECORD = 50_000;
+
+/** Per-record decode budget, charged as each directory entry is decoded (RCX-006). */
+interface DecodeBudget {
+	/** Bytes the record's data area holds: the most its fields may decode in total. */
+	readonly dataAreaBytes: number;
+	decodedBytes: number;
+	subfields: number;
+}
+
+/** The refusal of a record whose directory asks for more than the record holds (RCX-006). */
+function oversizedRecord(what: string): DedaloError {
+	return new DedaloError('request.invalid_data', {
+		message: `MARC record ${what}. Its directory entries overlap or repeat; nothing was read from this record.`,
+		publicMessage: `MARC record ${what} (overlapping or repeated directory entries). Nothing was read from this record.`,
+	});
+}
+
+function chargeBytes(budget: DecodeBudget, length: number): void {
+	budget.decodedBytes += length;
+	if (budget.decodedBytes > budget.dataAreaBytes) {
+		throw oversizedRecord(
+			`directory addresses more field bytes than its data area holds (${budget.dataAreaBytes})`,
+		);
+	}
+}
+
+function chargeSubfields(budget: DecodeBudget, count: number): void {
+	budget.subfields += count;
+	if (budget.subfields > MARC_MAX_SUBFIELDS_PER_RECORD) {
+		throw oversizedRecord(`holds more than ${MARC_MAX_SUBFIELDS_PER_RECORD} subfields`);
+	}
+}
+
+/** The leader's base address of data, validated against the record's own length. */
+function baseAddressOf(leader: string, recordLength: number): number {
+	const baseAddress = Number.parseInt(leader.slice(12, 17), 10);
+	if (!Number.isFinite(baseAddress) || baseAddress <= 24 || baseAddress > recordLength) {
+		throw new DedaloError('request.invalid_data', {
+			message: 'MARC leader has an invalid base address of data',
+		});
+	}
+	return baseAddress;
+}
+
+/** One directory entry, resolved to its byte range; null for a corrupt / out-of-record entry (skipped). */
+interface DirectoryEntry {
+	readonly tag: string;
+	readonly from: number;
+	readonly to: number;
+}
+
+/**
+ * A directory number that can address the data area. RCX-006: `parseInt`
+ * reads '-999' as -999 — a negative start points back into the directory, and
+ * a negative length would REFUND the decode budget. Such an entry is corrupt,
+ * so it is skipped like any other.
+ */
+function isEntryNumber(value: number): boolean {
+	return Number.isFinite(value) && value >= 0;
+}
+
+function readDirectoryEntry(
+	bytes: Uint8Array,
+	entryBytes: Uint8Array,
+	baseAddress: number,
+): DirectoryEntry | null {
+	// The directory is structural ASCII (tag + two numbers); read it with the
+	// total single-byte decoder so a corrupt entry is SKIPPED, not thrown.
+	const entry = leaderDecoder.decode(entryBytes);
+	const tag = entry.slice(0, 3);
+	const length = Number.parseInt(entry.slice(3, 7), 10);
+	const startPos = Number.parseInt(entry.slice(7, 12), 10);
+	if (!/^\d{3}$/.test(tag) || !isEntryNumber(length) || !isEntryNumber(startPos)) return null;
+	const from = baseAddress + startPos;
+	const to = from + length;
+	return to > bytes.length ? null : { tag, from, to };
+}
+
 /** Parse one ISO 2709 record into its leader + fields. Throws on a malformed record. */
 export function parseMarcRecord(bytes: Uint8Array): MarcRecord {
 	if (bytes.length < 24) {
@@ -110,34 +207,32 @@ export function parseMarcRecord(bytes: Uint8Array): MarcRecord {
 	}
 	const leader = leaderDecoder.decode(bytes.subarray(0, 24));
 	const decode = decodeRecordBytes(bytes, leader);
-	const baseAddress = Number.parseInt(leader.slice(12, 17), 10);
-	if (!Number.isFinite(baseAddress) || baseAddress <= 24 || baseAddress > bytes.length) {
-		throw new DedaloError('request.invalid_data', {
-			message: 'MARC leader has an invalid base address of data',
-		});
-	}
+	const baseAddress = baseAddressOf(leader, bytes.length);
+	const budget: DecodeBudget = {
+		dataAreaBytes: bytes.length - baseAddress,
+		decodedBytes: 0,
+		subfields: 0,
+	};
 
 	// Directory: 24 .. baseAddress-1, 12 bytes per entry, ends at a field terminator.
 	const directoryBytes = bytes.subarray(24, baseAddress - 1);
 	const fields: MarcField[] = [];
 	for (let offset = 0; offset + 12 <= directoryBytes.length; offset += 12) {
-		// The directory is structural ASCII (tag + two numbers); read it with the
-		// total single-byte decoder so a corrupt entry is SKIPPED below, not thrown.
-		const entry = leaderDecoder.decode(directoryBytes.subarray(offset, offset + 12));
-		const tag = entry.slice(0, 3);
-		const length = Number.parseInt(entry.slice(3, 7), 10);
-		const startPos = Number.parseInt(entry.slice(7, 12), 10);
-		if (!/^\d{3}$/.test(tag) || !Number.isFinite(length) || !Number.isFinite(startPos)) continue;
-
-		const from = baseAddress + startPos;
-		const to = from + length;
-		if (to > bytes.length) continue;
+		const entry = readDirectoryEntry(
+			bytes,
+			directoryBytes.subarray(offset, offset + 12),
+			baseAddress,
+		);
+		if (entry === null) continue;
+		// Charged BEFORE the decode: an overlapping directory is refused having
+		// decoded at most one data area's worth of bytes.
+		chargeBytes(budget, entry.to - entry.from);
 		// Drop the trailing field terminator.
-		let fieldBytes = bytes.subarray(from, to);
+		let fieldBytes = bytes.subarray(entry.from, entry.to);
 		if (fieldBytes.length > 0 && fieldBytes[fieldBytes.length - 1] === FIELD_TERMINATOR) {
 			fieldBytes = fieldBytes.subarray(0, fieldBytes.length - 1);
 		}
-		fields.push(parseField(tag, fieldBytes, decode));
+		fields.push(parseField(entry.tag, fieldBytes, decode, budget));
 	}
 	return { leader, fields };
 }
@@ -146,6 +241,7 @@ function parseField(
 	tag: string,
 	bytes: Uint8Array,
 	decode: (part: Uint8Array) => string,
+	budget: DecodeBudget,
 ): MarcField {
 	// Control fields (00X) have no indicators or subfields.
 	if (tag < '010') {
@@ -153,12 +249,21 @@ function parseField(
 	}
 	const indicator1 = bytes.length > 0 ? decode(bytes.subarray(0, 1)) : ' ';
 	const indicator2 = bytes.length > 1 ? decode(bytes.subarray(1, 2)) : ' ';
-	const subfields: MarcSubfield[] = [];
 	// Subfields start after the 2 indicators; each begins with the delimiter + code.
-	const body = bytes.subarray(2);
-	let start = 0;
-	// Find each delimiter, split into (code, value) chunks.
+	const chunks = subfieldChunks(bytes.subarray(2));
+	// RCX-006: counted before any {code,value} object is built.
+	chargeSubfields(budget, chunks.length);
+	const subfields: MarcSubfield[] = chunks.map((chunk) => ({
+		code: decode(chunk.subarray(0, 1)),
+		value: decode(chunk.subarray(1)),
+	}));
+	return { tag, indicator1, indicator2, subfields };
+}
+
+/** A data field's body split at each subfield delimiter into non-empty (code + value) chunks. */
+function subfieldChunks(body: Uint8Array): Uint8Array[] {
 	const chunks: Uint8Array[] = [];
+	let start = 0;
 	for (let i = 0; i < body.length; i++) {
 		if (body[i] === SUBFIELD_DELIMITER) {
 			if (i > start) chunks.push(body.subarray(start, i));
@@ -166,13 +271,7 @@ function parseField(
 		}
 	}
 	if (start < body.length) chunks.push(body.subarray(start));
-	for (const chunk of chunks) {
-		if (chunk.length === 0) continue;
-		const code = decode(chunk.subarray(0, 1));
-		const value = decode(chunk.subarray(1));
-		subfields.push({ code, value });
-	}
-	return { tag, indicator1, indicator2, subfields };
+	return chunks;
 }
 
 /**
@@ -366,13 +465,28 @@ function mappedData(
 	return { kind: 'structured', json: JSON.stringify(map[text]) };
 }
 
+/** The characters PHP's transform strips from a value's end (` \t,:.`). */
+const TRAILING_PUNCTUATION = ' \t,:.';
+
+/**
+ * `text` without its trailing run of ` \t,:.` — the retired `/[ \t,:.]+$/`.
+ * RCX-006: that regex is unanchored at its start, so a long run of those
+ * characters followed by any other one was retried from every position of the
+ * run (O(n²)); one backwards scan finds the same cut.
+ */
+function stripTrailingPunctuation(text: string): string {
+	let end = text.length;
+	while (end > 0 && TRAILING_PUNCTUATION.includes(text.charAt(end - 1))) end -= 1;
+	return text.slice(0, end);
+}
+
 /**
  * PHP transform_marc21_value (:610), in its order: trim; strip trailing
  * ` \t,:.` (never on the `id` entry); partial_left_content; date_format;
  * dd_data_map. `raw` is the extracted, already-trimmed text.
  */
 export function transformMarcValue(raw: string, entry: MarcMapEntry): MarcTransformed {
-	let text = entry.is_id === true ? raw.trim() : raw.trim().replace(/[ \t,:.]+$/, '');
+	let text = entry.is_id === true ? raw.trim() : stripTrailingPunctuation(raw.trim());
 	if (entry.partial_left_content !== undefined) text = firstDigits(text);
 	if (entry.date_format === 'year') return yearDate(text);
 	if (entry.dd_data_map !== undefined) return mappedData(text, entry.dd_data_map);

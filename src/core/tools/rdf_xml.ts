@@ -41,23 +41,146 @@ function decodeEntities(text: string): string {
 	);
 }
 
+// --- attributes ---------------------------------------------------------------
+//
+// RCX-008 (RC deep audit 2026-11-29): attributes used to be read by the global
+// regex `([\w:.-]+)\s*=\s*"([^"]*)"|([\w:.-]+)\s*=\s*'([^']*)'`. Unanchored,
+// it retried a long name run that has no '=' from EVERY position of the run,
+// each try greedy to the run's end: O(n²) per tag — one remote 1 MB tag held
+// the event loop for ~25 minutes. The scanner below gives the identical
+// attribute list in one pass. Why it is the same answer: a name is a maximal
+// run of [\w:.-] (a shorter one is followed by a name char, which is neither
+// whitespace nor '='), so every start inside a run shares that run's end and
+// the same continuation — when the run's first position fails, all of them
+// fail, and the scanner skips the whole run at once.
+
+/** `[\w:.-]` — ASCII word characters (no `u` flag) plus ':', '.', '-', as a lookup table. */
+const NAME_CHARS = (() => {
+	const table = new Uint8Array(128);
+	const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_:.-';
+	for (let index = 0; index < chars.length; index += 1) table[chars.charCodeAt(index)] = 1;
+	return table;
+})();
+
+function isNameChar(code: number): boolean {
+	return code < 128 && NAME_CHARS[code] === 1;
+}
+
+/** One character tested against `\s` — the exact set the retired regex used. */
+const WHITESPACE_CHAR = /^\s$/;
+
+function skipWhitespace(text: string, from: number): number {
+	let index = from;
+	while (index < text.length && WHITESPACE_CHAR.test(text.charAt(index))) index += 1;
+	return index;
+}
+
+function nameRunEnd(text: string, from: number): number {
+	let index = from;
+	while (index < text.length && isNameChar(text.charCodeAt(index))) index += 1;
+	return index;
+}
+
+/**
+ * The attribute value after `=`: a `"…"` or `'…'` quoted run. Null when the
+ * value is unquoted or its quote never closes (the regex's failure). The close
+ * is found with indexOf: when it is missing, no later quote of that kind exists
+ * either, so at most one such search per kind runs to the end of the text.
+ */
+function quotedValue(text: string, at: number): { value: string; next: number } | null {
+	const quote = text.charAt(at);
+	if (quote !== '"' && quote !== "'") return null;
+	const close = text.indexOf(quote, at + 1);
+	return close === -1 ? null : { value: text.slice(at + 1, close), next: close + 1 };
+}
+
+/** `name = "value"` starting at a name run [from, nameEnd); null when the run is not an attribute. */
+function attributeAt(
+	text: string,
+	from: number,
+	nameEnd: number,
+): { name: string; value: string; next: number } | null {
+	const equals = skipWhitespace(text, nameEnd);
+	if (text.charAt(equals) !== '=') return null;
+	const quoted = quotedValue(text, skipWhitespace(text, equals + 1));
+	return quoted === null ? null : { name: text.slice(from, nameEnd), ...quoted };
+}
+
+/**
+ * A tag's attribute text → its attributes, entities decoded; a later duplicate
+ * wins. Linear (RCX-008); the same answer as the retired regex loop, which the
+ * gate keeps verbatim as its differential oracle.
+ */
+export function parseXmlAttributes(attrText: string): Record<string, string> {
+	const attrs: Record<string, string> = {};
+	let index = 0;
+	while (index < attrText.length) {
+		if (!isNameChar(attrText.charCodeAt(index))) {
+			index += 1;
+			continue;
+		}
+		const nameEnd = nameRunEnd(attrText, index);
+		const attribute = attributeAt(attrText, index, nameEnd);
+		if (attribute === null) {
+			index = nameEnd;
+			continue;
+		}
+		attrs[attribute.name] = decodeEntities(attribute.value);
+		index = attribute.next;
+	}
+	return attrs;
+}
+
 function parseTag(content: string): { tag: string; attrs: Record<string, string> } {
 	const trimmed = content.trim();
 	const spaceIdx = trimmed.search(/\s/);
 	const tag = spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx);
-	const attrs: Record<string, string> = {};
-	if (spaceIdx !== -1) {
-		const attrText = trimmed.slice(spaceIdx);
-		const re = /([\w:.-]+)\s*=\s*"([^"]*)"|([\w:.-]+)\s*=\s*'([^']*)'/g;
-		let m: RegExpExecArray | null;
-		// biome-ignore lint/suspicious/noAssignInExpressions: standard regex-loop idiom.
-		while ((m = re.exec(attrText)) !== null) {
-			const key = m[1] ?? m[3];
-			const value = m[2] ?? m[4] ?? '';
-			if (key !== undefined) attrs[key] = decodeEntities(value);
-		}
-	}
+	const attrs = spaceIdx === -1 ? {} : parseXmlAttributes(trimmed.slice(spaceIdx));
 	return { tag, attrs };
+}
+
+/** Markup the reader skips whole: comments, processing instructions, declarations (in this order). */
+const SKIPPED_MARKUP: readonly (readonly [open: string, close: string])[] = [
+	['<!--', '-->'],
+	['<?', '?>'],
+	['<!', '>'],
+];
+
+/** Where skipped markup opening at `i` ends (the text's end when unclosed); -1 when `i` opens none. */
+function skippedMarkupEnd(text: string, i: number): number {
+	const markup = SKIPPED_MARKUP.find(([open]) => text.startsWith(open, i));
+	if (markup === undefined) return -1;
+	const end = text.indexOf(markup[1], i);
+	return end === -1 ? text.length : end + markup[1].length;
+}
+
+/** The element new content is appended to: the innermost open one. */
+function currentNode(stack: readonly XmlNode[], root: XmlNode): XmlNode {
+	return stack.at(-1) ?? root;
+}
+
+/** Apply the tag `<…>` spanning [i, end]: a close pops, an open pushes, a self-closing one only appends. */
+function applyTag(text: string, i: number, end: number, stack: XmlNode[], root: XmlNode): void {
+	if (text[i + 1] === '/') {
+		if (stack.length > 1) stack.pop();
+		return;
+	}
+	let inner = text.slice(i + 1, end);
+	const selfClose = inner.trimEnd().endsWith('/');
+	if (selfClose) inner = inner.trimEnd().slice(0, -1);
+	const { tag, attrs } = parseTag(inner);
+	const node: XmlNode = { tag, attrs, children: [] };
+	currentNode(stack, root).children.push(node);
+	if (!selfClose) stack.push(node);
+}
+
+/** Append the text run starting at `i` (entities decoded, trimmed, dropped when blank); returns its end. */
+function applyText(text: string, i: number, stack: readonly XmlNode[], root: XmlNode): number {
+	const next = text.indexOf('<', i);
+	const end = next === -1 ? text.length : next;
+	const decoded = decodeEntities(text.slice(i, end)).trim();
+	if (decoded !== '') currentNode(stack, root).children.push(decoded);
+	return end;
 }
 
 /** Parse an XML document into a tree rooted at a synthetic '#root'. */
@@ -65,46 +188,20 @@ export function parseXml(text: string): XmlNode {
 	const root: XmlNode = { tag: '#root', attrs: {}, children: [] };
 	const stack: XmlNode[] = [root];
 	let i = 0;
-	const n = text.length;
-	while (i < n) {
-		if (text[i] === '<') {
-			if (text.startsWith('<!--', i)) {
-				const end = text.indexOf('-->', i);
-				i = end === -1 ? n : end + 3;
-				continue;
-			}
-			if (text.startsWith('<?', i)) {
-				const end = text.indexOf('?>', i);
-				i = end === -1 ? n : end + 2;
-				continue;
-			}
-			if (text.startsWith('<!', i)) {
-				const end = text.indexOf('>', i);
-				i = end === -1 ? n : end + 1;
-				continue;
-			}
-			const end = text.indexOf('>', i);
-			if (end === -1) break;
-			if (text[i + 1] === '/') {
-				if (stack.length > 1) stack.pop();
-				i = end + 1;
-				continue;
-			}
-			let inner = text.slice(i + 1, end);
-			const selfClose = inner.trimEnd().endsWith('/');
-			if (selfClose) inner = inner.trimEnd().slice(0, -1);
-			const { tag, attrs } = parseTag(inner);
-			const node: XmlNode = { tag, attrs, children: [] };
-			(stack.at(-1) ?? root).children.push(node);
-			if (!selfClose) stack.push(node);
-			i = end + 1;
-		} else {
-			const next = text.indexOf('<', i);
-			const raw = text.slice(i, next === -1 ? n : next);
-			const decoded = decodeEntities(raw).trim();
-			if (decoded !== '') (stack.at(-1) ?? root).children.push(decoded);
-			i = next === -1 ? n : next;
+	while (i < text.length) {
+		if (text[i] !== '<') {
+			i = applyText(text, i, stack, root);
+			continue;
 		}
+		const skipped = skippedMarkupEnd(text, i);
+		if (skipped !== -1) {
+			i = skipped;
+			continue;
+		}
+		const end = text.indexOf('>', i);
+		if (end === -1) break;
+		applyTag(text, i, end, stack, root);
+		i = end + 1;
 	}
 	return root;
 }
@@ -161,16 +258,7 @@ export function applyRdfMap(
 	const byPredicate = new Map(map.map((m) => [m.predicate, m.component_tipo]));
 	const records: RdfMappedRecord[] = [];
 	for (const subject of subjects) {
-		const fields = new Map<string, string[]>();
-		for (const prop of subject.properties) {
-			const tipo = byPredicate.get(prop.predicate);
-			if (tipo === undefined) continue;
-			const value = prop.value ?? prop.resource ?? '';
-			if (value === '') continue;
-			const list = fields.get(tipo) ?? [];
-			list.push(value);
-			fields.set(tipo, list);
-		}
+		const fields = mappedFields(subject, byPredicate);
 		if (fields.size > 0) {
 			records.push({
 				sectionId: null,
@@ -181,6 +269,46 @@ export function applyRdfMap(
 	return records;
 }
 
+/** A property's literal, else its resource; '' when it has neither. */
+function propertyValue(prop: RdfProperty): string {
+	return prop.value ?? prop.resource ?? '';
+}
+
+/** One subject's mapped values, grouped by component tipo in first-seen order. */
+function mappedFields(
+	subject: RdfSubject,
+	byPredicate: ReadonlyMap<string, string>,
+): Map<string, string[]> {
+	const fields = new Map<string, string[]>();
+	for (const prop of subject.properties) {
+		const tipo = byPredicate.get(prop.predicate);
+		const value = propertyValue(prop);
+		if (tipo === undefined || value === '') continue;
+		const list = fields.get(tipo) ?? [];
+		list.push(value);
+		fields.set(tipo, list);
+	}
+	return fields;
+}
+
+function elementChildren(node: XmlNode): XmlNode[] {
+	return node.children.filter((child): child is XmlNode => typeof child !== 'string');
+}
+
+/** A property element: its `rdf:resource`, else its first text child as a literal. */
+function rdfProperty(prop: XmlNode): RdfProperty {
+	const resource = prop.attrs['rdf:resource'] ?? null;
+	const literal = prop.children.find((c): c is string => typeof c === 'string') ?? null;
+	return { predicate: prop.tag, value: resource !== null ? null : literal, resource };
+}
+
+/** A node element: `rdf:about`, its type (the typed-node tag or rdf:type on a Description), its properties. */
+function rdfSubject(child: XmlNode): RdfSubject {
+	const about = child.attrs['rdf:about'] ?? child.attrs.about ?? null;
+	const type = child.tag === 'rdf:Description' ? (child.attrs['rdf:type'] ?? null) : child.tag;
+	return { about, type, properties: elementChildren(child).map(rdfProperty) };
+}
+
 /** Extract RDF subjects from an RDF/XML document (rdf:Description or typed nodes). */
 export function parseRdfXml(text: string): { subjects: RdfSubject[] } {
 	const root = parseXml(text);
@@ -188,19 +316,6 @@ export function parseRdfXml(text: string): { subjects: RdfSubject[] } {
 	// no RDF graph to extract (non-RDF input → no subjects, not a crash).
 	const rdfEl = findElement(root, (tag) => tag === 'rdf:RDF' || tag.endsWith(':RDF'));
 	if (rdfEl === null) return { subjects: [] };
-	const subjects: RdfSubject[] = [];
-	for (const child of rdfEl.children) {
-		if (typeof child === 'string') continue;
-		const about = child.attrs['rdf:about'] ?? child.attrs.about ?? null;
-		const type = child.tag === 'rdf:Description' ? (child.attrs['rdf:type'] ?? null) : child.tag;
-		const properties: RdfProperty[] = [];
-		for (const prop of child.children) {
-			if (typeof prop === 'string') continue;
-			const resource = prop.attrs['rdf:resource'] ?? null;
-			const literal = prop.children.find((c): c is string => typeof c === 'string') ?? null;
-			properties.push({ predicate: prop.tag, value: resource !== null ? null : literal, resource });
-		}
-		subjects.push({ about, type, properties });
-	}
+	const subjects = elementChildren(rdfEl).map(rdfSubject);
 	return { subjects };
 }

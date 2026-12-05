@@ -5,9 +5,9 @@
 	"root": "src/core",
 	"summary": {
 		"files": 1005,
-		"functions": 18618,
-		"functionsOverCap": 629,
-		"filesOverCap": 248
+		"functions": 18646,
+		"functionsOverCap": 623,
+		"filesOverCap": 246
 	},
 	"ledger": [
 		{
@@ -305,6 +305,11 @@
 			"generated": "2026-12-05",
 			"functionsOverCap": 629,
 			"filesOverCap": 248
+		},
+		{
+			"generated": "2026-12-05",
+			"functionsOverCap": 623,
+			"filesOverCap": 246
 		}
 	],
 	"files": {
@@ -534,9 +539,7 @@
 		"src/core/tools/import_execute.ts": 13,
 		"src/core/tools/job_status.ts": 11,
 		"src/core/tools/loader.ts": 12,
-		"src/core/tools/marc21.ts": 12,
 		"src/core/tools/paths.ts": 8,
-		"src/core/tools/rdf_xml.ts": 19,
 		"src/core/tools/register.ts": 21,
 		"src/core/tools/registry.ts": 12,
 		"src/core/tools/section_tool_context.ts": 9,
