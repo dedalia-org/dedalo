@@ -374,13 +374,15 @@ function payloadIdentity(value: Record<string, unknown>): string {
 export function extractTagLocators(text: string, tags: readonly string[]): TagLocator[] {
 	if (text === '') return [];
 	const locators: TagLocator[] = [];
-	const seen: string[] = [];
+	// A Set, not an array scan (RCX-105): `seen.includes` made the dedup O(n²)
+	// — 80k distinct svg tags in one saved text blocked the event loop ~14 s.
+	const seen = new Set<string>();
 	for (const { payload } of tagPayloadHits(text, tags)) {
 		const locator = locatorOfPayload(payload);
 		if (locator === null) continue;
 		const identity = payloadIdentity(locator);
-		if (seen.includes(identity)) continue;
-		seen.push(identity);
+		if (seen.has(identity)) continue;
+		seen.add(identity);
 		locators.push(locator);
 	}
 	return locators;

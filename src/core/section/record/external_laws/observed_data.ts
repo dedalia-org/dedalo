@@ -99,20 +99,38 @@ export function tagLocatorsAcrossLangs(
 		typeof item.lang === 'string' && item.lang !== '' ? item.lang : NOLAN;
 	const textItems = items.filter((item) => item !== null && typeof item === 'object');
 	const locators: TagLocator[] = [];
-	const seen: string[] = [];
+	// A Set (RCX-105: the array scan was O(n²) on a text with ~80k distinct tags).
+	const seen = new Set<string>();
+	// Items grouped by lang ONCE: walking every item per lang was O(langs × items).
+	const itemsByLang = groupItemsByLang(textItems, langOf);
 	for (const lang of orderTextLangs(textItems.map(langOf), mainLang)) {
-		for (const item of textItems) {
-			if (langOf(item) !== lang || typeof item.value !== 'string') continue;
+		for (const item of itemsByLang.get(lang) ?? []) {
+			if (typeof item.value !== 'string') continue;
 			appendNewLocators(locators, seen, extractTagLocators(item.value, tags));
 		}
 	}
 	return locators;
 }
 
+/** The items of each lang, in their original order. */
+function groupItemsByLang(
+	items: readonly StoredTextItem[],
+	langOf: (item: StoredTextItem) => string,
+): Map<string, StoredTextItem[]> {
+	const byLang = new Map<string, StoredTextItem[]>();
+	for (const item of items) {
+		const lang = langOf(item);
+		const bucket = byLang.get(lang);
+		if (bucket === undefined) byLang.set(lang, [item]);
+		else bucket.push(item);
+	}
+	return byLang;
+}
+
 /** Appends each locator not seen yet (key-order-independent identity), in place. */
 function appendNewLocators(
 	locators: TagLocator[],
-	seen: string[],
+	seen: Set<string>,
 	extracted: readonly TagLocator[],
 ): void {
 	for (const locator of extracted) {
@@ -121,8 +139,8 @@ function appendNewLocators(
 				.sort()
 				.map((key) => [key, locator[key]]),
 		);
-		if (seen.includes(identity)) continue;
-		seen.push(identity);
+		if (seen.has(identity)) continue;
+		seen.add(identity);
 		locators.push(locator);
 	}
 }
