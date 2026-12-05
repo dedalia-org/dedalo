@@ -37,7 +37,12 @@ import { initRagHooks } from './ai/rag/bootstrap.ts';
 import { refuseBootWhenNotInstalled } from './boot_refusal.ts';
 import { recordOntologyDataIoDefault } from './config/catalog/maintenance.ts';
 import { config } from './config/config.ts';
-import { type JsonBodyCaps, jsonBodyCapFor, readJsonBodyWithin } from './core/api/json_body.ts';
+import {
+	bodyRefusalFor,
+	type JsonBodyCaps,
+	jsonBodyCapFor,
+	readJsonBodyWithin,
+} from './core/api/json_body.ts';
 import { projectRoot, readEnv } from './config/env.ts';
 import { refuseBootOutsideWritableRoots } from './config/writable_roots.ts';
 import { AI_MODEL_URL_PREFIX, serveModelRequest } from './core/ai/model_store.ts';
@@ -100,6 +105,7 @@ import { isServableOntologyIoFile } from './core/ontology/data_io_import.ts';
 import { HIERARCHY_MANIFEST_FILE } from './core/ontology/hierarchy_manifest_format.ts';
 import { corsPreflightResponse, corsResponseHeaders } from './core/security/cors.ts';
 import {
+	bodyCallerClass,
 	dispatchSessionFromCookie,
 	globalAdminSessionFromCookie,
 	liveSessionFromCookie,
@@ -1363,24 +1369,25 @@ export async function handleRequest(request: Request, context: RequestContext): 
 
 	// The API endpoint: parse → validate → dispatch (auth/CSRF/allowlists in dispatch.ts).
 	if (API_PATHS.has(url.pathname) && request.method === 'POST') {
-		// Resolve the session from the TS-native cookie FIRST: it picks the body cap
-		// (D2 — anonymous 64 KiB, authenticated 8 MiB), and the cap is enforced
-		// BEFORE the body is buffered whole or parsed (RCX-001, core/api/json_body.ts).
+		// The caller CLASS (a read-only probe) picks the body cap (D2 — anonymous
+		// 64 KiB, authenticated 8 MiB), enforced BEFORE the body is buffered whole or
+		// parsed, within a wall-clock deadline (RCX-001, core/api/json_body.ts).
 		const cookieHeader = request.headers.get('cookie') ?? '';
-		// The dispatcher applies Gate 2b (maintenance) itself — see dispatchSessionFromCookie.
-		const dispatchSession = dispatchSessionFromCookie(cookieHeader);
+		const bodyCaller = bodyCallerClass(cookieHeader);
 		let rawBody: unknown;
 		try {
 			rawBody = await readJsonBodyWithin(
 				request,
-				jsonBodyCapFor(API_JSON_BODY_CAPS, dispatchSession.session !== null),
+				jsonBodyCapFor(API_JSON_BODY_CAPS, bodyCaller),
+				config.ops.apiJsonBodyReadMs,
 			);
 		} catch (error) {
-			return jsonFailureResponse(
-				error instanceof DedaloError ? error : new DedaloError('request.malformed_body'),
-				context.requestId,
-			);
+			return jsonFailureResponse(bodyRefusalFor(error, bodyCaller), context.requestId);
 		}
+		// The session the dispatcher runs as is read HERE, after the body: one revoked
+		// or expired during the upload is not dispatched (712d168dc7 review #1/#2).
+		// The dispatcher applies Gate 2b (maintenance) itself — see dispatchSessionFromCookie.
+		const dispatchSession = dispatchSessionFromCookie(cookieHeader);
 		const parsedRqo = rqoSchema.safeParse(rawBody);
 		if (!parsedRqo.success) {
 			// The zod issues are summarized to their PATHS (a bounded scalar) —

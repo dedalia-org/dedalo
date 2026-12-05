@@ -332,6 +332,7 @@
 	"error_relation_record_cycle_stopped": "L'enregistrement ${section_tipo} ${section_id} renvoie à lui-même par ${tipo} (profondeur ${depth}) ; la répétition n'a pas été développée (autres cycles : ${more})",
 	"error_relation_subtree_too_large": "La sous-arborescence demandée est trop grande pour être développée (${limit} plafond ${cap})",
 	"error_relation_target_deleted": "L'enregistrement lié ${section_tipo} a été supprimé : retirez le lien (ou restaurez l'enregistrement depuis Time Machine) puis enregistrez à nouveau",
+	"error_request_body_timeout": "La requête a mis trop de temps à arriver ; réessayez",
 	"error_request_body_too_large": "La requête est trop volumineuse pour ce serveur",
 	"error_request_invalid": "La requête n'est pas valide",
 	"error_request_invalid_context": "Le contexte de la page n'a pas pu être construit",

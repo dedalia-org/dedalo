@@ -332,6 +332,7 @@
 	"error_relation_record_cycle_stopped": "السجل ${section_tipo} ${section_id} يشير إلى نفسه عبر ${tipo} (العمق ${depth})؛ لم يُوسَّع التكرار (دورات أخرى: ${more})",
 	"error_relation_subtree_too_large": "الشجرة الفرعية المطلوبة كبيرة جدًا بحيث لا يمكن توسيعها (${limit} الحدّ ${cap})",
 	"error_relation_target_deleted": "حُذف السجل المرتبط ${section_tipo}: أزل الرابط (أو استعد السجل من Time Machine) ثم احفظ مرة أخرى",
+	"error_request_body_timeout": "استغرق وصول الطلب وقتًا طويلاً؛ حاول مرة أخرى",
 	"error_request_body_too_large": "الطلب أكبر مما يقبله هذا الخادم",
 	"error_request_invalid": "الطلب غير صالح",
 	"error_request_invalid_context": "تعذّر إنشاء سياق الصفحة",

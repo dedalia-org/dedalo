@@ -332,6 +332,7 @@
 	"error_relation_record_cycle_stopped": "${section_tipo} ${section_id} erregistroak bere buruari egiten dio erreferentzia ${tipo} bidez (${depth} sakonera); errepikapena ez da zabaldu (beste ziklo batzuk: ${more})",
 	"error_relation_subtree_too_large": "Eskatutako azpizuhaitza handiegia da zabaltzeko (${limit} muga ${cap})",
 	"error_relation_target_deleted": "Lotutako ${section_tipo} erregistroa ezabatu da: kendu lotura (edo leheneratu erregistroa Time Machine-tik) eta gorde berriro",
+	"error_request_body_timeout": "Eskaerak denbora gehiegi behar izan du iristeko; saiatu berriro",
 	"error_request_body_too_large": "Eskaera handiegia da zerbitzari honentzat",
 	"error_request_invalid": "Eskaera ez da baliozkoa",
 	"error_request_invalid_context": "Ezin izan da orriaren testuingurua eraiki",

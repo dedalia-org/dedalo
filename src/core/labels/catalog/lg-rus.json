@@ -332,6 +332,7 @@
 	"error_relation_record_cycle_stopped": "Запись ${section_tipo} ${section_id} ссылается сама на себя через ${tipo} (глубина ${depth}); повтор не развёрнут (другие циклы: ${more})",
 	"error_relation_subtree_too_large": "Запрошенное поддерево слишком велико для развёртывания (${limit} предел ${cap})",
 	"error_relation_target_deleted": "Связанная запись ${section_tipo} была удалена: удалите ссылку (или восстановите запись из Time Machine) и сохраните снова",
+	"error_request_body_timeout": "Запрос поступал слишком долго; повторите попытку",
 	"error_request_body_too_large": "Запрос слишком велик для этого сервера",
 	"error_request_invalid": "Недопустимый запрос",
 	"error_request_invalid_context": "Не удалось построить контекст страницы",

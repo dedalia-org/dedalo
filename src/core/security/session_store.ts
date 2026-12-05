@@ -466,6 +466,23 @@ export function setSessionLangs(
 	}
 }
 
+/**
+ * Is `rawToken` a live session RIGHT NOW — answered READ-ONLY: no last_seen touch,
+ * no destroy of an expired row, no Session built. For the API body door, which must
+ * pick a byte cap BEFORE reading a body (RCX-001 / D2) and must not refresh a
+ * session for a request it may still refuse (712d168dc7 review #1). It authorizes
+ * nothing: the dispatch context is resolved again, by getSession, after the body.
+ */
+export function sessionTokenIsLive(rawToken: string): boolean {
+	const row = database
+		.query('SELECT created_at, last_seen FROM sessions WHERE token_hash = ?')
+		.get(sha256Hex(rawToken)) as { created_at: number; last_seen: number } | null;
+	if (row === null) return false;
+	const now = nowSeconds();
+	if (now - row.last_seen > SESSION_TTL_SECONDS) return false;
+	return !(SESSION_ABSOLUTE_TTL_SECONDS > 0 && now - row.created_at > SESSION_ABSOLUTE_TTL_SECONDS);
+}
+
 /** Resolve a raw token to a live session (touching last_seen); null if invalid/expired. */
 export function getSession(rawToken: string): Session | null {
 	const row = database

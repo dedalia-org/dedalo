@@ -25,7 +25,7 @@
 
 import { getServerState } from '../resolve/server_state.ts';
 import { type Principal, resolvePrincipal, SUPERUSER_ID } from './permissions.ts';
-import { getSession, SESSION_COOKIE, type Session } from './session_store.ts';
+import { getSession, SESSION_COOKIE, type Session, sessionTokenIsLive } from './session_store.ts';
 
 /**
  * One named cookie's value out of a raw Cookie header, or undefined. THE one
@@ -95,6 +95,22 @@ export function dispatchSessionFromCookie(cookieHeader: string | null): {
 	const token = readCookie(cookieHeader ?? '', SESSION_COOKIE);
 	if (token === undefined) return { session: null, token: null };
 	return { session: getSession(token), token };
+}
+
+/**
+ * Who is sending an API body, for its byte cap ONLY (RCX-001 / D2): `anonymous`
+ * (no session cookie), `live` (the cookie names a live session), or `dead` (it
+ * names a revoked/expired/unknown one — the client must be told to log in again,
+ * not that its save is too big). READ-ONLY (sessionTokenIsLive) and NEVER the
+ * dispatch identity: server.ts reads {@link dispatchSessionFromCookie} AFTER the
+ * body, so a session revoked mid-upload is not dispatched (712d168dc7 review #1/#2).
+ */
+export type BodyCallerClass = 'anonymous' | 'live' | 'dead';
+
+export function bodyCallerClass(cookieHeader: string | null): BodyCallerClass {
+	const token = readCookie(cookieHeader ?? '', SESSION_COOKIE);
+	if (token === undefined || token === '') return 'anonymous';
+	return sessionTokenIsLive(token) ? 'live' : 'dead';
 }
 
 /**

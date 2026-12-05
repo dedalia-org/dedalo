@@ -332,6 +332,7 @@
 	"error_relation_record_cycle_stopped": "El registre ${section_tipo} ${section_id} es torna a referir a si mateix a través de ${tipo} (profunditat ${depth}); la repetició no s'ha expandit (altres cicles: ${more})",
 	"error_relation_subtree_too_large": "El subarbre sol·licitat és massa gran per expandir-lo (${limit} límit ${cap})",
 	"error_relation_target_deleted": "El registre enllaçat ${section_tipo} s'ha esborrat: traieu l'enllaç (o restaureu el registre des de Time Machine) i torneu a desar",
+	"error_request_body_timeout": "La petició ha trigat massa a arribar; torneu-ho a provar",
 	"error_request_body_too_large": "La petició és massa gran per a aquest servidor",
 	"error_request_invalid": "La petició no és vàlida",
 	"error_request_invalid_context": "No s'ha pogut construir el context de la pàgina",

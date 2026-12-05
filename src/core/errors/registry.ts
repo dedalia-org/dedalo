@@ -246,6 +246,18 @@ export const ERROR_REGISTRY = {
 		disclosure: 'operator',
 		retryable: false,
 	},
+	// RCX-001 review #1/#2: the API JSON body did not arrive whole within
+	// SERVER_JSON_BODY_READ_TIMEOUT_MS (a trickled body resets the idle timeout).
+	// Retryable: the same request on a working link succeeds.
+	'request.body_timeout': {
+		category: 'caller',
+		status: 400,
+		label_key: 'error_request_body_timeout',
+		message: 'The request body did not arrive in time',
+		severity: 'warn',
+		disclosure: 'operator',
+		retryable: true,
+	},
 	'request.invalid_rqo': {
 		category: 'caller',
 		status: 400,

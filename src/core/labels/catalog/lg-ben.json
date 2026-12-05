@@ -332,6 +332,7 @@
 	"error_relation_record_cycle_stopped": "রেকর্ড ${section_tipo} ${section_id} ${tipo}-এর মাধ্যমে নিজেকেই নির্দেশ করে (গভীরতা ${depth}); পুনরাবৃত্তিটি প্রসারিত করা হয়নি (আরও চক্র: ${more})",
 	"error_relation_subtree_too_large": "অনুরোধকৃত উপ-বৃক্ষটি প্রসারিত করার জন্য অনেক বড় (${limit} সীমা ${cap})",
 	"error_relation_target_deleted": "লিঙ্ক করা রেকর্ড ${section_tipo} মুছে ফেলা হয়েছে: লিঙ্কটি সরান (অথবা Time Machine থেকে রেকর্ডটি পুনরুদ্ধার করুন) এবং আবার সংরক্ষণ করুন",
+	"error_request_body_timeout": "অনুরোধটি পৌঁছাতে অনেক সময় নিয়েছে; আবার চেষ্টা করুন",
 	"error_request_body_too_large": "অনুরোধটি এই সার্ভারের জন্য খুব বড়",
 	"error_request_invalid": "অনুরোধটি অবৈধ",
 	"error_request_invalid_context": "পৃষ্ঠার প্রসঙ্গ তৈরি করা যায়নি",

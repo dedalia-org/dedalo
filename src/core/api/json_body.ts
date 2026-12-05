@@ -11,23 +11,38 @@
  * object that was already fully built, so they bounded nothing here.
  *
  * THE RULE (D2). The cap is chosen by CALLER CLASS before one body byte is
- * buffered: a request with no live session gets `config.ops.apiJsonBodyAnonBytes`
- * (64 KiB default — a login is a name and a password), a request with one gets
+ * buffered (session_gate.ts bodyCallerClass — a READ-ONLY probe): a request with
+ * no live session gets `config.ops.apiJsonBodyAnonBytes` (64 KiB default — a
+ * login is a name and a password), a request with one gets
  * `config.ops.apiJsonBodyAuthBytes` (8 MiB). Upload streams never come here:
  * the multipart branch has its own path and its own ceiling.
  *
- * TWO CHECKS, BOTH BEFORE THE PARSE:
- *  1. a declared `Content-Length` above the cap is refused without reading;
- *  2. the stream is read with a running byte count and abandoned (reader
- *     cancelled) the moment it passes the cap — chunked transfer encoding and a
- *     lying Content-Length cannot buy more than `cap` bytes of buffer.
- * Only a body that fit is decoded and handed to `JSON.parse`.
+ * THE PROBE PICKS A CAP AND NOTHING ELSE. The session the dispatcher runs as is
+ * read AFTER the body (server.ts), so a session revoked or expired while a body
+ * trickles in is not dispatched (712d168dc7 review #1/#2). And a caller whose
+ * cookie names a DEAD session is answered `auth.not_logged` when its body is over
+ * the anonymous cap — the dispatcher's verdict for it, the one the client answers
+ * with relogin + retry — never `request.body_too_large` (review #3/#4).
  *
- * Refusal: `request.body_too_large` (WC-2026-12-05-api-json-body-cap) — refused,
- * never truncated (a truncated JSON document is a different request).
+ * THREE CHECKS, ALL BEFORE THE PARSE:
+ *  1. a declared `Content-Length` above the cap is refused without reading;
+ *  2. the stream is read through THE one capped reader (ssrf_guard.ts
+ *     readBytesCapped) and abandoned the moment it passes the cap — chunked
+ *     transfer encoding and a lying Content-Length cannot buy more than `cap`
+ *     bytes of buffer;
+ *  3. the whole read has a wall-clock DEADLINE (`config.ops.apiJsonBodyReadMs`):
+ *     every trickled chunk resets the server's idle timeout, so without it a
+ *     slow sender held the connection (and a probe-time session class) forever.
+ * Only a body that fit, in time, is decoded and handed to `JSON.parse`.
+ *
+ * Refusals: `request.body_too_large`, `request.body_timeout`
+ * (WC-2026-12-05-api-json-body-cap) — refused, never truncated (a truncated JSON
+ * document is a different request).
  */
 
 import { DedaloError } from '../errors/dedalo_error.ts';
+import type { BodyCallerClass } from '../security/session_gate.ts';
+import { readBytesCapped } from '../security/ssrf_guard.ts';
 
 /** The two cap classes of D2. Exported for the gate; the door picks one per request. */
 export interface JsonBodyCaps {
@@ -35,9 +50,20 @@ export interface JsonBodyCaps {
 	readonly authenticatedBytes: number;
 }
 
-/** Which ceiling applies: decided by whether a LIVE session was resolved from the cookie. */
-export function jsonBodyCapFor(caps: JsonBodyCaps, hasSession: boolean): number {
-	return hasSession ? caps.authenticatedBytes : caps.anonymousBytes;
+/** Which ceiling applies: decided by whether the cookie names a LIVE session. */
+export function jsonBodyCapFor(caps: JsonBodyCaps, caller: BodyCallerClass): number {
+	return caller === 'live' ? caps.authenticatedBytes : caps.anonymousBytes;
+}
+
+/**
+ * The refusal a body-read failure is answered with, for this caller class: a DEAD
+ * session's oversize body is `auth.not_logged` (relogin + retry on the client),
+ * everything else is the read's own error.
+ */
+export function bodyRefusalFor(error: unknown, caller: BodyCallerClass): DedaloError {
+	if (!(error instanceof DedaloError)) return new DedaloError('request.malformed_body');
+	if (caller === 'dead' && error.code === 'request.body_too_large') return new DedaloError('auth.not_logged');
+	return error;
 }
 
 /** A declared Content-Length that is a non-negative integer, or null (absent / garbage → stream count decides). */
@@ -47,45 +73,31 @@ function declaredLength(request: Request): number | null {
 	return Number(header);
 }
 
-/** Read the body stream into one buffer, refusing the moment it passes `maxBytes`. */
-async function readCapped(body: ReadableStream<Uint8Array>, maxBytes: number): Promise<Uint8Array> {
-	const reader = body.getReader();
-	const chunks: Uint8Array[] = [];
-	let total = 0;
-	for (;;) {
-		const { done, value } = await reader.read();
-		if (done) break;
-		total += value.byteLength;
-		if (total > maxBytes) {
-			await reader.cancel().catch(() => undefined);
-			throw new DedaloError('request.body_too_large');
-		}
-		chunks.push(value);
+/** The body bytes, under `maxBytes` and within `deadlineMs` of wall clock. */
+async function readWithin(body: ReadableStream<Uint8Array>, maxBytes: number, deadlineMs: number): Promise<Uint8Array> {
+	const deadline = new AbortController();
+	const timer = setTimeout(() => deadline.abort(new DedaloError('request.body_timeout')), deadlineMs);
+	try {
+		const read = await readBytesCapped(new Response(body), maxBytes, {
+			signal: deadline.signal,
+			onBreach: () => new DedaloError('request.body_too_large'),
+		});
+		return read.bytes;
+	} finally {
+		clearTimeout(timer);
 	}
-	return concatChunks(chunks, total);
-}
-
-/** One contiguous buffer from the read chunks (no copy for the common single-chunk body). */
-function concatChunks(chunks: readonly Uint8Array[], total: number): Uint8Array {
-	if (chunks.length === 1) return chunks[0] as Uint8Array;
-	const whole = new Uint8Array(total);
-	let offset = 0;
-	for (const chunk of chunks) {
-		whole.set(chunk, offset);
-		offset += chunk.byteLength;
-	}
-	return whole;
 }
 
 /**
- * Read + parse the API JSON body under `maxBytes`. Throws `request.body_too_large`
- * (over the cap — before any parse) or `request.malformed_body` (not JSON).
+ * Read + parse the API JSON body under `maxBytes`, within `deadlineMs`. Throws
+ * `request.body_too_large` (over the cap — before any parse), `request.body_timeout`
+ * (the deadline passed) or `request.malformed_body` (not JSON).
  */
-export async function readJsonBodyWithin(request: Request, maxBytes: number): Promise<unknown> {
+export async function readJsonBodyWithin(request: Request, maxBytes: number, deadlineMs: number): Promise<unknown> {
 	const declared = declaredLength(request);
 	if (declared !== null && declared > maxBytes) throw new DedaloError('request.body_too_large');
 	if (request.body === null) throw new DedaloError('request.malformed_body');
-	const bytes = await readCapped(request.body, maxBytes);
+	const bytes = await readWithin(request.body, maxBytes, deadlineMs);
 	try {
 		return JSON.parse(new TextDecoder().decode(bytes));
 	} catch {

@@ -661,6 +661,8 @@ export interface OpsConfig {
 	readonly apiJsonBodyAnonBytes: number;
 	/** The same cap for a request WITH a live session (SERVER_MAX_JSON_BODY_AUTH_BYTES). */
 	readonly apiJsonBodyAuthBytes: number;
+	/** The wall-clock deadline for the whole API JSON body (SERVER_JSON_BODY_READ_TIMEOUT_MS). */
+	readonly apiJsonBodyReadMs: number;
 	/** Backup directory override (DEDALO_BACKUP_DIR); default derives from privateDir. */
 	readonly backupDir: string | undefined;
 	/** Directory holding pg_dump (DEDALO_PG_BIN_PATH); default probes Homebrew + PATH. */
@@ -1361,6 +1363,7 @@ export const config: DedaloConfig = Object.freeze({
 		shutdownGraceMs: Math.max(0, readNumber('SERVER_SHUTDOWN_GRACE_MS')),
 		apiJsonBodyAnonBytes: readNumber('SERVER_MAX_JSON_BODY_ANON_BYTES'),
 		apiJsonBodyAuthBytes: readNumber('SERVER_MAX_JSON_BODY_AUTH_BYTES'),
+		apiJsonBodyReadMs: readNumber('SERVER_JSON_BODY_READ_TIMEOUT_MS'),
 		backupDir: readEnv('DEDALO_BACKUP_DIR'),
 		pgBinPath: readEnv('DEDALO_PG_BIN_PATH'),
 		backupTimeRangeHours: Math.max(0, readNumber('DEDALO_BACKUP_TIME_RANGE')),

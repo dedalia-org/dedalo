@@ -332,6 +332,7 @@
 	"error_relation_record_cycle_stopped": "Il record ${section_tipo} ${section_id} rimanda a sé stesso tramite ${tipo} (profondità ${depth}); la ripetizione non è stata espansa (altri cicli: ${more})",
 	"error_relation_subtree_too_large": "Il sottoalbero richiesto è troppo grande per essere espanso (${limit} limite ${cap})",
 	"error_relation_target_deleted": "Il registro collegato ${section_tipo} è stato eliminato: rimuovi il collegamento (o ripristina il registro da Time Machine) e salva di nuovo",
+	"error_request_body_timeout": "La richiesta ha impiegato troppo tempo ad arrivare; riprova",
 	"error_request_body_too_large": "La richiesta è troppo grande per questo server",
 	"error_request_invalid": "La richiesta non è valida",
 	"error_request_invalid_context": "Non è stato possibile costruire il contesto della pagina",

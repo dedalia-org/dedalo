@@ -15,6 +15,21 @@
   `request.body_too_large` (new code, category `caller`, disclosure `operator`, not retryable).
   The body is never truncated. The multipart upload branch is unchanged (its own path, its own
   ceiling `SERVER_MAX_BODY_BYTES`).
+- **Amended 2026-12-05 (review of 712d168dc7):**
+  - The cap is picked by a READ-ONLY probe of the cookie (`bodyCallerClass`: no `last_seen`
+    touch). The session the dispatcher runs as is read AFTER the body, so a session revoked or
+    expired while its body uploads is answered as a caller without one (`auth.not_logged` for
+    a login-only action), never dispatched.
+  - Refusal order for a cookie that names a DEAD session (revoked, expired, unknown): a body
+    over the anonymous cap is answered HTTP 401 `auth.not_logged` (unread when its length is
+    declared; abandoned at the anonymous cap when streamed), never `request.body_too_large`,
+    so the client's relogin-then-retry recovery still fires for a large save. A body that fits
+    the anonymous cap reaches the dispatcher, which gives the same verdict.
+  - The whole body must arrive within `SERVER_JSON_BODY_READ_TIMEOUT_MS` (default 120000) of
+    wall clock: else HTTP 400 `request.body_timeout` (new code, category `caller`, disclosure
+    `operator`, retryable). A trickled body restarts the server's idle timeout on every chunk,
+    so the idle timeout alone never ended it.
+  - The stream is read through the one capped reader (`ssrf_guard.ts` `readBytesCapped`).
 - **Compatibility:** the vendored client never sends an anonymous body near 64 KiB (login,
   language change) nor an authenticated JSON body near 8 MiB (record content travels in
   `rqo.data`; media travels as multipart chunks). An integrator posting larger JSON bodies must
@@ -23,3 +38,11 @@
   (`handleRequest`): declared-length refusal pulls no body; a 256 MiB unbounded stream is
   abandoned at cap + one chunk with a bounded heap delta; the authenticated cap admits what the
   anonymous cap refuses. Mutant (door restored to `request.json()`): 3 legs red.
+  Amendment legs: a session destroyed mid-upload → 401 `auth.not_logged` (mutant: session
+  read before the body → red); dead cookie + body over the anonymous cap → 401 `auth.not_logged`,
+  declared length unread, streamed body pulled ≤ anonymous cap + one chunk (mutants: dead
+  answered `body_too_large`; cap chosen by cookie presence → red); a fitting body in five chunks
+  dispatches `ok:true`; a stalled body and a 20 ms trickle both end at the deadline with
+  `request.body_timeout` (mutant: no deadline → red); the declared-length leg now counts the
+  bytes enqueued (mutant: length check removed → red). Shipped defaults are asserted against the
+  catalog, every bound against the live caps.

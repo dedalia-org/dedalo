@@ -2977,6 +2977,28 @@ SERVER_MAX_JSON_BODY_AUTH_BYTES=8388608
 
 ---
 
+### Defining how long an API request may take to send its body
+
+SERVER_JSON_BODY_READ_TIMEOUT_MS `int`
+
+The most time, in milliseconds, the server waits for the WHOLE JSON body of an API
+request to arrive. A body still arriving after it is refused with `request.body_timeout`.
+The server's idle timeout does not cover this: it restarts with every byte, so a client sending
+one byte at a time could otherwise hold a connection open indefinitely. Media uploads do not
+count against it: they travel as multipart chunks on their own path.
+
+Default `120000` (2 minutes): the largest body a logged-in user may send
+(`SERVER_MAX_JSON_BODY_AUTH_BYTES`, 8 MiB) arrives well within it on any working link.
+Raise it only for installations reached over very slow connections.
+
+```bash
+SERVER_JSON_BODY_READ_TIMEOUT_MS=120000
+```
+
+*Default: 120000*
+
+---
+
 ### Defining the shutdown grace period
 
 SERVER_SHUTDOWN_GRACE_MS `int`

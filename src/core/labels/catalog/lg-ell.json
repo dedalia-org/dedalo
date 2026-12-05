@@ -332,6 +332,7 @@
 	"error_relation_record_cycle_stopped": "Η εγγραφή ${section_tipo} ${section_id} παραπέμπει στον εαυτό της μέσω του ${tipo} (βάθος ${depth})· η επανάληψη δεν αναπτύχθηκε (επιπλέον κύκλοι: ${more})",
 	"error_relation_subtree_too_large": "Το ζητούμενο υποδέντρο είναι πολύ μεγάλο για ανάπτυξη (${limit} όριο ${cap})",
 	"error_relation_target_deleted": "Η συνδεδεμένη εγγραφή ${section_tipo} διαγράφηκε: αφαιρέστε τον σύνδεσμο (ή επαναφέρετε την εγγραφή από το Time Machine) και αποθηκεύστε ξανά",
+	"error_request_body_timeout": "Το αίτημα άργησε πολύ να φτάσει· δοκιμάστε ξανά",
 	"error_request_body_too_large": "Το αίτημα είναι πολύ μεγάλο για αυτόν τον διακομιστή",
 	"error_request_invalid": "Το αίτημα δεν είναι έγκυρο",
 	"error_request_invalid_context": "Δεν ήταν δυνατή η δημιουργία του πλαισίου της σελίδας",

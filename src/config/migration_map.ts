@@ -703,6 +703,7 @@ export const NEW_IN_V7: readonly string[] = [
 	// RCX-001 / D2: the API JSON body caps, per caller class, checked BEFORE the parse.
 	'SERVER_MAX_JSON_BODY_ANON_BYTES',
 	'SERVER_MAX_JSON_BODY_AUTH_BYTES',
+	'SERVER_JSON_BODY_READ_TIMEOUT_MS',
 	'SERVER_IDLE_TIMEOUT_S',
 	'SERVER_SHUTDOWN_GRACE_MS',
 	'TRUSTED_PROXY_HOPS',

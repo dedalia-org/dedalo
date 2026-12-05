@@ -332,6 +332,7 @@
 	"error_relation_record_cycle_stopped": "El registro ${section_tipo} ${section_id} se refiere a sí mismo a través de ${tipo} (profundidad ${depth}); la repetición no se expandió (otros ciclos: ${more})",
 	"error_relation_subtree_too_large": "El subárbol solicitado es demasiado grande para expandirlo (${limit} límite ${cap})",
 	"error_relation_target_deleted": "El registro enlazado ${section_tipo} se ha borrado: quite el enlace (o restaure el registro desde Time Machine) y guarde de nuevo",
+	"error_request_body_timeout": "La petición ha tardado demasiado en llegar; inténtelo de nuevo",
 	"error_request_body_too_large": "La petición es demasiado grande para este servidor",
 	"error_request_invalid": "La petición no es válida",
 	"error_request_invalid_context": "No se pudo construir el contexto de la página",
