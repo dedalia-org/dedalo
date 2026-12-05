@@ -161,12 +161,7 @@ function fold(
 						atom.segments.length === depth + 1 && atom.segments[depth]?.sub_id !== undefined,
 				)?.value ?? '';
 			if (chain !== '') hasChain = true;
-			mirrors.push(
-				text
-					.split(groupSeparator)
-					.map(() => chain)
-					.join(groupSeparator),
-			);
+			mirrors.push(mirrorPieces(text, groupSeparator, chain));
 		} else {
 			mirrors.push(fieldMirrors.join(fieldsSeparator));
 		}
@@ -199,4 +194,19 @@ export function joinExportAtomsMirrored(
 ): { text: string; mirror: string; hasChain: boolean } {
 	if (termAtoms.length === 0) return { text: '', mirror: '', hasChain: false };
 	return fold(termAtoms, chainAtoms, 0, null, false, mirrorDepth);
+}
+
+/**
+ * The WC-049 mirror of one record's text: one `chain` per piece a consumer
+ * splits out of `text` on `glue`. An EMPTY glue splits nothing — a consumer
+ * cannot split on '' — so the record is ONE piece (RCX-005: `''.split` would
+ * have made one chain copy per CHARACTER, term length × chain length per
+ * target from ordinary data).
+ */
+export function mirrorPieces(text: string, glue: string, chain: string): string {
+	if (glue === '') return chain;
+	return text
+		.split(glue)
+		.map(() => chain)
+		.join(glue);
 }

@@ -75,6 +75,7 @@ import {
 import { resolveInverseEntries } from '../../core/components/component_inverse/emit.ts';
 import { getFlatValueFamily, storesRelationLocators } from '../../core/components/registry.ts';
 import { isMediaModel } from '../../core/concepts/media.ts';
+import { DedaloError } from '../../core/errors/dedalo_error.ts';
 import { canonicalizeStoredSectionId, isSectionId } from '../../core/concepts/section_id.ts';
 import { dataframeEntryMatches } from '../../core/concepts/subdatum.ts';
 import { getColumnNameByModel, getModelByTipo, getNode } from '../../core/ontology/resolver.ts';
@@ -480,6 +481,36 @@ export function cellTypeOfModel(model: string | null): string {
 type RawPathStep = Record<string, unknown>;
 
 /**
+ * The longest separator a CALLER's ddo may set (RCX-005). The fold repeats the
+ * glue once per joined value, so an unbounded caller separator is a cell of
+ * separator × targets: a 1 MiB records_separator over 600 targets built a
+ * 628M-char string in one request. Real glues are a few characters
+ * (`' | '`, `', '`, `'<br>'`, a newline); ontology-declared separators are not
+ * caller input and are not bounded here.
+ */
+export const MAX_CALLER_SEPARATOR_CHARS = 32;
+
+/**
+ * A caller ddo's separator under `key`: null when it sends none (or a
+ * non-string, as before: the declared one applies); refused when longer than
+ * MAX_CALLER_SEPARATOR_CHARS — never truncated (a shortened glue is a
+ * different export).
+ */
+function callerSeparator(
+	ddo: Record<string, unknown> | null,
+	key: 'fields_separator' | 'records_separator',
+): string | null {
+	const value = ddo?.[key];
+	if (typeof value !== 'string') return null;
+	if (value.length > MAX_CALLER_SEPARATOR_CHARS) {
+		throw new DedaloError('request.invalid_options', {
+			message: `export: ${key} of ${value.length} characters (maximum ${MAX_CALLER_SEPARATOR_CHARS})`,
+		});
+	}
+	return value;
+}
+
+/**
  * The segment separators of one component reached through `ddo` (PHP
  * get_export_value / build_export_path_segment precedence): the ddo's own
  * fields_separator / records_separator, then what the component declares
@@ -495,9 +526,8 @@ async function segmentSeparators(
 		componentTipo,
 		typeof model === 'string' && getColumnNameByModel(model) === 'relation',
 	);
-	const fields = typeof ddo?.fields_separator === 'string' ? ddo.fields_separator : declared.fields;
-	const records =
-		typeof ddo?.records_separator === 'string' ? ddo.records_separator : declared.records;
+	const fields = callerSeparator(ddo, 'fields_separator') ?? declared.fields;
+	const records = callerSeparator(ddo, 'records_separator') ?? declared.records;
 	return {
 		...(fields === null ? {} : { fields_separator: fields }),
 		...(records === null ? {} : { records_separator: records }),
