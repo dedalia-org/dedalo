@@ -164,19 +164,26 @@ export function storedWebImageSrc(fileName: string, relDir: string): string {
  * left as is, upgrade if a corpus shows one.
  */
 export function rewriteImgSrcs(html: string, map: (src: string) => string | null): string {
-	let out = '';
+	// Pieces joined once at the end: a rope of one `+=` per match flattens with
+	// GC-heavy, worse-than-linear cost at hundreds of thousands of matches.
+	const pieces: string[] = [];
 	let copiedUpTo = 0;
 	for (const found of imgSrcMatches(html)) {
 		const next = map(html.slice(found.srcStart, found.srcEnd));
 		if (next === null) continue;
-		out += html.slice(copiedUpTo, found.srcStart) + next;
+		pieces.push(html.slice(copiedUpTo, found.srcStart), next);
 		copiedUpTo = found.srcEnd;
 	}
-	return out + html.slice(copiedUpTo);
+	pieces.push(html.slice(copiedUpTo));
+	return pieces.join('');
 }
 
-/** Every `<img src>` of an html value (double-quoted, as rewriteImgSrcs). */
-function imgSrcs(html: string): string[] {
+/**
+ * Every `<img src>` of an html value (double-quoted, as rewriteImgSrcs) — the
+ * boot-time web_image_exposure / rich_text_images scan. Exported for its gate
+ * (media_linear_scan_native: linear + differential vs the retired regex).
+ */
+export function imgSrcs(html: string): string[] {
 	return Array.from(imgSrcMatches(html), (found) => html.slice(found.srcStart, found.srcEnd));
 }
 

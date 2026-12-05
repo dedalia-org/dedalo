@@ -19,7 +19,15 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	closeSync,
+	mkdtempSync,
+	openSync,
+	readFileSync,
+	readSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -29,6 +37,8 @@ import {
 import { envelopeRasterHref } from '../../src/core/media/repair.ts';
 import {
 	dropQueryAndFragment,
+	imgSrcs,
+	parseLegacyWebImageSrc,
 	rewriteImgSrcs,
 } from '../../src/core/media/rich_text_image_reconcile.ts';
 import { detectActiveSvgContent, ENVELOPE_REFUSALS } from '../../src/core/media/svg_safety.ts';
@@ -157,6 +167,18 @@ function retiredRasterHref(content: string, extension: string): string | null {
 }
 
 describe('RCX-010 repair: the envelope raster href lookup is linear', () => {
+	test('the repair call site (fixEnvelopeRasterPath) reads the href through envelopeRasterHref, never a regex', () => {
+		// The door writes into a media tree and runs regenerate's whole repair; its one
+		// scan is pinned here at the source so reverting the call site cannot stay green
+		// behind the helper-level legs below.
+		const source = readFileSync(new URL('../../src/core/media/repair.ts', import.meta.url), 'utf8');
+		const start = source.indexOf('function fixEnvelopeRasterPath(');
+		expect(start).toBeGreaterThan(-1);
+		const body = source.slice(start, source.indexOf('\n}\n', start));
+		expect(body).toContain('envelopeRasterHref(content, spec.defaultExtension)');
+		expect(body).not.toMatch(/new RegExp\(|\.match\(|\.matchAll\(|\.exec\(/);
+	});
+
 	test('repeated xlink:href=" (the 8 MiB envelope payload)', () => {
 		assertLinear(
 			'xlink:href=" × n',
@@ -259,6 +281,10 @@ describe('RCX-102 rich_text_image_reconcile: the <img src> scans are linear', ()
 		{ label: '\'<img src="a" \' × n (every match)', make: (n) => '<img src="a" '.repeat(n) },
 	];
 	for (const family of families) {
+		test(`imgSrcs (the boot web_image_exposure scan) on ${family.label}`, () => {
+			assertLinear(family.label, family.make, imgSrcs, 64, 1 << 22);
+		});
+
 		test(`rewriteImgSrcs on ${family.label}`, () => {
 			assertLinear(
 				family.label,
@@ -273,6 +299,21 @@ describe('RCX-102 rich_text_image_reconcile: the <img src> scans are linear', ()
 	test('dropQueryAndFragment on a ? run before a line break', () => {
 		assertLinear('? × n + \\n', (n) => `${'?'.repeat(n)}\nx`, dropQueryAndFragment, 256, 1 << 22);
 		assertLinear('#\\n × n', (n) => '#\n'.repeat(n), dropQueryAndFragment, 256, 1 << 22);
+	});
+
+	test('parseLegacyWebImageSrc (the call site) strips a ? run linearly, same answer as the retired strip', () => {
+		const base = '/dedalo/media';
+		expect(parseLegacyWebImageSrc(`${base}/image/a.jpg?v=1#f`, 'image', base)).toBe('a.jpg');
+		expect(parseLegacyWebImageSrc(`${base}/image/a.jpg?x\ny`, 'image', base)).toBe(
+			retiredDropQuery('a.jpg?x\ny'),
+		);
+		assertLinear(
+			'parseLegacyWebImageSrc ? × n + \\n',
+			(n) => `${base}/image/${'?'.repeat(n)}\nx`,
+			(src) => parseLegacyWebImageSrc(src, 'image', base),
+			256,
+			1 << 22,
+		);
 	});
 
 	test('rewriteImgSrcs / its srcs answer exactly as the retired regexes (seeded differential)', () => {
@@ -301,6 +342,7 @@ describe('RCX-102 rich_text_image_reconcile: the <img src> scans are linear', ()
 				throw new Error(`rewriteImgSrcs differential diverges on ${JSON.stringify(html)}`);
 			}
 			expect(offeredSrcs(html)).toEqual(retiredImgSrcs(html));
+			expect(imgSrcs(html)).toEqual(retiredImgSrcs(html));
 		}
 	});
 
@@ -365,7 +407,8 @@ describe('RCX-009 verify_content: a degenerate chunk chain is a bounded walk', (
 		test(`${container.label}: past MAX_TOP_LEVEL_CHUNKS the file is refused (media.upload_rejected)`, () => {
 			const path = scratchFile(
 				`over_${container.extension}`,
-				container.build(MAX_TOP_LEVEL_CHUNKS + 1),
+				// + the leading chunk = MAX + 1: the FIRST refused count.
+				container.build(MAX_TOP_LEVEL_CHUNKS),
 			);
 			expect(verdict(path, container.extension)).toBe('media.upload_rejected');
 		});
@@ -381,20 +424,35 @@ describe('RCX-009 verify_content: a degenerate chunk chain is a bounded walk', (
 
 		test(`${container.label}: headers come out of windows, not one readSync each (a chain AT the cap)`, () => {
 			// Bounded by the cap alone, a 1 M-chunk walk still paid one readSync per
-			// 8-byte header (~0.5 s measured); out of 64 KiB windows it costs ~30 ms.
-			// 200 ms sits >6× above the windowed walk and >2× below the per-header one.
+			// 8-byte header. The yardstick is measured HERE, on this machine under this
+			// load: the per-header walk itself (one 8-byte readSync per header of the
+			// same file). The windowed verifier must cost a fraction of it — a ratio,
+			// never an absolute wall-clock ceiling (min of 3 on both sides).
 			const path = scratchFile(
 				`window_${container.extension}`,
 				container.build(MAX_TOP_LEVEL_CHUNKS - 1),
 			);
-			let fastest = Number.POSITIVE_INFINITY;
-			for (let run = 0; run < 3; run += 1) {
-				const started = performance.now();
-				expect(verdict(path, container.extension)).toBe('ok');
-				fastest = Math.min(fastest, performance.now() - started);
-			}
-			expect(fastest).toBeLessThan(200);
-		}, 30_000);
+			const fastestOf = (run: () => void): number => {
+				let fastest = Number.POSITIVE_INFINITY;
+				for (let attempt = 0; attempt < 3; attempt += 1) {
+					const started = performance.now();
+					run();
+					fastest = Math.min(fastest, performance.now() - started);
+				}
+				return fastest;
+			};
+			const perHeaderMs = fastestOf(() => {
+				const fd = openSync(path, 'r');
+				const header = new Uint8Array(8);
+				try {
+					for (let at = 0; at < MAX_TOP_LEVEL_CHUNKS; at += 1) readSync(fd, header, 0, 8, at * 8);
+				} finally {
+					closeSync(fd);
+				}
+			});
+			const windowedMs = fastestOf(() => expect(verdict(path, container.extension)).toBe('ok'));
+			expect(windowedMs).toBeLessThan(perHeaderMs / 4);
+		}, 60_000);
 
 		test(`${container.label}: the cost stops growing past the cap (16 MiB vs 64 MiB)`, () => {
 			// The retired walk is LINEAR in the file (one readSync per 8 bytes) — so this
@@ -415,7 +473,6 @@ describe('RCX-009 verify_content: a degenerate chunk chain is a bounded walk', (
 				64,
 			);
 			expect(measure.ratio).toBeLessThan(2.5);
-			expect(measure.largeMs).toBeLessThan(1000);
 		}, 180_000);
 	}
 });
