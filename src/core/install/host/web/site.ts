@@ -8,6 +8,7 @@
 
 import type { InstallAnswers } from '../../install_plan.ts';
 import type { InstancePaths } from '../layout.ts';
+import type { EngineBodyCaps } from './body_limits.ts';
 
 export interface SiteInput {
 	readonly paths: InstancePaths;
@@ -30,6 +31,13 @@ export interface SiteInput {
 	 * generated .htaccess in the media directory).
 	 */
 	readonly mediaRules: NginxMediaRules;
+	/**
+	 * The engine caps the site's body limits are derived from (body_limits.ts) —
+	 * REQUIRED, so no caller renders the catalog defaults by omission: production
+	 * passes the instance's own `private/.env` (the `bodyCaps` host fact), a
+	 * caller with no instance configuration says DEFAULT_BODY_CAPS.
+	 */
+	readonly bodyCaps: EngineBodyCaps;
 }
 
 /** Where a site's nginx media gate comes from: the two files, and why those (the site's comment). */

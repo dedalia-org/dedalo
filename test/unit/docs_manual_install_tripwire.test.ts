@@ -85,6 +85,7 @@ import {
 	UNIT_TEMPLATES,
 } from '../../src/core/install/host/systemd/render.ts';
 import { renderApacheSite } from '../../src/core/install/host/web/apache.ts';
+import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
 import { renderNginxCatchAll } from '../../src/core/install/host/web/catch_all.ts';
 import {
 	mapInclude,
@@ -265,6 +266,7 @@ function renderedBlocks(): Map<string, string> {
 		acme: true,
 		logDir: '@@LOG_DIR@@',
 		mediaRules: productionMediaRules('@@INSTANCE@@'),
+		bodyCaps: DEFAULT_BODY_CAPS,
 	});
 	blocks.set('nginx stage 1', renderNginxSite(site(null)));
 	blocks.set('nginx full site', renderNginxSite(site(cert)));
@@ -304,6 +306,7 @@ function renderApacheSiteFor(stage: 'cert' | null, name: string): string {
 		acme: true,
 		logDir: '@@LOG_DIR@@',
 		mediaRules: productionMediaRules('@@INSTANCE@@'),
+		bodyCaps: DEFAULT_BODY_CAPS,
 	});
 }
 

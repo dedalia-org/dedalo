@@ -5,21 +5,26 @@
  * anonymous 64 KiB, authenticated 8 MiB); every shipped proxy config still admitted
  * 300 MB on every path. Now: the authenticated JSON cap + headroom everywhere, and an
  * API multipart upload — the only other body the engine takes — SERVER_MAX_BODY_BYTES
- * + headroom. Both computed from the CATALOG defaults, never hand-written.
+ * + headroom. Both computed from the engine's EFFECTIVE caps, never hand-written.
  *
  * The legs:
- *  (a) the two limits ARE the catalog's caps + headroom (and the headroom is real:
- *      the engine, not the proxy, refuses a body just past its cap);
+ *  (a) the two limits ARE the caps + headroom (and the headroom is real: the engine,
+ *      not the proxy, refuses a body just past its cap); an instance's private/.env
+ *      is read the way the engine reads it (clamp, garbage → default, none → default);
  *  (b) every SHIPPED config (deploy/*.conf, deploy/*.conf.tpl — the corpus helper,
- *      so a new file is covered) states exactly those values, the split block
- *      verbatim, and no other body limit;
- *  (c) a REAL nginx and a REAL Apache, serving the installer's own render and
- *      (nginx) each shipped nginx file made runnable, in front of a recording
- *      backend on a unix socket: a JSON body at the engine cap passes, one past
- *      the API limit is refused unread, a multipart upload past the API limit
- *      reaches the engine at its ORIGINAL path, one past the upload limit is
- *      refused, a multipart body to a non-API path gets no upload allowance, and
- *      the internal upload location is unreachable from outside.
+ *      so a new file is covered) states exactly the DEFAULT values, the split block
+ *      verbatim, and no other body limit; a production render FOLLOWS the instance's
+ *      .env (the host fact, through siteText) — a raised key raises the site;
+ *  (c) a REAL nginx and a REAL Apache, serving the installer's own render (at the
+ *      defaults AND at a raised cap) and every shipped file made runnable, in front
+ *      of a recording backend on a unix socket: a JSON body at the engine cap passes,
+ *      one past the API limit is refused unread, a multipart upload past the API
+ *      limit reaches the engine at its ORIGINAL path, one past the upload limit is
+ *      refused (Apache: a 16-digit declared length too), a multipart body to a
+ *      non-API path gets no upload allowance, and the internal upload location is
+ *      unreachable from outside. A server is "up" only when a nonce probe reached
+ *      THIS case's backend through it (never a foreign listener on a raced port); a
+ *      lost port race (bind failure) retries on fresh ports.
  * nginx and Apache are REQUIRED on Linux (the CI image ships both): missing → RED.
  * Elsewhere a missing server is a skip with its reason.
  */
@@ -38,16 +43,26 @@ import {
 } from '../../scripts/lib/web_server_harness.ts';
 import { SERVER_KEYS } from '../../src/config/catalog/server.ts';
 import { projectRoot } from '../../src/config/env.ts';
+import { instanceBodyCaps } from '../../src/core/install/host/facts.ts';
+import { hostFs } from '../../src/core/install/host/fs.ts';
 import { instancePaths } from '../../src/core/install/host/layout.ts';
+import { siteText } from '../../src/core/install/host/production/web.ts';
 import { dropinStamp } from '../../src/core/install/host/systemd/render.ts';
 import { renderApacheSite } from '../../src/core/install/host/web/apache.ts';
 import {
 	API_BODY_LIMIT_BYTES,
 	apacheBodyLimitLines,
+	bodyCapsFromEnvText,
+	DEFAULT_BODY_CAPS,
+	DEFAULT_PROXY_LIMITS,
+	type EngineBodyCaps,
 	MIB,
 	NGINX_UPLOAD_LOCATION,
 	nginxSize,
+	nginxUploadLocationLines,
 	nginxUploadSplitLines,
+	type ProxyBodyLimits,
+	proxyBodyLimits,
 	proxyLimitBytes,
 	UPLOAD_BODY_LIMIT_BYTES,
 } from '../../src/core/install/host/web/body_limits.ts';
@@ -55,6 +70,7 @@ import { renderNginxSite } from '../../src/core/install/host/web/nginx.ts';
 import type { SiteInput } from '../../src/core/install/host/web/site.ts';
 import type { InstallAnswers } from '../../src/core/install/install_plan.ts';
 import { deployProxyConfs } from '../helpers/deploy_stack_corpus.ts';
+import { HOST_VARIANTS, productionPlanCtx } from '../helpers/install_host_scratch.ts';
 
 const AUTH_CAP = SERVER_KEYS.SERVER_MAX_JSON_BODY_AUTH_BYTES.default as number;
 const UPLOAD_CAP = SERVER_KEYS.SERVER_MAX_BODY_BYTES.default as number;
@@ -75,6 +91,45 @@ describe('(a) the proxy limits are the catalog caps + headroom', () => {
 		// the API limit is far below the 300 MB every path used to admit
 		expect(API_BODY_LIMIT_BYTES).toBeLessThan(UPLOAD_BODY_LIMIT_BYTES);
 		expect(API_BODY_LIMIT_BYTES).toBeLessThan(2 * AUTH_CAP);
+	});
+
+	test("an instance's private/.env is read as the engine reads it", () => {
+		expect(bodyCapsFromEnvText(null)).toEqual(DEFAULT_BODY_CAPS);
+		expect(bodyCapsFromEnvText('# nothing set\nDB_NAME=x\n')).toEqual(DEFAULT_BODY_CAPS);
+		expect(
+			bodyCapsFromEnvText(
+				'SERVER_MAX_JSON_BODY_AUTH_BYTES=16777216\nSERVER_MAX_BODY_BYTES="536870912"\n',
+			),
+		).toEqual({ jsonAuthBytes: 16 * MIB, uploadBytes: 512 * MIB });
+		// garbage → the default; below the catalog clamp → the clamp (config/readers.ts readNumber)
+		const clampMin = SERVER_KEYS.SERVER_MAX_JSON_BODY_AUTH_BYTES.clamp.min;
+		expect(
+			bodyCapsFromEnvText('SERVER_MAX_JSON_BODY_AUTH_BYTES=12m\nSERVER_MAX_BODY_BYTES=0\n'),
+		).toEqual({
+			jsonAuthBytes: AUTH_CAP,
+			uploadBytes: SERVER_KEYS.SERVER_MAX_BODY_BYTES.clamp.min,
+		});
+		expect(bodyCapsFromEnvText('SERVER_MAX_JSON_BODY_AUTH_BYTES=1\n').jsonAuthBytes).toBe(clampMin);
+	});
+
+	test("the host fact reads the instance's own private/.env (none yet: the defaults)", () => {
+		const root = mkdtempSync(join(tmpdir(), 'zz-body-caps-fact-'));
+		try {
+			const fs = hostFs(root);
+			const paths = { privateDir: '/home/zz/private' };
+			expect(instanceBodyCaps(fs, paths)).toEqual(DEFAULT_BODY_CAPS);
+			mkdirSync(join(root, 'home/zz/private'), { recursive: true });
+			writeFileSync(
+				join(root, 'home/zz/private/.env'),
+				'SERVER_MAX_JSON_BODY_AUTH_BYTES=16777216\n',
+			);
+			expect(instanceBodyCaps(fs, paths)).toEqual({
+				...DEFAULT_BODY_CAPS,
+				jsonAuthBytes: 16 * MIB,
+			});
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 });
 
@@ -102,12 +157,12 @@ function uploadLocations(text: string): string[] {
 
 const API_LOCATION = 'location ~ ^/(api/v1/|dedalo/core/api/) {';
 
-/** The (b) findings for one nginx text (shipped or rendered). */
-function nginxFindings(text: string): string[] {
+/** The (b) findings for one nginx text (shipped or rendered) against `limits`. */
+function nginxFindings(text: string, limits: ProxyBodyLimits): string[] {
 	const findings: string[] = [];
 	const apiServers = count(text, API_LOCATION);
 	if (apiServers === 0) findings.push('no API location');
-	if (count(text, nginxUploadSplitLines('\t').join('\n')) !== apiServers)
+	if (count(text, nginxUploadSplitLines('\t', limits).join('\n')) !== apiServers)
 		findings.push(
 			'the server-scope split block (nginxUploadSplitLines) is not verbatim in every API server',
 		);
@@ -115,26 +170,22 @@ function nginxFindings(text: string): string[] {
 	if (uploads.length !== apiServers)
 		findings.push(`${uploads.length} upload locations for ${apiServers} API servers`);
 	for (const body of uploads) {
-		for (const line of [
-			'internal;',
-			`client_max_body_size ${nginxSize(UPLOAD_BODY_LIMIT_BYTES)};`,
-			`rewrite ^${NGINX_UPLOAD_LOCATION.slice(0, -1)}(/.*)$ $1 break;`,
-		])
+		for (const line of nginxUploadLocationLines(limits))
 			if (!body.includes(line)) findings.push(`upload location lacks '${line}'`);
 		if (!/proxy_pass http:\/\/\S+;/.test(body)) findings.push('upload location proxies nowhere');
 	}
-	const allowed = new Set([nginxSize(API_BODY_LIMIT_BYTES), nginxSize(UPLOAD_BODY_LIMIT_BYTES)]);
+	const allowed = new Set([nginxSize(limits.apiBytes), nginxSize(limits.uploadBytes)]);
 	for (const value of directiveValues(text, /^\s*client_max_body_size\s+(\S+);/gm))
 		if (!allowed.has(value)) findings.push(`client_max_body_size ${value} is not derived`);
 	return findings;
 }
 
-/** The (b) findings for one Apache text (shipped or rendered). */
-function apacheFindings(text: string): string[] {
+/** The (b) findings for one Apache text (shipped or rendered) against `limits`. */
+function apacheFindings(text: string, limits: ProxyBodyLimits): string[] {
 	const findings: string[] = [];
 	const vhosts = count(text, 'ProxyPass /api/v1/');
 	if (vhosts === 0) findings.push('no API ProxyPass');
-	const block = apacheBodyLimitLines('\t').join('\n');
+	const block = apacheBodyLimitLines('\t', limits).join('\n');
 	if (count(text, block) !== vhosts)
 		findings.push('the body-limit block (apacheBodyLimitLines) is not verbatim in every API vhost');
 	// the block's RewriteRules act only after RewriteEngine On, in the same vhost
@@ -158,7 +209,9 @@ describe('(b) every shipped proxy config states the derived limits, and only tho
 	for (const file of confs) {
 		test(file, () => {
 			const text = readFileSync(join(projectRoot, file), 'utf8');
-			const findings = file.includes('apache') ? apacheFindings(text) : nginxFindings(text);
+			const findings = file.includes('apache')
+				? apacheFindings(text, DEFAULT_PROXY_LIMITS)
+				: nginxFindings(text, DEFAULT_PROXY_LIMITS);
 			expect(findings, file).toHaveLength(0);
 		});
 	}
@@ -171,14 +224,40 @@ describe('(b) every shipped proxy config states the derived limits, and only tho
 					`client_max_body_size ${nginxSize(API_BODY_LIMIT_BYTES)};`,
 					'client_max_body_size 300m;',
 				),
+				DEFAULT_PROXY_LIMITS,
 			).length,
 		).toBeGreaterThan(0);
-		expect(nginxFindings(shipped.replace('internal;', '')).length).toBeGreaterThan(0);
+		expect(
+			nginxFindings(shipped.replace('internal;', ''), DEFAULT_PROXY_LIMITS).length,
+		).toBeGreaterThan(0);
 		const apache = readFileSync(join(projectRoot, 'deploy/apache.conf'), 'utf8');
 		expect(
-			apacheFindings(apache.replace('\tRewriteEngine On\n', '\tLimitRequestBody 314572800\n'))
-				.length,
+			apacheFindings(
+				apache.replace('\tRewriteEngine On\n', '\tLimitRequestBody 314572800\n'),
+				DEFAULT_PROXY_LIMITS,
+			).length,
 		).toBeGreaterThan(0);
+	});
+
+	test('a production render FOLLOWS the instance .env (siteText over the host fact)', () => {
+		const raised: EngineBodyCaps = { jsonAuthBytes: 16 * MIB, uploadBytes: 512 * MIB };
+		const nginx = HOST_VARIANTS.find((variant) => variant.web === 'nginx');
+		const apache = HOST_VARIANTS.find((variant) => variant.web === 'apache');
+		expect(nginx && apache).toBeTruthy();
+		for (const variant of [nginx, apache]) {
+			const base = productionPlanCtx(variant as (typeof HOST_VARIANTS)[number]);
+			const findings = variant?.web === 'apache' ? apacheFindings : nginxFindings;
+			const cert = { fullchain: '/zz/fullchain.pem', key: '/zz/privkey.pem' };
+			// the fact present: the site is derived from it, and not from the defaults
+			const followed = siteText({ ...base, facts: { ...base.facts, bodyCaps: raised } }, cert);
+			expect(findings(followed, proxyBodyLimits(raised)), variant?.web).toHaveLength(0);
+			expect(findings(followed, DEFAULT_PROXY_LIMITS).length, variant?.web).toBeGreaterThan(0);
+			// a state frozen before the fact: the defaults
+			const { bodyCaps: _absent, ...frozen } = { ...base.facts, bodyCaps: undefined };
+			expect(
+				findings(siteText({ ...base, facts: frozen }, cert), DEFAULT_PROXY_LIMITS),
+			).toHaveLength(0);
+		}
 	});
 });
 
@@ -191,6 +270,8 @@ const APXS =
 	Bun.which('apxs') ?? Bun.which('apxs', { PATH: '/usr/bin:/usr/sbin:/opt/homebrew/bin' });
 const OPENSSL = Bun.which('openssl');
 const HOST = 'localhost';
+/** A raised configuration: 16 MiB JSON (past the DEFAULT API limit), 512 MiB uploads. */
+const RAISED: EngineBodyCaps = { jsonAuthBytes: 16 * MIB, uploadBytes: 512 * MIB };
 
 const DIR = mkdtempSync(join(tmpdir(), 'zz-body-limits-'));
 // Short: a unix socket path is capped at 104 bytes on macOS (Apache's proxy too).
@@ -207,23 +288,35 @@ interface Seen {
 	length: number;
 }
 
+interface Backend {
+	seen: Seen[];
+	/** The liveness nonces that reached THIS backend (`?zz=<nonce>`), apart from `seen`. */
+	probes: Set<string>;
+	stop: () => void;
+}
+
 /** A recording backend on a unix socket: answers 200 with what it received. */
-function startBackend(socket: string): { seen: Seen[]; stop: () => void } {
+function startBackend(socket: string): Backend {
 	const seen: Seen[] = [];
+	const probes = new Set<string>();
 	const server = Bun.serve({
 		unix: socket,
-		maxRequestBodySize: 2 * UPLOAD_BODY_LIMIT_BYTES,
+		maxRequestBodySize: 1024 * MIB,
 		async fetch(request) {
+			const url = new URL(request.url);
 			const body = await request.arrayBuffer();
-			seen.push({
-				path: new URL(request.url).pathname,
-				type: request.headers.get('content-type') ?? '',
-				length: body.byteLength,
-			});
+			const nonce = url.searchParams.get('zz');
+			if (nonce !== null) probes.add(nonce);
+			else
+				seen.push({
+					path: url.pathname,
+					type: request.headers.get('content-type') ?? '',
+					length: body.byteLength,
+				});
 			return new Response('ENGINE');
 		},
 	});
-	return { seen, stop: () => server.stop(true) };
+	return { seen, probes, stop: () => server.stop(true) };
 }
 
 /** One raw HTTP/1.1 request: a body, or only a declared Content-Length (no body sent). */
@@ -233,9 +326,10 @@ function send(
 	method: string,
 	path: string,
 	type: string,
-	body: Uint8Array | { declared: number } | null,
+	body: Uint8Array | { declared: string } | null,
 ): Promise<number> {
-	const length = body === null ? 0 : body instanceof Uint8Array ? body.byteLength : body.declared;
+	const length =
+		body === null ? '0' : body instanceof Uint8Array ? String(body.byteLength) : body.declared;
 	const head = [
 		`${method} ${path} HTTP/1.1`,
 		`Host: ${HOST}`,
@@ -287,21 +381,34 @@ function send(
 
 const MULTIPART = 'multipart/form-data; boundary=zz';
 
-/** The (c) legs against a proxy on `port` in front of `backend`. */
-async function legs(
-	port: number,
-	tls: boolean,
-	backend: { seen: Seen[] },
-	internalProbe: boolean,
-): Promise<void> {
+/** Where a drill's proxy listens, and what it must enforce. */
+interface Target {
+	port: number;
+	tls: boolean;
+	backend: Backend;
+	caps: EngineBodyCaps;
+	/** nginx only: the internal upload location exists to be probed. */
+	internalProbe: boolean;
+}
+
+/** The (c) legs against a proxy enforcing proxyBodyLimits(target.caps). */
+async function legs({ port, tls, backend, caps, internalProbe }: Target): Promise<void> {
+	const limits = proxyBodyLimits(caps);
 	const before = () => backend.seen.length;
 	// a JSON body at the engine's authenticated cap passes to the engine
 	let n = before();
 	expect(
-		await send(port, tls, 'POST', '/api/v1/json', 'application/json', new Uint8Array(AUTH_CAP)),
+		await send(
+			port,
+			tls,
+			'POST',
+			'/api/v1/json',
+			'application/json',
+			new Uint8Array(caps.jsonAuthBytes),
+		),
 	).toBe(200);
 	expect(backend.seen.slice(n)).toEqual([
-		{ path: '/api/v1/json', type: 'application/json', length: AUTH_CAP },
+		{ path: '/api/v1/json', type: 'application/json', length: caps.jsonAuthBytes },
 	]);
 	// one past the API limit is refused by the proxy, unread by the engine
 	n = before();
@@ -312,26 +419,25 @@ async function legs(
 			'POST',
 			'/api/v1/json',
 			'application/json',
-			new Uint8Array(API_BODY_LIMIT_BYTES + 1),
+			new Uint8Array(limits.apiBytes + 1),
 		),
 	).toBe(413);
 	expect(backend.seen.length).toBe(n);
 	// a multipart upload past the API limit reaches the engine at its ORIGINAL path, whole
 	n = before();
-	const chunk = API_BODY_LIMIT_BYTES + MIB;
+	const chunk = limits.apiBytes + MIB;
 	expect(
 		await send(port, tls, 'POST', '/dedalo/core/api/v1/json', MULTIPART, new Uint8Array(chunk)),
 	).toBe(200);
 	expect(backend.seen.slice(n)).toEqual([
 		{ path: '/dedalo/core/api/v1/json', type: MULTIPART, length: chunk },
 	]);
-	// one declared past the upload limit is refused
+	// one declared past the upload limit is refused; so is a length too long to compare
 	n = before();
-	expect(
-		await send(port, tls, 'POST', '/api/v1/json', MULTIPART, {
-			declared: UPLOAD_BODY_LIMIT_BYTES + 1,
-		}),
-	).toBe(413);
+	for (const declared of [String(limits.uploadBytes + 1), '1000000000000000'])
+		expect(await send(port, tls, 'POST', '/api/v1/json', MULTIPART, { declared }), declared).toBe(
+			413,
+		);
 	expect(backend.seen.length).toBe(n);
 	// a multipart body to a NON-API path gets no upload allowance
 	expect(await send(port, tls, 'POST', '/dedalo/lib/zz', MULTIPART, new Uint8Array(chunk))).toBe(
@@ -369,7 +475,12 @@ function certificate(root: string): { fullchain: string; key: string } {
 }
 
 /** The installer's input for a scratch instance proxying to `socket`. */
-function siteInput(root: string, httpsPort: number, socket: string): SiteInput {
+function siteInput(
+	root: string,
+	ports: Ports,
+	socket: string,
+	bodyCaps: EngineBodyCaps,
+): SiteInput {
 	mkdirSync(join(root, 'log'), { recursive: true });
 	mkdirSync(join(root, 'www', 'dedalo', 'media'), { recursive: true });
 	const answers = {
@@ -382,8 +493,8 @@ function siteInput(root: string, httpsPort: number, socket: string): SiteInput {
 		backup_dir: join(root, 'backups'),
 		backup_site_builder: false,
 		server_name: HOST,
-		http_port: String(freePort()),
-		https_port: String(httpsPort),
+		http_port: String(ports.http),
+		https_port: String(ports.https),
 		media_access_mode: 'false',
 		tls_mode: 'files',
 		tls_extra_names: '',
@@ -396,40 +507,90 @@ function siteInput(root: string, httpsPort: number, socket: string): SiteInput {
 		acme: false,
 		logDir: join(root, 'log'),
 		mediaRules: { server: join(root, 'none.conf'), map: join(root, 'none_map.conf'), note: [] },
+		bodyCaps,
 	};
 }
 
-/** Wait until something answers on `port` (or the server died). */
-async function waitUp(
-	port: number,
-	tls: boolean,
-	server: Bun.Subprocess,
-	log: string,
-): Promise<void> {
-	for (let attempt = 0; attempt < 80; attempt++) {
-		if (server.exitCode !== null) break;
-		try {
-			await send(port, tls, 'GET', '/zz-up', '', null);
-			return;
-		} catch {
-			await Bun.sleep(100);
-		}
+interface Ports {
+	http: number;
+	https: number;
+}
+
+/** The server lost its port to another listener between freePort() and bind (#7). */
+class PortRace extends Error {}
+
+/** A server log line that says the bind failed. */
+const BIND_FAILED = /Address already in use|could not bind|make_sock|bind\(\) to .* failed/i;
+
+/**
+ * Wait until the server answers on `port` WITH THIS CASE'S BACKEND behind it: a
+ * nonce probe must reach `backend`. An answer that did not (a foreign listener
+ * won the raced port) or a bind failure in the log is a PortRace; anything else
+ * that never comes up is a plain failure.
+ */
+async function waitUp(target: Target, server: Bun.Subprocess, log: string): Promise<void> {
+	const nonce = crypto.randomUUID();
+	let answered = false;
+	for (let attempt = 0; attempt < 80 && !answered && server.exitCode === null; attempt++) {
+		answered = await send(
+			target.port,
+			target.tls,
+			'GET',
+			`/api/v1/json?zz=${nonce}`,
+			'',
+			null,
+		).then(
+			() => true,
+			() => false,
+		);
+		if (!answered) await Bun.sleep(100);
 	}
+	if (answered && target.backend.probes.has(nonce)) return;
 	server.kill('SIGKILL');
+	await server.exited;
 	const said = await Bun.file(log)
 		.text()
 		.catch(() => '');
-	throw new Error(`nothing answered on 127.0.0.1:${port}: ${said.slice(-2000)}`);
+	if (answered || BIND_FAILED.test(said))
+		throw new PortRace(`127.0.0.1:${target.port} was taken: ${said.slice(-500)}`);
+	throw new Error(`nothing answered on 127.0.0.1:${target.port}: ${said.slice(-2000)}`);
 }
 
-/** Run nginx over `site` (an http-scope include) and the legs on `port`. */
-async function nginxDrill(
-	root: string,
-	site: string,
-	port: number,
-	tls: boolean,
-	backend: { seen: Seen[] },
-) {
+/** Run `drill` on fresh ports; a lost port race retries (at most 3 tries), anything else fails. */
+async function onFreshPorts(drill: (ports: Ports) => Promise<void>): Promise<void> {
+	let race: PortRace | null = null;
+	for (let attempt = 0; attempt < 3; attempt++) {
+		race = await drill({ http: freePort(), https: freePort() }).then(
+			() => null,
+			(error: unknown) => {
+				if (error instanceof PortRace) return error;
+				throw error;
+			},
+		);
+		if (race === null) break;
+	}
+	if (race !== null) throw race;
+}
+
+/** Run `server` until up, then the legs; always stop it. */
+async function drive(
+	target: Target,
+	spawn: () => Bun.Subprocess,
+	log: string,
+	signal: NodeJS.Signals,
+): Promise<void> {
+	const server = spawn();
+	try {
+		await waitUp(target, server, log);
+		await legs(target);
+	} finally {
+		server.kill(signal);
+		await server.exited;
+	}
+}
+
+/** Run nginx over `site` (an http-scope include) and the legs on `target`. */
+async function nginxDrill(root: string, site: string, target: Target) {
 	writeFileSync(join(root, 'site.conf'), site);
 	const tmp = join(root, 'nginx_tmp');
 	mkdirSync(tmp, { recursive: true });
@@ -450,27 +611,44 @@ async function nginxDrill(
 			'',
 		].join('\n'),
 	);
-	const server = Bun.spawn([NGINX as string, '-p', root, '-c', join(root, 'nginx.conf')], {
-		stdin: 'ignore',
-		stdout: 'ignore',
-		stderr: 'pipe',
-	});
-	try {
-		await waitUp(port, tls, server, join(root, 'nginx_error.log'));
-		await legs(port, tls, backend, true);
-	} finally {
-		server.kill('SIGQUIT');
-		await server.exited;
-	}
+	await drive(
+		target,
+		() =>
+			Bun.spawn([NGINX as string, '-p', root, '-c', join(root, 'nginx.conf')], {
+				stdin: 'ignore',
+				stdout: 'ignore',
+				stderr: 'ignore',
+			}),
+		join(root, 'nginx_error.log'),
+		'SIGQUIT',
+	);
+}
+
+/** Run Apache over `site` (a server-scope include) listening on `target.port`, and the legs. */
+async function apacheDrill(root: string, site: string, target: Target, modules: string[]) {
+	mkdirSync(join(root, 'www'), { recursive: true });
+	writeFileSync(join(root, 'site.conf'), site);
+	writeFileSync(
+		join(root, 'httpd.conf'),
+		apacheMainConf(root, target.port, join(root, 'site.conf'), true, {
+			modules: ['ssl', 'proxy', 'proxy_http', 'log_config', ...modules],
+		}),
+	);
+	await drive(
+		target,
+		() =>
+			Bun.spawn([apacheBinary(), '-d', root, '-f', join(root, 'httpd.conf'), '-DFOREGROUND'], {
+				stdin: 'ignore',
+				stdout: 'ignore',
+				stderr: 'ignore',
+			}),
+		join(root, 'httpd_error.log'),
+		'SIGTERM',
+	);
 }
 
 /** A shipped nginx file made runnable: our socket, our ports, our certificate, no IPv6. */
-function runnableShipped(
-	file: string,
-	socket: string,
-	ports: { http: number; https: number },
-	root: string,
-): string {
+function runnableShippedNginx(file: string, socket: string, ports: Ports, root: string): string {
 	const cert = certificate(root);
 	return readFileSync(join(projectRoot, file), 'utf8')
 		.split('\n')
@@ -485,45 +663,114 @@ function runnableShipped(
 		.replace(/^(\s*)root \/srv;/gm, `$1root ${root};`);
 }
 
+/**
+ * deploy/apache.conf made runnable: the TLS vhost alone (the :80 redirect needs a
+ * second Listen and proves nothing here) on `port`, our certificate (the
+ * letsencrypt options include is the host's), our socket and scratch trees. The
+ * body-limit block, the proxy rules and their order are the shipped bytes.
+ */
+function runnableShippedApache(socket: string, port: number, root: string): string {
+	const cert = certificate(root);
+	mkdirSync(join(root, 'www', 'dedalo', 'media'), { recursive: true });
+	mkdirSync(join(root, 'client'), { recursive: true });
+	const shipped = readFileSync(join(projectRoot, 'deploy/apache.conf'), 'utf8');
+	const out = shipped
+		.replace(/<VirtualHost \*:80>[\s\S]*?<\/VirtualHost>\n/, '')
+		.replace('<VirtualHost *:443>', `<VirtualHost *:${port}>`)
+		.replace(/^(\s*)SSLCertificateFile\s+\S+$/m, `$1SSLCertificateFile ${cert.fullchain}`)
+		.replace(/^(\s*)SSLCertificateKeyFile\s+\S+$/m, `$1SSLCertificateKeyFile ${cert.key}`)
+		.replace(/^\s*Include \/etc\/letsencrypt\/\S+\n/m, '')
+		.replace(/\/var\/www\/empty/g, join(root, 'www'))
+		.replace(/\/run\/dedalo\/dedalo_ts\.sock/g, socket)
+		.replace(/\/srv\/dedalo\/media/g, join(root, 'www', 'dedalo', 'media'))
+		.replace(/\/opt\/dedalo\/master_dedalo\/client\/dedalo/g, join(root, 'client'))
+		.replace(/dedalo\.example\.org/g, HOST);
+	// every rewrite really happened (a renamed anchor in the shipped file must fail here, loudly)
+	for (const gone of ['*:80', '*:443', '/etc/letsencrypt', '/var/www/empty', '/run/dedalo/'])
+		expect(out.includes(gone), `deploy/apache.conf still names ${gone}`).toBe(false);
+	return out;
+}
+
+describe('(c) the liveness probe trusts only its own backend (#7)', () => {
+	test('a foreign listener on the raced port is a PortRace, never "up"', async () => {
+		const foreign = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('ok') });
+		const backend = startBackend(join(SOCKET_DIR, 'fr.sock'));
+		const standIn = Bun.spawn(['sleep', '30'], {
+			stdin: 'ignore',
+			stdout: 'ignore',
+			stderr: 'ignore',
+		});
+		try {
+			const target = {
+				port: foreign.port as number,
+				tls: false,
+				backend,
+				caps: DEFAULT_BODY_CAPS,
+				internalProbe: false,
+			};
+			const outcome = await waitUp(target, standIn, join(DIR, 'none.log')).then(
+				() => 'up',
+				(error: unknown) => (error instanceof PortRace ? 'race' : String(error)),
+			);
+			expect(outcome).toBe('race');
+			expect(backend.probes.size).toBe(0);
+		} finally {
+			standIn.kill('SIGKILL');
+			backend.stop();
+			foreign.stop(true);
+		}
+	});
+});
+
 const nginxMissing = NGINX === null || OPENSSL === null;
 describe.skipIf(nginxMissing && !LINUX)('(c) a real nginx enforces the derived limits', () => {
 	test('nginx + openssl are present (required on Linux)', () => {
 		expect(nginxMissing ? 'nginx/openssl missing on PATH' : 'present').toBe('present');
 	});
 
-	test("the installer's render", async () => {
-		const root = join(DIR, 'nginx_render');
-		mkdirSync(root);
-		const socket = join(SOCKET_DIR, 'r.sock');
-		const backend = startBackend(socket);
-		try {
-			const port = freePort();
-			const site = renderNginxSite(siteInput(root, port, socket))
-				.split('\n')
-				.filter((line) => !/^\s*listen \[::\]/.test(line))
-				.join('\n');
-			await nginxDrill(root, site, port, true, backend);
-		} finally {
-			backend.stop();
-		}
-	}, 60_000);
+	for (const [label, caps] of [
+		['defaults', DEFAULT_BODY_CAPS],
+		['a raised key', RAISED],
+	] as const) {
+		test(`the installer's render (${label})`, async () => {
+			const root = join(DIR, `nginx_render_${caps.jsonAuthBytes}`);
+			const socket = join(SOCKET_DIR, `r${caps.jsonAuthBytes / MIB}.sock`);
+			const backend = startBackend(socket);
+			try {
+				await onFreshPorts(async (ports) => {
+					mkdirSync(root, { recursive: true });
+					const site = renderNginxSite(siteInput(root, ports, socket, caps))
+						.split('\n')
+						.filter((line) => !/^\s*listen \[::\]/.test(line))
+						.join('\n');
+					const target = { port: ports.https, tls: true, backend, caps, internalProbe: true };
+					await nginxDrill(root, site, target);
+				});
+			} finally {
+				backend.stop();
+			}
+		}, 90_000);
+	}
 
 	for (const file of deployProxyConfs().filter((name) => name.includes('nginx'))) {
 		test(`the shipped ${file}`, async () => {
 			const root = join(DIR, file.replace(/\W/g, '_'));
-			mkdirSync(root);
 			const socket = join(SOCKET_DIR, `${count(file, '.')}${file.length}.sock`);
 			const backend = startBackend(socket);
 			try {
-				const ports = { http: freePort(), https: freePort() };
-				const site = runnableShipped(file, socket, ports, root);
-				// the API server is the TLS one where the file has one, else the plain one
-				const tls = /listen 127\.0\.0\.1:\d+ ssl;/.test(site);
-				await nginxDrill(root, site, tls ? ports.https : ports.http, tls, backend);
+				await onFreshPorts(async (ports) => {
+					mkdirSync(root, { recursive: true });
+					const site = runnableShippedNginx(file, socket, ports, root);
+					// the API server is the TLS one where the file has one, else the plain one
+					const tls = /listen 127\.0\.0\.1:\d+ ssl;/.test(site);
+					const port = tls ? ports.https : ports.http;
+					const target = { port, tls, backend, caps: DEFAULT_BODY_CAPS, internalProbe: true };
+					await nginxDrill(root, site, target);
+				});
 			} finally {
 				backend.stop();
 			}
-		}, 60_000);
+		}, 90_000);
 	}
 });
 
@@ -533,35 +780,47 @@ describe.skipIf(apacheMissing && !LINUX)('(c) a real Apache enforces the derived
 		expect(apacheMissing ? 'apxs/openssl missing on PATH' : 'present').toBe('present');
 	});
 
-	test("the installer's render", async () => {
-		const root = join(DIR, 'apache_render');
-		mkdirSync(join(root, 'www'), { recursive: true });
-		const socket = join(SOCKET_DIR, 'a.sock');
+	for (const [label, caps] of [
+		['defaults', DEFAULT_BODY_CAPS],
+		['a raised key', RAISED],
+	] as const) {
+		test(`the installer's render (${label})`, async () => {
+			const root = join(DIR, `apache_render_${caps.jsonAuthBytes}`);
+			const socket = join(SOCKET_DIR, `a${caps.jsonAuthBytes / MIB}.sock`);
+			const backend = startBackend(socket);
+			try {
+				await onFreshPorts(async (ports) => {
+					mkdirSync(root, { recursive: true });
+					const site = renderApacheSite(siteInput(root, ports, socket, caps));
+					const target = { port: ports.https, tls: true, backend, caps, internalProbe: false };
+					await apacheDrill(root, site, target, []);
+				});
+			} finally {
+				backend.stop();
+			}
+		}, 90_000);
+	}
+
+	test('the shipped deploy/apache.conf', async () => {
+		const root = join(DIR, 'apache_shipped');
+		const socket = join(SOCKET_DIR, 'as.sock');
 		const backend = startBackend(socket);
 		try {
-			const port = freePort();
-			writeFileSync(join(root, 'site.conf'), renderApacheSite(siteInput(root, port, socket)));
-			const main = apacheMainConf(root, port, join(root, 'site.conf'), true, {
-				modules: ['ssl', 'proxy', 'proxy_http', 'log_config'],
+			await onFreshPorts(async (ports) => {
+				mkdirSync(root, { recursive: true });
+				const site = runnableShippedApache(socket, ports.https, root);
+				const target = {
+					port: ports.https,
+					tls: true,
+					backend,
+					caps: DEFAULT_BODY_CAPS,
+					internalProbe: false,
+				};
+				// the shipped vhost speaks h2 (Protocols h2 http/1.1): its module, as on a host
+				await apacheDrill(root, site, target, ['http2']);
 			});
-			writeFileSync(join(root, 'httpd.conf'), main);
-			const server = Bun.spawn(
-				[apacheBinary(), '-d', root, '-f', join(root, 'httpd.conf'), '-DFOREGROUND'],
-				{
-					stdin: 'ignore',
-					stdout: 'ignore',
-					stderr: 'pipe',
-				},
-			);
-			try {
-				await waitUp(port, true, server, join(root, 'httpd_error.log'));
-				await legs(port, true, backend, false);
-			} finally {
-				server.kill('SIGTERM');
-				await server.exited;
-			}
 		} finally {
 			backend.stop();
 		}
-	}, 60_000);
+	}, 90_000);
 });

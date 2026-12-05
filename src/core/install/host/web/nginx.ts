@@ -33,9 +33,10 @@
 import {
 	API_PATH_PATTERN,
 	NGINX_UPLOAD_LOCATION,
-	nginxSize,
+	nginxUploadLocationLines,
 	nginxUploadSplitLines,
-	UPLOAD_BODY_LIMIT_BYTES,
+	type ProxyBodyLimits,
+	proxyBodyLimits,
 } from './body_limits.ts';
 import {
 	ENGINE_PREFIXES,
@@ -118,7 +119,7 @@ function apiProxyLines(name: string): string[] {
 	];
 }
 
-/** The API door (its body limit is the server's: body_limits.ts API_BODY_LIMIT_BYTES). */
+/** The API door (its body limit is the server's: body_limits.ts nginxUploadSplitLines). */
 function apiLocation(name: string): string[] {
 	return proxied(name, `~ ${API_PATH_PATTERN}`, apiProxyLines(name));
 }
@@ -128,21 +129,19 @@ function apiLocation(name: string): string[] {
  * (nginxUploadSplitLines), proxied back under its original path with the
  * upload limit. `internal`: unreachable from outside.
  */
-function uploadLocation(name: string): string[] {
+function uploadLocation(name: string, limits: ProxyBodyLimits): string[] {
 	return proxied(name, `^~ ${NGINX_UPLOAD_LOCATION}`, [
-		'internal;',
-		`client_max_body_size ${nginxSize(UPLOAD_BODY_LIMIT_BYTES)};`,
-		`rewrite ^${NGINX_UPLOAD_LOCATION.slice(0, -1)}(/.*)$ $1 break;`,
+		...nginxUploadLocationLines(limits),
 		...apiProxyLines(name),
 	]);
 }
 
 /** The engine's own routes and the entry redirects. */
-function engineLocations(name: string): string[] {
+function engineLocations(name: string, limits: ProxyBodyLimits): string[] {
 	return [
 		...proxied(name, '= /health'),
 		...apiLocation(name),
-		...uploadLocation(name),
+		...uploadLocation(name, limits),
 		...ENGINE_PREFIXES.flatMap((prefix) => proxied(name, prefix)),
 		...proxied(name, '= /dedalo/core/component_text_area/tag/'),
 		...proxied(name, '/dedalo/export/artifact/', ['proxy_buffering off;']),
@@ -231,11 +230,11 @@ function httpsServer(input: SiteInput, cert: { fullchain: string; key: string })
 		'\t# THE ROOT RULE: root + /dedalo/<media dir>/… == MEDIA_PATH/…',
 		`\troot ${paths.webRoot};`,
 		`\t${NGINX_SYMLINK_POLICY}`,
-		...nginxUploadSplitLines('\t'),
+		...nginxUploadSplitLines('\t', proxyBodyLimits(input.bodyCaps)),
 		...headerLines('\t'),
 		...mediaLines(input),
 		'\topen_file_cache off;',
-		...engineLocations(name),
+		...engineLocations(name, proxyBodyLimits(input.bodyCaps)),
 		...clientLocation(input),
 		'\tlocation = / { return 302 /dedalo/core/page/; }',
 		'\tlocation   / { return 404; }',

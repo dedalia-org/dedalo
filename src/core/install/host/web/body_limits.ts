@@ -10,27 +10,40 @@
  * path: the hop that costs the engine nothing let through 37× the largest JSON
  * body the engine would ever take.
  *
- * THE RULE. Two limits, both computed here from the CATALOG DEFAULTS, never
- * hand-written in a renderer or a shipped file:
- *  - API_BODY_LIMIT — every request except a multipart upload to an API path:
+ * THE RULE. Two limits, both computed here from the engine's EFFECTIVE caps
+ * (EngineBodyCaps), never hand-written in a renderer or a shipped file:
+ *  - API limit — every request except a multipart upload to an API path:
  *    the authenticated JSON cap plus headroom (proxyLimitBytes). The headroom
  *    keeps the ENGINE the one that refuses a slightly-too-large body, with its
  *    typed `request.body_too_large` envelope, instead of the proxy's HTML 413;
  *    the proxy only stops what is far past any cap.
- *  - UPLOAD_BODY_LIMIT — a `multipart/form-data` request to an API path (one
+ *  - upload limit — a `multipart/form-data` request to an API path (one
  *    upload chunk): `SERVER_MAX_BODY_BYTES` plus the same headroom.
  *
- * An operator who raises either key in `../private/.env` raises the proxy limit
- * by hand to match — the rendered files carry the catalog's defaults.
+ * WHERE THE CAPS COME FROM. The production installer's site renders from the
+ * instance's own `private/.env` (bodyCapsFromEnvText over the host fact
+ * `bodyCaps`, gathered at the Review and FROZEN with the plan, so a resume
+ * re-renders — and verifies — the same bytes). An install over an instance
+ * that already raised a key follows it; one with no .env yet gets the
+ * defaults, which is what its engine runs with. The fixed files in deploy/
+ * carry the catalog defaults (DEFAULT_BODY_CAPS); the gate holds them to that.
+ * NAMED GAPS: (1) a key raised AFTER the install is not followed by the site
+ * already written, and nothing reports the mismatch; (2) the docker stack's
+ * generated site renders DEFAULT_BODY_CAPS — its engine .env lives in the
+ * `private` volume, which the host installer does not read. In both, the
+ * operator raises the web server's limit to proxyLimitBytes(<new cap>) (the
+ * catalog docs of both keys say so).
  *
  * Gate: test/unit/proxy_body_limits_native.test.ts (every shipped and rendered
- * config states exactly these values; a real nginx refuses past the API limit
- * and admits an upload past it).
+ * config states exactly the derived values; a render follows a raised key; a
+ * real nginx and a real Apache refuse past the API limit and admit an upload
+ * past it).
  *
  * PURE.
  */
 
 import { SERVER_KEYS } from '../../../../config/catalog/server.ts';
+import { parseEnvFile } from '../../../../config/env.ts';
 
 export const MIB = 1024 * 1024;
 
@@ -50,15 +63,73 @@ function catalogDefault(entry: { default?: unknown }, key: string): number {
 	return entry.default;
 }
 
-/** The proxy limit on every request but an API multipart upload. */
-export const API_BODY_LIMIT_BYTES = proxyLimitBytes(
-	catalogDefault(SERVER_KEYS.SERVER_MAX_JSON_BODY_AUTH_BYTES, 'SERVER_MAX_JSON_BODY_AUTH_BYTES'),
-);
+/** The engine's two body caps a proxy must admit (bytes, after the catalog clamp). */
+export interface EngineBodyCaps {
+	/** SERVER_MAX_JSON_BODY_AUTH_BYTES — the largest API JSON body the engine reads. */
+	readonly jsonAuthBytes: number;
+	/** SERVER_MAX_BODY_BYTES — the largest single request (an upload chunk). */
+	readonly uploadBytes: number;
+}
 
-/** The proxy limit on a multipart upload to an API path (one chunk). */
-export const UPLOAD_BODY_LIMIT_BYTES = proxyLimitBytes(
-	catalogDefault(SERVER_KEYS.SERVER_MAX_BODY_BYTES, 'SERVER_MAX_BODY_BYTES'),
-);
+/** The proxy's two limits for a set of engine caps. */
+export interface ProxyBodyLimits {
+	readonly apiBytes: number;
+	readonly uploadBytes: number;
+}
+
+const CAP_KEYS = {
+	jsonAuthBytes: 'SERVER_MAX_JSON_BODY_AUTH_BYTES',
+	uploadBytes: 'SERVER_MAX_BODY_BYTES',
+} as const;
+
+/** The caps an install has before its operator configures either key. */
+export const DEFAULT_BODY_CAPS: EngineBodyCaps = {
+	jsonAuthBytes: catalogDefault(SERVER_KEYS[CAP_KEYS.jsonAuthBytes], CAP_KEYS.jsonAuthBytes),
+	uploadBytes: catalogDefault(SERVER_KEYS[CAP_KEYS.uploadBytes], CAP_KEYS.uploadBytes),
+};
+
+/**
+ * One cap as the ENGINE resolves it (config/readers.ts readNumber): a finite
+ * number is clamped by the catalog entry, anything else is the default.
+ */
+function effectiveCap(values: Record<string, string>, key: keyof typeof CAP_KEYS): number {
+	const name = CAP_KEYS[key];
+	const raw = values[name];
+	const parsed = raw === undefined ? Number.NaN : Number(raw);
+	let value = Number.isFinite(parsed) ? parsed : DEFAULT_BODY_CAPS[key];
+	const clamp: { readonly min?: number; readonly max?: number } | undefined =
+		SERVER_KEYS[name].clamp;
+	if (clamp?.min !== undefined) value = Math.max(clamp.min, value);
+	if (clamp?.max !== undefined) value = Math.min(clamp.max, value);
+	return value;
+}
+
+/** The caps an instance's `private/.env` text sets (null: no file yet — the defaults). */
+export function bodyCapsFromEnvText(text: string | null): EngineBodyCaps {
+	if (text === null) return DEFAULT_BODY_CAPS;
+	const values = parseEnvFile(text);
+	return {
+		jsonAuthBytes: effectiveCap(values, 'jsonAuthBytes'),
+		uploadBytes: effectiveCap(values, 'uploadBytes'),
+	};
+}
+
+/** The proxy limits for `caps`. */
+export function proxyBodyLimits(caps: EngineBodyCaps): ProxyBodyLimits {
+	return {
+		apiBytes: proxyLimitBytes(caps.jsonAuthBytes),
+		uploadBytes: proxyLimitBytes(caps.uploadBytes),
+	};
+}
+
+/** The proxy limits of the catalog defaults (what deploy/'s fixed files carry). */
+export const DEFAULT_PROXY_LIMITS: ProxyBodyLimits = proxyBodyLimits(DEFAULT_BODY_CAPS);
+
+/** The default proxy limit on every request but an API multipart upload. */
+export const API_BODY_LIMIT_BYTES = DEFAULT_PROXY_LIMITS.apiBytes;
+
+/** The default proxy limit on a multipart upload to an API path (one chunk). */
+export const UPLOAD_BODY_LIMIT_BYTES = DEFAULT_PROXY_LIMITS.uploadBytes;
 
 /** nginx's size syntax for a whole-MiB limit. */
 export function nginxSize(bytes: number): string {
@@ -79,15 +150,24 @@ export const NGINX_UPLOAD_LOCATION = '/__dedalo_upload/';
  * rewrite inside the API location would 413 every chunk over the API limit
  * before it could move it.
  */
-export function nginxUploadSplitLines(indent: string): string[] {
+export function nginxUploadSplitLines(indent: string, limits: ProxyBodyLimits): string[] {
 	return [
-		`${indent}# Request bodies (body_limits.ts): ${nginxSize(API_BODY_LIMIT_BYTES)} everywhere = the engine's`,
+		`${indent}# Request bodies (body_limits.ts): ${nginxSize(limits.apiBytes)} everywhere = the engine's`,
 		`${indent}# authenticated API JSON cap (SERVER_MAX_JSON_BODY_AUTH_BYTES) + headroom; an API`,
 		`${indent}# multipart upload is moved to ${NGINX_UPLOAD_LOCATION} (SERVER_MAX_BODY_BYTES + headroom).`,
-		`${indent}client_max_body_size ${nginxSize(API_BODY_LIMIT_BYTES)};`,
+		`${indent}client_max_body_size ${nginxSize(limits.apiBytes)};`,
 		`${indent}if ($http_content_type ~* "^multipart/form-data") {`,
 		`${indent}\trewrite ${API_PATH_PATTERN.replace(')', ')(.*)$')} ${NGINX_UPLOAD_LOCATION}$1$2 last;`,
 		`${indent}}`,
+	];
+}
+
+/** nginx: the upload location's own lines (before its proxy lines). */
+export function nginxUploadLocationLines(limits: ProxyBodyLimits): string[] {
+	return [
+		'internal;',
+		`client_max_body_size ${nginxSize(limits.uploadBytes)};`,
+		`rewrite ^${NGINX_UPLOAD_LOCATION.slice(0, -1)}(/.*)$ $1 break;`,
 	];
 }
 
@@ -102,17 +182,20 @@ export function nginxUploadSplitLines(indent: string): string[] {
  * chunked body (no declared length) is bounded by the engine's own counted read
  * (core/api/json_body.ts abandons the stream past its cap).
  */
-export function apacheBodyLimitLines(indent: string): string[] {
+export function apacheBodyLimitLines(indent: string, limits: ProxyBodyLimits): string[] {
 	const declared = "req('Content-Length') =~ /^[0-9]{1,15}$/";
 	const apiUpload = `%{REQUEST_URI} =~ m#${API_PATH_PATTERN}# && req('Content-Type') =~ m#^multipart/form-data#i`;
 	return [
 		`${indent}# Request bodies (body_limits.ts): the engine's authenticated API JSON cap`,
 		`${indent}# (SERVER_MAX_JSON_BODY_AUTH_BYTES) + headroom everywhere; an API multipart`,
 		`${indent}# upload gets SERVER_MAX_BODY_BYTES + headroom. Refused on the declared length:`,
-		`${indent}# httpd does not apply LimitRequestBody to a proxied request.`,
-		`${indent}RewriteCond expr "${declared} && req('Content-Length') -gt ${UPLOAD_BODY_LIMIT_BYTES}"`,
+		`${indent}# httpd does not apply LimitRequestBody to a proxied request. A length of 16+`,
+		`${indent}# digits is past every limit: refused too, never skipped as unreadable.`,
+		`${indent}RewriteCond expr "req('Content-Length') =~ /^[0-9]{16,}$/"`,
 		`${indent}RewriteRule ^ - [R=413,L]`,
-		`${indent}RewriteCond expr "${declared} && req('Content-Length') -gt ${API_BODY_LIMIT_BYTES} && !(${apiUpload})"`,
+		`${indent}RewriteCond expr "${declared} && req('Content-Length') -gt ${limits.uploadBytes}"`,
+		`${indent}RewriteRule ^ - [R=413,L]`,
+		`${indent}RewriteCond expr "${declared} && req('Content-Length') -gt ${limits.apiBytes} && !(${apiUpload})"`,
 		`${indent}RewriteRule ^ - [R=413,L]`,
 	];
 }

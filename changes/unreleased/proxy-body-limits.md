@@ -8,13 +8,15 @@ The nginx and Apache sites the installer writes, and the ones in `deploy/`, used
 300 MB on every request. They now allow 9 MiB, the logged-in API cap plus headroom. Only an
 API multipart upload, which is one chunk of a media file, keeps its own larger limit of
 288 MiB (`SERVER_MAX_BODY_BYTES` plus headroom). Both limits are derived from the engine's
-configuration defaults; if you raise `SERVER_MAX_JSON_BODY_AUTH_BYTES` or
-`SERVER_MAX_BODY_BYTES`, raise the site's limit to match.
+caps: the production installer reads them from the instance's `private/.env` when it plans
+the install, and the `deploy/` files carry the defaults. If you raise
+`SERVER_MAX_JSON_BODY_AUTH_BYTES` or `SERVER_MAX_BODY_BYTES` after the install, or on the
+Docker stack, raise the site's limit to the new value plus an eighth (at least 1 MiB).
 
 On Apache, the old `LimitRequestBody` line bounded nothing on the API, because Apache does not
 apply it to a proxied request. The site now refuses an oversized declared `Content-Length`
-with mod_rewrite.
+with mod_rewrite, including one too long to compare (16 digits or more).
 
 If you keep a hand-edited site, copy the split from `deploy/nginx.conf` or
 `deploy/apache.conf`: on nginx, the server-scope `if ($http_content_type …)` rewrite and the
-internal `/__dedalo_upload/` location; on Apache, the two `RewriteCond expr` rules.
+internal `/__dedalo_upload/` location; on Apache, the three `RewriteCond expr` rules.

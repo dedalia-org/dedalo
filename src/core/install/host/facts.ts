@@ -43,6 +43,7 @@ import {
 import { otherClaims } from './registry.ts';
 import type { CommandRunner, RunResult } from './runner.ts';
 import type { StackFacts } from './stack/facts.ts';
+import { bodyCapsFromEnvText, type EngineBodyCaps } from './web/body_limits.ts';
 import {
 	type AddressClaim,
 	CATCH_ALL_STAMP,
@@ -142,6 +143,13 @@ export interface HostFacts {
 	sourceIsGit: boolean;
 	/** docker/trial only: the compose stack's facts (stack/facts.ts), frozen by stack_preflight. */
 	stack?: StackFacts;
+	/**
+	 * The engine body caps the instance's own `private/.env` sets (web/body_limits.ts
+	 * bodyCapsFromEnvText): the web site's limits are derived from them, so a raised
+	 * key is followed by the next render. No file yet: the defaults. Optional: a state
+	 * frozen before it existed renders the defaults.
+	 */
+	bodyCaps?: EngineBodyCaps;
 }
 
 /** One read-only probe: argv → result (never throws: a missing binary is a non-zero exit). */
@@ -535,6 +543,21 @@ function unsupportedFacts(os: { os: OsRowId | null; osName: string }, euid: numb
 	};
 }
 
+/** The most of an instance's private/.env read for its body caps (a real one is a few KiB). */
+const ENV_READ_MAX_BYTES = 1024 * 1024;
+
+/**
+ * The engine body caps the instance's own private/.env sets — the web site's
+ * limits follow them (web/body_limits.ts). The service user writes that file,
+ * so it is read as untrusted (no symlink, bounded); none yet: the defaults.
+ */
+export function instanceBodyCaps(
+	fs: HostFs,
+	paths: Pick<InstancePaths, 'privateDir'>,
+): EngineBodyCaps {
+	return bodyCapsFromEnvText(fs.readUntrustedText(`${paths.privateDir}/.env`, ENV_READ_MAX_BYTES));
+}
+
 /** The facts before host_preflight measured anything (only the preflight runs with these). */
 export function pendingFacts(): HostFacts {
 	return unsupportedFacts({ os: null, osName: 'not measured yet' }, -1);
@@ -608,5 +631,9 @@ export async function gatherHostFacts(
 		selinuxSubs: selinuxSubsFacts(fs, row),
 		firewall: await firewallFacts(runner, fs, row),
 		sourceIsGit: existsSync(join(source, '.git')),
+		// The service user writes .env: read it as untrusted (no symlink, bounded).
+		bodyCaps: bodyCapsFromEnvText(
+			fs.readUntrustedText(`${paths.privateDir}/.env`, ENV_READ_MAX_BYTES),
+		),
 	};
 }

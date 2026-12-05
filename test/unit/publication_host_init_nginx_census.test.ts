@@ -46,6 +46,7 @@ import { nginxRenderer as siteBuilderNginx } from '../../publication/site_builde
 import { sh } from '../../scripts/lib/web_server_harness.ts';
 import { instancePaths } from '../../src/core/install/host/layout.ts';
 import { renderStackNginx } from '../../src/core/install/host/stack/files.ts';
+import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
 import { renderNginxCatchAll } from '../../src/core/install/host/web/catch_all.ts';
 import {
 	mapInclude,
@@ -94,6 +95,7 @@ function siteInput(overrides: Partial<InstallAnswers> = {}): SiteInput {
 		acme: true,
 		logDir: '/var/log/nginx',
 		mediaRules: productionMediaRules('museo'),
+		bodyCaps: DEFAULT_BODY_CAPS,
 	};
 }
 
@@ -259,6 +261,8 @@ const EXEMPT: Readonly<Record<string, string>> = {
 	'publication/host_agent/src/rules/directives.ts':
 		"the map's grammar and its pinned lines: host_map.ts renders them (a producer)",
 	'src/config/php_defines.ts': 'a PHP `define(...)` reader: the literal is PHP, not nginx',
+	'src/core/install/host/web/body_limits.ts':
+		"the body-limit lines' derivation: nginx.ts and stack/files.ts render them (producers)",
 };
 
 /* ── 1. the source census ─────────────────────────────────────────────────────────── */

@@ -708,7 +708,7 @@ allow only 9 MB on everything that is not an API multipart upload.
 rewrite to the internal `/__dedalo_upload/` location, which carries the upload
 limit (see [the reverse proxy page](reverse_proxy.md)). A site that dropped the
 rewrite, or moved it inside the API location, refuses every chunk over 9 MB. On
-Apache, keep the two `RewriteCond expr "req('Content-Length') …"` rules of the
+Apache, keep the three `RewriteCond expr "req('Content-Length') …"` rules of the
 shipped site as they are.
 
 ### A script 404s with `MIME type ('application/json') is not executable`

@@ -242,9 +242,13 @@ always uploads large files in chunks, so a single request only ever has to carry
 The per-file limit is \`DEDALO_UPLOAD_MAX_SIZE_BYTES\`, and the chunk size is
 \`DEDALO_UPLOAD_SERVICE_CHUNK_FILES\`.
 
-Raise it only if a legitimate single request genuinely needs more, and remember the web
-server has its own limit — in nginx, \`client_max_body_size\` — which will reject the request
-first if it is lower.
+Raise it only if a legitimate single request genuinely needs more. The web server has its own
+limit on an upload request, which refuses it first if it is lower. The production installer writes the web server's limit
+from the value in this instance's \`private/.env\` when it plans the install (its Review), so an
+install over an instance that already sets it follows it. A value raised AFTER the install is
+not followed by the site already written, nor by a \`deploy/\` file or the Docker stack's nginx
+site, which carry the default: raise the web server's limit with it, to the new value plus
+headroom (an eighth, at least 1 MiB, rounded up to whole MiB).
 
 \`\`\`bash
 SERVER_MAX_BODY_BYTES=268435456
@@ -282,9 +286,14 @@ refused with \`request.body_too_large\`. Media uploads do not count against it: 
 as multipart chunks, bounded by \`SERVER_MAX_BODY_BYTES\`.
 
 Default \`8388608\` (8 MiB), far above any record save the client sends. Raise it only if a
-legitimate save of one record genuinely needs more — and raise the web server's limit with it:
-the shipped sites allow this default plus headroom (9 MiB) on every request that is not an
-upload, and refuse anything larger before the engine sees it.
+legitimate save of one record genuinely needs more. The web server allows this value plus
+headroom (9 MiB with the default) on every request that is not an upload, and refuses anything
+larger before the engine sees it. The production installer writes the web server's limit
+from the value in this instance's \`private/.env\` when it plans the install (its Review), so an
+install over an instance that already sets it follows it. A value raised AFTER the install is
+not followed by the site already written, nor by a \`deploy/\` file or the Docker stack's nginx
+site, which carry the default: raise the web server's limit with it, to the new value plus
+headroom (an eighth, at least 1 MiB, rounded up to whole MiB).
 
 \`\`\`bash
 SERVER_MAX_JSON_BODY_AUTH_BYTES=8388608

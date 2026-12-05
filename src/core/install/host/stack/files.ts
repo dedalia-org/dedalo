@@ -40,6 +40,7 @@ import { executeCommands } from '../execute.ts';
 import { answersDigest, ran, remember, verdictOf } from '../production/common.ts';
 import { hostRefuse } from '../refuse.ts';
 import { dropinStamp } from '../systemd/render.ts';
+import { DEFAULT_BODY_CAPS } from '../web/body_limits.ts';
 import { renderNginxSite } from '../web/nginx.ts';
 import { mediaGated } from '../web/site.ts';
 import {
@@ -219,6 +220,9 @@ export function renderStackNginx(ctx: HostPlanCtx): string {
 				'(mounted read-only here; the engine writes them at boot, before nginx starts).',
 			],
 		},
+		// The engine's .env is inside the private volume, which this installer does not
+		// read: the catalog defaults (body_limits.ts NAMED GAP).
+		bodyCaps: DEFAULT_BODY_CAPS,
 	});
 	const map = mediaGated(answers) ? CONTAINER_MEDIA_RULES.map : null;
 	return withMapInclude(dockerHeader(ctx, site), map).replace(

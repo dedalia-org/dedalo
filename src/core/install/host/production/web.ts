@@ -56,6 +56,7 @@ import {
 	missingApacheModules,
 	renderApacheSite,
 } from '../web/apache.ts';
+import { DEFAULT_BODY_CAPS } from '../web/body_limits.ts';
 import {
 	type AddressClaim,
 	CATCH_ALL_STAMP,
@@ -123,6 +124,8 @@ export function siteText(ctx: HostPlanCtx, cert: SiteInput['cert']): string {
 		acme: ctx.answers.tls_mode === 'letsencrypt',
 		logDir: webFlavor(ctx).logDir,
 		mediaRules: productionMediaRules(ctx.paths.instance),
+		// The instance's own private/.env (a state frozen before the fact: the defaults).
+		bodyCaps: ctx.facts.bodyCaps ?? DEFAULT_BODY_CAPS,
 	};
 	return ctx.facts.web.kind === 'nginx' ? renderNginxSite(input) : renderApacheSite(input);
 }

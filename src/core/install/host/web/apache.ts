@@ -24,7 +24,7 @@
  * PURE.
  */
 
-import { apacheBodyLimitLines } from './body_limits.ts';
+import { apacheBodyLimitLines, proxyBodyLimits } from './body_limits.ts';
 import {
 	ENGINE_PREFIXES,
 	httpsOrigin,
@@ -199,7 +199,7 @@ function httpsVhost(input: SiteInput, cert: { fullchain: string; key: string }):
 		`\tCustomLog ${input.logDir}/dedalo-${paths.instance}.access.log combined`,
 		'\tRewriteEngine On',
 		...nameGuard(siteNames(answers), answers.https_port),
-		...apacheBodyLimitLines('\t'),
+		...apacheBodyLimitLines('\t', proxyBodyLimits(input.bodyCaps)),
 		...proxyLines(input),
 		...mediaLines(input),
 		...clientLines(input),

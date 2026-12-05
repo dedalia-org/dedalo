@@ -1045,7 +1045,10 @@ render > "$SITE" <<'EOF'
 	# Request bodies (body_limits.ts): the engine's authenticated API JSON cap
 	# (SERVER_MAX_JSON_BODY_AUTH_BYTES) + headroom everywhere; an API multipart
 	# upload gets SERVER_MAX_BODY_BYTES + headroom. Refused on the declared length:
-	# httpd does not apply LimitRequestBody to a proxied request.
+	# httpd does not apply LimitRequestBody to a proxied request. A length of 16+
+	# digits is past every limit: refused too, never skipped as unreadable.
+	RewriteCond expr "req('Content-Length') =~ /^[0-9]{16,}$/"
+	RewriteRule ^ - [R=413,L]
 	RewriteCond expr "req('Content-Length') =~ /^[0-9]{1,15}$/ && req('Content-Length') -gt 301989888"
 	RewriteRule ^ - [R=413,L]
 	RewriteCond expr "req('Content-Length') =~ /^[0-9]{1,15}$/ && req('Content-Length') -gt 9437184 && !(%{REQUEST_URI} =~ m#^/(api/v1/|dedalo/core/api/)# && req('Content-Type') =~ m#^multipart/form-data#i)"

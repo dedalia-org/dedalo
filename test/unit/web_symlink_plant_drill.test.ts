@@ -42,6 +42,7 @@ import {
 import { instancePaths } from '../../src/core/install/host/layout.ts';
 import { dropinStamp } from '../../src/core/install/host/systemd/render.ts';
 import { renderApacheSite } from '../../src/core/install/host/web/apache.ts';
+import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
 import { renderNginxSite } from '../../src/core/install/host/web/nginx.ts';
 import type { SiteInput } from '../../src/core/install/host/web/site.ts';
 import type { InstallAnswers } from '../../src/core/install/install_plan.ts';
@@ -133,6 +134,7 @@ function siteInput(root: string, httpsPort: number): SiteInput {
 		acme: false,
 		logDir: join(root, 'log'),
 		mediaRules: { server: join(root, 'none.conf'), map: join(root, 'none_map.conf'), note: [] },
+		bodyCaps: DEFAULT_BODY_CAPS,
 	};
 }
 

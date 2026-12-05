@@ -34,6 +34,7 @@ import {
 	writableRootsManifestPath,
 } from '../../src/core/install/host/systemd/render.ts';
 import { renderApacheSite } from '../../src/core/install/host/web/apache.ts';
+import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
 import { productionMediaRules, renderNginxSite } from '../../src/core/install/host/web/nginx.ts';
 import type { SiteInput } from '../../src/core/install/host/web/site.ts';
 import type { InstallAnswers } from '../../src/core/install/install_plan.ts';
@@ -72,6 +73,7 @@ function siteInput(instance: string = INSTANCE): SiteInput {
 		acme: false,
 		logDir: '/var/log/nginx',
 		mediaRules: productionMediaRules(instance),
+		bodyCaps: DEFAULT_BODY_CAPS,
 	};
 }
 
