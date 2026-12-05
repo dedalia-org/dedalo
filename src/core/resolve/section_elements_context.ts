@@ -20,6 +20,7 @@
  */
 
 import { logSectionSuppressesSectionInfo } from '../concepts/section.ts';
+import { DedaloError } from '../errors/dedalo_error.ts';
 import { sql } from '../db/postgres.ts';
 import { labelByTipo } from '../ontology/labels.ts';
 import {
@@ -301,6 +302,32 @@ function toSimple(entry: StructureContextEntry): Record<string, unknown> {
 }
 
 /**
+ * The most DISTINCT sections one get_section_elements_context call may ask for
+ * (RCX-002). Each one builds a section block plus one structure context per
+ * permitted element; the search panel sends a handful, a hierarchy-wide picker
+ * a few hundred at most. Past the cap the request is refused, never cut.
+ */
+export const MAX_SECTION_ELEMENTS_SECTIONS = 512;
+
+/**
+ * The requested section tipos, each ONCE in first-seen order (RCX-002: the list
+ * was taken as sent and every repeat built its own full block — ~58k copies of
+ * one readable tipo fit the options bag and built millions of context objects
+ * for one request). More than MAX_SECTION_ELEMENTS_SECTIONS distinct tipos is
+ * `request.invalid_options`.
+ */
+export function distinctSectionTipos(raw: unknown): string[] {
+	const listed = Array.isArray(raw) ? raw : raw ? [raw] : [];
+	const distinct = [...new Set(listed.map(String))];
+	if (distinct.length > MAX_SECTION_ELEMENTS_SECTIONS) {
+		throw new DedaloError('request.invalid_options', {
+			message: `get_section_elements_context: ${distinct.length} distinct sections (maximum ${MAX_SECTION_ELEMENTS_SECTIONS})`,
+		});
+	}
+	return distinct;
+}
+
+/**
  * Build the simple structure-context list for one or more sections. Returns the
  * section context first, then each permitted component/grouper, per section.
  */
@@ -308,11 +335,7 @@ export async function buildSectionElementsContext(
 	principal: Principal,
 	options: SectionElementsContextOptions,
 ): Promise<Record<string, unknown>[]> {
-	const sectionTipos = Array.isArray(options.ar_section_tipo)
-		? options.ar_section_tipo
-		: options.ar_section_tipo
-			? [options.ar_section_tipo]
-			: [];
+	const sectionTipos = distinctSectionTipos(options.ar_section_tipo);
 	// PHP `$options->ar_components_exclude ?? [default]` — a client-SENT list
 	// REPLACES the default (even an empty [] — tool_update_cache sends [] to get
 	// every component); the default applies only when the option is absent. Do
@@ -340,7 +363,7 @@ export async function buildSectionElementsContext(
  * sibling never claims its family — then, under `use_real_sections`, grouping
  * by REAL section in first-seen order (PHP `section_real_tipo` + `continue` on
  * an already-resolved real). Without the flag every requested tipo is its own
- * block, repeats included (unchanged shape).
+ * block (repeats were removed upstream: distinctSectionTipos, RCX-002).
  */
 async function elementFamilies(
 	principal: Principal,

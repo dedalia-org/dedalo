@@ -237,6 +237,18 @@ describe('buildTagsInfo — index / reference tags', () => {
 	});
 });
 
+describe('buildTagsInfo — a client ar_type is walked once per DISTINCT type (RCX-002 sibling)', () => {
+	test('5000 copies of each type answer what one copy does — the loop sees each type once', async () => {
+		const once = await buildTagsInfo(['index', 'reference', 'zz_unknown'], host(), LANG, undefined);
+		const repeated = Array.from({ length: 15000 }, (_, at) => ['index', 'reference', 'zz_unknown'][at % 3] as string);
+		const many = await buildTagsInfo(repeated, host(), LANG, undefined);
+		expect(many).toEqual(once);
+		// The same loop walks every type; an unknown one is reported per WALK — so
+		// one report for 5000 copies is the walk count, measured.
+		expect(many.unknown_types).toEqual(['zz_unknown']);
+	});
+});
+
 describe('buildTagsInfo — annotations', () => {
 	test('note marks in the text resolve through the tags_notes ddo_map', async () => {
 		const { tags_info } = await buildTagsInfo(['note'], host(), LANG, undefined);

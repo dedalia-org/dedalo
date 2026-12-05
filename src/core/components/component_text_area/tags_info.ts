@@ -418,7 +418,9 @@ export async function buildTagsInfo(
 	const unknownTypes: string[] = [];
 	const withheldNotes: StoredSectionId[] = [];
 
-	for (const type of types) {
+	// Each DISTINCT type once (RCX-002 sibling): `ar_type` is a client list, and
+	// 60k copies of 'index' ran buildPointerTags 60k times for one record.
+	for (const type of new Set(types)) {
 		switch (type) {
 			case 'index': {
 				const terms = await buildPointerTags(properties.tags_index, scope, host, hostRecord, lang);
