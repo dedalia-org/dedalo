@@ -164,11 +164,13 @@ function frozenClientDelimited(
 	for (const line of lines) if (line.t === 'col') cols.set(line.i as number, line);
 	const end = lines.find((line) => line.t === 'end') as { columns: number[] };
 	const rows = lines.filter((line) => line.t === 'row') as { c: Record<string, unknown> }[];
-	// verbatim from the retired client (P2-4 / CLI-31, DIFF-E)
-	const neutralize = (v: string) => (/^[=+\-@\t\r]/.test(v) ? `'${v}` : v);
+	// the retired client (P2-4 / CLI-31, DIFF-E), with ONE deliberate divergence
+	// (WC-2026-12-06-export-limits-and-tsv-formula, RCX-226): the formula rule also
+	// reads past leading blanks, and the TSV collapse runs BEFORE it
+	const neutralize = (v: string) => (/^(?:\s*[=+\-@]|[\t\r])/.test(v) ? `'${v}` : v);
 	const format = quote
 		? (v: unknown) => `"${neutralize(String(v)).replace(/"/g, '""')}"`
-		: (v: unknown) => neutralize(String(v)).replace(/[\t\n\r]+/g, ' ');
+		: (v: unknown) => neutralize(String(v).replace(/[\t\n\r]+/g, ' '));
 	const out: string[] = [
 		end.columns.map((ordinal) => format(table.get_column_label(cols.get(ordinal)))).join(separator),
 	];
@@ -190,6 +192,7 @@ const HOSTILE = [
 	'@SUM(A1)',
 	'\tstarts with tab',
 	'\rstarts with CR',
+	'\n\t=1+1',
 	'say "hi"; bye',
 	'line1\nline2\r\nline3',
 	'tab\tinside\t\tcell',
@@ -353,7 +356,9 @@ describe('B. delimited outcomes', () => {
 			}
 		}
 		expect(tsv).toContain(`'=HYPERLINK("http://evil.test","x")`);
-		expect(tsv).toContain("' starts with tab");
+		// a leading tab before plain text is only collapsed (no formula follows it)
+		expect(tsv).toContain('\t starts with tab\t');
+		expect(tsv).toContain(`\t' =1+1\t`);
 		expect(tsv).toContain('tab inside cell');
 	});
 
@@ -380,8 +385,18 @@ describe('B. delimited outcomes', () => {
 	test('the delimited cell functions ARE the client format functions', () => {
 		for (const value of HOSTILE) {
 			expect(csvCell(value)).toBe(`"${neutralizeSpreadsheetFormula(value).replace(/"/g, '""')}"`);
-			expect(tsvCell(value)).toBe(neutralizeSpreadsheetFormula(value).replace(/[\t\n\r]+/g, ' '));
+			expect(tsvCell(value)).toBe(neutralizeSpreadsheetFormula(value.replace(/[\t\n\r]+/g, ' ')));
 		}
+	});
+
+	test('RCX-226: the TSV collapse runs BEFORE the formula rule — a leading newline/blank never unprefixes a formula', () => {
+		for (const value of ['\n=HYPERLINK("http://x","y")', '\r\n+1', '\t-1', ' =1+1', '  @SUM(A1)']) {
+			expect(tsvCell(value).startsWith("'")).toBe(true);
+			expect(csvCell(value).startsWith(`"'`)).toBe(true);
+		}
+		// control: a leading blank before plain text stays as it is
+		expect(tsvCell('\nplain')).toBe(' plain');
+		expect(csvCell(' plain')).toBe('" plain"');
 	});
 });
 
@@ -487,7 +502,10 @@ describe('D. one formula rule', () => {
 		for (const lead of ['=', '+', '-', '@', '\t', '\r']) {
 			expect(neutralizeSpreadsheetFormula(`${lead}v`)).toBe(`'${lead}v`);
 		}
-		for (const lead of ['a', ' ', "'", '#', '1']) {
+		for (const lead of [' =', '\n+', ' \t@']) {
+			expect(neutralizeSpreadsheetFormula(`${lead}v`)).toBe(`'${lead}v`);
+		}
+		for (const lead of ['a', ' ', ' a', "'", '#', '1']) {
 			expect(neutralizeSpreadsheetFormula(`${lead}v`)).toBe(`${lead}v`);
 		}
 	});

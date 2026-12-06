@@ -13,5 +13,13 @@
  * literal — so this runs FIRST, on the raw value, before any quoting.
  */
 export function neutralizeSpreadsheetFormula(value: string): string {
-	return /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+	return FORMULA_LEAD.test(value) ? `'${value}` : value;
 }
+
+/**
+ * A formula trigger as the first character, OR after leading blanks (RCX-226):
+ * an importer that trims (LibreOffice "Trim spaces", Sheets) reads ` =1+1` as
+ * `=1+1`, and the TSV writer's whitespace collapse turns a leading newline into
+ * a space. TAB / CR lead on their own (the original rule).
+ */
+const FORMULA_LEAD = /^(?:\s*[=+\-@]|[\t\r])/;

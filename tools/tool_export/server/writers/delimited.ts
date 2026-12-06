@@ -42,9 +42,14 @@ export function csvCell(text: string): string {
 	return `"${neutralizeSpreadsheetFormula(text).replace(/"/g, '""')}"`;
 }
 
-/** The retired client to_delimited `format`, TSV branch (quote=false). */
+/**
+ * The retired client to_delimited `format`, TSV branch (quote=false). The
+ * collapse runs FIRST (RCX-226): the formula rule reads the leading character
+ * the spreadsheet will read, and a collapse after it turned `\n=…` into an
+ * unprefixed ` =…`.
+ */
 export function tsvCell(text: string): string {
-	return neutralizeSpreadsheetFormula(text).replace(/[\t\n\r]+/g, ' ');
+	return neutralizeSpreadsheetFormula(text.replace(/[\t\n\r]+/g, ' '));
 }
 
 interface DelimitedDialect {

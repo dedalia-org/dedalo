@@ -148,7 +148,8 @@ const CONTENT_TYPE_OF_CLASS: Readonly<Record<SafetyClass['kind'], RegExp>> = {
 };
 
 /** The characters a spreadsheet reads as the start of a formula (DIFF-E). */
-const FORMULA_LEAD = /^[=+\-@\t\r]/;
+/** The kernel rule (src/core/files/spreadsheet_formula.ts, RCX-226: past leading blanks too). */
+const FORMULA_LEAD = /^(?:\s*[=+\-@]|[\t\r])/;
 
 const FORMULA_PAYLOADS = [
 	'=HYPERLINK("http://evil.example.test","click")',
@@ -157,6 +158,8 @@ const FORMULA_PAYLOADS = [
 	'@SUM(1,2)',
 	'\tTAB-led',
 	'\rCR-led',
+	'\n\t=1+1',
+	' =1+1',
 ] as const;
 const SCRIPT_PAYLOAD = '<script>alert(1)</script>';
 const HASH_PAYLOAD = 'Inv. #1234 & <b>bold</b> "quoted"';
@@ -268,8 +271,11 @@ describe('delimited: BOM first, and no cell can start a formula', () => {
 			const collapse = (value: string): string =>
 				format === 'tsv' ? value.replace(/[\t\n\r]+/g, ' ') : value;
 			expect(records[0]?.[0]).toBe(collapse("'=HEADER()"));
+			// TSV: the collapse runs FIRST, the rule reads what the spreadsheet reads
+			// (RCX-226) — a TAB-led plain value is only collapsed, a blank-led formula is prefixed
 			FORMULA_PAYLOADS.forEach((payload, index) => {
-				expect(records[index + 1]?.[0]).toBe(collapse(`'${payload}`));
+				const read = collapse(payload);
+				expect(records[index + 1]?.[0]).toBe(FORMULA_LEAD.test(read) ? `'${read}` : read);
 			});
 			// data, not markup — a spreadsheet does not run HTML; the file is served as text/csv|tsv
 			expect(records[FORMULA_PAYLOADS.length + 1]?.[0]).toBe(SCRIPT_PAYLOAD);
@@ -500,12 +506,14 @@ describe('one formula rule: the export files neutralize exactly when the engine 
 			const divergent: string[] = [];
 			VALUES.forEach((value, index) => {
 				const cell = records[index + 1]?.[0] ?? '';
-				const writerNeutralizes = cell === collapse(`'${value}`);
-				const writerLiteral = cell === collapse(value);
+				// the engine rule meets the value the file holds (TSV: collapsed first, RCX-226)
+				const read = collapse(value);
+				const writerNeutralizes = cell === `'${read}`;
+				const writerLiteral = cell === read;
 				expect(writerNeutralizes || writerLiteral, `U+${value.charCodeAt(0).toString(16)}`).toBe(
 					true,
 				);
-				if (writerNeutralizes !== engineNeutralizes(value)) {
+				if (writerNeutralizes !== engineNeutralizes(read)) {
 					divergent.push(`U+${value.charCodeAt(0).toString(16).padStart(4, '0')}`);
 				}
 			});
