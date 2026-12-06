@@ -22,6 +22,7 @@
  */
 
 import {tool_assistant} from '../../../tools/tool_assistant/js/tool_assistant.js'
+import {chat_render} from '../../../tools/tool_assistant/js/chat_render.js'
 
 
 
@@ -70,6 +71,56 @@ describe('TOOL_ASSISTANT CLIENT TEST', function() {
 
 		const stream_module = await import('../../../tools/tool_assistant/js/agent_stream.js')
 		assert.equal(typeof stream_module.agent_stream, 'function', 'expected agent_stream function')
+	})
+
+	// RCX-171: the change-plan confirm card cut each op's args at 600 chars, so
+	// a model-ordered op whose long value came first hid its real target record,
+	// field and action from the person confirming. The card now shows every key
+	// in full, target keys first in a fixed order.
+	describe('confirm_plan: the real target is always on the card', function() {
+
+		const long_value = 'Plausible corrected title text. '.repeat(18) // ~576 chars
+		const op = {
+			op_id	: 'op1',
+			tool	: 'dedalo_save_component',
+			summary	: 'Fix typo in title',
+			// the model's key order: the long value FIRST
+			args	: {value: long_value, section_tipo: 'zzother', section_id: 945999, tipo: 'zzother7', action: 'clear', lang: 'lg-spa'}
+		}
+
+		it('plan_op_rows: target keys first, fixed order, full text; the long value is marked, not cut', function() {
+			const rows = chat_render.plan_op_rows(op.args)
+			assert.deepEqual(rows.map(el => el.key), ['action', 'section_tipo', 'section_id', 'tipo', 'lang', 'value'])
+			assert.deepEqual(rows.slice(0, 4).map(el => el.text), ['clear', 'zzother', '945999', 'zzother7'])
+			const value_row = rows.find(el => el.key === 'value')
+			assert.strictEqual(value_row.text, long_value, 'full text, never truncated')
+			assert.isTrue(value_row.long)
+			assert.isFalse(rows.some(el => el.target && el.long), 'a target is never collapsed')
+		})
+
+		it('the rendered card shows target, record, field and action, and the full value on expand', async function() {
+			const view = new chat_render()
+			view._messages = document.createElement('div')
+			view._scroll_to_bottom = () => {}
+			const decided = view.confirm_plan({summary: 'Fix typo', ops: [op], plan_hash: 'h'})
+			const card = view._messages.querySelector('.assistant_plan_card')
+			const visible = card.querySelector('.assistant_plan_op > pre.assistant_plan_args').textContent
+			for (const line of ['action: clear', 'section_tipo: zzother', 'section_id: 945999', 'tipo: zzother7']) {
+				assert.include(visible, line)
+			}
+			assert.isTrue(visible.indexOf('action: clear') < visible.indexOf('section_tipo'), 'action leads')
+			const details = card.querySelector('details.assistant_plan_arg_long')
+			assert.ok(details, 'the long value is expandable')
+			assert.strictEqual(details.querySelector('pre').textContent, long_value)
+			card.querySelector('.assistant_plan_cancel').click()
+			assert.isFalse(await decided)
+		})
+
+		it('a non-object args value is still shown whole', function() {
+			const rows = chat_render.plan_op_rows('x'.repeat(2000))
+			assert.strictEqual(rows.length, 1)
+			assert.strictEqual(rows[0].text.length, 2000)
+		})
 	})
 
 })

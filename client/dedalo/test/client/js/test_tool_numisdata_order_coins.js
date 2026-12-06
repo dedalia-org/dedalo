@@ -1,5 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global it, describe, assert */
+/*global it, describe, after, assert */
 /*eslint no-undef: "error"*/
 'use strict';
 
@@ -18,7 +18,12 @@
  * This is the locked client template (layer 1: module-load + construct + wiring).
  */
 
-import {tool_numisdata_order_coins} from '../../../tools/tool_numisdata_order_coins/js/tool_numisdata_order_coins.js'
+import {ORDER_COINS_TIPOS, tool_numisdata_order_coins} from '../../../tools/tool_numisdata_order_coins/js/tool_numisdata_order_coins.js'
+import {order_coin_entries} from '../../../tools/tool_numisdata_order_coins/js/render_tool_numisdata_order_coins.js'
+import {discard_coin_status} from '../../../tools/tool_numisdata_order_coins/js/view_coins_mosaic_portal.js'
+import {component_radio_button} from '../../../core/component_radio_button/js/component_radio_button.js'
+import {component_relation_related} from '../../../core/component_relation_related/js/component_relation_related.js'
+import {delete_instances} from '../../../core/common/js/instances.js'
 
 
 
@@ -58,6 +63,128 @@ describe('TOOL_NUMISDATA_ORDER_COINS CLIENT TEST', function() {
 		assert.equal(typeof tool_numisdata_order_coins.prototype.build, 'function', 'expected build defined')
 		assert.equal(typeof tool_numisdata_order_coins.prototype.assign_element, 'function', 'expected assign_element defined')
 		assert.equal(typeof tool_numisdata_order_coins.prototype.set_original_copy, 'function', 'expected set_original_copy defined')
+	})
+
+	// RCX-172 / RCX-175: pre-WC-001 `.value` readers. The engine's data item
+	// carries `entries` (component_data.ts buildDataItem) and no `value` key.
+	describe('WC-001 entries readers', function() {
+
+		it('discard_coin_status reads the stored status from entries (was always null via .value)', function() {
+			const {discard, discard_list} = ORDER_COINS_TIPOS
+			assert.strictEqual(discard_coin_status({tipo: discard, entries: [{section_id: '1', section_tipo: discard_list}]}), '1')
+			assert.strictEqual(discard_coin_status({tipo: discard, entries: [{section_id: 2, section_tipo: discard_list}]}), '2')
+			assert.strictEqual(discard_coin_status({tipo: discard, entries: []}), null)
+			assert.strictEqual(discard_coin_status(undefined), null)
+		})
+
+		it('order_coin_entries sorts the portal entries by the measurement, nulls last, and keeps every coin', function() {
+			const coins = [
+				{section_id: '3', section_tipo: 'c'},
+				{section_id: '1', section_tipo: 'c'},
+				{section_id: '2', section_tipo: 'c'},
+				{section_id: '4', section_tipo: 'c'}
+			]
+			const weights = [
+				{tipo: 'w', section_id: '1', entries: [{id: 1, value: 8}]},
+				{tipo: 'w', section_id: '2', entries: [{id: 1, value: 0.5}]},
+				{tipo: 'w', section_id: '3', entries: []}
+				// coin 4: no measurement item at all
+			]
+			const on = order_coin_entries(coins, weights, true)
+			assert.deepEqual(on.map(el => el.section_id), ['2', '1', '3', '4'])
+			assert.deepEqual(order_coin_entries(on, weights, false).map(el => el.section_id), ['1', '2', '3', '4'])
+			assert.deepEqual(coins.map(el => el.section_id), ['3', '1', '2', '4'], 'the input array is not mutated')
+		})
+	})
+
+	// RCX-172: 'Set Original / Copy' threw `entries[0]` of null on the first coin
+	// (the instance was built WITHOUT its data) and wrote nothing, silently.
+	// The component prototypes are patched for the case: the write is observed,
+	// nothing reaches the server.
+	describe('set_original_copy', function() {
+
+		const discard_context = {
+			model: 'component_radio_button', mode: 'edit', tipo: ORDER_COINS_TIPOS.discard,
+			section_tipo: 'zzcoins_w12', lang: 'lg-nolan', section_lang: 'lg-nolan', type: 'component'
+		}
+
+		const with_patched = async function(change_value_answer, fn) {
+			const saved = {
+				rb_build	: component_radio_button.prototype.build,
+				rb_change	: component_radio_button.prototype.change_value,
+				rr_build	: component_relation_related.prototype.build,
+				rr_change	: component_relation_related.prototype.change_value
+			}
+			const calls = []
+			const build = async function(autoload) {
+				// autoload fills the stored entry; a build without it leaves entries null
+				this.data = autoload===true
+					? {entries: [{id: 7, section_id: '2', section_tipo: ORDER_COINS_TIPOS.discard_list}]}
+					: (this.data || {entries: null})
+				this.status = 'built'
+				return true
+			}
+			const change_value = async function(options) {
+				calls.push({model: this.model, section_id: this.section_id, changed_data: options.changed_data})
+				return change_value_answer
+			}
+			component_radio_button.prototype.build			= build
+			component_radio_button.prototype.change_value	= change_value
+			component_relation_related.prototype.build		= build
+			component_relation_related.prototype.change_value = change_value
+			try {
+				return await fn(calls)
+			} finally {
+				component_radio_button.prototype.build			= saved.rb_build
+				component_radio_button.prototype.change_value	= saved.rb_change
+				component_relation_related.prototype.build		= saved.rr_build
+				component_relation_related.prototype.change_value = saved.rr_change
+			}
+		}
+
+		const radio = (section_id) => {
+			const node = document.createElement('input')
+			node.type = 'radio'
+			node.checked = true
+			node.section_id = section_id
+			node.label = document.createElement('label')
+			return node
+		}
+
+		const tool_with = () => {
+			const tool = new tool_numisdata_order_coins()
+			tool.coins = {datum: {context: [discard_context], data: []}}
+			return tool
+		}
+
+		it('stores each coin\'s status against its loaded entry id and reports ok', async function() {
+			await with_patched({ok: true}, async (calls) => {
+				const original = radio('91001')
+				const copy = radio('91002')
+				const result = await tool_with().set_original_copy({ar_original: [original], ar_copies: [copy]})
+				assert.deepEqual(result, {ok: true, failed: []})
+				const discards = calls.filter(c => c.model==='component_radio_button')
+				assert.deepEqual(discards.map(c => [c.section_id, c.changed_data[0].id, c.changed_data[0].value.section_id]),
+					[['91001', 7, '1'], ['91002', 7, '2']])
+				const equivalents = calls.filter(c => c.model==='component_relation_related')
+				assert.deepEqual(equivalents.map(c => c.changed_data[0].value), [[{section_id: '91002', section_tipo: 'zzcoins_w12'}]])
+				assert.isTrue(original.label.classList.contains('label_original'))
+				assert.isTrue(copy.label.classList.contains('label_copy'))
+			})
+		})
+
+		it('a refused write is reported, and its coin is not styled as stored', async function() {
+			await with_patched(false, async () => {
+				const copy = radio('91003')
+				const result = await tool_with().set_original_copy({ar_original: [], ar_copies: [copy]})
+				assert.deepEqual(result, {ok: false, failed: ['91003']})
+				assert.isFalse(copy.label.classList.contains('label_copy'))
+			})
+		})
+
+		after(function() {
+			delete_instances({section_tipo: 'zzcoins_w12'})
+		})
 	})
 
 })

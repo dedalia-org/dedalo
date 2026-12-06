@@ -47,6 +47,18 @@
 
 
 /**
+* The numisdata ontology nodes this tool writes (set_original_copy).
+* Exported so a gate can drive the tool without spelling an install TLD.
+*/
+export const ORDER_COINS_TIPOS = Object.freeze({
+	discard		: 'numisdata157',	// the coin's Original / Copy classification
+	discard_list: 'numisdata341',	// its value list: '1' original, '2' copy
+	equivalents	: 'numisdata55'		// component_relation_related: an original's copies
+})
+
+
+
+/**
 * TOOL_NUMISDATA_ORDER_COINS
 * Constructor for the coin-ordering tool instance.
 * All shared tool lifecycle methods (init, build, render, destroy, refresh) are wired
@@ -288,15 +300,16 @@ tool_numisdata_order_coins.prototype.assign_element = function(options){
 * After writing, the radio node is unchecked and its sibling label gains the
 * appropriate CSS class ('label_original' or 'label_copy') for visual feedback.
 *
-* (!) `discard_context` is read once from `self.coins.datum.context` and reused for
-*     all iterations; only `section_id` is mutated on `discard_options` per loop.
+* (!) `discard_context` is read once from `self.coins.datum.context`; each coin's
+*     instance is built WITH its data (autoload) and every write is awaited.
 *
 * @param {Object} options
 * @param {Array}  options.ar_original - Checked input[type=radio].input_original nodes
 *     from the left-panel mosaic; each must carry a `.section_id` property.
 * @param {Array}  options.ar_copies   - Checked input[type=radio].input_copy nodes
 *     from the left-panel mosaic; each must carry a `.section_id` property.
-* @returns {Promise<boolean>} Always resolves to true when all writes complete.
+* @returns {Promise<{ok:boolean, failed:Array}>} ok false when any coin's write was
+*     refused or failed; `failed` lists those coins' section_id (RCX-172).
 */
 tool_numisdata_order_coins.prototype.set_original_copy = async function(options) {
 
@@ -304,19 +317,47 @@ tool_numisdata_order_coins.prototype.set_original_copy = async function(options)
 
 	const ar_original	= options.ar_original
 	const ar_copies		= options.ar_copies
-	// resolve the discard component context once; section_id is overwritten per iteration
-	const discard_context	= self.coins.datum.context.find(item => item.tipo === 'numisdata157')
+	// resolve the discard component context once; each coin gets its own options
+	const discard_context	= self.coins.datum.context.find(item => item.tipo === ORDER_COINS_TIPOS.discard)
 
-	const discard_options	= {
+	// the coins that could not be stored (RCX-172): every write is AWAITED and its
+	// answer checked, so a refusal is reported instead of a silent half-save
+	const failed = []
+
+	/**
+	* SET_DISCARD
+	* Stores the Original ('1') / Copy ('2') classification of one coin.
+	* The instance is built WITH its data (autoload): built without it, the
+	* fresh instance (no parent/column_id, so no reuse of the section_record's
+	* one) held `entries: null` and `.entries[0]` threw before the first write.
+	*/
+	const set_discard = async (section_id, status) => {
+		const discard_instance = await get_instance({
 			model			: discard_context.model,
 			mode			: discard_context.mode,
 			tipo			: discard_context.tipo,
 			section_tipo	: discard_context.section_tipo,
+			section_id		: section_id,
 			lang			: discard_context.lang,
 			section_lang	: discard_context.section_lang,
 			type			: discard_context.type,
-			context 		: discard_context
+			context			: discard_context
+		})
+		await discard_instance.build(true)
+		const response = await discard_instance.change_value({
+			changed_data	: [{
+				action	: 'update',
+				id		: discard_instance.data?.entries?.[0]?.id ?? null,
+				value	: {section_id: status, section_tipo: ORDER_COINS_TIPOS.discard_list}
+			}],
+			refresh			: false
+		})
+		if (!response || response.ok===false) {
+			failed.push(section_id)
+			return false
 		}
+		return true
+	}
 
 	const ar_original_len	= ar_original.length
 	for (let i = ar_original_len - 1; i >= 0; i--) {
@@ -324,53 +365,42 @@ tool_numisdata_order_coins.prototype.set_original_copy = async function(options)
 		const section_id		= original_node.section_id
 
 		// discard
-			discard_options.section_id	= section_id
-			const discard_instance		= await get_instance(discard_options)
-			await discard_instance.build(false)
-			// force to save current input if changed
-			const changed_data = [{
-				action	: 'update',
-				id		: discard_instance.data.entries[0]?.id || null,
-				value	: {section_id: '1', section_tipo: 'numisdata341'}
-			}]
-			// change_value (save data)
-			discard_instance.change_value({
-				changed_data	: changed_data,
-				refresh			: false
-			})
+			const stored = await set_discard(section_id, '1')
 
 		// reset node
 			original_node.checked = false
-			original_node.label.classList.add('label_original')
+			if (stored) {
+				original_node.label.classList.add('label_original')
+			}
 
 		// equivalents
 			const equivalents_instance	= await get_instance({
 				model			: 'component_relation_related',
 				mode			: 'edit',
-				tipo			: 'numisdata55',
+				tipo			: ORDER_COINS_TIPOS.equivalents,
 				section_tipo	: discard_context.section_tipo,
 				section_id		: section_id,
-				lang			: 'lg_nolan',
+				lang			: 'lg-nolan',
 				section_lang	: discard_context.section_lang,
 				type			: discard_context.type,
 
 			})
 			await equivalents_instance.build(true)
-			// force to save current input if changed
 			// build copy locators from the copy-node array using the coins section_tipo
 			const copy_values = ar_copies.map((el) =>
 				({section_id:el.section_id, section_tipo: discard_context.section_tipo})
 			)
-
-			const equivalents_changed_data = [{
-				action	: 'set_data',
-				value	: copy_values
-			}]
 			// change_value (save data)
-			equivalents_instance.change_value({
-				changed_data	: equivalents_changed_data,
+			const equivalents_response = await equivalents_instance.change_value({
+				changed_data	: [{
+					action	: 'set_data',
+					value	: copy_values
+				}],
 				refresh			: false
 			})
+			if (!equivalents_response || equivalents_response.ok===false) {
+				failed.push(section_id)
+			}
 	}//end for (let i = ar_original_len - 1; i >= 0; i--)
 
 
@@ -380,27 +410,19 @@ tool_numisdata_order_coins.prototype.set_original_copy = async function(options)
 		const section_id	= copy_node.section_id
 
 		// discard
-			discard_options.section_id	= section_id
-			const discard_instance		= await get_instance(discard_options)
-			await discard_instance.build(false)
-			// force to save current input if changed
-			const changed_data = [{
-				action	: 'update',
-				id		: discard_instance.data.entries[0]?.id || null,
-				value	: {section_id: '2', section_tipo: 'numisdata341'}
-			}]
-			// change_value (save data)
-			discard_instance.change_value({
-				changed_data	: changed_data,
-				refresh			: false
-			})
+			const stored = await set_discard(section_id, '2')
 
 		// reset node
 			copy_node.checked = false
-			copy_node.label.classList.add('label_copy')
+			if (stored) {
+				copy_node.label.classList.add('label_copy')
+			}
 	}//end for (let i = ar_copies_len - 1; i >= 0; i--)
 
-	return true
+	return {
+		ok		: failed.length===0,
+		failed	: [...new Set(failed)]
+	}
 }//end set_original_copy
 
 

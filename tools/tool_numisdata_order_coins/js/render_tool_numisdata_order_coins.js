@@ -315,43 +315,14 @@ const render_header_options = async function(self, content_data) {
 			// toggle 'active' class: ON = sort by component value, OFF = reset to section_id order
 			button_node.classList.toggle('active')
 
-			const data = self.coins.data
-			const order_data_value = []
-
-			// if the button is active order by the component
-			// else order by id (reorder the original data)
-			if(button_node.classList.contains('active')){
-				// Collect datum items for the chosen measurement tipo, sort them ascending.
-				// Null/missing values are pushed to the end (sort trick: (null===null)-(b===null) === 0-1 === -1).
-				const weight_data	= self.coins.datum.data.filter(el => el.tipo === tipo)
-				weight_data.sort(function(a, b) {
-					//check if the values are valid if not set null
-					const a_value = a.value?.[0] ? a.value[0] : null
-					const b_value = b.value?.[0] ? b.value[0] : null
-					// order null values to end and lower data first ---> 0.1, 0.5, 1, 8, null
-					return (a_value === null) - (b_value === null) || a_value - b_value;
-				});
-				// use the component order (diameter or weight) and apply to data of the coins portal data
-				// Walk the sorted weight/diameter items and find the matching coin locator in data.value.
-				const weight_data_len = weight_data.length
-				for (let i = 0; i < weight_data_len; i++) {
-					const section_id	= weight_data[i].section_id
-					const value_order	= data.value.find(el=>el.section_id === section_id)
-					if (value_order) {
-						order_data_value.push(value_order)
-					}
-				}
-			}else{
-				// order by original section_id
-				// Restore the canonical (database insertion) order when the sort is toggled off.
-				const order_data = data.value.sort(function(a, b) {
-					return a.section_id - b.section_id;
-				});
-
-				order_data_value.push(...order_data)
-			}
-			// set the order data to the component build and render it and append to the left container
-			self.coins.data.value = order_data_value
+			// the portal's data item: its locators are `entries` (WC-001 — the
+			// pre-WC-001 `value` key is absent, and reading it threw both ways, RCX-175)
+			const measurement_items = self.coins.datum.data.filter(el => el.tipo === tipo)
+			self.coins.data.entries = order_coin_entries(
+				self.coins.data.entries || [],
+				measurement_items,
+				button_node.classList.contains('active')
+			)
 			await self.coins.build(false)
 			await self.coins.render('content')
 
@@ -384,9 +355,25 @@ const render_header_options = async function(self, content_data) {
 		const ar_original = Array.from(input_original_nodes).filter(input => input.checked);
 		const ar_copies   = Array.from(input_copy_nodes).filter(input => input.checked);
 
+		// awaited and reported (RCX-172): a refused or thrown write was an
+		// unhandled rejection the operator never saw
 		self.set_original_copy({
 			ar_original	: ar_original,
 			ar_copies	: ar_copies
+		})
+		.then((result) => {
+			if (result?.ok===false) {
+				ui.show_message(
+					self.node,
+					(self.get_tool_label('original_copy_failed') || 'Not stored for the coins: %s')
+						.replace('%s', result.failed.join(', ')),
+					'error'
+				)
+			}
+		})
+		.catch((error) => {
+			console.error('set_original_copy failed:', error)
+			ui.show_message(self.node, String(error?.message || error), 'error')
 		})
 	}
 	set_original_button.addEventListener('mouseup', set_original_button_mouseup_handler)
@@ -730,6 +717,47 @@ export const bind_ordered_coins_drop = function(self, wrapper) {
 
 	return true
 }//end bind_ordered_coins_drop
+
+
+
+/**
+* ORDER_COIN_ENTRIES
+* The coins portal's locators re-ordered for 'order by weight / diameter'
+* (RCX-175). Pure.
+*  - active: the coins sorted by the measurement's FIRST numeric entry, lower
+*    first, coins without a value last (stable among equals);
+*  - inactive: the canonical section_id order.
+* Every locator is kept exactly once: a coin with no measurement item is not
+* dropped from the mosaic.
+* @param {Array<Object>} coin_entries - the portal data item's `entries` (locators)
+* @param {Array<Object>} measurement_items - the datum data items of the measurement
+*   tipo, one per coin: {section_id, entries:[{value}]}
+* @param {boolean} active - sort by the measurement (true) or by section_id (false)
+* @returns {Array<Object>} a new array of the same locators
+*/
+export const order_coin_entries = function(coin_entries, measurement_items, active) {
+
+	const by_section_id = (a, b) => Number(a.section_id) - Number(b.section_id)
+
+	if (!active) {
+		return [...coin_entries].sort(by_section_id)
+	}
+
+	const measure = new Map()
+	for (const item of measurement_items) {
+		const raw		= item?.entries?.[0]?.value
+		const number	= (raw===null || raw===undefined || raw==='') ? NaN : Number(raw)
+		measure.set(String(item.section_id), Number.isFinite(number) ? number : null)
+	}
+	const value_of = (locator) => measure.get(String(locator.section_id)) ?? null
+
+	return [...coin_entries].sort((a, b) => {
+		const a_value = value_of(a)
+		const b_value = value_of(b)
+		// null values to the end, lower values first ---> 0.1, 0.5, 1, 8, null
+		return ((a_value === null) - (b_value === null)) || ((a_value ?? 0) - (b_value ?? 0))
+	})
+}//end order_coin_entries
 
 
 

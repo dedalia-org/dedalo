@@ -1,5 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global it, describe, assert */
+/*global it, describe, after, assert, page_globals */
 /*eslint no-undef: "error"*/
 'use strict';
 
@@ -20,6 +20,8 @@
  */
 
 import {tool_numisdata_epigraphy} from '../../../tools/tool_numisdata_epigraphy/js/tool_numisdata_epigraphy.js'
+import {portal_locators} from '../../../tools/tool_numisdata_epigraphy/js/render_tool_numisdata_epigraphy.js'
+import {get_instance, delete_instances} from '../../../core/common/js/instances.js'
 
 
 
@@ -63,6 +65,32 @@ describe('TOOL_NUMISDATA_EPIGRAPHY CLIENT TEST', function() {
 		assert.equal(typeof tool_numisdata_epigraphy.prototype.get_component, 'function', 'expected get_component defined')
 		assert.equal(typeof tool_numisdata_epigraphy.prototype.get_relations, 'function', 'expected get_relations defined')
 		assert.equal(typeof tool_numisdata_epigraphy.prototype.get_user_tools, 'function', 'expected get_user_tools defined')
+	})
+
+	// RCX-175: the legend / design / symbol / mark text mirrors read the portal's
+	// locators from `data.value`, a key the engine never sends (WC-001), so the
+	// panel stayed blank and emptied after every save. The reader is checked
+	// against a REAL built portal on the suite server (test3 / test80).
+	describe('portal_locators (WC-001 entries)', function() {
+
+		after(function() { delete_instances({tipo: 'test80', section_tipo: 'test3', id_variant: 'w12_epigraphy'}) })
+
+		it('reads a real portal\'s entries, which is where the locators are', async function() {
+			const portal = await get_instance({
+				model: 'component_portal', tipo: 'test80', section_tipo: 'test3', section_id: 1,
+				mode: 'edit', lang: page_globals?.dedalo_data_nolan ?? 'lg-nolan', id_variant: 'w12_epigraphy'
+			})
+			await portal.build(true)
+			assert.isArray(portal.data?.entries, 'the served data item carries entries')
+			assert.isUndefined(portal.data?.value, 'and no pre-WC-001 value key')
+			assert.strictEqual(portal_locators(portal), portal.data.entries)
+		})
+
+		it('no instance or no data reads as no locators', function() {
+			assert.deepEqual(portal_locators(null), [])
+			assert.deepEqual(portal_locators({data: {entries: null}}), [])
+			assert.deepEqual(portal_locators({data: {value: [{section_id: '1'}]}}), [], 'a value key is not read')
+		})
 	})
 
 })

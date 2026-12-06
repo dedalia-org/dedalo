@@ -1102,6 +1102,57 @@ export const chat_render = class chat_render {
 
 
 	/**
+	 * PLAN_TARGET_KEYS
+	 * The op args that say WHAT a change-plan op touches. Always shown first,
+	 * in this order, and never collapsed or cut (RCX-171).
+	 */
+	static PLAN_TARGET_KEYS = Object.freeze(['action', 'section_tipo', 'section_id', 'tipo', 'component_tipo', 'lang', 'model', 'mode'])
+
+
+
+	/**
+	 * PLAN_OP_ROWS
+	 * The display rows of a change-plan op's args, for the confirm card. Pure.
+	 * Every key is present with its FULL text: the target keys
+	 * (PLAN_TARGET_KEYS) first in that fixed order, then the rest in the
+	 * model's order. A non-target value longer than 200 characters is marked
+	 * `long` (rendered collapsed, expandable to the full text); a target never is.
+	 * Args that are not a plain object are one row with key null.
+	 *
+	 * @param {*} args - the op's args as the server sent them
+	 * @returns {Array<{key:(string|null), text:string, target:boolean, long:boolean}>}
+	 */
+	static plan_op_rows(args) {
+		const text_of = function(v) {
+			if (typeof v === 'string') {
+				return v
+			}
+			try {
+				const json = JSON.stringify(v, null, 2)
+				return json === undefined ? String(v) : json
+			} catch(e) {
+				return String(v)
+			}
+		}
+		if (args === null || typeof args !== 'object' || Array.isArray(args)) {
+			const text = text_of(args)
+			return [{key: null, text, target: false, long: false}]
+		}
+		const keys		= Object.keys(args)
+		const targets	= chat_render.PLAN_TARGET_KEYS.filter(k => keys.includes(k))
+		const rest		= keys.filter(k => !targets.includes(k))
+		return [
+			...targets.map(k => ({key: k, text: text_of(args[k]), target: true, long: false})),
+			...rest.map(k => {
+				const text = text_of(args[k])
+				return {key: k, text, target: false, long: text.length > 200}
+			})
+		]
+	}//end plan_op_rows
+
+
+
+	/**
 	 * _STRINGIFY
 	 * Converts any value to a display string, capped at `max_len` characters.
 	 * Strings are returned as-is; other values are JSON-serialised with 2-space
@@ -1194,10 +1245,30 @@ export const chat_render = class chat_render {
 				// actually execute (the plan hash covers them). Showing only the
 				// summary would let a prompt-injected plan describe one change and
 				// perform another — the human must confirm the real target/value.
+				// RCX-171: the args are shown IN FULL — never cut at a length,
+				// which let a long value placed first push the real target off
+				// the card. The target keys come first, in a fixed order; a long
+				// non-target value is collapsed but expandable to its full text.
 				const args = document.createElement('pre')
 				args.classList.add('assistant_plan_args')
-				args.textContent = chat_render._stringify(op.args, 600)
+				const rows = chat_render.plan_op_rows(op.args)
+				args.textContent = rows
+					.filter(el => !el.long)
+					.map(el => el.key===null ? el.text : `${el.key}: ${el.text}`)
+					.join('\n')
 				row.appendChild(args)
+				for (const el of rows.filter(el => el.long)) {
+					const details = document.createElement('details')
+					details.classList.add('assistant_plan_arg_long')
+					const summary = document.createElement('summary')
+					summary.textContent = `${el.key} (${el.text.length})`
+					const full = document.createElement('pre')
+					full.classList.add('assistant_plan_args')
+					full.textContent = el.text
+					details.appendChild(summary)
+					details.appendChild(full)
+					row.appendChild(details)
+				}
 
 				list.appendChild(row)
 			})

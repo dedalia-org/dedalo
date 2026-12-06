@@ -187,8 +187,11 @@ const get_content_data_edit = async function(self) {
 				node.removeChild(node.firstChild);
 			}
 			// create and render new nodes and add to text container
-			if(caller.data && caller.data.value){
-				const value = caller.data.value
+			// the portal's locators are its data item's `entries` (WC-001): the
+			// pre-WC-001 `value` key is never sent, so every mirror stayed blank
+			// and the panel emptied after each save (RCX-175)
+			const value = portal_locators(caller)
+			if(value.length > 0){
 				const value_len = value.length
 				for (let i = 0; i < value_len; i++) {
 					const current_value = value[i]
@@ -668,6 +671,20 @@ const render_activity_info = function(self) {
 
 	return activity_info_body
 }//end render_activity_info
+
+
+
+/**
+* PORTAL_LOCATORS
+* The locators a portal instance currently holds: its data item's `entries`
+* (WC-001), [] when none (RCX-175). Pure.
+* @param {Object|null} instance - a component_portal instance
+* @returns {Array<Object>}
+*/
+export const portal_locators = function(instance) {
+	const entries = instance?.data?.entries
+	return Array.isArray(entries) ? entries : []
+}//end portal_locators
 
 
 

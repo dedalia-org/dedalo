@@ -970,9 +970,9 @@ else {
 				doors: {
 					'.change_value(': {
 						verdict: 'operator-value',
-						sites: 3,
+						sites: 2,
 						reason:
-							'writes the original/copy classification the operator set on the screen: a fixed discard locator per record and the equivalents list built from the nodes they ticked. The values come from the UI state, not from the stored ones they replace.',
+							'writes the original/copy classification the operator set on the screen: a fixed discard locator per record (one set_discard helper for both originals and copies, RCX-172) and the equivalents list built from the nodes they ticked. The values come from the UI state, not from the stored ones they replace; the stored entry is read only for its item id.',
 					},
 				},
 			},

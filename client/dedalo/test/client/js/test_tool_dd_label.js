@@ -20,6 +20,7 @@
  */
 
 import {tool_dd_label} from '../../../tools/tool_dd_label/js/tool_dd_label.js'
+import {render_row} from '../../../tools/tool_dd_label/js/render_tool_dd_label.js'
 
 
 
@@ -59,6 +60,44 @@ describe('TOOL_DD_LABEL CLIENT TEST', function() {
 		assert.equal(typeof tool_dd_label.prototype.update_data, 'function', 'expected update_data defined')
 		assert.equal(typeof tool_dd_label.prototype.on_close_actions, 'function', 'expected on_close_actions defined')
 		assert.equal(typeof tool_dd_label.prototype.save_label_lang_sequence, 'function', 'expected save_label_lang_sequence defined')
+	})
+
+	// RCX-168: a stored label is TEXT. The cells were built with inner_html
+	// (parsed markup) and blur saves textContent, so a markup-like value was
+	// rewritten by a mere click ('x&lt;y' -> 'x<y', 'Bronze <i>as</i>' ->
+	// 'Bronze as') and a stored tag rendered live for every user.
+	describe('render_row: stored values are text, and a blur saves them back unchanged', function() {
+
+		const make_self = function(name, value) {
+			const saved = []
+			const self = {
+				ar_names	: [name],
+				ar_data		: [{name, lang: 'lg-eng', value}],
+				update_data	: () => {},
+				save_label_lang_sequence : (v, key, lang) => { saved.push({v, key, lang}) }
+			}
+			return {self, saved}
+		}
+
+		for (const value of ['x&lt;y', 'Bronze <i>as</i>', 'Tom &amp; Jerry', 'a <a href="https://x.test">b</a>']) {
+			it(`label value ${JSON.stringify(value)} is shown and saved verbatim`, async function() {
+				const {self, saved} = make_self('coin', value)
+				const li = await render_row(self, [{value: 'lg-eng', label: 'English'}], false, 'coin', 0)
+				const cell = li.querySelectorAll('.label')[1] // [0] is the name cell
+				assert.strictEqual(cell.textContent, value, 'displayed exactly as stored')
+				assert.strictEqual(cell.children.length, 0, 'no stored markup is parsed into elements')
+				cell.dispatchEvent(new Event('blur'))
+				assert.deepEqual(saved, [{v: value, key: 0, lang: 'lg-eng'}], 'blur saves the stored value unchanged')
+			})
+		}
+
+		it('the name cell shows a markup-like name as text', async function() {
+			const {self} = make_self('a<b>c</b>', 'v')
+			const li = await render_row(self, [{value: 'lg-eng', label: 'English'}], false, 'a<b>c</b>', 0)
+			const name_cell = li.querySelector('.label.name')
+			assert.strictEqual(name_cell.textContent, 'a<b>c</b>')
+			assert.strictEqual(name_cell.children.length, 0)
+		})
 	})
 
 })

@@ -1,5 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global it, describe, afterEach, assert */
+/*global it, describe, beforeEach, afterEach, assert, page_globals */
 /*eslint no-undef: "error"*/
 'use strict';
 
@@ -22,7 +22,7 @@ import {data_manager} from '../../../core/common/js/data_manager.js'
 import {add_instance, delete_instance, get_instance_by_id, key_instances_builder} from '../../../core/common/js/instances.js'
 import {printf} from '../../../core/common/js/utils/util.js'
 import {load_component} from '../../../core/tools_common/js/tool_common.js'
-import {bulk_revert_summary_message} from '../../../tools/tool_time_machine/js/render_tool_time_machine.js'
+import {bulk_revert_name, bulk_revert_summary_message} from '../../../tools/tool_time_machine/js/render_tool_time_machine.js'
 import {bulk_process_label_from_response, tool_time_machine} from '../../../tools/tool_time_machine/js/tool_time_machine.js'
 
 
@@ -365,6 +365,87 @@ describe('TOOL_TIME_MACHINE CLIENT TEST', function() {
 			assert.equal(sent.source.tipo, 'dd796')
 			assert.equal(sent.source.section_tipo, 'dd800')
 			assert.equal(sent.source.section_id, 12)
+		})
+	})
+
+	// RCX-173 / RCX-174: the bulk-revert controls for a picked history row.
+	// The revert BUTTON exists only for a global admin; a non-admin's non-bulk
+	// row threw on it (stale advisory, phone reveal skipped). The run's label
+	// is fetched async: a slow answer for an earlier row must not name a later
+	// row's revert, and the name is TEXT, never the label node's markup.
+	describe('select_bulk_row', function() {
+
+		let saved_admin
+		beforeEach(function() { saved_admin = page_globals.is_global_admin })
+		afterEach(function() { page_globals.is_global_admin = saved_admin })
+
+		const make_tool = function({with_button}) {
+			const tool = new tool_time_machine()
+			tool.get_tool_label = () => null
+			tool.label_bulk_revert_process = document.createElement('div')
+			tool.label_bulk_revert_process.classList.add('hide','lock')
+			tool.button_bulk_revert_process = with_button
+				? (() => { const b = document.createElement('button'); b.classList.add('hide','lock'); return b })()
+				: undefined // render_tool_time_machine creates it for global admins only
+			return tool
+		}
+
+		it('a non-admin (no revert button) picking a bulk row then a plain row never throws and hides the advisory', async function() {
+			page_globals.is_global_admin = false
+			const tool = make_tool({with_button: false})
+
+			await tool.select_bulk_row(12)
+			assert.strictEqual(tool.selected_bulk_process_id, 12)
+			assert.isFalse(tool.label_bulk_revert_process.classList.contains('hide'), 'advisory shown on the bulk row')
+			assert.match(tool.label_bulk_revert_process.textContent, /administrator/)
+
+			await tool.select_bulk_row(null) // threw TypeError on .classList of undefined
+			assert.strictEqual(tool.selected_bulk_process_id, null)
+			assert.isTrue(tool.label_bulk_revert_process.classList.contains('hide'), 'advisory hidden on a plain row')
+		})
+
+		it('admin: a slower label for an EARLIER row never lands on the later selection', async function() {
+			page_globals.is_global_admin = true
+			const tool = make_tool({with_button: true})
+			const pending = {}
+			tool.get_bulk_process_label = ({bulk_process_id}) => new Promise((resolve) => { pending[bulk_process_id] = resolve })
+
+			const first	= tool.select_bulk_row(12)
+			const second	= tool.select_bulk_row(15)
+			pending[15]('Run fifteen')
+			await second
+			pending[12]('Run twelve')
+			await first
+
+			assert.strictEqual(tool.selected_bulk_process_id, 15)
+			assert.strictEqual(tool.selected_bulk_process_label, 'Run fifteen')
+			assert.strictEqual(tool.label_bulk_revert_process.textContent, 'Run fifteen')
+			assert.isFalse(tool.button_bulk_revert_process.classList.contains('lock'), 'button unlocked once its own label arrived')
+		})
+
+		it('admin: the button stays locked until the row\'s own label arrives', async function() {
+			page_globals.is_global_admin = true
+			const tool = make_tool({with_button: true})
+			let release
+			tool.get_bulk_process_label = () => new Promise((resolve) => { release = resolve })
+			const done = tool.select_bulk_row(7)
+			assert.isFalse(tool.button_bulk_revert_process.classList.contains('hide'))
+			assert.isTrue(tool.button_bulk_revert_process.classList.contains('lock'), 'locked while the label is in flight')
+			release('Seven')
+			await done
+			assert.isFalse(tool.button_bulk_revert_process.classList.contains('lock'))
+		})
+
+		it('admin: the revert name carries the run label as TEXT (no entity escaping)', async function() {
+			page_globals.is_global_admin = true
+			const tool = make_tool({with_button: true})
+			tool.get_bulk_process_label = async () => 'Import A & B <2024>'
+			await tool.select_bulk_row(12)
+			assert.strictEqual(tool.selected_bulk_process_label, 'Import A & B <2024>')
+			assert.strictEqual(
+				bulk_revert_name('Reversed the process with id', tool.selected_bulk_process_id, tool.selected_bulk_process_label),
+				'Reversed the process with id 12 > Import A & B <2024>'
+			)
 		})
 	})
 

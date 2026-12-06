@@ -232,7 +232,15 @@ const get_content_data = async function(self) {
 						if (confirm(confirm_msg)) {
 							// process the bulk revert
 							const bulk_revert_process_label = self.get_tool_label('bulk_revert_process_label') || 'Reversed the process with id'
-							const bulk_revert_process_name = `${bulk_revert_process_label} ${self.selected_bulk_process_id} > ${self.label_bulk_revert_process.innerHTML}`
+							// the run's name as TEXT, kept by select_bulk_row for THIS
+							// selection — never the label node's innerHTML (entity-escaped
+							// '&amp;' / '&lt;' were stored as the revert's permanent name),
+							// never a label a slower fetch left for another row (RCX-174)
+							const bulk_revert_process_name = bulk_revert_name(
+								bulk_revert_process_label,
+								self.selected_bulk_process_id,
+								self.selected_bulk_process_label
+							)
 							self.bulk_revert_process({
 								section_id					: self.main_element.section_id,
 								section_tipo				: self.main_element.section_tipo,
@@ -413,6 +421,22 @@ const get_content_data = async function(self) {
 
 	return content_data
 }//end get_content_data
+
+
+
+/**
+* BULK_REVERT_NAME
+* The permanent name of a bulk revert's own bulk process: the label prefix, the
+* reverted run's id and that run's name, as plain TEXT (stored verbatim by the
+* server, bulk_revert.ts). Pure (RCX-174).
+* @param {string} prefix - translated 'Reversed the process with id'
+* @param {number|string} bulk_process_id - the reverted run
+* @param {string|null} run_label - the reverted run's name (text), null when unknown
+* @returns {string}
+*/
+export const bulk_revert_name = function(prefix, bulk_process_id, run_label) {
+	return `${prefix} ${bulk_process_id} > ${run_label ?? ''}`
+}//end bulk_revert_name
 
 
 

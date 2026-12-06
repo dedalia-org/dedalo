@@ -218,7 +218,7 @@ const get_content_data = async function(self) {
 *   null for the header row.
 * @returns {Promise<HTMLElement>} The `<li>` element representing the row.
 */
-const render_row = async function(self, ar_langs, header, name, key) {
+export const render_row = async function(self, ar_langs, header, name, key) {
 
 	const lang_length = ar_langs.length
 
@@ -302,7 +302,10 @@ const render_row = async function(self, ar_langs, header, name, key) {
 		const label_name = ui.create_dom_element({
 			element_type	: 'div',
 			class_name		: 'label name',
-			inner_html		: header===true ? 'name' : name,
+			// TEXT, never parsed markup: the blur saves textContent, so a stored
+			// 'x&lt;y' or 'Bronze <i>as</i>' must display exactly as it is saved
+			// back (RCX-168) — and a stored tag must never render live
+			text_content	: header===true ? 'name' : name,
 			contenteditable	: header===true ? false : true,
 			parent			: li
 		})
@@ -409,7 +412,8 @@ const render_language_label = async function(self, current_lang, header, name, k
 		const language_label = ui.create_dom_element({
 			element_type	: 'div',
 			class_name		: 'label',
-			inner_html		: header===true ? current_lang.label : label_value,
+			// TEXT (RCX-168): what is shown is exactly what blur saves back
+			text_content	: header===true ? current_lang.label : label_value,
 			dataset			: header===true ? '' : { placeholder : placeholder },
 			contenteditable	: header===true ? false : true
 		})

@@ -128,6 +128,9 @@ export const tool_time_machine = function () {
 	this.button_apply			= null
 	this.selected_matrix_id		= null
 	this.modal_container		= null
+	// bulk revert (select_bulk_row): the picked row's run id and its label TEXT
+	this.selected_bulk_process_id		= null
+	this.selected_bulk_process_label	= null
 }//end tool_time_machine
 
 
@@ -228,35 +231,9 @@ tool_time_machine.prototype.init = async function(options) {
 			// show Apply button
 			self.button_apply.classList.remove('hide','lock')
 
-			// bulk process remove the hide when the selected row has a bulk_process_id
-			// only global_admin can use it.
-			// if user pick a row with bulk_process_id it will show a message.
-			if( data.bulk_process_id ){
-				self.selected_bulk_process_id = data.bulk_process_id
-				if( self.button_bulk_revert_process ){
-					self.button_bulk_revert_process.classList.remove('hide','lock')
-				}
-
-				// Global admins see the actual process label; everyone else gets an advisory.
-				const label_bulk_revert_text = ( page_globals.is_global_admin === true )
-					? await self.get_bulk_process_label({
-						bulk_process_id : data.bulk_process_id
-					})
-					: self.get_tool_label('info_revert_bulk_process') || 'To revert this bulk process contact an administrator.'
-
-
-				// textContent, never innerHTML: the label is record DATA (any
-				// user-entered process name), not markup.
-				self.label_bulk_revert_process.textContent = label_bulk_revert_text || ''
-
-
-				self.label_bulk_revert_process.classList.remove('hide','lock')
-			}else{
-				// Row has no bulk_process_id — clear bulk controls
-				self.selected_bulk_process_id = null
-				self.button_bulk_revert_process.classList.add('hide','lock')
-				self.label_bulk_revert_process.classList.add('hide','lock')
-			}
+			// bulk-process controls for the picked row (select_bulk_row: guarded
+			// for the non-admin, who has no revert button — RCX-173)
+			await self.select_bulk_row(data.bulk_process_id || null)
 
 			// PHONE WIDTH. Long history: the row the user tapped is below the
 			// fold, so the version just picked — and the Apply button under it —
@@ -283,6 +260,77 @@ tool_time_machine.prototype.init = async function(options) {
 
 	return common_init
 }//end init
+
+
+
+/**
+* SELECT_BULK_ROW
+* Shows or hides the bulk-revert controls for the history row just picked in
+* the preview (tm_edit_record).
+*
+* - A row WITH a bulk_process_id: global admins see the run's label (fetched)
+*   and the revert button; everyone else sees a static advisory.
+* - A row WITHOUT one: the controls are hidden and the selection cleared.
+*
+* Two RC deep-audit defects live here (RCX-173, RCX-174):
+*   - the revert button exists ONLY for a global admin (render_tool_time_machine),
+*     so every access to it is guarded — an unguarded `.classList` threw for
+*     every non-admin on every non-bulk row, leaving a stale advisory on screen
+*     and skipping the phone-width reveal that follows in the caller;
+*   - the label fetch is async: a slower answer for an EARLIER row must never
+*     land on a LATER selection, or the revert of run 15 is recorded under run
+*     12's name. The fetched label is kept as TEXT in
+*     `self.selected_bulk_process_label` (never read back from the node's
+*     markup), and dropped when the selection moved during the await.
+*
+* @param {number|string|null} bulk_process_id - the row's bulk process id, or null
+* @returns {Promise<void>}
+*/
+tool_time_machine.prototype.select_bulk_row = async function(bulk_process_id) {
+
+	const self = this
+
+	if (!bulk_process_id) {
+		// Row has no bulk_process_id — clear bulk controls
+		self.selected_bulk_process_id		= null
+		self.selected_bulk_process_label	= null
+		self.button_bulk_revert_process?.classList.add('hide','lock')
+		self.label_bulk_revert_process?.classList.add('hide','lock')
+		return
+	}
+
+	self.selected_bulk_process_id		= bulk_process_id
+	self.selected_bulk_process_label	= null
+	// the button stays LOCKED until this row's own label has arrived: a click
+	// in between would name no run (or a previous one)
+	self.button_bulk_revert_process?.classList.add('lock')
+	self.button_bulk_revert_process?.classList.remove('hide')
+
+	// Global admins see the actual process label; everyone else gets an advisory.
+	const is_admin = page_globals.is_global_admin === true
+	const label_text = is_admin
+		? await self.get_bulk_process_label({
+			bulk_process_id : bulk_process_id
+		})
+		: (self.get_tool_label('info_revert_bulk_process') || 'To revert this bulk process contact an administrator.')
+
+	// the selection moved while the label was fetched: this answer is stale
+	if (self.selected_bulk_process_id !== bulk_process_id) {
+		return
+	}
+
+	if (is_admin) {
+		self.selected_bulk_process_label = label_text || ''
+	}
+
+	// textContent, never innerHTML: the label is record DATA (any
+	// user-entered process name), not markup.
+	if (self.label_bulk_revert_process) {
+		self.label_bulk_revert_process.textContent = label_text || ''
+		self.label_bulk_revert_process.classList.remove('hide','lock')
+	}
+	self.button_bulk_revert_process?.classList.remove('lock')
+}//end select_bulk_row
 
 
 

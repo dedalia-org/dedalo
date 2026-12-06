@@ -1189,7 +1189,6 @@ const REMAINDER_RATCHET: Readonly<Record<string, number>> = {
 	'client/dedalo/core/services/service_ckeditor/js/render_text_editor.js': 2,
 	'client/dedalo/core/services/service_upload/js/render_edit_service_upload.js': 2,
 	'tools/tool_assistant/js/chat_render.js': 2,
-	'tools/tool_dd_label/js/render_tool_dd_label.js': 2,
 	'tools/tool_dev_template/js/render_tool_dev_template.js': 4,
 	'tools/tool_diffusion/js/render_tool_diffusion.js': 2,
 	'tools/tool_hierarchy/js/render_tool_hierarchy.js': 5,

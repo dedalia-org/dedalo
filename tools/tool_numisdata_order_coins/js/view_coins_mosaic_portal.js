@@ -441,14 +441,14 @@ const render_column_original_copy = function(options){
 	const locator = options.locator
 
 	// Read the current discard/classification value for this coin from the portal's datum.
-	// numisdata157 is the discard component; its value[0].section_id indicates:
+	// numisdata157 is the discard component; its entries[0].section_id indicates:
 	//   '1' → Original, '2' → Copy (enum stored in numisdata341).
 	const discard_data		= options.caller.datum.data.find(item => item.section_id === locator.section_id && item.tipo === 'numisdata157')
 	const discard_context	= options.caller.datum.context.find(item => item.tipo === 'numisdata157')
 
-	const discard_value 	= 	discard_data.value && discard_data.value.length > 0
-		? discard_data.value[0].section_id
-		: null
+	// the stored status is the FIRST locator of the item's `entries` (WC-001): the
+	// pre-WC-001 `value` key is never sent, so the status was never shown (RCX-172)
+	const discard_value 	= discard_coin_status(discard_data)
 
 	// Check whether this coin already appears in the ordered_coins portal data,
 	// so the drag indicator can show a 'used' state.
@@ -584,6 +584,20 @@ const render_column_original_copy = function(options){
 
 	return fragment
 }//end render_column_original_copy
+
+
+
+/**
+* DISCARD_COIN_STATUS
+* The Original ('1') / Copy ('2') status a coin's numisdata157 data item holds:
+* its first locator's section_id, null when unset (RCX-172). Pure.
+* @param {Object|undefined} discard_data - the coin's numisdata157 data item
+* @returns {string|null}
+*/
+export const discard_coin_status = function(discard_data) {
+	const section_id = discard_data?.entries?.[0]?.section_id
+	return (section_id===undefined || section_id===null) ? null : String(section_id)
+}//end discard_coin_status
 
 
 
