@@ -32,9 +32,11 @@
      WC-2026-11-30-explicit-id-ceiling) before the create: an id more than 10 000 above the
      section's counter is refused `request.invalid_data` (CSV / mapped: a failed row/record; files:
      a file error), nothing created, the counter untouched.
-- **Compatibility:** a CSV or Zotero export that addresses records far above the section's counter
-  must now be imported by an operator who raises the counter deliberately first (counters panel);
-  routine re-imports (ids at or below the counter) are unchanged.
+- **Compatibility:** a CSV, Zotero or enumerate import that addresses records far above the
+  section's counter is refused unless a GLOBAL ADMIN confirms the raise with the request option
+  `confirm_large_raise: true` (addendum below); routine re-imports (ids at or below the counter, or
+  within 10 000 above it) are unchanged. (Corrected 2026-12-06: this line first pointed to the
+  counters panel, whose only action raises a counter to its data floor, never to a chosen target.)
 - **Gates:** `test/unit/tool_import_files_bounds_native.test.ts` (narrowing excludes look-alikes /
   noise / non-first items, accented + parenthesised + `_`-led names match, >cap refused, enumerate
   grammar + `0-x.jpg`/`000.jpg` + headroom + control), `test/unit/import_explicit_id_headroom_native.test.ts`
@@ -42,3 +44,28 @@
   `test/unit/action_scope_binding_native.test.ts` (wire matcher: B sees its record, A gets none).
   Mutants red: scope filter dropped, headroom dropped (files / CSV / address), call-site grammar
   dropped, cap dropped, SQL narrowing → TRUE.
+
+## Addendum 2026-12-06 (review fold of 72cdbc1a9b)
+
+- **The large-raise confirmation** (`src/core/tools/large_raise_confirm.ts`): the three doors read
+  the request option `confirm_large_raise`; `largeRaiseConfirmed(principal, value)` is true only for
+  `value === true` AND a global admin, and the door passes it as `confirmedLargeRaise` to
+  `assertExplicitIdHeadroom`. A non-admin's confirmation (or any non-`true` value) is ignored: the gap
+  refuses as before. The mapped executor stamps every `RecordAddress.largeRaiseConfirmed` from its
+  `confirmLargeRaise` option judged in `importMappedRecords` (a door's own value is overwritten).
+- **The narrowing is anchored to the LAST path segment** (`readFirstItemBasenameCandidates`): the
+  segment after the last `/` or `\` IS the basename, or is `<basename>.<no further '.'>` — the
+  fileBasename grammar exactly. `/<basename>` anywhere admitted `scans/<basename>_0001.jpg`, and a
+  deep shared tree filled the refused window with false candidates. `<basename>.jpg.bak` is no
+  longer a candidate (its basename is `<basename>.jpg`); the answer is unchanged.
+- `freeNameCandidates(…, cap = CLIENT_MAX_LIMIT)` is exported for the gate (pinned window).
+- **Census:** `test/unit/explicit_id_headroom_census_tripwire.test.ts` derives every explicit-id
+  create site (`test/helpers/explicit_id_create_census.ts`): each is `user` (must ask the headroom
+  before the create; gate named) or `engine` (reasoned).
+- **Gates added:** enumerate/CSV/address — editor confirming refused, admin confirming creates,
+  non-`true` value refused (`import_explicit_id_headroom_native`, `tool_import_files_bounds_native`);
+  narrowing — backslash dir, non-string first item, deep look-alikes, `_`-led candidate set, alias
+  `target_filename` read under its data tipo (look-alike control), cap pinned at 5. Refusal legs
+  register every id they try. Mutants red: admin check dropped, truthy confirmation, confirmation not
+  passed (CSV / address / files), alias resolve dropped, non-string branch dropped, backslash
+  dropped, loose narrowing restored, cap ignored, census guard removed.

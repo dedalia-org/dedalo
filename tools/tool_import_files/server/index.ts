@@ -93,6 +93,10 @@ import {
 } from '../../../src/core/tools/import_files_match.ts';
 import { formValueItems, type TempDataEntry } from '../../../src/core/tools/import_form_values.ts';
 import {
+	CONFIRM_LARGE_RAISE_OPTION,
+	largeRaiseConfirmed,
+} from '../../../src/core/tools/large_raise_confirm.ts';
+import {
 	type ToolActionContext,
 	type ToolResponse,
 	type ToolServerModule,
@@ -300,11 +304,16 @@ async function matchFreeName(
 	return matches;
 }
 
-/** The bounded candidate window of {@link matchFreeName}; a full window is refused. */
-async function freeNameCandidates(
+/**
+ * The bounded candidate window of {@link matchFreeName}; a full window is refused.
+ * `cap` is CLIENT_MAX_LIMIT on every door (exported with it for the gate, which pins
+ * a small window instead of minting the host's DEDALO_SEARCH_CLIENT_MAX_LIMIT + 1).
+ */
+export async function freeNameCandidates(
 	fullName: string,
 	filenameTipo: string,
 	targetSectionTipo: string,
+	cap: number = CLIENT_MAX_LIMIT,
 ): Promise<{ section_id: number; item: unknown }[]> {
 	const table = await getMatrixTableFromTipo(targetSectionTipo);
 	// The stored key: a component_alias stores under its target's tipo.
@@ -317,10 +326,10 @@ async function freeNameCandidates(
 		column as MatrixJsonbColumn,
 		dataTipo,
 		fileBasename(fullName),
-		CLIENT_MAX_LIMIT + 1,
+		cap + 1,
 	);
-	if (candidates.length <= CLIENT_MAX_LIMIT) return candidates;
-	const sentence = `${fullName}: more than ${CLIENT_MAX_LIMIT} records of ${targetSectionTipo} may hold this file name, so the match cannot be trusted either way. Nothing was matched.`;
+	if (candidates.length <= cap) return candidates;
+	const sentence = `${fullName}: more than ${cap} records of ${targetSectionTipo} may hold this file name, so the match cannot be trusted either way. Nothing was matched.`;
 	throw new DedaloError('resource.conflict', {
 		message: sentence,
 		publicMessage: sentence,
@@ -1228,6 +1237,11 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				if (hostTable !== null) {
 					await assertExplicitIdHeadroom(hostTable, sectionTipo, explicitId, {
 						door: 'tool_import_files.import_files',
+						// A global admin may confirm a large raise (large_raise_confirm.ts).
+						confirmedLargeRaise: largeRaiseConfirmed(
+							ctx.principal,
+							ctx.options[CONFIRM_LARGE_RAISE_OPTION],
+						),
 					});
 				}
 				await createSectionRecord(sectionTipo, ctx.userId, new Date(), explicitId, {

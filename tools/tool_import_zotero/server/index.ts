@@ -95,6 +95,7 @@ import {
 	oversizedIngestSentence,
 	readBoundedBytes,
 } from '../../../src/core/tools/ingest_encoding.ts';
+import { CONFIRM_LARGE_RAISE_OPTION } from '../../../src/core/tools/large_raise_confirm.ts';
 import {
 	type ToolActionContext,
 	type ToolResponse,
@@ -818,6 +819,8 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			sourceFile: batch.names.join(', '),
 			// The call-number address is THIS door's named exception (import_execute.ts).
 			addressDoor: DOOR,
+			// A large counter raise to a call-number: judged (global admin) in importMappedRecords.
+			confirmLargeRaise: ctx.options[CONFIRM_LARGE_RAISE_OPTION],
 		},
 	);
 	const scope = { variable: cfg.fieldToSectionId ?? '', idTarget: cfg.idTarget };

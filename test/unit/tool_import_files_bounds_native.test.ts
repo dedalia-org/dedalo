@@ -26,16 +26,25 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { INT4_MAX } from '../../src/core/concepts/section_id.ts';
-import { CLIENT_MAX_LIMIT } from '../../src/core/concepts/sqo.ts';
 import { currentCounterFloor, EXPLICIT_ID_MAX_GAP } from '../../src/core/db/explicit_id_guard.ts';
 import { readFirstItemBasenameCandidates, readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { insertMatrixRecordWithCounter } from '../../src/core/db/matrix_write.ts';
+import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolActionContext } from '../../src/core/tools/module.ts';
-import { enumeratedRecordId } from '../../tools/tool_import_files/server/index.ts';
+import {
+	enumeratedRecordId,
+	freeNameCandidates,
+} from '../../tools/tool_import_files/server/index.ts';
+import {
+	CRAWL_EDITOR_USER_ID,
+	installCrawlPersonaFixture,
+	removeCrawlPersonaFixture,
+} from '../helpers/crawl_persona_fixture.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 
@@ -45,9 +54,16 @@ const FILENAME = 'test162';
 const MEDIA = 'test99';
 const RUN = `w11f${Date.now().toString(36)}`;
 const SLOW = 120_000;
+/** zz scratch alias of FILENAME (review fold 72cdbc1a9b #2: the matcher's alias read). */
+const ALIAS_TLD = 'zzifal';
+const FILENAME_ALIAS = `${ALIAS_TLD}1`;
+/** The pinned candidate window of the cap legs (never the host's CLIENT_MAX_LIMIT). */
+const CAP = 5;
 
+/** Every id a leg mints OR TRIES (refusals included): a regression that creates is swept. */
 const created: number[] = [];
 let root: Principal;
+let editor: Principal;
 
 async function mint(firstItems: unknown[]): Promise<number> {
 	const id = await insertMatrixRecordWithCounter(TABLE, SECTION, {
@@ -57,46 +73,72 @@ async function mint(firstItems: unknown[]): Promise<number> {
 	return id;
 }
 
-const ctx = (options: Record<string, unknown>): ToolActionContext =>
-	({ principal: root, userId: -1, options, background: false }) as ToolActionContext;
+const ctx = (options: Record<string, unknown>, principal: Principal = root): ToolActionContext =>
+	({ principal, userId: principal.userId, options, background: false }) as ToolActionContext;
 
 async function action(name: string) {
 	const loaded = await getLoadedTool('tool_import_files');
 	return mustGet(loaded?.module.apiActions[name], name);
 }
 
-async function wireMatch(fullName: string): Promise<number[]> {
+async function wireMatch(fullName: string, tipo = FILENAME): Promise<number[]> {
 	const matcher = await action('get_media_section_match');
 	const res = await matcher.handler(
-		ctx({ full_name: fullName, target_filename: { section_tipo: SECTION, tipo: FILENAME } }),
+		ctx({ full_name: fullName, target_filename: { section_tipo: SECTION, tipo } }),
 	);
 	return [...(res.data as number[])].sort((a, b) => a - b);
 }
 
-async function enumerate(fileName: string): Promise<{ errors: string[] }> {
+async function enumerate(
+	fileName: string,
+	principal: Principal = root,
+	extra: Record<string, unknown> = {},
+): Promise<{ errors: string[] }> {
 	const importFiles = await action('import_files');
 	const res = await importFiles.handler(
-		ctx({
-			section_tipo: SECTION,
-			tipo: MEDIA,
-			key_dir: `${RUN}_enum`,
-			tool_config: {
-				import_mode: 'section_resource',
-				import_file_name_mode: 'enumerate',
-				ddo_map: [{ role: 'target_component', tipo: MEDIA, section_tipo: SECTION }],
+		ctx(
+			{
+				...extra,
+				section_tipo: SECTION,
+				tipo: MEDIA,
+				key_dir: `${RUN}_enum`,
+				tool_config: {
+					import_mode: 'section_resource',
+					import_file_name_mode: 'enumerate',
+					ddo_map: [{ role: 'target_component', tipo: MEDIA, section_tipo: SECTION }],
+				},
+				files_data: [{ name: fileName }],
 			},
-			files_data: [{ name: fileName }],
-		}),
+			principal,
+		),
 	);
 	return res.data as { errors: string[] };
 }
 
 beforeAll(async () => {
 	await assertTestDatabase('tool_import_files_bounds_native');
+	await installCrawlPersonaFixture();
 	root = await resolvePrincipal(-1);
-});
+	editor = await resolvePrincipal(CRAWL_EDITOR_USER_ID);
+	await deleteTldNodes(ALIAS_TLD);
+	await upsertDdOntologyNode({
+		tipo: FILENAME_ALIAS,
+		parent: 'test34',
+		model: 'component_alias',
+		tld: ALIAS_TLD,
+		term: { 'lg-spa': `scratch import filename alias of ${FILENAME}` },
+		is_model: false,
+		is_translatable: false,
+		is_main: false,
+		properties: { alias_of: FILENAME },
+	});
+	await clearOntologyDerivedCaches();
+}, SLOW);
 
 afterAll(async () => {
+	await deleteTldNodes(ALIAS_TLD);
+	await clearOntologyDerivedCaches();
+	await removeCrawlPersonaFixture();
 	for (const id of created) await cleanScratchRecord(SECTION, id, TABLE);
 	const residue = (await sql.unsafe(
 		`SELECT count(*)::int AS n FROM ${TABLE} WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
@@ -107,19 +149,34 @@ afterAll(async () => {
 
 describe('RCX-080: the free-name matcher narrows exactly, whatever the basename', () => {
 	const base = `${RUN}_moneda ñ (1)`;
+	/** A non-string first item: unique digits, so `<n>.jpg` names only it. */
+	const number = Number(Date.now().toString().slice(-9));
 	let holder = 0;
 	let holderInDir = 0;
+	let holderBackslash = 0;
+	let numeric = 0;
 	let extended = 0;
 	let lookalike = 0;
+	let deepLookalike = 0;
 	let secondItem = 0;
 	let leading = 0;
 	const noise: number[] = [];
+	const ascending = (ids: number[]) => [...ids].sort((a, b) => a - b);
+	const candidateIds = async (basename: string) =>
+		ascending(
+			(await readFirstItemBasenameCandidates(TABLE, SECTION, 'string', FILENAME, basename, 50)).map(
+				(row) => row.section_id,
+			),
+		);
 
 	beforeAll(async () => {
 		holder = await mint([{ value: `${base}.jpg`, lang: 'lg-nolan' }]);
 		holderInDir = await mint([{ value: `img/${base}.tif`, lang: 'lg-nolan' }]);
+		holderBackslash = await mint([{ value: `C:\\fotos\\${base}.jpg`, lang: 'lg-nolan' }]);
+		numeric = await mint([{ value: number, lang: 'lg-nolan' }]);
 		extended = await mint([{ value: `${base}.jpg.bak`, lang: 'lg-nolan' }]);
 		lookalike = await mint([{ value: `${base}2.jpg`, lang: 'lg-nolan' }]);
+		deepLookalike = await mint([{ value: `scans/${base}_0001.jpg`, lang: 'lg-nolan' }]);
 		secondItem = await mint([
 			{ value: `${RUN}_other.jpg`, lang: 'lg-nolan' },
 			{ value: `${base}.jpg`, lang: 'lg-nolan' },
@@ -128,51 +185,82 @@ describe('RCX-080: the free-name matcher narrows exactly, whatever the basename'
 		for (let k = 0; k < 6; k++) noise.push(await mint([{ value: `${RUN}_noise_${k}.jpg` }]));
 	}, SLOW);
 
-	test('the SQL narrowing reads only the records that CAN carry the basename', async () => {
-		const candidates = await readFirstItemBasenameCandidates(
+	test('the SQL narrowing reads only the records whose LAST segment can carry the basename', async () => {
+		// exact, '/'-dir, '\\'-dir, and the non-string first item (always a candidate)
+		// — not '<base>.jpg.bak' (its basename is '<base>.jpg'), not 'scans/<base>_0001.jpg'.
+		expect(await candidateIds(base)).toEqual(
+			ascending([holder, holderInDir, holderBackslash, numeric]),
+		);
+		const ids = await candidateIds(base);
+		for (const id of [extended, lookalike, deepLookalike, secondItem, ...noise]) {
+			expect(ids).not.toContain(id);
+		}
+		// the first item rides along verbatim (no other column is read)
+		const [first] = await readFirstItemBasenameCandidates(
 			TABLE,
 			SECTION,
 			'string',
 			FILENAME,
-			base,
-			CLIENT_MAX_LIMIT + 1,
+			`${base}`,
+			50,
+		).then((rows) => rows.filter((row) => row.section_id === holder));
+		expect(first?.item).toEqual({ value: `${base}.jpg`, lang: 'lg-nolan' });
+	});
+
+	test('the wire matcher answers the exact basename holders (accents, parentheses, both dir forms)', async () => {
+		expect(await wireMatch(`${base}.png`)).toEqual(
+			ascending([holder, holderInDir, holderBackslash]),
 		);
-		const ids = candidates.map((row) => row.section_id).sort((a, b) => a - b);
-		// exact, dir-prefixed, and `<base>.` prefixed — nothing else of the section.
-		expect(ids).toEqual([holder, holderInDir, extended].sort((a, b) => a - b));
-		for (const id of [lookalike, secondItem, ...noise]) expect(ids).not.toContain(id);
-		// the first item rides along verbatim (no other column is read)
-		expect(candidates.find((row) => row.section_id === holder)?.item).toEqual({
-			value: `${base}.jpg`,
-			lang: 'lg-nolan',
-		});
+		expect(await wireMatch(`${number}.jpg`)).toEqual([numeric]);
 	});
 
-	test('the wire matcher answers the exact basename holders (accents + parentheses)', async () => {
-		expect(await wireMatch(`${base}.png`)).toEqual([holder, holderInDir].sort((a, b) => a - b));
-	});
-
-	test('a leading underscore narrows too', async () => {
+	test('a leading underscore narrows IN SQL (the candidate set, not only the answer)', async () => {
+		expect(await candidateIds(`_${RUN}_lead`)).toEqual(ascending([leading, numeric]));
 		expect(await wireMatch(`_${RUN}_lead.jpg`)).toEqual([leading]);
 	});
 
-	test('more than CLIENT_MAX_LIMIT candidates is REFUSED, never cut', async () => {
-		const shared = `${RUN}_cap`;
-		for (let k = 0; k <= CLIENT_MAX_LIMIT; k++) await mint([{ value: `${shared}.jpg` }]);
-		const matcher = await action('get_media_section_match');
-		let code = '';
-		try {
-			await matcher.handler(
-				ctx({
-					full_name: `${shared}.jpg`,
-					target_filename: { section_tipo: SECTION, tipo: FILENAME },
-				}),
+	test('an ALIAS target_filename is read under its data tipo (look-alike: none)', async () => {
+		expect(await wireMatch(`${base}.png`, FILENAME_ALIAS)).toEqual(
+			ascending([holder, holderInDir, holderBackslash]),
+		);
+		expect(await wireMatch(`${base}2.png`, FILENAME_ALIAS)).toEqual([lookalike]);
+		expect(await wireMatch(`${RUN}_absent.png`, FILENAME_ALIAS)).toEqual([]);
+	});
+
+	test(
+		'more than the window of candidates is REFUSED, never cut (cap pinned)',
+		async () => {
+			const shared = `${RUN}_cap`;
+			for (let k = 0; k <= CAP; k++) await mint([{ value: `${shared}.jpg` }]);
+			let code = '';
+			try {
+				await freeNameCandidates(`${shared}.jpg`, FILENAME, SECTION, CAP);
+			} catch (error) {
+				code = (error as { code?: string }).code ?? '';
+			}
+			expect(code).toBe('resource.conflict');
+			// control: a window that fits them all (the shared holders + the always-candidate
+			// non-string first item) answers them all.
+			expect(await freeNameCandidates(`${shared}.jpg`, FILENAME, SECTION, CAP + 2)).toHaveLength(
+				CAP + 2,
 			);
-		} catch (error) {
-			code = (error as { code?: string }).code ?? '';
-		}
-		expect(code).toBe('resource.conflict');
-	}, SLOW);
+		},
+		SLOW,
+	);
+
+	test(
+		'deep-tree look-alikes past the window do not fill it: the exact holder is found',
+		async () => {
+			const name = `${RUN}_coin`;
+			for (let k = 0; k <= CAP; k++) {
+				await mint([{ value: `scans/${name}_${String(k).padStart(4, '0')}.jpg` }]);
+			}
+			const exact = await mint([{ value: `${name}.jpg` }]);
+			const found = await freeNameCandidates(`${name}.jpg`, FILENAME, SECTION, CAP);
+			expect(found.map((row) => row.section_id)).toContain(exact);
+		},
+		SLOW,
+	);
 });
 
 describe('RCX-230 / RCX-079: an enumerated filename id is a bounded record number', () => {
@@ -186,6 +274,7 @@ describe('RCX-230 / RCX-079: an enumerated filename id is a bounded record numbe
 	});
 
 	test("'0-x.jpg' and '000.jpg' create nothing (was: an unaddressable record 0)", async () => {
+		created.push(0); // a regression would bear record 0: swept and seen
 		for (const name of ['0-x.jpg', '000.jpg']) {
 			const report = await enumerate(name);
 			expect(report.errors).toHaveLength(1);
@@ -197,6 +286,9 @@ describe('RCX-230 / RCX-079: an enumerated filename id is a bounded record numbe
 	test('an id past the counter headroom is refused and raises nothing', async () => {
 		const before = await currentCounterFloor(TABLE, SECTION);
 		for (const id of [before + EXPLICIT_ID_MAX_GAP + 1, INT4_MAX]) {
+			// Registered before the try (a raised counter cannot be undone: a red run
+			// here needs `bun run test:db:setup`).
+			created.push(id);
 			const report = await enumerate(`${id}-a.jpg`);
 			expect(report.errors).toHaveLength(1);
 			expect(report.errors[0]).toContain('would raise the record counter');
@@ -211,6 +303,22 @@ describe('RCX-230 / RCX-079: an enumerated filename id is a bounded record numbe
 		const report = await enumerate(`${id}-a.jpg`);
 		expect(report.errors).toHaveLength(1);
 		expect(report.errors[0]).toContain('Staged upload not found');
+		expect(await readMatrixRecord(TABLE, SECTION, id)).not.toBeNull();
+	});
+});
+
+describe("RCX-079: the enumerate door honours a GLOBAL ADMIN's large-raise confirmation only", () => {
+	test('an editor confirming is refused; a global admin confirming reaches the ingest', async () => {
+		expect(editor.isGlobalAdmin).toBe(false);
+		const before = await currentCounterFloor(TABLE, SECTION);
+		const id = before + EXPLICIT_ID_MAX_GAP + 1;
+		created.push(id);
+		const refused = await enumerate(`${id}-a.jpg`, editor, { confirm_large_raise: true });
+		expect(refused.errors.join(' ')).toContain('would raise the record counter');
+		expect(await readMatrixRecord(TABLE, SECTION, id)).toBeNull();
+		expect(await currentCounterFloor(TABLE, SECTION)).toBe(before);
+		const admitted = await enumerate(`${id}-a.jpg`, root, { confirm_large_raise: true });
+		expect(admitted.errors.join(' ')).toContain('Staged upload not found');
 		expect(await readMatrixRecord(TABLE, SECTION, id)).not.toBeNull();
 	});
 });

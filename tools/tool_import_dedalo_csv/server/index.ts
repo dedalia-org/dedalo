@@ -61,6 +61,10 @@ import {
 	readIngestTextFile,
 } from '../../../src/core/tools/ingest_encoding.ts';
 import {
+	CONFIRM_LARGE_RAISE_OPTION,
+	largeRaiseConfirmed,
+} from '../../../src/core/tools/large_raise_confirm.ts';
+import {
 	type ToolActionContext,
 	type ToolResponse,
 	type ToolServerModule,
@@ -997,6 +1001,10 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 					sectionTipo,
 					principal: ctx.principal,
 					bulkProcessId: runId,
+					largeRaiseConfirmed: largeRaiseConfirmed(
+						ctx.principal,
+						ctx.options[CONFIRM_LARGE_RAISE_OPTION],
+					),
 					errors,
 					notices,
 					progress: {

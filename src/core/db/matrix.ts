@@ -255,11 +255,14 @@ export async function readSectionIdsByFoldedValue(
  * `basename`. Each answer carries that first item, verbatim, so the caller
  * decides with its own exact comparison (import_files_match.ts basenamesMatch).
  *
- * A SOUND, TIGHT narrowing, with every value bound: a stored string whose
- * basename equals `basename` either IS it, starts with `basename + '.'`, or holds
- * it right after a '/' or '\' (the directory strip). A first item that is not a
- * plain string value (a number, a nested value) cannot be judged here and is
- * always a candidate. Ids and that one item only — never the record's other
+ * A SOUND, TIGHT narrowing, with every value bound: fileBasename strips the
+ * directory (up to the LAST '/' or '\') and then the extension after the last
+ * '.', so a stored string whose basename equals `basename` has a LAST SEGMENT that
+ * IS it, or is `basename + '.' + <no further '.'>` (review fold 72cdbc1a9b #7: the
+ * '/<basename>' anywhere test admitted 'dir/<basename>_0001.jpg', and a deep shared
+ * tree filled the refused window with false candidates). The segment regex is a
+ * constant; the basename is bound. A first item that is not a plain string value
+ * (a number, a nested value) cannot be judged here and is always a candidate. Ids and that one item only — never the record's other
  * columns. At most `limit` rows (the caller asks one more than it accepts and
  * refuses a full window: truncation is not an answer).
  */
@@ -298,12 +301,12 @@ export async function readFirstItemBasenameCandidates(
 		      ORDER BY e.ord
 		      LIMIT 1
 		   ) AS f
+		   CROSS JOIN LATERAL (SELECT regexp_replace(f.text, '^.*[/\\\\]', '') AS seg) AS s
 		  WHERE m.section_tipo = $1
 		    AND (f.text IS NULL
-		         OR f.text = $3
-		         OR left(f.text, length($3) + 1) = $3 || '.'
-		         OR strpos(f.text, '/' || $3) > 0
-		         OR strpos(f.text, chr(92) || $3) > 0)
+		         OR s.seg = $3
+		         OR (left(s.seg, length($3) + 1) = $3 || '.'
+		             AND strpos(substr(s.seg, length($3) + 2), '.') = 0))
 		  ORDER BY m.section_id
 		  LIMIT $4`,
 		[sectionTipo, componentTipo, basename, limit],

@@ -14,5 +14,7 @@ records you can see.
 A record number taken from a file — a CSV `section_id`, a Zotero call number, or the leading
 digits of a file name in "enumerate" mode — may no longer jump the section's record counter by
 more than 10 000: such a row or file is refused with a message, because the jump could never be
-undone and a jump to the maximum stopped every new record in the section. A file name starting
+undone and a jump to the maximum stopped every new record in the section. A global administrator
+who really means such a jump (a migrated catalogue numbered far above the section's records) can
+confirm it with the import option `confirm_large_raise`. A file name starting
 with `0` (for example `0-photo.jpg`) no longer creates an unreachable record 0.

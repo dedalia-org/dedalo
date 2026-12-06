@@ -21,6 +21,9 @@
      materializing known ids (provisioning, undelete, archive restore, the lost-create race) do not
      ask it.
 - **Response shape:** a refused explicit id answers `request.invalid_data` (400).
-- **Open (W11):** CSV import, tool_import_files enumerate mode and the Zotero call-number address
-  must call `assertExplicitIdHeadroom` (and offer the confirmation to a global admin).
+- **Open (W11) — CLOSED 2026-12-06:** CSV import, tool_import_files enumerate mode and the Zotero
+  call-number address call `assertExplicitIdHeadroom` (WC-2026-12-06-import-files-matcher-and-ids
+  §4) and offer the confirmation to a global admin (request option `confirm_large_raise: true`,
+  `src/core/tools/large_raise_confirm.ts`; same WC, addendum). Every explicit-id create site is
+  censused (`test/unit/explicit_id_headroom_census_tripwire.test.ts`).
 - **Gate reconciliation:** no fixture holds an id above the ceiling; no fixture change.

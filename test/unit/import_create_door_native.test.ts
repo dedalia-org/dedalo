@@ -690,14 +690,21 @@ describe.if(DB_READY)(
 			);
 			// anti-vacuity: the importer really raced the create (it waited on it)
 			expect(blocked).toBe(true);
+			// Nothing of the row was written (its one column refused): neither a create
+			// nor an update (RCX-232, WC-2026-12-06-csv-import-row-verdict).
 			expect({ created: report.created, updated: report.updated }).toEqual({
 				created: [],
-				updated: [sectionId],
+				updated: [],
 			});
 			expect(report.failed).toEqual([
 				expect.objectContaining({
 					component_tipo: AUTHZ_TEXT,
 					msg: expect.stringMatching(REFUSED),
+				}),
+				// RCX-232: the row's own line — it wrote nothing, it is not "updated".
+				expect.objectContaining({
+					component_tipo: '',
+					msg: `IGNORED: no column of this row was written — record ${sectionId} was not updated`,
 				}),
 			]);
 			const stored = await recordColumns(sectionId);
@@ -762,11 +769,17 @@ describe.if(DB_READY)(
 		test('CSV legacy envelope whose frame names a slot she holds 0 on: the slot IGNORED, the frame AND the main column unwritten', async () => {
 			const sectionId = await createDoorRecord(AUTHZ_SECTION, AUTHZ_PROJECT_P);
 			const report = await importCsvRow(ids.control, sectionId, envelope(true, sectionId));
-			expect(report.updated).toEqual([sectionId]);
+			// The column refused whole: the row wrote nothing, so it is not "updated" (RCX-232).
+			expect(report.updated).toEqual([]);
 			expect(report.failed).toEqual([
 				expect.objectContaining({
 					component_tipo: FRAME_SLOT,
 					msg: expect.stringMatching(REFUSED),
+				}),
+				// RCX-232: the row's own line — it wrote nothing, it is not "updated".
+				expect.objectContaining({
+					component_tipo: '',
+					msg: `IGNORED: no column of this row was written — record ${sectionId} was not updated`,
 				}),
 			]);
 			const stored = await recordColumns(sectionId);

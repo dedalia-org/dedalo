@@ -126,6 +126,11 @@ export interface CsvExecuteRequest {
 	 * (decision D1, WC bulk-revert-undo-log): an import has no TM opt-out.
 	 */
 	bulkProcessId: number;
+	/**
+	 * The request confirmed a large counter raise (large_raise_confirm.ts) — already
+	 * judged against the principal by the door; false/absent = the gap refuses.
+	 */
+	largeRaiseConfirmed?: boolean;
 	/** File-level errors accumulated before the plan (unmapped columns, …). */
 	errors: string[];
 	/** Read-time notices (an encoding conversion) — carried through, never merged
@@ -1549,6 +1554,7 @@ export async function executeCsvImport(request: CsvExecuteRequest): Promise<Impo
 					// counter past the headroom (explicit_id_guard.ts, W5's door).
 					await assertExplicitIdHeadroom(table, sectionTipo, sectionId, {
 						door: 'import_csv.create',
+						confirmedLargeRaise: request.largeRaiseConfirmed === true,
 					});
 					// conflictTolerant: a concurrent writer may have taken the id since the
 					// existence snapshot; the insert is then a no-op. bulkProcessId: a REAL

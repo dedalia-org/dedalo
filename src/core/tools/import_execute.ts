@@ -103,6 +103,7 @@ import {
 } from './import_iri_label.ts';
 import { lockLinkNames, resolveLinkFields } from './import_link.ts';
 import { assertSectionMembers } from './import_section_members.ts';
+import { largeRaiseConfirmed } from './large_raise_confirm.ts';
 
 export interface MappedField {
 	component_tipo: string;
@@ -145,6 +146,12 @@ export interface LinkField {
 export interface RecordAddress {
 	/** The section_id: a canonical positive int4 (the door validated the text). */
 	sectionId: number;
+	/**
+	 * A large counter raise to this address is confirmed (RCX-079): SET BY
+	 * importMappedRecords ONLY, from its `confirmLargeRaise` option judged against
+	 * the principal (large_raise_confirm.ts) — a door's own value is overwritten.
+	 */
+	largeRaiseConfirmed?: boolean;
 	/**
 	 * Asked INSIDE the record's transaction when a record ALREADY LIVES at the
 	 * address (this write did not bear it), before any field is written — and
@@ -480,6 +487,18 @@ function refusedRecord(
 	});
 }
 
+/** Every address stamped with the run's judged confirmation (a door's own value never counts). */
+function withRaiseConfirmation(
+	records: readonly MappedRecord[],
+	confirmed: boolean,
+): readonly MappedRecord[] {
+	return records.map((record) =>
+		record.address === undefined
+			? record
+			: { ...record, address: { ...record.address, largeRaiseConfirmed: confirmed } },
+	);
+}
+
 /**
  * The record at an operator-chosen ADDRESS (`RecordAddress`). Decided INSIDE
  * the record's transaction, on what is true when it is written:
@@ -508,7 +527,14 @@ async function addressedTarget(
 	const existed = (await readExistingSectionIds(table, sectionTipo, [sectionId])).has(sectionId);
 	if (
 		!existed &&
-		(await createAtAddress(table, sectionTipo, sectionId, principal, bulkProcessId))
+		(await createAtAddress(
+			table,
+			sectionTipo,
+			sectionId,
+			principal,
+			bulkProcessId,
+			address.largeRaiseConfirmed === true,
+		))
 	) {
 		return { sectionId, matchedId: null };
 	}
@@ -589,11 +615,16 @@ async function createAtAddress(
 	sectionId: number,
 	principal: Principal,
 	bulkProcessId: number,
+	largeRaiseConfirmed: boolean,
 ): Promise<boolean> {
 	await authorizeCreate(principal, sectionTipo);
 	// RCX-079: the address is USER INPUT (a call-number) — it may not raise the
-	// section's counter past the headroom (explicit_id_guard.ts, W5's door).
-	await assertExplicitIdHeadroom(table, sectionTipo, sectionId, { door: 'import_execute.address' });
+	// section's counter past the headroom (explicit_id_guard.ts, W5's door)
+	// unless a global admin confirmed the raise (large_raise_confirm.ts).
+	await assertExplicitIdHeadroom(table, sectionTipo, sectionId, {
+		door: 'import_execute.address',
+		confirmedLargeRaise: largeRaiseConfirmed,
+	});
 	// conflictTolerant: the id may have been taken since the existence read; the
 	// insert is then a no-op and writes no birth marker (the CSV door's posture).
 	await createSectionRecord(sectionTipo, principal.userId, new Date(), sectionId, {
@@ -1338,12 +1369,22 @@ async function writeInOwnTransaction(
  * (assertAddressDoor).
  */
 export async function importMappedRecords(
-	records: readonly MappedRecord[],
+	input: readonly MappedRecord[],
 	sectionTipo: string,
 	principal: Principal,
-	options: { bulkLabel?: string; sourceFile?: string; addressDoor?: string } = {},
+	options: {
+		bulkLabel?: string;
+		sourceFile?: string;
+		addressDoor?: string;
+		/** The request's large-raise confirmation, UNJUDGED: honoured for a global admin only. */
+		confirmLargeRaise?: unknown;
+	} = {},
 ): Promise<ImportReport> {
 	const userId = principal.userId;
+	const records = withRaiseConfirmation(
+		input,
+		largeRaiseConfirmed(principal, options.confirmLargeRaise),
+	);
 
 	// NOTHING TO WRITE, NOTHING TO ATTRIBUTE (P0-7 review). Every caller can reach
 	// here with an empty mapped set — a MARC21 batch whose every staged file
