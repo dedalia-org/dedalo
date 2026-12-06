@@ -364,31 +364,7 @@ const get_content_data = async function(self) {
 		})
 
 	// skip_publication_state_check (RCX-039)
-		// When checked, the NEXT run publishes records whose component_publication
-		// says "not published". Armed for one run only: unchecked on every open,
-		// never stored, disarmed by export() as it is sent, and a strict boolean.
-		// The server honours it only for a global admin, so only they see it.
-		// The legacy browser-wide memory of this box is removed on sight.
-		window.localStorage.removeItem('diffusion_skip_publication_state')
-		self.skip_publication_state_check = false
-		if (page_globals.is_global_admin===true) {
-			const skip_publication_state_check_label = ui.create_dom_element({
-				element_type	: 'label',
-				text_content	: self.get_tool_label('skip_publication_state_check') || 'Ignore temporarily the publication status when publishing',
-				parent			: resolve_levels_container
-			})
-			const skip_publication_state_check_node = ui.create_dom_element({
-				element_type	: 'input',
-				type			: 'checkbox',
-				class_name		: 'skip_publication_state_check_input',
-				name			: 'skip_publication_state_check'
-			})
-			skip_publication_state_check_label.prepend(skip_publication_state_check_node)
-			skip_publication_state_check_node.addEventListener('change', function() {
-				self.skip_publication_state_check = this.checked === true
-			})
-			self.skip_publication_state_check_node = skip_publication_state_check_node
-		}
+		render_skip_publication_state_check(self, resolve_levels_container)
 
 	// publication items
 		const publication_items = render_publication_items(self)
@@ -2237,5 +2213,47 @@ const render_engine_advisory = function(self, advisory, parent) {
 }//end render_engine_advisory
 
 
+
+
+
+/**
+* RENDER_SKIP_PUBLICATION_STATE_CHECK
+* RCX-039: the "ignore the publication status" box. When checked, the NEXT run
+* publishes records whose component_publication says "not published". Armed
+* for one run only: unchecked on every open, never stored, disarmed by
+* export() as it is sent, and a strict boolean. The server honours it only for
+* a global admin, so only they see it. The legacy browser-wide memory of this
+* box is removed on sight.
+* @param {object} self - tool_diffusion instance
+* @param {HTMLElement} parent
+* @returns {HTMLElement|null} the checkbox, null when not offered
+*/
+export const render_skip_publication_state_check = function(self, parent) {
+
+	window.localStorage.removeItem('diffusion_skip_publication_state')
+	self.skip_publication_state_check		= false
+	self.skip_publication_state_check_node	= null
+	if (page_globals.is_global_admin!==true) {
+		return null
+	}
+	const skip_publication_state_check_label = ui.create_dom_element({
+		element_type	: 'label',
+		text_content	: self.get_tool_label('skip_publication_state_check') || 'Ignore temporarily the publication status when publishing',
+		parent			: parent
+	})
+	const skip_publication_state_check_node = ui.create_dom_element({
+		element_type	: 'input',
+		type			: 'checkbox',
+		class_name		: 'skip_publication_state_check_input',
+		name			: 'skip_publication_state_check'
+	})
+	skip_publication_state_check_label.prepend(skip_publication_state_check_node)
+	skip_publication_state_check_node.addEventListener('change', function() {
+		self.skip_publication_state_check = this.checked === true
+	})
+	self.skip_publication_state_check_node = skip_publication_state_check_node
+
+	return skip_publication_state_check_node
+}//end render_skip_publication_state_check
 
 // @license-end

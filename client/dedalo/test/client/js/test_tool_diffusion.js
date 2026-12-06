@@ -21,6 +21,7 @@
 
 import {tool_diffusion} from '../../../tools/tool_diffusion/js/tool_diffusion.js'
 import {data_manager} from '../../../core/common/js/data_manager.js'
+import {render_skip_publication_state_check} from '../../../tools/tool_diffusion/js/render_tool_diffusion.js'
 
 
 
@@ -117,6 +118,49 @@ describe('TOOL_DIFFUSION CLIENT TEST', function() {
 				data_manager.request_stream = original
 			}
 			assert.deepEqual(sent, [true, false], 'armed once: first run true, second run false')
+		})
+
+		it('the box: only a global admin sees it, the legacy memory is purged, checking arms a strict true', function() {
+			const original_admin = page_globals.is_global_admin
+			const LEGACY = 'diffusion_skip_publication_state'
+			const original_legacy = window.localStorage.getItem(LEGACY)
+			try {
+				// non-admin: no box, legacy key gone, disarmed
+				page_globals.is_global_admin = false
+				window.localStorage.setItem(LEGACY, '1')
+				const plain = new tool_diffusion()
+				plain.get_tool_label = () => null
+				plain.skip_publication_state_check = true
+				const parent_plain = document.createElement('div')
+				assert.strictEqual(render_skip_publication_state_check(plain, parent_plain), null)
+				assert.strictEqual(parent_plain.querySelector('.skip_publication_state_check_input'), null, 'no box for a non-admin')
+				assert.strictEqual(window.localStorage.getItem(LEGACY), null, 'legacy key purged')
+				assert.strictEqual(plain.skip_publication_state_check, false, 'disarmed on open')
+
+				// admin: box offered unchecked, legacy key purged, checking arms TRUE
+				page_globals.is_global_admin = true
+				window.localStorage.setItem(LEGACY, '1')
+				const admin = new tool_diffusion()
+				admin.get_tool_label = () => null
+				const parent_admin = document.createElement('div')
+				const box = render_skip_publication_state_check(admin, parent_admin)
+				assert.ok(parent_admin.querySelector('.skip_publication_state_check_input'), 'box offered to a global admin')
+				assert.strictEqual(box.checked, false, 'starts unchecked')
+				assert.strictEqual(window.localStorage.getItem(LEGACY), null, 'legacy key purged')
+				box.checked = true
+				box.dispatchEvent(new Event('change'))
+				assert.strictEqual(admin.skip_publication_state_check, true, 'armed as the boolean true')
+				box.checked = false
+				box.dispatchEvent(new Event('change'))
+				assert.strictEqual(admin.skip_publication_state_check, false)
+			} finally {
+				page_globals.is_global_admin = original_admin
+				if (original_legacy===null) {
+					window.localStorage.removeItem(LEGACY)
+				} else {
+					window.localStorage.setItem(LEGACY, original_legacy)
+				}
+			}
 		})
 	})
 
