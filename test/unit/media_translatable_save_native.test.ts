@@ -411,6 +411,26 @@ describe('a translatable media key at the save doors', () => {
 		// S2 #2 — the entries[0] case: an English view removing the Spanish item
 		expect(await save(id, 'lg-eng', [{ action: 'remove', id: spa.id }])).toBe('request.invalid');
 		expect(await stored(id)).toEqual(before);
+		// positive control (64d3891fbc S3 #1/#3): English removes its OWN item
+		const eng = await itemOf(id, 'lg-eng');
+		expect(await save(id, 'lg-eng', [{ action: 'remove', id: eng.id }])).toBe('ok');
+		expect(await namesByLang(id)).toEqual({ 'lg-spa': ['spanish-1.pdf'] });
+
+		// S3 #2 — a legacy lg-nolan-tagged item belongs to no language lane: removable from any
+		const nolan = await mint();
+		await upload(nolan, 'lg-eng', 'seed.pdf');
+		await storeRaw(nolan, [
+			{ id: 3, lang: 'lg-nolan', lib_data: null, files_info: [], original_file_name: 'nolan.pdf' },
+			{
+				id: 4,
+				lang: 'lg-spa',
+				lib_data: null,
+				files_info: [],
+				original_file_name: 'spanish-4.pdf',
+			},
+		]);
+		expect(await save(nolan, 'lg-eng', [{ action: 'remove', id: 3 }])).toBe('ok');
+		expect(await namesByLang(nolan)).toEqual({ 'lg-spa': ['spanish-4.pdf'] });
 
 		// S2 #3 — a legacy key where Spanish and English SHARE id 5 (Spanish first)
 		const shared = await mint();

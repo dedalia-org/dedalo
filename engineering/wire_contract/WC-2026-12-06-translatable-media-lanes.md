@@ -156,3 +156,11 @@ shares one.
   a legacy shared-id key: English update + set_data ok, French refused, remove refused; leg B at
   the door). Mutants red x4 (remove unguarded, first-item ownership, remove judged as a value
   action, leg B door sites).
+
+## Addendum 2026-12-06 — review fold 64d3891fbc (S3 #1-#3)
+
+- A legacy `lg-nolan`-tagged item of an item-lane key belongs to no language lane: like an
+  untagged one it is removable from any lane (`foreignOwner`'s remove branch skips `NOLAN`).
+- The remove guard has its positive control: an lg-eng remove of the English item's own id
+  succeeds, the Spanish item kept. Mutants red: the `lang !== lane` clause dropped (own remove
+  refused), the `NOLAN` clause dropped (legacy item unremovable).

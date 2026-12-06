@@ -110,14 +110,15 @@ function storedLangsOf(items: readonly unknown[], id: unknown): (string | null)[
  *    PHP get_id_from_key) is tolerated as stored, never re-minted here; it is
  *    refused only when no lane-L item carries it (another language's, or none);
  *  - a REMOVE deletes every item carrying the id, so it is refused when ANY
- *    other language's item carries it; an untagged item stays removable.
+ *    other language's item carries it; an untagged or lg-nolan-tagged item (a
+ *    legacy shape: no language lane owns it) stays removable from any lane.
  */
 function foreignOwner(
 	langs: readonly (string | null)[],
 	lane: string,
 	remove: boolean,
 ): string | null {
-	if (remove) return langs.find((lang) => lang !== null && lang !== lane) ?? null;
+	if (remove) return langs.find((lang) => lang !== null && lang !== NOLAN && lang !== lane) ?? null;
 	if (langs.length === 0 || langs.includes(lane)) return null;
 	return langs[0] ?? 'no language';
 }
