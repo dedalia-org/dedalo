@@ -220,12 +220,25 @@ describe('RCX-077: the manifest walk is bounded — an agent cannot fill the wor
 	 * pages of the asked limit up to exactly the operator's entry ceiling, then the one
 	 * trailing empty page with `next: null` — is walked to its end; the same agent paging
 	 * ONE more empty page under a fresh cursor is refused. Pages are built lazily and never
-	 * held (the walk keeps nothing), so the operator's real ceiling is affordable here.
+	 * held (the walk keeps nothing). The ceilings are PINNED here (review bba2aec7c2
+	 * addendum S3 #2): the derivation is proved on values the test owns — an entry ceiling
+	 * that is not a multiple of the page limit, so the last full-or-partial page counts —
+	 * never on whatever the host's ../private/.env sets.
 	 */
 	test("the operator's bounds admit an honest agent at exactly its ceiling, and not one empty page more", async () => {
-		const bounds = mediaManifestBounds();
-		expect(bounds.maxEntries).toBe(config.ops.mediaManifestMaxEntries);
-		expect(bounds.maxChars).toBe(config.ops.mediaManifestMaxChars);
+		// the default reads the operator's keys (the wiring), whatever their values
+		expect(mediaManifestBounds()).toEqual(mediaManifestBounds(config.ops));
+		expect(mediaManifestBounds().maxEntries).toBe(config.ops.mediaManifestMaxEntries);
+		const PINNED = {
+			mediaManifestMaxEntries: 3 * MEDIA_MANIFEST_PAGE_LIMIT + 7,
+			mediaManifestMaxChars: 64 * 1024 * 1024,
+		};
+		const bounds = mediaManifestBounds(PINNED);
+		expect(bounds).toEqual({
+			maxEntries: PINNED.mediaManifestMaxEntries,
+			maxChars: PINNED.mediaManifestMaxChars,
+			maxPages: 5, // ⌈3007 / 1000⌉ + 1
+		});
 		const entry = { path: 'p', size: 1, sha256: SHA };
 		// the char ceiling does not bind first for this agent (else it would be the one tested)
 		expect(bounds.maxEntries * (entry.path.length + SHA.length)).toBeLessThanOrEqual(
@@ -250,13 +263,15 @@ describe('RCX-077: the manifest walk is bounded — an agent cannot fill the wor
 			};
 		};
 		const exact = honest(1);
-		await walkMediaManifest(exact.fetchPage, () => false, 'h');
+		await walkMediaManifest(exact.fetchPage, () => false, 'h', bounds);
 		expect(exact.asked()).toBe(fullPages + 1);
 		const oneMore = honest(2);
-		await expect(walkMediaManifest(oneMore.fetchPage, () => false, 'h')).rejects.toMatchObject({
+		await expect(
+			walkMediaManifest(oneMore.fetchPage, () => false, 'h', bounds),
+		).rejects.toMatchObject({
 			code: 'publication_host.failed',
 			message: expect.stringContaining('pages'),
 		});
 		expect(oneMore.asked()).toBe(fullPages + 2);
-	}, 60_000);
+	});
 });

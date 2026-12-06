@@ -1107,12 +1107,24 @@ export interface MediaManifestBounds {
 	readonly maxPages: number;
 }
 
-/** The operator's ceilings (DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_ENTRIES / _MAX_CHARS). */
-export function mediaManifestBounds(): MediaManifestBounds {
-	const maxEntries = config.ops.mediaManifestMaxEntries;
+/** The operator ceilings a walk's bounds derive from (the `config.ops` keys). */
+export interface MediaManifestCeilings {
+	readonly mediaManifestMaxEntries: number;
+	readonly mediaManifestMaxChars: number;
+}
+
+/**
+ * The operator's ceilings (DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_ENTRIES / _MAX_CHARS) as
+ * walk bounds. `ceilings` defaults to `config.ops`; a gate passes its own so it proves the
+ * derivation without reading the host's settings.
+ */
+export function mediaManifestBounds(
+	ceilings: MediaManifestCeilings = config.ops,
+): MediaManifestBounds {
+	const maxEntries = ceilings.mediaManifestMaxEntries;
 	return {
 		maxEntries,
-		maxChars: config.ops.mediaManifestMaxChars,
+		maxChars: ceilings.mediaManifestMaxChars,
 		maxPages: Math.ceil(maxEntries / MEDIA_MANIFEST_PAGE_LIMIT) + 1,
 	};
 }

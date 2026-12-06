@@ -49,3 +49,17 @@ No wire change.
   formula. An honest agent serving full pages up to exactly `maxEntries`, plus one trailing empty
   page with `next: null`, is walked to its end. One more empty page with a fresh cursor is refused.
   Mutants red: `maxPages` without the trailing page, and one page too loose.
+
+## Addendum 2026-12-06 — review fold bba2aec7c2 S3 (+ addendum S3 #2)
+
+No wire change (gates only).
+
+- **The probe itself is gated through the paged door**: `agentCopyHolding` (the production
+  `copyHolding`) against the mock agent with status `media.mode: 'copy'` and the endless paging
+  agent holding the path on page 2 → `'held'` after exactly 2 manifest requests. Mutant red:
+  probe.ts `manifestHolds` reading the whole manifest (`hostMediaManifest(name)…some()`).
+- **Operator-bounds leg pinned**: `mediaManifestBounds(ceilings = config.ops)` takes its ceilings
+  as a parameter; the outcome leg passes its own (3007 entries, i.e. 3 × 1000 + 7, so the last
+  page is partial; maxPages 5) and walks with those bounds explicitly. It no longer depends on the
+  host's `../private/.env`. The default still equals `config.ops` (the wiring is asserted).
+  Mutants red: no trailing page, one page too loose.

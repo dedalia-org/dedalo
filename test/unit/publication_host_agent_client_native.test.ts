@@ -48,6 +48,7 @@ import {
 	proveHostPairing,
 } from '../../src/core/publication_host/agent_client.ts';
 import { statusOutcomeFromError } from '../../src/core/publication_host/host_status.ts';
+import { agentCopyHolding } from '../../src/core/publication_host/probe.ts';
 import {
 	getHost,
 	loadRegistry,
@@ -1110,6 +1111,20 @@ describe('RCX-077: the media probe pages the manifest only until the path is fou
 		expect(error.message).toContain(`more than ${NARROW.maxPages} pages`);
 		// the walk is cut at the first page past the bound, nothing fetched beyond it
 		expect(manifestRequests().length).toBe(NARROW.maxPages + 1);
+	});
+
+	// review bba2aec7c2 S3: the PROBE itself (agentCopyHolding, the production `copyHolding`)
+	// asks through the paged door — red when probe.ts manifestHolds reads the whole manifest
+	// (`hostMediaManifest(name)`: an endless agent is walked to its bound → unknown).
+	test("the probe's copyHolding on a copy host: held after exactly two manifest pages", async () => {
+		const fp = mockFingerprint(INSTANCE, TOKEN_A);
+		mock.reply('GET', '/v1/status', {
+			status: 200,
+			body: { ...mockStatus(fp), media: { ...MOCK_PROBE, mode: 'copy', problems: [] } },
+		});
+		pagingAgent(null);
+		expect(await agentCopyHolding(hostRecord('museum_pub'), 'p2_1')).toBe('held');
+		expect(manifestRequests().length).toBe(2);
 	});
 });
 
