@@ -253,14 +253,6 @@ export const BRAND_DECLARATION_LINE =
 /** The modules that declare the brand, its carriers, its door and its judge. */
 const CARRIER_MODULE =
 	/(?:^|\/)(?:explicit_id_guard|import_execute|import_csv_execute|large_raise_confirm)(?:\.ts)?$/;
-/** The names that make an importing file a confirmation carrier. */
-const CARRIER_NAMES = new Set([
-	'LargeRaiseConfirmation',
-	'assertExplicitIdHeadroom',
-	'RecordAddress',
-	'CsvExecuteRequest',
-	'largeRaiseConfirmed',
-]);
 /** Casts to a carrier's confirmation TYPE without naming the brand (strings kept: `['key']`). */
 const CARRIER_TYPE_CAST: readonly [RegExp, string][] = [
 	[
@@ -272,23 +264,42 @@ const CARRIER_TYPE_CAST: readonly [RegExp, string][] = [
 		"an alias of a carrier's confirmation type",
 	],
 ];
-/** Casts that convert anything to anything — refused where a confirmation is carried. */
-const ESCAPE_CAST = /\bas\s+(?:never\b|any\b|unknown\s+as\b)/g;
+/**
+ * Casts that convert anything to anything — refused where a confirmation is carried:
+ * `as never` / `as any` / `as unknown as …`, and their angle-bracket twins `<never>x`,
+ * `<any>x`, `<unknown>x` (review fold 679979e65a S3 #6). An angle bracket after an
+ * identifier, `)`, `]` or `>` is a type argument (`Promise<never>(…)`), not a cast —
+ * except after a keyword that starts an expression (`return <any>x`).
+ */
+const ESCAPE_CAST = [
+	/\bas\s+(?:never\b|any\b|unknown\s+as\b)/g,
+	/(?:(?<![\w$)\]>]\s*)|(?<=\b(?:return|yield|await|typeof|void|throw|case|in|of)\s*))<\s*(?:never|any|unknown)\s*>/g,
+] as const;
 
-/** True when `codeWithStrings` imports a carrier name from a carrier module, or writes a confirmation key. */
-function carriesConfirmation(codeWithStrings: string, code: string): boolean {
+/**
+ * Every module specifier one source text names, in ANY spelling (review fold 679979e65a
+ * S3 #6: the named-import form alone was dodged by `import * as X`, a default import, a
+ * dynamic `import()`, a `require()` or an `export … from` re-export): the string after a
+ * `from`, inside `import(…)` / `require(…)`, or of a bare side-effect `import '…'`.
+ */
+function moduleSpecifiers(codeWithStrings: string): string[] {
+	const found: string[] = [];
 	for (const match of codeWithStrings.matchAll(
-		/\bimport\s+(?:type\s+)?\{([^}]*)\}\s*from\s*['"]([^'"]+)['"]/g,
+		/\bfrom\s*['"]([^'"]+)['"]|\b(?:import|require)\s*\(\s*['"]([^'"]+)['"]|\bimport\s*['"]([^'"]+)['"]/g,
 	)) {
-		if (!CARRIER_MODULE.test(match[2] ?? '')) continue;
-		const names = (match[1] ?? '').split(',').map((name) =>
-			name
-				.replace(/^\s*type\s+/, '')
-				.split(/\s+as\s+/)[0]
-				?.trim(),
-		);
-		if (names.some((name) => name !== undefined && CARRIER_NAMES.has(name))) return true;
+		found.push(match[1] ?? match[2] ?? match[3] ?? '');
 	}
+	return found;
+}
+
+/**
+ * True when `codeWithStrings` imports ANYTHING from a carrier module (whatever the
+ * spelling or the names — a namespace or default import reaches every carrier name), or
+ * `code` writes a confirmation key.
+ */
+function carriesConfirmation(codeWithStrings: string, code: string): boolean {
+	if (moduleSpecifiers(codeWithStrings).some((specifier) => CARRIER_MODULE.test(specifier)))
+		return true;
 	return new RegExp(CONFIRMATION_KEY.source).test(code);
 }
 
@@ -331,8 +342,10 @@ export function brandCastsIn(file: string, source: string): string[] {
 		for (const _ of codeWithStrings.matchAll(pattern)) found.push(`${file}: ${what}`);
 	}
 	if (carriesConfirmation(codeWithStrings, code)) {
-		for (const _ of code.matchAll(ESCAPE_CAST))
-			found.push(`${file}: an escape cast in a confirmation-carrying file`);
+		for (const pattern of ESCAPE_CAST) {
+			for (const _ of code.matchAll(pattern))
+				found.push(`${file}: an escape cast in a confirmation-carrying file`);
+		}
 	}
 	for (const key of code.matchAll(CONFIRMATION_KEY)) {
 		const value = expressionAt(code, (key.index ?? 0) + key[0].length);

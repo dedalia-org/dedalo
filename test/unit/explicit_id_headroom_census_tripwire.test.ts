@@ -336,6 +336,51 @@ export async function counterAllocated() {
 		expect(brandCastsIn('src/core/x.ts', elsewhere)).toEqual([]);
 	});
 
+	test('planted control: every import spelling makes a carrier; angle-bracket escapes count (fold 679979e65a S3 #6)', () => {
+		const escapeCast = 'const d = raw as never;';
+		const flagged = ['src/core/tools/x.ts: an escape cast in a confirmation-carrying file'];
+		const spellings = [
+			"import * as Exec from '../tools/import_execute.ts';",
+			"import execute from '../tools/import_execute.ts';",
+			"import { assertExplicitIdHeadroom as headroom } from '../db/explicit_id_guard.ts';",
+			"import type { RecordAddress as Address } from '../tools/import_execute.ts';",
+			"const exec = await import('../tools/import_execute.ts');",
+			"const exec = require('../tools/import_csv_execute');",
+			"export * from '../tools/large_raise_confirm.ts';",
+			"export { assertExplicitIdHeadroom } from '../db/explicit_id_guard.ts';",
+			"import '../tools/import_execute.ts';",
+		];
+		for (const spelling of spellings) {
+			expect(brandCastsIn('src/core/tools/x.ts', `${spelling}\n${escapeCast}`), spelling).toEqual(
+				flagged,
+			);
+		}
+		// the angle-bracket escapes, in a carrier
+		const carrier = `${spellings[0]}\n`;
+		for (const cast of [
+			'const a = <never>raw;',
+			'const b = < any >raw;',
+			'f(<unknown>raw);',
+			'return <any>raw;',
+		]) {
+			expect(brandCastsIn('src/core/tools/x.ts', carrier + cast), cast).toEqual(flagged);
+		}
+		// controls: a type ARGUMENT is not a cast; a non-carrier module is not a carrier
+		for (const generic of [
+			'const p = new Promise<never>(() => {});',
+			'const m: Map<string, any> = new Map<string, any>();',
+			'type F = Array<unknown>;',
+		]) {
+			expect(brandCastsIn('src/core/tools/x.ts', carrier + generic), generic).toEqual([]);
+		}
+		expect(
+			brandCastsIn(
+				'src/core/x.ts',
+				"import * as other from './import_executer.ts';\nconst x = await import('./executor.ts');\nconst d = raw as never;",
+			),
+		).toEqual([]);
+	});
+
 	test('planted control: the declaration file may hold its ONE declaration line, no other alias (fold e59b288c98 #2)', () => {
 		const real = readFileSync(join(ROOT, BRAND_DECLARATION), 'utf8');
 		expect(brandCastsIn(BRAND_DECLARATION, real)).toEqual([]);

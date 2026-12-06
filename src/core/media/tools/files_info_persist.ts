@@ -15,10 +15,14 @@
  * second item. The private `writeItems` has exactly one caller, the transform
  * (write_obligations_tripwire leg B4).
  *
- * This is a METADATA refresh (files_info reflects the filesystem, not user data),
- * so it uses the per-key jsonb write (updateMatrixKeyData) WITHOUT a Time Machine
- * entry — PHP re-derives files_info by scanning on every read/save, so the stored
- * copy is a cache, not authoritative history. The live-scanned value the tools
+ * A REFRESH (`persistScannedFilesInfo`, the reconcile: files_info reflects the
+ * filesystem, not user data) uses the per-key jsonb write (`writeItems`) WITHOUT a
+ * Time Machine entry or the save obligations — PHP re-derives files_info by scanning
+ * on every read/save, so the stored copy is a cache, not authoritative history.
+ * An UPLOAD (`persistUploadedMedia`, `options.audit`) is a user edit (owner ruling
+ * 2026-12-06): it writes the save path's Time Machine history (the run's undo-log
+ * pair inside a run) and goes through the record chokepoint (`writeAuditedItems` →
+ * persistRecordKeys: modified stamps, save event, observers). The live-scanned value the tools
  * already return to the client is unchanged; this only keeps the stored cache in
  * step. `persistScannedFilesInfo` never creates items — a component with no
  * stored media item is left untouched (nothing to refresh). Minting one is the
@@ -63,6 +67,7 @@ import {
 	finishSaveHistory,
 	type SaveHistory,
 } from '../../section/record/bulk_capture.ts';
+import { persistRecordKeys } from '../../section_record/record_write.ts';
 import { type DdDate, ddDateFromMtime, type FileInfoEntry } from '../files_info.ts';
 import {
 	applyProvenanceRepair,
@@ -265,7 +270,10 @@ export async function transformStoredMediaItems(
 			// "the transform wrote what was already stored" is a noop (key order ignored)
 			if (canonicalEquals(decision.write, locked)) return { action: 'noop', affected: 0 };
 			const history = await beginMediaHistory(table, target, options.audit);
-			const affected = await writeItems(table, target, decision.write);
+			const affected =
+				options.audit === undefined
+					? await writeItems(table, target, decision.write)
+					: await writeAuditedItems(table, target, decision.write, options.audit);
 			if (affected === 0) return { action: 'missing', affected: 0 };
 			if (history !== null) await finishSaveHistory(history, { saveTm: true, now: new Date() });
 			await runPostWriteHook(options, decision.write);
@@ -558,6 +566,31 @@ function withProvenance(
 }
 
 /** The one media-key write: `media -> <componentTipo>` = items. */
+/**
+ * THE AUDITED media write (owner ruling 2026-12-06): an upload is a user edit, so it
+ * carries EVERY save obligation, not only its Time Machine row — it is written
+ * through the record chokepoint (`persistRecordKeys`): the dd197/dd201 modified
+ * stamps in the SAME UPDATE, then afterRecordWrite (save event, security reaction,
+ * RAG enqueue, the observed before/after read under the row lock this transform
+ * already holds). Inside the transform's transaction, so a failed obligation rolls
+ * the media key back with it. The unaudited refreshes stay on `writeItems` (a cache).
+ */
+async function writeAuditedItems(
+	table: string,
+	target: { sectionTipo: string; sectionId: number; componentTipo: string },
+	items: readonly StoredMediaItem[],
+	audit: MediaWriteAudit,
+): Promise<number> {
+	const now = new Date();
+	await persistRecordKeys(
+		{ table, sectionTipo: target.sectionTipo, sectionId: target.sectionId },
+		[{ column: MEDIA_COLUMN, key: target.componentTipo, value: items }],
+		{ userId: audit.userId, now },
+		{ actor: audit.userId, now },
+	);
+	return 1; // persistRecordKeys throws when no row was written (resource.conflict)
+}
+
 async function writeItems(
 	table: string,
 	target: { sectionTipo: string; sectionId: number; componentTipo: string },

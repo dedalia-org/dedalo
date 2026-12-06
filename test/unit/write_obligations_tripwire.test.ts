@@ -630,7 +630,7 @@ const EXCLUSIVE: readonly { target: string; allowed: readonly string[]; why: str
 	{
 		target: U.writeItems,
 		allowed: [U.transformStoredMediaItems],
-		why: 'files_info has ONE writer, reached only through the locked transform (TOOLS-5): a second caller writes over an unlocked snapshot.',
+		why: 'the unaudited files_info refresh has ONE writer, reached only through the locked transform (TOOLS-5): a second caller writes over an unlocked snapshot. An audited upload takes the transform’s other branch (persistRecordKeys — the chokepoint obligations).',
 	},
 	{
 		target: U.recomputeMirrorAndHop,

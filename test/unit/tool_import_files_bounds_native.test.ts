@@ -581,10 +581,13 @@ describe('RCX-146: an import_files batch is ONE dd800 run — minted once, on ev
 	);
 
 	test(
-		'a media-only import into an EXISTING record mints no run: bulk_process_id null, no dd800 left',
+		'a media-only import into an EXISTING record whose ingest FAILS mints no run: bulk_process_id null, no dd800 left',
 		async () => {
-			// review fold d8173b887b #4: the existing record is not created and the media
-			// persist has no Time Machine row — a run here would be an EMPTY Processes entry
+			// review fold d8173b887b #4, restated by 679979e65a S3 #7: the existing record is
+			// not created and the ingest FAILS (nothing staged), so NOTHING is written and the
+			// lazy run is never asked — a run here would be an EMPTY Processes entry. A
+			// SUCCESSFUL media-only import does mint one: since the owner ruling 2026-12-06
+			// the media write-back is an audited edit in the run (the REAL staged leg below).
 			const existing = await mint([{ value: `${RUN}_existing.jpg`, lang: 'lg-nolan' }]);
 			const bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
 			const floor = await currentCounterFloor(bulkTable, 'dd800');
@@ -600,10 +603,12 @@ describe('RCX-146: an import_files batch is ONE dd800 run — minted once, on ev
 	);
 
 	test(
-		'a re-import into an EXISTING record whose target_filename is filled mints no run',
+		'a re-import into an EXISTING record whose target_filename is filled and whose ingest FAILS mints no run',
 		async () => {
 			// review fold ba5db4eb54..cc70e0e665 #4: the role found the component filled only
-			// AFTER minting the lazy run — an EMPTY dd800 behind a write that never happened
+			// AFTER minting the lazy run — an EMPTY dd800 behind a write that never happened.
+			// The ingest FAILS here (nothing staged), so the role skip is the only write
+			// decision left; a successful ingest would mint the run for its media write-back.
 			const stored = `${RUN}_kept.jpg`;
 			const existing = await mint([{ value: stored, lang: 'lg-nolan' }]);
 			const bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
@@ -797,6 +802,57 @@ describe('RCX-146: an import_files batch is ONE dd800 run — minted once, on ev
 				}
 			} finally {
 				sweepMedia(keyDir, matched);
+			}
+		},
+		SLOW,
+	);
+
+	test(
+		'a SUCCESSFUL media-only import into an EXISTING record mints ONE run: its media row carries it, the revert restores the key and keeps the record',
+		async () => {
+			// review fold 679979e65a S3 #7/#9: no record is born and no role writes — the media
+			// write-back is the batch's ONLY write, and (owner ruling 2026-12-06) an audited
+			// edit in the run: exactly one dd800, asked lazily after the ingest succeeded
+			const existing = await mint([{ value: `${RUN}_media_only.jpg`, lang: 'lg-nolan' }]);
+			const name = `${existing}-media.jpg`;
+			const keyDir = `${RUN}_media_only`;
+			await stageJpeg(keyDir, name, ['-size', '16x16', 'xc:blue']);
+			const bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
+			const counterFloor = await currentCounterFloor(bulkTable, 'dd800');
+			const floor = await tmFloor();
+			const importFiles = await action('import_files');
+			try {
+				const res = await importFiles.handler(
+					ctx({
+						section_tipo: SECTION,
+						tipo: MEDIA,
+						key_dir: keyDir,
+						tool_config: {
+							import_mode: 'section_resource',
+							import_file_name_mode: 'enumerate',
+							ddo_map: [{ role: 'target_component', tipo: MEDIA, section_tipo: SECTION }],
+						},
+						files_data: [{ name, tmp_name: name, extension: 'jpg' }],
+					}),
+				);
+				const report = res.data as ImportReport;
+				if (report.bulk_process_id !== null) runs.push(report.bulk_process_id);
+				expect(report.errors, JSON.stringify(report.errors)).toEqual([]);
+				const run = mustGet(report.bulk_process_id, 'a successful media-only import mints a run');
+				expect(await currentCounterFloor(bulkTable, 'dd800'), 'exactly ONE dd800').toBe(
+					counterFloor + 1,
+				);
+				const stored = await readMatrixRecord(TABLE, SECTION, existing);
+				expect(JSON.stringify(stored?.columns.media ?? {})).toContain(`"${MEDIA}"`); // FLOOR
+				expect(await mediaRunsSince(existing, floor), 'the media row').toEqual([run]);
+				await revert(run);
+				const after = await readMatrixRecord(TABLE, SECTION, existing);
+				expect(after, 'the existing record stays alive').not.toBeNull();
+				// the media key is back to its prior state: absent
+				expect(JSON.stringify(after?.columns.media ?? {})).not.toContain(`"${MEDIA}"`);
+				expect(JSON.stringify(after)).toContain(`${RUN}_media_only.jpg`);
+			} finally {
+				sweepMedia(keyDir, [existing]);
 			}
 		},
 		SLOW,

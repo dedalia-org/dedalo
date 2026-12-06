@@ -2394,6 +2394,34 @@ describe('attachments: the archive PDF and its cover', () => {
 			expect(pdf.length, JSON.stringify(report.attachments)).toBe(1);
 			expect(image.length, JSON.stringify(report.attachments)).toBe(1);
 			expect(existsSync(resolve(stagedDir, `${RUN}.pdf`))).toBe(false);
+			// The attachment write-backs JOIN THE RUN (owner ruling 2026-12-06,
+			// review fold 679979e65a S2 #2): each media key's visible Time Machine row
+			// carries the import's run…
+			expect(report.bulk_process_id).not.toBeNull();
+			for (const tipo of ['test85', 'test99']) {
+				const rows = (await sql.unsafe(
+					`SELECT bulk_process_id FROM matrix_time_machine
+					  WHERE section_tipo = 'test3' AND section_id = $1 AND tipo = $2 AND tm_role IS NULL`,
+					[id, tipo],
+				)) as { bulk_process_id: number | null }[];
+				expect(
+					rows.map((row) => row.bulk_process_id),
+					`${tipo} media row`,
+				).toEqual([report.bulk_process_id]);
+			}
+			// …so reverting the run REMOVES the record it bore with its media (an
+			// unattributed media value would keep it: created_record_kept).
+			const response = await toolTimeMachineBulkRevert({
+				principal: await resolvePrincipal(-1),
+				userId: -1,
+				options: { bulk_process_id: report.bulk_process_id },
+				background: false,
+			} as never);
+			expect(response.ok, JSON.stringify(response)).toBe(true);
+			const reverted = response.data as { bulk_process_id: number; skipped: unknown[] };
+			runs.push(reverted.bulk_process_id);
+			expect(reverted.skipped).toEqual([]);
+			expect(await recordsWithKey(key('PDF'))).toEqual([]);
 		},
 	);
 

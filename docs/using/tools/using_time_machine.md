@@ -71,6 +71,9 @@ When it finishes, a summary lists how many fields (or field groups, such as a fi
 !!! tip "Compare before you restore"
     Always check the preview against the **Now** pane before pressing **Apply and save** — a restore puts back the selected entry's lane — one language of a text field (the other languages stay), or a field without languages whole, with its frames — it does not merge that lane with its current value.
 
+!!! warning "Translatable media fields: every language comes back"
+    For an image, document, audio or video field that has a file per language, a restore currently returns every language's files as they stood at that entry, so a file added later in another language is removed from the record (the file stays on disk). This is a known limitation, to be fixed.
+
 !!! warning "Restoring overwrites the current value"
     **Apply and save** and **Revert the bulk process** overwrite live data. Both are reversible (each restore is itself logged as new history). **Apply and save** replaces the restored language (or the whole field, for a field without languages) and its frames as they stood at that entry; a batch revert skips, and reports, every field edited after the run. Reverting a batch and applying a component restore both need write permission on the record; reverting a batch needs an administrator role, and reverting a field with a dataframe also needs write permission on the dataframe.
 

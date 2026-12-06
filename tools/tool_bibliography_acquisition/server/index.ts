@@ -46,7 +46,7 @@ import {
 	planAbstractLangs,
 } from './lib/domain/abstract_langs.ts';
 import { claimPublicationCode, claimSeriesName } from './lib/domain/publication_claim.ts';
-import { bibliographyTargets as T } from './lib/domain/targets.ts';
+import { bibliographyHarvestDeps, bibliographyTargets as T } from './lib/domain/targets.ts';
 import { parseDcDate, splitAuthorName } from './lib/extraction/parser-utils.ts';
 import { ojsOaiAdapter } from './lib/sources/ojs_oai/adapter.ts';
 import type { RawSource } from './lib/sources/types.ts';
@@ -781,13 +781,16 @@ async function importDocumentForPublication(
 		};
 	}
 
-	const pdfResponse = await harvestFetch({
-		url: pdfUrl,
-		hosts: 'public',
-		requireHttps: true,
-		expectContentType: ['application/pdf'],
-		maxBytes: 50 * 1024 * 1024,
-	});
+	const pdfResponse = await harvestFetch(
+		{
+			url: pdfUrl,
+			hosts: 'public',
+			requireHttps: true,
+			expectContentType: ['application/pdf'],
+			maxBytes: 50 * 1024 * 1024,
+		},
+		bibliographyHarvestDeps(),
+	);
 	if (!pdfResponse.ok) {
 		return {
 			documentImported: false,

@@ -373,8 +373,9 @@ async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 					// an existing file is never re-encoded; image thumb always; envelope
 					// create-or-fix); then the LOCKED TRANSFORM re-scans the items as they
 					// stand under the row lock and writes them (files_info_persist.ts — the
-					// one media-key writer; per-key jsonb, NO Time Machine entry — files_info
-					// is a filesystem cache).
+					// media-key writer's unaudited REFRESH branch; per-key jsonb, NO Time
+					// Machine entry — a refresh is a filesystem cache, unlike an upload,
+					// which is an audited user edit, owner ruling 2026-12-06).
 					//
 					// NAMED EXEMPTION from the undo log (decision D4, WC
 					// bulk-revert-undo-log, addendum WC-2026-09-30-media-key-locked-transform):

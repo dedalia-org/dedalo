@@ -1109,9 +1109,12 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	 * FIRST write (bulk_run_registry.ts withRunMintedOnFirstWrite): a batch whose
 	 * every file is skipped leaves no empty dd800 behind. `runId()` mints on the
 	 * first call and must be asked OUTSIDE any transaction — so each write site
-	 * asks it before its own transaction opens. The media files_info persist is
-	 * a metadata cache with no Time Machine row (files_info_persist.ts) and is not
-	 * part of the run.
+	 * asks it before its own transaction opens. The media write-back IS part of
+	 * the run (owner ruling 2026-12-06): an upload is an audited user edit —
+	 * persistUploadedMedia writes the save path's Time Machine row and the record
+	 * chokepoint's obligations (files_info_persist.ts) — and asks `runId` only
+	 * AFTER a successful ingest, so a successful media-only import into an
+	 * existing record mints a run, and a failed ingest mints none.
 	 */
 	let firstWriteRun: FirstWriteRun | null = null;
 	const runId = async (): Promise<number | null> =>
@@ -1294,9 +1297,10 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			// must be): a refused id leaves no empty dd800 behind. The check inside
 			// the create's transaction below stays the authoritative one.
 			await assertHeadroom();
-			// AN EXISTING RECORD IS NOT CREATED, so it mints no run (review fold d8173b887b
-			// #4: a media-only import into existing records answered an EMPTY dd800 — the
-			// media persist has no Time Machine row). Asked unlocked, before the mint (which
+			// AN EXISTING RECORD IS NOT CREATED, so its CREATE mints no run (review fold
+			// d8173b887b #4: an existing record's create is no write). Its media write-back
+			// asks the lazy run itself, after a successful ingest (owner ruling 2026-12-06:
+			// the upload is an audited edit in the run). Asked unlocked, before the mint (which
 			// must be outside any transaction); the create's own answer below stays the
 			// authority: a record SEEN here that vanished before the create and is BORN by it
 			// (no run was minted for it) is refused, rolled back — never a birth outside the

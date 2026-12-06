@@ -62,8 +62,9 @@
     (`resource.conflict`, rolled back).
   - `setComponentsData` takes the run as a function and asks it only right before a save that
     will happen, so a map whose roles write nothing mints none.
-  - Leg: a media-only import into an existing record gives `bulk_process_id: null` and leaves the
-    dd800 counter unchanged.
+  - Leg: a media-only import into an existing record WHOSE INGEST FAILS gives
+    `bulk_process_id: null` and leaves the dd800 counter unchanged. (Since the owner ruling
+    2026-12-06 a SUCCESSFUL one mints a run — addendum "review fold 971966b7b9..679979e65a".)
 - **Mutants red:**
   - Runtime legs:
     - `bulkProcessId` dropped at the named create and the default create
@@ -159,3 +160,50 @@ No wire change. The response shape `{summary, errors, imported, bulk_process_id}
   the history never finished (media gate); `tool_import_files` ingest run null (crop,
   multi-match) and eager `await runId()` (the two no-empty-run legs); numisdata ingest run null
   ((f)).
+
+
+## Addendum 2026-12-06 — review fold 971966b7b9..679979e65a (S2 #1/#2, S3 #3–#10)
+
+- **An audited upload carries EVERY save obligation (S2 #1).** The locked transform's audited
+  branch (`writeAuditedItems`, files_info_persist.ts) writes through the record chokepoint
+  `persistRecordKeys`: the media key and the dd197 (modified by) / dd201 (modified date) stamps in
+  ONE UPDATE, then `afterRecordWrite` — the save event, the observed keys read before/after under
+  the row lock, the observer ledger enqueue, RAG `'index'` (the ingest event also indexes; the
+  queue dedups, so the second request is harmless). Unaudited refreshes (scan, reconcile, the AV
+  transcode's end re-scan, `persistScannedFilesInfo`) keep `writeItems`: caches, no TM row, no
+  obligations — the write_obligations_tripwire / matrix_writer_closure / lossless-writeback
+  exemptions name that narrowed ground. Gate `media_upload_tm_row_native`: on a test3 record
+  with no observer (an observer's own save would re-stamp and mask the upload's), dd197 = the
+  uploader and dd201 = today; on zzmup, the save event fired for the section and a same-record
+  `refresh_data` observer of the media component emptied its target after the drain. Mutants
+  red: the audited branch through `writeItems` (stamp + event/observer legs); the stamp's user
+  wrong; the stamp's date the epoch. The event and the observer are inseparable from the
+  chokepoint (one call), so no mutant drops one alone.
+- **Zotero and bibliography write-backs are gated (S2 #2).** `tool_import_zotero_native` (archive
+  PDF leg, needs gs): the test85/test99 visible TM rows carry `report.bulk_process_id`; the run's
+  revert has `skipped: []` and removes the born record. `tool_bibliography_acquisition` gains a
+  harvest seam (`BibliographySeam.harvest`, `bibliographyHarvestDeps()` — the numisdata twin);
+  the commit gate's new leg commits a publication with an OJS-shaped `pdfUrl` served by a
+  scripted `hop` (no socket) and asserts the zzbqa14 visible row carries the run, `skipped: []`,
+  the publication removed. Mutants red: zotero attachment run null; bibliography ingest run null.
+- **A successful media-only import MINTS A RUN (S3 #7/#9).** Outcome stated: since the ruling, a
+  media-only import into an existing record whose ingest SUCCEEDS writes one audited media row in
+  a run — exactly one dd800, `bulk_process_id` non-null; the revert restores the media key to its
+  prior state (absent) and the record stays alive. `bulk_process_id` is null only when nothing is
+  written (a failed ingest, every file skipped). The two older "mints no run" legs are renamed to
+  say they cover a FAILED ingest. Mutant red: the import's media write-back run null.
+- **Stale premises rewritten (S3 #3/#8):** the import_files RUN header and existence-check
+  comment, the files_info_persist header, tool_update_cache's writer comment.
+- **Open — translatable media lose other languages' items (S3 #10, owner ruling 2026-12-06):**
+  the media models are ONE unsliced lane (`isLangSlicedModel`: a model with a `resolveData` is
+  never sliced), so a Time Machine restore AND a component save overwrite the WHOLE media key
+  across every language. On test3205, upload eng-1, spa-1, eng-2, then restore eng-1: the key
+  becomes [eng-1] and spa-1 is DROPPED from the record (its files stay on disk). This is DATA
+  LOSS and PRE-EXISTING (the component save does the same; the upload's TM row did not introduce
+  it). The fix is per-language item lanes through history, restore and component save
+  (`main_lanes` / `lane_state` / restore, the `beginMediaHistory` sliced branch); it is owned by
+  W11 and lands before the RC. Gate `media_upload_tm_row_native` holds the leg "known gap:
+  restore drops other-language media items" asserting today's drop — never the contract; the
+  fix flips it.
+- **Gate content (S3 #4/#5):** the TM preview leg asserts the row's content (its own file name,
+  not the other upload's); `apply_value` touches no file (size/mtime/sha256 snapshot unchanged).

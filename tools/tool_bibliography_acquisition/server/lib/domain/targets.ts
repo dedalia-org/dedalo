@@ -13,6 +13,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { DedaloError } from '../../../../../src/core/errors/dedalo_error.ts';
+import type { HarvestDeps } from '../../../../../src/core/harvest/harvest.ts';
 import { getTldFromTipo } from '../../../../../src/core/ontology/tld.ts';
 
 export interface BibliographyTargets {
@@ -79,9 +80,14 @@ export const BIBLIOGRAPHY_ACQUISITION_TARGETS: BibliographyTargets = Object.free
 	seriesName: 'rsc214',
 });
 
-/** What a gate rebinds: the targets. */
+/**
+ * What a gate rebinds: the targets, and the harvesting door's scripted site
+ * (HarvestDeps — its `hop` answers instead of a socket, so the post-commit PDF
+ * write-back runs offline). The twin of tool_numisdata_acquisition's seam.
+ */
 export interface BibliographySeam {
 	readonly targets: BibliographyTargets;
+	readonly harvest?: HarvestDeps;
 }
 
 /**
@@ -95,6 +101,11 @@ const bibliographySeam = new AsyncLocalStorage<BibliographySeam>();
 /** The targets in force: a gate's rebinding inside its scope, else production. */
 export function bibliographyTargets(): BibliographyTargets {
 	return bibliographySeam.getStore()?.targets ?? BIBLIOGRAPHY_ACQUISITION_TARGETS;
+}
+
+/** The harvesting door's deps in force (a gate's scripted site), else the real transport. */
+export function bibliographyHarvestDeps(): HarvestDeps | undefined {
+	return bibliographySeam.getStore()?.harvest;
 }
 
 /**

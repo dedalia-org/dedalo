@@ -159,3 +159,24 @@ No wire change.
 - **Honest limit (narrowed):** an escape cast made in a file that neither imports a carrier nor
   writes a confirmation key, handed on to a carrier through an untyped value, type-checks and is
   not seen.
+
+## Addendum 2026-12-06 — review fold 679979e65a (S3 #6)
+
+No wire change.
+
+- **Carrier detection reads every import spelling.** A file carries a confirmation when it names
+  a carrier MODULE (`explicit_id_guard`, `import_execute`, `import_csv_execute`,
+  `large_raise_confirm`) in ANY module specifier — named or aliased (`{ X as Y }`), namespace
+  (`import * as X`), default, dynamic `import()`, `require()`, `export … from` re-export,
+  side-effect `import '…'` — whatever names it takes (a namespace or default import reaches
+  every carrier name), or writes a confirmation key. The named-import-only form was dodged by an
+  alias or a namespace import.
+- **Angle-bracket escapes count:** `<never>x`, `<any>x`, `<unknown>x` next to the `as` forms. An
+  angle bracket after an identifier, `)`, `]` or `>` is a type argument (`Promise<never>(…)`),
+  not a cast, unless an expression keyword precedes it (`return <any>x`).
+- **Planted controls:** each spelling, each angle form; type arguments and non-carrier modules
+  (`import_executer.ts`, `executor.ts`) are not findings. The engine holds none.
+- **Mutants red ×2:** detection back to the `from` form only; angle-bracket escapes dropped.
+- **Honest limit (narrowed):** a file importing a BARREL that re-exports a carrier is not a
+  carrier (the barrel itself is); an escape cast there, handed on through an untyped value,
+  type-checks and is not seen.

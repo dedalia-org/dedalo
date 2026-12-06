@@ -23,12 +23,26 @@
  * runs; the shipped targets themselves name `dd` tipos only as the two
  * match-only LOCATOR sections.
  *
- * No network: the publication carries no landing page / PDF URL, so no
- * adapter or harvest hop runs. Situation, dd800 runs, TM and activity rows are
- * swept after, residue asserted 0.
+ * THE DOCUMENT WRITE-BACK JOINS THE RUN (owner ruling 2026-12-06, review fold
+ * 679979e65a S2 #2): a publication with an OJS-shaped `pdfUrl` reaches
+ * importDocumentForPublication — the PDF arrives through the harvesting door's
+ * scripted `hop` (the seam's `harvest`, no socket) — and the document key's
+ * visible Time Machine row carries the commit's run, so the revert REMOVES the
+ * publication with skipped empty. Red with the ingest's run dropped.
+ *
+ * No network: the other publications carry no landing page / PDF URL, and the
+ * one that does is served by the scripted hop. Situation, dd800 runs, TM and
+ * activity rows, and the document's files in the suite media root are swept
+ * after, residue asserted 0.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { readFileSync, rmSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { config } from '../../src/config/config.ts';
+import type { HarvestDeps } from '../../src/core/harvest/harvest.ts';
+import { ghostscriptAvailable } from '../../src/core/media/engine/ghostscript.ts';
+import type { PinnedHopRequest, PinnedHopResponse } from '../../src/core/security/ssrf_guard.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
@@ -162,6 +176,30 @@ interface PublicationResult {
 	series_error: unknown;
 	author_section_ids: number[];
 	author_errors: unknown[];
+	document_imported: boolean;
+	document_error: unknown;
+}
+
+const PDF_URL = 'https://journal.zz.example/index.php/zzj/article/download/1/2';
+const PDF_BYTES = new Uint8Array(
+	readFileSync(resolve(import.meta.dir, '../../src/core/test_data/media_kit/pdf.pdf')),
+);
+const HAVE_GS = ghostscriptAvailable();
+
+/** A scripted journal site through the harvesting door's own `hop` seam (no socket). */
+function scriptedJournal(): HarvestDeps {
+	const hop = async (request: PinnedHopRequest): Promise<PinnedHopResponse> => {
+		const found = request.url.toString() === PDF_URL;
+		return {
+			status: found ? 200 : 404,
+			headers: new Headers(found ? { 'content-type': 'application/pdf' } : {}),
+			location: null,
+			bytes: found ? PDF_BYTES : new Uint8Array(0),
+			truncated: false,
+			bodySkipped: false,
+		};
+	};
+	return { hop, sleep: async () => {}, setTimer: () => {} };
 }
 
 async function commit(publications: Record<string, unknown>[]): Promise<{
@@ -171,8 +209,9 @@ async function commit(publications: Record<string, unknown>[]): Promise<{
 	const action = tool.apiActions?.commit_publications as {
 		handler: (context: ToolActionContext) => Promise<unknown>;
 	};
-	const response = (await withBibliographySeamForTests({ targets: TARGETS }, async () =>
-		action.handler(await contextFor({ publications })),
+	const response = (await withBibliographySeamForTests(
+		{ targets: TARGETS, harvest: scriptedJournal() },
+		async () => action.handler(await contextFor({ publications })),
 	)) as { ok: boolean; data: { results: PublicationResult[]; bulk_process_id: number | null } };
 	expect(response.ok, JSON.stringify(response)).toBe(true);
 	if (response.data.bulk_process_id !== null) bulkProcessIds.push(response.data.bulk_process_id);
@@ -229,6 +268,15 @@ describe.if(DB_READY)('tool_bibliography_acquisition — the commit is ONE rever
 			await sweepRecordActivityRows(sectionTipo, ids);
 			expect(await countActivityRows(sectionTipo)).toBe(0);
 			expect(await countRecordActivityRows(sectionTipo, ids)).toBe(0);
+		}
+		// the document's files (suite media root; every quality, deleted copies too)
+		const mediaRoot = config.media.rootPath;
+		expect(mediaRoot, 'the suite media root is armed').not.toBeNull();
+		for (const path of new Bun.Glob(`**/${T.document}_${T.publication}_*`).scanSync({
+			cwd: mediaRoot as string,
+			absolute: true,
+		})) {
+			rmSync(path, { force: true });
 		}
 		expect(await dropSituation(SITUATION)).toBe(0);
 		expect(await residueOf(SITUATION)).toBe(0);
@@ -300,6 +348,43 @@ describe.if(DB_READY)('tool_bibliography_acquisition — the commit is ONE rever
 			);
 		}
 	}, 120000);
+
+	test.if(HAVE_GS)(
+		'the PDF write-back joins the run: its TM row carries it, the revert removes the publication',
+		async () => {
+			const { results, bulk_process_id: run } = await commit([
+				{
+					publicationIdentifier: 'oai:zz.example:article/3',
+					title: 'Zz document publication',
+					pdfUrl: PDF_URL,
+				},
+			]);
+			const [result] = results;
+			expect(result?.error).toBeNull();
+			expect(result?.document_error, JSON.stringify(result?.document_error)).toBeNull();
+			expect(result?.document_imported).toBe(true); // FLOOR: the ingest ran
+			expect(run).toBeGreaterThan(0);
+			const id = result?.section_id as number;
+			made[T.publication] = [...(made[T.publication] ?? []), id];
+			const rows = (await sql.unsafe(
+				`SELECT bulk_process_id FROM matrix_time_machine
+				  WHERE section_tipo = $1 AND section_id = $2 AND tipo = $3 AND tm_role IS NULL`,
+				[T.publication, id, T.document],
+			)) as { bulk_process_id: number | null }[];
+			expect(
+				rows.map((row) => (row.bulk_process_id === null ? null : Number(row.bulk_process_id))),
+				'the document key has ONE visible row, in the run',
+			).toEqual([run]);
+
+			const response = await toolTimeMachineBulkRevert(await contextFor({ bulk_process_id: run }));
+			expect(response.ok, JSON.stringify(response)).toBe(true);
+			const reverted = response.data as { bulk_process_id: number; skipped: unknown[] };
+			bulkProcessIds.push(Number(reverted.bulk_process_id));
+			expect(reverted.skipped).toEqual([]);
+			expect(await exists(T.publication, id), 'the born publication is removed').toBe(false);
+		},
+		120000,
+	);
 
 	test('a re-commit of the same publication writes nothing and mints NO run (W5 review #13)', async () => {
 		const runsBefore = await bulkRunCount();
