@@ -13,7 +13,8 @@
  *
  *   user   — the id is user input: the declaration MUST ask the headroom before the call
  *            (checked on source), and its outcome gate is named: it must exist AND name
- *            the `door:` string the declaration asks under (the refusal names it).
+ *            the `door:` string the declaration asks under — `<door>: section_id` inside
+ *            an `expect(…)` assertion, comments blanked (the refusal names it).
  *
  * Calls are seen bare, as members (`ns.createSectionRecord(`, a namespace import) and
  * through `as` aliases. THE CONFIRMATION: every value written under a
@@ -35,9 +36,11 @@ import { resolve } from 'node:path';
 import {
 	confirmationWrites,
 	confirmationWritesIn,
+	doorAssertedIn,
 	explicitIdCorpus,
 	explicitIdCreateSites,
 	explicitIdSitesIn,
+	JUDGED_FIELD_READS,
 } from '../helpers/explicit_id_create_census.ts';
 import { WRITE_PATH_CORPUS_FLOOR } from '../helpers/write_path_corpus.ts';
 
@@ -178,7 +181,10 @@ describe('explicit-id create census (RCX-079)', () => {
 			expect(site.doors.length, `${site.caller} asks under no door string`).toBeGreaterThan(0);
 			const gate = readFileSync(resolve(ROOT, row.gate), 'utf8');
 			for (const door of site.doors) {
-				expect(gate.includes(door), `${row.gate} never names the door '${door}'`).toBe(true);
+				expect(
+					doorAssertedIn(gate, door),
+					`${row.gate} never asserts '${door}: section_id' in an expect`,
+				).toBe(true);
 			}
 		}
 	});
@@ -188,6 +194,21 @@ describe('explicit-id create census (RCX-079)', () => {
 		// the three doors' confirmations are found (anti-vacuity)
 		expect(writes.length).toBeGreaterThanOrEqual(5);
 		expect(writes.filter((write) => write.refusal !== null)).toEqual([]);
+	});
+
+	test('every accepted judged-field read names its stamping site, itself a judged write', () => {
+		const judged = new Set(
+			confirmationWrites()
+				.filter((write) => write.refusal === null)
+				.map((write) => write.caller),
+		);
+		expect(Object.keys(JUDGED_FIELD_READS).length).toBeGreaterThanOrEqual(2);
+		for (const [read, stampedBy] of Object.entries(JUDGED_FIELD_READS)) {
+			expect(
+				judged.has(stampedBy),
+				`${read}: stamping site ${stampedBy} is not a judged write`,
+			).toBe(true);
+		}
 	});
 
 	test('every engine row states its reason', () => {
@@ -252,8 +273,10 @@ export async function counterAllocated() {
 		]);
 	});
 
-	test('planted control: a raw option as the confirmation is refused; the judge, a judged field and a fed parameter pass', () => {
+	test('planted control: a raw option as the confirmation is refused; the judge, a stamped field and a fed parameter pass', () => {
+		const FILE = 'src/core/tools/import_execute.ts';
 		const planted = `
+import { largeRaiseConfirmed } from './large_raise_confirm.ts';
 export async function raw(options: Record<string, unknown>) {
 	await assertExplicitIdHeadroom(t, s, id, {
 		door: 'x',
@@ -269,8 +292,20 @@ export async function judged(principal: Principal, options: Record<string, unkno
 function fed(id: number, largeRaiseConfirmed: boolean) {
 	return assertExplicitIdHeadroom(t, s, id, { door: 'x', confirmedLargeRaise: largeRaiseConfirmed });
 }
-function feedsJudged(principal: Principal, request: { largeRaiseConfirmed?: boolean }) {
-	return fed(1, request.largeRaiseConfirmed === true);
+async function addressedTarget(address: Address) {
+	return fed(1, address.largeRaiseConfirmed === true);
+}
+function viaOptions(ctx: ToolActionContext) {
+	return { confirmedLargeRaise: ctx.options.largeRaiseConfirmed };
+}
+function viaBody(body: Body) {
+	return { confirmedLargeRaise: body.largeRaiseConfirmed === true };
+}
+function viaRawRequest(request: { largeRaiseConfirmed?: boolean }) {
+	return { confirmedLargeRaise: request.largeRaiseConfirmed === true };
+}
+function shadowedByParameter(largeRaiseConfirmed) {
+	return { confirmedLargeRaise: largeRaiseConfirmed(p, true) };
 }
 function stamped(records: Rec[], confirmed: boolean) {
 	return records.map((r) => ({ ...r, largeRaiseConfirmed: confirmed }));
@@ -280,15 +315,94 @@ function feedsRaw(records: Rec[], options: Record<string, unknown>) {
 }
 interface Typed { largeRaiseConfirmed: boolean; confirmedLargeRaise?: boolean }
 `;
-		const verdicts = confirmationWritesIn('planted.ts', planted).map((write) => [
-			write.caller,
+		const verdicts = confirmationWritesIn(FILE, planted).map((write) => [
+			write.caller.split('#')[1],
 			write.refusal === null,
 		]);
 		expect(verdicts).toEqual([
-			['planted.ts#raw', false],
-			['planted.ts#judged', true],
-			['planted.ts#fed', true],
-			['planted.ts#stamped', false],
+			['raw', false],
+			['judged', true],
+			['fed', true], // fed only by addressedTarget's STAMPED `address` field
+			['viaOptions', false],
+			['viaBody', false],
+			['viaRawRequest', false], // `request` is a stamped receiver only in executeCsvImport
+			['shadowedByParameter', false],
+			['stamped', false],
 		]);
+	});
+
+	test('planted control: a judge call is the judge only when IMPORTED from its module and not shadowed', () => {
+		const call = `
+export function write(principal: Principal, options: Options) {
+	return { confirmedLargeRaise: largeRaiseConfirmed(principal, options.confirm) };
+}`;
+		const verdict = (file: string, head: string) =>
+			confirmationWritesIn(file, head + call).map((write) => write.refusal === null);
+		const imported = "import { largeRaiseConfirmed } from './large_raise_confirm.ts';";
+		expect(verdict('src/core/tools/x.ts', imported)).toEqual([true]);
+		expect(
+			verdict(
+				'tools/t/server/index.ts',
+				"import { largeRaiseConfirmed } from '../../../src/core/tools/large_raise_confirm.ts';",
+			),
+		).toEqual([true]);
+		// not imported / imported from another module / shadowed by a local declaration
+		expect(verdict('src/core/tools/x.ts', '')).toEqual([false]);
+		expect(
+			verdict('src/core/tools/x.ts', "import { largeRaiseConfirmed } from './my_judge.ts';"),
+		).toEqual([false]);
+		expect(
+			verdict(
+				'src/core/tools/x.ts',
+				`${imported}\nfunction largeRaiseConfirmed() { return true; }`,
+			),
+		).toEqual([false]);
+		expect(
+			verdict('src/core/tools/x.ts', `${imported}\nconst largeRaiseConfirmed = () => true;`),
+		).toEqual([false]);
+	});
+
+	test('planted control (two files): an EXPORTED fed parameter is refused — its other-file callers go unjudged', () => {
+		const door = `
+export function fedExported(id: number, confirmed: boolean) {
+	return assertExplicitIdHeadroom(t, s, id, { door: 'x', confirmedLargeRaise: confirmed });
+}
+function judgedHere(principal: Principal) {
+	return fedExported(1, largeRaiseConfirmed(principal, true));
+}`;
+		// the other file feeds it a raw option — a call this per-file census cannot see
+		const caller = `
+import { fedExported } from './door.ts';
+export function rawCaller(body: Body) {
+	return fedExported(1, body.confirm_large_raise === true);
+}`;
+		const head = "import { largeRaiseConfirmed } from './large_raise_confirm.ts';";
+		const writes = confirmationWritesIn('src/core/tools/door.ts', head + door);
+		expect(writes.map((write) => write.refusal)).toEqual([
+			'fedExported(confirmed) is exported: its callers in other files are not judged',
+		]);
+		expect(confirmationWritesIn('src/core/tools/caller.ts', caller)).toEqual([]);
+		// the same declaration NOT exported, its only caller in-file judged: passes
+		const local = confirmationWritesIn(
+			'src/core/tools/door.ts',
+			head + door.replace('export function', 'function'),
+		);
+		expect(local.map((write) => write.refusal)).toEqual([null]);
+	});
+
+	test('planted control: the door is ASSERTED only inside an expect chain, never in a comment or bare string', () => {
+		const door = 'import_csv.create';
+		expect(doorAssertedIn(`expect(report.msg).toContain('${door}: section_id');`, door)).toBe(true);
+		expect(
+			doorAssertedIn(`await expect(run()).rejects.toThrow(\n\t'${door}: section_id',\n);`, door),
+		).toBe(true);
+		expect(
+			doorAssertedIn(`// expect(x).toContain('${door}: section_id')\nexpect(x).toBe(1);`, door),
+		).toBe(false);
+		expect(doorAssertedIn(`/* '${door}: section_id' */ expect(x).toBe(1);`, door)).toBe(false);
+		expect(doorAssertedIn(`const label = '${door}: section_id';\nexpect(x).toBe(1);`, door)).toBe(
+			false,
+		);
+		expect(doorAssertedIn(`expect(x).toContain('${door}');`, door)).toBe(false);
 	});
 });

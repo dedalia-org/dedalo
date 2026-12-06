@@ -24,7 +24,7 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join, normalize } from 'node:path';
 import { REPO_ROOT, writePathSourceFiles } from './write_path_corpus.ts';
 
 /** The primitives, and the argument index of the id (null: the primitive IS explicit-id). */
@@ -47,8 +47,8 @@ export interface ExplicitIdSite {
 	doors: string[];
 }
 
-/** Comments and string/template bodies blanked to spaces (offsets kept). */
-function blankNonCode(source: string): string {
+/** Comments — and, unless `keepStrings`, string/template bodies — blanked to spaces (offsets kept). */
+function blankNonCode(source: string, keepStrings = false): string {
 	let out = '';
 	let i = 0;
 	while (i < source.length) {
@@ -71,7 +71,8 @@ function blankNonCode(source: string): string {
 		if (quote === "'" || quote === '"' || quote === '`') {
 			let j = i + 1;
 			while (j < source.length && source[j] !== quote) j += source[j] === '\\' ? 2 : 1;
-			out += quote + source.slice(i + 1, j).replace(/[^\n]/g, ' ') + quote;
+			const body = source.slice(i + 1, j);
+			out += quote + (keepStrings ? body : body.replace(/[^\n]/g, ' ')) + quote;
 			i = j + 1;
 			continue;
 		}
@@ -143,6 +144,36 @@ function calledNames(code: string): Map<string, string> {
 	return names;
 }
 
+/**
+ * Whether a gate ASSERTS the refusal of `door`: the string `<door>: section_id` sits in an
+ * argument of an `expect(…)` call or of a matcher chained on it (`.toContain(…)`,
+ * `.rejects.toThrow(…)`), comments blanked — a comment or a bare string naming it is no
+ * assertion (review 33e3a9097d S3 #5).
+ */
+export function doorAssertedIn(gateSource: string, door: string): boolean {
+	const code = blankNonCode(gateSource, true);
+	const needle = `${door}: section_id`;
+	for (const match of code.matchAll(/\bexpect\s*\(/g)) {
+		let span = callSpan(code, (match.index ?? 0) + match[0].length - 1);
+		let text = span.args.join(',');
+		// the matcher chain: `.ident` repeated, each optionally called
+		let at = span.close + 1;
+		for (
+			let link = /^\s*\.\s*(\w+)\s*/.exec(code.slice(at));
+			link;
+			link = /^\s*\.\s*(\w+)\s*/.exec(code.slice(at))
+		) {
+			at += link[0].length;
+			if (code[at] !== '(') continue;
+			span = callSpan(code, at);
+			text += span.args.join(',');
+			at = span.close + 1;
+		}
+		if (text.includes(needle)) return true;
+	}
+	return false;
+}
+
 /** The `door:` strings of the headroom calls in `[from, to)` (read from the RAW source). */
 function headroomDoors(source: string, code: string, from: number, to: number): string[] {
 	const doors: string[] = [];
@@ -210,8 +241,47 @@ export interface ConfirmationWrite {
 
 const CONFIRMATION_KEY = /\b(?:confirmedLargeRaise|largeRaiseConfirmed)\s*:(?!:)/g;
 const JUDGE_CALL = /^largeRaiseConfirmed\s*\(/;
-/** A read of the judged field (`x.largeRaiseConfirmed`, `=== true` allowed): its writes are this census. */
-const JUDGED_FIELD = /^[\w.?]+\.largeRaiseConfirmed(?:\s*===\s*true)?$/;
+const JUDGE_MODULE = 'src/core/tools/large_raise_confirm.ts';
+/** A read of a judged field (`x.largeRaiseConfirmed`, `=== true` allowed); group 1 = the receiver. */
+const JUDGED_FIELD = /^([\w.?]+?)\??\.largeRaiseConfirmed(?:\s*===\s*true)?$/;
+
+/**
+ * The ONLY judged-field reads the census accepts (review 33e3a9097d S2):
+ * `file#declaration:receiver` → the confirmation write that STAMPS that field (itself a
+ * census write, judged — the gate checks it). Any other receiver (`ctx.options.x`,
+ * `body.x`, a raw request) is refused: a field is judged because one named site stamps
+ * it with the judge's output, never because of its name.
+ */
+export const JUDGED_FIELD_READS: Readonly<Record<string, string>> = {
+	// CsvExecuteRequest.largeRaiseConfirmed — stamped by the csv tool's importFiles
+	// (`largeRaiseConfirmed: largeRaiseConfirmed(ctx.principal, …)`)
+	'src/core/tools/import_csv_execute.ts#executeCsvImport:request':
+		'tools/tool_import_dedalo_csv/server/index.ts#importFiles',
+	// AddressedRecord.address.largeRaiseConfirmed — stamped by withRaiseConfirmation, fed
+	// by `largeRaiseConfirmed(principal, options.confirmLargeRaise)`
+	'src/core/tools/import_execute.ts#addressedTarget:address':
+		'src/core/tools/import_execute.ts#withRaiseConfirmation',
+};
+
+/** The judge as a file sees it: imported from its module, no local declaration shadowing it. */
+function judgeImportedIn(file: string, source: string, code: string): boolean {
+	if (/(?:\bfunction\*?|\b(?:const|let|var|class))\s+largeRaiseConfirmed\b/.test(code))
+		return false;
+	for (const imp of code.matchAll(/\bimport\s*(?:type\s*)?\{([^}]*)\}\s*from\s*(['"])/g)) {
+		const names = (imp[1] as string).split(',').map((name) => name.trim());
+		if (!names.includes('largeRaiseConfirmed')) continue;
+		const pathStart = (imp.index ?? 0) + imp[0].length;
+		const path = source.slice(pathStart, source.indexOf(imp[2] as string, pathStart));
+		if (normalize(join(dirname(file), path)) === JUDGE_MODULE) return true;
+	}
+	return false;
+}
+
+interface JudgeScope {
+	file: string;
+	code: string;
+	judgeImported: boolean;
+}
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 const MAX_HOPS = 4;
 
@@ -241,13 +311,30 @@ function parametersOf(code: string, start: number): string[] {
  * judged field), or a PARAMETER of its enclosing declaration whose every call in the same
  * file passes a judged value at that position (recursively, at most MAX_HOPS).
  */
-function judgeValue(code: string, value: string, at: number, hops: number): string | null {
-	if (JUDGE_CALL.test(value) || JUDGED_FIELD.test(value)) return null;
+function judgeValue(scope: JudgeScope, value: string, at: number, hops: number): string | null {
+	const { code } = scope;
+	const declaration = enclosingDeclaration(code, at);
+	if (JUDGE_CALL.test(value)) {
+		if (!scope.judgeImported)
+			return `largeRaiseConfirmed is not the judge imported from ${JUDGE_MODULE}`;
+		if (parametersOf(code, declaration.start).includes('largeRaiseConfirmed')) {
+			return `largeRaiseConfirmed is shadowed by a parameter of ${declaration.name}`;
+		}
+		return null;
+	}
+	const field = JUDGED_FIELD.exec(value);
+	if (field) {
+		const read = `${scope.file}#${declaration.name}:${field[1]}`;
+		return read in JUDGED_FIELD_READS ? null : `${read} is not a stamped judged field`;
+	}
 	if (!IDENTIFIER.test(value)) return `not the judge's output: ${value}`;
 	if (hops >= MAX_HOPS) return `parameter chain longer than ${MAX_HOPS}: ${value}`;
-	const declaration = enclosingDeclaration(code, at);
 	const index = parametersOf(code, declaration.start).indexOf(value);
 	if (index === -1) return `${value} is not a parameter of ${declaration.name}`;
+	// an exported declaration has callers in other files this census does not judge
+	if (/^export\b/.test(code.slice(declaration.start))) {
+		return `${declaration.name}(${value}) is exported: its callers in other files are not judged`;
+	}
 	// its calls: every `name(` that is not its own `function name(` declaration
 	const calls = [...code.matchAll(new RegExp(`\\b${declaration.name}\\s*\\(`, 'g'))].filter(
 		(call) => !/function\*?\s+$/.test(code.slice(Math.max(0, (call.index ?? 0) - 12), call.index)),
@@ -257,7 +344,7 @@ function judgeValue(code: string, value: string, at: number, hops: number): stri
 		const span = callSpan(code, (call.index ?? 0) + call[0].length - 1);
 		const passed = span.args[index];
 		if (passed === undefined) return `${declaration.name} called without ${value}`;
-		const verdict = judgeValue(code, passed.replace(/\s+/g, ' '), call.index ?? 0, hops + 1);
+		const verdict = judgeValue(scope, passed.replace(/\s+/g, ' '), call.index ?? 0, hops + 1);
 		if (verdict !== null) return `${declaration.name}(${value}) ← ${verdict}`;
 	}
 	return null;
@@ -266,6 +353,7 @@ function judgeValue(code: string, value: string, at: number, hops: number): stri
 /** Every value written under a confirmation key in one source text (type annotations skipped). */
 export function confirmationWritesIn(file: string, source: string): ConfirmationWrite[] {
 	const code = blankNonCode(source);
+	const scope: JudgeScope = { file, code, judgeImported: judgeImportedIn(file, source, code) };
 	const writes: ConfirmationWrite[] = [];
 	for (const key of code.matchAll(CONFIRMATION_KEY)) {
 		const at = key.index ?? 0;
@@ -274,7 +362,7 @@ export function confirmationWritesIn(file: string, source: string): Confirmation
 		writes.push({
 			caller: `${file}#${enclosingDeclaration(code, at).name}`,
 			value,
-			refusal: judgeValue(code, value, at, 0),
+			refusal: judgeValue(scope, value, at, 0),
 		});
 	}
 	return writes;

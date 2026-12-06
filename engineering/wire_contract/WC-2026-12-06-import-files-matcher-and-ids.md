@@ -92,3 +92,25 @@ No wire change; the gates of this entry and of `WC-2026-11-30-explicit-id-ceilin
   on a key granted to the leg's own claim backend in this database (red with a wrong holder pid);
   the RCX-080 candidate sets are the suite's prior always-candidates ∪ the records minted, and the
   cap control is sized `CAP + 1 + always`.
+
+## Addendum 2026-12-06 — review fold 33e3a9097d S2, S3 #5/#6/#7
+
+No wire change (gate tightening only).
+
+- **Judged field = a stamped field, named** (S2): a `x.largeRaiseConfirmed` read counts as the
+  judge's only on an allow-listed `file#declaration:receiver` (`JUDGED_FIELD_READS` in
+  `test/helpers/explicit_id_create_census.ts`: `import_csv_execute#executeCsvImport:request`,
+  stamped by the csv tool's `importFiles`; `import_execute#addressedTarget:address`, stamped by
+  `withRaiseConfirmation`); each stamping site must itself be a judged write. `ctx.options.x`,
+  `body.x`, an unlisted `request.x` are refused.
+- **The judge is the imported one** (S2): a `largeRaiseConfirmed(` call counts only in a file that
+  imports it from `src/core/tools/large_raise_confirm.ts` and declares no local function / binding
+  / parameter of that name.
+- **Exported fed parameters refused** (S3 #6): its other-file callers are not judged by a per-file
+  census, so the chain stops there loudly (two-file planted control).
+- **Door asserted, not mentioned** (S3 #5): the gate must hold `<door>: section_id` inside an
+  `expect(…)` chain, comments blanked (comment-only and bare-string controls refused).
+- **Lock probe** (S3 #7): `holderPid` reset when the claim is released.
+- Mutants red ×7 (allow-list ignored, import / local-shadow / parameter-shadow / export checks
+  dropped, door matched anywhere, stamping site unchecked). TRIPWIRES.md row's honest limit
+  corrected.

@@ -145,10 +145,10 @@ async function claimIsFree(componentTipo: string, value: string): Promise<boolea
 	return rows[0]?.got === true;
 }
 
-/** Runs `claim` in a transaction held open while `probe` runs outside it. */
 /** The backend pid of the transaction `whileHeld` holds its claim in (0: none held). */
 let holderPid = 0;
 
+/** Runs `claim` in a transaction held open while `probe` runs outside it. */
 async function whileHeld(claim: () => Promise<void>, probe: () => Promise<void>): Promise<void> {
 	let held: () => void = () => {};
 	let release: () => void = () => {};
@@ -178,6 +178,7 @@ async function whileHeld(claim: () => Promise<void>, probe: () => Promise<void>)
 	} finally {
 		release();
 		await tx;
+		holderPid = 0; // the claim is released: no later probe may scope to a dead backend
 	}
 }
 
