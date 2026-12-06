@@ -20538,6 +20538,13 @@ dd-modal .find_and_replace .options_container .check input[type="checkbox"]:chec
   color: var(--fg_muted);
   line-height: 1.4;
 }
+.wrapper_widget.export_hierarchy .export_files a {
+  color: var(--color_info);
+  text-underline-offset: 2px;
+}
+.wrapper_widget.export_hierarchy .export_files a:hover {
+  text-decoration-thickness: 2px;
+}
 .wrapper_widget.export_hierarchy pre {
   padding: 0.7rem 0.85rem;
   font-family: Menlo, Monaco, Consolas, 'Courier New', monospace;

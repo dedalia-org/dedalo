@@ -295,7 +295,7 @@ export const render_export_hierarchy_node = function (options) {
 				}
 
 				// API process fire
-				self.exec_export_hierarchy(section_tipo)
+				return self.exec_export_hierarchy(section_tipo)
 				.then(async function(response){
 
 					if (request_failed(response)) {
@@ -400,7 +400,7 @@ export const render_export_hierarchy_json_node = function (options) {
 				}
 
 				// API process fire
-				self.exec_export_hierarchy_json()
+				return self.exec_export_hierarchy_json()
 				.then(async function(response){
 
 					if (request_failed(response)) {
@@ -510,6 +510,13 @@ const render_export_response = function(response, body_response) {
 	// import hint (plain text, selectable for copy-paste)
 		if (response.import_hint) {
 			ui.create_dom_element({
+				element_type	: 'div',
+				class_name		: 'info_text',
+				text_content	: 'Shell command to import the file into another database (set your DB name and user). '
+					+ 'Rows are appended: running it twice duplicates them.',
+				parent			: body_response
+			})
+			ui.create_dom_element({
 				element_type	: 'pre',
 				class_name		: 'import_hint',
 				text_content	: response.import_hint,
@@ -608,7 +615,7 @@ export const render_sync_hierarchy_active_status_node = function (options) {
 					}
 
 				// API process fire
-				self.sync_hierarchy_active_status()
+				return self.sync_hierarchy_active_status()
 				.then(async function(response){
 
 					if (request_failed(response)) {

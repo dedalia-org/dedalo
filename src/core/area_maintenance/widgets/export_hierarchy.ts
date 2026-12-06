@@ -260,11 +260,11 @@ export function exportCopyCommand(
 	);
 }
 
-/** The copy-pasteable re-import command the panel prints under the file list. */
-export function importHint(): string {
+/** The copy-pasteable re-import command the panel prints under the file list, for `sectionTipo` (the first exported file). */
+export function importHint(sectionTipo = 'us1'): string {
 	const columns = MATRIX_COPY_COLUMNS.join(',');
 	return (
-		`SECTION_TIPO='us1' ; gunzip -c \${SECTION_TIPO}.copy.gz` +
+		`SECTION_TIPO='${sectionTipo}' ; gunzip -c \${SECTION_TIPO}.copy.gz` +
 		` | psql dedalo_myentity -U mydbuser -h localhost` +
 		` -c "\\copy ${HIERARCHY_EXPORT_TABLE}(${columns}) from STDIN"`
 	);
@@ -613,7 +613,7 @@ function exportResponse(files: ExportedFile[], errors: string[]): WidgetResponse
 			? `OK. ${files.length} hierarchy file(s) exported. Export hierarchy.json again so its checksums cover them`
 			: 'Error. No hierarchy files were exported',
 		...(errors.length > 0 ? { errors } : {}),
-		extend: { files, import_hint: importHint() },
+		extend: { files, import_hint: importHint(files[0]?.section_tipo) },
 	};
 }
 

@@ -12,6 +12,13 @@
 		line-height: 1.4;
 	}
 
+	// theme-aware link ink: the UA default blue is unreadable on the dark surface
+	.export_files a {
+		color: var(--color_info);
+		text-underline-offset: 2px;
+		&:hover { text-decoration-thickness: 2px; }
+	}
+
 	pre {
 		.dd_console();
 		margin-top: 0.5rem;
