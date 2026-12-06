@@ -97,6 +97,7 @@ import {
 } from '../../resolve/data_item_emptiness.ts';
 import {
 	lockLocatorTargets,
+	type ModifiedAuditTipo,
 	persistAppendedKeyItems,
 	persistRecordKeys,
 	removedLocators,
@@ -186,7 +187,7 @@ export interface SaveRequest {
 	 * import's one-sided modified column — the missing half is the importer's,
 	 * now). Ignored under `skipModifiedStamp`.
 	 */
-	modifiedStampOnly?: string;
+	modifiedStampOnly?: ModifiedAuditTipo;
 	/**
 	 * DECLARED ESCAPE for a LANGUAGE MIGRATION IN PROGRESS (DATA-01/DATA-25).
 	 *
@@ -2580,7 +2581,7 @@ async function applySaveComponentData(
 	// The modified stamp rides in the SAME update as the value (the PHP
 	// save_component_data contract) — unless the caller owns that metadata itself
 	// (the CSV import writing dd197/dd201 from the file); see skipModifiedStamp.
-	const auditStamp: { userId: number; only?: string } | false =
+	const auditStamp: { userId: number; only?: ModifiedAuditTipo } | false =
 		request.skipModifiedStamp === true
 			? false
 			: request.modifiedStampOnly === undefined

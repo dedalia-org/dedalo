@@ -39,6 +39,7 @@ export {
 	type ChangedKeysDoor,
 	dropCoveredObserverUnits,
 	hiIndexDisagrees,
+	type ModifiedAuditTipo,
 	persistAppendedKeyItems,
 	persistModifiedStamp,
 	persistObserverMirrorKeys,

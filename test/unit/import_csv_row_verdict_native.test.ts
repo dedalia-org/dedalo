@@ -37,6 +37,7 @@ import type { ImportFileReport } from '../../src/core/tools/import_wire.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import { mustGet } from '../helpers/assert.ts';
 import {
+	CRAWL_ADMIN_USER_ID,
 	CRAWL_EDITOR_USER_ID,
 	CRAWL_FILTER_COMPONENT,
 	CRAWL_PROJECT_A,
@@ -277,6 +278,39 @@ describe('RCX-231: the modified stamp follows what the row WROTE', () => {
 			// ONE save carries the file's half and stamps the other (review fold
 			// 17be5efb3e..79bfb54068 #2): one TM row for the cell, not stamped-then-unstamped.
 			expect(await tmRowsOf(record, MODIFIED_DATE, report.bulk_process_id)).toBe(1);
+		},
+		SLOW,
+	);
+
+	test(
+		'ONE audit column and NOTHING ELSE stamped (section_id;dd197 only): the file user stands, dd201 is now',
+		async () => {
+			// review fold 15299b0d88..24b2d7e0e0 #1: the dd197 arm of the half selector —
+			// red under a constant (always stamp dd197) or inverted selector, where the
+			// file's modifier would be overwritten by the importer.
+			const record = await mintInProject(CRAWL_PROJECT_A, CRAWL_EDITOR_USER_ID);
+			expect((await modifiedOf(record)).by).toBe(CRAWL_EDITOR_USER_ID);
+			await sql.unsafe(
+				`UPDATE ${TABLE} SET date = jsonb_set(date, '{${MODIFIED_DATE}}', $3::text::jsonb)
+				  WHERE section_tipo = $1 AND section_id = $2`,
+				[
+					SECTION,
+					record,
+					JSON.stringify([{ id: 1, lang: 'lg-nolan', start: { year: 2010, month: 1, day: 1 } }]),
+				],
+			);
+			const report = await importCsv(
+				`section_id;${MODIFIED_BY}\n${record};${CRAWL_ADMIN_USER_ID}\n`,
+				[KEY, modifiedByColumn],
+				root,
+			);
+			expect(report.failed).toHaveLength(0);
+			expect(report.updated).toEqual([record]);
+			const after = await modifiedOf(record);
+			expect(after.by).toBe(CRAWL_ADMIN_USER_ID);
+			// the missing half is the importer's: now, not the preset 2010
+			expect(after.date?.year).toBe(new Date().getFullYear());
+			expect(await tmRowsOf(record, MODIFIED_BY, report.bulk_process_id)).toBe(1);
 		},
 		SLOW,
 	);

@@ -110,6 +110,31 @@ describe('persistRecordKeys — the write chokepoint (real DB)', () => {
 		expect(row?.columns.date).toBeNull();
 	});
 
+	test('`only` stamps exactly the named half of the modified pair; anything else is refused', () => {
+		// review fold 15299b0d88..24b2d7e0e0 #3/#4: the primitive the CSV import's deferred
+		// column (and its frames' saves) rely on — one half, never both, never neither.
+		const now = new Date('2026-12-06T10:00:00Z');
+		const both = buildModifiedAuditWrites(TEST_SECTION_TIPO, { userId: 5, now });
+		expect(both.map((write) => write.key)).toEqual(['dd197', 'dd201']);
+		for (const half of ['dd197', 'dd201'] as const) {
+			expect(buildModifiedAuditWrites(TEST_SECTION_TIPO, { userId: 5, now, only: half })).toEqual(
+				both.filter((write) => write.key === half),
+			);
+		}
+		// a value outside the pair would filter BOTH stamps away (an unstamped save that
+		// never said skipModifiedStamp): typed refusal
+		let code = '';
+		try {
+			buildModifiedAuditWrites(TEST_SECTION_TIPO, {
+				userId: 5,
+				only: 'dd199' as unknown as 'dd197',
+			});
+		} catch (error) {
+			code = (error as { code?: string }).code ?? '';
+		}
+		expect(code).toBe('internal.invariant');
+	});
+
 	test('Activity section and userId 0 skip the stamps (PHP :1584)', async () => {
 		// Pure rule: the Activity section never gets modification stamps.
 		expect(buildModifiedAuditWrites('dd542', { userId: 5 })).toEqual([]);

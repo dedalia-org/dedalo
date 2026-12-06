@@ -77,3 +77,17 @@
 - **Named exemption** `deferred_modified_frames_ungated` (next to `writeDeferredModified`): the
   deferred column's legacy frames stay ungated — no slot is anchored to an audit component, and a
   scratch TLD cannot anchor one without a new slot definition.
+
+## Addendum 2026-12-06 — review fold 15299b0d88..24b2d7e0e0 #1/#3/#4
+
+- **The dd197 arm is gated**: root imports `section_id;dd197` (another valid user) on a record
+  stamped by the editor whose dd201 is preset to 2010 → dd197 = the file's user, dd201 = now, ONE
+  visible run history row for dd197. Mutants red: constant selector (always stamp dd197), inverted
+  selector.
+- **`only` is the modified pair, typed and enforced**: `AuditStamp.only` /
+  `SaveRequest.modifiedStampOnly` are `ModifiedAuditTipo` (`dd197 | dd201`, from `AUDIT_TIPOS`),
+  and `buildModifiedAuditWrites` throws `internal.invariant` when `only` names no half — never an
+  unstamped save that did not say `skipModifiedStamp`. Unit gate (`section_record.test.ts`): each
+  half returns exactly itself; an outside value is refused. Mutants red: throw removed, filter
+  inverted. The named exemption `deferred_modified_frames_ungated` now cites this gate for the
+  primitive its frames' saves use.

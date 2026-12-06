@@ -62,6 +62,7 @@ import {
 	type SaveResult,
 	saveComponentData,
 } from '../section/record/save_component.ts';
+import type { ModifiedAuditTipo } from '../section_record/index.ts';
 import type { Principal } from '../security/permissions.ts';
 import {
 	authorizeRecordAccess,
@@ -191,7 +192,7 @@ interface RowWriteContext {
 	 * Stamp only this half of the modified pair (set for the one-sided deferred
 	 * column: the file writes the other half). Undefined: both halves.
 	 */
-	modifiedStampOnly?: string;
+	modifiedStampOnly?: ModifiedAuditTipo;
 	/** Columns of the row the door and the conform admitted (RCX-232: none = not updated). */
 	columnsWritten: number;
 	row: number;
@@ -1388,7 +1389,9 @@ function isModifiedAuditColumn(column: PlannedColumn): boolean {
  * audit tipos are master-ontology dd nodes a zz* scratch TLD cannot re-anchor
  * without a new slot definition (ontology authorisation). Its write path is
  * writeLegacyFrames — the same call pass two makes, gated there for every other
- * column; only its placement after the deferred value is unproved.
+ * column — and the half-stamp primitive its saves carry (buildModifiedAuditWrites
+ * `only`) is gated in section_record.test.ts; only its placement after the deferred
+ * value is unproved.
  */
 async function writeDeferredModified(
 	columns: readonly PlannedColumn[],

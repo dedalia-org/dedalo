@@ -215,6 +215,9 @@ export type SavePathItem = MatrixKeyWrite;
  * the savePath) or PHP itself skips it (system/maintenance writes that must
  * not touch the modified metadata, e.g. cache regeneration).
  */
+/** The two halves of the modified-audit pair — the only keys `AuditStamp.only` may name. */
+export type ModifiedAuditTipo = (typeof AUDIT_TIPOS)['modifiedByUser' | 'modifiedDate'];
+
 export type AuditStamp =
 	| {
 			userId: number;
@@ -225,7 +228,7 @@ export type AuditStamp =
 			 * (the CSV import's one-sided modified column, RCX-231) — the missing half is
 			 * the writer's, in the SAME update as the value. Absent: both halves.
 			 */
-			only?: string;
+			only?: ModifiedAuditTipo;
 	  }
 	| false;
 
@@ -285,7 +288,17 @@ export function buildModifiedAuditWrites(sectionTipo: string, audit: AuditStamp)
 			value: [auditDateItem(now)],
 		},
 	];
-	return audit.only === undefined ? writes : writes.filter((write) => write.key === audit.only);
+	if (audit.only === undefined) return writes;
+	const half = writes.filter((write) => write.key === audit.only);
+	// a value outside the pair would filter BOTH stamps away: an unstamped save that never
+	// said skipModifiedStamp (review fold 15299b0d88..24b2d7e0e0 #4) — refused, typed
+	if (half.length !== 1) {
+		throw new DedaloError('internal.invariant', {
+			message: `buildModifiedAuditWrites: 'only' must name one half of the modified pair (${AUDIT_TIPOS.modifiedByUser} | ${AUDIT_TIPOS.modifiedDate}), got '${String(audit.only)}'`,
+			coordinates: { section_tipo: sectionTipo },
+		});
+	}
+	return half;
 }
 
 /**
