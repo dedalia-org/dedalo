@@ -27,12 +27,12 @@
  * that already raised a key follows it; one with no .env yet gets the
  * defaults, which is what its engine runs with. The fixed files in deploy/
  * carry the catalog defaults (DEFAULT_BODY_CAPS); the gate holds them to that.
- * NAMED GAPS: (1) a key raised AFTER the install is not followed by the site
- * already written, and nothing reports the mismatch; (2) the docker stack's
- * generated site renders DEFAULT_BODY_CAPS — its engine .env lives in the
- * `private` volume, which the host installer does not read. In both, the
- * operator raises the web server's limit to proxyLimitBytes(<new cap>) (the
- * catalog docs of both keys say so).
+ * NOT FOLLOWED, REPORTED: (1) a key raised AFTER the install is not followed
+ * by the site already written; (2) the docker stack's generated site renders
+ * DEFAULT_BODY_CAPS — its engine .env lives in the `private` volume, which the
+ * host installer does not read. In both, the record below (PROXY_LIMITS_KEY)
+ * still says what the web server was given, so check_config reports the
+ * mismatch and names proxyLimitBytes(<new cap>) for the operator to set.
  *
  * Gate: test/unit/proxy_body_limits_native.test.ts (every shipped and rendered
  * config states exactly the derived values; a render follows a raised key; a
@@ -95,7 +95,8 @@ export const DEFAULT_BODY_CAPS: EngineBodyCaps = {
 function effectiveCap(values: Record<string, string>, key: keyof typeof CAP_KEYS): number {
 	const name = CAP_KEYS[key];
 	const raw = values[name];
-	const parsed = raw === undefined ? Number.NaN : Number(raw);
+	// unset or blank = the default (a number key's empty value is unset — readers.ts raw)
+	const parsed = raw === undefined || raw.trim() === '' ? Number.NaN : Number(raw);
 	let value = Number.isFinite(parsed) ? parsed : DEFAULT_BODY_CAPS[key];
 	const clamp: { readonly min?: number; readonly max?: number } | undefined =
 		SERVER_KEYS[name].clamp;
@@ -124,6 +125,29 @@ export function proxyBodyLimits(caps: EngineBodyCaps): ProxyBodyLimits {
 
 /** The proxy limits of the catalog defaults (what deploy/'s fixed files carry). */
 export const DEFAULT_PROXY_LIMITS: ProxyBodyLimits = proxyBodyLimits(DEFAULT_BODY_CAPS);
+
+/**
+ * THE RECORD OF WHAT WAS RENDERED (owner ruling 2026-12-06). Whoever writes the
+ * web server's limits also hands the engine the limits it wrote, as
+ * `DEDALO_PROXY_BODY_LIMITS` (production: the server's systemd drop-in, from
+ * the same frozen fact as the site; the container stacks: their compose
+ * environment, the defaults their nginx files carry). The engine compares it
+ * with proxyBodyLimits(its live caps) in check_config, so a cap raised after
+ * the site was written is REPORTED, never silently 413'd by the proxy.
+ */
+export const PROXY_LIMITS_KEY = 'DEDALO_PROXY_BODY_LIMITS';
+
+/** The recorded form: `api=<bytes>,upload=<bytes>`. */
+export function formatProxyBodyLimits(limits: ProxyBodyLimits): string {
+	return `api=${limits.apiBytes},upload=${limits.uploadBytes}`;
+}
+
+/** The recorded form read back; anything but the exact form is null (never guessed). */
+export function parseProxyBodyLimits(text: string): ProxyBodyLimits | null {
+	const match = /^api=([1-9][0-9]{0,15}),upload=([1-9][0-9]{0,15})$/.exec(text.trim());
+	if (!match) return null;
+	return { apiBytes: Number(match[1]), uploadBytes: Number(match[2]) };
+}
 
 /** The default proxy limit on every request but an API multipart upload. */
 export const API_BODY_LIMIT_BYTES = DEFAULT_PROXY_LIMITS.apiBytes;

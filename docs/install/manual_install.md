@@ -466,6 +466,7 @@ ReadWritePaths="/var/run/postgresql"
 ReadWritePaths="/tmp"
 ReadWritePaths="/var/tmp"
 Environment="DEDALO_WRITABLE_ROOTS_MANIFEST=/etc/systemd/system/dedalo-ts@@@INSTANCE@@.service.d/dedalo-writable-roots.json"
+Environment="DEDALO_PROXY_BODY_LIMITS=api=9437184,upload=301989888"
 EOF
 ```
 

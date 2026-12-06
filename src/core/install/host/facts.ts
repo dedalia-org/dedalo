@@ -43,7 +43,7 @@ import {
 import { otherClaims } from './registry.ts';
 import type { CommandRunner, RunResult } from './runner.ts';
 import type { StackFacts } from './stack/facts.ts';
-import { bodyCapsFromEnvText, type EngineBodyCaps } from './web/body_limits.ts';
+import { bodyCapsFromEnvText, DEFAULT_BODY_CAPS, type EngineBodyCaps } from './web/body_limits.ts';
 import {
 	type AddressClaim,
 	CATCH_ALL_STAMP,
@@ -552,6 +552,15 @@ function unsupportedFacts(os: { os: OsRowId | null; osName: string }, euid: numb
 
 /** The most of an instance's private/.env read for its body caps (a real one is a few KiB). */
 const ENV_READ_MAX_BYTES = 1024 * 1024;
+
+/**
+ * The caps a plan renders the web server's limits AND their record from (the site,
+ * the server drop-in): the frozen fact, or the defaults for a state frozen before
+ * the fact existed. ONE reader, so the two can never be derived from different caps.
+ */
+export function planBodyCaps(facts: Pick<HostFacts, 'bodyCaps'>): EngineBodyCaps {
+	return facts.bodyCaps ?? DEFAULT_BODY_CAPS;
+}
 
 /**
  * The engine body caps the instance's own private/.env sets — the web site's

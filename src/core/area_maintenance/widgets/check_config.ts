@@ -469,6 +469,9 @@ async function computeCheckConfig(): Promise<{
 	// ONE call with no decision of its own.
 	const coherence = await auditDiffusionLangCoherence();
 	errors.push(...coherence.errors);
+	// --- the web server's body limits vs the engine's caps (proxy_body_limits_check.ts) ---
+	const { liveProxyBodyLimitErrors } = await import('./proxy_body_limits_check.ts');
+	errors.push(...liveProxyBodyLimitErrors());
 
 	return {
 		payload: {

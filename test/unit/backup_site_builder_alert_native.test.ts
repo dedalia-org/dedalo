@@ -38,6 +38,7 @@ import {
 	UNIT_TEMPLATES,
 	type UnitTemplate,
 } from '../../src/core/install/host/systemd/render.ts';
+import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
 import {
 	HOST_VARIANTS,
 	type HostVariant,
@@ -60,7 +61,7 @@ function unitOf(ctx: HostPlanCtx, unit: string): Map<string, string[]> {
 		template,
 	);
 	const instance = match[2] as string;
-	const dropins = instanceDropins(ctx.paths, ctx.row, ctx.answers, stampOf(ctx))
+	const dropins = instanceDropins(ctx.paths, ctx.row, ctx.answers, stampOf(ctx), DEFAULT_BODY_CAPS)
 		.filter((d) => d.path.includes(`/${unit}.d/`))
 		.map((d) => d.content);
 	const merged = mergedUnit(renderTemplate(template, ctx.row, ctx.source), dropins);

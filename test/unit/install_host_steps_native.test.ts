@@ -127,6 +127,7 @@ import {
 	type ShippedDigests,
 } from '../../src/core/install/host/systemd/shipped_digests.ts';
 import { chainTrustVerdict } from '../../src/core/install/host/tls_trust.ts';
+import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
 import {
 	ANSWERS_FILE_SCHEMA,
 	buildInstallPlan,
@@ -2220,7 +2221,7 @@ describe('an abort undoes only what it measured as created (review)', () => {
 		const stamp = '# dedalo-install @@INSTANCE@@ manual';
 		const planted: string[] = [];
 		for (const file of [
-			...instanceDropins(paths, row, answers, stamp),
+			...instanceDropins(paths, row, answers, stamp, DEFAULT_BODY_CAPS),
 			...instanceManifests(paths, answers, stamp),
 		]) {
 			const path = fill(file.path);

@@ -47,6 +47,7 @@ import type {
 	WriteCommand,
 } from '../contract.ts';
 import { executeCommands } from '../execute.ts';
+import { planBodyCaps } from '../facts.ts';
 import { type HostFs, sha256Text } from '../fs.ts';
 import { hostRefuse } from '../refuse.ts';
 import { type InstanceEntry, otherEntries, updateEntry } from '../registry.ts';
@@ -85,7 +86,7 @@ export function templateWrites(ctx: HostPlanCtx): WriteCommand[] {
 export function dropinWrites(ctx: HostPlanCtx): WriteCommand[] {
 	const stamp = stampOf(ctx);
 	return [
-		...instanceDropins(ctx.paths, ctx.row, ctx.answers, stamp).map(
+		...instanceDropins(ctx.paths, ctx.row, ctx.answers, stamp, planBodyCaps(ctx.facts)).map(
 			(dropin): WriteCommand => ({
 				kind: 'write',
 				path: dropin.path,

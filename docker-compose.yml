@@ -136,6 +136,12 @@ services:
       # the media-image configuration family.
       DEDALO_CONTAINER_IMAGE: ${DEDALO_IMAGE:-localhost/dedalo}
       DEDALO_CONTAINER_IMAGE_MODE: ${DEDALO_IMAGE_MODE:-build}
+      # THE WEB SERVER'S BODY LIMITS, as this stack's nginx files carry them (the
+      # engine's default caps + headroom — src/core/install/host/web/body_limits.ts).
+      # The engine's Check config card compares them with its live caps: raise
+      # SERVER_MAX_JSON_BODY_AUTH_BYTES or SERVER_MAX_BODY_BYTES in /private/.env and it
+      # names the nginx limit to set; set it, then this record in .dedalo.env.
+      DEDALO_PROXY_BODY_LIMITS: ${DEDALO_PROXY_BODY_LIMITS:-api=9437184,upload=301989888}
       # THE ENGINE PUBLISHES ITS OWN CLIENT. At every start it mirrors the client
       # tree of THIS image into the `client` volume and switches it atomically
       # (src/core/install/client_publish.ts); nginx serves it from there. A host

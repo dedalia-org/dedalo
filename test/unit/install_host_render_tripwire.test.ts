@@ -110,6 +110,7 @@ import {
 	readShippedDigests,
 	SHIPPED_DIGESTS_FILE,
 } from '../../src/core/install/host/systemd/shipped_digests.ts';
+import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
 import { CATCH_ALL_STAMP, catchAllPath } from '../../src/core/install/host/web/catch_all.ts';
 import { nginxSites } from '../../src/core/install/host/web/clash.ts';
 import { NGINX_SYMLINK_POLICY, sameMapRules } from '../../src/core/install/host/web/nginx.ts';
@@ -134,7 +135,7 @@ import { escapeRegExp } from '../helpers/regex_escape.ts';
 
 /** The effective unit of `template` for the instance of `ctx` (its drop-in, when it has one). */
 function effective(ctx: HostPlanCtx, template: UnitTemplate): Map<string, string[]> {
-	const dropins = instanceDropins(ctx.paths, ctx.row, ctx.answers, stampOf(ctx))
+	const dropins = instanceDropins(ctx.paths, ctx.row, ctx.answers, stampOf(ctx), DEFAULT_BODY_CAPS)
 		.filter((dropin) =>
 			dropin.path.includes(`/${template.replace('@', `@${ctx.paths.instance}`)}.d/`),
 		)
@@ -487,7 +488,13 @@ describe("the account and the folder are the drop-ins'; the templates name none 
 		for (const line of socketed)
 			expect(flagOf(line, '--socket'), line).toBe(ctx.answers.unix_socket);
 		// Nothing of the default layout leaks into the custom one.
-		for (const dropin of instanceDropins(ctx.paths, ctx.row, ctx.answers, stampOf(ctx)))
+		for (const dropin of instanceDropins(
+			ctx.paths,
+			ctx.row,
+			ctx.answers,
+			stampOf(ctx),
+			DEFAULT_BODY_CAPS,
+		))
 			expect(dropin.content, dropin.path).not.toMatch(/ded_|\/home\/ded_/);
 	});
 });

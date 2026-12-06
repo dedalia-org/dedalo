@@ -34,6 +34,7 @@ import {
 	SYSTEMD_DIR,
 	siteBuilderBackupUnit,
 } from '../systemd/render.ts';
+import { DEFAULT_BODY_CAPS } from '../web/body_limits.ts';
 import type { SiblingBlocker } from './units.ts';
 
 /** The stamp line every file of a hand install starts with (manual_install.md › Files). */
@@ -105,7 +106,8 @@ export function manualSiblingFiles(
 	const stamp = manualStamp('@@INSTANCE@@');
 	const fill = pageRender(entry, ctx, bunPin);
 	return [
-		...instanceDropins(paths, row, answers, stamp),
+		// the page prints the default render (a hand instance's site is the page's: the defaults)
+		...instanceDropins(paths, row, answers, stamp, DEFAULT_BODY_CAPS),
 		...instanceManifests(paths, answers, stamp),
 	].map((file) => ({ path: fill(file.path), content: fill(file.content) }));
 }

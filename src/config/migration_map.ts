@@ -724,6 +724,9 @@ export const NEW_IN_V7: readonly string[] = [
 	'DEDALO_CLIENT_PUBLISH_DIR',
 	// written into the server drop-in by the production installer (C32, 2026-11-13)
 	'DEDALO_WRITABLE_ROOTS_MANIFEST',
+	// written by whoever renders the web server's body limits — the server drop-in and the
+	// container stacks (owner ruling 2026-12-06); read by check_config
+	'DEDALO_PROXY_BODY_LIMITS',
 	'DEDALO_CONTAINER_IMAGE',
 	'DEDALO_CONTAINER_IMAGE_MODE',
 	// postgres pool

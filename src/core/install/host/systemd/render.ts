@@ -40,6 +40,12 @@ import type { InstancePaths } from '../layout.ts';
 import type { OsRow } from '../os_support.ts';
 import { systemdEnvironment, systemdQuoted } from '../quote.ts';
 import { sourceText } from '../source.ts';
+import {
+	type EngineBodyCaps,
+	formatProxyBodyLimits,
+	PROXY_LIMITS_KEY,
+	proxyBodyLimits,
+} from '../web/body_limits.ts';
 
 /** The template files, as deploy/systemd/ ships them and /etc/systemd/system/ receives them. */
 export const UNIT_TEMPLATES = [
@@ -208,9 +214,17 @@ export function writableRootsManifest(
 /**
  * The server's drop-in: the service account, the install folder, the pinned
  * runtime, the client publish dir, the WRITABLE ROOTS (one quoted
- * ReadWritePaths= line each — L8) and the manifest the engine checks them from.
+ * ReadWritePaths= line each — L8) and the manifest the engine checks them from,
+ * and the web server's body limits rendered from `bodyCaps` — the SAME caps the
+ * site is rendered from (body_limits.ts PROXY_LIMITS_KEY), so check_config can
+ * tell when the engine's live caps outgrew them.
  */
-export function serverDropin(paths: InstancePaths, answers: InstallAnswers, stamp: string): string {
+export function serverDropin(
+	paths: InstancePaths,
+	answers: InstallAnswers,
+	stamp: string,
+	bodyCaps: EngineBodyCaps,
+): string {
 	return [
 		stamp,
 		'[Service]',
@@ -224,6 +238,10 @@ export function serverDropin(paths: InstancePaths, answers: InstallAnswers, stam
 		systemdEnvironment({
 			key: 'DEDALO_WRITABLE_ROOTS_MANIFEST',
 			value: writableRootsManifestPath(paths.instance),
+		}),
+		systemdEnvironment({
+			key: PROXY_LIMITS_KEY,
+			value: formatProxyBodyLimits(proxyBodyLimits(bodyCaps)),
 		}),
 		'',
 	].join('\n');
@@ -422,11 +440,12 @@ export function instanceDropins(
 	row: OsRow,
 	answers: InstallAnswers,
 	stamp: string,
+	bodyCaps: EngineBodyCaps,
 ): { path: string; content: string }[] {
 	return [
 		{
 			path: dropinPath('dedalo-ts@.service', paths.instance),
-			content: serverDropin(paths, answers, stamp),
+			content: serverDropin(paths, answers, stamp, bodyCaps),
 		},
 		{
 			path: dropinPath('dedalo-backup@.service', paths.instance),

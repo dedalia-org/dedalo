@@ -35,6 +35,7 @@ import {
 	renderTemplate,
 	UNIT_TEMPLATES,
 } from '../../src/core/install/host/systemd/render.ts';
+import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
 import {
 	HOST_VARIANTS,
 	productionPlanCtx,
@@ -560,7 +561,9 @@ describe('no shipped or installer-rendered unit passes --pid-lock', () => {
 			const ctx = productionPlanCtx(variant, REPO_ROOT, { backup_site_builder: true });
 			const texts = [
 				...UNIT_TEMPLATES.map((name) => renderTemplate(name, ctx.row, ctx.source)),
-				...instanceDropins(ctx.paths, ctx.row, ctx.answers, stampOf(ctx)).map((d) => d.content),
+				...instanceDropins(ctx.paths, ctx.row, ctx.answers, stampOf(ctx), DEFAULT_BODY_CAPS).map(
+					(d) => d.content,
+				),
 			];
 			for (const text of texts) {
 				for (const argv of invocations(text)) {

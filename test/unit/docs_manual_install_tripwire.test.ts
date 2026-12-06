@@ -243,7 +243,7 @@ function renderedBlocks(): Map<string, string> {
 	// The page's @@PG_BIN@@ stands for the row's PostgreSQL 18 binary directory.
 	const row = { ...(OS_ROWS[0] as (typeof OS_ROWS)[number]), pgBinDir: '@@PG_BIN@@' };
 	const blocks = new Map<string, string>();
-	for (const dropin of instanceDropins(paths, row, answers, MANUAL_STAMP)) {
+	for (const dropin of instanceDropins(paths, row, answers, MANUAL_STAMP, DEFAULT_BODY_CAPS)) {
 		const unit = /system\/([a-z-]+)@/.exec(dropin.path)?.[1] ?? dropin.path;
 		blocks.set(`drop-in ${unit}`, dropin.content);
 	}

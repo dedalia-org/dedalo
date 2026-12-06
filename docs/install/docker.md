@@ -407,6 +407,7 @@ The image half of `.dedalo.env` is the contract the image updater reads:
 | `DEDALO_VERSION` | the version this installation runs — the image tag | `7.0.1` or `7.0.0-beta.7` (a prerelease) |
 | `DEDALO_IMAGE_MODE` | `pull` (a registry) or `build` (a local build) | `pull` |
 | `DEDALO_IMAGE_VERIFY` | `cosign` (check Dédalo's signature on every pull) or `none` | `cosign` |
+| `DEDALO_PROXY_BODY_LIMITS` | optional: the request-body limits you gave the stack's nginx, when you raised them (`api=<bytes>,upload=<bytes>`) | `api=18874368,upload=301989888` |
 
 `DEDALO_VERSION` is a **pin**: the stack runs exactly that version until the [image updater](#upgrading) moves it. The one time you edit it by hand is [a rollback after a green update](#rolling-back-by-hand).
 
@@ -418,6 +419,8 @@ Process environment wins over `/private/.env`, so the compose file is the place 
     `restart: unless-stopped` is what brings the engine back after a planned exit, so the `dedalo` service's `environment:` declares it. Keep it if you write your own stack, and never put it in `/private/.env`: the engine reads this key from the process environment only. On an image install the [code update panel](../administration/updates/updating_code.md) does not swap the code in place — a new release arrives as a new image, as described in [upgrading](#upgrading).
 
 The `dedalo` service also declares where its image came from (`DEDALO_CONTAINER_IMAGE`, `DEDALO_CONTAINER_IMAGE_MODE`, mirrored from `.dedalo.env`) and where it publishes its client (`DEDALO_CLIENT_PUBLISH_DIR`). Keep all three: the panel reads the first two, and without the third nginx serves an empty `client` volume.
+
+The stack's nginx files limit request bodies to the engine's default caps plus headroom: 9 MiB on every request, 288 MiB on an API upload chunk. The `dedalo` service records those limits as `DEDALO_PROXY_BODY_LIMITS`, and the Maintenance **Check config** card compares them with the engine's live caps. If you raise `SERVER_MAX_JSON_BODY_AUTH_BYTES` or `SERVER_MAX_BODY_BYTES` in `/private/.env`, the card names the nginx limit the new cap needs. Set it in the nginx file you mount, then set `DEDALO_PROXY_BODY_LIMITS` in `.dedalo.env` to the same values, and recreate the stack.
 
 To read what the installer wrote:
 

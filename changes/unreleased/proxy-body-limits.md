@@ -11,7 +11,8 @@ API multipart upload, which is one chunk of a media file, keeps its own larger l
 caps: the production installer reads them from the instance's `private/.env` when it plans
 the install, and the `deploy/` files carry the defaults. If you raise
 `SERVER_MAX_JSON_BODY_AUTH_BYTES` or `SERVER_MAX_BODY_BYTES` after the install, or on the
-Docker stack, raise the site's limit to the new value plus an eighth (at least 1 MiB).
+Docker stack, the site is not changed for you: raise its limit to the new value plus an eighth
+(at least 1 MiB). The **Check config** card reports the mismatch.
 
 On Apache, the old `LimitRequestBody` line bounded nothing on the API, because Apache does not
 apply it to a proxied request. The site now refuses an oversized declared `Content-Length`

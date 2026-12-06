@@ -58,6 +58,7 @@ import {
 } from '../../src/core/install/host/production/selinux.ts';
 import type { RecordedResponse } from '../../src/core/install/host/runner.ts';
 import { serverDropin } from '../../src/core/install/host/systemd/render.ts';
+import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
 import {
 	asService,
 	BUN_PIN,
@@ -295,7 +296,7 @@ function moduleProblems(cil: string): string[] {
 	const pattern = new RegExp(`^${(filecons[0] as string[])[1]}$`);
 	for (const variant of HOST_VARIANTS) {
 		const { paths, answers } = productionPlanCtx(variant);
-		const execStart = serverDropin(paths, answers, '#')
+		const execStart = serverDropin(paths, answers, '#', DEFAULT_BODY_CAPS)
 			.split('\n')
 			.filter((line) => line.startsWith('ExecStart='))
 			.at(-1);

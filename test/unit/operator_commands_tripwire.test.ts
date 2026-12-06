@@ -83,6 +83,7 @@ import {
 	siteBuilderBackupUnit,
 	UNIT_TEMPLATES,
 } from '../../src/core/install/host/systemd/render.ts';
+import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
 import { buildInstallPlan } from '../../src/core/install/install_plan.ts';
 import { systemdUnitNames } from '../helpers/deploy_artifact_corpus.ts';
 import {
@@ -800,7 +801,7 @@ describe('the backup set PRODUCTION.md §6 names is the one the nightly unit cop
 			);
 			const stores = backupStores(ctx.paths, ctx.row).map((line) => line.store);
 			// The root-run site-builder store is its own unit (never beside the instance's .env).
-			const rootStore = instanceDropins(ctx.paths, ctx.row, ctx.answers, 'stamp')
+			const rootStore = instanceDropins(ctx.paths, ctx.row, ctx.answers, 'stamp', DEFAULT_BODY_CAPS)
 				.map((dropin) => dropin.content)
 				.join('\n')
 				.includes(`Wants=${siteBuilderBackupUnit(ctx.paths.instance)}`)

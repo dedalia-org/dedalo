@@ -2919,7 +2919,8 @@ limit on an upload request, which refuses it first if it is lower. The productio
 from the value in this instance's `private/.env` when it plans the install (its Review), so an
 install over an instance that already sets it follows it. A value raised AFTER the install is
 not followed by the site already written, nor by a `deploy/` file or the Docker stack's nginx
-site, which carry the default: raise the web server's limit with it, to the new value plus
+site, which carry the default: the Maintenance **Check config** card then reports the mismatch
+(`DEDALO_PROXY_BODY_LIMITS`) and names the web server limit to set — the new value plus
 headroom (an eighth, at least 1 MiB, rounded up to whole MiB).
 
 ```bash
@@ -2966,7 +2967,8 @@ larger before the engine sees it. The production installer writes the web server
 from the value in this instance's `private/.env` when it plans the install (its Review), so an
 install over an instance that already sets it follows it. A value raised AFTER the install is
 not followed by the site already written, nor by a `deploy/` file or the Docker stack's nginx
-site, which carry the default: raise the web server's limit with it, to the new value plus
+site, which carry the default: the Maintenance **Check config** card then reports the mismatch
+(`DEDALO_PROXY_BODY_LIMITS`) and names the web server limit to set — the new value plus
 headroom (an eighth, at least 1 MiB, rounded up to whole MiB).
 
 ```bash

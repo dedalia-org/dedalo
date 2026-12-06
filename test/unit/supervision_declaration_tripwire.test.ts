@@ -59,6 +59,7 @@ import { join, relative } from 'node:path';
 import { envSnapshot, parseEnvFile, projectRoot } from '../../src/config/env.ts';
 import { stampOf } from '../../src/core/install/host/production/common.ts';
 import { instanceDropins, renderTemplate } from '../../src/core/install/host/systemd/render.ts';
+import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
 import { RESTART_EXIT_CODE } from '../../src/core/update/restart.ts';
 import {
 	type ComposeServiceShape,
@@ -384,7 +385,13 @@ describe("the terminal installer's instance units declare supervision", () => {
 		// alone is the unit systemd runs; the merge is.
 		for (const os of ['ubuntu2604', 'debian13', 'el10'] as const) {
 			const ctx = productionPlanCtx({ os, web: 'nginx', tls: 'letsencrypt' });
-			const dropins = instanceDropins(ctx.paths, ctx.row, ctx.answers, stampOf(ctx))
+			const dropins = instanceDropins(
+				ctx.paths,
+				ctx.row,
+				ctx.answers,
+				stampOf(ctx),
+				DEFAULT_BODY_CAPS,
+			)
 				.filter((dropin) => dropin.path.includes(`/dedalo-ts@${ctx.paths.instance}.service.d/`))
 				.map((dropin) => dropin.content);
 			const unit = mergedUnit(renderTemplate('dedalo-ts@.service', ctx.row, ctx.source), dropins);

@@ -25,6 +25,7 @@ import {
 	renderTemplate,
 	type UnitTemplate,
 } from '../../src/core/install/host/systemd/render.ts';
+import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
 import {
 	mergedUnit,
 	productionPlanCtx,
@@ -41,7 +42,7 @@ const NOW = '2026-11-30_030000';
 
 /** The effective unit of `template` for the instance of `ctx` (its drop-in, when it has one). */
 function effective(ctx: HostPlanCtx, template: UnitTemplate): Map<string, string[]> {
-	const dropins = instanceDropins(ctx.paths, ctx.row, ctx.answers, stampOf(ctx))
+	const dropins = instanceDropins(ctx.paths, ctx.row, ctx.answers, stampOf(ctx), DEFAULT_BODY_CAPS)
 		.filter((dropin) =>
 			dropin.path.includes(`/${template.replace('@', `@${ctx.paths.instance}`)}.d/`),
 		)

@@ -156,6 +156,32 @@ re-renders the units from the install's plan. Without the check a path moved in 
 place the unit does not allow would fail at its first write, in the middle of an upload or a
 backup. Unset (every installation that is not a production systemd instance): no check.`,
 	},
+	DEDALO_PROXY_BODY_LIMITS: {
+		// Written by whoever renders the web server's body limits
+		// (src/core/install/host/web/body_limits.ts PROXY_LIMITS_KEY): the production
+		// installer's server drop-in, the container stacks' compose environment. Read by
+		// check_config (area_maintenance/widgets/proxy_body_limits_check.ts).
+		type: 'string',
+		scope: 'environment',
+		default: undefined,
+		heading: 'The request-body limits the web server in front was given',
+		typeLabel: 'api=<bytes>,upload=<bytes>',
+		typeSuffix: '(set by the installer’s systemd drop-in or the container stack; unset = no check)',
+		doc: `Set by whoever wrote the web server's request-body limits, never by hand: the
+production installer puts it in the instance's systemd drop-in, from the same values it wrote
+into the site; the container stacks set it in their compose file to the limits their nginx
+files carry. It records those two limits in bytes — \`api\`, every request but an API upload,
+and \`upload\`, one API multipart upload chunk.
+
+The engine derives the limits the web server NEEDS from its own caps
+(\`SERVER_MAX_JSON_BODY_AUTH_BYTES\` and \`SERVER_MAX_BODY_BYTES\`, each plus an eighth, at
+least 1 MiB, rounded up to whole MiB) and the Maintenance **Check config** card reports an
+error when they differ from this record: a cap raised after the site was written means the
+web server refuses, with a bare 413, bodies the engine would accept. Raise the web server's
+limit to the value the error names, then this record with it (the installer's drop-in, or
+\`DEDALO_PROXY_BODY_LIMITS\` in the stack's \`.dedalo.env\`). A value not in the
+\`api=<bytes>,upload=<bytes>\` form is reported too. Unset (a host set up by hand): no check.`,
+	},
 	DEDALO_CONTAINER_IMAGE: {
 		// Read from the PROCESS environment only (src/core/update/image_source.ts):
 		// the container stack declares the image it runs. Not DEDALO_IMAGE_*: that
@@ -247,7 +273,8 @@ limit on an upload request, which refuses it first if it is lower. The productio
 from the value in this instance's \`private/.env\` when it plans the install (its Review), so an
 install over an instance that already sets it follows it. A value raised AFTER the install is
 not followed by the site already written, nor by a \`deploy/\` file or the Docker stack's nginx
-site, which carry the default: raise the web server's limit with it, to the new value plus
+site, which carry the default: the Maintenance **Check config** card then reports the mismatch
+(\`DEDALO_PROXY_BODY_LIMITS\`) and names the web server limit to set — the new value plus
 headroom (an eighth, at least 1 MiB, rounded up to whole MiB).
 
 \`\`\`bash
@@ -292,7 +319,8 @@ larger before the engine sees it. The production installer writes the web server
 from the value in this instance's \`private/.env\` when it plans the install (its Review), so an
 install over an instance that already sets it follows it. A value raised AFTER the install is
 not followed by the site already written, nor by a \`deploy/\` file or the Docker stack's nginx
-site, which carry the default: raise the web server's limit with it, to the new value plus
+site, which carry the default: the Maintenance **Check config** card then reports the mismatch
+(\`DEDALO_PROXY_BODY_LIMITS\`) and names the web server limit to set — the new value plus
 headroom (an eighth, at least 1 MiB, rounded up to whole MiB).
 
 \`\`\`bash
