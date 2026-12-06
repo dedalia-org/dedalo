@@ -280,7 +280,7 @@ P=$(systemctl show -p MainPID --value "dedalo-ts@$I")
 echo "pid=$P"
 sudo readlink -f "/proc/$P/exe"
 sudo journalctl -u "dedalo-ts@$I" -n 30 --no-pager -o cat | grep -iE 'Bun|listening'
-sudo curl --fail --unix-socket "/run/dedalo-$I/dedalo_ts.sock" http://localhost/health
+sudo -u "$U" curl --fail --unix-socket "/run/dedalo-$I/dedalo_ts.sock" http://localhost/health
 ```
 
 The socket probe goes through the unit's own listener, so it needs no DNS and no certificate. A correct restart looks like this:

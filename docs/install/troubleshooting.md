@@ -6,7 +6,7 @@ Symptom first. Each entry names the cause and the fix. On a production instance 
 
 ```shell
 sudo journalctl -u dedalo-ts@<i> -n 100 -o cat                 # the engine's own words
-sudo curl --fail --unix-socket /run/dedalo-<i>/dedalo_ts.sock http://localhost/health
+sudo -u <service user> curl --fail --unix-socket /run/dedalo-<i>/dedalo_ts.sock http://localhost/health
 ```
 
 The socket's directory is the instance's own (`0750`): `curl` reaches it as root, or as a member of the service group — hence `sudo`.
@@ -143,7 +143,7 @@ Every computer that opens the site needs the same CA, or its browser warns.
 **Fix.** Check by hand, in this order:
 
 ```shell
-sudo curl --fail --unix-socket /run/dedalo-<i>/dedalo_ts.sock http://localhost/health   # the engine
+sudo -u <service user> curl --fail --unix-socket /run/dedalo-<i>/dedalo_ts.sock http://localhost/health   # the engine
 sudo nginx -t                                                                            # or sudo apachectl -t
 curl --fail --resolve <address>:443:127.0.0.1 https://<address>/health                 # the site, locally
 ```
@@ -526,7 +526,7 @@ report it.
 
 ### Every request is a `502`
 
-**First, wait for the boot.** Right after a start or a restart (`systemctl restart dedalo-ts@<i>`, a reboot), the engine is still booting: it runs its migrations and warms its caches before it opens the socket, and until then every request is a `502`. That takes seconds on a server, and a minute or two on a small or emulated machine — longer when a large database needs its search stores rebuilt. On a docker stack the healthcheck leaves a boot alone, however long it takes (see below). The unit reads *active (running)* from the start (the engine does not report its readiness to systemd), so watch `journalctl -u dedalo-ts@<i> -f` instead, or `sudo curl --fail --unix-socket /run/dedalo-<i>/dedalo_ts.sock http://localhost/health`, which answers once the boot has ended; the `502` goes away by itself then. A `502` that stays is one of the causes below.
+**First, wait for the boot.** Right after a start or a restart (`systemctl restart dedalo-ts@<i>`, a reboot), the engine is still booting: it runs its migrations and warms its caches before it opens the socket, and until then every request is a `502`. That takes seconds on a server, and a minute or two on a small or emulated machine — longer when a large database needs its search stores rebuilt. On a docker stack the healthcheck leaves a boot alone, however long it takes (see below). The unit reads *active (running)* from the start (the engine does not report its readiness to systemd), so watch `journalctl -u dedalo-ts@<i> -f` instead, or `sudo -u <service user> curl --fail --unix-socket /run/dedalo-<i>/dedalo_ts.sock http://localhost/health`, which answers once the boot has ended; the `502` goes away by itself then. A `502` that stays is one of the causes below.
 
 **Cause.** The web server cannot connect to the unix socket. Connecting to a
 unix socket needs **write** permission on the socket file. The server makes the

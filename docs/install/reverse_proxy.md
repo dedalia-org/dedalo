@@ -174,7 +174,7 @@ TLS is a hard requirement: `SESSION_COOKIE_SECURE` defaults to **true**, so a br
 
 ```shell
 # The engine answers over the socket, and PostgreSQL is reachable (the socket's directory is 0750: sudo).
-sudo curl --fail --unix-socket /run/dedalo-<i>/dedalo_ts.sock http://localhost/health
+sudo -u <service user> curl --fail --unix-socket /run/dedalo-<i>/dedalo_ts.sock http://localhost/health
 
 # The same probe THROUGH the web server — the surface the browser client uses.
 curl --fail https://dedalo.example.org/health

@@ -323,7 +323,7 @@ Starts `dedalo-ts@<i>` and waits, with progress, for `/health` on the socket to 
     systemctl status dedalo-ts@<i> --no-pager      # active (running), not activating (auto-restart)
     sudo ls -l /run/dedalo-<i>/dedalo_ts.sock     # srw-rw-rw- <service user> <service group>
     ls -ld /run/dedalo-<i>                        # drwxr-x--- <service user> <service group> — what guards the socket
-    sudo curl --fail --unix-socket /run/dedalo-<i>/dedalo_ts.sock http://localhost/health
+    sudo -u <service user> curl --fail --unix-socket /run/dedalo-<i>/dedalo_ts.sock http://localhost/health
     # {"result":"ok","entity":"<entity>","db":"ok",…}
     ```
 
@@ -501,7 +501,7 @@ A missing or ungranted target database is a loud configuration error, not someth
 
 Walk the whole path once, in order. Each line is a real failure mode if it does not pass.
 
-- [ ] `sudo curl --fail --unix-socket /run/dedalo-<i>/dedalo_ts.sock http://localhost/health` → `200` with `"db":"ok"`.
+- [ ] `sudo -u <service user> curl --fail --unix-socket /run/dedalo-<i>/dedalo_ts.sock http://localhost/health` → `200` with `"db":"ok"`.
 - [ ] `curl --fail https://<address>/health` → the same `200`, **through the web server**.
 - [ ] `https://<address>/dedalo/core/page/` serves the login form over TLS.
 - [ ] Log in as the admin user. The menu renders.

@@ -280,10 +280,20 @@ interface ServerUnit {
  * A drop-in a manual block writes as a heredoc into `<unit>@<i>.service.d/`:
  * `render > "/etc/systemd/system/dedalo-ts@$I.service.d/10-x.conf" <<'EOF'` … `EOF`.
  * Captures the template prefix (`dedalo-ts`), the drop-in file name (`10-x.conf`)
- * and the heredoc body.
+ * and the heredoc body. The per-line-sudo spelling (D6, 2026-12-06)
+ * `render <<'EOF' | sudo tee "<path>" >/dev/null` is read as that same redirect
+ * first ({@link redirectForm}), so both spellings are judged by one pattern.
  */
 const DROPIN_HEREDOC =
 	/\/([\w-]+)@[^/\s"']*\.service\.d\/([^\s"']*)["']?\s*<<-?\s*['"]?(\w+)['"]?\n([\s\S]*?)\n\3(?=\n|$)/g;
+
+/** `<<'EOF' | sudo tee "<path>" >/dev/null` → `> "<path>" <<'EOF'` (same file, same body). */
+function redirectForm(block: string): string {
+	return block.replace(
+		/<<-?\s*(['"]?\w+['"]?)\s*\|\s*sudo tee\s+("[^"]+"|\S+)\s*>\/dev\/null/g,
+		'> $2 <<$1',
+	);
+}
 
 function runsServer(lines: readonly string[]): boolean {
 	return lines.some((line) => /^ExecStart=/.test(line) && line.includes(SERVER_ENTRY));
@@ -330,7 +340,7 @@ function serverUnits(): ServerUnit[] {
 		let index = 0;
 		for (const match of text.matchAll(/```[\w-]*\n([\s\S]*?)```/g)) {
 			const label = `${doc} block ${++index}`;
-			let rest = match[1] as string;
+			let rest = redirectForm(match[1] as string);
 			for (const heredoc of rest.matchAll(DROPIN_HEREDOC)) {
 				const template = heredoc[1] as string;
 				const files = dropins.get(template) ?? new Map<string, string>();

@@ -89,7 +89,7 @@ Each instance is one long-lived process supervised by systemd, running as **its 
 
 ## Verify each instance
 
-- [ ] `sudo curl --fail --unix-socket /run/dedalo-<i>/dedalo_ts.sock http://localhost/health` → `200` with `"db":"ok"` (the socket's directory is `0750`).
+- [ ] `sudo -u <service user> curl --fail --unix-socket /run/dedalo-<i>/dedalo_ts.sock http://localhost/health` → `200` with `"db":"ok"` (the socket's directory is `0750`).
 - [ ] `curl --fail https://<address>/health` → the same `200`, through the web server.
 - [ ] Log in, create, save and reload a record; upload an image — the derivative and thumbnail appear.
 - [ ] `curl -I -H 'Range: bytes=0-99' -H 'Cookie: <your session cookie>' https://<address>/dedalo/media/image/thumb/<file>.jpg` → `206` (nothing is in the media byte path). Without the cookie, an unpublished file answers `404`: the gate fails closed.

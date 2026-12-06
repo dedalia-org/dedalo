@@ -1294,7 +1294,7 @@ function manualUnitLoop(manual: string): string {
 	const loop = manual
 		.replace(/\\\n\s*/g, ' ')
 		.split('\n')
-		.find((line) => line.includes('| sudo tee "/etc/systemd/system/'));
+		.find((line) => line.includes('sed -e') && line.includes('| sudo tee "/etc/systemd/system/'));
 	if (loop === undefined) throw new Error('manual_install.md: no unit render loop');
 	return loop;
 }
@@ -1536,7 +1536,10 @@ describe('no reference unit runs as root on anything DEDALO_USER can write (E2)'
 		const placed = manualPlacedBasenames(manual);
 		expect([...placed].sort()).toContain('dedalo-backup-alert.sh');
 		expect(placed.has('bun')).toBe(true);
-		const dropped = manual.replace(' "$SRC"/deploy/dedalo-backup-alert.sh', '');
+		const dropped = manual.replace(
+			' "$SRC"/deploy/dedalo-backup-alert.sh "$ROOT_BIN_DIR/"',
+			' "$ROOT_BIN_DIR/"',
+		);
 		expect(dropped).not.toBe(manual);
 		const alert = renderManualUnit(read('deploy/dedalo-backup-alert@.service'), layout);
 		expect(execProblems('dedalo-backup-alert@.service', alert, layout)).toEqual([]);

@@ -724,13 +724,22 @@ function censusFiles(): string[] {
 const PROBE = 'zzsudoprobe';
 const DEFAULT_FOLDER_PREFIX = productionIdentityDefaults(PROBE).install_dir.slice(0, -PROBE.length);
 
+/**
+ * What may stand where the instance name stands in an operand: a name, or — on a page
+ * that writes the name as a variable or a placeholder — `$I`, `${I}`, `<i>`,
+ * `<instance>`. A literal `$I` in an absolute operand (`/srv/dedalo/$I`) is the
+ * instance's own place, judged like `/srv/dedalo/prado` (D6: the gap a literal-name
+ * wildcard left open).
+ */
+const INSTANCE_SLOT = '(?:[a-z][a-z0-9_]*|\\$\\{?[A-Za-z_][A-Za-z0-9_]*\\}?|<[a-z][^<>/]*>)';
+
 /** The render's writable roots, the instance name a wildcard: `^<root>(/|$)`. */
 function renderedWritable(): RegExp[] {
 	const { plan } = productionPlan(VARIANT);
 	const instance = plan.answers.instance;
 	return writableRoots(instancePaths(plan.answers, BUN_PIN), plan.answers).map((root) => {
 		const parts = root.split(instance).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-		return new RegExp(`^${parts.join('[a-z][a-z0-9_]*')}(?:/|$)`);
+		return new RegExp(`^${parts.join(INSTANCE_SLOT)}(?:/|$)`);
 	});
 }
 
@@ -1063,98 +1072,123 @@ const DOCS_EXEMPT: readonly { commands: readonly string[]; reason: string }[] = 
 		reason:
 			'the one-time move INTO the hand layout: root creates the empty instance folder and renames the old root-owned tree into it, before the service user owns anything in it — nothing in it is opened or run',
 	},
-];
-
-/**
- * THE ROOT SHELLS a page opens (`sudo -i`), each PAGE + command exact. OPEN (ninth
- * review, RCD-04): the commands typed inside one carry no `sudo`, so no rule here
- * judges them. The fix is per-line `sudo` on those pages (a line the gate cannot see
- * then runs as the operator, never root — fail closed by construction), with a rule-B
- * census of their instance variables ($DIR, $BIN, …); a page here is that open item,
- * and a NEW page opening a root shell is red.
- */
-const ROOT_SHELL_PAGES: readonly { page: string; command: string; reason: string }[] = [
 	{
-		page: 'docs/install/manual_install.md',
-		command: 'sudo -i',
+		commands: [
+			'sudo install -d -o "$U" -g "$G" -m 0750 "$DIR"',
+			'sudo install -d -o "$U" -g "$G" -m 0750 "/srv/dedalo/$I"',
+		],
 		reason:
-			'OPEN: the hand install runs in one root shell; per-line sudo + bindings census pending',
+			"the hand install CREATES the account's two roots (the install folder, the instance's web root), each in a root-owned parent, after the preflight proved neither exists — the account owns nothing in them yet, so there is nothing of its own to replace",
+	},
+	{
+		commands: ['sudo restorecon -RF "/srv/dedalo/$I"'],
+		reason:
+			"relabels the instance's web root (SELinux): restorecon walks with lstat and never follows a link, opens no file's content and runs nothing — the installer's own host_selinux does the same",
+	},
+	{
+		commands: [
+			'sudo semanage fcontext -a -t var_lib_t "$E"',
+			'sudo semanage fcontext -a -t var_lib_t "$E/dedalo(/.*)?"',
+			'sudo semanage fcontext -a -t var_lib_t "$E/private(/.*)?"',
+			'sudo semanage fcontext -a -t var_lib_t "$E/backups(/.*)?"',
+		],
+		reason:
+			"adds a file-context RULE (a regular expression of the install folder, `$E` from the page's variables block): the policy store is root's, no file is opened, labelled or run until the account relabels its own folder",
 	},
 ];
 
 /**
- * Every link of the operator corpus INTO a `ROOT_SHELL_PAGES` page (tenth review #4):
- * `<linking page> → <target>#<anchor>`, sorted. A page that hands root work to an
- * unjudged root-shell block delegates around the gate.
+ * RULE C, EXACT ARGV SHAPES (owner ruling 2026-12-06, D6): programs the grammar table
+ * does not list, allowed ONLY as these whole commands — every word after `sudo`, quotes
+ * undone, the instance written `<i>` (a page's `$I` / `${I}` is normalised to it), any
+ * other variable as the page spells it (each one declared in the page's variables
+ * block — rule A). Any other argument list of these programs is red; a shape no page
+ * uses is red (stale).
  */
-function rootShellDelegations(texts: readonly { page: string; text: string }[]): string[] {
-	const shells = new Set(ROOT_SHELL_PAGES.map(({ page }) => page));
-	const out = new Set<string>();
-	for (const { page, text } of texts) {
-		for (const match of text.matchAll(/\]\(([^)\s#]+\.md)(#[^)\s]*)?\)/g)) {
-			const target = normalize(join(page, '..', match[1] ?? ''));
-			if (shells.has(target) && target !== page) out.add(`${page} → ${target}${match[2] ?? ''}`);
-		}
-	}
-	return [...out].sort();
+const ROOT_ARGV_SHAPES: readonly { argv: string; reason: string }[] = [
+	{
+		argv: 'useradd --system --user-group --home-dir $DIR --no-create-home --shell /usr/sbin/nologin $U',
+		reason:
+			'creates the system account and its own group: names only (the home is recorded, --no-create-home touches no file)',
+	},
+	{
+		argv: 'useradd --system --gid $G --no-user-group --home-dir $DIR --no-create-home --shell /usr/sbin/nologin $U',
+		reason:
+			'creates the system account in an existing group: names only (--no-create-home touches no file)',
+	},
+	{ argv: 'crb enable', reason: "RHEL's CodeReady Builder repository switch: no operand" },
+	{
+		argv: 'a2ensite dedalo-<i>',
+		reason:
+			"enables the instance's site by its fixed name, under Apache's own root-owned /etc tree",
+	},
+	{
+		argv: 'httpd -S',
+		reason: "prints Apache's parsed virtual hosts (RHEL family): reads root's /etc",
+	},
+	{
+		argv: '/opt/dedalo/instances/<i>/bin/dedalo-tls-rotate.sh --mode local-ca --host $NAME --dir /opt/dedalo/instances/<i>/tls --no-reload --quiet',
+		reason:
+			"the release's certificate script from the instance's ROOT-OWNED bin dir, writing the root-owned tls dir",
+	},
+	{
+		argv: '/opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh --source /srv/dedalo/<i>/dedalo/media --dest /etc/nginx/dedalo/<i>',
+		reason:
+			"the release's rule-copy script from the instance's ROOT-OWNED bin dir: it reads the engine's rule files under the closed grammar it validates and writes root-owned copies (the installer's own host_web_site argv)",
+	},
+	{
+		argv: '/opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh --source /srv/dedalo/<i>/dedalo/media --dest /etc/nginx/dedalo/<i> --reload /usr/sbin/nginx nginx',
+		reason:
+			"the same rule copy as the installer's root refresh runs it (web/rule_refresh): validated copies, then nginx reloaded by its unit name",
+	},
+];
+
+/** The instance variable written as the placeholder the allowlists spell (`$I`, `${I}` → `<i>`). */
+function instanceNormalized(word: string): string {
+	return word.replace(/\$\{I\}|\$I(?![A-Za-z0-9_])/g, '<i>');
 }
 
+/** A command's words after `sudo`, as ROOT_ARGV_SHAPES spells them. */
+function argvShape(tokens: readonly string[]): string {
+	return tokens.slice(1).map(shellWord).map(instanceNormalized).join(' ');
+}
+
+/** The sentence that opens a page's ONE declared variables block (the fenced block after it). */
+const VARIABLES_LEAD = 'Then set the variables every later command uses';
+
 /**
- * THE OPEN RESIDUAL of the root-shell pages (owner-visible, WC addendum 12): the links
- * that hand work to `manual_install.md`'s one root shell today, EXACT. The page's
- * per-line `sudo` rewrite empties this list; a NEW delegation is red now.
+ * RULE A, VARIABLES (owner ruling 2026-12-06, D6): a page may declare ONE block of
+ * variables — the fenced block right after VARIABLES_LEAD. A root operand that STARTS
+ * with one of its variables is judged as the value the block gives it (earlier
+ * variables expanded), a variable inside an absolute operand too. A value the gate
+ * cannot read as text (a command substitution, a quoted command line) is no binding:
+ * an operand starting with it stays a rule-A offence. A second lead on one page throws.
  */
-const ROOT_SHELL_DELEGATIONS: readonly string[] = [
-	'docs/administration/backup.md → docs/install/manual_install.md#the-layout',
-	'docs/administration/backup.md → docs/install/manual_install.md#the-units',
-	'docs/administration/site_builder.md → docs/install/manual_install.md#manual-host_runtime',
-	'docs/administration/updates/updating_code.md → docs/install/manual_install.md',
-	'docs/administration/updates/updating_code_options.md → docs/install/manual_install.md#the-units',
-	'docs/install/bun_runtime.md → docs/install/manual_install.md#manual-host_runtime',
-	'docs/install/dev_quickstart.md → docs/install/manual_install.md',
-	'docs/install/index.md → docs/install/manual_install.md',
-	'docs/install/installer_reference.md → docs/install/manual_install.md',
-	'docs/install/installer_reference.md → docs/install/manual_install.md#manual-host_engine',
-	'docs/install/migrating_from_v6.md → docs/install/manual_install.md',
-	'docs/install/migrating_from_v6.md → docs/install/manual_install.md#a-migrated-v6-host',
-	'docs/install/migrating_from_v6.md → docs/install/manual_install.md#manual-host_backup_verify',
-	'docs/install/migrating_from_v6.md → docs/install/manual_install.md#manual-host_database',
-	'docs/install/migrating_from_v6.md → docs/install/manual_install.md#manual-host_packages',
-	'docs/install/migrating_from_v6.md → docs/install/manual_install.md#manual-host_units',
-	'docs/install/migrating_from_v6.md → docs/install/manual_install.md#several-instances-by-hand',
-	'docs/install/multi_instance.md → docs/install/manual_install.md',
-	'docs/install/multi_instance.md → docs/install/manual_install.md#manual-host_units',
-	'docs/install/multi_instance.md → docs/install/manual_install.md#the-layout',
-	'docs/install/production.md → docs/install/manual_install.md',
-	'docs/install/production.md → docs/install/manual_install.md#manual-host_backup_verify',
-	'docs/install/production.md → docs/install/manual_install.md#manual-host_database',
-	'docs/install/production.md → docs/install/manual_install.md#manual-host_engine',
-	'docs/install/production.md → docs/install/manual_install.md#manual-host_first_boot',
-	'docs/install/production.md → docs/install/manual_install.md#manual-host_identity',
-	'docs/install/production.md → docs/install/manual_install.md#manual-host_packages',
-	'docs/install/production.md → docs/install/manual_install.md#manual-host_preflight',
-	'docs/install/production.md → docs/install/manual_install.md#manual-host_public_probe',
-	'docs/install/production.md → docs/install/manual_install.md#manual-host_runtime',
-	'docs/install/production.md → docs/install/manual_install.md#manual-host_selinux',
-	'docs/install/production.md → docs/install/manual_install.md#manual-host_tls',
-	'docs/install/production.md → docs/install/manual_install.md#manual-host_units',
-	'docs/install/production.md → docs/install/manual_install.md#manual-host_watchdog',
-	'docs/install/production.md → docs/install/manual_install.md#manual-host_web_http',
-	'docs/install/production.md → docs/install/manual_install.md#manual-host_web_site',
-	'docs/install/production.md → docs/install/manual_install.md#the-layout',
-	'docs/install/production.md → docs/install/manual_install.md#the-single-unit-set',
-	'docs/install/publication_host_concepts.md → docs/install/manual_install.md#the-single-unit-set',
-	'docs/install/publication_host_manual.md → docs/install/manual_install.md#manual-host_runtime',
-	'docs/install/publication_host_manual.md → docs/install/manual_install.md#the-single-unit-set',
-	'docs/install/reverse_proxy.md → docs/install/manual_install.md',
-	'docs/install/reverse_proxy.md → docs/install/manual_install.md#manual-host_web_site',
-	'docs/install/reverse_proxy.md → docs/install/manual_install.md#several-instances-by-hand',
-	'docs/install/reverse_proxy.md → docs/install/manual_install.md#the-single-unit-set',
-	'docs/install/upgrading.md → docs/install/manual_install.md',
-	'docs/install/upgrading.md → docs/install/manual_install.md#manual-host_runtime',
-	'docs/install/upgrading.md → docs/install/manual_install.md#the-layout',
-	'docs/install/upgrading.md → docs/install/manual_install.md#the-single-unit-set',
-];
+function declaredVariables(text: string): Map<string, string> {
+	const vars = new Map<string, string>();
+	const at = text.indexOf(VARIABLES_LEAD);
+	if (at < 0) return vars;
+	if (text.indexOf(VARIABLES_LEAD, at + 1) >= 0)
+		throw new Error(`a page declares its variables block twice ('${VARIABLES_LEAD}')`);
+	const block = /```shell\n([\s\S]*?)\n```/.exec(text.slice(at));
+	if (block === null) throw new Error(`no fenced block follows '${VARIABLES_LEAD}'`);
+	for (const line of (block[1] as string).split('\n')) {
+		const m = /^([A-Z_][A-Z0-9_]*)=(\S+)/.exec(line);
+		if (m === null) continue;
+		const raw = m[2] as string;
+		if (/[`"'(]/.test(raw)) continue;
+		vars.set(m[1] as string, resolvedWord(raw, vars));
+	}
+	return vars;
+}
+
+/** `word` with every declared variable (`$X`, `${X}`) replaced by its value. */
+function resolvedWord(word: string, vars: ReadonlyMap<string, string>): string {
+	return word.replace(/\$\{([A-Z_][A-Z0-9_]*)\}|\$([A-Z_][A-Z0-9_]*)/g, (all, braced, bare) => {
+		const value = vars.get((braced ?? bare) as string);
+		return value ?? all;
+	});
+}
 
 /** A page's root `sudo` commands that name an instance folder, a path it cannot place, or the retired script. */
 function docsOffences(
@@ -1166,6 +1200,7 @@ function docsOffences(
 ): string[] {
 	const found = text.includes('host_units_refresh') ? [`${page}: host_units_refresh`] : [];
 	const judged = accountWritable();
+	const vars = declaredVariables(text);
 	let bootstrap = false;
 	for (const command of sudoCommandsIn(text)) {
 		if (!runsAsRoot(command.tokens)) continue;
@@ -1185,16 +1220,24 @@ function docsOffences(
 			used.add(joined);
 			continue;
 		}
-		if (ROOT_SHELL_PAGES.some((shell) => shell.page === page && shell.command === joined)) {
-			used.add(`${page} ${joined}`);
+		const shape = argvShape(command.tokens);
+		if (ROOT_ARGV_SHAPES.some(({ argv }) => argv === shape)) {
+			used.add(shape);
 			continue;
 		}
-		const inline = ruleCOffence(command);
+		// the program as the allowlists spell it (`$I` → `<i>`); the operands as the page's
+		// variables block gives them (rule A)
+		const named = { ...command, tokens: command.tokens.map(instanceNormalized) };
+		const inline = ruleCOffence(named);
 		if (inline !== null) {
 			found.push(`${page}: ${joined} [${inline}]`);
 			continue;
 		}
-		const bad = namedPaths(command)
+		const resolved = {
+			...command,
+			tokens: command.tokens.map((token) => resolvedWord(token, vars)),
+		};
+		const bad = namedPaths(resolved)
 			.map((path) => operandOffence(path, judged, trusted))
 			.filter((offence) => offence !== null);
 		if (bad.length > 0) found.push(`${page}: ${joined} [${bad.join(', ')}]`);
@@ -2744,12 +2787,50 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 			BOOTSTRAP_SPELLINGS.filter((spelling) => !used.has(spelling)),
 			BOOTSTRAP_REASON,
 		).toEqual([]);
-		expect(
-			ROOT_SHELL_PAGES.filter(({ page, command }) => !used.has(`${page} ${command}`)).map(
-				({ page }) => page,
-			),
-		).toEqual([]);
+		// an interactive root shell is red on every page (rule C: `-i` is no allowed sudo option)
 		expect(docsOffences('docs/x.md', 'sudo -i')).toHaveLength(1);
+		expect(docsOffences('docs/install/manual_install.md', 'sudo -i')).toHaveLength(1);
+		// D6: every exact argv shape is one some page uses (stale = red), each with a reason
+		expect(ROOT_ARGV_SHAPES.filter(({ argv }) => !used.has(argv)).map(({ argv }) => argv)).toEqual(
+			[],
+		);
+		for (const { reason } of ROOT_ARGV_SHAPES) expect(reason.length).toBeGreaterThan(10);
+	});
+
+	test('(e) D6: an exact shape admits only itself; a variable operand resolves only from the declared block; `$I` is the instance', () => {
+		// exact shapes: the listed command passes, any other argument list of the program is red
+		const tls =
+			'sudo /opt/dedalo/instances/$I/bin/dedalo-tls-rotate.sh --mode local-ca --host "$NAME" --dir "/opt/dedalo/instances/$I/tls" --no-reload --quiet';
+		expect(docsOffences('p', tls)).toEqual([]);
+		for (const other of [
+			`${tls} --extra`,
+			'sudo /opt/dedalo/instances/$I/bin/dedalo-tls-rotate.sh --mode local-ca --host x --dir /tmp/x',
+			'sudo crb disable',
+			'sudo a2ensite other',
+			'sudo httpd -t',
+			'sudo useradd --system --user-group --home-dir "$DIR" --create-home --shell /bin/sh "$U"',
+			'sudo git clone https://example.org/x.git /opt/x',
+		])
+			expect([other, docsOffences('p', other).length]).toEqual([other, 1]);
+		// variables: only the ONE declared block binds; a computed or undeclared one stays red
+		const block = (body: string) =>
+			`${VARIABLES_LEAD}:\n\n\`\`\`shell\nI=zz\nDIR=/home/ded_zz\nR=/etc/zz$I\nX=$(pwd)\nY=/etc/$(id -un)\n\`\`\`\n\n${body}\n`;
+		expect(docsOffences('p', block('sudo cat "$R/y"'))).toEqual([]);
+		expect(docsOffences('p', block('sudo cat "$DIR/private/.env"'))).toHaveLength(1);
+		expect(docsOffences('p', block('sudo cat "$X/y"'))).toHaveLength(1);
+		// a value the gate cannot read as text binds nothing, even one that starts absolute
+		expect(docsOffences('p', block('sudo cat "$Y/y"'))).toHaveLength(1);
+		expect(docsOffences('p', block('sudo cat "$Q/y"'))).toHaveLength(1);
+		expect(docsOffences('p', 'sudo cat "$R/y"')).toHaveLength(1);
+		expect(() => docsOffences('p', block('') + block(''))).toThrow('twice');
+		// the instance slot: a literal `$I`, `${I}` or `<i>` in an absolute operand is the instance's place
+		for (const spelled of [
+			'sudo cat /srv/dedalo/$I/dedalo/media/x.sh',
+			'sudo cat "/run/dedalo-${I}/x"',
+			'sudo cat /srv/dedalo/<i>/x',
+		])
+			expect([spelled, docsOffences('p', spelled).length]).toEqual([spelled, 1]);
+		expect(docsOffences('p', 'sudo cat /etc/dedalo/$I/x')).toEqual([]);
 	});
 
 	test('(g) the shipped deploy/ files and install.sh: every operator sudo line in them, judged like the docs', () => {
@@ -2773,24 +2854,6 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 			'sudo deploy/dedalo-image-updater.sh install-units [--stack-dir DIR] [--user NAME]',
 			'sudo deploy/dedalo-image-updater.sh uninstall-units',
 			'sudo sh install.sh …',
-		]);
-	});
-
-	test('(e2) no page delegates root work into an unjudged root shell, beyond the listed OPEN residual', () => {
-		const found = rootShellDelegations(OPERATOR_TEXTS);
-		expect(found.length).toBeGreaterThanOrEqual(1);
-		expect(found).toEqual([...ROOT_SHELL_DELEGATIONS]);
-		// controls: a new delegation is red; a link to a judged page is none
-		const planted = rootShellDelegations([
-			...OPERATOR_TEXTS,
-			{
-				page: 'docs/install/zz.md',
-				text: 'run [this](manual_install.md#manual-host_runtime) as root',
-			},
-			{ page: 'docs/install/zz2.md', text: 'see [Bun](bun_runtime.md#2-get-the-verified-binary)' },
-		]);
-		expect(planted.filter((entry) => !ROOT_SHELL_DELEGATIONS.includes(entry))).toEqual([
-			'docs/install/zz.md → docs/install/manual_install.md#manual-host_runtime',
 		]);
 	});
 
