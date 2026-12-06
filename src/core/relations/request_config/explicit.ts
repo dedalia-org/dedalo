@@ -29,11 +29,7 @@ import { assertMatrixTable } from '../../db/matrix.ts';
 import { sql } from '../../db/postgres.ts';
 import type { ApiNotice } from '../../errors/schema.ts';
 import { createOntologyCache } from '../../ontology/cache_factory.ts';
-import {
-	currentOntologyGeneration,
-	memoizeAtGeneration,
-	registerOntologyCacheClearer,
-} from '../../ontology/cache_invalidation.ts';
+import { registerOntologyCacheClearer } from '../../ontology/cache_invalidation.ts';
 import { getModelSectionForSection } from '../../ontology/model_section.ts';
 import { getModelByTipo, getNode } from '../../ontology/resolver.ts';
 import { contextLabelOf } from '../../resolve/structure_context.ts';
@@ -44,8 +40,8 @@ import {
 } from '../../search/containment.ts';
 import { sectionButtonRows } from '../../section/buttons.ts';
 import {
-	currentSectionDataGeneration,
-	mayMemoizeDataReadAt,
+	currentDerivedGenerations,
+	memoizeDerivedReadAt,
 	registerSectionDataListener,
 } from '../../section_record/save_event.ts';
 import {
@@ -399,8 +395,8 @@ export async function resolveHierarchySectionsFromTypes(typeIds: number[]): Prom
 	const cached = hierarchySectionsCache.get(cacheKey);
 	if (cached !== undefined) return cached;
 	if (typeIds.length === 0) return [];
-	const generation = currentOntologyGeneration();
-	const dataGeneration = currentSectionDataGeneration();
+	// ontology + record data, captured before the first await (RCD-45, RCX-271)
+	const generations = currentDerivedGenerations();
 
 	const { sql } = await import('../../db/postgres.ts');
 	// Both typed forms of every probed section_id
@@ -436,9 +432,7 @@ export async function resolveHierarchySectionsFromTypes(typeIds: number[]): Prom
 	const sections = rows
 		.map((row) => row.target)
 		.filter((target): target is string => typeof target === 'string' && target !== '');
-	if (mayMemoizeDataReadAt(dataGeneration)) {
-		memoizeAtGeneration(hierarchySectionsCache, cacheKey, sections, generation);
-	}
+	memoizeDerivedReadAt(hierarchySectionsCache, cacheKey, sections, generations);
 	return sections;
 }
 
@@ -471,8 +465,7 @@ registerSectionDataListener((sectionTipo) => {
 export async function resolveOntologySections(): Promise<string[]> {
 	const cached = ontologySectionsCache.get('all');
 	if (cached !== undefined) return cached;
-	const generation = currentOntologyGeneration();
-	const dataGeneration = currentSectionDataGeneration();
+	const generations = currentDerivedGenerations(); // ontology + record data (RCX-271)
 	const rows = (await sql`
 		SELECT COALESCE(data->'hierarchy53', string->'hierarchy53')->0->>'value' AS target
 		FROM matrix_ontology_main
@@ -482,9 +475,7 @@ export async function resolveOntologySections(): Promise<string[]> {
 	const sections = rows
 		.map((row) => row.target)
 		.filter((target): target is string => typeof target === 'string' && target !== '');
-	if (mayMemoizeDataReadAt(dataGeneration)) {
-		memoizeAtGeneration(ontologySectionsCache, 'all', sections, generation);
-	}
+	memoizeDerivedReadAt(ontologySectionsCache, 'all', sections, generations);
 	return sections;
 }
 

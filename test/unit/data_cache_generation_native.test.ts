@@ -25,9 +25,14 @@
  * without the guard → its raced leg and its transaction leg red.
  */
 
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { join } from 'node:path';
 import { withTransaction } from '../../src/core/db/postgres.ts';
+import { runWithQueryTap } from '../../src/core/db/query_tap.ts';
+import * as recordGeneration from '../../src/core/db/record_generation.ts';
+import * as resolver from '../../src/core/ontology/resolver.ts';
+import * as children from '../../src/core/relations/children.ts';
+import { getDatalist } from '../../src/core/relations/datalist.ts';
 import {
 	clearFilterProjectsCache,
 	getUserAuthorizedProjects,
@@ -43,11 +48,20 @@ import {
 	getActiveRequestConfigPresets,
 } from '../../src/core/relations/request_config/presets.ts';
 import {
+	getLangCodeBySectionId,
+	getSelectLangDatalist,
+} from '../../src/core/relations/select_lang.ts';
+import { buildPageGlobals } from '../../src/core/resolve/environment.ts';
+import { getLangNameFromCode } from '../../src/core/resolve/lang_names.ts';
+import { tmReadSource } from '../../src/core/resolve/read_tm.ts';
+import {
 	currentSectionDataGeneration,
 	fireSaveEvent,
 } from '../../src/core/section_record/save_event.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
+import { getMainLang, getTermTextByLocator } from '../../src/core/ts_object/term_resolver.ts';
+import { getCountDataGroupBy } from '../../src/core/ts_object/ts_object.ts';
 import { REPO_ROOT, writePathSourceFiles } from '../helpers/write_path_corpus.ts';
 
 /** A cache-miss read, a record-write clear of `section` while it is in flight, then reads again. */
@@ -147,16 +161,155 @@ describe('the RCX-271 class: the record-derived caches the review named (6e0dc8f
 });
 
 /**
- * THE CENSUS (RCX-271 class — the rule is the CHANNEL's, not three caches'):
- * every record-write-channel registrant (registerSectionDataListener /
- * createDataCache, derived from src/ + tools/) memoizes through the
- * section-data guard (memoizeDataReadAt / memoizeDerivedReadAt /
- * mayMemoizeDataReadAt / mayMemoizeDerivedAt), or is pinned below with its
- * reason. Exact: adopting the guard drops the entry; a new unguarded
- * registrant is red. In a guarded file no createDataCache cache is written by
- * a bare `.set(`, and no `let …Cache = null` slot is assigned off a guard line.
+ * The OUTCOME of the guard, measured where identity cannot be (a primitive, a
+ * fresh array per call): the query tap COUNTS the statements a read issues. A
+ * read that overlapped a record-write clear must NOT have been memoized — the
+ * next read goes back to the database (fresh > 0 statements) — while a read
+ * with no clear in between is (cached issues fewer). One reverted call site
+ * (an ontology-only memoizeAtGeneration, a bare .set) memoizes the raced read,
+ * so the fresh read is a hit and `fresh === cached` — red, however it is
+ * spelled. `section` is the record-write channel the cache listens on; the
+ * first notification is the clear.
+ */
+async function tappedRaceAcrossClear(
+	read: () => Promise<unknown>,
+	section: string,
+): Promise<{ fresh: number; cached: number }> {
+	await fireSaveEvent(section); // clear
+	const inflight = read(); // the read is in flight…
+	await fireSaveEvent(section); // …a committed record write clears the cache
+	await inflight;
+	const fresh = (await runWithQueryTap('raced→fresh', read)).report.count;
+	const cached = (await runWithQueryTap('fresh→cached', read)).report.count;
+	return { fresh, cached };
+}
+
+/**
+ * {@link tappedRaceAcrossClear} for a read whose generation capture FOLLOWS an
+ * await (getCountDataGroupBy resolves its index config first; the datalist asks
+ * the model source first; the TM count builds its WHERE first): a clear fired
+ * from outside would land BEFORE the capture and the raced read would
+ * legitimately memoize. So the clear fires from INSIDE the read — from a
+ * dependency it calls after its capture and before its rows (a call-through
+ * spy, once) — deterministic, no lock, no sleep. `fired` proves the seam ran.
+ */
+async function spiedRaceAcrossClear<M extends object, K extends keyof M & string>(
+	module: M,
+	seam: K,
+	read: () => Promise<unknown>,
+	section: string,
+): Promise<{ fresh: number; cached: number; fired: boolean }> {
+	await fireSaveEvent(section); // clear
+	const original = module[seam] as unknown as (...args: unknown[]) => unknown;
+	let fired = false;
+	const spy = spyOn(module, seam as never) as unknown as {
+		mockImplementationOnce(fn: (...args: unknown[]) => unknown): void;
+		mockRestore(): void;
+	};
+	spy.mockImplementationOnce(async (...args: unknown[]) => {
+		fired = true;
+		await fireSaveEvent(section); // the read holds its capture; its rows are not back
+		return original(...args);
+	});
+	try {
+		await read();
+	} finally {
+		spy.mockRestore();
+	}
+	const fresh = (await runWithQueryTap('raced→fresh', read)).report.count;
+	const cached = (await runWithQueryTap('fresh→cached', read)).report.count;
+	return { fresh, cached, fired };
+}
+
+/** A datalist owner listing the suite's real `test3` records (cache_lifecycle_wsb shape). */
+const DATALIST_TARGET = 'test3';
+const DATALIST_PROPERTIES = {
+	source: {
+		request_config: [
+			{ api_engine: 'dedalo', sqo: { section_tipo: [DATALIST_TARGET] }, show: { ddo_map: [] } },
+		],
+	},
+};
+
+describe('every RCX-271 adopter: a read across its record-write clear is served, NOT memoized (outcome)', () => {
+	const legs: [string, () => Promise<unknown>, string][] = [
+		['term_resolver getMainLang (hierarchy1)', () => getMainLang('test3'), 'hierarchy1'],
+		[
+			'term_resolver getTermTextByLocator (the record section)',
+			() => getTermTextByLocator({ section_tipo: 'test3', section_id: 1 }, 'lg-eng', true),
+			'test3',
+		],
+		['select_lang getLangCodeBySectionId (lg1)', () => getLangCodeBySectionId(1), 'lg1'],
+		['select_lang resolveProjectLangs (lg1)', () => getSelectLangDatalist('lg-eng'), 'lg1'],
+		['lang_names getLangNameFromCode (lg1)', () => getLangNameFromCode('lg-eng', 'lg-eng'), 'lg1'],
+		['environment getProjectsDefaultLangs (lg1)', () => buildPageGlobals(null, null), 'lg1'],
+	];
+	for (const [name, read, section] of legs) {
+		test(name, async () => {
+			const { fresh, cached } = await asAdmin(() => tappedRaceAcrossClear(read, section));
+			expect(fresh).toBeGreaterThan(cached); // the raced read was not memoized
+		});
+	}
+
+	const seamed: [string, object, string, () => Promise<unknown>, string][] = [
+		[
+			'ts_object getCountDataGroupBy — the recursive child set (any record write)',
+			children,
+			'getChildrenRecursive',
+			() => getCountDataGroupBy('test3', 1, 'zzdcgcount1', { show_data: 'dd' } as never),
+			'test3',
+		],
+		[
+			'datalist — the target-section option list (test3; the capture follows the model-source await)',
+			resolver,
+			'getMatrixTableFromTipo',
+			() =>
+				getDatalist(
+					'zzdcgdatalist1',
+					DATALIST_PROPERTIES,
+					{ section_tipo: DATALIST_TARGET, section_id: null },
+					'lg-eng',
+				),
+			DATALIST_TARGET,
+		],
+		[
+			'read_tm tmCount — the bare browse count (any record write)',
+			recordGeneration,
+			'ensureTmHistoryReady',
+			() => tmReadSource.count({} as never),
+			'test3',
+		],
+	];
+	for (const [name, module, seam, read, section] of seamed) {
+		test(name, async () => {
+			const { fresh, cached, fired } = await asAdmin(() =>
+				spiedRaceAcrossClear(module as Record<string, unknown>, seam, read, section),
+			);
+			expect(fired).toBe(true); // the clear really landed inside the read
+			expect(fresh).toBeGreaterThan(cached); // the raced read was not memoized
+		});
+	}
+});
+
+/**
+ * THE CENSUS (RCX-271 class — the rule is the CHANNEL's, and it is judged PER
+ * CACHE, PER WRITE SITE; review 4 of ab052a0e6f). A data cache is any cache the
+ * record-write channel clears: a `createDataCache` binding, or a map / slot a
+ * `registerSectionDataListener` callback clears (`.clear()`/`.delete(` or `= null`
+ * in the callback, or inside a same-file function the callback calls) — a
+ * createOntologyCache cleared there IS a data cache. EVERY write to one goes
+ * through memoizeDataReadAt / memoizeDerivedReadAt (a slot: assigned on a line
+ * guarded by mayMemoizeDataReadAt / mayMemoizeDerivedAt). memoizeAtGeneration,
+ * cacheSet, a bare `.set(`, or any other call handed the cache is UNGUARDED: the
+ * ontology generation does not move on a record write. Comments are stripped
+ * first — a guard name in a comment guards nothing. Files whose caches carry
+ * their own mechanism are pinned whole below; a guarded registrant in which the
+ * census finds NO data cache is red (the listener reaches its cache by a road
+ * this reader cannot see — pin it with the reason, or make it visible).
  */
 const UNGUARDED_DATA_REGISTRANTS: Record<string, string> = {
+	'src/core/section_record/save_event.ts':
+		'the channel itself: defines registerSectionDataListener and the guards, holds no record-derived cache',
 	'src/core/ontology/cache_factory.ts': 'the factory itself: constructs caches, reads nothing',
 	'src/core/ontology/model_section.ts':
 		'own pairingEpoch guard (the data listener bumps it; a raced build is served, not cached); the family cache is dd_ontology-derived (ontology census)',
@@ -176,76 +329,204 @@ const UNGUARDED_DATA_REGISTRANTS: Record<string, string> = {
 		'TTL-stamped planner estimates (section total, projects density — plan shape only, freshValue) + a DDL index cache with a no-op listener',
 };
 
-/** Single-slot caches in a guarded registrant that hold NO record data. `file#slot`. */
-const SLOT_EXCEPTIONS: Record<string, string> = {
-	'src/core/resolve/environment.ts#pgVersionCache':
-		'PostgreSQL server version (SHOW server_version) — not record data, cannot change under a live pool',
+/** One write site the census cannot hold to the guard, `file#cache`, with its reason. */
+const SITE_EXCEPTIONS: Record<string, string> = {
+	'src/core/relations/datalist.ts#datalistKeysBySection':
+		'the eviction INDEX (target section → cache keys), not record data: written only after the same mayMemoizeDerivedAt early return as the datalistCache store it indexes, in one synchronous block',
 };
 
 const DATA_REGISTRANT = /registerSectionDataListener\s*\(|createDataCache\s*[<(]/;
-const DATA_GUARD =
-	/memoizeDataReadAt|memoizeDerivedReadAt|mayMemoizeDataReadAt|mayMemoizeDerivedAt/;
+const GUARDED_WRITERS = new Set(['memoizeDataReadAt', 'memoizeDerivedReadAt']);
 const SLOT_GUARD = /mayMemoizeDataReadAt\(|mayMemoizeDerivedAt\(/;
+/** Callees that only READ a cache handed to them (none today; a reader is named, never assumed). */
+const CACHE_READERS = new Set<string>();
+
+/** Comments out, string contents kept (a `//` inside a quote is not a comment). */
+function stripComments(text: string): string {
+	return text
+		.replace(/\/\*[\s\S]*?\*\//g, (block) => block.replace(/[^\n]/g, ' '))
+		.split('\n')
+		.map((line) => {
+			let quote: string | null = null;
+			for (let index = 0; index < line.length; index++) {
+				const char = line[index];
+				if (quote !== null) {
+					if (char === '\\') index++;
+					else if (char === quote) quote = null;
+				} else if (char === "'" || char === '"' || char === '`') quote = char;
+				else if (char === '/' && line[index + 1] === '/') return line.slice(0, index);
+			}
+			return line;
+		})
+		.join('\n');
+}
+
+/** The balanced `open…close` span starting at `start` (which holds `open`). */
+function balanced(text: string, start: number, open: string, close: string): string {
+	let depth = 0;
+	for (let index = start; index < text.length; index++) {
+		if (text[index] === open) depth++;
+		else if (text[index] === close && --depth === 0) return text.slice(start, index + 1);
+	}
+	return text.slice(start);
+}
+
+/** What one source holds: its data caches, and the writes to them the guard does not cover. */
+function dataCacheWrites(source: string): {
+	caches: string[];
+	slots: string[];
+	unguarded: string[];
+} {
+	const text = stripComments(source);
+	const maps = new Set<string>();
+	const slots = new Set<string>();
+	for (const match of text.matchAll(/const (\w+)(?:\s*:[^=\n]+)? = createDataCache\b/g)) {
+		maps.add(match[1] as string);
+	}
+	const functionBody = (name: string): string => {
+		const at = text.search(new RegExp(`function ${name}\\s*\\(`));
+		if (at < 0) return '';
+		return balanced(text, text.indexOf('{', at), '{', '}');
+	};
+	for (const match of text.matchAll(/registerSectionDataListener\s*\(/g)) {
+		const callback = balanced(text, (match.index ?? 0) + match[0].length - 1, '(', ')');
+		const reached = [callback];
+		for (const call of callback.matchAll(/\b(\w+)\s*\(/g))
+			reached.push(functionBody(call[1] as string));
+		const bare = /^\(\s*(\w+)\s*\)$/.exec(callback); // registerSectionDataListener(namedFn)
+		if (bare) reached.push(functionBody(bare[1] as string));
+		for (const body of reached) {
+			for (const hit of body.matchAll(/\b(\w+)\.(?:clear|delete)\(/g)) {
+				if (hit[1] !== 'cache') maps.add(hit[1] as string);
+			}
+			for (const hit of body.matchAll(/\b(\w+) = null\b/g)) slots.add(hit[1] as string);
+		}
+	}
+	const unguarded: string[] = [];
+	for (const name of maps) {
+		if (new RegExp(`\\b${name}\\.set\\(`).test(text)) unguarded.push(`${name}.set`);
+		for (const call of text.matchAll(new RegExp(`\\b(\\w+)\\(\\s*${name}\\s*,`, 'g'))) {
+			const callee = call[1] as string;
+			if (!GUARDED_WRITERS.has(callee) && !CACHE_READERS.has(callee)) {
+				unguarded.push(`${callee}(${name})`);
+			}
+		}
+	}
+	for (const name of slots) {
+		for (const line of text.split('\n')) {
+			if (!new RegExp(`(^|[^.\\w])${name} = (?!null\\b)`).test(line)) continue;
+			if (line.trimStart().startsWith('let ')) continue;
+			if (!SLOT_GUARD.test(line)) unguarded.push(`${name} =`);
+		}
+	}
+	return { caches: [...maps].sort(), slots: [...slots].sort(), unguarded: [...new Set(unguarded)] };
+}
 
 async function dataRegistrantTexts(): Promise<Map<string, string>> {
 	const texts = new Map<string, string>();
 	// the registered engine-process corpus (src/ tools/ scripts/) — never a root chosen here
 	for (const path of writePathSourceFiles()) {
 		const text = await Bun.file(join(REPO_ROOT, path)).text();
-		if (DATA_REGISTRANT.test(text)) texts.set(path, text);
+		if (DATA_REGISTRANT.test(stripComments(text))) texts.set(path, text);
 	}
 	return texts;
 }
 
-describe('RCX-271 census: every record-write-channel registrant memoizes behind the data guard', () => {
-	test('the registrants without the guard equal the pinned list', async () => {
-		const texts = await dataRegistrantTexts();
-		const unguarded = [...texts].filter(([, text]) => !DATA_GUARD.test(text)).map(([path]) => path);
-		// floor: the scan sees the adopters (not a vacuous walk)
-		for (const adopter of [
-			'src/core/relations/filter_projects.ts',
-			'src/core/relations/datalist.ts',
-			'src/core/relations/select_lang.ts',
-			'src/core/relations/request_config/explicit.ts',
-			'src/core/relations/request_config/presets.ts',
-			'src/core/resolve/environment.ts',
-			'src/core/resolve/lang_names.ts',
-			'src/core/resolve/read_tm.ts',
-			'src/core/ts_object/term_resolver.ts',
-			'src/core/ts_object/ts_object.ts',
-		]) {
-			expect([...texts.keys()]).toContain(adopter);
-			expect(unguarded).not.toContain(adopter);
-		}
-		expect(unguarded.sort()).toEqual(Object.keys(UNGUARDED_DATA_REGISTRANTS).sort());
-	});
+/** The caches this census must find (anti-vacuity: the reader still sees each shape). */
+const ADOPTED_CACHES: Record<string, string[]> = {
+	'src/core/relations/filter_projects.ts': ['authorizedProjectsCache'],
+	'src/core/relations/datalist.ts': ['datalistCache', 'datalistKeysBySection'],
+	'src/core/relations/select_lang.ts': ['langCodeCache', 'resolvedLangsCache'],
+	'src/core/relations/request_config/explicit.ts': [
+		'hierarchySectionsCache',
+		'ontologySectionsCache',
+	],
+	'src/core/relations/request_config/presets.ts': ['activePresetsCache'],
+	'src/core/resolve/environment.ts': ['projectsLangsCache'],
+	'src/core/resolve/lang_names.ts': ['nameCache'],
+	'src/core/resolve/read_tm.ts': ['tmBareCountCache'],
+	'src/core/ts_object/term_resolver.ts': ['mainLangCache', 'termByLocatorCache'],
+	'src/core/ts_object/ts_object.ts': ['resolvedChildCache'],
+};
 
-	test('a guarded registrant writes no data cache by a bare .set( and no slot off a guard line', async () => {
+describe('RCX-271 census: every write to a record-write-channel cache goes through the data guard', () => {
+	test('every unpinned registrant holds a data cache, and no write to one is unguarded', async () => {
 		const texts = await dataRegistrantTexts();
-		const bare: string[] = [];
-		const slots: string[] = [];
-		let slotCaches = 0;
+		const registrants = [...texts.keys()];
+		// floor: the walk reaches the channel (20 registrants on 2026-12-06)
+		expect(registrants.length).toBeGreaterThan(15);
+		const blind: string[] = [];
+		const unguarded: string[] = [];
+		const seen = new Map<string, string[]>();
 		for (const [path, text] of texts) {
 			if (Object.hasOwn(UNGUARDED_DATA_REGISTRANTS, path)) continue;
-			for (const match of text.matchAll(/const (\w+) = createDataCache\b/g)) {
-				if (new RegExp(`\\b${match[1]}\\.set\\(`).test(text)) bare.push(`${path}#${match[1]}`);
-			}
-			const lines = text.split('\n');
-			for (const match of text.matchAll(/^let (\w+Cache)(?::[^=\n]+)? = null;$/gm)) {
-				slotCaches++;
-				const slot = match[1] as string;
-				const unguardedWrite = lines.some(
-					(line) =>
-						new RegExp(`\\b${slot} = (?!null;)`).test(line) &&
-						!SLOT_GUARD.test(line) &&
-						!line.trimStart().startsWith('let '),
-				);
-				if (unguardedWrite) slots.push(`${path}#${slot}`);
+			const census = dataCacheWrites(text);
+			const found = [...census.caches, ...census.slots];
+			seen.set(path, found);
+			if (found.length === 0) blind.push(path);
+			for (const write of census.unguarded) {
+				const cache = write.replace(/^\w+\((\w+)\)$/, '$1').replace(/(\.set| =)$/, '');
+				if (!Object.hasOwn(SITE_EXCEPTIONS, `${path}#${cache}`))
+					unguarded.push(`${path}: ${write}`);
 			}
 		}
-		// floor: the slot sweep sees select_lang's resolvedLangsCache (+ explicit's)
-		expect(slotCaches).toBeGreaterThanOrEqual(1);
-		expect(bare).toEqual([]);
-		expect(slots.sort()).toEqual(Object.keys(SLOT_EXCEPTIONS).sort());
+		// floor: the reader still finds every adopted cache (a listener shape it lost is red)
+		for (const [path, caches] of Object.entries(ADOPTED_CACHES)) {
+			for (const cache of caches) expect(`${path}: ${seen.get(path) ?? []}`).toContain(cache);
+		}
+		expect(blind).toEqual([]);
+		expect(unguarded).toEqual([]);
+		// every pin still names a registrant, and every site exception a live cache
+		for (const path of Object.keys(UNGUARDED_DATA_REGISTRANTS))
+			expect([...texts.keys()]).toContain(path);
+		for (const key of Object.keys(SITE_EXCEPTIONS)) {
+			const [path, cache] = key.split('#') as [string, string];
+			expect(seen.get(path) ?? []).toContain(cache);
+		}
+	});
+});
+
+describe('the per-cache reader: planted controls', () => {
+	const guarded = `
+const termCache = createDataCache<string, string>((cache) => cache.clear());
+const listCache = createOntologyCache<string, string[]>();
+let slotCache: string[] | null = null;
+function clearLists(): void { listCache.clear(); }
+registerSectionDataListener((tipo) => { if (tipo === 'x') clearLists(); slotCache = null; });
+async function a() { const g = currentDerivedGenerations(); memoizeDerivedReadAt(termCache, 'k', 'v', g); }
+async function b() { const g = currentSectionDataGeneration(); memoizeDataReadAt(listCache, 'k', [], g); }
+async function c() { const g = currentSectionDataGeneration(); if (mayMemoizeDataReadAt(g)) slotCache = []; }
+`;
+	test('a fully guarded source: every cache found, nothing unguarded', () => {
+		const census = dataCacheWrites(guarded);
+		expect(census.caches).toEqual(['listCache', 'termCache']);
+		expect(census.slots).toEqual(['slotCache']);
+		expect(census.unguarded).toEqual([]);
+	});
+	test('ONE site reverted to the ontology-only memoizeAtGeneration is red, beside a guarded one', () => {
+		const planted = `${guarded}\nasync function d() { memoizeAtGeneration(termCache, 'k2', 'v', currentOntologyGeneration()); }`;
+		expect(dataCacheWrites(planted).unguarded).toEqual(['memoizeAtGeneration(termCache)']);
+	});
+	test('a createOntologyCache the listener clears (through a named function) is a data cache', () => {
+		const planted = `${guarded}\nasync function d() { listCache.set('k', []); }`;
+		expect(dataCacheWrites(planted).unguarded).toEqual(['listCache.set']);
+	});
+	test('cacheSet is unguarded too', () => {
+		const planted = `${guarded}\nfunction d() { cacheSet(listCache, 'k', []); }`;
+		expect(dataCacheWrites(planted).unguarded).toEqual(['cacheSet(listCache)']);
+	});
+	test('a guard name in a COMMENT guards nothing', () => {
+		const planted = `${guarded}\nfunction d() { termCache.set('k', 'v'); } // memoizeDataReadAt\n/* memoizeDerivedReadAt */`;
+		expect(dataCacheWrites(planted).unguarded).toEqual(['termCache.set']);
+	});
+	test('a slot assigned off a guard line is red', () => {
+		const planted = `${guarded}\nasync function d() { slotCache = ['x']; }`;
+		expect(dataCacheWrites(planted).unguarded).toEqual(['slotCache =']);
+	});
+	test('a listener handed a named function is followed', () => {
+		const planted = `const m = new Map();\nfunction drop(): void { m.clear(); }\nregisterSectionDataListener(drop);\nfunction w() { m.set(1, 2); }`;
+		const census = dataCacheWrites(planted);
+		expect(census.caches).toEqual(['m']);
+		expect(census.unguarded).toEqual(['m.set']);
 	});
 });

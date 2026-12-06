@@ -45,3 +45,25 @@ observer build token, the SecurityCache generation), a promise stored before its
 `test/unit/data_cache_generation_native.test.ts` (TRIPWIRES.md row, db tier). Mutants
 (measured): the derived helper ignoring the data generation → the dd1244 and dd153 legs red;
 a bare `.set(` (lang_names) or an off-guard slot assignment (select_lang) → the census red.
+
+## Addendum 2026-12-06 — per CACHE, per write site, and an outcome leg per adopter (review 4 of ab052a0e6f, S2)
+
+The census matched a guard name anywhere in a FILE, so one call site reverted to the
+ontology-only `memoizeAtGeneration` stayed green beside a guarded one. Now it is judged per
+cache: a data cache is a `createDataCache` binding or any map/slot a
+`registerSectionDataListener` callback clears (directly or through a same-file function),
+so a `createOntologyCache` cleared there counts. Every write to one goes through
+`memoizeDataReadAt`/`memoizeDerivedReadAt` (a slot: on a guarded line); `memoizeAtGeneration`,
+`cacheSet`, a bare `.set(` or any other callee is unguarded; comments are stripped first. A
+registrant in which no data cache is found is red unless pinned. Planted controls cover each
+shape. Found and fixed: `request_config/explicit.ts` (hierarchy1 / ontology35 lists) used
+`mayMemoizeDataReadAt` + `memoizeAtGeneration`, now `memoizeDerivedReadAt`. Stale site
+exception dropped: `environment.ts#pgVersionCache` (no data listener clears it).
+Outcome legs for every adopter: the query tap counts the statements of the read after a raced
+one (fresh > cached). Reads whose capture follows an await (getCountDataGroupBy, the
+target-section datalist, the TM bare count) take the clear from INSIDE the read: a
+call-through spy on a dependency it calls after its capture fires the record-write event
+once (a `fired` floor proves it ran). Mutants (measured, one site at a time): getMainLang,
+getTermTextByLocator, getLangCodeBySectionId, resolveProjectLangs, getLangNameFromCode,
+getProjectsDefaultLangs, datalist, getCountDataGroupBy, tmCount, filter_projects reverted to
+an unguarded write → its own leg red; getMainLang → `memoizeAtGeneration` → leg + census red.

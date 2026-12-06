@@ -35,3 +35,14 @@ TAGGED quote (the locator's section + `tag_component_tipo`) is refused is withhe
 by `withholdUnquotableRows` before any column is built, on the same pair the column gate would
 ask. Any other top-level text_area is a plain column (dropped when unreadable, as in the
 section read). A nested quoted text_area keeps its own quote key. Stricter, never looser.
+
+## Addendum 2026-12-06 — the leg (review 4 of ab052a0e6f, S3 #2/#4)
+
+`test/unit/indexation_grid_text_area_column_native.test.ts` builds a top section (scratch
+`zzigt`) whose `indexation_list` row map holds a top-level `component_text_area` that is NOT
+the row's tagged quote. Two personas differ only on that text_area: control gets the row and
+the column; the denied persona gets the row WITHOUT the column, nothing withheld. Mutant
+(exemption line restored, measured): the column reaches `textAreaIndexationCell`, whose quote
+gate refuses it and withholds the whole row → the denied leg red. So the old exemption did
+not widen the door; it withheld a row whose quote the caller may read. Dropping the column is
+the section-read answer.
