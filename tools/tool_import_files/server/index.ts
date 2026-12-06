@@ -741,7 +741,11 @@ export async function setComponentsData(options: SetComponentsDataOptions): Prom
 				// across ALL langs (readComponentItems raw items): more conservative
 				// than PHP's instance-lang get_data, same protective intent. ONE
 				// transaction from the locked check to the save (RCD-40 twin): the
-				// save JOINS it, so a curator save committed meanwhile is SEEN.
+				// save JOINS it, so a curator save committed meanwhile is SEEN. The
+				// unlocked read before it only spares the run's mint on a filled record
+				// (review fold ba5db4eb54..cc70e0e665 #4: a re-import into it left an
+				// EMPTY dd800); the locked re-check stays the authority.
+				if ((await readStoredItems(ddoSectionTipo, destinationSectionId, tipo)).length > 0) break;
 				const value = filenameValueFor(currentFileName, ddo.only_basename === true);
 				const bulkProcessId = await runFor();
 				await withTransaction(async () => {
@@ -1289,8 +1293,10 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			// #4: a media-only import into existing records answered an EMPTY dd800 — the
 			// media persist has no Time Machine row). Asked unlocked, before the mint (which
 			// must be outside any transaction); the create's own answer below stays the
-			// authority: a record that vanished in between and is BORN here with no run is
-			// refused, rolled back — never a birth outside the run.
+			// authority: a record SEEN here that vanished before the create and is BORN by it
+			// (no run was minted for it) is refused, rolled back — never a birth outside the
+			// run. Gate: tool_import_files_bounds_native 'a record deleted between the
+			// existence read and the create is refused'.
 			const hostTable = await getMatrixTableFromTipo(sectionTipo);
 			const exists =
 				hostTable !== null && (await readMatrixRecord(hostTable, sectionTipo, explicitId)) !== null;
@@ -1305,7 +1311,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				const table = await getMatrixTableFromTipo(sectionTipo);
 				const bornNow =
 					table !== null && (await bornInCurrentTransaction(table, sectionTipo, explicitId));
-				if (bornNow && bulkProcessId === null && firstWriteRun !== null) {
+				if (bornNow && exists) {
 					throw new DedaloError('resource.conflict', {
 						message: `${resolvedFileName}: record ${explicitId} was deleted while the import ran — import the file again`,
 						coordinates: { section_tipo: sectionTipo, section_id: explicitId },

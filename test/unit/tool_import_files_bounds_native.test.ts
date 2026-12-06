@@ -25,12 +25,18 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { mkdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { config } from '../../src/config/config.ts';
 import { INT4_MAX } from '../../src/core/concepts/section_id.ts';
 import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { currentCounterFloor, EXPLICIT_ID_MAX_GAP } from '../../src/core/db/explicit_id_guard.ts';
 import { readFirstItemBasenameCandidates, readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { insertMatrixRecordWithCounter } from '../../src/core/db/matrix_write.ts';
-import { sql } from '../../src/core/db/postgres.ts';
+import { sql, withTransaction } from '../../src/core/db/postgres.ts';
+import { resolveMagick } from '../../src/core/media/engine/binaries.ts';
+import { runBinary } from '../../src/core/media/engine/spawn.ts';
+import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
@@ -53,6 +59,7 @@ import {
 	installCrawlPersonaFixture,
 	removeCrawlPersonaFixture,
 } from '../helpers/crawl_persona_fixture.ts';
+import { magickTestEnv } from '../helpers/magick_test_env.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 
 const SECTION = 'test3';
@@ -588,6 +595,272 @@ describe('RCX-146: an import_files batch is ONE dd800 run — minted once, on ev
 			expect(report.bulk_process_id).toBeNull();
 			expect(await currentCounterFloor(bulkTable, 'dd800')).toBe(floor);
 			expect(await readMatrixRecord(TABLE, SECTION, existing)).not.toBeNull();
+		},
+		SLOW,
+	);
+
+	test(
+		'a re-import into an EXISTING record whose target_filename is filled mints no run',
+		async () => {
+			// review fold ba5db4eb54..cc70e0e665 #4: the role found the component filled only
+			// AFTER minting the lazy run — an EMPTY dd800 behind a write that never happened
+			const stored = `${RUN}_kept.jpg`;
+			const existing = await mint([{ value: stored, lang: 'lg-nolan' }]);
+			const bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
+			const floor = await currentCounterFloor(bulkTable, 'dd800');
+			const report = await enumerateFiles([`${existing}-again.jpg`], root, {}, [
+				{ role: 'target_filename', tipo: FILENAME, section_tipo: SECTION },
+			]);
+			// FLOOR: the file reached the ingest (past the role writes)
+			expect(report.errors).toHaveLength(1);
+			expect(report.errors[0]).toContain('Staged upload not found');
+			expect(report.bulk_process_id).toBeNull();
+			expect(await currentCounterFloor(bulkTable, 'dd800')).toBe(floor);
+			const record = await readMatrixRecord(TABLE, SECTION, existing);
+			expect(JSON.stringify(record)).toContain(stored);
+		},
+		SLOW,
+	);
+
+	test(
+		'a record deleted between the existence read and the create is refused: no birth outside the run',
+		async () => {
+			// review fold ba5db4eb54..cc70e0e665 #3/#5/#8 — a REAL interleave, no mock: a
+			// transaction holds the record's DELETE uncommitted, so the import's unlocked
+			// existence read still sees it (no run minted) while its create waits on the
+			// row; the delete commits, the create BEARS the record — refused, rolled back.
+			const existing = await mint([{ value: `${RUN}_vanishing.jpg`, lang: 'lg-nolan' }]);
+			const bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
+			const floor = await currentCounterFloor(bulkTable, 'dd800');
+			let release: () => void = () => {};
+			let deleted: (pid: number) => void = () => {};
+			const released = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			const deletedNow = new Promise<number>((resolve) => {
+				deleted = resolve;
+			});
+			const holder = withTransaction(async () => {
+				await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`, [
+					SECTION,
+					existing,
+				]);
+				const pid = (await sql.unsafe('SELECT pg_backend_pid() AS pid')) as { pid: number }[];
+				deleted(Number(pid[0]?.pid ?? 0));
+				await released;
+			});
+			const holderPid = await deletedNow;
+			expect(holderPid).toBeGreaterThan(0);
+			let pending: Promise<ImportReport> | null = null;
+			try {
+				pending = enumerate(`${existing}-race.jpg`);
+				// wait until the import's create is blocked on the held delete
+				const deadline = Date.now() + 30_000;
+				for (;;) {
+					const waiting = (await sql.unsafe(
+						`SELECT count(*)::int AS n FROM pg_stat_activity
+						 WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))`,
+						[holderPid],
+					)) as { n: number }[];
+					if ((waiting[0]?.n ?? 0) > 0) break;
+					if (Date.now() > deadline) throw new Error('the import never waited on the delete');
+					await Bun.sleep(20);
+				}
+			} finally {
+				release();
+				await holder;
+			}
+			const report = await mustGet(pending, 'import started');
+			expect(report.errors).toHaveLength(1);
+			expect(report.errors[0]).toContain(`record ${existing} was deleted while the import ran`);
+			expect(report.bulk_process_id).toBeNull();
+			expect(await currentCounterFloor(bulkTable, 'dd800')).toBe(floor);
+			expect(await readMatrixRecord(TABLE, SECTION, existing)).toBeNull();
+		},
+		SLOW,
+	);
+
+	/** A real jpeg staged for `keyDir` in the SUITE media root (the import's own staging dir). */
+	async function stageJpeg(keyDir: string, name: string, draw: string[]): Promise<void> {
+		mkdirSync(stagingDir(-1, keyDir), { recursive: true });
+		await runBinary([resolveMagick(), ...draw, join(stagingDir(-1, keyDir), name)], {
+			nice: false,
+			env: magickTestEnv(),
+		});
+	}
+
+	/** The staging dir and every media file of `ids` (test99 on test3) removed from the suite root. */
+	function sweepMedia(keyDir: string, ids: number[]): void {
+		rmSync(stagingDir(-1, keyDir), { recursive: true, force: true });
+		const root = mustGet(config.media.rootPath, 'the suite media root');
+		for (const id of ids) {
+			for (const file of new Bun.Glob(`**/${MEDIA}_${SECTION}_${id}.*`).scanSync({ cwd: root })) {
+				rmSync(join(root, file), { force: true });
+			}
+		}
+	}
+
+	async function tmFloor(): Promise<number> {
+		const rows = (await sql.unsafe(
+			'SELECT coalesce(max(id), 0)::bigint AS id FROM matrix_time_machine',
+		)) as { id: number }[];
+		return Number(rows[0]?.id ?? 0);
+	}
+
+	/** The bulk ids of the TM rows written for `id` after `floor`. */
+	async function tmRunsSince(id: number, floor: number): Promise<(number | null)[]> {
+		const rows = (await sql.unsafe(
+			`SELECT bulk_process_id FROM matrix_time_machine
+			 WHERE section_tipo = $1 AND section_id = $2 AND id > $3`,
+			[SECTION, id, floor],
+		)) as { bulk_process_id: number | null }[];
+		return rows.map((row) => (row.bulk_process_id === null ? null : Number(row.bulk_process_id)));
+	}
+
+	test(
+		'multi-match (REAL staged upload): both matched records ingest, every TM row the import wrote carries the run, the revert removes the role writes',
+		async () => {
+			// review fold ba5db4eb54..cc70e0e665 #6: the multi-match role writes run AFTER the
+			// ingest, so the failing-ingest technique never reaches them — stage a real jpeg in
+			// the SUITE media root (marked; config.media.rootPath under the test-media seam)
+			const ROLE = 'test166'; // test3 input_text, empty on the minted records (no backfill)
+			const name = `${RUN}_mm.jpg`;
+			const value = `${RUN} multi-match leg`;
+			const matched = [
+				await mint([{ value: name, lang: 'lg-nolan' }]),
+				await mint([{ value: name, lang: 'lg-nolan' }]),
+			];
+			const keyDir = `${RUN}_mm`;
+			await stageJpeg(keyDir, name, ['-size', '16x16', 'xc:red']);
+			const floor = await tmFloor();
+			const importFiles = await action('import_files');
+			try {
+				const res = await importFiles.handler(
+					ctx({
+						// the CALLER is another section: a role ddo in the caller section writes
+						// the calling record (destinationSectionIdFor) — the matched ones are test3
+						section_tipo: 'test65',
+						tipo: MEDIA,
+						key_dir: keyDir,
+						tool_config: {
+							import_mode: 'section_resource',
+							import_file_name_mode: 'match_freename',
+							ddo_map: [
+								{ role: 'target_component', tipo: MEDIA, section_tipo: SECTION },
+								{ role: 'target_filename', tipo: FILENAME, section_tipo: SECTION },
+								{ role: 'input_component', tipo: ROLE, section_tipo: SECTION },
+							],
+						},
+						components_temp_data: [{ tipo: ROLE, section_tipo: SECTION, entries: [{ value }] }],
+						files_data: [{ name, tmp_name: name, extension: 'jpg' }],
+					}),
+				);
+				const report = res.data as ImportReport;
+				if (report.bulk_process_id !== null) runs.push(report.bulk_process_id);
+				expect(report.errors, JSON.stringify(report.errors)).toEqual([]);
+				const run = mustGet(report.bulk_process_id, 'the run');
+				for (const id of matched) {
+					expect(JSON.stringify(await readMatrixRecord(TABLE, SECTION, id)), `${id}`).toContain(
+						value,
+					);
+					const written = await tmRunsSince(id, floor);
+					expect(written.length, `${id} has the import's TM rows`).toBeGreaterThan(0);
+					expect(written, `${id}`).toEqual(written.map(() => run));
+				}
+				await revert(run);
+				for (const id of matched) {
+					expect(JSON.stringify(await readMatrixRecord(TABLE, SECTION, id))).not.toContain(value);
+				}
+			} finally {
+				sweepMedia(keyDir, matched);
+			}
+		},
+		SLOW,
+	);
+
+	test(
+		'crop pair (REAL staged two-coin photo): both crops born through the portal, every TM row the import wrote carries the run, the revert removes the role writes and links',
+		async () => {
+			// review fold ba5db4eb54..cc70e0e665 #6: crop_50's outputs and their role writes
+			// run AFTER the processor — only a real photo reaches them
+			const ROLE = 'test166';
+			const value = `${RUN} crop leg`;
+			const host = await mint([{ value: `${RUN}_crophost.jpg`, lang: 'lg-nolan' }]);
+			const keyDir = `${RUN}_crop`;
+			const name = `${RUN}coin.jpg`;
+			await stageJpeg(keyDir, name, [
+				'-size',
+				'520x260',
+				'xc:white',
+				'-fill',
+				'black',
+				'-draw',
+				'circle 130,130 130,20',
+				'-draw',
+				'circle 390,130 390,20',
+			]);
+			const floor = await tmFloor();
+			const counter = await currentCounterFloor(TABLE, SECTION);
+			const born: number[] = [];
+			const importFiles = await action('import_files');
+			try {
+				const res = await importFiles.handler(
+					ctx({
+						section_tipo: SECTION,
+						section_id: host,
+						tipo: PORTAL,
+						key_dir: keyDir,
+						tool_config: {
+							import_mode: 'default',
+							file_processor: [
+								{ function_name: 'crop_50', custom_arguments: { a: PORTAL, b: PORTAL } },
+							],
+							ddo_map: [
+								{ role: 'target_component', tipo: MEDIA, section_tipo: SECTION },
+								{ role: 'input_component', tipo: ROLE, section_tipo: SECTION },
+							],
+						},
+						components_temp_data: [{ tipo: ROLE, section_tipo: SECTION, entries: [{ value }] }],
+						files_data: [{ name, tmp_name: name, extension: 'jpg', file_processor: 'crop_50' }],
+					}),
+				);
+				const report = res.data as ImportReport;
+				if (report.bulk_process_id !== null) runs.push(report.bulk_process_id);
+				const after = await currentCounterFloor(TABLE, SECTION);
+				born.push(...Array.from({ length: after - counter }, (_, index) => counter + 1 + index));
+				created.push(...born);
+				expect(report.errors, JSON.stringify(report.errors)).toEqual([]);
+				const run = mustGet(report.bulk_process_id, 'the run');
+				// the photo itself + its two crops, each a portal child of the host
+				expect(born.length).toBeGreaterThanOrEqual(2);
+				const portal = JSON.stringify(
+					(await readMatrixRecord(TABLE, SECTION, host))?.columns.relation,
+				);
+				for (const id of born) expect(portal).toContain(`"section_id":${id}`);
+				for (const id of [host, ...born]) {
+					const written = await tmRunsSince(id, floor);
+					expect(written.length, `${id} has the import's TM rows`).toBeGreaterThan(0);
+					expect(written, `${id}`).toEqual(written.map(() => run));
+				}
+				const reverted = await toolTimeMachineBulkRevert(ctx({ bulk_process_id: run }));
+				expect(reverted.ok, JSON.stringify(reverted)).toBe(true);
+				const outcome = reverted.data as {
+					bulk_process_id: number;
+					skipped: { reason: string; section_id: number }[];
+				};
+				runs.push(Number(outcome.bulk_process_id));
+				const hostAfter = JSON.stringify(await readMatrixRecord(TABLE, SECTION, host));
+				expect(hostAfter).not.toContain(value);
+				for (const id of born) expect(hostAfter).not.toContain(`"section_id":${id}`);
+				// KNOWN OPEN (WC-2026-12-06-import-files-bulk-run addendum): the ingest writes the
+				// media key with no TM row, so D2 reads each born crop as holding a FOREIGN value
+				// and keeps it — reported, never silently deleted nor silently kept
+				expect(outcome.skipped.map((one) => [one.reason, one.section_id]).sort()).toEqual(
+					born.map((id) => ['created_record_kept', id]).sort(),
+				);
+			} finally {
+				sweepMedia(keyDir, [host, ...born]);
+			}
 		},
 		SLOW,
 	);
