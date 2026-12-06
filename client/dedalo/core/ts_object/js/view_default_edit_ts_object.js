@@ -53,7 +53,9 @@
 		on_dragleave,
 		on_dragover,
 		on_dragstart,
-		on_drop
+		on_drop,
+		parse_term_drop,
+		term_drop_kind
 	} from './drag_and_drop.js'
 	import {render_id_column} from './render_ts_id_column.js'
 	import {render_ts_line} from './render_ts_line.js'
@@ -827,6 +829,12 @@ const render_wrapper = function(self) {
 			// on_drop. The innermost term handles it and stops the bubble.
 			const touch_place_handler = (e) => {
 				if (!touch_pick.active()) {
+					return
+				}
+				// decide on a PEEK (touch_pick.js): a foreign pick (a portal row,
+				// a coin) is left picked for its own receiver, never consumed here
+				// and never turned into a new term (RCX-169)
+				if (term_drop_kind(parse_term_drop(touch_pick.peek()))===null) {
 					return
 				}
 				e.preventDefault()

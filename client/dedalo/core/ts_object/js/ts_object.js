@@ -1398,6 +1398,7 @@ ts_object.prototype.refresh_element = async function(hilite=true, callback) {
 * @returns {boolean} Always true.
 */
 ts_object.prototype.edit_window = null; // Class-level reference to the currently open edit window
+ts_object.prototype.edit_window_target = null; // {section_id, section_tipo} the edit window shows now
 ts_object.prototype.open_record = function(section_id, section_tipo) {
 
 	const self = this
@@ -1410,6 +1411,15 @@ ts_object.prototype.open_record = function(section_id, section_tipo) {
 		session_save	: false,
 		menu			: false
 	})
+
+	// refresh target: the record the window shows NOW. The on_blur watch below
+	// is registered once, when the window opens; the reuse branch only
+	// navigates it, so the callback must read the current target, never the
+	// ids captured on the first open (RCX-167).
+	self.edit_window_target = {
+		section_id		: section_id,
+		section_tipo	: section_tipo
+	}
 
 	// window managing
 	if(self.edit_window===null || self.edit_window.closed) {
@@ -1429,8 +1439,9 @@ ts_object.prototype.open_record = function(section_id, section_tipo) {
 			top		: 0,
 			left	: (width - width_default),
 			on_blur : () => {
-				// refresh the instance
-				const instance = get_all_instances().find(el => parseInt(el.section_id)===parseInt(section_id) && el.section_tipo===section_tipo && el.model==='ts_object') || self
+				// refresh the instance of the record the window shows now
+				const target = self.edit_window_target
+				const instance = get_all_instances().find(el => parseInt(el.section_id)===parseInt(target.section_id) && el.section_tipo===target.section_tipo && el.model==='ts_object') || self
 				if (instance) {
 					return instance.refresh_element()
 				}else{

@@ -7,6 +7,9 @@ import {data_manager} from '../../../core/common/js/data_manager.js'
 import {event_manager} from '../../../core/common/js/event_manager.js'
 import {ApiError} from '../../../core/common/js/api_error.js'
 import {same_section_id} from '../../../core/common/js/utils/index.js'
+import {add_instance, delete_instance} from '../../../core/common/js/instances.js'
+import {term_drop_kind} from '../../../core/ts_object/js/drag_and_drop.js'
+import * as touch_pick from '../../../core/common/js/touch_pick.js'
 
 function delay(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -744,6 +747,205 @@ describe('TS_OBJECT : ', function() {
 		});
 
 	});//end describe Order control in search mode
+
+	// OPEN_RECORD REFRESH TARGET (RCX-167)
+	// One node opens two records in turn through the SAME edit window (add a
+	// child, then edit the node itself): the window's refresh must follow the
+	// record it shows NOW, never the first record it was opened on.
+	describe('open_record refresh target (RCX-167)', function() {
+
+		it('refreshes the node of the record the reused window shows now', async function() {
+
+			const refreshed = []
+			const fake_node = (section_id) => ({
+				model			: 'ts_object',
+				section_tipo	: 'ts1',
+				section_id		: section_id,
+				refresh_element	: () => { refreshed.push(section_id); return Promise.resolve(true) }
+			})
+			add_instance('rcx167_a', fake_node('9671'))
+			add_instance('rcx167_b', fake_node('9672'))
+
+			const fake_window = {
+				closed		: false,
+				location	: { href : 'about:blank?none' },
+				focus		: () => {},
+				resizeTo	: () => {}
+			}
+			const original_open = window.open
+			window.open = () => fake_window
+
+			const self = Object.create(ts_object.prototype)
+			self.section_tipo	= 'ts1'
+			self.section_id		= '1'
+			self.refresh_element = () => { refreshed.push('self'); return Promise.resolve(true) }
+			try {
+				self.open_record('9671', 'ts1') // opens the window
+				self.open_record('9672', 'ts1') // reuses it: navigates to B
+				assert.equal(fake_window.location.href.includes('id=9672'), true, 'the window navigated to B')
+
+				// the opener regains focus after the user saved in the child
+				window.dispatchEvent(new Event('focus'))
+				await new Promise(resolve => setTimeout(resolve, 400))
+
+				assert.deepEqual(refreshed, ['9672'], 'Expected B (the record shown now) refreshed, not A')
+			} finally {
+				window.open = original_open
+				fake_window.closed = true // the watch tears itself down on its next poll
+				delete_instance('rcx167_a')
+				delete_instance('rcx167_b')
+			}
+		});
+
+	});//end describe open_record refresh target
+
+	// TERM DROP SHAPES (RCX-169)
+	// A term births a record only for its two known payloads: a tree move, or a
+	// tool row naming a SUBSCRIBED caller. A portal row, a bare locator, a caller
+	// nobody listens to — refused before add_child. The touch tap peeks first and
+	// leaves a foreign pick for its own receiver. A linked drop shows the new
+	// term even when the caller's handler never calls back.
+	describe('term drop shapes (RCX-169)', function() {
+
+		const section_tipo	= 'ts1'
+		const section_id	= '930'
+		const caller_name	= 'rcx169_tool'
+		const locator		= { section_tipo : 'test3', section_id : '1' }
+		const portal_row	= JSON.stringify({ kind : 'dedalo_portal_row', locator : locator, index : 0 })
+		const linked_row	= JSON.stringify({ locator : locator, caller : caller_name })
+
+		let term = null
+		let term_node = null
+		let requests = []
+		let inner_request = null
+
+		before(async function() {
+			responses.set(`get_node_data_${section_tipo}_${section_id}`, {
+				ok : true,
+				data : {
+					ts_id						: `${section_tipo}_${section_id}`,
+					ts_parent					: 'ts1_1',
+					section_tipo				: section_tipo,
+					section_id					: section_id,
+					order						: 1,
+					is_descriptor				: true,
+					is_indexable				: true,
+					has_descriptor_children		: false,
+					children_tipo				: 'hierarchy49',
+					permissions_button_new		: 3,
+					permissions_button_delete	: 3,
+					ar_elements					: [
+						{ type : 'term', tipo : `${section_tipo}_term`, value : 'Term 930', model : 'component_input_text' }
+					]
+				}
+			})
+			inner_request = data_manager.request
+			data_manager.request = async (options) => {
+				const action = options.body?.action
+				requests.push(action)
+				if (action==='add_child') {
+					return { ok : true, data : 900169 }
+				}
+				return inner_request(options)
+			}
+			term = await ts_object.get_instance({
+				area_model		: 'area_thesaurus',
+				caller			: {
+					filter			: {},
+					build_options	: {},
+					id				: 'rcx169_area_caller',
+					id_base			: 'ts1__ts1',
+					model			: 'area_thesaurus'
+				},
+				children_tipo	: 'hierarchy49',
+				is_ontology		: false,
+				is_root_node	: false,
+				section_id		: section_id,
+				section_tipo	: section_tipo,
+				thesaurus_mode	: 'default',
+				thesaurus_view_mode : null
+			})
+			await term.build(true)
+			term_node = await term.render()
+			component_container.appendChild(term_node)
+		})
+
+		after(async function() {
+			data_manager.request = inner_request
+			touch_pick.cancel()
+			if (term) {
+				await term.destroy(true, true, true)
+			}
+			term_node?.remove()
+		})
+
+		const drop_on_term = async function(json) {
+			requests = []
+			const data_transfer = new DataTransfer()
+			data_transfer.setData('text/plain', json)
+			term_node.dispatchEvent(new DragEvent('drop', { bubbles : true, cancelable : true, dataTransfer : data_transfer }))
+			await new Promise(resolve => setTimeout(resolve, 300))
+			return requests
+		}
+
+		it('classifies only the two known shapes', function() {
+			const token = event_manager.subscribe(`ts_add_child_${caller_name}`, () => {})
+			try {
+				assert.equal(term_drop_kind({ source_type : 'default' }), 'move')
+				assert.equal(term_drop_kind(JSON.parse(linked_row)), 'link')
+				assert.equal(term_drop_kind(JSON.parse(portal_row)), null, 'a portal row')
+				assert.equal(term_drop_kind({ ...JSON.parse(linked_row), kind : 'dedalo_portal_row' }), null, 'a typed payload')
+				assert.equal(term_drop_kind({ locator : locator }), null, 'no caller')
+				assert.equal(term_drop_kind({ caller : caller_name }), null, 'no locator')
+				assert.equal(term_drop_kind({ caller : caller_name, locator : { section_tipo : 'test3' } }), null, 'no section_id')
+				assert.equal(term_drop_kind(null), null)
+				assert.equal(term_drop_kind([]), null)
+			} finally {
+				event_manager.unsubscribe(token)
+			}
+			assert.equal(term_drop_kind(JSON.parse(linked_row)), null, 'a caller nobody subscribes to')
+		});
+
+		it('a portal row dropped on a term creates nothing', async function() {
+			const sent = await drop_on_term(portal_row)
+			assert.equal(sent.includes('add_child'), false, 'a portal row reorder birthed a term')
+		});
+
+		it('a bare locator or an unsubscribed caller creates nothing', async function() {
+			assert.equal((await drop_on_term(JSON.stringify({ locator : locator }))).includes('add_child'), false, 'no caller')
+			assert.equal((await drop_on_term(linked_row)).includes('add_child'), false, 'nobody would link the record')
+		});
+
+		it('a linked tool row creates the child and refreshes the node even if the handler never calls back', async function() {
+			const published = []
+			const token = event_manager.subscribe(`ts_add_child_${caller_name}`, (data) => { published.push(data) })
+			try {
+				const sent = await drop_on_term(linked_row)
+				assert.equal(sent.includes('add_child'), true, 'the linked drop did not create the child')
+				assert.equal(published.length, 1)
+				assert.equal(published[0].new_ts_section.section_id, 900169)
+				const after_add = sent.slice(sent.indexOf('add_child') + 1)
+				assert.equal(after_add.includes('get_children_data'), true, 'the node was not refreshed (callback never called)')
+			} finally {
+				event_manager.unsubscribe(token)
+			}
+		});
+
+		it('touch: a foreign pick tapped onto a term is left picked and creates nothing', async function() {
+			touch_pick.cancel()
+			requests = []
+			touch_pick.pick(portal_row, '1')
+			try {
+				term_node.dispatchEvent(new MouseEvent('click', { bubbles : true, cancelable : true }))
+				await new Promise(resolve => setTimeout(resolve, 300))
+				assert.equal(touch_pick.active(), true, 'the term consumed a foreign pick')
+				assert.equal(requests.includes('add_child'), false, 'a tapped portal row birthed a term')
+			} finally {
+				touch_pick.cancel()
+			}
+		});
+
+	});//end describe term drop shapes
 
 });//describe build
 

@@ -25,7 +25,12 @@
 * dedicated drag-handle icon; clicking elsewhere on the term row leaves the
 * event_handle null and cancels the drag via `event.preventDefault()`.
 *
-* Exports: on_dragstart, on_dragend, on_drop, on_dragover, on_dragleave
+* Any other payload is refused before anything is created (`term_drop_kind`,
+* RCX-169): other drag sources on the same page (portal rows, coins) put JSON
+* in text/plain too.
+*
+* Exports: on_dragstart, on_dragend, on_drop, on_dragover, on_dragleave,
+* term_drop_kind, parse_term_drop
 */
 
 // imports
@@ -129,6 +134,66 @@ export const on_dragend = function(self, event) {
 
 
 /**
+* TERM_DROP_KIND
+* The ONLY two payload shapes a term accepts (RCX-169). Every other drag source
+* on the page (a portal row reorder, a coin tile, a section-list record) puts
+* JSON in text/plain too, and a drop that births a record cannot be undone in
+* the tree — so anything that is not one of these is refused BEFORE add_child:
+*   'move' — a tree term (on_dragstart: source_type 'default');
+*   'link' — a tool row naming the tool whose `ts_add_child_<caller>` handler
+*            links the record into the new term (get_row_transfer_data with a
+*            caller_name), carrying the locator it links, never a portal row
+*            (`kind`), and only while that handler is subscribed.
+* @param {*} payload - the parsed text/plain data
+* @returns {'move'|'link'|null} null: foreign, refuse
+*/
+export const term_drop_kind = function(payload) {
+	if (!payload || typeof payload!=='object' || Array.isArray(payload)) {
+		return null
+	}
+	if (payload.source_type==='default') {
+		return 'move'
+	}
+	if (payload.kind!==undefined) {
+		return null // a portal row (PORTAL_ROW_KIND) or another typed payload
+	}
+	const caller	= payload.caller
+	const locator	= payload.locator
+	if (typeof caller!=='string' || caller.length===0) {
+		return null
+	}
+	if (!locator || typeof locator!=='object'
+		|| typeof locator.section_tipo!=='string' || locator.section_tipo.length===0
+		|| (locator.section_id ?? '')==='') {
+		return null
+	}
+	if (event_manager.get_event_count(`ts_add_child_${caller}`) < 1) {
+		return null // nobody would link the record: the new term would stay empty
+	}
+	return 'link'
+}//end term_drop_kind
+
+
+
+/**
+* PARSE_TERM_DROP
+* @param {string|null} data - text/plain drag data / a touch_pick peek
+* @returns {*} the parsed payload, or null when it is not JSON
+*/
+export const parse_term_drop = function(data) {
+	if (typeof data!=='string' || data.length===0) {
+		return null
+	}
+	try {
+		return JSON.parse(data)
+	} catch (error) {
+		return null
+	}
+}//end parse_term_drop
+
+
+
+/**
 * ON_DROP
 * Handles a drop event on a thesaurus tree node and dispatches to one of two flows.
 *
@@ -183,9 +248,16 @@ export const on_drop = async function(self, event, wrap_ts_object) {
 	try {
 
 		const data_transfer_string	= event.dataTransfer.getData('text/plain');
-		const data_transfer_json	= JSON.parse(data_transfer_string);
+		const data_transfer_json	= parse_term_drop(data_transfer_string);
 
-		if (data_transfer_json.source_type === 'default') {
+		// only the two known shapes (RCX-169): a foreign payload never births a term
+		const drop_kind = term_drop_kind(data_transfer_json)
+		if (drop_kind===null) {
+			console.warn('[ts_object.on_drop] Refused a foreign drop payload (not a tree move nor a linked tool row).', data_transfer_json);
+			return false
+		}
+
+		if (drop_kind==='move') {
 
 			// default scenario, dragging from self thesaurus / ontology
 
@@ -248,14 +320,8 @@ export const on_drop = async function(self, event, wrap_ts_object) {
 			});
 
 			 // Handle the response from add_child. Caller e.g. 'tool_cataloging'
-			if (data_transfer_json.caller) {
-
-				const parent_id = wrap_ts_object.dataset.id
-				const parent_instance = get_instance_by_id(parent_id)
-				if (!parent_instance) {
-					console.error('[ts_object.onDrop] No parent_instance found in instances map cache.', parent_id);
-					return false;
-				}
+			// (term_drop_kind 'link' guarantees caller + locator)
+			{
 
 				// new_section_id . Generated as response by the trigger add_child
 				const new_section_id = response_data(response)
@@ -264,19 +330,30 @@ export const on_drop = async function(self, event, wrap_ts_object) {
 					return false;
 				}
 
-				// caller
-				const caller_name = data_transfer_json.caller
-				if(!caller_name){
-					console.error('[ts_object.onDrop] No caller found in data_transfer_json.');
+				const parent_id = wrap_ts_object.dataset.id
+				const parent_instance = get_instance_by_id(parent_id)
+				if (!parent_instance) {
+					console.error('[ts_object.onDrop] No parent_instance found in instances map cache.', parent_id);
 					return false;
 				}
 
-				// locator
-				const locator = data_transfer_json.locator
-				if(!locator){
-					console.error('[ts_object.onDrop] No locator found in data_transfer_json.');
-					return false;
-				}
+				// Show the new term NOW, whatever the caller's handler does: a
+				// handler that bails out (e.g. a tool without its config) never
+				// calls the callback below, and the created term must not stay
+				// invisible until a reload (RCX-169)
+				dd_request_idle_callback(
+					async () => {
+						await parent_instance.update_children_state({
+							fetch_data: true,
+							render: true,
+							refresh_content: true,
+							show_children: true
+						})
+					}
+				)
+
+				const caller_name	= data_transfer_json.caller
+				const locator		= data_transfer_json.locator
 
 				// Publish an event to update the component used as term in the new section
 				event_manager.publish(`ts_add_child_${caller_name}`, {
