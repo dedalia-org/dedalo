@@ -797,6 +797,58 @@ describe('TS_OBJECT : ', function() {
 			}
 		});
 
+		// final review #11: the window and its target belong to the PAGE. Two nodes
+		// share the one named window and its one watch (one watch per window name):
+		// a per-instance target let the last opener's watch refresh its own stale
+		// record after another node reopened the window on a different one.
+		it('two nodes share the one window: open A, open B, reopen A → A is refreshed', async function() {
+
+			const refreshed = []
+			const fake_node = (section_id) => ({
+				model			: 'ts_object',
+				section_tipo	: 'ts1',
+				section_id		: section_id,
+				refresh_element	: () => { refreshed.push(section_id); return Promise.resolve(true) }
+			})
+			add_instance('rcx167_c', fake_node('9681'))
+			add_instance('rcx167_d', fake_node('9682'))
+
+			const fake_window = {
+				closed		: false,
+				location	: { href : 'about:blank?none' },
+				focus		: () => {},
+				resizeTo	: () => {}
+			}
+			const original_open = window.open
+			window.open = () => fake_window
+
+			const node = (id) => {
+				const self = Object.create(ts_object.prototype)
+				self.section_tipo	= 'ts1'
+				self.section_id		= id
+				self.refresh_element = () => { refreshed.push('self_' + id); return Promise.resolve(true) }
+				return self
+			}
+			const x = node('1')
+			const y = node('2')
+			try {
+				x.open_record('9681', 'ts1') // X opens the window on A
+				y.open_record('9682', 'ts1') // Y shows B in it
+				x.open_record('9681', 'ts1') // X shows A again
+				assert.equal(fake_window.location.href.includes('id=9681'), true, 'the window shows A')
+
+				window.dispatchEvent(new Event('focus'))
+				await new Promise(resolve => setTimeout(resolve, 400))
+
+				assert.deepEqual(refreshed, ['9681'], 'Expected A (the record shown now) refreshed, not B')
+			} finally {
+				window.open = original_open
+				fake_window.closed = true
+				delete_instance('rcx167_c')
+				delete_instance('rcx167_d')
+			}
+		});
+
 	});//end describe open_record refresh target
 
 	// TERM DROP SHAPES (RCX-169)
@@ -924,6 +976,11 @@ describe('TS_OBJECT : ', function() {
 				assert.equal(sent.includes('add_child'), true, 'the linked drop did not create the child')
 				assert.equal(published.length, 1)
 				assert.equal(published[0].new_ts_section.section_id, 900169)
+				// the refresh rides an idle callback: wait for the outcome (bounded),
+				// never a fixed delay a busy page can outlast
+				const refreshed = () => sent.slice(sent.indexOf('add_child') + 1).includes('get_children_data')
+				const until = Date.now() + 3000
+				while (!refreshed() && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 25))
 				const after_add = sent.slice(sent.indexOf('add_child') + 1)
 				assert.equal(after_add.includes('get_children_data'), true, 'the node was not refreshed (callback never called)')
 			} finally {

@@ -1391,14 +1391,19 @@ ts_object.prototype.refresh_element = async function(hilite=true, callback) {
 * it is still open; navigates to the new URL if the record differs.
 * Registers an on_blur callback on the window that triggers refresh_element
 * on the matching ts_object instance so the tree label updates after a save.
-* edit_window is stored on the prototype (shared across all instances) so
-* that only a single edit window is open at a time per page.
+* The window and the record it shows live in EDIT_WINDOW_STATE, one per PAGE
+* (module level): every node shares the one named window and its one save
+* watch (open_window keeps one watch per window name), so the target the
+* watch reads must be the page's, never the opening instance's (W12 final
+* review #11: open A from X, B from Y, A again from X refreshed B).
 * @param {number|string} section_id - Section ID of the record to open.
 * @param {string} section_tipo - Section tipo of the record to open.
 * @returns {boolean} Always true.
 */
-ts_object.prototype.edit_window = null; // Class-level reference to the currently open edit window
-ts_object.prototype.edit_window_target = null; // {section_id, section_tipo} the edit window shows now
+const EDIT_WINDOW_STATE = {
+	window	: null, // the open edit window (one per page)
+	target	: null // {section_id, section_tipo} it shows NOW
+}
 ts_object.prototype.open_record = function(section_id, section_tipo) {
 
 	const self = this
@@ -1416,13 +1421,13 @@ ts_object.prototype.open_record = function(section_id, section_tipo) {
 	// is registered once, when the window opens; the reuse branch only
 	// navigates it, so the callback must read the current target, never the
 	// ids captured on the first open (RCX-167).
-	self.edit_window_target = {
+	EDIT_WINDOW_STATE.target = {
 		section_id		: section_id,
 		section_tipo	: section_tipo
 	}
 
 	// window managing
-	if(self.edit_window===null || self.edit_window.closed) {
+	if(EDIT_WINDOW_STATE.window===null || EDIT_WINDOW_STATE.window.closed) {
 
 		const width_default = 1286
 
@@ -1431,7 +1436,7 @@ ts_object.prototype.open_record = function(section_id, section_tipo) {
 			? window.screen.availWidth
 			: width_default
 
-		self.edit_window = open_window({
+		EDIT_WINDOW_STATE.window = open_window({
 			url		: url,
 			target	: 'edit_window',
 			width	: width_default,
@@ -1440,7 +1445,7 @@ ts_object.prototype.open_record = function(section_id, section_tipo) {
 			left	: (width - width_default),
 			on_blur : () => {
 				// refresh the instance of the record the window shows now
-				const target = self.edit_window_target
+				const target = EDIT_WINDOW_STATE.target
 				const instance = get_all_instances().find(el => parseInt(el.section_id)===parseInt(target.section_id) && el.section_tipo===target.section_tipo && el.model==='ts_object') || self
 				if (instance) {
 					return instance.refresh_element()
@@ -1452,12 +1457,12 @@ ts_object.prototype.open_record = function(section_id, section_tipo) {
 
 	}else{
 
-		const current_query	= self.edit_window.location.href.split("?")[1]
+		const current_query	= EDIT_WINDOW_STATE.window.location.href.split("?")[1]
 		const new_query		= url.split("?")[1]
 		if (current_query!==new_query) {
-			self.edit_window.location.href = url
+			EDIT_WINDOW_STATE.window.location.href = url
 		}
-		self.edit_window.focus();
+		EDIT_WINDOW_STATE.window.focus();
 	}
 
 
