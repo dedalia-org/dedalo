@@ -208,6 +208,8 @@ export interface ExternalServicesConfig {
 	readonly breakerCooldownMs: number;
 	readonly maxEntryChars: number;
 	readonly maxEntries: number;
+	/** Bytes the external row memory may hold (DEDALO_EXTERNAL_ROW_CACHE_BYTES, RCX-076). */
+	readonly rowCacheBytes: number;
 	/** Undefined = the Zenon request carries no authorization header (its public API needs none). */
 }
 
@@ -1319,6 +1321,7 @@ export const config: DedaloConfig = Object.freeze({
 		breakerCooldownMs: readNumber('DEDALO_EXTERNAL_BREAKER_COOLDOWN_MS'),
 		maxEntryChars: readNumber('DEDALO_EXTERNAL_MAX_ENTRY_CHARS'),
 		maxEntries: readNumber('DEDALO_EXTERNAL_MAX_ENTRIES'),
+		rowCacheBytes: readNumber('DEDALO_EXTERNAL_ROW_CACHE_BYTES'),
 	}),
 	update: Object.freeze({
 		codeServers: secureServerList(

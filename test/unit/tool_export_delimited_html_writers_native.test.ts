@@ -165,7 +165,7 @@ function frozenClientDelimited(
 	const end = lines.find((line) => line.t === 'end') as { columns: number[] };
 	const rows = lines.filter((line) => line.t === 'row') as { c: Record<string, unknown> }[];
 	// the retired client (P2-4 / CLI-31, DIFF-E), with ONE deliberate divergence
-	// (WC-2026-12-06-export-limits-and-tsv-formula, RCX-226): the formula rule also
+	// (WC-2026-12-06-tsv-formula-after-collapse, RCX-226): the formula rule also
 	// reads past leading blanks, and the TSV collapse runs BEFORE it
 	const neutralize = (v: string) => (/^(?:\s*[=+\-@]|[\t\r])/.test(v) ? `'${v}` : v);
 	const format = quote

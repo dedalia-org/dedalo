@@ -134,8 +134,16 @@ describe('module-level state is a closed, named set', () => {
 
 	test('the content caches come from the cache FACTORY, not a bare Map', () => {
 		const cache = sources.find((file) => file.relative === 'cache.ts')?.code ?? '';
+		const memory = sources.find((file) => file.relative === 'row_memory.ts')?.code ?? '';
 		const config = sources.find((file) => file.relative === 'config.ts')?.code ?? '';
-		expect(/createOntologyCache</.test(cache), 'the row cache must be factory-built').toBe(true);
+		// The row cache is the BOUNDED row memory (RCX-076), whose maps are factory-built
+		// (its bound is gated in external_row_memory_native).
+		expect(/createRowMemory</.test(cache), 'the row cache must be the row memory').toBe(true);
+		expect(/new Map\b/.test(memory), 'the row memory holds no bare Map').toBe(false);
+		expect(
+			(memory.match(/createOntologyCache</g) ?? []).length,
+			'both row-memory maps must be factory-built',
+		).toBe(2);
 		expect(/createOntologyCache</.test(config), 'the api_config cache must be factory-built').toBe(
 			true,
 		);

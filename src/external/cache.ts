@@ -50,7 +50,6 @@
  * callers that never come through here.
  */
 
-import { createOntologyCache } from '../core/ontology/cache_factory.ts';
 import { currentDataLang } from '../core/resolve/request_lang.ts';
 import type { ExternalRowTarget, ExternalRowView, ResolvedExternalService } from './api/types.ts';
 import { getExternalServiceForSection } from './config.ts';
@@ -59,6 +58,7 @@ import { ExternalServiceError, logExternalError } from './errors.ts';
 import { defaultPickRow, defaultUnwrapRows, encodeRemoteIdWith } from './fields_map.ts';
 import { noteRecordAnswer, noteRecordDelivered } from './record_answers.ts';
 import { recordRequestFields } from './record_fields.ts';
+import { createRowMemory } from './row_memory.ts';
 import { externalSettings } from './settings.ts';
 import type { TransportDeps } from './transport.ts';
 import { fetchExternalJson } from './transport.ts';
@@ -81,8 +81,12 @@ interface CachedRow {
 	readonly refreshFailedAt?: number;
 }
 
-/** Ontology-derived row cache: an ontology write drops it, by construction. */
-const rowCache = createOntologyCache<string, CachedRow>();
+/**
+ * Ontology-derived row cache: an ontology write drops it, by construction. BOUNDED
+ * (RCX-076): a byte-budget LRU, misses in their own smaller budget, a hard age —
+ * row_memory.ts.
+ */
+const rowCache = createRowMemory<CachedRow>();
 
 /**
  * In-flight fetches by cache key. LIFECYCLE: NOT a content cache — a
@@ -91,6 +95,11 @@ const rowCache = createOntologyCache<string, CachedRow>();
  * keys are cache keys, never request identity.
  */
 const inFlight = new Map<string, Promise<CachedRow>>();
+
+/** What the row cache holds now (entries and bytes per class) — for the RCX-076 gate. */
+export function externalRowCacheStats(): ReturnType<typeof rowCache.stats> {
+	return rowCache.stats();
+}
 
 /** Scheme + host + path of an api_url. The QUERY is deliberately excluded. */
 export function originAndPath(apiUrl: string): string {
@@ -250,7 +259,7 @@ function coalesced(
 				// an operator has to fix anyway.
 				stillCurrent = false;
 			}
-			if (stillCurrent) rowCache.set(key, entry);
+			if (stillCurrent) rowCache.keep(key, entry);
 			return entry;
 		})
 		.finally(() => {
@@ -364,7 +373,7 @@ export async function fetchExternalRows(
 			dataLang,
 			remoteFields,
 		});
-		const cached = rowCache.get(cacheKey);
+		const cached = rowCache.read(cacheKey, now, softTtlMs(resolved));
 		const fresh = cached !== undefined && now - cached.storedAt < softTtlMs(resolved);
 		const refresh = (): Promise<CachedRow> =>
 			coalesced(cacheKey, resolved, () =>
@@ -384,11 +393,11 @@ export async function fetchExternalRows(
 			// to 'stale', on this and every later serve, until one succeeds.
 			refresh().catch((error) => {
 				reportRowError(error);
-				const current = rowCache.get(cacheKey);
+				const current = rowCache.read(cacheKey, Date.now(), softTtlMs(resolved));
 				// Re-read: the entry may have been dropped by an ontology
 				// write, or already replaced by a later successful refresh.
 				if (current !== undefined && current.storedAt === cached.storedAt) {
-					rowCache.set(cacheKey, { ...current, refreshFailedAt: Date.now() });
+					rowCache.keep(cacheKey, { ...current, refreshFailedAt: Date.now() });
 				}
 			});
 			views.set(

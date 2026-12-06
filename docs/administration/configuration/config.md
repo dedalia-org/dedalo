@@ -5581,6 +5581,29 @@ DEDALO_EXTERNAL_MAX_ENTRIES=50
 
 ---
 
+### Defining the memory of external records
+
+DEDALO_EXTERNAL_ROW_CACHE_BYTES `int`
+
+How many bytes of memory the engine may use to remember records it fetched from external
+services, so the same record is not asked for again on every page. When the memory is full, the
+record used least recently is forgotten first. One eighth of it is kept for remembering records the
+service said do not exist, so a burst of unknown identifiers cannot push real records out. A
+remembered record is also forgotten once it is older than twelve times DEDALO_EXTERNAL_SOFT_TTL_MS
+or one day, whichever is longer (a missing one: one soft age or one minute), whether or not it was
+used — so during an outage the last good values keep being shown for at least a day.
+
+Without a limit, every distinct identifier anyone looked up stayed in memory until the next
+ontology change. 64 MiB by default; at least 1 MiB.
+
+```bash
+DEDALO_EXTERNAL_ROW_CACHE_BYTES=67108864
+```
+
+*Default: 67108864*
+
+---
+
 ### Defining the Zenon credential
 
 DEDALO_EXTERNAL_ZENON_API_KEY `string`
