@@ -54,11 +54,13 @@ import {
 } from '../../src/core/test_data/situations/situation.ts';
 import type { ToolActionContext } from '../../src/core/tools/module.ts';
 import {
-	type AcquisitionTargets,
 	removeCreatedImageRecords,
 	tool,
-	withAcquisitionSeamForTests,
 } from '../../tools/tool_numisdata_acquisition/server/index.ts';
+import {
+	type AcquisitionTargets,
+	withAcquisitionSeamForTests,
+} from '../../tools/tool_numisdata_acquisition/server/lib/domain/targets.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import {
 	countActivityRows,

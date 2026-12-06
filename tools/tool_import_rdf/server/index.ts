@@ -24,7 +24,6 @@
  * component pair, creates in linked sections).
  */
 
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { trimEndChars } from '../../../src/core/concepts/linear_text.ts';
 import {
 	type ApiErrorBody,
@@ -34,11 +33,7 @@ import {
 	toDedaloError,
 	toErrorBody,
 } from '../../../src/core/errors/index.ts';
-import {
-	type HarvestDeps,
-	type HarvestRequest,
-	harvestFetch,
-} from '../../../src/core/harvest/harvest.ts';
+import { type HarvestRequest, harvestFetch } from '../../../src/core/harvest/harvest.ts';
 import { siteOf } from '../../../src/core/harvest/refusals.ts';
 import { currentJobSignal, runWithJobSignal } from '../../../src/core/media/job_scope.ts';
 import { getModelByTipo, getPropertiesByTipo } from '../../../src/core/ontology/resolver.ts';
@@ -57,6 +52,7 @@ import {
 	loadRdfImportOntology,
 } from './rdf_import_plan.ts';
 import { type RdfImportResult, runRdfImport } from './rdf_import_run.ts';
+import { rdfHarvestDeps } from './rdf_seam.ts';
 
 /**
  * The action's permission target (the 'section_list' gate reads this).
@@ -177,37 +173,6 @@ function rdfRequest(url: string, accepted: readonly string[]): HarvestRequest {
 /** What one request gave: the document's text, or why it was not RDF/XML. */
 type RdfAttempt = { kind: 'document'; text: string } | { kind: 'not_rdf'; error: DedaloError };
 
-/** What a gate rebinds: the harvesting door's scripted site (HarvestDeps). */
-export interface ImportRdfSeam {
-	readonly harvest?: HarvestDeps;
-}
-
-/**
- * THE SEAM (engineering/OUTBOUND_SPEC.md §3). LIFECYCLE: request-scoped by
- * construction — an AsyncLocalStorage scope opened ONLY by
- * `withImportRdfSeamForTests` around one gate's call; outside it the store is
- * absent and the door gets no deps: the real resolver, pin and socket. Carries
- * no identity.
- */
-const importRdfSeam = new AsyncLocalStorage<ImportRdfSeam>();
-
-/** The harvesting door's deps in force (a gate's scripted site), else the real transport. */
-function rdfHarvestDeps(): HarvestDeps | undefined {
-	return importRdfSeam.getStore()?.harvest;
-}
-
-/**
- * Run `work` with the tool's harvesting transport rebound to `seam.harvest` —
- * TEST ISOLATION ONLY (tool_import_rdf.test.ts and the rdf import gates fake a
- * site). No production file names it: numisdata_acquisition_seam_scope_native S4.
- */
-export async function withImportRdfSeamForTests<R>(
-	seam: ImportRdfSeam,
-	work: () => Promise<R>,
-): Promise<R> {
-	return await importRdfSeam.run(seam, work);
-}
-
 /**
  * Ask for one document. A 4xx answer (the document is not at this address) or a
  * 2xx of another media type means "not RDF/XML here" (`not_rdf`). Every other
@@ -302,7 +267,7 @@ function tellingFailure(negotiated: DedaloError, retried: DedaloError): DedaloEr
  *
  * EXPORTED for tool_import_rdf.test.ts: the per-URI outcome is this function's
  * decision, not the door's. The door's transport is NOT a parameter: a gate
- * fakes a site only inside `withImportRdfSeamForTests`; production resolves and
+ * fakes a site only inside the tool's test seam (rdf_seam.ts); production resolves and
  * connects for real.
  */
 export async function loadRdf(

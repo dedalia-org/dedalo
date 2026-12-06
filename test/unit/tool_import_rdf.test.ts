@@ -51,7 +51,6 @@ import {
 	type RdfImportCall,
 	type RdfOutcome,
 	rdfFileUrl,
-	withImportRdfSeamForTests,
 } from '../../tools/tool_import_rdf/server/index.ts';
 import {
 	executeRdfImport,
@@ -79,6 +78,7 @@ import {
 	runRdfImport,
 	subjectOf,
 } from '../../tools/tool_import_rdf/server/rdf_import_run.ts';
+import { withImportRdfSeamForTests } from '../../tools/tool_import_rdf/server/rdf_seam.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import { countActivityRows, sweepActivityRows } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
