@@ -65,3 +65,11 @@
 - **Addendum (2026-12-06, W11):** the `tool_import_files` Open item is CLOSED — it mints its run
   at the first write (WC-2026-12-06-import-files-bulk-run); the census PENDING list is empty. The
   media-write-back Open item above still stands and now covers its run-born media records too.
+- **Addendum (2026-12-06, W11 — owner ruling):** the media-write-back Open item is CLOSED by the
+  first remedy: `persistUploadedMedia` writes a Time Machine row attributed to the run
+  (`UploadedMediaInput.audit`, required; `holdsForeignValue` unchanged). Both acquisition commits
+  pass their run into the ingest (`bulkProcessId: context.bulkProcessId ?? null`). Shape after: a
+  run's revert REMOVES the image records the run bore — no longer `created_record_kept`. Gate:
+  `tool_numisdata_acquisition_commit_native` (f) — each image's visible media TM row carries the
+  run, the revert reports none kept, and the images are gone. Detail and the AV-refresh residual:
+  WC-2026-12-06-import-files-bulk-run (owner-ruling addendum).

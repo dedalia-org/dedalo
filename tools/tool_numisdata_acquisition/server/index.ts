@@ -817,7 +817,12 @@ async function importImagePair(
 					tmpName: output.tmpName,
 					extension,
 				},
-				{ originalFileName: output.fileName, nameKeys: nameKeysForQuality(spec, undefined) },
+				{
+					originalFileName: output.fileName,
+					nameKeys: nameKeysForQuality(spec, undefined),
+					// the commit's run: its revert undoes the face's write-back too
+					bulkProcessId: context.bulkProcessId ?? null,
+				},
 			);
 			pending.push(ingested.transcode);
 			created.push({ portalTipo: output.portalComponentTipo, sectionId: createdSectionId });

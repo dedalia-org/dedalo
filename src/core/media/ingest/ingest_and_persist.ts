@@ -36,6 +36,15 @@ import {
 
 /** What the record half (persistUploadedMedia) needs beyond the ingest's own result. */
 export interface IngestRecordOptions {
+	/**
+	 * REQUIRED — the run the upload's write-back joins (its Time Machine undo-log
+	 * pair: the run's revert undoes it), or null outside a run (an ordinary visible
+	 * row). Owner ruling 2026-12-06 (files_info_persist.ts persistUploadedMedia).
+	 * A LAZY run (a function) is asked only once the ingest succeeded, right before
+	 * the write-back: a batch that mints its run at its first write leaves no empty
+	 * run behind a failed ingest.
+	 */
+	bulkProcessId: number | null | (() => Promise<number | null>);
 	/** The name the curator recognises; absent or '' → the stored file name. */
 	originalFileName?: string;
 	/** Which name trio the upload stamps (nameKeysForQuality); absent → 'original'. */
@@ -73,6 +82,13 @@ async function persistIngested(
 		originalFileName: record.originalFileName || result.originalFileName,
 		originalNormalizedName: result.originalFileName,
 		...(record.nameKeys === undefined ? {} : { nameKeys: record.nameKeys }),
+		audit: {
+			userId: input.userId,
+			bulkProcessId:
+				typeof record.bulkProcessId === 'function'
+					? await record.bulkProcessId()
+					: record.bulkProcessId,
+		},
 	});
 }
 
@@ -85,7 +101,7 @@ function withoutStarters(result: IngestResult): IngestedUpload {
 /** Ingest, persist, then start the av transcode — the build claim released whatever happens. */
 export async function ingestAndPersist(
 	input: IngestInput,
-	record: IngestRecordOptions = {},
+	record: IngestRecordOptions,
 ): Promise<PersistedUpload> {
 	const result = await processUploadedFile(input);
 	try {
@@ -101,7 +117,7 @@ export async function ingestAndPersist(
 /** Ingest and persist now; hand the av transcode back for the caller to settle. */
 export async function ingestAndPersistDeferred(
 	input: IngestInput,
-	record: IngestRecordOptions = {},
+	record: IngestRecordOptions,
 ): Promise<IngestedUpload & { transcode: DeferredTranscode }> {
 	const result = await processUploadedFile(input);
 	try {

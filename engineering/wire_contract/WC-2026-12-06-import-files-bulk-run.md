@@ -117,3 +117,45 @@ No wire change. The response shape `{summary, errors, imported, bulk_process_id}
   decision on the media write path and D2, not on this tool.
 - **Mutant sites are named by anchor** (#1), not by line.
 
+
+## Addendum 2026-12-06 — owner ruling: the media write-back is history; review fold 6176a64a95 (S3 #1–#3)
+
+- **Owner ruling (2026-12-06):** the upload write-back (`persistUploadedMedia`) WRITES A TIME
+  MACHINE ROW, attributed to the run's `bulk_process_id` when it runs inside one;
+  `holdsForeignValue` gets no special case. `UploadedMediaInput.audit` ({userId, bulkProcessId})
+  is REQUIRED; the locked transform opens the save path's history under the row lock
+  (`beginSaveHistory`/`finishSaveHistory`, the same undo-log pair a component save writes inside a
+  run, a plain visible row outside one). `ingestAndPersist(…, record)` takes a required
+  `bulkProcessId`: `tool_import_files` passes its lazy run AS A FUNCTION (asked only once the
+  ingest succeeded, right before the write-back — a failed ingest mints no empty run; the "no
+  empty run" legs stay green), the acquisition commits and zotero their run, `tool_upload` / the MCP media tool / `tool_posterframe` null. The metadata refreshes
+  (`persistScannedFilesInfo`, the reconcile) stay unaudited caches.
+- **Shape after:** item 4 of the shape list above no longer holds — the ingest's media key IS part
+  of the run. A run's revert now REMOVES the records it bore and whose media landed. The
+  inherited Open line above and the "Open (owner ruling needed)" line of the previous addendum are
+  CLOSED. Legs flipped (`tool_import_files_bounds_native`): multi-match — the visible test99 TM
+  row of each target carries the run; crop pair — exactly two crops born, each one's media TM
+  row carries the run, the revert reports no skip and both crops are gone (was
+  `created_record_kept`).
+- **Outside a run** (`media_upload_tm_row_native`): every upload writes one visible row, author =
+  uploader, `bulk_process_id` null; the Time Machine panel's per-component list serves it (count
+  twin agrees), the preview reads it, and `apply_value` of an earlier upload's row restores that
+  well-formed item, audited by its own row. A restore puts back the record's ACCOUNT of the upload
+  (files_info + name keys), never bytes — the replaced original lives in `deleted/`, and
+  tool_media_versions' sync_files reconciles files_info with the disk.
+- **Residual (not this ruling):** the AV transcode and derivative write-backs refresh files_info
+  through the unaudited `persistScannedFilesInfo`. Inside a run, a later refresh on a run-born
+  record changes the media key with no run row, so D2 may still keep that record
+  (`created_record_kept`, reported, never silent).
+- **Race wording corrected (S3 #1):** the vanished-record refusal is thrown as `resource.conflict`
+  INSIDE the file's import; the batch catch turns it into a plain `errors[]` string of an `ok`
+  report ("<file>: record N was deleted while the import ran — import the file again"). No error
+  envelope reaches the wire. The throw no longer repeats the file name (the catch prefixes it).
+- **Race gate cannot hang (S3 #3):** the wait for the held DELETE races the holder (a failing
+  DELETE rejects, never hangs); the `finally` settles the import, and a record a regression bore
+  sits at the minted id, already swept.
+- **Crop leg (S3 #2):** `toHaveLength(2)`; comment corrected.
+- **Mutants red:** the upload's audit dropped (media gate, crop, multi-match, numisdata (f));
+  the history never finished (media gate); `tool_import_files` ingest run null (crop,
+  multi-match) and eager `await runId()` (the two no-empty-run legs); numisdata ingest run null
+  ((f)).

@@ -598,15 +598,18 @@ describe('A1-01 review MED-2: one build per COMPONENT (v6 build lock parity)', (
 		async () => {
 			const identity = await recordWithOriginal();
 			await writeVideo(stagedPath('held.mp4', ROOT));
-			const held = await ingestAndPersistDeferred({
-				spec: av,
-				identity,
-				pathOpts,
-				userId: USER_ID,
-				keyDir: KEY_DIR,
-				tmpName: 'held.mp4',
-				extension: 'mp4',
-			});
+			const held = await ingestAndPersistDeferred(
+				{
+					spec: av,
+					identity,
+					pathOpts,
+					userId: USER_ID,
+					keyDir: KEY_DIR,
+					tmpName: 'held.mp4',
+					extension: 'mp4',
+				},
+				{ bulkProcessId: null },
+			);
 			try {
 				const before = mediaJobs.jobsForRecord(SECTION, identity.sectionId).length;
 				const refused = await refusalOf(submitAvVersionBuild(av, identity, pathOpts, '1080'));
@@ -728,29 +731,35 @@ describe('A1-01 the ingest door (ingest_and_persist.ts)', () => {
 			const identity = await recordWithOriginal();
 			const busy = (): boolean => !componentFree(identity);
 			await writeVideo(stagedPath('deferred_a.mp4', ROOT));
-			const released = await ingestAndPersistDeferred({
-				spec: av,
-				identity,
-				pathOpts,
-				userId: USER_ID,
-				keyDir: KEY_DIR,
-				tmpName: 'deferred_a.mp4',
-				extension: 'mp4',
-			});
+			const released = await ingestAndPersistDeferred(
+				{
+					spec: av,
+					identity,
+					pathOpts,
+					userId: USER_ID,
+					keyDir: KEY_DIR,
+					tmpName: 'deferred_a.mp4',
+					extension: 'mp4',
+				},
+				{ bulkProcessId: null },
+			);
 			expect(busy()).toBe(true);
 			released.transcode.release();
 			expect(busy()).toBe(false);
 
 			await writeVideo(stagedPath('deferred_b.mp4', ROOT));
-			const started = await ingestAndPersistDeferred({
-				spec: av,
-				identity,
-				pathOpts,
-				userId: USER_ID,
-				keyDir: KEY_DIR,
-				tmpName: 'deferred_b.mp4',
-				extension: 'mp4',
-			});
+			const started = await ingestAndPersistDeferred(
+				{
+					spec: av,
+					identity,
+					pathOpts,
+					userId: USER_ID,
+					keyDir: KEY_DIR,
+					tmpName: 'deferred_b.mp4',
+					extension: 'mp4',
+				},
+				{ bulkProcessId: null },
+			);
 			const jobId = mustGet(started.transcode.start(), 'deferred transcode job');
 			started.transcode.release(); // after start: a no-op, the JOB holds the slot
 			expect(liveJobsOf(identity)).toBe(1);
@@ -920,15 +929,18 @@ describe('A1-01 the tool_import_files door', () => {
 				},
 			}));
 			await expect(
-				ingestAndPersistDeferred({
-					spec: av,
-					identity,
-					pathOpts,
-					userId: USER_ID,
-					keyDir: KEY_DIR,
-					tmpName: 'deferred_fail.mp4',
-					extension: 'mp4',
-				}),
+				ingestAndPersistDeferred(
+					{
+						spec: av,
+						identity,
+						pathOpts,
+						userId: USER_ID,
+						keyDir: KEY_DIR,
+						tmpName: 'deferred_fail.mp4',
+						extension: 'mp4',
+					},
+					{ bulkProcessId: null },
+				),
 			).rejects.toThrow('a101: injected persist failure');
 			expect(componentFree(identity)).toBe(true);
 		},

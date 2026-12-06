@@ -267,6 +267,8 @@ async function processUploaded(ctx: ToolActionContext): Promise<ToolResponse> {
 			originalFileName: fileData.tmp_name === undefined ? undefined : String(fileData.tmp_name),
 			// Provenance follows the tier the file landed in (PHP :778).
 			nameKeys: nameKeysForQuality(spec, quality),
+			// a single upload is no run: its write-back is an ordinary visible TM row
+			bulkProcessId: null,
 		},
 	);
 	// AFTER the persist committed: the OCR job writes files_info back too.

@@ -649,7 +649,13 @@ describe('RCX-146: an import_files batch is ONE dd800 run — minted once, on ev
 				deleted(Number(pid[0]?.pid ?? 0));
 				await released;
 			});
-			const holderPid = await deletedNow;
+			// raced against the holder: a DELETE that fails rejects here, never hangs
+			const holderPid = await Promise.race([
+				deletedNow,
+				holder.then(() => {
+					throw new Error('the holder ended without deleting');
+				}),
+			]);
 			expect(holderPid).toBeGreaterThan(0);
 			let pending: Promise<ImportReport> | null = null;
 			try {
@@ -669,6 +675,9 @@ describe('RCX-146: an import_files batch is ONE dd800 run — minted once, on ev
 			} finally {
 				release();
 				await holder;
+				// settle the import even when the wait threw: a record a regression bore
+				// sits at `existing`, already in `created` (mint), so afterAll sweeps it
+				await (pending as Promise<ImportReport> | null)?.catch(() => {});
 			}
 			const report = await mustGet(pending, 'import started');
 			expect(report.errors).toHaveLength(1);
@@ -705,6 +714,16 @@ describe('RCX-146: an import_files batch is ONE dd800 run — minted once, on ev
 			'SELECT coalesce(max(id), 0)::bigint AS id FROM matrix_time_machine',
 		)) as { id: number }[];
 		return Number(rows[0]?.id ?? 0);
+	}
+
+	/** The VISIBLE media-key (test99) TM rows written for `id` after `floor`: their bulk ids. */
+	async function mediaRunsSince(id: number, floor: number): Promise<(number | null)[]> {
+		const rows = (await sql.unsafe(
+			`SELECT bulk_process_id FROM matrix_time_machine
+			 WHERE section_tipo = $1 AND section_id = $2 AND tipo = $3 AND id > $4 AND tm_role IS NULL`,
+			[SECTION, id, MEDIA, floor],
+		)) as { bulk_process_id: number | null }[];
+		return rows.map((row) => (row.bulk_process_id === null ? null : Number(row.bulk_process_id)));
 	}
 
 	/** The bulk ids of the TM rows written for `id` after `floor`. */
@@ -766,10 +785,15 @@ describe('RCX-146: an import_files batch is ONE dd800 run — minted once, on ev
 					const written = await tmRunsSince(id, floor);
 					expect(written.length, `${id} has the import's TM rows`).toBeGreaterThan(0);
 					expect(written, `${id}`).toEqual(written.map(() => run));
+					// owner ruling 2026-12-06: the media write-back is audited, in the run
+					expect(await mediaRunsSince(id, floor), `${id} media row`).toEqual([run]);
 				}
 				await revert(run);
 				for (const id of matched) {
-					expect(JSON.stringify(await readMatrixRecord(TABLE, SECTION, id))).not.toContain(value);
+					const after = await readMatrixRecord(TABLE, SECTION, id);
+					expect(JSON.stringify(after)).not.toContain(value);
+					// the revert undoes the media write-back too: the key is back to absent
+					expect(JSON.stringify(after?.columns.media ?? {})).not.toContain(`"${MEDIA}"`);
 				}
 			} finally {
 				sweepMedia(keyDir, matched);
@@ -779,7 +803,7 @@ describe('RCX-146: an import_files batch is ONE dd800 run — minted once, on ev
 	);
 
 	test(
-		'crop pair (REAL staged two-coin photo): both crops born through the portal, every TM row the import wrote carries the run, the revert removes the role writes and links',
+		'crop pair (REAL staged two-coin photo): both crops born through the portal, every TM row the import wrote (media included) carries the run, the revert removes them whole',
 		async () => {
 			// review fold ba5db4eb54..cc70e0e665 #6: crop_50's outputs and their role writes
 			// run AFTER the processor — only a real photo reaches them
@@ -831,8 +855,8 @@ describe('RCX-146: an import_files batch is ONE dd800 run — minted once, on ev
 				created.push(...born);
 				expect(report.errors, JSON.stringify(report.errors)).toEqual([]);
 				const run = mustGet(report.bulk_process_id, 'the run');
-				// the photo itself + its two crops, each a portal child of the host
-				expect(born.length).toBeGreaterThanOrEqual(2);
+				// exactly the two crops (the photo itself lands on the host), each a portal child
+				expect(born).toHaveLength(2);
 				const portal = JSON.stringify(
 					(await readMatrixRecord(TABLE, SECTION, host))?.columns.relation,
 				);
@@ -842,6 +866,8 @@ describe('RCX-146: an import_files batch is ONE dd800 run — minted once, on ev
 					expect(written.length, `${id} has the import's TM rows`).toBeGreaterThan(0);
 					expect(written, `${id}`).toEqual(written.map(() => run));
 				}
+				// owner ruling 2026-12-06: each crop's media write-back is audited, in the run
+				for (const id of born) expect(await mediaRunsSince(id, floor), `${id}`).toEqual([run]);
 				const reverted = await toolTimeMachineBulkRevert(ctx({ bulk_process_id: run }));
 				expect(reverted.ok, JSON.stringify(reverted)).toBe(true);
 				const outcome = reverted.data as {
@@ -852,12 +878,10 @@ describe('RCX-146: an import_files batch is ONE dd800 run — minted once, on ev
 				const hostAfter = JSON.stringify(await readMatrixRecord(TABLE, SECTION, host));
 				expect(hostAfter).not.toContain(value);
 				for (const id of born) expect(hostAfter).not.toContain(`"section_id":${id}`);
-				// KNOWN OPEN (WC-2026-12-06-import-files-bulk-run addendum): the ingest writes the
-				// media key with no TM row, so D2 reads each born crop as holding a FOREIGN value
-				// and keeps it — reported, never silently deleted nor silently kept
-				expect(outcome.skipped.map((one) => [one.reason, one.section_id]).sort()).toEqual(
-					born.map((id) => ['created_record_kept', id]).sort(),
-				);
+				// the run-born crops hold only the run's values (the media write-back is the run's
+				// own, attributed): D2 deletes them — nothing kept, nothing skipped
+				expect(outcome.skipped).toEqual([]);
+				for (const id of born) expect(await readMatrixRecord(TABLE, SECTION, id)).toBeNull();
 			} finally {
 				sweepMedia(keyDir, [host, ...born]);
 			}

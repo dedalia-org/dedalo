@@ -541,6 +541,8 @@ interface AttachmentScope {
 	dir: string;
 	keyDir: string;
 	filesData: readonly FileEntry[];
+	/** The run the attachments' media write-backs join (the records' own run). */
+	bulkProcessId: number | null;
 }
 
 /** The write door for one media component of a committed record. */
@@ -604,7 +606,11 @@ async function ingestPrepared(
 			extension,
 			originalFileName,
 		},
-		{ originalFileName, nameKeys: nameKeysForQuality(media.spec, undefined) },
+		{
+			originalFileName,
+			nameKeys: nameKeysForQuality(media.spec, undefined),
+			bulkProcessId: scope.bulkProcessId,
+		},
 	);
 	return { warnings: result.derivativeErrors, notices: result.notices };
 }
@@ -826,7 +832,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	const scope = { variable: cfg.fieldToSectionId ?? '', idTarget: cfg.idTarget };
 	const atId = addressOutcome(items, report, scope, batch.refusals);
 	const attachments = await importAttachments(
-		{ ctx, cfg, sectionTipo, dir, keyDir, filesData },
+		{ ctx, cfg, sectionTipo, dir, keyDir, filesData, bulkProcessId: report.bulkProcessId },
 		items.map((item) => item.mapped),
 		report.records,
 	);

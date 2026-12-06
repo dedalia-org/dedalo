@@ -1180,6 +1180,11 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				// Provenance follows the tier the file landed in (PHP :778) — an import
 				// into a non-original tier records no original_*/modified_* names.
 				nameKeys: nameKeysForQuality(spec, customTargetQuality),
+				// The media write-back is AUDITED and joins the batch's run (owner ruling
+				// 2026-12-06): a run's revert undoes it, and a record the run bore is no
+				// longer held by an unattributed media value. LAZY: asked only once the
+				// ingest succeeded, so a failed ingest mints no empty run.
+				bulkProcessId: runId,
 			},
 		);
 		// A derivative failure is NOT an import failure: the original landed and
@@ -1313,7 +1318,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 					table !== null && (await bornInCurrentTransaction(table, sectionTipo, explicitId));
 				if (bornNow && exists) {
 					throw new DedaloError('resource.conflict', {
-						message: `${resolvedFileName}: record ${explicitId} was deleted while the import ran — import the file again`,
+						message: `record ${explicitId} was deleted while the import ran — import the file again`,
 						coordinates: { section_tipo: sectionTipo, section_id: explicitId },
 					});
 				}

@@ -269,15 +269,19 @@ export async function uploadMedia(
 	});
 	// Ingest + persist + the av transcode through THE ingest door, which releases
 	// the av build claim whatever throws (ingest_and_persist.ts).
-	const result = await ingestAndPersist({
-		spec,
-		identity,
-		pathOpts,
-		userId: principal.userId,
-		keyDir,
-		tmpName,
-		extension,
-	});
+	const result = await ingestAndPersist(
+		{
+			spec,
+			identity,
+			pathOpts,
+			userId: principal.userId,
+			keyDir,
+			tmpName,
+			extension,
+		},
+		// a single upload is no run: its write-back is an ordinary visible TM row
+		{ bulkProcessId: null },
+	);
 	const jobId = result.transcodeJobId;
 	return {
 		section_tipo: sectionTipo,

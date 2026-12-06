@@ -35,6 +35,7 @@
  */
 
 import { config } from '../../../config/config.ts';
+import { isLangSlicedModel } from '../../components/registry.ts';
 import { canonicalEquals } from '../../concepts/canonical_json.ts';
 import type { MediaTypeSpec } from '../../concepts/media.ts';
 import { dbTimestamp } from '../../db/db_timestamp.ts';
@@ -49,7 +50,19 @@ import {
 } from '../../db/postgres.ts';
 import { recordTimeMachine } from '../../db/time_machine.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
-import { getMatrixTableFromTipo } from '../../ontology/resolver.ts';
+import {
+	effectiveSaveLang,
+	getMatrixTableFromTipo,
+	getModelByTipo,
+	getTranslatableByTipo,
+} from '../../ontology/resolver.ts';
+import { readKeyImage } from '../../relations/dataframe_slots.ts';
+import { NOLAN } from '../../relations/main_lanes.ts';
+import {
+	beginSaveHistory,
+	finishSaveHistory,
+	type SaveHistory,
+} from '../../section/record/bulk_capture.ts';
 import { type DdDate, ddDateFromMtime, type FileInfoEntry } from '../files_info.ts';
 import {
 	applyProvenanceRepair,
@@ -171,6 +184,21 @@ export interface MediaTransformOptions {
 	 * Time Machine atomically with the media-key write. Never runs on a noop.
 	 */
 	onWrite?: (items: readonly StoredMediaItem[]) => Promise<void>;
+	/**
+	 * Record the write in the Time Machine through the SAVE PATH's history
+	 * (section/record/bulk_capture.ts — the same lanes, pairs and save-before
+	 * backfill as a component save): inside a run (`bulkProcessId`) the undo-log
+	 * pair attributed to it, else the ordinary visible row. Owner ruling
+	 * 2026-12-06: an upload's write-back is user data — a run's revert must be
+	 * able to undo it (WC-2026-12-06-import-files-bulk-run addendum).
+	 */
+	audit?: MediaWriteAudit;
+}
+
+/** Who writes a media key, and in which run (null: none). */
+export interface MediaWriteAudit {
+	userId: number;
+	bulkProcessId: number | null;
 }
 
 /**
@@ -204,7 +232,7 @@ function parseDurationMs(duration: string): number {
  * pool (MediaTransformOptions).
  */
 export async function transformStoredMediaItems(
-	target: { sectionTipo: string; sectionId: number; componentTipo: string },
+	target: { sectionTipo: string; sectionId: number; componentTipo: string; lang?: string | null },
 	transform: MediaItemsTransform,
 	options: MediaTransformOptions,
 ): Promise<MediaItemsTransformResult> {
@@ -236,8 +264,10 @@ export async function transformStoredMediaItems(
 			if ('skip' in decision) return { action: decision.skip, affected: 0 };
 			// "the transform wrote what was already stored" is a noop (key order ignored)
 			if (canonicalEquals(decision.write, locked)) return { action: 'noop', affected: 0 };
+			const history = await beginMediaHistory(table, target, options.audit);
 			const affected = await writeItems(table, target, decision.write);
 			if (affected === 0) return { action: 'missing', affected: 0 };
+			if (history !== null) await finishSaveHistory(history, { saveTm: true, now: new Date() });
 			await runPostWriteHook(options, decision.write);
 			return { action: 'written', affected, items: decision.write };
 		});
@@ -245,6 +275,32 @@ export async function transformStoredMediaItems(
 		if (isLockTimeout(error)) return { action: 'locked', affected: 0 };
 		throw error;
 	}
+}
+
+/** The save-path history of an audited media write, opened under the row lock (null: unaudited). */
+async function beginMediaHistory(
+	table: string,
+	target: { sectionTipo: string; sectionId: number; componentTipo: string; lang?: string | null },
+	audit: MediaWriteAudit | undefined,
+): Promise<SaveHistory | null> {
+	if (audit === undefined) return null;
+	const model = (await getModelByTipo(target.componentTipo)) ?? '';
+	const lang = target.lang ?? NOLAN;
+	const slot = { table, sectionTipo: target.sectionTipo, sectionId: target.sectionId };
+	return beginSaveHistory({
+		bulkProcessId: audit.bulkProcessId,
+		target: slot,
+		column: MEDIA_COLUMN,
+		componentTipo: target.componentTipo,
+		model,
+		sliced: isLangSlicedModel(model),
+		translatable: await getTranslatableByTipo(target.componentTipo),
+		lang: await effectiveSaveLang(target.componentTipo, model, lang),
+		requestLang: lang,
+		userId: audit.userId,
+		lockedImage: await readKeyImage(slot, MEDIA_COLUMN, target.componentTipo),
+		callerMain: null,
+	});
 }
 
 /**
@@ -607,6 +663,11 @@ export interface UploadedMediaInput extends Omit<UploadedMediaItemsInput, 'exist
 	sectionTipo: string;
 	sectionId: number;
 	componentTipo: string;
+	/**
+	 * REQUIRED (owner ruling 2026-12-06): the upload's write-back is audited — a
+	 * Time Machine row, attributed to the run when it runs inside one.
+	 */
+	audit: MediaWriteAudit;
 }
 
 /**
@@ -617,9 +678,12 @@ export interface UploadedMediaInput extends Omit<UploadedMediaItemsInput, 'exist
  * image (or the placeholder) instead of the newly uploaded one.
  *
  * Non-translatable media (lang null) → the single item id:1. Translatable →
- * the item for that lang, created if absent. files_info is a filesystem-derived
- * cache, so this is a direct jsonb write without a Time Machine entry (matching
- * the other media write-backs); the name keys ride along on the same write.
+ * the item for that lang, created if absent. The write is AUDITED (owner ruling
+ * 2026-12-06): it records what a person uploaded — the name keys and the item it
+ * may create — so it writes the save path's Time Machine history (`input.audit`),
+ * the run's undo-log pair inside a run: a run's revert undoes it, and the record
+ * the run bore is no longer held by an unattributed media value. The metadata
+ * refreshes (persistScannedFilesInfo, the reconcile) stay unaudited caches.
  *
  * The existing items are RE-READ here under the row lock, never taken from the
  * caller: an ingest's snapshot predates its own derivative generation, and a
@@ -639,7 +703,7 @@ export async function persistUploadedMedia(input: UploadedMediaInput): Promise<v
 	const outcome = await transformStoredMediaItems(
 		input,
 		(stored) => ({ write: buildUploadedMediaItems({ ...input, existingItems: stored }) }),
-		{ lockWait: 'request' },
+		{ lockWait: 'request', audit: input.audit },
 	);
 	if (outcome.action === 'locked') {
 		throw new DedaloError('db.lock_timeout', {

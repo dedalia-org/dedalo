@@ -577,12 +577,23 @@ describe('commit_lots writes through the engine, once per lot', () => {
 				`${sectionTipo}/${sectionId}: ${ids}`,
 			).toBe(true);
 		}
-		// …so reverting the run ACCOUNTS for each of them: before, no birth marker
-		// existed and the revert never saw them (a silent orphan). The media key the
-		// ingest wrote has no TM row (persistUploadedMedia: a TM-less write-back, by
-		// design), so the revert's foreign-value precondition keeps each image and
-		// REPORTS it — removing it needs the media write attributed to the run
-		// (owner decision, logged in the W5 report).
+		// The media write-back of each face is AUDITED in the run (owner ruling
+		// 2026-12-06, files_info_persist.ts persistUploadedMedia): its visible TM row
+		// carries the run id…
+		for (const image of images) {
+			const media = (await sql.unsafe(
+				`SELECT bulk_process_id FROM matrix_time_machine
+				 WHERE section_tipo = $1 AND section_id = $2 AND tipo = $3 AND tm_role IS NULL`,
+				[TARGETS.imageSection, image, TARGETS.imageComponent],
+			)) as { bulk_process_id: number | null }[];
+			expect(
+				media.map((row) => Number(row.bulk_process_id)),
+				`${image} media row`,
+			).toEqual([Number(lastBulkProcessId)]);
+		}
+		// …so reverting the run REMOVES each image record: it holds only the run's
+		// values (before the ruling the TM-less media key read as a foreign value and
+		// the revert kept every image, reported created_record_kept).
 		const response = await toolTimeMachineBulkRevert(
 			await contextFor({ bulk_process_id: lastBulkProcessId }),
 		);
@@ -596,7 +607,8 @@ describe('commit_lots writes through the engine, once per lot', () => {
 			.filter((entry) => entry.section_tipo === TARGETS.imageSection)
 			.map((entry) => `${entry.reason}:${entry.section_id}`)
 			.sort();
-		expect(reported).toEqual(images.map((image) => `created_record_kept:${image}`).sort());
+		expect(reported).toEqual([]);
+		for (const image of images) expect(await idsOf(TARGETS.imageSection)).not.toContain(image);
 		expect(await idsOf(TARGETS.object)).not.toContain(result?.section_id as number);
 	}, 120000);
 });

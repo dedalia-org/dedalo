@@ -182,6 +182,7 @@ describe('av transcode → files_info write-back', () => {
 				sectionId,
 				componentTipo: AV_COMPONENT,
 				lang: null,
+				audit: { userId: -1, bulkProcessId: null },
 				filesInfo: scanFilesInfo(av, identity, pathOpts, {
 					originalNormalizedName: normalizedName,
 				}),
@@ -268,6 +269,7 @@ describe('av transcode → files_info write-back', () => {
 				sectionId,
 				componentTipo: AV_COMPONENT,
 				lang: null,
+				audit: { userId: -1, bulkProcessId: null },
 				filesInfo: scanFilesInfo(av, identity, pathOpts, {
 					originalNormalizedName: normalizedName,
 				}),

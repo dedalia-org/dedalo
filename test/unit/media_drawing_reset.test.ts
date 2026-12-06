@@ -44,6 +44,7 @@ async function seedDrawing(): Promise<number> {
 	await persistUploadedMedia({
 		...target,
 		lang: null,
+		audit: { userId: -1, bulkProcessId: null },
 		filesInfo: [],
 		originalFileName: 'drawing.tif',
 		originalNormalizedName: `${IMAGE_COMPONENT}_${SCRATCH_SECTION}_${sectionId}.tif`,

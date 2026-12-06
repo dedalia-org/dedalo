@@ -205,6 +205,8 @@ async function createIdentifyingImage(ctx: ToolActionContext): Promise<ToolRespo
 			filesInfo: outcome.filesInfo,
 			originalFileName: posterName,
 			originalNormalizedName: posterName,
+			// the posterframe lands as an upload would: audited, no run
+			audit: { userId: ctx.userId, bulkProcessId: null },
 		});
 	}
 

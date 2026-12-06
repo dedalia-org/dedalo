@@ -840,7 +840,12 @@ async function importDocumentForPublication(
 			tmpName: staged.tmpName,
 			extension: 'pdf',
 		},
-		{ originalFileName: fileName, nameKeys: nameKeysForQuality(spec, undefined) },
+		{
+			originalFileName: fileName,
+			nameKeys: nameKeysForQuality(spec, undefined),
+			// the commit's run: its revert undoes the document's write-back too
+			bulkProcessId: context.bulkProcessId ?? null,
+		},
 	);
 	return { documentImported: true, documentError: null };
 }
