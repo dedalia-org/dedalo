@@ -42,6 +42,7 @@ import {get_instance} from '../../../core/common/js/instances.js'
 import {ui} from '../../../core/common/js/ui.js'
 import {events_init, reset_unsaved_data, register_unsaved_instance} from '../../../core/common/js/events.js'
 import {check_unsaved_data, is_replayable, UNKNOWN_SAVE_REPLAY_WINDOW_MS} from '../../../core/component_common/js/component_common.js'
+import {data_manager} from '../../../core/common/js/data_manager.js'
 
 
 
@@ -471,7 +472,7 @@ describe('UNKNOWN-OUTCOME SAVE (RCX-035): replayed under its own key, never re-s
 	const GENERATION = 'gen-w12-live'
 	const refusal = (code) => ({ok: false, request_id: 'rq-w12', ledger_generation: GENERATION, error: {code, message: code, retryable: false}})
 	// a replay is the original plus the generation it is bound to
-	const without_generation = (raw) => raw.replace(/"csrf_token":"[^"]*",?/, '').replace(/"idempotency_generation":"[^"]*",?/, '')
+	const without_generation = (raw) => raw.replace(/"csrf_token":"[^"]*",?/, '').replace(/,?"idempotency_generation":"[^"]*"/, '')
 
 	// answers: (save_index, parsed_body) => Response
 	const with_saves = async function(answers, fn) {
@@ -582,6 +583,47 @@ describe('UNKNOWN-OUTCOME SAVE (RCX-035): replayed under its own key, never re-s
 		assert.isFalse(is_replayable(held, 1001))
 		assert.isFalse(is_replayable({...held, replay: {created: 1000, generation: ''}}, 1001))
 		assert.isTrue(is_replayable({...held, replay: {created: 1000, generation: GENERATION}}, 1001), 'control')
+	})
+
+	it('the handle carries the generation the save was SENT to, not one a concurrent call adopted meanwhile', async function() {
+		const G1 = 'gen-w12-sent'
+		const G2 = 'gen-w12-concurrent'
+		// a keyed answer from this page's own session (adopted: csrf + user match)
+		const keyed_ok = (generation) => envelope(200, {
+			ok: true, request_id: 'rq-gen', data: null,
+			csrf_token: page_globals.csrf_token, session_user_id: page_globals.user_id,
+			ledger_generation: generation
+		})
+		const answers = async (n) => {
+			if (n === 1) {
+				// while save A is on the wire, another keyed call is answered by a
+				// restarted process (G2); then A fails with no generation of its own
+				await data_manager.request({body: {action: 'w12_concurrent', dd_api: 'dd_core_api'}})
+				return envelope(409, {ok: false, request_id: 'rq-w12', error: {code: 'idempotency.in_progress', message: 'in_progress', retryable: false}})
+			}
+			return envelope(409, {...refusal('idempotency.replay_unavailable'), ledger_generation: G2})
+		}
+		await with_saves(answers, async (instance, saves) => {
+			const inner_fetch = window.fetch
+			window.fetch = async (url, init) => {
+				let body = null
+				try { body = JSON.parse(init?.body ?? 'null') } catch (_e) { body = null }
+				if (body?.action === 'w12_adopt') return keyed_ok(G1)
+				if (body?.action === 'w12_concurrent') return keyed_ok(G2)
+				return inner_fetch(url, init)
+			}
+			try {
+				await data_manager.request({body: {action: 'w12_adopt', dd_api: 'dd_core_api'}})	// the page is on G1
+				await instance.save([insert_item('A')])
+				assert.strictEqual(instance.unknown_outcome_save.replay.generation, G1, 'the SENT snapshot')
+				await instance.save()		// the replay
+				assert.strictEqual(saves.length, 2)
+				assert.strictEqual(saves[1].body.idempotency_generation, G1, 'the replay is fenced to G1')
+				assert.isFalse(is_replayable(instance.unknown_outcome_save), 'refused by the restarted ledger: pinned')
+			} finally {
+				window.fetch = inner_fetch
+			}
+		})
 	})
 
 	it('a replay the RESTARTED server refuses (replay_unavailable) pins the edit: nothing more is sent', async function() {

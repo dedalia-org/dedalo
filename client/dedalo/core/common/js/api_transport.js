@@ -133,6 +133,8 @@ export const upload_floor_ms = (body) => {
 *   timeout_ms  {number}   per-attempt abort (default 5000; grows by the backoff delay per retry;
 *                          plus upload_floor_ms(init.body) until an attempt times out)
 *   retries     {number}   max attempts (default 5)
+*   resend_body {string}   the body of attempts 2..n when it differs from init.body (RCX-035:
+*                          a resend carries the ledger generation it is fenced to)
 *   base_delay  {number}   backoff base in ms (default 500): delay = base_delay * 2^(attempt-1)
 *   on_wait     {Function} (attempt, delay_ms, reason:'busy'|'retry') — UI hook, optional
 *   health_url  {string}   liveness endpoint for the mid-attempt probe (default '/health')
@@ -152,6 +154,9 @@ export const fetch_api = async (url, init = {}, options = {}) => {
 	const health_url	= options.health_url ?? '/health'
 	const busy_grace_ms	= options.busy_grace_ms ?? null // null = derive per attempt (delay + 3000)
 	const caller_signal	= init.signal || null
+	// the bytes of attempts 2..n when they differ from the first (RCX-035: a
+	// resend is fenced to the ledger generation the call was sent to)
+	const resend_body	= typeof options.resend_body==='string' ? options.resend_body : null
 
 	let attempt		= 0
 	let last		= {json:null, api_error:null, response:null}
@@ -211,7 +216,11 @@ export const fetch_api = async (url, init = {}, options = {}) => {
 		}, Math.floor(current_timeout / 2))
 
 		try {
-			const response	= await fetch(url, {...init, signal: controller.signal})
+			const response	= await fetch(url, {
+				...init,
+				body	: (attempt > 1 && resend_body!==null) ? resend_body : init.body,
+				signal	: controller.signal
+			})
 			settled = true
 			clearTimeout(timeout_id); clearTimeout(health_id)
 			const {json, read_error}	= await parse_body(response)

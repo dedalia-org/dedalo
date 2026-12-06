@@ -1638,6 +1638,7 @@ describe('C — the client census (TOTAL over client/ and tools/**/js)', () => {
 let scratchRoot = '';
 let dataManager: {
 	request: (options: Record<string, unknown>) => Promise<Record<string, unknown>>;
+	replay: (handle: unknown) => Promise<Record<string, unknown>>;
 };
 let posted: Array<{ url: string; body: string | null }> = [];
 let savedFetch: unknown;
@@ -1829,6 +1830,157 @@ describe('D — the shipped transport stamps every request it may resend', () =>
 			base_delay: 1,
 		});
 		expect(posted.length, 'a static-asset GET duplicates nothing and must keep retrying').toBe(3);
+	}, 20000);
+});
+
+// ---------------------------------------------------------------------------
+// D2 — the transport FENCES every resend to the generation it was sent to
+// (RCX-035). After §D on purpose: these legs make the page adopt a generation,
+// and §D's byte-identity legs assume none has been seen yet.
+// ---------------------------------------------------------------------------
+
+describe('D2 — a resend carries the ledger generation snapshotted when the call was SENT', () => {
+	const G1 = '11111111-1111-4111-8111-111111111111';
+	const G2 = '22222222-2222-4222-8222-222222222222';
+	type Init = { signal?: AbortSignal; body?: string };
+	const answer = (body: Record<string, unknown>, status = 200) =>
+		new Response(JSON.stringify(body), {
+			status,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	const keyedOk = (generation: string) =>
+		answer({
+			ok: true,
+			data: null,
+			csrf_token: 'tok',
+			session_user_id: 1,
+			ledger_generation: generation,
+		});
+	const parsed = (index: number) =>
+		JSON.parse(posted[index]?.body as string) as Record<string, unknown>;
+	/** fetch: `answers` by action decide a response; anything else stalls (the stub above). */
+	const withFetch = async (
+		answers: Record<string, (init: Init) => Response>,
+		fn: () => Promise<void>,
+	) => {
+		const globals = globalThis as unknown as Record<string, unknown>;
+		// the suite's stalling stub, read NOW (beforeAll installed it)
+		const stalling = globals.fetch;
+		globals.fetch = async (url: string, init: Init = {}) => {
+			const action = init.body ? (JSON.parse(init.body) as { action?: string }).action : undefined;
+			const answerFor = action !== undefined ? answers[action] : undefined;
+			if (answerFor !== undefined && !String(url).includes('/health')) {
+				posted.push({ url: String(url), body: init.body ?? null });
+				return answerFor(init);
+			}
+			return (stalling as (u: string, i: Init) => Promise<Response>)(url, init);
+		};
+		try {
+			await fn();
+		} finally {
+			globals.fetch = stalling;
+		}
+	};
+
+	test('attempt 1 is unstamped; attempts 2..n carry the snapshot; one key; same bytes otherwise', async () => {
+		await withFetch({ adopt: () => keyedOk(G1) }, async () => {
+			await dataManager.request({ body: { action: 'adopt', dd_api: 'dd_core_api' } });
+			posted = [];
+			const envelope = await dataManager.request({
+				body: { action: 'create', dd_api: 'dd_core_api' },
+				timeout: 20,
+				base_delay: 1,
+			});
+			expect(posted.length).toBe(5);
+			expect(parsed(0).idempotency_generation).toBeUndefined();
+			for (let i = 1; i < 5; i++) expect(parsed(i).idempotency_generation).toBe(G1);
+			expect(new Set(posted.map((_, i) => parsed(i).idempotency_key)).size).toBe(1);
+			const strip = (i: number) => {
+				const { idempotency_generation: _g, ...rest } = parsed(i);
+				return JSON.stringify(rest);
+			};
+			expect(new Set(posted.map((_, i) => strip(i))).size).toBe(1);
+			expect((envelope.replay as { generation?: unknown }).generation).toBe(G1);
+		});
+	}, 20000);
+
+	test('a concurrent call adopting a NEW generation mid-retry does not move this call: resends and handle stay on G1', async () => {
+		await withFetch({ adopt: () => keyedOk(G1), other: () => keyedOk(G2) }, async () => {
+			await dataManager.request({ body: { action: 'adopt', dd_api: 'dd_core_api' } });
+			posted = [];
+			const pending = dataManager.request({
+				body: { action: 'create', dd_api: 'dd_core_api' },
+				timeout: 30,
+				base_delay: 30,
+			});
+			// while it retries, another keyed call is answered by a restarted process
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			await dataManager.request({ body: { action: 'other', dd_api: 'dd_core_api' } });
+			const envelope = await pending;
+			const creates = posted.filter(
+				(entry) => JSON.parse(entry.body as string).action === 'create',
+			);
+			expect(creates.length).toBe(5);
+			const generations = creates
+				.slice(1)
+				.map((entry) => JSON.parse(entry.body as string).idempotency_generation);
+			expect(generations).toEqual([G1, G1, G1, G1]);
+			expect(
+				(envelope.replay as { generation?: unknown }).generation,
+				'the SENT snapshot, not the page latest',
+			).toBe(G1);
+		});
+	}, 20000);
+
+	test('the CSRF resend is a resend from its first attempt: it carries the snapshot', async () => {
+		let calls = 0;
+		await withFetch(
+			{
+				adopt: () => keyedOk(G1),
+				save: () => {
+					calls++;
+					return calls === 1
+						? answer(
+								{
+									ok: false,
+									csrf_token: 'tok2',
+									session_user_id: 1,
+									ledger_generation: G1,
+									error: { code: 'auth.csrf_failed', message: 'csrf', retryable: false },
+								},
+								403,
+							)
+						: keyedOk(G1);
+				},
+			},
+			async () => {
+				await dataManager.request({ body: { action: 'adopt', dd_api: 'dd_core_api' } });
+				posted = [];
+				await dataManager.request({ body: { action: 'save', dd_api: 'dd_core_api' } });
+				expect(posted.length).toBe(2);
+				expect(parsed(0).idempotency_generation).toBeUndefined();
+				expect(parsed(1).idempotency_generation).toBe(G1);
+				expect(parsed(1).idempotency_key).toBe(parsed(0).idempotency_key);
+			},
+		);
+	}, 20000);
+
+	test('a replay carries the HANDLE generation on every attempt (never the page latest)', async () => {
+		await withFetch({ adopt: () => keyedOk(G1), other: () => keyedOk(G2) }, async () => {
+			await dataManager.request({ body: { action: 'adopt', dd_api: 'dd_core_api' } });
+			const failed = await dataManager.request({
+				body: { action: 'create', dd_api: 'dd_core_api' },
+				timeout: 20,
+				base_delay: 1,
+				retries: 2,
+			});
+			await dataManager.request({ body: { action: 'other', dd_api: 'dd_core_api' } }); // page adopts G2
+			posted = [];
+			await dataManager.replay(failed.replay);
+			expect(posted.length).toBe(2);
+			expect(parsed(0).idempotency_generation).toBe(G1);
+			expect(parsed(1).idempotency_generation).toBe(G1);
+		});
 	}, 20000);
 });
 
@@ -2194,8 +2346,8 @@ async function dispatchReplay(key: string, generation: string): Promise<ApiResul
 	return result;
 }
 
-describe('E2 — a replay is bound to the ledger generation that answered it', () => {
-	test('a keyed answer names the generation; an unkeyed one does not', async () => {
+describe('E2 — a resend is fenced to the ledger generation it was sent to (RCX-035)', () => {
+	test('a keyed answer names the generation — on success AND on failure; unkeyed and anonymous do not', async () => {
 		resetIdempotencyLedgerForTests();
 		const keyed = await dispatchCreate(KEY_G);
 		const unkeyed = await dispatchCreate(null);
@@ -2203,16 +2355,32 @@ describe('E2 — a replay is bound to the ledger generation that answered it', (
 			ledgerGenerationForTests(),
 		);
 		expect((unkeyed.body as Record<string, unknown>).ledger_generation).toBeUndefined();
+		// a keyed FAILURE carries it too (the refusal a client adopts from)
+		resetIdempotencyLedgerForTests();
+		const refused = await dispatchReplay(KEY_G, DEAD_GENERATION);
+		expect((refused.body as { ok?: unknown }).ok).toBe(false);
+		expect((refused.body as Record<string, unknown>).ledger_generation).toBe(
+			ledgerGenerationForTests(),
+		);
+		// control: a keyed request with NO session is answered without it
+		const anon = { ...context(), session: null } as ApiRequestContext;
+		const anonymous = await dispatchRqo(parsedCreateRqo(KEY_H), anon);
+		expect((anonymous.body as { error?: { code?: unknown } }).error?.code).toBe('auth.not_logged');
+		expect((anonymous.body as Record<string, unknown>).ledger_generation).toBeUndefined();
 	}, 60000);
 
-	test('POSITIVE CONTROL: a replay under the LIVE generation is answered by the ledger', async () => {
+	test('POSITIVE CONTROL: a resend under the LIVE generation is answered by the ledger', async () => {
+		resetIdempotencyLedgerForTests();
+		await dispatchCreate(KEY_G);
 		const before = await recordCount();
-		const replay = await dispatchReplay(KEY_G, ledgerGenerationForTests());
-		expect((replay.body as Record<string, unknown>).idempotent_replay).toBe(true);
+		const resend = await dispatchReplay(KEY_G, ledgerGenerationForTests());
+		expect((resend.body as Record<string, unknown>).idempotent_replay).toBe(true);
 		expect(await recordCount()).toBe(before);
 	}, 60000);
 
-	test('POSITIVE CONTROL: after the ledger is gone, a plain resend EXECUTES again (the defect)', async () => {
+	test('POSITIVE CONTROL: after the ledger is gone, an UNFENCED resend executes again (the defect)', async () => {
+		resetIdempotencyLedgerForTests();
+		await dispatchCreate(KEY_G);
 		resetIdempotencyLedgerForTests(); // what a process restart does to the ledger
 		const before = await recordCount();
 		const resend = await dispatchCreate(KEY_G);
@@ -2220,25 +2388,40 @@ describe('E2 — a replay is bound to the ledger generation that answered it', (
 		expect(await recordCount()).toBe(before + 1);
 	}, 60000);
 
-	test('THE FIX: a replay naming a dead generation is refused and writes nothing', async () => {
-		const first = await dispatchCreate(KEY_H);
-		expect((first.body as { ok?: unknown }).ok).toBe(true);
+	test('THE FIX: the first attempt runs on ledger A; its fenced resend after the ledger is lost is refused and writes nothing', async () => {
 		resetIdempotencyLedgerForTests();
+		const generationA = ledgerGenerationForTests();
+		const first = await dispatchCreate(KEY_H); // attempt 1: unstamped
+		expect((first.body as { ok?: unknown }).ok).toBe(true);
+		resetIdempotencyLedgerForTests(); // the process restarts: ledger A is gone
 		const before = await recordCount();
-		const replay = await dispatchReplay(KEY_H, DEAD_GENERATION);
-		expect((replay.body as { ok?: unknown }).ok).toBe(false);
-		expect((replay.body as { error?: { code?: unknown } }).error?.code).toBe(
+		// attempt 2 (or a CSRF resend, or a replay): the same bytes + the generation
+		// the call was SENT to. This test process plays the restarted server, so its
+		// generation stands for "B"; the resend names A's under a different value.
+		const resend = await dispatchReplay(KEY_H, DEAD_GENERATION);
+		expect(generationA).not.toBe(DEAD_GENERATION);
+		expect((resend.body as { ok?: unknown }).ok).toBe(false);
+		expect((resend.body as { error?: { code?: unknown } }).error?.code).toBe(
 			'idempotency.replay_unavailable',
 		);
 		expect(await recordCount()).toBe(before);
 		expect(idempotencyLedgerStats().entries).toBe(0);
 	}, 60000);
 
-	test('the generation is outside the fingerprint (a live replay is not key_reused)', async () => {
+	test('a STALE generation for a key this ledger holds is answered, not refused (no false refusal)', async () => {
 		resetIdempotencyLedgerForTests();
 		await dispatchCreate(KEY_H);
-		const replay = await dispatchReplay(KEY_H, ledgerGenerationForTests());
-		expect((replay.body as Record<string, unknown>).idempotent_replay).toBe(true);
+		const before = await recordCount();
+		const resend = await dispatchReplay(KEY_H, DEAD_GENERATION);
+		expect((resend.body as Record<string, unknown>).idempotent_replay).toBe(true);
+		expect(await recordCount()).toBe(before);
+	}, 60000);
+
+	test('the generation is outside the fingerprint (a live resend is not key_reused)', async () => {
+		resetIdempotencyLedgerForTests();
+		await dispatchCreate(KEY_H);
+		const resend = await dispatchReplay(KEY_H, ledgerGenerationForTests());
+		expect((resend.body as Record<string, unknown>).idempotent_replay).toBe(true);
 	}, 60000);
 });
 

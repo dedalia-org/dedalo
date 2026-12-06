@@ -1102,21 +1102,22 @@ async function ledgerAdmission(
 }
 
 /**
- * A REPLAY minted under another ledger generation (RCX-035): the process that
- * may have run the original is gone, and with it the entry that would answer
- * this key — executing it here could write a second time. Refused, never run.
- * An absent generation (a first attempt, or the transport's own resend of it)
- * is not a replay claim and passes.
+ * A RESEND fenced to another ledger generation (RCX-035), for a key THIS ledger
+ * does not hold: the process that may have run the original is gone, and with it
+ * the entry that would answer this key — executing it here could write a second
+ * time. Refused, never run. An absent generation (a call's first attempt, or a
+ * page that had seen no keyed answer yet — documented as unfenced) is not a
+ * resend claim and passes. The refusal carries no `details` on the wire (the
+ * registry declares none); `coordinates` name it in the log.
  */
 function refuseReplayFromAnotherLedger(rqo: Rqo, actionKey: string): void {
 	const generation = rqo.idempotency_generation;
 	if (generation === undefined || generation === LEDGER_GENERATION) return;
 	throw new DedaloError('idempotency.replay_unavailable', {
 		message:
-			`The replay of '${actionKey}' was issued for a server process that has since restarted; ` +
+			`The resend of '${actionKey}' was issued for a server process that has since restarted; ` +
 			'its outcome cannot be known here, so it was refused rather than executed again.',
-		coordinates: { action: actionKey },
-		details: { action: actionKey, reason: 'ledger_restarted' },
+		coordinates: { action: actionKey, reason: 'ledger_restarted' },
 	});
 }
 
@@ -1143,7 +1144,6 @@ async function withIdempotency(
 ): Promise<ApiResult> {
 	const admission = await ledgerAdmission(rqo, context, actionKey);
 	if (admission === null) return run();
-	refuseReplayFromAnotherLedger(rqo, actionKey);
 	const { ledgerKey, principalKey, fingerprint } = admission;
 	// THE TTL IS ENFORCED HERE, on the path requests actually take. Sweeping only
 	// from the leader's success path (the first draft) made the documented window
@@ -1161,6 +1161,10 @@ async function withIdempotency(
 		}
 		dropLedgerEntry(ledgerKey, existing);
 	}
+	// No entry here: a RESEND fenced to another ledger generation may already have
+	// run there — refused, never led (RCX-035). A key this ledger DOES hold was
+	// answered above whatever generation the resend names.
+	refuseReplayFromAnotherLedger(rqo, actionKey);
 	return runIdempotentLeader(ledgerKey, principalKey, fingerprint, context.requestId, run);
 }
 

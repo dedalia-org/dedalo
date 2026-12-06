@@ -254,6 +254,9 @@ const client_failure = (api_error) => ({
 * @param {string} [options.idempotency_key] - Internal; the key minted for THIS
 *   logical call and carried through the transparent CSRF resend so the resend
 *   is the same operation, not a second one. Callers never set it.
+* @param {string|null} [options._resend_generation] - Internal (RCX-035); set by
+*   the CSRF resend and data_manager.replay: the call is a RESEND from its first
+*   attempt, fenced to this ledger generation. Callers never set it.
 * @returns {Promise<Object>} The API envelope. Always an object; on failure it
 *   carries `error` (an ApiError) — test with `request_failed(api_response)`.
 */
@@ -357,14 +360,16 @@ data_manager.replay = async function(handle) {
 
 	const body = JSON.parse(handle.body)
 	delete body.idempotency_key
-	body.idempotency_generation = handle.generation
+	delete body.idempotency_generation
 
 	// the ONE call site that passes a key: the handle's own, minted by request
 	// for this very body (client_idempotency_tripwire names it)
 	return data_manager.request({
 		...handle.options,
-		body			: body,
-		idempotency_key	: handle.idempotency_key
+		body				: body,
+		idempotency_key		: handle.idempotency_key,
+		// every attempt of a replay is a resend, fenced to the handle's ledger
+		_resend_generation	: handle.generation
 	})
 }//end replay
 
@@ -418,6 +423,22 @@ const in_flight_requests = new Map()
 * answer. Null until a keyed call has been answered.
 */
 const ledger_state = {generation: null}
+
+/**
+* STAMP_BODY
+* The serialized-body object of a stamped call: the caller's body (never
+* mutated) plus its idempotency key and, for a RESEND, the ledger generation it
+* is fenced to (RCX-035).
+* @param {Object} body
+* @param {string} idempotency_key
+* @param {string|null} generation
+* @returns {Object}
+*/
+const stamp_body = function(body, idempotency_key, generation) {
+	return typeof generation==='string'
+		? {...body, idempotency_key: idempotency_key, idempotency_generation: generation}
+		: {...body, idempotency_key: idempotency_key}
+}//end stamp_body
 
 
 
@@ -671,6 +692,25 @@ const execute_request = async function(options) {
 		? 1
 		: retries
 
+	// RCX-035 — THE RESTART FENCE. The server's idempotency ledger is in-memory:
+	// it dies with its process. A RESEND of this call that reaches a restarted
+	// process finds no entry and would execute again. So the ledger generation is
+	// SNAPSHOTTED ONCE, when the call is sent (the last generation adopted), and
+	// every RESEND carries it (`idempotency_generation`): a process that does not
+	// hold the key and is not that generation refuses it
+	// (`idempotency.replay_unavailable`) instead of running it.
+	//  - the FIRST attempt of a call is not a resend: unstamped;
+	//  - a CSRF resend and a data_manager.replay are resends from their first
+	//    attempt (`_resend_generation`, the original call's snapshot);
+	//  - a null snapshot (no keyed answer seen yet on this page) is UNFENCED:
+	//    nothing is stamped (WC-2026-12-06-client-unknown-outcome-replay).
+	// A concurrent call adopting a newer generation meanwhile does not move this
+	// call's snapshot — a stale snapshot only makes the server refuse more often.
+	const is_resend_call	= options._resend_generation !== undefined
+	const sent_generation	= idempotency_key
+		? (is_resend_call ? options._resend_generation : ledger_state.generation)
+		: null
+
 	// SEC-008: attach the CSRF token captured from the previous API response
 	// (or `null` on the very first call). The server requires the
 	// X-Dedalo-Csrf-Token header for every action that is not in its bootstrap
@@ -722,6 +762,7 @@ const execute_request = async function(options) {
 
 	// Prepare body for request
 	let request_body = null;
+	let resend_body = null;
 	if (body) {
 		if (typeof body === 'string') {
 			request_body = body;
@@ -732,9 +773,15 @@ const execute_request = async function(options) {
 				// genuinely different operation must not inherit this key).
 				request_body = JSON.stringify(
 					idempotency_key
-						? {...body, idempotency_key: idempotency_key}
+						? stamp_body(body, idempotency_key, is_resend_call ? sent_generation : null)
 						: body
 				);
+				// the bytes of every attempt AFTER the first: the same operation,
+				// fenced to the generation it was sent to (the server's fingerprint
+				// excludes the generation, so a twin is still recognised)
+				resend_body = (idempotency_key && typeof sent_generation==='string')
+					? JSON.stringify(stamp_body(body, idempotency_key, sent_generation))
+					: request_body
 			} catch (json_error) {
 				const api_error = new ApiError({
 					code	: CLIENT_ERROR.NETWORK,
@@ -784,6 +831,7 @@ const execute_request = async function(options) {
 			{
 				timeout_ms	: timeout,
 				retries		: effective_retries,
+				resend_body	: resend_body,
 				base_delay	: base_delay,
 				health_url	: self.health_url,
 				on_wait		: (attempt, delay, reason) => {
@@ -866,9 +914,11 @@ const execute_request = async function(options) {
 		try {
 			return await self.request({
 				...options,
-				_csrf_retried	: true,
-				_end_wait		: end_wait,
-				idempotency_key	: idempotency_key || options.idempotency_key
+				_csrf_retried		: true,
+				_end_wait			: end_wait,
+				idempotency_key		: idempotency_key || options.idempotency_key,
+				// a resend from its first attempt, fenced to THIS call's snapshot
+				_resend_generation	: sent_generation
 			});
 		} finally {
 			if (end_wait) end_wait()
@@ -909,12 +959,14 @@ const execute_request = async function(options) {
 						timeout		: timeout,
 						retries		: retries
 					}),
-					// the ledger this call went to: its own answer's, else the last
-					// one seen (a timeout has no answer). Null = unknown: never
-					// replayable (component_common is_replayable)
+					// the ledger this call went to: its own answer's, else the
+					// snapshot taken when it was SENT (never the page's latest:
+					// a concurrent call may have adopted a restarted process's
+					// generation meanwhile). Null = unknown: never replayable
+					// (component_common is_replayable)
 					generation		: (json && typeof json.ledger_generation==='string' && json.ledger_generation.length > 0)
 						? json.ledger_generation
-						: ledger_state.generation,
+						: sent_generation,
 					created			: Date.now()
 				}),
 				enumerable		: false,

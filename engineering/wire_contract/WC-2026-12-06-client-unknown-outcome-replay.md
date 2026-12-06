@@ -50,18 +50,34 @@ EXECUTED again, the very duplicate this entry exists to prevent.
   `csrf_token` as the extension key `ledger_generation`; unkeyed answers (every read) are
   unchanged. The rqo accepts `idempotency_generation` (`src/core/concepts/rqo.ts`; excluded
   from the request fingerprint, like the key). A ledgered request whose
-  `idempotency_generation` names another generation is refused
-  `idempotency.replay_unavailable` (409, `details.reason: 'ledger_restarted'`) BEFORE the
-  ledger — never executed. Absent ⇒ not a replay claim ⇒ unchanged.
-- Client (`data_manager.js`): the replay handle records `generation` — its own failure
-  envelope's `ledger_generation`, else the last one adopted (a timeout has no answer);
-  `data_manager.replay` sends it as `idempotency_generation`. `component_common.is_replayable`
+  `idempotency_generation` names another generation AND whose key this ledger does not hold
+  is refused `idempotency.replay_unavailable` (409) — never executed. The refusal carries no
+  `details` on the wire (`coordinates.reason: 'ledger_restarted'` is log-only; the registry
+  decides what reaches the wire). A key this ledger DOES hold is answered from it whatever
+  generation the resend names (a stale snapshot is no reason to refuse a live entry). Absent ⇒
+  not a replay claim ⇒ unchanged.
+- Client (`data_manager.js`): the generation is SNAPSHOTTED ONCE per logical call, when it is
+  SENT (the last one adopted). Attempt 1 is unstamped (a first attempt claims nothing);
+  EVERY resend — attempts 2..n of the retry loop (`fetch_api` `resend_body`), the CSRF resend,
+  every attempt of a replay — carries that snapshot as `idempotency_generation`, so a retry
+  that crosses a restart is refused, not re-executed. The replay handle records `generation`
+  — its own answer's `ledger_generation`, else the SNAPSHOT (never the page's latest: a
+  concurrent call may have adopted a restarted process's generation meanwhile).
+  `data_manager.replay` passes it as the resend snapshot. `component_common.is_replayable`
   refuses a handle with no generation (pinned: reload and check the record), and
   `replay_unavailable` was already never-replayable, so a restarted server's refusal pins the
   edit with nothing more sent.
+- KNOWN LIMIT (stated, not fenced): a call sent before ANY generation was adopted (a page
+  whose first keyed write is this one) has a null snapshot — its resends are unfenced, exactly
+  the pre-RCX-035 behaviour. A page adopts a generation on its first keyed answer.
 
-Gates: `client_idempotency_tripwire` §E2 (keyed answer names the generation, unkeyed does not;
-live-generation replay answered by the ledger; POSITIVE CONTROL: after the ledger is gone a
-plain resend executes again; dead-generation replay refused, writes nothing; generation outside
-the fingerprint), `test_unsaved_guard` (replay carries the generation, the first attempt and the
-new operation do not; generation-less handle never replayed; restarted-server refusal pins).
+Gates: `client_idempotency_tripwire` §D2 (attempt 1 unstamped, 2..n carry the snapshot under
+one key; a concurrent adoption of another generation moves neither the resends nor the handle;
+the CSRF resend and every replay attempt carry the snapshot) and §E2 (keyed answers — success
+AND failure — name the generation, unkeyed do not; live-generation replay answered; POSITIVE
+CONTROL: unfenced resend after the ledger is gone executes again; THE FIX: first attempt on
+ledger A, fenced resend after it is gone refused, writes nothing; stale generation for a held
+key answered; generation outside the fingerprint), `test_unsaved_guard` (replay carries the
+generation, the first attempt and the new operation do not; the handle carries the generation
+the save was SENT to although a concurrent call adopted another; generation-less handle never
+replayed; restarted-server refusal pins).
