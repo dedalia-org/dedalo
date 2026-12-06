@@ -32,3 +32,20 @@
   entries; long paths and long irregular refused past maxChars; exactly-at-bounds read whole;
   probe walk stops at the holding page; operator bounds from the catalog). Mutants red: each bound
   dropped, irregular not counted (entries, chars), no early stop.
+
+## Addendum 2026-12-06 — review fold 53720755a3 #1/#2
+
+No wire change.
+
+- **The probe's door is gated through the wire** (`publication_host_agent_client_native`):
+  `hostMediaManifestHolds` (the call `probe.ts` `manifestHolds` makes) against the mock agent
+  answering by its `cursor` query (new: a scripted reply may be computed per request). A path on
+  page 2 of an endless agent is held after exactly two page requests. A path absent from a finite
+  manifest is not held, and every page is read once. An endless agent that never lists the path is
+  `publication_host.failed`, and nothing is fetched past the page bound. The door gains a defaulted
+  `bounds` parameter (the operator's), the seam that reaches a bound in a few pages. Mutants red:
+  whole-manifest `.some()`, page callback returning false, callback dropping its return.
+- **The operator's bounds are gated by outcome**, replacing a leg that restated the `maxPages`
+  formula. An honest agent serving full pages up to exactly `maxEntries`, plus one trailing empty
+  page with `next: null`, is walked to its end. One more empty page with a fresh cursor is refused.
+  Mutants red: `maxPages` without the trailing page, and one page too loose.

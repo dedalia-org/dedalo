@@ -1143,7 +1143,8 @@ function tallyPage(
 	for (const entry of page.entries) tally.chars += entry.path.length + entry.sha256.length;
 	for (const path of page.irregular) tally.chars += path.length;
 	const over = overBound(tally, bounds);
-	if (over !== null) throw manifestFailure(hostName, `the manifest holds ${over} — not read further`);
+	if (over !== null)
+		throw manifestFailure(hostName, `the manifest holds ${over} — not read further`);
 }
 
 /**
@@ -1230,8 +1231,13 @@ export async function hostMediaManifest(name: string): Promise<MediaManifest> {
 /**
  * Whether the agent's manifest lists `path` — paged only until it is found (RCX-077: the
  * panel probe asked this of the WHOLE manifest, held in memory, to test one path).
+ * `bounds` defaults to the operator's; a gate narrows them to reach a bound in a few pages.
  */
-export async function hostMediaManifestHolds(name: string, path: string): Promise<boolean> {
+export async function hostMediaManifestHolds(
+	name: string,
+	path: string,
+	bounds: MediaManifestBounds = mediaManifestBounds(),
+): Promise<boolean> {
 	const host = requireHost(name);
 	let held = false;
 	await walkMediaManifest(
@@ -1241,6 +1247,7 @@ export async function hostMediaManifestHolds(name: string, path: string): Promis
 			return held;
 		},
 		host.name,
+		bounds,
 	);
 	return held;
 }

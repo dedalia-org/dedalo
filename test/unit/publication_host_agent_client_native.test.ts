@@ -36,6 +36,7 @@ import {
 	hostApplyRulesMap,
 	hostInstallRelease,
 	hostMediaDelete,
+	hostMediaManifestHolds,
 	hostMediaMark,
 	hostMediaProbe,
 	hostMediaPut,
@@ -1053,6 +1054,62 @@ describe('copy-mode media commands (phase 5): mutations, re-proved live, through
 			ACTOR,
 		);
 		expect(last(mock).query).toBe(`?path=${encodeURIComponent(c1)}`);
+	});
+});
+
+/**
+ * RCX-077 review fold (53720755a3 #1): the PROBE's question — does the copy host hold this
+ * path? — asked through the REAL door (`hostMediaManifestHolds`, the call probe.ts
+ * `manifestHolds` makes) against an agent paging by its cursor. The walk stops at the page
+ * that holds the path; an agent that never lists it is cut by the walk's bounds. Red when
+ * the door reads the whole manifest (`.some()` over `hostMediaManifest`), or its page
+ * callback never stops the walk.
+ */
+describe('RCX-077: the media probe pages the manifest only until the path is found', () => {
+	const MANIFEST = '/v1/media/manifest';
+	const NARROW = { maxEntries: 50, maxChars: 4_000, maxPages: 6 };
+	const SHA = 'a'.repeat(64);
+	const manifestRequests = () => mock.requests.filter((r) => r.path === `${B}${MANIFEST}`);
+	/** An agent answering three entries per page, page n's paths `p<n>_<i>`, `next` until `last`. */
+	function pagingAgent(last: number | null): void {
+		mock.reply('GET', MANIFEST, (request) => {
+			const cursor = new URLSearchParams(request.query).get('cursor');
+			const n = cursor === null ? 1 : Number(cursor.slice(1));
+			return {
+				status: 200,
+				body: {
+					entries: [0, 1, 2].map((i) => ({ path: `p${n}_${i}`, size: 1, sha256: SHA })),
+					irregular: [],
+					markers: n === 1 ? ['test3_1'] : [],
+					next: last !== null && n >= last ? null : `c${n + 1}`,
+				},
+			};
+		});
+	}
+
+	test('a path on page 2 of an ENDLESS agent: held, after exactly two pages', async () => {
+		pagingAgent(null);
+		expect(await hostMediaManifestHolds('museum_pub', 'p2_1', NARROW)).toBe(true);
+		const pages = manifestRequests();
+		expect(pages.length).toBe(2);
+		expect(new URLSearchParams(pages[1]?.query).get('cursor')).toBe('c2');
+	});
+
+	test('a path absent from a finite manifest: not held, every page read once', async () => {
+		pagingAgent(3);
+		expect(await hostMediaManifestHolds('museum_pub', 'p9_9', NARROW)).toBe(false);
+		expect(manifestRequests().length).toBe(3);
+	});
+
+	test('an endless agent that never lists the path: publication_host.failed from the bounds', async () => {
+		pagingAgent(null);
+		const error = await expectCode(
+			hostMediaManifestHolds('museum_pub', 'absent', NARROW),
+			'publication_host.failed',
+		);
+		expect(error.message).toContain(`more than ${NARROW.maxPages} pages`);
+		// the walk is cut at the first page past the bound, nothing fetched beyond it
+		expect(manifestRequests().length).toBe(NARROW.maxPages + 1);
 	});
 });
 

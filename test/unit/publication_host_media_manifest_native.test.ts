@@ -2,7 +2,9 @@
  * media.manifest WIRE (engine side) — the page parser and the cursor collector behind
  * hostMediaManifest (publication-host copy mode). Pure halves only: the network half
  * goes through the phase-3 door (transport.ts, whose query grammar the door gate pins)
- * and is exercised by the phase-5 drill.
+ * and is exercised by the phase-5 drill. The PROBE's paged question through that door
+ * (`hostMediaManifestHolds` against a cursor-paging mock agent) is gated in
+ * publication_host_agent_client_native (RCX-077 review fold 53720755a3 #1).
  */
 
 import { describe, expect, test } from 'bun:test';
@@ -213,11 +215,48 @@ describe('RCX-077: the manifest walk is bounded — an agent cannot fill the wor
 		expect(agent.asked()).toBe(2);
 	});
 
-	test('the operator bounds: the two catalog keys, pages derived from the page limit', () => {
+	/**
+	 * THE OPERATOR'S BOUNDS, BY OUTCOME (review fold 53720755a3 #2): an HONEST agent — full
+	 * pages of the asked limit up to exactly the operator's entry ceiling, then the one
+	 * trailing empty page with `next: null` — is walked to its end; the same agent paging
+	 * ONE more empty page under a fresh cursor is refused. Pages are built lazily and never
+	 * held (the walk keeps nothing), so the operator's real ceiling is affordable here.
+	 */
+	test("the operator's bounds admit an honest agent at exactly its ceiling, and not one empty page more", async () => {
 		const bounds = mediaManifestBounds();
 		expect(bounds.maxEntries).toBe(config.ops.mediaManifestMaxEntries);
 		expect(bounds.maxChars).toBe(config.ops.mediaManifestMaxChars);
-		expect(bounds.maxPages).toBe(Math.ceil(bounds.maxEntries / MEDIA_MANIFEST_PAGE_LIMIT) + 1);
-		expect(bounds.maxEntries).toBeGreaterThanOrEqual(10_000);
-	});
+		const entry = { path: 'p', size: 1, sha256: SHA };
+		// the char ceiling does not bind first for this agent (else it would be the one tested)
+		expect(bounds.maxEntries * (entry.path.length + SHA.length)).toBeLessThanOrEqual(
+			bounds.maxChars,
+		);
+		const fullPages = Math.ceil(bounds.maxEntries / MEDIA_MANIFEST_PAGE_LIMIT);
+		const full = Array.from({ length: MEDIA_MANIFEST_PAGE_LIMIT }, () => entry);
+		const honest = (trailingEmpty: number) => {
+			let asked = 0;
+			return {
+				asked: () => asked,
+				fetchPage: async (): Promise<MediaManifestPage> => {
+					asked += 1;
+					const listed = Math.min(
+						MEDIA_MANIFEST_PAGE_LIMIT,
+						Math.max(0, bounds.maxEntries - (asked - 1) * MEDIA_MANIFEST_PAGE_LIMIT),
+					);
+					const entries = listed === MEDIA_MANIFEST_PAGE_LIMIT ? full : full.slice(0, listed);
+					const last = asked >= fullPages + trailingEmpty;
+					return { entries, irregular: [], markers: [], next: last ? null : `c${asked}` };
+				},
+			};
+		};
+		const exact = honest(1);
+		await walkMediaManifest(exact.fetchPage, () => false, 'h');
+		expect(exact.asked()).toBe(fullPages + 1);
+		const oneMore = honest(2);
+		await expect(walkMediaManifest(oneMore.fetchPage, () => false, 'h')).rejects.toMatchObject({
+			code: 'publication_host.failed',
+			message: expect.stringContaining('pages'),
+		});
+		expect(oneMore.asked()).toBe(fullPages + 2);
+	}, 60_000);
 });

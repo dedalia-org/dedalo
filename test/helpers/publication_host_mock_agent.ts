@@ -66,6 +66,9 @@ export type MockListen =
 	| { kind: 'tls'; pki: TestPki; hostname?: string }
 	| { kind: 'unix'; socket: string };
 
+/** A scripted answer: fixed, or computed from the recorded request. */
+export type ScriptedReply = MockReply | ((request: RecordedRequest) => MockReply);
+
 export interface MockAgent {
 	/** The TCP port (tls), 0 for a unix socket. */
 	readonly port: number;
@@ -74,8 +77,11 @@ export interface MockAgent {
 	setToken(token: string): void;
 	/** Make GET /v1/status report this fingerprint (null = the honest one). */
 	setStatusFingerprint(fingerprint: string | null): void;
-	/** Script one authenticated route's answer (route = path below BASE_PATH). */
-	reply(method: 'GET' | 'POST' | 'PUT', route: string, reply: MockReply): void;
+	/**
+	 * Script one authenticated route's answer (route = path below BASE_PATH) — fixed, or
+	 * computed per request (a paging agent answers by its `cursor` query).
+	 */
+	reply(method: 'GET' | 'POST' | 'PUT', route: string, reply: ScriptedReply): void;
 	/** Back to the start token, no scripted replies, no recorded requests. */
 	reset(): void;
 	stop(): void;
@@ -244,7 +250,7 @@ function defaultAnswer(r: RecordedRequest, route: string, statusFingerprint: str
 
 export function startMockAgent(listen: MockListen, instance: string, token: string): MockAgent {
 	const requests: RecordedRequest[] = [];
-	const scripted = new Map<string, MockReply>();
+	const scripted = new Map<string, ScriptedReply>();
 	let currentToken = token;
 	let statusFingerprint: string | null = null;
 	let stopped = false;
@@ -265,8 +271,11 @@ export function startMockAgent(listen: MockListen, instance: string, token: stri
 				mockProblem(401, 'unauthorized', 'Unauthorized', 'Missing or invalid bearer token.').body,
 			);
 		}
-		const reply = scripted.get(`${r.method} ${route}`);
-		if (reply !== undefined) return respond(reply.status, reply.body);
+		const script = scripted.get(`${r.method} ${route}`);
+		if (script !== undefined) {
+			const reply = typeof script === 'function' ? script(r) : script;
+			return respond(reply.status, reply.body);
+		}
 		return defaultAnswer(r, route, statusFingerprint ?? honest);
 	};
 	const fetchHandler = async (req: Request): Promise<Response> => {
@@ -299,7 +308,7 @@ export function startMockAgent(listen: MockListen, instance: string, token: stri
 		setStatusFingerprint(fingerprint: string | null) {
 			statusFingerprint = fingerprint;
 		},
-		reply(method: 'GET' | 'POST' | 'PUT', route: string, reply: MockReply) {
+		reply(method: 'GET' | 'POST' | 'PUT', route: string, reply: ScriptedReply) {
 			scripted.set(`${method} ${route}`, reply);
 		},
 		reset() {
