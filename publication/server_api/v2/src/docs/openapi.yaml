@@ -698,7 +698,10 @@ components:
         JSON object mapping columns to target tables for forward relation
         resolution, e.g. `{"image":"image"}`. Dot notation resolves nested
         relations (`{"eventos.documentos":"image"}`); `"auto"` resolves link
-        columns dynamically.
+        columns dynamically. A `table.column` target matches on that column;
+        each id resolves to one record. On a column without a unique index the
+        LAST match (highest `section_id`) wins and the response carries a
+        `resolve.non_unique_match` entry in `notices`.
       schema: { type: string }
     ResolveInverseRelations:
       name: resolve_inverse_relations
@@ -745,6 +748,27 @@ components:
           $ref: '#/components/schemas/Pagination'
         meta:
           $ref: '#/components/schemas/Meta'
+        notices:
+          type: array
+          description: Present only when relation resolution raised an alert.
+          items:
+            $ref: '#/components/schemas/ResolveNotice'
+
+    ResolveNotice:
+      type: object
+      description: |
+        An alert relation resolution raised without failing. `resolve.non_unique_match`:
+        a `table.column` target without a unique index where `value` matched `matches`
+        records; the one with the highest `section_id` (`kept_section_id`) was resolved.
+      required: [code, table, column, value, matches, kept_section_id, message]
+      properties:
+        code: { type: string, enum: [resolve.non_unique_match] }
+        table: { type: string }
+        column: { type: string }
+        value: { oneOf: [{ type: string }, { type: number }] }
+        matches: { type: integer, minimum: 2 }
+        kept_section_id: { type: integer }
+        message: { type: string }
 
     Meta:
       type: object

@@ -41,6 +41,10 @@ const BOUNDED_SITES: Record<string, [number, string]> = {
 		1,
 		'INFORMATION_SCHEMA STATISTICS of one table — schema metadata.',
 	],
+	'src/services/resolve.service.ts#fetchLastMatches': [
+		1,
+		'the per-id tally of a non-unique resolve target (owner ruling 2026-12-06): GROUP BY the bound ids — at most MAX_RESOLVE_ROWS (50) aggregate rows of the bound value, a count and a section_id, whatever the column cardinality.',
+	],
 	'src/services/av-indexation.service.ts#getTermsForLocator': [
 		1,
 		'at most MAX_TERMS (10) rows of term_id + term — the indexation cells never leave the database (JSON_TABLE match in SQL).',

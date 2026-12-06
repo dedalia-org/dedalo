@@ -15,7 +15,6 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test
 import { dbNames } from '../src/config';
 import { __setTestDbExecute } from '../src/db/pool';
 import type { DbRow } from '../src/db/types';
-import { ValidationError } from '../src/errors';
 import { relationIdsOf, resolveRelations } from '../src/services/resolve.service';
 import { invalidateSchemaCache } from '../src/services/schema.service';
 
@@ -81,7 +80,7 @@ describe('relation ids are typed by their match column', () => {
 			{ section_id: 1, place: JSON.stringify(['es1_23', 'es1_24']) },
 			{ section_id: 2, place: [{ section_id: 'es1_24' }] },
 		];
-		const out = await resolveRelations(DB, rows, '{"place":"terms.term_id"}');
+		const out = await resolveRelations(DB, rows, '{"place":"terms.term_id"}', []);
 		expect(titles(out[0]?.place, 'term')).toEqual(['Valencia', 'Alicante']);
 		expect(titles(out[1]?.place, 'term')).toEqual(['Alicante']);
 		expect(bound).toEqual([['es1_23', 'es1_24'], ['es1_24']]);
@@ -91,14 +90,14 @@ describe('relation ids are typed by their match column', () => {
 		const rows = [
 			{ section_id: 1, rel: JSON.stringify(['5', 7, 'x', null, 7.5, { section_id: '7' }]) },
 		];
-		const out = await resolveRelations(DB, rows, '{"rel":"objs"}');
+		const out = await resolveRelations(DB, rows, '{"rel":"objs"}', []);
 		expect(titles(out[0]?.rel, 'title')).toEqual(['five', 'seven']);
 		expect(bound).toEqual([[5, 7]]);
 	});
 
 	test('a cell with no integer id is not a relation: kept as is, no statement', async () => {
 		const cell = JSON.stringify(['x', 'es1_23']);
-		const out = await resolveRelations(DB, [{ section_id: 1, rel: cell }], '{"rel":"objs"}');
+		const out = await resolveRelations(DB, [{ section_id: 1, rel: cell }], '{"rel":"objs"}', []);
 		expect(out[0]?.rel).toBe(cell);
 		expect(bound).toEqual([]);
 	});
@@ -113,17 +112,22 @@ describe('relation ids are typed by their match column', () => {
 				{ section_id: 2, link: good },
 			],
 			'{"link":"auto"}',
+			[],
 		);
 		expect(out[0]?.link).toBe(bad);
 		expect(titles(out[1]?.link, 'title')).toEqual(['seven']);
 		expect(bound).toEqual([[7]]);
 	});
 
-	test('a non-unique textual column is still refused loudly (400), never resolved to an arbitrary row', async () => {
-		await expect(
-			resolveRelations(DB, [{ section_id: 1, place: '["es1_23"]' }], '{"place":"terms.term"}'),
-		).rejects.toBeInstanceOf(ValidationError);
-		expect(bound).toEqual([]);
+	test('a non-unique textual column is not refused: its tally binds the ids as strings (owner ruling 2026-12-06)', async () => {
+		const notices: unknown[] = [];
+		await resolveRelations(
+			DB,
+			[{ section_id: 1, place: '["es1_23"]' }],
+			'{"place":"terms.term"}',
+			notices as never,
+		);
+		expect(bound[0]).toEqual(['es1_23']);
 	});
 
 	test('relationIdsOf: the typing rule itself', () => {

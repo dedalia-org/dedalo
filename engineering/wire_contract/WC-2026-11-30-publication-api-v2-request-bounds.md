@@ -54,3 +54,13 @@
   (RCX-268), `integration.test.ts` describes *a lang on a lang-less table…* (RCX-270),
   *highlighting is decoration…* (RCX-266), *av-indexation terms match ONE locator…* (RCX-264).
   No parity gate covers v2; no fixture re-harvest.
+
+## Addendum 2026-12-06 — a non-unique resolve target is answered, not refused
+
+Owner ruling: the RCX-115 refusal (`400 … is not a unique key …`) of a `table.column` target over
+a column without a unique index is REPLACED. Each id now resolves to the LAST matching record
+(highest `section_id`), and the response carries a `resolve.non_unique_match` entry in a new
+top-level `notices` array; a warning is logged. The RCX-115 row bound still holds (ids ×
+`MAX_RESOLVE_ROWS_PER_ID`), and the per-id tally is a bounded aggregate. The Compatibility line
+above ("must index it or resolve on `section_id`") no longer applies. Full entry:
+WC-2026-12-06-publication-api-v2-resolve-last-match-wins.

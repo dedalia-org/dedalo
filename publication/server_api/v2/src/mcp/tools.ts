@@ -33,6 +33,7 @@ import { ZodError, z } from 'zod';
 import { dbNames, isDevelopment } from '../config';
 import { assertKnownDb } from '../db/pool';
 import { listRecords, getRecord } from '../services/records.service';
+import { servedNotices } from '../services/resolve.service';
 import { fulltextSearch, textFragments, avFragments } from '../services/search.service';
 import { listTables, getTable } from '../services/schema.service';
 import { getAvIndexationFragment } from '../services/av-indexation.service';
@@ -219,7 +220,7 @@ export const tools: ToolDefinition[] = [
     },
     handler: async (args) => {
       const db = resolveDb(args);
-      const { rows, total } = await listRecords(db, args.table as string, {
+      const { rows, total, notices } = await listRecords(db, args.table as string, {
         fields: parseFieldList(args.fields),
         conditions: toConditions(args.filters),
         order: args.sort ? parseSort(args.sort as string) : [],
@@ -230,7 +231,7 @@ export const tools: ToolDefinition[] = [
         resolve_relations: args.resolve_relations as string | undefined,
         resolve_inverse_relations: args.resolve_inverse_relations as string | undefined,
       });
-      return textContent({ data: rows, ...(total !== undefined ? { total } : {}) });
+      return textContent({ data: rows, ...(total !== undefined ? { total } : {}), ...servedNotices(notices) });
     },
   },
   {
@@ -247,13 +248,13 @@ export const tools: ToolDefinition[] = [
     },
     handler: async (args) => {
       const db = resolveDb(args);
-      const { rows, languages, hasLang } = await getRecord(db, args.table as string, args.section_id as number, {
+      const { rows, languages, hasLang, notices } = await getRecord(db, args.table as string, args.section_id as number, {
         fields: parseFieldList(args.fields),
         lang: args.lang as string | undefined,
         resolve_relations: args.resolve_relations as string | undefined,
         resolve_inverse_relations: args.resolve_inverse_relations as string | undefined,
       });
-      return textContent({ data: rows, ...(hasLang ? { languages } : {}) });
+      return textContent({ data: rows, ...(hasLang ? { languages } : {}), ...servedNotices(notices) });
     },
   },
   {
@@ -311,7 +312,7 @@ export const tools: ToolDefinition[] = [
     },
     handler: async (args) => {
       const db = resolveDb(args);
-      const { rows, total } = await fulltextSearch(db, args.table as string, {
+      const { rows, total, notices } = await fulltextSearch(db, args.table as string, {
         q: args.q as string,
         column: (args.column ?? DEFAULT_COLUMN) as string,
         lang: args.lang as string | undefined,
@@ -321,7 +322,7 @@ export const tools: ToolDefinition[] = [
         resolve_relations: args.resolve_relations as string | undefined,
         resolve_inverse_relations: args.resolve_inverse_relations as string | undefined,
       });
-      return textContent({ data: rows, ...(total !== undefined ? { total } : {}) });
+      return textContent({ data: rows, ...(total !== undefined ? { total } : {}), ...servedNotices(notices) });
     },
   },
   {

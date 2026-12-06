@@ -29,6 +29,7 @@
 
 import { assertKnownDb } from '../db/pool';
 import { listRecords, getRecord } from '../services/records.service';
+import { servedNotices } from '../services/resolve.service';
 import { listRecordsQuerySchema, getRecordQuerySchema, recordIdSchema } from '../validators';
 import { parseFilterParams, parseSort } from '../utils/query-params';
 import { buildLinkHeader } from '../utils/links';
@@ -65,7 +66,7 @@ export async function handleListRecords(_req: Request, params: Record<string, st
   const conditions = parseFilterParams(url.searchParams);
   const order = query.sort ? parseSort(query.sort) : [];
 
-  const { rows, total } = await listRecords(db, params.table, {
+  const { rows, total, notices } = await listRecords(db, params.table, {
     fields: parseFields(query.fields),
     conditions,
     order,
@@ -93,6 +94,7 @@ export async function handleListRecords(_req: Request, params: Record<string, st
       // the key is omitted — not null — when the client did not ask for it.
       ...(total !== undefined ? { total } : {}),
     },
+    ...servedNotices(notices),
   }, 200, headers);
 }
 
@@ -103,7 +105,7 @@ export async function handleGetRecord(_req: Request, params: Record<string, stri
   // variant set is small and bounded, and paginating it would be meaningless.
   const query = getRecordQuerySchema.parse(Object.fromEntries(url.searchParams));
 
-  const { rows, languages, hasLang } = await getRecord(db, params.table, id, {
+  const { rows, languages, hasLang, notices } = await getRecord(db, params.table, id, {
     fields: parseFields(query.fields),
     lang: query.lang,
     resolve_relations: query.resolve_relations,
@@ -124,5 +126,6 @@ export async function handleGetRecord(_req: Request, params: Record<string, stri
       // different claim from "this table is not multilingual".
       ...(hasLang ? { languages } : {}),
     },
+    ...servedNotices(notices),
   }, 200, headers);
 }

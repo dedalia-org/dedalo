@@ -78,7 +78,7 @@ Several independent caps keep a single request (or a flood of them) from monopol
 | Rows read per request | `20000` (`MAX_ROWS_PER_REQUEST`) → `413` | — |
 | Data read per request | ~32 MB (`MAX_RESULT_BYTES_PER_REQUEST`, estimated from the rows) → `413` | — |
 | Rows per resolve statement | related ids × `32` (`MAX_RESOLVE_ROWS_PER_ID`) | — |
-| Resolve target column | `section_id`, or a column with a unique index (`table.column` targets) → else `400` | request `resolve_relations` |
+| Resolve target column | one record per id: on a column without a unique index the last match (highest `section_id`) wins, reported in `notices` and logged | request `resolve_relations` |
 | MCP JSON-RPC batch | `20` messages, one rate-limit token each, run one at a time | — |
 | Request timeout | `REQUEST_TIMEOUT_MS`, default `10000` | env var |
 | Statement timeout | `DB_STATEMENT_TIMEOUT_MS`, default `10000` (MariaDB `max_statement_time`) | env var |

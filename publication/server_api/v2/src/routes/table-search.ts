@@ -24,6 +24,7 @@
  */
 
 import { assertKnownDb } from '../db/pool';
+import { servedNotices } from '../services/resolve.service';
 import { fulltextSearch } from '../services/search.service';
 import { fulltextQuerySchema } from '../validators';
 import { buildLinkHeader } from '../utils/links';
@@ -33,7 +34,7 @@ export async function handleTableSearch(_req: Request, params: Record<string, st
   const db = assertKnownDb(params.db);
   const query = fulltextQuerySchema.parse(Object.fromEntries(url.searchParams));
 
-  const { rows, total } = await fulltextSearch(db, params.table, {
+  const { rows, total, notices } = await fulltextSearch(db, params.table, {
     q: query.q,
     column: query.column,
     lang: query.lang,
@@ -57,5 +58,6 @@ export async function handleTableSearch(_req: Request, params: Record<string, st
       offset: query.offset,
       ...(total !== undefined ? { total } : {}),
     },
+    ...servedNotices(notices),
   }, 200, headers);
 }

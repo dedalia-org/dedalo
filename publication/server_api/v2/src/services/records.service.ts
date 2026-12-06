@@ -19,6 +19,7 @@ import { NotFoundError, ValidationError } from '../errors';
 import { COLUMNS } from '../constants';
 import { assertTableExists, tableHasColumn, withTableProjection } from './schema.service';
 import { resolveRelations, resolveInverseRelations, normalizeResolveRelations, normalizeResolveInverseRelations } from './resolve.service';
+import type { ResolveNotice } from './resolve.service';
 import { condition } from '../utils/query-params';
 import type { FilterCondition, OrderClause } from '../utils/query-params';
 
@@ -55,6 +56,7 @@ async function applyResolvers(
   db: string,
   rows: Record<string, unknown>[],
   options: ResolveOptions,
+  notices: ResolveNotice[],
 ): Promise<Record<string, unknown>[]> {
   let resolved = rows;
 
@@ -62,7 +64,7 @@ async function applyResolvers(
   const invMap = normalizeResolveInverseRelations(options.resolve_inverse_relations);
 
   if (relMap) {
-    resolved = await resolveRelations(db, resolved, relMap);
+    resolved = await resolveRelations(db, resolved, relMap, notices);
   }
   if (invMap) {
     resolved = await resolveInverseRelations(db, resolved, invMap);
@@ -125,7 +127,7 @@ export async function listRecords(
   db: string,
   table: string,
   options: ListRecordsOptions,
-): Promise<{ rows: Record<string, unknown>[]; total?: number }> {
+): Promise<{ rows: Record<string, unknown>[]; total?: number; notices: ResolveNotice[] }> {
   await assertTableExists(db, table);
   await assertColumnsExist(db, table, options);
   await assertLangSupported(db, table, options.lang);
@@ -152,15 +154,18 @@ export async function listRecords(
     }),
   );
 
-  const resolved = await applyResolvers(db, rows as Record<string, unknown>[], options);
+  const notices: ResolveNotice[] = [];
+  const resolved = await applyResolvers(db, rows as Record<string, unknown>[], options, notices);
 
-  return { rows: resolved, total };
+  return { rows: resolved, total, notices };
 }
 
 export interface RecordResult {
   rows: Record<string, unknown>[];
   languages: string[];
   hasLang: boolean;
+  /** The alerts relation resolution raised (resolve.service ResolveNotice). */
+  notices: ResolveNotice[];
 }
 
 // A record is identified by section_id; its language variants are separate
@@ -217,7 +222,8 @@ export async function getRecord(
     ? [...new Set((rows as Record<string, unknown>[]).map(row => row[COLUMNS.LANG]).filter((v): v is string => typeof v === 'string'))]
     : [];
 
-  const resolved = await applyResolvers(db, rows as Record<string, unknown>[], options);
+  const notices: ResolveNotice[] = [];
+  const resolved = await applyResolvers(db, rows as Record<string, unknown>[], options, notices);
 
-  return { rows: resolved, languages, hasLang };
+  return { rows: resolved, languages, hasLang, notices };
 }

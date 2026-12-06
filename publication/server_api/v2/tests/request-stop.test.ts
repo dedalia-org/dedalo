@@ -79,7 +79,12 @@ describe('a killed resolution statement surfaces as 504, never as an unresolved 
 	test('forward resolution (resolve_relations)', async () => {
 		const sent = killStatementsOn(TARGET, killed);
 		const thrown = await rejection(() =>
-			resolveRelations(DB, [{ section_id: 1, image: '[7]' }], JSON.stringify({ image: TARGET })),
+			resolveRelations(
+				DB,
+				[{ section_id: 1, image: '[7]' }],
+				JSON.stringify({ image: TARGET }),
+				[],
+			),
 		);
 		expect(sent.some((sql) => sql.includes(`\`${TARGET}\``))).toBe(true);
 		expect(thrown).toBeInstanceOf(TimeoutError);
@@ -95,6 +100,7 @@ describe('a killed resolution statement surfaces as 504, never as an unresolved 
 				DB,
 				[{ section_id: 1, image: '[7]' }],
 				JSON.stringify({ image: TARGET, 'image.docs': NESTED }),
+				[],
 			),
 		);
 		expect(thrown).toBeInstanceOf(TimeoutError);
@@ -120,7 +126,12 @@ describe('a killed resolution statement surfaces as 504, never as an unresolved 
 	test('a past-deadline refusal (TimeoutError before the statement) is a stop too', async () => {
 		killStatementsOn(TARGET, () => new TimeoutError());
 		const thrown = await rejection(() =>
-			resolveRelations(DB, [{ section_id: 1, image: '[7]' }], JSON.stringify({ image: TARGET })),
+			resolveRelations(
+				DB,
+				[{ section_id: 1, image: '[7]' }],
+				JSON.stringify({ image: TARGET }),
+				[],
+			),
 		);
 		expect(thrown).toBeInstanceOf(TimeoutError);
 	});
@@ -178,6 +189,7 @@ describe('control — the decoration contract still holds for an ordinary failur
 			DB,
 			[{ section_id: 1, image: '[7]' }],
 			JSON.stringify({ image: TARGET }),
+			[],
 		);
 		expect(rows[0].image).toBe('[7]');
 	});

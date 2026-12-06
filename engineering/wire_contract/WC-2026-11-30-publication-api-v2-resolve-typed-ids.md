@@ -21,3 +21,10 @@
 - **Gate:** `publication/server_api/v2/tests/resolve-ids.test.ts` (textual key resolves and binds
   strings; section_id binds integers only; no-integer cell untouched; auto non-integer kept;
   non-unique textual column still `400`). No parity gate covers v2; no fixture re-harvest.
+
+## Addendum 2026-12-06 — the "Unchanged" 400 is gone
+
+The non-unique `table.column` target is no longer refused: the last match wins, with a
+`notices` alert (WC-2026-12-06-publication-api-v2-resolve-last-match-wins). The ids it tallies
+are typed by this entry's rule (textual ids bound as strings); the gate's non-unique leg now
+asserts that binding instead of the `400`.

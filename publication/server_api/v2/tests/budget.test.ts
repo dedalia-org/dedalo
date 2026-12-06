@@ -375,7 +375,7 @@ describe('the per-request query budget (PUB-05: the product of the caps)', () =>
         // resolveRelations wraps every column in a catch; a swallowed BudgetExceededError
         // returned 200 with silently truncated columns while the docs advertise a 429.
         for (let n = 0; n <= MAX_QUERIES_PER_REQUEST; n++) {
-          await resolveRelations(dbNames[0], page(n), JSON.stringify({ image: PROBE_TABLE }));
+          await resolveRelations(dbNames[0], page(n), JSON.stringify({ image: PROBE_TABLE }), []);
         }
         return null;
       } catch (error) {

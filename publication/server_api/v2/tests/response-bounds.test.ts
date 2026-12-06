@@ -24,6 +24,7 @@ import { __setTestDbExecute, dbExecute } from '../src/db/pool';
 import { PROBE_ALIAS } from '../src/db/result-probe';
 import type { DbRow } from '../src/db/types';
 import { isRequestStop, NotFoundError, ResponseTooLargeError } from '../src/errors';
+import { handleToolCall } from '../src/mcp/tools';
 import {
 	chargeResult,
 	currentResultSpent,
@@ -101,6 +102,36 @@ async function seam(_db: string, sql: string, params: unknown[]): Promise<DbRow[
 	if (/FROM `nosuch\w*`/.test(sql)) {
 		throw Object.assign(new Error("Table 'nosuch' doesn't exist"), { errno: 1146 });
 	}
+	// A non-unique resolve target (owner ruling 2026-12-06): the per-id tally, then the
+	// winners' rows — answered from bigRows the way MariaDB would.
+	const tally = /^SELECT `(\w+)` AS match_value.* FROM `big` WHERE/.exec(sql);
+	if (tally) {
+		const column = tally[1] as keyof (typeof bigRows)[number];
+		const groups = new Map<string, number[]>();
+		for (const row of bigRows) {
+			if (!params.map(String).includes(String(row[column]))) continue;
+			const ids = groups.get(String(row[column])) ?? [];
+			ids.push(row.section_id);
+			groups.set(String(row[column]), ids);
+		}
+		return [...groups].map(([value, ids]) => ({
+			match_value: value,
+			matches: new Set(ids).size,
+			kept_section_id: Math.max(...ids),
+		})) as DbRow[];
+	}
+	const winners = /FROM `big` WHERE `(\w+)` IN \(([?,]+)\) AND `section_id` IN/.exec(sql);
+	if (winners) {
+		const column = winners[1] as keyof (typeof bigRows)[number];
+		const valueCount = (winners[2] as string).split(',').length;
+		const values = new Set(params.slice(0, valueCount).map(String));
+		const keep = new Set(params.slice(valueCount).map(Number));
+		return withLimit(
+			sql,
+			bigRows.filter((row) => values.has(String(row[column])) && keep.has(row.section_id)),
+			params,
+		) as DbRow[];
+	}
 	const inMatch = /FROM `big` WHERE `(\w+)` IN/.exec(sql);
 	if (inMatch) {
 		const column = inMatch[1] as keyof (typeof bigRows)[number];
@@ -112,7 +143,13 @@ async function seam(_db: string, sql: string, params: unknown[]): Promise<DbRow[
 		) as DbRow[];
 	}
 	if (sql.includes('COUNT(*)')) return [{ total: srcRows.length }];
-	if (sql.includes('FROM `src`')) return project(sql, withLimit(sql, srcRows, params)) as DbRow[];
+	if (sql.includes('FROM `src`')) {
+		// The record door's WHERE `section_id` = ? (the only equality the doors send here).
+		const rows = /`section_id` = \?/.test(sql)
+			? srcRows.filter((row) => row.section_id === Number(params[0]))
+			: srcRows;
+		return project(sql, withLimit(sql, rows, params)) as DbRow[];
+	}
 	return [];
 }
 
@@ -338,25 +375,101 @@ describe('W7 review 2 #3/#4: a row read and its probe share ONE projection', () 
 	});
 });
 
-describe('a resolve target must be a record key, and its statement is bounded (RCX-115)', () => {
-	const page = [{ section_id: 1, rel: JSON.stringify([0, 1]) }];
+describe('a non-unique resolve target: the LAST match wins, with an alert; every statement bounded (RCX-115, owner ruling 2026-12-06)', () => {
+	type Notice = {
+		code: string;
+		table: string;
+		column: string;
+		value: unknown;
+		matches: number;
+		kept_section_id: number;
+	};
 
-	test('a non-key target column (a published boolean) is a 400 through the REST door', async () => {
+	test('a non-key target column (a published boolean) is ANSWERED through the REST door — one record per id, a notice per ambiguous id', async () => {
 		const map = encodeURIComponent(JSON.stringify({ rel: 'big.flag' }));
 		const res = await get(
 			`/${DB}/tables/src/records?limit=1&fields=section_id,rel&resolve_relations=${map}`,
 		);
-		expect(res.status).toBe(400);
-		expect(((await res.json()) as { detail: string }).detail).toContain('not a unique key');
-		// Refused before any statement against `big` was built.
-		expect(statements.some((sql) => sql.includes('FROM `big`'))).toBe(false);
+		expect(res.status).toBe(200);
+		const body = (await res.json()) as {
+			data: { rel: { section_id: number; flag: number }[] }[];
+			notices: Notice[];
+		};
+		// flag 0 is every odd section_id, flag 1 every even one: the last of each wins.
+		expect(body.data[0]?.rel.map((row) => [row.flag, row.section_id])).toEqual([
+			[0, BIG_ROWS - 1],
+			[1, BIG_ROWS],
+		]);
+		expect(
+			body.notices.map((n) => [
+				n.code,
+				n.table,
+				n.column,
+				String(n.value),
+				n.matches,
+				n.kept_section_id,
+			]),
+		).toEqual([
+			['resolve.non_unique_match', 'big', 'flag', '0', BIG_ROWS / 2, BIG_ROWS - 1],
+			['resolve.non_unique_match', 'big', 'flag', '1', BIG_ROWS / 2, BIG_ROWS],
+		]);
+		// Never the matching half of the table: the rows read are the winners', under the row LIMIT.
+		const read = statements.find((sql) => sql.includes('AND `section_id` IN'));
+		expect(read).toMatch(/LIMIT \d+$/);
 	});
 
-	test('a nested (dotted key) target is checked too', async () => {
-		const map = JSON.stringify({ rel: 'big', 'rel.title': 'big.flag' });
-		await expect(resolveRelations(DB, structuredClone(page), map)).rejects.toThrow(
-			'not a unique key',
+	test('EVERY door that resolves serves the notices: REST list / record / search, MCP list_records / get_record / fulltext_search', async () => {
+		const map = JSON.stringify({ rel: 'big.flag' });
+		const query = `fields=section_id,rel&resolve_relations=${encodeURIComponent(map)}`;
+		const rest = async (path: string) =>
+			((await (await get(path)).json()) as { notices?: Notice[] }).notices;
+		const mcp = async (name: string, args: Record<string, unknown>) => {
+			const text =
+				(await handleToolCall(name, { db: DB, resolve_relations: map, ...args })).content[0]
+					?.text ?? '';
+			if (!text.startsWith('{')) throw new Error(`${name}: ${text}`);
+			return (JSON.parse(text) as { notices?: Notice[] }).notices;
+		};
+		const served = {
+			'REST list': await rest(`/${DB}/tables/src/records?limit=1&${query}`),
+			'REST record': await rest(`/${DB}/tables/src/records/1?${query}`),
+			'REST search': await rest(
+				`/${DB}/tables/src/search?q=x&column=transcription&limit=1&resolve_relations=${encodeURIComponent(map)}`,
+			),
+			'MCP search_records': await mcp('search_records', {
+				table: 'src',
+				limit: 1,
+				fields: 'section_id,rel',
+			}),
+			'MCP get_record': await mcp('get_record', {
+				table: 'src',
+				section_id: 1,
+				fields: 'section_id,rel',
+			}),
+			'MCP fulltext_search': await mcp('fulltext_search', {
+				table: 'src',
+				q: 'x',
+				column: 'transcription',
+				limit: 1,
+			}),
+		};
+		for (const [door, notices] of Object.entries(served))
+			expect(
+				notices?.map((n) => [n.code, String(n.value)]),
+				door,
+			).toEqual([
+				['resolve.non_unique_match', '0'],
+				['resolve.non_unique_match', '1'],
+			]);
+	});
+
+	test('a unique target raises no notice: the key is absent from the body', async () => {
+		const map = encodeURIComponent(JSON.stringify({ rel: 'big.term_key' }));
+		const res = await get(
+			`/${DB}/tables/src/records?limit=1&fields=section_id,rel&resolve_relations=${map}`,
 		);
+		expect(res.status).toBe(200);
+		expect(Object.hasOwn((await res.json()) as object, 'notices')).toBe(false);
 	});
 
 	test('a target table that does not exist is skipped, never cached, never a 400', async () => {
@@ -366,6 +479,7 @@ describe('a resolve target must be a record key, and its statement is bounded (R
 				DB,
 				structuredClone(rows),
 				JSON.stringify({ rel: `nosuch${i}.term_key` }),
+				[],
 			);
 			// Resolution is decoration: the cell comes back as it was.
 			expect(row.rel).toBe(rows[0].rel);
@@ -382,7 +496,7 @@ describe('a resolve target must be a record key, and its statement is bounded (R
 
 	test('a column with a UNIQUE index is accepted and resolves one row per id', async () => {
 		const rows = [{ section_id: 1, rel: JSON.stringify([100_003, 100_004]) }];
-		const [row] = await resolveRelations(DB, rows, JSON.stringify({ rel: 'big.term_key' }));
+		const [row] = await resolveRelations(DB, rows, JSON.stringify({ rel: 'big.term_key' }), []);
 		expect((row.rel as unknown[]).length).toBe(2);
 	});
 
@@ -396,6 +510,7 @@ describe('a resolve target must be a record key, and its statement is bounded (R
 				DB,
 				[{ section_id: 9, rel: JSON.stringify(ids) }],
 				JSON.stringify({ rel: 'big' }),
+				[],
 			);
 			// Duplicate ids are sent once, so the bound is 1 × MAX_RESOLVE_ROWS_PER_ID — not the table.
 			expect((row.rel as unknown[]).length).toBeLessThanOrEqual(MAX_RESOLVE_ROWS_PER_ID);
@@ -412,7 +527,7 @@ describe('a resolve target must be a record key, and its statement is bounded (R
 		}));
 		const thrown = await withRequestBudget(
 			async () =>
-				resolveRelations(DB, rows, JSON.stringify({ rel: 'big' })).then(
+				resolveRelations(DB, rows, JSON.stringify({ rel: 'big' }), []).then(
 					() => null,
 					(error) => error,
 				),

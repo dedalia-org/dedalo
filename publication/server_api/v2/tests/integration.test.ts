@@ -562,7 +562,7 @@ describe('POST /batch route (mocked DB)', () => {
 describe('resolve relations (mocked DB)', () => {
   test('forward resolution replaces id arrays with rows', async () => {
     const rows = [{ section_id: 9, image: '[2]' }] as Record<string, unknown>[];
-    const resolved = await resolveRelations(MOCK_DB, rows, '{"image":"interview"}');
+    const resolved = await resolveRelations(MOCK_DB, rows, '{"image":"interview"}', []);
     const image = resolved[0].image as Array<{ section_id: number }>;
     expect(Array.isArray(image)).toBe(true);
     expect(image[0].section_id).toBe(2);
@@ -570,25 +570,25 @@ describe('resolve relations (mocked DB)', () => {
 
   test('resolves locator-style arrays with section_id objects', async () => {
     const rows = [{ rel: [{ section_id: 1 }] }] as Record<string, unknown>[];
-    const resolved = await resolveRelations(MOCK_DB, rows, '{"rel":"interview"}');
+    const resolved = await resolveRelations(MOCK_DB, rows, '{"rel":"interview"}', []);
     expect((resolved[0].rel as unknown[]).length).toBeGreaterThan(0);
   });
 
   test('auto target resolves table/section_id objects', async () => {
     const rows = [{ link: '{"table":"interview","section_id":1}' }] as Record<string, unknown>[];
-    const resolved = await resolveRelations(MOCK_DB, rows, '{"link":"auto"}');
+    const resolved = await resolveRelations(MOCK_DB, rows, '{"link":"auto"}', []);
     expect(Array.isArray(resolved[0].link)).toBe(true);
   });
 
   test('non-array cell values are left untouched', async () => {
     const rows = [{ image: 'plain-string.jpg' }] as Record<string, unknown>[];
-    const resolved = await resolveRelations(MOCK_DB, rows, '{"image":"interview"}');
+    const resolved = await resolveRelations(MOCK_DB, rows, '{"image":"interview"}', []);
     expect(resolved[0].image).toBe('plain-string.jpg');
   });
 
   test('deep dot-notation keys resolve nested columns', async () => {
     const rows = [{ eventos: '[1]' }] as Record<string, unknown>[];
-    const resolved = await resolveRelations(MOCK_DB, rows, '{"eventos":"interview","eventos.image":"interview"}');
+    const resolved = await resolveRelations(MOCK_DB, rows, '{"eventos":"interview","eventos.image":"interview"}', []);
     expect(Array.isArray(resolved[0].eventos)).toBe(true);
   });
 

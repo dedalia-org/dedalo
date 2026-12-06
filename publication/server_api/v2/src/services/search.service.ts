@@ -26,6 +26,7 @@ import { NotFoundError, ValidationError, isMissingTableOrColumnError } from '../
 import { COLUMNS } from '../constants';
 import { extractFragments, extractPreviewFragments, pageAtPosition, timecodesAtPosition } from '../utils/fragments';
 import { resolveRelations, resolveInverseRelations, normalizeResolveRelations, normalizeResolveInverseRelations } from './resolve.service';
+import type { ResolveNotice } from './resolve.service';
 import { assertTableExists, quotedColumns, tableHasColumn, withTableProjection } from './schema.service';
 
 /** The key the fulltext score is answered under (it stands in for a published column of that name). */
@@ -87,7 +88,7 @@ export async function fulltextSearch(
   db: string,
   table: string,
   options: FulltextOptions,
-): Promise<{ rows: Record<string, unknown>[]; total?: number }> {
+): Promise<{ rows: Record<string, unknown>[]; total?: number; notices: ResolveNotice[] }> {
   // Clamped, not trusted — this statement writes its own LIMIT rather than going through
   // db/query-builder.ts, so it needs the same backstop the builder has (validators.ts
   // clampLimit): the page bound must hold for every door and every caller, not only for
@@ -112,6 +113,7 @@ export async function fulltextSearch(
   // limit=0 is the count-only request (the `count_records` MCP tool takes this path):
   // skip the search entirely and fall through to the COUNT below.
   let rows: Record<string, unknown>[] = [];
+  const notices: ResolveNotice[] = [];
   if (limit > 0) {
     // An EXPLICIT projection the pool probes as is (W7 review 2 #3). The score is the
     // `relevance` key of the answer, so a published column of that name is NOT projected —
@@ -148,7 +150,7 @@ export async function fulltextSearch(
     const relMap = normalizeResolveRelations(options.resolve_relations);
     const invMap = normalizeResolveInverseRelations(options.resolve_inverse_relations);
     if (relMap) {
-      rows = await resolveRelations(db, rows, relMap);
+      rows = await resolveRelations(db, rows, relMap, notices);
     }
     if (invMap) {
       rows = await resolveInverseRelations(db, rows, invMap);
@@ -169,7 +171,7 @@ export async function fulltextSearch(
     total = (countRows as Array<{ total: number }>)[0]?.total ?? 0;
   }
 
-  return { rows, total };
+  return { rows, total, notices };
 }
 
 export interface FragmentOptions {

@@ -35,6 +35,13 @@
  * budget charged in db/pool.ts (security/request-budget.ts) — the backstop that holds
  * however these caps are combined.
  *
+ * ALERTS — a resolution that went through but had to CHOOSE is answered, never refused,
+ * and reported: the caller passes a `notices` sink (ResolveNotice) and every door serves
+ * what it collected as the response's `notices` key. Today one alert exists — a
+ * `table.column` target over a NON-UNIQUE column where one id matched several records
+ * (owner ruling 2026-12-06: the LAST match wins — highest `section_id` — and the
+ * publication is never stopped for it). Each one is also logged as a warning.
+ *
  * MUTATION — the row objects are written IN PLACE (the arrays are shallow-copied, the rows
  * inside them are not). Rows here are freshly fetched per request and owned by the caller
  * that just built them, so this is safe; it is the same bargain utils/parse-json makes.
@@ -45,9 +52,29 @@ import { validateTableName, validateColumnName } from '../db/query-builder';
 import { parseJsonStrings } from '../utils/parse-json';
 import { ValidationError, isNoSuchTableError, isRequestStop } from '../errors';
 import { COLUMNS, PUBLICATION_SCHEMA_TABLE, PUBLICATION_SCHEMA_ID, MAX_RESOLVE_DEPTH, MAX_RESOLVE_ROWS, MAX_RESOLVE_ROWS_PER_ID, MAX_RESOLVE_KEYS } from '../constants';
-import { columnIsRecordKey, quotedColumns, tableExists, withTableProjection } from './schema.service';
+import { columnIsRecordKey, quotedColumns, withTableProjection } from './schema.service';
 import { TTLCache } from '../db/schema-cache';
 import type { DbRow } from '../db/types';
+
+/**
+ * An alert a resolution raised WITHOUT failing (owner ruling 2026-12-06). Served under the
+ * response's `notices` key by every door that resolves (REST list / record / search, MCP
+ * search_records / get_record / fulltext_search), and logged as a warning.
+ *
+ * `resolve.non_unique_match`: a `table.column` target whose column is not a unique key, where
+ * `value` matched `matches` distinct records of `table`; the record with the highest
+ * `section_id` (the last in primary-key order) was resolved — `kept_section_id` — and the
+ * others were not.
+ */
+export interface ResolveNotice {
+  readonly code: 'resolve.non_unique_match';
+  readonly table: string;
+  readonly column: string;
+  readonly value: string | number;
+  readonly matches: number;
+  readonly kept_section_id: number;
+  readonly message: string;
+}
 
 /** column → target table (forward). */
 export type RelationMap = Record<string, string>;
@@ -195,10 +222,12 @@ export async function resolveRelations(
   db: string,
   rows: Record<string, unknown>[],
   relationMapRaw: string,
+  /** Where the alerts of this resolution go (ResolveNotice) — the caller serves them. */
+  notices: ResolveNotice[],
   depth: number = 0,
 ): Promise<Record<string, unknown>[]> {
   const relationMap = parseRelationMap(relationMapRaw);
-  await assertResolveTargets(db, relationMap);
+  assertResolveTargets(relationMap);
 
   // Split the flat request map into "what to expand on THIS row" and "what to expand on
   // the rows that come back", keyed by full path so resolveColumn can re-derive its own
@@ -247,6 +276,7 @@ export async function resolveRelations(
           column,
           deepKeys,
           depth,
+          notices,
         );
       } catch (error) {
         // The per-request query budget and a statement time limit are NOT an unresolvable
@@ -263,33 +293,30 @@ export async function resolveRelations(
 }
 
 /**
- * DoS bound #4 — a `table.column` target must name a RECORD KEY (RCX-115).
- *
- * The caller chooses the column ids are matched against. Checked only against the
- * identifier regex, a low-cardinality column (a published boolean, a year) turned every
- * id 0 or 1 into `SELECT * FROM big WHERE flag IN (…)` — the whole table, per statement,
- * up to the statement budget. A key column matches one record per id, which is what a
- * relation means; anything else is refused up front with a 400, like an over-wide map:
- * it is the caller's own question, and answering a different one silently would be wrong.
- *
- * `section_id` (the default target) is always a key. Every target of the map is checked,
- * the nested (`a.b`) keys' too, before the first statement is built.
+ * The response key the alerts are served under — absent, not empty, when nothing was raised
+ * (a client reads its presence as "something to look at"). ONE helper for every door.
  */
-async function assertResolveTargets(db: string, map: RelationMap): Promise<void> {
+export function servedNotices(notices: readonly ResolveNotice[]): { notices?: ResolveNotice[] } {
+  return notices.length > 0 ? { notices: [...notices] } : {};
+}
+
+/**
+ * Every `table.column` target's identifiers are valid, checked for the whole map (the
+ * nested `a.b` keys' too) before the first statement is built — a malformed name is the
+ * caller's error, a 400.
+ *
+ * A target column need NOT be a unique key (owner ruling 2026-12-06, replacing the RCX-115
+ * interim 400): a relation over a non-unique column is answered with the LAST match per id
+ * and an alert (fetchLastMatches). What the 400 bounded — a low-cardinality column (a
+ * published boolean, a year) answering most of the table per id — stays bounded there: one
+ * record per id, under the same row LIMIT.
+ */
+function assertResolveTargets(map: RelationMap): void {
   for (const target of Object.values(map)) {
     if (!target.includes('.')) continue;
     const [table, column] = target.split('.', 2);
     validateTableName(table);
     validateColumnName(column);
-    if (column === COLUMNS.SECTION_ID) continue;
-    // A missing target table is skipped, as resolveColumn skips it (a heterogeneous set
-    // of tables): nothing is read from it, so there is no key to prove.
-    if (!(await tableExists(db, table))) continue;
-    if (!(await columnIsRecordKey(db, table, column))) {
-      throw new ValidationError(
-        `resolve_relations target "${target}": "${column}" is not a unique key of "${table}"; a relation can only be matched on section_id or a column with a unique index`,
-      );
-    }
   }
 }
 
@@ -358,6 +385,7 @@ async function resolveColumn(
   column: string,
   deepKeys: Record<string, string>,
   depth: number,
+  notices: ResolveNotice[],
 ): Promise<unknown> {
   // auto case: parse the cell value to determine target table dynamically.
   //
@@ -429,7 +457,7 @@ async function resolveColumn(
     sectionIds = sectionIds.slice(0, MAX_RESOLVE_ROWS);
   }
 
-  const resolved = await fetchRowsByIds(db, table, matchColumn, sectionIds);
+  const resolved = await fetchRowsByIds(db, table, matchColumn, sectionIds, notices);
 
   // Deep resolution: check if there are nested resolve keys for this column.
   // `deepKeys` is keyed by full path ("eventos.documentos"); strip our own prefix to learn
@@ -461,6 +489,7 @@ async function resolveColumn(
             childField,
             {},
             depth + 1,
+            notices,
           );
         } catch (error) {
           if (isRequestStop(error)) throw error;
@@ -490,17 +519,24 @@ async function fetchRowsByIds(
   table: string,
   matchColumn: string,
   ids: (number | string)[],
+  notices: ResolveNotice[],
 ): Promise<Record<string, unknown>[]> {
   const coerced: (number | string)[] = matchColumn === COLUMNS.SECTION_ID
     ? ids.map(id => Number(id))
     : ids.map(id => String(id));
   const params = [...new Set(coerced)];
+
+  // A column that is not a record key may match several records per id: the last one wins,
+  // with an alert (owner ruling 2026-12-06). `section_id` is the key by definition.
+  if (matchColumn !== COLUMNS.SECTION_ID && !(await columnIsRecordKey(db, table, matchColumn))) {
+    return fetchLastMatches(db, table, matchColumn, params, notices);
+  }
   const placeholders = params.map(() => '?').join(',');
 
-  // The row bound of the statement itself (RCX-115): the target is a record key (checked by
-  // assertResolveTargets), so an id matches at most one row per language variant. The
-  // database stops at the bound; the result is then charged, rows and bytes, against the
-  // request's budget like every other (db/pool.ts → request-budget chargeResult).
+  // The row bound of the statement itself (RCX-115): the target is a record key, so an id
+  // matches at most one row per language variant. The database stops at the bound; the
+  // result is then charged, rows and bytes, against the request's budget like every other
+  // (db/pool.ts → request-budget chargeResult).
   const rowLimit = params.length * MAX_RESOLVE_ROWS_PER_ID;
   // An EXPLICIT projection the pool probes as is (W7 review 2 #3): one list for both.
   const rows = await withTableProjection(db, table, columns =>
@@ -514,14 +550,89 @@ async function fetchRowsByIds(
   return parseJsonStrings(rows as Record<string, unknown>[]);
 }
 
+/**
+ * A relation over a NON-UNIQUE column (owner ruling 2026-12-06): an id that matches several
+ * records resolves to the LAST of them — the highest `section_id`, the last in primary-key
+ * order, so the answer is the same on every request — and the choice is an ALERT: a
+ * `resolve.non_unique_match` notice for the response plus a logged warning naming the table,
+ * column, value and match count. Never a refusal: one ambiguous relation must not stop the
+ * page (nor a publication reading it).
+ *
+ * TWO statements, both bounded:
+ *  1. per id, how many records match and which one is last — an aggregate, one short row per
+ *     DISTINCT bound id (≤ MAX_RESOLVE_ROWS), whatever the column's cardinality;
+ *  2. the winning records' rows only — at most one record per id, all its language rows, under
+ *     the RCX-115 row LIMIT (ids × MAX_RESOLVE_ROWS_PER_ID) and probed like every row read.
+ * A winner's language row whose own value is another id's is dropped (each id answers its
+ * own winner, never a sibling's).
+ */
+async function fetchLastMatches(
+  db: string,
+  table: string,
+  matchColumn: string,
+  params: (number | string)[],
+  notices: ResolveNotice[],
+): Promise<Record<string, unknown>[]> {
+  const placeholders = params.map(() => '?').join(',');
+  const match = `\`${matchColumn}\``;
+  const key = `\`${COLUMNS.SECTION_ID}\``;
+  // 'bounded': one aggregate row per distinct bound id (≤ MAX_RESOLVE_ROWS) — listed, with
+  // its reason, in tests/read-declaration-census.test.ts.
+  const tallies = (await dbExecute<DbRow[]>(
+    db,
+    `SELECT ${match} AS match_value, COUNT(DISTINCT ${key}) AS matches, MAX(${key}) AS kept_section_id FROM \`${table}\` WHERE ${match} IN (${placeholders}) GROUP BY ${match}`,
+    params,
+    'bounded',
+  )) as { match_value: string | number; matches: number | bigint; kept_section_id: number | bigint }[];
+
+  const winnerOf = new Map<string, number>();
+  for (const tally of tallies) {
+    const kept = Number(tally.kept_section_id);
+    winnerOf.set(String(tally.match_value), kept);
+    const matches = Number(tally.matches);
+    if (matches > 1) raiseNonUniqueMatch(notices, table, matchColumn, tally.match_value, matches, kept);
+  }
+  const winners = [...new Set(winnerOf.values())];
+  if (winners.length === 0) return [];
+
+  const rowLimit = params.length * MAX_RESOLVE_ROWS_PER_ID;
+  const rows = await withTableProjection(db, table, columns =>
+    dbExecute<DbRow[]>(
+      db,
+      `SELECT ${quotedColumns(columns)} FROM \`${table}\` WHERE ${match} IN (${placeholders}) AND ${key} IN (${winners.map(() => '?').join(',')}) ORDER BY ${key} LIMIT ${rowLimit}`,
+      [...params, ...winners],
+      { columns },
+    ),
+  );
+  const own = (rows as Record<string, unknown>[]).filter(
+    row => winnerOf.get(String(row[matchColumn])) === Number(row[COLUMNS.SECTION_ID]),
+  );
+  return parseJsonStrings(own);
+}
+
+/** One `resolve.non_unique_match` alert: into the response's notices, and the log. */
+function raiseNonUniqueMatch(
+  notices: ResolveNotice[],
+  table: string,
+  column: string,
+  value: string | number,
+  matches: number,
+  kept: number,
+): void {
+  const message = `resolve_relations: "${table}.${column}" is not unique — value ${JSON.stringify(value)} matched ${matches} records; resolved the last (section_id ${kept})`;
+  notices.push({ code: 'resolve.non_unique_match', table, column, value, matches, kept_section_id: kept, message });
+  console.warn(`[resolve] ${message}`);
+}
+
 // Note there is no `lang` narrowing anywhere in this file: resolving a relation against a
 // multilingual table returns ALL language variants of the target record.
+// `section_id` is the record key, so a fetch by it never chooses and raises no alert.
 async function fetchRows(
   db: string,
   table: string,
   sectionIds: number[],
 ): Promise<Record<string, unknown>[]> {
-  return fetchRowsByIds(db, table, COLUMNS.SECTION_ID, sectionIds);
+  return fetchRowsByIds(db, table, COLUMNS.SECTION_ID, sectionIds, []);
 }
 
 /**

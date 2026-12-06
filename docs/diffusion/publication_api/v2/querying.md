@@ -203,9 +203,27 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/intervie
 Three forms are supported:
 
 - **Direct** — `{"image":"image"}`: resolve the `image` column against the `image` table on `section_id`.
-- **Match a non-`section_id` column** — the *target* value may use `table.column` to match on a different column, e.g. `{"birthplace_id":"location.term_id"}`. The column must be a **record key**: `section_id`, or a column carrying a unique index (alone, or together with `lang`). Any other column is refused with `400` before anything is queried — matching ids against a low-cardinality column (a published boolean or year) returned most of the table per id. A published table's only unique key is `(section_id, lang)`, so a `term_id` target needs a unique index on `term_id` in the published database.
+- **Match a non-`section_id` column** — the *target* value may use `table.column` to match on a different column, e.g. `{"birthplace_id":"location.term_id"}`. Each id resolves to **one record**. On a column with a unique index (alone, or together with `lang`) that is the only match. On any other column an id can match several records: the **last** one wins — the highest `section_id` — with all its language rows, and the response says so in a `notices` entry (see below); the server also logs a warning. The answer is the same on every request, and a low-cardinality column (a published boolean or year) still returns one record per id, never most of the table.
 - **Nested (dot in the key)** — `{"eventos.documentos":"image"}`: resolve `eventos`, then resolve the `documentos` column inside each resolved `eventos` row against `image`.
 - **Auto** — `{"link":"auto"}`: for "link" columns whose cell value is an object like `{"table":"interview","section_id":1}`, the target table is read from the value itself and resolved dynamically.
+
+A response whose resolution had to choose carries a top-level `notices` array (absent when there is nothing to report), on the record list, the single record and the search, and in the MCP `search_records`, `get_record` and `fulltext_search` results:
+
+```json
+"notices": [
+  {
+    "code": "resolve.non_unique_match",
+    "table": "location",
+    "column": "term_id",
+    "value": "es1_23",
+    "matches": 3,
+    "kept_section_id": 41,
+    "message": "resolve_relations: \"location.term_id\" is not unique — value \"es1_23\" matched 3 records; resolved the last (section_id 41)"
+  }
+]
+```
+
+A notice is not an error: the request succeeded, and the other matching records were not returned. Adding a unique index on the column removes the ambiguity.
 
 !!! note "Resolution bounds"
     Nested resolution is capped at depth `3` (`MAX_RESOLVE_DEPTH`) and each column resolves at most `50` referenced ids (`MAX_RESOLVE_ROWS`); each resolve statement returns at most `32` rows per id (one per language variant, `MAX_RESOLVE_ROWS_PER_ID`), and every row it returns counts against the request's row and data budget. A column that cannot be resolved is left untouched (its original value is returned) rather than failing the request. A malformed `resolve_relations` JSON value, or a value that is not a JSON object of string values, returns a `400`.

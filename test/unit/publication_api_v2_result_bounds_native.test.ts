@@ -40,6 +40,13 @@
  *   S — a column DROPPED and a large one ADDED inside the 30 s column-cache TTL: the read
  *       never fails and never reads a column its probe did not measure.
  *   D — `fields=title,title` is one column, served (was a 500: errno 1060).
+ *
+ * Owner ruling 2026-12-06 — a `table.column` resolve target over a NON-UNIQUE column is
+ * answered, never refused:
+ *   N — per id the LAST match wins (the highest section_id, all its language rows, never a
+ *       sibling id's row), every ambiguous id raises a `resolve.non_unique_match` notice AND a
+ *       logged warning naming table, column, value and match count; an unambiguous id raises
+ *       none; the winners' read keeps the RCX-115 row LIMIT and its probe measures it.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -63,6 +70,7 @@ const AV = 'api_rb_av';
 const AV_MEDIA = 'api_rb_av_media';
 const AV_SPEAKER = 'api_rb_av_spk';
 const DRIFT = 'api_rb_drift';
+const NON_UNIQUE = 'api_rb_nonunique';
 
 /** The transcription of row `i`: TEXT_CHARS characters, multibyte ones included. */
 const transcription = (i: number) => `${i}ñ`.padEnd(TEXT_CHARS, 'á·x');
@@ -99,7 +107,7 @@ if (leg === 'B') {
   const servedSent = (await sent()) - start;
   out = { refused, refusedSent, served: served.value?.rows.length ?? served, servedSent };
 }
-if (['F', 'A', 'R', 'S', 'D'].includes(leg)) {
+if (['F', 'A', 'R', 'S', 'D', 'N'].includes(leg)) {
   const { __setTestDbExecute, getPool } = await import('./src/db/pool');
   const { PROBE_ALIAS } = await import('./src/db/result-probe');
   const { fulltextSearch, avFragments, textFragments } = await import('./src/services/search.service');
@@ -168,6 +176,20 @@ if (['F', 'A', 'R', 'S', 'D'].includes(leg)) {
     const result = await served(() => listRecords(db, '${DRIFT}', { fields: ['title', 'title'], limit: 5 }));
     out = { keys: Object.keys(result.rows[0]), rows: result.rows.length, pairs: pairs() };
   }
+  if (leg === 'N') {
+    const warnings = [];
+    console.warn = (...args) => warnings.push(args.join(' '));
+    const notices = [];
+    const rows = await served(() => resolveRelations(db, [{ section_id: 1, rel: ['dup', 'solo', 'a', 'b'] }], JSON.stringify({ rel: '${NON_UNIQUE}.term' }), notices));
+    const reads = log.filter(entry => !entry.sql.includes(PROBE_ALIAS) && entry.sql.includes('AND \`section_id\` IN'));
+    out = {
+      resolved: rows[0].rel.map(row => [row.section_id, row.lang, row.term]),
+      notices,
+      warnings,
+      limits: reads.map(entry => / LIMIT (\\d+)$/.exec(entry.sql)?.[1] ?? null),
+      pairs: pairs(),
+    };
+  }
 }
 if (leg === 'T') {
   const tables = ['\`${TERMS_A}\`', '\`${TERMS_B}\`'];
@@ -185,7 +207,7 @@ console.log(JSON.stringify(out));
 await closePools();
 `;
 
-type Leg = 'P' | 'B' | 'T' | 'F' | 'A' | 'R' | 'S' | 'D';
+type Leg = 'P' | 'B' | 'T' | 'F' | 'A' | 'R' | 'S' | 'D' | 'N';
 
 async function runLeg(leg: Leg): Promise<Record<string, unknown>> {
 	const child = Bun.spawn([process.execPath, '-e', DRIVER], {
@@ -260,7 +282,7 @@ function termRows(): [string, string, string][] {
 
 async function dropTables(): Promise<void> {
 	const pool = getTargetPool(TARGET_DATABASE);
-	for (const table of [SRC, TERMS_A, TERMS_B, FT, AV, AV_MEDIA, AV_SPEAKER, DRIFT])
+	for (const table of [SRC, TERMS_A, TERMS_B, FT, AV, AV_MEDIA, AV_SPEAKER, DRIFT, NON_UNIQUE])
 		await pool.unsafe(`DROP TABLE IF EXISTS \`${table}\``, []);
 }
 
@@ -321,6 +343,25 @@ beforeAll(async () => {
 	);
 	for (let i = 1; i <= 3; i++)
 		await pool.unsafe(`INSERT INTO \`${DRIFT}\` VALUES (?, 'lg-eng', ?, 'x')`, [i, `title ${i}`]);
+	// `term` carries no unique index. Inserted out of section_id order, so neither the physical
+	// order nor the first match can stand in for the last one.
+	await pool.unsafe(
+		`CREATE TABLE \`${NON_UNIQUE}\` (section_id INT NOT NULL, lang VARCHAR(16) NOT NULL, term VARCHAR(64), PRIMARY KEY (section_id, lang), KEY term (term)) DEFAULT CHARSET=utf8mb4`,
+		[],
+	);
+	for (const [id, lang, term] of [
+		[11, 'lg-eng', 'dup'],
+		[3, 'lg-eng', 'dup'],
+		[7, 'lg-eng', 'dup'],
+		[11, 'lg-spa', 'dup'],
+		[3, 'lg-spa', 'dup'],
+		[5, 'lg-eng', 'solo'],
+		// The winner of `a` (20) carries `b` in another language; `b`'s winner is 30.
+		[30, 'lg-eng', 'b'],
+		[20, 'lg-eng', 'a'],
+		[20, 'lg-spa', 'b'],
+	] as const)
+		await pool.unsafe(`INSERT INTO \`${NON_UNIQUE}\` VALUES (?, ?, ?)`, [id, lang, term]);
 }, 120_000);
 
 afterAll(async () => {
@@ -427,6 +468,57 @@ describe("Publication API v2: every call shape's probe measures its own read (W7
 		// The added 200 000-char column is not read until the entry expires — and what was
 		// read is what was measured.
 		expect(result.added).toEqual(['lang', 'section_id', 'title']);
+		expectPairsAgree(result.pairs, 1);
+	}, 30_000);
+
+	test('N: a non-unique target — the LAST match wins per id, with a notice and a warning; bounded and probed', async () => {
+		const result = (await runLeg('N')) as {
+			resolved: [number, string, string][];
+			notices: {
+				code: string;
+				table: string;
+				column: string;
+				value: unknown;
+				matches: number;
+				kept_section_id: number;
+			}[];
+			warnings: string[];
+			limits: (string | null)[];
+			pairs: Pair[];
+		};
+		// dup → 11 (of 3, 7, 11), both its languages; solo → 5; a → 20 (its `b` row is NOT
+		// a's answer); b → 30 (of 20, 30).
+		expect(result.resolved).toEqual(
+			[
+				[11, 'lg-eng', 'dup'],
+				[11, 'lg-spa', 'dup'],
+				[20, 'lg-eng', 'a'],
+				[30, 'lg-eng', 'b'],
+				[5, 'lg-eng', 'solo'],
+			].sort(
+				(x, y) => Number(x[0]) - Number(y[0]) || String(x[1]).localeCompare(String(y[1])),
+			) as never,
+		);
+		expect(
+			result.notices
+				.map((n) => [n.code, n.table, n.column, n.value, n.matches, n.kept_section_id])
+				.sort((x, y) => String(x[3]).localeCompare(String(y[3]))),
+		).toEqual([
+			['resolve.non_unique_match', NON_UNIQUE, 'term', 'b', 2, 30],
+			['resolve.non_unique_match', NON_UNIQUE, 'term', 'dup', 3, 11],
+		]);
+		// The alert is logged too: table, column, value and match count, one line per id.
+		expect(result.warnings).toHaveLength(2);
+		for (const [value, matches] of [
+			['dup', 3],
+			['b', 2],
+		] as const) {
+			const line = result.warnings.find((warning) => warning.includes(`"${value}"`));
+			expect(line).toContain(`${NON_UNIQUE}.term`);
+			expect(line).toContain(`matched ${matches} records`);
+		}
+		// RCX-115: the winners' read keeps the ids × MAX_RESOLVE_ROWS_PER_ID (32) bound.
+		expect(result.limits).toEqual([String(4 * 32)]);
 		expectPairsAgree(result.pairs, 1);
 	}, 30_000);
 
