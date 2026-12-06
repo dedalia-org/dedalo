@@ -146,6 +146,9 @@ async function claimIsFree(componentTipo: string, value: string): Promise<boolea
 }
 
 /** Runs `claim` in a transaction held open while `probe` runs outside it. */
+/** The backend pid of the transaction `whileHeld` holds its claim in (0: none held). */
+let holderPid = 0;
+
 async function whileHeld(claim: () => Promise<void>, probe: () => Promise<void>): Promise<void> {
 	let held: () => void = () => {};
 	let release: () => void = () => {};
@@ -157,6 +160,8 @@ async function whileHeld(claim: () => Promise<void>, probe: () => Promise<void>)
 	});
 	const tx = withTransaction(async () => {
 		await claim();
+		const pid = (await sql.unsafe('SELECT pg_backend_pid() AS pid')) as { pid: number }[];
+		holderPid = Number(pid[0]?.pid ?? 0);
 		held();
 		await released;
 	});
@@ -237,12 +242,26 @@ describe('RCX-082: a claim through an alias locks the STORED key (one queue per 
 	});
 });
 
-/** Until some session waits on an advisory lock (bounded: 5 s, then the leg fails). */
+/**
+ * Until a session waits on an advisory lock THIS leg's claim holds — this database, the
+ * key granted to `whileHeld`'s own backend (review fold 17be5efb3e..79bfb54068 #8: an
+ * unrelated waiter, another lane's database included, must not satisfy the probe).
+ * Bounded: 5 s, then the leg fails.
+ */
 async function waitForBlockedAdvisoryLock(): Promise<void> {
+	expect(holderPid, 'no claim held').toBeGreaterThan(0);
 	const deadline = Date.now() + 5_000;
 	while (Date.now() < deadline) {
 		const rows = (await sql.unsafe(
-			"SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+			`SELECT count(*)::int AS n
+			   FROM pg_locks waiting
+			   JOIN pg_locks holding
+			     ON holding.locktype = 'advisory' AND holding.granted AND holding.pid = $1
+			    AND holding.database = waiting.database AND holding.classid = waiting.classid
+			    AND holding.objid = waiting.objid AND holding.objsubid = waiting.objsubid
+			  WHERE waiting.locktype = 'advisory' AND NOT waiting.granted
+			    AND waiting.database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
+			[holderPid],
 		)) as { n: number }[];
 		if ((rows[0]?.n ?? 0) > 0) return;
 		await Bun.sleep(20);

@@ -201,6 +201,13 @@ describe('RCX-080: the free-name matcher narrows exactly, whatever the basename'
 	let secondItem = 0;
 	let leading = 0;
 	const noise: number[] = [];
+	/**
+	 * The always-candidates the suite DB held BEFORE this describe minted (records
+	 * whose first item is not a string): every candidate set is this baseline ∪ the
+	 * records minted here — never "exactly what we minted" (review fold
+	 * 17be5efb3e..79bfb54068 #9).
+	 */
+	let baseline: number[] = [];
 	const ascending = (ids: number[]) => [...ids].sort((a, b) => a - b);
 	const candidateIds = async (basename: string) =>
 		ascending(
@@ -210,6 +217,7 @@ describe('RCX-080: the free-name matcher narrows exactly, whatever the basename'
 		);
 
 	beforeAll(async () => {
+		baseline = await candidateIds(`${RUN}_absent_baseline`);
 		holder = await mint([{ value: `${base}.jpg`, lang: 'lg-nolan' }]);
 		holderInDir = await mint([{ value: `img/${base}.tif`, lang: 'lg-nolan' }]);
 		holderBackslash = await mint([{ value: `C:\\fotos\\${base}.jpg`, lang: 'lg-nolan' }]);
@@ -228,8 +236,10 @@ describe('RCX-080: the free-name matcher narrows exactly, whatever the basename'
 	test('the SQL narrowing reads only the records whose LAST segment can carry the basename', async () => {
 		// exact, '/'-dir, '\\'-dir, and the non-string first item (always a candidate)
 		// — not '<base>.jpg.bak' (its basename is '<base>.jpg'), not 'scans/<base>_0001.jpg'.
+		// the read window (50) holds the baseline with room for this leg's holders
+		expect(baseline.length).toBeLessThan(40);
 		expect(await candidateIds(base)).toEqual(
-			ascending([holder, holderInDir, holderBackslash, numeric]),
+			ascending([...baseline, holder, holderInDir, holderBackslash, numeric]),
 		);
 		const ids = await candidateIds(base);
 		for (const id of [extended, lookalike, deepLookalike, secondItem, ...noise]) {
@@ -255,7 +265,7 @@ describe('RCX-080: the free-name matcher narrows exactly, whatever the basename'
 	});
 
 	test('a leading underscore narrows IN SQL (the candidate set, not only the answer)', async () => {
-		expect(await candidateIds(`_${RUN}_lead`)).toEqual(ascending([leading, numeric]));
+		expect(await candidateIds(`_${RUN}_lead`)).toEqual(ascending([...baseline, leading, numeric]));
 		expect(await wireMatch(`_${RUN}_lead.jpg`)).toEqual([leading]);
 	});
 
@@ -271,6 +281,8 @@ describe('RCX-080: the free-name matcher narrows exactly, whatever the basename'
 		'more than the window of candidates is REFUSED, never cut (cap pinned)',
 		async () => {
 			const shared = `${RUN}_cap`;
+			// the always-candidates now (the baseline + this describe's non-string item)
+			const always = await candidateIds(`${RUN}_absent_cap`);
 			for (let k = 0; k <= CAP; k++) await mint([{ value: `${shared}.jpg` }]);
 			let code = '';
 			try {
@@ -279,11 +291,10 @@ describe('RCX-080: the free-name matcher narrows exactly, whatever the basename'
 				code = (error as { code?: string }).code ?? '';
 			}
 			expect(code).toBe('resource.conflict');
-			// control: a window that fits them all (the shared holders + the always-candidate
-			// non-string first item) answers them all.
-			expect(await freeNameCandidates(`${shared}.jpg`, FILENAME, SECTION, CAP + 2)).toHaveLength(
-				CAP + 2,
-			);
+			// control: a window that fits them all (the shared holders + the always-candidates)
+			// answers them all.
+			const fits = CAP + 1 + always.length;
+			expect(await freeNameCandidates(`${shared}.jpg`, FILENAME, SECTION, fits)).toHaveLength(fits);
 		},
 		SLOW,
 	);
@@ -331,7 +342,8 @@ describe('RCX-230 / RCX-079: an enumerated filename id is a bounded record numbe
 			created.push(id);
 			const report = await enumerate(`${id}-a.jpg`);
 			expect(report.errors).toHaveLength(1);
-			expect(report.errors[0]).toContain('would raise the record counter');
+			// the refusal names THIS door (the census ties the door to this gate)
+			expect(report.errors[0]).toContain('tool_import_files.import_files: section_id');
 			expect(await readMatrixRecord(TABLE, SECTION, id)).toBeNull();
 			// refused before the run is minted: no empty dd800 behind
 			expect(report.bulk_process_id).toBeNull();

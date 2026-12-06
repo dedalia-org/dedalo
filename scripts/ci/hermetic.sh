@@ -637,6 +637,10 @@ HERMETIC_TRIPWIRES=(
 	#     dispatch registry, reads gate files only; DB-free (DB_PORT=59999:
 	#     7 pass / 0 fail).
 	test/unit/record_scope_doors_tripwire.test.ts
+	# W11 / RCX-079 — explicit-id create census + the large-raise confirmation's
+	# provenance: a source scan over the shared write-path lister, no DB. Verified
+	# DB-less (DB_PORT=59999).
+	test/unit/explicit_id_headroom_census_tripwire.test.ts
 )
 
 # THE SERIAL LANE — tripwires that cannot share the machine with another test file, run

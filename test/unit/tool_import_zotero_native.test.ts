@@ -52,6 +52,7 @@ import {
 import { dirname, resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { INT4_MAX } from '../../src/core/concepts/section_id.ts';
+import { currentCounterFloor, EXPLICIT_ID_MAX_GAP } from '../../src/core/db/explicit_id_guard.ts';
 import { acquireValueClaimLock, sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { ensureRecordGenerationTable } from '../../src/core/db/record_generation.ts';
 import type { ApiNotice } from '../../src/core/errors/index.ts';
@@ -1307,6 +1308,32 @@ describe('the Zotero key is checked in the WHOLE section; a record the importer 
 	test('the fixture is what the gate needs: CONTROL is no admin, and the keyed record is one she may not see', async () => {
 		expect(ids.control.isGlobalAdmin).toBe(false);
 		expect(await recordsWithKey(key('GK1'))).toEqual([foreign]);
+	});
+
+	test('RCX-079 through the HANDLER: confirm_large_raise is honoured for a global admin only — CONTROL confirming a call-number past the headroom is refused, nothing raised; root confirming creates AT it', async () => {
+		// review fold 17be5efb3e..79bfb54068 #10: the option travels ctx.options →
+		// importMappedRecords → the judge; a handler that dropped or forwarded it raw is red.
+		const before = await currentCounterFloor(TABLE, 'test3');
+		const id = before + EXPLICIT_ID_MAX_GAP + 1;
+		addressedIds.add(id);
+		const item = [{ id: uri('RAISE'), 'call-number': String(id), title: `${RUN} raise` }];
+		const { report: refused } = await runEnvelope(
+			{
+				files_data: stage('cn-raise.json', item, [], control.userId),
+				confirm_large_raise: true,
+			},
+			control,
+		);
+		expect(refused.created_at_id).toEqual([]);
+		expect(JSON.stringify(refused)).toContain('import_execute.address: section_id');
+		expect(await recordsWithKey(key('RAISE'))).toEqual([]);
+		expect(await currentCounterFloor(TABLE, 'test3')).toBe(before);
+		const { report: admitted } = await runEnvelope({
+			files_data: stage('cn-raise.json', item),
+			confirm_large_raise: true,
+		});
+		expect(admitted.created_at_id).toEqual([id]);
+		expect(await recordsWithKey(key('RAISE'))).toEqual([id]);
 	});
 
 	test("rule 5 sees a key held OUTSIDE the importer's scope: the call-number names B, the key lives on A (not hers) — refused (resource.conflict), B not written, the key on ONE record", async () => {

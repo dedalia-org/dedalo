@@ -12,15 +12,34 @@
  * whose site vanished is RED.
  *
  *   user   — the id is user input: the declaration MUST ask the headroom before the call
- *            (checked on source), and its outcome gate is named (must exist).
+ *            (checked on source), and its outcome gate is named: it must exist AND name
+ *            the `door:` string the declaration asks under (the refusal names it).
+ *
+ * Calls are seen bare, as members (`ns.createSectionRecord(`, a namespace import) and
+ * through `as` aliases. THE CONFIRMATION: every value written under a
+ * `confirmedLargeRaise:` / `largeRaiseConfirmed:` key must be the judge's output
+ * (`largeRaiseConfirmed(principal, requested)` — a global admin's `true` only), a read of
+ * a judged field, or a parameter every in-file call feeds one of those — never a raw
+ * request option (review fold 17be5efb3e..79bfb54068 #5/#13).
+ *
+ * Honest limit: lexical — a shorthand property (`{ largeRaiseConfirmed }`), a spread of a
+ * raw options object, or a primitive reached through a re-export under a NEW name in
+ * another file and called there by that name are not seen.
  *   engine — the id is the engine's own (provisioning, an undelete/restore, a wrapper
  *            primitive, a race-tolerant re-insert, a test fixture): `reason` says why.
  */
 
 import { describe, expect, test } from 'bun:test';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { explicitIdCreateSites, explicitIdSitesIn } from '../helpers/explicit_id_create_census.ts';
+import {
+	confirmationWrites,
+	confirmationWritesIn,
+	explicitIdCorpus,
+	explicitIdCreateSites,
+	explicitIdSitesIn,
+} from '../helpers/explicit_id_create_census.ts';
+import { WRITE_PATH_CORPUS_FLOOR } from '../helpers/write_path_corpus.ts';
 
 const ROOT = resolve(import.meta.dir, '../..');
 
@@ -130,11 +149,13 @@ const CENSUS: Record<string, Row> = {
 	},
 };
 
-const SITES = explicitIdCreateSites(ROOT);
+const CORPUS = explicitIdCorpus();
+const SITES = explicitIdCreateSites();
 const CALLERS = [...new Set(SITES.map((site) => site.caller))].sort();
 
 describe('explicit-id create census (RCX-079)', () => {
 	test('the derivation is not vacuous (the three import doors are found)', () => {
+		expect(CORPUS.length).toBeGreaterThanOrEqual(WRITE_PATH_CORPUS_FLOOR);
 		expect(CALLERS.length).toBeGreaterThan(10);
 		for (const [caller, row] of Object.entries(CENSUS)) {
 			if (row.kind === 'user') expect(CALLERS).toContain(caller);
@@ -154,7 +175,19 @@ describe('explicit-id create census (RCX-079)', () => {
 				true,
 			);
 			expect(existsSync(resolve(ROOT, row.gate)), row.gate).toBe(true);
+			expect(site.doors.length, `${site.caller} asks under no door string`).toBeGreaterThan(0);
+			const gate = readFileSync(resolve(ROOT, row.gate), 'utf8');
+			for (const door of site.doors) {
+				expect(gate.includes(door), `${row.gate} never names the door '${door}'`).toBe(true);
+			}
 		}
+	});
+
+	test("every large-raise confirmation written is the JUDGE's (never a raw option)", () => {
+		const writes = confirmationWrites();
+		// the three doors' confirmations are found (anti-vacuity)
+		expect(writes.length).toBeGreaterThanOrEqual(5);
+		expect(writes.filter((write) => write.refusal !== null)).toEqual([]);
 	});
 
 	test('every engine row states its reason', () => {
@@ -185,9 +218,77 @@ async function counterAllocated() {
 }
 `;
 		const sites = explicitIdSitesIn('planted.ts', planted);
-		expect(sites.map((site) => [site.caller, site.asksHeadroom])).toEqual([
-			['planted.ts#unguarded', false],
-			['planted.ts#guarded', true],
+		expect(sites.map((site) => [site.caller, site.asksHeadroom, site.doors])).toEqual([
+			['planted.ts#unguarded', false, []],
+			['planted.ts#guarded', true, ['x']],
+		]);
+	});
+
+	test('planted control: member calls, namespace imports and `as` aliases are calls', () => {
+		const planted = `
+import * as cr from './create_record.ts';
+import { createSectionRecord as mint } from './create_record.ts';
+import { insertMatrixRecordWithExplicitId as raw } from './matrix_write.ts';
+export async function viaMember(id: number) {
+	await cr.createSectionRecord(s, user, new Date(), id);
+}
+export async function viaAlias(id: number) {
+	await mint(s, user, new Date(), id);
+}
+export async function viaInsertAlias(id: number) {
+	await raw(t, s, id, {});
+}
+export async function counterAllocated() {
+	await cr.createSectionRecord(s, user);
+	await mint(s, user, new Date(), undefined);
+}
+`;
+		expect(
+			explicitIdSitesIn('planted.ts', planted).map((site) => [site.caller, site.primitive]),
+		).toEqual([
+			['planted.ts#viaMember', 'createSectionRecord'],
+			['planted.ts#viaAlias', 'createSectionRecord'],
+			['planted.ts#viaInsertAlias', 'insertMatrixRecordWithExplicitId'],
+		]);
+	});
+
+	test('planted control: a raw option as the confirmation is refused; the judge, a judged field and a fed parameter pass', () => {
+		const planted = `
+export async function raw(options: Record<string, unknown>) {
+	await assertExplicitIdHeadroom(t, s, id, {
+		door: 'x',
+		confirmedLargeRaise: options.confirm_large_raise === true,
+	});
+}
+export async function judged(principal: Principal, options: Record<string, unknown>) {
+	await assertExplicitIdHeadroom(t, s, id, {
+		door: 'x',
+		confirmedLargeRaise: largeRaiseConfirmed(principal, options.confirm_large_raise),
+	});
+}
+function fed(id: number, largeRaiseConfirmed: boolean) {
+	return assertExplicitIdHeadroom(t, s, id, { door: 'x', confirmedLargeRaise: largeRaiseConfirmed });
+}
+function feedsJudged(principal: Principal, request: { largeRaiseConfirmed?: boolean }) {
+	return fed(1, request.largeRaiseConfirmed === true);
+}
+function stamped(records: Rec[], confirmed: boolean) {
+	return records.map((r) => ({ ...r, largeRaiseConfirmed: confirmed }));
+}
+function feedsRaw(records: Rec[], options: Record<string, unknown>) {
+	return stamped(records, options.confirm_large_raise === true);
+}
+interface Typed { largeRaiseConfirmed: boolean; confirmedLargeRaise?: boolean }
+`;
+		const verdicts = confirmationWritesIn('planted.ts', planted).map((write) => [
+			write.caller,
+			write.refusal === null,
+		]);
+		expect(verdicts).toEqual([
+			['planted.ts#raw', false],
+			['planted.ts#judged', true],
+			['planted.ts#fed', true],
+			['planted.ts#stamped', false],
 		]);
 	});
 });

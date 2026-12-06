@@ -97,10 +97,13 @@ async function importAddressed(
 	sectionId: number,
 	principal: Principal = root,
 	confirmLargeRaise?: unknown,
+	/** A door-set address claim (never honoured: the run's judgement overwrites it). */
+	addressClaimsConfirmed?: true,
 ) {
 	const record: MappedRecord = {
 		sectionId: null,
-		address: { sectionId },
+		address:
+			addressClaimsConfirmed === true ? { sectionId, largeRaiseConfirmed: true } : { sectionId },
 		fields: [{ component_tipo: TEXT, values: ['addressed'] }],
 	} as unknown as MappedRecord;
 	const report = await importMappedRecords([record], SECTION, principal, {
@@ -150,7 +153,8 @@ describe('RCX-079: CSV import keys', () => {
 			created.push(id);
 			const report = await importCsv(`section_id;${TEXT}\n${id};x\n`);
 			expect(report.failed.map((row) => row.section_id)).toEqual([id]);
-			expect(JSON.stringify(report.failed)).toContain('would raise the record counter');
+			// the refusal names THIS door (the census ties the door to this gate)
+			expect(JSON.stringify(report.failed)).toContain('import_csv.create: section_id');
 			expect(await readMatrixRecord(TABLE, SECTION, id)).toBeNull();
 		}
 		expect(await currentCounterFloor(TABLE, SECTION)).toBe(before);
@@ -173,7 +177,22 @@ describe('RCX-079: a mapped import address (the Zotero call-number door)', () =>
 		const report = await importAddressed(id);
 		expect(report.createdIds).toHaveLength(0);
 		expect(report.failed.map((row) => row.section_id)).toEqual([id]);
-		expect(report.failed[0]?.msg).toContain('would raise the record counter');
+		expect(report.failed[0]?.msg).toContain('import_execute.address: section_id');
+		expect(await readMatrixRecord(TABLE, SECTION, id)).toBeNull();
+		expect(await currentCounterFloor(TABLE, SECTION)).toBe(before);
+	});
+
+	test("a DOOR's own largeRaiseConfirmed on the address never counts: overwritten by the run's judgement", async () => {
+		// review fold 17be5efb3e..79bfb54068 #4: the mapped record arrives claiming the
+		// raise confirmed, with no confirmation on the run — refused, nothing raised.
+		const before = await currentCounterFloor(TABLE, SECTION);
+		const id = before + EXPLICIT_ID_MAX_GAP + 1;
+		created.push(id);
+		for (const principal of [editor, root]) {
+			const report = await importAddressed(id, principal, undefined, true);
+			expect(report.createdIds).toHaveLength(0);
+			expect(report.failed[0]?.msg).toContain('import_execute.address: section_id');
+		}
 		expect(await readMatrixRecord(TABLE, SECTION, id)).toBeNull();
 		expect(await currentCounterFloor(TABLE, SECTION)).toBe(before);
 	});

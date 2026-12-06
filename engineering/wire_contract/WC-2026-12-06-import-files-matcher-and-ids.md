@@ -69,3 +69,26 @@
   register every id they try. Mutants red: admin check dropped, truthy confirmation, confirmation not
   passed (CSV / address / files), alias resolve dropped, non-string branch dropped, backslash
   dropped, loose narrowing restored, cap ignored, census guard removed.
+
+## Addendum 2026-12-06 — review fold 17be5efb3e..79bfb54068 #3/#4/#5/#7/#8/#9/#10/#13
+
+No wire change; the gates of this entry and of `WC-2026-11-30-explicit-id-ceiling` hardened.
+
+- **`explicit_id_headroom_census_tripwire` is indexed and runs** (`engineering/TRIPWIRES.md`,
+  `scripts/verify.ts`, hermetic tier — a source scan, verified DB-less). It now walks the shared
+  write-path lister (floored), counts member / namespace / `as`-alias calls, requires each user
+  door's gate to name the door's `door:` string, and adds THE CONFIRMATION'S PROVENANCE: every
+  `confirmedLargeRaise:` / `largeRaiseConfirmed:` value is the judge's output, a judged field, or
+  a parameter fed one. Planted controls for each shape; 5 mutants red.
+- **The door's own address claim never counts** (`import_explicit_id_headroom_native`): a mapped
+  record carrying `address.largeRaiseConfirmed: true` with no run confirmation is refused for the
+  editor AND root, counter unchanged (red when the door's value survives the overwrite).
+- **Zotero handler leg** (`tool_import_zotero_native`): `confirm_large_raise: true` through
+  `apiActions.import_files` — a non-admin refused, nothing raised; root creates AT the call-number
+  (red when the handler drops the option or forwards it raw).
+- **Refusals assert the door**: `<door>: section_id` for `import_csv.create`,
+  `import_execute.address`, `tool_import_files.import_files`.
+- **Probe and candidate legs scoped**: the RCX-082 advisory-lock wait probe matches only a waiter
+  on a key granted to the leg's own claim backend in this database (red with a wrong holder pid);
+  the RCX-080 candidate sets are the suite's prior always-candidates ∪ the records minted, and the
+  cap control is sized `CAP + 1 + always`.
