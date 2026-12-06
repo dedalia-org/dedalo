@@ -48,6 +48,7 @@ import {
 	TG_CONTROL_USER_ID,
 	TG_IN_SCOPE_RECORD,
 	TG_OUT_OF_SCOPE_RECORD,
+	TG_PORTAL_DENIED_USER_ID,
 	TG_SECTION,
 	TG_SECTION_DENIED_USER_ID,
 	TG_TEXT_AREA,
@@ -62,6 +63,7 @@ let sectionDenied: Principal;
 let textDenied: Principal;
 let superuser: Principal;
 let wide: Principal;
+let portalDenied: Principal;
 
 const FRAGMENTS = ['tg9376r1', 'tg9376r2'] as const;
 const CODES = ['TG9376-1', 'TG9376-2'] as const;
@@ -150,11 +152,32 @@ beforeAll(async () => {
 	textDenied = await resolvePrincipal(TG_TEXT_DENIED_USER_ID);
 	superuser = await resolvePrincipal(-1);
 	wide = await resolvePrincipal(TG_WIDE_USER_ID);
+	portalDenied = await resolvePrincipal(TG_PORTAL_DENIED_USER_ID);
 }, 60000);
 
 afterAll(async () => {
 	await removeTermsGridDoorFixture();
 	expect(await termsGridDoorResidue()).toEqual([]);
+});
+
+describe('get_indexation_grid — (f) a head / row COLUMN is judged like the section read (RCX-122)', () => {
+	// WC-2026-12-06-indexation-grid-column-gate. test6813's row map is ONE portal
+	// column (test6837) whose child quotes the fragment. PORTAL_DENIED differs
+	// from CONTROL only by test6813.test6837 = 0: the section read drops that
+	// column (STEP 11), so the grid must too — the rows stay (the quote key is
+	// the indexing record's, granted), the column and what it carries do not.
+	test('control: the portal column carries both fragments', async () => {
+		const body = await grid(control);
+		expect(quoted(body).fragments).toEqual([...FRAGMENTS]);
+		expect(JSON.stringify(body.data)).toContain('test6837');
+	});
+
+	test('PORTAL_DENIED: the column is dropped — no fragment, no test6837 cell; nothing withheld', async () => {
+		const body = await grid(portalDenied);
+		expect(quoted(body).fragments).toEqual([]);
+		expect(JSON.stringify(body.data)).not.toContain('test6837');
+		expect(body.withheld_rows ?? 0).toBe(0);
+	});
 });
 
 describe('get_indexation_grid — the situation', () => {

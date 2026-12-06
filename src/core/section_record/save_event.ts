@@ -40,7 +40,11 @@
  * with about-to-be-stale or uncommitted state).
  */
 
-import { deferPostTransaction, withSavepointIfInTransaction } from '../db/postgres.ts';
+import {
+	deferPostTransaction,
+	isInTransaction,
+	withSavepointIfInTransaction,
+} from '../db/postgres.ts';
 import { forgetCacheOrigin, recordCacheOrigin } from '../ontology/cache_origins.ts';
 import {
 	PROFILE_SECTION_TIPO,
@@ -110,7 +114,34 @@ export function unregisterSectionDataListener(listener: SectionDataListener): vo
 	forgetCacheOrigin(listener);
 }
 
+/**
+ * THE SECTION-DATA GENERATION (RCX-271, WC-2026-12-06-data-cache-generation):
+ * bumped by every section-data notification, BEFORE its listeners clear. The
+ * twin of cache_invalidation.ts ontologyGeneration for the caches cleared by a
+ * RECORD write (a hierarchy1 / ontology35 registry record, a dd1244 preset): a
+ * build-then-set read captures it before its first await and memoizes only if
+ * no data clear ran meanwhile — else a read that overlapped the write re-seeds
+ * the pre-write answer until the NEXT write to that section. Not request state:
+ * an invalidation counter.
+ */
+let sectionDataGeneration = 0;
+
+/** The current section-data generation (capture BEFORE the read's first await). */
+export function currentSectionDataGeneration(): number {
+	return sectionDataGeneration;
+}
+
+/**
+ * May an answer read under section-data `generation` be memoized now? No when a
+ * data clear ran meanwhile, nor inside an open transaction (the read may see
+ * uncommitted rows that a rollback takes back).
+ */
+export function mayMemoizeDataReadAt(generation: number): boolean {
+	return !isInTransaction() && generation === sectionDataGeneration;
+}
+
 function notifySectionDataListeners(sectionTipo: string): void {
+	sectionDataGeneration++;
 	for (const listener of sectionDataListeners) {
 		try {
 			listener(sectionTipo);

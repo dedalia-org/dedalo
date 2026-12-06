@@ -344,6 +344,7 @@
 	"error_request_invalid_source": "अनुरोध स्रोत अमान्य या अधूरा है",
 	"error_request_invalid_tipo": "पहचानकर्ता एक मान्य ऑन्टोलॉजी tipo नहीं है",
 	"error_request_malformed_body": "अनुरोध का मुख्य भाग मान्य JSON नहीं है",
+	"error_request_read_too_large": "अनुरोध एक प्रतिक्रिया द्वारा दी जा सकने वाली सीमा से अधिक मांगता है (${cap} से अधिक आइटम); कम पंक्तियाँ या स्तंभ मांगें",
 	"error_request_unknown_action": "अज्ञात API कार्रवाई: ${action}",
 	"error_resource_conflict": "अनुरोध वर्तमान स्थिति से टकराता है",
 	"error_resource_not_found": "नहीं मिला",

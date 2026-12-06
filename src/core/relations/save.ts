@@ -34,6 +34,7 @@
  * matcher over-deleted (stored '7' vs sent 7) against the oracle.
  */
 
+import { config } from '../../config/config.ts';
 import { getComponentModel } from '../components/registry.ts';
 import { compareLocators, isLocatorInArray } from '../concepts/locator.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
@@ -47,7 +48,12 @@ import {
 import type { MatrixJsonbColumn } from '../db/matrix.ts';
 import { sql, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/index.ts';
-import { type Principal, resolvePrincipal } from '../security/permissions.ts';
+import {
+	PRESET_OWNER_COMPONENT,
+	type Principal,
+	resolvePrincipal,
+	TEMP_PRESET_SECTION,
+} from '../security/permissions.ts';
 import type { RecordGrant } from '../security/write_door.ts';
 import {
 	applyDataframeDeletePolicy,
@@ -893,6 +899,7 @@ export type RelationInsertRefusalCode =
 	| 'duplicate'
 	| 'off_target'
 	| 'project_not_member'
+	| 'preset_not_owner'
 	| 'term_not_selectable'
 	| 'selection_limit';
 
@@ -1292,6 +1299,10 @@ async function refuseByPickerConstraint(
 	);
 	if (membershipRefusal !== null) return membershipRefusal;
 
+	// 2c. PRESET OWNER (RCX-120, WC-2026-12-06-preset-owner-locator).
+	const ownerRefusal = await refusePresetOwnerOfAnother(value, context, actor);
+	if (ownerRefusal !== null) return ownerRefusal;
+
 	// 3. SELECTABILITY — the term's own answer, re-asked because a rendered
 	// affordance is not an authorization (picker plan §2a).
 	//
@@ -1535,6 +1546,36 @@ async function refuseProjectOutsideMembership(
 		// Names only the project the actor itself sent — nothing is disclosed.
 		reason: `the actor is not a member of project ${targetSectionTipo}/${projectId}`,
 	};
+}
+
+/**
+ * Gate 2c — the dd654 OWNER locator of a dd655 editing preset names its WRITER
+ * (RCX-120, WC-2026-12-06-preset-owner-locator). Ownership of a dd655 row is
+ * `dd654 = me OR created_by = me` (search/sql_assembler.ts
+ * buildPresetOwnerFilter) and every principal holds the dd655 rule level 2, so
+ * a dd654 pointing at ANOTHER user planted a row in that user's scope: their
+ * client took it as their own editing preset, applied its filter and saved
+ * their searches into it — readable back by its creator through created_by.
+ * Only the writer's own dd128 locator is accepted; a global admin may set any
+ * (the admin manages presets). Judged as gate 2b's actor (threaded, ambient,
+ * else the attributed user); no identity at all refuses, fail-closed.
+ */
+async function refusePresetOwnerOfAnother(
+	value: Record<string, unknown>,
+	context: RelationInsertContext,
+	actor: Principal | undefined,
+): Promise<{ code: RelationInsertRefusalCode; reason: string } | null> {
+	if (context.componentTipo !== PRESET_OWNER_COMPONENT) return null;
+	if (context.hostSectionTipo !== TEMP_PRESET_SECTION) return null;
+	const judge = await resolveMembershipJudge(actor, context);
+	if (judge?.isGlobalAdmin === true) return null;
+	if (judge !== undefined && namesUser(value, judge.userId)) return null;
+	return { code: 'preset_not_owner', reason: 'an editing preset owner names its writer only' };
+}
+
+/** Is `value` the dd128 (users) locator of `userId`? */
+function namesUser(value: Record<string, unknown>, userId: number): boolean {
+	return value.section_tipo === config.usersSectionTipo && Number(value.section_id) === userId;
 }
 
 /**

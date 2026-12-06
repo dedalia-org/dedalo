@@ -344,6 +344,7 @@
 	"error_request_invalid_source": "Η πηγή του αιτήματος δεν είναι έγκυρη ή είναι ελλιπής",
 	"error_request_invalid_tipo": "Το αναγνωριστικό δεν είναι έγκυρο tipo οντολογίας",
 	"error_request_malformed_body": "Το σώμα του αιτήματος δεν είναι έγκυρο JSON",
+	"error_request_read_too_large": "Το αίτημα ζητά περισσότερα από όσα μπορεί να εξυπηρετήσει μία απάντηση (πάνω από ${cap} στοιχεία)· ζητήστε λιγότερες γραμμές ή στήλες",
 	"error_request_unknown_action": "Άγνωστη ενέργεια API: ${action}",
 	"error_resource_conflict": "Το αίτημα συγκρούεται με την τρέχουσα κατάσταση",
 	"error_resource_not_found": "Δεν βρέθηκε",

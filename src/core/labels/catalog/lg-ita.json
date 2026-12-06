@@ -344,6 +344,7 @@
 	"error_request_invalid_source": "La fonte della richiesta non è valida o è incompleta",
 	"error_request_invalid_tipo": "L'identificativo non è un tipo di ontologia valido",
 	"error_request_malformed_body": "Il corpo della richiesta non è un JSON valido",
+	"error_request_read_too_large": "La richiesta chiede più di quanto una risposta possa servire (oltre ${cap} elementi); richiedere meno righe o colonne",
 	"error_request_unknown_action": "Azione dell'API sconosciuta: ${action}",
 	"error_resource_conflict": "La richiesta è in conflitto con lo stato attuale",
 	"error_resource_not_found": "Non trovato",

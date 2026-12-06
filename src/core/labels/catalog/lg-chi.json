@@ -344,6 +344,7 @@
 	"error_request_invalid_source": "请求来源无效或不完整",
 	"error_request_invalid_tipo": "该标识符不是有效的本体 tipo",
 	"error_request_malformed_body": "请求正文不是有效的 JSON",
+	"error_request_read_too_large": "该请求所需超过单个响应可提供的内容（超过 ${cap} 项）；请减少行或列",
 	"error_request_unknown_action": "未知的 API 操作：${action}",
 	"error_resource_conflict": "请求与当前状态冲突",
 	"error_resource_not_found": "未找到",

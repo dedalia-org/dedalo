@@ -291,6 +291,20 @@ export const ERROR_REGISTRY = {
 			'source.properties may only change presentation keys, pagination, column order and ' +
 			'narrow the configured target sections; send the ontology configuration otherwise.',
 	},
+	// RCX-021: the read's emission passed EMISSION_ITEM_BUDGET items in ONE response
+	// (resolve/emission_budget.ts) — rows × locators × children multiply; the map and
+	// the page are each bounded, their product was not. Refused, never truncated.
+	// `cap` is the budget. Caller: a narrower request (fewer rows/columns) is served.
+	'request.read_too_large': {
+		category: 'caller',
+		status: 400,
+		label_key: 'error_request_read_too_large',
+		message: 'The read would emit more items than one response serves',
+		severity: 'warn',
+		disclosure: 'operator',
+		retryable: false,
+		details_keys: ['cap'],
+	},
 	'request.invalid_tipo': {
 		category: 'caller',
 		status: 400,
@@ -3544,12 +3558,14 @@ export const ERROR_REGISTRY = {
 		// A NET-NEW relation locator refused by the insert chokepoint's
 		// constraint gates (relations/save.ts refuseByPickerConstraint):
 		// `constraint` names which — off_target / project_not_member /
-		// term_not_selectable / selection_limit — and `section_tipo` the linked
+		// preset_not_owner / term_not_selectable / selection_limit — and `section_tipo` the linked
 		// section the actor itself named in the payload. The read-grant refusal
 		// is NOT this code: it is the generic perm.denied, so a refusal never
 		// describes what the actor may not reach.
 		// WC-2026-08-14-relation-insert-target-validation;
 		// project_not_member: WC-2026-10-22-filter-project-pick-membership.
+		// preset_not_owner: WC-2026-12-06-preset-owner-locator (dd654 on dd655
+		// names its writer only; global admins excepted).
 		message: 'The linked record was refused by the relation constraint',
 		severity: 'warn',
 		disclosure: 'public',

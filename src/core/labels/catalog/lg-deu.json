@@ -344,6 +344,7 @@
 	"error_request_invalid_source": "Die Quelle der Anfrage ist ungültig oder unvollständig",
 	"error_request_invalid_tipo": "Die Kennung ist kein gültiger Ontologie-Tipo",
 	"error_request_malformed_body": "Der Anfragetext ist kein gültiges JSON",
+	"error_request_read_too_large": "Die Anfrage verlangt mehr, als eine Antwort liefern kann (über ${cap} Elemente); fordern Sie weniger Zeilen oder Spalten an",
 	"error_request_unknown_action": "Unbekannte API-Aktion: ${action}",
 	"error_resource_conflict": "Die Anfrage steht im Konflikt mit dem aktuellen Zustand",
 	"error_resource_not_found": "Nicht gefunden",

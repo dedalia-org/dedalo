@@ -18,8 +18,10 @@
  *   937613 matrix_profiles  SECTION_DENIED  — as CONTROL, test3 = 0
  *   937614 matrix_profiles  TEXT_DENIED     — as CONTROL, test3.rsc36 = 0
  *                                              (the indexed text_area)
+ *   937616 matrix_profiles  PORTAL_DENIED   — as CONTROL, test6813.test6837 = 0
+ *                                              (the group top's row-map portal column)
  *   937622 matrix_projects  a SECOND project only the WIDE persona holds
- *   937601-937604 matrix_users  one per profile, dd170 → 937621
+ *   937601-937604, 937606 matrix_users  one per profile, dd170 → 937621
  *   937605 matrix_users  WIDE — the CONTROL profile, dd170 → 937621 + 937622
  *
  *   CONTROL grants: test3=1, test3.test52=1, test3.test101=1 (projects filter),
@@ -67,10 +69,13 @@ export const TG_CONTROL_USER_ID = 937601;
 export const TG_TERM_DENIED_USER_ID = 937602;
 export const TG_SECTION_DENIED_USER_ID = 937603;
 export const TG_TEXT_DENIED_USER_ID = 937604;
+/** As CONTROL, test6813.test6837 = 0: the group top's row-map PORTAL column (RCX-122). */
+export const TG_PORTAL_DENIED_USER_ID = 937606;
 const TG_CONTROL_PROFILE_ID = 937611;
 const TG_TERM_DENIED_PROFILE_ID = 937612;
 const TG_SECTION_DENIED_PROFILE_ID = 937613;
 const TG_TEXT_DENIED_PROFILE_ID = 937614;
+const TG_PORTAL_DENIED_PROFILE_ID = 937616;
 export const TG_PROJECT_ID = 937621;
 /** The second project: only the WIDE persona holds it. */
 export const TG_SECOND_PROJECT_ID = 937622;
@@ -128,12 +133,14 @@ const OWNED: Owned[] = [
 		TG_TERM_DENIED_PROFILE_ID,
 		TG_SECTION_DENIED_PROFILE_ID,
 		TG_TEXT_DENIED_PROFILE_ID,
+		TG_PORTAL_DENIED_PROFILE_ID,
 	].map((sectionId) => ({ table: 'matrix_profiles', sectionTipo: PROFILES_SECTION, sectionId })),
 	...[
 		TG_CONTROL_USER_ID,
 		TG_TERM_DENIED_USER_ID,
 		TG_SECTION_DENIED_USER_ID,
 		TG_TEXT_DENIED_USER_ID,
+		TG_PORTAL_DENIED_USER_ID,
 		TG_WIDE_USER_ID,
 	].map((sectionId) => ({ table: 'matrix_users', sectionTipo: USERS_SECTION, sectionId })),
 	{ table: 'matrix_test', sectionTipo: TG_SECTION, sectionId: TG_IN_SCOPE_RECORD },
@@ -269,6 +276,12 @@ export async function installTermsGridDoorFixture(): Promise<void> {
 			TG_TEXT_DENIED_PROFILE_ID,
 			'tg9376_text_denied',
 			{ sectionTipo: TG_SECTION, tipo: TG_TEXT_AREA },
+		],
+		[
+			TG_PORTAL_DENIED_USER_ID,
+			TG_PORTAL_DENIED_PROFILE_ID,
+			'tg9376_portal_denied',
+			{ sectionTipo: TG_TOP_SECTION, tipo: TG_TOP_PORTAL },
 		],
 	];
 	for (const [userId, profileId, name, override] of personas) {

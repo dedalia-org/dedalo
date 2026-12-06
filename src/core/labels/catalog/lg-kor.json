@@ -344,6 +344,7 @@
 	"error_request_invalid_source": "요청 소스가 유효하지 않거나 불완전합니다",
 	"error_request_invalid_tipo": "이 식별자는 유효한 온톨로지 tipo가 아닙니다",
 	"error_request_malformed_body": "요청 본문이 유효한 JSON이 아닙니다",
+	"error_request_read_too_large": "요청이 하나의 응답으로 제공할 수 있는 양을 초과합니다(${cap}개 항목 초과). 행이나 열을 줄여 요청하세요",
 	"error_request_unknown_action": "알 수 없는 API 작업: ${action}",
 	"error_resource_conflict": "요청이 현재 상태와 충돌합니다",
 	"error_resource_not_found": "찾을 수 없음",

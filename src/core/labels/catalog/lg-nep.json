@@ -344,6 +344,7 @@
 	"error_request_invalid_source": "अनुरोधको स्रोत अमान्य वा अपूर्ण छ",
 	"error_request_invalid_tipo": "पहिचानकर्ता मान्य ओन्टोलजी tipo होइन",
 	"error_request_malformed_body": "अनुरोधको मुख्य भाग मान्य JSON होइन",
+	"error_request_read_too_large": "अनुरोधले एउटा प्रतिक्रियाले दिन सक्नेभन्दा बढी माग्छ (${cap} भन्दा बढी वस्तु); कम पङ्क्ति वा स्तम्भ माग्नुहोस्",
 	"error_request_unknown_action": "अज्ञात API कार्य: ${action}",
 	"error_resource_conflict": "अनुरोध हालको अवस्थासँग बाझिन्छ",
 	"error_resource_not_found": "भेटिएन",

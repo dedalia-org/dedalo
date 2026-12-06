@@ -29,6 +29,7 @@ import type { MatrixRecord } from '../db/matrix.ts';
 import { elementLang, getColumnNameByModel, getTranslatableByTipo } from '../ontology/resolver.ts';
 import { ElementNodeRegistry } from '../relations/element_registry.ts';
 import { isEmptyComponentData } from './data_item_emptiness.ts';
+import { emissionBudgetRefusal, emissionItemBudget } from './emission_budget.ts';
 import { equivalentLangsOf } from './lang_alias.ts';
 
 /**
@@ -372,6 +373,28 @@ export interface TmAsOf {
 }
 
 /**
+ * Arm `items` with the budget: its OWN `push` (non-enumerable — invisible to
+ * JSON / structuredClone) refuses the item that would pass `cap`. On the array,
+ * not on the context, so every emitter that pushes into the response — the
+ * relation resolvers, a TM fork sharing the array — is counted, with no
+ * per-site call to forget. Idempotent: an armed array is not re-wrapped.
+ */
+function armEmissionBudget(items: unknown[], cap: number): void {
+	// The cap is read when the array is armed: one response, one budget.
+	if (Object.hasOwn(items, 'push')) return;
+	const push = Array.prototype.push;
+	Object.defineProperty(items, 'push', {
+		value(this: unknown[], ...added: unknown[]): number {
+			if (this.length + added.length > cap) throw emissionBudgetRefusal(cap);
+			return push.apply(this, added);
+		},
+		enumerable: false,
+		writable: true,
+		configurable: true,
+	});
+}
+
+/**
  * EmissionContext — the EXPLICIT per-read emission protocol (audit S2-29).
  *
  * One instance is created wherever a response data array is born (a section
@@ -438,6 +461,7 @@ export class EmissionContext {
 			callerChildrenOnly?: boolean;
 		} = {},
 	) {
+		armEmissionBudget(items, emissionItemBudget());
 		this.items = items;
 		this.tmAsOf = options.tmAsOf ?? null;
 		this.nodes = options.nodes ?? new ElementNodeRegistry();

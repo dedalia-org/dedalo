@@ -344,6 +344,7 @@
 	"error_request_invalid_source": "مصدر الطلب غير صالح أو غير مكتمل",
 	"error_request_invalid_tipo": "المعرّف ليس tipo أنطولوجيا صالحًا",
 	"error_request_malformed_body": "متن الطلب ليس JSON صالحًا",
+	"error_request_read_too_large": "يطلب الطلب أكثر مما يمكن أن تقدمه استجابة واحدة (أكثر من ${cap} عنصر)؛ اطلب صفوفًا أو أعمدة أقل",
 	"error_request_unknown_action": "إجراء API غير معروف: ${action}",
 	"error_resource_conflict": "يتعارض الطلب مع الحالة الحالية",
 	"error_resource_not_found": "غير موجود",

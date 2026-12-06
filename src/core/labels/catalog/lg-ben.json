@@ -344,6 +344,7 @@
 	"error_request_invalid_source": "অনুরোধের উৎস অবৈধ বা অসম্পূর্ণ",
 	"error_request_invalid_tipo": "শনাক্তকারীটি একটি বৈধ অ্যান্টোলজি tipo নয়",
 	"error_request_malformed_body": "অনুরোধের মূল অংশটি বৈধ JSON নয়",
+	"error_request_read_too_large": "অনুরোধটি একটি প্রতিক্রিয়া যা দিতে পারে তার চেয়ে বেশি চায় (${cap}টির বেশি আইটেম); কম সারি বা কলাম অনুরোধ করুন",
 	"error_request_unknown_action": "অজানা API কাজ: ${action}",
 	"error_resource_conflict": "অনুরোধটি বর্তমান অবস্থার সাথে সাংঘর্ষিক",
 	"error_resource_not_found": "পাওয়া যায়নি",

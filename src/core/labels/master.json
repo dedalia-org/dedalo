@@ -344,6 +344,7 @@
 	"error_request_invalid_source": "The request source is invalid or incomplete",
 	"error_request_invalid_tipo": "The identifier is not a valid ontology tipo",
 	"error_request_malformed_body": "The request body is not valid JSON",
+	"error_request_read_too_large": "The request asks for more than one response can serve (over ${cap} items); request fewer rows or columns",
 	"error_request_unknown_action": "Unknown API action: ${action}",
 	"error_resource_conflict": "The request conflicts with the current state",
 	"error_resource_not_found": "Not found",

@@ -344,6 +344,7 @@
 	"error_request_invalid_source": "Eskaeraren iturria ez da baliozkoa edo osatu gabe dago",
 	"error_request_invalid_tipo": "Identifikatzailea ez da ontologia-tipo baliozko bat",
 	"error_request_malformed_body": "Eskaeraren gorputza ez da JSON baliozkoa",
+	"error_request_read_too_large": "Eskaerak erantzun batek eman dezakeena baino gehiago eskatzen du (${cap} elementu baino gehiago); eskatu errenkada edo zutabe gutxiago",
 	"error_request_unknown_action": "API ekintza ezezaguna: ${action}",
 	"error_resource_conflict": "Eskaerak gatazka du uneko egoerarekin",
 	"error_resource_not_found": "Ez da aurkitu",

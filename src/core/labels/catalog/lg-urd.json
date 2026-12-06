@@ -344,6 +344,7 @@
 	"error_request_invalid_source": "درخواست کا ماخذ غلط یا نامکمل ہے",
 	"error_request_invalid_tipo": "شناخت کنندہ آنٹولوجی کا درست tipo نہیں",
 	"error_request_malformed_body": "درخواست کا متن درست JSON نہیں",
+	"error_request_read_too_large": "درخواست ایک جواب کی گنجائش سے زیادہ مانگتی ہے (${cap} سے زیادہ آئٹمز)؛ کم قطاریں یا کالم طلب کریں",
 	"error_request_unknown_action": "نامعلوم API کارروائی: ${action}",
 	"error_resource_conflict": "درخواست موجودہ حالت سے متصادم ہے",
 	"error_resource_not_found": "نہیں ملا",

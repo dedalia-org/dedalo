@@ -344,6 +344,7 @@
 	"error_request_invalid_source": "Источник запроса недопустим или неполон",
 	"error_request_invalid_tipo": "Идентификатор не является допустимым tipo онтологии",
 	"error_request_malformed_body": "Тело запроса не является допустимым JSON",
+	"error_request_read_too_large": "Запрос требует больше, чем может вернуть один ответ (более ${cap} элементов); запросите меньше строк или столбцов",
 	"error_request_unknown_action": "Неизвестное действие API: ${action}",
 	"error_resource_conflict": "Запрос конфликтует с текущим состоянием",
 	"error_resource_not_found": "Не найдено",

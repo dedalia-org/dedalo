@@ -344,6 +344,7 @@
 	"error_request_invalid_source": "La source de la requête n'est pas valide ou est incomplète",
 	"error_request_invalid_tipo": "L'identifiant n'est pas un tipo d'ontologie valide",
 	"error_request_malformed_body": "Le corps de la requête n'est pas un JSON valide",
+	"error_request_read_too_large": "La requête demande plus qu'une réponse ne peut servir (plus de ${cap} éléments) ; demandez moins de lignes ou de colonnes",
 	"error_request_unknown_action": "Action d'API inconnue : ${action}",
 	"error_resource_conflict": "La requête est en conflit avec l'état actuel",
 	"error_resource_not_found": "Introuvable",

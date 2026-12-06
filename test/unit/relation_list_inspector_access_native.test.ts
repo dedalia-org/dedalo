@@ -386,6 +386,72 @@ describe.if(DB_READY)('inspector Relations: the trigger is stamped per principal
 		});
 	});
 
+	test('RCX-123: the host record is judged at the ROUTE, whatever the sqo shape (no sqo, no mode, mismatched host)', async () => {
+		// WC-2026-12-06-related-host-route-gate. The handler's host gate keys on
+		// sqo.mode 'related' + filter_by_locators; the routes take their host from
+		// SOURCE (get_relation_list) or filter_by_locators (related_search). Each
+		// shape below skipped that gate and answered "who points at" an
+		// out-of-project record (zzrla20/2) — and the same answer for a missing id.
+		const dialog = { ...source, section_tipo: REF_SECTION, tipo: REF_SECTION };
+		const read = (rqo: Record<string, unknown>) =>
+			contextFor(GRANTED_USER_ID).then((context) =>
+				dispatchRqo({ action: 'read', dd_api: 'dd_core_api', ...rqo } as never, context as never),
+			);
+		const relationListNoSqo = async (sectionId: number) =>
+			read({ source: { ...dialog, section_id: sectionId } });
+		const relatedSearchNoMode = async (sectionId: number) =>
+			read({
+				source: {
+					action: 'related_search',
+					section_tipo: REF_SECTION,
+					tipo: REF_SECTION,
+					model: 'section',
+					mode: 'list',
+				},
+				// A section the caller reads, no mode: ('all' without mode is
+				// refused by Gate B's literal check on its own.)
+				sqo: {
+					section_tipo: [REF_SECTION],
+					limit: 10,
+					offset: 0,
+					filter_by_locators: [{ section_tipo: REF_SECTION, section_id: sectionId }],
+				},
+			});
+		const relationListMismatch = async (sectionId: number) =>
+			read({
+				source: { ...dialog, section_id: sectionId },
+				sqo: {
+					section_tipo: ['all'],
+					mode: 'related',
+					limit: 10,
+					offset: 0,
+					filter_by_locators: [{ section_tipo: REF_SECTION, section_id: 1 }],
+				},
+			});
+		const answer = async (route: (id: number) => Promise<{ status: number; body: never }>) => {
+			const outcomes: unknown[] = [];
+			for (const sectionId of [1, 2, 958899]) {
+				const response = await route(sectionId);
+				outcomes.push([response.status, codeOf(response.body)]);
+			}
+			return outcomes;
+		};
+		const expected = [
+			[200, null],
+			[403, 'perm.denied'],
+			[403, 'perm.denied'],
+		];
+		expect({
+			relationListNoSqo: await answer(relationListNoSqo as never),
+			relatedSearchNoMode: await answer(relatedSearchNoMode as never),
+			relationListMismatch: await answer(relationListMismatch as never),
+		}).toEqual({
+			relationListNoSqo: expected,
+			relatedSearchNoMode: expected,
+			relationListMismatch: expected,
+		});
+	});
+
 	test('the superuser sees every referrer (the scope contrast is live)', async () => {
 		const count = await countPanel(-1);
 		expect(count.status).toBe(200);

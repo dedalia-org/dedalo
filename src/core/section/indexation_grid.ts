@@ -220,6 +220,12 @@ interface GridContext {
 	quoteGate?: IndexationQuoteGate;
 	/** Set by textAreaIndexationCell when the gate refused its quote: the row is withheld. */
 	quoteRefused: boolean;
+	/**
+	 * THE COLUMN GATE of THIS caller (RCX-122, WC-2026-12-06-indexation-grid-column-gate):
+	 * may the head / row column `tipo` be read at `sectionTipo`? The section
+	 * read's STEP-11 rule (ddoIsAuthorized). Absent = an internal build.
+	 */
+	columnGate?: (sectionTipo: string, tipo: string) => Promise<boolean>;
 	/** The svg-glyph path memo of THIS grid build (servedFragmentText). */
 	svgTagMemo: SvgTagPathMemo;
 	/** Untagged fragment previews of THIS grid build, keyed by capped source text. */
@@ -1446,6 +1452,7 @@ async function gridRowCells(
 	for (const ddo of childrenDdo) {
 		const currentSectionTipo =
 			ddo.section_tipo === locator.section_tipo ? locator.section_tipo : topTipo;
+		if (!(await gridColumnReadable(ctx, ddo, currentSectionTipo))) continue;
 		const currentSectionId = ddo.section_tipo === locator.section_tipo ? locator.section_id : topId;
 		const columnObj = { id: `${ddo.section_tipo}_${ddo.tipo}` };
 		const subDdoMap = arDdo.filter((child) => child.parent === ddo.tipo);
@@ -1463,6 +1470,44 @@ async function gridRowCells(
 		cells.push(gridCell);
 	}
 	return { rowCounts, cells };
+}
+
+/**
+ * A head / row column is served only when the caller may read it at the
+ * section it is read from — the section read's top-level rule (STEP 11,
+ * ddoIsAuthorized): a level-0 column is DROPPED, never floored (RCX-122,
+ * WC-2026-12-06-indexation-grid-column-gate). Two things are NOT re-judged,
+ * exactly as in the section read: a quoted text_area keeps its own key (the
+ * quote gate withholds the ROW, textAreaIndexationCell), and a portal column's
+ * children inherit read through the authorized portal (subdatum,
+ * permissions.inheritSubdatumPermission) — the portal itself is what is judged.
+ */
+async function gridColumnReadable(
+	ctx: GridContext,
+	ddo: GridDdo,
+	sectionTipo: string,
+): Promise<boolean> {
+	if (ctx.columnGate === undefined) return true;
+	if (ddo.model === 'component_text_area' && ddo.mode === 'indexation_list') return true;
+	return ctx.columnGate(sectionTipo, ddo.tipo);
+}
+
+/** The column gate of `principal`, memoized per (section, column) for one build. */
+function indexationColumnGate(
+	principal: Principal,
+): (sectionTipo: string, tipo: string) => Promise<boolean> {
+	const memo = new Map<string, Promise<boolean>>();
+	return (sectionTipo, tipo) => {
+		const key = `${sectionTipo}|${tipo}`;
+		let decision = memo.get(key);
+		if (decision === undefined) {
+			decision = import('../security/permissions.ts').then(({ ddoIsAuthorized }) =>
+				ddoIsAuthorized(principal, sectionTipo, tipo),
+			);
+			memo.set(key, decision);
+		}
+		return decision;
+	};
 }
 
 /** PHP indexation_grid::process_ddo_map (:603) — enrich + resolve 'self'. */
@@ -1997,6 +2042,7 @@ export async function buildIndexationGrid(
 		toolContexts: new Map(),
 		quoteGate,
 		quoteRefused: false,
+		columnGate: indexationColumnGate(principal),
 		svgTagMemo: createSvgTagPathMemo(),
 		untaggedPreviews: new Map(),
 	};

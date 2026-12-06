@@ -43,7 +43,11 @@ import {
 	relationProbeGroups,
 } from '../../search/containment.ts';
 import { sectionButtonRows } from '../../section/buttons.ts';
-import { registerSectionDataListener } from '../../section_record/save_event.ts';
+import {
+	currentSectionDataGeneration,
+	mayMemoizeDataReadAt,
+	registerSectionDataListener,
+} from '../../section_record/save_event.ts';
 import {
 	partitionDeepSelfDdos,
 	SQO_SOURCES_WITHOUT_SECTION_VALUE,
@@ -389,6 +393,7 @@ export async function resolveHierarchySectionsFromTypes(typeIds: number[]): Prom
 	if (cached !== undefined) return cached;
 	if (typeIds.length === 0) return [];
 	const generation = currentOntologyGeneration();
+	const dataGeneration = currentSectionDataGeneration();
 
 	const { sql } = await import('../../db/postgres.ts');
 	// Both typed forms of every probed section_id
@@ -424,7 +429,9 @@ export async function resolveHierarchySectionsFromTypes(typeIds: number[]): Prom
 	const sections = rows
 		.map((row) => row.target)
 		.filter((target): target is string => typeof target === 'string' && target !== '');
-	memoizeAtGeneration(hierarchySectionsCache, cacheKey, sections, generation);
+	if (mayMemoizeDataReadAt(dataGeneration)) {
+		memoizeAtGeneration(hierarchySectionsCache, cacheKey, sections, generation);
+	}
 	return sections;
 }
 
@@ -458,6 +465,7 @@ export async function resolveOntologySections(): Promise<string[]> {
 	const cached = ontologySectionsCache.get('all');
 	if (cached !== undefined) return cached;
 	const generation = currentOntologyGeneration();
+	const dataGeneration = currentSectionDataGeneration();
 	const rows = (await sql`
 		SELECT COALESCE(data->'hierarchy53', string->'hierarchy53')->0->>'value' AS target
 		FROM matrix_ontology_main
@@ -467,7 +475,9 @@ export async function resolveOntologySections(): Promise<string[]> {
 	const sections = rows
 		.map((row) => row.target)
 		.filter((target): target is string => typeof target === 'string' && target !== '');
-	memoizeAtGeneration(ontologySectionsCache, 'all', sections, generation);
+	if (mayMemoizeDataReadAt(dataGeneration)) {
+		memoizeAtGeneration(ontologySectionsCache, 'all', sections, generation);
+	}
 	return sections;
 }
 

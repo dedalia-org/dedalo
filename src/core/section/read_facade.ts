@@ -259,10 +259,7 @@ async function readableRelationListHost(
 			coordinates: { action: 'get_relation_list' },
 		});
 	}
-	const hostLevel = await getPermissions(principal, hostSectionTipo, hostSectionTipo);
-	if (hostLevel < 1) {
-		throw new DedaloError('perm.denied', { coordinates: { section_tipo: hostSectionTipo } });
-	}
+	await assertRelatedHostReadable(hostSectionTipo, hostSectionId, principal);
 	return { hostSectionTipo, hostSectionId };
 }
 
@@ -347,13 +344,38 @@ async function readableRelatedHosts(
 		});
 	}
 	for (const locator of locators) {
-		if ((await getPermissions(principal, locator.section_tipo, locator.section_tipo)) < 1) {
-			throw new DedaloError('perm.denied', {
-				coordinates: { section_tipo: locator.section_tipo },
-			});
-		}
+		await assertRelatedHostReadable(locator.section_tipo, locator.section_id, principal);
 	}
 	return locators;
+}
+
+/**
+ * "Who points at host H/N" is answered only for a host the caller can OPEN
+ * (WC-2026-10-28 host-record scope; RCX-123, WC-2026-12-06-related-host-route-gate):
+ * the host SECTION read grant, then — for a record id of ours — the host RECORD
+ * in scope (projects + record ACL, security/record_scope.ts). Judged HERE, at
+ * the route, from the host the route serves — not from the sqo's shape: the
+ * handler's sqo-keyed gate (dd_core_api.ts gateRelatedHosts) is skipped by an
+ * rqo with no sqo or no `mode:'related'`. A missing and an out-of-scope record
+ * answer the same `perm.denied`. A non-numeric id (an external service's
+ * remote id) addresses no record of ours: the section grant alone.
+ */
+async function assertRelatedHostReadable(
+	sectionTipo: string,
+	sectionId: unknown,
+	principal: Principal,
+): Promise<void> {
+	if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
+		throw new DedaloError('perm.denied', { coordinates: { section_tipo: sectionTipo } });
+	}
+	const recordId = canonicalizeStoredSectionId(sectionId);
+	if (typeof recordId !== 'number') return;
+	const { principalCanAccessRecord } = await import('../security/record_scope.ts');
+	if (!(await principalCanAccessRecord(sectionTipo, recordId, principal))) {
+		throw new DedaloError('perm.denied', {
+			coordinates: { section_tipo: sectionTipo, section_id: recordId },
+		});
+	}
 }
 
 function isRelatedHost(locator: {

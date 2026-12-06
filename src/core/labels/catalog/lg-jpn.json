@@ -344,6 +344,7 @@
 	"error_request_invalid_source": "リクエストのソースが無効または不完全です",
 	"error_request_invalid_tipo": "この識別子は有効なオントロジー tipo ではありません",
 	"error_request_malformed_body": "リクエスト本文が有効な JSON ではありません",
+	"error_request_read_too_large": "このリクエストは1つの応答で提供できる量を超えています（${cap} 項目超）。行または列を減らしてください",
 	"error_request_unknown_action": "不明な API 操作：${action}",
 	"error_resource_conflict": "リクエストが現在の状態と競合しています",
 	"error_resource_not_found": "見つかりません",
