@@ -75,3 +75,18 @@
   foreign key's `request.invalid_data` (bulk `skipped` code wrong). Gate legs T8 (shrink served via
   bulk revert + composed unit; changed / duplicated kept item refused) and T9 (malformed alias),
   red before. No fixture change.
+
+## Addendum 2026-12-06 — owner ruling: a virtual section's EXCLUDED elements stay saveable
+
+- **Ruling (owner, 2026-12-06):** this entry's rule is CORRECT and final. The section-membership law
+  does NOT subtract `exclude_elements`: a component a virtual section excludes from its edit form is
+  still a key of the real section that the virtual's records share, so saving it on a record of the
+  virtual is ALLOWED and stored, exactly as now. No behaviour change. The RC-audit finding that
+  questioned it is closed as ruled.
+- **Gates:** `save_section_membership_native` F (the predicate: `isSectionStoredTipo(virtual,
+  excluded)` true) and, new, **F save** — the OUTCOME: `saveComponentData` of test52 (under the
+  excluded grouper test45) on a record of the scratch virtual `zzsvm10` is `ok` and the value is
+  stored. Mutant (the save door subtracting the excluded element) red on F save, while the
+  predicate leg F stays green — so a later tightening at either layer is red. The write door's twin
+  stays pinned in `write_door_membership_native` ("an EXCLUDED element of the virtual … served").
+- **Response shape:** unchanged.

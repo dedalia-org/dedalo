@@ -28,6 +28,10 @@
  *  F. a virtual section stores its real section's keys, its excluded ones
  *     included; a composed form (test2's own request_config) stores what it
  *     names; a nested section's component is no key of its parent;
+ *  F save. OUTCOME of F's ruling (owner, 2026-12-06): a save of an EXCLUDED
+ *     element (test52 under the excluded grouper test45) on a record of the
+ *     virtual is ACCEPTED and STORED — a later tightening (exclude_elements
+ *     subtracted at the save door) is red here;
  *  G. a dataframe slot its main anchors on another section (ddo section_tipo)
  *     is a key of that section.
  *
@@ -415,5 +419,20 @@ describe('the stored-key predicate (stored_members.ts)', () => {
 		expect(await isSectionStoredTipo(OUTER, NESTED_TEXT)).toBe(false);
 		expect(await isSectionStoredTipo(OUTER, NESTED)).toBe(false);
 		expect(await isSectionStoredTipo(NESTED, NESTED_TEXT)).toBe(true);
+	});
+
+	test('F save. an EXCLUDED element of a virtual is saved and stored (owner ruling 2026-12-06)', async () => {
+		const id = await newRecord(VIRTUAL);
+		const outcome = await saveComponentData({
+			componentTipo: TEXT,
+			sectionTipo: VIRTUAL,
+			sectionId: id,
+			lang: LANG,
+			changedData: [{ action: 'set_data', id: null, value: [{ lang: LANG, value: 'EXCL' }] }],
+			userId: -1,
+			principal: superuser,
+		});
+		expect(outcome.ok, outcome.message).toBe(true);
+		expect(JSON.stringify(await storedText(VIRTUAL, id, TEXT))).toContain('"EXCL"');
 	});
 });
