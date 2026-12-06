@@ -44,9 +44,30 @@ const CORPUS_SCOPE = [SECTION, `${'rsc'}205`];
  * Pinned so the projection can neither go vacuous nor silently widen.
  */
 const CASES = [
-	{ name: 'offset 0', limit: 2, offset: 0, phpRaw: 16, collapsed: 10 },
-	{ name: 'offset 2', limit: 3, offset: 2, phpRaw: 19, collapsed: 10 },
+	{ name: 'offset 0', limit: 2, offset: 0, phpRaw: 16, collapsed: 10, seedDropped: 3 },
+	{ name: 'offset 2', limit: 3, offset: 2, phpRaw: 19, collapsed: 10, seedDropped: 0 },
 ];
+
+/**
+ * WC-2026-12-06-relation-index-context-seed (RCX-126), applied to the PHP side
+ * only: PHP seeded the offset-0 pool with each pointing section's MIN(section_id)
+ * record — here rsc205/1, which does NOT point at the term — and emitted its
+ * related_list cells. TS seeds from a POINTER and emits no non-pointer row. Drops
+ * the pool rows (after the index item) whose record is not among the index
+ * item's own entries (the page's pointers); the count is pinned per case, so the
+ * projection cannot widen into hiding a real pointer row.
+ */
+function dropNonPointerSeedRows(items: readonly Record<string, unknown>[]): {
+	items: Record<string, unknown>[];
+	dropped: number;
+} {
+	const [index, ...pool] = items;
+	if (index === undefined) return { items: [], dropped: 0 };
+	const entries = (Array.isArray(index.entries) ? index.entries : []) as Record<string, unknown>[];
+	const pointers = new Set(entries.map((entry) => `${entry.section_tipo}_${entry.section_id}`));
+	const kept = pool.filter((item) => pointers.has(`${item.section_tipo}_${item.section_id}`));
+	return { items: [index, ...kept], dropped: pool.length - kept.length };
+}
 
 function rqoOf(limit: number, offset: number): Record<string, unknown> {
 	return {
@@ -258,9 +279,13 @@ describe.if(hasPhpCredentials())(
 				expect(phpDump.length).toBe(testCase.phpRaw);
 				// WC-2026-11-28-relation-index-pool-dump-linear: PHP's per-pass
 				// re-dumps collapsed to its last pass (proved pure repeats).
-				const phpItems = collapseRelationIndexPoolDump(phpDump).items;
-				expect(phpItems.length).toBe(testCase.collapsed);
-				// ORDER matters here: pool order (representative, then the page).
+				const collapsedItems = collapseRelationIndexPoolDump(phpDump).items;
+				expect(collapsedItems.length).toBe(testCase.collapsed);
+				// WC-2026-12-06-relation-index-context-seed: no non-pointer seed row.
+				const seedless = dropNonPointerSeedRows(collapsedItems);
+				expect(seedless.dropped).toBe(testCase.seedDropped);
+				const phpItems = seedless.items;
+				// ORDER matters here: pool order (the page's pointers).
 				expect(tsItems).toEqual(phpItems);
 			});
 			test(`${testCase.name}: related_list column context matches PHP`, () => {
