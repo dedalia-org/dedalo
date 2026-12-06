@@ -1777,8 +1777,120 @@ describe('running update run: no verdict while the server says it is not termina
 		});
 	});
 
-	test('census (supplementary): the poller dispatches on health_tick_verdict', () => {
-		expect(render_src).toContain('const verdict = health_tick_verdict({');
+	// OUTCOME (final review #2): the run's own verdict wins over the version the
+	// server answers — a failed / restore-needing run is never 'updated', a
+	// rolling-back run never gets a version verdict, and a terminal state this
+	// client does not know settles into the version verdict.
+	describe('health_tick_verdict: the run verdicts, in order', () => {
+		const state = { ...init_phase_state('6.4.1'), mode: 'polling' };
+		const base = { run_state: null, state, digest: null, boot_schema: null, boot_schema_moved: null };
+		const tick = (run: object | null, version: string | null, deadline = 10, now = 1) =>
+			health_tick_verdict({ ...base, version, run, progress: run_progress(run), deadline, now });
+
+		test('a failed run → run_failed, although the expected version answers', () => {
+			for (const run_state of ['MANUAL', 'ABANDONED', 'FAILED_PRE_SWAP', 'REFUSED']) {
+				expect(tick({ state: run_state, terminal: true }, '6.4.1').action, run_state).toBe('run_failed');
+			}
+		});
+
+		test('a run that needs a database restore → needs_restore, although the expected version answers', () => {
+			expect(tick({ state: 'NEEDS_DB_RESTORE', terminal: true }, '6.4.1').action).toBe('needs_restore');
+			expect(tick({ state: 'NEEDS_DB_RESTORE', terminal: true }, '6.4.0').action).toBe('needs_restore');
+		});
+
+		test('a rolling-back run is never given a version verdict: poll, then the deadline', () => {
+			const run = { state: 'ROLLED_BACK_CODE', terminal: true };
+			for (const version of ['6.4.1', '6.4.0']) {
+				expect(tick(run, version, 10, 1).action, version).toBe('poll');
+				expect(tick(run, version, 10, 11).action, version).toBe('deadline');
+			}
+		});
+
+		test('settle: a terminal state this client does not know falls to the version verdict', () => {
+			const run = { state: 'SOME_FUTURE_STATE', terminal: true };
+			const updated = tick(run, '6.4.1');
+			expect(updated.action).toBe('updated');
+			expect(updated.step?.action).toBe('settle');
+			expect(tick(run, '6.4.0').action).toBe('rolled_back');
+		});
+	});
+
+	// DERIVED (final review #2, replaces the spelling census): every action the
+	// verdict RETURNS on the corpus below is handled by the poller — a `case`
+	// label of its `switch (verdict.action)`, or 'poll', the default (keep
+	// watching). An action the poller does not handle would silently poll forever.
+	test('every verdict action is a case label of the poller switch', () => {
+		const state = { ...init_phase_state('6.4.1'), mode: 'polling' };
+		const bare = { ...init_phase_state(), mode: 'polling' };
+		const base = { run_state: null, digest: null, boot_schema: null, boot_schema_moved: null };
+		const runs = [
+			null,
+			{ state: 'APPLYING', terminal: false },
+			{ state: 'APPLYING' },
+			{ state: 'CONFIRMED', terminal: true },
+			{ state: 'NEEDS_DB_RESTORE', terminal: true },
+			{ state: 'ROLLED_BACK_CODE', terminal: true },
+			{ state: 'FAILED_PRE_SWAP', terminal: true },
+			{ state: 'SOME_FUTURE_STATE', terminal: true },
+		];
+		const actions = new Set<string>();
+		for (const run of runs)
+			for (const version of [null, '6.4.1', '6.4.0'])
+				for (const st of [state, bare])
+					for (const [deadline, now, run_state] of [
+						[10, 1, null],
+						[10, 11, null],
+						[10, 11, 'APPLYING'],
+					] as const)
+						for (const boot_schema_moved of [null, true, false])
+							actions.add(
+								health_tick_verdict({
+									...base,
+									state: st,
+									version,
+									run,
+									progress: run_progress(run),
+									deadline,
+									now,
+									run_state,
+									boot_schema: boot_schema_moved === null ? null : 'failed',
+									boot_schema_moved,
+								}).action,
+							);
+		// the corpus reaches every documented action (a vacuous set proves nothing)
+		expect([...actions].sort()).toEqual(
+			[
+				'deadline',
+				'needs_restore',
+				'poll',
+				'rolled_back',
+				'run_failed',
+				'schema_failed',
+				'stalled',
+				'unconfirmed',
+				'updated',
+			].sort(),
+		);
+		const at = render_src.indexOf('switch (verdict.action) {');
+		expect(at).toBeGreaterThan(-1);
+		expect(render_src.slice(0, at)).toContain('const verdict = health_tick_verdict({');
+		// the switch block, by brace depth
+		let depth = 0;
+		let end = at;
+		for (let i = render_src.indexOf('{', at); i < render_src.length; i++) {
+			if (render_src[i] === '{') depth++;
+			else if (render_src[i] === '}' && --depth === 0) {
+				end = i;
+				break;
+			}
+		}
+		const block = render_src.slice(at, end);
+		const labels = new Set([...block.matchAll(/^\s*case '([a-z_]+)'\s*:/gm)].map((m) => m[1]));
+		for (const action of actions) {
+			if (action === 'poll') continue;
+			expect(labels.has(action), `poller switch has no case '${action}'`).toBe(true);
+		}
+		expect(/^\s*default\s*:/m.test(block)).toBe(true);
 		expect(render_src.includes('running_run_step(')).toBe(false);
 	});
 });
