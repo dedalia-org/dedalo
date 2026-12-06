@@ -31,7 +31,7 @@
  */
 
 import { DedaloError } from '../errors/index.ts';
-import { parseXml, type XmlNode } from './rdf_xml.ts';
+import { parseXml, XML_MAX_DEPTH, XML_MAX_NODES, type XmlNode } from './rdf_xml.ts';
 
 /** A prefix → namespace map (`{ nmo: 'http://nomisma.org/ontology#' }`). */
 export type XmlnsMap = Readonly<Record<string, string>>;
@@ -629,7 +629,12 @@ export function parseRdfGraph(text: string, options: RdfGraphOptions = {}): RdfG
 		maxTriples: options.maxTriples ?? RDF_GRAPH_MAX_TRIPLES,
 		bnodes: 0,
 	};
-	const top = elementChildren(parseXml(text))[0];
+	// the reader's own bounds (RCX-081) stay above this graph's, scaled with them
+	const xml = parseXml(text, {
+		maxDepth: Math.max(XML_MAX_DEPTH, state.maxDepth + 2),
+		maxNodes: Math.max(XML_MAX_NODES, 4 * state.maxTriples),
+	});
+	const top = elementChildren(xml)[0];
 	const scope: Scope = {
 		ns: { declared: { xml: XML_NS }, outer: null },
 		base: options.baseIri ?? null,

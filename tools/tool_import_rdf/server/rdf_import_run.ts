@@ -184,8 +184,10 @@ async function prepareUri(
 	const clock = input.now ?? Date.now;
 	const deadline = clock() + input.deadlineMs;
 	const text = await input.readDocument(uri, input.deadlineMs);
-	result.rdf.push({ uri, subjects: parseRdfXml(text).subjects });
+	// THE BOUNDED PARSE FIRST (RCX-081): a document refused by the reader's or the
+	// graph's bounds leaves nothing in `result.rdf` (both parses are bounded).
 	const graph = parseRdfGraph(text, { baseIri: uri });
+	result.rdf.push({ uri, subjects: parseRdfXml(text).subjects });
 	const mapped = await mappedPlan(uri, graph, input);
 	// THE TARGET + MEMBERSHIP CHECKS first: a link the ontology maps off target, or
 	// a component outside its record's section, costs no lookup, no fetch and no

@@ -6,7 +6,13 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { parseRdfXml, parseXml } from '../../src/core/tools/rdf_xml.ts';
+import { isDedaloError } from '../../src/core/errors/index.ts';
+import {
+	parseRdfXml,
+	parseXml,
+	XML_MAX_DEPTH,
+	XML_MAX_NODES,
+} from '../../src/core/tools/rdf_xml.ts';
 
 describe('parseXml', () => {
 	test('elements, attributes, nested text, self-closing, comments, entities', () => {
@@ -57,5 +63,42 @@ describe('parseRdfXml', () => {
 
 	test('empty / non-RDF input yields no subjects (no crash)', () => {
 		expect(parseRdfXml('<html><body>nope</body></html>').subjects).toEqual([]);
+	});
+});
+
+describe('parseXml bounds (RCX-081): the reader stops before the tree exists', () => {
+	function refusal(run: () => unknown): { code: string; bound: unknown } | null {
+		try {
+			run();
+			return null;
+		} catch (error) {
+			if (!isDedaloError(error)) throw error;
+			return { code: error.code, bound: error.coordinates?.bound };
+		}
+	}
+
+	test('node count: exactly the bound is read, one more is refused', () => {
+		const at = `<r>${'<a/>'.repeat(XML_MAX_NODES - 1)}</r>`;
+		expect(parseXml(at).children).toHaveLength(1);
+		const over = `<r>${'<a/>'.repeat(XML_MAX_NODES)}</r>`;
+		expect(refusal(() => parseXml(over))).toEqual({
+			code: 'tool.rdf_graph_too_large',
+			bound: 'nodes',
+		});
+		// text runs count too
+		expect(refusal(() => parseXml('<r>x<a/>y</r>', { maxNodes: 2 }))?.bound).toBe('nodes');
+		expect(parseXml('<r>x<a/></r>', { maxNodes: 3 }).children).toHaveLength(1);
+	});
+
+	test('depth: exactly the bound is read, one more is refused; parseRdfXml is bounded too', () => {
+		const nest = (n: number) => `${'<a>'.repeat(n)}${'</a>'.repeat(n)}`;
+		expect(parseXml(nest(XML_MAX_DEPTH)).children).toHaveLength(1);
+		expect(refusal(() => parseXml(nest(XML_MAX_DEPTH + 1)))).toEqual({
+			code: 'tool.rdf_graph_too_large',
+			bound: 'depth',
+		});
+		expect(
+			refusal(() => parseRdfXml(`<rdf:RDF>${'<a/>'.repeat(XML_MAX_NODES)}</rdf:RDF>`))?.bound,
+		).toBe('nodes');
 	});
 });

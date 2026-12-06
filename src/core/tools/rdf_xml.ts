@@ -10,6 +10,8 @@
  * pipeline; richer graph features are ledgered.
  */
 
+import { DedaloError } from '../errors/index.ts';
+
 export interface XmlNode {
 	tag: string;
 	attrs: Record<string, string>;
@@ -154,15 +156,53 @@ function skippedMarkupEnd(text: string, i: number): number {
 	return end === -1 ? text.length : end + markup[1].length;
 }
 
-/** The element new content is appended to: the innermost open one. */
-function currentNode(stack: readonly XmlNode[], root: XmlNode): XmlNode {
-	return stack.at(-1) ?? root;
+/**
+ * THE READER'S OWN BOUNDS (RCX-081, RC deep audit 2026-11-29). The tree is built
+ * from REMOTE documents (tool_import_rdf dereferences any public IRI, 20 MiB a
+ * hop): 20 MiB of `<a/>` was 5.2M nodes, ~1 GB per parse, before any graph bound
+ * ran. The reader now counts what it builds and stops — `tool.rdf_graph_too_large`,
+ * bound `nodes` | `depth` — before the tree exists. The defaults sit above the
+ * graph's own bounds (rdf_graph.ts RDF_GRAPH_MAX_TRIPLES 50 000 statements,
+ * RDF_GRAPH_MAX_DEPTH 64), so a document the graph accepts is never cut here:
+ * a statement is at most one element and one text run (+ its subject's element).
+ */
+export const XML_MAX_NODES = 200_000;
+/** Deepest element nesting the reader builds (the walkers over the tree recurse). */
+export const XML_MAX_DEPTH = 256;
+
+export interface XmlBounds {
+	/** Most nodes (elements + text runs) built. */
+	readonly maxNodes?: number;
+	/** Deepest element nesting. */
+	readonly maxDepth?: number;
+}
+
+interface ReaderState {
+	readonly root: XmlNode;
+	readonly stack: XmlNode[];
+	readonly maxNodes: number;
+	readonly maxDepth: number;
+	nodes: number;
+}
+
+function readerTooLarge(bound: 'nodes' | 'depth', limit: number): DedaloError {
+	return new DedaloError('tool.rdf_graph_too_large', {
+		details: { limit },
+		coordinates: { bound },
+	});
+}
+
+/** Append one node to the innermost open element, counting it against the bound. */
+function appendNode(state: ReaderState, node: XmlNode | string): void {
+	if (state.nodes >= state.maxNodes) throw readerTooLarge('nodes', state.maxNodes);
+	state.nodes += 1;
+	(state.stack.at(-1) ?? state.root).children.push(node);
 }
 
 /** Apply the tag `<…>` spanning [i, end]: a close pops, an open pushes, a self-closing one only appends. */
-function applyTag(text: string, i: number, end: number, stack: XmlNode[], root: XmlNode): void {
+function applyTag(text: string, i: number, end: number, state: ReaderState): void {
 	if (text[i + 1] === '/') {
-		if (stack.length > 1) stack.pop();
+		if (state.stack.length > 1) state.stack.pop();
 		return;
 	}
 	let inner = text.slice(i + 1, end);
@@ -170,27 +210,33 @@ function applyTag(text: string, i: number, end: number, stack: XmlNode[], root: 
 	if (selfClose) inner = inner.trimEnd().slice(0, -1);
 	const { tag, attrs } = parseTag(inner);
 	const node: XmlNode = { tag, attrs, children: [] };
-	currentNode(stack, root).children.push(node);
-	if (!selfClose) stack.push(node);
+	appendNode(state, node);
+	if (selfClose) return;
+	// the stack holds the synthetic root too: its length is the new element's depth
+	if (state.stack.length > state.maxDepth) throw readerTooLarge('depth', state.maxDepth);
+	state.stack.push(node);
 }
 
 /** Append the text run starting at `i` (entities decoded, trimmed, dropped when blank); returns its end. */
-function applyText(text: string, i: number, stack: readonly XmlNode[], root: XmlNode): number {
+function applyText(text: string, i: number, state: ReaderState): number {
 	const next = text.indexOf('<', i);
 	const end = next === -1 ? text.length : next;
 	const decoded = decodeEntities(text.slice(i, end)).trim();
-	if (decoded !== '') currentNode(stack, root).children.push(decoded);
+	if (decoded !== '') appendNode(state, decoded);
 	return end;
 }
 
-/** Parse an XML document into a tree rooted at a synthetic '#root'. */
-export function parseXml(text: string): XmlNode {
-	const root: XmlNode = { tag: '#root', attrs: {}, children: [] };
-	const stack: XmlNode[] = [root];
+/**
+ * Parse an XML document into a tree rooted at a synthetic '#root'. Past
+ * `bounds` (default {@link XML_MAX_NODES} / {@link XML_MAX_DEPTH}) it throws
+ * `tool.rdf_graph_too_large` — nothing of the tree is returned.
+ */
+export function parseXml(text: string, bounds: XmlBounds = {}): XmlNode {
+	const state = readerState(bounds);
 	let i = 0;
 	while (i < text.length) {
 		if (text[i] !== '<') {
-			i = applyText(text, i, stack, root);
+			i = applyText(text, i, state);
 			continue;
 		}
 		const skipped = skippedMarkupEnd(text, i);
@@ -200,10 +246,21 @@ export function parseXml(text: string): XmlNode {
 		}
 		const end = text.indexOf('>', i);
 		if (end === -1) break;
-		applyTag(text, i, end, stack, root);
+		applyTag(text, i, end, state);
 		i = end + 1;
 	}
-	return root;
+	return state.root;
+}
+
+function readerState(bounds: XmlBounds): ReaderState {
+	const root: XmlNode = { tag: '#root', attrs: {}, children: [] };
+	return {
+		root,
+		stack: [root],
+		maxNodes: bounds.maxNodes ?? XML_MAX_NODES,
+		maxDepth: bounds.maxDepth ?? XML_MAX_DEPTH,
+		nodes: 0,
+	};
 }
 
 /** Find the first element (depth-first) whose tag satisfies `pred`. */

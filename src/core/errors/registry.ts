@@ -2735,7 +2735,7 @@ export const ERROR_REGISTRY = {
 	// is untrusted input: the bound stops a hostile or runaway document before it
 	// costs the server, and the same document is refused every time — `caller`,
 	// not retryable. The bound that tripped rides `coordinates.bound` (log-only:
-	// `depth` | `triples` | `term_claims`); `limit` is its value.
+	// `nodes` | `depth` | `triples` | `term_claims`); `limit` is its value.
 	'tool.rdf_graph_too_large': {
 		category: 'caller',
 		status: 400,

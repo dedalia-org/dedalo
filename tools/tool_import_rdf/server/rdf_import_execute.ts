@@ -858,7 +858,19 @@ function matchOfRecords(op: TermLookupOp, ids: ReadonlySet<number>): TermMatch {
  * prefix answer.
  */
 export async function matchTerm(op: TermLookupOp, principal: Principal): Promise<TermMatch> {
+	// RCX-234: the equivalents are REMOTE content — a term naming more identifiers
+	// than one term may claim is refused BEFORE any search (a conflict: linked to
+	// nothing, created as nothing — never a false "none"). Its searches are then at
+	// most 1 + ceil(RDF_MAX_TERM_IDENTIFIERS / RDF_EQUIVALENTS_PER_SEARCH).
+	if (overClaimed(op)) return overClaimedMatch(op);
 	return (await ownMatch(op, principal)) ?? equivalentMatch(op, principal);
+}
+
+function overClaimedMatch(op: TermLookupOp): TermMatch {
+	return {
+		kind: 'conflict',
+		reason: `The linked term '${op.match_value.trim()}' names ${TOO_MANY_IDENTIFIERS}`,
+	};
 }
 
 /**
