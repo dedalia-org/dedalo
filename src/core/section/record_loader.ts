@@ -21,13 +21,35 @@
  * pattern byte-identical.
  */
 
+import { type Ddo, SELF_SENTINEL } from '../concepts/ddo.ts';
 import { type MatrixRecord, readMatrixRecordBatch } from '../db/matrix.ts';
 import { memoizedReadMatrixRecord, seedRecordMemo } from '../db/record_memo.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 import type { EmissionContext } from '../resolve/component_data.ts';
 
-/** Bound on cached records per read (same posture as the export's limit). */
-const RECORD_CACHE_LIMIT = 8000;
+/**
+ * Bound on cached records per read (same posture as the export's limit). It
+ * holds at EVERY insert — a prefetch batch is read and seeded in chunks of at
+ * most this many ids (RCX-273), so one batch can never carry the cache past it.
+ */
+export const RECORD_CACHE_LIMIT = 8000;
+
+/**
+ * Bound on the locators ONE read's page prefetch collects (RCX-273). Beyond it
+ * the targets lazy-load through the same cache, so it shapes the batch width,
+ * never the output. Read through {@link prefetchLocatorBudget} (a gate lowers it).
+ */
+export const PREFETCH_LOCATOR_BUDGET = RECORD_CACHE_LIMIT;
+
+/** Per relation key: a pathological many-locator cell prefetches its first 30 only. */
+const PREFETCH_PER_KEY = 30;
+
+/** The page prefetch's locator bound (a function so a gate can lower it). */
+export function prefetchLocatorBudget(): number {
+	return PREFETCH_LOCATOR_BUDGET;
+}
+
+type PrefetchLocator = { section_tipo?: unknown; section_id?: unknown };
 
 const RECORD_LOADER = Symbol('record_loader.cache');
 
@@ -66,7 +88,7 @@ export async function loadRecordCached(
 	// (or a widget) already fetched inside the same read is answered without a
 	// second round-trip — one row, one read, across both caches.
 	const record = await memoizedReadMatrixRecord(tableName, sectionTipo, sectionId);
-	if (cache.size > RECORD_CACHE_LIMIT) cache.clear();
+	if (cache.size >= RECORD_CACHE_LIMIT) cache.clear();
 	cache.set(key, record); // null too: a miss must not re-query
 	return record;
 }
@@ -100,15 +122,79 @@ export async function prefetchRecords(
 	for (const [sectionTipo, ids] of idsBySection) {
 		const table = await getMatrixTableFromTipo(sectionTipo);
 		if (table === null) continue;
-		const records = await readMatrixRecordBatch(table, sectionTipo, [...ids]);
-		if (cache.size > RECORD_CACHE_LIMIT) cache.clear();
-		for (const id of ids) {
-			const record = records.get(id) ?? null;
-			cache.set(`${sectionTipo}/${id}`, record);
-			// Hand the same row to the read-scoped memo, so the component_info
-			// widgets (which read rows through it, not through this cache) reuse
-			// the batch instead of re-fetching each row one at a time.
-			seedRecordMemo(table, sectionTipo, id, record);
+		const all = [...ids];
+		for (let start = 0; start < all.length; start += RECORD_CACHE_LIMIT) {
+			await seedChunk(cache, table, sectionTipo, all.slice(start, start + RECORD_CACHE_LIMIT));
 		}
 	}
+}
+
+/** Read and seed ONE chunk (≤ RECORD_CACHE_LIMIT ids): the cache bound holds after the insert. */
+async function seedChunk(
+	cache: RecordCache,
+	table: string,
+	sectionTipo: string,
+	ids: number[],
+): Promise<void> {
+	const records = await readMatrixRecordBatch(table, sectionTipo, ids);
+	if (cache.size + ids.length > RECORD_CACHE_LIMIT) cache.clear();
+	for (const id of ids) {
+		const record = records.get(id) ?? null;
+		cache.set(`${sectionTipo}/${id}`, record);
+		// Hand the same row to the read-scoped memo, so the component_info
+		// widgets (which read rows through it, not through this cache) reuse
+		// the batch instead of re-fetching each row one at a time.
+		seedRecordMemo(table, sectionTipo, id, record);
+	}
+}
+
+/** The per-read record cache's size (gates: the bound holds after every insert). */
+export function recordLoaderCacheSize(emission: EmissionContext): number {
+	return cacheOf(emission).size;
+}
+
+/**
+ * The page's prefetch locators (RCX-273): ONLY the relation keys of the read's
+ * DIRECT columns (parent 'self' / the caller — the emitRow loop's own
+ * predicate, so nothing the gated map does not display is fetched), at most
+ * PREFETCH_PER_KEY per key and {@link prefetchLocatorBudget} in all. Rows
+ * without a hydrated MatrixRecord (the TM source's flat raw) give none.
+ */
+export function pagePrefetchLocators(
+	rows: readonly { raw?: unknown }[],
+	ddoMap: readonly Ddo[],
+	callerTipo: string,
+): PrefetchLocator[] {
+	const tipos = directColumnTipos(ddoMap, callerTipo);
+	const budget = prefetchLocatorBudget();
+	const out: PrefetchLocator[] = [];
+	for (const row of rows) {
+		const relation = (row.raw as { columns?: { relation?: unknown } } | null | undefined)?.columns
+			?.relation;
+		if (relation === null || typeof relation !== 'object') continue;
+		for (const tipo of tipos) {
+			if (!collectKey(out, (relation as Record<string, unknown>)[tipo], budget)) return out;
+		}
+	}
+	return out;
+}
+
+/** The tipos of the map's direct columns (the emitRow predicate). */
+function directColumnTipos(ddoMap: readonly Ddo[], callerTipo: string): Set<string> {
+	const tipos = new Set<string>();
+	for (const ddo of ddoMap) {
+		const parent = ddo.parent ?? SELF_SENTINEL;
+		if (parent === SELF_SENTINEL || parent === callerTipo) tipos.add(ddo.tipo);
+	}
+	return tipos;
+}
+
+/** Push one key's first PREFETCH_PER_KEY locators; false once the budget is reached. */
+function collectKey(out: PrefetchLocator[], value: unknown, budget: number): boolean {
+	if (!Array.isArray(value)) return true;
+	for (const locator of value.slice(0, PREFETCH_PER_KEY)) {
+		if (out.length >= budget) return false;
+		if (locator !== null && typeof locator === 'object') out.push(locator as PrefetchLocator);
+	}
+	return true;
 }

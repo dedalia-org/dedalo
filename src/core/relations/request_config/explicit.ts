@@ -78,6 +78,13 @@ export interface RequestConfigContext {
 	/** True when the OWNER is a section (affects ddo mode resolution). */
 	ownerIsSection: boolean;
 	/**
+	 * Skip the STAGE-2 dd1244 preset (a section owner only): the ONTOLOGY map
+	 * alone. The caller-chain verifier's section map (caller_chain.ts
+	 * sectionMapNode, RCX-272) — a preset-built list is not reproduced there,
+	 * fail-closed (WC-2026-11-04-rqo-source-callers).
+	 */
+	withoutPreset?: boolean;
+	/**
 	 * The calling RECORD id when the caller knows it (edit/get_data flows).
 	 * Required by fixed_filter 'component_data' resolution (PHP passes the
 	 * instance section_id); absent for record-independent builds (datalist,

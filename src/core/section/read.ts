@@ -118,7 +118,7 @@ import {
 } from './node_contexts.ts';
 import { type NodeLevelPolicy, NodePermissionLevels } from './node_permissions.ts';
 import { pickReadSource } from './read_source.ts';
-import { prefetchRecords } from './record_loader.ts';
+import { pagePrefetchLocators, prefetchRecords } from './record_loader.ts';
 
 /**
  * Execute a section 'search' read and build the PHP-shaped data[] array.
@@ -3331,6 +3331,11 @@ export async function deriveSectionDdoMap(
 	 * scope, the chain verifier, the area boot) keeps the bounded log line.
 	 */
 	notices?: ApiNotice[],
+	/**
+	 * The ONTOLOGY map alone — no dd1244 preset (the caller-chain verifier,
+	 * RCX-272: a preset-built list is not reproduced, fail-closed).
+	 */
+	ontologyOnly = false,
 ): Promise<Ddo[]> {
 	const { getNode } = await import('../ontology/resolver.ts');
 	const { buildRequestConfigForElement } = await import('../relations/request_config/build.ts');
@@ -3342,6 +3347,7 @@ export async function deriveSectionDdoMap(
 			ownerSectionTipo,
 			mode,
 			ownerIsSection: true,
+			withoutPreset: ontologyOnly,
 			...(notices !== undefined ? { notices } : {}),
 		},
 	);
@@ -4084,27 +4090,12 @@ export async function readSectionRowsEmission(
 	// Pre-seed the per-read record loader with the page's first-level relation
 	// targets: one batch read per target section replaces the per-locator
 	// round-trips inside the relation-cell expansion (nested levels load lazily
-	// through the same deduping cache). Rows without a hydrated MatrixRecord
-	// (the TM source's flat raw) are skipped — their cells keep the lazy path.
-	// The per-key cap bounds pathological many-locator cells; anything beyond
-	// it lazy-loads, so the cap only shapes the batch width, never the output.
-	{
-		const pageLocators: { section_tipo?: unknown; section_id?: unknown }[] = [];
-		for (const row of rows) {
-			const relation = (row.raw as { columns?: { relation?: unknown } } | null | undefined)?.columns
-				?.relation;
-			if (relation === null || typeof relation !== 'object') continue;
-			for (const value of Object.values(relation as Record<string, unknown>)) {
-				if (!Array.isArray(value)) continue;
-				for (const locator of value.slice(0, 30)) {
-					if (locator !== null && typeof locator === 'object') {
-						pageLocators.push(locator as { section_tipo?: unknown; section_id?: unknown });
-					}
-				}
-			}
-		}
-		if (pageLocators.length > 0) await prefetchRecords(emission, pageLocators);
-	}
+	// through the same deduping cache). Only the gated map's DIRECT columns'
+	// keys, bounded per key and per read (RCX-273, record_loader.ts
+	// pagePrefetchLocators); anything beyond lazy-loads, so the bounds shape
+	// the batch width, never the output.
+	const pageLocators = pagePrefetchLocators(rows, ddoMap, callerTipo);
+	if (pageLocators.length > 0) await prefetchRecords(emission, pageLocators);
 	for (const row of rows) {
 		await readSource.emitRow({
 			row,

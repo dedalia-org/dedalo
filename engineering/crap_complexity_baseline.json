@@ -4,8 +4,8 @@
 	"cap": 6,
 	"root": "src/core",
 	"summary": {
-		"files": 1011,
-		"functions": 18881,
+		"files": 1013,
+		"functions": 18919,
 		"functionsOverCap": 621,
 		"filesOverCap": 246
 	},
@@ -474,7 +474,7 @@
 		"src/core/relations/parent.ts": 8,
 		"src/core/relations/related.ts": 14,
 		"src/core/relations/relation_core.ts": 31,
-		"src/core/relations/request_config/build.ts": 18,
+		"src/core/relations/request_config/build.ts": 14,
 		"src/core/relations/request_config/explicit.ts": 26,
 		"src/core/relations/request_config/external.ts": 8,
 		"src/core/relations/request_config/filters.ts": 30,
@@ -527,7 +527,7 @@
 		"src/core/section/record/save_component.ts": 84,
 		"src/core/section/record/temporal.ts": 20,
 		"src/core/section/record/temporal_store.ts": 9,
-		"src/core/section/record_loader.ts": 12,
+		"src/core/section/record_loader.ts": 10,
 		"src/core/section_record/save_event.ts": 7,
 		"src/core/section_record/virtual_record.ts": 7,
 		"src/core/security/auth.ts": 8,

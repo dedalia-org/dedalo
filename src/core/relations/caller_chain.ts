@@ -47,7 +47,8 @@
  * resolved on page 1. A component the map does not name falls back to its own
  * config. REMAINING LIMITATION (WC-2026-11-04-rqo-source-callers): a LIST read whose columns came
  * from a preset or a client show rather than the ontology map is not
- * reproduced (sectionMapNode derives the ontology map only) — fail-closed: the
+ * reproduced (sectionMapNode derives the ontology map only — no dd1244 preset,
+ * RCX-272) — fail-closed: the
  * read falls back to the target's own config, never more than no chain.
  *
  * VERIFIED, NEVER TRUSTED. The chain is a claim of WHERE the element sits; the
@@ -235,7 +236,16 @@ async function sectionMapNode(
 ): Promise<ElementNode> {
 	const { principal } = input;
 	const { deriveSectionDdoMap } = await import('../section/read.ts');
-	const derived = await deriveSectionDdoMap(sectionTipo, sectionTipo, mode);
+	// The ONTOLOGY map only (RCX-272): never a dd1244 preset — the documented
+	// fail-closed limitation below, and no ALS-chosen preset for input.principal.
+	const derived = await deriveSectionDdoMap(
+		sectionTipo,
+		sectionTipo,
+		mode,
+		undefined,
+		undefined,
+		true,
+	);
 	let map: Ddo[] = derived;
 	if (principal !== undefined) {
 		const { ddoIsAuthorized } = await import('../security/permissions.ts');
