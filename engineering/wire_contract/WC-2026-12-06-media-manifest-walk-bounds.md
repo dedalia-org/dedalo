@@ -63,3 +63,22 @@ No wire change (gates only).
   page is partial; maxPages 5) and walks with those bounds explicitly. It no longer depends on the
   host's `../private/.env`. The default still equals `config.ops` (the wiring is asserted).
   Mutants red: no trailing page, one page too loose.
+
+## Addendum 2026-12-06 — review fold 82941672dc S2
+
+No wire change.
+
+- **The DEFAULT bounds are gated by outcome.** Both production callers pass no bounds
+  (`probe.ts` → `hostMediaManifestHolds(name, path)`; `media_copy.ts` → `hostMediaManifest` →
+  `collectMediaManifest`). Pinning the operator leg had left these defaults ungated.
+- **The flood** (`test/helpers/publication_host_manifest_flood.ts`) reaches the operator's real
+  ceiling in about 9 pages. `irregular` paths count as entries and are shape-checked only, so each
+  page carries one-character irregular paths, an eighth of `maxEntries`. The expected request
+  count and reason come from the engine's own walk run with `mediaManifestBounds()` passed
+  explicitly. The flood ends two pages later, so an unbounded default returns instead of hanging.
+- **Legs**, each called with NO bounds: `walkMediaManifest` and `collectMediaManifest` in memory;
+  `hostMediaManifestHolds('museum_pub', 'absent')` and `hostMediaManifest('museum_pub')` over the
+  mTLS mock agent. Each gives `publication_host.failed` naming the reason, at exactly the expected
+  request.
+- **Mutants red ×4:** each of the three `bounds = mediaManifestBounds()` defaults set to
+  unbounded, and `collectMediaManifest` no longer forwarding its bounds.

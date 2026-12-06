@@ -17,6 +17,11 @@ import {
 	parseMediaManifestPage,
 	walkMediaManifest,
 } from '../../src/core/publication_host/agent_client.ts';
+import {
+	floodPage,
+	floodPageNumber,
+	floodPlan,
+} from '../helpers/publication_host_manifest_flood.ts';
 
 const SHA = 'a'.repeat(64);
 
@@ -274,4 +279,49 @@ describe('RCX-077: the manifest walk is bounded — an agent cannot fill the wor
 		});
 		expect(oneMore.asked()).toBe(fullPages + 2);
 	});
+});
+
+/**
+ * THE DEFAULT BOUNDS, BY OUTCOME (review fold 82941672dc S2): the production callers pass
+ * NO bounds, so each door's default is gated here — a walk / collect over a flood that
+ * reaches the operator's ceiling (test/helpers/publication_host_manifest_flood.ts) fails
+ * at exactly the request the explicit operator bounds fail at, with the same reason. Red
+ * when a door's `bounds = mediaManifestBounds()` default is unbounded (the flood then ENDS
+ * and the walk returns) or collect stops forwarding its bounds.
+ */
+describe('RCX-077: the DEFAULT bounds (no bounds passed) are the operator ceilings', () => {
+	test('walkMediaManifest without bounds refuses the flood where the operator bounds do', async () => {
+		const plan = await floodPlan();
+		expect(plan.failsAt).toBeGreaterThan(1);
+		let requests = 0;
+		await expect(
+			walkMediaManifest(
+				async (cursor) => {
+					requests += 1;
+					return floodPage(floodPageNumber(cursor), plan);
+				},
+				() => false,
+				'h',
+			),
+		).rejects.toMatchObject({
+			code: 'publication_host.failed',
+			message: expect.stringContaining(plan.reason),
+		});
+		expect(requests).toBe(plan.failsAt);
+	}, 60_000);
+
+	test('collectMediaManifest without bounds refuses the flood where the operator bounds do', async () => {
+		const plan = await floodPlan();
+		let requests = 0;
+		await expect(
+			collectMediaManifest(async (cursor) => {
+				requests += 1;
+				return floodPage(floodPageNumber(cursor), plan);
+			}, 'h'),
+		).rejects.toMatchObject({
+			code: 'publication_host.failed',
+			message: expect.stringContaining(plan.reason),
+		});
+		expect(requests).toBe(plan.failsAt);
+	}, 60_000);
 });

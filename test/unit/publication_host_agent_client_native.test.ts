@@ -36,6 +36,7 @@ import {
 	hostApplyRulesMap,
 	hostInstallRelease,
 	hostMediaDelete,
+	hostMediaManifest,
 	hostMediaManifestHolds,
 	hostMediaMark,
 	hostMediaProbe,
@@ -63,6 +64,11 @@ import {
 	type TestPki,
 	useScratchPublicationHostsBase,
 } from '../helpers/publication_host_fixtures.ts';
+import {
+	floodPage,
+	floodPageNumber,
+	floodPlan,
+} from '../helpers/publication_host_manifest_flood.ts';
 import {
 	MOCK_MANAGED_MAP,
 	MOCK_PROBE,
@@ -1112,6 +1118,37 @@ describe('RCX-077: the media probe pages the manifest only until the path is fou
 		// the walk is cut at the first page past the bound, nothing fetched beyond it
 		expect(manifestRequests().length).toBe(NARROW.maxPages + 1);
 	});
+
+	// review fold 82941672dc S2: BOTH production doors walk with NO bounds — the probe's
+	// hostMediaManifestHolds and media_copy's hostMediaManifest (→ collectMediaManifest's
+	// default). Over the wire, a flood reaching the operator ceiling refuses at exactly the
+	// request the explicit operator bounds refuse at; red when a door's default is unbounded
+	// (the flood ENDS two pages later and the walk answers instead).
+	async function floodAgent() {
+		const plan = await floodPlan();
+		mock.reply('GET', MANIFEST, (request) => ({
+			status: 200,
+			body: floodPage(floodPageNumber(new URLSearchParams(request.query).get('cursor')), plan),
+		}));
+		return plan;
+	}
+
+	test('the probe door with NO bounds: the operator ceiling refuses the flood', async () => {
+		const plan = await floodAgent();
+		const error = await expectCode(
+			hostMediaManifestHolds('museum_pub', 'absent'),
+			'publication_host.failed',
+		);
+		expect(error.message).toContain(plan.reason);
+		expect(manifestRequests().length).toBe(plan.failsAt);
+	}, 60_000);
+
+	test('the reconcile door (hostMediaManifest, NO bounds): the operator ceiling refuses the flood', async () => {
+		const plan = await floodAgent();
+		const error = await expectCode(hostMediaManifest('museum_pub'), 'publication_host.failed');
+		expect(error.message).toContain(plan.reason);
+		expect(manifestRequests().length).toBe(plan.failsAt);
+	}, 60_000);
 
 	// review bba2aec7c2 S3: the PROBE itself (agentCopyHolding, the production `copyHolding`)
 	// asks through the paged door — red when probe.ts manifestHolds reads the whole manifest
