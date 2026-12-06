@@ -376,15 +376,44 @@ function bindsDbReady(program: Node): boolean {
 	return imported && !rebound;
 }
 
-/** A declaration (other than the import) that binds the name DB_READY. */
+/**
+ * A declaration (other than the import) that binds the name DB_READY — in ANY
+ * scope and through ANY binding pattern: a plain or destructured variable
+ * (`{DB_READY}`, `[DB_READY]`, `{x: DB_READY}`, defaults, rest), a function /
+ * class name (declaration or expression), a parameter of any shape, a catch param.
+ */
 function isDbReadyBinding(node: Node): boolean {
-	const named = (id: Node | null | undefined) =>
-		id?.type === 'Identifier' && id.name === 'DB_READY';
-	if (node.type === 'VariableDeclarator') return named(node.id);
-	if (node.type === 'FunctionDeclaration' || node.type === 'ClassDeclaration')
-		return named(node.id);
-	if (Array.isArray(node.params)) return node.params.some(named);
-	return false;
+	if (node.type === 'VariableDeclarator') return patternBindsDbReady(node.id);
+	if (node.type === 'CatchClause') return patternBindsDbReady(node.param);
+	if (
+		/^(?:Function|Class)(?:Declaration|Expression)$/.test(node.type) &&
+		patternBindsDbReady(node.id)
+	)
+		return true;
+	return Array.isArray(node.params) && node.params.some(patternBindsDbReady);
+}
+
+/** Does this binding pattern introduce the name DB_READY (recursing through every pattern form)? */
+function patternBindsDbReady(pattern: Node | null | undefined): boolean {
+	if (pattern === null || pattern === undefined) return false;
+	switch (pattern.type) {
+		case 'Identifier':
+			return pattern.name === 'DB_READY';
+		case 'ObjectPattern':
+			return (pattern.properties ?? []).some((property: Node) =>
+				patternBindsDbReady(property.type === 'RestElement' ? property : property.value),
+			);
+		case 'ArrayPattern':
+			return (pattern.elements ?? []).some(patternBindsDbReady);
+		case 'AssignmentPattern':
+			return patternBindsDbReady(pattern.left);
+		case 'RestElement':
+			return patternBindsDbReady(pattern.argument);
+		case 'TSParameterProperty':
+			return patternBindsDbReady(pattern.parameter);
+		default:
+			return false;
+	}
 }
 
 /**

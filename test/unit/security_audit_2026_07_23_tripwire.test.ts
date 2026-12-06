@@ -410,6 +410,25 @@ describe('AUTHZ-05: inverse-reference scan is principal-scoped at the user-facin
 			"'a': not a registered test",
 			"'b': not a registered test",
 		]);
+		// a shadow in ANY scope, through ANY binding pattern, unbinds the guard
+		for (const shadow of [
+			'const { DB_READY } = flags;',
+			'const [DB_READY] = flags;',
+			'const { ready: DB_READY = false } = flags;',
+			'const [...DB_READY] = flags;',
+			'const { ...DB_READY } = flags;',
+			'function f(DB_READY = false) { return DB_READY; }',
+			'function g(...DB_READY) { return DB_READY; }',
+			'const h = ({ DB_READY }) => DB_READY;',
+			'try { x(); } catch (DB_READY) { y(); }',
+			'try { x(); } catch ({ DB_READY }) { y(); }',
+			'const C = class DB_READY {};',
+			'class K { constructor(private DB_READY: boolean) {} }',
+		])
+			expect(
+				scopedByProblems(scopedBy, legs(honest).replace(head, `${head}{ ${shadow} }\n`)),
+				shadow,
+			).toHaveLength(2);
 		const unimported = legs(honest).replace(head, '');
 		expect(scopedByProblems(scopedBy, unimported)).toHaveLength(2);
 		expect(scopedByProblems({ ...scopedBy, legs: ['a'] }, legs(honest))).toHaveLength(1);
