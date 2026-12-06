@@ -503,15 +503,77 @@ describe('a non-unique resolve target: the LAST match wins, with an alert; every
 	test('each NEW alert is charged to the result budget like a row; a repeat is not (review S2-1)', () => {
 		withRequestBudget(() => {
 			const notices: Notice[] = [];
-			raiseNonUniqueMatch(notices as never, 'big', 'flag', 0, 2, 9);
+			raiseNonUniqueMatch(notices as never, 'big', 'flag', { value: 0, matches: 2, kept: 9 });
 			const once = currentResultSpent();
 			expect(once?.rows).toBe(1);
 			expect(once?.bytes).toBeGreaterThan(0);
-			raiseNonUniqueMatch(notices as never, 'big', 'flag', 0, 3, 9);
+			raiseNonUniqueMatch(notices as never, 'big', 'flag', { value: 0, matches: 3, kept: 9 });
 			expect(currentResultSpent()).toEqual(once);
 			// The merged count is the larger one.
 			expect(notices.map((n) => n.matches)).toEqual([3]);
 		});
+	});
+
+	test('the suppressed entry is charged once, like the alerts before it (review 2 #2)', () => {
+		withRequestBudget(() => {
+			const notices: Notice[] = [];
+			const raise = (i: number) =>
+				raiseNonUniqueMatch(notices as never, 'big', 'bucket', { value: i, matches: 2, kept: i });
+			for (let i = 0; i < MAX_RESOLVE_NOTICES; i++) raise(i);
+			expect(currentResultSpent()?.rows).toBe(MAX_RESOLVE_NOTICES);
+			raise(MAX_RESOLVE_NOTICES);
+			expect(currentResultSpent()?.rows).toBe(MAX_RESOLVE_NOTICES + 1);
+			raise(MAX_RESOLVE_NOTICES + 1);
+			expect(currentResultSpent()?.rows).toBe(MAX_RESOLVE_NOTICES + 1);
+			expect(notices.at(-1)?.suppressed).toBe(2);
+		});
+	});
+
+	test('the alert identity is the FULL value, never the cut one (review 2 #3)', () => {
+		const notices: Notice[] = [];
+		const prefix = 'P'.repeat(MAX_NOTICE_VALUE_CHARS);
+		raiseNonUniqueMatch(notices as never, 'big', 'label', {
+			value: `${prefix}a`,
+			matches: 2,
+			kept: 1,
+		});
+		raiseNonUniqueMatch(notices as never, 'big', 'label', {
+			value: `${prefix}b`,
+			matches: 2,
+			kept: 2,
+		});
+		// Both are shown cut to the same text, and both are reported.
+		expect(notices.map((n) => n.kept_section_id)).toEqual([1, 2]);
+		expect(new Set(notices.map((n) => n.value)).size).toBe(1);
+	});
+
+	test("with the database's equality key, spellings of ONE group are one alert; another key is another (review 2 #4)", () => {
+		const notices: Notice[] = [];
+		raiseNonUniqueMatch(
+			notices as never,
+			'big',
+			'label',
+			{ value: 'abc', matches: 3, kept: 7 },
+			'k1',
+		);
+		raiseNonUniqueMatch(
+			notices as never,
+			'big',
+			'label',
+			{ value: 'ÁBC', matches: 4, kept: 7 },
+			'k1',
+		);
+		raiseNonUniqueMatch(
+			notices as never,
+			'big',
+			'label',
+			{ value: 'abc', matches: 2, kept: 9 },
+			'k2',
+		);
+		expect(notices.map((n) => [n.value, n.matches, n.kept_section_id])).toEqual([
+			['abc', 4, 7],
+			['abc', 2, 9],
+		]);
 	});
 
 	test('a UNIQUE (single-column) target resolves existing ids with NO tally and NO notice (review #7)', async () => {

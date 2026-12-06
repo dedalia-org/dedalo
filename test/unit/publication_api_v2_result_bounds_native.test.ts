@@ -188,7 +188,16 @@ if (['F', 'A', 'R', 'S', 'D', 'N'].includes(leg)) {
     // A UNIQUE (term, lang) index: each language row may carry the term for ANOTHER record.
     const compositeNotices = [];
     const composite = await served(() => resolveRelations(db, [{ section_id: 1, rel: ['x', 'y'] }], JSON.stringify({ rel: '${NON_UNIQUE_LANG}.term' }), compositeNotices));
+    // One collation group met by TWO statements (two cells), spelled differently: ONE alert.
+    const spellingNotices = [];
+    await served(() => resolveRelations(db, [{ section_id: 1, rel: ['abc'] }, { section_id: 2, rel: ['ÁBC'] }], JSON.stringify({ rel: '${NON_UNIQUE}.term' }), spellingNotices));
+    // A numeric column has no collation weight: it keys on its value, and still alerts.
+    const yearNotices = [];
+    const years = await served(() => resolveRelations(db, [{ section_id: 1, rel: [1984] }], JSON.stringify({ rel: '${NON_UNIQUE_LANG}.year' }), yearNotices));
     out = {
+      spellingNotices: spellingNotices.map(n => [n.matches, n.kept_section_id]),
+      years: years[0].rel.map(row => [row.section_id, row.lang]),
+      yearNotices: yearNotices.map(n => [n.value, n.matches, n.kept_section_id]),
       resolved: rows[0].rel.map(row => [row.section_id, row.lang, row.term]),
       notices,
       warnings,
@@ -390,7 +399,7 @@ beforeAll(async () => {
 	// A UNIQUE (term, lang) index is NOT a record key (review #3): `x` names record 50 in
 	// English and record 60 in Spanish.
 	await pool.unsafe(
-		`CREATE TABLE \`${NON_UNIQUE_LANG}\` (section_id INT NOT NULL, lang VARCHAR(16) NOT NULL, term VARCHAR(64), PRIMARY KEY (section_id, lang), UNIQUE KEY term_lang (term, lang)) DEFAULT CHARSET=utf8mb4`,
+		`CREATE TABLE \`${NON_UNIQUE_LANG}\` (section_id INT NOT NULL, lang VARCHAR(16) NOT NULL, term VARCHAR(64), year INT NOT NULL DEFAULT 1984, PRIMARY KEY (section_id, lang), UNIQUE KEY term_lang (term, lang)) DEFAULT CHARSET=utf8mb4`,
 		[],
 	);
 	for (const [id, lang, term] of [
@@ -398,7 +407,10 @@ beforeAll(async () => {
 		[50, 'lg-eng', 'x'],
 		[55, 'lg-eng', 'y'],
 	] as const)
-		await pool.unsafe(`INSERT INTO \`${NON_UNIQUE_LANG}\` VALUES (?, ?, ?)`, [id, lang, term]);
+		await pool.unsafe(
+			`INSERT INTO \`${NON_UNIQUE_LANG}\` (section_id, lang, term) VALUES (?, ?, ?)`,
+			[id, lang, term],
+		);
 }, 120_000);
 
 afterAll(async () => {
@@ -524,6 +536,9 @@ describe("Publication API v2: every call shape's probe measures its own read (W7
 			pairs: Pair[];
 			composite: [number, string, string][];
 			compositeNotices: { value: unknown; matches: number; kept_section_id: number }[];
+			spellingNotices: [number, number][];
+			years: [number, string][];
+			yearNotices: [unknown, number, number][];
 		};
 		// dup → 11 (of 3, 7, 11), both its languages; solo → 5; a → 20 (its `b` row is NOT
 		// a's answer); b → 30 (of 20, 30); abc → 43 `ábc` (of 40-43, one value under the
@@ -558,7 +573,13 @@ describe("Publication API v2: every call shape's probe measures its own read (W7
 			['x', 2, 60],
 		]);
 		// The alert is logged too: table, column, value and match count, one line per value.
-		expect(result.warnings).toHaveLength(4);
+		// `abc` and `ÁBC` in two statements: one group, one alert (review 2 #4).
+		expect(result.spellingNotices).toEqual([[4, 43]]);
+		// An INT target (no collation weight): 1984 on all three records → 60, alerted.
+		expect(result.years).toEqual([[60, 'lg-spa']]);
+		expect(result.yearNotices).toEqual([[1984, 3, 60]]);
+		// 3 (first call) + 1 (composite) + 1 (spellings) + 1 (year).
+		expect(result.warnings).toHaveLength(6);
 		for (const [value, matches] of [
 			['dup', 3],
 			['b', 2],

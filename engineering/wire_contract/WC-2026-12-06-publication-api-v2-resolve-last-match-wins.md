@@ -89,3 +89,22 @@ old `400` text.
   lang-composite key restored (package + root), always-tally, nested sink `[]`, ids bound as
   numbers (both coercion sites), first-wins (package + root), the JS byte filter restored (root:
   the `ábc` row lost), `lang DESC` order, no notice, no LIMIT.
+
+## Addendum 2026-12-06 — review 2 of 4f3b978f96 (S3 only)
+
+- **OpenAPI:** `ResolveNotice` is a `oneOf` with a `discriminator` on `code`, matching the TS
+  union — `NonUniqueMatchNotice` (requires code, table, column, value, matches,
+  kept_section_id, message) and `NoticesSuppressed` (requires code, suppressed, message).
+- **Alert identity uses the tally's equality (#4).** The tally also selects
+  `MD5(WEIGHT_STRING(<c>)) AS match_key` (the group's collation weight). That key, not the bytes
+  of the spelling, deduplicates alerts across statements. A column with no weight (NULL, a
+  non-string type) keys on its FULL value, never the 200-character cut (#3). Wire shape
+  unchanged.
+- **Gates:** package — suppressed entry charged exactly once (50 → 51 → 51 rows, #2); two
+  300-character values sharing the cut are two alerts (#3); one equality key with two spellings
+  makes one alert with the merged count, another key makes another (#4). Root leg N — `abc` and
+  `ÁBC` in two cells make one alert (4 matches, 43); an INT target (`year`) is tallied and
+  alerted (1984 → 60).
+- **Mutants red (package):** summary uncharged, identity on the cut value, identity on the
+  bytes. Root does NOT discriminate the bytes mutant: MariaDB returns the same representative
+  spelling for a group in every statement, so it checks the result only.

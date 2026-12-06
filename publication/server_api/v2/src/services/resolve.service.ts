@@ -598,19 +598,29 @@ async function fetchLastMatches(
   const placeholders = params.map(() => '?').join(',');
   const match = `\`${matchColumn}\``;
   const key = `\`${COLUMNS.SECTION_ID}\``;
+  // `match_key` names the GROUP, not a spelling (review 2 #4): the digest of the value's
+  // collation weight, so `abc` met in one statement and `ABC` in another are ONE alert, under
+  // the same equality that grouped them here. A non-string column has no weight (NULL) and
+  // keys on its value.
   // 'bounded': one aggregate row per distinct bound id (≤ MAX_RESOLVE_ROWS) — listed, with
   // its reason, in tests/read-declaration-census.test.ts.
   const tallies = (await dbExecute<DbRow[]>(
     db,
-    `SELECT ${match} AS match_value, COUNT(DISTINCT ${key}) AS matches, MAX(${key}) AS kept_section_id FROM \`${table}\` WHERE ${match} IN (${placeholders}) GROUP BY ${match}`,
+    `SELECT ${match} AS match_value, MD5(WEIGHT_STRING(${match})) AS match_key, COUNT(DISTINCT ${key}) AS matches, MAX(${key}) AS kept_section_id FROM \`${table}\` WHERE ${match} IN (${placeholders}) GROUP BY ${match}`,
     params,
     'bounded',
-  )) as { match_value: string | number; matches: number | bigint; kept_section_id: number | bigint }[];
+  )) as {
+    match_value: string | number;
+    match_key: string | null;
+    matches: number | bigint;
+    kept_section_id: number | bigint;
+  }[];
 
   for (const tally of tallies) {
     const matches = Number(tally.matches);
     if (matches > 1) {
-      raiseNonUniqueMatch(notices, table, matchColumn, tally.match_value, matches, Number(tally.kept_section_id));
+      const alert = { value: tally.match_value, matches, kept: Number(tally.kept_section_id) };
+      raiseNonUniqueMatch(notices, table, matchColumn, alert, tally.match_key ?? undefined);
     }
   }
   if (tallies.length === 0) return [];
@@ -630,7 +640,11 @@ async function fetchLastMatches(
 
 /**
  * One `resolve.non_unique_match` alert, BOUNDED per response (review S2-1): deduplicated on
- * (table, column, value) — a repeat only merges its count, never a second entry or log line;
+ * (table, column, value) — a repeat only merges its count, never a second entry or log line.
+ * "Value" is the GROUP the database matched: `equalityKey` (the tally's collation-weight
+ * digest) when given, so spellings equal under the column's collation are one alert (review 2
+ * #4); otherwise the FULL value — never the cut one, or two long values sharing a prefix would
+ * merge (review 2 #3);
  * the value cut at MAX_NOTICE_VALUE_CHARS in notice and log; each new entry charged to the
  * request's result budget like a row; past MAX_RESOLVE_NOTICES distinct alerts the rest are
  * counted in ONE `resolve.notices_suppressed` entry with ONE log line. So a response carries,
@@ -641,11 +655,12 @@ export function raiseNonUniqueMatch(
   notices: ResolveNotice[],
   table: string,
   column: string,
-  value: string | number,
-  matches: number,
-  kept: number,
+  alert: { value: string | number; matches: number; kept: number },
+  equalityKey?: string,
 ): void {
-  const identity = `${table}\u0000${column}\u0000${String(value)}`;
+  const { value, matches, kept } = alert;
+  const group = equalityKey === undefined ? `v:${String(value)}` : `k:${equalityKey}`;
+  const identity = `${table}\u0000${column}\u0000${group}`;
   const known = (notices as Keyed<ResolveNotice>[]).find(notice => notice[ALERT_KEY] === identity) as
     | Keyed<NonUniqueMatchNotice>
     | undefined;
