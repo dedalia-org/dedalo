@@ -25,3 +25,20 @@ untouched; re-judge under the row lock), `test/unit/ontology_order_mirror_addres
 E (non-developer mirrors nothing) and F (waits on the projection lock),
 `tool_lossless_writeback_tripwire` (repair cell re-pointed; RAW 1 → 0, BYPASS 19 → 18).
 Mutants red: repair-rejudge, repair-raw, mirror-dev, mirror-lock.
+
+## Addendum 2026-12-06 — partial commit is REPORTED; the door is gated (review fold)
+
+repair_tlds is no longer one statement, so it is no longer all-or-nothing: each record commits
+alone. `repairOntologyTldRecords` now returns `{repaired, failed: [{section_id, reason}]}` and
+WALKS PAST a failed record (the next run finishes the job). The tool reports per tld
+`<tld>: rewrote ontology7 on N record(s); FAILED on section_id X[, Y]`, adds N to the summary,
+and a batch with failures is refused as `Repair finished with errors — N record(s) rewritten
+and committed` (errors `<tld>: ontology7 repair failed at section_id X`). A failing CENSUS
+(nothing written) reads `<tld>: repair FAILED (nothing rewritten)`.
+
+save_order door gate (ontology_order_mirror_address_native G, a real `zzomd0` thesaurus
+situation): a non-developer global admin is refused at the door (an ontology section is
+developer-only — E's in-mirror check is the backstop); a developer's reorder mirrors; while a
+re-derive holds the projection lock the door's record writes are NOT committed (one
+transaction). Gate for the partial commit: ontology_tld_native §5b "a failure part-way".
+Mutants red: mirror-post-commit, repair-stop-on-failure.

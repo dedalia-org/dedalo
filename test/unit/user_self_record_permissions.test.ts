@@ -407,6 +407,38 @@ describe('get_widget_data serves your OWN statistics to tool_user_admin (end to 
 		expect(items[0]?.widget).toBe('user_activity');
 	});
 
+	test('own record THROUGH DISPATCH: served — the record-scope door check sees the own-account admission', async () => {
+		// The handler-direct leg above skips dispatch's scoped-door check (RCD-38
+		// slice 1): an own-account branch that neither consulted the predicate nor
+		// admitted the record was refused internal.invariant (W12 crawl,
+		// tool_user_admin). Driven through dispatchRqo with a real session.
+		const token = createSession(user.userId, 'zzoa_reader', user.isGlobalAdmin);
+		const session = getSession(token);
+		const result = await dispatchRqo(
+			{
+				action: 'get_widget_data',
+				dd_api: 'dd_component_info',
+				source: { tipo: 'dd1537', section_tipo: USERS, section_id: OWN, mode: 'edit' },
+				options: { widget_name: 'user_activity' },
+			} as never,
+			{
+				requestId: 'self-widget-dispatch',
+				clientIp: '127.0.0.1',
+				session,
+				csrfCandidate: session?.csrfToken ?? null,
+				principal: user,
+			} as never,
+		);
+		const body = result.body as {
+			ok?: boolean;
+			error?: { code?: string };
+			data?: { widget?: string }[];
+		};
+		expect(body.error?.code).toBeUndefined();
+		expect(result.status).toBe(200);
+		expect(body.data?.[0]?.widget).toBe('user_activity');
+	});
+
 	test("ANOTHER user's statistics stay refused", async () => {
 		const result = await widget(OA_GRANTED_ADMIN_ID);
 		expect(result.status).toBe(0);

@@ -126,7 +126,7 @@ describe('get_section_terms — the fixture confers exactly what it claims', () 
 	test('test3 draws its term from test52 alone; personas differ only on the grant under test', async () => {
 		expect(await getTermTipos(TG_SECTION, null)).toEqual([TG_TERM_COMPONENT]);
 		for (const persona of [control, termDenied, sectionDenied]) {
-			expect(persona.isGlobalAdmin).toBe(false);
+			expect(persona).toMatchObject({ isGlobalAdmin: false });
 		}
 		expect(await getPermissions(control, TG_SECTION, TG_SECTION)).toBe(1);
 		expect(await getPermissions(control, TG_SECTION, TG_TERM_COMPONENT)).toBe(1);

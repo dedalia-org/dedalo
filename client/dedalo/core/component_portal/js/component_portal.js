@@ -3322,6 +3322,18 @@ component_portal.prototype.edit_record_handler = async function(options) {
 			}
 			return
 		}
+	// withheld RECORD (RCX-274): its section is readable, but the server sent
+	// its locator existence only (outside the viewer's record scope) — the
+	// same backstop, keyed on the entry's own marker.
+		const entries = Array.isArray(self.data?.entries) ? self.data.entries : []
+		const withheld = entries.some(el => el?.existence_only===true
+			&& el.section_tipo===section_tipo && String(el.section_id)===String(section_id))
+		if (withheld) {
+			if(SHOW_DEBUG===true) {
+				console.warn(')) edit_record_handler: target record withheld:', section_tipo, section_id);
+			}
+			return
+		}
 
 	// engine_request_config. Get current section engine
 	// Determine which API engine owns this section_tipo by matching against the

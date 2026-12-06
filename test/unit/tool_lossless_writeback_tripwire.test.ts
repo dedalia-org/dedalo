@@ -1598,12 +1598,12 @@ else {
 				},
 			},
 		},
-		'tools/tool_ontology_parser/server/tool_ontology_parser.ts :: toolOntologyParserRepairTlds': {
+		'tools/tool_ontology_parser/server/tool_ontology_parser.ts :: repairOneTld': {
 			doors: {
 				repairOntologyTldRecords: {
 					verdict: 'derived-state',
 					reason:
-						'repair_tlds (developer-only, operator-explicit): rewrites a node record’s `ontology7` to the tld its SECTION requires (requiredOntologyTld — ONT-TLD derives the tld from the section, which is why the edit form renders it read-only). Scope: only rows that ARE nodes (a `string` object carrying a component besides ontology7) and whose declared tld differs; contentless shells are left alone. Each record is re-judged under its row lock and saved through saveComponentData (RCX-261: Time Machine row naming the developer, stamps, obligations, the tld projection lock). The value written is derived from the section tipo, never a transform of the value it replaces.',
+						'repair_tlds (developer-only, operator-explicit): rewrites a node record’s `ontology7` to the tld its SECTION requires (requiredOntologyTld — ONT-TLD derives the tld from the section, which is why the edit form renders it read-only). Scope: only rows that ARE nodes (a `string` object carrying a component besides ontology7) and whose declared tld differs; contentless shells are left alone. Each record is re-judged under its row lock and saved through saveComponentData (RCX-261: Time Machine row naming the developer, stamps, obligations, the tld projection lock). The value written is derived from the section tipo, never a transform of the value it replaces. Called per tld by repairOneTld (the handler toolOntologyParserRepairTlds loops the selection): records are committed one by one, a failed record is reported by id and does not undo the others.',
 				},
 			},
 		},
@@ -2362,7 +2362,7 @@ else {
 				expect(CLOSURE.psqlSeeds, `${key} is not a derived psql seed`).toContain(key);
 			}
 			const repairCells = SERVER_CELLS.get(
-				'tools/tool_ontology_parser/server/tool_ontology_parser.ts :: toolOntologyParserRepairTlds',
+				'tools/tool_ontology_parser/server/tool_ontology_parser.ts :: repairOneTld',
 			);
 			expect(repairCells?.get('repairOntologyTldRecords')).toBe(1);
 			expect(repairCells?.has('normalizeOntologyTld')).toBe(false);

@@ -220,7 +220,7 @@ describe.if(DB_READY)('start: a section deep link is record-scope gated', () => 
 
 	test('the persona is a non-admin holding the section', async () => {
 		const principal = await resolvePrincipal(USER_ID);
-		expect(principal.isGlobalAdmin).toBe(false);
+		expect(principal).toMatchObject({ isGlobalAdmin: false });
 	});
 
 	test('an out-of-project record → 403 perm.denied + environment, nothing about the record', async () => {

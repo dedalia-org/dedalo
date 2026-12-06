@@ -28,3 +28,18 @@ authored TM row + modified stamp, run_fix author), `test/unit/ws_a_write_path.te
 (moved onto the real test6813/test6836/test6896 pair, history-known orphans),
 `write_obligations_tripwire` (B4 removal law + stripSlotOrphans), `tree_cycle_race_native`.
 Mutants red: orphan-law, lock-rejudge, chokepoint, tm-row, runfix-actor.
+
+## Addendum 2026-12-06 — review fold
+
+- **Budget per ROW.** The scan's per-row work is no longer in-memory (a history read per
+  row/main, and in fix mode a locked fix transaction), so the table/total budget is checked
+  before EACH ROW as well as before each batch (`examineBatch` / `budgetCut`): a cut closes the
+  table `budget_exhausted` with `last_id` = the last row examined.
+- **The locking SELECT reads the columns** (`lockedRowColumns`): the re-judge sees exactly the
+  row it holds; the clone table is refused by `assertMatrixTable` before any lock.
+- Gates added: a RACED lock (a writer restores the item before COMMIT, the waiting fix keeps the
+  frame), run_fix end to end (principal → actor → scan → fix over a private allowlisted clone:
+  `orphans_fixed`, "Orphans removed: N", the TM row's user_id = the principal's), the per-row
+  budget cut, an emptied slot is removed; `dataframe_control_scan_native` re-based on the law
+  (history seeded; the frame-first case); ws_a S2-06 mints its test6813 host and sweeps it.
+  Mutants red: lock-read-outside, budget-per-row, runfix-constant-actor, fixed-count.

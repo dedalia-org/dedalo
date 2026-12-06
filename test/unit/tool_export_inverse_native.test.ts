@@ -752,7 +752,16 @@ describe.if(DB_READY)('tool_export exports component_inverse (callers)', () => {
 				const editEntries = ((edit[0]?.entries ?? []) as Record<string, unknown>[]).map(
 					({ paginated_key: _key, ...entry }) => entry,
 				);
-				expect(editEntries).toEqual(expected);
+				// The edit view marks the OTHER project's child withheld (existence only,
+				// WC-2026-12-06-relation-children-content-scope); the raw export never
+				// carries the marker — it exports locators, not a reading.
+				if (model === 'component_relation_children') {
+					const marked = editEntries
+						.filter((entry) => entry.existence_only === true)
+						.map((entry) => entry.section_id);
+					expect(marked).toEqual([6]);
+				}
+				expect(editEntries.map(({ existence_only: _marker, ...entry }) => entry)).toEqual(expected);
 			});
 		}
 	});

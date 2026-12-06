@@ -20,3 +20,20 @@
 root, children in project / out of project / in the unreadable section, both doors (direct
 get_data, section edit read). Mutants red: children-door-getdata, children-door-resolver,
 children-records.
+
+## Addendum 2026-12-06 — the CLIENT half (review fold, S2)
+
+A withheld child in a section the viewer CAN read had no client marker: its section's sqo item
+is not `existence_only`, so the client drew a cell-less row with an open-record pencil whose
+read is refused. Now the RECORD carries its own marker:
+
+| Where | After |
+|---|---|
+| server — the portal item's `entries` (relation_core.ts `markedExistenceEntries`, both doors) | a locator whose RECORD is withheld (`existenceOnlyRecords`) carries `existence_only: true` on itself; the expansion loop keeps the unmarked page. A whole unreadable SECTION keeps the sqo marker (D9) — its entries are marked too, being withheld records |
+| client — `render_edit_component_portal.js` `unreadable_target(self, tipo, locator)`, `render_target_existence(…, locator)`, `has_unreadable_target` (reads `self.data.entries`), `render_column_id`; `view_line_edit_portal.js` `render_column_id`; `component_portal.js` `edit_record_handler` | a marked locator renders the existence cell (section label + section_id) and NO opener, exactly as a marked section; `edit_record_handler` refuses it as a backstop. Readable siblings unchanged |
+
+Gates: `scope_records_native` §B — the marked entries are exactly the withheld records at both
+doors, and the node sqo marks the unreadable section only (root: neither);
+`client/dedalo/test/client/js/test_portal_target_access.js` "a withheld RECORD (locator marker,
+readable section)" — existence cell, no opener in both views, the existence column, the handler
+backstop. Mutants red: entry-marker (server), client-pencil.

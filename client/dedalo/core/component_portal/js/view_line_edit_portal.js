@@ -405,6 +405,7 @@ const rebuild_columns_map = async function(self) {
 * @param {Object} options.caller - The `component_portal` instance (`self`).
 * @param {string} options.section_id - The section_id of the linked target record.
 * @param {string} options.section_tipo - The section_tipo of the linked target record.
+* @param {Object} [options.locator] - The row locator (`existence_only` = a withheld record: no opener).
 * @returns {DocumentFragment} Fragment containing the button_edit and, conditionally,
 *   the ontology-tree button.
 */
@@ -421,7 +422,8 @@ view_line_edit_portal.render_column_id = function(options) {
 	// the user cannot read: the record window's read would be refused and so
 	// would the portal's refresh on return. The ontology tree button below is
 	// not a record opener and keeps its own rule.
-		const open_allowed = can_open_target(self, section_tipo)
+		// a withheld RECORD (its locator's existence_only marker, RCX-274): no opener
+		const open_allowed = can_open_target(self, section_tipo) && options.locator?.existence_only!==true
 
 	// edit icon title, also the icon-only button's accessible name (axe button-name)
 		const pen_title = SHOW_DEBUG
@@ -469,7 +471,7 @@ view_line_edit_portal.render_column_id = function(options) {
 	// it identifies itself by the section's name + section_id
 	// (render_target_existence; null = any other row, unchanged)
 		if (!open_allowed) {
-			const existence = render_target_existence(self, section_tipo, section_id)
+			const existence = render_target_existence(self, section_tipo, section_id, options.locator)
 			if (existence) {
 				fragment.appendChild(existence)
 			}

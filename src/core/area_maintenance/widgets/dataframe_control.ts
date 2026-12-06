@@ -236,6 +236,57 @@ async function readBatch(
 	}
 }
 
+/** When the table's walk started, when the scan did, and the budgets that bound both. */
+interface ScanClock {
+	tableStart: number;
+	scanStart: number;
+	budgets: DataframeScanBudgets;
+}
+
+/** The budget verdict NOW: why the table stops (rows after `lastId` unexamined), or null. */
+function budgetCut(clock: ScanClock, batches: number, lastId: number): string | null {
+	const tableElapsed = Date.now() - clock.tableStart;
+	const totalElapsed = Date.now() - clock.scanStart;
+	if (tableElapsed <= clock.budgets.tableMs && totalElapsed <= clock.budgets.totalMs) return null;
+	return (
+		`stopped after ${batches} batches / ${tableElapsed}ms ` +
+		`(per-table budget ${clock.budgets.tableMs}ms, total ${clock.budgets.totalMs}ms): ` +
+		`rows with id > ${lastId} were NOT examined`
+	);
+}
+
+/** What examineRow needs of the table being walked. */
+interface TableWalk {
+	tableColumns: readonly string[];
+	table: string;
+	report: ScanReport;
+	actor: number | null;
+}
+
+/**
+ * One batch, row by row, the budget checked before EACH ROW (review fold): a
+ * row's history read and, in fix mode, its locked fix transaction are real
+ * work — a batch of them must not run past the budget. Advances `cursor`
+ * (lastId = the last row examined); returns the cut reason, or null.
+ */
+async function examineBatch(
+	rows: readonly Record<string, unknown>[],
+	cursor: { lastId: number; rowsScanned: number },
+	clock: ScanClock,
+	batches: number,
+	walk: TableWalk,
+): Promise<string | null> {
+	for (const row of rows) {
+		const cut = budgetCut(clock, batches, cursor.lastId);
+		if (cut !== null) return cut;
+		cursor.rowsScanned++;
+		cursor.lastId = Number(row.id);
+		walk.report.scanned++;
+		await examineRow(row, walk.tableColumns, walk.table, walk.report, walk.actor);
+	}
+	return null;
+}
+
 /** The failure's registered code or SQLSTATE — never its message. */
 function failureCode(error: unknown): string {
 	if (isDedaloError(error)) return error.code;
@@ -324,20 +375,19 @@ export async function dataframeControlScan(
 		let status: TableCoverage['status'] = 'complete';
 		let reason: string | undefined;
 
+		const clock: ScanClock = { tableStart, scanStart, budgets };
 		for (;;) {
 			// Budgets are checked BEFORE issuing the next batch, so the cursor
 			// recorded below is exactly the last id we actually examined.
-			const tableElapsed = Date.now() - tableStart;
-			const totalElapsed = Date.now() - scanStart;
-			if (tableElapsed > budgets.tableMs || totalElapsed > budgets.totalMs) {
+			const cut = budgetCut(clock, batches, lastId);
+			if (cut !== null) {
 				status = 'budget_exhausted';
-				reason =
-					`stopped after ${batches} batches / ${tableElapsed}ms ` +
-					`(per-table budget ${budgets.tableMs}ms, total ${budgets.totalMs}ms): ` +
-					`rows with id > ${lastId} were NOT examined`;
+				reason = cut;
 				report.errors.push(`${table} | ${reason}`);
 				break;
 			}
+			const tableElapsed = Date.now() - tableStart;
+			const totalElapsed = Date.now() - scanStart;
 
 			// A cut or failed batch must NOT abort the whole scan: every later
 			// table would silently go unexamined and the caller would get no
@@ -361,11 +411,20 @@ export async function dataframeControlScan(
 			batches++;
 			if (rows.length === 0) break;
 
-			for (const row of rows) {
-				rowsScanned++;
-				lastId = Number(row.id);
-				report.scanned++;
-				await examineRow(row, tableColumns, table, report, fix ? actor : null);
+			const cursor = { lastId, rowsScanned };
+			const rowCut = await examineBatch(rows, cursor, clock, batches, {
+				tableColumns,
+				table,
+				report,
+				actor: fix ? actor : null,
+			});
+			lastId = cursor.lastId;
+			rowsScanned = cursor.rowsScanned;
+			if (rowCut !== null) {
+				status = 'budget_exhausted';
+				reason = rowCut;
+				report.errors.push(`${table} | ${reason}`);
+				break;
 			}
 		}
 

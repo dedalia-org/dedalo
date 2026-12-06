@@ -40,6 +40,7 @@ import { DedaloError } from '../../errors/dedalo_error.ts';
 import { getNode, tipoInSectionContainment } from '../../ontology/resolver.ts';
 import { currentDataLang } from '../../resolve/request_lang.ts';
 import { getRecordComponentPermission, isActorsOwnUserRecord } from '../../security/permissions.ts';
+import { admitRecords, noteScopeConsulted } from '../../security/scope_ledger.ts';
 import { authorizeRecordAccess, parseRecordId } from '../../security/write_door.ts';
 import type { ActionHandler } from '../handler_context.ts';
 import { requirePrincipal } from '../handler_context.ts';
@@ -125,6 +126,11 @@ async function ownUserRecordGrant(
 	if ((await getRecordComponentPermission(principal, sectionTipo, tipo, sectionId)) < 1) {
 		throw new DedaloError('perm.denied', { coordinates: { section_tipo: sectionTipo, tipo } });
 	}
+	// The actor's own account is scoped by IDENTITY, not by the projects filter
+	// (read_facade's own-account branch): record it on the request's scope
+	// ledger, or dispatch refuses this scoped door's answer (internal.invariant).
+	noteScopeConsulted();
+	admitRecords(sectionTipo, [sectionId]);
 	return { componentTipo: tipo, sectionTipo, sectionId };
 }
 

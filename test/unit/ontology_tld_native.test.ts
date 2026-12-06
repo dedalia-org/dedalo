@@ -34,7 +34,7 @@ import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invali
 import { normalizeOntologyTld } from '../../src/core/ontology/data_io_import.ts';
 import { inspectOntology, rebuildOntology } from '../../src/core/ontology/ontology_state.ts';
 import { requiredOntologyTld } from '../../src/core/ontology/tld.ts';
-import { repairOntologyTldRecords } from '../../src/core/ontology/tld_repair.ts';
+import { type RepairSave, repairOntologyTldRecords } from '../../src/core/ontology/tld_repair.ts';
 import { buildStructureContext } from '../../src/core/resolve/structure_context.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import {
@@ -444,14 +444,40 @@ describe('repair_tlds — each misfiled node through the save door (RCX-261)', (
 		});
 		await seedRaw(2, null); // a contentless shell: left for a human
 
-		expect(await repairOntologyTldRecords(SECTION, DEVELOPER)).toBe(1);
+		expect(await repairOntologyTldRecords(SECTION, DEVELOPER)).toEqual({ repaired: 1, failed: [] });
 		expect(await readString(1)).toMatchObject({ ontology7: [{ lang: 'lg-nolan', value: TLD }] });
 		const history = await tmRows(1);
 		expect(history.length).toBeGreaterThan(0);
 		expect(Number(history.at(-1)?.user_id)).toBe(USER_ID);
 		expect(JSON.stringify(history.at(-1)?.data)).toContain(`"value":"${TLD}"`);
 		expect(await readString(2)).toBeNull();
-		expect(await repairOntologyTldRecords(SECTION, DEVELOPER)).toBe(0);
+		expect(await repairOntologyTldRecords(SECTION, DEVELOPER)).toEqual({ repaired: 0, failed: [] });
+	});
+
+	test('a failure part-way: earlier records stay committed and are COUNTED, the walk goes on, the failure is named', async () => {
+		for (const id of [1, 2, 3]) {
+			await seedRaw(id, {
+				ontology7: [storedTldItem(OTHER_TLD)],
+				ontology5: [{ id: 1, lang: 'lg-eng', value: `Node ${id}` }],
+			});
+		}
+		const { saveComponentData } = await import('../../src/core/section/record/save_component.ts');
+		// record 2's save is refused by the door (the seam: the real door for every other record)
+		const save: RepairSave = async (args) =>
+			Number(args.sectionId) === 2
+				? { ok: false, message: 'forced refusal' }
+				: saveComponentData(args);
+		const outcome = await repairOntologyTldRecords(SECTION, DEVELOPER, save);
+		expect(outcome.repaired).toBe(2);
+		expect(outcome.failed).toHaveLength(1);
+		expect(outcome.failed[0]?.section_id).toBe(2);
+		expect(outcome.failed[0]?.reason).toBe('record.save_failed');
+		expect(await readString(1)).toMatchObject({ ontology7: [{ value: TLD }] });
+		expect(await readString(2)).toMatchObject({ ontology7: [{ value: OTHER_TLD }] }); // rolled back alone
+		expect(await readString(3)).toMatchObject({ ontology7: [{ value: TLD }] }); // walked past the failure
+		expect(await tmRows(2)).toHaveLength(0);
+		// the next run finishes the job
+		expect(await repairOntologyTldRecords(SECTION, DEVELOPER)).toEqual({ repaired: 1, failed: [] });
 	});
 
 	test('re-judged under the row lock: a node emptied to a shell meanwhile is left alone', async () => {
@@ -487,7 +513,7 @@ describe('repair_tlds — each misfiled node through the save door (RCX-261)', (
 		await Bun.sleep(200);
 		release();
 		await writer;
-		expect(await repair).toBe(0);
+		expect(await repair).toEqual({ repaired: 0, failed: [] });
 		expect(await readString(1)).toEqual({ ontology7: [storedTldItem(OTHER_TLD)] });
 		expect(await tmRows(1)).toHaveLength(0);
 	});

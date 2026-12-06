@@ -194,7 +194,7 @@ describe('get_indexation_grid — the situation', () => {
 
 	test('personas differ only on the grant under test', async () => {
 		for (const persona of [control, sectionDenied, textDenied]) {
-			expect(persona.isGlobalAdmin).toBe(false);
+			expect(persona).toMatchObject({ isGlobalAdmin: false });
 			expect(await getPermissions(persona, TG_TOP_SECTION, TG_TOP_SECTION)).toBe(1);
 			expect(await getPermissions(persona, GRID_TERM.section_tipo, GRID_TERM.section_tipo)).toBe(1);
 		}
@@ -376,7 +376,7 @@ describe('get_indexation_grid — (e) the indexing record OWN record scope', () 
 		}
 		// the personas differ only on the project
 		expect(await getPermissions(wide, TG_SECTION, TG_TEXT_AREA)).toBe(1);
-		expect(wide.isGlobalAdmin).toBe(false);
+		expect(wide).toMatchObject({ isGlobalAdmin: false });
 	});
 
 	test('control (one project): the out-of-project row is withheld + counted, its group in scope', async () => {

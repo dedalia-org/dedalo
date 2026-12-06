@@ -21,6 +21,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { listRegisteredActions } from '../../src/core/api/dispatch.ts';
 import { RECORD_SCOPE_POSTURE } from '../../src/core/security/record_scope_doors.ts';
+import { stripComments } from '../helpers/strip_comments.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
 
@@ -57,10 +58,19 @@ const SCOPED_DOOR_GATES: Readonly<Record<string, readonly string[]>> = {
 };
 
 /**
- * A gate drives a non-admin principal: a persona built non-admin, or a resolved
- * principal the gate ASSERTS is not a global admin (a bare resolve proves nothing).
+ * A gate drives a non-admin principal — a CONSTRUCT in its code, comments
+ * stripped (review fold: the bare word "persona" in a header comment passed):
+ * a principal literal built non-admin (`isGlobalAdmin: false`), the persona
+ * fixture's identity builder (`profileIdentities(`), or a resolved principal
+ * the gate ASSERTS is not a global admin (`toMatchObject({ isGlobalAdmin: false })`,
+ * the same literal) — a bare resolve proves nothing.
  */
-const NON_ADMIN = /isGlobalAdmin: false|isGlobalAdmin\)\.toBe\(false\)|profileIdentities|persona/;
+const NON_ADMIN = /isGlobalAdmin:\s*false|profileIdentities\(/;
+
+/** The census predicate over a gate's source (code only). */
+function drivesNonAdmin(source: string): boolean {
+	return NON_ADMIN.test(stripComments(source));
+}
 
 const registered = listRegisteredActions().map(({ apiClass, action }) => `${apiClass}:${action}`);
 
@@ -113,10 +123,25 @@ describe('record_scope_doors — the census is total, well-formed and measured',
 				}
 				const source = readFileSync(path, 'utf8');
 				if (!drives.test(source)) problems.push(`${door}: ${gate} never names '${action}'`);
-				if (!NON_ADMIN.test(source)) problems.push(`${door}: ${gate} drives no non-admin`);
+				if (!drivesNonAdmin(source)) problems.push(`${door}: ${gate} drives no non-admin`);
 			}
 		}
 		expect(problems).toEqual([]);
+	});
+
+	test('the non-admin predicate reads CODE, never prose (planted controls)', () => {
+		expect(
+			drivesNonAdmin('// the persona is a non-admin\nconst p = await resolvePrincipal(5);'),
+		).toBe(false);
+		expect(drivesNonAdmin('/* isGlobalAdmin: false */ resolvePrincipal(5);')).toBe(false);
+		expect(drivesNonAdmin("const s = 'persona';")).toBe(false);
+		expect(
+			drivesNonAdmin(
+				'const p = await resolvePrincipal(5);\nexpect(p).toMatchObject({ isGlobalAdmin: false });',
+			),
+		).toBe(true);
+		expect(drivesNonAdmin('const p = { userId: 5, isGlobalAdmin: false };')).toBe(true);
+		expect(drivesNonAdmin('await profileIdentities(fixture);')).toBe(true);
 	});
 
 	test('NO STALE GATE: every gate entry names a door the map classifies scoped', () => {

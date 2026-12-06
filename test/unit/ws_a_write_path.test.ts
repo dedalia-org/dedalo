@@ -66,7 +66,17 @@ async function seedTwoItemRecord(sectionId: number): Promise<void> {
 	});
 }
 
+/** S2-06's minted test6813 hosts (a seed section: never a fixed id) — swept here whatever the leg did. */
+const dfHosts: number[] = [];
+
 afterAll(async () => {
+	for (const hostId of dfHosts) {
+		await cleanScratchRecord('test6813', hostId);
+		await sql.unsafe(
+			`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1 AND data->>'section_id' = $2`,
+			['test6813', String(hostId)],
+		);
+	}
 	await cleanScratchRecord(TEST_SECTION_TIPO, LOST_UPDATE_ID);
 	await cleanScratchRecord(TEST_SECTION_TIPO, RAG_SAVE_ID);
 	await cleanScratchTipo(COUNTER_TIPO);
@@ -298,7 +308,9 @@ const portalItem = (id: number) => ({
 describe('S2-06 — fixDataframeOrphanEntries (per-key, re-read under lock)', () => {
 	test('removes only the signed orphans; sibling keys and edited entries survive', async () => {
 		const { fixDataframeOrphanEntries } = await import('../../src/core/relations/dataframe.ts');
-		await cleanScratchRecord(DF_SECTION, LOST_UPDATE_ID);
+		// a MINTED host on the seed section (the allocator owns test6813's ids — no fixed id)
+		const hostId = await createSectionRecord(DF_SECTION, -1);
+		dfHosts.push(hostId);
 		const orphan = {
 			id_key: 99,
 			type: 'dd490',
@@ -313,25 +325,31 @@ describe('S2-06 — fixDataframeOrphanEntries (per-key, re-read under lock)', ()
 			section_tipo: 'dd1706',
 			from_component_tipo: 'test999',
 		};
-		await createScratchRecord(DF_SECTION, LOST_UPDATE_ID, {
-			relation: {
-				[DF_MAIN]: [portalItem(1)],
-				[DF_SLOT]: [paired, orphan],
-				test999: [siblingKeyEntry],
-			},
-		});
+		await sql.unsafe(
+			`UPDATE "${TEST_TABLE}" SET relation = COALESCE(relation, '{}'::jsonb) || $3::text::jsonb
+			 WHERE section_tipo = $1 AND section_id = $2`,
+			[
+				DF_SECTION,
+				hostId,
+				JSON.stringify({
+					[DF_MAIN]: [portalItem(1)],
+					[DF_SLOT]: [paired, orphan],
+					test999: [siblingKeyEntry],
+				}),
+			],
+		);
 		// THE ORPHAN LAW (RCX-276): an orphan's key names an item the main's
 		// HISTORY knew — items 98 and 99 existed and were deleted.
 		await sql.unsafe(
 			`INSERT INTO matrix_time_machine (section_id, section_tipo, tipo, lang, timestamp, user_id, data)
 			 VALUES ($1, $2, $3, 'lg-nolan', '2026-07-01 10:00:00', -1, $4::text::jsonb)`,
-			[LOST_UPDATE_ID, DF_SECTION, DF_MAIN, JSON.stringify([1, 98, 99].map(portalItem))],
+			[hostId, DF_SECTION, DF_MAIN, JSON.stringify([1, 98, 99].map(portalItem))],
 		);
 
 		// The scan works on rows READ FROM the DB (jsonb-canonical key order) —
 		// mirror that: take the orphan object from a read-back, exactly as
 		// dataframeControlScan hands it over.
-		const seeded = await readMatrixRecord(TEST_TABLE, DF_SECTION, LOST_UPDATE_ID);
+		const seeded = await readMatrixRecord(TEST_TABLE, DF_SECTION, hostId);
 		const seededEntries = (seeded?.columns.relation as Record<string, unknown[]>)[DF_SLOT] as {
 			id_key: number;
 		}[];
@@ -346,7 +364,7 @@ describe('S2-06 — fixDataframeOrphanEntries (per-key, re-read under lock)', ()
 		const removed = await fixDataframeOrphanEntries(
 			TEST_TABLE,
 			DF_SECTION,
-			LOST_UPDATE_ID,
+			hostId,
 			[
 				scannedOrphan,
 				{ ...scannedOrphan, id_key: 98 }, // drifted since the scan → left alone
@@ -355,14 +373,20 @@ describe('S2-06 — fixDataframeOrphanEntries (per-key, re-read under lock)', ()
 		);
 		expect(removed).toBe(1);
 
-		const after = await readMatrixRecord(TEST_TABLE, DF_SECTION, LOST_UPDATE_ID);
+		const after = await readMatrixRecord(TEST_TABLE, DF_SECTION, hostId);
 		const relation = after?.columns.relation as Record<string, unknown[]>;
 		// Orphan gone, paired frame kept.
 		expect(relation[DF_SLOT]?.length).toBe(1);
 		expect((relation[DF_SLOT]?.[0] as { id_key?: number }).id_key).toBe(1);
 		// SIBLING component key untouched (per-key jsonb_set contract).
 		expect(relation.test999).toEqual([siblingKeyEntry]);
-		await cleanScratchRecord(DF_SECTION, LOST_UPDATE_ID);
+		await cleanScratchRecord(DF_SECTION, hostId);
+		const residue = (await sql.unsafe(
+			`SELECT (SELECT count(*) FROM "${TEST_TABLE}" WHERE section_tipo = $1 AND section_id = $2)::int
+			      + (SELECT count(*) FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2)::int AS n`,
+			[DF_SECTION, hostId],
+		)) as { n: number }[];
+		expect(Number(residue[0]?.n)).toBe(0);
 	}, 30000);
 });
 

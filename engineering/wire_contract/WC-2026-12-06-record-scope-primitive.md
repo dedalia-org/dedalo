@@ -49,3 +49,14 @@ component.
 `test/unit/record_scope_doors_tripwire.test.ts` (derived census). Mutants red per leg:
 jobs scope, lock scope, lock component, focus write, activity sections, activity per-user,
 emitter no-op, door no-op.
+
+## Addendum 2026-12-06 — the own-account widget branch (W12 crawl)
+
+`dd_component_info.get_widget_data` on the actor's OWN user record (dd128, the
+tool_user_admin statistics, WC-2026-11-10-own-user-activity-read) is scoped by identity,
+not by the projects filter — like `read.get_data`'s own-account branch it now records the
+admission on the request's scope ledger. Before, it neither consulted the predicate nor
+admitted the record, so dispatch's scoped-door check refused the non-admin's answer
+`internal.invariant` (dev/test only — the ledger is inert in production). Wire unchanged
+for a correct request. Gate: `test/unit/user_self_record_permissions.test.ts` "own record
+THROUGH DISPATCH" (the handler-direct legs skip the door check). Mutant red: admission removed.

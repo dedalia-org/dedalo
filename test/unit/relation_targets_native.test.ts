@@ -434,8 +434,8 @@ describe.if(DB_READY)('dd_core_api::relation_targets', () => {
 	});
 
 	test('the contrast is live (guards every pair below)', async () => {
-		expect(reader.isGlobalAdmin).toBe(false);
-		expect(control.isGlobalAdmin).toBe(false);
+		expect(reader).toMatchObject({ isGlobalAdmin: false });
+		expect(control).toMatchObject({ isGlobalAdmin: false });
 		for (const identity of [reader, control]) {
 			expect(await getPermissions(identity, DOOR_SECTION, DOOR_SECTION)).toBeGreaterThanOrEqual(1);
 			expect(await getPermissions(identity, DOOR_SECTION, DOOR_RELATED)).toBe(1);

@@ -20,6 +20,12 @@
  *      ontology delete and save_order's mirror take them the same way), so a
  *      whole-tld re-derive is ordered against the write.
  *
+ * PER-RECORD COMMIT (review fold): the repair is no longer one statement, so
+ * it is not all-or-nothing. A record whose save fails is REPORTED and the walk
+ * goes on; the caller gets how many records were rewritten (each committed
+ * with its own Time Machine row) AND which ones failed, so a report never says
+ * "failed" over records it already committed.
+ *
  * SCOPE, unchanged from the import's normalization: only rows that ARE nodes (a
  * `string` object carrying a component besides ontology7) and whose declared
  * tld differs. Contentless shells (`tldless` drift) are left for a human.
@@ -46,18 +52,40 @@ const MISFILED_NODE = `section_tipo = $1
 	AND EXISTS (SELECT 1 FROM jsonb_object_keys("string") AS k(key) WHERE k.key <> $3)
 	AND ("string"->$3->0->>'value') IS DISTINCT FROM $2`;
 
-/** Repair every misfiled node record of `sectionTipo`; the number of records rewritten. */
+/** What one section's repair did: records rewritten (committed) and the ones whose save failed. */
+export interface TldRepairOutcome {
+	repaired: number;
+	failed: { section_id: number; reason: string }[];
+}
+
+/** The save door's signature, as the repair calls it (a seam: the gate forces one failure). */
+export type RepairSave = (
+	args: Parameters<typeof import('../section/record/save_component.ts').saveComponentData>[0],
+) => Promise<{ ok: boolean; message?: string }>;
+
+/** Repair every misfiled node record of `sectionTipo` — each committed alone, failures reported, never fatal. */
 export async function repairOntologyTldRecords(
 	sectionTipo: string,
 	principal: Principal,
-): Promise<number> {
+	save?: RepairSave,
+): Promise<TldRepairOutcome> {
+	const outcome: TldRepairOutcome = { repaired: 0, failed: [] };
 	const tld = requiredOntologyTld(sectionTipo);
-	if (tld === null) return 0;
-	let repaired = 0;
+	if (tld === null) return outcome;
 	for (const sectionId of await misfiledNodeIds(sectionTipo, tld)) {
-		if (await repairOne(sectionTipo, sectionId, tld, principal)) repaired++;
+		try {
+			if (await repairOne(sectionTipo, sectionId, tld, principal, save)) outcome.repaired++;
+		} catch (error) {
+			// The CODE only (error_taxonomy A6: no raw exception text into a payload);
+			// the full message goes to the server log.
+			console.error(`[tld_repair] ${sectionTipo}/${sectionId} not repaired:`, error);
+			outcome.failed.push({
+				section_id: sectionId,
+				reason: error instanceof DedaloError ? error.code : 'internal.unexpected',
+			});
+		}
 	}
-	return repaired;
+	return outcome;
 }
 
 /** The census: the misfiled node records, by id (re-judged one by one under their locks). */
@@ -75,6 +103,7 @@ async function repairOne(
 	sectionId: number,
 	tld: string,
 	principal: Principal,
+	save: RepairSave | undefined,
 ): Promise<boolean> {
 	return withTransaction(async () => {
 		const still = (await sql.unsafe(
@@ -84,16 +113,19 @@ async function repairOne(
 		if (still.length === 0) return false;
 		await lockOntologyProjection([tld]);
 		// CONVENTIONS §2 rationale 1 (cycle): the save door reaches the ontology layer.
-		const { saveComponentData } = await import('../section/record/save_component.ts');
-		const saved = await saveComponentData({
+		const args = {
 			componentTipo: ONTOLOGY_TLD,
 			sectionTipo,
 			sectionId,
 			lang: DATA_NOLAN,
-			changedData: [{ action: 'set_data', value: [{ lang: DATA_NOLAN, value: tld }] }],
+			changedData: [{ action: 'set_data' as const, value: [{ lang: DATA_NOLAN, value: tld }] }],
 			userId: principal.userId,
 			principal,
-		});
+		};
+		const saved =
+			save !== undefined
+				? await save(args)
+				: await (await import('../section/record/save_component.ts')).saveComponentData(args);
 		if (!saved.ok) {
 			throw new DedaloError('record.save_failed', {
 				message: `repair_tlds: ${sectionTipo}/${sectionId} ${ONTOLOGY_TLD} not saved — ${saved.message}`,

@@ -45,7 +45,10 @@ import {
 	type OntologyWriteResult,
 	rebuildOntologies,
 } from '../../../src/core/ontology/ontology_state.ts';
-import { repairOntologyTldRecords } from '../../../src/core/ontology/tld_repair.ts';
+import {
+	repairOntologyTldRecords,
+	type TldRepairOutcome,
+} from '../../../src/core/ontology/tld_repair.ts';
 import {
 	type ToolActionContext,
 	type ToolResponse,
@@ -183,24 +186,15 @@ export async function toolOntologyParserRepairTlds(
 	const ar_msg: string[] = [];
 	let repaired = 0;
 	for (const tld of tlds) {
-		const sectionTipo = `${tld}0`;
-		let rewritten: number;
-		try {
-			rewritten = await repairOntologyTldRecords(sectionTipo, context.principal);
-		} catch (error) {
-			console.error(`[tool_ontology_parser] repair_tlds ${tld} failed:`, error);
-			errors.push(`${tld}: ontology7 repair failed`);
-			ar_msg.push(`${tld}: repair FAILED`);
-			continue;
-		}
-		repaired += rewritten;
-		ar_msg.push(
-			rewritten === 0
-				? `${tld}: nothing to repair`
-				: `${tld}: rewrote ontology7 on ${rewritten} record(s)`,
+		repaired += await repairOneTld(tld, context, errors, ar_msg);
+	}
+	if (errors.length > 0) {
+		throw batchFailed(
+			`Repair finished with errors — ${repaired} record(s) rewritten and committed`,
+			errors,
+			ar_msg,
 		);
 	}
-	if (errors.length > 0) throw batchFailed('Repair finished with errors', errors, ar_msg);
 	return ok(
 		{
 			summary: `OK. Repaired ${repaired} record(s). Run Rebuild to re-derive dd_ontology.`,
@@ -208,6 +202,49 @@ export async function toolOntologyParserRepairTlds(
 		},
 		{ requestId: toolRequestId(context) },
 	);
+}
+
+/**
+ * One tld's repair line(s): records are committed one by one, so a failure reports how many
+ * were ALREADY rewritten and which records failed (never a bare "FAILED" over committed work).
+ * Returns the number of records rewritten.
+ */
+async function repairOneTld(
+	tld: string,
+	context: ToolActionContext,
+	errors: string[],
+	ar_msg: string[],
+): Promise<number> {
+	let outcome: TldRepairOutcome;
+	try {
+		outcome = await repairOntologyTldRecords(`${tld}0`, context.principal);
+	} catch (error) {
+		// the census itself failed: nothing of this tld was written
+		console.error(`[tool_ontology_parser] repair_tlds ${tld} failed:`, error);
+		errors.push(`${tld}: ontology7 repair failed`);
+		ar_msg.push(`${tld}: repair FAILED (nothing rewritten)`);
+		return 0;
+	}
+	for (const failure of outcome.failed) {
+		console.error(
+			`[tool_ontology_parser] repair_tlds ${tld}0/${failure.section_id}:`,
+			failure.reason,
+		);
+		errors.push(`${tld}: ontology7 repair failed at section_id ${failure.section_id}`);
+	}
+	ar_msg.push(repairLine(tld, outcome));
+	return outcome.repaired;
+}
+
+/** The operator's line for one tld's outcome. */
+function repairLine(tld: string, outcome: TldRepairOutcome): string {
+	const failed = outcome.failed.map((failure) => failure.section_id);
+	if (failed.length > 0) {
+		return `${tld}: rewrote ontology7 on ${outcome.repaired} record(s); FAILED on section_id ${failed.join(', ')}`;
+	}
+	return outcome.repaired === 0
+		? `${tld}: nothing to repair`
+		: `${tld}: rewrote ontology7 on ${outcome.repaired} record(s)`;
 }
 
 /**

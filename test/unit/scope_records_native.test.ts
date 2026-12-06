@@ -399,7 +399,7 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 	});
 
 	test('the persona is a non-admin holding the section at read', () => {
-		expect(persona.isGlobalAdmin).toBe(false);
+		expect(persona).toMatchObject({ isGlobalAdmin: false });
 	});
 
 	/* ── A. probes ─────────────────────────────────────────────────────────── */
@@ -662,6 +662,30 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 		});
 	});
 
+	type ChildEntry = { section_tipo: string; section_id: unknown; existence_only?: boolean };
+	type ReadPayload = { data?: Record<string, unknown>[]; context?: Record<string, unknown>[] };
+	const entryKey = (e: ChildEntry) => `${e.section_tipo}/${Number(e.section_id)}`;
+	/** The entries the server marked existence only on THEMSELVES (a withheld record). */
+	const markedEntryKeys = (entries: ChildEntry[] | undefined) =>
+		(entries ?? [])
+			.filter((e) => e.existence_only === true)
+			.map(entryKey)
+			.sort();
+	/** The sections the children node's context sqo marks existence only (D9). */
+	const sqoExistenceOnly = (context: Record<string, unknown>[] | undefined, tipo = CHILDREN) => {
+		const node = (context ?? []).find((item) => item.tipo === tipo) as
+			| { request_config?: { sqo?: { section_tipo?: unknown[] } }[] }
+			| undefined;
+		const marked = new Set<string>();
+		for (const item of node?.request_config ?? []) {
+			for (const ddo of item.sqo?.section_tipo ?? []) {
+				const section = ddo as { tipo?: string; existence_only?: boolean };
+				if (section.existence_only === true && section.tipo !== undefined) marked.add(section.tipo);
+			}
+		}
+		return [...marked].sort();
+	};
+
 	describe('B. relation_children content (RCX-274)', () => {
 		const childrenRead = async (userId: number) => {
 			const result = await call(userId, {
@@ -681,14 +705,16 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 				},
 			});
 			expect((result.body as { error?: unknown }).error ?? null).toBeNull();
-			const items = ((result.body as { data?: { data?: Record<string, unknown>[] } }).data?.data ??
-				[]) as Record<string, unknown>[];
+			const body = (result.body as { data?: ReadPayload }).data ?? {};
+			const items = body.data ?? [];
 			const own = items.find((item) => item.tipo === CHILDREN) as {
-				entries?: { section_tipo: string; section_id: unknown }[];
+				entries?: ChildEntry[];
 				pagination?: { total: number };
 			};
 			return {
-				entries: (own.entries ?? []).map((e) => `${e.section_tipo}/${Number(e.section_id)}`).sort(),
+				entries: (own.entries ?? []).map(entryKey).sort(),
+				marked: markedEntryKeys(own.entries),
+				sqoMarked: sqoExistenceOnly(body.context),
 				total: own.pagination?.total,
 				text: JSON.stringify(items),
 			};
@@ -700,16 +726,26 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 			`${DENIED_SECTION}/${CHILD_DENIED_ID}`,
 		].sort();
 
+		/** The records the scoped reader may not read: each entry carries its OWN marker (fold S2 #1). */
+		const WITHHELD = [`${SECTION}/${CHILD_OUT_ID}`, `${DENIED_SECTION}/${CHILD_DENIED_ID}`].sort();
+
 		test('every child stays an entry; only the in-scope child expands its content', async () => {
 			const scoped = await childrenRead(USER_ID);
 			expect(scoped.entries).toEqual(ALL_CHILDREN);
 			expect(scoped.total).toBe(ALL_CHILDREN.length);
+			// the withheld RECORDS are marked on their locators (a readable section
+			// has no sqo marker to carry it); the unreadable SECTION is marked in
+			// the node's sqo (D9), the readable one never
+			expect(scoped.marked).toEqual(WITHHELD);
+			expect(scoped.sqoMarked).toEqual([DENIED_SECTION]);
 			expect(scoped.text).toContain(`ZZSRD_CHILD_${CHILD_IN_ID}`);
 			expect(scoped.text).not.toContain(`ZZSRD_CHILD_${CHILD_OUT_ID}`);
 			expect(scoped.text).not.toContain(`ZZSRD_CHILD_${CHILD_DENIED_ID}`);
 
 			const root = await childrenRead(-1);
 			expect(root.entries).toEqual(ALL_CHILDREN);
+			expect(root.marked).toEqual([]);
+			expect(root.sqoMarked).toEqual([]);
 			for (const id of [CHILD_IN_ID, CHILD_OUT_ID, CHILD_DENIED_ID]) {
 				expect(root.text).toContain(`ZZSRD_CHILD_${id}`);
 			}
@@ -740,13 +776,24 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 					},
 				});
 				expect((result.body as { error?: unknown }).error ?? null).toBeNull();
-				return JSON.stringify((result.body as { data?: unknown }).data);
+				const body = (result.body as { data?: ReadPayload }).data ?? {};
+				const own = (body.data ?? []).find((item) => item.tipo === CHILDREN) as
+					| { entries?: ChildEntry[] }
+					| undefined;
+				return {
+					text: JSON.stringify(body),
+					marked: markedEntryKeys(own?.entries),
+					sqoMarked: sqoExistenceOnly(body.context, CHILDREN),
+				};
 			};
-			const scoped = await sectionRead(USER_ID);
+			const scopedRead = await sectionRead(USER_ID);
+			expect(scopedRead.marked).toEqual(WITHHELD);
+			expect(scopedRead.sqoMarked).toEqual([DENIED_SECTION]);
+			const scoped = scopedRead.text;
 			expect(scoped).toContain(`ZZSRD_CHILD_${CHILD_IN_ID}`);
 			expect(scoped).not.toContain(`ZZSRD_CHILD_${CHILD_OUT_ID}`);
 			expect(scoped).not.toContain(`ZZSRD_CHILD_${CHILD_DENIED_ID}`);
-			const root = await sectionRead(-1);
+			const root = (await sectionRead(-1)).text;
 			for (const id of [CHILD_IN_ID, CHILD_OUT_ID, CHILD_DENIED_ID]) {
 				expect(root).toContain(`ZZSRD_CHILD_${id}`);
 			}

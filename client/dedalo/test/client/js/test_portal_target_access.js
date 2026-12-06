@@ -357,6 +357,73 @@ describe(`PORTAL TARGET ACCESS`, function () {
 			assert.isNull(readable.querySelector('.target_existence'));
 			assert.isNotNull(readable.querySelector('button.button_edit'));
 		});
+
+		// RCX-274: a relation_children child the viewer's RECORD scope withholds,
+		// in a section the viewer CAN read — the server marks the LOCATOR itself
+		// (no sqo marker: the section is readable).
+		it(`a withheld RECORD (locator marker, readable section): existence cell, no opener anywhere`, async () => {
+			const withheld = { section_tipo: READABLE, section_id: '7', type: 'dd48', existence_only: true };
+			const sibling = { section_tipo: READABLE, section_id: '8', type: 'dd48' };
+			const portal = (view) => {
+				const self = stub_portal(view);
+				self.data = { entries: [withheld, sibling] };
+				return self;
+			};
+			const columns_map = [{ id: 'content_column' }];
+			add_existence_column(portal('default'), columns_map);
+			assert.equal(columns_map.length, 2, 'the withheld entry adds the existence column');
+			const plain_columns = [{ id: 'content_column' }];
+			add_existence_column(stub_portal('default'), plain_columns);
+			assert.equal(plain_columns.length, 1, 'no marked entry: no existence column');
+			for (const cell of [
+				render_column_id({
+					caller: portal('default'),
+					section_id: '7',
+					section_tipo: READABLE,
+					locator: withheld,
+					drag: false,
+				}),
+				view_line_edit_portal.render_column_id({
+					caller: portal('line'),
+					section_id: '7',
+					section_tipo: READABLE,
+					locator: withheld,
+				}),
+			]) {
+				const existence = cell.querySelector('.target_existence');
+				assert.isNotNull(existence, 'existence cell');
+				assert.equal(existence.querySelector('.section_id')?.textContent, '7');
+				assert.isNull(cell.querySelector('button.button_edit'), 'never an opener');
+			}
+			// the sibling record of the same readable section is unchanged
+			const readable = render_column_id({
+				caller: portal('default'),
+				section_id: '8',
+				section_tipo: READABLE,
+				locator: sibling,
+				drag: false,
+			});
+			assert.isNull(readable.querySelector('.target_existence'));
+			assert.isNotNull(readable.querySelector('button.button_edit'));
+			// the backstop: edit_record_handler opens nothing for the withheld record
+			const original_open = window.open;
+			let opens = 0;
+			window.open = () => {
+				opens++;
+				return { closed: false, resizeTo() {}, focus() {} };
+			};
+			try {
+				const handler = component_portal.prototype.edit_record_handler;
+				assert.isUndefined(
+					await handler.call(portal('line'), { section_tipo: READABLE, section_id: '7' }),
+				);
+				assert.equal(opens, 0, 'window.open never called for the withheld record');
+				assert.isOk(await handler.call(portal('line'), { section_tipo: READABLE, section_id: '8' }));
+				assert.equal(opens, 1, 'the sibling opens');
+			} finally {
+				window.open = original_open;
+			}
+		});
 	});
 
 	describe(`a refused REFRESH of a live EMBEDDED instance`, function () {

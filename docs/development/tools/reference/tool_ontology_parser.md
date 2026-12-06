@@ -91,6 +91,11 @@ repaired record gets a Time Machine row that names the developer, its modified s
 usual post-save effects, and a save or a rebuild running at the same time is ordered against
 it. A record that was emptied or corrected in the meantime is left alone.
 
+Because each record commits on its own, a run is not all-or-nothing. A record whose save
+fails is reported and the walk goes on: the line for that tld reads
+`<tld>: rewrote ontology7 on N record(s); FAILED on section_id X`, and the response says how
+many records were rewritten and committed. Run it again to finish the job.
+
 Its scope is narrow by construction: rows whose `string` is a JSON object carrying at least one
 component besides `ontology7` itself, and whose declared tld differs from the section's.
 Contentless rows — the `tldlessRecords` population — are untouched, because stamping a tld on

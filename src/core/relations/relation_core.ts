@@ -601,7 +601,7 @@ export async function expandPortal(
 		row.section_id,
 		portalMode,
 		'lg-nolan', // relation components are not translatable
-		page,
+		markedExistenceEntries(page, options.existenceOnlyRecords),
 	);
 	portalItem.pagination = { total: locators.length, limit, offset: pageOffset };
 	portalItem.parent_tipo = callerTipo;
@@ -732,6 +732,26 @@ function portalPageLimit(
 /** The `existenceOnlyRecords` key of a locator: `<section_tipo>/<canonical section_id>`. */
 export function existenceRecordKey(sectionTipo: string, sectionId: unknown): string {
 	return `${sectionTipo}/${String(canonicalizeStoredSectionId(sectionId))}`;
+}
+
+/**
+ * The page as ENTRIES (RCX-274 fold): a locator whose RECORD is withheld
+ * (existenceOnlyRecords — a readable section, a record outside the viewer's
+ * record scope) carries `existence_only: true` on itself, so the client draws
+ * the existence cell and no opener (render_edit_component_portal.js
+ * unreadable_target). A whole unreadable SECTION keeps its sqo marker (D9).
+ * The expansion loop keeps the unmarked page.
+ */
+export function markedExistenceEntries(
+	page: readonly Record<string, unknown>[],
+	withheld: ReadonlySet<string> | undefined,
+): Record<string, unknown>[] {
+	if (withheld === undefined || withheld.size === 0) return [...page];
+	return page.map((locator) =>
+		withheld.has(existenceRecordKey(String(locator.section_tipo), locator.section_id))
+			? { ...locator, existence_only: true }
+			: locator,
+	);
 }
 
 /** The locator is an existence-only entry: its section (D9) or its record (RCX-274) is withheld. */

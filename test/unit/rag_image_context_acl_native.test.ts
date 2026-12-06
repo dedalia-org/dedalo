@@ -183,7 +183,7 @@ async function allImageCandidates(): Promise<Candidate[]> {
 
 describe('RCD-08 — image context is gated per contributing role component', () => {
 	test('the contrast is live: CONTROL reads test2, its image and test52 — not test162', async () => {
-		expect(control.isGlobalAdmin).toBe(false);
+		expect(control).toMatchObject({ isGlobalAdmin: false });
 		expect(await getPermissions(control, SECTION, SECTION)).toBe(1);
 		expect(await getPermissions(control, SECTION, IMAGE_COMPONENT)).toBe(1);
 		expect(await getPermissions(control, SECTION, OPEN_ROLE)).toBe(1);

@@ -1356,7 +1356,7 @@ describe.if(DB_READY)('referenced_by leaf — a project-scoped persona', () => {
 	}, SLOW);
 
 	test('the personas are what the gate assumes (read through the real doors)', () => {
-		expect(editor.isGlobalAdmin).toBe(false);
+		expect(editor).toMatchObject({ isGlobalAdmin: false });
 		expect(admin.isGlobalAdmin).toBe(true);
 	});
 

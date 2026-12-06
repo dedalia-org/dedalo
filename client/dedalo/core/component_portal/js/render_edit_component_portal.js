@@ -287,6 +287,12 @@ export const can_open_target = function(self, section_tipo, options={}) {
 * The sqo section item of a row's target section that the SERVER marked
 * EXISTENCE ONLY (`existence_only: true`), or null for any other row.
 *
+* A row whose RECORD the server withholds (a readable section, the record
+* outside the viewer's record scope — component_relation_children, RCX-274)
+* carries the marker on its own LOCATOR (`locator.existence_only === true`):
+* it is existence only too, identified by its section's item (or its bare
+* tipo when the sqo does not list it).
+*
 * The server ships such an item for component_relation_index only (owner rule
 * 2026-11-11: whoever reads the index sees ALL its inverse relations — a
 * pointing section the viewer cannot read arrives as
@@ -298,14 +304,46 @@ export const can_open_target = function(self, section_tipo, options={}) {
 *
 * @param {Object} self - The component_portal (or subclass) instance.
 * @param {string} section_tipo - The row's target section tipo.
+* @param {Object|null} [locator] - The row's locator (its own record marker).
 * @returns {Object|null}
 */
-export const unreadable_target = function(self, section_tipo) {
+export const unreadable_target = function(self, section_tipo, locator=null) {
 
-	const request_config = self?.context?.request_config
-	if (!Array.isArray(request_config)) {
-		return null
+	const target = dedalo_target_item(self, section_tipo)
+	if (is_withheld_record(locator)) {
+		return target ?? {tipo: section_tipo}
 	}
+
+	return target?.existence_only===true ? target : null
+}//end unreadable_target
+
+
+
+/**
+* IS_WITHHELD_RECORD
+* True for a locator the server marked existence only on ITSELF (its record
+* is withheld, its section is readable — RCX-274).
+* @param {Object|null} locator
+* @returns {boolean}
+*/
+const is_withheld_record = function(locator) {
+
+	return locator!==null && typeof locator==='object' && locator.existence_only===true
+}//end is_withheld_record
+
+
+
+/**
+* DEDALO_TARGET_ITEM
+* The first Dédalo sqo section item of the portal context for `section_tipo`,
+* or null.
+* @param {Object} self - The component_portal (or subclass) instance.
+* @param {string} section_tipo
+* @returns {Object|null}
+*/
+const dedalo_target_item = function(self, section_tipo) {
+
+	const request_config = Array.isArray(self?.context?.request_config) ? self.context.request_config : []
 	for (const item of request_config) {
 		if (item?.api_engine && item.api_engine!=='dedalo') {
 			continue
@@ -313,19 +351,20 @@ export const unreadable_target = function(self, section_tipo) {
 		const sqo_sections = Array.isArray(item?.sqo?.section_tipo) ? item.sqo.section_tipo : []
 		const target = sqo_sections.find(el => el && typeof el==='object' && el.tipo===section_tipo)
 		if (target) {
-			return target.existence_only===true ? target : null
+			return target
 		}
 	}
 
 	return null
-}//end unreadable_target
+}//end dedalo_target_item
 
 
 
 /**
 * HAS_UNREADABLE_TARGET
 * True when any dedalo sqo section of the portal context is marked existence
-* only (unreadable_target) — views that add an existence column only for such
+* only (unreadable_target), or any entry of the page is a withheld RECORD
+* (its locator marker) — views that add an existence column only for such
 * contexts keep every readable-only portal's layout unchanged.
 *
 * @param {Object} self - The component_portal (or subclass) instance.
@@ -333,6 +372,10 @@ export const unreadable_target = function(self, section_tipo) {
 */
 export const has_unreadable_target = function(self) {
 
+	const entries = Array.isArray(self?.data?.entries) ? self.data.entries : []
+	if (entries.some(is_withheld_record)) {
+		return true
+	}
 	const request_config = Array.isArray(self?.context?.request_config) ? self.context.request_config : []
 	return request_config.some(item =>
 		(!item?.api_engine || item.api_engine==='dedalo') &&
@@ -353,11 +396,12 @@ export const has_unreadable_target = function(self) {
 * @param {Object} self - The component_portal (or subclass) instance.
 * @param {string} section_tipo - The row's target section tipo.
 * @param {string|number} section_id - The row's target section_id.
+* @param {Object|null} [locator] - The row's locator (its own record marker).
 * @returns {HTMLElement|null}
 */
-export const render_target_existence = function(self, section_tipo, section_id) {
+export const render_target_existence = function(self, section_tipo, section_id, locator=null) {
 
-	const target = unreadable_target(self, section_tipo)
+	const target = unreadable_target(self, section_tipo, locator)
 	if (target===null) {
 		return null
 	}
@@ -428,7 +472,7 @@ export const add_existence_column = function(self, columns_map) {
 const render_existence_column = function(options) {
 
 	const fragment = new DocumentFragment()
-	const existence = render_target_existence(options.caller, options.section_tipo, options.section_id)
+	const existence = render_target_existence(options.caller, options.section_tipo, options.section_id, options.locator)
 	if (existence) {
 		fragment.appendChild(existence)
 	}
@@ -463,6 +507,7 @@ const render_existence_column = function(options) {
 * @param {Object} options.caller - The `component_portal` instance (`self`).
 * @param {string} options.section_id - The section_id of the linked target record.
 * @param {string} options.section_tipo - The section_tipo of the linked target record.
+* @param {Object} [options.locator] - The row locator (`existence_only` = a withheld record: no opener).
 * @param {boolean} [options.drag] - `false` never renders the handle (the mosaic hover
 *   overlay and alt table: no drag source there).
 * @returns {DocumentFragment} Fragment containing the button and the (optional) drag handle.
@@ -486,11 +531,13 @@ export const render_column_id = function(options) {
 	// opens the record. A section absent from the sqo keeps the button: its
 	// context menu opens the record in a window without needing an engine
 	// (left-click → edit_record_handler stays a no-op for it, as before).
-		if (!can_open_target(self, section_tipo, {unknown: true})) {
+	// A withheld RECORD (its locator's existence_only marker, RCX-274) gets no
+	// button either: its section is readable, the record is not.
+		if (!can_open_target(self, section_tipo, {unknown: true}) || is_withheld_record(options.locator)) {
 			// a target the server marked EXISTENCE ONLY shows its section name +
 			// section_id whatever show_section_id says (render_target_existence);
 			// any other unreadable target keeps the previous id-only rendering
-			const existence = render_target_existence(self, section_tipo, section_id)
+			const existence = render_target_existence(self, section_tipo, section_id, options.locator)
 			if (existence) {
 				fragment.appendChild(existence)
 			}else if(show_interface.show_section_id){
