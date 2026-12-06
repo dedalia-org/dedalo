@@ -115,6 +115,24 @@ describe('collectMediaManifest', () => {
 		});
 	});
 
+	test('ONE page past the spread-argument limit is collected, never a RangeError', async () => {
+		// review fold 64a71bb8f0 #2/#4: an operator may raise the ceilings past what one
+		// call can spread (Bun ≈ 1M arguments); push(...page.x) then threw a RangeError
+		// instead of collecting (or refusing with the typed failure). 1.2M one-char
+		// irregular paths, inside explicit bounds that admit them.
+		const size = 1_200_000;
+		const oversize = new Array<string>(size).fill('x');
+		const spread = (): number => [].concat().push(...(oversize as never[]));
+		expect(spread, 'the page no longer passes the spread limit — enlarge it').toThrow(RangeError);
+		const bounds = { maxEntries: size, maxChars: size * 2, maxPages: 2 };
+		const manifest = await collectMediaManifest(
+			async () => ({ entries: [], irregular: oversize, markers: [], next: null }),
+			'h',
+			bounds,
+		);
+		expect(manifest.irregular.length).toBe(size);
+	});
+
 	test('a repeated cursor is refused (an agent paging in a loop never hangs the reconcile)', async () => {
 		await expect(
 			collectMediaManifest(async () => ({ entries: [], irregular: [], markers: [], next: 'c1' })),

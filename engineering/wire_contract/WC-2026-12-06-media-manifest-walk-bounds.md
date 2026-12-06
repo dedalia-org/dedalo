@@ -82,3 +82,18 @@ No wire change.
   request.
 - **Mutants red ×4:** each of the three `bounds = mediaManifestBounds()` defaults set to
   unbounded, and `collectMediaManifest` no longer forwarding its bounds.
+
+## Addendum 2026-12-06 — review fold 64a71bb8f0 (S3 #1–#4)
+
+- **Shape after:** `collectMediaManifest` appends a page element by element, never
+  `push(...page.entries)` / `push(...page.irregular)`. A spread is one call argument per
+  element, and Bun refuses about 1M: a page inside an operator's raised bounds threw a
+  RangeError instead of being collected (or refused with `publication_host.failed`). Leg
+  (`publication_host_media_manifest_native`): one 1.2M-path page — asserted past the spread
+  limit in the leg itself — is collected whole under explicit bounds that admit it. Mutant red:
+  the spread restored.
+- **The flood plan cannot be vacuous** (#1/#3): only a `DedaloError` `publication_host.failed`
+  with a non-empty bounds reason at a request past the first makes a plan; anything else throws
+  "vacuous plan" (an empty reason made every `toContain(reason)` pass).
+- **The flood's page size is a constant cap** (#2/#4): `min(ceil(maxEntries / 8), 200_000)`,
+  not ambient-sized up to 3M; `failsAt` grows instead.

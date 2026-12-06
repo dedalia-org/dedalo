@@ -1182,6 +1182,11 @@ export async function walkMediaManifest(
 	}
 }
 
+/** Appends `items` to `into` element by element (no spread — see collectMediaManifest). */
+function appendAll<T>(into: T[], items: readonly T[]): void {
+	for (const item of items) into.push(item);
+}
+
 /** Follows `next` to the end, within the walk's bounds; markers from the first page. */
 export async function collectMediaManifest(
 	fetchPage: (cursor: string | null) => Promise<MediaManifestPage>,
@@ -1195,8 +1200,11 @@ export async function collectMediaManifest(
 		(page) => {
 			if (first) manifest.markers = page.markers;
 			first = false;
-			manifest.entries.push(...page.entries);
-			manifest.irregular.push(...page.irregular);
+			// a LOOP, never push(...page.x): a spread is one call argument per element,
+			// and a page within an operator's raised bounds can pass Bun's argument
+			// limit (~1M) — a RangeError instead of the walk's typed refusal
+			appendAll(manifest.entries, page.entries);
+			appendAll(manifest.irregular, page.irregular);
 			return false;
 		},
 		hostName,

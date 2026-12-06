@@ -14,6 +14,7 @@
  * of hanging.
  */
 
+import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
 import {
 	type MediaManifestPage,
 	mediaManifestBounds,
@@ -46,10 +47,17 @@ export function floodPageNumber(cursor: string | null): number {
 	return cursor === null ? 1 : Number(cursor.slice(1));
 }
 
+/**
+ * The page-size cap, independent of the ambient .env: however far an operator raised the
+ * ceiling, every page a test builds stays small and `failsAt` grows instead (review fold
+ * 64a71bb8f0 #2/#4).
+ */
+export const FLOOD_PAGE_CAP = 200_000;
+
 /** The flood against the operator's bounds, measured with those bounds passed explicitly. */
 export async function floodPlan(): Promise<FloodPlan> {
 	const bounds = mediaManifestBounds();
-	const perPage = Math.min(Math.ceil(bounds.maxEntries / 8), 3_000_000);
+	const perPage = Math.min(Math.ceil(bounds.maxEntries / 8), FLOOD_PAGE_CAP);
 	const probe = { perPage, last: Number.MAX_SAFE_INTEGER };
 	let requests = 0;
 	try {
@@ -63,7 +71,18 @@ export async function floodPlan(): Promise<FloodPlan> {
 			bounds,
 		);
 	} catch (error) {
-		const reason = /more than [^—]+/.exec((error as Error).message)?.[0]?.trim() ?? '';
+		// Only the BOUNDS refusal makes a plan (review fold 64a71bb8f0 #1/#3): any other
+		// throw, an empty reason (toContain('') passes anything) or a first-page refusal
+		// (no paging measured) is a vacuous plan.
+		const reason =
+			isDedaloError(error) && error.code === 'publication_host.failed'
+				? (/more than [^—]+/.exec(error.message)?.[0]?.trim() ?? '')
+				: '';
+		if (reason === '' || requests <= 1) {
+			throw new Error(
+				`vacuous plan: the flood failed at request ${requests} without a bounds reason (${(error as Error).message})`,
+			);
+		}
 		return { perPage, failsAt: requests, reason, last: requests + 2 };
 	}
 	throw new Error('the flood never reached the operator bounds (vacuous plan)');
