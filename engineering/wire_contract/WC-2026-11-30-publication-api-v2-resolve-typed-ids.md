@@ -27,4 +27,6 @@
 The non-unique `table.column` target is no longer refused: the last match wins, with a
 `notices` alert (WC-2026-12-06-publication-api-v2-resolve-last-match-wins). The ids it tallies
 are typed by this entry's rule (textual ids bound as strings); the gate's non-unique leg now
-asserts that binding instead of the `400`.
+asserts that binding instead of the `400`. (Review of 81886cab91 #9: that assertion could not fail — the leg now
+resolves a numeric-looking id `1984` against two TEXT rows, which a numeric bind meets in no
+row, and asserts the resolved record, the notice and the string binds.)

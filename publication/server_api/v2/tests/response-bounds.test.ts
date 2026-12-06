@@ -15,6 +15,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test
 import { handler } from '../src/app';
 import { config, dbNames } from '../src/config';
 import {
+	MAX_NOTICE_VALUE_CHARS,
+	MAX_RESOLVE_NOTICES,
 	MAX_RESOLVE_ROWS,
 	MAX_RESOLVE_ROWS_PER_ID,
 	MAX_RESULT_BYTES_PER_REQUEST,
@@ -31,7 +33,7 @@ import {
 	estimateResultBytes,
 	withRequestBudget,
 } from '../src/security/request-budget';
-import { resolveRelations } from '../src/services/resolve.service';
+import { raiseNonUniqueMatch, resolveRelations } from '../src/services/resolve.service';
 import { columnIsRecordKey, invalidateSchemaCache } from '../src/services/schema.service';
 
 const DB = dbNames[0];
@@ -45,6 +47,9 @@ const bigRows = Array.from({ length: BIG_ROWS }, (_, i) => ({
 	flag: i % 2, // a published boolean: TINYINT(1)
 	term_key: 100_000 + i + 1, // carries a UNIQUE index
 	title: `row ${i + 1}`,
+	bucket: i % 60, // non-unique, 60 distinct values: past the alert cap
+	label: i < 2 ? 'L'.repeat(300) : `label ${i + 1}`, // one long ambiguous value
+	peers: JSON.stringify([0, 1]), // a nested relation onto `flag`
 }));
 
 const srcRows = Array.from({ length: 1000 }, (_, i) => ({
@@ -55,7 +60,7 @@ const srcRows = Array.from({ length: 1000 }, (_, i) => ({
 }));
 
 const COLUMNS_OF: Record<string, string[]> = {
-	big: ['section_id', 'lang', 'flag', 'term_key', 'title'],
+	big: ['section_id', 'lang', 'flag', 'term_key', 'title', 'bucket', 'label', 'peers'],
 	src: ['section_id', 'lang', 'rel', 'transcription'],
 };
 
@@ -96,6 +101,9 @@ async function seam(_db: string, sql: string, params: unknown[]): Promise<DbRow[
 			{ INDEX_NAME: 'PRIMARY', COLUMN_NAME: 'section_id' },
 			{ INDEX_NAME: 'PRIMARY', COLUMN_NAME: 'lang' },
 			{ INDEX_NAME: 'uq_term', COLUMN_NAME: 'term_key' },
+			// (label, lang): one value per LANGUAGE row, so several records — never a key (#3).
+			{ INDEX_NAME: 'uq_label_lang', COLUMN_NAME: 'label' },
+			{ INDEX_NAME: 'uq_label_lang', COLUMN_NAME: 'lang' },
 		];
 	}
 	// A table the seam does not hold answers as MariaDB does: 1146, never an empty set.
@@ -120,16 +128,28 @@ async function seam(_db: string, sql: string, params: unknown[]): Promise<DbRow[
 			kept_section_id: Math.max(...ids),
 		})) as DbRow[];
 	}
-	const winners = /FROM `big` WHERE `(\w+)` IN \(([?,]+)\) AND `section_id` IN/.exec(sql);
+	const winners = /FROM `big` t JOIN \(SELECT `(\w+)` AS match_value/.exec(sql);
 	if (winners) {
 		const column = winners[1] as keyof (typeof bigRows)[number];
-		const valueCount = (winners[2] as string).split(',').length;
-		const values = new Set(params.slice(0, valueCount).map(String));
-		const keep = new Set(params.slice(valueCount).map(Number));
-		return withLimit(
+		// The kept record per value, by the aggregate the statement names (MAX = the last).
+		const pick =
+			/\) w ON/.test(sql) && /MIN\(`section_id`\) AS kept_section_id/.test(sql)
+				? Math.min
+				: Math.max;
+		const last = new Map<string, number>();
+		for (const row of bigRows)
+			if (params.map(String).includes(String(row[column])))
+				last.set(
+					String(row[column]),
+					pick(last.get(String(row[column])) ?? row.section_id, row.section_id),
+				);
+		return project(
 			sql,
-			bigRows.filter((row) => values.has(String(row[column])) && keep.has(row.section_id)),
-			params,
+			withLimit(
+				sql,
+				bigRows.filter((row) => last.get(String(row[column])) === row.section_id),
+				params,
+			),
 		) as DbRow[];
 	}
 	const inMatch = /FROM `big` WHERE `(\w+)` IN/.exec(sql);
@@ -383,6 +403,7 @@ describe('a non-unique resolve target: the LAST match wins, with an alert; every
 		value: unknown;
 		matches: number;
 		kept_section_id: number;
+		suppressed?: number;
 	};
 
 	test('a non-key target column (a published boolean) is ANSWERED through the REST door — one record per id, a notice per ambiguous id', async () => {
@@ -414,8 +435,113 @@ describe('a non-unique resolve target: the LAST match wins, with an alert; every
 			['resolve.non_unique_match', 'big', 'flag', '1', BIG_ROWS / 2, BIG_ROWS],
 		]);
 		// Never the matching half of the table: the rows read are the winners', under the row LIMIT.
-		const read = statements.find((sql) => sql.includes('AND `section_id` IN'));
+		const read = statements.find((sql) => sql.includes(' t JOIN (SELECT'));
 		expect(read).toMatch(/LIMIT \d+$/);
+	});
+
+	test('ONE notice and ONE warning per (table, column, value), however many rows meet it (review #4/#10)', async () => {
+		const warned: string[] = [];
+		const warn = console.warn;
+		console.warn = (...args: unknown[]) => void warned.push(args.join(' '));
+		try {
+			const notices: Notice[] = [];
+			const rows = Array.from({ length: 5 }, (_, i) => ({
+				section_id: i + 1,
+				rel: JSON.stringify([0, 1]),
+			}));
+			await resolveRelations(DB, rows, JSON.stringify({ rel: 'big.flag' }), notices as never);
+			expect(notices.map((n) => String(n.value))).toEqual(['0', '1']);
+			expect(warned).toHaveLength(2);
+		} finally {
+			console.warn = warn;
+		}
+	});
+
+	test('past MAX_RESOLVE_NOTICES distinct alerts: exactly cap + 1 entries and cap + 1 log lines (review S2-1)', async () => {
+		const warned: string[] = [];
+		const warn = console.warn;
+		console.warn = (...args: unknown[]) => void warned.push(args.join(' '));
+		try {
+			const notices: Notice[] = [];
+			// 60 distinct ambiguous buckets, 30 ids per cell (MAX_RESOLVE_ROWS is 50), each met twice.
+			const cell = (from: number) => JSON.stringify(Array.from({ length: 30 }, (_, i) => from + i));
+			const rows = [cell(0), cell(30), cell(0), cell(30)].map((rel, i) => ({
+				section_id: i + 1,
+				rel,
+			}));
+			await resolveRelations(DB, rows, JSON.stringify({ rel: 'big.bucket' }), notices as never);
+			expect(notices).toHaveLength(MAX_RESOLVE_NOTICES + 1);
+			expect(notices.filter((n) => n.code === 'resolve.non_unique_match')).toHaveLength(
+				MAX_RESOLVE_NOTICES,
+			);
+			const summary = notices.at(-1);
+			expect(summary?.code).toBe('resolve.notices_suppressed');
+			expect(summary?.suppressed).toBe(60 - MAX_RESOLVE_NOTICES);
+			expect(warned).toHaveLength(MAX_RESOLVE_NOTICES + 1);
+		} finally {
+			console.warn = warn;
+		}
+	});
+
+	test('an alert repeats a long value CUT, in the notice and the log (review S2-1)', async () => {
+		const warned: string[] = [];
+		const warn = console.warn;
+		console.warn = (...args: unknown[]) => void warned.push(args.join(' '));
+		try {
+			const notices: Notice[] = [];
+			const rows = [{ section_id: 1, rel: JSON.stringify(['L'.repeat(300)]) }];
+			await resolveRelations(DB, rows, JSON.stringify({ rel: 'big.label' }), notices as never);
+			expect([...String(notices[0]?.value)]).toHaveLength(MAX_NOTICE_VALUE_CHARS + 1);
+			expect(String(notices[0]?.value)).toEndWith('…');
+			expect(warned).toHaveLength(1);
+			expect(warned[0]).not.toContain('L'.repeat(MAX_NOTICE_VALUE_CHARS + 1));
+		} finally {
+			console.warn = warn;
+		}
+	});
+
+	test('each NEW alert is charged to the result budget like a row; a repeat is not (review S2-1)', () => {
+		withRequestBudget(() => {
+			const notices: Notice[] = [];
+			raiseNonUniqueMatch(notices as never, 'big', 'flag', 0, 2, 9);
+			const once = currentResultSpent();
+			expect(once?.rows).toBe(1);
+			expect(once?.bytes).toBeGreaterThan(0);
+			raiseNonUniqueMatch(notices as never, 'big', 'flag', 0, 3, 9);
+			expect(currentResultSpent()).toEqual(once);
+			// The merged count is the larger one.
+			expect(notices.map((n) => n.matches)).toEqual([3]);
+		});
+	});
+
+	test('a UNIQUE (single-column) target resolves existing ids with NO tally and NO notice (review #7)', async () => {
+		const notices: Notice[] = [];
+		const [row] = await resolveRelations(
+			DB,
+			[{ section_id: 1, rel: JSON.stringify([100_003, 100_004]) }],
+			JSON.stringify({ rel: 'big.term_key' }),
+			notices as never,
+		);
+		expect(((row?.rel ?? []) as { section_id: number }[]).map((r) => r.section_id)).toEqual([3, 4]);
+		expect(notices).toEqual([]);
+		expect(statements.some((sql) => sql.includes('AS match_value'))).toBe(false);
+	});
+
+	test('a NESTED (dotted key) non-unique target alerts into the same sink (review #8/#11)', async () => {
+		const notices: Notice[] = [];
+		const [row] = await resolveRelations(
+			DB,
+			[{ section_id: 1, rel: JSON.stringify([3]) }],
+			JSON.stringify({ rel: 'big', 'rel.peers': 'big.flag' }),
+			notices as never,
+		);
+		const nested = ((row?.rel ?? []) as { peers: { section_id: number }[] }[])[0]?.peers;
+		// Only the winners: the last flag-0 and the last flag-1 record.
+		expect(nested?.map((r) => r.section_id)).toEqual([BIG_ROWS - 1, BIG_ROWS]);
+		expect(notices.map((n) => [n.code, n.table, n.column, String(n.value)])).toEqual([
+			['resolve.non_unique_match', 'big', 'flag', '0'],
+			['resolve.non_unique_match', 'big', 'flag', '1'],
+		]);
 	});
 
 	test('EVERY door that resolves serves the notices: REST list / record / search, MCP list_records / get_record / fulltext_search', async () => {
@@ -492,6 +618,11 @@ describe('a non-unique resolve target: the LAST match wins, with an alert; every
 	test('the key lookup itself refuses a table that does not exist (its cache holds real tables only)', async () => {
 		await expect(columnIsRecordKey(DB, 'nosuch_direct', 'term_key')).rejects.toThrow(NotFoundError);
 		expect(statements.some((sql) => sql.includes('INFORMATION_SCHEMA.STATISTICS'))).toBe(false);
+	});
+
+	test('a UNIQUE (column, lang) index is NOT a record key; only a single-column UNIQUE is (review #3)', async () => {
+		expect(await columnIsRecordKey(DB, 'big', 'term_key')).toBe(true);
+		expect(await columnIsRecordKey(DB, 'big', 'label')).toBe(false);
 	});
 
 	test('a column with a UNIQUE index is accepted and resolves one row per id', async () => {

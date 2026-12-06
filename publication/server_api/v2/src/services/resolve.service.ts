@@ -51,7 +51,8 @@ import { dbExecute } from '../db/pool';
 import { validateTableName, validateColumnName } from '../db/query-builder';
 import { parseJsonStrings } from '../utils/parse-json';
 import { ValidationError, isNoSuchTableError, isRequestStop } from '../errors';
-import { COLUMNS, PUBLICATION_SCHEMA_TABLE, PUBLICATION_SCHEMA_ID, MAX_RESOLVE_DEPTH, MAX_RESOLVE_ROWS, MAX_RESOLVE_ROWS_PER_ID, MAX_RESOLVE_KEYS } from '../constants';
+import { COLUMNS, PUBLICATION_SCHEMA_TABLE, PUBLICATION_SCHEMA_ID, MAX_RESOLVE_DEPTH, MAX_RESOLVE_ROWS, MAX_RESOLVE_ROWS_PER_ID, MAX_RESOLVE_KEYS, MAX_RESOLVE_NOTICES, MAX_NOTICE_VALUE_CHARS } from '../constants';
+import { chargeResult } from '../security/request-budget';
 import { columnIsRecordKey, quotedColumns, withTableProjection } from './schema.service';
 import { TTLCache } from '../db/schema-cache';
 import type { DbRow } from '../db/types';
@@ -61,20 +62,38 @@ import type { DbRow } from '../db/types';
  * response's `notices` key by every door that resolves (REST list / record / search, MCP
  * search_records / get_record / fulltext_search), and logged as a warning.
  *
- * `resolve.non_unique_match`: a `table.column` target whose column is not a unique key, where
- * `value` matched `matches` distinct records of `table`; the record with the highest
- * `section_id` (the last in primary-key order) was resolved — `kept_section_id` — and the
- * others were not.
+ * `resolve.non_unique_match`: a `table.column` target whose column is not a single-column
+ * unique key, where `value` matched `matches` distinct records of `table`; the record with the
+ * highest `section_id` (the last in primary-key order) was resolved — `kept_section_id` — and
+ * the others were not. ONE entry per distinct (table, column, value) per response, however
+ * many rows, columns or nesting levels met it; `value` is cut at MAX_NOTICE_VALUE_CHARS.
+ *
+ * `resolve.notices_suppressed`: past MAX_RESOLVE_NOTICES distinct alerts, the rest are only
+ * counted — `suppressed` distinct (table, column, value) — in this one trailing entry.
  */
-export interface ResolveNotice {
+export type ResolveNotice = NonUniqueMatchNotice | SuppressedNotice;
+
+export interface NonUniqueMatchNotice {
   readonly code: 'resolve.non_unique_match';
   readonly table: string;
   readonly column: string;
   readonly value: string | number;
-  readonly matches: number;
+  matches: number;
   readonly kept_section_id: number;
-  readonly message: string;
+  message: string;
 }
+
+export interface SuppressedNotice {
+  readonly code: 'resolve.notices_suppressed';
+  suppressed: number;
+  message: string;
+}
+
+/** The dedupe identity of an alert (table, column, FULL value) — a symbol: never serialized. */
+const ALERT_KEY = Symbol('resolve.alert_key');
+type Keyed<T> = T & { [ALERT_KEY]?: string; [SUPPRESSED_KEYS]?: Set<string> };
+/** The distinct identities a suppressed entry counted. */
+const SUPPRESSED_KEYS = Symbol('resolve.suppressed_keys');
 
 /** column → target table (forward). */
 export type RelationMap = Record<string, string>;
@@ -563,8 +582,11 @@ async function fetchRowsByIds(
  *     DISTINCT bound id (≤ MAX_RESOLVE_ROWS), whatever the column's cardinality;
  *  2. the winning records' rows only — at most one record per id, all its language rows, under
  *     the RCX-115 row LIMIT (ids × MAX_RESOLVE_ROWS_PER_ID) and probed like every row read.
- * A winner's language row whose own value is another id's is dropped (each id answers its
- * own winner, never a sibling's).
+ * The pairing "this row answers THIS id's winner" is made IN SQL (a join to the per-value
+ * MAX), under the column's own collation — the equality the tally grouped by. A JS byte
+ * comparison dropped a winner whose stored spelling differed from the group's representative
+ * only in case or accent (`Abc`/`abc` under `_ci`; review S2-2). A winner's language row whose
+ * own value is ANOTHER id's is not this id's answer. Ordered by section_id, then lang.
  */
 async function fetchLastMatches(
   db: string,
@@ -585,33 +607,37 @@ async function fetchLastMatches(
     'bounded',
   )) as { match_value: string | number; matches: number | bigint; kept_section_id: number | bigint }[];
 
-  const winnerOf = new Map<string, number>();
   for (const tally of tallies) {
-    const kept = Number(tally.kept_section_id);
-    winnerOf.set(String(tally.match_value), kept);
     const matches = Number(tally.matches);
-    if (matches > 1) raiseNonUniqueMatch(notices, table, matchColumn, tally.match_value, matches, kept);
+    if (matches > 1) {
+      raiseNonUniqueMatch(notices, table, matchColumn, tally.match_value, matches, Number(tally.kept_section_id));
+    }
   }
-  const winners = [...new Set(winnerOf.values())];
-  if (winners.length === 0) return [];
+  if (tallies.length === 0) return [];
 
   const rowLimit = params.length * MAX_RESOLVE_ROWS_PER_ID;
-  const rows = await withTableProjection(db, table, columns =>
-    dbExecute<DbRow[]>(
+  const rows = await withTableProjection(db, table, columns => {
+    const order = columns.includes(COLUMNS.LANG) ? `t.${key}, t.\`${COLUMNS.LANG}\`` : `t.${key}`;
+    return dbExecute<DbRow[]>(
       db,
-      `SELECT ${quotedColumns(columns)} FROM \`${table}\` WHERE ${match} IN (${placeholders}) AND ${key} IN (${winners.map(() => '?').join(',')}) ORDER BY ${key} LIMIT ${rowLimit}`,
-      [...params, ...winners],
+      `SELECT ${quotedColumns(columns, 't')} FROM \`${table}\` t JOIN (SELECT ${match} AS match_value, MAX(${key}) AS kept_section_id FROM \`${table}\` WHERE ${match} IN (${placeholders}) GROUP BY ${match}) w ON t.${key} = w.kept_section_id AND t.${match} = w.match_value ORDER BY ${order} LIMIT ${rowLimit}`,
+      params,
       { columns },
-    ),
-  );
-  const own = (rows as Record<string, unknown>[]).filter(
-    row => winnerOf.get(String(row[matchColumn])) === Number(row[COLUMNS.SECTION_ID]),
-  );
-  return parseJsonStrings(own);
+    );
+  });
+  return parseJsonStrings(rows as Record<string, unknown>[]);
 }
 
-/** One `resolve.non_unique_match` alert: into the response's notices, and the log. */
-function raiseNonUniqueMatch(
+/**
+ * One `resolve.non_unique_match` alert, BOUNDED per response (review S2-1): deduplicated on
+ * (table, column, value) — a repeat only merges its count, never a second entry or log line;
+ * the value cut at MAX_NOTICE_VALUE_CHARS in notice and log; each new entry charged to the
+ * request's result budget like a row; past MAX_RESOLVE_NOTICES distinct alerts the rest are
+ * counted in ONE `resolve.notices_suppressed` entry with ONE log line. So a response carries,
+ * and the log receives, at most MAX_RESOLVE_NOTICES + 1 alerts, whatever the fan-out.
+ * Exported for the bounds gate (tests/response-bounds.test.ts) — fetchLastMatches is its caller.
+ */
+export function raiseNonUniqueMatch(
   notices: ResolveNotice[],
   table: string,
   column: string,
@@ -619,9 +645,66 @@ function raiseNonUniqueMatch(
   matches: number,
   kept: number,
 ): void {
-  const message = `resolve_relations: "${table}.${column}" is not unique — value ${JSON.stringify(value)} matched ${matches} records; resolved the last (section_id ${kept})`;
-  notices.push({ code: 'resolve.non_unique_match', table, column, value, matches, kept_section_id: kept, message });
-  console.warn(`[resolve] ${message}`);
+  const identity = `${table}\u0000${column}\u0000${String(value)}`;
+  const known = (notices as Keyed<ResolveNotice>[]).find(notice => notice[ALERT_KEY] === identity) as
+    | Keyed<NonUniqueMatchNotice>
+    | undefined;
+  if (known !== undefined) {
+    if (matches > known.matches) {
+      known.matches = matches;
+      known.message = nonUniqueMessage(table, column, known.value, matches, known.kept_section_id);
+    }
+    return;
+  }
+  const raised = notices.filter(notice => notice.code === 'resolve.non_unique_match').length;
+  if (raised >= MAX_RESOLVE_NOTICES) {
+    suppressAlert(notices, identity);
+    return;
+  }
+  const shown = shownValue(value);
+  const notice: Keyed<NonUniqueMatchNotice> = {
+    code: 'resolve.non_unique_match',
+    table,
+    column,
+    value: shown,
+    matches,
+    kept_section_id: kept,
+    message: nonUniqueMessage(table, column, shown, matches, kept),
+  };
+  notice[ALERT_KEY] = identity;
+  chargeResult([notice as unknown as Record<string, unknown>]);
+  notices.push(notice);
+  console.warn(`[resolve] ${notice.message}`);
+}
+
+function nonUniqueMessage(table: string, column: string, value: string | number, matches: number, kept: number): string {
+  return `resolve_relations: "${table}.${column}" is not unique — value ${JSON.stringify(value)} matched ${matches} records; resolved the last (section_id ${kept})`;
+}
+
+/** A value as an alert repeats it: a string past MAX_NOTICE_VALUE_CHARS is cut, with `…`. */
+function shownValue(value: string | number): string | number {
+  if (typeof value !== 'string' || [...value].length <= MAX_NOTICE_VALUE_CHARS) return value;
+  return `${[...value].slice(0, MAX_NOTICE_VALUE_CHARS).join('')}…`;
+}
+
+/** Count one more suppressed alert: the trailing entry, created (and logged) once. */
+function suppressAlert(notices: ResolveNotice[], identity: string): void {
+  let summary = (notices as Keyed<ResolveNotice>[]).find(
+    notice => notice.code === 'resolve.notices_suppressed',
+  ) as Keyed<SuppressedNotice> | undefined;
+  if (summary === undefined) {
+    summary = { code: 'resolve.notices_suppressed', suppressed: 0, message: '' };
+    summary[SUPPRESSED_KEYS] = new Set();
+    chargeResult([summary as unknown as Record<string, unknown>]);
+    notices.push(summary);
+    console.warn(
+      `[resolve] resolve_relations: more than ${MAX_RESOLVE_NOTICES} non-unique matches in one response; the rest are counted in its notices, not logged`,
+    );
+  }
+  const keys = summary[SUPPRESSED_KEYS] as Set<string>;
+  keys.add(identity);
+  summary.suppressed = keys.size;
+  summary.message = `${keys.size} further non-unique match(es) suppressed (more than ${MAX_RESOLVE_NOTICES} in one response)`;
 }
 
 // Note there is no `lang` narrowing anywhere in this file: resolving a relation against a

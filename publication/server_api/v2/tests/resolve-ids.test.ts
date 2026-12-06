@@ -23,6 +23,9 @@ const DB = dbNames[0];
 const TERMS = [
 	{ section_id: 1, lang: 'lg-eng', term_id: 'es1_23', term: 'Valencia' },
 	{ section_id: 2, lang: 'lg-eng', term_id: 'es1_24', term: 'Alicante' },
+	// A numeric-looking term shared by two records: the non-unique leg (#9).
+	{ section_id: 3, lang: 'lg-eng', term_id: 'es1_25', term: '1984' },
+	{ section_id: 4, lang: 'lg-eng', term_id: 'es1_26', term: '1984' },
 ];
 const OBJS = [
 	{ section_id: 5, lang: 'lg-eng', title: 'five' },
@@ -50,17 +53,29 @@ async function seam(_db: string, sql: string, params: unknown[]): Promise<DbRow[
 			{ INDEX_NAME: 'uq_term', COLUMN_NAME: 'term_id' },
 		];
 	}
-	const match = /FROM `(terms|objs)` WHERE `(\w+)` IN/.exec(sql);
+	const match = /FROM `(terms|objs)`(?: t JOIN \(SELECT .* FROM `\1`)? WHERE `(\w+)` IN/.exec(sql);
 	if (match === null) return [];
 	bound.push(params);
 	const rows: Record<string, unknown>[] = match[1] === 'terms' ? TERMS : OBJS;
+	const column = match[2] as string;
 	// MariaDB compares by the column's type: a text column never equals a NaN/number bind.
-	return rows.filter((row) =>
-		params.some(
-			(param) =>
-				typeof param === typeof row[match[2] as string] && param === row[match[2] as string],
-		),
-	) as DbRow[];
+	const hits = rows.filter((row) =>
+		params.some((param) => typeof param === typeof row[column] && param === row[column]),
+	);
+	const last = new Map<unknown, number>();
+	for (const row of hits)
+		last.set(row[column], Math.max(last.get(row[column]) ?? 0, Number(row.section_id)));
+	if (sql.includes(' AS matches,')) {
+		// The tally: one aggregate row per matched value.
+		return [...last].map(([value, kept]) => ({
+			match_value: value,
+			matches: hits.filter((row) => row[column] === value).length,
+			kept_section_id: kept,
+		})) as DbRow[];
+	}
+	if (sql.includes(' t JOIN ('))
+		return hits.filter((row) => last.get(row[column]) === row.section_id) as DbRow[];
+	return hits as DbRow[];
 }
 
 beforeAll(() => __setTestDbExecute(seam));
@@ -119,15 +134,18 @@ describe('relation ids are typed by their match column', () => {
 		expect(bound).toEqual([[7]]);
 	});
 
-	test('a non-unique textual column is not refused: its tally binds the ids as strings (owner ruling 2026-12-06)', async () => {
-		const notices: unknown[] = [];
-		await resolveRelations(
+	test('a non-unique textual column is not refused: a NUMERIC-looking id binds as a string, meets its text rows, the last wins (owner ruling 2026-12-06, review #9)', async () => {
+		const notices: { matches: number; kept_section_id: number }[] = [];
+		const out = await resolveRelations(
 			DB,
-			[{ section_id: 1, place: '["es1_23"]' }],
+			[{ section_id: 1, place: '[1984]' }],
 			'{"place":"terms.term"}',
 			notices as never,
 		);
-		expect(bound[0]).toEqual(['es1_23']);
+		// Bound as a number, the typed seam would match no text row: nothing resolved, no notice.
+		expect(titles(out[0]?.place, 'term_id')).toEqual(['es1_26']);
+		expect(notices.map((n) => [n.matches, n.kept_section_id])).toEqual([[2, 4]]);
+		expect(bound).toEqual([['1984'], ['1984']]);
 	});
 
 	test('relationIdsOf: the typing rule itself', () => {

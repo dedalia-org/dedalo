@@ -64,3 +64,10 @@ top-level `notices` array; a warning is logged. The RCX-115 row bound still hold
 `MAX_RESOLVE_ROWS_PER_ID`), and the per-id tally is a bounded aggregate. The Compatibility line
 above ("must index it or resolve on `section_id`") no longer applies. Full entry:
 WC-2026-12-06-publication-api-v2-resolve-last-match-wins.
+
+Addendum (same day, review of 81886cab91): a record key is now the SOLE column of a UNIQUE
+index — the "alone or with `lang`" reading above is withdrawn (a `(column, lang)` index lets each
+language row name a different record); such a column takes the last-match path. Notices are
+deduplicated per (table, column, value), capped at 50 (+1 `resolve.notices_suppressed`), cut at
+200 characters and charged to this entry's result budget. Details in
+WC-2026-12-06-publication-api-v2-resolve-last-match-wins.

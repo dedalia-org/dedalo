@@ -71,6 +71,7 @@ const AV_MEDIA = 'api_rb_av_media';
 const AV_SPEAKER = 'api_rb_av_spk';
 const DRIFT = 'api_rb_drift';
 const NON_UNIQUE = 'api_rb_nonunique';
+const NON_UNIQUE_LANG = 'api_rb_nonunique_lang';
 
 /** The transcription of row `i`: TEXT_CHARS characters, multibyte ones included. */
 const transcription = (i: number) => `${i}ñ`.padEnd(TEXT_CHARS, 'á·x');
@@ -180,14 +181,21 @@ if (['F', 'A', 'R', 'S', 'D', 'N'].includes(leg)) {
     const warnings = [];
     console.warn = (...args) => warnings.push(args.join(' '));
     const notices = [];
-    const rows = await served(() => resolveRelations(db, [{ section_id: 1, rel: ['dup', 'solo', 'a', 'b'] }], JSON.stringify({ rel: '${NON_UNIQUE}.term' }), notices));
-    const reads = log.filter(entry => !entry.sql.includes(PROBE_ALIAS) && entry.sql.includes('AND \`section_id\` IN'));
+    const rows = await served(() => resolveRelations(db, [{ section_id: 1, rel: ['dup', 'solo', 'a', 'b', 'abc'] }], JSON.stringify({ rel: '${NON_UNIQUE}.term' }), notices));
+    const reads = log.filter(entry => !entry.sql.includes(PROBE_ALIAS) && entry.sql.includes(' t JOIN (SELECT'));
+    const limits = reads.map(entry => / LIMIT (\\d+)$/.exec(entry.sql)?.[1] ?? null);
+    const firstPairs = pairs();
+    // A UNIQUE (term, lang) index: each language row may carry the term for ANOTHER record.
+    const compositeNotices = [];
+    const composite = await served(() => resolveRelations(db, [{ section_id: 1, rel: ['x', 'y'] }], JSON.stringify({ rel: '${NON_UNIQUE_LANG}.term' }), compositeNotices));
     out = {
       resolved: rows[0].rel.map(row => [row.section_id, row.lang, row.term]),
       notices,
       warnings,
-      limits: reads.map(entry => / LIMIT (\\d+)$/.exec(entry.sql)?.[1] ?? null),
-      pairs: pairs(),
+      limits,
+      pairs: firstPairs,
+      composite: composite[0].rel.map(row => [row.section_id, row.lang, row.term]),
+      compositeNotices,
     };
   }
 }
@@ -282,7 +290,18 @@ function termRows(): [string, string, string][] {
 
 async function dropTables(): Promise<void> {
 	const pool = getTargetPool(TARGET_DATABASE);
-	for (const table of [SRC, TERMS_A, TERMS_B, FT, AV, AV_MEDIA, AV_SPEAKER, DRIFT, NON_UNIQUE])
+	for (const table of [
+		SRC,
+		TERMS_A,
+		TERMS_B,
+		FT,
+		AV,
+		AV_MEDIA,
+		AV_SPEAKER,
+		DRIFT,
+		NON_UNIQUE,
+		NON_UNIQUE_LANG,
+	])
 		await pool.unsafe(`DROP TABLE IF EXISTS \`${table}\``, []);
 }
 
@@ -344,9 +363,11 @@ beforeAll(async () => {
 	for (let i = 1; i <= 3; i++)
 		await pool.unsafe(`INSERT INTO \`${DRIFT}\` VALUES (?, 'lg-eng', ?, 'x')`, [i, `title ${i}`]);
 	// `term` carries no unique index. Inserted out of section_id order, so neither the physical
-	// order nor the first match can stand in for the last one.
+	// order nor the first match can stand in for the last one. Its collation is case- AND
+	// accent-insensitive, so `abc`/`Abc`/`ABC`/`ábc` are ONE value that differs byte for byte
+	// (review S2-2: the winner is the `ábc` row, which a byte comparison would drop).
 	await pool.unsafe(
-		`CREATE TABLE \`${NON_UNIQUE}\` (section_id INT NOT NULL, lang VARCHAR(16) NOT NULL, term VARCHAR(64), PRIMARY KEY (section_id, lang), KEY term (term)) DEFAULT CHARSET=utf8mb4`,
+		`CREATE TABLE \`${NON_UNIQUE}\` (section_id INT NOT NULL, lang VARCHAR(16) NOT NULL, term VARCHAR(64) COLLATE utf8mb4_unicode_ci, PRIMARY KEY (section_id, lang), KEY term (term)) DEFAULT CHARSET=utf8mb4`,
 		[],
 	);
 	for (const [id, lang, term] of [
@@ -360,8 +381,24 @@ beforeAll(async () => {
 		[30, 'lg-eng', 'b'],
 		[20, 'lg-eng', 'a'],
 		[20, 'lg-spa', 'b'],
+		[41, 'lg-eng', 'Abc'],
+		[43, 'lg-eng', 'ábc'],
+		[40, 'lg-eng', 'abc'],
+		[42, 'lg-eng', 'ABC'],
 	] as const)
 		await pool.unsafe(`INSERT INTO \`${NON_UNIQUE}\` VALUES (?, ?, ?)`, [id, lang, term]);
+	// A UNIQUE (term, lang) index is NOT a record key (review #3): `x` names record 50 in
+	// English and record 60 in Spanish.
+	await pool.unsafe(
+		`CREATE TABLE \`${NON_UNIQUE_LANG}\` (section_id INT NOT NULL, lang VARCHAR(16) NOT NULL, term VARCHAR(64), PRIMARY KEY (section_id, lang), UNIQUE KEY term_lang (term, lang)) DEFAULT CHARSET=utf8mb4`,
+		[],
+	);
+	for (const [id, lang, term] of [
+		[60, 'lg-spa', 'x'],
+		[50, 'lg-eng', 'x'],
+		[55, 'lg-eng', 'y'],
+	] as const)
+		await pool.unsafe(`INSERT INTO \`${NON_UNIQUE_LANG}\` VALUES (?, ?, ?)`, [id, lang, term]);
 }, 120_000);
 
 afterAll(async () => {
@@ -485,30 +522,43 @@ describe("Publication API v2: every call shape's probe measures its own read (W7
 			warnings: string[];
 			limits: (string | null)[];
 			pairs: Pair[];
+			composite: [number, string, string][];
+			compositeNotices: { value: unknown; matches: number; kept_section_id: number }[];
 		};
 		// dup → 11 (of 3, 7, 11), both its languages; solo → 5; a → 20 (its `b` row is NOT
-		// a's answer); b → 30 (of 20, 30).
-		expect(result.resolved).toEqual(
-			[
-				[11, 'lg-eng', 'dup'],
-				[11, 'lg-spa', 'dup'],
-				[20, 'lg-eng', 'a'],
-				[30, 'lg-eng', 'b'],
-				[5, 'lg-eng', 'solo'],
-			].sort(
-				(x, y) => Number(x[0]) - Number(y[0]) || String(x[1]).localeCompare(String(y[1])),
-			) as never,
-		);
+		// a's answer); b → 30 (of 20, 30); abc → 43 `ábc` (of 40-43, one value under the
+		// collation). In the statement's ORDER BY section_id, lang — the order AS RETURNED
+		// (review #12), never re-sorted here.
+		expect(result.resolved).toEqual([
+			[5, 'lg-eng', 'solo'],
+			[11, 'lg-eng', 'dup'],
+			[11, 'lg-spa', 'dup'],
+			[20, 'lg-eng', 'a'],
+			[30, 'lg-eng', 'b'],
+			[43, 'lg-eng', 'ábc'],
+		]);
+		// The collation group's value is spelled as the database picks it among equals.
+		const folded = (value: unknown) =>
+			String(value).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 		expect(
 			result.notices
-				.map((n) => [n.code, n.table, n.column, n.value, n.matches, n.kept_section_id])
+				.map((n) => [n.code, n.table, n.column, folded(n.value), n.matches, n.kept_section_id])
 				.sort((x, y) => String(x[3]).localeCompare(String(y[3]))),
 		).toEqual([
+			['resolve.non_unique_match', NON_UNIQUE, 'term', 'abc', 4, 43],
 			['resolve.non_unique_match', NON_UNIQUE, 'term', 'b', 2, 30],
 			['resolve.non_unique_match', NON_UNIQUE, 'term', 'dup', 3, 11],
 		]);
-		// The alert is logged too: table, column, value and match count, one line per id.
-		expect(result.warnings).toHaveLength(2);
+		// (term, lang) UNIQUE is no key: x → 60 (of 50, 60), with an alert; y → 55, none.
+		expect(result.composite).toEqual([
+			[55, 'lg-eng', 'y'],
+			[60, 'lg-spa', 'x'],
+		]);
+		expect(result.compositeNotices.map((n) => [n.value, n.matches, n.kept_section_id])).toEqual([
+			['x', 2, 60],
+		]);
+		// The alert is logged too: table, column, value and match count, one line per value.
+		expect(result.warnings).toHaveLength(4);
 		for (const [value, matches] of [
 			['dup', 3],
 			['b', 2],
@@ -518,7 +568,7 @@ describe("Publication API v2: every call shape's probe measures its own read (W7
 			expect(line).toContain(`matched ${matches} records`);
 		}
 		// RCX-115: the winners' read keeps the ids × MAX_RESOLVE_ROWS_PER_ID (32) bound.
-		expect(result.limits).toEqual([String(4 * 32)]);
+		expect(result.limits).toEqual([String(5 * 32)]);
 		expectPairsAgree(result.pairs, 1);
 	}, 30_000);
 

@@ -157,6 +157,17 @@ export const MAX_RESULT_BYTES_PER_REQUEST = 32 * 1024 * 1024;
 export const MAX_RESOLVE_ROWS_PER_ID = 32;
 
 /**
+ * How many distinct resolution alerts ONE response carries (owner ruling 2026-12-06, review
+ * S2-1). Alerts are deduplicated per (table, column, value); past this many, the rest are
+ * COUNTED in one `resolve.notices_suppressed` entry and one log line — an anonymous page that
+ * fans out over ambiguous values cannot turn the API's log (or the response) into its echo.
+ */
+export const MAX_RESOLVE_NOTICES = 50;
+
+/** The longest `value` an alert repeats, in characters (notice and log alike); longer is cut with `…`. */
+export const MAX_NOTICE_VALUE_CHARS = 200;
+
+/**
  * Dédalo's inline transcription markers, embedded in the transcription text itself.
  *
  *   [tc-12.5-30.0]  a timecode span (seconds in / seconds out) synchronising the text that

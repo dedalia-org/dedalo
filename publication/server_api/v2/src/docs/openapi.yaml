@@ -699,9 +699,9 @@ components:
         resolution, e.g. `{"image":"image"}`. Dot notation resolves nested
         relations (`{"eventos.documentos":"image"}`); `"auto"` resolves link
         columns dynamically. A `table.column` target matches on that column;
-        each id resolves to one record. On a column without a unique index the
-        LAST match (highest `section_id`) wins and the response carries a
-        `resolve.non_unique_match` entry in `notices`.
+        each id resolves to one record. On a column that is not alone a unique
+        index the LAST match (highest `section_id`) wins and the response carries
+        a `resolve.non_unique_match` entry in `notices`.
       schema: { type: string }
     ResolveInverseRelations:
       name: resolve_inverse_relations
@@ -758,16 +758,20 @@ components:
       type: object
       description: |
         An alert relation resolution raised without failing. `resolve.non_unique_match`:
-        a `table.column` target without a unique index where `value` matched `matches`
-        records; the one with the highest `section_id` (`kept_section_id`) was resolved.
-      required: [code, table, column, value, matches, kept_section_id, message]
+        a `table.column` target that is not alone a unique index, where `value` (cut at
+        200 characters, ending in `…`) matched `matches` records; the one with the
+        highest `section_id` (`kept_section_id`) was resolved. One entry per table,
+        column and value per response, at most 50; past that, one
+        `resolve.notices_suppressed` entry counts the rest in `suppressed`.
+      required: [code, message]
       properties:
-        code: { type: string, enum: [resolve.non_unique_match] }
+        code: { type: string, enum: [resolve.non_unique_match, resolve.notices_suppressed] }
         table: { type: string }
         column: { type: string }
         value: { oneOf: [{ type: string }, { type: number }] }
         matches: { type: integer, minimum: 2 }
         kept_section_id: { type: integer }
+        suppressed: { type: integer, minimum: 1 }
         message: { type: string }
 
     Meta:

@@ -25,7 +25,6 @@ import { dbExecute } from '../db/pool';
 import { validateTableName } from '../db/query-builder';
 import { TTLCache } from '../db/schema-cache';
 import { NotFoundError } from '../errors';
-import { COLUMNS } from '../constants';
 import type { TableInfo, ColumnInfo } from '../db/types';
 import type { DbRow } from '../db/types';
 
@@ -208,9 +207,11 @@ export async function tableHasColumn(db: string, table: string, column: string):
 }
 
 /**
- * Whether `column` is a RECORD KEY of `table` (RCX-115): the sole column of a UNIQUE index,
- * or of one whose only other column is `lang` — the shape of the published primary key
- * (section_id, lang), where one value names one record and at most one row per language.
+ * Whether `column` is a RECORD KEY of `table`: the SOLE column of a UNIQUE index — one value,
+ * one row, so one record. A UNIQUE (column, lang) index is NOT one (W7 last-match review #3):
+ * it lets each language row carry the value for a DIFFERENT record, so an id can name several
+ * records; such a column is resolved like any non-key one (last match wins, with an alert).
+ * `section_id` never asks: it is the record key by definition.
  *
  * A resolve target names the column ids are matched against, and the caller chooses it. A
  * non-key column (a TINYINT flag, a year) matches most of the table per id; that is the
@@ -225,7 +226,7 @@ export async function columnIsRecordKey(db: string, table: string, column: strin
   return keys.includes(column);
 }
 
-/** The columns that alone (or with `lang`) make up a UNIQUE index of the table. */
+/** The columns that ALONE make up a UNIQUE index of the table. */
 async function fetchRecordKeys(db: string, table: string): Promise<string[]> {
   const rows = await dbExecute<DbRow[]>(
     db,
@@ -238,7 +239,6 @@ async function fetchRecordKeys(db: string, table: string): Promise<string[]> {
     columnsByIndex.set(row.INDEX_NAME, [...(columnsByIndex.get(row.INDEX_NAME) ?? []), row.COLUMN_NAME]);
   }
   return [...columnsByIndex.values()]
-    .map(columns => columns.filter(name => name !== COLUMNS.LANG))
     .filter(columns => columns.length === 1)
     .map(([column]) => column);
 }
