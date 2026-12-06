@@ -1,0 +1,341 @@
+/**
+ * CSV import — what a row REPORTS and STAMPS when the door refuses part of it,
+ * and the membership law over a file's FRAMES (RC deep audit W11).
+ *
+ * RCX-231 — THE MODIFIED STAMP FOLLOWS WHAT WAS WRITTEN. The stamp of every save
+ * of a row was suppressed from the mere PRESENCE of a dd197/dd201 column, before
+ * the door: a non-admin re-importing an export (both audit columns refused) left
+ * every changed record "last modified by" its previous editor, at its previous
+ * date; a file with only dd201 left dd197 at the old user. Now: both WRITTEN →
+ * no save stamps; one written → the row stamps and that column lands last; none
+ * → the row stamps.
+ *
+ * RCX-232 — A ROW NOTHING OF WHICH WAS WRITTEN IS NOT "UPDATED". Every column of
+ * an existing record refused (an out-of-scope record) was counted updated.
+ *
+ * RCX-235 — THE FRAMES' SLOTS AND MAINS ARE MEMBERS TOO. RCD-50 checked the
+ * column tipos only; a legacy {data, dataframe} envelope or a slot column naming
+ * another section's slot / main stored invisible foreign keys. The file is now
+ * refused whole, before its dd800 record.
+ *
+ * Personas: the crawl fixture's project-scoped editor (test/helpers/
+ * crawl_persona_fixture.ts) for the door refusals; root for the rest. Records in
+ * test3, minted here, swept after.
+ */
+
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { config } from '../../src/config/config.ts';
+import { insertMatrixRecordWithCounter } from '../../src/core/db/matrix_write.ts';
+import { sql } from '../../src/core/db/postgres.ts';
+import { saveComponentData } from '../../src/core/section/record/save_component.ts';
+import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { foreignComponentTipos } from '../../src/core/tools/import_section_members.ts';
+import type { ImportFileReport } from '../../src/core/tools/import_wire.ts';
+import { getLoadedTool } from '../../src/core/tools/loader.ts';
+import { mustGet } from '../helpers/assert.ts';
+import {
+	CRAWL_EDITOR_USER_ID,
+	CRAWL_FILTER_COMPONENT,
+	CRAWL_PROJECT_A,
+	CRAWL_PROJECT_B,
+	installCrawlPersonaFixture,
+	removeCrawlPersonaFixture,
+} from '../helpers/crawl_persona_fixture.ts';
+import { cleanScratchRecord } from '../helpers/test_data.ts';
+
+const SECTION = 'test3';
+const TABLE = 'matrix_test';
+const TEXT = 'test52';
+/** test3's own dataframe slot (a member). */
+const DATAFRAME = 'test60';
+/** A component_dataframe of ANOTHER test section (asserted foreign in beforeAll). */
+const FOREIGN_SLOT = 'test1219';
+const MODIFIED_DATE = 'dd201';
+const MODIFIED_BY = 'dd197';
+const SLOW = 120_000;
+
+/** The importer's own import dir (keyed by the request user) under the marked suite media root. */
+const importDir = (userId: number): string =>
+	resolve(config.media.rootPath ?? '', 'import/files', String(userId));
+const FILE = 'row_verdict_gate_rcx231.csv';
+const writtenFiles = new Set<string>();
+const minted: number[] = [];
+const bulkProcessIds: number[] = [];
+let root: Principal;
+let editor: Principal;
+
+const KEY = { tipo: 'section_id', model: 'section_id' };
+const textColumn = { tipo: TEXT, model: 'component_input_text', checked: true, map_to: TEXT };
+const modifiedDateColumn = {
+	tipo: `${MODIFIED_DATE}_dmy`,
+	model: 'component_date',
+	checked: true,
+	map_to: MODIFIED_DATE,
+};
+const modifiedByColumn = {
+	tipo: MODIFIED_BY,
+	model: 'component_select',
+	checked: true,
+	map_to: MODIFIED_BY,
+};
+
+async function importCsv(
+	csv: string,
+	columnsMap: Record<string, unknown>[],
+	principal: Principal,
+): Promise<ImportFileReport> {
+	const file = FILE;
+	const dir = importDir(principal.userId);
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(resolve(dir, file), csv);
+	writtenFiles.add(resolve(dir, file));
+	const loaded = await getLoadedTool('tool_import_dedalo_csv');
+	const res = await mustGet(loaded?.module.apiActions.import_files, 'import_files').handler({
+		principal,
+		userId: principal.userId,
+		background: false,
+		options: {
+			files: [
+				{ file, section_tipo: SECTION, bulk_process_label: file, ar_columns_map: columnsMap },
+			],
+		},
+	});
+	const report = (res.data as { files: ImportFileReport[] }).files[0] as ImportFileReport;
+	if (report.bulk_process_id !== null) bulkProcessIds.push(report.bulk_process_id);
+	return report;
+}
+
+/** A test3 record in `project`, carrying a text value saved by `userId` (so dd197 = userId). */
+async function mintInProject(project: number, userId: number): Promise<number> {
+	const sectionId = await insertMatrixRecordWithCounter(TABLE, SECTION, {
+		relation: {
+			[CRAWL_FILTER_COMPONENT]: [
+				{
+					type: 'dd675',
+					section_tipo: 'dd153',
+					section_id: project,
+					from_component_tipo: CRAWL_FILTER_COMPONENT,
+				},
+			],
+		},
+	});
+	minted.push(sectionId);
+	const saved = await saveComponentData({
+		componentTipo: TEXT,
+		sectionTipo: SECTION,
+		sectionId,
+		lang: 'lg-spa',
+		changedData: [{ action: 'set_data', id: null, value: [{ value: 'seeded', lang: 'lg-spa' }] }],
+		userId,
+	});
+	expect(saved.ok).toBe(true);
+	return sectionId;
+}
+
+async function modifiedOf(
+	sectionId: number,
+): Promise<{ by: number | null; date: Record<string, number> | null }> {
+	const rows = (await sql.unsafe(
+		`SELECT relation -> '${MODIFIED_BY}' AS by, date -> '${MODIFIED_DATE}' AS date
+		   FROM ${TABLE} WHERE section_tipo = $1 AND section_id = $2`,
+		[SECTION, sectionId],
+	)) as {
+		by: { section_id: number | string }[] | null;
+		date: { start?: Record<string, number> }[] | null;
+	}[];
+	const by = rows[0]?.by?.[0]?.section_id;
+	return { by: by === undefined ? null : Number(by), date: rows[0]?.date?.[0]?.start ?? null };
+}
+
+const FILE_DATE = { year: 2001, month: 4, day: 3 };
+
+beforeAll(async () => {
+	await assertTestDatabase('import_csv_row_verdict_native');
+	await installCrawlPersonaFixture();
+	root = await resolvePrincipal(-1);
+	editor = await resolvePrincipal(CRAWL_EDITOR_USER_ID);
+}, SLOW);
+
+afterAll(async () => {
+	try {
+		for (const file of writtenFiles) rmSync(file, { force: true });
+		for (const id of minted) await cleanScratchRecord(SECTION, id, TABLE);
+		for (const id of bulkProcessIds) {
+			await sql.unsafe(
+				`DELETE FROM matrix_notes WHERE section_tipo = 'dd800' AND section_id = $1`,
+				[id],
+			);
+			await sql.unsafe(
+				`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
+				[id],
+			);
+		}
+	} finally {
+		await removeCrawlPersonaFixture();
+	}
+	const residue = (await sql.unsafe(
+		`SELECT count(*)::int AS n FROM ${TABLE} WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
+		[SECTION, `{${minted.join(',')}}`],
+	)) as { n: number }[];
+	expect(residue[0]?.n).toBe(0);
+}, SLOW);
+
+describe('RCX-231: the modified stamp follows what the row WROTE', () => {
+	test('the personas are what the gate assumes', () => {
+		expect(editor.isGlobalAdmin).toBe(false);
+		expect(root.isGlobalAdmin).toBe(true);
+	});
+
+	test(
+		'both audit columns REFUSED (conform-rejected cells): the row is stamped by the importer, now',
+		async () => {
+			const record = await mintInProject(CRAWL_PROJECT_A, CRAWL_EDITOR_USER_ID);
+			const before = await modifiedOf(record);
+			expect(before.by).toBe(CRAWL_EDITOR_USER_ID);
+			const report = await importCsv(
+				`section_id;${MODIFIED_DATE}_dmy;${MODIFIED_BY};${TEXT}\n${record};not a date;not a user;re-imported\n`,
+				[KEY, modifiedDateColumn, modifiedByColumn, textColumn],
+				root,
+			);
+			// the two audit columns were refused, the data column written
+			const refusedTipos = [...new Set(report.failed.map((row) => row.component_tipo))].sort();
+			expect(refusedTipos).toEqual([MODIFIED_BY, MODIFIED_DATE].sort());
+			expect(report.updated).toEqual([record]);
+			const after = await modifiedOf(record);
+			expect(after.by).toBe(-1);
+		},
+		SLOW,
+	);
+
+	test(
+		'ONE audit column written (dd201 only): the file date stands, dd197 is the importer',
+		async () => {
+			const importer = await resolvePrincipal(-1);
+			const record = await mintInProject(CRAWL_PROJECT_A, CRAWL_EDITOR_USER_ID);
+			expect((await modifiedOf(record)).by).toBe(CRAWL_EDITOR_USER_ID);
+			const report = await importCsv(
+				`section_id;${MODIFIED_DATE}_dmy;${TEXT}\n${record};03-04-2001;one-sided\n`,
+				[KEY, modifiedDateColumn, textColumn],
+				importer,
+			);
+			expect(report.failed).toHaveLength(0);
+			const after = await modifiedOf(record);
+			expect(after.date).toMatchObject(FILE_DATE);
+			expect(after.by).toBe(-1);
+		},
+		SLOW,
+	);
+});
+
+describe('RCX-232: a row nothing of which was written is not "updated"', () => {
+	test(
+		'an out-of-scope record: every column refused → the row is failed, never counted updated',
+		async () => {
+			const outOfScope = await mintInProject(CRAWL_PROJECT_B, -1);
+			const inScope = await mintInProject(CRAWL_PROJECT_A, -1);
+			const report = await importCsv(
+				`section_id;${TEXT}\n${outOfScope};probe\n${inScope};written\n`,
+				[KEY, textColumn],
+				editor,
+			);
+			expect(report.updated).toEqual([inScope]);
+			const rowLines = report.failed.filter((row) => row.section_id === outOfScope);
+			expect(rowLines.some((row) => row.msg.includes('no column of this row was written'))).toBe(
+				true,
+			);
+		},
+		SLOW,
+	);
+});
+
+describe('RCX-235: frames may name only this section’s slots and mains', () => {
+	test('precondition: the foreign slot is foreign to test3, test60 is a member', async () => {
+		expect(await foreignComponentTipos([FOREIGN_SLOT, DATAFRAME], SECTION, root)).toEqual([
+			FOREIGN_SLOT,
+		]);
+	});
+
+	async function refusalOf(csv: string, columns: Record<string, unknown>[]): Promise<string> {
+		try {
+			const report = await importCsv(csv, columns, root);
+			return JSON.stringify(report.errors ?? report);
+		} catch (error) {
+			return (error as Error).message;
+		}
+	}
+
+	const envelopeCell = (frame: Record<string, unknown>): string => {
+		const envelope = JSON.stringify({
+			dedalo_data: { data: [{ id: 1, value: 'framed' }], dataframe: [frame] },
+		});
+		return `"${envelope.replace(/"/g, '""')}"`;
+	};
+	const frame = { section_tipo: SECTION, section_id: 1, id_key: 1, type: 'dd490' };
+
+	test(
+		'a legacy envelope frame naming a FOREIGN slot refuses the file, nothing written',
+		async () => {
+			const record = await mintInProject(CRAWL_PROJECT_A, -1);
+			const message = await refusalOf(
+				`section_id;${TEXT}\n${record};${envelopeCell({ ...frame, from_component_tipo: FOREIGN_SLOT })}\n`,
+				[KEY, textColumn],
+			);
+			expect(message).toContain(`A dataframe frame names '${FOREIGN_SLOT}'`);
+			const stored = (await sql.unsafe(
+				`SELECT relation ? $3 AS has_slot, string -> $4 AS text FROM ${TABLE}
+			  WHERE section_tipo = $1 AND section_id = $2`,
+				[SECTION, record, FOREIGN_SLOT, TEXT],
+			)) as { has_slot: boolean; text: { value: string }[] }[];
+			expect(stored[0]?.has_slot).toBe(false);
+			expect(stored[0]?.text?.[0]?.value).toBe('seeded');
+		},
+		SLOW,
+	);
+
+	test(
+		'a legacy envelope frame naming a FOREIGN main refuses the file',
+		async () => {
+			const record = await mintInProject(CRAWL_PROJECT_A, -1);
+			const message = await refusalOf(
+				`section_id;${TEXT}\n${record};${envelopeCell({ ...frame, from_component_tipo: DATAFRAME, main_component_tipo: FOREIGN_SLOT })}\n`,
+				[KEY, textColumn],
+			);
+			expect(message).toContain(`A dataframe frame names '${FOREIGN_SLOT}'`);
+		},
+		SLOW,
+	);
+
+	test(
+		'a slot-column frame naming a FOREIGN main refuses the file',
+		async () => {
+			const record = await mintInProject(CRAWL_PROJECT_A, -1);
+			const frames = JSON.stringify([
+				{ ...frame, from_component_tipo: DATAFRAME, main_component_tipo: FOREIGN_SLOT },
+			]);
+			const message = await refusalOf(
+				`section_id;${DATAFRAME}\n${record};"${frames.replace(/"/g, '""')}"\n`,
+				[KEY, { tipo: DATAFRAME, model: 'component_dataframe', checked: true, map_to: DATAFRAME }],
+			);
+			expect(message).toContain(`A dataframe frame names '${FOREIGN_SLOT}'`);
+		},
+		SLOW,
+	);
+
+	test(
+		'control: a member slot + member main imports',
+		async () => {
+			const record = await mintInProject(CRAWL_PROJECT_A, -1);
+			const report = await importCsv(
+				`section_id;${TEXT}\n${record};${envelopeCell({ ...frame, from_component_tipo: DATAFRAME, main_component_tipo: TEXT })}\n`,
+				[KEY, textColumn],
+				root,
+			);
+			expect(report.failed).toHaveLength(0);
+			expect(report.updated).toEqual([record]);
+		},
+		SLOW,
+	);
+});

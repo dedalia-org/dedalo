@@ -177,7 +177,13 @@ interface RowWriteContext {
 	 */
 	isNew: boolean;
 	bulkProcessId: number;
+	/**
+	 * Suppress the per-save modified stamp: decided in pass one, AFTER the door
+	 * (RCX-231) — only when the row writes BOTH dd197 and dd201 from the file.
+	 */
 	skipModifiedStamp: boolean;
+	/** Columns of the row the door and the conform admitted (RCX-232: none = not updated). */
+	columnsWritten: number;
 	row: number;
 	/** The file's warnings channel (IGNORED frames are reported as they arise). */
 	warnings: ImportRowIssue[];
@@ -452,6 +458,39 @@ async function writeFramesAppend(
 /** A dataframe SLOT column's frames as PendingFrames (append mode — every one must be paired). */
 function slotColumnFrames(column: PlannedColumn): PendingFrame[] {
 	return conformFrames(column).map((raw) => pairableFrame(raw, column.tipo));
+}
+
+/**
+ * Every component tipo the FRAMES of a plan name (RCX-235, the RCD-50 membership
+ * law past the column tipo): each legacy {data, dataframe} envelope frame's slot
+ * (`from_component_tipo`) and main (`main_component_tipo`), and each slot
+ * column frame's main. The file is refused when any is not a member of the
+ * target section (tool_import_dedalo_csv, before its dd800 mint) — otherwise a
+ * file reused across sections stores frames under a foreign slot key, paired to
+ * a main the section does not have: invisible keys no read serves.
+ */
+export function frameNamedTipos(plan: readonly PlannedRecord[]): Set<string> {
+	const named = new Set<string>();
+	for (const record of plan) {
+		for (const column of record.columns) {
+			for (const tipo of columnFrameTipos(column)) named.add(tipo);
+		}
+	}
+	return named;
+}
+
+/** The slot + main tipos one column's frames name (see {@link frameNamedTipos}). */
+function columnFrameTipos(column: PlannedColumn): string[] {
+	const legacy = (column.dataframe ?? []).flatMap((frame) =>
+		isObject(frame) ? [frame.from_component_tipo, frame.main_component_tipo] : [],
+	);
+	const slotMains =
+		column.model === DATAFRAME_MODEL && column.hasData
+			? conformFrames(column).map((frame) => (isObject(frame) ? frame.main_component_tipo : null))
+			: [];
+	return [...legacy, ...slotMains].filter(
+		(tipo): tipo is string => typeof tipo === 'string' && tipo !== '',
+	);
 }
 
 /** One slot-column frame as a PendingFrame; a frame that cannot be paired refuses the row. */
@@ -1265,11 +1304,18 @@ async function writeRowPassOne(
 	ctx: RowWriteContext,
 	metadata: RowMetadata,
 	publishColumn: (tipo: string) => void,
+	/** Filled with the one-sided modified column(s), written last (RCX-231). */
+	deferred: PlannedColumn[],
 ): Promise<PlannedColumn[]> {
+	const audit = await admitModifiedColumns(record, ctx);
 	const secondPass: PlannedColumn[] = [];
 	for (const column of record.columns) {
-		if (!(await columnWritable(column, record.row, ctx))) continue;
+		if (!(await admittedColumn(column, audit, record.row, ctx))) continue;
 		Object.assign(metadata, metadataPatchFor(column));
+		if (audit.has(column) && !ctx.skipModifiedStamp) {
+			deferred.push(column);
+			continue;
+		}
 
 		const isSlot = column.model === DATAFRAME_MODEL;
 		if (needsPassTwo(column)) secondPass.push(column);
@@ -1280,6 +1326,61 @@ async function writeRowPassOne(
 		publishColumn(column.tipo);
 	}
 	return secondPass;
+}
+
+/**
+ * THE MODIFIED STAMP, decided after the door (RCX-231). The file may restore the
+ * modified metadata (dd197 by, dd201 date); every OTHER save of the row stamps
+ * both "now, by the importer" and would overwrite it. Asked of the door and the
+ * conform here, first, once (pass one reuses the answers):
+ *   - BOTH written → no save of the row stamps (the file's pair stands);
+ *   - ONE written → the row stamps as usual and that column is written LAST,
+ *     unstamped ({@link writeDeferredModified}): the file's half lands over the
+ *     stamp, the missing half is the importer's — never a previous user's;
+ *   - none (absent, refused, skipped) → the row stamps as usual.
+ */
+async function admitModifiedColumns(
+	record: PlannedRecord,
+	ctx: RowWriteContext,
+): Promise<Map<PlannedColumn, boolean>> {
+	const answers = new Map<PlannedColumn, boolean>();
+	for (const column of record.columns) {
+		if (!isModifiedAuditColumn(column)) continue;
+		answers.set(column, await columnWritable(column, record.row, ctx));
+	}
+	const written = new Set([...answers].filter(([, ok]) => ok).map(([column]) => column.tipo));
+	ctx.skipModifiedStamp = written.size === 2;
+	return answers;
+}
+
+function isModifiedAuditColumn(column: PlannedColumn): boolean {
+	return column.tipo === AUDIT_TIPOS.modifiedDate || column.tipo === AUDIT_TIPOS.modifiedByUser;
+}
+
+/** The one-sided modified column(s) pass one deferred: written last, unstamped. */
+async function writeDeferredModified(
+	columns: readonly PlannedColumn[],
+	ctx: RowWriteContext,
+	publishColumn: (tipo: string) => void,
+): Promise<void> {
+	if (columns.length === 0) return;
+	ctx.skipModifiedStamp = true;
+	for (const column of columns) {
+		if (column.hasData) await writeColumnData(column, ctx);
+		publishColumn(column.tipo);
+	}
+}
+
+/** The column passed the door + conform (the modified pair's answers reused); counted (RCX-232). */
+async function admittedColumn(
+	column: PlannedColumn,
+	audit: ReadonlyMap<PlannedColumn, boolean>,
+	row: number,
+	ctx: RowWriteContext,
+): Promise<boolean> {
+	const admitted = audit.get(column) ?? (await columnWritable(column, row, ctx));
+	if (admitted) ctx.columnsWritten++;
+	return admitted;
 }
 
 /** Authorized for this caller, THEN conform-clean (an unauthorized column reports no conform issue). */
@@ -1407,16 +1508,6 @@ export async function executeCsvImport(request: CsvExecuteRequest): Promise<Impo
 			continue;
 		}
 
-		// The modified stamp must be suppressed for the WHOLE row when the CSV
-		// carries the modified metadata: dd197/dd201 may be written before the
-		// row's other columns, and each of those saves would re-stamp the record
-		// with "now, by the importer" — overwriting what we just imported.
-		const carriesModifiedMetadata = record.columns.some(
-			(column) =>
-				(column.tipo === AUDIT_TIPOS.modifiedDate || column.tipo === AUDIT_TIPOS.modifiedByUser) &&
-				column.conform.errors.length === 0,
-		);
-
 		const isNew = !existing.has(sectionId);
 		const ctx: RowWriteContext = {
 			failed,
@@ -1427,7 +1518,8 @@ export async function executeCsvImport(request: CsvExecuteRequest): Promise<Impo
 			principal,
 			isNew,
 			bulkProcessId,
-			skipModifiedStamp: carriesModifiedMetadata,
+			skipModifiedStamp: false,
+			columnsWritten: 0,
 			row: record.row,
 			warnings,
 			deferredWarnings: [],
@@ -1476,8 +1568,16 @@ export async function executeCsvImport(request: CsvExecuteRequest): Promise<Impo
 					ctx.isNew = await bornInCurrentTransaction(table, sectionTipo, sectionId);
 				}
 
-				const secondPass = await writeRowPassOne(record, ctx, metadata, publishColumn);
+				const deferredModified: PlannedColumn[] = [];
+				const secondPass = await writeRowPassOne(
+					record,
+					ctx,
+					metadata,
+					publishColumn,
+					deferredModified,
+				);
 				await writeRowPassTwo(secondPass, ctx, publishColumn);
+				await writeDeferredModified(deferredModified, ctx, publishColumn);
 
 				// The `data`-column twin of dd199/dd200 (see record_metadata.ts): without
 				// it the edit view says 1998 and every list says "created today".
@@ -1508,6 +1608,16 @@ export async function executeCsvImport(request: CsvExecuteRequest): Promise<Impo
 				// with this id is an update, and the report says so. (An APPEND column
 				// ACCUMULATES instead: each repeat adds its values.)
 				existing.add(sectionId);
+			} else if (ctx.columnsWritten === 0 && record.columns.length > 0) {
+				// RCX-232: nothing of the row reached the record (every column refused
+				// or skipped, reported above) — it was NOT updated, whatever committed.
+				failed.push({
+					section_id: sectionId,
+					component_tipo: '',
+					msg: `IGNORED: no column of this row was written — record ${sectionId} was not updated`,
+					data: null,
+					row: record.row,
+				});
 			} else updated.push(sectionId);
 		} catch (error) {
 			// The row's transaction rolled back: the record is exactly as it was.

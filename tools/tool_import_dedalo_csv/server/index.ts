@@ -46,7 +46,7 @@ import {
 	type ImportMode,
 	planCsvImport,
 } from '../../../src/core/tools/import_csv.ts';
-import { executeCsvImport } from '../../../src/core/tools/import_csv_execute.ts';
+import { executeCsvImport, frameNamedTipos } from '../../../src/core/tools/import_csv_execute.ts';
 import {
 	foreignComponentTipos,
 	importSectionComponents,
@@ -218,6 +218,27 @@ async function assertImportableColumns(
 	}
 	const foreign = await foreignColumnErrors(columns, sectionTipo, principal);
 	if (foreign.length > 0) throw invalidRequest(`${foreign.join('; ')} — nothing was written`);
+}
+
+/**
+ * Every slot / main a plan's FRAMES name must be a component of `sectionTipo`
+ * (RCX-235 — RCD-50's membership law, past the column tipo): a legacy envelope
+ * or a slot column carried over from another section's export would otherwise
+ * store frames under a foreign slot key, paired to a main this section does not
+ * have. Refused whole, before the dd800 mint (a refusal leaves no trace).
+ */
+async function assertFrameMembers(
+	plan: Parameters<typeof frameNamedTipos>[0],
+	sectionTipo: string,
+	principal: Principal,
+): Promise<void> {
+	const foreign = await foreignComponentTipos(frameNamedTipos(plan), sectionTipo, principal);
+	if (foreign.length === 0) return;
+	const sentences = foreign.map(
+		(tipo) =>
+			`A dataframe frame names '${tipo}', which is not a component of section '${sectionTipo}'`,
+	);
+	throw invalidRequest(`${sentences.join('; ')} — nothing was written`);
 }
 
 /**
@@ -956,13 +977,16 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			const { columns, refusals } = await resolveMappedColumns(header, columnsMap, errors);
 			// Refused HERE — before the dd800 record below exists.
 			await assertImportableColumns(columns, refusals, sectionTipo, ctx.principal);
+			const plan = await planCsvImport(rows.slice(1), columns, sectionTipo);
+			// RCX-235: the frames' slots and mains are members too — refused whole,
+			// still before the dd800 record exists.
+			await assertFrameMembers(plan, sectionTipo, ctx.principal);
 
 			bulkProcessId = await createBulkProcessRecord(
 				fileName,
 				String(current.bulk_process_label ?? fileName),
 				ctx.userId,
 			);
-			const plan = await planCsvImport(rows.slice(1), columns, sectionTipo);
 			const labels = await resolveColumnLabels(columns);
 			// The run is held in the active-run registry while it writes: a revert
 			// of it is refused until it ends (decision D5).
