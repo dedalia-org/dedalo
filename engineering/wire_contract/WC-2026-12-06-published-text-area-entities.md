@@ -1,0 +1,38 @@
+# WC-2026-12-06-published-text-area-entities — published text_area HTML keeps `& < > " '` encoded
+
+- **Date:** 2026-12-06 (RC deep audit RCX-041, published half; lane W12).
+- Code: `src/diffusion/resolve/default_value.ts` (`decodeHtmlEntities`), its two callers
+  `src/diffusion/resolve/ddo_fns.ts` (`parseTagValueToHtml`, the `parse_tag_to_html` fn) and
+  the `component_text_area` branch of `defaultPublicationValue`.
+- Render half: WC-2026-11-30-tag-html-one-pass (tags render in one pass; unchanged here).
+
+## Shape before
+
+The publication value of a `component_text_area` went through PHP's `html_entity_decode` twin
+over the WHOLE string (class.component_text_area.php :2441-2453), after the tag renderer. That
+undid the SEC-028 attribute escaping and turned entity text into markup:
+
+- a tag payload with a `"` (editor text nodes store it raw) published
+  `data-data="" onload="alert(1)" b=""` — an attribute of the editor's choosing;
+- stored text `&lt;img src=x onerror=alert(1)&gt;` published as a live `<img onerror>`;
+- svg `data-data` carried the raw single-quoted locator (`{'section_tipo':…}`);
+- a numeric reference above U+10FFFF threw a RangeError and aborted the publication.
+
+## Shape after
+
+The decode is markup-safe: every named or numeric reference whose character is one of
+`& < > " '` keeps its entity as written; every other reference decodes as before (`&nbsp;` →
+U+00A0, `&#225;` → `á`). An out-of-range numeric reference stays as written.
+
+Byte changes in published values: an attribute or text that carried an encoded `& < > " '`
+now publishes the entity, not the character — `data-data="[1,&quot;x&quot;]"`, svg
+`data-data="{&#039;section_tipo&#039;:…}"`, `&lt;` stays `&lt;`. The value is HTML and is
+rendered as HTML: the attribute value and the text a browser reads are the same characters;
+only the markup the decode could create is gone. `'` stays encoded too, because the save
+sanitizer keeps an attribute's original quoting (a decoded `&#39;` could end a single-quoted
+attribute). Deliberate divergence from PHP; no frozen fixture pins these bytes.
+
+Gates: `test/unit/published_text_area_entities_native.test.ts` (every payload family × raw /
+named / numeric quote, HTMLRewriter: one renderer element, renderer attributes only; entity text
+publishes as text through both decode sites; the decoder's kept set + range guard),
+`test/unit/diffusion_ddo_fns.test.ts` (svg and SEC-028 expectations).

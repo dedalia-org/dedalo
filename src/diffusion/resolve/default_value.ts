@@ -119,9 +119,34 @@ function hasPoint(stored: Record<string, unknown>): boolean {
 }
 
 /**
- * Minimal html_entity_decode twin for the component_text_area override —
- * named core entities + numeric (decimal/hex) references, like PHP's default
- * ENT_QUOTES|ENT_HTML401 table for the entities editor content actually uses.
+ * The characters a decode must never produce in published HTML: each one
+ * turns text into markup or ends an attribute value (RCX-041).
+ */
+const MARKUP_SIGNIFICANT: ReadonlySet<string> = new Set(['&', '<', '>', '"', "'"]);
+
+/** A numeric reference's character, or the reference as written when it names none. */
+function decodeCodePoint(code: number, full: string): string {
+	return Number.isNaN(code) || code > 0x10ffff ? full : String.fromCodePoint(code);
+}
+
+/**
+ * The component_text_area override's html_entity_decode, MARKUP-SAFE — named
+ * core entities + numeric (decimal/hex) references, like PHP's default
+ * ENT_QUOTES|ENT_HTML401 table for the entities editor content actually uses,
+ * EXCEPT the five markup-significant characters, which keep their entity.
+ *
+ * DELIBERATE DIVERGENCE from PHP (RCX-041, WC-2026-12-06-published-text-area-entities):
+ * PHP decoded the WHOLE published value, so stored text `&lt;img onerror=…&gt;`
+ * published as a live element, and a tag payload's escaped `&quot;` closed the
+ * renderer's `data-data="…"` and opened an attacker-chosen attribute — script
+ * on the public website, where Dédalo's CSP does not apply. The value is HTML
+ * and is rendered as HTML, so an entity left encoded displays the same
+ * character; only the markup it could have become is gone. `'` stays encoded
+ * too: the save sanitizer keeps an attribute's original quoting, so a decoded
+ * `&#39;` could end a single-quoted attribute.
+ *
+ * An out-of-range numeric reference (> U+10FFFF) stays as written (it threw a
+ * RangeError and aborted the publication).
  */
 export function decodeHtmlEntities(input: string): string {
 	const named: Record<string, string> = {
@@ -133,15 +158,15 @@ export function decodeHtmlEntities(input: string): string {
 		nbsp: ' ',
 	};
 	return input.replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);/g, (full, entity: string) => {
+		let decoded: string;
 		if (entity.startsWith('#x') || entity.startsWith('#X')) {
-			const code = Number.parseInt(entity.slice(2), 16);
-			return Number.isNaN(code) ? full : String.fromCodePoint(code);
+			decoded = decodeCodePoint(Number.parseInt(entity.slice(2), 16), full);
+		} else if (entity.startsWith('#')) {
+			decoded = decodeCodePoint(Number.parseInt(entity.slice(1), 10), full);
+		} else {
+			decoded = named[entity] ?? full;
 		}
-		if (entity.startsWith('#')) {
-			const code = Number.parseInt(entity.slice(1), 10);
-			return Number.isNaN(code) ? full : String.fromCodePoint(code);
-		}
-		return named[entity] ?? full;
+		return MARKUP_SIGNIFICANT.has(decoded) ? full : decoded;
 	});
 }
 

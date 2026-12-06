@@ -59,13 +59,14 @@ describe('parse_tag_to_html — TR::add_tag_img_on_the_fly + entity decode', () 
 	test('svg countermark tag renders the published <img> (coins 203 test6224 stored value)', async () => {
 		const stored =
 			"<p>[svg-n-1--data:{'section_tipo':'testsccmk1','section_id':'461','component_tipo':'hierarchy95'}:data]</p>";
-		// PHP: svg URL from locator (component_svg::get_url, quality 'web'),
-		// data-data keeps the single-quoted locator text (the SEC-028 escaping
-		// is undone by the text_area override's html_entity_decode — PHP does
-		// exactly this to fn output). Matches the dd1190 test6483
+		// PHP: svg URL from locator (component_svg::get_url, quality 'web').
+		// data-data carries the single-quoted locator text with its quotes
+		// ENTITY-ENCODED: the publication decode is markup-safe since RCX-041
+		// (PHP's html_entity_decode undid the SEC-028 escaping; the attribute
+		// VALUE a browser reads is the same). Matches the dd1190 test6483
 		// output_sample: <img id="[svg-n-1-]" src="/dedalo/media/svg/web/…">.
 		expect(await parseTagValueToHtml(stored)).toBe(
-			`<p><img id="[svg-n-1-]" src="/dedalo/${config.mediaDir}/svg/web/hierarchy95_testsccmk1_461.svg" class="svg" data-type="svg" data-tag_id="1" data-state="n" data-label="" data-data="{'section_tipo':'testsccmk1','section_id':'461','component_tipo':'hierarchy95'}"></p>`,
+			`<p><img id="[svg-n-1-]" src="/dedalo/${config.mediaDir}/svg/web/hierarchy95_testsccmk1_461.svg" class="svg" data-type="svg" data-tag_id="1" data-state="n" data-label="" data-data="{&#039;section_tipo&#039;:&#039;testsccmk1&#039;,&#039;section_id&#039;:&#039;461&#039;,&#039;component_tipo&#039;:&#039;hierarchy95&#039;}"></p>`,
 		);
 	});
 
@@ -132,9 +133,10 @@ describe('parse_tag_to_html — TR::add_tag_img_on_the_fly + entity decode', () 
 		const raw = '[geo-n-1--data:[1,"x"]:data]';
 		// Pre-decode (addTagImgOnTheFly alone) the quotes are &quot;-escaped…
 		expect(addTagImgOnTheFly(raw)).toContain('data-data="[1,&quot;x&quot;]"');
-		// …and the PHP-faithful full transform decodes them back (the text_area
-		// override html_entity_decode's the WHOLE fn output — oracle behavior).
-		expect(await parseTagValueToHtml(raw)).toContain('data-data="[1,"x"]"');
+		// …and the publication decode keeps them escaped (RCX-041: PHP's
+		// html_entity_decode of the WHOLE fn output gave data-data="[1,"x"]",
+		// whose second quote ended the attribute).
+		expect(await parseTagValueToHtml(raw)).toContain('data-data="[1,&quot;x&quot;]"');
 	});
 
 	test('svg tag locator → media path: hierarchy95 bucketless (PHP harvest), null on malformed', async () => {
