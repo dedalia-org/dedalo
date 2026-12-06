@@ -329,19 +329,39 @@ export interface RegisteredTest {
 }
 
 /**
- * The tests a file REGISTERS, by AST: a call whose callee is exactly the
- * identifier `test` or `it` with a string-literal title. `test.skip` /
- * `test.todo` / `test.if(…)` (member callees), a title in a comment or a string
- * elsewhere are NOT registrations — a proof that does not run is no proof.
+ * The tests a file REGISTERS, by AST, on a LIVE path only: a statement-level
+ * call whose callee is exactly the identifier `test` or `it` with a
+ * string-literal title, at module level or inside the callback of a plain
+ * `describe(…)` — itself on a live path. Anything else is NOT a registration,
+ * because it may never run: `test.skip` / `test.todo` / `test.if(…)` (member
+ * callees), a test under `describe.skip` / `.todo` / `.if(…)` / `.skipIf(…)` /
+ * `.only` or any other member-callee describe, under an `if`, inside a function
+ * that is not a plain describe's callback (never called, or called
+ * conditionally), a title in a comment or a string. A proof that does not run is
+ * no proof.
  */
 export function registeredTests(text: string): RegisteredTest[] {
 	const found: RegisteredTest[] = [];
-	walk(parseModule(text), (node) => {
-		if (node.type !== 'CallExpression' || node.callee?.type !== 'Identifier') return;
-		if (node.callee.name !== 'test' && node.callee.name !== 'it') return;
-		const [titleNode, body] = node.arguments;
-		if (titleNode?.type !== 'StringLiteral' || body === undefined) return;
-		let assertsLinear = false;
+	liveRegistrations(parseModule(text).body, found);
+	return found;
+}
+
+/** Statement-level `test`/`it` registrations of `statements`, descending only through plain `describe(…)`. */
+function liveRegistrations(statements: Node[], found: RegisteredTest[]): void {
+	for (const statement of statements) {
+		const call = statement.type === 'ExpressionStatement' ? statement.expression : null;
+		if (call?.type !== 'CallExpression' || call.callee?.type !== 'Identifier') continue;
+		const name = call.callee.name;
+		if (name === 'test' || name === 'it') found.push(registration(call));
+		else if (name === 'describe') liveRegistrations(callbackStatements(call), found);
+	}
+}
+
+/** One registration: its title (non-literal titles never match a proof) and whether its callback times the code. */
+function registration(call: Node): RegisteredTest {
+	const [titleNode, body] = call.arguments;
+	let assertsLinear = false;
+	if (body !== undefined)
 		walk(body, (inner) => {
 			if (
 				inner.type === 'CallExpression' &&
@@ -350,9 +370,17 @@ export function registeredTests(text: string): RegisteredTest[] {
 			)
 				assertsLinear = true;
 		});
-		found.push({ title: titleNode.value, assertsLinear });
-	});
-	return found;
+	return { title: titleNode?.type === 'StringLiteral' ? titleNode.value : '', assertsLinear };
+}
+
+/** The statements of a describe's callback (a block body; an expression body is one statement). */
+function callbackStatements(call: Node): Node[] {
+	const callback = call.arguments.find(
+		(arg: Node) => arg.type === 'ArrowFunctionExpression' || arg.type === 'FunctionExpression',
+	);
+	if (callback === undefined) return [];
+	if (callback.body.type === 'BlockStatement') return callback.body.body;
+	return [{ type: 'ExpressionStatement', expression: callback.body }];
 }
 
 /** Every `/regex/flags` a tool registration ships as an affected_tipos entry (dd1350 / affected_tipos). */

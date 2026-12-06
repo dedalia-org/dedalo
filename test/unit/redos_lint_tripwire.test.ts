@@ -33,13 +33,14 @@
  * ── THE RULE: FAIL CLOSED, SHRINK-ONLY, PROVEN EXEMPTIONS ────────────────────
  * The unproven sites of each file must equal UNPROVEN exactly, SITE BY SITE
  * (`/source/flags`, or the `new RegExp(…)` as written) — each with a reason and
- * a PROOF: the title of a REGISTERED test (not `.skip`, not a comment — found by
- * AST) in a REDOS_PROOF_GLOB file whose body calls assertLinear, driving the code that
+ * a PROOF: the title of a REGISTERED test on a live path (no skip/todo/if/skipIf
+ * ancestor, no uncalled function, not a comment — found by AST) in a REDOS_PROOF_GLOB file whose body calls assertLinear, driving the code that
  * holds that regex at N and 4N (test/helpers/linear_timing.ts). A new unproven
  * site is red (prove it, rewrite it, or add an exemption WITH its proof), even
  * when it replaces an exempted one; a stale exemption is red (drop it the same
  * commit); a proof no registered test carries is red. Every affected_tipos
- * `/regex/` a tools/<tool>/register.json ships must not be vulnerable.
+ * `/regex/` a tools/<tool>/register.json ships must be proven safe (unknown =
+ * unproven, as in the census) or listed in UNPROVEN_SHIPPED with its proof.
  *
  * ── HONEST LIMITS ────────────────────────────────────────────────────────────
  * Static: a regex built by a helper in ANOTHER shape (a function returning a
@@ -189,6 +190,20 @@ const UNPROVEN: Readonly<Record<string, readonly Exemption[]>> = {
 };
 
 /**
+ * Shipped affected_tipos `/regex/` entries the automaton cannot prove (same law
+ * as UNPROVEN: per site, with a reason and a registered timing proof; stale = red).
+ */
+const UNPROVEN_SHIPPED: readonly Exemption[] = [
+	{
+		site: '/^(?!localontology0)[a-z]+0$/',
+		reason:
+			'tool_ontology excludes the local-ontology root by a negative lookahead, which recheck ' +
+			'reports unsupported; the lookahead is a fixed literal at ^, the rest one bounded class run',
+		proof: 'tipo_match.ts: compiled affected_tipos patterns scale linearly',
+	},
+];
+
+/**
  * Worker-pool size: the cores NOT already busy (load average), at most 8, at least 1.
  * A smaller pool on a loaded host only makes the pass slower — the verdict is settled
  * serially for whatever times out (settledVerdicts), so it cannot change the answer.
@@ -198,24 +213,64 @@ function poolSizeFor(jobs: number): number {
 	return Math.max(1, Math.min(8, idle, jobs));
 }
 
-/** Check `requests` on a pool of `poolSize` workers; verdicts by id. */
+/**
+ * The outer wall clock of ONE no-budget re-check. recheck's own budget is off
+ * there (null) so the verdict does not depend on machine load; this bound is
+ * only the backstop against a checker that never returns. Generous (a starved
+ * pattern settles in well under a second alone); on expiry the worker is
+ * terminated and that site is UNPROVEN, named with its verdict detail.
+ */
+const SETTLE_WALL_MS = 120_000;
+
+/** One request on `worker`, raced against `wallMs` (null = no wall); undefined = the wall expired. */
+function checkOne(
+	worker: Worker,
+	request: RedosRequest,
+	wallMs: number | null,
+): Promise<RedosVerdict | undefined> {
+	return new Promise<RedosVerdict | undefined>((resolve, reject) => {
+		const timer = wallMs === null ? undefined : setTimeout(() => resolve(undefined), wallMs);
+		worker.onmessage = (event: MessageEvent<RedosVerdict>) => {
+			clearTimeout(timer);
+			resolve(event.data);
+		};
+		worker.onerror = (event) => {
+			clearTimeout(timer);
+			reject(new Error(`redos worker failed: ${event.message}`));
+		};
+		worker.postMessage(request);
+	});
+}
+
+/**
+ * Check `requests` on a pool of `poolSize` workers; verdicts by id. With
+ * `wallMs`, a request that does not answer in time is `unknown` (the worker is
+ * terminated and replaced for the rest of the queue).
+ */
 async function checkAll(
 	requests: readonly RedosRequest[],
 	poolSize = poolSizeFor(requests.length),
+	wallMs: number | null = null,
 ): Promise<Map<number, RedosVerdict>> {
 	const verdicts = new Map<number, RedosVerdict>();
 	const queue = [...requests];
+	const spawn = () => new Worker(new URL('../helpers/redos_worker.ts', import.meta.url).href);
 	const runWorker = async (): Promise<void> => {
-		const worker = new Worker(new URL('../helpers/redos_worker.ts', import.meta.url).href);
+		let worker = spawn();
 		try {
 			for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
-				const request = next;
-				const verdict = await new Promise<RedosVerdict>((resolve, reject) => {
-					worker.onmessage = (event: MessageEvent<RedosVerdict>) => resolve(event.data);
-					worker.onerror = (event) => reject(new Error(`redos worker failed: ${event.message}`));
-					worker.postMessage(request);
+				const verdict = await checkOne(worker, next, wallMs);
+				if (verdict !== undefined) {
+					verdicts.set(next.id, verdict);
+					continue;
+				}
+				verdicts.set(next.id, {
+					id: next.id,
+					status: 'unknown',
+					detail: `wall clock ${wallMs} ms expired on the no-budget re-check`,
 				});
-				verdicts.set(request.id, verdict);
+				worker.terminate();
+				worker = spawn();
 			}
 		} finally {
 			worker.terminate();
@@ -228,11 +283,14 @@ async function checkAll(
 /**
  * The verdicts, independent of machine load: the parallel pass first; then every
  * pattern whose ONLY problem was the clock (`unknown` / timeout) is re-checked
- * alone, one worker, with NO budget. `unsupported` (lookaround, backreference)
- * stays unknown — that is a property of the pattern, not of the machine.
+ * alone, one worker, with NO checker budget — bounded only by the outer
+ * `wallMs` per site (SETTLE_WALL_MS), whose expiry leaves that site unproven.
+ * `unsupported` (lookaround, backreference) stays unknown — that is a property
+ * of the pattern, not of the machine.
  */
 async function settledVerdicts(
 	requests: readonly RedosRequest[],
+	wallMs = SETTLE_WALL_MS,
 ): Promise<Map<number, RedosVerdict>> {
 	const verdicts = await checkAll(requests);
 	const timedOut = requests.filter((request) => {
@@ -242,6 +300,7 @@ async function settledVerdicts(
 	const retried = await checkAll(
 		timedOut.map((request) => ({ ...request, timeoutMs: null })),
 		1,
+		wallMs,
 	);
 	for (const [id, verdict] of retried) verdicts.set(id, verdict);
 	return verdicts;
@@ -281,9 +340,12 @@ function unprovenProofs(
 		.map(([file, exemption]) => `${file}: proof '${exemption.proof}'`);
 }
 
-const ALL_EXEMPTIONS = Object.entries(UNPROVEN).flatMap(([file, list]) =>
-	list.map((exemption) => [file, exemption] as const),
-);
+const ALL_EXEMPTIONS = [
+	...Object.entries(UNPROVEN).flatMap(([file, list]) =>
+		list.map((exemption) => [file, exemption] as const),
+	),
+	...UNPROVEN_SHIPPED.map((exemption) => ['tools/<tool>/register.json', exemption] as const),
+];
 
 describe('ReDoS lint — controls (the checker and the census can fail)', () => {
 	test('a known-quadratic, a known-exponential and a lookaround pattern are not proven; a linear one is', async () => {
@@ -313,21 +375,55 @@ describe('ReDoS lint — controls (the checker and the census can fail)', () => 
 		expect((await settledVerdicts(starved)).get(0)?.status).toBe('safe');
 	}, 120_000);
 
-	test('a proof must be a REGISTERED test that times the code — not skipped, not a comment', () => {
+	test('the no-budget re-check has an outer wall: on expiry that site is UNPROVEN, named, and the queue goes on', async () => {
+		const starved = [0, 1].map((id) => ({
+			id,
+			source: String.raw`^[a-z]{1,8}-\d+(?:\.[a-z]+)*$`,
+			flags: '',
+			timeoutMs: 0,
+		}));
+		// a 1 ms wall: the worker cannot even load the checker in time
+		const verdicts = await settledVerdicts(starved, 1);
+		for (const id of [0, 1])
+			expect(verdicts.get(id)).toMatchObject({
+				status: 'unknown',
+				detail: 'wall clock 1 ms expired on the no-budget re-check',
+			});
+	}, 120_000);
+
+	test('a proof must be a REGISTERED test on a LIVE path that times the code — no skip/todo/if ancestor, no uncalled function, not a comment', () => {
 		const planted = [
 			"test.skip('skipped proof', () => { assertLinear('x', (n) => n, () => 0, 1); });",
 			"// test('commented proof', () => { assertLinear('x', (n) => n, () => 0, 1); });",
 			"const note = 'string proof';",
 			"test('untimed proof', () => { expect(1).toBe(1); });",
 			"test('real proof', () => { assertLinear('x', (n) => n, () => 0, 1); });",
+			"describe.skip('s', () => { test('under skip', () => { assertLinear('x', (n) => n, () => 0, 1); }); });",
+			"describe.if(false)('s', () => { test('under if', () => { assertLinear('x', (n) => n, () => 0, 1); }); });",
+			"describe.todo('s', () => { test('under todo', () => { assertLinear('x', (n) => n, () => 0, 1); }); });",
+			"describe.skipIf(true)('s', () => { test('under skipIf', () => { assertLinear('x', (n) => n, () => 0, 1); }); });",
+			"function never() { test('never called', () => { assertLinear('x', (n) => n, () => 0, 1); }); }",
+			"if (false) { test('under a branch', () => { assertLinear('x', (n) => n, () => 0, 1); }); }",
+			"describe('d', () => { describe('e', () => { test('nested real proof', () => { assertLinear('x', (n) => n, () => 0, 1); }); }); });",
 		].join('\n');
 		const exemption = (proof: string) =>
 			['control.ts', { site: 's', reason: 'a planted control reason', proof }] as const;
 		expect(
 			unprovenProofs(
-				['skipped proof', 'commented proof', 'string proof', 'untimed proof', 'real proof'].map(
-					exemption,
-				),
+				[
+					'skipped proof',
+					'commented proof',
+					'string proof',
+					'untimed proof',
+					'real proof',
+					'under skip',
+					'under if',
+					'under todo',
+					'under skipIf',
+					'never called',
+					'under a branch',
+					'nested real proof',
+				].map(exemption),
 				[planted],
 			),
 		).toEqual([
@@ -335,6 +431,12 @@ describe('ReDoS lint — controls (the checker and the census can fail)', () => 
 			"control.ts: proof 'commented proof'",
 			"control.ts: proof 'string proof'",
 			"control.ts: proof 'untimed proof'",
+			"control.ts: proof 'under skip'",
+			"control.ts: proof 'under if'",
+			"control.ts: proof 'under todo'",
+			"control.ts: proof 'under skipIf'",
+			"control.ts: proof 'never called'",
+			"control.ts: proof 'under a branch'",
 		]);
 	});
 
@@ -409,7 +511,7 @@ describe('ReDoS lint — the server tree', () => {
 		expect(unprovenProofs(ALL_EXEMPTIONS, proofFiles)).toEqual([]);
 	});
 
-	test('every affected_tipos pattern a tool registration ships is not vulnerable (they run at runtime)', async () => {
+	test('every affected_tipos pattern a tool registration ships is PROVEN safe (they run at runtime)', async () => {
 		const shipped = shippedTipoPatterns(REPO);
 		expect(shipped.length).toBeGreaterThanOrEqual(2);
 		const requests = shipped.map((pattern, id) => {
@@ -422,7 +524,25 @@ describe('ReDoS lint — the server tree', () => {
 			};
 		});
 		const verdicts = await settledVerdicts(requests);
-		const vulnerable = shipped.filter((_, id) => verdicts.get(id)?.status === 'vulnerable');
-		expect(vulnerable).toEqual([]);
+		// the same law as the census: only a PROOF passes — vulnerable, unsupported
+		// (lookaround/backreference) and an expired wall are all unproven, red unless
+		// UNPROVEN_SHIPPED lists that pattern (its proof is checked with the rest)
+		const unproven = shipped
+			.map((pattern, id) => ({ pattern, verdict: verdicts.get(id) }))
+			.filter(({ verdict }) => verdict?.status !== 'safe')
+			.map(({ pattern, verdict }) => ({
+				pattern,
+				line: `${pattern} — ${verdict?.status ?? 'unchecked'} ${verdict?.detail ?? ''}`,
+			}));
+		const unexempted = UNPROVEN_SHIPPED.map((exemption) => exemption.site);
+		const mismatches: string[] = [];
+		for (const { pattern, line } of unproven) {
+			const at = unexempted.indexOf(pattern);
+			if (at === -1) mismatches.push(`UNPROVEN, not exempted: ${line}`);
+			else unexempted.splice(at, 1);
+		}
+		for (const site of unexempted)
+			mismatches.push(`STALE exemption: ${site} is no longer an unproven shipped pattern`);
+		expect(mismatches).toEqual([]);
 	}, 300_000);
 });
