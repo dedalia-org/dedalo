@@ -854,6 +854,11 @@ const SHARED_LISTERS: Readonly<Record<string, SharedLister>> = {
 		scope:
 			'the working-tree overlay: what differs between HEAD and the disk, asked of git at the repo root',
 	},
+	'test/helpers/regex_census.ts': {
+		roots: [['src', 'tools'], ['tools'], ['test/unit']],
+		scope:
+			'the server tree the ReDoS lint checks — every `src/**/*.ts` and `tools/*/server/**/*.ts` (REGEX_SCAN_GLOBS) — and every tool registration (`tools/*/register.json`) whose affected_tipos `/regex/` entries run at runtime — and the lint timing-proof files (`test/unit/redos_timing_proofs*_native.test.ts`). Read by redos_lint_tripwire and the tipo_match timing proof.',
+	},
 };
 
 /**

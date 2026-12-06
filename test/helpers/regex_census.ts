@@ -375,3 +375,13 @@ export function shippedTipoPatterns(repo: string): string[] {
 		visit(JSON.parse(readFileSync(join(repo, file), 'utf8')), false);
 	return found;
 }
+
+/** Where the ReDoS lint's exemption timing proofs live (one file per area, same name stem). */
+export const REDOS_PROOF_GLOB = 'test/unit/redos_timing_proofs*_native.test.ts';
+
+/** The text of every timing-proof file (the lint reads their registered tests by AST). */
+export function redosProofTexts(repo: string): string[] {
+	return [...new Glob(REDOS_PROOF_GLOB).scanSync({ cwd: repo })]
+		.sort()
+		.map((file) => readFileSync(join(repo, file), 'utf8'));
+}

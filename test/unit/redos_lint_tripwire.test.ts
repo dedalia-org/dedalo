@@ -34,7 +34,7 @@
  * The unproven sites of each file must equal UNPROVEN exactly, SITE BY SITE
  * (`/source/flags`, or the `new RegExp(…)` as written) — each with a reason and
  * a PROOF: the title of a REGISTERED test (not `.skip`, not a comment — found by
- * AST) in a PROOF_GLOB file whose body calls assertLinear, driving the code that
+ * AST) in a REDOS_PROOF_GLOB file whose body calls assertLinear, driving the code that
  * holds that regex at N and 4N (test/helpers/linear_timing.ts). A new unproven
  * site is red (prove it, rewrite it, or add an exemption WITH its proof), even
  * when it replaces an exempted one; a stale exemption is red (drop it the same
@@ -49,22 +49,18 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
 import { availableParallelism, loadavg } from 'node:os';
 import { join } from 'node:path';
-import { Glob } from 'bun';
 import type { RedosRequest, RedosVerdict } from '../helpers/redos_worker.ts';
 import {
 	censusOfSource,
+	redosProofTexts,
 	regexCensus,
 	registeredTests,
 	shippedTipoPatterns,
 } from '../helpers/regex_census.ts';
 
 const REPO = join(import.meta.dir, '../..');
-
-/** Where the exemptions' timing proofs live (one file per area, same name stem). */
-const PROOF_GLOB = 'test/unit/redos_timing_proofs*_native.test.ts';
 
 /**
  * Per-regex checker budget for the parallel pass. A pattern that runs out of it is
@@ -79,7 +75,7 @@ interface Exemption {
 	 * (whitespace collapsed), or a static `/source/flags`. */
 	readonly site: string;
 	readonly reason: string;
-	/** The title of a REGISTERED (not skipped) test in a PROOF_GLOB file that calls assertLinear. */
+	/** The title of a REGISTERED (not skipped) test in a REDOS_PROOF_GLOB file that calls assertLinear. */
 	readonly proof: string;
 }
 
@@ -407,9 +403,7 @@ describe('ReDoS lint — the server tree', () => {
 	}, 900_000);
 
 	test('every exemption names a reason and a registered timing proof', () => {
-		const proofFiles = [...new Glob(PROOF_GLOB).scanSync({ cwd: REPO })].map((file) =>
-			readFileSync(join(REPO, file), 'utf8'),
-		);
+		const proofFiles = redosProofTexts(REPO);
 		expect(proofFiles.length).toBeGreaterThan(1);
 		expect(ALL_EXEMPTIONS.length).toBeGreaterThan(0);
 		expect(unprovenProofs(ALL_EXEMPTIONS, proofFiles)).toEqual([]);
