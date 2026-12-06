@@ -135,6 +135,20 @@ async function mintInProject(project: number, userId: number): Promise<number> {
 	return sectionId;
 }
 
+/**
+ * The run's own TM write rows for one component of one record — role-null rows
+ * stamped with the run (the pre-image baseline rows, tm_role set, are not writes).
+ */
+async function tmRowsOf(sectionId: number, tipo: string, run: number | null): Promise<number> {
+	const rows = (await sql.unsafe(
+		`SELECT count(*)::int AS n FROM matrix_time_machine
+		  WHERE section_tipo = $1 AND section_id = $2 AND tipo = $3
+		    AND bulk_process_id = $4 AND tm_role IS NULL`,
+		[SECTION, sectionId, tipo, run],
+	)) as { n: number }[];
+	return rows[0]?.n ?? 0;
+}
+
 async function modifiedOf(
 	sectionId: number,
 ): Promise<{ by: number | null; date: Record<string, number> | null }> {
@@ -239,6 +253,17 @@ describe('RCX-231: the modified stamp follows what the row WROTE', () => {
 		async () => {
 			const record = await mintInProject(CRAWL_PROJECT_A, CRAWL_EDITOR_USER_ID);
 			expect((await modifiedOf(record)).by).toBe(CRAWL_EDITOR_USER_ID);
+			// a stored stamp that is NOT this second's: a stamp-then-unstamp double write
+			// would leave TWO history pairs (an image equal to "now" would hide the first)
+			await sql.unsafe(
+				`UPDATE ${TABLE} SET date = jsonb_set(date, '{${MODIFIED_DATE}}', $3::text::jsonb)
+				  WHERE section_tipo = $1 AND section_id = $2`,
+				[
+					SECTION,
+					record,
+					JSON.stringify([{ id: 1, lang: 'lg-nolan', start: { year: 2010, month: 1, day: 1 } }]),
+				],
+			);
 			const report = await importCsv(
 				`section_id;${MODIFIED_DATE}_dmy\n${record};03-04-2001\n`,
 				[KEY, modifiedDateColumn],
@@ -249,6 +274,9 @@ describe('RCX-231: the modified stamp follows what the row WROTE', () => {
 			const after = await modifiedOf(record);
 			expect(after.date).toMatchObject(FILE_DATE);
 			expect(after.by).toBe(-1);
+			// ONE save carries the file's half and stamps the other (review fold
+			// 17be5efb3e..79bfb54068 #2): one TM row for the cell, not stamped-then-unstamped.
+			expect(await tmRowsOf(record, MODIFIED_DATE, report.bulk_process_id)).toBe(1);
 		},
 		SLOW,
 	);

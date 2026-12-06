@@ -187,6 +187,11 @@ interface RowWriteContext {
 	 * (RCX-231) — only when the row writes BOTH dd197 and dd201 from the file.
 	 */
 	skipModifiedStamp: boolean;
+	/**
+	 * Stamp only this half of the modified pair (set for the one-sided deferred
+	 * column: the file writes the other half). Undefined: both halves.
+	 */
+	modifiedStampOnly?: string;
 	/** Columns of the row the door and the conform admitted (RCX-232: none = not updated). */
 	columnsWritten: number;
 	row: number;
@@ -378,6 +383,7 @@ async function writeLegacyFramesReplace(
 			// the main's data + every slot's frames after this write (D1).
 			bulkProcessId: ctx.bulkProcessId,
 			skipModifiedStamp: ctx.skipModifiedStamp,
+			modifiedStampOnly: ctx.modifiedStampOnly,
 		});
 	}
 }
@@ -454,6 +460,7 @@ async function writeFramesAppend(
 			userId: ctx.userId,
 			bulkProcessId: ctx.bulkProcessId,
 			skipModifiedStamp: ctx.skipModifiedStamp,
+			modifiedStampOnly: ctx.modifiedStampOnly,
 			appendImport: true,
 		});
 		addSkipped(ctx, reportTipo, outcome.appendSkipped ?? 0);
@@ -728,6 +735,7 @@ async function writeReplaceData(
 		userId: ctx.userId,
 		bulkProcessId: ctx.bulkProcessId,
 		skipModifiedStamp: ctx.skipModifiedStamp,
+		modifiedStampOnly: ctx.modifiedStampOnly,
 	};
 	if (groups.size === 0) {
 		// An explicit CLEAR (empty cell).
@@ -774,6 +782,7 @@ async function writeAppendData(
 			userId: ctx.userId,
 			bulkProcessId: ctx.bulkProcessId,
 			skipModifiedStamp: ctx.skipModifiedStamp,
+			modifiedStampOnly: ctx.modifiedStampOnly,
 			appendImport: preallocatedIds === undefined ? true : { preallocatedIds },
 		});
 		mergeFirstIds(idMap, outcome.appendedIdMap);
@@ -994,6 +1003,7 @@ async function writeLabelFrames(
 			userId: ctx.userId,
 			bulkProcessId: ctx.bulkProcessId,
 			skipModifiedStamp: ctx.skipModifiedStamp,
+			modifiedStampOnly: ctx.modifiedStampOnly,
 			...(column.mode === 'append' ? { appendImport: true as const } : {}),
 		});
 	}
@@ -1363,26 +1373,41 @@ function isModifiedAuditColumn(column: PlannedColumn): boolean {
 }
 
 /**
- * The one-sided modified column(s) pass one deferred, written LAST: once STAMPED (the
- * importer, now — the missing half is the importer's even when no other save of the
- * row stamped: a row of only `section_id;dd201`, or one whose other columns were all
- * refused or unchanged), then once UNSTAMPED, so the file's half lands over the stamp
- * (review fold 3120a5c189 #2/#4). Its legacy envelope frames follow, as pass two
- * would have written them (#3). A no-op value writes and stamps nothing: an
- * unchanged record keeps its stamp, truthfully.
+ * The one-sided modified column pass one deferred, written LAST and ONCE: its
+ * save carries the file's half AND stamps only the OTHER half (the importer, now —
+ * the missing half is the importer's even when no other save of the row stamped:
+ * a row of only `section_id;dd201`, or one whose other columns were all refused or
+ * unchanged) in the same update — one TM row, one activity row (review fold
+ * 17be5efb3e..79bfb54068 #2; it used to be written twice, stamped then unstamped).
+ * Its legacy envelope frames follow, as pass two would have written them. A no-op
+ * value writes and stamps nothing: an unchanged record keeps its stamp, truthfully.
+ *
+ * NAMED EXEMPTION — `deferred_modified_frames_ungated` (review fold
+ * 17be5efb3e..79bfb54068 #11): the frames branch below has NO gate. A frame needs a
+ * dataframe slot whose main is dd197/dd201; no suite section anchors one, and the
+ * audit tipos are master-ontology dd nodes a zz* scratch TLD cannot re-anchor
+ * without a new slot definition (ontology authorisation). Its write path is
+ * writeLegacyFrames — the same call pass two makes, gated there for every other
+ * column; only its placement after the deferred value is unproved.
  */
 async function writeDeferredModified(
 	columns: readonly PlannedColumn[],
 	ctx: RowWriteContext,
 	publishColumn: (tipo: string) => void,
 ): Promise<void> {
-	if (columns.length === 0) return;
-	for (const stamped of [true, false]) {
-		ctx.skipModifiedStamp = !stamped;
-		for (const column of columns) if (column.hasData) await writeColumnData(column, ctx);
-	}
 	for (const column of columns) {
-		if (hasLegacyFrames(column)) await writeLegacyFrames(column, ctx);
+		ctx.skipModifiedStamp = false;
+		ctx.modifiedStampOnly =
+			column.tipo === AUDIT_TIPOS.modifiedDate
+				? AUDIT_TIPOS.modifiedByUser
+				: AUDIT_TIPOS.modifiedDate;
+		try {
+			if (column.hasData) await writeColumnData(column, ctx);
+			// its frames' saves stamp the same half only — never over the file's
+			if (hasLegacyFrames(column)) await writeLegacyFrames(column, ctx);
+		} finally {
+			ctx.modifiedStampOnly = undefined;
+		}
 		publishColumn(column.tipo);
 	}
 }

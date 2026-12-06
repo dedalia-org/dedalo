@@ -181,6 +181,13 @@ export interface SaveRequest {
 	 */
 	skipModifiedStamp?: boolean;
 	/**
+	 * Stamp ONLY this half of the dd197/dd201 pair (an `AUDIT_TIPOS` key), in the
+	 * same update as the value: the caller writes the OTHER half itself (the CSV
+	 * import's one-sided modified column — the missing half is the importer's,
+	 * now). Ignored under `skipModifiedStamp`.
+	 */
+	modifiedStampOnly?: string;
+	/**
 	 * DECLARED ESCAPE for a LANGUAGE MIGRATION IN PROGRESS (DATA-01/DATA-25).
 	 *
 	 * A non-empty sentence here lets ONE save write a language this installation
@@ -2573,8 +2580,12 @@ async function applySaveComponentData(
 	// The modified stamp rides in the SAME update as the value (the PHP
 	// save_component_data contract) — unless the caller owns that metadata itself
 	// (the CSV import writing dd197/dd201 from the file); see skipModifiedStamp.
-	const auditStamp: { userId: number } | false =
-		request.skipModifiedStamp === true ? false : { userId };
+	const auditStamp: { userId: number; only?: string } | false =
+		request.skipModifiedStamp === true
+			? false
+			: request.modifiedStampOnly === undefined
+				? { userId }
+				: { userId, only: request.modifiedStampOnly };
 
 	// PHP set_data invariant (class.component_common.php:988-990): EVERY persisted
 	// data item carries an id — any id-less object is stamped with a fresh

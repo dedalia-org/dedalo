@@ -63,3 +63,17 @@
   verdict (an all-refused row is not `updated` and carries the row line). Mutants red: stamped write
   dropped, frame check after the mint, validate blind. Not gated: the deferred column's frames (no
   suite slot is anchored to an audit component).
+
+## Addendum 2026-12-06 — review fold 17be5efb3e..79bfb54068 #2/#11
+
+- **The deferred one-sided column is written ONCE** (was stamped, then unstamped: two history
+  pairs, two activity rows). Its save carries the file's half and stamps only the OTHER half in
+  the same update — new `saveComponentData` option `modifiedStampOnly` (`AuditStamp.only` in
+  `record_write.ts`: `buildModifiedAuditWrites` keeps only that key). Its frames' saves stamp the
+  same half only, never over the file's.
+- **Gate**: `section_id;dd201` only, on a record whose stored dd201 is not this second's → exactly
+  ONE visible history row of the run for dd201 (role-null, the run's bulk id). Mutants red:
+  stamp-then-unstamp restored (2 rows), `only` ignored (the file date overwritten by now).
+- **Named exemption** `deferred_modified_frames_ungated` (next to `writeDeferredModified`): the
+  deferred column's legacy frames stay ungated — no slot is anchored to an audit component, and a
+  scratch TLD cannot anchor one without a new slot definition.

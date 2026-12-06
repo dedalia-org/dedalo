@@ -215,7 +215,19 @@ export type SavePathItem = MatrixKeyWrite;
  * the savePath) or PHP itself skips it (system/maintenance writes that must
  * not touch the modified metadata, e.g. cache regeneration).
  */
-export type AuditStamp = { userId: number; now?: Date } | false;
+export type AuditStamp =
+	| {
+			userId: number;
+			now?: Date;
+			/**
+			 * Stamp ONLY this half of the pair (`AUDIT_TIPOS.modifiedByUser` |
+			 * `.modifiedDate`): a write that carries the OTHER half from its own source
+			 * (the CSV import's one-sided modified column, RCX-231) — the missing half is
+			 * the writer's, in the SAME update as the value. Absent: both halves.
+			 */
+			only?: string;
+	  }
+	| false;
 
 /**
  * WHO the derived writes run as, and where the interactive caller wants the
@@ -261,7 +273,7 @@ export function buildModifiedAuditWrites(sectionTipo: string, audit: AuditStamp)
 		return [];
 	}
 	const now = audit.now ?? new Date();
-	return [
+	const writes: SavePathItem[] = [
 		{
 			column: 'relation',
 			key: AUDIT_TIPOS.modifiedByUser,
@@ -273,6 +285,7 @@ export function buildModifiedAuditWrites(sectionTipo: string, audit: AuditStamp)
 			value: [auditDateItem(now)],
 		},
 	];
+	return audit.only === undefined ? writes : writes.filter((write) => write.key === audit.only);
 }
 
 /**
