@@ -100,6 +100,17 @@ async function upload(tipo: string, sectionId: number, lang: string | null): Pro
 	});
 }
 
+/** Store `items` as the key's raw value (a shape no upload door writes), on the marked suite DB. */
+async function storeItems(tipo: string, sectionId: number, items: unknown[]): Promise<void> {
+	await assertTestDatabase('media_translatable_svg_envelope_native: raw item shape');
+	const table = mustGet(await getMatrixTableFromTipo(SECTION), 'the matrix table');
+	await sql.unsafe(
+		`UPDATE ${table} SET media = jsonb_set(coalesce(media, '{}'::jsonb), ARRAY[$1], $2::text::jsonb)
+		  WHERE section_tipo = $3 AND section_id = $4`,
+		[tipo, JSON.stringify(items), SECTION, sectionId],
+	);
+}
+
 /** Plant the envelope of `lang` through the one write door; answers its file name. */
 async function plant(tipo: string, sectionId: number, lang: string | null): Promise<string> {
 	const identity = { componentTipo: tipo, sectionTipo: SECTION, sectionId, lang };
@@ -181,23 +192,35 @@ describe("a translatable image's svg envelope is its own language's", () => {
 
 	test("an untagged item's envelope is the lang-less one (its files carry no language)", async () => {
 		const id = await mint();
-		await assertTestDatabase('media_translatable_svg_envelope_native: untagged item');
-		const table = mustGet(await getMatrixTableFromTipo(SECTION), 'the matrix table');
-		const untagged = { id: 1, lib_data: null, files_info: [], original_file_name: 'none.jpg' };
-		await sql.unsafe(
-			`UPDATE ${table} SET media = jsonb_set(coalesce(media, '{}'::jsonb), ARRAY[$1], $2::text::jsonb)
-			  WHERE section_tipo = $3 AND section_id = $4`,
-			[TRANSLATABLE, JSON.stringify([untagged]), SECTION, id],
-		);
+		await storeItems(TRANSLATABLE, id, [
+			{ id: 1, lib_data: null, files_info: [], original_file_name: 'none.jpg' },
+		]);
 		const none = await plant(TRANSLATABLE, id, null);
 		expect(served(await baseSvgUrl(TRANSLATABLE, id, 'lg-eng'))).toBe(none);
 	});
 
-	test('control: a non-translatable image keeps its lang-less envelope', async () => {
+	test('control: a non-translatable image keeps its lang-less envelope, even when its item carries a lang', async () => {
 		const id = await mint();
 		await upload(PLAIN, id, null);
+		// a lang-TAGGED item on a non-translatable key: the translatable guard, not
+		// the item's tag, decides — its files (and envelope) carry no language
+		await storeItems(PLAIN, id, [
+			{ id: 1, lang: 'lg-eng', lib_data: null, files_info: [], original_file_name: 'plain.jpg' },
+		]);
 		const none = await plant(PLAIN, id, null);
+		await plant(PLAIN, id, 'lg-eng'); // a stray tagged envelope: never served here
 		expect(none).toBe(`${PLAIN}_${SECTION}_${id}.svg`);
 		expect(served(await baseSvgUrl(PLAIN, id, 'lg-eng'))).toBe(none);
+	});
+
+	test('an lg-nolan-tagged item of a translatable image is served the envelope its writers name for it', async () => {
+		const id = await mint();
+		await storeItems(TRANSLATABLE, id, [
+			{ id: 1, lang: 'lg-nolan', lib_data: null, files_info: [], original_file_name: 'nolan.jpg' },
+		]);
+		const nolan = await plant(TRANSLATABLE, id, 'lg-nolan');
+		await plant(TRANSLATABLE, id, null);
+		expect(nolan).toBe(`${TRANSLATABLE}_${SECTION}_${id}_lg-nolan.svg`);
+		expect(served(await baseSvgUrl(TRANSLATABLE, id, 'lg-eng'))).toBe(nolan);
 	});
 });

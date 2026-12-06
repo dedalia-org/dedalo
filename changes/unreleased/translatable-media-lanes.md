@@ -3,7 +3,7 @@ title: Restoring or saving one language of a translatable media field no longer 
 type: fixed
 audience: user
 date: 2026-12-06
-wc: WC-2026-12-06-translatable-media-lanes
+wc: WC-2026-12-06-translatable-media-lanes, WC-2026-12-06-translatable-image-svg-envelope
 ---
 An image, audio, video or document field can hold one file per language. Restoring a Time Machine
 entry of such a field, saving it, or reverting a batch process that changed it put back every

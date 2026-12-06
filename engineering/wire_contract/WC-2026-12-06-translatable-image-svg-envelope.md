@@ -29,3 +29,13 @@
   each language served its own envelope with a stray lang-less one present; a language without
   its own → null; untagged item → lang-less; non-translatable control). Mutants red: lang null,
   last item instead of the lead, view-language ordering removed.
+
+## Addendum 2026-12-06 — review fold cb451a31e6 (S2 #1, S3 #2)
+
+- **Cited:** the fragment `translatable-media-lanes` lists this entry in its `wc:` list
+  (change_log_tripwire).
+- **The translatable guard is gated:** the non-translatable control's item now carries
+  `lang: 'lg-eng'` (a raw-stored shape, with a stray tagged envelope present) and is still served
+  the lang-less envelope — the key's `translatable` flag decides, never the item's tag (mutant:
+  guard removed → red). An `lg-nolan`-tagged item of a translatable image is served
+  `<…>_lg-nolan.svg`, the name its writers give it (`item.lang ?? null`), never the lang-less one.
