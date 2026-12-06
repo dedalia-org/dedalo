@@ -138,3 +138,24 @@ No wire change. The request option `confirm_large_raise` and its judgement are u
 - **Mutants red ×4:** brand removed, an extra cast in a door, `.not` ignored, message counted.
 - **Honest limit:** an `any` value reaching a carrier type-checks (biome `noExplicitAny` is only
   a warning).
+
+## Addendum 2026-12-06 — review fold e59b288c98 (S3 #1–#3)
+
+No wire change.
+
+- **Casts that never name the brand are flagged** (#1/#2): a cast to, or alias of, a carrier's
+  confirmation type (`RecordAddress['largeRaiseConfirmed']`,
+  `NonNullable<Parameters<typeof assertExplicitIdHeadroom>[3]['confirmedLargeRaise']>`), and an
+  escape cast (`as never`, `as any`, `as unknown as`) anywhere in a file that carries a
+  confirmation — it imports a carrier name (the brand, `assertExplicitIdHeadroom`,
+  `RecordAddress`, `CsvExecuteRequest`, the judge) from its declaring module, or writes a
+  confirmation key. The engine holds none today. Planted controls for each form, and for a file
+  that carries nothing (not a finding).
+- **The declaration exemption is one line** (#2): `explicit_id_guard.ts` is scanned like every
+  file, with only its exact declaration line blanked (exactly once; a reworded line throws).
+  Planted control: an alias-then-cast appended to the real file is found.
+- **The planted tsc run is bounded** (#3): the repo's `node_modules/.bin/tsc` (not `bunx`),
+  `timeout: 90_000`, `killSignal: 'SIGKILL'`, `exitedDueToTimeout` asserted false.
+- **Honest limit (narrowed):** an escape cast made in a file that neither imports a carrier nor
+  writes a confirmation key, handed on to a carrier through an untyped value, type-checks and is
+  not seen.

@@ -35,6 +35,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
+	BRAND_DECLARATION,
 	BRAND_PRODUCER,
 	brandCasts,
 	brandCastsIn,
@@ -302,9 +303,49 @@ export async function counterAllocated() {
 			'src/core/tools/x.ts: an angle-bracket cast to the brand',
 			'src/core/tools/x.ts: an alias of the brand',
 			"src/core/tools/x.ts: an alias of the judge's return type",
+			'src/core/tools/x.ts: an escape cast in a confirmation-carrying file',
+			'src/core/tools/x.ts: an escape cast in a confirmation-carrying file',
 			'src/core/tools/x.ts: a cast under a confirmation key',
 			'src/core/tools/x.ts: a cast under a confirmation key',
 		]);
+	});
+
+	test('planted control: casts that never name the brand (review fold e59b288c98 #1)', () => {
+		const carrier =
+			"import { assertExplicitIdHeadroom, type RecordAddress } from '../tools/import_execute.ts';\n";
+		const forms = [
+			"const a = raw as RecordAddress['largeRaiseConfirmed'];",
+			'const b = raw as NonNullable<Parameters<typeof assertExplicitIdHeadroom>[3]["confirmedLargeRaise"]>;',
+			"type C = RecordAddress['largeRaiseConfirmed'];",
+			'const d = raw as never;',
+			'await assertExplicitIdHeadroom(t, s, id, opts as any);',
+			'const e = raw as unknown as boolean;',
+		].join('\n');
+		expect(brandCastsIn('src/core/tools/x.ts', carrier + forms)).toEqual([
+			"src/core/tools/x.ts: a cast to a carrier's confirmation type",
+			"src/core/tools/x.ts: a cast to a carrier's confirmation type",
+			"src/core/tools/x.ts: an alias of a carrier's confirmation type",
+			'src/core/tools/x.ts: an escape cast in a confirmation-carrying file',
+			'src/core/tools/x.ts: an escape cast in a confirmation-carrying file',
+			'src/core/tools/x.ts: an escape cast in a confirmation-carrying file',
+		]);
+		// an escape cast only counts where a confirmation is carried: a file importing no
+		// carrier (or one from another module) and writing no confirmation key is the
+		// honest limit (TRIPWIRES.md), not a finding
+		const elsewhere = "import type { RecordAddress } from './types.ts';\nconst d = raw as never;";
+		expect(brandCastsIn('src/core/x.ts', elsewhere)).toEqual([]);
+	});
+
+	test('planted control: the declaration file may hold its ONE declaration line, no other alias (fold e59b288c98 #2)', () => {
+		const real = readFileSync(join(ROOT, BRAND_DECLARATION), 'utf8');
+		expect(brandCastsIn(BRAND_DECLARATION, real)).toEqual([]);
+		const laundered = `${real}\ntype Alias = LargeRaiseConfirmation;\nexport const x = raw as Alias;`;
+		expect(brandCastsIn(BRAND_DECLARATION, laundered)).toEqual([
+			`${BRAND_DECLARATION}: an alias of the brand`,
+		]);
+		// a reworded declaration moves the gate, never passes silently
+		const reworded = real.replace('boolean & {', 'boolean &{');
+		expect(() => brandCastsIn(BRAND_DECLARATION, reworded)).toThrow(/exactly once/);
 	});
 
 	test('the planted raw confirmations do not type-check; the judge and an absent one do', () => {
@@ -323,8 +364,15 @@ export async function counterAllocated() {
 			);
 			// every @ts-expect-error must be consumed (an unused one is TS2578) and every
 			// control must type-check: exit 0, no diagnostic
-			const tsc = Bun.spawnSync(['bunx', 'tsc', '--noEmit', '-p', config], { cwd: ROOT });
+			// the repo's own tsc (never bunx: no network, no other version), bounded — a
+			// hung compiler is killed and reported, never a hung suite (fold e59b288c98 #3)
+			const tsc = Bun.spawnSync([join(ROOT, 'node_modules/.bin/tsc'), '--noEmit', '-p', config], {
+				cwd: ROOT,
+				timeout: 90_000,
+				killSignal: 'SIGKILL',
+			});
 			const out = `${tsc.stdout.toString()}${tsc.stderr.toString()}`;
+			expect(tsc.exitedDueToTimeout ?? false, 'tsc timed out (90 s)').toBe(false);
 			expect(out, out).not.toContain('error TS');
 			expect(tsc.exitCode, out).toBe(0);
 		} finally {

@@ -18,7 +18,12 @@
  * is the branded `LargeRaiseConfirmation` (db/explicit_id_guard.ts) whose only producer
  * is the judge `largeRaiseConfirmed()`; tsc refuses a raw value. What stays lexical here
  * is the brand's integrity — {@link brandCastsIn}: no cast to the brand, no alias of it,
- * no cast written under a confirmation key, outside its one producer.
+ * no cast written under a confirmation key, no cast to a carrier's confirmation type
+ * (indexed access, `Parameters<typeof assertExplicitIdHeadroom>`), and no escape cast
+ * (`as never` / `as any` / `as unknown as`) in a file that carries a confirmation (imports
+ * a carrier or writes a confirmation key), outside its one producer. HONEST LIMIT: an
+ * escape cast in a file that neither imports a carrier nor writes a confirmation key,
+ * handed on through an untyped boundary, is not seen lexically (TRIPWIRES.md row).
  *
  * The corpus is the shared write-path lister (`write_path_corpus.ts`: src/ + tools/ +
  * scripts/, test files excluded).
@@ -237,6 +242,55 @@ export function explicitIdCreateSites(): ExplicitIdSite[] {
 export const BRAND_PRODUCER = 'src/core/tools/large_raise_confirm.ts';
 /** The brand's declaration (the door's contract). */
 export const BRAND_DECLARATION = 'src/core/db/explicit_id_guard.ts';
+/**
+ * The ONE declaration line the declaration file may hold (review fold e59b288c98 #2: a
+ * whole-file skip let an alias-then-cast through). It is blanked before the scan, exactly
+ * once; any other alias in that file is flagged like everywhere else.
+ */
+export const BRAND_DECLARATION_LINE =
+	'export type LargeRaiseConfirmation = boolean & { readonly [LARGE_RAISE_CONFIRMATION]: true };';
+
+/** The modules that declare the brand, its carriers, its door and its judge. */
+const CARRIER_MODULE =
+	/(?:^|\/)(?:explicit_id_guard|import_execute|import_csv_execute|large_raise_confirm)(?:\.ts)?$/;
+/** The names that make an importing file a confirmation carrier. */
+const CARRIER_NAMES = new Set([
+	'LargeRaiseConfirmation',
+	'assertExplicitIdHeadroom',
+	'RecordAddress',
+	'CsvExecuteRequest',
+	'largeRaiseConfirmed',
+]);
+/** Casts to a carrier's confirmation TYPE without naming the brand (strings kept: `['key']`). */
+const CARRIER_TYPE_CAST: readonly [RegExp, string][] = [
+	[
+		/\bas\s+[^;\n]*?(?:\[\s*['"](?:largeRaiseConfirmed|confirmedLargeRaise)['"]\s*\]|\bParameters\s*<\s*typeof\s+assertExplicitIdHeadroom\b)/g,
+		"a cast to a carrier's confirmation type",
+	],
+	[
+		/\btype\s+\w+\s*(?:<[^>]*>)?\s*=[^;]*?(?:\[\s*['"](?:largeRaiseConfirmed|confirmedLargeRaise)['"]\s*\]|\bParameters\s*<\s*typeof\s+assertExplicitIdHeadroom\b)/g,
+		"an alias of a carrier's confirmation type",
+	],
+];
+/** Casts that convert anything to anything — refused where a confirmation is carried. */
+const ESCAPE_CAST = /\bas\s+(?:never\b|any\b|unknown\s+as\b)/g;
+
+/** True when `codeWithStrings` imports a carrier name from a carrier module, or writes a confirmation key. */
+function carriesConfirmation(codeWithStrings: string, code: string): boolean {
+	for (const match of codeWithStrings.matchAll(
+		/\bimport\s+(?:type\s+)?\{([^}]*)\}\s*from\s*['"]([^'"]+)['"]/g,
+	)) {
+		if (!CARRIER_MODULE.test(match[2] ?? '')) continue;
+		const names = (match[1] ?? '').split(',').map((name) =>
+			name
+				.replace(/^\s*type\s+/, '')
+				.split(/\s+as\s+/)[0]
+				?.trim(),
+		);
+		if (names.some((name) => name !== undefined && CARRIER_NAMES.has(name))) return true;
+	}
+	return new RegExp(CONFIRMATION_KEY.source).test(code);
+}
 
 const CONFIRMATION_KEY = /\b(?:confirmedLargeRaise|largeRaiseConfirmed)\s*:(?!:)/g;
 const BRAND_LAUNDERING: readonly [RegExp, string][] = [
@@ -267,11 +321,18 @@ function expressionAt(code: string, from: number): string {
  * The producer's one cast is the only one allowed; the declaration may name the type.
  */
 export function brandCastsIn(file: string, source: string): string[] {
-	const code = blankNonCode(source);
+	const code = declarationBlanked(file, blankNonCode(source));
+	const codeWithStrings = declarationBlanked(file, blankNonCode(source, true));
 	const found: string[] = [];
 	for (const [pattern, what] of BRAND_LAUNDERING) {
-		if (file === BRAND_DECLARATION && what === 'an alias of the brand') continue;
 		for (const _ of code.matchAll(pattern)) found.push(`${file}: ${what}`);
+	}
+	for (const [pattern, what] of CARRIER_TYPE_CAST) {
+		for (const _ of codeWithStrings.matchAll(pattern)) found.push(`${file}: ${what}`);
+	}
+	if (carriesConfirmation(codeWithStrings, code)) {
+		for (const _ of code.matchAll(ESCAPE_CAST))
+			found.push(`${file}: an escape cast in a confirmation-carrying file`);
 	}
 	for (const key of code.matchAll(CONFIRMATION_KEY)) {
 		const value = expressionAt(code, (key.index ?? 0) + key[0].length);
@@ -279,6 +340,23 @@ export function brandCastsIn(file: string, source: string): string[] {
 			found.push(`${file}: a cast under a confirmation key`);
 	}
 	return found;
+}
+
+/**
+ * The declaration file's code with its ONE declaration line blanked; THROWS when that
+ * line is not there exactly once (a moved or reworded declaration must move this gate).
+ */
+function declarationBlanked(file: string, code: string): string {
+	if (file !== BRAND_DECLARATION) return code;
+	const at = code.indexOf(BRAND_DECLARATION_LINE);
+	if (at === -1 || code.indexOf(BRAND_DECLARATION_LINE, at + 1) !== -1) {
+		throw new Error(`${BRAND_DECLARATION}: the brand declaration line is not there exactly once`);
+	}
+	return (
+		code.slice(0, at) +
+		' '.repeat(BRAND_DECLARATION_LINE.length) +
+		code.slice(at + BRAND_DECLARATION_LINE.length)
+	);
 }
 
 /** Every brand-minting site of the engine (the producer's one cast included). */
