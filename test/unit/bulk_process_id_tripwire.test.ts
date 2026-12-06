@@ -400,6 +400,102 @@ describe('census — a background-runnable writer mints its run (RCX-146)', () =
 	});
 });
 
+/**
+ * EVERY WRITE OF A MINTING TOOL NAMES ITS RUN (review fold d8173b887b #1-#3). One mint
+ * anywhere in a tree satisfied the census above while any create/save of that tree
+ * could still drop `bulkProcessId` — its TM rows then fall outside the run and the
+ * revert misses them. DERIVED: in every tool server tree that mints, each call of a
+ * record writer passes `bulkProcessId` with a value that is not a `null`/`undefined`
+ * literal — or the acquisition's `...runBirth(` spread (its tuple type carries the
+ * run), or is the dd800 record's OWN write (`BULK_PROCESS_TIPOS.section` /
+ * `BULK_PROCESS_SECTION_TIPO` in its arguments). Comments and quoted strings are blanked.
+ * Lexical: a writer called through another name is not seen (the behavioural half per
+ * mode is tool_import_files_bounds_native + the acquisition commit gates).
+ */
+const STAMPED_WRITER =
+	/\b(createSectionRecord|saveComponentData|setComponentsData|deleteSectionRecord|duplicateSectionRecord)\s*\(/g;
+const RUN_NAMED =
+	/\bbulkProcessId\b(?!\s*:\s*(?:undefined|null)\b)|\.\.\.runBirth\(|\bBULK_PROCESS_(?:TIPOS\.section|SECTION_TIPO)\b/;
+
+function blankCommentsAndStrings(source: string): string {
+	return (
+		source
+			.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
+			.replace(/\/\/[^\n]*/g, (m) => ' '.repeat(m.length))
+			// quoted strings only: a template literal may nest `${…}` code with its own backticks
+			.replace(/'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"/g, (m) => m.replace(/[^\n]/g, ' '))
+	);
+}
+
+function callArgumentsAt(code: string, open: number): string {
+	let depth = 0;
+	for (let i = open; i < code.length; i++) {
+		const ch = code[i] as string;
+		if ('([{'.includes(ch)) depth += 1;
+		else if (')]}'.includes(ch)) {
+			depth -= 1;
+			if (depth === 0) return code.slice(open, i + 1);
+		}
+	}
+	return code.slice(open);
+}
+
+/** The record-writer calls of one source that name no run (`<label>:<line> <writer>`). */
+function unstampedWritesIn(label: string, source: string): string[] {
+	const code = blankCommentsAndStrings(source);
+	const out: string[] = [];
+	for (const match of code.matchAll(STAMPED_WRITER)) {
+		const at = match.index ?? 0;
+		if (/function\s+$/.test(code.slice(Math.max(0, at - 10), at))) continue;
+		const args = callArgumentsAt(code, at + match[0].length - 1);
+		if (RUN_NAMED.test(args)) continue;
+		out.push(`${label}:${code.slice(0, at).split('\n').length} ${match[1]}`);
+	}
+	return out;
+}
+
+describe('census — every record write of a minting tool names the run (RCX-146 review)', () => {
+	const trees = serverTreeSourcesByTool();
+	const minting = [...trees].filter(([, sources]) =>
+		sources.some((source) => RUN_MINT.test(source)),
+	);
+
+	test('FLOOR: the minting trees are seen, with their writes', () => {
+		const tools = minting.map(([tool]) => tool);
+		expect(tools).toContain('tools/tool_import_files');
+		expect(tools).toContain('tools/tool_numisdata_acquisition');
+		expect(tools.length).toBeGreaterThanOrEqual(6);
+		const writes = minting.flatMap(([, sources]) =>
+			sources.flatMap((source) => [...blankCommentsAndStrings(source).matchAll(STAMPED_WRITER)]),
+		);
+		expect(writes.length).toBeGreaterThanOrEqual(30);
+	});
+
+	test('no create/save/delete of a minting tool drops its run', () => {
+		const unstamped = minting.flatMap(([tool, sources]) =>
+			sources.flatMap((source, index) => unstampedWritesIn(`${tool}#${index}`, source)),
+		);
+		expect(unstamped).toEqual([]);
+	});
+
+	test('planted control: an unstamped or literal-null write is seen; a stamped, spread or dd800 write is not', () => {
+		const planted = `
+await saveComponentData({ componentTipo: t, sectionId: id }); // bulkProcessId in a comment
+await createSectionRecord(s, user, new Date(), undefined, { bulkProcessId: undefined });
+await setComponentsData({ ddoMap, label: 'bulkProcessId' });
+await saveComponentData({ componentTipo: t, sectionId: id, bulkProcessId: await runId() });
+await createSectionRecord(s, ...runBirth(context));
+await createSectionRecord(BULK_PROCESS_TIPOS.section, userId);
+await saveComponentData({ sectionTipo: BULK_PROCESS_TIPOS.section, sectionId: bulkId });
+`;
+		expect(unstampedWritesIn('p', planted)).toEqual([
+			'p:2 saveComponentData',
+			'p:3 createSectionRecord',
+			'p:4 setComponentsData',
+		]);
+	});
+});
+
 /* ═════════════════ THE TM ROWS, MEASURED ON THE SUITE DB ═════════════════ */
 
 async function tmRows(sectionId: number): Promise<{ tipo: string; bulk: number | null }[]> {

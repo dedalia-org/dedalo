@@ -35,3 +35,42 @@
   run on refusal and a run on the admitted control. `bulk_process_id_tripwire`: PENDING emptied
   (shrink-only leg). Mutants red: role saves unstamped, enumerate create unstamped, a run minted
   per write, the headroom pre-check removed.
+
+## Addendum 2026-12-06 — review fold d8173b887b #1-#4
+
+- **Every write site is gated, per mode** (`tool_import_files_bounds_native` 'RCX-146', using the
+  failing-ingest technique):
+  - named mode: two files sharing a base name give ONE record; every TM row carries the run; the
+    revert deletes it.
+  - "Add images" (section mode, `component_option` portal `test80`, no caller record): a fresh
+    host per file plus its portal-born record. All four are stamped and the revert deletes all.
+  - portal onto an EXISTING host (`import_mode: 'default'`): the born record and the host's
+    portal-save rows carry the run. The revert removes the born record and the locator; the host
+    stays. The host's save-before BACKFILL row of its prior value is unbulked by design and
+    excluded by value.
+- **Derived census** (`bulk_process_id_tripwire` 'every record write of a minting tool names the
+  run'): in every minting tool server tree, each `createSectionRecord` / `saveComponentData` /
+  `setComponentsData` / `deleteSectionRecord` / `duplicateSectionRecord` call passes a
+  non-null/undefined `bulkProcessId`, the `...runBirth(` spread, or is the dd800 record's own
+  write. It has a planted control and a floor of ≥ 6 trees and ≥ 30 writes. It covers the
+  crop-processor pair and multi-match, which ingest before their role save and so cannot use the
+  failing-ingest technique.
+- **No empty run** (#4):
+  - An enumerated file whose record already EXISTS mints no run. Existence is asked unlocked
+    before the mint. A record that vanished in between and is born with no run is refused
+    (`resource.conflict`, rolled back).
+  - `setComponentsData` takes the run as a function and asks it only right before a save that
+    will happen, so a map whose roles write nothing mints none.
+  - Leg: a media-only import into an existing record gives `bulk_process_id: null` and leaves the
+    dd800 counter unchanged.
+- **Mutants red:**
+  - Runtime legs:
+    - `bulkProcessId` dropped at the named create (:1300), the default create (:1310), the portal
+      `add_new_element` save (:1438) and the role saves (:1473 and its lazy successor);
+    - the existing record mints;
+    - the role save mints eagerly;
+    - the lazy run is never asked.
+  - Census: each of the 7 sites (:1300, :1310, :1438, :1473, :1555, :1582, :1851) with the value
+    set to `undefined` and with the key removed, 14 in all.
+- **Open:** the vanished-record race guard (a birth with no run → refused) is not gated. It needs
+  a delete between the unlocked existence read and the create.

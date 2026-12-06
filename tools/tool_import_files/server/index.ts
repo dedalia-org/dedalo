@@ -641,10 +641,12 @@ export interface SetComponentsDataOptions {
 	memberMemo?: MemberMemo;
 	/**
 	 * The import's dd800 run (RCX-146): every role save joins its undo log, so
-	 * the batch reverts as one. Minted by the caller BEFORE this call — the
-	 * saves below run inside transactions, where no run may be minted.
+	 * the batch reverts as one. A FUNCTION is the batch's lazy run (review fold
+	 * d8173b887b #4): asked right before a save that will happen — outside its
+	 * transaction, where no run may be minted — so a map whose roles write nothing
+	 * mints none.
 	 */
-	bulkProcessId?: number | null;
+	bulkProcessId?: number | null | (() => Promise<number | null>);
 }
 
 /**
@@ -667,8 +669,10 @@ export async function setComponentsData(options: SetComponentsDataOptions): Prom
 		principal,
 		dataLang,
 		memberMemo,
-		bulkProcessId = null,
+		bulkProcessId: runOption = null,
 	} = options;
+	const runFor = async (): Promise<number | null> =>
+		typeof runOption === 'function' ? await runOption() : runOption;
 
 	// Index components_temp_data by [tipo][section_tipo] (PHP :1610).
 	const indexedTempData = new Map<string, TempDataEntry>();
@@ -739,6 +743,7 @@ export async function setComponentsData(options: SetComponentsDataOptions): Prom
 				// transaction from the locked check to the save (RCD-40 twin): the
 				// save JOINS it, so a curator save committed meanwhile is SEEN.
 				const value = filenameValueFor(currentFileName, ddo.only_basename === true);
+				const bulkProcessId = await runFor();
 				await withTransaction(async () => {
 					if ((await readLockedStoredItems(grant)).length > 0) return;
 					const save = await saveComponentData({
@@ -771,6 +776,7 @@ export async function setComponentsData(options: SetComponentsDataOptions): Prom
 						? null
 						: await getMediaFileDate(mediaFilePath, targetComponentModel);
 				if (mediaDate === null) break; // PHP skip-when-empty
+				const bulkProcessId = await runFor();
 				// Persisted shape (PHP :1683-1686 + component_date::save add_time):
 				// one data element {start: dd_date} with the server-computed 'time'.
 				await withTransaction(async () => {
@@ -801,6 +807,7 @@ export async function setComponentsData(options: SetComponentsDataOptions): Prom
 				// the ONE reading of a form entry, shared with the mapped doors.
 				const rawItems = formValueItems(indexedTempData.get(`${tipo}\0${ddoSectionTipo}`));
 				if (rawItems.length === 0) break;
+				const bulkProcessId = await runFor();
 				// PHP set_data auto-assigns the instance lang to lang-less items —
 				// stamp the component lang here so the stored dato matches.
 				const items = rawItems.map((entry) =>
@@ -1278,7 +1285,16 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			// must be): a refused id leaves no empty dd800 behind. The check inside
 			// the create's transaction below stays the authoritative one.
 			await assertHeadroom();
-			const bulkProcessId = await runId();
+			// AN EXISTING RECORD IS NOT CREATED, so it mints no run (review fold d8173b887b
+			// #4: a media-only import into existing records answered an EMPTY dd800 — the
+			// media persist has no Time Machine row). Asked unlocked, before the mint (which
+			// must be outside any transaction); the create's own answer below stays the
+			// authority: a record that vanished in between and is BORN here with no run is
+			// refused, rolled back — never a birth outside the run.
+			const hostTable = await getMatrixTableFromTipo(sectionTipo);
+			const exists =
+				hostTable !== null && (await readMatrixRecord(hostTable, sectionTipo, explicitId)) !== null;
+			const bulkProcessId = exists ? null : await runId();
 			const born = await withTransaction(async () => {
 				await assertHeadroom();
 				await createSectionRecord(sectionTipo, ctx.userId, new Date(), explicitId, {
@@ -1287,7 +1303,15 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				});
 				// Non-null here: the create above refuses a section with no matrix table.
 				const table = await getMatrixTableFromTipo(sectionTipo);
-				return table !== null && (await bornInCurrentTransaction(table, sectionTipo, explicitId));
+				const bornNow =
+					table !== null && (await bornInCurrentTransaction(table, sectionTipo, explicitId));
+				if (bornNow && bulkProcessId === null && firstWriteRun !== null) {
+					throw new DedaloError('resource.conflict', {
+						message: `${resolvedFileName}: record ${explicitId} was deleted while the import ran — import the file again`,
+						coordinates: { section_tipo: sectionTipo, section_id: explicitId },
+					});
+				}
+				return bornNow;
 			});
 			if (born) bornInThisRun(sectionTipo, explicitId);
 			return explicitId;
@@ -1470,7 +1494,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				principal: ctx.principal,
 				dataLang,
 				memberMemo,
-				bulkProcessId: await runId(),
+				bulkProcessId: runId,
 			});
 		}
 		await ingest(
@@ -1579,7 +1603,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				principal: ctx.principal,
 				dataLang,
 				memberMemo,
-				bulkProcessId: await runId(),
+				bulkProcessId: runId,
 			});
 		}
 		await ingest(
@@ -1848,7 +1872,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 							principal: ctx.principal,
 							dataLang,
 							memberMemo,
-							bulkProcessId: await runId(),
+							bulkProcessId: runId,
 						});
 					}
 					// A zero-match file ingests nothing (plan is empty): report it as a

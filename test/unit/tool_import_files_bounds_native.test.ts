@@ -415,6 +415,183 @@ describe('RCX-146: an import_files batch is ONE dd800 run — minted once, on ev
 		SLOW,
 	);
 
+	/**
+	 * review fold d8173b887b #1-#3 — EVERY create/save site of the batch carries the run,
+	 * per mode (the failing-ingest technique: no staged upload, so each file fails at the
+	 * ingest, AFTER its record, portal and role writes). The section's counter names the
+	 * records a leg created (one process writes this lane's test3 at a time).
+	 */
+	const PORTAL = 'test80'; // test3 → test3 component_portal (self-target)
+	const inputRole = { role: 'input_component', tipo: FILENAME, section_tipo: SECTION };
+	const formValue = (value: string) => ({
+		components_temp_data: [{ tipo: FILENAME, section_tipo: SECTION, entries: [{ value }] }],
+	});
+
+	async function importBatch(
+		files: Record<string, unknown>[],
+		toolConfig: Record<string, unknown>,
+		extra: Record<string, unknown> = {},
+	): Promise<{ run: number; born: number[] }> {
+		const floor = await currentCounterFloor(TABLE, SECTION);
+		const importFiles = await action('import_files');
+		const res = await importFiles.handler(
+			ctx({
+				section_tipo: SECTION,
+				tipo: MEDIA,
+				key_dir: `${RUN}_modes`,
+				...extra,
+				tool_config: toolConfig,
+				files_data: files,
+			}),
+		);
+		const report = res.data as ImportReport;
+		if (report.bulk_process_id !== null) runs.push(report.bulk_process_id);
+		const after = await currentCounterFloor(TABLE, SECTION);
+		const born = Array.from({ length: after - floor }, (_, index) => floor + 1 + index);
+		created.push(...born);
+		expect(report.errors.length, JSON.stringify(report.errors)).toBe(files.length);
+		for (const error of report.errors) expect(error).toContain('Staged upload not found');
+		return { run: report.bulk_process_id as number, born };
+	}
+
+	async function expectAllStamped(ids: number[], run: number): Promise<void> {
+		for (const id of ids) {
+			expect(await readMatrixRecord(TABLE, SECTION, id), `${id} created`).not.toBeNull();
+			const tm = await tmRuns(id);
+			expect(tm.length, `${id} has TM rows`).toBeGreaterThan(0);
+			expect(
+				tm.every((one) => one === run),
+				`${id}: ${tm}`,
+			).toBe(true);
+		}
+	}
+
+	async function revert(run: number): Promise<void> {
+		const reverted = await toolTimeMachineBulkRevert(ctx({ bulk_process_id: run }));
+		expect(reverted.ok, JSON.stringify(reverted)).toBe(true);
+		runs.push(Number((reverted.data as { bulk_process_id: number }).bulk_process_id));
+	}
+
+	test(
+		'named mode: two files sharing a base name → ONE record, every TM row carries the run',
+		async () => {
+			const value = `${RUN} named leg`;
+			const { run, born } = await importBatch(
+				[{ name: `${RUN}coin-a.jpg` }, { name: `${RUN}coin-b.jpg` }],
+				{
+					import_mode: 'section_resource',
+					import_file_name_mode: 'named',
+					ddo_map: [{ role: 'target_component', tipo: MEDIA, section_tipo: SECTION }, inputRole],
+				},
+				formValue(value),
+			);
+			expect(born).toHaveLength(1);
+			expect(JSON.stringify(await readMatrixRecord(TABLE, SECTION, born[0] as number))).toContain(
+				value,
+			);
+			await expectAllStamped(born, run);
+			await revert(run);
+			expect(await readMatrixRecord(TABLE, SECTION, born[0] as number)).toBeNull();
+		},
+		SLOW,
+	);
+
+	test(
+		'"Add images" (section mode, no caller record): a fresh host per file + its portal-born media record — all four stamped, the revert deletes all',
+		async () => {
+			const { run, born } = await importBatch(
+				[
+					{ name: `${RUN}add-1.jpg`, component_option: PORTAL },
+					{ name: `${RUN}add-2.jpg`, component_option: PORTAL },
+				],
+				{
+					import_mode: 'section',
+					ddo_map: [
+						{ role: 'target_component', tipo: MEDIA, section_tipo: SECTION },
+						{ role: 'component_option', tipo: PORTAL, section_tipo: SECTION },
+						inputRole,
+					],
+				},
+				formValue(`${RUN} add leg`),
+			);
+			// host, born, host, born
+			expect(born).toHaveLength(4);
+			await expectAllStamped(born, run);
+			await revert(run);
+			for (const id of born) {
+				expect(await readMatrixRecord(TABLE, SECTION, id), `${id} reverted`).toBeNull();
+			}
+		},
+		SLOW,
+	);
+
+	test(
+		"a portal import onto an EXISTING host: the born record and the host's portal save carry the run; the revert removes the born record and the locator",
+		async () => {
+			const host = await mint([{ value: `${RUN}_host.jpg`, lang: 'lg-nolan' }]);
+			const lastTm = (await sql.unsafe(
+				'SELECT coalesce(max(id), 0)::int AS id FROM matrix_time_machine',
+			)) as {
+				id: number;
+			}[];
+			const { run, born } = await importBatch(
+				[{ name: `${RUN}portal-1.jpg` }],
+				{
+					import_mode: 'default',
+					ddo_map: [{ role: 'target_component', tipo: MEDIA, section_tipo: SECTION }, inputRole],
+				},
+				{ ...formValue(`${RUN} portal leg`), tipo: PORTAL, section_id: host },
+			);
+			expect(born).toHaveLength(1);
+			const child = born[0] as number;
+			const portalOf = async () =>
+				JSON.stringify((await readMatrixRecord(TABLE, SECTION, host))?.columns.relation ?? null);
+			expect(await portalOf()).toContain(`"section_id":${child}`);
+			await expectAllStamped(born, run);
+			const hostRows = (
+				(await sql.unsafe(
+					`SELECT tipo, bulk_process_id, data FROM matrix_time_machine
+					  WHERE section_tipo = $1 AND section_id = $2 AND id > $3`,
+					[SECTION, host, lastTm[0]?.id ?? 0],
+				)) as { tipo: string; bulk_process_id: number | null; data: unknown }[]
+			).filter(
+				// the save-before BACKFILL of the host's pre-existing value (minted raw, so it
+				// had no history): the prior state recorded, not a write of the run
+				(row) =>
+					!(row.bulk_process_id === null && JSON.stringify(row.data).includes(`${RUN}_host.jpg`)),
+			);
+			expect(hostRows.map((row) => row.tipo)).toContain(PORTAL);
+			expect(
+				hostRows.every((row) => Number(row.bulk_process_id) === run),
+				JSON.stringify(hostRows),
+			).toBe(true);
+			await revert(run);
+			expect(await readMatrixRecord(TABLE, SECTION, child)).toBeNull();
+			expect(await readMatrixRecord(TABLE, SECTION, host)).not.toBeNull();
+			expect(await portalOf()).not.toContain(`"section_id":${child}`);
+		},
+		SLOW,
+	);
+
+	test(
+		'a media-only import into an EXISTING record mints no run: bulk_process_id null, no dd800 left',
+		async () => {
+			// review fold d8173b887b #4: the existing record is not created and the media
+			// persist has no Time Machine row — a run here would be an EMPTY Processes entry
+			const existing = await mint([{ value: `${RUN}_existing.jpg`, lang: 'lg-nolan' }]);
+			const bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
+			const floor = await currentCounterFloor(bulkTable, 'dd800');
+			const report = await enumerate(`${existing}-media.jpg`);
+			// FLOOR: the file reached the ingest (past the create and the run decision)
+			expect(report.errors).toHaveLength(1);
+			expect(report.errors[0]).toContain('Staged upload not found');
+			expect(report.bulk_process_id).toBeNull();
+			expect(await currentCounterFloor(bulkTable, 'dd800')).toBe(floor);
+			expect(await readMatrixRecord(TABLE, SECTION, existing)).not.toBeNull();
+		},
+		SLOW,
+	);
+
 	test('a batch that writes nothing mints no run', async () => {
 		const report = await enumerateFiles(['0-x.jpg', '000.jpg']);
 		expect(report.errors).toHaveLength(2);
