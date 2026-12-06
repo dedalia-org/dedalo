@@ -1196,13 +1196,19 @@ async function executeRqo(rqo: Rqo, context: ApiRequestContext): Promise<ApiResu
 		result.body.csrf_token = context.session.csrfToken;
 		result.body.session_user_id = context.session.userId;
 	}
-	// RCX-035: a KEYED authenticated answer names the ledger generation that
-	// holds (or would hold) its key, so a client replay can carry it back.
-	// Unkeyed calls (every read) are left as they were.
+	stampLedgerGeneration(result, rqo, context);
+	return result;
+}
+
+/**
+ * RCX-035: a KEYED authenticated answer (success AND failure) names the ledger
+ * generation that holds (or would hold) its key, so the client's resends can be
+ * fenced to it. Unkeyed calls (every read) and anonymous ones are left as they were.
+ */
+function stampLedgerGeneration(result: ApiResult, rqo: Rqo, context: ApiRequestContext): void {
 	if (context.session !== null && typeof rqo.idempotency_key === 'string') {
 		(result.body as unknown as Record<string, unknown>).ledger_generation = LEDGER_GENERATION;
 	}
-	return result;
 }
 
 /**
