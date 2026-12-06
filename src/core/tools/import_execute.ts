@@ -829,8 +829,12 @@ async function claimedRecord(
 export async function lockCodeClaim(
 	claim: Pick<CodeClaim, 'sectionTipo' | 'componentTipo' | 'codes'>,
 ): Promise<void> {
+	// RCX-082: the claim keys the STORED component — a component_alias and its
+	// target are one key, so two runs naming the same identifier through either
+	// spelling queue on ONE lock.
+	const dataTipo = await resolveDataTipo(claim.componentTipo);
 	for (const code of [...new Set(claim.codes)].sort()) {
-		await acquireValueClaimLock(claim.sectionTipo, claim.componentTipo, code);
+		await acquireValueClaimLock(claim.sectionTipo, dataTipo, code);
 	}
 }
 

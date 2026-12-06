@@ -217,12 +217,16 @@ async function readItems(
 	const { getMatrixTableFromTipo, getModelByTipo } = await import('../ontology/resolver.ts');
 	const { isMatrixTable, readMatrixRecord } = await import('../db/matrix.ts');
 	const { readComponentItems } = await import('../resolve/component_data.ts');
+	const { resolveDataTipo } = await import('../ontology/alias.ts');
 	const table = await getMatrixTableFromTipo(sectionTipo);
-	const model = await getModelByTipo(componentTipo);
+	// RCX-082: a component_alias stores under its TARGET's key — read the DATA tipo,
+	// exactly as `storedKeyOf` does, or every alias lookup answers "none".
+	const dataTipo = await resolveDataTipo(componentTipo);
+	const model = await getModelByTipo(dataTipo);
 	if (table === null || model === null || !isMatrixTable(table)) return [];
 	const record = await readMatrixRecord(table, sectionTipo, sectionId);
 	if (record === null) return [];
-	return readComponentItems(record, componentTipo, model) ?? [];
+	return readComponentItems(record, dataTipo, model) ?? [];
 }
 
 async function storedValues(
@@ -456,8 +460,11 @@ export async function findSectionIdsByFoldedText(
 		'../ontology/resolver.ts'
 	);
 	const { readSectionIdsByFoldedValue } = await import('../db/matrix.ts');
+	const { resolveDataTipo } = await import('../ontology/alias.ts');
 	const table = await getMatrixTableFromTipo(target.sectionTipo);
-	const model = await getModelByTipo(target.componentTipo);
+	// RCX-082: the stored key of a component_alias is its target's (data) tipo.
+	const dataTipo = await resolveDataTipo(target.componentTipo);
+	const model = await getModelByTipo(dataTipo);
 	const column = model === null ? null : getColumnNameByModel(model);
 	if (table === null || column !== 'string') {
 		throw new DedaloError('internal.invariant', {
@@ -465,7 +472,7 @@ export async function findSectionIdsByFoldedText(
 			coordinates: { section_tipo: target.sectionTipo, component_tipo: target.componentTipo },
 		});
 	}
-	return readSectionIdsByFoldedValue(table, target.sectionTipo, column, target.componentTipo, text);
+	return readSectionIdsByFoldedValue(table, target.sectionTipo, column, dataTipo, text);
 }
 
 /**

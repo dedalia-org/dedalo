@@ -91,6 +91,7 @@ import {
 	withTransaction,
 } from '../../../src/core/db/postgres.ts';
 import { DedaloError, isDedaloError, spec } from '../../../src/core/errors/dedalo_error.ts';
+import { resolveDataTipo } from '../../../src/core/ontology/alias.ts';
 import {
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
@@ -994,7 +995,7 @@ function termClaims(ops: readonly RdfImportOp[]): TermClaim[] {
  * conflict). All taken up front in one order, so two runs naming the same
  * terms in different orders never deadlock. Released at COMMIT/ROLLBACK.
  */
-async function claimTermIdentifiers(ops: readonly RdfImportOp[]): Promise<void> {
+export async function claimTermIdentifiers(ops: readonly RdfImportOp[]): Promise<void> {
 	const claims = termClaims(ops);
 	if (claims.length > RDF_MAX_IRI_CLAIMS) {
 		throw new DedaloError('tool.rdf_graph_too_large', {
@@ -1003,8 +1004,20 @@ async function claimTermIdentifiers(ops: readonly RdfImportOp[]): Promise<void> 
 			coordinates: { bound: 'term_claims' },
 		});
 	}
+	// RCX-082: lock the STORED key — an alias and its target are one claim — and
+	// keep ONE global order over the resolved keys (no crossed-order deadlock).
+	const resolved = new Map<string, [string, string, string]>();
 	for (const claim of claims) {
-		await acquireValueClaimLock(claim.section_tipo, claim.component_tipo, claim.value);
+		const dataTipo = await resolveDataTipo(claim.component_tipo);
+		resolved.set(`${claim.section_tipo}\u0000${dataTipo}\u0000${claim.value}`, [
+			claim.section_tipo,
+			dataTipo,
+			claim.value,
+		]);
+	}
+	for (const key of [...resolved.keys()].sort()) {
+		const [sectionTipo, dataTipo, value] = resolved.get(key) as [string, string, string];
+		await acquireValueClaimLock(sectionTipo, dataTipo, value);
 	}
 }
 
