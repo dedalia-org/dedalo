@@ -25,6 +25,7 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
+import { allComponentModels, getImportAppendPolicy } from '../../src/core/components/registry.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { readStoredMediaItems } from '../../src/core/media/tool_support.ts';
 import { persistUploadedMedia } from '../../src/core/media/tools/files_info_persist.ts';
@@ -34,6 +35,7 @@ import { readComponentData } from '../../src/core/section/read.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { introducedDuplicateIds } from '../../src/core/section/record/item_id_law.ts';
+import { isItemLaneKey } from '../../src/core/section/record/item_lanes.ts';
 import { applyUpdate, saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { saveRequestLang } from '../../src/core/section/record/save_request_lang.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
@@ -500,6 +502,48 @@ describe('a translatable media key at the save doors', () => {
 		expect(
 			await save(id, 'lg-eng', [{ action: 'update', id: eng.id, value: { ...eng, id: spa.id } }]),
 		).toBe('request.invalid_data');
+		expect(await stored(id)).toEqual(before);
+	}, 60000);
+
+	test('leg B id-alone has no append-import or dataframe case to reach: an item-lane model refuses append, a dataframe is never an item lane', async () => {
+		// the models whose translatable key is an item lane — every one refuses append import
+		const itemLaneModels = allComponentModels()
+			.map((descriptor) => descriptor.model)
+			.filter((model) => isItemLaneKey(model, true));
+		expect(itemLaneModels.length).toBeGreaterThanOrEqual(5); // FLOOR: the five media models
+		for (const model of itemLaneModels)
+			expect({ model, refuses: typeof getImportAppendPolicy(model) === 'object' }).toEqual({
+				model,
+				refuses: true,
+			});
+		// the dataframe merge's leg B site: its model is never an item lane
+		expect(isItemLaneKey('component_dataframe', true)).toBe(false);
+
+		// at the door: an append import on the translatable media key is refused before
+		// any merge — the append-import write never carries an item-lane value
+		const id = await mint();
+		await upload(id, 'lg-spa', 'spanish-1.pdf');
+		const spa = await itemOf(id, 'lg-spa');
+		const before = await stored(id);
+		const refused = await saveComponentData({
+			componentTipo: TRANSLATABLE,
+			sectionTipo: TRANSLATABLE_SECTION,
+			sectionId: id,
+			lang: 'lg-eng',
+			changedData: [
+				{
+					action: 'set_data',
+					key: null,
+					value: [{ id: spa.id, original_file_name: 'english.pdf', files_info: [] }],
+				},
+			] as never,
+			userId: USER_ID,
+			appendImport: true,
+		}).then(
+			(result) => (result.ok ? 'ok' : `failed: ${result.message}`),
+			(error: unknown) => (error as { code?: string }).code ?? String(error),
+		);
+		expect(refused).toBe('request.invalid_data');
 		expect(await stored(id)).toEqual(before);
 	}, 60000);
 
