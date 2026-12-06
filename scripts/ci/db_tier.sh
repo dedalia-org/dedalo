@@ -109,6 +109,7 @@ DB_TIER_TRIPWIRES=(
 	test/unit/account_revocation_native.test.ts
 	test/unit/bulk_process_id_tripwire.test.ts
 	test/unit/client_idempotency_tripwire.test.ts
+	test/unit/client_page_globals_census.test.ts
 	test/unit/consultation_only_sections_tripwire.test.ts
 	test/unit/csv_parser_conformance_native.test.ts
 	test/unit/dbread_role_tripwire.test.ts

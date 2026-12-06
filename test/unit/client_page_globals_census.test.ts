@@ -8,20 +8,22 @@
  * opened `undefined/?tipo=…`, a broken tab — and nothing could see it, because a missing
  * page_globals key reads as `undefined`, not as an error.
  *
- * THE CENSUS: emitted = the keys of the object literal buildPageGlobals RETURNS and of the
- * two fact helpers it spreads (versionFacts, engineFacts) — those three function bodies
- * only, never the rest of environment.ts (buildInfoData's `php_sapi_name`, the envelope's
- * `msg` are not page_globals keys); a NEW spread in buildPageGlobals reds the census until
- * its helper is named here. Honest limit: a key is a 2-tab `key:` line of those bodies —
- * a one-line conditional spread (`...(c ? {k: v} : {})`) is not seen. assigned = every `page_globals.<key> =` in the client corpus;
- * read = every other `page_globals.<key>` reference, comments stripped. read ⊆ emitted ∪
- * assigned. Planted controls prove each leg can see a defect.
+ * THE CENSUS: emitted = the keys of the object buildPageGlobals RETURNS, CALLED — anonymous
+ * (null, null) ∪ a real root session + its resolved principal (W12 final review #14: the
+ * old source parse of 2-tab `key:` lines + named spreads missed a conditional spread and
+ * any key not on its own line). Nothing else in environment.ts counts (buildInfoData's
+ * `php_sapi_name`, the envelope's `msg`). assigned = every `page_globals.<key> =` in the
+ * client corpus; read = every other `page_globals.<key>` reference, comments stripped.
+ * read ⊆ emitted ∪ assigned. Planted controls prove each leg can see a defect.
  *
- * DB-less → hermetic tier.
+ * Calls buildPageGlobals → the suite database → DB tier (db_tier.sh; NOT_HERMETIC row).
  */
-import { describe, expect, test } from 'bun:test';
+import { beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { buildPageGlobals } from '../../src/core/resolve/environment.ts';
+import { resolvePrincipal } from '../../src/core/security/permissions.ts';
+import { createSession, getSession } from '../../src/core/security/session_store.ts';
 import { browserSources } from '../helpers/browser_corpus.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
@@ -35,33 +37,13 @@ function stripComments(src: string): string {
 		.join('\n');
 }
 
-/** The functions whose returned literal IS page_globals: buildPageGlobals + the facts it spreads. */
-const EMITTERS = ['buildPageGlobals', 'versionFacts', 'engineFacts'];
-
-/** One top-level function's body (from its `function name(` to the next column-0 `}`). */
-function functionBody(source: string, name: string): string {
-	const start = source.search(new RegExp(`^(?:export )?(?:async )?function ${name}\\(`, 'm'));
-	if (start === -1) throw new Error(`environment.ts: function ${name} not found`);
-	const end = source.indexOf('\n}', start);
-	return source.slice(start, end === -1 ? undefined : end);
-}
-
-/** The spreads buildPageGlobals applies (`...name(` / `...(await name(`). */
-function spreadsOf(body: string): string[] {
-	return [...body.matchAll(/\.\.\.\(?(?:await\s+)?([A-Za-z_][A-Za-z0-9_]*)\(/g)].map(
-		(match) => match[1] as string,
-	);
-}
-
-/** The keys the page_globals literal carries: 2-tab `key:` lines of the emitter bodies. */
-function emittedKeys(environmentSource: string): Set<string> {
-	const keys = new Set<string>();
-	for (const name of EMITTERS) {
-		const body = stripComments(functionBody(environmentSource, name));
-		for (const match of body.matchAll(/^\t\t([a-z_][a-z0-9_]*)\s*:/gm))
-			keys.add(match[1] as string);
-	}
-	return keys;
+/** The keys page_globals carries: the object buildPageGlobals RETURNS, anonymous ∪ logged in. */
+async function emittedKeys(): Promise<Set<string>> {
+	const anonymous = await buildPageGlobals(null, null);
+	const session = getSession(createSession(-1, 'root', true));
+	if (session === null) throw new Error('census: the root session was not created');
+	const logged = await buildPageGlobals(session, await resolvePrincipal(-1));
+	return new Set([...Object.keys(anonymous), ...Object.keys(logged)]);
 }
 
 /** reads and assignments of page_globals.<key> in one client source. */
@@ -85,7 +67,10 @@ function clientCorpus(): string[] {
 
 describe('page_globals reads resolve (RCX-165)', () => {
 	const environmentSource = read('src/core/resolve/environment.ts');
-	const emitted = emittedKeys(environmentSource);
+	let emitted = new Set<string>();
+	beforeAll(async () => {
+		emitted = await emittedKeys();
+	});
 	const corpus = clientCorpus();
 	const reads = new Map<string, Set<string>>();
 	const assigned = new Set<string>();
@@ -120,17 +105,12 @@ describe('page_globals reads resolve (RCX-165)', () => {
 		expect(emitted.has('php_sapi_name')).toBe(false); // buildInfoData
 		expect(emitted.has('msg')).toBe(false);
 		expect(environmentSource).toContain('php_sapi_name:');
-		// the spread facts ARE (versionFacts, engineFacts)
+		// the spread facts ARE (versionFacts, engineFacts), whatever their spelling
 		expect(emitted.has('dedalo_version')).toBe(true);
 		expect(emitted.has('dedalo_db_name')).toBe(true);
+		expect(emitted.size).toBeGreaterThan(40);
 		expect(corpus.length).toBeGreaterThan(500);
 		expect(reads.size).toBeGreaterThan(30);
-	});
-
-	test('buildPageGlobals spreads only the facts this census reads', () => {
-		const spreads = spreadsOf(stripComments(functionBody(environmentSource, 'buildPageGlobals')));
-		expect(spreads.length).toBeGreaterThan(0);
-		expect(spreads.filter((name) => !EMITTERS.includes(name))).toEqual([]);
 	});
 
 	test('every page_globals key the client reads is emitted by the server or assigned by the client', () => {
