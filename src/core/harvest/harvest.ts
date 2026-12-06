@@ -59,7 +59,6 @@
  */
 
 import { isIP } from 'node:net';
-import { processEnvValue } from '../../config/env.ts';
 import { DedaloError, isDedaloError } from '../errors/index.ts';
 import { currentJobSignal } from '../media/job_scope.ts';
 import { type PinnedHopResponse, parseRetryAfterMs } from '../security/ssrf_guard.ts';
@@ -100,6 +99,7 @@ import {
 } from './pacing.ts';
 import { harvestRefused, harvestTooLarge, siteOf, unexpectedType } from './refusals.ts';
 import { assertRobotsAllow, type RobotsPolicy } from './robots.ts';
+import { checkedDeps } from './transport_arming.ts';
 
 export type { HarvestHosts } from './follow.ts';
 export { HARVEST_USER_AGENT } from './identity.ts';
@@ -440,35 +440,9 @@ export async function harvestFetch(
 	request: HarvestRequest,
 	deps: HarvestDeps = {},
 ): Promise<HarvestResponse> {
-	assertNoProfileSelector(request, deps);
-	return harvestWith(DEFAULT_PROFILE, request, deps);
-}
-
-/**
- * The deps fields that REPLACE the SSRF-pinned connect: `hop` (a scripted site in place of
- * the primitive) and `pinned` (a scripted resolver or socket under it). The others (`now`,
- * `sleep`, the timers) only move the clock and never choose where a byte goes.
- */
-const TRANSPORT_OVERRIDES = ['hop', 'pinned'] as const;
-
-/**
- * A transport override is a TEST's (engineering/OUTBOUND_SPEC.md §3). It is honoured only
- * while the suite arms it — `DEDALO_TEST_HARVEST_TRANSPORT=true`, read from the PROCESS
- * environment only (never the configuration file), set for every `bun test` by
- * test/preload/session_db.ts. Unarmed — every installation — deps carrying one are REFUSED
- * before anything is fetched or waited for: never silently dropped, so a production caller
- * that hands the door a transport, by whatever route it was built, fails loudly instead of
- * connecting somewhere unpinned. This runtime refusal IS the invariant; the source census
- * (numisdata_acquisition_seam_scope_native) is defence in depth.
- */
-function assertTransportArmed(deps: object): void {
-	const carried = deps as Readonly<Record<string, unknown>>;
-	const override = TRANSPORT_OVERRIDES.find((key) => carried[key] !== undefined);
-	if (override === undefined || processEnvValue('DEDALO_TEST_HARVEST_TRANSPORT') === 'true') return;
-	throw new DedaloError('internal.invariant', {
-		message: `harvest door: deps.${override} replaces the SSRF-pinned connect — a test seam's, honoured only while DEDALO_TEST_HARVEST_TRANSPORT arms it`,
-		coordinates: { override },
-	});
+	const checked = checkedDeps(deps);
+	assertNoProfileSelector(request, checked);
+	return harvestWith(DEFAULT_PROFILE, request, checked);
 }
 
 /** The one pipeline both profiles run: the plan, the options, the vetted loop, the answer. */
@@ -477,7 +451,6 @@ async function harvestWith(
 	request: HarvestRequest,
 	deps: HarvestDeps,
 ): Promise<HarvestResponse> {
-	assertTransportArmed(deps);
 	const plan = startPlan(request);
 	const options = followOptions(request, deps, profile);
 	const site = siteOf(plan.url);
@@ -732,7 +705,7 @@ export async function interactiveFetch(
 	request: InteractiveRequest,
 	deps: InteractiveDeps = {},
 ): Promise<HarvestResponse> {
-	assertTransportArmed(deps);
+	const checked = checkedDeps(deps);
 	assertStoppable();
 	const addressFrom = interactiveAddressFrom(request.addressFrom);
 	const holder = interactiveHolder(request.holder);
@@ -748,9 +721,9 @@ export async function interactiveFetch(
 		callerHeaders: INTERACTIVE_CALLER_HEADERS,
 		defaultPortsOnly: true,
 		userAgent: installationUserAgent,
-		gate: () => interactiveGate(minIntervalMs, addressFrom, holder, deps),
+		gate: () => interactiveGate(minIntervalMs, addressFrom, holder, checked),
 	});
-	return harvestWith(profile, interactiveAsHarvest(request), deps);
+	return harvestWith(profile, interactiveAsHarvest(request), checked);
 }
 
 /** A request someone waits for must be stoppable: no ambient job signal is a defect in the route. */

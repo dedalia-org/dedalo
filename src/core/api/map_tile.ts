@@ -154,7 +154,7 @@ import {
 import { parseTileRequest, type TileRef, type TileView } from '../geo/tile_proxy/tile_request.ts';
 import { type ResolvedTileSource, resolveTileSource } from '../geo/tile_proxy/tile_source.ts';
 import { buildUpstream, type UpstreamRequest } from '../geo/tile_proxy/upstream_url.ts';
-import { geoServiceSeams } from '../geo_services/geo_seams.ts';
+import { geoServiceSeams, interactiveSeamDeps } from '../geo_services/geo_seams.ts';
 import { type InteractiveDeps, interactiveFetch } from '../harvest/harvest.ts';
 import { sessionPrincipalFromCookie } from '../security/session_gate.ts';
 import { incrementCounter } from './counters.ts';
@@ -324,8 +324,7 @@ function isForeignOrSpeculative(headers: Headers): boolean {
 
 /** The seams of the door in scope (none in production). */
 function relayDeps(): InteractiveDeps {
-	const seams = geoServiceSeams();
-	return Object.keys(seams).length === 0 ? {} : { pinned: seams, ...(seams.limiter ?? {}) };
+	return interactiveSeamDeps();
 }
 
 /** The clock the memory uses: the gate's fake one when a scope sets it. */

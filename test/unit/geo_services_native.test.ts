@@ -2821,6 +2821,8 @@ describe('the module’s surface and configuration', () => {
 		'frozen.ts': [],
 		'geo_seams.ts': [
 			'core/harvest/origin_limiter.ts',
+			// the scope also arms the harvesting door's transport override (OUTBOUND_SPEC §3)
+			'core/harvest/transport_arming.ts',
 			'core/security/ssrf_guard.ts',
 			'node:async_hooks',
 		],

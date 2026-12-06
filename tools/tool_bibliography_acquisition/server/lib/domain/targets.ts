@@ -14,6 +14,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { DedaloError } from '../../../../../src/core/errors/dedalo_error.ts';
 import type { HarvestDeps } from '../../../../../src/core/harvest/harvest.ts';
+import { withHarvestTransportArmedForTests } from '../../../../../src/core/harvest/transport_arming.ts';
 import { getTldFromTipo } from '../../../../../src/core/ontology/tld.ts';
 
 export interface BibliographyTargets {
@@ -131,5 +132,5 @@ export async function withBibliographySeamForTests<R>(
 			coordinates: { field, tipo },
 		});
 	}
-	return await bibliographySeam.run(seam, work);
+	return await bibliographySeam.run(seam, () => withHarvestTransportArmedForTests(work));
 }

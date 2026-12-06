@@ -1,53 +1,71 @@
 /**
- * THE HARVEST TRANSPORT OVERRIDE IS A TEST'S — AT RUN TIME (engineering/OUTBOUND_SPEC.md §3).
+ * THE HARVEST TRANSPORT OVERRIDE IS A TEST'S — AT RUN TIME (engineering/OUTBOUND_SPEC.md §3;
+ * src/core/harvest/transport_arming.ts).
  *
- * The harvesting door's deps can carry `hop` (a scripted site in place of the primitive) or
- * `pinned` (a scripted resolver / socket under it): either replaces the SSRF-pinned connect.
- * The door honours one ONLY while `DEDALO_TEST_HARVEST_TRANSPORT=true` arms it (process
- * environment only; set for every run by test/preload/session_db.ts). Unarmed — every
- * installation — it REFUSES, typed and loud, before anything is sent or waited for. This
- * outcome is the invariant; the source census (numisdata_acquisition_seam_scope_native) is
- * defence in depth. OUTCOMES, each on both entries (`harvestFetch`, `interactiveFetch`):
- *  A1 unarmed, deps carrying `hop` → internal.invariant naming the override; the hop never runs;
- *  A2 unarmed, deps carrying `pinned` → refused; its resolver and socket are never called;
- *  A3 armed (the same deps) → the scripted site answers;
- *  A4 unarmed, clock-only deps (`now`, `sleep`, `setTimer`) are no override and are not refused
- *     by this rule (the request then fails on the real network path, never as this refusal);
- *  A5 the map tile relay's source: outside a geo seams scope `geoServiceSeams()` is empty, so
- *     relayDeps() hands the door no override in production — and inside one, unarmed, the
- *     door refuses the relay's `pinned` deps.
+ * The harvesting door's deps can carry fields that replace the SSRF-pinned connect (`hop`, a
+ * scripted site; `pinned`, a scripted resolver / socket). The door honours one only when BOTH
+ * the process-environment key `DEDALO_TEST_HARVEST_TRANSPORT=true` is set AND the call runs in
+ * a test seam's scope (`withHarvestTransportArmedForTests`, opened by the tools'
+ * `with*SeamForTests`, `runWithGeoServiceSeams` and the door's own gates). Otherwise it refuses,
+ * typed and loud, before anything is sent. This OUTCOME is the invariant; the source census
+ * (numisdata_acquisition_seam_scope_native) is defence in depth. OUTCOMES:
+ *  A1 on both entries, deps carrying `hop` or `pinned` are refused unless BOTH halves hold
+ *     (key set outside a scope; key unset in a scope) — the hop, resolver and socket untouched;
+ *  A2 both halves: the scripted site answers;
+ *  A3 clock-only deps are no override (the request reaches the door's own host rule);
+ *  A4 the door reads its deps ONCE: a getter that answers undefined to the check and a hop
+ *     afterwards never reaches the hop;
+ *  A5 the key in the CONFIGURATION FILE arms nothing (process environment only);
+ *  A6 the override list is DERIVED: FollowDeps' fields are the transport overrides, and every
+ *     PacingDeps / LimiterDeps field is a named clock field (read from their AST);
+ *  A7 PRODUCTION CALLERS HAND THE DOOR NO OVERRIDE, run for real and unarmed: the map tile
+ *     relay's deps (`interactiveSeamDeps()`, which map_tile's relayDeps() returns) outside a geo
+ *     seams scope carry none, and a door call with them fails on the door's own rules, never on
+ *     the arming; each tool's harvest accessor outside its seam is undefined;
+ *  A8 only the test seams open the arming scope (the production files naming it, exactly).
  *
- * SITUATION: none — nothing is written, no socket is opened (every transport is a spy).
+ * SITUATION: none — nothing is written, no socket is opened (every transport is a spy, every
+ * unarmed real call is refused by the host allowlist before any lookup).
  */
 
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { processEnvValue } from '../../src/config/env.ts';
-import { geoServiceSeams, runWithGeoServiceSeams } from '../../src/core/geo_services/geo_seams.ts';
+import { afterEach, describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parse } from '@babel/parser';
+import { adoptRenamedEnvValue, processEnvValue, readEnv } from '../../src/config/env.ts';
+import {
+	geoServiceSeams,
+	interactiveSeamDeps,
+	runWithGeoServiceSeams,
+} from '../../src/core/geo_services/geo_seams.ts';
 import {
 	type HarvestDeps,
 	harvestFetch,
 	type InteractiveDeps,
 	interactiveFetch,
 } from '../../src/core/harvest/harvest.ts';
+import {
+	DEPS_FIELD_ROLE,
+	TRANSPORT_OVERRIDES,
+	withHarvestTransportArmedForTests,
+} from '../../src/core/harvest/transport_arming.ts';
 import { runWithJobSignal } from '../../src/core/media/job_scope.ts';
 import type { PinnedHopRequest, PinnedHopResponse } from '../../src/core/security/ssrf_guard.ts';
+import { bibliographyHarvestDeps } from '../../tools/tool_bibliography_acquisition/server/lib/domain/targets.ts';
+import { rdfHarvestDeps } from '../../tools/tool_import_rdf/server/rdf_seam.ts';
+import { acquisitionHarvestDeps } from '../../tools/tool_numisdata_acquisition/server/lib/domain/targets.ts';
+import { REPO_ROOT, writePathSourceFiles } from '../helpers/write_path_corpus.ts';
 
 /** The test seam that arms a transport override (src/config/catalog/security.ts). */
-const HARVEST_TRANSPORT_ARMING = 'DEDALO_TEST_HARVEST_TRANSPORT';
-
-const ARMED_BY_PRELOAD = processEnvValue(HARVEST_TRANSPORT_ARMING);
-
-beforeEach(() => {
-	// the suite arms every run; each test here sets the state it needs
-	expect(ARMED_BY_PRELOAD).toBe('true');
-});
+const KEY = 'DEDALO_TEST_HARVEST_TRANSPORT';
+const ARMED_BY_PRELOAD = processEnvValue(KEY);
 
 afterEach(() => {
-	process.env[HARVEST_TRANSPORT_ARMING] = ARMED_BY_PRELOAD;
+	process.env[KEY] = ARMED_BY_PRELOAD;
 });
 
-function unarm(): void {
-	delete process.env[HARVEST_TRANSPORT_ARMING];
+function unsetKey(): void {
+	delete process.env[KEY];
 }
 
 /** Records every transport touch: the scripted site, the resolver, the socket. */
@@ -73,16 +91,21 @@ function spies() {
 }
 
 const TILE = 'https://tiles.test/t/1.png';
+/** A host off the allowlist: the door's own rule refuses it BEFORE any lookup. */
+const OFF_LIST = ['other.test'];
+/** An allowlisted loopback literal: past every door rule up to the hop, refused by the guard. */
+const LOOPBACK_HOST = '127.0.0.1';
+const LOOPBACK = `https://${LOOPBACK_HOST}/t/1.png`;
 
-function harvest(deps: HarvestDeps, hosts = ['tiles.test']) {
-	return harvestFetch({ url: TILE, hosts }, deps);
+function harvest(deps: HarvestDeps, hosts = ['tiles.test'], url = TILE) {
+	return harvestFetch({ url, hosts }, deps);
 }
 
-function interactive(deps: InteractiveDeps, hosts = ['tiles.test']) {
+function interactive(deps: InteractiveDeps, hosts = ['tiles.test'], url = TILE) {
 	return runWithJobSignal(new AbortController().signal, () =>
 		interactiveFetch(
 			{
-				url: TILE,
+				url,
 				hosts,
 				mediaTypes: ['image/png'],
 				addressFrom: 'registry',
@@ -93,75 +116,163 @@ function interactive(deps: InteractiveDeps, hosts = ['tiles.test']) {
 	);
 }
 
-async function refusal(promise: Promise<unknown>): Promise<{ code: string; message: string }> {
-	const error = (await promise.then(
+async function outcome(promise: Promise<unknown>): Promise<{ code: string; message: string }> {
+	const result = (await promise.then(
 		() => ({ code: 'resolved', message: '' }),
 		(failure: unknown) => failure,
 	)) as { code?: string; message?: string };
-	return { code: error.code ?? String(error), message: error.message ?? '' };
+	return { code: result.code ?? String(result), message: result.message ?? '' };
 }
+
+/** A phrase of the arming refusal's message (transport_arming.ts checkedDeps). */
+const ARMING = 'honoured only inside a test seam';
 
 const ENTRIES = [
 	['harvestFetch', harvest],
 	['interactiveFetch', interactive],
 ] as const;
 
-describe('the harvesting door honours a transport override only while a test arms it', () => {
+describe('the harvesting door honours a transport override only inside an armed test seam', () => {
+	test('the suite sets the process-environment half for every run', () => {
+		expect(ARMED_BY_PRELOAD).toBe('true');
+	});
+
 	for (const [entry, call] of ENTRIES) {
-		test(`A1 ${entry}: unarmed, deps.hop is refused and the scripted site never runs`, async () => {
-			const { touched, hop } = spies();
-			unarm();
-			const failure = await refusal(call({ hop }));
-			expect(failure.code).toBe('internal.invariant');
-			expect(failure.message).toContain('deps.hop');
-			expect(failure.message).toContain(HARVEST_TRANSPORT_ARMING);
-			expect(touched).toEqual([]);
+		test(`A1 ${entry}: hop or pinned refused unless BOTH halves hold — nothing touched`, async () => {
+			for (const field of ['hop', 'pinned'] as const) {
+				const transport = spies();
+				const deps = { [field]: transport[field] } as HarvestDeps;
+				// key set, NO scope: a production path inside the suite
+				const noScope = await outcome(call(deps));
+				expect(`${field}: ${noScope.code}`).toBe(`${field}: internal.invariant`);
+				expect(noScope.message).toContain(`deps.${field}`);
+				// a scope, key UNSET: a seam opened on an installation
+				unsetKey();
+				const noKey = await outcome(withHarvestTransportArmedForTests(() => call(deps)));
+				expect(`${field}: ${noKey.code}`).toBe(`${field}: internal.invariant`);
+				expect(noKey.message).toContain(ARMING);
+				process.env[KEY] = ARMED_BY_PRELOAD;
+				expect(transport.touched).toEqual([]);
+			}
 		});
 
-		test(`A2 ${entry}: unarmed, deps.pinned is refused and no resolver or socket is called`, async () => {
-			const { touched, pinned } = spies();
-			unarm();
-			const failure = await refusal(call({ pinned }));
-			expect(failure.code).toBe('internal.invariant');
-			expect(failure.message).toContain('deps.pinned');
-			expect(touched).toEqual([]);
-		});
-
-		test(`A3 ${entry}: armed, the same scripted site answers`, async () => {
+		test(`A2 ${entry}: both halves — the scripted site answers`, async () => {
 			const { touched, hop } = spies();
-			const answer = await call({ hop, now: () => 1_000_000, sleep: async () => {} });
+			const answer = await withHarvestTransportArmedForTests(() =>
+				call({ hop, now: () => 1_000_000, sleep: async () => {} }),
+			);
 			expect(answer.ok).toBe(true);
 			expect(touched).toContain(`hop ${TILE}`);
 		});
 
-		test(`A4 ${entry}: unarmed, clock-only deps are no override`, async () => {
-			unarm();
-			// the URL's host is off the allowlist: the door's own host rule refuses it BEFORE any
-			// lookup — reached only because this rule let the clock-only deps through
-			const failure = await refusal(
-				call({ now: () => 1_000_000, sleep: async () => {}, setTimer: () => {} }, ['other.test']),
+		test(`A3 ${entry}: clock-only deps are no override`, async () => {
+			unsetKey();
+			const failure = await outcome(
+				call({ now: () => 1_000_000, sleep: async () => {}, setTimer: () => {} }, OFF_LIST),
 			);
 			expect(failure.code).not.toBe('resolved');
-			expect(failure.message).not.toContain(HARVEST_TRANSPORT_ARMING);
-			// …and the same deps plus a hop are refused by THIS rule first
-			const { hop, touched } = spies();
-			const armedOnly = await refusal(call({ hop, now: () => 1_000_000 }, ['other.test']));
-			expect(armedOnly.message).toContain(HARVEST_TRANSPORT_ARMING);
+			expect(failure.message).not.toContain(ARMING);
+		});
+
+		test(`A4 ${entry}: the door reads its deps once — a late hop behind a getter never runs`, async () => {
+			const { touched, hop } = spies();
+			let reads = 0;
+			const shifty = {
+				now: () => 1_000_000,
+				get hop() {
+					reads += 1;
+					return reads === 1 ? undefined : hop;
+				},
+			} as unknown as HarvestDeps;
+			// an allowed LOOPBACK literal: the request gets as far as its hop, where the real
+			// primitive's guard refuses the address before any socket — a second read of deps.hop
+			// would have sent it to the scripted site instead
+			const failure = await outcome(call(shifty, [LOOPBACK_HOST], LOOPBACK));
+			expect(failure.code).not.toBe('resolved');
+			expect(failure.message).not.toContain(ARMING);
+			expect(reads).toBe(1);
 			expect(touched).toEqual([]);
 		});
 	}
 
-	test('A5 the map tile relay: no geo seams outside a scope; inside one, unarmed, its pinned deps are refused', async () => {
+	test('A5 the key in the configuration file arms nothing — process environment only', async () => {
+		const { touched, hop } = spies();
+		unsetKey();
+		adoptRenamedEnvValue(KEY, 'true');
+		try {
+			expect(readEnv(KEY)).toBe('true'); // the file half answers…
+			const failure = await outcome(withHarvestTransportArmedForTests(() => harvest({ hop })));
+			expect(failure.code).toBe('internal.invariant'); // …and arms nothing
+			expect(failure.message).toContain(ARMING);
+			expect(touched).toEqual([]);
+		} finally {
+			adoptRenamedEnvValue(KEY, 'false');
+		}
+	});
+
+	test('A6 the override list is derived: FollowDeps = transport, Pacing/Limiter = clock', () => {
+		const fieldsOf = (file: string, name: string): string[] => {
+			const program = parse(readFileSync(join(REPO_ROOT, file), 'utf8'), {
+				sourceType: 'module',
+				plugins: ['typescript'],
+			}).program;
+			for (const statement of program.body) {
+				const node =
+					statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
+				if (node?.type !== 'TSInterfaceDeclaration' || node.id.name !== name) continue;
+				return node.body.body.map((member) =>
+					member.type === 'TSPropertySignature' && member.key.type === 'Identifier'
+						? member.key.name
+						: `<${member.type}>`,
+				);
+			}
+			throw new Error(`${file}: no interface ${name}`);
+		};
+		const transport = fieldsOf('src/core/harvest/follow.ts', 'FollowDeps');
+		const clock = [
+			...fieldsOf('src/core/harvest/pacing.ts', 'PacingDeps'),
+			...fieldsOf('src/core/harvest/origin_limiter.ts', 'LimiterDeps'),
+		];
+		expect(transport.length).toBeGreaterThanOrEqual(2); // FLOOR: hop, pinned
+		expect([...TRANSPORT_OVERRIDES].sort()).toEqual([...transport].sort());
+		const roles = Object.entries(DEPS_FIELD_ROLE);
+		const clockRoles = roles.filter(([, role]) => role === 'clock').map(([field]) => field);
+		expect(clockRoles.sort()).toEqual([...new Set(clock)].sort());
+		expect(roles.length).toBe(new Set([...transport, ...clock]).size);
+	});
+
+	test('A7 production callers hand the door no override, run for real and unarmed', async () => {
+		unsetKey();
+		// map_tile's relay (relayDeps() = interactiveSeamDeps()), outside any geo seams scope
 		expect(geoServiceSeams()).toEqual({});
-		const { touched, pinned } = spies();
-		unarm();
-		const failure = await runWithGeoServiceSeams(pinned as object, () => {
-			const seams = geoServiceSeams();
-			// map_tile.ts relayDeps(): `{ pinned: seams, ...limiter }` when a scope is open
-			return refusal(interactive({ pinned: seams }));
-		});
-		expect(failure.code).toBe('internal.invariant');
-		expect(failure.message).toContain('deps.pinned');
-		expect(touched).toEqual([]);
+		const relay = interactiveSeamDeps();
+		const carried = Object.keys(relay).filter((field) => TRANSPORT_OVERRIDES.includes(field));
+		expect(carried).toEqual([]);
+		const relayed = await outcome(interactive(relay, OFF_LIST));
+		expect(relayed.code).not.toBe('resolved');
+		expect(relayed.message).not.toContain(ARMING);
+		// …inside a geo seams scope it does carry one (the floor: this leg can see an override)
+		const { pinned } = spies();
+		const scoped = runWithGeoServiceSeams(pinned as object, () => interactiveSeamDeps());
+		expect(Object.keys(scoped)).toContain('pinned');
+		// each tool's harvest accessor outside its seam
+		expect(acquisitionHarvestDeps()).toBeUndefined();
+		expect(bibliographyHarvestDeps()).toBeUndefined();
+		expect(rdfHarvestDeps()).toBeUndefined();
+	});
+
+	test('A8 only the test seams open the arming scope', () => {
+		const naming = writePathSourceFiles()
+			.filter((file) =>
+				/\bwithHarvestTransportArmedForTests\b/.test(readFileSync(join(REPO_ROOT, file), 'utf8')),
+			)
+			.sort();
+		expect(naming).toEqual([
+			'src/core/geo_services/geo_seams.ts',
+			'src/core/harvest/transport_arming.ts',
+			'tools/tool_bibliography_acquisition/server/lib/domain/targets.ts',
+			'tools/tool_import_rdf/server/rdf_seam.ts',
+			'tools/tool_numisdata_acquisition/server/lib/domain/targets.ts',
+		]);
 	});
 });

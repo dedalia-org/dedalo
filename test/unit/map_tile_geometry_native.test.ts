@@ -145,9 +145,13 @@ import {
 	stoppedAfterRequest,
 } from '../../src/core/harvest/abort.ts';
 import type { HarvestResponse } from '../../src/core/harvest/harvest.ts';
-import { HARVEST_USER_AGENT, interactiveFetch } from '../../src/core/harvest/harvest.ts';
+import {
+	HARVEST_USER_AGENT,
+	interactiveFetch as interactiveFetchUnarmed,
+} from '../../src/core/harvest/harvest.ts';
 import { installationUserAgent } from '../../src/core/harvest/installation_identity.ts';
 import { clearInteractiveForTests } from '../../src/core/harvest/interactive_limits.ts';
+import { withHarvestTransportArmedForTests } from '../../src/core/harvest/transport_arming.ts';
 import { runWithJobSignal } from '../../src/core/media/job_scope.ts';
 import {
 	isReachableFromOutside,
@@ -156,6 +160,10 @@ import {
 import type { PinnedHopRequest, PinnedHopResponse } from '../../src/core/security/ssrf_guard.ts';
 import { gifHeader, jpegHeader, pngHeader, webpHeader } from '../helpers/image_headers.ts';
 import { PUBLIC_ORIGIN_TABLE } from '../helpers/public_origin_table.ts';
+
+/** The door, ARMED for this file's scripted sites (src/core/harvest/transport_arming.ts). */
+const interactiveFetch: typeof interactiveFetchUnarmed = (request, deps) =>
+	withHarvestTransportArmedForTests(() => interactiveFetchUnarmed(request, deps));
 
 const SECONDS = 1000;
 const NOW = 1_700_000_000_000;

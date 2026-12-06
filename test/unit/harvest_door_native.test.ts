@@ -42,10 +42,10 @@ import {
 	HARVEST_USER_AGENT,
 	type HarvestDeps,
 	type HarvestRequest,
-	harvestFetch,
+	harvestFetch as harvestFetchUnarmed,
 	type InteractiveDeps,
 	type InteractiveRequest,
-	interactiveFetch,
+	interactiveFetch as interactiveFetchUnarmed,
 	retryAfterMs,
 } from '../../src/core/harvest/harvest.ts';
 import {
@@ -108,6 +108,7 @@ import {
 	robotsPolicyFor,
 	robotsText,
 } from '../../src/core/harvest/robots.ts';
+import { withHarvestTransportArmedForTests } from '../../src/core/harvest/transport_arming.ts';
 import { currentJobSignal, runWithJobSignal } from '../../src/core/media/job_scope.ts';
 import {
 	fetchPinnedHop,
@@ -116,6 +117,15 @@ import {
 	SSRF_REFUSAL_KINDS,
 } from '../../src/core/security/ssrf_guard.ts';
 import { RELEASE_IDENTITY } from '../../src/core/update/build_stamp.ts';
+
+/**
+ * The door, ARMED for this file's scripted sites: a transport override is honoured only inside a
+ * test seam's scope (src/core/harvest/transport_arming.ts), and these gates fake the site directly.
+ */
+const harvestFetch: typeof harvestFetchUnarmed = (request, deps) =>
+	withHarvestTransportArmedForTests(() => harvestFetchUnarmed(request, deps));
+const interactiveFetch: typeof interactiveFetchUnarmed = (request, deps) =>
+	withHarvestTransportArmedForTests(() => interactiveFetchUnarmed(request, deps));
 
 // ---------------------------------------------------------------------------
 // The fake site

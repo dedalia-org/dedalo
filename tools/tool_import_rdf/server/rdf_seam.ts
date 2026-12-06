@@ -7,6 +7,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { HarvestDeps } from '../../../src/core/harvest/harvest.ts';
+import { withHarvestTransportArmedForTests } from '../../../src/core/harvest/transport_arming.ts';
 
 /** What a gate rebinds: the harvesting door's scripted site (HarvestDeps). */
 export interface ImportRdfSeam {
@@ -36,5 +37,5 @@ export async function withImportRdfSeamForTests<R>(
 	seam: ImportRdfSeam,
 	work: () => Promise<R>,
 ): Promise<R> {
-	return await importRdfSeam.run(seam, work);
+	return await importRdfSeam.run(seam, () => withHarvestTransportArmedForTests(work));
 }

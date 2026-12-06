@@ -46,7 +46,7 @@
  * HONEST LIMIT — S6/S7 are a COARSE census of how door calls are SPELLED. Which
  * value reaches a deps argument is a run-time property, and the run-time door
  * enforces it: the harvesting door refuses a transport override (`hop`,
- * `pinned`) unless the suite arms it (`DEDALO_TEST_HARVEST_TRANSPORT`, gate:
+ * `pinned`) unless a test seam's scope AND `DEDALO_TEST_HARVEST_TRANSPORT` arm it (gate:
  * harvest_transport_arming_native). That refusal is the invariant; this census
  * is defence in depth. Not followed here: reassignment or mutation of a deps
  * value, a local shadow of an accessor, a door call written with spread or
