@@ -1,5 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global it, describe, assert */
+/*global it, describe, assert, page_globals */
 /*eslint no-undef: "error"*/
 
 /**
@@ -41,7 +41,7 @@ import {elements} from './elements.js'
 import {get_instance} from '../../../core/common/js/instances.js'
 import {ui} from '../../../core/common/js/ui.js'
 import {events_init, reset_unsaved_data, register_unsaved_instance} from '../../../core/common/js/events.js'
-import {check_unsaved_data} from '../../../core/component_common/js/component_common.js'
+import {check_unsaved_data, is_replayable, UNKNOWN_SAVE_REPLAY_WINDOW_MS} from '../../../core/component_common/js/component_common.js'
 
 
 
@@ -446,5 +446,131 @@ describe('CHECK_UNSAVED_DATA — the sweep never wipes what it did not flush', f
 		assert.strictEqual(window.unsaved_data, false)
 	})
 })
+
+
+
+// RCX-035 — A SAVE WHOSE OUTCOME IS UNKNOWN IS NEVER RE-SENT AS A NEW OPERATION.
+// The server refuses a twin it cannot vouch for (idempotency.in_progress /
+// outcome_unknown, WC-2026-08-28-idempotency-key) precisely so the operation is
+// not executed twice. The client kept the failed items and sent them again,
+// prepended to the NEXT save, under a FRESH key: a literal insert (id:null) was
+// stored twice, silently. Now the held request is replayed VERBATIM under its
+// own key, alone; or, when the ledger can never answer it, not sent at all.
+//
+// A REAL component_input_text (test3 / test52, built on the suite server); only
+// the 'save' fetches are answered by the case (every other request is real), so
+// nothing is written.
+describe('UNKNOWN-OUTCOME SAVE (RCX-035): replayed under its own key, never re-sent anew', function() {
+
+	this.timeout(20000)
+
+	const insert_item = (text) => Object.freeze({action: 'insert', id: null, key: null, value: {value: text, lang: page_globals.dedalo_data_lang}})
+
+	const envelope = (status, body) => new Response(JSON.stringify(body), {status, headers: {'Content-Type': 'application/json'}})
+	const refusal = (code) => ({ok: false, request_id: 'rq-w12', error: {code, message: code, retryable: false}})
+
+	// answers: (save_index, parsed_body) => Response
+	const with_saves = async function(answers, fn) {
+		const instance = await get_instance({
+			model: 'component_input_text', tipo: 'test52', section_tipo: 'test3', section_id: 1,
+			mode: 'edit', lang: page_globals.dedalo_data_lang, id_variant: 'w12_unknown_' + Date.now()
+		})
+		await instance.build(true)
+		const original_fetch = window.fetch
+		const saves = []
+		window.fetch = async (url, init) => {
+			let body = null
+			try { body = JSON.parse(init?.body ?? 'null') } catch (_e) { body = null }
+			if (body?.action === 'save') {
+				saves.push({raw: init.body, body})
+				return answers(saves.length, body, instance)
+			}
+			return original_fetch(url, init)
+		}
+		try {
+			return await fn(instance, saves)
+		} finally {
+			window.fetch = original_fetch
+			reset_unsaved_data()
+			instance.unknown_outcome_save = null
+			instance.failed_changed_data = null
+		}
+	}
+
+	const ok_echo = (instance, extra={}) => envelope(200, {
+		ok: true, request_id: 'rq-ok', ...extra,
+		data: {context: [], data: [{...instance.data, changed_data: undefined}]}
+	})
+
+	const changed_of = (save) => save.body.data.changed_data.map(item => item.value?.value ?? item.action)
+
+	it('in_progress: the next save replays the held request byte-identical (same key), alone; the new edit follows under a new key', async function() {
+		await with_saves((n, body, instance) => n === 1 ? envelope(409, refusal('idempotency.in_progress')) : ok_echo(instance, n === 2 ? {idempotent_replay: true} : {}), async (instance, saves) => {
+			const first = await instance.save([insert_item('A')])
+			assert.isFalse(first.ok)
+			assert.ok(instance.unknown_outcome_save, 'the unknown outcome is held')
+
+			await instance.save([insert_item('B')])
+			// a chained save of the waiting edit may still be in flight
+			const until = Date.now() + 5000
+			while (saves.length < 3 && Date.now() < until) await new Promise(r => setTimeout(r, 20))
+
+			assert.strictEqual(saves.length, 3)
+			assert.strictEqual(saves[1].raw.replace(/"csrf_token":"[^"]*",?/, ''), saves[0].raw.replace(/"csrf_token":"[^"]*",?/, ''), 'the replay is the original request, byte for byte')
+			assert.strictEqual(saves[1].body.idempotency_key, saves[0].body.idempotency_key, 'under the SAME key')
+			assert.deepEqual(changed_of(saves[1]), ['A'], 'the held insert ALONE')
+			assert.deepEqual(changed_of(saves[2]), ['B'], 'the waiting edit goes after, on its own')
+			assert.notStrictEqual(saves[2].body.idempotency_key, saves[0].body.idempotency_key, 'as a NEW operation')
+			assert.isNull(instance.unknown_outcome_save, 'known now')
+			assert.isNull(instance.failed_changed_data)
+		})
+	})
+
+	it('outcome_unknown (a leader that threw): nothing is re-sent — the edit stays pinned and unsaved', async function() {
+		await with_saves(() => envelope(409, refusal('idempotency.outcome_unknown')), async (instance, saves) => {
+			await instance.save([insert_item('A')])
+			const second = await instance.save([insert_item('B')])
+			assert.isFalse(second)
+			assert.strictEqual(saves.length, 1, 'the insert went to the wire ONCE')
+			assert.isFalse(is_replayable(instance.unknown_outcome_save))
+			assert.isTrue(instance.failed_changed_data.length >= 2, 'both edits are kept, unsaved')
+		})
+	})
+
+	it('a replay refused BEFORE the ledger keeps the hold; one the ledger answers definitively releases it', async function() {
+		const answers = (n) => {
+			if (n === 1) return envelope(409, refusal('idempotency.in_progress'))
+			if (n === 2) return envelope(413, refusal('request.too_large'))					// refused before the ledger: no marker
+			return envelope(400, {...refusal('validation.value'), idempotent_replay: true})		// the original's own answer
+		}
+		await with_saves(answers, async (instance, saves) => {
+			await instance.save([insert_item('A')])
+			await instance.save()
+			assert.ok(instance.unknown_outcome_save, 'still unknown: the original was never answered')
+			await instance.save()
+			assert.strictEqual(saves.length, 3)
+			assert.strictEqual(saves[2].body.idempotency_key, saves[0].body.idempotency_key)
+			assert.isNull(instance.unknown_outcome_save, 'known: the original failed and did not run')
+		})
+	})
+
+	it('control: a KNOWN refusal is not held (the next save may send it again)', async function() {
+		await with_saves((n, body, instance) => n === 1 ? envelope(400, refusal('validation.value')) : ok_echo(instance), async (instance, saves) => {
+			await instance.save([insert_item('A')])
+			assert.isNull(instance.unknown_outcome_save ?? null)
+			await instance.save()
+			assert.strictEqual(saves.length, 2)
+			assert.notStrictEqual(saves[1].body.idempotency_key, saves[0].body.idempotency_key)
+		})
+	})
+
+	it('the replay window closes before the server forgets the key', function() {
+		const held = {error: {code: 'idempotency.in_progress'}, replay: {created: 1000}}
+		assert.isTrue(is_replayable(held, 1000 + UNKNOWN_SAVE_REPLAY_WINDOW_MS - 1))
+		assert.isFalse(is_replayable(held, 1000 + UNKNOWN_SAVE_REPLAY_WINDOW_MS))
+	})
+})
+
+
 
 // @license-end

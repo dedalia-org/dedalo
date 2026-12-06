@@ -77,7 +77,7 @@
 	import { events_subscription } from './events_subscription.js'
 	import { ui } from '../../common/js/ui.js'
 	import {request_failed, normalize_transport_error, response_data} from '../../common/js/api_error.js'
-	import { handle_api_error, is_page_identity_revoked } from '../../common/js/error_dispatch.js'
+	import { handle_api_error, is_page_identity_revoked, outcome_unknown } from '../../common/js/error_dispatch.js'
 
 
 
@@ -842,9 +842,12 @@ component_common.prototype.save = function(new_changed_data) {
 */
 const run_save = async function(self, new_changed_data, own) {
 
-	// released_orphan. True when this save sweeps an orphaned unsaved instance
-	// (success branch below); the orphan is destroyed once the save is done.
-		let released_orphan = false
+	// AN EARLIER SAVE WHOSE OUTCOME IS UNKNOWN (RCX-035) goes first, ALONE and
+	// VERBATIM under its own key — never re-sent as a new operation, never mixed
+	// with a later edit (see replay_unknown_save).
+		if (self.unknown_outcome_save) {
+			return replay_unknown_save(self, new_changed_data, own)
+		}
 
 	// fallback to self.data.changed_data if not received.
 	// (!) A previously FAILED edit (self.failed_changed_data) is sent FIRST, in
@@ -1056,6 +1059,30 @@ const run_save = async function(self, new_changed_data, own) {
 		broadcast_record_save('saving', self)
 		const api_response = await send_data()
 
+	return settle_save_response(self, changed_data, api_response, own)
+}//end run_save
+
+
+
+/**
+* SETTLE_SAVE_RESPONSE
+* Applies a save's answer to the instance: the failure branch (register the
+* unsaved edit, keep an unknown outcome for replay, the error policy and its
+* recovered retry) or the success branch (data model, baseline, retire what this
+* save carried), then the save events. Shared by run_save and
+* replay_unknown_save, so a replayed answer is applied exactly like a first one.
+*
+* @param {Object} self - The component instance
+* @param {Array} changed_data - The items THIS request carried
+* @param {Object} api_response - Its envelope
+* @param {Object} own - {promise} the saving_promise this call owns
+* @returns {Promise<Object|boolean>} See save()
+*/
+const settle_save_response = async function(self, changed_data, api_response, own) {
+
+	// released_orphan. True when this save sweeps an orphaned unsaved instance
+	// (success branch below); the orphan is destroyed once the save is done.
+		let released_orphan = false
 
 	// Process Result
 	// (!) ONE accessor per flow: this flow — save() here, change_value() below —
@@ -1086,6 +1113,13 @@ const run_save = async function(self, new_changed_data, own) {
 			// window's pinning were all blind to the failed edit. Registered BEFORE
 			// the handler runs: a recovered retry that succeeds retires it again.
 			register_failed_save(self, changed_data)
+
+			// UNKNOWN OUTCOME (RCX-035). The server may have run this save (a
+			// timeout, a lost answer, a twin refused in_progress). Its items must
+			// never go out again as a NEW operation (a new key re-executes: a
+			// literal insert is stored twice). Keep the request's replay handle;
+			// the next save replays it verbatim (replay_unknown_save).
+				keep_unknown_outcome(self, changed_data, api_response)
 
 			// THE handler. `recovered:true` means the cause is gone (the user
 			// re-logged in), so the save is worth repeating; anything else was
@@ -1171,6 +1205,10 @@ const run_save = async function(self, new_changed_data, own) {
 				const still_failed = Array.isArray(self.failed_changed_data)
 					? self.failed_changed_data.filter(item => !changed_data.includes(item))
 					: []
+				// an unknown-outcome save this answer settled is known now
+				if (self.unknown_outcome_save && self.unknown_outcome_save.items.every(item => changed_data.includes(item))) {
+					self.unknown_outcome_save = null
+				}
 				self.failed_changed_data = still_failed.length > 0 ? still_failed : null
 				if (still_failed.length > 0 && self.data) {
 					const current = Array.isArray(self.data.changed_data) ? self.data.changed_data : []
@@ -1233,7 +1271,163 @@ const run_save = async function(self, new_changed_data, own) {
 		}
 
 	return api_response
-}//end run_save
+}//end settle_save_response
+
+
+
+/**
+* UNKNOWN_SAVE_REPLAY_WINDOW_MS
+* How long a held unknown-outcome save may still be REPLAYED under its key.
+* Strictly inside the server ledger's reservation TTL (dispatch.ts
+* IDEMPOTENCY_TTL_MS, 15 min): past that the server forgets the key and a
+* replay would EXECUTE again — exactly the duplicate this guards against.
+* Gate: test/unit/client_unknown_outcome_save.test.ts pins window < TTL.
+*/
+export const UNKNOWN_SAVE_REPLAY_WINDOW_MS = 10 * 60 * 1000
+
+/**
+* NON_REPLAYABLE_CODES
+* Unknown outcomes a replay can never resolve: the server's ledger answers the
+* same refusal for the key's whole life (a leader that threw after it may have
+* written; a leader that ran but whose answer was too large to keep).
+*/
+const NON_REPLAYABLE_CODES = new Set([
+	'idempotency.outcome_unknown',
+	'idempotency.replay_unavailable'
+])
+
+
+
+/**
+* KEEP_UNKNOWN_OUTCOME
+* Bookkeeping of a FAILED save for RCX-035: whether its items are held for a
+* verbatim replay, released, or kept as they are.
+*  - an outcome-unknown failure keeps (or refreshes) `self.unknown_outcome_save`
+*    = {replay, items, error}: the request's own replay handle, or — when this
+*    failure is itself a replay that came back unknown — the ORIGINAL handle;
+*  - a KNOWN answer to a replay of the held save releases it only when it comes
+*    from the server's ledger (`idempotent_replay`): the original's own definite
+*    failure — it did not run, so its items may later be sent anew. A replay
+*    refused BEFORE the ledger (auth, csrf…) says nothing about the original:
+*    the hold stays.
+* @param {Object} self
+* @param {Array} changed_data - the items the failed request carried
+* @param {Object} api_response - its failure envelope
+* @returns {void}
+*/
+const keep_unknown_outcome = function(self, changed_data, api_response) {
+
+	const held = self.unknown_outcome_save || null
+	const is_replay_of_held = held!==null && held.items===changed_data
+
+	if (outcome_unknown(api_response.error)) {
+		const replay = is_replay_of_held ? held.replay : (api_response.replay || null)
+		if (replay) {
+			self.unknown_outcome_save = {
+				replay	: replay,
+				items	: is_replay_of_held ? held.items : changed_data,
+				error	: api_response.error
+			}
+		}
+		return
+	}
+
+	if (is_replay_of_held && api_response.idempotent_replay===true) {
+		self.unknown_outcome_save = null
+	}
+}//end keep_unknown_outcome
+
+
+
+/**
+* IS_REPLAYABLE
+* Whether a held unknown-outcome save may still be replayed: its last answer is
+* not one the ledger repeats forever, and it is inside the replay window.
+* @param {Object} held - self.unknown_outcome_save
+* @param {number} [now]
+* @returns {boolean}
+*/
+export const is_replayable = function(held, now=Date.now()) {
+	return !NON_REPLAYABLE_CODES.has(held?.error?.code)
+		&& typeof held?.replay?.created==='number'
+		&& (now - held.replay.created) < UNKNOWN_SAVE_REPLAY_WINDOW_MS
+}//end is_replayable
+
+
+
+/**
+* REPLAY_UNKNOWN_SAVE
+* run_save's path while an earlier save's outcome is UNKNOWN (RCX-035).
+*  1. The newly requested edit is KEPT (registered unsaved), never sent now: it
+*     waits behind the unknown one, so it can neither be stacked on a state
+*     nobody knows nor travel with the unknown items under a new key.
+*  2. Not replayable (the ledger repeats outcome_unknown for that key, or the
+*     window closed): nothing is sent. The edit stays pinned and flagged, and
+*     the policy repeats its message — reload and check the record.
+*  3. Otherwise the held request is replayed VERBATIM under its own key
+*     (data_manager.replay) and its answer settled like any save's. Once the
+*     unknown save is known and no new unknown arose, the edits that waited
+*     are saved (save(): with_failed_changed_data sends them).
+* @param {Object} self
+* @param {Array|undefined} new_changed_data
+* @param {Object} own - {promise} the saving_promise this call owns
+* @returns {Promise<Object|boolean>} See save()
+*/
+const replay_unknown_save = async function(self, new_changed_data, own) {
+
+	const held = self.unknown_outcome_save
+
+	// 1. keep what was asked now
+		const requested = new_changed_data || self.data?.changed_data
+		const waiting = Array.isArray(requested)
+			? requested.filter(item => !held.items.includes(item))
+			: []
+		if (waiting.length > 0) {
+			register_failed_save(self, waiting)
+		}
+
+	// 2. pinned
+		if (!is_replayable(held)) {
+			if (self.node) {
+				self.node.classList.remove('saving', 'loading')
+				self.node.classList.add('error', 'modified')
+			}
+			const msg = 'Ignored save. An earlier save of this field has an unknown outcome; reload the page and check the record before editing it again.'
+			console.warn(`[component_common] ${self.model} ${self.tipo}: ${msg}`)
+			await handle_api_error(held.error, {wrapper: self.node})
+			event_manager.publish('save', {
+				instance		: self,
+				api_response	: null,
+				msg				: msg
+			})
+			self.saving = false
+			return false
+		}
+
+	// 3. replay
+		if (self.node) {
+			self.node.classList.remove('error', 'save_success', 'modified')
+			self.node.classList.add('saving', 'loading')
+		}
+		broadcast_record_save('saving', self)
+		const api_response = await data_manager.replay(held.replay)
+		const answer = await settle_save_response(self, held.items, api_response, own)
+
+		// the unknown save is known now: the edits that waited go out (as their
+		// own operation, under a new key). CHAIN, never replace (see the
+		// recovered retry in settle_save_response).
+		if (!request_failed(api_response) && !self.unknown_outcome_save
+			&& Array.isArray(self.failed_changed_data) && self.failed_changed_data.length > 0
+			&& self.saving===false) {
+			const next = self.save()
+			if (own && own.promise && self.saving_promise===next) {
+				self.saving_promise = own.promise
+			}
+			return next
+		}
+
+	return answer
+}//end replay_unknown_save
 
 
 
