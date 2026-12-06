@@ -30,3 +30,14 @@
   nested client child with an undeclared / `'self'` section is judged at the parent's target.
   Mutants: row check off → both direct legs red; stage-1 nested AND data-side nested off →
   the undeclared nested leg red (each layer alone holds it).
+
+## Addendum 2026-12-06 — a mixed nested `['self', X]` is uncovered scope on the read side (review of 4325c76a47, S3 #2/#3)
+
+`unscopedColumnReadable` no longer judges a mixed declaration's plain entries per entry
+(`plainEntriesAdmit`, authz code no outcome could prove): a nested CLIENT ddo mixing `'self'`
+with plain sections throws `engine.uncovered_scope` (`refuseMixedSelfDeclaration`). Unreachable
+on the real path — stage 1 refuses every nested `'self'` spelling structurally first
+(WC-2026-11-04-ddo-self-first-level-only) — so no client sees it. Gate:
+`column_gate_row_section_native` stage-1-bypass describe (the control now asserts the stage-1
+spy was called; the mixed leg throws only when stage 1 is bypassed). Mutant (throw removed) →
+the mixed leg red.

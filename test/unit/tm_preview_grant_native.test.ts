@@ -8,8 +8,10 @@
  * (SECTION_SPEC §7.4: history needs the time_machine_list grant, distinct from
  * the read grant) and for a row of ANY component of the record. Now the row
  * must be the requested component's own (its data tipo; a dataframe keeps its
- * main-row rule) and the principal must hold the section's time_machine_list
- * grant and the row component's value grant; otherwise the empty preview.
+ * main-row rule) and the principal must hold the ROW's section's
+ * time_machine_list grant and the row component's value grant there (the
+ * history read is the row's — a sibling-anchored dataframe slot asks them of
+ * its main's section, review of 4325c76a47 S2); otherwise the empty preview.
  *
  * RCX-019: `is_temporal:true` exempts a source from the record gate because its
  * sentinel section_id "addresses no record" — but the TM preview and the
@@ -25,11 +27,13 @@
  * cross-row legs; the grant check off → READER; the tipo match off → FULL's
  * cross-row leg (HISTORIAN's is held twice: it has no value grant on B); a
  * temporal source keeping its id → the temporal preview leg; the
- * relation_index temporal guard off → the index leg. NOT discriminated here:
+ * relation_index temporal guard off → the index leg. NOT discriminated HERE:
  * the row component's value grant (canReadTimeMachineValue) — with the tipo
  * match the row IS the requested component, whose read level the door already
- * demands; it bites only on a dataframe preview of its main's row (defence in
- * depth, no leg: its mutant stays green).
+ * demands. It bites on a dataframe preview of its main's row: held by
+ * tm_preview_frame_as_of_native (c') — the NON-ADMIN sibling-slot legs (value
+ * grant off → its NOMAIN leg red; grants judged at the request's section → its
+ * HISTORIAN leg red).
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -157,6 +161,8 @@ beforeAll(async () => {
 }, 60000);
 
 afterAll(async () => {
+	// The marker FIRST: afterAll runs even when beforeAll refused (review S3 #4).
+	await assertTestDatabase('tm_preview_grant_native.afterAll');
 	await sql.unsafe('DELETE FROM matrix_time_machine WHERE section_tipo = $1', [X]);
 	await IDENTITIES.sweep();
 	expect(await dropSituation(SITUATION)).toBe(0);

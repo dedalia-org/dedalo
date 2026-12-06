@@ -1072,8 +1072,8 @@ async function unscopedColumnReadable(
 		return rowSectionsAdmit(principal, frame.rowSections, ddo.tipo);
 	}
 	if (frame.clientMap && namesNoPlainSection(ddo.section_tipo)) {
-		if (!(await nestedTargetsAdmit(principal, ddo, frame.ddoMap, readSection))) return false;
-		return plainEntriesAdmit(principal, ddo);
+		refuseMixedSelfDeclaration(ddo);
+		return nestedTargetsAdmit(principal, ddo, frame.ddoMap, readSection);
 	}
 	return ddoIsAuthorized(principal, ddoGateSection(ddo, readSection), ddo.tipo);
 }
@@ -1085,14 +1085,20 @@ function isDirectColumn(ddo: Ddo, callerTipo: string): boolean {
 }
 
 /**
- * A mixed declaration's PLAIN entries (['self', X] → X): each judged at its own
- * section, beside the 'self' part judged at the parent's targets.
+ * A NESTED client ddo MIXING 'self' with plain sections (['self', X]) is
+ * uncovered scope, refused loudly (review of 4325c76a47, S3 #3). Unreachable on
+ * the real path — stage 1 (from_rqo.ts, the SAME namesNoPlainSection rule)
+ * refuses every nested 'self' spelling before this gate runs, and a literal
+ * map's unconsolidated mixed entry is served to nobody — so the previous
+ * per-entry judgment (plainEntriesAdmit) was authz code no outcome could
+ * prove. A throw is provable: column_gate_row_section_native, stage-1-bypass
+ * describe, mixed leg.
  */
-async function plainEntriesAdmit(principal: Principal, ddo: Ddo): Promise<boolean> {
-	for (const entry of plainSectionEntries(ddo.section_tipo)) {
-		if (!(await ddoIsAuthorized(principal, entry, ddo.tipo))) return false;
-	}
-	return true;
+function refuseMixedSelfDeclaration(ddo: Ddo): void {
+	if (plainSectionEntries(ddo.section_tipo).length === 0) return;
+	throw new DedaloError('engine.uncovered_scope', {
+		message: `nested ddo ${ddo.tipo} mixes 'self' with plain sections (${JSON.stringify(ddo.section_tipo)}): uncovered scope`,
+	});
 }
 
 /** The plain (non-empty, non-'self') string entries of a section_tipo declaration. */
@@ -1828,7 +1834,7 @@ async function resolveTmPreview(
 	if (source.data_source !== 'tm' || source.matrix_id === null || source.matrix_id === undefined) {
 		return { served: true, graft: null, asOf: null, siblingSlot: false };
 	}
-	const storedRow = await readAdmittedTmRow(Number(source.matrix_id), model, tipo, sectionTipo);
+	const storedRow = await readAdmittedTmRow(Number(source.matrix_id), model, tipo);
 	if (storedRow === null) return TM_PREVIEW_NOT_SERVED;
 	const tmRow = shapedPreviewRow(storedRow, model, tipo, refusal);
 	if (await tmRowServable(tmRow, sectionTipo, sectionId, model, tipo)) {
@@ -1853,40 +1859,42 @@ async function readAdmittedTmRow(
 	matrixId: number,
 	model: string,
 	tipo: string,
-	sectionTipo: string,
 ): Promise<Awaited<ReturnType<typeof import('../db/time_machine.ts').readTimeMachineRow>>> {
 	const { readTimeMachineRow } = await import('../db/time_machine.ts');
 	const row = await readTimeMachineRow(matrixId);
 	if (row === null) return null;
-	return (await tmPreviewAdmitted(row.tipo, model, tipo, sectionTipo)) ? row : null;
+	return (await tmPreviewAdmitted(row, model, tipo)) ? row : null;
 }
 
 /**
  * The preview is HISTORY, not a read (RCX-018, WC-2026-12-06-tm-preview-grant):
  * the row must be the REQUESTED component's own (its data tipo — a dataframe
  * keeps its main-row rule, tmRowServable / siblingSlotServable), and the
- * principal must hold the section's time_machine_list grant (SECTION_SPEC §7.4,
- * distinct from the read grant) and the row component's past-value pair — the
- * same two questions the dd15 history list asks (time_machine_list.ts). No
+ * principal must hold the ROW's section's time_machine_list grant (SECTION_SPEC
+ * §7.4, distinct from the read grant) and the row component's past-value pair
+ * AT THE ROW'S SECTION — the history read is the row's, never the request's: a
+ * sibling-anchored slot (request section ≠ row section) asks them of the main's
+ * section (review 4325c76a47 S2). A foreign row is still refused afterwards by
+ * tmRowServable / siblingSlotServable. The same two questions the dd15 history
+ * list asks (time_machine_list.ts). No
  * principal = an internal read (no request scope), trusted like every other
  * internal read; the API door always carries one.
  */
 async function tmPreviewAdmitted(
-	rowTipo: string,
+	row: { readonly tipo: string; readonly section_tipo: string },
 	model: string,
 	tipo: string,
-	sectionTipo: string,
 ): Promise<boolean> {
 	if (model !== 'component_dataframe') {
 		const { resolveDataTipo } = await import('../ontology/alias.ts');
-		if (rowTipo !== (await resolveDataTipo(tipo))) return false;
+		if (row.tipo !== (await resolveDataTipo(tipo))) return false;
 	}
 	const { currentPrincipal } = await import('../security/request_context.ts');
 	const principal = currentPrincipal();
 	if (principal === undefined) return true;
 	const history = await import('./list_definitions/time_machine_list.ts');
-	if (!(await history.canAccessTimeMachineList(principal, sectionTipo))) return false;
-	return history.canReadTimeMachineValue(principal, sectionTipo, rowTipo);
+	if (!(await history.canAccessTimeMachineList(principal, row.section_tipo))) return false;
+	return history.canReadTimeMachineValue(principal, row.section_tipo, row.tipo);
 }
 
 /**

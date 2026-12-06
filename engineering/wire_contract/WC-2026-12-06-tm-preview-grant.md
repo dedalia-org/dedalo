@@ -47,3 +47,15 @@ id kept → the temporal preview leg red; relation_index temporal guard off → 
 NOT discriminated: the value-grant half — with the tipo match the row is the requested
 component, whose read level the get_data door already demands; it bites only on a dataframe
 preview of its main's row (defence in depth; its mutant stays green).
+
+## Addendum 2026-12-06 — judged at the ROW's section (review of 4325c76a47, S2)
+
+The two grants are asked at the TM row's own `section_tipo` (`canAccessTimeMachineList(row.section_tipo)`,
+`canReadTimeMachineValue(row.section_tipo, row.tipo)`), not the request's: the history read is
+the row's. The request-section spelling refused a NON-ADMIN's sibling-anchored dataframe slot
+preview (request section = the sibling, row = the main's section) that was served before — a
+regression invisible to root. A foreign row is still refused afterwards by
+`tmRowServable` / `siblingSlotServable`. Gates: `test/unit/tm_preview_frame_as_of_native.test.ts`
+(c') — HISTORIAN (sibling slot read + SECTION's history + SMAIN value) is served; NOMAIN (no SMAIN
+value grant) previews nothing. Mutants (measured): request-section spelling → HISTORIAN red;
+value grant off → NOMAIN red (the value-grant half is now discriminated).

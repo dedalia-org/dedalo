@@ -218,17 +218,20 @@ describe('a NESTED client ddo is judged at its parent targets (RCX-016)', () => 
 /**
  * The SECOND layer alone: stage 1 replaced by the client's LITERAL map (no
  * consolidation, no grant drop), so only section/read.ts unscopedColumnReadable
- * can refuse. Mutant: its nested branch off → the leg reds.
+ * can refuse. Mutant: its nested branch off → the undeclared leg reds.
  *
- * Only the UNDECLARED spelling is reachable here: an unconsolidated 'self'
- * spelling (plain, {source:'self'}, mixed ['self', R]) is served to nobody —
- * FULL included, measured — and on the real path stage 1 refuses every nested
- * 'self' spelling structurally, actor-less. Those spellings are pinned above
- * (both layers) and by the ONE predicate both layers share (self_depth.ts
- * namesNoPlainSection, the last describe).
+ * The bypass is PROVEN, not assumed (review S3 #2): the control asserts the
+ * stage-1 spy was called, and the mixed leg's outcome exists ONLY when stage 1
+ * is bypassed (stage 1 refuses a nested 'self' spelling structurally, without
+ * a throw; the read side throws engine.uncovered_scope — read.ts
+ * refuseMixedSelfDeclaration, review S3 #3). Mutant: the throw removed → the
+ * mixed leg reds. The plain 'self' / {source:'self'} spellings are served to
+ * nobody unconsolidated (FULL included, measured); they are pinned above (both
+ * layers) and by the ONE predicate both layers share (the last describe).
  */
 describe('the read-side column gate holds with stage 1 bypassed (the literal map)', () => {
 	let restore: (() => void) | null = null;
+	let calls = (): number => 0;
 	beforeAll(async () => {
 		const stageOne = await import('../../src/core/relations/request_config/from_rqo.ts');
 		const spy = spyOn(stageOne, 'buildRequestConfigFromRqo').mockImplementation(
@@ -242,14 +245,23 @@ describe('the read-side column gate holds with stage 1 bypassed (the literal map
 				] as never,
 		);
 		restore = () => spy.mockRestore();
+		calls = () => spy.mock.calls.length;
 	});
 	afterAll(() => restore?.());
 
-	test('control: the bypass is real — FULL and NO_FIELD both still read through HP', async () => {
+	test('control: the bypass is real — stage 1 is the spy; FULL reads RG through HP, NO_FIELD reads HF', async () => {
+		const before = calls();
 		expect(await readAs('full', H, nested(R))).toContain(NESTED_SECRET);
+		expect(calls()).toBeGreaterThan(before);
 		expect(await readAs('noField', H, [{ tipo: HF, parent: 'self', section_tipo: H }])).toContain(
 			HOST_VALUE,
 		);
+	});
+
+	test("a mixed ['self', R] nested ddo is uncovered scope on the read side (loud), even for FULL", async () => {
+		await expect(readAs('full', H, nested(['self', R]))).rejects.toMatchObject({
+			code: 'engine.uncovered_scope',
+		});
 	});
 
 	test('NO_FIELD cannot read RG through HP — undeclared', async () => {

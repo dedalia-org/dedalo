@@ -87,7 +87,7 @@ import { deleteSectionRecord } from '../../src/core/section/record/delete_record
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { loadRecordCached } from '../../src/core/section/record_loader.ts';
 import { cloneRecord, makeVirtualRecord } from '../../src/core/section_record/virtual_record.ts';
-import { SUPERUSER_ID } from '../../src/core/security/permissions.ts';
+import { type Principal, SUPERUSER_ID } from '../../src/core/security/permissions.ts';
 import {
 	dropSituation,
 	ensureSituation,
@@ -105,6 +105,7 @@ import {
 import { componentValueAsOf } from '../../src/core/tm_record/lane_state.ts';
 import { restoreSection } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
 import { mustGet } from '../helpers/assert.ts';
+import { asPrincipal, type Grant, profileIdentities } from '../helpers/profile_identities.ts';
 
 const TLD = 'zztwf';
 const SECTION = `${TLD}1`; // host of the mains
@@ -127,6 +128,7 @@ const QSLOT = `${TLD}17`; // its dataframe slot
 const BACK = `${TLD}18`; // component_portal on TSECTION → SECTION, showing QMAIN (+ its slot): points BACK at the host
 const ALIAS = `${TLD}19`; // component_alias of PMAIN (isSubjectMain's alias arm)
 const SECID = `${TLD}20`; // component_section_id on TSECTION: a frame child with no jsonb column
+const TML = `${TLD}21`; // SECTION's time_machine_list (the history grant the non-admin legs hold)
 const TABLE = 'matrix_test';
 const USER_ID = SUPERUSER_ID;
 const NOLAN = 'lg-nolan';
@@ -291,6 +293,7 @@ const SITUATION = situation({
 			properties: { alias_of: PMAIN },
 		},
 		{ tipo: SECID, parent: TSECTION, model: 'component_section_id', term: { 'lg-eng': 'Id' } },
+		{ tipo: TML, parent: SECTION, model: 'time_machine_list', term: { 'lg-eng': 'History' } },
 		{
 			tipo: BACK,
 			parent: TSECTION,
@@ -315,6 +318,25 @@ const SITUATION = situation({
 type Item = Record<string, unknown>;
 const MAX = Number.MAX_SAFE_INTEGER;
 
+/**
+ * NON-ADMIN sibling-slot personas (review of 4325c76a47, S2 + S3 #6): the slot
+ * read on SIBLING, the history grant and the main's value grant on SECTION —
+ * where the previewed row's history lives. NOMAIN lacks only SMAIN's value.
+ */
+const SIBLING_READ: Grant[] = [
+	[SIBLING, SIBLING, 1],
+	[SIBLING, SSLOT, 1],
+	[SECTION, SECTION, 1],
+	[SECTION, TML, 1],
+	[TSECTION, TSECTION, 1],
+	[TSECTION, RATING, 1],
+];
+const PERSONAS = profileIdentities('tm_preview_frame_as_of_native', {
+	historian: { userId: 945601, project: 945621, grants: [...SIBLING_READ, [SECTION, SMAIN, 1]] },
+	nomain: { userId: 945602, project: 945621, grants: SIBLING_READ },
+});
+let personas: Record<'historian' | 'nomain', Principal>;
+
 // ---------------------------------------------------------------- lifecycle
 
 beforeAll(async () => {
@@ -323,6 +345,7 @@ beforeAll(async () => {
 	for (const tipo of [SECTION, TSECTION, SIBLING]) {
 		expect(await getMatrixTableFromTipo(tipo)).toBe(TABLE);
 	}
+	personas = await PERSONAS.install();
 }, 60_000);
 
 /** A section's activity rows (dd542: the audited address rides in misc dd551, never in `data`). */
@@ -330,6 +353,8 @@ const ACTIVITY_OF_SECTION = `matrix_activity WHERE section_tipo = 'dd542'
 	   AND misc->'dd551'->0->'value'->>'section_tipo' = $1`;
 
 afterAll(async () => {
+	await assertTestDatabase('tm_preview_frame_as_of_native.afterAll');
+	await PERSONAS.sweep();
 	for (const tipo of [SECTION, TSECTION, SIBLING]) {
 		await sql.unsafe('DELETE FROM matrix_time_machine WHERE section_tipo = $1', [tipo]);
 		await sql.unsafe('DELETE FROM dedalo_ts_record_generation WHERE section_tipo = $1', [tipo]);
@@ -872,6 +897,20 @@ describe('(c) a SIBLING-anchored frame bag previews as of the bound', () => {
 		const atRs = await read(SSLOT, SIBLING, id, rs, { caller });
 		expect(frameTargets(atRs, SSLOT).ids).toEqual([t1, t2].sort((a, b) => a - b));
 		expect(childValues(atRs, RATING, SSLOT, t1)).toEqual([7]);
+	}, 60_000);
+
+	test("(c') a NON-ADMIN with the ROW's section history + main value grant is served the sibling slot", async () => {
+		const caller = { main_component_tipo: SMAIN, id_key: 1 };
+		const atRa = await asPrincipal(personas.historian, () =>
+			read(SSLOT, SIBLING, id, ra, { caller }),
+		);
+		expect(frameTargets(atRa, SSLOT).ids).toEqual([t1]);
+	}, 60_000);
+
+	test("(c') without the main's value grant at the row's section the sibling slot previews nothing", async () => {
+		const caller = { main_component_tipo: SMAIN, id_key: 1 };
+		const atRa = await asPrincipal(personas.nomain, () => read(SSLOT, SIBLING, id, ra, { caller }));
+		expect(frameTargets(atRa, SSLOT).ids).toEqual([]);
 	}, 60_000);
 
 	test("(c') a mismatched section_id or main tipo is still refused (empty)", async () => {

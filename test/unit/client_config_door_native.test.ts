@@ -174,9 +174,13 @@ const IDENTITY_NAMES = Object.keys(IDENTITY_SPECS) as IdentityName[];
 let principals = {} as Record<IdentityName, Principal>;
 
 // The tool contrast: the SAME grants, the tool authorized or not.
+// Its OWN project id (review S3 #5): a fixture purges and sweeps every row it
+// names, so two fixtures naming PROJECT_P made each other's users point at a
+// missing project as soon as their install/sweep order changed.
+const PROJECT_T = 945123;
 const TOOL_IDENTITIES = profileIdentities<'holder' | 'toolless'>('client_config_door_native_tool', {
-	holder: { userId: 945104, project: PROJECT_P, grants: OWN_GRANTS, tools: [TOOL] },
-	toolless: { userId: 945105, project: PROJECT_P, grants: OWN_GRANTS },
+	holder: { userId: 945104, project: PROJECT_T, grants: OWN_GRANTS, tools: [TOOL] },
+	toolless: { userId: 945105, project: PROJECT_T, grants: OWN_GRANTS },
 });
 let toolPrincipals = {} as Record<'holder' | 'toolless', Principal>;
 
