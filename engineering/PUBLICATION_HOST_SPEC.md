@@ -178,15 +178,23 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    installs `<agent unit>-audit-rotate.{service,timer}` (`render/audit_rotate.ts`): an hourly
    root oneshot that runs the fixed entry `src/audit_rotate_main.ts` from the root-owned
    agent tree with the pinned Bun and an empty environment. It rotates at a calendar month or
-   64 MiB. The live file is linked aside and a ready agent-owned file is renamed over the
-   path (no instant without a trail); the old inode is sealed once it stops growing: gzip,
-   root `0400`, `chattr +i`, `audit/segments/audit.<n>.jsonl.gz`. Each segment starts with
-   the sha256 of the previous sealed file; `audit/chain.head` names the newest. The live
+   64 MiB. No line is lost to it, by a LOCK (`src/audit_append.ts`): every agent append takes
+   a shared flock on the live file and re-checks that its descriptor still names the path;
+   root takes an exclusive flock, which waits for every append in flight, and holding it
+   stamps the next file's START line, links the live file aside and renames a ready
+   agent-owned file over the path (no instant without a trail). The old inode is sealed under
+   an exclusive lock again: gzip, root `0400`, `chattr +i`, `audit/segments/audit.<n>.jsonl.gz`.
+   Each segment starts with the sha256 of the previous sealed file; `audit/chain.head` names
+   the newest and the sha256 of the content it sealed, so a run that crashed after the head
+   only removes the leftover (never seals it twice). Every run re-asserts `chattr +a` on the
+   live file. The
    file starts with a `start` line, which readers skip (`audit.ts`) and init reads as
    "rotated: not known" (`init/pair.ts`). Retention keeps all; only the declaration's
    `audit_retention_months` deletes, leaving a tombstone the chain verifies. Gate:
    `publication/host_agent/tests/audit_chain.test.ts` (real rotate drill, a concurrent
-   appender, the swap window, chain verify, every tamper red).
+   appender, an append held mid-lock across the swap and one opened before it — seams, not
+   timers —, a crash at every step, chain verify, every tamper red); on a real EL kernel and
+   filesystem, the EL drill's `audit-rotate` leg.
 7. **The provisioner's inputs are root's alone.** Root renders the sudoers and polkit rules
    and the units from the declaration and runs the code it names, so each input must be
    changeable by root only (uid 0; the user table is never consulted). The code paths
@@ -1175,6 +1183,9 @@ try-restart fapolicyd.service` and init's own `fagenrules --load` bounded by `FA
 fapolicyd has READ the rule that admits it, `init/bun_admit.ts`; its outcome probe, the extracted
 Bun's `--version`, is initExec's `bunVersionProbe`, bounded the same), fixed argv, root PATH,
 `FAPOLICYD_COMMAND_TIMEOUT_MS` for the rest (`publication/host_agent/tests/exec.test.ts`).
+Root's audit rotation (§1 item 6) has its own closed set, `auditAttrExec()`, used by
+`src/audit_rotate_main.ts` alone: the four flips `chattr -a|+a|-i|+i -- <absolute path>`
+(`appendOnly`, `immutable`), root PATH, `FAPOLICYD_COMMAND_TIMEOUT_MS`; a failure throws.
 
 **The two doors of init's last screen** (clarity plan P4, 2026-11-29; `init/final_screen.ts`).
 Both only read, neither changes the run's exit code, and nothing they send leaves the host.

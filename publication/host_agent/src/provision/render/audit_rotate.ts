@@ -14,7 +14,9 @@
  * The timer fires hourly (the 64 MiB bound is checked within the hour; the month bound is exact to
  * the hour) and `Persistent=` catches a run missed while the host was off.
  *
- * SANDBOX: it writes the audit directory only (ProtectSystem=strict + ReadWritePaths). Every
+ * SANDBOX: it writes the audit directory only (ProtectSystem=strict + ReadWritePaths), opens no
+ * network socket (AF_UNIX only, every IP denied), and a run that hangs (an append holding the
+ * trail's lock past the rotator's bound is refused first) is killed at TimeoutStartSec. Every
  * directive is dated by render/systemd_floors.ts. PURE, ZERO-DEPENDENCY.
  */
 import { dirname, join } from 'node:path';
@@ -59,6 +61,7 @@ export function auditRotateUnitBody(layout: AgentLayout): string {
 		'Group=root',
 		`WorkingDirectory=${layout.agentDir}`,
 		`ExecStart=${auditRotateCommand(layout)}`,
+		'TimeoutStartSec=15min',
 		'Environment=',
 		'UMask=0022',
 		'NoNewPrivileges=yes',
@@ -71,6 +74,8 @@ export function auditRotateUnitBody(layout: AgentLayout): string {
 		'RestrictRealtime=yes',
 		'RestrictSUIDSGID=yes',
 		'LockPersonality=yes',
+		'RestrictAddressFamilies=AF_UNIX',
+		'IPAddressDeny=any',
 		'StandardOutput=journal',
 		'StandardError=journal',
 		`SyslogIdentifier=${auditRotateUnitName(layout)}`,

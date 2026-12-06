@@ -19,7 +19,7 @@
 import { describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fapolicydExec, initExec, provisionExec } from '../src/exec';
+import { auditAttrExec, fapolicydExec, initExec, provisionExec } from '../src/exec';
 import { EXIT } from '../src/provision/cli';
 import { HOST_MAP_UNIT, MODES, PUBHOST_GROUP } from '../src/provision/layout';
 import { INIT_BASE, LOCK_WAIT_MS } from '../src/provision/lock';
@@ -129,6 +129,14 @@ describe('spec §9 (provision init) states what the code is', () => {
     expect(text).toContain('`fagenrules --load` bounded by `FAPOLICYD_PROBE_TIMEOUT_MS`');
     for (const command of ['`systemctl is-active --quiet fapolicyd.service`', '`fagenrules --load`', '`fapolicyd-cli --update`', '`systemctl try-restart fapolicyd.service`']) expect(text).toContain(command);
     expect(text).not.toContain('--dump-db');
+  });
+
+  test("§9.3 names root's audit rotation set: auditAttrExec's two keys, its four flips, its one user", () => {
+    const text = specSubsection(3).replace(/\s+/g, ' ');
+    expect(Object.keys(auditAttrExec()).sort()).toEqual(['appendOnly', 'immutable']);
+    expect(text).toContain("`auditAttrExec()`, used by `src/audit_rotate_main.ts` alone: the four flips `chattr -a|+a|-i|+i -- <absolute path>`");
+    const users = [...new Bun.Glob('src/**/*.ts').scanSync(PACKAGE)].filter(file => readFileSync(join(PACKAGE, file), 'utf8').includes('auditAttrExec(') && file !== 'src/exec.ts');
+    expect(users).toEqual(['src/audit_rotate_main.ts']);
   });
 });
 

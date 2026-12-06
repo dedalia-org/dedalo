@@ -89,7 +89,10 @@ rotates it once it is a calendar month old or 64 MiB, whichever comes first:
 
 - the full trail is sealed as `audit/segments/audit.<number>.jsonl.gz`: compressed, owned by
   root, read-only (`0400`) and immutable (`chattr +i`);
-- a new, empty trail takes its place in one step, so the agent never loses a line;
+- a new, empty trail takes its place in one step. The rotation first waits for every entry
+  the agent is writing, so no line is lost or left out of the seal;
+- a rotation interrupted at any step (a crash, a power cut) is finished by the next run, and
+  never seals the same lines twice. Every run also makes sure the trail is append-only again;
 - the sealed segment starts with the SHA-256 of the segment before it, and
   `audit/chain.head` names the newest one. Editing, truncating or deleting any segment breaks
   this chain.

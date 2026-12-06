@@ -8,13 +8,11 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import {
 	appendFileSync,
 	chmodSync,
-	closeSync,
 	existsSync,
 	linkSync,
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
-	openSync,
 	readdirSync,
 	readFileSync,
 	renameSync,
@@ -22,7 +20,6 @@ import {
 	truncateSync,
 	unlinkSync,
 	writeFileSync,
-	writeSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -32,6 +29,7 @@ import {
 	addMonths,
 	CHAIN_HEAD,
 	type ChainIo,
+	type ChainStep,
 	NEXT_NAME,
 	ROTATE_BYTES,
 	rotateAudit,
@@ -47,7 +45,9 @@ import {
 import { trailContact } from '../src/provision/init/pair';
 
 const dirs: string[] = [];
+const children: { kill(): void }[] = [];
 afterEach(() => {
+	for (const child of children.splice(0)) child.kill(); // a parked writer never outlives its test
 	for (const dir of dirs.splice(0)) {
 		for (const name of existsSync(join(dir, SEGMENT_DIR))
 			? readdirSync(join(dir, SEGMENT_DIR))
@@ -81,6 +81,39 @@ function drillIo(clock: { now: Date }): ChainIo & { calls: string[] } {
 }
 
 const live = (dir: string): string => join(dir, 'audit.jsonl');
+const base = (dir: string): string => dir.split('/').at(-1) as string;
+const APPEND = join(import.meta.dir, '../src/audit_append.ts');
+
+/**
+ * Another PROCESS appending the agent's way (appendTrailLine: shared flock, inode re-check). `hold`
+ * parks the FIRST append at a seam — 'lock' holding the shared lock, 'open' with the file open
+ * and no lock yet — after writing `<dir>/ready`, until `<dir>/go` exists.
+ */
+function writer(dir: string, lines: string[], hold: 'lock' | 'open' | null, pace = 0) {
+	const ready = JSON.stringify(join(dir, 'ready'));
+	const go = JSON.stringify(join(dir, 'go'));
+	const park = `async()=>{if(parked)return;parked=true;writeFileSync(${ready},'');while(!existsSync(${go}))await Bun.sleep(2);}`;
+	const seams = hold === null ? '{}' : `{${hold === 'lock' ? 'afterLock' : 'afterOpen'}:${park}}`;
+	const child = Bun.spawn(
+		[
+			process.execPath,
+			'-e',
+			`const {existsSync,writeFileSync}=require('node:fs');const {appendTrailLine}=require(${JSON.stringify(APPEND)});let parked=false;(async()=>{for(const line of ${JSON.stringify(lines)}){await appendTrailLine(${JSON.stringify(live(dir))},line+'\\n',${seams});${pace > 0 ? `await Bun.sleep(${pace});` : ''}}})();`,
+		],
+		{ stdout: 'inherit', stderr: 'inherit' },
+	);
+	children.push(child);
+	return child;
+}
+
+async function until(probe: () => boolean): Promise<void> {
+	for (let i = 0; i < 2000 && !probe(); i++) await Bun.sleep(2);
+	expect(probe()).toBe(true);
+}
+
+const seed = (dir: string) =>
+	writeFileSync(live(dir), `${JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', action: 'seed' })}\n`);
+const wline = (action: string) => JSON.stringify({ ts: '2026-12-06T00:00:00.000Z', action });
 const entry = (action: string) => ({
 	actor: 'drill',
 	action: action as 'release.install',
@@ -101,7 +134,8 @@ describe('audit rotation — the real drill', () => {
 		await audit(entry('release.install'), live(dir));
 		const io = drillIo(clock);
 		expect(rotateAudit(dir, io)).toBeNull();
-		expect(io.calls).toEqual([]);
+		// not due, still: +a re-asserted on the live file every run (review of becc9cc4c6 #6)
+		expect(io.calls).toEqual([`+a ${base(dir)}/audit.jsonl`]);
 		expect(existsSync(join(dir, SEGMENT_DIR))).toBe(false);
 	});
 
@@ -142,10 +176,11 @@ describe('audit rotation — the real drill', () => {
 		const io = drillIo(clock);
 		const head = rotateAudit(dir, io);
 		expect(head?.seq).toBe(1);
-		// the order: -a the live file, +a the one renamed over it, +i the sealed segment
+		// the order: +a re-asserted, -a the live file, +a the one renamed over it, +i the segment
 		expect(io.calls).toEqual([
-			`-a ${dir.split('/').at(-1)}/audit.jsonl`,
-			`+a ${dir.split('/').at(-1)}/audit.jsonl`,
+			`+a ${base(dir)}/audit.jsonl`,
+			`-a ${base(dir)}/audit.jsonl`,
+			`+a ${base(dir)}/audit.jsonl`,
 			`+i segments/${segmentName(1)}`,
 		]);
 		const one = sealed(dir, 1);
@@ -184,69 +219,112 @@ describe('audit rotation — the real drill', () => {
 		expect(verifyChain(dir)).toEqual({ ok: true, segments: 2, pruned: 0, problems: [] });
 	});
 
-	test('NO LINE LOST: another process appends by path through the whole rotation', async () => {
+	test('NO LINE LOST: another process appends the agent\'s way through the whole rotation', async () => {
 		const dir = scratch();
-		writeFileSync(
-			live(dir),
-			`${JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', action: 'seed' })}\n`,
-		);
+		seed(dir);
 		const N = 400;
-		const writer = Bun.spawn(
-			[
-				process.execPath,
-				'-e',
-				`const {appendFileSync}=require('node:fs');for(let i=0;i<${N};i++)appendFileSync(${JSON.stringify(live(dir))},JSON.stringify({ts:new Date().toISOString(),action:'w'+i})+'\\n',{flag:'a'});`,
-			],
-			{ stdout: 'inherit', stderr: 'inherit' },
+		const child = writer(
+			dir,
+			Array.from({ length: N }, (_, i) => wline(`w${i}`)),
+			null,
+			1,
 		);
-		await Bun.sleep(5);
+		// the rotation starts once the writer is under way, and lands lines on both sides
+		await until(() => readFileSync(live(dir), 'utf8').split('\n').length > 40);
 		rotateAudit(dir, drillIo({ now: new Date('2026-12-06T00:00:00Z') }));
-		expect(await writer.exited).toBe(0);
-		const lines = [sealed(dir, 1).body, readFileSync(live(dir), 'utf8')]
-			.join('')
-			.split('\n')
-			.filter((line) => line.includes('"action":"w'));
-		expect(lines.length).toBe(N);
-		expect(new Set(lines.map((line) => JSON.parse(line).action)).size).toBe(N);
+		expect(await child.exited).toBe(0);
+		const sides = [sealed(dir, 1).body, readFileSync(live(dir), 'utf8')].map((text) =>
+			text.split('\n').filter((line) => line.includes('"action":"w')),
+		);
+		expect(sides[0]?.length).toBeGreaterThan(0);
+		expect(sides[1]?.length).toBeGreaterThan(0);
+		const all = sides.flat();
+		expect(all.length).toBe(N);
+		expect(new Set(all.map((line) => JSON.parse(line).action)).size).toBe(N);
 		expect(verifyChain(dir).ok).toBe(true);
 	});
 
-	test('THE SWAP WINDOW, deterministic: an append by path mid-swap lands in the old file; one that opened it before the rename and lands late is waited for', () => {
+	test('THE FENCE, a seam not a timer: an append holding its lock across the swap is waited for and sealed', async () => {
 		const dir = scratch();
-		writeFileSync(
-			live(dir),
-			`${JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', action: 'seed' })}\n`,
-		);
-		let held = -1;
-		let late = false;
+		seed(dir);
+		const child = writer(dir, [wline('held')], 'lock');
+		await until(() => existsSync(join(dir, 'ready')));
+		const steps: string[] = [];
 		const io = {
 			...drillIo({ now: new Date('2026-12-06T00:00:00Z') }),
-			window(step: 'linked' | 'swapped') {
-				if (step !== 'linked') return;
-				// the agent's way: open by path, O_APPEND, one line — the path still names the old file
-				appendFileSync(live(dir), `${JSON.stringify({ ts: 'x', action: 'mid-swap' })}\n`, {
-					flag: 'a',
-				});
-				held = openSync(live(dir), 'a'); // an append that opened before the rename…
-			},
+			// the rotator waits on the lock: let the parked append finish only now, from INSIDE that wait
 			settle() {
-				if (!late && held >= 0) {
-					writeSync(held, `${JSON.stringify({ ts: 'x', action: 'late' })}\n`); // …and lands after it
-					closeSync(held);
-					late = true;
+				if (!steps.includes('locked') && !existsSync(join(dir, 'go'))) {
+					steps.push('waited');
+					writeFileSync(join(dir, 'go'), '');
 				}
+				Bun.sleepSync(5);
+			},
+			window(step: ChainStep) {
+				steps.push(step);
+				// never waited (no fence): release it after the seal — its line then goes nowhere
+				if (step === 'head') writeFileSync(join(dir, 'go'), '');
 			},
 		};
 		rotateAudit(dir, io);
-		if (!late) {
-			writeSync(held, `${JSON.stringify({ ts: 'x', action: 'late' })}\n`); // never waited for: written to a sealed-away inode
-			closeSync(held);
-		}
-		const body = sealed(dir, 1).body;
-		expect(body).toContain('"action":"mid-swap"');
-		expect(body).toContain('"action":"late"');
-		expect(readFileSync(live(dir), 'utf8')).toStartWith('{"audit_chain":"start"');
+		expect(await child.exited).toBe(0);
+		expect(steps.indexOf('waited')).toBeGreaterThanOrEqual(0);
+		expect(steps.indexOf('waited')).toBeLessThan(steps.indexOf('locked'));
+		expect(sealed(dir, 1).body).toContain('"action":"held"');
+		expect(readFileSync(live(dir), 'utf8')).not.toContain('"action":"held"');
+		expect(verifyChain(dir).ok).toBe(true);
 	});
+
+	test('THE FENCE: an append that opened the old file before the swap and locks after it re-opens the new one', async () => {
+		const dir = scratch();
+		seed(dir);
+		const child = writer(dir, [wline('late')], 'open');
+		await until(() => existsSync(join(dir, 'ready')));
+		rotateAudit(dir, drillIo({ now: new Date('2026-12-06T00:00:00Z') }));
+		writeFileSync(join(dir, 'go'), '');
+		expect(await child.exited).toBe(0);
+		expect(sealed(dir, 1).body).not.toContain('"action":"late"');
+		expect(readFileSync(live(dir), 'utf8').split('\n')[1]).toBe(wline('late'));
+		expect(verifyChain(dir).ok).toBe(true);
+	});
+
+	const STEPS: ChainStep[] = [
+		'locked',
+		'append-off',
+		'linked',
+		'renamed',
+		'swapped',
+		'segment',
+		'sealed',
+		'head',
+	];
+	for (const crash of STEPS) {
+		test(`a crash at '${crash}' is finished by the next run: one segment, sealed once, +a re-asserted`, () => {
+			const dir = scratch();
+			seed(dir);
+			const now = { now: new Date('2026-12-06T00:00:00Z') };
+			expect(() =>
+				rotateAudit(dir, {
+					...drillIo(now),
+					window(step: ChainStep) {
+						if (step === crash) throw new Error(`crash at ${step}`);
+					},
+				}),
+			).toThrow(`crash at ${crash}`);
+			const io = drillIo(now);
+			rotateAudit(dir, io);
+			expect(io.calls).toContain(`+a ${base(dir)}/audit.jsonl`);
+			expect(verifyChain(dir)).toEqual({ ok: true, segments: 1, pruned: 0, problems: [] });
+			expect(sealed(dir, 1).body).toBe(
+				`${JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', action: 'seed' })}\n`,
+			);
+			expect(existsSync(join(dir, SEALING_NAME)) || existsSync(join(dir, NEXT_NAME))).toBe(false);
+			expect(readFileSync(live(dir), 'utf8')).toBe(startLine(2, now.now, segmentName(1)));
+			// and a third run changes nothing
+			rotateAudit(dir, drillIo(now));
+			expect(verifyChain(dir).segments).toBe(1);
+		});
+	}
 
 	test('a crash between the link and the rename, or after a ready file, is finished by the next run', async () => {
 		const dir = scratch();
@@ -316,16 +394,26 @@ describe('audit chain — every tamper is red', () => {
 	}
 	const seg = (dir: string, seq: number) => join(dir, SEGMENT_DIR, segmentName(seq));
 
-	test('an edited middle segment: its successor names another sha256', async () => {
+	test('an edited middle segment, re-gzipped VALIDLY: its successor names another sha256', async () => {
+		const dir = await chained();
+		chmodSync(seg(dir, 1), 0o600);
+		const text = gunzipSync(readFileSync(seg(dir, 1))).toString('utf8');
+		writeFileSync(seg(dir, 1), Bun.gzipSync(Buffer.from(text.replace('"m01"', '"mXX"'))));
+		expect(verifyChain(dir).problems).toEqual([
+			expect.stringMatching(
+				new RegExp(`^${segmentName(2)}: its header names the previous segment .*"name":"${segmentName(1)}"`),
+			),
+		]);
+	});
+
+	test('a corrupted gzip: not a readable sealed segment', async () => {
 		const dir = await chained();
 		chmodSync(seg(dir, 1), 0o600);
 		const bytes = readFileSync(seg(dir, 1));
 		bytes[bytes.length - 5] ^= 0xff;
 		writeFileSync(seg(dir, 1), bytes);
-		expect(verifyChain(dir).problems.join('\n')).toMatch(
-			new RegExp(
-				`${segmentName(1)}: not a readable sealed segment|${segmentName(2)}: its header names the previous segment`,
-			),
+		expect(verifyChain(dir).problems[0]).toBe(
+			`${segmentName(1)}: not a readable sealed segment (gzip or header broken)`,
 		);
 	});
 
@@ -344,6 +432,9 @@ describe('audit chain — every tamper is red', () => {
 		unlinkSync(seg(dir, 2));
 		expect(verifyChain(dir).problems[0]).toBe(
 			`${segmentName(2)}: missing (no segment, no tombstone)`,
+		);
+		expect(verifyChain(dir).problems[1]).toStartWith(
+			`${segmentName(3)}: its header names the previous segment {"name":"${segmentName(2)}"`,
 		);
 		renameSync(seg(dir, 1), seg(dir, 2));
 		expect(verifyChain(dir).problems).toContain(
@@ -389,8 +480,7 @@ describe('the readers after a rotation', () => {
 
 describe('the root entry, its door and its units', () => {
 	test('main refuses a non-root caller; parseArgs admits exactly rotate|verify, an absolute dir, a declared month count', async () => {
-		const { main, parseArgs } = await import('../src/audit_rotate_main');
-		if (process.getuid?.() !== 0) expect(main(['verify', '--audit-dir', '/x'])).toBe(2);
+		const { parseArgs } = await import('../src/audit_rotate_main');
 		expect(parseArgs(['rotate', '--audit-dir', '/srv/a/audit'])).toEqual({
 			verb: 'rotate',
 			dir: '/srv/a/audit',
@@ -408,6 +498,51 @@ describe('the root entry, its door and its units', () => {
 		);
 		expect(() => parseArgs(['prune', '--audit-dir', '/a'])).toThrow(/usage/);
 		expect(() => parseArgs(['rotate'])).toThrow(/--audit-dir/);
+	});
+
+	test.if(process.getuid?.() !== 0)('main() itself refuses a non-root caller (2), touching nothing', async () => {
+		const { main } = await import('../src/audit_rotate_main');
+		const dir = scratch();
+		expect(main(['rotate', '--audit-dir', dir])).toBe(2);
+		expect(readdirSync(dir)).toEqual(['audit.jsonl']);
+	});
+
+	test('runRotation: refused unless uid 0; rotate under the lock then verify (0); a tampered chain is 1 with BROKEN lines; a held lock refuses', async () => {
+		const { runRotation } = await import('../src/audit_rotate_main');
+		const { flockIo } = await import('../src/provision/flock');
+		const dir = scratch();
+		seed(dir);
+		const lines: string[] = [];
+		const deps = (uid: number | undefined) => ({
+			uid,
+			io: drillIo({ now: new Date('2026-12-06T00:00:00Z') }),
+			lockOwner: { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 },
+			out: (line: string) => lines.push(`out ${line}`),
+			err: (line: string) => lines.push(`err ${line}`),
+		});
+		for (const uid of [1000, undefined]) {
+			expect(runRotation(['rotate', '--audit-dir', dir], deps(uid))).toBe(2);
+			expect(existsSync(join(dir, CHAIN_HEAD))).toBe(false);
+		}
+		expect(runRotation(['rotate', '--audit-dir', dir], deps(0))).toBe(0);
+		expect(verifyChain(dir).segments).toBe(1);
+		expect(lines.at(-1)).toBe('out [audit-rotate] chain: 1 segment(s), 0 pruned by declared retention — intact');
+		// another rotation holds the lock: refused, nothing rotated
+		const lock = flockIo();
+		const fd = lock.openLockFile(join(dir, '.rotate.lock'), { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0, mode: 0o600, create: false });
+		try {
+			expect(lock.tryFlock(fd, 'ex')).toBe(true);
+			expect(() => runRotation(['rotate', '--audit-dir', dir], deps(0))).toThrow(/is held — another rotation runs/);
+		} finally {
+			lock.unlock(fd);
+		}
+		// the newest segment tampered: verify is 1, the problem said
+		chmodSync(join(dir, SEGMENT_DIR, segmentName(1)), 0o600);
+		writeFileSync(join(dir, SEGMENT_DIR, segmentName(1)), Bun.gzipSync(Buffer.from('{"audit_chain":"seal","seq":1,"prev":null}\n')));
+		lines.length = 0;
+		expect(runRotation(['verify', '--audit-dir', dir], deps(0))).toBe(1);
+		expect(lines[0]).toEndWith('— BROKEN');
+		expect(lines[1]).toStartWith(`err [audit-rotate] BROKEN: ${CHAIN_HEAD}: names ${segmentName(1)}`);
 	});
 
 	test("the door: chattr ±a/±i -- <absolute>, root's PATH, a failure throws", async () => {
@@ -456,6 +591,9 @@ describe('the root entry, its door and its units', () => {
 			'ProtectSystem=strict',
 			`ReadWritePaths=${keep.state.audit}`,
 			'NoNewPrivileges=yes',
+			'RestrictAddressFamilies=AF_UNIX',
+			'IPAddressDeny=any',
+			'TimeoutStartSec=15min',
 		])
 			expect(unit.split('\n')).toContain(line);
 		expect(auditRotateTimerBody(keep).split('\n')).toEqual(

@@ -19,9 +19,10 @@
  * cannot be taken back. `audit()` never throws into the request path.
  */
 
-import { appendFile, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AuditAction } from './audit_actions';
+import { appendTrailLine } from './audit_append';
 import { isChainLine } from './audit_chain';
 import { type AgentConfig, config } from './config';
 import { AUDIT_DIR, AUDIT_FILE_NAME } from './instance/roots';
@@ -47,8 +48,8 @@ export async function audit(entry: Omit<AuditEntry, 'ts'>, path: string = auditP
   const serialized = JSON.stringify(line);
   console.log(`[audit] ${serialized}`);
   try {
-    // flag 'a' = O_APPEND: the only open an append-only (chattr +a) file accepts.
-    await appendFile(path, `${serialized}\n`, { encoding: 'utf8', flag: 'a' });
+    // O_APPEND (the only open a chattr +a file accepts), under the rotation fence (audit_append.ts)
+    await appendTrailLine(path, `${serialized}\n`);
   } catch (error) {
     console.error('[audit] FAILED to persist audit line — investigate:', error);
   }

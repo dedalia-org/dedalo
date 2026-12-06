@@ -6,7 +6,7 @@
  * branch; the Remi socket directory is never in the table.
  */
 import { describe, expect, test } from 'bun:test';
-import { statSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { HostDeclaration } from '../src/provision/layout';
 import { derive } from '../src/provision/layout';
@@ -337,5 +337,15 @@ describe('EL_DRILL_INPUTS (the EL drill record ratchet input list)', () => {
     }
     expect(EL_DRILL_INPUTS).toContain('src/provision/selinux.ts');
     expect(EL_DRILL_INPUTS).toContain('deploy/install.sh');
+  });
+
+  test('CENSUS: every systemd unit renderer under render/ is an input (a new unit cannot skip the EL drill), and the audit rotation it runs', () => {
+    const render = join(import.meta.dir, '..', 'src/provision/render');
+    const units = readdirSync(render)
+      .filter(name => name.endsWith('.ts') && /\[(Unit|Service|Timer)\]/.test(readFileSync(join(render, name), 'utf8')))
+      .map(name => `src/provision/render/${name}`);
+    expect(units.length).toBeGreaterThanOrEqual(5);
+    for (const unit of units) expect(EL_DRILL_INPUTS).toContain(unit);
+    for (const path of ['src/audit_chain.ts', 'src/audit_rotate_main.ts']) expect(EL_DRILL_INPUTS).toContain(path);
   });
 });

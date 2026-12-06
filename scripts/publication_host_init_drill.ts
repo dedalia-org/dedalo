@@ -3300,6 +3300,82 @@ export const LEGS: readonly Leg[] = Object.freeze([
 		},
 	},
 	{
+		name: 'audit-rotate',
+		family: 'el',
+		required: true,
+		what: "root's audit rotation on this kernel and filesystem: the trail filled past 64 MiB, the rotate service STARTED by systemd (its sandbox, the pinned Bun under fapolicyd and SELinux) succeeds; the sealed segment is root 0400 with a REAL chattr +i (lsattr; root's own append refused), the new live trail is the agent's 0600 with +a (a truncation refused), its first line the START, chain.head names the segment, and the root entry's verify says intact",
+		inputs: [
+			'publication/host_agent/src/audit_append.ts',
+			'publication/host_agent/src/audit_chain.ts',
+			'publication/host_agent/src/audit_rotate_main.ts',
+			'publication/host_agent/src/exec.ts',
+			'publication/host_agent/src/provision/render/audit_rotate.ts',
+		],
+		async run(ctx) {
+			const unit = await instanceUnits(ctx, INSTANCE);
+			const service = `${unit.agent}-audit-rotate.service`;
+			const live = unit.auditFile;
+			const attrs = async (path: string): Promise<string> =>
+				(await must(ctx, `lsattr ${q(path)}`, `lsattr ${path}`)).trim().split(/\s+/)[0] ?? '';
+			check((await attrs(live)).includes('a'), `${live} is not append-only before the rotation`);
+			const before = (
+				await must(ctx, `stat -c '%u:%g %a %i' ${q(live)}`, 'the trail before')
+			).trim();
+			// past 64 MiB (audit_chain.ts ROTATE_BYTES): root appends automatic-kind entries, O_APPEND
+			const line = JSON.stringify({
+				ts: new Date().toISOString(),
+				actor: 'el-drill',
+				action: 'media.repair',
+				outcome: 'ok',
+			});
+			const lines = Math.ceil((64 * 1024 * 1024) / (line.length + 1)) + 1;
+			await must(
+				ctx,
+				`yes ${q(line)} | head -n ${lines} >> ${q(live)}`,
+				'filling the trail past 64 MiB',
+				120_000,
+			);
+			await must(ctx, `systemctl start ${service}`, `systemctl start ${service}`, 600_000);
+			const result = (
+				await must(ctx, `systemctl show -p Result --value ${service}`, 'its result')
+			).trim();
+			check(result === 'success', `${service} ended '${result}'`);
+			const head = JSON.parse(
+				await must(ctx, `cat ${q(`${unit.audit}/chain.head`)}`, 'chain.head'),
+			) as { seq: number; name: string };
+			check(head.seq >= 1, `chain.head names no segment: ${JSON.stringify(head)}`);
+			const segment = `${unit.audit}/segments/${head.name}`;
+			check((await attrs(segment)).includes('i'), `${segment} is not immutable (lsattr)`);
+			const sealed = (await must(ctx, `stat -c '%U:%G %a' ${q(segment)}`, 'the segment')).trim();
+			check(sealed === 'root:root 400', `${segment} is ${sealed}, not root:root 400`);
+			const append = await ctx.runner.sh(`echo x >> ${q(segment)}`);
+			check(append.code !== 0, `root appended to the sealed ${segment}: +i is not enforced here`);
+			const after = (await must(ctx, `stat -c '%u:%g %a %i' ${q(live)}`, 'the trail after'))
+				.trim()
+				.split(' ');
+			const [owner, , inode] = before.split(' ');
+			check(
+				after[0] === owner && after[1] === '600',
+				`the new trail is ${after.join(' ')}, the agent's was ${before}`,
+			);
+			check(after[2] !== inode, `${live} is still the sealed inode ${inode}`);
+			check((await attrs(live)).includes('a'), `the new ${live} is not append-only`);
+			const truncate = await ctx.runner.sh(`: > ${q(live)}`);
+			check(truncate.code !== 0, `root truncated ${live}: +a is not enforced here`);
+			const first = (await must(ctx, `head -n1 ${q(live)}`, 'the START line')).trim();
+			check(
+				first.startsWith('{"audit_chain":"start"'),
+				`the new trail does not start with its START line: ${first}`,
+			);
+			const verify = await must(
+				ctx,
+				`${q(unit.bunBin)} --no-env-file --no-install ${q(`${unit.agentDir}/src/audit_rotate_main.ts`)} verify --audit-dir ${q(unit.audit)}`,
+				'the chain verify',
+			);
+			check(verify.includes('— intact'), `the chain verify: ${verify}`);
+		},
+	},
+	{
 		name: 'no-avc',
 		family: 'el',
 		required: true,
@@ -3431,13 +3507,21 @@ async function s9Rules(
 async function instanceUnits(
 	ctx: Ctx,
 	instance: string,
-): Promise<{ agent: string; bunBin: string; agentDir: string; v2Unit: string; stateRoot: string }> {
+): Promise<{
+	agent: string;
+	bunBin: string;
+	agentDir: string;
+	v2Unit: string;
+	stateRoot: string;
+	audit: string;
+	auditFile: string;
+}> {
 	const path = `/etc/dedalo_publication_host/${instance}.json`;
 	const declaration = await must(ctx, `cat ${path}`, `${instance}'s declaration`);
 	const probe = [
 		`const { parseDeclaration } = await import(${JSON.stringify(join(AGENT_DIR, 'src/provision/schema.ts'))});`,
 		`const { layout } = parseDeclaration(JSON.parse(await Bun.stdin.text()), ${JSON.stringify(path)});`,
-		'console.log(JSON.stringify({ agent: layout.agentUnitName, bunBin: layout.bunBin, agentDir: layout.agentDir, v2Unit: layout.v2.unit, stateRoot: layout.state.root }));',
+		'console.log(JSON.stringify({ agent: layout.agentUnitName, bunBin: layout.bunBin, agentDir: layout.agentDir, v2Unit: layout.v2.unit, stateRoot: layout.state.root, audit: layout.state.audit, auditFile: layout.state.auditFile }));',
 	].join('\n');
 	const done = await spawnText([process.execPath, '-e', probe], {
 		cwd: AGENT_DIR,
@@ -3450,6 +3534,8 @@ async function instanceUnits(
 		agentDir: string;
 		v2Unit: string;
 		stateRoot: string;
+		audit: string;
+		auditFile: string;
 	};
 }
 

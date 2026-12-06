@@ -56,6 +56,7 @@ export const SYSTEMD_DIRECTIVE_FLOORS: readonly DirectiveFloor[] = Object.freeze
   row('UMask', null, 1),
   row('Restart', null, 1),
   row('RestartSec', null, 1),
+  row('TimeoutStartSec', null, 1),
   row('TimeoutStopSec', null, 1),
   row('KillSignal', null, 1),
   row('StandardOutput', null, 1),
@@ -85,6 +86,8 @@ export const SYSTEMD_DIRECTIVE_FLOORS: readonly DirectiveFloor[] = Object.freeze
   row('RestrictRealtime', null, 231),
   row('LockPersonality', null, 235),
   row('RestrictAddressFamilies', null, 211),
+  // render/audit_rotate.ts: no network at all (BPF cgroup IP filter, systemd 235)
+  row('IPAddressDeny', null, 235),
   row('ReadWritePaths', null, 231),
   // [Timer] (render/audit_rotate.ts): calendar timers came with systemd 197, Persistent= with 212
   row('OnCalendar', null, 197),

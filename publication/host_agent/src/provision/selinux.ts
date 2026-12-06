@@ -385,13 +385,17 @@ export function labelScope(
  * THE EL DRILL'S INPUTS (spec §9.11): the agent-package files (package-relative) whose behaviour only
  * an SELinux-enforcing EL VM can prove — the S9 label table, the renderers EL runs (pool, include,
  * units, their dated directives, the nginx map pieces), the parsers of EL discovery, install.sh, and
- * the instance's fapolicyd rule set, its renderer and fapolicyd.conf's parser. The
+ * the instance's fapolicyd rule set, its renderer and fapolicyd.conf's parser, and the audit
+ * rotation (its units, its root entry, the chain it seals: real chattr +a/+i on ext4/xfs). EVERY
+ * systemd unit renderer under render/ is listed (census: tests/provision_selinux). The
  * drill's `--record` digests them into engineering/el_drill_record.json; the root ratchet
  * (test/unit/publication_host_el_drill_record.test.ts) recomputes the digest and is red when any of
  * them changed after the last recorded drill. Sorted; every entry exists (tests/provision_selinux).
  */
 export const EL_DRILL_INPUTS: readonly string[] = Object.freeze([
   'deploy/install.sh',
+  'src/audit_chain.ts',
+  'src/audit_rotate_main.ts',
   'src/provision/fapolicyd_instance.ts',
   'src/provision/fapolicyd_rules.ts',
   'src/provision/init/parse/apache.ts',
@@ -402,6 +406,7 @@ export const EL_DRILL_INPUTS: readonly string[] = Object.freeze([
   // parse/apache.ts's redirect-only classification (which EL vhost may receive the include).
   'src/provision/init/parse/redirect.ts',
   'src/provision/init/parse/selinux.ts',
+  'src/provision/render/audit_rotate.ts',
   'src/provision/render/fpm_pool.ts',
   'src/provision/render/host_map_unit.ts',
   'src/provision/render/nginx_map_include.ts',

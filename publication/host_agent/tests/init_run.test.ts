@@ -36,6 +36,7 @@ import { READ_CAP_BYTES } from '../src/provision/init/host_io';
 import { QUESTIONS_STAGE_PREFIX, RERUN_ARGS_NAME } from '../src/provision/init/constants';
 import { RERUN_ARGS_MAX } from '../src/provision/init/rerun_args';
 import { AUDIT_SCAN_BUDGET_BYTES } from '../src/provision/init/types';
+import { segmentName, startLine } from '../src/audit_chain';
 import {
   footgunProblems,
   INTERRUPTED_ITEM,
@@ -2277,6 +2278,29 @@ describe('B5 on two machines: the sealed pairing package (tls listener)', () => 
     expect(all).toContain(`Pairing: not known — the newest 8 MiB of the agent's audit trail (${w.layout.state.auditFile}) record no work-host command; init does not read further back.`);
     expect(all).not.toContain('could not read the agent');
     expect(all).not.toContain('this host is not paired with a work system yet');
+  });
+
+  test('a ROTATED trail (its live START newer than the package, no work-host command after it): not known, said as rotated — never "no work-host command", never "not paired yet"', async () => {
+    const w = tlsWorld();
+    expect(await init(w, firstRun(w, tlsDraft))).toBe(EXIT.OK);
+    trail(w, startLine(2, new Date('2999-01-01T00:00:00.000Z'), segmentName(1)) + auditLine('2999-01-01T00:00:01.000Z', 'media.repair'));
+    expect(await rerunYes(w)).toBe(EXIT.OK);
+    const item = reportOf(w, 'pair.package').join('\n');
+    expect(item).toContain(`the agent's audit trail (${w.layout.state.auditFile}) was rotated since, and its live part records no work-host command`);
+    expect(item).not.toContain('has recorded no work-host command');
+    const all = w.out.join('\n');
+    expect(all).toContain(`Pairing: not known — the agent's audit trail (${w.layout.state.auditFile}) was rotated, and its live part records no work-host command; init does not read the sealed segments.`);
+    expect(all).not.toContain('this host is not paired with a work system yet');
+    expect(all).not.toContain('could not read the agent');
+  });
+
+  test('control: a START OLDER than the package changes nothing — the trail reads as before', async () => {
+    const w = tlsWorld();
+    expect(await init(w, firstRun(w, tlsDraft))).toBe(EXIT.OK);
+    trail(w, startLine(2, new Date('2000-01-01T00:00:00.000Z'), segmentName(1)) + auditLine('2999-01-01T00:00:00.000Z', 'rules.apply'));
+    expect(await rerunYes(w)).toBe(EXIT.OK);
+    expect(reportOf(w, 'pair.package').join('\n')).toContain('the sealed pairing package is stale: the work host used its credentials (rules.apply at 2999-01-01T00:00:00.000Z)');
+    expect(w.out.join('\n')).not.toContain('was rotated');
   });
 
   test('a trail the door REFUSES (an I/O error): "could not read", named — never "no work-host command", never "not paired yet"', async () => {

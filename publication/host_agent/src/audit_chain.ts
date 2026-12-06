@@ -10,20 +10,26 @@
  * editing or deleting any segment (the newest included) breaks the chain, and `verifyChain` says
  * where.
  *
- * NO LINE IS LOST TO A ROTATION. The agent opens the trail by path for every line (audit.ts, flag
- * 'a', never a held descriptor) and cannot create a file in root's audit/. So root never leaves
- * the path empty: it LINKS the live file aside (`.sealing.jsonl`), then RENAMES a ready agent-owned
- * file over the path (one atomic step), sets +a on it, and waits until the old inode stops
- * growing (an append that opened it just before the rename) before it hashes anything. The new
- * live file's first line is a START line (`{"audit_chain":"start",…}`, written before the swap):
- * a reader that reaches it knows the lines before it are in sealed segments (init/pair.ts).
+ * NO LINE IS LOST TO A ROTATION — a LOCK, not a timing guess (review of becc9cc4c6 #4). The agent
+ * opens the trail by path for every line and writes it under a SHARED flock, after checking its
+ * descriptor still names the path's file (audit_append.ts). Root takes an EXCLUSIVE flock on the
+ * live file — which waits for every append in flight — and, holding it, writes the next file's
+ * START line, LINKS the live file aside (`.sealing.jsonl`), RENAMES the ready agent-owned file over
+ * the path (one atomic step: never an instant without a trail) and sets +a on it. An append that
+ * opened the old file but locks after that sees another inode and starts again on the new file;
+ * the seal reads the old inode under an exclusive lock again. The START line
+ * (`{"audit_chain":"start",…}`) is stamped under the lock, so every entry dated after it is in the
+ * new file: a reader that reaches it knows the lines before it are sealed (init/pair.ts).
  *
  * RETENTION: everything is kept. Deleting is only the declaration's explicit
  * `audit_retention_months` (layout.ts), passed as `--delete-after-months`: a pruned segment
  * leaves a root tombstone with its name and sha256, so the chain still verifies (and says so).
  *
- * A CRASH MID-ROTATION is finished by the next run: a `.sealing.jsonl` left behind is sealed
- * first; a `.next.jsonl` that never replaced the live file is removed.
+ * A CRASH MID-ROTATION is finished by the next run, at any step: a `.sealing.jsonl` the head
+ * already covers (its content sha256 is the head's `content_sha256`: sealed, crashed before the
+ * unlink) is only unlinked; any other is sealed; a `.next.jsonl` that never replaced the live file
+ * is removed. EVERY run then re-asserts +a on the live file (a crash or a failed chattr after the
+ * rename would otherwise leave it truncatable until the next rotation).
  *
  * Root-run only through audit_rotate_main.ts; the drill (tests/audit_chain.test.ts) drives the
  * same functions on a scratch audit directory with the attribute calls recorded.
@@ -46,9 +52,10 @@ import {
 	unlinkSync,
 	writeSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { AUDIT_FILE_NAME } from './instance/roots';
+import { flockIo } from './provision/flock';
 
 export const SEGMENT_DIR = 'segments';
 export const CHAIN_HEAD = 'chain.head';
@@ -57,6 +64,19 @@ export const NEXT_NAME = '.next.jsonl';
 export const ROTATE_LOCK = '.rotate.lock';
 /** Rotate at this size, whatever the age. */
 export const ROTATE_BYTES = 64 * 1024 * 1024;
+/** How many settles root waits for the appends in flight before it refuses (root: 250 ms each). */
+const LOCK_ROUNDS = 120;
+
+/** The instants of a rotation a gate may land on (an append, or a crash: a throw). */
+export type ChainStep =
+	| 'locked'
+	| 'append-off'
+	| 'linked'
+	| 'renamed'
+	| 'swapped'
+	| 'segment'
+	| 'sealed'
+	| 'head';
 
 /** The attribute calls (chattr) — root's on a host; recorded by the drill. */
 export interface AttrOps {
@@ -72,10 +92,10 @@ export interface ChainIo {
 	/** Lines for the journal (the unit's stdout). */
 	say(line: string): void;
 	/**
-	 * GATES ONLY: called inside the swap — 'linked' (the live path still names the old file),
-	 * 'swapped' (it names the new one). The drill lands an agent append exactly there.
+	 * GATES ONLY: called at each step of a rotation (ChainStep) — the drill lands an append there,
+	 * or throws to crash the rotation exactly there.
 	 */
-	window?(step: 'linked' | 'swapped'): void;
+	window?(step: ChainStep): void;
 }
 
 export interface ChainLink {
@@ -95,6 +115,8 @@ interface SealHeader {
 interface Head extends ChainLink {
 	readonly seq: number;
 	readonly sealed_at: string;
+	/** sha256 of the sealed CONTENT (the `.sealing.jsonl` bytes): a crash-resumed run knows it is done. */
+	readonly content_sha256?: string;
 }
 
 export function segmentName(seq: number): string {
@@ -125,7 +147,17 @@ function readHead(dir: string): Head | null {
 	return JSON.parse(readFileSync(path, 'utf8')) as Head;
 }
 
-/** Write a small root file whole: temp, fsync, rename, then its final mode. */
+/** Flush a directory's entries (a rename into it) before the only other copy goes. */
+function fsyncDir(path: string): void {
+	const fd = openSync(path, FS.O_RDONLY);
+	try {
+		fsyncSync(fd);
+	} finally {
+		closeSync(fd);
+	}
+}
+
+/** Write a small root file whole: temp, fsync, rename, its final mode, then its directory flushed. */
 function writeRootFile(path: string, text: string | Uint8Array, mode: number): void {
 	const temp = `${path}.tmp`;
 	const fd = openSync(temp, FS.O_WRONLY | FS.O_CREAT | FS.O_TRUNC | FS.O_NOFOLLOW, 0o600);
@@ -138,6 +170,7 @@ function writeRootFile(path: string, text: string | Uint8Array, mode: number): v
 	}
 	renameSync(temp, path);
 	chmodSync(path, mode);
+	fsyncDir(dirname(path));
 }
 
 /** The file is its START line and nothing else (read only when it is that small). */
@@ -205,7 +238,17 @@ function prepareNext(
 	return next;
 }
 
-/** Wait until the sealing file's size holds across two settles (an in-flight append done). */
+/** Hold an EXCLUSIVE flock on `fd` (every shared append in flight done first) or refuse. */
+function exclusiveLock(fd: number, path: string, io: ChainIo): void {
+	const lock = flockIo();
+	for (let round = 0; round < LOCK_ROUNDS; round++) {
+		if (lock.tryFlock(fd, 'ex')) return;
+		io.settle();
+	}
+	throw new Error(`audit rotate: an append still holds '${path}' — refused to rotate under it`);
+}
+
+/** Belt to the lock: the sealing file's size holds across two settles. */
 function quiesce(path: string, io: ChainIo): void {
 	let size = lstatSync(path).size;
 	for (let round = 0; round < 50; round++) {
@@ -217,17 +260,41 @@ function quiesce(path: string, io: ChainIo): void {
 	throw new Error(`audit rotate: '${path}' is still growing — refused to seal a moving file`);
 }
 
-/** The swap: link aside, rename the ready file over the path, +a on it. No instant without a trail. */
+/**
+ * The swap, under an EXCLUSIVE lock on the live file: the next file (its START stamped now), link
+ * aside, rename the ready file over the path, +a on it. No instant without a trail.
+ */
 function swapLive(dir: string, io: ChainIo, seq: number, after: string | null): void {
 	const live = join(dir, AUDIT_FILE_NAME);
 	const sealing = join(dir, SEALING_NAME);
-	const next = prepareNext(dir, live, seq, io, after);
-	io.attr.appendOnly(live, false);
-	linkSync(live, sealing);
-	io.window?.('linked');
-	renameSync(next, live);
-	io.attr.appendOnly(live, true);
-	io.window?.('swapped');
+	const fd = openSync(live, FS.O_RDONLY | FS.O_NOFOLLOW);
+	try {
+		exclusiveLock(fd, live, io);
+		io.window?.('locked');
+		const next = prepareNext(dir, live, seq, io, after);
+		io.attr.appendOnly(live, false);
+		io.window?.('append-off');
+		linkSync(live, sealing);
+		io.window?.('linked');
+		renameSync(next, live);
+		io.window?.('renamed');
+		io.attr.appendOnly(live, true);
+		io.window?.('swapped');
+	} finally {
+		closeSync(fd); // releases the lock: a waiting append finds another inode and reopens
+	}
+}
+
+/** The sealing file's bytes, read under an exclusive lock (no append can still be in it). */
+function readSealing(sealing: string, io: ChainIo): Buffer {
+	const fd = openSync(sealing, FS.O_RDONLY | FS.O_NOFOLLOW);
+	try {
+		exclusiveLock(fd, sealing, io);
+		quiesce(sealing, io);
+		return readFileSync(sealing);
+	} finally {
+		closeSync(fd);
+	}
 }
 
 function countLines(content: Uint8Array): number {
@@ -239,10 +306,9 @@ function countLines(content: Uint8Array): number {
 /** Seal `.sealing.jsonl` as segment `seq`: header + content, gzip, 0400, +i; then the head. */
 function sealPending(dir: string, io: ChainIo): Head {
 	const sealing = join(dir, SEALING_NAME);
-	quiesce(sealing, io);
+	const content = readSealing(sealing, io);
 	const prev = readHead(dir);
 	const seq = (prev?.seq ?? 0) + 1;
-	const content = readFileSync(sealing);
 	const header: SealHeader = {
 		audit_chain: 'seal',
 		seq,
@@ -259,9 +325,19 @@ function sealPending(dir: string, io: ChainIo): Head {
 	// a crash after this write and before the head left it unheaded: it is this seal, redone
 	if (existsSync(path)) io.attr.immutable(path, false);
 	writeRootFile(path, sealed, 0o400);
+	io.window?.('segment');
 	io.attr.immutable(path, true);
-	const head: Head = { seq, name, sha256: sha256(sealed), sealed_at: header.sealed_at };
+	io.window?.('sealed');
+	const head: Head = {
+		seq,
+		name,
+		sha256: sha256(sealed),
+		sealed_at: header.sealed_at,
+		content_sha256: sha256(content),
+	};
+	// the head is flushed (writeRootFile: file + directory) before the only other copy goes
 	writeRootFile(join(dir, CHAIN_HEAD), `${JSON.stringify(head)}\n`, 0o444);
+	io.window?.('head');
 	unlinkSync(sealing);
 	io.say(`[audit-rotate] sealed ${name} (${header.lines} lines, sha256 ${head.sha256})`);
 	return head;
@@ -280,7 +356,15 @@ function recover(dir: string, io: ChainIo): void {
 	} else if (existsSync(next)) {
 		unlinkSync(next);
 	}
-	if (existsSync(sealing)) sealPending(dir, io);
+	if (!existsSync(sealing)) return;
+	// sealed, head written, crashed before the unlink: the head already covers it — never twice
+	const head = readHead(dir);
+	if (head?.content_sha256 !== undefined && head.content_sha256 === sha256(readFileSync(sealing))) {
+		unlinkSync(sealing);
+		io.say(`[audit-rotate] ${SEALING_NAME} was already sealed as ${head.name}: removed`);
+		return;
+	}
+	sealPending(dir, io);
 }
 
 /** One timer run: finish a crashed rotation, rotate when due, prune when declared. */
@@ -291,6 +375,8 @@ export function rotateAudit(
 ): Head | null {
 	recover(dir, io);
 	const live = join(dir, AUDIT_FILE_NAME);
+	// every run: +a on the live file, whatever an earlier run left (idempotent)
+	if (existsSync(live)) io.attr.appendOnly(live, true);
 	const why = rotationDue(live, io.now());
 	let sealed: Head | null = null;
 	if (why !== null) {
@@ -361,7 +447,8 @@ function linkAt(
 			return { link: null, problem: `${name}: its header says seq ${header.seq}`, pruned: false };
 		if (JSON.stringify(header.prev) !== JSON.stringify(expectedPrev)) {
 			return {
-				link: null,
+				// the break is reported HERE; the walk goes on from what is on disk (no cascade)
+				link: { name, sha256: sha256(bytes) },
 				problem: `${name}: its header names the previous segment ${JSON.stringify(header.prev)}, the chain has ${JSON.stringify(expectedPrev)}`,
 				pruned: false,
 			};

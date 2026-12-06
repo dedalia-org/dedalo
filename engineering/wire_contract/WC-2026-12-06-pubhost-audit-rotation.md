@@ -74,3 +74,62 @@ Mutants red:
 Not drilled here: chattr on a real ext4/xfs host as root, which needs the EL VM drill.
 `systemd_floors.ts` (new rows `OnCalendar` 197, `Persistent` 212) is an EL drill input, so the
 EL drill record must be re-run (`bun run test:pubhost:init:el -- --record`).
+
+## Addendum 2026-12-06 — review of becc9cc4c6 (S2 #1–#8, S3 #9–#18)
+
+Shape changes on the host:
+- **The fence is a lock, not a timer.** `src/audit_append.ts` `appendTrailLine`: every agent
+  append opens by path, takes a SHARED flock, re-checks that its descriptor still names the
+  path's inode (else reopens), writes and closes. The rotator takes an EXCLUSIVE flock on the
+  live file (bounded: 120 settles, then refuses) and, holding it, stamps the next file's START
+  line (#15), unsets +a, links aside, renames, sets +a. The seal reads the sealing file under an
+  exclusive lock again.
+- **`chain.head` gains `content_sha256`** (sha256 of the sealed content). Recovery: a leftover
+  `.sealing.jsonl` whose sha256 equals it is only unlinked (never sealed twice); any other is
+  sealed. Every root file write fsyncs its directory before the leftover goes (#14).
+- **Every run re-asserts `chattr +a`** on the live file, due or not.
+- **`verifyChain`** reports a prev-link break at the segment that has it and continues from that
+  segment's actual sha256 (no cascade into the next one). A missing segment still cascades.
+- **The rotate unit** gains `TimeoutStartSec=15min`, `RestrictAddressFamilies=AF_UNIX`,
+  `IPAddressDeny=any` (new floor rows `TimeoutStartSec` 1, `IPAddressDeny` 235). The examples
+  were re-rendered.
+- **`audit_rotate_main.ts`** exports `runRotation(argv, deps)` (uid, io, lock owner, out, err);
+  `main` is root's binding of it.
+- spec §9.3 names `auditAttrExec()` as a closed set.
+
+Gates:
+- `tests/audit_chain.test.ts` (26). These are SEAMS in another process, not timers:
+  - an append parked holding its shared lock across the swap is waited for and sealed;
+  - an append that opened before the swap and locks after it lands in the new file.
+- NO LINE LOST: the writer is under way before the rotation, and lines land on both sides.
+- Crash at each step (`locked`, `append-off`, `linked`, `renamed`, `swapped`, `segment`, `sealed`,
+  `head`): one segment, sealed once, +a re-asserted, idempotent third run.
+- A middle segment re-gzipped VALIDLY gives exactly the prev mismatch; a CRC break is pinned
+  separately.
+- `runRotation`: 2, 0, a held lock, tampered → 1 with BROKEN lines. Non-root `main` is
+  `test.if`.
+- `tests/init_run.test.ts`: the `rotated` pairing verdict plus its older-START control.
+- `tests/provision_selinux.test.ts`: a census proving every unit renderer under render/ is an EL
+  drill input.
+- `tests/spec_privileges.test.ts`: `auditAttrExec` keys and its one user.
+
+Mutants red:
+- swap unlocked; swap+seal unlocked;
+- append unlocked; no inode re-check;
+- no idempotent seal;
+- no +a re-assert; no +a after the rename;
+- prev cascade; prev unchecked;
+- init without `rotated` (the pairing gate);
+- census entry dropped.
+
+EL: `EL_DRILL_INPUTS` gains `src/audit_chain.ts`, `src/audit_rotate_main.ts` and
+`render/audit_rotate.ts`. The new required EL leg `audit-rotate`:
+- fills the trail past 64 MiB;
+- starts the service with systemd and expects `Result=success`;
+- checks that the segment is root 0400 with lsattr `i` and that root's append is refused;
+- checks that the new live file is the agent's 0600 with lsattr `a`, that truncation is refused,
+  and that it starts with the START line;
+- runs the root verify and expects intact.
+
+AVCs fall to `no-avc`, which runs after it. The EL record is red until the beta-checkpoint
+re-record.

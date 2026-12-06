@@ -46,9 +46,20 @@ export function parseArgs(argv: readonly string[]): Args {
 	return { verb, dir, deleteAfterMonths: months };
 }
 
-function withLock<T>(dir: string, fn: () => T): T {
+/** What the entry runs with: root's own in main(), a drill's in the gates. */
+export interface RotationDeps {
+	/** The caller's uid: anything but root is refused. */
+	readonly uid: number | undefined;
+	readonly io: ChainIo;
+	/** The lock file's owner when it is created (root's in main()). */
+	readonly lockOwner: { readonly uid: number; readonly gid: number };
+	out(line: string): void;
+	err(line: string): void;
+}
+
+function withLock<T>(dir: string, owner: RotationDeps['lockOwner'], fn: () => T): T {
 	const io = flockIo();
-	const fd = io.openLockFile(join(dir, ROTATE_LOCK), { uid: 0, gid: 0, mode: 0o600, create: true });
+	const fd = io.openLockFile(join(dir, ROTATE_LOCK), { ...owner, mode: 0o600, create: true });
 	try {
 		if (!io.tryFlock(fd, 'ex'))
 			throw new Error(`audit rotate: ${join(dir, ROTATE_LOCK)} is held — another rotation runs`);
@@ -58,20 +69,31 @@ function withLock<T>(dir: string, fn: () => T): T {
 	}
 }
 
-export function main(argv: readonly string[]): number {
-	if (process.getuid?.() !== 0) {
-		console.error('audit_rotate_main.ts: root only (the trail and its segments are root-sealed)');
+/** The entry: 2 refused (not root), 1 the chain does not verify, 0 rotated (when due) and intact. */
+export function runRotation(argv: readonly string[], deps: RotationDeps): number {
+	if (deps.uid !== 0) {
+		deps.err('audit_rotate_main.ts: root only (the trail and its segments are root-sealed)');
 		return 2;
 	}
 	const args = parseArgs(argv);
 	if (args.verb === 'rotate')
-		withLock(args.dir, () => rotateAudit(args.dir, ROOT_IO, args.deleteAfterMonths));
+		withLock(args.dir, deps.lockOwner, () => rotateAudit(args.dir, deps.io, args.deleteAfterMonths));
 	const verdict = verifyChain(args.dir);
-	console.log(
+	deps.out(
 		`[audit-rotate] chain: ${verdict.segments} segment(s), ${verdict.pruned} pruned by declared retention — ${verdict.ok ? 'intact' : 'BROKEN'}`,
 	);
-	for (const problem of verdict.problems) console.error(`[audit-rotate] BROKEN: ${problem}`);
+	for (const problem of verdict.problems) deps.err(`[audit-rotate] BROKEN: ${problem}`);
 	return verdict.ok ? 0 : 1;
+}
+
+export function main(argv: readonly string[]): number {
+	return runRotation(argv, {
+		uid: process.getuid?.(),
+		io: ROOT_IO,
+		lockOwner: { uid: 0, gid: 0 },
+		out: (line) => console.log(line),
+		err: (line) => console.error(line),
+	});
 }
 
 if (import.meta.main) process.exit(main(process.argv.slice(2)));
