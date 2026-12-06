@@ -41,6 +41,19 @@ export async function currentCounterFloor(tableName: string, sectionTipo: string
 	return Number(rows[0]?.value ?? 0);
 }
 
+declare const LARGE_RAISE_CONFIRMATION: unique symbol;
+
+/**
+ * A large-raise confirmation JUDGED against the principal — a BRANDED boolean
+ * (review fold 0d3bbc764a S2: provenance is a type, not a spelling). Its ONLY
+ * producer is `largeRaiseConfirmed()` (src/core/tools/large_raise_confirm.ts, the
+ * one cast — census: explicit_id_headroom_census_tripwire); a raw `true`, a request
+ * option or `judge() || raw` (which widens to boolean) does not type-check where a
+ * confirmation is carried. Declared HERE, the door's contract, so db/ never imports
+ * tools/.
+ */
+export type LargeRaiseConfirmation = boolean & { readonly [LARGE_RAISE_CONFIRMATION]: true };
+
 /**
  * Refuse a USER-SUPPLIED explicit id that would raise the section's counter by
  * more than {@link EXPLICIT_ID_MAX_GAP} (`request.invalid_data`, the current
@@ -52,7 +65,7 @@ export async function assertExplicitIdHeadroom(
 	tableName: string,
 	sectionTipo: string,
 	sectionId: number,
-	options: { door: string; confirmedLargeRaise?: boolean },
+	options: { door: string; confirmedLargeRaise?: LargeRaiseConfirmation | undefined },
 ): Promise<void> {
 	if (options.confirmedLargeRaise === true) return;
 	const current = await currentCounterFloor(tableName, sectionTipo);

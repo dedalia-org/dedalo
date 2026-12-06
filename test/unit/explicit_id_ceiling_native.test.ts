@@ -31,11 +31,13 @@ import {
 import { insertMatrixRecordWithExplicitId } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import {
 	dropSituation,
 	ensureSituation,
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
+import { largeRaiseConfirmed } from '../../src/core/tools/large_raise_confirm.ts';
 
 const SECTION = 'zzeic1';
 const TABLE = 'matrix_test';
@@ -107,6 +109,8 @@ describe('explicit ids and the record counter (RCX-079)', () => {
 		const current = await currentCounterFloor(TABLE, SECTION);
 		expect(current).toBeGreaterThan(0);
 		const door = 'gate.explicit_id';
+		// a global admin's confirmation, through the judge (the brand's one producer)
+		const confirmed = largeRaiseConfirmed(await resolvePrincipal(-1), true);
 		expect(
 			await refusal(() =>
 				assertExplicitIdHeadroom(TABLE, SECTION, current + EXPLICIT_ID_MAX_GAP + 1, { door }),
@@ -121,7 +125,7 @@ describe('explicit ids and the record counter (RCX-079)', () => {
 			await refusal(() =>
 				assertExplicitIdHeadroom(TABLE, SECTION, current + EXPLICIT_ID_MAX_GAP + 1, {
 					door,
-					confirmedLargeRaise: true,
+					confirmedLargeRaise: confirmed,
 				}),
 			),
 		).toBeNull();

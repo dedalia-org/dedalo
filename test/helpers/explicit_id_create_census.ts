@@ -14,17 +14,18 @@
  * headroom BEFORE the call and the `door:` strings it asks under. A string or comment is
  * no call (both are blanked first).
  *
- * The second census is the CONFIRMATION's provenance: every value written under a
- * `confirmedLargeRaise:` / `largeRaiseConfirmed:` key must come from the judge
- * (`largeRaiseConfirmed(principal, requested)` — a global admin's `true` only), never
- * from a raw request option. See {@link confirmationWritesIn}.
+ * The CONFIRMATION's provenance is a TYPE (review fold 0d3bbc764a S2): the confirmation
+ * is the branded `LargeRaiseConfirmation` (db/explicit_id_guard.ts) whose only producer
+ * is the judge `largeRaiseConfirmed()`; tsc refuses a raw value. What stays lexical here
+ * is the brand's integrity — {@link brandCastsIn}: no cast to the brand, no alias of it,
+ * no cast written under a confirmation key, outside its one producer.
  *
  * The corpus is the shared write-path lister (`write_path_corpus.ts`: src/ + tools/ +
  * scripts/, test files excluded).
  */
 
 import { readFileSync } from 'node:fs';
-import { dirname, join, normalize } from 'node:path';
+import { join } from 'node:path';
 import { REPO_ROOT, writePathSourceFiles } from './write_path_corpus.ts';
 
 /** The primitives, and the argument index of the id (null: the primitive IS explicit-id). */
@@ -145,31 +146,33 @@ function calledNames(code: string): Map<string, string> {
 }
 
 /**
- * Whether a gate ASSERTS the refusal of `door`: the string `<door>: section_id` sits in an
- * argument of an `expect(…)` call or of a matcher chained on it (`.toContain(…)`,
- * `.rejects.toThrow(…)`), comments blanked — a comment or a bare string naming it is no
- * assertion (review 33e3a9097d S3 #5).
+ * Whether a gate ASSERTS the refusal of `door`: the string `<door>: section_id` is an
+ * argument of a MATCHER chained on `expect(…)` (`.toContain(…)`, `.rejects.toThrow(…)`),
+ * in a chain with no `.not`, comments blanked. A comment, a bare string, a negated
+ * matcher or `expect`'s own failure-message argument is no assertion (reviews 33e3a9097d
+ * S3 #5, 0d3bbc764a S3 #3/#5/#7).
  */
 export function doorAssertedIn(gateSource: string, door: string): boolean {
 	const code = blankNonCode(gateSource, true);
 	const needle = `${door}: section_id`;
 	for (const match of code.matchAll(/\bexpect\s*\(/g)) {
-		let span = callSpan(code, (match.index ?? 0) + match[0].length - 1);
-		let text = span.args.join(',');
+		let at = callSpan(code, (match.index ?? 0) + match[0].length - 1).close + 1;
+		let matched = '';
+		let negated = false;
 		// the matcher chain: `.ident` repeated, each optionally called
-		let at = span.close + 1;
 		for (
 			let link = /^\s*\.\s*(\w+)\s*/.exec(code.slice(at));
 			link;
 			link = /^\s*\.\s*(\w+)\s*/.exec(code.slice(at))
 		) {
 			at += link[0].length;
+			if (link[1] === 'not') negated = true;
 			if (code[at] !== '(') continue;
-			span = callSpan(code, at);
-			text += span.args.join(',');
+			const span = callSpan(code, at);
+			matched += span.args.join(',');
 			at = span.close + 1;
 		}
-		if (text.includes(needle)) return true;
+		if (!negated && matched.includes(needle)) return true;
 	}
 	return false;
 }
@@ -228,62 +231,20 @@ export function explicitIdCreateSites(): ExplicitIdSite[] {
 	);
 }
 
-// ── THE CONFIRMATION'S PROVENANCE ────────────────────────────────────────────────
+// ── THE BRAND'S INTEGRITY ─────────────────────────────────────────────────────────
 
-export interface ConfirmationWrite {
-	/** `relative/file.ts#declaration` */
-	caller: string;
-	/** The value expression written under the key, whitespace-collapsed. */
-	value: string;
-	/** null: the value comes from the judge; else why it does not. */
-	refusal: string | null;
-}
+/** The brand's one producer — the only file allowed to cast to it. */
+export const BRAND_PRODUCER = 'src/core/tools/large_raise_confirm.ts';
+/** The brand's declaration (the door's contract). */
+export const BRAND_DECLARATION = 'src/core/db/explicit_id_guard.ts';
 
 const CONFIRMATION_KEY = /\b(?:confirmedLargeRaise|largeRaiseConfirmed)\s*:(?!:)/g;
-const JUDGE_CALL = /^largeRaiseConfirmed\s*\(/;
-const JUDGE_MODULE = 'src/core/tools/large_raise_confirm.ts';
-/** A read of a judged field (`x.largeRaiseConfirmed`, `=== true` allowed); group 1 = the receiver. */
-const JUDGED_FIELD = /^([\w.?]+?)\??\.largeRaiseConfirmed(?:\s*===\s*true)?$/;
-
-/**
- * The ONLY judged-field reads the census accepts (review 33e3a9097d S2):
- * `file#declaration:receiver` → the confirmation write that STAMPS that field (itself a
- * census write, judged — the gate checks it). Any other receiver (`ctx.options.x`,
- * `body.x`, a raw request) is refused: a field is judged because one named site stamps
- * it with the judge's output, never because of its name.
- */
-export const JUDGED_FIELD_READS: Readonly<Record<string, string>> = {
-	// CsvExecuteRequest.largeRaiseConfirmed — stamped by the csv tool's importFiles
-	// (`largeRaiseConfirmed: largeRaiseConfirmed(ctx.principal, …)`)
-	'src/core/tools/import_csv_execute.ts#executeCsvImport:request':
-		'tools/tool_import_dedalo_csv/server/index.ts#importFiles',
-	// AddressedRecord.address.largeRaiseConfirmed — stamped by withRaiseConfirmation, fed
-	// by `largeRaiseConfirmed(principal, options.confirmLargeRaise)`
-	'src/core/tools/import_execute.ts#addressedTarget:address':
-		'src/core/tools/import_execute.ts#withRaiseConfirmation',
-};
-
-/** The judge as a file sees it: imported from its module, no local declaration shadowing it. */
-function judgeImportedIn(file: string, source: string, code: string): boolean {
-	if (/(?:\bfunction\*?|\b(?:const|let|var|class))\s+largeRaiseConfirmed\b/.test(code))
-		return false;
-	for (const imp of code.matchAll(/\bimport\s*(?:type\s*)?\{([^}]*)\}\s*from\s*(['"])/g)) {
-		const names = (imp[1] as string).split(',').map((name) => name.trim());
-		if (!names.includes('largeRaiseConfirmed')) continue;
-		const pathStart = (imp.index ?? 0) + imp[0].length;
-		const path = source.slice(pathStart, source.indexOf(imp[2] as string, pathStart));
-		if (normalize(join(dirname(file), path)) === JUDGE_MODULE) return true;
-	}
-	return false;
-}
-
-interface JudgeScope {
-	file: string;
-	code: string;
-	judgeImported: boolean;
-}
-const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
-const MAX_HOPS = 4;
+const BRAND_LAUNDERING: readonly [RegExp, string][] = [
+	[/\bas\s+LargeRaiseConfirmation\b/g, 'a cast to the brand'],
+	[/<\s*LargeRaiseConfirmation\s*>/g, 'an angle-bracket cast to the brand'],
+	[/\btype\s+\w+\s*(?:<[^>]*>)?\s*=[^;]*\bLargeRaiseConfirmation\b/g, 'an alias of the brand'],
+	[/\bReturnType\s*<\s*typeof\s+largeRaiseConfirmed\b/g, "an alias of the judge's return type"],
+];
 
 /** The expression starting at `from`, up to the first top-level `,` `;` `}` `)` `]`. */
 function expressionAt(code: string, from: number): string {
@@ -299,78 +260,30 @@ function expressionAt(code: string, from: number): string {
 	return code.slice(from).trim();
 }
 
-/** The parameter names of the top-level function declared at `start`. */
-function parametersOf(code: string, start: number): string[] {
-	const open = code.indexOf('(', start);
-	if (open === -1) return [];
-	return callSpan(code, open).args.map((param) => (param.match(/^[\w$]+/) ?? [''])[0]);
-}
-
 /**
- * Judge a value expression: from the judge (a `largeRaiseConfirmed(` call or a read of a
- * judged field), or a PARAMETER of its enclosing declaration whose every call in the same
- * file passes a judged value at that position (recursively, at most MAX_HOPS).
+ * Every way one source text could MINT the brand without the judge: a cast to it, an
+ * alias of it (a cast through the alias would not name it), a cast written as the value
+ * under a confirmation key (`confirmedLargeRaise: raw as never`). `<file>: <what>` each.
+ * The producer's one cast is the only one allowed; the declaration may name the type.
  */
-function judgeValue(scope: JudgeScope, value: string, at: number, hops: number): string | null {
-	const { code } = scope;
-	const declaration = enclosingDeclaration(code, at);
-	if (JUDGE_CALL.test(value)) {
-		if (!scope.judgeImported)
-			return `largeRaiseConfirmed is not the judge imported from ${JUDGE_MODULE}`;
-		if (parametersOf(code, declaration.start).includes('largeRaiseConfirmed')) {
-			return `largeRaiseConfirmed is shadowed by a parameter of ${declaration.name}`;
-		}
-		return null;
-	}
-	const field = JUDGED_FIELD.exec(value);
-	if (field) {
-		const read = `${scope.file}#${declaration.name}:${field[1]}`;
-		return read in JUDGED_FIELD_READS ? null : `${read} is not a stamped judged field`;
-	}
-	if (!IDENTIFIER.test(value)) return `not the judge's output: ${value}`;
-	if (hops >= MAX_HOPS) return `parameter chain longer than ${MAX_HOPS}: ${value}`;
-	const index = parametersOf(code, declaration.start).indexOf(value);
-	if (index === -1) return `${value} is not a parameter of ${declaration.name}`;
-	// an exported declaration has callers in other files this census does not judge
-	if (/^export\b/.test(code.slice(declaration.start))) {
-		return `${declaration.name}(${value}) is exported: its callers in other files are not judged`;
-	}
-	// its calls: every `name(` that is not its own `function name(` declaration
-	const calls = [...code.matchAll(new RegExp(`\\b${declaration.name}\\s*\\(`, 'g'))].filter(
-		(call) => !/function\*?\s+$/.test(code.slice(Math.max(0, (call.index ?? 0) - 12), call.index)),
-	);
-	if (calls.length === 0) return `${declaration.name}(${value}) has no call in its file`;
-	for (const call of calls) {
-		const span = callSpan(code, (call.index ?? 0) + call[0].length - 1);
-		const passed = span.args[index];
-		if (passed === undefined) return `${declaration.name} called without ${value}`;
-		const verdict = judgeValue(scope, passed.replace(/\s+/g, ' '), call.index ?? 0, hops + 1);
-		if (verdict !== null) return `${declaration.name}(${value}) ← ${verdict}`;
-	}
-	return null;
-}
-
-/** Every value written under a confirmation key in one source text (type annotations skipped). */
-export function confirmationWritesIn(file: string, source: string): ConfirmationWrite[] {
+export function brandCastsIn(file: string, source: string): string[] {
 	const code = blankNonCode(source);
-	const scope: JudgeScope = { file, code, judgeImported: judgeImportedIn(file, source, code) };
-	const writes: ConfirmationWrite[] = [];
-	for (const key of code.matchAll(CONFIRMATION_KEY)) {
-		const at = key.index ?? 0;
-		const value = expressionAt(code, at + key[0].length).replace(/\s+/g, ' ');
-		if (value === 'boolean' || value === '') continue; // a type annotation, not a write
-		writes.push({
-			caller: `${file}#${enclosingDeclaration(code, at).name}`,
-			value,
-			refusal: judgeValue(scope, value, at, 0),
-		});
+	const found: string[] = [];
+	for (const [pattern, what] of BRAND_LAUNDERING) {
+		if (file === BRAND_DECLARATION && what === 'an alias of the brand') continue;
+		for (const _ of code.matchAll(pattern)) found.push(`${file}: ${what}`);
 	}
-	return writes;
+	for (const key of code.matchAll(CONFIRMATION_KEY)) {
+		const value = expressionAt(code, (key.index ?? 0) + key[0].length);
+		if (/\bas\b|<\s*\w+\s*>\s*\w/.test(value))
+			found.push(`${file}: a cast under a confirmation key`);
+	}
+	return found;
 }
 
-/** Every confirmation write of the engine. */
-export function confirmationWrites(): ConfirmationWrite[] {
+/** Every brand-minting site of the engine (the producer's one cast included). */
+export function brandCasts(): string[] {
 	return explicitIdCorpus().flatMap((path) =>
-		confirmationWritesIn(path, readFileSync(join(REPO_ROOT, path), 'utf8')),
+		brandCastsIn(path, readFileSync(join(REPO_ROOT, path), 'utf8')),
 	);
 }

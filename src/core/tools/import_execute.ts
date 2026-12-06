@@ -66,7 +66,7 @@
 import { getImportAppendPolicy, isDerivedModel } from '../components/registry.ts';
 import { BULK_PROCESS_TIPOS } from '../concepts/section.ts';
 import { INT4_MAX } from '../concepts/section_id.ts';
-import { assertExplicitIdHeadroom } from '../db/explicit_id_guard.ts';
+import { assertExplicitIdHeadroom, type LargeRaiseConfirmation } from '../db/explicit_id_guard.ts';
 import { readExistingSectionIds } from '../db/matrix.ts';
 import { acquireValueClaimLock, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
@@ -151,7 +151,7 @@ export interface RecordAddress {
 	 * importMappedRecords ONLY, from its `confirmLargeRaise` option judged against
 	 * the principal (large_raise_confirm.ts) — a door's own value is overwritten.
 	 */
-	largeRaiseConfirmed?: boolean;
+	largeRaiseConfirmed?: LargeRaiseConfirmation;
 	/**
 	 * Asked INSIDE the record's transaction when a record ALREADY LIVES at the
 	 * address (this write did not bear it), before any field is written — and
@@ -490,7 +490,7 @@ function refusedRecord(
 /** Every address stamped with the run's judged confirmation (a door's own value never counts). */
 function withRaiseConfirmation(
 	records: readonly MappedRecord[],
-	confirmed: boolean,
+	confirmed: LargeRaiseConfirmation,
 ): readonly MappedRecord[] {
 	return records.map((record) =>
 		record.address === undefined
@@ -533,7 +533,7 @@ async function addressedTarget(
 			sectionId,
 			principal,
 			bulkProcessId,
-			address.largeRaiseConfirmed === true,
+			address.largeRaiseConfirmed,
 		))
 	) {
 		return { sectionId, matchedId: null };
@@ -615,7 +615,7 @@ async function createAtAddress(
 	sectionId: number,
 	principal: Principal,
 	bulkProcessId: number,
-	largeRaiseConfirmed: boolean,
+	largeRaiseConfirmed: LargeRaiseConfirmation | undefined,
 ): Promise<boolean> {
 	await authorizeCreate(principal, sectionTipo);
 	// RCX-079: the address is USER INPUT (a call-number) — it may not raise the

@@ -31,16 +31,17 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import {
-	confirmationWrites,
-	confirmationWritesIn,
+	BRAND_PRODUCER,
+	brandCasts,
+	brandCastsIn,
 	doorAssertedIn,
 	explicitIdCorpus,
 	explicitIdCreateSites,
 	explicitIdSitesIn,
-	JUDGED_FIELD_READS,
 } from '../helpers/explicit_id_create_census.ts';
 import { WRITE_PATH_CORPUS_FLOOR } from '../helpers/write_path_corpus.ts';
 
@@ -189,28 +190,6 @@ describe('explicit-id create census (RCX-079)', () => {
 		}
 	});
 
-	test("every large-raise confirmation written is the JUDGE's (never a raw option)", () => {
-		const writes = confirmationWrites();
-		// the three doors' confirmations are found (anti-vacuity)
-		expect(writes.length).toBeGreaterThanOrEqual(5);
-		expect(writes.filter((write) => write.refusal !== null)).toEqual([]);
-	});
-
-	test('every accepted judged-field read names its stamping site, itself a judged write', () => {
-		const judged = new Set(
-			confirmationWrites()
-				.filter((write) => write.refusal === null)
-				.map((write) => write.caller),
-		);
-		expect(Object.keys(JUDGED_FIELD_READS).length).toBeGreaterThanOrEqual(2);
-		for (const [read, stampedBy] of Object.entries(JUDGED_FIELD_READS)) {
-			expect(
-				judged.has(stampedBy),
-				`${read}: stamping site ${stampedBy} is not a judged write`,
-			).toBe(true);
-		}
-	});
-
 	test('every engine row states its reason', () => {
 		for (const row of Object.values(CENSUS)) {
 			if (row.kind === 'engine') expect(row.reason.length).toBeGreaterThan(20);
@@ -273,123 +252,6 @@ export async function counterAllocated() {
 		]);
 	});
 
-	test('planted control: a raw option as the confirmation is refused; the judge, a stamped field and a fed parameter pass', () => {
-		const FILE = 'src/core/tools/import_execute.ts';
-		const planted = `
-import { largeRaiseConfirmed } from './large_raise_confirm.ts';
-export async function raw(options: Record<string, unknown>) {
-	await assertExplicitIdHeadroom(t, s, id, {
-		door: 'x',
-		confirmedLargeRaise: options.confirm_large_raise === true,
-	});
-}
-export async function judged(principal: Principal, options: Record<string, unknown>) {
-	await assertExplicitIdHeadroom(t, s, id, {
-		door: 'x',
-		confirmedLargeRaise: largeRaiseConfirmed(principal, options.confirm_large_raise),
-	});
-}
-function fed(id: number, largeRaiseConfirmed: boolean) {
-	return assertExplicitIdHeadroom(t, s, id, { door: 'x', confirmedLargeRaise: largeRaiseConfirmed });
-}
-async function addressedTarget(address: Address) {
-	return fed(1, address.largeRaiseConfirmed === true);
-}
-function viaOptions(ctx: ToolActionContext) {
-	return { confirmedLargeRaise: ctx.options.largeRaiseConfirmed };
-}
-function viaBody(body: Body) {
-	return { confirmedLargeRaise: body.largeRaiseConfirmed === true };
-}
-function viaRawRequest(request: { largeRaiseConfirmed?: boolean }) {
-	return { confirmedLargeRaise: request.largeRaiseConfirmed === true };
-}
-function shadowedByParameter(largeRaiseConfirmed) {
-	return { confirmedLargeRaise: largeRaiseConfirmed(p, true) };
-}
-function stamped(records: Rec[], confirmed: boolean) {
-	return records.map((r) => ({ ...r, largeRaiseConfirmed: confirmed }));
-}
-function feedsRaw(records: Rec[], options: Record<string, unknown>) {
-	return stamped(records, options.confirm_large_raise === true);
-}
-interface Typed { largeRaiseConfirmed: boolean; confirmedLargeRaise?: boolean }
-`;
-		const verdicts = confirmationWritesIn(FILE, planted).map((write) => [
-			write.caller.split('#')[1],
-			write.refusal === null,
-		]);
-		expect(verdicts).toEqual([
-			['raw', false],
-			['judged', true],
-			['fed', true], // fed only by addressedTarget's STAMPED `address` field
-			['viaOptions', false],
-			['viaBody', false],
-			['viaRawRequest', false], // `request` is a stamped receiver only in executeCsvImport
-			['shadowedByParameter', false],
-			['stamped', false],
-		]);
-	});
-
-	test('planted control: a judge call is the judge only when IMPORTED from its module and not shadowed', () => {
-		const call = `
-export function write(principal: Principal, options: Options) {
-	return { confirmedLargeRaise: largeRaiseConfirmed(principal, options.confirm) };
-}`;
-		const verdict = (file: string, head: string) =>
-			confirmationWritesIn(file, head + call).map((write) => write.refusal === null);
-		const imported = "import { largeRaiseConfirmed } from './large_raise_confirm.ts';";
-		expect(verdict('src/core/tools/x.ts', imported)).toEqual([true]);
-		expect(
-			verdict(
-				'tools/t/server/index.ts',
-				"import { largeRaiseConfirmed } from '../../../src/core/tools/large_raise_confirm.ts';",
-			),
-		).toEqual([true]);
-		// not imported / imported from another module / shadowed by a local declaration
-		expect(verdict('src/core/tools/x.ts', '')).toEqual([false]);
-		expect(
-			verdict('src/core/tools/x.ts', "import { largeRaiseConfirmed } from './my_judge.ts';"),
-		).toEqual([false]);
-		expect(
-			verdict(
-				'src/core/tools/x.ts',
-				`${imported}\nfunction largeRaiseConfirmed() { return true; }`,
-			),
-		).toEqual([false]);
-		expect(
-			verdict('src/core/tools/x.ts', `${imported}\nconst largeRaiseConfirmed = () => true;`),
-		).toEqual([false]);
-	});
-
-	test('planted control (two files): an EXPORTED fed parameter is refused — its other-file callers go unjudged', () => {
-		const door = `
-export function fedExported(id: number, confirmed: boolean) {
-	return assertExplicitIdHeadroom(t, s, id, { door: 'x', confirmedLargeRaise: confirmed });
-}
-function judgedHere(principal: Principal) {
-	return fedExported(1, largeRaiseConfirmed(principal, true));
-}`;
-		// the other file feeds it a raw option — a call this per-file census cannot see
-		const caller = `
-import { fedExported } from './door.ts';
-export function rawCaller(body: Body) {
-	return fedExported(1, body.confirm_large_raise === true);
-}`;
-		const head = "import { largeRaiseConfirmed } from './large_raise_confirm.ts';";
-		const writes = confirmationWritesIn('src/core/tools/door.ts', head + door);
-		expect(writes.map((write) => write.refusal)).toEqual([
-			'fedExported(confirmed) is exported: its callers in other files are not judged',
-		]);
-		expect(confirmationWritesIn('src/core/tools/caller.ts', caller)).toEqual([]);
-		// the same declaration NOT exported, its only caller in-file judged: passes
-		const local = confirmationWritesIn(
-			'src/core/tools/door.ts',
-			head + door.replace('export function', 'function'),
-		);
-		expect(local.map((write) => write.refusal)).toEqual([null]);
-	});
-
 	test('planted control: the door is ASSERTED only inside an expect chain, never in a comment or bare string', () => {
 		const door = 'import_csv.create';
 		expect(doorAssertedIn(`expect(report.msg).toContain('${door}: section_id');`, door)).toBe(true);
@@ -404,5 +266,69 @@ export function rawCaller(body: Body) {
 			false,
 		);
 		expect(doorAssertedIn(`expect(x).toContain('${door}');`, door)).toBe(false);
+		// negated, or only expect's own failure message: no assertion of the refusal
+		expect(doorAssertedIn(`expect(msg).not.toContain('${door}: section_id');`, door)).toBe(false);
+		expect(
+			doorAssertedIn(`await expect(run()).rejects.not.toThrow('${door}: section_id');`, door),
+		).toBe(false);
+		expect(doorAssertedIn(`expect(ok, '${door}: section_id').toBe(true);`, door)).toBe(false);
 	});
+
+	/**
+	 * THE CONFIRMATION'S PROVENANCE IS A TYPE (review fold 0d3bbc764a S2): the branded
+	 * `LargeRaiseConfirmation` has ONE producer, the judge. tsc refuses a raw value where
+	 * a confirmation is carried (planted: test/helpers/large_raise_confirmation_planted.ts,
+	 * typechecked here alone and in the whole-tree `tsc --noEmit`); what stays lexical is
+	 * that nothing else mints the brand.
+	 */
+	test("the brand is minted only by its producer: one cast, in the judge's file", () => {
+		expect(brandCasts()).toEqual([`${BRAND_PRODUCER}: a cast to the brand`]);
+	});
+
+	test('planted control: a cast, an alias or a cast under a confirmation key mints the brand', () => {
+		const planted = [
+			'const a = raw as LargeRaiseConfirmation;',
+			'const b = <LargeRaiseConfirmation>raw;',
+			'type Confirmed = LargeRaiseConfirmation;',
+			'type Judged = ReturnType<typeof largeRaiseConfirmed>;',
+			"await assertExplicitIdHeadroom(t, s, id, { door: 'x', confirmedLargeRaise: body.x as never });",
+			'const address = { sectionId: 1, largeRaiseConfirmed: raw as unknown as Confirmed };',
+			'// raw as LargeRaiseConfirmation in a comment mints nothing',
+			"const text = 'as LargeRaiseConfirmation';",
+			'const judged = { confirmedLargeRaise: largeRaiseConfirmed(principal, options.confirm) };',
+		].join('\n');
+		expect(brandCastsIn('src/core/tools/x.ts', planted)).toEqual([
+			'src/core/tools/x.ts: a cast to the brand',
+			'src/core/tools/x.ts: an angle-bracket cast to the brand',
+			'src/core/tools/x.ts: an alias of the brand',
+			"src/core/tools/x.ts: an alias of the judge's return type",
+			'src/core/tools/x.ts: a cast under a confirmation key',
+			'src/core/tools/x.ts: a cast under a confirmation key',
+		]);
+	});
+
+	test('the planted raw confirmations do not type-check; the judge and an absent one do', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'brand-tsc-'));
+		try {
+			const config = join(dir, 'tsconfig.json');
+			writeFileSync(
+				config,
+				JSON.stringify({
+					extends: join(ROOT, 'tsconfig.json'),
+					// `types: ["bun"]` resolves against the CONFIG's directory: point it home
+					compilerOptions: { typeRoots: [join(ROOT, 'node_modules/@types')] },
+					include: [],
+					files: [join(ROOT, 'test/helpers/large_raise_confirmation_planted.ts')],
+				}),
+			);
+			// every @ts-expect-error must be consumed (an unused one is TS2578) and every
+			// control must type-check: exit 0, no diagnostic
+			const tsc = Bun.spawnSync(['bunx', 'tsc', '--noEmit', '-p', config], { cwd: ROOT });
+			const out = `${tsc.stdout.toString()}${tsc.stderr.toString()}`;
+			expect(out, out).not.toContain('error TS');
+			expect(tsc.exitCode, out).toBe(0);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}, 120_000);
 });

@@ -30,7 +30,7 @@
 import { getImportAppendPolicy, isDerivedModel } from '../components/registry.ts';
 import { AUDIT_TIPOS } from '../concepts/section.ts';
 import { DATAFRAME_RELATION_TYPE } from '../concepts/subdatum.ts';
-import { assertExplicitIdHeadroom } from '../db/explicit_id_guard.ts';
+import { assertExplicitIdHeadroom, type LargeRaiseConfirmation } from '../db/explicit_id_guard.ts';
 import { type MatrixJsonbColumn, readExistingSectionIds } from '../db/matrix.ts';
 import {
 	absorbComponentItemIds,
@@ -131,7 +131,7 @@ export interface CsvExecuteRequest {
 	 * The request confirmed a large counter raise (large_raise_confirm.ts) — already
 	 * judged against the principal by the door; false/absent = the gap refuses.
 	 */
-	largeRaiseConfirmed?: boolean;
+	largeRaiseConfirmed?: LargeRaiseConfirmation;
 	/** File-level errors accumulated before the plan (unmapped columns, …). */
 	errors: string[];
 	/** Read-time notices (an encoding conversion) — carried through, never merged
@@ -1593,7 +1593,7 @@ export async function executeCsvImport(request: CsvExecuteRequest): Promise<Impo
 					// counter past the headroom (explicit_id_guard.ts, W5's door).
 					await assertExplicitIdHeadroom(table, sectionTipo, sectionId, {
 						door: 'import_csv.create',
-						confirmedLargeRaise: request.largeRaiseConfirmed === true,
+						confirmedLargeRaise: request.largeRaiseConfirmed,
 					});
 					// conflictTolerant: a concurrent writer may have taken the id since the
 					// existence snapshot; the insert is then a no-op. bulkProcessId: a REAL

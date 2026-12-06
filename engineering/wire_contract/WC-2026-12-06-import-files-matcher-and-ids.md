@@ -114,3 +114,27 @@ No wire change (gate tightening only).
 - Mutants red ×7 (allow-list ignored, import / local-shadow / parameter-shadow / export checks
   dropped, door matched anywhere, stamping site unchecked). TRIPWIRES.md row's honest limit
   corrected.
+
+## Addendum 2026-12-06 — review fold 0d3bbc764a S2 (+ S3 #2–#11)
+
+No wire change. The request option `confirm_large_raise` and its judgement are unchanged.
+
+- **The confirmation's provenance is a TYPE.** `LargeRaiseConfirmation` is a branded boolean,
+  declared in `src/core/db/explicit_id_guard.ts` (the door's contract, so db/ never imports
+  tools/). It is carried by `assertExplicitIdHeadroom`'s `confirmedLargeRaise`,
+  `RecordAddress.largeRaiseConfirmed` and `CsvExecuteRequest.largeRaiseConfirmed`. Its only
+  producer is `largeRaiseConfirmed()`, which holds the one cast. A raw `true`, a request option,
+  `judge() || raw` and `judge() ? true : raw` do not type-check. `address.largeRaiseConfirmed`
+  and `request.largeRaiseConfirmed` are now passed as they are (no `=== true` re-derivation).
+- **The lexical provenance census is retired** (S2 and S3 #2/#4/#6/#8/#9/#10/#11). This drops
+  the judged-field allow-list, the judge-import and shadow checks, and the exported-parameter
+  refusal. The gate keeps the headroom-door census, and adds:
+  - **Brand integrity:** no cast to the brand, no alias of it, and no cast under a confirmation
+    key outside its producer. Exactly one cast exists.
+  - **Planted tsc control:** `test/helpers/large_raise_confirmation_planted.ts`, typechecked
+    alone by the gate and by the whole-tree `tsc`.
+- **Door assertion** (S3 #3/#5/#7): `<door>: section_id` must be a matcher argument of an
+  `expect` chain with no `.not`. `expect`'s own message argument does not count.
+- **Mutants red ×4:** brand removed, an extra cast in a door, `.not` ignored, message counted.
+- **Honest limit:** an `any` value reaching a carrier type-checks (biome `noExplicitAny` is only
+  a warning).

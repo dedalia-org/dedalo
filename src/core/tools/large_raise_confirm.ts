@@ -12,12 +12,20 @@
  * (enumerate mode). Gate: test/unit/import_explicit_id_headroom_native.test.ts.
  */
 
+import type { LargeRaiseConfirmation } from '../db/explicit_id_guard.ts';
 import type { Principal } from '../security/permissions.ts';
 
 /** The request option a door reads (`true` only; any other value is no confirmation). */
 export const CONFIRM_LARGE_RAISE_OPTION = 'confirm_large_raise';
 
-/** True when `requested` confirms the raise AND the principal may confirm it (a global admin). */
-export function largeRaiseConfirmed(principal: Principal, requested: unknown): boolean {
-	return requested === true && principal.isGlobalAdmin;
+/**
+ * True when `requested` confirms the raise AND the principal may confirm it (a global
+ * admin) — as the BRANDED {@link LargeRaiseConfirmation}: this is its only producer and
+ * the one cast to it in the engine (explicit_id_headroom_census_tripwire).
+ */
+export function largeRaiseConfirmed(
+	principal: Principal,
+	requested: unknown,
+): LargeRaiseConfirmation {
+	return (requested === true && principal.isGlobalAdmin) as LargeRaiseConfirmation;
 }
