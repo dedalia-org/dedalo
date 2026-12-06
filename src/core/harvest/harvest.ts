@@ -440,8 +440,9 @@ export async function harvestFetch(
 	request: HarvestRequest,
 	deps: HarvestDeps = {},
 ): Promise<HarvestResponse> {
+	// the RAW deps: `in` walks the prototype chain, which the snapshot does not carry
+	assertNoProfileSelector(request, deps);
 	const checked = checkedDeps(deps);
-	assertNoProfileSelector(request, checked);
 	return harvestWith(DEFAULT_PROFILE, request, checked);
 }
 

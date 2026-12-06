@@ -21,8 +21,10 @@
  * any route — a named or renamed import, a namespace, `export … from`, a barrel, a
  * literal `import()` or `require()`, a re-exported `const` — and a module that names this
  * file and loads something through a non-literal `import()` is refused too, since it
- * could be loading this (`ssrf_one_guard_tripwire`, the geo services section). Only
- * `call.ts` reads the scope, through `geoServiceSeams`, which sets nothing.
+ * could be loading this (`ssrf_one_guard_tripwire`, the geo services section). Two
+ * modules READ the scope, neither sets it: `call.ts` through `geoServiceSeams`, and the map
+ * tile relay (`src/core/api/map_tile.ts`, whose `relayDeps()` is exactly
+ * `return interactiveSeamDeps()` — pinned from its AST by harvest_transport_arming_native A7).
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';

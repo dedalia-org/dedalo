@@ -11,3 +11,5 @@ while the new test seam `DEDALO_TEST_HARVEST_TRANSPORT` is `true` (read from the
 environment only; the test suite sets it for every run). Without both, a request carrying a
 replacement is refused with an error before anything is sent, so no code path in a running
 installation can make the door connect somewhere it did not check.
+The door also refuses deps that are not a plain object (a field on a prototype, a hidden field),
+which it would otherwise have dropped without a word.

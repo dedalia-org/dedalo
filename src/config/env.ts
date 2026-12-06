@@ -150,6 +150,28 @@ export function adoptRenamedEnvValue(key: string, value: string): void {
 }
 
 /**
+ * Run `work` as if the configuration file held `key=value`, then put back exactly what the
+ * file's mirror held before (the line, or its absence) — TEST ISOLATION ONLY: the mirror is
+ * process-wide, so a gate that borrowed it and wrote anything else back would leak into every
+ * later file of the run. Awaits `work` when it is async.
+ */
+export async function withPrivateFileValueForTests<R>(
+	key: string,
+	value: string,
+	work: () => R | Promise<R>,
+): Promise<R> {
+	const had = Object.hasOwn(privateFileValues, key);
+	const prior = privateFileValues[key];
+	privateFileValues[key] = value;
+	try {
+		return await work();
+	} finally {
+		if (had) privateFileValues[key] = prior as string;
+		else delete privateFileValues[key];
+	}
+}
+
+/**
  * PHP-catalog constant names honored as FALLBACK spellings of TS-native keys,
  * so an administrator migrating from the PHP server can carry their existing
  * `DEDALO_*` .env lines over unchanged. The TS-native name always wins when

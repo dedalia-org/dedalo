@@ -67,6 +67,11 @@ import { isSafeLocalAsrUrl } from '../../src/core/tools/transcription_local_asr.
 // dd_mcp_api.ts, because the literal 'image/*' opens a block comment that runs
 // to the next `*/` — and a marker planted in that window scanned as absent.
 import { isNameOnly, patternNames, readsProperty, walkAst } from '../helpers/ast_walk.ts';
+import {
+	HARVEST_ARMING_BINDERS,
+	HARVEST_ARMING_DOOR,
+	HARVEST_ARMING_MODULE,
+} from '../helpers/harvest_arming_openers.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 
 /**
@@ -3149,5 +3154,162 @@ describe('the geo services module is a fetchGuardedText caller with a closed tab
 		}
 		expect(entryParameterProblems(GEO_SERVICES_CALLER, 'export const x = 1;')).not.toEqual([]);
 		expect(entryParameterProblems(GEO_SERVICES_CALLER, undefined)).toEqual([]);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// THE HARVEST TRANSPORT ARMING SCOPE (src/core/harvest/transport_arming.ts; OUTBOUND_SPEC §3).
+// The door honours a transport override (a scripted site, resolver or socket) only inside the
+// scope `withHarvestTransportArmedForTests` opens — while the process-environment key arms it.
+// Inside `bun test` the key is always set, so the scope is the half that keeps a PRODUCTION path
+// unarmed in the suite. Its opener is therefore a DOOR of the import-graph census, held to the
+// same reading as the geo seams' opener — every route is followed (named or renamed import,
+// namespace, `export … from`, barrel, literal `import()` / `require()`, re-exported `const`), a
+// non-literal `import()` in a file that names the module is refused, and so is a file that spells
+// the opener's name without binding it — and its BINDERS are pinned to exactly the four test
+// seams (test/helpers/harvest_arming_openers.ts, the list harvest_transport_arming_native A8 reads
+// too). Scanned: src/, tools/ and scripts/. Honest limit (the geo census's too): a file that never
+// names the module and builds its specifier at run time is not seen — the process-env half still
+// keeps every installation unarmed.
+// ---------------------------------------------------------------------------
+
+/** The production modules that bind the arming opener, by any route the census follows. */
+function armingBinders(
+	sources: ReadonlyMap<string, string>,
+	module: string = HARVEST_ARMING_MODULE,
+): string[] {
+	const census = doorCensus(sources, { [module]: [HARVEST_ARMING_DOOR] });
+	return [...census]
+		.filter(([, doors]) => doors.has(HARVEST_ARMING_DOOR))
+		.map(([file]) => file)
+		.sort();
+}
+
+/** Every problem with who may open the arming scope; empty when only the pinned seams do. */
+function armingProblems(
+	sources: ReadonlyMap<string, string>,
+	module: string = HARVEST_ARMING_MODULE,
+	binders: readonly string[] = HARVEST_ARMING_BINDERS,
+): string[] {
+	const problems: string[] = [];
+	const census = doorCensus(sources, { [module]: [HARVEST_ARMING_DOOR] });
+	for (const [file, doors] of census) {
+		if (doors.has(HARVEST_ARMING_DOOR) && !binders.includes(file)) {
+			problems.push(
+				`${file}: binds ${HARVEST_ARMING_DOOR} — only the four test seams may open the harvest transport arming scope (an import, a re-export, a barrel, a load): inside the suite it is what lets a transport override through`,
+			);
+		}
+		if (doors.has(OPAQUE)) {
+			problems.push(
+				`${file}: names ${module} but loads a non-literal import() — the census cannot see what it reaches`,
+			);
+		}
+	}
+	for (const [file, source] of sources) {
+		if (
+			file !== module &&
+			source.includes(HARVEST_ARMING_DOOR) &&
+			!census.get(file)?.has(HARVEST_ARMING_DOOR)
+		) {
+			problems.push(
+				`${file}: spells ${HARVEST_ARMING_DOOR} without binding it — read it as a bypass`,
+			);
+		}
+	}
+	return problems.sort();
+}
+
+/** src/, tools/ AND scripts/ — a script is production code too. */
+function armingSources(): Map<string, string> {
+	const sources = new Map(sourceFiles().map((entry) => [entry.file, entry.code]));
+	for (const match of new Glob('**/*.ts').scanSync({ cwd: join(REPO_ROOT, 'scripts') })) {
+		if (match.endsWith('.test.ts')) continue;
+		const file = relative(REPO_ROOT, join(REPO_ROOT, 'scripts', match));
+		sources.set(file, stripComments(readFileSync(join(REPO_ROOT, file), 'utf8')));
+	}
+	return sources;
+}
+
+describe('the harvest transport arming scope is opened only by the four test seams', () => {
+	test('the real tree: the binders are exactly the pinned seams, and nothing else reaches the opener', () => {
+		const sources = armingSources();
+		// anti-vacuity: the module and its door exist, and scripts/ was read
+		expect(sources.get(HARVEST_ARMING_MODULE) ?? '').toContain(
+			`export function ${HARVEST_ARMING_DOOR}`,
+		);
+		expect([...sources.keys()].some((file) => file.startsWith('scripts/'))).toBe(true);
+		expect(HARVEST_ARMING_BINDERS.length).toBe(4);
+		expect(armingBinders(sources)).toEqual([...HARVEST_ARMING_BINDERS].sort());
+		expect(armingProblems(sources)).toEqual([]);
+	});
+
+	test('every route to the opener is followed (synthetic)', () => {
+		const module = 'src/core/harvest/transport_arming.ts';
+		const base = `export function ${HARVEST_ARMING_DOOR}(work) { return work(); }\nexport function checkedDeps(deps) { return deps; }`;
+		const fromSrc = "'../harvest/transport_arming.ts'";
+		const fromTool = "'../../../src/core/harvest/transport_arming.ts'";
+		const seam = 'tools/tool_x/server/seam.ts';
+		const tool = 'tools/tool_x/server/index.ts';
+		const script = 'scripts/x.ts';
+		const run = (files: Record<string, string>, binders: readonly string[] = [seam]) => {
+			const sources = new Map([[module, base], ...Object.entries(files)]);
+			return {
+				binders: armingBinders(sources, module),
+				problems: armingProblems(sources, module, binders),
+			};
+		};
+
+		// sound: a pinned seam binds it; the door's other export (checkedDeps) is no binding
+		const sound = run({
+			[seam]: `import { ${HARVEST_ARMING_DOOR} } from ${fromTool};\nexport const go = (w) => ${HARVEST_ARMING_DOOR}(w);`,
+			'src/core/harvest/harvest.ts':
+				"import { checkedDeps } from './transport_arming.ts';\ncheckedDeps({});",
+			[tool]: 'const which = pick(); await import(which);',
+		});
+		expect(sound).toEqual({ binders: [seam], problems: [] });
+
+		const refused: Record<string, Record<string, string>> = {
+			'a named import': {
+				[tool]: `import { ${HARVEST_ARMING_DOOR} } from ${fromTool};\n${HARVEST_ARMING_DOOR}(() => 1);`,
+			},
+			'a renamed import': {
+				[tool]: `import { ${HARVEST_ARMING_DOOR} as arm } from ${fromTool};\narm(() => 1);`,
+			},
+			'a namespace through a computed key (the review’s scenario)': {
+				[tool]: `import * as arm from ${fromTool};\narm[\`withHarvest\${'Transport'}ArmedForTests\`](() => 1);`,
+			},
+			'a script': {
+				[script]: `import { ${HARVEST_ARMING_DOOR} } from '../src/core/harvest/transport_arming.ts';\n${HARVEST_ARMING_DOOR}(() => 1);`,
+			},
+			'a re-export': {
+				'src/core/harvest/other.ts': `export { ${HARVEST_ARMING_DOOR} as arm } from './transport_arming.ts';`,
+			},
+			'a star re-export (a barrel)': {
+				'src/core/harvest/index.ts': "export * from './transport_arming.ts';",
+			},
+			'a tool importing that barrel': {
+				'src/core/harvest/index.ts': "export * from './transport_arming.ts';",
+				[tool]: `import { ${HARVEST_ARMING_DOOR} } from '../../../src/core/harvest/index.ts';\n${HARVEST_ARMING_DOOR}(() => 1);`,
+			},
+			'a literal dynamic import': {
+				[tool]: `export async function go() { return (await import(${fromTool})).${HARVEST_ARMING_DOOR}(() => 1); }`,
+			},
+			'require()': {
+				[tool]: `const m = require(${fromTool});\nm.${HARVEST_ARMING_DOOR}(() => 1);`,
+			},
+			'a re-exported const alias': {
+				'src/core/harvest/other.ts': `import { ${HARVEST_ARMING_DOOR} } from ${fromSrc.replace('../harvest/', './')};\nexport const arm = ${HARVEST_ARMING_DOOR};`,
+			},
+			'a non-literal load in a file that names the module': {
+				[tool]:
+					"const which = 'transport_arming';\nexport const go = () => import(`./${which}.ts`);",
+			},
+			'the opener’s name spelled with no binding': {
+				[tool]: `const f = globalThis['${HARVEST_ARMING_DOOR}'];\nf(() => 1);`,
+			},
+		};
+		for (const [what, files] of Object.entries(refused)) {
+			expect(run(files).problems, what).not.toEqual([]);
+		}
 	});
 });

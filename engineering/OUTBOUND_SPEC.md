@@ -407,12 +407,14 @@ honour such an override ONLY when BOTH halves of the arming hold — `DEDALO_TES
 in the process environment (never the configuration file; set for every `bun test` by
 `test/preload/session_db.ts`) AND a test seam's scope around the call
 (`withHarvestTransportArmedForTests`, `src/core/harvest/transport_arming.ts`, opened only by the
-tools' `with*SeamForTests`, by `runWithGeoServiceSeams` and by the door's own gates). So inside
+tools' `with*SeamForTests`, by `runWithGeoServiceSeams` and by the door's own gates — no other
+production module binds it by any route, an import-graph census in `ssrf_one_guard_tripwire`). So inside
 the suite a production path that hands the door an override is refused just as on an
 installation. Unarmed, deps carrying one are refused (`internal.invariant`, naming the field)
 before anything is sent or waited for; never silently dropped. The door reads its deps ONCE — a
-frozen snapshot that every later hop reads — and the override list is derived from a role map
-that classifies every deps field (`transport` or `clock`) and does not compile until a new field
+frozen snapshot that every later hop reads (deps it would drop a field of — a prototype, a hidden
+field — are refused) — and the override list is derived from a role map that classifies every
+field of the door's own deps type (`transport` or `clock`) and does not compile until a new field
 is classified. Production callers hand the door none: map_tile's relay outside a geo seams scope,
 and each tool's accessor outside its seam, carry no override. Gate: `harvest_transport_arming_native` (§6).
 
