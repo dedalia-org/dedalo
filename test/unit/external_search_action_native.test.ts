@@ -13,7 +13,7 @@
  *
  * Credless and DB-light by construction: the hydration half injects its
  * fields_map reader, so no ontology is touched; the action half only needs
- * `test3`/`test61` to EXIST (they are in the suite database) and never reaches
+ * `test65`/`test61` (a node OF test65 — RCX-228 checks the pair) to EXIST (they are in the suite database) and never reaches
  * an outbound socket — this DB has no resolvable external target, so every
  * resolved call lands in the bad_config envelope, which is itself one of the
  * asserted cases.
@@ -36,8 +36,13 @@ import {
 	hydrateExternalSearchDdos,
 } from '../../src/core/api/handlers/dd_external_api.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
+import { SCALAR_BOUNDS } from '../../src/core/concepts/scalar_bounds.ts';
 import { toErrorEnvelope } from '../../src/core/errors/convert.ts';
-import { SUPERUSER_ID } from '../../src/core/security/permissions.ts';
+import {
+	getPermissions,
+	type Principal,
+	SUPERUSER_ID,
+} from '../../src/core/security/permissions.ts';
 import type { FieldsMapEntry } from '../../src/external/api/index.ts';
 import { resetExternalLogDedupForTests } from '../../src/external/errors.ts';
 import { zenon } from '../../src/external/services/zenon.ts';
@@ -472,7 +477,7 @@ describe('existence is decided BEFORE permission', () => {
 
 	test('a known component the actor cannot read → 403', async () => {
 		const { status, body } = await search(
-			{ source: { tipo: 'test61', section_tipo: 'test3' }, options: { q: 'x' } },
+			{ source: { tipo: 'test61', section_tipo: 'test65' }, options: { q: 'x' } },
 			NON_ADMIN,
 		);
 		expect(status).toBe(403);
@@ -487,9 +492,73 @@ describe('existence is decided BEFORE permission', () => {
 	 */
 	test('the superuser control: the same request passes the gate', async () => {
 		const { status } = await search(
-			{ source: { tipo: 'test61', section_tipo: 'test3' }, options: { q: 'x' } },
+			{ source: { tipo: 'test61', section_tipo: 'test65' }, options: { q: 'x' } },
 			SUPERUSER,
 		);
+		expect(status).toBe(200);
+	});
+});
+
+describe('RCX-228: the caller component must BELONG to the named section (a rule-granted section is no bypass)', () => {
+	test('precondition: dd655 (temp presets) answers a rule grant for ANY tipo, before the profile is read', async () => {
+		expect(await getPermissions(NON_ADMIN as Principal, 'dd655', 'test61')).toBeGreaterThanOrEqual(
+			1,
+		);
+		expect(await getPermissions(NON_ADMIN as Principal, 'test65', 'test61')).toBe(0);
+	});
+
+	test('test61 named under dd655 → 400 invalid_source (the unknown-tipo answer), for a reader and the superuser alike', async () => {
+		for (const principal of [NON_ADMIN, SUPERUSER]) {
+			const { status, body } = await search(
+				{ source: { tipo: 'test61', section_tipo: 'dd655' }, options: { q: 'x' } },
+				principal,
+			);
+			expect(status).toBe(400);
+			expect(codeOf(body)).toBe('request.invalid_source');
+		}
+		// control: its own section passes the membership check (then the 200 config envelope)
+		const { status } = await search(
+			{ source: { tipo: 'test61', section_tipo: 'test65' }, options: { q: 'x' } },
+			SUPERUSER,
+		);
+		expect(status).toBe(200);
+	});
+});
+
+describe('RCX-227: the search terms are bounded (count and total length), refused never cut', () => {
+	test.each([
+		[
+			'too many terms',
+			{ terms: Array.from({ length: SCALAR_BOUNDS.searchTerms + 1 }, () => 'a') },
+			`terms must hold at most ${SCALAR_BOUNDS.searchTerms} terms`,
+		],
+		[
+			'too long in all',
+			{ terms: ['a'.repeat(SCALAR_BOUNDS.searchQ), 'b'] },
+			`the search terms must hold at most ${SCALAR_BOUNDS.searchQ} characters in all`,
+		],
+		[
+			'one q too long',
+			{ q: 'q'.repeat(SCALAR_BOUNDS.searchQ + 1) },
+			`the search terms must hold at most ${SCALAR_BOUNDS.searchQ} characters in all`,
+		],
+	])('%s → 400 invalid_options', async (_name, options, message) => {
+		const { status, body } = await search({
+			source: { tipo: 'test61', section_tipo: 'test65' },
+			options,
+		});
+		expect(status).toBe(400);
+		expect(codeOf(body)).toBe('request.invalid_options');
+		expect((body.error as { message: string }).message).toBe(message);
+	});
+
+	test('control: exactly at both bounds passes (into the config envelope)', async () => {
+		const terms = Array.from({ length: SCALAR_BOUNDS.searchTerms }, () => 'a');
+		terms[0] = 'a'.repeat(SCALAR_BOUNDS.searchQ - (SCALAR_BOUNDS.searchTerms - 1));
+		const { status } = await search({
+			source: { tipo: 'test61', section_tipo: 'test65' },
+			options: { terms },
+		});
 		expect(status).toBe(200);
 	});
 });
@@ -505,7 +574,7 @@ describe('an unreadable paging value is REFUSED, never quietly defaulted', () =>
 		['offset', -1, 'offset must not be negative'],
 	])('%s: %p', async (key, value, msg) => {
 		const { status, body } = await search({
-			source: { tipo: 'test61', section_tipo: 'test3' },
+			source: { tipo: 'test61', section_tipo: 'test65' },
 			options: { q: 'x', [key]: value },
 		});
 		if (msg === null) {
@@ -522,7 +591,7 @@ describe('an unreadable paging value is REFUSED, never quietly defaulted', () =>
 	test('a numeric STRING and an absent value both pass', async () => {
 		for (const options of [{ q: 'x', limit: '20', offset: '0' }, { q: 'x' }]) {
 			const { status } = await search({
-				source: { tipo: 'test61', section_tipo: 'test3' },
+				source: { tipo: 'test61', section_tipo: 'test65' },
 				options,
 			});
 			expect(status).toBe(200); // past validation, into the config envelope
@@ -540,7 +609,7 @@ describe('an unresolvable target is DEGRADATION: ok:true + a coded notice a sear
 	 */
 	test('bad_config → 200, ok:true, empty data, notice external.bad_config + a source_status the client can localize', async () => {
 		const { status, body } = await search({
-			source: { tipo: 'test61', section_tipo: 'test3' },
+			source: { tipo: 'test61', section_tipo: 'test65' },
 			options: { q: 'burnett' },
 		});
 		expect(status).toBe(200);

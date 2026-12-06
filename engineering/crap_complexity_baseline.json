@@ -331,7 +331,7 @@
 		"src/core/api/handlers/dd_component_info.ts": 11,
 		"src/core/api/handlers/dd_component_text_area_api.ts": 17,
 		"src/core/api/handlers/dd_core_api.ts": 56,
-		"src/core/api/handlers/dd_external_api.ts": 26,
+		"src/core/api/handlers/dd_external_api.ts": 24,
 		"src/core/api/handlers/dd_identify_api.ts": 48,
 		"src/core/api/handlers/dd_mcp_api.ts": 34,
 		"src/core/api/handlers/dd_utils_api.ts": 16,

@@ -62,10 +62,16 @@ import type {
 	ExternalServiceModel,
 	FieldsMapEntry,
 } from '../../../external/api/index.ts';
+import { SCALAR_BOUNDS } from '../../concepts/scalar_bounds.ts';
 import { type ApiNotice, DedaloError, ok, specOf } from '../../errors/index.ts';
-import { getModelByTipo, getNode, getPropertiesByTipo } from '../../ontology/resolver.ts';
+import {
+	getModelByTipo,
+	getNode,
+	getPropertiesByTipo,
+	tipoBelongsToSection,
+} from '../../ontology/resolver.ts';
 import { engineOf } from '../../relations/request_config/engine_select.ts';
-import { getPermissions } from '../../security/permissions.ts';
+import { getPermissions, type Principal } from '../../security/permissions.ts';
 import { type ActionHandler, requirePrincipal } from '../handler_context.ts';
 import type { ApiResult } from '../response.ts';
 
@@ -125,24 +131,7 @@ export const externalApiActions: Record<string, ActionHandler> = {
 			});
 		}
 
-		// The caller component must EXIST and the actor must be able to read it.
-		// Without this, an authenticated actor could name any component in the
-		// ontology and drive the engine's outbound socket through a binding they
-		// are not authorized to see.
-		// Existence is decided BEFORE permission: a 403 on an unknown tipo would
-		// answer "does this node exist?" — the 400 (same code as a missing source)
-		// is the non-disclosing answer; the tipo itself stays LOG-ONLY.
-		if ((await getNode(callerTipo)) === null) {
-			throw new DedaloError('request.invalid_source', {
-				message: 'unknown source tipo',
-				coordinates: { tipo: callerTipo },
-			});
-		}
-		if ((await getPermissions(principal, callerSectionTipo, callerTipo)) < 1) {
-			throw new DedaloError('perm.denied', {
-				coordinates: { tipo: callerTipo, section_tipo: callerSectionTipo },
-			});
-		}
+		await assertSearchSource(principal, callerTipo, callerSectionTipo);
 
 		const options = (rqo.options ?? {}) as {
 			q?: unknown;
@@ -234,12 +223,68 @@ export const externalApiActions: Record<string, ActionHandler> = {
 	},
 };
 
-/** `q` (the client's spelling) or an explicit `terms` array. */
-function readTerms(options: { q?: unknown; terms?: unknown }): string[] {
-	if (Array.isArray(options.terms)) {
-		return options.terms.filter((term): term is string => typeof term === 'string');
+/**
+ * The caller component EXISTS, BELONGS to the named section (RCX-228), and the
+ * actor can read it — decided in that order (see the comments inside).
+ */
+async function assertSearchSource(
+	principal: Principal,
+	callerTipo: string,
+	callerSectionTipo: string,
+): Promise<void> {
+	// The caller component must EXIST and the actor must be able to read it.
+	// Without this, an authenticated actor could name any component in the
+	// ontology and drive the engine's outbound socket through a binding they
+	// are not authorized to see.
+	// Existence is decided BEFORE permission: a 403 on an unknown tipo would
+	// answer "does this node exist?" — the 400 (same code as a missing source)
+	// is the non-disclosing answer; the tipo itself stays LOG-ONLY.
+	// RCX-228: the caller component must also BELONG to the named section
+	// (virtual-aware, as map_tile's mayReadGeolocation): a rule-granted section
+	// (dd655 temp presets, dd1324 tools register) answers a grant for ANY tipo
+	// before the profile is read, so without this any user drove any
+	// external-bound component's outbound search. The same 400 as an unknown
+	// tipo — the refusal is no membership oracle.
+	if (
+		(await getNode(callerTipo)) === null ||
+		!(await tipoBelongsToSection(callerTipo, callerSectionTipo))
+	) {
+		throw new DedaloError('request.invalid_source', {
+			message: 'unknown source tipo',
+			coordinates: { tipo: callerTipo, section_tipo: callerSectionTipo },
+		});
 	}
-	return typeof options.q === 'string' ? [options.q] : [];
+	if ((await getPermissions(principal, callerSectionTipo, callerTipo)) < 1) {
+		throw new DedaloError('perm.denied', {
+			coordinates: { tipo: callerTipo, section_tipo: callerSectionTipo },
+		});
+	}
+}
+
+/**
+ * `q` (the client's spelling) or an explicit `terms` array — BOUNDED (RCX-227)
+ * by the request-bound policy (scalar_bounds.ts): at most
+ * `SCALAR_BOUNDS.searchTerms` terms and `SCALAR_BOUNDS.searchQ` characters in
+ * all (the terms become ONE outbound URL, up to 9× longer once encoded, and the
+ * coalescing key). Past either: refused, never truncated (a cut query answers
+ * a different search).
+ */
+function readTerms(options: { q?: unknown; terms?: unknown }): string[] {
+	const terms = Array.isArray(options.terms)
+		? options.terms.filter((term): term is string => typeof term === 'string')
+		: typeof options.q === 'string'
+			? [options.q]
+			: [];
+	if (terms.length > SCALAR_BOUNDS.searchTerms) {
+		throw invalidOption(`terms must hold at most ${SCALAR_BOUNDS.searchTerms} terms`);
+	}
+	const chars = terms.reduce((sum, term) => sum + term.length, 0);
+	if (chars > SCALAR_BOUNDS.searchQ) {
+		throw invalidOption(
+			`the search terms must hold at most ${SCALAR_BOUNDS.searchQ} characters in all`,
+		);
+	}
+	return terms;
 }
 
 /**
