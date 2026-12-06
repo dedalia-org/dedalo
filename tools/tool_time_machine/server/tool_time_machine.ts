@@ -900,9 +900,10 @@ export async function toolTimeMachineApplyValue(context: ToolActionContext): Pro
 		});
 	}
 	const writeTarget = { table, sectionTipo, sectionId };
-	// THE LANE LAW of this main (relations/main_lanes.ts): the write engine's
-	// own `isLangSlicedModel` (save_component.ts, PHP supports_translation &&
-	// !is_relation) — never the ontology `translatable` flag alone, which
+	// THE LANE LAW of this main (relations/main_lanes.ts, built by registry.ts
+	// `keyLaneLaw` inside mainIdentity): the write engine's own region law
+	// (`isLangSlicedKey` — a lang-sliced class, PHP supports_translation &&
+	// !is_relation, or a translatable media key) — never the ontology `translatable` flag alone, which
 	// mis-slices an ontology-non-translatable input_text (it slices on the
 	// `lg-nolan` the engine normalizes it to) — and, for a SLICED model only, the
 	// translatable flag, which decides whether the lg-nolan lane holds a value.

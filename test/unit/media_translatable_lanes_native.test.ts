@@ -40,7 +40,7 @@
 
 import { afterAll, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { keyLaneLaw } from '../../src/core/components/registry.ts';
@@ -48,8 +48,8 @@ import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { readStoredMediaItems } from '../../src/core/media/tool_support.ts';
 import { persistUploadedMedia } from '../../src/core/media/tools/files_info_persist.ts';
-import { readTimeMachineData } from '../../src/core/resolve/read_tm.ts';
-import { currentDataLang } from '../../src/core/resolve/request_lang.ts';
+import { readTimeMachineData, tmReadSource } from '../../src/core/resolve/read_tm.ts';
+import { currentDataLang, runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import { readComponentData } from '../../src/core/section/read.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
@@ -58,6 +58,12 @@ import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { componentValueAsOf } from '../../src/core/tm_record/lane_state.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
+import {
+	countActivityRows,
+	countRecordActivityRows,
+	sweepActivityRows,
+	sweepRecordActivityRows,
+} from '../helpers/activity_rows.ts';
 import { insertLegacyBulkRow } from '../helpers/legacy_bulk_run.ts';
 
 /** test3205 — the suite's translatable media component (component_pdf), on test3202. */
@@ -172,6 +178,31 @@ async function listed(
 	return ((data[0] as { entries?: { section_id: number }[] }).entries ?? [])
 		.map((entry) => Number(entry.section_id))
 		.sort((a, b) => a - b);
+}
+
+/** The dd15 context's `tm_main` of the tool's history read of `tipo`, asked in lg-spa. */
+async function tmMain(sectionTipo: string, sectionId: number, tipo: string): Promise<unknown> {
+	const buildContext = tmReadSource.buildContext;
+	expect(buildContext).toBeDefined();
+	const context = await runWithRequestLangs(
+		{ applicationLang: 'lg-spa', dataLang: 'lg-spa' },
+		async () =>
+			(buildContext as NonNullable<typeof buildContext>)(
+				{
+					action: 'read',
+					source: { tipo: 'dd15', section_tipo: 'dd15', lang: 'lg-spa', mode: 'list' },
+					sqo: {
+						section_tipo: ['dd15'],
+						filter_by_locators: [
+							{ section_tipo: sectionTipo, section_id: sectionId, tipo, lang: 'lg-spa' },
+						],
+					},
+				} as never,
+				await resolvePrincipal(USER_ID),
+			),
+	);
+	return (context as { tipo?: string; tm_main?: unknown }[]).find((entry) => entry.tipo === 'dd15')
+		?.tm_main;
 }
 
 /** The preview pane's answer for one TM row in one language. */
@@ -297,6 +328,22 @@ afterAll(async () => {
 			[sectionTipo, id],
 		);
 	}
+	// the NEW / SAVE / DELETE activity rows of every scratch record, and zero residue
+	const bySection = new Map<string, number[]>([['dd800', runs]]);
+	for (const { sectionTipo, id } of scratch)
+		bySection.set(sectionTipo, [...(bySection.get(sectionTipo) ?? []), id]);
+	for (const [sectionTipo, ids] of bySection) {
+		await sweepActivityRows(sectionTipo, ids);
+		await sweepRecordActivityRows(sectionTipo, ids);
+		expect(await countActivityRows(sectionTipo, ids)).toBe(0);
+		expect(await countRecordActivityRows(sectionTipo, ids)).toBe(0);
+		const tm = (await sql.unsafe(
+			'SELECT count(*)::int AS n FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = ANY($2::int[])',
+			[sectionTipo, ids],
+		)) as { n: number }[];
+		expect(tm[0]?.n).toBe(0);
+	}
+	for (const path of planted) expect(existsSync(path)).toBe(false);
 });
 
 describe('a translatable media key has one history lane per language', () => {
@@ -355,6 +402,13 @@ describe('a translatable media key has one history lane per language', () => {
 		expect(await listed(TRANSLATABLE_SECTION, id, TRANSLATABLE, 'lg-spa')).toEqual([
 			ids[1] as number,
 		]);
+		// the dd15 context states the lane law the client follows (language selector,
+		// restore confirm): sliced for the translatable media key, one lane otherwise
+		expect(await tmMain(TRANSLATABLE_SECTION, id, TRANSLATABLE)).toEqual({
+			tipo: TRANSLATABLE,
+			lang_sliced: true,
+		});
+		expect(await tmMain(SECTION, id, IMAGE)).toEqual({ tipo: IMAGE, lang_sliced: false });
 
 		const first = await preview(TRANSLATABLE_SECTION, id, TRANSLATABLE, 'lg-eng', ids[0] as number);
 		expect(first).toContain('english-1.pdf');
@@ -558,10 +612,11 @@ describe('a translatable media key has one history lane per language', () => {
 	test('bulk revert: a run recorded before the lanes (lg-nolan whole-key pair) is replayed whole', async () => {
 		const id = await mint(TRANSLATABLE_SECTION);
 		const run = await mintRun();
-		// the live key the pre-lane run left: English replaced, Spanish as it was
+		// the live key the pre-lane run left: BOTH languages replaced — so a replay of one
+		// language only (or of the asking one) leaves a -run item behind
 		for (const live of [
 			item(1, 'lg-eng', 'english-run.pdf'),
-			item(2, 'lg-spa', 'spanish-old.pdf'),
+			item(2, 'lg-spa', 'spanish-run.pdf'),
 		]) {
 			const saved = await saveComponentData({
 				componentTipo: TRANSLATABLE,
@@ -590,7 +645,7 @@ describe('a translatable media key has one history lane per language', () => {
 			...at,
 			bulkId: run,
 			timestamp: '2026-07-01 11:00:00',
-			data: [item(1, 'lg-eng', 'english-run.pdf'), item(2, 'lg-spa', 'spanish-old.pdf')],
+			data: [item(1, 'lg-eng', 'english-run.pdf'), item(2, 'lg-spa', 'spanish-run.pdf')],
 		});
 
 		await bulkRevert(run);

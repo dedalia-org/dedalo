@@ -71,6 +71,11 @@ export const mediaEmitHook: ComponentEmitHook = {
 				});
 			}
 		}
+		// THE VIEW LANGUAGE'S ITEMS FIRST (WC-2026-12-06-translatable-media-lanes):
+		// a translatable media key holds one item per language, and the client
+		// shows and edits entries[0] (component_image / vector_editor) — so the
+		// item of the language being viewed leads; nothing is withheld.
+		effectiveItems = viewLanguageFirst(effectiveItems, context.ddoLang);
 		const mediaEntries =
 			ddoMode === 'list' ? getMediaListValue(model, effectiveItems) : effectiveItems;
 		const item = buildDataItem(
@@ -112,6 +117,18 @@ export const mediaEmitHook: ComponentEmitHook = {
 		emission.items.push(item);
 	},
 };
+
+/**
+ * The items of `lang` first, every other item after in its stored order (a
+ * stable partition). Untouched for a lang-less view (lg-nolan: a
+ * non-translatable key) and for a non-array value.
+ */
+export function viewLanguageFirst(items: unknown[] | null, lang: string): unknown[] | null {
+	if (!Array.isArray(items) || lang === '' || lang === 'lg-nolan') return items;
+	const isOwn = (item: unknown): boolean =>
+		item !== null && typeof item === 'object' && (item as { lang?: unknown }).lang === lang;
+	return [...items.filter(isOwn), ...items.filter((item) => !isOwn(item))];
+}
 
 /**
  * AV and 3D items carry posterframe_url in EVERY mode (the client shows a

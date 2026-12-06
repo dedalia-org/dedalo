@@ -310,7 +310,7 @@ export async function exactUnitProduces(
 	for (const key of unit.keys) {
 		const column = getColumnNameByModel(key.model);
 		if (column === null) return null;
-		const law = await keyLaneLaw(key);
+		const law = await recordedKeyLaneLaw(key);
 		const lane = key.lang === '' ? NOLAN : key.lang;
 		let earliest: unknown;
 		try {
@@ -431,7 +431,7 @@ function itemwise(region: unknown, stored: unknown): Map<unknown, unknown> | nul
  * not a value it writes.
  */
 async function gatedKeyValue(key: RevertKey, live: unknown, value: unknown): Promise<unknown> {
-	const law = await keyLaneLaw(key);
+	const law = await recordedKeyLaneLaw(key);
 	const lane = key.lang === '' ? NOLAN : key.lang;
 	if (sameCanonical(laneRegion(value, lane, law), laneRegion(live, lane, law))) return value;
 	return gatedLanes(key, value, [lane], law);
@@ -578,8 +578,15 @@ async function recordRevertHistory(
 	);
 }
 
-/** A key's lane law (main_lanes.ts laneLaw: the ontology flag counts for a sliced model only). */
-export async function keyLaneLaw(key: RevertKey): Promise<LaneLaw> {
+/**
+ * A revert key's RECORDED lane law — `key.sliced` is how its run's pairs were cut
+ * (bulk_revert_plan.ts rowIsSliced), so it is built from that answer with
+ * main_lanes.ts `laneLaw` (the ontology flag counts for a sliced key only), never
+ * re-derived from the live model (registry.ts `keyLaneLaw` is the LIVE law: a
+ * pre-lane pair of a translatable media key must stay whole). A recorded-law site
+ * of history_lane_law_census_tripwire.
+ */
+export async function recordedKeyLaneLaw(key: RevertKey): Promise<LaneLaw> {
 	return laneLaw(key.sliced, key.sliced && (await getTranslatableByTipo(key.tipo)));
 }
 
@@ -592,7 +599,7 @@ export async function laneIdentityOf(key: RevertKey): Promise<{
 }> {
 	return {
 		tipo: key.tipo,
-		...(await keyLaneLaw(key)),
+		...(await recordedKeyLaneLaw(key)),
 		lang: key.lang === '' || !key.sliced ? NOLAN : key.lang,
 	};
 }
@@ -701,7 +708,7 @@ async function gatedComposedWrites(
 	valueLanes: readonly string[],
 	scope: ComposedWriteScope,
 ): Promise<ComposedKeyWrite[]> {
-	const law = await keyLaneLaw(scope.key);
+	const law = await recordedKeyLaneLaw(scope.key);
 	const stored: ComposedKeyWrite[] = [];
 	for (const write of writes) {
 		stored.push({ ...write, after: await gatedComposedValue(write, valueLanes, scope.key, law) });
@@ -838,7 +845,7 @@ async function revertKey(
 	if (record === null) return null;
 	const live = rawKeyValue(record, target, key.tipo);
 	const plan = key.exact
-		? await planExactKey(key, live, await keyLaneLaw(key))
+		? await planExactKey(key, live, await recordedKeyLaneLaw(key))
 		: await planLegacyKey(key, live, {
 				target,
 				recordCreatedDate: createdDateOf(record),

@@ -36,8 +36,9 @@
  *   1. `readMatrixKeyForUpdate` locks the row; the stored key is read behind
  *      the lock through `readComponentItems` (the reader's `[raw]` coercion);
  *   2. `applyPropagation` (the tested pure core, `propagate.ts`) decides over
- *      the SAVE PATH's language region — `regionOf` with `isLangSlicedModel`,
- *      never the ontology `translatable` flag. A translatable RELATION is
+ *      the SAVE PATH's language region — `regionOf` with `isLangSlicedKey`
+ *      (a lang-sliced class, or a translatable MEDIA key, sliced by its items),
+ *      never the ontology `translatable` flag alone. A translatable RELATION is
  *      unsliced on the save path, so its region is the whole key: deciding over
  *      one language's items and set_data-ing them would replace the whole key
  *      with that language alone (M2);

@@ -51,3 +51,42 @@
   `component_pdf`; the bulk plan's pre-lane guard removed; the legacy reader off; the as-of fold
   off; its live-language candidates dropped; the `readLaneValueAt` legacy branch off; the
   lang-less upload left untagged.
+
+## Addendum 2026-12-06 — review fold 1d60f9897b (S2 #1-#3, S3 #4-#12)
+
+- **The save door never edits another language's item (S2 #2).** A translatable media item is
+  its own file set (own id, language in its file names), not a translation sharing an id. So for
+  an item-lane key (`section/record/item_lanes.ts` `isItemLaneKey` = `isLangSlicedKey` ∧
+  ¬`isLangSlicedModel`): an `update`/`insert` naming the id of a stored item of ANOTHER language —
+  or of an untagged one — is refused, `request.invalid` (public message: "item N belongs to
+  lg-xxx: save it in that language"), nothing written. Before, the lane stamp relabelled it L and
+  the sliced update PUSHED it: a duplicate id and two L items on a mono-value model. The
+  mono-value law (WC-2026-08-08) now holds PER LANE on the sliced path (`slicedAppend`): an
+  id-less update replaces the lane's one item, inheriting its id.
+- **Media emit order (wire, client half).** The media emit (`media/component_emit.ts`
+  `viewLanguageFirst`) lists the items of the ddo's language FIRST, every other item after in
+  stored order — nothing withheld, no key added. The client (component_image, vector_editor)
+  shows and edits `entries[0]`, so it now edits the item of the language being viewed; the client
+  code is unchanged. A non-translatable key (lg-nolan view) keeps its stored order.
+- **Untagged items (S3 #12, decision):** a lang-less stored item belongs to no lane — a
+  one-language save keeps it (set aside before the change loop, put back first after it), an
+  update naming it is refused. Never dropped, never silently adopted (its files carry no language).
+- **Doorless saves (S3 #9):** a save of an item-lane key arriving with lang '' / lg-nolan is filed
+  in the request's data language (`itemLaneSaveLang`), never in lg-nolan — the lane a pre-lane
+  whole-key row lives in, which `isWholeKeyNolanRow` reads as the whole key. `saveRequestLang`
+  (dd_core_api / temporal store) resolves a lang-less request the same way (S3 #10).
+- **`tm_main.lang_sliced` (S3 #5):** the dd15 context's `tm_main.lang_sliced` is now `true` for a
+  translatable media key (was `false`): the TM tool shows its language selector and the restore
+  confirm names the language. `false` for a non-translatable one.
+- **Propagate (S2 #3):** an English `replace` on a translatable media key leaves the Spanish
+  item, its run row is lg-eng, the run's bulk revert restores English only; `add` stays refused on
+  a mono-value media model (the tool's own law).
+- **The law is censused (S2 #1):** `history_lane_law_census_tripwire` (own TRIPWIRES row):
+  `laneLaw` only in main_lanes.ts and the recorded-law site (`bulk_revert_undo.ts`
+  `recordedKeyLaneLaw`, renamed from a `keyLaneLaw` homonym), `isLangSlicedModel` in a history door
+  only at reasoned literal-law sites, every live-law reader floored.
+- **Gates:** `media_translatable_save_native` (new: edit order + refusal + own-item edit + per-lane
+  mono-value; untagged kept + refused; doorless; saveRequestLang; propagate); the lanes gate adds
+  `tm_main`, a pre-lane pair that differs in BOTH languages (S3 #7) and zero-residue teardown
+  (S3 #8/#11). OUTBOUND_SPEC §3 narrowed to the seam-owning tools with tool_import_rdf's exported
+  `deps` stated as an honest limit (S3 #4); the seam gate's header points at its own row (S3 #6).

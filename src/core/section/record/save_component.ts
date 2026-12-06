@@ -112,6 +112,12 @@ import { beginSaveHistory, finishSaveHistory } from './bulk_capture.ts';
 import { iriLabelIdRefusal } from './iri_label_guard.ts';
 import { applyItemGate } from './item_gates.ts';
 import { clientItemIdRefusal, introducedDuplicateIds } from './item_id_law.ts';
+import {
+	assertItemLaneTargets,
+	itemLaneSaveLang,
+	restoreUntagged,
+	setAsideUntagged,
+} from './item_lanes.ts';
 import { assertSectionStoresTipo } from './stored_members.ts';
 import { valueShapeRefusal } from './value_shape.ts';
 import { applyWriteValueGates } from './write_value_gates.ts';
@@ -731,6 +737,22 @@ export { isLangSlicedModel };
  * (WC-2026-08-08) that closes PHP's append-and-warn fallback (:4209-4213).
  */
 
+/**
+ * An id-less update of a lang slice: appended — or, for a MONOVALUE model, the
+ * slice's one item REPLACED (the WC-2026-08-08 monovalue law, PER LANE: a
+ * translatable media key holds one item per language).
+ */
+function slicedAppend(
+	slice: readonly Record<string, unknown>[],
+	value: unknown,
+	monovalue: boolean,
+	inheritId: (id: unknown) => void,
+): unknown[] {
+	if (!monovalue || slice.length !== 1) return [...slice, value];
+	inheritId((slice[0] as { id?: unknown }).id ?? null);
+	return [value];
+}
+
 /** COMP-02: numeric-string ids normalize to int, else strict matching
  * appends duplicates instead of updating. */
 export function normalizeItemId(id: unknown): unknown {
@@ -1172,7 +1194,7 @@ export function applyUpdate(
 	if (targetId === null) targetId = storedIdNamedByValue(change, slice);
 	let newSlice: unknown[];
 	if (targetId === null) {
-		newSlice = [...slice, change.value];
+		newSlice = slicedAppend(slice, change.value, monovalue, inheritId);
 	} else {
 		let matched = false;
 		newSlice = slice.map((item) => {
@@ -2070,7 +2092,12 @@ async function applySaveComponentData(
 	const laneSliced = isLangSlicedKey(model, translatable);
 	// PHP's effective lang (resolver.ts effectiveSaveLang): a transliterable
 	// (with_lang_versions) component keeps the request lang like a translatable one.
-	const effectiveLang = await effectiveSaveLang(componentTipo, model, lang);
+	// A translatable media key is filed in a REAL language (item_lanes.ts).
+	const effectiveLang = itemLaneSaveLang(
+		model,
+		translatable,
+		await effectiveSaveLang(componentTipo, model, lang),
+	);
 
 	// SERIALIZED read-modify-write (S1-02, DEC-01: deliberately STRONGER than
 	// the PHP oracle, whose save flow has no lock/tx and loses one of two
@@ -2186,6 +2213,15 @@ async function applySaveComponentData(
 	const monovalue = isMonovalueModel(model);
 	let createdSectionId: number | null = null;
 	let appendOutcome: AppendMergeResult | null = null;
+	// ITEM-LANGUAGE LANES (item_lanes.ts): a translatable media save never edits
+	// another language's item and never drops an untagged one.
+	assertItemLaneTargets({ model, translatable, lane: effectiveLang }, items, changedData, {
+		section_tipo: sectionTipo,
+		section_id: sectionId,
+		tipo: componentTipo,
+	});
+	const untagged = setAsideUntagged(model, translatable, items);
+	items = untagged.items;
 	for (const change of changedData) {
 		if (
 			change.action !== 'update' &&
@@ -2532,6 +2568,7 @@ async function applySaveComponentData(
 		}
 		items = applyUpdate(items, effectiveChange, laneSliced ? effectiveLang : null, monovalue);
 	}
+	items = restoreUntagged(items, untagged.aside);
 
 	// The model's ITEM GATE over the FINAL items (`itemGate` facet; item_gates.ts) —
 	// component_geolocation's sources/legend: validation, normal form and the
