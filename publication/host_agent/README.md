@@ -95,6 +95,7 @@ Neither grant opens a path to root:
   publication_api/v2/{releases/<id>/, shared/v2.env, current -> releases/<id>, staging/}
   rules/dedalo_media_publication.<apache|nginx>.conf    the include rules.apply writes
   audit/audit.jsonl                                     append-only NDJSON (chattr +a in production)
+  audit/segments/audit.<n>.jsonl.gz, audit/chain.head   root's sealed segments + hash chain (src/audit_chain.ts)
 
 /var/lib/dedalo_publication_host/_host/                 host-wide, shared by every instance
   locks/{provision.lock,web.lock}                       flock(2): apply's host items; every configtest+reload

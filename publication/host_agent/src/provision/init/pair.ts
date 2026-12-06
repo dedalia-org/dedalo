@@ -340,7 +340,7 @@ function auditEntryOf(line: string, since: string): { readonly action: string; r
 
 /**
  * What the audit trail says about a work host's contact since `since`, read FROM ITS END (the
- * trail is append-only and never rotated: a long-lived host's passes any whole-file cap, and a
+ * live trail is append-only — a long-lived host's passes any whole-file cap, and a
  * whole-file read made init say "not known" forever — C9 follow-up). The walk stops at the first
  * (newest) work-host command after `since`, else at the start of the file or after `budgetBytes`.
  * A stamp proves no ORDER: the agent stamps wall-clock time, which may step back (NTP, a VM resume),
@@ -350,13 +350,28 @@ function auditEntryOf(line: string, since: string): { readonly action: string; r
  *   contact — a work-host command after `since`;
  *   none    — no file, or the walk reached the start of the file: no command after `since` anywhere;
  *   beyond  — the budget spent with no command after `since`, whatever older stamps it saw: the rest unread;
- *   unread  — the file exists but the door refused it (the only "could not read").
+ *   unread  — the file exists but the door refused it (the only "could not read");
+ *   rotated — the walk reached the live file's START line (audit_chain.ts) and that segment began
+ *             after `since`: the lines before it are in sealed segments init does not read, so no
+ *             command after `since` is NOT KNOWN — never "none".
  */
 export type TrailContact =
   | { readonly kind: 'contact'; readonly action: string; readonly ts: string }
   | { readonly kind: 'none' }
   | { readonly kind: 'beyond'; readonly budgetBytes: number }
-  | { readonly kind: 'unread' };
+  | { readonly kind: 'unread' }
+  | { readonly kind: 'rotated'; readonly started: string };
+
+/** The live trail's START line (audit_chain.ts startLine), when this line is one: when its segment began. */
+function segmentStartOf(line: string): string | null {
+  if (!line.startsWith('{"audit_chain":"start"')) return null;
+  try {
+    const started = (JSON.parse(line) as { started?: unknown }).started;
+    return typeof started === 'string' ? started : null;
+  } catch {
+    return null;
+  }
+}
 
 export function trailContact(
   read: (visit: (line: string) => boolean, budgetBytes: number) => BackwardRead | null,
@@ -366,7 +381,9 @@ export function trailContact(
 ): TrailContact {
   if (!exists) return { kind: 'none' };
   let found: { readonly action: string; readonly ts: string } | null = null;
+  let started: string | null = null;
   const ended = read((line) => {
+    started ??= segmentStartOf(line);
     const entry = auditEntryOf(line, since);
     if (entry === 'older') return false; // never a stop, never "reached": a stepped-back clock can put it after a newer contact
     if (entry !== null) found = entry;
@@ -374,6 +391,7 @@ export function trailContact(
   }, budgetBytes);
   if (ended === null) return { kind: 'unread' };
   if (found !== null) return { kind: 'contact', ...(found as { action: string; ts: string }) };
+  if (started !== null && (started as string) > since) return { kind: 'rotated', started };
   return ended === 'budget' ? { kind: 'beyond', budgetBytes } : { kind: 'none' };
 }
 
@@ -390,7 +408,7 @@ export function writtenPackageItem(
     readonly contact: { readonly action: string; readonly ts: string } | null;
     readonly removeAsked: boolean;
     /** The trail did not answer (its path, and why): the contact is NOT KNOWN, never "none". */
-    readonly unknown?: { readonly path: string; readonly why: 'unread' | 'beyond'; readonly budgetBytes?: number };
+    readonly unknown?: { readonly path: string; readonly why: 'unread' | 'beyond' | 'rotated'; readonly budgetBytes?: number };
   },
 ): Item {
   const again = `a new one (new passphrase), if a work host must pair again: --decide pair.package=again`;
@@ -407,6 +425,8 @@ export function writtenPackageItem(
           ? 'an earlier run wrote it (journal); the agent has recorded no work-host command since, so the pairing is not proved yet'
           : state.unknown.why === 'unread'
             ? `an earlier run wrote it (journal); init could not read the agent's audit trail (${state.unknown.path}), so whether a work host has used it is not known: look at that file as root (ls -l ${state.unknown.path})`
+            : state.unknown.why === 'rotated'
+            ? `an earlier run wrote it (journal); the agent's audit trail (${state.unknown.path}) was rotated since, and its live part records no work-host command, so whether a work host has used it is not known from what init reads (the sealed segments are beside it, in segments/)`
             : `an earlier run wrote it (journal); ${scanBoundWords(state.unknown.budgetBytes ?? AUDIT_SCAN_BUDGET_BYTES)} of the agent's audit trail (${state.unknown.path}) record no work-host command and are not the whole trail, so whether a work host has used it is not known from what init reads`,
         `remove it once the work host is paired: --decide pair.package=${PACKAGE_REMOVE}`,
         again,

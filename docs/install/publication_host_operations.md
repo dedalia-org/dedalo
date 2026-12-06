@@ -79,6 +79,38 @@ instead:
    restarted.
 3. Carry the new bundle (step 6) and run `replace` (step 8).
 
+### The audit trail
+
+The agent records every command a work system sends in `audit/audit.jsonl` under its state
+root. The file is append-only: the kernel refuses any write to it that is not an append, even
+from its owner. `provision apply` also installs a root timer,
+`dedalo-publication-host-<instance>-audit-rotate.timer`. Every hour it checks the trail and
+rotates it once it is a calendar month old or 64 MiB, whichever comes first:
+
+- the full trail is sealed as `audit/segments/audit.<number>.jsonl.gz`: compressed, owned by
+  root, read-only (`0400`) and immutable (`chattr +i`);
+- a new, empty trail takes its place in one step, so the agent never loses a line;
+- the sealed segment starts with the SHA-256 of the segment before it, and
+  `audit/chain.head` names the newest one. Editing, truncating or deleting any segment breaks
+  this chain.
+
+Check the chain as root:
+
+```shell
+<bun_bin> <agent_dir>/src/audit_rotate_main.ts verify --audit-dir <state_root>/audit
+```
+
+It prints `intact`, or each break by segment and exits `1`. Every rotation runs the same check,
+so a broken chain also fails the timer's unit: `systemctl status
+dedalo-publication-host-<instance>-audit-rotate.service`. To read a segment, use `zcat`. Its
+first line is the seal record, the entries follow.
+
+Nothing is deleted by default: the trail is the host's audit record. A declaration with
+`audit_retention_months` ([the declaration](publication_host_manual.md)) deletes the segments
+sealed that many months ago or more. For each one it leaves a root
+`audit.<number>.pruned.json` with the segment's name and SHA-256, so the chain still checks out
+and says how many segments the declared retention removed.
+
 ## The Publication hosts panel
 
 In **Maintenance**, the **Publication hosts** panel (group *Publication*) lists every

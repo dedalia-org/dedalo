@@ -117,6 +117,7 @@ import {
   selinuxPaths,
   trustProblem,
 } from './plan';
+import { auditRotateUnitName } from './render/audit_rotate';
 import type { Renderer } from './render/types';
 import { PENDING_FACTS } from './render/types';
 import { IDENTITIES_FILE } from './host_map_renderer';
@@ -1384,7 +1385,7 @@ export function observeHost(
     if (id !== null) groups.set(name, id);
   }
   const units = new Map<string, UnitFacts>();
-  const unitNames = [layout.agentUnitName, layout.v2.unit];
+  const unitNames = [layout.agentUnitName, layout.v2.unit, `${auditRotateUnitName(layout)}.timer`];
   if (layout.site !== null) unitNames.push(layout.web.unit);
   if (layout.site?.v1 != null) unitNames.push(layout.site.v1.fpm.unit);
   unitNames.push(...recorded.units);

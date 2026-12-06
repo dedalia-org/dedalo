@@ -173,6 +173,20 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    becoming ROOT is not one of those: the engine is trusted with what the web-server and
    v2 users can do, never with root.
    Every `current` swap is recorded `from → to` in the agent's append-only audit log.
+   **The log is rotated and sealed by root, never by the agent** (owner ruling 2026-12-06 #5;
+   `publication/host_agent/src/audit_chain.ts`, WC-2026-12-06-pubhost-audit-rotation). Apply
+   installs `<agent unit>-audit-rotate.{service,timer}` (`render/audit_rotate.ts`): an hourly
+   root oneshot that runs the fixed entry `src/audit_rotate_main.ts` from the root-owned
+   agent tree with the pinned Bun and an empty environment. It rotates at a calendar month or
+   64 MiB. The live file is linked aside and a ready agent-owned file is renamed over the
+   path (no instant without a trail); the old inode is sealed once it stops growing: gzip,
+   root `0400`, `chattr +i`, `audit/segments/audit.<n>.jsonl.gz`. Each segment starts with
+   the sha256 of the previous sealed file; `audit/chain.head` names the newest. The live
+   file starts with a `start` line, which readers skip (`audit.ts`) and init reads as
+   "rotated: not known" (`init/pair.ts`). Retention keeps all; only the declaration's
+   `audit_retention_months` deletes, leaving a tombstone the chain verifies. Gate:
+   `publication/host_agent/tests/audit_chain.test.ts` (real rotate drill, a concurrent
+   appender, the swap window, chain verify, every tamper red).
 7. **The provisioner's inputs are root's alone.** Root renders the sudoers and polkit rules
    and the units from the declaration and runs the code it names, so each input must be
    changeable by root only (uid 0; the user table is never consulted). The code paths

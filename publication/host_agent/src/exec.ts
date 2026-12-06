@@ -422,6 +422,24 @@ export function fapolicydExec(spawner: SyncSpawner = provisionSpawner): Fapolicy
   });
 }
 
+/**
+ * ROOT'S AUDIT ROTATION SET (audit_rotate_main.ts, owner ruling 2026-12-06 #5): the four attribute
+ * flips the rotation needs and nothing else — `chattr -a|+a|-i|+i -- <absolute path>`, the fixed
+ * root PATH, bounded. A failure THROWS: a rotation must never go on with the live trail left
+ * without +a, or a segment it cannot seal.
+ */
+export function auditAttrExec(spawner: SyncSpawner = provisionSpawner): { appendOnly(path: string, on: boolean): void; immutable(path: string, on: boolean): void } {
+  const options = { env: { PATH: PROVISION_PATH, LC_ALL: 'C' }, timeoutMs: FAPOLICYD_COMMAND_TIMEOUT_MS };
+  const flip = (flag: '+a' | '-a' | '+i' | '-i', path: string): void => {
+    const result = spawner.run(['chattr', flag, '--', provisionAbsolute('audit attribute target', path)], options);
+    if (result.code !== 0) throw new Error(`exec: chattr ${flag} ${path}: ${result.stderr.trim() || `exit ${result.code}`}`);
+  };
+  return Object.freeze({
+    appendOnly: (path: string, on: boolean) => flip(on ? '+a' : '-a', path),
+    immutable: (path: string, on: boolean) => flip(on ? '+i' : '-i', path),
+  });
+}
+
 // ─────────────────────────────────────────────────────────────────────────────────────
 // THE PROVISIONER'S CLOSED COMMAND SETS (src/provision/). Used only by the root-run CLI; no
 // route reaches them. Same law as the agent's set above: named commands, every argument

@@ -20,5 +20,6 @@
     "group": "dedalo-api-v2",
     "port": 3100,
     "health_url": "http://127.0.0.1:3100/health"
-  }
+  },
+  "audit_retention_months": 120
 }

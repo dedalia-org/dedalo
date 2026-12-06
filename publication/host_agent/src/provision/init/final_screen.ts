@@ -154,7 +154,9 @@ export type PairingState =
 	| 'package'
 	| 'not_paired'
 	| { readonly unreadAudit: string }
-	| { readonly beyondAudit: string; readonly budgetBytes: number };
+	| { readonly beyondAudit: string; readonly budgetBytes: number }
+	/** The live trail began after the package was written (audit_chain.ts rotation): the rest is sealed. */
+	| { readonly rotatedAudit: string };
 
 /** The panel's name for its one-button first deployment (src/core/labels/master.json publication_hosts_first_use). */
 export const FIRST_USE = 'First use';
@@ -244,6 +246,12 @@ function pairingLines(
 		return [
 			`Pairing: a run of ${state.recordedAt} paired this host with the work system as '${pairName}'; this run did not verify it, and the work system can remove a host without telling this one.`,
 			`${pairedNextStep(pairName, apis, rerun)} If it does not hold '${pairName}', pair again (re-adding this agent): ${rerun} --decide pair.engine=replace`,
+		];
+	}
+	if (typeof state === 'object' && 'rotatedAudit' in state) {
+		return [
+			`Pairing: not known — the agent's audit trail (${state.rotatedAudit}) was rotated, and its live part records no work-host command; init does not read the sealed segments.`,
+			`Next step: if a work host was paired with the sealed package, in the work system open ${PANEL_PLACE}, find '${pairName}' and press ${FIRST_USE}; otherwise pair it with the package (its steps are above).`,
 		];
 	}
 	if (typeof state === 'object' && 'beyondAudit' in state) {

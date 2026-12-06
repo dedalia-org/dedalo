@@ -43,6 +43,7 @@ import {
   renderAll,
   trustProblem,
 } from '../src/provision/plan';
+import { auditRotateTimerPath, auditRotateUnitPath } from '../src/provision/render/audit_rotate';
 import type { Renderer } from '../src/provision/render/types';
 import { artifact, PENDING_FACTS } from '../src/provision/render/types';
 import { unixDeclaration } from './fixtures/provision_declaration';
@@ -107,6 +108,8 @@ describe('renderer registry', () => {
       l.sudoersPath,
       l.v2ScratchUnitPath,
       l.v2UnitPath,
+      auditRotateUnitPath(l),
+      auditRotateTimerPath(l),
       l.agentUnitPath,
     ]);
     const twin: Renderer = { kind: 'env', render: x => [artifact(x, { kind: 'env', path: x.envFile, mode: 'envFile', body: 'x\n' })] };
@@ -153,6 +156,8 @@ describe('plan on a fresh host', () => {
       [l.sudoersPath, 'sudoers', 'create'],
       [l.v2ScratchUnitPath, 'v2_scratch_unit', 'create'],
       [l.v2UnitPath, 'unit_v2', 'create'],
+      [auditRotateUnitPath(l), 'audit_rotate_unit', 'create'],
+      [auditRotateTimerPath(l), 'audit_rotate_timer', 'create'],
       [l.agentUnitPath, 'unit_agent', 'create'],
     ]);
     expect(writes.find(a => a.path === l.sudoersPath)).toMatchObject({ validate: 'sudoers', mode: 0o440 });
@@ -172,12 +177,14 @@ describe('plan on a fresh host', () => {
     });
   });
 
-  test('the tail: daemon-reload, enable both units, start only the agent (v2 has no release yet)', () => {
+  test('the tail: daemon-reload, enable both units and the audit rotation timer, start the agent and the timer (v2 has no release yet)', () => {
     // (the provision record, LAST, is retire's: tests/provision_retire.test.ts)
     expect(actions.filter(a => !['mkdir', 'write', 'append-only', 'provision-record'].includes(a.op))).toEqual([
       { op: 'daemon-reload' },
       { op: 'enable', unit: 'dedalo-publication-api-v2' },
+      { op: 'enable', unit: 'dedalo-publication-host-test-audit-rotate.timer' },
       { op: 'enable', unit: 'dedalo-publication-host-test' },
+      { op: 'start', unit: 'dedalo-publication-host-test-audit-rotate.timer' },
       { op: 'start', unit: 'dedalo-publication-host-test' },
     ]);
   });
@@ -728,7 +735,7 @@ describe('a site (spec S4, S5): pool, web include, v1 directories, validators, t
 
   test('the tail: daemon-reload → fpm-configtest → fpm-reload → web-configtest → web-reload → units, each reload restoring its files', () => {
     const tail = actions.filter(a => !['mkdir', 'write', 'chown', 'chmod', 'append-only', 'remove'].includes(a.op)).map(a => a.op);
-    expect(tail).toEqual(['daemon-reload', 'fpm-configtest', 'fpm-reload', 'web-configtest', 'web-reload', 'enable', 'enable', 'start', 'provision-record']);
+    expect(tail).toEqual(['daemon-reload', 'fpm-configtest', 'fpm-reload', 'web-configtest', 'web-reload', 'enable', 'enable', 'enable', 'start', 'start', 'provision-record']);
     expect(actions.find(a => a.op === 'fpm-reload')).toEqual({
       op: 'fpm-reload',
       unit: 'php8.2-fpm',

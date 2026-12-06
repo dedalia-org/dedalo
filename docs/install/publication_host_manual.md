@@ -498,6 +498,7 @@ On **two machines**, the listener is the private address the agent binds, and th
 | `bun_bin` | the site's own Bun from step 1, `/home/museum.org/.bun/bin/bun`, never a link |
 | `v2` | the v2 API's systemd unit name, its own new user and group (step 3 creates them), its local port, and its health URL: `http://127.0.0.1:<port>/health`. The v2 API answers `/health` whatever URL prefix it is published under, so keep that form. Name the unit after the site, so that a second site's never collides |
 | `releases_retained` | optional, an integer from 2 to 20, default 3: how many releases each API keeps |
+| `audit_retention_months` | optional, an integer from 12 to 1200. Leave it out to keep every sealed segment of the audit trail, which is the default. Set it only to have the rotation delete segments sealed that many months ago ([the audit trail](publication_host_operations.md#the-audit-trail)) |
 | `paths` | test-only directory overrides; leave it out |
 
 The agent, v1 and v2 accounts must be three different accounts (two on a v2-only instance),

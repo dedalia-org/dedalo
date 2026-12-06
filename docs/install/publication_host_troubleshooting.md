@@ -638,8 +638,11 @@ work-system command made after the package was written. The trail only grows, so
 most the newest 8 MiB. If those hold no work-system command made after the package was written
 and are not the whole trail, init says the pairing is not known from what it reads (an older
 date in them proves nothing: the host clock can step back),
-and the last screen reads *Pairing: not known*. If the file exists but cannot be read at all,
-init names it: look at the file as root (`ls -l <path>`), then run init again.
+and the last screen reads *Pairing: not known*. The same holds when the trail was
+[rotated](publication_host_operations.md#the-audit-trail) after the package was written and its
+live part holds no work-system command: init does not read the sealed segments. If the file
+exists but cannot be read at all, init names it: look at the file as root (`ls -l <path>`), then
+run init again.
 
 #### `pair.instructions` {#init-pair-instructions}
 

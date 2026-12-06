@@ -96,6 +96,7 @@ import { hostMapUnitRenderer } from './render/host_map_unit';
 import { nginxMapIncludeRenderer } from './render/nginx_map_include';
 import { polkitRenderer } from './render/polkit';
 import { sudoersRenderer } from './render/sudoers';
+import { auditRotateTimerRenderer, auditRotateUnitRenderer } from './render/audit_rotate';
 import { agentUnitGroups, agentUnitRenderer } from './render/unit_agent';
 import { v2ScratchUnitRenderer, v2UnitGroups, v2UnitRenderer } from './render/unit_v2';
 import { webIncludeRenderer } from './render/web_include';
@@ -181,6 +182,8 @@ export const RENDERERS: readonly Renderer[] = Object.freeze([
   hostMapUnitRenderer,
   logrotateRenderer,
   v1LogrotateRenderer,
+  auditRotateUnitRenderer,
+  auditRotateTimerRenderer,
 ]);
 
 /** THE CENSUS, both ways: no kind twice, no kind without a renderer. Throws. */

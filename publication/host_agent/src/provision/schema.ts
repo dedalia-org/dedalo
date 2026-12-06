@@ -13,6 +13,8 @@ import type { AgentLayout, DeriveHost, HostDeclaration } from './layout';
 import {
   ABSOLUTE_PATH_PATTERN,
   API_PATH_PATTERN,
+  AUDIT_RETENTION_MONTHS_MAX,
+  AUDIT_RETENTION_MONTHS_MIN,
   DOMAIN_PATTERN,
   FPM_VERSION_PATTERN,
   INSTANCE_PATTERN,
@@ -111,6 +113,7 @@ export const declarationSchema = z.strictObject({
     health_url: z.string().min(1),
   }),
   releases_retained: z.number().int().min(RELEASES_RETAINED_MIN).max(RELEASES_RETAINED_MAX).optional(),
+  audit_retention_months: z.number().int().min(AUDIT_RETENTION_MONTHS_MIN).max(AUDIT_RETENTION_MONTHS_MAX).optional(),
   paths: z
     .strictObject({
       config_base: absolutePath.optional(),

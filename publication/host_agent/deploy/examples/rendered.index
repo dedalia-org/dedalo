@@ -8,6 +8,8 @@
 0440  root:root     sudoers            /etc/sudoers.d/dedalo_publication_host_example
 0644  root:root     v2_scratch_unit    /etc/systemd/system/dedalo-publication-api-v2-scratch@.service
 0644  root:root     unit_v2            /etc/systemd/system/dedalo-publication-api-v2.service
+0644  root:root     audit_rotate_unit  /etc/systemd/system/dedalo-publication-host-example-audit-rotate.service
+0644  root:root     audit_rotate_timer  /etc/systemd/system/dedalo-publication-host-example-audit-rotate.timer
 0644  root:root     unit_agent         /etc/systemd/system/dedalo-publication-host-example.service
 
 [unix-apache]  instance.single_machine.example.json
@@ -17,6 +19,8 @@
 0440  root:root     sudoers            /etc/sudoers.d/dedalo_publication_host_example
 0644  root:root     v2_scratch_unit    /etc/systemd/system/dedalo-publication-api-v2-scratch@.service
 0644  root:root     unit_v2            /etc/systemd/system/dedalo-publication-api-v2.service
+0644  root:root     audit_rotate_unit  /etc/systemd/system/dedalo-publication-host-example-audit-rotate.service
+0644  root:root     audit_rotate_timer  /etc/systemd/system/dedalo-publication-host-example-audit-rotate.timer
 0644  root:root     unit_agent         /etc/systemd/system/dedalo-publication-host-example.service
 
 [site-apache-home]  instance.single_machine_site.example.json
@@ -30,6 +34,8 @@
 0440  root:root     sudoers            /etc/sudoers.d/dedalo_publication_host_example
 0644  root:root     v2_scratch_unit    /etc/systemd/system/dedalo-publication-api-v2-scratch@.service
 0644  root:root     unit_v2            /etc/systemd/system/dedalo-publication-api-v2.service
+0644  root:root     audit_rotate_unit  /etc/systemd/system/dedalo-publication-host-example-audit-rotate.service
+0644  root:root     audit_rotate_timer  /etc/systemd/system/dedalo-publication-host-example-audit-rotate.timer
 0644  root:root     unit_agent         /etc/systemd/system/dedalo-publication-host-example.service
 
 [site-nginx-home]  instance.site_nginx.example.json
@@ -45,6 +51,8 @@
 0644  root:root     host_map_unit      /etc/systemd/system/dedalo-pubhost-map.service
 0644  root:root     v2_scratch_unit    /etc/systemd/system/dedalo-publication-api-v2-scratch@.service
 0644  root:root     unit_v2            /etc/systemd/system/dedalo-publication-api-v2.service
+0644  root:root     audit_rotate_unit  /etc/systemd/system/dedalo-publication-host-example-audit-rotate.service
+0644  root:root     audit_rotate_timer  /etc/systemd/system/dedalo-publication-host-example-audit-rotate.timer
 0644  root:root     unit_agent         /etc/systemd/system/dedalo-publication-host-example.service
 
 [site-el9-selinux]  instance.site_el9_selinux.example.json
@@ -58,6 +66,8 @@
 0440  root:root     sudoers            /etc/sudoers.d/dedalo_publication_host_example
 0644  root:root     v2_scratch_unit    /etc/systemd/system/dedalo-publication-api-v2-scratch@.service
 0644  root:root     unit_v2            /etc/systemd/system/dedalo-publication-api-v2.service
+0644  root:root     audit_rotate_unit  /etc/systemd/system/dedalo-publication-host-example-audit-rotate.service
+0644  root:root     audit_rotate_timer  /etc/systemd/system/dedalo-publication-host-example-audit-rotate.timer
 0644  root:root     unit_agent         /etc/systemd/system/dedalo-publication-host-example.service
 
 [site-el10]  instance.site_el10.example.json
@@ -70,6 +80,8 @@
 0440  root:root     sudoers            /etc/sudoers.d/dedalo_publication_host_example
 0644  root:root     v2_scratch_unit    /etc/systemd/system/dedalo-publication-api-v2-scratch@.service
 0644  root:root     unit_v2            /etc/systemd/system/dedalo-publication-api-v2.service
+0644  root:root     audit_rotate_unit  /etc/systemd/system/dedalo-publication-host-example-audit-rotate.service
+0644  root:root     audit_rotate_timer  /etc/systemd/system/dedalo-publication-host-example-audit-rotate.timer
 0644  root:root     unit_agent         /etc/systemd/system/dedalo-publication-host-example.service
 
 [site-v2-only]  instance.site_v2_only.example.json
@@ -81,4 +93,6 @@
 0440  root:root     sudoers            /etc/sudoers.d/dedalo_publication_host_example
 0644  root:root     v2_scratch_unit    /etc/systemd/system/dedalo-publication-api-v2-scratch@.service
 0644  root:root     unit_v2            /etc/systemd/system/dedalo-publication-api-v2.service
+0644  root:root     audit_rotate_unit  /etc/systemd/system/dedalo-publication-host-example-audit-rotate.service
+0644  root:root     audit_rotate_timer  /etc/systemd/system/dedalo-publication-host-example-audit-rotate.timer
 0644  root:root     unit_agent         /etc/systemd/system/dedalo-publication-host-example.service

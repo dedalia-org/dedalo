@@ -569,6 +569,7 @@ function adjustPackage(items: ComparedItem[], facts: HostFacts, completion: Draf
     const unknown =
       trail.kind === 'unread' ? { unknown: { path, why: 'unread' as const } }
       : trail.kind === 'beyond' ? { unknown: { path, why: 'beyond' as const, budgetBytes: trail.budgetBytes } }
+      : trail.kind === 'rotated' ? { unknown: { path, why: 'rotated' as const } }
       : {};
     items[index] = writtenPackageItem(planned, plan.path, { present, contact, removeAsked: decided === PACKAGE_REMOVE, ...unknown }) as ComparedItem;
     return;
@@ -1726,6 +1727,8 @@ function pairingState(world: InitWorld, layout: AgentLayout, items: readonly Ite
       return { unreadAudit: layout.state.auditFile };
     case 'beyond':
       return { beyondAudit: layout.state.auditFile, budgetBytes: trail.budgetBytes };
+    case 'rotated':
+      return { rotatedAudit: layout.state.auditFile };
     default:
       return 'package';
   }

@@ -22,6 +22,7 @@
 import { appendFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AuditAction } from './audit_actions';
+import { isChainLine } from './audit_chain';
 import { type AgentConfig, config } from './config';
 import { AUDIT_DIR, AUDIT_FILE_NAME } from './instance/roots';
 
@@ -63,7 +64,8 @@ export async function readAudit(path: string = auditPath(), limit = 100): Promis
   }
   const entries: AuditEntry[] = [];
   for (const line of text.split('\n')) {
-    if (!line.trim()) continue;
+    // the rotation's START line (audit_chain.ts) is no entry
+    if (!line.trim() || isChainLine(line)) continue;
     try {
       entries.push(JSON.parse(line) as AuditEntry);
     } catch {

@@ -221,6 +221,14 @@ export const RELEASES_RETAINED_DEFAULT = 3;
 export const RELEASES_RETAINED_MIN = 2;
 export const RELEASES_RETAINED_MAX = 20;
 
+/**
+ * The audit trail's rotated segments are KEPT (heritage audit trail, owner ruling 2026-12-06 #5):
+ * `audit_retention_months` absent = keep all. Declared, a segment sealed that many months ago or
+ * more is deleted, leaving a tombstone (audit_chain.ts pruneSegments). The floor keeps a year.
+ */
+export const AUDIT_RETENTION_MONTHS_MIN = 12;
+export const AUDIT_RETENTION_MONTHS_MAX = 1200;
+
 export type WebServer = 'apache' | 'nginx';
 export type MediaMode = 'shared' | 'copy' | 'none';
 export type ProvisionApi = 'v1' | 'v2';
@@ -518,6 +526,8 @@ export interface HostDeclaration {
     readonly health_url: string;
   };
   readonly releases_retained?: number;
+  /** Absent: every sealed audit segment is kept. Declared: deleted after this many months (tombstoned). */
+  readonly audit_retention_months?: number;
   /** Host-directory overrides. Production omits it; the scratch-root tests use it. */
   readonly paths?: {
     readonly config_base?: string;
@@ -826,6 +836,8 @@ export interface AgentLayout {
   readonly media: { readonly mode: MediaMode; readonly root: string | null; readonly selinuxLabel: boolean };
   readonly v2: { readonly unit: string; readonly port: number; readonly healthUrl: string };
   readonly releasesRetained: number;
+  /** The declared audit retention; null = keep every sealed segment (the default). */
+  readonly auditRetentionMonths: number | null;
   readonly configBase: string;
   readonly instanceDir: string;
   readonly credentialsDir: string;
@@ -1124,6 +1136,7 @@ export const DECLARATION_KEY_ORDER: KeyOrder = Object.freeze({
   bun_bin: null,
   v2: Object.freeze({ unit: null, user: null, group: null, port: null, health_url: null }),
   releases_retained: null,
+  audit_retention_months: null,
   paths: Object.freeze({
     config_base: null,
     unit_dir: null,
@@ -1457,6 +1470,17 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
     );
   }
 
+  const auditRetentionMonths = decl.audit_retention_months ?? null;
+  if (
+    auditRetentionMonths !== null &&
+    (!Number.isInteger(auditRetentionMonths) || auditRetentionMonths < AUDIT_RETENTION_MONTHS_MIN || auditRetentionMonths > AUDIT_RETENTION_MONTHS_MAX)
+  ) {
+    throw new LayoutError(
+      'audit_retention_months',
+      `'${String(auditRetentionMonths)}' must be an integer ${AUDIT_RETENTION_MONTHS_MIN}-${AUDIT_RETENTION_MONTHS_MAX} (omit it to keep every sealed segment)`,
+    );
+  }
+
   // One root, one owner: no declared tree may contain another.
   const claims: [string, string][] = [
     ['state_root', stateRoot],
@@ -1594,6 +1618,7 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
     media: Object.freeze({ mode: mediaMode, root: mediaRoot, selinuxLabel: selinuxLabel === true }),
     v2: Object.freeze({ unit: v2Unit, port: v2Port, healthUrl: v2HealthUrl }),
     releasesRetained,
+    auditRetentionMonths,
     configBase,
     instanceDir,
     credentialsDir,

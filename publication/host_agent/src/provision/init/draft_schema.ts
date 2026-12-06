@@ -101,6 +101,7 @@ export const draftSchema = z.strictObject({
   bun_bin: shape.bun_bin.optional(),
   v2: shape.v2.partial().optional(),
   releases_retained: shape.releases_retained,
+  audit_retention_months: shape.audit_retention_months,
   paths: shape.paths,
   work: draftWorkSchema.optional(),
   databases: draftDatabasesSchema.optional(),

@@ -30,6 +30,9 @@ export const ARTIFACT_KINDS = [
   'logrotate',
   // the v1 pool's own error log (<v1_var_base>/<instance>/v1/log), every site
   'logrotate_v1',
+  // owner ruling 2026-12-06 #5: root rotates and seals the audit trail (render/audit_rotate.ts)
+  'audit_rotate_unit',
+  'audit_rotate_timer',
 ] as const;
 export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
 

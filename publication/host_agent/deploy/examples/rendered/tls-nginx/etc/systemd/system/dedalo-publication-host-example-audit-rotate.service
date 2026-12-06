@@ -1,0 +1,26 @@
+# dedalo-provision: example audit_rotate_unit 9b79a62beb20bf28810532f3bc09cd3dcfd06c1b59ad3427107b3d6adbf4522d
+# Rotates and seals instance example's audit trail (/home/example.org/dedalo/audit/audit.jsonl); started by its timer.
+[Unit]
+Description=Dédalo publication host example: rotate and seal the audit trail
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/dedalo/publication/host_agent
+ExecStart=/home/example.org/.bun/bin/bun --no-env-file --no-install /opt/dedalo/publication/host_agent/src/audit_rotate_main.ts rotate --audit-dir /home/example.org/dedalo/audit
+Environment=
+UMask=0022
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/home/example.org/dedalo/audit
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dedalo-publication-host-example-audit-rotate

@@ -10,6 +10,7 @@ import { MAP_RENDERER_FILES, rendererDigest } from '../src/provision/host_map_re
 import { BACKUP_SUFFIX, CREATED_SUFFIX, RELOAD_POLL, TEMP_SUFFIX, apply, hostIo, lockHostProvision, observeHost } from '../src/provision/apply';
 import { NO_MODULE, SELINUX_MODULE_FILE, SELINUX_MODULE_NAME } from '../src/provision/selinux_module';
 import type { ProvisionIo } from '../src/provision/apply';
+import { auditRotateTimerPath, auditRotateUnitPath } from '../src/provision/render/audit_rotate';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { PUBHOST_GROUP, derive } from '../src/provision/layout';
 import type { Action, HostLockRef, RendererInstallAction, WriteAction } from '../src/provision/plan';
@@ -40,6 +41,8 @@ describe('apply on a fresh host', () => {
       l.sudoersPath,
       l.v2ScratchUnitPath,
       l.v2UnitPath,
+      auditRotateUnitPath(l),
+      auditRotateTimerPath(l),
       l.agentUnitPath,
       // LAST: the provision record (retire.ts) — the v1 tree this declaration provisions.
       recordPath(l),

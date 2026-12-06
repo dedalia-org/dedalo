@@ -86,6 +86,9 @@ export const SYSTEMD_DIRECTIVE_FLOORS: readonly DirectiveFloor[] = Object.freeze
   row('LockPersonality', null, 235),
   row('RestrictAddressFamilies', null, 211),
   row('ReadWritePaths', null, 231),
+  // [Timer] (render/audit_rotate.ts): calendar timers came with systemd 197, Persistent= with 212
+  row('OnCalendar', null, 197),
+  row('Persistent', null, 212),
   // [Install]
   row('WantedBy', null, 1),
 ]);
