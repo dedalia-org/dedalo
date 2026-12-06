@@ -136,18 +136,28 @@ describe('spec §9 (provision init) states what the code is', () => {
     expect(Object.keys(auditAttrExec()).sort()).toEqual(['appendOnly', 'immutable']);
     expect(text).toContain("`auditAttrExec()`, used by `src/audit_rotate_main.ts` alone: the four flips `chattr -a|+a|-i|+i -- <absolute path>`");
     // who can REACH the door, not who spells its call (review of f625296fa1 #5): the name anywhere
-    // (an aliased import names it), or the whole exec module through a namespace import
+    // (an aliased import names it), or the whole exec module — a namespace import, a star re-export,
+    // or loaded dynamically by import()/require() (review of 047266ae2d #3)
+    const EXEC = String.raw`['"\`][^'"\`]*\/exec(?:\.ts)?['"\`]`;
     const reaches = (text: string): boolean =>
-      /\bauditAttrExec\b/.test(text) || /\bimport\s+\*\s+as\s+\w+\s+from\s+['"][^'"]*\/exec(\.ts)?['"]/.test(text);
+      /\bauditAttrExec\b/.test(text) ||
+      new RegExp(String.raw`\b(?:import|export)\s+\*(?:\s+as\s+\w+)?\s+from\s+${EXEC}`).test(text) ||
+      new RegExp(String.raw`\b(?:import|require)\s*\(\s*${EXEC}`).test(text);
     const users = [...new Bun.Glob('src/**/*.ts').scanSync(PACKAGE)].filter(file => file !== 'src/exec.ts' && reaches(readFileSync(join(PACKAGE, file), 'utf8'))).sort();
     expect(users).toEqual(['src/audit_rotate_main.ts']);
     for (const planted of [
       "import { auditAttrExec as attrDoor } from './exec';\nattrDoor().appendOnly(p, false);",
       "import * as exec from '../exec';\nexec['audit' + 'AttrExec']();",
       'const door = deps.auditAttrExec;',
+      "const exec = await import('./exec');\nexec['audit' + 'AttrExec']();",
+      "const { [name]: door } = await import(\n  '../exec.ts');",
+      "const exec = require('./exec');",
+      'const exec = await import(`../exec`);',
+      "export * from './exec';",
     ])
       expect([planted, reaches(planted)]).toEqual([planted, true]);
     expect(reaches("import { provisionExec } from './exec';")).toBe(false);
+    expect(reaches("const m = await import('./exec_contract');\nimport { x } from './executor';")).toBe(false);
   });
 });
 

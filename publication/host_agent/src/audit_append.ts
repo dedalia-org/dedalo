@@ -34,6 +34,29 @@ export interface AppendSeams {
 	waitMs?: number;
 }
 
+/**
+ * THE GATES-ONLY SEAMS ARE A STRUCTURE (review of 047266ae2d #1 — the pinned_path.ts gatePin
+ * precedent): appendTrailLine honours seams only when `gateSeams` registered them; anything else
+ * non-empty is a throw before the open, however it was spelled or passed through audit(). No module
+ * under src/ imports `gateSeams` (tests/audit_chain.test.ts: the import census).
+ */
+const GATE_SEAMS = new WeakSet<AppendSeams>();
+
+/** GATES ONLY: register `seams` as a gate's (frozen). Never imported under src/. */
+export function gateSeams(seams: AppendSeams): AppendSeams {
+	const registered = Object.freeze({ ...seams });
+	GATE_SEAMS.add(registered);
+	return registered;
+}
+
+/** The seams an append may honour: none, or a registered gate's. */
+function seamsOf(seams: AppendSeams): AppendSeams {
+	if (GATE_SEAMS.has(seams) || Object.keys(seams).length === 0) return seams;
+	throw new Error(
+		`audit: gates-only seams (${Object.keys(seams).join(', ')}) reached appendTrailLine from a caller that is not a gate — refused`,
+	);
+}
+
 async function sharedLock(fd: number, path: string, deadline: number, waitMs: number): Promise<void> {
 	const lock = flockIo();
 	while (!lock.tryFlock(fd, 'sh')) {
@@ -47,8 +70,9 @@ async function sharedLock(fd: number, path: string, deadline: number, waitMs: nu
 export async function appendTrailLine(
 	path: string,
 	line: string,
-	seams: AppendSeams = {},
+	given: AppendSeams = {},
 ): Promise<void> {
+	const seams = seamsOf(given);
 	const waitMs = seams.waitMs ?? APPEND_LOCK_WAIT_MS;
 	const deadline = Date.now() + waitMs;
 	for (let attempt = 0; attempt < MAX_REOPENS; attempt++) {

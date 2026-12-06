@@ -45,7 +45,8 @@ export function auditPath(cfg: Pick<AgentConfig, 'STATE_ROOT'> = config): string
 
 /**
  * Record one entry. `seams` is GATES ONLY (audit_append.ts AppendSeams): the rotation gates park
- * THIS door mid-append, so the agent's real writer is what races a rotation.
+ * THIS door mid-append, so the agent's real writer is what races a rotation. Honoured only when
+ * `gateSeams` registered them — any other non-empty seams is refused (logged, no line written).
  */
 export async function audit(
   entry: Omit<AuditEntry, 'ts'>,

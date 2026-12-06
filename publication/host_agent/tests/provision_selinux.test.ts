@@ -7,7 +7,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import type { HostDeclaration } from '../src/provision/layout';
 import { derive } from '../src/provision/layout';
 import {
@@ -70,6 +70,38 @@ const rowsOf = (decl: HostDeclaration, facts = DEFAULT_RULE_FACTS) =>
 /** A rule COVERS `path` when it names it, or names an ancestor recursively. */
 function covers(rule: { path: string; recursive: boolean }, path: string): boolean {
   return rule.path === path || (rule.recursive && path.startsWith(`${rule.path}/`));
+}
+
+/**
+ * render/ modules a systemd renderer RUNS but whose bytes the EL drill need not re-prove — each
+ * with its reason. Outside render/ (layout, hash, init constants) is the platform-neutral layer the
+ * hermetic byte gates (tests/provision_examples) prove on every host; render/ writes the unit bytes.
+ */
+const RENDER_EXEMPT: Readonly<Record<string, string>> = {
+  'src/provision/render/types.ts': "every renderer's artifact envelope (mode row, stamp): platform-neutral, held byte-for-byte by tests/provision_examples",
+};
+
+/** The render/ modules `roots` reach through value imports, transitively (roots included). */
+function renderClosure(pkg: string, roots: readonly string[]): string[] {
+  const transpiler = new Bun.Transpiler({ loader: 'ts' });
+  const seen = new Set<string>();
+  const queue = [...roots];
+  while (queue.length > 0) {
+    const file = queue.pop() as string;
+    if (seen.has(file)) continue;
+    seen.add(file);
+    for (const { path } of transpiler.scanImports(readFileSync(join(pkg, file), 'utf8'))) {
+      if (!path.startsWith('.')) continue;
+      const target = relative(pkg, resolve(dirname(join(pkg, file)), path)).replace(/(\.ts)?$/, '.ts');
+      if (target.startsWith('src/provision/render/')) queue.push(target);
+    }
+  }
+  return [...seen].sort();
+}
+
+/** The reached modules neither an input nor exempted. */
+function missingInputs(reached: readonly string[], inputs: readonly string[]): string[] {
+  return reached.filter(path => !inputs.includes(path) && !(path in RENDER_EXEMPT));
 }
 
 describe('the closed sets', () => {
@@ -362,5 +394,18 @@ describe('EL_DRILL_INPUTS (the EL drill record ratchet input list)', () => {
       expect(EL_DRILL_INPUTS, `the module rendering ${kind}`).toContain(owner.get(kind) as string);
     }
     for (const path of ['src/audit_chain.ts', 'src/audit_rotate_main.ts', 'src/audit_append.ts']) expect(EL_DRILL_INPUTS).toContain(path);
+    // and what those owners RUN (review of 047266ae2d #2): every render/ module their value imports
+    // reach, transitively (Bun.Transpiler: type-only imports are dropped), is an input too — the
+    // shared directive floors included — unless exempted below with its reason
+    const owners = [...systemdKinds].map(kind => owner.get(kind) as string);
+    const reached = renderClosure(PACKAGE, owners);
+    expect(reached).toContain('src/provision/render/systemd_floors.ts');
+    for (const [path, why] of Object.entries(RENDER_EXEMPT)) {
+      expect(reached, `exemption ${path} (${why}) is reached`).toContain(path); // never a stale exemption
+    }
+    expect(missingInputs(reached, EL_DRILL_INPUTS)).toEqual([]);
+    // planted: the floors dropped from the inputs is red; a renderer importing a new render/ helper is red
+    expect(missingInputs(reached, EL_DRILL_INPUTS.filter(p => p !== 'src/provision/render/systemd_floors.ts'))).toEqual(['src/provision/render/systemd_floors.ts']);
+    expect(missingInputs([...reached, 'src/provision/render/new_helper.ts'], EL_DRILL_INPUTS)).toEqual(['src/provision/render/new_helper.ts']);
   });
 });

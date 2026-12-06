@@ -174,3 +174,43 @@ Mutants red:
 - a write after the reopen cap;
 - the append lock wait unbounded;
 - a unit renderer dropped from the inputs.
+
+## Addendum 2026-12-06 (3) — review of 047266ae2d (S3 #1–#4)
+
+No wire or reader-visible shape changes. The gates-only paths are now enforced.
+
+- `audit()`'s seams (#1) follow the `pinned_path.ts` `gatePin` precedent.
+  - `appendTrailLine` honours seams only when `gateSeams` (in `src/audit_append.ts`) registered them in a WeakSet and froze them.
+  - Any other non-empty seams throw before the open: `audit: gates-only seams (…) reached appendTrailLine from a caller that is not a gate — refused`. Through `audit()` the error is logged and no line is written.
+- The EL census (#2) now also follows what the owners RUN.
+  - It takes every `src/provision/render/` module reached through the systemd owners' value imports, transitively (`Bun.Transpiler.scanImports`).
+  - Each such module must be in `EL_DRILL_INPUTS`, which holds `systemd_floors.ts`.
+  - The one exemption is `render/types.ts`, with its reason; a stale exemption is red.
+- The `auditAttrExec` census (#3) also counts these as reaching the exec module:
+  - `import()` or `require()` of it, including template-literal specifiers;
+  - `export * from` it.
+- The trail-writer census (#4):
+  - The `provision/` skip is gone. `provision/apply.ts` is a named writer: it creates the file once, empty, and seals it. That reason is held by `tests/provision_plan` "the token and the audit log are never rewritten", whose presence is asserted.
+  - The write patterns are calls: the write, copy, rename, link and truncate families, `createWriteStream`, `.writer(`, `Bun.write`, `O_TRUNC`, and an `open` whose flag string writes (`w`, `a`, `r+`, `wx`, `as+`).
+  - A probe may not truncate.
+  - Stale writer and probe entries are red.
+
+Gates:
+- `tests/audit_chain.test.ts` (32 tests):
+  - the forged, copied and `waitMs`-only seams are refused, both directly and through `audit()`, with nothing written;
+  - `{}`, no seams, and registered seams are honoured;
+  - the `gateSeams` import census has 8 planted forms and 2 controls;
+  - the trail census has 13 planted forms and 3 controls.
+- `tests/provision_selinux.test.ts`: two planted controls, `systemd_floors.ts` dropped and a new render helper.
+- `tests/spec_privileges.test.ts`: 5 new planted forms and 1 control.
+
+Mutants red (8):
+- the seams check removed;
+- the seams not registered (5 red);
+- `audit.ts` importing `gateSeams`;
+- the floors dropped from the inputs;
+- a dynamic `import('../exec')`;
+- `require('../exec')`;
+- a `writeFileSync` and a `createWriteStream` on the trail under `provision/`.
+
+NEEDS: the EL re-record, because `src/audit_append.ts` (an input) changed. The parent owns it at the beta checkpoint.

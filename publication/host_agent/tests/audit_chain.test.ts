@@ -26,7 +26,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { audit, readAudit } from '../src/audit';
-import { appendTrailLine, MAX_REOPENS } from '../src/audit_append';
+import { appendTrailLine, gateSeams, MAX_REOPENS } from '../src/audit_append';
 import { flockIo } from '../src/provision/flock';
 import {
 	addMonths,
@@ -86,6 +86,7 @@ function drillIo(clock: { now: Date }): ChainIo & { calls: string[] } {
 const live = (dir: string): string => join(dir, 'audit.jsonl');
 const base = (dir: string): string => dir.split('/').at(-1) as string;
 const AUDIT = join(import.meta.dir, '../src/audit.ts');
+const APPEND = join(import.meta.dir, '../src/audit_append.ts');
 
 /**
  * Another PROCESS appending through THE AGENT'S DOOR — audit() of src/audit.ts (review of
@@ -97,12 +98,13 @@ const AUDIT = join(import.meta.dir, '../src/audit.ts');
 function writer(dir: string, names: string[], hold: 'lock' | 'open' | null, pace = 0) {
 	const at = (name: string) => JSON.stringify(join(dir, name));
 	const park = `async()=>{if(parked)return;parked=true;writeFileSync(${at('ready')},'');while(!existsSync(${at('go')}))await Bun.sleep(2);}`;
-	const seams = hold === null ? '{}' : `{${hold === 'lock' ? 'afterLock' : 'afterOpen'}:${park}}`;
+	// registered through gateSeams: audit() refuses any other non-empty seams (review of 047266ae2d #1)
+	const seams = hold === null ? '{}' : `gateSeams({${hold === 'lock' ? 'afterLock' : 'afterOpen'}:${park}})`;
 	const child = Bun.spawn(
 		[
 			process.execPath,
 			'-e',
-			`const {existsSync,writeFileSync}=require('node:fs');const {audit}=require(${JSON.stringify(AUDIT)});let parked=false;(async()=>{for(const n of ${JSON.stringify(names)}){await audit({actor:'drill',action:'rules.apply',outcome:'ok',detail:{n}},${JSON.stringify(live(dir))},${seams});if(parked&&!existsSync(${at('done')}))writeFileSync(${at('done')},'');${pace > 0 ? `await Bun.sleep(${pace});` : ''}}})();`,
+			`const {existsSync,writeFileSync}=require('node:fs');const {audit}=require(${JSON.stringify(AUDIT)});const {gateSeams}=require(${JSON.stringify(APPEND)});let parked=false;(async()=>{for(const n of ${JSON.stringify(names)}){await audit({actor:'drill',action:'rules.apply',outcome:'ok',detail:{n}},${JSON.stringify(live(dir))},${seams});if(parked&&!existsSync(${at('done')}))writeFileSync(${at('done')},'');${pace > 0 ? `await Bun.sleep(${pace});` : ''}}})();`,
 		],
 		{ stdout: 'ignore', stderr: 'inherit' },
 	);
@@ -323,7 +325,7 @@ describe('audit rotation — the real drill', () => {
 			expect(lock.tryFlock(fd, 'ex')).toBe(true); // a rotation that hung, holding the trail
 			// raced against a 3 s bound: an unbounded wait is a red leg here, never a hung suite
 			const bounded = Promise.race([
-				appendTrailLine(live(dir), 'x\n', { waitMs: 50 }),
+				appendTrailLine(live(dir), 'x\n', gateSeams({ waitMs: 50 })),
 				Bun.sleep(3000).then(() => {
 					throw new Error('the append waited past 3 s: its lock wait is unbounded');
 				}),
@@ -339,7 +341,7 @@ describe('audit rotation — the real drill', () => {
 		const kept: string[] = [join(dir, 'kept-0')];
 		linkSync(live(dir), kept[0] as string);
 		await expect(
-			appendTrailLine(live(dir), 'lost?\n', {
+			appendTrailLine(live(dir), 'lost?\n', gateSeams({
 				afterOpen: async () => {
 					const fresh = join(dir, `fresh-${kept.length}`);
 					writeFileSync(fresh, '');
@@ -348,7 +350,7 @@ describe('audit rotation — the real drill', () => {
 					kept.push(keep);
 					renameSync(fresh, live(dir));
 				},
-			}),
+			})),
 		).rejects.toThrow(`audit: '${live(dir)}' rotated under ${MAX_REOPENS} appends in a row`);
 		expect(kept.length).toBe(MAX_REOPENS + 1);
 		for (const path of [...kept, live(dir)]) expect(readFileSync(path, 'utf8')).not.toContain('lost?');
@@ -550,20 +552,30 @@ describe('audit chain — every tamper is red', () => {
  * tests above race audit() itself; this keeps a second writer from appearing beside it.
  */
 const TRAIL_REF = /\b(AUDIT_FILE_NAME|auditPath|auditFile)\b|audit\.jsonl/;
-const OPENS_FOR_WRITE = /\b(appendFile|appendFileSync|writeFile|writeFileSync|createWriteStream|writeSync|O_WRONLY|O_RDWR|O_APPEND)\b|Bun\.write\b|\bopen(Sync)?\([^)]*['"][wa]\+?['"]/;
-const WRITES_BYTES = /\b(appendFile|appendFileSync|writeFile|writeFileSync|createWriteStream|writeSync)\b|Bun\.write\b/;
+/**
+ * Every way a module can put bytes into (or take them from) a file it names (review of 047266ae2d
+ * #4): the write calls, a stream or a Bun writer, truncation, O_* write/truncate flags, an open
+ * whose flag string writes ('w', 'a', 'r+', 'wx', 'as+'…), and a rename/copy/link onto a path —
+ * each as a CALL (an 'rename' action label or a 'symlink' file type is not one).
+ */
+const WRITE_CALLS = String.raw`\b(appendFile|appendFileSync|writeFile|writeFileSync|createWriteStream|writeSync|writev|writevSync|truncate|truncateSync|ftruncate|ftruncateSync|rename|renameSync|copyFile|copyFileSync|cp|cpSync|link|linkSync|symlink|symlinkSync)\s*\(|Bun\.write\b|\.writer\(|\bO_TRUNC\b`;
+const OPEN_FLAGS = String.raw`\bopen(?:Sync)?\s*\([\s\S]{0,200}?['"\x60](?:[wa][xs]?\+?|rs?\+)['"\x60]`;
+const OPENS_FOR_WRITE = new RegExp(`${WRITE_CALLS}|\\b(O_WRONLY|O_RDWR|O_APPEND)\\b|${OPEN_FLAGS}`);
+const WRITES_BYTES = new RegExp(`${WRITE_CALLS}|${OPEN_FLAGS}`);
 const TRAIL_WRITERS: Readonly<Record<string, string>> = {
 	'audit_append.ts': 'THE writer: appendTrailLine, under the rotation fence',
 	'audit_chain.ts': "root's rotator: the ready file (START) and the sealed segments, never an agent append",
+	// the outcome is gated, not trusted: tests/provision_plan.test.ts PROVISION_NEVER_REWRITES (asserted below)
+	'provision/apply.ts': "root's provisioner: creates the trail ONCE, empty, when absent, and seals it +a — never writes a present one",
 };
-/** Open-and-close probes only (they never write a byte: held below). */
+const PROVISION_NEVER_REWRITES = "test('the token and the audit log are never rewritten, whatever they hold'";
+/** Open-and-close probes only (they never write a byte nor truncate: held below). */
 const TRAIL_PROBES: Readonly<Record<string, string>> = {
 	'instance/roots.ts': "bootPreflight's append-only and O_APPEND probes",
 };
 function trailWriters(files: readonly { file: string; text: string }[]): string[] {
 	const found: string[] = [];
 	for (const { file, text } of files) {
-		if (file.startsWith('provision/')) continue; // root's provisioner creates the empty file (plan.ts)
 		const code = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
 		if (!TRAIL_REF.test(code) || !OPENS_FOR_WRITE.test(code) || file in TRAIL_WRITERS) continue;
 		if (file in TRAIL_PROBES && !WRITES_BYTES.test(code)) continue;
@@ -581,16 +593,105 @@ describe('the one trail writer', () => {
 			.map((file) => ({ file, text: readFileSync(join(SRC, file), 'utf8') }));
 		expect(files.length).toBeGreaterThan(20);
 		expect(trailWriters(files)).toEqual([]);
-		// planted: audit.ts back on appendFile, a second writer, a probe that writes — each red
+		// every listed writer and probe exists (no stale entry); apply.ts's reason is a gate
+		for (const file of [...Object.keys(TRAIL_WRITERS), ...Object.keys(TRAIL_PROBES)])
+			expect([file, files.some((f) => f.file === file)]).toEqual([file, true]);
+		expect(readFileSync(join(import.meta.dir, 'provision_plan.test.ts'), 'utf8')).toContain(PROVISION_NEVER_REWRITES);
+		// planted: audit.ts back on appendFile, a second writer (provision/ included), a probe that writes — each red
 		const auditTs = files.find((f) => f.file === 'audit.ts')?.text ?? '';
 		expect(auditTs).toContain('appendTrailLine(path,');
 		for (const planted of [
 			{ file: 'audit.ts', text: auditTs.replace('await appendTrailLine(path, `${serialized}\\n`, seams);', "await appendFile(path, `${serialized}\\n`, { flag: 'a' });") },
 			{ file: 'media/x.ts', text: "import { auditPath } from '../audit';\nappendFileSync(auditPath(), line);" },
 			{ file: 'instance/roots.ts', text: 'const f = AUDIT_FILE_NAME;\nwriteSync(openSync(f, FS.O_WRONLY | FS.O_APPEND), "x");' },
+			{ file: 'instance/roots.ts', text: 'const f = AUDIT_FILE_NAME;\ncloseSync(openSync(f, FS.O_WRONLY | FS.O_TRUNC));' },
+			{ file: 'provision/plan.ts', text: "writeFileSync(layout.state.auditFile, '');" },
+			{ file: 'media/s.ts', text: "const s = createWriteStream(auditPath(), { flags: 'a' });" },
+			{ file: 'media/o.ts', text: "const h = await open(join(dir, AUDIT_FILE_NAME), 'a');" },
+			{ file: 'media/r.ts', text: "const fd = openSync(auditPath(), 'r+');" },
+			{ file: 'media/t.ts', text: 'truncateSync(auditPath(), 0);' },
+			{ file: 'media/f.ts', text: 'ftruncateSync(fd); // of auditPath()\nconst p = auditPath();' },
+			{ file: 'media/w.ts', text: 'const w = Bun.file(auditPath()).writer();' },
+			{ file: 'media/n.ts', text: "renameSync(tmp, auditPath());" },
 		])
 			expect([planted.file, trailWriters([planted])]).toEqual([planted.file, [planted.file]]);
 		expect(trailWriters([{ file: 'media/y.ts', text: '// auditPath appendFile in a comment\nconst x = 1;' }])).toEqual([]);
+		// controls: a reader of the trail, and the probes as they are, are not writers
+		expect(trailWriters([{ file: 'media/r2.ts', text: "const fd = openSync(auditPath(), 'r');\nreadSync(fd, buf);" }])).toEqual([]);
+		expect(trailWriters([{ file: 'instance/roots.ts', text: 'const f = AUDIT_FILE_NAME;\ncloseSync(openSync(f, FS.O_WRONLY | FS.O_APPEND));' }])).toEqual([]);
+	});
+});
+
+/**
+ * THE GATES-ONLY SEAMS ARE A STRUCTURE (review of 047266ae2d #1, the gatePin precedent):
+ * appendTrailLine honours seams only when `gateSeams` registered them. This census holds the one
+ * way in: no module under src/ reaches `gateSeams` — by any import form (named, aliased,
+ * namespace, dynamic, require, re-export, a property read). The violations, or [].
+ */
+function gateSeamsImports(files: readonly { file: string; text: string }[]): string[] {
+	const found: string[] = [];
+	for (const { file, text: source } of files) {
+		if (file === 'audit_append.ts') continue;
+		const text = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, ''); // comments may name it
+		for (const m of text.matchAll(/\b(?:import|export)\s+(type\s+)?([\s\S]*?)\s+from\s+['"]([^'"]*audit_append(?:\.ts)?)['"]/g)) {
+			const clause = m[2] as string;
+			if (/\*/.test(clause)) found.push(`${file}: namespace import/export of ${m[3]}`);
+			const named = clause.match(/\{([\s\S]*)\}/)?.[1] ?? '';
+			for (const binding of named.split(',').map((b) => b.trim().replace(/^type\s+/, '').split(/\s+as\s+/)[0]))
+				if (binding === 'gateSeams') found.push(`${file}: imports gateSeams`);
+		}
+		if (/\b(import|require)\s*\(\s*['"`][^'"`]*audit_append/.test(text)) found.push(`${file}: loads audit_append dynamically`);
+		if (/\bgateSeams\b/.test(text.replace(/\b(?:import|export)\s+[\s\S]*?from\s+['"][^'"]*['"]/g, ''))) found.push(`${file}: names gateSeams`);
+	}
+	return [...new Set(found)];
+}
+
+describe('the gates-only seams', () => {
+	test('unregistered seams are refused before the open, through audit() too; none and registered ones are honoured', async () => {
+		const dir = scratch();
+		seed(dir);
+		const before = readFileSync(live(dir), 'utf8');
+		let touched = false;
+		const forged = { afterOpen: async () => { touched = true; } };
+		await expect(appendTrailLine(live(dir), 'forged\n', forged)).rejects.toThrow(
+			'audit: gates-only seams (afterOpen) reached appendTrailLine from a caller that is not a gate — refused',
+		);
+		await expect(appendTrailLine(live(dir), 'forged\n', { waitMs: 0 })).rejects.toThrow(/gates-only seams \(waitMs\)/);
+		// a copy of a registered one is not registered
+		await expect(appendTrailLine(live(dir), 'forged\n', { ...gateSeams({ waitMs: 50 }) })).rejects.toThrow(/not a gate/);
+		await audit({ actor: 'drill', action: 'rules.apply', outcome: 'ok' }, live(dir), forged);
+		expect(touched).toBe(false);
+		expect(readFileSync(live(dir), 'utf8')).toBe(before);
+		await appendTrailLine(live(dir), 'plain\n');
+		await appendTrailLine(live(dir), 'empty\n', {});
+		await appendTrailLine(live(dir), 'gate\n', gateSeams({ afterOpen: async () => { touched = true; } }));
+		expect(touched).toBe(true);
+		expect(readFileSync(live(dir), 'utf8')).toBe(`${before}plain\nempty\ngate\n`);
+		expect(Object.isFrozen(gateSeams({}))).toBe(true);
+	});
+
+	test('no module under src/ reaches gateSeams, by any form', () => {
+		const SRC = join(import.meta.dir, '..', 'src');
+		const files = readdirSync(SRC, { recursive: true })
+			.map(String)
+			.filter((file) => file.endsWith('.ts'))
+			.map((file) => ({ file, text: readFileSync(join(SRC, file), 'utf8') }));
+		expect(files.find((f) => f.file === 'audit_append.ts')?.text).toContain('export function gateSeams(');
+		expect(gateSeamsImports(files)).toEqual([]);
+		for (const planted of [
+			"import { gateSeams } from './audit_append';",
+			"import {\n\tappendTrailLine,\n\tgateSeams as g,\n} from '../audit_append';",
+			"import * as A from './audit_append';",
+			"const A = await import('./audit_append');",
+			"const A = require(\n\t'../audit_append.ts');",
+			"export { gateSeams } from './audit_append';",
+			"export * from './audit_append';",
+			'const g = mod.gateSeams;',
+		])
+			expect([planted, gateSeamsImports([{ file: 'x/y.ts', text: planted }]).length > 0]).toEqual([planted, true]);
+		// controls: audit.ts's production import is clean; a comment naming it is not a reach
+		expect(gateSeamsImports([{ file: 'a.ts', text: '/** see `gateSeams` */\n// gateSeams\nconst x = 1;' }])).toEqual([]);
+		expect(gateSeamsImports([{ file: 'audit.ts', text: "import { type AppendSeams, appendTrailLine } from './audit_append';" }])).toEqual([]);
 	});
 });
 
