@@ -110,13 +110,15 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # catalogs only (<prog>-18.mo, every language — small), so pg_restore can translate.
 # dpkg reads dpkg.cfg.d/ in name order and the LAST match wins: the file must sort
 # after the base's `docker` (hence zz-), or the exclude silently outranks it.
+# acl (getfacl/setfacl): the publication-host agent's REAL access-list legs are required
+# on Linux, never skipped (owner ruling 2026-12-06 #3; exec + media_probe tests).
 RUN set -eux; \
     echo 'path-include /usr/share/locale/*/LC_MESSAGES/*-18.mo' \
       > /etc/dpkg/dpkg.cfg.d/zz-dedalo-ci-pg-messages; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       ca-certificates curl gnupg bash coreutils procps tzdata locales \
-      git rsync unzip zip xz-utils gzip file jq openssl gpgv shellcheck; \
+      git rsync unzip zip xz-utils gzip file jq openssl gpgv shellcheck acl; \
     for l in es_ES de_DE fr_FR; do \
       sed -i "s/^# *\($l\.UTF-8 UTF-8\)/\1/" /etc/locale.gen; \
       grep -q "^$l\.UTF-8 UTF-8" /etc/locale.gen; \

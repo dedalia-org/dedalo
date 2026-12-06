@@ -643,10 +643,13 @@ describe('web_access — the pure parts', () => {
     expect(permits({ uid: 0, gids: [0] }, { uid: 5, gid: 5, mode: 0o40700 }, null, SEARCH)).toBe(true);
   });
 
-  // The real reader, where the host has one (Linux CI: the acl package): an entry set by setfacl is
-  // read back and counted; without it the same directory refuses.
+  // The real reader: an entry set by setfacl is read back and counted; without it the same
+  // directory refuses. REQUIRED on Linux (owner ruling 2026-12-06 #3: ci/Dockerfile installs acl),
+  // a missing binary is red, never a skip; skipped only off Linux (the macOS desk has none).
   const SETFACL = '/usr/bin/setfacl';
-  test.if(existsSync(SETFACL) && existsSync('/usr/bin/getfacl'))('real setfacl/getfacl: a user entry with --x is counted (Linux + acl package only: CI once ci/image.json carries acl; skipped on the macOS desk and in today\'s image)', async () => {
+  test.if(process.platform === 'linux')('real setfacl/getfacl: a user entry with --x is counted (Linux: the acl package is required)', async () => {
+    for (const bin of [SETFACL, '/usr/bin/getfacl'])
+      expect(existsSync(bin), `${bin} missing: the acl package is required on Linux (ci/Dockerfile)`).toBe(true);
     const dir = join(roots.stateRoot, 'media_probe_acl');
     await mkdir(dir, { recursive: true });
     await chmod(dir, 0o750);

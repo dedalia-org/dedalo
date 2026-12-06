@@ -252,9 +252,10 @@ describe('the named commands', () => {
     expect([await x.mediaAccessLists(['/']), calls]).toEqual([null, []]);
   });
 
-  // The REAL getfacl, where installed: Linux with the acl package (CI once ci/image.json carries
-  // acl; skipped on the macOS desk and in today's image, which has none).
-  test.if(existsSync(GETFACL))('mediaAccessLists runs the REAL getfacl and its output parses for every level (Linux + acl package only)', async () => {
+  // The REAL getfacl: REQUIRED on Linux (owner ruling 2026-12-06 #3: ci/Dockerfile installs acl),
+  // a missing binary is red, never a skip. Skipped only off Linux (the macOS desk has no getfacl).
+  test.if(process.platform === 'linux')('mediaAccessLists runs the REAL getfacl and its output parses for every level (Linux: the acl package is required)', async () => {
+    expect(existsSync(GETFACL), `${GETFACL} missing: the acl package is required on Linux (ci/Dockerfile)`).toBe(true);
     const media = join(await stateTree('ex_getfacl_real'), 'media');
     mkdirSync(media);
     const real = realpathSync(media);
