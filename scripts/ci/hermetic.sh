@@ -173,6 +173,7 @@ HERMETIC_TRIPWIRES=(
 	test/unit/archive_precheck_native.test.ts
 	test/unit/export_download_safety_tripwire.test.ts
 	test/unit/url_sink_allowlist_tripwire.test.ts
+	test/unit/client_page_globals_census.test.ts
 	test/unit/client_action_outcome_tripwire.test.ts
 	test/unit/component_build_wedge_tripwire.test.ts
 	test/unit/stack_ops_policy_tripwire.test.ts

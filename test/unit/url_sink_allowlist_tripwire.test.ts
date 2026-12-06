@@ -184,8 +184,6 @@ function censusRawUrlSinks(files: readonly string[]): Record<string, number> {
 
 /** Banked 2026-12-06 — exact, shrink-only (see the header above). */
 const RAW_URL_SINK_RATCHET: Readonly<Record<string, number>> = {
-	// the one sink: `window.open(url, …)` where url = safe_url(input_iri.value)
-	// two lines above — pinned by 'the IRI link button goes through the allowlist'
 	'client/dedalo/core/area_common/js/dashboard.js': 2,
 	'client/dedalo/core/area_maintenance/widgets/build_database_version/js/render_build_database_version.js': 1,
 	'client/dedalo/core/area_maintenance/widgets/environment/js/render_environment.js': 1,
@@ -218,6 +216,8 @@ const RAW_URL_SINK_RATCHET: Readonly<Record<string, number>> = {
 	'client/dedalo/core/component_image/js/view_mosaic_list_image.js': 2,
 	'client/dedalo/core/component_image/js/view_text_list_image.js': 2,
 	'client/dedalo/core/component_image/js/view_viewer_image.js': 2,
+	// the one sink: `window.open(url, …)` where url = safe_url(input_iri.value)
+	// two lines above — pinned by 'the IRI link button goes through the allowlist'
 	'client/dedalo/core/component_iri/js/render_edit_component_iri.js': 1,
 	'client/dedalo/core/component_json/js/view_collapse_list_json.js': 1,
 	'client/dedalo/core/component_json/js/view_default_edit_json.js': 1,

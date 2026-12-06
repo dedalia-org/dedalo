@@ -733,7 +733,8 @@ export const render_debug_info_bar = (self) => {
 		const pg_version		= info_data.pg_version || page_globals.pg_version
 		const php_version		= info_data.php_version || page_globals.php_version
 		const php_memory		= info_data.php_memory || page_globals.php_memory
-		const php_sapi_name		= info_data.php_sapi_name || page_globals.php_sapi_name
+		// info_data only: page_globals never carries it (client_page_globals_census)
+		const php_sapi_name		= info_data.php_sapi_name
 		const ip_server			= info_data.ip_server
 
 	// debug_info_bar
