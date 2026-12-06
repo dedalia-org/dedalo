@@ -422,6 +422,14 @@ function dataCacheWrites(source: string): {
 	return { caches: [...maps].sort(), slots: [...slots].sort(), unguarded: [...new Set(unguarded)] };
 }
 
+/** A whole-file pin no longer needed: it calls the data guard, or every data cache it holds is guarded. */
+function pinIsStale(source: string): boolean {
+	const text = stripComments(source);
+	if (/(?<!function\s)\b(?:memoizeDataReadAt|memoizeDerivedReadAt)\s*\(/.test(text)) return true;
+	const census = dataCacheWrites(source);
+	return census.caches.length + census.slots.length > 0 && census.unguarded.length === 0;
+}
+
 async function dataRegistrantTexts(): Promise<Map<string, string>> {
 	const texts = new Map<string, string>();
 	// the registered engine-process corpus (src/ tools/ scripts/) — never a root chosen here
@@ -470,6 +478,13 @@ describe('RCX-271 census: every write to a record-write-channel cache goes throu
 					unguarded.push(`${path}: ${write}`);
 			}
 		}
+		// a whole-file pin is EXACT: one that adopted the guard (or whose every data
+		// cache is now guarded) is stale and must be dropped — it would hide that
+		// file's next unguarded cache from the census
+		const stale = Object.keys(UNGUARDED_DATA_REGISTRANTS).filter((path) =>
+			pinIsStale(texts.get(path) ?? ''),
+		);
+		expect(stale).toEqual([]);
 		// floor: the reader still finds every adopted cache (a listener shape it lost is red)
 		for (const [path, caches] of Object.entries(ADOPTED_CACHES)) {
 			for (const cache of caches) expect(`${path}: ${seen.get(path) ?? []}`).toContain(cache);
@@ -523,6 +538,15 @@ async function c() { const g = currentSectionDataGeneration(); if (mayMemoizeDat
 		const planted = `${guarded}\nasync function d() { slotCache = ['x']; }`;
 		expect(dataCacheWrites(planted).unguarded).toEqual(['slotCache =']);
 	});
+	test('a pinned file that adopted the guard, or whose every data cache is guarded, is a STALE pin', () => {
+		expect(pinIsStale(guarded)).toBe(true); // every cache guarded
+		const adopted = `const memo = new Map();\nregisterSectionDataListener(() => memo.clear());\nfunction w() { memoizeDataReadAt(memo, 1, 2, 0); }`;
+		expect(pinIsStale(adopted)).toBe(true); // calls the guard
+		const own = `const memo = new Map();\nregisterSectionDataListener(() => memo.clear());\nfunction w() { if (ok()) memo.set(1, 2); }`;
+		expect(pinIsStale(own)).toBe(false); // its own mechanism: the pin is needed
+		expect(pinIsStale('export function memoizeDataReadAt(cache) {}')).toBe(false); // a definition is not a call
+	});
+
 	test('a listener handed a named function is followed', () => {
 		const planted = `const m = new Map();\nfunction drop(): void { m.clear(); }\nregisterSectionDataListener(drop);\nfunction w() { m.set(1, 2); }`;
 		const census = dataCacheWrites(planted);

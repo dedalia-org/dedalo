@@ -56,8 +56,9 @@ so a `createOntologyCache` cleared there counts. Every write to one goes through
 `memoizeDataReadAt`/`memoizeDerivedReadAt` (a slot: on a guarded line); `memoizeAtGeneration`,
 `cacheSet`, a bare `.set(` or any other callee is unguarded; comments are stripped first. A
 registrant in which no data cache is found is red unless pinned. Planted controls cover each
-shape. Found and fixed: `request_config/explicit.ts` (hierarchy1 / ontology35 lists) used
-`mayMemoizeDataReadAt` + `memoizeAtGeneration`, now `memoizeDerivedReadAt`. Stale site
+shape. Spelling migration, no outcome change: `request_config/explicit.ts` (hierarchy1 /
+ontology35 lists) guarded both generations as `mayMemoizeDataReadAt` + `memoizeAtGeneration`
+(behaviourally equal); it now spells that `memoizeDerivedReadAt`, the one form the census admits. Stale site
 exception dropped: `environment.ts#pgVersionCache` (no data listener clears it).
 Outcome legs for every adopter: the query tap counts the statements of the read after a raced
 one (fresh > cached). Reads whose capture follows an await (getCountDataGroupBy, the
@@ -67,3 +68,7 @@ once (a `fired` floor proves it ran). Mutants (measured, one site at a time): ge
 getTermTextByLocator, getLangCodeBySectionId, resolveProjectLangs, getLangNameFromCode,
 getProjectsDefaultLangs, datalist, getCountDataGroupBy, tmCount, filter_projects reverted to
 an unguarded write → its own leg red; getMainLang → `memoizeAtGeneration` → leg + census red.
+
+Whole-file pins are exact too (review 5): a pinned registrant that calls the data guard, or
+whose every data cache is guarded, is a STALE pin and the census is red until it is dropped
+(planted control included).

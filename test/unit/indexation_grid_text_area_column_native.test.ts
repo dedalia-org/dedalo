@@ -49,6 +49,8 @@ const INDEXATION_LIST = `${TLD}5`;
 const TOP_ID = 1;
 const PROJECT = 945721;
 const NOLAN = 'lg-nolan';
+/** The top record's own zzigt3 text — the value the denied persona must never see. */
+const TOP_OWN_TEXT = 'zzigt top own text';
 
 /** The indexing record: a test3 row (the suite's real playground section). */
 const ROW_SECTION = 'test3';
@@ -89,7 +91,7 @@ const SITUATION = situation({
 			columns: {
 				string: {
 					[CODE]: [{ id: 1, lang: NOLAN, value: 'ZZIGT-1' }],
-					[TEXT_COLUMN]: [{ id: 1, lang: 'lg-spa', value: '<p>zzigt top own text</p>' }],
+					[TEXT_COLUMN]: [{ id: 1, lang: 'lg-spa', value: `<p>${TOP_OWN_TEXT}</p>` }],
 				},
 				relation: {
 					[TOP_FILTER]: [
@@ -249,9 +251,12 @@ afterAll(async () => {
 	await assertTestDatabase('indexation_grid_text_area_column_native');
 	try {
 		await IDENTITIES.sweep();
-		await removeIndexingRecord();
 	} finally {
-		expect(await dropSituation(SITUATION)).toBe(0);
+		try {
+			await removeIndexingRecord();
+		} finally {
+			expect(await dropSituation(SITUATION)).toBe(0);
+		}
 	}
 }, 60000);
 
@@ -261,6 +266,7 @@ describe('get_indexation_grid — a top-level text_area that is NOT the tagged q
 		const json = JSON.stringify(body.data);
 		expect(json).toContain('ZZIGT-1');
 		expect(json).toContain(`${TOP}_${TEXT_COLUMN}`);
+		expect(json).toContain(TOP_OWN_TEXT); // the column's VALUE, not only its id
 		expect(body.withheld_rows ?? 0).toBe(0);
 	});
 
@@ -269,6 +275,7 @@ describe('get_indexation_grid — a top-level text_area that is NOT the tagged q
 		const json = JSON.stringify(body.data);
 		expect(json).toContain('ZZIGT-1');
 		expect(json).not.toContain(`${TOP}_${TEXT_COLUMN}`);
+		expect(json).not.toContain(TOP_OWN_TEXT); // nor its value, under any other key
 		expect(body.withheld_rows ?? 0).toBe(0);
 	});
 });
