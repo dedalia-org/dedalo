@@ -168,7 +168,7 @@ export interface InstallHierarchiesOptions {
 	 * `\copy` is insert-only and would violate the PK). true: DELETE the tld's existing
 	 * rows first, then re-copy from the vendored seed — the PHP replace behavior. This is
 	 * destructive (discards any operator edits/additions to that hierarchy's terms) and is
-	 * only reached through the explicit, confirmed "Reset to seed" widget action.
+	 * only reached through the explicit, acknowledged re-import of the add_hierarchy widget.
 	 */
 	replace?: boolean;
 	/**
@@ -291,7 +291,7 @@ function partialRefusal(state: { rootOnly: string[]; missing: string[] }): strin
 					`${state.missing.join(', ')} hold(s) none of its rows while the rest of the thesaurus is there (an earlier import did not land whole)`,
 				]),
 	];
-	return `data available, not imported: ${why.join('; ')} — use "Reset to seed" to import its terms; nothing imported`;
+	return `data available, not imported: ${why.join('; ')} — re-import it (tick it in Install hierarchies, accept the re-import warning) to import its terms; nothing imported`;
 }
 
 /** A section of `count` rows whose file carries `fileRows`: only a minted root (see above)? */

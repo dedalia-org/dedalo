@@ -163,7 +163,7 @@ export async function addHierarchyInstall(
  * DESTRUCTIVE reset: DELETE each selected tld's existing rows, then re-import from the
  * vendored seed and re-activate (installHierarchies with replace:true — the PHP behavior).
  * Discards any operator edits/additions to those hierarchies' terms; reached only through
- * the explicit, confirmed "Reset to seed" control. ENGINE_NATIVE in update_ownership_tripwire.
+ * the explicit, acknowledged re-import (Import with an installed TLD ticked). ENGINE_NATIVE in update_ownership_tripwire.
  */
 export async function addHierarchyReset(
 	options: Record<string, unknown>,

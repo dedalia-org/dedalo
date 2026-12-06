@@ -187,14 +187,45 @@ also keep a thesaurus of your own under another name instead. Only a declared
 mandatory **ontology** that this installation does not have stops the import:
 nothing is installed, and the reason is reported.
 
-A hierarchy whose terms are already present is **not copied again**, never merged:
-the import is additive. It is still activated, so a run that was interrupted after
-the import is finished by the next one. To replace one with the shipped version, use
-the panel's **reset** action — it deletes that TLD's rows first, so anything your
-editors added to it is lost. The same applies when a hierarchy was installed
-**empty** and a later release ships its terms: the install refuses it and tells you
-to use reset, because the only row it holds is the root created when it was
-activated.
+A hierarchy whose terms are already present is **not copied again** by a plain
+import, never merged: the import is additive. It is still activated, so a run that
+was interrupted after the import is finished by the next one.
+
+#### Re-importing an installed hierarchy
+
+To replace an installed hierarchy with the shipped version, tick it in the panel
+(it carries the **installed** mark) and press **Import hierarchies**. Before
+anything is deleted, a warning lists the hierarchies to re-import and states what
+happens: all their current terms are **deleted** and replaced with the shipped data,
+and every change your editors made to them (edited, added, moved or deleted terms)
+is **lost**. This cannot be undone. The warning's button stays disabled until you
+tick the acknowledgement that you take responsibility for the action.
+
+The re-import is a destructive maintenance operation, so the server refuses it
+unless all of these hold:
+
+- you are the **root** user;
+- **maintenance mode** is switched on;
+- a **recent, verified database backup** exists — the only way to get the current
+  data back;
+- no update is in progress.
+
+When the backup is missing or too old, the refusal names its age. Make a fresh
+backup and try again. Only when you accept that the current data can never be
+recovered, tick **Re-import WITHOUT a recent database backup** in the warning (it
+is never pre-ticked); the waiver is recorded in the server log with your user.
+
+Only the hierarchies you ticked are replaced: the thesauri they declare as
+dependencies are left as they are. When you tick installed and new hierarchies
+together, the re-import runs first; if it is refused, nothing is imported.
+
+The data files are checked against `hierarchy.json` as for any import: a data
+file that was re-exported without exporting `hierarchy.json` again refuses with a
+checksum mismatch, and nothing changes.
+
+The same re-import applies when a hierarchy was installed **empty** and a later
+release ships its terms: the plain import refuses it and tells you to re-import
+it, because the only row it holds is the root created when it was activated.
 
 ## Moving a hierarchy between installations
 

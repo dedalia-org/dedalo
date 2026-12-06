@@ -14,7 +14,9 @@
 *   - the filter count follows the input, the no-match note appears;
 *   - ticking a row pre-ticks the thesauri it declares (never a lock);
 *   - the import body is the widget's own widget_request — never dd_utils_api;
-*   - reset sends ONLY the ticked, already-installed TLDs;
+*   - a ticked installed TLD is RE-IMPORTED (reset_hierarchies) only after the
+*     acknowledged warning; cancel sends nothing; the backup waiver is opt-in
+*     (waive_backup:true only when ticked);
 *   - the block refuses to render without its endpoints;
 *   - the spinner is VISIBLE (animated) while a request is pending: its CSS
 *     moved with the block (add_hierarchy.less), not left behind in the wizard.
@@ -26,6 +28,7 @@
 import {add_hierarchy} from '../../../core/area_maintenance/widgets/add_hierarchy/js/add_hierarchy.js'
 import {render_hierarchies_import_block} from '../../../core/area_maintenance/widgets/add_hierarchy/js/render_hierarchies_import.js'
 import {data_manager} from '../../../core/common/js/data_manager.js'
+import {ApiError} from '../../../core/common/js/api_error.js'
 
 
 
@@ -255,18 +258,50 @@ describe('ADD_HIERARCHY WIDGET', function() {
 	})
 
 
-	it('reset sends ONLY the ticked hierarchies that are already installed', async function() {
+	// the re-import dialog is the app's ui.confirm <dd-modal>, found by its body class
+	const reimport_dialog = () => {
+		const body = document.querySelector('.reimport_warning')
+		return body ? {
+			body	: body,
+			ack		: body.querySelector('.reimport_ack_checkbox'),
+			waive	: body.querySelector('.reimport_waive_backup_checkbox'),
+			accept	: body.parentNode.querySelector('[data-role="accept"]'),
+			cancel	: body.parentNode.querySelector('[data-role="cancel"]')
+		} : null
+	}
+
+
+	it('an installed hierarchy is RE-IMPORTED only after the acknowledgement, new ones imported as usual', async function() {
 
 		const host = await mount_widget()
 		hosts.push(host)
-		fake_request({ok : true, data : true, msg : 'reset', errors : []})
+		fake_request({ok : true, data : true, msg : 'done', errors : []})
 
 		tick(host, 'es')
 		tick(host, 'fr')
-		mouseup(host.querySelector('.reset_hierarchies_button'))
+		mouseup(host.querySelector('.import_hierarchies_button'))
 		await tick_once()
 
-		assert.strictEqual(captured.length, 1)
+		// the destructive dialog names the installed TLD only; accept locked until acknowledged
+		const dialog = reimport_dialog()
+		assert.ok(dialog, 'the re-import warning opens')
+		assert.strictEqual(dialog.body.querySelector('.reimport_tlds').textContent, 'es')
+		assert.ok(dialog.body.querySelector('.reimport_requirements').textContent, 'the preconditions are stated')
+		assert.isFalse(dialog.waive.checked, 'the backup waiver is never pre-ticked')
+		assert.isTrue(dialog.accept.disabled, 'accept is disabled before the acknowledgement')
+		assert.strictEqual(captured.length, 0, 'nothing is sent while the dialog is open')
+
+		dialog.ack.checked = true
+		dialog.ack.dispatchEvent(new Event('change'))
+		assert.isFalse(dialog.accept.disabled)
+		dialog.accept.click()
+		await tick_once()
+		await tick_once()
+
+		// re-import FIRST (a precondition refusal must leave nothing imported)
+		assert.strictEqual(captured.length, 2)
+		assert.deepEqual(captured[1].source, WIDGET_SOURCE('install_hierarchies'))
+		assert.deepEqual(captured[1].options, {hierarchies : ['fr']})
 		assert.deepEqual(captured[0], {
 			dd_api			: 'dd_area_maintenance_api',
 			action			: 'widget_request',
@@ -274,20 +309,82 @@ describe('ADD_HIERARCHY WIDGET', function() {
 			source			: WIDGET_SOURCE('reset_hierarchies'),
 			options			: {hierarchies : ['es']}
 		})
+		assert.strictEqual(host.querySelector('.import_hierarchies_button'), null)
 	})
 
 
-	it('reset with no installed hierarchy ticked sends nothing', async function() {
+	it('the backup waiver, when ticked, rides the re-import as waive_backup:true', async function() {
+
+		const host = await mount_widget()
+		hosts.push(host)
+		fake_request({ok : true, data : true, msg : 'done', errors : []})
+
+		tick(host, 'es')
+		mouseup(host.querySelector('.import_hierarchies_button'))
+		await tick_once()
+
+		const dialog = reimport_dialog()
+		dialog.waive.checked = true
+		dialog.ack.checked = true
+		dialog.ack.dispatchEvent(new Event('change'))
+		dialog.accept.click()
+		await tick_once()
+		await tick_once()
+
+		assert.strictEqual(captured.length, 1)
+		assert.deepEqual(captured[0].source, WIDGET_SOURCE('reset_hierarchies'))
+		assert.deepEqual(captured[0].options, {waive_backup : true, hierarchies : ['es']})
+	})
+
+
+	it('a refused re-import imports nothing else', async function() {
+
+		const host = await mount_widget()
+		hosts.push(host)
+		// the real refusal shape: an update.refused ApiError whose message is the reason
+		fake_request({ok : false, error : new ApiError({
+			code		: 'update.refused',
+			label_key	: 'error_update_refused',
+			message		: 'Newest database backup is about 693 hours old — make a fresh backup before updating'
+		})})
+
+		tick(host, 'es')
+		tick(host, 'fr')
+		mouseup(host.querySelector('.import_hierarchies_button'))
+		await tick_once()
+
+		const dialog = reimport_dialog()
+		dialog.ack.checked = true
+		dialog.ack.dispatchEvent(new Event('change'))
+		dialog.accept.click()
+		await tick_once()
+		await tick_once()
+
+		assert.strictEqual(captured.length, 1, 'only the re-import was sent')
+		assert.deepEqual(captured[0].source, WIDGET_SOURCE('reset_hierarchies'))
+		const status = host.querySelector('.msg')
+		assert.isTrue(status.classList.contains('error'))
+		assert.include(status.textContent, '693 hours old', 'the actionable reason is shown, not only the generic label')
+		assert.ok(host.querySelector('.import_hierarchies_button'), 'the button stays for a retry')
+	})
+
+
+	it('cancelling the re-import warning sends nothing', async function() {
 
 		const host = await mount_widget()
 		hosts.push(host)
 		fake_request({ok : true, data : true})
 
-		tick(host, 'fr')
-		mouseup(host.querySelector('.reset_hierarchies_button'))
+		tick(host, 'es')
+		mouseup(host.querySelector('.import_hierarchies_button'))
+		await tick_once()
+
+		reimport_dialog().cancel.click()
 		await tick_once()
 
 		assert.strictEqual(captured.length, 0)
+		assert.strictEqual(reimport_dialog(), null, 'the dialog is gone')
+		assert.ok(host.querySelector('.import_hierarchies_button'), 'the button stays')
 	})
 
 

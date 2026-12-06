@@ -206,8 +206,8 @@ const get_content_data_edit = async function(self) {
 					action	: 'install_hierarchies'
 				}
 			},
-			// Destructive "Reset to seed" for already-installed hierarchies (import skips
-			// those; this re-seeds them). Routes to add_hierarchy::reset_hierarchies.
+			// Destructive re-import of ticked, already-installed hierarchies (the additive
+			// import skips those; this deletes and re-seeds them). Routes to add_hierarchy::reset_hierarchies.
 			reset_request				: {
 				dd_api	: 'dd_area_maintenance_api',
 				action	: 'widget_request',

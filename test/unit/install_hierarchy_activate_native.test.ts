@@ -650,7 +650,7 @@ describe('install: installHierarchies over a manifest entry', () => {
 		expect(result.errors[0]).toStartWith(
 			`${EMPTY_TLD}: data available, not imported: ${EMPTY_TLD}1`,
 		);
-		expect(result.errors[0]).toContain('Reset to seed');
+		expect(result.errors[0]).toContain('re-import it');
 		expect(await sectionRowCount(`${EMPTY_TLD}1`)).toBe(1); // nothing copied
 	});
 

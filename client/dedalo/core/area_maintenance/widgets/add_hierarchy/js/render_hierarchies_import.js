@@ -6,8 +6,8 @@
 * RENDER_HIERARCHIES_IMPORT
 * The hierarchy (thesaurus) import block of the Maintenance › add_hierarchy widget:
 * a typology-grouped checkbox list of the vendored hierarchy files, an optional
-* live filter, the "Import hierarchies" button and the destructive
-* "Reset to seed" button.
+* live filter and the "Import hierarchies" button (a ticked, already-installed
+* hierarchy is RE-IMPORTED — destructive, behind an acknowledged warning).
 *
 * Every dynamic string (server paths, labels, TLDs, server sentences) is written
 * as TEXT (text_content / textContent), never parsed as HTML.
@@ -24,7 +24,7 @@
 	import {request_failed, response_data, response_extension} from '../../../../common/js/api_error.js'
 // imports
 	import {data_manager} from '../../../../common/js/data_manager.js'
-	import {error_text} from '../../../../common/js/render_api_error.js'
+	import {error_lines} from '../../../../common/js/render_api_error.js'
 	import {ui} from '../../../../common/js/ui.js'
 
 
@@ -46,7 +46,9 @@
 const server_text = function(api_response, fallback) {
 
 	if (request_failed(api_response)) {
-		return error_text(api_response.error) || (fallback || '')
+		// headline + the server's own sentence: for a precondition refusal
+		// (update.refused) the generic label alone hides the actionable reason
+		return error_lines(api_response.error).filter(Boolean).join(' — ') || (fallback || '')
 	}
 
 	const msg = response_extension(api_response, 'msg')
@@ -184,7 +186,8 @@ const api_call_with_spinner = async function(options) {
 * user's language collation — the same order the installer shows; never re-sorted
 * here). Each hierarchy is a labelled checkbox; pre-checked items come from
 * options.default_checked. Already-installed hierarchies carry an 'installed' chip and
-* can still be ticked (import skips them; reset re-seeds them).
+* can still be ticked: importing one RE-IMPORTS it (deletes its terms, re-seeds it)
+* after an explicit acknowledgement (confirm_reimport).
 *
 * Hierarchy objects shape (element of options.hierarchies — the server's client view of
 * install/import/hierarchy/hierarchy.json, hierarchy_meta.ts hierarchyChoiceView):
@@ -202,17 +205,17 @@ const api_call_with_spinner = async function(options) {
 * MANDATORY is marked "strongly recommended by: …" and stays editable; unticking it
 * shows the warning that it can be installed later.
 *
-* On "Import hierarchies" the block posts the ticked TLDs to options.import_request; a
-* partial failure (per-item `errors`) shows the first one; full success calls
-* options.callback. "Reset to seed" posts the ticked, ALREADY-INSTALLED TLDs to
-* options.reset_request.
+* On "Import hierarchies" the block posts the ticked NEW TLDs to options.import_request
+* and, after the acknowledged re-import warning, the ticked ALREADY-INSTALLED TLDs to
+* options.reset_request; a partial failure (per-item `errors`) shows the first one;
+* full success calls options.callback.
 *
 * @param {Object} options
 * @param {Array}  options.hierarchies                  - All available hierarchy descriptors
 * @param {Object} options.import_request               - Import endpoint ({dd_api, action, source}) — REQUIRED
 * @param {Object} options.reset_request                - Reset endpoint ({dd_api, action, source}) — REQUIRED
 * @param {Array}  [options.default_checked=[]]         - TLD strings pre-checked by default
-* @param {Array}  [options.installed_hierarchies=[]]   - lowercase TLDs already imported (marked "installed"; reset-eligible)
+* @param {Array}  [options.installed_hierarchies=[]]   - lowercase TLDs already imported (marked "installed"; importing one re-imports it)
 * @param {string} [options.hierarchy_files_dir_path=''] - Server path shown for information
 * @param {Function} [options.callback]                 - Called with api_response on a successful import/reset
 * @param {Array}  [options.hierarchy_typologies=[]]    - Typology group descriptors ({label, typology})
@@ -232,7 +235,7 @@ export const render_hierarchies_import_block = function(options) {
 		}
 		const hierarchies				= options.hierarchies || []
 		const default_checked			= options.default_checked || []
-		// lowercase TLDs whose term data is already imported (marked "installed" + reset-eligible)
+		// lowercase TLDs whose term data is already imported (marked "installed"; importing one re-imports it)
 		const installed_hierarchies		= options.installed_hierarchies || []
 		const hierarchy_files_dir_path	= options.hierarchy_files_dir_path || ''
 		const callback					= options.callback
@@ -526,7 +529,10 @@ export const render_hierarchies_import_block = function(options) {
 			return ok
 		}
 
-	// import button
+	// import button. Ticked rows that are NOT installed are imported (additive);
+	// ticked rows that ARE installed are RE-IMPORTED (destructive: their terms are
+	// deleted and re-copied from the vendored data) — only after the administrator
+	// explicitly acknowledges the loss in confirm_reimport.
 		const import_hierarchies_button = ui.create_dom_element({
 			element_type	: 'button',
 			class_name		: 'primary import_hierarchies_button',
@@ -534,11 +540,123 @@ export const render_hierarchies_import_block = function(options) {
 			parent			: hierarchy_container
 		})
 		import_hierarchies_button.addEventListener('mouseup', fn_import_hierarchies)
+
+		/**
+		* POST_ACTION
+		* One import/reset call through the spinner, its verdict shown by show_result.
+		* @param {Object} request - import_request or reset_request
+		* @param {Array<string>} tlds
+		* @param {string} failure_fallback
+		* @param {Object} [extra_options] - merged into the request options (waive_backup)
+		* @returns {Promise<Object|null>} api_response on success, null on failure
+		*/
+		async function post_action(request, tlds, failure_fallback, extra_options={}) {
+			const api_response = await api_call_with_spinner({
+				status_node	: import_hierarchies_status,
+				button_node	: import_hierarchies_button,
+				timeout		: 600 * 1000, // hierarchy imports can take minutes
+				body		: {
+					dd_api			: request.dd_api,
+					action			: request.action,
+					prevent_lock	: true,
+					source			: request.source,
+					options			: { ...extra_options, hierarchies: tlds }
+				}
+			})
+			return show_result(api_response, failure_fallback) ? api_response : null
+		}
+
+		/**
+		* CONFIRM_REIMPORT
+		* The destructive dialog for already-installed hierarchies: names them, states
+		* that their current terms and every local change are deleted with no undo, and
+		* keeps the accept button disabled until the administrator ticks the
+		* responsibility acknowledgement. An opt-in waiver (off by default) lets it run
+		* without a recent database backup — the server logs it with the user.
+		* @param {Array<string>} tlds - installed TLDs about to be re-imported
+		* @returns {Promise<{waive_backup:boolean}|null>} the choice on an acknowledged accept, else null
+		*/
+		function confirm_reimport(tlds) {
+			const body = ui.create_dom_element({
+				element_type	: 'div',
+				class_name		: 'body content reimport_warning'
+			})
+			ui.create_dom_element({
+				element_type	: 'p',
+				class_name		: 'reimport_warning_text',
+				text_content	: get_label.reimport_hierarchies_warning || 'These hierarchies are ALREADY INSTALLED. Re-importing them DELETES all their current terms and replaces them with the original data. Every change made to them (edited, added, moved or deleted terms) will be LOST. This cannot be undone.',
+				parent			: body
+			})
+			ui.create_dom_element({
+				element_type	: 'p',
+				class_name		: 'reimport_tlds mono',
+				text_content	: tlds.join(', '),
+				parent			: body
+			})
+			// the server's destructive-door preconditions (update/door_class.ts), stated
+			// BEFORE the acknowledgement instead of discovered as a refusal after it
+			ui.create_dom_element({
+				element_type	: 'p',
+				class_name		: 'reimport_requirements',
+				text_content	: get_label.reimport_hierarchies_requirements || 'Required: the root user, maintenance mode switched on, a recent verified database backup (the only way to recover the current data) and no update in progress. Without them nothing is deleted and the re-import is refused.',
+				parent			: body
+			})
+			// backup waiver (destructive door option `waive_backup`), never pre-ticked
+			const waive_label = ui.create_dom_element({
+				element_type	: 'label',
+				class_name		: 'reimport_waive_backup',
+				parent			: body
+			})
+			const waive = ui.create_dom_element({
+				element_type	: 'input',
+				type			: 'checkbox',
+				class_name		: 'reimport_waive_backup_checkbox',
+				parent			: waive_label
+			})
+			waive_label.appendChild( document.createTextNode(
+				' ' + (get_label.reimport_hierarchies_waive_backup || 'Re-import WITHOUT a recent database backup. The current data can then never be recovered. The waiver is recorded in the server log with your user.')
+			))
+			const ack_label = ui.create_dom_element({
+				element_type	: 'label',
+				class_name		: 'reimport_ack',
+				parent			: body
+			})
+			const ack = ui.create_dom_element({
+				element_type	: 'input',
+				type			: 'checkbox',
+				class_name		: 'reimport_ack_checkbox',
+				parent			: ack_label
+			})
+			ack_label.appendChild( document.createTextNode(
+				' ' + (get_label.reimport_hierarchies_ack || 'I understand that the current data will be permanently deleted, and I take responsibility for this action.')
+			))
+
+			const confirmed = ui.confirm({
+				header			: get_label.reimport_hierarchies_title || 'Re-import installed hierarchies',
+				body			: body,
+				accept_label	: get_label.reimport_hierarchies_button || 'Delete and re-import',
+				accept_class	: 'danger',
+				size			: 'normal'
+			})
+			// ui.confirm attaches synchronously: its footer is a sibling of body in the dd-modal
+			const accept_button = body.parentNode?.querySelector('[data-role="accept"]')
+			if (accept_button) {
+				accept_button.disabled = true
+				ack.addEventListener('change', () => { accept_button.disabled = !ack.checked })
+			}
+			// never trust the button alone: an Enter on a stale focus must not slip through
+			return confirmed.then(value => (value===true && ack.checked===true)
+				? { waive_backup : waive.checked===true }
+				: null)
+		}
+
 		/**
 		* FN_IMPORT_HIERARCHIES
-		* Refuses an empty selection, asks for confirmation, then posts the ticked TLDs to
-		* import_request. On full success the import button is removed and
-		* options.callback is called.
+		* Refuses an empty selection. New TLDs: plain confirm, then import_request.
+		* Installed TLDs: confirm_reimport, then reset_request (replace — exactly the
+		* acknowledged TLDs, no dependency closure), sent BEFORE the import so a
+		* precondition refusal leaves nothing imported. On full success of every call the
+		* import button is removed.
 		* @returns {Promise<void>}
 		*/
 		async function fn_import_hierarchies(){
@@ -549,93 +667,40 @@ export const render_hierarchies_import_block = function(options) {
 					return
 				}
 
+			// split: new vs already installed
+				const to_reimport	= selected_hierarchies.filter(tld => installed_hierarchies.includes(tld.toLowerCase()))
+				const to_import		= selected_hierarchies.filter(tld => !to_reimport.includes(tld))
+
 			// confirm action
-				const confirm_text = selected_hierarchies.length + ' ' + (get_label.hierarchies || 'hierarchies') + '. ' + (get_label.sure || 'Are you sure?')
-				if (!confirm( confirm_text )) {
-					return
+				let reimport_options = null
+				if (to_reimport.length>0) {
+					reimport_options = await confirm_reimport(to_reimport)
+					if (reimport_options===null) {
+						return
+					}
+				}else{
+					const confirm_text = to_import.length + ' ' + (get_label.hierarchies || 'hierarchies') + '. ' + (get_label.sure || 'Are you sure?')
+					if (!confirm( confirm_text )) {
+						return
+					}
 				}
 
 			// lock container
 				hierarchy_container.classList.add('loading')
 
-			// API call with spinner
-				const api_response = await api_call_with_spinner({
-					status_node	: import_hierarchies_status,
-					button_node	: import_hierarchies_button,
-					timeout		: 600 * 1000, // hierarchy imports can take minutes
-					body		: {
-						dd_api			: import_request.dd_api,
-						action			: import_request.action,
-						prevent_lock	: true,
-						source			: import_request.source,
-						options			: { hierarchies: [...selected_hierarchies] }
-					}
-				})
-
-			// manage result
-				if (show_result(api_response, 'Hierarchy import failed')) {
+			// API calls: the acknowledged re-import FIRST — it is the call whose
+			// preconditions can refuse it, and a refusal must leave nothing half done
+				let api_response = true
+				if (to_reimport.length>0) {
+					// waive_backup only when ticked: the server's default stays the backup check
+					const extra = reimport_options.waive_backup ? { waive_backup : true } : {}
+					api_response = await post_action(reset_request, to_reimport, 'Hierarchy re-import failed', extra)
+				}
+				if (api_response && to_import.length>0) {
+					api_response = await post_action(import_request, to_import, 'Hierarchy import failed')
+				}
+				if (api_response) {
 					import_hierarchies_button.remove()
-					if (typeof callback==='function') {
-						callback(api_response)
-					}
-				}
-
-			// unlock container
-				hierarchy_container.classList.remove('loading')
-		}
-
-	// reset button. DESTRUCTIVE: re-seeds the ticked hierarchies that are ALREADY
-	// installed, discarding local edits. Import skips those same rows; reset is the
-	// explicit way to force them back to the vendored seed.
-		const reset_hierarchies_button = ui.create_dom_element({
-			element_type	: 'button',
-			class_name		: 'danger reset_hierarchies_button',
-			text_content	: get_label.reset_to_seed || 'Reset to seed',
-			parent			: hierarchy_container
-		})
-		reset_hierarchies_button.addEventListener('mouseup', fn_reset_hierarchies)
-		/**
-		* FN_RESET_HIERARCHIES
-		* Re-seed the ticked hierarchies that are already installed. Only installed TLDs
-		* are eligible (a non-installed tick is a plain import, not a reset). Requires a
-		* strong confirmation because it deletes and re-copies the terms.
-		* @returns {Promise<void>}
-		*/
-		async function fn_reset_hierarchies(){
-
-			// only ticked hierarchies that are ALREADY installed can be reset
-				const to_reset = selected_hierarchies.filter(tld => installed_hierarchies.includes(tld.toLowerCase()))
-				if (to_reset.length<1) {
-					alert( get_label.reset_pick_installed || 'Tick one or more already-installed hierarchies to reset.' )
-					return
-				}
-
-			// destructive confirmation (lists the TLDs and warns about data loss)
-				const warn = (get_label.reset_warning || 'This DELETES and re-imports from the seed, discarding any local edits')
-					+ ':\n\n' + to_reset.join(', ') + '\n\n' + (get_label.sure || 'Are you sure?')
-				if (!confirm(warn)) {
-					return
-				}
-
-			// lock container
-				hierarchy_container.classList.add('loading')
-
-			// API call with spinner (reset endpoint; TLDs in options.hierarchies)
-				const api_response = await api_call_with_spinner({
-					status_node	: import_hierarchies_status,
-					button_node	: reset_hierarchies_button,
-					timeout		: 600 * 1000,
-					body		: {
-						dd_api			: reset_request.dd_api,
-						action			: reset_request.action,
-						prevent_lock	: true,
-						source			: reset_request.source,
-						options			: { hierarchies: to_reset }
-					}
-				})
-
-			// manage result (same contract as import)
-				if (show_result(api_response, 'Hierarchy reset failed')) {
 					if (typeof callback==='function') {
 						callback(api_response)
 					}
