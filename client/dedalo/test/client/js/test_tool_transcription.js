@@ -26,7 +26,8 @@
  */
 
 import * as transcription_module from '../../../tools/tool_transcription/js/tool_transcription.js'
-import {set_lang_locked} from '../../../tools/tool_transcription/js/render_tool_transcription.js'
+import {set_lang_locked, run_browser_transcription, confirm_replace_transcription, begin_transcription_run} from '../../../tools/tool_transcription/js/render_tool_transcription.js'
+import {ui} from '../../../core/common/js/ui.js'
 
 const {tool_transcription} = transcription_module
 
@@ -249,6 +250,121 @@ describe('TOOL_TRANSCRIPTION CLIENT TEST', function() {
 			set_lang_locked(instance, false)
 			assert.equal(instance.lang_selector_node.disabled, false)
 			set_lang_locked(new tool_transcription(), true) // no selector: no throw
+		})
+
+		it('save_transcription refuses a call that does not state the language', async function() {
+			const { instance, calls } = make('lg-spa', [])
+			let error = null
+			try { await instance.save_transcription('<p>x</p>') } catch (e) { error = e }
+			assert.ok(error instanceof Error, 'rejects')
+			assert.equal(calls.length, 0, 'nothing written')
+		})
+
+		// the RUN (the button's browser case): lock for the run, release on
+		// settle (rejection included), save into the language transcribed
+		const run_instance = (lang, run) => {
+			const { instance, calls } = make(lang, [])
+			instance.lang_selector_node = document.createElement('select')
+			instance.automatic_transcription = run
+			return { instance, calls }
+		}
+
+		it('run: the selector is locked while the run works and released after; the save names the run language', async function() {
+			let locked_during = null
+			const { instance, calls } = run_instance('lg-spa', async () => {
+				locked_during = instance.lang_selector_node.disabled
+				return ['<p>hola</p>']
+			})
+			const seen = []
+			const { saved } = await run_browser_transcription(instance, {}, 'lg-spa', (response) => seen.push(response))
+			await saved
+			assert.equal(locked_during, true, 'locked during the run')
+			assert.equal(instance.lang_selector_node.disabled, false, 'released after')
+			assert.equal(seen.length, 1, 'before_save ran')
+			assert.equal(calls.length, 1)
+			assert.equal(calls[0].changed_data[0].value.lang, 'lg-spa')
+			assert.equal(calls[0].changed_data[0].value.value, '<p>hola</p>')
+		})
+
+		it('run: a language switch during the run writes nothing (the save rejects)', async function() {
+			const { instance, calls } = run_instance('lg-spa', async () => {
+				instance.transcription_component.lang = 'lg-eng' // the other language is shown now
+				return ['<p>hola</p>']
+			})
+			const { saved } = await run_browser_transcription(instance, {}, 'lg-spa')
+			let error = null
+			try { await saved } catch (e) { error = e }
+			assert.ok(error instanceof Error, 'the save rejected with the reason')
+			assert.equal(calls.length, 0, 'the other language was not overwritten')
+		})
+
+		it('run: a rejected run releases the selector and saves nothing', async function() {
+			const { instance, calls } = run_instance('lg-spa', async () => { throw new Error('engine died') })
+			let error = null
+			try { await run_browser_transcription(instance, {}, 'lg-spa') } catch (e) { error = e }
+			assert.ok(error instanceof Error)
+			assert.equal(instance.lang_selector_node.disabled, false, 'released on rejection')
+			assert.equal(calls.length, 0)
+		})
+
+		it('run: a run that produced nothing saves nothing', async function() {
+			const { instance, calls } = run_instance('lg-spa', async () => false)
+			const { saved } = await run_browser_transcription(instance, {}, 'lg-spa')
+			assert.equal(saved, null)
+			assert.equal(calls.length, 0)
+		})
+
+		it('confirm: asked only when the shown language has text, and its answer decides', async function() {
+			const original_confirm = ui.confirm
+			const asked = []
+			let answer = false
+			ui.confirm = (options) => { asked.push(options); return Promise.resolve(answer) }
+			try {
+				const empty = make('lg-spa', []).instance
+				empty.get_tool_label = () => null
+				assert.equal(await confirm_replace_transcription(empty), true, 'no text: go ahead')
+				assert.equal(asked.length, 0, 'no text: not asked')
+
+				const full = make('lg-spa', [{id:1, lang:'lg-spa', value:'<p>hola</p>'}]).instance
+				full.get_tool_label = () => null
+				assert.equal(await confirm_replace_transcription(full), false, 'cancelled: nothing starts')
+				assert.equal(asked.length, 1, 'text: asked')
+				answer = true
+				assert.equal(await confirm_replace_transcription(full), true, 'accepted: the run starts')
+			} finally {
+				ui.confirm = original_confirm
+			}
+		})
+
+		it('begin: the click starts a run only past the replace question, for every engine type', async function() {
+			const original_confirm = ui.confirm
+			const asked = []
+			let answer = false
+			ui.confirm = (options) => { asked.push(options); return Promise.resolve(answer) }
+			const engines = [{name:'whisper', type:'browser'}, {name:'remote', type:'server'}]
+			try {
+				const full = make('lg-spa', [{id:1, lang:'lg-spa', value:'<p>hola</p>'}]).instance
+				full.get_tool_label = () => null
+				for (const engine_name of ['whisper', 'remote']) {
+					answer = false
+					assert.isNull(await begin_transcription_run(full, {active:true, engines, engine_name}), `${engine_name}: cancelled, no run`)
+					answer = true
+					assert.equal((await begin_transcription_run(full, {active:true, engines, engine_name}))?.name, engine_name, `${engine_name}: accepted, runs`)
+				}
+				assert.equal(asked.length, 4, 'asked on every click over text')
+
+				asked.length = 0
+				assert.isNull(await begin_transcription_run(full, {active:false, engines, engine_name:'whisper'}), 'inactive: nothing')
+				assert.isNull(await begin_transcription_run(full, {active:true, engines, engine_name:'nope'}), 'unknown engine: nothing')
+				assert.equal(asked.length, 0, 'nor is anything asked')
+
+				const empty = make('lg-spa', []).instance
+				empty.get_tool_label = () => null
+				assert.equal((await begin_transcription_run(empty, {active:true, engines, engine_name:'whisper'}))?.name, 'whisper', 'no text: runs unasked')
+				assert.equal(asked.length, 0)
+			} finally {
+				ui.confirm = original_confirm
+			}
 		})
 	})
 

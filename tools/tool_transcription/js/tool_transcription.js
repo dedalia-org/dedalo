@@ -70,6 +70,7 @@
 // import
 	import { dd_console, get_json_langs } from '../../../core/common/js/utils/index.js'
 	import { data_manager } from '../../../core/common/js/data_manager.js'
+	import { event_manager } from '../../../core/common/js/event_manager.js'
 	import { refused_by_page_identity } from '../../../core/common/js/error_dispatch.js'
 	import { request_failed, response_data } from '../../../core/common/js/api_error.js'
 	import { error_text } from '../../../core/common/js/render_api_error.js'
@@ -1575,18 +1576,26 @@ tool_transcription.prototype.get_background_job_status = async function( job_id 
 * that language as `lang`; when the component no longer shows it, nothing is
 * written (the save would land in whatever language the selector shows when
 * the run ends) and the promise rejects with the reason, which the caller
-* reports. Callers editing the shown text (assign_speakers) omit it.
+* reports. Every caller states it — assign_speakers the language of the text
+* it opened on — and a call without it is refused (nothing written).
 *
 * @param {string} html - the TC-tagged paragraph HTML for component_text_area
-* @param {string|null} [lang=null] - the language the run transcribed
+* @param {string} lang - the language the text belongs to (REQUIRED)
 * @returns {Promise} the component's change_value promise (normal save + refresh)
 */
-tool_transcription.prototype.save_transcription = function( html, lang=null ) {
+tool_transcription.prototype.save_transcription = function( html, lang ) {
 
 	const self		= this
 	const component	= self.transcription_component
 
-	if (lang!==null && component.lang!==lang) {
+	// REQUIRED (RCX-037): a caller that does not say which language its text
+	// belongs to cannot be checked, so it is refused rather than trusted
+	if (typeof lang!=='string' || lang==='') {
+		return Promise.reject(new Error(
+			'save_transcription: the language the text belongs to is required; nothing was saved.'
+		))
+	}
+	if (component.lang!==lang) {
 		return Promise.reject(new Error(
 			`The transcription was made in ${lang}, but the editor now shows ${component.lang}: it was not saved. ` +
 			`Switch back to ${lang} and run it again.`
@@ -1732,6 +1741,11 @@ tool_transcription.prototype.assign_speakers = function( options ) {
 	const value		= (typeof opts.value==='string' && opts.value!=='')
 		? opts.value
 		: ((entries[key] || {}).value || '')
+	// the language `value` belongs to, fixed NOW (RCX-037): the binding is saved
+	// into it, never into whatever the selector shows when the dialog closes
+	const value_lang = (typeof opts.lang==='string' && opts.lang!=='')
+		? opts.lang
+		: ((self.transcription_component && self.transcription_component.lang) || null)
 
 	// Every DISTINCT person tag in the stored text (linear scan).
 	const found = collect_person_tags( value )
@@ -1894,7 +1908,15 @@ tool_transcription.prototype.assign_speakers = function( options ) {
 			const new_value	= apply_speaker_bindings(value, bindings)
 			const changed	= bindings.length > 0
 			if (changed) {
-				self.save_transcription( new_value )
+				Promise.resolve( self.save_transcription( new_value, value_lang ) )
+					.catch(function(error){
+						console.error('[tool_transcription] the speaker binding could not be saved:', error);
+						// the dialog is gone by now: say it where the page says errors
+						event_manager.publish('notification', {
+							msg		: (error && error.message) ? error.message : String(error),
+							type	: 'error'
+						})
+					})
 			}
 			finish( changed, modal )
 		})
