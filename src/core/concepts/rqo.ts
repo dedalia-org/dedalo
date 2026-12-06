@@ -334,6 +334,21 @@ export const rqoSchema = z
 			.regex(/^[A-Za-z0-9_-]{16,128}$/)
 			.optional(),
 		/**
+		 * The ledger GENERATION a REPLAY was minted under (RCX-035,
+		 * WC-2026-12-06-client-unknown-outcome-replay). The idempotency ledger is
+		 * in-memory: it dies with the process. A replay that reaches a NEW process
+		 * finds no entry and would EXECUTE again — the duplicate the replay exists
+		 * to prevent. So `data_manager.replay` (and only it) sends the generation
+		 * the original's answers carried (`ledger_generation`), and dispatch
+		 * refuses a mismatch as `idempotency.replay_unavailable` instead of
+		 * running it. Excluded from the request fingerprint, like the key.
+		 */
+		idempotency_generation: z
+			.string()
+			.max(64)
+			.regex(/^[A-Za-z0-9-]+$/)
+			.optional(),
+		/**
 		 * INERT, AND MECHANICALLY HELD INERT — a retired PHP fossil, not a feature.
 		 *
 		 * In PHP this gated `session_write_close()` before long queries: a

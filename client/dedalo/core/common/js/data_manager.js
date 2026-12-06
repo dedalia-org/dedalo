@@ -334,12 +334,21 @@ data_manager.request = async function(options) {
 * outcome was unknown — the `replay` handle `request` attached to its failure
 * envelope (RCX-035). The server's ledger recognises it as the same operation:
 * it answers the original's stored answer (`idempotent_replay: true`), runs it
-* ONCE if the original never landed, or refuses it again as still unknown
-* (in_progress / outcome_unknown). Never a second execution.
+* ONCE if the original never reached this ledger, or refuses it again as still
+* unknown (in_progress / outcome_unknown).
+*
+* The ledger is IN-MEMORY: it lives exactly as long as the server process. A
+* replay that reaches a RESTARTED process would find no entry and execute as
+* new — so the replay carries the ledger generation its handle recorded
+* (`idempotency_generation`), and the server refuses a mismatch
+* (`idempotency.replay_unavailable`, never replayable: the edit is pinned and
+* the operator reloads and checks the record). Within one generation the key
+* is answered by the ledger for its whole TTL — the client window
+* (UNKNOWN_SAVE_REPLAY_WINDOW_MS) is inside it. Never a second execution.
 *
 * The bytes are the original's: the body is parsed back from the very string
 * that was sent and re-stamped with the same key, so the server's request
-* fingerprint (body minus key and csrf token) is identical.
+* fingerprint (body minus key, generation and csrf token) is identical.
 *
 * @param {Object} handle - an envelope's `replay` (frozen, from `request`)
 * @returns {Promise<Object>} the envelope, like `request`
@@ -348,6 +357,7 @@ data_manager.replay = async function(handle) {
 
 	const body = JSON.parse(handle.body)
 	delete body.idempotency_key
+	body.idempotency_generation = handle.generation
 
 	// the ONE call site that passes a key: the handle's own, minted by request
 	// for this very body (client_idempotency_tripwire names it)
@@ -397,6 +407,17 @@ export const debug_redacted = function(merged_options) {
 }//end debug_redacted
 
 const in_flight_requests = new Map()
+
+/**
+* LEDGER_STATE
+* The server ledger generation (RCX-035) last seen on an adopted envelope —
+* `ledger_generation`, which dispatch sends beside `csrf_token` on every keyed
+* answer. The ledger is in-memory and dies with its process: a replay handle
+* records the generation its call went to, and `data_manager.replay` sends it
+* back so a restarted server refuses (never re-executes) a replay it cannot
+* answer. Null until a keyed call has been answered.
+*/
+const ledger_state = {generation: null}
 
 
 
@@ -807,6 +828,10 @@ const execute_request = async function(options) {
 			if (typeof window !== 'undefined' && window.page_globals) {
 				window.page_globals.csrf_token = json.csrf_token;
 			}
+			// RCX-035: the ledger generation that answered (keyed calls only)
+			if (typeof json.ledger_generation === 'string' && json.ledger_generation.length > 0) {
+				ledger_state.generation = json.ledger_generation
+			}
 			// WC-051: the same signal, for the same reason. A response carrying a CSRF
 			// token IS an authenticated response, which is exactly what refreshed the
 			// server's `last_seen` — so it is the honest beat for the client's idle
@@ -884,6 +909,12 @@ const execute_request = async function(options) {
 						timeout		: timeout,
 						retries		: retries
 					}),
+					// the ledger this call went to: its own answer's, else the last
+					// one seen (a timeout has no answer). Null = unknown: never
+					// replayable (component_common is_replayable)
+					generation		: (json && typeof json.ledger_generation==='string' && json.ledger_generation.length > 0)
+						? json.ledger_generation
+						: ledger_state.generation,
 					created			: Date.now()
 				}),
 				enumerable		: false,
@@ -1226,7 +1257,14 @@ export const create_sse_frame_parser = function() {
 	let buffer		= ''
 
 	const payload_of = (frame) => {
+		// SSE comment lines (':' first — the diffusion status stream's ':\n'
+		// heartbeat carries no separator of its own, so it rides at the head of
+		// the next frame) are not payload: drop them, line by line. A frame
+		// made only of comments yields nothing.
 		let text = frame
+			.split('\n')
+			.filter(line => !line.startsWith(':'))
+			.join('\n')
 		if (text.startsWith('data:')) {
 			text = text.slice(5)
 			if (text.startsWith('\n')) {

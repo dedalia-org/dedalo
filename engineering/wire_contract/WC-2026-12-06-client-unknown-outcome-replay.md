@@ -36,3 +36,32 @@ a FRESH `idempotency_key`. The ledger saw a new operation and executed it: a lit
 Gates: `client/dedalo/test/client/js/test_unsaved_guard.js` ('UNKNOWN-OUTCOME SAVE (RCX-035)'),
 `test/unit/client_unknown_outcome_save.test.ts` (window < TTL, codes ⊂ classifier),
 `test/unit/client_idempotency_tripwire.test.ts` (one pinned key-passing site).
+
+## Addendum 2026-12-06 — a replay is bound to the ledger GENERATION (review fold)
+
+The paragraph above said the server ledger was unchanged and that a replay inside the client
+window is answered by the ledger. That held only within ONE server process: the ledger is
+in-memory, so a restart (or a supervisor recycle) between the unknown outcome and the replay
+left a new process with no entry for the key — the replay was a first attempt to it and
+EXECUTED again, the very duplicate this entry exists to prevent.
+
+- Server (`src/core/api/dispatch.ts`): `LEDGER_GENERATION` — one `crypto.randomUUID()` per
+  process life. EVERY keyed authenticated answer (success and failure) carries it beside
+  `csrf_token` as the extension key `ledger_generation`; unkeyed answers (every read) are
+  unchanged. The rqo accepts `idempotency_generation` (`src/core/concepts/rqo.ts`; excluded
+  from the request fingerprint, like the key). A ledgered request whose
+  `idempotency_generation` names another generation is refused
+  `idempotency.replay_unavailable` (409, `details.reason: 'ledger_restarted'`) BEFORE the
+  ledger — never executed. Absent ⇒ not a replay claim ⇒ unchanged.
+- Client (`data_manager.js`): the replay handle records `generation` — its own failure
+  envelope's `ledger_generation`, else the last one adopted (a timeout has no answer);
+  `data_manager.replay` sends it as `idempotency_generation`. `component_common.is_replayable`
+  refuses a handle with no generation (pinned: reload and check the record), and
+  `replay_unavailable` was already never-replayable, so a restarted server's refusal pins the
+  edit with nothing more sent.
+
+Gates: `client_idempotency_tripwire` §E2 (keyed answer names the generation, unkeyed does not;
+live-generation replay answered by the ledger; POSITIVE CONTROL: after the ledger is gone a
+plain resend executes again; dead-generation replay refused, writes nothing; generation outside
+the fingerprint), `test_unsaved_guard` (replay carries the generation, the first attempt and the
+new operation do not; generation-less handle never replayed; restarted-server refusal pins).

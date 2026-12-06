@@ -284,6 +284,20 @@ describe('ERROR_STREAM — read_stream reassembles frames across ANY chunk bound
 		assert.deepEqual(parser.flush(), ['{"b":2}'])
 		assert.deepEqual(parser.flush(), [], 'flushed once')
 	})
+
+	it('create_sse_frame_parser: a ":\\n" comment heartbeat between frames is not payload', function() {
+		// the diffusion status stream (src/diffusion/jobs/sse.ts encodeSseCommentHeartbeat)
+		const parser = create_sse_frame_parser()
+		const pad = ' '.repeat(10)
+		const out = [
+			...parser.push('data:\n{"a":1}' + pad + '\n\n'),
+			...parser.push(':\n'),
+			...parser.push('data:\n{"a":2}' + pad + '\n\n'),
+			...parser.push(':\n\n'),
+			...parser.flush()
+		]
+		assert.deepEqual(out, ['{"a":1}', '{"a":2}'])
+	})
 })
 
 

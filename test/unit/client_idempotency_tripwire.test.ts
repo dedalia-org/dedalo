@@ -136,6 +136,7 @@ import {
 	dispatchRqo,
 	idempotencyLedgerKey,
 	idempotencyLedgerStats,
+	ledgerGenerationForTests,
 	listRegisteredActions,
 	NO_LOGIN_ACTIONS,
 	resetIdempotencyLedgerForTests,
@@ -2170,6 +2171,76 @@ async function recordCount(): Promise<number> {
 	)) as { n: number }[];
 	return Number(rows[0]?.n ?? 0);
 }
+
+// ---------------------------------------------------------------------------
+// E2 — a replay minted for a ledger that died with its process (RCX-035)
+// ---------------------------------------------------------------------------
+
+const KEY_G = 'idemgatekeygggggggggggggggggggg7';
+const KEY_H = 'idemgatekeyhhhhhhhhhhhhhhhhhhhh8';
+const DEAD_GENERATION = '00000000-0000-4000-8000-000000000000';
+
+/** The create rqo as data_manager.replay sends it: same body + key, plus the generation. */
+async function dispatchReplay(key: string, generation: string): Promise<ApiResult> {
+	const ctx = context();
+	ctx.principal = await resolvePrincipal(USER_ID);
+	const rqo = rqoSchema.parse({
+		...JSON.parse(JSON.stringify(createRqo(key))),
+		idempotency_generation: generation,
+	});
+	const result = await dispatchRqo(rqo, ctx);
+	const created = (result.body as { data?: unknown }).data;
+	if (typeof created === 'number') minted.push(created);
+	return result;
+}
+
+describe('E2 — a replay is bound to the ledger generation that answered it', () => {
+	test('a keyed answer names the generation; an unkeyed one does not', async () => {
+		resetIdempotencyLedgerForTests();
+		const keyed = await dispatchCreate(KEY_G);
+		const unkeyed = await dispatchCreate(null);
+		expect((keyed.body as Record<string, unknown>).ledger_generation).toBe(
+			ledgerGenerationForTests(),
+		);
+		expect((unkeyed.body as Record<string, unknown>).ledger_generation).toBeUndefined();
+	}, 60000);
+
+	test('POSITIVE CONTROL: a replay under the LIVE generation is answered by the ledger', async () => {
+		const before = await recordCount();
+		const replay = await dispatchReplay(KEY_G, ledgerGenerationForTests());
+		expect((replay.body as Record<string, unknown>).idempotent_replay).toBe(true);
+		expect(await recordCount()).toBe(before);
+	}, 60000);
+
+	test('POSITIVE CONTROL: after the ledger is gone, a plain resend EXECUTES again (the defect)', async () => {
+		resetIdempotencyLedgerForTests(); // what a process restart does to the ledger
+		const before = await recordCount();
+		const resend = await dispatchCreate(KEY_G);
+		expect((resend.body as { ok?: unknown }).ok).toBe(true);
+		expect(await recordCount()).toBe(before + 1);
+	}, 60000);
+
+	test('THE FIX: a replay naming a dead generation is refused and writes nothing', async () => {
+		const first = await dispatchCreate(KEY_H);
+		expect((first.body as { ok?: unknown }).ok).toBe(true);
+		resetIdempotencyLedgerForTests();
+		const before = await recordCount();
+		const replay = await dispatchReplay(KEY_H, DEAD_GENERATION);
+		expect((replay.body as { ok?: unknown }).ok).toBe(false);
+		expect((replay.body as { error?: { code?: unknown } }).error?.code).toBe(
+			'idempotency.replay_unavailable',
+		);
+		expect(await recordCount()).toBe(before);
+		expect(idempotencyLedgerStats().entries).toBe(0);
+	}, 60000);
+
+	test('the generation is outside the fingerprint (a live replay is not key_reused)', async () => {
+		resetIdempotencyLedgerForTests();
+		await dispatchCreate(KEY_H);
+		const replay = await dispatchReplay(KEY_H, ledgerGenerationForTests());
+		expect((replay.body as Record<string, unknown>).idempotent_replay).toBe(true);
+	}, 60000);
+});
 
 // ---------------------------------------------------------------------------
 // H — tool_request is classified by the NESTED action

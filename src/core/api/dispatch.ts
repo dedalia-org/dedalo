@@ -664,6 +664,24 @@ interface LedgerEntry {
  */
 const idempotencyLedger = new Map<string, LedgerEntry>();
 
+/**
+ * THE LEDGER'S GENERATION (RCX-035): one opaque id per process life, i.e. per
+ * ledger. Sent beside `csrf_token` on every KEYED authenticated answer
+ * (`ledger_generation`, executeRqo), carried back by a client REPLAY
+ * (`idempotency_generation`, data_manager.replay). A replay naming another
+ * generation was minted for a ledger that no longer exists: this process has
+ * never seen its key and would execute it as new, so withIdempotency refuses it
+ * (`idempotency.replay_unavailable`) — the client pins the edit and asks for a
+ * reload-and-check. Module-level by necessity: it IS the process identity, the
+ * same lifetime as the ledger it names; no request identity rides in it.
+ */
+const LEDGER_GENERATION: string = crypto.randomUUID();
+
+/** TEST SEAM (client_unknown_outcome_save): the generation this process answers with. */
+export function ledgerGenerationForTests(): string {
+	return LEDGER_GENERATION;
+}
+
 /** Running total of stored answer sizes — the second half of the memory bound. */
 let idempotencyLedgerBytes = 0;
 
@@ -831,7 +849,12 @@ function sweepIdempotencyLedger(now: number): void {
  * be serialized: a lawful request is never failed by this gate's own bookkeeping.
  */
 function requestFingerprint(rqo: Rqo): string | null {
-	const { idempotency_key: _key, csrf_token: _token, ...rest } = rqo;
+	const {
+		idempotency_key: _key,
+		idempotency_generation: _generation,
+		csrf_token: _token,
+		...rest
+	} = rqo;
 	try {
 		return new Bun.CryptoHasher('sha256').update(JSON.stringify(rest)).digest('hex');
 	} catch {
@@ -1079,6 +1102,25 @@ async function ledgerAdmission(
 }
 
 /**
+ * A REPLAY minted under another ledger generation (RCX-035): the process that
+ * may have run the original is gone, and with it the entry that would answer
+ * this key — executing it here could write a second time. Refused, never run.
+ * An absent generation (a first attempt, or the transport's own resend of it)
+ * is not a replay claim and passes.
+ */
+function refuseReplayFromAnotherLedger(rqo: Rqo, actionKey: string): void {
+	const generation = rqo.idempotency_generation;
+	if (generation === undefined || generation === LEDGER_GENERATION) return;
+	throw new DedaloError('idempotency.replay_unavailable', {
+		message:
+			`The replay of '${actionKey}' was issued for a server process that has since restarted; ` +
+			'its outcome cannot be known here, so it was refused rather than executed again.',
+		coordinates: { action: actionKey },
+		details: { action: actionKey, reason: 'ledger_restarted' },
+	});
+}
+
+/**
  * Gate 4 itself: run once under this key, or answer with what the once produced.
  *
  * A READ-ONLY TOOL ACTION IS NOT LEDGERED (`tool_request` only). Its resend is
@@ -1101,6 +1143,7 @@ async function withIdempotency(
 ): Promise<ApiResult> {
 	const admission = await ledgerAdmission(rqo, context, actionKey);
 	if (admission === null) return run();
+	refuseReplayFromAnotherLedger(rqo, actionKey);
 	const { ledgerKey, principalKey, fingerprint } = admission;
 	// THE TTL IS ENFORCED HERE, on the path requests actually take. Sweeping only
 	// from the leader's success path (the first draft) made the documented window
@@ -1147,6 +1190,12 @@ async function executeRqo(rqo: Rqo, context: ApiRequestContext): Promise<ApiResu
 	if (context.session !== null && result.body.csrf_token === undefined) {
 		result.body.csrf_token = context.session.csrfToken;
 		result.body.session_user_id = context.session.userId;
+	}
+	// RCX-035: a KEYED authenticated answer names the ledger generation that
+	// holds (or would hold) its key, so a client replay can carry it back.
+	// Unkeyed calls (every read) are left as they were.
+	if (context.session !== null && typeof rqo.idempotency_key === 'string') {
+		(result.body as unknown as Record<string, unknown>).ledger_generation = LEDGER_GENERATION;
 	}
 	return result;
 }

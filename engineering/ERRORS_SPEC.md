@@ -184,6 +184,12 @@ the keys the client already reads by name (PHP parity). Rules:
   beside it ALWAYS `session_user_id`, the user that token belongs to: the client
   adopts a token, and makes its CSRF resend, only for its own page user
   (WC-2026-10-11-session-user-beside-csrf-token);
+- `ledger_generation` is appended by the same chokepoint to every answer of a
+  KEYED (`idempotency_key`) session request, success and failure: the id of
+  the in-memory idempotency ledger (one per process life) a client replay
+  must name back, so a restarted server refuses it instead of executing it
+  again (WC-2026-12-06-client-unknown-outcome-replay); `idempotent_replay`
+  marks the ledger's own replayed answer;
 - an extension key on a FAILURE is exceptional and named: `start`'s
   `environment` (the labels the refused client needs to render its no-access
   page — WC-2026-08-12-authorization-denial-token) and the CSRF gate's

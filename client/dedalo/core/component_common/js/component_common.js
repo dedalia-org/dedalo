@@ -1342,13 +1342,18 @@ const keep_unknown_outcome = function(self, changed_data, api_response) {
 /**
 * IS_REPLAYABLE
 * Whether a held unknown-outcome save may still be replayed: its last answer is
-* not one the ledger repeats forever, and it is inside the replay window.
+* not one the ledger repeats forever, it is inside the replay window, and it
+* knows the ledger generation its call went to (RCX-035: the server refuses a
+* replay for a restarted ledger, `idempotency.replay_unavailable`; a handle with
+* no generation cannot be proven to reach the same ledger, so it is pinned —
+* reload and check the record — instead of sent).
 * @param {Object} held - self.unknown_outcome_save
 * @param {number} [now]
 * @returns {boolean}
 */
 export const is_replayable = function(held, now=Date.now()) {
 	return !NON_REPLAYABLE_CODES.has(held?.error?.code)
+		&& typeof held?.replay?.generation==='string' && held.replay.generation.length > 0
 		&& typeof held?.replay?.created==='number'
 		&& (now - held.replay.created) < UNKNOWN_SAVE_REPLAY_WINDOW_MS
 }//end is_replayable
