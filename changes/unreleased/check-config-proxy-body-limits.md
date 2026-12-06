@@ -12,5 +12,7 @@ uploads the engine would accept. The production installer and the Docker stacks 
 limits they gave the web server as `DEDALO_PROXY_BODY_LIMITS`. The Maintenance **Check config**
 card compares that record with the engine's caps and, when they differ, names the limit to set.
 On a Docker stack, after you raise the nginx limit, set `DEDALO_PROXY_BODY_LIMITS` in
-`.dedalo.env` to match. On a production instance the record is the installer's and follows the
-site it wrote, so the card keeps reporting a raised cap until the installer writes the site again.
+`.dedalo.env` to match. On a production instance, apply a raised cap with the installer's
+`--refresh-units` (as root): it re-renders the site, the record and the install record together
+from `private/.env`, tests and reloads the web server, and the card clears after the instance's
+restart.

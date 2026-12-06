@@ -27,11 +27,17 @@
  *     REFUSED, nothing written (units.ts: the installer never overwrites it);
  *   - the drop-ins and the manifest                        → rewritten (they are
  *     this instance's own — the operator's answers, re-rendered);
+ *   - a BODY CAP the instance's private/.env moved since the record (owner ruling
+ *     2026-12-06 #1 — body_caps_refresh.ts) → the site re-rendered from it (only
+ *     over the installer's stamped file), the configuration tested as root
+ *     (restored and refused on failure), the web server reloaded; the drop-ins
+ *     carry the same caps in DEDALO_PROXY_BODY_LIMITS; the record takes them LAST;
  *   - `systemctl daemon-reload`; the instance is NOT restarted (the operator
  *     chooses the moment: the new unit applies at the next restart).
  *
  * Why not `--resume`: a complete install has nothing pending, and host_units is a
- * step of a RUN; this is a repair of the units ALONE, with no run record touched.
+ * step of a RUN; this is a repair of the units ALONE — the run record's only
+ * change is the moved body caps' fact.
  * Why a root command and not an update step: the update runs as the service
  * user (code_update.ts) and /etc/systemd is root's — the run only OFFERS this
  * command (run/verify.ts host_units). PURE but for its seams: `fs` (a HostFs —
@@ -44,6 +50,13 @@ import type { HostPlanCtx, WriteCommand } from '../contract.ts';
 import type { HostFs } from '../fs.ts';
 import { hostRefuse } from '../refuse.ts';
 import { UNIT_TEMPLATES } from '../systemd/render.ts';
+import {
+	applySiteRefresh,
+	liveCapsContext,
+	persistBodyCaps,
+	planSiteRefresh,
+} from './body_caps_refresh.ts';
+import { webFlavor } from './common.ts';
 import { type RecordReader, recordedPlanContext } from './instance_record.ts';
 import { tlsRenewWrite } from './tls.ts';
 import {
@@ -63,6 +76,12 @@ export interface UnitsRefreshDeps {
 	readonly readRecord: RecordReader;
 	/** Run `systemctl <args>`; throws on a non-zero exit. */
 	readonly systemctl: (args: readonly string[]) => void;
+	/**
+	 * Run one root command (argv[0] absolute) and answer its exit code and output: the
+	 * web server's configuration test after a moved body cap (body_caps_refresh.ts) and,
+	 * in the verb, the media-rule copy from the freshly staged bin dir.
+	 */
+	readonly runRoot: (argv: readonly string[]) => { exitCode: number; output: string };
 	readonly source?: string;
 }
 
@@ -80,17 +99,14 @@ export interface UnitsRefreshReport {
 	readonly blockers: SiblingBlocker[];
 	/** Drop-ins and the manifest rewritten (always — they are re-rendered from the plan). */
 	readonly dropins: string[];
+	/** The site re-rendered for moved body caps (body_caps_refresh.ts), or null: the caps did not move. */
+	readonly site: string | null;
 	/** The one-line hint for the operator. */
 	readonly next: string;
 }
 
-/** Write every template the decision writes; a foreign one refuses first (nothing written); a deferred one is kept. */
-function applyTemplates(
-	ctx: HostPlanCtx,
-	deps: UnitsRefreshDeps,
-): Pick<UnitsRefreshReport, 'written' | 'upgraded' | 'kept' | 'deferred' | 'blockers'> & {
-	decision: TemplateUpgradeDecision;
-} {
+/** The template decision; a foreign template refuses (nothing written yet). */
+function decideTemplates(ctx: HostPlanCtx, deps: UnitsRefreshDeps): TemplateUpgradeDecision {
 	const decision = templateUpgradeDecision(ctx, deps.fs, deps.readRecord);
 	if (decision.foreign.length > 0) {
 		hostRefuse(
@@ -98,6 +114,15 @@ function applyTemplates(
 			`${foreignTemplateSentence(decision.foreign.map((v) => v.path))}; nothing re-rendered`,
 		);
 	}
+	return decision;
+}
+
+/** Write every template the decision writes; a deferred one is kept. */
+function applyTemplates(
+	ctx: HostPlanCtx,
+	deps: UnitsRefreshDeps,
+	decision: TemplateUpgradeDecision,
+): Pick<UnitsRefreshReport, 'written' | 'upgraded' | 'kept' | 'deferred' | 'blockers'> {
 	const report = {
 		written: [] as string[],
 		upgraded: [] as string[],
@@ -112,7 +137,7 @@ function applyTemplates(
 		deps.fs.write(write.path, write.content, write.mode, write.owner, write.group);
 		(verdict.verdict === 'absent' ? report.written : report.upgraded).push(verdict.path);
 	}
-	return { ...report, decision };
+	return report;
 }
 
 /**
@@ -150,10 +175,17 @@ export function refreshInstanceUnits(instance: string, deps: UnitsRefreshDeps): 
 			`'${instance}' is not an instance name: ${instanceNameSentence(instance)}`,
 		);
 	}
-	const ctx = recordedPlanContext(instance, deps);
-	const { written, upgraded, kept, deferred, blockers, decision } = applyTemplates(ctx, deps);
+	// The caps the instance's private/.env sets NOW (body_caps_refresh.ts): one ctx
+	// renders the site, the drop-ins' DEDALO_PROXY_BODY_LIMITS and the record.
+	const live = liveCapsContext(recordedPlanContext(instance, deps), deps.fs);
+	const ctx = live.ctx;
+	const decision = decideTemplates(ctx, deps);
+	const site = planSiteRefresh(live, deps.fs);
+	applySiteRefresh(site, ctx, deps);
+	const { written, upgraded, kept, deferred, blockers } = applyTemplates(ctx, deps, decision);
 	const dropins = rewriteInstanceFiles(ctx, deps);
 	deps.systemctl(['daemon-reload']);
+	persistBodyCaps(instance, live, deps.fs);
 	const deferredNote = deferred.length === 0 ? '' : `; ${deferredTemplateSentence(decision, ctx)}`;
 	return {
 		instance,
@@ -163,6 +195,7 @@ export function refreshInstanceUnits(instance: string, deps: UnitsRefreshDeps): 
 		deferred,
 		blockers,
 		dropins,
-		next: `the rendered units apply at the next start: systemctl restart dedalo-ts@${instance}.service (${UNIT_TEMPLATES.length} templates: ${written.length} written, ${upgraded.length} upgraded, ${kept.length} current, ${deferred.length} kept at an earlier release; ${dropins.length} instance files re-rendered)${deferredNote}`,
+		site: site?.path ?? null,
+		next: `the rendered units apply at the next start: systemctl restart dedalo-ts@${instance}.service (${UNIT_TEMPLATES.length} templates: ${written.length} written, ${upgraded.length} upgraded, ${kept.length} current, ${deferred.length} kept at an earlier release; ${dropins.length} instance files re-rendered)${site === null ? '' : `; ${site.path} re-rendered for the body caps in private/.env and ${webFlavor(ctx).service} reloaded`}${deferredNote}`,
 	};
 }

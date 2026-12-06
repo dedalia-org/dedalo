@@ -307,7 +307,7 @@ sudo curl -fsSL --proto =https --tlsv1.2 -o /var/lib/dedalo-install/release-by-h
   "https://master7.dedalo.dev/dedalo/install/code/$V/$V.zip"
 sudo curl -fsSL --proto =https --tlsv1.2 -o /var/lib/dedalo-install/release-by-hand/release.zip.sha256 \
   "https://master7.dedalo.dev/dedalo/install/code/$V/$V.zip.sha256"
-printf '%s  %s\n' "$(cut -c1-64 "$REL/release.zip.sha256")" "$REL/release.zip" | sha256sum -c -   # …/release.zip: OK
+printf '%s  %s\n' "$(cut -c1-64 "$REL/release.zip.sha256")" "$REL/release.zip" | sha256sum -c -   # …/release.zip: OK — stop otherwise
 sudo unzip -q /var/lib/dedalo-install/release-by-hand/release.zip -d /var/lib/dedalo-install/release-by-hand/tree
 SRC=$(dirname "$(dirname "$(ls "$REL"/tree/scripts/install.ts "$REL"/tree/*/scripts/install.ts 2>/dev/null)")")
 PIN=$(cat "$SRC/.bun-version")
@@ -322,7 +322,7 @@ git -C /var/lib/dedalo-install/release-by-hand/checkout checkout "v$V"
 sudo cp -R /var/lib/dedalo-install/release-by-hand/checkout /var/lib/dedalo-install/release-by-hand/tree
 ```
 
-Git runs as you: a clone is code from the network, and root never runs it. Root only copies the checked-out files, which then belong to root, like an unpacked archive. Nothing in the release is secret, so `$REL` stays readable to every account.
+Git runs as you: a clone is code from the network, and root never runs it. Root only copies the checked-out files, which then belong to root, like an unpacked archive. A checkout is **not verified** the way the archive is: release tags are not signed and no digest of a tree is published, so its only guarantee is the HTTPS clone from the project's repository and the tag you checked out. Use it only for a version that has no archive, from a repository you trust; root later installs its `deploy/` scripts and units. Nothing in the release is secret, so `$REL` stays readable to every account.
 
 The archive step below leaves `.git` out of the release, so an instance built from a checkout reports its version as `<version>-dev`, with no build date, on `/health`, the login page and the Maintenance panel: only a published archive carries the build stamp. It runs the same code. `install_digest` on `/health` is `null` on every new install, the installer's included: it names the archive an in-app code update installed, and none has run yet. Its `data_version` carries only `state` (`ok`, `pending` while a data update is due, `ahead` when the database is newer than the code, `unknown` when it could not be read): `/health` answers without a session, so the version numbers are shown by `bun run update status` and the Maintenance panel. The archive holds the tree either at its top level or in one top-level directory; `$SRC` is wherever `scripts/install.ts` is. Keep `$REL` until [`host_selinux`](#manual-host_selinux): the units and the policy module are copied from it, never from the instance's own tree.
 
@@ -355,14 +355,16 @@ On a host where another instance already runs this pin, `/opt/dedalo/bun/$PIN/bu
 
 ```shell
 $RU /usr/bin/install -d -m 0750 "$DIR/dedalo"
-$RU /usr/bin/tar -C "$SRC" --exclude=./node_modules --exclude=./.git -cf - . |
-  $RU /usr/bin/tar -xf - -C "$DIR/dedalo" --no-same-owner --no-overwrite-dir
+( set -o pipefail
+  $RU /usr/bin/tar -C "$SRC" --exclude=./node_modules --exclude=./.git -cf - . |
+    $RU /usr/bin/tar -xf - -C "$DIR/dedalo" --no-same-owner --no-overwrite-dir )   # no output, exit 0 — stop otherwise
+$RU /usr/bin/diff -rq --exclude=node_modules --exclude=.git "$SRC" "$DIR/dedalo"   # prints nothing — stop otherwise
 $RU /usr/bin/env BUN_INSTALL_CACHE_DIR="$DIR/dedalo/.bun-install-cache" TMPDIR="$DIR/dedalo" HOME="$DIR" \
   "/opt/dedalo/bun/$PIN/bun" install --cwd "$DIR/dedalo" --frozen-lockfile --production --ignore-scripts
 $RU /usr/bin/rm -rf "$DIR/dedalo/.bun-install-cache"
 ```
 
-The `--cwd` matters: `runuser` keeps the directory you are standing in, which the service user may not be able to enter, and Bun installs into its working directory. `--no-overwrite-dir` keeps `$DIR/dedalo` at `0750`: the archive's own `./` entry would otherwise give it the source's `0755`. `--frozen-lockfile` refuses any dependency tree other than the tested one, and `--production` leaves out the test harness and the linters. The package cache lives inside the tree and is removed straight after. `TMPDIR` keeps Bun's temporary files inside the tree too: with `/tmp` on another filesystem, Bun leaves an empty `/tmp/.<hash>-0.hm` owned by the service user, which would outlive the account if the instance is ever removed. `sudo` hands the command none of your shell's variables and `runuser` resets `HOME` to the account's own home, so every Bun command on this page sets its variables with `env`, `HOME` set to the install folder as the installer does: nothing is left in the account's home.
+The copy is one pipe, so `set -o pipefail` (in its own subshell, which leaves your shell as it was) makes it fail when EITHER `tar` fails: without it, a copying `tar` that cannot read a file would leave a partial tree while the line still reports success. The `diff` then proves the copy whole. The `--cwd` matters: `runuser` keeps the directory you are standing in, which the service user may not be able to enter, and Bun installs into its working directory. `--no-overwrite-dir` keeps `$DIR/dedalo` at `0750`: the archive's own `./` entry would otherwise give it the source's `0755`. `--frozen-lockfile` refuses any dependency tree other than the tested one, and `--production` leaves out the test harness and the linters. The package cache lives inside the tree and is removed straight after. `TMPDIR` keeps Bun's temporary files inside the tree too: with `/tmp` on another filesystem, Bun leaves an empty `/tmp/.<hash>-0.hm` owned by the service user, which would outlive the account if the instance is ever removed. `sudo` hands the command none of your shell's variables and `runuser` resets `HOME` to the account's own home, so every Bun command on this page sets its variables with `env`, `HOME` set to the install folder as the installer does: nothing is left in the account's home.
 
 **The root-run scripts**, copied root-owned, byte for byte, outside the code tree. A code update moves the whole tree aside, and the rollback has to work exactly when the tree is missing:
 
@@ -722,7 +724,7 @@ EOF
 
 ```shell
 # Apache
-render <<'EOF' | sudo tee "/etc/apache2/sites-available/dedalo-$I.conf" >/dev/null   # RHEL family: "/etc/httpd/conf.d/dedalo-$I.conf"
+render <<'EOF' | sudo tee "$SITE" >/dev/null   # SITE: the Apache line of your system (Debian/Ubuntu sites-available, RHEL family conf.d)
 # dedalo-install @@INSTANCE@@ manual
 # Dédalo instance @@INSTANCE@@ — WRITTEN BY THE INSTALLER (scripts/install.ts, production
 # route) or by docs/install/manual_install.md, which renders the same bytes. Every other
@@ -1023,7 +1025,7 @@ EOF
 **The site file, Apache** (Let's Encrypt, media gate on):
 
 ```shell
-render <<'EOF' | sudo tee "/etc/apache2/sites-available/dedalo-$I.conf" >/dev/null   # RHEL family: "/etc/httpd/conf.d/dedalo-$I.conf"
+render <<'EOF' | sudo tee "$SITE" >/dev/null   # SITE: the Apache line of your system (Debian/Ubuntu sites-available, RHEL family conf.d)
 # dedalo-install @@INSTANCE@@ manual
 # Dédalo instance @@INSTANCE@@ — WRITTEN BY THE INSTALLER (scripts/install.ts, production
 # route) or by docs/install/manual_install.md, which renders the same bytes. Every other

@@ -55,7 +55,7 @@ function limitError(
 	needed: number,
 	cap: number,
 ): string {
-	const set = `set the web server's limit to ${needed} bytes (${nginxSize(needed)} on nginx), then ${PROXY_LIMITS_KEY} with it`;
+	const set = `set the web server's limit to ${needed} bytes (${nginxSize(needed)} on nginx), then ${PROXY_LIMITS_KEY} with it (a production instance: the installer's --refresh-units does both from private/.env, then restart the instance)`;
 	return needed > recorded
 		? `The web server refuses ${entry.what} over ${recorded} bytes, but the engine accepts up to ${cap} (${entry.key}): such requests fail with 413 before the engine sees them — ${set}`
 		: `The web server admits ${entry.what} up to ${recorded} bytes, more than the engine's ${entry.key} (${cap}) needs — ${set}`;

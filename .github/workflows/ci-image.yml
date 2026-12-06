@@ -138,7 +138,7 @@ jobs:
             [ "$DEDALO_CI_IMAGE" = 1 ]
             [ "$(bun --version)" = "$WANT_BUN" ]
             pg_dump --version | grep -q "PostgreSQL) 18\."
-            for b in ffmpeg ffprobe qt-faststart magick pdftoppm pdfinfo pdftotext gs rsvg-convert mariadb mariadbd git rsync unzip; do
+            for b in ffmpeg ffprobe qt-faststart magick pdftoppm pdfinfo pdftotext gs rsvg-convert mariadb mariadbd git rsync unzip getfacl setfacl; do
               command -v "$b" >/dev/null || { echo "missing: $b"; exit 1; }
             done
             chromium --headless --no-sandbox --disable-gpu --dump-dom about:blank | grep -q "<body>"

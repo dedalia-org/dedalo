@@ -37,7 +37,16 @@ import {
 } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import {
+	formatProxyBodyLimits,
+	PROXY_LIMITS_KEY,
+	proxyBodyLimits,
+} from '../../src/core/api/proxy_body_limits.ts';
+import { proxyBodyLimitErrors } from '../../src/core/area_maintenance/widgets/proxy_body_limits_check.ts';
+import { planBodyCaps } from '../../src/core/install/host/facts.ts';
 import { hostFs } from '../../src/core/install/host/fs.ts';
+import { configTest, sitePath } from '../../src/core/install/host/production/common.ts';
+import { recordedPlanContext } from '../../src/core/install/host/production/instance_record.ts';
 import {
 	instanceRunLock,
 	realDeps,
@@ -56,6 +65,7 @@ import {
 	readProvenanceRecord,
 	renderProvenance,
 } from '../../src/core/install/host/production/release_provenance.ts';
+import { certificatePaths, siteText } from '../../src/core/install/host/production/web.ts';
 import { ROOT_RUN_SCRIPTS } from '../../src/core/install/host/systemd/render.ts';
 import {
 	ALLOW_DOWNGRADE_ALONE_SENTENCE,
@@ -693,5 +703,100 @@ describe('RCX-246: root records the release it staged into bin/, and never stage
 				'--allow-downgrade',
 			]).errors,
 		).toContain(ALLOW_DOWNGRADE_ALONE_SENTENCE);
+	});
+});
+
+describe('owner ruling 2026-12-06 #1: a raised body cap has ONE path — --refresh-units re-renders site + drop-in + record together', () => {
+	const RAISED = 512 * 1024 * 1024;
+
+	/** The recorded ctx (stage source) and its private/.env with SERVER_MAX_BODY_BYTES raised. */
+	function raise(scene: Scene) {
+		const ctx = recordedPlanContext(INSTANCE, { ...depsOf(scene), source: scene.stage });
+		const env = join(scene.host.root, ctx.paths.privateDir, '.env');
+		mkdirSync(dirname(env), { recursive: true });
+		const prior = existsSync(env) ? readFileSync(env, 'utf8') : '';
+		writeFileSync(env, `${prior}\nSERVER_MAX_BODY_BYTES=${RAISED}\n`);
+		const caps = { ...planBodyCaps(ctx.facts), uploadBytes: RAISED };
+		return { ctx, caps, live: { ...ctx, facts: { ...ctx.facts, bodyCaps: caps } } };
+	}
+
+	function recordedLimits(scene: Scene): string | undefined {
+		for (const path of scratchFilePaths(join(scene.host.root, '/etc/systemd/system'))) {
+			const line = readFileSync(path, 'utf8')
+				.split('\n')
+				.find((row) => row.includes(`${PROXY_LIMITS_KEY}=`));
+			if (line !== undefined)
+				return line
+					.slice(line.indexOf(`${PROXY_LIMITS_KEY}=`) + PROXY_LIMITS_KEY.length + 1)
+					.replace(/"$/, '');
+		}
+		return undefined;
+	}
+
+	test('site, drop-in record and install record follow the raise; the check_config comparison clears; a second run touches nothing', async () => {
+		const scene = await installedScene();
+		const { ctx, caps, live } = raise(scene);
+		const site = join(scene.host.root, sitePath(ctx));
+		expect(proxyBodyLimitErrors(recordedLimits(scene), caps)).not.toEqual([]);
+		refreshUnitsVerb(INSTANCE, depsOf(scene));
+		expect(readFileSync(site, 'utf8')).toBe(siteText(live, certificatePaths(live)));
+		expect(recordedLimits(scene)).toBe(formatProxyBodyLimits(proxyBodyLimits(caps)));
+		expect(proxyBodyLimitErrors(recordedLimits(scene), caps)).toEqual([]);
+		expect(readRecordOver(scene.host)(INSTANCE)?.state?.preflight.host?.facts.bodyCaps).toEqual(
+			caps,
+		);
+		// root tested the configuration, then the web server reloaded — before the units' daemon-reload
+		const order = scene.calls.map((call) => call.join(' '));
+		const test = order.indexOf(['<root>', ...configTest(ctx).argv].join(' '));
+		const reload = order.indexOf('reload nginx');
+		expect(test).toBeGreaterThanOrEqual(0);
+		expect(reload).toBeGreaterThan(test);
+		expect(order.indexOf('daemon-reload')).toBeGreaterThan(reload);
+		// unchanged caps: no site write, no configtest, no reload
+		scene.calls.length = 0;
+		refreshUnitsVerb(INSTANCE, depsOf(scene));
+		expect(scene.calls.map((call) => call.join(' '))).not.toContain('reload nginx');
+		expect(scene.calls.map((call) => call.join(' '))).not.toContain(
+			['<root>', ...configTest(ctx).argv].join(' '),
+		);
+	});
+
+	test('a failed configuration test restores the previous site and refuses: drop-ins and record untouched', async () => {
+		const scene = await installedScene();
+		const { ctx } = raise(scene);
+		const site = join(scene.host.root, sitePath(ctx));
+		const siteBefore = readFileSync(site, 'utf8');
+		const limitsBefore = recordedLimits(scene);
+		const recordBefore = readRecordOver(scene.host)(INSTANCE)?.state?.preflight.host?.facts
+			.bodyCaps;
+		const deps = depsOf(scene, {
+			runRoot: (argv) => {
+				scene.calls.push(['<root>', ...argv]);
+				return { exitCode: 1, output: 'nginx: [emerg] something\n' };
+			},
+		});
+		expect(() => refreshUnitsVerb(INSTANCE, deps)).toThrow(
+			/configuration test FAILED.*previous .* is restored/,
+		);
+		expect(readFileSync(site, 'utf8')).toBe(siteBefore);
+		expect(recordedLimits(scene)).toBe(limitsBefore);
+		expect(readRecordOver(scene.host)(INSTANCE)?.state?.preflight.host?.facts.bodyCaps).toEqual(
+			recordBefore,
+		);
+		expect(scene.calls.map((call) => call.join(' '))).not.toContain('reload nginx');
+		expect(scene.calls.map((call) => call[0])).not.toContain('daemon-reload');
+	});
+
+	test("a site that is not the installer's (stamp line gone) is refused before any write", async () => {
+		const scene = await installedScene();
+		const { ctx } = raise(scene);
+		const site = join(scene.host.root, sitePath(ctx));
+		writeFileSync(site, `# hand edited\n${readFileSync(site, 'utf8')}`);
+		const before = snapshot(scene.host);
+		expect(() => refreshUnitsVerb(INSTANCE, depsOf(scene))).toThrow(
+			/not this instance's site .*nothing re-rendered/,
+		);
+		expect(snapshot(scene.host)).toEqual(before);
+		expect(scene.calls).toEqual([]);
 	});
 });

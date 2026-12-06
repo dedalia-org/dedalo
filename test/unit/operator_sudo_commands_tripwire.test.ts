@@ -380,10 +380,6 @@ const PROGRAM_GRAMMARS: Readonly<Record<string, ProgramGrammar>> = {
 		words: ['initdb'],
 		reason: "the setup script's subcommand",
 	},
-	'/opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh': {
-		words: ['nginx'],
-		reason: "`--reload <binary> <service>`: the web server's unit name",
-	},
 };
 
 /**
@@ -821,7 +817,7 @@ function underAccountWritable(path: string, judged: AccountWritable): boolean {
  * `cd` precedes it.
  */
 const SAFE_ROOTS: Readonly<Record<string, string>> = {
-	$SRC: 'the release copy verified against its sha256, root-owned (manual_install.md host_runtime)',
+	$SRC: "the release copy root owns and placed (manual_install.md host_runtime): the archive verified against its sha256, or the operator's own checkout, which the page says is NOT verified (unsigned tags) — the gate certifies ownership and placement, not provenance",
 	$ROOT_BIN_DIR:
 		"the root bin directory (root's, outside the instance directory — the single-unit set)",
 };
@@ -841,9 +837,48 @@ function rootedOffence(path: string, trusted = true): string | null {
 	return null;
 }
 
+/**
+ * RULE A, AN UNBOUND EXPANSION (D6 review #4): an absolute operand that still holds an
+ * expansion after the page's declared variables were resolved (the instance slot `$I`
+ * aside) names a place the gate cannot know — `/home/$U/…` is wherever `$U` points.
+ * Red, UNLESS the literal text before the first expansion lies under one of these
+ * root-owned trees, whose every child is root's (a `..` in the operand is red there
+ * too). Residual, named: the VALUE of the expansion itself could hold `../` — the
+ * pages compute these from the verified release or the kernel. A listed prefix no
+ * operand uses is red (stale).
+ */
+const EXPANSION_SAFE_PREFIXES: Readonly<Record<string, string>> = {
+	'/var/lib/dedalo-install/':
+		"the installer's root-only state root (0700): the staged runtimes and release hand-over",
+	'/opt/dedalo/bun/': "root's pinned Bun runtimes, one directory per version (bun_runtime.md)",
+	'/etc/systemd/system/':
+		"systemd's root-owned unit directory: the unit file name is the expansion",
+	'/proc/': "the kernel's process table: a pid's exe link, read only",
+};
+
+/** The unbound-expansion offence of an absolute operand, or null. */
+function unboundExpansion(path: string): string | null {
+	const normalized = instanceNormalized(path);
+	const at = normalized.search(/[$`]/);
+	if (at < 0) return null;
+	const prefix = Object.keys(EXPANSION_SAFE_PREFIXES).find((root) =>
+		normalized.slice(0, at).startsWith(root),
+	);
+	if (prefix === undefined) return `${path} (an unbound expansion outside a root-owned tree)`;
+	if (normalized.split('/').includes('..')) return `${path} (climbs out of ${prefix})`;
+	usedExpansionPrefixes.add(prefix);
+	return null;
+}
+
+/** The expansion-safe prefixes some judged operand used (the liveness leg reads it). */
+const usedExpansionPrefixes = new Set<string>();
+
 /** One operand's offence, or null: inside an account-writable place, or rule A. */
 function operandOffence(path: string, judged: AccountWritable, trusted = true): string | null {
-	if (path.startsWith('/')) return underAccountWritable(path, judged) ? path : null;
+	if (path.startsWith('/')) {
+		if (underAccountWritable(path, judged)) return path;
+		return unboundExpansion(path);
+	}
 	return rootedOffence(path, trusted);
 }
 
@@ -867,7 +902,7 @@ const BINDING_SPELLINGS: readonly { spelling: string; reason: string }[] = [
 		spelling:
 			'SRC=$(dirname "$(dirname "$(ls "$REL"/tree/scripts/install.ts "$REL"/tree/*/scripts/install.ts 2>/dev/null)")")',
 		reason:
-			'the release tree unpacked in $REL after its sha256 check: the directory holding scripts/install.ts',
+			"the root-owned release tree under $REL (the archive unpacked after its sha256 check, or root's copy of the operator's unverified checkout): the directory holding scripts/install.ts",
 	},
 	{
 		spelling: 'ROOT_BIN_DIR=/opt/dedalo/bin',
@@ -1155,39 +1190,160 @@ function argvShape(tokens: readonly string[]): string {
 
 /** The sentence that opens a page's ONE declared variables block (the fenced block after it). */
 const VARIABLES_LEAD = 'Then set the variables every later command uses';
+/** The sentence that opens a page's ONE per-system CHOICE block (each line one system's values). */
+const CHOICES_LEAD = 'Then the values of your system and web server';
+
+/** One declared variable: every value a block gives it (a choice block: one per system). */
+type Declared = Map<string, string[]>;
+
+/** The fenced block right after `lead` on `text` (its span and body), null when no lead; a second lead throws. */
+function leadBlock(text: string, lead: string): { from: number; to: number; body: string } | null {
+	const at = text.indexOf(lead);
+	if (at < 0) return null;
+	if (text.indexOf(lead, at + 1) >= 0)
+		throw new Error(`a page declares its variables block twice ('${lead}')`);
+	const block = /```shell\n([\s\S]*?)\n```/.exec(text.slice(at));
+	if (block === null) throw new Error(`no fenced block follows '${lead}'`);
+	const from = at + block.index;
+	return { from, to: from + block[0].length, body: block[1] as string };
+}
+
+/** Every `NAME=value` of one block line (a choice line holds several); a computed value binds nothing. */
+function lineBindings(line: string, all: boolean): [string, string][] {
+	const pattern = all ? /(?:^|\s)([A-Z_][A-Z0-9_]*)=(\S+)/g : /^([A-Z_][A-Z0-9_]*)=(\S+)/g;
+	return [...line.matchAll(pattern)]
+		.filter((m) => !/[`"'(]/.test(m[2] as string))
+		.map((m) => [m[1] as string, m[2] as string]);
+}
 
 /**
  * RULE A, VARIABLES (owner ruling 2026-12-06, D6): a page may declare ONE block of
- * variables — the fenced block right after VARIABLES_LEAD. A root operand that STARTS
- * with one of its variables is judged as the value the block gives it (earlier
- * variables expanded), a variable inside an absolute operand too. A value the gate
- * cannot read as text (a command substitution, a quoted command line) is no binding:
- * an operand starting with it stays a rule-A offence. A second lead on one page throws.
+ * variables — the fenced block right after VARIABLES_LEAD — and ONE per-system choice
+ * block after CHOICES_LEAD (each line one system's values: a variable it names holds
+ * EVERY value the block gives it, and a root operand is judged under each). A root
+ * operand that STARTS with a declared variable is judged as its value(s) (earlier
+ * variables expanded), a variable inside an absolute operand too; an expansion left
+ * after that in an absolute operand (an undeclared variable mid-path) is red, the
+ * instance slot `$I` aside. A value the gate cannot read as text (a command
+ * substitution, a quoted command line) is no binding. A second lead on one page throws;
+ * a declared name ASSIGNED anywhere else on the page is red (reassignments()).
  */
-function declaredVariables(text: string): Map<string, string> {
-	const vars = new Map<string, string>();
-	const at = text.indexOf(VARIABLES_LEAD);
-	if (at < 0) return vars;
-	if (text.indexOf(VARIABLES_LEAD, at + 1) >= 0)
-		throw new Error(`a page declares its variables block twice ('${VARIABLES_LEAD}')`);
-	const block = /```shell\n([\s\S]*?)\n```/.exec(text.slice(at));
-	if (block === null) throw new Error(`no fenced block follows '${VARIABLES_LEAD}'`);
-	for (const line of (block[1] as string).split('\n')) {
-		const m = /^([A-Z_][A-Z0-9_]*)=(\S+)/.exec(line);
-		if (m === null) continue;
-		const raw = m[2] as string;
-		if (/[`"'(]/.test(raw)) continue;
-		vars.set(m[1] as string, resolvedWord(raw, vars));
+function declaredVariables(text: string): Declared {
+	const vars: Declared = new Map();
+	for (const [lead, all] of [
+		[VARIABLES_LEAD, false],
+		[CHOICES_LEAD, true],
+	] as const) {
+		const block = leadBlock(text, lead);
+		if (block === null) continue;
+		for (const line of block.body.split('\n')) {
+			for (const [name, raw] of lineBindings(line, all)) {
+				const values = vars.get(name) ?? [];
+				for (const value of resolvedWord(raw, vars))
+					if (!values.includes(value)) values.push(value);
+				vars.set(name, values);
+			}
+		}
 	}
 	return vars;
 }
 
-/** `word` with every declared variable (`$X`, `${X}`) replaced by its value. */
-function resolvedWord(word: string, vars: ReadonlyMap<string, string>): string {
-	return word.replace(/\$\{([A-Z_][A-Z0-9_]*)\}|\$([A-Z_][A-Z0-9_]*)/g, (all, braced, bare) => {
-		const value = vars.get((braced ?? bare) as string);
-		return value ?? all;
-	});
+/** The spellings that ASSIGN `name` in shell (outside its declaring block they rebind it). */
+function assignmentPatterns(name: string): RegExp[] {
+	return [
+		new RegExp(
+			`(?:^|[\\s;&|(\`])(?:export\\s+|local\\s+|readonly\\s+|declare\\s+(?:-\\w+\\s+)*)?${name}=`,
+		),
+		new RegExp(`\\bfor\\s+${name}\\s+in\\b`),
+		new RegExp(`\\b(?:read|mapfile|readarray)\\b[^\\n;|&]*\\s${name}(?:\\s|$)`),
+	];
+}
+
+/**
+ * RULE A's premise, CENSUSED (D6 review #1): a declared variable a ROOT command of the
+ * page reads keeps its block value for that command only if nothing else on the page
+ * assigns it — `NAME=…`, `export NAME=…`, `for NAME in`, `read … NAME` — outside the
+ * two declaring blocks. (A declared flag no root command reads, e.g. MAP_OWNER, may be
+ * set later: it reaches no root operand.)
+ */
+function reassignments(page: string, text: string, names: ReadonlySet<string>): string[] {
+	const spans = [leadBlock(text, VARIABLES_LEAD), leadBlock(text, CHOICES_LEAD)].filter(
+		(span) => span !== null,
+	);
+	const outside = spans
+		.sort((a, b) => b.from - a.from)
+		.reduce((rest, span) => rest.slice(0, span.from) + rest.slice(span.to), text);
+	const found: string[] = [];
+	for (const name of names) {
+		for (const line of outside.split('\n')) {
+			if (assignmentPatterns(name).some((pattern) => pattern.test(line)))
+				found.push(`${page}: ${line.trim()} [reassigns the declared variable ${name}]`);
+		}
+	}
+	return found;
+}
+
+/** `word` under every value the declared variables give it (`$X`, `${X}`; undeclared ones left as spelled). */
+function resolvedWord(word: string, vars: ReadonlyMap<string, readonly string[]>): string[] {
+	const m = /\$\{([A-Z_][A-Z0-9_]*)\}|\$([A-Z_][A-Z0-9_]*)/.exec(word);
+	if (m === null) return [word];
+	const values = vars.get((m[1] ?? m[2]) as string);
+	const head = word.slice(0, m.index);
+	const tail = word.slice(m.index + m[0].length);
+	return (values ?? [m[0]]).flatMap((value) =>
+		resolvedWord(tail, vars).map((rest) => `${head}${value}${rest}`),
+	);
+}
+
+/** A command under every combination of its tokens' values (a choice variable: one per system). */
+function resolvedCommands(command: SudoCommand, vars: Declared): SudoCommand[] {
+	return command.tokens.reduce<SudoCommand[]>(
+		(variants, token) =>
+			variants.flatMap((variant) =>
+				resolvedWord(token, vars).map((value) => ({
+					...variant,
+					tokens: [...variant.tokens, value],
+				})),
+			),
+		[{ ...command, tokens: [] }],
+	);
+}
+
+/** The variable names a command's words read (`$X`, `${X…}`). */
+function readNames(tokens: readonly string[]): string[] {
+	return tokens.flatMap((token) =>
+		[...token.matchAll(/\$\{?([A-Z_][A-Z0-9_]*)/g)].map((m) => m[1] as string),
+	);
+}
+
+/** An exact shape's variables none of the page's blocks declares (`<i>` is the instance slot). */
+function undeclaredInShape(shape: string, vars: Declared): string[] {
+	return [...shape.matchAll(/\$\{?([A-Z_][A-Z0-9_]*)\}?/g)]
+		.map((m) => m[1] as string)
+		.filter((name) => !vars.has(name));
+}
+
+/** The operand offences of a command under every value its variables take (deduped). */
+function resolvedOffences(
+	command: SudoCommand,
+	vars: Declared,
+	judged: AccountWritable,
+	trusted: boolean,
+): string[] {
+	const bad = new Set<string>();
+	for (const variant of resolvedCommands(command, vars)) {
+		// normalisation would fold `$X/..` away: an expansion with a `..` after it climbs out
+		// of wherever it points (judged on the word as written)
+		for (const word of variant.tokens.map(shellWord)) {
+			if (/[$`].*(?:^|\/)\.\.(?:\/|$)/.test(instanceNormalized(word)))
+				bad.add(`${word} (a \`..\` after an expansion)`);
+		}
+		for (const path of namedPaths(variant)) {
+			const offence = operandOffence(path, judged, trusted);
+			if (offence !== null) bad.add(offence);
+		}
+	}
+	return [...bad];
 }
 
 /** A page's root `sudo` commands that name an instance folder, a path it cannot place, or the retired script. */
@@ -1201,10 +1357,12 @@ function docsOffences(
 	const found = text.includes('host_units_refresh') ? [`${page}: host_units_refresh`] : [];
 	const judged = accountWritable();
 	const vars = declaredVariables(text);
+	const read = new Set<string>();
 	let bootstrap = false;
 	for (const command of sudoCommandsIn(text)) {
 		if (!runsAsRoot(command.tokens)) continue;
 		const joined = command.tokens.join(' ').replace(/\u00a0/g, ' ');
+		for (const name of readNames(command.tokens)) if (vars.has(name)) read.add(name);
 		// the EXACT spellings first (an exemption is a whole command, byte for byte);
 		// the verb IS a bootstrap spelling: its text carries the rule (tenth review #1)
 		if (isTheVerb(command)) {
@@ -1223,6 +1381,10 @@ function docsOffences(
 		const shape = argvShape(command.tokens);
 		if (ROOT_ARGV_SHAPES.some(({ argv }) => argv === shape)) {
 			used.add(shape);
+			// the shape's variables must be the page's declared ones (D6 review #3)
+			const undeclared = undeclaredInShape(shape, vars);
+			if (undeclared.length > 0)
+				found.push(`${page}: ${joined} [undeclared ${undeclared.map((n) => `$${n}`).join(', ')}]`);
 			continue;
 		}
 		// the program as the allowlists spell it (`$I` → `<i>`); the operands as the page's
@@ -1233,15 +1395,10 @@ function docsOffences(
 			found.push(`${page}: ${joined} [${inline}]`);
 			continue;
 		}
-		const resolved = {
-			...command,
-			tokens: command.tokens.map((token) => resolvedWord(token, vars)),
-		};
-		const bad = namedPaths(resolved)
-			.map((path) => operandOffence(path, judged, trusted))
-			.filter((offence) => offence !== null);
+		const bad = resolvedOffences(command, vars, judged, trusted);
 		if (bad.length > 0) found.push(`${page}: ${joined} [${bad.join(', ')}]`);
 	}
+	found.push(...reassignments(page, text, read));
 	if (bootstrap && !holdsBootstrapRule(text))
 		found.push(`${page}: a bootstrap spelling without the rule: ${BOOTSTRAP_RULE}`);
 	return found;
@@ -2234,6 +2391,7 @@ async function judgeInstallAndRefresh(root: string): Promise<string[]> {
 		fs: hostFs(host.root, join(host.root, SCRATCH_DIR, 'owners.json')),
 		readRecord: readRecordOver(host),
 		systemctl: () => undefined,
+		runRoot: () => ({ exitCode: 0, output: '' }),
 		source: host.source,
 	};
 	const report = refreshInstanceUnits(INSTANCE, deps);
@@ -2801,7 +2959,18 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		// exact shapes: the listed command passes, any other argument list of the program is red
 		const tls =
 			'sudo /opt/dedalo/instances/$I/bin/dedalo-tls-rotate.sh --mode local-ca --host "$NAME" --dir "/opt/dedalo/instances/$I/tls" --no-reload --quiet';
-		expect(docsOffences('p', tls)).toEqual([]);
+		const named = (body: string) =>
+			`${VARIABLES_LEAD}:\n\n\`\`\`shell\nNAME=x.test\nDIR=/home/ded_zz\nU=ded_zz\n\`\`\`\n\n${body}\n`;
+		expect(docsOffences('p', named(tls))).toEqual([]);
+		// review #3: a shape's variable must be declared by the page (none: red)
+		expect(docsOffences('p', tls)).toHaveLength(1);
+		const useradd =
+			'sudo useradd --system --user-group --home-dir "$DIR" --no-create-home --shell /usr/sbin/nologin "$U"';
+		expect(docsOffences('p', named(useradd))).toEqual([]);
+		expect(docsOffences('p', useradd)).toHaveLength(1);
+		const rules =
+			'sudo /opt/dedalo/instances/$I/bin/dedalo-media-rules.sh --source "/srv/dedalo/$I/dedalo/media" --dest "/etc/nginx/dedalo/$I"';
+		expect(docsOffences('p', rules)).toEqual([]);
 		for (const other of [
 			`${tls} --extra`,
 			'sudo /opt/dedalo/instances/$I/bin/dedalo-tls-rotate.sh --mode local-ca --host x --dir /tmp/x',
@@ -2810,6 +2979,10 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 			'sudo httpd -t',
 			'sudo useradd --system --user-group --home-dir "$DIR" --create-home --shell /bin/sh "$U"',
 			'sudo git clone https://example.org/x.git /opt/x',
+			// review #2: media-rules is admitted by its two exact shapes ONLY
+			// (operands no other rule reddens: only the exact-shape law can)
+			'sudo /opt/dedalo/instances/$I/bin/dedalo-media-rules.sh --source /etc/x --dest /etc/y --reload /usr/bin/python3',
+			'sudo /opt/dedalo/instances/$I/bin/dedalo-media-rules.sh --source /etc/x --dest /etc/y',
 		])
 			expect([other, docsOffences('p', other).length]).toEqual([other, 1]);
 		// variables: only the ONE declared block binds; a computed or undeclared one stays red
@@ -2823,6 +2996,32 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		expect(docsOffences('p', block('sudo cat "$Q/y"'))).toHaveLength(1);
 		expect(docsOffences('p', 'sudo cat "$R/y"')).toHaveLength(1);
 		expect(() => docsOffences('p', block('') + block(''))).toThrow('twice');
+		// review #1: a declared variable a root command reads, ASSIGNED again on the page, is red
+		for (const again of [
+			'R=/home/ded_zz',
+			'export R=/x',
+			'for R in /a /b; do :; done',
+			'read -r R',
+		])
+			expect([again, docsOffences('p', block(`${again}\nsudo cat "$R/y"`)).length]).toEqual([
+				again,
+				1,
+			]);
+		// …one no root command reads may be set later (a state flag)
+		expect(docsOffences('p', block('F=true\nsudo cat "$R/y"'))).toEqual([]);
+		// review #6: the per-system CHOICE block binds each value; a root operand is judged under each
+		const choices = (site: string) =>
+			`${block('')}${CHOICES_LEAD}:\n\n\`\`\`shell\nWEB=nginx SITE=/etc/nginx/conf.d/d-$I.conf\nWEB=apache SITE=${site}\n\`\`\`\n\nsudo tee "$SITE" >/dev/null\n`;
+		expect(docsOffences('p', choices('/etc/httpd/conf.d/d-$I.conf'))).toEqual([]);
+		expect(docsOffences('p', choices('/home/ded_zz/site.conf'))).toHaveLength(1);
+		// review #4: an undeclared variable mid-path in an absolute operand is red…
+		expect(docsOffences('p', 'sudo cat "/home/$U/private/.env"')).toHaveLength(1);
+		expect(docsOffences('p', 'sudo cat "/etc/$Q/x"')).toHaveLength(1);
+		// …unless under a listed root-owned tree, and never climbing out of it
+		expect(docsOffences('p', 'sudo cat "/opt/dedalo/bun/$PIN/bun"')).toEqual([]);
+		expect(docsOffences('p', 'sudo cat "/opt/dedalo/bun/$PIN/../../../home/ded_a/x"')).toHaveLength(
+			1,
+		);
 		// the instance slot: a literal `$I`, `${I}` or `<i>` in an absolute operand is the instance's place
 		for (const spelled of [
 			'sudo cat /srv/dedalo/$I/dedalo/media/x.sh',
@@ -2868,6 +3067,14 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		);
 		expect(Object.keys(SAFE_ROOTS).filter((root) => !roots.has(root))).toEqual([]);
 		for (const reason of Object.values(SAFE_ROOTS)) expect(reason.length).toBeGreaterThan(10);
+		// every root-owned tree an unbound expansion may sit under is one some operand uses
+		usedExpansionPrefixes.clear();
+		for (const { page, text } of OPERATOR_TEXTS) docsOffences(page, text);
+		expect(
+			Object.keys(EXPANSION_SAFE_PREFIXES).filter((root) => !usedExpansionPrefixes.has(root)),
+		).toEqual([]);
+		for (const reason of Object.values(EXPANSION_SAFE_PREFIXES))
+			expect(reason.length).toBeGreaterThan(10);
 	});
 
 	test('(e+g) the program grammars are live: every listed program and word is one some root command of the corpus holds', () => {

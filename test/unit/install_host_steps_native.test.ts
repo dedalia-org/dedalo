@@ -1872,6 +1872,10 @@ describe('an abort undoes only what it measured as created (review)', () => {
 				return plan === null ? null : { plan, state: readStateFile(dir) };
 			},
 			systemctl: (args: readonly string[]) => void systemctlCalls.push([...args]),
+			// the body caps did not move: the refresh runs no root command
+			runRoot: (argv: readonly string[]) => {
+				throw new Error(`unexpected root command: ${argv.join(' ')}`);
+			},
 			source: host.source,
 		};
 		// the host drifted: an earlier release's server template, a hand-trimmed server drop-in
@@ -1941,6 +1945,10 @@ describe('an abort undoes only what it measured as created (review)', () => {
 			fs: hostFs(host.root, join(host.root, SCRATCH_DIR, 'owners.json')),
 			readRecord: readRecordOver(host),
 			systemctl: (args: readonly string[]) => void calls.push([...args]),
+			runRoot: (argv: readonly string[]) => {
+				calls.push(['<root>', ...argv]);
+				return { exitCode: 0, output: '' };
+			},
 			source: host.source,
 		};
 	}

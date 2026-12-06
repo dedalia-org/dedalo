@@ -32,6 +32,7 @@ export function refreshUnitsLines(report: RefreshUnitsVerbReport): string[] {
 		...report.kept.map((path) => `current   ${path}`),
 		...report.deferred.map((path) => `kept      ${path} (an earlier release's — see below)`),
 		...report.dropins.map((path) => `rendered  ${path}`),
+		...(report.site === null ? [] : [`rendered  ${report.site} (the body caps in private/.env)`]),
 		...report.scripts.map((path) => `staged    ${path}`),
 		report.mediaRules === 'refreshed'
 			? 'copied    the media rules nginx serves (validated), nginx reloaded'

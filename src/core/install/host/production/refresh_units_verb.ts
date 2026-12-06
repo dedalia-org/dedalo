@@ -80,11 +80,6 @@ export interface RefreshUnitsVerbDeps extends UnitsRefreshDeps {
 	 * rewrites (or removes) its units, record or bin/ while the verb renders them.
 	 */
 	readonly lockRun: (instance: string) => () => void;
-	/**
-	 * Run one root command (argv[0] absolute: the freshly staged bin dir's script);
-	 * answers its exit code and output. The verb's ONE use: the media-rule copy.
-	 */
-	readonly runRoot: (argv: readonly string[]) => { exitCode: number; output: string };
 	/** `--allow-downgrade`: stage a release older than root's bin/ record (RCX-246). */
 	readonly allowDowngrade?: boolean;
 }

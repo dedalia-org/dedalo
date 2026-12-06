@@ -25,7 +25,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
-import { readNumber } from '../../src/config/readers.ts';
+import { readNumber, readOptionalString } from '../../src/config/readers.ts';
 import { proxyBodyLimitErrors } from '../../src/core/area_maintenance/widgets/proxy_body_limits_check.ts';
 import { dispatchGetWidgetValue } from '../../src/core/area_maintenance/widgets/registry.ts';
 import { dropinWrites } from '../../src/core/install/host/production/units.ts';
@@ -211,7 +211,11 @@ describe('(d) the live check_config card', () => {
 	test('a record matching the live caps: silent; unset: silent', async () => {
 		process.env[PROXY_LIMITS_KEY] = formatProxyBodyLimits(proxyBodyLimits(live));
 		expect(await cardErrors()).toEqual([]);
-		delete process.env[PROXY_LIMITS_KEY];
+		// UNSET, whatever ../private/.env says: readEnv falls back to the file when the
+		// process has no value, so a bare delete could leave a record in force. An empty
+		// value shadows the file, and the catalog reads it as unset (emptyIsUnset).
+		process.env[PROXY_LIMITS_KEY] = '';
+		expect(readOptionalString(PROXY_LIMITS_KEY)).toBeUndefined();
 		expect(await cardErrors()).toEqual([]);
 	}, 30_000);
 

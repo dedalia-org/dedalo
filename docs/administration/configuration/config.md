@@ -2917,11 +2917,13 @@ The per-file limit is `DEDALO_UPLOAD_MAX_SIZE_BYTES`, and the chunk size is
 Raise it only if a legitimate single request genuinely needs more. The web server has its own
 limit on an upload request, which refuses it first if it is lower. The production installer writes the web server's limit
 from the value in this instance's `private/.env` when it plans the install (its Review), so an
-install over an instance that already sets it follows it. A value raised AFTER the install is
-not followed by the site already written, nor by a `deploy/` file or the Docker stack's nginx
-site, which carry the default: the Maintenance **Check config** card then reports the mismatch
-(`DEDALO_PROXY_BODY_LIMITS`) and names the web server limit to set — the new value plus
-headroom (an eighth, at least 1 MiB, rounded up to whole MiB).
+install over an instance that already sets it follows it. On a production instance, a value
+raised AFTER the install has ONE path: run the installer's `--refresh-units` as root, which
+re-renders the site, the server drop-in's `DEDALO_PROXY_BODY_LIMITS` and the install record
+together from this `private/.env`, then restart the instance. A `deploy/` file or the Docker
+stack's nginx site carries the default: the Maintenance **Check config** card then reports the
+mismatch (`DEDALO_PROXY_BODY_LIMITS`) and names the web server limit to set — the new value
+plus headroom (an eighth, at least 1 MiB, rounded up to whole MiB).
 
 ```bash
 SERVER_MAX_BODY_BYTES=268435456
@@ -2965,11 +2967,13 @@ legitimate save of one record genuinely needs more. The web server allows this v
 headroom (9 MiB with the default) on every request that is not an upload, and refuses anything
 larger before the engine sees it. The production installer writes the web server's limit
 from the value in this instance's `private/.env` when it plans the install (its Review), so an
-install over an instance that already sets it follows it. A value raised AFTER the install is
-not followed by the site already written, nor by a `deploy/` file or the Docker stack's nginx
-site, which carry the default: the Maintenance **Check config** card then reports the mismatch
-(`DEDALO_PROXY_BODY_LIMITS`) and names the web server limit to set — the new value plus
-headroom (an eighth, at least 1 MiB, rounded up to whole MiB).
+install over an instance that already sets it follows it. On a production instance, a value
+raised AFTER the install has ONE path: run the installer's `--refresh-units` as root, which
+re-renders the site, the server drop-in's `DEDALO_PROXY_BODY_LIMITS` and the install record
+together from this `private/.env`, then restart the instance. A `deploy/` file or the Docker
+stack's nginx site carries the default: the Maintenance **Check config** card then reports the
+mismatch (`DEDALO_PROXY_BODY_LIMITS`) and names the web server limit to set — the new value
+plus headroom (an eighth, at least 1 MiB, rounded up to whole MiB).
 
 ```bash
 SERVER_MAX_JSON_BODY_AUTH_BYTES=8388608

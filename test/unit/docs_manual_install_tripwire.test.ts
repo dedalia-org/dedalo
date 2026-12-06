@@ -912,3 +912,35 @@ describe('manual_install.md: its samples are what the engine prints (8–9, camp
 		expect(checkout.slice(0, 2000)).toContain(`\`<version>${tag}\``);
 	});
 });
+
+describe('manual_install.md › The release in place: a failed copy is never a success (review of 2042a17127 #8)', () => {
+	/** The page's copy pipe (its pipefail subshell) and the whole-tree check after it. */
+	const COPY =
+		/^\( set -o pipefail\n {2}\$RU \/usr\/bin\/tar -C "\$SRC"[^\n]*\|\n {4}\$RU \/usr\/bin\/tar -xf - [^\n]*\)[^\n]*$/m;
+	const DIFF =
+		'$RU /usr/bin/diff -rq --exclude=node_modules --exclude=.git "$SRC" "$DIR/dedalo"   # prints nothing — stop otherwise';
+
+	/** The copy block's exit with the copying tar exiting `copy` and the extracting one `extract` ($RU stubbed). */
+	function copyExit(block: string, copy: number, extract: number): number {
+		const stub = `stub() { case "$*" in *' -cf '*) cat >/dev/null 2>&1; return ${copy};; *' -xf '*) cat >/dev/null; return ${extract};; esac; }`;
+		const run = Bun.spawnSync(['bash', '-c', `${stub}\nRU=stub\n${block}`], {
+			env: { PATH: '/usr/bin:/bin', SRC: '/nonexistent', DIR: '/nonexistent' },
+		});
+		return run.exitCode;
+	}
+
+	test('the copying tar failing fails the copy; both succeeding is exit 0; the whole-tree diff follows it', () => {
+		const block = COPY.exec(MANUAL)?.[0];
+		expect(block).toBeDefined();
+		expect(copyExit(block as string, 2, 0)).not.toBe(0);
+		expect(copyExit(block as string, 0, 2)).not.toBe(0);
+		expect(copyExit(block as string, 0, 0)).toBe(0);
+		const after = MANUAL.slice(MANUAL.indexOf(block as string) + (block as string).length);
+		expect(after.split('\n')[1]).toBe(DIFF);
+	});
+
+	test('red: the pipe without pipefail hides the copying tar failing', () => {
+		const block = COPY.exec(MANUAL)?.[0] as string;
+		expect(copyExit(block.replace('set -o pipefail', ':'), 2, 0)).toBe(0);
+	});
+});

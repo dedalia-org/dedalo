@@ -35,3 +35,18 @@ fallback on every platform (`byHandle: false`, platform `darwin`), so Linux CI j
 clean fallback rename passes; a swap inside the window (`onRenameWindow`) throws the refusal naming
 the destination. Mutants red: post-rename proof removed; window hook moved before the directory
 proof. Linux run (CI image definition with acl, uid 1001): green.
+
+## Addendum 2026-12-06 — the reference is the pinned directory's own entry (review of 1d9bcca543 #2–#5)
+
+The reference dev+ino was read by multi-component PATH before the directory proof, so a swap
+before that read, undone for the proof and redone in the window, made the reference the outside
+twin and passed. It is now read by BARE NAME in the pinned source directory (`entryIdentity`),
+right after the source walk and before the target walk — the `fstatat(dirfd, name)` of the
+header's law: no path can redirect it. A swap anywhere between that read and the delivered-entry
+read (before the proof and swapped back, in the window, or undone after the rename) is refused.
+A missing source entry in the fallback refuses with `'<from>' does not exist` (code ENOENT), as
+the walk does. New GATES-ONLY seams `onEntryRead` (before the reference read) and `onRenamed`
+(after the rename, before the proof); a census row proves no production caller passes
+PinOptions or a platform. Gates (`provision_host_io.test.ts`): "THE macOS WINDOW, swapped back"
+(three-swap + ABA rows), "THE GATES-ONLY SEAMS" (census + 5 planted). Mutants red: reference by
+path; delivered check replaced by a source-directory re-check; census disabled.

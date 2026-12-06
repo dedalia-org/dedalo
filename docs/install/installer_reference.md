@@ -1416,8 +1416,20 @@ sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --route productio
 It copies the root-run scripts into `/opt/dedalo/instances/<i>/bin/` again,
 re-renders the instance's systemd templates, drop-ins and writable-roots manifest
 from its install record (see [Re-rendering the units](multi_instance.md#re-rendering-the-units)),
-runs `systemctl daemon-reload`, and stops. It does not restart the instance. It
-takes exactly `--route production --instance <i>`, with no other flag except
+runs `systemctl daemon-reload`, and stops. It does not restart the instance.
+
+It is also the one way to apply a request-body cap (`SERVER_MAX_BODY_BYTES`,
+`SERVER_MAX_JSON_BODY_AUTH_BYTES`) raised in the instance's `private/.env` after
+the install. When those caps differ from the ones in the install record, the verb
+re-renders the instance's site file with the new limits, tests the web server's
+configuration and reloads it. It then writes the same limits into the server
+drop-in (`DEDALO_PROXY_BODY_LIMITS`) and, last, into the install record. If the
+configuration test fails, the verb puts the previous site file back and stops
+before touching the drop-ins or the record. It refuses a site file whose first
+line is not the installer's stamp for this instance. After the restart, the
+Maintenance **Check config** card no longer reports the mismatch.
+
+It takes exactly `--route production --instance <i>`, with no other flag except
 `--allow-downgrade` (below), and refuses, before it reads or writes anything:
 
 - when it does not run as root;

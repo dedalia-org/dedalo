@@ -22,7 +22,7 @@
  */
 
 import { describe, test, expect, afterEach } from 'bun:test';
-import { chmodSync, existsSync, mkdtempSync, rmdirSync, fstatSync, fsyncSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, rmdirSync, fstatSync, fsyncSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { SCRATCH_ROOT } from './fixtures/instance';
@@ -38,6 +38,33 @@ afterEach(() => rmSync(GATE_DIR, { recursive: true, force: true }));
 function dir(): string {
   mkdirSync(GATE_DIR, { recursive: true });
   return GATE_DIR;
+}
+
+/**
+ * THE SEAM CENSUS: every call of the pinned doors in the provisioner's source. hostIo() is
+ * called bare (production passes nothing); only apply.ts's hostIo forwards its own `pin` to
+ * the pinned doors, and renamePinned never receives a platform. The violations, or [].
+ */
+function seamCensus(files: readonly { file: string; text: string }[]): string[] {
+  const found: string[] = [];
+  for (const { file, text } of files) {
+    if (file.endsWith('pinned_path.ts')) continue;
+    for (const m of text.matchAll(/\bhostIo\(([^)]*)\)/g)) {
+      const definition = /export function hostIo\(pin: PinOptions = \{\}\)/.test(text.slice(Math.max(0, (m.index ?? 0) - 16), (m.index ?? 0) + m[0].length + 2));
+      if (!definition && (m[1] as string).trim() !== '') found.push(`${file}: ${m[0]}`);
+    }
+    for (const m of text.matchAll(/\b(renamePinned|mkdirPinned|inPinnedParent|inPinnedDirectory)\(/g)) {
+      const at = (m.index ?? 0) + m[0].length;
+      const line = text.slice(at, text.indexOf('\n', at) < 0 ? undefined : text.indexOf('\n', at));
+      if (!file.endsWith('provision/apply.ts')) {
+        found.push(`${file}: ${m[1]} called outside apply.ts hostIo`);
+        continue;
+      }
+      if (m[1] === 'renamePinned' && line.trim() !== 'from, to, pin);') found.push(`${file}: renamePinned(${line.trim()}`);
+      if (m[1] !== 'renamePinned' && /\{\s*\w|byHandle|onRename|onEntry|platform/.test(line)) found.push(`${file}: ${m[1]}(${line.trim()}`);
+    }
+  }
+  return found;
 }
 
 describe('the file writer', () => {
@@ -425,6 +452,70 @@ describe('RCX-113 residual: an intermediate component is never walked by path', 
     expect(readFileSync(dest, 'utf8')).toBe('twin\n');
     expect(readFileSync(join(tree, 'real.away', 'source'), 'utf8')).toBe('payload\n');
     expect(process.cwd()).toBe(cwd);
+  });
+
+  test('THE macOS WINDOW, swapped back (review of 1d9bcca543 #2/#3/#4): a swap before the reference read, undone for the proof, and one undone after the rename are each still refused', () => {
+    const cwd = process.cwd();
+    const fallback = { byHandle: false } as const;
+    const swapOut = (tree: string, outside: string): void => {
+      renameSync(join(tree, 'real'), join(tree, 'real.away'));
+      symlinkSync(outside, join(tree, 'real'));
+    };
+    const swapBack = (tree: string): void => {
+      unlinkSync(join(tree, 'real'));
+      renameSync(join(tree, 'real.away'), join(tree, 'real'));
+    };
+    const staged = (): { tree: string; outside: string; dest: string } => {
+      rmSync(GATE_DIR, { recursive: true, force: true }); // scene() builds at one fixed place
+      const { tree, outside } = scene();
+      mkdirSync(join(tree, 'a', 'b'), { recursive: true });
+      writeFileSync(join(tree, 'real', 'source'), 'payload\n');
+      writeFileSync(join(outside, 'source'), 'twin\n', { mode: 0o600 });
+      return { tree, outside, dest: join(tree, 'a', 'b', 'made') };
+    };
+    // #2/#3: out before the reference is read, back for the proof, out again in the window — the
+    // reference is the pinned directory's own entry, so the moved twin is another inode
+    const three = staged();
+    expect(() =>
+      renamePinned(join(three.tree, 'real', 'source'), three.dest, {
+        ...fallback,
+        onEntryRead: () => swapOut(three.tree, three.outside),
+        onPinned: () => swapBack(three.tree),
+        onRenameWindow: () => swapOut(three.tree, three.outside),
+      }, 'darwin'),
+    ).toThrow(`was replaced during the rename — '${three.dest}' may now hold an entry from outside the tree`);
+    expect(readFileSync(three.dest, 'utf8')).toBe('twin\n');
+    // #4: out in the window, BACK after the rename — the directory looks untouched, the entry is not
+    const aba = staged();
+    expect(() =>
+      renamePinned(join(aba.tree, 'real', 'source'), aba.dest, {
+        ...fallback,
+        onRenameWindow: () => swapOut(aba.tree, aba.outside),
+        onRenamed: () => swapBack(aba.tree),
+      }, 'darwin'),
+    ).toThrow(`was replaced during the rename — '${aba.dest}' may now hold an entry from outside the tree`);
+    expect(readFileSync(aba.dest, 'utf8')).toBe('twin\n');
+    expect(lstatSync(join(aba.tree, 'real')).isDirectory()).toBe(true);
+    expect(process.cwd()).toBe(cwd);
+  });
+
+  test('THE GATES-ONLY SEAMS (review of 1d9bcca543 #5): no production caller passes PinOptions or a platform', () => {
+    const SRC = join(import.meta.dir, '..', 'src');
+    const files = readdirSync(SRC, { recursive: true })
+      .map(String)
+      .filter((file) => file.endsWith('.ts'))
+      .map((file) => ({ file, text: readFileSync(join(SRC, file), 'utf8') }));
+    expect(files.length).toBeGreaterThan(10);
+    expect(seamCensus(files)).toEqual([]);
+    // planted: each way production could hand a gate's option or platform to a door
+    for (const planted of [
+      { file: 'x.ts', text: 'const io = hostIo({ byHandle: false });' },
+      { file: 'x.ts', text: 'renamePinned(a, b, {}, "darwin");' },
+      { file: 'x.ts', text: 'mkdirPinned(path, pin);' },
+      { file: 'provision/apply.ts', text: 'renamePinned(from, to, pin, platform);' },
+      { file: 'provision/apply.ts', text: 'inPinnedParent(path, fn, { onRenameWindow });' },
+    ])
+      expect([planted.text, seamCensus([planted]).length]).toEqual([planted.text, 1]);
   });
 
   test('EVERY door hostIo() has is classified: read-only with its reason, or a path door probed against the planted link (exec included, for the directory it runs in)', () => {

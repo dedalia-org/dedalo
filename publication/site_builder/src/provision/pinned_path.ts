@@ -43,9 +43,13 @@
  * HONEST LIMIT — THE macOS WINDOW (owner ruling 2026-12-06 #4: a recorded platform limit,
  * WC-2026-12-06-pinned-rename-macos-window). The fallback cannot PREVENT a swap inside that window:
  * Node has no `renameat`, and macOS no handle path. It DETECTS one: the source entry's dev+ino is
- * read before the proof, and the entry the rename delivered is read after it, by bare name in the
- * pinned destination; a swap there (even one swapped back) moved another inode, and the door
- * refuses loudly, naming the destination to inspect. Production Linux never reaches the fallback.
+ * read by BARE NAME in the pinned source directory, right after its walk (no path can redirect
+ * that read: it is the `fstatat(dirfd, name)` the header's law describes), and the entry the rename
+ * delivered is read after it, by bare name in the pinned destination. A swap anywhere between the
+ * two — before the proof and swapped back for it, inside the window, or swapped back after the
+ * rename — moved another inode than the one read, and the door refuses loudly, naming the
+ * destination to inspect. What it cannot do is stop the move: the outside entry is already in the
+ * destination when it is refused. Production Linux never reaches the fallback.
  *
  * DURABILITY. A directory whose entries a door changed is flushed through the handle already
  * held: the parent after a `mkdir`, a `symlink` or an `unlink`, both parents after a rename. A
@@ -93,6 +97,16 @@ export interface PinOptions {
    * proof, before the `rename(2)` — so a swap there is driven and the post-rename proof judged.
    */
   readonly onRenameWindow?: () => void;
+  /**
+   * GATES ONLY: called in the by-path fallback just before the source entry's reference is read
+   * (by bare name in the pinned source directory) — a swap there must not change what is read.
+   */
+  readonly onEntryRead?: () => void;
+  /**
+   * GATES ONLY: called in the by-path fallback after the `rename(2)`, before the delivered entry's
+   * proof — so a swap undone there (swapped back) is driven and still refused.
+   */
+  readonly onRenamed?: () => void;
 }
 
 /** THE ONE resolution of the flush: `fsyncSync` unless a gate injected a recorder. */
@@ -346,6 +360,16 @@ function handlePath(fd: number): string | null {
  * `rename(from, to)` with BOTH parents pinned (see the header for the two-directory case).
  * `platform` is injectable for the gate of the refusal only.
  */
+/** An entry's dev+ino by bare name in the working directory, or null when there is none. */
+function entryIdentity(name: string): { dev: bigint; ino: bigint } | null {
+  try {
+    const stats = lstatSync(name, { bigint: true });
+    return { dev: stats.dev, ino: stats.ino };
+  } catch {
+    return null;
+  }
+}
+
 export function renamePinned(from: string, to: string, options: PinOptions = {}, platform: string = process.platform): void {
   restoringCwd(() => {
     const fromParts = components(from);
@@ -355,6 +379,10 @@ export function renamePinned(from: string, to: string, options: PinOptions = {},
     const toName = toParts[toParts.length - 1] as string;
     const source = walk(from, fromParts.slice(0, -1), false, options);
     try {
+      // The macOS fallback's reference: the entry, by bare name in the pinned source directory
+      // (the working directory now) — read before the target walk moves it (HONEST LIMIT).
+      options.onEntryRead?.();
+      const entry = entryIdentity(fromName);
       // The working directory ends in the DESTINATION's parent.
       const target = walk(to, toParts.slice(0, -1), false, options);
       try {
@@ -377,13 +405,14 @@ export function renamePinned(from: string, to: string, options: PinOptions = {},
         // No fd-relative rename here (see the header): prove the source directory by path, then
         // rename, then prove the entry the rename delivered is the one proved (HONEST LIMIT).
         const sourceDir = resolve(from, '..');
-        const entry = lstatSync(from, { bigint: true });
+        if (entry === null) throw Object.assign(refuse(from, `'${from}' does not exist`), { code: 'ENOENT' });
         const named = lstatSync(sourceDir, { bigint: true });
         if (!named.isDirectory() || named.dev !== source.dev || named.ino !== source.ino) {
           throw refuse(from, `'${sourceDir}' was replaced while it was being walked — a link there could redirect a root rename`);
         }
         options.onRenameWindow?.();
         renameSync(from, toName);
+        options.onRenamed?.();
         const delivered = lstatSync(toName, { bigint: true });
         if (delivered.dev !== entry.dev || delivered.ino !== entry.ino) {
           throw refuse(from, `'${sourceDir}' was replaced during the rename — '${resolve(to)}' may now hold an entry from outside the tree: inspect it before anything else runs`);
