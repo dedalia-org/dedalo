@@ -18,7 +18,6 @@
  * DB-less → hermetic tier.
  */
 import { describe, expect, test } from 'bun:test';
-// @ts-expect-error — plain browser ES module, no types
 import { filename_field_letter } from '../../tools/tool_import_files/js/filename_field_letter.js';
 import { parseFilename } from '../../tools/tool_import_files/server/filename_grammar.ts';
 

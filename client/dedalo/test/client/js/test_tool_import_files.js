@@ -21,6 +21,8 @@
  */
 
 import {tool_import_files} from '../../../tools/tool_import_files/js/tool_import_files.js'
+import {event_manager} from '../../../core/common/js/event_manager.js'
+import {render_configuration_options} from '../../../tools/tool_import_files/js/render_tool_import_files.js'
 
 
 
@@ -65,6 +67,54 @@ describe('TOOL_IMPORT_FILES CLIENT TEST', function() {
 		assert.equal(typeof tool_import_files.prototype.init, 'function', 'expected init defined')
 		assert.equal(typeof tool_import_files.prototype.build, 'function', 'expected build defined')
 		assert.equal(typeof tool_import_files.prototype.import_files, 'function', 'expected import_files defined')
+	})
+
+	// RCX-170: the "suffix indicates field" switch routes a queued file by the
+	// SERVER's '-<letter>' grammar, at the call site (set_import_mode through the
+	// real checkbox handler): '15-img_b.jpg' names no field, '15-img-B.jpg' names B.
+	it('suffix-indicates-field routes by the server grammar (RCX-170)', function() {
+		const options = [
+			{ role : 'component_option', tipo : 'tipo_a', map_name : 'A', label : 'A', default : true },
+			{ role : 'component_option', tipo : 'tipo_b', map_name : 'B', label : 'B' }
+		]
+		const queued = (name) => {
+			const preview = document.createElement('div')
+			const select = document.createElement('select')
+			select.className = 'option_component_select'
+			for (const option of options) {
+				const node = document.createElement('option')
+				node.value = option.tipo
+				select.appendChild(node)
+			}
+			preview.appendChild(select)
+			return { name, previewElement : preview, select }
+		}
+		const files = [queued('15-img_b.jpg'), queued('15-img-B.jpg'), queued('15-b.jpg')]
+		const self = {
+			tool_config		: { import_mode : 'section', ddo_map : options },
+			files_data		: files,
+			events_tokens	: [],
+			get_tool_label	: () => null
+		}
+		const options_container = document.createElement('div')
+		const content_data = { template_container : document.createElement('div') }
+		const tokens_before = self.events_tokens.length
+		try {
+			const node = render_configuration_options(self, options_container, content_data, options)
+			assert.ok(node, 'rendered the configuration options')
+			const box = options_container.control_field_check_box
+			options_container.name_with_id_match_check_box ??= { checked : false }
+			options_container.free_name_match_check_box ??= { checked : false }
+			box.checked = true
+			box.dispatchEvent(new Event('change'))
+			assert.equal(files[0].select.value, 'tipo_a', "'15-img_b.jpg' names no field: the row keeps its choice")
+			assert.equal(files[1].select.value, 'tipo_b', "'15-img-B.jpg' names field B")
+			assert.equal(files[2].select.value, 'tipo_b', "'15-b.jpg' names field B")
+		} finally {
+			for (const token of self.events_tokens.slice(tokens_before)) {
+				event_manager.unsubscribe(token)
+			}
+		}
 	})
 
 })
