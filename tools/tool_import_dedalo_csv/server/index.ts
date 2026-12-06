@@ -236,13 +236,26 @@ async function assertFrameMembers(
 	sectionTipo: string,
 	principal: Principal,
 ): Promise<void> {
+	const sentences = await foreignFrameErrors(plan, sectionTipo, principal);
+	if (sentences.length === 0) return;
+	throw invalidRequest(`${sentences.join('; ')} — nothing was written`);
+}
+
+/**
+ * The frame-membership sentences of `plan` — the ONE wording import_files refuses
+ * with and validate_import reports (review fold 3120a5c189 #7: the preflight passed a
+ * file the import then refused).
+ */
+async function foreignFrameErrors(
+	plan: Parameters<typeof frameNamedTipos>[0],
+	sectionTipo: string,
+	principal: Principal,
+): Promise<string[]> {
 	const foreign = await foreignComponentTipos(frameNamedTipos(plan), sectionTipo, principal);
-	if (foreign.length === 0) return;
-	const sentences = foreign.map(
+	return foreign.map(
 		(tipo) =>
 			`A dataframe frame names '${tipo}', which is not a component of section '${sectionTipo}'`,
 	);
-	throw invalidRequest(`${sentences.join('; ')} — nothing was written`);
 }
 
 /**
@@ -844,6 +857,8 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 			// or a decimal separator, which no map check can see.
 			const sample = rows.slice(1, 1 + VALIDATE_SAMPLE_ROWS);
 			const plan = await planCsvImport(sample, columns, sectionTipo);
+			// Frame membership (RCX-235) over the sampled rows — what import_files refuses whole.
+			errors.push(...(await foreignFrameErrors(plan, sectionTipo, ctx.principal)));
 			const issues = plan.flatMap((record) =>
 				record.columns.flatMap((column) =>
 					column.conform.errors.map((error) => ({ ...error, row: record.row })),

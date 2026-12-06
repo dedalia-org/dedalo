@@ -27,7 +27,9 @@
      writable"; not widened here.
   3. Every tipo a frame names (`frameNamedTipos`: legacy frames' slot + main, slot-column frames'
      main) must be a component of the target section for the caller
-     (`foreignComponentTipos`); otherwise the FILE is refused `request.invalid_data`
+     (`foreignComponentTipos`); otherwise the FILE is refused `request.invalid_options` (public
+     disclosure: the sentence reaches the wire; corrected 2026-12-06, first written as
+     `request.invalid_data`)
      ("A dataframe frame names '<tipo>', which is not a component of section '<s>' … — nothing
      was written"), before its dd800 process record.
 - **Compatibility:** files whose frames name this section's own slots/mains are unchanged.
@@ -38,3 +40,26 @@
   member control imports). Mutants red: skip-from-presence (old), one-sided not deferred,
   columnsWritten rule dropped, file check dropped, slot-column mains not collected, legacy main
   not collected.
+
+## Addendum 2026-12-06 (review fold of 3120a5c189)
+
+- **Exactly one written, and nothing else stamps** (a row of only `section_id;dd201`, or one whose
+  other columns were refused or unchanged): the deferred column is now written TWICE — stamped
+  (importer, now), then unstamped (the file's value over the stamp). The missing half is the
+  importer's in every case. A no-op value writes and stamps nothing (an unchanged record keeps its
+  stamp). Its legacy envelope frames are written after it (they were dropped silently).
+- **`validate_import` reports the frame-membership sentences** over its sampled rows — the same
+  wording `import_files` refuses with (shared `foreignFrameErrors`).
+- **A non-admin's modified pair is refused at FILE level**: audit tipos are importable members for a
+  global admin only (`import_section_members.ts`), so an editor's re-import of an export carrying
+  dd197/dd201 is refused whole (`request.invalid_data`, "… is not a component of section …"), no
+  run minted, nothing written. The per-column door branch of the modified-pair admission is defence
+  in depth that no door reaches today (a global admin passes every column door); it is kept, and is
+  not separately gated.
+- **Gates added** (`import_csv_row_verdict_native`): editor + conform-clean pair → file refused, no
+  dd800, stamp unchanged; `section_id;dd201` only → dd201 = file date, dd197 = importer; every
+  RCX-235 refusal asserts `bulk_process_id` null (refused before the mint) and the record untouched;
+  `validate_import` reports a foreign frame. `import_create_door_native` re-based to the RCX-232
+  verdict (an all-refused row is not `updated` and carries the row line). Mutants red: stamped write
+  dropped, frame check after the mint, validate blind. Not gated: the deferred column's frames (no
+  suite slot is anchored to an audit component).

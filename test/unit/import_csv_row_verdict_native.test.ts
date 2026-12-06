@@ -211,6 +211,49 @@ describe('RCX-231: the modified stamp follows what the row WROTE', () => {
 	);
 
 	test(
+		"a NON-ADMIN's modified pair (conform-clean) is refused at FILE level: nothing written, no run",
+		async () => {
+			// The headline re-import: an editor's export carrying dd197/dd201. The audit
+			// tipos are importable members for a GLOBAL ADMIN only (import_section_members.ts
+			// sectionInfoTipos), so the file is refused whole before any row — the per-column
+			// door branch of admitModifiedColumns is defence in depth no door reaches today
+			// (a global admin passes every column door). The record keeps its prior stamp.
+			const record = await mintInProject(CRAWL_PROJECT_A, -1);
+			const before = await modifiedOf(record);
+			const report = await importCsv(
+				`section_id;${MODIFIED_DATE}_dmy;${MODIFIED_BY};${TEXT}\n${record};03-04-2001;-1;re-imported by the editor\n`,
+				[KEY, modifiedDateColumn, modifiedByColumn, textColumn],
+				editor,
+			);
+			expect(report.ok).toBe(false);
+			expect(report.bulk_process_id).toBeNull();
+			expect(report.errors.join(' ')).toContain(`'${MODIFIED_DATE}', which is not a component`);
+			expect(report.errors.join(' ')).toContain(`'${MODIFIED_BY}', which is not a component`);
+			expect(await modifiedOf(record)).toEqual(before);
+		},
+		SLOW,
+	);
+
+	test(
+		'ONE audit column and NOTHING ELSE stamped (section_id;dd201 only): dd197 is the importer',
+		async () => {
+			const record = await mintInProject(CRAWL_PROJECT_A, CRAWL_EDITOR_USER_ID);
+			expect((await modifiedOf(record)).by).toBe(CRAWL_EDITOR_USER_ID);
+			const report = await importCsv(
+				`section_id;${MODIFIED_DATE}_dmy\n${record};03-04-2001\n`,
+				[KEY, modifiedDateColumn],
+				root,
+			);
+			expect(report.failed).toHaveLength(0);
+			expect(report.updated).toEqual([record]);
+			const after = await modifiedOf(record);
+			expect(after.date).toMatchObject(FILE_DATE);
+			expect(after.by).toBe(-1);
+		},
+		SLOW,
+	);
+
+	test(
 		'ONE audit column written (dd201 only): the file date stands, dd197 is the importer',
 		async () => {
 			const importer = await resolvePrincipal(-1);
@@ -258,13 +301,25 @@ describe('RCX-235: frames may name only this section’s slots and mains', () =>
 		]);
 	});
 
-	async function refusalOf(csv: string, columns: Record<string, unknown>[]): Promise<string> {
-		try {
-			const report = await importCsv(csv, columns, root);
-			return JSON.stringify(report.errors ?? report);
-		} catch (error) {
-			return (error as Error).message;
-		}
+	/** The refusal sentence, and the run it left (null: refused before the dd800 mint). */
+	async function refusalOf(
+		csv: string,
+		columns: Record<string, unknown>[],
+	): Promise<{ message: string; bulkProcessId: number | null }> {
+		const report = await importCsv(csv, columns, root);
+		expect(report.ok).toBe(false);
+		return { message: JSON.stringify(report.errors), bulkProcessId: report.bulk_process_id };
+	}
+
+	/** The record holds what mintInProject seeded and no frame under `slot`. */
+	async function expectUntouched(record: number, slot: string): Promise<void> {
+		const stored = (await sql.unsafe(
+			`SELECT relation ? $3 AS has_slot, string -> $4 AS text FROM ${TABLE}
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[SECTION, record, slot, TEXT],
+		)) as { has_slot: boolean; text: { value: string }[] }[];
+		expect(stored[0]?.has_slot).toBe(false);
+		expect(stored[0]?.text?.[0]?.value).toBe('seeded');
 	}
 
 	const envelopeCell = (frame: Record<string, unknown>): string => {
@@ -279,18 +334,13 @@ describe('RCX-235: frames may name only this section’s slots and mains', () =>
 		'a legacy envelope frame naming a FOREIGN slot refuses the file, nothing written',
 		async () => {
 			const record = await mintInProject(CRAWL_PROJECT_A, -1);
-			const message = await refusalOf(
+			const refusal = await refusalOf(
 				`section_id;${TEXT}\n${record};${envelopeCell({ ...frame, from_component_tipo: FOREIGN_SLOT })}\n`,
 				[KEY, textColumn],
 			);
-			expect(message).toContain(`A dataframe frame names '${FOREIGN_SLOT}'`);
-			const stored = (await sql.unsafe(
-				`SELECT relation ? $3 AS has_slot, string -> $4 AS text FROM ${TABLE}
-			  WHERE section_tipo = $1 AND section_id = $2`,
-				[SECTION, record, FOREIGN_SLOT, TEXT],
-			)) as { has_slot: boolean; text: { value: string }[] }[];
-			expect(stored[0]?.has_slot).toBe(false);
-			expect(stored[0]?.text?.[0]?.value).toBe('seeded');
+			expect(refusal.message).toContain(`A dataframe frame names '${FOREIGN_SLOT}'`);
+			expect(refusal.bulkProcessId).toBeNull(); // refused BEFORE the dd800 mint
+			await expectUntouched(record, FOREIGN_SLOT);
 		},
 		SLOW,
 	);
@@ -299,11 +349,13 @@ describe('RCX-235: frames may name only this section’s slots and mains', () =>
 		'a legacy envelope frame naming a FOREIGN main refuses the file',
 		async () => {
 			const record = await mintInProject(CRAWL_PROJECT_A, -1);
-			const message = await refusalOf(
+			const refusal = await refusalOf(
 				`section_id;${TEXT}\n${record};${envelopeCell({ ...frame, from_component_tipo: DATAFRAME, main_component_tipo: FOREIGN_SLOT })}\n`,
 				[KEY, textColumn],
 			);
-			expect(message).toContain(`A dataframe frame names '${FOREIGN_SLOT}'`);
+			expect(refusal.message).toContain(`A dataframe frame names '${FOREIGN_SLOT}'`);
+			expect(refusal.bulkProcessId).toBeNull();
+			await expectUntouched(record, DATAFRAME);
 		},
 		SLOW,
 	);
@@ -315,11 +367,42 @@ describe('RCX-235: frames may name only this section’s slots and mains', () =>
 			const frames = JSON.stringify([
 				{ ...frame, from_component_tipo: DATAFRAME, main_component_tipo: FOREIGN_SLOT },
 			]);
-			const message = await refusalOf(
+			const refusal = await refusalOf(
 				`section_id;${DATAFRAME}\n${record};"${frames.replace(/"/g, '""')}"\n`,
 				[KEY, { tipo: DATAFRAME, model: 'component_dataframe', checked: true, map_to: DATAFRAME }],
 			);
-			expect(message).toContain(`A dataframe frame names '${FOREIGN_SLOT}'`);
+			expect(refusal.message).toContain(`A dataframe frame names '${FOREIGN_SLOT}'`);
+			expect(refusal.bulkProcessId).toBeNull();
+			await expectUntouched(record, DATAFRAME);
+		},
+		SLOW,
+	);
+
+	test(
+		'validate_import reports the foreign frame the import would refuse (the preflight predicts it)',
+		async () => {
+			const record = await mintInProject(CRAWL_PROJECT_A, -1);
+			const dir = importDir(root.userId);
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(
+				resolve(dir, FILE),
+				`section_id;${TEXT}\n${record};${envelopeCell({ ...frame, from_component_tipo: FOREIGN_SLOT })}\n`,
+			);
+			writtenFiles.add(resolve(dir, FILE));
+			const loaded = await getLoadedTool('tool_import_dedalo_csv');
+			const res = await mustGet(
+				loaded?.module.apiActions.validate_import,
+				'validate_import',
+			).handler({
+				principal: root,
+				userId: root.userId,
+				background: false,
+				options: {
+					files: [{ file: FILE, section_tipo: SECTION, ar_columns_map: [KEY, textColumn] }],
+				},
+			});
+			expect(JSON.stringify(res.data)).toContain(`A dataframe frame names '${FOREIGN_SLOT}'`);
+			await expectUntouched(record, FOREIGN_SLOT);
 		},
 		SLOW,
 	);

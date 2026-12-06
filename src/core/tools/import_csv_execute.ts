@@ -1362,16 +1362,27 @@ function isModifiedAuditColumn(column: PlannedColumn): boolean {
 	return column.tipo === AUDIT_TIPOS.modifiedDate || column.tipo === AUDIT_TIPOS.modifiedByUser;
 }
 
-/** The one-sided modified column(s) pass one deferred: written last, unstamped. */
+/**
+ * The one-sided modified column(s) pass one deferred, written LAST: once STAMPED (the
+ * importer, now — the missing half is the importer's even when no other save of the
+ * row stamped: a row of only `section_id;dd201`, or one whose other columns were all
+ * refused or unchanged), then once UNSTAMPED, so the file's half lands over the stamp
+ * (review fold 3120a5c189 #2/#4). Its legacy envelope frames follow, as pass two
+ * would have written them (#3). A no-op value writes and stamps nothing: an
+ * unchanged record keeps its stamp, truthfully.
+ */
 async function writeDeferredModified(
 	columns: readonly PlannedColumn[],
 	ctx: RowWriteContext,
 	publishColumn: (tipo: string) => void,
 ): Promise<void> {
 	if (columns.length === 0) return;
-	ctx.skipModifiedStamp = true;
+	for (const stamped of [true, false]) {
+		ctx.skipModifiedStamp = !stamped;
+		for (const column of columns) if (column.hasData) await writeColumnData(column, ctx);
+	}
 	for (const column of columns) {
-		if (column.hasData) await writeColumnData(column, ctx);
+		if (hasLegacyFrames(column)) await writeLegacyFrames(column, ctx);
 		publishColumn(column.tipo);
 	}
 }
