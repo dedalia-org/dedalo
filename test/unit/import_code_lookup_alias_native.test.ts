@@ -160,7 +160,14 @@ async function whileHeld(claim: () => Promise<void>, probe: () => Promise<void>)
 		held();
 		await released;
 	});
-	await heldNow;
+	// A claim that throws ends the transaction before holding: fail AT ONCE with its own
+	// error (racing `tx`), never hang to the test timeout with a detached rejection.
+	await Promise.race([
+		heldNow,
+		tx.then(() => {
+			throw new Error('whileHeld: the claim transaction ended before holding');
+		}),
+	]);
 	try {
 		await probe();
 	} finally {
@@ -197,4 +204,48 @@ describe('RCX-082: a claim through an alias locks the STORED key (one queue per 
 			},
 		);
 	});
+
+	test('tool_import_rdf: claims are taken in the order of the RESOLVED keys (no crossed order)', async () => {
+		// v1 < v2. Named as {alias/v1, target/v2}, the UNRESOLVED order is target/v2 first
+		// (test162 < zzicla1); the resolved order is v1 first. A second run naming them
+		// {target/v1, alias/v2} would take v1 first: two runs locking in crossed order
+		// deadlock (40P01). Deterministic probe: hold v1 elsewhere; a correct claim waits
+		// on v1 holding NOTHING, so v2 stays free while it waits.
+		const v1 = `${RUN}-order-a`;
+		const v2 = `${RUN}-order-b`;
+		const ops = [
+			{
+				op: 'find_or_create',
+				section_tipo: SECTION,
+				match_component_tipo: CODE_ALIAS,
+				match_value: v1,
+			},
+			{ op: 'find_or_create', section_tipo: SECTION, match_component_tipo: CODE, match_value: v2 },
+		];
+		let run: Promise<void> | null = null;
+		await whileHeld(
+			() => lockCodeClaim({ sectionTipo: SECTION, componentTipo: CODE, codes: [v1] }),
+			async () => {
+				run = withTransaction(() => claimTermIdentifiers(ops as never));
+				await waitForBlockedAdvisoryLock();
+				expect(await claimIsFree(CODE, v2), 'took v2 before v1: crossed order').toBe(true);
+			},
+		);
+		await run;
+		expect(await claimIsFree(CODE, v1)).toBe(true);
+		expect(await claimIsFree(CODE, v2)).toBe(true);
+	});
 });
+
+/** Until some session waits on an advisory lock (bounded: 5 s, then the leg fails). */
+async function waitForBlockedAdvisoryLock(): Promise<void> {
+	const deadline = Date.now() + 5_000;
+	while (Date.now() < deadline) {
+		const rows = (await sql.unsafe(
+			"SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+		)) as { n: number }[];
+		if ((rows[0]?.n ?? 0) > 0) return;
+		await Bun.sleep(20);
+	}
+	throw new Error('the claim never waited on the held lock');
+}
