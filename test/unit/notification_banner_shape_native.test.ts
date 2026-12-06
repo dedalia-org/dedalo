@@ -117,32 +117,48 @@ describe('every door that emits dedalo_notification serves currentNotification()
 			.split('\n')
 			.map((line) => line.replace(/(^|[^:'"`\\])\/\/.*$/, '$1'))
 			.join('\n');
-	const EMIT = /\bdedalo_notification\s*:\s*([^,}\n]*)/g;
+	// EVERY mention of the name in code (comments stripped) is a site — a quoted
+	// key, a shorthand `{ dedalo_notification }`, a computed key, an assignment, a
+	// string — and every site must be the ONE exact form (S3 #9: matching only
+	// `name: value` let a shorthand or a quoted key dodge the census).
+	const MENTION = /\bdedalo_notification\b/g;
+	const EXACT = /^dedalo_notification\s*:\s*currentNotification\(\)/;
+	const violations = (source: string): string[] => {
+		const out: string[] = [];
+		for (const match of source.matchAll(MENTION)) {
+			const at = match.index ?? 0;
+			const before = source[at - 1] ?? '';
+			const exact = !/[\w.'"`[$]/.test(before) && EXACT.test(source.slice(at));
+			if (!exact) out.push(source.slice(Math.max(0, at - 12), at + 48).replace(/\s+/g, ' '));
+		}
+		return out;
+	};
+	const mentions = (source: string): number => [...source.matchAll(MENTION)].length;
 
-	test('derived census over src/: every emitter value is currentNotification()', () => {
-		const sites: string[] = [];
+	test('derived census over src/: every mention is `dedalo_notification: currentNotification()`', () => {
+		let sites = 0;
 		const wrong: string[] = [];
 		for (const file of new Glob('src/**/*.ts').scanSync({ cwd: REPO_ROOT })) {
 			const source = stripComments(readFileSync(join(REPO_ROOT, file), 'utf8'));
-			for (const match of source.matchAll(EMIT)) {
-				sites.push(file);
-				if ((match[1] ?? '').trim() !== 'currentNotification()') wrong.push(`${file}: ${match[0]}`);
-			}
+			sites += mentions(source);
+			for (const v of violations(source)) wrong.push(`${file}: ${v}`);
 		}
-		expect(sites.length).toBeGreaterThanOrEqual(2);
+		expect(sites).toBeGreaterThanOrEqual(2);
 		expect(wrong).toEqual([]);
 	});
 
-	test('controls: the census sees a wrong emitter and ignores a comment', () => {
-		const seen = (src: string) =>
-			[...stripComments(src).matchAll(EMIT)].map((m) => (m[1] ?? '').trim());
-		expect(seen('extend: { dedalo_notification: null }')).toEqual(['null']);
-		expect(seen('const a = { dedalo_notification: getServerState().notification, x: 1 }')).toEqual([
-			'getServerState().notification',
-		]);
-		expect(seen('// dedalo_notification: null')).toEqual([]);
-		expect(seen('{ dedalo_notification: currentNotification() }')).toEqual([
-			'currentNotification()',
-		]);
+	test('controls: every dodge is seen, a comment is ignored, the exact form passes', () => {
+		const seen = (src: string) => violations(stripComments(src)).length;
+		expect(seen('extend: { dedalo_notification: null }')).toBe(1);
+		expect(seen('const a = { dedalo_notification: getServerState().notification, x: 1 }')).toBe(1);
+		expect(seen('const dedalo_notification = x; return { dedalo_notification }')).toBe(2);
+		expect(seen("return { 'dedalo_notification': null }")).toBe(1);
+		expect(seen('return { "dedalo_notification": currentNotification() }')).toBe(1);
+		expect(seen("return { ['dedalo_notification']: null }")).toBe(1);
+		expect(seen('body.dedalo_notification = null')).toBe(1);
+		expect(seen('// dedalo_notification: null')).toBe(0);
+		expect(mentions(stripComments('// dedalo_notification: null'))).toBe(0);
+		expect(seen('{ dedalo_notification: currentNotification() }')).toBe(0);
+		expect(seen('{ ...lockFields, dedalo_notification : currentNotification() }')).toBe(0);
 	});
 });
