@@ -27,7 +27,7 @@
 * - bun_status      {Object}  - Bun engine health: { ready: bool, label: string, checks }.
 * - active_processes {Array}  - List of running or recently finished diffusion processes.
 * - resolve_levels  {number}  - Resolved from diffusion_info; defaults to 1.
-* - skip_publication_state_check {number} - Whether to bypass the publication-state guard; from diffusion_info.
+* - skip_publication_state_check {boolean} - Bypass the publication-state gate for the NEXT run only (RCX-039).
 * - additions_options {Object} - Per-instance custom options (e.g. XML group files).
 *
 * Exports: tool_diffusion (constructor)
@@ -79,9 +79,12 @@ export const tool_diffusion = function () {
 	// diffusion-specific state (populated in build())
 	this.diffusion_info = null
 	this.bun_status     = null
-	// (!) skip_publication_state_check is declared without initialisation here;
-	// it is set in build() from diffusion_info. Accessing it before build() returns undefined.
-	this.skip_publication_state_check
+	// skip_publication_state_check: a STRICT boolean armed for ONE run (RCX-039).
+	// true publishes records marked "not published" (the server honours it only
+	// for a global admin and only when it is exactly `true`). It starts disarmed on
+	// every open, is never persisted, and export() disarms it again as it sends it.
+	this.skip_publication_state_check = false
+	this.skip_publication_state_check_node = null
 
 	// optional options. Custom options like XML group files
 	this.additions_options = {
@@ -203,7 +206,8 @@ tool_diffusion.prototype.build = async function(autoload=false) {
 				throw new Error('Unable to load the diffusion configuration from the server. See the browser console / server log for the failing request.')
 			}
 			self.resolve_levels               = self.diffusion_info.resolve_levels ?? 1
-			self.skip_publication_state_check = self.diffusion_info.skip_publication_state_check ?? 1
+			// never armed from the server config nor from a previous session (RCX-039)
+			self.skip_publication_state_check = false
 		} else {
 			// engine down/unhealthy: render() will show the advisory banner and skip the body
 			self.diffusion_info  = self.diffusion_info  || {}
@@ -228,7 +232,7 @@ tool_diffusion.prototype.build = async function(autoload=false) {
 * The PHP handler (dd_diffusion_api::get_diffusion_info) returns:
 *   {
 *     result                       : false | { section_diffusion_nodes: Array, resolve_levels: number,
-*                                              skip_publication_state_check: number }
+*                                              ... }
 *   }
 *
 * `section_diffusion_nodes` lists the ontology nodes (diffusion_tipo values) that the
@@ -349,7 +353,7 @@ tool_diffusion.prototype.export = function(options) {
 				section_tipo 		: [section_tipo],
 				filter_by_locators 	: section_id ? [{ section_tipo : section_tipo, section_id : section_id }] : null
 			})
-		const skip_publication_state_check	= self.skip_publication_state_check
+		const skip_publication_state_check	= self.take_skip_publication_state_check()
 		const additions_options				= self.additions_options || {}
 
 	// source. Note that second argument is the name of the function to manage the tool request like 'apply_value'
@@ -403,6 +407,29 @@ tool_diffusion.prototype.export = function(options) {
 			})
 		})
 }//end export
+
+
+
+/**
+* TAKE_SKIP_PUBLICATION_STATE_CHECK
+* Read the one-run "ignore the publication status" arm and DISARM it (RCX-039).
+* Returns `true` only when the user armed it with the checkbox in this open of
+* the tool; any other value (a legacy number, a string, undefined) is `false`.
+* The state and the checkbox go back to unchecked, so a second run publishes
+* records marked "not published" only if the user arms it again.
+* @returns {boolean}
+*/
+tool_diffusion.prototype.take_skip_publication_state_check = function() {
+
+	const armed = this.skip_publication_state_check === true
+
+	this.skip_publication_state_check = false
+	if (this.skip_publication_state_check_node) {
+		this.skip_publication_state_check_node.checked = false
+	}
+
+	return armed
+}//end take_skip_publication_state_check
 
 
 

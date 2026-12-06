@@ -5085,6 +5085,61 @@
                     },
                     {
                         "lang": "lg-ara",
+                        "name": "replace_transcription_confirm",
+                        "value": "هذه اللغة لديها نسخ بالفعل. سيستبدله التشغيل. هل تريد المتابعة؟"
+                    },
+                    {
+                        "lang": "lg-cat",
+                        "name": "replace_transcription_confirm",
+                        "value": "Aquesta llengua ja té una transcripció. El procés la substituirà. Voleu continuar?"
+                    },
+                    {
+                        "lang": "lg-deu",
+                        "name": "replace_transcription_confirm",
+                        "value": "Diese Sprache hat bereits eine Transkription. Der Lauf ersetzt sie. Fortfahren?"
+                    },
+                    {
+                        "lang": "lg-ell",
+                        "name": "replace_transcription_confirm",
+                        "value": "Αυτή η γλώσσα έχει ήδη μεταγραφή. Η εκτέλεση θα την αντικαταστήσει. Συνέχεια;"
+                    },
+                    {
+                        "lang": "lg-eng",
+                        "name": "replace_transcription_confirm",
+                        "value": "This language already has a transcription. The run will replace it. Continue?"
+                    },
+                    {
+                        "lang": "lg-eus",
+                        "name": "replace_transcription_confirm",
+                        "value": "Hizkuntza honek badu transkripzio bat. Prozesuak ordeztuko du. Jarraitu?"
+                    },
+                    {
+                        "lang": "lg-fra",
+                        "name": "replace_transcription_confirm",
+                        "value": "Cette langue a déjà une transcription. Le traitement la remplacera. Continuer ?"
+                    },
+                    {
+                        "lang": "lg-ita",
+                        "name": "replace_transcription_confirm",
+                        "value": "Questa lingua ha già una trascrizione. L'esecuzione la sostituirà. Continuare?"
+                    },
+                    {
+                        "lang": "lg-nep",
+                        "name": "replace_transcription_confirm",
+                        "value": "यो भाषामा पहिले नै ट्रान्सक्रिप्सन छ। प्रक्रियाले यसलाई प्रतिस्थापन गर्नेछ। जारी राख्ने?"
+                    },
+                    {
+                        "lang": "lg-por",
+                        "name": "replace_transcription_confirm",
+                        "value": "Esta língua já tem uma transcrição. A execução irá substituí-la. Continuar?"
+                    },
+                    {
+                        "lang": "lg-spa",
+                        "name": "replace_transcription_confirm",
+                        "value": "Esta lengua ya tiene una transcripción. El proceso la reemplazará. ¿Continuar?"
+                    },
+                    {
+                        "lang": "lg-ara",
                         "name": "resume_other_model",
                         "value": "تم نسخ {0} بنموذج آخر؛ البدء الآن يعني النسخ من البداية"
                     },

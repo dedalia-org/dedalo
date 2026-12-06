@@ -1571,13 +1571,27 @@ tool_transcription.prototype.get_background_job_status = async function( job_id 
 * 2026-07-28). A transcription is by contract the lang's single main text, so
 * the tool STATES the slot instead of deriving it.
 *
+* RCX-037: a run's result belongs to the language it TRANSCRIBED. The run passes
+* that language as `lang`; when the component no longer shows it, nothing is
+* written (the save would land in whatever language the selector shows when
+* the run ends) and the promise rejects with the reason, which the caller
+* reports. Callers editing the shown text (assign_speakers) omit it.
+*
 * @param {string} html - the TC-tagged paragraph HTML for component_text_area
+* @param {string|null} [lang=null] - the language the run transcribed
 * @returns {Promise} the component's change_value promise (normal save + refresh)
 */
-tool_transcription.prototype.save_transcription = function( html ) {
+tool_transcription.prototype.save_transcription = function( html, lang=null ) {
 
 	const self		= this
 	const component	= self.transcription_component
+
+	if (lang!==null && component.lang!==lang) {
+		return Promise.reject(new Error(
+			`The transcription was made in ${lang}, but the editor now shows ${component.lang}: it was not saved. ` +
+			`Switch back to ${lang} and run it again.`
+		))
+	}
 
 	return component.change_value({
 		changed_data : [Object.freeze({
@@ -1593,6 +1607,29 @@ tool_transcription.prototype.save_transcription = function( html ) {
 		refresh : true
 	})
 }//end save_transcription
+
+
+
+/**
+* HAS_TRANSCRIPTION_TEXT
+* Does the shown language already hold a transcription (item 1, or the first
+* item) with any visible text? A run replaces it, so the run asks first
+* (RCX-037). Tags and whitespace alone are not text.
+* @returns {boolean}
+*/
+tool_transcription.prototype.has_transcription_text = function() {
+
+	const entries	= ((this.transcription_component && this.transcription_component.data) || {}).entries || []
+	const item		= entries.find(el => el && el.id===1) || entries[0] || null
+	const value		= (item && typeof item.value==='string') ? item.value : ''
+
+	const text = value
+		.replace(/\[[^\]]*\]/g, '')	// dedalo tags ([TC_…], [person-…], [index-…])
+		.replace(/<[^>]*>/g, '')		// markup
+		.replace(/&nbsp;/g, ' ')
+
+	return text.trim().length > 0
+}//end has_transcription_text
 
 
 
@@ -1844,15 +1881,18 @@ tool_transcription.prototype.assign_speakers = function( options ) {
 		button_apply.addEventListener('click', function(e){
 			e.stopPropagation()
 			// The binding: swap every changed tag, ALL occurrences, one save.
-			let new_value	= value
-			let changed		= false
+			// ONE simultaneous pass (RCX-038): each binding reads the ORIGINAL
+			// text, so a swap (Ana→Juan, Juan→Ana) or a re-bind onto a tag
+			// another row also moves can never chain into one person.
+			const bindings = []
 			for (const item of selects) {
 				if (item.select.value==='' || item.select.value===item.initial) continue
 				const person = persons[parseInt(item.select.value)]
 				if (!person || typeof person.tag!=='string') continue
-				new_value	= new_value.split( item.row.tag ).join( person.tag )
-				changed		= true
+				bindings.push({ from : item.row.tag, to : person.tag })
 			}
+			const new_value	= apply_speaker_bindings(value, bindings)
+			const changed	= bindings.length > 0
 			if (changed) {
 				self.save_transcription( new_value )
 			}
@@ -2300,6 +2340,39 @@ export const get_lang_label = function( lang ) {
 		? found.label
 		: (lang || 'Unknown lang')
 }//end get_lang_label
+
+
+
+/**
+* APPLY_SPEAKER_BINDINGS
+* Replace every occurrence of each binding's `from` tag with its `to` tag in ONE
+* pass over the original text (RCX-038). A sequential split/join chained the
+* replacements: the tag written by one binding was found again by the next, so
+* swapping two speakers gave every turn to one of them. Here a replacement is
+* never re-scanned. Longer tags win where one is a prefix of another.
+* @param {string} value - the transcription text
+* @param {Array<{from:string,to:string}>} bindings
+* @returns {string}
+*/
+export const apply_speaker_bindings = function(value, bindings) {
+
+	const map = new Map()
+	for (const binding of bindings || []) {
+		if (!binding || typeof binding.from!=='string' || binding.from==='' || typeof binding.to!=='string') continue
+		map.set(binding.from, binding.to)
+	}
+	if (map.size===0 || typeof value!=='string') {
+		return value
+	}
+
+	const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+	const pattern = new RegExp(
+		[...map.keys()].sort((a, b) => b.length - a.length).map(escape).join('|'),
+		'g'
+	)
+
+	return value.replace(pattern, (match) => map.get(match))
+}//end apply_speaker_bindings
 
 
 

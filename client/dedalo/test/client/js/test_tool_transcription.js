@@ -26,6 +26,7 @@
  */
 
 import * as transcription_module from '../../../tools/tool_transcription/js/tool_transcription.js'
+import {set_lang_locked} from '../../../tools/tool_transcription/js/render_tool_transcription.js'
 
 const {tool_transcription} = transcription_module
 
@@ -173,6 +174,82 @@ describe('TOOL_TRANSCRIPTION CLIENT TEST', function() {
 		const elapsed	= performance.now() - start
 		assert.strictEqual(result, false, 'no tag closes: nothing to offer')
 		assert.isBelow(elapsed, BOUND_MS, `assign_speakers took ${Math.round(elapsed)} ms on ${hostile.length} chars`)
+	})
+
+	describe('RCX-038: speaker bindings apply in ONE pass', function() {
+
+		const ANA	= "[person-a-1-Ana-data:{'section_tipo':'test3','section_id':'1'}:data]"
+		const JUAN	= "[person-a-2-Juan-data:{'section_tipo':'test3','section_id':'2'}:data]"
+		const P1	= '[person-a-1-P1-data::data]'
+		const {apply_speaker_bindings} = transcription_module
+
+		it('a swap keeps two people (the chained split/join gave both turns to one)', function() {
+			const text = `<p>${ANA} hola</p><p>${JUAN} adiós</p>`
+			const out = apply_speaker_bindings(text, [{from: ANA, to: JUAN}, {from: JUAN, to: ANA}])
+			assert.equal(out, `<p>${JUAN} hola</p><p>${ANA} adiós</p>`)
+		})
+
+		it('a placeholder bound onto a tag another row moves is not moved again', function() {
+			const text = `${P1} uno ${ANA} dos`
+			const out = apply_speaker_bindings(text, [{from: P1, to: ANA}, {from: ANA, to: JUAN}])
+			assert.equal(out, `${ANA} uno ${JUAN} dos`)
+		})
+
+		it('replaces every occurrence, leaves other text, and treats $ literally', function() {
+			const to = "[person-a-3-$&$1-data::data]"
+			const out = apply_speaker_bindings(`${P1} a ${P1} b ${ANA}`, [{from: P1, to}])
+			assert.equal(out, `${to} a ${to} b ${ANA}`)
+		})
+
+		it('no bindings returns the text unchanged', function() {
+			assert.equal(apply_speaker_bindings('x', []), 'x')
+		})
+	})
+
+	describe('RCX-037: a run saves into the language it transcribed, and asks first', function() {
+
+		const make = (lang, entries) => {
+			const instance = new tool_transcription()
+			const calls = []
+			instance.transcription_component = {
+				lang	: lang,
+				data	: { entries },
+				change_value : (options) => { calls.push(options); return Promise.resolve(true) }
+			}
+			return { instance, calls }
+		}
+
+		it('save_transcription refuses when the shown language is not the run language', async function() {
+			const { instance, calls } = make('lg-eng', [])
+			let error = null
+			try { await instance.save_transcription('<p>x</p>', 'lg-spa') } catch (e) { error = e }
+			assert.ok(error instanceof Error, 'rejects with the reason')
+			assert.equal(calls.length, 0, 'nothing written')
+		})
+
+		it('save_transcription writes item 1 of the run language when it is shown', async function() {
+			const { instance, calls } = make('lg-spa', [])
+			await instance.save_transcription('<p>x</p>', 'lg-spa')
+			assert.equal(calls.length, 1)
+			assert.equal(calls[0].changed_data[0].value.lang, 'lg-spa')
+			assert.equal(calls[0].changed_data[0].id, 1)
+		})
+
+		it('has_transcription_text: tags/markup/whitespace alone are not text', function() {
+			assert.equal(make('lg-spa', []).instance.has_transcription_text(), false)
+			assert.equal(make('lg-spa', [{id:1, lang:'lg-spa', value:'<p>[TC_00:00:01.000_TC] &nbsp; </p>'}]).instance.has_transcription_text(), false)
+			assert.equal(make('lg-spa', [{id:1, lang:'lg-spa', value:'<p>[TC_00:00:01.000_TC] hola</p>'}]).instance.has_transcription_text(), true)
+		})
+
+		it('set_lang_locked disables and re-enables the selector', function() {
+			const instance = new tool_transcription()
+			instance.lang_selector_node = document.createElement('select')
+			set_lang_locked(instance, true)
+			assert.equal(instance.lang_selector_node.disabled, true)
+			set_lang_locked(instance, false)
+			assert.equal(instance.lang_selector_node.disabled, false)
+			set_lang_locked(new tool_transcription(), true) // no selector: no throw
+		})
 	})
 
 })

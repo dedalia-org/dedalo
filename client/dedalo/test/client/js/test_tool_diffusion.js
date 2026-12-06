@@ -20,6 +20,7 @@
  */
 
 import {tool_diffusion} from '../../../tools/tool_diffusion/js/tool_diffusion.js'
+import {data_manager} from '../../../core/common/js/data_manager.js'
 
 
 
@@ -67,6 +68,56 @@ describe('TOOL_DIFFUSION CLIENT TEST', function() {
 		// daemon-status call. No client method ever carried the old name.
 		assert.equal(typeof tool_diffusion.prototype.get_engine_advisory, 'function', 'expected get_engine_advisory defined')
 		assert.equal(typeof tool_diffusion.prototype.retry_pending_deletions, 'function', 'expected retry_pending_deletions defined')
+	})
+
+	describe('skip_publication_state_check is a one-run strict boolean (RCX-039)', function() {
+
+		it('a new instance starts disarmed (false, not undefined, not 1)', function() {
+			const instance = new tool_diffusion()
+			assert.strictEqual(instance.skip_publication_state_check, false)
+		})
+
+		it('take_ sends true only for true, then disarms the state and the box', function() {
+			const instance	= new tool_diffusion()
+			const box		= document.createElement('input')
+			box.type		= 'checkbox'
+			box.checked		= true
+			instance.skip_publication_state_check_node	= box
+			instance.skip_publication_state_check		= true
+
+			assert.strictEqual(instance.take_skip_publication_state_check(), true, 'armed run sends true')
+			assert.strictEqual(instance.skip_publication_state_check, false, 'state disarmed after the send')
+			assert.strictEqual(box.checked, false, 'box unchecked after the send')
+			assert.strictEqual(instance.take_skip_publication_state_check(), false, 'second run is not armed')
+		})
+
+		it('a legacy number / string / restored value never arms a run', function() {
+			const instance = new tool_diffusion()
+			for (const legacy of [1, '1', 'true', {}, undefined, null]) {
+				instance.skip_publication_state_check = legacy
+				assert.strictEqual(instance.take_skip_publication_state_check(), false, `value ${JSON.stringify(legacy)} must not arm`)
+			}
+		})
+
+		it('export sends exactly true once, then false on the next run', async function() {
+			const instance = new tool_diffusion()
+			instance.caller = { mode: 'edit', section_tipo: 'test3', section_id: 1, rqo: {}, id: 'w12_diffusion_caller', model: 'section' }
+			const sent = []
+			const original = data_manager.request_stream
+			// capture the rqo; nothing reaches the server (no run is started)
+			data_manager.request_stream = async function(options) {
+				sent.push(options.body.options.skip_publication_state_check)
+				return null
+			}
+			try {
+				instance.skip_publication_state_check = true
+				await instance.export({ item: { element_tipo: 'test3', diffusion_tipo: 'test3' } })
+				await instance.export({ item: { element_tipo: 'test3', diffusion_tipo: 'test3' } })
+			} finally {
+				data_manager.request_stream = original
+			}
+			assert.deepEqual(sent, [true, false], 'armed once: first run true, second run false')
+		})
 	})
 
 })

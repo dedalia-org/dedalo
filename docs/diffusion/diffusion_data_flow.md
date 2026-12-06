@@ -520,19 +520,19 @@ The order of the related data matches the order of the `section_id` array. If th
 
 ### Check the publication state
 
-`skip_publication_state_check` `int`
+`skip_publication_state_check` `boolean`
 
-When a user publishes a record, Dédalo checks whether it has unpublished changes. If it finds new data to publish, the diffusion process runs and the row is replaced in MySQL. If the record has no new data, the process is skipped for that record.
+Every record has a publication status (its `component_publication`). A record marked "not published" is removed from the public site when it is published, instead of being written to it. This check is what keeps records the cataloguers have held back off the public site.
 
-Checking the publication state prevents double (or more) publications of the same record and makes the whole process faster, since unchanged records are skipped. In some cases, though, it is useful to have Dédalo ignore the publication state and run the process for every record, whether it has new data or not.
+In some cases, such as a staging site, it is useful to publish every record whatever its status. This option does that for one run: with it, records marked "not published" are written to the public site.
 
-This option controls whether the publication process checks the data state or ignores it. It is a per-user setting, sent with the publish request (`options.skip_publication_state_check`) and remembered for the session.
+The option is sent with the publish request as `options.skip_publication_state_check`. The server honours it only when it is exactly `true` and only for a global administrator; for anyone else, or for any other value, the check runs.
 
 | Value | Behavior |
 | --- | --- |
-| 0 | Check the publication state (skip unchanged records) |
-| 1 | Skip the check and publish every record |
+| `false` (default) | Check the publication status: records marked "not published" are removed from the public site |
+| `true` | Ignore the status for this run: every record in the selection is published |
 
-Users can change this property in the publication tool.
+Global administrators arm it in the publication tool with the "Ignore temporarily the publication status" box. The box starts unchecked every time the tool opens, is not remembered, and unchecks itself when a run starts, so each run that should ignore the status must be armed again.
 
 ![Ignore publication status](assets/20240623_185227_ignore_publication_status.png)

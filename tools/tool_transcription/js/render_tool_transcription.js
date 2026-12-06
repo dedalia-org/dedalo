@@ -931,6 +931,8 @@ const render_transcription_options = async function(self) {
 			}
 		})
 		lang_container.appendChild(lang_selector)
+		// pointer: a browser run locks the language for its whole length (RCX-037)
+		self.lang_selector_node = lang_selector
 
 	// Button assign speakers — ALWAYS visible in the tool header: it binds
 	// identities to the speaker tags of the STORED text (placeholders from a
@@ -1368,6 +1370,20 @@ const render_automatic_transcription = function (options) {
 			if(!engine){
 				return
 			}
+			// RCX-037: a run REPLACES the shown language's transcription. Ask
+			// first when it holds text — before anything is locked or started.
+			if (self.has_transcription_text()) {
+				const confirmed = await ui.confirm({
+					header			: self.get_tool_label('automatic_transcription') || 'Automatic transcription',
+					note			: get_lang_label(self.transcription_component.lang),
+					body			: self.get_tool_label('replace_transcription_confirm')
+						|| 'This language already has a transcription. The run will replace it. Continue?',
+					accept_class	: 'warning'
+				})
+				if (confirmed!==true) {
+					return
+				}
+			}
 			button_automatic_transcription.classList.add('disable')
 			// The spinner runs for the WHOLE job, which on a long interview is
 			// minutes to hours. That is the honest signal: `disable` alone makes a
@@ -1494,8 +1510,16 @@ const render_automatic_transcription = function (options) {
 					button_cancel_transcription.classList.remove('hide')
 					button_cancel_transcription.classList.remove('disable')
 
+					// RCX-037: the run's result is saved into the language it
+					// transcribes, so that language stays the shown one until the
+					// run ends — the selector is locked for the whole run.
+					set_lang_locked(self, true)
+
 					// return a Promise with the data to be saved into transcription component.
 					self.automatic_transcription(automatic_transcription_options)
+					.finally(()=>{
+						set_lang_locked(self, false)
+					})
 					.then((response)=>{
 						if(SHOW_DEBUG){
 							console.log('----> automatic_transcription response', response);
@@ -1545,7 +1569,7 @@ const render_automatic_transcription = function (options) {
 						// text is committed by then, so change_value reports it to the
 						// console and keeps the api_response (the editor simply still
 						// shows the old text until anything rebuilds it).
-						const save_promise = Promise.resolve( self.save_transcription( html ) )
+						const save_promise = Promise.resolve( self.save_transcription( html, lang ) )
 							.catch(function(error){
 								// The run produced a transcript and it could NOT be
 								// written. Never leave that looking like a success.
@@ -2843,6 +2867,27 @@ const render_automatic_transcription = function (options) {
 
 	return automatic_transcription_container
 }//end render_automatic_transcription
+
+
+
+/**
+* SET_LANG_LOCKED
+* Lock / unlock the header language selector (RCX-037): while a browser run
+* transcribes one language, the editor may not switch to another, or the
+* result would be saved into it.
+* @param {object} self - tool_transcription instance
+* @param {boolean} locked
+* @returns {void}
+*/
+export const set_lang_locked = function(self, locked) {
+
+	const node = self.lang_selector_node
+	if (!node) {
+		return
+	}
+	node.disabled = locked===true
+	node.classList.toggle('disable', locked===true)
+}//end set_lang_locked
 
 
 

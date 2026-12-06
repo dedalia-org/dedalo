@@ -47,7 +47,6 @@
 *      diffusion_group and diffusion_element (or diffusion_element_alias)
 *      ancestors.
 *    .resolve_levels              {number}  default ontology resolution depth.
-*    .skip_publication_state_check {number} 1 = bypass component_publication check.
 *
 *  self.bun_status  {Object} — result of dd_diffusion_api::get_engine_advisory.
 *    .result  {boolean}  true when the Bun engine is reachable.
@@ -134,8 +133,8 @@ render_tool_diffusion.prototype.edit = async function(options) {
 *  4. diffusion_info_container:
 *     a. Depth-levels control (persisted in localStorage as 'diffusion_levels').
 *     b. Info toggle (<pre> with raw diffusion_info JSON).
-*     c. skip_publication_state_check checkbox
-*        (persisted as 'diffusion_skip_publication_state').
+*     c. skip_publication_state_check checkbox (global admins; one run, never
+*        persisted — RCX-039).
 *  5. Publication items accordion (one panel per diffusion element).
 *  6. Record-count info line ("Publishing N selected records").
 *
@@ -364,39 +363,31 @@ const get_content_data = async function(self) {
 			default_state 	: 'closed'
 		})
 
-	// skip_publication_state_check
-		// When checked, the diffusion engine does not filter out records whose
-		// component_publication is set to "not published".  Useful for staging
-		// environments or forced re-publications.  Persisted in localStorage.
-		const skip_publication_state_check_label = ui.create_dom_element({
-			element_type	: 'label',
-			text_content	: self.get_tool_label('skip_publication_state_check') || 'Ignore temporarily the publication status when publishing',
-			parent			: resolve_levels_container
-		})
-		const skip_publication_state_check_node = ui.create_dom_element({
-			element_type	: 'input',
-			type			: 'checkbox',
-			class_name		: 'skip_publication_state_check_input',
-			name			: 'skip_publication_state_check',
-			value			: 1
-		})
-		skip_publication_state_check_label.prepend(skip_publication_state_check_node)
-		if (self.diffusion_info.skip_publication_state_check===1) {
-			skip_publication_state_check_node.checked = true
-		}
-		skip_publication_state_check_node.addEventListener('change', function(e) {
-			e.preventDefault()
-			// fix self levels value
-			self.skip_publication_state_check = this.checked ? 1 : 0
-			// store locally
-			window.localStorage.setItem('diffusion_skip_publication_state', self.skip_publication_state_check);
-		})
-		// restore local value
-		const saved_skip_publication_state = localStorage.getItem('diffusion_skip_publication_state')
-		if (saved_skip_publication_state) {
-			const skip_publication_state_check_value	= saved_skip_publication_state > 0
-			skip_publication_state_check_node.checked	= skip_publication_state_check_value // bool
-			self.skip_publication_state_check			= skip_publication_state_check_value // bool
+	// skip_publication_state_check (RCX-039)
+		// When checked, the NEXT run publishes records whose component_publication
+		// says "not published". Armed for one run only: unchecked on every open,
+		// never stored, disarmed by export() as it is sent, and a strict boolean.
+		// The server honours it only for a global admin, so only they see it.
+		// The legacy browser-wide memory of this box is removed on sight.
+		window.localStorage.removeItem('diffusion_skip_publication_state')
+		self.skip_publication_state_check = false
+		if (page_globals.is_global_admin===true) {
+			const skip_publication_state_check_label = ui.create_dom_element({
+				element_type	: 'label',
+				text_content	: self.get_tool_label('skip_publication_state_check') || 'Ignore temporarily the publication status when publishing',
+				parent			: resolve_levels_container
+			})
+			const skip_publication_state_check_node = ui.create_dom_element({
+				element_type	: 'input',
+				type			: 'checkbox',
+				class_name		: 'skip_publication_state_check_input',
+				name			: 'skip_publication_state_check'
+			})
+			skip_publication_state_check_label.prepend(skip_publication_state_check_node)
+			skip_publication_state_check_node.addEventListener('change', function() {
+				self.skip_publication_state_check = this.checked === true
+			})
+			self.skip_publication_state_check_node = skip_publication_state_check_node
 		}
 
 	// publication items
