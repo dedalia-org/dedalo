@@ -1382,6 +1382,8 @@ async function openExportGridInScope(
 		pageRows: Math.max(selectionPage, hydrateBatch),
 		signal,
 		admission: runOptions.selectionAdmission ?? 'refuse',
+		// the request path's per-user share (selection_cursor.ts RCX-073)
+		owner: context.principal.userId,
 		...(runOptions.selectionIdleMs === undefined ? {} : { idleMs: runOptions.selectionIdleMs }),
 	});
 

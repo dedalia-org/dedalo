@@ -155,6 +155,26 @@ export const SELECTION_PAGE_ROWS_MAX = 10_000;
 /** A consumer that holds control this long without pulling is closed out (see module doc). */
 export const EXPORT_CURSOR_IDLE_MS = 15 * 60 * 1000;
 
+/**
+ * REQUEST-PATH FAIR SHARE (RCX-073, RC deep audit 2026-11-29). The slots are
+ * few (2 on a default pool) and a request-path cursor lives as long as its
+ * NDJSON reader keeps pulling — a line every < 15 min re-arms the idle window
+ * forever. So one user could hold EVERY slot with request-path streams and
+ * every other user's export answered `export.busy` / waited for as long as
+ * those streams trickled. Two bounds, both on admission 'refuse' only (the
+ * background lane has its own per-user admission, export_job.ts admitExportJob):
+ *  - at most {@link EXPORT_REQUEST_SLOTS_PER_USER} request-path cursor per user,
+ *    counted and taken in the SAME synchronous step as the slot (concurrent
+ *    opens cannot both pass) — refused `export.too_many_jobs`;
+ *  - an absolute lifetime ({@link EXPORT_REQUEST_CURSOR_MAX_MS}) separate from
+ *    the idle window: past it the cursor closes and the next pull throws
+ *    `export.consumer_idle` (a selection that needs longer is the background
+ *    export's — the lane with no deadline).
+ */
+export const EXPORT_REQUEST_SLOTS_PER_USER = 1;
+/** The request-path cursor's absolute lifetime (see EXPORT_REQUEST_SLOTS_PER_USER). */
+export const EXPORT_REQUEST_CURSOR_MAX_MS = 60 * 60 * 1000;
+
 /** A background export waiting for a slot (admission 'queue'). */
 interface SlotWaiter {
 	/** The slot is now this waiter's (handed over by releaseSlot). */
@@ -169,12 +189,46 @@ interface SlotWaiter {
  */
 const selectionAdmission: { inUse: number; waiters: SlotWaiter[] } = { inUse: 0, waiters: [] };
 
+/**
+ * Request-path cursors held right now, per owner user id (RCX-073). A keyed
+ * COUNTER, never read as ambient identity: an entry is written by the open that
+ * took the slot and deleted by its close when it reaches zero.
+ */
+const requestSlotHolders = new Map<number, number>();
+
+function admitRequestOwner(owner: number): void {
+	const held = requestSlotHolders.get(owner) ?? 0;
+	if (held < EXPORT_REQUEST_SLOTS_PER_USER) return;
+	throw new DedaloError('export.too_many_jobs', {
+		message: `export selection cursor refused: user ${owner} already holds ${held} request-path export(s) — wait for it to end, or run the export in the background`,
+		details: { limit: EXPORT_REQUEST_SLOTS_PER_USER },
+		coordinates: { user_id: owner, in_flight: held },
+	});
+}
+
+function takeRequestOwner(owner: number | null): void {
+	if (owner !== null) requestSlotHolders.set(owner, (requestSlotHolders.get(owner) ?? 0) + 1);
+}
+
+function dropRequestOwner(owner: number | null): void {
+	if (owner === null) return;
+	const left = (requestSlotHolders.get(owner) ?? 1) - 1;
+	if (left > 0) requestSlotHolders.set(owner, left);
+	else requestSlotHolders.delete(owner);
+}
+
 /** Observability / gates: the admission bound, its current use, and the queue. */
-export function exportSelectionSlots(): { slots: number; inUse: number; waiting: number } {
+export function exportSelectionSlots(): {
+	slots: number;
+	inUse: number;
+	waiting: number;
+	requestOwners: number;
+} {
 	return {
 		slots: EXPORT_SELECTION_SLOTS,
 		inUse: selectionAdmission.inUse,
 		waiting: selectionAdmission.waiters.length,
+		requestOwners: requestSlotHolders.size,
 	};
 }
 
@@ -193,14 +247,18 @@ function releaseSlot(): void {
 async function acquireSlot(
 	admission: SelectionAdmission,
 	signal: AbortSignal | undefined,
+	requestOwner: number | null,
 ): Promise<void> {
 	if (EXPORT_SELECTION_SLOTS === 0) {
 		throw exportBusy(
 			`DB_POOL_MAX=${config.ops.dbPoolMax}: a cursor would hold the only pooled connection the export's own hydration needs — exports need DB_POOL_MAX >= 2`,
 		);
 	}
+	// the owner's share is checked and taken in this one synchronous step (RCX-073)
+	if (requestOwner !== null) admitRequestOwner(requestOwner);
 	if (selectionAdmission.inUse < EXPORT_SELECTION_SLOTS) {
 		selectionAdmission.inUse++;
+		takeRequestOwner(requestOwner);
 		return;
 	}
 	if (admission !== 'queue') {
@@ -260,6 +318,17 @@ export interface SelectionCursorOptions {
 	/** Default 'refuse' (the request path); 'queue' only for the background lane. */
 	admission?: SelectionAdmission;
 	/**
+	 * The user the export runs for — the request path's per-user share
+	 * (admission 'refuse', RCX-073; the grid always passes it). Ignored for
+	 * 'queue' (the background lane admits per user itself).
+	 */
+	owner?: number;
+	/**
+	 * @internal TEST SEAM (named exemption, DEC-12): the request-path lifetime in
+	 * ms (default EXPORT_REQUEST_CURSOR_MAX_MS). Only a gate moves it.
+	 */
+	lifetimeMs?: number;
+	/**
 	 * @internal TEST SEAM (named exemption, DEC-12): the consumer-idle window in
 	 * ms (default EXPORT_CURSOR_IDLE_MS). Only a gate moves it, to prove a
 	 * stalled consumer is closed out while a slow export is not.
@@ -308,6 +377,27 @@ function openStopped(cause: unknown): DedaloError {
 	});
 }
 
+/** The request path's owner (RCX-073): the given user for 'refuse', none for 'queue'. */
+function requestOwnerOf(options: SelectionCursorOptions): number | null {
+	if (isQueued(options)) return null;
+	return Number.isInteger(options.owner) ? (options.owner as number) : null;
+}
+
+function isQueued(options: SelectionCursorOptions): boolean {
+	return options.admission === 'queue';
+}
+
+function positiveOr(value: number | undefined, fallback: number): number {
+	return Number.isInteger(value) && (value as number) > 0 ? (value as number) : fallback;
+}
+
+function outlivedError(lifetimeMs: number): DedaloError {
+	return new DedaloError('export.consumer_idle', {
+		message: `export selection cursor: the request-path export ran past its ${lifetimeMs} ms lifetime — closed; run a selection this large as a background export`,
+		details: { idle_s: Math.ceil(lifetimeMs / 1000) },
+	});
+}
+
 function exportBusy(reason: string): DedaloError {
 	return new DedaloError('export.busy', {
 		message: `export selection cursor refused: ${reason}`,
@@ -343,7 +433,8 @@ export async function openSelectionCursor<Row>(
 	const leafBudgetMs = source.budgetMs;
 	// A Stop of THIS open is a signal that fires after it began (module doc).
 	const abortedAtEntry = options.signal?.aborted === true;
-	await acquireSlot(options.admission ?? 'refuse', options.signal);
+	const requestOwner = requestOwnerOf(options);
+	await acquireSlot(options.admission ?? 'refuse', options.signal, requestOwner);
 	const name = `export_sel_${randomUUID().replaceAll('-', '')}`;
 	let connection: Awaited<ReturnType<typeof sql.reserve>> | null = null;
 	let declared = false;
@@ -355,7 +446,10 @@ export async function openSelectionCursor<Row>(
 	/** The one close in flight — every caller awaits the SAME release. */
 	let closing: Promise<void> | null = null;
 	let expired = false;
+	let outlived = false;
 	let idleTimer: ReturnType<typeof setTimeout> | undefined;
+	let lifetimeTimer: ReturnType<typeof setTimeout> | undefined;
+	const lifetimeMs = positiveOr(options.lifetimeMs, EXPORT_REQUEST_CURSOR_MAX_MS);
 	const signal = options.signal;
 	const idleMs =
 		Number.isInteger(options.idleMs) && (options.idleMs as number) > 0
@@ -369,6 +463,7 @@ export async function openSelectionCursor<Row>(
 		closing ??= (async () => {
 			closed = true;
 			if (idleTimer !== undefined) clearTimeout(idleTimer);
+			if (lifetimeTimer !== undefined) clearTimeout(lifetimeTimer);
 			signal?.removeEventListener('abort', onAbort);
 			const held = connection;
 			connection = null;
@@ -382,6 +477,7 @@ export async function openSelectionCursor<Row>(
 					held.release();
 				}
 			} finally {
+				dropRequestOwner(requestOwner);
 				releaseSlot();
 			}
 		})();
@@ -469,6 +565,13 @@ export async function openSelectionCursor<Row>(
 		signal?.addEventListener('abort', onAbort, { once: true });
 		// Armed at open: the consumer has not pulled yet.
 		consumerWaiting(true);
+		if (!isQueued(options)) {
+			lifetimeTimer = setTimeout(() => {
+				outlived = true;
+				void close();
+			}, lifetimeMs);
+			lifetimeTimer.unref?.();
+		}
 	}
 
 	const pages: AsyncIterableIterator<Row[]> = {
@@ -483,6 +586,7 @@ export async function openSelectionCursor<Row>(
 						details: { idle_s: Math.ceil(idleMs / 1000) },
 					});
 				}
+				if (outlived) throw outlivedError(lifetimeMs);
 				return { done: true, value: undefined };
 			}
 			const held = connection;

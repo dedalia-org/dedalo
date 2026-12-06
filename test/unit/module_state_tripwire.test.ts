@@ -436,6 +436,11 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
  * list.
  */
 const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
+	// Request-path export cursors held per owner user id (RCX-073, the per-user
+	// share of the selection slots): a keyed COUNTER — written by the open that
+	// took the slot, decremented by its close and DELETED at zero (so it holds at
+	// most one entry per live cursor) — never read as ambient identity.
+	'diffusion/export/selection_cursor.ts:requestSlotHolders',
 	// WHERE EVERY INVALIDATED CACHE WAS BUILT (W4 reviews 2 #4, 3 #7): keyed by
 	// the registered listener/clearer, one origin per LIVE invalidation-channel
 	// registration (unregister forgets it), BOUNDED by MAX_CACHE_ORIGINS — both
