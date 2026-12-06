@@ -401,21 +401,18 @@ page served with 200. Those are the tool's.
 
 THE TRANSPORT OVERRIDE IS A GATE'S (2026-12-06). The door's `HarvestDeps` carry a `hop`
 that replaces the socket — and with it the SSRF-pinned connect — with a scripted site, so a
-test can drive a harvest end to end without the network. A tool that OWNS a test seam hands
-the door deps only from it: an AsyncLocalStorage opened by its `with*SeamForTests` function
+test can drive a harvest end to end without the network. A tool may hand the door deps ONLY from
+its own test seam: an AsyncLocalStorage opened by its `with*SeamForTests` function
 (`tool_numisdata_acquisition` `withAcquisitionSeamForTests`, `tool_bibliography_acquisition`
-`withBibliographySeamForTests`), whose store the tool reads through an accessor whose whole body
-is `return <seam>.getStore()?.harvest;`. No production file names a seam function, the store is
-run only inside it, and every deps argument of a door call (`harvestFetch` or
-`interactiveFetch`, by binding) is that accessor — so in production the store is empty and the
-door gets no deps: no request, no tool option and no handler can choose a transport. This is the
-harvest twin of the geo seams scope (§3.2). Gate: `numisdata_acquisition_seam_scope_native`
-(§6). HONEST LIMIT: the census covers the tools that own a seam. `tool_import_rdf` instead
-exports functions taking a `deps` parameter (`loadRdf`, `fetchRdfDocument`, `loadRdfBatch`,
-`importRdfBatch`) that its tests fill. OPEN, NOT AN INVARIANT: nothing proves its action handler,
-or any other production caller, leaves that parameter empty — a caller could hand the door a
-transport today and no gate would see it. Moving the tool onto a seam of its own would bring it
-under the census (lane W11 open list).
+`withBibliographySeamForTests`, `tool_import_rdf` `withImportRdfSeamForTests`), whose store the
+tool reads through an accessor whose whole body is `return <seam>.getStore()?.harvest;`. No
+production file names a seam function, the store is run only inside it, every deps argument of a
+door call (`harvestFetch` or `interactiveFetch`, by binding) in a seam-owning tool is that
+accessor, and a door call carrying a deps argument in a tool with NO seam is refused — so in
+production every store is empty and the door gets no deps: no request, no tool option, no handler
+and no exported tool function can choose a transport (`tool_import_rdf`'s exported functions take
+none since 2026-12-06; its tests open the seam). This is the harvest twin of the geo seams scope
+(§3.2). Gate: `numisdata_acquisition_seam_scope_native` (§6).
 
 ### 3.1 The interactive profile — `interactiveFetch`, a core route's alone
 

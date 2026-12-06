@@ -30,14 +30,15 @@
  *     a call of an accessor whose whole body reads that store
  *     (`return <seam>.getStore()?.harvest;`): never a value built from a request
  *     or an option. A local wrapper forwarding its own `deps` is a violation at
- *     the inner call.
+ *     the inner call;
+ *  S7 a door call carrying a deps argument in a tool that owns NO seam is
+ *     refused (so the rule is total over tools/, not only the seam owners).
  * Planted controls: a production caller of the seam, a stray `.run`, an
- * options-built deps argument, an ALIASED door call, a NAMESPACE door call and
- * an `interactiveFetch` call are each found. Floors: both seams, ≥ 1 deps site
- * PER SEAM (a walk that loses one tool's site is red even when the other gains
- * one). Scope: the tools that OWN a seam (OPEN limit — tool_import_rdf's exported
- * functions take a `deps` parameter, and nothing proves a production caller leaves
- * it empty). Indexed: engineering/TRIPWIRES.md (own row), engineering/OUTBOUND_SPEC.md
+ * options-built deps argument, an ALIASED door call, a NAMESPACE door call, an
+ * `interactiveFetch` call, tool_import_rdf's old `deps` parameter put back and a
+ * seamless tool handing the door a transport are each found. Floors: all three
+ * seams, ≥ 1 deps site PER SEAM (a walk that loses one tool's site is red even
+ * when another gains one). Indexed: engineering/TRIPWIRES.md (own row), engineering/OUTBOUND_SPEC.md
  * §3 and §6.
  *
  * SITUATION: none — nothing is written; the work callbacks only report that
@@ -95,7 +96,7 @@ describe('the acquisition seam is scratch-only', () => {
 	});
 });
 
-// ── THE TRANSPORT OVERRIDE IS TEST-ONLY (S4–S6) ───────────────────────────────
+// ── THE TRANSPORT OVERRIDE IS TEST-ONLY (S4–S7) ───────────────────────────────
 
 /** The text of the `{…}` block opening at or after `from` (brace-matched; strings skipped). */
 function blockAt(code: string, from: number): string {
@@ -193,7 +194,7 @@ function doorCalls(code: string): { callee: string; open: number }[] {
 	return calls;
 }
 
-/** S4–S6 over `{path: source}`: the test seams, the deps sites, every violation. */
+/** S4–S7 over `{path: source}`: the test seams, the deps sites, every violation. */
 function seamCensus(sources: Record<string, string>): SeamCensus {
 	const violations: string[] = [];
 	const seams: string[] = [];
@@ -244,6 +245,22 @@ function seamCensus(sources: Record<string, string>): SeamCensus {
 			}
 		}
 	}
+	// S7 — a door call carrying a deps argument outside src/ sits in a tool that
+	// OWNS a seam (whose S6 walk then judges it): a tool with none has no lawful
+	// way to hand the door a transport
+	const seamTools = new Set(
+		Object.entries(sources)
+			.filter(([, code]) => /export async function with\w*SeamForTests\b/.test(code))
+			.map(([file]) => file.split('/').slice(0, 2).join('/')),
+	);
+	for (const [site, siteCode] of Object.entries(sources)) {
+		if (!site.startsWith('tools/')) continue;
+		if (seamTools.has(site.split('/').slice(0, 2).join('/'))) continue;
+		for (const { callee, open } of doorCalls(siteCode)) {
+			if (callArguments(siteCode, open).length >= 2)
+				violations.push(`${site}: ${callee} carries a deps argument in a tool with no test seam`);
+		}
+	}
 	return { seams: seams.sort(), depsSites, violations };
 }
 
@@ -255,14 +272,19 @@ function productionSources(): Record<string, string> {
 }
 
 describe('the harvesting transport override reaches the engine only through a test seam', () => {
-	test('S4–S6 the engine: both seams test-only, every deps argument the seam store', () => {
+	test('S4–S7 the engine: every seam test-only, every deps argument the seam store, no deps outside a seam tool', () => {
 		const census = seamCensus(productionSources());
 		expect(census.seams).toEqual(
-			expect.arrayContaining(['withAcquisitionSeamForTests', 'withBibliographySeamForTests']),
+			expect.arrayContaining([
+				'withAcquisitionSeamForTests',
+				'withBibliographySeamForTests',
+				'withImportRdfSeamForTests',
+			]),
 		);
 		// FLOOR, per seam (shrink-only): each tool's door call is found by its own walk
 		expect(census.depsSites.withAcquisitionSeamForTests).toBeGreaterThanOrEqual(1);
 		expect(census.depsSites.withBibliographySeamForTests).toBeGreaterThanOrEqual(1);
+		expect(census.depsSites.withImportRdfSeamForTests).toBeGreaterThanOrEqual(1);
 		expect(census.violations).toEqual([]);
 	});
 
@@ -295,6 +317,33 @@ describe('the harvesting transport override reaches the engine only through a te
 				`${numis}: live deps 'context.options.harvest' is not the seam store`,
 			]),
 		);
+	});
+
+	test('planted controls (tool_import_rdf, S7): the old deps parameter back, a tool with no seam handing the door a transport', () => {
+		const sources = productionSources();
+		const rdf = 'tools/tool_import_rdf/server/index.ts';
+		const upload = 'tools/tool_upload/server/planted.ts';
+		expect(sources[rdf]).toContain('harvestFetch(rdfRequest(url, accepted), rdfHarvestDeps())'); // FLOOR
+		const census = seamCensus({
+			...sources,
+			[rdf]: (sources[rdf] as string).replace(
+				'harvestFetch(rdfRequest(url, accepted), rdfHarvestDeps())',
+				'harvestFetch(rdfRequest(url, accepted), deps)',
+			),
+			[upload]: [
+				"import { harvestFetch } from '../../../src/core/harvest/harvest.ts';",
+				'await harvestFetch(request, { hop });',
+				'await harvestFetch(request);',
+			].join('\n'),
+		});
+		expect(census.violations).toEqual(
+			expect.arrayContaining([
+				`${rdf}: harvestFetch deps 'deps' is not the seam store`,
+				`${upload}: harvestFetch carries a deps argument in a tool with no test seam`,
+			]),
+		);
+		// the one-argument call (no deps) is lawful anywhere
+		expect(census.violations.filter((line) => line.startsWith(upload))).toHaveLength(1);
 	});
 
 	test('planted controls: a production caller, a stray run, an options-built deps argument', () => {

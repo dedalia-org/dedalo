@@ -41,15 +41,17 @@ import { assertTestDatabase } from '../../src/core/test_data/test_database_marke
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolActionContext } from '../../src/core/tools/module.ts';
 import { parseRdfGraph, RDF_GRAPH_MAX_TRIPLES } from '../../src/core/tools/rdf_graph.ts';
-import { XML_MAX_NODES } from '../../src/core/tools/rdf_xml.ts';
+import { type RdfMapEntry, XML_MAX_NODES } from '../../src/core/tools/rdf_xml.ts';
 import {
-	importRdfBatch,
-	loadRdf,
-	loadRdfBatch,
+	importRdfBatch as importRdfBatchUnseamed,
+	loadRdfBatch as loadRdfBatchUnseamed,
+	loadRdf as loadRdfUnseamed,
 	RDF_IRI_DEADLINE_MS,
 	RDF_MAX_URIS,
+	type RdfImportCall,
 	type RdfOutcome,
 	rdfFileUrl,
+	withImportRdfSeamForTests,
 } from '../../tools/tool_import_rdf/server/index.ts';
 import {
 	executeRdfImport,
@@ -90,6 +92,30 @@ import {
 import { DB_READY } from '../helpers/db_ready.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 import { cleanScratchRecord, cleanScratchTipo } from '../helpers/test_data.ts';
+
+/**
+ * The tool's door transport is NOT a parameter (OUTBOUND_SPEC §3): a gate fakes a
+ * site only inside `withImportRdfSeamForTests`. These wrappers keep the call
+ * shapes below — `(…, deps, deadlineMs?)` — by opening the seam around each call.
+ */
+function loadRdf(uri: string, map: RdfMapEntry[], deps: HarvestDeps = {}, deadlineMs?: number) {
+	return withImportRdfSeamForTests({ harvest: deps }, () => loadRdfUnseamed(uri, map, deadlineMs));
+}
+function loadRdfBatch(
+	values: readonly string[],
+	map: RdfMapEntry[],
+	deps: HarvestDeps = {},
+	deadlineMs?: number,
+) {
+	return withImportRdfSeamForTests({ harvest: deps }, () =>
+		loadRdfBatchUnseamed(values, map, deadlineMs),
+	);
+}
+function importRdfBatch(call: RdfImportCall, deps: HarvestDeps = {}, deadlineMs?: number) {
+	return withImportRdfSeamForTests({ harvest: deps }, () =>
+		importRdfBatchUnseamed(call, deadlineMs),
+	);
+}
 
 /**
  * A wire body without its `debug` block — what a production install sends. The
