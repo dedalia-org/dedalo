@@ -10,7 +10,7 @@
  * external_cache_native). No DB writes.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import { resetBreakerForOrigin } from '../../src/external/breaker.ts';
 import {
@@ -122,6 +122,66 @@ describe('RCX-076: the row cache holds a budget, not every id ever asked', () =>
 		stub.calls.length = 0;
 		await resolveIds(['100000001'], stub.impl);
 		expect(stub.calls).toEqual([]);
+	});
+});
+
+describe('RCX-076: the hard age through fetchExternalRows (the production read path, its own clock)', () => {
+	/** What `id` resolves to at `clock`: where it came from (its fetchedAt) and its status. */
+	async function viewAt(id: string, clock: number, impl: ExternalFetchImpl) {
+		const now = spyOn(Date, 'now').mockImplementation(() => clock);
+		try {
+			const views = await fetchExternalRows(
+				[{ sectionTipo: SECTION, remoteId: id, remoteFields: ['id', 'title'] }],
+				{ deps: deps(impl), dataLang: 'lg-eng' },
+			);
+			await drainInFlightExternalFetches();
+			const view = [...views.values()].find((one) => one.remoteId === id);
+			return { fetchedAt: view?.fetchedAt, status: view?.status };
+		} finally {
+			now.mockRestore();
+		}
+	}
+
+	test('soft TTL 0: a miss is fetched again past one minute, a row past one day — not served from memory for ever (red if the call site passes a frozen clock or an endless TTL)', async () => {
+		overrideExternalSettingsForTests({
+			enabled: true,
+			disabledServices: [],
+			allowedHosts: [HOST],
+			softTtlMs: 0,
+			retryAttempts: 0,
+			maxConcurrency: 1,
+			rowCacheBytes: BUDGET,
+		});
+		await clearOntologyDerivedCaches();
+		// the remote answers 404 for the two "missing" ids only while `missing` holds
+		const missing = new Set(['900000001', '900000002']);
+		const impl: ExternalFetchImpl = async (url) => {
+			const id = new URL(url).searchParams.get('id') ?? '';
+			if (missing.has(id)) return new Response('not found', { status: 404 });
+			return new Response(JSON.stringify({ records: [{ id, title: `t ${id}` }], status: 'OK' }), {
+				status: 200,
+			});
+		};
+		const T = 1_900_000_000_000;
+		for (const id of ['100000001', '100000002', '900000001', '900000002']) {
+			expect((await viewAt(id, T, impl)).fetchedAt).toBe(T);
+		}
+		missing.clear();
+		// a miss: under its floor it is still the memory's (served, refreshed behind)…
+		const missUnder = await viewAt('900000001', T + MISS_HARD_TTL_FLOOR_MS - 1_000, impl);
+		expect(missUnder).toEqual({ fetchedAt: T, status: 'not_found' });
+		// …past it, dropped at read: fetched in the request, and now a row
+		const missPast = T + MISS_HARD_TTL_FLOOR_MS + 1_000;
+		expect(await viewAt('900000002', missPast, impl)).toEqual({
+			fetchedAt: missPast,
+			status: 'ok',
+		});
+		// a row: under its day floor still the memory's…
+		const rowUnder = await viewAt('100000001', T + ROW_HARD_TTL_FLOOR_MS - 60_000, impl);
+		expect(rowUnder).toEqual({ fetchedAt: T, status: 'ok' });
+		// …past it, fetched in the request
+		const rowPast = T + ROW_HARD_TTL_FLOOR_MS + 60_000;
+		expect((await viewAt('100000002', rowPast, impl)).fetchedAt).toBe(rowPast);
 	});
 });
 

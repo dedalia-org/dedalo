@@ -25,3 +25,26 @@
   past the bound refused from its count in < 2 s, small mirror unchanged; zzbib grid: smallest
   passing bound with fill > without, bound between refuses the filled export only and names the
   record). Mutants red: grid check off, mirror check off, rows counted once.
+
+## Addendum 2026-12-06 (review fold of ac87be2f47..e63dcf43f5)
+
+- **Code:** the refusal is now its own code, `export.record_too_large` (category `limit`, 429, not
+  retryable, `details` `{limit, section_id}` — `section_id` absent only when the builder has no
+  record), label `error_export_record_too_large` in every catalog. It was `export.format_limit`
+  with `format: 'export_record'`, which rendered as a file format the user never picked and
+  claimed a format ceiling for an operator limit. Client: rendered by its label like any code
+  (no special-casing); a client keyed on `export.format_limit` for this case sees the new code.
+- **Mirror bound is the CELL's:** item 2 checked each inner record's piece set alone, so a cell
+  folding N related records grew to N × the bound. `join_atoms.ts MirrorTally` now carries ONE
+  running size per cell across fold's records loop and its recursion — every piece set and every
+  separator the fold will join is added before it is built — and the refusal names the export
+  record (`joinExportAtomsMirrored(…, record)`, threaded from `atoms.ts`).
+- **Row prediction counts separators:** item 1 counted value + 1 per atom; the join emits the
+  segments' records/fields separators (any length the ontology declares). Now
+  `join_atoms.ts joinedCharsBound` per cell: value + (levels + 1) × the longest separator the
+  atom's path can use — an upper bound, never an undercount.
+- **Gates:** `export_record_bound_native` 1/2/3 re-based to the code; 2 asserts ZERO
+  `String.prototype.split` calls on the refused path (was a timing check a post-build mutant
+  passed); 2b four inner records each under the bound, sum over → refused with `section_id`;
+  2c short atoms under a 50-char separator: bound ≥ joined length, exactly-at passes / one below
+  refuses. Mutants red: per-record tally, post-build mirror check, value + 1 row count.

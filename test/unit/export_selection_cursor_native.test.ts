@@ -825,7 +825,35 @@ else {
 			expect(await outcome(9_950)).toBe('admitted');
 		});
 
-		test('6d. RCX-073 lifetime: a request-path cursor past its lifetime is closed (next pull export.consumer_idle), however often it is pulled; the background lane has none', async () => {
+		test('6c2. RCX-073 race: two same-user request-path opens in ONE tick — exactly one is admitted, the other refused export.too_many_jobs (the share is taken in the slot step, before any await)', async () => {
+			const sqo = sanitizeClientSqo(structuredClone(SQO));
+			sqo.limit = null as unknown as number;
+			sqo.offset = 0;
+			const built = await buildSearchSql(sqo, { idsOnly: true });
+			// no await between the two opens: both admission checks run before either settles
+			const settled = await Promise.allSettled([
+				openSelectionCursor(built, { pageRows: 1, owner: 9_970 }),
+				openSelectionCursor(built, { pageRows: 1, owner: 9_970 }),
+			]);
+			try {
+				const admitted = settled.filter((one) => one.status === 'fulfilled');
+				const refused = settled.flatMap((one) =>
+					one.status === 'rejected' ? [String((one.reason as { code?: string }).code)] : [],
+				);
+				expect(admitted.length).toBe(1);
+				expect(refused).toEqual(['export.too_many_jobs']);
+			} finally {
+				for (const one of settled) if (one.status === 'fulfilled') await one.value.close();
+			}
+			expect(exportSelectionSlots()).toEqual({
+				slots: SLOTS,
+				inUse: 0,
+				waiting: 0,
+				requestOwners: 0,
+			});
+		});
+
+		test('6d. RCX-073 lifetime: a request-path cursor past its lifetime is closed (next pull export.deadline_exceeded {limit_s}, not retryable — never consumer_idle: it WAS read), however often it is pulled; the background lane has none', async () => {
 			const sqo = sanitizeClientSqo(structuredClone(SQO));
 			sqo.limit = null as unknown as number;
 			sqo.offset = 0;
@@ -836,9 +864,9 @@ else {
 				lifetimeMs: 300,
 			});
 			// pulled steadily: the idle window never expires, the lifetime does
-			let code = '';
-			const started = Date.now();
+			let refusal: unknown = null;
 			try {
+				const started = Date.now();
 				while (Date.now() - started < 3_000) {
 					const page = await cursor.pages.next();
 					if (page.done === true) break;
@@ -846,9 +874,15 @@ else {
 					await Bun.sleep(20);
 				}
 			} catch (error) {
-				code = String((error as { code?: string }).code);
+				refusal = error;
+			} finally {
+				await cursor.close();
 			}
-			expect(code).toBe('export.consumer_idle');
+			expect(refusal).toBeInstanceOf(DedaloError);
+			const error = refusal as InstanceType<typeof DedaloError>;
+			expect(error.code).toBe('export.deadline_exceeded');
+			expect(error.details).toEqual({ limit_s: 1 });
+			expect(error.spec.retryable).toBe(false);
 			expect(exportSelectionSlots()).toEqual({
 				slots: SLOTS,
 				inUse: 0,
@@ -861,9 +895,18 @@ else {
 				admission: 'queue',
 				lifetimeMs: 50,
 			});
-			await Bun.sleep(150);
-			expect((await queued.pages.next()).done).toBe(false);
-			await queued.close();
+			try {
+				await Bun.sleep(150);
+				expect((await queued.pages.next()).done).toBe(false);
+			} finally {
+				await queued.close();
+			}
+			expect(exportSelectionSlots()).toEqual({
+				slots: SLOTS,
+				inUse: 0,
+				waiting: 0,
+				requestOwners: 0,
+			});
 		});
 
 		test('6b. NO RESERVED SLOT (D4): background cursors may take EVERY slot; a request-path open is then refused (export.busy)', async () => {

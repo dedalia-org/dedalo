@@ -1319,9 +1319,15 @@ describe.if(DB_READY)('tool_import_rdf: the import (graph → ontology → recor
 		const statement =
 			'<rdf:Description rdf:about="https://s.test/x"><p:v>v</p:v></rdf:Description>';
 		const wide = `${RDF_OPEN}${statement.repeat(RDF_GRAPH_MAX_TRIPLES + 1)}</rdf:RDF>`;
-		for (const doc of [flat, wide]) {
-			const result = await run(runBase(caller, { [wIri('coinBig')]: doc }));
+		// each leg proves ITS bound (debug coordinates): with the reader bound off,
+		// the flat document would still be refused — by the graph's triple bound
+		for (const [doc, bound] of [
+			[flat, 'nodes'],
+			[wide, 'triples'],
+		] as const) {
+			const result = await withDebugErrors(() => run(runBase(caller, { [wIri('coinBig')]: doc })));
 			expect(result.errors.map((entry) => entry.error.code)).toEqual(['tool.rdf_graph_too_large']);
+			expect(result.errors[0]?.error.debug?.coordinates?.bound).toBe(bound);
 			expect(result.rdf).toHaveLength(0);
 		}
 		const readable = await run(runBase(caller, { [wIri('coinOk')]: coinDoc('coinOk', []) }));

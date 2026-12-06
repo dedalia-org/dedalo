@@ -198,6 +198,7 @@
 	"error_export_consumer_idle": "L'export a été arrêté : rien ne l'a lu pendant ${idle_s} secondes. Relancez-le",
 	"error_export_deadline_exceeded": "L'export a duré plus que les ${limit_s} secondes autorisées par ce serveur et a été arrêté. Exportez moins d'enregistrements ou de colonnes, ou demandez à votre administrateur d'augmenter la limite",
 	"error_export_format_limit": "L'export dépasse une limite du format ${format} (${limit}) : trop d'enregistrements, trop de colonnes ou une cellule avec trop de texte",
+	"error_export_record_too_large": "L'enregistrement ${section_id} est trop volumineux pour être exporté : sa sortie dépasserait les ${limit} caractères que ce serveur autorise pour un enregistrement. Exportez moins de colonnes, ou demandez à votre administrateur d'augmenter la limite",
 	"error_export_storage_low": "Le serveur manque d'espace de stockage pour les exports. Réessayez plus tard, ou prévenez votre administrateur",
 	"error_export_store_unavailable": "Le répertoire de stockage des exports n'est pas utilisable",
 	"error_export_too_many_jobs": "Vous avez déjà ${limit} exports en cours de construction. Attendez qu'un d'eux se termine, puis réessayez",

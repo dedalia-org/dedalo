@@ -8,9 +8,10 @@
  * piece of the term (pieces × chain). Both are products of stored data, so two
  * long values of one record multiplied into gigabytes before a byte reached
  * the spool. The bound is checked on the SIZE the output will have, computed
- * from the inputs, BEFORE it is built: `export.format_limit` (format
- * `export_record`, the limit) — refused, never truncated (a cut cell would
- * pass for the record's real value). The limit is the operator's
+ * from the inputs, BEFORE it is built: `export.record_too_large` {limit,
+ * section_id} — refused, never truncated (a cut cell would pass for the
+ * record's real value). The mirror's bound is the whole CELL's (join_atoms.ts
+ * MirrorTally), never one inner record's. The limit is the operator's
  * (DEDALO_EXPORT_RECORD_MAX_CHARS, 32 Mi characters by default).
  *
  * Gate: test/unit/export_record_bound_native.test.ts.
@@ -32,9 +33,9 @@ export function assertRecordOutputBound(
 	limit: number = config.ops.exportRecordMaxChars,
 ): void {
 	if (output.chars <= limit) return;
-	throw new DedaloError('export.format_limit', {
+	throw new DedaloError('export.record_too_large', {
 		message: `export: the ${output.what} of record ${String(output.record ?? '?')} would hold ${output.chars} characters, past DEDALO_EXPORT_RECORD_MAX_CHARS=${limit} — refused, nothing of it built`,
-		details: { format: 'export_record', limit },
+		details: output.record === undefined ? { limit } : { limit, section_id: output.record },
 		coordinates: {
 			value: output.chars,
 			...(output.record === undefined ? {} : { record: output.record }),

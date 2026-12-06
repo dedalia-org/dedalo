@@ -19,8 +19,14 @@
     `manifestHolds` uses it.
 - **Compatibility:** an install with more media files than the default ceiling must raise the
   key; otherwise unchanged.
-- **Not done (residue):** the copy plan (`media_copy.ts validatedManifest`) still holds the whole
-  bounded manifest; streaming the plan diff page by page is a separate redesign.
+- **Open (RCX-077 residue, owned by W11 — not closed by this entry):** the media COPY PLAN
+  (`media_copy.ts validatedManifest`) still holds the whole manifest in memory — bounded now by
+  `DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_ENTRIES` / `_MAX_CHARS`, but up to those bounds, not a
+  page. The structural fix is a STREAMING plan: diff the agent's manifest against the local tree
+  page by page (both sides walked in one sort order), issuing copies as the diff yields them,
+  so memory is one page whatever the tree size. A redesign of the plan, not a bound; it stays
+  open until that lands with its own entry. The probe's `hostMediaManifestHolds` call site
+  (`probe.ts manifestHolds`) has no unit gate of its own (covered only through the walk legs).
 - **Gates:** `test/unit/publication_host_media_manifest_native.test.ts` (empty pages + fresh
   cursors refused at maxPages+1 fetches; full pages refused past maxEntries; irregular counted as
   entries; long paths and long irregular refused past maxChars; exactly-at-bounds read whole;

@@ -168,8 +168,8 @@ export const EXPORT_CURSOR_IDLE_MS = 15 * 60 * 1000;
  *    opens cannot both pass) — refused `export.too_many_jobs`;
  *  - an absolute lifetime ({@link EXPORT_REQUEST_CURSOR_MAX_MS}) separate from
  *    the idle window: past it the cursor closes and the next pull throws
- *    `export.consumer_idle` (a selection that needs longer is the background
- *    export's — the lane with no deadline).
+ *    `export.deadline_exceeded` {limit_s} (a selection that needs longer is the
+ *    background export's — the lane with no deadline).
  */
 export const EXPORT_REQUEST_SLOTS_PER_USER = 1;
 /** The request-path cursor's absolute lifetime (see EXPORT_REQUEST_SLOTS_PER_USER). */
@@ -392,9 +392,11 @@ function positiveOr(value: number | undefined, fallback: number): number {
 }
 
 function outlivedError(lifetimeMs: number): DedaloError {
-	return new DedaloError('export.consumer_idle', {
+	// the deadline, never consumer_idle: the consumer kept reading, and the same
+	// selection meets the same lifetime again (retryable false)
+	return new DedaloError('export.deadline_exceeded', {
 		message: `export selection cursor: the request-path export ran past its ${lifetimeMs} ms lifetime — closed; run a selection this large as a background export`,
-		details: { idle_s: Math.ceil(lifetimeMs / 1000) },
+		details: { limit_s: Math.ceil(lifetimeMs / 1000) },
 	});
 }
 

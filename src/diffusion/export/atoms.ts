@@ -75,9 +75,9 @@ import {
 import { resolveInverseEntries } from '../../core/components/component_inverse/emit.ts';
 import { getFlatValueFamily, storesRelationLocators } from '../../core/components/registry.ts';
 import { isMediaModel } from '../../core/concepts/media.ts';
-import { DedaloError } from '../../core/errors/dedalo_error.ts';
 import { canonicalizeStoredSectionId, isSectionId } from '../../core/concepts/section_id.ts';
 import { dataframeEntryMatches } from '../../core/concepts/subdatum.ts';
+import { DedaloError } from '../../core/errors/dedalo_error.ts';
 import { getColumnNameByModel, getModelByTipo, getNode } from '../../core/ontology/resolver.ts';
 import {
 	configChildrenArePerLocator,
@@ -762,7 +762,7 @@ async function resolveValueCellInScope(
 	// The declared leaf relation's fan-out level sits right after the declared
 	// chain: its parents segment is at index path.length.
 	const folded = withParents
-		? joinExportAtomsMirrored(termAtoms, atoms.filter(isParentsAtom), path.length)
+		? joinExportAtomsMirrored(termAtoms, atoms.filter(isParentsAtom), path.length, sectionId)
 		: { text: joinExportAtoms(termAtoms), mirror: '', hasChain: false };
 	const flat = folded.text === '' ? null : folded.text;
 	return {

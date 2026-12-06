@@ -198,6 +198,7 @@
 	"error_export_consumer_idle": "L'exportació s'ha aturat: res no l'ha llegida durant ${idle_s} segons. Torneu-la a iniciar",
 	"error_export_deadline_exceeded": "L'exportació ha durat més dels ${limit_s} segons que permet aquest servidor i s'ha aturat. Exporteu menys registres o columnes, o demaneu al vostre administrador que augmenti el límit",
 	"error_export_format_limit": "L'exportació supera un límit del format ${format} (${limit}): massa registres, massa columnes o una cel·la amb massa text",
+	"error_export_record_too_large": "El registre ${section_id} és massa gran per exportar-lo: la seva sortida superaria els ${limit} caràcters que aquest servidor permet per a un registre. Exporteu menys columnes, o demaneu al vostre administrador que augmenti el límit",
 	"error_export_storage_low": "El servidor té poc espai d'emmagatzematge per a exportacions. Torneu-ho a provar més tard, o aviseu el vostre administrador",
 	"error_export_store_unavailable": "El directori d'emmagatzematge d'exportacions no es pot fer servir",
 	"error_export_too_many_jobs": "Ja teniu ${limit} exportacions en curs. Espereu que n'acabi una i torneu-ho a provar",

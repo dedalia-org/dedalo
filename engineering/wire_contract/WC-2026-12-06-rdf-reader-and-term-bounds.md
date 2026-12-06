@@ -15,7 +15,8 @@
      (200 000), element nesting ≤ `XML_MAX_DEPTH` (256) — and throws `tool.rdf_graph_too_large`
      (`coordinates.bound` `nodes` | `depth`, new log-only values) before the tree exists.
      `parseRdfGraph` passes bounds scaled ABOVE its own (`max(256, maxDepth+2)`,
-     `max(200 000, 4 × maxTriples)`), so a document the graph accepts is never cut by the reader.
+     `max(200 000, 4 × maxTriples)`) — sized for statement-dense documents; nodes that make no
+     triple still count (see the addendum: the reader may refuse what the graph would accept).
   2. `prepareUri` runs the bounded graph parse FIRST; `result.rdf` gets the subjects only when it
      succeeded. A refused IRI = one `errors[]` entry and nothing in `rdf`.
   3. `matchTerm` (run and executor alike) refuses a term naming more than
@@ -33,3 +34,19 @@
   subjects. RCX-234: 128 identifiers searched + found, 130 refused even with a holder, own
   identifier held still refused). Mutants red: node bound off, depth bound off, push before graph,
   over-claim check off.
+
+## Addendum 2026-12-06 (review fold of dc98f3b3ac)
+
+- **Claim corrected (item 1):** the entry said "a document the graph accepts is never cut by the
+  reader". False: an XML literal's body (`rdf:parseType="Literal"`), empty node elements and
+  content after the top element are reader nodes but no triples, so such a document can be refused
+  with bound `nodes` although the graph alone would accept it. That refusal is DELIBERATE (fail
+  closed, `caller` 400) and now gated, not promised away; the `rdf_xml.ts` header says the same and
+  names `RDF_GRAPH_MAX_TRIPLES` / `RDF_GRAPH_MAX_DEPTH` instead of copying their values.
+- **Gates:** `rdf_graph.test.ts` 'bounds and hostile input' — a one-triple literal of
+  `XML_MAX_NODES + 1` elements is refused `nodes` (the accepted refusal, pinned); the scaled reader
+  bounds: `{maxDepth: XML_MAX_DEPTH + 20}` parses a document nested past `XML_MAX_DEPTH`,
+  `{maxTriples: XML_MAX_NODES}` parses a document of more than `XML_MAX_NODES` nodes (red when
+  `parseRdfGraph` stops passing scaled bounds). `tool_import_rdf.test.ts` RCX-081 leg asserts WHICH
+  bound fired (debug coordinates: `nodes` for the flat document, `triples` for the wide one) —
+  red with the reader bound off.

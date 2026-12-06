@@ -198,6 +198,7 @@
 	"error_export_consumer_idle": "导出已停止：${idle_s} 秒内无任何读取。请重新开始",
 	"error_export_deadline_exceeded": "导出运行时间超过此服务器允许的 ${limit_s} 秒，已被停止。请导出更少的记录或列，或请管理员提高限制",
 	"error_export_format_limit": "导出超出了 ${format} 格式的限制（${limit}）：记录过多、列过多，或某个单元格文本过多",
+	"error_export_record_too_large": "记录 ${section_id} 过大，无法导出：其输出将超过此服务器为单条记录允许的 ${limit} 个字符。请导出更少的列，或请管理员提高限制",
 	"error_export_storage_low": "服务器用于导出的存储空间不足。请稍后重试，或告知您的管理员",
 	"error_export_store_unavailable": "导出存储目录不可用",
 	"error_export_too_many_jobs": "您已有 ${limit} 个导出正在生成。请等待其中一个完成后重试",

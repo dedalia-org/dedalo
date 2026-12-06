@@ -198,6 +198,7 @@
 	"error_export_consumer_idle": "L'esportazione è stata interrotta: nessuno l'ha letta per ${idle_s} secondi. Avviala di nuovo",
 	"error_export_deadline_exceeded": "L'esportazione è durata più dei ${limit_s} secondi consentiti da questo server ed è stata interrotta. Esporta meno record o colonne, o chiedi al tuo amministratore di aumentare il limite",
 	"error_export_format_limit": "L'esportazione supera un limite del formato ${format} (${limit}): troppi record, troppe colonne o una cella con troppo testo",
+	"error_export_record_too_large": "Il record ${section_id} è troppo grande per essere esportato: il suo output supererebbe i ${limit} caratteri che questo server consente per un record. Esporta meno colonne, o chiedi al tuo amministratore di aumentare il limite",
 	"error_export_storage_low": "Il server ha poco spazio di archiviazione per le esportazioni. Riprova più tardi, o avvisa il tuo amministratore",
 	"error_export_store_unavailable": "La directory di archiviazione delle esportazioni non è utilizzabile",
 	"error_export_too_many_jobs": "Hai già ${limit} esportazioni in fase di creazione. Attendi che una finisca, poi riprova",

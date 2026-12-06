@@ -796,7 +796,9 @@ export const ERROR_REGISTRY = {
 	// operator limit, not the user's stop) and was aborted; the partial spool is
 	// deleted. `limit`: the same selection will hit it again — export fewer
 	// records or columns, or the operator raises the limit. `limit_s` = the
-	// deadline in seconds. Throw site: tools/tool_export/server/export_job.ts.
+	// deadline in seconds. Throw sites: tools/tool_export/server/export_job.ts;
+	// diffusion/export/selection_cursor.ts (the request-path cursor's absolute
+	// lifetime, EXPORT_REQUEST_CURSOR_MAX_MS — the same meaning on that lane).
 	'export.deadline_exceeded': {
 		category: 'limit',
 		status: 429,
@@ -819,6 +821,23 @@ export const ERROR_REGISTRY = {
 		disclosure: 'operator',
 		retryable: false,
 		details_keys: ['format', 'limit'],
+	},
+	// ONE record's export output past the operator's per-record character bound
+	// (DEDALO_EXPORT_RECORD_MAX_CHARS, diffusion/export/record_bound.ts): the
+	// grid_value rows a record fills, or the value cell's parents mirror —
+	// sizes computed from the inputs and refused BEFORE they are built, never
+	// cut (RCX-074/075). Not export.format_limit: no file format has this
+	// ceiling, the operator set it. `limit` = the bound, `section_id` = the
+	// record (absent when the builder has none). The same record meets it again.
+	'export.record_too_large': {
+		category: 'limit',
+		status: 429,
+		label_key: 'error_export_record_too_large',
+		message: 'One record is too large to export within the limit this server allows',
+		severity: 'warn',
+		disclosure: 'operator',
+		retryable: false,
+		details_keys: ['limit', 'section_id'],
 	},
 	// The export exists but has not ended (still running, or it failed / was
 	// interrupted before its 'end' line): a file can only be built from a whole

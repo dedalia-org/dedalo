@@ -161,10 +161,14 @@ function skippedMarkupEnd(text: string, i: number): number {
  * from REMOTE documents (tool_import_rdf dereferences any public IRI, 20 MiB a
  * hop): 20 MiB of `<a/>` was 5.2M nodes, ~1 GB per parse, before any graph bound
  * ran. The reader now counts what it builds and stops — `tool.rdf_graph_too_large`,
- * bound `nodes` | `depth` — before the tree exists. The defaults sit above the
- * graph's own bounds (rdf_graph.ts RDF_GRAPH_MAX_TRIPLES 50 000 statements,
- * RDF_GRAPH_MAX_DEPTH 64), so a document the graph accepts is never cut here:
- * a statement is at most one element and one text run (+ its subject's element).
+ * bound `nodes` | `depth` — before the tree exists. The reader's bound is its
+ * OWN, independent of the graph's: the defaults sit above what a statement-dense
+ * document under rdf_graph.ts RDF_GRAPH_MAX_TRIPLES / RDF_GRAPH_MAX_DEPTH needs
+ * (parseRdfGraph scales them with its options), but nodes that make no triple —
+ * an XML literal's body (rdf:parseType="Literal"), empty node elements, content
+ * after the top element — count here too, so such a document may be refused by
+ * the reader although the graph alone would accept it. That refusal is
+ * deliberate (fail closed; gate: rdf_graph.test.ts 'bounds and hostile input').
  */
 export const XML_MAX_NODES = 200_000;
 /** Deepest element nesting the reader builds (the walkers over the tree recurse). */

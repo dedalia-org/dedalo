@@ -198,6 +198,7 @@
 	"error_export_consumer_idle": "The export was stopped: nothing read it for ${idle_s} seconds. Start it again",
 	"error_export_deadline_exceeded": "The export ran longer than the ${limit_s} seconds this server allows, and was stopped. Export fewer records or columns, or ask your administrator to raise the limit",
 	"error_export_format_limit": "The export exceeds a limit of the ${format} format (${limit}): too many records, too many columns, or a cell with too much text",
+	"error_export_record_too_large": "Record ${section_id} is too large to export: its output would exceed the ${limit} characters this server allows for one record. Export fewer columns, or ask your administrator to raise the limit",
 	"error_export_storage_low": "The server is short of storage space for exports. Try again later, or tell your administrator",
 	"error_export_store_unavailable": "The export storage directory is not usable",
 	"error_export_too_many_jobs": "You already have ${limit} exports being built. Wait until one finishes, then try again",

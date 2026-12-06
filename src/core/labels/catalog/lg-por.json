@@ -198,6 +198,7 @@
 	"error_export_consumer_idle": "A exportação foi parada: nada a leu durante ${idle_s} segundos. Inicie-a novamente",
 	"error_export_deadline_exceeded": "A exportação durou mais do que os ${limit_s} segundos que este servidor permite e foi parada. Exporte menos registos ou colunas, ou peça ao seu administrador para aumentar o limite",
 	"error_export_format_limit": "A exportação excede um limite do formato ${format} (${limit}): demasiados registos, demasiadas colunas ou uma célula com demasiado texto",
+	"error_export_record_too_large": "O registo ${section_id} é demasiado grande para ser exportado: a sua saída excederia os ${limit} caracteres que este servidor permite para um registo. Exporte menos colunas, ou peça ao seu administrador que aumente o limite",
 	"error_export_storage_low": "O servidor tem pouco espaço de armazenamento para exportações. Tente novamente mais tarde, ou avise o seu administrador",
 	"error_export_store_unavailable": "O diretório de armazenamento de exportações não é utilizável",
 	"error_export_too_many_jobs": "Já tem ${limit} exportações a ser construídas. Aguarde até uma terminar e tente novamente",

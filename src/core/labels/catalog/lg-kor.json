@@ -198,6 +198,7 @@
 	"error_export_consumer_idle": "내보내기가 중지되었습니다: ${idle_s}초 동안 아무것도 읽지 않았습니다. 다시 시작하세요",
 	"error_export_deadline_exceeded": "내보내기가 이 서버가 허용하는 ${limit_s}초보다 오래 실행되어 중지되었습니다. 더 적은 레코드나 열을 내보내거나 관리자에게 한도를 높여 달라고 요청하세요",
 	"error_export_format_limit": "내보내기가 ${format} 형식의 한도(${limit})를 초과합니다: 레코드가 너무 많거나, 열이 너무 많거나, 셀에 텍스트가 너무 많습니다",
+	"error_export_record_too_large": "레코드 ${section_id}은(는) 너무 커서 내보낼 수 없습니다: 출력이 이 서버가 레코드 하나에 허용하는 ${limit}자를 넘게 됩니다. 더 적은 열을 내보내거나 관리자에게 한도를 높여 달라고 요청하세요",
 	"error_export_storage_low": "서버의 내보내기용 저장 공간이 부족합니다. 나중에 다시 시도하거나 관리자에게 알리세요",
 	"error_export_store_unavailable": "내보내기 저장 디렉터리를 사용할 수 없습니다",
 	"error_export_too_many_jobs": "이미 ${limit}개의 내보내기를 만들고 있습니다. 하나가 끝날 때까지 기다린 후 다시 시도하세요",

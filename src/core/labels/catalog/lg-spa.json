@@ -198,6 +198,7 @@
 	"error_export_consumer_idle": "La exportación se detuvo: nada la leyó durante ${idle_s} segundos. Iníciela de nuevo",
 	"error_export_deadline_exceeded": "La exportación duró más de los ${limit_s} segundos que permite este servidor y se detuvo. Exporte menos registros o columnas, o pida a su administrador que aumente el límite",
 	"error_export_format_limit": "La exportación supera un límite del formato ${format} (${limit}): demasiados registros, demasiadas columnas o una celda con demasiado texto",
+	"error_export_record_too_large": "El registro ${section_id} es demasiado grande para exportarlo: su salida superaría los ${limit} caracteres que este servidor permite para un registro. Exporte menos columnas, o pida a su administrador que aumente el límite",
 	"error_export_storage_low": "El servidor tiene poco espacio de almacenamiento para exportaciones. Inténtelo de nuevo más tarde, o avise a su administrador",
 	"error_export_store_unavailable": "El directorio de almacenamiento de exportaciones no se puede usar",
 	"error_export_too_many_jobs": "Ya tiene ${limit} exportaciones en curso. Espere a que termine una e inténtelo de nuevo",

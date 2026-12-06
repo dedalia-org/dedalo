@@ -198,6 +198,7 @@
 	"error_export_consumer_idle": "Der Export wurde angehalten: ${idle_s} Sekunden lang hat ihn niemand gelesen. Starten Sie ihn erneut",
 	"error_export_deadline_exceeded": "Der Export lief länger als die ${limit_s} Sekunden, die dieser Server erlaubt, und wurde angehalten. Exportieren Sie weniger Einträge oder Spalten oder bitten Sie Ihren Administrator, das Limit zu erhöhen",
 	"error_export_format_limit": "Der Export überschreitet ein Limit des Formats ${format} (${limit}): zu viele Einträge, zu viele Spalten oder eine Zelle mit zu viel Text",
+	"error_export_record_too_large": "Eintrag ${section_id} ist zu groß für den Export: seine Ausgabe würde die ${limit} Zeichen überschreiten, die dieser Server für einen Eintrag erlaubt. Exportieren Sie weniger Spalten oder bitten Sie Ihren Administrator, das Limit zu erhöhen",
 	"error_export_storage_low": "Der Server hat zu wenig Speicherplatz für Exporte. Versuchen Sie es später erneut oder informieren Sie Ihren Administrator",
 	"error_export_store_unavailable": "Das Speicherverzeichnis für Exporte ist nicht verwendbar",
 	"error_export_too_many_jobs": "Es werden bereits ${limit} Exporte für Sie erstellt. Warten Sie, bis einer fertig ist, und versuchen Sie es dann erneut",

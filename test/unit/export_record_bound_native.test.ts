@@ -6,14 +6,19 @@
  * grid_value + fill_the_gaps copies record-level values onto every row of the
  * record (rows × text), the WC-049 parents mirror repeats the ancestor chain
  * once per piece of the term (pieces × chain). Both sizes are now computed from
- * the inputs and refused (`export.format_limit`, format `export_record`) BEFORE
+ * the inputs and refused (`export.record_too_large` {limit, section_id}) BEFORE
  * the output is built.
  *
  * Legs:
  *  1. the bound itself: exactly the limit passes, one more is refused (record
  *     id + limit stated), the default is the config key;
- *  2. RCX-075: a mirror past the bound is refused from its piece count — no
- *     43M-char string is built (timed) — and a small mirror is unchanged;
+ *  2. RCX-075: a mirror past the bound is refused from its piece count — the
+ *     mirror is never split/built (String.prototype.split spied: zero calls on
+ *     the refused path) — and a small mirror is unchanged;
+ *  2b. the bound is the CELL's: several inner records, each under it, whose
+ *     mirrors sum past it, are refused naming the export record;
+ *  2c. the grid's row prediction never undercounts a join: short atoms under
+ *     a long ontology separator are sized with their separators;
  *  3. RCX-074 through the real grid (the zzbib chain, record 960001, 4 rows):
  *     the smallest passing bound is LARGER with fill_the_gaps (the filled
  *     copies are counted), a bound between the two refuses the filled export
@@ -25,8 +30,14 @@ import { config } from '../../src/config/config.ts';
 import { isDedaloError } from '../../src/core/errors/index.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { dropSituation, ensureSituation } from '../../src/core/test_data/situations/situation.ts';
+import type { ExportSegment, GridAtom } from '../../src/diffusion/export/atoms.ts';
 import { openExportGrid } from '../../src/diffusion/export/grid.ts';
-import { mirrorPieces } from '../../src/diffusion/export/join_atoms.ts';
+import {
+	joinExportAtoms,
+	joinExportAtomsMirrored,
+	joinedCharsBound,
+	mirrorPieces,
+} from '../../src/diffusion/export/join_atoms.ts';
 import { assertRecordOutputBound } from '../../src/diffusion/export/record_bound.ts';
 import {
 	ZZBIB_AUTHORSHIP,
@@ -59,8 +70,8 @@ describe('1. the bound', () => {
 		expect(
 			refusalOf(() => assertRecordOutputBound({ what: 'record rows', chars: 101, record: 7 }, 100)),
 		).toEqual({
-			code: 'export.format_limit',
-			details: { format: 'export_record', limit: 100 },
+			code: 'export.record_too_large',
+			details: { limit: 100, section_id: 7 },
 			coordinates: { value: 101, record: 7 },
 		});
 		const limit = config.ops.exportRecordMaxChars;
@@ -70,7 +81,7 @@ describe('1. the bound', () => {
 		).toBeNull();
 		expect(
 			refusalOf(() => assertRecordOutputBound({ what: 'parents mirror', chars: limit + 1 }))?.code,
-		).toBe('export.format_limit');
+		).toBe('export.record_too_large');
 	});
 });
 
@@ -80,20 +91,135 @@ describe('2. RCX-075: the parents mirror is sized before it is built', () => {
 		const chain = 'c'.repeat(40);
 		const pieces = Math.ceil(config.ops.exportRecordMaxChars / 40) + 1;
 		const text = Array.from({ length: pieces }, () => 'a').join(glue);
-		const started = performance.now();
-		const refused = refusalOf(() => mirrorPieces(text, glue, chain));
-		const elapsed = performance.now() - started;
-		expect(refused?.code).toBe('export.format_limit');
-		expect(refused?.details).toEqual({
-			format: 'export_record',
-			limit: config.ops.exportRecordMaxChars,
-		});
+		// counted, not built: the mirror is built by splitting the text — a
+		// refusal must come before any split (a post-build check would split)
+		const split = String.prototype.split;
+		let splits = 0;
+		String.prototype.split = function (this: string, ...args: Parameters<typeof split>) {
+			splits++;
+			return split.apply(this, args);
+		} as typeof split;
+		let refused: Record<string, unknown> | null;
+		try {
+			refused = refusalOf(() => mirrorPieces(text, glue, chain));
+		} finally {
+			String.prototype.split = split;
+		}
+		expect(splits).toBe(0);
+		expect(refused?.code).toBe('export.record_too_large');
+		expect(refused?.details).toEqual({ limit: config.ops.exportRecordMaxChars });
 		expect(refused?.coordinates).toEqual({ value: pieces * 40 + (pieces - 1) * glue.length });
-		// counted, not built: the refused output would be > 32 Mi chars
-		expect(elapsed).toBeLessThan(2_000);
 		// control: the mirror of a small term is one chain per piece
 		expect(mirrorPieces('x | y | z', glue, 'A > B')).toBe('A > B | A > B | A > B');
 		expect(mirrorPieces('xyz', '', 'A > B')).toBe('A > B');
+	});
+});
+
+/** A value cell: `records` inner records of `term` under a ' | ' portal, each
+ * with its own parents `chain` (the WC-049 mirror depth = 1). */
+function mirroredRecords(records: number, term: string, chain: string, glue = ' | ') {
+	const portal = {
+		section_tipo: 'test3',
+		component_tipo: 'test80',
+		model: 'component_portal',
+		item_index: null,
+		section_id: 1,
+		records_separator: glue,
+	} as ExportSegment;
+	const leaf = (index: number, subId?: string) =>
+		({
+			section_tipo: 'test2',
+			component_tipo: 'test52',
+			model: 'component_input_text',
+			item_index: index,
+			section_id: index + 1,
+			...(subId === undefined ? {} : { sub_id: subId }),
+		}) as ExportSegment;
+	const atom = (value: string, segments: ExportSegment[]): GridAtom => ({
+		value,
+		cellType: 'text',
+		model: 'component_input_text',
+		segments,
+	});
+	const indexes = Array.from({ length: records }, (_, index) => index);
+	return joinExportAtomsMirrored(
+		indexes.map((index) => atom(term, [portal, leaf(index)])),
+		indexes.map((index) => atom(chain, [portal, leaf(index, 'parents')])),
+		1,
+		4242,
+	);
+}
+
+describe('2b. RCX-075: the mirror bound is the whole CELL, never one inner record', () => {
+	test('records each under the bound whose mirrors SUM past it are refused, naming the export record', () => {
+		const limit = config.ops.exportRecordMaxChars;
+		// one record's mirror: 8 pieces × chain ≈ limit / 3 — under the bound alone
+		const chain = 'c'.repeat(Math.floor(limit / 24));
+		const term = Array.from({ length: 8 }, () => 'a').join(' | ');
+		const one = 8 * chain.length + 7 * 3;
+		expect(one).toBeLessThan(limit);
+		expect(refusalOf(() => mirroredRecords(1, term, chain))).toBeNull();
+		// four of them: each passes alone, the cell is 4 × one > the bound
+		expect(4 * one).toBeGreaterThan(limit);
+		const refused = refusalOf(() => mirroredRecords(4, term, chain));
+		expect(refused?.code).toBe('export.record_too_large');
+		expect(refused?.details).toEqual({ limit, section_id: 4242 });
+		// control: the cell's mirror is every record's, joined on the record glue
+		const small = mirroredRecords(3, 'x | y', 'A > B');
+		expect(small.text).toBe('x | y | x | y | x | y');
+		expect(small.mirror).toBe('A > B | A > B | A > B | A > B | A > B | A > B');
+	});
+});
+
+describe('2c. RCX-074: the row prediction counts every separator the join emits', () => {
+	const segment = (index: number | null, separator: string): ExportSegment =>
+		({
+			section_tipo: 'test3',
+			component_tipo: 'test80',
+			model: 'component_portal',
+			item_index: index,
+			section_id: 1,
+			records_separator: separator,
+			fields_separator: separator,
+		}) as ExportSegment;
+	const atomsOf = (count: number, separator: string): GridAtom[] =>
+		Array.from({ length: count }, (_, index) => ({
+			value: 'v',
+			cellType: 'text',
+			model: 'component_input_text',
+			segments: [segment(index, separator), segment(0, separator)],
+		}));
+
+	test('short atoms under a long separator: the bound is never below the joined length', () => {
+		for (const separator of ['', ' | ', '-'.repeat(50)]) {
+			for (const count of [1, 2, 7, 40]) {
+				const atoms = atomsOf(count, separator);
+				const joined = joinExportAtoms(atoms).length;
+				expect(joinedCharsBound(atoms)).toBeGreaterThanOrEqual(joined);
+			}
+		}
+		// the case is real: a 50-char separator joins 40 one-char atoms into far
+		// more than value + 1 per atom (the old prediction)
+		const long = atomsOf(40, '-'.repeat(50));
+		expect(joinExportAtoms(long).length).toBeGreaterThan(40 * 2);
+	});
+
+	test('exactly at the predicted bound passes; one below it refuses (the prediction is what is checked)', () => {
+		const atoms = atomsOf(40, '-'.repeat(50));
+		const predicted = joinedCharsBound(atoms);
+		expect(
+			refusalOf(() =>
+				assertRecordOutputBound({ what: 'record rows', chars: predicted, record: 1 }, predicted),
+			),
+		).toBeNull();
+		expect(
+			refusalOf(() =>
+				assertRecordOutputBound(
+					{ what: 'record rows', chars: predicted, record: 1 },
+					predicted - 1,
+				),
+			)?.code,
+		).toBe('export.record_too_large');
 	});
 });
 
@@ -172,7 +298,7 @@ describe('3. RCX-074: grid_value rows are sized before they are built', () => {
 		expect(fill).toBeGreaterThan(nofill);
 		expect(await exportWith(false, fill - 1)).toBe('ok:4');
 		expect(await exportWith(true, fill - 1)).toBe(
-			`export.format_limit:${JSON.stringify(String(ZZBIB_MAIN_ID))}`,
+			`export.record_too_large:${JSON.stringify(String(ZZBIB_MAIN_ID))}`,
 		);
 		expect(await exportWith(true, fill)).toBe('ok:4');
 	}, 120_000);

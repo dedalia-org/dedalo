@@ -8,7 +8,12 @@
 import { describe, expect, test } from 'bun:test';
 import { isDedaloError } from '../../src/core/errors/index.ts';
 import { parseRdfGraph, RDF_NS } from '../../src/core/tools/rdf_graph.ts';
-import { parseRdfXml, parseXml } from '../../src/core/tools/rdf_xml.ts';
+import {
+	parseRdfXml,
+	parseXml,
+	XML_MAX_DEPTH,
+	XML_MAX_NODES,
+} from '../../src/core/tools/rdf_xml.ts';
 
 const TYPE_IRI = 'http://numismatics.org/ocre/id/ric.1(2).aug.1A';
 const OCRE = await Bun.file(new URL('../fixtures/rdf/ocre_type.rdf', import.meta.url)).text();
@@ -335,6 +340,51 @@ describe('rdf_graph — syntax forms', () => {
 });
 
 describe('rdf_graph — bounds and hostile input', () => {
+	/** The bound a refusal names (null when it parsed). */
+	const boundOf = (run: () => unknown): unknown => {
+		const error = thrownBy(run);
+		if (error === null) return null;
+		if (!isDedaloError(error)) throw error;
+		return { code: error.code, bound: error.coordinates?.bound };
+	};
+
+	test('RCX-081: nodes that make NO triple count at the reader — a one-triple XML literal past XML_MAX_NODES is refused (nodes), a deliberate refusal', () => {
+		const literal = (children: number) =>
+			rdf(
+				`<rdf:Description rdf:about="http://x/s"><ex:p rdf:parseType="Literal">${'<b/>'.repeat(children)}</ex:p></rdf:Description>`,
+			);
+		expect(boundOf(() => parseRdfGraph(literal(XML_MAX_NODES + 1)))).toEqual({
+			code: 'tool.rdf_graph_too_large',
+			bound: 'nodes',
+		});
+		// control: the same literal under the reader's bound is one triple
+		expect(parseRdfGraph(literal(1000)).triples).toHaveLength(1);
+	});
+
+	test('RCX-081: parseRdfGraph scales the reader bounds with its own — a deeper maxDepth / larger maxTriples is not cut by the reader', () => {
+		// nesting past the reader's default depth, inside a raised graph depth
+		let body = '<ex:leaf>x</ex:leaf>';
+		const levels = Math.ceil(XML_MAX_DEPTH / 2) + 2;
+		for (let i = 0; i < levels; i += 1) body = `<ex:p><ex:N>${body}</ex:N></ex:p>`;
+		const deep = rdf(`<ex:N rdf:about="http://x/root">${body}</ex:N>`);
+		expect(boundOf(() => parseXml(deep))).toEqual({
+			code: 'tool.rdf_graph_too_large',
+			bound: 'depth',
+		});
+		expect(parseRdfGraph(deep, { maxDepth: 2 * levels + 20 }).triples.length).toBeGreaterThan(
+			levels,
+		);
+		// more reader nodes than XML_MAX_NODES, fewer statements than a raised maxTriples
+		const statement = '<rdf:Description rdf:about="http://x/s"><ex:v>v</ex:v></rdf:Description>';
+		const statements = Math.ceil(XML_MAX_NODES / 3) + 1;
+		const wide = rdf(statement.repeat(statements));
+		expect(boundOf(() => parseXml(wide))).toEqual({
+			code: 'tool.rdf_graph_too_large',
+			bound: 'nodes',
+		});
+		expect(parseRdfGraph(wide, { maxTriples: XML_MAX_NODES }).triples).toHaveLength(statements);
+	});
+
 	test('nesting past maxDepth throws tool.rdf_graph_too_large', () => {
 		let body = '<ex:leaf>x</ex:leaf>';
 		for (let i = 0; i < 20; i += 1) body = `<ex:p><ex:N>${body}</ex:N></ex:p>`;

@@ -69,6 +69,29 @@ function groupBy<K>(atoms: readonly GridAtom[], key: (atom: GridAtom) => K): Map
 	return groups;
 }
 
+/**
+ * The running size of ONE cell's parents mirror (RCX-075): every piece set and
+ * every separator the fold will join is added BEFORE it is built, and the bound
+ * is checked on the cell's total — never per inner record, whose sum could be
+ * N × the limit. `record` names the export record in a refusal.
+ */
+export interface MirrorTally {
+	chars: number;
+	readonly record?: number | string;
+}
+
+/** Add `chars` the cell's mirror is about to grow by; refuse past the bound. */
+function tallyMirror(tally: MirrorTally, chars: number): void {
+	tally.chars += chars;
+	assertRecordOutputBound({ what: 'parents mirror', chars: tally.chars, record: tally.record });
+}
+
+/** `parts` joined on `glue` — its separators tallied before the join. */
+function joinTallied(parts: readonly string[], glue: string, tally: MirrorTally): string {
+	if (parts.length > 1) tallyMirror(tally, (parts.length - 1) * glue.length);
+	return parts.join(glue);
+}
+
 /** One fold level: the term text, its parents mirror, whether a chain showed. */
 interface Folded {
 	text: string;
@@ -88,6 +111,7 @@ function fold(
 	parent: ExportSegment | null,
 	recordsLevelDone: boolean,
 	mirrorDepth: number,
+	tally: MirrorTally,
 ): Folded {
 	const recordsSeparator = parent?.records_separator ?? DEFAULT_RECORDS_SEPARATOR;
 	const fieldsSeparator = parent?.fields_separator ?? DEFAULT_FIELDS_SEPARATOR;
@@ -142,6 +166,7 @@ function fold(
 					(deeper[0] as GridAtom).segments[depth] as ExportSegment,
 					nextRecordsLevelDone,
 					atMirror ? -1 : mirrorDepth,
+					tally,
 				);
 				if (!phpEmpty(below.text)) {
 					fields.push(below.text);
@@ -162,14 +187,14 @@ function fold(
 						atom.segments.length === depth + 1 && atom.segments[depth]?.sub_id !== undefined,
 				)?.value ?? '';
 			if (chain !== '') hasChain = true;
-			mirrors.push(mirrorPieces(text, groupSeparator, chain));
+			mirrors.push(mirrorPieces(text, groupSeparator, chain, tally));
 		} else {
-			mirrors.push(fieldMirrors.join(fieldsSeparator));
+			mirrors.push(joinTallied(fieldMirrors, fieldsSeparator, tally));
 		}
 	}
 	return {
 		text: records.join(groupSeparator),
-		mirror: mirrors.join(groupSeparator),
+		mirror: joinTallied(mirrors, groupSeparator, tally),
 		hasChain,
 	};
 }
@@ -179,7 +204,38 @@ function fold(
  */
 export function joinExportAtoms(atoms: readonly GridAtom[]): string {
 	if (atoms.length === 0) return '';
-	return fold(atoms, [], 0, null, false, -1).text;
+	// no mirror is built (mirrorDepth -1: every mirror is ''): the tally stays 0
+	return fold(atoms, [], 0, null, false, -1, { chars: 0 }).text;
+}
+
+/**
+ * An upper bound on `joinExportAtoms(atoms).length`, read from the atoms
+ * without joining (RCX-074: the grid sizes a record's rows before building
+ * them). Every separator the fold emits sits at one level of one atom's
+ * segment path, at most one per (atom, level) — a join of k parts adds k-1 —
+ * and is one of that path's records/fields separators or a default. So each
+ * atom costs its value plus, per level, the longest separator its path can
+ * use. Never an undercount, whatever separator the ontology declares.
+ */
+export function joinedCharsBound(atoms: readonly GridAtom[]): number {
+	let chars = 0;
+	for (const atom of atoms) {
+		chars += atom.value.length + (atom.segments.length + 1) * longestSeparator(atom);
+	}
+	return chars;
+}
+
+/** The longest separator any level of `atom`'s path may join with. */
+function longestSeparator(atom: GridAtom): number {
+	let longest = Math.max(DEFAULT_RECORDS_SEPARATOR.length, DEFAULT_FIELDS_SEPARATOR.length);
+	for (const segment of atom.segments) {
+		longest = Math.max(
+			longest,
+			segment.records_separator?.length ?? 0,
+			segment.fields_separator?.length ?? 0,
+		);
+	}
+	return longest;
 }
 
 /**
@@ -192,9 +248,11 @@ export function joinExportAtomsMirrored(
 	termAtoms: readonly GridAtom[],
 	chainAtoms: readonly GridAtom[],
 	mirrorDepth: number,
+	record?: number | string,
 ): { text: string; mirror: string; hasChain: boolean } {
 	if (termAtoms.length === 0) return { text: '', mirror: '', hasChain: false };
-	return fold(termAtoms, chainAtoms, 0, null, false, mirrorDepth);
+	// ONE tally for the whole cell, across fold's records loop and its recursion
+	return fold(termAtoms, chainAtoms, 0, null, false, mirrorDepth, { chars: 0, record });
 }
 
 /**
@@ -204,14 +262,20 @@ export function joinExportAtomsMirrored(
  * have made one chain copy per CHARACTER, term length × chain length per
  * target from ordinary data).
  */
-export function mirrorPieces(text: string, glue: string, chain: string): string {
-	if (glue === '') return chain;
-	// RCX-075: the mirror is pieces × chain — its size is known before it is built
+export function mirrorPieces(
+	text: string,
+	glue: string,
+	chain: string,
+	tally: MirrorTally = { chars: 0 },
+): string {
+	if (glue === '') {
+		tallyMirror(tally, chain.length);
+		return chain;
+	}
+	// RCX-075: the mirror is pieces × chain — its size is known before it is
+	// built, and it is added to the CELL's tally (the bound is the cell's)
 	const pieces = countPieces(text, glue);
-	assertRecordOutputBound({
-		what: 'parents mirror',
-		chars: pieces * chain.length + (pieces - 1) * glue.length,
-	});
+	tallyMirror(tally, pieces * chain.length + (pieces - 1) * glue.length);
 	return text
 		.split(glue)
 		.map(() => chain)

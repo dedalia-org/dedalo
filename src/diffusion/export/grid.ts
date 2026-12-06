@@ -119,7 +119,7 @@ import {
 	planExternalPrefetch,
 	prefetchExternalRowsForBatch,
 } from './external_prefetch.ts';
-import { joinExportAtoms } from './join_atoms.ts';
+import { joinExportAtoms, joinedCharsBound } from './join_atoms.ts';
 import { ndjsonStream } from './ndjson_stream.ts';
 import { assertRecordOutputBound } from './record_bound.ts';
 import { EXPORT_ROW_MEDIA, type ExportRowMediaAddress } from './row_media.ts';
@@ -1262,16 +1262,15 @@ async function assertFrameColumnsReadable(
 }
 
 /**
- * The characters a grid_value record's rows would hold (RCX-074): every atom,
- * once per row it is placed on (+1 for its separator share). Read from the
- * buckets, nothing built.
+ * The characters a grid_value record's rows would hold (RCX-074): every cell
+ * of every row, sized by {@link joinedCharsBound} (its atoms' values AND the
+ * separators their join can emit — a long ontology separator included). Read
+ * from the buckets, nothing built; an upper bound, never an undercount.
  */
 function recordRowsChars(cellGroups: ReadonlyMap<number, ReadonlyMap<number, GridAtom[]>>): number {
 	let chars = 0;
 	for (const rowCells of cellGroups.values()) {
-		for (const atoms of rowCells.values()) {
-			for (const atom of atoms) chars += atom.value.length + 1;
-		}
+		for (const atoms of rowCells.values()) chars += joinedCharsBound(atoms);
 	}
 	return chars;
 }
