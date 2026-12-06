@@ -3764,3 +3764,49 @@ function gitlabLogArtifactFaults(yml: string): string[] {
 		faults.push('artifacts do not keep `ci-logs/hermetic/`');
 	return faults;
 }
+
+// EXEC BIT (W12 final review #10): a scripts/ci/*.sh someone RUNS keeps its exec bit
+// in the index (505f33f2bb dropped hermetic.sh's to 100644 unnoticed: CI spells
+// `bash …`, a developer running `./scripts/ci/hermetic.sh` was refused). A script
+// another one `source`s is a library and may stay 100644. Read from the INDEX —
+// the mode git commits — never the working tree's stat.
+describe('scripts/ci shell scripts keep their exec bit', () => {
+	/** paths that must be 100755: shebang'd, not sourced by another CI script */
+	const mustBeExecutable = (scripts: { path: string; text: string }[]): string[] => {
+		const sourced = new Set<string>();
+		for (const { text } of scripts)
+			for (const m of text.matchAll(/^\s*(?:source|\.)\s+(scripts\/ci\/[A-Za-z0-9_.-]+\.sh)\b/gm))
+				sourced.add(m[1] as string);
+		return scripts
+			.filter(({ path, text }) => text.startsWith('#!') && !sourced.has(path))
+			.map(({ path }) => path);
+	};
+
+	test('control: a sourced library is exempt, a run script is not', () => {
+		expect(
+			mustBeExecutable([
+				{ path: 'scripts/ci/run.sh', text: '#!/usr/bin/env bash\nsource scripts/ci/lib.sh\n' },
+				{ path: 'scripts/ci/lib.sh', text: '#!/usr/bin/env bash\nX=1\n' },
+				{ path: 'scripts/ci/frag.sh', text: 'X=1\n' },
+			]),
+		).toEqual(['scripts/ci/run.sh']);
+	});
+
+	test('every run script is 100755 in the index', () => {
+		const listed = Bun.spawnSync(['git', 'ls-files', '-s', '--', 'scripts/ci/*.sh'], {
+			cwd: repoRoot,
+			stdout: 'pipe',
+		});
+		const modes = new Map<string, string>();
+		for (const line of new TextDecoder().decode(listed.stdout).split('\n').filter(Boolean)) {
+			const [meta, path] = line.split('\t');
+			modes.set(path as string, (meta as string).split(' ')[0] as string);
+		}
+		expect(modes.size).toBeGreaterThan(5);
+		const scripts = [...modes.keys()].map((path) => ({ path, text: read(path) }));
+		const runnable = mustBeExecutable(scripts);
+		expect(runnable).toContain('scripts/ci/hermetic.sh');
+		const wrong = runnable.filter((path) => modes.get(path) !== '100755');
+		expect(wrong, 'chmod: git update-index --chmod=+x <path>').toEqual([]);
+	});
+});
