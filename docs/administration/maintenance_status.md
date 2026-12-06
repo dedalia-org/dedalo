@@ -69,6 +69,10 @@ To alert users, follow these steps:
 
 4. Click `Activate notification` to set the alert.
 
+    The message appears as a banner at the top of every page for every logged-in user, as you
+    typed it (plain text), and stays there while they work. Click `Remove notification` to take
+    it down.
+
 ??? note "Doing it without the UI (advanced)"
 
     The user notification is runtime **state**, not configuration. The

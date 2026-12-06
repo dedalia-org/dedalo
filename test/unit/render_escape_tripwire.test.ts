@@ -1175,7 +1175,6 @@ const REMAINDER_RATCHET: Readonly<Record<string, number>> = {
 	'client/dedalo/core/menu/js/menu.js': 1,
 	'client/dedalo/core/menu/js/render_menu_mobile.js': 1,
 	'client/dedalo/core/menu/js/render_menu_tree.js': 1,
-	'client/dedalo/core/page/js/render_page.js': 1,
 	'client/dedalo/core/relation_list/js/render_relation_list.js': 1,
 	'client/dedalo/core/search/js/render_search.js': 3,
 	'client/dedalo/core/section/js/render_open_list_with_direct_relations.js': 2,

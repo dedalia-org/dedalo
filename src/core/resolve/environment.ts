@@ -29,7 +29,7 @@ import { DEDALO_BUILD, DEDALO_ENGINE_VERSION, RELEASE_IDENTITY } from '../update
 import { DEDALO_DATA_VERSION, formatVersion } from '../update/version.ts';
 import { getAlpha2FromCode, getLangNameFromCode } from './lang_names.ts';
 import { currentApplicationLang, currentDataLang, isChoosableDataLang } from './request_lang.ts';
-import { getServerState } from './server_state.ts';
+import { currentNotification, getServerState } from './server_state.ts';
 
 /**
  * Dev-mode signal (L5): the SERVER posture. It drives DEVELOPMENT_SERVER (and,
@@ -286,10 +286,8 @@ export async function buildPageGlobals(
 		component_active: null,
 		stream_readers: [],
 		maintenance_mode: serverState.maintenance_mode,
-		dedalo_notification:
-			typeof serverState.notification === 'string' && serverState.notification !== ''
-				? serverState.notification
-				: false,
+		// RCX-139: ONE wire shape, shared with update_lock_components_state
+		dedalo_notification: currentNotification(),
 		data_version: DEDALO_DATA_VERSION,
 		...(await engineFacts(isLogged)),
 		dedalo_root_path: null,

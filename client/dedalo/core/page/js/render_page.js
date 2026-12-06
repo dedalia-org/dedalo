@@ -382,8 +382,19 @@ export const render_notification_msg = function( self, dedalo_notification ) {
 			return null
 		}
 
+	// ONE wire shape (RCX-139, WC-2026-12-06-notification-banner-shape):
+	// { msg: string, class_name: string } or false. Anything else is no banner —
+	// never a placeholder text standing in for the operator's message.
+		const valid = dedalo_notification!==null
+			&& typeof dedalo_notification==='object'
+			&& typeof dedalo_notification.msg==='string'
+			&& dedalo_notification.msg.trim()!==''
+		if (dedalo_notification && !valid) {
+			console.warn('[page] ignored a dedalo_notification outside the wire shape {msg, class_name}:', dedalo_notification)
+		}
+
 	// empty case
-		if (!dedalo_notification) {
+		if (!valid) {
 			if (wrapper.notification_container) {
 				wrapper.notification_container.remove() // remove node
 				wrapper.notification_container = null // set pointer
@@ -425,14 +436,17 @@ export const render_notification_msg = function( self, dedalo_notification ) {
 		}
 
 	// dedalo_notification
-		const msg			= dedalo_notification.msg || 'Unknown notification'
-		const class_name	= dedalo_notification.class_name || ''
+		const msg			= dedalo_notification.msg
+		const class_name	= typeof dedalo_notification.class_name==='string'
+			? dedalo_notification.class_name.replace(/[^a-z0-9_ -]/gi, '')
+			: ''
 
 	// notification_msg
 		const notification_msg = ui.create_dom_element({
 			element_type	: 'span',
 			class_name		: 'notification_msg ' + class_name,
-			inner_html		: msg,
+			// the operator's text is TEXT, never markup
+			text_content	: msg,
 			parent			: wrapper.notification_container
 		})
 		// css animation fade

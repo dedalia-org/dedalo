@@ -6,6 +6,9 @@
 import {get_instance} from '../../../core/common/js/instances.js'
 import {render_debug_info_bar} from '../../../core/menu/js/view_default_edit_menu.js'
 import {select_accessible_name} from './a11y_surfaces.js'
+// page.js FIRST: render_page.js <-> page.js is a cycle whose entry must be page.js
+import '../../../core/page/js/page.js'
+import {render_notification_msg} from '../../../core/page/js/render_page.js'
 
 
 
@@ -91,6 +94,38 @@ describe("PAGE TEST", function() {
 		assert.isTrue(node.classList.contains('wrapper'), 'div.wrapper is the page shell (render_page.edit)')
 		assert.strictEqual(node.parentNode, container)
 		assert.isTrue(node.childElementCount > 0, 'the wrapper holds content_data')
+	})
+})
+
+
+
+// RCX-139 — the operator's banner: ONE wire shape {msg, class_name}, shown as TEXT.
+describe('PAGE notification banner (RCX-139)', function() {
+
+	const page_stub = () => ({ node: document.createElement('div'), last_dedalo_notification: null })
+
+	it("shows the operator's message as text (never 'Unknown notification', never markup)", function() {
+		const self = page_stub()
+		const msg = 'Planned downtime at 18:00 <b>today</b>'
+		const node = render_notification_msg(self, { msg, class_name: 'warning' })
+		assert.ok(node, 'a banner is rendered')
+		assert.strictEqual(node.textContent, msg)
+		assert.isNull(node.querySelector('b'), 'markup is not parsed')
+		assert.isTrue(node.classList.contains('warning'))
+	})
+
+	it('a bare string or a msg-less object is no banner; false removes a shown one', function() {
+		const self = page_stub()
+		render_notification_msg(self, { msg: 'on', class_name: 'warning' })
+		assert.ok(self.node.notification_container, 'shown')
+		assert.isNull(render_notification_msg(self, 'Planned downtime'))
+		assert.isNull(self.node.notification_container, 'a bare string clears it, never renders a placeholder')
+		render_notification_msg(self, { msg: 'on', class_name: 'warning' })
+		assert.isNull(render_notification_msg(self, { class_name: 'warning' }))
+		assert.isNull(self.node.notification_container)
+		render_notification_msg(self, { msg: 'on', class_name: 'warning' })
+		render_notification_msg(self, false)
+		assert.isNull(self.node.notification_container)
 	})
 })
 
