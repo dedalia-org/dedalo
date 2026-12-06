@@ -180,3 +180,10 @@ No wire change.
 - **Honest limit (narrowed):** a file importing a BARREL that re-exports a carrier is not a
   carrier (the barrel itself is); an escape cast there, handed on through an untyped value,
   type-checks and is not seen.
+
+## Addendum 2026-12-06 — review fold ab146cd5f8 (S3 #4)
+
+No wire change. The census also reads an arrow-body angle escape (`() => <any>x` — the `>` of
+`=>` no longer reads as a type-argument close) and a template-literal dynamic import
+(`` import(`../tools/import_execute.ts`) ``). Planted controls for both; mutants red ×2.
+Honest limit (narrowed): an INTERPOLATED template-literal specifier is not resolved.

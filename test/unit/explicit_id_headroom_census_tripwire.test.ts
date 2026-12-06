@@ -346,6 +346,7 @@ export async function counterAllocated() {
 			"import type { RecordAddress as Address } from '../tools/import_execute.ts';",
 			"const exec = await import('../tools/import_execute.ts');",
 			"const exec = require('../tools/import_csv_execute');",
+			'const exec = await import(`../tools/import_execute.ts`);',
 			"export * from '../tools/large_raise_confirm.ts';",
 			"export { assertExplicitIdHeadroom } from '../db/explicit_id_guard.ts';",
 			"import '../tools/import_execute.ts';",
@@ -362,6 +363,8 @@ export async function counterAllocated() {
 			'const b = < any >raw;',
 			'f(<unknown>raw);',
 			'return <any>raw;',
+			'const g = () => <never>raw;',
+			'const h = async (x) =>\n\t<any>x;',
 		]) {
 			expect(brandCastsIn('src/core/tools/x.ts', carrier + cast), cast).toEqual(flagged);
 		}

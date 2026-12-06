@@ -565,7 +565,6 @@ function withProvenance(
 	return applyProvenanceRepair(items, provenance.repair, provenance.target);
 }
 
-/** The one media-key write: `media -> <componentTipo>` = items. */
 /**
  * THE AUDITED media write (owner ruling 2026-12-06): an upload is a user edit, so it
  * carries EVERY save obligation, not only its Time Machine row — it is written
@@ -591,6 +590,10 @@ async function writeAuditedItems(
 	return 1; // persistRecordKeys throws when no row was written (resource.conflict)
 }
 
+/**
+ * The UNAUDITED media-key write — a files_info refresh (a cache: no Time Machine
+ * row, no save obligation): `media -> <componentTipo>` = items.
+ */
 async function writeItems(
 	table: string,
 	target: { sectionTipo: string; sectionId: number; componentTipo: string },
@@ -659,7 +662,20 @@ export function buildUploadedMediaItems(input: UploadedMediaItemsInput): StoredM
 		throw new Error(`persistUploadedMedia: nameKeys '${nameKeys}' requires the file names`);
 	}
 
-	const items: StoredMediaItem[] = input.existingItems.map((item) => ({ ...item }));
+	// `svg_file_data` is the drawing's TEMPORAL CONTAINER (the save path turns it
+	// into the envelope file — WC-2026-08-09: the disk envelope is the authority).
+	// An upload writes through that save path, so a stored container left on an item
+	// would re-write the envelope the ingest just re-pointed at the new raster (a
+	// raster of another size drawn in the old box), and a legacy container the
+	// envelope gate refuses would fail the upload after its file landed. Dropped from
+	// every item, as the delete reset and the duplicate drop it (review fold
+	// ab146cd5f8 S2 #1).
+	const items: StoredMediaItem[] = input.existingItems.map((item) => {
+		const { svg_file_data: _container, ...kept } = item as StoredMediaItem & {
+			svg_file_data?: unknown;
+		};
+		return kept as StoredMediaItem;
+	});
 	// Locate the item to update: the lang-matched item (translatable) or the
 	// first item (non-translatable). Create it when absent.
 	const targetIndex = mediaItemTargetIndex(items, input.lang);

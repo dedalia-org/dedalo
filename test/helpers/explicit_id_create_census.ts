@@ -269,23 +269,25 @@ const CARRIER_TYPE_CAST: readonly [RegExp, string][] = [
  * `as never` / `as any` / `as unknown as …`, and their angle-bracket twins `<never>x`,
  * `<any>x`, `<unknown>x` (review fold 679979e65a S3 #6). An angle bracket after an
  * identifier, `)`, `]` or `>` is a type argument (`Promise<never>(…)`), not a cast —
- * except after a keyword that starts an expression (`return <any>x`).
+ * except after an arrow (`() => <any>x`, review fold ab146cd5f8 S3 #4) or a keyword
+ * that starts an expression (`return <any>x`).
  */
 const ESCAPE_CAST = [
 	/\bas\s+(?:never\b|any\b|unknown\s+as\b)/g,
-	/(?:(?<![\w$)\]>]\s*)|(?<=\b(?:return|yield|await|typeof|void|throw|case|in|of)\s*))<\s*(?:never|any|unknown)\s*>/g,
+	/(?:(?<![\w$)\]>]\s*)|(?<==>\s*)|(?<=\b(?:return|yield|await|typeof|void|throw|case|in|of)\s*))<\s*(?:never|any|unknown)\s*>/g,
 ] as const;
 
 /**
  * Every module specifier one source text names, in ANY spelling (review fold 679979e65a
  * S3 #6: the named-import form alone was dodged by `import * as X`, a default import, a
  * dynamic `import()`, a `require()` or an `export … from` re-export): the string after a
- * `from`, inside `import(…)` / `require(…)`, or of a bare side-effect `import '…'`.
+ * `from`, inside `import(…)` / `require(…)` — a template literal too (ab146cd5f8 S3 #4;
+ * an INTERPOLATED one is not resolved, the honest limit) — or of a side-effect `import '…'`.
  */
 function moduleSpecifiers(codeWithStrings: string): string[] {
 	const found: string[] = [];
 	for (const match of codeWithStrings.matchAll(
-		/\bfrom\s*['"]([^'"]+)['"]|\b(?:import|require)\s*\(\s*['"]([^'"]+)['"]|\bimport\s*['"]([^'"]+)['"]/g,
+		/\bfrom\s*['"]([^'"]+)['"]|\b(?:import|require)\s*\(\s*['"`]([^'"`]+)['"`]|\bimport\s*['"]([^'"]+)['"]/g,
 	)) {
 		found.push(match[1] ?? match[2] ?? match[3] ?? '');
 	}

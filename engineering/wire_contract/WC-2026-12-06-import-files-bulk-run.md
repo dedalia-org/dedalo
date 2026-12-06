@@ -207,3 +207,30 @@ No wire change. The response shape `{summary, errors, imported, bulk_process_id}
   fix flips it.
 - **Gate content (S3 #4/#5):** the TM preview leg asserts the row's content (its own file name,
   not the other upload's); `apply_value` touches no file (size/mtime/sha256 snapshot unchanged).
+
+## Addendum 2026-12-06 — review fold ab146cd5f8 (S2 #1, S3 #2/#3/#5/#6)
+
+- **An upload never rewrites the SVG envelope from stored `svg_file_data` (S2 #1).** Since the
+  audited branch writes through the record chokepoint, its save path turned an item's stored
+  `svg_file_data` (the drawing's box at the LAST save) into the envelope file — undoing the
+  ingest's `repointEnvelopeRaster`: a raster of another size was drawn in the old box. A legacy
+  container the envelope gate refuses (`ENVELOPE_REFUSALS` / `MAX_ENVELOPE_BYTES`) failed the
+  upload after its file landed. `buildUploadedMediaItems` now drops `svg_file_data` from every
+  item (as the delete reset and the duplicate do); the disk envelope stays the authority
+  (WC-2026-08-09). Stored shape after an upload: no `svg_file_data`; `lib_data` kept. Gate
+  `media_upload_envelope_native` (real ingest, magick jpegs): a drawn 16×16 image re-uploaded at
+  40×24 — the envelope has the new width/height/viewBox, the drawn layer survives, `lib_data`
+  survives; a stored `<script>` container does not fail the upload and is never written.
+  Mutant red: the container kept (both legs).
+- **The transport override is test-only (S3 #2).** `numisdata_acquisition_seam_scope_native`
+  S4–S6, census over src/tools/scripts: every `with*SeamForTests` is named by no other
+  production file; its AsyncLocalStorage is `.run` only inside it; every `harvestFetch` deps
+  argument in the tool is an accessor whose whole body is `return <seam>.getStore()?.harvest;`.
+  Planted controls (a production caller, a stray `.run`, an options-built deps argument); real
+  mutant red (accessor falling back to a global).
+- **Events asserted on the upload's own write (S3 #3):** the save event and the RAG
+  `{kind:'index', sectionTipo, sectionId}` request are asserted on test3 (no observer writes
+  it), the RAG event naming the uploaded record; the zzmup leg keeps the observer only.
+- **Teardown (S3 #6):** the media gates sweep the NEW/SAVE/DELETE activity rows of their records
+  (and, for zzmup, by the dd551 payload) and assert residue 0. **Comment (S3 #5):** `writeItems`
+  has its own doc comment again.

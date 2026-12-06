@@ -19,7 +19,8 @@
  *      sizes, mtimes and bytes): a restore puts back the record's account of the
  *      upload, never bytes;
  *   4. the save obligations: the record's dd197 (modified by) / dd201 (modified
- *      date) stamped by the upload, the save event fanned out for its section,
+ *      date) stamped by the upload, the save event fanned out for its section and
+ *      the RAG index request for its record (on a record no observer writes),
  *      and the observer obligation declared — a server observer of the media
  *      component is dispatched after COMMIT (zzmup: a refresh_data observer on the
  *      same record, observer_refresh_data_native's perform, empties its value);
@@ -55,11 +56,22 @@ import { deleteSectionRecord } from '../../src/core/section/record/delete_record
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { awaitObligationDrains } from '../../src/core/section_record/obligation_ledger.ts';
 import {
+	type RagRecordEvent,
+	registeredRagRecordHook,
+	registerRagRecordHook,
 	registerSectionDataListener,
 	unregisterSectionDataListener,
 } from '../../src/core/section_record/save_event.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
+import {
+	countActivityRows,
+	countRecordActivityRows,
+	countScratchSectionActivityRows,
+	sweepActivityRows,
+	sweepRecordActivityRows,
+	sweepScratchSectionActivityRows,
+} from '../helpers/activity_rows.ts';
 import { cleanScratchTipo } from '../helpers/test_data.ts';
 
 const SECTION = 'test3';
@@ -165,8 +177,21 @@ function plant(quality: string, stem: string, sectionId: number, extension: stri
 async function sweepSituation(): Promise<void> {
 	await cleanScratchTipo(OBS_SECTION, TABLE);
 	await sql.unsafe(`DELETE FROM matrix_time_machine WHERE section_tipo = $1`, [OBS_SECTION]);
+	// every activity row of the scratch section: NEW/DELETE by WHERE, SAVE by dd551 payload
+	await sweepScratchSectionActivityRows(OBS_SECTION);
 	await deleteTldNodes(TLD);
 	await clearOntologyDerivedCaches();
+}
+
+/** What the situation leaves behind: records, TM rows, activity rows, ontology nodes. */
+async function situationResidue(): Promise<number> {
+	const rows = (await sql.unsafe(
+		`SELECT (SELECT count(*) FROM "${TABLE}" WHERE section_tipo = $1)
+		      + (SELECT count(*) FROM matrix_time_machine WHERE section_tipo = $1)
+		      + (SELECT count(*) FROM dd_ontology WHERE tld = $2) AS n`,
+		[OBS_SECTION, TLD],
+	)) as { n: number | string }[];
+	return Number(rows[0]?.n ?? 0) + (await countScratchSectionActivityRows(OBS_SECTION));
 }
 
 beforeAll(async () => {
@@ -221,7 +246,19 @@ afterAll(async () => {
 			[sectionTipo, id],
 		);
 	}
+	// the NEW / SAVE / DELETE activity rows of the test3 / test3202 records
+	for (const sectionTipo of new Set(scratch.map((entry) => entry.sectionTipo))) {
+		if (sectionTipo === OBS_SECTION) continue;
+		const ids = scratch
+			.filter((entry) => entry.sectionTipo === sectionTipo)
+			.map((entry) => entry.id);
+		await sweepActivityRows(sectionTipo, ids);
+		await sweepRecordActivityRows(sectionTipo, ids);
+		expect(await countActivityRows(sectionTipo, ids)).toBe(0);
+		expect(await countRecordActivityRows(sectionTipo, ids)).toBe(0);
+	}
 	await sweepSituation();
+	expect(await situationResidue()).toBe(0);
 });
 
 describe('the upload write-back outside a run — a Time Machine row the panel can list, preview and restore', () => {
@@ -320,15 +357,34 @@ async function stripAuditStamps(sectionTipo: string, sectionId: number): Promise
 }
 
 describe('the upload carries every save obligation (review fold 679979e65a S2 #1)', () => {
-	test('dd197/dd201 stamped by the uploader at the upload, in its own write (no observer re-stamps it)', async () => {
+	test('dd197/dd201 stamped by the uploader and the save + RAG events fired by the upload itself (no observer writes this record)', async () => {
 		// test3/test99 has no observer: nothing after the upload writes this record, so
-		// the stamp read here is the upload's own (on zzmup the observer's save re-stamps)
+		// the stamp and the events read here are the upload's own (on zzmup the
+		// observer's own save re-stamps and re-fires — review fold ab146cd5f8 S3 #3)
 		const sectionId = await mint(SECTION);
 		await stripAuditStamps(SECTION, sectionId);
 		expect(await auditStamps(SECTION, sectionId)).toEqual({ by: undefined, at: null }); // FLOOR
+		const fanned: string[] = [];
+		const listener = (sectionTipo: string): void => {
+			fanned.push(sectionTipo);
+		};
+		const rag: RagRecordEvent[] = [];
+		const previousRag = registeredRagRecordHook();
+		registerSectionDataListener(listener);
+		registerRagRecordHook(async (event) => {
+			rag.push(event);
+		});
 		const before = Date.now();
-		await upload({ sectionTipo: SECTION, sectionId, componentTipo: IMAGE }, 'stamp_only.jpg');
-		expect(await awaitObligationDrains(Date.now() + 20_000)).toBe(0);
+		try {
+			await upload({ sectionTipo: SECTION, sectionId, componentTipo: IMAGE }, 'stamp_only.jpg');
+			expect(await awaitObligationDrains(Date.now() + 20_000)).toBe(0);
+		} finally {
+			unregisterSectionDataListener(listener);
+			registerRagRecordHook(previousRag);
+		}
+		// the save event for the section, and the RAG index request for THIS record
+		expect(fanned).toContain(SECTION);
+		expect(rag).toContainEqual({ kind: 'index', sectionTipo: SECTION, sectionId });
 		const { by, at } = await auditStamps(SECTION, sectionId);
 		expect(by, 'dd197 — the uploader').toEqual([USER_ID]);
 		expect(at).toHaveLength(1);
@@ -345,7 +401,7 @@ describe('the upload carries every save obligation (review fold 679979e65a S2 #1
 		expect(today.has(day), `${day} — ${JSON.stringify(at)}`).toBe(true);
 	}, 60000);
 
-	test('the save event fanned out, the observer dispatched after COMMIT', async () => {
+	test('the observer of the media key is dispatched after COMMIT', async () => {
 		const sectionId = await mint(OBS_SECTION);
 		// The observer's value, set through the save door before the upload.
 		const seeded = await saveComponentData({
@@ -363,22 +419,8 @@ describe('the upload carries every save obligation (review fold 679979e65a S2 #1
 			userId: USER_ID,
 		});
 		expect(seeded.ok, seeded.message).toBe(true);
-		const fanned: string[] = [];
-		const listener = (sectionTipo: string): void => {
-			fanned.push(sectionTipo);
-		};
-		registerSectionDataListener(listener);
-		try {
-			await upload(
-				{ sectionTipo: OBS_SECTION, sectionId, componentTipo: OBS_IMAGE },
-				'stamped.jpg',
-			);
-			expect(await awaitObligationDrains(Date.now() + 20_000)).toBe(0);
-		} finally {
-			unregisterSectionDataListener(listener);
-		}
-		// the save event: the section's data-derived caches were told
-		expect(fanned).toContain(OBS_SECTION);
+		await upload({ sectionTipo: OBS_SECTION, sectionId, componentTipo: OBS_IMAGE }, 'stamped.jpg');
+		expect(await awaitObligationDrains(Date.now() + 20_000)).toBe(0);
 		// the observer obligation: declared, queued, drained after COMMIT — the
 		// refresh_data observer of the media key emptied its value (an undeclared
 		// change dispatches nothing: the value would stay)
