@@ -28,6 +28,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { currentCounterFloor, EXPLICIT_ID_MAX_GAP } from '../../src/core/db/explicit_id_guard.ts';
 import { acquireValueClaimLock, sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
@@ -128,14 +129,16 @@ async function recordExists(sectionId: number): Promise<boolean> {
 	return rows.length > 0;
 }
 
-/** A test3 id no record lives at (above the counter, so no run of this file allocates it). */
+/**
+ * A test3 id no record lives at: above the counter (so no counter create of a
+ * run allocates it before this file uses it) and INSIDE the explicit-id headroom
+ * (RCX-079: an import address may not raise the counter by more than
+ * EXPLICIT_ID_MAX_GAP — explicit_id_guard.ts).
+ */
 async function freeId(): Promise<number> {
-	const rows = (await sql.unsafe(
-		`SELECT COALESCE(MAX(section_id), 0) + 100000 + floor(random() * 100000)::int AS id
-		   FROM ${TABLE} WHERE section_tipo = $1`,
-		[SECTION],
-	)) as { id: number }[];
-	const id = Number(rows[0]?.id);
+	const floor = await currentCounterFloor(TABLE, SECTION);
+	const id = floor + 1000 + Math.floor(Math.random() * (EXPLICIT_ID_MAX_GAP - 2000));
+	expect(await recordExists(id)).toBe(false);
 	addressedIds.add(id);
 	return id;
 }

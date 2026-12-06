@@ -66,6 +66,7 @@
 import { getImportAppendPolicy, isDerivedModel } from '../components/registry.ts';
 import { BULK_PROCESS_TIPOS } from '../concepts/section.ts';
 import { INT4_MAX } from '../concepts/section_id.ts';
+import { assertExplicitIdHeadroom } from '../db/explicit_id_guard.ts';
 import { readExistingSectionIds } from '../db/matrix.ts';
 import { acquireValueClaimLock, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
@@ -590,6 +591,9 @@ async function createAtAddress(
 	bulkProcessId: number,
 ): Promise<boolean> {
 	await authorizeCreate(principal, sectionTipo);
+	// RCX-079: the address is USER INPUT (a call-number) — it may not raise the
+	// section's counter past the headroom (explicit_id_guard.ts, W5's door).
+	await assertExplicitIdHeadroom(table, sectionTipo, sectionId, { door: 'import_execute.address' });
 	// conflictTolerant: the id may have been taken since the existence read; the
 	// insert is then a no-op and writes no birth marker (the CSV door's posture).
 	await createSectionRecord(sectionTipo, principal.userId, new Date(), sectionId, {

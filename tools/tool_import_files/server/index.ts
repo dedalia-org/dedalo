@@ -4,9 +4,10 @@
  *
  * get_media_section_match_from_souce: walk a SOURCE record's relation locators to
  *   the target section, match by stored filename basename (relation-driven).
- * get_media_section_match: free-name match via an SQO filter on the
- *   target_filename component path (sanitizeClientSqo + buildSearchSql — the
- *   PHP :1490 search), confirmed by the exact basename comparison.
+ * get_media_section_match: free-name match — one exact-anchored, bounded
+ *   narrowing of the target_filename component's first item (db/matrix.ts
+ *   readFirstItemBasenameCandidates, RCX-080), confirmed by the exact basename
+ *   comparison; reports only records in the reader's scope (RCX-233).
  * file_processor: run a REGISTERED named processor on a staged file (SEC-053 →
  *   allowlist: only registered names run. crop_50 — the numisdata coin-split
  *   splitter — is the first ported entry, registered at module load below; the
@@ -39,8 +40,15 @@
 import { copyFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { MediaTypeSpec } from '../../../src/core/concepts/media.ts';
-import { sanitizeClientSqo } from '../../../src/core/concepts/sqo.ts';
-import { type MatrixJsonbColumn, readMatrixRecord } from '../../../src/core/db/matrix.ts';
+import { INT4_MAX } from '../../../src/core/concepts/section_id.ts';
+import { CLIENT_MAX_LIMIT } from '../../../src/core/concepts/sqo.ts';
+import { assertExplicitIdHeadroom } from '../../../src/core/db/explicit_id_guard.ts';
+import {
+	isMatrixTable,
+	type MatrixJsonbColumn,
+	readFirstItemBasenameCandidates,
+	readMatrixRecord,
+} from '../../../src/core/db/matrix.ts';
 import { readMatrixKeyForUpdate } from '../../../src/core/db/matrix_write.ts';
 import { withTransaction } from '../../../src/core/db/postgres.ts';
 import { DedaloError, ok } from '../../../src/core/errors/index.ts';
@@ -51,6 +59,7 @@ import { requireMediaSpec } from '../../../src/core/media/ingest/process_uploade
 import { resolveStagedName } from '../../../src/core/media/ingest/staged_files.ts';
 import { resolveMediaToolContext } from '../../../src/core/media/tool_support.ts';
 import { cropCoinPair } from '../../../src/core/media/tools/crop_coin_pair.ts';
+import { resolveDataTipo } from '../../../src/core/ontology/alias.ts';
 import {
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
@@ -60,19 +69,21 @@ import {
 import { toolAddNewElementAccess } from '../../../src/core/relations/save.ts';
 import { readComponentItems } from '../../../src/core/resolve/component_data.ts';
 import { currentDataLang } from '../../../src/core/resolve/request_lang.ts';
-import { runSearch } from '../../../src/core/search/search_statement.ts';
-import { buildSearchSql } from '../../../src/core/search/sql_assembler.ts';
 import {
 	bornInCurrentTransaction,
 	createSectionRecord,
 } from '../../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../../src/core/section/record/save_component.ts';
 import { getPermissions, type Principal } from '../../../src/core/security/permissions.ts';
-import { assertRecordWriteTarget } from '../../../src/core/security/record_scope.ts';
+import {
+	assertRecordWriteTarget,
+	principalCanAccessRecord,
+} from '../../../src/core/security/record_scope.ts';
 import {
 	authorizeRecordAccess,
 	authorizeSectionTarget,
 } from '../../../src/core/security/write_door.ts';
+import { parseRecordIdCell } from '../../../src/core/tools/import_csv.ts';
 import {
 	basenamesMatch,
 	type FileProcessorOutput,
@@ -253,83 +264,84 @@ async function matchFromSource(
 }
 
 /**
- * Basenames the string builder's begins-with branch treats literally: leading
- * alphanumeric (no '!'/'='/'-'/'*'/quote operator prefixes), then characters
- * that are regex-inert or only BROADEN the anchored match ('.' = any-char).
- * Anything else falls back to the not-empty prefilter — still sound, because
- * basenamesMatch() below is the authoritative comparison either way.
- */
-const SQL_SAFE_BASENAME = /^[A-Za-z0-9][A-Za-z0-9 ._,-]*$/;
-
-/**
- * Free-name match (PHP get_media_section_match :1490): an SQO with a `$and`
- * filter on the target_filename component path, run through the search
- * subsystem (sanitizeClientSqo → buildSearchSql — identifier gating + the
- * per-model string builder), then confirmed with the exact extension-stripped
- * basename comparison. One indexed query instead of the previous
- * read-every-record scan; the RESULT SET is identical to that scan:
+ * Free-name match (PHP get_media_section_match :1490): the records of the target
+ * section whose FIRST stored filename item has the uploaded file's
+ * extension-stripped basename (basenamesMatch — first stored item, any lang,
+ * readFilenameValue's contract).
  *
- * - the SQL stage is a SOUND overapproximation of basename equality — plain
- *   basenames ride a begins-with anchor (`'<basename>*'`: any stored value
- *   whose extension-stripped basename equals the uploaded one starts with
- *   it), basenames with search-operator/regex characters use the not-empty
- *   filter (`'*'`);
- * - basenamesMatch() applies the exact semantics to the candidates in memory
- *   (first stored item, any lang — readFilenameValue's contract).
+ * RCX-080: the SQL stage is ONE exact-anchored narrowing in the record store's
+ * read home (db/matrix.ts readFirstItemBasenameCandidates), every value bound —
+ * so ANY basename (accents, parentheses, a leading '_') narrows, never the old
+ * not-empty `'*'` fallback that pulled every record of the section with all ten
+ * jsonb columns, once per file. It selects the id and the one item, and at most
+ * CLIENT_MAX_LIMIT candidates: a full window is REFUSED (`resource.conflict`),
+ * because a truncated candidate set is no answer — the exact holder could lie
+ * outside it.
  *
- * Deliberately NOT PHP's q shape: PHP searches contains-'<basename>.' where
- * the '.' rides into the regex as any-char, so PHP both over-matches
- * ('my_image' hits 'my_image2.jpg') and misses extension-less stored values.
- * The TS matcher keeps the exact comparison this module has always shipped.
+ * Unscoped by design for the IMPORT loop (PHP skip_projects_filter: imports
+ * match across projects; every hit is then proven writable by
+ * assertWritableRecord). The standalone wire READ passes `principal` (RCX-233):
+ * a hit outside the reader's scope is not reported.
  */
 async function matchFreeName(
 	fullName: string,
 	filenameTipo: string,
 	targetSectionTipo: string,
+	principal?: Principal,
 ): Promise<number[]> {
-	const basename = fileBasename(fullName);
-	const q = SQL_SAFE_BASENAME.test(basename) ? `${basename}*` : '*';
-	// The inputs are client-supplied (tool options / ontology config), so the
-	// SQO takes the full untrusted-gate path (PHP sanitize_client_sqo parity).
-	const sqo = sanitizeClientSqo({
-		section_tipo: [targetSectionTipo],
-		filter: {
-			$and: [{ q, path: [{ section_tipo: targetSectionTipo, component_tipo: filenameTipo }] }],
-		},
-		limit: 1,
-	});
-	// Server-side override AFTER the gate: the matcher must see every candidate
-	// (PHP sqo->set_limit(0) = no limit; the clamp is for untrusted listings).
-	sqo.limit = 'all';
-	// No principal → the projects filter is skipped, matching PHP's explicit
-	// skip_projects_filter(true) (imports match records across projects).
-	const query = await buildSearchSql(sqo);
-	const rows = (await runSearch(query)) as ({
-		section_id: number;
-	} & Record<string, unknown>)[];
-
-	// Confirm candidates with the EXACT comparison on the first stored item —
-	// the rows already carry the component's data column, so no per-record read.
-	const model = await getModelByTipo(filenameTipo);
-	const column = model !== null ? getColumnNameByModel(model) : null;
-	if (column === null) return [];
+	const candidates = await freeNameCandidates(fullName, filenameTipo, targetSectionTipo);
 	const matches: number[] = [];
-	for (const row of rows) {
-		const payload = row[column] as Record<string, unknown> | null | undefined;
-		const rawItems = payload?.[filenameTipo];
-		// readComponentItems' coercion + null/'' hole filter (same read contract).
-		const items = (Array.isArray(rawItems) ? rawItems : rawItems == null ? [] : [rawItems]).filter(
-			(item) => item !== null && item !== '',
-		);
-		const first = items[0];
-		if (first === null || first === undefined) continue;
-		const value =
-			typeof first === 'object'
-				? String((first as { value?: unknown }).value ?? '')
-				: String(first);
-		if (basenamesMatch(value, fullName)) matches.push(Number(row.section_id));
+	for (const candidate of candidates) {
+		if (!basenamesMatch(firstItemText(candidate.item), fullName)) continue;
+		if (await reportable(targetSectionTipo, candidate.section_id, principal)) {
+			matches.push(candidate.section_id);
+		}
 	}
 	return matches;
+}
+
+/** The bounded candidate window of {@link matchFreeName}; a full window is refused. */
+async function freeNameCandidates(
+	fullName: string,
+	filenameTipo: string,
+	targetSectionTipo: string,
+): Promise<{ section_id: number; item: unknown }[]> {
+	const table = await getMatrixTableFromTipo(targetSectionTipo);
+	// The stored key: a component_alias stores under its target's tipo.
+	const dataTipo = await resolveDataTipo(filenameTipo);
+	const column = getColumnNameByModel((await getModelByTipo(dataTipo)) ?? '');
+	if (table === null || column === null || !isMatrixTable(table)) return [];
+	const candidates = await readFirstItemBasenameCandidates(
+		table,
+		targetSectionTipo,
+		column as MatrixJsonbColumn,
+		dataTipo,
+		fileBasename(fullName),
+		CLIENT_MAX_LIMIT + 1,
+	);
+	if (candidates.length <= CLIENT_MAX_LIMIT) return candidates;
+	const sentence = `${fullName}: more than ${CLIENT_MAX_LIMIT} records of ${targetSectionTipo} may hold this file name, so the match cannot be trusted either way. Nothing was matched.`;
+	throw new DedaloError('resource.conflict', {
+		message: sentence,
+		publicMessage: sentence,
+		coordinates: { section_tipo: targetSectionTipo, component_tipo: filenameTipo },
+	});
+}
+
+/** A stored filename item as text — readFilenameValue's reading of the first item. */
+function firstItemText(item: unknown): string {
+	return typeof item === 'object' && item !== null
+		? String((item as { value?: unknown }).value ?? '')
+		: String(item);
+}
+
+/** Whether a hit may be reported: always to the import loop, to a wire reader only in scope. */
+async function reportable(
+	sectionTipo: string,
+	sectionId: number,
+	principal: Principal | undefined,
+): Promise<boolean> {
+	return principal === undefined || principalCanAccessRecord(sectionTipo, sectionId, principal);
 }
 
 /**
@@ -411,7 +423,8 @@ async function getMediaSectionMatch(ctx: ToolActionContext): Promise<ToolRespons
 	if (fullName === '' || filenameTipo === '' || targetSectionTipo === '') {
 		throw invalidRequest('Missing required parameters');
 	}
-	const matches = await matchFreeName(fullName, filenameTipo, targetSectionTipo);
+	// RCX-233: a READ — only records inside the reader's scope are reported.
+	const matches = await matchFreeName(fullName, filenameTipo, targetSectionTipo, ctx.principal);
 	return ok(matches, { requestId: toolRequestId(ctx) });
 }
 
@@ -844,6 +857,17 @@ interface ImportFileData {
  * keeps its pre-ddo_map contract: options.tipo is the media component on the
  * caller's section.
  */
+/**
+ * The record id an enumerate-mode filename names: its leading digits read by the
+ * SHARED record-id grammar (`parseRecordIdCell`, the CSV key's — positive,
+ * digits only) and at most INT4_MAX; null when the digits name no record.
+ */
+export function enumeratedRecordId(digits: string | null): number | null {
+	if (digits === null || digits === '') return null;
+	const id = parseRecordIdCell(digits);
+	return id !== null && id <= INT4_MAX ? id : null;
+}
+
 async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	const o = ctx.options;
 	const toolConfig = (o.tool_config ?? {}) as {
@@ -1186,8 +1210,26 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			// the scope probe and asking its components only the create rule. So
 			// the create runs in its own transaction and the row's xmin decides
 			// (bornInCurrentTransaction), asked before anything else writes it.
-			const explicitId = Number(parsedForResolve.section_id);
+			//
+			// THE ID IS USER INPUT (RCX-230 / RCX-079): the shared record-id grammar
+			// (1..INT4_MAX, digits only — '0', '000' are no record number), then the
+			// counter headroom (explicit_id_guard.ts): a filename's digits may never
+			// raise the section's counter by more than EXPLICIT_ID_MAX_GAP — the raise
+			// is irreversible and an INT4_MAX one ends every later create.
+			const explicitId = enumeratedRecordId(parsedForResolve.section_id);
+			if (explicitId === null) {
+				errors.push(
+					`${resolvedFileName}: '${parsedForResolve.section_id}' is not a record number (1 to ${INT4_MAX}). Ignored file`,
+				);
+				return null;
+			}
 			const born = await withTransaction(async () => {
+				const hostTable = await getMatrixTableFromTipo(sectionTipo);
+				if (hostTable !== null) {
+					await assertExplicitIdHeadroom(hostTable, sectionTipo, explicitId, {
+						door: 'tool_import_files.import_files',
+					});
+				}
 				await createSectionRecord(sectionTipo, ctx.userId, new Date(), explicitId, {
 					conflictTolerant: true,
 				});

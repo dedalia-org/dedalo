@@ -535,10 +535,12 @@ describe.if(DB_READY)(
 			}
 		}, 30000);
 
-		test('the RECORD half IN-HANDLER (match_freename): a matcher hit outside the scope is refused; the matcher itself still finds it', async () => {
-			// The free-name matcher searches ACROSS projects (PHP skip_projects_filter
-			// parity), so it HANDS the handler a record the caller cannot reach; the
-			// handler must refuse the hit, not trust the matcher.
+		test('the RECORD half IN-HANDLER (match_freename): a matcher hit outside the scope is refused; the wire matcher reports it only to a reader in scope', async () => {
+			// The import loop's free-name matcher searches ACROSS projects (PHP
+			// skip_projects_filter parity), so it HANDS the handler a record the
+			// caller cannot reach; the handler must refuse the hit, not trust the
+			// matcher. The standalone wire READ (get_media_section_match) is scoped
+			// (RCX-233): it was an exact-filename existence oracle across projects.
 			const stored = await saveComponentData({
 				componentTipo: SB_GRANTED_COMPONENT,
 				sectionTipo: SB_GRANTED_SECTION,
@@ -551,16 +553,20 @@ describe.if(DB_READY)(
 			});
 			expect(stored.ok).toBe(true);
 			const matcher = await spec('tool_import_files', 'get_media_section_match');
-			const hits = await matcher.handler(
-				contextOf(
-					{
-						full_name: MATCH_FILENAME,
-						target_filename: { section_tipo: SB_GRANTED_SECTION, tipo: SB_GRANTED_COMPONENT },
-					},
-					A,
-				),
-			);
-			expect(hits.data).toEqual([recordOfB]); // exposed to A by the matcher…
+			const matchAs = async (principal: Principal) =>
+				(
+					await matcher.handler(
+						contextOf(
+							{
+								full_name: MATCH_FILENAME,
+								target_filename: { section_tipo: SB_GRANTED_SECTION, tipo: SB_GRANTED_COMPONENT },
+							},
+							principal,
+						),
+					)
+				).data;
+			expect(await matchAs(B)).toEqual([recordOfB]); // B's own record: reported…
+			expect(await matchAs(A)).toHaveLength(0); // …never to A (RCX-233)
 
 			const request = {
 				section_tipo: SB_GRANTED_SECTION,
@@ -584,7 +590,7 @@ describe.if(DB_READY)(
 				},
 				files_data: [{ name: MATCH_FILENAME }],
 			};
-			const asA = await runImport(request, A); // …and refused by the handler.
+			const asA = await runImport(request, A); // the loop's matcher still finds it; the handler refuses.
 			expect(asA.imported).toBe(0);
 			expect(asA.errors).toHaveLength(1);
 			expect(asA.errors[0]).toContain(

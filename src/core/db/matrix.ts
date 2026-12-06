@@ -248,6 +248,70 @@ export async function readSectionIdsByFoldedValue(
 }
 
 /**
+ * The FREE-NAME candidates of tool_import_files' matcher (RCX-080): the records of
+ * `sectionTipo` whose component `componentTipo` (items in `column`) has a FIRST
+ * stored item — the first one that is neither null nor '' (readComponentItems'
+ * hole filter), any lang — that may carry the extension-stripped basename
+ * `basename`. Each answer carries that first item, verbatim, so the caller
+ * decides with its own exact comparison (import_files_match.ts basenamesMatch).
+ *
+ * A SOUND, TIGHT narrowing, with every value bound: a stored string whose
+ * basename equals `basename` either IS it, starts with `basename + '.'`, or holds
+ * it right after a '/' or '\' (the directory strip). A first item that is not a
+ * plain string value (a number, a nested value) cannot be judged here and is
+ * always a candidate. Ids and that one item only — never the record's other
+ * columns. At most `limit` rows (the caller asks one more than it accepts and
+ * refuses a full window: truncation is not an answer).
+ */
+export async function readFirstItemBasenameCandidates(
+	tableName: string,
+	sectionTipo: string,
+	column: MatrixJsonbColumn,
+	componentTipo: string,
+	basename: string,
+	limit: number,
+): Promise<{ section_id: number; item: unknown }[]> {
+	assertMatrixTable(tableName);
+	if (!(MATRIX_JSONB_COLUMNS as readonly string[]).includes(column)) {
+		throw new DedaloError('internal.invariant', {
+			message: `readFirstItemBasenameCandidates: '${column}' is not a matrix jsonb column`,
+			coordinates: { table: tableName },
+		});
+	}
+	// Table + column are allowlist-validated identifiers; every value is bound.
+	const rows = (await sql.unsafe(
+		`SELECT m.section_id, f.item
+		   FROM "${tableName}" AS m
+		   CROSS JOIN LATERAL (
+		     SELECT e.item,
+		            CASE WHEN jsonb_typeof(e.item) = 'string' THEN e.item #>> '{}'
+		                 WHEN jsonb_typeof(e.item) = 'object'
+		                      AND jsonb_typeof(e.item->'value') = 'string' THEN e.item->>'value'
+		                 WHEN jsonb_typeof(e.item) = 'object'
+		                      AND jsonb_typeof(e.item->'value') IS NULL THEN ''
+		            END AS text
+		       FROM jsonb_array_elements(
+		              CASE WHEN jsonb_typeof(m."${column}"->$2) = 'array' THEN m."${column}"->$2
+		                   ELSE jsonb_build_array(m."${column}"->$2) END
+		            ) WITH ORDINALITY AS e(item, ord)
+		      WHERE e.item IS NOT NULL AND e.item <> 'null'::jsonb AND e.item <> '""'::jsonb
+		      ORDER BY e.ord
+		      LIMIT 1
+		   ) AS f
+		  WHERE m.section_tipo = $1
+		    AND (f.text IS NULL
+		         OR f.text = $3
+		         OR left(f.text, length($3) + 1) = $3 || '.'
+		         OR strpos(f.text, '/' || $3) > 0
+		         OR strpos(f.text, chr(92) || $3) > 0)
+		  ORDER BY m.section_id
+		  LIMIT $4`,
+		[sectionTipo, componentTipo, basename, limit],
+	)) as { section_id: number; item: unknown }[];
+	return rows.map((row) => ({ section_id: Number(row.section_id), item: row.item }));
+}
+
+/**
  * The records of `sectionTipo` (never `exceptSectionId`; `null` excepts none —
  * the media-address probe of media/stem_address.ts, where the owner's OWN record
  * under another sibling is a holder too) whose component

@@ -30,6 +30,7 @@
 import { getImportAppendPolicy, isDerivedModel } from '../components/registry.ts';
 import { AUDIT_TIPOS } from '../concepts/section.ts';
 import { DATAFRAME_RELATION_TYPE } from '../concepts/subdatum.ts';
+import { assertExplicitIdHeadroom } from '../db/explicit_id_guard.ts';
 import { type MatrixJsonbColumn, readExistingSectionIds } from '../db/matrix.ts';
 import {
 	absorbComponentItemIds,
@@ -1452,6 +1453,11 @@ export async function executeCsvImport(request: CsvExecuteRequest): Promise<Impo
 						{ section_tipo: sectionTipo },
 						{ level: 2, door: 'import_csv.create' },
 					);
+					// RCX-079: the key is USER INPUT — it may not raise the section's
+					// counter past the headroom (explicit_id_guard.ts, W5's door).
+					await assertExplicitIdHeadroom(table, sectionTipo, sectionId, {
+						door: 'import_csv.create',
+					});
 					// conflictTolerant: a concurrent writer may have taken the id since the
 					// existence snapshot; the insert is then a no-op. bulkProcessId: a REAL
 					// insert writes the run's birth marker (tm_role 3), so a revert knows
