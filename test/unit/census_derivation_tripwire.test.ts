@@ -363,7 +363,7 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 	'test/unit/census_derivation_tripwire.test.ts':
 		'ROOTS: `.` ×2 — this gate: `git ls-files` for the tracked-directory set every written root is checked against.',
 	'test/unit/ci_workflow_tripwire.test.ts':
-		'ROOTS: `.`; `.github/workflows`; `.github/workflows-selfhosted`; `scripts` `test` — `git ls-files` over the whole index is rule 20 (a gitleaks allowlist path must match <=1 tracked file).',
+		'ROOTS: `.`; `.github/workflows`; `.github/workflows-selfhosted`; `scripts` `test`; `scripts/ci` — `git ls-files` over the whole index is rule 20 (a gitleaks allowlist path must match <=1 tracked file); `scripts/ci` is the exec-bit leg (`git ls-files -s -- scripts/ci/*.sh`, the index modes).',
 	'test/unit/client_caller_chain_tripwire.test.ts': 'ROOTS: `client/dedalo/core` `tools`.',
 	'test/unit/client_error_contract_tripwire.test.ts':
 		"ROOTS: `client/dedalo` `tools` ×3; `src` — browser JS: the corpus scan and the `git ls-files` totality check are both fed the census SCAN_ROOTS (whole trees, `**/*.js` — the retired `*/js/**` sub-path left nine tracked tool files outside, GATE-31); the third site is the shared lister's own scan reached through them; `src` is the stray-browser-JS detector.",
