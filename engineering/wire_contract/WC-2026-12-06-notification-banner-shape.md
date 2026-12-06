@@ -24,3 +24,17 @@ renders only that shape — `msg` as TEXT (`text_content`), `class_name` filtere
 
 Gates: `test/unit/notification_banner_shape_native.test.ts` (environment + the real lock handler,
 set / unset / blank), `client/dedalo/test/client/js/test_page.js` ('PAGE notification banner (RCX-139)').
+
+## Addendum 2026-12-06 — one blank rule, at the writer too (review fold)
+
+The blank rule (`a string with a non-whitespace character`) was spelled in three readers and
+not at the writer: `check_config` `set_notification` stored `"   "` verbatim, its status
+reported `notification: true`, and `DEDALO_NOTIFICATION` (environment plain vars) served the
+blank string while the banner doors served `false`. Now ONE function,
+`notificationMessage(value)` (`src/core/resolve/server_state.ts`), decides it for every door:
+`set_notification` stores `notificationMessage(value) ?? false` (a blank, `''` or non-string
+is stored `false`), the status reports `notificationMessage(state.notification) !== null`, and
+`DEDALO_NOTIFICATION` / both `dedalo_notification` doors read through it. Gate:
+`notification_banner_shape_native` (blank values through the real widget → stored `false`,
+every reader agrees; a census that every `dedalo_notification:` emitter in `src/` is
+`currentNotification()`, at least two sites).

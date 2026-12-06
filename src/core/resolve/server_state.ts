@@ -178,8 +178,19 @@ function readStateText(path: string): string | null | Error {
  * banner shows the operator's text and a component activation never clears it.
  */
 export function currentNotification(): false | { msg: string; class_name: 'warning' } {
-	const value = getServerState().notification;
-	return typeof value === 'string' && value.trim() !== '' ? { msg: value, class_name: 'warning' } : false;
+	const message = notificationMessage(getServerState().notification);
+	return message !== null ? { msg: message, class_name: 'warning' } : false;
+}
+
+/**
+ * THE blank rule of the notification (one place): a stored value is a message
+ * only when it is a string with a non-whitespace character. The writer
+ * (check_config set_notification) stores `false` for anything else, and every
+ * reader — the banner shape above, the environment's DEDALO_NOTIFICATION, the
+ * check_config status — asks this, so they cannot disagree on a "   ".
+ */
+export function notificationMessage(value: unknown): string | null {
+	return typeof value === 'string' && value.trim() !== '' ? value : null;
 }
 
 /** The stored state object — or, as a string, why the text is not one. */

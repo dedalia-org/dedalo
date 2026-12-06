@@ -379,7 +379,9 @@ async function computeCheckConfig(): Promise<{
 	// is reported at its real path, not a guess. The session store's real filename is
 	// `dedalo_ts_sessions.sqlite` (session_store.ts); the previous hardcoded
 	// `sessions.sqlite` never existed, so the store was ALWAYS misreported as absent.
-	const { statePath, getServerState } = await import('../../resolve/server_state.ts');
+	const { statePath, getServerState, notificationMessage } = await import(
+		'../../resolve/server_state.ts'
+	);
 	const { SESSION_DB_PATH } = await import('../../security/session_store.ts');
 	const stateFile = statePath();
 	const sources = [
@@ -454,8 +456,7 @@ async function computeCheckConfig(): Promise<{
 	const state = getServerState();
 	const runtimeMode = {
 		maintenance: state.maintenance_mode === true,
-		notification:
-			state.notification !== false && state.notification !== '' && state.notification != null,
+		notification: notificationMessage(state.notification) !== null,
 		// readBool, not readEnv==='true': see diffusion_server_control — the
 		// catalog default (true) must apply when the key was never written.
 		diffusion_native: readBool('DEDALO_DIFFUSION_NATIVE'),
@@ -537,8 +538,10 @@ async function checkConfigSetNotification(
 	if (typeof value !== 'string' && typeof value !== 'boolean') {
 		refuseAction('Error. Request failed. value is not string or bool');
 	}
-	const { setServerState } = await import('../../resolve/server_state.ts');
-	const state = setServerState({ notification: value });
+	const { setServerState, notificationMessage } = await import('../../resolve/server_state.ts');
+	// the ONE blank rule: a blank / whitespace-only message (or a bare `true`)
+	// is stored as `false` — no reader can then call it set
+	const state = setServerState({ notification: notificationMessage(value) ?? false });
 	return { data: true, extend: { state } };
 }
 

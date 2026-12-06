@@ -14,11 +14,19 @@
  * The client rendering is gated in the browser suite (test_page.js, banner leg).
  */
 import { afterAll, describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Glob } from 'bun';
 import type { ApiRequestContext } from '../../src/core/api/handler_context.ts';
 import { utilsApiActions } from '../../src/core/api/handlers/dd_utils_api.ts';
+import { widget as checkConfigWidget } from '../../src/core/area_maintenance/widgets/check_config.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
-import { buildPageGlobals } from '../../src/core/resolve/environment.ts';
-import { currentNotification, getServerState, setServerState } from '../../src/core/resolve/server_state.ts';
+import { buildPageGlobals, buildPlainVars } from '../../src/core/resolve/environment.ts';
+import {
+	currentNotification,
+	getServerState,
+	setServerState,
+} from '../../src/core/resolve/server_state.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 
 const ROOT: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
@@ -36,9 +44,20 @@ async function lockPoll(): Promise<Record<string, unknown>> {
 		{
 			dd_api: 'dd_utils_api',
 			action: 'update_lock_components_state',
-			options: { section_tipo: 'test3', section_id: null, component_tipo: null, action: 'delete_user_section_locks' },
+			options: {
+				section_tipo: 'test3',
+				section_id: null,
+				component_tipo: null,
+				action: 'delete_user_section_locks',
+			},
 		} as unknown as Rqo,
-		{ requestId: `banner-${crypto.randomUUID()}`, clientIp: '127.0.0.1', session: null, csrfCandidate: null, principal: ROOT } as unknown as ApiRequestContext,
+		{
+			requestId: `banner-${crypto.randomUUID()}`,
+			clientIp: '127.0.0.1',
+			session: null,
+			csrfCandidate: null,
+			principal: ROOT,
+		} as unknown as ApiRequestContext,
 	);
 	return answer.body as Record<string, unknown>;
 }
@@ -47,7 +66,7 @@ describe('notification banner: one wire shape, never cleared by activity (RCX-13
 	test('a set message is served as {msg, class_name} by the environment AND the lock poll', async () => {
 		const message = 'Planned downtime at 18:00 <b>today</b>';
 		setServerState({ notification: message });
-		const expected = { msg: message, class_name: 'warning' };
+		const expected = { msg: message, class_name: 'warning' as const };
 		expect(currentNotification()).toEqual(expected);
 		expect((await buildPageGlobals(null, null)).dedalo_notification).toEqual(expected);
 		const poll = await lockPoll();
@@ -61,5 +80,69 @@ describe('notification banner: one wire shape, never cleared by activity (RCX-13
 			expect((await buildPageGlobals(null, null)).dedalo_notification).toBe(false);
 			expect((await lockPoll()).dedalo_notification).toBe(false);
 		}
+	});
+});
+
+describe('the blank rule lives in one place (RCX-139 review #5)', () => {
+	test('a whitespace-only message is NO message for the writer and every reader', async () => {
+		const setNotification = checkConfigWidget.apiActions?.set_notification;
+		if (setNotification === undefined)
+			throw new Error('check_config.set_notification is not registered');
+		for (const blank of ['   ', '\t\n', '', true] as const) {
+			await setNotification({ value: blank } as never, {} as never);
+			expect(getServerState().notification, `stored for ${JSON.stringify(blank)}`).toBe(false);
+			expect(currentNotification()).toBe(false);
+			expect(buildPlainVars(null, null).DEDALO_NOTIFICATION).toBe(null);
+			const status = await checkConfigWidget.getValue?.({} as never, {} as never);
+			const payload = (status as { data: { runtime_mode: { notification: boolean } } }).data;
+			expect(payload.runtime_mode.notification).toBe(false);
+		}
+		// CONTROL: a real message is set for all of them
+		await setNotification({ value: ' Downtime ' } as never, {} as never);
+		expect(getServerState().notification).toBe(' Downtime ');
+		expect(buildPlainVars(null, null).DEDALO_NOTIFICATION).toBe(' Downtime ');
+		const status = await checkConfigWidget.getValue?.({} as never, {} as never);
+		expect(
+			(status as { data: { runtime_mode: { notification: boolean } } }).data.runtime_mode
+				.notification,
+		).toBe(true);
+	});
+});
+
+describe('every door that emits dedalo_notification serves currentNotification() (review #8)', () => {
+	const REPO_ROOT = join(import.meta.dir, '..', '..');
+	const stripComments = (src: string): string =>
+		src
+			.replace(/\/\*[\s\S]*?\*\//g, (block) => block.replace(/[^\n]/g, ' '))
+			.split('\n')
+			.map((line) => line.replace(/(^|[^:'"`\\])\/\/.*$/, '$1'))
+			.join('\n');
+	const EMIT = /\bdedalo_notification\s*:\s*([^,}\n]*)/g;
+
+	test('derived census over src/: every emitter value is currentNotification()', () => {
+		const sites: string[] = [];
+		const wrong: string[] = [];
+		for (const file of new Glob('src/**/*.ts').scanSync({ cwd: REPO_ROOT })) {
+			const source = stripComments(readFileSync(join(REPO_ROOT, file), 'utf8'));
+			for (const match of source.matchAll(EMIT)) {
+				sites.push(file);
+				if ((match[1] ?? '').trim() !== 'currentNotification()') wrong.push(`${file}: ${match[0]}`);
+			}
+		}
+		expect(sites.length).toBeGreaterThanOrEqual(2);
+		expect(wrong).toEqual([]);
+	});
+
+	test('controls: the census sees a wrong emitter and ignores a comment', () => {
+		const seen = (src: string) =>
+			[...stripComments(src).matchAll(EMIT)].map((m) => (m[1] ?? '').trim());
+		expect(seen('extend: { dedalo_notification: null }')).toEqual(['null']);
+		expect(seen('const a = { dedalo_notification: getServerState().notification, x: 1 }')).toEqual([
+			'getServerState().notification',
+		]);
+		expect(seen('// dedalo_notification: null')).toEqual([]);
+		expect(seen('{ dedalo_notification: currentNotification() }')).toEqual([
+			'currentNotification()',
+		]);
 	});
 });

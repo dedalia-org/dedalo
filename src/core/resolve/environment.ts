@@ -29,7 +29,7 @@ import { DEDALO_BUILD, DEDALO_ENGINE_VERSION, RELEASE_IDENTITY } from '../update
 import { DEDALO_DATA_VERSION, formatVersion } from '../update/version.ts';
 import { getAlpha2FromCode, getLangNameFromCode } from './lang_names.ts';
 import { currentApplicationLang, currentDataLang, isChoosableDataLang } from './request_lang.ts';
-import { currentNotification, getServerState } from './server_state.ts';
+import { currentNotification, getServerState, notificationMessage } from './server_state.ts';
 
 /**
  * Dev-mode signal (L5): the SERVER posture. It drives DEVELOPMENT_SERVER (and,
@@ -70,9 +70,9 @@ function userSurfaces(
 	return { showDebug: session.userId === -1, showDeveloper: principal?.isDeveloper === true };
 }
 
-/** A non-empty notification string, else null. */
+/** The notification message, else null — the ONE blank rule (server_state notificationMessage). */
 function notificationText(notification: unknown): string | null {
-	return typeof notification === 'string' && notification !== '' ? notification : null;
+	return notificationMessage(notification);
 }
 
 /**
