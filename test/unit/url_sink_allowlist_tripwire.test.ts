@@ -26,7 +26,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Glob } from 'bun';
+import { browserSources } from '../helpers/browser_corpus.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const read = (rel: string): string => readFileSync(join(REPO_ROOT, rel), 'utf8');
@@ -123,7 +123,6 @@ describe('one scheme allowlist, at the URL sinks', () => {
 	});
 });
 
-
 /**
  * THE RAW URL SINK CENSUS (RC deep audit RCX-164, 2026-12-06).
  *
@@ -143,7 +142,8 @@ describe('one scheme allowlist, at the URL sinks', () => {
  * then demands the lower number. A file that carries RECORD-AUTHORED URLs by
  * design (component_iri) is pinned explicitly below.
  */
-const RAW_URL_SINK = /(?:\.(?:href|src)\s*=(?!=)\s*|\.setAttribute\(\s*['"](?:href|src)['"]\s*,\s*|window\.open\(\s*|\.location\s*=(?!=)\s*|\.location\.(?:assign|replace)\(\s*)([^\n]*)/g;
+const RAW_URL_SINK =
+	/(?:\.(?:href|src)\s*=(?!=)\s*|\.setAttribute\(\s*['"](?:href|src)['"]\s*,\s*|window\.open\(\s*|\.location\s*=(?!=)\s*|\.location\.(?:assign|replace)\(\s*)([^\n]*)/g;
 
 function stripComments(src: string): string {
 	return src
@@ -165,14 +165,19 @@ function countRawUrlSinks(source: string): number {
 	return count;
 }
 
-function censusRawUrlSinks(): Record<string, number> {
+/** The scanned files: the shared browser corpus (git's view; vendored lib/ and
+ * .min.js skipped), narrowed to the app core and the tool clients. */
+function urlSinkCorpus(): string[] {
+	return browserSources().filter(
+		(file) => file.startsWith('client/dedalo/core/') || /^tools\/[^/]+\/js\//.test(file),
+	);
+}
+
+function censusRawUrlSinks(files: readonly string[]): Record<string, number> {
 	const out: Record<string, number> = {};
-	for (const pattern of ['client/dedalo/core/**/*.js', 'tools/*/js/**/*.js']) {
-		for (const file of new Glob(pattern).scanSync({ cwd: REPO_ROOT })) {
-			if (file.includes('/lib/') || file.endsWith('.min.js')) continue;
-			const count = countRawUrlSinks(read(file));
-			if (count > 0) out[file] = count;
-		}
+	for (const file of files) {
+		const count = countRawUrlSinks(read(file));
+		if (count > 0) out[file] = count;
 	}
 	return out;
 }
@@ -248,7 +253,8 @@ const RAW_URL_SINK_RATCHET: Readonly<Record<string, number>> = {
 };
 
 describe('every client URL sink is accounted for (RCX-164)', () => {
-	const census = censusRawUrlSinks();
+	const corpus = urlSinkCorpus();
+	const census = censusRawUrlSinks(corpus);
 
 	test('the census sees what it must (anti-vacuity)', () => {
 		expect(countRawUrlSinks('link_node.href = entries[i].iri')).toBe(1);
@@ -257,12 +263,15 @@ describe('every client URL sink is accounted for (RCX-164)', () => {
 		expect(countRawUrlSinks('img.src = safe_url(x)')).toBe(0);
 		expect(countRawUrlSinks("a.href = 'https://dedalo.dev/'")).toBe(0);
 		expect(countRawUrlSinks('// link.href = x')).toBe(0);
+		expect(corpus.length).toBeGreaterThan(500);
 		expect(Object.keys(census).length).toBeGreaterThan(20);
 	});
 
 	test('the component_iri LIST view has no raw sink (record-authored IRIs)', () => {
 		expect(census['client/dedalo/core/component_iri/js/render_list_component_iri.js'] ?? 0).toBe(0);
-		expect(read('client/dedalo/core/component_iri/js/render_list_component_iri.js')).toContain('safe_url(entries[i].iri)');
+		expect(read('client/dedalo/core/component_iri/js/render_list_component_iri.js')).toContain(
+			'safe_url(entries[i].iri)',
+		);
 	});
 
 	test('the raw sink counts equal the ratchet, file by file (exact, shrink-only)', () => {
@@ -271,9 +280,13 @@ describe('every client URL sink is accounted for (RCX-164)', () => {
 			const seen = census[file] ?? 0;
 			const allowed = RAW_URL_SINK_RATCHET[file] ?? 0;
 			if (seen > allowed) {
-				drift.push(`${file}: ${seen} raw URL sinks, ratchet ${allowed} — route the new one through safe_url / the ui href|src factory`);
+				drift.push(
+					`${file}: ${seen} raw URL sinks, ratchet ${allowed} — route the new one through safe_url / the ui href|src factory`,
+				);
 			} else if (seen < allowed) {
-				drift.push(`${file}: ${seen} raw URL sinks, ratchet ${allowed} — lower it (shrink-only, exact)`);
+				drift.push(
+					`${file}: ${seen} raw URL sinks, ratchet ${allowed} — lower it (shrink-only, exact)`,
+				);
 			}
 		}
 		expect(drift).toEqual([]);
