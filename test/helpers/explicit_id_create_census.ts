@@ -92,7 +92,7 @@ function callArguments(code: string, open: number): string[] {
 function idArgumentOf(primitive: string, args: string[]): string | null {
 	const index = PRIMITIVES[primitive];
 	const spread = args.find((arg) => arg.startsWith('...'));
-	if (index === null) return args[2] ?? '?';
+	if (index === null || index === undefined) return args[2] ?? '?';
 	const id = args[index];
 	if (id !== undefined && id !== 'undefined') return id;
 	return spread ?? null;
