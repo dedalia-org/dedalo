@@ -37,7 +37,7 @@
 import { coerceSectionId } from '../../concepts/section_id.ts';
 import { ok } from '../../errors/convert.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
-import { getNode } from '../../ontology/resolver.ts';
+import { getNode, tipoInSectionContainment } from '../../ontology/resolver.ts';
 import { currentDataLang } from '../../resolve/request_lang.ts';
 import { getRecordComponentPermission, isActorsOwnUserRecord } from '../../security/permissions.ts';
 import { authorizeRecordAccess, parseRecordId } from '../../security/write_door.ts';
@@ -96,13 +96,32 @@ async function widgetDataGrant(
 	sectionTipo: string,
 	sectionId: number,
 ): Promise<{ componentTipo: string; sectionTipo: string; sectionId: number }> {
-	if (!isActorsOwnUserRecord(principal, sectionTipo, sectionId)) {
-		return authorizeRecordAccess(
-			principal,
-			{ section_tipo: sectionTipo, component_tipo: tipo, section_id: sectionId },
-			{ mode: 'read', level: 1, sectionFloor: 1, door: 'dd_component_info.get_widget_data' },
-		);
+	const grant = isActorsOwnUserRecord(principal, sectionTipo, sectionId)
+		? await ownUserRecordGrant(principal, tipo, sectionTipo, sectionId)
+		: await authorizeRecordAccess(
+				principal,
+				{ section_tipo: sectionTipo, component_tipo: tipo, section_id: sectionId },
+				{ mode: 'read', level: 1, sectionFloor: 1, door: 'dd_component_info.get_widget_data' },
+			);
+	// CONTAINMENT (RCX-004): a rule grant (tools register, public-list sections)
+	// answers RULE_READ for ANY tipo under its section, so the pair grant alone
+	// let a foreign info component (dd128's user_activity) be hosted on an open
+	// section with section_id = a victim's user id. The component must be a node
+	// OF the host's (real) section; refused exactly like a missing grant. Runs
+	// after the door so a malformed tipo still answers the door's grammar code.
+	if (!(await tipoInSectionContainment(grant.componentTipo, grant.sectionTipo))) {
+		throw new DedaloError('perm.denied', { coordinates: { section_tipo: sectionTipo, tipo } });
 	}
+	return grant;
+}
+
+/** The actor's own user record: read level >= 1 on the dd128-aware resolver alone (Gate A). */
+async function ownUserRecordGrant(
+	principal: Parameters<typeof getRecordComponentPermission>[0],
+	tipo: string,
+	sectionTipo: string,
+	sectionId: number,
+): Promise<{ componentTipo: string; sectionTipo: string; sectionId: number }> {
 	if ((await getRecordComponentPermission(principal, sectionTipo, tipo, sectionId)) < 1) {
 		throw new DedaloError('perm.denied', { coordinates: { section_tipo: sectionTipo, tipo } });
 	}

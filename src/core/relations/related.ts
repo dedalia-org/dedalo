@@ -22,7 +22,10 @@ import { DATAFRAME_RELATION_TYPE } from '../concepts/subdatum.ts';
 import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getMatrixTableFromTipo, getNode } from '../ontology/resolver.ts';
-import { findInverseReferences } from '../search/search_related.ts';
+import { countInverseReferences, findInverseReferences } from '../search/search_related.ts';
+import { ddoIsAuthorized, type Principal } from '../security/permissions.ts';
+import { scopeRecords } from '../security/record_scope.ts';
+import { assertEmissionScoped } from '../security/scope_ledger.ts';
 
 export const RELATED_UNIDIRECTIONAL = 'dd620';
 export const RELATED_BIDIRECTIONAL = 'dd467';
@@ -465,6 +468,9 @@ async function labelOfReference(
 	fieldsSeparator: string,
 	lang: string,
 ): Promise<string | null> {
+	// THE EMITTER CHECK (security/scope_ledger.ts): a label is the referenced
+	// record's content — emitted only for a record the predicate admitted.
+	assertEmissionScoped('related.labelOfReference', reference.section_tipo, reference.section_id);
 	const { resolveCellValue } = await import('../resolve/relation_list.ts');
 	const { getModelByTipo } = await import('../ontology/resolver.ts');
 	const unresolved: string[] = [];
@@ -528,4 +534,191 @@ export async function getCalculatedReferences(
 		});
 	}
 	return wrapped;
+}
+
+/**
+ * The page of computed references one item carries (RC deep audit RCX-125):
+ * the references beyond it are COUNTED in `references_total`, never emitted —
+ * a hub record with thousands of inverse pointers, or a list page over one wide
+ * equivalence class, emitted every one of them, labelled.
+ */
+export const RELATED_REFERENCES_PAGE = 100;
+
+/** One emitted reference: the locator always; the label only when the caller may read it. */
+export interface CalculatedReference {
+	value: RelatedReference;
+	label: string | null;
+}
+
+/** Options of {@link getCalculatedReferencesPage}. */
+export interface ReferencesPageOptions {
+	showDdoTipos: string[];
+	fieldsSeparator: string;
+	/**
+	 * The reading principal. Absent = an internal read (every label resolves).
+	 * Present: each reference is judged by the ONE record-scope predicate
+	 * (scopeRecords) and each label column by the component read grant at the
+	 * reference's own section (ddoIsAuthorized).
+	 */
+	principal?: Principal;
+	/** Graph access — a per-emission memo so a list page walks each node once. */
+	io?: RelatedGraphIO;
+	/** Per-emission label memo, keyed by record + columns. */
+	labels?: Map<string, string | null>;
+}
+
+/**
+ * The computed back-references of one component instance as the client gets
+ * them (PHP get_calculated_references :152, BOUNDED and SCOPED — RC deep audit
+ * RCX-020 / RCX-125):
+ *  - [] for UNIDIRECTIONAL; one inverse hop for BIDIRECTIONAL (a page of
+ *    RELATED_REFERENCES_PAGE + the indexed count); the closure for
+ *    MULTIDIRECTIONAL (its first RELATED_REFERENCES_PAGE + its size);
+ *  - every reference keeps its LOCATOR (owner rule 2026-11-11: inverse
+ *    relations are always complete — pointers and total are never scoped);
+ *  - its LABEL is the referenced record's content, so it is resolved only for
+ *    a record the caller's scope admits, from the show columns the caller may
+ *    read there — otherwise `label: null` (existence only).
+ */
+export async function getCalculatedReferencesPage(
+	tipo: string,
+	sectionTipo: string,
+	sectionId: number | string,
+	lang: string,
+	options: ReferencesPageOptions,
+): Promise<{ references: CalculatedReference[]; total: number }> {
+	const node = await getNode(tipo);
+	const typeRel = getRelationTypeRel(node?.properties ?? null);
+	const root = { section_tipo: sectionTipo, section_id: sectionId, from_component_tipo: tipo };
+	let page: RelatedReference[];
+	let total: number;
+	if (typeRel === RELATED_BIDIRECTIONAL) {
+		({ page, total } = await inversePage(tipo, sectionTipo, sectionId));
+	} else if (typeRel === RELATED_MULTIDIRECTIONAL) {
+		const closure = await getReferencesRecursive(
+			tipo,
+			root,
+			typeRel,
+			false,
+			lang,
+			new Set(),
+			options.io ?? DB_GRAPH_IO,
+		);
+		page = closure.slice(0, RELATED_REFERENCES_PAGE);
+		total = closure.length;
+	} else {
+		return { references: [], total: 0 };
+	}
+	return { references: await labelPage(page, lang, options), total };
+}
+
+/** BIDIRECTIONAL: the first page of the one inverse hop, and its indexed count. */
+async function inversePage(
+	tipo: string,
+	sectionTipo: string,
+	sectionId: number | string,
+): Promise<{ page: RelatedReference[]; total: number }> {
+	const filter = [
+		{ section_tipo: sectionTipo, section_id: Number(sectionId), from_component_tipo: tipo },
+	];
+	const hits = await findInverseReferences(filter, {
+		limit: RELATED_REFERENCES_PAGE,
+		order: 'section_id',
+		sectionTipos: [sectionTipo],
+	});
+	const page = hits.map((hit) => ({
+		section_tipo: hit.section_tipo,
+		section_id: hit.section_id,
+		from_component_tipo: tipo,
+	}));
+	if (page.length < RELATED_REFERENCES_PAGE) return { page, total: page.length };
+	const { total } = await countInverseReferences(filter, { sectionTipos: [sectionTipo] });
+	return { page, total };
+}
+
+/** Wrap a page {value, label}: labels only for admitted records and readable columns. */
+async function labelPage(
+	page: readonly RelatedReference[],
+	lang: string,
+	options: ReferencesPageOptions,
+): Promise<CalculatedReference[]> {
+	const readable = await readableReferenceKeys(page, options.principal);
+	const columnsBySection = new Map<string, string[]>();
+	const wrapped: CalculatedReference[] = [];
+	for (const reference of page) {
+		const key = `${reference.section_tipo}_${reference.section_id}`;
+		if (readable !== null && !readable.has(key)) {
+			wrapped.push({ value: reference, label: null });
+			continue;
+		}
+		let columns = columnsBySection.get(reference.section_tipo);
+		if (columns === undefined) {
+			columns = await readableColumns(reference.section_tipo, options);
+			columnsBySection.set(reference.section_tipo, columns);
+		}
+		const memoKey = `${key}|${columns.join(',')}`;
+		let label = options.labels?.get(memoKey);
+		if (label === undefined) {
+			label = await labelOfReference(reference, columns, options.fieldsSeparator, lang);
+			options.labels?.set(memoKey, label);
+		}
+		wrapped.push({ value: reference, label });
+	}
+	return wrapped;
+}
+
+/** The record keys of `page` the principal's scope admits; null = no principal (internal). */
+async function readableReferenceKeys(
+	page: readonly RelatedReference[],
+	principal: Principal | undefined,
+): Promise<Set<string> | null> {
+	if (principal === undefined) return null;
+	const kept = await scopeRecords(principal, page);
+	return new Set(kept.map((reference) => `${reference.section_tipo}_${reference.section_id}`));
+}
+
+/** The show columns the principal may read at `sectionTipo` (all of them for an internal read). */
+async function readableColumns(
+	sectionTipo: string,
+	options: ReferencesPageOptions,
+): Promise<string[]> {
+	const principal = options.principal;
+	if (principal === undefined) return options.showDdoTipos;
+	const kept: string[] = [];
+	for (const tipo of options.showDdoTipos) {
+		if (await ddoIsAuthorized(principal, sectionTipo, tipo)) kept.push(tipo);
+	}
+	return kept;
+}
+
+/**
+ * A graph-access memo for ONE emission (RC deep audit RCX-125): a list page
+ * whose rows share an equivalence class walks each node's inverse hop and
+ * stored links once, not once per row.
+ */
+export function memoizedGraphIO(): RelatedGraphIO {
+	const inverse = new Map<string, Promise<RelatedReference[]>>();
+	const stored = new Map<string, Promise<StoredRelationLink[]>>();
+	const keyOf = (tipo: string, sectionTipo: string, sectionId: number | string) =>
+		`${tipo}|${sectionTipo}|${sectionId}`;
+	return {
+		getInverse(tipo, sectionTipo, sectionId) {
+			const key = keyOf(tipo, sectionTipo, sectionId);
+			let hit = inverse.get(key);
+			if (hit === undefined) {
+				hit = DB_GRAPH_IO.getInverse(tipo, sectionTipo, sectionId);
+				inverse.set(key, hit);
+			}
+			return hit;
+		},
+		readStored(tipo, sectionTipo, sectionId) {
+			const key = keyOf(tipo, sectionTipo, sectionId);
+			let hit = stored.get(key);
+			if (hit === undefined) {
+				hit = DB_GRAPH_IO.readStored(tipo, sectionTipo, sectionId);
+				stored.set(key, hit);
+			}
+			return hit;
+		},
+	};
 }

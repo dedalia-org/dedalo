@@ -24,7 +24,7 @@
 
 import type { Rqo } from '../concepts/rqo.ts';
 import { coerceSectionId } from '../concepts/section_id.ts';
-import { clampClientLimit } from '../concepts/sqo.ts';
+import { CLIENT_MAX_LIMIT, clampClientLimit } from '../concepts/sqo.ts';
 import { readMatrixRecord } from '../db/matrix.ts';
 import { lockMatrixRowsForKeyShare } from '../db/matrix_write.ts';
 import { acquireNodeLock } from '../db/postgres.ts';
@@ -163,6 +163,50 @@ async function resolveTreePickerScope(
 		})();
 	}
 	return picker.resolved;
+}
+
+/**
+ * The sections a verified tree picker admits WITHOUT the principal's section
+ * grant — its writer component's targets (treeAdmission's 'scoped' leg), handed
+ * to the record-scope predicate as LEG 1 (security/record_scope.ts
+ * scopeRecords): the projects filter and the record ACL still apply to every
+ * record of them. Undefined when the request declares no picker.
+ */
+async function pickerAdmittedSections(
+	picker: TreePickerScope,
+	principal: Principal,
+): Promise<ReadonlySet<string> | undefined> {
+	const scope = await resolveTreePickerScope(picker, principal);
+	return scope === null ? undefined : new Set(scope.targets);
+}
+
+/**
+ * Mode B's client list, BOUNDED (RC deep audit RCX-107): the distinct
+ * addresses, first occurrence kept (parseChildData builds each once); more
+ * than CLIENT_MAX_LIMIT distinct entries is refused, never cut — a page of the
+ * tree is never that large, and a silent cut would hide nodes.
+ */
+function boundedClientChildren(children: readonly ParseLocator[]): ParseLocator[] {
+	if (!Array.isArray(children)) {
+		throw new DedaloError('request.invalid_options', {
+			coordinates: { action: 'get_children_data', field: 'source.children' },
+		});
+	}
+	const distinct = new Set<string>();
+	for (const locator of children) {
+		distinct.add(`${String(locator?.section_tipo)}_${String(locator?.section_id)}`);
+		if (distinct.size > CLIENT_MAX_LIMIT) {
+			throw new DedaloError('request.invalid_options', {
+				message: `get_children_data: source.children names more than ${CLIENT_MAX_LIMIT} distinct nodes`,
+				coordinates: {
+					action: 'get_children_data',
+					field: 'source.children',
+					max: CLIENT_MAX_LIMIT,
+				},
+			});
+		}
+	}
+	return [...children];
 }
 
 /** How `sectionTipo` is admitted (TreeAdmission). */
@@ -329,7 +373,16 @@ export async function getNodeData(rqo: Rqo, principal: Principal): Promise<TsApi
 	};
 	if (childrenTipo !== null && childrenTipo !== '') locator.from_component_tipo = childrenTipo;
 
-	const arChildrenData = await parseChildData([locator], areaModel, tsOptions, null, principal);
+	const arChildrenData = await parseChildData(
+		[locator],
+		areaModel,
+		tsOptions,
+		null,
+		principal,
+		await pickerAdmittedSections(picker, principal),
+	);
+	// A record outside the caller's scope (or missing) builds no node: the same
+	// `data: null` either way, so the answer is no existence oracle (RCX-012).
 	const [node] = await scopeNodes(arChildrenData, scopedSections, principal, picker);
 	return { data: node ?? null };
 }
@@ -448,6 +501,7 @@ async function childrenComponentPage(
 		tsOptions,
 		request.pagination,
 		principal,
+		await pickerAdmittedSections(picker, principal),
 	);
 	if (parentAdmission === 'scoped') {
 		childrenData.ar_children_data = await scopedChildrenPage(
@@ -472,7 +526,7 @@ async function clientChildrenList(
 	picker: TreePickerScope,
 ): Promise<TsApiOutcome> {
 	const { sectionTipo, sectionId, pagination } = request;
-	const children = request.children ?? [];
+	const children = boundedClientChildren(request.children ?? []);
 	const scopedSections = await requireTreeReadLevels(
 		principal,
 		children.map((locator) => locator.section_tipo),
@@ -487,6 +541,7 @@ async function clientChildrenList(
 		tsOptions,
 		parentLocator,
 		principal,
+		await pickerAdmittedSections(picker, principal),
 	);
 	const arChildrenData = await scopeNodes(builtChildren, scopedSections, principal, picker);
 	return { data: { ar_children_data: arChildrenData, pagination } };

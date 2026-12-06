@@ -8,6 +8,7 @@ import { readString } from '../../../config/readers.ts';
 import { isValidTipo } from '../../concepts/ontology.ts';
 import { DedaloError, isDedaloError, ok } from '../../errors/index.ts';
 import { publicOrigin, publicOriginIsLocal } from '../../resolve/public_origin.ts';
+import { currentNotification } from '../../resolve/server_state.ts';
 import {
 	isApplicationLang,
 	isChoosableDataLang,
@@ -15,7 +16,8 @@ import {
 } from '../../resolve/request_lang.ts';
 import { assertInstalledDataLang } from '../../section/record/save_component.ts';
 import { login } from '../../security/auth.ts';
-import { getPermissions } from '../../security/permissions.ts';
+import type { Principal } from '../../security/permissions.ts';
+import { ddoIsAuthorized, getPermissions } from '../../security/permissions.ts';
 import { getSession, setSessionLangs } from '../../security/session_store.ts';
 import { isLoopbackHost } from '../../security/ssrf_guard.ts';
 import { DEDALO_DATA_VERSION, parseVersionString } from '../../update/version.ts';
@@ -163,6 +165,76 @@ function parseRecordRef(options: unknown): { sectionTipo: string; sectionId: num
  */
 const OWN_LOCK_CLEANUP_ACTION = 'delete_user_section_locks';
 
+/** The lock action that ACQUIRES a lock other users then run into. */
+const LOCK_ACQUIRE_ACTION = 'focus';
+
+/**
+ * The record-addressed half of the lock doors' gate (RCX-161): the section
+ * grant alone let a project-A reader poll who is editing a project-B record
+ * (an existence + activity oracle) and plant `focus` locks on records and
+ * components they can neither read nor write. A lock triple is therefore
+ * judged like the record and component it names:
+ *   - the section grant (level >= 1);
+ *   - when a record is named: an integer id inside the caller's record scope;
+ *   - when a component is named: the caller's component grant (read), and
+ *     WRITE (>= 2) for the acquiring action.
+ * An out-of-scope record answers perm.denied exactly like a missing grant, so
+ * the door is no existence oracle. Gate: test/unit/scope_records_native.test.ts.
+ */
+async function gateLockTarget(
+	principal: Principal,
+	sectionTipo: string,
+	options: { section_id?: unknown; component_tipo?: string | null; action?: string },
+): Promise<void> {
+	const allowed =
+		(await getPermissions(principal, sectionTipo, sectionTipo)) >= 1 &&
+		(await lockRecordInScope(principal, sectionTipo, lockRecordId(options.section_id))) &&
+		(await lockComponentAllowed(principal, sectionTipo, options));
+	if (!allowed) {
+		throw new DedaloError('perm.denied', { coordinates: { section_tipo: sectionTipo } });
+	}
+}
+
+/** No record named (a section-level event) → nothing to scope; else the one predicate. */
+async function lockRecordInScope(
+	principal: Principal,
+	sectionTipo: string,
+	sectionId: number | null,
+): Promise<boolean> {
+	if (sectionId === null) return true;
+	const { principalCanAccessRecord } = await import('../../security/record_scope.ts');
+	return principalCanAccessRecord(sectionTipo, sectionId, principal);
+}
+
+/** The named component: its read grant, and WRITE (>= 2) for the acquiring action. */
+async function lockComponentAllowed(
+	principal: Principal,
+	sectionTipo: string,
+	options: { component_tipo?: string | null; action?: string },
+): Promise<boolean> {
+	const componentTipo = options.component_tipo;
+	if (typeof componentTipo !== 'string' || componentTipo === '') return true;
+	if (!(await ddoIsAuthorized(principal, sectionTipo, componentTipo))) return false;
+	if (options.action !== LOCK_ACQUIRE_ACTION) return true;
+	return (await getPermissions(principal, sectionTipo, componentTipo)) >= 2;
+}
+
+/**
+ * A lock's record id: absent → null (no record named — a section-level event);
+ * present → a positive integer, or request.invalid_options. Never a free string
+ * into the lock table's bind.
+ */
+function lockRecordId(value: unknown): number | null {
+	if (value === undefined || value === null || value === '') return null;
+	const sectionId = Number(value);
+	if (!Number.isInteger(sectionId) || sectionId <= 0) {
+		throw new DedaloError('request.invalid_options', {
+			publicMessage: 'options.section_id must be a positive integer',
+		});
+	}
+	return sectionId;
+}
+
 /**
  * The ONE validation of a lock handler's `options.section_tipo`, run before any
  * branch reads it. Absent / null / '' → request.invalid_options (the field is
@@ -286,12 +358,7 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 			'update_lock_components_state',
 		);
 		if (options.action !== OWN_LOCK_CLEANUP_ACTION) {
-			const level = await getPermissions(principal, sectionTipo, sectionTipo);
-			if (level < 1) {
-				throw new DedaloError('perm.denied', {
-					coordinates: { section_tipo: sectionTipo },
-				});
-			}
+			await gateLockTarget(principal, sectionTipo, options);
 		}
 		const { updateLockComponentsState } = await import('../../section/locks.ts');
 		const outcome = await updateLockComponentsState({
@@ -304,14 +371,17 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 		});
 		// The lock answer is a PAYLOAD, not an envelope (section/locks.ts): the
 		// applied flag is the envelope `data`, and the keys the client reads by
-		// name (`in_use`, `full_username`, `msg`, plus the PHP `dato` /
-		// `dedalo_notification` fossils) ride as extension keys — ERRORS_SPEC §3.0.
+		// name (`in_use`, `full_username`, `msg`, plus the PHP `dato` fossil and
+		// `dedalo_notification`) ride as extension keys — ERRORS_SPEC §3.0.
+		// dedalo_notification is the CURRENT banner (RCX-139): the client publishes
+		// it on every lock answer, so a null here cleared the operator's banner on
+		// every component activation.
 		const { applied, ...lockFields } = outcome;
 		return {
 			status: 200,
 			body: ok(applied, {
 				requestId: context.requestId,
-				extend: { ...lockFields, dedalo_notification: null },
+				extend: { ...lockFields, dedalo_notification: currentNotification() },
 			}),
 		};
 	},
@@ -326,14 +396,7 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 		// Fail-closed (L4): section_tipo is required AND a tipo, and the read gate
 		// runs unconditionally — never skip it when the field is absent/falsy.
 		const sectionTipo = requireLockSectionTipo(options.section_tipo, 'get_lock_status');
-		{
-			const level = await getPermissions(principal, sectionTipo, sectionTipo);
-			if (level < 1) {
-				throw new DedaloError('perm.denied', {
-					coordinates: { section_tipo: sectionTipo },
-				});
-			}
-		}
+		await gateLockTarget(principal, sectionTipo, options);
 		const { getLockStatus } = await import('../../section/locks.ts');
 		const outcome = await getLockStatus({
 			section_id: options.section_id ?? null,
@@ -408,15 +471,23 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 			});
 		}
 		const { sectionTipo, sectionId } = ref;
+		// The record's scope too (RCX-034): the section grant alone made this an
+		// existence oracle over other projects' records and their operators.
+		const { principalCanAccessRecord } = await import('../../security/record_scope.ts');
 		const level = await getPermissions(principal, sectionTipo, sectionTipo);
-		if (level < 1) {
-			throw new DedaloError('perm.denied', { coordinates: { section_tipo: sectionTipo } });
+		if (level < 1 || !(await principalCanAccessRecord(sectionTipo, sectionId, principal))) {
+			throw new DedaloError('perm.denied', {
+				coordinates: { section_tipo: sectionTipo, section_id: sectionId },
+			});
 		}
 		const { mediaJobs } = await import('../../media/jobs.ts');
-		const { activityRowFromMediaJob, stampForeignOwnerNames } = await import('../activity.ts');
+		const { activityRowFromMediaJob, stampForeignOwnerNames, withholdForeignErrors } = await import(
+			'../activity.ts'
+		);
 		const records = mediaJobs.jobsForRecord(sectionTipo, sectionId);
 		const rows = records.map(activityRowFromMediaJob);
 		await stampForeignOwnerNames(records, rows, principal.userId);
+		withholdForeignErrors(records, rows, principal.userId);
 		// `jobs` is the owned top-level key the activity tray reads by name.
 		return {
 			status: 200,

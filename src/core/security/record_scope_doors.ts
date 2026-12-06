@@ -1,0 +1,192 @@
+/**
+ * THE RECORD-SCOPE POSTURE of every HTTP door (RC deep audit W2, G1b) — the
+ * RECORD-key twin of `read_door.ts` READ_DOOR_POSTURE (which judges the
+ * COMPONENT key). One question per door: which records does it emit, and
+ * through what is each of them scoped to the caller?
+ *
+ * TOTAL over the dispatch registry (`api/dispatch.ts` listRegisteredActions),
+ * derived, not hand-listed: `test/unit/record_scope_doors_tripwire.test.ts`
+ * fails on a registered action this map does not classify and on a stale key.
+ *
+ * POSTURES:
+ *   scoped      Emits records (addresses, content, existence, counts). Every
+ *               one passes the ONE predicate — `record_scope.ts scopeRecords`
+ *               (or its single/set forms), or the assembler built WITH the
+ *               principal (`buildSearchSql(…, { principal })`), which is the
+ *               same predicate. ENFORCED AT RUNTIME (security/scope_ledger.ts):
+ *               in a test process / dev server the dispatch door refuses an
+ *               `ok` answer to a scoped principal when the predicate never
+ *               ran, and the door's emitters refuse a record it never admitted.
+ *   own         Only the caller's own rows (keyed by its user id / session).
+ *   admin_only  Refuses every principal that is not a global admin — ENFORCED
+ *               AT RUNTIME the same way: an `ok` to anyone else is refused.
+ *   none        Emits no record at all: ontology, configuration, system state.
+ *   delegates   A polymorphic door; the delegate's own gates apply (`to`).
+ *   write       A write door — its scope is the write door's
+ *               (human_write_scope_tripwire), out of this map's question.
+ */
+
+export type RecordScopePosture =
+	| { records: 'scoped'; via: string }
+	| { records: 'own'; via: string }
+	| { records: 'admin_only'; via: string }
+	| { records: 'none'; reason: string }
+	| { records: 'delegates'; to: string }
+	| { records: 'write'; reason: string };
+
+const ASSEMBLER = 'the assembler with the principal (buildSearchSql { principal })';
+const RECORD_GATE = 'authorizeRecordAccess → principalCanAccessRecord (write_door.ts assertScope)';
+const RAG = 'ai/rag/retrieval.ts aclGate → the assembler probe per record';
+const IDENTIFY = 'scopeRecordHits over the seed and every candidate';
+const ADMIN = 'refuses any principal that is not a global admin';
+const OWN_JOB = 'mayStreamJob — the caller’s own jobs (unowned system jobs carry no record)';
+
+const write = (reason: string): RecordScopePosture => ({ records: 'write', reason });
+const none = (reason: string): RecordScopePosture => ({ records: 'none', reason });
+const scoped = (via: string): RecordScopePosture => ({ records: 'scoped', via });
+
+/** Classified record-scope posture of every registered `<dd_api>:<action>`. */
+export const RECORD_SCOPE_POSTURE: ReadonlyMap<string, RecordScopePosture> = new Map<
+	string,
+	RecordScopePosture
+>([
+	// ── dd_core_api ──────────────────────────────────────────────────────────
+	[
+		'dd_core_api:read',
+		scoped(
+			`${ASSEMBLER} (section/search reads); principalCanAccessRecord (get_data); rowScopeFor (related); filterLocatorsInScope (resolve_data); scopeRecords (tree nodes); the §7.4 Time Machine grant (sqo.mode tm — owner decision, read_tm.ts)`,
+		),
+	],
+	['dd_core_api:start', scoped('deepLinkRecordInScope → principalCanAccessRecord')],
+	['dd_core_api:read_raw', scoped(ASSEMBLER)],
+	['dd_core_api:relation_targets', scoped(`${ASSEMBLER} per target row set`)],
+	['dd_core_api:count', scoped(`${ASSEMBLER}; rowScopeFor (related); the §7.4 TM grant (tm)`)],
+	['dd_core_api:get_section_terms', scoped('scopeInverseReferenceHits (section_terms_access.ts)')],
+	[
+		'dd_core_api:get_indexation_grid',
+		scoped('principalCanAccessRecord (host) + scopeInverseReferenceHits / scopedRows (rows)'),
+	],
+	['dd_core_api:get_section_elements_context', none('structure contexts only, no data')],
+	['dd_core_api:get_element_context', none('the structure context of one tipo, no record')],
+	[
+		'dd_core_api:get_activity_metric',
+		none(
+			'aggregate counts over the child sections the caller READS (getPermissions ≥ 1); per-user names only to an Activity (dd542) reader — RCX-108',
+		),
+	],
+	['dd_core_api:get_ip_country', none('offline GeoIP lookup')],
+	[
+		'dd_core_api:get_environment',
+		{ records: 'own', via: 'the caller’s own session and principal' },
+	],
+	['dd_core_api:save', write('the component save door')],
+	['dd_core_api:create', write('record lifecycle')],
+	['dd_core_api:duplicate', write('record lifecycle')],
+	['dd_core_api:delete', write('record lifecycle')],
+	// ── dd_tools_api ─────────────────────────────────────────────────────────
+	['dd_tools_api:user_tools', { records: 'own', via: 'getUserTools(session.userId)' }],
+	['dd_tools_api:tool_request', { records: 'delegates', to: 'tools/*/server per-tool gates' }],
+	// ── dd_area_maintenance_api ──────────────────────────────────────────────
+	[
+		'dd_area_maintenance_api:widget_request',
+		{ records: 'delegates', to: 'area_maintenance widgets' },
+	],
+	[
+		'dd_area_maintenance_api:get_widget_value',
+		{ records: 'delegates', to: 'area_maintenance widgets' },
+	],
+	['dd_area_maintenance_api:lock_components_actions', write('lock-state maintenance')],
+	[
+		'dd_area_maintenance_api:parse_simple_schema_changes_files',
+		none('ontology change files (maintenance access: admin or developer)'),
+	],
+	// ── dd_diffusion_api ─────────────────────────────────────────────────────
+	['dd_diffusion_api:diffuse', write('enqueues a publication run')],
+	['dd_diffusion_api:cancel_process', write('cancels a run')],
+	['dd_diffusion_api:retry_pending_deletions', write('replays deletions')],
+	['dd_diffusion_api:sweep_published_langs', write('sweeps a target')],
+	['dd_diffusion_api:rebuild_media_index', write('rebuilds an index')],
+	['dd_diffusion_api:get_process_status', { records: 'own', via: 'diffusion ownerScope' }],
+	['dd_diffusion_api:list_processes', { records: 'own', via: 'listJobsForCaller(ownerScope)' }],
+	['dd_diffusion_api:get_diffusion_info', none('the diffusion configuration of a section')],
+	['dd_diffusion_api:get_engine_advisory', none('static engine advisory')],
+	['dd_diffusion_api:follow_queue', { records: 'admin_only', via: ADMIN }],
+	['dd_diffusion_api:count_pending_deletions', { records: 'admin_only', via: ADMIN }],
+	['dd_diffusion_api:validate', { records: 'admin_only', via: ADMIN }],
+	// ── component APIs ───────────────────────────────────────────────────────
+	['dd_component_portal_api:delete_locator', write('removes a locator')],
+	['dd_component_text_area_api:get_tags_info', scoped(RECORD_GATE)],
+	['dd_component_text_area_api:delete_tag', write('removes a tag')],
+	['dd_component_text_area_api:create_tm_note', write('creates a TM note')],
+	['dd_component_av_api:get_media_streams', scoped(RECORD_GATE)],
+	['dd_component_av_api:download_fragment', scoped(RECORD_GATE)],
+	['dd_component_av_api:create_posterframe', write('writes a frame')],
+	['dd_component_av_api:delete_posterframe', write('removes a frame')],
+	[
+		'dd_component_info:get_widget_data',
+		scoped(`${RECORD_GATE}; the component must be a child of the host section (RCX-004)`),
+	],
+	['dd_component_3d_api:move_file_to_dir', write('moves a 3D file')],
+	['dd_component_3d_api:delete_posterframe', write('removes a frame')],
+	// ── dd_ts_api ────────────────────────────────────────────────────────────
+	['dd_ts_api:get_node_data', scoped('parseChildData → scopeRecords (RCX-012)')],
+	['dd_ts_api:get_children_data', scoped('parseChildData → scopeRecords (RCX-012)')],
+	['dd_ts_api:add_child', write('mints a term')],
+	['dd_ts_api:update_parent_data', write('moves a term')],
+	['dd_ts_api:save_order', write('reorders terms')],
+	// ── dd_utils_api ─────────────────────────────────────────────────────────
+	['dd_utils_api:get_record_info', scoped('principalCanAccessRecord')],
+	['dd_utils_api:get_record_jobs', scoped('principalCanAccessRecord (RCX-034)')],
+	[
+		'dd_utils_api:get_lock_status',
+		scoped('principalCanAccessRecord + the component read grant (RCX-161)'),
+	],
+	[
+		'dd_utils_api:update_lock_components_state',
+		write('lock state (focus: write level + record scope, RCX-161)'),
+	],
+	['dd_utils_api:get_dedalo_files', none('the service-worker pre-cache manifest')],
+	['dd_utils_api:get_job_events', { records: 'own', via: OWN_JOB }],
+	['dd_utils_api:get_process_status', { records: 'own', via: OWN_JOB }],
+	['dd_utils_api:get_activity', { records: 'own', via: 'collectActivity(principal.userId)' }],
+	['dd_utils_api:stop_process', write('stops a job')],
+	['dd_utils_api:get_system_info', none('upload limits')],
+	['dd_utils_api:join_chunked_files_uploaded', write('assembles an upload')],
+	['dd_utils_api:change_lang', write('session state')],
+	['dd_utils_api:get_login_context', none('the login form')],
+	[
+		'dd_utils_api:list_uploaded_files',
+		{ records: 'own', via: 'listStagedFiles(principal.userId)' },
+	],
+	['dd_utils_api:delete_uploaded_file', write('removes a staged file')],
+	['dd_utils_api:login', write('session creation')],
+	['dd_utils_api:request_password_reset', write('reset flow')],
+	['dd_utils_api:confirm_password_reset', write('reset flow')],
+	['dd_utils_api:quit', write('session end')],
+	['dd_utils_api:convert_search_object_to_sql_query', { records: 'admin_only', via: ADMIN }],
+	['dd_utils_api:get_server_ready_status', none('readiness')],
+	['dd_utils_api:get_ontology_update_info', none('ontology update state')],
+	['dd_utils_api:get_code_update_info', none('code update state')],
+	// ── dd_rag_api ───────────────────────────────────────────────────────────
+	['dd_rag_api:semantic_search', scoped(RAG)],
+	['dd_rag_api:retrieve', scoped(RAG)],
+	['dd_rag_api:get_agent_context', scoped(RAG)],
+	['dd_rag_api:similar_to', scoped(RAG)],
+	['dd_rag_api:ask', scoped(RAG)],
+	['dd_rag_api:similar_objects', scoped(RAG)],
+	['dd_rag_api:search_by_text_image', scoped(RAG)],
+	['dd_rag_api:characterize_object', scoped(RAG)],
+	['dd_rag_api:embed_groups', none('the section’s declared embed groups (ontology)')],
+	// ── dd_identify_api ──────────────────────────────────────────────────────
+	['dd_identify_api:get_proposals', scoped(IDENTIFY)],
+	['dd_identify_api:resolve_type_link', scoped(IDENTIFY)],
+	['dd_identify_api:find_matches', scoped(IDENTIFY)],
+	['dd_identify_api:identify_by_image', scoped(IDENTIFY)],
+	// ── dd_external_api / dd_mcp_api ─────────────────────────────────────────
+	['dd_external_api:search', none('third-party remote ids only, no local record')],
+	['dd_mcp_api:agent_models', none('model catalogue')],
+	['dd_mcp_api:mcp_proxy', { records: 'delegates', to: 'mcp:<tool> (assertRecordInScope)' }],
+	['dd_mcp_api:agent_chat', { records: 'delegates', to: 'mcp:<tool> via ai/agent/loop.ts' }],
+	['dd_mcp_api:agent_chat_stream', { records: 'delegates', to: 'mcp:<tool> via ai/agent/loop.ts' }],
+	['dd_mcp_api:agent_apply', write('applies a change plan through the write tools')],
+]);

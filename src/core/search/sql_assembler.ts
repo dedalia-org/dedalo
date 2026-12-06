@@ -54,6 +54,7 @@ import {
 	TEMP_PRESET_SECTION,
 	FILTER_MASTER_COMPONENT as USERS_FILTER_MASTER_COMPONENT,
 } from '../security/permissions.ts';
+import { noteScopeConsulted } from '../security/scope_ledger.ts';
 import { scopedBrowseCount } from './bare_count.ts';
 import type { ConformedFilter } from './conform.ts';
 import { conformFilter } from './conform.ts';
@@ -1703,6 +1704,9 @@ async function composeSearchWhere(
 	nonAclWhereParts: number;
 	projectsFilterActive: boolean;
 }> {
+	// A WHERE composed FOR a principal carries the one record-scope predicate
+	// (projects + record ACL): the request's scope ledger records that it ran.
+	if (options.principal !== undefined) noteScopeConsulted();
 	const mainWhere = composeMainWhere(target, params, options.includeRootUser === true);
 	const whereParts: string[] = [];
 	const filterSql = await composeFilterWhere(sqo, target, options, params);
@@ -1983,7 +1987,14 @@ export async function buildScopedRowSetSql(
 async function buildPlainSearchSql(sqo: Sqo, options: SearchOptions): Promise<SearchStatement> {
 	const params = new ParamsCollector();
 	const built = await assemblePlainSearch(sqo, options, params);
-	return createSearchStatement(built.sql, built.params, params.carriesReferencedBy);
+	// A principal-attached build IS the record-scope predicate (composeSearchWhere
+	// notes it in the request's scope ledger; runSearch admits its rows).
+	return createSearchStatement(
+		built.sql,
+		built.params,
+		params.carriesReferencedBy,
+		options.principal !== undefined,
+	);
 }
 
 /** The body of {@link buildPlainSearchSql}, rendering into `params`. */

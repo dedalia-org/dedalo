@@ -1,0 +1,131 @@
+/**
+ * THE RECORD-SCOPE DOOR CENSUS — RC deep audit W2 (G1b).
+ * WC-2026-12-06-record-scope-primitive.
+ *
+ * `security/record_scope_doors.ts` classifies every HTTP door by the records it
+ * emits. This tripwire keeps that map honest, DERIVED from the live dispatch
+ * registry (never a hand list):
+ *
+ *  1. TOTAL: every registered `<dd_api>:<action>` is classified; no stale key.
+ *  2. WELL-FORMED: every posture names its mechanism (`via` / `reason` / `to`).
+ *  3. MEASURED: every `scoped` door names a behavioural gate in
+ *     SCOPED_DOOR_GATES below — a test file that exists, drives that action and
+ *     does so as a NON-ADMIN principal (root hides scope bugs). A new scoped
+ *     door without a gate is red here.
+ *  4. The runtime half (the dispatch door check + the emitter check) is MEASURED
+ *     by scope_records_native's probes, which this file requires to exist.
+ */
+
+import { describe, expect, test } from 'bun:test';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { listRegisteredActions } from '../../src/core/api/dispatch.ts';
+import { RECORD_SCOPE_POSTURE } from '../../src/core/security/record_scope_doors.ts';
+
+const REPO = join(import.meta.dir, '..', '..');
+
+/** Every `scoped` door → the gate(s) that measure it as a non-admin. */
+const SCOPED_DOOR_GATES: Readonly<Record<string, readonly string[]>> = {
+	'dd_core_api:read': ['test/unit/read_door_acl_native.test.ts'],
+	'dd_core_api:start': ['test/unit/start_record_scope_native.test.ts'],
+	'dd_core_api:read_raw': ['test/unit/referenced_by_filter_native.test.ts'],
+	'dd_core_api:relation_targets': ['test/unit/relation_targets_native.test.ts'],
+	'dd_core_api:count': ['test/unit/component_get_data_target_grant_native.test.ts'],
+	'dd_core_api:get_section_terms': ['test/unit/section_terms_read_door_native.test.ts'],
+	'dd_core_api:get_indexation_grid': ['test/unit/indexation_grid_read_door_native.test.ts'],
+	'dd_component_text_area_api:get_tags_info': ['test/unit/tags_info_read_door_native.test.ts'],
+	'dd_component_av_api:get_media_streams': ['test/unit/read_door_acl_native.test.ts'],
+	'dd_component_av_api:download_fragment': ['test/unit/read_door_acl_native.test.ts'],
+	'dd_component_info:get_widget_data': ['test/unit/scope_records_native.test.ts'],
+	'dd_ts_api:get_node_data': ['test/unit/subdatum_permission_native.test.ts'],
+	'dd_ts_api:get_children_data': ['test/unit/subdatum_permission_native.test.ts'],
+	'dd_utils_api:get_record_info': ['test/unit/record_info_native.test.ts'],
+	'dd_utils_api:get_record_jobs': ['test/unit/scope_records_native.test.ts'],
+	'dd_utils_api:get_lock_status': ['test/unit/scope_records_native.test.ts'],
+	'dd_rag_api:semantic_search': ['test/unit/rag_api.test.ts'],
+	'dd_rag_api:retrieve': ['test/unit/rag_api.test.ts'],
+	'dd_rag_api:get_agent_context': ['test/unit/rag_api.test.ts'],
+	'dd_rag_api:similar_to': ['test/unit/rag_api.test.ts'],
+	'dd_rag_api:ask': ['test/unit/rag_ask.test.ts'],
+	'dd_rag_api:similar_objects': ['test/unit/rag_image_context_acl_native.test.ts'],
+	'dd_rag_api:search_by_text_image': ['test/unit/rag_image_context_acl_native.test.ts'],
+	'dd_rag_api:characterize_object': ['test/unit/rag_multimodal.test.ts'],
+	'dd_identify_api:get_proposals': ['test/unit/identify_api.test.ts'],
+	'dd_identify_api:resolve_type_link': ['test/unit/identify_api.test.ts'],
+	'dd_identify_api:find_matches': ['test/unit/identify_api.test.ts'],
+	'dd_identify_api:identify_by_image': ['test/unit/identify_by_image.test.ts'],
+};
+
+/** A gate drives a non-admin principal (any of the suite's persona spellings). */
+const NON_ADMIN = /isGlobalAdmin: false|profileIdentities|persona|resolvePrincipal\(/;
+
+const registered = listRegisteredActions().map(({ apiClass, action }) => `${apiClass}:${action}`);
+
+describe('record_scope_doors — the census is total, well-formed and measured', () => {
+	test('non-vacuous: the registry and the map are both populated', () => {
+		expect(registered.length).toBeGreaterThan(50);
+		expect(RECORD_SCOPE_POSTURE.size).toBeGreaterThan(50);
+	});
+
+	test('TOTAL: every registered action is classified', () => {
+		const missing = registered.filter((door) => !RECORD_SCOPE_POSTURE.has(door));
+		expect(missing).toEqual([]);
+	});
+
+	test('NO STALE KEY: every classified door is registered', () => {
+		const live = new Set(registered);
+		const stale = [...RECORD_SCOPE_POSTURE.keys()].filter((door) => !live.has(door));
+		expect(stale).toEqual([]);
+	});
+
+	test('WELL-FORMED: every posture names its mechanism', () => {
+		const blank: string[] = [];
+		for (const [door, posture] of RECORD_SCOPE_POSTURE) {
+			const text =
+				'via' in posture ? posture.via : 'reason' in posture ? posture.reason : posture.to;
+			if (typeof text !== 'string' || text.trim().length < 8) blank.push(door);
+		}
+		expect(blank).toEqual([]);
+	});
+
+	test('MEASURED: every scoped door names an existing non-admin gate that drives it', () => {
+		const scoped = [...RECORD_SCOPE_POSTURE]
+			.filter(([, posture]) => posture.records === 'scoped')
+			.map(([door]) => door);
+		expect(scoped.length).toBeGreaterThan(10);
+		const problems: string[] = [];
+		for (const door of scoped) {
+			const gates = SCOPED_DOOR_GATES[door];
+			if (gates === undefined || gates.length === 0) {
+				problems.push(`${door}: no gate`);
+				continue;
+			}
+			const action = door.slice(door.indexOf(':') + 1);
+			const drives = new RegExp(`\\b${action}\\b`);
+			for (const gate of gates) {
+				const path = join(REPO, gate);
+				if (!existsSync(path)) {
+					problems.push(`${door}: ${gate} missing`);
+					continue;
+				}
+				const source = readFileSync(path, 'utf8');
+				if (!drives.test(source)) problems.push(`${door}: ${gate} never names '${action}'`);
+				if (!NON_ADMIN.test(source)) problems.push(`${door}: ${gate} drives no non-admin`);
+			}
+		}
+		expect(problems).toEqual([]);
+	});
+
+	test('NO STALE GATE: every gate entry names a door the map classifies scoped', () => {
+		const stale = Object.keys(SCOPED_DOOR_GATES).filter(
+			(door) => RECORD_SCOPE_POSTURE.get(door)?.records !== 'scoped',
+		);
+		expect(stale).toEqual([]);
+	});
+
+	test('the runtime checks have their probe gate', () => {
+		const probe = readFileSync(join(REPO, 'test/unit/scope_records_native.test.ts'), 'utf8');
+		expect(probe).toContain('assertEmissionScoped');
+		expect(probe).toContain('the dispatch door refuses an unconsulted');
+	});
+});

@@ -38,6 +38,13 @@ import { toErrorEnvelope } from '../errors/convert.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { logError } from '../errors/log.ts';
 import { resolvePrincipal } from '../security/permissions.ts';
+import { RECORD_SCOPE_POSTURE } from '../security/record_scope_doors.ts';
+import {
+	assertDoorAnswerScoped,
+	newRecordScopeLedger,
+	type RecordScopeLedger,
+	scopeGuardArmed,
+} from '../security/scope_ledger.ts';
 import { maintenanceModeHeld, refusedUnderMaintenance } from '../security/session_gate.ts';
 import { verifyCsrf } from '../security/session_store.ts';
 import { logApiAccess } from './access_log.ts';
@@ -1306,12 +1313,14 @@ async function runHandlerScoped(
 ): Promise<ApiResult> {
 	const { runWithRequestContext } = await import('../security/request_context.ts');
 	const { runWithRequestLangs, seedRequestLangs } = await import('../resolve/request_lang.ts');
-	return runWithRequestContext(
+	const recordScope = newRecordScopeLedger();
+	const result = await runWithRequestContext(
 		{
 			principal: context.principal,
 			session: context.session,
 			requestId: context.requestId,
 			clientIp: context.clientIp,
+			recordScope,
 		},
 		() =>
 			runWithRequestLangs(
@@ -1323,6 +1332,36 @@ async function runHandlerScoped(
 				() => handler(rqo, context),
 			),
 	);
+	judgeRecordScope(rqo, context, recordScope, result);
+	return result;
+}
+
+/**
+ * THE DOOR CHECK of the record-scope ledger (security/scope_ledger.ts; armed in
+ * a test process / dev server, inert in production): an `ok` answer from a door
+ * classified `scoped` (security/record_scope_doors.ts) must have consulted the
+ * one record-scope predicate, and one from an `admin_only` door must have gone
+ * to a global admin. Judged against the principal the handler ran as.
+ */
+function judgeRecordScope(
+	rqo: Rqo,
+	context: ApiRequestContext,
+	recordScope: RecordScopeLedger,
+	result: ApiResult,
+): void {
+	if (!judgedAnswer(context, result)) return;
+	const door = `${rqo.dd_api ?? 'dd_core_api'}:${rqo.action}`;
+	const posture = RECORD_SCOPE_POSTURE.get(door);
+	if (posture === undefined) return;
+	assertDoorAnswerScoped(door, posture.records, recordScope);
+}
+
+/** Armed, a scoped principal (no global admin), and an `ok` answer: the answers the door check judges. */
+function judgedAnswer(context: ApiRequestContext, result: ApiResult): boolean {
+	if (!scopeGuardArmed()) return false;
+	const principal = context.principal;
+	if (principal === undefined || principal.isGlobalAdmin) return false;
+	return (result.body as { ok?: unknown } | undefined)?.ok === true;
 }
 
 /**

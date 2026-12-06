@@ -509,6 +509,9 @@ const TRIPWIRES = [
 	'test/unit/redos_lint_tripwire.test.ts',
 	// W1 / RCX-271 class — every record-write-channel cache memoizes behind the data generation (2026-12-06).
 	'test/unit/data_cache_generation_native.test.ts',
+	// W2 / G1b — every HTTP door's record scope is classified, measured, and judged at runtime (2026-12-06).
+	'test/unit/record_scope_doors_tripwire.test.ts',
+	'test/unit/scope_records_native.test.ts',
 ];
 
 // ---------------------------------------------------------------------------

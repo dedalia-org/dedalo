@@ -17,15 +17,19 @@ import {
 	getDashboardChildSections,
 	metricActivity,
 } from '../../src/core/area/dashboard.ts';
+import type { Principal } from '../../src/core/security/permissions.ts';
 
 const AREA_TIPO = 'dd242'; // area_root — the standing dashboard fixture
+// The admin reader sees every child section and the per-user split; the
+// non-admin slice is gated in scope_records_native (RCX-108).
+const ROOT: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 
 test('allowed ranges match the UI available_ranges', () => {
 	expect([...ACTIVITY_RANGE_DAYS].sort((a, b) => a - b)).toEqual([30, 90, 180, 365]);
 });
 
 test('getAreaActivityMetric(90) yields the wider-window activity payload', async () => {
-	const payload = await getAreaActivityMetric(AREA_TIPO, 90);
+	const payload = await getAreaActivityMetric(ROOT, AREA_TIPO, 90);
 	expect(payload).not.toBe(null);
 	if (payload === null) return;
 	// 90-day window ⇒ 90 filled days (metricActivity fills every calendar day).
@@ -37,6 +41,6 @@ test('getAreaActivityMetric(90) yields the wider-window activity payload', async
 test('getAreaActivityMetric == metricActivity over the same child sections', async () => {
 	const children = await getDashboardChildSections(AREA_TIPO);
 	const direct = await metricActivity(children, 30);
-	const viaHelper = await getAreaActivityMetric(AREA_TIPO, 30);
+	const viaHelper = await getAreaActivityMetric(ROOT, AREA_TIPO, 30);
 	expect(viaHelper).toEqual(direct);
 }, 30000);

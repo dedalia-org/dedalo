@@ -27,13 +27,56 @@ import type { RelationEmitContext, RelationModelResolver } from '../registry.ts'
 import { PORTAL_LIST_LIMIT } from '../relation_core.ts';
 import { portalResolver } from './portal.ts';
 
-/** Attach computed references to the component's own item (non-search modes). */
+/**
+ * Per-EMISSION memo of the references walk (RC deep audit RCX-125): one graph
+ * memo and one label memo shared by every row of one read, kept in the
+ * emission's own scratch (EmissionContext.scratch) so it dies with the read —
+ * no module state outlives a request.
+ */
+const REFERENCES_MEMO = Symbol('relation_related.references_memo');
+
+type ReferencesMemo = {
+	io: import('../related.ts').RelatedGraphIO;
+	labels: Map<string, string | null>;
+};
+
+/**
+ * Attach the computed references to the component's own item (non-search
+ * modes): a bounded page (`references`) plus `references_total` when the page
+ * is short of it; each label judged for the reading principal (RCX-020).
+ */
 async function attachReferences(
 	context: RelationEmitContext,
 	item: DataItem | undefined,
 ): Promise<void> {
 	if (item === undefined || context.ddoMode === 'search') return;
-	const { getCalculatedReferences } = await import('../related.ts');
+	const { getCalculatedReferencesPage } = await import('../related.ts');
+	const { currentPrincipal } = await import('../../security/request_context.ts');
+	const show = await referencesShow(context);
+	const memo = await emissionMemoOf(context.emission);
+	const principal = currentPrincipal();
+	const { references, total } = await getCalculatedReferencesPage(
+		context.ddo.tipo,
+		context.row.section_tipo,
+		context.row.section_id,
+		context.defaultLang,
+		{
+			showDdoTipos: show.tipos,
+			fieldsSeparator: show.separator,
+			...(principal === undefined ? {} : { principal }),
+			io: memo.io,
+			labels: memo.labels,
+		},
+	);
+	if (references.length === 0) return;
+	item.references = references;
+	if (total > references.length) item.references_total = total;
+}
+
+/** The label columns + separator of the component's own (edit) show. */
+async function referencesShow(
+	context: RelationEmitContext,
+): Promise<{ tipos: string[]; separator: string }> {
 	const { getNode } = await import('../../ontology/resolver.ts');
 	const { buildRequestConfigForElement } = await import('../request_config/build.ts');
 	const node = await getNode(context.ddo.tipo);
@@ -48,19 +91,20 @@ async function attachReferences(
 		| { ddo_map: { tipo: string }[]; fields_separator?: string }
 		| null
 		| undefined;
-	const references = await getCalculatedReferences(
-		context.ddo.tipo,
-		context.row.section_tipo,
-		context.row.section_id,
-		context.defaultLang,
-		{
-			showDdoTipos: (show?.ddo_map ?? []).map((ddo) => ddo.tipo),
-			fieldsSeparator: show?.fields_separator ?? ' | ',
-		},
-	);
-	if (references.length > 0) {
-		item.references = references;
-	}
+	return {
+		tipos: (show?.ddo_map ?? []).map((ddo) => ddo.tipo),
+		separator: show?.fields_separator ?? ' | ',
+	};
+}
+
+/** The emission's shared graph + label memo, created on first use. */
+async function emissionMemoOf(emission: RelationEmitContext['emission']): Promise<ReferencesMemo> {
+	const existing = emission.scratch.get(REFERENCES_MEMO) as ReferencesMemo | undefined;
+	if (existing !== undefined) return existing;
+	const { memoizedGraphIO } = await import('../related.ts');
+	const memo: ReferencesMemo = { io: memoizedGraphIO(), labels: new Map() };
+	emission.scratch.set(REFERENCES_MEMO, memo);
+	return memo;
 }
 
 export const relationRelatedResolver: RelationModelResolver = {

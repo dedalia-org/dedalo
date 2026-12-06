@@ -80,6 +80,7 @@ import { loadRecordCached } from '../section/record_loader.ts';
 import { injectComponentData } from '../section_record/index.ts';
 import { currentSectionDataGeneration, memoizeDataReadAt } from '../section_record/save_event.ts';
 import { ddoIsAuthorized, type Principal, SUPERUSER_ID } from '../security/permissions.ts';
+import { noteScopeConsulted } from '../security/scope_ledger.ts';
 import { readLaneValueAt } from '../tm_record/lane_state.ts';
 import { MALFORMED_RELATION_VALUE_ERROR } from '../tm_record/relation_snapshot_shape.ts';
 import {
@@ -562,6 +563,10 @@ export function tmHistoryCountSql(whereSql: string): string {
  * WC-2026-10-22-tm-scope-whole-request (review r1 addendum).
  */
 async function assertTmWhereInOpenedScope(sqo: Record<string, unknown>): Promise<void> {
+	// The §7.4 grant IS a TM read's record scope (owner decision 2026-10-22):
+	// every TM row/count read passes here, so this is where the read door's
+	// "scope consulted" ledger mark belongs (record_scope_doors, RCX W2).
+	noteScopeConsulted();
 	const opened = currentTimeMachineScopeSection();
 	if (opened === undefined) return;
 	const { resolveTimeMachineScopeSection } = await import(

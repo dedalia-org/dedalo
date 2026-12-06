@@ -73,7 +73,7 @@ const PERSON_STATE_INFO = seed('rsc', 19);
 const PERSON_STATE_CHECK = seed('rsc', 156);
 const PERSON_ACCESS = seed('rsc', 80);
 /** A component of the persons section that defines NO widgets at all. */
-const WIDGETLESS = seed('rsc', 85);
+const WIDGETLESS = seed('rsc', 21);
 /** rsc156's declared target (the 'situation' column) and rsc80's (the 'state' column). */
 const SITUATION_TARGET = seed('dd', 174);
 const STATE_TARGET = seed('dd', 501);

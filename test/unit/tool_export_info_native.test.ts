@@ -47,7 +47,9 @@
  *                     outputs [zz_value, parents, references]
  *                     zzxw5 W_PORTAL portal → DATES · zzxw6 SUM component_info:
  *                     sum_dates over W_PORTAL (DATE_IN/DATE_OUT)
- *                     zzxw8 ACT component_info: user_activity (ASYNC), output totals
+ *   dd128 USERS       zzxw8 ACT component_info: user_activity (ASYNC), output totals —
+ *                     hosted on the USERS section, the only host the widget serves
+ *                     (it reads section_id as a user id: WC-2026-12-06-widget-data-containment)
  *                     zzxw9 DUP component_info: TWO test_info widgets, both
  *                     declaring output `zz_dup` (the collision)
  *   zzxw20 DATES      zzxw21 filter · zzxw22 DATE_IN · zzxw23 DATE_OUT (date)
@@ -57,9 +59,9 @@
  *   + W_PORTAL → DATES#1 (2020-01-01 → 2020-03-16);
  *   W#2 (mine) no label; W#5 (OTHER project) label 'zz xw five';
  *   J#1 (mine) REL_J → W#5 (the D4 probe);
- *   W#934777 (mine) — the user_activity "user" (its id is read as a dd128
- *   user id): ONE matrix_activity row written through the engine's own door
- *   (logActivity, who = 934777) and swept with the situation's activity rows.
+ *   dd128#934777 (matrix_users, swept) — the user_activity "user": ONE
+ *   matrix_activity row written through the engine's own door (logActivity,
+ *   who = 934777) and swept with the situation's activity rows.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -121,9 +123,16 @@ const DATES_FILTER = 'zzxw21';
 const DATE_IN = 'zzxw22';
 const DATE_OUT = 'zzxw23';
 const BIDI = 'zzxw7';
-const ACT = 'zzxw8'; // user_activity (ASYNC) — C9
+const ACT = 'zzxw8'; // user_activity (ASYNC) — C9, a node of the USERS section
+/** The users section — the one host user_activity serves (RCX-004). */
+const USERS = 'dd128';
+/**
+ * The users section reads/exports through its own dd128 rules (a profile grant,
+ * not the global-admin flag), so the C9 legs run as the superuser.
+ */
+const ROOT: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 const DUP = 'zzxw9'; // two widgets, one output id — C8 G2.7
-/** The W record whose id the user_activity widget reads as a dd128 user id. */
+/** The dd128 user record (matrix_users) whose activity the widget reads. */
 const ACT_USER = 934777;
 
 const TERM = {
@@ -230,7 +239,7 @@ const S = situation({
 		{
 			// C9: an ASYNC widget — skipped by the read path, computed by the export
 			tipo: ACT,
-			parent: W,
+			parent: USERS,
 			model: 'component_info',
 			term: term(TERM.ACT),
 			properties: {
@@ -373,8 +382,17 @@ async function writeRecord(
 
 const SECTIONS = [W, J, DATES];
 
+/** The C9 user record (matrix_users) — removed before it is written and in teardown. */
+async function sweepActUser(): Promise<number> {
+	const rows = (await sql.unsafe(
+		'DELETE FROM matrix_users WHERE section_tipo = $1 AND section_id = $2 RETURNING section_id',
+		[USERS, ACT_USER],
+	)) as unknown[];
+	return rows.length;
+}
+
 async function sweepRecords(): Promise<number> {
-	let removed = 0;
+	let removed = await sweepActUser();
 	for (const tipo of SECTIONS) {
 		const rows = (await sql.unsafe(
 			`DELETE FROM ${TABLE} WHERE section_tipo = $1 RETURNING section_id`,
@@ -424,16 +442,25 @@ async function writeRecords(): Promise<void> {
 	await writeRecord(J, 1, J_FILTER, identity.myProject, {
 		[REL_J]: [{ id: 1, type: 'dd151', section_tipo: W, section_id: 5, from_component_tipo: REL_J }],
 	});
-	// C9: the activity "user" W#ACT_USER and ONE activity row of its own, written
-	// through the engine's door (who = ACT_USER; where = W_LABEL, a situation
-	// node, so the afterAll activity sweep + residue count cover it)
-	await writeRecord(W, ACT_USER, W_FILTER, identity.myProject);
+	// C9: the activity "user" dd128#ACT_USER and ONE activity row of its own,
+	// written through the engine's door (who = ACT_USER; where = W_LABEL, a
+	// situation node, so the afterAll activity sweep + residue count cover it)
+	await sweepActUser();
+	await sql.unsafe(
+		`INSERT INTO matrix_users (section_tipo, section_id, string)
+		 VALUES ($1, $2, $3::text::jsonb)`,
+		[
+			USERS,
+			ACT_USER,
+			encodeForJsonb({ dd132: [{ id: 1, lang: 'lg-nolan', value: `zzxw_${ACT_USER}` }] }),
+		],
+	);
 	await logActivity({
 		what: 'SAVE',
 		tipo: W_LABEL,
 		userId: ACT_USER,
 		host: '127.0.0.1',
-		data: { msg: 'zz xw activity row', section_tipo: W, section_id: ACT_USER },
+		data: { msg: 'zz xw activity row', section_tipo: W, section_id: 1 },
 	});
 }
 
@@ -662,13 +689,11 @@ describe.if(DB_READY)('tool_export exports component_info (live widget outputs)'
 	});
 
 	test('C9: an ASYNC widget (user_activity) IS computed by the export — value, grid_value, dedalo_raw', async () => {
-		const top = `${W}_${ACT}`;
-		const path = [{ section_tipo: W, component_tipo: ACT }];
+		const top = `${USERS}_${ACT}`;
+		const path = [{ section_tipo: USERS, component_tipo: ACT }];
 		const row = `${ACT_USER}#0`;
 		// value: the totals object as JSON (the row written above counts ONE action)
-		const value = cellsByKey(
-			await gridOf(identity.admin, exportOptions('value', [ACT_USER], path)),
-		);
+		const value = cellsByKey(await gridOf(ROOT, exportOptions('value', [ACT_USER], path, USERS)));
 		const cell = value[row]?.[top];
 		expect(cell, 'the async widget exported no value').toBeDefined();
 		const totals = JSON.parse(cell as string) as { what?: { value?: unknown }[] };
@@ -676,13 +701,13 @@ describe.if(DB_READY)('tool_export exports component_info (live widget outputs)'
 		expect(cell).toContain(W_LABEL);
 		// grid_value: the output's own column
 		const grid = cellsByKey(
-			await gridOf(identity.admin, exportOptions('grid_value', [ACT_USER], path)),
+			await gridOf(ROOT, exportOptions('grid_value', [ACT_USER], path, USERS)),
 		);
 		expect(Object.keys(grid[row] ?? {})).toEqual([`${top}.${top}#totals`]);
 		expect(grid[row]?.[`${top}.${top}#totals`]).toBe(cell as string);
 		// dedalo_raw: the live item, WC-026 dual keys
 		const raw = cellsByKey(
-			await gridOf(identity.admin, exportOptions('dedalo_raw', [ACT_USER], path)),
+			await gridOf(ROOT, exportOptions('dedalo_raw', [ACT_USER], path, USERS)),
 		);
 		const rawCell = Object.values(raw[row] ?? {}).find((c) => c.includes('dedalo_data'));
 		expect(rawCell).toBeDefined();
@@ -695,21 +720,21 @@ describe.if(DB_READY)('tool_export exports component_info (live widget outputs)'
 	});
 
 	test('C9 control: the section read and the request-path flat reader still SKIP the async widget', async () => {
-		const read = await hostSectionReadItems(identity.admin, W, ACT_USER, LANG, 'zzxw-act');
+		const read = await hostSectionReadItems(ROOT, USERS, ACT_USER, LANG, 'zzxw-act');
 		const act = read.find((item) => item.tipo === ACT);
 		expect(act, 'the read served no ACT item').toBeDefined();
 		expect(JSON.stringify(act?.entries ?? null)).not.toContain('user_activity');
 		const unresolved: string[] = [];
 		const items = await runWithRequestContext(
 			{
-				principal: identity.admin,
+				principal: ROOT,
 				session: null,
 				requestId: 'zzxw-act-panel',
 				clientIp: '127.0.0.1',
 			},
 			() =>
 				runWithRequestLangs({ applicationLang: LANG, dataLang: LANG }, () =>
-					resolveCellItems(W, ACT_USER, ACT, LANG, unresolved),
+					resolveCellItems(USERS, ACT_USER, ACT, LANG, unresolved),
 				),
 		);
 		expect(JSON.stringify(items ?? [])).not.toContain('"what"');
@@ -757,7 +782,12 @@ describe.if(DB_READY)('tool_export exports component_info (live widget outputs)'
 		// async: skipped by default, computed when the door includes it
 		expect(await computeInfoWidgetsParsed(ACT, context)).toEqual([]);
 		const withAsync = await runWithRequestLangs(langs, () =>
-			computeInfoWidgetsParsed(ACT, { ...context, sectionId: ACT_USER, includeAsync: true }),
+			computeInfoWidgetsParsed(ACT, {
+				...context,
+				sectionTipo: USERS,
+				sectionId: ACT_USER,
+				includeAsync: true,
+			}),
 		);
 		expect(withAsync?.map((item) => [item.widget, item.key, item.widget_id])).toEqual([
 			['user_activity', 0, 'totals'],

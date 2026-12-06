@@ -81,6 +81,8 @@ import { currentSectionDataGeneration, memoizeDataReadAt } from '../section_reco
 import { escapeHtml } from '../security/html_escape.ts';
 import type { Principal } from '../security/permissions.ts';
 import { getPermissions } from '../security/permissions.ts';
+import { scopeRecords } from '../security/record_scope.ts';
+import { assertEmissionScoped } from '../security/scope_ledger.ts';
 import { batchDescriptorFlags, fetchNodeInfo, type NodeLocator } from './node_repository.ts';
 import {
 	getDdoValueByLocator,
@@ -652,6 +654,9 @@ export async function buildNodeData(
 	tsParent: string | null,
 	principal: Principal,
 ): Promise<TsNodeData> {
+	// THE EMITTER CHECK (security/scope_ledger.ts): a node is a record's
+	// content, emitted only when the record-scope predicate admitted it.
+	assertEmissionScoped('ts_object.buildNodeData', sectionTipo, sectionId);
 	const isIndexableValue =
 		options.is_indexable !== undefined
 			? Boolean(options.is_indexable)
@@ -734,6 +739,35 @@ export async function buildNodeData(
 	}
 
 	return data;
+}
+
+/**
+ * A node that keeps a record's PLACE in a tree without any of its content
+ * (RC deep audit RCX-110): the tree search's ancestor that lies outside the
+ * caller's record scope — the hit below it must still render under a parent,
+ * and nothing of the ancestor's record is read or emitted (no element, no
+ * write affordance, never indexable). Not an emitter: it reads nothing.
+ */
+export function withheldNodeData(
+	sectionTipo: string,
+	sectionId: number,
+	order: number | null,
+	tsParent: string,
+): TsNodeData {
+	return {
+		section_tipo: sectionTipo,
+		section_id: sectionId,
+		ts_id: `${sectionTipo}_${sectionId}`,
+		ts_parent: tsParent,
+		order,
+		mode: 'list',
+		lang: currentDataLang(),
+		is_descriptor: true,
+		is_indexable: false,
+		ar_elements: [],
+		permissions_button_new: 0,
+		permissions_button_delete: 0,
+	};
 }
 
 /**
@@ -1236,6 +1270,29 @@ export interface ParseLocator {
 }
 
 /**
+ * The record addresses of `locators`, canonicalized, first occurrence kept: a
+ * locator without a section or whose id is no record address is skipped
+ * (WC-2026-08-10-section-id-int-canonical), and a repeated address builds ONE
+ * node (RC deep audit RCX-107 — the client list was built once per copy).
+ */
+function nodeAddresses(
+	locators: readonly ParseLocator[],
+): { section_tipo: string; section_id: number }[] {
+	const seen = new Set<string>();
+	const addresses: { section_tipo: string; section_id: number }[] = [];
+	for (const locator of locators) {
+		if (typeof locator.section_tipo !== 'string') continue;
+		const sectionId = canonicalizeStoredSectionId(locator.section_id);
+		if (!isSectionId(sectionId)) continue;
+		const key = `${locator.section_tipo}_${sectionId}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		addresses.push({ section_tipo: locator.section_tipo, section_id: sectionId });
+	}
+	return addresses;
+}
+
+/**
  * Convert child locators into TsNodeData objects (PHP parse_child_data). Assumes
  * homogeneous children (order tipo resolved from the FIRST locator). Prefetches
  * order + is_indexable in one batch, parent-aware when `parentLocator` is given.
@@ -1252,6 +1309,12 @@ export async function parseChildData(
 	tsObjectOptions: TsOptions | null,
 	parentLocator: NodeLocator | null,
 	principal: Principal,
+	/**
+	 * Sections the calling door admits WITHOUT the principal's section grant
+	 * (a verified tree picker's targets — ts_api treeAdmission). Their records
+	 * still pass the projects filter and the record ACL.
+	 */
+	admittedSections?: ReadonlySet<string>,
 ): Promise<TsNodeData[]> {
 	void areaModel;
 	const childrenData: TsNodeData[] = [];
@@ -1261,13 +1324,20 @@ export async function parseChildData(
 	}
 
 	const componentOrderTipo = await getComponentOrderTipo(firstLocator.section_tipo);
-	const prefetched = await fetchNodeInfo(locators as NodeLocator[], parentLocator);
+	// THE RECORD SCOPE (RC deep audit RCX-012): a node IS a record read, so the
+	// locators pass the one record-scope predicate before any is built — a
+	// record outside the caller's projects (or in a section it cannot read) is
+	// pruned, exactly as the list would not show it. buildNodeData refuses to
+	// emit an unadmitted record (security/scope_ledger.ts).
+	const addressed = nodeAddresses(locators);
+	const inScope = await scopeRecords(
+		principal,
+		addressed,
+		admittedSections === undefined ? {} : { admittedSections },
+	);
+	const prefetched = await fetchNodeInfo(inScope, parentLocator);
 
-	for (const locator of locators) {
-		if (typeof locator.section_tipo !== 'string') continue;
-		const sectionId = canonicalizeStoredSectionId(locator.section_id);
-		if (!isSectionId(sectionId)) continue;
-		const sectionTipo = locator.section_tipo;
+	for (const { section_tipo: sectionTipo, section_id: sectionId } of inScope) {
 		const tsOptions: TsOptions = { ...(tsObjectOptions ?? {}) };
 
 		const nodeInfo = prefetched.get(`${sectionTipo}_${sectionId}`) ?? null;
@@ -1312,6 +1382,8 @@ export async function getChildrenData(
 	tsObjectOptions: TsOptions | null,
 	pagination: Record<string, unknown> | null,
 	principal: Principal,
+	/** As {@link parseChildData}: sections the door admits without a grant. */
+	admittedSections?: ReadonlySet<string>,
 ): Promise<ChildrenDataResult> {
 	const model = await getModelByTipo(childrenTipo);
 	if (model !== 'component_relation_children') {
@@ -1360,6 +1432,7 @@ export async function getChildrenData(
 		tsObjectOptions,
 		{ section_tipo: sectionTipo, section_id: sectionId },
 		principal,
+		admittedSections,
 	);
 
 	return { ar_children_data: arChildrenData, pagination: currentPagination };

@@ -21,7 +21,6 @@
  * emitDdoData/buildDataItem).
  */
 
-import { sql } from '../db/postgres.ts';
 import type { InverseReferenceLocatorHit } from '../search/search_related.ts';
 
 /** PHP parse_data: raw breakdown hit → client locator entry. */
@@ -65,19 +64,3 @@ export {
 	clearRelatedListCache,
 	sectionRelationListTipos as getRelatedListChildTipos,
 } from '../section/related_list.ts';
-
-/**
- * The representative record of a pointing section (PHP
- * get_related_section_context: limit-1 search, default order section_id ASC).
- */
-export async function getRepresentativeSectionId(
-	table: string,
-	sectionTipo: string,
-): Promise<number | null> {
-	const rows = (await sql.unsafe(
-		`SELECT MIN(section_id) AS id FROM "${table}" WHERE section_tipo = $1`,
-		[sectionTipo],
-	)) as { id: number | string | null }[];
-	const id = rows[0]?.id;
-	return id === null || id === undefined ? null : Number(id);
-}

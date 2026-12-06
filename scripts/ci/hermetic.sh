@@ -633,6 +633,10 @@ HERMETIC_TRIPWIRES=(
 	#     src/ and tools/*/server/ through the pinned recheck automaton checker, DB-free
 	#     (DB_PORT=59999: 4 pass / 0 fail). Also in the serial lane (its own worker pool).
 	test/unit/redos_lint_tripwire.test.ts
+	# W2 / G1b (2026-12-06): the record-scope door census — derived from the
+	#     dispatch registry, reads gate files only; DB-free (DB_PORT=59999:
+	#     7 pass / 0 fail).
+	test/unit/record_scope_doors_tripwire.test.ts
 )
 
 # THE SERIAL LANE — tripwires that cannot share the machine with another test file, run

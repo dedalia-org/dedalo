@@ -6,9 +6,13 @@
  * Contract: WC-2026-11-28-relation-index-pool-dump-linear.
  *
  *   items = [index item, …each pool record's related_list children once]
- *   pool  = offset 0: each pointing section's representative (MIN section_id)
- *           first, then the page hits in section_id order (a representative
- *           that is also a hit is emitted once); offset > 0: the page hits.
+ *   pool  = offset 0: each pointing section's CONTEXT SEED (its first pointer
+ *           the reader's scope admits) first, then the page hits in section_id
+ *           order (a seed that is also a hit is emitted once); offset > 0: the
+ *           page hits. PHP seeded offset 0 with each section's MIN(section_id)
+ *           "representative" — a record that need not point at the host (RC
+ *           deep audit RCX-126, WC-2026-12-06-relation-index-context-seed): the
+ *           MIN test3 record is asserted ABSENT from every offset-0 answer.
  *   the index item's entries (the page) and pagination {total, limit, offset}
  *   are unchanged.
  *
@@ -24,10 +28,10 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
+import { sql } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { readRelationIndexData } from '../../src/core/relations/models/relation_index.ts';
 import type { EmitDdoFn } from '../../src/core/relations/registry.ts';
-import { getRepresentativeSectionId } from '../../src/core/resolve/relation_index.ts';
 import { emitDdoData } from '../../src/core/section/read.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
@@ -88,16 +92,24 @@ function dd96Pointer(slot: string, targetId: number): Record<string, unknown> {
 	};
 }
 
-/** test3's representative (MIN section_id) — measured, never assumed. */
+/** test3's MIN(section_id) — PHP's "representative"; measured, never assumed. */
 let representative = 0;
+
+async function minSectionId(table: string, sectionTipo: string): Promise<number | null> {
+	const rows = (await sql.unsafe(
+		`SELECT MIN(section_id) AS id FROM "${table}" WHERE section_tipo = $1`,
+		[sectionTipo],
+	)) as { id: number | string | null }[];
+	const id = rows[0]?.id;
+	return id === null || id === undefined ? null : Number(id);
+}
 
 beforeAll(async () => {
 	await assertTestDatabase('relation_index_get_data_linear_native');
 	secondTable = (await getMatrixTableFromTipo(SECOND_SECTION)) ?? 'matrix_test';
 	await sweep(); // a crashed run's leftovers
-	// Precondition (overlap leg of case C): test1068 holds no record but ours,
-	// so its representative IS the first test1068 pointer.
-	expect(await getRepresentativeSectionId(secondTable, SECOND_SECTION)).toBeNull();
+	// Precondition: test1068 holds no record but ours.
+	expect(await minSectionId(secondTable, SECOND_SECTION)).toBeNull();
 	for (const host of [HOST_A, HOST_C, HOST_D]) await createScratchRecord(HOST_SECTION, host, {});
 	// Precondition: no ambient dd96 reference to any scratch host (before ours).
 	for (const host of [HOST_A, HOST_C, HOST_D]) {
@@ -119,13 +131,11 @@ beforeAll(async () => {
 			{ table: secondTable },
 		);
 	}
-	representative = (await getRepresentativeSectionId('matrix_test', HOST_SECTION)) ?? 0;
-	// Precondition: the representative is a canonical test3 record, not a pointer.
+	representative = (await minSectionId('matrix_test', HOST_SECTION)) ?? 0;
+	// Precondition: the MIN test3 record is a canonical record, not a pointer —
+	// so its absence below is the RCX-126 outcome, not an accident.
 	expect(representative).toBeGreaterThan(0);
 	expect(scratchRows.some((row) => row.sectionId === representative)).toBe(false);
-	expect(await getRepresentativeSectionId(secondTable, SECOND_SECTION)).toBe(
-		SECOND_POINTERS_C[0] as number,
-	);
 }, 120000);
 
 afterAll(async () => {
@@ -195,13 +205,14 @@ const t3 = (id: number): string => `${HOST_SECTION}/${id}`;
 const s2 = (id: number): string => `${SECOND_SECTION}/${id}`;
 
 describe('relation_index get_data: each pool record emitted once (RCD-01)', () => {
-	test('A offset 0: representative + 12 hits, one cell each, pagination unchanged', async () => {
+	test('A offset 0: the 12 hits only (no MIN-id representative, RCX-126), one cell each, pagination unchanged', async () => {
 		const { index, children } = split(await read(HOST_A, 12, 0));
 		expect(index.entries?.length).toBe(12);
 		expect(index.pagination).toEqual({ total: 12, limit: 12, offset: 0 });
-		// quadratic (PHP pool dump) = 1 + Σ_{i=1..12}(i+1) = 91
-		expect(children.length).toBe(13);
-		expectOneCellPerRecord(children, [t3(representative), ...POINTERS_A.map(t3)]);
+		// quadratic (PHP pool dump) = Σ_{i=1..12} i = 78
+		expect(children.length).toBe(12);
+		expectOneCellPerRecord(children, POINTERS_A.map(t3));
+		expect(children.map(recordKey)).not.toContain(t3(representative));
 	});
 
 	test('B offset > 0: the page hits only (no representative), pagination unchanged', async () => {
@@ -213,32 +224,34 @@ describe('relation_index get_data: each pool record emitted once (RCD-01)', () =
 		expectOneCellPerRecord(children, POINTERS_A.slice(5, 10).map(t3));
 	});
 
-	test('C two pointing sections: both representatives seeded, a representative that is a hit emitted once', async () => {
+	test('C two pointing sections: the page hits of both, each once, no representative', async () => {
 		const { index, children } = split(await read(HOST_C, 10, 0));
 		expect(index.entries?.length).toBe(5);
 		expect(index.pagination).toEqual({ total: 5, limit: 10, offset: 0 });
+		// Each pointing section's CONTEXT SEED (its first pointer the reader's
+		// scope admits) leads, in totals_group order; then the remaining page
+		// hits in section_id order — every record once.
 		const keys = children.map(recordKey);
-		// The representatives lead (totals_group order), then the page hits in
-		// section_id order, minus the hit already seeded (test1068's first).
 		expect(new Set(keys.slice(0, 2))).toEqual(
-			new Set([t3(representative), s2(SECOND_POINTERS_C[0] as number)]),
+			new Set([t3(TEST3_POINTERS_C[0] as number), s2(SECOND_POINTERS_C[0] as number)]),
 		);
 		expectOneCellPerRecord(children.slice(2), [
-			...TEST3_POINTERS_C.map(t3),
+			t3(TEST3_POINTERS_C[1] as number),
+			t3(TEST3_POINTERS_C[2] as number),
 			s2(SECOND_POINTERS_C[1] as number),
 		]);
-		expect(keys.filter((key) => key === s2(SECOND_POINTERS_C[0] as number)).length).toBe(1);
-		expect(children.length).toBe(6);
+		expect(keys).not.toContain(t3(representative));
+		expect(children.length).toBe(5);
 	});
 
 	test('D scale (300 pointers): emitDdo calls linear in the pool', async () => {
-		const pool = 1 + POINTERS_D.length;
+		const pool = POINTERS_D.length;
 		const counter = countingEmitDdo(2 * pool);
 		const { index, children } = split(await read(HOST_D, 300, 0, counter.emit));
 		// one column per pool record → one emitDdo call each (quadratic ≈ 45.5k)
 		expect(counter.calls()).toBe(pool);
 		expect(index.pagination).toEqual({ total: 300, limit: 300, offset: 0 });
-		expectOneCellPerRecord(children, [t3(representative), ...POINTERS_D.map(t3)]);
+		expectOneCellPerRecord(children, POINTERS_D.map(t3));
 	}, 60000);
 
 	test('D door: get_data through dispatch (clampClientPage route) answers the linear shape', async () => {
@@ -275,6 +288,6 @@ describe('relation_index get_data: each pool record emitted once (RCD-01)', () =
 		const { index, children } = split(body.data?.data ?? []);
 		expect(index.entries?.length).toBe(300);
 		expect(index.pagination).toEqual({ total: 300, limit: 300, offset: 0 });
-		expectOneCellPerRecord(children, [t3(representative), ...POINTERS_D.map(t3)]);
+		expectOneCellPerRecord(children, POINTERS_D.map(t3));
 	}, 120000);
 });

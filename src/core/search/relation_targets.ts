@@ -104,6 +104,7 @@ import {
 import { DedaloError, isDedaloError } from '../errors/dedalo_error.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 import { getPermissions, type Principal } from '../security/permissions.ts';
+import { declareRecordless } from '../security/scope_ledger.ts';
 import {
 	buildOwnerRelationScope,
 	type OwnerRelationScope,
@@ -465,7 +466,11 @@ async function runCensus(
 		...(principal === undefined ? {} : { principal }),
 		depth: 1,
 	});
-	if (owner === null) return [];
+	if (owner === null) {
+		// Nothing the caller may read names a target: no record set exists to scope.
+		declareRecordless('relation_targets: no readable owner relation');
+		return [];
+	}
 	await materializeTargets(owner, clock);
 	const candidates = await openableTargets(principal, clock);
 	const counts = exact

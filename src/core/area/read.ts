@@ -53,7 +53,7 @@ import {
 	verifiedChainLineView,
 	type WriterChainScope,
 } from '../security/writer_chain_scope.ts';
-import type { SearchThesaurusResult } from '../ts_object/search.ts';
+import type { SearchThesaurusResult, TreeSearchScope } from '../ts_object/search.ts';
 import type { TsNodeData } from '../ts_object/ts_object.ts';
 import { readAreaHierarchyData } from './tree.ts';
 
@@ -879,6 +879,20 @@ function treeSearchFloor(
 }
 
 /**
+ * The tree search's scope from a confined search (RCX-110): the read floor
+ * when one applies, and the sections the picker admits beyond the grants.
+ */
+function treeSearchScopeOf(confined: {
+	readFloor?: ReadonlySet<string>;
+	scoped: ReadonlySet<string> | undefined;
+}): TreeSearchScope {
+	return {
+		...(confined.readFloor === undefined ? {} : { readFloor: confined.readFloor }),
+		admittedSections: confined.scoped,
+	};
+}
+
+/**
  * Thesaurus / ontology tree-area boot data (PHP area_thesaurus_json): the
  * active-hierarchies projection + typologies, per-hierarchy read-permission
  * filtered, with the optional pre-executed thesaurus search (ts_search).
@@ -988,7 +1002,7 @@ async function readTreeArea(
 			areaTipo,
 		);
 		item.ts_search = await scopeTreeSearchNodes(
-			await searchThesaurus(confined.sqo, principal, confined.readFloor),
+			await searchThesaurus(confined.sqo, principal, treeSearchScopeOf(confined)),
 			principal,
 			confined.treeScope,
 			confined.scoped,

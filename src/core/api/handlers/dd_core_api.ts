@@ -45,6 +45,7 @@ import {
 	type Principal,
 	SUPERUSER_ID,
 } from '../../security/permissions.ts';
+import { declareRecordless } from '../../security/scope_ledger.ts';
 import { sourceComponentLevel } from '../../security/write_door.ts';
 import type { TargetSearchScope } from '../../security/writer_chain_scope.ts';
 import { getTermByLocator } from '../../ts_object/term_resolver.ts';
@@ -321,8 +322,14 @@ async function deepLinkRecordInScope(
 	sectionId: unknown,
 	principal: Principal,
 ): Promise<boolean> {
-	if (typeof sectionId !== 'number' || sectionId < 1) return true;
-	if (pageModel !== 'section' && !pageModel?.startsWith('component_')) return true;
+	if (
+		typeof sectionId !== 'number' ||
+		sectionId < 1 ||
+		(pageModel !== 'section' && !pageModel?.startsWith('component_'))
+	) {
+		declareRecordless('start: a page without a record deep link');
+		return true;
+	}
 	const { principalCanAccessRecord } = await import('../../security/record_scope.ts');
 	return principalCanAccessRecord(sectionTipo, sectionId, principal);
 }
@@ -612,6 +619,7 @@ export const coreApiActions: Record<string, ActionHandler> = {
 		// its own fixed permission (level 2), so it is resolved BEFORE the
 		// section permission gates rather than through the dd774 matrix.
 		if ((rqo.source?.model ?? '') === 'menu') {
+			declareRecordless('read: the menu (navigation structure)');
 			return await readMenu(rqo, context, principal);
 		}
 
@@ -623,6 +631,10 @@ export const coreApiActions: Record<string, ActionHandler> = {
 		if (isAreaModel(rqo.source?.model ?? '')) {
 			const areaResult = await dispatchAreaRead(rqo, principal);
 			if (areaResult !== null) {
+				// An area answers structure: the tree boot's hierarchy roots are
+				// confined by the area's writer chain (owner decision (i)), the
+				// dashboard's counts and activity by the reader's section grants.
+				declareRecordless('read: an area (structure, grant-confined)');
 				await logReadActivity(rqo, principal, context, areaResult);
 				return areaResult;
 			}
@@ -1562,6 +1574,7 @@ export const coreApiActions: Record<string, ActionHandler> = {
 				if (menuCtx !== null) toolStartContext.push(menuCtx);
 			}
 			if (toolElementContext !== null) toolStartContext.push(toolElementContext);
+			declareRecordless('start: a tool page');
 			return {
 				status: 200,
 				body: ok(
@@ -1598,6 +1611,7 @@ export const coreApiActions: Record<string, ActionHandler> = {
 				addRequestConfig: false,
 			});
 			if (menuCtx !== null) homeContext.push(menuCtx);
+			declareRecordless('start: the home menu');
 			return {
 				status: 200,
 				body: ok(
@@ -2148,7 +2162,7 @@ export const coreApiActions: Record<string, ActionHandler> = {
 		if ((await getPermissions(principal, areaTipo, areaTipo)) < 1) {
 			throw new DedaloError('perm.denied', { coordinates: { section_tipo: areaTipo } });
 		}
-		const data = await getAreaActivityMetric(areaTipo, rangeDays);
+		const data = await getAreaActivityMetric(principal, areaTipo, rangeDays);
 		return { status: 200, body: ok(data, { requestId: context.requestId }) };
 	},
 	get_ip_country: async (rqo, context) => {

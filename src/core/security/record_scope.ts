@@ -29,12 +29,14 @@
  * per-record answer EQUALS the list answer, record by record".
  */
 
+import type { StoredSectionId } from '../concepts/locator.ts';
 import { CLIENT_MAX_LIMIT, CLIENT_MAX_LOCATOR_PINS, sanitizeClientSqo } from '../concepts/sqo.ts';
 import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { runSearch } from '../search/search_statement.ts';
 import { buildRowsInScopeSql, buildSearchSql } from '../search/sql_assembler.ts';
 import { getPermissions, type Principal } from './permissions.ts';
+import { admitRecords, noteScopeConsulted } from './scope_ledger.ts';
 
 /**
  * True when a principal-scoped existence search for `sectionTipo/sectionId`
@@ -108,6 +110,7 @@ async function visibleSectionIds(
 	sectionIds: readonly number[],
 	principal: Principal,
 ): Promise<Set<number>> {
+	noteScopeConsulted();
 	const visible = new Set<number>();
 	for (let start = 0; start < sectionIds.length; start += SCOPE_PROBE_CHUNK) {
 		const chunk = sectionIds.slice(start, start + SCOPE_PROBE_CHUNK);
@@ -130,6 +133,7 @@ async function visibleSectionIds(
 		);
 		for (const row of rows) visible.add(Number(row.section_id));
 	}
+	admitRecords(sectionTipo, visible);
 	return visible;
 }
 
@@ -152,6 +156,7 @@ export async function principalCanAccessRecord(
 	// non-positive section_id is never accessible as a record, checked BEFORE
 	// the global-admin bypass and for ALL sections (blocks record-level reach
 	// to the root user dd128/-1 through get_data, MCP writes, change-plan).
+	noteScopeConsulted();
 	if (sectionId < 1) return false;
 	if (principal.isGlobalAdmin) return true;
 	return isRecordInScope(sectionTipo, sectionId, principal);
@@ -228,6 +233,9 @@ export async function assertRecordWriteTarget(
 	});
 }
 
+/** No section admitted beyond the principal's own grant. */
+const NO_ADMITTED_SECTIONS: ReadonlySet<string> = new Set();
+
 /**
  * LEG 1 of {@link scopeInverseReferenceHits}, extracted so each leg stays one
  * readable decision: the hits whose SECTION the principal may read, in input
@@ -238,6 +246,7 @@ export async function assertRecordWriteTarget(
 async function hitsWithSectionGrant<T extends { section_tipo: string; section_id: number }>(
 	hits: readonly T[],
 	principal: Principal,
+	admittedSections: ReadonlySet<string> = NO_ADMITTED_SECTIONS,
 ): Promise<{ granted: T[]; probeIds: Map<string, Set<number>> }> {
 	const sectionReadable = new Map<string, boolean>();
 	const granted: T[] = [];
@@ -245,7 +254,9 @@ async function hitsWithSectionGrant<T extends { section_tipo: string; section_id
 	for (const hit of hits) {
 		let readable = sectionReadable.get(hit.section_tipo);
 		if (readable === undefined) {
-			readable = (await getPermissions(principal, hit.section_tipo, hit.section_tipo)) >= 1;
+			readable =
+				admittedSections.has(hit.section_tipo) ||
+				(await getPermissions(principal, hit.section_tipo, hit.section_tipo)) >= 1;
 			sectionReadable.set(hit.section_tipo, readable);
 		}
 		if (!readable) continue;
@@ -285,11 +296,17 @@ async function hitsWithSectionGrant<T extends { section_tipo: string; section_id
  */
 export async function scopeInverseReferenceHits<
 	T extends { section_tipo: string; section_id: number },
->(hits: T[], principal: Principal): Promise<T[]> {
+>(
+	hits: T[],
+	principal: Principal,
+	admittedSections: ReadonlySet<string> = NO_ADMITTED_SECTIONS,
+): Promise<T[]> {
+	noteScopeConsulted();
 	if (principal.isGlobalAdmin) return hits;
 
-	// LEG 1 — the section read grant, per distinct section, in input order.
-	const { granted, probeIds } = await hitsWithSectionGrant(hits, principal);
+	// LEG 1 — the section read grant (or the door's own admission), per
+	// distinct section, in input order.
+	const { granted, probeIds } = await hitsWithSectionGrant(hits, principal, admittedSections);
 
 	// LEG 2 — the projects boundary, ONE probe per (section, chunk). The ids are
 	// deduplicated for the query and re-expanded onto the input below, so a hit
@@ -345,6 +362,7 @@ export async function scopedRows(
 	principal: Principal,
 	sectionsFrom: BoundRows = rows,
 ): Promise<BoundRows> {
+	noteScopeConsulted();
 	if (principal.isGlobalAdmin) return rows;
 	const sections = (await sql.unsafe(
 		`SELECT DISTINCT scoped_rows.section_tipo FROM (${sectionsFrom.sql}) AS scoped_rows`,
@@ -399,6 +417,108 @@ export async function anyRowInScope(
  * doors — and the AUTHZ-05 tripwire keeps pinning the original export.
  */
 export const scopeRecordHits = scopeInverseReferenceHits;
+
+/** A record address the primitive judges: a locator-shaped hit. */
+export type ScopeAddress = { section_tipo: string; section_id: StoredSectionId };
+
+/**
+ * THE RECORD-SCOPE PRIMITIVE (RC deep audit W2, G1b) — the ONE door every read
+ * door's record set passes through before it is emitted: which of these records
+ * may `principal` see? Three legs, all of them the rule the list applies:
+ *
+ *  1. the SECTION read grant (`getPermissions(section, section) >= 1`), per
+ *     distinct section;
+ *  2. the PROJECTS filter and
+ *  3. the RECORD ACL — both asked of the real assembler (`buildSearchSql` with
+ *     the principal attached), so a per-record answer can never drift from the
+ *     list's.
+ *
+ * Global admins are unscoped (the engine's rule); a non-positive id is never a
+ * record (the root user's dd128/-1 stays a label only).
+ *
+ * THREE SHAPES, ONE RULE:
+ *  - `scopeRecords(principal, hits)` — a locator-shaped list (any sections):
+ *    the survivors, in INPUT order, duplicates kept;
+ *  - `scopeRecords(principal, section, ids)` — ids of one section: the
+ *    admitted ids, in input order;
+ *  - `scopeRecords(principal, rows)` — a bound SELECT of `(section_tipo,
+ *    section_id)` rows whose candidate set has no bound: the scoped SELECT
+ *    ({@link scopedRows}).
+ *
+ * The survivors are ADMITTED in the request's scope ledger
+ * (security/scope_ledger.ts), which is what an emitter's
+ * `assertEmissionScoped` and the dispatch door's `scoped` check read. Silent
+ * about what it dropped — a "n hidden" count is an existence oracle.
+ */
+export function scopeRecords<T extends ScopeAddress>(
+	principal: Principal,
+	hits: readonly T[],
+	options?: ScopeRecordsOptions,
+): Promise<T[]>;
+export function scopeRecords(
+	principal: Principal,
+	section: string,
+	ids: readonly StoredSectionId[],
+): Promise<number[]>;
+export function scopeRecords(principal: Principal, rows: BoundRows): Promise<BoundRows>;
+export async function scopeRecords(
+	principal: Principal,
+	target: readonly ScopeAddress[] | string | BoundRows,
+	idsOrOptions?: readonly StoredSectionId[] | ScopeRecordsOptions,
+): Promise<unknown> {
+	if (typeof target === 'string') {
+		return scopeSectionIds(principal, target, Array.isArray(idsOrOptions) ? idsOrOptions : []);
+	}
+	if (isBoundRows(target)) return scopedRows(target, principal);
+	const options = Array.isArray(idsOrOptions) ? {} : ((idsOrOptions ?? {}) as ScopeRecordsOptions);
+	return scopeAddressList(principal, target, options);
+}
+
+/** Options of the list shape of {@link scopeRecords}. */
+export interface ScopeRecordsOptions {
+	/**
+	 * Sections the DOOR itself admits without the principal's section grant —
+	 * the verified tree picker's target sections (owner decision (i),
+	 * ts_api treeAdmission). LEG 1 only: the projects filter and the record
+	 * ACL still apply to every record of them.
+	 */
+	readonly admittedSections?: ReadonlySet<string>;
+}
+
+function isBoundRows(target: readonly ScopeAddress[] | BoundRows): target is BoundRows {
+	return !Array.isArray(target);
+}
+
+/** The list shape: positive ids only, then {@link scopeInverseReferenceHits}. */
+async function scopeAddressList<T extends ScopeAddress>(
+	principal: Principal,
+	hits: readonly T[],
+	options: ScopeRecordsOptions = {},
+): Promise<T[]> {
+	noteScopeConsulted();
+	const addressable = hits.filter((hit) => Number(hit.section_id) >= 1);
+	const normalized = addressable.map((hit) => ({
+		hit,
+		section_tipo: hit.section_tipo,
+		section_id: Number(hit.section_id),
+	}));
+	const kept = await scopeInverseReferenceHits(
+		normalized,
+		principal,
+		options.admittedSections ?? NO_ADMITTED_SECTIONS,
+	);
+	return kept.map((entry) => entry.hit);
+}
+
+/** The one-section shape: the admitted ids, input order. */
+async function scopeSectionIds(
+	principal: Principal,
+	section: string,
+	ids: readonly StoredSectionId[],
+): Promise<number[]> {
+	const hits = ids.map((id) => ({ section_tipo: section, section_id: Number(id) }));
+	return (await scopeAddressList(principal, hits)).map((hit) => hit.section_id);
+}
 
 /**
  * AUTHZ-02 — drop CLIENT-SUPPLIED target locators the principal may not resolve.

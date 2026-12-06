@@ -134,6 +134,55 @@ function addDays(ymd: string, delta: number): string {
 }
 
 /**
+ * Who the activity metric is computed FOR (RCX-108). `perUser` = the reader may
+ * see WHO did the work (the Activity log's own content: usernames + per-user
+ * counts); without it the metric carries per-section volume only.
+ */
+export interface ActivityAudience {
+	readonly perUser: boolean;
+}
+
+/**
+ * The reader's slice of an area's activity (RCX-108): the area grant alone
+ * served every child section's write volume and every writer's name. Only the
+ * child sections the reader can READ (the countSectionRecords predicate) are
+ * counted, and the per-user split goes only to a reader of the Activity
+ * section itself (or a global admin) — anyone else gets section volume only.
+ */
+export async function activityAudienceOf(
+	principal: Principal,
+	childSections: readonly string[],
+): Promise<{ sections: string[]; audience: ActivityAudience }> {
+	const { getPermissions } = await import('../security/permissions.ts');
+	const readable = await Promise.all(
+		childSections.map(async (tipo) => (await getPermissions(principal, tipo, tipo)) >= 1),
+	);
+	const perUser =
+		principal.isGlobalAdmin ||
+		(await getPermissions(principal, ACTIVITY_SECTION_TIPO, ACTIVITY_SECTION_TIPO)) >= 1;
+	return {
+		sections: childSections.filter((_tipo, index) => readable[index] === true),
+		audience: { perUser },
+	};
+}
+
+/**
+ * An activity row's WHERE section tipo; a legacy array-encoded value
+ * (e.g. `["rsc167"]`) yields its first element, an undecodable one stays as-is
+ * (the caller's containment check drops it).
+ */
+function activityWhereTipo(raw: string | null): string | null {
+	if (typeof raw !== 'string' || !raw.startsWith('[')) return raw;
+	try {
+		const decoded = JSON.parse(raw);
+		return Array.isArray(decoded) && decoded.length > 0 ? String(decoded[0]) : raw;
+	} catch {
+		// Probe catch (CONVENTIONS.md): an undecodable legacy value is left as-is.
+		return raw;
+	}
+}
+
+/**
  * Area-level activity aggregated by day/section/user over a rolling window
  * (PHP metric_activity_30d). Direct JSONB SQL on matrix_activity; only rows
  * whose WHERE value is one of this area's child sections are counted; empty days
@@ -142,6 +191,7 @@ function addDays(ymd: string, delta: number): string {
 export async function metricActivity(
 	childSections: string[],
 	rangeDays: number,
+	audience: ActivityAudience = { perUser: true },
 ): Promise<ActivityPayload | null> {
 	if (childSections.length === 0) return null;
 
@@ -168,16 +218,7 @@ export async function metricActivity(
 	const seenUsers = new Set<string>();
 
 	for (const row of rows) {
-		let whereVal = row.where_tipo;
-		// legacy array-encoded value, e.g. "[\"rsc167\"]"
-		if (typeof whereVal === 'string' && whereVal.startsWith('[')) {
-			try {
-				const decoded = JSON.parse(whereVal);
-				if (Array.isArray(decoded) && decoded.length > 0) whereVal = String(decoded[0]);
-			} catch {
-				// leave as-is; the containment check below drops it
-			}
-		}
+		const whereVal = activityWhereTipo(row.where_tipo);
 		if (whereVal === null || whereVal === '' || !sectionSet.has(whereVal)) continue;
 
 		let bucket = dayBuckets.get(row.day);
@@ -186,7 +227,7 @@ export async function metricActivity(
 			dayBuckets.set(row.day, bucket);
 		}
 		bucket.by_section[whereVal] = (bucket.by_section[whereVal] ?? 0) + 1;
-		const userId = row.user_id;
+		const userId = audience.perUser ? row.user_id : null;
 		if (userId !== null && userId !== '') {
 			bucket.by_user[userId] = (bucket.by_user[userId] ?? 0) + 1;
 			if (!seenUsers.has(userId)) {
@@ -247,11 +288,26 @@ export const ACTIVITY_RANGE_DAYS: ReadonlySet<number> = new Set([30, 90, 180, 36
  * window. Returns null when the area has no sections (metricActivity contract).
  */
 export async function getAreaActivityMetric(
+	principal: Principal,
 	areaTipo: string,
 	rangeDays: number,
 ): Promise<ActivityPayload | null> {
-	const childSections = await getDashboardChildSections(areaTipo);
-	return metricActivity(childSections, rangeDays);
+	return readerActivityMetric(principal, await getDashboardChildSections(areaTipo), rangeDays);
+}
+
+/**
+ * The activity metric as THIS reader may see it (activityAudienceOf). An area
+ * with no child sections answers null (metricActivity contract); an area whose
+ * sections the reader cannot read answers null too — nothing of it is theirs.
+ */
+async function readerActivityMetric(
+	principal: Principal,
+	childSections: string[],
+	rangeDays: number,
+): Promise<ActivityPayload | null> {
+	if (childSections.length === 0) return null;
+	const { sections, audience } = await activityAudienceOf(principal, childSections);
+	return metricActivity(sections, rangeDays, audience);
 }
 
 /** The full dashboard payload for an area (PHP get_dashboard_data). */
@@ -281,7 +337,7 @@ export async function getDashboardData(
 		}),
 	);
 
-	const activity30d = await metricActivity(childSections, 30);
+	const activity30d = await readerActivityMetric(principal, childSections, 30);
 
 	// recent_7d badge — accumulate the last 7 days of activity by section.
 	if (activity30d !== null && activity30d.days.length > 0) {

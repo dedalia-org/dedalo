@@ -31,6 +31,7 @@ import { type ApiNotice, DedaloError, isErrorInDomain, ok, specOf } from '../err
 import type { RelatedLocatorFilter } from '../search/search_related.ts';
 import { getPermissions, type Principal } from '../security/permissions.ts';
 import { currentRequestId } from '../security/request_context.ts';
+import { admitRecords, declareRecordless, noteScopeConsulted } from '../security/scope_ledger.ts';
 import { sourceComponentLevel } from '../security/write_door.ts';
 import { readSection, type SectionReadOptions } from './read.ts';
 
@@ -531,7 +532,10 @@ async function getDataRecordGateAdmits(
 	source: NonNullable<Rqo['source']>,
 	principal: Principal,
 ): Promise<boolean> {
-	if (typeof source.section_tipo !== 'string' || isTemporalSource(source)) return true;
+	if (typeof source.section_tipo !== 'string' || isTemporalSource(source)) {
+		declareRecordless('read.get_data: a source that addresses no record (temporal / no section)');
+		return true;
+	}
 	// Classifier refusal → skip the gate like any non-record kind: the id
 	// addresses nothing, and the downstream read serves the no-record
 	// widget (read.ts catches the same refusal). Never a 500 on a read.
@@ -547,17 +551,19 @@ async function getDataRecordGateAdmits(
 	// included, or tool_user_admin, the one UI for the self-service writes of
 	// WC-2026-08-28-root-self-service-write, opens empty for root. The level gate
 	// below still applies (WC-2026-10-28-own-account-read).
-	if (wireSectionId.kind === 'record') {
-		const { isActorsOwnUserRecord } = await import('../security/permissions.ts');
-		const { principalCanAccessRecord } = await import('../security/record_scope.ts');
-		if (
-			!isActorsOwnUserRecord(principal, source.section_tipo, wireSectionId.id) &&
-			!(await principalCanAccessRecord(source.section_tipo, wireSectionId.id, principal))
-		) {
-			return false;
-		}
+	if (wireSectionId.kind !== 'record') {
+		declareRecordless(`read.get_data: a ${wireSectionId.kind} id addresses no matrix record`);
+		return true;
 	}
-	return true;
+	const { isActorsOwnUserRecord } = await import('../security/permissions.ts');
+	if (isActorsOwnUserRecord(principal, source.section_tipo, wireSectionId.id)) {
+		// The actor's own account: scoped by identity, not by the projects filter.
+		noteScopeConsulted();
+		admitRecords(source.section_tipo, [wireSectionId.id]);
+		return true;
+	}
+	const { principalCanAccessRecord } = await import('../security/record_scope.ts');
+	return principalCanAccessRecord(source.section_tipo, wireSectionId.id, principal);
 }
 
 /**

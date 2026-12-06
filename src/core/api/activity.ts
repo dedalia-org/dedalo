@@ -235,6 +235,24 @@ export async function stampForeignOwnerNames(
 	}
 }
 
+/**
+ * Withhold a FOREIGN job's error text from a record-authorized reader (RCX-034):
+ * an untyped worker throw lands its raw message in `errors` (media paths, file
+ * names). The status still says the job failed; the text stays the owner's,
+ * like the job's `data` behind mayStreamJob.
+ */
+export function withholdForeignErrors(
+	records: readonly JobRecord[],
+	rows: ActivityRow[],
+	readerUserId: number,
+): void {
+	for (const [index, record] of records.entries()) {
+		const row = rows[index];
+		if (row === undefined || foreignOwnerOf(record, readerUserId) === null) continue;
+		row.errors = [];
+	}
+}
+
 /** The job's owner when it is SOMEONE ELSE's, else null. */
 function foreignOwnerOf(record: JobRecord, readerUserId: number): number | null {
 	const owner = record.user_id ?? null;

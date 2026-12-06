@@ -17,6 +17,7 @@
  * "fixing" (ledgered) — the live PHP JSON is the contract.
  */
 
+import type { StoredSectionId } from '../concepts/locator.ts';
 import { canonicalizeStoredSectionId, isSectionId } from '../concepts/section_id.ts';
 import { sanitizeClientSqo } from '../concepts/sqo.ts';
 import { sql } from '../db/postgres.ts';
@@ -30,8 +31,9 @@ import {
 import { runSearch } from '../search/search_statement.ts';
 import { buildSearchSql } from '../search/sql_assembler.ts';
 import type { Principal } from '../security/permissions.ts';
-import { fetchNodeInfo, type NodeLocator } from './node_repository.ts';
-import { buildNodeData, type TsNodeData } from './ts_object.ts';
+import { scopeRecords } from '../security/record_scope.ts';
+import { fetchNodeInfo } from './node_repository.ts';
+import { buildNodeData, type TsNodeData, withheldNodeData } from './ts_object.ts';
 
 /**
  * The main display order of a TLD (PHP hierarchy::get_main_order → ontology::
@@ -64,70 +66,187 @@ export interface SearchThesaurusResult {
 	total: number;
 	/** The raw hits: `section_id` is the matrix table's own int PK column. */
 	found: { section_tipo: string; section_id: number }[];
+	/**
+	 * A sibling level was cut at TREE_SEARCH_SIBLINGS_PER_LEVEL, or the answer
+	 * reached TREE_SEARCH_MAX_NODES (RCX-109): the tree is partial — the levels
+	 * open in full through get_children_data.
+	 */
+	truncated: boolean;
 }
 
 /**
- * Expand ONE level of a hit's top-down ancestor path into `tsObjectsMap`: the
- * ancestor's complete sibling list first (positional order — the PHP quirk),
- * then the ancestor node itself, parented to the level above (or 'root', which
- * takes its display order from the hierarchy main record). Already-seen nodes
- * keep their first insertion, so the map preserves PHP's emission order.
+ * THE SEARCH TREE'S BOUNDS (RC deep audit RCX-109). Before them every hit
+ * re-expanded every ancestor level (an unpaged children read + a node-info
+ * batch per hit, per level, even for an ancestor already expanded), so the cost
+ * was O(hits × depth × siblings). Now an ancestor's siblings are expanded ONCE
+ * per search, a level shows at most {@link TREE_SEARCH_SIBLINGS_PER_LEVEL}
+ * siblings (the children door's default page) plus the node on the hit's path,
+ * and one answer holds at most {@link TREE_SEARCH_MAX_NODES} sibling nodes.
+ * A cut is said: `truncated: true` on the answer — the client opens the level
+ * through get_children_data for the rest.
+ */
+export const TREE_SEARCH_SIBLINGS_PER_LEVEL = 300;
+export const TREE_SEARCH_MAX_NODES = 5000;
+
+/** One search's expansion state, shared by every hit. */
+interface SearchWalk {
+	readonly principal: Principal;
+	/** Sections the picker scope opened (treeSearchAdmission 'scoped'): LEG 1 of the scope. */
+	readonly admittedSections: ReadonlySet<string> | undefined;
+	readonly nodes: Map<string, TsNodeData>;
+	/** Ancestor key → its children list, read ONCE per search (its sibling level is expanded then). */
+	readonly expanded: Map<string, readonly { section_tipo: string; section_id: StoredSectionId }[]>;
+	/** Record keys (`tipo:id`) the record-scope predicate was asked about → its answer. */
+	readonly inScope: Map<string, boolean>;
+	truncated: boolean;
+}
+
+const nodeKey = (locator: { section_tipo: string; section_id: StoredSectionId }) =>
+	`${locator.section_tipo}:${Math.trunc(Number(locator.section_id))}`;
+
+/**
+ * Ask the ONE record-scope predicate (security/record_scope.ts scopeRecords)
+ * about every address not asked yet in this search; remember each answer.
+ */
+async function judgeScope(
+	walk: SearchWalk,
+	addresses: readonly { section_tipo: string; section_id: number }[],
+): Promise<void> {
+	const unknown = addresses.filter((address) => !walk.inScope.has(nodeKey(address)));
+	if (unknown.length === 0) return;
+	const kept = await scopeRecords(
+		walk.principal,
+		unknown,
+		walk.admittedSections === undefined ? {} : { admittedSections: walk.admittedSections },
+	);
+	for (const address of unknown) walk.inScope.set(nodeKey(address), false);
+	for (const address of kept) walk.inScope.set(nodeKey(address), true);
+}
+
+/**
+ * The sibling page of one level: the first TREE_SEARCH_SIBLINGS_PER_LEVEL, plus
+ * the node on the hit's path when it falls past them — each with its POSITIONAL
+ * index (the PHP quirk: order is the index + 1, not the stored value).
+ */
+function siblingPage(
+	siblings: readonly { section_tipo: string; section_id: StoredSectionId }[],
+	pathKey: string,
+	walk: SearchWalk,
+): { section_tipo: string; section_id: number; index: number }[] {
+	const page: { section_tipo: string; section_id: number; index: number }[] = [];
+	for (const [index, sibling] of siblings.entries()) {
+		const sectionId = canonicalizeStoredSectionId(sibling.section_id);
+		if (!isSectionId(sectionId)) continue;
+		const address = { section_tipo: sibling.section_tipo, section_id: sectionId, index };
+		if (index < TREE_SEARCH_SIBLINGS_PER_LEVEL || nodeKey(address) === pathKey) page.push(address);
+	}
+	if (siblings.length > TREE_SEARCH_SIBLINGS_PER_LEVEL) walk.truncated = true;
+	return page;
+}
+
+/**
+ * Expand the sibling level under `ancestor` ONCE per search: the page of its
+ * children, scoped (a sibling outside the caller's scope is dropped), each
+ * built as a node parented to the ancestor. Past the node budget only the
+ * path's own node is still added.
+ */
+async function expandSiblings(
+	ancestorTipo: string,
+	ancestorId: number,
+	pathKey: string,
+	walk: SearchWalk,
+): Promise<void> {
+	const ancestorKey = `${ancestorTipo}:${ancestorId}`;
+	const known = walk.expanded.get(ancestorKey);
+	const children = known ?? (await getChildren(ancestorId, ancestorTipo));
+	if (known === undefined) walk.expanded.set(ancestorKey, children);
+	// Expanded already: only this hit's path node can still be missing (it may
+	// lie past an earlier hit's page).
+	const page = siblingPage(children, pathKey, walk).filter(
+		(sibling) => known === undefined || nodeKey(sibling) === pathKey,
+	);
+	await judgeScope(walk, page);
+	const visible = page.filter((sibling) => walk.inScope.get(nodeKey(sibling)) === true);
+	const prefetched = await fetchNodeInfo(visible, null);
+	const tsParent = `${ancestorTipo}_${ancestorId}`;
+	for (const sibling of visible) {
+		await placeSibling(walk, sibling, pathKey, tsParent, prefetched);
+	}
+}
+
+/**
+ * Build one in-scope sibling into the walk unless it is already there; past
+ * the node budget only the hit's own path node is still placed (the answer is
+ * then marked truncated).
+ */
+async function placeSibling(
+	walk: SearchWalk,
+	sibling: { section_tipo: string; section_id: number; index: number },
+	pathKey: string,
+	tsParent: string,
+	prefetched: Awaited<ReturnType<typeof fetchNodeInfo>>,
+): Promise<void> {
+	const key = nodeKey(sibling);
+	if (walk.nodes.has(key)) return;
+	if (walk.nodes.size >= TREE_SEARCH_MAX_NODES && key !== pathKey) {
+		walk.truncated = true;
+		return;
+	}
+	const nodeInfo = prefetched.get(`${sibling.section_tipo}_${sibling.section_id}`);
+	walk.nodes.set(
+		key,
+		await buildNodeData(
+			sibling.section_tipo,
+			sibling.section_id,
+			{ order: sibling.index + 1, is_indexable: nodeInfo?.is_indexable },
+			tsParent,
+			walk.principal,
+		),
+	);
+}
+
+/**
+ * Expand ONE level of a hit's top-down ancestor path: the ancestor's sibling
+ * level (once per search), then the ancestor node itself, parented to the
+ * level above (or 'root', which takes its display order from the hierarchy
+ * main record). An ancestor OUTSIDE the caller's scope keeps its place in the
+ * path but carries no content (withheldNodeData — RC deep audit RCX-110): the
+ * hit still renders under it, and nothing of the record is emitted.
  */
 async function expandAncestorLevel(
 	path: ParentLocator[],
 	parentKey: number,
-	tsObjectsMap: Map<string, TsNodeData>,
-	principal: Principal,
+	pathKey: string,
+	walk: SearchWalk,
 ): Promise<void> {
 	const currentParent = path[parentKey] as ParentLocator;
-	// The walk cursor comes off STORED parent locators (ParentLocator keeps
-	// the pre-sweep string leg), so the address is canonicalized here, once,
-	// before it addresses a record or builds a node. A non-address ancestor
-	// cannot be a tree node at all — skip it rather than build a NaN node
-	// (WC-2026-08-10-section-id-int-canonical).
-	const childrenSectionId = canonicalizeStoredSectionId(currentParent.section_id);
-	if (!isSectionId(childrenSectionId)) return;
-	const childrenSectionTipo = currentParent.section_tipo;
-
-	// full sibling list of this ancestor.
-	const childrenData = await getChildren(childrenSectionId, childrenSectionTipo);
-	const prefetched = await fetchNodeInfo(childrenData as unknown as NodeLocator[], null);
-
-	for (const [childrenIndex, childLocator] of childrenData.entries()) {
-		const key = `${childLocator.section_tipo}:${childLocator.section_id}`;
-		if (tsObjectsMap.has(key)) continue;
-		const tsParent = `${childrenSectionTipo}_${childrenSectionId}`;
-		const nodeInfo = prefetched.get(
-			`${childLocator.section_tipo}_${Math.trunc(Number(childLocator.section_id))}`,
-		);
-		tsObjectsMap.set(
-			key,
-			await buildNodeData(
-				childLocator.section_tipo,
-				childLocator.section_id,
-				// order here is the POSITIONAL index (PHP quirk), not the stored value.
-				{ order: childrenIndex + 1, is_indexable: nodeInfo?.is_indexable },
-				tsParent,
-				principal,
-			),
-		);
-	}
+	// The walk cursor comes off STORED parent locators (ParentLocator keeps the
+	// pre-sweep string leg), so the address is canonicalized here, once, before
+	// it addresses a record or builds a node. A non-address ancestor cannot be a
+	// tree node at all — skip it (WC-2026-08-10-section-id-int-canonical).
+	const ancestorId = canonicalizeStoredSectionId(currentParent.section_id);
+	if (!isSectionId(ancestorId)) return;
+	const ancestorTipo = currentParent.section_tipo;
+	await expandSiblings(ancestorTipo, ancestorId, pathKey, walk);
 
 	// the ancestor node itself.
-	const parentNodeKey = `${childrenSectionTipo}:${childrenSectionId}`;
-	if (tsObjectsMap.has(parentNodeKey)) return;
+	const ancestorKey = `${ancestorTipo}:${ancestorId}`;
+	if (walk.nodes.has(ancestorKey)) return;
 	const previous = path[parentKey - 1] as ParentLocator | undefined;
 	const tsParent =
 		previous === undefined ? 'root' : `${previous.section_tipo}_${previous.section_id}`;
 	const options: { order?: number } = {};
 	if (tsParent === 'root') {
-		const rootTld = getTldFromTipo(currentParent.section_tipo);
-		const rootOrder = await getMainOrder(rootTld);
+		const rootOrder = await getMainOrder(getTldFromTipo(ancestorTipo));
 		if (rootOrder) options.order = rootOrder;
 	}
-	tsObjectsMap.set(
-		parentNodeKey,
-		await buildNodeData(childrenSectionTipo, childrenSectionId, options, tsParent, principal),
+	const address = { section_tipo: ancestorTipo, section_id: ancestorId };
+	await judgeScope(walk, [address]);
+	walk.nodes.set(
+		ancestorKey,
+		walk.inScope.get(ancestorKey) === true
+			? await buildNodeData(ancestorTipo, ancestorId, options, tsParent, walk.principal)
+			: withheldNodeData(ancestorTipo, ancestorId, options.order ?? null, tsParent),
 	);
 }
 
@@ -139,33 +258,46 @@ function searchOptionsOf(
 	return readFloor === undefined ? { principal } : { principal, readFloor };
 }
 
+/** A picker scope's search inputs (area/read.ts confineTreeSearch). */
+export interface TreeSearchScope {
+	/**
+	 * The filter-path read floor of a tree PICKER's scope (owner decision (i),
+	 * area/read.ts ResolvedPickerCaller.treeScope): the pairs its writer
+	 * component shows / searches.
+	 */
+	readonly readFloor?: ReadonlySet<string>;
+	/** The sections the picker's scope ALONE opened — admitted as LEG 1 of the record scope. */
+	readonly admittedSections?: ReadonlySet<string>;
+}
+
 /**
  * Run a thesaurus search and assemble the ancestor-expanded partial tree (PHP
  * search_thesaurus). `sqo` is the untrusted client SQO (sanitized here). The
- * principal gates the search (projects filter) and the per-node permissions.
+ * principal gates the search (projects filter), every expanded node (the one
+ * record-scope predicate) and the per-node permissions.
  */
 export async function searchThesaurus(
 	sqo: Record<string, unknown>,
 	principal: Principal,
-	/**
-	 * The filter-path read floor of a tree PICKER's scope (owner decision (i),
-	 * area/read.ts ResolvedPickerCaller.treeScope): the pairs its writer
-	 * component shows / searches. Absent = the ordinary keyed search.
-	 */
-	readFloor?: ReadonlySet<string>,
+	scope: TreeSearchScope = {},
 ): Promise<SearchThesaurusResult> {
 	const sanitized = sanitizeClientSqo(structuredClone(sqo));
-	const built = await buildSearchSql(sanitized, searchOptionsOf(principal, readFloor));
+	const built = await buildSearchSql(sanitized, searchOptionsOf(principal, scope.readFloor));
 	const hits = (await runSearch(built)) as {
 		section_tipo: string;
 		// The int PK column of the matrix table — never a stored jsonb value.
 		section_id: number;
 	}[];
 
-	const totalRecords = hits.length;
-	const tsObjectsMap = new Map<string, TsNodeData>();
+	const walk: SearchWalk = {
+		principal,
+		admittedSections: scope.admittedSections,
+		nodes: new Map(),
+		expanded: new Map(),
+		inScope: new Map(),
+		truncated: false,
+	};
 	const found: { section_tipo: string; section_id: number }[] = [];
-	const ancestorsCache = new Map<string, ParentLocator[]>();
 	const errors: RecursionError[] = [];
 
 	for (const row of hits) {
@@ -174,38 +306,37 @@ export async function searchThesaurus(
 		// The DB row's own int address, emitted verbatim — repeals "PHP pushes
 		// the DB row section_id (a string)" (WC-2026-08-10-section-id-int-canonical).
 		found.push({ section_tipo: sectionTipo, section_id: sectionId });
+		// A hit came out of the principal-scoped search: it IS in scope.
+		walk.inScope.set(nodeKey(row), true);
 
-		const ancestorsKey = `${sectionTipo}_${sectionId}`;
-		let ancestors = ancestorsCache.get(ancestorsKey);
-		if (ancestors === undefined) {
-			const walked = await getParentsRecursive(sectionId, sectionTipo);
-			ancestors = walked.ancestors;
-			errors.push(...walked.errors);
-			ancestorsCache.set(ancestorsKey, ancestors);
-		}
+		const walked = await getParentsRecursive(sectionId, sectionTipo);
+		errors.push(...walked.errors);
+		const ancestors = walked.ancestors;
 
 		if (ancestors.length === 0) {
 			// a hit with no parents is itself a root term.
-			const key = `${sectionTipo}:${sectionId}`;
-			if (!tsObjectsMap.has(key)) {
-				tsObjectsMap.set(key, await buildNodeData(sectionTipo, sectionId, {}, 'root', principal));
+			const key = nodeKey(row);
+			if (!walk.nodes.has(key)) {
+				walk.nodes.set(key, await buildNodeData(sectionTipo, sectionId, {}, 'root', principal));
 			}
 			continue;
 		}
 
-		// walk top-down: [root, …, immediate parent].
+		// walk top-down: [root, …, immediate parent]; the node each level leads to.
 		const path = [...ancestors].reverse();
 		for (let parentKey = 0; parentKey < path.length; parentKey++) {
-			await expandAncestorLevel(path, parentKey, tsObjectsMap, principal);
+			const next = path[parentKey + 1] ?? row;
+			await expandAncestorLevel(path, parentKey, nodeKey(next), walk);
 		}
 	}
 
 	return {
-		result: [...tsObjectsMap.values()],
-		msg: `Records found: ${totalRecords}`,
+		result: [...walk.nodes.values()],
+		msg: `Records found: ${hits.length}`,
 		errors,
-		total: totalRecords,
+		total: hits.length,
 		found,
+		truncated: walk.truncated,
 	};
 }
 

@@ -38,6 +38,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { sql, withStatementBudget } from '../db/postgres.ts';
 import { DedaloError, isDedaloError } from '../errors/dedalo_error.ts';
+import { admitRecordRows } from '../security/scope_ledger.ts';
 
 /**
  * The per-statement budget (ms) of a search carrying a `referenced_by` leaf.
@@ -56,12 +57,20 @@ export class SearchStatement {
 	readonly #params: readonly unknown[];
 	/** A `referenced_by` expansion rendered into this statement (module header). */
 	readonly carriesReferencedBy: boolean;
+	/**
+	 * Built WITH a principal attached: the assembler rendered that principal's
+	 * record scope (projects filter + record ACL) into it. {@link runSearch} then
+	 * records the rows it returns as ADMITTED in the request's scope ledger
+	 * (security/scope_ledger.ts) — the assembler IS the record-scope predicate.
+	 */
+	readonly principalScoped: boolean;
 
 	constructor(
 		access: typeof ACCESS,
 		sqlText: string,
 		params: readonly unknown[],
 		carriesReferencedBy: boolean,
+		principalScoped: boolean,
 	) {
 		if (access !== ACCESS) {
 			throw new DedaloError('internal.invariant', {
@@ -71,6 +80,7 @@ export class SearchStatement {
 		this.#sql = sqlText;
 		this.#params = Object.freeze([...params]);
 		this.carriesReferencedBy = carriesReferencedBy;
+		this.principalScoped = principalScoped;
 	}
 
 	/** The text and values — for this module's doors only (the capability check). */
@@ -96,8 +106,9 @@ export function createSearchStatement(
 	sqlText: string,
 	params: readonly unknown[],
 	carriesReferencedBy: boolean,
+	principalScoped = false,
 ): SearchStatement {
-	return new SearchStatement(ACCESS, sqlText, params, carriesReferencedBy);
+	return new SearchStatement(ACCESS, sqlText, params, carriesReferencedBy, principalScoped);
 }
 
 /** Internal options of {@link runSearch} — never from the wire. */
@@ -171,7 +182,11 @@ export async function runSearch<Row>(
 	options: SearchStatementOptions = {},
 ): Promise<Row[]> {
 	const { sql: text, params } = SearchStatement.open(statement, ACCESS);
-	const execute = async () => (await sql.unsafe(text, [...params] as never)) as Row[];
+	const execute = async () => {
+		const rows = (await sql.unsafe(text, [...params] as never)) as Row[];
+		if (statement.principalScoped) admitRecordRows(rows);
+		return rows;
+	};
 	const budgetMs = armedBudgetMs(statement, options.budgetMs);
 	if (budgetMs === null) return execute();
 	let appliedMs = budgetMs;
@@ -209,6 +224,7 @@ export function wrapSearch(
 		wrap(inner, params.length + 1),
 		[...params, ...extraParams],
 		statement.carriesReferencedBy,
+		statement.principalScoped,
 	);
 }
 

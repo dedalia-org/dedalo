@@ -22,6 +22,7 @@ import { DedaloError } from '../../core/errors/dedalo_error.ts';
 import { runSearch } from '../../core/search/search_statement.ts';
 import { buildSearchSql } from '../../core/search/sql_assembler.ts';
 import { getPermissions, type Principal } from '../../core/security/permissions.ts';
+import { noteScopeConsulted } from '../../core/security/scope_ledger.ts';
 import { mapBounded, SIMILAR_SCAN_CONCURRENCY, similarSeedLimit } from '../bounds.ts';
 import { RAG_GROUP_PREFIX } from './config.ts';
 import { getEmbeddingProvider } from './embedding_provider.ts';
@@ -132,6 +133,9 @@ async function aclGate(
 	limit: number,
 	scope?: string[],
 ): Promise<Candidate[]> {
+	// THE RAG doors' record-scope decision (security/scope_ledger.ts): every
+	// candidate passes the section + component grants and the record predicate.
+	noteScopeConsulted();
 	const scopeSet = scope && scope.length > 0 ? new Set(scope) : null;
 	const out: Candidate[] = [];
 	const schemaLevel = new Map<string, number>();

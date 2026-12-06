@@ -23,6 +23,7 @@
 
 import type { Ddo } from '../../concepts/ddo.ts';
 import { configOwnerOf } from '../../concepts/emit_row.ts';
+import type { StoredSectionId } from '../../concepts/locator.ts';
 import { clampClientLimit } from '../../concepts/sqo.ts';
 import { memoizedReadMatrixRecord } from '../../db/record_memo.ts';
 import { getMatrixTableFromTipo } from '../../ontology/resolver.ts';
@@ -724,9 +725,7 @@ async function emitRelationIndexData(
 	const { findInverseReferenceLocators, countInverseReferences } = await import(
 		'../../search/search_related.ts'
 	);
-	const { parseInverseEntry, getRepresentativeSectionId } = await import(
-		'../../resolve/relation_index.ts'
-	);
+	const { parseInverseEntry } = await import('../../resolve/relation_index.ts');
 	const filter = {
 		type: config.relationType,
 		section_tipo: row.section_tipo,
@@ -786,11 +785,11 @@ async function emitRelationIndexData(
 		solved.add(pointingSection);
 		const table = await getMatrixTableFromTipo(pointingSection);
 		if (table === null) continue;
-		// Record pool: the representative first (limit-1 default-order search),
-		// then this page's locators of the same section (pool accumulation).
+		// Record pool: the section's CONTEXT SEED first (contextSeedId), then
+		// this page's locators of the same section (pool accumulation).
 		const recordIds: number[] = [];
-		const representative = await getRepresentativeSectionId(table, pointingSection);
-		if (representative !== null) recordIds.push(representative);
+		const seed = await contextSeedId(filter, pointingSection);
+		if (seed !== null) recordIds.push(seed);
 		for (const hit of page) {
 			if (hit.section_tipo === pointingSection && !recordIds.includes(hit.section_id)) {
 				recordIds.push(hit.section_id);
@@ -815,9 +814,10 @@ async function emitRelationIndexData(
 /**
  * relation_index get_data (PHP component_relation_index_json through the
  * component read): offset-aware inverse page + the record pool's children,
- * each pool record ONCE (linear in the page). The pool = (offset 0 only) each
- * pointing section's representative record (get_related_section_context),
- * then the page hits — unique, insertion order. PHP's per-locator loop called
+ * each pool record ONCE (linear in the page). The pool = the page hits,
+ * unique, insertion order (PHP seeded it, at offset 0, with each pointing
+ * section's MIN(section_id) "representative" — not a pointer, possibly outside
+ * the reader's projects; never emitted, RCX-126). PHP's per-locator loop called
  * get_json on the SAME cached related_list section instance, whose pool only
  * grew, so pass i re-emitted every pool record so far (limit 3 → 3+6+9 child
  * items); TS emits its last pass only
@@ -845,9 +845,7 @@ export async function readRelationIndexData(
 	const { findInverseReferenceLocators, countInverseReferences } = await import(
 		'../../search/search_related.ts'
 	);
-	const { parseInverseEntry, getRepresentativeSectionId } = await import(
-		'../../resolve/relation_index.ts'
-	);
+	const { parseInverseEntry } = await import('../../resolve/relation_index.ts');
 	const config = await resolveIndexConfig(tipo, sectionTipo);
 	const filter = { type: config.relationType, section_tipo: sectionTipo, section_id: sectionId };
 	const page = await findInverseReferenceLocators([filter], {
@@ -905,7 +903,12 @@ export async function readRelationIndexData(
 		pool.push({ sectionTipo: targetSection, sectionId: targetId });
 	};
 	if (offset === 0) {
-		await seedRepresentatives(counted.totals_group, poolAdd, getRepresentativeSectionId);
+		for (const group of counted.totals_group ?? []) {
+			const pointingSection = group.key[0];
+			if (pointingSection === undefined) continue;
+			const seed = await contextSeedId(filter, pointingSection);
+			if (seed !== null) poolAdd(pointingSection, seed);
+		}
 	}
 	for (const hit of page) poolAdd(hit.section_tipo, hit.section_id);
 	// Each pool record ONCE, in pool order — PHP's LAST locator pass. PHP
@@ -1000,20 +1003,41 @@ async function markGetDataTargetExistenceOnly(
 	await markExistenceOnlyInNode(emission.nodes, targetNode, unreadable);
 }
 
-/** offset 0 only: seeds the pool with each pointing section's representative record (get_related_section_context). */
-async function seedRepresentatives(
-	totalsGroup: { key: (string | undefined)[] }[] | undefined,
-	poolAdd: (targetSection: string, targetId: number) => void,
-	getRepresentativeSectionId: (table: string, sectionTipo: string) => Promise<number | null>,
-): Promise<void> {
-	for (const group of totalsGroup ?? []) {
-		const pointingSection = group.key[0];
-		if (pointingSection === undefined) continue;
-		const table = await getMatrixTableFromTipo(pointingSection);
-		if (table === null) continue;
-		const representative = await getRepresentativeSectionId(table, pointingSection);
-		if (representative !== null) poolAdd(pointingSection, representative);
-	}
+/** How many of a pointing section's first pointers {@link contextSeedId} asks the scope about. */
+const CONTEXT_SEED_PROBE = 50;
+
+/**
+ * THE CONTEXT SEED of one pointing section (RC deep audit RCX-126,
+ * WC-2026-12-06-relation-index-context-seed): the record whose related_list
+ * cells carry that section's column context on a page none of whose hits lie
+ * in it. PHP seeded the pool with the section's MIN(section_id) — a record that
+ * need not point at the host and may lie outside the reader's projects, whose
+ * cells were then served. The seed is now the FIRST POINTER of that section
+ * (section_id order) the reader's scope admits (security/record_scope.ts
+ * scopeRecords), so a seed cell is always one of the host's own pointers the
+ * reader may read; none admitted among the first CONTEXT_SEED_PROBE = no seed.
+ * An internal read (no principal) takes the first pointer.
+ */
+async function contextSeedId(
+	filter: { type: string; section_tipo: string; section_id: StoredSectionId },
+	pointingSection: string,
+): Promise<number | null> {
+	const { findInverseReferenceLocators } = await import('../../search/search_related.ts');
+	const { parseInverseEntry } = await import('../../resolve/relation_index.ts');
+	const { currentPrincipal } = await import('../../security/request_context.ts');
+	const { scopeRecords } = await import('../../security/record_scope.ts');
+	const pointers = (
+		await findInverseReferenceLocators([filter as never], {
+			limit: CONTEXT_SEED_PROBE,
+			offset: 0,
+			order: 'section_id',
+			sectionTipos: [pointingSection],
+		})
+	).map(parseInverseEntry) as { section_tipo: string; section_id: number }[];
+	const principal = currentPrincipal();
+	const admitted = principal === undefined ? pointers : await scopeRecords(principal, pointers);
+	const seed = admitted[0];
+	return seed === undefined ? null : Number(seed.section_id);
 }
 
 /** Emits ONE pool record's related_list children (mode 'related_list', stamped with the TARGET record and the index as parent). */

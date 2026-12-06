@@ -359,7 +359,9 @@ describe('get_widget_data — widget resolution refusals (the two registered cod
 		expect(refusal.coordinates).toMatchObject({ tipo: NO_WIDGETS_TIPO });
 	});
 
-	test('an unknown tipo (no ontology node) takes the same branch, label = the tipo itself', async () => {
+	test('an unknown tipo (no ontology node) is no node OF the host section ⇒ perm.denied (RCX-004 containment)', async () => {
+		// WC-2026-12-06-widget-data-containment: the door refuses a tipo that is
+		// not a node of the host section BEFORE the widget lookup — even for root.
 		const refusal = await refusalOf(
 			getWidgetData(
 				rqoOf(
@@ -369,10 +371,7 @@ describe('get_widget_data — widget resolution refusals (the two registered cod
 				contextFor(ADMIN),
 			),
 		);
-		expect(refusal.code).toBe('widget.empty');
-		expect(refusal.message).toBe(
-			`Empty defined widgets for dd_component_info : ${UNKNOWN_TIPO} [${UNKNOWN_TIPO}]`,
-		);
+		expect(refusal.code).toBe('perm.denied');
 	});
 
 	test('a MALFORMED tipo is refused by the door grammar (request.invalid) before any ontology lookup', async () => {

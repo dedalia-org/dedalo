@@ -30,6 +30,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { FrontierRefusal } from './frontier_scope.ts';
 import type { Principal } from './permissions.ts';
+import type { RecordScopeLedger } from './scope_ledger.ts';
 import type { Session } from './session_store.ts';
 
 /** The identity + request metadata every request resolves against. */
@@ -56,6 +57,15 @@ export interface RequestContext {
 	 * no array at all.
 	 */
 	frontierRefusals?: FrontierRefusal[];
+	/**
+	 * The record-scope ledger (security/scope_ledger.ts): whether the one
+	 * record-scope predicate ran in this request and which records it admitted.
+	 * Created by the dispatch door per request; MUTABLE for the same reason as
+	 * `frontierRefusals` (the predicate runs far below the door), request-scoped
+	 * by construction. Absent outside a dispatched request — the checks then
+	 * judge nothing.
+	 */
+	readonly recordScope?: RecordScopeLedger;
 	/**
 	 * The process-local surface this request came through, when it is not the
 	 * web: ONLY the stand-alone MCP stdio server sets `'mcp_stdio'`

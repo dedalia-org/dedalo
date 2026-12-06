@@ -45,6 +45,7 @@
 import { noteFrontierRefusal } from '../../security/frontier_scope.ts';
 import type { Principal } from '../../security/permissions.ts';
 import { doorComponentAllowed, type ReadDoorScope } from '../../security/read_door.ts';
+import { noteScopeConsulted } from '../../security/scope_ledger.ts';
 import { getTermTipos } from '../../ts_object/term_resolver.ts';
 import type { NormalizedTermLocator } from './section_terms.ts';
 
@@ -142,6 +143,9 @@ export async function admitTermLocators(
 	entries: readonly NormalizedTermLocator[],
 	scope: string | null,
 ): Promise<NormalizedTermLocator[]> {
+	// THE door's record-scope decision (scope_ledger): every entry is a
+	// non-address passthrough, a grant refusal, or a probe of the one predicate.
+	noteScopeConsulted();
 	const readScope: ReadDoorScope = { principal, door: SECTION_TERMS_DOOR };
 	const keyed = await entriesWithReadableTerm(readScope, entries, scope);
 	const { passthrough, refusedSections, probes } = classifyAddresses(keyed);

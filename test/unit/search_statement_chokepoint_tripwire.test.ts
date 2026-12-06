@@ -550,7 +550,9 @@ describe('search statement chokepoint', () => {
 		const statement = createSearchStatement(SENTINEL, [PARAM], true);
 		const leaks = (value: unknown) =>
 			typeof value === 'string' && (value.includes('7741') || value.includes(PARAM));
-		expect(Object.keys(statement)).toEqual(['carriesReferencedBy']);
+		// `principalScoped` is a flag, not text: runSearch reads it to admit the
+		// rows into the request's record-scope ledger (WC-2026-12-06-record-scope-primitive).
+		expect(Object.keys(statement)).toEqual(['carriesReferencedBy', 'principalScoped']);
 		for (
 			let proto: object | null = statement;
 			proto !== null;
@@ -570,7 +572,9 @@ describe('search statement chokepoint', () => {
 		expect(leaks(JSON.stringify(statement))).toBe(false);
 		expect(leaks(String(statement))).toBe(false);
 		expect(() => SearchStatement.open(statement, Symbol('foreign'))).toThrow();
-		expect(() => new SearchStatement(Symbol('foreign') as never, SENTINEL, [], false)).toThrow();
+		expect(
+			() => new SearchStatement(Symbol('foreign') as never, SENTINEL, [], false, false),
+		).toThrow();
 		// The inspection door is the one that does read it (pinned below).
 		expect(searchStatementText(statement)).toEqual({
 			sql: SENTINEL,

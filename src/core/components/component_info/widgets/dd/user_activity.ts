@@ -172,6 +172,15 @@ export async function resolveActivityTotals(
 }
 
 async function computeUserActivity(ipo: unknown[], context: WidgetContext): Promise<WidgetItem[]> {
+	// The record IS a user (section_id = user id) ONLY in the users section: on
+	// any other host the id would name an arbitrary user's history (RCX-004).
+	const { config } = await import('../../../../../config/config.ts');
+	if (context.sectionTipo !== config.usersSectionTipo) {
+		const { DedaloError } = await import('../../../../errors/dedalo_error.ts');
+		throw new DedaloError('perm.denied', {
+			coordinates: { section_tipo: context.sectionTipo, widget_name: 'user_activity' },
+		});
+	}
 	const {
 		savedStatsDayBounds,
 		crossUsersRangeData,

@@ -1,0 +1,179 @@
+/**
+ * THE SCOPE LEDGER — the runtime half of the one record-scope rule (RC deep
+ * audit W2, G1b: RCX-004 / RCX-012 / RCX-020 / RCX-034 / RCX-161 …).
+ *
+ * THE DEFECT CLASS. Every read door that emits records re-implemented "may this
+ * principal see this record" — and some skipped a leg: the tree node doors read
+ * the record raw, the relation_related references labelled inverse hits with no
+ * principal, the record-jobs and lock doors stopped at the section grant. The
+ * predicate itself was never wrong; it was a call a door could forget.
+ *
+ * THE FIX, IN TWO HALVES.
+ *  1. ONE predicate: `record_scope.ts` `scopeRecords` (section grant + projects +
+ *     record ACL, asked of the real assembler). Every door's record set passes
+ *     through it — or comes out of the assembler itself with the principal
+ *     attached (`buildSearchSql(…, { principal })`), which is the same predicate.
+ *  2. THIS LEDGER makes "passes through it" a runtime fact instead of a review
+ *     finding. Per request (the mutable `recordScope` slot of the request
+ *     context, created by the dispatch door — request-scoped by construction):
+ *       - `consulted`: the predicate ran at least once (even on an empty set);
+ *       - `admitted`: the (section, id) pairs it ADMITTED.
+ *     Two checks read it, ARMED in a test process (`NODE_ENV=test`) or a dev
+ *     server (`DEDALO_DEV_MODE=true`) and inert in production:
+ *       - {@link assertEmissionScoped} — an EMITTER (a tree node build, a
+ *         reference label, a relation_index pool entry …) refuses a record the
+ *         predicate never admitted for this request: `internal.invariant`.
+ *       - the dispatch door (`api/dispatch.ts`) refuses an `ok` answer from a
+ *         door classified `scoped` in `record_scope_doors.ts` when the predicate
+ *         was never consulted, and from an `admin_only` door when the principal
+ *         is not a global admin.
+ *
+ * WHO IS EXEMPT. No principal (an internal read: jobs, installer, harnesses) and
+ * a GLOBAL ADMIN (unscoped by the engine's rule — `principalCanAccessRecord`)
+ * pass every check: there is nothing to scope.
+ *
+ * WHY INERT IN PRODUCTION. The checks are the gate's eyes, not the boundary:
+ * the boundary is the predicate the door calls. A production request must never
+ * 500 because a ledger was not fed; a dev server and every test run see it at
+ * once. Measured by `test/unit/scope_records_native.test.ts` (the probes that
+ * fire each check) and the per-door behavioural matrix.
+ */
+
+import { readString } from '../../config/readers.ts';
+import { isTestProcess } from '../../config/suite_database.ts';
+import { DedaloError } from '../errors/dedalo_error.ts';
+import { currentRequestContext } from './request_context.ts';
+
+/** The per-request ledger the dispatch door creates (mutable on purpose — see the header). */
+export interface RecordScopeLedger {
+	/** The predicate ran at least once in this request. */
+	consulted: boolean;
+	/**
+	 * The door DECLARED that this answer carries no record (declareRecordless):
+	 * the reason, or undefined. A scoped door's answer passes the door check
+	 * when the predicate ran OR the door declared it emits none.
+	 */
+	recordless?: string;
+	/** Section tipo → the ids the predicate admitted (filled only while armed). */
+	readonly admitted: Map<string, Set<number>>;
+}
+
+/** A fresh, empty ledger — one per request (api/dispatch.ts runHandlerScoped). */
+export function newRecordScopeLedger(): RecordScopeLedger {
+	return { consulted: false, admitted: new Map() };
+}
+
+/**
+ * Are the checks live? A test process or a dev server. Read per call (a gate
+ * flips DEDALO_DEV_MODE), never memoized.
+ */
+export function scopeGuardArmed(): boolean {
+	return isTestProcess() || readString('DEDALO_DEV_MODE') === 'true';
+}
+
+/** The current request's ledger, or undefined outside a dispatched request. */
+function currentLedger(): RecordScopeLedger | undefined {
+	return currentRequestContext()?.recordScope;
+}
+
+/** The predicate ran (called by record_scope.ts and the assembler, on every call). */
+export function noteScopeConsulted(): void {
+	const ledger = currentLedger();
+	if (ledger !== undefined) ledger.consulted = true;
+}
+
+/**
+ * A `scoped` door's branch that emits NO record (a menu, an area's structure,
+ * a deep link without a record id, an id that addresses no matrix record)
+ * says so, with its reason — explicitly, at the branch. The default stays
+ * fail-closed: a scoped answer that neither consulted the predicate nor
+ * declared itself recordless is refused by the door check.
+ */
+export function declareRecordless(reason: string): void {
+	const ledger = currentLedger();
+	if (ledger !== undefined && ledger.recordless === undefined) ledger.recordless = reason;
+}
+
+/**
+ * The predicate ADMITTED these records (record_scope.ts survivors; rows a
+ * principal-attached assembler statement returned). Recorded only while armed —
+ * production keeps no per-request set.
+ */
+export function admitRecords(sectionTipo: string, sectionIds: Iterable<unknown>): void {
+	const ledger = currentLedger();
+	if (ledger === undefined || !scopeGuardArmed()) return;
+	let ids = ledger.admitted.get(sectionTipo);
+	if (ids === undefined) {
+		ids = new Set();
+		ledger.admitted.set(sectionTipo, ids);
+	}
+	for (const id of sectionIds) ids.add(Number(id));
+}
+
+/** Rows carrying `section_tipo` + `section_id` (an assembler result) — admitted pairwise. */
+export function admitRecordRows(rows: readonly unknown[]): void {
+	if (currentLedger() === undefined || !scopeGuardArmed()) return;
+	for (const row of rows) {
+		const address = rowAddress(row);
+		if (address !== null) admitRecords(address.sectionTipo, [address.sectionId]);
+	}
+}
+
+/** A row's (section_tipo, section_id) address, or null when it carries none. */
+function rowAddress(row: unknown): { sectionTipo: string; sectionId: unknown } | null {
+	if (typeof row !== 'object' || row === null) return null;
+	const { section_tipo: sectionTipo, section_id: sectionId } = row as Record<string, unknown>;
+	if (typeof sectionTipo !== 'string' || sectionId === undefined || sectionId === null) return null;
+	return { sectionTipo, sectionId };
+}
+
+/** Is the current request one the checks judge (dispatched, armed, a scoped principal)? */
+function judgedRequest(): RecordScopeLedger | null {
+	const context = currentRequestContext();
+	const ledger = context?.recordScope;
+	if (ledger === undefined || !scopeGuardArmed()) return null;
+	const principal = context?.principal;
+	if (principal === undefined || principal.isGlobalAdmin) return null;
+	return ledger;
+}
+
+/**
+ * THE EMITTER CHECK: refuse to emit `sectionTipo/sectionId` unless the one
+ * predicate admitted it in this request. `door` names the emitter for the
+ * operator line. Inert outside a judged request (header).
+ */
+export function assertEmissionScoped(door: string, sectionTipo: string, sectionId: unknown): void {
+	const ledger = judgedRequest();
+	if (ledger === null) return;
+	if (ledger.admitted.get(sectionTipo)?.has(Number(sectionId)) === true) return;
+	throw new DedaloError('internal.invariant', {
+		message: `${door}: emitted ${sectionTipo}/${Number(sectionId)} without the record-scope predicate admitting it (security/record_scope.ts scopeRecords)`,
+		coordinates: { door, section_tipo: sectionTipo, section_id: Number(sectionId) },
+	});
+}
+
+/**
+ * THE DOOR CHECK (api/dispatch.ts), run after the handler answered `ok` to a
+ * principal that is NOT a global admin, in an armed process:
+ *  - a door classified `scoped` must have consulted the predicate;
+ *  - a door classified `admin_only` must never have answered at all.
+ * `records` is the door's record-scope posture (record_scope_doors.ts).
+ */
+export function assertDoorAnswerScoped(
+	door: string,
+	records: string,
+	ledger: RecordScopeLedger,
+): void {
+	if (records === 'scoped' && !ledger.consulted && ledger.recordless === undefined) {
+		throw new DedaloError('internal.invariant', {
+			message: `${door}: answered without consulting the record-scope predicate or declaring a recordless answer (security/record_scope_doors.ts classifies it 'scoped')`,
+			coordinates: { door },
+		});
+	}
+	if (records === 'admin_only') {
+		throw new DedaloError('internal.invariant', {
+			message: `${door}: answered a principal that is no global admin (security/record_scope_doors.ts classifies it 'admin_only')`,
+			coordinates: { door },
+		});
+	}
+}

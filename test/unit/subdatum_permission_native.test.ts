@@ -2223,13 +2223,17 @@ describe('(i) DECIDED: the tree picker reads the ungranted thesaurus ONLY throug
 		expect(answer.errorCode).toBe('perm.denied');
 	});
 
-	test('mode A on a GRANTED parent, no caller: the cross-section page is served whole (PHP parity — the parent alone is judged)', async () => {
+	// RC deep audit W2 (RCX-012, WC-2026-12-06-tree-node-record-scope): every
+	// node is a record read and passes the one record-scope predicate — a child
+	// in a section the principal cannot read is pruned from a granted parent's
+	// page (it was served whole: PHP judged only the parent section).
+	test('mode A on a GRANTED parent, no caller: a child of an UNREADABLE section is pruned (record scope, RCX-012)', async () => {
 		clearSecurityCaches();
 		expect(await getPermissions(restricted, LEAF, LEAF)).toBe(1);
 		expect(await getPermissions(restricted, OTHER, OTHER)).toBe(0);
 		const answer = await answerOf(childrenPage(LEAF, LEAF_CHILDREN));
 		expect(answer.errorCode).toBeNull();
-		expect(tsIdsOf(answer.data).sort()).toEqual([`${LEAF}_2`, `${OTHER}_1`].sort());
+		expect(tsIdsOf(answer.data).sort()).toEqual([`${LEAF}_2`]);
 	});
 
 	// W4b review: searchThesaurus expands a hit's ancestry across sections and
