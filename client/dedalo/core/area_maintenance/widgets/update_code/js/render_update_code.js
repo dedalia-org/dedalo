@@ -38,7 +38,10 @@
 		resolve_final_frame,
 		resolve_health_outcome,
 		read_health_body,
-		run_progress
+		run_progress,
+		running_run_step,
+		run_phase_since,
+		SERVER_GONE_MS
 	} from './update_code_phases.js'
 
 
@@ -1090,7 +1093,9 @@ const track_process = function(pid, pfile, body_response, expected_version, expe
 		}
 
 		const poll_health = () => {
-			let deadline = Date.now() + 120000
+			let deadline = Date.now() + SERVER_GONE_MS
+			// the live "still applying <phase> since <time>" line (RCX-040)
+			let phase_note = null
 			// the last update-run state seen: every NEW state moves the deadline
 			// (a data rung may run long; a run that stops moving still times out)
 			let run_state = null
@@ -1127,15 +1132,43 @@ const track_process = function(pid, pfile, body_response, expected_version, expe
 				}
 				const progress = run_progress(run)
 				if (version!==null && progress==='running') {
-					// the new tree answers, its update run is still applying phases
-					if (run.state!==run_state) {
-						run_state	= run.state
-						deadline	= Date.now() + 600000
+					// the new tree answers, its update run is still applying phases.
+					// NEVER a verdict from here (RCX-040): a non-terminal run keeps
+					// being watched for as long as the server answers; an older
+					// server's run that stops moving is reported as still running.
+					const step = running_run_step({ run, last_state: run_state, deadline, now: Date.now() })
+					run_state	= step.last_state
+					deadline	= step.deadline
+					const since = run_phase_since(step.phase, get_label.update_code_still_applying || 'Still applying %s since %s.')
+					if (since!==null) {
+						if (phase_note===null) {
+							phase_note = reveal(ui.create_dom_element({
+								element_type	: 'div',
+								class_name		: 'dd_note update_run_phase',
+								parent			: body_response
+							}))
+						}
+						phase_note.textContent = since
 					}
-					if (Date.now() < deadline) {
+					if (step.action==='poll') {
 						setTimeout(tick, 2000)
 						return
 					}
+					if (step.action==='stalled') {
+						end_tracking()
+						state = { ...state, mode:'polling' }
+						track.paint(state)
+						reveal(ui.create_dom_element({
+							element_type	: 'div',
+							class_name		: 'dd_note state_warning update_run_stalled',
+							text_content	: (get_label.update_code_run_stalled || 'The server is back on version %s, but its update run has not finished and has not reported progress for 10 minutes. It may still be running: do not start another update — reopen this panel later, or check the server log and the update run journal.')
+								.replace('%s', String(version)),
+							parent			: body_response
+						}))
+						return
+					}
+					// 'settle': a terminal state this client does not know — the
+					// version verdict below reads it
 				}
 				if (version!==null && progress==='needs_restore') {
 					state = { ...state, mode:'failed' }

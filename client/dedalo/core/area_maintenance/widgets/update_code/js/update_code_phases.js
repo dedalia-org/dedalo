@@ -379,4 +379,80 @@ export const run_progress = function(run) {
 
 
 
+/**
+* RUNNING_RUN_STEP
+* What the /health poller does while the update run is still applying phases
+* (RCX-040). Pure: the poller keeps the returned `last_state` / `deadline` and
+* calls again on the next answered tick.
+*
+*  - The server says the run is NOT terminal (`run.terminal === false`, WC-2026-11-30-
+*    health-update-run-terminal): keep polling with NO deadline — a data rung may
+*    run for hours, and "it is taking long" is not a verdict. The server answered,
+*    so the server-gone deadline moves forward too. `phase` (`{kind, started}`, absent
+*    between phases) is what the panel shows: "still applying <kind> since <started>".
+*  - An older server (no `terminal` key): the state-list fallback — every new state
+*    moves the deadline 600 s; once it passes with no new state the run is 'stalled':
+*    the panel says it is still running and to reopen later. NEVER a success: the
+*    version answering says nothing about a run that has not confirmed.
+*  - `run.terminal === true` with a state this client does not know: 'settle' — the
+*    run ended, the version verdict may read it.
+*
+* @param {Object} options
+* @param {Object} options.run - /health's update_run ({state, terminal?, phase?})
+* @param {string|null} options.last_state - the state seen on the previous tick
+* @param {number} options.deadline - the current deadline (ms epoch)
+* @param {number} options.now
+* @returns {{action: 'poll'|'stalled'|'settle', last_state: string|null, deadline: number, phase: Object|null}}
+*/
+export const RUN_STATE_DEADLINE_MS	= 600000
+export const SERVER_GONE_MS			= 120000
+export const running_run_step = function({ run, last_state, deadline, now }) {
+
+	const state	= run?.state ?? null
+	const phase	= (run?.phase && typeof run.phase.kind==='string') ? run.phase : null
+
+	if (run?.terminal===true) {
+		return { action: 'settle', last_state: state, deadline, phase }
+	}
+
+	if (run?.terminal===false) {
+		return { action: 'poll', last_state: state, deadline: now + SERVER_GONE_MS, phase }
+	}
+
+	// an older server: no terminal key
+	const moved		= state!==last_state
+	const next		= moved ? now + RUN_STATE_DEADLINE_MS : deadline
+	return {
+		action		: now < next ? 'poll' : 'stalled',
+		last_state	: state,
+		deadline	: next,
+		phase
+	}
+}//end running_run_step
+
+
+
+/**
+* RUN_PHASE_SINCE
+* The "still applying <phase> since <time>" sentence of a running update run
+* (RCX-040). Null when the run is between phases (the server sends no `phase`).
+* @param {Object|null} phase - {kind, started}
+* @param {string} template - label with two %s: phase kind, start time
+* @returns {string|null}
+*/
+export const run_phase_since = function(phase, template) {
+	if (!phase || typeof phase.kind!=='string') {
+		return null
+	}
+	const started = (typeof phase.started==='string' || typeof phase.started==='number')
+		? new Date(phase.started)
+		: null
+	const when = (started && !Number.isNaN(started.getTime()))
+		? started.toLocaleString()
+		: '?'
+	return template.replace('%s', phase.kind).replace('%s', when)
+}//end run_phase_since
+
+
+
 // @license-end

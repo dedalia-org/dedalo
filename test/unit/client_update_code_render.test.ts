@@ -67,7 +67,10 @@ import {
 	read_health_body,
 	resolve_final_frame,
 	resolve_health_outcome,
+	RUN_STATE_DEADLINE_MS,
+	run_phase_since,
 	run_progress,
+	running_run_step,
 	UPDATE_PHASES,
 } from '../../client/dedalo/core/area_maintenance/widgets/update_code/js/update_code_phases.js';
 import {
@@ -1546,5 +1549,58 @@ describe('image request refusal: the panel words the serialized id', () => {
 		expect(image_refusal_text(bodyOf(thrown))).toBe(
 			master_labels.update_code_image_refused_not_image_channel as string,
 		);
+	});
+});
+
+// RCX-040 — a non-terminal update run is never given a verdict by the poller.
+describe('running update run: no verdict while the server says it is not terminal (RCX-040)', () => {
+	// drive the poller's step over a long run, one answered tick every 2 s
+	const drive = (run: Record<string, unknown>, seconds: number) => {
+		let last_state: string | null = null;
+		let deadline = 0 + 120000;
+		const actions = new Set<string>();
+		let first_stalled: number | null = null;
+		for (let t = 0; t <= seconds * 1000; t += 2000) {
+			const step = running_run_step({ run, last_state, deadline, now: t });
+			last_state = step.last_state;
+			deadline = step.deadline;
+			actions.add(step.action);
+			if (step.action === 'stalled' && first_stalled === null) first_stalled = t;
+			if (step.action !== 'poll') break;
+		}
+		return { actions, first_stalled };
+	};
+
+	test('terminal:false past 600 s (and hours) keeps polling — never stalled, never settled', () => {
+		const run = { state: 'SCHEMA_APPLIED', terminal: false, phase: { kind: 'schema', started: '2026-12-06T10:00:00Z' } };
+		expect([...drive(run, 700).actions]).toEqual(['poll']);
+		expect([...drive(run, 4 * 3600).actions]).toEqual(['poll']);
+	});
+
+	test('an older server (no terminal key) stops at the deadline as stalled — never a success path', () => {
+		const { actions, first_stalled } = drive({ state: 'SCHEMA_APPLIED' }, 700);
+		expect([...actions]).toEqual(['poll', 'stalled']);
+		expect(first_stalled).toBe(RUN_STATE_DEADLINE_MS);
+	});
+
+	test('a new state moves the older server deadline', () => {
+		const first = running_run_step({ run: { state: 'A' }, last_state: null, deadline: 0, now: 0 });
+		const later = running_run_step({ run: { state: 'B' }, last_state: 'A', deadline: first.deadline, now: 590000 });
+		expect(later.deadline).toBe(590000 + RUN_STATE_DEADLINE_MS);
+	});
+
+	test('terminal:true with a state the client does not know settles (the version verdict reads it)', () => {
+		expect(running_run_step({ run: { state: 'NEW_TERMINAL', terminal: true }, last_state: null, deadline: 0, now: 0 }).action).toBe('settle');
+	});
+
+	test('the phase sentence names the phase; none between phases', () => {
+		expect(run_phase_since({ kind: 'data', started: '2026-12-06T10:00:00Z' }, 'applying %s since %s')).toStartWith('applying data since ');
+		expect(run_phase_since(null, 'x %s %s')).toBeNull();
+		expect(master_labels.update_code_still_applying).toBeString();
+		expect(master_labels.update_code_run_stalled).toBeString();
+	});
+
+	test('the poller takes its running-run decision from running_run_step', () => {
+		expect(render_src).toContain('running_run_step({ run, last_state: run_state, deadline, now: Date.now() })');
 	});
 });
