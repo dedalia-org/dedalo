@@ -3,6 +3,7 @@ title: Check config reports a web server whose body limits no longer fit the eng
 type: added
 audience: admin
 date: 2026-12-06
+wc: WC-2026-12-06-check-config-proxy-body-limits
 ---
 The web server in front of Dédalo refuses request bodies past its own limits, which are derived
 from the engine's caps (`SERVER_MAX_JSON_BODY_AUTH_BYTES`, `SERVER_MAX_BODY_BYTES`). Raising
