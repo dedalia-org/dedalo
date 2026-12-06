@@ -76,8 +76,8 @@ describe('caller separator bound', () => {
 
 describe('WC-049 mirror with an empty glue', () => {
 	test("'' is one piece — never one chain per character", () => {
-		expect(mirrorPieces('a'.repeat(20_000), '', 'CHAIN')).toBe('CHAIN');
-		expect(mirrorPieces('a | b', ' | ', 'C')).toBe('C | C');
+		expect(mirrorPieces('a'.repeat(20_000), '', 'CHAIN', { chars: 0, record: 1 })).toBe('CHAIN');
+		expect(mirrorPieces('a | b', ' | ', 'C', { chars: 0, record: 1 })).toBe('C | C');
 	});
 
 	/** One portal record (item 0) whose leaf term is `term`, its parents chain `chain`,
@@ -109,6 +109,7 @@ describe('WC-049 mirror with an empty glue', () => {
 		return joinExportAtomsMirrored(
 			[atom(term, [portal, leaf()])],
 			[atom(chain, [portal, leaf('parents')])],
+			1,
 			1,
 		);
 	};

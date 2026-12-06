@@ -27,7 +27,9 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { config } from '../../src/config/config.ts';
+import { sql } from '../../src/core/db/postgres.ts';
 import { isDedaloError } from '../../src/core/errors/index.ts';
+import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { dropSituation, ensureSituation } from '../../src/core/test_data/situations/situation.ts';
 import type { ExportSegment, GridAtom } from '../../src/diffusion/export/atoms.ts';
@@ -77,10 +79,12 @@ describe('1. the bound', () => {
 		const limit = config.ops.exportRecordMaxChars;
 		expect(limit).toBeGreaterThanOrEqual(1_048_576);
 		expect(
-			refusalOf(() => assertRecordOutputBound({ what: 'parents mirror', chars: limit })),
+			refusalOf(() => assertRecordOutputBound({ what: 'parents mirror', chars: limit, record: 7 })),
 		).toBeNull();
 		expect(
-			refusalOf(() => assertRecordOutputBound({ what: 'parents mirror', chars: limit + 1 }))?.code,
+			refusalOf(() =>
+				assertRecordOutputBound({ what: 'parents mirror', chars: limit + 1, record: 7 }),
+			)?.code,
 		).toBe('export.record_too_large');
 	});
 });
@@ -101,23 +105,33 @@ describe('2. RCX-075: the parents mirror is sized before it is built', () => {
 		} as typeof split;
 		let refused: Record<string, unknown> | null;
 		try {
-			refused = refusalOf(() => mirrorPieces(text, glue, chain));
+			refused = refusalOf(() => mirrorPieces(text, glue, chain, { chars: 0, record: 7 }));
 		} finally {
 			String.prototype.split = split;
 		}
 		expect(splits).toBe(0);
 		expect(refused?.code).toBe('export.record_too_large');
-		expect(refused?.details).toEqual({ limit: config.ops.exportRecordMaxChars });
-		expect(refused?.coordinates).toEqual({ value: pieces * 40 + (pieces - 1) * glue.length });
+		expect(refused?.details).toEqual({ limit: config.ops.exportRecordMaxChars, section_id: 7 });
+		expect(refused?.coordinates).toEqual({
+			value: pieces * 40 + (pieces - 1) * glue.length,
+			record: 7,
+		});
 		// control: the mirror of a small term is one chain per piece
-		expect(mirrorPieces('x | y | z', glue, 'A > B')).toBe('A > B | A > B | A > B');
-		expect(mirrorPieces('xyz', '', 'A > B')).toBe('A > B');
+		const tally = () => ({ chars: 0, record: 7 });
+		expect(mirrorPieces('x | y | z', glue, 'A > B', tally())).toBe('A > B | A > B | A > B');
+		expect(mirrorPieces('xyz', '', 'A > B', tally())).toBe('A > B');
 	});
 });
 
 /** A value cell: `records` inner records of `term` under a ' | ' portal, each
  * with its own parents `chain` (the WC-049 mirror depth = 1). */
-function mirroredRecords(records: number, term: string, chain: string, glue = ' | ') {
+function mirroredRecords(
+	records: number,
+	term: string,
+	chain: string,
+	glue = ' | ',
+	limit?: number,
+) {
 	const portal = {
 		section_tipo: 'test3',
 		component_tipo: 'test80',
@@ -147,6 +161,7 @@ function mirroredRecords(records: number, term: string, chain: string, glue = ' 
 		indexes.map((index) => atom(chain, [portal, leaf(index, 'parents')])),
 		1,
 		4242,
+		limit,
 	);
 }
 
@@ -168,6 +183,57 @@ describe('2b. RCX-075: the mirror bound is the whole CELL, never one inner recor
 		const small = mirroredRecords(3, 'x | y', 'A > B');
 		expect(small.text).toBe('x | y | x | y | x | y');
 		expect(small.mirror).toBe('A > B | A > B | A > B | A > B | A > B | A > B');
+	});
+
+	test('the tally is EXACT: the built mirror length passes as the limit, one less refuses', () => {
+		const built = mirroredRecords(3, 'x | y', 'A > B').mirror.length;
+		expect(refusalOf(() => mirroredRecords(3, 'x | y', 'A > B', ' | ', built))).toBeNull();
+		expect(refusalOf(() => mirroredRecords(3, 'x | y', 'A > B', ' | ', built - 1))?.code).toBe(
+			'export.record_too_large',
+		);
+	});
+
+	test('levels BELOW the mirror are not tallied: a record whose term joins sub-values is measured at its built mirror', () => {
+		// each record's term folds two sub-values one level below the mirror depth;
+		// that level's mirrors are discarded (the mirror level repeats the chain per
+		// piece) — tallying their separators overcounted and refused a fitting cell
+		const portal = {
+			section_tipo: 'test3',
+			component_tipo: 'test80',
+			model: 'component_portal',
+			item_index: null,
+			section_id: 1,
+			records_separator: ' | ',
+		} as ExportSegment;
+		const segment = (index: number, tipo: string, subId?: string): ExportSegment =>
+			({
+				section_tipo: 'test2',
+				component_tipo: tipo,
+				model: 'component_portal',
+				item_index: index,
+				section_id: index + 1,
+				records_separator: '-'.repeat(20),
+				...(subId === undefined ? {} : { sub_id: subId }),
+			}) as ExportSegment;
+		const atom = (value: string, segments: ExportSegment[]): GridAtom => ({
+			value,
+			cellType: 'text',
+			model: 'component_input_text',
+			segments,
+		});
+		const term = [0, 1].flatMap((record) =>
+			[0, 1].map((sub) =>
+				atom(`t${record}${sub}`, [portal, segment(record, 'test81'), segment(sub, 'test52')]),
+			),
+		);
+		const chains = [0, 1].map((record) =>
+			atom('C', [portal, segment(record, 'test81', 'parents')]),
+		);
+		const cell = (limit?: number) => joinExportAtomsMirrored(term, chains, 1, 9, limit);
+		const built = cell().mirror.length;
+		expect(built).toBeGreaterThan(0);
+		expect(refusalOf(() => cell(built))).toBeNull();
+		expect(refusalOf(() => cell(built - 1))?.code).toBe('export.record_too_large');
 	});
 });
 
@@ -301,5 +367,69 @@ describe('3. RCX-074: grid_value rows are sized before they are built', () => {
 			`export.record_too_large:${JSON.stringify(String(ZZBIB_MAIN_ID))}`,
 		);
 		expect(await exportWith(true, fill)).toBe('ok:4');
+	}, 120_000);
+
+	test('the real grid never builds rows past the bound: a bound one below the BUILT rows refuses (short values joined by a longer separator)', async () => {
+		// one publication's title holds twelve one-character values: the grid
+		// cell JOINS them with the leaf's ' | ' — 11 three-character separators a
+		// per-atom "value + 1" prediction undercounts (24 predicted, 45 built),
+		// letting rows past the bound be built
+		const glue = ' | ';
+		const table = (await getMatrixTableFromTipo(ZZBIB_PUB_SECTION)) as string;
+		const [saved] = (await sql.unsafe(
+			`SELECT string->$1 AS slot FROM "${table}" WHERE section_tipo = $2 AND section_id = 960201`,
+			[ZZBIB_TITLE, ZZBIB_PUB_SECTION],
+		)) as { slot: { lang: string }[] }[];
+		const lang = saved?.slot?.[0]?.lang as string;
+		const setTitles = (items: unknown[]) =>
+			sql.unsafe(
+				`UPDATE "${table}" SET string = jsonb_set(string, $1::text[], $2::text::jsonb)
+				WHERE section_tipo = $3 AND section_id = 960201`,
+				[`{${ZZBIB_TITLE}}`, JSON.stringify(items), ZZBIB_PUB_SECTION],
+			);
+		const titled = (): Record<string, unknown> => ({
+			...options(false),
+			ar_ddo_to_export: [
+				{
+					path: [PORTAL, PUB, step(ZZBIB_PUB_SECTION, ZZBIB_TITLE, 'component_input_text')],
+				},
+			],
+		});
+		const open = (recordMaxChars: number) =>
+			openExportGrid(
+				{ principal, options: titled(), applicationLang: config.menu.applicationLang },
+				{ recordMaxChars },
+			);
+		await setTitles(
+			Array.from({ length: 12 }, (_, index) => ({ id: index + 1, lang, value: 'x' })),
+		);
+		try {
+			// the built rows: every cell of every row of the one record
+			let built = 0;
+			let glued = false;
+			for await (const line of (await open(1_000_000)).lines) {
+				if (line.t !== 'row') continue;
+				for (const value of Object.values((line as { c: Record<string, unknown> }).c)) {
+					built += String(value).length;
+					glued ||= String(value).includes(glue);
+				}
+			}
+			expect(glued, 'FLOOR: the twelve values were joined in one built cell').toBe(true);
+			let refusal: unknown = null;
+			try {
+				for await (const _line of (await open(built - 1)).lines) {
+					// drain
+				}
+			} catch (error) {
+				refusal = error;
+			}
+			expect(isDedaloError(refusal) && refusal.code).toBe('export.record_too_large');
+			expect(isDedaloError(refusal) && refusal.details).toEqual({
+				limit: built - 1,
+				section_id: String(ZZBIB_MAIN_ID),
+			});
+		} finally {
+			await setTitles(saved?.slot ?? []);
+		}
 	}, 120_000);
 });

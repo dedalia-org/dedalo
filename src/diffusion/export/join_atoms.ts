@@ -71,24 +71,32 @@ function groupBy<K>(atoms: readonly GridAtom[], key: (atom: GridAtom) => K): Map
 
 /**
  * The running size of ONE cell's parents mirror (RCX-075): every piece set and
- * every separator the fold will join is added BEFORE it is built, and the bound
- * is checked on the cell's total — never per inner record, whose sum could be
- * N × the limit. `record` names the export record in a refusal.
+ * every separator the fold joins INTO THE RETURNED MIRROR is added BEFORE it is
+ * built, and the bound is checked on the cell's total — never per inner record,
+ * whose sum could be N × the limit. EXACT, not an upper bound: a fold that
+ * builds no mirror (the plain join, every level below the mirror depth, whose
+ * mirrors the mirror level discards) runs with no tally at all, so the total is
+ * the returned mirror's length. `record` names the export record in a refusal;
+ * `limit` is the run's bound (DEDALO_EXPORT_RECORD_MAX_CHARS when absent).
  */
 export interface MirrorTally {
 	chars: number;
-	readonly record?: number | string;
+	readonly record: number | string;
+	readonly limit?: number;
 }
 
 /** Add `chars` the cell's mirror is about to grow by; refuse past the bound. */
 function tallyMirror(tally: MirrorTally, chars: number): void {
 	tally.chars += chars;
-	assertRecordOutputBound({ what: 'parents mirror', chars: tally.chars, record: tally.record });
+	assertRecordOutputBound(
+		{ what: 'parents mirror', chars: tally.chars, record: tally.record },
+		tally.limit,
+	);
 }
 
-/** `parts` joined on `glue` — its separators tallied before the join. */
-function joinTallied(parts: readonly string[], glue: string, tally: MirrorTally): string {
-	if (parts.length > 1) tallyMirror(tally, (parts.length - 1) * glue.length);
+/** `parts` joined on `glue` — its separators tallied (when a mirror is built) before the join. */
+function joinTallied(parts: readonly string[], glue: string, tally: MirrorTally | null): string {
+	if (tally !== null && parts.length > 1) tallyMirror(tally, (parts.length - 1) * glue.length);
 	return parts.join(glue);
 }
 
@@ -111,7 +119,8 @@ function fold(
 	parent: ExportSegment | null,
 	recordsLevelDone: boolean,
 	mirrorDepth: number,
-	tally: MirrorTally,
+	/** null: no mirror is built at or below this level (see MirrorTally). */
+	tally: MirrorTally | null,
 ): Folded {
 	const recordsSeparator = parent?.records_separator ?? DEFAULT_RECORDS_SEPARATOR;
 	const fieldsSeparator = parent?.fields_separator ?? DEFAULT_FIELDS_SEPARATOR;
@@ -166,7 +175,8 @@ function fold(
 					(deeper[0] as GridAtom).segments[depth] as ExportSegment,
 					nextRecordsLevelDone,
 					atMirror ? -1 : mirrorDepth,
-					tally,
+					// below the mirror level the mirrors are discarded: not tallied
+					atMirror ? null : tally,
 				);
 				if (!phpEmpty(below.text)) {
 					fields.push(below.text);
@@ -187,7 +197,7 @@ function fold(
 						atom.segments.length === depth + 1 && atom.segments[depth]?.sub_id !== undefined,
 				)?.value ?? '';
 			if (chain !== '') hasChain = true;
-			mirrors.push(mirrorPieces(text, groupSeparator, chain, tally));
+			mirrors.push(tally === null ? '' : mirrorPieces(text, groupSeparator, chain, tally));
 		} else {
 			mirrors.push(joinTallied(fieldMirrors, fieldsSeparator, tally));
 		}
@@ -204,8 +214,8 @@ function fold(
  */
 export function joinExportAtoms(atoms: readonly GridAtom[]): string {
 	if (atoms.length === 0) return '';
-	// no mirror is built (mirrorDepth -1: every mirror is ''): the tally stays 0
-	return fold(atoms, [], 0, null, false, -1, { chars: 0 }).text;
+	// no mirror is built (mirrorDepth -1): nothing to tally
+	return fold(atoms, [], 0, null, false, -1, null).text;
 }
 
 /**
@@ -248,11 +258,15 @@ export function joinExportAtomsMirrored(
 	termAtoms: readonly GridAtom[],
 	chainAtoms: readonly GridAtom[],
 	mirrorDepth: number,
-	record?: number | string,
+	record: number | string,
+	/** The run's record bound (grid run option); DEDALO_EXPORT_RECORD_MAX_CHARS when absent. */
+	limit?: number,
 ): { text: string; mirror: string; hasChain: boolean } {
 	if (termAtoms.length === 0) return { text: '', mirror: '', hasChain: false };
 	// ONE tally for the whole cell, across fold's records loop and its recursion
-	return fold(termAtoms, chainAtoms, 0, null, false, mirrorDepth, { chars: 0, record });
+	const tally: MirrorTally =
+		limit === undefined ? { chars: 0, record } : { chars: 0, record, limit };
+	return fold(termAtoms, chainAtoms, 0, null, false, mirrorDepth, tally);
 }
 
 /**
@@ -266,7 +280,7 @@ export function mirrorPieces(
 	text: string,
 	glue: string,
 	chain: string,
-	tally: MirrorTally = { chars: 0 },
+	tally: MirrorTally,
 ): string {
 	if (glue === '') {
 		tallyMirror(tally, chain.length);

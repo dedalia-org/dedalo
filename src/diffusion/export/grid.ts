@@ -1347,7 +1347,9 @@ async function openExportGridInScope(
 	// request-global options.value_with_parents is deliberately ignored.
 	const plan = await compileExportPlan(exportDdos, sectionTipo);
 	const fields = plan.sections[0]?.fields ?? [];
-	const run = createExportRun();
+	const run = createExportRun(
+		runOptions.recordMaxChars === undefined ? {} : { recordMaxChars: runOptions.recordMaxChars },
+	);
 	if (runOptions.captureMedia === true) run.captureMedia = true;
 	// THE EXPORT FRONTIER (SEC-01's larger half). Gate B below authorizes the
 	// DECLARED ddo path segments; this scope authorizes the RUNTIME records the

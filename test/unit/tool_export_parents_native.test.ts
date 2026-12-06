@@ -33,11 +33,13 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { config } from '../../src/config/config.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { isDedaloError } from '../../src/core/errors/index.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { restoreCanonicalTest3 } from '../../src/core/test_data/seed.ts';
 import type { ToolActionContext, ToolResponse } from '../../src/core/tools/module.ts';
 import { clearTermCache } from '../../src/core/ts_object/term_resolver.ts';
+import { openExportGrid } from '../../src/diffusion/export/grid.ts';
 import {
 	toolExportComponentsWithParent,
 	toolExportGetExportGrid,
@@ -380,6 +382,43 @@ describe('WC-049 parents chain — value format (addendum 2026-09-25)', () => {
 			await setRelationSlot(1, PORTAL, stored?.slot ?? []);
 			await setColumnSlot('string', 27, LITERAL, storedTerm?.slot ?? []);
 		}
+	});
+
+	test('RCX-075 through the real grid: a parents cell past the run bound is refused NAMING the record; exactly its size passes', async () => {
+		await withSlotsRestored(
+			[
+				['relation', 1, PORTAL],
+				['string', 27, LITERAL],
+			],
+			async () => {
+				await setColumnSlot('string', 27, LITERAL, [{ id: 1, lang: 'lg-spa', value: 'A | 1' }]);
+				await setRelationSlot(1, PORTAL, [portalTarget(27), portalTarget(2)]);
+				const options = exportOptions('value', [ddo(PORTAL, { value_with_parents: true })]);
+				const { parents } = await termAndParents(options, PORTAL);
+				const size = (parents ?? '').length;
+				expect(size, 'FLOOR: a parents cell was built').toBeGreaterThan(0);
+				const outcome = async (recordMaxChars: number): Promise<unknown> => {
+					const grid = await openExportGrid(
+						{ principal, options, applicationLang: config.menu.applicationLang },
+						{ recordMaxChars },
+					);
+					try {
+						for await (const _line of grid.lines) {
+							// drain
+						}
+						return 'ok';
+					} catch (error) {
+						if (!isDedaloError(error)) throw error;
+						return { code: error.code, details: error.details };
+					}
+				};
+				expect(await outcome(size)).toBe('ok');
+				expect(await outcome(size - 1)).toEqual({
+					code: 'export.record_too_large',
+					details: { limit: size - 1, section_id: 1 },
+				});
+			},
+		);
 	});
 
 	test('two ddos: each grows its OWN parents column after its own term column', async () => {

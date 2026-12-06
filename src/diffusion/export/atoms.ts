@@ -197,6 +197,9 @@ export interface ExportRun {
 	 * copy per call, never on the run itself.
 	 */
 	mediaSink?: MediaReadAddress[];
+	/** The per-record output bound of this run (grid run option `recordMaxChars`;
+	 * DEDALO_EXPORT_RECORD_MAX_CHARS when absent) — the value mirror's, as the rows'. */
+	recordMaxChars?: number;
 	/**
 	 * T0-9 D4 value format: the sink the `#references` walk reads into INSTEAD
 	 * of `mediaSink`, so each media address is credited to the column whose
@@ -244,11 +247,12 @@ function mediaField(media: MediaReadAddress[] | undefined): { media?: MediaReadA
 
 /** Fresh per-request run (never module-scoped — request isolation). */
 export function createExportRun(
-	options: { cacheLimit?: number; applicationLang?: string } = {},
+	options: { cacheLimit?: number; applicationLang?: string; recordMaxChars?: number } = {},
 ): ExportRun {
 	const atoms = createExportAtomRun({ cacheLimit: options.cacheLimit });
 	return {
 		...(options.applicationLang === undefined ? {} : { applicationLang: options.applicationLang }),
+		...(options.recordMaxChars === undefined ? {} : { recordMaxChars: options.recordMaxChars }),
 		atoms,
 		ownChildren: new Map(),
 		parentsChains: new Map(),
@@ -762,7 +766,13 @@ async function resolveValueCellInScope(
 	// The declared leaf relation's fan-out level sits right after the declared
 	// chain: its parents segment is at index path.length.
 	const folded = withParents
-		? joinExportAtomsMirrored(termAtoms, atoms.filter(isParentsAtom), path.length, sectionId)
+		? joinExportAtomsMirrored(
+				termAtoms,
+				atoms.filter(isParentsAtom),
+				path.length,
+				sectionId,
+				run.recordMaxChars,
+			)
 		: { text: joinExportAtoms(termAtoms), mirror: '', hasChain: false };
 	const flat = folded.text === '' ? null : folded.text;
 	return {

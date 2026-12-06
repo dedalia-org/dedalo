@@ -24,7 +24,8 @@ import { DedaloError } from '../../core/errors/index.ts';
 export interface RecordOutput {
 	readonly what: 'record rows' | 'parents mirror';
 	readonly chars: number;
-	readonly record?: number | string;
+	/** Always named: the refusal's label reads `${section_id}`. */
+	readonly record: number | string;
 }
 
 /** Refuse an output past the record bound — before it is built. */
@@ -34,11 +35,8 @@ export function assertRecordOutputBound(
 ): void {
 	if (output.chars <= limit) return;
 	throw new DedaloError('export.record_too_large', {
-		message: `export: the ${output.what} of record ${String(output.record ?? '?')} would hold ${output.chars} characters, past DEDALO_EXPORT_RECORD_MAX_CHARS=${limit} — refused, nothing of it built`,
-		details: output.record === undefined ? { limit } : { limit, section_id: output.record },
-		coordinates: {
-			value: output.chars,
-			...(output.record === undefined ? {} : { record: output.record }),
-		},
+		message: `export: the ${output.what} of record ${String(output.record)} would hold ${output.chars} characters, past DEDALO_EXPORT_RECORD_MAX_CHARS=${limit} — refused, nothing of it built`,
+		details: { limit, section_id: output.record },
+		coordinates: { value: output.chars, record: output.record },
 	});
 }

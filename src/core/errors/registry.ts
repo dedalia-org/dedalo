@@ -828,7 +828,8 @@ export const ERROR_REGISTRY = {
 	// sizes computed from the inputs and refused BEFORE they are built, never
 	// cut (RCX-074/075). Not export.format_limit: no file format has this
 	// ceiling, the operator set it. `limit` = the bound, `section_id` = the
-	// record (absent when the builder has none). The same record meets it again.
+	// record — ALWAYS present (record_bound.ts takes it as required; every label
+	// reads it). The same record meets it again.
 	'export.record_too_large': {
 		category: 'limit',
 		status: 429,

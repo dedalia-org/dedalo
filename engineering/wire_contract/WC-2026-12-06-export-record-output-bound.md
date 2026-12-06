@@ -29,8 +29,8 @@
 ## Addendum 2026-12-06 (review fold of ac87be2f47..e63dcf43f5)
 
 - **Code:** the refusal is now its own code, `export.record_too_large` (category `limit`, 429, not
-  retryable, `details` `{limit, section_id}` — `section_id` absent only when the builder has no
-  record), label `error_export_record_too_large` in every catalog. It was `export.format_limit`
+  retryable, `details` `{limit, section_id}` — `section_id` always present, see the second
+  addendum), label `error_export_record_too_large` in every catalog. It was `export.format_limit`
   with `format: 'export_record'`, which rendered as a file format the user never picked and
   claimed a format ceiling for an operator limit. Client: rendered by its label like any code
   (no special-casing); a client keyed on `export.format_limit` for this case sees the new code.
@@ -48,3 +48,20 @@
   passed); 2b four inner records each under the bound, sum over → refused with `section_id`;
   2c short atoms under a 50-char separator: bound ≥ joined length, exactly-at passes / one below
   refuses. Mutants red: per-record tally, post-build mirror check, value + 1 row count.
+
+## Addendum 2026-12-06 (review fold of 17be5efb3e..79bfb54068)
+
+- **`section_id` is required:** `assertRecordOutputBound` and `MirrorTally` take the record as a
+  required field, so every refusal carries `details.section_id` (every catalog label reads it).
+- **The mirror tally is EXACT:** a fold that builds no mirror (the plain join, every level below
+  the mirror depth, whose mirrors the mirror level discards) runs with no tally, so the total is
+  the returned mirror's length — it used to count the discarded levels' separators too.
+- **One run bound for both:** the grid's `recordMaxChars` run option now reaches the value-format
+  mirror too (`ExportRun.recordMaxChars` → `joinExportAtomsMirrored(…, record, limit)`).
+- **Gates through the real grid:** `export_record_bound_native` 3 — twelve one-character title
+  values joined by `' | '` (45 built, 24 under the old value+1 prediction): a bound one below the
+  BUILT rows refuses with `section_id` (red with the old prediction);
+  `tool_export_parents_native` 'RCX-075 through the real grid' — a parents cell refuses at its
+  size − 1 naming record 1, passes at its size (red with the record id or the run limit
+  dropped); `export_record_bound_native` 2b — exact tally (built length passes, one less refuses)
+  with a sub-level below the mirror (red when that level is tallied).
