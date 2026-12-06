@@ -73,7 +73,7 @@
 	import { set_before_unload, register_unsaved_instance, deregister_unsaved_instance, reset_unsaved_data, dd_request_idle_callback, get_unsaved_instances, orphaned_unsaved, claim_orphaned_unsaved_writers } from '../../common/js/events.js'
 	import { data_manager } from '../../common/js/data_manager.js'
 	import { get_instance, get_all_instances, get_instance_by_id, delete_instance } from '../../common/js/instances.js'
-	import { set_context_vars, create_source, same_occurrence_on_merge, root_caller_chains } from '../../common/js/common.js'
+	import { set_context_vars, create_source, declared_properties_of, same_occurrence_on_merge, root_caller_chains } from '../../common/js/common.js'
 	import { events_subscription } from './events_subscription.js'
 	import { ui } from '../../common/js/ui.js'
 	import {request_failed, normalize_transport_error, response_data} from '../../common/js/api_error.js'
@@ -221,9 +221,9 @@ component_common.prototype.init = async function(options) {
 
 	// properties
 		self.properties = options.properties
-	// declared_properties (common.js init / create_source): the creation-time
+	// declared_properties (common.js declared_properties_of): the creation-time
 	// properties, the only ones sent back as source.properties.
-		self.declared_properties = options.properties || null
+		self.declared_properties = declared_properties_of(options)
 
 	// pagination info
 		// self.pagination = (self.data && self.data.pagination)

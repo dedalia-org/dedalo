@@ -1599,9 +1599,12 @@ export const instantiate_page_element = async function(self, source) {
 				instance_options.view = view
 			}
 
-		// properties
+		// properties. A page element's are its CONTEXT's (start / navigation
+		// source): the instance reads them, but never sends them back as declared
+		// properties (common.js declared_properties_of).
 			if (properties) {
-				instance_options.properties = properties
+				instance_options.properties					= properties
+				instance_options.properties_from_context	= true
 			}
 
 		// url_vars session_key

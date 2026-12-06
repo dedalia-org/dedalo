@@ -5,7 +5,9 @@
  * instead of borrowing whatever users the ambient database holds.
  *
  * Grants are the profile's dd774 entries: [section_tipo, tipo, level].
- * Every write goes through assertTestDatabase first.
+ * Every write goes through assertTestDatabase first — install AND sweep (an
+ * afterAll runs even when beforeAll refused); a sweep before any install in this
+ * process deletes nothing.
  */
 
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
@@ -35,6 +37,8 @@ export interface IdentitySpec {
 	readonly userId: number;
 	readonly project: number;
 	readonly grants: readonly Grant[];
+	/** Restricted tools the profile authorizes (dd1067 → dd1324, tool_grant_fixture). */
+	readonly tools?: readonly string[];
 }
 
 export interface IdentityFixture<Name extends string> {
@@ -83,7 +87,12 @@ export function clearSecurityCaches(): void {
 }
 
 async function installIdentity(label: string, name: string, identity: IdentitySpec): Promise<void> {
+	const { toolGrantLocator } = await import('./tool_grant_fixture.ts');
+	const toolGrants = await Promise.all(
+		(identity.tools ?? []).map((tool, index) => toolGrantLocator(tool, index + 1)),
+	);
 	await insertRow('matrix_profiles', PROFILES, profileOf(identity.userId), {
+		relation: { dd1067: toolGrants },
 		string: { dd237: [{ id: 1, lang: 'lg-eng', value: `${label} ${name}` }] },
 		misc: {
 			dd774: identity.grants.map(([sectionTipo, tipo, value], index) => ({
@@ -120,15 +129,26 @@ export function profileIdentities<Name extends string>(
 			['matrix_profiles', PROFILES, profileOf(userId)],
 		]),
 	];
-	const sweep = async () => {
+	// the raw deletes: only ever reached behind one of the two marker checks below
+	const purge = async () => {
 		for (const [table, sectionTipo, sectionId] of owned) {
 			await deleteMatrixRecord(table, sectionTipo, sectionId);
 		}
 		clearSecurityCaches();
 	};
+	// set once install() passed its marker check — an afterAll after a refused
+	// beforeAll deletes nothing (the ids are not a reserved band)
+	let installed = false;
+	const sweep = async () => {
+		await assertTestDatabase('profileIdentities.sweep');
+		if (!installed) return;
+		await purge();
+		installed = false;
+	};
 	const install = async () => {
 		await assertTestDatabase('profileIdentities.install');
-		await sweep();
+		installed = true;
+		await purge();
 		for (const project of projects) {
 			await insertRow('matrix_projects', PROJECTS, project, {
 				string: { dd156: [{ id: 1, lang: 'lg-eng', value: `${label} project ${project}` }] },

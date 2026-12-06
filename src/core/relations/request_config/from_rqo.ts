@@ -194,7 +194,7 @@ import {
 	resolveSectionTipoDeclaration,
 	type SqoSectionTipoDdo,
 } from './explicit.ts';
-import { isSelfSectionTipoEntry, sectionTipoNamesSelf } from './self_depth.ts';
+import { isSelfSectionTipoEntry, namesNoPlainSection, sectionTipoNamesSelf } from './self_depth.ts';
 
 /**
  * A ddo of the element's EFFECTIVE (server-derived) config, as far as the
@@ -781,13 +781,6 @@ async function nestedTargetsOf(
 ): Promise<readonly string[] | null> {
 	if (element.kind !== 'section' || isDirectChild) return null;
 	return namesNoPlainSection(ddo.section_tipo) ? parentTargets(ddo.parent) : null;
-}
-
-/** Undeclared, or any 'self' entry — the entries judgedSectionsOf maps to nestedTargets. */
-function namesNoPlainSection(declared: unknown): boolean {
-	if (declared === undefined) return true;
-	const entries = Array.isArray(declared) ? declared : [declared];
-	return entries.some((entry) => entry === undefined || isSelfSectionTipoEntry(entry));
 }
 
 type RequestedDdoOutcome = Awaited<ReturnType<typeof buildRequestedDdo>>;

@@ -149,6 +149,17 @@ export function isSelfSectionTipoEntry(entry: unknown): boolean {
 }
 
 /**
+ * Whether a NESTED ddo's `section_tipo` leaves (part of) it to its parent:
+ * undeclared, or 'self' in any spelling (sectionTipoNamesSelf) — the ONE rule
+ * both RCX-016 layers apply (from_rqo.ts stage 1, section/read.ts column gate):
+ * such a ddo reads its parent's target records, so it is judged there.
+ */
+export function namesNoPlainSection(sectionTipo: unknown): boolean {
+	if (sectionTipo === undefined || sectionTipo === null || sectionTipo === '') return true;
+	return sectionTipoNamesSelf(sectionTipo);
+}
+
+/**
  * Whether a `section_tipo` value spells the 'self' sentinel in any of its
  * four forms (module header, WHAT COUNTS AS 'self').
  */

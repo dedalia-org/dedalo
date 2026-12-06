@@ -135,14 +135,9 @@ common.prototype.init = async function(options) {
 
 	// properties
 		self.properties		= options.properties
-	// declared_properties. The properties this instance was CREATED with (a tool
-	// ddo_map entry's, tool_common.js load_ddo_map; a page element's) — the ONLY
-	// properties create_source sends back as source.properties. After build,
-	// self.properties is the server context's echo, which the server never needs
-	// (it is its own ontology config): the client-config door judges whatever is
-	// sent against the server-derivable configs (owner ruling D1,
-	// WC-2026-12-05-client-config-door).
-		self.declared_properties = options.properties || null
+	// declared_properties (declared_properties_of): the creation-time properties,
+	// the ONLY ones create_source sends back as source.properties.
+		self.declared_properties = declared_properties_of(options)
 
 	// var containers
 		self.events_tokens	= [] // array of events of current component
@@ -1631,6 +1626,31 @@ const do_delete_dependencies = async function (self) {
 
 	return result
 }//end do_delete_dependencies
+
+
+
+/**
+* DECLARED_PROPERTIES_OF
+* The properties an instance was CREATED with that the server must see again:
+* a tool ddo_map entry's (tool_common.js load_ddo_map), a tool's hand-set ones
+* (tool_cataloging load_section). Never a server CONTEXT echo: a page element's
+* properties (page.js instantiate_page_element, `properties_from_context`) are
+* the start context's EMITTED shape (map_sources picker entries, a resolved
+* state_of_component msg, a section_list swap), not the ontology config the
+* client-config door compares with — sending them back is refused
+* (WC-2026-12-05-client-config-door). After build, self.properties is that
+* echo too, so create_source never reads it.
+* @param {Object} options - instance init options
+* @returns {Object|null}
+*/
+export const declared_properties_of = function(options) {
+
+	if (!options.properties || options.properties_from_context===true) {
+		return null
+	}
+
+	return options.properties
+}//end declared_properties_of
 
 
 

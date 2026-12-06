@@ -47,7 +47,7 @@ import { CLIENT_MAX_LIMIT } from '../../concepts/sqo.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { Principal } from '../../security/permissions.ts';
 import { isPlainObject, ownCandidate, toolEntryCandidates } from './client_config_candidates.ts';
-import type { RequestConfigContext } from './explicit.ts';
+import type { ParsedRequestConfigItem, RequestConfigContext } from './explicit.ts';
 
 declare const JUDGED: unique symbol;
 
@@ -121,8 +121,14 @@ class OverrideRefusal extends Error {
 interface JudgeContext {
 	readonly principal: Principal | undefined;
 	readonly configContext: RequestConfigContext;
-	/** The base's resolved targets, for an item that declares none (lazy). */
-	readonly defaultTargets: () => Promise<string[]>;
+	/**
+	 * The resolved targets of the base's item at `position`, for an item that
+	 * declares none (lazy) — that item's OWN, never the union of every item's;
+	 * none when the built items do not line up with the base's.
+	 */
+	readonly itemTargets: (position: number) => Promise<string[]>;
+	/** The request_config item being judged (judgeRequestConfig sets it). */
+	readonly position: number;
 }
 
 function refuse(keyPath: string): never {
@@ -255,9 +261,11 @@ async function requestedSubset(
 	return [...new Set(requested)];
 }
 
-/** The base's sections; the element's default targets when the base declares none. */
+/** The base's sections; the item's own default targets when the base declares none. */
 function configuredSections(baseValue: unknown, context: JudgeContext): Promise<string[]> {
-	return baseValue === undefined ? context.defaultTargets() : resolveSections(baseValue, context);
+	return baseValue === undefined
+		? context.itemTargets(context.position)
+		: resolveSections(baseValue, context);
 }
 
 /** An item's sqo: narrowing + pagination; every data key must echo the base. */
@@ -309,7 +317,8 @@ async function judgeRequestConfig(
 	if (clientItems.length > baseItems.length) refuse(keyPath);
 	const judged: unknown[] = [];
 	for (const [position, item] of clientItems.entries()) {
-		judged.push(await judgeItem(item, baseItems[position], context, `${keyPath}[${position}]`));
+		const itemContext = { ...context, position };
+		judged.push(await judgeItem(item, baseItems[position], itemContext, `${keyPath}[${position}]`));
 	}
 	return judged;
 }
@@ -361,16 +370,39 @@ function judgeContextFor(
 		mode: target.mode,
 		ownerIsSection: target.model === 'section',
 	};
+	let built: Promise<ParsedRequestConfigItem[]> | null = null;
+	const builtItems = async () => {
+		const { buildRequestConfigForElement } = await import('./build.ts');
+		built ??= buildRequestConfigForElement(base, configContext);
+		return built;
+	};
 	return {
 		principal,
 		configContext,
-		defaultTargets: async () => {
-			const { buildRequestConfigForElement } = await import('./build.ts');
+		position: 0,
+		itemTargets: async (position) => {
 			const { extractSqoSectionTipos } = await import('./explicit.ts');
-			const built = await buildRequestConfigForElement(base, configContext);
-			return built.flatMap((item) => extractSqoSectionTipos(item));
+			return itemTargetsAt(await builtItems(), base, position, extractSqoSectionTipos);
 		},
 	};
+}
+
+/**
+ * The built item at `position`'s targets — only when the built items line up
+ * with the base's own request_config items (one built per declared item);
+ * otherwise none, so a narrowing is refused rather than judged against
+ * another item's targets.
+ */
+function itemTargetsAt(
+	built: readonly ParsedRequestConfigItem[],
+	base: Record<string, unknown>,
+	position: number,
+	extract: (item: ParsedRequestConfigItem) => string[],
+): string[] {
+	const declared = isPlainObject(base.source) ? base.source.request_config : undefined;
+	const declaredCount = Array.isArray(declared) ? declared.length : 1;
+	const item = built.length === declaredCount ? built[position] : undefined;
+	return item === undefined ? [] : extract(item);
 }
 
 /** Try one base; null when it refuses (the refusal key path is reported to `refusals`). */
@@ -404,13 +436,32 @@ function refusedError(target: ClientConfigTarget, keyPath: string): DedaloError 
 	});
 }
 
-/** The server-derivable bases, in trial order: the element's own, then each held tool's entry. */
+/**
+ * The server-derivable bases, in trial order: the element's own, then each held
+ * tool's entry — except that a base the client's properties MATCH (equal once
+ * presentation and server-owned keys are set aside) is tried first, so a tool
+ * entry that differs from the own config only by keys it leaves out is still
+ * selected as itself, never as the own config with the client's presentation.
+ */
 async function candidateBases(
 	tipo: string,
 	principal: Principal | undefined,
+	clientProperties: Record<string, unknown>,
 ): Promise<Record<string, unknown>[]> {
 	const toolEntries = await toolEntryCandidates(tipo, principal);
-	return [await ownCandidate(tipo), ...toolEntries.map((entry) => entry.properties)];
+	const bases = [await ownCandidate(tipo), ...toolEntries.map((entry) => entry.properties)];
+	const client = dataKeysOf(clientProperties);
+	const matching = bases.filter((base) => Bun.deepEquals(dataKeysOf(base), client));
+	return [...matching, ...bases.filter((base) => !matching.includes(base))];
+}
+
+/** The properties without presentation and server-owned keys (the data-selecting rest). */
+function dataKeysOf(properties: Record<string, unknown>): Record<string, unknown> {
+	return Object.fromEntries(
+		Object.entries(properties).filter(
+			([key]) => !PRESENTATION_KEYS.has(key) && !SERVER_OWNED_KEYS.has(key),
+		),
+	);
 }
 
 /**
@@ -436,7 +487,7 @@ async function judgeAgainstBases(
 	principal: Principal | undefined,
 ): Promise<Record<string, unknown>> {
 	const refusals: string[] = [];
-	for (const base of await candidateBases(target.tipo, principal)) {
+	for (const base of await candidateBases(target.tipo, principal, clientProperties)) {
 		const judged = await tryBase(clientProperties, base, target, principal, refusals);
 		if (judged !== null) return judged;
 	}

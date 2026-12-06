@@ -71,6 +71,10 @@ import type {
 	StageOneTargetsScope,
 } from '../relations/request_config/from_rqo.ts';
 import {
+	isSelfSectionTipoEntry,
+	namesNoPlainSection,
+} from '../relations/request_config/self_depth.ts';
+import {
 	buildDataItem,
 	type DataItem,
 	EmissionContext,
@@ -1067,8 +1071,9 @@ async function unscopedColumnReadable(
 		}
 		return rowSectionsAdmit(principal, frame.rowSections, ddo.tipo);
 	}
-	if (frame.clientMap && declaresNoSection(ddo)) {
-		return nestedTargetsAdmit(principal, ddo, frame.ddoMap, readSection);
+	if (frame.clientMap && namesNoPlainSection(ddo.section_tipo)) {
+		if (!(await nestedTargetsAdmit(principal, ddo, frame.ddoMap, readSection))) return false;
+		return plainEntriesAdmit(principal, ddo);
 	}
 	return ddoIsAuthorized(principal, ddoGateSection(ddo, readSection), ddo.tipo);
 }
@@ -1079,13 +1084,24 @@ function isDirectColumn(ddo: Ddo, callerTipo: string): boolean {
 	return parent === SELF_SENTINEL || parent === callerTipo;
 }
 
-/** No section declared, or only 'self' — the ddo reads wherever its parent points. */
-function declaresNoSection(ddo: Ddo): boolean {
-	const declared = ddo.section_tipo as unknown;
-	if (declared === undefined || declared === null || declared === '' || declared === 'self') {
-		return true;
+/**
+ * A mixed declaration's PLAIN entries (['self', X] → X): each judged at its own
+ * section, beside the 'self' part judged at the parent's targets.
+ */
+async function plainEntriesAdmit(principal: Principal, ddo: Ddo): Promise<boolean> {
+	for (const entry of plainSectionEntries(ddo.section_tipo)) {
+		if (!(await ddoIsAuthorized(principal, entry, ddo.tipo))) return false;
 	}
-	return Array.isArray(declared) && declared.every((entry) => entry === 'self');
+	return true;
+}
+
+/** The plain (non-empty, non-'self') string entries of a section_tipo declaration. */
+function plainSectionEntries(declared: unknown): string[] {
+	const entries: unknown[] = Array.isArray(declared) ? declared : [declared];
+	return entries.filter(
+		(entry): entry is string =>
+			typeof entry === 'string' && entry !== '' && !isSelfSectionTipoEntry(entry),
+	);
 }
 
 /**
@@ -1616,6 +1632,55 @@ function sectionTiposPresentFor(data: readonly unknown[], tipo: string): Set<str
  *
  * Returns data[] only (context is Phase 4 continuation for this action).
  */
+/**
+ * relation_index: COMPUTED inverse page (offset-aware) + the record pool's
+ * related_list children, each record once
+ * (WC-2026-11-28-relation-index-pool-dump-linear) — its own flow, no stored
+ * locators to expand. A TEMPORAL source addresses no host (RCX-019,
+ * WC-2026-12-06-tm-preview-grant): the record gate exempted it on that promise,
+ * so there is no inverse page to compute.
+ */
+async function readRelationIndexBranch(
+	rqo: Rqo,
+	tipo: string,
+	sectionTipo: string,
+	sectionId: unknown,
+	page: { limit: number; offset: number },
+): Promise<ProducedData> {
+	const source = rqo.source as RqoSource;
+	if (isTemporalSource(source)) return bareData([]);
+	const { readRelationIndexData } = await import('../relations/models/relation_index.ts');
+	// related_list children resolve in the CURRENT data lang (PHP
+	// DEDALO_DATA_LANG, seeded from the session), independent of the rqo lang
+	// (a lg-nolan get_data still renders translatable pointing-section values
+	// in the active data language).
+	const { currentDataLang } = await import('../resolve/request_lang.ts');
+	// The index element's node — governed by this page's limit, exactly the
+	// ddo its own-config portal expansion emits — pinned before the emission,
+	// so the own-config children and the main context entry are ONE node.
+	return producedWithTarget(rqo, { limit: page.limit }, (nodes) =>
+		readRelationIndexData(
+			tipo,
+			sectionTipo,
+			String(sectionId),
+			page.limit,
+			page.offset,
+			currentDataLang(),
+			emitDdoData,
+			source.mode ?? 'edit',
+			nodes,
+		),
+	);
+}
+
+/** The record id the read may ADDRESS: NaN unless `hasRecordId` (RCX-019). */
+function addressedRecordId(
+	wireSectionId: { kind: string; id?: number },
+	hasRecordId: boolean,
+): number {
+	return hasRecordId ? recordIdOrNaN(wireSectionId) : Number.NaN;
+}
+
 /** The classified record id, or NaN on any no-record kind (legacy local shape). */
 function recordIdOrNaN(wireSectionId: { kind: string; id?: number }): number {
 	return wireSectionId.kind === 'record' && wireSectionId.id !== undefined
@@ -1763,8 +1828,7 @@ async function resolveTmPreview(
 	if (source.data_source !== 'tm' || source.matrix_id === null || source.matrix_id === undefined) {
 		return { served: true, graft: null, asOf: null, siblingSlot: false };
 	}
-	const { readTimeMachineRow } = await import('../db/time_machine.ts');
-	const storedRow = await readTimeMachineRow(Number(source.matrix_id));
+	const storedRow = await readAdmittedTmRow(Number(source.matrix_id), model, tipo, sectionTipo);
 	if (storedRow === null) return TM_PREVIEW_NOT_SERVED;
 	const tmRow = shapedPreviewRow(storedRow, model, tipo, refusal);
 	if (await tmRowServable(tmRow, sectionTipo, sectionId, model, tipo)) {
@@ -1782,6 +1846,47 @@ async function resolveTmPreview(
 		return { served: true, graft: null, asOf: await tmAsOfRow(tmRow), siblingSlot: true };
 	}
 	return TM_PREVIEW_NOT_SERVED;
+}
+
+/** TM row `matrixId` when it exists AND tmPreviewAdmitted admits it; else null. */
+async function readAdmittedTmRow(
+	matrixId: number,
+	model: string,
+	tipo: string,
+	sectionTipo: string,
+): Promise<Awaited<ReturnType<typeof import('../db/time_machine.ts').readTimeMachineRow>>> {
+	const { readTimeMachineRow } = await import('../db/time_machine.ts');
+	const row = await readTimeMachineRow(matrixId);
+	if (row === null) return null;
+	return (await tmPreviewAdmitted(row.tipo, model, tipo, sectionTipo)) ? row : null;
+}
+
+/**
+ * The preview is HISTORY, not a read (RCX-018, WC-2026-12-06-tm-preview-grant):
+ * the row must be the REQUESTED component's own (its data tipo — a dataframe
+ * keeps its main-row rule, tmRowServable / siblingSlotServable), and the
+ * principal must hold the section's time_machine_list grant (SECTION_SPEC §7.4,
+ * distinct from the read grant) and the row component's past-value pair — the
+ * same two questions the dd15 history list asks (time_machine_list.ts). No
+ * principal = an internal read (no request scope), trusted like every other
+ * internal read; the API door always carries one.
+ */
+async function tmPreviewAdmitted(
+	rowTipo: string,
+	model: string,
+	tipo: string,
+	sectionTipo: string,
+): Promise<boolean> {
+	if (model !== 'component_dataframe') {
+		const { resolveDataTipo } = await import('../ontology/alias.ts');
+		if (rowTipo !== (await resolveDataTipo(tipo))) return false;
+	}
+	const { currentPrincipal } = await import('../security/request_context.ts');
+	const principal = currentPrincipal();
+	if (principal === undefined) return true;
+	const history = await import('./list_definitions/time_machine_list.ts');
+	if (!(await history.canAccessTimeMachineList(principal, sectionTipo))) return false;
+	return history.canReadTimeMachineValue(principal, sectionTipo, rowTipo);
 }
 
 /**
@@ -2313,8 +2418,10 @@ async function readComponentDataUnflagged(
 		throw error;
 	});
 	const hasRecordId = wireSectionId.kind === 'record' && !isTemporalSource(source);
-	// Only meaningful under hasRecordId — the no-record branches never read it.
-	const numericSectionId = recordIdOrNaN(wireSectionId);
+	// NaN unless hasRecordId: a TEMPORAL source's id is a client sentinel that
+	// addresses NO record (RCX-019) — the record gate exempts it on exactly that
+	// promise, so neither the TM preview nor any branch below may use it as one.
+	const numericSectionId = addressedRecordId(wireSectionId, hasRecordId);
 
 	// Time Machine preview override (PHP component_common::get_data data_source
 	// ='tm' branch, dd_core_api :2372-2383): the tool_time_machine preview pane
@@ -2441,33 +2548,9 @@ async function readComponentDataUnflagged(
 		dedaloConfig.features.maxRowsPerPage,
 	);
 
-	// relation_index: COMPUTED inverse page (offset-aware) + the record pool's
-	// related_list children, each record once
-	// (WC-2026-11-28-relation-index-pool-dump-linear) — its own flow, no stored
-	// locators to expand.
+	// relation_index: its own flow (readRelationIndexBranch).
 	if (model === 'component_relation_index') {
-		const { readRelationIndexData } = await import('../relations/models/relation_index.ts');
-		// related_list children resolve in the CURRENT data lang (PHP
-		// DEDALO_DATA_LANG, seeded from the session), independent of the rqo lang
-		// (a lg-nolan get_data still renders translatable pointing-section values
-		// in the active data language).
-		const { currentDataLang } = await import('../resolve/request_lang.ts');
-		// The index element's node — governed by this page's limit, exactly the
-		// ddo its own-config portal expansion emits — pinned before the emission,
-		// so the own-config children and the main context entry are ONE node.
-		return producedWithTarget(rqo, { limit }, (nodes) =>
-			readRelationIndexData(
-				tipo,
-				sectionTipo,
-				String(sectionId),
-				limit,
-				sqoOffset,
-				currentDataLang(),
-				emitDdoData,
-				source.mode ?? 'edit',
-				nodes,
-			),
-		);
+		return readRelationIndexBranch(rqo, tipo, sectionTipo, sectionId, { limit, offset: sqoOffset });
 	}
 
 	// SELECT / FILTER family flag — reused by BOTH the null-record search path

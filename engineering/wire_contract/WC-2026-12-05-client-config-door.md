@@ -46,13 +46,28 @@ offending key path (`source.request_config[0].sqo.filter_by_list`). Never a sile
 
 The CLIENT no longer echoes the context: `create_source` sends `source.properties` only when
 the instance was created with DECLARED properties (`declared_properties` — a tool ddo_map
-entry via `tool_common.js` load_ddo_map, `tool_cataloging`'s section, a page element, an
-area / widget built with properties). A context echo carried nothing the server does not
-derive itself (its own ontology config).
+entry via `tool_common.js` load_ddo_map, `tool_cataloging`'s section, an area / widget built
+with properties). Properties taken FROM A SERVED CONTEXT are never declared:
+`common.js` `declared_properties_of` returns null when the instance options carry
+`properties_from_context: true`, which `page.js` instantiate_page_element sets for a page
+element (its `properties` is the server's context echo). The echo must not be sent: it is
+the EMITTED properties (e.g. `state_of_component.*.msg` resolved to text, the post-emission
+stamps), not the ontology base, so the door refuses it — and it declares nothing the server
+does not derive itself.
 
 Unchanged: the area's `source.properties.hierarchy_types` typology narrowing
 (`area/read.ts` `readDeclaredHierarchyTypeIds`) — already narrow-only and ACL-judged per
 hierarchy (AREA_SPEC §5.5); the area read does not feed a request_config builder from it.
+
+### Base selection and per-item narrowing (review of 7b9d7e6849, 2026-12-06)
+
+- Bases are tried BEST MATCH FIRST: those whose data keys (presentation and server-owned keys
+  stripped) equal the client's, then the rest in order (own, then held tools' entries). A tool
+  entry that differs from the own config only by presentation keys is therefore judged as
+  ITSELF for its holder; for a principal not holding the tool it is no candidate at all.
+- `sqo.section_tipo` narrowing is judged per config item: item n may narrow only to item
+  n's configured targets, never to the union of all items' targets. When the built items
+  do not line up one-to-one with the declared ones, no item may narrow.
 
 ## Keys a client can no longer send
 
@@ -72,5 +87,11 @@ order, pagination clamp accepted; end to end: the RCX-013 get_data exploit and t
 section-read `filter_by_list` exploit refused, a presentation-only read served. Mutant
 (door mints the client object): 51 of 62 legs red. By construction: the builders' override
 parameter is the branded `JudgedConfig` — `tsc --noEmit` refuses a raw `source.properties`.
+Held tool: the same tool-declared layout served to the holder, refused to a principal
+without the tool (mutant: held filter off → 7 red); best-match base selection (mutant: no
+ordering → red); per-item narrowing (mutant: union of item targets → red).
+`client/dedalo/test/client/js/test_create_source_declared_properties.js` — create_source
+sends declared properties only, never the context echo, per instance family; a page element
+sends none; the echo itself is refused by the real server.
 `test/unit/section_read_properties_override_native.test.ts` — a tool entry's declared layout
 is honoured; the same layout with no declaring entry is refused.

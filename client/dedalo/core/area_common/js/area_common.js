@@ -5,6 +5,7 @@
 
 
 // imports
+	import {declared_properties_of} from '../../common/js/common.js'
 	import {event_manager} from '../../common/js/event_manager.js'
 
 
@@ -111,9 +112,9 @@ area_common.prototype.init = async function(options) {
 	self.mode			= options.mode
 	self.lang			= options.lang
 	self.properties		= options.properties
-	// declared_properties: the creation-time properties create_source sends back
-	// (common.js init) — e.g. a tool entry's hierarchy_types narrowing
-	self.declared_properties = options.properties || null
+	// declared_properties (common.js declared_properties_of): the creation-time
+	// properties create_source sends back — e.g. a tool entry's hierarchy_types narrowing
+	self.declared_properties = declared_properties_of(options)
 
 	// DOM
 	self.node			= null

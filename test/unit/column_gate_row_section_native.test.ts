@@ -21,7 +21,8 @@
  * gate) → the RCX-015 leg goes red.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { namesNoPlainSection } from '../../src/core/relations/request_config/self_depth.ts';
 import { readSection } from '../../src/core/section/read.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import {
@@ -174,22 +175,102 @@ describe('a DIRECT column is judged at the row section (RCX-015 / RCX-124)', () 
 	});
 });
 
-describe('a NESTED client ddo is judged at its parent targets (RCX-016)', () => {
-	const nested = (section?: string) => [
-		{ tipo: HP, parent: 'self', section_tipo: H },
-		{ tipo: RG, parent: HP, ...(section === undefined ? {} : { section_tipo: section }) },
-	];
+describe("NO_FIELD's reads really reach the rows (positive controls)", () => {
+	test("NO_FIELD reads H's own field HF (a direct column it holds)", async () => {
+		expect(await readAs('noField', H, [{ tipo: HF, parent: 'self', section_tipo: H }])).toContain(
+			HOST_VALUE,
+		);
+	});
 
+	test("NO_FIELD's read of HP expands into R/1 (HP's own config: the subdatum read floor)", async () => {
+		expect(await readAs('noField', H, [{ tipo: HP, parent: 'self', section_tipo: H }])).toContain(
+			SECRET,
+		);
+	});
+});
+
+/** A nested RG under HP, declaring `section` (absent = undeclared). */
+const nested = (section?: unknown) => [
+	{ tipo: HP, parent: 'self', section_tipo: H },
+	{ tipo: RG, parent: HP, ...(section === undefined ? {} : { section_tipo: section }) },
+];
+
+/** Every way a nested ddo leaves (part of) its section to its parent. */
+const NESTED_SPELLINGS: [string, unknown][] = [
+	['undeclared', undefined],
+	["'self'", 'self'],
+	["{source:'self'}", [{ source: 'self' }]],
+	["mixed ['self', R]", ['self', R]],
+];
+
+describe('a NESTED client ddo is judged at its parent targets (RCX-016)', () => {
 	test('control: FULL reads RG through HP', async () => {
 		expect(await readAs('full', H, nested(R))).toContain(NESTED_SECRET);
 	});
 
-	for (const [label, section] of [
-		['undeclared', undefined],
-		['self', 'self'],
-	] as const) {
-		test(`NO_FIELD cannot read RG through HP with an ${label} section (grant keyed at H)`, async () => {
+	for (const [label, section] of NESTED_SPELLINGS) {
+		test(`NO_FIELD cannot read RG through HP — ${label} (grant keyed at H)`, async () => {
 			expect(await readAs('noField', H, nested(section))).not.toContain(NESTED_SECRET);
+		});
+	}
+});
+
+/**
+ * The SECOND layer alone: stage 1 replaced by the client's LITERAL map (no
+ * consolidation, no grant drop), so only section/read.ts unscopedColumnReadable
+ * can refuse. Mutant: its nested branch off → the leg reds.
+ *
+ * Only the UNDECLARED spelling is reachable here: an unconsolidated 'self'
+ * spelling (plain, {source:'self'}, mixed ['self', R]) is served to nobody —
+ * FULL included, measured — and on the real path stage 1 refuses every nested
+ * 'self' spelling structurally, actor-less. Those spellings are pinned above
+ * (both layers) and by the ONE predicate both layers share (self_depth.ts
+ * namesNoPlainSection, the last describe).
+ */
+describe('the read-side column gate holds with stage 1 bypassed (the literal map)', () => {
+	let restore: (() => void) | null = null;
+	beforeAll(async () => {
+		const stageOne = await import('../../src/core/relations/request_config/from_rqo.ts');
+		const spy = spyOn(stageOne, 'buildRequestConfigFromRqo').mockImplementation(
+			async (rqo) =>
+				[
+					{
+						show: {
+							ddo_map: structuredClone((rqo as { show: { ddo_map: unknown } }).show.ddo_map),
+						},
+					},
+				] as never,
+		);
+		restore = () => spy.mockRestore();
+	});
+	afterAll(() => restore?.());
+
+	test('control: the bypass is real — FULL and NO_FIELD both still read through HP', async () => {
+		expect(await readAs('full', H, nested(R))).toContain(NESTED_SECRET);
+		expect(await readAs('noField', H, [{ tipo: HF, parent: 'self', section_tipo: H }])).toContain(
+			HOST_VALUE,
+		);
+	});
+
+	test('NO_FIELD cannot read RG through HP — undeclared', async () => {
+		expect(await readAs('noField', H, nested(undefined))).not.toContain(NESTED_SECRET);
+	});
+});
+
+describe('ONE rule for "leaves its section to the parent" — stage 1 and read side share it (S3 #8/#13)', () => {
+	const cases: [string, unknown, boolean][] = [
+		['undeclared', undefined, true],
+		['null', null, true],
+		["''", '', true],
+		["'self'", 'self', true],
+		["[{source:'self'}]", [{ source: 'self' }], true],
+		["mixed ['self', R]", ['self', R], true],
+		['plain R', R, false],
+		['plain [R, H]', [R, H], false],
+	];
+	for (const [label, declared, expected] of cases) {
+		test(label, () => {
+			expect(namesNoPlainSection(declared)).toBe(expected);
 		});
 	}
 });

@@ -69,6 +69,33 @@ const P_CONFIG = {
 
 const SECTION_NODE = { model: 'section', parent: 'dd14', relations: [{ tipo: 'test24' }] };
 
+// A HELD TOOL's base (client_config_candidates.ts toolEntryCandidates): TOOL
+// declares, for P, a layout the own config refuses (an added child) and a
+// presentation-only entry (the best-match base rule).
+const TOOL = 'tool_cataloging';
+const TOOL_NODE = `${TLD}10`;
+const TOOL_PROPS = (() => {
+	const properties = structuredClone(P_CONFIG) as { source: { request_config: any[] } };
+	properties.source.request_config[0].show.ddo_map.push({ tipo: SF, parent: F1, section_tipo: S });
+	return properties;
+})();
+const TOOL_VIEW_ONLY = { view: 'mosaic' };
+// A section whose own config targets [T1, T2] (the readSection narrowing leg).
+const S_LIST = `${TLD}9`;
+const S_LIST_CONFIG = {
+	source: { request_config: [{ sqo: { section_tipo: [{ source: 'section', value: [T1, T2] }] } }] },
+};
+// A portal with TWO items: item 0 declares no sections, item 1 targets [T2].
+const P_TWO = `${TLD}11`;
+const P_TWO_CONFIG = {
+	source: {
+		request_config: [
+			{ sqo: { limit: 5 } },
+			{ sqo: { section_tipo: [{ source: 'section', value: [T2] }] } },
+		],
+	},
+};
+
 const SITUATION = situation({
 	name: 'client-config door matrix',
 	tld: TLD,
@@ -81,6 +108,22 @@ const SITUATION = situation({
 		{ tipo: T2, ...SECTION_NODE },
 		{ tipo: F2, parent: T2, model: 'component_input_text' },
 		{ tipo: UNCONFIGURED, ...SECTION_NODE },
+		{ tipo: S_LIST, ...SECTION_NODE, properties: S_LIST_CONFIG },
+		{ tipo: P_TWO, parent: S, model: 'component_portal', properties: P_TWO_CONFIG },
+		{
+			tipo: TOOL_NODE,
+			...SECTION_NODE,
+			properties: {
+				tool_config: {
+					[TOOL]: {
+						ddo_map: [
+							{ tipo: P, section_tipo: S, properties: TOOL_PROPS },
+							{ tipo: P, section_tipo: S, properties: TOOL_VIEW_ONLY },
+						],
+					},
+				},
+			},
+		},
 	],
 	records: [
 		{
@@ -114,6 +157,8 @@ const OWN_GRANTS: Grant[] = [
 	[T2, T2, 1],
 	[T2, F2, 1],
 	[UNCONFIGURED, UNCONFIGURED, 1],
+	[S_LIST, S_LIST, 1],
+	[S, P_TWO, 2],
 ];
 const CROSS_GRANTS = OWN_GRANTS.filter(([section]) => section !== T2);
 
@@ -128,12 +173,21 @@ const IDENTITY_NAMES = Object.keys(IDENTITY_SPECS) as IdentityName[];
 
 let principals = {} as Record<IdentityName, Principal>;
 
+// The tool contrast: the SAME grants, the tool authorized or not.
+const TOOL_IDENTITIES = profileIdentities<'holder' | 'toolless'>('client_config_door_native_tool', {
+	holder: { userId: 945104, project: PROJECT_P, grants: OWN_GRANTS, tools: [TOOL] },
+	toolless: { userId: 945105, project: PROJECT_P, grants: OWN_GRANTS },
+});
+let toolPrincipals = {} as Record<'holder' | 'toolless', Principal>;
+
 beforeAll(async () => {
 	await ensureSituation(SITUATION);
 	principals = await IDENTITIES.install();
+	toolPrincipals = await TOOL_IDENTITIES.install();
 }, 60000);
 
 afterAll(async () => {
+	await TOOL_IDENTITIES.sweep();
 	await IDENTITIES.sweep();
 	expect(await dropSituation(SITUATION)).toBe(0);
 }, 60000);
@@ -374,5 +428,105 @@ describe('end to end through the read doors', () => {
 		};
 		const result = await runAs('own', () => readSection(rqo as never, principals.own));
 		expect(Array.isArray(result.context)).toBe(true);
+	});
+});
+
+describe("a held tool's entry is a base only for the tool holder (S2-c)", () => {
+	test('control: the tool layout is refused by the own config alone (internal: no tool held)', async () => {
+		await expect(
+			resolveClientConfig(
+				{ source: { properties: TOOL_PROPS } },
+				toolPrincipals.toolless,
+				P_TARGET,
+			),
+		).rejects.toMatchObject({ code: 'request.config_override_refused' });
+	});
+
+	test('the HOLDER is served the tool layout', async () => {
+		const judged = await judge(structuredClone(TOOL_PROPS), toolPrincipals.holder);
+		expect((judged as any).source.request_config[0].show.ddo_map).toHaveLength(3);
+	});
+
+	test('a presentation-only entry is selected AS ITSELF for the holder, the own config for the rest', async () => {
+		const asHolder = await judge(structuredClone(TOOL_VIEW_ONLY), toolPrincipals.holder);
+		expect({ ...asHolder }).toEqual(TOOL_VIEW_ONLY);
+		const asToolless = await judge(structuredClone(TOOL_VIEW_ONLY), toolPrincipals.toolless);
+		expect((asToolless as any).source).toEqual(P_CONFIG.source);
+		expect(asToolless?.view).toBe('mosaic');
+	});
+
+	const getData = (who: 'holder' | 'toolless') => {
+		const rqo = {
+			action: 'read',
+			source: {
+				action: 'get_data',
+				model: 'component_portal',
+				tipo: P,
+				section_tipo: S,
+				section_id: 1,
+				mode: 'edit',
+				properties: structuredClone(TOOL_PROPS),
+			},
+		};
+		const principal = toolPrincipals[who];
+		return asPrincipal(principal, () => readComponentData(rqo as never));
+	};
+
+	test('end to end: get_data with the tool layout is served for the holder', async () => {
+		expect(Array.isArray(await getData('holder'))).toBe(true);
+	});
+
+	test('end to end: the same get_data is refused without the tool', async () => {
+		await expect(getData('toolless')).rejects.toMatchObject({
+			code: 'request.config_override_refused',
+		});
+	});
+});
+
+describe("the section read judges narrowing with the CALLER's grants (principal threading)", () => {
+	const read = (who: IdentityName) => {
+		const rqo = {
+			action: 'read',
+			source: {
+				action: 'search',
+				model: 'section',
+				tipo: S_LIST,
+				section_tipo: S_LIST,
+				mode: 'list',
+				properties: { source: { request_config: [{ sqo: { section_tipo: [T2] } }] } },
+			},
+			sqo: { section_tipo: [S_LIST], limit: 1 },
+		};
+		return runAs(who, () => readSection(rqo as never, principals[who]));
+	};
+
+	test('OWN may narrow S_LIST to [T2]', async () => {
+		expect(Array.isArray((await read('own')).context)).toBe(true);
+	});
+
+	test('CROSS_GRANT (no T2 grant) is refused the same narrowing', async () => {
+		await expect(read('crossGrant')).rejects.toMatchObject({
+			code: 'request.config_override_refused',
+		});
+	});
+});
+
+describe("narrowing an item is judged against THAT item's targets (S3 #12)", () => {
+	const P_TWO_TARGET = { tipo: P_TWO, sectionTipo: S, mode: 'edit', model: 'component_portal' };
+	const narrow = (position: number, sections: string[]) => {
+		const properties = structuredClone(P_TWO_CONFIG) as { source: { request_config: any[] } };
+		properties.source.request_config[position].sqo.section_tipo = sections;
+		return resolveClientConfig({ source: { properties } }, principals.own, P_TWO_TARGET);
+	};
+
+	test('control: item 1 narrows to its own [T2]', async () => {
+		const judged = await narrow(1, [T2]);
+		expect((judged as any).source.request_config[1].sqo.section_tipo).toEqual([T2]);
+	});
+
+	test("item 0 cannot take item 1's target", async () => {
+		await expect(narrow(0, [T2])).rejects.toMatchObject({
+			code: 'request.config_override_refused',
+		});
 	});
 });

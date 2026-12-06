@@ -401,6 +401,14 @@ const DOORS: readonly { name: string; run: () => Promise<unknown> }[] = [
 				.install(),
 	},
 	{
+		// …and its sweep (an afterAll runs even after a refused beforeAll): refused too
+		name: 'profileIdentities.sweep',
+		run: async () =>
+			(await import('../helpers/profile_identities.ts'))
+				.profileIdentities('marker_probe', { probe: { userId: 1, project: 1, grants: [] } })
+				.sweep(),
+	},
+	{
 		// The maintenance personas (test/helpers/maintenance_persona_fixture.ts):
 		// users/profiles at explicit ids — refused, writing nothing.
 		name: 'installMaintenancePersonas',

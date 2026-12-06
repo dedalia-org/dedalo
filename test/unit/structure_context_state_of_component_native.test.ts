@@ -29,6 +29,7 @@ import { getLabels } from '../../src/core/labels/catalog.ts';
 import { termByTipo } from '../../src/core/ontology/labels.ts';
 import { resolveElement, rootNodeFor } from '../../src/core/relations/element_node.ts';
 import { ElementNodeRegistry } from '../../src/core/relations/element_registry.ts';
+import type { JudgedConfig } from '../../src/core/relations/request_config/client_config.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import { buildStructureContext } from '../../src/core/resolve/structure_context.ts';
 import {
@@ -106,7 +107,11 @@ afterAll(async () => {
 	expect(await dropSituation(S)).toBe(0);
 });
 
-async function stateIn(lang: string, tipo = CARRIER): Promise<StateMap> {
+async function stateIn(
+	lang: string,
+	tipo = CARRIER,
+	propertiesOverride?: JudgedConfig,
+): Promise<StateMap> {
 	const entry = await runWithRequestLangs({ applicationLang: lang, dataLang: lang }, () =>
 		buildStructureContext({
 			configFrom: { source: 'own', reason: 'unit-test' },
@@ -115,6 +120,7 @@ async function stateIn(lang: string, tipo = CARRIER): Promise<StateMap> {
 			mode: 'edit',
 			lang: 'lg-nolan',
 			permissions: 2,
+			...(propertiesOverride !== undefined ? { propertiesOverride } : {}),
 		}),
 	);
 	return (entry?.properties as { state_of_component?: StateMap } | undefined)
@@ -180,6 +186,19 @@ describe('state_of_component.msg is resolved, never shipped as a key (T2-SC-1)',
 			{ tipo: TARGET, sectionTipo: SECTION },
 		);
 		await expect(refused).rejects.toMatchObject({ code: 'request.config_override_refused' });
+	});
+
+	test('a JUDGED override (the declared properties, admitted by the door) still ships the resolved text', async () => {
+		// The override branch of buildStructureContext must resolve msg exactly
+		// like the own-config branch: a judged config carrying the raw key is the
+		// one way a key can still reach the builder.
+		const judged = await judgedConfig(
+			{ state_of_component: STATE },
+			{ tipo: CARRIER, sectionTipo: SECTION },
+		);
+		const state = await stateIn('lg-eng', CARRIER, judged);
+		expect(state.alternative?.msg).toBe(await expectedText('lg-eng'));
+		expect(state.alternative?.msg).not.toBe(LABEL_KEY);
 	});
 
 	test('a GOVERNING ddo’s properties cannot ship an unresolved key either', async () => {

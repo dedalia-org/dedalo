@@ -59,7 +59,7 @@
 
 // imports
 	import {data_manager} from '../../../common/js/data_manager.js'
-	import {common} from '../../../common/js/common.js'
+	import {common, declared_properties_of} from '../../../common/js/common.js'
 	import {ui} from '../../../common/js/ui.js'
 	import {response_data} from '../../../common/js/api_error.js'
 
@@ -164,8 +164,8 @@ widget_common.prototype.init = async function(options) {
 		self.ipo			= options.ipo
 		self.name			= options.name
 		self.properties		= options.properties
-		// declared_properties: the creation-time properties create_source sends back (common.js init)
-		self.declared_properties = options.properties || null
+		// declared_properties (common.js declared_properties_of): the creation-time properties
+		self.declared_properties = declared_properties_of(options)
 		self.caller			= options.caller
 		self.ar_instances	= [] // array of children instances of current instance (used for autocomplete, etc.)
 
