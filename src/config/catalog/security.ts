@@ -235,6 +235,18 @@ housekeeping runs over \`DEDALO_UPLOAD_TMP_SUBDIR\`.
 DEDALO_SESSION_CACHE_EXPIRE=180
 \`\`\``,
 	},
+	DEDALO_TEST_HARVEST_TRANSPORT: {
+		type: 'boolean',
+		scope: 'test_seam',
+		default: false,
+		heading: 'Arming a scripted transport for the harvesting door in a test',
+		typeLabel: 'boolean',
+		doc: `Test seam, not a setting. Every request Dédalo sends to another site for a tool or a map tile goes through the harvesting door, which connects only to the address it has just checked (the protection against requests to the internal network). A test replaces that connection with a scripted site so it can run without the network. The door accepts such a replacement only while this key is \`true\`; without it, a request carrying one is refused with an error and nothing is sent. The test suite sets it for every run (\`test/preload/session_db.ts\`). It is read from the process environment only, never from the configuration file. On a real installation it must stay unset.
+
+\`\`\`bash
+DEDALO_TEST_HARVEST_TRANSPORT=true
+\`\`\``,
+	},
 	DEDALO_SESSION_DB_PATH: {
 		type: 'string',
 		scope: 'test_seam',

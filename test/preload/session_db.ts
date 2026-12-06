@@ -36,6 +36,12 @@ function scratchDir(): string {
 // Inherited by every installer child the suite spawns.
 process.env.DEDALO_TEST_TRUST_STORE_OFF = 'true';
 
+// Harvest transport arming (2026-12-06, OUTBOUND_SPEC §3): the harvesting door honours a
+// scripted transport (deps.hop / deps.pinned) only while this is set, and refuses one loudly
+// otherwise. Every gate that fakes a site needs it; harvest_transport_arming_native unsets it
+// to prove the refusal. Inherited by every child the suite spawns.
+process.env.DEDALO_TEST_HARVEST_TRANSPORT = 'true';
+
 if (process.env.DEDALO_SESSION_DB_PATH === undefined) {
 	process.env.DEDALO_SESSION_DB_PATH = join(scratchDir(), 'sessions.sqlite');
 }

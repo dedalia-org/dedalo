@@ -952,6 +952,8 @@ export const NEW_IN_V7: readonly string[] = [
 	'DEDALO_INSTALL_RELEASE_IDENTITY',
 	// The developer route's trust-store seam (2026-10-17): v6 installed no certificate authority. New in v7.
 	'DEDALO_TEST_TRUST_STORE_OFF',
+	// The harvesting door's transport-override arming (2026-12-06, RC deep W11): v6 had no harvesting door. New in v7.
+	'DEDALO_TEST_HARVEST_TRANSPORT',
 	// The update probe's plain-http LAN master seam (2026-10-30, U-24 https-only masters). New in v7.
 	'DEDALO_UPDATE_HTTP_SOURCES_DEV',
 	// diffusion (the native engine)

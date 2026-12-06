@@ -34,11 +34,8 @@
  *     or an option. A local wrapper forwarding its own `deps` is a violation at
  *     the inner call;
  *  S7 a door call carrying a deps argument ANYWHERE in the corpus outside a
- *     seam-owning tool is refused, but for ONE exempt CALL SITE (capped at one
- *     row): map_tile's door call in `askProvider`, whose deps argument is traced
- *     through the AST — parameter by parameter, every caller, no export, no
- *     escape as a value — back to `relayDeps()`, which calls only
- *     `geoServiceSeams()` (the geo seams scope, §3.2);
+ *     seam-owning tool is refused, but for ONE exempt FILE (capped at one row):
+ *     map_tile, whose deps come from the geo seams scope (§3.2).
  *  S8 the seam's file, read from its Babel AST (review of 150667ebd6 S2 #1 — the
  *     earlier lexical shape missed an exported store), holds NOTHING ELSE: its
  *     RUNTIME exports are exactly the seam, its store accessors (whole body
@@ -46,6 +43,15 @@
  *     targets — no export list, `export *` or default; ONE AsyncLocalStorage, a
  *     top-level const it does not export; no other top-level statement. So the
  *     store is unreachable from any other file, and the seam is the only door.
+ * HONEST LIMIT — S6/S7 are a COARSE census of how door calls are SPELLED. Which
+ * value reaches a deps argument is a run-time property, and the run-time door
+ * enforces it: the harvesting door refuses a transport override (`hop`,
+ * `pinned`) unless the suite arms it (`DEDALO_TEST_HARVEST_TRANSPORT`, gate:
+ * harvest_transport_arming_native). That refusal is the invariant; this census
+ * is defence in depth. Not followed here: reassignment or mutation of a deps
+ * value, a local shadow of an accessor, a door call written with spread or
+ * optional-call syntax (review of 3e9c9975bb — four rounds of static
+ * provenance tracing each found a new hole, so the trace was deleted).
  * Planted controls: a production caller of the seam, a stray `.run`, an
  * options-built deps argument, an ALIASED door call, a NAMESPACE door call, an
  * `interactiveFetch` call, tool_import_rdf's old `deps` parameter put back, a
@@ -53,9 +59,8 @@
  * index and from inside its own file, the store exported and run by a handler,
  * `export { store }`, `export *`, `export default`, a second store, `.enterWith`
  * at module level and inside an accessor, a non-accessor function and a method
- * handler in a seam file, a deps door call in src/ and in scripts/, map_tile's
- * own text under another path, and in map_tile a second deps call, a built deps
- * object, a request-sourced `deps` and an exported intermediate function — each
+ * handler in a seam file, a deps door call in src/ and in scripts/, and
+ * map_tile's own text under another path — each
  * found. Floors: all three
  * seams, ≥ 1 deps site PER SEAM (a walk that loses one tool's site is red even
  * when another gains one). Indexed: engineering/TRIPWIRES.md (own row), engineering/OUTBOUND_SPEC.md
@@ -427,133 +432,16 @@ function storeUses(file: string, program: AstNode, name: string, law: SeamFileLa
 }
 
 /**
- * The ONE door call carrying deps outside a seam-owning tool (capped by the engine test). Its
- * deps argument is traced through the file's AST back to `source()`: a parameter of `fn` whose
- * every caller passes either that call, its own such parameter, or a local const initialised by
- * it — so the exemption covers one call site and one provenance, not a file.
+ * The ONE file whose door call may carry deps outside a seam-owning tool (capped at one by the
+ * engine test). COARSE on purpose: which value reaches that argument is a RUNTIME property, and
+ * the harvesting door enforces it at run time — a transport override is refused unless the
+ * suite arms it (harvest_transport_arming_native). Four rounds of static provenance tracing each
+ * found a new hole (reassignment, shadowing, spread calls), so this census no longer tries.
  */
-interface DepsExemption {
-	readonly file: string;
-	readonly fn: string;
-	readonly source: string;
-	readonly reason: string;
-}
-
-const S7_EXEMPT: readonly DepsExemption[] = [
-	{
-		file: 'src/core/api/map_tile.ts',
-		fn: 'askProvider',
-		source: 'relayDeps',
-		reason:
-			'the interactive relay: its deps are relayDeps(), which reads ONLY geoServiceSeams() — the geo seams scope (OUTBOUND_SPEC §3.2), gated by ssrf_one_guard_tripwire',
-	},
-];
-
-const FUNCTION_TYPES = new Set([
-	'FunctionDeclaration',
-	'FunctionExpression',
-	'ArrowFunctionExpression',
-]);
-
-/** The function declarations of a module by name. */
-function declaredFunctions(program: AstNode): Map<string, AstNode> {
-	const functions = new Map<string, AstNode>();
-	for (const { node } of walk(program))
-		if (node.type === 'FunctionDeclaration') functions.set(nameOf(node.id), node);
-	return functions;
-}
-
-const paramNames = (fn: AstNode): string[] =>
-	(fn.params as AstNode[]).map((param) => nameOf(param));
-
-/** Why `value` (an argument inside `ancestors`) is not `source()` by provenance, or null. */
-function provenanceOf(
-	value: AstNode,
-	ancestors: AstNode[],
-	row: DepsExemption,
-	ctx: { program: AstNode; functions: Map<string, AstNode>; depth: number },
-): string | null {
-	if (value.type === 'CallExpression' && isNamed(value.callee, row.source))
-		return (value.arguments as unknown[]).length === 0 ? null : `${row.source}() takes arguments`;
-	if (value.type !== 'Identifier') return `a ${value.type}, not ${row.source}()`;
-	const local = nameOf(value);
-	const enclosing = lastOf(ancestors, (up) => FUNCTION_TYPES.has(up.type));
-	if (enclosing === undefined) return `${local} at module level`;
-	if (enclosing.type !== 'FunctionDeclaration') {
-		if (paramNames(enclosing).includes(local)) return `${local} is a closure parameter`;
-	}
-	const owner = lastOf(ancestors, (up) => up.type === 'FunctionDeclaration');
-	if (owner === undefined) return `${local} outside a function declaration`;
-	if (paramNames(owner).includes(local)) return traceParameter(nameOf(owner.id), local, row, ctx);
-	const bound = [...walk(owner.body)].filter(
-		({ node }) => node.type === 'VariableDeclarator' && isNamed(node.id, local),
-	);
-	const init = (bound[0]?.node.init as AstNode | null) ?? null;
-	if (bound.length !== 1 || init === null) return `${local} is not one local binding`;
-	const kind = bound[0]?.ancestors.at(-1)?.kind;
-	if (kind !== 'const') return `${local} is not a const`;
-	return provenanceOf(init, bound[0]?.ancestors ?? [], row, ctx);
-}
-
-/** Every call of `fnName` passes `source()` by provenance at `param`'s position; `fnName` never escapes. */
-function traceParameter(
-	fnName: string,
-	param: string,
-	row: DepsExemption,
-	ctx: { program: AstNode; functions: Map<string, AstNode>; depth: number },
-): string | null {
-	if (ctx.depth > 6) return `${fnName}: provenance deeper than 6 calls`;
-	const fn = ctx.functions.get(fnName);
-	if (fn === undefined) return `${fnName} is not declared here`;
-	const index = paramNames(fn).indexOf(param);
-	let calls = 0;
-	for (const { node, ancestors } of walk(ctx.program)) {
-		if (!isNamed(node, fnName) || node === fn.id) continue;
-		const parent = ancestors.at(-1);
-		if (parent?.type === 'ExportNamedDeclaration' || parent?.type === 'ExportSpecifier')
-			return `${fnName} is exported`;
-		if (parent?.type !== 'CallExpression' || parent.callee !== node)
-			return `${fnName} escapes as a value`;
-		calls += 1;
-		const arg = (parent.arguments as AstNode[])[index];
-		if (arg === undefined) return `${fnName} called without ${param}`;
-		const why = provenanceOf(arg, [...ancestors, parent], row, { ...ctx, depth: ctx.depth + 1 });
-		if (why !== null) return `${fnName}(…${param}): ${why}`;
-	}
-	if (ancestorsExport(ctx.program, fn)) return `${fnName} is exported`;
-	return calls === 0 ? `${fnName} is never called` : null;
-}
-
-/** Whether a function declaration sits under an `export`. */
-function ancestorsExport(program: AstNode, fn: AstNode): boolean {
-	for (const { node, ancestors } of walk(program))
-		if (node === fn) return ancestors.some((up) => up.type.startsWith('Export'));
-	return false;
-}
-
-/** S7 on the exempt file: exactly ONE deps-carrying door call, inside `row.fn`, deps by provenance. */
-function exemptCallSite(row: DepsExemption, code: string): string[] {
-	const program = parseModule(row.file, code);
-	const functions = declaredFunctions(program);
-	const callees = new Set(doorCallees(code));
-	const carrying = [...walk(program)].filter(
-		({ node }) =>
-			node.type === 'CallExpression' &&
-			callees.has(code.slice((node.callee as AstNode).start, (node.callee as AstNode).end)) &&
-			(node.arguments as unknown[]).length >= 2,
-	);
-	if (carrying.length !== 1)
-		return [
-			`${row.file}: ${carrying.length} deps-carrying door calls (the exemption is ONE call site)`,
-		];
-	const [{ node: call, ancestors }] = carrying as [{ node: AstNode; ancestors: AstNode[] }];
-	const owner = lastOf(ancestors, (up) => up.type === 'FunctionDeclaration');
-	if (owner === undefined || nameOf(owner.id) !== row.fn)
-		return [`${row.file}: the deps-carrying door call is not in ${row.fn}`];
-	const deps = (call.arguments as AstNode[])[1] as AstNode;
-	const why = provenanceOf(deps, [...ancestors, call], row, { program, functions, depth: 0 });
-	return why === null ? [] : [`${row.file}: ${row.fn}'s door deps are not ${row.source}(): ${why}`];
-}
+const S7_EXEMPT: Readonly<Record<string, string>> = {
+	'src/core/api/map_tile.ts':
+		'the interactive relay: its deps come from the geo seams scope (OUTBOUND_SPEC §3.2), empty in production; any transport override in them is refused by the door unless a test arms it',
+};
 
 /** S4–S8 over `{path: source}`: the test seams, the deps sites, every violation. */
 function seamCensus(sources: Record<string, string>): SeamCensus {
@@ -599,8 +487,8 @@ function seamCensus(sources: Record<string, string>): SeamCensus {
 		}
 	}
 	// S7 — a door call carrying a deps argument ANYWHERE in the engine corpus (src/, tools/,
-	// scripts/) sits in a tool that OWNS a seam (whose S6 walk then judges it) or is the ONE
-	// exempt call site, traced: nothing else has a lawful way to hand the door a transport
+	// scripts/) sits in a tool that OWNS a seam (whose S6 walk then judges it) or in the ONE
+	// exempt file (coarse: the runtime door refusal is the enforcement)
 	const seamTools = new Set(
 		Object.entries(sources)
 			.filter(([, code]) => /export async function with\w*SeamForTests\b/.test(code))
@@ -608,11 +496,7 @@ function seamCensus(sources: Record<string, string>): SeamCensus {
 	);
 	for (const [site, siteCode] of Object.entries(sources)) {
 		if (site.startsWith('tools/') && seamTools.has(site.split('/').slice(0, 2).join('/'))) continue;
-		const row = S7_EXEMPT.find((exempt) => exempt.file === site);
-		if (row !== undefined) {
-			violations.push(...exemptCallSite(row, siteCode));
-			continue;
-		}
+		if (S7_EXEMPT[site] !== undefined) continue;
 		for (const { callee, open } of doorCalls(siteCode)) {
 			if (callArguments(siteCode, open).length >= 2)
 				violations.push(`${site}: ${callee} carries a deps argument outside a seam-owning tool`);
@@ -659,23 +543,9 @@ describe('the harvesting transport override reaches the engine only through a te
 				'withAcquisitionSeamForTests',
 			],
 		});
-		// S7: ONE exempt call site (a second row is red until the spec and its trace are updated
-		// with it), whose provenance source reads ONLY the geo seams scope
-		expect(S7_EXEMPT.map((row) => `${row.file}#${row.fn}<-${row.source}()`)).toEqual([
-			'src/core/api/map_tile.ts#askProvider<-relayDeps()',
-		]);
-		const relayFile = 'src/core/api/map_tile.ts';
-		const relay = declaredFunctions(
-			parseModule(relayFile, productionSources()[relayFile] ?? ''),
-		).get('relayDeps');
-		expect(relay).toBeDefined();
-		const called = [...walk(relay?.body)]
-			.filter(({ node }) => node.type === 'CallExpression')
-			.map(({ node }) => {
-				const callee = node.callee as AstNode;
-				return nameOf(callee.type === 'MemberExpression' ? callee.property : callee);
-			});
-		expect(called.sort()).toEqual(['geoServiceSeams', 'keys']);
+		// S7: ONE exempt file — a second row is red until the spec says why
+		expect(Object.keys(S7_EXEMPT)).toEqual(['src/core/api/map_tile.ts']);
+		expect(productionSources()['src/core/api/map_tile.ts']).toBeDefined();
 	});
 
 	test('planted controls (S4, S8): each seam opened from its own tool index or from inside its own file, and a seam file holding more than the seam', () => {
@@ -802,37 +672,6 @@ describe('the harvesting transport override reaches the engine only through a te
 		const copied = seamCensus({ ...sources, [copy]: sources['src/core/api/map_tile.ts'] ?? '' });
 		expect(copied.violations).toEqual([
 			`${copy}: interactiveFetch carries a deps argument outside a seam-owning tool`,
-		]);
-		// …and within map_tile the exemption is ONE call site with ONE provenance
-		const relay = 'src/core/api/map_tile.ts';
-		const relaySource = sources[relay] as string;
-		const doorDeps =
-			'relayRequest(resolved, upstream, terms, context.userId, stale?.validators ?? null),\n\t\t\tdeps,';
-		for (const spelled of [doorDeps, 'const deps = relayDeps();', 'async function fetchTile(']) {
-			expect(relaySource).toContain(spelled); // FLOOR: the plants below edit real text
-		}
-		const planted = (text: string) => seamCensus({ ...sources, [relay]: text }).violations;
-		expect(
-			planted(
-				`${relaySource}\nasync function more(request) { return await interactiveFetch(request, { hop }); }\n`,
-			),
-		).toEqual([`${relay}: 2 deps-carrying door calls (the exemption is ONE call site)`]);
-		expect(
-			planted(relaySource.replace(doorDeps, doorDeps.replace('deps,', '{ ...deps, hop },'))),
-		).toEqual([
-			`${relay}: askProvider's door deps are not relayDeps(): a ObjectExpression, not relayDeps()`,
-		]);
-		expect(
-			planted(
-				relaySource.replace('const deps = relayDeps();', 'const deps = context.options.deps;'),
-			),
-		).toEqual([
-			`${relay}: askProvider's door deps are not relayDeps(): askProvider(…deps): fetchTile(…deps): a MemberExpression, not relayDeps()`,
-		]);
-		expect(
-			planted(relaySource.replace('async function fetchTile(', 'export async function fetchTile(')),
-		).toEqual([
-			`${relay}: askProvider's door deps are not relayDeps(): askProvider(…deps): fetchTile is exported`,
 		]);
 	});
 
