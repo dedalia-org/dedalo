@@ -42,6 +42,7 @@
  * registry, secrets, the live proof) leaves it unread.
  */
 
+import { config } from '../../config/config.ts';
 import type { DedaloError } from '../errors/index.ts';
 import type { PublicationHostServer } from '../media/publication_host_rules.ts';
 import { pairCommand } from './pair_command.ts';
@@ -1091,25 +1092,104 @@ export function parseMediaManifestPage(
 	};
 }
 
-/** Follows `next` to the end. A repeated cursor is refused: a looping agent never hangs a reconcile. */
+/**
+ * The ceilings of one manifest walk (RCX-077). The manifest is held in the WORK server's
+ * heap and an agent is not trusted to end it (PUBLICATION_HOST_SPEC §2.6: a compromised
+ * publication host must not compromise the work host) — so the walk stops, typed, past any
+ * of: `maxEntries` entries + irregular paths, `maxChars` path + checksum characters in all,
+ * or `maxPages` pages (an agent paging empty pages with fresh cursors holds no entries but
+ * never ends). An honest agent's non-last page lists exactly the asked limit, so
+ * pages ≤ ⌈entries / limit⌉ + 1.
+ */
+export interface MediaManifestBounds {
+	readonly maxEntries: number;
+	readonly maxChars: number;
+	readonly maxPages: number;
+}
+
+/** The operator's ceilings (DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_ENTRIES / _MAX_CHARS). */
+export function mediaManifestBounds(): MediaManifestBounds {
+	const maxEntries = config.ops.mediaManifestMaxEntries;
+	return {
+		maxEntries,
+		maxChars: config.ops.mediaManifestMaxChars,
+		maxPages: Math.ceil(maxEntries / MEDIA_MANIFEST_PAGE_LIMIT) + 1,
+	};
+}
+
+interface ManifestTally {
+	pages: number;
+	entries: number;
+	chars: number;
+}
+
+/** The first ceiling the tally is past, or null. */
+function overBound(tally: ManifestTally, bounds: MediaManifestBounds): string | null {
+	if (tally.pages > bounds.maxPages) return `more than ${bounds.maxPages} pages`;
+	if (tally.entries > bounds.maxEntries) return `more than ${bounds.maxEntries} entries`;
+	if (tally.chars > bounds.maxChars) return `more than ${bounds.maxChars} path characters`;
+	return null;
+}
+
+/** Count one page in; past a ceiling → publication_host.failed naming the bound. */
+function tallyPage(
+	tally: ManifestTally,
+	page: MediaManifestPage,
+	bounds: MediaManifestBounds,
+	hostName: string,
+): void {
+	tally.pages += 1;
+	tally.entries += page.entries.length + page.irregular.length;
+	for (const entry of page.entries) tally.chars += entry.path.length + entry.sha256.length;
+	for (const path of page.irregular) tally.chars += path.length;
+	const over = overBound(tally, bounds);
+	if (over !== null) throw manifestFailure(hostName, `the manifest holds ${over} — not read further`);
+}
+
+/**
+ * Walks the pages, handing each to `onPage` (true = stop here). A repeated cursor is
+ * refused (a looping agent never hangs a reconcile), and so is a walk past its bounds.
+ */
+export async function walkMediaManifest(
+	fetchPage: (cursor: string | null) => Promise<MediaManifestPage>,
+	onPage: (page: MediaManifestPage) => boolean,
+	hostName: string = UNNAMED_HOST,
+	bounds: MediaManifestBounds = mediaManifestBounds(),
+): Promise<void> {
+	const tally: ManifestTally = { pages: 0, entries: 0, chars: 0 };
+	const seen = new Set<string>();
+	let page = await fetchPage(null);
+	tallyPage(tally, page, bounds, hostName);
+	while (!onPage(page) && page.next !== null) {
+		if (seen.has(page.next))
+			throw manifestFailure(hostName, `cursor ${JSON.stringify(page.next)} repeated`);
+		seen.add(page.next);
+		page = await fetchPage(page.next);
+		tallyPage(tally, page, bounds, hostName);
+	}
+}
+
+/** Follows `next` to the end, within the walk's bounds; markers from the first page. */
 export async function collectMediaManifest(
 	fetchPage: (cursor: string | null) => Promise<MediaManifestPage>,
 	hostName: string = UNNAMED_HOST,
+	bounds: MediaManifestBounds = mediaManifestBounds(),
 ): Promise<MediaManifest> {
-	const first = await fetchPage(null);
-	const entries = [...first.entries];
-	const irregular = [...first.irregular];
-	const seen = new Set<string>();
-	let next = first.next;
-	while (next !== null) {
-		if (seen.has(next)) throw manifestFailure(hostName, `cursor ${JSON.stringify(next)} repeated`);
-		seen.add(next);
-		const page = await fetchPage(next);
-		entries.push(...page.entries);
-		irregular.push(...page.irregular);
-		next = page.next;
-	}
-	return { entries, irregular, markers: first.markers };
+	const manifest: MediaManifest = { entries: [], irregular: [], markers: [] };
+	let first = true;
+	await walkMediaManifest(
+		fetchPage,
+		(page) => {
+			if (first) manifest.markers = page.markers;
+			first = false;
+			manifest.entries.push(...page.entries);
+			manifest.irregular.push(...page.irregular);
+			return false;
+		},
+		hostName,
+		bounds,
+	);
+	return manifest;
 }
 
 function manifestCommand(cursor: string | null, limit = MEDIA_MANIFEST_PAGE_LIMIT): Command {
@@ -1135,10 +1215,32 @@ export async function hostMediaMarkers(name: string): Promise<string[]> {
 	return parseMediaManifestPage(answer.body, true, host.name).markers;
 }
 
-export async function hostMediaManifest(name: string): Promise<MediaManifest> {
-	const host = requireHost(name);
-	return collectMediaManifest(async (cursor) => {
+function manifestPages(host: ReturnType<typeof requireHost>) {
+	return async (cursor: string | null): Promise<MediaManifestPage> => {
 		const answer = await readCall(host, manifestCommand(cursor));
 		return parseMediaManifestPage(answer.body, cursor === null, host.name);
-	}, host.name);
+	};
+}
+
+export async function hostMediaManifest(name: string): Promise<MediaManifest> {
+	const host = requireHost(name);
+	return collectMediaManifest(manifestPages(host), host.name);
+}
+
+/**
+ * Whether the agent's manifest lists `path` — paged only until it is found (RCX-077: the
+ * panel probe asked this of the WHOLE manifest, held in memory, to test one path).
+ */
+export async function hostMediaManifestHolds(name: string, path: string): Promise<boolean> {
+	const host = requireHost(name);
+	let held = false;
+	await walkMediaManifest(
+		manifestPages(host),
+		(page) => {
+			held = page.entries.some((entry) => entry.path === path);
+			return held;
+		},
+		host.name,
+	);
+	return held;
 }

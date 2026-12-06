@@ -713,6 +713,10 @@ export interface OpsConfig {
 	readonly exportJobsPerUser: number;
 	/** Most characters one record's export output may hold, >= 1 Mi (DEDALO_EXPORT_RECORD_MAX_CHARS). */
 	readonly exportRecordMaxChars: number;
+	/** Most entries a copy-mode publication host's media manifest may hold, >= 10 000 (DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_ENTRIES). */
+	readonly mediaManifestMaxEntries: number;
+	/** Most path + checksum chars that manifest may hold in all, >= 16 Mi (DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_CHARS). */
+	readonly mediaManifestMaxChars: number;
 }
 
 /**
@@ -1388,6 +1392,8 @@ export const config: DedaloConfig = Object.freeze({
 		exportPreviewPageSize: readNumber('DEDALO_EXPORT_PREVIEW_PAGE_SIZE'),
 		exportJobsPerUser: readNumber('DEDALO_EXPORT_JOBS_PER_USER'),
 		exportRecordMaxChars: readNumber('DEDALO_EXPORT_RECORD_MAX_CHARS'),
+		mediaManifestMaxEntries: readNumber('DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_ENTRIES'),
+		mediaManifestMaxChars: readNumber('DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_CHARS'),
 	}),
 	errorReport: Object.freeze({
 		email: readEnv('DEDALO_ERROR_REPORT_EMAIL')?.trim() || undefined,

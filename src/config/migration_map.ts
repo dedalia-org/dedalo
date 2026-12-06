@@ -869,6 +869,8 @@ export const NEW_IN_V7: readonly string[] = [
 	'DEDALO_EXPORT_PREVIEW_PAGE_SIZE',
 	'DEDALO_EXPORT_JOBS_PER_USER',
 	'DEDALO_EXPORT_RECORD_MAX_CHARS',
+	'DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_ENTRIES',
+	'DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_CHARS',
 	'DEDALO_MEDIA_PROCESSES_DIR',
 	// The test-media seam: repoints the media root AND arms the marker guard
 	// (src/core/media/test_media_root.ts). NEW_IN_V7 by construction — v6 had no

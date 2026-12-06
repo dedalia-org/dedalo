@@ -97,7 +97,7 @@ import {
 	type PinnedHopDeps,
 	refusedRedirectLocation,
 } from '../security/ssrf_guard.ts';
-import { hostMediaManifest, hostStatus } from './agent_client.ts';
+import { hostMediaManifestHolds, hostStatus } from './agent_client.ts';
 import { PROBE_NOT_SET_UP } from './host_status.ts';
 import { getHost, loadRegistry, type PublicationHostRecord } from './registry.ts';
 import { type HostRuntime, loadRuntime, updateHostRuntime } from './runtime.ts';
@@ -625,8 +625,8 @@ async function takesCopy(name: string): Promise<boolean | { unknown: string }> {
 
 async function manifestHolds(name: string, path: string): Promise<CopyHolding> {
 	try {
-		const manifest = await hostMediaManifest(name);
-		return manifest.entries.some((entry) => entry.path === path) ? 'held' : 'not_held';
+		// Paged only until the path is found — never the whole manifest held (RCX-077).
+		return (await hostMediaManifestHolds(name, path)) ? 'held' : 'not_held';
 	} catch {
 		return { unknown: "the copy host's manifest could not be read" };
 	}

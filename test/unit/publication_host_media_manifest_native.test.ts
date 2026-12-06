@@ -6,10 +6,14 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import { config } from '../../src/config/config.ts';
 import {
 	collectMediaManifest,
+	MEDIA_MANIFEST_PAGE_LIMIT,
 	type MediaManifestPage,
+	mediaManifestBounds,
 	parseMediaManifestPage,
+	walkMediaManifest,
 } from '../../src/core/publication_host/agent_client.ts';
 
 const SHA = 'a'.repeat(64);
@@ -108,5 +112,112 @@ describe('collectMediaManifest', () => {
 		await expect(
 			collectMediaManifest(async () => ({ entries: [], irregular: [], markers: [], next: 'c1' })),
 		).rejects.toMatchObject({ code: 'publication_host.failed' });
+	});
+});
+
+describe('RCX-077: the manifest walk is bounded — an agent cannot fill the work heap', () => {
+	const BOUNDS = { maxEntries: 50, maxChars: 4_000, maxPages: 6 };
+	/** An agent answering `perPage` entries of `pathLength` chars per page, fresh cursors forever. */
+	function endlessAgent(perPage: number, pathLength = 8) {
+		let asked = 0;
+		const fetchPage = async (): Promise<MediaManifestPage> => {
+			asked += 1;
+			const entries = Array.from({ length: perPage }, (_, index) => ({
+				path: `${String(asked).padStart(4, '0')}${String(index).padStart(4, '0')}`.padEnd(
+					pathLength,
+					'p',
+				),
+				size: 1,
+				sha256: SHA,
+			}));
+			return { entries, irregular: [], markers: [], next: `c${asked}` };
+		};
+		return { fetchPage, asked: () => asked };
+	}
+
+	test('fresh cursors with EMPTY pages: refused past maxPages, nothing fetched beyond', async () => {
+		const agent = endlessAgent(0);
+		await expect(collectMediaManifest(agent.fetchPage, 'h', BOUNDS)).rejects.toMatchObject({
+			code: 'publication_host.failed',
+			message: expect.stringContaining('more than 6 pages'),
+		});
+		expect(agent.asked()).toBe(BOUNDS.maxPages + 1);
+	});
+
+	test('fresh cursors with full pages: refused past maxEntries', async () => {
+		const agent = endlessAgent(20);
+		await expect(collectMediaManifest(agent.fetchPage, 'h', BOUNDS)).rejects.toMatchObject({
+			code: 'publication_host.failed',
+			message: expect.stringContaining('more than 50 entries'),
+		});
+		expect(agent.asked()).toBe(3);
+	});
+
+	test('irregular paths count as entries (a planted-link flood is a flood)', async () => {
+		let asked = 0;
+		const fetchPage = async (): Promise<MediaManifestPage> => {
+			asked += 1;
+			const irregular = Array.from({ length: 20 }, (_, index) => `l${asked}_${index}`);
+			return { entries: [], irregular, markers: [], next: `c${asked}` };
+		};
+		await expect(collectMediaManifest(fetchPage, 'h', BOUNDS)).rejects.toMatchObject({
+			message: expect.stringContaining('more than 50 entries'),
+		});
+		expect(asked).toBe(3);
+	});
+
+	test('long paths within the entry count: refused past maxChars (irregular counted too)', async () => {
+		const agent = endlessAgent(5, 900);
+		await expect(collectMediaManifest(agent.fetchPage, 'h', BOUNDS)).rejects.toMatchObject({
+			message: expect.stringContaining('more than 4000 path characters'),
+		});
+		const irregularOnly = async (): Promise<MediaManifestPage> => ({
+			entries: [],
+			irregular: ['x'.repeat(4_001)],
+			markers: [],
+			next: null,
+		});
+		await expect(collectMediaManifest(irregularOnly, 'h', BOUNDS)).rejects.toMatchObject({
+			code: 'publication_host.failed',
+		});
+	});
+
+	test('a manifest exactly AT its bounds is read whole', async () => {
+		let asked = 0;
+		const fetchPage = async (): Promise<MediaManifestPage> => {
+			asked += 1;
+			const entries = Array.from({ length: 10 }, (_, index) => ({
+				path: `p${asked}_${index}`,
+				size: 1,
+				sha256: SHA,
+			}));
+			return { entries, irregular: [], markers: [], next: asked < 5 ? `c${asked}` : null };
+		};
+		const manifest = await collectMediaManifest(fetchPage, 'h', BOUNDS);
+		expect(manifest.entries.length).toBe(BOUNDS.maxEntries);
+	});
+
+	test('the probe walk stops at the page that holds the path', async () => {
+		const agent = endlessAgent(3);
+		let held = false;
+		await walkMediaManifest(
+			agent.fetchPage,
+			(page) => {
+				held = page.entries.some((entry) => entry.path === '00020001');
+				return held;
+			},
+			'h',
+			BOUNDS,
+		);
+		expect(held).toBe(true);
+		expect(agent.asked()).toBe(2);
+	});
+
+	test('the operator bounds: the two catalog keys, pages derived from the page limit', () => {
+		const bounds = mediaManifestBounds();
+		expect(bounds.maxEntries).toBe(config.ops.mediaManifestMaxEntries);
+		expect(bounds.maxChars).toBe(config.ops.mediaManifestMaxChars);
+		expect(bounds.maxPages).toBe(Math.ceil(bounds.maxEntries / MEDIA_MANIFEST_PAGE_LIMIT) + 1);
+		expect(bounds.maxEntries).toBeGreaterThanOrEqual(10_000);
 	});
 });
