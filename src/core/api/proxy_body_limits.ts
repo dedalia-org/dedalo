@@ -10,6 +10,7 @@
  */
 
 import { SERVER_KEYS } from '../../config/catalog/server.ts';
+import { DedaloError } from '../errors/dedalo_error.ts';
 
 export const MIB = 1024 * 1024;
 
@@ -25,7 +26,9 @@ export function proxyLimitBytes(engineCapBytes: number): number {
 /** A catalog key's numeric default (a key without one is a wiring error, refused loudly). */
 function catalogDefault(entry: { default?: unknown }, key: string): number {
 	if (typeof entry.default !== 'number')
-		throw new Error(`catalog key ${key} has no numeric default`);
+		throw new DedaloError('internal.invariant', {
+			message: `catalog key ${key} has no numeric default`,
+		});
 	return entry.default;
 }
 
@@ -96,6 +99,9 @@ export const UPLOAD_BODY_LIMIT_BYTES = DEFAULT_PROXY_LIMITS.uploadBytes;
 
 /** nginx's size syntax for a whole-MiB limit. */
 export function nginxSize(bytes: number): string {
-	if (bytes % MIB !== 0) throw new Error(`nginx size ${bytes} is not whole MiB`);
+	if (bytes % MIB !== 0)
+		throw new DedaloError('internal.invariant', {
+			message: `nginx size ${bytes} is not whole MiB`,
+		});
 	return `${bytes / MIB}m`;
 }
