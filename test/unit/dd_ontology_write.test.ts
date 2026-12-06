@@ -164,7 +164,8 @@ describe('syncOrderToDdOntology (parent-match + unchanged guards)', () => {
 			{ value: 2, locator: { section_tipo: 'zzt0', section_id: 6 } }, // zzt6 → 2 (unchanged, skip)
 			{ value: 3, locator: { section_tipo: 'zzt0', section_id: 7 } }, // zzt7 parent mismatch, skip
 		];
-		const updated = await syncOrderToDdOntology(changed, 'zzt0', 1);
+		const developer = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
+		const updated = await syncOrderToDdOntology(changed, 'zzt0', 1, developer);
 		expect(updated).toBe(1);
 		expect((await readDdOntologyRow('zzt5'))?.order_number).toBe(5);
 		expect((await readDdOntologyRow('zzt7'))?.order_number).toBe(9); // untouched

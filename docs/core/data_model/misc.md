@@ -361,9 +361,10 @@ so every way of writing a record (a save, a Time Machine restore, an
 undelete, a bulk revert, an observer recompute) keeps it current. On a save it
 runs only when the component's model is `component_autocomplete_hi`
 (normalized to `component_portal` on read) — every other model writes nothing
-to `relation_search`. The three removal doors (a portal locator delete, the
-inverse-reference strip of a record delete, the data wipe) re-derive it for
-every relation key they rewrite.
+to `relation_search`. The four removal doors (a portal locator delete, the
+inverse-reference strip of a record delete, the data wipe, the dataframe
+integrity fix's orphan-frame strip) re-derive it for every relation key they
+rewrite.
 
 ### How search uses it
 

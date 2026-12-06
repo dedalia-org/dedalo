@@ -351,6 +351,14 @@ const SAVE_DOORS: ReadonlyMap<string, { lang: string; reason: string }> = new Ma
 		{ lang: 'nolan', reason: 'Ontology data import writes DATA_NOLAN.' },
 	],
 	[
+		'src/core/ontology/tld_repair.ts',
+		{
+			lang: 'nolan',
+			reason:
+				'RCX-261 repair_tlds: rewrites ontology7 (the node tld) to the value its <tld>0 section derives — DATA_NOLAN, the shape of every stored tld.',
+		},
+	],
+	[
 		'src/core/tools/import_iri_label.ts',
 		{
 			lang: 'nolan',

@@ -41,6 +41,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { actionTableFor, dispatchRqo } from '../../src/core/api/dispatch.ts';
+import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { deleteMatrixRecord } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
@@ -58,7 +59,6 @@ import {
 	type Principal,
 	resolvePrincipal,
 } from '../../src/core/security/permissions.ts';
-import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
 import { scopeRecords } from '../../src/core/security/record_scope.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import {
@@ -90,6 +90,11 @@ const JSON_COMPONENT = 'zzsrd8';
 const CHILDREN = 'zzsrd9';
 const PARENT = 'zzsrd10';
 const INDEX = 'zzsrd11';
+const DENIED_TEXT = 'zzsrd12';
+/** RCX-274: children of HOST — in project, out of project, in the unreadable section. */
+const CHILD_IN_ID = 6;
+const CHILD_OUT_ID = 7;
+const CHILD_DENIED_ID = 8;
 /** Record 4 is a child of DENIED_SECTION/1 (same id as SECTION/1, another tipo) and indexes SECTION/3. */
 const CHILD_OF_OTHER_ID = 4;
 /** Record 5 is a genuine child of SECTION/3. */
@@ -152,6 +157,24 @@ const pointerRecord = (sectionId: number, pointers: Record<string, unknown[]>) =
 	columns: { relation: { [FILTER]: [filterLocator(IN_PROJECT_ID)], ...pointers } },
 });
 
+/** A child of SECTION/HOST (its parent pointer) carrying a sentinel text `ZZSRD_CHILD_<id>`. */
+const childRecord = (
+	sectionTipo: string,
+	sectionId: number,
+	projectId: number,
+	textTipo: string,
+) => ({
+	section_tipo: sectionTipo,
+	section_id: sectionId,
+	columns: {
+		string: { [textTipo]: [{ id: 1, lang: 'lg-nolan', value: `ZZSRD_CHILD_${sectionId}` }] },
+		relation: {
+			[FILTER]: [filterLocator(projectId)],
+			[PARENT]: [{ ...relatedLocator(HOST_ID), from_component_tipo: PARENT }],
+		},
+	},
+});
+
 const SITUATION = situation({
 	name: 'record scope primitive',
 	tld: 'zzsrd',
@@ -184,9 +207,41 @@ const SITUATION = situation({
 			model: 'component_relation_children',
 			order_number: 7,
 			relations: [{ tipo: PARENT }],
+			properties: {
+				source: {
+					request_config: [
+						{
+							sqo: { section_tipo: [{ value: [SECTION, DENIED_SECTION], source: 'section' }] },
+							show: {
+								ddo_map: [
+									{ tipo: TEXT, parent: CHILDREN, section_tipo: SECTION },
+									{ tipo: DENIED_TEXT, parent: CHILDREN, section_tipo: DENIED_SECTION },
+								],
+							},
+						},
+					],
+				},
+			},
 		},
-		{ tipo: PARENT, parent: SECTION, model: 'component_relation_parent', order_number: 8 },
+		{
+			tipo: PARENT,
+			parent: SECTION,
+			model: 'component_relation_parent',
+			order_number: 8,
+			// The edit read resolves it (a parent has no implicit config).
+			properties: {
+				source: {
+					request_config: [
+						{
+							sqo: { section_tipo: [{ value: [SECTION], source: 'section' }] },
+							show: { ddo_map: [{ tipo: TEXT, parent: PARENT, section_tipo: SECTION }] },
+						},
+					],
+				},
+			},
+		},
 		{ tipo: INDEX, parent: SECTION, model: 'component_relation_index', order_number: 9 },
+		{ tipo: DENIED_TEXT, parent: DENIED_SECTION, model: 'component_input_text', order_number: 1 },
 	],
 	records: [
 		scopedRecord(IN_SCOPE_ID, IN_PROJECT_ID, HOST_ID),
@@ -194,7 +249,9 @@ const SITUATION = situation({
 		scopedRecord(HOST_ID, IN_PROJECT_ID),
 		// RCX-130/281 probes: row identity is (section_tipo, section_id).
 		pointerRecord(CHILD_OF_OTHER_ID, {
-			[PARENT]: [{ ...relatedLocator(1), section_tipo: DENIED_SECTION, from_component_tipo: PARENT }],
+			[PARENT]: [
+				{ ...relatedLocator(1), section_tipo: DENIED_SECTION, from_component_tipo: PARENT },
+			],
 			zzsrd_index_probe: [
 				{ ...relatedLocator(HOST_ID), type: 'dd96', from_component_tipo: 'zzsrd_index_probe' },
 			],
@@ -203,6 +260,9 @@ const SITUATION = situation({
 			[PARENT]: [{ ...relatedLocator(HOST_ID), from_component_tipo: PARENT }],
 		}),
 		{ section_tipo: DENIED_SECTION, section_id: HOST_ID, columns: {} },
+		childRecord(SECTION, CHILD_IN_ID, IN_PROJECT_ID, TEXT),
+		childRecord(SECTION, CHILD_OUT_ID, OUT_PROJECT_ID, TEXT),
+		childRecord(DENIED_SECTION, CHILD_DENIED_ID, IN_PROJECT_ID, DENIED_TEXT),
 	],
 });
 
@@ -313,6 +373,7 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 					{ id: 4, tipo: EDITABLE, section_tipo: SECTION, value: 2 },
 					{ id: 5, tipo: RELATED, section_tipo: SECTION, value: 1 },
 					{ id: 6, tipo: JSON_COMPONENT, section_tipo: SECTION, value: 1 },
+					{ id: 7, tipo: CHILDREN, section_tipo: SECTION, value: 1 },
 				],
 			},
 		});
@@ -601,6 +662,97 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 		});
 	});
 
+	describe('B. relation_children content (RCX-274)', () => {
+		const childrenRead = async (userId: number) => {
+			const result = await call(userId, {
+				action: 'read',
+				dd_api: 'dd_core_api',
+				prevent_lock: true,
+				options: {},
+				source: {
+					typo: 'source',
+					model: 'component_relation_children',
+					tipo: CHILDREN,
+					section_tipo: SECTION,
+					section_id: HOST_ID,
+					mode: 'edit',
+					lang: 'lg-eng',
+					action: 'get_data',
+				},
+			});
+			expect((result.body as { error?: unknown }).error ?? null).toBeNull();
+			const items = ((result.body as { data?: { data?: Record<string, unknown>[] } }).data?.data ??
+				[]) as Record<string, unknown>[];
+			const own = items.find((item) => item.tipo === CHILDREN) as {
+				entries?: { section_tipo: string; section_id: unknown }[];
+				pagination?: { total: number };
+			};
+			return {
+				entries: (own.entries ?? []).map((e) => `${e.section_tipo}/${Number(e.section_id)}`).sort(),
+				total: own.pagination?.total,
+				text: JSON.stringify(items),
+			};
+		};
+		const ALL_CHILDREN = [
+			`${SECTION}/${CHILD_OF_HOST_ID}`,
+			`${SECTION}/${CHILD_IN_ID}`,
+			`${SECTION}/${CHILD_OUT_ID}`,
+			`${DENIED_SECTION}/${CHILD_DENIED_ID}`,
+		].sort();
+
+		test('every child stays an entry; only the in-scope child expands its content', async () => {
+			const scoped = await childrenRead(USER_ID);
+			expect(scoped.entries).toEqual(ALL_CHILDREN);
+			expect(scoped.total).toBe(ALL_CHILDREN.length);
+			expect(scoped.text).toContain(`ZZSRD_CHILD_${CHILD_IN_ID}`);
+			expect(scoped.text).not.toContain(`ZZSRD_CHILD_${CHILD_OUT_ID}`);
+			expect(scoped.text).not.toContain(`ZZSRD_CHILD_${CHILD_DENIED_ID}`);
+
+			const root = await childrenRead(-1);
+			expect(root.entries).toEqual(ALL_CHILDREN);
+			for (const id of [CHILD_IN_ID, CHILD_OUT_ID, CHILD_DENIED_ID]) {
+				expect(root.text).toContain(`ZZSRD_CHILD_${id}`);
+			}
+		});
+
+		test('the section edit read (the resolver door) withholds the same children', async () => {
+			const sectionRead = async (userId: number) => {
+				const result = await call(userId, {
+					action: 'read',
+					dd_api: 'dd_core_api',
+					prevent_lock: true,
+					options: {},
+					source: {
+						typo: 'source',
+						model: 'section',
+						tipo: SECTION,
+						section_tipo: SECTION,
+						section_id: HOST_ID,
+						mode: 'edit',
+						lang: 'lg-eng',
+						action: 'search',
+					},
+					sqo: {
+						section_tipo: [SECTION],
+						limit: 1,
+						offset: 0,
+						filter_by_locators: [{ section_tipo: SECTION, section_id: HOST_ID }],
+					},
+				});
+				expect((result.body as { error?: unknown }).error ?? null).toBeNull();
+				return JSON.stringify((result.body as { data?: unknown }).data);
+			};
+			const scoped = await sectionRead(USER_ID);
+			expect(scoped).toContain(`ZZSRD_CHILD_${CHILD_IN_ID}`);
+			expect(scoped).not.toContain(`ZZSRD_CHILD_${CHILD_OUT_ID}`);
+			expect(scoped).not.toContain(`ZZSRD_CHILD_${CHILD_DENIED_ID}`);
+			const root = await sectionRead(-1);
+			for (const id of [CHILD_IN_ID, CHILD_OUT_ID, CHILD_DENIED_ID]) {
+				expect(root).toContain(`ZZSRD_CHILD_${id}`);
+			}
+		});
+	});
+
 	describe('B. writes reaching other records: dataframe delete_target (RCX-127)', () => {
 		test('an out-of-project frame target refuses the whole unlink; a dangling one is no refusal', async () => {
 			const refused = await applyDataframeDeletePolicy(
@@ -719,7 +871,11 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 		});
 
 		test("a later UNION branch's shallow leaves read ITS table: '!!' and children over [Users, scratch] (RCX-278)", async () => {
-			const branchRows = async (componentTipo: string, q: string | null, qOperator: string | null) => {
+			const branchRows = async (
+				componentTipo: string,
+				q: string | null,
+				qOperator: string | null,
+			) => {
 				const built = await buildSearchSql(
 					sanitizeClientSqo({
 						section_tipo: ['dd128', SECTION],

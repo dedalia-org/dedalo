@@ -115,6 +115,13 @@ export interface RelationEmitContext {
 	 * (T0-9 D9, relations/models/relation_index.ts). Only the index sets it.
 	 */
 	existenceOnlyTargets?: ReadonlySet<string>;
+	/**
+	 * Target RECORDS (`<section_tipo>/<section_id>`) whose locators are emitted
+	 * as entries but NOT expanded — the computed children the viewer's record
+	 * scope does not admit (RCX-274, relations/models/relation_children.ts):
+	 * the inverse set stays complete, its content is withheld.
+	 */
+	existenceOnlyRecords?: ReadonlySet<string>;
 }
 
 /**

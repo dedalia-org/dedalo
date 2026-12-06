@@ -69,6 +69,8 @@ const EXEMPT: Readonly<Record<string, string>> = {
 		"inspectPosted: the System check / Database screen's PREFLIGHT over ONE store — db_restore.ts inspectTargetDatabase on the posted connection (catalog reads only, T1-P08); it reconciles nothing and has no second store",
 	'src/core/media/provenance_repair.ts':
 		"the PER-RECORD provenance kernel (T1-P04): recovers ONE media item's absent original_file_name / original_normalized_name from the same record's target_filename sibling, called by the two regenerate doors (update_cache, sync_files) under their row lock — a one-record fill of absent keys, no second store and no cross-corpus sweep",
+	'src/core/ontology/tld_repair.ts':
+		"repairOntologyTldRecords (RCX-261): ONE-STORE data repair — a <tld>0 node record's ontology7 rewritten to the value the SECTION derives (requiredOntologyTld), through the save door, operator-run from tool_ontology_parser repair_tlds; the rule is a function of the record's own section, no second store is compared",
 	'scripts/repair_tm_timestamps.ts':
 		'ONE-STORE data repair (matrix_time_machine timestamps rewritten in place under DEC-03), no second store is compared',
 	'scripts/repair_geolocation_studio_default.ts':

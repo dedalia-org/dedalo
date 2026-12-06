@@ -40,12 +40,12 @@ import {
 	getActiveOntologies,
 	updateOntologyInfo,
 } from '../../../src/core/ontology/data_io.ts';
-import { normalizeOntologyTld } from '../../../src/core/ontology/data_io_import.ts';
 import {
 	inspectOntology,
 	type OntologyWriteResult,
 	rebuildOntologies,
 } from '../../../src/core/ontology/ontology_state.ts';
+import { repairOntologyTldRecords } from '../../../src/core/ontology/tld_repair.ts';
 import {
 	type ToolActionContext,
 	type ToolResponse,
@@ -162,14 +162,17 @@ export async function toolOntologyParserInspect(context: ToolActionContext): Pro
  *
  * It is DELIBERATELY NOT folded into rebuild. Rebuild writes the PROJECTION
  * (`dd_ontology`) from the source; this writes the SOURCE. Those are different blast radii and
- * an operator is entitled to choose the second explicitly. It also cannot ride inside
- * rebuild's transaction — normalizeOntologyTld runs through `psql` on its own connection, so
- * it would block on the rows the transaction holds.
+ * an operator is entitled to choose the second explicitly.
  *
- * SCOPE, from normalizeOntologyTld: only rows that ARE nodes (they carry a component besides
- * their own ontology7) and whose declared tld differs from the section's. Contentless shells —
- * the legacy `tldless` population — are untouched by design: stamping a tld on one would
- * materialize a nameless node in the tree. Those stay reported, for a human to fill or delete.
+ * THROUGH THE SAVE DOOR (RCX-261): each record is re-judged under its row lock and rewritten by
+ * saveComponentData (src/core/ontology/tld_repair.ts) — a Time Machine row naming the developer,
+ * the modified stamp, the obligations, the tld's projection lock — never a raw section-wide
+ * psql UPDATE.
+ *
+ * SCOPE: only rows that ARE nodes (they carry a component besides their own ontology7) and
+ * whose declared tld differs from the section's. Contentless shells — the legacy `tldless`
+ * population — are untouched by design: stamping a tld on one would materialize a nameless
+ * node in the tree. Those stay reported, for a human to fill or delete.
  */
 export async function toolOntologyParserRepairTlds(
 	context: ToolActionContext,
@@ -181,8 +184,11 @@ export async function toolOntologyParserRepairTlds(
 	let repaired = 0;
 	for (const tld of tlds) {
 		const sectionTipo = `${tld}0`;
-		const rewritten = await normalizeOntologyTld(sectionTipo);
-		if (rewritten === null) {
+		let rewritten: number;
+		try {
+			rewritten = await repairOntologyTldRecords(sectionTipo, context.principal);
+		} catch (error) {
+			console.error(`[tool_ontology_parser] repair_tlds ${tld} failed:`, error);
 			errors.push(`${tld}: ontology7 repair failed`);
 			ar_msg.push(`${tld}: repair FAILED`);
 			continue;

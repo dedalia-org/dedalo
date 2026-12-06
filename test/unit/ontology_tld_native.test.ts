@@ -29,11 +29,12 @@
 // the ungoverned data sections.
 
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
-import { sql } from '../../src/core/db/postgres.ts';
+import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import { normalizeOntologyTld } from '../../src/core/ontology/data_io_import.ts';
 import { inspectOntology, rebuildOntology } from '../../src/core/ontology/ontology_state.ts';
 import { requiredOntologyTld } from '../../src/core/ontology/tld.ts';
+import { repairOntologyTldRecords } from '../../src/core/ontology/tld_repair.ts';
 import { buildStructureContext } from '../../src/core/resolve/structure_context.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import {
@@ -86,6 +87,10 @@ async function sweep(): Promise<void> {
 		`${OTHER_TLD}0`,
 	]);
 	await sql.unsafe('DELETE FROM matrix_counter WHERE tipo IN ($1, $2)', [SECTION, `${OTHER_TLD}0`]);
+	await sql.unsafe('DELETE FROM matrix_time_machine WHERE section_tipo IN ($1, $2)', [
+		SECTION,
+		`${OTHER_TLD}0`,
+	]);
 	for (const tld of [TLD, OTHER_TLD]) {
 		await sql.unsafe(
 			`DELETE FROM matrix_ontology_main WHERE section_tipo = 'ontology35' AND string @> $1::text::jsonb`,
@@ -406,6 +411,85 @@ describe('layer 4 — normalizeOntologyTld after a COPY import', () => {
 	test('is a no-op on a section ONT-TLD does not govern', async () => {
 		expect(await normalizeOntologyTld('localontology0')).toBe(0);
 		expect(await normalizeOntologyTld('matrix')).toBe(0); // whole-table manifest entry
+	});
+});
+
+// ---------------------------------------------------------------------------
+// 5b. repair_tlds — through the SAVE DOOR (RCX-261)
+// ---------------------------------------------------------------------------
+
+describe('repair_tlds — each misfiled node through the save door (RCX-261)', () => {
+	const DEVELOPER = { userId: USER_ID, isGlobalAdmin: true, isDeveloper: true };
+	beforeEach(async () => {
+		await sql.unsafe(
+			`INSERT INTO dd_ontology (tipo, tld, model, is_main, term, relations)
+			 VALUES ($1, $2, 'section', true, $3::text::jsonb, $4::text::jsonb)
+			 ON CONFLICT (tipo) DO NOTHING`,
+			[SECTION, TLD, JSON.stringify({ 'lg-eng': TLD }), JSON.stringify([{ tipo: 'ontology1' }])],
+		);
+		await clearOntologyDerivedCaches();
+	});
+
+	const tmRows = async (sectionId: number) =>
+		(await sql.unsafe(
+			`SELECT user_id, data FROM matrix_time_machine
+			 WHERE section_tipo = $1 AND section_id = $2 AND tipo = $3 ORDER BY id`,
+			[SECTION, sectionId, TLD_COMPONENT],
+		)) as { user_id: number | string; data: unknown }[];
+
+	test('rewrites a misfiled node with a Time Machine row naming the developer; idempotent', async () => {
+		await seedRaw(1, {
+			ontology7: [storedTldItem(OTHER_TLD)],
+			ontology5: [{ id: 1, lang: 'lg-eng', value: 'Misfiled node' }],
+		});
+		await seedRaw(2, null); // a contentless shell: left for a human
+
+		expect(await repairOntologyTldRecords(SECTION, DEVELOPER)).toBe(1);
+		expect(await readString(1)).toMatchObject({ ontology7: [{ lang: 'lg-nolan', value: TLD }] });
+		const history = await tmRows(1);
+		expect(history.length).toBeGreaterThan(0);
+		expect(Number(history.at(-1)?.user_id)).toBe(USER_ID);
+		expect(JSON.stringify(history.at(-1)?.data)).toContain(`"value":"${TLD}"`);
+		expect(await readString(2)).toBeNull();
+		expect(await repairOntologyTldRecords(SECTION, DEVELOPER)).toBe(0);
+	});
+
+	test('re-judged under the row lock: a node emptied to a shell meanwhile is left alone', async () => {
+		await seedRaw(1, {
+			ontology7: [storedTldItem(OTHER_TLD)],
+			ontology5: [{ id: 1, lang: 'lg-eng', value: 'Emptied meanwhile' }],
+		});
+		let release: () => void = () => undefined;
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let locked: () => void = () => undefined;
+		const lockTaken = new Promise<void>((resolve) => {
+			locked = resolve;
+		});
+		// A concurrent writer holds the row and empties it to a contentless shell
+		// before COMMIT: stamping a tld on it now would materialize a nameless node.
+		const writer = withTransaction(async () => {
+			await sql.unsafe(
+				'SELECT 1 FROM matrix_ontology WHERE section_tipo = $1 AND section_id = 1 FOR NO KEY UPDATE',
+				[SECTION],
+			);
+			locked();
+			await held;
+			await sql.unsafe(
+				`UPDATE matrix_ontology SET "string" = jsonb_build_object('ontology7', "string"->'ontology7')
+				 WHERE section_tipo = $1 AND section_id = 1`,
+				[SECTION],
+			);
+		});
+		await lockTaken;
+		const repair = repairOntologyTldRecords(SECTION, DEVELOPER);
+		await Bun.sleep(200);
+		release();
+		await writer;
+		expect(await repair).toBe(0);
+		expect(await readString(1)).toEqual({ ontology7: [storedTldItem(OTHER_TLD)] });
+		expect(await tmRows(1)).toHaveLength(0);
 	});
 });
 

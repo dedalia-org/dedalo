@@ -18,9 +18,12 @@
  * (search mode reads STORED data — parent::get_data — matching set_data).
  */
 
-import { getChildren } from '../children.ts';
+import { type ChildLocator, getChildren } from '../children.ts';
+import type { ElementNode, ElementNodeRegistry } from '../element_registry.ts';
 import type { RelationEmitContext, RelationModelResolver } from '../registry.ts';
+import { existenceRecordKey } from '../relation_core.ts';
 import { portalResolver } from './portal.ts';
+import { emittedIndexNode, withholdUnreadableSections } from './relation_index.ts';
 
 export const relationChildrenResolver: RelationModelResolver = {
 	model: 'component_relation_children',
@@ -67,6 +70,62 @@ export const relationChildrenResolver: RelationModelResolver = {
 		const syntheticRecord = cloneRecord(context.record);
 		injectComponentData(syntheticRecord, context.ddo.tipo, 'component_relation_children', computed);
 
-		await portalResolver.emitDdoItems({ ...context, record: syntheticRecord });
+		await portalResolver.emitDdoItems({
+			...context,
+			record: syntheticRecord,
+			...(await withheldChildren(computed, context.emission.nodes, () =>
+				emittedIndexNode(context),
+			)),
+		});
 	},
 };
+
+/** What a withheld children set adds to the portal expansion's options. */
+export interface ChildrenWithholding {
+	existenceOnlyTargets?: ReadonlySet<string>;
+	existenceOnlyRecords?: ReadonlySet<string>;
+}
+
+/**
+ * THE CHILDREN'S CONTENT BOUNDARY (RCX-274) — the relation_index D9 rule on
+ * the third inverse engine, at BOTH doors that expand computed children (this
+ * resolver in a section read, section/read.ts readComponentData in a direct
+ * get_data): every computed child stays an entry (inverse relations are always
+ * complete: locators + total), but a child the viewer's record scope does not
+ * admit (security/record_scope.ts scopeRecords: section grant + projects +
+ * record ACL) expands no child cell, and an unreadable child SECTION ships
+ * existence only in the node's sqo. Global admins and internal reads (no
+ * principal) are unscoped.
+ */
+export async function withheldChildren(
+	computed: readonly ChildLocator[],
+	nodes: ElementNodeRegistry,
+	node: () => Promise<ElementNode>,
+): Promise<ChildrenWithholding> {
+	const { currentPrincipal } = await import('../../security/request_context.ts');
+	const principal = currentPrincipal();
+	if (principal === undefined || principal.isGlobalAdmin) return {};
+	// CONVENTIONS §2 rationale 1 (cycle): record_scope reaches the search
+	// assembler, which reaches this relation family.
+	const { scopeRecords } = await import('../../security/record_scope.ts');
+	const admitted = new Set(
+		(await scopeRecords(principal, computed)).map((hit) =>
+			existenceRecordKey(hit.section_tipo, hit.section_id),
+		),
+	);
+	const withheld = new Set(
+		computed
+			.map((child) => existenceRecordKey(child.section_tipo, child.section_id))
+			.filter((key) => !admitted.has(key)),
+	);
+	if (withheld.size === 0) return {};
+	const unreadable = await withholdUnreadableSections(
+		nodes,
+		node,
+		computed.map((child) => child.section_tipo),
+	);
+	return {
+		existenceOnlyRecords: withheld,
+		...(unreadable.size > 0 ? { existenceOnlyTargets: unreadable } : {}),
+	};
+}

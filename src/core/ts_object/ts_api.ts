@@ -1051,13 +1051,19 @@ export async function saveOrder(rqo: Rqo, principal: Principal): Promise<TsApiOu
 		result = await withTreeTransaction(async () => {
 			await acquireNodeLock(parentSectionTipo, parentSectionId);
 			await assertCompleteSiblingList(arLocators, parentSectionTipo, parentSectionId, sectionTipo);
-			return sortChildren(
+			const sorted = await sortChildren(
 				sectionTipo,
 				arLocators,
 				parentSectionTipo,
 				parentSectionId,
 				principal.userId,
 			);
+			// RCX-262: the dd_ontology order mirror rides THIS transaction (under the
+			// mirrored tlds' projection lock, developer-only — ontology_write.ts).
+			if (sorted !== false) {
+				await mirrorOrderToDdOntology(sorted, parentSectionTipo, parentSectionId, principal);
+			}
+			return sorted;
 		});
 	} catch (error) {
 		refuseRolledBack(error, 'save_order', {
@@ -1080,10 +1086,19 @@ export async function saveOrder(rqo: Rqo, principal: Principal): Promise<TsApiOu
 	}
 
 	invalidateNode(parentSectionTipo, parentSectionId);
-	// mirror the new order into dd_ontology.order_number (Track B ontology_write).
+	return { data: result };
+}
+
+/** The new order into dd_ontology.order_number (ontology_write.ts syncOrderToDdOntology — inside the caller's transaction). */
+async function mirrorOrderToDdOntology(
+	sorted: Exclude<Awaited<ReturnType<typeof sortChildren>>, false>,
+	parentSectionTipo: string,
+	parentSectionId: number,
+	principal: Principal,
+): Promise<void> {
 	const { syncOrderToDdOntology } = await import('../ontology/ontology_write.ts');
 	await syncOrderToDdOntology(
-		result.map((change) => ({
+		sorted.map((change) => ({
 			value: change.value,
 			locator: {
 				section_tipo: change.locator.section_tipo,
@@ -1092,7 +1107,6 @@ export async function saveOrder(rqo: Rqo, principal: Principal): Promise<TsApiOu
 		})),
 		parentSectionTipo,
 		parentSectionId,
+		principal,
 	);
-
-	return { data: result };
 }

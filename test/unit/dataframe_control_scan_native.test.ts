@@ -12,9 +12,20 @@
  * called against `matrix_test`.
  *
  * The clone deliberately carries no triggers (CREATE TABLE … LIKE never copies
- * them), so nothing here touches `matrix_relation_index` / `matrix_string_search`
- * either — and the scan's own writes go through updateMatrixKeysData, which
- * emits no Time Machine row.
+ * them), so nothing here touches `matrix_relation_index` / `matrix_string_search`.
+ *
+ * THE ORPHAN LAW (RCX-276): an unpaired frame is an ORPHAN only when the
+ * main's HISTORY knew its item (the Time Machine's isStaleItemFrame); a key the
+ * history never held is FRAME-FIRST and kept. So the orphan cases seed the
+ * main's history (`knewItems`: one lg-nolan Time Machine row per scratch row,
+ * swept after each case — afterAll proves zero TM rows remain).
+ *
+ * THE FIX is authored, judged under the row lock and written through the
+ * record-write chokepoint with the main's frame-lane history row — that needs
+ * a real section/main/slot ontology, so its contract (strip set, emptied slot,
+ * TM row, stamp, re-judge) is gated on test6813 in
+ * dataframe_orphan_fix_native.test.ts. Here only the scan's CATCH is: a row
+ * whose fix fails is reported and leaves the data untouched.
  *
  * NOT COVERED, and why (no seam exists):
  *  - `status: 'exempt'` and `status: 'budget_exhausted'`. Both are reachable
@@ -35,6 +46,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test
 import { dataframeControlScan } from '../../src/core/area_maintenance/widgets/dataframe_control.ts';
 import { MATRIX_TABLE_ALLOWLIST } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 
 /** Private scratch clone — the ONLY table this file writes to. */
 const TABLE = 'matrix_ts_test_dfscan';
@@ -92,6 +104,32 @@ function plainLocator(id: number): Record<string, unknown> {
 	return { id, type: 'dd151', section_id: '5', section_tipo: 'test2' };
 }
 
+/**
+ * The main's HISTORY knew items `ids` (one lg-nolan TM row for the scratch
+ * row `sectionId` — or, with `through`, for every row 900001…900000+through).
+ * Without it an unpaired frame is frame-first, never an orphan.
+ */
+async function knewItems(
+	sectionId: number,
+	ids: readonly number[],
+	mainTipo = MAIN,
+	through = 0,
+): Promise<void> {
+	await assertTestDatabase('dataframe_control_scan_native history');
+	const items = ids.map((id) => ({
+		id,
+		type: 'dd151',
+		section_id: String(id),
+		section_tipo: 'test2',
+	}));
+	await sql.unsafe(
+		`INSERT INTO matrix_time_machine (section_id, section_tipo, tipo, lang, timestamp, user_id, data)
+		 SELECT sid, $2, $3, 'lg-nolan', '2026-07-01 10:00:00', -1, $4::text::jsonb
+		   FROM generate_series($1::int, GREATEST($1::int, 900000 + $5::int)) AS sid`,
+		[sectionId, SECTION_TIPO, mainTipo, JSON.stringify(items), through],
+	);
+}
+
 async function readRelation(sectionId: number): Promise<Record<string, unknown> | null> {
 	const rows = (await sql.unsafe(
 		`SELECT relation FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
@@ -124,7 +162,7 @@ async function scan(
 	fix: boolean,
 	tables: string[] | null,
 ): Promise<{ result: ScanResult; msg: string }> {
-	const response = await dataframeControlScan(fix, tables);
+	const response = await dataframeControlScan(fix, tables, undefined, fix ? -1 : null);
 	return { result: response.data as ScanResult, msg: String(response.msg) };
 }
 
@@ -137,6 +175,7 @@ beforeAll(async () => {
 
 afterEach(async () => {
 	await sql.unsafe(`DELETE FROM "${TABLE}"`, []);
+	await sql.unsafe(`DELETE FROM matrix_time_machine WHERE section_tipo = $1`, [SECTION_TIPO]);
 });
 
 afterAll(async () => {
@@ -166,6 +205,7 @@ afterAll(async () => {
 describe('dataframeControlScan — read-only detection', () => {
 	test('an unpaired frame is reported as an orphan with the operator-actionable context', async () => {
 		await seedRow(1, 900001, { relation: { [SLOT]: [frame()] } });
+		await knewItems(900001, [99]);
 
 		const { result, msg } = await scan(false, [TABLE]);
 
@@ -208,6 +248,21 @@ describe('dataframeControlScan — read-only detection', () => {
 		expect(msg).toBe('OK. Integrity scan done. Orphans found: 1');
 	});
 
+	test("an unpaired frame the main's history never knew is FRAME-FIRST: counted, never an orphan", async () => {
+		await seedRow(1, 900001, { relation: { [SLOT]: [frame()] } });
+		await knewItems(900001, [1]); // history exists, but never held item 99
+
+		const { result, msg } = await scan(false, [TABLE]);
+
+		expect({
+			checked: result.frames_checked,
+			orphans: result.orphans,
+			frame_first: (result as ScanResult & { frame_first: number }).frame_first,
+		}).toEqual({ checked: 1, orphans: 0, frame_first: 1 });
+		expect(result.orphan_items).toEqual([]);
+		expect(msg).toContain('Orphans found: 0');
+	});
+
 	test('a frame whose main item carries the same id is paired', async () => {
 		await seedRow(1, 900001, {
 			relation: {
@@ -236,6 +291,7 @@ describe('dataframeControlScan — read-only detection', () => {
 		await seedRow(2, 900002, {
 			relation: { [SLOT]: [frame()], [MAIN]: [{ ...plainLocator(99), section_id_key: 5 }] },
 		});
+		await knewItems(900001, [99], MAIN, 2);
 
 		const { result } = await scan(false, [TABLE]);
 
@@ -318,6 +374,7 @@ describe('dataframeControlScan — read-only detection', () => {
 			},
 			string: { test52: [{ id: 1, value: 'other item' }] },
 		});
+		await knewItems(900002, [1, 8], 'test52');
 
 		const { result } = await scan(false, [TABLE]);
 
@@ -373,6 +430,10 @@ describe('dataframeControlScan — read-only detection', () => {
 	test('orphan DETAILS are capped at 500 while the COUNT is not', async () => {
 		const frames = Array.from({ length: 501 }, (_unused, index) => frame({ id_key: 1000 + index }));
 		await seedRow(1, 900001, { relation: { [SLOT]: frames } });
+		await knewItems(
+			900001,
+			Array.from({ length: 501 }, (_unused, index) => 1000 + index),
+		);
 
 		const { result } = await scan(false, [TABLE]);
 
@@ -393,6 +454,7 @@ describe('dataframeControlScan — read-only detection', () => {
 			   FROM generate_series(1, 501) AS gs`,
 			[SECTION_TIPO, SLOT, JSON.stringify(frame())],
 		);
+		await knewItems(900001, [99], MAIN, 501);
 
 		const { result } = await scan(false, [TABLE]);
 
@@ -451,6 +513,7 @@ describe('dataframeControlScan — table scoping and coverage', () => {
 
 	test('a failing batch truncates ONE table and never aborts the scan', async () => {
 		await seedRow(1, 900001, { relation: { [SLOT]: [frame()] } });
+		await knewItems(900001, [99]);
 
 		const { result, msg } = await scan(false, [BAD_VIEW, TABLE]);
 
@@ -501,12 +564,13 @@ describe('dataframeControlScan — table scoping and coverage', () => {
 
 describe('dataframeControlScan — fix mode', () => {
 	test('a failing fix is reported per row and leaves the data untouched', async () => {
-		// The scratch clone is not in MATRIX_TABLE_ALLOWLIST, so the write half
-		// (updateMatrixKeysData) refuses it. That is the identifier gate doing
+		// The scratch clone is not in MATRIX_TABLE_ALLOWLIST, so the fix's locking
+		// read refuses it (assertMatrixTable). That is the identifier gate doing
 		// its job; what is under test here is the scan's CATCH: one row's failed
 		// fix must be reported and must not abort the walk or lose the count.
 		const before = { [SLOT]: [frame(), plainLocator(3)] };
 		await seedRow(1, 900001, { relation: before });
+		await knewItems(900001, [99]);
 
 		const { result } = await scan(true, [TABLE]);
 
@@ -517,55 +581,5 @@ describe('dataframeControlScan — fix mode', () => {
 		expect(result.errors).toHaveLength(1);
 		expect(result.errors[0] ?? '').toContain(`${TABLE} ${SECTION_TIPO}_900001 | fix failed:`);
 		expect(await readRelation(900001)).toEqual(before);
-	});
-
-	test('fix strips ONLY the orphan entries, per component key', async () => {
-		const orphan = frame(); // id_key 99, no main item 99
-		const paired = frame({ id_key: 1 });
-		const sibling = plainLocator(7);
-		await seedRow(1, 900001, {
-			relation: {
-				[SLOT]: [paired, orphan, sibling],
-				test998: [frame({ id_key: 42 })], // every entry of this key is an orphan
-				[MAIN]: [plainLocator(1)],
-			},
-		});
-
-		// The scratch clone must be allowlisted for the duration of the write,
-		// or the fix path cannot execute at all. Restored in the finally, and
-		// re-asserted in afterAll.
-		const allowlist = MATRIX_TABLE_ALLOWLIST as string[];
-		allowlist.push(TABLE);
-		let result: ScanResult;
-		let msg: string;
-		try {
-			({ result, msg } = await scan(true, [TABLE]));
-		} finally {
-			allowlist.splice(allowlist.indexOf(TABLE), 1);
-		}
-
-		expect({ orphans: result.orphans, fixed: result.orphans_fixed, errors: result.errors }).toEqual(
-			{
-				orphans: 2,
-				fixed: 2,
-				errors: [],
-			},
-		);
-		expect(msg).toBe('OK. Integrity scan done. Orphans removed: 2');
-
-		const after = await readRelation(900001);
-		expect(after).toEqual({
-			// order preserved, survivors byte-identical
-			[SLOT]: [paired, sibling],
-			// a key that loses every entry is REMOVED, not left as []
-			[MAIN]: [plainLocator(1)],
-		});
-
-		// Idempotent: the same scan now finds nothing to do.
-		const second = await scan(false, [TABLE]);
-		expect({ orphans: second.result.orphans, checked: second.result.frames_checked }).toEqual({
-			orphans: 0,
-			checked: 1,
-		});
 	});
 });

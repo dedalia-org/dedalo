@@ -30,8 +30,7 @@ import {
 	dataframeEntryMatches,
 	normalizeDataframeEntry,
 } from '../concepts/subdatum.ts';
-import { readExistingSectionIds } from '../db/matrix.ts';
-import { type MatrixKeyWrite, updateMatrixKeysData } from '../db/matrix_write.ts';
+import { assertMatrixTable, readExistingSectionIds } from '../db/matrix.ts';
 import { isInTransaction, registerCommitAction, sql, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getMatrixTableFromTipo, getNode } from '../ontology/resolver.ts';
@@ -133,67 +132,217 @@ export function mergeCallerEntries(
 }
 
 /**
- * ORPHAN-FIX WRITE (S2-06) — the safe persistence half of the dataframe
+ * The data columns a pairing scan reads a main's items from, in order (the
+ * dataframe_control scan and the orphan fix share them).
+ */
+export const DATAFRAME_DATA_COLUMNS: readonly string[] = [
+	'relation',
+	'string',
+	'date',
+	'iri',
+	'geo',
+	'number',
+	'media',
+	'misc',
+	'data',
+];
+
+/** The items a row holds under `mainTipo`: the first of `columns` carrying an array at that key, else null. */
+export function mainItemsOf(
+	row: Readonly<Record<string, unknown>>,
+	mainTipo: string,
+	columns: readonly string[] = DATAFRAME_DATA_COLUMNS,
+): unknown[] | null {
+	for (const column of columns) {
+		const data = row[column];
+		if (data === null || typeof data !== 'object' || Array.isArray(data)) continue;
+		const items = (data as Record<string, unknown>)[mainTipo];
+		if (Array.isArray(items)) return items;
+	}
+	return null;
+}
+
+/** A main item a frame can pair with: an object with an `id`, not itself a frame (no id_key / section_id_key). */
+function isPairableItem(item: unknown): item is { id: unknown } {
+	if (item === null || typeof item !== 'object') return false;
+	const record = item as Record<string, unknown>;
+	return (
+		record.id !== undefined && record.id_key === undefined && record.section_id_key === undefined
+	);
+}
+
+/** The pairing keys the main's live items hold (`String(Number(id))`). */
+export function pairableItemIds(items: readonly unknown[] | null): Set<string> {
+	const ids = new Set<string>();
+	for (const item of items ?? []) {
+		// A non-numeric id pairs nothing (as the scan's Number() compare never did).
+		if (isPairableItem(item) && Number.isFinite(Number(item.id))) ids.add(String(Number(item.id)));
+	}
+	return ids;
+}
+
+/** A frame's pairing key, in the same form ({@link pairableItemIds}). */
+export function frameKeyOf(frame: { id_key?: unknown; section_id_key?: unknown }): string {
+	return String(Number(frame.id_key ?? frame.section_id_key));
+}
+
+/**
+ * Every item id the main's HISTORY ever held, in any language (the Time
+ * Machine's own input to its pairing law — time_machine.ts readOtherLangItemIds,
+ * every row read as one lane).
+ */
+export async function historyKnownItemIds(
+	target: { sectionTipo: string; sectionId: number },
+	mainTipo: string,
+): Promise<Set<string>> {
+	const { readOtherLangItemIds } = await import('../db/time_machine.ts');
+	const ids = await readOtherLangItemIds(
+		{ sectionTipo: target.sectionTipo, sectionId: target.sectionId, componentTipo: mainTipo },
+		[],
+		null,
+		true,
+	);
+	return new Set([...ids].map((id) => String(Number(id))));
+}
+
+/**
+ * THE ORPHAN LAW (RCX-276) — ONE definition for the integrity scan, the fix and
+ * the Time Machine (relations/dataframe_slots.ts isStaleItemFrame): a frame is
+ * an ORPHAN when its key names an item the main's history knew (`known`) that
+ * the live main no longer holds (`held`) — that item was deleted. A key the
+ * history never knew is a frame saved BEFORE its item (frame-first — the save
+ * order is the curator's): legitimate, restorable, never removed.
+ */
+export async function isOrphanFrame(
+	frame: { id_key?: unknown; section_id_key?: unknown },
+	known: ReadonlySet<string>,
+	held: ReadonlySet<string>,
+): Promise<boolean> {
+	const { isStaleItemFrame } = await import('./dataframe_slots.ts');
+	return isStaleItemFrame({ id_key: frameKeyOf(frame) }, known, held);
+}
+
+/**
+ * ORPHAN-FIX WRITE (S2-06, RCX-276) — the persistence half of the dataframe
  * integrity fix-mode (the dataframe_control maintenance widget's run_fix).
  *
- * The widget's scan identifies orphan frame entries (pairing locators whose
- * main item id no longer exists) from a TABLE SCAN snapshot that can be
- * seconds-to-minutes stale on large tables. Persisting the fix as a
- * full-column `relation` overwrite from that snapshot silently reverts ANY
- * component save (TS or the coexisting PHP server) that landed on the record
- * since the scan. This helper instead:
+ * The widget's scan identifies orphan frames from a TABLE SCAN snapshot that
+ * can be minutes stale. Inside ONE transaction this helper:
  *
- *  1. re-reads the row's live `relation` column FOR UPDATE inside a
- *     transaction (the lock holds to COMMIT — S1-02 machinery);
- *  2. drops ONLY the entries byte-identical (JSON signature) to the scanned
- *     orphans — an entry edited since the scan no longer matches and is left
- *     alone (the next scan re-evaluates it);
- *  3. writes per-KEY via updateMatrixKeysData/json_codec (spec §2.2: sibling
- *     component keys in the column are never touched), emptied keys removed.
+ *  1. locks the row (`FOR NO KEY UPDATE`) and reads it live;
+ *  2. RE-JUDGES every scanned orphan under the lock: it must still be stored
+ *     byte-identical (an entry edited since the scan is left alone) AND still
+ *     be an orphan by THE ORPHAN LAW against the LIVE main and its history
+ *     ({@link isOrphanFrame}) — a main item restored since the scan pairs its
+ *     frame again, and a frame-first frame is never one;
+ *  3. strips per slot KEY through the record-write chokepoint's REMOVAL-LAW
+ *     entry (persistRelationRemovalKeys — stamps, relation_search, the
+ *     post-write obligations, `actor` as the author), and
+ *  4. records the main's lg-nolan frame-lane history row for each stripped
+ *     slot (dataframe_slots.ts recordKeyChangeRows), like every other door that
+ *     changes a frame.
  *
- * Returns the number of entries actually removed (0 when the row changed or
- * vanished since the scan).
+ * Returns the number of entries actually removed (0 when nothing still
+ * qualifies or the row vanished).
  */
 export async function fixDataframeOrphanEntries(
 	table: string,
 	sectionTipo: string,
 	sectionId: number,
 	orphans: readonly Record<string, unknown>[],
+	actor: number,
 ): Promise<number> {
 	if (orphans.length === 0) return 0;
-	const orphanSignatures = new Set(orphans.map((entry) => JSON.stringify(entry)));
+	const signatures = new Set(orphans.map((entry) => JSON.stringify(entry)));
 	return withTransaction(async () => {
-		const rows = (await sql.unsafe(
-			`SELECT relation FROM "${table}" WHERE section_tipo = $1 AND section_id = $2 FOR NO KEY UPDATE`,
-			[sectionTipo, sectionId],
-		)) as { relation: Record<string, unknown> | null }[];
-		const relation = rows[0]?.relation;
-		if (relation === null || relation === undefined || typeof relation !== 'object') return 0;
-
+		const target = { table, sectionTipo, sectionId };
+		const row = await lockedRowColumns(target);
+		if (row === null) return 0;
+		const judge = orphanJudge(target, row, signatures);
 		let removed = 0;
-		const writes: MatrixKeyWrite[] = [];
-		for (const [componentTipo, entries] of Object.entries(relation)) {
-			if (!Array.isArray(entries)) continue;
-			const kept = entries.filter((entry) => {
-				const isOrphan =
-					entry !== null &&
-					typeof entry === 'object' &&
-					orphanSignatures.has(JSON.stringify(entry));
-				if (isOrphan) removed++;
-				return !isOrphan;
-			});
-			if (kept.length === entries.length) continue; // key untouched
-			writes.push({
-				column: 'relation',
-				key: componentTipo,
-				value: kept.length > 0 ? kept : null, // null ⇒ delete_key (PHP end state)
-			});
-		}
-		if (writes.length > 0) {
-			await updateMatrixKeysData(table, sectionTipo, sectionId, writes);
+		for (const [slotTipo, entries] of Object.entries(relationBagOf(row))) {
+			removed += await stripSlotOrphans(target, slotTipo, entries, judge, actor);
 		}
 		return removed;
 	});
+}
+
+/**
+ * The row's data columns read BY the locking statement itself (null = no row:
+ * nothing to fix) — the re-judge sees exactly the row it holds, never a read
+ * taken before (or beside) the lock. Column names are the fixed constant above.
+ */
+async function lockedRowColumns(target: {
+	table: string;
+	sectionTipo: string;
+	sectionId: number;
+}): Promise<Record<string, unknown> | null> {
+	assertMatrixTable(target.table);
+	const columns = DATAFRAME_DATA_COLUMNS.map((column) => `"${column}"`).join(', ');
+	const rows = (await sql.unsafe(
+		`SELECT ${columns} FROM "${target.table}" WHERE section_tipo = $1 AND section_id = $2 FOR NO KEY UPDATE`,
+		[target.sectionTipo, target.sectionId],
+	)) as Record<string, unknown>[];
+	return rows[0] ?? null;
+}
+
+/** The row's relation bag (an object), else empty. */
+function relationBagOf(row: Readonly<Record<string, unknown>>): Record<string, unknown> {
+	const relation = row.relation;
+	return relation !== null && typeof relation === 'object' && !Array.isArray(relation)
+		? (relation as Record<string, unknown>)
+		: {};
+}
+
+/** The under-lock verdict on one stored entry: scanned (byte-identical) AND still an orphan. */
+function orphanJudge(
+	target: { sectionTipo: string; sectionId: number },
+	row: Readonly<Record<string, unknown>>,
+	signatures: ReadonlySet<string>,
+): (entry: unknown) => Promise<boolean> {
+	const known = new Map<string, Set<string>>();
+	return async (entry) => {
+		if (!signatures.has(JSON.stringify(entry))) return false;
+		const frame = entry as { main_component_tipo?: unknown; id_key?: unknown };
+		const mainTipo = String(frame.main_component_tipo);
+		const knownIds = known.get(mainTipo) ?? (await historyKnownItemIds(target, mainTipo));
+		known.set(mainTipo, knownIds);
+		return isOrphanFrame(frame, knownIds, pairableItemIds(mainItemsOf(row, mainTipo)));
+	};
+}
+
+/** Strip one slot key's judged orphans through the chokepoint + the main's frame-lane history row. */
+async function stripSlotOrphans(
+	target: { table: string; sectionTipo: string; sectionId: number },
+	slotTipo: string,
+	entries: unknown,
+	judge: (entry: unknown) => Promise<boolean>,
+	actor: number,
+): Promise<number> {
+	if (!Array.isArray(entries)) return 0;
+	const kept: unknown[] = [];
+	for (const entry of entries) {
+		if (!(await judge(entry))) kept.push(entry);
+	}
+	const removed = entries.length - kept.length;
+	if (removed === 0) return 0;
+	// CONVENTIONS §2 rationale 1 (cycle): the chokepoint and the history layer
+	// reach the relation family this module sits in.
+	const { persistRelationRemovalKeys } = await import('../section_record/index.ts');
+	const { historyStamp, recordKeyChangeRows } = await import('./dataframe_slots.ts');
+	await persistRelationRemovalKeys(
+		target,
+		[{ column: 'relation', key: slotTipo, value: kept.length > 0 ? kept : null }],
+		{ userId: actor },
+		{ actor },
+	);
+	await recordKeyChangeRows(
+		target,
+		slotTipo,
+		{ before: entries, after: kept, requestLang: 'lg-nolan' },
+		historyStamp(actor, null),
+	);
+	return removed;
 }
 
 // ---------------------------------------------------------------------------
@@ -456,7 +605,8 @@ async function assertFrameTargetsInRecordScope(
 	// search assembler, which reaches the relation family this module sits in.
 	const { scopeRecords } = await import('../security/record_scope.ts');
 	const table = await getMatrixTableFromTipo(sectionTipo);
-	const existing = table === null ? [] : [...(await readExistingSectionIds(table, sectionTipo, ids))];
+	const existing =
+		table === null ? [] : [...(await readExistingSectionIds(table, sectionTipo, ids))];
 	const reachable = new Set(await scopeRecords(principal, sectionTipo, existing));
 	const outside = existing.find((id) => !reachable.has(id));
 	if (outside === undefined) return;

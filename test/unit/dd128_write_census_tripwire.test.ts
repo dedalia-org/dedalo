@@ -226,6 +226,11 @@ const CENSUS: Record<string, CensusRow> = {
 		reason:
 			'the thesaurus tree mutators (persistTreeKeys, CLOSURE_PLAN Step 5): every key they write is HARD-BOUND to a section’s component_relation_parent (getParentTipo), its section_map order number, or add_child’s section_map thesaurus defaults — the users section declares no parent component (relation_children_write_through_native asserts getParentTipo(dd128) is null), so no dd128 component is reachable. Their one caller, ts_object/ts_api.ts, gates at the section level (its own row).',
 	},
+	'src/core/ontology/tld_repair.ts': {
+		verdict: 'not-dd128',
+		reason:
+			'the ontology7 repair of tool_ontology_parser repair_tlds (RCX-261): every write is HARD-BOUND to matrix_ontology `<tld>0` node records (the census SQL names the section) and to ontology7 (ONTOLOGY_TLD, a module constant), saved through saveComponentData by the developer principal the tool door already required — no dd128 component is reachable.',
+	},
 	'src/core/tools/import_iri_label.ts': {
 		verdict: 'not-dd128',
 		reason:

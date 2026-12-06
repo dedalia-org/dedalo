@@ -163,6 +163,7 @@ const U = {
 	removePortalLocatorUnderGrant: `${RELATIONS_SAVE}#removePortalLocatorUnderGrant`,
 	removeAllInverseReferences: `${DELETE_RECORD}#removeAllInverseReferences`,
 	deleteSectionData: `${DELETE_RECORD}#deleteSectionData`,
+	stripSlotOrphans: 'src/core/relations/dataframe.ts#stripSlotOrphans',
 	writeItems: `${FILES_INFO_PERSIST}#writeItems`,
 	transformStoredMediaItems: `${FILES_INFO_PERSIST}#transformStoredMediaItems`,
 } as const;
@@ -197,8 +198,6 @@ const RAW_CALLER_EXEMPT: Record<string, string> = {
 		'the record INSERT door that bypasses the chokepoint by design (a fresh row carries its birth columns at once); it declares the obligations for itself through afterRecordWrite and appends the NEW activity row (chokepoint).',
 	'src/core/retention/prune.ts#registerRetentionCatalog':
 		"the RETENTION prune of matrix_activity (audit 2026-08-26 P2-9): it DELETES aged audit rows through the matrix_write door and writes no record value — there is nothing to stamp, no component history to append and no index to refresh, and the rows it removes are audit events, not records (the record tables are refused by that door's own allowlist).",
-	'src/core/relations/dataframe.ts#fixDataframeOrphanEntries':
-		'maintenance FIX mode: per-key strip of orphaned frame entries with no TM and no stamp (S2-06).',
 	'src/core/install/hierarchy_activate.ts#createRegistryRow':
 		'installer hierarchy ACTIVATION — the registry row CREATED from the hierarchy.json manifest entry (system provisioning at install time, no principal, no curated content; one transaction).',
 	'src/core/tools/register.ts#writeRegistryRecord':
@@ -223,7 +222,6 @@ const RAW_CALLER_EXEMPT: Record<string, string> = {
  */
 const NON_DERIVED_RAW_WRITERS: Readonly<Record<string, string>> = {
 	'src/core/retention/prune.ts#registerRetentionCatalog': 'retention',
-	'src/core/relations/dataframe.ts#fixDataframeOrphanEntries': 'maintenance fix',
 	'src/core/install/hierarchy_activate.ts#createRegistryRow': 'installer',
 	'src/core/tools/register.ts#writeRegistryRecord': 'registry import',
 	'src/core/update/transform/portalize.ts#applyPortalizeRow': 'update transform',
@@ -591,8 +589,13 @@ const EXCLUSIVE: readonly { target: string; allowed: readonly string[]; why: str
 	},
 	{
 		target: U.persistRelationRemovalKeys,
-		allowed: [U.removePortalLocatorUnderGrant, U.removeAllInverseReferences, U.deleteSectionData],
-		why: 'the REMOVAL law (every relation model re-indexed) is the three removal doors’ — any other writer gets the save law.',
+		allowed: [
+			U.removePortalLocatorUnderGrant,
+			U.removeAllInverseReferences,
+			U.deleteSectionData,
+			U.stripSlotOrphans,
+		],
+		why: 'the REMOVAL law (every relation model re-indexed) is the four removal doors’ (the dataframe orphan fix strips frames under it — RCX-276) — any other writer gets the save law.',
 	},
 	{
 		target: U.persistObserverMirrorKeys,
@@ -1148,8 +1151,6 @@ const SAVE_RULES_NO_DECLARED_ORDER: Readonly<Record<string, string>> = {
 		'writes the dd1604 task slots (string state / last error / address tipo, number attempts / address id, date last attempt, misc payload) or deletes the row — never a relation key.',
 	'src/core/relations/save.ts#removeDataframeDataById':
 		'only REMOVES the frames of a removed main item from the stored dataframe array: what remains keeps its stored order.',
-	'src/core/relations/dataframe.ts#fixDataframeOrphanEntries':
-		'only STRIPS orphaned frame entries from a stored array: what remains keeps its stored order.',
 };
 
 /**

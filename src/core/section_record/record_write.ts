@@ -363,10 +363,11 @@ export async function persistRestoredKeys(
 /**
  * THE REMOVAL-LAW entry (§3e): identical to persistRecordKeys, except that EVERY
  * relation key it writes is re-indexed (P1-7 — the removal doors' law), not only
- * an autocomplete_hi one. Exactly three doors may take it — the portal locator
+ * an autocomplete_hi one. Exactly four doors may take it — the portal locator
  * delete (relations/save.ts deletePortalLocator), the record delete's
- * inverse-reference strip and the data wipe (delete_record.ts) — enumerated by
- * write_obligations_tripwire leg B4.
+ * inverse-reference strip and the data wipe (delete_record.ts), and the
+ * dataframe orphan fix's frame strip (relations/dataframe.ts stripSlotOrphans,
+ * RCX-276) — enumerated by write_obligations_tripwire leg B4.
  */
 export async function persistRelationRemovalKeys(
 	target: RecordWriteTarget,

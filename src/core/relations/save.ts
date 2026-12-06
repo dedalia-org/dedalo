@@ -1999,7 +1999,7 @@ async function removePortalLocatorUnderGrant(
 			// DID refresh the stamps), and nothing enqueued the record for re-index.
 			// The chokepoint merges the stamps into the SAME UPDATE, derives
 			// `relation_search` there too (P1-7 / DATA-12: the ancestor index moves
-			// with the locators — this is one of the three removal doors, so every
+			// with the locators — this is one of the removal doors, so every
 			// relation key is re-indexed), and its post-write hook fires the save
 			// event (deferred to COMMIT), the security reaction (a removed
 			// dd244/dd131 locator is an account transition — the revocation rides the

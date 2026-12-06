@@ -200,13 +200,11 @@ async function emitOwnConfigIndexData(
 	// entry, a pointer in a section the viewer may not read expands no child
 	// cell, and its sqo section ships existence only (the client's existence
 	// cell: label + section_id).
-	const unreadable = await existenceOnlySections([
-		...page.map((hit) => hit.section_tipo),
-		...configuredTargetSections(config),
-	]);
-	if (unreadable.size > 0) {
-		await markExistenceOnlyInNode(emission.nodes, await emittedIndexNode(context), unreadable);
-	}
+	const unreadable = await withholdUnreadableSections(
+		emission.nodes,
+		() => emittedIndexNode(context),
+		[...page.map((hit) => hit.section_tipo), ...configuredTargetSections(config)],
+	);
 	const before = emission.items.length;
 	await portalResolver.emitDdoItems({
 		...context,
@@ -543,6 +541,21 @@ async function appendSqoSections(item: InjectableConfigItem, sections: string[])
  * pointingSectionReadable), the one the flat reader and the export ask
  * through config_children.ts pointerIsExistenceOnly.
  */
+/**
+ * The D9 rule for any inverse resolver that delegates to the portal machinery
+ * (relation_children, RCX-274): the `sections` the viewer may not read, marked
+ * existence only in the emitted node's sqo (the client's existence cell).
+ */
+export async function withholdUnreadableSections(
+	nodes: ElementNodeRegistry,
+	node: () => Promise<ElementNode>,
+	sections: Iterable<string>,
+): Promise<Set<string>> {
+	const unreadable = await existenceOnlySections(sections);
+	if (unreadable.size > 0) await markExistenceOnlyInNode(nodes, await node(), unreadable);
+	return unreadable;
+}
+
 async function existenceOnlySections(sections: Iterable<string>): Promise<Set<string>> {
 	const { pointingSectionReadable } = await import('../locator_source.ts');
 	const unreadable = new Set<string>();
@@ -687,7 +700,7 @@ export async function hostPointingSections(
  * input emitDdoData's binding pass would use — so that pass, the column
  * context and this merge all meet ONE memoised node).
  */
-async function emittedIndexNode(context: RelationEmitContext): Promise<ElementNode> {
+export async function emittedIndexNode(context: RelationEmitContext): Promise<ElementNode> {
 	const { resolveEmittedElement } = await import('../element_node.ts');
 	return resolveEmittedElement({
 		ddo: context.ddo,

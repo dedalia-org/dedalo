@@ -56,8 +56,11 @@ const SCOPED_DOOR_GATES: Readonly<Record<string, readonly string[]>> = {
 	'dd_identify_api:identify_by_image': ['test/unit/identify_by_image.test.ts'],
 };
 
-/** A gate drives a non-admin principal (any of the suite's persona spellings). */
-const NON_ADMIN = /isGlobalAdmin: false|profileIdentities|persona|resolvePrincipal\(/;
+/**
+ * A gate drives a non-admin principal: a persona built non-admin, or a resolved
+ * principal the gate ASSERTS is not a global admin (a bare resolve proves nothing).
+ */
+const NON_ADMIN = /isGlobalAdmin: false|isGlobalAdmin\)\.toBe\(false\)|profileIdentities|persona/;
 
 const registered = listRegisteredActions().map(({ apiClass, action }) => `${apiClass}:${action}`);
 

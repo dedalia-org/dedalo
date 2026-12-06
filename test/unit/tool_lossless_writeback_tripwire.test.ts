@@ -1600,12 +1600,10 @@ else {
 		},
 		'tools/tool_ontology_parser/server/tool_ontology_parser.ts :: toolOntologyParserRepairTlds': {
 			doors: {
-				normalizeOntologyTld: {
+				repairOntologyTldRecords: {
 					verdict: 'derived-state',
 					reason:
-						'repair_tlds (developer-only, operator-explicit): rewrites a node record’s `ontology7` to the tld its SECTION requires (requiredOntologyTld — ONT-TLD derives the tld from the section, which is why the edit form renders it read-only). Scope, from normalizeOntologyTld: only rows that ARE nodes (a `string` object carrying a component besides ontology7) and whose declared tld differs; contentless shells are left alone. The value written is derived from the section tipo, never a transform of the value it replaces.',
-					bypass_reason:
-						'an OFF-HOME psql writer: one `UPDATE "matrix_ontology" SET "string" = jsonb_set(…)` over the whole section on psql’s own connection — no row lock, no birth/modified stamp, NO Time Machine row (the misfiled value it replaces is kept nowhere) and no obligation hook (observers, relation_search). Accepted because the replaced value is a DEFECT the inspect report names, the rewrite is derived and idempotent, and it cannot ride inside rebuild’s transaction (it would block on the rows the transaction holds); its routing through the chokepoint belongs to T2 (off-home DML confinement).',
+						'repair_tlds (developer-only, operator-explicit): rewrites a node record’s `ontology7` to the tld its SECTION requires (requiredOntologyTld — ONT-TLD derives the tld from the section, which is why the edit form renders it read-only). Scope: only rows that ARE nodes (a `string` object carrying a component besides ontology7) and whose declared tld differs; contentless shells are left alone. Each record is re-judged under its row lock and saved through saveComponentData (RCX-261: Time Machine row naming the developer, stamps, obligations, the tld projection lock). The value written is derived from the section tipo, never a transform of the value it replaces.',
 				},
 			},
 		},
@@ -1720,8 +1718,10 @@ else {
 	 * persistRecordBirth). A raw cell that moves behind a wrapper leaves this pin but NOT
 	 * the bypass pin: the bypass rule judges it where it lands (updateCache ×
 	 * transformStoredMediaItems is a bypass with its reason).
+	 * 1 → 0 (2026-12-06, RCX-261): repair_tlds × normalizeOntologyTld retired — the repair
+	 * saves each record through saveComponentData (ontology/tld_repair.ts).
 	 */
-	const RAW_TOOL_CELLS = 1;
+	const RAW_TOOL_CELLS = 0;
 
 	/**
 	 * PINNED, EQUALITY. Tool cells whose door reaches a seed on a path that avoids EVERY
@@ -1756,8 +1756,10 @@ else {
 	 * importDocumentForPublication) reach processUploadedFile + persistUploadedMedia through
 	 * ONE door now — ingestAndPersist / ingestAndPersistDeferred (ingest_door_tripwire) — so
 	 * each action's two cells became one. Same writers, same BYPASS.filesInfo reason.
+	 * 19 → 18 (2026-12-06, RCX-261): repair_tlds' off-home psql rewrite retired — each
+	 * record is saved through saveComponentData (ontology/tld_repair.ts), a chokepoint path.
 	 */
-	const BYPASS_TOOL_CELLS = 19;
+	const BYPASS_TOOL_CELLS = 18;
 
 	/**
 	 * The tether of every SERVER PENDING cell: what turns red when the defect is fixed
@@ -2349,8 +2351,8 @@ else {
 			]) {
 				expect(CLOSURE.members.has(key), `${key} is not a writer-closure member`).toBe(true);
 			}
-			// the OFF-HOME psql writers are derived seeds (the T2.b channel), and one tool
-			// action reaches one today
+			// the OFF-HOME psql writers are derived seeds (the T2.b channel); no tool action
+			// reaches one since repair_tlds moved to the save door (RCX-261)
 			for (const key of [
 				'src/core/ontology/data_io_import.ts#normalizeOntologyTld',
 				'src/core/ontology/data_io_import.ts#importFromCopyFile',
@@ -2359,11 +2361,11 @@ else {
 			]) {
 				expect(CLOSURE.psqlSeeds, `${key} is not a derived psql seed`).toContain(key);
 			}
-			expect(
-				SERVER_CELLS.get(
-					'tools/tool_ontology_parser/server/tool_ontology_parser.ts :: toolOntologyParserRepairTlds',
-				)?.get('normalizeOntologyTld'),
-			).toBe(1);
+			const repairCells = SERVER_CELLS.get(
+				'tools/tool_ontology_parser/server/tool_ontology_parser.ts :: toolOntologyParserRepairTlds',
+			);
+			expect(repairCells?.get('repairOntologyTldRecords')).toBe(1);
+			expect(repairCells?.has('normalizeOntologyTld')).toBe(false);
 			// a ternary-branch `await import('x')` is never a dropped load: emitDataframeItem
 			// binds frame_as_of through `const asOfModule = c ? null : await import(…)`
 			expect(

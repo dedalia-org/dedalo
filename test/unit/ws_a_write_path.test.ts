@@ -283,17 +283,29 @@ describe('S2-13 — RAG record events fire from the write/delete pipelines', () 
 //     full-column overwrite of the stale scan snapshot.
 // ---------------------------------------------------------------------------
 
+/** The seed-shipped portal + dataframe pair (a real slot: its history is recorded under the main). */
+const DF_SECTION = 'test6813';
+const DF_MAIN = 'test6836';
+const DF_SLOT = 'test6896';
+const portalItem = (id: number) => ({
+	id,
+	type: 'dd151',
+	section_id: 500 + id,
+	section_tipo: 'test3',
+	from_component_tipo: DF_MAIN,
+});
+
 describe('S2-06 — fixDataframeOrphanEntries (per-key, re-read under lock)', () => {
 	test('removes only the signed orphans; sibling keys and edited entries survive', async () => {
 		const { fixDataframeOrphanEntries } = await import('../../src/core/relations/dataframe.ts');
-		await cleanScratchRecord(TEST_SECTION_TIPO, LOST_UPDATE_ID);
+		await cleanScratchRecord(DF_SECTION, LOST_UPDATE_ID);
 		const orphan = {
 			id_key: 99,
 			type: 'dd490',
 			section_id: '1',
 			section_tipo: 'dd1706',
-			main_component_tipo: 'test52',
-			from_component_tipo: 'test218',
+			main_component_tipo: DF_MAIN,
+			from_component_tipo: DF_SLOT,
 		};
 		const paired = { ...orphan, id_key: 1 };
 		const siblingKeyEntry = {
@@ -301,15 +313,26 @@ describe('S2-06 — fixDataframeOrphanEntries (per-key, re-read under lock)', ()
 			section_tipo: 'dd1706',
 			from_component_tipo: 'test999',
 		};
-		await createScratchRecord(TEST_SECTION_TIPO, LOST_UPDATE_ID, {
-			relation: { test218: [paired, orphan], test999: [siblingKeyEntry] },
+		await createScratchRecord(DF_SECTION, LOST_UPDATE_ID, {
+			relation: {
+				[DF_MAIN]: [portalItem(1)],
+				[DF_SLOT]: [paired, orphan],
+				test999: [siblingKeyEntry],
+			},
 		});
+		// THE ORPHAN LAW (RCX-276): an orphan's key names an item the main's
+		// HISTORY knew — items 98 and 99 existed and were deleted.
+		await sql.unsafe(
+			`INSERT INTO matrix_time_machine (section_id, section_tipo, tipo, lang, timestamp, user_id, data)
+			 VALUES ($1, $2, $3, 'lg-nolan', '2026-07-01 10:00:00', -1, $4::text::jsonb)`,
+			[LOST_UPDATE_ID, DF_SECTION, DF_MAIN, JSON.stringify([1, 98, 99].map(portalItem))],
+		);
 
 		// The scan works on rows READ FROM the DB (jsonb-canonical key order) —
 		// mirror that: take the orphan object from a read-back, exactly as
 		// dataframeControlScan hands it over.
-		const seeded = await readMatrixRecord(TEST_TABLE, TEST_SECTION_TIPO, LOST_UPDATE_ID);
-		const seededEntries = (seeded?.columns.relation as Record<string, unknown[]>).test218 as {
+		const seeded = await readMatrixRecord(TEST_TABLE, DF_SECTION, LOST_UPDATE_ID);
+		const seededEntries = (seeded?.columns.relation as Record<string, unknown[]>)[DF_SLOT] as {
 			id_key: number;
 		}[];
 		const scannedOrphan = seededEntries.find((entry) => entry.id_key === 99) as Record<
@@ -320,20 +343,26 @@ describe('S2-06 — fixDataframeOrphanEntries (per-key, re-read under lock)', ()
 		// The scan snapshot listed TWO orphans — but one (id_key 98) does not
 		// exist in the live row anymore (edited/removed since the scan): its
 		// signature misses and only the byte-identical orphan is removed.
-		const removed = await fixDataframeOrphanEntries(TEST_TABLE, TEST_SECTION_TIPO, LOST_UPDATE_ID, [
-			scannedOrphan,
-			{ ...scannedOrphan, id_key: 98 }, // drifted since the scan → left alone
-		]);
+		const removed = await fixDataframeOrphanEntries(
+			TEST_TABLE,
+			DF_SECTION,
+			LOST_UPDATE_ID,
+			[
+				scannedOrphan,
+				{ ...scannedOrphan, id_key: 98 }, // drifted since the scan → left alone
+			],
+			-1,
+		);
 		expect(removed).toBe(1);
 
-		const after = await readMatrixRecord(TEST_TABLE, TEST_SECTION_TIPO, LOST_UPDATE_ID);
+		const after = await readMatrixRecord(TEST_TABLE, DF_SECTION, LOST_UPDATE_ID);
 		const relation = after?.columns.relation as Record<string, unknown[]>;
 		// Orphan gone, paired frame kept.
-		expect(relation.test218?.length).toBe(1);
-		expect((relation.test218?.[0] as { id_key?: number }).id_key).toBe(1);
+		expect(relation[DF_SLOT]?.length).toBe(1);
+		expect((relation[DF_SLOT]?.[0] as { id_key?: number }).id_key).toBe(1);
 		// SIBLING component key untouched (per-key jsonb_set contract).
 		expect(relation.test999).toEqual([siblingKeyEntry]);
-		await cleanScratchRecord(TEST_SECTION_TIPO, LOST_UPDATE_ID);
+		await cleanScratchRecord(DF_SECTION, LOST_UPDATE_ID);
 	}, 30000);
 });
 

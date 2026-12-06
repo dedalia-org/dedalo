@@ -220,7 +220,7 @@ Write the sibling order of a parent's children.
 
 ### Returns
 
-`data` is the list of changes actually written, each `{ value, locator }` — a sibling already at its target position is skipped. When the reordered terms are ontology nodes (records of a `<tld>0` section), the new sequence is mirrored into the ontology's `order_number` afterwards; a thesaurus reorder changes no ontology node.
+`data` is the list of changes actually written, each `{ value, locator }` — a sibling already at its target position is skipped. When the reordered terms are ontology nodes (records of a `<tld>0` section) and the caller is a developer, the new sequence is mirrored into the ontology's `order_number` in the same transaction. Another caller's reorder leaves the ontology node as it was, and the ontology tools report it as `stale`. A thesaurus reorder changes no ontology node.
 
 ### Example request
 

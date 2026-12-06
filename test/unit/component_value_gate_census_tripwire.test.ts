@@ -181,6 +181,11 @@ const CENSUS: Census = {
 		reason:
 			'portal locator delete (persistRelationRemovalKeys): writes the STORED key minus the removed locator — a subset of stored items, nothing authored',
 	},
+	'src/core/relations/dataframe.ts#stripSlotOrphans': {
+		verdict: 'non_literal',
+		reason:
+			"the dataframe orphan fix (RCX-276, persistRelationRemovalKeys): writes one frame slot's STORED entries minus the orphans the law re-judged under the row lock (null when none remain) — a subset of stored items, nothing authored",
+	},
 	'src/core/section/record/delete_record.ts#removeAllInverseReferences': {
 		verdict: 'non_literal',
 		reason:

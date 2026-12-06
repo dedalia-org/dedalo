@@ -971,6 +971,8 @@ beforeAll(async () => {
 	clearSecurityCaches();
 	restricted = await resolvePrincipal(USER_ID);
 	root = await resolvePrincipal(-1);
+	// The persona IS a non-admin (root hides scope bugs) — record_scope_doors_tripwire reads this.
+	expect(restricted.isGlobalAdmin).toBe(false);
 }, 60000);
 
 afterAll(async () => {

@@ -35,6 +35,7 @@
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import {
 	type DdOntologyNode,
+	lockOntologyProjection,
 	lockOntologyRegistryMint,
 	readDdOntologyRow,
 	updateDdOntologyColumns,
@@ -51,6 +52,7 @@ import {
 	ontologyNodeAddress,
 	projectOntologyNode,
 } from '../section_record/ontology_projection.ts';
+import type { Principal } from '../security/permissions.ts';
 import { isCoreOntologyTld } from './core_tlds.ts';
 import { ONTOLOGY_LABEL_FALLBACK_LANG } from './labels.ts';
 import {
@@ -1209,37 +1211,48 @@ export async function setRecordsInDdOntology(
  * locator outside a `<tld>0` section mirrors nothing. Gate:
  * test/unit/ontology_order_mirror_address_native.test.ts.
  *
- * EXPORTED WITH THIS EXACT SIGNATURE — the tree's save_order (Workstream A5)
- * imports it; do not change the shape.
+ * WHO AND WHEN (RCX-262): writing into the live dd_ontology is the
+ * projection's developer-only law (section_record/ontology_projection.ts): a
+ * non-developer's reorder mirrors NOTHING — its order lives in the records and
+ * inspectOntology reports the node `stale` for tool_ontology, as the lifecycle
+ * hook leaves it. A developer's mirror runs INSIDE the caller's transaction (the
+ * tree reorder's, ts_api.ts saveOrder), under the projection lock of every
+ * mirrored tld — so a whole-tld re-derive (rebuildOntology, which parses under
+ * that lock) and this write are ordered and the parse never upserts a stale
+ * order over it. Gate: test/unit/ontology_order_mirror_address_native.test.ts.
  */
 export async function syncOrderToDdOntology(
 	changed: { value: number; locator: { section_tipo: string; section_id: number } }[],
 	parentSectionTipo: string,
 	parentSectionId: number,
+	principal: Principal,
 ): Promise<number> {
-	if (changed.length === 0) {
-		return 0;
-	}
-	const parentTermId = ontologyNodeAddress(parentSectionTipo, parentSectionId)?.tipo;
-	if (parentTermId === undefined) {
-		return 0;
-	}
-	let updated = 0;
-	for (const item of changed) {
-		const childTermId = ontologyNodeAddress(
-			item.locator.section_tipo,
-			item.locator.section_id,
-		)?.tipo;
-		if (childTermId === undefined) continue;
-		const row = await readDdOntologyRow(childTermId);
-		if (row === null) continue; // not an ontology node
-		if ((row.parent ?? null) !== parentTermId) continue;
-		if (Number(row.order_number ?? 0) === Number(item.value)) continue;
-		if (
-			await updateDdOntologyColumns(childTermId, { order_number: Math.trunc(Number(item.value)) })
-		) {
-			updated++;
+	if (changed.length === 0 || !principal.isDeveloper) return 0;
+	const parent = ontologyNodeAddress(parentSectionTipo, parentSectionId);
+	if (parent === null) return 0;
+	const children = changed.flatMap((item) => {
+		const address = ontologyNodeAddress(item.locator.section_tipo, item.locator.section_id);
+		return address === null ? [] : [{ tipo: address.tipo, tld: address.tld, value: item.value }];
+	});
+	if (children.length === 0) return 0;
+	return withTransaction(async () => {
+		await lockOntologyProjection([parent.tld, ...children.map((child) => child.tld)]);
+		let updated = 0;
+		for (const child of children) {
+			if (await mirrorOneOrder(child.tipo, parent.tipo, child.value)) updated++;
 		}
-	}
-	return updated;
+		return updated;
+	});
+}
+
+/** One child's order into its dd_ontology row — only under `parentTermId`, only when it changed. */
+async function mirrorOneOrder(
+	childTermId: string,
+	parentTermId: string,
+	value: number,
+): Promise<boolean> {
+	const row = await readDdOntologyRow(childTermId);
+	if (row === null || (row.parent ?? null) !== parentTermId) return false;
+	if (Number(row.order_number ?? 0) === Number(value)) return false;
+	return updateDdOntologyColumns(childTermId, { order_number: Math.trunc(Number(value)) });
 }

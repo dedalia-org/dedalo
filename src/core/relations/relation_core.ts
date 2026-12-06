@@ -438,6 +438,8 @@ export interface ExpandPortalOptions {
 	 * read shows name + id only; RelationEmitContext.existenceOnlyTargets).
 	 */
 	existenceOnlyTargets?: ReadonlySet<string>;
+	/** Target records (`<section_tipo>/<section_id>`) kept as entries, never expanded (RelationEmitContext.existenceOnlyRecords). */
+	existenceOnlyRecords?: ReadonlySet<string>;
 }
 
 /** A validated view order: the request's column + its wire direction. */
@@ -727,6 +729,23 @@ function portalPageLimit(
 	);
 }
 
+/** The `existenceOnlyRecords` key of a locator: `<section_tipo>/<canonical section_id>`. */
+export function existenceRecordKey(sectionTipo: string, sectionId: unknown): string {
+	return `${sectionTipo}/${String(canonicalizeStoredSectionId(sectionId))}`;
+}
+
+/** The locator is an existence-only entry: its section (D9) or its record (RCX-274) is withheld. */
+function isExistenceOnly(
+	options: ExpandPortalOptions,
+	targetSectionTipo: string,
+	sectionId: unknown,
+): boolean {
+	if (options.existenceOnlyTargets?.has(targetSectionTipo) === true) return true;
+	return (
+		options.existenceOnlyRecords?.has(existenceRecordKey(targetSectionTipo, sectionId)) === true
+	);
+}
+
 /** Expands ONE paginated locator: its target record through the child ddos, the ddinfo breadcrumb, then the outer-subdatum re-stamp. */
 async function expandPortalLocator(
 	expansion: PortalExpansion,
@@ -735,7 +754,7 @@ async function expandPortalLocator(
 ): Promise<void> {
 	const { emission, options } = expansion;
 	const targetSectionTipo = locator.section_tipo as string;
-	if (options.existenceOnlyTargets?.has(targetSectionTipo) === true) return;
+	if (isExistenceOnly(options, targetSectionTipo, locator.section_id)) return;
 	// CANONICAL address for every emission below (the child items, their
 	// row anchor and parent_section_id): the stored locator may still hold
 	// the legacy string form, so canonicalize ONCE here rather than pass

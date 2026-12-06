@@ -627,7 +627,6 @@ const BYPASS_CENSUS: Record<string, string> = {
 		'writes the `data` metadata column only — no component key.',
 	'src/core/update/transform/portalize.ts':
 		'the update-process portalize transform: writes the flat components / portal keys its catalog step names, during a data-version update (no principal, no request).',
-	'src/core/relations/dataframe.ts': 'writes dataframe frame keys of the `relation` column only.',
 	'src/core/relations/save.ts': 'writes one `relation` column slot (a frame slot) only.',
 	'src/core/ontology/hierarchy_provision.ts':
 		'bound to matrix_ontology node records and the hierarchy section record.',

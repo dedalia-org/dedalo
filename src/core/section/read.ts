@@ -56,6 +56,7 @@ import {
 	getModelByTipo,
 	tipoBelongsToSection,
 } from '../ontology/resolver.ts';
+import type { ChildLocator } from '../relations/children.ts';
 import type { SlotTarget } from '../relations/dataframe_slots.ts';
 import type { ResolveElementInput } from '../relations/element_node.ts';
 import { MAX_DDO_DEPTH } from '../relations/element_node.ts';
@@ -64,6 +65,7 @@ import {
 	ElementNodeRegistry,
 	type EmitScope,
 } from '../relations/element_registry.ts';
+import type { ChildrenWithholding } from '../relations/models/relation_children.ts';
 import { emitDataframeItem, expandPortal } from '../relations/relation_core.ts';
 import type { JudgedConfig } from '../relations/request_config/client_config.ts';
 import type {
@@ -2073,6 +2075,21 @@ function portalAsOfOption(model: string, preview: TmPreview): { targetsAsOf?: Tm
 		: {};
 }
 
+/**
+ * The portal expansion's withheld-children options of a direct relation_children
+ * get_data (RCX-274 — the same boundary the section read applies,
+ * relations/models/relation_children.ts withheldChildren). null = not children.
+ */
+async function childrenWithholdingOption(
+	computedChildren: readonly ChildLocator[] | null,
+	emission: EmissionContext,
+	node: ElementNode,
+): Promise<ChildrenWithholding> {
+	if (computedChildren === null) return {};
+	const { withheldChildren } = await import('../relations/models/relation_children.ts');
+	return withheldChildren(computedChildren, emission.nodes, async () => node);
+}
+
 /** The language the preview is asked in ('' when the request names none). */
 function viewLangOf(source: { lang?: unknown }): string {
 	return typeof source.lang === 'string' ? source.lang : '';
@@ -2674,6 +2691,8 @@ async function readComponentDataUnflagged(
 	// SELECT-family and portal paths below page/resolve it exactly like a stored
 	// value. This REPLACES the live value and short-circuits the relation_children
 	// computation (the snapshot already holds what changed).
+	// The computed children (RCX-274: their content boundary, applied at the expansion below).
+	let computedChildren: readonly ChildLocator[] | null = null;
 	if (previewPlaysBack(preview)) {
 		record = await applyTmPreview(record, liveRecord, tipo, model, preview);
 	} else if (model === 'component_relation_children') {
@@ -2687,6 +2706,7 @@ async function readComponentDataUnflagged(
 		const computed = await getChildren(sectionId, sectionTipo, tipo);
 		record = cloneRecord(record);
 		injectComponentData(record, tipo, model, computed);
+		computedChildren = computed;
 	}
 
 	// SELECT / FILTER family get_data: the PHP json controllers of these models
@@ -2912,6 +2932,7 @@ async function readComponentDataUnflagged(
 			childrenFromOwnConfig: node.configSource === 'own' && !node.dataChildrenInjected,
 			ddinfoBare: true,
 			...portalAsOfOption(model, preview),
+			...(await childrenWithholdingOption(computedChildren, emission, node)),
 		},
 	);
 	// The portal's OWN item in a direct get_data carries NO row_section_id —

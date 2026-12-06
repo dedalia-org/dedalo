@@ -1443,9 +1443,6 @@ const RAW_WRITERS: Readonly<Record<string, ParentWriteClass>> = {
 	'src/core/relations/save.ts#removeDataframeDataById': {
 		no_parent_link: 'strips dataframe frames of a removed main item — a removal',
 	},
-	'src/core/relations/dataframe.ts#fixDataframeOrphanEntries': {
-		no_parent_link: 'removes orphan dataframe frames — a removal',
-	},
 	'src/core/security/root_password_reset.ts#writeRootHash': {
 		no_parent_link:
 			'writes root’s password key (dd133, the `string` column): the operator reset’s Argon2id hash',
