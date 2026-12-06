@@ -1301,7 +1301,7 @@ const get_server_status = function (options) {
 * @param {Object} options.self - The tool_transcription instance.
 * @returns {HTMLElement} The automatic_transcription_container div, ready to append.
 */
-const render_automatic_transcription = function (options) {
+export const render_automatic_transcription = function (options) {
 
 	// options
 		const self = options.self
