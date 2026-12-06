@@ -50,3 +50,20 @@ the walk does. New GATES-ONLY seams `onEntryRead` (before the reference read) an
 PinOptions or a platform. Gates (`provision_host_io.test.ts`): "THE macOS WINDOW, swapped back"
 (three-swap + ABA rows), "THE GATES-ONLY SEAMS" (census + 5 planted). Mutants red: reference by
 path; delivered check replaced by a source-directory re-check; census disabled.
+
+## Addendum 2026-12-06 — review of 61fbefb4c6 (S3 #2)
+
+The GATES-ONLY options are now a structure, not a spelling census. Every pinned door resolves
+its options through `optionsOf` (`publication/site_builder/src/provision/pinned_path.ts`). It
+accepts no options (an empty object, the production path) or a pin registered by `gatePin`
+(frozen, WeakSet). Anything else throws "gates-only options (…) reached a door from a caller
+that is not a gate — refused", whatever the spelling, alias or wrapper. `renamePinned` lost its
+4th `platform` parameter: the platform is a gate pin's `platform` field.
+
+Gate: `tests/provision_host_io.test.ts`.
+- Unregistered options at every door throw.
+- An import census proves no `src/` module reaches `gatePin`: named, aliased, multi-line,
+  namespace, dynamic `import()`/`require`, re-export or a bare name. Each form is a planted
+  control and goes red; the production import is the clean control.
+
+Mutants red: optionsOf admits anything; census misses the aliased binding.

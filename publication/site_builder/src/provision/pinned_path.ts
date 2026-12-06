@@ -107,11 +107,37 @@ export interface PinOptions {
    * proof — so a swap undone there (swapped back) is driven and still refused.
    */
   readonly onRenamed?: () => void;
+  /** GATES ONLY: the platform renamePinned judges (default `process.platform`) — the refusal's gate. */
+  readonly platform?: string;
+}
+
+/**
+ * THE GATES-ONLY OPTIONS ARE UNFORGEABLE (review of 61fbefb4c6 #2 — a STRUCTURE, not a spelling
+ * census): every door resolves its options through `optionsOf`, which admits an empty object (the
+ * production path: nothing) or one `gatePin` registered — anything else is a throw at the first
+ * door, however it was spelled, aliased or wrapped. `gatePin` is the one registration; no module
+ * under src/ imports it (tests/provision_host_io.test.ts: the import census).
+ */
+const GATE_PINS = new WeakSet<PinOptions>();
+
+/** GATES ONLY: register `options` as a gate's (frozen). Never imported under src/. */
+export function gatePin(options: PinOptions): PinOptions {
+  const pin = Object.freeze({ ...options });
+  GATE_PINS.add(pin);
+  return pin;
+}
+
+/** The options a door may honour: none, or a registered gate's. */
+export function optionsOf(options: PinOptions): PinOptions {
+  if (GATE_PINS.has(options) || Object.keys(options).length === 0) return options;
+  throw new Error(
+    `pinned_path: gates-only options (${Object.keys(options).join(', ')}) reached a door from a caller that is not a gate — refused`,
+  );
 }
 
 /** THE ONE resolution of the flush: `fsyncSync` unless a gate injected a recorder. */
 export function syncOf(options: PinOptions = {}): (fd: number) => void {
-  return options.sync ?? fsyncSync;
+  return optionsOf(options).sync ?? fsyncSync;
 }
 
 /**
@@ -299,7 +325,8 @@ function restoringCwd<T>(fn: () => T): T {
  * `mkdir -p path`, every component entered as a real directory. Existing directories are left as
  * they are (the mode is asserted separately by the caller: umask lies).
  */
-export function mkdirPinned(path: string, options: PinOptions = {}): void {
+export function mkdirPinned(path: string, given: PinOptions = {}): void {
+  const options = optionsOf(given);
   restoringCwd(() => {
     const onPinned = options.onPinned;
     const made = walk(path, components(path), true, options, onPinned ? () => onPinned(resolve(path, '..')) : undefined);
@@ -312,7 +339,8 @@ export function mkdirPinned(path: string, options: PinOptions = {}): void {
  * component, to be used bare. The parent must exist (`mkdirPinned` makes one). `changesEntries`:
  * `fn` adds or removes an entry of the parent (symlink, unlink), so the parent is flushed after it.
  */
-export function inPinnedParent<T>(path: string, fn: (name: string) => T, options: PinOptions = {}, changesEntries = false): T {
+export function inPinnedParent<T>(path: string, fn: (name: string) => T, given: PinOptions = {}, changesEntries = false): T {
+  const options = optionsOf(given);
   return restoringCwd(() => {
     const parts = components(path);
     if (parts.length === 0) throw refuse(path, 'the filesystem root is not an entry of anything');
@@ -334,7 +362,8 @@ export function inPinnedParent<T>(path: string, fn: (name: string) => T, options
  * child inherits this working directory and is handed `.`, so no component of the tree's own path
  * is resolved again by the command (apply.ts hostIo().exec with a directory).
  */
-export function inPinnedDirectory<T>(path: string, fn: () => T, options: PinOptions = {}): T {
+export function inPinnedDirectory<T>(path: string, fn: () => T, given: PinOptions = {}): T {
+  const options = optionsOf(given);
   return restoringCwd(() => {
     const dir = walk(path, components(path), false, options);
     try {
@@ -358,7 +387,7 @@ function handlePath(fd: number): string | null {
 
 /**
  * `rename(from, to)` with BOTH parents pinned (see the header for the two-directory case).
- * `platform` is injectable for the gate of the refusal only.
+ * The platform is injectable for the gate of the refusal only (a gate pin's `platform`).
  */
 /** An entry's dev+ino by bare name in the working directory, or null when there is none. */
 function entryIdentity(name: string): { dev: bigint; ino: bigint } | null {
@@ -370,7 +399,9 @@ function entryIdentity(name: string): { dev: bigint; ino: bigint } | null {
   }
 }
 
-export function renamePinned(from: string, to: string, options: PinOptions = {}, platform: string = process.platform): void {
+export function renamePinned(from: string, to: string, given: PinOptions = {}): void {
+  const options = optionsOf(given);
+  const platform = options.platform ?? process.platform;
   restoringCwd(() => {
     const fromParts = components(from);
     const toParts = components(to);

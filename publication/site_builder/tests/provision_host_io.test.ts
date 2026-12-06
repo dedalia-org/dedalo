@@ -28,7 +28,7 @@ import { tmpdir } from 'node:os';
 import { SCRATCH_ROOT } from './fixtures/instance';
 import * as applyModule from '../src/provision/apply';
 import { chmodNoFollow, hostIo, writeFileAtomic } from '../src/provision/apply';
-import { mkdirPinned, renamePinned, syncOf } from '../src/provision/pinned_path';
+import { gatePin, mkdirPinned, type PinOptions, renamePinned, syncOf } from '../src/provision/pinned_path';
 
 /** This gate's own corner, outside every root, so no reset walks over it. */
 const GATE_DIR = join(SCRATCH_ROOT, 'host_io_gate');
@@ -41,30 +41,29 @@ function dir(): string {
 }
 
 /**
- * THE SEAM CENSUS: every call of the pinned doors in the provisioner's source. hostIo() is
- * called bare (production passes nothing); only apply.ts's hostIo forwards its own `pin` to
- * the pinned doors, and renamePinned never receives a platform. The violations, or [].
+ * THE GATES-ONLY SEAMS ARE A STRUCTURE (review of 61fbefb4c6 #2): a door honours options only
+ * when `gatePin` registered them (pinned_path.ts optionsOf — anything else throws, however it
+ * is spelled). This census holds the one way in: no module under src/ imports `gatePin` — by
+ * any import form (named, aliased, namespace, dynamic, require). The violations, or [].
  */
-function seamCensus(files: readonly { file: string; text: string }[]): string[] {
+function gatePinImports(files: readonly { file: string; text: string }[]): string[] {
   const found: string[] = [];
   for (const { file, text } of files) {
     if (file.endsWith('pinned_path.ts')) continue;
-    for (const m of text.matchAll(/\bhostIo\(([^)]*)\)/g)) {
-      const definition = /export function hostIo\(pin: PinOptions = \{\}\)/.test(text.slice(Math.max(0, (m.index ?? 0) - 16), (m.index ?? 0) + m[0].length + 2));
-      if (!definition && (m[1] as string).trim() !== '') found.push(`${file}: ${m[0]}`);
+    // every static import FROM pinned_path, whatever its line breaks: its bindings by source name
+    for (const m of text.matchAll(/\bimport\s+(type\s+)?([\s\S]*?)\s+from\s+['"]([^'"]*pinned_path)['"]/g)) {
+      const clause = m[2] as string;
+      if (/\*\s+as\b/.test(clause)) found.push(`${file}: namespace import of ${m[3]}`);
+      const named = clause.match(/\{([\s\S]*)\}/)?.[1] ?? '';
+      for (const binding of named.split(',').map((b) => b.trim().replace(/^type\s+/, '').split(/\s+as\s+/)[0]))
+        if (binding === 'gatePin') found.push(`${file}: imports gatePin`);
     }
-    for (const m of text.matchAll(/\b(renamePinned|mkdirPinned|inPinnedParent|inPinnedDirectory)\(/g)) {
-      const at = (m.index ?? 0) + m[0].length;
-      const line = text.slice(at, text.indexOf('\n', at) < 0 ? undefined : text.indexOf('\n', at));
-      if (!file.endsWith('provision/apply.ts')) {
-        found.push(`${file}: ${m[1]} called outside apply.ts hostIo`);
-        continue;
-      }
-      if (m[1] === 'renamePinned' && line.trim() !== 'from, to, pin);') found.push(`${file}: renamePinned(${line.trim()}`);
-      if (m[1] !== 'renamePinned' && /\{\s*\w|byHandle|onRename|onEntry|platform/.test(line)) found.push(`${file}: ${m[1]}(${line.trim()}`);
-    }
+    // any other way to reach the module: import(...) / require(...)
+    if (/\b(import|require)\s*\(\s*['"`][^'"`]*pinned_path/.test(text)) found.push(`${file}: loads pinned_path dynamically`);
+    // the name itself anywhere else (a re-export, a property read off a namespace)
+    if (/\bgatePin\b/.test(text.replace(/\bimport\s+[\s\S]*?from\s+['"][^'"]*['"]/g, ''))) found.push(`${file}: names gatePin`);
   }
-  return found;
+  return [...new Set(found)];
 }
 
 describe('the file writer', () => {
@@ -362,13 +361,13 @@ describe('RCX-113 residual: an intermediate component is never walked by path', 
       }
       const before = snapshot(outside);
       let swaps = 0;
-      const io = hostIo({
+      const io = hostIo(gatePin({
         onPinned: () => {
           if (swaps++ > 0) return;
           renameSync(join(tree, 'a'), join(tree, 'a.away'));
           symlinkSync(outside, join(tree, 'a'));
         },
-      });
+      }));
       if (door === 'writeFile') io.writeFile(path, 'payload\n', 0o600);
       if (door === 'mkdir') io.mkdir(path);
       if (door === 'symlink') io.symlink(path, '/somewhere');
@@ -399,13 +398,13 @@ describe('RCX-113 residual: an intermediate component is never walked by path', 
     writeFileSync(join(outside, 'source'), 'twin\n', { mode: 0o600 });
     const before = snapshot(outside);
     let swaps = 0;
-    const io = hostIo({
+    const io = hostIo(gatePin({
       onPinned: () => {
         if (swaps++ > 0) return;
         renameSync(join(tree, 'real'), join(tree, 'real.away'));
         symlinkSync(outside, join(tree, 'real'));
       },
-    });
+    }));
     const dest = join(tree, 'a', 'b', 'made');
     const act = (): void => io.rename(join(tree, 'real', 'source'), dest);
     if (existsSync('/proc/self/fd')) {
@@ -430,7 +429,7 @@ describe('RCX-113 residual: an intermediate component is never walked by path', 
     mkdirSync(join(tree, 'a', 'b'), { recursive: true });
     writeFileSync(join(tree, 'real', 'clean'), 'clean\n');
     const fallback = { byHandle: false } as const;
-    renamePinned(join(tree, 'real', 'clean'), join(tree, 'a', 'b', 'clean'), fallback, 'darwin');
+    renamePinned(join(tree, 'real', 'clean'), join(tree, 'a', 'b', 'clean'), gatePin({ ...fallback, platform: 'darwin' }));
     expect(readFileSync(join(tree, 'a', 'b', 'clean'), 'utf8')).toBe('clean\n');
 
     writeFileSync(join(tree, 'real', 'source'), 'payload\n');
@@ -438,14 +437,15 @@ describe('RCX-113 residual: an intermediate component is never walked by path', 
     let swaps = 0;
     const dest = join(tree, 'a', 'b', 'made');
     const act = (): void =>
-      renamePinned(join(tree, 'real', 'source'), dest, {
+      renamePinned(join(tree, 'real', 'source'), dest, gatePin({
         ...fallback,
         onRenameWindow: () => {
           swaps++;
           renameSync(join(tree, 'real'), join(tree, 'real.away'));
           symlinkSync(outside, join(tree, 'real'));
         },
-      }, 'darwin');
+        platform: 'darwin',
+      }));
     expect(act).toThrow(`was replaced during the rename — '${dest}' may now hold an entry from outside the tree`);
     expect(swaps).toBe(1);
     // detected, not prevented — the recorded limit: the twin moved, the payload stayed
@@ -477,45 +477,67 @@ describe('RCX-113 residual: an intermediate component is never walked by path', 
     // reference is the pinned directory's own entry, so the moved twin is another inode
     const three = staged();
     expect(() =>
-      renamePinned(join(three.tree, 'real', 'source'), three.dest, {
+      renamePinned(join(three.tree, 'real', 'source'), three.dest, gatePin({
         ...fallback,
         onEntryRead: () => swapOut(three.tree, three.outside),
         onPinned: () => swapBack(three.tree),
         onRenameWindow: () => swapOut(three.tree, three.outside),
-      }, 'darwin'),
+        platform: 'darwin',
+      })),
     ).toThrow(`was replaced during the rename — '${three.dest}' may now hold an entry from outside the tree`);
     expect(readFileSync(three.dest, 'utf8')).toBe('twin\n');
     // #4: out in the window, BACK after the rename — the directory looks untouched, the entry is not
     const aba = staged();
     expect(() =>
-      renamePinned(join(aba.tree, 'real', 'source'), aba.dest, {
+      renamePinned(join(aba.tree, 'real', 'source'), aba.dest, gatePin({
         ...fallback,
         onRenameWindow: () => swapOut(aba.tree, aba.outside),
         onRenamed: () => swapBack(aba.tree),
-      }, 'darwin'),
+        platform: 'darwin',
+      })),
     ).toThrow(`was replaced during the rename — '${aba.dest}' may now hold an entry from outside the tree`);
     expect(readFileSync(aba.dest, 'utf8')).toBe('twin\n');
     expect(lstatSync(join(aba.tree, 'real')).isDirectory()).toBe(true);
     expect(process.cwd()).toBe(cwd);
   });
 
-  test('THE GATES-ONLY SEAMS (review of 1d9bcca543 #5): no production caller passes PinOptions or a platform', () => {
+  test('THE GATES-ONLY SEAMS (review of 1d9bcca543 #5, 61fbefb4c6 #2): options no gate registered are REFUSED at every door, and no src module can register them', () => {
+    // the outcome: a production-shaped caller handing an option (any spelling) is a throw, never honoured
+    const target = join(dir(), 'never');
+    const unregistered = { byHandle: false } as PinOptions;
+    for (const call of [
+      () => hostIo(unregistered).mkdir(target),
+      () => hostIo({ trustedUid: 0 }).writeFile(join(dir(), 'f'), 'x', 0o600),
+      () => mkdirPinned(target, unregistered),
+      () => renamePinned(join(dir(), 'a'), join(dir(), 'b'), { platform: 'darwin' }),
+      () => syncOf({ sync: () => {} }),
+    ])
+      expect(call).toThrow(/gates-only options .* reached a door from a caller that is not a gate — refused/);
+    expect(existsSync(target)).toBe(false);
+    // no options at all is production: honoured
+    expect(syncOf({})).toBe(fsyncSync);
+    // the one way in stays out of src/
     const SRC = join(import.meta.dir, '..', 'src');
     const files = readdirSync(SRC, { recursive: true })
       .map(String)
       .filter((file) => file.endsWith('.ts'))
       .map((file) => ({ file, text: readFileSync(join(SRC, file), 'utf8') }));
     expect(files.length).toBeGreaterThan(10);
-    expect(seamCensus(files)).toEqual([]);
-    // planted: each way production could hand a gate's option or platform to a door
+    expect(files.some((f) => f.file.endsWith('pinned_path.ts') && f.text.includes('export function gatePin('))).toBe(true);
+    expect(gatePinImports(files)).toEqual([]);
+    // planted: every form of reaching it, multi-line and aliased included, is red
     for (const planted of [
-      { file: 'x.ts', text: 'const io = hostIo({ byHandle: false });' },
-      { file: 'x.ts', text: 'renamePinned(a, b, {}, "darwin");' },
-      { file: 'x.ts', text: 'mkdirPinned(path, pin);' },
-      { file: 'provision/apply.ts', text: 'renamePinned(from, to, pin, platform);' },
-      { file: 'provision/apply.ts', text: 'inPinnedParent(path, fn, { onRenameWindow });' },
+      "import { gatePin } from './pinned_path';",
+      "import {\n  mkdirPinned,\n  gatePin as pin,\n} from './pinned_path';",
+      "import * as P from './pinned_path';",
+      "const P = await import('./pinned_path');",
+      "const P = require(\n  '../provision/pinned_path');",
+      "export { gatePin } from './pinned_path';",
+      'const p = io.gatePin;',
     ])
-      expect([planted.text, seamCensus([planted]).length]).toEqual([planted.text, 1]);
+      expect([planted, gatePinImports([{ file: 'provision/x.ts', text: planted }]).length > 0]).toEqual([planted, true]);
+    // control: the production import is clean
+    expect(gatePinImports([{ file: 'provision/apply.ts', text: "import {\n  inPinnedParent,\n  type PinOptions,\n  renamePinned,\n} from './pinned_path';" }])).toEqual([]);
   });
 
   test('EVERY door hostIo() has is classified: read-only with its reason, or a path door probed against the planted link (exec included, for the directory it runs in)', () => {
@@ -586,13 +608,13 @@ describe('RCX-113 residual: an intermediate component is never walked by path', 
     // THE SWAP AFTER THE PIN: `a` renamed away and a link to the outside tree in its place — the
     // command still works in the directory pinned.
     let swaps = 0;
-    const io = hostIo({
+    const io = hostIo(gatePin({
       onPinned: () => {
         if (swaps++ > 0) return;
         renameSync(join(tree, 'a'), join(tree, 'a.away'));
         symlinkSync(outside, join(tree, 'a'));
       },
-    });
+    }));
     expect(io.exec(['touch', 'made'], join(tree, 'a', 'b')).code).toBe(0);
     expect(swaps).toBe(1);
     expect(existsSync(join(tree, 'a.away', 'b', 'made'))).toBe(true);
@@ -612,13 +634,13 @@ describe('RCX-113 residual: an intermediate component is never walked by path', 
       writeFileSync(join(outside, 'b', 'target'), 'twin\n', { mode: 0o600 });
       const before = snapshot(outside);
       let swaps = 0;
-      const io = hostIo({
+      const io = hostIo(gatePin({
         onEntering: name => {
           if (name !== 'b' || swaps++ > 0) return;
           renameSync(join(tree, 'a', 'b'), join(tree, 'a', 'b.away'));
           symlinkSync(join(outside, 'b'), join(tree, 'a', 'b'));
         },
-      });
+      }));
       const cwd = process.cwd();
       const path = join(tree, 'a', 'b', door === 'chown' ? 'target' : 'made');
       const act = (): void => {
@@ -641,20 +663,20 @@ describe('RCX-113 residual: an intermediate component is never walked by path', 
     const { tree, outside, mid } = scene();
     const me = process.getuid?.() ?? -1;
     chmodSync(tree, 0o755);
-    hostIo({ trustedUid: me }).mkdir(join(mid, 'via-absolute-link'));
+    hostIo(gatePin({ trustedUid: me })).mkdir(join(mid, 'via-absolute-link'));
     expect(lstatSync(join(outside, 'via-absolute-link')).isDirectory()).toBe(true);
     symlinkSync('../outside/b', join(tree, 'relative'));
-    hostIo({ trustedUid: me }).writeFile(join(tree, 'relative', 'f'), 'x\n', 0o600);
+    hostIo(gatePin({ trustedUid: me })).writeFile(join(tree, 'relative', 'f'), 'x\n', 0o600);
     expect(readFileSync(join(outside, 'b', 'f'), 'utf8')).toBe('x\n');
     // Same link, same owner — but now the group may write the directory holding it.
     chmodSync(tree, 0o775);
-    expect(() => hostIo({ trustedUid: me }).mkdir(join(mid, 'never'))).toThrow(REFUSAL);
+    expect(() => hostIo(gatePin({ trustedUid: me })).mkdir(join(mid, 'never'))).toThrow(REFUSAL);
     expect(existsSync(join(outside, 'never'))).toBe(false);
     // A loop of trusted links ends as a refusal, not a hang.
     chmodSync(tree, 0o755);
     symlinkSync(join(tree, 'loop-b'), join(tree, 'loop-a'));
     symlinkSync(join(tree, 'loop-a'), join(tree, 'loop-b'));
-    expect(() => hostIo({ trustedUid: me }).mkdir(join(tree, 'loop-a', 'x'))).toThrow(/too many symbolic links/);
+    expect(() => hostIo(gatePin({ trustedUid: me })).mkdir(join(tree, 'loop-a', 'x'))).toThrow(/too many symbolic links/);
   });
 
   test('the doors still do their job in a real tree, and the working directory is put back — after a refusal too', () => {
@@ -688,9 +710,9 @@ describe('RCX-113 residual: an intermediate component is never walked by path', 
   test.if(!existsSync('/proc/self/fd'))('a rename across directories on Linux without /proc/self/fd is refused', () => {
     const { tree } = scene();
     writeFileSync(join(tree, 'real', 'source'), 'x');
-    expect(() => renamePinned(join(tree, 'real', 'source'), join(tree, 'real', 'b', 'dest'), {}, 'linux')).toThrow(/\/proc\/self\/fd is not available/);
+    expect(() => renamePinned(join(tree, 'real', 'source'), join(tree, 'real', 'b', 'dest'), gatePin({ platform: 'linux' }))).toThrow(/\/proc\/self\/fd is not available/);
     expect(existsSync(join(tree, 'real', 'source'))).toBe(true);
-    renamePinned(join(tree, 'real', 'source'), join(tree, 'real', 'same-dir'), {}, 'linux'); // one directory: no handle needed
+    renamePinned(join(tree, 'real', 'source'), join(tree, 'real', 'same-dir'), gatePin({ platform: 'linux' })); // one directory: no handle needed
     expect(existsSync(join(tree, 'real', 'same-dir'))).toBe(true);
   });
 });
@@ -724,12 +746,12 @@ describe('the writer is durable, and chmod says what really happened', () => {
     mkdirSync(join(base, 'p', 'q'), { recursive: true });
     const ino = (path: string): string => String(statSync(path).ino);
     const seen: string[] = [];
-    const io = hostIo({
+    const io = hostIo(gatePin({
       sync: fd => {
         const entry = fstatSync(fd);
         seen.push(`${entry.isDirectory() ? 'dir' : 'file'}:${entry.ino}`);
       },
-    });
+    }));
     const flushed = (act: () => void): string[] => {
       seen.length = 0;
       act();
@@ -753,11 +775,11 @@ describe('the writer is durable, and chmod says what really happened', () => {
 
     // A filesystem that does not flush a DIRECTORY handle does not fail the door — each such errno.
     const failing = (code: string) =>
-      hostIo({
+      hostIo(gatePin({
         sync: fd => {
           if (fstatSync(fd).isDirectory()) throw Object.assign(new Error(`${code}: fsync`), { code });
         },
-      });
+      }));
     for (const code of ['EINVAL', 'ENOTSUP', 'EOPNOTSUPP', 'EBADF']) {
       const tolerant = failing(code);
       const at = join(base, 'p', `unsupported-${code}`);
@@ -780,11 +802,11 @@ describe('the writer is durable, and chmod says what really happened', () => {
     expect(() => broken.unlink(join(at, 'new'))).toThrow(/EIO/);
     expect(() => broken.rename(join(at, 'f'), join(base, 'p', 'q', 'f'))).toThrow(/EIO/); // across directories
     // …and a FILE whose bytes could not be flushed is not written at all, whatever the errno.
-    const noData = hostIo({
+    const noData = hostIo(gatePin({
       sync: () => {
         throw Object.assign(new Error('EINVAL: fsync'), { code: 'EINVAL' });
       },
-    });
+    }));
     expect(() => noData.writeFile(join(base, 'p', 'never'), 'x', 0o600)).toThrow('EINVAL');
     expect(existsSync(join(base, 'p', 'never'))).toBe(false);
   });

@@ -54,3 +54,31 @@ Same day (review of 8e92285734/bb8b0530df #2): the catalog entry of `DEDALO_PROX
 `emptyIsUnset: true` — an EMPTY value is "no record, no check" (before: a malformed-record line).
 The live-card gate's unset leg sets it empty, which shadows readEnv's `../private/.env` fallback,
 and asserts `readOptionalString` reads undefined; mutant (flag dropped) red.
+
+## Addendum 2026-12-06 — review of 61fbefb4c6 (S3 #3–#6)
+
+`--refresh-units`, body-caps half (`src/core/install/host/production/body_caps_refresh.ts`, `refresh_units_cli.ts`):
+- **`private/.env` that is there but cannot be read as one is a refusal, not the defaults.**
+  Absent means the defaults. A symlink, a non-regular file, a file past `ENV_READ_MAX_BYTES`
+  (1 MiB) or an unreadable one refuses with `install.state_conflict`, as does one that does not
+  parse (`EnvFileSyntaxError`). The sentence names the file and why ("… nothing re-rendered").
+  The refusal comes before any write, so the site, the drop-in and the record keep the raised
+  cap. Before this, such a file was read as the defaults and the refresh LOWERED the site, the
+  drop-in and the record.
+- **Every root spawn of the verb is bounded.** `ROOT_COMMAND_TIMEOUT_MS` = 120 s, SIGKILL.
+  `runRootCommand` answers 124 with `<argv0> did not finish within N s (killed)`, so a hung
+  configtest restores the previous site and refuses. The verb's `systemctl` refuses when it
+  times out.
+
+Gates (`test/unit/refresh_units_verb_native.test.ts`, 30):
+- the raise is judged for nginx AND Apache (each flavor's root configtest, then its own
+  service's reload) and for the JSON-auth cap alone;
+- the report's `rendered <site> (the body caps in private/.env)` line and the `next` reload
+  clause are asserted, and are absent on the unchanged rerun;
+- a hung configtest (a real `sleep`, killed at a 200 ms bound) restores the site;
+- the record vanishing mid-refresh gives its sentence;
+- an unreadable `.env` refuses with nothing written, in four forms: symlink, oversize,
+  directory, unparsable. Control: absent means the defaults.
+
+Mutants red: unreadable read as defaults; unparsable read as defaults; no timeout; reload always
+nginx; JSON cap ignored; site line dropped.

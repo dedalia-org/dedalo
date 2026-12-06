@@ -551,7 +551,7 @@ function unsupportedFacts(os: { os: OsRowId | null; osName: string }, euid: numb
 }
 
 /** The most of an instance's private/.env read for its body caps (a real one is a few KiB). */
-const ENV_READ_MAX_BYTES = 1024 * 1024;
+export const ENV_READ_MAX_BYTES = 1024 * 1024;
 
 /**
  * The caps a plan renders the web server's limits AND their record from (the site,

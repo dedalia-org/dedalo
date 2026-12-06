@@ -15,4 +15,6 @@ On a Docker stack, after you raise the nginx limit, set `DEDALO_PROXY_BODY_LIMIT
 `.dedalo.env` to match. On a production instance, apply a raised cap with the installer's
 `--refresh-units` (as root): it re-renders the site, the record and the install record together
 from `private/.env`, tests and reloads the web server, and the card clears after the instance's
-restart.
+restart. If `private/.env` is there but cannot be read as the instance's own file (a symbolic
+link, not a regular file, over 1 MiB) or does not parse, the refresh stops and changes nothing,
+instead of applying the default limits.

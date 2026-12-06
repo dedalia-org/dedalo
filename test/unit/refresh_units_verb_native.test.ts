@@ -45,10 +45,11 @@ import {
 import { proxyBodyLimitErrors } from '../../src/core/area_maintenance/widgets/proxy_body_limits_check.ts';
 import { planBodyCaps } from '../../src/core/install/host/facts.ts';
 import { hostFs } from '../../src/core/install/host/fs.ts';
-import { configTest, sitePath } from '../../src/core/install/host/production/common.ts';
+import { configTest, sitePath, webFlavor } from '../../src/core/install/host/production/common.ts';
 import { recordedPlanContext } from '../../src/core/install/host/production/instance_record.ts';
 import {
 	instanceRunLock,
+	ROOT_COMMAND_TIMED_OUT,
 	realDeps,
 	refreshUnitsLines,
 	runRefreshUnitsCli,
@@ -72,7 +73,9 @@ import {
 	answersFromCliArgs,
 } from '../../src/core/install/install_plan.ts';
 import { installerIdentity } from '../../src/core/install/installer_identity.ts';
+import { STATE_FILE } from '../../src/core/install/run_files_core.ts';
 import { BUILD_INFO_PATH, parseReleaseVersion } from '../../src/core/update/release_identity.ts';
+import type { HostVariant } from '../helpers/install_host_scratch.ts';
 import {
 	freshRequest,
 	INSTANCE,
@@ -89,6 +92,9 @@ import {
 	SCENE_VARIANT,
 	sceneHost,
 } from '../helpers/refresh_units_scene.ts';
+
+/** The scene's OS row and certificate, served by Apache (the other web flavor). */
+const APACHE_VARIANT: HostVariant = { ...SCENE_VARIANT, web: 'apache' };
 
 // realpath: macOS's tmpdir is under a symlink (/var → /private/var), which the verb refuses
 const base = realpathSync(mkdtempSync(join(tmpdir(), 'dedalo_refresh_units_verb_')));
@@ -109,9 +115,9 @@ interface Scene {
 	notes: { note: (line: string) => void; warn: (line: string) => void };
 }
 
-async function installedScene(): Promise<Scene> {
-	const host = sceneHost(base);
-	const done = await runHost(host, freshRequest(productionPlan(SCENE_VARIANT).planFile));
+async function installedScene(variant: HostVariant = SCENE_VARIANT): Promise<Scene> {
+	const host = sceneHost(base, variant);
+	const done = await runHost(host, freshRequest(productionPlan(variant).planFile));
 	expect(done.outcome.result).toBe('complete');
 	const stage = join(host.root, VERIFIED_STAGE_ROOT, SHA, 'tree', 'dedalo');
 	mkdirSync(dirname(stage), { recursive: true });
@@ -709,15 +715,66 @@ describe('RCX-246: root records the release it staged into bin/, and never stage
 describe('owner ruling 2026-12-06 #1: a raised body cap has ONE path — --refresh-units re-renders site + drop-in + record together', () => {
 	const RAISED = 512 * 1024 * 1024;
 
-	/** The recorded ctx (stage source) and its private/.env with SERVER_MAX_BODY_BYTES raised. */
-	function raise(scene: Scene) {
+	const JSON_RAISED = 32 * 1024 * 1024;
+
+	/** The recorded ctx (stage source) and its private/.env with one cap raised (the upload cap by default). */
+	function raise(scene: Scene, cap: 'upload' | 'json' = 'upload') {
 		const ctx = recordedPlanContext(INSTANCE, { ...depsOf(scene), source: scene.stage });
 		const env = join(scene.host.root, ctx.paths.privateDir, '.env');
 		mkdirSync(dirname(env), { recursive: true });
 		const prior = existsSync(env) ? readFileSync(env, 'utf8') : '';
-		writeFileSync(env, `${prior}\nSERVER_MAX_BODY_BYTES=${RAISED}\n`);
-		const caps = { ...planBodyCaps(ctx.facts), uploadBytes: RAISED };
-		return { ctx, caps, live: { ...ctx, facts: { ...ctx.facts, bodyCaps: caps } } };
+		const line =
+			cap === 'upload'
+				? `SERVER_MAX_BODY_BYTES=${RAISED}`
+				: `SERVER_MAX_JSON_BODY_AUTH_BYTES=${JSON_RAISED}`;
+		writeFileSync(env, `${prior}\n${line}\n`);
+		const caps =
+			cap === 'upload'
+				? { ...planBodyCaps(ctx.facts), uploadBytes: RAISED }
+				: { ...planBodyCaps(ctx.facts), jsonAuthBytes: JSON_RAISED };
+		return { ctx, env, caps, live: { ...ctx, facts: { ...ctx.facts, bodyCaps: caps } } };
+	}
+
+	/** The whole raise, judged: site, drop-in, record, the root test then the reload, the report. */
+	async function raisedAndJudged(variant: HostVariant, cap: 'upload' | 'json') {
+		const scene = await installedScene(variant);
+		const { ctx, caps, live } = raise(scene, cap);
+		const site = join(scene.host.root, sitePath(ctx));
+		const reloadLine = `reload ${webFlavor(ctx).service}`;
+		expect(proxyBodyLimitErrors(recordedLimits(scene), caps)).not.toEqual([]);
+		const report = refreshUnitsVerb(INSTANCE, depsOf(scene));
+		expect(readFileSync(site, 'utf8')).toBe(siteText(live, certificatePaths(live)));
+		expect(recordedLimits(scene)).toBe(formatProxyBodyLimits(proxyBodyLimits(caps)));
+		expect(proxyBodyLimitErrors(recordedLimits(scene), caps)).toEqual([]);
+		expect(readRecordOver(scene.host)(INSTANCE)?.state?.preflight.host?.facts.bodyCaps).toEqual(
+			caps,
+		);
+		// root tested the configuration, then the web server reloaded — before the units' daemon-reload
+		const order = scene.calls.map((call) => call.join(' '));
+		const test = order.indexOf(['<root>', ...configTest(ctx).argv].join(' '));
+		const reload = order.indexOf(reloadLine);
+		expect(test).toBeGreaterThanOrEqual(0);
+		expect(reload).toBeGreaterThan(test);
+		expect(order.indexOf('daemon-reload')).toBeGreaterThan(reload);
+		// the operator is TOLD: the site line, and the next step names the site and the reload
+		expect(report.site).toBe(sitePath(ctx));
+		expect(
+			refreshUnitsLines(report).filter((line) => line.startsWith(`rendered  ${sitePath(ctx)}`)),
+		).toEqual([`rendered  ${sitePath(ctx)} (the body caps in private/.env)`]);
+		expect(report.next).toContain(
+			`; ${sitePath(ctx)} re-rendered for the body caps in private/.env and ${webFlavor(ctx).service} reloaded`,
+		);
+		// unchanged caps: no site write, no configtest, no reload, nothing said of a site
+		scene.calls.length = 0;
+		const again = refreshUnitsVerb(INSTANCE, depsOf(scene));
+		expect(again.site).toBeNull();
+		expect(again.next).not.toContain('re-rendered for the body caps');
+		expect(refreshUnitsLines(again).join('\n')).not.toContain('(the body caps in private/.env)');
+		expect(scene.calls.map((call) => call.join(' '))).not.toContain(reloadLine);
+		expect(scene.calls.map((call) => call.join(' '))).not.toContain(
+			['<root>', ...configTest(ctx).argv].join(' '),
+		);
+		return { scene, ctx };
 	}
 
 	function recordedLimits(scene: Scene): string | undefined {
@@ -733,32 +790,111 @@ describe('owner ruling 2026-12-06 #1: a raised body cap has ONE path — --refre
 		return undefined;
 	}
 
-	test('site, drop-in record and install record follow the raise; the check_config comparison clears; a second run touches nothing', async () => {
+	test('site, drop-in record and install record follow the raise; the check_config comparison clears; the report says it; a second run touches nothing', async () => {
+		const { ctx } = await raisedAndJudged(SCENE_VARIANT, 'upload');
+		expect(webFlavor(ctx).service).toBe('nginx');
+	});
+
+	test('Apache: its own configuration test (apachectl configtest, as root) and its own service reloaded', async () => {
+		const { ctx } = await raisedAndJudged(APACHE_VARIANT, 'upload');
+		expect(configTest(ctx).argv.slice(-1)).toEqual(['configtest']);
+		expect(webFlavor(ctx).service).not.toBe('nginx');
+	});
+
+	test('the JSON-auth cap alone moving is a move too (jsonAuthBytes): the same three follow it', async () => {
+		await raisedAndJudged(SCENE_VARIANT, 'json');
+	});
+
+	test('a configuration test that HANGS is killed at the bound (124): the previous site restored, the verb refuses', async () => {
 		const scene = await installedScene();
-		const { ctx, caps, live } = raise(scene);
+		const { ctx } = raise(scene);
 		const site = join(scene.host.root, sitePath(ctx));
-		expect(proxyBodyLimitErrors(recordedLimits(scene), caps)).not.toEqual([]);
-		refreshUnitsVerb(INSTANCE, depsOf(scene));
-		expect(readFileSync(site, 'utf8')).toBe(siteText(live, certificatePaths(live)));
-		expect(recordedLimits(scene)).toBe(formatProxyBodyLimits(proxyBodyLimits(caps)));
-		expect(proxyBodyLimitErrors(recordedLimits(scene), caps)).toEqual([]);
-		expect(readRecordOver(scene.host)(INSTANCE)?.state?.preflight.host?.facts.bodyCaps).toEqual(
-			caps,
+		const siteBefore = readFileSync(site, 'utf8');
+		const deps = depsOf(scene, {
+			runRoot: (argv) => runRootCommand(['/bin/sleep', '5', ...argv.slice(0, 0)], 200),
+		});
+		expect(() => refreshUnitsVerb(INSTANCE, deps)).toThrow(
+			new RegExp(
+				`configuration test FAILED.*exited ${ROOT_COMMAND_TIMED_OUT}: /bin/sleep did not finish within 0.2 s \\(killed\\).*previous .* is restored`,
+			),
 		);
-		// root tested the configuration, then the web server reloaded — before the units' daemon-reload
-		const order = scene.calls.map((call) => call.join(' '));
-		const test = order.indexOf(['<root>', ...configTest(ctx).argv].join(' '));
-		const reload = order.indexOf('reload nginx');
-		expect(test).toBeGreaterThanOrEqual(0);
-		expect(reload).toBeGreaterThan(test);
-		expect(order.indexOf('daemon-reload')).toBeGreaterThan(reload);
-		// unchanged caps: no site write, no configtest, no reload
-		scene.calls.length = 0;
-		refreshUnitsVerb(INSTANCE, depsOf(scene));
-		expect(scene.calls.map((call) => call.join(' '))).not.toContain('reload nginx');
-		expect(scene.calls.map((call) => call.join(' '))).not.toContain(
-			['<root>', ...configTest(ctx).argv].join(' '),
+		expect(readFileSync(site, 'utf8')).toBe(siteBefore);
+		expect(scene.calls.map((call) => call[0])).not.toContain('daemon-reload');
+	});
+
+	test('the install record vanishing during the refresh is said, never a silent half', async () => {
+		const scene = await installedScene();
+		raise(scene);
+		const state = join(scene.host.root, `/var/lib/dedalo-install/${INSTANCE}`, STATE_FILE);
+		const deps = depsOf(scene, {
+			systemctl: (argv) => {
+				scene.calls.push([...argv]);
+				if (argv[0] === 'daemon-reload') rmSync(state);
+			},
+		});
+		expect(() => refreshUnitsVerb(INSTANCE, deps)).toThrow(
+			`the install record of '${INSTANCE}' vanished during the refresh — the units and the site carry the new body caps, the record does not; run --refresh-units again`,
 		);
+	});
+
+	for (const [name, plantEnv, why] of [
+		[
+			'a symbolic link',
+			(env: string) => {
+				writeFileSync(`${env}.real`, `SERVER_MAX_BODY_BYTES=${RAISED}\n`);
+				rmSync(env);
+				symlinkSync(`${env}.real`, env);
+			},
+			'a symbolic link (never followed',
+		],
+		[
+			'past the read bound',
+			(env: string) =>
+				writeFileSync(env, `SERVER_MAX_BODY_BYTES=${RAISED}\n${'#'.repeat(1024 * 1024)}\n`),
+			'larger than 1048576 bytes, or unreadable',
+		],
+		[
+			'a directory',
+			(env: string) => {
+				rmSync(env);
+				mkdirSync(env);
+			},
+			'not a regular file',
+		],
+		[
+			'unparsable',
+			(env: string) => writeFileSync(env, `SERVER_MAX_BODY_BYTES="${RAISED}\n`),
+			'not a valid env file',
+		],
+	] as const) {
+		test(`review #4: a private/.env that is ${name} REFUSES before any write — never read as the defaults (a raised cap lowered)`, async () => {
+			const scene = await installedScene();
+			const { env, caps } = raise(scene);
+			refreshUnitsVerb(INSTANCE, depsOf(scene)); // the record now holds the raised cap
+			expect(readRecordOver(scene.host)(INSTANCE)?.state?.preflight.host?.facts.bodyCaps).toEqual(
+				caps,
+			);
+			plantEnv(env);
+			scene.calls.length = 0;
+			const before = snapshot(scene.host);
+			expect(() => refreshUnitsVerb(INSTANCE, depsOf(scene))).toThrow(
+				new RegExp(
+					`${env.slice(scene.host.root.length).replaceAll('.', '\\.')} is ${why.replace('(', '\\(')}.*nothing re-rendered`,
+				),
+			);
+			expect(snapshot(scene.host)).toEqual(before);
+			expect(scene.calls).toEqual([]);
+			expect(readRecordOver(scene.host)(INSTANCE)?.state?.preflight.host?.facts.bodyCaps).toEqual(
+				caps,
+			);
+		});
+	}
+
+	test('control: NO private/.env at all is the defaults (nothing refused)', async () => {
+		const scene = await installedScene();
+		const ctx = recordedPlanContext(INSTANCE, { ...depsOf(scene), source: scene.stage });
+		rmSync(join(scene.host.root, ctx.paths.privateDir, '.env'), { force: true });
+		expect(() => refreshUnitsVerb(INSTANCE, depsOf(scene))).not.toThrow();
 	});
 
 	test('a failed configuration test restores the previous site and refuses: drop-ins and record untouched', async () => {

@@ -68,8 +68,29 @@ const LOCK_NOTES: LockNotes = {
 	warn: (line) => console.error(`  ⚠ ${line}`),
 };
 
+/**
+ * Every spawn of the verb is BOUNDED (review of 61fbefb4c6 #3): it runs under the
+ * instance's run lock, and a configuration test that hangs would hold that lock
+ * with an untested site on disk. Past the bound the command is SIGKILLed and
+ * answers 124 — a failure: the site is restored, the verb refuses.
+ */
+export const ROOT_COMMAND_TIMEOUT_MS = 120_000;
+
+/** The exit code of a command the bound killed (timeout(1)'s). */
+export const ROOT_COMMAND_TIMED_OUT = 124;
+
 function systemctl(argv: readonly string[]): void {
-	const run = Bun.spawnSync(['systemctl', ...argv], { stdout: 'inherit', stderr: 'inherit' });
+	const run = Bun.spawnSync(['systemctl', ...argv], {
+		stdout: 'inherit',
+		stderr: 'inherit',
+		timeout: ROOT_COMMAND_TIMEOUT_MS,
+		killSignal: 'SIGKILL',
+	});
+	if (run.exitedDueToTimeout === true)
+		hostRefuse(
+			'install.step_failed',
+			`systemctl ${argv.join(' ')} did not finish within ${ROOT_COMMAND_TIMEOUT_MS / 1000} s (killed)`,
+		);
 	if (run.exitCode !== 0)
 		hostRefuse('install.step_failed', `systemctl ${argv.join(' ')} exited ${run.exitCode}`);
 }
@@ -78,9 +99,23 @@ function systemctl(argv: readonly string[]): void {
  * One root command of the verb: the root-owned script it just staged from the verified
  * release. Exported for its gate (the spawn-failure sentence).
  */
-export function runRootCommand(argv: readonly string[]): { exitCode: number; output: string } {
+export function runRootCommand(
+	argv: readonly string[],
+	timeoutMs: number = ROOT_COMMAND_TIMEOUT_MS,
+): { exitCode: number; output: string } {
 	try {
-		const run = Bun.spawnSync([...argv], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+		const run = Bun.spawnSync([...argv], {
+			stdin: 'ignore',
+			stdout: 'pipe',
+			stderr: 'pipe',
+			timeout: timeoutMs,
+			killSignal: 'SIGKILL',
+		});
+		if (run.exitedDueToTimeout === true)
+			return {
+				exitCode: ROOT_COMMAND_TIMED_OUT,
+				output: `${argv[0]} did not finish within ${timeoutMs / 1000} s (killed)`,
+			};
 		return {
 			exitCode: run.exitCode ?? 1,
 			output: `${run.stdout.toString()}${run.stderr.toString()}`,

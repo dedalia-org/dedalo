@@ -9,8 +9,13 @@
  * froze the caps the instance had at install; an operator who raises one later
  * runs the refresh, which here:
  *
- *   1. re-gathers the caps from the instance's `private/.env` (facts.ts
- *      instanceBodyCaps — read as untrusted: the service user writes it);
+ *   1. re-gathers the caps from the instance's `private/.env` (read as
+ *      untrusted: the service user writes it). NO file yet = the defaults; a
+ *      file that is THERE but cannot be read as one (a symlink, not a regular
+ *      file, past ENV_READ_MAX_BYTES, unreadable) or does not parse REFUSES
+ *      before any write — never read as the defaults, which would silently
+ *      lower a raised cap on the site, the drop-in and the record (review of
+ *      61fbefb4c6 #4);
  *   2. when they differ from the record's: re-renders the instance's ONE site
  *      file from them — only over a file whose first line is this plan's stamp
  *      (anything else is not the installer's: refused before any write) — tests
@@ -29,12 +34,14 @@
  */
 
 import type { EngineBodyCaps } from '../../../api/proxy_body_limits.ts';
+import { DEFAULT_BODY_CAPS } from '../../../api/proxy_body_limits.ts';
 import { readStateFile, writeStateFile } from '../../run_files_core.ts';
 import type { HostPlanCtx } from '../contract.ts';
-import { instanceBodyCaps, planBodyCaps } from '../facts.ts';
+import { ENV_READ_MAX_BYTES, planBodyCaps } from '../facts.ts';
 import type { HostFs } from '../fs.ts';
 import { INSTALL_STATE_ROOT } from '../layout.ts';
 import { hostRefuse } from '../refuse.ts';
+import { bodyCapsFromEnvText } from '../web/body_limits.ts';
 import { configTest, sitePath, stampOf, webFlavor } from './common.ts';
 import { certificatePaths, siteText } from './web.ts';
 
@@ -65,9 +72,39 @@ function sameBodyCaps(a: EngineBodyCaps, b: EngineBodyCaps): boolean {
 	return a.jsonAuthBytes === b.jsonAuthBytes && a.uploadBytes === b.uploadBytes;
 }
 
+/** Why a private/.env that is there is not one the refresh can read (the stat it has). */
+function unreadableEnvWhy(stat: NonNullable<ReturnType<HostFs['stat']>>): string {
+	if (stat.isSymlink)
+		return 'a symbolic link (never followed: the service user writes that directory)';
+	if (!stat.isFile) return 'not a regular file';
+	return `larger than ${ENV_READ_MAX_BYTES} bytes, or unreadable`;
+}
+
+/**
+ * The caps private/.env sets NOW: no file = the defaults; a file the refresh
+ * cannot read, or that does not parse, refuses (nothing written yet).
+ */
+function liveEnvCaps(fs: HostFs, privateDir: string): EngineBodyCaps {
+	const path = `${privateDir}/.env`;
+	const stat = fs.stat(path);
+	if (stat === null) return DEFAULT_BODY_CAPS;
+	const text = fs.readUntrustedText(path, ENV_READ_MAX_BYTES);
+	const refuse = (why: string): never =>
+		hostRefuse(
+			'install.state_conflict',
+			`${path} is ${why}: the body caps it sets are not known, and reading it as the defaults would lower a raised cap on the site, the drop-in and the record — nothing re-rendered; make it the instance's own regular file and run --refresh-units again`,
+		);
+	if (text === null) return refuse(unreadableEnvWhy(stat));
+	try {
+		return bodyCapsFromEnvText(text);
+	} catch (error) {
+		return refuse(`not a valid env file (${(error as Error).message})`);
+	}
+}
+
 /** The recorded ctx with the caps the instance's private/.env sets now. */
 export function liveCapsContext(recorded: HostPlanCtx, fs: HostFs): LiveCaps {
-	const caps = instanceBodyCaps(fs, recorded.paths);
+	const caps = liveEnvCaps(fs, recorded.paths.privateDir);
 	return {
 		ctx: { ...recorded, facts: { ...recorded.facts, bodyCaps: caps } },
 		changed: !sameBodyCaps(caps, planBodyCaps(recorded.facts)),
