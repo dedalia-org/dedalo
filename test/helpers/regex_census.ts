@@ -338,22 +338,44 @@ export interface RegisteredTest {
  * `.only` or any other member-callee describe, under an `if`, inside a function
  * that is not a plain describe's callback (never called, or called
  * conditionally), a title in a comment or a string. A proof that does not run is
- * no proof.
+ * no proof. `dbReady` admits the one DB-tier guard `.if(DB_READY)` (see liveCalleeName).
  */
-export function registeredTests(text: string): RegisteredTest[] {
+export function registeredTests(
+	text: string,
+	options: { dbReady?: boolean } = {},
+): RegisteredTest[] {
 	const found: RegisteredTest[] = [];
-	liveRegistrations(parseModule(text).body, found);
+	liveRegistrations(parseModule(text).body, found, options.dbReady === true);
 	return found;
 }
 
-/** Statement-level `test`/`it` registrations of `statements`, descending only through plain `describe(…)`. */
-function liveRegistrations(statements: Node[], found: RegisteredTest[]): void {
+/**
+ * The callee name of a LIVE registration call: `test` / `it` / `describe` as a
+ * plain identifier — or, with `dbReady`, exactly `<name>.if(DB_READY)(…)`, the
+ * suite's DB-tier guard (test/helpers/db_ready.ts: an explicit SKIP when the
+ * suite Postgres is unreachable, never a silent pass). Any other condition is dead.
+ */
+function liveCalleeName(call: Node, dbReady: boolean): string | null {
+	const callee = call.callee;
+	if (callee?.type === 'Identifier') return callee.name;
+	if (!dbReady || callee?.type !== 'CallExpression') return null;
+	const member = callee.callee;
+	const [condition, ...rest] = callee.arguments;
+	if (member?.type !== 'MemberExpression' || member.object?.type !== 'Identifier') return null;
+	if (member.property?.type !== 'Identifier' || member.property.name !== 'if') return null;
+	if (rest.length > 0 || condition?.type !== 'Identifier' || condition.name !== 'DB_READY')
+		return null;
+	return member.object.name;
+}
+
+/** Statement-level `test`/`it` registrations of `statements`, descending only through live `describe(…)`. */
+function liveRegistrations(statements: Node[], found: RegisteredTest[], dbReady: boolean): void {
 	for (const statement of statements) {
 		const call = statement.type === 'ExpressionStatement' ? statement.expression : null;
-		if (call?.type !== 'CallExpression' || call.callee?.type !== 'Identifier') continue;
-		const name = call.callee.name;
+		if (call?.type !== 'CallExpression') continue;
+		const name = liveCalleeName(call, dbReady);
 		if (name === 'test' || name === 'it') found.push(registration(call));
-		else if (name === 'describe') liveRegistrations(callbackStatements(call), found);
+		else if (name === 'describe') liveRegistrations(callbackStatements(call), found, dbReady);
 	}
 }
 

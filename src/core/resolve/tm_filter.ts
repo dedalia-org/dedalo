@@ -27,7 +27,7 @@
  * client input); every comparison VALUE travels as a bound `$N` parameter.
  */
 
-import { isReferencedByLeaf } from '../concepts/sqo.ts';
+import { isReferencedByLeaf, isReferencesLeaf } from '../concepts/sqo.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import {
 	type NormalizedDate,
@@ -280,13 +280,34 @@ function refuseReferencedBy(): never {
 }
 
 /**
- * Throw when ANY node of a TM read's sqo.filter is a `referenced_by` leaf.
+ * The same refusal for its inverse twin, the `references` leaf
+ * (WC-2026-12-05-search-references-leaf): it compiles to `(section_tipo,
+ * section_id) IN (<owners in matrix_relation_index>)` over T's MATRIX rows —
+ * the index names live records, not the log's snapshots — so it has no
+ * matrix_time_machine form either, and pathless it would WIDEN the list.
+ */
+function refuseReferences(): never {
+	throw new DedaloError('engine.uncovered_scope', {
+		message:
+			'time machine search: a references filter leaf has no matrix_time_machine form (uncovered — ledger, never silently widened)',
+	});
+}
+
+/** Refuse either relational leaf (referenced_by / references) — TM has a form for neither. */
+function refuseRelationalLeaf(filter: object): void {
+	if (isReferencedByLeaf(filter)) refuseReferencedBy();
+	if (isReferencesLeaf(filter)) refuseReferences();
+}
+
+/**
+ * Throw when ANY node of a TM read's sqo.filter is a `referenced_by` leaf — or
+ * its inverse twin, a `references` leaf (the name kept for its callers).
  * buildTmWhere calls it FIRST, because its locator and tipo-column surfaces never
  * reach conformTmFilter — a leaf there would vanish just the same.
  */
 export function assertNoTmReferencedBy(filter: unknown): void {
 	if (filter === null || typeof filter !== 'object') return;
-	if (isReferencedByLeaf(filter)) refuseReferencedBy();
+	refuseRelationalLeaf(filter);
 	for (const child of filterChildren(filter)) assertNoTmReferencedBy(child);
 }
 
@@ -319,7 +340,7 @@ function joinTmGroup(opKey: string, parts: readonly string[]): string | null {
  */
 export function conformTmFilter(filter: unknown, sink: ParamSink): string | null {
 	if (filter === null || typeof filter !== 'object') return null;
-	if (isReferencedByLeaf(filter)) refuseReferencedBy();
+	refuseRelationalLeaf(filter);
 	const node = filter as Record<string, unknown>;
 
 	const opKey = Object.keys(node).find((key) => BOOLEAN_OPERATORS.has(key));

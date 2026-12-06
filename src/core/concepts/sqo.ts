@@ -378,6 +378,102 @@ function assertReferencedByLeafAt(leaf: unknown, depth: number): void {
 }
 
 /**
+ * ONE TARGET of a `references` leaf (WC-2026-12-05-search-references-leaf):
+ * exactly the host address the relation_list panel's own
+ * `sqo.filter_by_locators` pin carries — `section_tipo` + an integer
+ * `section_id` (a JSON number or a decimal string), nothing else. Strict: a
+ * narrowing the panel cannot ask (`from_component_tipo`, `type`) would be a
+ * different question with its own disclosure, so it is refused, not ignored.
+ */
+export const referencesTargetSchema = z
+	.object({
+		section_tipo: boundedIdentifier(),
+		section_id: z.union([
+			z.number().int().nonnegative(),
+			z.string().regex(/^[0-9]{1,10}$/, 'a decimal record id'),
+		]),
+	})
+	.strict();
+export type ReferencesTargetLocator = z.infer<typeof referencesTargetSchema>;
+
+/**
+ * THE `references` LEAF'S BODY — the INVERSE twin of `referenced_by`: inside
+ * T's filter, the T rows that HOLD a locator pointing at any of `locators`
+ * (search/builders/builder_references.ts). At most CLIENT_MAX_LOCATOR_PINS
+ * targets — refused past it, never truncated (a dropped target narrows the
+ * answer in silence). `op` accepts only 'OR' (the panel's own join).
+ */
+export const referencesBodySchema = z
+	.object({
+		locators: z.array(referencesTargetSchema).min(1).max(CLIENT_MAX_LOCATOR_PINS),
+		op: z.literal('OR').optional(),
+	})
+	.strict();
+export type ReferencesBody = z.infer<typeof referencesBodySchema>;
+
+/** The leaf itself: exactly `{ references: <body> }` — no q, no path. */
+const referencesLeafSchema = z.object({ references: z.unknown() }).strict();
+
+/** Does this filter item name a `references` leaf (whatever its validity)? */
+export function isReferencesLeaf(item: unknown): item is { references: unknown } {
+	return (
+		item !== null &&
+		typeof item === 'object' &&
+		!Array.isArray(item) &&
+		Object.hasOwn(item, 'references')
+	);
+}
+
+/**
+ * Parse ONE `references` leaf strictly → its body. Throws
+ * `request.invalid_options` on any deviation (a key beside `references`, an
+ * unknown body key, no locator, more than CLIENT_MAX_LOCATOR_PINS, a locator
+ * with an extra key or a non-integer id).
+ */
+export function parseReferencesLeaf(item: unknown): ReferencesBody {
+	const leaf = referencesLeafSchema.safeParse(item);
+	if (!leaf.success) invalidReferences('the leaf holds only the references key');
+	const body = referencesBodySchema.safeParse(leaf.data.references);
+	if (!body.success) invalidReferences(firstIssue(body.error));
+	return body.data;
+}
+
+/** The refusal of a malformed `references` leaf — loud, typed, never a silent widening. */
+function invalidReferences(reason: string): never {
+	throw new DedaloError('request.invalid_options', {
+		message: `sqo: invalid references leaf — ${reason}`,
+		publicMessage: `Invalid references filter: ${reason}`,
+	});
+}
+
+/**
+ * Validate every `references` leaf of a filter tree, INCLUDING those inside a
+ * `referenced_by` source's own filter (it conforms there too). Throws
+ * `request.invalid_options`. A malformed `referenced_by` source is left to
+ * {@link assertReferencedByTree}.
+ */
+export function assertReferencesTree(filter: unknown): void {
+	if (filter === null || typeof filter !== 'object') return;
+	if (isReferencesLeaf(filter)) {
+		parseReferencesLeaf(filter);
+		return;
+	}
+	if (isReferencedByLeaf(filter)) {
+		assertReferencesTree(referencedBySourceFilter(filter));
+		return;
+	}
+	for (const item of filterNodeChildren(filter)) assertReferencesTree(item);
+}
+
+/** A `referenced_by` leaf's source filter, whatever the leaf's validity (undefined when none). */
+function referencedBySourceFilter(leaf: { referenced_by: unknown }): unknown {
+	const source = leaf.referenced_by;
+	return source !== null && typeof source === 'object'
+		? (source as { filter?: unknown }).filter
+		: undefined;
+}
+
+/**
  * THE relation_targets DOOR'S GATE for an untrusted source set: the same
  * server-only strip (recursive, ceilinged) as {@link sanitizeClientSqo}, then
  * the strict schema and the nesting bound over its filter (the source itself
@@ -387,6 +483,7 @@ export function sanitizeClientReferencedBySource(untrusted: unknown): Referenced
 	const stripped = stripServerOnlyKeysRecursive(untrusted, 0, { nodes: 0 });
 	const source = parseReferencedBySource(stripped);
 	assertReferencedByTree(source.filter, 1);
+	assertReferencesTree(source.filter);
 	return source;
 }
 
@@ -624,6 +721,30 @@ export function pageClampedNotice(
 	};
 }
 
+/** The section a sanitize log line names: a string section_tipo, else '?'. */
+function strippedScopeLabel(stripped: Record<string, unknown>): string {
+	return typeof stripped.section_tipo === 'string' ? stripped.section_tipo : '?';
+}
+
+/**
+ * filter_by_locators: HARDENING cap (2026-07-22, semantic-search pins). The
+ * node-count ceiling already bounds pins at ≈3.3k (each pin ≈ 3 counted
+ * nodes); this explicit clamp keeps the OR-legs and the locator_position
+ * ranking array a size the planner handles comfortably. Clamp, not reject —
+ * but LOUDLY (DEC-07 precedent above): a silently truncated pin set silently
+ * drops result rows. (A `references` leaf's locators are REFUSED past the same
+ * cap instead — assertReferencesTree.) Mutates `stripped`.
+ */
+function clampClientLocatorPins(stripped: Record<string, unknown>): void {
+	if (!Array.isArray(stripped.filter_by_locators)) return;
+	const pins = stripped.filter_by_locators as unknown[];
+	if (pins.length <= CLIENT_MAX_LOCATOR_PINS) return;
+	console.warn(
+		`[sqo] client filter_by_locators length ${pins.length} (section_tipo ${strippedScopeLabel(stripped)}) clamped to CLIENT_MAX_LOCATOR_PINS=${CLIENT_MAX_LOCATOR_PINS} — result set truncated (DEC-07)`,
+	);
+	stripped.filter_by_locators = pins.slice(0, CLIENT_MAX_LOCATOR_PINS);
+}
+
 /**
  * §7.5 SECURITY GATE — scrub an untrusted client SQO before it may enter the
  * search pipeline. PHP: search_query_object::sanitize_client_sqo (:834).
@@ -644,45 +765,28 @@ export function sanitizeClientSqo(untrustedSqo: Record<string, unknown>): Sqo {
 
 	// limit: clamp to the client ceiling (the ONE clamp — the tree children door
 	// applies the same function to its pagination.limit, ts_api.ts).
-	stripped.limit = clampClientLimit(
-		stripped.limit,
-		typeof stripped.section_tipo === 'string' ? stripped.section_tipo : '?',
-	);
+	stripped.limit = clampClientLimit(stripped.limit, strippedScopeLabel(stripped));
 
 	// offset: the ONE offset clamp (READ-4) — integer in [0, MAX_SAFE_INTEGER];
 	// a negative offset (INJ-06) is 0, one past any page (1e21) an empty page,
 	// never a raw `OFFSET 1e+21` reaching the assembler.
-	stripped.offset = clampClientOffset(
-		stripped.offset,
-		typeof stripped.section_tipo === 'string' ? stripped.section_tipo : '?',
-	);
+	stripped.offset = clampClientOffset(stripped.offset, strippedScopeLabel(stripped));
 	// total: integer coercion.
 	if (stripped.total !== undefined && stripped.total !== null) {
 		stripped.total = Math.trunc(Number(stripped.total)) || 0;
 	}
 
-	// filter_by_locators: HARDENING cap (2026-07-22, semantic-search pins). The
-	// node-count ceiling already bounds pins at ≈3.3k (each pin ≈ 3 counted
-	// nodes); this explicit clamp keeps the OR-legs and the locator_position
-	// ranking array a size the planner handles comfortably. Clamp, not reject —
-	// but LOUDLY (DEC-07 precedent above): a silently truncated pin set silently
-	// drops result rows.
-	if (Array.isArray(stripped.filter_by_locators)) {
-		const pins = stripped.filter_by_locators as unknown[];
-		if (pins.length > CLIENT_MAX_LOCATOR_PINS) {
-			const sectionTipo = typeof stripped.section_tipo === 'string' ? stripped.section_tipo : '?';
-			console.warn(
-				`[sqo] client filter_by_locators length ${pins.length} (section_tipo ${sectionTipo}) clamped to CLIENT_MAX_LOCATOR_PINS=${CLIENT_MAX_LOCATOR_PINS} — result set truncated (DEC-07)`,
-			);
-			stripped.filter_by_locators = pins.slice(0, CLIENT_MAX_LOCATOR_PINS);
-		}
-	}
+	clampClientLocatorPins(stripped);
 
 	// referenced_by leaves: strict shape + nesting bound, refused here at the
 	// client gate (server-only keys inside a nested source were already
 	// stripped above — the strip is recursive over the whole object). The
 	// conform stage re-asserts both for server-built SQOs.
 	assertReferencedByTree(stripped.filter);
+	// references leaves (WC-2026-12-05-search-references-leaf): strict shape and
+	// the pin cap, refused here — never truncated like the filter_by_locators
+	// clamp above (the conform stage re-parses for server-built SQOs).
+	assertReferencesTree(stripped.filter);
 
 	// lifecycle: force re-parse
 	stripped.parsed = false;
@@ -696,7 +800,7 @@ export function sanitizeClientSqo(untrustedSqo: Record<string, unknown>): Sqo {
  * stored SQO for the section. This is the read-back half of the session
  * navigation contract (readSectionRows persists, section context echoes as
  * `sqo_session`): it is how a secondary window opened plain (page/?tipo=X)
- * inherits the filter a dummy build stored (client open_records_in_window),
+ * inherits the filter a dummy build stored (client open_filtered_window),
  * and how tools re-enter the user's navigation.
  *
  * PHP semantics mirrored exactly: `!property_exists(client)` — an explicit

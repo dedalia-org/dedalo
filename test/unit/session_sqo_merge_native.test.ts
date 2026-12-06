@@ -4,7 +4,7 @@
  * send are filled from the session's stored SQO. This is the read-back half
  * of the session navigation contract; without it a secondary window opened
  * plain (page/?tipo=X) loses the filter its opener stored via the client's
- * open_records_in_window dummy build and shows the FULL section.
+ * open_filtered_window dummy build and shows the FULL section.
  *
  * PHP semantics pinned here:
  * - `!property_exists(client)` — a client-present key, EVEN explicit null,

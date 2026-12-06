@@ -180,7 +180,9 @@ describe('client_limit_zero_tripwire', () => {
 			'client/dedalo/core/ts_object/js/render_ts_id_column.js',
 			'client/dedalo/core/ts_object/js/ts_object.js',
 			'client/dedalo/core/component_email/js/component_email.js',
-			'client/dedalo/core/relation_list/js/relation_list.js',
+			// relation_list.js left this list 2026-12-05: its "open related records"
+			// no longer walks the id set (the window is pinned by a `references` leaf,
+			// WC-2026-12-05-search-references-leaf) — the limit:0 scan still covers it
 			'tools/tool_qr/js/tool_qr.js',
 		]) {
 			expect(code(file), `${file} does not resolve its bound through sqo_limit.js`).toMatch(

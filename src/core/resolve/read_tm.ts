@@ -337,7 +337,8 @@ async function buildTmWhere(sqo: Record<string, unknown>): Promise<{
 	rangeFilter: boolean;
 }> {
 	// Before ANY surface: the locator/tipo surfaces never conform sqo.filter, so a
-	// referenced_by leaf would be dropped there too (WC-2026-10-30).
+	// referenced_by (or references) leaf would be dropped there too
+	// (WC-2026-10-30, WC-2026-12-05-search-references-leaf).
 	assertNoTmReferencedBy(sqo.filter);
 	const params: unknown[] = [];
 	const locators = Array.isArray(sqo.filter_by_locators)

@@ -349,13 +349,37 @@ async function scopedQuestion(
  */
 async function inverseReferencesQuery(
 	locators: RelatedLocatorFilter[],
-	options: Pick<NonNullable<Parameters<typeof findInverseReferences>[1]>, 'sectionTipos' | 'op'>,
+	options: InverseReferencesQuestion,
 ): Promise<{ selectSql: string; params: string[]; where: string[] }> {
 	const params: string[] = [];
 	const push = (value: string): string => {
 		params.push(value);
 		return `$${params.length}`;
 	};
+	return { ...inverseReferencesOwnerSql(locators, options, push), params };
+}
+
+/** The owner question's narrowing: the OWNING sections and the locator join. */
+export type InverseReferencesQuestion = Pick<
+	NonNullable<Parameters<typeof findInverseReferences>[1]>,
+	'sectionTipos' | 'op'
+>;
+
+/**
+ * THE OWNER QUESTION AS SQL — the ONE derivation of "which records hold a
+ * locator pointing at any of `locators`" (rows `section_tipo, section_id`, one
+ * per owner, over alias `r` of matrix_relation_index), its values bound through
+ * the caller's `push` (positional `$N` for the sink's own statements, NAMED
+ * tokens for the `references` filter leaf — builders/builder_references.ts,
+ * which embeds exactly this SELECT, so the opened window's rows are the
+ * relation_list panel's rows by construction). Pure: the coverage requirement
+ * (requireInverseReferenceIndex) is the asker's.
+ */
+export function inverseReferencesOwnerSql(
+	locators: readonly RelatedLocatorFilter[],
+	options: InverseReferencesQuestion,
+	push: (value: string) => string,
+): { selectSql: string; where: string[] } {
 	const clauses = locators.map((locator) => locatorIndexClause(locator, push));
 	const where: string[] = [`(${clauses.join(' OR ')})`];
 	const ownerNarrow = ownerSectionsIn('r.section_tipo', options.sectionTipos, push);
@@ -368,9 +392,18 @@ async function inverseReferencesQuery(
 		selectSql: `SELECT r.section_tipo, r.section_id FROM matrix_relation_index r
 		 WHERE ${where.join(' AND ')}
 		 GROUP BY r.section_tipo, r.section_id${having}`,
-		params,
 		where,
 	};
+}
+
+/**
+ * The relation index must cover EVERY relation-capable table before any owner
+ * question is asked of it (an uncovered instance fails loudly with the
+ * maintenance remediation — never a silently narrowed answer). The
+ * `references` leaf's own door to the requirement findInverseReferences applies.
+ */
+export async function requireInverseReferenceIndex(): Promise<void> {
+	await requireRelationIndex(await getRelationTables());
 }
 
 /**

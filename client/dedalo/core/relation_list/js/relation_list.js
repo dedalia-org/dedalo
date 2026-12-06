@@ -20,10 +20,9 @@
 *  - Fires a separate `count` API call to obtain the total number of related
 *    records across all sections (used by the paginator; cached in `self.total`
 *    so repeated page turns do not re-count).
-*  - Exposes `get_related_records` for retrieving the full (unlimited) list of
-*    section_ids for a single section_tipo.
-*  - Exposes `open_related_records` as a thin delegation to `open_records_in_window`,
-*    which opens a filtered section view in a popup or existing window.
+*  - Exposes `open_related_records`, which opens one referencing section's
+*    records in a popup or existing window, pinned by a `references` filter leaf
+*    on the host record (never by an id list — WC-2026-12-05-search-references-leaf).
 *
 * Data shape returned by the server (see the block comment below for a full
 * example):
@@ -127,9 +126,9 @@
 	import {data_manager} from '../../common/js/data_manager.js'
 	import {event_manager} from '../../common/js/event_manager.js'
 	import {paginator} from '../../paginator/js/paginator.js'
-	import {clone, open_records_in_window} from '../../common/js/utils/index.js'
+	import {open_filtered_window} from '../../common/js/utils/index.js'
 	import {response_data, request_failed} from '../../common/js/api_error.js'
-	import {request_complete} from '../../common/js/sqo_limit.js'
+	import {build_related_records_filter} from './related_records_filter.js'
 
 
 
@@ -286,8 +285,9 @@ relation_list.prototype.init = function(options) {
 * section_id).
 *
 * After a successful build, `self.datum` has the shape described in the module
-* comment and `self.rqo` is retained on the instance so that methods such as
-* `get_related_records` can clone and modify it.
+* comment and `self.rqo` is retained on the instance (the paginator reads its
+* sqo). The same host locator pins `open_related_records`' window
+* (related_records_filter.js).
 *
 * @param {boolean} [autoload=true] - when false, skips the read request (datum
 *   must be pre-populated; useful in tests or server-side-render scenarios)
@@ -454,75 +454,21 @@ relation_list.prototype.get_total = async function() {
 
 
 /**
-* GET_RELATED_RECORDS
-* Returns the full (unlimited) list of section_ids for a single section_tipo
-* that are related to the current host record.
-*
-* Clones the existing `self.rqo` so the shared state is not mutated, then
-* overrides `sqo.section_tipo` to target only the requested section and walks
-* the result page by page at the server's client ceiling (request_complete,
-* common/js/sqo_limit.js) — never one request with `limit: 0`, which the
-* server read as the same ceiling and truncated in silence (audit P2-31).
-*
-* The returned array contains the numeric section_ids extracted from data
-* entries whose `component_tipo` is `'id'` — those entries act as row-start
-* sentinels in the flat data array returned by the API.
-*
-* Used by the header click handler in render_relation_list to populate
-* `open_related_records` with the full id set before opening a filtered window.
-*
-* @param {string} section_tipo - ontology tipo identifying the target section
-* @returns {Promise<Array|boolean>} array of section_id numbers, or false when
-*   the API returns an invalid response
-*/
-relation_list.prototype.get_related_records = async function(section_tipo) {
-
-	const self = this
-
-	// get full list of records (without limit) from relation_list for this section
-
-	// clone existing rqo
-		const rqo = clone(self.rqo)
-
-	// change some custom properties
-		rqo.sqo.section_tipo	= [section_tipo]
-
-	// call API. A completeness read: every page, at the ceiling
-		const datum = await request_complete(rqo, {
-			count_rows : (page) => page.data.filter(el => el.component_tipo==='id').length
-		})
-
-	// check response
-		if (!datum) {
-			console.error('invalid response from API (get_related_records)');
-			return false
-		}
-
-	// ar_section_id. Array of section_id used for filter q
-	// Filter entries whose component_tipo is 'id' — these are the row-start sentinels
-	// in the flat data array and carry the numeric section_id for each record.
-		const ar_section_id = datum.data
-			.filter(el => el.component_tipo==='id')
-			.map(el => el.section_id)
-
-	// debug
-		if(SHOW_DEBUG===true) {
-			console.log('))) get_related_records ar_section_id:', ar_section_id);
-		}
-
-
-	return ar_section_id
-}//end get_related_records
-
-
-
-/**
 * OPEN_RELATED_RECORDS
-* Opens a filtered section view for the given section_tipo and record ids.
-* Delegates entirely to the shared `open_records_in_window` utility, which
-* creates a temporary dummy section with a pre-built SQO filter, saves that
-* filter server-side in the user session, then opens a popup/tab that picks
-* it up — avoiding URL-length limits when the id list is large.
+* Opens the records of `section_tipo` that link to the host record, in a
+* filtered section window.
+*
+* The window is pinned by ONE `references` leaf on the host locator
+* (build_related_records_filter — the same locator the panel's own
+* `sqo.filter_by_locators` sends), so the server answers "the records of
+* section_tipo holding a locator to the host" itself: the request is the same
+* size whatever the number of referencing records, and the window paginates and
+* counts that set like any search. (It used to fetch every related id, all
+* pages, and send them as one comma-separated `q` — past the server's 64 KiB
+* search-value bound for a heavily cited record.)
+*
+* open_filtered_window builds a short-lived section with that filter (which
+* pins it in the server session for section_tipo), then opens the page.
 *
 * `target_window` controls window re-use:
 *  - null (default): re-uses the window named 'section_view' if it is already
@@ -530,25 +476,25 @@ relation_list.prototype.get_related_records = async function(section_tipo) {
 *  - a unique string (e.g. section_tipo + timestamp): forces a new window,
 *    used when the user holds ALT while clicking the section header.
 *
-* @param {string} section_tipo - ontology tipo of the section to open
-* @param {Array} ar_section_id - array of section_id numbers to filter by
+* @param {string} section_tipo - ontology tipo of the referencing section to open
 * @param {string|null} target_window - window.open target name; null reuses existing
 * @returns {Promise<boolean>} resolves to true when the window has been opened,
 *   false when the browser refused it (pop-up blocker); the user is notified by
 *   open_window itself
 */
-relation_list.prototype.open_related_records = async function(section_tipo, ar_section_id, target_window) {
+relation_list.prototype.open_related_records = async function(section_tipo, target_window) {
 
 	const self = this
 
-	const window_options = {
+	return open_filtered_window({
 		caller			: self,
 		section_tipo	: section_tipo,
-		ar_section_id	: ar_section_id,
+		filter			: build_related_records_filter({
+			section_tipo	: self.section_tipo,
+			section_id		: self.section_id
+		}),
 		target_window	: target_window
-	}
-
-	return open_records_in_window( window_options )
+	})
 }//end open_related_records
 
 

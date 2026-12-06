@@ -4,9 +4,12 @@
  * sections::get_instance, so its section_tipo axis narrows the owning
  * sections and set_limit(0) means ALL records).
  *
- * This is the relation_list_header open flow (client relation_list.js
- * get_related_records): the header click sends {section_tipo:[target],
- * limit:0} expecting EVERY related id in that one section. The facade
+ * This was the relation_list_header open flow (client relation_list.js
+ * get_related_records, retired 2026-12-05 — the window is now pinned by a
+ * `references` leaf, WC-2026-12-05-search-references-leaf; the narrowing
+ * contract below still holds for any client sqo): the header click sent
+ * {section_tipo:[target], limit:0} expecting EVERY related id in that one
+ * section. The facade
  * previously dropped the narrowing (always 'all') and forwarded limit 0
  * verbatim, which search_related clamps to LIMIT 1 — the opened window
  * then filtered on one arbitrary id. The parity differential can't catch

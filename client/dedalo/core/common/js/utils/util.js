@@ -19,7 +19,7 @@ import {get_instance} from '../../js/instances.js'
 * - Logging (dd_console) and safe JSON parsing (JSON_parse_safely)
 * - DOM asset loading with deduplication (load_style, load_script)
 * - URL encoding/decoding (object_to_url_vars, url_vars_to_object)
-* - Window/navigation helpers (open_window, open_filtered_window, open_records_in_window, open_window_with_post)
+* - Window/navigation helpers (open_window, open_filtered_window, open_window_with_post)
 * - File download (download_file)
 * - DOM traversal (find_up_node, find_up_tag)
 * - Text/number formatting (bytes_format, printf, strip_tags, get_font_fit_size, time_unit_auto)
@@ -1177,8 +1177,11 @@ export function prevent_open_new_window() {
 * OPEN_FILTERED_WINDOW
 * Opens a new window on a section, pre-filtered by an arbitrary SQO filter.
 *
-* The filter cannot be passed via URL (a large filter — an id list, a nested
-* referenced_by source — would exceed URL length limits). Instead, a temporary
+* The filter cannot be passed via URL (a large filter — a nested referenced_by
+* source — would exceed URL length limits). Pin a set by a server-side reference
+* (a `referenced_by` / `references` leaf), never by an id list: an id list grows
+* with the set and passes the server's search-value bound
+* (WC-2026-12-05-search-references-leaf). Instead, a temporary
 * ("dummy") section instance is built client-side with the desired SQO filter;
 * building it makes the server store that filter in the user's server session,
 * keyed by section_tipo. The new window then loads the section normally and
@@ -1280,40 +1283,6 @@ export const open_filtered_window = async function( options ) {
 
 	return true
 }//end open_filtered_window
-
-
-
-/**
-* OPEN_RECORDS_IN_WINDOW
-* Opens a new window pre-filtered to show only the given section_id records:
-* a thin wrapper over open_filtered_window with a section_id csv filter.
-* (relation_list.open_related_records uses it.)
-* @param {Object} options - Open options (see open_filtered_window), plus:
-* @param {Array} options.ar_section_id - Array of section_id values to show
-* @returns {Promise<boolean>} See open_filtered_window.
-*/
-export const open_records_in_window = function( options ) {
-
-	const section_tipo	= options.section_tipo
-	const ar_section_id	= options.ar_section_id
-
-	return open_filtered_window({
-		...options,
-		filter : {
-			'$and' : [
-				{
-					q : [ ar_section_id.join(',') ],
-					path : [{
-						section_tipo	: section_tipo,
-						component_tipo	: 'section_id',
-						model			: 'component_section_id',
-						name			: 'Id'
-					}]
-				}
-			]
-		}
-	})
-}//end open_records_in_window
 
 
 

@@ -159,7 +159,7 @@ describe('sqo_session store + context stamp', () => {
 	});
 
 	// Read-back merge (PHP dd_core_api :2159-2199 "received case"): the
-	// client's open_records_in_window stores a section_id filter via a dummy
+	// client's open_filtered_window stores a filter via a dummy
 	// build, then opens a PLAIN url — the new window's filter-less first read
 	// must inherit that filter from the session or it shows the FULL section
 	// (the relation_list_header / open-with-direct-relations bug).
@@ -175,7 +175,7 @@ describe('sqo_session store + context stamp', () => {
 		expect(probeEntries.length).toBeGreaterThan(1);
 		const targetIds = probeEntries.slice(0, 2).map((entry) => String(entry.section_id));
 		// Seed the session exactly as the opener's dummy build would (the
-		// client util.js open_records_in_window filter shape, csv id list).
+		// client util.js open_filtered_window, here a csv id-list filter).
 		const session = getSession(token);
 		setSessionSqo(session as NonNullable<typeof session>, SECTION, {
 			section_tipo: [SECTION],

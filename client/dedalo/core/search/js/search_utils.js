@@ -15,7 +15,7 @@
 *
 * Exports:
 *   is_filter_empty     — tests whether an SQO filter object has any active leaf
-*                         (a non-empty `q`, or a `referenced_by` leaf)
+*                         (a non-empty `q`, or a `referenced_by` / `references` leaf)
 *   is_own_record_pin   — tests whether filter_by_locators is ONLY this record
 */
 
@@ -45,7 +45,9 @@
 * A group is "not empty" when at least one descendant leaf is not empty.
 * An empty operator array (`[].length < 1`) contributes nothing and is skipped.
 * A `referenced_by` leaf (no `q`; see render_open_list_with_direct_relations.js)
-* is a NON-empty leaf: it always narrows the set.
+* is a NON-empty leaf: it always narrows the set. So is its inverse twin, a
+* `references` leaf (relation_list's "open related records" window,
+* related_records_filter.js).
 *
 * Called in two places:
 *   - render_open_list_with_direct_relations.js before opening related records,
@@ -94,8 +96,10 @@ export const is_filter_empty = function(filter_obj) {
 				// yet it is a LEAF that always narrows: it counts as an active
 				// clause. Recursing into it would walk its source object as if it
 				// were a group (and its string values char by char, forever).
+				// Its inverse twin, a `references` leaf ({references: {locators}}),
+				// is the same kind of always-narrowing leaf.
 				const is_object_item = !!filter && typeof filter === 'object' && !Array.isArray(filter)
-				const is_referenced_by = is_object_item && 'referenced_by' in filter
+				const is_referenced_by = is_object_item && ('referenced_by' in filter || 'references' in filter)
 				const has_q = is_object_item && 'q' in filter
 				const is_empty_q = is_referenced_by
 					? false

@@ -27,6 +27,7 @@ import { join } from 'node:path';
 import { contributorComponentTipos } from '../../src/ai/rag/retrieval.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { scopeInverseReferenceHits } from '../../src/core/security/record_scope.ts';
+import { registeredTests } from '../helpers/regex_census.ts';
 import { WRITE_PATH_CORPUS_FLOOR, writePathSourceFiles } from '../helpers/write_path_corpus.ts';
 
 /** Seed-shipped tipo, spelled so the census sees a reference, not a binding. */
@@ -169,6 +170,12 @@ describe('AUTHZ-05: inverse-reference scan is principal-scoped at the user-facin
 	 *              equality with the hit-list door is an outcome leg of
 	 *              client_page_doors_native, and count == walk == probe is
 	 *              related_scope_equivalence_native.
+	 *              A door whose hits are not a list but a FILTER LEAF ANDed into the
+	 *              principal's own scoped search (the outer assembler's read gate +
+	 *              buildRowsInScopeSql decide every row) has no scope call to spell:
+	 *              it names `scopedBy` instead — an outcome gate and the titles of its
+	 *              per-principal legs (window == panel per persona), each of which must
+	 *              be a REGISTERED test there (by AST, regex_census registeredTests).
 	 *   'system' — no request principal in the path, or the walk must see EVERY
 	 *              reference to be correct (integrity rewrites, propagation).
 	 *              ⇒ the source MUST NOT scope; the reason is recorded.
@@ -187,6 +194,8 @@ describe('AUTHZ-05: inverse-reference scan is principal-scoped at the user-facin
 	interface DoorEntry {
 		kind: DoorKind;
 		why: string;
+		/** A 'door' scoped by the OUTER search, proven by these registered outcome legs. */
+		scopedBy?: { gate: string; legs: readonly string[] };
 		/** Required for 'open': where the unreviewed path is tracked. */
 		raised?: string;
 	}
@@ -226,6 +235,18 @@ describe('AUTHZ-05: inverse-reference scan is principal-scoped at the user-facin
 		'src/core/section/read_facade.ts': {
 			kind: 'door',
 			why: "the 'defaulted' search.page_clamped probe of get_relation_list / related_search (READ-4): whether ANY record past the page is the caller's decides a notice the caller sees, so the probe (anyInverseReferencePast) is asked of the caller's SCOPED set through rowScopeFor (D1) — an unscoped probe is an existence/count oracle",
+		},
+		'src/core/search/builders/builder_references.ts': {
+			kind: 'door',
+			why: "the `references` filter leaf (relation_list's open-related-records window, WC-2026-12-05-search-references-leaf): the owner question embedded as a T filter; owners reach the caller as T rows, so they are scoped by T's own search (read gate + buildRowsInScopeSql) and the target sections by the panel's host gate (perm.denied)",
+			scopedBy: {
+				gate: 'test/unit/search_references_leaf_native.test.ts',
+				legs: [
+					'editor: window == panel — the out-of-project owner in neither, the hidden-component owner in both',
+					'admin: window == panel (every owner)',
+					'editor: no read on the target section → perm.denied (the panel host gate)',
+				],
+			},
 		},
 		'tools/tool_posterframe/server/index.ts': {
 			kind: 'door',
@@ -319,10 +340,36 @@ describe('AUTHZ-05: inverse-reference scan is principal-scoped at the user-facin
 		expect(stale, 'registry entries for files that no longer use the inverse scan').toEqual([]);
 	});
 
+	test('an outcome leg counts only when REGISTERED on a live path (DB_READY is the one admitted guard)', () => {
+		const planted = [
+			"describe.if(DB_READY)('d', () => { test('db leg', () => {}); });",
+			"describe.if(OTHER)('d', () => { test('other guard', () => {}); });",
+			"describe.skip('d', () => { test('skipped', () => {}); });",
+			"test.if(DB_READY)('db test', () => {});",
+			"// test('commented', () => {});",
+		].join('\n');
+		expect(registeredTests(planted, { dbReady: true }).map((t) => t.title)).toEqual([
+			'db leg',
+			'db test',
+		]);
+		expect(registeredTests(planted).map((t) => t.title)).toEqual([]);
+	});
+
 	test('every registered DOOR scopes, and every SYSTEM path is unscoped on purpose', () => {
 		for (const [path, entry] of Object.entries(INVERSE_SCAN_CALLERS)) {
 			const src = read(path);
-			if (entry.kind === 'door') {
+			if (entry.kind === 'door' && entry.scopedBy !== undefined) {
+				// scoped by the outer search: every named per-principal leg must be a
+				// REGISTERED test of the outcome gate (not skipped, not a comment)
+				const registered = new Set(
+					registeredTests(read(entry.scopedBy.gate), { dbReady: true }).map((t) => t.title),
+				);
+				expect(entry.scopedBy.legs.length, `${path} names its outcome legs`).toBeGreaterThan(1);
+				const missing = entry.scopedBy.legs.filter((leg) => !registered.has(leg));
+				expect(missing, `${path}: outcome legs not registered in ${entry.scopedBy.gate}`).toEqual(
+					[],
+				);
+			} else if (entry.kind === 'door') {
 				expect(SCOPE_CALL.test(src), `${path} is a registered AUTHZ-05 door and must scope`).toBe(
 					true,
 				);

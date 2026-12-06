@@ -4,9 +4,9 @@
 	"cap": 6,
 	"root": "src/core",
 	"summary": {
-		"files": 1010,
-		"functions": 18864,
-		"functionsOverCap": 622,
+		"files": 1011,
+		"functions": 18881,
+		"functionsOverCap": 621,
 		"filesOverCap": 246
 	},
 	"ledger": [
@@ -315,6 +315,11 @@
 			"generated": "2026-12-05",
 			"functionsOverCap": 622,
 			"filesOverCap": 246
+		},
+		{
+			"generated": "2026-12-06",
+			"functionsOverCap": 621,
+			"filesOverCap": 246
 		}
 	],
 	"files": {
@@ -384,7 +389,7 @@
 		"src/core/concepts/locator.ts": 13,
 		"src/core/concepts/media.ts": 11,
 		"src/core/concepts/rqo.ts": 10,
-		"src/core/concepts/sqo.ts": 9,
+		"src/core/concepts/sqo.ts": 8,
 		"src/core/concepts/subdatum.ts": 7,
 		"src/core/db/db_assets.ts": 17,
 		"src/core/db/dd_ontology.ts": 16,

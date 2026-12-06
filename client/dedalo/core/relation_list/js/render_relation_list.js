@@ -326,12 +326,14 @@ const build_grid_html = function(self, context, columns, data, count_data, CSS_s
 
 			// loading class
 			grid.classList.add('loading')
-			// calculate all related records to current section
-			const related_records = await self.get_related_records(section_tipo)
-			// open new window with them
-			await self.open_related_records(section_tipo, related_records, target_window)
-			// loading class
-			grid.classList.remove('loading')
+			// open a window pinned to this section's records that link to the host
+			// (a `references` leaf — no id list is fetched)
+			try {
+				await self.open_related_records(section_tipo, target_window)
+			} finally {
+				// loading class
+				grid.classList.remove('loading')
+			}
 		}
 		header.addEventListener('click', click_handler)
 

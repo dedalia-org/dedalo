@@ -12,7 +12,7 @@
  *
  * The comment described a guard that was never written. The TypeError escaped
  * `open_window` and aborted the caller mid-operation — and callers reach it with
- * work already done that cannot be undone: `open_records_in_window` has by then
+ * work already done that cannot be undone: `open_filtered_window` has by then
  * built and destroyed a scratch section, which is what pinned an SQO filter in
  * the server session for that section_tipo.
  *
@@ -26,8 +26,8 @@
  *     is still attempted: `resizeTo` is not on the cross-origin WindowProxy
  *     allow-list, so once an external-engine URL commits its own origin it
  *     throws SecurityError — the same escaping-throw defect in another coat.
- *  E. `open_filtered_window` (the one filtered-window door; its thin wrapper
- *     `open_records_in_window` inherits the answer) answers `false` when the
+ *  E. `open_filtered_window` (the one filtered-window door; relation_list's
+ *     "open related records" calls it with a `references` leaf) answers `false` when the
  *     window was refused, and `true` only when it opened. It used to answer
  *     `true` unconditionally, reporting success for records the user never saw
  *     while the session filter stayed pinned.
@@ -63,7 +63,6 @@ else {
 	type UtilModule = {
 		open_window: (options: Record<string, unknown>) => unknown;
 		open_filtered_window: (options: Record<string, unknown>) => Promise<boolean>;
-		open_records_in_window: (options: Record<string, unknown>) => Promise<boolean>;
 	};
 
 	/** the dummy sections open_filtered_window asked instances.js for */
@@ -270,22 +269,36 @@ else {
 			expect(notifications.length).toBe(0);
 		});
 
-		test('E. the open_records_in_window wrapper inherits the refusal and pins the id list', async () => {
+		test('E. relation_list related records: a refused window answers false and the references leaf is pinned verbatim', async () => {
 			open_answer = null;
+			const { build_related_records_filter } = (await import(
+				join(
+					import.meta.dir,
+					'..',
+					'..',
+					'client',
+					'dedalo',
+					'core',
+					'relation_list',
+					'js',
+					'related_records_filter.js',
+				)
+			)) as { build_related_records_filter: (host: Record<string, unknown>) => unknown };
+			const related = build_related_records_filter({ section_tipo: 'test3', section_id: 7 });
 
-			const result = await util.open_records_in_window({
+			const result = await util.open_filtered_window({
 				caller: null,
 				section_tipo: 'test3',
-				ar_section_id: [1, 2, 3],
+				filter: related,
 			});
 
-			expect(result, 'the wrapper reported success for a refused window').toBe(false);
+			expect(result, 'reported success for a refused window').toBe(false);
 			const request_config = dummy_sections[0]!.options.request_config as {
-				sqo: { filter: { $and: { q: string[]; path: { component_tipo: string }[] }[] } };
+				sqo: { filter: unknown };
 			}[];
-			const leaf = request_config[0]!.sqo.filter.$and[0]!;
-			expect(leaf.q).toEqual(['1,2,3']);
-			expect(leaf.path[0]!.component_tipo).toBe('section_id');
+			expect(request_config[0]!.sqo.filter).toEqual({
+				$and: [{ references: { locators: [{ section_tipo: 'test3', section_id: 7 }] } }],
+			});
 		});
 	});
 }

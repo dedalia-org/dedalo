@@ -22,7 +22,12 @@
 
 import { getSearchBuilderFamily } from '../components/registry.ts';
 import { sectionIdAddressSqlValue } from '../concepts/section_id.ts';
-import { isReferencedByLeaf, type SqoFilterLeaf, type SqoFilterNode } from '../concepts/sqo.ts';
+import {
+	isReferencedByLeaf,
+	isReferencesLeaf,
+	type SqoFilterLeaf,
+	type SqoFilterNode,
+} from '../concepts/sqo.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
 import { currentOntologyGeneration, memoizeAtGeneration } from '../ontology/cache_invalidation.ts';
@@ -1596,6 +1601,13 @@ export async function conformFilter(
 	if (isReferencedByLeaf(filter)) {
 		const { conformReferencedBy } = await import('./builders/builder_referenced_by.ts');
 		return conformReferencedBy(filter, alias, scope, depth);
+	}
+	// Its inverse twin, `references` (WC-2026-12-05-search-references-leaf):
+	// pathless too, so routed here for the same reason; lazy for symmetry (the
+	// builder reaches search_related.ts, which conform never needs otherwise).
+	if (isReferencesLeaf(filter)) {
+		const { conformReferences } = await import('./builders/builder_references.ts');
+		return conformReferences(filter, alias, scope);
 	}
 	// Leaf (has a path).
 	return conformLeaf(filter as SqoFilterLeaf, alias, table, scope);
