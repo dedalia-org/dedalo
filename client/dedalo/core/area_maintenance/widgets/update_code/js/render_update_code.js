@@ -36,10 +36,9 @@
 		init_phase_state,
 		apply_phase_frame,
 		resolve_final_frame,
-		resolve_health_outcome,
 		read_health_body,
 		run_progress,
-		running_run_step,
+		health_tick_verdict,
 		run_phase_since,
 		SERVER_GONE_MS
 	} from './update_code_phases.js'
@@ -1130,16 +1129,17 @@ const track_process = function(pid, pfile, body_response, expected_version, expe
 				} catch (_error) {
 					// server still restarting: keep polling until the deadline
 				}
-				const progress = run_progress(run)
-				if (version!==null && progress==='running') {
-					// the new tree answers, its update run is still applying phases.
-					// NEVER a verdict from here (RCX-040): a non-terminal run keeps
-					// being watched for as long as the server answers; an older
-					// server's run that stops moving is reported as still running.
-					const step = running_run_step({ run, last_state: run_state, deadline, now: Date.now() })
-					run_state	= step.last_state
-					deadline	= step.deadline
-					const since = run_phase_since(step.phase, get_label.update_code_still_applying || 'Still applying %s since %s.')
+				// THE decision, in its order (health_tick_verdict, RCX-040): a
+				// non-terminal run is decided first and never gets a verdict
+				const verdict = health_tick_verdict({
+					version, progress: run_progress(run), run, run_state, deadline,
+					now: Date.now(), state, digest, boot_schema, boot_schema_moved
+				})
+				deadline = verdict.deadline
+				if (verdict.step!==null) {
+					// the new tree answers, its update run is still applying phases
+					run_state = verdict.step.last_state
+					const since = run_phase_since(verdict.step.phase, get_label.update_code_still_applying || 'Still applying %s since %s.')
 					if (since!==null) {
 						if (phase_note===null) {
 							phase_note = reveal(ui.create_dom_element({
@@ -1150,11 +1150,9 @@ const track_process = function(pid, pfile, body_response, expected_version, expe
 						}
 						phase_note.textContent = since
 					}
-					if (step.action==='poll') {
-						setTimeout(tick, 2000)
-						return
-					}
-					if (step.action==='stalled') {
+				}
+				switch (verdict.action) {
+					case 'stalled':
 						end_tracking()
 						state = { ...state, mode:'polling' }
 						track.paint(state)
@@ -1166,52 +1164,30 @@ const track_process = function(pid, pfile, body_response, expected_version, expe
 							parent			: body_response
 						}))
 						return
-					}
-					// 'settle': a terminal state this client does not know — the
-					// version verdict below reads it
-				}
-				if (version!==null && progress==='needs_restore') {
-					state = { ...state, mode:'failed' }
-					finish_failed(get_label.update_code_schema_failed || 'The new version started but its database migration failed, and it was not rolled back automatically. The database may need a backup restore — check the server log before using it.')
-					return
-				}
-				if (version!==null && progress==='failed') {
-					state = { ...state, mode:'failed' }
-					finish_failed(get_label.update_code_run_failed || 'The update did not complete — check the server log and the update run journal.')
-					return
-				}
-				if (version!==null && progress!=='rolling_back') {
-					const ending = resolve_health_outcome(state, version, digest, boot_schema, boot_schema_moved)
-					if (ending.outcome==='updated') {
-						finish_success(version, data_ahead, data_unreachable)
-						return
-					}
-					// THE NEW CODE BOOTED BUT ITS MIGRATION MOVED THE SCHEMA AND
-					// FAILED (or nobody could tell). The update is needs_restore:
-					// no rollback will come, so say it now — a human restores a
-					// database backup together with the previous code.
-					if (ending.outcome==='needs_restore') {
+					case 'needs_restore':
+						// the run (or the boot) moved the schema and failed: no
+						// rollback will come — a human restores a database backup
+						// together with the previous code
 						state = { ...state, mode:'failed' }
 						finish_failed(get_label.update_code_schema_failed || 'The new version started but its database migration failed, and it was not rolled back automatically. The database may need a backup restore — check the server log before using it.')
 						return
-					}
-					// ITS MIGRATION FAILED WITHOUT TOUCHING THE SCHEMA. The update
-					// stays pending and the watchdog rolls the code back after its
-					// boot grace (the old version then answers — reported below as
-					// a rollback). Keep watching; the deadline says it did not come.
-					if (ending.outcome==='schema_failed') {
+					case 'run_failed':
+						state = { ...state, mode:'failed' }
+						finish_failed(get_label.update_code_run_failed || 'The update did not complete — check the server log and the update run journal.')
+						return
+					case 'updated':
+						finish_success(version, data_ahead, data_unreachable)
+						return
+					case 'schema_failed':
+						// ITS MIGRATION FAILED WITHOUT TOUCHING THE SCHEMA. The update
+						// stays pending and the watchdog rolls the code back after its
+						// boot grace. Keep watching; the deadline says it did not come.
 						schema_failed = true
 						setTimeout(tick, 2000)
 						return
-					}
-					// NOTHING TO COMPARE AGAINST. On the panel-RESUME path both
-					// tokens can be null (the stored job handle holds pid+pfile
-					// only — see check_process_data), and resolve_health_outcome
-					// answers 'rolled_back' for want of anything better. Reporting
-					// a rollback the panel cannot see is as false as reporting a
-					// success: say what is known — the server is back, on this
-					// version — and let the operator compare.
-					if (!state.expected_version && !state.expected_digest) {
+					case 'unconfirmed':
+						// NOTHING TO COMPARE AGAINST (panel resumed with no tokens):
+						// say what is known and let the operator compare
 						end_tracking()
 						state = { ...state, mode:'polling' }
 						track.paint(state)
@@ -1223,27 +1199,30 @@ const track_process = function(pid, pfile, body_response, expected_version, expe
 							parent			: body_response
 						}))
 						return
+					case 'rolled_back': {
+						// the server is back on the OLD version → the job rolled back
+						end_tracking()
+						state = { ...state, mode:'rolled_back' }
+						track.paint(state)
+						const rolled_back_text = wording.rolled_back
+							+ (verdict.ending && verdict.ending.message ? (' ' + verdict.ending.message) : '')
+						reveal(ui.create_dom_element({
+							element_type	: 'div',
+							class_name		: 'dd_note state_warning',
+							text_content	: rolled_back_text,
+							parent			: body_response
+						}))
+						return
 					}
-					// the server is back on the OLD version → the job rolled back
-					end_tracking()
-					state = { ...state, mode:'rolled_back' }
-					track.paint(state)
-					const rolled_back_text = wording.rolled_back
-						+ (ending.message ? (' ' + ending.message) : '')
-					reveal(ui.create_dom_element({
-						element_type	: 'div',
-						class_name		: 'dd_note state_warning',
-						text_content	: rolled_back_text,
-						parent			: body_response
-					}))
-					return
-				}
-				if (Date.now() >= deadline) {
-					state = { ...state, mode:'failed' }
-					finish_failed(schema_failed
-						? (get_label.update_code_schema_failed_unmoved || 'The new version started but its database migration failed without changing the database, and the automatic rollback did not happen. Restoring the previous code is enough — check the server log.')
-						: (get_label.update_code_server_gone || 'The server did not come back — check the logs.'))
-					return
+					case 'deadline':
+						state = { ...state, mode:'failed' }
+						finish_failed(schema_failed
+							? (get_label.update_code_schema_failed_unmoved || 'The new version started but its database migration failed without changing the database, and the automatic rollback did not happen. Restoring the previous code is enough — check the server log.')
+							: (get_label.update_code_server_gone || 'The server did not come back — check the logs.'))
+						return
+					default:
+						// 'poll': keep watching
+						break
 				}
 				setTimeout(tick, 2000)
 			}

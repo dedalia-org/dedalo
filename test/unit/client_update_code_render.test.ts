@@ -35,6 +35,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { Glob } from 'bun';
 
 const WIDGET_DIR = join(
 	import.meta.dir,
@@ -63,14 +64,16 @@ import {
 } from '../../client/dedalo/core/area_maintenance/widgets/update_code/js/update_code_channel.js';
 import {
 	apply_phase_frame,
+	health_tick_verdict,
 	init_phase_state,
+	RUN_STATE_DEADLINE_MS,
 	read_health_body,
 	resolve_final_frame,
 	resolve_health_outcome,
-	RUN_STATE_DEADLINE_MS,
 	run_phase_since,
 	run_progress,
 	running_run_step,
+	SERVER_GONE_MS,
 	UPDATE_PHASES,
 } from '../../client/dedalo/core/area_maintenance/widgets/update_code/js/update_code_phases.js';
 import {
@@ -1088,9 +1091,27 @@ describe('update_code developer-builds switch', () => {
 		// Without this the panel decides a same-version install by version alone —
 		// which reports every rollback as a success.
 		expect(render_src).toContain('install_digest');
-		expect(/resolve_health_outcome\(\s*state\s*,\s*version\s*,\s*digest/.test(render_src)).toBe(
-			true,
-		);
+		// OUTCOME: the tick's verdict (the poll's whole decision since review #11)
+		// decides a same-version answer by the digest it is handed
+		const NEW = 'a'.repeat(64);
+		const OLD = 'b'.repeat(64);
+		const tick = (digest: string) =>
+			health_tick_verdict({
+				version: '7.0.1',
+				progress: run_progress(null),
+				run: null,
+				run_state: null,
+				deadline: 0,
+				now: 1,
+				state: { ...init_phase_state('7.0.1', NEW), mode: 'polling' },
+				digest,
+				boot_schema: null,
+				boot_schema_moved: null,
+			}).action;
+		expect(tick(NEW)).toBe('updated');
+		expect(tick(OLD)).toBe('rolled_back');
+		// and the poller hands it the digest /health answered
+		expect(/health_tick_verdict\(\{[^}]*\bdigest\b/.test(render_src)).toBe(true);
 	});
 
 	test('the installed archive digest is what the tracker expects (from the manifest item)', () => {
@@ -1572,7 +1593,11 @@ describe('running update run: no verdict while the server says it is not termina
 	};
 
 	test('terminal:false past 600 s (and hours) keeps polling — never stalled, never settled', () => {
-		const run = { state: 'SCHEMA_APPLIED', terminal: false, phase: { kind: 'schema', started: '2026-12-06T10:00:00Z' } };
+		const run = {
+			state: 'SCHEMA_APPLIED',
+			terminal: false,
+			phase: { kind: 'schema', started: '2026-12-06T10:00:00Z' },
+		};
 		expect([...drive(run, 700).actions]).toEqual(['poll']);
 		expect([...drive(run, 4 * 3600).actions]).toEqual(['poll']);
 	});
@@ -1585,22 +1610,175 @@ describe('running update run: no verdict while the server says it is not termina
 
 	test('a new state moves the older server deadline', () => {
 		const first = running_run_step({ run: { state: 'A' }, last_state: null, deadline: 0, now: 0 });
-		const later = running_run_step({ run: { state: 'B' }, last_state: 'A', deadline: first.deadline, now: 590000 });
+		const later = running_run_step({
+			run: { state: 'B' },
+			last_state: 'A',
+			deadline: first.deadline,
+			now: 590000,
+		});
 		expect(later.deadline).toBe(590000 + RUN_STATE_DEADLINE_MS);
 	});
 
 	test('terminal:true with a state the client does not know settles (the version verdict reads it)', () => {
-		expect(running_run_step({ run: { state: 'NEW_TERMINAL', terminal: true }, last_state: null, deadline: 0, now: 0 }).action).toBe('settle');
+		expect(
+			running_run_step({
+				run: { state: 'NEW_TERMINAL', terminal: true },
+				last_state: null,
+				deadline: 0,
+				now: 0,
+			}).action,
+		).toBe('settle');
 	});
 
 	test('the phase sentence names the phase; none between phases', () => {
-		expect(run_phase_since({ kind: 'data', started: '2026-12-06T10:00:00Z' }, 'applying %s since %s')).toStartWith('applying data since ');
+		expect(
+			run_phase_since({ kind: 'data', started: '2026-12-06T10:00:00Z' }, 'applying %s since %s'),
+		).toStartWith('applying data since ');
 		expect(run_phase_since(null, 'x %s %s')).toBeNull();
 		expect(master_labels.update_code_still_applying).toBeString();
 		expect(master_labels.update_code_run_stalled).toBeString();
 	});
 
-	test('the poller takes its running-run decision from running_run_step', () => {
-		expect(render_src).toContain('running_run_step({ run, last_state: run_state, deadline, now: Date.now() })');
+	test('the stall label states the deadline it is reported at, in every catalog', () => {
+		const minutes = String(RUN_STATE_DEADLINE_MS / 60000);
+		expect(master_labels.update_code_run_stalled).toContain(`${minutes} minutes`);
+		const catalog_dir = join(import.meta.dir, '../../src/core/labels/catalog');
+		let checked = 0;
+		for (const file of new Glob('lg-*.json').scanSync({ cwd: catalog_dir })) {
+			const text = (
+				JSON.parse(readFileSync(join(catalog_dir, file), 'utf8')) as Record<string, string>
+			).update_code_run_stalled;
+			if (text === undefined) continue; // an empty catalog falls back to master
+			// native digit systems (Bengali ১০, Devanagari १०, Arabic-Indic ١٠) read as ASCII
+			const ascii = text.replace(
+				/[\u0660-\u0669\u06F0-\u06F9\u0966-\u096F\u09E6-\u09EF]/g,
+				(digit) => {
+					const code = digit.charCodeAt(0);
+					const zero =
+						[0x0660, 0x06f0, 0x0966, 0x09e6].find((base) => code >= base && code <= base + 9) ??
+						code;
+					return String(code - zero);
+				},
+			);
+			expect(ascii, file).toContain(minutes);
+			checked++;
+		}
+		expect(checked).toBeGreaterThan(10);
+	});
+
+	// OUTCOME (review #11): the poll's whole decision is health_tick_verdict, in its
+	// order. A non-terminal run never gets a verdict, however late — not success,
+	// not failure, not the server-gone deadline.
+	describe('health_tick_verdict: a running update run is never given a verdict', () => {
+		const state = { ...init_phase_state('6.4.1'), mode: 'polling' };
+		const base = {
+			version: '6.4.1',
+			run_state: null,
+			state,
+			digest: null,
+			boot_schema: null,
+			boot_schema_moved: null,
+		};
+		const running = (run: object, deadline: number, now: number) =>
+			health_tick_verdict({ ...base, run, progress: run_progress(run), deadline, now });
+
+		test('terminal:false polls past the server-gone and the run deadlines', () => {
+			const run = { state: 'APPLYING', terminal: false };
+			for (const now of [
+				SERVER_GONE_MS + 1,
+				RUN_STATE_DEADLINE_MS + 1,
+				10 * RUN_STATE_DEADLINE_MS,
+			]) {
+				const verdict = running(run, 0, now);
+				expect(verdict.action, `now ${now}`).toBe('poll');
+				expect(verdict.deadline).toBe(now + SERVER_GONE_MS);
+			}
+		});
+
+		test('an older server (no terminal flag) polls until its run stops moving, then stalls — never fails', () => {
+			const run = { state: 'APPLYING' };
+			const first = running(run, 0, 0);
+			expect(first.action).toBe('poll');
+			const still = health_tick_verdict({
+				...base,
+				run,
+				progress: run_progress(run),
+				run_state: 'APPLYING',
+				deadline: first.deadline,
+				now: first.deadline - 1,
+			});
+			expect(still.action).toBe('poll');
+			const stalled = health_tick_verdict({
+				...base,
+				run,
+				progress: run_progress(run),
+				run_state: 'APPLYING',
+				deadline: first.deadline,
+				now: first.deadline + 1,
+			});
+			expect(stalled.action).toBe('stalled');
+		});
+
+		test('controls: the verdicts after the run (order kept)', () => {
+			// no run, the expected version answers → updated
+			expect(
+				health_tick_verdict({
+					...base,
+					run: null,
+					progress: run_progress(null),
+					deadline: 0,
+					now: 1,
+				}).action,
+			).toBe('updated');
+			// the old version answers → rolled back
+			expect(
+				health_tick_verdict({
+					...base,
+					version: '6.4.0',
+					run: null,
+					progress: run_progress(null),
+					deadline: 0,
+					now: 1,
+				}).action,
+			).toBe('rolled_back');
+			// no answer before the deadline → poll; after → deadline
+			expect(
+				health_tick_verdict({
+					...base,
+					version: null,
+					run: null,
+					progress: run_progress(null),
+					deadline: 10,
+					now: 1,
+				}).action,
+			).toBe('poll');
+			expect(
+				health_tick_verdict({
+					...base,
+					version: null,
+					run: null,
+					progress: run_progress(null),
+					deadline: 10,
+					now: 11,
+				}).action,
+			).toBe('deadline');
+			// a resumed panel with nothing to compare → unconfirmed, never a rollback
+			const bare = { ...base, state: { ...init_phase_state(), mode: 'polling' } };
+			expect(
+				health_tick_verdict({
+					...bare,
+					version: '6.4.0',
+					run: null,
+					progress: run_progress(null),
+					deadline: 0,
+					now: 1,
+				}).action,
+			).toBe('unconfirmed');
+		});
+	});
+
+	test('census (supplementary): the poller dispatches on health_tick_verdict', () => {
+		expect(render_src).toContain('const verdict = health_tick_verdict({');
+		expect(render_src.includes('running_run_step(')).toBe(false);
 	});
 });

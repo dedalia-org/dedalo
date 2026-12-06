@@ -455,4 +455,69 @@ export const run_phase_since = function(phase, template) {
 
 
 
+/**
+* HEALTH_TICK_VERDICT
+* The WHOLE decision of one post-restart /health poll (render_update_code.js
+* poll_health tick), in the order it is taken — so the order is gated by
+* outcome, not by spelling (RCX-040 review #11). A non-terminal update run
+* (`run_progress` 'running') is decided FIRST and alone: it polls, or — an older
+* server whose run stopped moving — reports `stalled`; it never reaches a
+* success / failure / deadline verdict while the server says the run goes on.
+* @param {object} options
+* @param {string|null} options.version - the answering version (null: no answer)
+* @param {string|null} options.progress - run_progress(run)
+* @param {object|null} options.run - the /health update_run
+* @param {string|null} options.run_state - the last run state seen
+* @param {number} options.deadline - the current server-gone / run deadline (ms)
+* @param {number} options.now
+* @param {object} options.state - the phase state (expected_version / expected_digest)
+* @param {string|null} [options.digest]
+* @param {string|null} [options.boot_schema]
+* @param {boolean|null} [options.boot_schema_moved]
+* @returns {{action:string, step:object|null, ending:object|null, deadline:number}}
+*   action: 'poll' | 'stalled' | 'needs_restore' | 'run_failed' | 'updated' |
+*   'schema_failed' | 'unconfirmed' | 'rolled_back' | 'deadline';
+*   step: running_run_step's answer when the run is running (its last_state /
+*   phase feed the poller), deadline: the deadline to keep
+*/
+export const health_tick_verdict = function({ version, progress, run, run_state, deadline, now, state, digest=null, boot_schema=null, boot_schema_moved=null }) {
+
+	let step = null
+	let current_deadline = deadline
+	if (version!==null && progress==='running') {
+		step = running_run_step({ run, last_state: run_state, deadline, now })
+		current_deadline = step.deadline
+		if (step.action==='poll' || step.action==='stalled') {
+			return { action: step.action, step, ending: null, deadline: current_deadline }
+		}
+		// 'settle': a terminal state this client does not know — the version
+		// verdict below reads it
+	}
+	const verdict = (action, ending=null) => ({ action, step, ending, deadline: current_deadline })
+	if (version!==null && progress==='needs_restore') {
+		return verdict('needs_restore')
+	}
+	if (version!==null && progress==='failed') {
+		return verdict('run_failed')
+	}
+	if (version!==null && progress!=='rolling_back') {
+		const ending = resolve_health_outcome(state, version, digest, boot_schema, boot_schema_moved)
+		if (ending.outcome==='updated' || ending.outcome==='needs_restore' || ending.outcome==='schema_failed') {
+			return verdict(ending.outcome, ending)
+		}
+		// nothing to compare against (panel resumed with no tokens): a rollback
+		// the panel cannot see is as false as a success
+		if (!state.expected_version && !state.expected_digest) {
+			return verdict('unconfirmed', ending)
+		}
+		return verdict('rolled_back', ending)
+	}
+	if (now >= current_deadline) {
+		return verdict('deadline')
+	}
+	return verdict('poll')
+}//end health_tick_verdict
+
+
+
 // @license-end
