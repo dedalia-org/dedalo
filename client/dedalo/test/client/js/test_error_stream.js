@@ -22,7 +22,7 @@
 * are built from ReadableStream + TextEncoder in-page.
 */
 
-import {data_manager, release_stream_reader} from '../../../core/common/js/data_manager.js'
+import {create_sse_frame_parser, data_manager, release_stream_reader} from '../../../core/common/js/data_manager.js'
 import {ApiError, CLIENT_ERROR, is_api_error, normalize_stream_error} from '../../../core/common/js/api_error.js'
 
 
@@ -200,6 +200,89 @@ describe('ERROR_STREAM — read_stream frames', function() {
 		assert.equal(page_globals.stream_readers.length, before, 'released after on_done')
 		const api_error = new ApiError({code: 'x.y'})
 		assert.equal(api_error.name, 'ApiError')
+	})
+})
+
+
+// RCX-166: the reassembly judged each network chunk alone. A chunk boundary
+// inside the '\n\n' separator merged two frames into one invalid-JSON error
+// frame, and a final '\n' arriving alone never closed the terminal frame — a
+// FINISHED job was reported as a failure, its return value lost. Frames are
+// the server's real framing (job_stream.ts encodeSseChunk: padded to 16 KiB).
+describe('ERROR_STREAM — read_stream reassembles frames across ANY chunk boundary', function() {
+
+	const PAD = 16384
+	const frame_bytes = (json) => {
+		let payload = 'data:\n' + json
+		if (payload.length < PAD) payload += ' '.repeat(PAD - payload.length)
+		return new TextEncoder().encode(payload + '\n\n')
+	}
+	const concat = (...arrays) => {
+		const out = new Uint8Array(arrays.reduce((n, a) => n + a.length, 0))
+		let at = 0
+		for (const a of arrays) { out.set(a, at); at += a.length }
+		return out
+	}
+	// a stream that delivers `bytes` cut at the given offsets
+	const chunked_stream = (bytes, cuts) => new ReadableStream({
+		start(controller) {
+			let from = 0
+			for (const cut of [...cuts, bytes.length]) {
+				if (cut > from) controller.enqueue(bytes.slice(from, cut))
+				from = cut
+			}
+			controller.close()
+		}
+	})
+	const A = '{"is_running":true,"data":{"msg":"working ñ"}}'
+	const B = '{"is_running":false,"result":{"file":"backup_2026.sql.gz"},"data":{"msg":"done — ✓"}}'
+	const bytes = concat(frame_bytes(A), frame_bytes(B))
+	const first_end = frame_bytes(A).length
+
+	const frames_of = async (cuts) => (await read_all(chunked_stream(bytes, cuts))).slice(1) // [0] = preface
+
+	it('a boundary at every byte around the separator and the frame head yields exactly A then B', async function() {
+		for (let cut = first_end - 4; cut <= first_end + 7; cut++) {
+			const frames = await frames_of([cut])
+			assert.deepEqual(frames, [JSON.parse(A), JSON.parse(B)], `cut at ${cut - first_end} from the separator end`)
+		}
+	})
+
+	it('the terminal frame\'s last \\n arriving alone still closes it', async function() {
+		const frames = await frames_of([bytes.length - 1])
+		assert.deepEqual(frames, [JSON.parse(A), JSON.parse(B)])
+	})
+
+	it('segment-sized reads (every 1460 bytes) and 1-byte reads near the end deliver both frames', async function() {
+		const cuts = []
+		for (let at = 1460; at < bytes.length; at += 1460) cuts.push(at)
+		assert.deepEqual(await frames_of(cuts), [JSON.parse(A), JSON.parse(B)])
+		const tail = []
+		for (let at = bytes.length - 20; at < bytes.length; at++) tail.push(at)
+		assert.deepEqual(await frames_of(tail), [JSON.parse(A), JSON.parse(B)])
+	})
+
+	it('several frames in one read are all delivered, in order', async function() {
+		assert.deepEqual(await frames_of([]), [JSON.parse(A), JSON.parse(B)])
+	})
+
+	it('a multibyte character split across reads is decoded whole (no U+FFFD)', async function() {
+		const at = new TextEncoder().encode('data:\n{"is_running":true,"data":{"msg":"working ').length + 1 // inside 'ñ'
+		const frames = await frames_of([at])
+		assert.strictEqual(frames[0].data.msg, 'working ñ')
+	})
+
+	it('read_stream delivers a terminal frame the server closed without its final separator', async function() {
+		const unterminated = new TextEncoder().encode('data:\n' + B + '   ')
+		const frames = (await read_all(chunked_stream(concat(frame_bytes(A), unterminated), [10]))).slice(1)
+		assert.deepEqual(frames, [JSON.parse(A), JSON.parse(B)])
+	})
+
+	it('create_sse_frame_parser: a frame the server closed without its final separator is flushed', function() {
+		const parser = create_sse_frame_parser()
+		assert.deepEqual(parser.push('data:\n{"a":1}' + ' '.repeat(10) + '\n\ndata:\n{"b":2}   \n'), ['{"a":1}'])
+		assert.deepEqual(parser.flush(), ['{"b":2}'])
+		assert.deepEqual(parser.flush(), [], 'flushed once')
 	})
 })
 

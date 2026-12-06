@@ -10,8 +10,8 @@
  * frames `{pid, pfile, is_running, data, errors, total_time}` — the exact
  * JobStatusFrame shape core/media/jobs.ts persists (render_common.js SSE shape).
  * Framing matches the old engines: "data:\n{json}" right-padded to 16 KiB
- * (proxy flush workaround), terminated "\n\n" (read_stream's last===10 &&
- * previous===10 check).
+ * (proxy flush workaround), terminated "\n\n" (the client's
+ * create_sse_frame_parser cuts frames there).
  *
  * SOURCE OF TRUTH: the pfile registry under the TS processes dir
  * (../private/processes) via mediaJobs.frame() — which applies the lazy

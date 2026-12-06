@@ -35,7 +35,7 @@
 import {create_job_follower_group, follow_job, format_elapsed} from '../../../core/common/js/job_follow.js'
 import {data_manager, release_stream_reader} from '../../../core/common/js/data_manager.js'
 import {get_floating_dock} from '../../../core/common/js/floating_dock.js'
-import {render_job_tray} from '../../../core/page/js/job_tray.js'
+import {job_record_url, render_job_tray} from '../../../core/page/js/job_tray.js'
 import {render_job_progress} from '../../../core/common/js/job_progress.js'
 import {ERROR_SIGNAL, reset_error_dispatch_state} from '../../../core/common/js/error_dispatch.js'
 
@@ -377,5 +377,39 @@ describe('RENDER_JOB_PROGRESS', function() {
 		ui_bar.stop()
 	})
 })
+
+
+
+// RCX-165: the 'open record' link read a page_globals key the server never
+// sends (`undefined/?tipo=…`) with v6's dead params. It is now this page's path
+// plus the start handler's own deep-link params, and that URL opens the record.
+describe('JOB_RECORD_URL', function() {
+
+	it('builds this page\'s deep link to the record in edit mode', function() {
+		assert.strictEqual(
+			job_record_url({section_tipo: 'test3', section_id: 1}, '/dedalo/core/page/'),
+			'/dedalo/core/page/?tipo=test3&id=1&mode=edit'
+		)
+		assert.notInclude(job_record_url({section_tipo: 'a&b', section_id: '1 2'}, '/p/'), 'a&b', 'params are encoded')
+	})
+
+	it('the start handler answers that URL with the record in edit mode', async function() {
+		const url = new URL(job_record_url({section_tipo: 'test3', section_id: 1}, '/dedalo/core/page/'), window.location.origin)
+		const response = await data_manager.request({
+			body: {
+				action	: 'start',
+				prevent_lock : true,
+				options	: {search_obj: Object.fromEntries(url.searchParams.entries()), menu: false}
+			}
+		})
+		const context = response?.data?.context ?? []
+		const section = context.find(el => el.tipo === 'test3')
+		assert.ok(section, 'the page element is the record\'s section')
+		assert.strictEqual(section.mode, 'edit')
+	})
+})
+
+
+
 
 // @license-end

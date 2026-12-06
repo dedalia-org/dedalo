@@ -6,6 +6,7 @@
 
 // imports
 	import {ui} from '../../common/js/ui.js'
+	import {safe_url} from '../../common/js/utils/util.js'
 	import {view_default_list_iri} from './view_default_list_iri.js'
 	import {view_mini_iri} from './view_mini_iri.js'
 	import {view_text_list_iri} from './view_text_list_iri.js'
@@ -102,10 +103,9 @@ render_list_component_iri.prototype.list = async function(options) {
 * error is logged to the console and the entry is still rendered — as a span
 * rather than an anchor — so the record remains visible even with invalid data.
 *
-* Note: The href/target/rel assignments on link_node use the comma operator
-* (multiple assignments in a single statement separated by commas). This is
-* valid JS but unconventional; the behaviour is identical to separate assignment
-* statements. (!) Do not "clean up" this pattern without verifying the output.
+* The IRI is record-authored: an entry becomes a link only when the shared
+* scheme allowlist (safe_url) permits it; anything else renders as a text span
+* (RCX-164 — the href was assigned raw here, past the allowlist).
 *
 * @param {Object} data - descriptor object
 * @param {Array}  data.entries          - array of IRI entry objects
@@ -149,16 +149,20 @@ export const render_links_list = function(data) {
 			// link_node. Could be a|span
 			// Entries with a valid IRI become anchor elements; entries without
 			// an IRI (e.g. a title-only annotation) become text spans.
+			// The IRI is RECORD-AUTHORED: it becomes a link only through the one
+			// scheme allowlist (safe_url — the factory applies it to `href`); a
+			// javascript:/data:/foreign-scheme value renders as text (RCX-164).
+				const safe_iri = safe_url(entries[i].iri)
 				const link_node = ui.create_dom_element({
-					element_type	: entries[i].iri ? 'a' : 'span',
-					class_name 		: entries[i].iri ? 'link_iri' : 'text_iri',
-					text_content	: entries[i].title || hostname || '',
+					element_type	: safe_iri ? 'a' : 'span',
+					class_name 		: safe_iri ? 'link_iri' : 'text_iri',
+					text_content	: entries[i].title || hostname || entries[i].iri || '',
 					title 			: entries[i].iri,
+					href			: safe_iri || undefined,
 					parent			: fragment
 				})
-				if (entries[i].iri) {
-					link_node.href		= entries[i].iri,
-					link_node.target	= '_blank',
+				if (safe_iri) {
+					link_node.target	= '_blank'
 					link_node.rel		= 'noreferrer'
 				}
 

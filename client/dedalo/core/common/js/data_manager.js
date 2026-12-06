@@ -329,6 +329,38 @@ data_manager.request = async function(options) {
 
 
 /**
+* REPLAY
+* Re-sends, VERBATIM and under the SAME idempotency key, a stamped call whose
+* outcome was unknown — the `replay` handle `request` attached to its failure
+* envelope (RCX-035). The server's ledger recognises it as the same operation:
+* it answers the original's stored answer (`idempotent_replay: true`), runs it
+* ONCE if the original never landed, or refuses it again as still unknown
+* (in_progress / outcome_unknown). Never a second execution.
+*
+* The bytes are the original's: the body is parsed back from the very string
+* that was sent and re-stamped with the same key, so the server's request
+* fingerprint (body minus key and csrf token) is identical.
+*
+* @param {Object} handle - an envelope's `replay` (frozen, from `request`)
+* @returns {Promise<Object>} the envelope, like `request`
+*/
+data_manager.replay = async function(handle) {
+
+	const body = JSON.parse(handle.body)
+	delete body.idempotency_key
+
+	// the ONE call site that passes a key: the handle's own, minted by request
+	// for this very body (client_idempotency_tripwire names it)
+	return data_manager.request({
+		...handle.options,
+		body			: body,
+		idempotency_key	: handle.idempotency_key
+	})
+}//end replay
+
+
+
+/**
 * IN_FLIGHT_REQUESTS
 * Module-level registry of in-flight cacheable READ requests, keyed by
 * `cache_handler.id` → the pending envelope Promise. See the coalescing notes
@@ -832,6 +864,33 @@ const execute_request = async function(options) {
 		envelope.ok		= false
 		envelope.error	= api_error
 
+		// THE REPLAY HANDLE (RCX-035). A stamped call that failed may have run on
+		// the server (outcome_unknown: a timeout, a dropped answer, a twin refused
+		// in_progress). Its ONLY lawful resend is the SAME operation under the SAME
+		// key, byte-identical, so the server's ledger answers it (the original
+		// answer, or its own unknown). The caller gets that resend as an opaque,
+		// frozen handle (non-enumerable: never serialized, never cached) for
+		// data_manager.replay — it never holds or passes a key itself.
+		if (idempotency_key && typeof request_body === 'string') {
+			Object.defineProperty(envelope, 'replay', {
+				value : Object.freeze({
+					idempotency_key	: idempotency_key,
+					body			: request_body,
+					// the RESOLVED values this call used (never the caller's raw
+					// options: an omitted url spread back as `undefined` would
+					// override the default and the replay would never leave)
+					options			: Object.freeze({
+						url			: url,
+						timeout		: timeout,
+						retries		: retries
+					}),
+					created			: Date.now()
+				}),
+				enumerable		: false,
+				configurable	: true
+			})
+		}
+
 		// the tool the request addressed — BEFORE the 'api_error' publish below, whose
 		// page subscriber toasts synchronously (error_text needs it for reason_key)
 		if (api_error.tool===null || api_error.tool===undefined) {
@@ -1145,20 +1204,84 @@ data_manager.request_fetch_stream = async function(options) {
 
 
 /**
+* CREATE_SSE_FRAME_PARSER
+* An incremental parser for the engine's SSE framing: `data:\n<json><pad>\n\n`
+* (job_stream.ts / diffusion/jobs/sse.ts / process_status.ts). Feed it the raw
+* byte chunks in order; it answers the payload string of every frame each chunk
+* COMPLETES, whatever the chunk boundaries (RCX-166):
+*  - one TextDecoder per stream, `stream:true`: a multibyte character split
+*    across two reads is decoded whole, never as U+FFFD;
+*  - frames are cut at '\n\n' over a buffer that carries the remainder, so a
+*    separator split across reads, a frame split anywhere, or several frames
+*    in one read all come out as the same frames;
+*  - the payload is the frame minus its leading 'data:' line marker, with the
+*    right padding trimmed; empty frames are skipped.
+* `flush()` at the end of the stream returns the last frame when the server
+* closed without its final '\n\n'. Pure (no DOM, no network).
+* @returns {{push: function((Uint8Array|string)): Array<string>, flush: function(): Array<string>}}
+*/
+export const create_sse_frame_parser = function() {
+
+	const decoder	= new TextDecoder()
+	let buffer		= ''
+
+	const payload_of = (frame) => {
+		let text = frame
+		if (text.startsWith('data:')) {
+			text = text.slice(5)
+			if (text.startsWith('\n')) {
+				text = text.slice(1)
+			} else if (text.startsWith(' ')) {
+				text = text.slice(1)
+			}
+		}
+		return text.trim()
+	}
+
+	const take_frames = () => {
+		const out = []
+		let index = buffer.indexOf('\n\n')
+		while (index !== -1) {
+			const payload = payload_of(buffer.slice(0, index))
+			buffer = buffer.slice(index + 2)
+			if (payload !== '') {
+				out.push(payload)
+			}
+			index = buffer.indexOf('\n\n')
+		}
+		return out
+	}
+
+	return {
+		push(chunk) {
+			buffer += typeof chunk === 'string' ? chunk : decoder.decode(chunk, {stream: true})
+			return take_frames()
+		},
+		flush() {
+			buffer += decoder.decode()
+			const out = take_frames()
+			const payload = payload_of(buffer)
+			buffer = ''
+			if (payload !== '') {
+				out.push(payload)
+			}
+			return out
+		}
+	}
+}//end create_sse_frame_parser
+
+
+
+/**
 * READ_STREAM
 * Reads an SSE `ReadableStream` chunk-by-chunk and dispatches parsed SSE messages
 * to caller-supplied callbacks.
 *
-* SSE transport quirks handled here:
-* - HTTP servers may split a single `data:\n…\n\n` message across multiple chunks
-*   (partial message). The `ar_chunks` accumulator collects pieces until the
-*   terminating `\n\n` (byte values 10, 10) is detected at the end of the current
-*   chunk.
-* - The server may also merge two messages into one chunk. In that case the chunk
-*   contains `\n\ndata:\n` as an internal separator; the older partial message is
-*   discarded (its reassembly is complex and it is never the final message).
-* - Each complete message payload is decoded via `TextDecoder`, split on `data:\n`,
-*   and the last non-empty part is taken as the current message fragment.
+* Framing: frames are cut by `create_sse_frame_parser` — one streaming
+* TextDecoder and a buffer cut at every '\n\n', so a frame split across reads,
+* a separator split across reads and several frames in one read all yield the
+* same frames, each delivered once, in order (RCX-166). A frame still buffered
+* when the stream ends is flushed before on_done.
 * - JSON parsing uses `JSON_parse_safely` to avoid breaking the read loop on
 *   malformed messages; invalid JSON yields a synthetic frame carrying
 *   `error` = ApiError `client.bad_response` (source 'stream') — consumers
@@ -1227,7 +1350,41 @@ data_manager.read_stream = function(stream, on_read, on_done) {
 		is_running	: true
 	}, reader)
 
-	const ar_chunks = []
+	// THE INCREMENTAL SSE PARSER (RCX-166). Frames are `data:\n<json><pad>\n\n`
+	// (src/core/api/job_stream.ts encodeSseChunk) and a frame of 16 KiB spans
+	// several network reads, so chunk boundaries fall ANYWHERE — inside the
+	// separator, inside 'data:', inside a multibyte character. The previous
+	// heuristic judged each chunk alone and merged two frames (or never closed
+	// the last one) when a boundary split '\n\n': a FINISHED job's terminal
+	// frame was reported as an invalid-JSON failure, its return value lost.
+	const parser = create_sse_frame_parser()
+
+	// deliver one frame payload: parsed JSON, or the coded invalid-JSON frame
+	const deliver = (data_string) => {
+		const sse_response = JSON_parse_safely(data_string) || (() => {
+			const api_error = new ApiError({
+				code	: CLIENT_ERROR.BAD_RESPONSE,
+				message	: 'Invalid JSON stream message',
+				details	: {reason: 'invalid_json'},
+				source	: 'stream',
+				raw		: data_string
+			})
+			return {
+				data : {
+					msg : 'JSON invalid SSE message'
+				},
+				is_running	: true,
+				error		: api_error,
+				total_time	: '0 sec',
+				data_string	: data_string
+			}
+		})()
+		if(sse_response){
+			// exec callback function on_read
+			on_read(sse_response, reader)
+		}
+	}
+
 	// Define a function to read each chunk
 	const readChunk = () => {
 		// Read a chunk from the reader
@@ -1240,6 +1397,11 @@ data_manager.read_stream = function(stream, on_read, on_done) {
 
 				// Check if the stream is done
 				if (done) {
+					// a complete frame still buffered (a final '\n\n' the server
+					// never sent, or the decoder's held bytes) is delivered, not lost
+					for (const data_string of parser.flush()) {
+						deliver(data_string)
+					}
 					// Log a message
 					console.log('Stream finished', done, value);
 					// (!) RELEASE. A finished stream still left this reader in the shared
@@ -1253,78 +1415,9 @@ data_manager.read_stream = function(stream, on_read, on_done) {
 					return;
 				}
 
-				// CHEKING THE STRING TO DETERMINATE THE MSG SENT
-				// The event message always begins with "data:\n" and end with "\n\n"
-				// PHP create the message correctly, but HTTP server can split it or merge it into a chunk
-				// Why is not coherent ???? (only gods knows!)
-				// So, every value received needs to be analyzed to determinate:
-				//	1 - It's a full message, perfect! the message is OK.
-				// 	2 - It's a part (message divided in parts, then need to be joined to get the message)
-				//	3 - It has more than 1 message (merged, then need to be split to get the message)
-
-				// Get the last two character of the value
-				// it will be check to determinate if the value is the final message
-				const last		= value[value.length-1]
-				const previous	= value[value.length-2]
-
-				// Convert the chunk value to a string
-				// every chuck is decoded and analyzed to determinate if the message is a part or it's a full
-					const chunk_string		= new TextDecoder().decode(value);
-
-					// split the string by the initial string: data:\n
-					const chunk_split_in	= chunk_string.split('data:\n');
-					// split again the string with the end string and initial
-					// this case has two message in one chunk, so delete the previous message because is complicate to rebuild it
-					// and it's not the final message (the message has new one that begins with "data:\n")
-					const chunk_split_in2	= chunk_string.split('\n\ndata:\n');
-					// in the case that the string has two o more message deletes previous stored message and begins again.
-					if(chunk_split_in2.length > 1){
-						// reset the array
-						ar_chunks.length = 0
-					}
-					// check if the split has information (some messages can be empty)
-					// and get the last one or previous (empty message will be discarded)
-					const valid_chunk = chunk_split_in.length >1 && !chunk_split_in[chunk_split_in.length-1].length
-						?  chunk_split_in[chunk_split_in.length-2]
-						:  chunk_split_in[chunk_split_in.length-1]
-					//add the valid chuck into the array, is used to add divided messages into 1 valid.
-					ar_chunks.push(valid_chunk)
-
-				// if the value indicate the is the final part of the message, decode it and get the JSON
-				// if not, the message is incomplete and can't be processed and showed.
-				if(last === 10 && previous === 10){
-
-					// join the messages parts into one string
-					// and parse message response as JSON
-					// JSON_parse_safely is needed to check and don't stop the event loop
-					// BUT only a valid JSON is expected here.
-					const data_string	= ar_chunks.join('')
-					const sse_response	= JSON_parse_safely(data_string) || (() => {
-						const api_error = new ApiError({
-							code	: CLIENT_ERROR.BAD_RESPONSE,
-							message	: 'Invalid JSON stream message',
-							details	: {reason: 'invalid_json'},
-							source	: 'stream',
-							raw		: data_string
-						})
-						return {
-							data : {
-								msg : 'JSON invalid SSE message'
-							},
-							is_running	: true,
-							error		: api_error,
-							total_time	: '0 sec',
-							data_string	: data_string
-						}
-					})()
-
-					// reset the array
-					ar_chunks.length = 0
-
-					if(sse_response){
-						// exec callback function on_read
-						on_read(sse_response, reader)
-					}
+				// every COMPLETE frame this chunk closes, in order
+				for (const data_string of parser.push(value)) {
+					deliver(data_string)
 				}
 
 				// Read the next chunk

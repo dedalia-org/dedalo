@@ -487,6 +487,8 @@ interface CallSite {
 	call: string;
 	retries: string | null;
 	setsKey: boolean;
+	/** the argument passes the replay handle's own key (data_manager.replay, RCX-035) */
+	replaysHandleKey: boolean;
 }
 
 /**
@@ -515,6 +517,7 @@ function censusCallSites(): CallSite[] {
 				call: match[1] as string,
 				retries: argument.match(/\bretries\s*:\s*([^,\n}]+)/)?.[1]?.trim() ?? null,
 				setsKey: /\bidempotency_key\s*:/.test(argument),
+				replaysHandleKey: /\bidempotency_key\s*:\s*handle\.idempotency_key\s*[,}\n]/.test(argument),
 			});
 			match = pattern.exec(source);
 		}
@@ -1034,8 +1037,15 @@ describe('C — the client census (TOTAL over client/ and tools/**/js)', () => {
 	});
 
 	test('no call site mints its own key — the transport owns it', () => {
+		// ONE named exception (RCX-035): data_manager.replay re-sends a handle
+		// that request() itself minted for that very body — the transport still
+		// owns the key; the caller only holds an opaque handle. Pinned by
+		// argument, so a second key-passing site in data_manager.js is red too.
+		const isReplaySite = (site: CallSite): boolean =>
+			site.file === 'client/dedalo/core/common/js/data_manager.js' && site.replaysHandleKey;
+		expect(sites.filter(isReplaySite).length, 'the replay site is seen by the census').toBe(1);
 		const offenders = sites
-			.filter((site) => site.setsKey)
+			.filter((site) => site.setsKey && !isReplaySite(site))
 			.map((site) => `${site.file}:${site.line}`);
 		expect(
 			offenders,

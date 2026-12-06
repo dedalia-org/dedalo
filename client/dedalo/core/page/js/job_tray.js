@@ -223,8 +223,7 @@ export const render_job_tray = function() {
 		if (row.record && row.record.section_tipo && row.record.section_id) {
 			label_node.classList.add('linked')
 			label_node.addEventListener('click', () => {
-				const url = `${page_globals.dedalo_root_web}/?tipo=${row.record.section_tipo}&section_id=${row.record.section_id}&modo=edit`
-				window.open(url, '_blank')
+				window.open(job_record_url(row.record, window.location.pathname), '_blank')
 			})
 		}
 
@@ -545,3 +544,20 @@ const stop_job = async function(row) {
 const can_stop = function(row) {
 	return row.source==='media' && is_live_status(row.status)
 }
+
+
+
+/**
+* JOB_RECORD_URL
+* The page URL that opens a job's record in edit mode: THIS page's path plus
+* the start handler's own deep-link params (`tipo`, `id`, `mode`). RCX-165: the
+* link read `page_globals.dedalo_root_web`, a key the server never sends
+* ('undefined/?…' — a broken tab), with v6's dead `section_id`/`modo` params
+* (the record opened in list mode at best). Pure.
+* @param {{section_tipo:string, section_id:(string|number)}} record
+* @param {string} pathname - the current page path (window.location.pathname)
+* @returns {string}
+*/
+export const job_record_url = function(record, pathname) {
+	return `${pathname}?tipo=${encodeURIComponent(record.section_tipo)}&id=${encodeURIComponent(record.section_id)}&mode=edit`
+}//end job_record_url

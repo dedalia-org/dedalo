@@ -32,7 +32,7 @@ import { type ApiResult, streamResult } from './response.ts';
 const SSE_PAD_LENGTH = 16384;
 const encoder = new TextEncoder();
 
-/** Frame → one padded SSE chunk (read_stream's last===10 && previous===10 check). */
+/** Frame → one padded SSE chunk (cut by the client's create_sse_frame_parser at '\n\n'). */
 export function encodeSseChunk(frame: Record<string, unknown>): Uint8Array {
 	let payload = `data:\n${JSON.stringify(frame)}`;
 	if (payload.length < SSE_PAD_LENGTH) {

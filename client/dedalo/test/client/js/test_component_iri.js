@@ -9,6 +9,7 @@ import {get_instance} from '../../../core/common/js/instances.js'
 import {event_manager} from '../../../core/common/js/event_manager.js'
 import {is_empty} from '../../../core/component_common/js/component_common.js'
 import {ui} from '../../../core/common/js/ui.js'
+import {render_links_list} from '../../../core/component_iri/js/render_list_component_iri.js'
 
 
 
@@ -517,6 +518,32 @@ describe(`COMPONENT_IRI SEARCH DATA OPERATIONS`, function() {
 			}
 	});
 });
+
+
+
+// RCX-164: the LIST view assigned the record-authored IRI straight to
+// anchor.href, past the one scheme allowlist (safe_url). Only an allowed
+// scheme becomes a link; anything else is text, and no anchor carries it.
+describe('component_iri list: record-authored IRIs go through the scheme allowlist', function() {
+
+	it('javascript:, data: and foreign schemes render as text spans, http(s) as links', function() {
+		const fragment = render_links_list({entries: [
+			{iri: 'javascript:alert(1)', title: 'a'},
+			{iri: 'JaVaScRiPt:alert(2)'},
+			{iri: 'data:text/html,<b>x</b>', title: 'c'},
+			{iri: 'vbscript:msgbox(1)'},
+			{iri: 'https://viaf.org/viaf/12345', title: 'viaf'}
+		]})
+		const holder = document.createElement('div')
+		holder.appendChild(fragment)
+		const anchors = [...holder.querySelectorAll('a')]
+		assert.deepEqual(anchors.map(a => a.getAttribute('href')), ['https://viaf.org/viaf/12345'])
+		assert.strictEqual(anchors[0].rel, 'noreferrer')
+		const spans = [...holder.querySelectorAll('span.text_iri')]
+		assert.strictEqual(spans.length, 4, 'every refused IRI is still shown, as text')
+		assert.strictEqual(spans[1].textContent, 'JaVaScRiPt:alert(2)')
+	})
+})
 
 
 

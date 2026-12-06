@@ -26,6 +26,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { Glob } from 'bun';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const read = (rel: string): string => readFileSync(join(REPO_ROOT, rel), 'utf8');
@@ -119,5 +120,162 @@ describe('one scheme allowlist, at the URL sinks', () => {
 		const fn = source.slice(source.indexOf('export const safe_url'));
 		expect(fn.slice(0, 2500)).toMatch(/allowed\s*=\s*\[/);
 		expect(fn.slice(0, 2500)).toMatch(/allowed\.includes\(/);
+	});
+});
+
+
+/**
+ * THE RAW URL SINK CENSUS (RC deep audit RCX-164, 2026-12-06).
+ *
+ * The fourth sink of the class (component_iri's LIST view: `link_node.href =
+ * entries[i].iri`) was missed because the checks above read named files only.
+ * This census reads EVERY client module (client/dedalo/core, tools/STAR/js) and
+ * counts the URL sinks whose value is neither a plain string literal nor a
+ * `safe_url(…)` call: `.href =`, `.src =`, `setAttribute('href'|'src', …)`,
+ * `window.open(…)`, `.location =`, `.location.assign|replace(…)`. Comments are
+ * stripped first.
+ *
+ * The per-file counts are an EXACT, shrink-only ratchet banked as the census
+ * found them on 2026-12-06 (the bulk are server-built media/page/object URLs;
+ * they were NOT individually re-audited when banked — the ratchet's job is that
+ * no NEW raw sink lands unseen). Routing a sink through `safe_url` or the
+ * `ui.create_dom_element` href/src factory lowers its file's count; the census
+ * then demands the lower number. A file that carries RECORD-AUTHORED URLs by
+ * design (component_iri) is pinned explicitly below.
+ */
+const RAW_URL_SINK = /(?:\.(?:href|src)\s*=(?!=)\s*|\.setAttribute\(\s*['"](?:href|src)['"]\s*,\s*|window\.open\(\s*|\.location\s*=(?!=)\s*|\.location\.(?:assign|replace)\(\s*)([^\n]*)/g;
+
+function stripComments(src: string): string {
+	return src
+		.replace(/\/\*[\s\S]*?\*\//g, (block) => block.replace(/[^\n]/g, ' '))
+		.split('\n')
+		.map((line) => line.replace(/^\s*\/\/.*$/, ''))
+		.join('\n');
+}
+
+/** Raw (unallowlisted) URL sinks in one module's source. */
+function countRawUrlSinks(source: string): number {
+	let count = 0;
+	for (const match of stripComments(source).matchAll(RAW_URL_SINK)) {
+		const rhs = (match[1] ?? '').trim();
+		if (/^(['"])[^'"]*\1\s*[,;)]?/.test(rhs) && !rhs.includes('+')) continue; // a literal
+		if (rhs.startsWith('safe_url(')) continue;
+		count++;
+	}
+	return count;
+}
+
+function censusRawUrlSinks(): Record<string, number> {
+	const out: Record<string, number> = {};
+	for (const pattern of ['client/dedalo/core/**/*.js', 'tools/*/js/**/*.js']) {
+		for (const file of new Glob(pattern).scanSync({ cwd: REPO_ROOT })) {
+			if (file.includes('/lib/') || file.endsWith('.min.js')) continue;
+			const count = countRawUrlSinks(read(file));
+			if (count > 0) out[file] = count;
+		}
+	}
+	return out;
+}
+
+/** Banked 2026-12-06 — exact, shrink-only (see the header above). */
+const RAW_URL_SINK_RATCHET: Readonly<Record<string, number>> = {
+	// the one sink: `window.open(url, …)` where url = safe_url(input_iri.value)
+	// two lines above — pinned by 'the IRI link button goes through the allowlist'
+	'client/dedalo/core/area_common/js/dashboard.js': 2,
+	'client/dedalo/core/area_maintenance/widgets/build_database_version/js/render_build_database_version.js': 1,
+	'client/dedalo/core/area_maintenance/widgets/environment/js/render_environment.js': 1,
+	'client/dedalo/core/area_maintenance/widgets/error_reports/js/render_error_reports.js': 2,
+	'client/dedalo/core/area_maintenance/widgets/export_hierarchy/js/render_export_hierarchy.js': 1,
+	'client/dedalo/core/area_maintenance/widgets/publication_api/js/render_publication_api.js': 2,
+	'client/dedalo/core/area_maintenance/widgets/publication_hosts/js/publication_hosts.js': 1,
+	'client/dedalo/core/area_maintenance/widgets/unit_test/js/render_unit_test.js': 1,
+	'client/dedalo/core/common/js/data_manager.js': 2,
+	'client/dedalo/core/common/js/ui.js': 3,
+	'client/dedalo/core/common/js/utils/util.js': 5,
+	'client/dedalo/core/component_3d/js/view_default_edit_3d.js': 4,
+	'client/dedalo/core/component_3d/js/view_default_list_3d.js': 2,
+	'client/dedalo/core/component_3d/js/view_mini_list_3d.js': 2,
+	'client/dedalo/core/component_3d/js/view_text_list_3d.js': 2,
+	'client/dedalo/core/component_av/js/view_default_edit_av.js': 4,
+	'client/dedalo/core/component_av/js/view_default_list_av.js': 2,
+	'client/dedalo/core/component_av/js/view_mini_list_av.js': 2,
+	'client/dedalo/core/component_av/js/view_player_edit_av.js': 3,
+	'client/dedalo/core/component_av/js/view_text_list_av.js': 2,
+	'client/dedalo/core/component_av/js/view_viewer_edit_av.js': 2,
+	'client/dedalo/core/component_email/js/component_email.js': 1,
+	'client/dedalo/core/component_email/js/render_edit_component_email.js': 2,
+	'client/dedalo/core/component_geolocation/js/component_geolocation.js': 1,
+	'client/dedalo/core/component_image/js/component_image.js': 2,
+	'client/dedalo/core/component_image/js/vector_editor.js': 4,
+	'client/dedalo/core/component_image/js/view_default_edit_image.js': 1,
+	'client/dedalo/core/component_image/js/view_default_list_image.js': 2,
+	'client/dedalo/core/component_image/js/view_mini_image.js': 2,
+	'client/dedalo/core/component_image/js/view_mosaic_list_image.js': 2,
+	'client/dedalo/core/component_image/js/view_text_list_image.js': 2,
+	'client/dedalo/core/component_image/js/view_viewer_image.js': 2,
+	'client/dedalo/core/component_iri/js/render_edit_component_iri.js': 1,
+	'client/dedalo/core/component_json/js/view_collapse_list_json.js': 1,
+	'client/dedalo/core/component_json/js/view_default_edit_json.js': 1,
+	'client/dedalo/core/component_media_common/js/media_url.js': 1,
+	'client/dedalo/core/component_pdf/js/view_default_edit_pdf.js': 2,
+	'client/dedalo/core/component_pdf/js/view_text_list_pdf.js': 1,
+	'client/dedalo/core/component_svg/js/view_default_edit_svg.js': 2,
+	'client/dedalo/core/component_svg/js/view_text_list_svg.js': 2,
+	'client/dedalo/core/dd_grid/js/render_list_dd_grid.js': 4,
+	'client/dedalo/core/dd_grid/js/view_table_dd_grid.js': 4,
+	'client/dedalo/core/inspector/js/render_inspector.js': 2,
+	'client/dedalo/core/login/js/login.js': 5,
+	'client/dedalo/core/login/js/render_login.js': 1,
+	'client/dedalo/core/login/saml/js/saml.js': 1,
+	'client/dedalo/core/menu/js/render_menu_tree.js': 2,
+	'client/dedalo/core/menu/js/view_default_edit_menu.js': 1,
+	'client/dedalo/core/page/js/index.js': 1,
+	'client/dedalo/core/page/js/job_tray.js': 1,
+	'client/dedalo/core/page/js/page.js': 2,
+	'client/dedalo/core/services/service_ckeditor/js/service_ckeditor.js': 2,
+	'client/dedalo/core/services/service_upload/js/render_edit_service_upload_queue.js': 3,
+	'client/dedalo/core/ts_object/js/ts_object.js': 1,
+	'client/dedalo/core/widgets/dd/user_activity/js/render_user_activity.js': 1,
+	'tools/tool_diffusion/js/render_tool_diffusion.js': 3,
+	'tools/tool_error_report/js/render_tool_error_report.js': 2,
+	'tools/tool_export/js/flat_table.js': 2,
+	'tools/tool_export/js/render_tool_export.js': 1,
+	'tools/tool_identify/js/render_tool_identify.js': 1,
+	'tools/tool_image_rotation/js/render_tool_image_rotation.js': 3,
+	'tools/tool_posterframe/js/render_tool_posterframe.js': 3,
+	'tools/tool_qr/js/render_tool_qr.js': 1,
+	'tools/tool_sitebuilder/js/sitebuilder_controller.js': 2,
+};
+
+describe('every client URL sink is accounted for (RCX-164)', () => {
+	const census = censusRawUrlSinks();
+
+	test('the census sees what it must (anti-vacuity)', () => {
+		expect(countRawUrlSinks('link_node.href = entries[i].iri')).toBe(1);
+		expect(countRawUrlSinks("a.setAttribute('href', value)")).toBe(1);
+		expect(countRawUrlSinks('window.open(url, "_blank")')).toBe(1);
+		expect(countRawUrlSinks('img.src = safe_url(x)')).toBe(0);
+		expect(countRawUrlSinks("a.href = 'https://dedalo.dev/'")).toBe(0);
+		expect(countRawUrlSinks('// link.href = x')).toBe(0);
+		expect(Object.keys(census).length).toBeGreaterThan(20);
+	});
+
+	test('the component_iri LIST view has no raw sink (record-authored IRIs)', () => {
+		expect(census['client/dedalo/core/component_iri/js/render_list_component_iri.js'] ?? 0).toBe(0);
+		expect(read('client/dedalo/core/component_iri/js/render_list_component_iri.js')).toContain('safe_url(entries[i].iri)');
+	});
+
+	test('the raw sink counts equal the ratchet, file by file (exact, shrink-only)', () => {
+		const drift: string[] = [];
+		for (const file of new Set([...Object.keys(census), ...Object.keys(RAW_URL_SINK_RATCHET)])) {
+			const seen = census[file] ?? 0;
+			const allowed = RAW_URL_SINK_RATCHET[file] ?? 0;
+			if (seen > allowed) {
+				drift.push(`${file}: ${seen} raw URL sinks, ratchet ${allowed} — route the new one through safe_url / the ui href|src factory`);
+			} else if (seen < allowed) {
+				drift.push(`${file}: ${seen} raw URL sinks, ratchet ${allowed} — lower it (shrink-only, exact)`);
+			}
+		}
+		expect(drift).toEqual([]);
 	});
 });
