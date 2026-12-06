@@ -129,3 +129,30 @@ shares one.
   set-aside around every action, mono-value for classes, insert check). Leg B's id-alone flag at
   the door is reached on the plain save path (it refuses the sibling-id mutant itself,
   `request.invalid_data`); on the append-import path it is defence in depth, ungated.
+
+## Addendum 2026-12-06 — review fold cab8db2710 (S2 #1-#3, S3 #4-#6)
+
+- **`remove` is lane-guarded (S2 #2):** a remove matches the whole array, so on an item-lane key a
+  remove of an id that ANOTHER language's item carries is refused `request.invalid`, nothing
+  written — the entries[0] case (an English view removing the Spanish item) used to delete it and
+  file the row in lg-eng, leaving Spanish's timeline without it. An untagged item stays removable.
+- **Ids already shared across languages (S2 #3):** a value action (update/insert/set_data) in
+  lane L may address an id when ANY lane-L item carries it (`item_lanes.ts` `foreignOwner` over
+  every stored item with the id, not the first); it is refused only when none does. A remove of a
+  shared id is refused (it would delete the other language's item too). Such ids are TOLERATED as
+  stored: leg B does not block a save that keeps them (the stored count is the baseline), and no
+  door re-mints them.
+  **Open:** re-minting ids shared across languages (pre-fix TS saves, PHP `get_id_from_key` data)
+  needs its own design — which language keeps the id, how paired frames and TM rows follow — and
+  is NOT done silently by any save.
+- **module_state (S2 #1):** `LANE_VALUE_ACTIONS` typed `ReadonlySet<string>`.
+- **Leg B at the door (S3 #6):** an update naming its lane's own id whose VALUE carries another
+  language's id is refused `request.invalid_data` by leg B's id-alone key (the lane guard passes;
+  a (lang, id) key would allow it) — gated, mutant (both plain-save sites passed `false`) red.
+- **Census (S3 #4/#5):** the TRIPWIRES row describes the whole-corpus census; its honest limit
+  names references (a function passed as a value, rebound or re-exported and called by another
+  name) as unseen.
+- **Gates:** `media_translatable_save_native` +2 legs (remove of the Spanish item from English;
+  a legacy shared-id key: English update + set_data ok, French refused, remove refused; leg B at
+  the door). Mutants red x4 (remove unguarded, first-item ownership, remove judged as a value
+  action, leg B door sites).

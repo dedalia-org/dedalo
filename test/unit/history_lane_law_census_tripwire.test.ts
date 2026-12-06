@@ -24,7 +24,11 @@
  * Planted controls: an aliased `laneLaw` call in a door, a namespace
  * `isLangSlicedModel` call in a door, a destructured-dynamic `isLangSlicedModel`
  * and an aliased `lawOfKey` in a file no list names, and a reader that lost its
- * live-law call (or keeps it only in a comment) are each found. Indexed: engineering/TRIPWIRES.md (own row).
+ * live-law call (or keeps it only in a comment) are each found.
+ * Honest limits (cab8db2710 S3 #5): CALLS are counted, not references — a
+ * function passed as a value (`f(isLangSlicedModel)`), rebound by assignment
+ * (`const g = isLangSlicedModel`) or re-exported and then called through that
+ * other name is not seen; a non-literal `import()` is not followed. Indexed: engineering/TRIPWIRES.md (own row).
  */
 
 import { describe, expect, test } from 'bun:test';

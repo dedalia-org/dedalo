@@ -125,6 +125,17 @@ async function plantUntagged(sectionId: number): Promise<MediaItem & { files_inf
 	return untagged;
 }
 
+/** Store `items` as the key's raw value — a legacy shape no door writes now — on the marked suite DB. */
+async function storeRaw(sectionId: number, items: unknown[]): Promise<void> {
+	await assertTestDatabase('media_translatable_save_native: raw legacy shape');
+	const table = mustGet(await getMatrixTableFromTipo(TRANSLATABLE_SECTION), 'the matrix table');
+	await sql.unsafe(
+		`UPDATE ${table} SET media = jsonb_set(coalesce(media, '{}'::jsonb), ARRAY[$1], $2::text::jsonb)
+		  WHERE section_tipo = $3 AND section_id = $4`,
+		[TRANSLATABLE, JSON.stringify(items), TRANSLATABLE_SECTION, sectionId],
+	);
+}
+
 /** A save's outcome: 'ok', or the refusal's code. */
 async function save(
 	sectionId: number,
@@ -388,6 +399,88 @@ describe('a translatable media key at the save doors', () => {
 			id: spa.id,
 			original_file_name: 'spanish-1.pdf',
 		});
+	}, 60000);
+
+	test("a remove of another language's item is refused; an id already SHARED across languages stays its own lane's", async () => {
+		const id = await mint();
+		await upload(id, 'lg-spa', 'spanish-1.pdf');
+		await upload(id, 'lg-eng', 'english-1.pdf');
+		const spa = await itemOf(id, 'lg-spa');
+		const before = await stored(id);
+		expect(before).toHaveLength(2); // FLOOR
+		// S2 #2 — the entries[0] case: an English view removing the Spanish item
+		expect(await save(id, 'lg-eng', [{ action: 'remove', id: spa.id }])).toBe('request.invalid');
+		expect(await stored(id)).toEqual(before);
+
+		// S2 #3 — a legacy key where Spanish and English SHARE id 5 (Spanish first)
+		const shared = await mint();
+		await upload(shared, 'lg-eng', 'seed.pdf'); // the row's media column
+		await storeRaw(shared, [
+			{
+				id: 5,
+				lang: 'lg-spa',
+				lib_data: null,
+				files_info: [],
+				original_file_name: 'spanish-5.pdf',
+			},
+			{
+				id: 5,
+				lang: 'lg-eng',
+				lib_data: null,
+				files_info: [],
+				original_file_name: 'english-5.pdf',
+			},
+		]);
+		expect(await namesByLang(shared)).toEqual({
+			'lg-spa': ['spanish-5.pdf'],
+			'lg-eng': ['english-5.pdf'],
+		}); // FLOOR
+		// English's own item is saveable (update + set_data), tolerated as stored, never re-minted
+		const english = { id: 5, files_info: [], lib_data: null };
+		expect(
+			await save(shared, 'lg-eng', [
+				{ action: 'update', id: 5, value: { ...english, original_file_name: 'english-5b.pdf' } },
+			]),
+		).toBe('ok');
+		expect(
+			await save(shared, 'lg-eng', [
+				{
+					action: 'set_data',
+					key: null,
+					value: [{ ...english, original_file_name: 'english-5c.pdf' }],
+				},
+			]),
+		).toBe('ok');
+		expect(await namesByLang(shared)).toEqual({
+			'lg-spa': ['spanish-5.pdf'],
+			'lg-eng': ['english-5c.pdf'],
+		});
+		expect((await stored(shared)).map((item) => item.id)).toEqual([5, 5]);
+		// a third language holds no item with that id: refused
+		const sharedBefore = await stored(shared);
+		expect(
+			await save(shared, 'lg-fra', [
+				{ action: 'update', id: 5, value: { ...english, original_file_name: 'french.pdf' } },
+			]),
+		).toBe('request.invalid');
+		// a remove would delete the Spanish item too: refused
+		expect(await save(shared, 'lg-eng', [{ action: 'remove', id: 5 }])).toBe('request.invalid');
+		expect(await stored(shared)).toEqual(sharedBefore);
+	}, 60000);
+
+	test("leg B at the door: an update re-addressing the lane's item onto another language's id is refused", async () => {
+		const id = await mint();
+		await upload(id, 'lg-spa', 'spanish-1.pdf');
+		await upload(id, 'lg-eng', 'english-1.pdf');
+		const spa = await itemOf(id, 'lg-spa');
+		const eng = await itemOf(id, 'lg-eng');
+		const before = await stored(id);
+		// the change names English's own id (the lane guard passes); its VALUE carries
+		// Spanish's id — two languages under one id, a (lang, id) pair key would allow it
+		expect(
+			await save(id, 'lg-eng', [{ action: 'update', id: eng.id, value: { ...eng, id: spa.id } }]),
+		).toBe('request.invalid_data');
+		expect(await stored(id)).toEqual(before);
 	}, 60000);
 
 	test('leg B on an item lane keys the id ALONE; a lang-sliced class keeps the (lang, id) pair and its append', () => {
