@@ -1810,7 +1810,7 @@ describe('running update run: no verdict while the server says it is not termina
 			const run = { state: 'SOME_FUTURE_STATE', terminal: true };
 			const updated = tick(run, '6.4.1');
 			expect(updated.action).toBe('updated');
-			expect(updated.step?.action).toBe('settle');
+			expect((updated.step as { action?: string } | null)?.action).toBe('settle');
 			expect(tick(run, '6.4.0').action).toBe('rolled_back');
 		});
 	});
