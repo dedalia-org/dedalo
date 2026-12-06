@@ -25,6 +25,8 @@ import type { FilterCondition, OrderClause } from '../utils/query-params';
 export interface ResolveOptions {
   resolve_relations?: string;
   resolve_inverse_relations?: string;
+  /** Also narrows every resolved relation to this language variant (TODO-101). */
+  lang?: string;
 }
 
 export interface ListRecordsOptions extends ResolveOptions {
@@ -33,13 +35,11 @@ export interface ListRecordsOptions extends ResolveOptions {
   order?: OrderClause[];
   limit: number;
   offset: number;
-  lang?: string;
   withTotal?: boolean;
 }
 
 export interface GetRecordOptions extends ResolveOptions {
   fields?: string[];
-  lang?: string;
 }
 
 /**
@@ -62,10 +62,10 @@ async function applyResolvers(
   const invMap = normalizeResolveInverseRelations(options.resolve_inverse_relations);
 
   if (relMap) {
-    resolved = await resolveRelations(db, resolved, relMap);
+    resolved = await resolveRelations(db, resolved, relMap, options.lang);
   }
   if (invMap) {
-    resolved = await resolveInverseRelations(db, resolved, invMap);
+    resolved = await resolveInverseRelations(db, resolved, invMap, options.lang);
   }
 
   return resolved;

@@ -698,7 +698,8 @@ components:
         JSON object mapping columns to target tables for forward relation
         resolution, e.g. `{"image":"image"}`. Dot notation resolves nested
         relations (`{"eventos.documentos":"image"}`); `"auto"` resolves link
-        columns dynamically.
+        columns dynamically. With `lang`, every resolved row (nested levels
+        included) is that language variant only; without it, all variants.
       schema: { type: string }
     ResolveInverseRelations:
       name: resolve_inverse_relations
@@ -707,7 +708,8 @@ components:
         Resolves the `dd_relations` column. Pass `true` to load the
         section_tipo→table mapping from `publication_schema` (written by every
         diffusion run; `400` on a database that has none), or a JSON object
-        like `{"rsc170":"interview"}`.
+        like `{"rsc170":"interview"}`. With `lang`, resolved rows are that
+        language variant only; without it, all variants.
       schema: { type: string }
 
   headers:

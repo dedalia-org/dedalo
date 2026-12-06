@@ -1580,6 +1580,12 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Publication API v2 relation resolution now returns only the requested language.**
+
+    With `lang=lg-spa`, `resolve_relations` and `resolve_inverse_relations` used to return every language variant of each related record in the same array (an image or event appeared once per published language, nested relations too), so galleries repeated items and consumers picking the first entry showed the wrong language. Resolved rows are now the requested language only, at every nesting level. Without `lang`, all variants are still returned.
+
+    Wire contract: `WC-2026-12-06-publication-api-v2-resolve-honours-lang`.
+
 - **A developer server restarts into the new code after a code update**
 
     A code update moves the running tree into `backups/code/…` and asks the server to restart. The `bun run dev` supervisor (and the `dev:server` / `start:supervised` loops) restarted it in the folder it was already in — now the backup — so the old code booted, found no `../private/.env` and stopped with exit 78 ("not installed"). The supervisors now restart by the install's path, so the new tree boots. A terminal that was open in the install folder during the update is in the backup too: `cd` back into the install before running `bun run dev` by hand.
@@ -3658,7 +3664,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-27-indexation-grid-tool-mode`.
 
-??? note "Wire contract — 119 entries"
+??? note "Wire contract — 120 entries"
 
     - `WC-2026-11-27-implicit-section-ddo-own-mode`
     - `WC-2026-11-27-indexation-grid-tool-mode`
@@ -3779,6 +3785,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-11-30-update-code-run-readiness`
     - `WC-2026-11-30-write-door-membership`
     - `WC-2026-12-01-publication-host-web-access-computed`
+    - `WC-2026-12-06-publication-api-v2-resolve-honours-lang`
 
 ## 7.0.0-beta.9 — 2026-11-26
 

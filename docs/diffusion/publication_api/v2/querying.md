@@ -207,6 +207,8 @@ Three forms are supported:
 - **Nested (dot in the key)** — `{"eventos.documentos":"image"}`: resolve `eventos`, then resolve the `documentos` column inside each resolved `eventos` row against `image`.
 - **Auto** — `{"link":"auto"}`: for "link" columns whose cell value is an object like `{"table":"interview","section_id":1}`, the target table is read from the value itself and resolved dynamically.
 
+**Language.** With `lang`, every resolved row — nested levels, `auto` links and inverse relations included — is that language variant only, so each referenced id yields one row. A related record with no variant in that language is omitted (there is no fallback language). Without `lang`, every variant of each related record is returned. A target table without a `lang` column (a thesaurus table) is resolved as is; the `lang` is not an error there.
+
 !!! note "Resolution bounds"
     Nested resolution is capped at depth `3` (`MAX_RESOLVE_DEPTH`) and each column resolves at most `50` referenced ids (`MAX_RESOLVE_ROWS`); each resolve statement returns at most `32` rows per id (one per language variant, `MAX_RESOLVE_ROWS_PER_ID`), and every row it returns counts against the request's row and data budget. A column that cannot be resolved is left untouched (its original value is returned) rather than failing the request. A malformed `resolve_relations` JSON value, or a value that is not a JSON object of string values, returns a `400`.
 

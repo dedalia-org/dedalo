@@ -175,7 +175,7 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/av-indexation-f
 
 ### Relation resolution
 
-`resolve_relations` replaces JSON arrays of section_ids with the full target rows; `resolve_inverse_relations` resolves the `dd_relations` column:
+`resolve_relations` replaces JSON arrays of section_ids with the full target rows; `resolve_inverse_relations` resolves the `dd_relations` column. A request `lang` also narrows every resolved row (nested levels included) to that language variant; without `lang` all variants come back:
 
 ```bash
 curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/interview/records?resolve_relations=%7B%22image%22%3A%22image%22%7D"
