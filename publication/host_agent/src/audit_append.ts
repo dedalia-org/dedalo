@@ -22,7 +22,7 @@ import { flockIo } from './provision/flock';
 
 export const APPEND_LOCK_WAIT_MS = 30_000;
 /** How many times an append follows a rotation to the new file before it gives up. */
-const MAX_REOPENS = 8;
+export const MAX_REOPENS = 8;
 
 /** GATES ONLY: pause an append at the two instants the rotation fence is about. */
 export interface AppendSeams {
@@ -30,15 +30,15 @@ export interface AppendSeams {
 	afterOpen?(): Promise<void>;
 	/** With the shared lock held and the inode checked, before the write. */
 	afterLock?(): Promise<void>;
+	/** The lock wait's bound (default APPEND_LOCK_WAIT_MS) — the refusal's gate. */
+	waitMs?: number;
 }
 
-async function sharedLock(fd: number, path: string, deadline: number): Promise<void> {
+async function sharedLock(fd: number, path: string, deadline: number, waitMs: number): Promise<void> {
 	const lock = flockIo();
 	while (!lock.tryFlock(fd, 'sh')) {
 		if (Date.now() > deadline)
-			throw new Error(
-				`audit: '${path}' stayed locked past ${APPEND_LOCK_WAIT_MS} ms (a rotation hung)`,
-			);
+			throw new Error(`audit: '${path}' stayed locked past ${waitMs} ms (a rotation hung)`);
 		await Bun.sleep(5);
 	}
 }
@@ -49,12 +49,13 @@ export async function appendTrailLine(
 	line: string,
 	seams: AppendSeams = {},
 ): Promise<void> {
-	const deadline = Date.now() + APPEND_LOCK_WAIT_MS;
+	const waitMs = seams.waitMs ?? APPEND_LOCK_WAIT_MS;
+	const deadline = Date.now() + waitMs;
 	for (let attempt = 0; attempt < MAX_REOPENS; attempt++) {
 		const fd = openSync(path, FS.O_WRONLY | FS.O_APPEND | FS.O_CREAT, 0o666);
 		try {
 			await seams.afterOpen?.();
-			await sharedLock(fd, path, deadline);
+			await sharedLock(fd, path, deadline, waitMs);
 			// rotated between our open and our lock: this inode is sealed (or about to be) — reopen
 			if (fstatSync(fd).ino !== statSync(path).ino) continue;
 			await seams.afterLock?.();

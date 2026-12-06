@@ -349,10 +349,16 @@ function recover(dir: string, io: ChainIo): void {
 	const next = join(dir, NEXT_NAME);
 	const live = join(dir, AUDIT_FILE_NAME);
 	if (existsSync(sealing) && lstatSync(sealing).ino === lstatSync(live).ino) {
-		// crashed between the link and the rename: the live path is still the old file
-		if (existsSync(next)) renameSync(next, live);
-		else unlinkSync(sealing);
+		// crashed between the link and the rename: the live path is still the old file, and the
+		// agent may have appended to it since. UNDO the half swap (the sealing name is only a second
+		// link to the live inode; the ready file's START was stamped before those appends) — the
+		// run then rotates afresh under the lock, with a START dated after every entry it seals
+		// (review of f625296fa1 #6). Never rename the stale ready file over the live trail.
+		if (existsSync(next)) unlinkSync(next);
+		unlinkSync(sealing);
 		io.attr.appendOnly(live, true);
+		io.say(`[audit-rotate] an interrupted swap was undone; the rotation runs again`);
+		return;
 	} else if (existsSync(next)) {
 		unlinkSync(next);
 	}

@@ -387,13 +387,14 @@ export function labelScope(
  * units, their dated directives, the nginx map pieces), the parsers of EL discovery, install.sh, and
  * the instance's fapolicyd rule set, its renderer and fapolicyd.conf's parser, and the audit
  * rotation (its units, its root entry, the chain it seals: real chattr +a/+i on ext4/xfs). EVERY
- * systemd unit renderer under render/ is listed (census: tests/provision_selinux). The
+ * renderer of a systemd artifact is listed, found from what is rendered (census: tests/provision_selinux). The
  * drill's `--record` digests them into engineering/el_drill_record.json; the root ratchet
  * (test/unit/publication_host_el_drill_record.test.ts) recomputes the digest and is red when any of
  * them changed after the last recorded drill. Sorted; every entry exists (tests/provision_selinux).
  */
 export const EL_DRILL_INPUTS: readonly string[] = Object.freeze([
   'deploy/install.sh',
+  'src/audit_append.ts',
   'src/audit_chain.ts',
   'src/audit_rotate_main.ts',
   'src/provision/fapolicyd_instance.ts',

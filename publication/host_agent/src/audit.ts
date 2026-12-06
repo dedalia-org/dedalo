@@ -22,7 +22,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AuditAction } from './audit_actions';
-import { appendTrailLine } from './audit_append';
+import { type AppendSeams, appendTrailLine } from './audit_append';
 import { isChainLine } from './audit_chain';
 import { type AgentConfig, config } from './config';
 import { AUDIT_DIR, AUDIT_FILE_NAME } from './instance/roots';
@@ -43,13 +43,21 @@ export function auditPath(cfg: Pick<AgentConfig, 'STATE_ROOT'> = config): string
   return join(cfg.STATE_ROOT, AUDIT_DIR, AUDIT_FILE_NAME);
 }
 
-export async function audit(entry: Omit<AuditEntry, 'ts'>, path: string = auditPath()): Promise<void> {
+/**
+ * Record one entry. `seams` is GATES ONLY (audit_append.ts AppendSeams): the rotation gates park
+ * THIS door mid-append, so the agent's real writer is what races a rotation.
+ */
+export async function audit(
+  entry: Omit<AuditEntry, 'ts'>,
+  path: string = auditPath(),
+  seams: AppendSeams = {},
+): Promise<void> {
   const line: AuditEntry = { ts: new Date().toISOString(), ...entry };
   const serialized = JSON.stringify(line);
   console.log(`[audit] ${serialized}`);
   try {
     // O_APPEND (the only open a chattr +a file accepts), under the rotation fence (audit_append.ts)
-    await appendTrailLine(path, `${serialized}\n`);
+    await appendTrailLine(path, `${serialized}\n`, seams);
   } catch (error) {
     console.error('[audit] FAILED to persist audit line — investigate:', error);
   }

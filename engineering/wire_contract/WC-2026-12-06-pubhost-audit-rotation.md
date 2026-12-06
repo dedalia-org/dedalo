@@ -133,3 +133,44 @@ EL: `EL_DRILL_INPUTS` gains `src/audit_chain.ts`, `src/audit_rotate_main.ts` and
 
 AVCs fall to `no-avc`, which runs after it. The EL record is red until the beta-checkpoint
 re-record.
+
+## Addendum 2026-12-06 (2) — review of f625296fa1 (S2 #1/#2, S3 #4–#8)
+
+- **Recovery never renames a stale ready file over the live trail (#6).** A crash between the link
+  and the rename is UNDONE. The stale `.next.jsonl` and the `.sealing.jsonl` link are removed, +a
+  is re-asserted, and the run rotates afresh under the lock. The new START is dated after every
+  entry it seals, including entries the agent appended after the crash.
+- `audit()` takes a gates-only `AppendSeams` third parameter, passed through to
+  `appendTrailLine`. `AppendSeams.waitMs` bounds the lock wait for the refusal gate.
+  `MAX_REOPENS` is exported.
+
+Gates (`tests/audit_chain.test.ts`, 30):
+- The fence and NO LINE LOST children now write through `audit()` from `src/audit.ts`, the
+  production door, not the helper behind it (#1/#2).
+- THE FENCE releases the parked append from inside the rotator's lock wait and waits for its
+  done file. It no longer depends on a time budget (#8).
+- The three refusal branches each have a leg (#7):
+  - an append that never releases makes the rotation refuse and touch nothing (only the +a
+    re-assert runs);
+  - an append past its lock wait rejects and writes nothing;
+  - an append rotated under it `MAX_REOPENS` times rejects, and no inode holds its line.
+- A crash at `linked`, then an append, then the next run: one segment, the appended entry
+  sealed, START later than every sealed entry (#6).
+- Census "the one trail writer": no agent-side module but `audit_append.ts` opens the trail for
+  writing. `audit_chain.ts` is the root rotator. `instance/roots.ts` is allowed only while it
+  writes no bytes (open-and-close probes). Comments are ignored. Planted controls: audit.ts on
+  `appendFile`, a second writer, a probe that writes.
+- `tests/provision_selinux.test.ts` derives the EL census from what is RENDERED (#4): the kinds
+  under `/etc/systemd/` in `rendered.index`, and the module that exports each registered
+  renderer object anywhere under `src/provision/`. Each such module must be an input.
+  `src/audit_append.ts` joins `EL_DRILL_INPUTS`.
+- `tests/spec_privileges.test.ts`: the `auditAttrExec` census matches the identifier anywhere
+  (aliased imports included) or a namespace import of exec (#5), with planted controls.
+
+Mutants red:
+- audit.ts on `appendFile` (4 red);
+- the stale ready file renamed;
+- the rotator lock falling through;
+- a write after the reopen cap;
+- the append lock wait unbounded;
+- a unit renderer dropped from the inputs.

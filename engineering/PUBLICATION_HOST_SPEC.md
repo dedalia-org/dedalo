@@ -186,7 +186,8 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    an exclusive lock again: gzip, root `0400`, `chattr +i`, `audit/segments/audit.<n>.jsonl.gz`.
    Each segment starts with the sha256 of the previous sealed file; `audit/chain.head` names
    the newest and the sha256 of the content it sealed, so a run that crashed after the head
-   only removes the leftover (never seals it twice). Every run re-asserts `chattr +a` on the
+   only removes the leftover (never seals it twice); one that crashed after the link but before
+   the rename is undone and redone under the lock (never the stale START). Every run re-asserts `chattr +a` on the
    live file. The
    file starts with a `start` line, which readers skip (`audit.ts`) and init reads as
    "rotated: not known" (`init/pair.ts`). Retention keeps all; only the declaration's

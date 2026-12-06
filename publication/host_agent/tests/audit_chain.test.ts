@@ -13,6 +13,7 @@ import {
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
+	openSync,
 	readdirSync,
 	readFileSync,
 	renameSync,
@@ -25,6 +26,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { audit, readAudit } from '../src/audit';
+import { appendTrailLine, MAX_REOPENS } from '../src/audit_append';
+import { flockIo } from '../src/provision/flock';
 import {
 	addMonths,
 	CHAIN_HEAD,
@@ -82,28 +85,37 @@ function drillIo(clock: { now: Date }): ChainIo & { calls: string[] } {
 
 const live = (dir: string): string => join(dir, 'audit.jsonl');
 const base = (dir: string): string => dir.split('/').at(-1) as string;
-const APPEND = join(import.meta.dir, '../src/audit_append.ts');
+const AUDIT = join(import.meta.dir, '../src/audit.ts');
 
 /**
- * Another PROCESS appending the agent's way (appendTrailLine: shared flock, inode re-check). `hold`
- * parks the FIRST append at a seam — 'lock' holding the shared lock, 'open' with the file open
- * and no lock yet — after writing `<dir>/ready`, until `<dir>/go` exists.
+ * Another PROCESS appending through THE AGENT'S DOOR — audit() of src/audit.ts (review of
+ * f625296fa1 #1/#2: the gate races the production writer, not the helper behind it). Each name is
+ * one entry, `detail.n` = the name. `hold` parks the FIRST append at a seam — 'lock' holding the
+ * shared lock, 'open' with the file open and no lock yet — after writing `<dir>/ready`, until
+ * `<dir>/go` exists; once that parked append has returned it writes `<dir>/done`.
  */
-function writer(dir: string, lines: string[], hold: 'lock' | 'open' | null, pace = 0) {
-	const ready = JSON.stringify(join(dir, 'ready'));
-	const go = JSON.stringify(join(dir, 'go'));
-	const park = `async()=>{if(parked)return;parked=true;writeFileSync(${ready},'');while(!existsSync(${go}))await Bun.sleep(2);}`;
+function writer(dir: string, names: string[], hold: 'lock' | 'open' | null, pace = 0) {
+	const at = (name: string) => JSON.stringify(join(dir, name));
+	const park = `async()=>{if(parked)return;parked=true;writeFileSync(${at('ready')},'');while(!existsSync(${at('go')}))await Bun.sleep(2);}`;
 	const seams = hold === null ? '{}' : `{${hold === 'lock' ? 'afterLock' : 'afterOpen'}:${park}}`;
 	const child = Bun.spawn(
 		[
 			process.execPath,
 			'-e',
-			`const {existsSync,writeFileSync}=require('node:fs');const {appendTrailLine}=require(${JSON.stringify(APPEND)});let parked=false;(async()=>{for(const line of ${JSON.stringify(lines)}){await appendTrailLine(${JSON.stringify(live(dir))},line+'\\n',${seams});${pace > 0 ? `await Bun.sleep(${pace});` : ''}}})();`,
+			`const {existsSync,writeFileSync}=require('node:fs');const {audit}=require(${JSON.stringify(AUDIT)});let parked=false;(async()=>{for(const n of ${JSON.stringify(names)}){await audit({actor:'drill',action:'rules.apply',outcome:'ok',detail:{n}},${JSON.stringify(live(dir))},${seams});if(parked&&!existsSync(${at('done')}))writeFileSync(${at('done')},'');${pace > 0 ? `await Bun.sleep(${pace});` : ''}}})();`,
 		],
-		{ stdout: 'inherit', stderr: 'inherit' },
+		{ stdout: 'ignore', stderr: 'inherit' },
 	);
 	children.push(child);
 	return child;
+}
+
+/** The writer's entry names in a trail text, in order. */
+function namesIn(text: string): string[] {
+	return text
+		.split('\n')
+		.filter((line) => line.includes('"detail":{"n":'))
+		.map((line) => (JSON.parse(line) as { detail: { n: string } }).detail.n);
 }
 
 async function until(probe: () => boolean): Promise<void> {
@@ -113,7 +125,6 @@ async function until(probe: () => boolean): Promise<void> {
 
 const seed = (dir: string) =>
 	writeFileSync(live(dir), `${JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', action: 'seed' })}\n`);
-const wline = (action: string) => JSON.stringify({ ts: '2026-12-06T00:00:00.000Z', action });
 const entry = (action: string) => ({
 	actor: 'drill',
 	action: action as 'release.install',
@@ -219,46 +230,45 @@ describe('audit rotation — the real drill', () => {
 		expect(verifyChain(dir)).toEqual({ ok: true, segments: 2, pruned: 0, problems: [] });
 	});
 
-	test('NO LINE LOST: another process appends the agent\'s way through the whole rotation', async () => {
+	test('NO LINE LOST: another process appends through audit() through the whole rotation', async () => {
 		const dir = scratch();
 		seed(dir);
 		const N = 400;
 		const child = writer(
 			dir,
-			Array.from({ length: N }, (_, i) => wline(`w${i}`)),
+			Array.from({ length: N }, (_, i) => `w${i}`),
 			null,
 			1,
 		);
 		// the rotation starts once the writer is under way, and lands lines on both sides
-		await until(() => readFileSync(live(dir), 'utf8').split('\n').length > 40);
+		await until(() => namesIn(readFileSync(live(dir), 'utf8')).length > 40);
 		rotateAudit(dir, drillIo({ now: new Date('2026-12-06T00:00:00Z') }));
 		expect(await child.exited).toBe(0);
-		const sides = [sealed(dir, 1).body, readFileSync(live(dir), 'utf8')].map((text) =>
-			text.split('\n').filter((line) => line.includes('"action":"w')),
-		);
+		const sides = [sealed(dir, 1).body, readFileSync(live(dir), 'utf8')].map(namesIn);
 		expect(sides[0]?.length).toBeGreaterThan(0);
 		expect(sides[1]?.length).toBeGreaterThan(0);
 		const all = sides.flat();
 		expect(all.length).toBe(N);
-		expect(new Set(all.map((line) => JSON.parse(line).action)).size).toBe(N);
+		expect(new Set(all).size).toBe(N);
 		expect(verifyChain(dir).ok).toBe(true);
 	});
 
-	test('THE FENCE, a seam not a timer: an append holding its lock across the swap is waited for and sealed', async () => {
+	test('THE FENCE, a seam not a timer: an audit() holding its lock across the swap is waited for and sealed', async () => {
 		const dir = scratch();
 		seed(dir);
-		const child = writer(dir, [wline('held')], 'lock');
+		const child = writer(dir, ['held'], 'lock');
 		await until(() => existsSync(join(dir, 'ready')));
 		const steps: string[] = [];
 		const io = {
 			...drillIo({ now: new Date('2026-12-06T00:00:00Z') }),
-			// the rotator waits on the lock: let the parked append finish only now, from INSIDE that wait
+			// the rotator waits on the lock: release the parked append from INSIDE that wait, and wait
+			// for it to have RETURNED (its done file) — a handshake, no time budget (review #8)
 			settle() {
 				if (!steps.includes('locked') && !existsSync(join(dir, 'go'))) {
 					steps.push('waited');
 					writeFileSync(join(dir, 'go'), '');
+					for (let i = 0; i < 10_000 && !existsSync(join(dir, 'done')); i++) Bun.sleepSync(1);
 				}
-				Bun.sleepSync(5);
 			},
 			window(step: ChainStep) {
 				steps.push(step);
@@ -270,22 +280,78 @@ describe('audit rotation — the real drill', () => {
 		expect(await child.exited).toBe(0);
 		expect(steps.indexOf('waited')).toBeGreaterThanOrEqual(0);
 		expect(steps.indexOf('waited')).toBeLessThan(steps.indexOf('locked'));
-		expect(sealed(dir, 1).body).toContain('"action":"held"');
-		expect(readFileSync(live(dir), 'utf8')).not.toContain('"action":"held"');
+		expect(namesIn(sealed(dir, 1).body)).toEqual(['held']);
+		expect(namesIn(readFileSync(live(dir), 'utf8'))).toEqual([]);
 		expect(verifyChain(dir).ok).toBe(true);
 	});
 
-	test('THE FENCE: an append that opened the old file before the swap and locks after it re-opens the new one', async () => {
+	test('THE FENCE: an audit() that opened the old file before the swap and locks after it re-opens the new one', async () => {
 		const dir = scratch();
 		seed(dir);
-		const child = writer(dir, [wline('late')], 'open');
+		const child = writer(dir, ['late'], 'open');
 		await until(() => existsSync(join(dir, 'ready')));
 		rotateAudit(dir, drillIo({ now: new Date('2026-12-06T00:00:00Z') }));
 		writeFileSync(join(dir, 'go'), '');
 		expect(await child.exited).toBe(0);
-		expect(sealed(dir, 1).body).not.toContain('"action":"late"');
-		expect(readFileSync(live(dir), 'utf8').split('\n')[1]).toBe(wline('late'));
+		expect(namesIn(sealed(dir, 1).body)).toEqual([]);
+		expect(namesIn(readFileSync(live(dir), 'utf8'))).toEqual(['late']);
+		expect(readFileSync(live(dir), 'utf8')).toStartWith('{"audit_chain":"start"');
 		expect(verifyChain(dir).ok).toBe(true);
+	});
+
+	test('THE FENCE REFUSES, never guesses: an append that never releases → the rotation refuses and touches nothing', async () => {
+		const dir = scratch();
+		seed(dir);
+		const before = readFileSync(live(dir));
+		writer(dir, ['stuck'], 'lock'); // parked holding its shared lock; never released (afterEach kills it)
+		await until(() => existsSync(join(dir, 'ready')));
+		const io = { ...drillIo({ now: new Date('2026-12-06T00:00:00Z') }), settle: () => Bun.sleepSync(1) };
+		expect(() => rotateAudit(dir, io)).toThrow(/an append still holds .* refused to rotate under it/);
+		expect(io.calls).toEqual([`+a ${base(dir)}/audit.jsonl`]);
+		expect(readFileSync(live(dir))).toEqual(before);
+		for (const name of [SEALING_NAME, NEXT_NAME, CHAIN_HEAD, SEGMENT_DIR])
+			expect(existsSync(join(dir, name))).toBe(false);
+	});
+
+	test("an append past its lock wait fails (and writes nothing); one rotated under it MAX_REOPENS times in a row fails (and no inode holds its line)", async () => {
+		const dir = scratch();
+		seed(dir);
+		const before = readFileSync(live(dir), 'utf8');
+		const lock = flockIo();
+		const fd = openSync(live(dir), 'r');
+		try {
+			expect(lock.tryFlock(fd, 'ex')).toBe(true); // a rotation that hung, holding the trail
+			// raced against a 3 s bound: an unbounded wait is a red leg here, never a hung suite
+			const bounded = Promise.race([
+				appendTrailLine(live(dir), 'x\n', { waitMs: 50 }),
+				Bun.sleep(3000).then(() => {
+					throw new Error('the append waited past 3 s: its lock wait is unbounded');
+				}),
+			]);
+			await expect(bounded).rejects.toThrow(
+				`audit: '${live(dir)}' stayed locked past 50 ms (a rotation hung)`,
+			);
+		} finally {
+			lock.unlock(fd);
+		}
+		expect(readFileSync(live(dir), 'utf8')).toBe(before);
+		// every attempt: a fresh file renamed over the path between the open and the lock
+		const kept: string[] = [join(dir, 'kept-0')];
+		linkSync(live(dir), kept[0] as string);
+		await expect(
+			appendTrailLine(live(dir), 'lost?\n', {
+				afterOpen: async () => {
+					const fresh = join(dir, `fresh-${kept.length}`);
+					writeFileSync(fresh, '');
+					const keep = join(dir, `kept-${kept.length}`);
+					linkSync(fresh, keep);
+					kept.push(keep);
+					renameSync(fresh, live(dir));
+				},
+			}),
+		).rejects.toThrow(`audit: '${live(dir)}' rotated under ${MAX_REOPENS} appends in a row`);
+		expect(kept.length).toBe(MAX_REOPENS + 1);
+		for (const path of [...kept, live(dir)]) expect(readFileSync(path, 'utf8')).not.toContain('lost?');
 	});
 
 	const STEPS: ChainStep[] = [
@@ -347,6 +413,30 @@ describe('audit rotation — the real drill', () => {
 		writeFileSync(join(dir, NEXT_NAME), 'x');
 		rotateAudit(dir, drillIo({ now: new Date('2026-12-06T00:00:00Z') }));
 		expect(existsSync(join(dir, NEXT_NAME))).toBe(false);
+	});
+
+	test("a crash after the link, then an agent append, then the next run: the swap is redone, its START dated after every entry it seals (review of f625296fa1 #6)", async () => {
+		const dir = scratch();
+		seed(dir);
+		const crashedAt = new Date('2026-06-01T00:00:00Z'); // the START the crashed run stamped
+		expect(() =>
+			rotateAudit(dir, {
+				...drillIo({ now: crashedAt }),
+				window(step: ChainStep) {
+					if (step === 'linked') throw new Error('crash at linked');
+				},
+			}),
+		).toThrow('crash at linked');
+		await audit(entry('rules.apply'), live(dir)); // the agent goes on appending to the old inode
+		const now = new Date(Date.now() + 1000);
+		rotateAudit(dir, drillIo({ now }));
+		expect(verifyChain(dir)).toEqual({ ok: true, segments: 1, pruned: 0, problems: [] });
+		const body = sealed(dir, 1).body;
+		expect(body).toContain('"action":"rules.apply"');
+		const start = JSON.parse(readFileSync(live(dir), 'utf8').split('\n')[0] as string) as { started: string };
+		expect(start.started).toBe(now.toISOString());
+		for (const line of body.split('\n').filter(Boolean))
+			expect((JSON.parse(line) as { ts: string }).ts < start.started).toBe(true);
 	});
 
 	test('retention: keep everything by default; only the declared months prune, leaving a tombstone the chain accepts', async () => {
@@ -451,6 +541,56 @@ describe('audit chain — every tamper is red', () => {
 		expect(verifyChain(fresh).problems).toEqual([
 			expect.stringMatching(/^audit\.jsonl: its START line continues seq 2/),
 		]);
+	});
+});
+
+/**
+ * ONE AGENT-SIDE WRITER OF THE TRAIL (review of f625296fa1 #1): a module that names the trail and
+ * can open a file for writing is a writer, unless it is listed here with its reason. The fence
+ * tests above race audit() itself; this keeps a second writer from appearing beside it.
+ */
+const TRAIL_REF = /\b(AUDIT_FILE_NAME|auditPath|auditFile)\b|audit\.jsonl/;
+const OPENS_FOR_WRITE = /\b(appendFile|appendFileSync|writeFile|writeFileSync|createWriteStream|writeSync|O_WRONLY|O_RDWR|O_APPEND)\b|Bun\.write\b|\bopen(Sync)?\([^)]*['"][wa]\+?['"]/;
+const WRITES_BYTES = /\b(appendFile|appendFileSync|writeFile|writeFileSync|createWriteStream|writeSync)\b|Bun\.write\b/;
+const TRAIL_WRITERS: Readonly<Record<string, string>> = {
+	'audit_append.ts': 'THE writer: appendTrailLine, under the rotation fence',
+	'audit_chain.ts': "root's rotator: the ready file (START) and the sealed segments, never an agent append",
+};
+/** Open-and-close probes only (they never write a byte: held below). */
+const TRAIL_PROBES: Readonly<Record<string, string>> = {
+	'instance/roots.ts': "bootPreflight's append-only and O_APPEND probes",
+};
+function trailWriters(files: readonly { file: string; text: string }[]): string[] {
+	const found: string[] = [];
+	for (const { file, text } of files) {
+		if (file.startsWith('provision/')) continue; // root's provisioner creates the empty file (plan.ts)
+		const code = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+		if (!TRAIL_REF.test(code) || !OPENS_FOR_WRITE.test(code) || file in TRAIL_WRITERS) continue;
+		if (file in TRAIL_PROBES && !WRITES_BYTES.test(code)) continue;
+		found.push(file);
+	}
+	return found;
+}
+
+describe('the one trail writer', () => {
+	test('no agent-side module but audit_append.ts writes the trail; audit.ts reaches it only through appendTrailLine', () => {
+		const SRC = join(import.meta.dir, '..', 'src');
+		const files = readdirSync(SRC, { recursive: true })
+			.map(String)
+			.filter((file) => file.endsWith('.ts'))
+			.map((file) => ({ file, text: readFileSync(join(SRC, file), 'utf8') }));
+		expect(files.length).toBeGreaterThan(20);
+		expect(trailWriters(files)).toEqual([]);
+		// planted: audit.ts back on appendFile, a second writer, a probe that writes — each red
+		const auditTs = files.find((f) => f.file === 'audit.ts')?.text ?? '';
+		expect(auditTs).toContain('appendTrailLine(path,');
+		for (const planted of [
+			{ file: 'audit.ts', text: auditTs.replace('await appendTrailLine(path, `${serialized}\\n`, seams);', "await appendFile(path, `${serialized}\\n`, { flag: 'a' });") },
+			{ file: 'media/x.ts', text: "import { auditPath } from '../audit';\nappendFileSync(auditPath(), line);" },
+			{ file: 'instance/roots.ts', text: 'const f = AUDIT_FILE_NAME;\nwriteSync(openSync(f, FS.O_WRONLY | FS.O_APPEND), "x");' },
+		])
+			expect([planted.file, trailWriters([planted])]).toEqual([planted.file, [planted.file]]);
+		expect(trailWriters([{ file: 'media/y.ts', text: '// auditPath appendFile in a comment\nconst x = 1;' }])).toEqual([]);
 	});
 });
 

@@ -339,13 +339,28 @@ describe('EL_DRILL_INPUTS (the EL drill record ratchet input list)', () => {
     expect(EL_DRILL_INPUTS).toContain('deploy/install.sh');
   });
 
-  test('CENSUS: every systemd unit renderer under render/ is an input (a new unit cannot skip the EL drill), and the audit rotation it runs', () => {
-    const render = join(import.meta.dir, '..', 'src/provision/render');
-    const units = readdirSync(render)
-      .filter(name => name.endsWith('.ts') && /\[(Unit|Service|Timer)\]/.test(readFileSync(join(render, name), 'utf8')))
-      .map(name => `src/provision/render/${name}`);
-    expect(units.length).toBeGreaterThanOrEqual(5);
-    for (const unit of units) expect(EL_DRILL_INPUTS).toContain(unit);
-    for (const path of ['src/audit_chain.ts', 'src/audit_rotate_main.ts']) expect(EL_DRILL_INPUTS).toContain(path);
+  test('CENSUS, from what is RENDERED (review of f625296fa1 #4): every renderer whose artifacts are systemd files is owned by a module that is an input, and the audit rotation it runs', async () => {
+    const PACKAGE = join(import.meta.dir, '..');
+    // the systemd kinds: every artifact the examples render under /etc/systemd/ (rendered.index is
+    // held equal to a fresh renderAll of every example by tests/provision_examples.test.ts)
+    const index = readFileSync(join(PACKAGE, 'deploy/examples/rendered.index'), 'utf8');
+    const systemdKinds = new Set(
+      index.split('\n').map(line => line.trim().split(/\s+/)).filter(cols => cols.length === 4 && (cols[3] as string).startsWith('/etc/systemd/')).map(cols => cols[2] as string),
+    );
+    expect(systemdKinds.size).toBeGreaterThanOrEqual(6);
+    // the module that OWNS each registered renderer: the one exporting that very object, anywhere under src/provision/
+    const { RENDERERS } = await import('../src/provision/plan');
+    const owner = new Map<string, string>();
+    for (const file of readdirSync(join(PACKAGE, 'src/provision'), { recursive: true }).map(String).filter(f => f.endsWith('.ts'))) {
+      const mod = (await import(join(PACKAGE, 'src/provision', file))) as Record<string, unknown>;
+      for (const value of Object.values(mod))
+        if ((RENDERERS as readonly unknown[]).includes(value)) owner.set((value as { kind: string }).kind, `src/provision/${file}`);
+    }
+    expect([...owner.keys()].sort()).toEqual(RENDERERS.map(r => r.kind).sort()); // every renderer found
+    for (const kind of systemdKinds) {
+      expect(owner.has(kind), `renderer of ${kind}`).toBe(true);
+      expect(EL_DRILL_INPUTS, `the module rendering ${kind}`).toContain(owner.get(kind) as string);
+    }
+    for (const path of ['src/audit_chain.ts', 'src/audit_rotate_main.ts', 'src/audit_append.ts']) expect(EL_DRILL_INPUTS).toContain(path);
   });
 });
