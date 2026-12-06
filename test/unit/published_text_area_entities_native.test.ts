@@ -17,6 +17,9 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Glob } from 'bun';
 import type { MatrixRecord } from '../../src/core/db/matrix.ts';
 import { toItems } from '../../src/diffusion/parsers/item_bridge.ts';
 import { mapCustom } from '../../src/diffusion/parsers/parser_misc.ts';
@@ -226,6 +229,58 @@ describe('PLAIN-TEXT sinks complete the decode (RCX-041 review #5)', () => {
 		);
 	});
 
+	// RCX-041 fold review #4: a resource_link IRI part from a markupSafe value is
+	// DECODED — `&amp;` is the text_area's storage spelling, the IRI is what the
+	// user wrote; rdf_xml_serialiser escapes it again inside rdf:resource. An
+	// unmarked value (input_text, iri…) is used exactly as stored.
+	test('a resource_link IRI part: markupSafe value decoded, unmarked value as stored', async () => {
+		const predicate = 'http://example.test/ns#link';
+		const section = {
+			sectionTipo: 'test3',
+			rdfClass: {
+				classTipo: 'zzrdf1',
+				typeUri: 'http://example.test/ns#Thing',
+				subject: { baseTitle: 'self', baseComponentTipo: 'zzrdfbase' },
+				properties: [
+					{
+						kind: 'resource_link',
+						nodeTipo: 'zzrdf4',
+						predicate,
+						fieldId: 'zzrdf4',
+						base: null,
+					},
+				],
+			},
+		} as unknown as SectionPlan;
+		const linkAtoms = [
+			{ kind: 'scalar', value: 'http://example.test/q?a=1&amp;b=2', lang: null, meta: { markupSafe: true } },
+			{ kind: 'scalar', value: 'http://example.test/r?c=1&amp;d=2', lang: null, meta: {} },
+		];
+		const env = {
+			plan: {
+				elementTipo: 'zzrdf0',
+				langPolicy: { langs: ['lg-eng'], mainLang: 'lg-eng' },
+			},
+			sectionPlanOfClass: () => section,
+			resolveField: async () => linkAtoms,
+			loadRecord: async () => null,
+			isPublishable: async () => true,
+			linkAllowed: async () => true,
+			iriTitles: async () => new Map<string, string>(),
+			baseMemo: new Map<string, string | null>([['zzrdfbase|self', BASE]]),
+			maxLinkItems: 1,
+		} as unknown as RdfGraphEnv;
+		const { graph, errors } = await buildRdfRecordGraph(env, section, record);
+		expect(errors).toEqual([]);
+		const uris = graph
+			.resources()
+			.flatMap((subject) => graph.properties(subject).get(predicate) ?? [])
+			.filter((term) => term.kind === 'resource')
+			.map((term) => (term as { uri: string }).uri)
+			.sort();
+		expect(uris).toEqual(['http://example.test/q?a=1&b=2', 'http://example.test/r?c=1&amp;d=2']);
+	});
+
 	test('a strip_tags map (mapCustom) completes the decode of a markupSafe item only', () => {
 		const items = [
 			{ ...toItems(atoms())[0], section_id: 7, section_tipo: 'test3' },
@@ -255,5 +310,53 @@ describe('PLAIN-TEXT sinks complete the decode (RCX-041 review #5)', () => {
 		const text = '&amp;&lt;&gt;&quot;&#039;&#x26;&#233;&nbsp;';
 		expect(decodeMarkupKeptEntities(decodeHtmlEntities(text))).toBe('&<>"\'&é\u00a0');
 		expect(decodeMarkupKeptEntities('&eacute;&nbsp;&#233;')).toBe('&eacute;&nbsp;&#233;');
+	});
+});
+
+// FOLD REVIEW #2: "every plain-text sink completes the decode" is a CENSUS, not a
+// sentence. Every stripTags( call in src/diffusion (comments stripped) is a sink,
+// keyed by file + its normalized line; each is registered here as COMPLETES (a
+// markupSafe value is decoded before it — the named leg above proves it, and was
+// red under its mutant) or UNMARKED-ONLY (no markupSafe value can reach it, with
+// the reason). A new sink, or a stale entry, is red. Honest limit: src/diffusion
+// only — src/core's stripTags callers (tools: translation, babel) are not
+// publication sinks and carry no markupSafe atoms.
+describe('plain-text sink census over src/diffusion (RCX-041 fold review #2)', () => {
+	const REPO_ROOT = join(import.meta.dir, '..', '..');
+	const SINKS: Record<string, string> = {
+		'src/diffusion/resolve/rdf_graph.ts :: const text = stripTags(value);':
+			'COMPLETES — literalTriples; textEntriesOf decodes via plainTextOf (leg: an RDF literal of a text_area…)',
+		'src/diffusion/resolve/rdf_graph.ts :: const text = stripTags(part);':
+			'COMPLETES — section_id property; valueParts decodes via plainTextOf (same leg, section_id property)',
+		"src/diffusion/parsers/parser_misc.ts :: const str = text !== null ? stripTags(text).trim() : '';":
+			'COMPLETES — mapCustom decodes a markupSafe item first (leg: a strip_tags map (mapCustom)…)',
+		'src/diffusion/parsers/parser_helper.ts :: const stripped = stripTags(v);':
+			'UNMARKED-ONLY — guarded by col.model === component_input_text; only text_area atoms are marked markupSafe',
+	};
+	const stripComments = (src: string): string =>
+		src
+			.replace(/\/\*[\s\S]*?\*\//g, (block) => block.replace(/[^\n]/g, ' '))
+			.split('\n')
+			.map((line) => line.replace(/(^|[^:'"`\\])\/\/.*$/, '$1'))
+			.join('\n');
+	const sinksOf = (file: string, source: string): string[] =>
+		stripComments(source)
+			.split('\n')
+			.filter((line) => /\bstripTags\(/.test(line))
+			.map((line) => `${file} :: ${line.trim().replace(/\s+/g, ' ')}`);
+
+	test('every stripTags sink is registered, and every entry still exists', () => {
+		const found: string[] = [];
+		for (const file of new Glob('src/diffusion/**/*.ts').scanSync({ cwd: REPO_ROOT }))
+			found.push(...sinksOf(file, readFileSync(join(REPO_ROOT, file), 'utf8')));
+		expect(found.length).toBeGreaterThanOrEqual(4);
+		expect(found.filter((site) => !(site in SINKS))).toEqual([]);
+		expect(Object.keys(SINKS).filter((site) => !found.includes(site))).toEqual([]);
+	});
+
+	test('controls: a new sink is seen, a commented one is not', () => {
+		expect(sinksOf('x.ts', 'const a = stripTags(b);')).toEqual(['x.ts :: const a = stripTags(b);']);
+		expect(sinksOf('x.ts', '// const a = stripTags(b);')).toEqual([]);
+		expect(sinksOf('x.ts', '/* stripTags(b) */')).toEqual([]);
 	});
 });

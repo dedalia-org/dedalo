@@ -334,14 +334,13 @@ export const rqoSchema = z
 			.regex(/^[A-Za-z0-9_-]{16,128}$/)
 			.optional(),
 		/**
-		 * The ledger GENERATION a REPLAY was minted under (RCX-035,
-		 * WC-2026-12-06-client-unknown-outcome-replay). The idempotency ledger is
-		 * in-memory: it dies with the process. A replay that reaches a NEW process
-		 * finds no entry and would EXECUTE again — the duplicate the replay exists
-		 * to prevent. So `data_manager.replay` (and only it) sends the generation
-		 * the original's answers carried (`ledger_generation`), and dispatch
-		 * refuses a mismatch as `idempotency.replay_unavailable` instead of
-		 * running it. Excluded from the request fingerprint, like the key.
+		 * The ledger GENERATION a RESEND is fenced to (RCX-035). The idempotency
+		 * ledger is in-memory and dies with the process, so a resend reaching a
+		 * NEW process would execute again. The client stamps it on every resend
+		 * (attempt 1 never), dispatch refuses only a key the ledger does not hold.
+		 * The law — snapshot at send, null = unfenced, held key answered — lives in
+		 * WC-2026-12-06-client-unknown-outcome-replay. Excluded from the request
+		 * fingerprint, like the key.
 		 */
 		idempotency_generation: z
 			.string()

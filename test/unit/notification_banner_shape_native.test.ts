@@ -122,7 +122,9 @@ describe('every door that emits dedalo_notification serves currentNotification()
 	// string — and every site must be the ONE exact form (S3 #9: matching only
 	// `name: value` let a shorthand or a quoted key dodge the census).
 	const MENTION = /\bdedalo_notification\b/g;
-	const EXACT = /^dedalo_notification\s*:\s*currentNotification\(\)/;
+	// the WHOLE value: the call, then the end of the property (`,` or `}`, across
+	// whitespace and newlines) — `currentNotification() + x` or `?? null` is another value
+	const EXACT = /^dedalo_notification\s*:\s*currentNotification\(\)\s*[,}]/;
 	const violations = (source: string): string[] => {
 		const out: string[] = [];
 		for (const match of source.matchAll(MENTION)) {
@@ -160,5 +162,11 @@ describe('every door that emits dedalo_notification serves currentNotification()
 		expect(mentions(stripComments('// dedalo_notification: null'))).toBe(0);
 		expect(seen('{ dedalo_notification: currentNotification() }')).toBe(0);
 		expect(seen('{ ...lockFields, dedalo_notification : currentNotification() }')).toBe(0);
+		expect(seen('{ dedalo_notification: currentNotification(),\n x: 1 }')).toBe(0);
+		expect(seen('{ dedalo_notification: currentNotification()\n}')).toBe(0);
+		expect(seen("{ dedalo_notification: currentNotification() + ' x' }")).toBe(1);
+		expect(seen('{ dedalo_notification: currentNotification() ?? null }')).toBe(1);
+		expect(seen('{ dedalo_notification: currentNotification().msg }')).toBe(1);
+		expect(seen('{ dedalo_notification: currentNotification()\n\t\t?? null }')).toBe(1);
 	});
 });

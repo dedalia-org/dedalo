@@ -62,3 +62,21 @@ is marked; `buildRdfRecordGraph` over a text_area literal publishes `Tom & Jerry
 `&amp;`/`&lt;`; `mapCustom` decodes the marked item only; the two passes compose to a full
 decode, the completion alone touches only the five). Mutants red: rdf completion off, mapCustom
 completion off, bridge drops the marker.
+
+## Addendum 2026-12-07 — resource_link IRIs and the sink census (fold review #2/#4)
+
+- **resource_link IRIs decode too (deliberate).** `valueParts` feeds both the `section_id`
+  literal and the `resource_link` IRI part, so a markupSafe value now builds its IRI from the
+  DECODED text: stored `…?a=1&amp;b=2` → resource `…?a=1&b=2`. `&amp;` is the text_area's storage
+  spelling, not part of the address the user wrote; `rdf_xml_serialiser` escapes `&` again
+  inside `rdf:resource`. An unmarked value (input_text, iri, every other model) builds its IRI
+  exactly as stored, as before.
+- **"Every plain-text sink" is a census, not a claim.** Every `stripTags(` call in
+  `src/diffusion` is registered as COMPLETES (rdf literal, rdf section_id, mapCustom — each with
+  its outcome leg) or UNMARKED-ONLY (`parser_helper`'s column join: input_text only, never
+  markupSafe); a new sink or a stale entry is red. Scope: `src/diffusion` only — `src/core`
+  callers (tool translation/babel) are not publication sinks.
+
+Gate: `published_text_area_entities_native` §resource_link leg (marked decoded, unmarked as
+stored; red with valueParts reverted to the raw value) + §'plain-text sink census' (planted sink
+red; comment controls).

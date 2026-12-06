@@ -667,12 +667,13 @@ const idempotencyLedger = new Map<string, LedgerEntry>();
 /**
  * THE LEDGER'S GENERATION (RCX-035): one opaque id per process life, i.e. per
  * ledger. Sent beside `csrf_token` on every KEYED authenticated answer
- * (`ledger_generation`, executeRqo), carried back by a client REPLAY
- * (`idempotency_generation`, data_manager.replay). A replay naming another
- * generation was minted for a ledger that no longer exists: this process has
- * never seen its key and would execute it as new, so withIdempotency refuses it
- * (`idempotency.replay_unavailable`) — the client pins the edit and asks for a
- * reload-and-check. Module-level by necessity: it IS the process identity, the
+ * (`ledger_generation`, executeRqo), carried back by every client RESEND
+ * (`idempotency_generation`). A resend naming another generation for a key this
+ * ledger does NOT hold may already have run in a dead process: withIdempotency
+ * refuses it (`idempotency.replay_unavailable`, refuseReplayFromAnotherLedger);
+ * a held key is answered whatever generation it names. The client-side law
+ * (snapshot at send, attempt 1 unstamped, null = unfenced) is the WC's:
+ * WC-2026-12-06-client-unknown-outcome-replay. Module-level by necessity: it IS the process identity, the
  * same lifetime as the ledger it names; no request identity rides in it.
  */
 const LEDGER_GENERATION: string = crypto.randomUUID();
