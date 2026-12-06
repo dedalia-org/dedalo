@@ -33,7 +33,8 @@ import { currentDataLang } from '../../src/core/resolve/request_lang.ts';
 import { readComponentData } from '../../src/core/section/read.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
-import { saveComponentData } from '../../src/core/section/record/save_component.ts';
+import { introducedDuplicateIds } from '../../src/core/section/record/item_id_law.ts';
+import { applyUpdate, saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { saveRequestLang } from '../../src/core/section/record/save_request_lang.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
@@ -103,6 +104,25 @@ async function itemOf(sectionId: number, lang: string): Promise<MediaItem> {
 		(await stored(sectionId)).find((item) => item.lang === lang),
 		`the ${lang} item`,
 	);
+}
+
+/** A TS-era lang-less upload's item (id 9) appended to the stored key — uploads name a language since 1d60f9897b. */
+async function plantUntagged(sectionId: number): Promise<MediaItem & { files_info: [] }> {
+	await assertTestDatabase('media_translatable_save_native: untagged item');
+	const table = mustGet(await getMatrixTableFromTipo(TRANSLATABLE_SECTION), 'the matrix table');
+	const untagged = {
+		id: 9,
+		lib_data: null,
+		files_info: [] as [],
+		original_file_name: 'untagged.pdf',
+	};
+	await sql.unsafe(
+		`UPDATE ${table} SET media = jsonb_set(media, ARRAY[$1], (media->$1) || $2::text::jsonb)
+		  WHERE section_tipo = $3 AND section_id = $4`,
+		[TRANSLATABLE, JSON.stringify([untagged]), TRANSLATABLE_SECTION, sectionId],
+	);
+	expect((await namesByLang(sectionId)).none).toEqual(['untagged.pdf']); // FLOOR
+	return untagged;
 }
 
 /** A save's outcome: 'ok', or the refusal's code. */
@@ -289,16 +309,7 @@ describe('a translatable media key at the save doors', () => {
 	test('an untagged stored item belongs to no lane: a one-language save keeps it, an update naming it is refused', async () => {
 		const id = await mint();
 		await upload(id, 'lg-eng', 'english-1.pdf');
-		// a TS-era lang-less upload's item (uploads name a language since this change)
-		await assertTestDatabase('media_translatable_save_native: untagged item');
-		const table = mustGet(await getMatrixTableFromTipo(TRANSLATABLE_SECTION), 'the matrix table');
-		const untagged = { id: 9, lib_data: null, files_info: [], original_file_name: 'untagged.pdf' };
-		await sql.unsafe(
-			`UPDATE ${table} SET media = jsonb_set(media, ARRAY[$1], (media->$1) || $2::text::jsonb)
-			  WHERE section_tipo = $3 AND section_id = $4`,
-			[TRANSLATABLE, JSON.stringify([untagged]), TRANSLATABLE_SECTION, id],
-		);
-		expect((await namesByLang(id)).none).toEqual(['untagged.pdf']); // FLOOR
+		const untagged = await plantUntagged(id);
 
 		expect(
 			await save(id, 'lg-eng', [
@@ -315,6 +326,112 @@ describe('a translatable media key at the save doors', () => {
 			await save(id, 'lg-eng', [{ action: 'update', id: 9, value: { ...untagged, lib_data: {} } }]),
 		).toBe('request.invalid');
 		expect((await namesByLang(id)).none).toEqual(['untagged.pdf']);
+	}, 60000);
+
+	test("an item id names ONE item across every language: set_data/insert naming another language's id are refused; a keyed id-less update never takes a sibling's id", async () => {
+		const id = await mint();
+		await upload(id, 'lg-spa', 'spanish-1.pdf');
+		const spa = await itemOf(id, 'lg-spa');
+		const before = await stored(id);
+		expect(before).toHaveLength(1); // FLOOR
+
+		// S3 #5 — the viewed language has NO item: the emit withholds nothing, so
+		// entries[0] is the Spanish item; its edit, saved from English, is refused
+		// (below), and an English upload creates English's own item
+		expect((await editEntries(id, 'lg-eng')).map((item) => item.lang)).toEqual(['lg-spa']);
+		expect(
+			await save(id, 'lg-eng', [
+				{ action: 'update', id: spa.id, value: { ...spa, lib_data: { drawn: 'from english' } } },
+			]),
+		).toBe('request.invalid');
+		expect(await stored(id)).toEqual(before);
+
+		// set_data in lg-eng carrying the Spanish item's id (S2 #1): refused, key unchanged
+		expect(
+			await save(id, 'lg-eng', [
+				{
+					action: 'set_data',
+					key: null,
+					value: [{ id: spa.id, original_file_name: 'english-1.pdf', files_info: [] }],
+				},
+			]),
+		).toBe('request.invalid');
+		expect(await stored(id)).toEqual(before);
+		// insert naming it (S3 #10): refused, key unchanged
+		expect(
+			await save(id, 'lg-eng', [
+				{
+					action: 'insert',
+					value: { id: spa.id, original_file_name: 'english-1.pdf', files_info: [] },
+				},
+			]),
+		).toBe('request.invalid');
+		expect(await stored(id)).toEqual(before);
+
+		// keyed id-less update over a Spanish-only key (S2 #2/#3): the translation
+		// rule (sibling id at that position) is NOT applied — English gets its own id
+		const keyed = (name: string) => [
+			{ action: 'update', id: null, key: 0, value: { original_file_name: name, files_info: [] } },
+		];
+		expect(await save(id, 'lg-eng', keyed('english-1.pdf'))).toBe('ok');
+		const eng = await itemOf(id, 'lg-eng');
+		expect(eng.id).not.toBe(spa.id);
+		const ids = (await stored(id)).map((item) => item.id);
+		expect(new Set(ids).size).toBe(ids.length);
+
+		// again, with the English item stored: exactly one English item, its own id kept
+		expect(await save(id, 'lg-eng', keyed('english-2.pdf'))).toBe('ok');
+		const english = (await stored(id)).filter((item) => item.lang === 'lg-eng');
+		expect(english).toHaveLength(1);
+		expect(english[0]).toMatchObject({ id: eng.id, original_file_name: 'english-2.pdf' });
+		expect(await itemOf(id, 'lg-spa')).toMatchObject({
+			id: spa.id,
+			original_file_name: 'spanish-1.pdf',
+		});
+	}, 60000);
+
+	test('leg B on an item lane keys the id ALONE; a lang-sliced class keeps the (lang, id) pair and its append', () => {
+		const shared = [
+			{ id: 5, lang: 'lg-spa' },
+			{ id: 5, lang: 'lg-eng' },
+		];
+		expect(introducedDuplicateIds([shared[0]], shared, true)).toEqual(['5']);
+		expect(introducedDuplicateIds([shared[0]], shared, false)).toHaveLength(0);
+		// S3 #9: a translatable literal (lang-sliced CLASS) keeps the PHP append on
+		// an id-less update; the per-lane monovalue replace is the item lanes' alone
+		const literal = [{ id: 1, lang: 'lg-eng', value: 'a' }];
+		expect(
+			applyUpdate(
+				literal,
+				{ action: 'update', value: { value: 'b' } } as never,
+				'lg-eng',
+				true,
+				false,
+			),
+		).toHaveLength(2);
+		expect(
+			applyUpdate(
+				literal,
+				{ action: 'update', value: { value: 'b' } } as never,
+				'lg-eng',
+				true,
+				true,
+			),
+		).toHaveLength(1);
+	});
+
+	test('the untagged set-aside is scoped to value actions: clear empties it, remove addresses it', async () => {
+		const removed = await mint();
+		await upload(removed, 'lg-eng', 'english-1.pdf');
+		await plantUntagged(removed);
+		expect(await save(removed, 'lg-eng', [{ action: 'remove', id: 9 }])).toBe('ok');
+		expect(await namesByLang(removed)).toEqual({ 'lg-eng': ['english-1.pdf'] });
+
+		const cleared = await mint();
+		await upload(cleared, 'lg-eng', 'english-1.pdf');
+		await plantUntagged(cleared);
+		expect(await save(cleared, 'lg-eng', [{ action: 'clear' }])).toBe('ok');
+		expect(await stored(cleared)).toHaveLength(0);
 	}, 60000);
 
 	test("a doorless (lg-nolan) save is filed in the request's data language, never lg-nolan", async () => {

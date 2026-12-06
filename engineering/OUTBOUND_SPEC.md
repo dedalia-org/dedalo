@@ -412,8 +412,10 @@ door gets no deps: no request, no tool option and no handler can choose a transp
 harvest twin of the geo seams scope (§3.2). Gate: `numisdata_acquisition_seam_scope_native`
 (§6). HONEST LIMIT: the census covers the tools that own a seam. `tool_import_rdf` instead
 exports functions taking a `deps` parameter (`loadRdf`, `fetchRdfDocument`, `loadRdfBatch`,
-`importRdfBatch`) that its tests fill; its action handler passes none, and no gate checks that —
-moving it onto a seam of its own would bring it under the census.
+`importRdfBatch`) that its tests fill. OPEN, NOT AN INVARIANT: nothing proves its action handler,
+or any other production caller, leaves that parameter empty — a caller could hand the door a
+transport today and no gate would see it. Moving the tool onto a seam of its own would bring it
+under the census (lane W11 open list).
 
 ### 3.1 The interactive profile — `interactiveFetch`, a core route's alone
 

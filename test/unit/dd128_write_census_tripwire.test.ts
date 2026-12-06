@@ -300,6 +300,11 @@ const CENSUS: Record<string, CensusRow> = {
 		verdict: 'engine',
 		reason: 'record duplication primitive; whole-record, no component tipo.',
 	},
+	'src/core/media/tools/files_info_persist.ts': {
+		verdict: 'engine',
+		reason:
+			'the media write-back (writeAuditedItems, ab146cd5f8): an upload’s items reach the record chokepoint (persistRecordKeys) as ONE media-column key — `media -> <componentTipo>`, the MEDIA_COLUMN hard-bound in the module — with the uploader as the audit actor only, no principal; the upload doors that call it (tool_upload, import_files, media ingest) authorize the record first. A media key is never one of the downgrade components (dd1725/dd244/dd515/dd132/dd330).',
+	},
 	'src/core/relations/dataframe.ts': {
 		verdict: 'engine',
 		reason:

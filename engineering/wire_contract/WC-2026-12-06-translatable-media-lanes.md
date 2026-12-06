@@ -90,3 +90,42 @@
   `tm_main`, a pre-lane pair that differs in BOTH languages (S3 #7) and zero-residue teardown
   (S3 #8/#11). OUTBOUND_SPEC §3 narrowed to the seam-owning tools with tool_import_rdf's exported
   `deps` stated as an honest limit (S3 #4); the seam gate's header points at its own row (S3 #6).
+
+## Addendum 2026-12-06 — review fold 922784e38f (S2 #1-#4, S3 #5-#11)
+
+THE LAW: on an item-lane key an item's id is unique across ALL languages; no door relabels or
+shares one.
+- **set_data (S2 #1):** `assertItemLaneTargets` now reads EVERY item id of a set_data value (not
+  only update/insert): a set_data in lg-eng carrying the Spanish item's id is refused
+  `request.invalid`, key unchanged (before: stored {5,spa} and {5,eng}). An `insert` naming it is
+  refused the same way (S3 #10, now gated).
+- **Leg B on an item lane keys the id ALONE** (`item_id_law.ts` `introducedDuplicateIds(…,
+  idAlone)`, passed `isItemLaneKey` at all three save-door sites): two languages under one id are
+  a duplicate there; a lang-sliced CLASS keeps the (lang, id) pair (translations share ids).
+- **Keyed id-less update (S2 #2/#3):** the sibling-id resolution (`getIdFromKey`, PHP :4169, the
+  translation rule) applies to lang-sliced CLASSES only (`applyUpdate` `itemLane`); on an item lane
+  an id-less update with a `key` goes to the per-lane mono-value replace: over a Spanish-only key
+  English gets its OWN id; with an English item stored, exactly one English item, its id kept.
+- **Untagged items (S2 #4, regression fixed):** set aside only around the one-language VALUE
+  actions (update/insert/set_data; `item_lanes.ts` `untaggedScope`, per change). `clear` empties
+  the key, the untagged item included; `remove id:N` addresses the whole array, so an untagged
+  item is removable.
+- **Per-lane mono-value is the item lanes' alone (S3 #9):** a lang-sliced class (translatable
+  `component_text_area`, …) keeps the PHP append of an id-less update (`slicedAppend` gets
+  `monovalue && itemLane`); no change to the literal classes.
+- **No own item in the viewed language (S3 #5):** the emit withholds nothing — entries[0] is the
+  first other-language item (stored order). The client shows it; its save from the viewed language
+  (an update naming that item's id) is refused `request.invalid` ("item N belongs to lg-xxx: save
+  it in that language"), nothing written; an upload in the viewed language creates that language's
+  own item, which then leads.
+- **Census (S3 #6/#8):** L1 also counts `lawOfKey` (declared: registry `keyLaneLaw` only); L2 walks
+  the WHOLE corpus for `isLangSlicedModel` (every site declared with its class-law reason; floor
+  ≥ 11 counted), no hand list of doors; planted controls in a file no list names.
+- **tool_import_rdf deps (S3 #7/#11):** worded as an OPEN limit in OUTBOUND_SPEC §3 / TRIPWIRES /
+  the seam gate — no gate proves a production caller leaves the exported `deps` empty.
+- **Gates:** `media_translatable_save_native` +3 legs (foreign id via set_data/insert + keyed
+  id-less update; leg B id-alone + class append; clear/remove of an untagged item) and the
+  no-own-item assertions. Mutants red x6 (set_data ids, leg B pair key, sibling id on item lane,
+  set-aside around every action, mono-value for classes, insert check). Leg B's id-alone flag at
+  the door is reached on the plain save path (it refuses the sibling-id mutant itself,
+  `request.invalid_data`); on the append-import path it is defence in depth, ungated.

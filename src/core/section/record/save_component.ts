@@ -114,9 +114,9 @@ import { applyItemGate } from './item_gates.ts';
 import { clientItemIdRefusal, introducedDuplicateIds } from './item_id_law.ts';
 import {
 	assertItemLaneTargets,
+	isItemLaneKey,
 	itemLaneSaveLang,
-	restoreUntagged,
-	setAsideUntagged,
+	untaggedScope,
 } from './item_lanes.ts';
 import { assertSectionStoresTipo } from './stored_members.ts';
 import { valueShapeRefusal } from './value_shape.ts';
@@ -738,9 +738,10 @@ export { isLangSlicedModel };
  */
 
 /**
- * An id-less update of a lang slice: appended — or, for a MONOVALUE model, the
- * slice's one item REPLACED (the WC-2026-08-08 monovalue law, PER LANE: a
- * translatable media key holds one item per language).
+ * An id-less update of a lang slice: appended — or, for a MONOVALUE ITEM LANE,
+ * the slice's one item REPLACED (the WC-2026-08-08 monovalue law, PER LANE: a
+ * translatable media key holds one item per language). A lang-sliced CLASS
+ * (translatable literals) keeps the PHP append.
  */
 function slicedAppend(
 	slice: readonly Record<string, unknown>[],
@@ -1110,6 +1111,7 @@ export function applyUpdate(
 	change: ChangedDataItem,
 	sliceLang: string | null,
 	monovalue = false,
+	itemLane = false,
 ): unknown[] {
 	let targetId: unknown = normalizeItemId(change.id ?? null);
 
@@ -1182,8 +1184,10 @@ export function applyUpdate(
 
 	// PHP :4169-4180: id-less update with a key position resolves the shared id
 	// from the sibling languages, so a first translation reuses the existing id
-	// instead of minting a fresh one.
-	if (targetId === null && change.key !== undefined && change.key !== null) {
+	// instead of minting a fresh one. A TRANSLATION rule: never on an ITEM lane
+	// (item_lanes.ts — a media item's id is its own, unique across languages;
+	// inheriting a sibling's put two languages under one id).
+	if (!itemLane && targetId === null && change.key !== undefined && change.key !== null) {
 		const resolved = getIdFromKey(items, Number(change.key), [sliceLang]);
 		if (resolved !== null) {
 			targetId = resolved;
@@ -1194,7 +1198,7 @@ export function applyUpdate(
 	if (targetId === null) targetId = storedIdNamedByValue(change, slice);
 	let newSlice: unknown[];
 	if (targetId === null) {
-		newSlice = slicedAppend(slice, change.value, monovalue, inheritId);
+		newSlice = slicedAppend(slice, change.value, monovalue && itemLane, inheritId);
 	} else {
 		let matched = false;
 		newSlice = slice.map((item) => {
@@ -1537,16 +1541,19 @@ function itemIdLawError(request: SaveRequest, model: string | null, why: string)
 /**
  * LEG B of the item-id law (item_id_law.ts): the value about to be written
  * holds no (lang, id) pair twice that the stored value did not already hold
- * twice. A throw: the enclosing transaction rolls every allocation back.
+ * twice — no id twice at all on an item-lane key (`idAlone`: a media item's id
+ * is unique across languages). A throw: the enclosing transaction rolls every
+ * allocation back.
  */
 function assertNoIntroducedDuplicateIds(
 	request: SaveRequest,
 	model: string,
 	stored: readonly unknown[],
 	written: readonly unknown[] | null,
+	idAlone: boolean,
 ): void {
 	if (written === null) return;
-	const introduced = introducedDuplicateIds(stored, written);
+	const introduced = introducedDuplicateIds(stored, written, idAlone);
 	if (introduced.length === 0) return;
 	throw itemIdLawError(
 		request,
@@ -2220,9 +2227,9 @@ async function applySaveComponentData(
 		section_id: sectionId,
 		tipo: componentTipo,
 	});
-	const untagged = setAsideUntagged(model, translatable, items);
-	items = untagged.items;
+	const untagged = untaggedScope(model, translatable);
 	for (const change of changedData) {
+		items = untagged.begin(change.action, items);
 		if (
 			change.action !== 'update' &&
 			change.action !== 'insert' &&
@@ -2566,9 +2573,15 @@ async function applySaveComponentData(
 			if (validated === null) continue;
 			effectiveChange = { ...change, value: validated };
 		}
-		items = applyUpdate(items, effectiveChange, laneSliced ? effectiveLang : null, monovalue);
+		items = applyUpdate(
+			items,
+			effectiveChange,
+			laneSliced ? effectiveLang : null,
+			monovalue,
+			isItemLaneKey(model, translatable),
+		);
 	}
-	items = restoreUntagged(items, untagged.aside);
+	items = untagged.end(items);
 
 	// The model's ITEM GATE over the FINAL items (`itemGate` facet; item_gates.ts) —
 	// component_geolocation's sources/legend: validation, normal form and the
@@ -2681,7 +2694,13 @@ async function applySaveComponentData(
 			callerDataframe,
 			componentTipo,
 		);
-		assertNoIntroducedDuplicateIds(request, model, storedValue, merged);
+		assertNoIntroducedDuplicateIds(
+			request,
+			model,
+			storedValue,
+			merged,
+			isItemLaneKey(model, translatable),
+		);
 		await persistRecordKeys(
 			writeTarget,
 			[{ column, key: componentTipo, value: merged }],
@@ -2690,7 +2709,13 @@ async function applySaveComponentData(
 		);
 		items = merged ?? [];
 	} else if (hasUpdates) {
-		assertNoIntroducedDuplicateIds(request, model, storedValue, items);
+		assertNoIntroducedDuplicateIds(
+			request,
+			model,
+			storedValue,
+			items,
+			isItemLaneKey(model, translatable),
+		);
 		// Per-KEY write (PHP update_by_key / jsonb_set): only this component's
 		// tipo key changes — sibling components untouched. The echo is the value
 		// AS STORED: the chokepoint's key save rules may have re-sorted it (a
@@ -2706,7 +2731,13 @@ async function applySaveComponentData(
 		items = echo.valueOr(items);
 	} else if (atomicInserts.length > 0) {
 		// `items` is the stored value plus the inserts (insert branch above).
-		assertNoIntroducedDuplicateIds(request, model, storedValue, items);
+		assertNoIntroducedDuplicateIds(
+			request,
+			model,
+			storedValue,
+			items,
+			isItemLaneKey(model, translatable),
+		);
 		// Pure inserts: atomic concatenation — concurrent inserts both survive.
 		// (Deliberate divergence from the read-modify-write chokepoint shape.) The
 		// chokepoint's APPEND entry carries every obligation of the branch: the

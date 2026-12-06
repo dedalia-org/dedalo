@@ -11,13 +11,18 @@
  *     request's data language (itemLaneSaveLang), never lg-nolan — an lg-nolan
  *     row of such a key is a PRE-LANE whole-key row (tm_record/lane_state.ts
  *     isWholeKeyNolanRow), and a new one would read as that;
- *   - never edits another language's item: an update/insert naming the id of a
- *     stored item of another language (or of an untagged one) is REFUSED, loudly
- *     (assertItemLaneTargets) — relabelling it L would point an L item at the
- *     other language's files and duplicate the id;
- *   - never drops an UNTAGGED item: a lang-less stored item belongs to no lane,
- *     so it is set aside before the change loop and put back after it
- *     (setAsideUntagged / restoreUntagged), as an other-language item is.
+ *   - never edits another language's item: an update/insert/set_data naming the
+ *     id of a stored item of another language (or of an untagged one) is
+ *     REFUSED, loudly (assertItemLaneTargets) — relabelling it L would point an
+ *     L item at the other language's files and duplicate the id. An item id is
+ *     unique across ALL languages of the key (item_id_law.ts leg B keys it on
+ *     the id alone here), and an id-less keyed update never inherits a sibling
+ *     language's id (save_component.ts applyUpdate `itemLane`);
+ *   - never drops an UNTAGGED item in a one-language value action
+ *     (update/insert/set_data): a lang-less stored item belongs to no lane, so
+ *     it is set aside around that change and put back after it
+ *     (untaggedScope). `clear` empties the key and `remove` addresses the whole
+ *     array, the untagged item included.
  *
  * Every function is a no-op for any other key.
  */
@@ -43,11 +48,28 @@ function normalizedId(id: unknown): unknown {
 	return typeof id === 'string' && /^\d+$/.test(id) ? Number.parseInt(id, 10) : id;
 }
 
-/** The id an update/insert names (its own `id`, else its value's). */
-function namedId(change: { action?: string; id?: unknown; value?: unknown }): unknown {
-	if (change.action !== 'update' && change.action !== 'insert') return null;
-	const own = change.id ?? (change.value as { id?: unknown } | null)?.id ?? null;
-	return own === '' ? null : normalizedId(own);
+/** An id as named: '' / absent = none (the engine mints one). */
+function presentId(id: unknown): unknown {
+	return id === undefined || id === null || id === '' ? null : normalizedId(id);
+}
+
+/** The id an item value carries, or null. */
+function idOfValue(value: unknown): unknown {
+	return value !== null && typeof value === 'object'
+		? presentId((value as { id?: unknown }).id)
+		: null;
+}
+
+/**
+ * Every id a change names: an update/insert its own `id`, else its value's; a
+ * set_data EVERY item id of its value (a set_data writes those ids into lane L).
+ */
+function namedIds(change: { action?: string; id?: unknown; value?: unknown }): unknown[] {
+	if (change.action === 'set_data') {
+		return Array.isArray(change.value) ? change.value.map(idOfValue) : [];
+	}
+	if (change.action !== 'update' && change.action !== 'insert') return [];
+	return [presentId(change.id) ?? idOfValue(change.value)];
 }
 
 /** The stored item `id` names, or undefined. */
@@ -77,8 +99,7 @@ export function assertItemLaneTargets(
 	coordinates: { section_tipo: string; section_id: number; tipo: string },
 ): void {
 	if (!isItemLaneKey(law.model, law.translatable)) return;
-	for (const change of changes) {
-		const id = namedId(change);
+	for (const id of changes.flatMap(namedIds)) {
 		const owner = id === null ? null : foreignOwner(storedItemOf(items, id), law.lane);
 		if (owner === null) continue;
 		throw new DedaloError('request.invalid', {
@@ -94,6 +115,37 @@ function isUntagged(item: unknown): boolean {
 	if (item === null || typeof item !== 'object') return false;
 	const lang = (item as { lang?: unknown }).lang;
 	return typeof lang !== 'string' || lang === '';
+}
+
+/** The one-language VALUE actions the untagged items are set aside around. */
+const LANE_VALUE_ACTIONS = new Set(['update', 'insert', 'set_data']);
+
+/**
+ * The per-change untagged scope of a save: `begin` puts back what the previous
+ * change set aside, then sets the untagged items aside again for a value
+ * action (any other action — clear, remove, sort — sees the whole array);
+ * `end` puts back what the last change set aside.
+ */
+export function untaggedScope(
+	model: string,
+	translatable: boolean,
+): { begin(action: string, items: unknown[]): unknown[]; end(items: unknown[]): unknown[] } {
+	let aside: readonly unknown[] = [];
+	const end = (items: unknown[]): unknown[] => {
+		const restored = restoreUntagged(items, aside);
+		aside = [];
+		return restored;
+	};
+	return {
+		begin(action, items) {
+			const whole = end(items);
+			if (!LANE_VALUE_ACTIONS.has(action)) return whole;
+			const split = setAsideUntagged(model, translatable, whole);
+			aside = split.aside;
+			return split.items;
+		},
+		end,
+	};
 }
 
 /** Split an item-lane key's untagged items off (they belong to no lane). */

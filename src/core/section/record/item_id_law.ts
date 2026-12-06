@@ -28,6 +28,9 @@
  *      hold twice. Translations share an id across languages by design, so the
  *      pair is keyed on the item's lang. A pre-existing duplicate (legacy data)
  *      is not this save's doing and does not block a curator repairing it.
+ *      On an ITEM-LANE key (translatable media, item_lanes.ts) the key is the
+ *      id ALONE: its items are not translations, an id names one item across
+ *      every language.
  *
  * Refusals are `request.invalid_data` with the component named. Pure.
  */
@@ -94,19 +97,23 @@ export function clientItemIdRefusal(changedData: readonly ChangedDataItem[]): st
 	return null;
 }
 
-/** The (lang, id) key of an item, or null for an item that names no id. */
-function pairKey(item: unknown): string | null {
+/**
+ * The (lang, id) key of an item, or null for an item that names no id — the id
+ * alone (lang '') when `idAlone`: an ITEM-LANE key (a translatable media key,
+ * item_lanes.ts), whose items are not translations and never share an id.
+ */
+function pairKey(item: unknown, idAlone: boolean): string | null {
 	const id = idOfItem(item);
 	if (isUnnamed(id)) return null;
 	const numeric = numericId(id);
-	const lang = (item as { lang?: unknown }).lang;
+	const lang = idAlone ? '' : (item as { lang?: unknown }).lang;
 	return `${typeof lang === 'string' ? lang : ''}\u0000${String(numeric)}`;
 }
 
-function duplicatedPairs(items: readonly unknown[]): Map<string, number> {
+function duplicatedPairs(items: readonly unknown[], idAlone: boolean): Map<string, number> {
 	const counts = new Map<string, number>();
 	for (const item of items) {
-		const key = pairKey(item);
+		const key = pairKey(item, idAlone);
 		if (key !== null) counts.set(key, (counts.get(key) ?? 0) + 1);
 	}
 	return counts;
@@ -119,10 +126,11 @@ function duplicatedPairs(items: readonly unknown[]): Map<string, number> {
 export function introducedDuplicateIds(
 	stored: readonly unknown[],
 	written: readonly unknown[],
+	idAlone = false,
 ): string[] {
-	const before = duplicatedPairs(stored);
+	const before = duplicatedPairs(stored, idAlone);
 	const introduced: string[] = [];
-	for (const [key, count] of duplicatedPairs(written)) {
+	for (const [key, count] of duplicatedPairs(written, idAlone)) {
 		if (count > 1 && count > (before.get(key) ?? 0)) {
 			const [lang, id] = key.split('\u0000') as [string, string];
 			introduced.push(lang === '' ? id : `${lang}:${id}`);

@@ -35,9 +35,9 @@
  * options-built deps argument, an ALIASED door call, a NAMESPACE door call and
  * an `interactiveFetch` call are each found. Floors: both seams, ≥ 1 deps site
  * PER SEAM (a walk that loses one tool's site is red even when the other gains
- * one). Scope: the tools that OWN a seam (honest limit — tool_import_rdf's exported
- * functions take a `deps` parameter that no gate checks; its action handler passes
- * none). Indexed: engineering/TRIPWIRES.md (own row), engineering/OUTBOUND_SPEC.md
+ * one). Scope: the tools that OWN a seam (OPEN limit — tool_import_rdf's exported
+ * functions take a `deps` parameter, and nothing proves a production caller leaves
+ * it empty). Indexed: engineering/TRIPWIRES.md (own row), engineering/OUTBOUND_SPEC.md
  * §3 and §6.
  *
  * SITUATION: none — nothing is written; the work callbacks only report that
