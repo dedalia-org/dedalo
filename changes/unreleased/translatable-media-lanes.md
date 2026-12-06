@@ -19,3 +19,7 @@ When a record is shown in one language, an image, audio, video or document field
 language's file first, so drawing on an image edits the file of the language you are viewing.
 Saving changes to another language's file from a different language is refused with a message
 naming the file's language, instead of copying that file into the current language.
+
+A translatable image's drawings now show in the edit view, each over its own language's image:
+before, the editor showed no drawing for such an image, or a drawing made before the field became
+translatable was laid over every language's image.

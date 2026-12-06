@@ -25,6 +25,7 @@
 import type { ComponentEmitHook, EmitHookContext } from '../components/emit_hooks.ts';
 import { mediaTypeOf } from '../concepts/media.ts';
 import type { MatrixRecord } from '../db/matrix.ts';
+import { getTranslatableByTipo } from '../ontology/resolver.ts';
 import { buildDataItem } from '../resolve/component_data.ts';
 
 export const mediaEmitHook: ComponentEmitHook = {
@@ -101,6 +102,7 @@ export const mediaEmitHook: ComponentEmitHook = {
 					row.section_tipo,
 					Number(row.section_id),
 					record,
+					await envelopeLang(ddo.tipo, effectiveItems),
 				);
 			}
 		}
@@ -232,16 +234,36 @@ async function resolveExternalSource(
 }
 
 /**
+ * The language of the envelope the edit view gets
+ * (WC-2026-12-06-translatable-image-svg-envelope): for a TRANSLATABLE image, the
+ * own language of the item the client edits — entries[0], the view language's
+ * item (viewLanguageFirst) — exactly the identity every envelope writer names the
+ * file by (persistSvgEnvelopesForKeys, createDefaultSvgFile, repair, duplicate);
+ * an untagged item's is null (its files carry no language). A non-translatable
+ * image's envelope is the lang-less one.
+ */
+export async function envelopeLang(
+	componentTipo: string,
+	items: unknown[] | null,
+): Promise<string | null> {
+	if (!(await getTranslatableByTipo(componentTipo))) return null;
+	const lead = Array.isArray(items) ? (items[0] as { lang?: unknown } | null) : null;
+	return typeof lead?.lang === 'string' && lead.lang !== '' ? lead.lang : null;
+}
+
+/**
  * The image's SVG-envelope URL for the edit/viewer (PHP component_image
- * get_base_svg_url(test_file=true)): the URL when the envelope file exists on
- * disk, else null (the client then shows the placeholder). Media not configured
- * (no MEDIA_PATH) → null, never throws.
+ * get_base_svg_url(test_file=true)): the URL when the envelope file of `lang`
+ * (envelopeLang) exists on disk, else null (the client then shows the
+ * placeholder) — never another language's envelope, nor the lang-less one, in its
+ * place. Media not configured (no MEDIA_PATH) → null, never throws.
  */
 async function resolveImageBaseSvgUrl(
 	componentTipo: string,
 	sectionTipo: string,
 	sectionId: number,
 	record: MatrixRecord,
+	lang: string | null,
 ): Promise<string | null> {
 	try {
 		const spec = mediaTypeOf('component_image');
@@ -253,7 +275,7 @@ async function resolveImageBaseSvgUrl(
 		const pathOpts = await resolveMediaPathOptions(componentTipo, sectionTipo, sectionId, {
 			record,
 		});
-		return baseSvgUrl(spec, { componentTipo, sectionTipo, sectionId, lang: null }, pathOpts);
+		return baseSvgUrl(spec, { componentTipo, sectionTipo, sectionId, lang }, pathOpts);
 	} catch {
 		return null;
 	}
