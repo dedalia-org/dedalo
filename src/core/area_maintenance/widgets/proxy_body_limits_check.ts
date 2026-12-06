@@ -4,7 +4,7 @@
  *
  * The web server in front refuses a request body past its own limit with a bare
  * 413, before the engine sees it. Those limits are rendered from the engine's
- * caps (install/host/web/body_limits.ts) and RECORDED for the engine as
+ * caps (core/api/proxy_body_limits.ts) and RECORDED for the engine as
  * `DEDALO_PROXY_BODY_LIMITS` by whoever rendered them (the production
  * installer's drop-in, the container stacks' compose file). An operator who
  * raises `SERVER_MAX_JSON_BODY_AUTH_BYTES` or `SERVER_MAX_BODY_BYTES` afterwards
@@ -30,7 +30,7 @@ import {
 	type ProxyBodyLimits,
 	parseProxyBodyLimits,
 	proxyBodyLimits,
-} from '../../install/host/web/body_limits.ts';
+} from '../../api/proxy_body_limits.ts';
 
 /** One limit's comparison: which cap feeds it, what it covers. */
 const LIMITS = [
