@@ -394,6 +394,39 @@ describe('RCX-113 residual: an intermediate component is never walked by path', 
     expect(snapshot(outside)).toBe(before);
   });
 
+  test('THE macOS WINDOW (recorded limit, owner ruling 2026-12-06 #4): a swap between the by-path proof and the rename is DETECTED after it — refused loudly, naming the destination; a clean fallback rename passes', () => {
+    // The by-path fallback is driven on every platform (byHandle: false + a non-Linux platform),
+    // so Linux CI judges it too. The swap lands INSIDE the window (onRenameWindow): the source's
+    // directory becomes a link to the outside tree, whose twin `source` the rename then moves.
+    const cwd = process.cwd();
+    const { tree, outside } = scene();
+    mkdirSync(join(tree, 'a', 'b'), { recursive: true });
+    writeFileSync(join(tree, 'real', 'clean'), 'clean\n');
+    const fallback = { byHandle: false } as const;
+    renamePinned(join(tree, 'real', 'clean'), join(tree, 'a', 'b', 'clean'), fallback, 'darwin');
+    expect(readFileSync(join(tree, 'a', 'b', 'clean'), 'utf8')).toBe('clean\n');
+
+    writeFileSync(join(tree, 'real', 'source'), 'payload\n');
+    writeFileSync(join(outside, 'source'), 'twin\n', { mode: 0o600 });
+    let swaps = 0;
+    const dest = join(tree, 'a', 'b', 'made');
+    const act = (): void =>
+      renamePinned(join(tree, 'real', 'source'), dest, {
+        ...fallback,
+        onRenameWindow: () => {
+          swaps++;
+          renameSync(join(tree, 'real'), join(tree, 'real.away'));
+          symlinkSync(outside, join(tree, 'real'));
+        },
+      }, 'darwin');
+    expect(act).toThrow(`was replaced during the rename — '${dest}' may now hold an entry from outside the tree`);
+    expect(swaps).toBe(1);
+    // detected, not prevented — the recorded limit: the twin moved, the payload stayed
+    expect(readFileSync(dest, 'utf8')).toBe('twin\n');
+    expect(readFileSync(join(tree, 'real.away', 'source'), 'utf8')).toBe('payload\n');
+    expect(process.cwd()).toBe(cwd);
+  });
+
   test('EVERY door hostIo() has is classified: read-only with its reason, or a path door probed against the planted link (exec included, for the directory it runs in)', () => {
     // The door set is READ from hostIo(), not listed: a door added tomorrow is in neither table
     // and is red here until someone says which it is — and, if it changes the host, proves it pinned.

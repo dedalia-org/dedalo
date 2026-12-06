@@ -40,6 +40,13 @@
  * proof and the `rename(2)`, on that fallback only. A Linux host without /proc is refused, never
  * downgraded. A rename inside one directory is two bare names and has no window anywhere.
  *
+ * HONEST LIMIT — THE macOS WINDOW (owner ruling 2026-12-06 #4: a recorded platform limit,
+ * WC-2026-12-06-pinned-rename-macos-window). The fallback cannot PREVENT a swap inside that window:
+ * Node has no `renameat`, and macOS no handle path. It DETECTS one: the source entry's dev+ino is
+ * read before the proof, and the entry the rename delivered is read after it, by bare name in the
+ * pinned destination; a swap there (even one swapped back) moved another inode, and the door
+ * refuses loudly, naming the destination to inspect. Production Linux never reaches the fallback.
+ *
  * DURABILITY. A directory whose entries a door changed is flushed through the handle already
  * held: the parent after a `mkdir`, a `symlink` or an `unlink`, both parents after a rename. A
  * filesystem that does not flush a directory handle is skipped; any other flush error (EIO) is
@@ -76,6 +83,16 @@ export interface PinOptions {
    * changes a directory's entries hands the handles it flushes to this.
    */
   readonly sync?: (fd: number) => void;
+  /**
+   * GATES ONLY: `false` drives the by-path fallback of a rename across directories where
+   * `/proc/self/fd` exists (a Linux CI host), with an injected non-Linux platform.
+   */
+  readonly byHandle?: boolean;
+  /**
+   * GATES ONLY: called in the by-path fallback's residual window — after the source directory's
+   * proof, before the `rename(2)` — so a swap there is driven and the post-rename proof judged.
+   */
+  readonly onRenameWindow?: () => void;
 }
 
 /** THE ONE resolution of the flush: `fsyncSync` unless a gate injected a recorder. */
@@ -347,7 +364,7 @@ export function renamePinned(from: string, to: string, options: PinOptions = {},
           syncDirectory(target, options);
           return;
         }
-        const via = handlePath(source.fd);
+        const via = options.byHandle === false ? null : handlePath(source.fd);
         if (via !== null) {
           renameSync(`${via}/${fromName}`, toName);
           syncDirectory(target, options);
@@ -357,13 +374,20 @@ export function renamePinned(from: string, to: string, options: PinOptions = {},
         if (platform === 'linux') {
           throw refuse(from, '/proc/self/fd is not available, so its directory cannot be named by handle for a rename across directories');
         }
-        // No fd-relative rename here (see the header): prove the source directory by path, then rename.
+        // No fd-relative rename here (see the header): prove the source directory by path, then
+        // rename, then prove the entry the rename delivered is the one proved (HONEST LIMIT).
         const sourceDir = resolve(from, '..');
+        const entry = lstatSync(from, { bigint: true });
         const named = lstatSync(sourceDir, { bigint: true });
         if (!named.isDirectory() || named.dev !== source.dev || named.ino !== source.ino) {
           throw refuse(from, `'${sourceDir}' was replaced while it was being walked — a link there could redirect a root rename`);
         }
+        options.onRenameWindow?.();
         renameSync(from, toName);
+        const delivered = lstatSync(toName, { bigint: true });
+        if (delivered.dev !== entry.dev || delivered.ino !== entry.ino) {
+          throw refuse(from, `'${sourceDir}' was replaced during the rename — '${resolve(to)}' may now hold an entry from outside the tree: inspect it before anything else runs`);
+        }
         syncDirectory(target, options);
         syncDirectory(source, options);
       } finally {
