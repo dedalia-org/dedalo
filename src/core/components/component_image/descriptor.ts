@@ -15,5 +15,7 @@ export const component_image: ComponentModel = {
 	},
 	monovalue: true,
 	emitHook: 'media',
+	// translatable node → one item per language, cut into language lanes (isLangSlicedKey)
+	langSlicedWhenTranslatable: true,
 	sortable: false, // PHP component_media_common::get_sortable() → false
 };

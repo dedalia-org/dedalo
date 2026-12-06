@@ -833,6 +833,42 @@ describe('descriptor completeness (S2-26 tripwire)', () => {
 		expect(ruleOf('component_iri')).toBe('iri');
 	});
 
+	// ------------------------------------------------------------------
+	// ITEM-LANGUAGE LANES (`langSlicedWhenTranslatable`,
+	// WC-2026-12-06-translatable-media-lanes): a model whose items carry their
+	// own `lang` but whose class is NOT translatable (the media models) is cut
+	// per language on a translatable node. Exclusive with
+	// classSupportsTranslation: a class-translatable model is already sliced, and
+	// a second switch would let the two laws disagree.
+	// ------------------------------------------------------------------
+
+	/** Models declaring both lane switches. */
+	function doubleLaneSwitch(list: readonly ComponentModel[]): string[] {
+		return list
+			.filter((d) => d.langSlicedWhenTranslatable === true && d.classSupportsTranslation === true)
+			.map((d) => d.model);
+	}
+
+	test('langSlicedWhenTranslatable: exactly the five media models, never with classSupportsTranslation', () => {
+		const declared = descriptors
+			.filter((d) => d.langSlicedWhenTranslatable === true)
+			.map((d) => d.model)
+			.sort();
+		expect(declared).toEqual([
+			'component_3d',
+			'component_av',
+			'component_image',
+			'component_pdf',
+			'component_svg',
+		]);
+		expect(doubleLaneSwitch(descriptors)).toEqual([]);
+		// positive control: a model with both switches reddens the census
+		const textArea = descriptors.find((d) => d.model === 'component_text_area') as ComponentModel;
+		expect(doubleLaneSwitch([{ ...textArea, langSlicedWhenTranslatable: true }])).toEqual([
+			'component_text_area',
+		]);
+	});
+
 	test('positive control: input_text WITHOUT its emptiness rule reddens the census', () => {
 		const inputText = descriptors.find((d) => d.model === 'component_input_text') as ComponentModel;
 		const { dataItemEmptiness: _dropped, ...stripped } = inputText;

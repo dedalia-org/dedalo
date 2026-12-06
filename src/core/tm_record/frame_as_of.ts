@@ -75,7 +75,7 @@ import {
 	getTranslatableByTipo,
 } from '../ontology/resolver.ts';
 import { rowSlotTipos, type SlotTarget } from '../relations/dataframe_slots.ts';
-import { laneLaw } from '../relations/main_lanes.ts';
+import type { LaneLaw } from '../relations/main_lanes.ts';
 import type { EmissionContext, TmAsOf } from '../resolve/component_data.ts';
 import { loadRecordCached } from '../section/record_loader.ts';
 import {
@@ -249,11 +249,11 @@ export async function rowFrameState(
 	fallbackLang: string,
 ): Promise<{
 	state: RowLaneState;
-	law: ReturnType<typeof laneLaw>;
+	law: LaneLaw;
 	slots: Map<string, Record<string, unknown>[]> | null;
 }> {
-	const { isLangSlicedModel } = await import('../components/registry.ts');
-	const law = laneLaw(isLangSlicedModel(mainModel ?? ''), await getTranslatableByTipo(tmRow.tipo));
+	const { keyLaneLaw } = await import('../components/registry.ts');
+	const law = keyLaneLaw(mainModel ?? '', await getTranslatableByTipo(tmRow.tipo));
 	const coords = { ...live, componentTipo: tmRow.tipo };
 	const state = await readRowLaneState({ coords, row: tmRow, law, fallbackLang });
 	return { state, law, slots: await recordedSlotFrames(tmRow.tipo, state.frameImage, live) };
@@ -369,8 +369,8 @@ async function graftChildAsOf(
 	// throw on it. It stays live.
 	const column = getColumnNameByModel(model);
 	if (column === null || !MATRIX_JSONB_COLUMNS.includes(column as MatrixJsonbColumn)) return;
-	const { isLangSlicedModel } = await import('../components/registry.ts');
-	const law = laneLaw(isLangSlicedModel(model), await getTranslatableByTipo(dataTipo));
+	const { keyLaneLaw } = await import('../components/registry.ts');
+	const law = keyLaneLaw(model, await getTranslatableByTipo(dataTipo));
 	const asOf = await childValueAt(
 		entry,
 		{ sectionTipo, sectionId, componentTipo: dataTipo },
@@ -389,7 +389,7 @@ async function childValueAt(
 	entry: TargetEntry,
 	coords: { sectionTipo: string; sectionId: number; componentTipo: string },
 	column: string,
-	law: ReturnType<typeof laneLaw>,
+	law: LaneLaw,
 	boundId: number,
 ): Promise<{ value: unknown } | null> {
 	// The living generation did not exist at the bound: every child is EMPTY —

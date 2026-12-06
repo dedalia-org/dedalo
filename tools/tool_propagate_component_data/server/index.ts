@@ -56,7 +56,11 @@
  * until it ends (decision D5).
  */
 
-import { isDerivedModel, isMonovalueModel } from '../../../src/core/components/registry.ts';
+import {
+	isDerivedModel,
+	isLangSlicedKey,
+	isMonovalueModel,
+} from '../../../src/core/components/registry.ts';
 import { regionOf } from '../../../src/core/concepts/lang_region.ts';
 import { BULK_PROCESS_TIPOS } from '../../../src/core/concepts/section.ts';
 import { sanitizeClientSqo } from '../../../src/core/concepts/sqo.ts';
@@ -71,16 +75,14 @@ import {
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
 	getModelByTipo,
+	getTranslatableByTipo,
 } from '../../../src/core/ontology/resolver.ts';
 import { readComponentItems } from '../../../src/core/resolve/component_data.ts';
 import { currentApplicationLang } from '../../../src/core/resolve/request_lang.ts';
 import { runSearch } from '../../../src/core/search/search_statement.ts';
 import { buildSearchSql } from '../../../src/core/search/sql_assembler.ts';
 import { createSectionRecord } from '../../../src/core/section/record/create_record.ts';
-import {
-	isLangSlicedModel,
-	saveComponentData,
-} from '../../../src/core/section/record/save_component.ts';
+import { saveComponentData } from '../../../src/core/section/record/save_component.ts';
 import { assertSectionStoresTipo } from '../../../src/core/section/record/stored_members.ts';
 import { canonicalStoredItems } from '../../../src/core/section/record/value_shape.ts';
 import { isFixedDataframeSlot, type Principal } from '../../../src/core/security/permissions.ts';
@@ -153,7 +155,7 @@ interface PropagateTarget {
 	lang: string;
 	/** The lang the save path slices by (save_component.ts effectiveLang rule). */
 	regionLang: string;
-	/** isLangSlicedModel(model) — the SAVE PATH's answer, not the ontology flag. */
+	/** isLangSlicedKey(model, translatable) — the SAVE PATH's region law (save_component.ts laneSliced). */
 	sliced: boolean;
 	action: PropagateAction;
 	value: unknown;
@@ -377,7 +379,8 @@ async function propagateComponentData(ctx: ToolActionContext): Promise<ToolRespo
 		model,
 		lang,
 		regionLang,
-		sliced: isLangSlicedModel(model),
+		// the save's own region law (a translatable media key is sliced by its items)
+		sliced: isLangSlicedKey(model, await getTranslatableByTipo(componentTipo)),
 		action,
 		value: propagateValue,
 		withRelations: COMPONENTS_WITH_RELATIONS.has(model),

@@ -24,15 +24,14 @@
  *      and the observer obligation declared — a server observer of the media
  *      component is dispatched after COMMIT (zzmup: a refresh_data observer on the
  *      same record, observer_refresh_data_native's perform, empties its value);
- *   5. KNOWN GAP, not the contract — a TRANSLATABLE media component (test3205
- *      on test3202): media models are ONE unsliced lane (isLangSlicedModel: no
- *      model with a resolveData is sliced), so every upload's row sits in
- *      `lg-nolan` holding the WHOLE key, and restoring an English row puts back
- *      the whole key of that moment: a later Spanish item is DROPPED from the
- *      record (its files stay on disk). Data loss, pre-existing (a component
- *      save does the same). Open line: WC-2026-12-06-import-files-bulk-run,
- *      addendum "review fold 971966b7b9..679979e65a". The per-language lane fix
- *      flips this leg.
+ *   5. a TRANSLATABLE media component (test3205 on test3202) has one lane PER
+ *      LANGUAGE (WC-2026-12-06-translatable-media-lanes, closing the Open line
+ *      of WC-2026-12-06-import-files-bulk-run): each upload's row is filed in
+ *      its language and holds only that language's items, and restoring an
+ *      English row puts back English only — the later Spanish item and its
+ *      file are untouched. (Until that fix this leg pinned the KNOWN GAP: one
+ *      lg-nolan whole-key lane, the Spanish item dropped by an English restore.)
+ *      The full lane contract: media_translatable_lanes_native.
  *
  * Scratch: test3 / test3202 records and the zzmup situation, torn down with
  * their TM rows; planted files live in the marked suite media root.
@@ -436,8 +435,8 @@ describe('the upload carries every save obligation (review fold 679979e65a S2 #1
 	}, 60000);
 });
 
-describe('KNOWN GAP (review fold 679979e65a #10): a translatable media restore crosses languages', () => {
-	test('known gap: restore drops other-language media items; open, see WC Open line', async () => {
+describe('translatable media: one TM lane per language (review fold 679979e65a #10, fixed)', () => {
+	test('an English restore keeps the Spanish item and its file', async () => {
 		const sectionId = await mint(TRANSLATABLE_SECTION);
 		const at = { sectionTipo: TRANSLATABLE_SECTION, sectionId, componentTipo: TRANSLATABLE };
 		await upload({ ...at, lang: 'lg-eng' }, 'english-1.pdf');
@@ -445,14 +444,14 @@ describe('KNOWN GAP (review fold 679979e65a #10): a translatable media restore c
 		await upload({ ...at, lang: 'lg-eng' }, 'english-2.pdf');
 
 		const rows = await visibleRows(TRANSLATABLE_SECTION, sectionId, TRANSLATABLE);
-		expect(rows.map((row) => row.lang)).toEqual(['lg-nolan', 'lg-nolan', 'lg-nolan']);
+		expect(rows.map((row) => row.lang)).toEqual(['lg-eng', 'lg-spa', 'lg-eng']);
 		expect(JSON.stringify(rows[0]?.data)).toContain('english-1.pdf');
 		expect(JSON.stringify(rows[0]?.data)).not.toContain('spanish-1.pdf');
-		// the whole key: the Spanish upload's row also holds the English item of its moment
+		// each row holds ITS language only — never the other language of its moment
 		expect(JSON.stringify(rows[1]?.data)).toContain('spanish-1.pdf');
-		expect(JSON.stringify(rows[1]?.data)).toContain('english-1.pdf');
+		expect(JSON.stringify(rows[1]?.data)).not.toContain('english-1.pdf');
 		expect(JSON.stringify(rows[2]?.data)).toContain('english-2.pdf');
-		expect(JSON.stringify(rows[2]?.data)).toContain('spanish-1.pdf');
+		expect(JSON.stringify(rows[2]?.data)).not.toContain('spanish-1.pdf');
 
 		// the Spanish upload's file on disk (the translatable identifier carries `_lg-spa`)
 		const spanishStem = `${TRANSLATABLE}_${TRANSLATABLE_SECTION}_${sectionId}_lg-spa`;
@@ -469,7 +468,7 @@ describe('KNOWN GAP (review fold 679979e65a #10): a translatable media restore c
 			const onDisk = fileSnapshot(spanishStem);
 			expect(Object.keys(onDisk)).toHaveLength(1); // FLOOR
 
-			// restore the FIRST English upload: the whole key of that moment comes back
+			// restore the FIRST English upload: English of that moment comes back, only English
 			await applyValue(
 				TRANSLATABLE_SECTION,
 				sectionId,
@@ -482,12 +481,9 @@ describe('KNOWN GAP (review fold 679979e65a #10): a translatable media restore c
 			);
 			expect(items).toContain('english-1.pdf');
 			expect(items).not.toContain('english-2.pdf');
-			// KNOWN GAP (open, see WC Open line) — NOT the contract: the Spanish item is
-			// dropped from the record by an English restore…
-			expect(items, 'known gap: restore drops other-language media items').not.toContain(
-				'spanish-1.pdf',
-			);
-			// …while its file stays on disk, untouched
+			// the Spanish item stays in the record…
+			expect(items, 'an English restore keeps the Spanish item').toContain('spanish-1.pdf');
+			// …and its file stays on disk, untouched
 			expect(fileSnapshot(spanishStem)).toEqual(onDisk);
 		} finally {
 			rmSync(spanishFile, { force: true });

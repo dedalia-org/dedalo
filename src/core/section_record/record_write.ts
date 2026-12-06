@@ -288,13 +288,21 @@ export function buildModifiedAuditWrites(sectionTipo: string, audit: AuditStamp)
 			value: [auditDateItem(now)],
 		},
 	];
-	if (audit.only === undefined) return writes;
-	const half = writes.filter((write) => write.key === audit.only);
+	return audit.only === undefined ? writes : modifiedHalf(writes, audit.only, sectionTipo);
+}
+
+/** The one stamp `only` names (AuditStamp.only). */
+function modifiedHalf(
+	writes: readonly SavePathItem[],
+	only: unknown,
+	sectionTipo: string,
+): SavePathItem[] {
+	const half = writes.filter((write) => write.key === only);
 	// a value outside the pair would filter BOTH stamps away: an unstamped save that never
 	// said skipModifiedStamp (review fold 15299b0d88..24b2d7e0e0 #4) — refused, typed
 	if (half.length !== 1) {
 		throw new DedaloError('internal.invariant', {
-			message: `buildModifiedAuditWrites: 'only' must name one half of the modified pair (${AUDIT_TIPOS.modifiedByUser} | ${AUDIT_TIPOS.modifiedDate}), got '${String(audit.only)}'`,
+			message: `buildModifiedAuditWrites: 'only' must name one half of the modified pair (${AUDIT_TIPOS.modifiedByUser} | ${AUDIT_TIPOS.modifiedDate}), got '${String(only)}'`,
 			coordinates: { section_tipo: sectionTipo },
 		});
 	}

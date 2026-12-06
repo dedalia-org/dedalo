@@ -53,6 +53,14 @@ export interface LaneLaw {
 	 * is then its shared frame lane). Always false for an unsliced model.
 	 */
 	translatable: boolean;
+	/**
+	 * A key sliced by its ITEMS' language whose CLASS is not lang-sliced — a
+	 * translatable media key (registry.ts isLangSlicedKey). Before its lanes existed
+	 * every row of it was filed lg-nolan holding the WHOLE key (every language's
+	 * item): such a row is read, for language L, as L's items (tm_record/lane_state.ts
+	 * isWholeKeyNolanRow). Absent/false for every other key.
+	 */
+	nolanWholeKey?: boolean;
 }
 
 /**
@@ -64,6 +72,23 @@ export interface LaneLaw {
  */
 export function laneLaw(sliced: boolean, ontologyTranslatable: boolean): LaneLaw {
 	return { sliced, translatable: sliced && ontologyTranslatable };
+}
+
+/**
+ * THE lane law of a live key, from the registry's two answers (pure: the caller
+ * asks registry.ts — components/registry.ts `keyLaneLaw` is the one caller-facing
+ * door): `slicedKey` = isLangSlicedKey(model, translatable), `slicedClass` =
+ * isLangSlicedModel(model). A key sliced by its items but not by its class (a
+ * translatable media key) is `nolanWholeKey`: its pre-lane lg-nolan rows hold
+ * the whole key. `laneLaw` alone stays for a RECORDED law (a bulk undo pair).
+ */
+export function lawOfKey(
+	slicedKey: boolean,
+	slicedClass: boolean,
+	ontologyTranslatable: boolean,
+): LaneLaw {
+	const law = laneLaw(slicedKey, ontologyTranslatable);
+	return slicedKey && !slicedClass ? { ...law, nolanWholeKey: true } : law;
 }
 
 /** Whether `lane` carries a VALUE of the main: every lane of a sliced model; only lg-nolan for an unsliced one. */

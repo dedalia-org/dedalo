@@ -105,6 +105,21 @@ function mainItems(data: unknown): unknown[] {
 }
 
 /**
+ * A row recorded BEFORE a key's language lanes existed — a translatable media
+ * key (main_lanes.ts LaneLaw.nolanWholeKey; owner ruling 2026-12-06,
+ * WC-2026-12-06-translatable-media-lanes): filed lg-nolan, holding the WHOLE key,
+ * every language's item. It is read, for language L, as a row of L — its items
+ * of L (rowLaneItems; none: L was empty then) — so it still restores and
+ * previews, one language at a time, and never drops another language. An EMPTY
+ * one (every file deleted) is the whole key emptied. Such a key carries no frame
+ * slot, so its lg-nolan lane holds nothing else. No data migration: the
+ * historical shape stays as written.
+ */
+export function isWholeKeyNolanRow(row: LaneRow, law: LaneLaw): boolean {
+	return law.nolanWholeKey === true && row.lang === NOLAN;
+}
+
+/**
  * Whether a row of `lane` restores a VALUE: never a frames-only row
  * (isFramesOnlyImage), never the lg-nolan lane of a translatable sliced main
  * (it holds no value). An unsliced main's row (always read as lg-nolan —
@@ -144,7 +159,12 @@ async function frameStateAt(
  */
 export async function readRowLaneState(input: LaneStateInput): Promise<RowLaneState> {
 	const { coords, row, law } = input;
-	const rowLane = law.sliced ? rowLaneOf(row, input.fallbackLang) : NOLAN;
+	// a whole-key lg-nolan row (isWholeKeyNolanRow) is read in the asking language
+	const rowLane = !law.sliced
+		? NOLAN
+		: isWholeKeyNolanRow(row, law)
+			? input.fallbackLang
+			: rowLaneOf(row, input.fallbackLang);
 	const own = rowRestoresValue(row, rowLane, law)
 		? laneValueOf(row, rowLane, law)
 		: { lane: rowLane, recorded: false, value: undefined };
@@ -168,7 +188,17 @@ export async function readLaneValueAt(
 	if (!laneHoldsValue(lane, law) || (lane === NOLAN && law.translatable)) {
 		return { lane, recorded: false, value: undefined };
 	}
-	return laneValueOf(await readLaneRowAt(coords, lane, rowId), lane, law);
+	const own = await readLaneRowAt(coords, lane, rowId);
+	if (law.nolanWholeKey !== true) return laneValueOf(own, lane, law);
+	// a pre-lane whole-key row speaks for this language when it is the newer one
+	return laneValueOf(newerOf(own, await readLaneRowAt(coords, NOLAN, rowId)), lane, law);
+}
+
+/** The newer of two optional rows (by id — the one TM order). */
+function newerOf<R extends { id: number | string }>(a: R | null, b: R | null): R | null {
+	if (a === null) return b;
+	if (b === null) return a;
+	return Number(b.id) > Number(a.id) ? b : a;
 }
 
 /** What history says of one key AS OF a bound (componentValueAsOf). */
@@ -217,10 +247,14 @@ export async function componentValueAsOf(
 	const lanes = await readKeyLanesAt(coords, boundId);
 	if (lanes.length === 0) return { spoken: false, value: base };
 	if (!law.sliced) return unslicedValueAsOf(lanes, law, base, floorId);
-	const state: SlicedAsOf = { spokenLanes: new Set(), restored: [], orphanSource: null };
+	const state: SlicedAsOf = { spokenLanes: new Set(), byLane: new Map(), orphanSource: null };
 	for (const entry of lanes) await judgeLaneAsOf(state, coords, entry, law, floorId);
+	foldWholeKeyNolanRow(state, lanes, law, floorId, base);
 	if (state.spokenLanes.size === 0) return { spoken: false, value: base };
-	const restored = [...state.restored, ...orphansOf(state.orphanSource)];
+	const restored = [
+		...[...state.byLane.values()].flatMap((lane) => lane.items),
+		...orphansOf(state.orphanSource),
+	];
 	return {
 		spoken: true,
 		value: mergeRestoredLangSlice(asItemList(base), restored, state.spokenLanes),
@@ -230,7 +264,8 @@ export async function componentValueAsOf(
 /** The sliced lanes judged so far (componentValueAsOf). */
 interface SlicedAsOf {
 	spokenLanes: Set<string>;
-	restored: unknown[];
+	/** Each spoken lane's speaking row id and its items of that lane. */
+	byLane: Map<string, { id: number; items: unknown[] }>;
 	/** The newest speaking row — the one source of the lang-less items. */
 	orphanSource: LaneRow | null;
 }
@@ -262,9 +297,60 @@ async function judgeLaneAsOf(
 		if (floorId === 0) state.spokenLanes.add(lane);
 		return;
 	}
+	speakFor(state, lane, speaking, law);
+}
+
+/** `row` speaks for `lane`: its items of the lane, and the lang-less items when newest. */
+function speakFor(state: SlicedAsOf, lane: string, row: LaneRow, law: LaneLaw): void {
 	state.spokenLanes.add(lane);
-	state.restored.push(...laneItemsOf(speaking, lane, law));
-	state.orphanSource = newerRow(state.orphanSource, speaking);
+	state.byLane.set(lane, { id: row.id, items: laneItemsOf(row, lane, law) });
+	state.orphanSource = newerRow(state.orphanSource, row);
+}
+
+/**
+ * A pre-lane whole-key lg-nolan row (isWholeKeyNolanRow) as of the bound. It
+ * recorded the WHOLE key: every language it carries held those items, and every
+ * other one (live, or judged by its lane) was EMPTY — unless the language's own
+ * lane has a NEWER speaking row, which wins.
+ */
+function foldWholeKeyNolanRow(
+	state: SlicedAsOf,
+	lanes: readonly KeyLaneRow[],
+	law: LaneLaw,
+	floorId: number,
+	base: unknown,
+): void {
+	const legacy = wholeKeyRowAsOf(lanes, law, floorId);
+	if (legacy === null) return;
+	const candidates = new Set([
+		...carriedLanes(legacy.data),
+		...carriedLanes(base),
+		...state.spokenLanes,
+	]);
+	for (const lane of candidates) {
+		if ((state.byLane.get(lane)?.id ?? 0) < legacy.id) speakFor(state, lane, legacy, law);
+	}
+}
+
+/** The newest whole-key lg-nolan row at or below the bound and above the floor, or null. */
+function wholeKeyRowAsOf(
+	lanes: readonly KeyLaneRow[],
+	law: LaneLaw,
+	floorId: number,
+): LaneRow | null {
+	if (law.nolanWholeKey !== true) return null;
+	const entry = lanes.find((lane) => lane.lang === NOLAN && lane.atOrBelow);
+	return entry !== undefined && entry.row.id > floorId ? entry.row : null;
+}
+
+/** The languages a value's (or a row image's main) items carry. */
+function carriedLanes(value: unknown): Set<string> {
+	const lanes = new Set<string>();
+	for (const item of asItemList(splitComposed(value).main)) {
+		const lang = (item as { lang?: unknown } | null)?.lang;
+		if (typeof lang === 'string' && lang !== '' && lang !== NOLAN) lanes.add(lang);
+	}
+	return lanes;
 }
 
 /** The newer of two rows (by id — the one TM order). */

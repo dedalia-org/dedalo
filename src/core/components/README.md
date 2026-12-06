@@ -54,6 +54,12 @@ bottom; the descriptor-facet steps are enforced by
    A class-translatable model MUST also declare `dataItemEmptiness` (its PHP `is_empty` rule —
    `common` / `string` / `rich_text` / `iri`): the language fallback judges a slice by it
    (`resolve/data_item_emptiness.ts`; tripwired in `descriptor_completeness_tripwire`).
+   A model whose items carry their own `lang` but whose class is NOT translatable (the media
+   models: one item per language, its own files) declares `langSlicedWhenTranslatable: true`
+   instead: on a translatable node its Time Machine history, restore, save and bulk revert are
+   cut per language (`isLangSlicedKey` / `keyLaneLaw` in `registry.ts`, the law the history
+   doors read; WC-2026-12-06-translatable-media-lanes — gated by outcome in
+   `media_translatable_lanes_native`). The two facets are exclusive (`descriptor_completeness_tripwire`).
 4. Relation-column model? Declare `resolveData` (row emission), `search`
    (`{status:'ported'}` or a ledgered `'unported'` reason), and
    `defaultRelationType` (the PHP class-level `$default_relation_type`).

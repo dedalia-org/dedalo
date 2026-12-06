@@ -36,6 +36,7 @@
 
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { registerComponentModelFieldsLookup } from '../ontology/resolver.ts';
+import { type LaneLaw, lawOfKey } from '../relations/main_lanes.ts';
 // --- data-entry / scalar / special (non-relation) models -------------------
 import { component_3d } from './component_3d/descriptor.ts';
 import { component_autocomplete } from './component_autocomplete/descriptor.ts';
@@ -283,6 +284,35 @@ export function getForbidsAddButton(model: string): boolean {
 export function isLangSlicedModel(model: string): boolean {
 	const descriptor = getComponentModel(model);
 	return descriptor?.classSupportsTranslation === true && descriptor.resolveData === undefined;
+}
+
+/**
+ * Whether a component KEY is cut into language lanes — its history, its restore
+ * and its save's language region: every lang-sliced CLASS (isLangSlicedModel),
+ * plus a media model (`langSlicedWhenTranslatable`) whose ontology node is
+ * translatable — its items then each carry their `lang` (owner ruling 2026-12-06,
+ * WC-2026-12-06-translatable-media-lanes). The lane still follows the DATA SHAPE
+ * (decision 2026-09-29): for media, the translatable flag IS what decides whether
+ * the items are language-tagged. The literal-class laws (read filter, emptiness,
+ * sibling ids) stay on isLangSlicedModel.
+ */
+export function isLangSlicedKey(model: string, ontologyTranslatable: boolean): boolean {
+	if (isLangSlicedModel(model)) return true;
+	return ontologyTranslatable && getComponentModel(model)?.langSlicedWhenTranslatable === true;
+}
+
+/**
+ * THE lane law of a component key (relations/main_lanes.ts) — what every history
+ * capture, reader, restore and revert cuts a live key with: sliced by
+ * isLangSlicedKey, the translatable flag kept for a sliced key only, and
+ * `nolanWholeKey` for a key sliced by its items but not its class.
+ */
+export function keyLaneLaw(model: string, ontologyTranslatable: boolean): LaneLaw {
+	return lawOfKey(
+		isLangSlicedKey(model, ontologyTranslatable),
+		isLangSlicedModel(model),
+		ontologyTranslatable,
+	);
 }
 
 /**

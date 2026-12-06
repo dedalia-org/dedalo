@@ -334,6 +334,17 @@ export interface ComponentModel {
 	 */
 	readonly classSupportsTranslation?: boolean;
 	/**
+	 * A MEDIA model whose stored items carry their language when — and only when —
+	 * the ontology node is `translatable` (one item per language, each its own file
+	 * on disk: `<identifier>_<lang>`). Its HISTORY, RESTORE and component SAVE are then
+	 * cut by that tag like any language-sliced value (registry.ts isLangSlicedKey) —
+	 * an English restore never touches the Spanish item (owner ruling 2026-12-06,
+	 * WC-2026-12-06-translatable-media-lanes). NOT classSupportsTranslation: the media
+	 * READ emits the whole item list, and the literal laws (emptiness, sibling ids)
+	 * do not apply to media. A non-translatable node keeps ONE lane (lg-nolan).
+	 */
+	readonly langSlicedWhenTranslatable?: true;
+	/**
 	 * When a stored data item carries NO value (PHP is_empty per class): the rule
 	 * the language fallback judges a lang slice by — a slice of cleared items is
 	 * empty, whatever its item count (T1-34 / O14). Read only through

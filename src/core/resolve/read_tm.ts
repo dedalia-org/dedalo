@@ -37,7 +37,7 @@
  */
 
 import { config } from '../../config/config.ts';
-import { isLangSlicedModel } from '../components/registry.ts';
+import { isLangSlicedKey, isLangSlicedModel, keyLaneLaw } from '../components/registry.ts';
 import type { Ddo } from '../concepts/ddo.ts';
 import type { EmitRow } from '../concepts/emit_row.ts';
 import { compareLocators, type StoredSectionId } from '../concepts/locator.ts';
@@ -67,7 +67,7 @@ import {
 } from '../ontology/resolver.ts';
 import { resolveDataframeSlotTipos, splitComposed } from '../relations/dataframe_slots.ts';
 import type { ElementNode, ElementNodeRegistry } from '../relations/element_registry.ts';
-import { laneLaw, NOLAN } from '../relations/main_lanes.ts';
+import { NOLAN } from '../relations/main_lanes.ts';
 import { fitsInt4Id } from '../search/int4_id.ts';
 import { currentTimeMachineScopeSection } from '../section/list_definitions/tm_scope_context.ts';
 import type {
@@ -256,10 +256,11 @@ async function isUnslicedMainLocator(locator: Record<string, unknown>): Promise<
 	return isUnslicedMain(tipo);
 }
 
-/** A main whose data is not lang-sliced: its history is ONE lane, whatever tag or request lang. */
+/** A main whose key is not lang-sliced (registry.ts isLangSlicedKey): its history is ONE lane, whatever tag or request lang. */
 async function isUnslicedMain(tipo: string): Promise<boolean> {
 	const model = await getModelByTipo(tipo);
-	return model !== null && isMainValueModel(model) && !isLangSlicedModel(model);
+	if (model === null || !isMainValueModel(model)) return false;
+	return !isLangSlicedKey(model, await getTranslatableByTipo(tipo));
 }
 
 /** A copy of a locator without its lang (the caller's SQO is never mutated). */
@@ -965,7 +966,7 @@ async function graftFrameRowValue(
 ): Promise<void> {
 	const model = await frameRowModel(row, viewLang);
 	if (model === null) return;
-	const law = laneLaw(isLangSlicedModel(model), await getTranslatableByTipo(row.tipo));
+	const law = keyLaneLaw(model, await getTranslatableByTipo(row.tipo));
 	const coords = {
 		sectionTipo: row.section_tipo,
 		sectionId: row.section_id,
@@ -983,7 +984,7 @@ async function graftFrameRowValue(
 async function frameRowModel(row: TmRow, viewLang: string): Promise<string | null> {
 	if (!isFrameRowView(row, viewLang) || holdsNolanItem(row.data)) return null;
 	const model = await getModelByTipo(row.tipo);
-	if (model === null || !isLaneValueModel(model)) return null;
+	if (model === null || !(await isLaneValueKey(row.tipo, model))) return null;
 	return (await savesInRequestLang(row.tipo, model)) ? model : null;
 }
 
@@ -1035,9 +1036,9 @@ function isFrameRowView(row: TmRow, viewLang: string): boolean {
 	return row.lang === NOLAN && viewLang !== NOLAN && viewLang !== '' && Array.isArray(row.data);
 }
 
-/** A LANG-SLICED main model: its value can live in language lanes (isMainValueModel ∧ isLangSlicedModel). */
-function isLaneValueModel(model: string): boolean {
-	return isMainValueModel(model) && isLangSlicedModel(model);
+/** A LANG-SLICED main key: its value can live in language lanes (isMainValueModel ∧ isLangSlicedKey). */
+async function isLaneValueKey(tipo: string, model: string): Promise<boolean> {
+	return isMainValueModel(model) && isLangSlicedKey(model, await getTranslatableByTipo(tipo));
 }
 
 /** A main model whose value lands in a jsonb column (never a dataframe slot, never section_id). */

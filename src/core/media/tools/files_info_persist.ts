@@ -39,7 +39,6 @@
  */
 
 import { config } from '../../../config/config.ts';
-import { isLangSlicedModel } from '../../components/registry.ts';
 import { canonicalEquals } from '../../concepts/canonical_json.ts';
 import type { MediaTypeSpec } from '../../concepts/media.ts';
 import { dbTimestamp } from '../../db/db_timestamp.ts';
@@ -62,6 +61,7 @@ import {
 } from '../../ontology/resolver.ts';
 import { readKeyImage } from '../../relations/dataframe_slots.ts';
 import { NOLAN } from '../../relations/main_lanes.ts';
+import { currentDataLang } from '../../resolve/request_lang.ts';
 import {
 	beginSaveHistory,
 	finishSaveHistory,
@@ -293,7 +293,11 @@ async function beginMediaHistory(
 ): Promise<SaveHistory | null> {
 	if (audit === undefined) return null;
 	const model = (await getModelByTipo(target.componentTipo)) ?? '';
-	const lang = target.lang ?? NOLAN;
+	const translatable = await getTranslatableByTipo(target.componentTipo);
+	// The door lane of the write: the item's own language for a translatable media
+	// key (its lanes — registry.ts isLangSlicedKey); a write naming none (a doorless
+	// audited write) files in the request's data language, as a lang-less save does.
+	const lang = target.lang ?? (translatable ? currentDataLang() : NOLAN);
 	const slot = { table, sectionTipo: target.sectionTipo, sectionId: target.sectionId };
 	return beginSaveHistory({
 		bulkProcessId: audit.bulkProcessId,
@@ -301,8 +305,7 @@ async function beginMediaHistory(
 		column: MEDIA_COLUMN,
 		componentTipo: target.componentTipo,
 		model,
-		sliced: isLangSlicedModel(model),
-		translatable: await getTranslatableByTipo(target.componentTipo),
+		translatable,
 		lang: await effectiveSaveLang(target.componentTipo, model, lang),
 		requestLang: lang,
 		userId: audit.userId,
@@ -748,7 +751,19 @@ export interface UploadedMediaInput extends Omit<UploadedMediaItemsInput, 'exist
  * sync_files repair exists to clean up. The tool handlers turn the throw into
  * their `fail(...)` response (S2-02 fail-loud).
  */
-export async function persistUploadedMedia(input: UploadedMediaInput): Promise<void> {
+/**
+ * The language an upload writes: its own, or — a TRANSLATABLE key's upload that
+ * names none — the request's data language, for the item's tag AND its history
+ * lane alike (beginMediaHistory), so the row of lane L always holds L's item
+ * (WC-2026-12-06-translatable-media-lanes). A non-translatable key keeps null.
+ */
+async function uploadLang(input: UploadedMediaInput): Promise<string | null> {
+	if (input.lang != null) return input.lang;
+	return (await getTranslatableByTipo(input.componentTipo)) ? currentDataLang() : null;
+}
+
+export async function persistUploadedMedia(raw: UploadedMediaInput): Promise<void> {
+	const input = { ...raw, lang: await uploadLang(raw) };
 	const outcome = await transformStoredMediaItems(
 		input,
 		(stored) => ({ write: buildUploadedMediaItems({ ...input, existingItems: stored }) }),

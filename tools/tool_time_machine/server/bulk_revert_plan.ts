@@ -51,16 +51,16 @@
  * in reverse.
  */
 
+import { keyLaneLaw } from '../../../src/core/components/registry.ts';
 import { AUDIT_TIPOS } from '../../../src/core/concepts/section.ts';
 import type { MatrixJsonbColumn } from '../../../src/core/db/matrix.ts';
 import { TM_ROLE } from '../../../src/core/db/time_machine.ts';
-import { getModelByTipo } from '../../../src/core/ontology/resolver.ts';
+import { getModelByTipo, getTranslatableByTipo } from '../../../src/core/ontology/resolver.ts';
 import {
 	resolveDataframeSlotTipos,
 	splitComposed,
 } from '../../../src/core/relations/dataframe_slots.ts';
 import { NOLAN } from '../../../src/core/relations/main_lanes.ts';
-import { isLangSlicedModel } from '../../../src/core/section/record/save_component.ts';
 import type { BulkRevertInexactBasis, BulkRevertSkipReason } from './bulk_revert.ts';
 import type { DataframeSlotRestore, FrameSlice } from './dataframe_restore.ts';
 
@@ -233,6 +233,19 @@ async function modelOf(
 	return models.get(tipo) ?? null;
 }
 
+/**
+ * Whether a run row's key is cut into language lanes — the law the PAIR was
+ * recorded with (registry.ts keyLaneLaw): a translatable media key's lanes exist
+ * since 2026-12-06 (WC-2026-12-06-translatable-media-lanes); a pair recorded
+ * before them is tagged lg-nolan and holds the WHOLE key, so it is replayed
+ * whole (unsliced), never read as an empty frame lane.
+ */
+async function rowIsSliced(model: string, row: RunRow): Promise<boolean> {
+	const law = keyLaneLaw(model, await getTranslatableByTipo(row.tipo));
+	if (!law.sliced) return false;
+	return !(law.nolanWholeKey === true && row.lang === NOLAN);
+}
+
 /** Group the component rows into keys (see the header). */
 async function groupKeys(rows: readonly RunRow[], unplanned: Unplanned[]): Promise<RevertKey[]> {
 	const models = new Map<string, string | null | FailedModel>();
@@ -253,7 +266,7 @@ async function groupKeys(rows: readonly RunRow[], unplanned: Unplanned[]): Promi
 			continue;
 		}
 		if (model === null || !model.startsWith('component_')) continue;
-		const sliced = isLangSlicedModel(model);
+		const sliced = await rowIsSliced(model, row);
 		const lang = sliced ? legacyRowLang(row) : NOLAN;
 		const id = sliced ? `${address}|${lang}` : address;
 		const key = keys.get(id) ?? {

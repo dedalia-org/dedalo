@@ -140,6 +140,9 @@ HERMETIC_TRIPWIRES=(
 	test/unit/relogin_identity_tripwire.test.ts
 	test/unit/pdf_extract_symmetry_tripwire.test.ts
 	test/unit/ssrf_one_guard_tripwire.test.ts
+	# Harvest transport override is test-only (2026-12-06): a source census + seam calls that
+	# write nothing. Verified DB-less (DB_PORT=59999): 6 pass / 0 fail.
+	test/unit/numisdata_acquisition_seam_scope_native.test.ts
 	test/unit/lint_scope_tripwire.test.ts
 	test/unit/lint_scope_local_only_untracked_tripwire.test.ts
 	test/unit/compose_invocation_tripwire.test.ts

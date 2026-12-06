@@ -23,11 +23,20 @@
  *  S4 every `with*SeamForTests` is named by NO production file but its own
  *     (only a gate opens a seam: no request, no tool option, no handler);
  *  S5 the seam's AsyncLocalStorage is `.run` ONLY inside that function;
- *  S6 every `harvestFetch` second argument in the tool is a call of an accessor
- *     whose whole body reads that store (`return <seam>.getStore()?.harvest;`)
- *     — never a value built from a request or an option.
+ *  S6 every deps argument of a door call in the tool — `harvestFetch` or
+ *     `interactiveFetch` (its `InteractiveDeps` extends `HarvestDeps`), found by
+ *     the local name each file binds the door to (an alias, a destructured
+ *     dynamic import, a namespace import), never by the literal name alone — is
+ *     a call of an accessor whose whole body reads that store
+ *     (`return <seam>.getStore()?.harvest;`): never a value built from a request
+ *     or an option. A local wrapper forwarding its own `deps` is a violation at
+ *     the inner call.
  * Planted controls: a production caller of the seam, a stray `.run`, an
- * options-built deps argument are each found. Floors: both seams, ≥ 2 deps sites.
+ * options-built deps argument, an ALIASED door call, a NAMESPACE door call and
+ * an `interactiveFetch` call are each found. Floors: both seams, ≥ 1 deps site
+ * PER SEAM (a walk that loses one tool's site is red even when the other gains
+ * one). Indexed: engineering/TRIPWIRES.md (ssrf_one_guard_tripwire row),
+ * engineering/OUTBOUND_SPEC.md §3 and §gates.
  *
  * SITUATION: none — nothing is written; the work callbacks only report that
  * they ran.
@@ -135,19 +144,63 @@ function callArguments(code: string, open: number): string[] {
 
 interface SeamCensus {
 	seams: string[];
-	depsSites: number;
+	/** Door-call deps sites per seam (its tool's files). */
+	depsSites: Record<string, number>;
 	violations: string[];
+}
+
+/** The harvesting door's deps-taking entries (src/core/harvest/harvest.ts). */
+const DOOR_ENTRIES = ['harvestFetch', 'interactiveFetch'] as const;
+
+/**
+ * The callee spellings a file binds the door to: every named import or
+ * destructured dynamic import of a door entry (alias included) and
+ * `<ns>.<entry>` for every namespace import / whole-module dynamic import of a
+ * harvest module.
+ */
+function doorCallees(code: string): string[] {
+	const callees: string[] = [];
+	const entry = DOOR_ENTRIES.join('|');
+	// `import { harvestFetch as x, … } from …` / `const { harvestFetch: x } = await import(…)`
+	for (const list of code.matchAll(
+		/(?:import\s*(?:type\s*)?|const\s*)\{([^}]*)\}\s*(?:from|=\s*await\s+import\s*\()/g,
+	)) {
+		for (const spec of (list[1] as string).split(',')) {
+			const found = new RegExp(`^\\s*(${entry})\\s*(?:(?:as|:)\\s*(\\w+))?\\s*$`).exec(spec);
+			if (found !== null) callees.push(found[2] ?? (found[1] as string));
+		}
+	}
+	// `import * as h from '…harvest…'` / `const h = await import('…harvest…')`
+	for (const ns of code.matchAll(
+		/(?:import\s*\*\s*as\s+(\w+)\s+from|const\s+(\w+)\s*=\s*await\s+import\s*\()\s*['"`][^'"`]*harvest[^'"`]*['"`]/g,
+	)) {
+		for (const name of DOOR_ENTRIES) callees.push(`${ns[1] ?? ns[2]}.${name}`);
+	}
+	return [...new Set(callees)];
+}
+
+/** The `(` offsets of every door call in `code`. */
+function doorCalls(code: string): { callee: string; open: number }[] {
+	const calls: { callee: string; open: number }[] = [];
+	for (const callee of doorCallees(code)) {
+		const spelled = callee.replace('.', '\\s*\\.\\s*');
+		for (const call of code.matchAll(new RegExp(`(?<![\\w.])${spelled}\\s*\\(`, 'g'))) {
+			calls.push({ callee, open: (call.index ?? 0) + call[0].length - 1 });
+		}
+	}
+	return calls;
 }
 
 /** S4–S6 over `{path: source}`: the test seams, the deps sites, every violation. */
 function seamCensus(sources: Record<string, string>): SeamCensus {
 	const violations: string[] = [];
 	const seams: string[] = [];
-	let depsSites = 0;
+	const depsSites: Record<string, number> = {};
 	for (const [file, code] of Object.entries(sources)) {
 		for (const seam of code.matchAll(/export async function (with\w*SeamForTests)\b/g)) {
 			const name = seam[1] as string;
 			seams.push(name);
+			depsSites[name] = 0;
 			const body = blockAt(code, seam.index ?? 0);
 			// S4 — no other production file names it
 			for (const [other, otherCode] of Object.entries(sources)) {
@@ -164,14 +217,14 @@ function seamCensus(sources: Record<string, string>): SeamCensus {
 			const inside = [...body.matchAll(new RegExp(`\\b${store}\\.run\\(`, 'g'))].length;
 			if (runs !== inside || inside === 0)
 				violations.push(`${file}: ${store}.run outside ${name} (${runs - inside})`);
-			// S6 — every harvestFetch deps argument of the tool is a store accessor
+			// S6 — every door-call deps argument of the tool is a store accessor
 			const tool = file.split('/').slice(0, 2).join('/');
 			for (const [site, siteCode] of Object.entries(sources)) {
 				if (!site.startsWith(`${tool}/`)) continue;
-				for (const call of siteCode.matchAll(/\bharvestFetch\s*\(/g)) {
-					const args = callArguments(siteCode, (call.index ?? 0) + call[0].length - 1);
+				for (const { callee, open } of doorCalls(siteCode)) {
+					const args = callArguments(siteCode, open);
 					if (args.length < 2) continue;
-					depsSites += 1;
+					depsSites[name] = (depsSites[name] ?? 0) + 1;
 					const accessor = /^(\w+)\(\)$/.exec(args[1] as string)?.[1];
 					const declared =
 						accessor === undefined
@@ -184,7 +237,7 @@ function seamCensus(sources: Record<string, string>): SeamCensus {
 							? ''
 							: blockAt(declared.input, declared.index).replace(/\s+/g, ' ');
 					if (accessorBody !== `{ return ${store}.getStore()?.harvest; }`)
-						violations.push(`${site}: harvestFetch deps '${args[1]}' is not the seam store`);
+						violations.push(`${site}: ${callee} deps '${args[1]}' is not the seam store`);
 				}
 			}
 		}
@@ -205,8 +258,41 @@ describe('the harvesting transport override reaches the engine only through a te
 		expect(census.seams).toEqual(
 			expect.arrayContaining(['withAcquisitionSeamForTests', 'withBibliographySeamForTests']),
 		);
-		expect(census.depsSites).toBeGreaterThanOrEqual(2); // FLOOR
+		// FLOOR, per seam (shrink-only): each tool's door call is found by its own walk
+		expect(census.depsSites.withAcquisitionSeamForTests).toBeGreaterThanOrEqual(1);
+		expect(census.depsSites.withBibliographySeamForTests).toBeGreaterThanOrEqual(1);
 		expect(census.violations).toEqual([]);
+	});
+
+	test('planted controls: an aliased, a namespace and an interactiveFetch door call are found', () => {
+		const sources = productionSources();
+		const bib = 'tools/tool_bibliography_acquisition/server/index.ts';
+		const numis = 'tools/tool_numisdata_acquisition/server/planted.ts';
+		const aliased = (sources[bib] as string)
+			.replace(
+				"import { harvestFetch } from '../../../src/core/harvest/harvest.ts';",
+				"import { harvestFetch as fetchVia } from '../../../src/core/harvest/harvest.ts';",
+			)
+			.replace('await harvestFetch(', 'await fetchVia(')
+			.replace('bibliographyHarvestDeps(),', 'context.options.harvest,');
+		expect(aliased).toContain('fetchVia(');
+		const census = seamCensus({
+			...sources,
+			[bib]: aliased,
+			[numis]: [
+				"import * as door from '../../../src/core/harvest/harvest.ts';",
+				"const { interactiveFetch: live } = await import('../../../src/core/harvest/harvest.ts');",
+				'await door.harvestFetch(request, context.options.harvest);',
+				'await live(request, context.options.harvest);',
+			].join('\n'),
+		});
+		expect(census.violations).toEqual(
+			expect.arrayContaining([
+				`${bib}: fetchVia deps 'context.options.harvest' is not the seam store`,
+				`${numis}: door.harvestFetch deps 'context.options.harvest' is not the seam store`,
+				`${numis}: live deps 'context.options.harvest' is not the seam store`,
+			]),
+		);
 	});
 
 	test('planted controls: a production caller, a stray run, an options-built deps argument', () => {

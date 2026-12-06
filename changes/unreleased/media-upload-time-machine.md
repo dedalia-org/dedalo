@@ -19,7 +19,3 @@ When an upload is part of a batch import (Import files, an acquisition import, a
 entry belongs to the batch's process. Reverting that process now also removes the records the
 batch created together with their uploaded media. Before, those records were kept and reported as
 changed by someone else.
-
-Known limitation: for a translatable media field, restoring an entry currently returns every
-language's files as of that entry, so a file uploaded later in another language is removed from
-the record (the file itself stays on disk). A fix is planned.

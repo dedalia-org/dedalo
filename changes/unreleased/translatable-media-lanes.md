@@ -1,0 +1,16 @@
+---
+title: Restoring or saving one language of a translatable media field no longer removes the other languages' files.
+type: fixed
+audience: user
+date: 2026-12-06
+wc: WC-2026-12-06-translatable-media-lanes
+---
+An image, audio, video or document field can hold one file per language. Restoring a Time Machine
+entry of such a field, saving it, or reverting a batch process that changed it put back every
+language as it stood at that moment, so a file added later in another language was removed from
+the record (the file itself stayed on disk).
+
+The history of such a field is now kept per language, like a translatable text field: each
+language's timeline lists its own entries, and a restore, a save or a batch revert in one language
+leaves the other languages as they are. Entries recorded before this change still restore, one
+language at a time, and appear in every language's timeline.

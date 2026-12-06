@@ -524,7 +524,7 @@
 		"src/core/section/record/observers.ts": 26,
 		"src/core/section/record/record_defaults.ts": 23,
 		"src/core/section/record/record_metadata.ts": 10,
-		"src/core/section/record/save_component.ts": 84,
+		"src/core/section/record/save_component.ts": 83,
 		"src/core/section/record/temporal.ts": 20,
 		"src/core/section/record/temporal_store.ts": 9,
 		"src/core/section/record_loader.ts": 10,

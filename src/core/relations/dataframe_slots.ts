@@ -37,7 +37,7 @@
  * slot holds a frame (concepts/lang_region.ts, the one absence law).
  */
 
-import { getComponentModel, isLangSlicedModel } from '../components/registry.ts';
+import { getComponentModel, isLangSlicedKey, keyLaneLaw } from '../components/registry.ts';
 import { canonicalJson } from '../concepts/canonical_json.ts';
 import { DATAFRAME_RELATION_TYPE } from '../concepts/subdatum.ts';
 import { backfillTimestamp, dbTimestamp } from '../db/db_timestamp.ts';
@@ -65,7 +65,6 @@ import { getDataframeChildTipos } from '../section/list_definitions/section_list
 import {
 	type LaneLaw,
 	laneHoldsValue,
-	laneLaw,
 	laneRegion,
 	laneVisible,
 	NOLAN,
@@ -649,7 +648,7 @@ export type LaneIdentity = Pick<MainIdentity, 'tipo' | 'lang' | 'sliced' | 'tran
  * (cell 4).
  */
 async function mainRowLang(tipo: string, model: string, requestLang: string): Promise<string> {
-	if (!isLangSlicedModel(model)) return NOLAN;
+	if (!isLangSlicedKey(model, await getTranslatableByTipo(tipo))) return NOLAN;
 	return slicedRowLang(tipo, model, requestLang);
 }
 
@@ -684,7 +683,7 @@ export async function mainIdentity(tipo: string, requestLang: string): Promise<M
 		tipo,
 		model,
 		column,
-		...laneLaw(isLangSlicedModel(model), await getTranslatableByTipo(tipo)),
+		...keyLaneLaw(model, await getTranslatableByTipo(tipo)),
 		lang: await mainRowLang(tipo, model, requestLang),
 	};
 }

@@ -22,13 +22,16 @@
  * address (./temporal_store.ts — both its write and read seams).
  */
 
-import { isLangSlicedModel } from '../../components/registry.ts';
+import { isLangSlicedKey } from '../../components/registry.ts';
 import { getModelByTipo, getTranslatableByTipo } from '../../ontology/resolver.ts';
 import { currentDataLang } from '../../resolve/request_lang.ts';
 
 export async function saveRequestLang(tipo: string, explicit: unknown): Promise<string> {
 	if (typeof explicit === 'string' && explicit !== '') return explicit;
 	const model = await getModelByTipo(tipo);
-	if (model === null || !isLangSlicedModel(model)) return 'lg-nolan';
-	return (await getTranslatableByTipo(tipo)) ? currentDataLang() : 'lg-nolan';
+	if (model === null) return 'lg-nolan';
+	// a translatable media key is sliced by its items' language too (isLangSlicedKey)
+	const translatable = await getTranslatableByTipo(tipo);
+	if (!isLangSlicedKey(model, translatable)) return 'lg-nolan';
+	return translatable ? currentDataLang() : 'lg-nolan';
 }

@@ -47,6 +47,7 @@
  * leaves no history row at all.
  */
 
+import { keyLaneLaw } from '../../components/registry.ts';
 import type { MatrixJsonbColumn } from '../../db/matrix.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import {
@@ -61,7 +62,7 @@ import {
 	type SlotTarget,
 	withSlotImage,
 } from '../../relations/dataframe_slots.ts';
-import { laneLaw, NOLAN } from '../../relations/main_lanes.ts';
+import { type LaneLaw, NOLAN } from '../../relations/main_lanes.ts';
 
 const DATAFRAME_MODEL = 'component_dataframe';
 
@@ -86,9 +87,7 @@ export interface SaveHistoryInput {
 	column: MatrixJsonbColumn;
 	componentTipo: string;
 	model: string;
-	/** `isLangSlicedModel(model)` — the SAME answer the save sliced with. */
-	sliced: boolean;
-	/** The ontology `translatable` flag of the saved key (kept for a sliced model only — main_lanes.ts laneLaw). */
+	/** The ontology `translatable` flag of the saved key — with `model`, the key's lane law (registry.ts keyLaneLaw). */
 	translatable: boolean;
 	/** The lang a sliced save cut its slice with (its effective lang). */
 	lang: string;
@@ -142,8 +141,8 @@ export interface SaveHistoryDone {
  * translatable, whatever its ontology flag or the request language (decision
  * 2026-09-29).
  */
-function saveDoorLane(input: SaveHistoryInput): string {
-	return input.sliced ? input.lang : NOLAN;
+function saveDoorLane(input: SaveHistoryInput, law: LaneLaw): string {
+	return law.sliced ? input.lang : NOLAN;
 }
 
 /**
@@ -165,12 +164,15 @@ export async function beginSaveHistory(input: SaveHistoryInput): Promise<SaveHis
 			userId: input.userId,
 		};
 	}
+	// THE lane law of the key (registry.ts keyLaneLaw — the one source the save's
+	// own region uses too, so the capture cannot cut the key another way).
+	const law = keyLaneLaw(input.model, input.translatable);
 	const identity: MainIdentity = {
 		tipo: input.componentTipo,
 		model: input.model,
 		column: input.column,
-		...laneLaw(input.sliced, input.translatable),
-		lang: saveDoorLane(input),
+		...law,
+		lang: saveDoorLane(input, law),
 	};
 	// The BEFORE slots are read for every main, under the lock: a sliced main's
 	// language rows need the real BEFORE frames (recordFrameLaneBaseline), and

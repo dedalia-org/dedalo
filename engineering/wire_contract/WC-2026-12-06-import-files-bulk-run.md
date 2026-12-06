@@ -234,3 +234,11 @@ No wire change. The response shape `{summary, errors, imported, bulk_process_id}
 - **Teardown (S3 #6):** the media gates sweep the NEW/SAVE/DELETE activity rows of their records
   (and, for zzmup, by the dd551 payload) and assert residue 0. **Comment (S3 #5):** `writeItems`
   has its own doc comment again.
+
+## Addendum 2026-12-06 — the translatable-media Open line CLOSED
+
+- The Open line "translatable media lose other languages' items" (addendum "review fold
+  971966b7b9..679979e65a") is **CLOSED**: a translatable media key has one history lane per
+  language — restore, component save and bulk revert touch only the asking language; historical
+  `lg-nolan` whole-key rows stay readable, no migration. Contract and gates:
+  WC-2026-12-06-translatable-media-lanes. `media_upload_tm_row_native` leg 5 now asserts the fix.

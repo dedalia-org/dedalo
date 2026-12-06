@@ -46,6 +46,7 @@ import { INSTALLED_DATA_LANGS } from '../../../config/config.ts';
 import {
 	getComponentModel,
 	getImportAppendPolicy,
+	isLangSlicedKey,
 	isLangSlicedModel,
 	isMonovalueModel,
 } from '../../components/registry.ts';
@@ -2009,6 +2010,17 @@ async function preLockLinkTargets(
 }
 
 /** The transactional body of saveComponentData (see the wrapper above). */
+/** The save's modified stamp (skipModifiedStamp / modifiedStampOnly — see SaveRequest). */
+function saveAuditStamp(
+	request: SaveRequest,
+	userId: number,
+): { userId: number; only?: ModifiedAuditTipo } | false {
+	if (request.skipModifiedStamp === true) return false;
+	return request.modifiedStampOnly === undefined
+		? { userId }
+		: { userId, only: request.modifiedStampOnly };
+}
+
 async function applySaveComponentData(
 	request: SaveRequest,
 	receipt: WriteReceipt,
@@ -2049,6 +2061,13 @@ async function applySaveComponentData(
 
 	// PHP lang-slice gate (isLangSlicedModel above — shared with the temporal door).
 	const langSliced = isLangSlicedModel(model);
+	// THE LANGUAGE REGION of this key (registry.ts isLangSlicedKey): every
+	// lang-sliced class, plus a translatable media key — its items each carry their
+	// language, so a save in one language replaces that language's items only
+	// (owner ruling 2026-12-06, WC-2026-12-06-translatable-media-lanes). The
+	// literal-class laws (emptiness, collapse, sibling ids, append) stay on
+	// `langSliced`; the history capture derives the same law (bulk_capture.ts).
+	const laneSliced = isLangSlicedKey(model, translatable);
 	// PHP's effective lang (resolver.ts effectiveSaveLang): a transliterable
 	// (with_lang_versions) component keeps the request lang like a translatable one.
 	const effectiveLang = await effectiveSaveLang(componentTipo, model, lang);
@@ -2086,7 +2105,6 @@ async function applySaveComponentData(
 		column,
 		componentTipo,
 		model,
-		sliced: langSliced,
 		translatable,
 		lang: effectiveLang,
 		requestLang: lang,
@@ -2330,7 +2348,7 @@ async function applySaveComponentData(
 					attributedUserId: request.userId,
 				});
 			} else {
-				items = replaceLiteralItems(items, rawItems, langSliced, effectiveLang);
+				items = replaceLiteralItems(items, rawItems, laneSliced, effectiveLang);
 			}
 			appliedRemoves.push(
 				...releasedByReplace(
@@ -2392,7 +2410,7 @@ async function applySaveComponentData(
 		// correcting a mismatched/missing lang); other translatable components
 		// only fill a missing lang (PHP set_data lang-orphan guard :983-988).
 		if (change.value !== null && typeof change.value === 'object') {
-			if (langSliced) {
+			if (laneSliced) {
 				(change.value as { lang?: string }).lang = effectiveLang;
 			} else if (translatable && (change.value as { lang?: string }).lang === undefined) {
 				(change.value as { lang?: string }).lang = lang;
@@ -2463,7 +2481,7 @@ async function applySaveComponentData(
 				// reader serves while the record keeps the stale one. The replaced
 				// slot is a read-modify-write under the row lock, so it takes the
 				// full-array persist below, never the atomic concatenation.
-				items = langSliced
+				items = laneSliced
 					? [...items.filter((item) => isOtherLangItem(item, effectiveLang)), value]
 					: [value];
 				hasReplacingInserts = true;
@@ -2512,7 +2530,7 @@ async function applySaveComponentData(
 			if (validated === null) continue;
 			effectiveChange = { ...change, value: validated };
 		}
-		items = applyUpdate(items, effectiveChange, langSliced ? effectiveLang : null, monovalue);
+		items = applyUpdate(items, effectiveChange, laneSliced ? effectiveLang : null, monovalue);
 	}
 
 	// The model's ITEM GATE over the FINAL items (`itemGate` facet; item_gates.ts) —
@@ -2581,12 +2599,7 @@ async function applySaveComponentData(
 	// The modified stamp rides in the SAME update as the value (the PHP
 	// save_component_data contract) — unless the caller owns that metadata itself
 	// (the CSV import writing dd197/dd201 from the file); see skipModifiedStamp.
-	const auditStamp: { userId: number; only?: ModifiedAuditTipo } | false =
-		request.skipModifiedStamp === true
-			? false
-			: request.modifiedStampOnly === undefined
-				? { userId }
-				: { userId, only: request.modifiedStampOnly };
+	const auditStamp = saveAuditStamp(request, userId);
 
 	// PHP set_data invariant (class.component_common.php:988-990): EVERY persisted
 	// data item carries an id — any id-less object is stamped with a fresh

@@ -91,6 +91,7 @@
  * revert of the revert puts it back.
  */
 
+import { isLangSlicedKey } from '../../../src/core/components/registry.ts';
 import { canonicalJson } from '../../../src/core/concepts/canonical_json.ts';
 import { regionOf, restoreRegion } from '../../../src/core/concepts/lang_region.ts';
 import {
@@ -117,7 +118,11 @@ import {
 	type AvRecordHold,
 	holdRecordAvComponents,
 } from '../../../src/core/media/av_component_claim.ts';
-import { getMatrixTableFromTipo, getModelByTipo } from '../../../src/core/ontology/resolver.ts';
+import {
+	getMatrixTableFromTipo,
+	getModelByTipo,
+	getTranslatableByTipo,
+} from '../../../src/core/ontology/resolver.ts';
 import {
 	historyMainsOf,
 	historyStamp,
@@ -141,7 +146,6 @@ import {
 import { deleteRecordsThroughDoor } from '../../../src/core/section/record/delete_door.ts';
 import { getExternalLaw } from '../../../src/core/section/record/external_laws/classify.ts';
 import { isCoveredObserverTipo } from '../../../src/core/section/record/observers.ts';
-import { isLangSlicedModel } from '../../../src/core/section/record/save_component.ts';
 import { gateReplayedColumns } from '../../../src/core/section/record/write_value_gates.ts';
 import {
 	persistRestoredKeys,
@@ -1186,7 +1190,7 @@ export async function writeWipedKey(
 	const value = await gatedSnapshotKey(key.column, key.tipo, key.value);
 	const written = wipedKeyState(
 		{ ...key, value },
-		key.model !== '' && isLangSlicedModel(key.model),
+		key.model !== '' && isLangSlicedKey(key.model, await getTranslatableByTipo(key.tipo)),
 	);
 	// The chokepoint owns the key's derived writes (its COMPONENT-RESTORE entry —
 	// this IS a restore): the save law's relation_search (the wipe removed the

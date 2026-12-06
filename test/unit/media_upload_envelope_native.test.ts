@@ -118,20 +118,44 @@ function withLayer(envelope: string): string {
 	return envelope.replace(/<\/svg>\s*$/, `${layer}</svg>`);
 }
 
+/** Every media file of a scratch record under the root: live, and retired to deleted/. */
+function mediaFilesOf(root: string, id: number): string[] {
+	const stem = `${IMAGE}_${SECTION}_${id}`;
+	return [
+		...new Bun.Glob(`**/${stem}.*`).scanSync({ cwd: root }),
+		...new Bun.Glob(`**/${stem}_deleted_*`).scanSync({ cwd: root }),
+	];
+}
+
+/** Residue: ANY file named after the scratch record (independent of mediaFilesOf's globs). */
+function residueOf(root: string, id: number): string[] {
+	const stem = `${IMAGE}_${SECTION}_${id}`;
+	return [...new Bun.Glob(`**/${stem}*`).scanSync({ cwd: root })].filter((file) => {
+		const next = (file.split('/').pop() as string).charAt(stem.length);
+		return next === '.' || next === '_';
+	});
+}
+
 afterAll(async () => {
 	for (const keyDir of keyDirs)
 		rmSync(stagingDir(USER_ID, keyDir), { recursive: true, force: true });
 	const root = mustGet(config.media.rootPath, 'the suite media root');
 	for (const id of scratch) {
-		for (const file of new Bun.Glob(`**/${IMAGE}_${SECTION}_${id}.*`).scanSync({ cwd: root })) {
-			rmSync(join(root, file), { force: true });
-		}
+		// the live files AND the ones a re-upload retired to deleted/
+		// (`<stem>_deleted_<stamp>.<ext>`, file_ops.ts moveToDeleted)
+		for (const file of mediaFilesOf(root, id)) rmSync(join(root, file), { force: true });
+		expect(residueOf(root, id)).toEqual([]);
 		await deleteSectionRecord(SECTION, id, USER_ID);
 		await sql.unsafe(
 			'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2',
 			[SECTION, id],
 		);
 	}
+	const tmResidue = (await sql.unsafe(
+		'SELECT count(*)::int AS n FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = ANY($2::int[])',
+		[SECTION, scratch],
+	)) as { n: number }[];
+	expect(tmResidue[0]?.n).toBe(0);
 	// the NEW / SAVE / DELETE activity rows of the scratch records
 	await sweepActivityRows(SECTION, scratch);
 	await sweepRecordActivityRows(SECTION, scratch);
