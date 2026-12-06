@@ -30,10 +30,12 @@ import {
 	dataframeEntryMatches,
 	normalizeDataframeEntry,
 } from '../concepts/subdatum.ts';
+import { readExistingSectionIds } from '../db/matrix.ts';
 import { type MatrixKeyWrite, updateMatrixKeysData } from '../db/matrix_write.ts';
 import { isInTransaction, registerCommitAction, sql, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
-import { getNode } from '../ontology/resolver.ts';
+import { getMatrixTableFromTipo, getNode } from '../ontology/resolver.ts';
+import type { Principal } from '../security/permissions.ts';
 import { assertSectionInWriteScope } from '../security/write_section_scope.ts';
 
 /** The caller context one frame operation is scoped to (PHP dataframe_caller). */
@@ -427,7 +429,43 @@ async function assertFrameTargetWriteGrant(
 				},
 			});
 		}
+		await assertFrameTargetsInRecordScope(policy, principal, sectionTipo, targets);
 	}
+}
+
+/**
+ * THE RECORD SCOPE OF THE TARGETS (RCX-127): the section grant alone let an
+ * editor empty frame-target records of projects they cannot see. Every
+ * EXISTING target must be a record the actor may reach (the one predicate,
+ * security/record_scope.ts scopeRecords: grant + projects + record ACL; global
+ * admins unscoped) — one out-of-scope target refuses the whole unlink, as the
+ * section check does. A dangling target (no row) has nothing to wipe and is
+ * never refused (a locator may name a missing record).
+ */
+async function assertFrameTargetsInRecordScope(
+	policy: DataframeDeletePolicy,
+	principal: Principal,
+	sectionTipo: string,
+	targets: readonly DataframeTarget[],
+): Promise<void> {
+	if (principal.isGlobalAdmin) return;
+	const ids = targets
+		.filter((target) => target.section_tipo === sectionTipo)
+		.map((target) => target.section_id);
+	// CONVENTIONS §2 rationale 1 (cycle): security/record_scope.ts reaches the
+	// search assembler, which reaches the relation family this module sits in.
+	const { scopeRecords } = await import('../security/record_scope.ts');
+	const table = await getMatrixTableFromTipo(sectionTipo);
+	const existing = table === null ? [] : [...(await readExistingSectionIds(table, sectionTipo, ids))];
+	const reachable = new Set(await scopeRecords(principal, sectionTipo, existing));
+	const outside = existing.find((id) => !reachable.has(id));
+	if (outside === undefined) return;
+	throw new DedaloError('perm.denied', {
+		message:
+			`dataframe delete policy '${policy}': user ${principal.userId} may not reach the frame ` +
+			`target ${sectionTipo}/${outside} (record scope) — the frame is not unlinked`,
+		coordinates: { target_section_tipo: sectionTipo, operation: policy },
+	});
 }
 
 /** The wipes themselves — one owned transaction per target, log-and-continue. */

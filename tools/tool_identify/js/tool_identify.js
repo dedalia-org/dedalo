@@ -182,6 +182,15 @@ export const tool_identify = function () {
 
 
 /**
+* VISION_PROPOSALS_TIMEOUT_MS
+* How long one get_proposals call with the vision model waits (RCX-163): the
+* model's answer, once, instead of the 5 s default abort-and-resend.
+*/
+const VISION_PROPOSALS_TIMEOUT_MS = 180 * 1000
+
+
+
+/**
 * LOCAL_DECLINE
 * The ApiError for a refusal the CLIENT decides, so that a decline the panel
 * invented and a decline the server threw are the SAME object with the same
@@ -498,6 +507,10 @@ tool_identify.prototype.get_proposals = async function() {
 
 		const api_response = await data_manager.request({
 			use_worker	: false,
+			// The vision model can take longer than the default timeout: wait for
+			// it once rather than abort and resend (a resend replays at best,
+			// RCX-163 — the server ledgers this action as mutating).
+			...(self.vision===true ? { timeout: VISION_PROPOSALS_TIMEOUT_MS, retries: 1 } : {}),
 			body		: {
 				dd_api			: 'dd_identify_api',
 				action			: 'get_proposals',

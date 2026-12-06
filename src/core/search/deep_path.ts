@@ -93,6 +93,10 @@ async function planNode(
 	ctx: PlanContext,
 ): Promise<ConformedFilter> {
 	if (node.kind === 'deep') return renderUnit([node], positive, ctx);
+	// A shallow leaf binds the same hop-ACL tokens: its '!!' aggregate is
+	// restricted by the leaf section's record predicate (conform.ts
+	// duplicateAggregateOpts); the renderer binds only the tokens present.
+	if (node.kind === 'leaf') return { ...node, tokens: ctx.aclTokens };
 	if (node.kind !== 'group') return node;
 	node.items = await planGroupItems(node, positive && !NEGATING_OPS.has(node.op), ctx);
 	return node;

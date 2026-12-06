@@ -4,7 +4,8 @@
  * forward data: every operator is a correlated (NOT) EXISTS over the CHILD
  * rows' `relation` column keyed by the paired component_relation_parent tipo
  * (_Q1_), with the specific-child variants adding the _Q2_ locator match.
- * SQL shapes are PHP-verbatim (whitespace-normalized):
+ * SQL shapes are PHP's (whitespace-normalized) plus the parent-tipo key
+ * (childScan, RCX-130):
  *   !* :315-326 · * :352-363 · != :410-434 · !== :473-486 · default :522-535.
  *
  * PHP resolves the paired parent via get_ar_related_parent_tipo with a
@@ -22,9 +23,16 @@ import { DedaloError } from '../../errors/dedalo_error.ts';
 import { getRelatedParentTipo } from '../../relations/children.ts';
 import { type BuilderContext, type BuilderResult, type Classified, fragment } from './types.ts';
 
-/** The lateral-unnest core shared by every operator (PHP :315-326). */
+/**
+ * The lateral-unnest core shared by every operator (PHP :315-326), keyed on
+ * the parent's FULL identity (RCX-130): a child's parent locator matches the
+ * row by section_tipo AND section_id. PHP keyed it on section_id alone, so in
+ * a table holding several sections that share one parent tipo (every
+ * hierarchy over hierarchy20 in matrix_hierarchy) fr1/5 "had children"
+ * because es1/5 did — and the wrong found set fed bulk operations.
+ */
 function childScan(table: string, alias: string): string {
-	return `SELECT 1 FROM "${table}" AS sub CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(sub.relation->_Q1_) = 'array' THEN sub.relation->_Q1_ ELSE jsonb_build_array(sub.relation->_Q1_) END) AS elem WHERE sub.relation ? _Q1_ AND elem->>'section_id' = ${alias}.section_id::text`;
+	return `SELECT 1 FROM "${table}" AS sub CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(sub.relation->_Q1_) = 'array' THEN sub.relation->_Q1_ ELSE jsonb_build_array(sub.relation->_Q1_) END) AS elem WHERE sub.relation ? _Q1_ AND elem->>'section_id' = ${alias}.section_id::text AND elem->>'section_tipo' = ${alias}.section_tipo`;
 }
 
 /** The specific-child predicates appended by the _Q2_ variants (PHP :432-433).
@@ -121,7 +129,7 @@ export async function buildRelationChildrenFragment(
 	if (targetParentTipo === null) return false; // PHP :214-222 — clause dropped
 
 	const { op } = classifyRelationChildren(rawQ, qOperator);
-	const scan = childScan(context.table, context.alias);
+	const scan = childScan(context.fromTable ?? context.table, context.alias);
 	const tokens: Record<string, unknown> = { _Q1_: targetParentTipo };
 	if (op === 'empty') return fragment(`NOT EXISTS (${scan})`, tokens);
 	if (op === 'notEmpty') return fragment(`EXISTS (${scan})`, tokens);

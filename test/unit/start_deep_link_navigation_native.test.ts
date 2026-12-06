@@ -29,7 +29,10 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { type ApiRequestContext, dispatchRqo } from '../../src/core/api/dispatch.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { isFoundSetSqoOf, isSingleRecordPin } from '../../src/core/concepts/sqo.ts';
+import { runWithQueryTap } from '../../src/core/db/query_tap.ts';
+import { findRecordPosition } from '../../src/core/search/record_position.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import type { Principal } from '../../src/core/security/permissions.ts';
 import { createSession, getSession, setSessionSqo } from '../../src/core/security/session_store.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
@@ -192,6 +195,32 @@ describe.if(DB_READY)('start: a section record deep link reopens inside its navi
 		expect(sqo.limit).toBe(1);
 		expect(sqo.filter_by_locators).toEqual(pinsOf(recordIds));
 		expect(await readIds(sqo, context)).toEqual([middle]);
+	});
+
+	test('the stored-offset probe runs under the position budget too (RCX-284): no pooled, unbudgeted statement', async () => {
+		const [, middle] = recordIds as [number, number, number];
+		const root: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
+		const position = (offset: number) =>
+			runWithQueryTap('record position budget', () =>
+				findRecordPosition(
+					{
+						section_tipo: [SECTION],
+						filter_by_locators: pinsOf(recordIds),
+						limit: 1,
+						offset,
+					} as never,
+					SECTION,
+					middle,
+					root,
+				),
+			);
+		for (const offset of [1, 0]) {
+			// 1: the probe hits; 0: the probe misses and the scan numbers the set.
+			const { result, report } = await position(offset);
+			expect(result).toBe(1);
+			expect(report.count).toBeGreaterThan(0);
+			expect(report.byLane.pooled).toBe(0);
+		}
 	});
 
 	test('stored found set under a DESC order, stale offset → the numbered scan finds it', async () => {

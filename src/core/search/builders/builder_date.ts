@@ -168,9 +168,32 @@ function finalSearchRangeSeconds(date: NormalizedDate): number {
 function toInt(value: unknown): number | null {
 	if (typeof value === 'number') return Number.isFinite(value) ? Math.trunc(value) : null;
 	if (typeof value === 'string' && /^-?[0-9]+$/.test(value.trim())) {
-		return Number.parseInt(value, 10);
+		// A 400-digit string parses to Infinity (RCX-280): not an integer at all.
+		const parsed = Number.parseInt(value, 10);
+		return Number.isSafeInteger(parsed) ? parsed : null;
 	}
 	return null;
+}
+
+/**
+ * The reach of a searched year — the plain-text spelling's own (10 digits,
+ * parsePlainTextDate), signed. The year is INLINED into a jsonpath literal
+ * (jsonpathFragment), so it must stay a plain finite number: past this it is
+ * refused (search.invalid_sqo), never rendered as `Infinity` (RCX-280).
+ */
+const MAX_SEARCH_YEAR = 9_999_999_999;
+
+/** An object-q year: absent → null; outside ±MAX_SEARCH_YEAR or not an integer → refused. */
+function searchYear(value: unknown): number | null {
+	if (value === undefined || value === null || value === '') return null;
+	const year = toInt(value);
+	if (year === null || Math.abs(year) > MAX_SEARCH_YEAR) {
+		throw new DedaloError('search.invalid_sqo', {
+			message: `date search: year ${JSON.stringify(value)?.slice(0, 40)} is not an integer within ±${MAX_SEARCH_YEAR}`,
+			publicMessage: `A date search year must be an integer within ±${MAX_SEARCH_YEAR}`,
+		});
+	}
+	return year;
 }
 
 /** Accept an integer only inside `[min, max]`; anything else is ABSENT (null). */
@@ -230,7 +253,7 @@ function parseObjectDate(q: Record<string, unknown>, field: string): NormalizedD
 	const day = month === null ? null : bounded(container.day, 1, 31);
 	const date: NormalizedDate = {
 		op: typeof container.op === 'string' ? container.op.trim() : '',
-		year: toInt(container.year),
+		year: searchYear(container.year),
 		month,
 		day,
 		hour: bounded(container.hour, 0, 23),
@@ -280,11 +303,42 @@ function pad2(value: number): string {
 	return String(value).padStart(2, '0');
 }
 
-/** Add one day to a Y/M/D date; UTC arithmetic handles month/year/leap rollover. */
+/**
+ * Add one day to a Y/M/D date; UTC arithmetic handles month/year/leap rollover.
+ * setUTCFullYear, never Date.UTC: Date.UTC maps years 0-99 to 1900-1999
+ * (RCX-283 — '25-3-1' searched 1925).
+ */
 function nextDay(year: number, month: number, day: number): string {
-	const date = new Date(Date.UTC(year, month - 1, day));
+	const date = new Date(0);
+	date.setUTCFullYear(year, month - 1, day);
 	date.setUTCDate(date.getUTCDate() + 1);
-	return `${date.getUTCFullYear()}-${pad2(date.getUTCMonth() + 1)}-${pad2(date.getUTCDate())}`;
+	return `${pad4(date.getUTCFullYear())}-${pad2(date.getUTCMonth() + 1)}-${pad2(date.getUTCDate())}`;
+}
+
+/**
+ * A `::date` literal's year, zero-padded to 4 digits: Postgres reads a
+ * 1-2 digit year as 19xx/20xx ('25-03-01' → 2025).
+ */
+function pad4(year: number): string {
+	return String(year).padStart(4, '0');
+}
+
+/**
+ * The years a `timestamp`-column bound may name (RCX-283): Postgres' date
+ * domain ends at 5874897 AD (the period's upper bound is year + 1), and a
+ * Time Machine / Activity row is never stamped before year 1 — a year outside
+ * is refused (search.invalid_sqo), never rendered into a literal that 22008s /
+ * 22007s the whole list.
+ */
+const TIMESTAMP_MIN_YEAR = 1;
+const TIMESTAMP_MAX_YEAR = 5_874_896;
+
+function assertTimestampYear(year: number): void {
+	if (year >= TIMESTAMP_MIN_YEAR && year <= TIMESTAMP_MAX_YEAR) return;
+	throw new DedaloError('search.invalid_sqo', {
+		message: `date search: year ${year} is outside the timestamp domain ${TIMESTAMP_MIN_YEAR}..${TIMESTAMP_MAX_YEAR}`,
+		publicMessage: `A Time Machine / Activity date year must be within ${TIMESTAMP_MIN_YEAR}..${TIMESTAMP_MAX_YEAR}`,
+	});
 }
 
 /**
@@ -301,20 +355,23 @@ function periodBounds(
 	month: number | null,
 	day: number | null,
 ): { lower: string; upper: string } {
+	assertTimestampYear(year);
+	const y = pad4(year);
+	const next = pad4(year + 1);
 	if (month === null) {
 		// Year only: [YYYY-01-01, (YYYY+1)-01-01)
-		return { lower: `${year}-01-01`, upper: `${year + 1}-01-01` };
+		return { lower: `${y}-01-01`, upper: `${next}-01-01` };
 	}
 	if (day === null) {
 		// Year+month: [YYYY-MM-01, next-month-01)
 		return {
-			lower: `${year}-${pad2(month)}-01`,
-			upper: month === 12 ? `${year + 1}-01-01` : `${year}-${pad2(month + 1)}-01`,
+			lower: `${y}-${pad2(month)}-01`,
+			upper: month === 12 ? `${next}-01-01` : `${y}-${pad2(month + 1)}-01`,
 		};
 	}
 	// Full date: [YYYY-MM-DD, +1 day)
 	return {
-		lower: `${year}-${pad2(month)}-${pad2(day)}`,
+		lower: `${y}-${pad2(month)}-${pad2(day)}`,
 		upper: nextDay(year, month, day),
 	};
 }

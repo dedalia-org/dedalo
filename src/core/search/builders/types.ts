@@ -69,7 +69,20 @@ export interface BuilderContext {
 	 * from a "different from X" search.
 	 */
 	columnExpr?: string;
+	/**
+	 * The table a SHALLOW leaf's own sub-select reads (the '!!' aggregate, the
+	 * children scan): conform sets {@link BRANCH_TABLE_TOKEN}, which the
+	 * assembler binds per UNION branch (RCX-278). Absent → `table`.
+	 */
+	fromTable?: string;
 }
+
+/**
+ * The placeholder a shallow leaf names its own table by (BuilderContext
+ * fromTable): sql_assembler bindBranchTable replaces it with each UNION
+ * branch's table. Never a real identifier, so an unbound one fails loudly.
+ */
+export const BRANCH_TABLE_TOKEN = '__dd_branch_table__';
 
 /** A resolved SQL fragment: sentence with _Q1_-style tokens + their values. */
 export interface Fragment {
@@ -296,9 +309,10 @@ export function isLiteralQ(q: string): boolean {
  *                             after '!=', wildcards kept, anchors as '!=' reads
  *                             them) — no re-parse through the q grammar.
  * - `aggTable`/`aggAcl`     — '!!': the duplicate aggregate reads this table
- *                             restricted by this record predicate (a deep hop's
- *                             SEC-02 ACL), so a hidden record never makes a
- *                             visible one a "duplicate".
+ *                             restricted by this record predicate (the leaf
+ *                             section's record ACL, shallow or deep hop), so a
+ *                             hidden record never makes a visible one a
+ *                             "duplicate".
  */
 export interface BuilderOpts {
 	mode?: 'nonEmpty' | 'containsRaw' | 'hasEntries' | 'differentTwin';
@@ -341,9 +355,18 @@ export function effectiveOf(rawQ: unknown, qOperator: string | null): string {
 }
 
 /**
- * The deep '!!' ACL restriction of the duplicate aggregate (BuilderOpts
- * aggAcl): '' on a shallow leaf, so the shallow sentence is byte-identical.
+ * The '!!' ACL restriction of the duplicate aggregate (BuilderOpts aggAcl),
+ * shallow and deep alike (conform.ts duplicateAggregateOpts): '' only when the
+ * caller's record predicate is empty (internal search, global admin).
  */
 export function aggAclClause(opts: BuilderOpts | undefined): string {
 	return opts?.aggAcl ? ` AND (${opts.aggAcl('m2')})` : '';
+}
+
+/**
+ * The '!!' duplicate aggregate's FROM table: the deep hop's (`aggTable`), else
+ * the shallow leaf's own branch table (`fromTable`, RCX-278), else the table.
+ */
+export function aggregateTableOf(context: BuilderContext, opts: BuilderOpts | undefined): string {
+	return opts?.aggTable ?? context.fromTable ?? context.table;
 }

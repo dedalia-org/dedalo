@@ -19,7 +19,8 @@
  * alone, the pre-2026-11-09 behaviour), never to a slow or failed page:
  *  - a record that is not a real, readable record (non-integer id, id < 1,
  *    deleted, out of scope) is refused by a one-row pin probe BEFORE any scan;
- *  - the numbering scan runs under DEEP_LINK_POSITION_BUDGET_MS.
+ *  - the stored-offset probe AND the numbering scan share ONE
+ *    DEEP_LINK_POSITION_BUDGET_MS deadline (RCX-284).
  */
 
 import { compareLocators } from '../concepts/locator.ts';
@@ -117,19 +118,61 @@ export async function findRecordPosition(
 	sectionId: number,
 	principal: Principal,
 ): Promise<number | null> {
+	// ONE deadline for the stored-offset probe AND the numbering scan (RCX-284):
+	// the probe over a session SQO (a jsonb sort, a '!!' filter, a deep offset
+	// into Activity) used to run unbudgeted — up to the 60 s pool ceiling.
+	const deadline = Date.now() + DEEP_LINK_POSITION_BUDGET_MS;
+	const label = `${sectionTipo}/${sectionId}`;
 	const storedOffset = storedOffsetOf(sqo);
-	if (
-		storedOffset !== null &&
-		(await recordAtOffsetIs(sqo, storedOffset, sectionTipo, sectionId, principal))
-	) {
-		return storedOffset;
+	if (storedOffset !== null) {
+		const hit = await withinPositionBudget(deadline, `offset probe of ${label}`, () =>
+			recordAtOffsetIs(sqo, storedOffset, sectionTipo, sectionId, principal),
+		);
+		if (hit === OUT_OF_BUDGET) return null;
+		if (hit) return storedOffset;
 	}
-	return numberedPosition(sqo, sectionTipo, sectionId, principal);
+	const position = await withinPositionBudget(deadline, `position scan of ${label}`, () =>
+		numberedPosition(sqo, sectionTipo, sectionId, principal),
+	);
+	return position === OUT_OF_BUDGET ? null : position;
+}
+
+/** What {@link withinPositionBudget} answers when the shared deadline ran out. */
+const OUT_OF_BUDGET: unique symbol = Symbol('record_position.out_of_budget');
+
+/**
+ * Run `work` under what is LEFT of the position deadline. Past it — before or
+ * during the statement — the answer is "no position", reported.
+ *
+ * Swallowed (CONVENTIONS.md): best-effort by design — the position only seeds
+ * the paginator; REPORTED; degraded behaviour defined — no position, the
+ * record opens pinned alone. Any other failure propagates.
+ */
+async function withinPositionBudget<T>(
+	deadline: number,
+	what: string,
+	work: () => Promise<T>,
+): Promise<T | typeof OUT_OF_BUDGET> {
+	const remainingMs = Math.ceil(deadline - Date.now());
+	try {
+		if (remainingMs >= 1) return await withStatementBudget(remainingMs, work);
+	} catch (error) {
+		if (!isDedaloError(error) || error.code !== 'db.statement_timeout') throw error;
+		console.warn(
+			`[record_position] ${what} ran past ${DEEP_LINK_POSITION_BUDGET_MS}ms — the deep link opens the record alone`,
+			error,
+		);
+		return OUT_OF_BUDGET;
+	}
+	console.warn(
+		`[record_position] ${what} skipped: the ${DEEP_LINK_POSITION_BUDGET_MS}ms budget is spent — the deep link opens the record alone`,
+	);
+	return OUT_OF_BUDGET;
 }
 
 /**
- * ONE statement: number the ordered found set and pick the record's row,
- * under DEEP_LINK_POSITION_BUDGET_MS. Past the budget: null (reported).
+ * ONE statement: number the ordered found set and pick the record's row.
+ * Runs inside {@link withinPositionBudget} (the caller's shared deadline).
  */
 async function numberedPosition(
 	sqo: Sqo,
@@ -150,22 +193,8 @@ async function numberedPosition(
 			LIMIT 1`,
 		[sectionTipo, sectionId],
 	);
-	try {
-		const [row] = await withStatementBudget(DEEP_LINK_POSITION_BUDGET_MS, () =>
-			runSearch<{ position: number | string }>(numbered),
-		);
-		return row === undefined ? null : Number(row.position);
-	} catch (error) {
-		// Swallowed (CONVENTIONS.md): best-effort by design — the position only
-		// seeds the paginator; REPORTED; degraded behaviour defined — no position,
-		// the record opens pinned alone. Any other failure propagates.
-		if (!isDedaloError(error) || error.code !== 'db.statement_timeout') throw error;
-		console.warn(
-			`[record_position] position scan of ${sectionTipo}/${sectionId} ran past ${DEEP_LINK_POSITION_BUDGET_MS}ms — the deep link opens the record alone`,
-			error,
-		);
-		return null;
-	}
+	const [row] = await runSearch<{ position: number | string }>(numbered);
+	return row === undefined ? null : Number(row.position);
 }
 
 /**

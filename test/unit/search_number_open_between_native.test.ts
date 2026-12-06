@@ -115,9 +115,18 @@ describe('an open-ended number between keeps the bound that was typed (T1-35 nbr
 			new URL('../fixtures/builder_shallow_snapshot.json', import.meta.url),
 		).json()) as Record<string, { result: unknown }>;
 		const snapshotCtx: BuilderContext = { ...ctx, tipo: asSqlTipo('test52', 'test context') };
-		expect(buildNumberFragment('1...9', null, snapshotCtx)).toEqual(
-			snapshot['number|null|1...9']?.result as never,
-		);
+		// RCX-282 (WC-2026-12-06-search-row-identity-keys): the stored cast is total
+		// and the iteration array-guarded — those two rewrites, nothing else.
+		const totalShape = JSON.stringify(snapshot['number|null|1...9']?.result)
+			.replaceAll(
+				"(elem->>'value')::numeric",
+				"(CASE WHEN jsonb_typeof(elem->'value') = 'number' THEN (elem->>'value')::numeric END)",
+			)
+			.replaceAll(
+				"jsonb_array_elements(te3.number->'test52')",
+				"jsonb_array_elements(CASE WHEN jsonb_typeof(te3.number->'test52') = 'array' THEN te3.number->'test52' ELSE '[]'::jsonb END)",
+			);
+		expect(JSON.stringify(buildNumberFragment('1...9', null, snapshotCtx))).toBe(totalShape);
 		expect(await matching('1...9')).toEqual(['k3', 'k4', 'k5', 'k6', 'k8']);
 	});
 

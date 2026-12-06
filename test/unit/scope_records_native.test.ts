@@ -45,7 +45,12 @@ import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { deleteMatrixRecord } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { ok } from '../../src/core/errors/index.ts';
+import { applyDataframeDeletePolicy } from '../../src/core/relations/dataframe.ts';
 import { getCalculatedReferencesPage } from '../../src/core/relations/related.ts';
+import {
+	buildStructureContext,
+	structureContextCacheSize,
+} from '../../src/core/resolve/structure_context.ts';
 import {
 	clearPermissionsCache,
 	clearPrincipalCache,
@@ -53,6 +58,7 @@ import {
 	type Principal,
 	resolvePrincipal,
 } from '../../src/core/security/permissions.ts';
+import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
 import { scopeRecords } from '../../src/core/security/record_scope.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import {
@@ -68,6 +74,7 @@ import {
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
+import { buildSearchSql } from '../helpers/search_sql.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 
 registerSessionCleanup();
@@ -79,6 +86,16 @@ const EDITABLE = 'zzsrd4';
 const DENIED_SECTION = 'zzsrd5';
 const RELATED = 'zzsrd6';
 const UNREADABLE = 'zzsrd7';
+const JSON_COMPONENT = 'zzsrd8';
+const CHILDREN = 'zzsrd9';
+const PARENT = 'zzsrd10';
+const INDEX = 'zzsrd11';
+/** Record 4 is a child of DENIED_SECTION/1 (same id as SECTION/1, another tipo) and indexes SECTION/3. */
+const CHILD_OF_OTHER_ID = 4;
+/** Record 5 is a genuine child of SECTION/3. */
+const CHILD_OF_HOST_ID = 5;
+/** The value records 1 (in scope) and 2 (out of scope) share — the '!!' probe. */
+const SHARED_VALUE = 'ZZSRD_SHARED_DUPLICATE';
 const AREA = 'test1';
 const IN_SCOPE_ID = 1;
 const OUT_OF_SCOPE_ID = 2;
@@ -111,12 +128,28 @@ const scopedRecord = (sectionId: number, projectId: number, relatedTo?: number) 
 	section_tipo: SECTION,
 	section_id: sectionId,
 	columns: {
-		string: { [TEXT]: [{ id: 1, lang: 'lg-nolan', value: `ZZSRD_VALUE_${sectionId}` }] },
+		string: {
+			[TEXT]: [{ id: 1, lang: 'lg-nolan', value: `ZZSRD_VALUE_${sectionId}` }],
+			// Records 1 and 2 share it: a duplicate ONLY across the project line.
+			...(sectionId === HOST_ID
+				? {}
+				: { [EDITABLE]: [{ id: 1, lang: 'lg-nolan', value: SHARED_VALUE }] }),
+		},
+		...(sectionId === HOST_ID
+			? {}
+			: { misc: { [JSON_COMPONENT]: [{ id: 1, lang: 'lg-nolan', value: { k: SHARED_VALUE } }] } }),
 		relation: {
 			[FILTER]: [filterLocator(projectId)],
 			...(relatedTo === undefined ? {} : { [RELATED]: [relatedLocator(relatedTo)] }),
 		},
 	},
+});
+
+/** A project-gated record carrying only the given relation pointers (no shared '!!' value). */
+const pointerRecord = (sectionId: number, pointers: Record<string, unknown[]>) => ({
+	section_tipo: SECTION,
+	section_id: sectionId,
+	columns: { relation: { [FILTER]: [filterLocator(IN_PROJECT_ID)], ...pointers } },
 });
 
 const SITUATION = situation({
@@ -144,11 +177,32 @@ const SITUATION = situation({
 			properties: { config_relation: { relation_type_rel: 'dd467' } },
 		},
 		{ tipo: UNREADABLE, parent: SECTION, model: 'component_input_text', order_number: 5 },
+		{ tipo: JSON_COMPONENT, parent: SECTION, model: 'component_json', order_number: 6 },
+		{
+			tipo: CHILDREN,
+			parent: SECTION,
+			model: 'component_relation_children',
+			order_number: 7,
+			relations: [{ tipo: PARENT }],
+		},
+		{ tipo: PARENT, parent: SECTION, model: 'component_relation_parent', order_number: 8 },
+		{ tipo: INDEX, parent: SECTION, model: 'component_relation_index', order_number: 9 },
 	],
 	records: [
 		scopedRecord(IN_SCOPE_ID, IN_PROJECT_ID, HOST_ID),
 		scopedRecord(OUT_OF_SCOPE_ID, OUT_PROJECT_ID, HOST_ID),
 		scopedRecord(HOST_ID, IN_PROJECT_ID),
+		// RCX-130/281 probes: row identity is (section_tipo, section_id).
+		pointerRecord(CHILD_OF_OTHER_ID, {
+			[PARENT]: [{ ...relatedLocator(1), section_tipo: DENIED_SECTION, from_component_tipo: PARENT }],
+			zzsrd_index_probe: [
+				{ ...relatedLocator(HOST_ID), type: 'dd96', from_component_tipo: 'zzsrd_index_probe' },
+			],
+		}),
+		pointerRecord(CHILD_OF_HOST_ID, {
+			[PARENT]: [{ ...relatedLocator(HOST_ID), from_component_tipo: PARENT }],
+		}),
+		{ section_tipo: DENIED_SECTION, section_id: HOST_ID, columns: {} },
 	],
 });
 
@@ -252,10 +306,13 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 			misc: {
 				dd774: [
 					{ id: 1, tipo: AREA, section_tipo: AREA, value: 1 },
-					{ id: 2, tipo: SECTION, section_tipo: SECTION, value: 1 },
+					// Section WRITE (2): the frame-target leg (RCX-127) needs the grant to
+					// pass so the RECORD scope is what refuses; component levels still decide reads.
+					{ id: 2, tipo: SECTION, section_tipo: SECTION, value: 2 },
 					{ id: 3, tipo: TEXT, section_tipo: SECTION, value: 1 },
 					{ id: 4, tipo: EDITABLE, section_tipo: SECTION, value: 2 },
 					{ id: 5, tipo: RELATED, section_tipo: SECTION, value: 1 },
+					{ id: 6, tipo: JSON_COMPONENT, section_tipo: SECTION, value: 1 },
 				],
 			},
 		});
@@ -541,6 +598,276 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 			expect(rootLabels.some((label) => label?.includes(`ZZSRD_VALUE_${OUT_OF_SCOPE_ID}`))).toBe(
 				true,
 			);
+		});
+	});
+
+	describe('B. writes reaching other records: dataframe delete_target (RCX-127)', () => {
+		test('an out-of-project frame target refuses the whole unlink; a dangling one is no refusal', async () => {
+			const refused = await applyDataframeDeletePolicy(
+				'delete_target',
+				[
+					{ section_tipo: SECTION, section_id: MISSING_ID },
+					{ section_tipo: SECTION, section_id: OUT_OF_SCOPE_ID },
+				],
+				USER_ID,
+			).then(
+				() => 'applied',
+				(error: { code?: string }) => error.code,
+			);
+			expect(refused).toBe('perm.denied');
+			// The refused target kept its data.
+			const rows = (await sql.unsafe(
+				`SELECT string FROM matrix_test WHERE section_tipo = $1 AND section_id = $2`,
+				[SECTION, OUT_OF_SCOPE_ID],
+			)) as { string: Record<string, unknown> | null }[];
+			expect(JSON.stringify(rows[0]?.string)).toContain(`ZZSRD_VALUE_${OUT_OF_SCOPE_ID}`);
+			// A dangling target (no row) names nothing to wipe: never a refusal.
+			await applyDataframeDeletePolicy(
+				'delete_target',
+				[{ section_tipo: SECTION, section_id: MISSING_ID }],
+				USER_ID,
+			);
+		});
+	});
+
+	describe('B. caches a caller keys (RCX-162)', () => {
+		test('a structure-context core under an invented section tipo is served, never memoized', async () => {
+			const build = (sectionTipo: string, mode: string) =>
+				buildStructureContext({
+					configFrom: { source: 'own', reason: 'unit-test' },
+					tipo: TEXT,
+					sectionTipo,
+					mode,
+					lang: 'lg-eng',
+					permissions: 1,
+					principal: ROOT,
+				} as never);
+			await build(SECTION, 'edit');
+			const before = structureContextCacheSize();
+			for (let index = 0; index < 25; index++) {
+				await build(`zzsrdnosuch${index}`, `zzmode${index}`);
+			}
+			expect(structureContextCacheSize()).toBe(before);
+		});
+	});
+
+	describe("C. search: the '!!' duplicate aggregate is the caller's records (RCX-128/131)", () => {
+		const duplicateSqo = (componentTipo: string) =>
+			sanitizeClientSqo({
+				section_tipo: [SECTION],
+				limit: 50,
+				offset: 0,
+				filter: {
+					$and: [{ q: '!!', path: [{ section_tipo: SECTION, component_tipo: componentTipo }] }],
+				},
+			} as never);
+		const idsFound = async (componentTipo: string, principal: Principal) => {
+			const built = await buildSearchSql(duplicateSqo(componentTipo), { principal });
+			const rows = (await sql.unsafe(built.sql, built.params as never)) as {
+				section_id: number | string;
+			}[];
+			return rows.map((row) => Number(row.section_id)).sort((a, b) => a - b);
+		};
+
+		for (const [family, componentTipo] of [
+			['string', EDITABLE],
+			['json', JSON_COMPONENT],
+		] as const) {
+			test(`${family}, shallow: a hidden twin never makes a visible record a duplicate; root sees the pair`, async () => {
+				expect(await idsFound(componentTipo, persona)).toEqual([]);
+				expect(await idsFound(componentTipo, ROOT)).toEqual([IN_SCOPE_ID, OUT_OF_SCOPE_ID]);
+			});
+		}
+
+		const rowsFound = async (sectionTipos: string[], componentTipo: string, qOperator: string) => {
+			const built = await buildSearchSql(
+				sanitizeClientSqo({
+					section_tipo: sectionTipos,
+					limit: 50,
+					offset: 0,
+					filter: {
+						$and: [
+							{
+								q: null,
+								q_operator: qOperator,
+								path: [{ section_tipo: SECTION, component_tipo: componentTipo }],
+							},
+						],
+					},
+				} as never),
+				{ principal: ROOT },
+			);
+			const rows = (await sql.unsafe(built.sql, built.params as never)) as {
+				section_tipo: string;
+				section_id: number | string;
+			}[];
+			return rows.map((row) => `${row.section_tipo}/${Number(row.section_id)}`).sort();
+		};
+
+		test("children '*' keys the parent's FULL identity: a same-id parent of another tipo is no match (RCX-130)", async () => {
+			expect(await rowsFound([SECTION], CHILDREN, '*')).toEqual([`${SECTION}/${HOST_ID}`]);
+			expect(await rowsFound([SECTION], CHILDREN, '!*')).toContain(`${SECTION}/1`);
+		});
+
+		test("relation_index '*' keys the row's FULL identity across a multi-section search (RCX-281)", async () => {
+			expect(await rowsFound([SECTION, DENIED_SECTION], INDEX, '*')).toEqual([
+				`${SECTION}/${HOST_ID}`,
+			]);
+			expect(await rowsFound([SECTION, DENIED_SECTION], INDEX, '!*')).toContain(
+				`${DENIED_SECTION}/${HOST_ID}`,
+			);
+		});
+
+		test("a later UNION branch's shallow leaves read ITS table: '!!' and children over [Users, scratch] (RCX-278)", async () => {
+			const branchRows = async (componentTipo: string, q: string | null, qOperator: string | null) => {
+				const built = await buildSearchSql(
+					sanitizeClientSqo({
+						section_tipo: ['dd128', SECTION],
+						limit: 50,
+						offset: 0,
+						filter: {
+							$and: [
+								{
+									q,
+									...(qOperator === null ? {} : { q_operator: qOperator }),
+									path: [{ section_tipo: SECTION, component_tipo: componentTipo }],
+								},
+							],
+						},
+					} as never),
+					{ principal: ROOT },
+				);
+				expect(built.sql).toContain('UNION ALL');
+				expect(built.sql).not.toContain('__dd_branch_table__');
+				const rows = (await sql.unsafe(built.sql, built.params as never)) as {
+					section_tipo: string;
+					section_id: number | string;
+				}[];
+				return rows.map((row) => `${row.section_tipo}/${Number(row.section_id)}`).sort();
+			};
+			expect(await branchRows(EDITABLE, '!!', null)).toEqual([
+				`${SECTION}/${IN_SCOPE_ID}`,
+				`${SECTION}/${OUT_OF_SCOPE_ID}`,
+			]);
+			expect(await branchRows(CHILDREN, null, '*')).toEqual([`${SECTION}/${HOST_ID}`]);
+		});
+
+		test('a deep path past the 63-byte identifier limit still runs: negated filter and order (RCX-285)', async () => {
+			const hops = Array.from({ length: 6 }, () => ({
+				section_tipo: SECTION,
+				component_tipo: RELATED,
+			}));
+			const deepPath = [...hops, { section_tipo: SECTION, component_tipo: TEXT }];
+			const run = async (extra: Record<string, unknown>) => {
+				const built = await buildSearchSql(
+					sanitizeClientSqo({ section_tipo: [SECTION], limit: 50, offset: 0, ...extra } as never),
+					{ principal: ROOT },
+				);
+				return (await sql.unsafe(built.sql, built.params as never)) as unknown[];
+			};
+			// Negated → the forward shell (buildJoinChain's LEFT JOIN chain).
+			const negated = await run({
+				filter: { $and: [{ q: '', q_operator: '!*', path: deepPath }] },
+			});
+			expect(negated.length).toBeGreaterThan(0);
+			const ordered = await run({ order: [{ direction: 'ASC', path: deepPath }] });
+			expect(ordered.length).toBeGreaterThan(0);
+		});
+
+		test('the root user record stays hidden wherever Users sits in a multi-section search (RCX-279)', async () => {
+			const listed = async (sectionTipos: string[]) => {
+				const built = await buildSearchSql(
+					sanitizeClientSqo({ section_tipo: sectionTipos, limit: 0, offset: 0 } as never),
+					{ principal: ROOT },
+				);
+				const rows = (await sql.unsafe(built.sql, built.params as never)) as {
+					section_tipo: string;
+					section_id: number | string;
+				}[];
+				return rows.map((row) => `${row.section_tipo}/${Number(row.section_id)}`);
+			};
+			for (const order of [
+				['dd128', SECTION],
+				[SECTION, 'dd128'],
+			]) {
+				const rows = await listed(order);
+				expect(rows).toContain(`dd128/${USER_ID}`);
+				expect(rows).toContain(`${SECTION}/${HOST_ID}`);
+				expect(rows).not.toContain('dd128/-1');
+			}
+		});
+
+		test('int4 law: an out-of-int4 pin or relation-leaf id names no row, never 500s (RCX-277)', async () => {
+			const TOO_BIG = '99999999999';
+			const found = async (extra: Record<string, unknown>) => {
+				const built = await buildSearchSql(
+					sanitizeClientSqo({ section_tipo: [SECTION], limit: 50, offset: 0, ...extra } as never),
+					{ principal: ROOT },
+				);
+				const rows = (await sql.unsafe(built.sql, built.params as never)) as {
+					section_id: number | string;
+				}[];
+				return rows.map((row) => Number(row.section_id)).sort((a, b) => a - b);
+			};
+			expect(
+				await found({
+					filter_by_locators: [
+						{ section_tipo: SECTION, section_id: HOST_ID },
+						{ section_tipo: SECTION, section_id: TOO_BIG },
+					],
+				}),
+			).toEqual([HOST_ID]);
+			// …and never BOUND: Bun binds a JS number untyped today, so the 22003 the
+			// audit measured hides behind the driver — the law is "no bind".
+			const pinned = await buildSearchSql(
+				sanitizeClientSqo({
+					section_tipo: [SECTION],
+					limit: 50,
+					offset: 0,
+					filter_by_locators: [{ section_tipo: SECTION, section_id: TOO_BIG }],
+				} as never),
+				{ principal: ROOT },
+			);
+			expect(pinned.params.map(Number)).not.toContain(Number(TOO_BIG));
+			const pointer = (sectionId: string | number) => ({
+				section_tipo: SECTION,
+				section_id: sectionId,
+				from_component_tipo: RELATED,
+			});
+			expect(
+				await found({
+					filter: {
+						$and: [
+							{
+								q: [pointer(HOST_ID), pointer(TOO_BIG)],
+								format: 'relation',
+								path: [{ section_tipo: SECTION, component_tipo: RELATED }],
+							},
+						],
+					},
+				}),
+			).toEqual([IN_SCOPE_ID, OUT_OF_SCOPE_ID]);
+		});
+
+		test('an order `column` is a structural key only: a jsonb data column is refused (RCX-129)', async () => {
+			const ordered = (column: string) =>
+				buildSearchSql(
+					sanitizeClientSqo({
+						section_tipo: [SECTION],
+						limit: 50,
+						offset: 0,
+						order: [{ direction: 'DESC', path: [{ column }] }],
+					} as never),
+					{ principal: persona },
+				);
+			for (const column of ['string', 'number', 'misc', 'relation', 'data']) {
+				const refused = await ordered(column).then(
+					() => 'built',
+					(error: { code?: string }) => error.code,
+				);
+				expect(`${column}: ${refused}`).toBe(`${column}: search.invalid_sqo`);
+			}
+			expect((await ordered('section_id')).sql).toContain('section_id DESC');
 		});
 	});
 });

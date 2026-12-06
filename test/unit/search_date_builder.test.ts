@@ -254,3 +254,38 @@ describe('yearless date q is DROPPED on every "timestamp"-column consumer', () =
 		expect(buildDateFragment([{ start: { hour: 14 } }], '=', ctx())).toBe(false);
 	});
 });
+
+describe('builder_date — a year that is no finite integer is refused, never inlined (RCX-280)', () => {
+	const jsonpathCtx = () =>
+		ctx({ alias: 'te3', column: 'date', table: 'matrix_test', sectionTipo: 'test3', dateMode: 'date' });
+	test('a 400-digit year → search.invalid_sqo (was `Infinity` in the jsonpath literal → 42601)', () => {
+		for (const year of ['9'.repeat(400), '-' + '9'.repeat(400), 1e15, 'abc']) {
+			expect(() => buildDateFragment([{ start: { year } }], '<', jsonpathCtx())).toThrow(
+				expect.objectContaining({ code: 'search.invalid_sqo' }),
+			);
+		}
+	});
+	test('a large but plain year still renders a finite literal', () => {
+		const result = buildDateFragment([{ start: { year: '9999999999' } }], '<', jsonpathCtx());
+		expect(JSON.stringify(result)).not.toContain('Infinity');
+		expect(JSON.stringify(result)).toContain('@.start.time <');
+	});
+});
+
+describe('builder_date — timestamp bounds: padded, in the date domain, no 19xx shift (RCX-283)', () => {
+	const tm = () => ctx({ alias: 'tm', table: 'matrix_time_machine' });
+	test('a 1-3 digit year is zero-padded; a day bound of year 25 stays year 25', () => {
+		expect(buildDateFragment('25-3-1', '=', tm())).toEqual({
+			kind: 'fragment',
+			sentence: '(tm."timestamp" >= _Q1_::date AND tm."timestamp" < _Q2_::date)',
+			tokenValues: { _Q1_: '0025-03-01', _Q2_: '0025-03-02' },
+		});
+	});
+	test('a year outside the timestamp domain is refused, never bound', () => {
+		for (const q of ['99999999', [{ start: { year: 6000000 } }], [{ start: { year: -44, month: 3 } }], '0']) {
+			expect(() => buildDateFragment(q, '=', tm())).toThrow(
+				expect.objectContaining({ code: 'search.invalid_sqo' }),
+			);
+		}
+	});
+});

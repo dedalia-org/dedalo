@@ -114,6 +114,29 @@ export function assertValidDataColumn(candidate: unknown, where: string): string
 	return candidate;
 }
 
+/**
+ * The columns an ORDER path step's `column` may name (RCX-129): the STRUCTURAL
+ * keys only. A jsonb data column (`string`, `number`, `misc`…) holds every
+ * component of its kind at once — hidden ones included (C39's password lives
+ * in dd128's `string`) — and Postgres orders jsonb objects by their content, so
+ * sorting by the whole column ranks rows by values the caller may not read (a
+ * comparison oracle the component-path gates refuse). Separate from
+ * VALID_DATA_COLUMNS, which the filter and projection paths still use.
+ */
+export const ORDER_COLUMNS: readonly string[] = ['id', 'section_id', 'section_tipo'];
+
+/** An order `column`, refused (search.invalid_sqo) unless a structural key. */
+export function assertOrderColumn(candidate: unknown): string {
+	if (typeof candidate !== 'string' || !ORDER_COLUMNS.includes(candidate)) {
+		throw new DedaloError('search.invalid_sqo', {
+			message: `search identifier gate: order column must be one of ${ORDER_COLUMNS.join(', ')}: ${JSON.stringify(candidate)}`,
+			publicMessage: `An order column must be one of: ${ORDER_COLUMNS.join(', ')}`,
+			coordinates: { where: 'order column' },
+		});
+	}
+	return candidate;
+}
+
 // --- SqlTipo: the data tipo a builder may interpolate (SURF-1 R4) ---------------
 
 declare const sqlTipoBrand: unique symbol;

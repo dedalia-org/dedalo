@@ -28,6 +28,7 @@ import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { BuilderContext, BuilderOpts, BuilderResult, Classified } from './types.ts';
 import {
 	aggAclClause,
+	aggregateTableOf,
 	anchoredRegexOperand,
 	effectiveOf,
 	extractNormalizedQ,
@@ -182,7 +183,7 @@ export function buildJsonFragment(
     SELECT dv.section_tipo AS section_tipo, array_agg(DISTINCT dv.section_id) AS ids
     FROM (SELECT m2.section_tipo AS section_tipo, m2.section_id AS section_id,
                  f_unaccent(m2_elem->>'value') AS val
-          FROM ${opts?.aggTable ?? context.table} AS m2,
+          FROM ${aggregateTableOf(context, opts)} AS m2,
                jsonb_path_query(m2.${context.column}, '${path}') AS m2_elem
           WHERE m2_elem->>'value' IS NOT NULL${aggAclClause(opts)}) dv
     GROUP BY dv.section_tipo, dv.val

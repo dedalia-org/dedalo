@@ -52,6 +52,7 @@ import { conformReferences } from './builders/builder_references.ts';
 import { buildSectionIdFragment, classifySectionId } from './builders/builder_section_id.ts';
 import { buildStringFragment, classifyString } from './builders/builder_string.ts';
 import type { BuilderContext, BuilderOpts, BuilderResult, LeafPolarity } from './builders/types.ts';
+import { BRANCH_TABLE_TOKEN, effectiveOf } from './builders/types.ts';
 import {
 	compound,
 	extractNormalizedQ,
@@ -60,6 +61,7 @@ import {
 } from './builders/types.ts';
 import { type HopFloor, hopFloorOf, searchComponentReadable } from './component_key.ts';
 import { firstHopSources, hopScopeClause } from './hop_scope.ts';
+import { fitsInt4Id } from './int4_id.ts';
 import {
 	assertValidLang,
 	assertValidTipo,
@@ -122,7 +124,12 @@ export interface JoinFragment {
 export type ConformedFilter =
 	| { kind: 'group'; op: string; items: ConformedFilter[] }
 	/** `fragment` is the leaf's BuilderResult — the SQL it contributes, `false` when it contributes nothing. */
-	| { kind: 'leaf'; fragment: BuilderResult }
+	/**
+	 * `tokens`: the filter chain's hop-ACL named tokens (NamedTokenCollector),
+	 * attached by deep_path.ts planDeepFilters — a SHALLOW '!!' leaf's duplicate
+	 * aggregate carries the leaf section's record predicate in them (RCX-128).
+	 */
+	| { kind: 'leaf'; fragment: BuilderResult; tokens?: Record<string, unknown> }
 	/**
 	 * A filter leaf whose path crosses relation hops (path.length > 1), as
 	 * conform classified it. Never rendered as is: deep_path.ts planDeepFilters
@@ -348,7 +355,7 @@ export async function buildJoinChain(
 		// The two purposes emit DIFFERENT joins over the same path (fanned vs
 		// collapsed), so they must never dedup into each other in the assembler's
 		// alias-keyed join sink — one namespace each.
-		const joinAlias = `${purpose === 'order' ? 'o' : 'j'}_${aliasChain.join('_')}`;
+		const joinAlias = joinAliasOf(purpose, aliasChain);
 		const relationAlias = `rel_${joinAlias}`;
 		// The jsonb locator itself: the lateral's own row in the 'filter' shape, a
 		// single projected column in the collapsed 'order' one.
@@ -1034,13 +1041,34 @@ async function relationLeafConditions(
 	};
 	const conditions: string[] = [];
 	for (const locator of locators) {
-		const componentKey =
-			scope === undefined || keyedSections === undefined
-				? ''
-				: await relationLeafComponentKey(scope, keyedSections, table, locator, sink, hopFloor);
+		const componentKey = await locatorComponentKey(locator, scope, keyedSections, table, sink, hopFloor);
 		conditions.push(locatorCondition(locator, componentKey, sink));
 	}
 	return conditions;
+}
+
+/**
+ * One locator's component key ('' = none applies), or null when the locator
+ * is refused — by the SEC-1 key, or by the int4 law (RCX-277, int4_id.ts): an
+ * id no int4 column can hold names no row, so the locator is FALSE and nothing
+ * is bound (`::int` would 22003 the search).
+ */
+async function locatorComponentKey(
+	locator: RelationLeafLocator,
+	scope: SqlFrontierScope | undefined,
+	keyedSections: readonly string[] | undefined,
+	table: string,
+	sink: RelationLeafSink,
+	hopFloor: HopFloor | undefined,
+): Promise<string | null> {
+	if (!locatorIdsFitInt4(locator)) return null;
+	if (scope === undefined || keyedSections === undefined) return '';
+	return relationLeafComponentKey(scope, keyedSections, table, locator, sink, hopFloor);
+}
+
+/** Every `int` field of a relation-leaf locator fits an int4 id column. */
+function locatorIdsFitInt4(locator: RelationLeafLocator): boolean {
+	return locator.every(([, cast, value]) => cast !== 'int' || fitsInt4Id(Number(value)));
 }
 
 /** One locator's bound tuple (+ its component key), or `(1=0)` when refused. */
@@ -1329,6 +1357,9 @@ async function conformLeafBody(
 		// the leaf is the driving set, gets its own prefiltered twin below.
 		searchStoreCovered:
 			column === 'string' && plan === null ? await searchStoreCovers(leafTable) : false,
+		// A SHALLOW leaf's own sub-selects read the ROW's table — one per UNION
+		// branch, bound by the assembler (RCX-278); a deep leaf reads its hop's.
+		...(plan === null ? { fromTable: BRANCH_TABLE_TOKEN } : {}),
 	};
 
 	// Builder dispatch by descriptor facet (S2-26): relation-column models go
@@ -1384,10 +1415,20 @@ async function conformLeafBody(
 		return FAMILY_BUILDERS[family](q, qOperator, qSplit, builderContext, opts);
 	};
 
+	// '!!' (duplicated), shallow AND deep alike: the aggregate reads the leaf's
+	// table restricted by the caller's record predicate for the leaf's section,
+	// so a record the caller may not see never makes a visible one a
+	// "duplicate" (R = the visible records; RCX-128/131 — the shallow shape once
+	// aggregated over every record of the table, a cross-project value oracle).
+	const posOpts = await duplicateAggregateOpts(scope, builderFamily, leaf, {
+		sectionTipo: lastStep.section_tipo ?? '',
+		table: leafTable,
+		aggTable: context.fromTable ?? leafTable,
+	});
 	if (plan === null) {
 		return {
 			kind: 'leaf',
-			fragment: await run(leaf.q, leaf.q_operator ?? null, leaf.q_split === true),
+			fragment: await run(leaf.q, leaf.q_operator ?? null, leaf.q_split === true, posOpts),
 		};
 	}
 	// The reversed shape makes the leaf the DRIVING set, so the search-store
@@ -1395,24 +1436,63 @@ async function conformLeafBody(
 	const prefilter =
 		builderFamily === 'string' && column === 'string' && (await searchStoreCovers(leafTable));
 	const classify = await classifierFor(model, isRelation, builderFamily);
-	// '!!' (duplicated) over a deep path: the aggregate reads the LAST step
-	// table restricted by that hop's record ACL, so a record the caller may not
-	// see never makes a visible one a "duplicate" (R = the visible records).
-	const aggAcl =
-		scope !== undefined && (builderFamily === 'string' || builderFamily === 'json')
-			? await scope.recordPredicate({
-					sectionTipo: lastStep.section_tipo ?? '',
-					table: leafTable,
-					alias: DUPLICATE_AGGREGATE_ALIAS,
-				})
-			: '';
-	const posOpts: BuilderOpts | undefined =
-		aggAcl === '' ? undefined : { aggTable: leafTable, aggAcl: () => aggAcl };
 	return deepLeaf(leaf, plan, componentTipo, builderFamily, classify, run, prefilter, posOpts);
+}
+
+/**
+ * A join hop's alias: `<j|o>_<depth>_<digest of the path so far>` (RCX-285).
+ * The raw concatenated chain past Postgres' 63-byte identifier limit was
+ * TRUNCATED, so two hops of a deep path collapsed to one name (42712); a
+ * bounded digest keeps what the chain gave — the same path, the same alias
+ * (dedup across clauses) — at a fixed length.
+ */
+function joinAliasOf(purpose: string, aliasChain: readonly string[]): string {
+	const digest = new Bun.CryptoHasher('sha256').update(aliasChain.join('|')).digest('hex');
+	return `${purpose === 'order' ? 'o' : 'j'}_${aliasChain.length}_${digest.slice(0, 16)}`;
 }
 
 /** The duplicate aggregate's own alias (types.ts aggAclClause). */
 const DUPLICATE_AGGREGATE_ALIAS = 'm2';
+
+/**
+ * The '!!' duplicate aggregate's record restriction (BuilderOpts aggAcl): the
+ * caller's record predicate for the leaf's section over the leaf's table,
+ * asked of the frontier scope (sql_assembler buildPathScope → recordPredicate:
+ * projects + user-records ACL). undefined when there is nothing to restrict —
+ * an internal search (no scope), a family without '!!', or a caller the
+ * predicate leaves unscoped (global admin) — so those sentences are
+ * byte-identical to the unrestricted aggregate.
+ */
+async function duplicateAggregateOpts(
+	scope: SqlFrontierScope | undefined,
+	builderFamily: string | undefined,
+	leaf: { q?: unknown; q_operator?: string | null },
+	at: { sectionTipo: string; table: string; aggTable: string },
+): Promise<BuilderOpts | undefined> {
+	if (scope === undefined || !isDuplicateLeaf(builderFamily, leaf)) return undefined;
+	const aggAcl = await scope.recordPredicate({
+		sectionTipo: at.sectionTipo,
+		table: at.table,
+		alias: DUPLICATE_AGGREGATE_ALIAS,
+	});
+	return aggAcl === '' ? undefined : { aggTable: at.aggTable, aggAcl: () => aggAcl };
+}
+
+/** The builder families whose '!!' reads a duplicate aggregate (string, json). */
+const DUPLICATE_FAMILIES: ReadonlySet<string> = new Set(['string', 'json']);
+
+/**
+ * A '!!' leaf of a duplicate-aggregate family. Asked FIRST: the record
+ * predicate binds placeholders, and a value bound for a sentence that never
+ * names it is an untyped parameter.
+ */
+function isDuplicateLeaf(
+	builderFamily: string | undefined,
+	leaf: { q?: unknown; q_operator?: string | null },
+): boolean {
+	if (builderFamily === undefined || !DUPLICATE_FAMILIES.has(builderFamily)) return false;
+	return effectiveOf(leaf.q, leaf.q_operator ?? null).startsWith('!!');
+}
 
 /** A leaf's builder runner (conformLeaf's `run`). */
 type LeafRunner = (

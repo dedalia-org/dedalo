@@ -85,14 +85,16 @@ export async function buildRelationIndexFragment(
 	]);
 	await requireRelationIndex(await getRelationTables());
 
+	// Keyed on the row's FULL identity (RCX-281), never the client-declared
+	// path section: a multi-section search (or a hop admitting several
+	// sections) marked a record "indexed" because a same-id record of the
+	// declared section was. Correlated on (type, target_section_tipo,
+	// target_section_id) — matrix_relation_index_type_idx answers it per row.
 	const referenced =
-		'SELECT ri.target_section_id FROM matrix_relation_index ri ' +
-		'WHERE ri.target_section_tipo = _Qri1_::text AND ri.type = _Qri2_::text ' +
-		'AND ri.target_section_id IS NOT NULL';
-	const tokenValues = { _Qri1_: context.sectionTipo, _Qri2_: INDEX_RELATION_TYPE };
-
-	return fragment(
-		`${context.alias}.section_id ${op === 'indexed' ? 'IN' : 'NOT IN'} (${referenced})`,
-		tokenValues,
-	);
+		'SELECT 1 FROM matrix_relation_index ri ' +
+		`WHERE ri.type = _Qri1_::text AND ri.target_section_tipo = ${context.alias}.section_tipo ` +
+		`AND ri.target_section_id = ${context.alias}.section_id`;
+	return fragment(`${op === 'indexed' ? 'EXISTS' : 'NOT EXISTS'} (${referenced})`, {
+		_Qri1_: INDEX_RELATION_TYPE,
+	});
 }

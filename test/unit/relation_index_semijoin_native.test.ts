@@ -8,7 +8,8 @@
  * fetching EVERY inverse dd96 reference into the process, deduping the ids in
  * JS and inlining them into the statement TEXT — on a museum corpus, the whole
  * indexation table on the wire and a megabyte-class SQL string no plan cache
- * can reuse. It is now ONE uncorrelated subselect over matrix_relation_index.
+ * can reuse. It is now ONE semi-join over matrix_relation_index (an EXISTS keyed
+ * on the row's own identity since RCX-281 — Postgres plans it as a semi-join).
  *
  * WHY THIS IS NOT A WIRE CHANGE. The retired shape's header called the
  * inlined literals a parity requirement ("intval'd LITERALS exactly like PHP")
@@ -136,14 +137,19 @@ afterAll(async () => {
 	expect(await dropSituation(EMPTY_SITUATION)).toBe(0);
 }, 180000);
 
-test('the fragment is an uncorrelated semi-join with BOUND params — no inlined ids', async () => {
+test('the fragment is a semi-join keyed on the row identity with BOUND params — no inlined ids', async () => {
 	const { sql: rendered, params } = render(
 		await buildRelationIndexFragment(null, '*', contextFor(ZZSCALE_SECTION)),
 	);
 	expect(rendered).toContain('matrix_relation_index');
-	expect(rendered).toStartWith(`${ALIAS}.section_id IN (SELECT`);
-	// Values travel as parameters, and the section/type are exactly those two.
-	expect(params).toEqual([ZZSCALE_SECTION, ZZSCALE_INDEX_RELATION_TYPE]);
+	// RCX-281 (WC-2026-12-06-search-row-identity-keys): an EXISTS over the row's
+	// own (section_tipo, section_id) — Postgres plans it as the same semi-join
+	// (and '!*' as an anti-join), never keyed on the declared path section.
+	expect(rendered).toStartWith('EXISTS (SELECT');
+	expect(rendered).toContain(`ri.target_section_tipo = ${ALIAS}.section_tipo`);
+	expect(rendered).toContain(`ri.target_section_id = ${ALIAS}.section_id`);
+	// Values travel as parameters: the relation type only.
+	expect(params).toEqual([ZZSCALE_INDEX_RELATION_TYPE]);
 	// The defect, stated as an assertion: no id list in the statement text.
 	expect(rendered).not.toMatch(/IN \(\s*\d/);
 	expect(rendered.length).toBeLessThan(400);

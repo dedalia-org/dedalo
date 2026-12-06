@@ -163,7 +163,7 @@ describe('search ORDER BY exact `column` convention', () => {
 		expect(obj.sql).toBe(arr.sql);
 	});
 
-	test('an invalid `column` is rejected by the identifier gate', async () => {
+	test('an invalid `column` is rejected by the order-column gate (RCX-129)', async () => {
 		await expect(
 			buildSearchSql(
 				{
@@ -174,6 +174,6 @@ describe('search ORDER BY exact `column` convention', () => {
 				} as never,
 				{},
 			),
-		).rejects.toThrow(/invalid data column/);
+		).rejects.toThrow(/order column must be one of/);
 	});
 });

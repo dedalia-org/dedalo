@@ -106,7 +106,8 @@ function buildRelationFragmentTm(
 
 	// q → the user id (a locator {section_id: N} or its JSON string). Bound
 	// as TEXT: the live user_id column is VARCHAR (PHP binds string params).
-	const locator = typeof rawQ === 'string' ? JSON.parse(rawQ) : rawQ;
+	// Typed request.invalid on a non-locator string (RCX-280), as every relation leaf.
+	const locator = typeof rawQ === 'string' ? decodeRelationQString(rawQ) : rawQ;
 	const first = Array.isArray(locator) ? locator[0] : locator;
 	const userId = Number((first as { section_id?: unknown } | null)?.section_id);
 	if (!Number.isFinite(userId)) return false;
@@ -151,7 +152,8 @@ function buildActivityWhoFragment(
 	operator: string,
 	context: BuilderContext,
 ): BuilderResult {
-	const locator = typeof rawQ === 'string' ? JSON.parse(rawQ) : rawQ;
+	// Typed request.invalid on a non-locator string (RCX-280), as every relation leaf.
+	const locator = typeof rawQ === 'string' ? decodeRelationQString(rawQ) : rawQ;
 	const first = (Array.isArray(locator) ? locator[0] : locator) as {
 		section_id?: unknown;
 		section_tipo?: unknown;

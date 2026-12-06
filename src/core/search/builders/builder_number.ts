@@ -20,11 +20,21 @@ import { isEmptyOpenRange, splitOpenRange } from './open_range.ts';
 import type { BuilderContext, BuilderResult, Classified } from './types.ts';
 import { effectiveOf, fragment } from './types.ts';
 
+/**
+ * A STORED item's value as numeric — TOTAL over stored data (RCX-282): only a
+ * JSON number casts; a PHP-era `"12,5"` / `""` is NULL (no match) instead of
+ * a 22P02 that aborted every number filter on the component for every user.
+ * The same law as the ORDER side (sql_assembler numeric sort select).
+ */
+const STORED_NUMBER = `(CASE WHEN jsonb_typeof(elem->'value') = 'number' THEN (elem->>'value')::numeric END)`;
+
 /** Numeric envelope: entries exist AND at least one satisfies the comparison. */
 function numericEnvelope(context: BuilderContext, comparison: string): string {
+	const items = `${context.alias}.${context.column}->'${context.tipo}'`;
 	return (
 		`(${context.alias}.${context.column} @? '$.${context.tipo}[*]') AND EXISTS (` +
-		`SELECT 1 FROM jsonb_array_elements(${context.alias}.${context.column}->'${context.tipo}') AS elem ` +
+		// A non-array slot (legacy scalar/object) iterates as empty, never a 22023.
+		`SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(${items}) = 'array' THEN ${items} ELSE '[]'::jsonb END) AS elem ` +
 		`WHERE ${comparison})`
 	);
 }
@@ -131,7 +141,7 @@ function buildBetweenFragment(effective: string, context: BuilderContext): Build
 		return fragment(
 			numericEnvelope(
 				context,
-				`(elem->>'value')::numeric >= (_Q1_)::numeric AND (elem->>'value')::numeric <= (_Q2_)::numeric`,
+				`${STORED_NUMBER} >= (_Q1_)::numeric AND ${STORED_NUMBER} <= (_Q2_)::numeric`,
 			),
 			{ _Q1_: low, _Q2_: high },
 		);
@@ -139,7 +149,7 @@ function buildBetweenFragment(effective: string, context: BuilderContext): Build
 	const [comparison, bound] = low !== null ? ['>=', low] : ['<=', high];
 	if (bound === null) return false;
 	return fragment(
-		numericEnvelope(context, `(elem->>'value')::numeric ${comparison} (_Q1_)::numeric`),
+		numericEnvelope(context, `${STORED_NUMBER} ${comparison} (_Q1_)::numeric`),
 		{
 			_Q1_: bound,
 		},
@@ -181,13 +191,13 @@ export function buildNumberFragment(
 			) as string;
 			const value = coerceNumeric(effective.slice(comparisonOperator.length));
 			return fragment(
-				numericEnvelope(context, `(elem->>'value')::numeric ${comparisonOperator} (_Q1_)::numeric`),
+				numericEnvelope(context, `${STORED_NUMBER} ${comparisonOperator} (_Q1_)::numeric`),
 				{ _Q1_: value },
 			);
 		}
 		// Default '=' (strip '+' and commas already handled by coerceNumeric).
 		case 'equal':
-			return fragment(numericEnvelope(context, `(elem->>'value')::numeric = (_Q1_)::numeric`), {
+			return fragment(numericEnvelope(context, `${STORED_NUMBER} = (_Q1_)::numeric`), {
 				_Q1_: coerceNumeric(effective.replace(/^=/, '')),
 			});
 	}

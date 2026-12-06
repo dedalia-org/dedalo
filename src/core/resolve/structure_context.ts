@@ -542,8 +542,39 @@ async function buildCore(
 	// skip memoizing a core built across an ontology write (it may hold the
 	// pre-edit css/properties) or inside a transaction (S1-14): the caller
 	// still gets it
-	memoizeAtGeneration(coreCache, cacheKey, core, generation);
+	await memoizeCore(cacheKey, core, generation, sectionTipo);
 	return core;
+}
+
+/**
+ * The structural-core cache's bound (RCX-162): its key carries the CLIENT's
+ * section_tipo and mode, so an unbounded Map grew the heap per distinct pair a
+ * caller invented. The same count cap as the resolver's node cache, oldest
+ * tenth dropped; and a core for a section tipo that names no ontology node is
+ * served but never memoized.
+ */
+const MAX_CORE_CACHE_ENTRIES = 10000;
+
+async function memoizeCore(
+	cacheKey: string,
+	core: StructureContextCoreInternal,
+	generation: number,
+	sectionTipo: string,
+): Promise<void> {
+	if ((await getNode(sectionTipo)) === null) return;
+	if (coreCache.size >= MAX_CORE_CACHE_ENTRIES) {
+		let dropped = 0;
+		for (const key of coreCache.keys()) {
+			coreCache.delete(key);
+			if (++dropped >= MAX_CORE_CACHE_ENTRIES / 10) break;
+		}
+	}
+	memoizeAtGeneration(coreCache, cacheKey, core, generation);
+}
+
+/** The structural-core cache's size (the RCX-162 bound gate). */
+export function structureContextCacheSize(): number {
+	return coreCache.size;
 }
 
 /**

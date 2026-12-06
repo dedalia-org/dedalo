@@ -10,7 +10,10 @@
  *    (WC-2026-09-29-number-not-equal), asserted by its own leg below. The
  *    string '=' / '!=' plain comparison became case-insensitive (WC-014
  *    amendment 2026-11-11): those cases must equal the snapshot with exactly
- *    that one expression rewritten — nothing else may drift.
+ *    that one expression rewritten — nothing else may drift. The
+ *    relation_children / relation_index leaves key the row's FULL identity
+ *    (RCX-130/281, WC-2026-12-06-search-row-identity-keys): rewritten the same
+ *    named way.
  * 2. Every classifier's twin/has is POSITIVE (classifies 'pos'), renders a
  *    real clause, and every internal mode is reachable only through the
  *    structured opts argument — no q string classifies into one.
@@ -54,6 +57,79 @@ const SNAPSHOT_PATH = new URL('../fixtures/builder_shallow_snapshot.json', impor
 const CASE_SENSITIVE_EQ = "f_unaccent(elem->>'value') = f_unaccent(_Q1_)";
 const CASE_FOLDED_EQ = "lower(f_unaccent(elem->>'value')) = lower(f_unaccent(_Q1_))";
 
+// RCX-130 (WC-2026-12-06-search-row-identity-keys): the children scan keys the
+// parent's FULL identity — one conjunct appended, nothing else may drift.
+const CHILDREN_ID_ONLY = "elem->>'section_id' = te3.section_id::text";
+const CHILDREN_PAIR = `${CHILDREN_ID_ONLY} AND elem->>'section_tipo' = te3.section_tipo`;
+
+// RCX-281 (same entry): the relation_index leaf is a correlated pair lookup —
+// the snapshot's id-only IN over the declared section maps 1:1 onto it.
+function relationIndexPairShape(expected: string): string {
+	const before = JSON.parse(expected) as {
+		result?: { sentence?: string; tokenValues?: Record<string, unknown> };
+	};
+	const sentence = before.result?.sentence;
+	if (sentence === undefined) return expected;
+	const negated = sentence.startsWith('te3.section_id NOT IN');
+	return JSON.stringify({
+		result: {
+			kind: 'fragment',
+			sentence:
+				`${negated ? 'NOT EXISTS' : 'EXISTS'} (SELECT 1 FROM matrix_relation_index ri ` +
+				'WHERE ri.type = _Qri1_::text AND ri.target_section_tipo = te3.section_tipo ' +
+				'AND ri.target_section_id = te3.section_id)',
+			tokenValues: { _Qri1_: before.result?.tokenValues?._Qri2_ },
+		},
+	});
+}
+
+// RCX-280 (WC-2026-12-06-search-row-identity-keys): the TM / Activity relation
+// twins decoded a string q with a raw JSON.parse — a bare SyntaxError (an
+// internal 500). They now refuse it with the typed request.invalid every
+// other relation leaf gives, word for word.
+const RELATION_Q_PUBLIC =
+	'Relation search q must be a locator or locator array; operators (*, !*, !=, !==) go in q_operator';
+function typedRelationRefusal(key: string, expected: string): string {
+	if (!expected.includes('"error":"|JSON Parse error')) return expected;
+	const rawQ = JSON.parse(key.slice(key.lastIndexOf('|') + 1)) as unknown;
+	const message = `relation search: invalid q ${JSON.stringify(rawQ)?.slice(0, 200)} — ${RELATION_Q_PUBLIC}`;
+	return JSON.stringify({ error: `request.invalid|${message}` });
+}
+
+// RCX-282 (same entry): a number leaf compares only STORED JSON numbers, and a
+// non-array slot iterates as empty — the cast and the iteration, nothing else.
+const NUMBER_RAW_CAST = "(elem->>'value')::numeric";
+const NUMBER_TOTAL_CAST =
+	"(CASE WHEN jsonb_typeof(elem->'value') = 'number' THEN (elem->>'value')::numeric END)";
+function totalNumberShape(expected: string): string {
+	return expected
+		.replaceAll(NUMBER_RAW_CAST, NUMBER_TOTAL_CAST)
+		.replace(
+			/jsonb_array_elements\(te3\.number->'(\w+)'\)/g,
+			"jsonb_array_elements(CASE WHEN jsonb_typeof(te3.number->'$1') = 'array' THEN te3.number->'$1' ELSE '[]'::jsonb END)",
+		);
+}
+
+// RCX-283 (same entry): a `::date` bound's year is zero-padded to 4 digits —
+// Postgres read '3-02-01' as 2003.
+function paddedDateBounds(expected: string): string {
+	return expected.replace(/"(\d{1,3})-(\d\d)-(\d\d)"/g, (_all, year: string, month, day) => {
+		return `"${year.padStart(4, '0')}-${month}-${day}"`;
+	});
+}
+
+/** The deliberate rewrites (RCX-130/281/280/282/283), counted so they cannot go vacuous. */
+function rowIdentityRewrite(key: string, expected: string): string {
+	if (key.startsWith('date|') && key.includes('|matrix_time_machine|')) return paddedDateBounds(expected);
+	if (key.startsWith('number|')) return totalNumberShape(expected);
+	if (key.startsWith('relation_children|')) return expected.replaceAll(CHILDREN_ID_ONLY, CHILDREN_PAIR);
+	if (key.startsWith('relation_index|')) return relationIndexPairShape(expected);
+	if (key.startsWith('relation|tm|') || key.startsWith('relation|activity|')) {
+		return typedRelationRefusal(key, expected);
+	}
+	return expected;
+}
+
 /** A string case whose effective q is the single '=' or '!=' (key: string|lang|op|q|flag). */
 function isStringCaseFoldCase(key: string): boolean {
 	if (!key.startsWith('string|')) return false;
@@ -74,6 +150,7 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 		const drift: string[] = [];
 		let exempt = 0;
 		let caseFolded = 0;
+		let rowIdentity = 0;
 		for (const [key, value] of Object.entries(after)) {
 			if (isNumberNotEqualCase(key)) {
 				exempt++;
@@ -85,11 +162,16 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 				if (rewritten !== expected) caseFolded++;
 				expected = rewritten;
 			}
+			const rewritten = rowIdentityRewrite(key, expected);
+			if (rewritten !== expected) rowIdentity++;
+			expected = rewritten;
 			if (JSON.stringify(value) !== expected) drift.push(key);
 		}
 		expect(drift).toEqual([]);
 		// the case-fold rewrite really happened (not a vacuous pass)
 		expect(caseFolded).toBeGreaterThan(0);
+		// the row-identity rewrites really happened (children + both index arms)
+		expect(rowIdentity).toBeGreaterThan(2);
 		// The exemption is a named, bounded set — not a hole.
 		expect(exempt).toBeGreaterThan(0);
 		expect(exempt).toBeLessThan(20);
@@ -118,7 +200,7 @@ describe("number '!=' is inequality (WC-2026-09-29-number-not-equal)", () => {
 			expect(result.sentence).toStartWith(
 				`(te3.number @? '$.test211[*].value ? (@ != null)') AND NOT (`,
 			);
-			expect(result.sentence).toContain(`(elem->>'value')::numeric = (_Q1_)::numeric`);
+			expect(result.sentence).toContain(`${NUMBER_TOTAL_CAST} = (_Q1_)::numeric`);
 			expect(result.tokenValues).toEqual({ _Q1_: '5' });
 		}
 	});
@@ -134,6 +216,19 @@ describe("number '!=' is inequality (WC-2026-09-29-number-not-equal)", () => {
 			collector.toArray(),
 		)) as { k: number }[];
 		expect(rows.map((row) => row.k)).toEqual([2, 3]);
+	});
+	test('a PHP-era non-numeric stored item never aborts the filter: it just does not match (RCX-282)', async () => {
+		const result = buildNumberFragment('>4', null, numberCtx);
+		if (result === false || result.kind !== 'fragment') throw new Error('expected a fragment');
+		const collector = new ParamsCollector();
+		const where = collector.substitute(result.sentence, result.tokenValues);
+		const rows = (await sql.unsafe(
+			`SELECT k FROM (VALUES (1, '{"test211":[{"value":5}]}'::jsonb), (2, '{"test211":[{"value":"12,5"}]}'::jsonb), ` +
+				`(3, '{"test211":[{"value":""}]}'::jsonb), (4, '{"test211":[{"value":"7"},{"value":9}]}'::jsonb), ` +
+				`(5, '{"test211":{"value":8}}'::jsonb)) AS te3(k, number) WHERE ${where} ORDER BY k`,
+			collector.toArray(),
+		)) as { k: number }[];
+		expect(rows.map((row) => row.k)).toEqual([1, 4]);
 	});
 	test("'!=' with no value drops the clause", () => {
 		expect(buildNumberFragment('', '!=', numberCtx)).toBe(false);

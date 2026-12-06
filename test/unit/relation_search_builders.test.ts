@@ -321,6 +321,14 @@ describe('relation q contract — operators in q_operator, a bad q is REFUSED', 
 		}
 	});
 
+	test('the TM twin refuses a non-locator string the same typed way (RCX-280)', () => {
+		for (const q of ['nope', '{not json']) {
+			expect(() => buildRelationFragment(q, null, tmContext)).toThrow(
+				expect.objectContaining({ code: 'request.invalid' }),
+			);
+		}
+	});
+
 	test('a JSON-string locator (the PHP wire shape) decodes like the object', () => {
 		const locator = { section_tipo: 'test3', section_id: 1 };
 		expect(render(buildRelationFragment(JSON.stringify(locator), null, relationContext))).toEqual(
@@ -364,7 +372,9 @@ describe('relation_children builder (PHP trait.search_component_relation_childre
 		);
 		const { sql: rendered, params } = render(result as Exclude<typeof result, Promise<unknown>>);
 		expect(rendered).toMatch(scanShape);
-		expect(rendered).toContain("elem->>'section_id' = te3.section_id::text");
+		expect(rendered).toContain(
+			"elem->>'section_id' = te3.section_id::text AND elem->>'section_tipo' = te3.section_tipo",
+		);
 		expect(rendered).toContain("sub.section_id::text = ($2::text::jsonb->>'section_id')");
 		// _Q1_ appears 3× in the sentence but binds ONCE: substitute() mints one
 		// placeholder per TOKEN (replaceAll) — one sentence, one typing context.
@@ -457,25 +467,25 @@ describe('relation_index builder (PHP trait.search_component_relation_index)', (
 		model: 'component_relation_index',
 	};
 
-	test("'*' emits an UNCORRELATED SEMI-JOIN over matrix_relation_index", async () => {
+	test("'*' emits a SEMI-JOIN over matrix_relation_index keyed on the row identity", async () => {
 		// PERF-05: the ids are no longer materialised in the process and inlined
-		// as literals — the database resolves the set. The rows are identical
-		// (proved by executing both shapes in relation_index_semijoin_native).
+		// as literals — the database resolves the set. RCX-281: keyed on the
+		// row's own (section_tipo, section_id), never the declared section.
 		const result = await buildRelationIndexFragment(null, '*', indexContext);
 		const { sql: rendered, params } = render(result as never);
-		expect(rendered).toStartWith('h1.section_id IN (SELECT');
+		expect(rendered).toStartWith('EXISTS (SELECT');
 		expect(rendered).toContain('matrix_relation_index');
+		expect(rendered).toContain('ri.target_section_tipo = h1.section_tipo');
+		expect(rendered).toContain('ri.target_section_id = h1.section_id');
 		expect(rendered).not.toMatch(/IN \(\s*\d/); // no inlined id list
-		expect(params).toEqual([INDEXED_SECTION, 'dd96']); // bound, not interpolated
+		expect(params).toEqual(['dd96']); // bound, not interpolated
 	});
 
-	test("'!*' emits NOT IN over the same subselect", async () => {
+	test("'!*' emits NOT EXISTS over the same lookup (an anti-join: NULL-safe)", async () => {
 		const result = await buildRelationIndexFragment(null, '!*', indexContext);
 		const { sql: rendered } = render(result as never);
-		expect(rendered).toStartWith('h1.section_id NOT IN (SELECT');
+		expect(rendered).toStartWith('NOT EXISTS (SELECT');
 		expect(rendered).toContain('matrix_relation_index');
-		// NULL-safe by construction: the subselect excludes NULL target ids.
-		expect(rendered).toContain('target_section_id IS NOT NULL');
 	});
 
 	test('a reference-less section needs no 1=0 / 1=1 (the empty semi-join answers)', async () => {

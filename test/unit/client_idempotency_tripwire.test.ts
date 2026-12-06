@@ -236,7 +236,6 @@ const IDEMPOTENT_CEILING: ReadonlySet<string> = new Set([
 	'dd_rag_api:embed_groups',
 	'dd_rag_api:get_agent_context',
 	'dd_identify_api:find_matches',
-	'dd_identify_api:get_proposals',
 	'dd_identify_api:resolve_type_link',
 	'dd_external_api:search',
 	'dd_mcp_api:agent_models',

@@ -560,7 +560,9 @@ export const ACTION_IDEMPOTENCY: ReadonlyMap<string, ActionIdempotency> = new Ma
 	// ── dd_identify_api ────────────────────────────────────────────────────
 	['dd_identify_api:identify_by_image', 'mutating'],
 	['dd_identify_api:find_matches', 'idempotent'],
-	['dd_identify_api:get_proposals', 'idempotent'],
+	// RCX-163: source 'all' runs AND charges a vision-model call and sends the
+	// photograph off the host — a resend must replay the answer, never re-run it.
+	['dd_identify_api:get_proposals', 'mutating'],
 	['dd_identify_api:resolve_type_link', 'idempotent'],
 	// ── dd_external_api ────────────────────────────────────────────────────
 	['dd_external_api:search', 'idempotent'],
