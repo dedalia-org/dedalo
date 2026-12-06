@@ -24,7 +24,8 @@
  * one whose domain lapsed and was registered again, or a provider that is compromised could hang
  * or crash the tab of everyone who opens the record, and `nosniff` and the sandbox do nothing
  * about that. So the header of each type is read for its width and height (PNG IHDR, GIF logical
- * screen, JPEG start-of-frame, WebP VP8 / VP8L / VP8X) and an image over `RELAYED_IMAGE_LIMITS` —
+ * screen grown by its frame — one frame only, RCX-229 — JPEG start-of-frame, WebP VP8 / VP8L /
+ * VP8X) and an image over `RELAYED_IMAGE_LIMITS` —
  * or one whose header does not state a size — is not relayed. The ceiling is generous for what a
  * map asks for (a tile is 256 px, a retina tile 512, a free WMS image at most 1024 per side) and
  * far under what a decoder chokes on.
@@ -126,10 +127,86 @@ function pngSize(bytes: Uint8Array): ImageSize | null {
 	return { width: u32be(bytes, 16), height: u32be(bytes, 20) };
 }
 
-/** GIF: the logical screen descriptor follows the 6-byte signature. */
+/**
+ * GIF (RCX-229): the logical screen descriptor follows the 6-byte signature — but a browser
+ * sizes the canvas from the FRAMES too (Chromium enlarges the screen to a larger first frame),
+ * and each image descriptor states its own size up to 65535. So the blocks are WALKED
+ * (extensions and image data skipped by their sub-block lengths): the size is the screen
+ * grown to cover every frame's rectangle. A map tile is one picture: a second frame (an
+ * animation — decode work per frame) or a block the walk cannot read is no size at all, so
+ * the image is not relayed.
+ */
 function gifSize(bytes: Uint8Array): ImageSize | null {
-	if (bytes.length < 10) return null;
-	return { width: u16le(bytes, 6), height: u16le(bytes, 8) };
+	if (bytes.length < 13) return null;
+	const screen = { width: u16le(bytes, 6), height: u16le(bytes, 8) };
+	const frame = gifSingleFrame(bytes, 13 + colorTableBytes(bytes[10] ?? 0));
+	if (frame === null) return null;
+	return {
+		width: Math.max(screen.width, frame.left + frame.width),
+		height: Math.max(screen.height, frame.top + frame.height),
+	};
+}
+
+/** A GIF frame's rectangle on the canvas. */
+interface GifFrame {
+	readonly left: number;
+	readonly top: number;
+	readonly width: number;
+	readonly height: number;
+}
+
+const GIF_EXTENSION = 0x21;
+const GIF_IMAGE = 0x2c;
+const GIF_TRAILER = 0x3b;
+
+/** The bytes of the colour table a packed field announces (its top bit), 0 when none. */
+function colorTableBytes(packed: number): number {
+	return (packed & 0x80) === 0 ? 0 : 3 * 2 ** ((packed & 0x07) + 1);
+}
+
+/** Past the sub-blocks starting at `at` (each a length byte + that many bytes, ended by 0); -1 when cut short. */
+function skipSubBlocks(bytes: Uint8Array, at: number): number {
+	let cursor = at;
+	while (cursor < bytes.length) {
+		const size = bytes[cursor] ?? 0;
+		if (size === 0) return cursor + 1;
+		cursor += size + 1;
+	}
+	return -1;
+}
+
+/** The ONE frame of the GIF whose blocks start at `at`; null for none, more than one, or a block it cannot read. */
+function gifSingleFrame(bytes: Uint8Array, at: number): GifFrame | null {
+	const frames: GifFrame[] = [];
+	for (let cursor = at; inGifBlocks(bytes, cursor); ) {
+		const block = gifBlock(bytes, cursor);
+		if (block === null) return null;
+		if (block.frame !== null) frames.push(block.frame);
+		if (frames.length > 1) return null;
+		cursor = block.next;
+	}
+	return frames[0] ?? null;
+}
+
+/** `cursor` is on a block: inside the bytes, not the trailer (-1 = sub-blocks cut short). */
+function inGifBlocks(bytes: Uint8Array, cursor: number): boolean {
+	return cursor > 0 && cursor < bytes.length && bytes[cursor] !== GIF_TRAILER;
+}
+
+/** One block at `at`: where the next one starts, and the frame when it is an image; null when unreadable. */
+function gifBlock(bytes: Uint8Array, at: number): { next: number; frame: GifFrame | null } | null {
+	const introducer = bytes[at];
+	if (introducer === GIF_EXTENSION) return { next: skipSubBlocks(bytes, at + 2), frame: null };
+	if (introducer !== GIF_IMAGE || at + 10 > bytes.length) return null;
+	const frame = {
+		left: u16le(bytes, at + 1),
+		top: u16le(bytes, at + 3),
+		width: u16le(bytes, at + 5),
+		height: u16le(bytes, at + 7),
+	};
+	// image descriptor (10) + local colour table + LZW minimum code size (1), then the data sub-blocks
+	const data = at + 10 + colorTableBytes(bytes[at + 9] ?? 0) + 1;
+	return { next: skipSubBlocks(bytes, data), frame };
 }
 
 /** WebP VP8 (lossy): 3-byte frame tag, start code 9d 01 2a, then 14-bit width and height (the top two bits are scale). */

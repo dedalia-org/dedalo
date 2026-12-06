@@ -87,9 +87,49 @@ export function jpegHeader(width: number, height: number, total = 0): Uint8Array
 	return padded([0xff, 0xd8, ...app0, ...sof0], total);
 }
 
-/** GIF89a: the logical screen descriptor (width, height, no colour table). */
-export function gifHeader(width: number, height: number, total = 0): Uint8Array {
-	return padded([...ascii('GIF89a'), ...le16(width), ...le16(height), 0, 0, 0], total);
+/** One frame's rectangle on a GIF canvas. */
+export interface GifFrameRect {
+	readonly left: number;
+	readonly top: number;
+	readonly width: number;
+	readonly height: number;
+}
+
+/**
+ * GIF89a: the logical screen descriptor (width, height, no colour table), then each frame —
+ * a graphic control extension, its image descriptor, one LZW data sub-block — and the trailer.
+ * One frame covering the screen by default: the shape of a real still image (RCX-229 walks it).
+ */
+export function gifHeader(
+	width: number,
+	height: number,
+	total = 0,
+	frames: readonly GifFrameRect[] = [{ left: 0, top: 0, width, height }],
+): Uint8Array {
+	const blocks = frames.flatMap((frame) => [
+		0x21,
+		0xf9,
+		4,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0x2c,
+		...le16(frame.left),
+		...le16(frame.top),
+		...le16(frame.width),
+		...le16(frame.height),
+		0,
+		2,
+		1,
+		0,
+		0,
+	]);
+	return padded(
+		[...ascii('GIF89a'), ...le16(width), ...le16(height), 0, 0, 0, ...blocks, 0x3b],
+		total,
+	);
 }
 
 export type WebpKind = 'VP8 ' | 'VP8L' | 'VP8X';

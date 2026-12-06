@@ -1190,11 +1190,38 @@ describe.if(DB_READY)('map tile proxy — gates, door and memory, end to end', (
 				['image/webp', 'webp x', webpHeader('VP8X', 100_000, 100_000, 4_096)],
 				['image/webp', 'webp lossless', webpHeader('VP8L', 16_000, 16_000, 4_096)],
 				['image/png', 'png past the area ceiling', pngHeader(2_048, 2_049, 4_096)],
+				// RCX-229: a small logical screen, a huge FRAME (the browser decodes the frame)
+				[
+					'image/gif',
+					'gif frame past the screen',
+					gifHeader(256, 256, 4_096, [{ left: 0, top: 0, width: 60_000, height: 60_000 }]),
+				],
+				[
+					'image/gif',
+					'gif frame offset past the ceiling',
+					gifHeader(256, 256, 4_096, [{ left: 4_000, top: 0, width: 16, height: 16 }]),
+				],
 			];
 			const noSize: [string, string, Uint8Array][] = [
 				['image/png', 'a signature and nothing else', pngHeader(1, 1).subarray(0, 8)],
 				['image/jpeg', 'a scan before any frame', Uint8Array.from([0xff, 0xd8, 0xff, 0xda, 0, 2])],
 				['image/gif', 'a header cut short', gifHeader(1, 1).subarray(0, 8)],
+				// RCX-229: an animation is not a tile (decode work per frame), and blocks the walk
+				// cannot read are no size
+				[
+					'image/gif',
+					'an animated gif',
+					gifHeader(256, 256, 0, [
+						{ left: 0, top: 0, width: 256, height: 256 },
+						{ left: 0, top: 0, width: 256, height: 256 },
+					]),
+				],
+				['image/gif', 'a screen and no frame', gifHeader(256, 256, 4_096, [])],
+				[
+					'image/gif',
+					'an unknown block',
+					Uint8Array.from([...gifHeader(256, 256, 0, []).subarray(0, 13), 0x99, 0x3b]),
+				],
 			];
 			for (const [index, [type, label, body]] of [...bombs, ...noSize].entries()) {
 				peer.respond = () => imageResponse(body, type);
@@ -1210,6 +1237,13 @@ describe.if(DB_READY)('map tile proxy — gates, door and memory, end to end', (
 				peer.respond = () => imageResponse(pngHeader(side, side, 4_096));
 				expect((await ask(stored(1, `z=8&x=${index}&y=0`))).status, `${side} px`).toBe(200);
 			}
+			// …and a still GIF whose one frame sits inside its screen is a tile
+			peer.respond = () =>
+				imageResponse(
+					gifHeader(256, 256, 0, [{ left: 16, top: 16, width: 64, height: 64 }]),
+					'image/gif',
+				);
+			expect((await ask(stored(1, 'z=8&x=9&y=0'))).status, 'still gif, inner frame').toBe(200);
 		} finally {
 			warn.mockRestore();
 		}
