@@ -22,24 +22,30 @@
  *   - (review fold) the lock is RACED: a writer holding the row restores the
  *     item before COMMIT, and the waiting fix keeps the frame;
  *   - (review fold) run_fix end to end: principal → actor → scan → fix, the
- *     report's counts and message. The scan walks a PRIVATE allowlisted clone
- *     of matrix_test holding a copy of the twin (a fix scan over matrix_test
- *     itself would strip every other gate's fixtures), the history is the
- *     twin's own.
+ *     report's counts and message. The scan is NARROWED to the gate's own twins
+ *     by the engine's test scope (dataframe_scan_test_scope.ts — a fix scan
+ *     over all of matrix_test would strip every other gate's fixtures); no
+ *     production constant is widened. The budget leg runs on the scope's
+ *     clock, advanced by the gate — never a wall-clock race.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
 	dataframeControlRunFix,
 	dataframeControlScan,
 } from '../../src/core/area_maintenance/widgets/dataframe_control.ts';
-import { MATRIX_TABLE_ALLOWLIST, readMatrixRecord } from '../../src/core/db/matrix.ts';
+import { runDataframeScanUnderTestScope } from '../../src/core/area_maintenance/widgets/dataframe_scan_test_scope.ts';
+import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { fixDataframeOrphanEntries } from '../../src/core/relations/dataframe.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
+import { stripComments } from '../helpers/strip_comments.ts';
+import { WRITE_PATH_CORPUS_FLOOR, writePathSourceFiles } from '../helpers/write_path_corpus.ts';
 
 const SECTION = 'test6813';
 const MAIN = 'test6836'; // component_portal 'Informants'
@@ -111,38 +117,38 @@ async function mainTmRows(recordId: number) {
 	)) as { lang: string; user_id: number; data: unknown }[];
 }
 
-const CLONE = 'matrix_ts_test_dforph';
-
 /**
- * Run `body` against a PRIVATE allowlisted clone of matrix_test holding copies
- * of `recordIds` (a fix scan over matrix_test itself would strip every other
- * gate's fixtures). Dropped and de-allowlisted whatever happens.
+ * Run `body` with the scan NARROWED to `recordIds` of matrix_test (a fix scan
+ * over the whole suite table would strip every other gate's fixtures) and,
+ * when given, on the gate's own budget clock — the engine's test scope, which
+ * only narrows; no production constant is touched (review #1/#6).
  */
-async function withClone(recordIds: number[], body: () => Promise<void>): Promise<void> {
-	await assertTestDatabase('dataframe_orphan_fix_native clone');
-	await sql.unsafe(`DROP TABLE IF EXISTS "${CLONE}"`, []);
-	await sql.unsafe(`CREATE TABLE "${CLONE}" (LIKE matrix_test INCLUDING ALL)`, []);
-	await sql.unsafe(
-		`INSERT INTO "${CLONE}" SELECT * FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
-		[SECTION, recordIds],
+async function scannedOnly<T>(
+	recordIds: number[],
+	body: () => Promise<T>,
+	now?: () => number,
+): Promise<T> {
+	return await runDataframeScanUnderTestScope(
+		{
+			rows: { sectionTipo: SECTION, sectionIds: recordIds },
+			...(now === undefined ? {} : { now }),
+		},
+		body,
 	);
-	const allowlist = MATRIX_TABLE_ALLOWLIST as string[];
-	allowlist.push(CLONE);
-	try {
-		await body();
-	} finally {
-		allowlist.splice(allowlist.indexOf(CLONE), 1);
-		await sql.unsafe(`DROP TABLE IF EXISTS "${CLONE}"`, []);
-	}
 }
 
-/** The clone's frame keys of one record. */
-async function cloneFrameKeys(recordId: number): Promise<number[]> {
-	const rows = (await sql.unsafe(
-		`SELECT relation FROM "${CLONE}" WHERE section_tipo = $1 AND section_id = $2`,
-		[SECTION, recordId],
-	)) as { relation: Record<string, { id_key: number }[]> }[];
-	return (rows[0]?.relation[SLOT] ?? []).map((entry) => entry.id_key).sort((x, y) => x - y);
+/** Resolves once a backend of this database is waiting on a lock (bounded: 200 polls). */
+async function untilSomeoneWaitsOnALock(): Promise<void> {
+	for (let poll = 0; poll < 200; poll++) {
+		const rows = (await sql.unsafe(
+			`SELECT count(*)::int AS n FROM pg_stat_activity
+			 WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+			[],
+		)) as { n: number }[];
+		if ((rows[0]?.n ?? 0) > 0) return;
+		await Bun.sleep(25);
+	}
+	throw new Error('no backend ever waited on the held row lock');
 }
 
 describe.if(DB_READY)(
@@ -291,13 +297,13 @@ describe.if(DB_READY)(
 		test('run_fix end to end: the principal authors, the report counts, a second scan finds nothing', async () => {
 			const recordId = await makeTwin();
 			const OPERATOR = 1; // not root: a constant actor would be caught
-			await withClone([recordId], async () => {
+			await scannedOnly([recordId], async () => {
 				const narrowed = (
 					fix: boolean,
 					_tables: string[] | null,
 					budgets?: Parameters<typeof dataframeControlScan>[2],
 					actor?: number | null,
-				) => dataframeControlScan(fix, [CLONE], budgets, actor);
+				) => dataframeControlScan(fix, [TABLE], budgets, actor);
 				const response = await dataframeControlRunFix(
 					undefined,
 					{ userId: OPERATOR, isGlobalAdmin: true, isDeveloper: false },
@@ -309,60 +315,72 @@ describe.if(DB_READY)(
 					frameFirst: 1,
 				});
 				expect(String(response.msg)).toContain('Orphans removed: 1');
-				expect(await cloneFrameKeys(recordId)).toEqual([1, 3, 7]);
+				expect(await storedFrameKeys(recordId)).toEqual([1, 3, 7]);
 				const latest = (await mainTmRows(recordId)).at(-1);
 				expect(Number(latest?.user_id)).toBe(OPERATOR);
-				const second = (await dataframeControlScan(false, [CLONE])).data as { orphans: number };
+				const second = (await dataframeControlScan(false, [TABLE])).data as { orphans: number };
 				expect(second.orphans).toBe(0);
 			});
 		});
 
 		test('the budget bounds a batch ROW BY ROW: a fix outlasting it stops the walk before the next row', async () => {
 			const ids = [await makeTwin(), await makeTwin(), await makeTwin()];
-			await withClone(ids, async () => {
-				let release: () => void = () => undefined;
-				const held = new Promise<void>((resolve) => {
-					release = resolve;
-				});
-				let locked: () => void = () => undefined;
-				const lockTaken = new Promise<void>((resolve) => {
-					locked = resolve;
-				});
-				// a writer holds the FIRST row for longer than the whole table budget
-				const writer = withTransaction(async () => {
-					await sql.unsafe(
-						`SELECT 1 FROM "${CLONE}" WHERE section_tipo = $1 AND section_id = $2 FOR NO KEY UPDATE`,
-						[SECTION, ids[0]],
+			let clock = 0; // the scan's budget clock: moves only when this gate moves it
+			await scannedOnly(
+				ids,
+				async () => {
+					let release: () => void = () => undefined;
+					const held = new Promise<void>((resolve) => {
+						release = resolve;
+					});
+					let locked: () => void = () => undefined;
+					const lockTaken = new Promise<void>((resolve) => {
+						locked = resolve;
+					});
+					// a writer holds the FIRST row while the gate's clock passes the table budget
+					const writer = withTransaction(async () => {
+						await sql.unsafe(
+							`SELECT 1 FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2 FOR NO KEY UPDATE`,
+							[SECTION, ids[0]],
+						);
+						locked();
+						await held;
+					});
+					await lockTaken;
+					const scan = dataframeControlScan(
+						true,
+						[TABLE],
+						{ tableMs: 1000, totalMs: 60_000 },
+						ACTOR,
 					);
-					locked();
-					await held;
-				});
-				await lockTaken;
-				const scan = dataframeControlScan(true, [CLONE], { tableMs: 400, totalMs: 60_000 }, ACTOR);
-				try {
-					await Bun.sleep(900);
-				} finally {
-					release();
-					await writer;
-				}
-				const response = await scan;
-				const report = response.data as {
-					coverage: { status: string; rows_scanned: number; last_id: number }[];
-					orphans_fixed: number;
-				};
-				const firstRowId = (
-					(await sql.unsafe(
-						`SELECT id FROM "${CLONE}" WHERE section_tipo = $1 AND section_id = $2`,
-						[SECTION, ids[0]],
-					)) as { id: number }[]
-				)[0]?.id;
-				expect(report.coverage[0]?.status).toBe('budget_exhausted');
-				expect(report.coverage[0]?.rows_scanned).toBe(1); // cut INSIDE the batch
-				expect(Number(report.coverage[0]?.last_id)).toBe(Number(firstRowId));
-				expect(report.orphans_fixed).toBe(1);
-				expect(await cloneFrameKeys(ids[1] as number)).toEqual([1, 2, 3, 7]); // never reached
-				expect(await cloneFrameKeys(ids[2] as number)).toEqual([1, 2, 3, 7]);
-			});
+					try {
+						// the fix of row 1 is blocked on the writer's lock: THEN the budget runs out
+						await untilSomeoneWaitsOnALock();
+						clock = 5000;
+					} finally {
+						release();
+						await writer;
+					}
+					const response = await scan;
+					const report = response.data as {
+						coverage: { status: string; rows_scanned: number; last_id: number }[];
+						orphans_fixed: number;
+					};
+					const firstRowId = (
+						(await sql.unsafe(
+							`SELECT id FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+							[SECTION, ids[0]],
+						)) as { id: number }[]
+					)[0]?.id;
+					expect(report.coverage[0]?.status).toBe('budget_exhausted');
+					expect(report.coverage[0]?.rows_scanned).toBe(1); // cut INSIDE the batch
+					expect(Number(report.coverage[0]?.last_id)).toBe(Number(firstRowId));
+					expect(report.orphans_fixed).toBe(1);
+					expect(await storedFrameKeys(ids[1] as number)).toEqual([1, 2, 3, 7]); // never reached
+					expect(await storedFrameKeys(ids[2] as number)).toEqual([1, 2, 3, 7]);
+				},
+				() => clock,
+			);
 		}, 30_000);
 
 		test('a FIX scan needs its author: no actor → refused before any table is read', async () => {
@@ -383,3 +401,38 @@ describe.if(DB_READY)(
 		});
 	},
 );
+
+/** The scope's home: the only production file that may name its opener (at the declaration). */
+const SCOPE_HOME = 'src/core/area_maintenance/widgets/dataframe_scan_test_scope.ts';
+
+/** Production files (code, comments stripped) that OPEN the scan test scope outside its home. */
+function scopeOpeners(sources: Readonly<Record<string, string>>): string[] {
+	return Object.entries(sources)
+		.filter(
+			([file, code]) =>
+				file !== SCOPE_HOME && /\brunDataframeScanUnderTestScope\b/.test(stripComments(code)),
+		)
+		.map(([file]) => file);
+}
+
+describe('the scan test scope is opened by tests only (review #1/#6)', () => {
+	test('no production file (src/, tools/, scripts/) opens it', () => {
+		const files = writePathSourceFiles();
+		expect(files.length).toBeGreaterThan(WRITE_PATH_CORPUS_FLOOR);
+		expect(files).toContain(SCOPE_HOME);
+		const sources = Object.fromEntries(
+			files.map((file) => [file, readFileSync(join(import.meta.dir, '..', '..', file), 'utf8')]),
+		);
+		expect(scopeOpeners(sources)).toEqual([]);
+	});
+
+	test('planted controls: a production opener is found, a comment is not', () => {
+		expect(
+			scopeOpeners({
+				'src/core/planted.ts': 'await runDataframeScanUnderTestScope({ rows }, work);',
+				'src/core/prose.ts': '// runDataframeScanUnderTestScope is test-only',
+				[SCOPE_HOME]: 'export async function runDataframeScanUnderTestScope() {}',
+			}),
+		).toEqual(['src/core/planted.ts']);
+	});
+});

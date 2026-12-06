@@ -57,7 +57,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { DdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
-import { MATRIX_JSONB_COLUMNS } from '../../src/core/db/matrix.ts';
+import { MATRIX_JSONB_COLUMNS, MATRIX_TABLE_ALLOWLIST } from '../../src/core/db/matrix.ts';
 import {
 	clearOntologyCaches,
 	compareSiblingOrder,
@@ -647,6 +647,12 @@ describe('T2 — matrix DML confinement (one writer per table family)', () => {
 		expect(matrixWrite).toContain('export async function appendMatrixKeyItems');
 		expect(matrixWrite).toContain('export async function insertMatrixRowSequenceId');
 		expect(matrixWrite).toContain('export async function appendMatrixUpdateRow');
+	});
+
+	test('the identifier allowlist is frozen: nothing in the process can widen it at run time', () => {
+		expect(Object.isFrozen(MATRIX_TABLE_ALLOWLIST)).toBe(true);
+		expect(() => (MATRIX_TABLE_ALLOWLIST as string[]).push('matrix_planted')).toThrow();
+		expect(MATRIX_TABLE_ALLOWLIST).not.toContain('matrix_planted');
 	});
 
 	test('each writer home writes ONLY its own family', () => {

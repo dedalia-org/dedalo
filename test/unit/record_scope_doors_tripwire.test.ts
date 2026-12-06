@@ -58,18 +58,28 @@ const SCOPED_DOOR_GATES: Readonly<Record<string, readonly string[]>> = {
 };
 
 /**
- * A gate drives a non-admin principal — a CONSTRUCT in its code, comments
- * stripped (review fold: the bare word "persona" in a header comment passed):
- * a principal literal built non-admin (`isGlobalAdmin: false`), the persona
- * fixture's identity builder (`profileIdentities(`), or a resolved principal
- * the gate ASSERTS is not a global admin (`toMatchObject({ isGlobalAdmin: false })`,
- * the same literal) — a bare resolve proves nothing.
+ * A gate drives a non-admin principal — a CONSTRUCT in its CODE: comments AND
+ * string/template/regex literal contents blanked first (review folds: the bare
+ * word "persona" in a header, then a test NAME spelling the literal, both
+ * passed): a principal literal built non-admin (`isGlobalAdmin: false`), the
+ * persona fixture's identity builder (`profileIdentities(`), or a resolved
+ * principal the gate ASSERTS is not a global admin
+ * (`toMatchObject({ isGlobalAdmin: false })`, the same literal).
+ *
+ * LIMIT, named: this is a SPELLING FLOOR (defence in depth), not an outcome —
+ * a gate that builds a non-admin principal for a helper and drives the door
+ * only as root still passes it. The OUTCOME is each door's own behavioural
+ * matrix (scope_records_native and the gates mapped in SCOPED_DOOR_GATES),
+ * whose non-admin legs are reviewed per door; a runtime census recording
+ * (door, isGlobalAdmin) per dispatched answer across the DB tier is the
+ * stronger form, not built (a tripwire file cannot see the later files of
+ * the run).
  */
 const NON_ADMIN = /isGlobalAdmin:\s*false|profileIdentities\(/;
 
-/** The census predicate over a gate's source (code only). */
+/** The census predicate over a gate's source (code only: comments and literal contents blanked). */
 function drivesNonAdmin(source: string): boolean {
-	return NON_ADMIN.test(stripComments(source));
+	return NON_ADMIN.test(stripComments(source, { blankStrings: true, blankRegexBodies: true }));
 }
 
 const registered = listRegisteredActions().map(({ apiClass, action }) => `${apiClass}:${action}`);
@@ -135,6 +145,11 @@ describe('record_scope_doors — the census is total, well-formed and measured',
 		).toBe(false);
 		expect(drivesNonAdmin('/* isGlobalAdmin: false */ resolvePrincipal(5);')).toBe(false);
 		expect(drivesNonAdmin("const s = 'persona';")).toBe(false);
+		expect(drivesNonAdmin("const t = 'isGlobalAdmin: false';")).toBe(false);
+		expect(drivesNonAdmin("test('as isGlobalAdmin: false', () => resolvePrincipal(-1));")).toBe(
+			false,
+		);
+		expect(drivesNonAdmin('const t = `profileIdentities(${x})`;')).toBe(false);
 		expect(
 			drivesNonAdmin(
 				'const p = await resolvePrincipal(5);\nexpect(p).toMatchObject({ isGlobalAdmin: false });',

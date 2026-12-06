@@ -42,3 +42,13 @@ developer-only — E's in-mirror check is the backstop); a developer's reorder m
 re-derive holds the projection lock the door's record writes are NOT committed (one
 transaction). Gate for the partial commit: ontology_tld_native §5b "a failure part-way".
 Mutants red: mirror-post-commit, repair-stop-on-failure.
+
+## Addendum 2026-12-07 — review of 913a66a8e7..cfd31e67de (#3–#5)
+
+`repairOntologyTldRecords(sectionTipo, principal)` has no injectable save any more: every
+record goes through `saveComponentData`, which is what the dd128/reconcile/lossless census
+reasons claim. A failed record's `reason` is its error CODE (never the driver text). The
+gates force the failure for real — a scratch trigger on `zztl0/<id>` only, dropped after —
+and drive the HANDLER too: `tool.action_failed` with the committed count, `errors` naming
+`section_id 2`, `ar_msg` `rewrote ontology7 on 2 record(s); FAILED on section_id 2`; the rerun
+answers ok over the record left (`ontology_tld_native`).

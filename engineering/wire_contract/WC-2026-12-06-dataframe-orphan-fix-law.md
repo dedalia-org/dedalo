@@ -43,3 +43,14 @@ Mutants red: orphan-law, lock-rejudge, chokepoint, tm-row, runfix-actor.
   budget cut, an emptied slot is removed; `dataframe_control_scan_native` re-based on the law
   (history seeded; the frame-first case); ws_a S2-06 mints its test6813 host and sweeps it.
   Mutants red: lock-read-outside, budget-per-row, runfix-constant-actor, fixed-count.
+
+## Addendum 2026-12-07 — review of 913a66a8e7..cfd31e67de (#1, #6)
+
+No wire change. The fix-mode gates no longer clone matrix_test into a table pushed onto
+`MATRIX_TABLE_ALLOWLIST` at run time: the allowlist is now `Object.freeze`d (sql_confinement
+T2 leg), and the gates narrow the scan with the engine's test scope
+(`src/core/area_maintenance/widgets/dataframe_scan_test_scope.ts`: an ALS scope that only
+NARROWS — the twin rows by bound parameters — and carries the budget clock; refused outside a
+test process; no production file opens it, census leg + planted control in
+`dataframe_orphan_fix_native`). The row-budget leg is deterministic: the gate's clock passes
+the budget only once the fix of row 1 is observed waiting on the writer's lock.

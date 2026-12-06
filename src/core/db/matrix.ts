@@ -59,7 +59,10 @@ export type MatrixJsonbColumn = (typeof MATRIX_JSONB_COLUMNS)[number];
  * (timestamp) on top of the standard set; the standard reader works for them
  * because it projects explicit columns only.
  */
-export const MATRIX_TABLE_ALLOWLIST: readonly string[] = [
+// FROZEN (review 913a66a8e7..cfd31e67de #1): the §7.6 identifier gate is closed at
+// run time — a `readonly` type alone let a gate cast it away and push a table in.
+// Gate: sql_confinement_tripwire T2 "the identifier allowlist is frozen".
+export const MATRIX_TABLE_ALLOWLIST: readonly string[] = Object.freeze([
 	'matrix',
 	'matrix_activities',
 	'matrix_activity',
@@ -88,7 +91,7 @@ export const MATRIX_TABLE_ALLOWLIST: readonly string[] = [
 	'matrix_test',
 	'matrix_tools',
 	'matrix_users',
-];
+]);
 
 /** A matrix row: structural columns + parsed JSONB + raw text twins for parity. */
 export interface MatrixRecord {

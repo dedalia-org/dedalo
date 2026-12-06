@@ -58,23 +58,17 @@ export interface TldRepairOutcome {
 	failed: { section_id: number; reason: string }[];
 }
 
-/** The save door's signature, as the repair calls it (a seam: the gate forces one failure). */
-export type RepairSave = (
-	args: Parameters<typeof import('../section/record/save_component.ts').saveComponentData>[0],
-) => Promise<{ ok: boolean; message?: string }>;
-
 /** Repair every misfiled node record of `sectionTipo` — each committed alone, failures reported, never fatal. */
 export async function repairOntologyTldRecords(
 	sectionTipo: string,
 	principal: Principal,
-	save?: RepairSave,
 ): Promise<TldRepairOutcome> {
 	const outcome: TldRepairOutcome = { repaired: 0, failed: [] };
 	const tld = requiredOntologyTld(sectionTipo);
 	if (tld === null) return outcome;
 	for (const sectionId of await misfiledNodeIds(sectionTipo, tld)) {
 		try {
-			if (await repairOne(sectionTipo, sectionId, tld, principal, save)) outcome.repaired++;
+			if (await repairOne(sectionTipo, sectionId, tld, principal)) outcome.repaired++;
 		} catch (error) {
 			// The CODE only (error_taxonomy A6: no raw exception text into a payload);
 			// the full message goes to the server log.
@@ -103,7 +97,6 @@ async function repairOne(
 	sectionId: number,
 	tld: string,
 	principal: Principal,
-	save: RepairSave | undefined,
 ): Promise<boolean> {
 	return withTransaction(async () => {
 		const still = (await sql.unsafe(
@@ -122,10 +115,8 @@ async function repairOne(
 			userId: principal.userId,
 			principal,
 		};
-		const saved =
-			save !== undefined
-				? await save(args)
-				: await (await import('../section/record/save_component.ts')).saveComponentData(args);
+		const { saveComponentData } = await import('../section/record/save_component.ts');
+		const saved = await saveComponentData(args);
 		if (!saved.ok) {
 			throw new DedaloError('record.save_failed', {
 				message: `repair_tlds: ${sectionTipo}/${sectionId} ${ONTOLOGY_TLD} not saved — ${saved.message}`,

@@ -17,6 +17,7 @@ import {
 	pairableItemIds,
 } from '../../relations/dataframe.ts';
 import type { Principal } from '../../security/permissions.ts';
+import { dataframeScanTestScope } from './dataframe_scan_test_scope.ts';
 import type { WidgetModule, WidgetResponse } from './support.ts';
 
 /**
@@ -206,6 +207,7 @@ async function readBatch(
 	lastId: number,
 	remainingMs: number,
 	budgets: DataframeScanBudgets,
+	scopeParams: readonly unknown[] = [],
 ): Promise<BatchOutcome> {
 	const poolCeilingMs = config.ops.dbStatementTimeoutMs;
 	const budgetBinds = poolCeilingMs <= 0 || remainingMs <= poolCeilingMs;
@@ -213,7 +215,7 @@ async function readBatch(
 	try {
 		const rows = await withTransaction(async () => {
 			await sql.unsafe(`SET LOCAL statement_timeout = ${boundMs}`, []);
-			return (await sql.unsafe(query, [lastId])) as Record<string, unknown>[];
+			return (await sql.unsafe(query, [lastId, ...scopeParams])) as Record<string, unknown>[];
 		});
 		return { rows };
 	} catch (error) {
@@ -236,6 +238,24 @@ async function readBatch(
 	}
 }
 
+/** The budget clock (ms): a gate's test-scope clock inside its call, else wall time. */
+function scanNow(): number {
+	return dataframeScanTestScope()?.now?.() ?? Date.now();
+}
+
+/**
+ * The batch's row narrowing: a gate's test scope names its records (bound
+ * parameters $2/$3 — never interpolated), else none (the production walk).
+ */
+function batchRowScope(): { sql: string; params: unknown[] } {
+	const rows = dataframeScanTestScope()?.rows;
+	if (rows === undefined) return { sql: '', params: [] };
+	return {
+		sql: ' AND section_tipo = $2 AND section_id = ANY($3::int[])',
+		params: [rows.sectionTipo, [...rows.sectionIds]],
+	};
+}
+
 /** When the table's walk started, when the scan did, and the budgets that bound both. */
 interface ScanClock {
 	tableStart: number;
@@ -245,8 +265,8 @@ interface ScanClock {
 
 /** The budget verdict NOW: why the table stops (rows after `lastId` unexamined), or null. */
 function budgetCut(clock: ScanClock, batches: number, lastId: number): string | null {
-	const tableElapsed = Date.now() - clock.tableStart;
-	const totalElapsed = Date.now() - clock.scanStart;
+	const tableElapsed = scanNow() - clock.tableStart;
+	const totalElapsed = scanNow() - clock.scanStart;
 	if (tableElapsed <= clock.budgets.tableMs && totalElapsed <= clock.budgets.totalMs) return null;
 	return (
 		`stopped after ${batches} batches / ${tableElapsed}ms ` +
@@ -330,7 +350,7 @@ export async function dataframeControlScan(
 				[],
 			)) as { table_name: string }[]);
 	const coverage: TableCoverage[] = [];
-	const scanStart = Date.now();
+	const scanStart = scanNow();
 	const dataColumns = DATAFRAME_DATA_COLUMNS;
 
 	for (const { table_name: table } of tableRows) {
@@ -368,7 +388,7 @@ export async function dataframeControlScan(
 		}
 
 		const selectColumns = tableColumns.map((column) => `"${column}"`).join(', ');
-		const tableStart = Date.now();
+		const tableStart = scanNow();
 		let lastId = 0;
 		let batches = 0;
 		let rowsScanned = 0;
@@ -386,20 +406,22 @@ export async function dataframeControlScan(
 				report.errors.push(`${table} | ${reason}`);
 				break;
 			}
-			const tableElapsed = Date.now() - tableStart;
-			const totalElapsed = Date.now() - scanStart;
+			const tableElapsed = scanNow() - tableStart;
+			const totalElapsed = scanNow() - scanStart;
 
 			// A cut or failed batch must NOT abort the whole scan: every later
 			// table would silently go unexamined and the caller would get no
 			// report at all (see readBatch).
+			const rowScope = batchRowScope();
 			const batch = await readBatch(
 				`SELECT id, section_tipo, section_id, ${selectColumns}
 				 FROM "${table}"
-				 WHERE id > $1 AND (relation::text LIKE '%id_key%')
+				 WHERE id > $1 AND (relation::text LIKE '%id_key%')${rowScope.sql}
 				 ORDER BY id ASC LIMIT ${DATAFRAME_BATCH_SIZE}`,
 				lastId,
 				Math.min(budgets.tableMs - tableElapsed, budgets.totalMs - totalElapsed),
 				budgets,
+				rowScope.params,
 			);
 			if (!('rows' in batch)) {
 				status = batch.status;

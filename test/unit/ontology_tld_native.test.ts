@@ -34,19 +34,45 @@ import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invali
 import { normalizeOntologyTld } from '../../src/core/ontology/data_io_import.ts';
 import { inspectOntology, rebuildOntology } from '../../src/core/ontology/ontology_state.ts';
 import { requiredOntologyTld } from '../../src/core/ontology/tld.ts';
-import { type RepairSave, repairOntologyTldRecords } from '../../src/core/ontology/tld_repair.ts';
+import { repairOntologyTldRecords } from '../../src/core/ontology/tld_repair.ts';
 import { buildStructureContext } from '../../src/core/resolve/structure_context.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import {
 	ontologyTldRefusal,
 	saveComponentData,
 } from '../../src/core/section/record/save_component.ts';
+import { toolOntologyParserRepairTlds } from '../../tools/tool_ontology_parser/server/tool_ontology_parser.ts';
 
 const TLD = 'zztl';
 const OTHER_TLD = 'zztm';
 const SECTION = `${TLD}0`;
 const USER_ID = -1;
 const TLD_COMPONENT = 'ontology7';
+
+/**
+ * Run `work` with ONE scratch record's UPDATE refused by the database: a trigger
+ * on matrix_ontology whose WHEN names only `zztl0/<id>` (no other row is touched),
+ * dropped in `finally`. A real refusal through the production save door.
+ */
+async function withRefusedRecord<T>(sectionId: number, work: () => Promise<T>): Promise<T> {
+	await sql.unsafe(
+		`CREATE OR REPLACE FUNCTION zztl_refuse() RETURNS trigger LANGUAGE plpgsql AS
+		 $$ BEGIN RAISE EXCEPTION 'zztl_refuse: scratch refusal'; END $$`,
+		[],
+	);
+	await sql.unsafe(
+		`CREATE TRIGGER zztl_refuse BEFORE UPDATE ON matrix_ontology FOR EACH ROW
+		 WHEN (NEW.section_tipo = '${SECTION}' AND NEW.section_id = ${Number(sectionId)})
+		 EXECUTE FUNCTION zztl_refuse()`,
+		[],
+	);
+	try {
+		return await work();
+	} finally {
+		await sql.unsafe('DROP TRIGGER IF EXISTS zztl_refuse ON matrix_ontology', []);
+		await sql.unsafe('DROP FUNCTION IF EXISTS zztl_refuse()', []);
+	}
+}
 
 /** The exact stored shape every ontology7 item in the wild carries (4832/4832 in dedalo7_mht). */
 const storedTldItem = (value: string) => ({ id: 1, lang: 'lg-nolan', value });
@@ -461,23 +487,57 @@ describe('repair_tlds — each misfiled node through the save door (RCX-261)', (
 				ontology5: [{ id: 1, lang: 'lg-eng', value: `Node ${id}` }],
 			});
 		}
-		const { saveComponentData } = await import('../../src/core/section/record/save_component.ts');
-		// record 2's save is refused by the door (the seam: the real door for every other record)
-		const save: RepairSave = async (args) =>
-			Number(args.sectionId) === 2
-				? { ok: false, message: 'forced refusal' }
-				: saveComponentData(args);
-		const outcome = await repairOntologyTldRecords(SECTION, DEVELOPER, save);
+		// record 2's write is refused FOR REAL by the database (a scratch trigger on
+		// zztl0/2 only) — the production door, no seam
+		const outcome = await withRefusedRecord(2, () => repairOntologyTldRecords(SECTION, DEVELOPER));
 		expect(outcome.repaired).toBe(2);
 		expect(outcome.failed).toHaveLength(1);
 		expect(outcome.failed[0]?.section_id).toBe(2);
-		expect(outcome.failed[0]?.reason).toBe('record.save_failed');
+		// the CODE, never the driver text (error_taxonomy A6)
+		expect(outcome.failed[0]?.reason).toMatch(/^[a-z_]+\.[a-z_]+$/);
+		expect(outcome.failed[0]?.reason).not.toContain('zztl_refuse');
 		expect(await readString(1)).toMatchObject({ ontology7: [{ value: TLD }] });
 		expect(await readString(2)).toMatchObject({ ontology7: [{ value: OTHER_TLD }] }); // rolled back alone
 		expect(await readString(3)).toMatchObject({ ontology7: [{ value: TLD }] }); // walked past the failure
 		expect(await tmRows(2)).toHaveLength(0);
 		// the next run finishes the job
 		expect(await repairOntologyTldRecords(SECTION, DEVELOPER)).toEqual({ repaired: 1, failed: [] });
+	});
+
+	test('the HANDLER reports a partial failure: committed count, the failing record by id, never a bare OK', async () => {
+		for (const id of [1, 2, 3]) {
+			await seedRaw(id, {
+				ontology7: [storedTldItem(OTHER_TLD)],
+				ontology5: [{ id: 1, lang: 'lg-eng', value: `Node ${id}` }],
+			});
+		}
+		const context = {
+			principal: DEVELOPER,
+			userId: USER_ID,
+			options: { selected_ontologies: [TLD] },
+			background: false,
+		} as never;
+		const refusal = await withRefusedRecord(2, () =>
+			toolOntologyParserRepairTlds(context).then(
+				() => null,
+				(error: {
+					code?: string;
+					message?: string;
+					extend?: { errors?: string[]; ar_msg?: string[] };
+				}) => error,
+			),
+		);
+		expect(refusal?.code).toBe('tool.action_failed');
+		expect(refusal?.message).toContain('2 record(s) rewritten and committed');
+		expect(refusal?.extend?.errors).toEqual([`${TLD}: ontology7 repair failed at section_id 2`]);
+		expect(refusal?.extend?.ar_msg).toEqual([
+			`${TLD}: rewrote ontology7 on 2 record(s); FAILED on section_id 2`,
+		]);
+		expect(await readString(1)).toMatchObject({ ontology7: [{ value: TLD }] });
+		expect(await readString(2)).toMatchObject({ ontology7: [{ value: OTHER_TLD }] });
+		// with nothing left failing, the handler answers ok over the one record left
+		const done = await toolOntologyParserRepairTlds(context);
+		expect(JSON.stringify(done)).toContain('Repaired 1 record(s)');
 	});
 
 	test('re-judged under the row lock: a node emptied to a shell meanwhile is left alone', async () => {
