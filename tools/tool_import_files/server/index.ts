@@ -83,7 +83,12 @@ import {
 	authorizeRecordAccess,
 	authorizeSectionTarget,
 } from '../../../src/core/security/write_door.ts';
+import {
+	type FirstWriteRun,
+	withRunMintedOnFirstWrite,
+} from '../../../src/core/tools/bulk_run_registry.ts';
 import { parseRecordIdCell } from '../../../src/core/tools/import_csv.ts';
+import { createBulkProcessRecord } from '../../../src/core/tools/import_execute.ts';
 import {
 	basenamesMatch,
 	type FileProcessorOutput,
@@ -634,6 +639,12 @@ export interface SetComponentsDataOptions {
 	dataLang: string;
 	/** The run's proven member pairs (import_files_members.ts MemberMemo); absent = walk each. */
 	memberMemo?: MemberMemo;
+	/**
+	 * The import's dd800 run (RCX-146): every role save joins its undo log, so
+	 * the batch reverts as one. Minted by the caller BEFORE this call — the
+	 * saves below run inside transactions, where no run may be minted.
+	 */
+	bulkProcessId?: number | null;
 }
 
 /**
@@ -656,6 +667,7 @@ export async function setComponentsData(options: SetComponentsDataOptions): Prom
 		principal,
 		dataLang,
 		memberMemo,
+		bulkProcessId = null,
 	} = options;
 
 	// Index components_temp_data by [tipo][section_tipo] (PHP :1610).
@@ -736,6 +748,7 @@ export async function setComponentsData(options: SetComponentsDataOptions): Prom
 						lang,
 						changedData: [{ action: 'set_data', id: null, value: [{ value, lang }] }],
 						userId,
+						bulkProcessId,
 					});
 					if (!save.ok) {
 						throw saveRefused(`target_filename save failed on '${tipo}': ${save.message}`, tipo);
@@ -771,6 +784,7 @@ export async function setComponentsData(options: SetComponentsDataOptions): Prom
 							{ action: 'set_data', id: null, value: [{ start: withDedaloTime(mediaDate) }] },
 						],
 						userId,
+						bulkProcessId,
 					});
 					if (!save.ok) {
 						throw saveRefused(`target_date save failed on '${tipo}': ${save.message}`, tipo);
@@ -824,6 +838,7 @@ export async function setComponentsData(options: SetComponentsDataOptions): Prom
 						lang: groupLang,
 						changedData: [{ action: 'set_data', id: null, value: groupItems }],
 						userId,
+						bulkProcessId,
 					});
 					if (!save.ok) {
 						throw saveRefused(`input_component save failed on '${tipo}': ${save.message}`, tipo);
@@ -1077,6 +1092,21 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	const errors: string[] = [];
 
 	/**
+	 * THE RUN (RCX-146): the batch is ONE dd800 bulk run — every record it
+	 * creates and every component it saves carries the run's id, so
+	 * `bulk_revert_process` undoes the import as a whole. Minted at the batch's
+	 * FIRST write (bulk_run_registry.ts withRunMintedOnFirstWrite): a batch whose
+	 * every file is skipped leaves no empty dd800 behind. `runId()` mints on the
+	 * first call and must be asked OUTSIDE any transaction — so each write site
+	 * asks it before its own transaction opens. The media files_info persist is
+	 * a metadata cache with no Time Machine row (files_info_persist.ts) and is not
+	 * part of the run.
+	 */
+	let firstWriteRun: FirstWriteRun | null = null;
+	const runId = async (): Promise<number | null> =>
+		firstWriteRun === null ? null : await firstWriteRun.ensure();
+
+	/**
 	 * Move one staged file into a target record's media component, AND record it
 	 * on the record.
 	 *
@@ -1232,20 +1262,28 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				);
 				return null;
 			}
-			const born = await withTransaction(async () => {
+			const assertHeadroom = async (): Promise<void> => {
 				const hostTable = await getMatrixTableFromTipo(sectionTipo);
-				if (hostTable !== null) {
-					await assertExplicitIdHeadroom(hostTable, sectionTipo, explicitId, {
-						door: 'tool_import_files.import_files',
-						// A global admin may confirm a large raise (large_raise_confirm.ts).
-						confirmedLargeRaise: largeRaiseConfirmed(
-							ctx.principal,
-							ctx.options[CONFIRM_LARGE_RAISE_OPTION],
-						),
-					});
-				}
+				if (hostTable === null) return;
+				await assertExplicitIdHeadroom(hostTable, sectionTipo, explicitId, {
+					door: 'tool_import_files.import_files',
+					// A global admin may confirm a large raise (large_raise_confirm.ts).
+					confirmedLargeRaise: largeRaiseConfirmed(
+						ctx.principal,
+						ctx.options[CONFIRM_LARGE_RAISE_OPTION],
+					),
+				});
+			};
+			// Asked BEFORE the run is minted (outside any transaction, as the mint
+			// must be): a refused id leaves no empty dd800 behind. The check inside
+			// the create's transaction below stays the authoritative one.
+			await assertHeadroom();
+			const bulkProcessId = await runId();
+			const born = await withTransaction(async () => {
+				await assertHeadroom();
 				await createSectionRecord(sectionTipo, ctx.userId, new Date(), explicitId, {
 					conflictTolerant: true,
+					bulkProcessId,
 				});
 				// Non-null here: the create above refuses a section with no matrix table.
 				const table = await getMatrixTableFromTipo(sectionTipo);
@@ -1258,7 +1296,9 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			const key = parsedForResolve.base_name || parsedForResolve.section_id || resolvedFileName;
 			const existing = namedGroups.get(key);
 			if (existing !== undefined) return existing;
-			const created = await createSectionRecord(sectionTipo, ctx.userId);
+			const created = await createSectionRecord(sectionTipo, ctx.userId, new Date(), undefined, {
+				bulkProcessId: await runId(),
+			});
 			namedGroups.set(key, created);
 			bornInThisRun(sectionTipo, created);
 			return created;
@@ -1266,7 +1306,9 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 		// Plain default: a brand-new record per file — this is the branch the
 		// section-LIST "Add images" button rides (import_mode 'section', no
 		// name_mode, no caller record at all: each upload becomes its own record).
-		const fresh = await createSectionRecord(sectionTipo, ctx.userId);
+		const fresh = await createSectionRecord(sectionTipo, ctx.userId, new Date(), undefined, {
+			bulkProcessId: await runId(),
+		});
 		bornInThisRun(sectionTipo, fresh);
 		return fresh;
 	};
@@ -1392,6 +1434,8 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				// T0-2 / D3 REVISED: the portal create is a TOOL's — the server-minted
 				// access asks the SECTION level + target_sections, not the New button.
 				toolCreateAccess: toolAddNewElementAccess(ctx.principal, 'tool_import_files'),
+				// the new media record is born into the run (bulk revert removes it)
+				bulkProcessId: await runId(),
 			});
 			const created = (save as { ok: boolean; created_section_id?: number }).created_section_id;
 			if (!save.ok || created == null) {
@@ -1426,6 +1470,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				principal: ctx.principal,
 				dataLang,
 				memberMemo,
+				bulkProcessId: await runId(),
 			});
 		}
 		await ingest(
@@ -1506,6 +1551,8 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			// T0-2 / D3 REVISED: the portal create is a TOOL's — the server-minted
 			// access asks the SECTION level + target_sections, not the New button.
 			toolCreateAccess: toolAddNewElementAccess(ctx.principal, 'tool_import_files'),
+			// the new media record is born into the run (bulk revert removes it)
+			bulkProcessId: await runId(),
 		});
 		const created = (save as { ok: boolean; created_section_id?: number }).created_section_id;
 		if (!save.ok || created == null) {
@@ -1532,6 +1579,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				principal: ctx.principal,
 				dataLang,
 				memberMemo,
+				bulkProcessId: await runId(),
 			});
 		}
 		await ingest(
@@ -1557,274 +1605,294 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	const totalFiles = filesData.length;
 	const runStartedAt = Date.now();
 	let counter = 0;
+	let bulkProcessId: number | null = null;
 
-	for (const file of filesData) {
-		// Cancellation is checked at the loop boundary: a file is imported whole
-		// or not at all, so an abort never leaves a half-ingested record behind.
-		if (ctx.signal?.aborted) {
-			errors.push(`Import cancelled after ${counter} of ${totalFiles} files`);
-			break;
-		}
-		const fileStartedAt = Date.now();
-		counter++;
-		// The client's display name arrives URI-encoded (tool_import_files.js
-		// applies encodeURI; PHP applied rawurldecode here). Decode defensively:
-		// a name containing a bare '%' is not a valid escape sequence and must
-		// survive untouched. Declared OUTSIDE the try so the `finally` progress
-		// frame and the error message can both name the file.
-		const rawName = String(file.name ?? '');
-		let fileName: string;
-		try {
-			fileName = decodeURIComponent(rawName);
-		} catch {
-			fileName = rawName;
-		}
-		try {
-			const keyDir = String(file.key_dir ?? optionsKeyDir);
-			// The STAGED name is not the client name: it is SERVER-ASSIGNED
-			// (upload.ts claimStagedName). Anything outside [A-Za-z0-9_.-] became
-			// '_', so 'DSC 001.jpg' / 'María.jpg' / 'photo (1).jpg' are on disk
-			// under a different name — and two names that sanitize alike are kept
-			// apart with a '-1', '-2' … suffix, which no transform can reproduce.
-			// service_dropzone echoes the server's tmp_name back into files_data;
-			// resolveStagedName takes it when present and falls back to the legacy
-			// transform otherwise, REFUSING (throwing, reported as this file's
-			// error) rather than guessing when suffixed candidates exist.
-			const tmpName = resolveStagedName(
-				stagingDir(ctx.userId, keyDir),
-				fileName,
-				typeof file.tmp_name === 'string' ? file.tmp_name : null,
-			);
-			const parsed = parseFilename(fileName);
-			// Extension resolution. parseFilename implements the PHP IMPORT-NAME
-			// grammar, whose extension group is `[a-zA-Z]{3,4}` — ALPHA ONLY. That
-			// grammar exists to split section_id / base_name / letter for the
-			// matching modes; it is NOT a media-extension parser, and using it as
-			// the only source made every digit-bearing extension resolve to '' —
-			// so .mp4, .mp3, .jp2, .3gp and .m4v (the dominant AV formats) each
-			// died with 'Invalid media extension (empty)'.
-			// Order: the server-staged extension (authoritative — the receiver
-			// sniffed the magic bytes against it), then the grammar, then a plain
-			// last-dot split as the honest fallback.
-			const lastDot = fileName.lastIndexOf('.');
-			const plainExtension = lastDot > 0 ? fileName.slice(lastDot + 1).toLowerCase() : '';
-			const extension = String(file.extension ?? parsed.extension ?? plainExtension ?? '');
-
-			// Per-file named-processor selection (SEC-053: allowlist, only a
-			// REGISTERED name runs). A processor that splits one upload into
-			// several files (crop_50) reports them as `outputs`. An output that
-			// names its own `portalComponentTipo` (crop_50 does, from
-			// custom_arguments) is added through THAT portal on the calling
-			// record via `importIntoPortal` — no new top-level record. An output
-			// with no portal tipo falls back to `importResolvedFile`, the
-			// ordinary enumerate/named/default + component_option path, for a
-			// future processor that transforms a file without also choosing its
-			// destination.
-			if (file.file_processor) {
-				const processorName = String(file.file_processor);
-				const processor = getFileProcessor(processorName);
-				if (processor === null) {
-					errors.push(
-						`${fileName}: file_processor '${processorName}' is not a registered processor`,
-					);
-					continue;
-				}
-				// Resolve a REAL host record BEFORE running the processor — the same
-				// enumerate/named/create-fresh resolution an ordinary file goes
-				// through. crop_50's two outputs need somewhere real to attach their
-				// portals; using the raw, possibly-absent `callerSectionId` here is
-				// what produced an unaddressable `section_id: 0` record when this
-				// tool was launched with no caller record at all (the section-LIST
-				// "Add images" button).
-				const hostSectionId = await resolveHostSectionId(fileName, file.section_id);
-				if (hostSectionId === null) continue; // resolveHostSectionId already logged why
-				const outcome = await processor({
-					file_name: fileName,
-					file_path: join(stagingDir(ctx.userId, keyDir), sanitizeSegment(tmpName)),
-					user_id: ctx.userId,
-					key_dir: keyDir,
-					section_tipo: sectionTipo,
-					section_id: hostSectionId,
-					tool_config: toolConfig,
-					// PHP naming (options->file_processor_properties): the button's OWN
-					// tool_config.file_processor array, carrying this processor's
-					// custom_arguments — a SEPARATE field from tool_config on the wire,
-					// kept that way here too rather than folded into tool_config.
-					file_processor_properties: toolConfig.file_processor ?? [],
-					custom_target_quality: customTargetQuality ?? null,
-					components_temp_data: componentsTempData,
-				});
-				if (!outcome.ok || outcome.outputs === undefined || outcome.outputs.length === 0) {
-					errors.push(
-						`${fileName}: ${outcome.message || `file_processor '${processorName}' produced no output`}`,
-					);
-					continue;
-				}
-				let producedAny = false;
-				for (const output of outcome.outputs) {
-					const result =
-						output.portalComponentTipo !== undefined
-							? await importIntoPortal(
-									output.fileName,
-									output.tmpName,
-									extension,
-									keyDir,
-									output.portalComponentTipo,
-									hostSectionId,
-									// Role writes read the ORIGINAL upload (PHP crop_50
-									// parity): target_filename records the operator's name,
-									// target_date reads the source bytes' capture date.
-									fileName,
-									join(stagingDir(ctx.userId, keyDir), sanitizeSegment(tmpName)),
-								)
-							: await importResolvedFile(
-									output.fileName,
-									output.tmpName,
-									extension,
-									keyDir,
-									hostSectionId,
-									file.component_option,
-								);
-					if (result === 'imported') {
-						imported += 1;
-						producedAny = true;
-					}
-				}
-				if (producedAny) {
-					filesProcessed += 1;
-				} else {
-					errors.push(
-						`${fileName}: file_processor '${processorName}' produced no importable output`,
-					);
-				}
-				continue;
+	await withRunMintedOnFirstWrite(
+		() =>
+			createBulkProcessRecord(sectionTipo, ctx.userId, {
+				bulkLabel: `Import files: ${filesData.length} file(s) into ${sectionTipo}`,
+			}),
+		async (run) => {
+			firstWriteRun = run;
+			try {
+				await importEveryFile();
+			} finally {
+				firstWriteRun = null;
+				bulkProcessId = run.current();
 			}
+		},
+	);
 
-			// ── match / match_freename: matcher-driven multi-target copy loop
-			// (PHP :934-1051) ───────────────────────────────────────────────
-			if (
-				targetDdoComponent !== null &&
-				(importMode === 'section' || importMode === 'section_resource') &&
-				(nameMode === 'match' || nameMode === 'match_freename')
-			) {
-				// NO caller-record guard here. Matching resolves its target BY
-				// FILENAME, so the mode runs without an open record — and the
-				// record-scope probe on every hit below is what must speak first,
-				// before any write and before any other complaint (a caller the
-				// operator cannot reach is a refusal, not a configuration note).
-				// A caller-section role write with no caller record is refused where
-				// it is actually attempted: destinationSectionIdFor.
-				const targetSectionTipo = String(targetDdoComponent.section_tipo ?? '');
-				const targetFilenameDdo = ddoMap.find(
-					(ddo) => ddo.role === 'target_filename' && ddo.section_tipo === targetSectionTipo,
+	async function importEveryFile(): Promise<void> {
+		for (const file of filesData) {
+			// Cancellation is checked at the loop boundary: a file is imported whole
+			// or not at all, so an abort never leaves a half-ingested record behind.
+			if (ctx.signal?.aborted) {
+				errors.push(`Import cancelled after ${counter} of ${totalFiles} files`);
+				break;
+			}
+			const fileStartedAt = Date.now();
+			counter++;
+			// The client's display name arrives URI-encoded (tool_import_files.js
+			// applies encodeURI; PHP applied rawurldecode here). Decode defensively:
+			// a name containing a bare '%' is not a valid escape sequence and must
+			// survive untouched. Declared OUTSIDE the try so the `finally` progress
+			// frame and the error message can both name the file.
+			const rawName = String(file.name ?? '');
+			let fileName: string;
+			try {
+				fileName = decodeURIComponent(rawName);
+			} catch {
+				fileName = rawName;
+			}
+			try {
+				const keyDir = String(file.key_dir ?? optionsKeyDir);
+				// The STAGED name is not the client name: it is SERVER-ASSIGNED
+				// (upload.ts claimStagedName). Anything outside [A-Za-z0-9_.-] became
+				// '_', so 'DSC 001.jpg' / 'María.jpg' / 'photo (1).jpg' are on disk
+				// under a different name — and two names that sanitize alike are kept
+				// apart with a '-1', '-2' … suffix, which no transform can reproduce.
+				// service_dropzone echoes the server's tmp_name back into files_data;
+				// resolveStagedName takes it when present and falls back to the legacy
+				// transform otherwise, REFUSING (throwing, reported as this file's
+				// error) rather than guessing when suffixed candidates exist.
+				const tmpName = resolveStagedName(
+					stagingDir(ctx.userId, keyDir),
+					fileName,
+					typeof file.tmp_name === 'string' ? file.tmp_name : null,
 				);
-				const filenameTipo = String(targetFilenameDdo?.tipo ?? '');
-				let matches: number[];
-				if (file.section_id != null) {
-					// Pre-matched by the client via the matcher actions.
-					matches = [Number(file.section_id)];
-				} else if (nameMode === 'match') {
-					matches = (
-						await matchFromSource(
-							sectionTipo,
-							Number(parsed.section_id),
-							targetSectionTipo,
-							fileName,
-							filenameTipo,
-						)
-					).map(Number);
-				} else {
-					matches = await matchFreeName(fileName, filenameTipo, targetSectionTipo);
-				}
+				const parsed = parseFilename(fileName);
+				// Extension resolution. parseFilename implements the PHP IMPORT-NAME
+				// grammar, whose extension group is `[a-zA-Z]{3,4}` — ALPHA ONLY. That
+				// grammar exists to split section_id / base_name / letter for the
+				// matching modes; it is NOT a media-extension parser, and using it as
+				// the only source made every digit-bearing extension resolve to '' —
+				// so .mp4, .mp3, .jp2, .3gp and .m4v (the dominant AV formats) each
+				// died with 'Invalid media extension (empty)'.
+				// Order: the server-staged extension (authoritative — the receiver
+				// sniffed the magic bytes against it), then the grammar, then a plain
+				// last-dot split as the honest fallback.
+				const lastDot = fileName.lastIndexOf('.');
+				const plainExtension = lastDot > 0 ? fileName.slice(lastDot + 1).toLowerCase() : '';
+				const extension = String(file.extension ?? parsed.extension ?? plainExtension ?? '');
 
-				// Every matched record is proven writable BEFORE the first copy or
-				// ingest: a file is imported whole or not at all, so one out-of-scope
-				// match refuses the whole file rather than half its targets.
-				// (matchFreeName deliberately searches ACROSS projects, exactly as
-				// PHP; this is where the caller's scope is imposed on its hits.)
-				for (const matchedId of matches) {
-					await assertWritableRecord(targetSectionTipo, matchedId);
-				}
-
-				const plan = buildMultiMatchCopyPlan(matches, fileName, tmpName);
-				for (const step of plan) {
-					if (!step.isLast) {
-						// Copy the staged file so the original survives for the next
-						// target (PHP :991-1008); the LAST ingest consumes the original.
-						const dir = stagingDir(ctx.userId, keyDir);
-						copyFileSync(
-							join(dir, sanitizeSegment(tmpName)),
-							join(dir, sanitizeSegment(step.tmpName)),
+				// Per-file named-processor selection (SEC-053: allowlist, only a
+				// REGISTERED name runs). A processor that splits one upload into
+				// several files (crop_50) reports them as `outputs`. An output that
+				// names its own `portalComponentTipo` (crop_50 does, from
+				// custom_arguments) is added through THAT portal on the calling
+				// record via `importIntoPortal` — no new top-level record. An output
+				// with no portal tipo falls back to `importResolvedFile`, the
+				// ordinary enumerate/named/default + component_option path, for a
+				// future processor that transforms a file without also choosing its
+				// destination.
+				if (file.file_processor) {
+					const processorName = String(file.file_processor);
+					const processor = getFileProcessor(processorName);
+					if (processor === null) {
+						errors.push(
+							`${fileName}: file_processor '${processorName}' is not a registered processor`,
+						);
+						continue;
+					}
+					// Resolve a REAL host record BEFORE running the processor — the same
+					// enumerate/named/create-fresh resolution an ordinary file goes
+					// through. crop_50's two outputs need somewhere real to attach their
+					// portals; using the raw, possibly-absent `callerSectionId` here is
+					// what produced an unaddressable `section_id: 0` record when this
+					// tool was launched with no caller record at all (the section-LIST
+					// "Add images" button).
+					const hostSectionId = await resolveHostSectionId(fileName, file.section_id);
+					if (hostSectionId === null) continue; // resolveHostSectionId already logged why
+					const outcome = await processor({
+						file_name: fileName,
+						file_path: join(stagingDir(ctx.userId, keyDir), sanitizeSegment(tmpName)),
+						user_id: ctx.userId,
+						key_dir: keyDir,
+						section_tipo: sectionTipo,
+						section_id: hostSectionId,
+						tool_config: toolConfig,
+						// PHP naming (options->file_processor_properties): the button's OWN
+						// tool_config.file_processor array, carrying this processor's
+						// custom_arguments — a SEPARATE field from tool_config on the wire,
+						// kept that way here too rather than folded into tool_config.
+						file_processor_properties: toolConfig.file_processor ?? [],
+						custom_target_quality: customTargetQuality ?? null,
+						components_temp_data: componentsTempData,
+					});
+					if (!outcome.ok || outcome.outputs === undefined || outcome.outputs.length === 0) {
+						errors.push(
+							`${fileName}: ${outcome.message || `file_processor '${processorName}' produced no output`}`,
+						);
+						continue;
+					}
+					let producedAny = false;
+					for (const output of outcome.outputs) {
+						const result =
+							output.portalComponentTipo !== undefined
+								? await importIntoPortal(
+										output.fileName,
+										output.tmpName,
+										extension,
+										keyDir,
+										output.portalComponentTipo,
+										hostSectionId,
+										// Role writes read the ORIGINAL upload (PHP crop_50
+										// parity): target_filename records the operator's name,
+										// target_date reads the source bytes' capture date.
+										fileName,
+										join(stagingDir(ctx.userId, keyDir), sanitizeSegment(tmpName)),
+									)
+								: await importResolvedFile(
+										output.fileName,
+										output.tmpName,
+										extension,
+										keyDir,
+										hostSectionId,
+										file.component_option,
+									);
+						if (result === 'imported') {
+							imported += 1;
+							producedAny = true;
+						}
+					}
+					if (producedAny) {
+						filesProcessed += 1;
+					} else {
+						errors.push(
+							`${fileName}: file_processor '${processorName}' produced no importable output`,
 						);
 					}
-					await ingest(
-						targetSectionTipo,
-						step.targetSectionId,
-						keyDir,
-						step.tmpName,
-						extension,
-						fileName,
-					);
-					await setComponentsData({
-						ddoMap,
-						sectionTipo,
-						sectionId: callerSectionId,
-						targetSectionTipo,
-						targetSectionId: step.targetSectionId,
-						currentFileName: step.fileName,
-						// PHP file_data['file_path'] stays the ORIGINAL staged file for
-						// every target; on the LAST step the ingest above has already
-						// consumed it → the date read skips (PHP-identical ordering).
-						mediaFilePath: join(stagingDir(ctx.userId, keyDir), sanitizeSegment(tmpName)),
-						targetComponentModel: targetComponentModel ?? '',
-						componentsTempData,
-						userId: ctx.userId,
-						principal: ctx.principal,
-						dataLang,
-						memberMemo,
-					});
+					continue;
 				}
-				// A zero-match file ingests nothing (plan is empty): report it as a
-				// per-file note instead of silently counting a no-op as imported.
-				if (plan.length === 0) {
-					errors.push(`${fileName}: no target record matched`);
-				} else {
+
+				// ── match / match_freename: matcher-driven multi-target copy loop
+				// (PHP :934-1051) ───────────────────────────────────────────────
+				if (
+					targetDdoComponent !== null &&
+					(importMode === 'section' || importMode === 'section_resource') &&
+					(nameMode === 'match' || nameMode === 'match_freename')
+				) {
+					// NO caller-record guard here. Matching resolves its target BY
+					// FILENAME, so the mode runs without an open record — and the
+					// record-scope probe on every hit below is what must speak first,
+					// before any write and before any other complaint (a caller the
+					// operator cannot reach is a refusal, not a configuration note).
+					// A caller-section role write with no caller record is refused where
+					// it is actually attempted: destinationSectionIdFor.
+					const targetSectionTipo = String(targetDdoComponent.section_tipo ?? '');
+					const targetFilenameDdo = ddoMap.find(
+						(ddo) => ddo.role === 'target_filename' && ddo.section_tipo === targetSectionTipo,
+					);
+					const filenameTipo = String(targetFilenameDdo?.tipo ?? '');
+					let matches: number[];
+					if (file.section_id != null) {
+						// Pre-matched by the client via the matcher actions.
+						matches = [Number(file.section_id)];
+					} else if (nameMode === 'match') {
+						matches = (
+							await matchFromSource(
+								sectionTipo,
+								Number(parsed.section_id),
+								targetSectionTipo,
+								fileName,
+								filenameTipo,
+							)
+						).map(Number);
+					} else {
+						matches = await matchFreeName(fileName, filenameTipo, targetSectionTipo);
+					}
+
+					// Every matched record is proven writable BEFORE the first copy or
+					// ingest: a file is imported whole or not at all, so one out-of-scope
+					// match refuses the whole file rather than half its targets.
+					// (matchFreeName deliberately searches ACROSS projects, exactly as
+					// PHP; this is where the caller's scope is imposed on its hits.)
+					for (const matchedId of matches) {
+						await assertWritableRecord(targetSectionTipo, matchedId);
+					}
+
+					const plan = buildMultiMatchCopyPlan(matches, fileName, tmpName);
+					for (const step of plan) {
+						if (!step.isLast) {
+							// Copy the staged file so the original survives for the next
+							// target (PHP :991-1008); the LAST ingest consumes the original.
+							const dir = stagingDir(ctx.userId, keyDir);
+							copyFileSync(
+								join(dir, sanitizeSegment(tmpName)),
+								join(dir, sanitizeSegment(step.tmpName)),
+							);
+						}
+						await ingest(
+							targetSectionTipo,
+							step.targetSectionId,
+							keyDir,
+							step.tmpName,
+							extension,
+							fileName,
+						);
+						await setComponentsData({
+							ddoMap,
+							sectionTipo,
+							sectionId: callerSectionId,
+							targetSectionTipo,
+							targetSectionId: step.targetSectionId,
+							currentFileName: step.fileName,
+							// PHP file_data['file_path'] stays the ORIGINAL staged file for
+							// every target; on the LAST step the ingest above has already
+							// consumed it → the date read skips (PHP-identical ordering).
+							mediaFilePath: join(stagingDir(ctx.userId, keyDir), sanitizeSegment(tmpName)),
+							targetComponentModel: targetComponentModel ?? '',
+							componentsTempData,
+							userId: ctx.userId,
+							principal: ctx.principal,
+							dataLang,
+							memberMemo,
+							bulkProcessId: await runId(),
+						});
+					}
+					// A zero-match file ingests nothing (plan is empty): report it as a
+					// per-file note instead of silently counting a no-op as imported.
+					if (plan.length === 0) {
+						errors.push(`${fileName}: no target record matched`);
+					} else {
+						imported += 1;
+						filesProcessed += 1;
+					}
+					continue;
+				}
+
+				// ── enumerate / named / default: resolve the destination record,
+				// portal chain, role writes and ingest ──────────────────────────
+				const result = await importResolvedFile(
+					fileName,
+					tmpName,
+					extension,
+					keyDir,
+					file.section_id,
+					file.component_option,
+				);
+				if (result === 'imported') {
 					imported += 1;
 					filesProcessed += 1;
 				}
-				continue;
+			} catch (error) {
+				errors.push(`${file.name}: ${(error as Error).message}`);
+			} finally {
+				// Publish AFTER the file settles (in `finally`, so a failed file still
+				// advances the counter — otherwise the bar stalls on the first error).
+				// `errors` is sent every frame so the panel can list them as they
+				// happen instead of only at the terminal frame.
+				publish?.({
+					msg: `Importing ${fileName}`,
+					counter,
+					total: totalFiles,
+					total_ms: Date.now() - runStartedAt,
+					current_time: Date.now() - fileStartedAt,
+					file: fileName,
+					errors,
+				});
 			}
-
-			// ── enumerate / named / default: resolve the destination record,
-			// portal chain, role writes and ingest ──────────────────────────
-			const result = await importResolvedFile(
-				fileName,
-				tmpName,
-				extension,
-				keyDir,
-				file.section_id,
-				file.component_option,
-			);
-			if (result === 'imported') {
-				imported += 1;
-				filesProcessed += 1;
-			}
-		} catch (error) {
-			errors.push(`${file.name}: ${(error as Error).message}`);
-		} finally {
-			// Publish AFTER the file settles (in `finally`, so a failed file still
-			// advances the counter — otherwise the bar stalls on the first error).
-			// `errors` is sent every frame so the panel can list them as they
-			// happen instead of only at the terminal frame.
-			publish?.({
-				msg: `Importing ${fileName}`,
-				counter,
-				total: totalFiles,
-				total_ms: Date.now() - runStartedAt,
-				current_time: Date.now() - fileStartedAt,
-				file: fileName,
-				errors,
-			});
 		}
 	}
 	// CONSUME the staging form (WC-079). The "Values" the operator typed have
@@ -1863,6 +1931,8 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			summary: `OK. Imported ${filesProcessed} of ${filesData.length} (${nameMode} mode)${recordCountNote}${errors.length > 0 ? ' with errors' : ''}.`,
 			errors,
 			imported,
+			// the run to revert the whole import by (null: nothing was written)
+			bulk_process_id: bulkProcessId,
 		},
 		{ requestId: toolRequestId(ctx) },
 	);

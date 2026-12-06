@@ -1006,6 +1006,11 @@ else {
 					reason:
 						'the portal branches: add_new_element creates the media record in the portal target and links it from the host. The write targets the record it just created, so no stored value is overwritten by it.',
 				},
+				'src/core/tools/import_execute.ts#createBulkProcessRecord': {
+					verdict: 'new-record',
+					reason:
+						'the import batch’s own dd800 bulk-process record (RCX-146), minted at the batch’s first write (withRunMintedOnFirstWrite) — the revert handle every create/save of the batch carries; never a curated record. A batch that writes nothing mints none.',
+				},
 			},
 		},
 		'tools/tool_import_dedalo_csv/server/index.ts :: importFiles': {

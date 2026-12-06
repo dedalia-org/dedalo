@@ -272,13 +272,12 @@ describe('census — every dd800 bulk door declares its create-failure posture',
  * door-local dd800 mint) — or stand in {@link PENDING_BACKGROUND_WRITERS} with a
  * reason. Shrink-only. The behavioural half for the acquisition commits is
  * `tool_numisdata_acquisition_commit_native` (f) and
- * `tool_bibliography_acquisition_commit_native` (one run, every TM row, revert).
+ * `tool_bibliography_acquisition_commit_native` (one run, every TM row, revert), and
+ * for the file import `tool_import_files_bounds_native` (the same three).
  */
 const PENDING_BACKGROUND_WRITERS: ReadonlyMap<string, string> = new Map([
-	[
-		'tools/tool_import_files',
-		'Its creates/saves run per file with no dd800 (RCX-146 residue): the file-import door is W11’s (the explicit-id headroom wiring, RCX-079) and gets its run mint with it.',
-	],
+	// tools/tool_import_files left 2026-12-06: it mints its run at the first write
+	// (behavioural half: tool_import_files_bounds_native 'one dd800 run').
 ]);
 
 /**

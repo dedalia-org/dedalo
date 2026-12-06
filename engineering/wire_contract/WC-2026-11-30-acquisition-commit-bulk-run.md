@@ -62,3 +62,6 @@
   exact name, then the Auction by (company, number)); nothing is created before the run.
 - **Gate:** `tool_numisdata_acquisition_commit_native` (b) — a re-commit of a lot with no
   identifier is skipped with `bulk_process_id` null (red with the peek removed: a dd800 minted).
+- **Addendum (2026-12-06, W11):** the `tool_import_files` Open item is CLOSED — it mints its run
+  at the first write (WC-2026-12-06-import-files-bulk-run); the census PENDING list is empty. The
+  media-write-back Open item above still stands and now covers its run-born media records too.

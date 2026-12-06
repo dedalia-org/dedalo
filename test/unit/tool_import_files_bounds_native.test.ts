@@ -26,12 +26,13 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { INT4_MAX } from '../../src/core/concepts/section_id.ts';
+import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { currentCounterFloor, EXPLICIT_ID_MAX_GAP } from '../../src/core/db/explicit_id_guard.ts';
 import { readFirstItemBasenameCandidates, readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { insertMatrixRecordWithCounter } from '../../src/core/db/matrix_write.ts';
-import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
+import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
@@ -40,12 +41,18 @@ import {
 	enumeratedRecordId,
 	freeNameCandidates,
 } from '../../tools/tool_import_files/server/index.ts';
+import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
+import {
+	countRecordActivityRows,
+	sweepActivityRows,
+	sweepRecordActivityRows,
+} from '../helpers/activity_rows.ts';
+import { mustGet } from '../helpers/assert.ts';
 import {
 	CRAWL_EDITOR_USER_ID,
 	installCrawlPersonaFixture,
 	removeCrawlPersonaFixture,
 } from '../helpers/crawl_persona_fixture.ts';
-import { mustGet } from '../helpers/assert.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 
 const SECTION = 'test3';
@@ -62,6 +69,8 @@ const CAP = 5;
 
 /** Every id a leg mints OR TRIES (refusals included): a regression that creates is swept. */
 const created: number[] = [];
+/** Every dd800 run an import (or a revert) minted — swept after. */
+const runs: number[] = [];
 let root: Principal;
 let editor: Principal;
 
@@ -89,11 +98,19 @@ async function wireMatch(fullName: string, tipo = FILENAME): Promise<number[]> {
 	return [...(res.data as number[])].sort((a, b) => a - b);
 }
 
-async function enumerate(
-	fileName: string,
+interface ImportReport {
+	errors: string[];
+	bulk_process_id: number | null;
+}
+
+/** import_files in enumerate mode over `fileNames` (no staged upload: the ingest
+ * fails per file, AFTER the record and its role writes). Registers the run. */
+async function enumerateFiles(
+	fileNames: readonly string[],
 	principal: Principal = root,
 	extra: Record<string, unknown> = {},
-): Promise<{ errors: string[] }> {
+	roles: Record<string, unknown>[] = [],
+): Promise<ImportReport> {
 	const importFiles = await action('import_files');
 	const res = await importFiles.handler(
 		ctx(
@@ -105,15 +122,23 @@ async function enumerate(
 				tool_config: {
 					import_mode: 'section_resource',
 					import_file_name_mode: 'enumerate',
-					ddo_map: [{ role: 'target_component', tipo: MEDIA, section_tipo: SECTION }],
+					ddo_map: [{ role: 'target_component', tipo: MEDIA, section_tipo: SECTION }, ...roles],
 				},
-				files_data: [{ name: fileName }],
+				files_data: fileNames.map((name) => ({ name })),
 			},
 			principal,
 		),
 	);
-	return res.data as { errors: string[] };
+	const report = res.data as ImportReport;
+	if (report.bulk_process_id !== null) runs.push(report.bulk_process_id);
+	return report;
 }
+
+const enumerate = (
+	fileName: string,
+	principal: Principal = root,
+	extra: Record<string, unknown> = {},
+): Promise<ImportReport> => enumerateFiles([fileName], principal, extra);
 
 beforeAll(async () => {
 	await assertTestDatabase('tool_import_files_bounds_native');
@@ -140,6 +165,21 @@ afterAll(async () => {
 	await clearOntologyDerivedCaches();
 	await removeCrawlPersonaFixture();
 	for (const id of created) await cleanScratchRecord(SECTION, id, TABLE);
+	const bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
+	for (const id of runs) {
+		await sql.unsafe(
+			`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
+			[id],
+		);
+		await sql.unsafe(
+			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
+			[id],
+		);
+	}
+	await sweepRecordActivityRows('dd800', runs);
+	expect(await countRecordActivityRows('dd800', runs)).toBe(0);
+	await sweepActivityRows(SECTION);
+	await sweepRecordActivityRows(SECTION, created);
 	const residue = (await sql.unsafe(
 		`SELECT count(*)::int AS n FROM ${TABLE} WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
 		[SECTION, `{${created.join(',')}}`],
@@ -293,6 +333,8 @@ describe('RCX-230 / RCX-079: an enumerated filename id is a bounded record numbe
 			expect(report.errors).toHaveLength(1);
 			expect(report.errors[0]).toContain('would raise the record counter');
 			expect(await readMatrixRecord(TABLE, SECTION, id)).toBeNull();
+			// refused before the run is minted: no empty dd800 behind
+			expect(report.bulk_process_id).toBeNull();
 		}
 		expect(await currentCounterFloor(TABLE, SECTION)).toBe(before);
 	});
@@ -304,6 +346,67 @@ describe('RCX-230 / RCX-079: an enumerated filename id is a bounded record numbe
 		expect(report.errors).toHaveLength(1);
 		expect(report.errors[0]).toContain('Staged upload not found');
 		expect(await readMatrixRecord(TABLE, SECTION, id)).not.toBeNull();
+		expect(report.bulk_process_id).toBeGreaterThan(0);
+	});
+});
+
+describe('RCX-146: an import_files batch is ONE dd800 run — minted once, on every TM row, reverted whole', () => {
+	/** The bulk_process_id of every TM row of one record. */
+	async function tmRuns(sectionId: number): Promise<(number | null)[]> {
+		const rows = (await sql.unsafe(
+			`SELECT bulk_process_id FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2`,
+			[SECTION, sectionId],
+		)) as { bulk_process_id: number | null }[];
+		return rows.map((row) => (row.bulk_process_id === null ? null : Number(row.bulk_process_id)));
+	}
+
+	test(
+		'two enumerated files + a form value: one run, every TM row of both records carries it, the revert deletes both',
+		async () => {
+			const floor = await currentCounterFloor(TABLE, SECTION);
+			const ids = [floor + 1, floor + 2];
+			created.push(...ids);
+			const value = `${RUN} run leg`;
+			const report = await enumerateFiles(
+				ids.map((id) => `${id}-run.jpg`),
+				root,
+				{ components_temp_data: [{ tipo: FILENAME, section_tipo: SECTION, entries: [{ value }] }] },
+				[{ role: 'input_component', tipo: FILENAME, section_tipo: SECTION }],
+			);
+			const run = report.bulk_process_id as number;
+			expect(run).toBeGreaterThan(0);
+			const bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
+			const minted = (await sql.unsafe(
+				`SELECT count(*)::int AS n FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
+				[run],
+			)) as { n: number }[];
+			expect(minted[0]?.n).toBe(1);
+			for (const id of ids) {
+				const record = await readMatrixRecord(TABLE, SECTION, id);
+				expect(record, `${id} created`).not.toBeNull();
+				// FLOOR: the role write landed (the save the run must carry)
+				expect(JSON.stringify(record)).toContain(value);
+				const tm = await tmRuns(id);
+				expect(tm.length, `${id} has TM rows`).toBeGreaterThan(0);
+				expect(
+					tm.every((one) => one === run),
+					`${id}: ${tm}`,
+				).toBe(true);
+			}
+			const reverted = await toolTimeMachineBulkRevert(ctx({ bulk_process_id: run }));
+			expect(reverted.ok, JSON.stringify(reverted)).toBe(true);
+			runs.push(Number((reverted.data as { bulk_process_id: number }).bulk_process_id));
+			for (const id of ids) {
+				expect(await readMatrixRecord(TABLE, SECTION, id), `${id} reverted`).toBeNull();
+			}
+		},
+		SLOW,
+	);
+
+	test('a batch that writes nothing mints no run', async () => {
+		const report = await enumerateFiles(['0-x.jpg', '000.jpg']);
+		expect(report.errors).toHaveLength(2);
+		expect(report.bulk_process_id).toBeNull();
 	});
 });
 
