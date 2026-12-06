@@ -42,6 +42,7 @@ const P = `${TLD}3`;
 const Q = `${TLD}4`;
 const T = `${TLD}5`;
 const L = `${TLD}6`;
+const A = `${TLD}7`; // component_alias of P: its locators live under P's slot
 const NOLAN = 'lg-nolan';
 
 const SECTION_NODE = { model: 'section', parent: 'dd14', relations: [{ tipo: 'test24' }] };
@@ -79,6 +80,7 @@ const SITUATION = situation({
 		portal(Q),
 		{ tipo: T, ...SECTION_NODE },
 		{ tipo: L, parent: T, model: 'component_input_text' },
+		{ tipo: A, parent: S, model: 'component_alias', properties: { alias_of: P } },
 	],
 	records: [
 		...Array.from({ length: 10 }, (_, index) => ({
@@ -106,6 +108,7 @@ const IDENTITIES = profileIdentities('prefetch_bounds_native', {
 			[S, K, 1],
 			[S, P, 1],
 			[S, Q, 1],
+			[S, A, 1],
 			[T, T, 1],
 			[T, L, 1],
 		],
@@ -113,21 +116,26 @@ const IDENTITIES = profileIdentities('prefetch_bounds_native', {
 });
 
 let full: Principal;
-let batches: ReturnType<typeof spyOn>;
+// Nullable + try/finally (review S3 #4): a beforeAll that fails before the spy
+// is installed must still sweep the identities and drop the situation.
+let batches: ReturnType<typeof spyOn> | null = null;
 
 beforeAll(async () => {
 	await assertTestDatabase('prefetch_bounds_native');
+	batches = spyOn(matrix, 'readMatrixRecordBatch');
 	await ensureSituation(SITUATION);
 	full = (await IDENTITIES.install()).full;
-	batches = spyOn(matrix, 'readMatrixRecordBatch');
 }, 60000);
 
-afterEach(() => batches.mockClear());
+afterEach(() => batches?.mockClear());
 
 afterAll(async () => {
-	batches.mockRestore();
-	await IDENTITIES.sweep();
-	expect(await dropSituation(SITUATION)).toBe(0);
+	try {
+		batches?.mockRestore();
+		await IDENTITIES.sweep();
+	} finally {
+		expect(await dropSituation(SITUATION)).toBe(0);
+	}
 }, 60000);
 
 /** A list read of S/1..3 as FULL with a client show map. */
@@ -143,7 +151,7 @@ function readWith(ddoMap: object[]) {
 
 /** Every T id the batch door was asked for (prefetch is the only batch reader of T). */
 const prefetchedT = (): number[] =>
-	batches.mock.calls
+	(batches?.mock.calls ?? [])
 		.filter((call: unknown[]) => call[1] === T)
 		.flatMap((call: unknown[]) => call[2] as number[]);
 
@@ -164,9 +172,14 @@ describe('RCX-273: the page prefetch follows the gated map, bounded', () => {
 		expect([...new Set(prefetchedT())].sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5]);
 	});
 
+	test("an ALIAS column of P prefetches P's targets (keyed by its data tipo)", async () => {
+		await readWith([{ tipo: A, parent: S, section_tipo: S }]);
+		expect([...new Set(prefetchedT())].sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5]);
+	});
+
 	test('the per-read budget bounds the prefetch, never the output', async () => {
 		const unbounded = JSON.stringify((await readWith(P_MAP)).data);
-		batches.mockClear();
+		batches?.mockClear();
 		const lowered = spyOn(loader, 'prefetchLocatorBudget').mockReturnValue(2);
 		try {
 			const bounded = await readWith(P_MAP);
@@ -187,7 +200,7 @@ describe('RCX-273: the page prefetch follows the gated map, bounded', () => {
 			section_id: index + 1,
 		}));
 		await loader.prefetchRecords(emission, targets);
-		const sizes = batches.mock.calls
+		const sizes = (batches?.mock.calls ?? [])
 			.filter((call: unknown[]) => call[1] === T)
 			.map((call: unknown[]) => (call[2] as number[]).length);
 		expect(sizes.reduce((sum: number, size: number) => sum + size, 0)).toBe(over);

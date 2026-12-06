@@ -45,6 +45,7 @@ import {
 	isInTransaction,
 	withSavepointIfInTransaction,
 } from '../db/postgres.ts';
+import { currentOntologyGeneration, mayMemoizeAt } from '../ontology/cache_invalidation.ts';
 import { forgetCacheOrigin, recordCacheOrigin } from '../ontology/cache_origins.ts';
 import {
 	PROFILE_SECTION_TIPO,
@@ -122,7 +123,12 @@ export function unregisterSectionDataListener(listener: SectionDataListener): vo
  * build-then-set read captures it before its first await and memoizes only if
  * no data clear ran meanwhile — else a read that overlapped the write re-seeds
  * the pre-write answer until the NEXT write to that section. Not request state:
- * an invalidation counter.
+ * an invalidation counter. THE RULE IS THE CHANNEL'S: every
+ * registerSectionDataListener / createDataCache registrant memoizes through
+ * memoizeDataReadAt / memoizeDerivedReadAt (or the may… predicates on the
+ * assignment line of a single-slot cache) or sits in the pinned exemption list
+ * with its reason — derived census: test/unit/data_cache_generation_native.test.ts
+ * (a TRIPWIRES.md row).
  */
 let sectionDataGeneration = 0;
 
@@ -138,6 +144,53 @@ export function currentSectionDataGeneration(): number {
  */
 export function mayMemoizeDataReadAt(generation: number): boolean {
 	return !isInTransaction() && generation === sectionDataGeneration;
+}
+
+/**
+ * Memoize `value` read under section-data `generation` (captured BEFORE the
+ * read's first await) unless mayMemoizeDataReadAt says no — the answer is still
+ * served by the caller. THE memoize door of a record-derived cache: every
+ * registerSectionDataListener / createDataCache registrant memoizes through it
+ * (or memoizeDerivedReadAt), or sits in the pinned exemption list of
+ * test/unit/data_cache_generation_native.test.ts with its reason.
+ */
+export function memoizeDataReadAt<K, V>(
+	cache: Map<K, V>,
+	key: K,
+	value: V,
+	generation: number,
+): void {
+	if (mayMemoizeDataReadAt(generation)) cache.set(key, value);
+}
+
+/**
+ * memoizeDataReadAt for a cache derived from BOTH channels (record data and the
+ * ontology): memoized only if neither a record write nor an ontology write
+ * overlapped the read (cache_invalidation.ts mayMemoizeAt) and no tx is open.
+ */
+export function memoizeDerivedReadAt<K, V>(
+	cache: Map<K, V>,
+	key: K,
+	value: V,
+	generations: DerivedGenerations,
+): void {
+	if (mayMemoizeDerivedAt(generations)) cache.set(key, value);
+}
+
+/** Both generations a two-channel read captures BEFORE its first await. */
+export interface DerivedGenerations {
+	readonly ontology: number;
+	readonly data: number;
+}
+
+/** Capture both generations (ontology + section data) before a two-channel read. */
+export function currentDerivedGenerations(): DerivedGenerations {
+	return { ontology: currentOntologyGeneration(), data: sectionDataGeneration };
+}
+
+/** May a two-channel answer be memoized now (memoizeDerivedReadAt's predicate)? */
+export function mayMemoizeDerivedAt(generations: DerivedGenerations): boolean {
+	return mayMemoizeAt(generations.ontology) && mayMemoizeDataReadAt(generations.data);
 }
 
 function notifySectionDataListeners(sectionTipo: string): void {

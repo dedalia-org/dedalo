@@ -22,7 +22,12 @@
 import { sql } from '../db/postgres.ts';
 import { createDataCache } from '../ontology/cache_factory.ts';
 import { currentApplicationLang, currentDataLang } from '../resolve/request_lang.ts';
-import { registerSectionDataListener } from '../section_record/save_event.ts';
+import {
+	currentSectionDataGeneration,
+	mayMemoizeDataReadAt,
+	memoizeDataReadAt,
+	registerSectionDataListener,
+} from '../section_record/save_event.ts';
 
 /**
  * One select_lang option (PHP get_list_of_values item). Unlike the generic
@@ -109,6 +114,7 @@ export async function getLangSectionIdByCode(code: string): Promise<number | nul
 export async function getLangCodeBySectionId(sectionId: number): Promise<string | null> {
 	if (!Number.isInteger(sectionId) || sectionId < 1) return null;
 	if (langCodeCache.has(sectionId)) return langCodeCache.get(sectionId) ?? null;
+	const generation = currentSectionDataGeneration(); // before the first await (RCX-271 class)
 
 	// CODE_TIPO is a fixed ontology constant (tipo-grammar safe); the id is bound.
 	const rows = (await sql.unsafe(
@@ -122,7 +128,7 @@ export async function getLangCodeBySectionId(sectionId: number): Promise<string 
 
 	const code = rows[0]?.code;
 	const tag = code !== null && code !== undefined && code !== '' ? `lg-${code}` : null;
-	langCodeCache.set(sectionId, tag);
+	memoizeDataReadAt(langCodeCache, sectionId, tag, generation);
 	return tag;
 }
 
@@ -132,6 +138,9 @@ export async function getLangCodeBySectionId(sectionId: number): Promise<string 
  */
 async function resolveProjectLangs(): Promise<ResolvedLang[]> {
 	if (resolvedLangsCache !== null) return resolvedLangsCache;
+	// Captured before the first await (RCX-271 class): an lg1 write during the
+	// read leaves the list served but NOT memoized.
+	const generation = currentSectionDataGeneration();
 	const { config } = await import('../../config/config.ts');
 	const codes = config.menu.projectsDefaultLangs.map((lang) => lang.replace('lg-', ''));
 	// TERM_TIPO/CODE_TIPO are fixed ontology constants (tipo-grammar safe); only
@@ -145,12 +154,13 @@ async function resolveProjectLangs(): Promise<ResolvedLang[]> {
 		   AND "string"->'${CODE_TIPO}'->0->>'value' = ANY(string_to_array($2, ','))`,
 		[LANGS_SECTION_TIPO, codes.join(',')],
 	)) as { section_id: number; code: string | null; names: LangName[] | null }[];
-	resolvedLangsCache = rows.map((row) => ({
+	const resolved = rows.map((row) => ({
 		section_id: row.section_id,
 		code: row.code ?? '',
 		names: Array.isArray(row.names) ? row.names : [],
 	}));
-	return resolvedLangsCache;
+	if (mayMemoizeDataReadAt(generation)) resolvedLangsCache = resolved;
+	return resolved;
 }
 
 /**

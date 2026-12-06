@@ -4094,7 +4094,7 @@ export async function readSectionRowsEmission(
 	// keys, bounded per key and per read (RCX-273, record_loader.ts
 	// pagePrefetchLocators); anything beyond lazy-loads, so the bounds shape
 	// the batch width, never the output.
-	const pageLocators = pagePrefetchLocators(rows, ddoMap, callerTipo);
+	const pageLocators = await pagePrefetchLocators(rows, ddoMap, callerTipo);
 	if (pageLocators.length > 0) await prefetchRecords(emission, pageLocators);
 	for (const row of rows) {
 		await readSource.emitRow({

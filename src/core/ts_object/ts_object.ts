@@ -77,6 +77,7 @@ import {
 import { stripTags } from '../resolve/html_text.ts';
 import { currentDataLang } from '../resolve/request_lang.ts';
 import { countInverseReferences } from '../search/search_related.ts';
+import { currentSectionDataGeneration, memoizeDataReadAt } from '../section_record/save_event.ts';
 import { escapeHtml } from '../security/html_escape.ts';
 import type { Principal } from '../security/permissions.ts';
 import { getPermissions } from '../security/permissions.ts';
@@ -377,9 +378,10 @@ export async function getCountDataGroupBy(
 		const cacheKey = `${sectionTipo}_${sectionId}`;
 		let records = resolvedChildCache.get(cacheKey);
 		if (records === undefined) {
+			const generation = currentSectionDataGeneration(); // before the await (RCX-271 class)
 			records = await getChildrenRecursive(sectionId, sectionTipo);
 			if (resolvedChildCache.size >= 1000) resolvedChildCache.clear();
-			resolvedChildCache.set(cacheKey, records);
+			memoizeDataReadAt(resolvedChildCache, cacheKey, records, generation);
 		}
 		for (const record of records) {
 			targets.push({ section_tipo: record.section_tipo, section_id: record.section_id });

@@ -112,7 +112,10 @@ export function isOntologyCacheClearerRegistered(clearer: CacheClearer): boolean
  * the typed `createOntologyCache<K, V>()` call, and floors on typed-call
  * registrants so a blind pattern is red), which also refuses a bare `.set(` on
  * a factory cache and an unguarded slot assignment. createDataCache caches are
- * not hub registrants (record-write channel) and are outside this rule.
+ * not hub registrants (record-write channel): their twin rule is the
+ * section-data generation (section_record/save_event.ts), census in
+ * test/unit/data_cache_generation_native.test.ts. A cache fed by BOTH channels
+ * memoizes through save_event's memoizeDerivedReadAt (it calls mayMemoizeAt).
  * Gates: test/unit/{ontology,resolver,ontology_derived_cache}_generation_guard_native.test.ts.
  */
 let ontologyGeneration = 0;

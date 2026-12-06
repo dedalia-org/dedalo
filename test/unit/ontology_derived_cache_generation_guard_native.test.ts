@@ -434,7 +434,7 @@ const UNGUARDED_REGISTRANTS: Record<string, string> = {
  */
 const BARE_SET_EXCEPTIONS: Record<string, string> = {
 	'src/core/relations/datalist.ts#datalistKeysBySection':
-		'eviction index, written only inside the mayMemoizeAt-guarded store block',
+		'eviction index, written only inside the mayMemoizeDerivedAt-guarded store block',
 	'src/core/ontology/resolver.ts#nodeCache':
 		"cacheSet: resolver's own door, in-tx + generation checked before the set",
 };
@@ -443,7 +443,10 @@ const ROOT = `${import.meta.dir}/../..`;
 // The typed call `createOntologyCache<K, V>()` is the common spelling: `[<(]`.
 // createDataCache is not a hub registrant (record-write channel).
 const REGISTRANT = /registerOntologyCacheClearer\s*\(|createOntologyCache\s*[<(]/;
-const GUARD = /currentOntologyGeneration|memoizeAtGeneration|memoizeOntologyRead|mayMemoizeAt/;
+// The two-channel helpers (section_record/save_event.ts: ontology AND record
+// data generations, RCX-271 class) are this guard too — they call mayMemoizeAt.
+const GUARD =
+	/currentOntologyGeneration|memoizeAtGeneration|memoizeOntologyRead|mayMemoizeAt|currentDerivedGenerations|memoizeDerivedReadAt|mayMemoizeDerivedAt/;
 
 async function registrantTexts(): Promise<Map<string, string>> {
 	const texts = new Map<string, string>();

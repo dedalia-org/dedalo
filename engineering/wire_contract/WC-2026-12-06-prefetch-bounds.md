@@ -28,3 +28,10 @@ None.
 `readMatrixRecordBatch`): a [K] read prefetches nothing from T; a [P] read prefetches P's
 targets only, never Q's; budget lowered to 2 → ≤ 2 prefetched, output identical; a prefetch
 of limit+5 targets reads in chunks ≤ limit and leaves the cache within it.
+
+## Addendum 2026-12-06 — keyed by the column's DATA tipo (review of 6e0dc8f440..02aafadd0f, S3 #3)
+
+A direct column is keyed by `resolveDataTipo(ddo.tipo)`, not `ddo.tipo`: an alias column's
+locators live under its target's slot (as `emitDdoData` reads them), so keying by the alias
+tipo lost its batch (each locator lazy-loaded — the N+1 back). Gate: prefetch_bounds_native
+"an ALIAS column of P prefetches P's targets"; mutant (ddo.tipo) → red.

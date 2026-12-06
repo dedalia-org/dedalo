@@ -507,6 +507,8 @@ const TRIPWIRES = [
 	'test/unit/retired_keys_doc_tripwire.test.ts',
 	// W3 / G2 — every server-tree regex is proven linear, or exempted with a timing proof (2026-12-05).
 	'test/unit/redos_lint_tripwire.test.ts',
+	// W1 / RCX-271 class — every record-write-channel cache memoizes behind the data generation (2026-12-06).
+	'test/unit/data_cache_generation_native.test.ts',
 ];
 
 // ---------------------------------------------------------------------------

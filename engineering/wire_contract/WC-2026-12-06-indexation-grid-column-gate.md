@@ -26,3 +26,12 @@ None new: a request is answered with fewer columns.
 `test/unit/indexation_grid_read_door_native.test.ts` (f) — persona PORTAL_DENIED (no grant on
 the top portal test6837): no fragments, no test6837 column; control persona has both.
 Mutant (gate off) → red.
+
+## Addendum 2026-12-06 — no text_area exemption (review of 6e0dc8f440..02aafadd0f, S3 #2)
+
+The top-level column gate no longer exempts a `component_text_area` in `indexation_list` mode.
+The exemption had no leg (the fixture quotes through a portal) and was redundant: a row whose
+TAGGED quote (the locator's section + `tag_component_tipo`) is refused is withheld and counted
+by `withholdUnquotableRows` before any column is built, on the same pair the column gate would
+ask. Any other top-level text_area is a plain column (dropped when unreadable, as in the
+section read). A nested quoted text_area keeps its own quote key. Stricter, never looser.

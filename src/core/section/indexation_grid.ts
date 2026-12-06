@@ -1476,11 +1476,16 @@ async function gridRowCells(
  * A head / row column is served only when the caller may read it at the
  * section it is read from — the section read's top-level rule (STEP 11,
  * ddoIsAuthorized): a level-0 column is DROPPED, never floored (RCX-122,
- * WC-2026-12-06-indexation-grid-column-gate). Two things are NOT re-judged,
- * exactly as in the section read: a quoted text_area keeps its own key (the
- * quote gate withholds the ROW, textAreaIndexationCell), and a portal column's
+ * WC-2026-12-06-indexation-grid-column-gate). A top-level text_area is judged
+ * like any column: its TAGGED quote was already decided per row before any
+ * column is built (withholdUnquotableRows — refused ⇒ the row withheld and
+ * counted, on the same section + text_area pair), so a denied tagged quote
+ * never reaches here; any other text_area is a plain column (review of
+ * 6e0dc8f440..02aafadd0f S3 #2: the former exemption was unprovable, and
+ * redundant). Not re-judged, exactly as in the section read: a portal column's
  * children inherit read through the authorized portal (subdatum,
- * permissions.inheritSubdatumPermission) — the portal itself is what is judged.
+ * permissions.inheritSubdatumPermission) — the portal itself is what is judged;
+ * a NESTED quoted text_area keeps its own key (textAreaIndexationCell).
  */
 async function gridColumnReadable(
 	ctx: GridContext,
@@ -1488,7 +1493,6 @@ async function gridColumnReadable(
 	sectionTipo: string,
 ): Promise<boolean> {
 	if (ctx.columnGate === undefined) return true;
-	if (ddo.model === 'component_text_area' && ddo.mode === 'indexation_list') return true;
 	return ctx.columnGate(sectionTipo, ddo.tipo);
 }
 

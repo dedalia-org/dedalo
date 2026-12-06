@@ -28,7 +28,6 @@ import type { MatrixRecord } from '../../db/matrix.ts';
 import { assertMatrixTable } from '../../db/matrix.ts';
 import { sql } from '../../db/postgres.ts';
 import { createDataCache } from '../../ontology/cache_factory.ts';
-import { currentOntologyGeneration, mayMemoizeAt } from '../../ontology/cache_invalidation.ts';
 import {
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
@@ -37,8 +36,8 @@ import {
 import { readComponentItems } from '../../resolve/component_data.ts';
 import { composeContains, relationProbeGroups } from '../../search/containment.ts';
 import {
-	currentSectionDataGeneration,
-	mayMemoizeDataReadAt,
+	currentDerivedGenerations,
+	memoizeDerivedReadAt,
 } from '../../section_record/save_event.ts';
 import { currentPrincipal } from '../../security/request_context.ts';
 
@@ -128,8 +127,7 @@ export async function getActiveRequestConfigPresets(): Promise<RequestConfigPres
 	// Captured before the first await (RCX-271): a dd1244 write — or an ontology
 	// write, which may move the tables/models read below — during the read
 	// leaves the answer served but NOT memoized; so does a read inside a tx.
-	const generation = currentOntologyGeneration();
-	const dataGeneration = currentSectionDataGeneration();
+	const generations = currentDerivedGenerations();
 
 	const table = await getMatrixTableFromTipo(REQUEST_CONFIG_PRESETS_SECTION_TIPO);
 	if (table === null) return [];
@@ -238,18 +236,8 @@ export async function getActiveRequestConfigPresets(): Promise<RequestConfigPres
 		active.push({ tipo, sectionTipo, mode, userId, public: isPublic, data });
 	}
 
-	memoizeActivePresets(active, generation, dataGeneration);
+	memoizeDerivedReadAt(activePresetsCache, ACTIVE_PRESETS_KEY, active, generations);
 	return active;
-}
-
-/** Memoize the active list only if no ontology/data write overlapped its read and no tx is open (RCX-271). */
-function memoizeActivePresets(
-	active: RequestConfigPreset[],
-	generation: number,
-	dataGeneration: number,
-): void {
-	if (!mayMemoizeAt(generation) || !mayMemoizeDataReadAt(dataGeneration)) return;
-	activePresetsCache.set(ACTIVE_PRESETS_KEY, active);
 }
 
 /**

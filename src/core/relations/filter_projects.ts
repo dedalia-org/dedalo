@@ -28,15 +28,15 @@ import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import { sql } from '../db/postgres.ts';
 import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
-import {
-	currentOntologyGeneration,
-	memoizeAtGeneration,
-	registerOntologyCacheClearer,
-} from '../ontology/cache_invalidation.ts';
+import { registerOntologyCacheClearer } from '../ontology/cache_invalidation.ts';
 import { getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts';
 import { resolveComponentValue, shownItems } from '../resolve/component_data.ts';
 import { currentDataLang } from '../resolve/request_lang.ts';
-import { registerSectionDataListener } from '../section_record/save_event.ts';
+import {
+	currentDerivedGenerations,
+	memoizeDerivedReadAt,
+	registerSectionDataListener,
+} from '../section_record/save_event.ts';
 import { getUserProjects, type Principal } from '../security/permissions.ts';
 import { currentPrincipal } from '../security/request_context.ts';
 import { getParentsRecursive } from './parent.ts';
@@ -230,14 +230,16 @@ export async function getUserAuthorizedProjects(): Promise<readonly AuthorizedPr
 	// deny, ISO-01 polarity — nothing is cached for it). The real callers
 	// (portal.ts get_data/list) are all on the authenticated dispatch path.
 	if (principal === undefined) return [];
+	// Both channels (RCX-271 class): a dd153 write — or an ontology write —
+	// during the build leaves the list served but NOT memoized.
+	const generations = currentDerivedGenerations();
 	const scope = await resolveProjectsScope(principal);
 	const dataLang = currentDataLang();
 	const cacheKey = projectsScopeKey(scope, dataLang);
 	const cached = authorizedProjectsCache.get(cacheKey);
 	if (cached !== undefined) return cached;
-	const generation = currentOntologyGeneration();
 	const projects = await buildAuthorizedProjects(scope, dataLang);
-	memoizeAtGeneration(authorizedProjectsCache, cacheKey, projects, generation);
+	memoizeDerivedReadAt(authorizedProjectsCache, cacheKey, projects, generations);
 	return projects;
 }
 

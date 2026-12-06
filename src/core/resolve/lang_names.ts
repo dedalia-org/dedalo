@@ -10,6 +10,7 @@
 
 import { sql } from '../db/postgres.ts';
 import { createDataCache } from '../ontology/cache_factory.ts';
+import { currentSectionDataGeneration, memoizeDataReadAt } from '../section_record/save_event.ts';
 import { currentDataLang } from './request_lang.ts';
 
 const LANGS_SECTION_TIPO = 'lg1';
@@ -58,6 +59,7 @@ export async function getLangNameFromCode(
 	const cacheKey = `${langCode}_${lang}_${dataLang}`;
 	const cached = nameCache.get(cacheKey);
 	if (cached !== undefined) return cached;
+	const generation = currentSectionDataGeneration(); // before the first await (RCX-271 class)
 	const code = langCode.replace('lg-', '');
 	const rows = (await sql.unsafe(
 		`SELECT "string"->'${TERM_TIPO}' AS names
@@ -68,7 +70,7 @@ export async function getLangNameFromCode(
 	)) as { names: LangName[] | null }[];
 	const names = Array.isArray(rows[0]?.names) ? (rows[0]?.names as LangName[]) : [];
 	const name = fallbackLangValue(names, lang, dataLang);
-	nameCache.set(cacheKey, name);
+	memoizeDataReadAt(nameCache, cacheKey, name, generation);
 	return name;
 }
 

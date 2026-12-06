@@ -64,11 +64,7 @@ import { readMatrixRecord } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { createDataCache } from '../ontology/cache_factory.ts';
-import {
-	currentOntologyGeneration,
-	memoizeAtGeneration,
-	registerOntologyCacheClearer,
-} from '../ontology/cache_invalidation.ts';
+import { registerOntologyCacheClearer } from '../ontology/cache_invalidation.ts';
 import {
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
@@ -80,6 +76,11 @@ import { getTldFromTipo } from '../ontology/tld.ts';
 import { isEmptyDataItem } from '../resolve/data_item_emptiness.ts';
 import type { CellFrontier, CellValueResolveOptions } from '../resolve/relation_list.ts';
 import { currentDataLang } from '../resolve/request_lang.ts';
+import {
+	currentDerivedGenerations,
+	type DerivedGenerations,
+	memoizeDerivedReadAt,
+} from '../section_record/save_event.ts';
 
 /**
  * What a frontier-armed caller threads into a term read. `frontier` = the
@@ -240,7 +241,7 @@ export async function getMainLang(sectionTipo: string): Promise<string> {
 	if (sectionTipo === 'lg1') return 'lg-eng';
 	const cached = mainLangCache.get(sectionTipo);
 	if (cached !== undefined) return cached;
-	const generation = currentOntologyGeneration();
+	const generation = currentDerivedGenerations(); // ontology + record data (RCX-271 class)
 
 	let mainLang: string | null = null;
 	const tld = (getTldFromTipo(sectionTipo) ?? '').toLowerCase();
@@ -272,7 +273,7 @@ export async function getMainLang(sectionTipo: string): Promise<string> {
 		else if (sectionTipo === 'hierarchy1') mainLang = config.lang.dataLangDefault;
 		else mainLang = 'lg-eng';
 	}
-	memoizeAtGeneration(mainLangCache, sectionTipo, mainLang, generation);
+	memoizeDerivedReadAt(mainLangCache, sectionTipo, mainLang, generation);
 	return mainLang;
 }
 
@@ -542,7 +543,7 @@ export async function getTermTextByLocator(
 
 	const scopeKey = scope ?? '';
 	const cacheUid = `${sectionTipo}_${sectionId}_${scopeKey}_${lang}`;
-	const generation = currentOntologyGeneration();
+	const generation = currentDerivedGenerations(); // ontology + record data (RCX-271 class)
 	const termTipos = await getTermTipos(sectionTipo, scope);
 	// A term crossing into other records never touches the cache (T1-32).
 	const cacheable = !(await termCrossesRecords(sectionTipo, termTipos));
@@ -598,11 +599,12 @@ async function termParts(
 
 /**
  * Bounded content-keyed store (PHP's O(1) whole-cache drop on overflow), under
- * the hub generation the read started at (RCD-45: never re-seeds a cleared cache).
+ * the hub + section-data generations the read started at (RCD-45, RCX-271 class:
+ * never re-seeds a cleared cache).
  */
-function storeTerm(cacheUid: string, value: TermText, generation: number): void {
+function storeTerm(cacheUid: string, value: TermText, generation: DerivedGenerations): void {
 	if (termByLocatorCache.size >= 1000) termByLocatorCache.clear();
-	memoizeAtGeneration(termByLocatorCache, cacheUid, value, generation);
+	memoizeDerivedReadAt(termByLocatorCache, cacheUid, value, generation);
 }
 
 /**
@@ -663,7 +665,7 @@ export async function getDdoValueByLocator(
 	if (tipos.length === 0) return '';
 
 	const cacheUid = `${sectionTipo}_${sectionId}_ddo:${tipos.join('+')}_${lang}`;
-	const generation = currentOntologyGeneration();
+	const generation = currentDerivedGenerations(); // ontology + record data (RCX-271 class)
 	const cacheable = !(await termCrossesRecords(sectionTipo, tipos));
 	const cached = cacheable ? termByLocatorCache.get(cacheUid) : undefined;
 	if (cached !== undefined) return cached.text;

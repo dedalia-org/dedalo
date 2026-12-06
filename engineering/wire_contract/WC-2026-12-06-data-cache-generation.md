@@ -29,3 +29,19 @@ None.
 ontology35, dd1244 are served but re-read; a presets read inside a transaction is re-read
 after it. Mutants (measured): no bump → bump + hierarchy1 + dd1244 legs red (ontology35 is
 double-held by the ontology generation); presets unguarded → its raced + transaction legs red.
+
+## Addendum 2026-12-06 — the rule is the CHANNEL's, with a census (review of 6e0dc8f440..02aafadd0f, S2)
+
+The first cut guarded three caches; the same build-then-set race stayed live in every other
+record-write-channel cache (authorized projects dd153, the relations datalist, select_lang,
+lang names, environment project langs, the TM bare count, term_resolver, the ts_object
+child cache). Now every `registerSectionDataListener` / `createDataCache` registrant memoizes
+through `memoizeDataReadAt` (record data) or `memoizeDerivedReadAt` (record data AND
+ontology — `currentDerivedGenerations` captured before the first await), or is pinned in the
+census's exemption list with its reason: own equivalent guard (model_section pairingEpoch,
+observer build token, the SecurityCache generation), a promise stored before its first await
+(permissions tmNoteFacts, security_access_datalist), a TTL-bounded estimate or DDL presence
+(src/core/search bare_count / sql_assembler / search_store). Census + outcome legs:
+`test/unit/data_cache_generation_native.test.ts` (TRIPWIRES.md row, db tier). Mutants
+(measured): the derived helper ignoring the data generation → the dd1244 and dd153 legs red;
+a bare `.set(` (lang_names) or an off-guard slot assignment (select_lang) → the census red.

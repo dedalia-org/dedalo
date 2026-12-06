@@ -58,18 +58,18 @@ import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getLabels } from '../labels/catalog.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
-import {
-	currentOntologyGeneration,
-	mayMemoizeAt,
-	memoizeAtGeneration,
-	registerOntologyCacheClearer,
-} from '../ontology/cache_invalidation.ts';
+import { registerOntologyCacheClearer } from '../ontology/cache_invalidation.ts';
 import { registerPairingChangeListener } from '../ontology/model_section.ts';
 import { getMatrixTableFromTipo, getModelByTipo, getNode } from '../ontology/resolver.ts';
 import { resolveComponentValue, shownItems } from '../resolve/component_data.ts';
 import { currentApplicationLang } from '../resolve/request_lang.ts';
 import type { SearchStatement } from '../search/search_statement.ts';
-import { registerSectionDataListener } from '../section_record/save_event.ts';
+import {
+	currentDerivedGenerations,
+	mayMemoizeDerivedAt,
+	memoizeDerivedReadAt,
+	registerSectionDataListener,
+} from '../section_record/save_event.ts';
 import type { Principal } from '../security/permissions.ts';
 import { currentPrincipal } from '../security/request_context.ts';
 import {
@@ -993,8 +993,9 @@ async function getTargetSectionDatalist(
 	owner: DatalistOwner,
 	lang: string,
 ): Promise<DatalistItem[]> {
-	// Captured BEFORE the ontology reads that shape the key and the list (RCD-45).
-	const generation = currentOntologyGeneration();
+	// Captured BEFORE the ontology reads that shape the key and the list (RCD-45)
+	// — and the target records it lists (RCX-271 class: both channels).
+	const generations = currentDerivedGenerations();
 	const sources = await resolveDatalistSources(componentTipo, componentProperties, owner, lang);
 	const statements = await buildTargetStatements(sources, currentPrincipal());
 	// Owner section is part of the key — see the datalistCache doc-block: the
@@ -1073,10 +1074,11 @@ async function getTargetSectionDatalist(
 	// Store + index in ONE synchronous block (no await in between): an eviction
 	// event landing mid-populate must never leave a cached list the section
 	// index cannot reach (see datalistKeysBySection). A build an ontology write
-	// overlapped (or an in-tx one) is served, never stored (RCD-45).
-	if (!mayMemoizeAt(generation)) return items;
+	// overlapped — or a record write to a target section (or an in-tx one) — is
+	// served, never stored (RCD-45, RCX-271 class).
+	if (!mayMemoizeDerivedAt(generations)) return items;
 	if (datalistCache.size >= MAX_DATALIST_CACHE_ENTRIES) clearDatalistCache();
-	memoizeAtGeneration(datalistCache, cacheKey, items, generation);
+	memoizeDerivedReadAt(datalistCache, cacheKey, items, generations);
 	for (const targetSection of targetSections) {
 		let keysOfSection = datalistKeysBySection.get(targetSection);
 		if (keysOfSection === undefined) {

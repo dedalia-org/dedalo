@@ -78,6 +78,7 @@ import type {
 } from '../section/read_source.ts';
 import { loadRecordCached } from '../section/record_loader.ts';
 import { injectComponentData } from '../section_record/index.ts';
+import { currentSectionDataGeneration, memoizeDataReadAt } from '../section_record/save_event.ts';
 import { ddoIsAuthorized, type Principal, SUPERUSER_ID } from '../security/permissions.ts';
 import { readLaneValueAt } from '../tm_record/lane_state.ts';
 import { MALFORMED_RELATION_VALUE_ERROR } from '../tm_record/relation_snapshot_shape.ts';
@@ -507,6 +508,7 @@ interface TmRawRow {
  * the opposite end.
  */
 async function tmCount(whereSql: string, params: unknown[]): Promise<number> {
+	const generation = currentSectionDataGeneration(); // before the first await (RCX-271 class)
 	await ensureTmHistoryReady();
 	const ttl = config.ops.tmCountCacheTtlMs;
 	const bare = whereSql === 'true';
@@ -517,7 +519,7 @@ async function tmCount(whereSql: string, params: unknown[]): Promise<number> {
 	const rows = (await sql.unsafe(tmHistoryCountSql(whereSql), params)) as { c: number }[];
 	const value = Number(rows[0]?.c ?? 0);
 	if (bare && ttl > 0) {
-		tmBareCountCache.set('bare', { value, at: Date.now() });
+		memoizeDataReadAt(tmBareCountCache, 'bare', { value, at: Date.now() }, generation);
 	}
 	return value;
 }

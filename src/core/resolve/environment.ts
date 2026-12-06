@@ -21,6 +21,7 @@ import { sql } from '../db/postgres.ts';
 import { getLabelsVersion, labelsServingLang } from '../labels/catalog.ts';
 import { resolveMediaAccessMode } from '../media/protection.ts';
 import { createDataCache } from '../ontology/cache_factory.ts';
+import { currentSectionDataGeneration, memoizeDataReadAt } from '../section_record/save_event.ts';
 import type { Principal } from '../security/permissions.ts';
 import { SESSION_IDLE_TTL_SECONDS, type Session } from '../security/session_store.ts';
 import { getAdditionalToolsUrlMap } from '../tools/paths.ts';
@@ -503,8 +504,9 @@ async function getProjectsDefaultLangs(): Promise<ProjectLangEntry[]> {
 	const dataLang = currentDataLang();
 	const cached = projectsLangsCache.get(dataLang);
 	if (cached !== undefined) return cached;
+	const generation = currentSectionDataGeneration(); // before the first await (RCX-271 class)
 	const entries = await resolveProjectsDefaultLangs(dataLang);
-	projectsLangsCache.set(dataLang, entries);
+	memoizeDataReadAt(projectsLangsCache, dataLang, entries, generation);
 	return entries;
 }
 

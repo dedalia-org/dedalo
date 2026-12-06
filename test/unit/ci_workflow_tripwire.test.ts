@@ -913,6 +913,10 @@ const NOT_HERMETIC: ReadonlyMap<string, string> = new Map([
 		'test/unit/secret_value_never_raw_native.test.ts',
 		'It writes an Argon2 sentinel into the ACL fixture user and a scratch test3 record, then drives read_raw, every export format, the raw GET view and the SQO console against the suite Postgres, so it cannot run without a live suite Postgres.',
 	],
+	[
+		'test/unit/data_cache_generation_native.test.ts',
+		'Its outcome legs race real reads (hierarchy1, ontology35, dd1244 presets, the dd153 authorized projects) and an in-transaction read against the suite Postgres, so it cannot run without a live suite Postgres.',
+	],
 ]);
 
 /**

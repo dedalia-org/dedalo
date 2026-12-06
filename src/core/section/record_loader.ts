@@ -24,6 +24,7 @@
 import { type Ddo, SELF_SENTINEL } from '../concepts/ddo.ts';
 import { type MatrixRecord, readMatrixRecordBatch } from '../db/matrix.ts';
 import { memoizedReadMatrixRecord, seedRecordMemo } from '../db/record_memo.ts';
+import { resolveDataTipo } from '../ontology/alias.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 import type { EmissionContext } from '../resolve/component_data.ts';
 
@@ -156,16 +157,18 @@ export function recordLoaderCacheSize(emission: EmissionContext): number {
 /**
  * The page's prefetch locators (RCX-273): ONLY the relation keys of the read's
  * DIRECT columns (parent 'self' / the caller — the emitRow loop's own
- * predicate, so nothing the gated map does not display is fetched), at most
+ * predicate, so nothing the gated map does not display is fetched), keyed by
+ * each column's DATA tipo (resolveDataTipo — an alias column's locators are
+ * stored under its target's slot, as emitDdoData reads them), at most
  * PREFETCH_PER_KEY per key and {@link prefetchLocatorBudget} in all. Rows
  * without a hydrated MatrixRecord (the TM source's flat raw) give none.
  */
-export function pagePrefetchLocators(
+export async function pagePrefetchLocators(
 	rows: readonly { raw?: unknown }[],
 	ddoMap: readonly Ddo[],
 	callerTipo: string,
-): PrefetchLocator[] {
-	const tipos = directColumnTipos(ddoMap, callerTipo);
+): Promise<PrefetchLocator[]> {
+	const tipos = await directColumnDataTipos(ddoMap, callerTipo);
 	const budget = prefetchLocatorBudget();
 	const out: PrefetchLocator[] = [];
 	for (const row of rows) {
@@ -179,12 +182,16 @@ export function pagePrefetchLocators(
 	return out;
 }
 
-/** The tipos of the map's direct columns (the emitRow predicate). */
-function directColumnTipos(ddoMap: readonly Ddo[], callerTipo: string): Set<string> {
+/** The DATA tipos of the map's direct columns (the emitRow predicate; aliases resolved). */
+async function directColumnDataTipos(
+	ddoMap: readonly Ddo[],
+	callerTipo: string,
+): Promise<Set<string>> {
 	const tipos = new Set<string>();
 	for (const ddo of ddoMap) {
 		const parent = ddo.parent ?? SELF_SENTINEL;
-		if (parent === SELF_SENTINEL || parent === callerTipo) tipos.add(ddo.tipo);
+		if (parent === SELF_SENTINEL || parent === callerTipo)
+			tipos.add(await resolveDataTipo(ddo.tipo));
 	}
 	return tipos;
 }
