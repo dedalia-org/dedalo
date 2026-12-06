@@ -121,6 +121,7 @@ import {
 } from './external_prefetch.ts';
 import { joinExportAtoms } from './join_atoms.ts';
 import { ndjsonStream } from './ndjson_stream.ts';
+import { assertRecordOutputBound } from './record_bound.ts';
 import { EXPORT_ROW_MEDIA, type ExportRowMediaAddress } from './row_media.ts';
 import {
 	openSelectionCursor,
@@ -248,6 +249,8 @@ export function createTabulator(options: {
 	breakdown: string;
 	fillTheGaps: boolean;
 	lang: string;
+	/** The record output bound (record_bound.ts); default DEDALO_EXPORT_RECORD_MAX_CHARS. */
+	recordMaxChars?: number;
 }) {
 	const { dataFormat, breakdown, fillTheGaps, lang } = options;
 	const columns = new Map<string, TabColumn>();
@@ -691,6 +694,12 @@ export function createTabulator(options: {
 			lines.push({ t: 'row', rec: recId, sub: 0, c: rawCells });
 			rowsEmitted++;
 		} else {
+			// RCX-074: every placed atom is copied onto each row it sits on — the
+			// rows' size is known from the buckets before one row is built
+			assertRecordOutputBound(
+				{ what: 'record rows', chars: recordRowsChars(cellGroups), record: recId },
+				options.recordMaxChars,
+			);
 			for (let rowIndex = 0; rowIndex < recordHeight; rowIndex++) {
 				const cells: Record<string, string> = {};
 				for (const [ordinal, atoms] of cellGroups.get(rowIndex) ?? []) {
@@ -804,6 +813,12 @@ export interface ExportGridRunOptions {
 	 * export that keeps pulling is not.
 	 */
 	selectionIdleMs?: number;
+	/**
+	 * The record output bound in characters (default DEDALO_EXPORT_RECORD_MAX_CHARS,
+	 * record_bound.ts). A named TEST SEAM like `selectionIdleMs`: only a gate
+	 * moves it, to cross the bound with a small built record.
+	 */
+	recordMaxChars?: number;
 	/**
 	 * The REQUEST this export answers, passed EXPLICITLY by a caller that serves
 	 * one (`exportGridUnified`: its envelope's `perm.out_of_scope` notice reads
@@ -1247,6 +1262,21 @@ async function assertFrameColumnsReadable(
 }
 
 /**
+ * The characters a grid_value record's rows would hold (RCX-074): every atom,
+ * once per row it is placed on (+1 for its separator share). Read from the
+ * buckets, nothing built.
+ */
+function recordRowsChars(cellGroups: ReadonlyMap<number, ReadonlyMap<number, GridAtom[]>>): number {
+	let chars = 0;
+	for (const rowCells of cellGroups.values()) {
+		for (const atoms of rowCells.values()) {
+			for (const atom of atoms) chars += atom.value.length + 1;
+		}
+	}
+	return chars;
+}
+
+/**
  * Open the export grid through the unified engine (see module doc) — the ONE
  * producer every export form consumes: the tool's NDJSON stream and buffered
  * envelope (`exportGridUnified`) and, outside any request, a background job.
@@ -1397,7 +1427,13 @@ async function openExportGridInScope(
 		total: cursor.total,
 	};
 
-	const tabulator = createTabulator({ dataFormat, breakdown, fillTheGaps, lang });
+	const tabulator = createTabulator({
+		dataFormat,
+		breakdown,
+		fillTheGaps,
+		lang,
+		recordMaxChars: runOptions.recordMaxChars,
+	});
 
 	/** One record's entries (PHP get_record_atoms), per data format. */
 	/**

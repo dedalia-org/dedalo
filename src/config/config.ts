@@ -709,6 +709,8 @@ export interface OpsConfig {
 	readonly exportPreviewPageSize: number;
 	/** Export jobs one user may have queued or running at once, >= 1 (DEDALO_EXPORT_JOBS_PER_USER). */
 	readonly exportJobsPerUser: number;
+	/** Most characters one record's export output may hold, >= 1 Mi (DEDALO_EXPORT_RECORD_MAX_CHARS). */
+	readonly exportRecordMaxChars: number;
 }
 
 /**
@@ -1382,6 +1384,7 @@ export const config: DedaloConfig = Object.freeze({
 		exportArtifactsMinFreeBytes: readNumber('DEDALO_EXPORT_ARTIFACTS_MIN_FREE_BYTES'),
 		exportPreviewPageSize: readNumber('DEDALO_EXPORT_PREVIEW_PAGE_SIZE'),
 		exportJobsPerUser: readNumber('DEDALO_EXPORT_JOBS_PER_USER'),
+		exportRecordMaxChars: readNumber('DEDALO_EXPORT_RECORD_MAX_CHARS'),
 	}),
 	errorReport: Object.freeze({
 		email: readEnv('DEDALO_ERROR_REPORT_EMAIL')?.trim() || undefined,

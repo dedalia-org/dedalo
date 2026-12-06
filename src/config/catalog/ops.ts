@@ -391,6 +391,27 @@ the user's other file builds.
 DEDALO_EXPORT_JOBS_PER_USER=2
 \`\`\``,
 	},
+	DEDALO_EXPORT_RECORD_MAX_CHARS: {
+		type: 'number',
+		scope: 'operator',
+		default: 33_554_432,
+		clamp: { min: 1_048_576 },
+		heading: 'Defining the largest export output of one record',
+		typeLabel: 'int',
+		doc: `This parameter defines the most characters the export output of ONE record may hold: all the
+rows a record spreads over in a table export, or one cell of a value export that repeats each
+term's parent chain. The output of a record is built in memory before it is written, so without a
+limit two long values of one record could multiply into gigabytes (a record-level text repeated on
+every row of a long list, or a parent chain repeated for every piece of a long term).
+
+An export that reaches a record over the limit stops with a message naming the record and the
+limit; nothing past it is written. 32 Mi characters (about 64 MB of memory) by default; at least
+1 Mi. Raise it only when a legitimate record needs more, and size the server's memory for it.
+
+\`\`\`bash
+DEDALO_EXPORT_RECORD_MAX_CHARS=33554432
+\`\`\``,
+	},
 	DEDALO_JOB_DEADLINE_EXPORT_S: {
 		type: 'number',
 		scope: 'operator',

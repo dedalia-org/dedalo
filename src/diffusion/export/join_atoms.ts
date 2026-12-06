@@ -29,6 +29,7 @@
  */
 
 import type { ExportSegment, GridAtom } from './atoms.ts';
+import { assertRecordOutputBound } from './record_bound.ts';
 
 /** PHP export_value join_atoms defaults (depth 0, or a parent without separators). */
 const DEFAULT_RECORDS_SEPARATOR = ' | ';
@@ -205,8 +206,23 @@ export function joinExportAtomsMirrored(
  */
 export function mirrorPieces(text: string, glue: string, chain: string): string {
 	if (glue === '') return chain;
+	// RCX-075: the mirror is pieces × chain — its size is known before it is built
+	const pieces = countPieces(text, glue);
+	assertRecordOutputBound({
+		what: 'parents mirror',
+		chars: pieces * chain.length + (pieces - 1) * glue.length,
+	});
 	return text
 		.split(glue)
 		.map(() => chain)
 		.join(glue);
+}
+
+/** How many pieces `text.split(glue)` yields (glue non-empty), without splitting. */
+function countPieces(text: string, glue: string): number {
+	let pieces = 1;
+	for (let at = text.indexOf(glue); at !== -1; at = text.indexOf(glue, at + glue.length)) {
+		pieces += 1;
+	}
+	return pieces;
 }
