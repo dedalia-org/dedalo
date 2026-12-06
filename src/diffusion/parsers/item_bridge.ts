@@ -37,6 +37,7 @@ export function toItems(values: ValueIR[]): ParserItem[] {
 			section_id: meta?.sectionId ?? null,
 			section_tipo: meta?.sectionTipo ?? null,
 			...(meta?.chainGroup !== undefined ? { chainGroup: meta.chainGroup } : {}),
+			...(meta?.markupSafe === true ? { markupSafe: true as const } : {}),
 		};
 		if (atom.kind === 'chain') {
 			// Chains arrive fully resolved; project each link down to the oracle
@@ -65,6 +66,7 @@ function metaFromItem(item: ParserItem): ValueMeta | undefined {
 		meta.sectionTipo = item.section_tipo;
 	}
 	if (item.chainGroup !== undefined) meta.chainGroup = item.chainGroup;
+	if (item.markupSafe === true) meta.markupSafe = true;
 	return Object.keys(meta).length > 0 ? meta : undefined;
 }
 

@@ -36,3 +36,29 @@ Gates: `test/unit/published_text_area_entities_native.test.ts` (every payload fa
 named / numeric quote, HTMLRewriter: one renderer element, renderer attributes only; entity text
 publishes as text through both decode sites; the decoder's kept set + range guard),
 `test/unit/diffusion_ddo_fns.test.ts` (svg and SEC-028 expectations).
+
+## Addendum 2026-12-06 — plain-text sinks (review fold)
+
+The markup-safe decode is right for every sink that PUBLISHES HTML, and wrong for the sinks
+that turn the value into PLAIN TEXT: an RDF literal (`rdf_graph` literal + `section_id`
+triples: `stripTags` → `plainLiteral`, the serializer escapes) and the `parser_misc`
+`mapCustom` strip_tags map. They published `Tom &amp; Jerry` where PHP (html_entity_decode,
+THEN strip_tags) published `Tom & Jerry`.
+
+- A component_text_area atom now carries `meta.markupSafe: true` (also carried through the
+  parser item bridge as `ParserItem.markupSafe`).
+- A plain-text sink completes the decode on a markupSafe value BEFORE its strip_tags —
+  `decodeMarkupKeptEntities` (`src/diffusion/resolve/default_value.ts`) decodes exactly the five
+  kept entities (`&amp; &lt; &gt; &quot; &#039;`, named or numeric); together with
+  `decodeHtmlEntities` that is PHP's full decode, in PHP's order. Plain-text bytes are therefore
+  PHP's: `<p>Tom &amp; Jerry &quot;Q&quot; &#233;</p>` → literal `Tom & Jerry "Q" é`; a
+  decoded `&lt;b&gt;` is then removed by strip_tags exactly as PHP removed it.
+- A value WITHOUT the marker (component_input_text and every other model) is never decoded by
+  a sink — PHP never decoded it either.
+- HTML sinks (the MariaDB/markdown columns, the svg/tag renderer) are unchanged: markup-safe.
+
+Gate: `published_text_area_entities_native` §'PLAIN-TEXT sinks' (the atom keeps the entities and
+is marked; `buildRdfRecordGraph` over a text_area literal publishes `Tom & Jerry "Q" é` with no
+`&amp;`/`&lt;`; `mapCustom` decodes the marked item only; the two passes compose to a full
+decode, the completion alone touches only the five). Mutants red: rdf completion off, mapCustom
+completion off, bridge drops the marker.

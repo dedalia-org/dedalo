@@ -171,6 +171,30 @@ export function decodeHtmlEntities(input: string): string {
 }
 
 /**
+ * The PLAIN-TEXT completion of {@link decodeHtmlEntities}: decodes exactly the
+ * markup-significant entities it kept (`&amp; &lt; &gt; &quot; &#039;`, named
+ * or numeric). Only for a sink whose output is plain text the serializer
+ * escapes itself (an RDF literal, a strip_tags map) and only on a value marked
+ * `meta.markupSafe` — the two passes together are PHP's html_entity_decode,
+ * applied before the sink's strip_tags exactly as PHP did (RCX-041,
+ * WC-2026-12-06-published-text-area-entities §plain-text sinks).
+ */
+export function decodeMarkupKeptEntities(input: string): string {
+	const named: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+	return input.replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);/g, (full, entity: string) => {
+		let decoded: string;
+		if (entity.startsWith('#x') || entity.startsWith('#X')) {
+			decoded = decodeCodePoint(Number.parseInt(entity.slice(2), 16), full);
+		} else if (entity.startsWith('#')) {
+			decoded = decodeCodePoint(Number.parseInt(entity.slice(1), 10), full);
+		} else {
+			decoded = named[entity] ?? full;
+		}
+		return MARKUP_SIGNIFICANT.has(decoded) ? decoded : full;
+	});
+}
+
+/**
  * The ddo `options` keys the MEDIA branch implements (PHP
  * component_media_common::get_diffusion_data :530-536 reads five). Anything
  * else is refused loudly rather than ignored — see mediaOptionsOf.
@@ -466,10 +490,12 @@ export function defaultPublicationValue(
 		}
 
 		case 'component_text_area': {
+			// markupSafe: a plain-text sink completes the decode (ValueMeta.markupSafe)
+			const textMeta: ValueMeta = { ...meta, markupSafe: true };
 			return items.map((item) => {
 				const raw = item.value;
 				const decoded = typeof raw === 'string' ? decodeHtmlEntities(raw) : (raw ?? null);
-				return rawToAtom(decoded, atomLangOf(item.lang), meta);
+				return rawToAtom(decoded, atomLangOf(item.lang), textMeta);
 			});
 		}
 

@@ -60,6 +60,15 @@ export interface ValueMeta {
 	 * 'e' or 'E', else 'integer'. Read from the record's raw jsonb text.
 	 */
 	phpNumberType?: 'integer' | 'double';
+	/**
+	 * RCX-041: the value is published HTML whose markup-significant entities
+	 * (`&amp; &lt; &gt; &quot; &#039;`) were KEPT encoded (default_value.ts
+	 * decodeHtmlEntities — component_text_area). An HTML sink publishes it as is;
+	 * a PLAIN-TEXT sink (an RDF literal, a strip_tags map) completes the decode
+	 * first (decodeMarkupKeptEntities), as PHP's html_entity_decode-then-strip_tags
+	 * did, so 'Tom &amp; Jerry' publishes as 'Tom & Jerry'.
+	 */
+	markupSafe?: true;
 }
 
 /** A ValueIR atom possibly carrying parser provenance. */
@@ -85,6 +94,8 @@ export interface ParserItem {
 	/** Source-group ordinal — see ValueMeta.chainGroup. Carried through the
 	 * bridge so the collapse step can rebuild v6's per-source arrays. */
 	chainGroup?: number;
+	/** See ValueMeta.markupSafe — carried through the bridge for plain-text parser sinks. */
+	markupSafe?: true;
 }
 
 /** An oracle-shaped parser body; null = "no data" (wrapped to [] by the bridge). */

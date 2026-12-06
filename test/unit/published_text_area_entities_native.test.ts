@@ -18,11 +18,17 @@
 
 import { describe, expect, test } from 'bun:test';
 import type { MatrixRecord } from '../../src/core/db/matrix.ts';
+import { toItems } from '../../src/diffusion/parsers/item_bridge.ts';
+import { mapCustom } from '../../src/diffusion/parsers/parser_misc.ts';
+import type { ParserItem } from '../../src/diffusion/parsers/types.ts';
+import type { SectionPlan } from '../../src/diffusion/plan/types.ts';
 import { parseTagValueToHtml } from '../../src/diffusion/resolve/ddo_fns.ts';
 import {
 	decodeHtmlEntities,
+	decodeMarkupKeptEntities,
 	defaultPublicationValue,
 } from '../../src/diffusion/resolve/default_value.ts';
+import { buildRdfRecordGraph, type RdfGraphEnv } from '../../src/diffusion/resolve/rdf_graph.ts';
 
 const RENDERER_ATTRIBUTES = new Set([
 	'id',
@@ -139,5 +145,115 @@ describe('decodeHtmlEntities — the five markup characters keep their entity', 
 
 	test('an out-of-range numeric reference stays as written (no RangeError)', () => {
 		expect(decodeHtmlEntities('a&#1114112;b&#x110000;c')).toBe('a&#1114112;b&#x110000;c');
+	});
+});
+
+describe('PLAIN-TEXT sinks complete the decode (RCX-041 review #5)', () => {
+	const TIPO = 'test17';
+	const BASE = 'https://example.test/id/';
+	const record: MatrixRecord = {
+		id: 1,
+		section_id: 7,
+		section_tipo: 'test3',
+		columns: {
+			string: {
+				[TIPO]: [{ id: 1, lang: 'lg-eng', value: '<p>Tom &amp; Jerry &quot;Q&quot; &#233;</p>' }],
+			},
+		},
+		rawText: {},
+	};
+	const atoms = () =>
+		defaultPublicationValue(record, TIPO, 'component_text_area', { tipo: TIPO, sourceId: 'a' });
+
+	test('the HTML atom keeps its markup-significant entities and is marked markupSafe', () => {
+		const [atom] = atoms();
+		expect(String((atom as { value: unknown }).value)).toBe(
+			'<p>Tom &amp; Jerry &quot;Q&quot; é</p>',
+		);
+		expect(atom?.meta?.markupSafe).toBe(true);
+	});
+
+	test('an RDF literal of a text_area holding "Tom &amp; Jerry" publishes "Tom & Jerry"', async () => {
+		const predicate = 'http://purl.org/dc/terms/title';
+		const section = {
+			sectionTipo: 'test3',
+			rdfClass: {
+				classTipo: 'zzrdf1',
+				typeUri: 'http://example.test/ns#Thing',
+				subject: { baseTitle: 'self', baseComponentTipo: 'zzrdfbase' },
+				properties: [
+					{
+						kind: 'literal',
+						nodeTipo: 'zzrdf2',
+						predicate,
+						fieldId: 'zzrdf2',
+						endDdos: [{ tipo: TIPO, id: 'a' }],
+					},
+					{
+						kind: 'section_id',
+						nodeTipo: 'zzrdf3',
+						predicate: 'http://example.test/ns#id',
+						fieldId: 'zzrdf3',
+					},
+				],
+			},
+		} as unknown as SectionPlan;
+		const env = {
+			plan: {
+				elementTipo: 'zzrdf0',
+				langPolicy: { langs: ['lg-eng'], mainLang: 'lg-eng' },
+			},
+			sectionPlanOfClass: () => section,
+			resolveField: async () => atoms(),
+			loadRecord: async () => null,
+			isPublishable: async () => true,
+			linkAllowed: async () => true,
+			iriTitles: async () => new Map<string, string>(),
+			baseMemo: new Map<string, string | null>([['zzrdfbase|self', BASE]]),
+			maxLinkItems: 1,
+		} as unknown as RdfGraphEnv;
+		const { graph, errors } = await buildRdfRecordGraph(env, section, record);
+		expect(errors).toEqual([]);
+		const literals = graph
+			.resources()
+			.flatMap((subject) => [...graph.properties(subject).values()].flat())
+			.filter((term) => term.kind === 'literal')
+			.map((term) => (term as { value: string }).value);
+		// PHP: html_entity_decode, then strip_tags — the literal is plain text
+		expect(literals).toContain('Tom & Jerry "Q" é');
+		expect(literals.filter((value) => value.includes('&amp;') || value.includes('&lt;'))).toEqual(
+			[],
+		);
+	});
+
+	test('a strip_tags map (mapCustom) completes the decode of a markupSafe item only', () => {
+		const items = [
+			{ ...toItems(atoms())[0], section_id: 7, section_tipo: 'test3' },
+			{
+				id: 'b',
+				value: 'Ben &amp; Co',
+				tipo: 'test52',
+				lang: null,
+				section_id: 7,
+				section_tipo: 'test3',
+			},
+		] as ParserItem[];
+		const out = mapCustom(
+			items,
+			{
+				map: [{ section_tipo: 'test3', title: '${a}', other: '${b}' }],
+			},
+			{ langs: ['lg-eng'], mainLang: 'lg-eng' },
+		);
+		const row = (out as { value: Record<string, unknown>[] }[])[0]?.value[0];
+		expect(row?.title).toBe('Tom & Jerry "Q" é');
+		// a NON-text_area value is never decoded (PHP never decoded it either)
+		expect(row?.other).toBe('Ben &amp; Co');
+	});
+
+	test('the two passes together are a full decode; the completion alone touches only the five', () => {
+		const text = '&amp;&lt;&gt;&quot;&#039;&#x26;&#233;&nbsp;';
+		expect(decodeMarkupKeptEntities(decodeHtmlEntities(text))).toBe('&<>"\'&é\u00a0');
+		expect(decodeMarkupKeptEntities('&eacute;&nbsp;&#233;')).toBe('&eacute;&nbsp;&#233;');
 	});
 });

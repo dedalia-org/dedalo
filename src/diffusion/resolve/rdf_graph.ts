@@ -59,7 +59,7 @@ import type {
 	RdfUriSpec,
 	SectionPlan,
 } from '../plan/types.ts';
-import { defaultPublicationValue } from './default_value.ts';
+import { decodeMarkupKeptEntities, defaultPublicationValue } from './default_value.ts';
 import { plainLiteral, RdfGraph, RdfLiteralError, typedLiteral } from './rdf_graph_ir.ts';
 
 /** What the resolver lends the builder (no import back into resolver.ts). */
@@ -269,6 +269,16 @@ interface TextEntry {
 	value: string;
 }
 
+/**
+ * A scalar atom's value for a PLAIN-TEXT literal: a markup-safe text_area value
+ * gets its kept entities decoded before the caller's stripTags (RCX-041 —
+ * PHP's html_entity_decode-then-strip_tags; the literal serializer escapes).
+ */
+function plainTextOf(value: unknown, meta: MetaValueIR['meta']): string {
+	const text = String(value);
+	return meta?.markupSafe === true ? decodeMarkupKeptEntities(text) : text;
+}
+
 function textEntriesOf(atoms: MetaValueIR[], where: string): TextEntry[] {
 	const entries: TextEntry[] = [];
 	for (const atom of atoms) {
@@ -298,7 +308,7 @@ function textEntriesOf(atoms: MetaValueIR[], where: string): TextEntry[] {
 			tipo: atom.meta?.tipo ?? null,
 			id: id === undefined || id === null ? null : String(id),
 			lang: atom.lang,
-			value: String(atom.value),
+			value: plainTextOf(atom.value, atom.meta),
 		});
 	}
 	return entries;
@@ -447,7 +457,7 @@ function valueParts(atoms: MetaValueIR[], where: string): string[] {
 	const parts: string[] = [];
 	for (const atom of atoms) {
 		if (atom.kind === 'scalar') {
-			if (atom.value !== null && atom.value !== '') parts.push(String(atom.value));
+			if (atom.value !== null && atom.value !== '') parts.push(plainTextOf(atom.value, atom.meta));
 		} else if (atom.kind === 'chain') {
 			for (const link of atom.links) parts.push(String(link.sectionId));
 		} else {

@@ -5,6 +5,7 @@
  */
 
 import { stripTags } from '../../core/resolve/html_text.ts';
+import { decodeMarkupKeptEntities } from '../resolve/default_value.ts';
 import {
 	hasCoordinate,
 	isStudioDefault,
@@ -335,7 +336,15 @@ export const mapCustom: ItemParserFn = (items, options) => {
 		const group = groups.get(key) as { idMap: Map<string, string[]> };
 		const raw = item.value;
 		// v6 resolves via get_locator_value → strip_tags(trim($value))
-		const str = raw !== null && raw !== undefined ? stripTags(String(raw)).trim() : '';
+		// RCX-041: a markup-safe text_area value completes its decode first (PHP
+		// decoded before strip_tags) — this map's output is plain text
+		const text =
+			raw !== null && raw !== undefined
+				? item.markupSafe === true
+					? decodeMarkupKeptEntities(String(raw))
+					: String(raw)
+				: null;
+		const str = text !== null ? stripTags(text).trim() : '';
 		const idKey = String(item.id);
 		if (group.idMap.has(idKey)) {
 			(group.idMap.get(idKey) as string[]).push(str);
