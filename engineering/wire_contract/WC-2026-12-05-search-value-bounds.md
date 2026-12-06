@@ -19,13 +19,14 @@
   Bounds: `SCALAR_BOUNDS.searchQ`, `searchQBytes`, `searchTerms` (src/core/concepts/scalar_bounds.ts).
   Every accepted value gives the same tokens and the same SQL as before (the tokenizer and the
   match trim are differential-tested against the retired regexes).
-- **Compatibility:** as first landed this line said the client never sends a 64 KB search value —
-  false: relation_list's "open related records" pinned its window with ONE csv `section_id` `q`
-  holding every related id, over 64 KiB for a heavily cited record (≈ 9.4k six-digit ids). That one
-  first-party producer now pins the window with a `references` leaf instead, whose size does not
-  depend on the related set (WC-2026-12-05-search-references-leaf); no other first-party flow sends
-  a value near the bound, 257 search words or a doubled `!=`. An integrator that does gets a typed
-  refusal instead of a stall.
+- **Compatibility:** a producer that sends a value past a bound (64 KiB, 256 search words, a
+  doubled `!=`) gets a typed refusal instead of a stall. The bound is the gate; this entry makes NO
+  claim that first-party producers stay under it (no gate checks producers, and the first such claim
+  was false: relation_list's "open related records" pinned its window with ONE csv `section_id` `q`
+  holding every related id, over 64 KiB for a heavily cited record, ≈ 9.4k six-digit ids). That
+  producer now pins the window with a `references` leaf whose size does not depend on the related
+  set (WC-2026-12-05-search-references-leaf). A client flow that builds a `q` from an unbounded
+  collection is a defect of that flow: pin the set server-side instead.
 - **Gates:** `test/unit/search_bounds_linear_native.test.ts` — wire and sanitize caps at and past
   the bound; the token cap at 256/257; the nested `!=` refusal; seeded differentials (tokenizer,
   match trim) against the retired regexes; N vs 4N timing of the tokenizer, the number leaf and

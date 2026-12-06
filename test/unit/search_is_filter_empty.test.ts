@@ -58,4 +58,26 @@ describe('is_filter_empty', () => {
 		};
 		expect(is_filter_empty(filter)).toBe(false);
 	});
+
+	// The relational leaves carry no `q` and are never groups: recursing into one
+	// walks its body, then its strings char by char ('t'[0] === 't'), forever.
+	// relation_list's "open related records" pins exactly this filter in the
+	// session (related_records_filter.js), and search.js feeds it here.
+	const referencesLeaf = { references: { locators: [{ section_tipo: 'test3', section_id: 1 }] } };
+
+	test('a references leaf is an active clause (not empty, no recursion into it)', () => {
+		expect(is_filter_empty({ $and: [referencesLeaf] })).toBe(false);
+	});
+
+	test('a references leaf nested in an $or group is an active clause too', () => {
+		const filter = { $and: [{ path: [1], q: '', lang: null }, { $or: [referencesLeaf] }] };
+		expect(is_filter_empty(filter)).toBe(false);
+	});
+
+	test('a referenced_by leaf is an active clause', () => {
+		const filter = {
+			$or: [{ referenced_by: { section_tipo: ['test3'], filter: { $and: [] } } }],
+		};
+		expect(is_filter_empty(filter)).toBe(false);
+	});
 });

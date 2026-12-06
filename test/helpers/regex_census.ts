@@ -326,6 +326,10 @@ export interface RegisteredTest {
 	readonly title: string;
 	/** Its callback calls `assertLinear(…)` (directly, at any depth inside it). */
 	readonly assertsLinear: boolean;
+	/** The plain-identifier callees its callback calls (`expect`, helpers…), at any depth. */
+	readonly callees: readonly string[];
+	/** Every identifier its callback names AS A CALL ARGUMENT (or an object value inside one). */
+	readonly argumentNames: readonly string[];
 }
 
 /**
@@ -345,8 +349,42 @@ export function registeredTests(
 	options: { dbReady?: boolean } = {},
 ): RegisteredTest[] {
 	const found: RegisteredTest[] = [];
-	liveRegistrations(parseModule(text).body, found, options.dbReady === true);
+	const program = parseModule(text);
+	liveRegistrations(program.body, found, options.dbReady === true && bindsDbReady(program));
 	return found;
+}
+
+/** The ONE module DB_READY may come from (test/helpers/db_ready.ts, by its import path's tail). */
+const DB_READY_MODULE = /(?:^|\/)helpers\/db_ready\.ts$/;
+
+/**
+ * Is `DB_READY` in this file THE suite probe? Imported by that name from
+ * test/helpers/db_ready.ts, and never re-bound (no variable, function, class or
+ * parameter of that name anywhere): a local `const DB_READY = false` would turn
+ * every guarded leg into a permanent skip that still "registers".
+ */
+function bindsDbReady(program: Node): boolean {
+	let imported = false;
+	let rebound = false;
+	walk(program, (node) => {
+		if (node.type === 'ImportDeclaration' && DB_READY_MODULE.test(String(node.source?.value)))
+			for (const spec of node.specifiers ?? [])
+				if (spec.type === 'ImportSpecifier' && spec.imported?.name === 'DB_READY')
+					imported = spec.local?.name === 'DB_READY';
+		if (isDbReadyBinding(node)) rebound = true;
+	});
+	return imported && !rebound;
+}
+
+/** A declaration (other than the import) that binds the name DB_READY. */
+function isDbReadyBinding(node: Node): boolean {
+	const named = (id: Node | null | undefined) =>
+		id?.type === 'Identifier' && id.name === 'DB_READY';
+	if (node.type === 'VariableDeclarator') return named(node.id);
+	if (node.type === 'FunctionDeclaration' || node.type === 'ClassDeclaration')
+		return named(node.id);
+	if (Array.isArray(node.params)) return node.params.some(named);
+	return false;
 }
 
 /**
@@ -382,17 +420,28 @@ function liveRegistrations(statements: Node[], found: RegisteredTest[], dbReady:
 /** One registration: its title (non-literal titles never match a proof) and whether its callback times the code. */
 function registration(call: Node): RegisteredTest {
 	const [titleNode, body] = call.arguments;
-	let assertsLinear = false;
+	const callees = new Set<string>();
+	const argumentNames = new Set<string>();
 	if (body !== undefined)
 		walk(body, (inner) => {
-			if (
-				inner.type === 'CallExpression' &&
-				inner.callee?.type === 'Identifier' &&
-				inner.callee.name === 'assertLinear'
-			)
-				assertsLinear = true;
+			if (inner.type !== 'CallExpression') return;
+			if (inner.callee?.type === 'Identifier') callees.add(inner.callee.name);
+			for (const arg of inner.arguments) collectArgumentNames(arg, argumentNames);
 		});
-	return { title: titleNode?.type === 'StringLiteral' ? titleNode.value : '', assertsLinear };
+	return {
+		title: titleNode?.type === 'StringLiteral' ? titleNode.value : '',
+		assertsLinear: callees.has('assertLinear'),
+		callees: [...callees],
+		argumentNames: [...argumentNames],
+	};
+}
+
+/** An argument's identifier, or the identifier values of an object literal argument (`{ principal }`). */
+function collectArgumentNames(arg: Node, into: Set<string>): void {
+	if (arg?.type === 'Identifier') into.add(arg.name);
+	if (arg?.type !== 'ObjectExpression') return;
+	for (const property of arg.properties ?? [])
+		if (property.value?.type === 'Identifier') into.add(property.value.name);
 }
 
 /** The statements of a describe's callback (a block body; an expression body is one statement). */

@@ -48,6 +48,7 @@ import { buildDateFragment, classifyDate } from './builders/builder_date.ts';
 import { buildIriFragment, classifyIri } from './builders/builder_iri.ts';
 import { buildJsonFragment, classifyJson } from './builders/builder_json.ts';
 import { buildNumberFragment, classifyNumber } from './builders/builder_number.ts';
+import { conformReferences } from './builders/builder_references.ts';
 import { buildSectionIdFragment, classifySectionId } from './builders/builder_section_id.ts';
 import { buildStringFragment, classifyString } from './builders/builder_string.ts';
 import type { BuilderContext, BuilderOpts, BuilderResult, LeafPolarity } from './builders/types.ts';
@@ -1603,12 +1604,9 @@ export async function conformFilter(
 		return conformReferencedBy(filter, alias, scope, depth);
 	}
 	// Its inverse twin, `references` (WC-2026-12-05-search-references-leaf):
-	// pathless too, so routed here for the same reason; lazy for symmetry (the
-	// builder reaches search_related.ts, which conform never needs otherwise).
-	if (isReferencesLeaf(filter)) {
-		const { conformReferences } = await import('./builders/builder_references.ts');
-		return conformReferences(filter, alias, scope);
-	}
+	// pathless too, so routed here for the same reason. Static: the builder
+	// reaches this module through a type import only (no cycle to break).
+	if (isReferencesLeaf(filter)) return conformReferences(filter, alias, scope);
 	// Leaf (has a path).
 	return conformLeaf(filter as SqoFilterLeaf, alias, table, scope);
 }

@@ -175,7 +175,9 @@ describe('AUTHZ-05: inverse-reference scan is principal-scoped at the user-facin
 	 *              buildRowsInScopeSql decide every row) has no scope call to spell:
 	 *              it names `scopedBy` instead — an outcome gate and the titles of its
 	 *              per-principal legs (window == panel per persona), each of which must
-	 *              be a REGISTERED test there (by AST, regex_census registeredTests).
+	 *              be a REGISTERED test there (by AST, regex_census registeredTests)
+	 *              that calls `expect` and hands a named principal to a call
+	 *              (scopedByProblems).
 	 *   'system' — no request principal in the path, or the walk must see EVERY
 	 *              reference to be correct (integrity rewrites, propagation).
 	 *              ⇒ the source MUST NOT scope; the reason is recorded.
@@ -191,11 +193,22 @@ describe('AUTHZ-05: inverse-reference scan is principal-scoped at the user-facin
 	const INVERSE_SCAN_NAME = /(find|count|any)InverseReference/;
 
 	type DoorKind = 'door' | 'system' | 'open';
+	/**
+	 * A door scoped by the OUTER search: its outcome gate, the per-principal legs
+	 * there, and the principal bindings a leg must hand to a call (`panelAs(editor)`,
+	 * `{ principal: editor }`) — a leg that names no principal or asserts nothing
+	 * proves no scoping.
+	 */
+	interface ScopedBy {
+		gate: string;
+		legs: readonly string[];
+		principals: readonly string[];
+	}
 	interface DoorEntry {
 		kind: DoorKind;
 		why: string;
 		/** A 'door' scoped by the OUTER search, proven by these registered outcome legs. */
-		scopedBy?: { gate: string; legs: readonly string[] };
+		scopedBy?: ScopedBy;
 		/** Required for 'open': where the unreviewed path is tracked. */
 		raised?: string;
 	}
@@ -246,6 +259,7 @@ describe('AUTHZ-05: inverse-reference scan is principal-scoped at the user-facin
 					'admin: window == panel (every owner)',
 					'editor: no read on the target section → perm.denied (the panel host gate)',
 				],
+				principals: ['editor', 'admin'],
 			},
 		},
 		'tools/tool_posterframe/server/index.ts': {
@@ -342,6 +356,7 @@ describe('AUTHZ-05: inverse-reference scan is principal-scoped at the user-facin
 
 	test('an outcome leg counts only when REGISTERED on a live path (DB_READY is the one admitted guard)', () => {
 		const planted = [
+			"import { DB_READY } from '../helpers/db_ready.ts';",
 			"describe.if(DB_READY)('d', () => { test('db leg', () => {}); });",
 			"describe.if(OTHER)('d', () => { test('other guard', () => {}); });",
 			"describe.skip('d', () => { test('skipped', () => {}); });",
@@ -355,20 +370,61 @@ describe('AUTHZ-05: inverse-reference scan is principal-scoped at the user-facin
 		expect(registeredTests(planted).map((t) => t.title)).toEqual([]);
 	});
 
+	/**
+	 * What is wrong with a `scopedBy` proof against the gate's text: fewer than two
+	 * legs; a leg not REGISTERED on a live path (DB_READY, imported from
+	 * test/helpers/db_ready.ts and never re-bound, is the one admitted guard); a leg
+	 * whose body calls no `expect` or hands none of `principals` to any call.
+	 * HONEST LIMIT: it proves the leg asks as a principal and asserts — not WHAT it
+	 * asserts; that is the outcome gate's own review.
+	 */
+	function scopedByProblems(scopedBy: ScopedBy, gateText: string): string[] {
+		if (scopedBy.legs.length < 2 || scopedBy.principals.length === 0)
+			return ['names fewer than 2 legs or no principal'];
+		const legs = new Map(registeredTests(gateText, { dbReady: true }).map((t) => [t.title, t]));
+		return scopedBy.legs.flatMap((title) => {
+			const leg = legs.get(title);
+			if (leg === undefined) return [`'${title}': not a registered test`];
+			if (!leg.callees.includes('expect')) return [`'${title}': asserts nothing`];
+			if (!scopedBy.principals.some((name) => leg.argumentNames.includes(name)))
+				return [`'${title}': hands no principal (${scopedBy.principals.join('/')}) to a call`];
+			return [];
+		});
+	}
+
+	test('a scopedBy proof is red for a gutted, principal-free, unregistered or shadowed-guard leg', () => {
+		const head = "import { DB_READY } from '../helpers/db_ready.ts';\n";
+		const legs = (body: string) =>
+			`${head}describe.if(DB_READY)('p', () => {\n` +
+			`test('a', async () => { ${body} });\n` +
+			"test('b', async () => { expect(await panelAs(admin)).toEqual([]); });\n});";
+		const scopedBy = { gate: 'planted', legs: ['a', 'b'], principals: ['editor', 'admin'] };
+		const honest = 'expect(await windowRows(T, f, { principal: editor })).toEqual([]);';
+		expect(scopedByProblems(scopedBy, legs(honest))).toEqual([]);
+		expect(scopedByProblems(scopedBy, legs(''))).toEqual(["'a': asserts nothing"]);
+		expect(scopedByProblems(scopedBy, legs('expect(await windowRows(T, f)).toEqual([]);'))).toEqual(
+			["'a': hands no principal (editor/admin) to a call"],
+		);
+		const shadowed = legs(honest).replace(head, `${head}const DB_READY = false;\n`);
+		expect(scopedByProblems(scopedBy, shadowed)).toEqual([
+			"'a': not a registered test",
+			"'b': not a registered test",
+		]);
+		const unimported = legs(honest).replace(head, '');
+		expect(scopedByProblems(scopedBy, unimported)).toHaveLength(2);
+		expect(scopedByProblems({ ...scopedBy, legs: ['a'] }, legs(honest))).toHaveLength(1);
+	});
+
 	test('every registered DOOR scopes, and every SYSTEM path is unscoped on purpose', () => {
 		for (const [path, entry] of Object.entries(INVERSE_SCAN_CALLERS)) {
 			const src = read(path);
 			if (entry.kind === 'door' && entry.scopedBy !== undefined) {
 				// scoped by the outer search: every named per-principal leg must be a
-				// REGISTERED test of the outcome gate (not skipped, not a comment)
-				const registered = new Set(
-					registeredTests(read(entry.scopedBy.gate), { dbReady: true }).map((t) => t.title),
-				);
-				expect(entry.scopedBy.legs.length, `${path} names its outcome legs`).toBeGreaterThan(1);
-				const missing = entry.scopedBy.legs.filter((leg) => !registered.has(leg));
-				expect(missing, `${path}: outcome legs not registered in ${entry.scopedBy.gate}`).toEqual(
-					[],
-				);
+				// REGISTERED test of the outcome gate that asserts as a principal
+				expect(
+					scopedByProblems(entry.scopedBy, read(entry.scopedBy.gate)),
+					`${path}: scopedBy proof in ${entry.scopedBy.gate}`,
+				).toEqual([]);
 			} else if (entry.kind === 'door') {
 				expect(SCOPE_CALL.test(src), `${path} is a registered AUTHZ-05 door and must scope`).toBe(
 					true,
