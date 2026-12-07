@@ -16,7 +16,10 @@
  *     stem rules judge it against the files under the stem), the media path options
  *     (section- and record-scoped), the stem resolver, regenerate/repair's tool context, the
  *     emit (base_svg_url — never the catch's "no envelope" null);
- *  T3 check_config names the node (and only it), from the same predicate;
+ *  T3 check_config names the node (and only it), from the same predicate — and the SHIPPED
+ *     ontology (every non-scratch image_id image the suite DB installs, at least one) has none;
+ *  T5 the record media passes (delete, restore, duplicate) refuse that component: no file is
+ *     touched, the refusal is reported in the pass's errors, and the record delete completes;
  *  T4 CONTROL, the core image’s shape: the same image NOT translatable resolves its stem and
  *     uploads.
  *
@@ -35,6 +38,11 @@ import { sql } from '../../src/core/db/postgres.ts';
 import { mediaEmitHook } from '../../src/core/media/component_emit.ts';
 import { resolveMagick } from '../../src/core/media/engine/binaries.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
+import {
+	duplicateSectionMediaFiles,
+	removeSectionMediaFiles,
+	restoreDeletedSectionMediaFiles,
+} from '../../src/core/media/file_ops.ts';
 import { imageIdTranslatableErrors } from '../../src/core/media/image_id_siblings.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import { processUploadedFile } from '../../src/core/media/ingest/process_uploaded_file.ts';
@@ -45,7 +53,11 @@ import {
 } from '../../src/core/media/ontology_path.ts';
 import type { MediaIdentity } from '../../src/core/media/path.ts';
 import { resolveMediaToolContext } from '../../src/core/media/tool_support.ts';
-import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
+import {
+	getMatrixTableFromTipo,
+	getModelByTipo,
+	getNodesWithProperty,
+} from '../../src/core/ontology/resolver.ts';
 import { EmissionContext } from '../../src/core/resolve/component_data.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
@@ -221,6 +233,7 @@ describe('a translatable component_image declaring image_id is refused at every 
 		const keyDir = `kd_translatable_${sectionId}`;
 		const staged = `${stagingDir(USER_ID, keyDir, ROOT)}/staged.jpg`;
 		await makeJpeg(staged);
+		const before = filesUnder(`${ROOT}/image`).sort();
 		const failure = await refusalOf(() =>
 			processUploadedFile({
 				spec: image,
@@ -235,7 +248,10 @@ describe('a translatable component_image declaring image_id is refused at every 
 		);
 		expectRefused(failure, 'processUploadedFile');
 		expect(existsSync(staged)).toBe(true); // still staged
-		expect(filesUnder(`${ROOT}/image`).length).toBe(0); // T4 (the control) proves files do land here
+		// the image tree is exactly as it was (in any test order), and nothing names this record
+		expect(filesUnder(`${ROOT}/image`).sort()).toEqual(before);
+		const ours = filesUnder(`${ROOT}/image`).filter((name) => name.includes(`_${sectionId}`));
+		expect(ours.length).toBe(0);
 		const table = await getMatrixTableFromTipo(SECTION);
 		const record = await readMatrixRecord(table ?? '', SECTION, sectionId);
 		const media = (record?.columns.media ?? {}) as Record<string, unknown>;
@@ -311,12 +327,66 @@ describe('a translatable component_image declaring image_id is refused at every 
 		);
 	});
 
+	test('T5 the record media passes (delete, restore, duplicate) refuse that component: its files untouched, the refusal REPORTED, the record delete still completes', async () => {
+		const sectionId = await scratchRecord();
+		const mediaColumn = { [TRANSLATABLE]: [{ id: 1, lang: 'lg-spa' }] };
+		const snapshot = { media: mediaColumn };
+		const reported = (errors: readonly string[], where: string) => {
+			expect(errors.length, where).toBe(1);
+			expect(errors[0], where).toContain(TRANSLATABLE);
+			expect(errors[0], where).toContain(REFUSAL);
+		};
+		const removed = await removeSectionMediaFiles(SECTION, sectionId, mediaColumn, {
+			mediaRoot: ROOT,
+			snapshot,
+		});
+		reported(removed.errors, 'delete pass');
+		expect(removed.files.length).toBe(0);
+		expect(removed.components.length).toBe(0);
+		const restored = await restoreDeletedSectionMediaFiles(SECTION, sectionId, mediaColumn, {
+			mediaRoot: ROOT,
+			snapshot,
+		});
+		reported(restored.errors, 'restore pass');
+		expect(restored.files.length).toBe(0);
+		const { perComponent } = await duplicateSectionMediaFiles(
+			SECTION,
+			sectionId,
+			sectionId + 1,
+			snapshot,
+			{
+				mediaRoot: ROOT,
+			},
+		);
+		expect(perComponent.length).toBe(1);
+		expect(perComponent[0]?.copiedFiles).toBe(0);
+		reported([perComponent[0]?.error ?? ''], 'duplicate pass');
+		// the record delete itself completes (the media pass runs after COMMIT and reports, never
+		// rolls the delete back): the row is gone
+		const outcome = await deleteSectionRecord(SECTION, sectionId, USER_ID);
+		expect(outcome.removed).toBe(true);
+		scratch.splice(scratch.indexOf(sectionId), 1);
+		const table = await getMatrixTableFromTipo(SECTION);
+		expect(await readMatrixRecord(table ?? '', SECTION, sectionId)).toBeNull();
+	});
+
 	test('T3 check_config names the setting — that node only — before any upload', async () => {
 		const errors = await imageIdTranslatableErrors();
 		const ours = errors.filter((error) => error.includes("'zzmiit"));
 		expect(ours).toHaveLength(1);
 		expect(ours[0]).toContain(TRANSLATABLE);
 		expect(ours[0]).not.toContain(`'${CONTROL}'`);
+		// THE SHIPPED ONTOLOGY (the suite DB = the core seed + the vendored release) has no such
+		// node: every image_id image it installs is sound. FLOOR: it does install one (the core
+		// Images component), so this leg reads real shipped nodes.
+		const shipped: string[] = [];
+		for (const node of await getNodesWithProperty('image_id')) {
+			if (node.tipo.startsWith('zz')) continue;
+			if ((await getModelByTipo(node.tipo)) === 'component_image') shipped.push(node.tipo);
+		}
+		expect(shipped.length).toBeGreaterThanOrEqual(1);
+		const shippedProblems = errors.filter((error) => !error.includes("'zz"));
+		expect(shippedProblems.length, shippedProblems.join(' | ')).toBe(0);
 		const panel = (await checkConfigWidget.getValue?.({}, {} as never)) as { errors?: string[] };
 		expect(
 			(panel.errors ?? []).filter(
