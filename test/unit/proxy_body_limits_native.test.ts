@@ -290,7 +290,7 @@ interface Seen {
 
 interface Backend {
 	seen: Seen[];
-	/** The liveness nonces that reached THIS backend (`?zz=<nonce>`), apart from `seen`. */
+	/** The liveness nonces that reached THIS backend (`?probe=<nonce>`), apart from `seen`. */
 	probes: Set<string>;
 	stop: () => void;
 }
@@ -305,7 +305,7 @@ function startBackend(socket: string): Backend {
 		async fetch(request) {
 			const url = new URL(request.url);
 			const body = await request.arrayBuffer();
-			const nonce = url.searchParams.get('zz');
+			const nonce = url.searchParams.get('probe');
 			if (nonce !== null) probes.add(nonce);
 			else
 				seen.push({
@@ -536,7 +536,7 @@ async function waitUp(target: Target, server: Bun.Subprocess, log: string): Prom
 			target.port,
 			target.tls,
 			'GET',
-			`/api/v1/json?zz=${nonce}`,
+			`/api/v1/json?probe=${nonce}`,
 			'',
 			null,
 		).then(

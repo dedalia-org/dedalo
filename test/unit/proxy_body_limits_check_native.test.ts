@@ -174,7 +174,7 @@ describe('(c) the record IS the render', () => {
 		const site = renderStackNginx(
 			stackPlanCtx({
 				route: 'docker',
-				entity: 'zzbl',
+				entity: 'zzblchk',
 				server_name: 'dedalo.example.org',
 				tls_mode: 'local_ca',
 			}),

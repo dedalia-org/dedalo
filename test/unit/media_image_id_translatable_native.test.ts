@@ -65,6 +65,7 @@ import { saveComponentData } from '../../src/core/section/record/save_component.
 import {
 	dropSituation,
 	ensureSituation,
+	RESERVED_TLD,
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
 import { magickTestEnv } from '../helpers/magick_test_env.ts';
@@ -128,6 +129,19 @@ const ONTOLOGY = situation({
 		},
 	],
 });
+
+/**
+ * A scratch tipo: its alphabetic head is a reserved scratch TLD — situation.ts's
+ * RESERVED_TLD, the one definition of the namespace (any suite file's, not only ours).
+ */
+function isScratchTipo(tipo: string): boolean {
+	return RESERVED_TLD.test(tipo.replace(/\d+$/, ''));
+}
+
+/** Does a check_config line name a scratch tipo (quoted, as the line spells tipos)? */
+function namesScratchTipo(line: string): boolean {
+	return [...line.matchAll(/'([a-z]+\d+)'/g)].some((match) => isScratchTipo(match[1] ?? ''));
+}
 
 /** A phrase of the refusal (image_id_siblings.ts imageIdTranslatableProblem). */
 const REFUSAL = 'is translatable AND declares properties.image_id';
@@ -381,11 +395,11 @@ describe('a translatable component_image declaring image_id is refused at every 
 		// Images component), so this leg reads real shipped nodes.
 		const shipped: string[] = [];
 		for (const node of await getNodesWithProperty('image_id')) {
-			if (node.tipo.startsWith('zz')) continue;
+			if (isScratchTipo(node.tipo)) continue;
 			if ((await getModelByTipo(node.tipo)) === 'component_image') shipped.push(node.tipo);
 		}
 		expect(shipped.length).toBeGreaterThanOrEqual(1);
-		const shippedProblems = errors.filter((error) => !error.includes("'zz"));
+		const shippedProblems = errors.filter((error) => !namesScratchTipo(error));
 		expect(shippedProblems.length, shippedProblems.join(' | ')).toBe(0);
 		const panel = (await checkConfigWidget.getValue?.({}, {} as never)) as { errors?: string[] };
 		expect(

@@ -181,29 +181,29 @@ describe('PLAIN-TEXT sinks complete the decode (RCX-041 review #5)', () => {
 		const section = {
 			sectionTipo: 'test3',
 			rdfClass: {
-				classTipo: 'zzrdf1',
+				classTipo: 'zzptae1',
 				typeUri: 'http://example.test/ns#Thing',
-				subject: { baseTitle: 'self', baseComponentTipo: 'zzrdfbase' },
+				subject: { baseTitle: 'self', baseComponentTipo: 'zzptaebase' },
 				properties: [
 					{
 						kind: 'literal',
-						nodeTipo: 'zzrdf2',
+						nodeTipo: 'zzptae2',
 						predicate,
-						fieldId: 'zzrdf2',
+						fieldId: 'zzptae2',
 						endDdos: [{ tipo: TIPO, id: 'a' }],
 					},
 					{
 						kind: 'section_id',
-						nodeTipo: 'zzrdf3',
+						nodeTipo: 'zzptae3',
 						predicate: 'http://example.test/ns#id',
-						fieldId: 'zzrdf3',
+						fieldId: 'zzptae3',
 					},
 				],
 			},
 		} as unknown as SectionPlan;
 		const env = {
 			plan: {
-				elementTipo: 'zzrdf0',
+				elementTipo: 'zzptae0',
 				langPolicy: { langs: ['lg-eng'], mainLang: 'lg-eng' },
 			},
 			sectionPlanOfClass: () => section,
@@ -212,7 +212,7 @@ describe('PLAIN-TEXT sinks complete the decode (RCX-041 review #5)', () => {
 			isPublishable: async () => true,
 			linkAllowed: async () => true,
 			iriTitles: async () => new Map<string, string>(),
-			baseMemo: new Map<string, string | null>([['zzrdfbase|self', BASE]]),
+			baseMemo: new Map<string, string | null>([['zzptaebase|self', BASE]]),
 			maxLinkItems: 1,
 		} as unknown as RdfGraphEnv;
 		const { graph, errors } = await buildRdfRecordGraph(env, section, record);
@@ -238,27 +238,32 @@ describe('PLAIN-TEXT sinks complete the decode (RCX-041 review #5)', () => {
 		const section = {
 			sectionTipo: 'test3',
 			rdfClass: {
-				classTipo: 'zzrdf1',
+				classTipo: 'zzptae1',
 				typeUri: 'http://example.test/ns#Thing',
-				subject: { baseTitle: 'self', baseComponentTipo: 'zzrdfbase' },
+				subject: { baseTitle: 'self', baseComponentTipo: 'zzptaebase' },
 				properties: [
 					{
 						kind: 'resource_link',
-						nodeTipo: 'zzrdf4',
+						nodeTipo: 'zzptae4',
 						predicate,
-						fieldId: 'zzrdf4',
+						fieldId: 'zzptae4',
 						base: null,
 					},
 				],
 			},
 		} as unknown as SectionPlan;
 		const linkAtoms = [
-			{ kind: 'scalar', value: 'http://example.test/q?a=1&amp;b=2', lang: null, meta: { markupSafe: true } },
+			{
+				kind: 'scalar',
+				value: 'http://example.test/q?a=1&amp;b=2',
+				lang: null,
+				meta: { markupSafe: true },
+			},
 			{ kind: 'scalar', value: 'http://example.test/r?c=1&amp;d=2', lang: null, meta: {} },
 		];
 		const env = {
 			plan: {
-				elementTipo: 'zzrdf0',
+				elementTipo: 'zzptae0',
 				langPolicy: { langs: ['lg-eng'], mainLang: 'lg-eng' },
 			},
 			sectionPlanOfClass: () => section,
@@ -267,7 +272,7 @@ describe('PLAIN-TEXT sinks complete the decode (RCX-041 review #5)', () => {
 			isPublishable: async () => true,
 			linkAllowed: async () => true,
 			iriTitles: async () => new Map<string, string>(),
-			baseMemo: new Map<string, string | null>([['zzrdfbase|self', BASE]]),
+			baseMemo: new Map<string, string | null>([['zzptaebase|self', BASE]]),
 			maxLinkItems: 1,
 		} as unknown as RdfGraphEnv;
 		const { graph, errors } = await buildRdfRecordGraph(env, section, record);

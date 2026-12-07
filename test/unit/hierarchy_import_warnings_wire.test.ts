@@ -27,7 +27,7 @@ import type { Principal } from '../../src/core/security/permissions.ts';
 
 const ADMIN = { userId: 1, isGlobalAdmin: true } as unknown as Principal;
 const WARNING =
-	'zzw: hierarchy45: zzw1 holds several records without a parent — the root is ambiguous; zzw1/1 was linked as the root (imported thesauri keep their root term at section_id 1). Review the hierarchy.';
+	'zzhiw: hierarchy45: zzhiw1 holds several records without a parent — the root is ambiguous; zzhiw1/1 was linked as the root (imported thesauri keep their root term at section_id 1). Review the hierarchy.';
 
 function importerReturning(warnings: string[], failure?: string): HierarchiesImporter {
 	return (async () => ({
@@ -42,7 +42,7 @@ function importerReturning(warnings: string[], failure?: string): HierarchiesImp
 describe('add_hierarchy — review warnings ride the `warnings` extension key', () => {
 	test('install: an ok import WITH warnings serves them (data stays true)', async () => {
 		const out = await addHierarchyInstall(
-			{ hierarchies: ['zzw'] },
+			{ hierarchies: ['zzhiw'] },
 			ADMIN,
 			importerReturning([WARNING]),
 		);
@@ -53,7 +53,7 @@ describe('add_hierarchy — review warnings ride the `warnings` extension key', 
 
 	test('reset: the same channel', async () => {
 		const out = await addHierarchyReset(
-			{ hierarchies: ['zzw'] },
+			{ hierarchies: ['zzhiw'] },
 			ADMIN,
 			importerReturning([WARNING]),
 		);
@@ -62,21 +62,21 @@ describe('add_hierarchy — review warnings ride the `warnings` extension key', 
 
 	test('a FAILED batch folds the warnings into the refusal (a committed link is never unreported)', async () => {
 		const refused = await addHierarchyInstall(
-			{ hierarchies: ['zzw', 'zzx'] },
+			{ hierarchies: ['zzhiw', 'zzhix'] },
 			ADMIN,
-			importerReturning([WARNING], 'zzx: activation failed'),
+			importerReturning([WARNING], 'zzhix: activation failed'),
 		).then(
 			() => null,
 			(error: unknown) => error as { code?: string; message?: string; publicMessage?: string },
 		);
 		expect(refused?.code).toBe('maintenance.action_failed');
 		const text = JSON.stringify(refused, Object.getOwnPropertyNames(refused ?? {}));
-		expect(text).toContain('zzx: activation failed');
+		expect(text).toContain('zzhix: activation failed');
 		expect(text).toContain(`review: ${WARNING}`);
 	});
 
 	test('nothing to review → no `warnings` key at all', async () => {
-		const out = await addHierarchyInstall({ hierarchies: ['zzw'] }, ADMIN, importerReturning([]));
+		const out = await addHierarchyInstall({ hierarchies: ['zzhiw'] }, ADMIN, importerReturning([]));
 		expect(out.extend).toBeUndefined();
 	});
 });
@@ -92,10 +92,10 @@ describe('installer — install_hierarchies prints the warnings and still accept
 
 	test('a REFUSED step names the warnings in its refusal (the executor prints none then)', () => {
 		const refusal = step.accept?.(
-			{ ok: false, errors: ['zzx: activation failed'], warnings: [WARNING] },
+			{ ok: false, errors: ['zzhix: activation failed'], warnings: [WARNING] },
 			{} as never,
 		);
-		expect(refusal).toContain('zzx: activation failed');
+		expect(refusal).toContain('zzhix: activation failed');
 		expect(refusal).toContain(`review: ${WARNING}`);
 	});
 
