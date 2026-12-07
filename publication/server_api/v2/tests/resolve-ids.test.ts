@@ -127,7 +127,8 @@ describe('relation ids are typed by their match column', () => {
 	});
 
 	test('text keys meet rows by the collation: case/accent/trailing-space variants resolve (TODO-107)', async () => {
-		const fold = (v: unknown) => String(v).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trimEnd();
+		const fold = (v: unknown) =>
+			String(v).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trimEnd();
 		const rows = [{ section_id: 3, lang: 'lg-eng', term_id: 'Café_1', term: 'Café' }];
 		__setTestDbExecute(async (_db, sql, params) => {
 			if (!/FROM `terms` WHERE/.test(sql)) return seam(_db, sql, params);

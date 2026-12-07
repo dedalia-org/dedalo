@@ -19,11 +19,22 @@ import { invalidateSchemaCache } from '../src/services/schema.service';
 const DB = dbNames[0];
 const TABLE = 'zz_uc_games';
 const COLUMNS = ['section_id', 'lang', 'title', 'pdf_resolved', 'pdf_title', 'images'];
-const ROWS = [{ section_id: 18, lang: 'lg-eng', title: 't', pdf_resolved: 'a.pdf', pdf_title: 'A', images: null }];
+const ROWS = [
+	{
+		section_id: 18,
+		lang: 'lg-eng',
+		title: 't',
+		pdf_resolved: 'a.pdf',
+		pdf_title: 'A',
+		images: null,
+	},
+];
 
 async function seam(_db: string, sql: string, params: unknown[]): Promise<DbRow[]> {
 	if (sql.includes('INFORMATION_SCHEMA.COLUMNS')) {
-		return params[0] === TABLE ? COLUMNS.map((name) => ({ COLUMN_NAME: name, DATA_TYPE: 'varchar' })) : [];
+		return params[0] === TABLE
+			? COLUMNS.map((name) => ({ COLUMN_NAME: name, DATA_TYPE: 'varchar' }))
+			: [];
 	}
 	if (sql.includes('INFORMATION_SCHEMA')) return [];
 	if (sql.includes('COUNT(')) return [{ total: ROWS.length }] as DbRow[];
@@ -35,9 +46,19 @@ afterAll(() => __setTestDbExecute(null));
 afterEach(() => invalidateSchemaCache());
 
 const get = (query: string) =>
-	handler(new Request(`http://localhost/${DB}/tables/${TABLE}/${query}`, { headers: { 'x-forwarded-for': '198.18.11.1' } }));
+	handler(
+		new Request(`http://localhost/${DB}/tables/${TABLE}/${query}`, {
+			headers: { 'x-forwarded-for': '198.18.11.1' },
+		}),
+	);
 
-type Problem = { type: string; status: number; detail: string; unknown_columns: string[]; valid_columns: string[] };
+type Problem = {
+	type: string;
+	status: number;
+	detail: string;
+	unknown_columns: string[];
+	valid_columns: string[];
+};
 
 describe('REST', () => {
 	test('record: every unknown field listed, with the valid columns', async () => {
@@ -62,7 +83,9 @@ describe('REST', () => {
 		const res = await get('records/18?fields=section_id,pdf_title');
 		expect(res.status).toBe(200);
 		expect(((await res.json()) as { data: unknown[] }).data.length).toBe(1);
-		expect((await get('records?fields=section_id,title&sort=-section_id&filter[pdf_title]=A')).status).toBe(200);
+		expect(
+			(await get('records?fields=section_id,title&sort=-section_id&filter[pdf_title]=A')).status,
+		).toBe(200);
 	});
 });
 
@@ -73,8 +96,16 @@ test('POST /batch: the mixed-field sub-query is a 400 with both lists, its sibli
 			headers: { 'content-type': 'application/json', 'x-forwarded-for': '198.18.11.2' },
 			body: JSON.stringify({
 				queries: [
-					{ id: 'ok', path: `/${DB}/tables/${TABLE}/records/18`, params: { fields: 'section_id,pdf_title' } },
-					{ id: 'bad', path: `/${DB}/tables/${TABLE}/records`, params: { fields: 'section_id,pdf,imagen' } },
+					{
+						id: 'ok',
+						path: `/${DB}/tables/${TABLE}/records/18`,
+						params: { fields: 'section_id,pdf_title' },
+					},
+					{
+						id: 'bad',
+						path: `/${DB}/tables/${TABLE}/records`,
+						params: { fields: 'section_id,pdf,imagen' },
+					},
 				],
 			}),
 		}),
@@ -98,5 +129,7 @@ test('MCP: the sentence names every unknown column', async () => {
 		section_id: 18,
 		fields: 'section_id,pdf,imagen',
 	})) as { content: { text: string }[] };
-	expect(result.content[0].text).toBe(`Error: Unknown column(s) "pdf", "imagen" in table "${TABLE}"`);
+	expect(result.content[0].text).toBe(
+		`Error: Unknown column(s) "pdf", "imagen" in table "${TABLE}"`,
+	);
 });

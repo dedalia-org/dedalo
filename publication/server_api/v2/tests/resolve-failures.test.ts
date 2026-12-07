@@ -154,7 +154,12 @@ describe('rule 4 — a failed read on an existing table fails the request (500)'
 		const inverse = await rejection(() =>
 			resolveInverseRelations(
 				DB,
-				[{ section_id: 1, dd_relations: JSON.stringify([{ section_tipo: 'zztipo1', section_id: 7 }]) }],
+				[
+					{
+						section_id: 1,
+						dd_relations: JSON.stringify([{ section_tipo: 'zztipo1', section_id: 7 }]),
+					},
+				],
 				JSON.stringify({ zztipo1: IMAGE }),
 			),
 		);
@@ -222,7 +227,7 @@ describe('auto through the real read path — cells arrive already parsed (parse
 		expect(ids(row.link)).toEqual([7]);
 	});
 
-	test('nested: a fetched row\'s parsed link resolves', async () => {
+	test("nested: a fetched row's parsed link resolves", async () => {
 		const row = await record(await get({ hops: HOPS, 'hops.link': 'auto' }));
 		expect(ids(((row.hops as Row[])[0] as Row).link)).toEqual([8]);
 	});
@@ -230,7 +235,11 @@ describe('auto through the real read path — cells arrive already parsed (parse
 	test('nested auto failure names the full path a.b (TODO-109)', async () => {
 		failing.set(IMAGE, driverError);
 		const thrown = await rejection(() =>
-			resolveRelations(DB, [{ section_id: 1, hops: '[2]' }], JSON.stringify({ hops: HOPS, 'hops.link': 'auto' })),
+			resolveRelations(
+				DB,
+				[{ section_id: 1, hops: '[2]' }],
+				JSON.stringify({ hops: HOPS, 'hops.link': 'auto' }),
+			),
 		);
 		expect((thrown as RelationResolutionError).extensions).toEqual({
 			relation: { path: 'hops.link', target: `auto:${IMAGE}` },
@@ -327,7 +336,12 @@ describe('rules 2/3 — what the DATA names but was not published is dropped', (
 			const corrupt = await rejection(() =>
 				resolveInverseRelations(
 					DB,
-					[{ section_id: 1, dd_relations: JSON.stringify([{ section_tipo: 'zztipo3', section_id: 7 }]) }],
+					[
+						{
+							section_id: 1,
+							dd_relations: JSON.stringify([{ section_tipo: 'zztipo3', section_id: 7 }]),
+						},
+					],
 					true,
 				),
 			);
@@ -461,7 +475,9 @@ describe('ratchet — no catch in resolve.service.ts swallows a read failure', (
 			let end = i + 1;
 			while (end < lines.length && lines[end] !== `${indent}}`) end++;
 			const body = lines.slice(i + 1, end).filter(code);
-			const direct = body.filter((l) => l.startsWith(`${indent}  `) && !l.startsWith(`${indent}   `));
+			const direct = body.filter(
+				(l) => l.startsWith(`${indent}  `) && !l.startsWith(`${indent}   `),
+			);
 			const escapes = body.some((l) => /\b(return|continue|break)\b/.test(l));
 			if (!escapes && direct.at(-1)?.trim().startsWith('throw ')) return;
 			swallowing.push(tryFirst);

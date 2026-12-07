@@ -23,7 +23,10 @@ const TEXT = 'Antes de la guerra vivíamos en el pueblo.';
 const TABLES: Record<string, [string[], string[]]> = {
 	audiovisual: [['section_id', 'lang', 'title', 'rsc36'], ['rsc36']],
 	interview: [['section_id', 'lang', 'title', 'rsc85'], []],
-	zz_ft_multi: [['section_id', 'abstract', 'body'], ['abstract', 'body']],
+	zz_ft_multi: [
+		['section_id', 'abstract', 'body'],
+		['abstract', 'body'],
+	],
 	zz_ft_sole: [['section_id', 'body'], ['body']],
 	zz_ft_unindexed: [['section_id', 'rsc36'], []],
 };
@@ -35,14 +38,21 @@ async function seam(_db: string, sql: string, params: unknown[]): Promise<DbRow[
 	statements.push(s);
 	const table = TABLES[String(params[0])];
 	if (s.includes('INFORMATION_SCHEMA.COLUMNS')) {
-		return table ? table[0].map((name) => ({ COLUMN_NAME: name, DATA_TYPE: name === 'rsc36' ? 'mediumtext' : 'varchar' })) : [];
+		return table
+			? table[0].map((name) => ({
+					COLUMN_NAME: name,
+					DATA_TYPE: name === 'rsc36' ? 'mediumtext' : 'varchar',
+				}))
+			: [];
 	}
 	if (s.includes('INFORMATION_SCHEMA.STATISTICS') && s.includes("INDEX_TYPE = 'FULLTEXT'")) {
 		return table ? table[1].map((name) => ({ INDEX_NAME: `ft_${name}`, COLUMN_NAME: name })) : [];
 	}
 	if (s.includes('INFORMATION_SCHEMA')) return [];
 	if (s.includes('COUNT(')) return [{ total: 1 }] as DbRow[];
-	return [{ section_id: 1, lang: 'lg-spa', title: 't', rsc36: TEXT, body: TEXT, relevance: 1 }] as DbRow[];
+	return [
+		{ section_id: 1, lang: 'lg-spa', title: 't', rsc36: TEXT, body: TEXT, relevance: 1 },
+	] as DbRow[];
 }
 
 beforeAll(() => {
@@ -56,9 +66,19 @@ afterEach(() => {
 });
 
 const get = (path: string) =>
-	handler(new Request(`http://localhost/${DB}/tables/${path}`, { headers: { 'x-forwarded-for': '198.18.12.1' } }));
+	handler(
+		new Request(`http://localhost/${DB}/tables/${path}`, {
+			headers: { 'x-forwarded-for': '198.18.12.1' },
+		}),
+	);
 
-type Problem = { type: string; status: number; detail: string; table?: string; fulltext_columns?: string[] };
+type Problem = {
+	type: string;
+	status: number;
+	detail: string;
+	table?: string;
+	fulltext_columns?: string[];
+};
 
 test('the publication under test names its transcription rsc36', () => {
 	expect(avSchema.transcriptionColumn).toBe('rsc36');
@@ -86,12 +106,27 @@ describe('omitted column resolves from the table', () => {
 	});
 
 	test('MCP fulltext_search and get_text_fragment resolve the same way', async () => {
-		const search = await handleToolCall('fulltext_search', { db: DB, table: 'audiovisual', q: 'guerra' });
+		const search = await handleToolCall('fulltext_search', {
+			db: DB,
+			table: 'audiovisual',
+			q: 'guerra',
+		});
 		expect(search.content[0].text).not.toStartWith('Error:');
-		const fragments = await handleToolCall('get_text_fragment', { db: DB, table: 'audiovisual', section_id: 1, terms: 'guerra' });
+		const fragments = await handleToolCall('get_text_fragment', {
+			db: DB,
+			table: 'audiovisual',
+			section_id: 1,
+			terms: 'guerra',
+		});
 		expect(fragments.content[0].text).not.toStartWith('Error:');
-		const none = await handleToolCall('fulltext_search', { db: DB, table: 'interview', q: 'guerra' });
-		expect(none.content[0].text).toBe('Error: Table "interview" has no FULLTEXT-indexed text column; fulltext is not configured on it');
+		const none = await handleToolCall('fulltext_search', {
+			db: DB,
+			table: 'interview',
+			q: 'guerra',
+		});
+		expect(none.content[0].text).toBe(
+			'Error: Table "interview" has no FULLTEXT-indexed text column; fulltext is not configured on it',
+		);
 		expect(statements.some((s) => s.includes('MATCH(`rsc36`)'))).toBe(true);
 		expect(statements.some((s) => s.includes('SELECT `rsc36` FROM `audiovisual`'))).toBe(true);
 	});
@@ -103,7 +138,9 @@ test('fragments fall back to an existing, non-indexed rsc36; search on it stays 
 	expect(statements.some((s) => s.includes('SELECT `rsc36` FROM `zz_ft_unindexed`'))).toBe(true);
 	const search = await get('zz_ft_unindexed/search?q=guerra');
 	expect(search.status).toBe(422);
-	expect(((await search.json()) as Problem).type).toBe(`${PROBLEM_TYPE_BASE}fulltext-not-configured`);
+	expect(((await search.json()) as Problem).type).toBe(
+		`${PROBLEM_TYPE_BASE}fulltext-not-configured`,
+	);
 });
 
 describe('no text column → 422, never a 400 blaming an unsent column', () => {
@@ -133,7 +170,10 @@ describe('400s list the FULLTEXT columns', () => {
 	});
 
 	test('ambiguous: several FULLTEXT columns, none preferred', async () => {
-		for (const path of ['zz_ft_multi/search?q=guerra', 'zz_ft_multi/records/1/fragments?terms=guerra']) {
+		for (const path of [
+			'zz_ft_multi/search?q=guerra',
+			'zz_ft_multi/records/1/fragments?terms=guerra',
+		]) {
 			const res = await get(path);
 			expect(res.status).toBe(400);
 			const body = (await res.json()) as Problem;
@@ -148,7 +188,9 @@ describe('400s list the FULLTEXT columns', () => {
 test('GET /tables/{table} marks the FULLTEXT column', async () => {
 	const res = await get('audiovisual');
 	expect(res.status).toBe(200);
-	const { data } = (await res.json()) as { data: { columns: Array<{ name: string; fulltext: boolean }> } };
+	const { data } = (await res.json()) as {
+		data: { columns: Array<{ name: string; fulltext: boolean }> };
+	};
 	expect(data.columns.filter((c) => c.fulltext).map((c) => c.name)).toEqual(['rsc36']);
 	expect(data.columns.every((c) => typeof c.fulltext === 'boolean')).toBe(true);
 });
