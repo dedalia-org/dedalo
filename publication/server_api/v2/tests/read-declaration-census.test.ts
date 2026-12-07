@@ -41,6 +41,10 @@ const BOUNDED_SITES: Record<string, [number, string]> = {
 		1,
 		'INFORMATION_SCHEMA STATISTICS of one table — schema metadata.',
 	],
+	'src/services/schema.service.ts#fetchFulltextColumns': [
+		1,
+		'INFORMATION_SCHEMA STATISTICS of one table — schema metadata.',
+	],
 	'src/services/av-indexation.service.ts#getTermsForLocator': [
 		1,
 		'at most MAX_TERMS (10) rows of term_id + term — the indexation cells never leave the database (JSON_TABLE match in SQL).',

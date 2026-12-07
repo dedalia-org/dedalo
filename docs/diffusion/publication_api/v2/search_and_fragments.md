@@ -31,7 +31,7 @@ Validated by `fulltextQuerySchema`.
 | Parameter | Type | Default | Notes |
 |-----------|------|---------|-------|
 | `q` | string | — | **Required.** 1–512 chars. Boolean mode: `+word` (required), `-word` (excluded), `"phrase"`. |
-| `column` | string | `transcription` | Must name a FULLTEXT-indexed text column. |
+| `column` | string | *from the table* | Must name a FULLTEXT-indexed text column. Omitted → resolved from the table (see [Which column](#which-column)). |
 | `lang` | string | — | `lg-xxx` format. One language variant only — without it a hit comes back once per language row and `pagination.total` counts rows. A `400` on a table without a `lang` column. |
 | `limit` | integer | `100` | `0`–`1000`. `0` skips the data query (count-only). |
 | `offset` | integer | `0` | `≥ 0`. |
@@ -68,7 +68,18 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/intervie
 The envelope is the shared `RecordList` shape: `data` rows plus `pagination`. `pagination.total` is present only with `count=true`, and an RFC 8288 `Link` header carries `rel="next"` / `rel="prev"` when more pages exist (see [HTTP semantics](http_semantics.md)).
 
 !!! warning "Column must have a FULLTEXT index"
-    Searching a column with no FULLTEXT index returns a `400` Validation Error (`Column "…" has no FULLTEXT index; fulltext search is not available on it`), translated from MariaDB error 1191. A column that does not exist on the table also yields a `400`.
+    Searching a column with no FULLTEXT index returns a `400` Validation Error (`Column "…" has no FULLTEXT index; fulltext search is not available on it`), translated from MariaDB error 1191. A column that does not exist on the table also yields a `400`, listing the table's FULLTEXT-indexed columns in a `fulltext_columns` member.
+
+### Which column
+
+A publication names its text column by ontology tipo (the interview transcription is `rsc36` on `audiovisual`), so there is no fixed default. When `column` is omitted the table decides:
+
+1. the configured transcription column (`AV_TRANSCRIPTION_COLUMN`, default `rsc36`), then `transcription`, when it has its own FULLTEXT index;
+2. else the table's **sole** FULLTEXT-indexed column;
+3. several and none preferred → `400` asking for `?column=`, listing them in `fulltext_columns`;
+4. none → `422` `fulltext-not-configured` (`table` member) — the table offers no fulltext.
+
+Text fragments resolve the same way, then fall back to a transcription column (step 1's names) that merely exists, since the scan needs no index. `GET /{db}/tables/{table}` marks each column `fulltext: true|false`: the true ones are what `?column=` of search may name.
 
 ---
 
@@ -85,7 +96,7 @@ Validated by `fragmentsQuerySchema`.
 | Parameter | Type | Default | Notes |
 |-----------|------|---------|-------|
 | `terms` | string | — | **Required.** 1–512 chars. Whitespace-separated, matched **literally** and **case-insensitively** (not boolean operators). |
-| `column` | string | `transcription` | Column holding the text. |
+| `column` | string | *from the table* | Column holding the text. Omitted → resolved from the table (see [Which column](#which-column)). |
 | `lang` | string | — | `lg-xxx` format. Selects one language variant; ignored if the table has no `lang` column. |
 | `max_characters` | integer | `320` | `10`–`5000`. Context window per fragment. |
 | `max_occurrences` | integer | `1` | `1`–`10`. Maximum fragments per term. |
@@ -230,7 +241,8 @@ Notes on the response:
 
 These endpoints follow the same conventions as the rest of the API (see [HTTP semantics](http_semantics.md)):
 
-- **Validation** (`400`) — missing/oversized `q` or `terms` (a single word over 64 characters is refused in a fragment request's `terms`; in a search's `q` it is simply not highlighted — highlighting never fails a search), unknown `column`, a column without a FULLTEXT index, malformed `lang`, out-of-range `max_characters` / `max_occurrences`, or AV fragments / AV indexation on a database whose AV tables are missing or lack the `AV_*` columns (a non-AV publication). The body is RFC 9457 Problem Details, with an `errors:[{ pointer, message }]` array.
+- **Validation** (`400`) — missing/oversized `q` or `terms` (a single word over 64 characters is refused in a fragment request's `terms`; in a search's `q` it is simply not highlighted — highlighting never fails a search), unknown `column` (with `fulltext_columns`), an omitted `column` on a table with several FULLTEXT columns (with `fulltext_columns`), a column without a FULLTEXT index, malformed `lang`, out-of-range `max_characters` / `max_occurrences`, or AV fragments / AV indexation on a database whose AV tables are missing or lack the `AV_*` columns (a non-AV publication). The body is RFC 9457 Problem Details, with an `errors:[{ pointer, message }]` array.
+- **Fulltext not configured** (`422`) — `column` omitted on a table with no column to default to (see [Which column](#which-column)).
 - **Not found** (`404`) — unknown db/table, or a record/section that does not exist.
 - **Caching** — successful responses carry `Cache-Control: public, max-age=N` (`private, max-age=N`, or `private, no-cache` when `CACHE_MAX_AGE` is `0`, plus `Vary: X-API-Key`, when `API_KEYS` is set) and a weak `ETag`; `If-None-Match` yields `304`. The processing time is in the `X-Response-Time` header.
 - **Pagination** — only the `search` endpoint paginates (`limit`/`offset`/`count` + `Link` header); the per-record fragment endpoints return all extracted fragments inline.

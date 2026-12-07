@@ -117,6 +117,10 @@ async function mockDbExecute(_db: string, sql: string, params: unknown[] = []): 
       { TABLE_NAME: 'ts_themes', TABLE_ROWS: 5 },
     ];
   }
+  // The fixture's FULLTEXT index: interview.transcription (the omitted-column default, TODO-110).
+  if (s.includes('INFORMATION_SCHEMA.STATISTICS') && s.includes("INDEX_TYPE = 'FULLTEXT'")) {
+    return params[0] === 'interview' ? [{ INDEX_NAME: 'ft_transcription', COLUMN_NAME: 'transcription' }] : [];
+  }
   if (s.includes('INFORMATION_SCHEMA.COLUMNS')) {
     if (params.length > 0) return columnsResult(String(params[0]), false);
     return [...columnsResult('interview', true), ...columnsResult('ts_themes', true)];

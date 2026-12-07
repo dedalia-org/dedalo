@@ -39,7 +39,7 @@ import { getAvIndexationFragment } from '../services/av-indexation.service';
 import { parseSort } from '../utils/query-params';
 import type { FilterCondition } from '../utils/query-params';
 import { ApiError, ValidationError, causeText } from '../errors';
-import { DEFAULT_TABLE, DEFAULT_COLUMN, DEFAULT_LIMIT, DEFAULT_MAX_CHARACTERS, DEFAULT_MAX_OCCURRENCES, VALID_OPERATORS_HINT } from '../constants';
+import { DEFAULT_TABLE, DEFAULT_LIMIT, DEFAULT_MAX_CHARACTERS, DEFAULT_MAX_OCCURRENCES, VALID_OPERATORS_HINT } from '../constants';
 import { mcpBounded } from '../validators';
 
 /**
@@ -272,7 +272,7 @@ export const tools: ToolDefinition[] = [
       filters: filtersParam,
       lang: z.string().optional().describe('Language filter (e.g., lg-eng, lg-spa)'),
       q: mcpBounded.q.optional().describe('Fulltext search query to count matching rows instead of filters (max 512 characters)'),
-      column: z.string().optional().describe(`Column for fulltext count (default: ${DEFAULT_COLUMN})`),
+      column: z.string().optional().describe('Column for fulltext count (default: the table\'s transcription or sole FULLTEXT-indexed column; see get_schema `fulltext`)'),
     },
     // Counting is not a third query path: it is the ordinary search with `limit: 0`, which
     // both services read as "skip the data query, run only the COUNT". `q` and `filters`
@@ -283,7 +283,7 @@ export const tools: ToolDefinition[] = [
       if (args.q) {
         const { total } = await fulltextSearch(db, args.table as string, {
           q: args.q as string,
-          column: (args.column ?? DEFAULT_COLUMN) as string,
+          column: args.column as string | undefined,
           lang: args.lang as string | undefined,
           limit: 0,
           offset: 0,
@@ -308,7 +308,7 @@ export const tools: ToolDefinition[] = [
       db: dbParam,
       table: z.string().describe('Target table name'),
       q: mcpBounded.q,
-      column: z.string().optional().describe(`Column to search in (default: ${DEFAULT_COLUMN})`),
+      column: z.string().optional().describe('FULLTEXT-indexed column to search (default: the table\'s transcription or sole FULLTEXT-indexed column; see get_schema `fulltext`)'),
       lang: z.string().optional().describe('Language filter (e.g., lg-eng, lg-spa); without it a hit is returned once per language'),
       limit: mcpBounded.limit,
       offset: mcpBounded.offset,
@@ -320,7 +320,7 @@ export const tools: ToolDefinition[] = [
       const db = resolveDb(args);
       const { rows, total } = await fulltextSearch(db, args.table as string, {
         q: args.q as string,
-        column: (args.column ?? DEFAULT_COLUMN) as string,
+        column: args.column as string | undefined,
         lang: args.lang as string | undefined,
         limit: (args.limit ?? DEFAULT_LIMIT) as number,
         offset: (args.offset ?? 0) as number,
@@ -339,7 +339,7 @@ export const tools: ToolDefinition[] = [
       table: z.string().describe('Table containing the text (e.g., publications)'),
       section_id: mcpBounded.section_id,
       terms: mcpBounded.terms,
-      column: z.string().optional().describe(`Column containing the text (default: ${DEFAULT_COLUMN})`),
+      column: z.string().optional().describe('Column containing the text (default: the table\'s transcription or sole FULLTEXT-indexed column)'),
       lang: z.string().optional().describe('Language variant to read (e.g., lg-eng)'),
       max_characters: mcpBounded.max_characters,
       max_occurrences: mcpBounded.max_occurrences,
@@ -348,7 +348,7 @@ export const tools: ToolDefinition[] = [
       const db = resolveDb(args);
       const fragments = await textFragments(db, args.table as string, args.section_id as number, {
         terms: args.terms as string,
-        column: (args.column ?? DEFAULT_COLUMN) as string,
+        column: args.column as string | undefined,
         lang: args.lang as string | undefined,
         max_characters: (args.max_characters ?? DEFAULT_MAX_CHARACTERS) as number,
         max_occurrences: (args.max_occurrences ?? DEFAULT_MAX_OCCURRENCES) as number,

@@ -22,12 +22,12 @@ import { validateColumnName } from '../db/query-builder';
 import { dbExecute } from '../db/pool';
 import { avSchema, config } from '../config';
 import { parseJsonStrings } from '../utils/parse-json';
-import { NotFoundError, ValidationError, isMissingTableOrColumnError } from '../errors';
+import { FulltextNotConfiguredError, NotFoundError, ValidationError, isMissingTableOrColumnError } from '../errors';
 import { COLUMNS } from '../constants';
 import { extractFragments, extractPreviewFragments, pageAtPosition } from '../utils/fragments';
 import { buildTimeline, fragmentWindow, mediaWindowUrl } from '../utils/timecode';
 import { resolveRelations, resolveInverseRelations, normalizeResolveRelations, normalizeResolveInverseRelations } from './resolve.service';
-import { assertTableExists, quotedColumns, tableHasColumn, withTableProjection } from './schema.service';
+import { assertTableExists, fulltextColumns, quotedColumns, tableHasColumn, withTableProjection } from './schema.service';
 
 /** The key the fulltext score is answered under (it stands in for a published column of that name). */
 const RELEVANCE = 'relevance';
@@ -37,7 +37,8 @@ import { clampLimit, clampOffset } from '../validators';
 
 export interface FulltextOptions {
   q: string;
-  column: string;
+  /** Omitted → resolved from the table (resolveTextColumn). */
+  column?: string;
   limit: number;
   offset: number;
   withTotal?: boolean;
@@ -49,14 +50,44 @@ export interface FulltextOptions {
 
 // `column` is client-supplied and gets back-tick interpolated (MATCH cannot bind an
 // identifier), so it must both match the identifier grammar and be proven to exist
-// before it reaches a statement. Existence is only half the story — the column also
-// needs a FULLTEXT index, and INFORMATION_SCHEMA.COLUMNS cannot tell us that; MariaDB
-// answers it, which is what mapFulltextError below is for.
-async function assertSearchableColumn(db: string, table: string, column: string): Promise<void> {
-  validateColumnName(column);
-  if (!(await tableHasColumn(db, table, column))) {
-    throw new ValidationError(`Unknown column "${column}" in table "${table}". Pass ?column= with a FULLTEXT-indexed text column`);
+// before it reaches a statement. An explicit column is NOT pre-checked for a FULLTEXT
+// index: MariaDB answers that (mapFulltextError below).
+//
+// Omitted (TODO-110): the table decides — a publication names its text column by ontology
+// tipo (`rsc36`), not by the suite's `transcription`. Preferred: the configured AV
+// transcription column, then `transcription`, when FULLTEXT-indexed; else the SOLE
+// FULLTEXT column; several → 400 listing them. Fragments scan in JS (no index needed), so
+// they fall back to a preferred name that merely exists. Nothing → 422, never a 400 that
+// blames a column the caller did not send.
+async function resolveTextColumn(
+  db: string,
+  table: string,
+  column: string | undefined,
+  needsIndex: boolean,
+): Promise<string> {
+  if (column !== undefined) {
+    validateColumnName(column);
+    if (await tableHasColumn(db, table, column)) return column;
+    const fulltext = await fulltextColumns(db, table);
+    throw new ValidationError(
+      `Unknown column "${column}" in table "${table}"; FULLTEXT-indexed columns: ${fulltext.join(', ') || 'none'}`,
+      { fulltext_columns: fulltext },
+    );
   }
+  const fulltext = await fulltextColumns(db, table);
+  const preferred = [...new Set([avSchema.transcriptionColumn, COLUMNS.TRANSCRIPTION])];
+  const chosen = preferred.find(name => fulltext.includes(name)) ?? (fulltext.length === 1 ? fulltext[0] : undefined);
+  if (chosen) return chosen;
+  if (fulltext.length > 1) {
+    throw new ValidationError(
+      `Table "${table}" has several FULLTEXT-indexed columns (${fulltext.join(', ')}); pass ?column= to choose one`,
+      { fulltext_columns: fulltext },
+    );
+  }
+  if (!needsIndex) {
+    for (const name of preferred) if (await tableHasColumn(db, table, name)) return name;
+  }
+  throw new FulltextNotConfiguredError(table);
 }
 
 // MariaDB raises 1191 when MATCH targets a column without a FULLTEXT index —
@@ -93,12 +124,12 @@ export async function fulltextSearch(
   // db/query-builder.ts, so it needs the same backstop the builder has (validators.ts
   // clampLimit): the page bound must hold for every door and every caller, not only for
   // requests that arrived through an entry schema.
-  const { q, column, withTotal = false } = options;
+  const { q, withTotal = false } = options;
   const limit = clampLimit(options.limit);
   const offset = clampOffset(options.offset);
 
   await assertTableExists(db, table);
-  await assertSearchableColumn(db, table, column);
+  const column = await resolveTextColumn(db, table, options.column, true);
 
   const escapedCol = `\`${column}\``;
 
@@ -235,7 +266,8 @@ async function fetchRecordText(
  *
  * No FULLTEXT index is involved: the scan is a literal, regex-escaped substring search
  * done in JS, so this works on any text column — matching inside words, and matching the
- * short words a fulltext index would not have. `column` need only exist.
+ * short words a fulltext index would not have. `column` need only exist; omitted, it is
+ * resolved from the table (resolveTextColumn).
  */
 export async function textFragments(
   db: string,
@@ -243,10 +275,10 @@ export async function textFragments(
   id: number,
   options: FragmentOptions,
 ): Promise<TextFragment[]> {
-  const { terms, column = COLUMNS.TRANSCRIPTION, lang, max_characters, max_occurrences } = options;
+  const { terms, lang, max_characters, max_occurrences } = options;
 
   await assertTableExists(db, table);
-  await assertSearchableColumn(db, table, column);
+  const column = await resolveTextColumn(db, table, options.column, false);
 
   const row = await fetchRecordText(db, table, id, [column], lang);
   const text = (row[column] as string) || '';

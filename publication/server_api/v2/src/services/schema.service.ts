@@ -35,6 +35,7 @@ const allTablesCache = new TTLCache<TableInfo[]>(30);
 const tableCache = new TTLCache<TableInfo>(30);
 const columnCache = new TTLCache<ColumnInfo[]>(30);
 const keyCache = new TTLCache<string[]>(30);
+const fulltextCache = new TTLCache<string[]>(30);
 
 /**
  * The whole schema in two queries, never one per table: the columns of EVERY table are
@@ -129,7 +130,9 @@ export async function getTable(db: string, table: string): Promise<TableInfo> {
   return tableCache.getOrFill(`${db}:${table}`, async () => {
     const countRows = await dbExecute<DbRow[]>(db, `SELECT COUNT(*) as total FROM \`${table}\``, [], 'bounded');
     const total = (countRows as Array<{ total: number }>)[0]?.total ?? 0;
-    return { name: table, columns, row_count: total };
+    // `fulltext`: the column a `?column=` search may name (TODO-110).
+    const fulltext = await fulltextColumns(db, table);
+    return { name: table, columns: columns.map(c => ({ ...c, fulltext: fulltext.includes(c.name) })), row_count: total };
   });
 }
 
@@ -248,9 +251,35 @@ async function fetchRecordKeys(db: string, table: string): Promise<string[]> {
     .map(([column]) => column);
 }
 
+/**
+ * The columns `MATCH(col)` can search ALONE (TODO-110): each the sole column of a FULLTEXT
+ * index (MATCH must name an index's exact column list — a composite index is 1191 for one
+ * of its columns). In table column order. Existence first, as columnIsRecordKey.
+ */
+export async function fulltextColumns(db: string, table: string): Promise<string[]> {
+  const columns = await getTableColumns(db, table);
+  const indexed = await fulltextCache.getOrFill(`${db}:${table}`, () => fetchFulltextColumns(db, table));
+  return columns.map(column => column.name).filter(name => indexed.includes(name));
+}
+
+async function fetchFulltextColumns(db: string, table: string): Promise<string[]> {
+  const rows = await dbExecute<DbRow[]>(
+    db,
+    `SELECT INDEX_NAME, COLUMN_NAME FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_TYPE = 'FULLTEXT'`,
+    [table],
+    'bounded',
+  );
+  const columnsByIndex = new Map<string, string[]>();
+  for (const row of rows as Array<{ INDEX_NAME: string; COLUMN_NAME: string }>) {
+    columnsByIndex.set(row.INDEX_NAME, [...(columnsByIndex.get(row.INDEX_NAME) ?? []), row.COLUMN_NAME]);
+  }
+  return [...columnsByIndex.values()].filter(columns => columns.length === 1).map(([column]) => column);
+}
+
 export function invalidateSchemaCache(): void {
   allTablesCache.invalidate();
   tableCache.invalidate();
   columnCache.invalidate();
   keyCache.invalidate();
+  fulltextCache.invalidate();
 }

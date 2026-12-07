@@ -153,6 +153,25 @@ export class ResponseTooLargeError extends ApiError {
   }
 }
 
+/**
+ * A text read (search, text fragments) named no column and the table has none to default to
+ * (TODO-110): no single-column FULLTEXT index, nor (fragments) a transcription column. 422,
+ * not 400: the request is well formed — the publication offers no fulltext on this table.
+ * `detail` names the table only, never a column the caller did not send.
+ */
+export class FulltextNotConfiguredError extends ApiError {
+  constructor(table: string) {
+    super(
+      422,
+      `${PROBLEM_TYPE_BASE}fulltext-not-configured`,
+      'Fulltext Not Configured',
+      `Table "${table}" has no FULLTEXT-indexed text column; fulltext is not configured on it`,
+      { table },
+    );
+    this.name = 'FulltextNotConfiguredError';
+  }
+}
+
 // Our fault, not the caller's. The error handler routes every *unrecognised* throw here, and
 // only echoes the underlying message in development — in production the detail is a fixed
 // string, so a driver error or a stack trace can never become part of a public response body.

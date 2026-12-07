@@ -182,7 +182,7 @@ paths:
   /{db}/tables/{table}:
     get:
       summary: Get table schema
-      description: Returns the columns (name and SQL type) and row count of one table.
+      description: Returns the columns (name, SQL type, and `fulltext` — whether the column has its own FULLTEXT index, i.e. what `?column=` of search may name) and row count of one table.
       operationId: getTable
       tags: [Schema]
       parameters:
@@ -198,11 +198,11 @@ paths:
                   name: interview
                   row_count: 142
                   columns:
-                    - { name: section_id, type: int }
-                    - { name: lang, type: varchar }
-                    - { name: code, type: varchar }
-                    - { name: title, type: varchar }
-                    - { name: transcription, type: longtext }
+                    - { name: section_id, type: int, fulltext: false }
+                    - { name: lang, type: varchar, fulltext: false }
+                    - { name: code, type: varchar, fulltext: false }
+                    - { name: title, type: varchar, fulltext: false }
+                    - { name: rsc36, type: mediumtext, fulltext: true }
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -333,8 +333,8 @@ paths:
           example: guerra
         - name: column
           in: query
-          description: 'FULLTEXT-indexed column to search (default: transcription).'
-          schema: { type: string, default: transcription }
+          description: 'FULLTEXT-indexed column to search. Omitted → the table decides: the configured transcription column (`AV_TRANSCRIPTION_COLUMN`, then `transcription`) when FULLTEXT-indexed, else the sole FULLTEXT column; several → 400 listing `fulltext_columns`; none → 422 `fulltext-not-configured`. `GET /{db}/tables/{table}` marks the candidates `fulltext: true`.'
+          schema: { type: string }
         - $ref: '#/components/parameters/Lang'
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Offset'
@@ -373,6 +373,8 @@ paths:
           $ref: '#/components/responses/ResponseTooLarge'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/FulltextNotConfigured'
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -392,8 +394,8 @@ paths:
         - $ref: '#/components/parameters/Terms'
         - name: column
           in: query
-          description: 'Column containing the text (default: transcription).'
-          schema: { type: string, default: transcription }
+          description: 'Column containing the text (any text column; no index needed). Omitted → resolved as for search, then a transcription column (`AV_TRANSCRIPTION_COLUMN`, `transcription`) that merely exists; none → 422 `fulltext-not-configured`.'
+          schema: { type: string }
         - $ref: '#/components/parameters/Lang'
         - $ref: '#/components/parameters/MaxCharacters'
         - $ref: '#/components/parameters/MaxOccurrences'
@@ -416,6 +418,8 @@ paths:
           $ref: '#/components/responses/ResponseTooLarge'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/FulltextNotConfigured'
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -822,6 +826,13 @@ components:
           type: array
           description: The table's columns, in table order (with `unknown_columns`).
           items: { type: string }
+        fulltext_columns:
+          type: array
+          description: The table's FULLTEXT-indexed columns, in table order (search/fragments `column` errors only).
+          items: { type: string }
+        table:
+          type: string
+          description: The table that has no fulltext (fulltext-not-configured only).
         relation:
           type: object
           description: The relation that failed (relation-resolution-failed only).
@@ -854,6 +865,15 @@ components:
                 instance: /dedalo_web/tables/games/records/18?fields=section_id,pdf
                 unknown_columns: [pdf]
                 valid_columns: [section_id, lang, pdf_resolved, pdf_title]
+            fulltextColumns:
+              summary: search/fragments column unknown, or omitted on a table with several FULLTEXT columns
+              value:
+                type: https://dedalo.dev/api/problems/validation-error
+                title: Validation Error
+                status: 400
+                detail: 'Unknown column "transcription" in table "audiovisual"; FULLTEXT-indexed columns: rsc36'
+                instance: /dedalo_web/tables/audiovisual/search?q=guerra&column=transcription
+                fulltext_columns: [rsc36]
             unknownResolveTarget:
               summary: resolve_relations names a table that does not exist
               value:
@@ -874,6 +894,21 @@ components:
             status: 404
             detail: 'Record not found: interview/9999'
             instance: /dedalo_web/tables/interview/records/9999
+    FulltextNotConfigured:
+      description: >-
+        Search or text fragments named no `column` and the table has none to default to (no
+        single-column FULLTEXT index; for fragments, no transcription column either).
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://dedalo.dev/api/problems/fulltext-not-configured
+            title: Fulltext Not Configured
+            status: 422
+            detail: Table "interview" has no FULLTEXT-indexed text column; fulltext is not configured on it
+            instance: /dedalo_web/tables/interview/search?q=guerra
+            table: interview
     ResponseTooLarge:
       description: >-
         The request would read more than one response may carry (20,000 rows or about 32 MB,

@@ -26,10 +26,9 @@
 // Reported in the discovery index, /health and the MCP server handshake.
 export const API_VERSION = '2.2.0';
 
-// The table and column an MCP agent or a fragments call gets when it names neither: the
-// interview transcription, which is what the overwhelming majority of queries are after.
+// The table an MCP AV-fragments call gets when it names none. No default COLUMN: a text
+// column is resolved from the table (search.service resolveTextColumn, TODO-110).
 export const DEFAULT_TABLE = 'interview';
-export const DEFAULT_COLUMN = 'transcription';
 
 export const DEFAULT_LIMIT = 100;
 export const DEFAULT_OFFSET = 0;

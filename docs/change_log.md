@@ -3626,6 +3626,12 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-07-publication-api-v2-dates-as-stored`.
 
+- **Publication API v2 search and text fragments find the table's text column instead of assuming `transcription`.**
+
+    A search or text-fragments request without `column` no longer assumes a column named `transcription` — real publications name it by ontology tipo (`rsc36`) — and so no longer answers a `400` about a column the caller never sent. The table decides: its configured transcription column, else its only FULLTEXT-indexed column; a table with several answers `400` listing them in `fulltext_columns`, one with none answers `422 fulltext-not-configured`. `GET /tables/{table}` now marks each column `fulltext: true|false`. See [Which column](./diffusion/publication_api/v2/search_and_fragments.md#which-column).
+
+    Wire contract: `WC-2026-12-07-publication-api-v2-fulltext-column-resolved`.
+
 - **Publication API v2 relation resolution no longer hides a failed read behind a 200.** *(action needed)*
 
     When `resolve_relations` or `resolve_inverse_relations` could not read a related table, the request still answered `200` with the column left as its raw ids (or the inverse locator silently gone) — and that degraded answer was cached like any other. A read that fails is now a `500` with the problem type `relation-resolution-failed`, naming the column and table (`relation: {path, target}`); the database error goes to the server log only. A target table named in the request that does not exist — a misspelling, or one map reused across tables — is now a `400` instead of a silent no-op: check the maps your website sends. An `auto` link to a table that was not published now resolves to `[]` instead of the raw link. Related records that are simply missing are still left out, as before. See [When resolution fails](./diffusion/publication_api/v2/querying.md#when-resolution-fails).
@@ -3701,7 +3707,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-27-indexation-grid-tool-mode`.
 
-??? note "Wire contract — 126 entries"
+??? note "Wire contract — 127 entries"
 
     - `WC-2026-11-27-implicit-section-ddo-own-mode`
     - `WC-2026-11-27-indexation-grid-tool-mode`
@@ -3825,6 +3831,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-06-publication-api-v2-resolve-honours-lang`
     - `WC-2026-12-07-publication-api-v2-auto-links-resolve`
     - `WC-2026-12-07-publication-api-v2-dates-as-stored`
+    - `WC-2026-12-07-publication-api-v2-fulltext-column-resolved`
     - `WC-2026-12-07-publication-api-v2-resolve-failures-propagate`
     - `WC-2026-12-07-publication-api-v2-resolve-keeps-order`
     - `WC-2026-12-07-publication-api-v2-timecode-estimate`

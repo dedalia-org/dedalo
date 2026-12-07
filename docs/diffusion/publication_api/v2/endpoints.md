@@ -112,7 +112,7 @@ curl http://localhost:3100/publication/server_api/v2/dedalo_web/tables
 
 ## GET /{db}/tables/{table}
 
-Returns the schema of one table: its columns (name and SQL type) and row count.
+Returns the schema of one table: its columns (name, SQL type, and `fulltext` — whether the column has its own FULLTEXT index, i.e. what `?column=` of search may name) and row count.
 
 **Path params:** `db`, `table`.
 
@@ -124,11 +124,11 @@ Returns the schema of one table: its columns (name and SQL type) and row count.
     "name": "interview",
     "row_count": 142,
     "columns": [
-      { "name": "section_id", "type": "int" },
-      { "name": "lang", "type": "varchar" },
-      { "name": "code", "type": "varchar" },
-      { "name": "title", "type": "varchar" },
-      { "name": "transcription", "type": "longtext" }
+      { "name": "section_id", "type": "int", "fulltext": false },
+      { "name": "lang", "type": "varchar", "fulltext": false },
+      { "name": "code", "type": "varchar", "fulltext": false },
+      { "name": "title", "type": "varchar", "fulltext": false },
+      { "name": "rsc36", "type": "mediumtext", "fulltext": true }
     ]
   }
 }
@@ -240,7 +240,7 @@ MariaDB FULLTEXT search (`MATCH … AGAINST` in boolean mode) over an indexed te
 | Parameter | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `q` | string | — | **Required.** 1–512 chars. Supports `+word`, `-word`, `"phrase"`. |
-| `column` | string | `transcription` | FULLTEXT-indexed column to search. |
+| `column` | string | *from the table* | FULLTEXT-indexed column to search; omitted → resolved from the table, `422` when it has none ([Which column](search_and_fragments.md#which-column)). |
 | `lang` | string | — | `lg-xxx` format. One language variant only — without it a hit comes back once per language row and `pagination.total` counts rows. A `400` on a table without a `lang` column. |
 | `limit` | integer | `100` | `min(0)`, `max(1000)`. |
 | `offset` | integer | `0` | `min(0)`. |
@@ -286,7 +286,7 @@ Extracts highlighted text excerpts around each occurrence of the search terms in
 | Parameter | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `terms` | string | — | **Required.** 1–512 chars. Whitespace-separated, matched literally and case-insensitively. |
-| `column` | string | `transcription` | Column containing the text. |
+| `column` | string | *from the table* | Column containing the text; omitted → resolved from the table ([Which column](search_and_fragments.md#which-column)). |
 | `lang` | string | — | `^lg-[a-z]{2,5}$`. |
 | `max_characters` | integer | `320` | Context size per fragment (`min(10)`, `max(5000)`). |
 | `max_occurrences` | integer | `1` | Maximum fragments per term (`min(1)`, `max(10)`). |

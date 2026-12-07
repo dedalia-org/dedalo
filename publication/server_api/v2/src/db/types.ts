@@ -43,6 +43,8 @@ export interface TableRow {
 export interface ColumnInfo {
   name: string;
   type: string;
+  /** GET /tables/{table} only: the column has its own FULLTEXT index (`?column=` of search; TODO-110). */
+  fulltext?: boolean;
 }
 
 export interface TableInfo {
