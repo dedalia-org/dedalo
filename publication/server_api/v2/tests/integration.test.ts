@@ -298,7 +298,7 @@ describe('API integration (mocked DB)', () => {
     expect(dataQuery).toBeTruthy();
     expect(dataQuery!.sql).toContain('`code` LIKE ?');
     expect(dataQuery!.sql).toContain('`lang` = ?');
-    expect(dataQuery!.sql).toContain('ORDER BY `section_id` DESC');
+    expect(dataQuery!.sql).toContain('ORDER BY `interview`.`section_id` DESC');
     expect(dataQuery!.params.slice(0, 2)).toEqual(['OH-%', 'lg-eng']);
   });
 

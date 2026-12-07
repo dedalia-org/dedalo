@@ -3620,6 +3620,12 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-07-publication-api-v2-auto-links-resolve`.
 
+- **Publication API v2 no longer fails on partial dates; dates are served as stored.**
+
+    A record whose date column held an imprecise date (`1984-00-00` for a year only, `1984-05-00` for a year and month) made the whole request fail with a 500: the record, any list containing it, every `/batch` sub-query touching it and relation resolution through it. Such dates are how Dédalo publishes year-only and month-only dates. They are now returned as stored. All date columns (`DATE`, `DATETIME`, `TIMESTAMP`) now come back as their stored text, `1947-03-17` or `1947-03-17 10:11:12`, instead of an ISO timestamp such as `1947-03-17T00:00:00.000Z`. See [Records and languages](./diffusion/publication_api/v2/records_and_languages.md).
+
+    Wire contract: `WC-2026-12-07-publication-api-v2-dates-as-stored`.
+
 - **Publication API v2 relation resolution no longer hides a failed read behind a 200.** *(action needed)*
 
     When `resolve_relations` or `resolve_inverse_relations` could not read a related table, the request still answered `200` with the column left as its raw ids (or the inverse locator silently gone) — and that degraded answer was cached like any other. A read that fails is now a `500` with the problem type `relation-resolution-failed`, naming the column and table (`relation: {path, target}`); the database error goes to the server log only. A target table named in the request that does not exist — a misspelling, or one map reused across tables — is now a `400` instead of a silent no-op: check the maps your website sends. An `auto` link to a table that was not published now resolves to `[]` instead of the raw link. Related records that are simply missing are still left out, as before. See [When resolution fails](./diffusion/publication_api/v2/querying.md#when-resolution-fails).
@@ -3695,7 +3701,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-27-indexation-grid-tool-mode`.
 
-??? note "Wire contract — 125 entries"
+??? note "Wire contract — 126 entries"
 
     - `WC-2026-11-27-implicit-section-ddo-own-mode`
     - `WC-2026-11-27-indexation-grid-tool-mode`
@@ -3818,6 +3824,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-01-publication-host-web-access-computed`
     - `WC-2026-12-06-publication-api-v2-resolve-honours-lang`
     - `WC-2026-12-07-publication-api-v2-auto-links-resolve`
+    - `WC-2026-12-07-publication-api-v2-dates-as-stored`
     - `WC-2026-12-07-publication-api-v2-resolve-failures-propagate`
     - `WC-2026-12-07-publication-api-v2-resolve-keeps-order`
     - `WC-2026-12-07-publication-api-v2-timecode-estimate`

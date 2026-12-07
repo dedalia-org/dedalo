@@ -144,7 +144,7 @@ export async function listRecords(
     conditions.push(condition(COLUMNS.LANG, 'eq', [options.lang]));
   }
 
-  const { rows, total } = await withTableProjection(db, table, tableColumns =>
+  const { rows, total } = await withTableProjection(db, table, (tableColumns, temporalColumns) =>
     executeQuery({
       db,
       table,
@@ -155,6 +155,7 @@ export async function listRecords(
       offset: options.offset,
       withTotal: options.withTotal,
       tableColumns,
+      temporalColumns,
     }),
   );
 
@@ -206,8 +207,8 @@ export async function getRecord(
   // storage engine happens to return is not a contract, and clients index into this.
   const order: OrderClause[] = hasLang ? [{ field: COLUMNS.LANG, direction: 'ASC' }] : [];
 
-  const { rows } = await withTableProjection(db, table, tableColumns =>
-    executeQuery({ db, table, fields, conditions, order, tableColumns }),
+  const { rows } = await withTableProjection(db, table, (tableColumns, temporalColumns) =>
+    executeQuery({ db, table, fields, conditions, order, tableColumns, temporalColumns }),
   );
 
   // No rows at all means the section_id does not exist (or not in that language) — the

@@ -119,10 +119,10 @@ export async function fulltextSearch(
     // the score always stood in its place (a `SELECT *, … AS relevance` row kept the last
     // value), and a repeated name is a duplicate column of the probe's derived table (errno
     // 1060 → 500; W7 review 2 #11).
-    const result = await withTableProjection(db, table, tableColumns => {
+    const result = await withTableProjection(db, table, (tableColumns, temporal) => {
       const columns = tableColumns.filter(name => name !== RELEVANCE);
       const sql = `
-      SELECT ${quotedColumns(columns)}, MATCH(${escapedCol}) AGAINST(? IN BOOLEAN MODE) AS \`${RELEVANCE}\`
+      SELECT ${quotedColumns(columns, undefined, temporal)}, MATCH(${escapedCol}) AGAINST(? IN BOOLEAN MODE) AS \`${RELEVANCE}\`
       FROM \`${table}\`
       WHERE MATCH(${escapedCol}) AGAINST(? IN BOOLEAN MODE)${langClause}
       ORDER BY \`${RELEVANCE}\` DESC

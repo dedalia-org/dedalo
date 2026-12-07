@@ -664,12 +664,12 @@ async function fetchRowsByIds(
   // request's budget like every other (db/pool.ts → request-budget chargeResult).
   const rowLimit = params.length * MAX_RESOLVE_ROWS_PER_ID;
   // An EXPLICIT projection the pool probes as is (W7 review 2 #3): one list for both.
-  const rows = await withTableProjection(db, table, columns => {
+  const rows = await withTableProjection(db, table, (columns, temporal) => {
     // Truthy, like the top-level doors: an empty lang (MCP has no pattern) means none.
     const byLang = !!lang && columns.includes(COLUMNS.LANG);
     return dbExecute<DbRow[]>(
       db,
-      `SELECT ${quotedColumns(columns)} FROM \`${table}\` WHERE \`${matchColumn}\` IN (${placeholders})${byLang ? ` AND \`${COLUMNS.LANG}\` = ?` : ''} LIMIT ${rowLimit}`,
+      `SELECT ${quotedColumns(columns, undefined, temporal)} FROM \`${table}\` WHERE \`${matchColumn}\` IN (${placeholders})${byLang ? ` AND \`${COLUMNS.LANG}\` = ?` : ''} LIMIT ${rowLimit}`,
       byLang ? [...params, lang] : params,
       { columns },
     );

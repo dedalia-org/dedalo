@@ -22,7 +22,7 @@
  */
 
 import { dbExecute } from '../db/pool';
-import { validateTableName } from '../db/query-builder';
+import { projectedColumn, temporalColumnsOf, validateTableName } from '../db/query-builder';
 import { TTLCache } from '../db/schema-cache';
 import { NotFoundError } from '../errors';
 import { COLUMNS } from '../constants';
@@ -165,24 +165,29 @@ export async function tableColumnNames(db: string, table: string): Promise<strin
 export async function withTableProjection<T>(
   db: string,
   table: string,
-  read: (columns: readonly string[]) => Promise<T>,
+  read: (columns: readonly string[], temporal: ReadonlySet<string>) => Promise<T>,
 ): Promise<T> {
+  // `temporal`: the DATE/DATETIME/TIMESTAMP columns, which every projection reads as text
+  // (projectedColumn, TODO-106) — the lookup that names the columns also types them.
+  const readFrom = (columns: ColumnInfo[]) => read(columns.map(column => column.name), temporalColumnsOf(columns));
   try {
-    return await read(await tableColumnNames(db, table));
+    return await readFrom(await getTableColumns(db, table));
   } catch (error) {
     if ((error as { errno?: unknown } | null)?.errno !== ER_BAD_FIELD) throw error;
     columnCache.invalidate(`${db}:${table}`);
-    return read(await tableColumnNames(db, table));
+    return readFrom(await getTableColumns(db, table));
   }
 }
 
 /** MariaDB ER_BAD_FIELD_ERROR: an unknown column in the statement. */
 const ER_BAD_FIELD = 1054;
 
-/** One identifier list, back-tick quoted (each name already allowlisted by the caller's lookup). */
-export function quotedColumns(columns: readonly string[], qualifier?: string): string {
-  const prefix = qualifier === undefined ? '' : `${qualifier}.`;
-  return columns.map(column => `${prefix}\`${column.replaceAll('`', '``')}\``).join(', ');
+/**
+ * One projection list, back-tick quoted (each name already allowlisted by the caller's
+ * lookup); a `temporal` column is read as its stored text (projectedColumn, TODO-106).
+ */
+export function quotedColumns(columns: readonly string[], qualifier?: string, temporal?: ReadonlySet<string>): string {
+  return columns.map(column => projectedColumn(column, temporal, qualifier)).join(', ');
 }
 
 /** Whether the table exists — the same cached lookup, answered instead of thrown. */
