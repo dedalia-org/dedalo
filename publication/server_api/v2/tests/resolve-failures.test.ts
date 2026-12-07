@@ -83,7 +83,8 @@ async function seam(_db: string, sql: string, params: unknown[]): Promise<DbRow[
 	const failure = failing.get(table);
 	if (failure) throw failure();
 	const inList = /`section_id` IN \(([?,]+)\)/.exec(sql);
-	const rows = TABLES[table] ?? [];
+	// Copies: the read path parses and resolves rows in place, a shared row would leak between tests.
+	const rows = structuredClone(TABLES[table] ?? []);
 	if (!inList) return rows as DbRow[];
 	const ids = params.slice(0, inList[1].split(',').length);
 	return rows.filter((row) => ids.includes(row.section_id)) as DbRow[];
@@ -213,8 +214,7 @@ describe('auto through the real read path — cells arrive already parsed (parse
 		);
 	const record = async (res: Response) => {
 		expect(res.status).toBe(200);
-		const body = (await res.json()) as Row;
-		return (body.data ?? body) as Row;
+		return ((await res.json()) as { data: Row[] }).data[0];
 	};
 
 	test('top level: a parsed {table, section_id} link resolves', async () => {

@@ -540,14 +540,19 @@ function placeRows(
   if (rows > 0) chargeResultCost(rows, bytes);
 }
 
-/** An `auto` cell's link — `{"table":…, "section_id":<integer>}` as JSON text — or null. */
+/**
+ * An `auto` cell's link — `{"table":…, "section_id":<integer>}`, as JSON text or already
+ * parsed (parseJsonStrings has decoded every row the API read before resolution sees it) —
+ * or null.
+ */
 function autoLinkOf(cellValue: unknown): { table: string; id: number } | null {
-  if (typeof cellValue !== 'string') return null;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(cellValue);
-  } catch {
-    return null;
+  let parsed: unknown = cellValue;
+  if (typeof cellValue === 'string') {
+    try {
+      parsed = JSON.parse(cellValue);
+    } catch {
+      return null;
+    }
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
   const obj = parsed as Record<string, unknown>;
