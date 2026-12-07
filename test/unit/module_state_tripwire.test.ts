@@ -1034,6 +1034,12 @@ function limiterSites(file: string, source: string): string[] {
  * may ever land in it.
  */
 const ALLOWLISTED_MODULE_CONST = new Set<string>([
+	// The page CSP's configured direct tile hosts (WC-2026-12-07-map-sources-delivery): the exact
+	// hosts of the ontology's map-source defaults declared `delivery: "direct"` and the generation
+	// of the load that produced them — a fact of the INSTALLED ONTOLOGY, the same for every request
+	// and user, replaced (never cleared) by the loader at boot and after every ontology write.
+	// It also hands out the load tickets that order two concurrent loads (the later wins).
+	'core/geo/direct_tile_hosts.ts:directHosts',
 	// Process-poison latch (first-load TDZ race detector): process-lifecycle
 	// health state flipped once on a fatal init race — never request identity.
 	'core/api/process_health.ts:poisonState',

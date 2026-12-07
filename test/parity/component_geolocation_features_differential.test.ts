@@ -24,6 +24,13 @@
  * tile proxy may not relay them without the installation's own identity. PHP
  * had no proxy, so no counterpart; lifted by name the same way and asserted
  * strictly (the rule's own answer for this configuration).
+ *
+ * A DROPPED key (WC-2026-12-07-map-sources-delivery): `features.geo_provider`.
+ * The core names no third-party base map any more (OpenStreetMap is the one
+ * built-in; ArcGIS, DARE… are ontology map_sources defaults), so there is no
+ * provider to select. The fossil still carries it: it is lifted off the PHP
+ * side BY NAME, asserted present there and absent on TS, and every other byte
+ * stays a strict comparison.
  */
 
 import { beforeAll, describe, expect, test } from 'bun:test';
@@ -75,7 +82,7 @@ describe.if(hasPhpCredentials())('component_geolocation features (edit context)'
 		// (the run1↔run2 wobble); 60 s matches the other differentials.
 	}, 60000);
 
-	test('geolocation edit context carries features.geo_provider matching PHP', () => {
+	test('geolocation edit context features match PHP but for the ledgered keys (default_view, tile_direct added; geo_provider dropped)', () => {
 		expect(phpFeatures).toBeDefined(); // PHP always appends it (full context)
 		// Lift ONLY the ledgered divergence off the TS side, by name; everything
 		// else stays a strict byte comparison against PHP.
@@ -89,8 +96,13 @@ describe.if(hasPhpCredentials())('component_geolocation features (edit context)'
 		expect((phpFeatures as { default_view?: unknown }).default_view).toBeUndefined();
 		expect((phpFeatures as { tile_direct?: unknown }).tile_direct).toBeUndefined();
 		expect(tile_direct).toEqual(directBuiltinIds());
-		expect(tsFeaturesRest).toEqual(phpFeatures as Record<string, unknown>);
-		expect((tsFeatures as { geo_provider?: unknown })?.geo_provider).toBeDefined();
+		// the dropped key: present in the fossil, gone from TS — lifted off PHP by name
+		const { geo_provider: phpGeoProvider, ...phpFeaturesRest } = phpFeatures as Record<
+			string,
+			unknown
+		>;
+		expect(typeof phpGeoProvider).toBe('string');
+		expect(tsFeaturesRest).toEqual(phpFeaturesRest);
 		// The lifted key is asserted TS-side, strictly: exact shape, exact values.
 		// PHP has no counterpart — it fabricated a stored coordinate instead.
 		expect(default_view).toEqual({

@@ -260,6 +260,16 @@ const DEFAULT_SOURCES = [
 		params: {},
 		attribution: '',
 	},
+	// WC-2026-12-07-map-sources-delivery: the browser fetches it itself — never relayed
+	{
+		id: 'direct_only',
+		label: 'Direct only',
+		type: 'xyz',
+		url: 'https://direct.example.org/{z}/{x}/{y}.png',
+		params: {},
+		attribution: 'Direct',
+		delivery: 'direct',
+	},
 ];
 
 const SITUATION = situation({
@@ -745,6 +755,7 @@ describe.if(DB_READY)('map tile proxy — gates, door and memory, end to end', (
 			['unknown default id', ask(named('nope'))],
 			['unknown built-in id', ask(builtin('nope'))],
 			['a rejected (broken) default', ask(named('broken'))],
+			['a DIRECT default (its terms forbid a relay)', ask(named('direct_only'))],
 			['a component that does not exist', ask(stored(1, TILE, RECORD, SECTION, 'zztile77'))],
 		];
 		for (const [label, pending] of refusals) {
@@ -863,6 +874,22 @@ describe.if(DB_READY)('map tile proxy — gates, door and memory, end to end', (
 		const headers = JSON.stringify([...response.headers.entries()]);
 		expect(headers).not.toContain('tok_DEFAULT_SECRET');
 		expect(headers).not.toContain('default.example.org');
+	});
+
+	test('the page CSP admits the host of the situation’s DIRECT default, read from the real ontology', async () => {
+		const { loadConfiguredDirectTileHosts } = await import(
+			'../../src/core/geo/direct_tile_hosts_loader.ts'
+		);
+		const { SECURITY_HEADERS } = await import('../../src/core/api/static_asset.ts');
+		const hosts = await loadConfiguredDirectTileHosts();
+		expect(hosts).toContain('direct.example.org');
+		// the RELAYED defaults' hosts stay out: the proxy fetches them, not the page
+		expect(hosts).not.toContain('default.example.org');
+		const imgSrc = (SECURITY_HEADERS['Content-Security-Policy'] ?? '')
+			.split(';')
+			.map((d) => d.trim())
+			.find((d) => d.startsWith('img-src '));
+		expect(imgSrc?.split(' ')).toContain('direct.example.org');
 	});
 
 	test('a built-in goes to its provider with the door’s identity, the installation as Referer and no cookie of ours', async () => {

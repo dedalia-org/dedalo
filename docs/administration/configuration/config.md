@@ -1091,22 +1091,6 @@ DEDALO_GEO_DEFAULT_ZOOM="2"
 
 ---
 
-### Georeferencing variables
-
-DEDALO_GEO_PROVIDER `string`
-
-This parameter defines the tile maps provider to be used.
-
-The param can be change the provider to specific configurations, for ex, if you want to use the ancient roman map and the actual OSM map you can use the "NUMISDATA" provider that include both maps. values supported: OSM | ARCGIS | GOOGLE | VARIOUS | ARCGIS | NUMISDATA
-
-```bash
-DEDALO_GEO_PROVIDER="VARIOUS"
-```
-
-*Default: VARIOUS*
-
----
-
 ### Generated and exported files
 
 DEDALO_HTML_FILES_FOLDER `string`

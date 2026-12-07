@@ -52,7 +52,7 @@ place on the map it wants.
 | Source | Parameters | Resolves to |
 | --- | --- | --- |
 | stored | `section_tipo`, `section_id`, `component_tipo`, `source_id` | a source stored in that record's geolocation value (`sources[].id`) |
-| default | `section_tipo`, `component_tipo`, `default_id` | an entry of the component node's `properties.map_sources` |
+| default | `section_tipo`, `component_tipo`, `default_id` | an entry of the component node's `properties.map_sources` (a `direct` one is never relayed: answered as unknown) |
 | built-in | `section_tipo`, `component_tipo`, `builtin` | an entry of the core's closed registry |
 
 | View | Parameters | For |
@@ -357,7 +357,8 @@ writing (its place-name lookups are a different matter, see [geo_services](geo_s
 Esri/ArcGIS, Carto and Google are not built-ins, and neither is Catastro: their terms do not allow a
 relay. A provider an installation needs beyond the registry is data, not code: a source stored in
 a record (the editor carries the licence) or an ontology default (`properties.map_sources`, chosen
-by the administrators).
+by the administrators). A default whose provider forbids a relay is declared `"delivery": "direct"`:
+the browser fetches it itself and the proxy refuses it (see [In the browser](#in-the-browser)).
 
 ## In the browser
 
@@ -391,12 +392,12 @@ zoom 8; above a source's last zoom its last tiles are scaled up. A source overla
 base map whatever order the two were added in (switching the theme re-adds the OpenStreetMap base layer
 and would otherwise cover it).
 
-The ArcGIS, DARE and Google base maps of the `ARCGIS`, `NUMISDATA`, `VARIOUS` and `GOOGLE`
-`geo_provider` values are not relayed (the core relays only the providers above) and still load
-straight from their providers, which is why `server.arcgisonline.com` and `dh.gu.se` remain in the
-page's `img-src`, beside `tile.openstreetmap.org` for the direct OpenStreetMap layer above. The policy is
-static, so an installation that does relay OpenStreetMap admits that one exact host too (no wildcard,
-images only).
+Dédalo names no third-party tile provider of its own. ArcGIS, DARE and Google left the client together with the `geo_provider` setting that selected them. An installation that wants a provider whose terms forbid a relay declares it as an ontology default with `"delivery": "direct"` ([component_geolocation › map_sources](../components/component_geolocation.md#properties--options)). The page then draws that default from the template the server sent for it (`get_direct_tile_url`, the only layer the page builds from an address it did not form itself).
+
+The page's `img-src` policy is therefore built from two parts:
+
+- **The fixed part.** `'self'`, `data:`, `blob:`, the media origin and `tile.openstreetmap.org` (for the direct OpenStreetMap layer above). It is the same on every installation, so one that does relay OpenStreetMap admits that one exact host too: no wildcard, images only.
+- **The configured part.** The exact hosts of the direct defaults. They are read from the ontology when the server starts, before the first page, and read again after every ontology change. Until a new read finishes, the previous list is served. Only plain DNS names are admitted, and they are added to `img-src` and to no other directive.
 
 ## Gates
 

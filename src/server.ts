@@ -1983,6 +1983,21 @@ export async function startServer() {
 	// writers). A box whose database is not the install's yet never gets here:
 	// the fail-closed check at the top of startServer refused it.
 	if (!smokeBoot) {
+		// The page CSP's img-src carries the exact hosts of the ontology's map-source
+		// defaults declared `delivery: "direct"` (geo/direct_tile_hosts.ts): read ONCE
+		// here, before the first page is served, then re-read after every ontology
+		// write (the loader's hub clearer). Never fatal: a failed read logs and serves
+		// the static policy until the next ontology write.
+		{
+			const { loadConfiguredDirectTileHosts } = await import(
+				'./core/geo/direct_tile_hosts_loader.ts'
+			);
+			const hosts = await loadConfiguredDirectTileHosts();
+			if (hosts.length > 0) {
+				console.log(`[boot] direct map-source hosts admitted to img-src: ${hosts.join(' ')}`);
+			}
+		}
+
 		// Accounts still on a v6 password value cannot log in (T2 D08-a): counted and
 		// said NOW, not discovered through the first user who is refused. Never
 		// fatal — an unreadable count is logged and reported as not counted.

@@ -150,11 +150,10 @@ Node JSON (structure):
 }
 ```
 
-Example `properties` block for this component (provider override + observers; see [Properties & options](#properties--options)):
+Example `properties` block for this component (observers; see [Properties & options](#properties--options)):
 
 ```json
 {
-    "geo_provider": "OSM",
     "observe": [
         {
             "client": {
@@ -179,19 +178,7 @@ Example `properties` block for this component (provider override + observers; se
 
 ## Properties & options
 
-`geo_provider`
-
-options: `OSM` | `GOOGLE` | `ARCGIS` | `NUMISDATA` | `VARIOUS`
-
-default: the `DEDALO_GEO_PROVIDER` env var, read into the TS config catalog as `config.geoProvider` (`src/config/config.ts`, `readEnv('DEDALO_GEO_PROVIDER', 'VARIOUS')`).
-
-Selects the base tile layer(s) of the Leaflet map. The server stamps the resolved value into `context.features.geo_provider` (`properties.geo_provider ?? config.geoProvider`) and the client switches on it: `src/core/resolve/structure_context.ts` appends `entry.features = {geo_provider}` for `component_geolocation` in the FULL (non-`simple`) context — without it the client's Leaflet widget cannot pick a tile backend and the map renders as an empty box (fixed 2026-07-04; gated by `component_geolocation_features_differential.test.ts`). The same `features` carries `tile_direct`, the built-ins the browser loads straight from their provider instead of through the [map tile proxy](../system/map_tile_proxy.md#built-in-sources): `["osm"]` on an installation without a public `DEDALO_HOST`, `[]` otherwise.
-
-- `OSM` — OpenStreetMap tiles, with automatic dark/light tile swap on theme change.
-- `GOOGLE` — Google `ROADMAP` layer (requires the Google plugin to be available).
-- `ARCGIS` — Esri *World Imagery* satellite tiles.
-- `NUMISDATA` — layer selector offering the *Imperium* (DARE/ancient world) tiles + ArcGIS + OSM.
-- `VARIOUS` — layer selector offering ArcGIS + OSM.
+**Base map.** The map is drawn over one built-in base layer, OpenStreetMap. The server sends it through the [map tile proxy](../system/map_tile_proxy.md#built-in-sources); on an installation without a public `DEDALO_HOST`, the browser loads it straight from OpenStreetMap, and `features.tile_direct` is then `["osm"]` instead of `[]`. Dédalo itself names no other tile provider. Esri's ArcGIS imagery, the DARE atlas of the Roman Empire and any other base map are added by the administrators as [`map_sources`](#properties--options) defaults, below. The former `geo_provider` property and the `DEDALO_GEO_PROVIDER` setting (`OSM`, `GOOGLE`, `ARCGIS`, `NUMISDATA`, `VARIOUS`) are retired: they no longer change the map (the setting is listed under *Not honored* in `install/sample.env`).
 
 `default_view`
 
@@ -211,7 +198,7 @@ The override is **all or nothing**: each of `lat`, `lon` and `zoom` must resolve
 
 `map_sources`
 
-options: array of source objects `{id, label?, type, url, params, attribution}`
+options: array of source objects `{id, label?, delivery?, type, url, params, attribution}`
 
 default: none.
 
@@ -225,6 +212,28 @@ Default map sources offered to **every record** of the field: tile templates (`x
          "params": {"version": "1.3.0", "layers": "ortho", "styles": "", "format": "image/png",
                     "transparent": false, "crs": "EPSG:3857"},
          "attribution": "Example Org"}
+    ]
+}
+```
+
+`delivery` says how the browser gets a default's tiles:
+
+- `"relay"` (the default when the key is absent): through the tile proxy, as described above.
+- `"direct"`: the browser loads the tiles from the provider itself. Use it for a provider whose terms do not allow a relay, such as Esri's ArcGIS or the DARE atlas. A direct default must be an `xyz` template over `https`; any other direct entry is rejected. Its template is sent to the browser (it has to fetch it), so it must not carry a key you want to keep private. The server adds the template's exact host to the page's content security policy (`img-src`), reads the defaults again after every ontology change, and the tile proxy never relays a direct default. Only an ontology default can be direct: a source stored in a record cannot carry `delivery`. Direct tiles come from another origin, so they taint a canvas export of the map, like any third-party image.
+
+Whether a provider's terms allow your use is your decision as an administrator; adding the default is how you state it. Two recipes, for a numismatic or archaeological installation that used the retired `NUMISDATA` / `VARIOUS` providers:
+
+```json
+{
+    "map_sources": [
+        {"id": "esri_imagery", "label": "Esri World Imagery", "delivery": "direct", "type": "xyz",
+         "url": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+         "params": {"max_zoom": 18},
+         "attribution": "Tiles (c) Esri. Source: Esri, i-cubed, USDA, USGS, AEX, GeoEye, Getmapping, Aerogrid, IGN, IGP, UPR-EGP, and the GIS User Community"},
+        {"id": "dare", "label": "Digital Atlas of the Roman Empire", "delivery": "direct", "type": "xyz",
+         "url": "https://dh.gu.se/tiles/imperium/{z}/{x}/{y}.png",
+         "params": {"max_zoom": 11},
+         "attribution": "Digital Atlas of the Roman Empire (DARE), CC BY"}
     ]
 }
 ```

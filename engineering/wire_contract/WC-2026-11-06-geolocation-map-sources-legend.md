@@ -406,3 +406,7 @@ Two changes to the contract above, both found while gating the tile proxy
   attribution: `map_sources[i].label: must be plain text, without < or >`), and the page escapes
   the name once more before the layer control (`escape_markup` in `component_geolocation.js`, which
   also covers a stored source's attribution used as its name). Held twice, as the attribution is.
+
+## Addendum 2026-12-07 — amended by WC-2026-12-07-map-sources-delivery
+
+The static `img-src` hosts are now `tile.openstreetmap.org` only (the ArcGIS/DARE client branches and `features.geo_provider` are gone); an ontology `map_sources` default may declare `delivery: "direct"` (xyz https only): its picker entry carries the `url`, the proxy refuses it, and its exact host joins the served `img-src` (configured half, `geo/direct_tile_hosts.ts`).

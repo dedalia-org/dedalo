@@ -21,6 +21,7 @@
 import { stat } from 'node:fs/promises';
 import { extname } from 'node:path';
 import { config } from '../../config/config.ts';
+import { configuredDirectTileHosts } from '../geo/direct_tile_hosts.ts';
 
 /**
  * The enforcing Content-Security-Policy for app responses (XSS-02, 2026-07-28
@@ -209,44 +210,48 @@ export function buildEmbedDirectives(embedSource: string): {
 const EMBED_DIRECTIVES = buildEmbedDirectives(MEDIA_CSP_EMBED_SOURCE);
 
 /**
- * The tile hosts the PAGE still loads from directly — the part of `img-src` that is not
- * `'self'`, media or `data:`.
+ * The tile hosts the PAGE loads from directly that the CORE itself names — the static part of
+ * `img-src` that is not `'self'`, media or `data:`.
  *
  * Map tiles go through the server: the same-origin tile proxy (`api/map_tile.ts`) relays
- * OpenStreetMap, the sources stored in a record and the ontology's defaults, so the page asks
- * for them from itself and `'self'` already admits them. The OpenStreetMap wildcards
- * (`*.tile.openstreetmap.org`, `*.tile.osm.org`) and Carto's (`*.basemaps.cartocdn.com`, which
- * nothing in the client used) left this list when the last page that loaded them directly
- * moved to the proxy.
+ * OpenStreetMap, the sources stored in a record and the ontology's relayed defaults, so the
+ * page asks for them from itself and `'self'` already admits them. The core hard-codes no
+ * third-party provider: Esri's ArcGIS and the DARE atlas (`server.arcgisonline.com`,
+ * `dh.gu.se`) left this list when the client's built-in provider branches were deleted — an
+ * installation that wants them declares them as ontology map-source defaults with
+ * `"delivery": "direct"`, and their exact hosts join `img-src` at run time
+ * (`configuredDirectTileHosts`, below).
  *
- * What is LEFT is exactly what the client still draws straight from a provider because the
- * core may not relay it — a provider's terms decide that, not convenience:
- *   - `server.arcgisonline.com`  the ARCGIS / VARIOUS / NUMISDATA base layers (Esri imagery;
- *     a commercial service whose terms do not allow a relay)
- *   - `dh.gu.se`                 the NUMISDATA provider's DARE overlay (the atlas's author
- *     has not confirmed that a tile may be relayed)
- *   - `tile.openstreetmap.org`   the ONE exact OpenStreetMap host, for an installation with
- *     no public origin: OpenStreetMap's policy forbids relaying it under the shared identity,
- *     so such an installation's browsers load it directly (`features.tile_direct`,
- *     geo/tile_proxy/direct_tiles.ts). The policy is STATIC, so an installation that does
- *     relay it admits the host too — one exact host, no wildcard, `img-src` only (an image
- *     runs no code); the trade-off is taken over a per-request CSP that would vary with the
- *     configured origin
- * A host leaves this list in the change that moves its last direct use to the proxy, and the
- * gate (xss_csp_tripwire) pins the list exactly, so neither a new host nor a stale one slips by.
+ * What is LEFT is the ONE exact OpenStreetMap host, `tile.openstreetmap.org`, for an
+ * installation with no public origin: OpenStreetMap's policy forbids relaying it under the
+ * shared identity, so such an installation's browsers load it directly (`features.tile_direct`,
+ * geo/tile_proxy/direct_tiles.ts). The policy is STATIC, so an installation that does relay it
+ * admits the host too — one exact host, no wildcard, `img-src` only (an image runs no code).
+ * The gate (xss_csp_tripwire) pins the list exactly, so neither a new host nor a stale one
+ * slips by.
  */
-export const DIRECT_TILE_HOSTS: readonly string[] = Object.freeze([
-	'server.arcgisonline.com',
-	'dh.gu.se',
-	'tile.openstreetmap.org',
-]);
+export const DIRECT_TILE_HOSTS: readonly string[] = Object.freeze(['tile.openstreetmap.org']);
 
-export const APP_CSP = [
+/**
+ * The page CSP for a set of CONFIGURED direct tile hosts (the exact hosts of the ontology's
+ * `delivery: "direct"` map-source defaults, geo/direct_tile_hosts.ts — already reduced to plain
+ * DNS names there). They join `img-src` only, after the static hosts, deduplicated. Pure: the
+ * served policy is `appCsp(configuredDirectTileHosts())`, read per response (SECURITY_HEADERS).
+ */
+export function appCsp(configuredHosts: readonly string[]): string {
+	const imgHosts = [...new Set([...DIRECT_TILE_HOSTS, ...configuredHosts])];
+	return APP_CSP_TEMPLATE.replace(IMG_HOSTS_SLOT, imgHosts.join(' '));
+}
+
+/** Where `appCsp` puts the img-src hosts (a token no real source can spell). */
+const IMG_HOSTS_SLOT = '{{img_hosts}}';
+
+const APP_CSP_TEMPLATE = [
 	"default-src 'self'",
 	"script-src 'self' 'unsafe-eval' blob: 'sha256-YeRfUXP7gY4V7v/uefS4JIBm3BthshUSvAd69Hmer+U='",
 	"worker-src 'self' blob:",
 	"style-src 'self' 'unsafe-inline'",
-	`img-src ${withMedia("'self' data: blob:")} ${DIRECT_TILE_HOSTS.join(' ')}`,
+	`img-src ${withMedia("'self' data: blob:")} ${IMG_HOSTS_SLOT}`,
 	`media-src ${withMedia("'self' blob:")}`,
 	"font-src 'self' data:",
 	`connect-src ${CONNECT_SRC}`,
@@ -272,6 +277,9 @@ export const APP_CSP = [
 	"form-action 'self'",
 ].join('; ');
 
+/** The page CSP with NO configured direct host — the static policy (what the gates pin). */
+export const APP_CSP = appCsp([]);
+
 /**
  * Baseline security response headers (L6) applied to every app response.
  * `nosniff` stops MIME-confusion; the frame/referrer headers are safe defaults;
@@ -283,7 +291,12 @@ export const SECURITY_HEADERS: Record<string, string> = {
 	'X-Content-Type-Options': 'nosniff',
 	'X-Frame-Options': 'SAMEORIGIN',
 	'Referrer-Policy': 'strict-origin-when-cross-origin',
-	'Content-Security-Policy': APP_CSP,
+	// A GETTER (enumerable, so `...SECURITY_HEADERS` evaluates it per response): the img-src
+	// hosts of the ontology's direct map-source defaults change with the ontology, not per
+	// request — geo/direct_tile_hosts.ts holds the current list.
+	get 'Content-Security-Policy'(): string {
+		return appCsp(configuredDirectTileHosts());
+	},
 };
 
 /** Re-synced-in-place text/code assets: always revalidate (cheap 304s). */

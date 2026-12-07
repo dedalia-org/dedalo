@@ -22,7 +22,10 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import { directHostsOfNodes } from '../../src/core/geo/direct_tile_hosts_loader.ts';
+import { validateMapSource } from '../../src/core/geo/map_source.ts';
 import {
+	directDefaultHosts,
 	findMapSourceDefault,
 	MAP_SOURCE_DEFAULT_LIMITS,
 	mapSourcePickerEntries,
@@ -226,6 +229,7 @@ describe('properties.map_sources', () => {
 				id: 'osm_standard',
 				label: 'Standard base map',
 				type: 'xyz',
+				delivery: 'relay',
 				attribution: 'Example Org',
 				max_zoom: 18,
 			},
@@ -233,11 +237,19 @@ describe('properties.map_sources', () => {
 				id: 'bounded',
 				label: 'Standard base map',
 				type: 'xyz',
+				delivery: 'relay',
 				attribution: 'Bounded Org',
 				min_zoom: 4,
 				max_zoom: 12,
 			},
-			{ id: 'ign_wms', label: 'WMS', type: 'wms', attribution: 'WMS Org', crs: 'EPSG:4258' },
+			{
+				id: 'ign_wms',
+				label: 'WMS',
+				type: 'wms',
+				delivery: 'relay',
+				attribution: 'WMS Org',
+				crs: 'EPSG:4258',
+			},
 		]);
 		const wire = JSON.stringify(listed);
 		for (const secret of [
@@ -298,10 +310,18 @@ describe("the structure context never publishes an ontology default's address", 
 					id: 'ign_base',
 					label: 'IGN base',
 					type: 'xyz',
+					delivery: 'relay',
 					attribution: 'Example Org',
 					max_zoom: 18,
 				},
-				{ id: 'wms_base', label: 'wms_base', type: 'wms', attribution: 'WMS', crs: 'EPSG:3857' },
+				{
+					id: 'wms_base',
+					label: 'wms_base',
+					type: 'wms',
+					delivery: 'relay',
+					attribution: 'WMS',
+					crs: 'EPSG:3857',
+				},
 			]);
 			const wire = JSON.stringify(properties);
 			expect(wire, mode).not.toContain(TOKEN);
@@ -330,5 +350,121 @@ describe("the structure context never publishes an ontology default's address", 
 		const plain = { geo_provider: 'OSM' };
 		expect(sanitizeEmittedProperties(plain, 'test100')).toBe(plain);
 		expect('map_sources' in plain).toBe(false);
+	});
+});
+
+// WC-2026-12-07-map-sources-delivery: a default says how the browser gets its tiles.
+describe('map-source default delivery: relay (default) or direct', () => {
+	const ARCGIS = {
+		id: 'esri_imagery',
+		label: 'Esri World Imagery',
+		type: 'xyz',
+		url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+		params: { max_zoom: 18 },
+		attribution: 'Tiles (c) Esri',
+		delivery: 'direct',
+	};
+	const DARE = {
+		id: 'dare',
+		label: 'Digital Atlas of the Roman Empire',
+		type: 'xyz',
+		url: 'https://dh.gu.se/tiles/imperium/{z}/{x}/{y}.png',
+		params: { max_zoom: 11 },
+		attribution: 'DARE',
+		delivery: 'direct',
+	};
+	const RELAYED = { id: 'ign_base', ...XYZ };
+
+	test('absent = relay; direct is kept; any other value is rejected', () => {
+		const parsed = parseMapSourceDefaults({
+			map_sources: [RELAYED, ARCGIS, { ...RELAYED, id: 'bad', delivery: 'proxy' }],
+		});
+		expect(parsed.defaults.map((d) => [d.id, d.delivery])).toEqual([
+			['ign_base', 'relay'],
+			['esri_imagery', 'direct'],
+		]);
+		expect(parsed.rejected).toEqual([
+			{ index: 2, id: 'bad', reason: 'map_sources[2].delivery: must be one of relay, direct' },
+		]);
+		// `delivery` never reaches the stored-source body
+		expect('delivery' in (parsed.defaults[1]?.source ?? {})).toBe(false);
+	});
+
+	test('direct is only for an xyz https template', () => {
+		const wms = {
+			id: 'wms_direct',
+			type: 'wms',
+			url: 'https://wms.example.org/service',
+			params: { version: '1.3.0', layers: 'base', format: 'image/png', crs: 'EPSG:3857' },
+			attribution: 'WMS',
+			delivery: 'direct',
+		};
+		const http = { ...ARCGIS, id: 'plain', url: 'http://tiles.example.org/{z}/{x}/{y}.png' };
+		const parsed = parseMapSourceDefaults({ map_sources: [wms, http] });
+		expect(parsed.defaults).toEqual([]);
+		expect(parsed.rejected.map((r) => r.reason)).toEqual([
+			'map_sources[0].delivery: direct is only for an xyz source',
+			'map_sources[1].delivery: a direct source must be https',
+		]);
+	});
+
+	test('a source stored in a RECORD cannot say delivery: the key is refused, so an editor never widens the CSP', () => {
+		const { id: _id, label: _label, ...body } = ARCGIS;
+		const checked = validateMapSource(body, 'sources[0]');
+		expect(checked.ok).toBe(false);
+		expect(checked.ok ? '' : checked.reason).toMatch(/unknown key "delivery"/);
+		const { delivery: _delivery, ...plain } = body;
+		expect(validateMapSource(plain, 'sources[0]').ok).toBe(true);
+	});
+
+	test('the picker gets the template of a DIRECT default only; a relayed one still carries no address', () => {
+		const parsed = parseMapSourceDefaults({ map_sources: [RELAYED, ARCGIS] });
+		const listed = mapSourcePickerEntries(parsed.defaults);
+		expect(listed[0]).toEqual({
+			id: 'ign_base',
+			label: 'ign_base',
+			type: 'xyz',
+			delivery: 'relay',
+			attribution: 'Example Org',
+			max_zoom: 18,
+		});
+		expect(listed[1]).toEqual({
+			id: 'esri_imagery',
+			label: 'Esri World Imagery',
+			type: 'xyz',
+			delivery: 'direct',
+			url: ARCGIS.url,
+			attribution: 'Tiles (c) Esri',
+			max_zoom: 18,
+		});
+		expect(JSON.stringify(listed[0])).not.toContain('tok_SECRET_lookup');
+	});
+
+	test('the CSP hosts: exactly the hosts of the direct defaults, across nodes, deduplicated', () => {
+		const parsed = parseMapSourceDefaults({ map_sources: [RELAYED, ARCGIS, DARE] });
+		expect(directDefaultHosts(parsed.defaults).sort()).toEqual([
+			'dh.gu.se',
+			'server.arcgisonline.com',
+		]);
+		expect(
+			directHostsOfNodes([
+				{ properties: { map_sources: [ARCGIS] } },
+				{ properties: { map_sources: [{ ...ARCGIS, id: 'again' }, DARE, RELAYED] } },
+				// a rejected direct entry admits nothing
+				{
+					properties: {
+						map_sources: [{ ...DARE, id: 'http', url: 'http://x.example.org/{z}/{x}/{y}' }],
+					},
+				},
+				{ properties: null },
+			]).sort(),
+		).toEqual(['dh.gu.se', 'server.arcgisonline.com']);
+	});
+
+	test('the tile proxy never relays a direct default (its terms forbid a relay)', () => {
+		// defaultSource answers a direct hit as unknown: asserted on the predicate it applies
+		const parsed = parseMapSourceDefaults({ map_sources: [ARCGIS, RELAYED] });
+		expect(findMapSourceDefault(parsed, 'esri_imagery')?.delivery).toBe('direct');
+		expect(findMapSourceDefault(parsed, 'ign_base')?.delivery).toBe('relay');
 	});
 });

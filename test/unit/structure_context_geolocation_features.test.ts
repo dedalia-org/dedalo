@@ -73,10 +73,12 @@ async function geoFeatures(propertiesOverride?: Record<string, unknown>, full = 
 }
 
 describe('component_geolocation context.features', () => {
-	test('the FULL context carries geo_provider AND default_view from config', async () => {
+	test('the FULL context carries default_view from config — and no geo_provider (retired)', async () => {
 		const features = await geoFeatures();
 		expect(features).toBeDefined();
-		expect(features?.geo_provider).toBe(config.geoProvider);
+		// WC-2026-12-07-map-sources-delivery: the core names no third-party base map, so
+		// there is no provider to select (an ontology's stale properties.geo_provider is inert)
+		expect(Object.keys(features ?? {}).sort()).toEqual(['default_view', 'tile_direct']);
 		// Exact shape: {lat,lon,zoom} and nothing else (no alt — a camera has no
 		// altitude, and the client reads the three keys positionally).
 		expect(features?.default_view).toEqual(WORLD_VIEW);
@@ -113,8 +115,6 @@ describe('component_geolocation context.features', () => {
 	test('properties.default_view overrides the config camera', async () => {
 		const features = await geoFeatures({ default_view: { lat: 41.65, lon: -4.72, zoom: 9 } });
 		expect(features?.default_view).toEqual({ lat: 41.65, lon: -4.72, zoom: 9 });
-		// The override is scoped to default_view: geo_provider still resolves.
-		expect(features?.geo_provider).toBe(config.geoProvider);
 	});
 
 	test('quoted numbers are accepted (the client predicate coerces too)', async () => {
@@ -141,7 +141,6 @@ describe('component_geolocation context.features', () => {
 		];
 		for (const default_view of rejected) {
 			expect(await geoFeatures({ default_view })).toEqual({
-				geo_provider: config.geoProvider,
 				default_view: WORLD_VIEW,
 				tile_direct: reachablePublicOrigin() === null ? ['osm'] : [],
 			});

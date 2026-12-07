@@ -254,3 +254,7 @@ The route side is gated in `map_tile_proxy_native` (the whole table, the kept ti
 the provider's host and its other names, permission first) and `map_tile_geometry_native` (the rule,
 the provider's domains). No oracle fixture is affected: the differential transforms the TS side before
 diffing.
+
+## Addendum 2026-12-07 — amended by WC-2026-12-07-map-sources-delivery
+
+The static `img-src` hosts are now `tile.openstreetmap.org` only (the ArcGIS/DARE client branches and `features.geo_provider` are gone); an ontology `map_sources` default may declare `delivery: "direct"` (xyz https only): its picker entry carries the `url`, the proxy refuses it, and its exact host joins the served `img-src` (configured half, `geo/direct_tile_hosts.ts`).

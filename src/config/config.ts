@@ -785,13 +785,6 @@ export interface DedaloConfig {
 	 */
 	readonly usersSectionTipo: string;
 	/**
-	 * Map tile backend for component_geolocation (PHP DEDALO_GEO_PROVIDER, default
-	 * 'VARIOUS'). Emitted in the geolocation edit context as features.geo_provider;
-	 * the client map widget selects its Leaflet tile layer from it. An instance
-	 * properties.geo_provider overrides it per component.
-	 */
-	readonly geoProvider: string;
-	/**
 	 * Opening CAMERA of the geolocation map when the record has no coordinate
 	 * (DEDALO_GEO_DEFAULT_LAT/LON/ZOOM, default world view 20/0/2). Emitted in the
 	 * geolocation edit context as features.default_view; an instance
@@ -1208,7 +1201,6 @@ export const config: DedaloConfig = Object.freeze({
 	entity: requireString('ENTITY'),
 	mainSection: readString('MAIN_SECTION'),
 	mediaDir: readString('DEDALO_MEDIA_DIR'),
-	geoProvider: readString('DEDALO_GEO_PROVIDER'),
 	geoDefaultView: Object.freeze({
 		lat: readNumber('DEDALO_GEO_DEFAULT_LAT'),
 		lon: readNumber('DEDALO_GEO_DEFAULT_LON'),

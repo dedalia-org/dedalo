@@ -638,20 +638,6 @@ same region, so the map opens already framed on it.
 DEDALO_GEO_DEFAULT_ZOOM="2"
 \`\`\``,
 	},
-	DEDALO_GEO_PROVIDER: {
-		type: 'string',
-		scope: 'operator',
-		default: 'VARIOUS',
-		heading: 'Georeferencing variables',
-		typeLabel: 'string',
-		doc: `This parameter defines the tile maps provider to be used.
-
-The param can be change the provider to specific configurations, for ex, if you want to use the ancient roman map and the actual OSM map you can use the "NUMISDATA" provider that include both maps. values supported: OSM | ARCGIS | GOOGLE | VARIOUS | ARCGIS | NUMISDATA
-
-\`\`\`bash
-DEDALO_GEO_PROVIDER="VARIOUS"
-\`\`\``,
-	},
 	DEDALO_HTML_FILES_FOLDER: {
 		type: 'string',
 		scope: 'operator',

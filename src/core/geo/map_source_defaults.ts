@@ -19,6 +19,20 @@
  * from stored ids by construction (a number against a name), so the two cannot
  * collide.
  *
+ * DELIVERY. Each default says how the browser gets its tiles:
+ *   `"delivery": "relay"` (the default when absent) — through the server's tile
+ *     proxy, by name; the address never leaves the server.
+ *   `"delivery": "direct"` — the BROWSER fetches the provider itself, for a
+ *     provider whose terms forbid a relay (Esri's ArcGIS, the DARE atlas). Only
+ *     an `xyz` https template; the picker entry then carries the template (the
+ *     browser needs it), and the page's CSP `img-src` admits the template's exact
+ *     host (geo/direct_tile_hosts.ts) — which is why only an ontology default,
+ *     set by an administrator, may be direct: a source stored in a RECORD has no
+ *     `delivery` key at all (the stored-source validator refuses unknown keys), so
+ *     an editor's input can never widen the page policy. The core hard-codes no
+ *     third-party provider; whether a provider's terms allow direct use is the
+ *     administrator's decision, stated by adding the default.
+ *
  * An entry that fails the validator is REJECTED, not dropped quietly: the result
  * lists every rejection with its index and reason, so the caller can log it, and
  * the proxy can tell "that default is broken" from "no such default". Rejected
@@ -40,6 +54,10 @@ export const MAP_SOURCE_DEFAULT_LIMITS = {
 
 const DEFAULT_ID = /^[a-z][a-z0-9_]{0,47}$/;
 
+/** How the browser gets a default's tiles (see the header). */
+export const MAP_SOURCE_DELIVERIES = ['relay', 'direct'] as const;
+export type MapSourceDelivery = (typeof MAP_SOURCE_DELIVERIES)[number];
+
 export interface MapSourceDefault {
 	/** The default's name — what `default_id` of a proxy request carries. */
 	id: string;
@@ -47,6 +65,8 @@ export interface MapSourceDefault {
 	label: string;
 	/** The validated source; carries no numeric id. */
 	source: MapSourceBody;
+	/** relay (through the tile proxy) or direct (the browser fetches the template). */
+	delivery: MapSourceDelivery;
 }
 
 export interface RejectedMapSourceDefault {
@@ -61,16 +81,39 @@ export interface MapSourceDefaults {
 	rejected: RejectedMapSourceDefault[];
 }
 
-/** The id and label of one entry, and the remainder to validate as a source. */
+/** A default's `id`: a short lowercase name (never a stored source's number). */
+function checkDefaultId(raw: unknown, where: string): Checked<string> {
+	return typeof raw === 'string' && DEFAULT_ID.test(raw)
+		? pass(raw)
+		: fail(`${where}.id: must be a name matching ${DEFAULT_ID.source}`);
+}
+
+/** The optional `delivery`: absent = relay. */
+function checkDelivery(raw: unknown, where: string): Checked<MapSourceDelivery> {
+	if (raw === undefined) return pass('relay');
+	const match = MAP_SOURCE_DELIVERIES.find((option) => option === raw);
+	return match === undefined
+		? fail(`${where}.delivery: must be one of ${MAP_SOURCE_DELIVERIES.join(', ')}`)
+		: pass(match);
+}
+
+/** The id, label and delivery of one entry, and the remainder to validate as a source. */
 function splitDefault(
 	raw: unknown,
 	where: string,
-): Checked<{ id: string; label: string; rest: Record<string, unknown> }> {
+): Checked<{
+	id: string;
+	label: string;
+	delivery: MapSourceDelivery;
+	rest: Record<string, unknown>;
+}> {
 	if (!isRecord(raw)) return fail(`${where}: must be an object`);
-	const { id, label, ...rest } = raw;
-	if (typeof id !== 'string' || !DEFAULT_ID.test(id)) {
-		return fail(`${where}.id: must be a name matching ${DEFAULT_ID.source}`);
-	}
+	const { id: rawId, label, delivery: rawDelivery, ...rest } = raw;
+	const checkedId = checkDefaultId(rawId, where);
+	if (!checkedId.ok) return checkedId;
+	const id = checkedId.value;
+	const delivery = checkDelivery(rawDelivery, where);
+	if (!delivery.ok) return delivery;
 	// The label goes into Leaflet's layer control, which writes HTML: plain text, like the attribution.
 	const text = checkPlainText(
 		label === undefined ? id : label,
@@ -78,7 +121,20 @@ function splitDefault(
 		MAP_SOURCE_DEFAULT_LIMITS.maxLabel,
 		false,
 	);
-	return text.ok ? pass({ id, label: text.value, rest }) : text;
+	return text.ok ? pass({ id, label: text.value, delivery: delivery.value, rest }) : text;
+}
+
+/**
+ * A direct default is fetched by the browser from its template: an `xyz` source (a WMS
+ * GetMap is built server-side from params a browser would otherwise need in full) over
+ * https (the page is https; its CSP admits the exact host only).
+ */
+function directRefusal(source: MapSourceBody, where: string): string | null {
+	if (source.type !== 'xyz') return `${where}.delivery: direct is only for an xyz source`;
+	if (!source.url.toLowerCase().startsWith('https://')) {
+		return `${where}.delivery: a direct source must be https`;
+	}
+	return null;
 }
 
 function parseOne(raw: unknown, index: number): Checked<MapSourceDefault> {
@@ -87,7 +143,10 @@ function parseOne(raw: unknown, index: number): Checked<MapSourceDefault> {
 	if (!parts.ok) return parts;
 	const source = validateMapSource(parts.value.rest, where);
 	if (!source.ok) return source;
-	return pass({ id: parts.value.id, label: parts.value.label, source: source.value });
+	const { id, label, delivery } = parts.value;
+	const refusal = delivery === 'direct' ? directRefusal(source.value, where) : null;
+	if (refusal !== null) return fail(refusal);
+	return pass({ id, label, source: source.value, delivery });
 }
 
 /** The `id` of a raw entry when it is a string (for a rejection's label). */
@@ -155,17 +214,21 @@ export function findMapSourceDefault(
 
 /**
  * What the client picker is told about one default. Everything the page needs to DRAW the
- * layer and nothing it could use to reach the provider: the name it asks the proxy for, the
- * label, the type, the attribution the licence asks to be shown, and the few numbers that
- * decide which tiles are worth asking for (an xyz source's zoom bounds, a wms source's CRS).
- * The address, the layer names and every other parameter stay on the server, where a
- * provider key may live. Flat keys (no `params` object) on purpose: nothing of a source's
- * `params` is published as such.
+ * layer and, for a RELAYED default, nothing it could use to reach the provider: the name it
+ * asks the proxy for, the label, the type, the attribution the licence asks to be shown, and
+ * the few numbers that decide which tiles are worth asking for (an xyz source's zoom bounds,
+ * a wms source's CRS). The address, the layer names and every other parameter stay on the
+ * server, where a provider key may live. Flat keys (no `params` object) on purpose: nothing
+ * of a source's `params` is published as such. A DIRECT default carries its `url` template:
+ * the browser fetches it, so the administrator who chose direct published it by that choice.
  */
 export interface MapSourcePickerEntry {
 	id: string;
 	label: string;
 	type: MapSourceBody['type'];
+	delivery: MapSourceDelivery;
+	/** direct only: the xyz template the browser fetches. */
+	url?: string;
 	/** Plain text (the validator refuses `<` and `>`): shown in the map's attribution control. */
 	attribution: string;
 	/** xyz: the source's own zoom bounds, when it states them. */
@@ -185,7 +248,7 @@ function pickerNumbers(source: MapSourceBody): Partial<MapSourcePickerEntry> {
 	};
 }
 
-/** What the client picker may be told about the defaults: see `MapSourcePickerEntry` — NEVER a URL. */
+/** What the client picker may be told about the defaults: see `MapSourcePickerEntry` — a URL only for a direct one. */
 export function mapSourcePickerEntries(
 	defaults: readonly MapSourceDefault[],
 ): MapSourcePickerEntry[] {
@@ -193,7 +256,20 @@ export function mapSourcePickerEntries(
 		id: entry.id,
 		label: entry.label,
 		type: entry.source.type,
+		delivery: entry.delivery,
+		...(entry.delivery === 'direct' ? { url: entry.source.url } : {}),
 		attribution: entry.source.attribution,
 		...pickerNumbers(entry.source),
 	}));
+}
+
+/** The exact hosts of the DIRECT defaults (what the page's CSP `img-src` must admit for them). */
+export function directDefaultHosts(defaults: readonly MapSourceDefault[]): string[] {
+	const hosts = new Set<string>();
+	for (const entry of defaults) {
+		if (entry.delivery !== 'direct') continue;
+		// The template's placeholders are path/query only (map_source_url.ts), so the host parses as is.
+		hosts.add(new URL(entry.source.url.replace(/\{[zxy]\}/g, '0')).hostname.toLowerCase());
+	}
+	return [...hosts];
 }

@@ -85,9 +85,9 @@
 * never borrows another record's definition, and `learn_saved_map_definition` takes
 * the server's numbers back after a save (WC-2026-11-06-geolocation-map-sources-legend).
 *
-* Provider switch: controlled by `context.features.geo_provider` (OSM | GOOGLE |
-* ARCGIS | NUMISDATA | VARIOUS). For OSM, dark mode keeps the standard OSM tiles
-* and darkens them with a CSS filter on `.leaflet-layer` (see the dark mode block
+* Base map: OpenStreetMap, the ONE built-in (WC-2026-12-07-map-sources-delivery —
+* the core names no third-party provider; ArcGIS, DARE and the rest are ontology
+* map-source defaults). Dark mode keeps the standard OSM tiles and darkens them with a CSS filter on `.leaflet-layer` (see the dark mode block
 * in component_geolocation.less); a MutationObserver on
 * `document.documentElement[data-theme]` rebuilds the tile layer on theme changes.
 *
@@ -100,9 +100,12 @@
 * loads OpenStreetMap directly (`get_builtin_layer`). The request names a source by
 * id and never carries a URL: the server finds the source, checks the permission and
 * builds the provider's address itself. That is why a canvas export of the map (DOM to
-* image) is not tainted and the page's CSP admits no tile host for them. ArcGIS, the
-* DARE atlas and Google are not proxied (the core relays only the providers whose
-* terms allow it), so those provider branches still load directly.
+* image) is not tainted and the page's CSP admits no tile host for them. SECOND
+* exception: an ontology default declared `delivery: 'direct'` (a provider whose terms
+* forbid a relay — Esri's ArcGIS, the DARE atlas) is fetched by the browser from the
+* template the server sent for it (`get_direct_tile_url`); the server admits exactly
+* that template's host in img-src. Such tiles are cross-origin: they taint a canvas
+* export of the map like any third-party image.
 *
 * Main exports: `component_geolocation` constructor.
 */
@@ -203,8 +206,7 @@ const GEOGRAPHIC_CRS = ['EPSG:4326', 'EPSG:4258']
  * the sources are added to it, so the first source of an entry is numbered 1 — the base's own number.
  * That base is added again whenever the viewer toggles the theme, appended after the source in the
  * DOM, and covered it. Below every number the control hands out, the base can never be on top of
- * a source, however often it is re-added. (The VARIOUS and NUMISDATA bases are in the control, which
- * numbers them before any source: they need nothing.)
+ * a source, however often it is re-added.
  */
 const BASE_LAYER_Z_INDEX = 0
 
@@ -1214,6 +1216,30 @@ component_geolocation.prototype.get_tile_url = function(source) {
 
 
 /**
+* GET_DIRECT_TILE_URL
+* The template of an ontology map-source default declared `delivery: 'direct'`, for the
+* browser to fetch from the provider itself. The ONLY place the page draws a layer from an
+* address it did not build: the server sends the template only for a direct default — an
+* xyz https template an administrator added to the ontology (geo/map_source_defaults.ts) —
+* and admits exactly that template's host in the page's CSP img-src (geo/direct_tile_hosts.ts),
+* so a host the server did not admit cannot load here. Anything that is not such a template
+* yields null and the layer is not built.
+* @param {Object} source - A source entry from get_source_entries (kind 'default', direct_url).
+* @returns {string|null} The template, or null.
+*/
+component_geolocation.prototype.get_direct_tile_url = function(source) {
+
+	const template = source?.direct_url
+	if (source?.kind!=='default' || typeof template!=='string' || !template.startsWith('https://')) {
+		return null
+	}
+
+	return template
+}//end get_direct_tile_url
+
+
+
+/**
 * IS_DIRECT_BUILTIN
 * Whether the server told this component to load the built-in `id` straight from its provider
 * instead of through the tile proxy (`context.features.tile_direct`, a list of built-in ids).
@@ -1358,9 +1384,13 @@ component_geolocation.prototype.get_source_layer = function(source, options={}) 
 	const self = this
 
 	const params = source.params || {}
-	const url = source.kind==='default'
-		? self.get_tile_url({default_id:source.id})
-		: self.get_tile_url({source_id:source.id})
+	// a DIRECT default is fetched by the browser from its own template (the provider's terms
+	// forbid a relay); every other source goes through the tile proxy, by name
+	const url = source.direct_url
+		? self.get_direct_tile_url(source)
+		: source.kind==='default'
+			? self.get_tile_url({default_id:source.id})
+			: self.get_tile_url({source_id:source.id})
 
 	// below the source's own first zoom the layer asks for NOTHING: not `minNativeZoom`, which
 	// would make Leaflet load that zoom's tiles and scale them DOWN, so the tiles asked for
@@ -1390,9 +1420,8 @@ component_geolocation.prototype.get_source_layer = function(source, options={}) 
 
 /**
 * ENSURE_LAYER_CONTROL
-* The Leaflet layer-control widget, created on first need. The NUMISDATA and VARIOUS providers
-* build theirs with their base maps; every other path (drawing layers, source layers) gets
-* one here, so `layer_control.addOverlay` can never meet `false`.
+* The Leaflet layer-control widget, created on first need by every path that offers a
+* layer (drawing layers, source layers), so `layer_control.addOverlay` can never meet `false`.
 * @returns {Object} Leaflet Control.Layers.
 */
 component_geolocation.prototype.ensure_layer_control = function() {
@@ -1441,7 +1470,9 @@ const get_default_params = function(source) {
 * entry (only the numbered ones — an unsaved source has no id the server could resolve) and
 * the ontology's defaults (`context.properties.map_sources`, which the server sends as
 * id/label/type plus what the page needs to DRAW the layer — the attribution, an xyz source's
-* min_zoom/max_zoom and a wms source's crs — and never an address or a layer list).
+* min_zoom/max_zoom and a wms source's crs — and never an address or a layer list, except the
+* template of a default declared `delivery: 'direct'`, which the browser fetches itself:
+* such an entry carries `direct_url`).
 * @param {number} key - Index into data.entries.
 * @returns {Array<Object>} [{kind, id, type, params, attribution, name}]
 */
@@ -1472,13 +1503,19 @@ component_geolocation.prototype.get_source_entries = function(key) {
 	for (const source of defaults_list) {
 		if (source && typeof source.id==='string' && source.id!=='') {
 			const attribution = typeof source.attribution==='string' ? source.attribution.trim() : ''
+			// a direct default (the server sent its template) whose address is not usable is not offered
+			const direct = source.delivery==='direct'
+			if (direct && (source.type!=='xyz' || typeof source.url!=='string' || !source.url.startsWith('https://'))) {
+				continue
+			}
 			entries.push({
 				kind		: 'default',
 				id			: source.id,
 				type		: source.type,
 				params		: get_default_params(source),
 				attribution	: attribution,
-				name		: typeof source.label==='string' && source.label!=='' ? source.label : source.id
+				name		: typeof source.label==='string' && source.label!=='' ? source.label : source.id,
+				...(direct ? {direct_url: source.url} : {})
 			})
 		}
 	}
@@ -1563,13 +1600,10 @@ component_geolocation.prototype.build_source_layers = function(key) {
 *     `ar_layer_loaded` so that subsequent edits do not mutate the server-received
 *     data directly. With no stored entry both stay empty: opening a map is not
 *     editing, so an untouched record must have nothing to save.
-*  4. Constructs the Leaflet Map and tile layers according to
-*     `context.features.geo_provider`. Provider-specific notes:
-*     - OSM: single tile layer with automatic dark/light swap via MutationObserver.
-*     - GOOGLE: uses the third-party `L.Google` plugin (must be loaded separately).
-*     - ARCGIS: single satellite imagery tile layer.
-*     - NUMISDATA: three base layers (dare, arcgis, osm) with a layer-selector control.
-*     - VARIOUS: arcgis + osm base layers with a layer-selector control.
+*  4. Constructs the Leaflet Map over its one built-in base layer, OpenStreetMap
+*     (dark/light swap via MutationObserver), then offers the entry's sources and the
+*     ontology's map-source defaults as overlays (build_source_layers) — ArcGIS, DARE
+*     and any other provider are such defaults, never core code.
 *  5. Attaches map-level event handlers (dragend, zoomend, click, overlayadd) that
 *     keep `current_value[key]` and the coordinate input fields in sync.
 *  6. On `whenReady`: initialises the geoman draw toolbar, sets the PM UI language
@@ -1624,97 +1658,28 @@ component_geolocation.prototype.get_map = async function(map_container, key) {
 			? clone(stored_entry.lib_data)
 			: []
 
-	// new map vars
-		let arcgis		= null
-		let osm			= null
-		let dare		= null
-		let base_maps	= {}
+	// the map over its ONE built-in base layer, OpenStreetMap (through the tile proxy, or straight
+	// from OpenStreetMap where the server says so — features.tile_direct). The core hard-codes no
+	// other provider: ArcGIS, DARE or any other base map is an ontology map-source default
+	// (properties.map_sources), offered below by build_source_layers like every other source.
+		self.map = new L.Map(map_container, {center: new L.LatLng(map_data.lat, map_data.lon), zoom: map_data.zoom})
+		self.tile_layer = self.get_osm_layer({zIndex:BASE_LAYER_Z_INDEX}).addTo(self.map)
 
-	// Add layer to map — provider is configured per-section in context.features.geo_provider
-	// (the server stamps it from properties.geo_provider ?? DEDALO_GEO_PROVIDER;
-	// an absent features object falls to the default branch, not a crash)
-		switch(self.context.features?.geo_provider) {
-
-			case 'OSM':
-				self.map = new L.Map(map_container, {center: new L.LatLng(map_data.lat, map_data.lon), zoom: map_data.zoom})
-				self.tile_layer = self.get_osm_layer({zIndex:BASE_LAYER_Z_INDEX}).addTo(self.map)
-
-				// swap tile layer when the user toggles dark/light mode — under every source (BASE_LAYER_Z_INDEX)
-				self.theme_observer = new MutationObserver(() => {
-					self.map.removeLayer(self.tile_layer)
-					self.tile_layer = self.get_osm_layer({zIndex:BASE_LAYER_Z_INDEX}).addTo(self.map)
-				})
-				self.theme_observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-				break;
-
-			case 'GOOGLE':
-				self.map = new L.Map(map_container, {center: new L.LatLng(map_data.lat, map_data.lon), zoom: map_data.zoom});
-				const googleLayer = new L.Google('ROADMAP');
-				//map.addLayer(googleLayer);
-				googleLayer.addTo(self.map);
-				break;
-
-			case 'ARCGIS':
-				self.map = new L.Map(map_container, {center: new L.LatLng(map_data.lat, map_data.lon), zoom: map_data.zoom});
-				L.tileLayer('https://server.arcgisonline.com/ArcGIS/' + 'rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-				maxZoom: 18,
-				attribution: 'Tiles &copy; Esri — '
-					+ 'Source: Esri, i-cubed, USDA, USGS, AEX, GeoEye, Getmapping, '
-					+ 'Aerogrid, IGN, IGP, UPR-EGP, and the GIS User Community'}).addTo(self.map);
-				break;
-
-			case 'NUMISDATA':
-				// LAYER
-				// var dare = new L.TileLayer('http://dare.ht.lu.se/tiles/imperium/{z}/{x}/{y}.png');
-				// dare = new L.tileLayer('http://pelagios.org/tilesets/imperium/{z}/{x}/{y}.png',{
-				// 	maxZoom: 11
-				// });
-				// dare: Digital Atlas of the Roman Empire — ancient world tile overlay
-				dare = new L.TileLayer('https://dh.gu.se/tiles/imperium/{z}/{x}/{y}.png',{
-					maxZoom: 11
-				});
-
-
-				arcgis = new L.tileLayer('https://server.arcgisonline.com/ArcGIS/' + 'rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}');
-
-				osm = self.get_osm_layer({ maxNativeZoom: 19 });
-
-				// MAP
-				self.map = new L.map(map_container, {layers: [osm], center: new L.LatLng(map_data.lat, map_data.lon), zoom: map_data.zoom});
-
-				// LAYER SELECTOR — allows toggling among dare, arcgis, and osm base layers
-				base_maps = {
-					dare	: dare,
-					arcgis	: arcgis,
-					osm		: osm
-				}
-				if(self.layer_control===false) {
-					self.layer_control = L.control.layers(base_maps).addTo(self.map);
-				}
-				break;
-
-			case 'VARIOUS':
-			default:
-				// (!) 'VARIOUS' is also the DEFAULT branch: an absent or unknown
-				// features.geo_provider must still build a map. Without it self.map
-				// stays undefined and the next line throws — the same blank-map
-				// symptom as an unhandled empty entries array.
-				// LAYER
-				arcgis = new L.tileLayer('https://server.arcgisonline.com/ArcGIS/' + 'rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}');
-				osm = self.get_osm_layer();
-				// MAP
-				self.map = new L.map(map_container, {layers: [osm], center: new L.LatLng(map_data.lat, map_data.lon), zoom: map_data.zoom});
-
-				// layer selector
-				base_maps = {
-					arcgis  : arcgis,
-					osm 	: osm
-				}
-				if(self.layer_control===false) {
-					self.layer_control = L.control.layers(base_maps).addTo(self.map);
-				}
-				break;
-		}//end switch(self.context.features.geo_provider)
+	// swap the base layer when the user toggles dark/light mode — under every source (BASE_LAYER_Z_INDEX)
+	// (one observer per instance: a previous one is dropped before the new map takes over, and a
+	// late callback after release_map finds no map and does nothing)
+		if (self.theme_observer) {
+			self.theme_observer.disconnect()
+		}
+		const theme_map = self.map
+		self.theme_observer = new MutationObserver(() => {
+			if (self.map !== theme_map) {
+				return
+			}
+			theme_map.removeLayer(self.tile_layer)
+			self.tile_layer = self.get_osm_layer({zIndex:BASE_LAYER_Z_INDEX}).addTo(theme_map)
+		})
+		self.theme_observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
 
 	// the sources of the entry (stored and ontology defaults), offered through the tile proxy
 		self.build_source_layers(key)

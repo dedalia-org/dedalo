@@ -148,12 +148,17 @@ async function storedSource(
 	return found.status === 'found' ? { source: found.source, addressFrom: 'stored' } : null;
 }
 
-/** Step 4 for an ontology default: the entry of the component node's `properties.map_sources`. */
+/**
+ * Step 4 for an ontology default: the entry of the component node's `properties.map_sources`.
+ * A `direct` default is never relayed — direct exists for a provider whose terms forbid a
+ * relay, so the proxy answers it as unknown (the browser fetches it itself).
+ */
 async function defaultSource(
 	ref: Extract<TileRef, { kind: 'default' }>,
 ): Promise<ResolvedTileSource | null> {
 	const hit = findMapSourceDefault(await readMapSourceDefaults(ref.componentTipo), ref.defaultId);
-	return hit === null ? null : { source: hit.source, addressFrom: 'registry' };
+	if (hit === null || hit.delivery === 'direct') return null;
+	return { source: hit.source, addressFrom: 'registry' };
 }
 
 /**

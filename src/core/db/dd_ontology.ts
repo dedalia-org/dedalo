@@ -790,6 +790,21 @@ export async function listTiposWithApiConfig(): Promise<string[]> {
 	return rows.map((row) => row.tipo);
 }
 
+/**
+ * Every component_geolocation node that carries `properties.map_sources` (its
+ * ontology DEFAULT map sources), with its properties — what the CSP's direct
+ * tile hosts are computed from (geo/direct_tile_hosts_loader.ts). Read-only,
+ * uncached (the loader holds the result). Lives here so raw SQL stays confined
+ * to the db layer (sql_confinement tiering).
+ */
+export async function listGeolocationMapSourcesProperties(): Promise<
+	{ tipo: string; properties: unknown }[]
+> {
+	return (await sql.unsafe(
+		`SELECT tipo, properties FROM dd_ontology WHERE model = 'component_geolocation' AND properties ? 'map_sources'`,
+	)) as { tipo: string; properties: unknown }[];
+}
+
 /** One node that DECLARES a request_config (readDdOntologyRequestConfigRows). */
 export interface DdOntologyRequestConfigRow {
 	tipo: string;

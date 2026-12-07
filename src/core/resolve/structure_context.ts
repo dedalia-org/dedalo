@@ -1589,7 +1589,7 @@ export async function buildStructureContext(options: {
 	const uploadFeatures = buildUploadFeatures(core.model, options.tipo, options.sectionTipo);
 	if (uploadFeatures !== null) entry.features = uploadFeatures;
 
-	// component_geolocation: the FULL context carries geo_provider + default_view, EVERY
+	// component_geolocation: the FULL context carries default_view, EVERY
 	// context carries tile_direct (geolocationFeatures, at the end of this file, says why).
 	if (core.model === 'component_geolocation') {
 		entry.features = geolocationFeatures(entry.properties, options.addRequestConfig !== false);
@@ -1933,10 +1933,8 @@ function resolveMapCamera(propView: { lat?: unknown; lon?: unknown; zoom?: unkno
  *     an array (usually empty). The SIMPLE context carries it too: the search panel builds its
  *     components without request config and still draws a map, whose base layer must not ask
  *     the proxy for a tile the route will refuse.
- *   - geo_provider + default_view (FULL context only): the Leaflet tile backend the client
- *     initialises (PHP component_geolocation_json.php:106-115; without it the map renders
- *     blank) — `properties.geo_provider` over DEDALO_GEO_PROVIDER — and the opening CAMERA when
- *     the record stores no coordinate (DEDALO_GEO_DEFAULT_LAT/LON/ZOOM; a view, never data: the
+ *   - default_view (FULL context only): the opening CAMERA when the record stores no
+ *     coordinate (DEDALO_GEO_DEFAULT_LAT/LON/ZOOM; a view, never data: the
  *     client never seeds current_value from it). Instance `properties.default_view`
  *     ({lat,lon,zoom}) overrides it all-or-nothing; numbers AND numeric strings are accepted
  *     (dd_ontology property JSON quotes numbers routinely), range-checked so a typo cannot open
@@ -1946,11 +1944,9 @@ function geolocationFeatures(properties: unknown, full: boolean): Record<string,
 	const tileDirect = directBuiltinIds();
 	if (!full) return { tile_direct: tileDirect };
 	const props = properties as
-		| { geo_provider?: unknown; default_view?: { lat?: unknown; lon?: unknown; zoom?: unknown } }
+		| { default_view?: { lat?: unknown; lon?: unknown; zoom?: unknown } }
 		| undefined;
-	const geoProvider = props?.geo_provider;
 	return {
-		geo_provider: typeof geoProvider === 'string' ? geoProvider : config.geoProvider,
 		default_view: resolveMapCamera(props?.default_view),
 		tile_direct: tileDirect,
 	};

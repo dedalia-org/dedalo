@@ -87,7 +87,6 @@ const SAME_KEYS: readonly string[] = [
 	'DEDALO_LOCK_COMPONENTS',
 	'DEDALO_NOTIFICATIONS',
 	'DEDALO_AR_EXCLUDE_COMPONENTS',
-	'DEDALO_GEO_PROVIDER',
 	// media — image
 	'DEDALO_IMAGE_FOLDER',
 	'DEDALO_IMAGE_EXTENSION',
@@ -267,6 +266,15 @@ const dropped = (names: readonly string[], reason: string): Record<string, Migra
 	Object.fromEntries(names.map((n) => [n, { cls: 'DROPPED' as const, reason }]));
 
 const DROPPED: Readonly<Record<string, MigrationRule>> = {
+	// Retired 2026-12-07 (WC-2026-12-07-map-sources-delivery): the core hard-codes no
+	// third-party base map. OpenStreetMap is the built-in; ArcGIS, DARE or any other
+	// provider is an ontology map-source default (properties.map_sources, delivery
+	// relay|direct) an administrator adds.
+	DEDALO_GEO_PROVIDER: {
+		cls: 'DROPPED',
+		reason:
+			'retired: OpenStreetMap is the one built-in base map; other providers (ArcGIS, DARE…) are ontology map_sources defaults (docs/core/system/map_tile_proxy.md)',
+	},
 	// RCX-217: the v7 key of this NAME is the code-update staging root (pinned by the
 	// installer's supervisors; normally unset) — a v6 backup volume carried into it
 	// blocks code updates and never moves a dump. The dumps migrate via _DB above.

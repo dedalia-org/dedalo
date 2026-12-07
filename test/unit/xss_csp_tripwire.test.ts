@@ -27,7 +27,8 @@
  *     an installation without a public origin loads directly) and is pinned as an EXACT list (`'self'`, `data:`, `blob:`, the media origin,
  *     `DIRECT_TILE_HOSTS`: a scheme-wide `https:`, a wildcard or any other host fails, and the
  *     check that says so is itself driven on synthetic lists), and the tile hosts it still
- *     names (`DIRECT_TILE_HOSTS`) are EXACTLY the
+ *     names (`DIRECT_TILE_HOSTS`, now the ONE OpenStreetMap host: the core names no
+ *     third-party provider) are EXACTLY the
  *     hosts the client still draws from directly — so a host leaves the policy in the
  *     change that moves its last direct use, and a direct use cannot appear without a
  *     host the policy was never given. Read from the client source, not from a list, and
@@ -37,7 +38,11 @@
  *     that spells the address. The scope is the constructor, not the file: an address a layer
  *     is handed that the scan cannot read — a call, a member, a variable it cannot resolve — is
  *     a failure, because the policy cannot be proved for it, and a layer built on the proxy
- *     (`get_tile_url`) is the one form that needs no host.
+ *     (`get_tile_url`) is the one form that needs no host — beside `get_direct_tile_url`, the
+ *     template of an ontology default declared `delivery: 'direct'` (ONE site), whose exact host
+ *     the served policy carries at run time: the CONFIGURED half of img-src
+ *     (geo/direct_tile_hosts.ts), pinned by the configured-host tests (static policy + exactly
+ *     those hosts, img-src only, plain DNS names only).
  */
 
 import { describe, expect, test } from 'bun:test';
@@ -48,6 +53,7 @@ import { parse } from '@babel/parser';
 import { config } from '../../src/config/config.ts';
 import {
 	APP_CSP,
+	appCsp,
 	buildEmbedDirectives,
 	DIRECT_TILE_HOSTS,
 	deriveUpdateMasterOrigins,
@@ -56,6 +62,12 @@ import {
 	SECURITY_HEADERS,
 	UPDATE_MASTER_CSP_ORIGINS,
 } from '../../src/core/api/static_asset.ts';
+import {
+	configuredDirectTileHosts,
+	cspSafeHosts,
+	nextDirectTileHostsTicket,
+	setConfiguredDirectTileHosts,
+} from '../../src/core/geo/direct_tile_hosts.ts';
 import { findBuiltinSource } from '../../src/core/geo/tile_proxy/builtin_sources.ts';
 
 import { type AstNode, nameOf, walkAst } from '../helpers/ast_walk.ts';
@@ -322,6 +334,59 @@ describe('XSS-02 — enforcing app CSP', () => {
 		expect(SECURITY_HEADERS['Content-Security-Policy']).toBe(APP_CSP);
 	});
 
+	test('CONFIGURED direct hosts: the served img-src is the static policy plus EXACTLY the hosts of the direct map-source defaults, read per response', () => {
+		const before = configuredDirectTileHosts();
+		try {
+			const older = nextDirectTileHostsTicket();
+			expect(
+				setConfiguredDirectTileHosts(
+					['tiles.example.org', 'Other.Example.NET'],
+					nextDirectTileHostsTicket(),
+				),
+			).toBe(true);
+			const served = SECURITY_HEADERS['Content-Security-Policy'] ?? '';
+			expect(served).toBe(appCsp(['other.example.net', 'tiles.example.org']));
+			expect(directive(served, 'img-src')).toEqual([
+				...directive(APP_CSP, 'img-src'),
+				'other.example.net',
+				'tiles.example.org',
+			]);
+			// img-src ONLY: a configured host never reaches a directive that runs code
+			for (const name of ['script-src', 'worker-src', 'connect-src', 'frame-src', 'object-src']) {
+				expect(directive(served, name), name).toEqual(directive(APP_CSP, name));
+			}
+			// the spread every response does evaluates the getter (not a value frozen at import)
+			expect({ ...SECURITY_HEADERS }['Content-Security-Policy']).toBe(served);
+			// an older load never overwrites a newer one
+			expect(setConfiguredDirectTileHosts(['stale.example.org'], older)).toBe(false);
+			expect(configuredDirectTileHosts()).toEqual(['other.example.net', 'tiles.example.org']);
+			// a static host is not repeated
+			expect(directive(appCsp(['tile.openstreetmap.org']), 'img-src')).toEqual(
+				directive(APP_CSP, 'img-src'),
+			);
+		} finally {
+			// restored with a fresh ticket: a later real load (a newer ticket) still wins
+			setConfiguredDirectTileHosts(before, nextDirectTileHostsTicket());
+		}
+		expect(SECURITY_HEADERS['Content-Security-Policy']).toBe(appCsp(before));
+	});
+
+	test('CONFIGURED direct hosts: only plain DNS names reach the header — a scheme, port, wildcard, path or separator is dropped', () => {
+		expect(
+			cspSafeHosts([
+				'ok.example.org',
+				'https://a.example.org',
+				'b.example.org:8443',
+				'*.example.org',
+				'c.example.org/x',
+				"d.example.org; script-src 'unsafe-inline'",
+				'e.example.org other.example.org',
+				'localhost',
+				'',
+			]),
+		).toEqual(['ok.example.org']);
+	});
+
 	test('img-src admits no OpenStreetMap wildcard or Carto host — only the ONE exact OSM host an unidentified installation’s browsers load directly', () => {
 		const imgSrc = directive(APP_CSP, 'img-src');
 		for (const migrated of [
@@ -347,11 +412,9 @@ describe('XSS-02 — enforcing app CSP', () => {
 			...(MEDIA_CSP_ORIGIN === '' ? [] : [MEDIA_CSP_ORIGIN]),
 			...DIRECT_TILE_HOSTS,
 		]);
-		expect([...DIRECT_TILE_HOSTS]).toEqual([
-			'server.arcgisonline.com',
-			'dh.gu.se',
-			'tile.openstreetmap.org',
-		]);
+		// the core names no third-party provider (WC-2026-12-07-map-sources-delivery): ArcGIS and
+		// DARE left with the client's provider branches; only the OSM direct path remains
+		expect([...DIRECT_TILE_HOSTS]).toEqual(['tile.openstreetmap.org']);
 		for (const host of DIRECT_TILE_HOSTS) expect(host.includes('*'), host).toBe(false);
 		expect(Object.isFrozen(DIRECT_TILE_HOSTS)).toBe(true);
 		// …and none of them reaches a directive that runs code
@@ -402,6 +465,7 @@ describe('XSS-02 — enforcing app CSP', () => {
 		const direct = new Set<string>();
 		const unprovable: string[] = [];
 		let filesWithLayers = 0;
+		let configuredSites = 0;
 		const scripts = clientScriptFiles();
 		// the walk itself floors: an empty corpus would prove nothing below
 		expect(scripts.length).toBeGreaterThan(100);
@@ -412,12 +476,23 @@ describe('XSS-02 — enforcing app CSP', () => {
 			if (found.layers > 0) filesWithLayers++;
 			for (const host of found.hosts) direct.add(host);
 			for (const where of found.unprovable) unprovable.push(`${file}:${where}`);
+			configuredSites += found.configured;
 		}
+		// the configured-direct form is component_geolocation's get_source_layer, ONE site
+		expect(configuredSites, 'layers built on get_direct_tile_url').toBe(1);
 		expect(unprovable, 'an address a layer is built on that this gate cannot read').toEqual([]);
 		expect([...direct].sort()).toEqual([...DIRECT_TILE_HOSTS].sort());
 		// Anti-vacuity: the scan does find the layers it is about…
 		expect(filesWithLayers).toBeGreaterThan(0);
 		expect(direct.size).toBeGreaterThan(0);
+		// …and the provider literals that left are gone from the client for good
+		for (const gone of ['server.arcgisonline.com', 'dh.gu.se', 'L.Google']) {
+			for (const file of scripts) {
+				expect(readFileSync(join(ROOT, file), 'utf8').includes(gone), `${file}: ${gone}`).toBe(
+					false,
+				);
+			}
+		}
 		// …and a proxied layer is not a literal address at all. OpenStreetMap is drawn directly from
 		// ONE place only: the server registry's exact template, once — the direct path of an
 		// installation the proxy may not relay it for (geo/tile_proxy/direct_tiles.ts) — so the two
@@ -472,7 +547,15 @@ describe('XSS-02 — enforcing app CSP', () => {
 			layers: 1,
 			hosts: [],
 			unprovable: [],
+			configured: 0,
 		});
+		// a configured direct default needs no literal host either: its host is the one the
+		// server admits for it (the configured-host tests above)
+		expect(
+			layerAddresses(
+				"const u = d ? self.get_direct_tile_url(s) : self.get_tile_url({default_id:'x'}); L.tileLayer(u)",
+			),
+		).toEqual({ layers: 1, hosts: [], unprovable: [], configured: 1 });
 		expect(
 			layerAddresses(
 				"// L.tileLayer('https://i.example.org/{z}')\nfoo.wms('https://j.example.org')",
@@ -481,6 +564,7 @@ describe('XSS-02 — enforcing app CSP', () => {
 			layers: 0,
 			hosts: [],
 			unprovable: [],
+			configured: 0,
 		});
 		// an address the scan cannot read is a failure, not a pass
 		for (const code of [
@@ -525,14 +609,21 @@ function clientScriptFiles(): string[] {
 	return browserSources().filter((path) => !path.startsWith('client/dedalo/test/'));
 }
 
-/** What one layer's address is: the proxy, a host, the page's own origin, or beyond proof. */
+/**
+ * What one layer's address is: the proxy, a CONFIGURED direct default (`get_direct_tile_url`:
+ * the template the server sent for an ontology default declared `delivery: 'direct'`, whose
+ * exact host the server's own CSP admits at run time — see the configured-host tests), a host,
+ * the page's own origin, or beyond proof.
+ */
 type AddressKind =
 	| { readonly kind: 'proxy' }
+	| { readonly kind: 'configured' }
 	| { readonly kind: 'self' }
 	| { readonly kind: 'host'; readonly host: string }
 	| { readonly kind: 'unprovable' };
 
 const PROVEN_PROXY: AddressKind = { kind: 'proxy' };
+const PROVEN_CONFIGURED: AddressKind = { kind: 'configured' };
 const UNPROVABLE: AddressKind = { kind: 'unprovable' };
 
 /** The names along a callee: `L.tileLayer.wms` → ['L', 'tileLayer', 'wms']. */
@@ -596,10 +687,12 @@ function classifyAddress(node: AstNode, program: AstNode, seen: Set<string>): Ad
 				...classifyAddress(node.left as AstNode, program, seen),
 				...classifyAddress(node.right as AstNode, program, seen),
 			];
-		case 'CallExpression':
-			return calleeNames(node.callee as AstNode).at(-1) === 'get_tile_url'
-				? [PROVEN_PROXY]
-				: [UNPROVABLE];
+		case 'CallExpression': {
+			const callee = calleeNames(node.callee as AstNode).at(-1);
+			if (callee === 'get_tile_url') return [PROVEN_PROXY];
+			if (callee === 'get_direct_tile_url') return [PROVEN_CONFIGURED];
+			return [UNPROVABLE];
+		}
 		case 'Identifier':
 			return classifyIdentifier(nameOf(node), program, seen);
 		default:
@@ -617,10 +710,15 @@ function classifyIdentifier(name: string, program: AstNode, seen: Set<string>): 
 }
 
 /** The layers `code` builds: how many, the hosts it draws from directly, and where an address is beyond proof. */
-function layerAddresses(code: string): { layers: number; hosts: string[]; unprovable: string[] } {
+function layerAddresses(code: string): {
+	layers: number;
+	hosts: string[];
+	unprovable: string[];
+	configured: number;
+} {
 	const program = parse(code, { sourceType: 'module', errorRecovery: false })
 		.program as unknown as AstNode;
-	const out = { layers: 0, hosts: new Set<string>(), unprovable: [] as string[] };
+	const out = { layers: 0, hosts: new Set<string>(), unprovable: [] as string[], configured: 0 };
 	walkAst(program, [], (node) => {
 		if (node.type !== 'CallExpression' && node.type !== 'NewExpression') return;
 		if (!isLayerConstructor(node.callee as AstNode)) return;
@@ -631,7 +729,13 @@ function layerAddresses(code: string): { layers: number; hosts: string[]; unprov
 		for (const kind of kinds) {
 			if (kind.kind === 'host') out.hosts.add(kind.host);
 			if (kind.kind === 'unprovable') out.unprovable.push(String(line));
+			if (kind.kind === 'configured') out.configured++;
 		}
 	});
-	return { layers: out.layers, hosts: [...out.hosts], unprovable: out.unprovable };
+	return {
+		layers: out.layers,
+		hosts: [...out.hosts],
+		unprovable: out.unprovable,
+		configured: out.configured,
+	};
 }
