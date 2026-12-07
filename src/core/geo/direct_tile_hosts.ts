@@ -40,6 +40,11 @@ export function configuredDirectTileHosts(): readonly string[] {
 	return directHosts.hosts;
 }
 
+/** Whether `host` is a name the CSP may carry as is (shared with the defaults validator). */
+export function isCspHost(host: string): boolean {
+	return CSP_HOST.test(host);
+}
+
 /** Only `[a-z0-9.-]` DNS names reach a header: anything else is dropped, loudly. */
 export function cspSafeHosts(hosts: Iterable<string>): string[] {
 	const safe = new Set<string>();

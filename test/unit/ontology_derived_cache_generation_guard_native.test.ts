@@ -410,6 +410,8 @@ describe('RCD-45 derived caches: a read overlapping an ontology write is not mem
  * the entry; a new unguarded registrant → guard it or list it with a reason.
  */
 const UNGUARDED_REGISTRANTS: Record<string, string> = {
+	'src/core/geo/direct_tile_hosts_loader.ts':
+		'own load tickets + coalesced re-read: every hub fire leads to a read that STARTS after it (post COMMIT), and an older result never overwrites a newer one',
 	'src/core/labels/catalog.ts':
 		'reads deploy-immutable label files, never dd_ontology: a raced build is still current',
 	'src/core/ontology/cache_factory.ts': 'the factory itself: constructs caches, reads nothing',

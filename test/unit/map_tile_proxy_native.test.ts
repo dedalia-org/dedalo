@@ -70,12 +70,18 @@ import {
 } from 'bun:test';
 import { getCounters } from '../../src/core/api/counters.ts';
 import { handleMapTile } from '../../src/core/api/map_tile.ts';
+import { SECURITY_HEADERS } from '../../src/core/api/static_asset.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { readNestedItemsById } from '../../src/core/db/matrix_entry_read.ts';
 import { deleteMatrixRecord } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { runWithQueryTap } from '../../src/core/db/query_tap.ts';
+import {
+	directTileHostsReads,
+	directTileHostsSettled,
+	loadConfiguredDirectTileHosts,
+} from '../../src/core/geo/direct_tile_hosts_loader.ts';
 import {
 	clearPrincipalBudgetsForTests,
 	PRINCIPAL_BUDGET_LIMITS,
@@ -696,6 +702,9 @@ describe.if(DB_READY)('map tile proxy — gates, door and memory, end to end', (
 	afterAll(async () => {
 		await sweepIdentities();
 		expect(await dropSituation(SITUATION)).toBe(0);
+		// zero residue in the process-wide CSP list: the drop is an ontology write, so the hub
+		// re-reads, and the situation's direct host leaves the list before the next file runs
+		expect(await directTileHostsSettled()).not.toContain('direct.example.org');
 	});
 
 	// -----------------------------------------------------------------------
@@ -877,10 +886,6 @@ describe.if(DB_READY)('map tile proxy — gates, door and memory, end to end', (
 	});
 
 	test('the page CSP admits the host of the situation’s DIRECT default, read from the real ontology', async () => {
-		const { loadConfiguredDirectTileHosts } = await import(
-			'../../src/core/geo/direct_tile_hosts_loader.ts'
-		);
-		const { SECURITY_HEADERS } = await import('../../src/core/api/static_asset.ts');
 		const hosts = await loadConfiguredDirectTileHosts();
 		expect(hosts).toContain('direct.example.org');
 		// the RELAYED defaults' hosts stay out: the proxy fetches them, not the page
@@ -890,6 +895,53 @@ describe.if(DB_READY)('map tile proxy — gates, door and memory, end to end', (
 			.map((d) => d.trim())
 			.find((d) => d.startsWith('img-src '));
 		expect(imgSrc?.split(' ')).toContain('direct.example.org');
+	});
+
+	test('an ONTOLOGY WRITE re-reads the direct hosts by itself (added, then removed), coalesced to at most two reads', async () => {
+		const imgSrc = () =>
+			(SECURITY_HEADERS['Content-Security-Policy'] ?? '')
+				.split(';')
+				.map((d) => d.trim())
+				.find((d) => d.startsWith('img-src '))
+				?.split(' ') ?? [];
+		const HUB_DIRECT = {
+			id: 'hub_direct',
+			label: 'Added by a write',
+			type: 'xyz',
+			url: 'https://hub.example.org/{z}/{x}/{y}.png',
+			params: {},
+			attribution: 'Hub',
+			delivery: 'direct',
+		};
+		const withHubDefault = {
+			...SITUATION,
+			nodes: SITUATION.nodes.map((node) =>
+				node.tipo === GEO
+					? { ...node, properties: { map_sources: [...DEFAULT_SOURCES, HUB_DIRECT] } }
+					: node,
+			),
+		};
+		await directTileHostsSettled();
+		expect(imgSrc()).not.toContain('hub.example.org');
+		// ONE transaction upserting every node of the situation: one hub fire per node, replayed
+		// after COMMIT — the loader is never called here, only the hub reaches it
+		const readsBefore = directTileHostsReads();
+		try {
+			await ensureSituation(withHubDefault);
+			expect(await directTileHostsSettled()).toContain('hub.example.org');
+			expect(imgSrc()).toContain('hub.example.org');
+			expect(
+				directTileHostsReads() - readsBefore,
+				'a bulk write costs at most two reads',
+			).toBeGreaterThan(0);
+			expect(directTileHostsReads() - readsBefore).toBeLessThanOrEqual(2);
+		} finally {
+			// the administrator removes it: the host leaves the served policy without a restart
+			await ensureSituation(SITUATION);
+		}
+		expect(await directTileHostsSettled()).not.toContain('hub.example.org');
+		expect(imgSrc()).not.toContain('hub.example.org');
+		expect(imgSrc()).toContain('direct.example.org');
 	});
 
 	test('a built-in goes to its provider with the door’s identity, the installation as Referer and no cookie of ours', async () => {

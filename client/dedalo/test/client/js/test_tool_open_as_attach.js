@@ -690,4 +690,53 @@ describe('TOOL OPEN_AS ATTACH (view_attach)', function () {
 		assert.equal(fixture.count('init'), 2, 'built anew');
 		assert.isTrue(is_tool_attached(TOOL_NAME, caller));
 	});
+
+	it('failed OPEN whose destroy throws too: the instance is evicted; a reopen builds a fresh one', async () => {
+		fixture.attach_throws = true;
+		fixture.destroy_throws = true;
+		assert.isFalse(await open(), 'the failed open resolves false');
+		const failed_id = fixture.log.find((entry) => entry.op === 'init')?.id;
+		assert.isString(failed_id);
+		assert.isNull(get_instance_by_id(failed_id), 'the half-destroyed instance is evicted');
+		assert.isFalse(is_tool_attached(TOOL_NAME, caller));
+
+		fixture.attach_throws = false;
+		fixture.destroy_throws = false;
+		const reopened = await open();
+		assert.isObject(reopened, 'a reopen attaches (not refused as "already running")');
+		// (an instance id is its deterministic key: the fresh instance reuses it — freshness is the
+		// second init and a live status, not a new id)
+		assert.notEqual(reopened.status, 'destroyed', 'a live instance, not the half-destroyed one');
+		assert.equal(fixture.count('init'), 2, 'built anew');
+		assert.isTrue(is_tool_attached(TOOL_NAME, caller));
+	});
+
+	it('caller DESTROY while a re-attach waits on its surface: the wait is cancelled; the next render re-attaches', async () => {
+		assert.isObject(await open());
+
+		const never_ready = deferred();
+		let asked = 0;
+		caller.surface_ready = () => {
+			asked++;
+			return asked === 1 ? never_ready.promise : Promise.resolve(true);
+		};
+		await caller.build(false);
+		await caller.render();
+		await wait_for(() => asked === 1, 'the re-attach waits on the new surface');
+
+		// a refresh whose build fails publishes the destroy and no render after it: the surface
+		// being waited on is gone. Without the interrupt the wait holds the entry queue forever
+		event_manager.publish(`destroy_${caller.id}`, {});
+		await sleep(20);
+		never_ready.resolve(true); // the cancelled surface turns up late: attaches nothing
+		await sleep(50);
+		assert.equal(fixture.count('attach'), 1, 'the cancelled wait attached nothing');
+
+		await caller.build(false);
+		await caller.render();
+		await wait_for(() => fixture.count('attach') === 2, 'the next render re-attached');
+		assert.equal(surfaces().length, 1, 'one tool UI in the document');
+		assert.equal(surfaces(caller.node).length, 1, 'on the current node');
+		assert.isTrue(is_tool_attached(TOOL_NAME, caller));
+	});
 });

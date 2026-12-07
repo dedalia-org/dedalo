@@ -404,8 +404,33 @@ describe('map-source default delivery: relay (default) or direct', () => {
 		expect(parsed.defaults).toEqual([]);
 		expect(parsed.rejected.map((r) => r.reason)).toEqual([
 			'map_sources[0].delivery: direct is only for an xyz source',
-			'map_sources[1].delivery: a direct source must be https',
+			'map_sources[1].delivery: a direct source must start with "https://" (lower case)',
 		]);
+	});
+
+	test('the ONE verdict: a direct default the page would not draw or the CSP would not admit is rejected here', () => {
+		// the client draws only a literal `https://` template and the CSP carries only a bare DNS
+		// host: a default either of them would drop must not pass the validator silently
+		const parsed = parseMapSourceDefaults({
+			map_sources: [
+				{ ...ARCGIS, id: 'upper', url: 'HTTPS://server.arcgisonline.com/tile/{z}/{y}/{x}' },
+				{ ...ARCGIS, id: 'dot', url: 'https://tiles.example.org./{z}/{x}/{y}.png' },
+				{ ...ARCGIS, id: 'port', url: 'https://tiles.example.org:8443/{z}/{x}/{y}.png' },
+				{ ...ARCGIS, id: 'mixed_case_host', url: 'https://Tiles.Example.ORG/{z}/{x}/{y}.png' },
+			],
+		});
+		expect(parsed.rejected.map((r) => [r.id, r.reason])).toEqual([
+			['upper', 'map_sources[0].delivery: a direct source must start with "https://" (lower case)'],
+			[
+				'dot',
+				'map_sources[1].delivery: a direct source needs a plain DNS host on the default port (the CSP admits the bare host)',
+			],
+			// (a non-standard port is already refused for every source, relayed or direct)
+			['port', 'map_sources[2].url: must use the standard web port of its scheme (80 or 443)'],
+		]);
+		// the host is folded by the URL parser: admitted, and the CSP carries it lower-cased
+		expect(parsed.defaults.map((d) => d.id)).toEqual(['mixed_case_host']);
+		expect(directDefaultHosts(parsed.defaults)).toEqual(['tiles.example.org']);
 	});
 
 	test('a source stored in a RECORD cannot say delivery: the key is refused, so an editor never widens the CSP', () => {
@@ -461,8 +486,9 @@ describe('map-source default delivery: relay (default) or direct', () => {
 		).toEqual(['dh.gu.se', 'server.arcgisonline.com']);
 	});
 
-	test('the tile proxy never relays a direct default (its terms forbid a relay)', () => {
-		// defaultSource answers a direct hit as unknown: asserted on the predicate it applies
+	test('the parser marks each default relay or direct (the field the tile proxy refuses on)', () => {
+		// the proxy's refusal itself (defaultSource answers a direct hit as unknown) is proved on the
+		// served route: map_tile_proxy_native, "a DIRECT default is unknown to the proxy"
 		const parsed = parseMapSourceDefaults({ map_sources: [ARCGIS, RELAYED] });
 		expect(findMapSourceDefault(parsed, 'esri_imagery')?.delivery).toBe('direct');
 		expect(findMapSourceDefault(parsed, 'ign_base')?.delivery).toBe('relay');

@@ -331,7 +331,21 @@ describe('XSS-02 — enforcing app CSP', () => {
 	});
 
 	test('the CSP is actually served', () => {
-		expect(SECURITY_HEADERS['Content-Security-Policy']).toBe(APP_CSP);
+		// with no configured direct host, exactly the static policy (an earlier file in the same
+		// process may have loaded some: this leg pins the empty case itself, then restores)
+		const before = configuredDirectTileHosts();
+		try {
+			setConfiguredDirectTileHosts([], nextDirectTileHostsTicket());
+			expect(SECURITY_HEADERS['Content-Security-Policy']).toBe(APP_CSP);
+		} finally {
+			setConfiguredDirectTileHosts(before, nextDirectTileHostsTicket());
+		}
+	});
+
+	test('the direct-host holder is a LEAF: it imports nothing (static_asset reads it on every response)', () => {
+		const text = readFileSync(join(ROOT, 'src/core/geo/direct_tile_hosts.ts'), 'utf8');
+		expect(text.match(/^\s*(?:import|export\s+[^;\n]*\sfrom)\b.*$/gm) ?? []).toEqual([]);
+		expect(text).not.toMatch(/\bimport\s*\(/);
 	});
 
 	test('CONFIGURED direct hosts: the served img-src is the static policy plus EXACTLY the hosts of the direct map-source defaults, read per response', () => {

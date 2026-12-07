@@ -22,6 +22,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { clearAreaWalkCache, collectAreaRows } from '../../src/core/api/handlers/menu.ts';
 import { clearChildrenTipoCache } from '../../src/core/area/tree.ts';
 import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
+import { reloadConfiguredDirectTileHosts } from '../../src/core/geo/direct_tile_hosts_loader.ts';
 import { clearLabelsCache, getLabels } from '../../src/core/labels/catalog.ts';
 import { clearAliasCaches } from '../../src/core/ontology/alias.ts';
 import {
@@ -91,6 +92,10 @@ const REGISTERED_CLEARERS: [string, () => void][] = [
 	['request_config/explicit clearHierarchySectionsCache', clearHierarchySectionsCache],
 	['request_config/explicit clearOntologySectionsCache', clearOntologySectionsCache],
 	['handlers/menu clearAreaWalkCache', clearAreaWalkCache],
+	[
+		'geo/direct_tile_hosts_loader reloadConfiguredDirectTileHosts (page CSP)',
+		reloadConfiguredDirectTileHosts,
+	],
 	// ontology/term_label's row cache folded into labels.ts 2026-11-04: it is
 	// cleared by clearLabelCache (registered above).
 	// component_alias caches (WC-020); the object-identity probe lives in

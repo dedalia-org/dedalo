@@ -585,3 +585,14 @@ the standalone atom path, so no replayed response changes. TS-side:
   old "NAVIGATION IS NOT DATA ENTRY" suite and the `update_input_values` intent
   guard it defended are deleted: a gesture that changes the view is the operator
   acting, and it is savable.
+
+## Addendum 2026-12-07 — amended by WC-2026-12-07-map-sources-delivery
+
+`features` (FULL context) is now `{default_view, tile_direct}`: `geo_provider`
+is RETIRED (core hard-codes no third-party tile provider; OpenStreetMap is the one
+built-in base, any other base map is a `map_sources` default). The "additive,
+`geo_provider` byte-identical" statement of the Shape-after block above no longer
+holds. `test/parity/component_geolocation_features_differential.test.ts` takes
+the frozen PHP fossil's `geo_provider` off the PHP side BY NAME (asserted to be a
+string there) and compares everything else strictly; the reference samples
+(`component_geolocation/samples/context.json`, src + client) carry the new shape.

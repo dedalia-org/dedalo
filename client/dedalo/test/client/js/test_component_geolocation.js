@@ -931,6 +931,46 @@ describe(`COMPONENT_GEOLOCATION STALE MAP RELEASE + surface_ready`, function() {
 		live_map.remove() // the sibling's map is this test's own; instance.map is released in after()
 	});
 
+	it(`the theme observer is ONE per instance and bound to its map: after a release, a theme toggle touches nothing`, async function() {
+
+		const fresh = await build_empty_instance('theme_observer')
+		const errors = []
+		const on_error = (event) => { errors.push(event.message || String(event.error)) }
+		window.addEventListener('error', on_error)
+		const root = document.documentElement
+		const theme_before = root.getAttribute('data-theme')
+		const holders = []
+		try {
+			// two maps built by ONE instance, both containers on the page (sibling entries):
+			// the second build must drop the first build's observer, not leak it
+			holders.push(create_map_holder(component_container, 0), create_map_holder(component_container, 1))
+			assert.isTrue(await fresh.get_map(holders[0], 0))
+			const first_map = fresh.map
+			assert.isTrue(await fresh.get_map(holders[1], 1))
+			const second_map = fresh.map
+			const tile_count = (map) => { let n = 0; map.eachLayer(layer => { if (layer instanceof L.TileLayer) n++ }); return n }
+
+			// live: a toggle swaps the base of the CURRENT map only, once
+			root.setAttribute('data-theme', theme_before==='dark' ? 'light' : 'dark')
+			await new Promise(r => setTimeout(r, 20))
+			assert.strictEqual(tile_count(second_map), 1, 'one base on the current map after the swap')
+			assert.strictEqual(tile_count(first_map), 1, 'the earlier map is not touched by a leaked observer')
+
+			// released: a late toggle finds no map and does nothing (a leaked observer threw here)
+			fresh.release_map()
+			root.setAttribute('data-theme', theme_before==='dark' ? 'dark' : 'light')
+			await new Promise(r => setTimeout(r, 20))
+			assert.deepEqual(errors, [], 'no observer ran against a released map')
+			first_map.remove()
+		} finally {
+			window.removeEventListener('error', on_error)
+			if (theme_before===null) root.removeAttribute('data-theme')
+			else root.setAttribute('data-theme', theme_before)
+			for (const holder of holders) holder.remove()
+			await fresh.destroy(true)
+		}
+	});
+
 	it(`surface_ready: at once when the current map is on the page, or when there is no map container`, async function() {
 
 		// the map built above is connected

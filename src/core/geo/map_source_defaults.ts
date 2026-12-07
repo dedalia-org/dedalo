@@ -45,6 +45,7 @@
 
 import { getPropertiesByTipo } from '../ontology/resolver.ts';
 import { type Checked, checkPlainText, fail, isRecord, pass } from './checked.ts';
+import { isCspHost } from './direct_tile_hosts.ts';
 import { type MapSourceBody, validateMapSource } from './map_source.ts';
 
 export const MAP_SOURCE_DEFAULT_LIMITS = {
@@ -129,10 +130,29 @@ function splitDefault(
  * GetMap is built server-side from params a browser would otherwise need in full) over
  * https (the page is https; its CSP admits the exact host only).
  */
+/** The address a direct template is fetched from (its placeholders are path/query only — map_source_url.ts). */
+function directUrlOf(url: string): URL {
+	return new URL(url.replace(/\{[zxy]\}/g, '0'));
+}
+
+/** The host a direct template is fetched from (lower case: the URL parser folds it). */
+function directHostOf(url: string): string {
+	return directUrlOf(url).hostname;
+}
+
+/**
+ * The ONE verdict on a direct default: what passes here is what the page draws
+ * (the client checks the same literal `https://`) and what the CSP admits (the
+ * same host grammar as geo/direct_tile_hosts.ts) — the three can never disagree.
+ */
 function directRefusal(source: MapSourceBody, where: string): string | null {
 	if (source.type !== 'xyz') return `${where}.delivery: direct is only for an xyz source`;
-	if (!source.url.toLowerCase().startsWith('https://')) {
-		return `${where}.delivery: a direct source must be https`;
+	if (!source.url.startsWith('https://')) {
+		return `${where}.delivery: a direct source must start with "https://" (lower case)`;
+	}
+	const address = directUrlOf(source.url);
+	if (address.port !== '' || !isCspHost(address.hostname)) {
+		return `${where}.delivery: a direct source needs a plain DNS host on the default port (the CSP admits the bare host)`;
 	}
 	return null;
 }
@@ -269,7 +289,7 @@ export function directDefaultHosts(defaults: readonly MapSourceDefault[]): strin
 	for (const entry of defaults) {
 		if (entry.delivery !== 'direct') continue;
 		// The template's placeholders are path/query only (map_source_url.ts), so the host parses as is.
-		hosts.add(new URL(entry.source.url.replace(/\{[zxy]\}/g, '0')).hostname.toLowerCase());
+		hosts.add(directHostOf(entry.source.url));
 	}
 	return [...hosts];
 }

@@ -23,7 +23,7 @@
   - The client map has ONE base layer, OpenStreetMap (`get_osm_layer`: proxy, or the exact OSM
     template where `features.tile_direct` lists `osm`); the provider branches and `L.Google` are gone.
   - A `map_sources` default may carry `delivery`: `"relay"` (absent = relay) or `"direct"`; any other
-    value rejects the entry. `direct` requires `type: "xyz"` and an `https://` template (else rejected).
+    value rejects the entry. `direct` requires `type: "xyz"` and a template starting with the literal lower-case `https://` on a plain DNS host (`[a-z0-9.-]`, no trailing dot) and the default port (else rejected) — the ONE verdict the client's `https://` check and the CSP host grammar (`isCspHost`, geo/direct_tile_hosts.ts) share.
     A STORED source (record value) has no `delivery` key — the stored-source validator refuses it as an
     unknown key — so only an administrator's ontology default can be direct.
   - Picker entry gains `delivery` (always) and, for a direct default ONLY, `url` (the template the
@@ -31,8 +31,9 @@
   - The tile proxy answers a direct default exactly as an unknown one (never relayed).
   - CSP: static `img-src` hosts = `tile.openstreetmap.org` only; the SERVED policy appends the exact
     hosts of every direct default (`geo/direct_tile_hosts.ts`, plain DNS names only, `img-src` only),
-    loaded before the first page at boot and re-loaded after every ontology write (previous list served
-    meanwhile). `SECURITY_HEADERS['Content-Security-Policy']` is a getter read per response.
+    loaded before the first page at boot and re-loaded after every ontology write through the hub
+    clearer `reloadConfiguredDirectTileHosts` — COALESCED: a bulk write (one hub fire per node) costs at
+    most two reads, the last one started after the last fire (previous list served meanwhile). `SECURITY_HEADERS['Content-Security-Policy']` is a getter read per response.
 - **Reason:** project premise — the core must not ship a commercial provider's tiles under its own
   name, nor relay one whose terms forbid it; whether a provider's terms fit an institution's use is the
   institution's decision, stated by the administrator who adds the default. Direct delivery is the
@@ -47,11 +48,16 @@
     asserts the ArcGIS/DARE/`L.Google` literals are gone from every client script.
   - `test/unit/geo_map_source_lookup_native.test.ts` (delivery parse/reject, stored refusal, picker
     url only for direct, host extraction), `test/unit/map_tile_proxy_native.test.ts` (a direct default
-    refused like unknown with no provider reached; the loader reads the real ontology into the CSP),
+    refused like unknown with no provider reached; the loader reads the real ontology into the CSP; an
+    ontology write ALONE — no loader call — adds then removes a direct host from the served img-src, at
+    most two reads for a whole-situation upsert; zero residue after the drop),
+    `test/unit/ontology_cache_hub_completion.test.ts` (the clearer is registered),
+    `test/unit/ontology_derived_cache_generation_guard_native.test.ts` (unguarded-registrant census:
+    own load tickets), `xss_csp_tripwire` (the holder is a LEAF: no import),
     `test/unit/structure_context_geolocation_features.test.ts` (no `geo_provider`),
-    `test/unit/module_state_tripwire.test.ts` (two allowlisted process-state consts),
+    `test/unit/module_state_tripwire.test.ts` (three allowlisted process-state consts),
     client `test_component_geolocation` (OSM-only base, direct default drawn from its template,
-    unusable direct entries not offered).
+    unusable direct entries not offered; one theme observer per instance, inert after release).
   - Manual: `docs/core/components/component_geolocation.md` (base map, `delivery`, ArcGIS + DARE
     recipes), `docs/core/system/map_tile_proxy.md`, config docs (generated).
 - **Owner action, not taken here:** numismatic installations that relied on `NUMISDATA` lose the DARE

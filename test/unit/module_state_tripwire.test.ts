@@ -1040,6 +1040,9 @@ const ALLOWLISTED_MODULE_CONST = new Set<string>([
 	// and user, replaced (never cleared) by the loader at boot and after every ontology write.
 	// It also hands out the load tickets that order two concurrent loads (the later wins).
 	'core/geo/direct_tile_hosts.ts:directHosts',
+	// …and its loader's coalescing state: the read in flight, whether another ontology write asked
+	// for one more, and a read counter (the coalescing gate) — process lifecycle, no request identity.
+	'core/geo/direct_tile_hosts_loader.ts:loader',
 	// Process-poison latch (first-load TDZ race detector): process-lifecycle
 	// health state flipped once on a fatal init race — never request identity.
 	'core/api/process_health.ts:poisonState',

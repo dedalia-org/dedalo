@@ -144,6 +144,11 @@
 		"exec_time": "1.34 ms"
 	},
 	"features": {
-		"geo_provider": "VARIOUS"
+		"default_view": {
+			"lat": 20,
+			"lon": 0,
+			"zoom": 2
+		},
+		"tile_direct": []
 	}
 }
