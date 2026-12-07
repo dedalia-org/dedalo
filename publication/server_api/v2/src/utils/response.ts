@@ -45,19 +45,20 @@ export function json(data: unknown, status = 200, headers: Record<string, string
  * ApiError is thrown deep in a service that has no business knowing the request.
  *
  * `error.extensions` are spread as top-level members, which is exactly how RFC 9457
- * extends a problem document (ValidationError's per-field `errors` array is the one
- * user of this). The five standard members are written first, so an extension cannot
- * be used to overwrite `status` or `type` — the machine-readable part of the
- * contract stays under this module's control.
+ * extends a problem document (e.g. ValidationError's per-field `errors` array,
+ * `unknown_columns`/`valid_columns`, `relation`). Extensions are spread first and the five standard members written
+ * after them, so an extension named like a standard member (`status`, `type`, …)
+ * is overwritten, never the reverse — the machine-readable part of the contract
+ * stays under this module's control.
  */
 export function problem(error: ApiError, instance: string): Response {
   const body: Record<string, unknown> = {
+    ...error.extensions,
     type: error.type,
     title: error.title,
     status: error.status,
     detail: error.detail,
     instance,
-    ...error.extensions,
   };
 
   const headers: Record<string, string> = {
