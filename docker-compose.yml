@@ -47,7 +47,7 @@ services:
   # a non-empty one, and never creates one itself). The role owns the database,
   # so it may CREATE EXTENSION, which the seed needs.
   postgres:
-    image: postgres:18.6@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
+    image: postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-dedalo_main}
@@ -227,7 +227,7 @@ services:
   # start until the engine has written those files (restart: unless-stopped makes
   # it retry).
   nginx:
-    image: nginx:1.31.9-alpine@sha256:fb4658584bd9a916ffb6f6e365f97c25cfdb2923801f551ea08356e695f14ff7
+    image: nginx:1.31.10-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
     restart: unless-stopped
     depends_on:
       - dedalo
