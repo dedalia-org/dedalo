@@ -5,7 +5,7 @@
  *                         column, ranked by relevance.
  *   - `textFragments`   — find passages inside ONE known record (books, theses), with page
  *                         references from Dédalo's `[page-n-N]` markers.
- *   - `avFragments`     — the same, for an audiovisual record: passages carry the
+ *   - `avFragments`     — the same, for an audiovisual transcription: passages carry the
  *                         timecode window of the excerpt, so the answer is a video clip.
  *
  * The division of labour matters: the DATABASE decides which records match (that is what
@@ -20,14 +20,14 @@
 
 import { validateColumnName } from '../db/query-builder';
 import { dbExecute } from '../db/pool';
-import { avSchema, config } from '../config';
+import { avSchema } from '../config';
 import { parseJsonStrings } from '../utils/parse-json';
-import { FulltextNotConfiguredError, NotFoundError, ValidationError, isMissingTableOrColumnError } from '../errors';
-import { COLUMNS } from '../constants';
-import { extractFragments, extractPreviewFragments, pageAtPosition } from '../utils/fragments';
-import { buildTimeline, fragmentWindow, mediaWindowUrl } from '../utils/timecode';
+import { AvNotConfiguredError, FulltextNotConfiguredError, NotFoundError, ValidationError } from '../errors';
+import { COLUMNS, MAX_RESOLVE_ROWS } from '../constants';
+import { extractFragments, extractPreviewFragments, pageAtPosition, splitTerms } from '../utils/fragments';
+import { buildTimeline, fragmentWindow, mediaWindowUrl, posterframeUrl, subtitlesWindowUrl } from '../utils/timecode';
 import { resolveRelations, resolveInverseRelations, normalizeResolveRelations, normalizeResolveInverseRelations } from './resolve.service';
-import { assertTableExists, fulltextColumns, quotedColumns, tableHasColumn, withTableProjection } from './schema.service';
+import { assertTableExists, fulltextColumns, quotedColumns, tableExists, tableHasColumn, withTableProjection } from './schema.service';
 
 /** The key the fulltext score is answered under (it stands in for a published column of that name). */
 const RELEVANCE = 'relevance';
@@ -291,18 +291,17 @@ export async function textFragments(
 }
 
 /**
- * Passages from an audiovisual record's transcription, each turned into a playable clip.
+ * Passages from an audiovisual transcription, each turned into a playable clip.
  *
  * This is `textFragments` with the timeline attached: the transcription carries
  * `[TC_…_TC]` point marks, so the excerpt's first and last characters map back to moments
  * in the video (utils/timecode.ts estimates between marks), and the fragment is returned
- * as a media URL carrying that window — the clip plays exactly the excerpt shown. The record
- * row and its media row are joined here because the text and the video file that the text
- * transcribes live in different published tables.
+ * with media URLs carrying that window — the clip plays exactly the excerpt shown.
  *
- * The join is LEFT: a record whose media is missing still yields its passages, with empty
- * URLs. `speakers` is always `[]` on this path — the diarisation the shape allows for is
- * only populated by the indexation service.
+ * Where the text lives decides the read (avSourcesOf): the AUDIOVISUAL record carries its own
+ * transcription and video, and an INTERVIEW is searched through its tapes — every one, each
+ * fragment carrying the media of the tape it was cut from. `speakers` is always `[]` on this
+ * path — only the indexation service resolves them.
  */
 export async function avFragments(
   db: string,
@@ -313,89 +312,142 @@ export async function avFragments(
   const { terms, lang, max_characters, max_occurrences } = options;
 
   await assertTableExists(db, table);
+  const sources = await avSourcesOf(db, table, id, lang);
 
-  const hasLang = await tableHasColumn(db, table, COLUMNS.LANG);
+  // max_occurrences caps each term across ALL tapes, not per tape: an interview's tape count
+  // must not multiply the response (validators.ts bounds it by those caps).
+  const words = splitTerms(terms);
+  const remaining = new Map(words.map(word => [word, max_occurrences]));
 
-  // Media table/column are configured (AV_* keys, boot-validated identifiers), not
-  // hardcoded to the oral-history ontology — see src/config.ts.
-  //
-  // An EXPLICIT projection, probed like every row read (W7 review 2 #13 — LIMIT 1 bounds the
-  // rows, not the bytes): only what a fragment reads — the transcription under whichever of
-  // its two published names the table carries, and the joined media columns. Never `i.*`: a
-  // record column named like a media one was a duplicate column of the probe (errno 1060).
-  const rows = await withTableProjection(db, table, tableColumns => {
-    const textColumns = [...new Set(['transcription', avSchema.transcriptionColumn])].filter(name =>
-      tableColumns.includes(name),
-    );
-    const projection = [
-      quotedColumns(textColumns, 'i'),
-      `a.\`${COLUMNS.IMAGE}\``,
-      `a.\`${avSchema.videoColumn}\` AS video`,
-    ].filter(part => part !== '');
-    let sql = `
-    SELECT ${projection.join(', ')}
-    FROM \`${table}\` i
-    LEFT JOIN \`${avSchema.mediaTable}\` a ON i.\`${COLUMNS.SECTION_ID}\` = a.\`${COLUMNS.SECTION_ID}\`
-    WHERE i.\`${COLUMNS.SECTION_ID}\` = ?
-  `;
-    const params: (string | number)[] = [id];
-
-    if (lang && hasLang) {
-      sql += ` AND i.\`${COLUMNS.LANG}\` = ?`;
-      params.push(lang);
-    }
-    if (hasLang) {
-      sql += ` ORDER BY i.\`${COLUMNS.LANG}\` ASC`;
-    }
-    sql += ' LIMIT 1';
-    return dbExecute<DbRow[]>(db, sql, params, { columns: [...textColumns, COLUMNS.IMAGE, 'video'] });
-  }).catch(error => {
-    if (isMissingTableOrColumnError(error)) {
-      throw new ValidationError(
-        `AV fragments are not available on this database: its "${avSchema.mediaTable}" table is missing or lacks the AV_* columns (${(error as Error).message})`,
-      );
-    }
-    throw error;
-  });
-
-  if (rows.length === 0) {
-    const langSuffix = lang ? ` (lang: ${lang})` : '';
-    throw new NotFoundError(`Record not found: ${table}/${id}${langSuffix}`);
-  }
-
-  const row = parseJsonStrings(rows[0] as Record<string, unknown>);
-  // The transcription may be published under a friendly name or under its raw component
-  // tipo (AV_TRANSCRIPTION_COLUMN, e.g. `rsc36`), depending on how the table was written;
-  // accept either rather than force a configuration choice on every publication.
-  const transcription =
-    (row.transcription as string) || (row[avSchema.transcriptionColumn] as string) || '';
-
-  const timeline = buildTimeline(transcription);
-  return extractFragments(transcription, terms, max_characters, max_occurrences).map(fragment => {
-    const { tcIn, tcOut } = fragmentWindow(timeline, fragment.start, fragment.end);
-    return {
-      transcription: fragment.text,
-      media: buildMediaInfo(row, tcIn, tcOut),
-      speakers: [],
-    };
+  return sources.flatMap(source => {
+    const timeline = buildTimeline(source.transcription);
+    const raw = words.flatMap(word => {
+      const left = remaining.get(word) ?? 0;
+      if (left <= 0) return [];
+      const found = extractFragments(source.transcription, word, max_characters, left);
+      remaining.set(word, left - found.length);
+      return found;
+    });
+    return raw.map(fragment => {
+      const { tcIn, tcOut } = fragmentWindow(timeline, fragment.start, fragment.end);
+      return {
+        transcription: fragment.text,
+        media: buildMediaInfo(source, tcIn, tcOut),
+        speakers: [],
+      };
+    });
   });
 }
 
-/**
- * The clip URL is where the timecode window becomes usable: `?vbegin=&vend=` is the
- * contract a Dédalo media player reads to seek and stop, so a "fragment" of an interview
- * is delivered as a URL, not as bytes — this API never touches media files. Missing media
- * yields '' rather than a broken URL, so a client can test the field directly.
- * MEDIA_BASE_URL is where the published files are actually served from (another host, in
- * general), which is why it is configuration and not a route of this API.
- */
-export function buildMediaInfo(row: Record<string, unknown>, tcIn: number, tcOut: number): MediaInfo {
-  const video = row.video as string | undefined;
-  const image = row.image as string | undefined;
+/** One AV record as a playable source: its transcription and the stored media values. */
+export interface AvSource {
+  transcription: string;
+  video: unknown;
+  subtitles: unknown;
+  /** The language row read, when the table has one. */
+  lang?: string;
+}
 
+/**
+ * The AV shape is present: AV_MEDIA_TABLE exists and carries AV_TRANSCRIPTION_COLUMN. Asked of
+ * the schema BEFORE any statement names them (schema.service), so a publication without it is
+ * the operator's 501, never a driver error blaming a column.
+ */
+export async function assertAvConfigured(db: string): Promise<void> {
+  const { mediaTable, transcriptionColumn } = avSchema;
+  if (!(await tableExists(db, mediaTable)) || !(await tableHasColumn(db, mediaTable, transcriptionColumn))) {
+    throw new AvNotConfiguredError(mediaTable, transcriptionColumn);
+  }
+}
+
+/**
+ * Record `id` of `table` as a source: the text under `textColumn`, and the video and subtitles
+ * columns when the table has them. One language row (fetchRecordText: 404 when absent).
+ */
+export async function fetchAvSource(
+  db: string,
+  table: string,
+  textColumn: string,
+  id: number,
+  lang?: string,
+): Promise<AvSource> {
+  const present: string[] = [];
+  for (const column of [avSchema.videoColumn, avSchema.subtitlesColumn, COLUMNS.LANG]) {
+    if (column !== textColumn && (await tableHasColumn(db, table, column))) present.push(column);
+  }
+  const row = await fetchRecordText(db, table, id, [textColumn, ...present], lang);
   return {
-    video_url: mediaWindowUrl(video, tcIn, tcOut),
-    image_url: image ? `${config.MEDIA_BASE_URL}/${image}` : '',
+    transcription: (row[textColumn] as string) || '',
+    video: present.includes(avSchema.videoColumn) ? row[avSchema.videoColumn] : undefined,
+    subtitles: present.includes(avSchema.subtitlesColumn) ? row[avSchema.subtitlesColumn] : undefined,
+    lang: present.includes(COLUMNS.LANG) ? (row[COLUMNS.LANG] as string) : undefined,
+  };
+}
+
+/**
+ * The section_ids of a published relation cell — diffusion writes a JSON array of id strings
+ * (`["1","2"]`), an older publication numbers — in relation order, at most MAX_RESOLVE_ROWS.
+ */
+export function relationIds(cell: unknown): number[] {
+  let value = cell;
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(value)) return [];
+  const ids = value.map(String).filter(item => /^\d+$/.test(item)).map(Number);
+  return [...new Set(ids)].slice(0, MAX_RESOLVE_ROWS);
+}
+
+/**
+ * The AV records a request on `table`/`id` names:
+ *   - AV_MEDIA_TABLE: the record itself;
+ *   - AV_TABLE (with its AV_INTERVIEW_MEDIA_COLUMN): the interview's tapes, in relation order,
+ *     each in the interview's language (a tape not published in it is skipped);
+ *   - any other table carrying a transcription column: its own record, as before.
+ * Anything else is a publication without the AV shape for this table: 501.
+ */
+async function avSourcesOf(db: string, table: string, id: number, lang?: string): Promise<AvSource[]> {
+  const { mediaTable, transcriptionColumn, table: interviewTable, interviewMediaColumn } = avSchema;
+  if (table === mediaTable) {
+    await assertAvConfigured(db);
+    return [await fetchAvSource(db, table, transcriptionColumn, id, lang)];
+  }
+  if (table === interviewTable && (await tableHasColumn(db, table, interviewMediaColumn))) {
+    await assertAvConfigured(db);
+    const hasLang = await tableHasColumn(db, table, COLUMNS.LANG);
+    const interview = await fetchRecordText(db, table, id, [interviewMediaColumn, ...(hasLang ? [COLUMNS.LANG] : [])], lang);
+    const tapeLang = hasLang ? (interview[COLUMNS.LANG] as string) : lang;
+    const sources: AvSource[] = [];
+    for (const tapeId of relationIds(interview[interviewMediaColumn])) {
+      try {
+        sources.push(await fetchAvSource(db, mediaTable, transcriptionColumn, tapeId, tapeLang));
+      } catch (error) {
+        if (!(error instanceof NotFoundError)) throw error;
+      }
+    }
+    return sources;
+  }
+  for (const column of [...new Set([transcriptionColumn, COLUMNS.TRANSCRIPTION])]) {
+    if (await tableHasColumn(db, table, column)) return [await fetchAvSource(db, table, column, id, lang)];
+  }
+  throw new AvNotConfiguredError(mediaTable, transcriptionColumn);
+}
+
+/**
+ * The clip is where the timecode window becomes usable: `?vbegin=&vend=` is the contract a
+ * Dédalo media player reads to seek and stop, so a "fragment" of an interview is delivered as
+ * URLs, not as bytes — this API never touches media files. The URL rules (stored paths as is,
+ * the posterframe derived from the video, the subtitles window) are utils/timecode.ts's.
+ */
+export function buildMediaInfo(source: Pick<AvSource, 'video' | 'subtitles'>, tcIn: number, tcOut: number): MediaInfo {
+  return {
+    video_url: mediaWindowUrl(source.video, tcIn, tcOut),
+    image_url: posterframeUrl(source.video),
+    subtitles_url: subtitlesWindowUrl(source.subtitles, tcIn, tcOut),
     tc_in: tcIn,
     tc_out: tcOut,
   };

@@ -3620,6 +3620,12 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-07-publication-api-v2-auto-links-resolve`.
 
+- **Publication API v2 audiovisual fragments work on real oral-history publications, with posterframe and subtitles URLs.**
+
+    `av-indexation-fragment` and `av-fragments` answered `400` on every published oral-history database: they read the transcription from the interview and joined media by equal `section_id`, a shape diffusion never writes. They now read what diffusion publishes: the locator names the **audiovisual** record (its own `rsc36` transcription, `video` path and `subtitles` URL); the interview, its informants and its tapes are found through their relation columns; thesaurus tables are found by their columns when `AV_THESAURUS_TABLES` is unset. Without a timecode window, `av-indexation-fragment` cuts the `tag_id` passage between its index marks and takes its window from the timecode marks around it. `av-fragments` on an interview searches every tape it relates to. Media responses gain `subtitles_url`; `image_url` is the posterframe derived from the video; a stored media path is no longer prefixed with `MEDIA_BASE_URL` twice. A database without the AV shape answers `501 av-not-configured`. New keys `AV_SUBTITLES_COLUMN`, `AV_INTERVIEW_MEDIA_COLUMN`, `AV_INTERVIEW_SPEAKER_COLUMN`; `AV_VIDEO_COLUMN` defaults to `video`. See [Audiovisual fragments](./diffusion/publication_api/v2/search_and_fragments.md#audiovisual-fragments).
+
+    Wire contract: `WC-2026-12-07-publication-api-v2-av-fragments-canonical-schema`.
+
 - **Publication API v2 no longer fails on partial dates; dates are served as stored.**
 
     A record whose date column held an imprecise date (`1984-00-00` for a year only, `1984-05-00` for a year and month) made the whole request fail with a 500: the record, any list containing it, every `/batch` sub-query touching it and relation resolution through it. Such dates are how Dédalo publishes year-only and month-only dates. They are now returned as stored. All date columns (`DATE`, `DATETIME`, `TIMESTAMP`) now come back as their stored text, `1947-03-17` or `1947-03-17 10:11:12`, instead of an ISO timestamp such as `1947-03-17T00:00:00.000Z`. See [Records and languages](./diffusion/publication_api/v2/records_and_languages.md).
@@ -3707,7 +3713,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-27-indexation-grid-tool-mode`.
 
-??? note "Wire contract — 127 entries"
+??? note "Wire contract — 128 entries"
 
     - `WC-2026-11-27-implicit-section-ddo-own-mode`
     - `WC-2026-11-27-indexation-grid-tool-mode`
@@ -3830,6 +3836,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-01-publication-host-web-access-computed`
     - `WC-2026-12-06-publication-api-v2-resolve-honours-lang`
     - `WC-2026-12-07-publication-api-v2-auto-links-resolve`
+    - `WC-2026-12-07-publication-api-v2-av-fragments-canonical-schema`
     - `WC-2026-12-07-publication-api-v2-dates-as-stored`
     - `WC-2026-12-07-publication-api-v2-fulltext-column-resolved`
     - `WC-2026-12-07-publication-api-v2-resolve-failures-propagate`

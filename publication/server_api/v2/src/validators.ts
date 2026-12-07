@@ -203,6 +203,8 @@ export const avIndexationParamsSchema = z.object({
   tag_id: z.coerce.number().int().optional(),
   tc_in: z.coerce.number().min(0).optional(),
   tc_out: z.coerce.number().min(0).optional(),
+  // One language row of the audiovisual record; without it the first in lang order.
+  lang: langSchema.optional(),
 });
 
 export type AvIndexationParams = z.infer<typeof avIndexationParamsSchema>;

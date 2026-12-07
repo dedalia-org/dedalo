@@ -112,7 +112,7 @@ Edit `.env`. The most important variables (all read from the process environment
 | `RATE_LIMIT_MAX_BUCKETS` | `100000` | Most clients metered at once; the rest share one overflow bucket |
 | `CORS_ORIGIN` | `*` | Allowed CORS origin |
 | `MAX_BODY_SIZE` | `65536` | Max request body size in bytes |
-| `MEDIA_BASE_URL` | `/dedalo/media` | Base URL prefix for media in AV fragment responses |
+| `MEDIA_BASE_URL` | `/dedalo/media` | Prefix for a media value stored as a bare file name; stored paths (`/dedalo/media/…`) and URLs are returned as stored |
 | `MCP_ENABLED` | `true` | Enable the Model Context Protocol endpoint |
 | `MCP_PATH` | `/mcp` | MCP endpoint path |
 | `LOG_LEVEL` | `info` | `debug` \| `info` \| `warn` \| `error` |

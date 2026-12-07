@@ -83,25 +83,33 @@ Every variable below is read by `src/config.ts`. The **Default** column is the v
 
 | Variable | Type | Default | Description |
 | --- | --- | --- | --- |
-| `MEDIA_BASE_URL` | string | `/dedalo/media` | Prefix prepended to media paths in AV-fragment and indexation responses, e.g. `${MEDIA_BASE_URL}/<video>?vbegin=120&vend=180`. |
+| `MEDIA_BASE_URL` | string | `/dedalo/media` | Prefix for a media value stored as a bare file name (`${MEDIA_BASE_URL}/<file>?vbegin=120&vend=180`); stored paths (`/dedalo/media/…`) and URLs are returned as stored. |
 
 ### AV / indexation schema
 
 The AV endpoints (`/{db}/av-indexation-fragment` and `/{db}/tables/{table}/records/{id}/av-fragments`)
-join a specific published shape: a record, its media, its speakers, and the thesauri that index it.
-The rest of the API is schema-agnostic; these routes cannot be, because the join *is* the feature.
+read the shape Dédalo's oral-history diffusion publishes (the one API v1 reads): the **audiovisual**
+record carries the transcription, the video path and the subtitles URL, one row per language; the
+**interview** reaches its tapes and its informants through JSON relation columns (arrays of
+`section_id` strings — an interview's id is not its tape's); the **informant** rows hold the names;
+the thesaurus tables hold the terms that index a tag. The rest of the API is schema-agnostic; these
+routes cannot be, because reading across those tables *is* the feature.
 
-The defaults are the Dédalo oral-history ontology, so a standard publication needs **no configuration
-here**. A project that published under other names points these at its own tables.
+The defaults are that published shape, so a standard publication needs **no configuration here**.
+A project that published under other names points these at its own tables. A database without the
+audiovisual table or its transcription column answers `501` `av-not-configured`.
 
 | Variable | Type | Default | Description |
 | --- | --- | --- | --- |
-| `AV_TABLE` | string | `interview` | The record table the fragment belongs to. |
-| `AV_MEDIA_TABLE` | string | `audiovisual` | Table holding the media (video/image) for the record. |
-| `AV_SPEAKER_TABLE` | string | `informant` | Table holding the speakers. |
-| `AV_TRANSCRIPTION_COLUMN` | string | `rsc36` | Transcription column on `AV_TABLE`. |
-| `AV_VIDEO_COLUMN` | string | `rsc35` | Video column on `AV_MEDIA_TABLE`. |
-| `AV_THESAURUS_TABLES` | string | `ts_themes,ts_onomastic,ts_chronological` | Comma-separated thesaurus tables searched for the terms indexing a locator. |
+| `AV_MEDIA_TABLE` | string | `audiovisual` | The audiovisual table: the record a locator names. |
+| `AV_TRANSCRIPTION_COLUMN` | string | `rsc36` | Transcription column on `AV_MEDIA_TABLE`. |
+| `AV_VIDEO_COLUMN` | string | `video` | Video column on `AV_MEDIA_TABLE` (a stored path is served as is; a bare file name goes under `MEDIA_BASE_URL`; the posterframe is derived from it). |
+| `AV_SUBTITLES_COLUMN` | string | `subtitles` | Subtitles URL column on `AV_MEDIA_TABLE` (`subtitles_url` appends the window). |
+| `AV_TABLE` | string | `interview` | The interview table. |
+| `AV_INTERVIEW_MEDIA_COLUMN` | string | `audiovisual` | Relation column on `AV_TABLE` naming its tapes. |
+| `AV_INTERVIEW_SPEAKER_COLUMN` | string | `informant` | Relation column on `AV_TABLE` naming its speakers. |
+| `AV_SPEAKER_TABLE` | string | `informant` | Table holding the speakers (`name`, `surname`). |
+| `AV_THESAURUS_TABLES` | string | *(unset)* | Comma-separated thesaurus tables searched for the terms indexing a locator. Unset: every table carrying `term_id`, `term` and `indexation` (thesaurus table names are per install). |
 
 !!! warning "These are SQL identifiers"
     A table name cannot be sent as a bound parameter, so these values are interpolated into the
@@ -167,15 +175,19 @@ MAX_BODY_SIZE=65536
 # Media
 MEDIA_BASE_URL=/dedalo/media
 
-# AV / indexation endpoints. Defaults are the Dédalo oral-history ontology, so a
-# standard publication needs no configuration here. Values must be plain SQL
-# identifiers (validated at boot: they are interpolated into SQL, not bound).
-AV_TABLE=interview
+# AV / indexation endpoints. Defaults are the shape Dédalo's oral-history diffusion
+# publishes, so a standard publication needs no configuration here. Values must be
+# plain SQL identifiers (validated at boot: they are interpolated into SQL, not bound).
+# AV_THESAURUS_TABLES empty = every table carrying term_id, term and indexation.
 AV_MEDIA_TABLE=audiovisual
-AV_SPEAKER_TABLE=informant
 AV_TRANSCRIPTION_COLUMN=rsc36
-AV_VIDEO_COLUMN=rsc35
-AV_THESAURUS_TABLES=ts_themes,ts_onomastic,ts_chronological
+AV_VIDEO_COLUMN=video
+AV_SUBTITLES_COLUMN=subtitles
+AV_TABLE=interview
+AV_INTERVIEW_MEDIA_COLUMN=audiovisual
+AV_INTERVIEW_SPEAKER_COLUMN=informant
+AV_SPEAKER_TABLE=informant
+AV_THESAURUS_TABLES=
 
 # MCP
 MCP_ENABLED=true

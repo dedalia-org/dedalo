@@ -5,6 +5,7 @@ import {
   dbNames,
   dbNameSet,
   avSchema,
+  environmentSchema,
   sqlIdentifier,
   sqlIdentifierList,
 } from '../src/config';
@@ -36,23 +37,47 @@ describe('AV schema config', () => {
   // enforced at boot: a bad value must fail the process, never reach a query.
   const SQL_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-  test('defaults to the Dédalo oral-history shape so a standard publication needs no config', () => {
-    expect(avSchema.table).toBe('interview');
-    expect(avSchema.mediaTable).toBe('audiovisual');
-    expect(avSchema.speakerTable).toBe('informant');
-    expect(avSchema.transcriptionColumn).toBe('rsc36');
-    expect(avSchema.videoColumn).toBe('rsc35');
-    expect(avSchema.thesaurusTables).toEqual(['ts_themes', 'ts_onomastic', 'ts_chronological']);
+  // The SCHEMA's defaults, not the loaded config: a local .env may set any AV_* key.
+  test('defaults to the published oral-history shape (diffusion = v1) so a standard publication needs no config', () => {
+    const defaults = environmentSchema.parse({});
+    expect({
+      media: defaults.AV_MEDIA_TABLE,
+      transcription: defaults.AV_TRANSCRIPTION_COLUMN,
+      video: defaults.AV_VIDEO_COLUMN,
+      subtitles: defaults.AV_SUBTITLES_COLUMN,
+      interview: defaults.AV_TABLE,
+      interviewMedia: defaults.AV_INTERVIEW_MEDIA_COLUMN,
+      interviewSpeaker: defaults.AV_INTERVIEW_SPEAKER_COLUMN,
+      speaker: defaults.AV_SPEAKER_TABLE,
+      // Unset: discovered per database from the schema (thesaurus names are per install).
+      thesaurus: defaults.AV_THESAURUS_TABLES,
+    }).toEqual({
+      media: 'audiovisual',
+      transcription: 'rsc36',
+      video: 'video',
+      subtitles: 'subtitles',
+      interview: 'interview',
+      interviewMedia: 'audiovisual',
+      interviewSpeaker: 'informant',
+      speaker: 'informant',
+      thesaurus: undefined,
+    });
+    // An empty value is unset too (the deployment guide's Default column).
+    expect(environmentSchema.parse({ AV_THESAURUS_TABLES: ' ' }).AV_THESAURUS_TABLES).toBeUndefined();
+    expect(environmentSchema.safeParse({ AV_THESAURUS_TABLES: 'a,b;drop' }).success).toBe(false);
   });
 
   test('every configured identifier is a plain SQL identifier', () => {
     const identifiers = [
-      avSchema.table,
       avSchema.mediaTable,
-      avSchema.speakerTable,
       avSchema.transcriptionColumn,
       avSchema.videoColumn,
-      ...avSchema.thesaurusTables,
+      avSchema.subtitlesColumn,
+      avSchema.table,
+      avSchema.interviewMediaColumn,
+      avSchema.interviewSpeakerColumn,
+      avSchema.speakerTable,
+      ...(avSchema.thesaurusTables ?? []),
     ];
 
     for (const identifier of identifiers) {
@@ -62,7 +87,7 @@ describe('AV schema config', () => {
 
   test('the loaded config exposes the AV keys it validated', () => {
     expect(config.AV_TABLE).toMatch(SQL_IDENTIFIER);
-    expect(config.AV_THESAURUS_TABLES.length).toBeGreaterThan(0);
+    expect(avSchema.thesaurusTables === null || Array.isArray(avSchema.thesaurusTables)).toBe(true);
   });
 });
 

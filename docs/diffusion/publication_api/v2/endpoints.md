@@ -312,7 +312,7 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/publicat
 
 ## GET /{db}/tables/{table}/records/{id}/av-fragments
 
-Extracts transcription excerpts with their media window (estimated from the `[TC_…_TC]` marks) and media URLs, joining the audiovisual assets for video and image. Like text fragments, but with media and speakers and **no** `column` parameter (the transcription source is fixed).
+Extracts transcription excerpts with their media window (estimated from the `[TC_…_TC]` marks) and media URLs. `table` is the audiovisual table (that record's transcription) or the interview table (every tape its relation names, each fragment with its own tape's media); see [Audiovisual fragments](search_and_fragments.md#audiovisual-fragments). Like text fragments, but with media and **no** `column` parameter (the transcription source is configured). A database without the AV shape answers `501` `av-not-configured`.
 
 **Path params:** `db`, `table`, `id`.
 
@@ -325,7 +325,7 @@ Extracts transcription excerpts with their media window (estimated from the `[TC
 | `max_characters` | integer | `320` | Context size per fragment (`min(10)`, `max(5000)`). |
 | `max_occurrences` | integer | `1` | Maximum fragments per term (`min(1)`, `max(10)`). |
 
-**Response.** Media URLs encode the timecode window (e.g. `…/video.mp4?vbegin=120&vend=180`).
+**Response.** Media URLs encode the timecode window (e.g. `…/x.mp4?vbegin=120&vend=180`); `image_url` is the posterframe derived from the video, `subtitles_url` the stored subtitles URL with the window (`''` when absent).
 
 ```json
 {
@@ -333,8 +333,9 @@ Extracts transcription excerpts with their media window (estimated from the `[TC
     {
       "transcription": "...we crossed the <mark>border</mark> at night...",
       "media": {
-        "video_url": "/dedalo/media/video.mp4?vbegin=120&vend=180",
-        "image_url": "/dedalo/media/poster.jpg",
+        "video_url": "/dedalo/media/av/404/rsc35_rsc167_84.mp4?vbegin=120&vend=180",
+        "image_url": "/dedalo/media/av/posterframe/rsc35_rsc167_84.jpg",
+        "subtitles_url": "/dedalo/publication/server_api/v1/subtitles/?section_id=84&lang=lg-spa&tc_in=120&tc_out=180",
         "tc_in": 120,
         "tc_out": 180
       },
@@ -355,7 +356,7 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/intervie
 
 ## GET /{db}/av-indexation-fragment
 
-Resolves a thesaurus indexation locator to an audiovisual fragment: the transcription slice between timecodes, media URLs, speakers and associated thesaurus terms.
+Resolves a thesaurus indexation locator on an **audiovisual** record to its fragment: the tag's passage (between its index marks, the window from the `[TC_…_TC]` marks around them) or a timecode window's, media URLs, the interview's speakers and the associated thesaurus terms. See [AV indexation fragment](search_and_fragments.md#av-indexation-fragment).
 
 **Path params:** `db`.
 
@@ -363,25 +364,27 @@ Resolves a thesaurus indexation locator to an audiovisual fragment: the transcri
 
 | Parameter | Type | Notes |
 | --- | --- | --- |
-| `section_id` | integer | **Required.** Positive integer. |
+| `section_id` | integer | **Required.** Positive integer. The audiovisual record. |
 | `section_tipo` | string | Optional. |
 | `component_tipo` | string | Optional. |
-| `tag_id` | integer | Optional. |
+| `tag_id` | integer | Optional. Without a window, the passage is this tag's (404 when absent). |
 | `tc_in` | number | Optional, `≥ 0`. |
 | `tc_out` | number | Optional, `≥ 0`. |
+| `lang` | string | Optional, `^lg-[a-z]{2,5}$`. |
 
 **Response**
 
 ```json
 {
   "data": {
-    "locator": { "section_id": 1, "tag_id": 3, "tc_in": 120, "tc_out": 180 },
+    "locator": { "section_id": 84, "section_tipo": "rsc167", "component_tipo": "rsc36", "tag_id": 52, "tc_in": 116, "tc_out": 130.5 },
     "transcription": "We crossed the border at night...",
     "media": {
-      "video_url": "/dedalo/media/video.mp4?vbegin=120&vend=180",
-      "image_url": "/dedalo/media/posterframe/poster.jpg",
-      "tc_in": 120,
-      "tc_out": 180
+      "video_url": "/dedalo/media/av/404/rsc35_rsc167_84.mp4?vbegin=116&vend=131",
+      "image_url": "/dedalo/media/av/posterframe/rsc35_rsc167_84.jpg",
+      "subtitles_url": "/dedalo/publication/server_api/v1/subtitles/?section_id=84&lang=lg-spa&tc_in=116&tc_out=130.5",
+      "tc_in": 116,
+      "tc_out": 130.5
     },
     "speakers": [ { "name": "María García", "role": "informant" } ],
     "terms": [ { "term_id": "ts1_23", "term": "Exile" } ]
@@ -392,7 +395,7 @@ Resolves a thesaurus indexation locator to an audiovisual fragment: the transcri
 **Example**
 
 ```bash
-curl "http://localhost:3100/publication/server_api/v2/dedalo_web/av-indexation-fragment?section_id=1&tag_id=1&tc_in=120&tc_out=180"
+curl "http://localhost:3100/publication/server_api/v2/dedalo_web/av-indexation-fragment?section_id=84&section_tipo=rsc167&component_tipo=rsc36&tag_id=52"
 ```
 
 ---
