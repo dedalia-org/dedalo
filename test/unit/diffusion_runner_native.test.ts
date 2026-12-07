@@ -292,7 +292,7 @@ beforeAll(async () => {
 		   AND relation->'dd1763'->0->>'section_tipo' = $1`,
 		[ZZDIF_SECTION],
 	);
-});
+}, 120_000); // a cold suite MariaDB lane installs and starts a server
 
 // A beforeAll that throws midway still reaches this (see teardown's note).
 afterAll(teardown);
