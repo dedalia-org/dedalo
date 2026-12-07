@@ -210,6 +210,11 @@ const CENSUS: Census = {
 		verdict: 'non_literal',
 		reason: 'the refresh_data clear (persistObserverResaveKeys): writes the EMPTY value `[]`',
 	},
+	'src/core/media/tools/files_info_persist.ts#writeAuditedItems': {
+		verdict: 'gated',
+		reason:
+			'the AUDITED media write (a user upload, owner ruling 2026-12-06): the transformed items pass gateComponentItems before persistRecordKeys — every save the same way (C58)',
+	},
 };
 
 /** Declarations with a precise edge to a chokepoint entry, sorted. */

@@ -57,6 +57,8 @@ else {
 		get_dataframe: unreached('get_dataframe'),
 		delete_dataframe: unreached('delete_dataframe'),
 		attach_item_dataframe: unreached('attach_item_dataframe'),
+		UNKNOWN_SAVE_REPLAY_WINDOW_MS: 10 * 60 * 1000,
+		is_replayable: unreached('is_replayable'),
 		check_unsaved_data: async () => {
 			log.push(`check_unsaved_data(dirty=${registry.dirty})`);
 			if (registry.dirty) {

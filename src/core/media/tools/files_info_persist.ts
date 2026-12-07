@@ -584,9 +584,15 @@ async function writeAuditedItems(
 	audit: MediaWriteAudit,
 ): Promise<number> {
 	const now = new Date();
+	// Every save the same way (C58, T1-14 census): the value gates see the items
+	// a user upload writes, as a save would — for a media model they are the
+	// identity today; the call is what keeps a future media gate from being skipped.
+	const { gateComponentItems } = await import('../../section/record/write_value_gates.ts');
+	const model = (await getModelByTipo(target.componentTipo)) ?? '';
+	const gated = await gateComponentItems(model, target.componentTipo, items);
 	await persistRecordKeys(
 		{ table, sectionTipo: target.sectionTipo, sectionId: target.sectionId },
-		[{ column: MEDIA_COLUMN, key: target.componentTipo, value: items }],
+		[{ column: MEDIA_COLUMN, key: target.componentTipo, value: gated }],
 		{ userId: audit.userId, now },
 		{ actor: audit.userId, now },
 	);

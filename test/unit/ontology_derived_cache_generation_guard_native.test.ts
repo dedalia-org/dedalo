@@ -419,8 +419,10 @@ const UNGUARDED_REGISTRANTS: Record<string, string> = {
 	'src/core/section/record/observer_subscriptions.ts':
 		'own seed-race build token (planted before the reads, wiped by every clear) + in-tx memo',
 	'src/diffusion/plan/cache.ts': 'revision counter bump, not a build-then-set cache',
-	'src/external/cache.ts':
-		'own guard: a fetched row is stored only when the binding identity is unchanged after the fetch',
+	// The factory maps moved into the bounded row memory (RCX-076, dc7c8e7210); its
+	// writers live in src/external/cache.ts, which keeps the guard below.
+	'src/external/row_memory.ts':
+		'own guard, at its writers in external/cache.ts: coalesced stores a fetched row only when the binding identity is unchanged after the fetch; a failed refresh only re-stamps the entry it re-read (same storedAt)',
 	'src/core/ontology/label_node_guard.ts': 'log-once dedup set synchronously, no build',
 	'src/core/relations/request_config/search_display_paths.ts':
 		'warn-once dedup set synchronously, no build',
