@@ -216,6 +216,10 @@ export class ForeignOntologyNodeRefused extends DedaloError {
 export class OntologyNodeConfigHeld extends DedaloError {
 	/** The operator line a tolerating door reports (a composed sentence, never raw text). */
 	readonly line: string;
+	/** The held record's address (structured — a consumer links it, never parses `line`). */
+	readonly address: OntologyNodeAddress;
+	/** `line` WITHOUT its leading `<section_tipo>/<section_id>: ` address. */
+	readonly detail: string;
 	/** The held node tipo. */
 	readonly node: string;
 	/** Every defect the projection verdict found (machine_name_rules.ts ProjectionDefect). */
@@ -225,13 +229,16 @@ export class OntologyNodeConfigHeld extends DedaloError {
 
 	constructor(address: OntologyNodeAddress, defects: readonly ProjectionDefect[], hasRow: boolean) {
 		const kinds = defectKindList(defects);
-		const line = `${address.sectionTipo}/${address.sectionId}: node '${address.tipo}' held — machine-name configuration incomplete (${kinds}); ${hasRow ? 'its last good row is kept' : 'no row written'} until the record is complete`;
+		const detail = `node '${address.tipo}' held — machine-name configuration incomplete (${kinds}); ${hasRow ? 'its last good row is kept' : 'no row written'} until the record is complete`;
+		const line = `${address.sectionTipo}/${address.sectionId}: ${detail}`;
 		super('ontology.invalid_node', {
 			message: line,
 			coordinates: { node: address.tipo, defects: kinds },
 		});
 		this.name = 'OntologyNodeConfigHeld';
 		this.line = line;
+		this.address = address;
+		this.detail = detail;
 		this.node = address.tipo;
 		this.defects = defects;
 		this.hasRow = hasRow;

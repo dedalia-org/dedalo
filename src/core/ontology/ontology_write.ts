@@ -127,8 +127,20 @@ export interface OntologyWriteResponse {
 	 * (section_record/ontology_projection.ts, HELD NODES — machine-name configuration
 	 * incomplete: its last good row kept, or none written). A held record is neither
 	 * processed nor an error (owner decision D1: its own channel). Absent when none.
+	 * STRUCTURED: the address is its own fields (a consumer links the record from them,
+	 * never by parsing prose); `msg` names only the count.
 	 */
-	held?: string[];
+	held?: HeldRecord[];
+}
+
+/** One held record of a setRecords batch (see OntologyWriteResponse.held). */
+export interface HeldRecord {
+	section_tipo: string;
+	section_id: number;
+	/** The held node tipo. */
+	node: string;
+	/** The operator sentence, WITHOUT the address (`node '…' held — …`). */
+	detail: string;
 }
 
 // --- small item builders (byte-shape helpers) --------------------------------
@@ -1162,22 +1174,25 @@ export async function setRecordsInDdOntology(
 	}
 
 	let processed = 0;
-	const held: string[] = [];
+	const held: HeldRecord[] = [];
 	for (const sectionId of ids) {
 		const step = await projectBatchRecord(target.sectionTipo, sectionId);
 		if (step.kind === 'processed') processed++;
-		else if (step.kind === 'held') held.push(step.line);
+		else if (step.kind === 'held') held.push(step.record);
 		else response.errors.push(step.line);
 	}
 
 	response.processed_count = processed;
 	if (held.length > 0) response.held = held;
-	settleBatchMessage(response, target.sectionTipo, processed, held);
+	settleBatchMessage(response, target.sectionTipo, processed, held.length);
 	return response;
 }
 
 /** One record of a setRecords batch: processed, held, or an error line. */
-type BatchStep = { kind: 'processed' } | { kind: 'held' | 'error'; line: string };
+type BatchStep =
+	| { kind: 'processed' }
+	| { kind: 'held'; record: HeldRecord }
+	| { kind: 'error'; line: string };
 
 /**
  * Project one record of a setRecords batch through the guarded primitive. TOLERATED
@@ -1193,7 +1208,17 @@ async function projectBatchRecord(sectionTipo: string, sectionId: number): Promi
 		termId = await insertDdOntologyRecord(sectionTipo, sectionId);
 	} catch (error) {
 		if (error instanceof ForeignOntologyNodeRefused) return { kind: 'error', line: error.line };
-		if (error instanceof OntologyNodeConfigHeld) return { kind: 'held', line: error.line };
+		if (error instanceof OntologyNodeConfigHeld) {
+			return {
+				kind: 'held',
+				record: {
+					section_tipo: error.address.sectionTipo,
+					section_id: error.address.sectionId,
+					node: error.node,
+					detail: error.detail,
+				},
+			};
+		}
 		throw error;
 	}
 	if (termId === null || termId === '') {
@@ -1214,12 +1239,13 @@ function settleBatchMessage(
 	response: OntologyWriteResponse,
 	sectionTipo: string,
 	processed: number,
-	held: readonly string[],
+	heldCount: number,
 ): void {
+	// The count only: the records themselves are `response.held` (structured).
 	const heldTail =
-		held.length === 0
+		heldCount === 0
 			? ''
-			: ` — ${held.length} node(s) held (machine-name configuration incomplete; not applied until complete): ${held.join('; ')}`;
+			: ` — ${heldCount} node(s) held (machine-name configuration incomplete; not applied until complete)`;
 	if (response.errors.length === 0) {
 		response.ok = true;
 		response.msg = `OK. Request completed successfully for ${sectionTipo}${heldTail}`;

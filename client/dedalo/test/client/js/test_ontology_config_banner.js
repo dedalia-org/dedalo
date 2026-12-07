@@ -23,7 +23,9 @@
 * (set, absent-unchanged, clear → complete line, other record / ok:false
 * ignored), component marks by instance lookup (class + hint, cleared on fix,
 * re-applied after a component re-render) and the REAL view_default_edit_section
-* render placing the banner before content_data.
+* render placing the banner before content_data, its paginator 'content'
+* re-render re-syncing the banner to the record now shown (both ways), and the
+* REAL section destroy releasing the marks observer (delete_self only).
 *
 * Backend-free situation: a synthetic section address `zzcfg0` / 1 and
 * synthetic component instances registered in the instance registry (removed
@@ -544,6 +546,67 @@ describe('ONTOLOGY CONFIG BANNER: edit view render', function() {
 			release_config_banner(self)
 			teardown()
 		}
+	})
+
+	it('a paginator content re-render re-syncs the banner to the record now shown (both ways)', async function() {
+		const {instances, teardown} = build_situation([FLAG_TIPO])
+		const record_node = document.createElement('div')
+		record_node.appendChild(instances[0].node)
+		const stamped = {entries: [{section_tipo: SECTION_TIPO, section_id: SECTION_ID, config_state: DEFECTIVE}]}
+		const self = fake_section(stamped, record_node)
+		// the paginator's own swap (section.js / paginator): content replaces content_data
+		const paginate = async (wrapper, section_id, data) => {
+			self.section_id	= section_id
+			self.data		= data
+			const content = await view_default_edit_section.render(self, {render_level: 'content'})
+			wrapper.content_data.replaceWith(content)
+			wrapper.content_data = content
+			return content
+		}
+		try {
+			const wrapper = await view_default_edit_section.render(self, {})
+			self.node = wrapper
+			assert.isNotNull(wrapper.querySelector(`:scope>.${BANNER_CLASS}`))
+
+			// → an unstamped record: banner gone, state cleared, mark swept
+			await paginate(wrapper, 2, {entries: [{section_tipo: SECTION_TIPO, section_id: 2}]})
+			assert.isNull(wrapper.querySelector(`.${BANNER_CLASS}`), 'the previous record banner never stays')
+			assert.equal(self.config_state, null)
+			assert.isFalse(instances[0].node.classList.contains(CONFIG_INVALID_CLASS))
+
+			// → back to the stamped record: banner before the NEW content_data, mark back
+			await paginate(wrapper, SECTION_ID, stamped)
+			const banner = wrapper.querySelector(`:scope>.${BANNER_CLASS}`)
+			assert.isNotNull(banner)
+			assert.equal(banner.nextSibling, wrapper.content_data)
+			assert.equal(wrapper.querySelectorAll(`.${BANNER_CLASS}`).length, 1, 'one banner, never stacked')
+			assert.isTrue(instances[0].node.classList.contains(CONFIG_INVALID_CLASS))
+		} finally {
+			release_config_banner(self)
+			teardown()
+		}
+	})
+
+	it('section destroy (delete_self) releases the marks observer; a dependencies-only teardown keeps it', async function() {
+		const make = () => {
+			const instance = new section()
+			instance.id				= 'cfg_banner_destroy_' + Math.random().toString(36).slice(2)
+			instance.events_tokens	= []
+			instance.ar_instances	= []
+			const observer = {disconnected: 0, disconnect() { this.disconnected++ }}
+			instance.config_marks_observer = observer
+			return {instance, observer}
+		}
+		const kept = make()
+		await kept.instance.destroy(false, true, false)
+		assert.equal(kept.observer.disconnected, 0, 'the section lives on: its marks stay watched')
+		assert.equal(kept.instance.config_marks_observer, kept.observer)
+
+		const released = make()
+		await released.instance.destroy(true, false, false)
+		assert.equal(released.observer.disconnected, 1)
+		assert.isNull(released.instance.config_marks_observer)
+		release_config_banner(kept.instance)
 	})
 
 	it('an unstamped entry (any other record) renders no banner', async function() {

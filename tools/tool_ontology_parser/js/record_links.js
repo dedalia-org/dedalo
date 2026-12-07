@@ -13,7 +13,9 @@
 * and a name with no way to reach it is half a message.
 *
 * Shared by tool_ontology_parser (inspect: held nodes / machine-name findings) and
-* tool_ontology (set_records: held / refused lines). Pure helpers first (tested in
+* tool_ontology (set_records: the STRUCTURED held records + refused lines). Held
+* records arrive as {section_tipo, section_id, node, detail}: their link is built
+* from those fields, never parsed out of a message. Pure helpers first (tested in
 * test_ontology_config_tools.js), the DOM writers after. Every piece of server
 * text is written as a TEXT node (SEC-031 / DS-1): only the address becomes an
 * element, and its href is built from the two validated parts, never from the text.
@@ -85,24 +87,6 @@ export const record_address_segments = function(text) {
 	}
 	return segments
 }//end record_address_segments
-
-
-
-/**
-* SPLIT_RECORD_LINES
-* A server sentence joining several per-record lines with '; ' (the setRecords
-* held tail: `… held (…): zzmp0/3: node …; zzmp0/4: node …`) → the lead
-* sentence (its colon kept) and one line per record: it splits only where ': ' or
-* '; ' is followed by an address and a colon, so a '; ' INSIDE a record line
-* stays where it is.
-* @param {string} text
-* @returns {string[]}
-*/
-export const split_record_lines = function(text) {
-	return String(text ?? '')
-		.split(/(?:(?<=:)|;)\s+(?=[a-z][a-z_]*\d+\/\d+:)/)
-		.filter(line => line.length > 0)
-}//end split_record_lines
 
 
 
@@ -185,8 +169,7 @@ export const append_linked_text = function(parent, text, link_title=null) {
 
 /**
 * APPEND_LINKED_LINES
-* Appends each line (split_record_lines of each input line) separated by <br>,
-* record addresses linked.
+* Appends each line separated by <br>, record addresses linked.
 * @param {HTMLElement} parent
 * @param {string|string[]} lines
 * @param {string|null} [link_title]
@@ -195,7 +178,6 @@ export const append_linked_text = function(parent, text, link_title=null) {
 export const append_linked_lines = function(parent, lines, link_title=null) {
 	const list = (Array.isArray(lines) ? lines : [lines])
 		.filter(line => line!==null && line!==undefined)
-		.flatMap(line => split_record_lines(line))
 	list.forEach((line, index) => {
 		if (index > 0) {
 			parent.appendChild(document.createElement('br'))
@@ -204,6 +186,50 @@ export const append_linked_lines = function(parent, lines, link_title=null) {
 	})
 	return parent
 }//end append_linked_lines
+
+
+
+/**
+* HELD_RECORD_ADDRESS
+* A set_records `held` item → its validated address, or null (a malformed item is
+* written as text only, never linked).
+* @param {Object} item - {section_tipo, section_id, node, detail}
+* @returns {Object|null}
+*/
+export const held_record_address = function(item) {
+	if (!item || typeof item!=='object') {
+		return null
+	}
+	return parse_record_address(String(item.section_tipo) + '/' + String(item.section_id))
+}//end held_record_address
+
+
+
+/**
+* APPEND_HELD_RECORDS
+* The set_records `held` list (tools/tool_ontology/server/tool_ontology.ts
+* ontologyWriteResponse): one line per record, separated by <br> — the record LINK
+* built from the item's own fields, then its `detail` as TEXT.
+* @param {HTMLElement} parent
+* @param {Array} held
+* @param {string|null} [link_title]
+* @returns {HTMLElement} parent
+*/
+export const append_held_records = function(parent, held, link_title=null) {
+	const list = Array.isArray(held) ? held : []
+	list.forEach((item, index) => {
+		if (index > 0) {
+			parent.appendChild(document.createElement('br'))
+		}
+		const address = held_record_address(item)
+		if (address) {
+			render_record_link(address, parent, link_title)
+			parent.appendChild(document.createTextNode(': '))
+		}
+		parent.appendChild(document.createTextNode(String(item?.detail ?? '')))
+	})
+	return parent
+}//end append_held_records
 
 
 

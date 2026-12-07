@@ -42,7 +42,10 @@
 import { DedaloError, ok } from '../../../src/core/errors/index.ts';
 import { syncOntologyActivation } from '../../../src/core/ontology/ontology_state.ts';
 import { ONTOLOGY_MAIN_SECTION } from '../../../src/core/ontology/ontology_tipos.ts';
-import { setRecordsInDdOntology } from '../../../src/core/ontology/ontology_write.ts';
+import {
+	type HeldRecord,
+	setRecordsInDdOntology,
+} from '../../../src/core/ontology/ontology_write.ts';
 import { requiredOntologyTld } from '../../../src/core/ontology/tld.ts';
 import {
 	type ToolActionContext,
@@ -57,21 +60,42 @@ import {
  * summary + the non-fatal per-record notes as PAYLOAD.
  */
 function ontologyWriteResponse(
-	outcome: { ok: boolean; msg: string; errors: string[] },
+	outcome: { ok: boolean; msg: string; errors: string[]; held?: HeldRecord[] },
 	context: ToolActionContext,
 	sectionTipo: string,
 ): ToolResponse {
 	if (!outcome.ok) {
-		const detail = outcome.errors.length === 0 ? '' : ` — ${outcome.errors.join('; ')}`;
 		throw new DedaloError('tool.action_failed', {
 			coordinates: { tool: 'tool_ontology', section_tipo: sectionTipo },
-			message: `${outcome.msg}${detail}`,
+			message: ontologyWriteFailureMessage(outcome),
 		});
 	}
+	// `held`: the staged-config records not applied (structured — the client links each
+	// from its section_tipo/section_id, never by parsing `summary`); [] when none.
 	return ok(
-		{ summary: outcome.msg, errors: outcome.errors },
+		{ summary: outcome.msg, errors: outcome.errors, held: outcome.held ?? [] },
 		{ requestId: toolRequestId(context) },
 	);
+}
+
+/**
+ * The LOG-only message of a refused write: the outcome's sentence, its per-check
+ * errors, and every HELD record by address — the structured `held` list rides only
+ * a success payload, and the sentence names only the count, so a failed batch that
+ * also held records still tells the operator WHICH records to complete. Pure.
+ */
+export function ontologyWriteFailureMessage(outcome: {
+	msg: string;
+	errors: string[];
+	held?: HeldRecord[];
+}): string {
+	const detail = outcome.errors.length === 0 ? '' : ` — ${outcome.errors.join('; ')}`;
+	const held = outcome.held ?? [];
+	const heldDetail =
+		held.length === 0
+			? ''
+			: ` — held: ${held.map((record) => `${record.section_tipo}/${record.section_id}: ${record.detail}`).join('; ')}`;
+	return `${outcome.msg}${detail}${heldDetail}`;
 }
 
 /** The request's section, admitted or refused (see the header). */

@@ -323,7 +323,15 @@ describe('G2g: a held node is refused BY CLASS before any write — its last goo
 		expect(response.errors).toEqual([]);
 		expect(response.processed_count).toBe(1);
 		expect(response.held?.length).toBe(1);
-		expect(response.held?.[0]).toContain(`node '${OWN}7' held`);
+		expect(response.held?.[0]).toMatchObject({
+			section_tipo: OWN_SECTION,
+			section_id: 7,
+			node: `${OWN}7`,
+		});
+		expect(response.held?.[0]?.detail).toStartWith(`node '${OWN}7' held`);
+		// the message names the count, never the records (they are the structured list)
+		expect(response.msg).toContain('1 node(s) held');
+		expect(response.msg).not.toContain(`${OWN_SECTION}/7`);
 		expect(await rowOf(`${OWN}7`)).toEqual(row);
 		expect(await rowOf(`${OWN}8`)).not.toBeNull();
 	});

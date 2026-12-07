@@ -525,8 +525,9 @@ TLD JSON is unconverted: its loader fills the pair through the same legacy deriv
     yet applied" — a plain save never re-projects); `null` otherwise (defects present, an
     override record, a record that parses to no node or whose parse throws — logged). The
     model resolves against the live `dd_ontology` (no cross-package fixpoint). FAIL CLOSED:
-    with no caller principal (neither threaded in `RecordInfoDeps.principal` nor in the request
-    scope) the key is omitted — never the "undefined principal = internal, no filter" path.
+    with no caller principal threaded in `RecordInfoDeps.principal` (REQUIRED, explicit — the
+    handler passes the principal it authorized; the ambient request scope is never read) the key
+    is omitted — never the "undefined principal = internal, no filter" path.
   - Not added: a stamp on TM restore responses — the client re-reads after a restore (its
     sections entry carries the stamp).
 - **Reason:** plan P4 — the editor, the tree and the inspector show "the current configuration
@@ -543,3 +544,24 @@ TLD JSON is unconverted: its loader fills the pair through the same legacy deriv
   node tipo null. No
   parity fixture records a `<tld>0` edit read, an ontology tree node or a record_info of one;
   the frozen store is unaffected. Re-harvest: impossible, not needed.
+
+## Addendum 2026-12-07 (S2 review) — set_records `held` is structured
+
+- **Change:** `tool_ontology` `set_records_in_dd_ontology` success payload gains **`held`**:
+  `[{section_tipo, section_id, node, detail}]` (`[]` when none — always present), the records
+  whose node was HELD (staged config). `setRecordsInDdOntology`'s `OntologyWriteResponse.held`
+  is the same structured list (was operator lines); `OntologyNodeConfigHeld` carries `address`
+  + `detail` beside `line`. The `msg` / payload `summary` held tail now names ONLY the count
+  (`— N node(s) held (machine-name configuration incomplete; not applied until complete)`), no
+  longer the joined per-record lines. The client links each held record from its own fields
+  (`record_links.js append_held_records`) — it never parses `summary` (the retired
+  `split_record_lines`). A REFUSED batch (`ok: false` → `tool.action_failed`) carries no
+  payload: its LOG-only message (`ontologyWriteFailureMessage`) appends every held record
+  as `— held: <section_tipo>/<section_id>: <detail>; …`, so the per-record detail the old
+  `msg` tail gave is kept where an operator reads a failure.
+- **Reason:** S2 review — the client derived structure from prose no contract pinned.
+- **Gate reconciliation:** `ontology_node_staged_config_native` G4 (the tool answer: `held`
+  shape, summary carries the count and no address; a complete record answers `held: []`);
+  `tool_ontology.test.ts` (the refused-batch log message names each held record); `ontology_projection_guard_native` (the
+  write response); client `test_ontology_config_tools` (link from fields, detail never
+  scanned, malformed address not linked). No parity fixture records a set_records answer.

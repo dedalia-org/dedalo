@@ -19,13 +19,17 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { MachineNameInput } from '../../src/core/ontology/machine_name.ts';
 import {
 	type CanonicalNameState,
+	CONFIG_DEFECT_KINDS,
 	canonicalNameViolations,
 	canonicalTransitionVerdict,
 	canonicalTransitionViolation,
 	convertRestoredMachineName,
+	defectComponentsOf,
 	flagFromItems,
 	introducedViolation,
 	introducedViolations,
@@ -36,6 +40,7 @@ import {
 	machineNameItems,
 	machineNameScope,
 	machineNameSectionScope,
+	modelUnresolvedEntries,
 	nodeConfigDefectEntries,
 	nodeConfigDefects,
 	nodeConfigDefectsFromInput,
@@ -461,6 +466,44 @@ describe('the node configuration predicate and its builders', () => {
 			{ kind: 'override_flag', components: ['ontology44'] },
 		]);
 		expect(nodeConfigDefectEntries('canonical', [])).toEqual([]);
+	});
+	test('defectComponentsOf: the components a config entry can name, pinned literally', () => {
+		// The stamp's read-grant set (machine_name_save.ts STAMP_COMPONENTS) and the G6 deny
+		// loop (ontology_node_staged_config_native) are derived from it; this literal pin is
+		// what makes a change to it a deliberate edit.
+		expect(defectComponentsOf('canonical')).toEqual([
+			'ontology43',
+			'ontology44',
+			'ontology6',
+			'ontology30',
+		]);
+		expect(defectComponentsOf('override')).toEqual(['ontology43', 'ontology44']);
+		const unresolved = modelUnresolvedEntries([{ kind: 'model_unresolved', values: ['dd6'] }]);
+		expect(unresolved.flatMap((entry) => entry.components)).toEqual(['ontology6']);
+	});
+	test('every defect kind has its client sentence AND its label — and nothing else does', () => {
+		// The client repeats the kind list (ontology_config_banner.js KIND_LABELS, static
+		// get_label references for labels_tripwire); a kind added here without it would
+		// render as its raw identifier. Both sets must EQUAL the server's.
+		const root = join(import.meta.dir, '..', '..');
+		const banner = readFileSync(
+			join(root, 'client/dedalo/core/section/js/ontology_config_banner.js'),
+			'utf8',
+		);
+		const block = banner.match(/const KIND_LABELS = Object\.freeze\(\{([\s\S]*?)\n\}\)/);
+		expect(block, 'KIND_LABELS block').not.toBeNull();
+		const entries = [...(block?.[1] ?? '').matchAll(/^\t(\w+)\s*:\s*\(\) => get_label\.(\w+)/gm)];
+		const clientKinds = entries.map((match) => match[1]).sort();
+		expect(clientKinds).toEqual([...CONFIG_DEFECT_KINDS].sort());
+		for (const match of entries) expect(match[2]).toBe(`ontology_config_kind_${match[1]}`);
+		const master = JSON.parse(
+			readFileSync(join(root, 'src/core/labels/master.json'), 'utf8'),
+		) as Record<string, unknown>;
+		const labelKinds = Object.keys(master)
+			.filter((key) => key.startsWith('ontology_config_kind_'))
+			.map((key) => key.slice('ontology_config_kind_'.length))
+			.sort();
+		expect(labelKinds).toEqual([...CONFIG_DEFECT_KINDS].sort());
 	});
 	test('the section scope judges a whole record, whatever key', () => {
 		expect(machineNameSectionScope('test0')).toBe('canonical');

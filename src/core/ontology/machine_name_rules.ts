@@ -513,6 +513,33 @@ const OVERRIDE_DEFECT_COMPONENTS: Readonly<Record<MachineNameViolationKind, read
 	override_flag: [ONTOLOGY_USE_MACHINE_NAME],
 };
 
+/**
+ * EVERY defect kind a config_state entry can carry (the save kinds of the per-kind
+ * tables + `model_unresolved`), derived from the tables. The client's per-kind
+ * sentences (section/js/ontology_config_banner.js KIND_LABELS) and the
+ * `ontology_config_kind_<kind>` labels are gated equal to it.
+ */
+export const CONFIG_DEFECT_KINDS: readonly ProjectionDefectKind[] = Object.freeze([
+	...(Object.keys(CANONICAL_DEFECT_COMPONENTS) as MachineNameViolationKind[]),
+	'model_unresolved',
+]);
+
+/** The component a held `model_unresolved` (canonical records only) is fixed on. */
+const MODEL_UNRESOLVED_COMPONENTS: readonly string[] = [ONTOLOGY_MODEL];
+
+/**
+ * EVERY component a config_state entry of `scope` can name — the union of the
+ * per-kind tables (+ `model_unresolved` on a canonical record), first-seen order.
+ * The stamp's read-grant set is DERIVED from it (machine_name_save.ts
+ * STAMP_COMPONENTS), so a component added to a table is ACL-checked automatically.
+ * Pure.
+ */
+export function defectComponentsOf(scope: Exclude<MachineNameScope, null>): string[] {
+	const table = scope === 'override' ? OVERRIDE_DEFECT_COMPONENTS : CANONICAL_DEFECT_COMPONENTS;
+	const extra = scope === 'canonical' ? MODEL_UNRESOLVED_COMPONENTS : [];
+	return [...new Set([...Object.values(table).flat(), ...extra])];
+}
+
 /** The config_state entries of a record's defects (one per kind, first-seen order). Pure. */
 export function nodeConfigDefectEntries(
 	scope: Exclude<MachineNameScope, null>,
@@ -531,7 +558,7 @@ export function modelUnresolvedEntries(
 	defects: readonly ProjectionDefect[],
 ): NodeConfigDefectEntry[] {
 	return defects.some((defect) => defect.kind === 'model_unresolved')
-		? [{ kind: 'model_unresolved', components: [ONTOLOGY_MODEL] }]
+		? [{ kind: 'model_unresolved', components: [...MODEL_UNRESOLVED_COMPONENTS] }]
 		: [];
 }
 

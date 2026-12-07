@@ -524,6 +524,7 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 		// searcher) or the caller's own component grant.
 		const { ddoIsAuthorized, searchSurfaceGrants } = await import('../../security/permissions.ts');
 		const recordInfo = await getRecordInfo(sectionTipo, sectionId, {
+			principal,
 			resolveName: (userId) => resolveUserName(userId, lang),
 			canReadAudit: async (tipo) =>
 				searchSurfaceGrants(sectionTipo, tipo) ||

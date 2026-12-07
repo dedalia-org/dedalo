@@ -174,7 +174,10 @@ import {
 	convertImportedMachineNames,
 	ONTOLOGY_MACHINE_NAMES,
 } from '../../src/core/ontology/machine_name_reconcile.ts';
-import { machineNameFlagItems } from '../../src/core/ontology/machine_name_rules.ts';
+import {
+	defectComponentsOf,
+	machineNameFlagItems,
+} from '../../src/core/ontology/machine_name_rules.ts';
 import * as ontologyStateModule from '../../src/core/ontology/ontology_state.ts';
 import {
 	deriveUnderivedMachineNames,
@@ -323,6 +326,8 @@ const ID = {
 	g6Denied: 45,
 	g6OverrideTarget: 46,
 	g6Tm: 47,
+	g4ToolHeld: 48,
+	g4ToolComplete: 49,
 } as const;
 /** The localontology0 ids this run minted (allocator-issued) — the only ones swept by id. */
 const LOCAL_IDS: number[] = [];
@@ -681,6 +686,8 @@ beforeAll(async () => {
 		labelYes(ID.g3Hard),
 		labelNo(ID.g3OverrideTarget),
 		labelYes(ID.g4Single),
+		labelYes(ID.g4ToolHeld),
+		labelYes(ID.g4ToolComplete),
 		labelYes(ID.g4Rebuild),
 		labelYes(ID.g4NullPair),
 		labelYes(ID.g5Rollback),
@@ -1051,6 +1058,50 @@ describe('G4: a defective record is held — its node keeps its last good row, o
 			'without_flag',
 		]);
 		expect(await rowOf(tipo)).toEqual(row);
+	});
+
+	test('tool_ontology set_records answers the held record STRUCTURED; the summary names only the count', async () => {
+		const loaded = await getLoadedTool('tool_ontology');
+		const spec = mustGet(
+			loaded?.module.apiActions.set_records_in_dd_ontology,
+			'set_records_in_dd_ontology',
+		);
+		type SetRecordsAnswer = {
+			ok: boolean;
+			data: { summary: string; errors: string[]; held: unknown[] };
+		};
+		const setRecords = async (sectionId: number) =>
+			(await spec.handler({
+				principal: ROOT,
+				userId: ROOT.userId,
+				options: { section_tipo: SECTION, section_id: sectionId },
+				background: false,
+			})) as SetRecordsAnswer;
+
+		// A complete record: `held` is ALWAYS present, [] — and the summary says nothing held.
+		const complete = await setRecords(ID.g4ToolComplete);
+		expect(complete.ok).toBe(true);
+		expect(complete.data.held).toEqual([]);
+		expect(complete.data.summary).not.toContain('held');
+
+		// Its own record, made defective here (flag No under a stated name): held.
+		expect((await save(ID.g4ToolHeld, FLAG, [flagLocator(false)])).ok).toBe(true);
+		const answer = await setRecords(ID.g4ToolHeld);
+		expect(answer.ok).toBe(true);
+		expect(answer.data.errors).toEqual([]);
+		expect(answer.data.held).toEqual([
+			{
+				section_tipo: SECTION,
+				section_id: ID.g4ToolHeld,
+				node: tipoOf(ID.g4ToolHeld),
+				detail: expect.stringContaining(
+					'held — machine-name configuration incomplete (without_flag)',
+				),
+			},
+		]);
+		// The client links held records from these fields — the prose carries no address.
+		expect(answer.data.summary).toContain('1 node(s) held');
+		expect(answer.data.summary).not.toContain(`${SECTION}/${ID.g4ToolHeld}`);
 	});
 
 	test('the rebuild keeps the held row (no orphan delete), reports it, and is in sync', async () => {
@@ -2006,6 +2057,55 @@ describe('G6 (S2): every read door carries the SAME config stamp, by its presenc
 		});
 	}, 60_000);
 
+	test('applied is decided by EXACTLY the configuration columns: each alone flips it, others never', async () => {
+		// One column at a time (the leg above moves two at once, so it cannot tell a dropped
+		// column from a kept one). The row is perturbed in place and restored byte-identical.
+		const id = ID.g6Applied;
+		const tipo = tipoOf(id);
+		const applied = async () => (await recordInfo(SECTION, id)).config_state?.applied;
+		expect(await applied()).toBe(true);
+		const original = mustGet(await rowOf(tipo), 'g6Applied row');
+		const restore = () =>
+			sql.unsafe(
+				`UPDATE dd_ontology SET model = $2, model_tipo = $3, is_model = $4, machine_name = $5,
+				 use_machine_name = $6, order_number = $7, is_translatable = $8 WHERE tipo = $1`,
+				[
+					tipo,
+					original.model,
+					original.model_tipo,
+					original.is_model,
+					original.machine_name,
+					original.use_machine_name,
+					original.order_number,
+					original.is_translatable,
+				],
+			);
+		const perturb: Record<string, string> = {
+			model: "model = 'zzo'",
+			model_tipo: "model_tipo = 'dd99999'",
+			is_model: 'is_model = NOT COALESCE(is_model, false)',
+			machine_name: "machine_name = 'zzo'",
+			use_machine_name: 'use_machine_name = NOT COALESCE(use_machine_name, false)',
+			order_number: 'order_number = COALESCE(order_number, 0) + 1000',
+			is_translatable: 'is_translatable = NOT COALESCE(is_translatable, false)',
+		};
+		const CONFIG = ['model', 'model_tipo', 'is_model', 'machine_name', 'use_machine_name'];
+		try {
+			for (const [column, assignment] of Object.entries(perturb)) {
+				await sql.unsafe(`UPDATE dd_ontology SET ${assignment} WHERE tipo = $1`, [tipo]);
+				expect({ column, applied: await applied() }).toEqual({
+					column,
+					applied: !CONFIG.includes(column),
+				});
+				await restore();
+			}
+		} finally {
+			await restore();
+		}
+		expect(await rowOf(tipo)).toEqual(original);
+		expect(await applied()).toBe(true);
+	}, 60_000);
+
 	test('a record OUTSIDE the machine-name scope carries nothing at any door', async () => {
 		const { sectionTipo, sectionId } = OUT_OF_SCOPE;
 		expect(await recordInfo(sectionTipo, sectionId)).toMatchObject({ created: expect.anything() });
@@ -2050,11 +2150,14 @@ describe('G6 (S2): every read door carries the SAME config stamp, by its presenc
 	}, 60_000);
 
 	/**
-	 * Every component a canonical stamp states facts about, pinned LITERALLY (not read
-	 * from machine_name_save.ts STAMP_COMPONENTS): a narrowed production set, or a check
-	 * of only its first element, leaves one of these denied tipos stamped — red.
+	 * Every component a canonical stamp states facts about — EVERY component a config
+	 * entry can name (machine_name_rules.ts defectComponentsOf, itself pinned literally in
+	 * machine_name_save_rules.test.ts), never machine_name_save.ts STAMP_COMPONENTS: a
+	 * narrowed production set, or a check of only its first element, leaves one of these
+	 * denied tipos stamped — red; a component added to a defect table is probed here
+	 * without editing this gate.
 	 */
-	const CANONICAL_STAMP_COMPONENTS = [NAME, FLAG, MODEL, 'ontology30'] as const;
+	const CANONICAL_STAMP_COMPONENTS = defectComponentsOf('canonical');
 
 	/** Runs `body` as a caller holding 0 on `componentTipo` of `sectionTipo` only (every other grant unchanged). */
 	async function denying<T>(
@@ -2105,12 +2208,22 @@ describe('G6 (S2): every read door carries the SAME config stamp, by its presenc
 				configState: undefined,
 			});
 		}
-		// No principal at all (a caller outside any request scope): record_info FAILS CLOSED —
-		// never principalReadsStamp's "undefined = internal, no filter" branch. The threaded
-		// principal on the same direct call is stamped (the omission is not vacuous).
-		const infoDeps = { resolveName: async () => null, canReadAudit: async () => true };
+		// No principal threaded: record_info FAILS CLOSED — never principalReadsStamp's
+		// "undefined = internal, no filter" branch, and never the AMBIENT request scope (a ROOT
+		// scope around the call does not stamp it: the filter is the door's own principal).
+		// The threaded principal on the same direct call is stamped (the omission is not vacuous).
+		const infoDeps = {
+			resolveName: async () => null,
+			canReadAudit: async () => true,
+			principal: undefined,
+		};
 		const unscoped = mustGet(await getRecordInfo(SECTION, id, infoDeps), 'record_info');
 		expect(unscoped.config_state).toBeUndefined();
+		const ambient = await runWithRequestContext(
+			{ principal: ROOT, session: null, requestId: 'staged_config_ambient', clientIp: '' },
+			() => getRecordInfo(SECTION, id, infoDeps),
+		);
+		expect(mustGet(ambient, 'record_info').config_state).toBeUndefined();
 		const threaded = await getRecordInfo(SECTION, id, { ...infoDeps, principal: ROOT });
 		expect(mustGet(threaded, 'record_info').config_state).toEqual({
 			defects,

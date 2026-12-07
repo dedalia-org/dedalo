@@ -135,7 +135,11 @@ describe('audit fold (pure)', () => {
 describe('record info over a real record', () => {
 	test('created set at birth, modified moves on save', async () => {
 		const id = await newRecord(new Date(2026, 0, 2, 3, 4, 5));
-		const before = await getRecordInfo(SECTION, id, { resolveName: names, canReadAudit: allowAll });
+		const before = await getRecordInfo(SECTION, id, {
+			resolveName: names,
+			canReadAudit: allowAll,
+			principal: undefined,
+		});
 		expect(before?.created).toEqual({
 			date: '2026-01-02 03:04:05',
 			user_id: ROOT, // root is a real user record at -1 — never dropped
@@ -152,7 +156,11 @@ describe('record info over a real record', () => {
 			userId: EDITOR,
 		});
 		expect(saved.ok).toBe(true);
-		const after = await getRecordInfo(SECTION, id, { resolveName: names, canReadAudit: allowAll });
+		const after = await getRecordInfo(SECTION, id, {
+			resolveName: names,
+			canReadAudit: allowAll,
+			principal: undefined,
+		});
 		expect(after?.modified?.user_id).toBe(EDITOR);
 		expect(after?.modified?.user_name).toBe(`user ${EDITOR}`);
 		expect(typeof after?.modified?.date).toBe('string');
@@ -160,7 +168,11 @@ describe('record info over a real record', () => {
 
 	test('a missing record → null', async () => {
 		expect(
-			await getRecordInfo(SECTION, 2147483000, { resolveName: names, canReadAudit: allowAll }),
+			await getRecordInfo(SECTION, 2147483000, {
+				resolveName: names,
+				canReadAudit: allowAll,
+				principal: undefined,
+			}),
 		).toBeNull();
 	});
 });
@@ -220,7 +232,11 @@ describe('publication history (dd1758 ledger)', () => {
 		expect(withdrawn.last?.userId).toBe(12); // last PUBLISH, not the unpublish
 		expect(withdrawn.state).toBe('unpublished');
 
-		const info = await getRecordInfo(SECTION, id, { resolveName: names, canReadAudit: allowAll });
+		const info = await getRecordInfo(SECTION, id, {
+			resolveName: names,
+			canReadAudit: allowAll,
+			principal: undefined,
+		});
 		expect(info?.publication.first).toEqual({
 			date: '2020-01-01 00:00:00',
 			user_id: 11,

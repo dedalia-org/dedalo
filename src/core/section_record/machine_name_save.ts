@@ -70,6 +70,7 @@ import {
 	type CanonicalNameState,
 	canonicalTransitionVerdict,
 	convertRestoredMachineName,
+	defectComponentsOf,
 	flagFromItems,
 	introducedViolation,
 	literalStrings,
@@ -525,13 +526,15 @@ export interface RecordConfigStamp {
 }
 
 /**
- * The components whose VALUES a stamp states facts about, by rule family: every
- * component a defect entry can name (machine_name_rules.ts *_DEFECT_COMPONENTS) plus
- * what the verdict reads beside them (the override's ontology42 locator — `held`).
+ * The components whose VALUES a stamp states facts about, by rule family: DERIVED
+ * from every component a defect entry can name (machine_name_rules.ts
+ * defectComponentsOf — so a table change can never leave a named component
+ * un-ACL-checked) plus what the verdict reads beside them (the override's ontology42
+ * locator — `held`).
  */
 const STAMP_COMPONENTS: Readonly<Record<NodeConfigState['scope'], readonly string[]>> = {
-	canonical: [ONTOLOGY_MACHINE_NAME, ONTOLOGY_USE_MACHINE_NAME, ONTOLOGY_MODEL, ONTOLOGY_IS_MODEL],
-	override: [ONTOLOGY_MACHINE_NAME, ONTOLOGY_USE_MACHINE_NAME, ONTOLOGY_OVERWRITE],
+	canonical: defectComponentsOf('canonical'),
+	override: [...defectComponentsOf('override'), ONTOLOGY_OVERWRITE],
 };
 
 /**

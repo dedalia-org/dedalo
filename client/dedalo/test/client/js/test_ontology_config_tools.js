@@ -14,7 +14,8 @@ import {
 	append_linked_text,
 	parse_record_address,
 	record_address_segments,
-	split_record_lines,
+	append_held_records,
+	held_record_address,
 } from '../../../tools/tool_ontology_parser/js/record_links.js';
 import {
 	held_node_text,
@@ -23,7 +24,7 @@ import {
 	render_machine_name_note,
 	state_has_warning,
 } from '../../../tools/tool_ontology_parser/js/render_tool_ontology_parser.js';
-import { summary_lines } from '../../../tools/tool_ontology/js/render_tool_ontology.js';
+import { render_set_records_result, summary_lines } from '../../../tools/tool_ontology/js/render_tool_ontology.js';
 
 /**
  * TEST_ONTOLOGY_CONFIG_TOOLS
@@ -63,15 +64,37 @@ describe(`ONTOLOGY CONFIG — record links`, function () {
 		assert.deepEqual(linked, ['zzmp0/12', 'zzmp0/13'], 'a path fragment is not an address');
 	});
 
-	it(`splits the held tail one record per line, keeps a '; ' inside a line`, () => {
-		const summary =
-			"OK. Request completed successfully for zzmp0 — 2 node(s) held (x): zzmp0/3: node 'zzmp3' held — (required); its last good row is kept; zzmp0/4: node 'zzmp4' held — (invalid); no row written";
-		const lines = split_record_lines(summary);
-		assert.equal(lines.length, 3);
-		assert.isTrue(lines[0].endsWith('(x):'));
-		assert.isTrue(lines[1].startsWith('zzmp0/3:'));
-		assert.include(lines[1], '; its last good row is kept');
-		assert.isTrue(lines[2].startsWith('zzmp0/4:'));
+	it(`held records: link from the item's own fields, detail as text`, () => {
+		window.__xss_fired = undefined;
+		const node = document.createElement('div');
+		append_held_records(
+			node,
+			[
+				{ section_tipo: 'zzmp0', section_id: 3, node: 'zzmp3', detail: "node 'zzmp3' held — (required); kept" },
+				{ section_tipo: 'zzmp0', section_id: 4, node: 'zzmp4', detail: XSS },
+				{ section_tipo: 'bad tipo', section_id: 5, node: 'x', detail: 'not linked zzmp0/9' },
+			],
+			'Open'
+		);
+		const links = node.querySelectorAll('a.record_link');
+		assert.equal(links.length, 2, 'only valid addresses link; detail prose is never scanned');
+		assert.equal(links[0].textContent, 'zzmp0/3');
+		assert.include(links[1].getAttribute('href'), 'id=4');
+		assert.equal(node.querySelectorAll('br').length, 2);
+		assert.include(node.textContent, "node 'zzmp3' held — (required); kept");
+		assert.include(node.textContent, 'not linked zzmp0/9');
+		assert.isNull(node.querySelector('img'), 'server text is never markup');
+		assert.isUndefined(window.__xss_fired);
+	});
+
+	it(`held_record_address validates the fields`, () => {
+		assert.deepEqual(held_record_address({ section_tipo: 'zzmp0', section_id: 3 }), {
+			section_tipo: 'zzmp0',
+			section_id: 3,
+		});
+		assert.isNull(held_record_address({ section_tipo: 'zzmp0', section_id: 0 }));
+		assert.isNull(held_record_address({ section_tipo: '../x', section_id: 1 }));
+		assert.isNull(held_record_address(null));
 	});
 
 	it(`links addresses, writes the rest as text`, () => {
@@ -296,6 +319,39 @@ describe(`ONTOLOGY CONFIG — tool_ontology_parser inspect`, function () {
 });
 
 describe(`ONTOLOGY CONFIG — tool_ontology set_records`, function () {
+	it(`render_set_records_result: summary, one linked line per held record, notes`, () => {
+		window.__xss_fired = undefined;
+		const container = document.createElement('div');
+		render_set_records_result(
+			container,
+			{
+				summary: 'OK. Request completed successfully for zzmp0 — 2 node(s) held (x)',
+				errors: ['zzmp0/9: refused'],
+				held: [
+					{ section_tipo: 'zzmp0', section_id: 3, node: 'zzmp3', detail: "node 'zzmp3' held" },
+					{ section_tipo: 'zzmp0', section_id: 4, node: 'zzmp4', detail: XSS },
+				],
+			},
+			'Open'
+		);
+		const held = container.querySelector('.held_records');
+		assert.isNotNull(held);
+		const links = held.querySelectorAll('a.record_link');
+		assert.deepEqual([...links].map((link) => link.textContent), ['zzmp0/3', 'zzmp0/4']);
+		assert.equal(container.querySelector('.msg').textContent, 'OK. Request completed successfully for zzmp0 — 2 node(s) held (x)');
+		assert.equal(container.querySelector('.error a.record_link').textContent, 'zzmp0/9');
+		assert.isNull(container.querySelector('img'), 'server text is never markup');
+		assert.isUndefined(window.__xss_fired);
+	});
+
+	it(`render_set_records_result: no held list when held is empty`, () => {
+		const container = document.createElement('div');
+		render_set_records_result(container, { summary: 'OK', errors: [], held: [] }, 'Open');
+		assert.isNull(container.querySelector('.held_records'));
+		assert.isNull(container.querySelector('.error'));
+		assert.equal(container.querySelector('.msg').textContent, 'OK');
+	});
+
 	it(`summary_lines`, () => {
 		assert.deepEqual(summary_lines('a'), ['a']);
 		assert.deepEqual(summary_lines(['a', 'b']), ['a', 'b']);

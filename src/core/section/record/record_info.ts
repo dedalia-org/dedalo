@@ -30,7 +30,6 @@ import { nodeConfigApplied } from '../../ontology/ontology_state.ts';
 import { getMatrixTableFromTipo } from '../../ontology/resolver.ts';
 import { recordConfigStamp } from '../../section_record/machine_name_save.ts';
 import type { Principal } from '../../security/permissions.ts';
-import { currentPrincipal } from '../../security/request_context.ts';
 import { userRecordId } from '../../security/user_identity.ts';
 import { ddDateToDbTimestamp } from './record_metadata.ts';
 
@@ -88,21 +87,19 @@ export async function recordConfigState(
 }
 
 /**
- * RecordInfo's `config_state` as a spreadable key (`{}` = omitted), for `principal` —
- * absent → the request scope's principal (request_context.ts currentPrincipal, the
- * backstop: dd_utils_api get_record_info threads none today). FAIL CLOSED: with
- * neither (a caller outside any request scope) the key is omitted — this is a user
- * door, so a lost scope never reaches principalReadsStamp's "undefined principal =
- * internal caller, no filter" branch and serves an unfiltered stamp.
+ * RecordInfo's `config_state` as a spreadable key (`{}` = omitted), for the EXPLICIT
+ * `principal` the door authorized (never the ambient request scope: the grant that
+ * filters the stamp is the one that admitted the read). FAIL CLOSED: `undefined` omits
+ * the key — this is a user door, so it never reaches principalReadsStamp's "undefined
+ * principal = internal caller, no filter" branch and serves an unfiltered stamp.
  */
 async function recordConfigStateKey(
 	sectionTipo: string,
 	sectionId: number,
 	principal: Principal | undefined,
 ): Promise<{ config_state?: RecordConfigState }> {
-	const caller = principal ?? currentPrincipal();
-	if (caller === undefined) return {};
-	const configState = await recordConfigState(sectionTipo, sectionId, caller);
+	if (principal === undefined) return {};
+	const configState = await recordConfigState(sectionTipo, sectionId, principal);
 	return configState === null ? {} : { config_state: configState };
 }
 
@@ -186,11 +183,11 @@ export interface RecordInfoDeps {
 	/** The caller's read grant on one audit component of this section. */
 	canReadAudit: (componentTipo: string) => Promise<boolean>;
 	/**
-	 * The caller, for the component grants of `config_state`. Absent → the request
-	 * scope's principal (request_context.ts currentPrincipal, the backstop); neither
-	 * → `config_state` omitted (fail closed, recordConfigStateKey).
+	 * The caller the door authorized, for the component grants of `config_state`.
+	 * REQUIRED and explicit (no ambient currentPrincipal fallback); `undefined` →
+	 * `config_state` omitted (fail closed, recordConfigStateKey).
 	 */
-	principal?: Principal;
+	principal: Principal | undefined;
 }
 
 /**
