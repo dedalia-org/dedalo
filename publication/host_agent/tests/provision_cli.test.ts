@@ -8,12 +8,12 @@ import { join } from 'node:path';
 import { removeScratchDir, scratchDir } from '../../../test/helpers/scratch_dir';
 import type { ProvisionDeps } from '../src/provision/cli';
 import {
-  EXIT,
-  INIT_HANDOVER_NAME,
-  INIT_VERB,
   declarationTrustProblems,
+  EXIT,
   guarded,
   hostDeps,
+  INIT_HANDOVER_NAME,
+  INIT_VERB,
   parseArgs,
   run,
   secretShapedAssignment,
@@ -21,12 +21,12 @@ import {
   takeInitHandover,
   usageLines,
 } from '../src/provision/cli';
-import type { LockHandle, LockHolder, LockMode } from '../src/provision/lock';
-import { LockBusy, LockRefused } from '../src/provision/lock';
+import { STAGE_DIR_NAME } from '../src/provision/init/constants';
 import type { HostDeclaration } from '../src/provision/layout';
 import { derive } from '../src/provision/layout';
+import type { LockHandle, LockHolder, LockMode } from '../src/provision/lock';
+import { LockBusy, LockRefused } from '../src/provision/lock';
 import type { PathFacts } from '../src/provision/plan';
-import { STAGE_DIR_NAME } from '../src/provision/init/constants';
 import { ENGINE_KEYS, TOKEN_PLACEHOLDER } from '../src/provision/render/engine_fragment';
 import { TLS_VALIDITY } from '../src/provision/tls';
 import { instanceFingerprint } from '../src/security/pairing';

@@ -44,6 +44,7 @@
  * and held equal to it; its removal `semodule -X 400 -r`, then its source through the remove door.
  */
 import { randomBytes } from 'node:crypto';
+import type { Stats } from 'node:fs';
 import {
   closeSync,
   constants as FS,
@@ -62,24 +63,24 @@ import {
   statSync,
   writeSync,
 } from 'node:fs';
-import type { Stats } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { ExecResult, FapolicydExec, ProvisionExec } from '../exec';
 import { fapolicydExec, provisionExec } from '../exec';
 import { probeAppendOnly } from '../instance/roots';
+import { HOST_MAP_FILE, HOST_MAP_RESULT_FILE } from '../rules/host_map';
+import { RELOAD_ACTIVE_POLL } from '../rules/txn';
+import type { AccountGroups } from './access';
 import { instanceRuntimeDirs } from './fapolicyd_instance';
 import { flockIo } from './flock';
-import { MAP_RENDERER_BUN, MAP_RENDERER_BUNFIG, MAP_RENDERER_FILES, MAP_RENDERER_VERSION_FILE, rendererDigest } from './host_map_renderer';
-import { parseGetenforce, parseGetsebool, parseRestoreconDryRun, parseSelinuxConfig, parseSemanageFcontextLocal, parseSemanagePorts, parseSemoduleList, singlePorts, tcpPortTypes } from './init/parse/selinux';
+import { IDENTITIES_FILE, MAP_RENDERER_BUN, MAP_RENDERER_BUNFIG, MAP_RENDERER_FILES, MAP_RENDERER_VERSION_FILE, rendererDigest } from './host_map_renderer';
 import { isNetworkFs, mountOf, parseMountinfo } from './init/parse/mounts';
+import { parseGetenforce, parseGetsebool, parseRestoreconDryRun, parseSelinuxConfig, parseSemanageFcontextLocal, parseSemanagePorts, parseSemoduleList, singlePorts, tcpPortTypes } from './init/parse/selinux';
 import { parseSystemdVersion } from './init/parse/systemd';
 import type { AgentLayout } from './layout';
 import { APACHE_DUMP_CANDIDATES, FAPOLICYD_GROUP, MODES, PUBHOST_GROUP } from './layout';
 import type { LockHandle, LockIo } from './lock';
 import { acquireHostLockSync } from './lock';
-import type { AccountGroups } from './access';
 import type {
-  PinExpectation,
   Action,
   AgentTree,
   ContributionFacts,
@@ -89,6 +90,7 @@ import type {
   HostLockRef,
   HostState,
   PathFacts,
+  PinExpectation,
   RemoveAction,
   RemoveTreeAction,
   RestoreEntry,
@@ -99,10 +101,6 @@ import type {
 } from './plan';
 import {
   AGENT_TREE_WALK_CAP,
-  POLKIT_DAEMON_USER,
-  PlanRefused,
-  VALIDATED_BACKUP_SUFFIX,
-  VALIDATED_CREATED_SUFFIX,
   agentDevDependencyPaths,
   agentScratchPath,
   ancestorsBelow,
@@ -111,24 +109,25 @@ import {
   fapolicydLoadedPath,
   hostDirTemp,
   hostLockFiles,
+  PlanRefused,
+  POLKIT_DAEMON_USER,
   RENDERERS,
   renderAll,
   ruleFacts,
   selinuxPaths,
   trustProblem,
+  VALIDATED_BACKUP_SUFFIX,
+  VALIDATED_CREATED_SUFFIX,
 } from './plan';
 import { auditRotateUnitName } from './render/audit_rotate';
 import type { Renderer } from './render/types';
 import { PENDING_FACTS } from './render/types';
-import { IDENTITIES_FILE } from './host_map_renderer';
-import { HOST_MAP_FILE, HOST_MAP_RESULT_FILE } from '../rules/host_map';
-import { RELOAD_ACTIVE_POLL } from '../rules/txn';
-import { SELINUX_BOOLEANS, isHomeLayout, restoreconTargets } from './selinux';
+import { webIncludePath } from './render/web_include';
+import { parseRecord, recordPath, recordWatch } from './retire';
+import { isHomeLayout, restoreconTargets, SELINUX_BOOLEANS } from './selinux';
 import type { SelinuxModuleObserved } from './selinux_module';
 import { NO_MODULE, SELINUX_MODULE_NAME, SELINUX_MODULE_PRIORITY, selinuxModulePath } from './selinux_module';
 import { webReferencePresent } from './web_reference';
-import { webIncludePath } from './render/web_include';
-import { parseRecord, recordPath, recordWatch } from './retire';
 
 /** Suffix of the temp file a write goes through. `removeTemp` refuses anything else. */
 export const TEMP_SUFFIX = '.dedalo-provision.tmp';

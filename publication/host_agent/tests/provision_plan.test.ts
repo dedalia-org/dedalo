@@ -3,10 +3,13 @@
  * non-root principal could replace, configtest before any web reload.
  */
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { apply } from '../src/provision/apply';
 import { stamp } from '../src/provision/hash';
+import { MAP_GRAMMAR, MAP_RENDERER_FILES } from '../src/provision/host_map_renderer';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
-import { PUBHOST_GROUP, derive, markerContent } from '../src/provision/layout';
+import { derive, markerContent, PUBHOST_GROUP } from '../src/provision/layout';
 import type {
   Action,
   HostState,
@@ -19,16 +22,8 @@ import type {
   SelinuxRestoreconAction,
   WriteAction,
 } from '../src/provision/plan';
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { MAP_GRAMMAR, MAP_RENDERER_FILES } from '../src/provision/host_map_renderer';
-import { restoreconTargets, selinuxRules } from '../src/provision/selinux';
 import {
   AGENT_DEV_DEPENDENCIES,
-  POLKIT_DAEMON_USER,
-  PlanRefused,
-  RENDERERS,
-  TEST_SCRATCH_DIR,
   agentDevDependencyPaths,
   agentScratchPath,
   ancestorsBelow,
@@ -37,15 +32,20 @@ import {
   describe as describeAction,
   hostDirTemp,
   judgeAncestors,
+  PlanRefused,
+  POLKIT_DAEMON_USER,
   plan,
   planReport,
-  selinuxPaths,
+  RENDERERS,
   renderAll,
+  selinuxPaths,
+  TEST_SCRATCH_DIR,
   trustProblem,
 } from '../src/provision/plan';
 import { auditRotateTimerPath, auditRotateUnitPath } from '../src/provision/render/audit_rotate';
 import type { Renderer } from '../src/provision/render/types';
 import { artifact, PENDING_FACTS } from '../src/provision/render/types';
+import { restoreconTargets, selinuxRules } from '../src/provision/selinux';
 import { unixDeclaration } from './fixtures/provision_declaration';
 import { FakeHost, FakeInitHost } from './support/provision_fake_host';
 

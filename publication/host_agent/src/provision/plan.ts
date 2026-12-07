@@ -62,107 +62,107 @@
  * ZERO-DEPENDENCY.
  */
 import { dirname, join } from 'node:path';
+import { parseHostMapResult } from '../rules/host_map';
 import type { AccountGroups, Credentials } from './access';
-import { EXECUTE, READ, accountCredentials, chmodFix, missingAccess, unitCredentials } from './access';
+import { accountCredentials, chmodFix, EXECUTE, missingAccess, READ, unitCredentials } from './access';
 import type { RestoreconTarget } from './exec_contract';
-import { HOST_STAMP_INSTANCE, bodyHash, hasDrifted, parseStamp } from './hash';
+import { instanceFapolicydRules } from './fapolicyd_instance';
+import type { RuntimeLstat } from './fapolicyd_rules';
+import { isOurFapolicydRules, renderFapolicydRules } from './fapolicyd_rules';
+import { bodyHash, HOST_STAMP_INSTANCE, hasDrifted, parseStamp } from './hash';
+import {
+  IDENTITIES_FILE,
+  MAP_GRAMMAR,
+  MAP_RENDERER_FILES,
+  parseRendererVersion,
+  rendererInstallDecision,
+  renderIdentities,
+  renderRendererVersion,
+} from './host_map_renderer';
 import type { AgentLayout, FapolicydLayout, HostLockName, ModeKey, WebServer } from './layout';
 import {
   DEFAULT_PATHS,
   ENGINE_ACCOUNT_PLACEHOLDER,
   ENGINE_GROUP_SUFFIX,
   FAPOLICYD_LOADED_NAME,
+  groupName,
   HOST_LOCK_FILES,
   HOST_MAP_UNIT,
   MODES,
-  PUBHOST_GROUP,
-  SERVICE_TOKEN_BYTES,
-  SYSTEMD_FLOOR,
-  WEB_CONFIGTEST_CANDIDATES,
-  groupName,
   markerContent,
   ownerName,
-  webLogBase,
+  PUBHOST_GROUP,
+  SERVICE_TOKEN_BYTES,
   SYSTEM_LAYOUT,
+  SYSTEMD_FLOOR,
+  WEB_CONFIGTEST_CANDIDATES,
+  webLogBase,
 } from './layout';
-import { instanceFapolicydRules } from './fapolicyd_instance';
-import type { RuntimeLstat } from './fapolicyd_rules';
-import { isOurFapolicydRules, renderFapolicydRules } from './fapolicyd_rules';
+import { auditRotateTimerRenderer, auditRotateUnitRenderer } from './render/audit_rotate';
 import { engineFragmentRenderer } from './render/engine_fragment';
 import { envRenderer } from './render/env';
 import { fpmPoolRenderer } from './render/fpm_pool';
-import { logrotateRenderer, v1LogrotateRenderer } from './render/logrotate';
 import { hostMapUnitRenderer } from './render/host_map_unit';
+import { logrotateRenderer, v1LogrotateRenderer } from './render/logrotate';
 import { nginxMapIncludeRenderer } from './render/nginx_map_include';
 import { polkitRenderer } from './render/polkit';
 import { sudoersRenderer } from './render/sudoers';
-import { auditRotateTimerRenderer, auditRotateUnitRenderer } from './render/audit_rotate';
-import { agentUnitGroups, agentUnitRenderer } from './render/unit_agent';
-import { v2ScratchUnitRenderer, v2UnitGroups, v2UnitRenderer } from './render/unit_v2';
-import { webIncludeRenderer } from './render/web_include';
 import type {
   Artifact,
   ArtifactEffect,
   ArtifactKind,
   ArtifactService,
   ArtifactValidator,
-  RenderFacts,
   Renderer,
+  RenderFacts,
   UnitGroups,
   WriteValidator,
 } from './render/types';
 import { ARTIFACT_KINDS, PENDING_FACTS } from './render/types';
-import { parseHostMapResult } from '../rules/host_map';
-import {
-  IDENTITIES_FILE,
-  MAP_GRAMMAR,
-  MAP_RENDERER_FILES,
-  parseRendererVersion,
-  renderIdentities,
-  renderRendererVersion,
-  rendererInstallDecision,
-} from './host_map_renderer';
+import { agentUnitGroups, agentUnitRenderer } from './render/unit_agent';
+import { v2ScratchUnitRenderer, v2UnitGroups, v2UnitRenderer } from './render/unit_v2';
+import { webIncludeRenderer } from './render/web_include';
 import type { RecordedArtifact, RecordedTree } from './retire';
 import {
-  RETIRABLE_KINDS,
-  RETIRED_SUFFIX,
-  TRUST_KIND,
-  TRUST_UNIT_KIND,
   currentRecord,
   encodeRecord,
   parseRecord,
+  RETIRABLE_KINDS,
+  RETIRED_SUFFIX,
   recordPath,
   retiredFileProblem,
   retiredOf,
   retiredTreeProblem,
+  TRUST_KIND,
+  TRUST_UNIT_KIND,
 } from './retire';
 import type { SelinuxRuleFacts } from './selinux';
 import {
-  SELINUX_IMPORT_NAME,
-  SELINUX_STATE_NAME,
   encodeSelinuxState,
   fcontextEntry,
   importLines,
   isHomeLayout,
-  siteLogsProvisioned,
   labelScope,
+  moduleNeeded,
   parseSelinuxState,
   portEntry,
   restoreconTargets,
-  moduleNeeded,
+  SELINUX_IMPORT_NAME,
+  SELINUX_STATE_NAME,
   selinuxPort,
   selinuxRules,
+  siteLogsProvisioned,
 } from './selinux';
 import type { SelinuxModuleObserved } from './selinux_module';
 import {
   FOREIGN_MODULE_HINT,
-  SELINUX_MODULE_FILE_MODE,
-  SELINUX_MODULE_NAME,
-  V2_TREE_TYPE,
   installedModule,
   moduleSourceProblem,
   renderSelinuxModule,
+  SELINUX_MODULE_FILE_MODE,
+  SELINUX_MODULE_NAME,
   selinuxModulePath,
+  V2_TREE_TYPE,
 } from './selinux_module';
 
 /* ── the renderer registry ────────────────────────────────────────────────────────── */

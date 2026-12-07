@@ -16,15 +16,15 @@ import {
   AUDIT_RETENTION_MONTHS_MAX,
   AUDIT_RETENTION_MONTHS_MIN,
   DOMAIN_PATTERN,
+  derive,
   FPM_VERSION_PATTERN,
   INSTANCE_PATTERN,
-  listenHostProblem,
   LayoutError,
+  listenHostProblem,
   RELEASES_RETAINED_MAX,
   RELEASES_RETAINED_MIN,
   UNIT_NAME_PATTERN,
   UNIX_NAME_PATTERN,
-  derive,
 } from './layout';
 
 /**
@@ -32,7 +32,7 @@ import {
  * pure init modules use them without zod); re-exported here, where the spec names them.
  * tests/provision_schema.test.ts holds DECLARATION_KEY_ORDER equal to the shapes below.
  */
-export { DECLARATION_KEY_ORDER, canonicalDeclaration, inferLayout } from './layout';
+export { canonicalDeclaration, DECLARATION_KEY_ORDER, inferLayout } from './layout';
 
 const absolutePath = z.string().regex(ABSOLUTE_PATH_PATTERN, 'must be an absolute path of [A-Za-z0-9._/-]');
 const unixName = z.string().regex(UNIX_NAME_PATTERN, `must match ${UNIX_NAME_PATTERN.source}`);

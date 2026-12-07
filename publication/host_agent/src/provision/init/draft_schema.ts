@@ -30,10 +30,9 @@
 import { z } from 'zod';
 import type { LayoutKind } from '../layout';
 import { ABSOLUTE_PATH_PATTERN, UNIX_NAME_PATTERN } from '../layout';
-import { VALUE_GRAMMARS } from './api_config';
-import type { DraftApis } from './draft';
 import { DeclarationError, declarationSchema } from '../schema';
-import type { DraftDeclaration } from './draft';
+import { VALUE_GRAMMARS } from './api_config';
+import type { DraftApis, DraftDeclaration } from './draft';
 
 export { DeclarationError as DraftError };
 
