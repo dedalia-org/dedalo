@@ -177,6 +177,14 @@ language, real section, scope note and dependencies. Activation is not optional 
 active registry record are unreachable, so an import whose activation fails is
 reported as a failure for that TLD, not as a partial success.
 
+Activation links the hierarchy's **root term**: the one imported term that has no
+parent. Some shipped thesauri (Spain, Cuba, France) hold several terms without a
+parent, so which one is the root is ambiguous. For those, the import links the term
+with id **1** — shipped thesauri keep their root term there — and finishes with a
+**warning** naming the hierarchy: open it in the Thesaurus and check its root. If
+record 1 does not exist or has a parent itself, the import fails instead and asks
+you to choose the root in the hierarchy's *General term* field.
+
 A thesaurus's own **dependencies** are suggested with it: if its entry declares
 other thesauri, ticking it ticks them too, and a mandatory one is marked
 **strongly recommended**. You can untick any of them. A thesaurus dependency

@@ -45,6 +45,7 @@
 import { updateMatrixKeyData } from '../db/matrix_write.ts';
 import { sql, withTransaction } from '../db/postgres.ts';
 import {
+	type EnsureOptions,
 	ensureHierarchy,
 	HIERARCHY_SECTION,
 	inspectHierarchy,
@@ -82,6 +83,8 @@ export interface ActivateHierarchyResult {
 	errors: string[];
 	/** What ensureHierarchy had to change (empty when the hierarchy was already sound). */
 	applied: string[];
+	/** What the operator should REVIEW (non-fatal) — the import fallback's ambiguous-root link. */
+	warnings: string[];
 }
 
 /** The hierarchy1 record for this tld, or null (PHP hierarchy::get_hierarchy_by_tld). */
@@ -99,7 +102,7 @@ async function findHierarchyByTld(tld: string): Promise<number | null> {
 
 /** A fresh activation outcome (nothing converged yet). */
 function newOutcome(): ActivateHierarchyResult {
-	return { ok: false, created: false, sectionId: null, errors: [], applied: [] };
+	return { ok: false, created: false, sectionId: null, errors: [], applied: [], warnings: [] };
 }
 
 /**
@@ -255,6 +258,7 @@ async function converge(
 	sectionId: number,
 	userId: number,
 	activeInThesaurus: boolean,
+	ambiguousRootFallback?: EnsureOptions['ambiguousRootFallback'],
 ): Promise<ActivateHierarchyResult> {
 	outcome.sectionId = sectionId;
 	// Everything else IS the shared invariant — flags, ontology, target sections and the
@@ -262,8 +266,10 @@ async function converge(
 	const ensured = await ensureHierarchy(sectionId, userId, {
 		activate: true,
 		activeInThesaurus,
+		ambiguousRootFallback,
 	});
 	outcome.applied = ensured.applied;
+	outcome.warnings = ensured.warnings;
 	outcome.errors.push(...ensured.errors);
 	outcome.ok = ensured.ok;
 	if (!ensured.ok && ensured.errors.length === 0) {
@@ -292,7 +298,10 @@ export async function activateHierarchy(
 		sectionId = registered.sectionId;
 		outcome.created = registered.created;
 	}
-	return converge(outcome, sectionId, userId, meta.active_in_thesaurus);
+	// An IMPORTED thesaurus whose root is ambiguous (several records without a parent:
+	// es1, cu1, fr1) links its record 1 and warns — the owner ruling of 2026-12-07
+	// (EnsureOptions.ambiguousRootFallback). Core hierarchies (seed-owned) never do.
+	return converge(outcome, sectionId, userId, meta.active_in_thesaurus, 'section_id_1');
 }
 
 /**

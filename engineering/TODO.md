@@ -139,7 +139,7 @@ to start to work.
 - [ ] TODO-078: tool_update_cache: Check if the tool is working properly. The changes applied to component_image from the tool_update_cache and from inside the tool_image_media_versions should be consistent.
 - [ ] TODO-079: Time machine for media. Implement user able to use time machine media data (images, audiovisual, 3d, etc.) (review 2026-11-16: feature, not a task — needs a first step and a done criterion before it is picked up.)
 
-- [ ] TODO-100: Importing hierarchies like 'es' fails (area_maintenance -> add_hierarchy) because:
+- [x] TODO-100: (2026-12-07: owner ruling — the import links section_id 1 of an ambiguous root and warns; WC-2026-12-07-hierarchy-import-root-section-id-1; gates hierarchy_state_native §6b, install_hierarchy_activate_native, hierarchy_import_warnings_wire.) Importing hierarchies like 'es' fails (area_maintenance -> add_hierarchy) because:
 data_manager request failed [maintenance.action_failed]: ApiError: 1 hierarchy(ies) failed (es: hierarchy45: root ambiguous — es1 holds several records without a parent; choose the root and link it in hierarchy45 (nothing was changed)) [object Object]
 ApiError: 1 hierarchy(ies) failed (es: hierarchy45: root ambiguous — es1 holds several records without a parent; choose the root and link it in hierarchy45 (nothing was changed))
     at normalize_api_error (https://dedalopro.render.es/dedalo/core/common/js/api_error.js:235:10)

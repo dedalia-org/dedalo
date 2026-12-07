@@ -87,6 +87,18 @@ const CONVERGE_TLD = 'zzhc';
 /** An EMPTY entry activated TWICE AT ONCE (RCX-237): one registry row, never two. */
 const RACE_TLD = 'zzhrace';
 /**
+ * An imported thesaurus whose root is AMBIGUOUS (es1/cu1/fr1-shaped): term 1 is the
+ * root, term 2 its child, term 3 a second record without a parent. The import
+ * fallback (owner ruling 2026-12-07) links term 1 and warns.
+ */
+const AMBIGUOUS_TLD = 'zzhamb';
+/**
+ * The same term data, but its MODEL section `<tld>2` already holds two parentless
+ * records and no record 1: hierarchy45 links 1 by the fallback (committed), hierarchy59
+ * stays "root ambiguous" — the tld FAILS, and the review warning must survive it.
+ */
+const AMBIGUOUS_FAIL_TLD = 'zzhambf';
+/**
  * DECLARING thesauri: zzda needs zzdab (mandatory); zzdc needs a thesaurus with
  * no entry; zzdo needs an ONTOLOGY this installation does not have (mandatory).
  */
@@ -109,6 +121,8 @@ const SCRATCH_TLDS = [
 	PRE_SOURCE_TLD,
 	CONVERGE_TLD,
 	RACE_TLD,
+	AMBIGUOUS_TLD,
+	AMBIGUOUS_FAIL_TLD,
 ];
 /** A hierarchy13 id no installation has (the reader admits it: the manifest lists it). */
 const MISSING_TYPOLOGY = 999;
@@ -223,18 +237,24 @@ async function sweepTld(tld: string): Promise<void> {
  * term 1 is the root, term 2 its child (hierarchy36). Activation links the ONLY
  * term without a parent (the root link rule, WC-2026-11-22-hierarchy-root-link-rule).
  */
-async function twoTermsCopyText(sectionTipo: string): Promise<string> {
+async function twoTermsCopyText(
+	sectionTipo: string,
+	terms: [number, number | null][] = [
+		[1, null],
+		[2, 1],
+	],
+): Promise<string> {
 	const conn = connFromConfig();
-	for (const id of [1, 2]) {
+	for (const [id, parent] of terms) {
 		const relation =
-			id === 1
+			parent === null
 				? {}
 				: {
 						hierarchy36: [
 							{
 								id: 1,
 								type: 'dd47',
-								section_id: 1,
+								section_id: parent,
 								section_tipo: sectionTipo,
 								from_component_tipo: 'hierarchy36',
 							},
@@ -341,6 +361,18 @@ function writeScratchManifest(): string {
 			dataFiles: withData(CONVERGE_TLD),
 		}),
 		scratchHierarchyEntry({
+			tld: AMBIGUOUS_TLD,
+			name: 'ZZ Ambiguous Land',
+			langSectionId,
+			dataFiles: withData(AMBIGUOUS_TLD),
+		}),
+		scratchHierarchyEntry({
+			tld: AMBIGUOUS_FAIL_TLD,
+			name: 'ZZ Ambiguous Failing Land',
+			langSectionId,
+			dataFiles: withData(AMBIGUOUS_FAIL_TLD),
+		}),
+		scratchHierarchyEntry({
 			tld: DECLARER_TLD,
 			name: 'ZZ Declarer',
 			langSectionId,
@@ -396,6 +428,16 @@ beforeAll(async () => {
 	await sweep();
 	for (const tld of [PRE_LANG_TLD, PRE_TYPOLOGY_TLD, PRE_SOURCE_TLD, CONVERGE_TLD, EMPTY_TLD]) {
 		copyTexts.set(`${tld}1`, await twoTermsCopyText(`${tld}1`));
+	}
+	for (const tld of [AMBIGUOUS_TLD, AMBIGUOUS_FAIL_TLD]) {
+		copyTexts.set(
+			`${tld}1`,
+			await twoTermsCopyText(`${tld}1`, [
+				[1, null],
+				[2, 1],
+				[3, null],
+			]),
+		);
 	}
 	manifestDir = writeScratchManifest();
 	laterReleaseDir = writeLaterReleaseManifest();
@@ -597,12 +639,62 @@ describe('install: concurrent activations of ONE tld (RCX-237)', () => {
 });
 
 describe('install: installHierarchies over a manifest entry', () => {
+	test('an AMBIGUOUS root (several terms without a parent) links term 1 and WARNS — the import succeeds (owner ruling 2026-12-07)', async () => {
+		const result = await installHierarchies([AMBIGUOUS_TLD], undefined, USER_ID, {
+			importDir: manifestDir,
+		});
+		expect(result.errors).toEqual([]);
+		expect(result.ok).toBe(true);
+		// the review warning reaches the batch (widget `warnings` key, installer ⚠ line) …
+		expect(result.warnings).toHaveLength(1);
+		const warning = result.warnings[0] as string;
+		expect(warning).toStartWith(`${AMBIGUOUS_TLD}: hierarchy45: `);
+		expect(warning).toContain('ambiguous');
+		expect(warning).toContain(`${AMBIGUOUS_TLD}1/1 was linked as the root`);
+		expect(warning).toContain('Review the hierarchy');
+		// … and the tld's own response, without the tld prefix
+		expect(result.responses[0]?.ok).toBe(true);
+		expect(result.responses[0]?.warnings).toEqual([warning.slice(`${AMBIGUOUS_TLD}: `.length)]);
+		// the link IS term 1, and nothing was minted beside the three imported terms
+		const [id] = await registryIdsOf(AMBIGUOUS_TLD);
+		const row = await registryRowById(id ?? null);
+		expect(row?.relation.hierarchy45).toEqual([
+			expect.objectContaining({ section_tipo: `${AMBIGUOUS_TLD}1`, section_id: 1 }),
+		]);
+		expect(await sectionRowCount(`${AMBIGUOUS_TLD}1`)).toBe(3);
+	});
+
+	test('a tld that FAILS after a fallback link keeps the review warning (the link is committed)', async () => {
+		// <tld>2 pre-holds two parentless models and no record 1 → hierarchy59 ambiguous.
+		for (const id of [5, 6]) {
+			await sql.unsafe(
+				"INSERT INTO matrix_hierarchy (section_id, section_tipo, data, relation) VALUES ($1, $2, '{}'::jsonb, '{}'::jsonb)",
+				[id, `${AMBIGUOUS_FAIL_TLD}2`],
+			);
+		}
+		const result = await installHierarchies([AMBIGUOUS_FAIL_TLD], undefined, USER_ID, {
+			importDir: manifestDir,
+		});
+		expect(result.ok).toBe(false);
+		expect(result.errors.join(' ')).toContain('hierarchy59');
+		expect(result.errors.join(' ')).toContain('root ambiguous');
+		expect(result.warnings).toHaveLength(1);
+		expect(result.warnings[0]).toStartWith(`${AMBIGUOUS_FAIL_TLD}: hierarchy45: `);
+		expect(result.responses[0]?.warnings).toHaveLength(1);
+		const [id] = await registryIdsOf(AMBIGUOUS_FAIL_TLD);
+		const row = await registryRowById(id ?? null);
+		expect(row?.relation.hierarchy45).toEqual([
+			expect.objectContaining({ section_tipo: `${AMBIGUOUS_FAIL_TLD}1`, section_id: 1 }),
+		]);
+	});
+
 	test('an EMPTY thesaurus (no data files) is activated with no import: hierarchy8 from lang.section_id, hierarchy109', async () => {
 		const result = await installHierarchies([EMPTY_TLD], undefined, USER_ID, {
 			importDir: manifestDir,
 		});
 		expect(result.errors).toEqual([]);
 		expect(result.ok).toBe(true);
+		expect(result.warnings).toEqual([]); // an unambiguous activation has nothing to review
 		expect(result.responses).toEqual([
 			{
 				tld: EMPTY_TLD,

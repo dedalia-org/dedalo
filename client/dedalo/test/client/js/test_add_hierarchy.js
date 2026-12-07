@@ -238,6 +238,30 @@ describe('ADD_HIERARCHY WIDGET', function() {
 	})
 
 
+	it('an ok import WITH review warnings shows the warning status, one line each, and still succeeds', async function() {
+
+		const host = await mount_widget()
+		hosts.push(host)
+		const warning = 'fr: hierarchy45: fr1 holds several records without a parent — the root is ambiguous; fr1/1 was linked as the root (imported thesauri keep their root term at section_id 1). Review the hierarchy.'
+		fake_request({ok : true, data : true, msg : 'imported', errors : [], warnings : [warning]})
+
+		tick(host, 'fr')
+		mouseup(host.querySelector('.import_hierarchies_button'))
+		await tick_once()
+
+		const status = host.querySelector('.msg')
+		assert.isTrue(status.classList.contains('warning'), 'warning status')
+		assert.isFalse(status.classList.contains('ok'))
+		assert.isFalse(status.classList.contains('error'))
+		const lines = [...status.querySelectorAll('.hierarchy_import_warning')].map(node => node.textContent)
+		assert.deepEqual(lines, [warning], 'one line per warning')
+		assert.include(status.textContent, 'imported')
+		// a success all the same: the button leaves, the reload is offered
+		assert.strictEqual(host.querySelector('.import_hierarchies_button'), null)
+		assert.ok(host.querySelector('.body_response .button_refresh'), 'the widget offers a reload')
+	})
+
+
 	it('a failed import shows the first per-item error and keeps the button', async function() {
 
 		const host = await mount_widget()

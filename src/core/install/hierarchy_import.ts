@@ -146,6 +146,11 @@ export interface HierarchyImportResponse {
 	msg: string;
 	/** True when the tld was already installed and left untouched (skip mode). */
 	skipped?: boolean;
+	/**
+	 * What the activation did that the operator should REVIEW (non-fatal; absent when
+	 * none) — the ambiguous-root import fallback (EnsureOptions.ambiguousRootFallback).
+	 */
+	warnings?: string[];
 }
 
 /**
@@ -158,6 +163,8 @@ export interface InstallHierarchiesResult {
 	ok: boolean;
 	msg: string;
 	errors: string[];
+	/** Every tld's review warnings, `<tld>: <sentence>` (non-fatal; the batch stays ok). */
+	warnings: string[];
 	responses: HierarchyImportResponse[];
 }
 
@@ -1088,16 +1095,22 @@ async function activateEntry(
 ): Promise<TldOutcome> {
 	const activation = await activateHierarchy(meta, userId);
 	if (!activation.ok) {
-		return failedTld(
+		const failed = failedTld(
 			meta.tld,
 			`${done}, activation failed: ${activation.errors.join('; ')}`,
 			activation.errors,
 		);
+		// A failed activation may still have COMMITTED a fallback link (hierarchy45 linked,
+		// hierarchy59 refused): its review warning is not lost with the failure.
+		return activation.warnings.length === 0
+			? failed
+			: { ...failed, response: { ...failed.response, warnings: activation.warnings } };
 	}
 	const response: HierarchyImportResponse = {
 		tld: meta.tld,
 		ok: true,
 		msg: `${done} and activated`,
+		...(activation.warnings.length > 0 ? { warnings: activation.warnings } : {}),
 	};
 	return { response: skipped ? { ...response, skipped } : response, findings: [] };
 }
@@ -1200,6 +1213,11 @@ async function optionalHierarchyOutcome(
 	return importedHierarchyOutcome(meta, connection, options, engineOwnsTarget, userId);
 }
 
+/** A tld's sentences as batch lines, `<tld>: <sentence>` (absent → none). */
+function tldPrefixed(tld: string, sentences: readonly string[] | undefined): string[] {
+	return (sentences ?? []).map((sentence) => `${tld}: ${sentence}`);
+}
+
 /** The batch sentence the caller shows. */
 function batchMessage(
 	tldCount: number,
@@ -1253,13 +1271,15 @@ export async function installHierarchies(
 	const selection = closedSelection(tlds, run);
 	const responses: HierarchyImportResponse[] = [];
 	const errors: string[] = [...selection.refusals];
+	const warnings: string[] = [];
 	for (const tld of selection.batch) {
 		const outcome =
 			run.signal?.aborted === true
 				? failedTld(tld, 'not run — the operation was aborted; nothing changed')
 				: await tldOutcome(tld, run);
 		responses.push(outcome.response);
-		errors.push(...outcome.findings.map((error) => `${tld}: ${error}`));
+		errors.push(...tldPrefixed(tld, outcome.findings));
+		warnings.push(...tldPrefixed(tld, outcome.response.warnings));
 	}
 	const msg =
 		selection.refusals.length > 0
@@ -1268,7 +1288,7 @@ export async function installHierarchies(
 					batchMessage(selection.batch.length, responses, errors.length, run.replace),
 					selection.notes,
 				);
-	return { ok: errors.length === 0, msg, errors, responses };
+	return { ok: errors.length === 0, msg, errors, warnings, responses };
 }
 
 /** What every tld of one batch shares. */

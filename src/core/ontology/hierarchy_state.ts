@@ -164,6 +164,16 @@ export interface EnsureOptions {
 	activate?: boolean;
 	/** hierarchy125. Default: keep the stored value, else true. */
 	activeInThesaurus?: boolean;
+	/**
+	 * THE IMPORT FALLBACK (owner ruling 2026-12-07, TODO-100;
+	 * WC-2026-12-07-hierarchy-import-root-section-id-1). When a root key has no valid
+	 * locator and its section holds SEVERAL records without a parent, link record 1 of
+	 * that section — but only when it exists and has no parent itself — and report a
+	 * warning instead of refusing. Imported thesauri (toponymies) carry the country at
+	 * section_id 1, and the model root at `<tld>2/1`. Only the hierarchy import passes
+	 * it; repair and drift-apply keep the plain root link rule (the operator chooses).
+	 */
+	ambiguousRootFallback?: 'section_id_1';
 }
 
 export interface EnsureResult {
@@ -175,6 +185,11 @@ export interface EnsureResult {
 	state: HierarchyState;
 	/** What ensure actually had to change (empty on a no-op re-run). */
 	applied: string[];
+	/**
+	 * What ensure did that the operator should REVIEW — non-fatal (the import
+	 * fallback's ambiguous-root link). Empty when there is nothing to review.
+	 */
+	warnings: string[];
 }
 
 /* ------------------------------------------------------------------ reads */
@@ -289,7 +304,10 @@ async function parentlessRecordIds(sectionTipo: string, limit: number): Promise<
  *              a cycle, or a root that is itself a child) → NOTHING is written;
  *              the state check reports "root ambiguous" and the operator chooses.
  * The old rule linked the LOWEST section_id — an imported child as easily as
- * the root (Dédalo ids carry no tree meaning). Never a guess.
+ * the root (Dédalo ids carry no tree meaning). Never a guess — with ONE
+ * owner-ruled exception, the IMPORT's (EnsureOptions.ambiguousRootFallback,
+ * WC-2026-12-07-hierarchy-import-root-section-id-1): 'several' links record 1
+ * when it is one of the parentless records, and warns.
  */
 type RootPick =
 	| { kind: 'empty' }
@@ -344,6 +362,30 @@ async function pickRootRecord(sectionTipo: string): Promise<RootPick> {
 	if (ids.length === 1) return { kind: 'one', sectionId: ids[0] as number };
 	return { kind: 'ambiguous', parentless: ids.length === 0 ? 'none' : 'several' };
 }
+
+/**
+ * Does record `sectionId` of `sectionTipo` exist and have NO parent? The import
+ * fallback's guard: record 1 is linked only when it could be a root at all (a
+ * record 1 that is some other record's child is never one). Same parent
+ * predicate as {@link parentlessRecordIds}.
+ */
+async function isParentlessRecord(sectionTipo: string, sectionId: number): Promise<boolean> {
+	const table = await getMatrixTableFromTipo(sectionTipo);
+	if (table === null) return false;
+	const parentTipo = await getParentTipo(sectionTipo);
+	const column = getColumnNameByModel('component_relation_parent') ?? 'relation';
+	const rows = (await sql.unsafe(
+		parentTipo === null
+			? `SELECT 1 FROM "${table}" WHERE section_tipo = $1 AND section_id = $2`
+			: `SELECT 1 FROM "${table}" WHERE section_tipo = $1 AND section_id = $2
+			     AND NOT COALESCE("${column}"->$3 @> '[{}]'::jsonb, false)`,
+		parentTipo === null ? [sectionTipo, sectionId] : [sectionTipo, sectionId, parentTipo],
+	)) as unknown[];
+	return rows.length > 0;
+}
+
+/** The record the import fallback links (see EnsureOptions.ambiguousRootFallback). */
+const IMPORT_FALLBACK_ROOT_ID = 1;
 
 /** The operator-facing sentence of an ambiguous pick (the check detail and the ensure error). */
 function rootAmbiguous(
@@ -1377,7 +1419,9 @@ async function mintDeclaredRootTerm(
  *   - none valid → the ROOT LINK RULE (pickRootRecord): an empty section gets
  *     its root CREATED, a section with exactly one parentless record gets that
  *     one LINKED, anything else is "root ambiguous" — nothing written, the error
- *     returned for the operator (T2 OX4-02, owner Q7 (b)).
+ *     returned for the operator (T2 OX4-02, owner Q7 (b)). EXCEPT with
+ *     `options.ambiguousRootFallback` (the import only): several parentless
+ *     records, record 1 among them → record 1 LINKED + a review warning.
  * Then NAME the first root after the hierarchy, if it has no term yet.
  * Never trusts the stored locator, and never hard-codes an id.
  */
@@ -1387,8 +1431,10 @@ async function ensureRootTerm(
 	targetSectionTipo: string,
 	row: RegistryRow | null,
 	actor: { tld: string; userId: number },
-): Promise<{ changed: string[]; error: string | null }> {
+	options: Pick<EnsureOptions, 'ambiguousRootFallback'> = {},
+): Promise<{ changed: string[]; warnings: string[]; error: string | null }> {
 	const changed: string[] = [];
+	const warnings: string[] = [];
 
 	// --- 1. resolve the root record(s) -------------------------------------
 	const stored = locators(row, componentTipo);
@@ -1411,13 +1457,30 @@ async function ensureRootTerm(
 	} else {
 		await lockRootLink(targetSectionTipo);
 		const pick = await pickRootRecord(targetSectionTipo);
-		if (pick.kind === 'ambiguous') {
+		const fallback =
+			pick.kind === 'ambiguous' &&
+			pick.parentless === 'several' &&
+			options.ambiguousRootFallback === 'section_id_1' &&
+			(await isParentlessRecord(targetSectionTipo, IMPORT_FALLBACK_ROOT_ID));
+		if (pick.kind === 'ambiguous' && !fallback) {
 			return {
 				changed,
+				warnings,
 				error: `${componentTipo}: ${rootAmbiguous(componentTipo, targetSectionTipo, pick.parentless)}`,
 			};
 		}
-		if (pick.kind === 'one') {
+		if (fallback) {
+			rootId = IMPORT_FALLBACK_ROOT_ID;
+			await write(sectionId, 'relation', componentTipo, [
+				rootLocatorItem(componentTipo, targetSectionTipo, rootId),
+			]);
+			changed.push(
+				`${componentTipo}: linked ${targetSectionTipo}/${rootId} as the root (import fallback)`,
+			);
+			warnings.push(
+				`${componentTipo}: ${targetSectionTipo} holds several records without a parent — the root is ambiguous; ${targetSectionTipo}/${rootId} was linked as the root (imported thesauri keep their root term at section_id ${rootId}). Review the hierarchy.`,
+			);
+		} else if (pick.kind === 'one') {
 			rootId = pick.sectionId;
 			await write(sectionId, 'relation', componentTipo, [
 				rootLocatorItem(componentTipo, targetSectionTipo, rootId),
@@ -1445,6 +1508,7 @@ async function ensureRootTerm(
 					// The refusal's CODE on the payload (SEC-18: never raw exception text).
 					return {
 						changed,
+						warnings,
 						error: `${componentTipo}: may not create a root in ${targetSectionTipo} — it is not this hierarchy’s own section and the acting user may not create there (${error.code})`,
 					};
 				}
@@ -1452,6 +1516,7 @@ async function ensureRootTerm(
 			if (outcome === null) {
 				return {
 					changed,
+					warnings,
 					error: `${componentTipo}: could not create a root in ${targetSectionTipo}`,
 				};
 			}
@@ -1479,7 +1544,7 @@ async function ensureRootTerm(
 			`${componentTipo}: named the root ${targetSectionTipo}/${rootId} after the hierarchy`,
 		);
 	}
-	return { changed, error: null };
+	return { changed, warnings, error: null };
 }
 
 /**
@@ -1531,14 +1596,16 @@ async function ensureDeclaredRoot(
 	targetSectionTipo: string,
 	row: RegistryRow | null,
 	actor: { tld: string; userId: number; rootOnly: boolean },
-): Promise<{ changed: string[]; error: string | null }> {
+	options: Pick<EnsureOptions, 'ambiguousRootFallback'> = {},
+): Promise<{ changed: string[]; warnings: string[]; error: string | null }> {
 	if (actor.rootOnly && (await getModelByTipo(targetSectionTipo)) !== 'section') {
 		return {
 			changed: [],
+			warnings: [],
 			error: `${componentTipo}: '${targetSectionTipo}' is not a section — a root-only hierarchy provisions none; declare its section (hierarchy53/hierarchy58)`,
 		};
 	}
-	return ensureRootTerm(sectionId, componentTipo, targetSectionTipo, row, actor);
+	return ensureRootTerm(sectionId, componentTipo, targetSectionTipo, row, actor, options);
 }
 
 /**
@@ -1664,12 +1731,14 @@ async function convergeHierarchy(
 ): Promise<EnsureResult> {
 	const applied: string[] = [];
 	const errors: string[] = [];
+	const warnings: string[] = [];
 	const fail = async (msg: string): Promise<EnsureResult> => ({
 		ok: false,
 		msg,
 		errors: [...errors, msg],
 		state: await inspectHierarchy(sectionId),
 		applied,
+		warnings,
 	});
 
 	let row = lockedRow;
@@ -1748,13 +1817,17 @@ async function convergeHierarchy(
 	// its back (that minted a second root in a section the operator never
 	// pointed at, and left the declared one empty).
 	for (const [componentTipo, targetSectionTipo] of declaredRoots(row, tld, ontology.rootOnly)) {
-		const outcome = await ensureDeclaredRoot(sectionId, componentTipo, targetSectionTipo, row, {
-			tld,
-			userId,
-			rootOnly: ontology.rootOnly,
-		});
+		const outcome = await ensureDeclaredRoot(
+			sectionId,
+			componentTipo,
+			targetSectionTipo,
+			row,
+			{ tld, userId, rootOnly: ontology.rootOnly },
+			{ ambiguousRootFallback: options.ambiguousRootFallback },
+		);
 		if (outcome.error !== null) errors.push(outcome.error);
 		applied.push(...outcome.changed);
+		warnings.push(...outcome.warnings);
 	}
 
 	// ANNOUNCE THE REGISTRY WRITE (2026-08-14). Everything above goes to the
@@ -1783,6 +1856,7 @@ async function convergeHierarchy(
 		errors,
 		state,
 		applied,
+		warnings,
 	};
 }
 
@@ -1920,6 +1994,7 @@ async function rolledBackOutcome(error: unknown, sectionId: number): Promise<Ens
 		errors: outcome === null ? [cause] : outcome.errors,
 		state: await inspectHierarchy(sectionId),
 		applied: [],
+		warnings: [],
 	};
 }
 

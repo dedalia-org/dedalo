@@ -507,13 +507,28 @@ export const render_hierarchies_import_block = function(options) {
 		const import_hierarchies_status = create_status_msg(fragment)
 
 	// the shared result contract of import and reset: the action's verdict is the
-	// payload; `msg` and `errors[]` are its extension keys. Success only when the
+	// payload; `msg`, `errors[]` and `warnings[]` are its extension keys. Success only when the
 	// verdict is true AND no per-item error was recorded.
 		const show_result = function(api_response, failure_fallback) {
 			const step_errors	= response_extension(api_response, 'errors')
 			const ar_errors		= Array.isArray(step_errors) ? step_errors : []
 			const ok			= response_data(api_response)===true && ar_errors.length===0
-			if (ok) {
+			// review warnings (non-fatal): e.g. an ambiguous root linked at section_id 1
+			// by the import fallback. The import succeeded; the operator must review it.
+			const step_warnings	= response_extension(api_response, 'warnings')
+			const ar_warnings	= Array.isArray(step_warnings) ? step_warnings : []
+			if (ok && ar_warnings.length>0) {
+				import_hierarchies_status.classList.add('warning')
+				import_hierarchies_status.textContent = server_text(api_response)
+				for (const warning of ar_warnings) {
+					ui.create_dom_element({
+						element_type	: 'div',
+						class_name		: 'hierarchy_import_warning',
+						text_content	: String(warning),
+						parent			: import_hierarchies_status
+					})
+				}
+			}else if (ok) {
 				import_hierarchies_status.classList.add('ok')
 				import_hierarchies_status.textContent = server_text(api_response)
 			}else{

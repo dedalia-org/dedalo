@@ -31,6 +31,7 @@ import { sql } from '../../src/core/db/postgres.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import {
 	ensureHierarchy,
+	HIERARCHY_RECONCILE,
 	inspectHierarchy,
 	rebuildHierarchy,
 } from '../../src/core/ontology/hierarchy_state.ts';
@@ -42,6 +43,7 @@ import {
 	ensureSituation,
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
+import { toolHierarchyGenerateVirtualSection } from '../../tools/tool_hierarchy/server/tool_hierarchy.ts';
 
 const TLD = 'zz';
 const SECTION = 'hierarchy1';
@@ -558,6 +560,191 @@ describe('root link rule — the only parentless record (Q7 (b))', () => {
 
 		expect(outcome.ok).toBe(false);
 		expect(await rootLocators('hierarchy45')).toEqual([dangling]);
+	});
+});
+
+/**
+ * 6b. THE IMPORT FALLBACK (owner ruling 2026-12-07, TODO-100;
+ *     WC-2026-12-07-hierarchy-import-root-section-id-1). Imported thesauri
+ *     (toponymies: es1, cu1, fr1) hold SEVERAL records without a parent, and
+ *     always carry their root term at section_id 1. With
+ *     `ambiguousRootFallback: 'section_id_1'` (passed ONLY by the hierarchy
+ *     import) ensure links `<section>/1` — when it exists and has no parent
+ *     itself — and returns a review WARNING instead of the "root ambiguous"
+ *     error. Without the option (repair, drift-apply) the rule of §6 stands.
+ */
+describe('root link rule — the import fallback (section_id 1)', () => {
+	const FALLBACK = { ambiguousRootFallback: 'section_id_1' } as const;
+
+	async function provisionedWithoutRootLink(): Promise<void> {
+		await seedRegistry(true);
+		await ensureHierarchy(SCRATCH_ID, USER_ID); // provision zz0/zz1/zz2
+		await sql.unsafe('DELETE FROM matrix_hierarchy WHERE section_tipo = $1', [`${TLD}1`]);
+		await setRegistryRelation('hierarchy45', null);
+	}
+
+	test('SEVERAL parentless, record 1 among them → 1 linked, warning, nothing minted', async () => {
+		await provisionedWithoutRootLink();
+		await insertTerms(`${TLD}1`, [
+			[1, null],
+			[5, 1],
+			[7, null],
+			[9, null],
+		]);
+
+		const outcome = await ensureHierarchy(SCRATCH_ID, USER_ID, FALLBACK);
+
+		expect(outcome.ok).toBe(true);
+		expect(outcome.errors).toEqual([]);
+		expect(await rootLocators('hierarchy45')).toEqual([
+			{
+				id: 1,
+				type: 'dd48',
+				section_id: 1,
+				section_tipo: `${TLD}1`,
+				from_component_tipo: 'hierarchy45',
+			},
+		]);
+		expect(await terms(`${TLD}1`)).toEqual([1, 5, 7, 9]); // nothing minted
+		expect(outcome.applied).toContain(
+			`hierarchy45: linked ${TLD}1/1 as the root (import fallback)`,
+		);
+		expect(outcome.warnings).toHaveLength(1);
+		const warning = outcome.warnings[0] as string;
+		expect(warning).toStartWith('hierarchy45: ');
+		expect(warning).toContain('several records without a parent');
+		expect(warning).toContain('ambiguous');
+		expect(warning).toContain(`${TLD}1/1 was linked as the root`);
+		expect(warning).toContain('Review the hierarchy');
+		expect(check(outcome.state, 'root_term')?.ok).toBe(true);
+
+		// Converged: the link is now a valid stored root — a re-run (import again)
+		// keeps it and has nothing more to warn about.
+		const again = await ensureHierarchy(SCRATCH_ID, USER_ID, FALLBACK);
+		expect(again.warnings).toEqual([]);
+		expect(again.applied).toEqual([]);
+	});
+
+	test('WITHOUT the option (repair / drift-apply) the same section stays "root ambiguous"', async () => {
+		await provisionedWithoutRootLink();
+		await insertTerms(`${TLD}1`, [
+			[1, null],
+			[9, null],
+		]);
+
+		const outcome = await ensureHierarchy(SCRATCH_ID, USER_ID);
+
+		expect(outcome.ok).toBe(false);
+		expect(outcome.errors.join(' ')).toContain('root ambiguous');
+		expect(outcome.warnings).toEqual([]);
+		expect(await rootLocators('hierarchy45')).toEqual([]);
+	});
+
+	// WHO MAY NOT: the operator's own doors keep the plain rule (the operator chooses).
+	// Driven through the real callers, so passing the option at either one goes red.
+	async function ambiguousWithRecordOne(): Promise<void> {
+		await provisionedWithoutRootLink();
+		await insertTerms(`${TLD}1`, [
+			[1, null],
+			[9, null],
+		]);
+	}
+
+	test('tool_hierarchy Activate / repair does NOT take the fallback', async () => {
+		await ambiguousWithRecordOne();
+		const refused = await toolHierarchyGenerateVirtualSection({
+			principal: { userId: USER_ID, isGlobalAdmin: true },
+			userId: USER_ID,
+			options: { section_tipo: SECTION, section_id: SCRATCH_ID },
+			background: false,
+		} as never).then(
+			() => null,
+			(error: unknown) => error as Error,
+		);
+		// refused (still incomplete), and — the outcome — no link was written
+		expect((refused as { code?: string } | null)?.code).toBe('tool.action_failed');
+		expect(await rootLocators('hierarchy45')).toEqual([]);
+	});
+
+	test('the hierarchy reconcile apply does NOT take the fallback', async () => {
+		await ambiguousWithRecordOne();
+		const report = await HIERARCHY_RECONCILE.run({ apply: true, scope: [String(SCRATCH_ID)] });
+		const outcome = (
+			report.detail as {
+				ensured: Record<number, { ok: boolean; errors: string[]; warnings: string[] }>;
+			}
+		).ensured[SCRATCH_ID];
+		expect(outcome?.ok).toBe(false);
+		expect(outcome?.errors.join(' ')).toContain('root ambiguous');
+		expect(outcome?.warnings).toEqual([]);
+		expect(await rootLocators('hierarchy45')).toEqual([]);
+	});
+
+	test('record 1 HAS a parent → never a root: "root ambiguous", nothing written', async () => {
+		await provisionedWithoutRootLink();
+		await insertTerms(`${TLD}1`, [
+			[1, 9],
+			[7, null],
+			[9, null],
+		]);
+
+		const outcome = await ensureHierarchy(SCRATCH_ID, USER_ID, FALLBACK);
+
+		expect(outcome.ok).toBe(false);
+		expect(outcome.errors.join(' ')).toContain('root ambiguous');
+		expect(outcome.warnings).toEqual([]);
+		expect(await rootLocators('hierarchy45')).toEqual([]);
+		expect(await terms(`${TLD}1`)).toEqual([1, 7, 9]);
+	});
+
+	test('record 1 ABSENT → "root ambiguous", nothing written, nothing minted', async () => {
+		await provisionedWithoutRootLink();
+		await insertTerms(`${TLD}1`, [
+			[7, null],
+			[9, null],
+		]);
+
+		const outcome = await ensureHierarchy(SCRATCH_ID, USER_ID, FALLBACK);
+
+		expect(outcome.ok).toBe(false);
+		expect(outcome.errors.join(' ')).toContain('root ambiguous');
+		expect(await rootLocators('hierarchy45')).toEqual([]);
+		expect(await terms(`${TLD}1`)).toEqual([7, 9]);
+	});
+
+	test('NO parentless record (a cycle through 1) → "root ambiguous" — the fallback is for SEVERAL only', async () => {
+		await provisionedWithoutRootLink();
+		await insertTerms(`${TLD}1`, [
+			[1, 9],
+			[9, 1],
+		]);
+
+		const outcome = await ensureHierarchy(SCRATCH_ID, USER_ID, FALLBACK);
+
+		expect(outcome.ok).toBe(false);
+		expect(outcome.errors.join(' ')).toContain('root ambiguous');
+		expect(await rootLocators('hierarchy45')).toEqual([]);
+	});
+
+	test('the MODEL root (hierarchy59) follows the same rule → <tld>2/1', async () => {
+		await provisionedWithoutRootLink();
+		await insertTerms(`${TLD}1`, [[1, null]]); // the term root: the ordinary 'one' rule
+		await sql.unsafe('DELETE FROM matrix_hierarchy WHERE section_tipo = $1', [`${TLD}2`]);
+		await setRegistryRelation('hierarchy59', null);
+		await insertTerms(`${TLD}2`, [
+			[1, null],
+			[4, null],
+		]);
+
+		const outcome = await ensureHierarchy(SCRATCH_ID, USER_ID, FALLBACK);
+
+		expect(outcome.ok).toBe(true);
+		expect((await rootLocators('hierarchy59')).map((item) => item.section_id)).toEqual([1]);
+		expect((await rootLocators('hierarchy59'))[0]?.section_tipo).toBe(`${TLD}2`);
+		expect(outcome.warnings).toHaveLength(1);
+		expect(outcome.warnings[0]).toStartWith('hierarchy59: ');
+		expect(outcome.warnings[0]).toContain(`${TLD}2/1 was linked as the root`);
+		expect(await terms(`${TLD}2`)).toEqual([1, 4]);
 	});
 });
 

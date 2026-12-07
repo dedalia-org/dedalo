@@ -659,8 +659,18 @@ const install_hierarchies: InstallStepDefinition = {
 	run: STEP_RUNS.install_hierarchies,
 	// A failed hierarchy FAILS the install (nothing is sealed): a thesaurus the
 	// operator asked for but cannot use is not an install that worked.
+	// A refused step prints no warnings (the executor refuses first), so the import
+	// fallback's review notes — a link already committed — ride the refusal itself.
 	accept: (outcome) =>
-		outcome.ok === true ? null : `hierarchies: ${((outcome.errors ?? []) as string[]).join('; ')}`,
+		outcome.ok === true
+			? null
+			: `hierarchies: ${[
+					...((outcome.errors ?? []) as string[]),
+					...ownWarnings(outcome).map((warning) => `review: ${warning}`),
+				].join('; ')}`,
+	// The import fallback's review notes (an ambiguous root linked at section_id 1):
+	// the install succeeds, the operator is told to review that hierarchy.
+	warnings: ownWarnings,
 	undo: COVERED_BY_SEED,
 };
 

@@ -227,6 +227,12 @@ dropped is named in the outcome. When no locator is valid:
   nothing is written, and the *General term* check reports **root ambiguous** — link the right
   record in the hierarchy's *General term* field yourself. A record's id says nothing about
   its place in the tree, so the engine does not guess.
+- **the import's exception** — when a thesaurus is *imported* (Maintenance › Install
+  hierarchies, or the installer) and its section holds **several** records with no parent,
+  record **1** is linked as the root, provided it exists and has no parent itself (`<tld>1/1`
+  for the general term, `<tld>2/1` for the model). Shipped thesauri keep their root term at
+  record 1. The import succeeds with a **warning** that names the hierarchy and says the root
+  was ambiguous: review it. Repairing a hierarchy never applies this exception.
 
 A created root is **named after the hierarchy** (`hierarchy5`, every language item it holds),
 because an unnamed root renders as an empty row at the top of the tree. The term component is

@@ -69,3 +69,10 @@ the only one who can tell a root from an orphaned import row.
 
 No parity gate covers ensure/inspect (tool_hierarchy's differentials retired into
 `hierarchy_provision_native` / `hierarchy_state_native`). No fixture change, no re-harvest.
+
+## Addendum 2026-12-07 — the IMPORT links section_id 1 (WC-2026-12-07-hierarchy-import-root-section-id-1)
+
+Owner ruling 2026-12-07 narrows the "Known consequence" above for the hierarchy import only: an
+ambiguous root (several parentless records) whose record 1 exists and has no parent is linked
+there, with a review warning, instead of failing the import. Repair and drift-apply keep this
+entry's rule.

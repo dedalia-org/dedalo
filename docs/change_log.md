@@ -2118,6 +2118,12 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Installing a thesaurus whose top term is ambiguous (Spain, Cuba, France) no longer fails.**
+
+    Installing the Spain (`es`), Cuba (`cu`) or France (`fr`) thesaurus from Maintenance › Install hierarchies, or from the installer, failed with "root ambiguous": their data holds more than one term without a parent, so the engine would not guess which one is the top term. Shipped thesauri always keep their top term at record 1, so the import now links record 1 as the top term — when it exists and has no parent itself — and finishes with a warning that names the hierarchy and asks you to review it. Repairing a hierarchy from its record (Activate / repair) still asks you to choose the top term yourself.
+
+    Wire contract: `WC-2026-12-07-hierarchy-import-root-section-id-1`.
+
 - **The dataframe integrity fix no longer removes frames saved before their item, and every removal is recorded in the history.**
 
     The *Dataframe pairing integrity* maintenance check counted every frame without a matching
@@ -4385,7 +4391,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-27-indexation-grid-tool-mode`.
 
-??? note "Wire contract — 172 entries"
+??? note "Wire contract — 173 entries"
 
     - `WC-2026-11-27-implicit-section-ddo-own-mode`
     - `WC-2026-11-27-indexation-grid-tool-mode`
@@ -4556,6 +4562,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-06-tree-node-record-scope`
     - `WC-2026-12-06-tsv-formula-after-collapse`
     - `WC-2026-12-06-widget-data-containment`
+    - `WC-2026-12-07-hierarchy-import-root-section-id-1`
     - `WC-2026-12-07-image-id-translatable-refused`
     - `WC-2026-12-07-search-element-grant`
     - `WC-2026-12-07-thesaurus-root-terms-record-scoped`
