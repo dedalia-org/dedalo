@@ -20,9 +20,9 @@
  * This is the locked client template (layer 1: module-load + construct + wiring).
  */
 
-import {tool_import_files} from '../../../tools/tool_import_files/js/tool_import_files.js'
 import {event_manager} from '../../../core/common/js/event_manager.js'
 import {render_configuration_options} from '../../../tools/tool_import_files/js/render_tool_import_files.js'
+import {tool_import_files} from '../../../tools/tool_import_files/js/tool_import_files.js'
 
 
 

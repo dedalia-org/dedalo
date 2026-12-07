@@ -552,7 +552,11 @@ describe('TOOL OPEN_AS ATTACH (view_attach)', function () {
 		await wait_for(() => asked === 1, 'core asked the caller for its surface');
 		await sleep(100);
 		assert.equal(fixture.count('attach'), 0, 'attach() waits for the surface');
-		assert.equal(tool_buttons(caller)[0].getAttribute('aria-busy'), 'true', 'still loading meanwhile');
+		assert.equal(
+			tool_buttons(caller)[0].getAttribute('aria-busy'),
+			'true',
+			'still loading meanwhile',
+		);
 
 		ready.resolve(true);
 		const instance = await pending;
@@ -685,7 +689,10 @@ describe('TOOL OPEN_AS ATTACH (view_attach)', function () {
 
 		fixture.destroy_throws = false;
 		const reopened = await open();
-		assert.isObject(reopened, 'a reopen attaches (the half-destroyed instance is not "already running")');
+		assert.isObject(
+			reopened,
+			'a reopen attaches (the half-destroyed instance is not "already running")',
+		);
 		assert.notStrictEqual(reopened, instance, 'a fresh instance');
 		assert.equal(fixture.count('init'), 2, 'built anew');
 		assert.isTrue(is_tool_attached(TOOL_NAME, caller));

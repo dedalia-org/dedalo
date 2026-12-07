@@ -358,9 +358,12 @@ data_manager.request = async function(options) {
 */
 data_manager.replay = async function(handle) {
 
-	const body = JSON.parse(handle.body)
-	delete body.idempotency_key
-	delete body.idempotency_generation
+	// the stored body minus its own key and generation: request re-stamps both
+	const {
+		idempotency_key			: _stored_key,
+		idempotency_generation	: _stored_generation,
+		...body
+	} = JSON.parse(handle.body)
 
 	// the ONE call site that passes a key: the handle's own, minted by request
 	// for this very body (client_idempotency_tripwire names it)

@@ -1494,7 +1494,7 @@ export const render_automatic_transcription = function (options) {
 					break;
 
 				case 'browser':
-				default:
+				default: {
 					// the job is cancellable from here on
 					button_cancel_transcription.classList.remove('hide')
 					button_cancel_transcription.classList.remove('disable')
@@ -1586,6 +1586,7 @@ export const render_automatic_transcription = function (options) {
 						)
 					})
 					break;
+				}
 			}
 		}
 		button_automatic_transcription.addEventListener('click', button_automatic_transcription_click_handler)

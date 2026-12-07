@@ -362,7 +362,12 @@ describe(`PORTAL TARGET ACCESS`, function () {
 		// in a section the viewer CAN read — the server marks the LOCATOR itself
 		// (no sqo marker: the section is readable).
 		it(`a withheld RECORD (locator marker, readable section): existence cell, no opener anywhere`, async () => {
-			const withheld = { section_tipo: READABLE, section_id: '7', type: 'dd48', existence_only: true };
+			const withheld = {
+				section_tipo: READABLE,
+				section_id: '7',
+				type: 'dd48',
+				existence_only: true,
+			};
 			const sibling = { section_tipo: READABLE, section_id: '8', type: 'dd48' };
 			const portal = (view) => {
 				const self = stub_portal(view);
@@ -418,7 +423,9 @@ describe(`PORTAL TARGET ACCESS`, function () {
 					await handler.call(portal('line'), { section_tipo: READABLE, section_id: '7' }),
 				);
 				assert.equal(opens, 0, 'window.open never called for the withheld record');
-				assert.isOk(await handler.call(portal('line'), { section_tipo: READABLE, section_id: '8' }));
+				assert.isOk(
+					await handler.call(portal('line'), { section_tipo: READABLE, section_id: '8' }),
+				);
 				assert.equal(opens, 1, 'the sibling opens');
 			} finally {
 				window.open = original_open;

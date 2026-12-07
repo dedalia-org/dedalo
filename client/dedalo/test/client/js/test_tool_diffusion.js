@@ -19,9 +19,9 @@
  * This is the locked client template (layer 1: module-load + construct + wiring).
  */
 
-import {tool_diffusion} from '../../../tools/tool_diffusion/js/tool_diffusion.js'
 import {data_manager} from '../../../core/common/js/data_manager.js'
 import {render_skip_publication_state_check} from '../../../tools/tool_diffusion/js/render_tool_diffusion.js'
+import {tool_diffusion} from '../../../tools/tool_diffusion/js/tool_diffusion.js'
 
 
 

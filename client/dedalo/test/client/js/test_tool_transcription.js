@@ -25,10 +25,10 @@
  * on benign seeded texts the scan equals the old regex VERBATIM (the oracle).
  */
 
-import * as transcription_module from '../../../tools/tool_transcription/js/tool_transcription.js'
-import {set_lang_locked, run_browser_transcription, confirm_replace_transcription, begin_transcription_run, render_automatic_transcription} from '../../../tools/tool_transcription/js/render_tool_transcription.js'
-import {ui} from '../../../core/common/js/ui.js'
 import {event_manager} from '../../../core/common/js/event_manager.js'
+import {ui} from '../../../core/common/js/ui.js'
+import {begin_transcription_run, confirm_replace_transcription, render_automatic_transcription, run_browser_transcription, set_lang_locked } from '../../../tools/tool_transcription/js/render_tool_transcription.js'
+import * as transcription_module from '../../../tools/tool_transcription/js/tool_transcription.js'
 
 const {tool_transcription} = transcription_module
 

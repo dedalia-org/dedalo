@@ -21,8 +21,8 @@
  * This is the locked client template (layer 1: module-load + construct + wiring).
  */
 
-import {tool_assistant} from '../../../tools/tool_assistant/js/tool_assistant.js'
 import {chat_render} from '../../../tools/tool_assistant/js/chat_render.js'
+import {tool_assistant} from '../../../tools/tool_assistant/js/tool_assistant.js'
 
 
 

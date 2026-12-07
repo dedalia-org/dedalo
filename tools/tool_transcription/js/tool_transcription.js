@@ -2387,9 +2387,9 @@ export const apply_speaker_bindings = function(value, bindings) {
 		return value
 	}
 
-	const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+	const escape_pattern = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 	const pattern = new RegExp(
-		[...map.keys()].sort((a, b) => b.length - a.length).map(escape).join('|'),
+		[...map.keys()].sort((a, b) => b.length - a.length).map(escape_pattern).join('|'),
 		'g'
 	)
 

@@ -110,28 +110,27 @@ describe('AREA_THESAURUS NAVIGATE (search / show all door)', function () {
 });
 
 describe('AREA_THESAURUS RENDER_ROOT_TERM (a root the server will not open)', function () {
-
 	// run_root_term — the REAL render_root_term with the server hop stubbed;
 	// resolves once its ready promise settles (a rejection here = unhandled)
 	const run_root_term = async (get_instance) => {
-		const original_get_instance	= ts_object.get_instance;
-		const original_warn			= console.warn;
-		const warnings				= [];
-		ts_object.get_instance	= get_instance;
-		console.warn			= (...args) => warnings.push(args);
+		const original_get_instance = ts_object.get_instance;
+		const original_warn = console.warn;
+		const warnings = [];
+		ts_object.get_instance = get_instance;
+		console.warn = (...args) => warnings.push(args);
 		try {
 			const self = {
-				thesaurus_view_mode	: 'default',
-				model				: 'area_thesaurus',
-				context				: {},
-				root_terms_ready	: [],
-				ar_instances		: []
+				thesaurus_view_mode: 'default',
+				model: 'area_thesaurus',
+				context: {},
+				root_terms_ready: [],
+				ar_instances: [],
 			};
-			const container		= document.createElement('div');
-			const placeholder	= render_root_term({
+			const container = document.createElement('div');
+			const placeholder = render_root_term({
 				self,
-				root_term				: { section_tipo : 'test3', section_id : 1 },
-				hierarchy_sections_item	: { children_tipo : 'test71' }
+				root_term: { section_tipo: 'test3', section_id: 1 },
+				hierarchy_sections_item: { children_tipo: 'test71' },
 			});
 			container.appendChild(placeholder);
 			assert.strictEqual(self.root_terms_ready.length, 1, 'one ready promise registered');
@@ -140,17 +139,27 @@ describe('AREA_THESAURUS RENDER_ROOT_TERM (a root the server will not open)', fu
 			await new Promise((resolve) => requestAnimationFrame(resolve));
 			return { container, placeholder, warnings };
 		} finally {
-			ts_object.get_instance	= original_get_instance;
-			console.warn			= original_warn;
+			ts_object.get_instance = original_get_instance;
+			console.warn = original_warn;
 		}
 	};
 
 	for (const [label, get_instance] of [
-		['build rejects (get_node_data answered data:null)', async () => ({
-			build	: async () => { throw new Error('API response did not contain a valid result'); },
-			render	: async () => document.createElement('div')
-		})],
-		['get_instance itself rejects', async () => { throw new Error('injected failure'); }]
+		[
+			'build rejects (get_node_data answered data:null)',
+			async () => ({
+				build: async () => {
+					throw new Error('API response did not contain a valid result');
+				},
+				render: async () => document.createElement('div'),
+			}),
+		],
+		[
+			'get_instance itself rejects',
+			async () => {
+				throw new Error('injected failure');
+			},
+		],
 	]) {
 		it(`${label}: placeholder removed and emptied, rejection handled, warned`, async function () {
 			const { container, placeholder, warnings } = await run_root_term(get_instance);
@@ -165,8 +174,8 @@ describe('AREA_THESAURUS RENDER_ROOT_TERM (a root the server will not open)', fu
 	it('control: an opened root replaces its placeholder with the node', async function () {
 		const node = document.createElement('div');
 		const { container, placeholder, warnings } = await run_root_term(async () => ({
-			build	: async () => {},
-			render	: async () => node
+			build: async () => {},
+			render: async () => node,
 		}));
 
 		assert.isFalse(container.contains(placeholder));

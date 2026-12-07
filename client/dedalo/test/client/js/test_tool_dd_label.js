@@ -19,8 +19,8 @@
  * This is the locked client template (layer 1: module-load + construct + wiring).
  */
 
-import {tool_dd_label} from '../../../tools/tool_dd_label/js/tool_dd_label.js'
 import {render_row} from '../../../tools/tool_dd_label/js/render_tool_dd_label.js'
+import {tool_dd_label} from '../../../tools/tool_dd_label/js/tool_dd_label.js'
 
 
 

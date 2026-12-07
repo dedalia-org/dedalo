@@ -18,12 +18,12 @@
  * This is the locked client template (layer 1: module-load + construct + wiring).
  */
 
-import {ORDER_COINS_TIPOS, tool_numisdata_order_coins} from '../../../tools/tool_numisdata_order_coins/js/tool_numisdata_order_coins.js'
-import {order_coin_entries} from '../../../tools/tool_numisdata_order_coins/js/render_tool_numisdata_order_coins.js'
-import {discard_coin_status} from '../../../tools/tool_numisdata_order_coins/js/view_coins_mosaic_portal.js'
+import {delete_instances} from '../../../core/common/js/instances.js'
 import {component_radio_button} from '../../../core/component_radio_button/js/component_radio_button.js'
 import {component_relation_related} from '../../../core/component_relation_related/js/component_relation_related.js'
-import {delete_instances} from '../../../core/common/js/instances.js'
+import {order_coin_entries} from '../../../tools/tool_numisdata_order_coins/js/render_tool_numisdata_order_coins.js'
+import {ORDER_COINS_TIPOS, tool_numisdata_order_coins} from '../../../tools/tool_numisdata_order_coins/js/tool_numisdata_order_coins.js'
+import {discard_coin_status} from '../../../tools/tool_numisdata_order_coins/js/view_coins_mosaic_portal.js'
 
 
 

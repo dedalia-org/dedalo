@@ -19,9 +19,9 @@
  * This is the locked client template (layer 1: module-load + construct + wiring).
  */
 
-import {tool_numisdata_epigraphy} from '../../../tools/tool_numisdata_epigraphy/js/tool_numisdata_epigraphy.js'
+import {delete_instances, get_instance } from '../../../core/common/js/instances.js'
 import {portal_locators} from '../../../tools/tool_numisdata_epigraphy/js/render_tool_numisdata_epigraphy.js'
-import {get_instance, delete_instances} from '../../../core/common/js/instances.js'
+import {tool_numisdata_epigraphy} from '../../../tools/tool_numisdata_epigraphy/js/tool_numisdata_epigraphy.js'
 
 
 
