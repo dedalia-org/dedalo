@@ -1575,7 +1575,11 @@ async function refusePresetOwnerOfAnother(
 
 /** Is `value` the dd128 (users) locator of `userId`? */
 function namesUser(value: Record<string, unknown>, userId: number): boolean {
-	return value.section_tipo === config.usersSectionTipo && Number(value.section_id) === userId;
+	return compareLocators(
+		value as never,
+		{ section_tipo: config.usersSectionTipo, section_id: userId } as never,
+		['section_tipo', 'section_id'],
+	);
 }
 
 /**

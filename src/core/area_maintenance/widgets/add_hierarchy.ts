@@ -24,7 +24,7 @@ import { HIERARCHY_IMPORT_DIR } from '../../install/paths.ts';
 import { currentApplicationLang } from '../../resolve/request_lang.ts';
 import type { Principal } from '../../security/permissions.ts';
 import { activeHierarchyRows } from './export_hierarchy.ts';
-import { fromOutcome, type WidgetModule, type WidgetResponse } from './support.ts';
+import { failAction, fromOutcome, type WidgetModule, type WidgetResponse } from './support.ts';
 
 /**
  * The importer SEAM (test injection only; production always takes the default).
@@ -146,8 +146,12 @@ async function addHierarchyGetValue(): Promise<WidgetResponse> {
 function batchResponse(r: Awaited<ReturnType<HierarchiesImporter>>): WidgetResponse {
 	const warnings = r.warnings ?? [];
 	if (!r.ok) {
-		const review = warnings.map((warning) => `review: ${warning}`);
-		return fromOutcome({ ok: false, msg: r.msg, errors: [...r.errors, ...review] });
+		// The refusal is THROWN typed (maintenance.action_failed), its findings and
+		// the review warnings folded into the public sentence — the same text
+		// fromOutcome's refusal builds, without hand-spelling a failure literal.
+		const findings = [...r.errors.map(String), ...warnings.map((warning) => `review: ${warning}`)];
+		const sentence = r.msg || 'Error. Request failed';
+		failAction(findings.length === 0 ? sentence : `${sentence} (${findings.join('; ')})`);
 	}
 	return fromOutcome(
 		{ ok: true, msg: r.msg, errors: r.errors },

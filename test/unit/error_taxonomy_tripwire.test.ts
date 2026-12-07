@@ -376,7 +376,6 @@ const RAW_KEYED_EXEMPTIONS: Readonly<Record<string, { count: number; reason: Raw
 	'src/core/db/db_assets.ts': { count: 4, reason: 'admin_report' },
 	'src/core/geoip/download.ts': { count: 3, reason: 'internal_outcome' },
 	'src/core/install/directories.ts': { count: 1, reason: 'multiline_log_line' },
-	'src/core/install/hierarchy_import.ts': { count: 1, reason: 'internal_outcome' },
 	'src/core/install/media_tree.ts': { count: 1, reason: 'admin_report' },
 	'src/core/media/file_ops.ts': { count: 1, reason: 'internal_outcome' },
 	// the ingest's derivative-failure list — operator-facing (the upload's tool
