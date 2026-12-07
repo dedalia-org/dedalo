@@ -265,6 +265,9 @@ async function resolveImageBaseSvgUrl(
 	record: MatrixRecord,
 	lang: string | null,
 ): Promise<string | null> {
+	// a configuration error is LOUD, never the "no envelope" null the catch below answers
+	const { assertImageIdNotTranslatable } = await import('./image_id_siblings.ts');
+	await assertImageIdNotTranslatable(componentTipo);
 	try {
 		const spec = mediaTypeOf('component_image');
 		if (spec === null) return null;

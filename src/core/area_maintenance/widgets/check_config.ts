@@ -473,6 +473,9 @@ async function computeCheckConfig(): Promise<{
 	// --- the web server's body limits vs the engine's caps (proxy_body_limits_check.ts) ---
 	const { liveProxyBodyLimitErrors } = await import('./proxy_body_limits_check.ts');
 	errors.push(...liveProxyBodyLimitErrors());
+	// --- ontology settings no upload may meet: a translatable image named by image_id ---
+	const { imageIdTranslatableErrors } = await import('../../media/image_id_siblings.ts');
+	errors.push(...(await imageIdTranslatableErrors()));
 
 	return {
 		payload: {

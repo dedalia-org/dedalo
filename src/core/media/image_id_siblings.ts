@@ -12,9 +12,16 @@
  */
 
 import type { MatrixJsonbColumn } from '../db/matrix.ts';
+import { DedaloError } from '../errors/index.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
 import { currentOntologyGeneration, memoizeAtGeneration } from '../ontology/cache_invalidation.ts';
-import { getColumnNameByModel, getModelByTipo, getNode } from '../ontology/resolver.ts';
+import {
+	getColumnNameByModel,
+	getModelByTipo,
+	getNode,
+	getNodesWithProperty,
+	getTranslatableByTipo,
+} from '../ontology/resolver.ts';
 import {
 	type DeclaredComponent,
 	declaredSectionComponents,
@@ -119,4 +126,53 @@ async function enrolSibling(
 		column: column as MatrixJsonbColumn,
 		imageTipos: [imageTipo],
 	});
+}
+
+/**
+ * A TRANSLATABLE component_image that declares `properties.image_id` is a CONFIGURATION ERROR
+ * (owner ruling 2026-12-07): `image_id` names the record's files by ONE value, and a file name
+ * is never per language — every language would share one `<stem>`, so an upload in a second
+ * language replaces the first's master and cross-wires its derivatives and SVG envelope. There
+ * is no per-language stem and no rename: the setting is refused. The sentence for one component,
+ * or null when it is sound (not an image, no image_id, or not translatable). check_config shows
+ * the same sentence to an administrator before any upload.
+ */
+export async function imageIdTranslatableProblem(componentTipo: string): Promise<string | null> {
+	if ((await getModelByTipo(componentTipo)) !== 'component_image') return null;
+	const properties = ((await getNode(componentTipo))?.properties ?? {}) as { image_id?: unknown };
+	const imageId = properties.image_id;
+	if (typeof imageId !== 'string' || imageId === '') return null;
+	if (!(await getTranslatableByTipo(componentTipo))) return null;
+	return (
+		`component_image '${componentTipo}' is translatable AND declares properties.image_id ` +
+		`('${imageId}'): an image's file name is one per record, never per language — make the ` +
+		'component non-translatable or remove image_id'
+	);
+}
+
+/**
+ * THE ONE REFUSAL every door that resolves an image's file stem runs first (the media path
+ * options, the stem resolver, the emit's envelope URL): `ontology.invalid_node`, never a
+ * silent fallback to the identifier. Gate: media_image_id_translatable_native.
+ */
+export async function assertImageIdNotTranslatable(componentTipo: string): Promise<void> {
+	const problem = await imageIdTranslatableProblem(componentTipo);
+	if (problem === null) return;
+	throw new DedaloError('ontology.invalid_node', {
+		message: problem,
+		coordinates: { component_tipo: componentTipo },
+	});
+}
+
+/**
+ * Every misconfigured image of the installation (one sentence each, sorted) — the maintenance
+ * area's check_config shows them so an administrator sees the error before any upload.
+ */
+export async function imageIdTranslatableErrors(): Promise<string[]> {
+	const errors: string[] = [];
+	for (const node of await getNodesWithProperty('image_id')) {
+		const problem = await imageIdTranslatableProblem(node.tipo);
+		if (problem !== null) errors.push(problem);
+	}
+	return errors.sort();
 }

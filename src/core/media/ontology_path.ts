@@ -39,6 +39,7 @@ import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
 import { DedaloError } from '../errors/index.ts';
 import { getMatrixTableFromTipo, getModelByTipo, getNode } from '../ontology/resolver.ts';
 import { readComponentItems } from '../resolve/component_data.ts';
+import { assertImageIdNotTranslatable } from './image_id_siblings.ts';
 import { assertMediaFileStem, type MediaIdentity, type MediaPathOptions } from './path.ts';
 
 /**
@@ -106,6 +107,8 @@ export async function resolveMediaPathOptions(
 	sectionId?: number,
 	scope: RecordScope = {},
 ): Promise<MediaPathOptions> {
+	// a translatable image naming its files by image_id is refused before any path is built
+	await assertImageIdNotTranslatable(componentTipo);
 	const componentNode = await getNode(componentTipo);
 	const sectionNode = await getNode(sectionTipo);
 
@@ -217,6 +220,7 @@ export async function completeMediaPathOptions(
 	identity: MediaIdentity,
 	options: MediaPathOptions,
 ): Promise<MediaPathOptions> {
+	await assertImageIdNotTranslatable(identity.componentTipo);
 	const needsBucket = options.additionalPathOverride === undefined;
 	const needsStem = options.fileIdOverride === undefined;
 	if (!needsBucket && !needsStem) return options;
@@ -266,6 +270,7 @@ export async function resolveFileIdOverride(
 	record?: MatrixRecord | null | RecordSource,
 ): Promise<string | null> {
 	if ((await getModelByTipo(componentTipo)) !== 'component_image') return null;
+	await assertImageIdNotTranslatable(componentTipo);
 	const properties = ((await getNode(componentTipo))?.properties ?? {}) as { image_id?: unknown };
 	const siblingTipo = properties.image_id;
 	if (typeof siblingTipo !== 'string' || siblingTipo === '') return null;
