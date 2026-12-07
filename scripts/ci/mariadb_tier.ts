@@ -980,7 +980,7 @@ type Reader<K extends string> = () => Promise<Record<K, number>>;
  * runner or a measure that fails is a FAULT in the result, so the stage always reaches
  * its structured report.
  */
-async function measured<K extends string>(
+export async function measured<K extends string>(
 	read: Reader<K>,
 	runner: (files: string[]) => ParityRun,
 	files: string[],
@@ -1006,7 +1006,8 @@ async function measured<K extends string>(
 		return {
 			run: null,
 			deltas: null,
-			faults: [`${label}: the runner reported nothing (${String(error).split('\n')[0]})`],
+			// Whole message: runTier's carries the run's stderr tail, the only trace of WHY.
+			faults: [`${label}: the runner reported nothing (${String(error)})`],
 		};
 	}
 	try {

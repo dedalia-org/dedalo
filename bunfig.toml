@@ -66,6 +66,12 @@ root = "test"
 # 8. engine_state  — sweeps the AI spend ledger, so a suite database is never walked into a
 #    fixture user's budget. Last: it imports the write path (config freeze, the matrix
 #    pool), so it needs 1-3 done.
+# 9. host_agent   — the publication host agent's OWN preload (publication/host_agent/tests/
+#    preload.ts): declares the package checkout (.test-tmp marker) and names a per-run env
+#    file. Root gates import agent modules whose graph reaches its src/config.ts, which
+#    resolves AT IMPORT and process.exit(1)s an undeclared checkout — killing the whole run
+#    before the JUnit reporter writes. Without this the run passed only when some earlier
+#    package run had left .test-tmp behind. No src/ graph; position is free.
 # The DB-touching preloads warn (never throw) when there is no Postgres — the hermetic tier
 # runs on a bare runner, and a throw here would take down all ~2000 tests.
 preload = [
@@ -77,4 +83,5 @@ preload = [
 	"./test/preload/canonical_test3.ts",
 	"./test/preload/rag_db.ts",
 	"./test/preload/engine_state.ts",
+	"./publication/host_agent/tests/preload.ts",
 ]

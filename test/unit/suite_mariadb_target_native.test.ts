@@ -86,11 +86,13 @@ import {
 	type MariadbTierListing,
 	MEASURE_SELF_GATE,
 	mariadbTierFaults,
+	measured,
 	mariadbTierSet,
 	NO_CONTACT_IDLE,
 	NO_CONTACT_PARITY_FLOOR,
 	NO_CONTACT_POPULATION_FLOOR,
 	noContactFaults,
+	reachersOf,
 	ROW_CONTRACT,
 	type RowContract,
 	realListing,
@@ -477,6 +479,38 @@ describe("suite MariaDB target — the door's hook cap", () => {
 		expect(faults).toEqual([]);
 		// Not vacuous: the scan reached the gates that call the door.
 		expect(hooks).toBeGreaterThanOrEqual(20);
+	});
+});
+
+describe('suite MariaDB target — the no-contact run is order-independent and says why it died', () => {
+	// 2026-12-07: record-new mode skips the full unit tier, so publication/host_agent/.test-tmp
+	// was absent; a root gate importing agent config hit its process.exit(1) and the one serial
+	// `bun test` wrote no JUnit — the stage reported only "wrote no JUnit report (exit 1)".
+	test('the root suite preloads host_agent/tests/preload.ts while any test/ file reaches the agent config', () => {
+		const listing = realListing();
+		const reached = reachersOf(listing.imports, 'publication/host_agent/src/config.ts');
+		const gates = [...listing.unit, ...listing.parity, ...listing.integration].filter((f) =>
+			reached.has(f),
+		);
+		// Not vacuous — and when it reaches 0, delete the preload row and this test.
+		expect(gates.length).toBeGreaterThan(0);
+		const bunfig = Bun.TOML.parse(
+			readFileSync(join(import.meta.dir, '..', '..', 'bunfig.toml'), 'utf8'),
+		) as { test: { preload: string[] } };
+		expect(bunfig.test.preload).toContain('./publication/host_agent/tests/preload.ts');
+	});
+
+	test("a runner that throws keeps its WHOLE message (runTier's stderr tail) in the fault", async () => {
+		const { faults } = await measured(
+			async () => ({ n: 0 }),
+			() => {
+				throw new Error('wrote no JUnit report (exit 1)\n--- stderr tail ---\nthe real cause');
+			},
+			[],
+			'probe',
+		);
+		expect(faults).toHaveLength(1);
+		expect(faults[0]).toContain('the real cause');
 	});
 });
 
