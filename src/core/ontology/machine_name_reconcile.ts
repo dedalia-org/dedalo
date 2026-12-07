@@ -20,6 +20,12 @@
  * Class C (refused) is never written by any door: both reconciles REPORT it
  * (`detail.refused`, with the values the operator adjudicates).
  *
+ * STRICT, NEVER STAGED (owner decision D7): every write these doors make runs inside
+ * machine_name_save.ts `withStrictMachineNameRules` — a user's save may commit a
+ * staged (incomplete) machine-name configuration and be flagged, automation may not:
+ * any violation a conversion would introduce refuses the record's transaction, which
+ * rolls back and is reported in `failed` (the record keeps its legacy shape).
+ *
  * ARMED ONLY ON AN ONTOLOGY THAT DEFINES ontology43 AND ontology44 (getModelByTipo, the
  * same condition as the P2 save rules): moving a name into a component the parser
  * cannot read would NULL it. Unarmed, every dry run still MEASURES (the census reads
@@ -65,6 +71,7 @@ import type {
 	ReconcileScope,
 } from '../reconcile/registry.ts';
 import { saveComponentData } from '../section/record/save_component.ts';
+import { withStrictMachineNameRules } from '../section_record/machine_name_save.ts';
 import { persistRecordKeys } from '../section_record/record_write.ts';
 import { type Principal, SUPERUSER_ID } from '../security/permissions.ts';
 import { deriveLegacyMachineName, isNameClassNode, modelNameOf } from './machine_name.ts';
@@ -83,6 +90,7 @@ import {
 	machineNameItems,
 	type StoredLiteralItem,
 } from './machine_name_rules.ts';
+import type { HeldNodeRecord } from './ontology_state.ts';
 import {
 	DATA_NOLAN,
 	ONTOLOGY_IS_MODEL,
@@ -481,7 +489,19 @@ interface ApplyOutcome {
 	skipped: number;
 	failed: { source: string; error: string }[];
 	failedCount: number;
-	rebuilt: Record<string, { ok: boolean; msg: string }>;
+	/**
+	 * Each touched tld's rebuild, with its HELD nodes (ontology_state.ts HELD NODES): a
+	 * strict apply never stages, but a tld may already hold a node another edit staged —
+	 * the report names it instead of hiding it in the message only.
+	 */
+	rebuilt: Record<string, RebuiltTld>;
+}
+
+/** One touched tld's rebuild as the apply reports it. */
+interface RebuiltTld {
+	ok: boolean;
+	msg: string;
+	held: HeldNodeRecord[];
 }
 
 /** A thrown failure's CODE for the report (the text goes to the log, never the payload). */
@@ -490,7 +510,20 @@ function failureCode(error: unknown, unit: MachineNameUnit, door: string): strin
 	return error instanceof DedaloError ? error.code : 'internal.unexpected';
 }
 
-/** Apply every unit of `cls`, one record per transaction, then rebuild the touched tlds. */
+/**
+ * One unit of `cls` in its own transaction, re-judged under its lock; false when the
+ * record is no longer in the class. Callers run it STRICT (module header, D7).
+ */
+async function applyUnit(unit: MachineNameUnit, cls: 'L' | 'S'): Promise<boolean> {
+	return withTransaction(async () => {
+		const conversion = await relocked(unit);
+		if (conversion === null || conversion.class !== cls) return false;
+		await saveConversion(unit, conversion);
+		return true;
+	});
+}
+
+/** Apply every unit of `cls`, one record per transaction (strict, D7), then rebuild the touched tlds. */
 async function applyClass(
 	units: readonly MachineNameUnit[],
 	cls: 'L' | 'S',
@@ -502,12 +535,7 @@ async function applyClass(
 	for (const unit of units) {
 		checkAborted(signal);
 		try {
-			const written = await withTransaction(async () => {
-				const conversion = await relocked(unit);
-				if (conversion === null || conversion.class !== cls) return false;
-				await saveConversion(unit, conversion);
-				return true;
-			});
+			const written = await withStrictMachineNameRules(() => applyUnit(unit, cls));
 			if (written) {
 				outcome.applied += 1;
 				touched.add(unit.tld);
@@ -524,14 +552,12 @@ async function applyClass(
 }
 
 /** Rebuild every tld whose records an apply changed (CONVENTIONS §2: cycle-breaking import). */
-async function rebuildTouched(
-	tlds: ReadonlySet<string>,
-): Promise<Record<string, { ok: boolean; msg: string }>> {
+async function rebuildTouched(tlds: ReadonlySet<string>): Promise<Record<string, RebuiltTld>> {
 	const { rebuildOntology } = await import('./ontology_state.ts');
-	const out: Record<string, { ok: boolean; msg: string }> = {};
+	const out: Record<string, RebuiltTld> = {};
 	for (const tld of [...tlds].sort()) {
 		const rebuilt = await rebuildOntology(tld, -1, { mainNode: 'existing' });
-		out[tld] = { ok: rebuilt.ok, msg: rebuilt.msg };
+		out[tld] = { ok: rebuilt.ok, msg: rebuilt.msg, held: rebuilt.state.held };
 	}
 	return out;
 }
@@ -720,12 +746,17 @@ async function convertImportedSection(
 		(unit) => unit.conversion.class === 'L' && unit.sectionTipo === sectionTipo,
 	);
 	for (const unit of lossless) {
-		if (await persistImportedUnit(unit)) outcome.converted += 1;
+		// D7: the import rewrite is automation — strict, never staged.
+		if (await withStrictMachineNameRules(() => persistImportedUnit(unit))) outcome.converted += 1;
 	}
 	return outcome;
 }
 
-/** One L record of the import rewrite, re-judged under its lock; false when no longer L. */
+/**
+ * One L record of the import rewrite, re-judged under its lock; false when no longer L.
+ * Its caller runs it STRICT (module header, D7): an introduced violation rolls the
+ * record back.
+ */
 async function persistImportedUnit(unit: MachineNameUnit): Promise<boolean> {
 	return withTransaction(async () => {
 		const conversion = await relocked(unit);

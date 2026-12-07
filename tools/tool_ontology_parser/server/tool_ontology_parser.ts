@@ -27,6 +27,17 @@
  *    EXPORT_CONCURRENCY) → export_private_lists_to_file → export_llm_map;
  *    result=true only when zero errors accumulated. Only the per-TLD step
  *    parallelizes; the four surrounding steps stay strictly sequential.
+ *    REFUSED before any step when a selected TLD holds a HELD node (owner
+ *    decision D2 — ontology_state.ts HELD NODES: a release must never ship a
+ *    record whose machine-name configuration is incomplete, nor a stale row in
+ *    its place); the refusal lists every held node. And CHECKED AGAIN after the
+ *    dumps, before ontology.json is written: the first check takes no lock and
+ *    the dumps are separate psql snapshots, so an editor's staged save landing
+ *    in between would otherwise ship. A held node at the re-check refuses the
+ *    export with ontology.json NOT written — consumers keep refusing the new
+ *    dumps (their digests match no manifest, U-41). Residual, stated: a record
+ *    staged AND completed again entirely between its dump and the re-check is
+ *    not seen (the re-check judges the live records, not the dumped bytes).
  */
 
 import { DedaloError, isDedaloError, ok } from '../../../src/core/errors/index.ts';
@@ -49,6 +60,7 @@ import {
 	repairOntologyTldRecords,
 	type TldRepairOutcome,
 } from '../../../src/core/ontology/tld_repair.ts';
+import { defectKindList } from '../../../src/core/section_record/ontology_projection.ts';
 import {
 	type ToolActionContext,
 	type ToolResponse,
@@ -281,6 +293,12 @@ export interface OntologyExportIo {
 	exportToFile: (tld: string) => Promise<OntologyIoResponse>;
 	exportPrivateListsToFile: () => Promise<OntologyIoResponse>;
 	exportLlmMap: () => Promise<OntologyIoResponse>;
+	/**
+	 * The held-node lines of one tld (empty = exportable) — the D2 precondition
+	 * (assertNoHeldNodes). Optional: absent, the live inspect answers
+	 * (heldNodeLines), so a stub of the five data_io calls still runs the real check.
+	 */
+	heldNodes?: (tld: string) => Promise<string[]>;
 }
 
 const PRODUCTION_IO: OntologyExportIo = {
@@ -289,7 +307,43 @@ const PRODUCTION_IO: OntologyExportIo = {
 	exportToFile,
 	exportPrivateListsToFile,
 	exportLlmMap,
+	heldNodes: heldNodeLines,
 };
+
+/**
+ * One line per HELD node of `tld` (ontology_state.ts inspectOntology — the one held set):
+ * the node, its source record, its defect kinds, and whether a last good row stands.
+ */
+async function heldNodeLines(tld: string): Promise<string[]> {
+	const { held } = await inspectOntology(tld);
+	return held.map(
+		(item) =>
+			`${tld}: node ${item.tipo} (${item.source}) held — ${defectKindList(item.defects)}${item.hasRow ? '' : ', no row'}`,
+	);
+}
+
+/**
+ * D2 — THE EXPORT DOOR REFUSES A HELD NODE (module header): every selected tld is
+ * inspected BEFORE step 1 writes anything, and AGAIN after the dumps, before the
+ * manifest (`stage`). The dumps are raw `\copy`s of the `<tld>0` SOURCE records — no
+ * parse here, so the held set is asked of the one inspect. Any held node refuses the
+ * whole export, listing every one: complete the record, rebuild, export again.
+ */
+async function assertNoHeldNodes(
+	tlds: readonly string[],
+	io: OntologyExportIo,
+	stage: 'before any step' | 'after the dumps',
+	arMsg: readonly string[] = [],
+): Promise<void> {
+	const lines: string[] = [];
+	for (const tld of tlds) lines.push(...(await (io.heldNodes ?? heldNodeLines)(tld)));
+	if (lines.length === 0) return;
+	throw batchFailed(
+		`Export refused (${stage}): ${lines.length} held node(s) — machine-name configuration incomplete; complete the record(s) and rebuild before exporting${stage === 'after the dumps' ? ' (ontology.json NOT written: the new dumps stay unverified)' : ''}`,
+		lines,
+		[...arMsg],
+	);
+}
 
 /**
  * Max per-TLD exports in flight at once. Each io.exportToFile forks its own
@@ -314,8 +368,9 @@ const EXPORT_CONCURRENCY = 6;
  *      served file, so it must be written once their final bytes are on
  *      disk. Until it lands the previous manifest's digests no longer match
  *      the new files — a consumer fetching mid-export is REFUSED, never fed
- *      an unverified mix;
- *   5. exportLlmMap          — always runs; errors merged.
+ *      an unverified mix. Preceded by the D2 held re-check (module header):
+ *      a held node then refuses with the manifest NOT written;
+ *   5. exportLlmMap         — always runs; errors merged.
  * result=true only when the errors array is still empty after the full run.
  */
 export async function runExportOntologies(
@@ -348,6 +403,9 @@ export async function runExportOntologies(
 			publicMessage: 'the test suite fixture tld is never exported; select another ontology',
 		});
 	}
+
+	// D2: no export of a tld holding a held node — before any step writes.
+	await assertNoHeldNodes(tlds, io, 'before any step');
 
 	try {
 		// 1. Stamp current time/version/active TLDs into dd0/1 ontology18.
@@ -408,6 +466,10 @@ export async function runExportOntologies(
 		if (privateListResponse.ok === false) {
 			report.errors.push(...(privateListResponse.errors ?? []));
 		}
+
+		// D2 again, BEFORE the manifest (module header): a record staged while the
+		// unlocked dumps ran must not be published under a valid sha256.
+		await assertNoHeldNodes(tlds, io, 'after the dumps', arMsg);
 
 		// 4. Shared metadata file — AFTER every dump: it carries their sha256
 		// (U-41), so it is written once their final bytes are on disk.

@@ -131,8 +131,13 @@ export interface TermItem {
 export type MachineNameLegacyRung = 'legacy_lang' | 'single_value' | 'derived_flag';
 
 /**
- * A machine-name finding on one node — reported, never thrown (one bad node
- * must not block its tld's rebuild):
+ * A machine-name finding on one node — reported by the KERNEL, never thrown:
+ * one bad node must not block its tld's rebuild. It does not: the PROJECTION
+ * judges the node by the save rules' predicate (machine_name_rules.ts
+ * nodeConfigDefectsFromInput) and HOLDS a defective one — its last good row
+ * kept, nothing written for it — while the rest of the tld is rebuilt
+ * (section_record/ontology_projection.ts / ontology_state.ts, HELD NODES). These
+ * kinds stay the inspect's finding channel (machineNameDefects):
  *  - `missing`            flag yes, no candidate anywhere;
  *  - `collision`          flag yes, several distinct candidates on the first
  *                         rung that has any (component, lg-spa, or any lang);

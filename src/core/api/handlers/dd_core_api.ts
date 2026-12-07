@@ -27,6 +27,7 @@ import { ok } from '../../errors/convert.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { specOf } from '../../errors/registry.ts';
 import type { ApiNotice } from '../../errors/schema.ts';
+import { machineNameSectionScope } from '../../ontology/machine_name_rules.ts';
 import type { DataItem } from '../../resolve/component_data.ts';
 import { currentApplicationLang, currentDataLang } from '../../resolve/request_lang.ts';
 import { withTimeMachineReadScope } from '../../section/list_definitions/time_machine_list.ts';
@@ -38,6 +39,7 @@ import {
 	saveComponentData,
 } from '../../section/record/save_component.ts';
 import { saveRequestLang } from '../../section/record/save_request_lang.ts';
+import { configStateOf } from '../../section_record/machine_name_save.ts';
 import {
 	canOpenAreaPage,
 	getPermissions,
@@ -599,7 +601,52 @@ async function countGatedRows(
 	return { status: 200, body: ok({ total }, { requestId: context.requestId }) };
 }
 
-/** dd_core_api action handlers, keyed by action (registered in dispatch.ts). */
+/**
+ * THE SAVE ANSWER'S `config_state` (staged machine-name config plan P2,
+ * WC-2026-11-04-ontology-machine-names addendum 2026-12-07): the saved record's
+ * live machine-name configuration judged by the ONE predicate
+ * (section_record/machine_name_save.ts configStateOf) — `{defects: [{kind,
+ * components}]}` (a canonical record also lists the `model_unresolved` the
+ * projection would hold it for), `defects: []` = complete. null (the wire OMITS the key) when
+ * the record is not an ontology node / override record, or the rules are not
+ * armed. Read AFTER saveComponentData, so it states what was committed — any
+ * component of an in-scope record answers it, not only the machine-name keys,
+ * which is how the editor learns the state of a record it did not just break.
+ */
+async function savedRecordConfigState(
+	sectionTipo: string,
+	sectionId: number,
+): Promise<{ defects: { kind: string; components: string[] }[] } | null> {
+	if (machineNameSectionScope(sectionTipo) === null) return null;
+	const { getMatrixTableFromTipo } = await import('../../ontology/resolver.ts');
+	const table = await getMatrixTableFromTipo(sectionTipo);
+	if (table === null) return null;
+	return configStateOf({ table, sectionTipo, sectionId });
+}
+
+/**
+ * The save answer's `config_state` as a spreadable key: `{}` when absent (the key is
+ * OMITTED, never null). NEVER THROWS: it is read AFTER the write committed, so a
+ * failing read (a pool timeout, a reset connection) must not turn a durable save into
+ * an error envelope nor skip its activity row — the failure is logged, the key omitted
+ * (the same rule as staged_config_notices.ts drainStagedConfigNotices; gated:
+ * ontology_node_staged_config_native G6 fail-soft leg).
+ */
+async function savedRecordConfigStateKey(
+	sectionTipo: string,
+	sectionId: number,
+): Promise<{ config_state?: { defects: { kind: string; components: string[] }[] } }> {
+	try {
+		const configState = await savedRecordConfigState(sectionTipo, sectionId);
+		return configState === null ? {} : { config_state: configState };
+	} catch (error) {
+		console.warn(
+			`[machine_name] config_state read failed after the committed save of ${sectionTipo}/${sectionId} — key omitted: ${error instanceof Error ? error.message : String(error)}`,
+		);
+		return {};
+	}
+}
+
 /**
  * The save echo of an `html` render-class model, rebased like the read (TODO-067):
  * the client's post-save baseline must equal what the editor holds — stored media
@@ -617,6 +664,7 @@ async function servedRichTextEcho(model: string | null, items: unknown[]): Promi
 	return (await import('../../media/web_base_src.ts')).appServedMediaItems(items);
 }
 
+/** dd_core_api action handlers, keyed by action (registered in dispatch.ts). */
 export const coreApiActions: Record<string, ActionHandler> = {
 	read: async (rqo, context) => {
 		// Permission gates BEFORE any search/DB work (PHP build_json_rows
@@ -861,6 +909,10 @@ export const coreApiActions: Record<string, ActionHandler> = {
 		// response data below (PHP observers_data merge — the client
 		// refreshes the info widget in place).
 		const observersData: unknown[] = outcome.observersData ?? [];
+		// The record's machine-name CONFIG STATE, read AFTER the write committed
+		// (staged machine-name config plan P2): present for an armed in-scope
+		// ontology record whatever key was written, absent otherwise.
+		const configStateKey = await savedRecordConfigStateKey(source.section_tipo, sectionId);
 		// Activity audit (PHP logger 'SAVE' code 5) — never fails the save.
 		{
 			const { logActivity, hostFromClientIp } = await import('./activity_log.ts');
@@ -1121,6 +1173,7 @@ export const coreApiActions: Record<string, ActionHandler> = {
 					context: savedContext,
 					data: savedData,
 					...(createdSectionId !== undefined ? { created_section_id: createdSectionId } : {}),
+					...configStateKey,
 				},
 				{ requestId: context.requestId, notices: echoNotices },
 			),

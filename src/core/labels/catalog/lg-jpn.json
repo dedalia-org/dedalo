@@ -283,6 +283,7 @@
 	"error_ontology_machine_name_invalid": "${node} のマシン名が無効です (${rule})。値は 1 つだけで、前後に空白を含めず、制御文字も含めないでください",
 	"error_ontology_machine_name_override_flag": "オーバーライドでは ${node} の「マシン名を使用」を変更できません。オーバーライドでは空のままにしてください",
 	"error_ontology_machine_name_required": "${node} はマシン名を使用します。この変更の前にマシン名を入力してください",
+	"error_ontology_machine_name_staged": "保存しました。${node}: マシン名の設定が不完全です — 完了するまでオントロジーには適用されません。",
 	"error_ontology_machine_name_without_flag": "${node} はマシン名を使用しません。先に「マシン名を使用」を「はい」に設定するか、マシン名を空のままにしてください",
 	"error_ontology_teardown_refused": "${tld} のオントロジーは、このレコードから削除または再構築できません (${reason})",
 	"error_password_reset_failed": "パスワードをリセットできませんでした",

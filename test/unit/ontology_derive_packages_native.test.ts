@@ -24,8 +24,14 @@
  *       by instances below and above its id) or renames resolves in the same rebuild
  *       (ontology_state resolveModelsAgainstParse), and a model of ANOTHER staged tld reaches
  *       an instance staged before it (deriveOntologyPackages pass 2); a same-tld model whose
- *       record is removed resolves to null in the same rebuild (the orphaned row is not read).
- *       Mutation-proven: drop either half (or the removed-model branch) and its legs go red;
+ *       record is removed is not read as the model in the same rebuild (the orphaned row is
+ *       gone): its instance, judged after the fixpoint, is HELD as `model_unresolved` at its
+ *       last good row (staged config, D1 — 2026-12-07), and a cross-package model leaves no
+ *       transient hold. Mutation-proven: drop either half (or the removed-model branch) and
+ *       its legs go red;
+ *   G1c held a defective record (an editor's staged machine-name configuration) is HELD by
+ *       the derive: its last good row kept, the derive ok, the node named in `messages`
+ *       (never `errors` — D1/D2: the shared derive never refuses; the release doors do);
  *   G1g a section whose records ALL lack a tld is an ERROR of the derive (rebuildFailure —
  *       fatal in the installer and the seed compiler), and the reconcile delete refuses an
  *       unsafe tld (internal.invariant) without deleting anything;
@@ -45,7 +51,8 @@
  *       mutation: file the row under `typologyId` → red);
  *   G1e activation of an active tld whose projection is root-only brings every node back
  *       (inSync), in edit AND list mode; a converged tld is not re-derived (its node rows are
- *       not written — xmin — only its root re-planted); a tld with no projection stays empty
+ *       not written — xmin — only its root re-planted), and neither is a tld whose only
+ *       finding is a HELD node (held is not drift); a tld with no projection stays empty
  *       (the control: no row ⇒ not active ⇒ this door cannot re-activate it).
  *
  * Driven DIRECTLY, not through `updateOntology` (its success leg is G1a in
@@ -141,6 +148,38 @@ async function renameTerm(sectionTipo: string, sectionId: number, term: string):
 		`UPDATE matrix_ontology SET string = jsonb_set(string, '{ontology5}', $3::text::jsonb)
 		  WHERE section_tipo = $1 AND section_id = $2`,
 		[sectionTipo, sectionId, JSON.stringify([{ id: 1, lang: 'lg-spa', value: term }])],
+	);
+	await clearOntologyDerivedCaches();
+}
+
+/**
+ * Stage an incomplete machine-name configuration on a seeded record, as an editor's
+ * one-component saves may leave it (staged config, owner decision D4): a name (ontology43)
+ * on a label-class node whose flag (ontology44) is No — `without_flag`.
+ */
+async function makeDefective(sectionId: number): Promise<void> {
+	await sql.unsafe(
+		`UPDATE matrix_ontology
+		    SET string = string || $3::text::jsonb, relation = relation || $4::text::jsonb
+		  WHERE section_tipo = $1 AND section_id = $2`,
+		[
+			OWN_SECTION,
+			sectionId,
+			JSON.stringify({
+				ontology43: [{ id: 1, lang: 'lg-nolan', value: `zz_staged_${sectionId}` }],
+			}),
+			JSON.stringify({
+				ontology44: [
+					{
+						id: 1,
+						type: 'dd151',
+						section_id: '2',
+						section_tipo: 'dd64',
+						from_component_tipo: 'ontology44',
+					},
+				],
+			}),
+		],
 	);
 	await clearOntologyDerivedCaches();
 }
@@ -317,6 +356,36 @@ describe('G1c: deriveOntologyPackages reconciles each imported tld', () => {
 // ---------------------------------------------------------------------------
 // G1h — a grouper package's import never takes the installation's groupers away
 // ---------------------------------------------------------------------------
+
+describe('G1c held: a defective record is HELD by the derive — a message, never an error', () => {
+	test('the last good row is kept, the derive is ok, and the held node is named in messages', async () => {
+		await plantRoot();
+		await seed(1, OWN, 'own one');
+		await seed(2, OWN, 'own two');
+		const staged = [{ tld: OWN, sectionTipo: OWN_SECTION } as StagedFile];
+		expect((await deriveOntologyPackages(staged, USER_ID)).errors).toEqual([]);
+		const row = await rowOf(`${OWN}2`);
+		expect(row).not.toBeNull();
+
+		await makeDefective(2);
+		const outcome = await deriveOntologyPackages(staged, USER_ID);
+		// D1: the shared derive (installer, client update, seed) never refuses on a held node —
+		// the release doors that must not ship one refuse it themselves (D2).
+		expect(outcome.errors).toEqual([]);
+		expect(outcome.messages.join(' | ')).toContain(`${OWN_SECTION}/2 ${OWN}2 (without_flag)`);
+		expect(await rowOf(`${OWN}2`)).toEqual(row);
+		const state = await inspectOntology(OWN);
+		expect(state.held).toEqual([
+			{
+				tipo: `${OWN}2`,
+				source: `${OWN_SECTION}/2`,
+				defects: [{ kind: 'without_flag' }],
+				hasRow: true,
+			},
+		]);
+		expect(state.inSync).toBe(true);
+	});
+});
 
 describe('G1h: installation-made grouper records survive a grouper package update', () => {
 	/**
@@ -546,6 +615,11 @@ describe('G1f: model columns reach the fixpoint inside one derive', () => {
 		expect(await modelOfRow(`${OWN}1`)).toBe('zz_model_renamed');
 		expect((await inspectOntology(OWN)).inSync).toBe(true);
 		expect((await inspectOntology(OTHER)).inSync).toBe(true);
+		// The cross-package model resolved in the same derive: no node is left HELD
+		// (`model_unresolved` is judged only after the fixpoint, and pass 2 revisits a tld
+		// whose first rebuild held something).
+		expect((await inspectOntology(OWN)).held).toEqual([]);
+		expect(outcome.messages.join(' | ')).not.toContain('held');
 	});
 
 	test('a model whose RECORD is removed, still referenced by an instance, converges in one rebuild', async () => {
@@ -560,13 +634,26 @@ describe('G1f: model columns reach the fixpoint inside one derive', () => {
 			OWN_SECTION,
 		]);
 		await clearOntologyDerivedCaches();
+		const instanceRow = await rowOf(`${OWN}2`);
 		const outcome = await rebuildOntology(OWN, USER_ID, { mainNode: 'existing' });
 		expect(outcome.errors).toEqual([]);
-		// The model row went as an orphan in the same transaction: the instance's model is what
-		// the parser reads without it (null), not the deleted row's name.
+		// The model row went as an orphan in the same transaction (it is not read as the
+		// instance's model): judged AFTER the fixpoint, the instance names a model that resolves
+		// to nothing — `model_unresolved` — so it is HELD at its last good row (staged config,
+		// owner decision D1), never rewritten with a NULL model.
 		expect(await readDdOntologyRow(`${OWN}1`)).toBeNull();
-		expect(await modelOfRow(`${OWN}2`)).toBeNull();
-		expect((await inspectOntology(OWN)).inSync).toBe(true);
+		expect(outcome.state.held).toEqual([
+			{
+				tipo: `${OWN}2`,
+				source: `${OWN_SECTION}/2`,
+				defects: [{ kind: 'model_unresolved', values: [`${OWN}1`] }],
+				hasRow: true,
+			},
+		]);
+		expect(await rowOf(`${OWN}2`)).toEqual(instanceRow);
+		const state = await inspectOntology(OWN);
+		expect(state.drift).toEqual([]);
+		expect(state.inSync).toBe(true);
 	});
 });
 
@@ -719,6 +806,27 @@ describe('G1e: tool_ontology on an ontology35 registry record', () => {
 		await toolOntologySetRecords(ctx({ section_tipo: 'ontology35', section_id: registryId }));
 		expect(await xminOf(`${OWN}1`)).toBe(node);
 		expect(await xminOf(OWN_SECTION)).not.toBe(root);
+		expect((await inspectOntology(OWN)).inSync).toBe(true);
+	});
+
+	test('a tld whose only finding is a HELD node is settled, not re-derived; the held row is kept', async () => {
+		const registryId = await registryRow();
+		await seed(1, OWN, 'own one');
+		await seed(2, OWN, 'own two');
+		await plantRoot();
+		await rebuildOntology(OWN, USER_ID, { mainNode: 'existing' });
+		// The editor stages an incomplete machine-name configuration on record 2: a name on a
+		// label-class node whose flag is No (`without_flag`).
+		await makeDefective(2);
+		const state = await inspectOntology(OWN);
+		expect(state.held.map((item) => item.tipo)).toEqual([`${OWN}2`]);
+		expect(state.inSync).toBe(true);
+		const own = await xminOf(`${OWN}1`);
+		const held = await rowOf(`${OWN}2`);
+
+		await toolOntologySetRecords(ctx({ section_tipo: 'ontology35', section_id: registryId }));
+		expect(await xminOf(`${OWN}1`)).toBe(own);
+		expect(await rowOf(`${OWN}2`)).toEqual(held);
 		expect((await inspectOntology(OWN)).inSync).toBe(true);
 	});
 

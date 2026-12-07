@@ -247,9 +247,14 @@ async function sectionRootedChainHeld(
  * every ALS reader in the request_config build (the implicit per-user drop)
  * answers for the caller whose floor this is. The ambient context already
  * carrying that principal (dispatchRqo seeds it) is used as is; otherwise a
- * derived one keeps the request's id / session / ip and forwards the ONE
+ * derived one keeps the request's id / session / ip, forwards the ONE
  * mutable field (frontierRefusals) to the ambient context, so a refusal noted
- * inside still reaches the request's notices.
+ * inside still reaches the request's notices, and carries the request's
+ * staged machine-name config collector (the SAME object — created eagerly by
+ * dispatchRqo; section_record/staged_config_notices.ts). A fresh literal does
+ * NOT inherit it: the forward below is what carries it. No write runs below a
+ * read floor today; the forward keeps a future one noticed, not only counted
+ * (gate: ontology_node_staged_config_native G5f — dropping it reddens).
  */
 function asCaller<T>(principal: Principal, fn: () => Promise<T>): Promise<T> {
 	const ambient = currentRequestContext();
@@ -259,6 +264,7 @@ function asCaller<T>(principal: Principal, fn: () => Promise<T>): Promise<T> {
 		session: ambient?.session ?? null,
 		requestId: ambient?.requestId ?? '',
 		clientIp: ambient?.clientIp ?? '',
+		stagedConfig: ambient?.stagedConfig,
 		get frontierRefusals() {
 			return ambient?.frontierRefusals;
 		},

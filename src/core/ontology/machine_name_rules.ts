@@ -4,7 +4,8 @@
  * the record-write chokepoint (section_record/machine_name_save.ts) reads the
  * record under its row lock, builds the states below and acts on the verdicts.
  *
- * WHAT A SAVE MAY NOT DO to an ontology node record (`<tld>0/<id>`):
+ * THE RULES of an ontology node record (`<tld>0/<id>`) — which a save REFUSES
+ * and which it STAGES is THE VERDICT below (D4–D7):
  *  - `invalid`        write an ontology43 value with leading/trailing whitespace
  *                     or a control character, or several distinct values (the
  *                     generic rule until the model typology brings per-model
@@ -21,36 +22,65 @@
  *                     ontology44 is unset). AND, write-scoped, EMPTY a stated
  *                     ontology43 on a flag-Yes node, whatever else would derive:
  *                     a leftover label must never silently become the name
- *                     (canonicalTransitionViolation). A NULL machine_name on a
+ *                     (canonicalTransitionVerdict, D5 — HARD). A NULL machine_name on a
  *                     matrix_table / table node sends data to the wrong table
  *                     (plan §11.1) — this is the S0 guard;
  *  - `flag_mismatch`  (owner decision D12) state flag No on a node the
  *                     classification names (a model definition, or a node whose
- *                     model is in NAME_MODELS) — refused with guidance, never
- *                     auto-converted: set ontology44 Yes first.
+ *                     model is in NAME_MODELS) — never auto-converted: a
+ *                     user save stages it (flagged until ontology44 is Yes), a
+ *                     strict door refuses it with that guidance.
  * And on a localontology0 OVERRIDE record:
  *  - `override_flag`  state an ontology44 different from the node's flag — the
  *                     flag is canonical-only (a flip would silently rename or
  *                     translate a published name);
  *  - `invalid` / `without_flag` as above, against the NODE's flag.
  *
- * THE REFUSAL POLICY ("a write may not INTRODUCE a violation"): a verdict is
- * computed on the record before and after the write; a violation is refused when
- * the write introduced it — so an unrelated label edit on a node that already
+ * THE VERDICT ("a write may not INTRODUCE a violation" — staged config plan,
+ * rewrite-internal ONTOLOGY_NODE_STAGED_CONFIG, owner decisions D4–D7): a verdict
+ * is computed on the record before and after the write; only a violation the
+ * write INTRODUCED matters — an unrelated label edit on a node that already
  * carries a defect is never blocked (the defect stays an inspect finding,
  * ontology_state machineNameDefects). Write-scoped exceptions: an ontology43
  * write is always checked against `invalid` and `without_flag` (a write that
- * restates a bad name is still a bad write).
+ * restates a bad name is still a bad write). What an introduced violation DOES
+ * depends on its kind and on the door's MODE (`canonicalTransitionVerdict`):
+ *  - STAGED kinds (D4: `without_flag`, `required`, `flag_mismatch` — the
+ *    multi-field state rules, `isStagedKind`): in `stage` mode (a user's
+ *    component save) the write COMMITS and the record is reported as staged —
+ *    the record is the editing surface and may be transiently inconsistent;
+ *    the projection (dd_ontology) is what refuses it, holding the node at its
+ *    last good row until the record is consistent again (`nodeConfigDefects*`);
+ *  - HARD kinds (`invalid`, format / several values) and the write-scoped
+ *    D5 rule (EMPTY a stated ontology43 while the node stays flag Yes — a stated
+ *    flag does NOT disable the lg-spa rung, so emptying would publish a leftover
+ *    label as the name) are refused in every mode;
+ *  - in `strict` mode (D7: the automated converter doors, the removal and
+ *    observer doors — a record delete's inverse strip of ontology6 included)
+ *    EVERY introduced violation is refused and the transaction rolls back: no
+ *    automation may leave an ontology record defective. Pre-existing defects
+ *    still never block a strict door (a record delete must not be hostage to
+ *    an unrelated staged edit);
+ *  - every override kind (D6: `invalid`, `without_flag`, `override_flag`) is
+ *    HARD in both modes — each is fixable by one field (empty the override's
+ *    ontology43 / ontology44), so refusing it can never deadlock an editor.
  *
  * THE EDITOR ORDER: the edit form saves ONE component per request, so a
- * two-field invariant needs one direction to be allowed. A name-class node:
- * machine name (ontology43) first — allowed at flag unset (the effective flag is
- * the classification's Yes) and at flag No (STAGED: the parser drops it,
- * name_without_flag, until the flag says Yes — the way out of a flag_mismatch) —
- * then flag Yes. Flag No on a name-class node stays refused (D12), and so does
- * emptying a stated name. Un-naming a node stated Yes against its label class
- * (a deliberate explicit value, §6b rule 2) needs both keys in ONE write: a door
- * that writes several keys at once (MCP records_write, an import row).
+ * multi-field change passes through intermediate states. With the staged kinds
+ * every order commits; the record is flagged until the last field lands. Two
+ * orders stay refused: emptying a stated ontology43 while the flag is Yes (D5 —
+ * set the flag No first, then empty the name) and any malformed name.
+ *
+ * THE NODE CONFIGURATION PREDICATE (`nodeConfigDefects`): ONE pure predicate
+ * over a node's state, with two state builders — the live one at the chokepoint
+ * (machine_name_save.ts readNodeConfigState: save notices, config_state) and the
+ * projection one over the parser's own input (`nodeConfigDefectsFromInput`:
+ * override-merged, model resolved against the parse being written, plus the
+ * `model_unresolved`, which no save refuses). The live `config_state` adds the same
+ * `model_unresolved` when it would HOLD the node (configStateOf: the record's own
+ * model, its tld installed), so `defects: []` means "will project" for a canonical
+ * record. The two may still disagree on an overridden node (the projection judges
+ * the merged model); the projection verdict is the authoritative one for a held node.
  *
  * THE RESTORE CONVERSION (`convertRestoredMachineName`) — the Time Machine
  * doors (component restore, whole-record restore, undelete, bulk revert) are
@@ -68,7 +98,12 @@
 
 import { compareLocators, type Locator } from '../concepts/locator.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
-import { LEGACY_NAME_LANG, projectMachineName, type TermItem } from './machine_name.ts';
+import {
+	LEGACY_NAME_LANG,
+	type MachineNameInput,
+	projectMachineName,
+	type TermItem,
+} from './machine_name.ts';
 import {
 	DATA_NOLAN,
 	ONTOLOGY_IS_MODEL,
@@ -106,14 +141,17 @@ export type MachineNameScope = 'canonical' | 'override' | null;
 
 /** Which rules a write onto `sectionTipo` touching `keys` is under (pure; no database). */
 export function machineNameScope(sectionTipo: string, keys: Iterable<string>): MachineNameScope {
-	const scope = sectionScope(sectionTipo);
+	const scope = machineNameSectionScope(sectionTipo);
 	if (scope === null) return null;
 	const triggers = scope === 'override' ? OVERRIDE_TRIGGER_KEYS : TRIGGER_KEYS;
 	return [...keys].some((key) => triggers.has(key)) ? scope : null;
 }
 
-/** The rule family of a section: a canonical node section, the override section, or none. */
-function sectionScope(sectionTipo: string): MachineNameScope {
+/**
+ * The rule family of a section whatever key is written: a canonical node section,
+ * the override section, or none (the config-state readers judge a whole record).
+ */
+export function machineNameSectionScope(sectionTipo: string): MachineNameScope {
 	if (sectionTipo === LOCAL_ONTOLOGY_SECTION) return 'override';
 	return requiredOntologyTld(sectionTipo) === null ? null : 'canonical';
 }
@@ -156,6 +194,12 @@ export interface CanonicalNameState {
 	termItems: readonly TermItem[];
 	/** The classification (machine_name.ts isNameClassNode) of the node in this state. */
 	nameClass: boolean;
+	/**
+	 * The projection builder only: an unconverted override's legacy lg-spa rename
+	 * (machine_name.ts MachineNameInput.overrideLegacyName) — the kernel's first
+	 * rung, so it satisfies `required`. Absent on the live (record) builder.
+	 */
+	overrideLegacyName?: readonly string[] | null;
 }
 
 /** A localontology0 override record's machine-name state. */
@@ -242,6 +286,7 @@ function derivedName(state: CanonicalNameState): string | null {
 		overrideFlag: null,
 		termItems: state.termItems,
 		nameClass: state.nameClass,
+		overrideLegacyName: state.overrideLegacyName ?? null,
 	}).machine_name;
 }
 
@@ -261,44 +306,233 @@ export function overrideNameViolations(state: OverrideNameState): MachineNameVio
 }
 
 /**
- * THE REFUSAL POLICY (module header): the first violation of `after` the write
- * introduced, or null when the write may proceed. `nameWritten` = the write
- * touched ontology43 with at least one non-empty value (write-scoped checks).
+ * Every violation of `after` the write INTRODUCED (module header, THE VERDICT):
+ * a kind `before` did not have, or a write-scoped kind the write restates.
+ * `nameWritten` = the write touched ontology43 with at least one non-empty value.
  */
+export function introducedViolations(
+	before: readonly MachineNameViolation[],
+	after: readonly MachineNameViolation[],
+	nameWritten: boolean,
+): MachineNameViolation[] {
+	const had = new Set(before.map((violation) => violation.kind));
+	return after.filter((violation) => {
+		const writeScoped =
+			nameWritten && (violation.kind === 'invalid' || violation.kind === 'without_flag');
+		return writeScoped || !had.has(violation.kind);
+	});
+}
+
+/** The first introduced violation, or null when the write may proceed (strict semantics). */
 export function introducedViolation(
 	before: readonly MachineNameViolation[],
 	after: readonly MachineNameViolation[],
 	nameWritten: boolean,
 ): MachineNameViolation | null {
-	const had = new Set(before.map((violation) => violation.kind));
-	for (const violation of after) {
-		const writeScoped =
-			nameWritten && (violation.kind === 'invalid' || violation.kind === 'without_flag');
-		if (writeScoped || !had.has(violation.kind)) return violation;
-	}
-	return null;
+	return introducedViolations(before, after, nameWritten)[0] ?? null;
+}
+
+/** How a door applies the verdict (module header): a user save stages, automation is strict. */
+export type MachineNameRuleMode = 'stage' | 'strict';
+
+/** The canonical kinds a user save may commit while the record is incomplete (D4). */
+const STAGED_KINDS: ReadonlySet<MachineNameViolationKind> = new Set<MachineNameViolationKind>([
+	'without_flag',
+	'required',
+	'flag_mismatch',
+]);
+
+/**
+ * True for a STAGED kind (D4): a multi-field state rule a user save may leave
+ * broken for a while (the projection holds the node meanwhile). False for the
+ * HARD kinds — `invalid` (a malformed or multi-valued name) and `override_flag`
+ * (D6) — refused at every door.
+ */
+export function isStagedKind(kind: MachineNameViolationKind): boolean {
+	return STAGED_KINDS.has(kind);
+}
+
+/** What the chokepoint does with one canonical write: refuse it, or commit it (staged or clean). */
+export interface MachineNameVerdict {
+	/** The violation to refuse the write with (null = the write commits). */
+	refuse: MachineNameViolation | null;
+	/** The staged violations a committing write introduced (empty in strict mode). */
+	staged: MachineNameViolation[];
 }
 
 /**
- * THE CANONICAL VERDICT the chokepoint applies (module header): the refusal
- * policy over the two states, then the write-scoped `required` — a write that
- * EMPTIES a stated ontology43 on a node that stays flag Yes is refused even when
- * a bridge rung would still derive a name (lg-spa). Renaming (a new value in the
- * same write) is not emptying.
+ * D5, write-scoped: the write EMPTIES a stated ontology43 on a node that stays
+ * flag Yes — refused in every mode even when a bridge rung (lg-spa) would still
+ * derive a name. Renaming (a new value in the same write) is not emptying.
  */
+function emptiesStatedName(before: CanonicalNameState, after: CanonicalNameState): boolean {
+	return hasName(before.nameValues) && !hasName(after.nameValues) && effectiveFlag(after);
+}
+
+/**
+ * THE CANONICAL VERDICT the chokepoint applies (module header, THE VERDICT):
+ * strict refuses the first introduced violation; stage refuses only a HARD
+ * introduced kind and reports the STAGED ones; D5 is refused in both.
+ */
+export function canonicalTransitionVerdict(
+	before: CanonicalNameState,
+	after: CanonicalNameState,
+	nameWritten: boolean,
+	mode: MachineNameRuleMode,
+): MachineNameVerdict {
+	const introduced = introducedViolations(
+		canonicalNameViolations(before),
+		canonicalNameViolations(after),
+		nameWritten,
+	);
+	const refusable =
+		mode === 'strict'
+			? introduced
+			: introduced.filter((violation) => !isStagedKind(violation.kind));
+	const d5: MachineNameViolation | null = emptiesStatedName(before, after)
+		? { kind: 'required' }
+		: null;
+	const refuse = refusable[0] ?? d5;
+	if (refuse !== null || mode === 'strict') return { refuse, staged: [] };
+	return { refuse: null, staged: introduced.filter((violation) => isStagedKind(violation.kind)) };
+}
+
+/** The strict verdict's refusal alone (the converter's order checks, the pure gates). */
 export function canonicalTransitionViolation(
 	before: CanonicalNameState,
 	after: CanonicalNameState,
 	nameWritten: boolean,
 ): MachineNameViolation | null {
-	const introduced = introducedViolation(
-		canonicalNameViolations(before),
-		canonicalNameViolations(after),
-		nameWritten,
-	);
-	if (introduced !== null) return introduced;
-	const empties = hasName(before.nameValues) && !hasName(after.nameValues);
-	return empties && effectiveFlag(after) ? { kind: 'required' } : null;
+	return canonicalTransitionVerdict(before, after, nameWritten, 'strict').refuse;
+}
+
+// --- The node configuration predicate (module header) ------------------------
+
+/**
+ * THE PREDICATE: every rule a canonical node's state breaks — staged and hard
+ * kinds alike (empty = the node's configuration is complete and projectable).
+ */
+export function nodeConfigDefects(state: CanonicalNameState): MachineNameViolation[] {
+	return canonicalNameViolations(state);
+}
+
+/**
+ * A defect the PROJECTION judges: every save kind plus `model_unresolved` (the
+ * node names a model whose name resolves to nothing in the parse being written).
+ * Deliberately NOT a MachineNameViolationKind: no save refuses it (the model is
+ * another record), so the save's exhaustive refusal table never sees it.
+ */
+export type ProjectionDefectKind = MachineNameViolationKind | 'model_unresolved';
+
+export interface ProjectionDefect {
+	kind: ProjectionDefectKind;
+	/** For `invalid`: which rule. */
+	rule?: MachineNameViolation['rule'];
+	/** For `model_unresolved`: the model tipo that resolves to nothing. */
+	values?: unknown[];
+}
+
+/** The model the parse resolved for the node (parser: model_tipo + its machine-name model). */
+export interface ProjectionModel {
+	modelTipo: string | null;
+	model: string | null;
+}
+
+/**
+ * THE PROJECTION BUILDER (module header): the predicate over the parser's own
+ * machine-name input — ontology43 override-resolved, the canonical flag, the
+ * effective ontology5 items, the classification by the MERGED model, an
+ * unconverted override's lg-spa rename — plus the override's flag (an override
+ * may not state another flag than the node's: `override_flag`). With `model`
+ * given, a model_tipo whose model resolves to nothing adds `model_unresolved`;
+ * call it only AFTER any cross-package model fixpoint, or a model the same run
+ * derives later reads as unresolved. Pure.
+ */
+export function nodeConfigDefectsFromInput(
+	input: MachineNameInput,
+	model?: ProjectionModel,
+): ProjectionDefect[] {
+	const state = projectionState(input);
+	return [
+		...nodeConfigDefects(state),
+		...overrideFlagDefects(input.overrideFlag, effectiveFlag(state)),
+		...modelUnresolvedDefects(model),
+	];
+}
+
+/** The canonical state the parser's input stands for (override-resolved name, merged model). */
+function projectionState(input: MachineNameInput): CanonicalNameState {
+	return {
+		nameValues: input.componentValues ?? [],
+		flag: input.canonicalFlag,
+		termItems: input.termItems ?? [],
+		nameClass: input.nameClass,
+		overrideLegacyName: input.overrideLegacyName ?? null,
+	};
+}
+
+/** `override_flag` when an override states another flag than the node's effective one. */
+function overrideFlagDefects(overrideFlag: boolean | null, nodeFlag: boolean): ProjectionDefect[] {
+	return overrideFlag !== null && overrideFlag !== nodeFlag ? [{ kind: 'override_flag' }] : [];
+}
+
+/**
+ * `model_unresolved` when the node names a model whose name resolves to nothing (the
+ * parse's model, or the live record's — machine_name_save.ts configStateOf). Whether
+ * it HOLDS the node is the caller's second question (the model's tld installed).
+ */
+export function modelUnresolvedDefects(model: ProjectionModel | undefined): ProjectionDefect[] {
+	if (model === undefined || model.modelTipo === null || model.model !== null) return [];
+	return [{ kind: 'model_unresolved', values: [model.modelTipo] }];
+}
+
+/** One defect kind as the config_state wire carries it: the kind and the components to fix. */
+export interface NodeConfigDefectEntry {
+	kind: string;
+	components: string[];
+}
+
+/**
+ * The components an operator edits to clear each kind (canonical record:
+ * name/flag/classification; override record: its own name/flag). The UI marks
+ * them; the order is the order to read them in.
+ */
+const CANONICAL_DEFECT_COMPONENTS: Readonly<Record<MachineNameViolationKind, readonly string[]>> = {
+	invalid: [ONTOLOGY_MACHINE_NAME],
+	without_flag: [ONTOLOGY_MACHINE_NAME, ONTOLOGY_USE_MACHINE_NAME],
+	required: [ONTOLOGY_MACHINE_NAME, ONTOLOGY_USE_MACHINE_NAME],
+	flag_mismatch: [ONTOLOGY_USE_MACHINE_NAME, ONTOLOGY_MODEL, ONTOLOGY_IS_MODEL],
+	override_flag: [ONTOLOGY_USE_MACHINE_NAME],
+};
+
+const OVERRIDE_DEFECT_COMPONENTS: Readonly<Record<MachineNameViolationKind, readonly string[]>> = {
+	invalid: [ONTOLOGY_MACHINE_NAME],
+	without_flag: [ONTOLOGY_MACHINE_NAME],
+	required: [ONTOLOGY_MACHINE_NAME],
+	flag_mismatch: [ONTOLOGY_USE_MACHINE_NAME],
+	override_flag: [ONTOLOGY_USE_MACHINE_NAME],
+};
+
+/** The config_state entries of a record's defects (one per kind, first-seen order). Pure. */
+export function nodeConfigDefectEntries(
+	scope: Exclude<MachineNameScope, null>,
+	defects: readonly MachineNameViolation[],
+): NodeConfigDefectEntry[] {
+	const table = scope === 'override' ? OVERRIDE_DEFECT_COMPONENTS : CANONICAL_DEFECT_COMPONENTS;
+	const kinds = [...new Set(defects.map((defect) => defect.kind))];
+	return kinds.map((kind) => ({ kind, components: [...table[kind]] }));
+}
+
+/**
+ * The config_state entry of a HELD `model_unresolved` (the record's ontology6 names a
+ * model that resolves to nothing in an installed tld): fixed on ontology6. Pure.
+ */
+export function modelUnresolvedEntries(
+	defects: readonly ProjectionDefect[],
+): NodeConfigDefectEntry[] {
+	return defects.some((defect) => defect.kind === 'model_unresolved')
+		? [{ kind: 'model_unresolved', components: [ONTOLOGY_MODEL] }]
+		: [];
 }
 
 // --- The restore conversion kernel -------------------------------------------

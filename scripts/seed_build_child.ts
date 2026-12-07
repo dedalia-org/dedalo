@@ -20,11 +20,12 @@
  *    package's rows and derive dd_ontology to a fixpoint; then apply the release
  *    ontology packages in full (ontology_update.ts
  *    importOntologyPackage — the update's own per-file body), the private
- *    lists; derive dd_ontology; every shipped TLD
- *    must come out in sync. The clock is PINNED to the release date, so every
- *    stamp the engine writes is the same on every machine (reproducible seed).
+ *    lists; derive dd_ontology; every shipped TLD must come out in sync, with
+ *    no held node. The clock is PINNED to the release date, so every stamp the
+ *    engine writes is the same on every machine (reproducible seed).
  *  - verify: the whole fresh install of a compiled seed (installDbFromSeed →
- *    completeFreshInstall), the boot migrations, then the checks.
+ *    completeFreshInstall), the boot migrations, then the checks (in sync, no
+ *    held node).
  * Answers ONE JSON line last on stdout: {ok, checks, errors}.
  */
 
@@ -82,19 +83,36 @@ async function guard(plan: CompilePlan | VerifyPlan): Promise<void> {
 	}
 }
 
-/** Every listed TLD's dd_ontology equals the projection of its source records. */
-async function requireInSync(tlds: readonly string[]): Promise<void> {
-	const { inspectOntology } = await import('../src/core/ontology/ontology_state.ts');
-	for (const tld of tlds) {
-		const state = await inspectOntology(tld);
-		if (state.inSync && state.storedNodes > 0) {
-			answer.checks.push(`ontology ${tld} in sync (${state.storedNodes} nodes)`);
-		} else {
-			answer.errors.push(
-				`ontology ${tld} NOT in sync: ${state.storedNodes} stored, ${state.matrixNodes} source, ${state.drift.length} drift item(s), main node ${state.mainNodeOk ? 'ok' : 'missing'}`,
-			);
-		}
-	}
+/**
+ * Every listed TLD's dd_ontology equals the projection of its source records, and
+ * holds NO held node — ontology_state.ts releaseSyncLines (the ONE release check,
+ * gated there): `inSync` excludes held nodes (owner decision D1: an install / update
+ * keeps the last good row and goes on), so the release build asks for them
+ * EXPLICITLY (D2): a seed must never ship a record whose machine-name configuration
+ * is incomplete, nor a node standing at a stale row in place of its source. Runs on
+ * both compile and verify. EXPORTED (with `into`, the answer to fill) for the
+ * wiring leg of ontology_node_staged_config_native: the gate drives THIS function
+ * over a held scratch tld, so a revert of the compiler's check to a bare `inSync`
+ * loop goes red (the main body below runs only when spawned — import.meta.main).
+ */
+export async function requireInSync(
+	tlds: readonly string[],
+	into: ChildAnswer = answer,
+): Promise<void> {
+	const { releaseSyncLines } = await import('../src/core/ontology/ontology_state.ts');
+	const lines = await releaseSyncLines(tlds);
+	into.checks.push(...lines.checks);
+	into.errors.push(...lines.errors);
+}
+
+/**
+ * The child's verdict over a filled answer: ok ONLY when no check errored — so a held node
+ * (an error line from requireInSync) makes compile and verify REFUSE (exit 1). Exported
+ * for the same wiring leg as requireInSync (ontology_node_staged_config_native): a main()
+ * that reported ok over errors would ship a held node.
+ */
+export function answerOk(into: ChildAnswer): boolean {
+	return into.errors.length === 0;
 }
 
 async function compile(plan: CompilePlan): Promise<void> {
@@ -197,19 +215,24 @@ async function verify(plan: VerifyPlan): Promise<void> {
 	}
 }
 
-const planPath = process.argv[2];
-if (planPath === undefined) {
-	answer.errors.push('usage: seed_build_child.ts <plan.json>');
-	finish(2);
+/** The child's whole run: guard, the plan's task, ONE answer line, exit. */
+async function main(planPath: string | undefined): Promise<never> {
+	if (planPath === undefined) {
+		answer.errors.push('usage: seed_build_child.ts <plan.json>');
+		finish(2);
+	}
+	const plan = JSON.parse(readFileSync(planPath, 'utf8')) as CompilePlan | VerifyPlan;
+	try {
+		await guard(plan);
+		if (plan.task === 'compile') await compile(plan);
+		else await verify(plan);
+		answer.ok = answerOk(answer);
+	} catch (error) {
+		// The engine's own sentence when it has one; the class name otherwise.
+		answer.errors.push(error instanceof Error ? `${error.name}: ${error.message}` : String(error));
+	}
+	finish(answer.ok ? 0 : 1);
 }
-const plan = JSON.parse(readFileSync(planPath, 'utf8')) as CompilePlan | VerifyPlan;
-try {
-	await guard(plan);
-	if (plan.task === 'compile') await compile(plan);
-	else await verify(plan);
-	answer.ok = answer.errors.length === 0;
-} catch (error) {
-	// The engine's own sentence when it has one; the class name otherwise.
-	answer.errors.push(error instanceof Error ? `${error.name}: ${error.message}` : String(error));
-}
-finish(answer.ok ? 0 : 1);
+
+// Spawned by the compiler (seed_build.ts CHILD_SCRIPT) ⇒ run; imported by a gate ⇒ nothing runs.
+if (import.meta.main) await main(process.argv[2]);

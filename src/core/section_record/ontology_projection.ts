@@ -4,7 +4,8 @@
  *
  * THE INVARIANT (ONT-1/2/3, audit 2026-09-26): `dd_ontology(tld)` equals the
  * parse of `matrix_ontology(<tld>0)` (+ its `<tld>0` root) for every tld that
- * holds a projection, and a torn-down tld holds none. ("Active" = holds rows,
+ * holds a projection — EXCEPT HELD NODES (below) — and a torn-down tld holds
+ * none. ("Active" = holds rows,
  * getActiveTlds; nothing keys it on hierarchy4 yet — ontology_state
  * syncOntologyActivation.) The doors that write a tld's NODES from its source:
  *   - whole tld — `ontology/ontology_state.ts` rebuildOntology /
@@ -31,7 +32,36 @@
  *     no source record (closure: source records in the archive format).
  *     Contract: restore.ts's header; gate:
  *     test/unit/archive_restore_projection_native.test.ts;
- *   - the seed / test fixtures (`test_data/`, the install seed).
+ *   - the seed / test fixtures (`test_data/`, the install seed scaffold's
+ *     `\copy`);
+ *   - the ROW-LEVEL writers with no source record to parse — exempt from the
+ *     invariant by construction, each named so the list stays a census: the
+ *     archive restore above, the recovery slice swap (dd_ontology.ts
+ *     swapRecoverySliceIntoDdOntology, an INSERT…SELECT of a snapshot), the
+ *     seed scaffold `\copy`, and the machine-name fill of an underived row
+ *     (ontology_state.ts fillRowsOnlyMachineNames / fillUnderivedHeldRows —
+ *     the row re-upserted whole through the door, only its NULL
+ *     machine-name pair derived by the kernel's legacy rung).
+ *
+ * HELD NODES (staged machine-name config, owner decisions D1–D3, 2026-12-07).
+ * A source record is the EDITING surface and may be transiently inconsistent
+ * (a user's save STAGES an incomplete machine-name configuration —
+ * machine_name_rules.ts THE VERDICT); dd_ontology is what the engine RUNS on and
+ * receives only consistent nodes. So every projection door judges the parse
+ * with THE ONE PREDICATE over the parser's own input (machine_name_rules.ts
+ * nodeConfigDefectsFromInput, plus `model_unresolved` of a model whose tld is
+ * INSTALLED — owner ruling 2026-12-07, nodeHoldDefects) BEFORE any write: a
+ * defective node is HELD — its last good row stays as it is (excluded from the
+ * orphan delete of a whole-tld rebuild), or, when it never had one, nothing is
+ * written (D3). Held is its OWN channel, never drift (a drift kind would keep
+ * `inSync` false forever over a record only an editor can fix): the per-record
+ * door throws `OntologyNodeConfigHeld`, which the lifecycle and the setRecords
+ * batch TOLERATE (outcome `held` — a TM undelete of a defective record still
+ * restores the record); the whole-tld doors report `held` in the state
+ * (ontology_state.ts). Armed only on an ontology that defines ontology43/44
+ * (machine_name_save.ts machineNameComponentsDefined). Gate:
+ * test/unit/ontology_node_staged_config_native.test.ts.
+ *
  * Gates: test/unit/ontology_projection_guard_native.test.ts (the guard),
  * ontology_record_lifecycle_native.test.ts (the lifecycle),
  * ontology_derive_packages_native.test.ts + ontology_update_shell_native.test.ts
@@ -89,11 +119,21 @@ import {
 } from '../db/dd_ontology.ts';
 import { withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { isNameClassNode, type MachineNameInput } from '../ontology/machine_name.ts';
+import {
+	nodeConfigDefectsFromInput,
+	type ProjectionDefect,
+} from '../ontology/machine_name_rules.ts';
 import { ONTOLOGY_OVERWRITE } from '../ontology/ontology_tipos.ts';
-import { parseSectionRecordToOntologyNode } from '../ontology/parser.ts';
+import {
+	type OntologyNodeDefect,
+	type ParsedOntologyNode,
+	parseSectionRecordToOntologyNodeWithDefects,
+} from '../ontology/parser.ts';
 import { buildTipo, LOCAL_ONTOLOGY_SECTION, requiredOntologyTld } from '../ontology/tld.ts';
 import { changedDeclaredOrderTipos, declaredOrderSignature } from '../relations/order_locators.ts';
 import { currentPrincipal } from '../security/request_context.ts';
+import { isModelTldInstalled, machineNameComponentsDefined } from './machine_name_save.ts';
 
 declare const addressBrand: unique symbol;
 
@@ -165,10 +205,151 @@ export class ForeignOntologyNodeRefused extends DedaloError {
 }
 
 /**
+ * The refusal of a node whose machine-name configuration is incomplete (module
+ * header, HELD NODES) — a thin DedaloError family on `ontology.invalid_node`,
+ * like ForeignOntologyNodeRefused: the CLASS is the discriminator the tolerating
+ * doors catch (projectTolerant, ontology_write.ts setRecordsInDdOntology), so a
+ * grammar / constraint refusal of the same code stays fatal. Raised after the
+ * read-only parse and before any write: nothing was written for the node, its
+ * last good row (`hasRow`) is untouched.
+ */
+export class OntologyNodeConfigHeld extends DedaloError {
+	/** The operator line a tolerating door reports (a composed sentence, never raw text). */
+	readonly line: string;
+	/** The held node tipo. */
+	readonly node: string;
+	/** Every defect the projection verdict found (machine_name_rules.ts ProjectionDefect). */
+	readonly defects: readonly ProjectionDefect[];
+	/** True when the node keeps a last good dd_ontology row; false = no row (D3). */
+	readonly hasRow: boolean;
+
+	constructor(address: OntologyNodeAddress, defects: readonly ProjectionDefect[], hasRow: boolean) {
+		const kinds = defectKindList(defects);
+		const line = `${address.sectionTipo}/${address.sectionId}: node '${address.tipo}' held — machine-name configuration incomplete (${kinds}); ${hasRow ? 'its last good row is kept' : 'no row written'} until the record is complete`;
+		super('ontology.invalid_node', {
+			message: line,
+			coordinates: { node: address.tipo, defects: kinds },
+		});
+		this.name = 'OntologyNodeConfigHeld';
+		this.line = line;
+		this.node = address.tipo;
+		this.defects = defects;
+		this.hasRow = hasRow;
+	}
+}
+
+/** The distinct defect kinds, comma-joined (a log / coordinate token, first-seen order). */
+export function defectKindList(defects: readonly ProjectionDefect[]): string {
+	return [...new Set(defects.map((defect) => defect.kind))].join(',');
+}
+
+/**
+ * THE PROJECTION VERDICT (module header, HELD NODES), pure: every defect of a
+ * parsed node by the ONE predicate over the parser's own machine-name input —
+ * classified by the node's FINAL model (a whole-tld caller passes the node after
+ * its model fixpoint), `model_unresolved` judged against that same model. Empty
+ * = the node may be written. Call only when the guard is armed
+ * (projectionGuardArmed) and, for a whole-tld door, only after its model fixpoint.
+ */
+export function nodeProjectionDefects(
+	node: DdOntologyNode,
+	input: MachineNameInput | null,
+): ProjectionDefect[] {
+	if (input === null) return [];
+	return nodeConfigDefectsFromInput(
+		{ ...input, nameClass: isNameClassNode(node) },
+		{ modelTipo: node.model_tipo ?? null, model: node.model ?? null },
+	);
+}
+
+/**
+ * THE HOLD VERDICT every projection door shares: nodeProjectionDefects minus a
+ * `model_unresolved` whose model tld is not installed (machine_name_save.ts isModelTldInstalled — not a hold,
+ * the node projects with model NULL). Non-empty = hold the node. The installed check is
+ * read only when a `model_unresolved` is present (rare), never per node.
+ */
+export async function nodeHoldDefects(
+	node: DdOntologyNode,
+	input: MachineNameInput | null,
+): Promise<ProjectionDefect[]> {
+	const defects = nodeProjectionDefects(node, input);
+	const kept: ProjectionDefect[] = [];
+	for (const defect of defects) {
+		if (defect.kind === 'model_unresolved' && !(await modelDefectHolds(defect, node.tld))) {
+			continue;
+		}
+		kept.push(defect);
+	}
+	return kept;
+}
+
+/** Whether one `model_unresolved` holds: its model's tld is installed. */
+function modelDefectHolds(defect: ProjectionDefect, ownTld: string | null): Promise<boolean> {
+	const modelTipo = defect.values?.[0];
+	return typeof modelTipo === 'string'
+		? isModelTldInstalled(modelTipo, ownTld)
+		: Promise.resolve(true);
+}
+
+/** Whether the projection guard judges anything: the ontology defines ontology43/44 (P1). */
+export function projectionGuardArmed(): Promise<boolean> {
+	return machineNameComponentsDefined();
+}
+
+/**
+ * The single-record parse, its findings logged one warning each (the whole-tld
+ * doors REPORT them instead): the reference defects (SURF-1) and the
+ * machine-name findings.
+ */
+async function parseForProjection(address: OntologyNodeAddress): Promise<ParsedOntologyNode> {
+	const parsed = await parseSectionRecordToOntologyNodeWithDefects(
+		address.sectionTipo,
+		address.sectionId,
+	);
+	const source = `${address.sectionTipo}/${address.sectionId}`;
+	for (const defect of parsed.defects) warnReferenceDefect(source, parsed.node, defect);
+	for (const defect of parsed.machineNameDefects) {
+		const values =
+			defect.values === undefined ? '' : ` ${(JSON.stringify(defect.values) ?? '').slice(0, 96)}`;
+		console.warn(
+			`[ontology_projection] ${source}: machine name ${defect.kind}${values} on node ${JSON.stringify(parsed.node?.tipo ?? null)}`,
+		);
+	}
+	return parsed;
+}
+
+/** One dropped reference of a single-record parse (SURF-1; fix the source record). */
+function warnReferenceDefect(
+	source: string,
+	node: DdOntologyNode | null,
+	defect: OntologyNodeDefect,
+): void {
+	console.warn(
+		`[ontology_projection] ${source}: ${defect.column} ${(JSON.stringify(defect.value) ?? '').slice(0, 64)} is not a valid identifier — dropped from node ${JSON.stringify(node?.tipo ?? null)} (SURF-1; fix the source record)`,
+	);
+}
+
+/**
+ * The guard (module header, HELD NODES): throws OntologyNodeConfigHeld when the
+ * parsed node is defective — before any write; a no-op when the guard is unarmed.
+ */
+async function assertNodeConfigComplete(
+	address: OntologyNodeAddress,
+	parsed: ParsedOntologyNode & { node: DdOntologyNode },
+): Promise<void> {
+	if (!(await projectionGuardArmed())) return;
+	const defects = await nodeHoldDefects(parsed.node, parsed.machineNameInput);
+	if (defects.length === 0) return;
+	const hasRow = (await readDdOntologyRow(address.tipo)) !== null;
+	throw new OntologyNodeConfigHeld(address, defects, hasRow);
+}
+
+/**
  * Parse the record at `address` and upsert its node — only when the parse IS
- * that address's node. `tldless` = the record declares no tld (or is absent):
- * nothing written. A parse into another tld or tipo throws ForeignOntologyNodeRefused
- * BEFORE any write.
+ * that address's node and its machine-name configuration is complete.
+ * `tldless` = the record declares no tld (or is absent): nothing written. A
+ * parse into another tld or tipo throws ForeignOntologyNodeRefused, a defective
+ * node OntologyNodeConfigHeld (module header, HELD NODES) — both BEFORE any write.
  */
 export async function projectOntologyNode(
 	address: OntologyNodeAddress,
@@ -177,11 +358,13 @@ export async function projectOntologyNode(
 	// header, CONCURRENCY): joins the caller's transaction, or opens its own.
 	return withTransaction(async () => {
 		await lockOntologyProjection([address.tld]);
-		const node = await parseSectionRecordToOntologyNode(address.sectionTipo, address.sectionId);
+		const parsed = await parseForProjection(address);
+		const node = parsed.node;
 		if (node === null) return { kind: 'tldless' } as const;
 		if (node.tld !== address.tld || node.tipo !== address.tipo) {
 			throw new ForeignOntologyNodeRefused(address, node);
 		}
+		await assertNodeConfigComplete(address, { ...parsed, node });
 		// The portal order model's ontology-change trigger: the node's declared portal order
 		// BEFORE the upsert (read live, under the projection lock).
 		const orderBefore = declaredOrderSignature((await readDdOntologyRow(node.tipo))?.properties);
@@ -245,31 +428,40 @@ function developerOnly(context: string, tipo?: string): OntologyLifecycleOutcome
 }
 
 export interface OntologyLifecycleOutcome {
-	action: 'deleted' | 'projected' | 'reprojected' | 'skipped' | 'refused' | 'none';
+	action: 'deleted' | 'projected' | 'reprojected' | 'held' | 'skipped' | 'refused' | 'none';
 	tipo?: string;
 	reason?: string;
 }
 
 /**
- * Project `address`, turning the NAMESPACE refusal (ForeignOntologyNodeRefused) into a
- * warning. Nothing else is swallowed: a grammar / constraint refusal or any other error
- * propagates and aborts the caller's unit. No savepoint is needed for that: the namespace
- * refusal is raised after a read-only parse and before any statement, so the caller's
- * transaction holds no failed statement when it goes on.
+ * Project `address`, turning the NAMESPACE refusal (ForeignOntologyNodeRefused) and the
+ * HELD verdict (OntologyNodeConfigHeld — module header, HELD NODES) into a warning and a
+ * kind. Nothing else is swallowed: a grammar / constraint refusal or any other error
+ * propagates and aborts the caller's unit. No savepoint is needed for that: both are
+ * raised after read-only statements (the parse, the held node's row probe) and before
+ * any write, so the caller's transaction holds no failed statement when it goes on.
  */
 async function projectTolerant(
 	address: OntologyNodeAddress,
 	context: string,
-): Promise<'projected' | 'tldless' | 'refused'> {
+): Promise<'projected' | 'tldless' | 'refused' | 'held'> {
 	try {
 		return (await projectOntologyNode(address)).kind;
 	} catch (error) {
-		if (!(error instanceof ForeignOntologyNodeRefused)) throw error;
+		const kind = toleratedKind(error);
+		if (kind === null) throw error;
 		console.warn(
-			`[ontology_projection] ${context}: ${address.sectionTipo}/${address.sectionId} not projected — ${error.line}`,
+			`[ontology_projection] ${context}: ${address.sectionTipo}/${address.sectionId} not projected — ${(error as ForeignOntologyNodeRefused | OntologyNodeConfigHeld).line}`,
 		);
-		return 'refused';
+		return kind;
 	}
+}
+
+/** The tolerated refusal a projection error is (projectTolerant), or null = fatal. */
+function toleratedKind(error: unknown): 'refused' | 'held' | null {
+	if (error instanceof ForeignOntologyNodeRefused) return 'refused';
+	if (error instanceof OntologyNodeConfigHeld) return 'held';
+	return null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -327,10 +519,29 @@ async function overrideLifecycle(
 	return overrideOutcome(kinds);
 }
 
-/** What an override's re-parse answers: the re-projected tipos, else a refusal, else nothing. */
+/** The tipos of `kinds` that came out as `wanted`, comma-joined ('' when none). */
+function tiposOfKind(kinds: ReadonlyMap<string, TolerantKind>, wanted: TolerantKind): string {
+	return [...kinds]
+		.filter(([, kind]) => kind === wanted)
+		.map(([tipo]) => tipo)
+		.join(',');
+}
+
+/** The reason naming held targets next to re-projected ones ({} when none is held). */
+function heldReason(held: string): Pick<OntologyLifecycleOutcome, 'reason'> {
+	return held === '' ? {} : { reason: `held (configuration incomplete): ${held}` };
+}
+
+/**
+ * What an override's re-parse answers: the re-projected tipos (naming any held one),
+ * else the HELD tipos (module header — the override's birth or death still commits; the
+ * node keeps its last good row), else a refusal, else nothing.
+ */
 function overrideOutcome(kinds: ReadonlyMap<string, TolerantKind>): OntologyLifecycleOutcome {
-	const reprojected = [...kinds].filter(([, kind]) => kind === 'projected').map(([tipo]) => tipo);
-	if (reprojected.length > 0) return { action: 'reprojected', tipo: reprojected.join(',') };
+	const reprojected = tiposOfKind(kinds, 'projected');
+	const held = tiposOfKind(kinds, 'held');
+	if (reprojected !== '') return { action: 'reprojected', tipo: reprojected, ...heldReason(held) };
+	if (held !== '') return { action: 'held', tipo: held, ...heldReason(held) };
 	return [...kinds.values()].includes('refused')
 		? { action: 'refused', reason: 'override target parses outside its namespace' }
 		: NO_PROJECTED_TARGET;
@@ -340,6 +551,7 @@ function overrideOutcome(kinds: ReadonlyMap<string, TolerantKind>): OntologyLife
 const BIRTH_OUTCOME: Readonly<Record<TolerantKind, Omit<OntologyLifecycleOutcome, 'tipo'>>> = {
 	projected: { action: 'projected' },
 	refused: { action: 'refused', reason: 'record declares another tld' },
+	held: { action: 'held', reason: 'machine-name configuration incomplete' },
 	tldless: { action: 'skipped', reason: 'record declares no tld' },
 };
 
@@ -366,14 +578,16 @@ async function governedBirth(
  *  - governed, `birth` (an undelete): re-projected — but only into a tld whose
  *    root `<tld>0` is projected (a torn-down tld — no root — is never
  *    re-planted). A record parsing into another namespace is REFUSED with a
- *    warning, never a throw (ForeignOntologyNodeRefused only — any other error
- *    aborts the unit): a restore is not blocked, and inspectOntology keeps
- *    naming the record as `foreign`.
+ *    warning, never a throw, and a defective one is HELD the same way
+ *    (ForeignOntologyNodeRefused / OntologyNodeConfigHeld only — any other
+ *    error aborts the unit): a restore is not blocked, and inspectOntology keeps
+ *    naming the record as `foreign` / `held`.
  *  - `localontology0` (an override): each node its ontology42 addresses
  *    (`relationImage` = the before-image on death, the after-image on birth)
  *    is re-parsed — only when that node is already projected. The parser then
  *    picks the next-lowest override, or the canonical record. An override never
- *    deletes a canonical node and never creates one.
+ *    deletes a canonical node and never creates one; a node its birth or death
+ *    leaves defective is HELD (its row untouched, outcome `held`).
  *  - anything else: nothing (`none`, decided from the section tipo alone — no
  *    database read, so the chokepoints call this unconditionally).
  * Every branch that writes takes the tld's projection lock first; the CONTENT

@@ -30,6 +30,16 @@
  *     still returns, with `validation_error`. There is no
  *     quarantine table (the Dédalo way: no bespoke tables); the report is the
  *     record of what went.
+ * HELD NODES ARE NEVER DELETED HERE (ontology_state.ts HELD NODES, owner decision
+ * D1): a held node's row is its LAST GOOD state, kept until its record's
+ * machine-name configuration is complete — deleting it (pre-delete or reclaim)
+ * would silently turn D1 into D3 (no row). The apply asks each planned tld for
+ * its held set first (advisory — read outside the projection lock) and leaves those
+ * rows where they are (`detail.kept_held`); the reclaim itself re-decides under the
+ * lock (ontology_state.ts reclaimRows), so a node staged in between is kept too;
+ * they stay violators, and the VALIDATE stays blocked on them, until the record
+ * is completed and its tld rebuilt.
+ *
  * Deletion happens ONLY on an operator apply: the scheduled boot run is DRY
  * (no autoApply) — it reports, so an install carrying violators says so at
  * every boot.
@@ -47,6 +57,7 @@ import {
 } from '../db/dd_ontology.ts';
 import type { ReconcileDefinition, ReconcileReport } from '../reconcile/registry.ts';
 import {
+	inspectOntology,
 	type OntologyWriteResult,
 	rebuildOntology,
 	tldHasSourceRecords,
@@ -150,34 +161,64 @@ async function validateAfterRepair(): Promise<ValidationStep> {
 }
 
 /** What an APPLY did. */
-interface RepairOutcome {
+export interface RepairOutcome {
 	/** Original violators now gone or clean (on a failed VALIDATE: the deleted rows only). */
 	applied: number;
 	rebuilt: Record<string, Pick<OntologyWriteResult, 'ok' | 'msg' | 'errors'>>;
 	deleted: DeletedDdOntologyRow[];
+	/** Violating rows left in place because their node is HELD (module header). */
+	keptHeld: string[];
 	step: ValidationStep;
+}
+
+/**
+ * The HELD tipos among the planned rows' tlds (module header, HELD NODES ARE NEVER
+ * DELETED HERE) — asked of the one held set (ontology_state.ts inspectOntology). A tld
+ * with no source records holds none (nothing to parse), so it is not inspected.
+ */
+async function heldTiposOf(plan: readonly IdentifierRepairRow[]): Promise<Set<string>> {
+	const held = new Set<string>();
+	const tlds = new Set(
+		plan.flatMap((row) => (row.rebuildTld === undefined ? [] : [row.rebuildTld])),
+	);
+	for (const tld of tlds) {
+		for (const item of (await inspectOntology(tld)).held) held.add(item.tipo);
+	}
+	return held;
 }
 
 /**
  * APPLY: delete the unaddressable rows FIRST (each captured whole — a row a tld
  * rebuild wiped first would be gone without a record), then rebuild, then
- * VALIDATE.
+ * VALIDATE. A HELD node's row is neither pre-deleted nor reclaimed (module header):
+ * it is left out of the plan the apply runs, and named in `keptHeld`. The pre-read
+ * (heldTiposOf) runs OUTSIDE the projection lock, so it is ADVISORY for the reclaim:
+ * rebuildOntology re-decides the held set under its lock and keeps any held row its
+ * reclaimIds name (ontology_state.ts reclaimRows), reported back as `outcome.keptHeld`. Exported for
+ * the held leg of ontology_node_staged_config_native (a planned row of a held node
+ * survives the apply); the only production caller is the reconcile below.
  */
-async function applyRepair(plan: readonly IdentifierRepairRow[]): Promise<RepairOutcome> {
+export async function applyRepair(plan: readonly IdentifierRepairRow[]): Promise<RepairOutcome> {
+	const held = await heldTiposOf(plan);
+	const runnable = plan.filter((row) => !held.has(row.tipo));
 	const deleted = await deleteDdOntologyRowsReturning(
-		plan.filter((row) => row.action === 'delete').map((row) => row.id),
+		runnable.filter((row) => row.action === 'delete').map((row) => row.id),
 	);
 	for (const row of deleted) logDeleted(row);
 	const rebuilt: RepairOutcome['rebuilt'] = {};
-	for (const [tld, reclaimIds] of rebuildGroups(plan)) {
+	for (const [tld, reclaimIds] of rebuildGroups(runnable)) {
 		const outcome = await rebuildOntology(tld, -1, { reclaimIds });
 		rebuilt[tld] = { ok: outcome.ok, msg: outcome.msg, errors: outcome.errors };
+		// The AUTHORITATIVE held decision is the rebuild's, under its projection lock: a node
+		// staged after the advisory pre-read above is kept there, and reported here.
+		for (const tipo of outcome.keptHeld ?? []) held.add(tipo);
 	}
+	const keptHeld = plan.filter((row) => held.has(row.tipo)).map((row) => row.tipo);
 	const step = await validateAfterRepair();
-	if (!('validation' in step)) return { applied: deleted.length, rebuilt, deleted, step };
+	if (!('validation' in step)) return { applied: deleted.length, rebuilt, deleted, keptHeld, step };
 	const remaining = new Set(step.validation.violators.map((row) => row.id));
 	const applied = plan.filter((row) => !remaining.has(row.id)).length;
-	return { applied, rebuilt, deleted, step };
+	return { applied, rebuilt, deleted, keptHeld, step };
 }
 
 /** The report detail of the final VALIDATE step. */
@@ -218,7 +259,7 @@ export const ONTOLOGY_IDENTIFIERS_RECONCILE: ReconcileDefinition = {
 		if (!apply) {
 			return { drift: plan.length, applied: 0, detail: { rows: plan, constraints } };
 		}
-		const { applied, rebuilt, deleted, step } = await applyRepair(plan);
+		const { applied, rebuilt, deleted, keptHeld, step } = await applyRepair(plan);
 		return {
 			drift: plan.length,
 			applied,
@@ -227,6 +268,7 @@ export const ONTOLOGY_IDENTIFIERS_RECONCILE: ReconcileDefinition = {
 				constraints_before: constraints,
 				rebuilt,
 				deleted,
+				kept_held: keptHeld,
 				...validationDetail(step, constraints),
 			},
 		};

@@ -48,15 +48,35 @@ export interface RequestContext {
 	 * security/frontier_scope.ts noteFrontierRefusal, read by the envelope
 	 * layer so a narrowed `ok:true` answer carries its `notices[]` entry.
 	 *
-	 * MUTABLE ON PURPOSE, and the ONE mutable field here. The refusal happens
-	 * deep in the assembler / the export walk, far below any layer that could
-	 * pass it upward as a return value; the scope object is created once per
-	 * request by dispatchRqo, so appending to it is request-scoped BY
+	 * MUTABLE ON PURPOSE, and the ONE mutable (reassignable) FIELD here — the
+	 * two ledgers below are readonly REFERENCES to mutable objects. The refusal
+	 * happens deep in the assembler / the export walk, far below any layer that
+	 * could pass it upward as a return value; the scope object is created once
+	 * per request by dispatchRqo, so appending to it is request-scoped BY
 	 * CONSTRUCTION — no module state, no cross-request bleed, nothing to clear.
 	 * Absent until the first refusal: a request that narrowed nothing carries
-	 * no array at all.
+	 * no array at all — which is why a derived context must FORWARD it with a
+	 * getter/setter pair (read_floor.ts asCaller), never copy it.
 	 */
 	frontierRefusals?: FrontierRefusal[];
+	/**
+	 * The STAGED machine-name config collector
+	 * (section_record/staged_config_notices.ts): the ontology records whose
+	 * committed write left their machine-name configuration incomplete, drained
+	 * into the request's `notices[]` by the dispatch chokepoint. A readonly
+	 * REFERENCE to a mutable object (contents appended at COMMIT, far below the
+	 * door), created EAGERLY by dispatchRqo for every action — unlike
+	 * `frontierRefusals`, present from the start. A SPREAD-derived context
+	 * (`{...ctx}`, select_family.ts's label read) carries the SAME object by
+	 * construction; a context built as a FRESH object literal carries it only
+	 * if it forwards the field by hand (read_floor.ts asCaller does). A literal
+	 * that omits it (diffusion/export/grid.ts's read-only export scope) has NO
+	 * collector: a staged write below it would be counted + logged, not
+	 * noticed — harmless there (no write runs below it). Absent outside a
+	 * dispatched request unless `withStagedConfigCollector` opened one: a
+	 * staged write there is still counted + logged, just not noticed.
+	 */
+	readonly stagedConfig?: StagedConfigCollector;
 	/**
 	 * The record-scope ledger (security/scope_ledger.ts): whether the one
 	 * record-scope predicate ran in this request and which records it admitted.
@@ -75,6 +95,16 @@ export interface RequestContext {
 	 * Gate: test/unit/mcp_stdio_surface_tripwire.test.ts (one setter).
 	 */
 	readonly surface?: 'mcp_stdio';
+}
+
+/**
+ * The staged machine-name config collector's shape (RequestContext
+ * `stagedConfig`): record address key → the record. Declared HERE, structurally,
+ * so the security layer imports nothing from the write path; its one writer and
+ * reader is section_record/staged_config_notices.ts.
+ */
+export interface StagedConfigCollector {
+	readonly records: Map<string, { table: string; sectionTipo: string; sectionId: number }>;
 }
 
 const requestContextStore = new AsyncLocalStorage<RequestContext>();

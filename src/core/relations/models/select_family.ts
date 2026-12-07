@@ -172,6 +172,11 @@ async function ownReadOnlyDatalist(
 		return null;
 	const { runWithRequestContext } = await import('../../security/request_context.ts');
 	const labelLang = await datalistLabelLang();
+	// The derived context drops ONLY the principal: the spread carries every
+	// other field, the request's staged machine-name config collector included
+	// (`stagedConfig` — created eagerly by dispatchRqo, so the spread shares the
+	// SAME object; section_record/staged_config_notices.ts), so nothing noted
+	// below reaches a throwaway copy.
 	const all = await runWithRequestContext({ ...requestContext, principal: undefined }, () =>
 		getEditDatalist(
 			context.ddo.tipo,

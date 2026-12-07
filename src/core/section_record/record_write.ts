@@ -86,9 +86,17 @@
  *      WC-2026-11-04-ontology-machine-names; machine_name_save.ts): a key write
  *      onto an ontology node record (`<tld>0`, or a localontology0 override)
  *      touching the name / flag / label / model keys runs INSIDE one transaction
- *      with its own row lock and verdict: the save entries REFUSE a write that
- *      would introduce a machine-name violation (typed `ontology.machine_name_*`,
- *      400), the atomic append likewise; the RESTORE entries (persistRestoredKeys,
+ *      with its own row lock and verdict, in the MODE its entry declares
+ *      (KeyWriteMode.machineNames, owner decisions D4–D7): `stage` — the user
+ *      save entry (persistRecordKeys) and the atomic append COMMIT a write that
+ *      introduces a STAGED kind (without_flag / required / flag_mismatch), the
+ *      record registered for the post-commit `ontology.machine_name_staged`
+ *      notice, and REFUSE a hard one (invalid, the D5 emptying, every override
+ *      kind); `strict` — the removal and observer entries (a record delete's
+ *      inverse strip of ontology6 included) refuse EVERY introduced violation
+ *      (typed `ontology.machine_name_*`, 400, rolled back), as does any write
+ *      run inside machine_name_save.ts withStrictMachineNameRules (the
+ *      converter); `convert` — the RESTORE entries (persistRestoredKeys,
  *      persistRecordColumns, the birth) are never refused — the restored state
  *      passes through the conversion kernel (ontology/machine_name_rules.ts).
  *      Armed only on an ontology that defines ontology43 + ontology44.
@@ -331,6 +339,8 @@ export async function persistRecordKeys(
 		// reorder, or the same value), or it is refused (record.derived_slot).
 		coveredSlots: 'refuse',
 		targets: 'verify',
+		// §3g — a user's component save: a staged machine-name kind commits (D4).
+		machineNames: 'stage',
 	});
 }
 
@@ -360,6 +370,7 @@ export async function persistRestoredKeys(
 		law: 'save',
 		ledger: true,
 		coveredSlots: 'recompute',
+		machineNames: 'convert',
 		targets: {
 			exempt:
 				'a restore writes a PAST value verbatim (Time Machine); a locator to a since-deleted ' +
@@ -388,6 +399,8 @@ export async function persistRelationRemovalKeys(
 		law: 'removal',
 		ledger: true,
 		coveredSlots: 'change',
+		// §3g — D7: an automated removal (a delete's inverse strip) never stages.
+		machineNames: 'strict',
 		targets: { exempt: 'the removal doors only remove locators: nothing is added' },
 	});
 }
@@ -411,6 +424,7 @@ export async function persistObserverMirrorKeys(
 		law: 'save',
 		ledger: false,
 		coveredSlots: 'change',
+		machineNames: 'strict',
 		targets: {
 			exempt:
 				'a mirror is DERIVED from truth: a referencer deleted meanwhile triggers its own ' +
@@ -447,6 +461,7 @@ export async function persistObserverResaveKeys(
 		law: 'save',
 		ledger: false,
 		coveredSlots: 'change',
+		machineNames: 'strict',
 		targets: 'verify',
 	});
 }
@@ -471,6 +486,13 @@ interface KeyWriteMode {
 	 * the entry is exempt, with the reason stated where the census reads it.
 	 */
 	targets: 'verify' | { exempt: string };
+	/**
+	 * §3g — how the machine-name verdict applies to this entry: `stage` (a user's
+	 * save: staged kinds commit, hard kinds refused), `strict` (automation, D7:
+	 * every introduced violation refused), `convert` (a restore: never refused,
+	 * converted). Inside withStrictMachineNameRules every `stage` is strict.
+	 */
+	machineNames: 'stage' | 'strict' | 'convert';
 }
 
 /** The COVERED OBSERVER slots among a savePath's relation keys (a restored past derivation). */
@@ -1033,7 +1055,7 @@ async function writeKeyEntry(
 		await withTransaction(async () => {
 			// §3h — the ADDED targets' locks before the verdict's row lock (the one order).
 			await lockAddedTargetsAhead(target, targetedItems(ruledPath, mode));
-			const savePath = await machineNameRuledPath(target, ruledPath, mode.door);
+			const savePath = await machineNameRuledPath(target, ruledPath, mode);
 			await writeKeys(target, savePath, audit, derived, mode);
 		});
 		return;
@@ -1077,17 +1099,18 @@ async function machineNameRulesApply(
 }
 
 /**
- * §3g verdict, inside the write's transaction: a RESTORE entry's path through the
- * conversion kernel (never refused); every other entry's path checked as given
- * (a refusal throws a typed `ontology.machine_name_*`).
+ * §3g verdict, inside the write's transaction: a `convert` entry's path through
+ * the conversion kernel (never refused); every other entry's path judged as
+ * given in its declared mode (a refusal throws a typed `ontology.machine_name_*`;
+ * a staged write commits and is registered for its notice).
  */
 async function machineNameRuledPath(
 	target: RecordWriteTarget,
 	savePath: readonly SavePathItem[],
-	door: string,
+	mode: KeyWriteMode,
 ): Promise<readonly SavePathItem[]> {
-	if (door === 'persistRestoredKeys') return convertRestoredKeys(target, savePath, door);
-	await assertMachineNameWrite(target, savePath);
+	if (mode.machineNames === 'convert') return convertRestoredKeys(target, savePath, mode.door);
+	await assertMachineNameWrite(target, savePath, mode.machineNames);
 	return savePath;
 }
 
@@ -1314,8 +1337,9 @@ export async function persistAppendedKeyItems(
 	await withTransaction(async () => {
 		// §3h — the inserts' targets locked FIRST, before anything locks the row.
 		const targeted = await lockAppendTargets(column, inserts);
-		// §3g — the machine-name rules over the stored value plus the inserts.
-		await assertMachineNameAppend(target, column, key, inserts);
+		// §3g — the machine-name rules over the stored value plus the inserts; the
+		//    append is a user's component save (save_component), so it stages (D4).
+		await assertMachineNameAppend(target, column, key, inserts, 'stage');
 		await assertParentLinkKeys(target, [{ column, key, value: inserts }], 'append');
 		const appended = await appendMatrixKeyItems(
 			target.table,
@@ -1387,6 +1411,8 @@ async function appendDerivations(
 		ledger: true,
 		coveredSlots: 'change',
 		targets: 'verify',
+		// §3g — the append's own verdict ran already (assertMachineNameAppend, 'stage').
+		machineNames: 'stage',
 	});
 	if (plan.observed.length === 0 && plan.indexed.length === 0 && !targeted) {
 		return { changes: [], indexWrites: [] };

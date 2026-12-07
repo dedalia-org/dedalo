@@ -283,6 +283,7 @@
 	"error_ontology_machine_name_invalid": "${node} का मशीन नाम मान्य नहीं है (${rule}): एक ही मान, आगे-पीछे कोई रिक्त स्थान नहीं, कोई नियंत्रण वर्ण नहीं",
 	"error_ontology_machine_name_override_flag": "ओवरराइड ${node} का \"मशीन नाम का उपयोग करें\" नहीं बदल सकता; ओवरराइड में इसे खाली छोड़ें",
 	"error_ontology_machine_name_required": "${node} मशीन नाम का उपयोग करता है: इस बदलाव से पहले मशीन नाम भरें",
+	"error_ontology_machine_name_staged": "सहेजा गया। ${node}: मशीन नाम का कॉन्फ़िगरेशन अधूरा है — पूरा होने तक ऑन्टोलॉजी पर लागू नहीं होगा।",
 	"error_ontology_machine_name_without_flag": "${node} मशीन नाम का उपयोग नहीं करता: पहले \"मशीन नाम का उपयोग करें\" को हाँ पर सेट करें, या मशीन नाम खाली छोड़ें",
 	"error_ontology_teardown_refused": "${tld} की ऑन्टोलॉजी इस रिकॉर्ड से हटाई या दोबारा नहीं बनाई जा सकती (${reason})",
 	"error_password_reset_failed": "पासवर्ड रीसेट नहीं किया जा सका",

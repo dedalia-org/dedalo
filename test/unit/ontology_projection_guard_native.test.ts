@@ -33,6 +33,12 @@
  * returns descendants under their own sections, the control goes red and the refusal can be
  * replaced by per-section projection.
  *
+ * G2g (2026-12-07, staged machine-name config D1/D3): a record whose machine-name configuration
+ * is incomplete is HELD — `OntologyNodeConfigHeld` (same code, its own class, so the tolerating
+ * doors catch it and nothing else) is raised before any write: the last good row stays
+ * byte-identical, a record with none gets none, and a setRecords batch names it in `held`
+ * (never `errors`) while projecting the rest.
+ *
  * Scratch: tlds `zzgua` (section zzgua0) + `zzgub` (zzgub0); one `test3` scratch record; one
  * `ontology1` row at id 942601. Swept before and after; zero residue asserted.
  */
@@ -49,7 +55,10 @@ import {
 	setRecordsInDdOntology,
 } from '../../src/core/ontology/ontology_write.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
-import { ForeignOntologyNodeRefused } from '../../src/core/section_record/ontology_projection.ts';
+import {
+	ForeignOntologyNodeRefused,
+	OntologyNodeConfigHeld,
+} from '../../src/core/section_record/ontology_projection.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { toolOntologySetRecords } from '../../tools/tool_ontology/server/tool_ontology.ts';
@@ -238,6 +247,85 @@ describe('G2f: the tolerated refusal is the foreign-namespace one, by class', ()
 			spy.mockRestore();
 		}
 		expect(await rowOf(`${OWN}6`)).toBeNull();
+	});
+});
+
+// ---------------------------------------------------------------------------
+// G2g — a HELD node (staged machine-name config) is tolerated by class, never written
+// ---------------------------------------------------------------------------
+
+/**
+ * Stage an incomplete machine-name configuration on a seeded record (owner decision D4 —
+ * what an editor's one-component saves may leave): a name (ontology43) on a label-class
+ * node whose flag (ontology44) is No — `without_flag`.
+ */
+async function stageDefect(sectionTipo: string, sectionId: number): Promise<void> {
+	await sql.unsafe(
+		`UPDATE matrix_ontology
+		    SET string = string || $3::text::jsonb, relation = relation || $4::text::jsonb
+		  WHERE section_tipo = $1 AND section_id = $2`,
+		[
+			sectionTipo,
+			sectionId,
+			JSON.stringify({ ontology43: [{ id: 1, lang: 'lg-nolan', value: 'zz_staged' }] }),
+			JSON.stringify({
+				ontology44: [
+					{
+						id: 1,
+						type: 'dd151',
+						section_id: '2',
+						section_tipo: 'dd64',
+						from_component_tipo: 'ontology44',
+					},
+				],
+			}),
+		],
+	);
+	await clearOntologyDerivedCaches();
+}
+
+describe('G2g: a held node is refused BY CLASS before any write — its last good row kept', () => {
+	test('insertDdOntologyRecord: OntologyNodeConfigHeld (ontology.invalid_node), the row byte-identical', async () => {
+		await seed('matrix_ontology', OWN_SECTION, 7, OWN, 'own seven');
+		expect(await insertDdOntologyRecord(OWN_SECTION, 7)).toBe(`${OWN}7`);
+		const row = await rowOf(`${OWN}7`);
+		await stageDefect(OWN_SECTION, 7);
+
+		const refusal = await insertDdOntologyRecord(OWN_SECTION, 7).catch((error: unknown) => error);
+		expect(refusal).toBeInstanceOf(OntologyNodeConfigHeld);
+		expect(refusal).not.toBeInstanceOf(ForeignOntologyNodeRefused);
+		expect((refusal as DedaloError).code).toBe('ontology.invalid_node');
+		expect((refusal as OntologyNodeConfigHeld).coordinates?.node).toBe(`${OWN}7`);
+		expect(await rowOf(`${OWN}7`)).toEqual(row);
+	});
+
+	test('a defective record with NO row: refused, no row written (D3)', async () => {
+		await seed('matrix_ontology', OWN_SECTION, 8, OWN, 'own eight');
+		await stageDefect(OWN_SECTION, 8);
+		const refusal = await insertDdOntologyRecord(OWN_SECTION, 8).catch((error: unknown) => error);
+		expect(refusal).toBeInstanceOf(OntologyNodeConfigHeld);
+		expect((refusal as OntologyNodeConfigHeld).hasRow).toBe(false);
+		expect(await rowOf(`${OWN}8`)).toBeNull();
+	});
+
+	test('setRecordsInDdOntology list mode: the held record is reported as held, the good one projected', async () => {
+		await seed('matrix_ontology', OWN_SECTION, 7, OWN, 'own seven');
+		await seed('matrix_ontology', OWN_SECTION, 8, OWN, 'own eight');
+		expect(await insertDdOntologyRecord(OWN_SECTION, 7)).toBe(`${OWN}7`);
+		const row = await rowOf(`${OWN}7`);
+		await stageDefect(OWN_SECTION, 7);
+
+		const response = await setRecordsInDdOntology({
+			sectionTipo: OWN_SECTION,
+			sectionIds: [7, 8],
+			userId: -1,
+		});
+		expect(response.errors).toEqual([]);
+		expect(response.processed_count).toBe(1);
+		expect(response.held?.length).toBe(1);
+		expect(response.held?.[0]).toContain(`node '${OWN}7' held`);
+		expect(await rowOf(`${OWN}7`)).toEqual(row);
+		expect(await rowOf(`${OWN}8`)).not.toBeNull();
 	});
 });
 

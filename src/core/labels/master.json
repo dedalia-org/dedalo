@@ -283,6 +283,7 @@
 	"error_ontology_machine_name_invalid": "The machine name of ${node} is not valid (${rule}): one value, no surrounding spaces, no control characters",
 	"error_ontology_machine_name_override_flag": "An override cannot change \"Use machine name\" of ${node}; leave it empty on the override",
 	"error_ontology_machine_name_required": "${node} uses a machine name: fill the machine name before this change",
+	"error_ontology_machine_name_staged": "Saved. ${node}: machine-name configuration incomplete — not applied to the ontology until complete.",
 	"error_ontology_machine_name_without_flag": "${node} does not use a machine name: set \"Use machine name\" to Yes first, or leave the machine name empty",
 	"error_ontology_teardown_refused": "The ontology of ${tld} cannot be deleted or rebuilt from this record (${reason})",
 	"error_password_reset_failed": "The password could not be reset",

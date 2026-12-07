@@ -67,3 +67,19 @@
   projection / teardown interleaved with a delete or undelete; R6a/b the activation, in sync /
   drifted, and R7 `onlyIfProjected`, interleaved with the retract; R0 the lock's
   outside-transaction refusal). No parity gate replays a delete of an ontology record; no re-harvest.
+
+## Addendum 2026-12-07 — a defective record is HELD by the lifecycle, the event commits (staged machine-name config D1/D3)
+
+- **Shape before (TS):** a birth / override re-parse projected whatever parsed; only the
+  namespace refusal was tolerated.
+- **Shape after (TS):** the lifecycle tolerates the HELD verdict too (`OntologyNodeConfigHeld`,
+  WC-2026-10-21-ontology-projection-guard addendum of the same day): an undelete / bulk-revert
+  birth of a record whose machine-name configuration is incomplete restores the record and
+  writes no node (`OntologyLifecycleOutcome.action` gains `'held'`, reason `machine-name
+  configuration incomplete`; inspect names it `held`, not `missing`); an override birth or
+  DEATH that leaves its target defective commits and keeps the target's last good row
+  (`action: 'held'`, or `'reprojected'` naming the held tipos in `reason`). Nothing else is
+  swallowed.
+- **Gate reconciliation:** `ontology_record_lifecycle_native` L12a (TM undelete of a defective
+  record: restored, no node, held) and L12b (override death leaves its target held, row
+  byte-identical). Frozen store untouched; no re-harvest.

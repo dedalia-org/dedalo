@@ -14,7 +14,10 @@
  *   4. idempotency: a stamped request executes ONCE, its twins replay its
  *      answer (CLI-01 / P0-10, WC-2026-08-28-idempotency-key — the gate block
  *      below carries the whole design, its residual window included);
- *   5. handler runs with an explicit RequestContext (no globals).
+ *   5. handler runs with an explicit RequestContext (no globals); its `ok:true`
+ *      answer then carries the request's staged machine-name config notices
+ *      (withStagedConfigNotices — the ONE generic drain, every action; a
+ *      failure envelope carries none, ERRORS_SPEC §3).
  *
  * WS-C S2-25: this file is REGISTRY ASSEMBLY + GATES + ENVELOPE only. The
  * per-class handler bodies live in api/handlers/<class>.ts (statically
@@ -37,8 +40,13 @@ import type { Rqo } from '../concepts/rqo.ts';
 import { toErrorEnvelope } from '../errors/convert.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { logError } from '../errors/log.ts';
+import {
+	drainStagedConfigNotices,
+	newStagedConfigCollector,
+} from '../section_record/staged_config_notices.ts';
 import { resolvePrincipal } from '../security/permissions.ts';
 import { RECORD_SCOPE_POSTURE } from '../security/record_scope_doors.ts';
+import type { StagedConfigCollector } from '../security/request_context.ts';
 import {
 	assertDoorAnswerScoped,
 	newRecordScopeLedger,
@@ -1376,13 +1384,17 @@ async function runHandlerScoped(
 	const { runWithRequestContext } = await import('../security/request_context.ts');
 	const { runWithRequestLangs, seedRequestLangs } = await import('../resolve/request_lang.ts');
 	const recordScope = newRecordScopeLedger();
-	const result = await runWithRequestContext(
+	// The staged machine-name config collector — EAGER, one per request, so every
+	// derived context below shares it (request_context.ts `stagedConfig`).
+	const stagedConfig = newStagedConfigCollector();
+	const handled = await runWithRequestContext(
 		{
 			principal: context.principal,
 			session: context.session,
 			requestId: context.requestId,
 			clientIp: context.clientIp,
 			recordScope,
+			stagedConfig,
 		},
 		() =>
 			runWithRequestLangs(
@@ -1394,8 +1406,36 @@ async function runHandlerScoped(
 				() => handler(rqo, context),
 			),
 	);
-	judgeRecordScope(rqo, context, recordScope, result);
-	return result;
+	judgeRecordScope(rqo, context, recordScope, handled);
+	return withStagedConfigNotices(handled, stagedConfig);
+}
+
+/**
+ * THE GENERIC STAGED-CONFIG DRAIN (staged machine-name config plan P2;
+ * section_record/staged_config_notices.ts): every `ok:true` envelope of every
+ * action carries an `ontology.machine_name_staged` notice per ontology record
+ * whose committed write left its machine-name configuration incomplete (still
+ * incomplete when recomputed after the handler) — the save handler, delete /
+ * delete_data, a portal delete_locator, a tool, MCP, an import alike, with no
+ * per-handler wiring. Appended after the handler's own notices.
+ *
+ * A FAILURE envelope is returned untouched and the collector is NOT drained:
+ * ERRORS_SPEC §3 gives `notices` to the success shape only (the failure shape is
+ * `error`, and `notices` is a reserved key no extension may add). A staged
+ * write that COMMITTED before the action failed is therefore counted + logged
+ * at its commit (staged_config_notices.ts §2), never noticed — the stated limit
+ * (WC-2026-11-04-ontology-machine-names addendum 2026-12-07). A stream (no
+ * serialized body) is returned untouched too.
+ */
+async function withStagedConfigNotices(
+	result: ApiResult,
+	stagedConfig: StagedConfigCollector,
+): Promise<ApiResult> {
+	if (result.stream !== undefined || result.body.ok !== true) return result;
+	const notices = await drainStagedConfigNotices(stagedConfig);
+	if (notices.length === 0) return result;
+	const body = result.body;
+	return { ...result, body: { ...body, notices: [...(body.notices ?? []), ...notices] } };
 }
 
 /**

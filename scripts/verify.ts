@@ -384,6 +384,8 @@ const TRIPWIRES = [
 	// 2026-11-04 — P3: the conversion kernel's classes (pure) + the converter's doors on the suite DB.
 	'test/unit/machine_name_convert.test.ts',
 	'test/unit/machine_name_reconcile_native.test.ts',
+	// 2026-12-07 — staged machine-name config (D1–D7): user saves stage, the projection holds, strict doors refuse.
+	'test/unit/ontology_node_staged_config_native.test.ts',
 	// Closure Step 3 req 7 — the change-plan validator asks the write door (2026-10-01).
 	'test/unit/change_plan_write_door_native.test.ts',
 	// Closure Step 3 req 10 residual — the importers' create door + legacy frame slots (2026-10-01).

@@ -132,7 +132,12 @@ function versionedIoDir(ioBaseDir: string): string | null {
 // dd_ontology child nodes of `<tld>0`.
 // ---------------------------------------------------------------------------
 
-function ontologyRow(sectionId: number, sectionTipo: string, term: string): string {
+function ontologyRow(
+	sectionId: number,
+	sectionTipo: string,
+	term: string,
+	extra: { relation?: Record<string, unknown>; string?: Record<string, unknown> } = {},
+): string {
 	const tld = sectionTipo.slice(0, -1);
 	const cols = [
 		String(sectionId),
@@ -150,10 +155,12 @@ function ontologyRow(sectionId: number, sectionTipo: string, term: string): stri
 					from_component_tipo: 'ontology15',
 				},
 			],
+			...extra.relation,
 		}),
 		JSON.stringify({
 			ontology5: [{ id: 1, lang: 'lg-spa', value: term }],
 			ontology7: [{ id: 1, lang: 'lg-nolan', value: tld }],
+			...extra.string,
 		}),
 		...Array.from({ length: MATRIX_COPY_COLUMNS.length - 5 }, () => '\\N'),
 	];
@@ -994,7 +1001,11 @@ describe('declared dependencies of an updated ontology', () => {
 
 // ---------------------------------------------------------------------------
 // 8. ONT-1 — the update re-derives each TLD through the ONE writer
-//    (ontology_state.rebuildOntology, id-stable reconcile; WC-2026-10-21-ontology-update-rebuild)
+//    (ontology_state.rebuildOntology, id-stable reconcile; WC-2026-10-21-ontology-update-rebuild).
+//    G1c (addendum 2026-12-07, staged machine-name config D1): a package record whose
+//    machine-name configuration is incomplete is HELD — the update is ok, the node keeps its
+//    last good row (never an orphan), the held node is named in the messages, the tld is in
+//    sync. Mutation: the orphan exclusion of held rows dropped → G1c red (row gone).
 // ---------------------------------------------------------------------------
 
 describe('ONT-1: the re-derive is the one writer’s reconcile', () => {
@@ -1007,11 +1018,16 @@ describe('ONT-1: the re-derive is the one writer’s reconcile', () => {
 	}
 
 	/** One full update of TLD `zzd` serving a package of exactly `ids`. */
-	async function updateWith(
-		ids: readonly number[],
+	function updateWith(ids: readonly number[]): Promise<Awaited<ReturnType<typeof updateOntology>>> {
+		return updateWithPayload(validPayload('zzd0', ids));
+	}
+
+	/** One full update of TLD `zzd` serving exactly `payload` as its package. */
+	async function updateWithPayload(
+		payload: Buffer,
 	): Promise<Awaited<ReturnType<typeof updateOntology>>> {
 		const { ioBaseDir, changesDir } = makeDirs();
-		const fixture = serveFiles({ 'zzd.copy.gz': validPayload('zzd0', ids) });
+		const fixture = serveFiles({ 'zzd.copy.gz': payload });
 		try {
 			return await updateOntology(optionsFor(fixture.origin, [TLD]), -1, {
 				catalog: remoteCatalog(fixture.origin),
@@ -1036,6 +1052,55 @@ describe('ONT-1: the re-derive is the one writer’s reconcile', () => {
 			expect(await scratchOntologyTipos()).toEqual(['zzd0', 'zzd942500']);
 			const state = await inspectOntology(TLD);
 			expect(state.drift.filter((item) => item.kind === 'orphaned')).toEqual([]);
+			expect(state.inSync).toBe(true);
+		});
+		await sweepScratch(true);
+	}, 240_000);
+
+	// HELD (staged machine-name config, 2026-12-07, D1): a package record whose machine-name
+	// configuration is incomplete (a name on a label-class node whose flag is No) does not
+	// fail the update and does not lose its node: the re-derive keeps the last good row (no
+	// orphan delete), reports it in the messages, and the tld converges (held is not drift).
+	test('G1c a package record whose machine-name configuration is incomplete is HELD: row kept, update ok', async () => {
+		await assertScratchOnly(async () => {
+			const first = await updateWith(IMPORT_IDS);
+			expect(first.ok).toBe(true);
+			const rows =
+				(await sql`SELECT to_jsonb(d) AS row FROM dd_ontology d WHERE tipo = 'zzd942501'`) as unknown as {
+					row: unknown;
+				}[];
+			const row = rows[0]?.row ?? null;
+			expect(row).not.toBeNull();
+
+			const defective = ontologyRow(942501, 'zzd0', 'zzd scratch 942501', {
+				string: { ontology43: [{ id: 1, lang: 'lg-nolan', value: 'zzd_staged' }] },
+				relation: {
+					ontology44: [
+						{
+							id: 1,
+							type: 'dd151',
+							section_id: '2',
+							section_tipo: 'dd64',
+							from_component_tipo: 'ontology44',
+						},
+					],
+				},
+			});
+			const payload = Buffer.from(
+				`${ontologyRow(942500, 'zzd0', 'zzd scratch 942500')}\n${defective}\n`,
+				'utf8',
+			);
+			const second = await updateWithPayload(payload);
+			expect(second.ok).toBe(true);
+			expect(second.errors).toEqual([]);
+			expect(JSON.stringify(second)).toContain('zzd942501 (without_flag)');
+			const after =
+				(await sql`SELECT to_jsonb(d) AS row FROM dd_ontology d WHERE tipo = 'zzd942501'`) as unknown as {
+					row: unknown;
+				}[];
+			expect(after[0]?.row ?? null).toEqual(row);
+			const state = await inspectOntology(TLD);
+			expect(state.held.map((item) => [item.tipo, item.hasRow])).toEqual([['zzd942501', true]]);
 			expect(state.inSync).toBe(true);
 		});
 		await sweepScratch(true);

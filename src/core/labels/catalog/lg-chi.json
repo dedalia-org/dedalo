@@ -283,6 +283,7 @@
 	"error_ontology_machine_name_invalid": "${node} 的机器名无效 (${rule})：只能有一个值，前后不能有空格，不能包含控制字符",
 	"error_ontology_machine_name_override_flag": "覆盖项不能更改 ${node} 的“使用机器名”；请在覆盖项中将其留空",
 	"error_ontology_machine_name_required": "${node} 使用机器名：进行此更改前请填写机器名",
+	"error_ontology_machine_name_staged": "已保存。${node}：机器名配置不完整 — 完成之前不会应用到本体。",
 	"error_ontology_machine_name_without_flag": "${node} 不使用机器名：请先将“使用机器名”设为“是”，或将机器名留空",
 	"error_ontology_teardown_refused": "无法从此记录删除或重建 ${tld} 的本体 (${reason})",
 	"error_password_reset_failed": "无法重置密码",

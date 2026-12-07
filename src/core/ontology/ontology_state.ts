@@ -118,6 +118,29 @@
  * alias reader refuses those itself, and a non-grammar one is an invalid reference above.
  * Wire: WC-2026-11-21-ontology-alias-target-defects.
  *
+ * HELD NODES (`held`, staged machine-name config, owner decisions D1–D3, 2026-12-07) — the
+ * invariant above holds EXCEPT for them. A source record whose machine-name configuration is
+ * incomplete (machine_name_rules.ts nodeConfigDefectsFromInput, the ONE predicate, plus
+ * `model_unresolved` of a model whose tld IS installed — owner ruling 2026-12-07,
+ * ontology_projection.ts nodeHoldDefects; a model in an uninstalled tld is an anomaly that
+ * projects with model NULL, the installer's dangling census warns) is the editor's transient state; its node is HELD: judged AFTER the
+ * model fixpoint (resolveModelsAgainstParse — a model the same parse adds is not
+ * "unresolved"), never written, its last good row KEPT (excluded from the orphan delete),
+ * or — with no prior row — none written (D3). A held MODEL node stays visible to the model
+ * fixpoint at its last-good state, so its instances still resolve (settleHeldNodes). ONE
+ * held set serves inspect, rebuild and the activation (all three read it from
+ * parseMatrixNodes). It is its OWN channel, NOT drift: as drift it would keep `inSync`
+ * false forever over a record only an editor can fix, so every `inSync` consumer
+ * (rebuildConverged, activateRegistryRecord, ontology_update.ts hasStaleModel, the
+ * ONTOLOGY reconcile's drift units) converges over held nodes by construction, and the
+ * release doors that must not ship one ask for `held` explicitly (seed compiler, export).
+ * A held row whose machine-name pair is still NULL (pre-0015, normal right after a v6
+ * upgrade) is filled through the rows-only door (fillUnderivedHeldRows), so the boot derive
+ * (deriveUnderivedMachineNames) stays idempotent — EXCEPT a held row that breaks the
+ * identifier grammar: it is left underived and named in `applied`, never re-upserted (the
+ * door would refuse it and roll the whole tld rebuild back). Armed only on an ontology that defines
+ * ontology43/44 (ontology_projection.ts projectionGuardArmed).
+ *
  * SINGLE WRITER: nothing outside this module deletes a TLD's dd_ontology wholesale (rebuild,
  * retract, activation), and the re-derive has exactly ONE writer. The legacy
  * `regenerateRecordsInDdOntology` is retired onto `rebuildOntology`; the ontology update
@@ -131,6 +154,7 @@ import {
 	alignDdOntologyIdSequence,
 	type DdOntologyNode,
 	type DdOntologyRow,
+	ddOntologyIdentifierViolations,
 	deleteDdOntologyRowsReturning,
 	deleteTldNodesExcept,
 	deleteTldNodesReturningTipos,
@@ -145,6 +169,11 @@ import { sql, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import type { ReconcileDefinition } from '../reconcile/registry.ts';
 import { changedDeclaredOrderTipos, declaredOrderSignature } from '../relations/order_locators.ts';
+import {
+	defectKindList,
+	nodeHoldDefects,
+	projectionGuardArmed,
+} from '../section_record/ontology_projection.ts';
 import { isAliasWiredTargetModel } from './alias.ts';
 import {
 	isNameClassNode,
@@ -154,6 +183,7 @@ import {
 	modelNameOf,
 	projectMachineName,
 } from './machine_name.ts';
+import type { ProjectionDefect } from './machine_name_rules.ts';
 import { type ModelRuleViolation, modelRuleViolations } from './model_rules.ts';
 import { ONTOLOGY_MAIN_SECTION, ONTOLOGY_TLD, ONTOLOGY_TYPE_TLD } from './ontology_tipos.ts';
 import {
@@ -256,9 +286,26 @@ export interface OntologyState {
 	aliasTargetDefectNodes: number;
 	/** Every such alias, by SOURCE record (see the module header, ALIAS TARGETS). */
 	aliasTargetDefects: AliasTargetDefectRecord[];
+	/**
+	 * Every HELD node (module header, HELD NODES): its own channel, never drift — a held
+	 * node is excluded from missing / stale / orphaned and from `inSync`.
+	 */
+	held: HeldNodeRecord[];
 	drift: OntologyDriftItem[];
-	/** No drift and the main node is present → dd_ontology matches its source. */
+	/** No drift and the main node is present → dd_ontology matches its source (held nodes excepted). */
 	inSync: boolean;
+}
+
+/** One held node (see OntologyState.held). */
+export interface HeldNodeRecord {
+	/** The node tipo. */
+	tipo: string;
+	/** `<section_tipo>/<section_id>` — the record the operator must complete. */
+	source: string;
+	/** Every defect the projection verdict found (machine_name_rules.ts ProjectionDefect). */
+	defects: ProjectionDefect[];
+	/** True: its last good row stands in dd_ontology. False: no row (D3). */
+	hasRow: boolean;
 }
 
 export interface OntologyWriteResult {
@@ -274,6 +321,11 @@ export interface OntologyWriteResult {
 	 * nothing was written (RebuildOntologyOptions.onlyIfProjected). Never set otherwise.
 	 */
 	notProjected?: true;
+	/**
+	 * The HELD tipos whose rows a `reclaimIds` rebuild named but KEPT — decided under the
+	 * projection lock (reclaimRows). Set only when non-empty.
+	 */
+	keptHeld?: string[];
 }
 
 /* ------------------------------------------------------------------ reads */
@@ -367,6 +419,16 @@ interface ParsedMatrixNodes {
 	modelRuleViolations: ModelRuleViolation[];
 	/** Unwired alias targets of `own` nodes, judged AFTER the model fixpoint. */
 	aliasTargetDefects: AliasTargetDefectRecord[];
+	/**
+	 * Nodes the parse produced but the projection verdict HOLDS (module header, HELD
+	 * NODES) — never in `own`; each with its last good row (null = none).
+	 */
+	held: Map<string, HeldNode>;
+}
+
+/** A held node as the parse knows it: the record plus its last good row (if any). */
+interface HeldNode extends HeldNodeRecord {
+	row: DdOntologyRow | null;
 }
 
 /**
@@ -393,6 +455,7 @@ async function parseMatrixNodes(tld: string): Promise<ParsedMatrixNodes> {
 		machineNameLegacyRungs: emptyRungTally(),
 		modelRuleViolations: [],
 		aliasTargetDefects: [],
+		held: new Map(),
 	});
 	if (table === null) return empty();
 	// localontology0 records are OVERRIDES of other tlds' nodes, never nodes of
@@ -464,12 +527,13 @@ async function parseMatrixNodes(tld: string): Promise<ParsedMatrixNodes> {
 			});
 		}
 	}
-	resolveModelsAgainstParse(own, tld, machineNames);
+	const held = await settleHeldNodes(own, tld, machineNames, ruleSubjects);
 	return {
 		own,
 		foreign,
 		tldless,
 		invalidReferences,
+		held,
 		...machineNameFindings(machineNames),
 		modelRuleViolations: modelRuleFindings(own, ruleSubjects),
 		aliasTargetDefects: await aliasTargetFindings(own, ruleSubjects),
@@ -614,26 +678,136 @@ function resolveModelsAgainstParse(
 	own: Map<string, DdOntologyNode>,
 	tld: string,
 	machineNames: ReadonlyMap<string, MachineNameSource>,
+	lastGood: ReadonlyMap<string, DdOntologyRow> = new Map(),
 ): void {
 	for (const node of own.values()) {
 		if (node.model_tipo === null) continue;
 		const before = node.model;
-		node.model = modelAgainstParse(node.model_tipo, before, own, tld);
+		node.model = modelAgainstParse(node.model_tipo, before, { own, lastGood }, tld);
 		const entry = machineNames.get(node.tipo);
 		if (entry !== undefined && node.model !== before) rederiveMachineName(node, entry);
 	}
+}
+
+/**
+ * What a model resolves against: the nodes the rebuild WRITES (`own`), then the last
+ * good rows of HELD nodes (settleHeldNodes — a held model keeps the row its instances
+ * already resolve by).
+ */
+interface ModelSources {
+	own: ReadonlyMap<string, DdOntologyNode>;
+	lastGood: ReadonlyMap<string, DdOntologyRow>;
 }
 
 /** One node's model against the parse being written (resolveModelsAgainstParse). */
 function modelAgainstParse(
 	modelTipo: string,
 	parsedModel: string | null,
-	own: ReadonlyMap<string, DdOntologyNode>,
+	sources: ModelSources,
 	tld: string,
 ): string | null {
-	const modelNode = own.get(modelTipo);
+	const modelNode = sources.own.get(modelTipo) ?? sources.lastGood.get(modelTipo);
 	if (modelNode !== undefined) return modelNameOf(modelNode).model;
 	return isRemovedSameTldModel(modelTipo, tld) ? null : parsedModel;
+}
+
+/**
+ * THE HELD SET (module header, HELD NODES) of one tld's parse, and the model fixpoint
+ * it shares. Each round: resolve every written node's model against the parse (and the
+ * held nodes' last good rows), then judge each by the projection verdict
+ * (ontology_projection.ts nodeHoldDefects) — `model_unresolved` only now, AFTER the
+ * fixpoint. A newly held node leaves `own` (it is not written); its last good row, when it
+ * has one, joins the model sources so its instances resolve by what is STORED; without
+ * one, an instance of it reads its model as removed and is judged again next round. The
+ * held set only grows (each round holds at least one node — holdFirst), so the loop
+ * ends — bounded by the node count. Unarmed (no
+ * ontology43/44): the plain fixpoint, nothing held.
+ */
+async function settleHeldNodes(
+	own: Map<string, DdOntologyNode>,
+	tld: string,
+	machineNames: ReadonlyMap<string, MachineNameSource>,
+	facts: ReadonlyMap<string, RuleSubjectFacts>,
+): Promise<Map<string, HeldNode>> {
+	const held = new Map<string, HeldNode>();
+	const lastGood = new Map<string, DdOntologyRow>();
+	const armed = await projectionGuardArmed();
+	// Every round that does not return holds at least one more node: own.size + 1 rounds
+	// always reach the fixpoint (the bound is a backstop, never the exit in practice).
+	const rounds = own.size + 1;
+	for (let round = 0; round < rounds; round++) {
+		resolveModelsAgainstParse(own, tld, machineNames, lastGood);
+		if (!armed) return held;
+		const judged = await judgeHeldNodes(own, machineNames);
+		if (judged.length === 0) return held;
+		await holdNodes(holdFirst(judged, own), { own, held, lastGood, facts });
+	}
+	return held;
+}
+
+/**
+ * The judged nodes to hold THIS round: those whose model is not itself judged. An
+ * instance of a judged model may be defective only through that model (its parse reads
+ * as `model_unresolved` or reclassified); once the model is held at its last good row,
+ * the next round resolves the instance by that row and may clear it. When every judged
+ * node waits on another judged one (a cycle), all of them are held.
+ */
+function holdFirst(
+	judged: readonly { tipo: string; defects: ProjectionDefect[] }[],
+	own: ReadonlyMap<string, DdOntologyNode>,
+): { tipo: string; defects: ProjectionDefect[] }[] {
+	const judgedTipos = new Set(judged.map((item) => item.tipo));
+	const independent = judged.filter(
+		(item) => !judgedTipos.has(own.get(item.tipo)?.model_tipo ?? ''),
+	);
+	return independent.length > 0 ? independent : [...judged];
+}
+
+/** The working sets of settleHeldNodes one round of holds moves nodes between. */
+interface HoldSets {
+	own: Map<string, DdOntologyNode>;
+	held: Map<string, HeldNode>;
+	lastGood: Map<string, DdOntologyRow>;
+	facts: ReadonlyMap<string, RuleSubjectFacts>;
+}
+
+/**
+ * Hold each judged node: out of `own` (never written), into `held` with its last good
+ * row (read live — under the caller's projection lock on the rebuild path), and that row
+ * into the model sources so the next round resolves its instances by it.
+ */
+async function holdNodes(
+	judged: readonly { tipo: string; defects: ProjectionDefect[] }[],
+	sets: HoldSets,
+): Promise<void> {
+	for (const { tipo, defects } of judged) {
+		const row = await readDdOntologyRow(tipo);
+		const source = sets.facts.get(tipo)?.source ?? tipo;
+		sets.held.set(tipo, { tipo, source, defects, hasRow: row !== null, row });
+		sets.own.delete(tipo);
+		if (row !== null) sets.lastGood.set(tipo, row);
+	}
+}
+
+/**
+ * Every written node the hold verdict holds now, with its defects (nodeHoldDefects: a
+ * `model_unresolved` holds only when the model's tld is installed — owner ruling 2026-12-07).
+ */
+async function judgeHeldNodes(
+	own: ReadonlyMap<string, DdOntologyNode>,
+	machineNames: ReadonlyMap<string, MachineNameSource>,
+): Promise<{ tipo: string; defects: ProjectionDefect[] }[]> {
+	const judged: { tipo: string; defects: ProjectionDefect[] }[] = [];
+	for (const node of own.values()) {
+		const defects = await nodeHoldDefects(node, machineNames.get(node.tipo)?.input ?? null);
+		if (defects.length > 0) judged.push({ tipo: node.tipo, defects });
+	}
+	return judged;
+}
+
+/** The held set as the state reports it (no row bodies). */
+function heldRecords(held: ReadonlyMap<string, HeldNode>): HeldNodeRecord[] {
+	return [...held.values()].map(({ row: _row, ...record }) => record);
 }
 
 /** A model tipo of THIS tld the parse does not produce (and not its root): its row is an orphan. */
@@ -657,6 +831,8 @@ function foreignError(item: ForeignRecord, tld: string): string {
  */
 function rebuildConverged(state: OntologyState): boolean {
 	if (state.matrixNodes === 0 && state.tldlessNodes > 0) return false;
+	// HELD nodes do not count against convergence (module header, HELD NODES — D1): they are
+	// excluded from the drift `inSync` reads, and the tld is ok with a held note.
 	return state.inSync;
 }
 
@@ -673,6 +849,24 @@ function rebuildConverged(state: OntologyState): boolean {
  * carrying legacy shells has dozens; the complete list is always in `state.tldlessRecords`.
  */
 const TLDLESS_NAMED_LIMIT = 10;
+
+/**
+ * The note naming HELD nodes (module header, HELD NODES) on a converged rebuild, or ''.
+ * Not an error (owner decision D1 — the tld is ok); same cap as the notes below, the full
+ * list is `state.held`. It is the line an ontology update carries into its messages.
+ */
+function heldNote(state: OntologyState): string {
+	if (state.held.length === 0) return '';
+	const named = state.held
+		.slice(0, TLDLESS_NAMED_LIMIT)
+		.map(
+			(item) =>
+				`${item.source} ${item.tipo} (${defectKindList(item.defects)}${item.hasRow ? '' : '; no row'})`,
+		)
+		.join(', ');
+	const rest = state.held.length - TLDLESS_NAMED_LIMIT;
+	return ` — ${state.held.length} node(s) held: machine-name configuration incomplete, not applied until complete (the last good row is kept): ${named}${rest > 0 ? ` (+${rest} more)` : ''}`;
+}
 
 function tldlessNote(state: OntologyState): string {
 	if (state.tldlessNodes === 0) return '';
@@ -881,6 +1075,23 @@ async function mainNodeParentDrift(
 }
 
 /**
+ * The `orphaned` drift: every stored row the parse does not produce. Never the main node
+ * (bootstrap-created, not parsed) and never a HELD node's last good row — kept on purpose
+ * (module header, HELD NODES).
+ */
+function orphanDrift(
+	stored: ReadonlyMap<string, DdOntologyRow>,
+	parsed: ReadonlyMap<string, DdOntologyNode>,
+	held: ReadonlyMap<string, HeldNode>,
+	mainTipo: string,
+): OntologyDriftItem[] {
+	const kept = (tipo: string): boolean => tipo === mainTipo || held.has(tipo) || parsed.has(tipo);
+	return [...stored.keys()]
+		.filter((tipo) => !kept(tipo))
+		.map((tipo) => ({ tipo, kind: 'orphaned', diffColumns: [] }));
+}
+
+/**
  * The full drift of ONE TLD. Pure read — safe on every render, writes nothing.
  */
 export async function inspectOntology(rawTld: string): Promise<OntologyState> {
@@ -903,6 +1114,7 @@ export async function inspectOntology(rawTld: string): Promise<OntologyState> {
 			modelRuleViolations: [],
 			aliasTargetDefectNodes: 0,
 			aliasTargetDefects: [],
+			held: [],
 			drift: [],
 			inSync: false,
 		};
@@ -916,6 +1128,7 @@ export async function inspectOntology(rawTld: string): Promise<OntologyState> {
 		machineNameLegacyRungs,
 		modelRuleViolations: ruleViolations,
 		aliasTargetDefects,
+		held,
 	} = await parseMatrixNodes(tld);
 	const stored = await storedNodes(tld);
 	const mainTipo = `${tld}0`;
@@ -931,11 +1144,7 @@ export async function inspectOntology(rawTld: string): Promise<OntologyState> {
 			if (diffColumns.length > 0) drift.push({ tipo, kind: 'stale', diffColumns });
 		}
 	}
-	for (const tipo of stored.keys()) {
-		// The main node is bootstrap-created, not parsed — never an orphan.
-		if (tipo === mainTipo) continue;
-		if (!parsed.has(tipo)) drift.push({ tipo, kind: 'orphaned', diffColumns: [] });
-	}
+	drift.push(...orphanDrift(stored, parsed, held, mainTipo));
 	drift.push(...(await mainNodeParentDrift(tld, stored.get(mainTipo))));
 	// Misfiled source records: real drift (the tld cannot be a faithful projection while one
 	// exists) that no writer can clear — only editing the record's ontology7 does.
@@ -962,9 +1171,12 @@ export async function inspectOntology(rawTld: string): Promise<OntologyState> {
 	// So: `inSync` keeps its meaning, and `tldlessRecords` carries the finding.
 	// Still loud — it is the whole point of the kind — but as a WARNING the operator
 	// can act on (fill the tld, or delete the record), not a failure state.
+	// Held nodes: their OWN channel (module header, HELD NODES) — excluded from the drift
+	// above (never missing / stale / orphaned), so `inSync` converges over them.
 	return {
 		tld,
-		matrixNodes: parsed.size,
+		// Every record that parsed into a node of this tld — written or held.
+		matrixNodes: parsed.size + held.size,
 		storedNodes: stored.size,
 		mainNodeOk,
 		foreignNodes: foreign.length,
@@ -979,6 +1191,7 @@ export async function inspectOntology(rawTld: string): Promise<OntologyState> {
 		modelRuleViolations: ruleViolations,
 		aliasTargetDefectNodes: aliasTargetDefects.length,
 		aliasTargetDefects,
+		held: heldRecords(held),
 		drift,
 		inSync: drift.length === 0 && mainNodeOk,
 	};
@@ -1040,7 +1253,8 @@ async function rootGrouperTipo(tld: string): Promise<string> {
 /**
  * Re-derive ONE TLD's dd_ontology from its matrix source — the ONE writer, TRANSACTIONAL and
  * ID-STABLE. Inside one `withTransaction`: parse, delete every stored row of the tld the parse
- * does not produce (orphans; the `<tld>0` main node is kept for the main-node step), upsert
+ * does not produce (orphans; the `<tld>0` main node is kept for the main-node step, and so is
+ * every HELD node's last good row — module header, HELD NODES), upsert
  * every parsed node (the upsert sets EVERY column, so a stale row is overwritten in place and
  * keeps its id), settle the main node. A failure at any point rolls the whole thing back, so
  * there is no intermediate state and no leftover backup table. The outcome equals
@@ -1074,11 +1288,126 @@ export interface RebuildOntologyOptions {
 	onlyIfProjected?: boolean;
 }
 
-/** Delete the SURF-1 reclaimed rows by id (RebuildOntologyOptions.reclaimIds); the applied line. */
-async function reclaimRows(ids: readonly number[] | undefined): Promise<string[]> {
-	const reclaimed = await deleteDdOntologyRowsReturning(ids ?? []);
-	if (reclaimed.length === 0) return [];
-	return [`reclaimed ${reclaimed.map((row) => JSON.stringify(row.tipo)).join(', ')}`];
+/** What the reclaim did: the applied line (or none) and the HELD tipos whose rows it kept. */
+interface ReclaimOutcome {
+	lines: string[];
+	keptHeld: string[];
+}
+
+/**
+ * Delete the SURF-1 reclaimed rows by id (RebuildOntologyOptions.reclaimIds) — EXCEPT a
+ * row of a node HELD under THIS rebuild's projection lock (module header, HELD NODES —
+ * D1: a held node's last good row is never deleted, a reclaim included). The held set is
+ * the one the rebuild just parsed under the lock, so a staged save that committed after a
+ * caller's own pre-read (identifier_grammar.ts applyRepair — advisory only) is still
+ * honoured: the decision is made here, never before the lock. Gate:
+ * ontology_node_staged_config_native (the reclaim-under-lock leg).
+ */
+async function reclaimRows(
+	ids: readonly number[] | undefined,
+	held: ReadonlyMap<string, HeldNode>,
+): Promise<ReclaimOutcome> {
+	const { deletable, keptHeld } = await partitionReclaimIds(ids ?? [], held);
+	const reclaimed = await deleteDdOntologyRowsReturning(deletable);
+	const lines =
+		reclaimed.length === 0
+			? []
+			: [`reclaimed ${reclaimed.map((row) => JSON.stringify(row.tipo)).join(', ')}`];
+	if (keptHeld.length > 0)
+		lines.push(`kept ${keptHeld.length} held row(s) named for reclaim: ${keptHeld.join(', ')}`);
+	return { lines, keptHeld };
+}
+
+/** OntologyWriteResult.keptHeld — present only when the reclaim kept a held row. */
+function keptHeldField(keptHeld: readonly string[]): { keptHeld?: string[] } {
+	return keptHeld.length > 0 ? { keptHeld: [...keptHeld] } : {};
+}
+
+/** Split reclaim ids (read live, under the lock) into deletable ids and held tipos kept. */
+async function partitionReclaimIds(
+	ids: readonly number[],
+	held: ReadonlyMap<string, HeldNode>,
+): Promise<{ deletable: number[]; keptHeld: string[] }> {
+	if (ids.length === 0 || held.size === 0) return { deletable: [...ids], keptHeld: [] };
+	const rows = (await sql.unsafe(
+		`SELECT id, tipo FROM dd_ontology WHERE id = ANY(string_to_array($1, ',')::bigint[])`,
+		[ids.map((id) => String(Math.trunc(id))).join(',')],
+	)) as { id: number | string; tipo: string }[];
+	const keptIds = new Set(rows.filter((row) => held.has(row.tipo)).map((row) => Number(row.id)));
+	return {
+		deletable: ids.filter((id) => !keptIds.has(Math.trunc(id))),
+		keptHeld: rows.filter((row) => held.has(row.tipo)).map((row) => row.tipo),
+	};
+}
+
+/**
+ * The tipos the orphan delete keeps: every node about to be upserted, every HELD node's
+ * last good row (module header, HELD NODES — D1: a held node is never orphaned), and the
+ * `<tld>0` main node (settled after).
+ */
+function keptTipos(
+	tld: string,
+	parsed: ReadonlyMap<string, DdOntologyNode>,
+	held: ReadonlyMap<string, HeldNode>,
+): string[] {
+	return [...parsed.keys(), ...held.keys(), `${tld}0`];
+}
+
+/**
+ * Fill the machine-name pair of every HELD row still underived (`use_machine_name` NULL —
+ * pre-0015, normal right after a v6 upgrade) through the rows-only door, exactly as
+ * fillRowsOnlyMachineNames does for a source-less tld: the row is re-upserted whole and
+ * only its NULL pair is derived (db/dd_ontology.ts withMachineNameColumns). Without it the
+ * boot derive (deriveUnderivedMachineNames) would list the tld again on every run. Inside
+ * the rebuild's transaction; the applied line, or none.
+ */
+async function fillUnderivedHeldRows(held: ReadonlyMap<string, HeldNode>): Promise<string[]> {
+	let filled = 0;
+	const skipped: string[] = [];
+	for (const node of held.values()) {
+		if (node.row === null || node.row.use_machine_name !== null) continue;
+		if (breaksIdentifierGrammar(node.row)) {
+			skipped.push(node.tipo);
+			continue;
+		}
+		await upsertDdOntologyNode(node.row);
+		filled += 1;
+	}
+	return heldFillLines(filled, skipped);
+}
+
+/**
+ * Whether a stored row breaks the identifier grammar the upsert door enforces (dd_ontology.ts
+ * ddOntologyIdentifierViolations — the SAME predicate, over the same fields the door checks).
+ * A held row is the stored row AS IT IS (never re-parsed, so the parse never dropped its
+ * invalid references): re-upserting a legacy violator would throw `ontology.invalid_node` and
+ * roll the WHOLE tld rebuild back — the held node would block its tld, which the module
+ * header (HELD NODES) forbids. Such a row is left underived and named instead (the same
+ * per-row fail-soft the rows-only path has, deriveUnderivedMachineNames `fillFailed`); the
+ * identifier repair (identifier_grammar.ts) keeps it as `keptHeld` until an editor completes
+ * the record, whose projection then rewrites it whole.
+ */
+function breaksIdentifierGrammar(row: DdOntologyRow): boolean {
+	return (
+		ddOntologyIdentifierViolations({
+			tipo: row.tipo,
+			parent: row.parent ?? null,
+			model_tipo: row.model_tipo ?? null,
+			tld: row.tld ?? null,
+			properties: row.properties ?? null,
+		}).length > 0
+	);
+}
+
+/** The applied lines of the held-row fill: what was filled, and what was left (by name). */
+function heldFillLines(filled: number, skipped: readonly string[]): string[] {
+	const lines = filled === 0 ? [] : [`filled the machine-name pair of ${filled} held row(s)`];
+	if (skipped.length > 0) {
+		lines.push(
+			`left the machine-name pair of ${skipped.length} held row(s) underived — the stored row breaks the identifier grammar: ${skipped.join(', ')}`,
+		);
+	}
+	return lines;
 }
 
 /**
@@ -1162,6 +1491,7 @@ export async function rebuildOntology(
 	const applied: string[] = [];
 	const errors: string[] = [];
 	let notProjected = false;
+	let keptHeldReclaims: string[] = [];
 	try {
 		// Heal a lagging id sequence FIRST, in its OWN short transaction (no ambient one here
 		// for a top-level caller), so its LOCK TABLE is released before the projection lock
@@ -1182,7 +1512,7 @@ export async function rebuildOntology(
 				return;
 			}
 			// Parse BEFORE any delete: a bad record aborts the tx with the live data intact.
-			const { own: parsed, foreign } = await parseMatrixNodes(tld);
+			const { own: parsed, foreign, held } = await parseMatrixNodes(tld);
 			// The portal order model's ontology-change trigger: the tld's declared portal orders
 			// BEFORE this rebuild rewrites them (read under the projection lock).
 			const ordersBefore = await declaredOrdersOfTld(tld);
@@ -1191,14 +1521,18 @@ export async function rebuildOntology(
 			// back. A misfiled record does not block the tld's own rebuild — it only keeps the
 			// outcome honest (ok=false while the source stays wrong).
 			for (const item of foreign) errors.push(foreignError(item, tld));
-			// Orphans out; every row about to be upserted (and the main node) keeps its id.
-			const removed = await deleteTldNodesExcept(tld, [...parsed.keys(), `${tld}0`]);
+			// Orphans out; every row about to be upserted (and the main node) keeps its id, and
+			// a HELD node's last good row stays as it is (module header, HELD NODES).
+			const removed = await deleteTldNodesExcept(tld, keptTipos(tld, parsed, held));
 			if (removed.length > 0) applied.push(`removed ${removed.length} orphaned node(s)`);
-			applied.push(...(await reclaimRows(options.reclaimIds)));
+			const reclaim = await reclaimRows(options.reclaimIds, held);
+			applied.push(...reclaim.lines);
+			keptHeldReclaims = reclaim.keptHeld;
 			for (const node of parsed.values()) {
 				await upsertDdOntologyNode(node);
 			}
 			applied.push(`rebuilt ${parsed.size} node(s)`);
+			applied.push(...(await fillUnderivedHeldRows(held)));
 			applied.push(await settleMainNode(tld, userId, options.mainNode ?? 'ensure'));
 			await queueOrderReconcileOnChange(ordersBefore, parsed.values());
 		});
@@ -1227,9 +1561,10 @@ export async function rebuildOntology(
 	}
 	const converged = rebuildConverged(state);
 	return {
+		...keptHeldField(keptHeldReclaims),
 		ok: converged,
 		msg: converged
-			? `Ontology '${tld}' rebuilt${tldlessNote(state)}${invalidReferenceNote(state)}${machineNameNote(state)}${modelRuleNote(state)}${aliasTargetNote(state)}`
+			? `Ontology '${tld}' rebuilt${heldNote(state)}${tldlessNote(state)}${invalidReferenceNote(state)}${machineNameNote(state)}${modelRuleNote(state)}${aliasTargetNote(state)}`
 			: state.foreignNodes > 0
 				? `Ontology '${tld}' rebuilt; ${state.foreignNodes} source record(s) declare another tld and were skipped`
 				: `Ontology '${tld}' rebuilt with drift`,
@@ -1320,6 +1655,8 @@ async function activateRegistryRecord(sectionId: number, userId: number): Promis
 		await lockOntologyProjection([tld]);
 		// No projection: not active, nothing to re-derive and nothing to retract.
 		if (!(await tldHoldsNodes(tld))) return 'inactive';
+		// `inSync` excludes HELD nodes (module header): a tld whose only finding is a held
+		// node is settled, never re-derived on every activation.
 		if (!(await inspectOntology(tld)).inSync) return 'drifted';
 		await settleMainNode(tld, userId, 'existing');
 		return 'settled';
@@ -1413,8 +1750,14 @@ export async function tldHasSourceRecords(rawTld: string): Promise<boolean> {
 
 /** What one post-migration derive did, per tld. */
 export interface MachineNameDeriveOutcome {
-	/** Tlds re-derived from their source records (rebuildOntology), with its outcome. */
-	rebuilt: Record<string, Pick<OntologyWriteResult, 'ok' | 'msg' | 'errors'>>;
+	/**
+	 * Tlds re-derived from their source records (rebuildOntology), with its outcome and
+	 * its HELD nodes (module header, HELD NODES — their NULL pair filled all the same).
+	 */
+	rebuilt: Record<
+		string,
+		Pick<OntologyWriteResult, 'ok' | 'msg' | 'errors'> & { held: HeldNodeRecord[] }
+	>;
 	/** Rows-only tlds (no source record): rows filled by the kernel's legacy derivation. */
 	filled: Record<string, number>;
 	/** Rows-only tlds whose fill threw (the error is logged here, never carried). */
@@ -1433,7 +1776,14 @@ export interface MachineNameDeriveOutcome {
  *    test-situation tld) cannot be re-parsed, and rebuilding it would wipe it; its NULL rows
  *    are re-upserted whole, unchanged, through the door — which fills the pair with the
  *    parser's own legacy derivation (db/dd_ontology.ts withMachineNameColumns).
- * Idempotent: a tld with no NULL row is not touched, so after one pass it is a no-op.
+ * Idempotent: a tld with no NULL row is not touched, so after one pass it is a no-op — a
+ * HELD node's NULL row included (the rebuild fills its pair, fillUnderivedHeldRows) —
+ * EXCEPT a held row that ALSO breaks the identifier grammar (a legacy violator): it is
+ * never re-upserted (breaksIdentifierGrammar — the door would refuse it and roll the whole
+ * tld rebuild back), so its pair stays NULL and its tld is REBUILT AGAIN on every pass
+ * (ok, the row kept, named in `applied`) until an editor completes the record. Stated, not
+ * converged: telling a held violator from a non-held one (which the rebuild DOES replace)
+ * needs the tld's parse, which is most of the rebuild's cost.
  * NON-FATAL per tld: a failed rebuild (a misfiled record, a resolution failure) is reported
  * in the outcome and logged; its rows stay NULL — and stale in inspect — until it is fixed.
  * Boot chore: server.ts runs it detached after the listener binds (never awaited).
@@ -1444,7 +1794,12 @@ export async function deriveUnderivedMachineNames(userId = -1): Promise<MachineN
 		if (safeTld(tld) === null) continue;
 		if (await tldHasSourceRecords(tld)) {
 			const rebuilt = await rebuildOntology(tld, userId, { mainNode: 'existing' });
-			outcome.rebuilt[tld] = { ok: rebuilt.ok, msg: rebuilt.msg, errors: rebuilt.errors };
+			outcome.rebuilt[tld] = {
+				ok: rebuilt.ok,
+				msg: rebuilt.msg,
+				errors: rebuilt.errors,
+				held: rebuilt.state.held,
+			};
 			continue;
 		}
 		try {
@@ -1504,8 +1859,71 @@ export async function listProjectedTlds(): Promise<string[]> {
  * activated hierarchy has no main node and no records — nothing disagrees).
  */
 export function ontologyDriftUnits(state: OntologyState): number {
+	// HELD nodes are not drift (module header): no apply can clear them — only completing
+	// the record does — so they never count here and never loop the apply.
 	const provisioned = state.matrixNodes > 0 || state.storedNodes > 0;
 	return state.drift.length + (provisioned && !state.mainNodeOk ? 1 : 0);
+}
+
+/**
+ * Every held node of a tld as ONE operator phrase: `tipo (source: kind,kind), …` — the
+ * list the release doors (releaseSyncLines) and the test-TLD materializer refuse with.
+ */
+export function describeHeldNodes(held: readonly HeldNodeRecord[]): string {
+	return held
+		.map(
+			(item) =>
+				`${item.tipo} (${item.source}: ${item.defects.map((defect) => defect.kind).join(',')})`,
+		)
+		.join(', ');
+}
+
+/** One tld's release verdict: a check line (in sync, nothing held) or an error line. */
+export type ReleaseSyncVerdict = { check: string } | { error: string };
+
+/**
+ * THE RELEASE CHECK of one inspected tld (module header, HELD NODES — owner decision D2):
+ * `inSync` deliberately excludes held nodes (D1: an install / update keeps the last good
+ * row and goes on), so a door that SHIPS the ontology (the seed compiler's compile and
+ * verify) asks for `held` explicitly first: any held node is an error naming every one —
+ * a release must never ship a record whose machine-name configuration is incomplete, nor
+ * a node standing at a stale row (or none) in place of its source. Then the plain sync
+ * check (a tld with no stored node is not "in sync").
+ */
+export function releaseSyncVerdict(tld: string, state: OntologyState): ReleaseSyncVerdict {
+	if (state.held.length > 0) {
+		return {
+			error: `ontology ${tld} holds ${state.held.length} held node(s) — machine-name configuration incomplete, refusing to ship: ${describeHeldNodes(state.held)}`,
+		};
+	}
+	if (state.inSync && state.storedNodes > 0) {
+		return { check: `ontology ${tld} in sync (${state.storedNodes} nodes)` };
+	}
+	return {
+		error: `ontology ${tld} NOT in sync: ${state.storedNodes} stored, ${state.matrixNodes} source, ${state.drift.length} drift item(s), main node ${state.mainNodeOk ? 'ok' : 'missing'}`,
+	};
+}
+
+/**
+ * The release check of every listed tld (releaseSyncVerdict over a fresh inspect), as the
+ * seed compiler's answer lines — the ONE implementation scripts/seed_build_child.ts runs
+ * (gated: ontology_node_staged_config_native, the seed leg).
+ */
+export async function releaseSyncLines(
+	tlds: readonly string[],
+): Promise<{ checks: string[]; errors: string[] }> {
+	const lines: { checks: string[]; errors: string[] } = { checks: [], errors: [] };
+	for (const tld of tlds) {
+		const verdict = releaseSyncVerdict(tld, await inspectOntology(tld));
+		if ('error' in verdict) lines.errors.push(verdict.error);
+		else lines.checks.push(verdict.check);
+	}
+	return lines;
+}
+
+/** The ONTOLOGY reconcile's held line of one tld: `{tld: count}`, or `{}` when it holds none. */
+function heldTally(tld: string, state: OntologyState): Record<string, number> {
+	return state.held.length === 0 ? {} : { [tld]: state.held.length };
 }
 
 /**
@@ -1526,11 +1944,14 @@ export const ONTOLOGY_RECONCILE: ReconcileDefinition = {
 		const tlds = scope === undefined ? await listProjectedTlds() : [...scope];
 		const states: Record<string, OntologyState> = {};
 		const rebuilt: Record<string, OntologyWriteResult> = {};
+		// HELD nodes are REPORTED here (per tld), never applied (ontologyDriftUnits).
+		const held: Record<string, number> = {};
 		let drift = 0;
 		let applied = 0;
 		for (const tld of tlds) {
 			const state = await inspectOntology(tld);
 			states[tld] = state;
+			Object.assign(held, heldTally(tld, state));
 			const units = ontologyDriftUnits(state);
 			drift += units;
 			if (apply && units > 0) {
@@ -1539,6 +1960,6 @@ export const ONTOLOGY_RECONCILE: ReconcileDefinition = {
 				if (outcome.ok) applied += units;
 			}
 		}
-		return { drift, applied, detail: { tlds, states, rebuilt } };
+		return { drift, applied, detail: { tlds, states, rebuilt, held } };
 	},
 };

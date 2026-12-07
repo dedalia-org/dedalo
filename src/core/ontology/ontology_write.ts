@@ -49,6 +49,7 @@ import { getLangSectionIdByCode } from '../relations/select_lang.ts';
 import { createSectionRecord } from '../section/record/create_record.ts';
 import {
 	ForeignOntologyNodeRefused,
+	OntologyNodeConfigHeld,
 	ontologyNodeAddress,
 	projectOntologyNode,
 } from '../section_record/ontology_projection.ts';
@@ -121,6 +122,13 @@ export interface OntologyWriteResponse {
 	total?: number;
 	processed_count?: number;
 	total_insert?: number;
+	/**
+	 * setRecordsInDdOntology only: one operator line per record whose node is HELD
+	 * (section_record/ontology_projection.ts, HELD NODES — machine-name configuration
+	 * incomplete: its last good row kept, or none written). A held record is neither
+	 * processed nor an error (owner decision D1: its own channel). Absent when none.
+	 */
+	held?: string[];
 }
 
 // --- small item builders (byte-shape helpers) --------------------------------
@@ -281,9 +289,10 @@ export async function getMainNameData(
  * tipo, or null when the record declares no tld (or is absent).
  *
  * THROWS `ontology.invalid_node` — never a silent null — when `sectionTipo` is
- * not an ontology node section (`localontology0`, `ontology35`, `test3`, …) or the
- * record parses into another tld's namespace: createParentGrouper discards the
- * return value and hierarchy provisioning must roll back loudly.
+ * not an ontology node section (`localontology0`, `ontology35`, `test3`, …), the
+ * record parses into another tld's namespace, or its node is HELD (machine-name
+ * configuration incomplete — OntologyNodeConfigHeld): createParentGrouper
+ * discards the return value and hierarchy provisioning must roll back loudly.
  */
 export async function insertDdOntologyRecord(
 	sectionTipo: string,
@@ -1091,7 +1100,9 @@ function scopedRecordIds(target: SetRecordsTarget): number[] | null {
  *
  * ONT-2: only a governed `<tld>0` section is accepted (refused otherwise, before
  * any scope work), and each record goes through the guarded primitive — one that
- * parses into another tld's namespace is an error line, nothing written for it.
+ * parses into another tld's namespace is an error line, nothing written for it;
+ * one whose machine-name configuration is incomplete is HELD (`held`, its last
+ * good row kept — section_record/ontology_projection.ts HELD NODES).
  * The registry section (ontology35) is NOT a projection: its door is
  * ontology_state.syncOntologyActivation — a drifted tld that still holds rows is
  * re-derived, a converged one has only its root re-planted, a tld with no rows is
@@ -1151,41 +1162,73 @@ export async function setRecordsInDdOntology(
 	}
 
 	let processed = 0;
+	const held: string[] = [];
 	for (const sectionId of ids) {
-		let termId: string | null = null;
-		try {
-			termId = await insertDdOntologyRecord(target.sectionTipo, sectionId);
-		} catch (error) {
-			// A record parsing outside its own namespace (ONT-2): named, nothing
-			// written, the rest of the batch still runs (partial success). ONLY that
-			// refusal: a grammar / DB-constraint `ontology.invalid_node` stays fatal.
-			if (error instanceof ForeignOntologyNodeRefused) {
-				response.errors.push(error.line);
-				continue;
-			}
-			throw error;
-		}
-
-		if (termId === null || termId === '') {
-			response.errors.push(
-				`Failed to process dd_ontology record for section_tipo: ${target.sectionTipo}, section_id: ${sectionId}`,
-			);
-		} else {
-			processed++;
-		}
+		const step = await projectBatchRecord(target.sectionTipo, sectionId);
+		if (step.kind === 'processed') processed++;
+		else if (step.kind === 'held') held.push(step.line);
+		else response.errors.push(step.line);
 	}
 
 	response.processed_count = processed;
+	if (held.length > 0) response.held = held;
+	settleBatchMessage(response, target.sectionTipo, processed, held);
+	return response;
+}
+
+/** One record of a setRecords batch: processed, held, or an error line. */
+type BatchStep = { kind: 'processed' } | { kind: 'held' | 'error'; line: string };
+
+/**
+ * Project one record of a setRecords batch through the guarded primitive. TOLERATED
+ * (named, nothing written, the rest of the batch still runs): a record parsing outside
+ * its own namespace (ONT-2) — an error line — and a node whose machine-name
+ * configuration is incomplete (HELD, ontology_projection.ts — its own channel, owner
+ * decision D1: the node keeps its last good row). ONLY those two refusals: a grammar /
+ * DB-constraint `ontology.invalid_node` stays fatal.
+ */
+async function projectBatchRecord(sectionTipo: string, sectionId: number): Promise<BatchStep> {
+	let termId: string | null;
+	try {
+		termId = await insertDdOntologyRecord(sectionTipo, sectionId);
+	} catch (error) {
+		if (error instanceof ForeignOntologyNodeRefused) return { kind: 'error', line: error.line };
+		if (error instanceof OntologyNodeConfigHeld) return { kind: 'held', line: error.line };
+		throw error;
+	}
+	if (termId === null || termId === '') {
+		return {
+			kind: 'error',
+			line: `Failed to process dd_ontology record for section_tipo: ${sectionTipo}, section_id: ${sectionId}`,
+		};
+	}
+	return { kind: 'processed' };
+}
+
+/**
+ * The batch's ok + message (partial success): ok when no error line, or when at
+ * least one record processed. Held records never fail the batch (D1) — the message
+ * names how many were held and why, so a held-only run is never a bare "OK".
+ */
+function settleBatchMessage(
+	response: OntologyWriteResponse,
+	sectionTipo: string,
+	processed: number,
+	held: readonly string[],
+): void {
+	const heldTail =
+		held.length === 0
+			? ''
+			: ` — ${held.length} node(s) held (machine-name configuration incomplete; not applied until complete): ${held.join('; ')}`;
 	if (response.errors.length === 0) {
 		response.ok = true;
-		response.msg = `OK. Request completed successfully for ${target.sectionTipo}`;
+		response.msg = `OK. Request completed successfully for ${sectionTipo}${heldTail}`;
 	} else if (processed > 0) {
 		response.ok = true;
-		response.msg = `Partial success. Some records processed for ${target.sectionTipo}`;
+		response.msg = `Partial success. Some records processed for ${sectionTipo}${heldTail}`;
 	} else {
-		response.msg = `Request failed for ${target.sectionTipo}`;
+		response.msg = `Request failed for ${sectionTipo}${heldTail}`;
 	}
-	return response;
 }
 
 // --- regenerate — RETIRED 2026-07-15 -----------------------------------------

@@ -283,6 +283,7 @@
 	"error_ontology_machine_name_invalid": "O nome de máquina de ${node} não é válido (${rule}): um único valor, sem espaços à volta, sem caracteres de controlo",
 	"error_ontology_machine_name_override_flag": "Uma substituição não pode alterar «Usar nome de máquina» de ${node}; deixe-o vazio na substituição",
 	"error_ontology_machine_name_required": "${node} usa um nome de máquina: preencha o nome de máquina antes desta alteração",
+	"error_ontology_machine_name_staged": "Guardado. ${node}: configuração do nome de máquina incompleta — não é aplicada à ontologia até estar completa.",
 	"error_ontology_machine_name_without_flag": "${node} não usa um nome de máquina: defina primeiro «Usar nome de máquina» como Sim, ou deixe o nome de máquina vazio",
 	"error_ontology_teardown_refused": "A ontologia de ${tld} não pode ser eliminada nem reconstruída a partir deste registo (${reason})",
 	"error_password_reset_failed": "Não foi possível repor a senha",

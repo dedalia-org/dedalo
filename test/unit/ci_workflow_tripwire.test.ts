@@ -834,6 +834,10 @@ const NOT_HERMETIC: ReadonlyMap<string, string> = new Map([
 		"It writes raw zzmp scratch ontology source records and two localontology0 override records into the suite database's matrix_ontology, rebuilds the tld through rebuildOntology and reads the derived dd_ontology columns back, so it cannot run without a live suite Postgres.",
 	],
 	[
+		'test/unit/ontology_node_staged_config_native.test.ts',
+		"It writes raw zzsg scratch ontology source records and allocator-minted localontology0 overrides into the suite database's matrix_ontology, saves them through the dd_core_api handler, MCP setField and a CSV import, and reads the dd_ontology projection back, so it cannot run without a live suite Postgres.",
+	],
+	[
 		'test/unit/machine_name_classification_native.test.ts',
 		'It reads every installed dd_ontology row of the suite database (the vendored release, the seed and the repo test fixtures) and checks the stored machine-name columns against the classification, so it cannot run without a live suite Postgres.',
 	],

@@ -15,7 +15,9 @@
  * single writer (`ontology_state.rebuildOntology`) that an operator's "rebuild
  * ontology" button uses produces the runtime table, so the suite database
  * carries exactly what the ontology area would produce, drift included —
- * `inspectOntology(tld).drift` is the honest check afterwards.
+ * `inspectOntology(tld).drift` is the honest check afterwards. A HELD node
+ * (incomplete machine-name configuration — ontology_state.ts HELD NODES) is a
+ * REFUSAL, never a silent survivor (refuseHeldNodes).
  *
  * `ontologyRecordFromNode` is the EXACT INVERSE of
  * `src/core/ontology/parser.ts parseSectionRecordToOntologyNode`; its
@@ -96,7 +98,11 @@ import {
 	ontologyRecordFromNode,
 	provisionOntologyMainRegistry,
 } from '../ontology/ontology_record_inverse.ts';
-import { rebuildOntology } from '../ontology/ontology_state.ts';
+import {
+	describeHeldNodes,
+	type HeldNodeRecord,
+	rebuildOntology,
+} from '../ontology/ontology_state.ts';
 import { getSectionIdFromTipo, getTldFromTipo, safeTld } from '../ontology/tld.ts';
 import { assertTestDatabase } from './test_database_marker.ts';
 
@@ -309,6 +315,21 @@ async function convertTldMachineNames(sectionTipo: string): Promise<string | nul
 }
 
 /**
+ * A HELD node is a REFUSAL here (ontology_state.ts HELD NODES): the rebuild is ok with
+ * one (owner decision D1 — an install keeps going), but the suite's own ontology is
+ * authored in the repo and must project in full — a held node would leave the suite
+ * running on a node the JSON does not describe (its stale row, or none). Named, every one
+ * (gated: ontology_node_staged_config_native, the materializer leg).
+ */
+function refuseHeldNodes(tld: string, held: readonly HeldNodeRecord[]): void {
+	if (held.length === 0) return;
+	refuse(
+		`rebuildOntology('${tld}') held ${held.length} node(s) — machine-name configuration incomplete in the test-TLD JSON: ${describeHeldNodes(held)}`,
+		{ tld },
+	);
+}
+
+/**
  * Write the WHOLE JSON ontology (the hand-authored Test area AND the clone
  * twins the suite replays the frozen store against) into the database and
  * derive dd_ontology from it, one TLD at a time. IDEMPOTENT: each record is deleted and re-inserted
@@ -362,6 +383,7 @@ export async function materializeTestTldOntology(
 		if (!rebuild.ok) {
 			refuse(`rebuildOntology('${tld}') failed: ${rebuild.errors.join(' | ')}`, { tld });
 		}
+		refuseHeldNodes(tld, rebuild.state.held);
 		result.rebuilt.push(rebuild.msg);
 	}
 

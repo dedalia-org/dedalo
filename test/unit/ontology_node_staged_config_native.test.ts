@@ -1,0 +1,1839 @@
+/**
+ * STAGED MACHINE-NAME CONFIG — SAVE ALWAYS, PROJECT ONLY WHEN VALID (2026-12-07,
+ * owner decisions D1–D7; WC-2026-11-04-ontology-machine-names addendum 2026-12-07,
+ * WC-2026-10-21-ontology-projection-guard / -record-lifecycle / -update-rebuild addenda).
+ *
+ * THE DEFECT THIS GATE PINS. The machine-name invariant of an ontology node spans
+ * several components — ontology43 (name), ontology44 (flag), ontology6 / ontology30
+ * (model → name class), ontology5 lg-spa (legacy rung) — but every door writes ONE
+ * component per call. Before 2026-12-07 a save that INTRODUCED any violation was
+ * refused, so a wrong configuration could not be reverted from any user door:
+ * Yes→No on a label node was refused in both orders (flag No first → `without_flag`;
+ * name empty first → `required`), and a name-class node could not leave its class.
+ * And the save refusal was the ONLY write-time guard: every dd_ontology writer
+ * projected whatever parsed.
+ *
+ * WHAT IS ASSERTED (outcomes only, each through the real door):
+ *   G1  Yes→No on a label-class node, one component per call, through THREE doors —
+ *       the dd_core_api save handler (dispatchRqo, the envelope the client reads),
+ *       MCP fields_write (setField), a CSV import row (tool_import_dedalo_csv):
+ *       flag No first → ok, the record stored, the dd_ontology row BYTE-IDENTICAL
+ *       (held, kept), and what THAT door delivers: ONE `ontology.machine_name_staged`
+ *       notice naming the node on a dispatched envelope (the save handler; a
+ *       foreground import inside the collector), the counter +1 on the MCP STDIO
+ *       shape (no collector — the stated limit); then empty ontology43 → ok, NO
+ *       notice, `config_state.defects = []`; the node projects again only now (a
+ *       new row: no name, flag No). The APPEND door (an `insert` →
+ *       persistAppendedKeyItems) stages too: a name inserted on a flag-No node
+ *       commits, noticed, the row kept.
+ *   G2  a NAME-class node (model `table`) leaves its class in two orders — every
+ *       save lands, the node is held until the record is consistent.
+ *   G3  the HARD kinds stay refused in stage mode: `invalid` (format, several
+ *       values — by set_data AND by an `insert` appending a second value), D5
+ *       (empty a stated ontology43 while the flag stays Yes), and every override
+ *       kind (D6: `invalid`, `without_flag`, `override_flag`); the record is
+ *       byte-identical after each.
+ *   G4  the projection guard on the doors this gate owns: a held node's row is
+ *       kept by the single-record door and by the rebuild (no orphan delete,
+ *       `held` reported, `inSync` true), a defective BIRTH writes no row, a held
+ *       row whose machine-name pair is NULL is filled and the boot derive is
+ *       idempotent over it, the identifier-grammar repair keeps a held row
+ *       (`kept_held`, never deleted), and a held row that is BOTH underived and a
+ *       legacy grammar violator is left (named), never re-upserted — the tld's
+ *       rebuild, the boot derive's re-rebuild and the repair's rebuild stay ok (rolled-back planting, the
+ *       parent CHECK dropped inside it). THE RELEASE DOORS (D2): the export refuses
+ *       a held tld before any io AND at its re-check after the dumps (the
+ *       manifest is then NOT written), the seed compiler's release check
+ *       (ontology_state.ts releaseSyncLines, AND the compiler's own
+ *       scripts/seed_build_child.ts requireInSync driven over the same tld — the
+ *       wiring) answers an error naming the node and no "in sync" line, and the
+ *       test-TLD materializer refuses a held node.
+ *       (setRecords / lifecycle / update / activation / model fixpoint legs live
+ *       in their own single-writer gates — ontology_projection_guard_native,
+ *       ontology_record_lifecycle_native, ontology_update_shell_native,
+ *       ontology_derive_packages_native, ontology_state_native.)
+ *   G5  the notice rides the COMMIT: a rolled-back staged save counts, logs and
+ *       notifies nothing; G5b a stage-then-fix in ONE transaction counts once and
+ *       notifies nothing (the drain recomputes); the STRICT doors (D7) still
+ *       refuse, each through its REAL entry: the converter's applyClass
+ *       (runReconcile ontology_machine_names) and its package import rewrite
+ *       (convertImportedMachineNames) — a conversion save redirected by a spy
+ *       into a staged-kind write must roll back, which only their strict scope
+ *       does —, the observer mirror / resave doors, a relation removal
+ *       (portal delete_locator → persistRelationRemovalKeys). G5c a staged write
+ *       rolled back TO A SAVEPOINT then staged again and committed: counted once,
+ *       noticed (the dedupe follows the commit queue). G5g TWO staged writes of
+ *       the same record committed in one transaction: counted once, noticed once
+ *       (the per-transaction dedupe at COMMIT). G5d a FAILURE envelope —
+ *       thrown after the commit, or an ok:false body a handler returns — carries
+ *       no notices (ERRORS_SPEC §3), the commit still counted. G5e the generic
+ *       dispatch drain through a NON-save action (a foreground tool_request CSV
+ *       import, the real dispatchRqo). G5f a staged write below a read floor
+ *       (read_floor.ts asCaller's derived context) is still noticed.
+ *   G7  `model_unresolved` holds ONLY a model whose tld IS installed (owner ruling
+ *       2026-12-07: every model is defined in the mandatory `dd` tld, so a model in a tld
+ *       that is not installed is an anomaly, not an editor's staged state): a node whose
+ *       model names an UNINSTALLED zz tld projects (model NULL, not held) at the record
+ *       door and in the rebuild — the installer's dangling census then warns
+ *       (install_ontology_door_native (b)); a node whose model names a tipo absent from
+ *       an INSTALLED tld (`dd`) after the fixpoint is held (no row). Each leg also pins
+ *       the save answer's `config_state` (`[]` / `model_unresolved` → ontology6: the
+ *       wire never says "complete" for a node the projection holds). Mutants
+ *       (machine_name_save.ts isModelTldInstalled): always installed → the first leg
+ *       red; never installed → the second; configStateOf's model entries dropped → the
+ *       second.
+ *   G6  `config_state` on the save answer: present for ANY in-scope key (a save
+ *       of a component the rules do not read still reports the record's state),
+ *       `[]` when complete — never omitted while armed; a FAILING post-commit
+ *       read omits the key and the committed save still answers ok:true.
+ *
+ * MUTATION PROOF (the plan's list; each reddens the leg named): the predicate a
+ * no-op (G1 held-row / G4), a door guard dropped (G4), the orphan exclusion
+ * dropped (G4 rebuild), the inSync exclusion dropped (G4 rebuild), the collector
+ * drain dropped (G1 notice), the per-transaction recompute dropped (G5b), strict
+ * mode dropped (G5 strict), `config_state` omitted when empty (G1/G6), each
+ * withStrictMachineNameRules call of the converter dropped / an observer door
+ * flipped to `stage` (G5 real-door legs), the export re-check dropped, the
+ * release check's held branch dropped, the compiler's requireInSync reverted to a
+ * bare inSync loop / its errors dropped, the materializer's refusal dropped, the
+ * repair's held exclusion dropped (G4 release legs), the reclaim's under-lock held
+ * filter dropped (ontology_state.ts reclaimRows — G4 reclaim + race legs), applyRepair's
+ * merge of the rebuild's keptHeld dropped (G4 race), the child's answerOk reporting ok
+ * over errors (G4 seed refusal), the held-row fill's grammar
+ * skip dropped (G4 held violator), the append's mode flipped to strict (G1 append)
+ * or a hard kind staged there (G3 append), the config_state try/catch dropped (G6
+ * fail-soft), the dedupe moved back to registration (G5c), the dedupe dropped
+ * (firstAtCommit always true — G5g), the dispatch drain
+ * run on a failure envelope (G5d returned), the dispatch drain dropped (G5e),
+ * asCaller's stagedConfig forward dropped (G5f).
+ *
+ * THE SITUATION IS BUILT: raw `matrix_ontology` records of the `zzsg` scratch
+ * section (test/helpers/machine_name_scratch.ts) plus allocator-minted
+ * `localontology0` overrides, projected through the engine's own rebuild. Needs
+ * the suite DB with ontology43/44 defined (the vendored release arms the rules —
+ * asserted, never assumed). Swept before and after; zero residue asserted
+ * (dd_ontology, matrix_ontology, TM, counters, the tld's registry row, activity
+ * rows of both sections, the dd800 bulk-run notes + their TM rows, the import
+ * staging dir — every fs write under the MARKED suite media root, the root user's
+ * import dir only file by file). A leg OWNS its record and stages what it needs itself, so any
+ * leg runs alone (`-t`) or in any order; the legs that write the whole tld
+ * (the converter's census, the materializer) seed and delete their record
+ * inside the leg, or run last.
+ */
+
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { answerOk, requireInSync } from '../../scripts/seed_build_child.ts';
+import { setField } from '../../src/ai/mcp/tools/fields_write.ts';
+import { config } from '../../src/config/config.ts';
+import { getCounters } from '../../src/core/api/counters.ts';
+import { dispatchRqo } from '../../src/core/api/dispatch.ts';
+import type { Rqo } from '../../src/core/concepts/rqo.ts';
+import { tldHoldsNodes } from '../../src/core/db/dd_ontology.ts';
+import { insertMatrixRecordWithCounter } from '../../src/core/db/matrix_write.ts';
+import { sql, withTransaction } from '../../src/core/db/postgres.ts';
+import { toErrorEnvelope } from '../../src/core/errors/convert.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { requireTestMediaRoot } from '../../src/core/media/test_media_root.ts';
+import * as aliasModule from '../../src/core/ontology/alias.ts';
+import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
+import { applyRepair } from '../../src/core/ontology/identifier_grammar.ts';
+import {
+	convertImportedMachineNames,
+	ONTOLOGY_MACHINE_NAMES,
+} from '../../src/core/ontology/machine_name_reconcile.ts';
+import { machineNameFlagItems } from '../../src/core/ontology/machine_name_rules.ts';
+import * as ontologyStateModule from '../../src/core/ontology/ontology_state.ts';
+import {
+	deriveUnderivedMachineNames,
+	inspectOntology,
+	type OntologyState,
+	rebuildOntology,
+	releaseSyncLines,
+	releaseSyncVerdict,
+} from '../../src/core/ontology/ontology_state.ts';
+import { getModelByTipo } from '../../src/core/ontology/resolver.ts';
+import { registerAllReconciles } from '../../src/core/reconcile/catalog.ts';
+import { runReconcile } from '../../src/core/reconcile/registry.ts';
+import * as componentDataModule from '../../src/core/resolve/component_data.ts';
+import * as saveComponentModule from '../../src/core/section/record/save_component.ts';
+import { saveComponentData } from '../../src/core/section/record/save_component.ts';
+import * as machineNameSave from '../../src/core/section_record/machine_name_save.ts';
+import { withStrictMachineNameRules } from '../../src/core/section_record/machine_name_save.ts';
+import {
+	OntologyNodeConfigHeld,
+	ontologyNodeAddress,
+	projectOntologyNode,
+} from '../../src/core/section_record/ontology_projection.ts';
+import * as recordWrite from '../../src/core/section_record/record_write.ts';
+import {
+	drainStagedConfigNotices,
+	withStagedConfigCollector,
+} from '../../src/core/section_record/staged_config_notices.ts';
+import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
+import { searchHopFloor } from '../../src/core/security/read_floor.ts';
+import {
+	currentRequestContext,
+	runWithRequestContext,
+} from '../../src/core/security/request_context.ts';
+import { createSession, getSession } from '../../src/core/security/session_store.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { materializeTestTldOntology } from '../../src/core/test_data/test_tld_materialize.ts';
+import { getLoadedTool } from '../../src/core/tools/loader.ts';
+import { runExportOntologies } from '../../tools/tool_ontology_parser/server/tool_ontology_parser.ts';
+import { countActivityRows, sweepActivityRows } from '../helpers/activity_rows.ts';
+import { mustGet } from '../helpers/assert.ts';
+import {
+	deleteMachineNameScratch,
+	modelTipoNamed,
+	type ScratchRecord,
+	scratchRecordBytes,
+	seedMachineNameScratch,
+	sweepMachineNameScratch,
+} from '../helpers/machine_name_scratch.ts';
+import { refusalOf } from '../helpers/refusal.ts';
+import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
+
+registerSessionCleanup();
+
+const TLD = 'zzsg';
+const SECTION = `${TLD}0`;
+const LOCAL = 'localontology0';
+const NAME = 'ontology43';
+const FLAG = 'ontology44';
+const MODEL = 'ontology6';
+/** A component of the node record the machine-name rules do NOT read (ontology8: translatable). */
+const UNRULED = 'ontology8';
+const NOTICE = 'ontology.machine_name_staged';
+const STAGED_COUNTER = 'ontology_machine_name_staged';
+/** The superuser developer: this gate is about the rules, not the ACL. */
+const ROOT: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
+/** This gate's own CSV staging directory (an import user id no other gate uses). */
+const IMPORT_USER = 987_697;
+
+/**
+ * The suite media root, or a LOUD refusal: the CSV legs create, write and remove files
+ * with plain fs calls, so the root must have DECLARED itself a disposable test root —
+ * the `.dedalo_test_media` marker (requireTestMediaRoot, the unconditional door; `bun
+ * test` builds and marks it) — never a mere non-empty path. Called at EVERY fs write
+ * site, so a root that lost its marker meanwhile refuses before anything is touched.
+ */
+function suiteMediaRoot(): string {
+	const root = config.media.rootPath;
+	if (root === null || root === undefined || root === '') {
+		throw new Error('ontology_node_staged_config_native: config.media.rootPath is unset');
+	}
+	return requireTestMediaRoot(root, 'ontology_node_staged_config_native');
+}
+/** This gate's import dir (its own user), its marker re-asserted on each use. */
+const importDir = (): string => resolve(suiteMediaRoot(), 'import/files', String(IMPORT_USER));
+/**
+ * The ROOT user's import dir — the one a DISPATCHED tool_request writes to (the tool rebuilds
+ * it from the session's user id, -1). Shared with any other root-run import, so this gate
+ * removes only the files it wrote (`dispatchedCsvFiles`), never the directory.
+ */
+const rootImportDir = (): string => resolve(suiteMediaRoot(), 'import/files', '-1');
+const dispatchedCsvFiles: string[] = [];
+
+/**
+ * The records, one per leg (a leg owns its record; nothing is shared between legs).
+ * `label` = component_input_text (a LABEL-class model), `table` = a NAME-class model.
+ * g5Apply / g5Import / g4Materialize are NOT seeded in beforeAll: their legs create and
+ * delete them (a converter census and the materializer read the whole tld).
+ */
+const ID = {
+	g1Save: 1,
+	g1Mcp: 2,
+	g1Csv: 3,
+	g2FlagFirst: 4,
+	g2ModelFirst: 5,
+	g3Hard: 6,
+	g3OverrideTarget: 7,
+	g4Single: 8,
+	g4Rebuild: 9,
+	g4Birth: 10,
+	g4NullPair: 11,
+	g5Rollback: 12,
+	g5Fix: 13,
+	g5Strict: 14,
+	g5Removal: 15,
+	g6: 16,
+	g4Export: 17,
+	g4Seed: 18,
+	g4Repair: 19,
+	g5Control: 20,
+	g5Apply: 21,
+	g5Import: 22,
+	g5Mirror: 23,
+	g5Resave: 24,
+	g6Soft: 25,
+	g4Materialize: 26,
+	g1Append: 27,
+	g3Append: 28,
+	g4HeldViolator: 29,
+	g4HeldViolatorPeer: 30,
+	g5Savepoint: 31,
+	g5FailEnvelope: 32,
+	g5Dispatched: 33,
+	g5AsCaller: 34,
+	g5FailReturned: 35,
+	g4ReclaimHeld: 36,
+	g4ReclaimRace: 37,
+	g4SeedSecond: 38,
+	g7UninstalledModel: 39,
+	g7InstalledUnresolved: 40,
+	g5Dedupe: 41,
+} as const;
+/** The localontology0 ids this run minted (allocator-issued) — the only ones swept by id. */
+const LOCAL_IDS: number[] = [];
+/** dd800 bulk-run records the CSV legs mint (swept with their notes and TM rows). */
+const bulkProcessIds: number[] = [];
+
+let apiContext: unknown;
+let labelModel = '';
+let tableModel = '';
+
+const tipoOf = (sectionId: number): string => `${TLD}${sectionId}`;
+
+const flagLocator = (yes: boolean, from = FLAG) => ({
+	type: 'dd151',
+	section_id: yes ? '1' : '2',
+	section_tipo: 'dd64',
+	from_component_tipo: from,
+});
+
+/** The `dd<N>` model tipo as the dd0/N ontology6 locator. */
+function modelLocator(modelTipo: string) {
+	const id = modelTipo.replace(/^dd/, '');
+	return { type: 'dd151', section_id: id, section_tipo: 'dd0', from_component_tipo: MODEL };
+}
+
+/**
+ * A LEGACY name-class record (model `table`, the name only in its lg-spa term, no
+ * ontology43/44): the converter's class L (`move`) — what applyClass and the package
+ * import rewrite convert.
+ */
+function legacyNameRecord(sectionId: number): ScratchRecord {
+	return {
+		sectionId,
+		modelTipo: tableModel,
+		term: [{ id: 1, lang: 'lg-spa', value: `zzsg_legacy_${sectionId}` }],
+	};
+}
+
+// --- the doors ---------------------------------------------------------------
+
+interface Answer {
+	ok: boolean;
+	notices: { code: string; details?: { node?: string } }[];
+	configState: { defects: { kind: string; components: string[] }[] } | undefined;
+	errorCode: string | undefined;
+	/** The refusal's message (assertion context only). */
+	errorMessage: string;
+}
+
+/**
+ * A save of one component through the dd_core_api save handler (the client's door).
+ * `set_data` (the default) replaces the value — persistRecordKeys; `insert` appends ONE
+ * item (`value` is then the item) — the pure-insert branch, persistAppendedKeyItems.
+ */
+async function save(
+	sectionId: number,
+	tipo: string,
+	value: unknown,
+	sectionTipo = SECTION,
+	action: 'set_data' | 'insert' = 'set_data',
+): Promise<Answer> {
+	const model = (await getModelByTipo(tipo)) ?? '';
+	const rqo = {
+		action: 'save',
+		dd_api: 'dd_core_api',
+		prevent_lock: true,
+		source: {
+			typo: 'source',
+			type: 'component',
+			model,
+			tipo,
+			section_tipo: sectionTipo,
+			section_id: sectionId,
+			mode: 'edit',
+			lang: 'lg-nolan',
+			action: null,
+		},
+		data: {
+			section_id: sectionId,
+			section_tipo: sectionTipo,
+			tipo,
+			lang: 'lg-nolan',
+			changed_data: [{ action, id: null, value }],
+		},
+	} as unknown as Rqo;
+	const body = (await dispatchRqo(rqo, apiContext as never)).body as {
+		ok?: boolean;
+		notices?: Answer['notices'];
+		data?: { config_state?: Answer['configState'] };
+		error?: { code?: string; message?: string };
+	};
+	return {
+		ok: body.ok === true,
+		notices: body.notices ?? [],
+		configState: body.data?.config_state,
+		errorCode: body.error?.code,
+		errorMessage: JSON.stringify(body.error ?? null),
+	};
+}
+
+/**
+ * The staged notices of a write run under ONE collector — the shape of a DISPATCHED door that
+ * reaches the write path without the save handler: the HTTP MCP bridge (dd_mcp_api
+ * mcp_proxy / agent_apply) and a FOREGROUND tools_request run inside dispatchRqo's eager
+ * collector, which withStagedConfigCollector joins. The MCP STDIO server and a BACKGROUND
+ * job have no collector at all — their legs assert the counter instead (WC-2026-11-04
+ * addendum 2026-12-07, "Where the notice does NOT reach").
+ */
+async function collected(run: () => Promise<unknown>): Promise<Answer['notices']> {
+	return withStagedConfigCollector(async () => {
+		await run();
+		return drainStagedConfigNotices();
+	});
+}
+
+/** One CSV file imported through tool_import_dedalo_csv (one row, one mapped column). */
+async function importCsvRow(sectionId: number, tipo: string, cell: string): Promise<string[]> {
+	const file = `staged_${sectionId}_${tipo}_${Date.now()}.csv`;
+	const quoted = `"${cell.replace(/"/g, '""')}"`;
+	writeFileSync(resolve(importDir(), file), `section_id;${tipo}\n${sectionId};${quoted}\n`);
+	const model = (await getModelByTipo(tipo)) ?? '';
+	const loaded = await getLoadedTool('tool_import_dedalo_csv');
+	const response = await mustGet(loaded?.module.apiActions.import_files, 'import_files').handler({
+		principal: ROOT,
+		userId: IMPORT_USER,
+		background: false,
+		options: {
+			files: [
+				{
+					file,
+					section_tipo: SECTION,
+					bulk_process_label: file,
+					ar_columns_map: [
+						{ model: 'component_section_id', tipo: 'section_id' },
+						{ checked: true, tipo, map_to: tipo, model },
+					],
+				},
+			],
+		},
+	});
+	const report = (
+		response.data as { files: { errors?: string[]; bulk_process_id?: number | null }[] }
+	).files[0];
+	if (typeof report?.bulk_process_id === 'number') bulkProcessIds.push(report.bulk_process_id);
+	return report?.errors ?? ['no report'];
+}
+
+// --- probes ------------------------------------------------------------------
+
+/** The whole stored dd_ontology row (id included) — "byte-identical" means this. */
+async function rowOf(tipo: string): Promise<Record<string, unknown> | null> {
+	const rows = (await sql.unsafe('SELECT to_jsonb(d) AS row FROM dd_ontology d WHERE tipo = $1', [
+		tipo,
+	])) as { row: Record<string, unknown> }[];
+	return rows[0]?.row ?? null;
+}
+
+/** The record's ontology43 values / whether ontology44 is No, as stored. */
+async function stored(sectionId: number): Promise<{ names: string[]; flag: string | null }> {
+	const rows = (await sql.unsafe(
+		`SELECT string->$3 AS names, relation->$4 AS flag FROM matrix_ontology
+		  WHERE section_tipo = $1 AND section_id = $2`,
+		[SECTION, sectionId, NAME, FLAG],
+	)) as { names: { value?: unknown }[] | null; flag: { section_id?: unknown }[] | null }[];
+	const row = rows[0];
+	return {
+		names: (row?.names ?? []).map((item) => String(item.value ?? '')).filter((v) => v !== ''),
+		flag: row?.flag?.[0] === undefined ? null : String(row.flag[0].section_id),
+	};
+}
+
+const stagedNotices = (notices: Answer['notices']) =>
+	notices.filter((notice) => notice.code === NOTICE).map((notice) => notice.details?.node);
+
+const defectKinds = (answer: Answer) => (answer.configState?.defects ?? []).map((d) => d.kind);
+
+async function heldOf(tipo: string) {
+	return (await inspectOntology(TLD)).held.find((item) => item.tipo === tipo);
+}
+
+/** Re-project one record as a developer (the content projection is developer-only). */
+function project(sectionId: number) {
+	const address = ontologyNodeAddress(SECTION, sectionId);
+	if (address === null) throw new Error('no address');
+	return runWithRequestContext(
+		{ principal: ROOT, session: null, requestId: 'staged_config', clientIp: '' },
+		() => projectOntologyNode(address),
+	);
+}
+
+/** Whether THIS file planted the `localontology0` root (an ambient one is never touched). */
+let plantedLocalRoot = false;
+
+/**
+ * The `localontology0` root (the virtual of ontology1 an install holding overrides
+ * projects) — the save doors judge a component's membership through it. Planted ONLY when
+ * the suite DB lacks it (the projection row of an existing core section, not a new
+ * definition), removed by the sweep only when this file planted it (the same rule as
+ * ontology_record_lifecycle_native's plantLocalRoot).
+ */
+async function plantLocalRoot(): Promise<void> {
+	if ((await rowOf(LOCAL)) !== null) return;
+	await assertTestDatabase('ontology_node_staged_config_native plantLocalRoot');
+	plantedLocalRoot = true;
+	await sql.unsafe(
+		`INSERT INTO dd_ontology (tipo, tld, model, model_tipo, is_main, relations, term)
+		 VALUES ($1, 'localontology', 'section', 'dd6', true, $2::text::jsonb, $3::text::jsonb)`,
+		[
+			LOCAL,
+			JSON.stringify([{ tipo: 'ontology1' }, { tipo: 'dd1201' }]),
+			JSON.stringify({ 'lg-spa': 'localontology' }),
+		],
+	);
+	await clearOntologyDerivedCaches();
+}
+
+/** A localontology0 override of `zzsg0/<target>`, at an allocator-minted id. */
+async function seedOverride(target: number): Promise<number> {
+	await assertTestDatabase('ontology_node_staged_config_native seedOverride');
+	const localId = await insertMatrixRecordWithCounter('matrix_ontology', LOCAL, {
+		data: { section_tipo: LOCAL },
+		relation: {
+			ontology42: [
+				{
+					id: 1,
+					type: 'dd151',
+					section_id: String(target),
+					section_tipo: SECTION,
+					from_component_tipo: 'ontology42',
+				},
+			],
+		},
+		string: { ontology7: [{ id: 1, lang: 'lg-nolan', value: 'localontology' }] },
+	});
+	LOCAL_IDS.push(localId);
+	await clearOntologyDerivedCaches();
+	return localId;
+}
+
+async function sweep(): Promise<void> {
+	await assertTestDatabase('ontology_node_staged_config_native sweep');
+	if (plantedLocalRoot) {
+		await sql.unsafe('DELETE FROM dd_ontology WHERE tipo = $1', [LOCAL]);
+		plantedLocalRoot = false;
+	}
+	await sql.unsafe(
+		`DELETE FROM matrix_ontology WHERE section_tipo = $1
+		   AND (section_id = ANY($2::int[]) OR relation->'ontology42' @> $3::text::jsonb)`,
+		[LOCAL, `{${LOCAL_IDS.join(',')}}`, JSON.stringify([{ section_tipo: SECTION }])],
+	);
+	await sql.unsafe(
+		'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = ANY($2::int[])',
+		[LOCAL, `{${LOCAL_IDS.join(',')}}`],
+	);
+	for (const run of bulkProcessIds) {
+		await sql.unsafe(`DELETE FROM matrix_notes WHERE section_tipo = 'dd800' AND section_id = $1`, [
+			run,
+		]);
+		await sql.unsafe(
+			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
+			[run],
+		);
+	}
+	await sweepActivityRows(SECTION);
+	await sweepActivityRows(LOCAL, LOCAL_IDS);
+	await sweepMachineNameScratch(TLD);
+	rmSync(importDir(), { recursive: true, force: true });
+	for (const file of dispatchedCsvFiles) {
+		rmSync(resolve(rootImportDir(), file), { force: true });
+	}
+}
+
+beforeAll(async () => {
+	await sweep();
+	// The rules are ARMED on the suite release (ontology43/44 defined) — asserted, never assumed.
+	expect(await getModelByTipo(NAME)).toBe('component_input_text');
+	expect(await getModelByTipo(FLAG)).toBe('component_radio_button');
+	labelModel = await modelTipoNamed('component_input_text');
+	tableModel = await modelTipoNamed('table');
+	const labelYes = (sectionId: number): ScratchRecord => ({
+		sectionId,
+		modelTipo: labelModel,
+		machineName: `zzsg_name_${sectionId}`,
+		flag: true,
+	});
+	const labelNo = (sectionId: number): ScratchRecord => ({
+		sectionId,
+		modelTipo: labelModel,
+		flag: false,
+	});
+	const tableYes = (sectionId: number): ScratchRecord => ({
+		sectionId,
+		modelTipo: tableModel,
+		machineName: `zzsg_table_${sectionId}`,
+		flag: true,
+	});
+	await seedMachineNameScratch(TLD, [
+		labelYes(ID.g1Save),
+		labelYes(ID.g1Mcp),
+		labelYes(ID.g1Csv),
+		tableYes(ID.g2FlagFirst),
+		tableYes(ID.g2ModelFirst),
+		labelYes(ID.g3Hard),
+		labelNo(ID.g3OverrideTarget),
+		labelYes(ID.g4Single),
+		labelYes(ID.g4Rebuild),
+		labelYes(ID.g4NullPair),
+		labelYes(ID.g5Rollback),
+		labelYes(ID.g5Fix),
+		labelYes(ID.g5Strict),
+		labelYes(ID.g5Removal),
+		labelYes(ID.g6),
+		labelYes(ID.g4Export),
+		labelYes(ID.g4Seed),
+		labelYes(ID.g4Repair),
+		labelYes(ID.g5Control),
+		labelYes(ID.g5Mirror),
+		labelYes(ID.g5Resave),
+		labelYes(ID.g6Soft),
+		labelNo(ID.g1Append),
+		labelYes(ID.g3Append),
+		labelYes(ID.g4HeldViolator),
+		labelYes(ID.g4HeldViolatorPeer),
+		labelYes(ID.g5Savepoint),
+		labelYes(ID.g5FailEnvelope),
+		labelYes(ID.g5Dispatched),
+		labelYes(ID.g5AsCaller),
+		labelYes(ID.g5FailReturned),
+		labelYes(ID.g5Dedupe),
+	]);
+	const first = await rebuildOntology(TLD, -1, { mainNode: 'existing' });
+	expect(first.errors).toEqual([]);
+	expect(first.state.held).toEqual([]);
+	mkdirSync(importDir(), { recursive: true });
+	const token = createSession(-1, 'root', true);
+	const session = getSession(token);
+	apiContext = {
+		requestId: 'ontology_node_staged_config_native',
+		clientIp: '127.0.0.1',
+		session,
+		csrfCandidate: session?.csrfToken ?? null,
+		principal: await resolvePrincipal(-1),
+	};
+}, 120_000);
+
+afterAll(async () => {
+	await sweep();
+	const left = (await sql.unsafe(
+		`SELECT (SELECT count(*)::int FROM dd_ontology WHERE tld = $1)
+		      + (SELECT count(*)::int FROM matrix_ontology WHERE section_tipo = $2)
+		      + (SELECT count(*)::int FROM matrix_time_machine WHERE section_tipo = $2)
+		      + (SELECT count(*)::int FROM matrix_counter WHERE tipo = $2)
+		      + (SELECT count(*)::int FROM matrix_ontology WHERE section_tipo = $3
+		           AND section_id = ANY($4::int[]))
+		      + (SELECT count(*)::int FROM matrix_time_machine WHERE section_tipo = $3
+		           AND section_id = ANY($4::int[]))
+		      + (SELECT count(*)::int FROM matrix_ontology_main WHERE section_tipo = 'ontology35'
+		           AND string @> $5::text::jsonb)
+		      + (SELECT count(*)::int FROM matrix_notes WHERE section_tipo = 'dd800'
+		           AND section_id = ANY($6::int[]))
+		      + (SELECT count(*)::int FROM matrix_time_machine WHERE section_tipo = 'dd800'
+		           AND section_id = ANY($6::int[])) AS n`,
+		[
+			TLD,
+			SECTION,
+			LOCAL,
+			`{${LOCAL_IDS.join(',')}}`,
+			JSON.stringify({ hierarchy6: [{ value: TLD }] }),
+			`{${bulkProcessIds.join(',')}}`,
+		],
+	)) as { n: number }[];
+	expect(left[0]?.n).toBe(0);
+	expect(await countActivityRows(SECTION)).toBe(0);
+	expect(await countActivityRows(LOCAL, LOCAL_IDS)).toBe(0);
+	expect(existsSync(importDir())).toBe(false);
+	for (const file of dispatchedCsvFiles)
+		expect(existsSync(resolve(rootImportDir(), file))).toBe(false);
+}, 120_000);
+
+// ---------------------------------------------------------------------------
+// G1 — Yes→No on a label-class node, one component per call, through three doors
+// ---------------------------------------------------------------------------
+
+describe('G1: a label node goes Yes→No one component per call, at every user door', () => {
+	test('the save handler: flag No stages (notice, row kept), empty name completes (no notice, [])', async () => {
+		const tipo = tipoOf(ID.g1Save);
+		const row = await rowOf(tipo);
+		expect(row).toMatchObject({ use_machine_name: true, machine_name: `zzsg_name_${ID.g1Save}` });
+
+		const flagNo = await save(ID.g1Save, FLAG, [flagLocator(false)]);
+		expect(flagNo.ok).toBe(true);
+		expect(stagedNotices(flagNo.notices)).toEqual([tipo]);
+		expect(defectKinds(flagNo)).toEqual(['without_flag']);
+		expect(flagNo.configState?.defects[0]?.components).toEqual([NAME, FLAG]);
+		expect(await stored(ID.g1Save)).toEqual({ names: [`zzsg_name_${ID.g1Save}`], flag: '2' });
+		expect(await rowOf(tipo)).toEqual(row);
+		// The projection agrees: the node is HELD at its last good row.
+		expect(await heldOf(tipo)).toMatchObject({ hasRow: true, source: `${SECTION}/${ID.g1Save}` });
+
+		const emptied = await save(ID.g1Save, NAME, []);
+		expect(emptied.ok).toBe(true);
+		expect(stagedNotices(emptied.notices)).toEqual([]);
+		expect(emptied.configState).toEqual({ defects: [] });
+		expect(await stored(ID.g1Save)).toEqual({ names: [], flag: '2' });
+		// A plain save never re-projects: the row is still the last good one …
+		expect(await rowOf(tipo)).toEqual(row);
+		expect(await heldOf(tipo)).toBeUndefined();
+		// … and the complete record projects now: a new row, no name, flag No.
+		expect(await project(ID.g1Save)).toEqual({ kind: 'projected', tipo });
+		expect(await rowOf(tipo)).toMatchObject({
+			id: row?.id,
+			use_machine_name: false,
+			machine_name: null,
+		});
+	}, 60_000);
+
+	test('MCP fields_write (setField), the STDIO shape: no collector — the staged commit is COUNTED, the row held', async () => {
+		const tipo = tipoOf(ID.g1Mcp);
+		const row = await rowOf(tipo);
+		expect(row).not.toBeNull();
+
+		// The stdio server's context (src/ai/mcp/server.ts runToolCall): a principal, no
+		// `stagedConfig`. What it delivers is the counter + log line, never a notice.
+		const counted = getCounters()[STAGED_COUNTER] ?? 0;
+		await runWithRequestContext(
+			{ principal: ROOT, session: null, requestId: 'mcp-stdio-staged', clientIp: '' },
+			() =>
+				setField(ROOT, {
+					section_tipo: SECTION,
+					section_id: ID.g1Mcp,
+					field: FLAG,
+					value: { section_tipo: 'dd64', section_id: 2 },
+					mode: 'replace',
+				}),
+		);
+		expect((getCounters()[STAGED_COUNTER] ?? 0) - counted).toBe(1);
+		expect((await stored(ID.g1Mcp)).flag).toBe('2');
+		expect(await rowOf(tipo)).toEqual(row);
+		expect(await heldOf(tipo)).toMatchObject({ hasRow: true });
+
+		const emptied = await collected(() =>
+			setField(ROOT, {
+				section_tipo: SECTION,
+				section_id: ID.g1Mcp,
+				field: NAME,
+				value: '',
+				mode: 'replace',
+			}),
+		);
+		expect(stagedNotices(emptied)).toEqual([]);
+		expect(await stored(ID.g1Mcp)).toEqual({ names: [], flag: '2' });
+		expect(await heldOf(tipo)).toBeUndefined();
+		expect(await project(ID.g1Mcp)).toEqual({ kind: 'projected', tipo });
+		expect(await rowOf(tipo)).toMatchObject({ use_machine_name: false, machine_name: null });
+	}, 60_000);
+
+	test('a FOREGROUND CSV import row per step (inside a dispatched collector): the same order lands, counted, the row kept meanwhile', async () => {
+		const tipo = tipoOf(ID.g1Csv);
+		const row = await rowOf(tipo);
+		expect(row).not.toBeNull();
+
+		let errors: string[] = [];
+		const counted = getCounters()[STAGED_COUNTER] ?? 0;
+		const flagNo = await collected(async () => {
+			errors = await importCsvRow(
+				ID.g1Csv,
+				FLAG,
+				JSON.stringify([{ section_tipo: 'dd64', section_id: '2' }]),
+			);
+		});
+		expect(errors).toEqual([]);
+		// The counter is what EVERY import delivers (a background job's commit lands after
+		// its request's collector was drained); the notice is the foreground shape's.
+		expect((getCounters()[STAGED_COUNTER] ?? 0) - counted).toBe(1);
+		expect(stagedNotices(flagNo)).toEqual([tipo]);
+		expect((await stored(ID.g1Csv)).flag).toBe('2');
+		expect(await rowOf(tipo)).toEqual(row);
+
+		const emptied = await collected(async () => {
+			errors = await importCsvRow(ID.g1Csv, NAME, '');
+		});
+		expect(errors).toEqual([]);
+		expect(stagedNotices(emptied)).toEqual([]);
+		expect(await stored(ID.g1Csv)).toEqual({ names: [], flag: '2' });
+		expect(await heldOf(tipo)).toBeUndefined();
+	}, 60_000);
+
+	test('the APPEND door (an `insert` → persistAppendedKeyItems) STAGES too: a name on a flag-No node commits, noticed, row kept', async () => {
+		const tipo = tipoOf(ID.g1Append);
+		const row = await rowOf(tipo);
+		expect(row).toMatchObject({ use_machine_name: false, machine_name: null });
+
+		const named = await save(
+			ID.g1Append,
+			NAME,
+			{ lang: 'lg-nolan', value: 'zzsg_appended' },
+			SECTION,
+			'insert',
+		);
+		expect(named.ok, named.errorMessage).toBe(true);
+		expect(stagedNotices(named.notices)).toEqual([tipo]);
+		expect(defectKinds(named)).toEqual(['without_flag']);
+		expect(await stored(ID.g1Append)).toEqual({ names: ['zzsg_appended'], flag: '2' });
+		expect(await rowOf(tipo)).toEqual(row);
+		expect((await heldOf(tipo))?.defects.map((d) => d.kind)).toEqual(['without_flag']);
+	}, 60_000);
+});
+
+// ---------------------------------------------------------------------------
+// G2 — a NAME-class node leaves its class, in any order
+// ---------------------------------------------------------------------------
+
+describe('G2: a name-class node (model table) becomes a label node, in either order', () => {
+	test('flag first: flag_mismatch is staged (held), the model change completes it', async () => {
+		const tipo = tipoOf(ID.g2FlagFirst);
+		const row = await rowOf(tipo);
+		expect(row).toMatchObject({ use_machine_name: true, model: 'table' });
+
+		const flagNo = await save(ID.g2FlagFirst, FLAG, [flagLocator(false)]);
+		expect(flagNo.ok).toBe(true);
+		expect(stagedNotices(flagNo.notices)).toEqual([tipo]);
+		expect(defectKinds(flagNo)).toContain('flag_mismatch');
+
+		const emptied = await save(ID.g2FlagFirst, NAME, []);
+		expect(emptied.ok).toBe(true);
+		expect(defectKinds(emptied)).toEqual(['flag_mismatch']);
+		expect(await rowOf(tipo)).toEqual(row);
+		expect((await heldOf(tipo))?.defects.map((d) => d.kind)).toContain('flag_mismatch');
+
+		const model = await save(ID.g2FlagFirst, MODEL, [modelLocator(labelModel)]);
+		expect(model.ok).toBe(true);
+		expect(stagedNotices(model.notices)).toEqual([]);
+		expect(model.configState).toEqual({ defects: [] });
+		expect(await heldOf(tipo)).toBeUndefined();
+		expect(await project(ID.g2FlagFirst)).toEqual({ kind: 'projected', tipo });
+		expect(await rowOf(tipo)).toMatchObject({
+			model: 'component_input_text',
+			use_machine_name: false,
+			machine_name: null,
+		});
+	}, 60_000);
+
+	test('model first: the reclassified node stays valid, then flag No stages, empty name completes', async () => {
+		const tipo = tipoOf(ID.g2ModelFirst);
+		const row = await rowOf(tipo);
+
+		const model = await save(ID.g2ModelFirst, MODEL, [modelLocator(labelModel)]);
+		expect(model.ok).toBe(true);
+		expect(model.configState).toEqual({ defects: [] });
+
+		const flagNo = await save(ID.g2ModelFirst, FLAG, [flagLocator(false)]);
+		expect(flagNo.ok).toBe(true);
+		expect(stagedNotices(flagNo.notices)).toEqual([tipo]);
+		expect(defectKinds(flagNo)).toEqual(['without_flag']);
+		expect(await rowOf(tipo)).toEqual(row);
+
+		const emptied = await save(ID.g2ModelFirst, NAME, []);
+		expect(emptied.ok).toBe(true);
+		expect(emptied.configState).toEqual({ defects: [] });
+		expect(await project(ID.g2ModelFirst)).toEqual({ kind: 'projected', tipo });
+		expect(await rowOf(tipo)).toMatchObject({ model: 'component_input_text', machine_name: null });
+	}, 60_000);
+});
+
+// ---------------------------------------------------------------------------
+// G3 — the HARD kinds stay refused in stage mode
+// ---------------------------------------------------------------------------
+
+describe('G3: the hard kinds are refused at the user door, the record byte-identical', () => {
+	async function refused(sectionId: number, tipo: string, value: unknown[], code: string) {
+		const before = await scratchRecordBytes(TLD, sectionId);
+		const answer = await save(sectionId, tipo, value);
+		expect(answer.ok).toBe(false);
+		expect(answer.errorCode).toBe(code);
+		expect(stagedNotices(answer.notices)).toEqual([]);
+		expect(await scratchRecordBytes(TLD, sectionId)).toBe(before);
+	}
+
+	test('invalid: surrounding whitespace, and several values', async () => {
+		await refused(
+			ID.g3Hard,
+			NAME,
+			[{ lang: 'lg-nolan', value: ' zzsg_bad' }],
+			'ontology.machine_name_invalid',
+		);
+		await refused(
+			ID.g3Hard,
+			NAME,
+			[
+				{ lang: 'lg-nolan', value: 'zzsg_a' },
+				{ lang: 'lg-nolan', value: 'zzsg_b' },
+			],
+			'ontology.machine_name_invalid',
+		);
+	});
+
+	test('D5: emptying a stated ontology43 while the flag stays Yes is refused (set the flag No first)', async () => {
+		await refused(ID.g3Hard, NAME, [], 'ontology.machine_name_required');
+		expect(await stored(ID.g3Hard)).toEqual({ names: [`zzsg_name_${ID.g3Hard}`], flag: '1' });
+	});
+
+	test('the APPEND door keeps the hard kinds hard: a SECOND ontology43 value (`insert`) is refused as invalid', async () => {
+		const before = await scratchRecordBytes(TLD, ID.g3Append);
+		const row = await rowOf(tipoOf(ID.g3Append));
+		const answer = await save(
+			ID.g3Append,
+			NAME,
+			{ lang: 'lg-nolan', value: 'zzsg_second' },
+			SECTION,
+			'insert',
+		);
+		expect(answer.ok).toBe(false);
+		expect(answer.errorCode, answer.errorMessage).toBe('ontology.machine_name_invalid');
+		expect(stagedNotices(answer.notices)).toEqual([]);
+		expect(await scratchRecordBytes(TLD, ID.g3Append)).toBe(before);
+		expect(await rowOf(tipoOf(ID.g3Append))).toEqual(row);
+	});
+
+	test('D6: every override kind is hard — without_flag, invalid, override_flag', async () => {
+		await plantLocalRoot();
+		const localId = await seedOverride(ID.g3OverrideTarget);
+		const overrideRefused = async (tipo: string, value: unknown[], code: string) => {
+			const before = await sql.unsafe(
+				'SELECT string::text s, relation::text r FROM matrix_ontology WHERE section_tipo = $1 AND section_id = $2',
+				[LOCAL, localId],
+			);
+			const answer = await save(localId, tipo, value, LOCAL);
+			expect(answer.ok).toBe(false);
+			expect(answer.errorCode, answer.errorMessage).toBe(code);
+			expect(
+				await sql.unsafe(
+					'SELECT string::text s, relation::text r FROM matrix_ontology WHERE section_tipo = $1 AND section_id = $2',
+					[LOCAL, localId],
+				),
+			).toEqual(before);
+		};
+		// The overridden node is a label node at flag No: a name on its override is without_flag.
+		await overrideRefused(
+			NAME,
+			[{ lang: 'lg-nolan', value: 'zzsg_override' }],
+			'ontology.machine_name_without_flag',
+		);
+		await overrideRefused(
+			NAME,
+			[{ lang: 'lg-nolan', value: ' zzsg_override' }],
+			'ontology.machine_name_invalid',
+		);
+		await overrideRefused(FLAG, [flagLocator(true)], 'ontology.machine_name_override_flag');
+	});
+});
+
+// ---------------------------------------------------------------------------
+// G4 — the projection guard on this gate's doors
+// ---------------------------------------------------------------------------
+
+describe('G4: a defective record is held — its node keeps its last good row, or gets none', () => {
+	test('single-record door: OntologyNodeConfigHeld (ontology.invalid_node), the row byte-identical', async () => {
+		const tipo = tipoOf(ID.g4Single);
+		const row = await rowOf(tipo);
+		expect((await save(ID.g4Single, FLAG, [flagLocator(false)])).ok).toBe(true);
+
+		const refusal = await project(ID.g4Single).catch((error: unknown) => error);
+		expect(refusal).toBeInstanceOf(OntologyNodeConfigHeld);
+		expect((refusal as DedaloError).code).toBe('ontology.invalid_node');
+		expect((refusal as OntologyNodeConfigHeld).hasRow).toBe(true);
+		expect((refusal as OntologyNodeConfigHeld).defects.map((d) => d.kind)).toEqual([
+			'without_flag',
+		]);
+		expect(await rowOf(tipo)).toEqual(row);
+	});
+
+	test('the rebuild keeps the held row (no orphan delete), reports it, and is in sync', async () => {
+		const tipo = tipoOf(ID.g4Rebuild);
+		expect((await save(ID.g4Rebuild, FLAG, [flagLocator(false)])).ok).toBe(true);
+		const row = await rowOf(tipo);
+		expect(row).not.toBeNull();
+
+		const outcome = await rebuildOntology(TLD, -1, { mainNode: 'existing' });
+		expect(outcome.errors).toEqual([]);
+		const held = outcome.state.held.find((item) => item.tipo === tipo);
+		expect(held).toMatchObject({ hasRow: true, source: `${SECTION}/${ID.g4Rebuild}` });
+		expect(outcome.msg).toContain('held');
+		expect(await rowOf(tipo)).toEqual(row);
+		const state = await inspectOntology(TLD);
+		expect(state.drift.filter((item) => item.tipo === tipo)).toEqual([]);
+		expect(state.inSync).toBe(true);
+	}, 60_000);
+
+	test('a defective BIRTH writes no row: held (no row) at the record door and in the rebuild', async () => {
+		const tipo = tipoOf(ID.g4Birth);
+		// A new record, born defective: a name on a label node at flag No.
+		await seedMachineNameScratch(TLD, [
+			{ sectionId: ID.g4Birth, modelTipo: labelModel, machineName: 'zzsg_birth', flag: false },
+		]);
+		const refusal = await project(ID.g4Birth).catch((error: unknown) => error);
+		expect(refusal).toBeInstanceOf(OntologyNodeConfigHeld);
+		expect((refusal as OntologyNodeConfigHeld).hasRow).toBe(false);
+		expect(await rowOf(tipo)).toBeNull();
+
+		await rebuildOntology(TLD, -1, { mainNode: 'existing' });
+		expect(await rowOf(tipo)).toBeNull();
+		expect(await heldOf(tipo)).toMatchObject({ hasRow: false });
+		expect((await inspectOntology(TLD)).drift.filter((item) => item.tipo === tipo)).toEqual([]);
+	}, 60_000);
+
+	test('a held row with a NULL machine-name pair is filled; the boot derive is then a no-op', async () => {
+		const tipo = tipoOf(ID.g4NullPair);
+		expect((await save(ID.g4NullPair, FLAG, [flagLocator(false)])).ok).toBe(true);
+		// The scratch helper plants the `zzsg0` root with an UNDERIVED pair; an installation's
+		// root carries a derived one (a section is label-class) — so the only underived row of
+		// the tld below is the held one this leg is about.
+		await sql.unsafe(
+			'UPDATE dd_ontology SET use_machine_name = false WHERE tipo = $1 AND use_machine_name IS NULL',
+			[SECTION],
+		);
+		// The pre-0015 shape (normal right after a v6 upgrade): the pair is underived.
+		await sql.unsafe(
+			'UPDATE dd_ontology SET machine_name = NULL, use_machine_name = NULL WHERE tipo = $1',
+			[tipo],
+		);
+		await clearOntologyDerivedCaches();
+
+		const first = await deriveUnderivedMachineNames(-1);
+		expect(first.rebuilt[TLD]?.held.map((item) => item.tipo)).toContain(tipo);
+		// Filled by the rows-only door from the ROW itself (db/dd_ontology.ts
+		// withMachineNameColumns — the held record is never read): a label model, no term.
+		const filled = await rowOf(tipo);
+		expect(filled).toMatchObject({ use_machine_name: false, machine_name: null });
+
+		const second = await deriveUnderivedMachineNames(-1);
+		expect(Object.keys(second.rebuilt)).not.toContain(TLD);
+		expect(await rowOf(tipo)).toEqual(filled);
+	}, 120_000);
+
+	test('the export door refuses a tld holding a held node, BEFORE any io step', async () => {
+		const tipo = tipoOf(ID.g4Export);
+		expect((await save(ID.g4Export, FLAG, [flagLocator(false)])).ok).toBe(true);
+		expect(await heldOf(tipo)).toMatchObject({ hasRow: true });
+		const { io, calls } = exportIo();
+		const refusal = await refusalOf(runExportOntologies(exportContext(), io));
+		expect(refusal.code).toBe('tool.action_failed');
+		expect(JSON.stringify(refusal)).toContain(tipo);
+		expect(refusal.message).toContain('Export refused (before any step)');
+		expect(calls).toEqual([]);
+	});
+
+	test('the export door RE-CHECKS after the dumps: a node held meanwhile refuses, ontology.json NOT written', async () => {
+		// The first check sees nothing held; an editor stages a record while the dumps run
+		// (the stub answers held from its second call on, per tld).
+		const asked = new Map<string, number>();
+		const { io, calls } = exportIo(async (tld) => {
+			const n = (asked.get(tld) ?? 0) + 1;
+			asked.set(tld, n);
+			return n === 1 ? [] : [`${tld}: node ${tipoOf(ID.g4Export)} held — without_flag`];
+		});
+		const refusal = await refusalOf(runExportOntologies(exportContext(), io));
+		expect(refusal.code).toBe('tool.action_failed');
+		expect(refusal.message).toContain('Export refused (after the dumps)');
+		expect(refusal.message).toContain('ontology.json NOT written');
+		// The dumps ran; the manifest that would publish their digests did NOT.
+		expect(calls).toEqual(['updateOntologyInfo', 'exportToFile', 'exportPrivateListsToFile']);
+		expect(asked.get(TLD)).toBe(2);
+	});
+
+	test('the seed compiler release check (releaseSyncLines): a held node is an ERROR naming it, never "in sync"', async () => {
+		const tipo = tipoOf(ID.g4Seed);
+		expect((await save(ID.g4Seed, FLAG, [flagLocator(false)])).ok).toBe(true);
+		// The precondition the release check exists for: inSync IGNORES held nodes (D1).
+		const state = await inspectOntology(TLD);
+		expect(state.held.map((item) => item.tipo)).toContain(tipo);
+		const lines = await releaseSyncLines([TLD]);
+		expect(lines.checks).toEqual([]);
+		expect(lines.errors).toHaveLength(1);
+		expect(lines.errors[0]).toContain(`ontology ${TLD} holds`);
+		expect(lines.errors[0]).toContain(`${tipo} (${SECTION}/${ID.g4Seed}: without_flag)`);
+		// THE WIRING: the compiler's OWN check (scripts/seed_build_child.ts requireInSync, run
+		// on compile and verify) fills its answer with that error — a revert of the script to a
+		// bare `inSync` loop, or dropping its errors, reports "in sync" here and goes red.
+		const answer = { ok: false, checks: [] as string[], errors: [] as string[] };
+		await requireInSync([TLD], answer);
+		expect(answer.errors).toEqual(lines.errors);
+		expect(answer.checks.filter((line) => line.includes('in sync'))).toEqual([]);
+	});
+
+	test('the identifier-grammar repair keeps a HELD node’s row (kept_held) — never pre-deleted', async () => {
+		const tipo = tipoOf(ID.g4Repair);
+		expect((await save(ID.g4Repair, FLAG, [flagLocator(false)])).ok).toBe(true);
+		const row = await rowOf(tipo);
+		expect(row).not.toBeNull();
+		expect(await heldOf(tipo)).toMatchObject({ hasRow: true });
+		// A planned REBUILD of the held node's row (as if it broke the identifier grammar): a
+		// node with a source record always plans `rebuild` (its tld re-derives it), and the
+		// rebuild RECLAIMS the row id first — the deletion D1 forbids for a held node.
+		const outcome = await applyRepair([
+			{
+				id: Number(row?.id),
+				tipo,
+				tld: TLD,
+				violations: ['parent:grammar'],
+				action: 'rebuild',
+				rebuildTld: TLD,
+			},
+		]);
+		expect(outcome.keptHeld).toEqual([tipo]);
+		expect(outcome.deleted).toEqual([]);
+		expect(outcome.rebuilt).toEqual({});
+		expect(await rowOf(tipo)).toEqual(row);
+	}, 60_000);
+
+	/** Seed one label record (flag Yes, named), project it, then stage it held (flag No). */
+	async function heldWithRow(sectionId: number): Promise<Record<string, unknown>> {
+		await seedMachineNameScratch(TLD, [
+			{ sectionId, modelTipo: labelModel, machineName: `zzsg_name_${sectionId}`, flag: true },
+		]);
+		expect((await rebuildOntology(TLD, -1, { mainNode: 'existing' })).errors).toEqual([]);
+		expect(await rowOf(tipoOf(sectionId))).not.toBeNull();
+		expect((await save(sectionId, FLAG, [flagLocator(false)])).ok).toBe(true);
+		expect(await heldOf(tipoOf(sectionId))).toMatchObject({ hasRow: true });
+		return mustGet(await rowOf(tipoOf(sectionId)), 'held row');
+	}
+
+	test('the RECLAIM decides held UNDER the projection lock: a held row named in reclaimIds is kept, reported keptHeld', async () => {
+		const tipo = tipoOf(ID.g4ReclaimHeld);
+		const row = await heldWithRow(ID.g4ReclaimHeld);
+		// No pre-read at all: the rebuild is asked to reclaim the held node's row by id.
+		const outcome = await rebuildOntology(TLD, -1, {
+			mainNode: 'existing',
+			reclaimIds: [Number(row.id)],
+		});
+		expect(outcome.errors).toEqual([]);
+		expect(outcome.keptHeld).toEqual([tipo]);
+		expect(outcome.applied.filter((line) => line.startsWith('reclaimed'))).toEqual([]);
+		expect(outcome.applied.find((line) => line.startsWith('kept '))).toContain(tipo);
+		expect(await rowOf(tipo)).toEqual(row);
+	}, 60_000);
+
+	test('the repair RACE: staged after applyRepair’s advisory pre-read, the row is still kept (kept_held from the rebuild)', async () => {
+		const tipo = tipoOf(ID.g4ReclaimRace);
+		const row = await heldWithRow(ID.g4ReclaimRace);
+		// The pre-read (heldTiposOf → inspectOntology, OUTSIDE the lock) answers as it would
+		// have BEFORE the staged save committed: nothing held. Only the first call is stubbed.
+		const real = inspectOntology;
+		const spy = spyOn(ontologyStateModule, 'inspectOntology').mockImplementationOnce(
+			async (tld: string) => ({ ...(await real(tld)), held: [] }) as OntologyState,
+		);
+		let outcome: Awaited<ReturnType<typeof applyRepair>>;
+		let stubCalls = 0;
+		try {
+			outcome = await applyRepair([
+				{
+					id: Number(row.id),
+					tipo,
+					tld: TLD,
+					violations: ['parent:grammar'],
+					action: 'rebuild',
+					rebuildTld: TLD,
+				},
+			]);
+		} finally {
+			stubCalls = spy.mock.calls.length;
+			spy.mockRestore();
+		}
+		// The stub WAS reached (else the advisory exclusion, not the lock, kept the row).
+		expect(stubCalls).toBeGreaterThanOrEqual(1);
+		expect(outcome.rebuilt[TLD]).toMatchObject({ errors: [] });
+		expect(outcome.keptHeld).toEqual([tipo]);
+		expect(outcome.deleted).toEqual([]);
+		expect(await rowOf(tipo)).toEqual(row);
+	}, 60_000);
+
+	test('the seed compiler REFUSES over any held node: compile/verify answer ok:false, every held node listed', async () => {
+		const second = tipoOf(ID.g4SeedSecond);
+		await heldWithRow(ID.g4SeedSecond);
+		// EVERY node the tld holds (this leg's own, plus any an earlier leg staged) is named.
+		const heldTipos = (await inspectOntology(TLD)).held.map((item) => item.tipo);
+		expect(heldTipos).toContain(second);
+		const answer = { ok: false, checks: [] as string[], errors: [] as string[] };
+		await requireInSync([TLD], answer);
+		// The child's own verdict (main: answer.ok = answerOk(answer) → exit 1).
+		expect(answerOk(answer)).toBe(false);
+		expect(answer.errors).toHaveLength(1);
+		expect(answer.errors[0]).toContain('refusing to ship');
+		for (const tipo of heldTipos) expect(answer.errors[0]).toContain(tipo);
+		// The control: a clean answer is ok.
+		expect(answerOk({ ok: false, checks: ['x'], errors: [] })).toBe(true);
+		// The pure verdict: held wins over an inSync state (D1 excludes held from inSync).
+		const state = await inspectOntology(TLD);
+		const verdict = releaseSyncVerdict(TLD, { ...state, inSync: true, storedNodes: 1 });
+		expect('error' in verdict && verdict.error).toContain(second);
+	}, 60_000);
+
+	test('a held row that is UNDERIVED and breaks the identifier grammar never blocks its tld (rebuild + repair stay ok)', async () => {
+		const tipo = tipoOf(ID.g4HeldViolator);
+		const peer = tipoOf(ID.g4HeldViolatorPeer);
+		expect((await save(ID.g4HeldViolator, FLAG, [flagLocator(false)])).ok).toBe(true);
+		expect(await heldOf(tipo)).toMatchObject({ hasRow: true });
+		const peerRow = await rowOf(peer);
+		expect(peerRow).not.toBeNull();
+		// A LEGACY install (0013 CHECKs NOT VALID over old rows): the held row's parent breaks the
+		// grammar and its machine-name pair is pre-0015 NULL. Planted in ONE transaction that
+		// never commits — the parent CHECK dropped inside it, so the table never loses it.
+		const parentCheck = () =>
+			sql.unsafe(
+				`SELECT conname, convalidated FROM pg_constraint
+				  WHERE conrelid = 'dd_ontology'::regclass AND conname = 'dd_ontology_parent_grammar'`,
+			);
+		const checkBefore = await parentCheck();
+		const sentinel = new Error('held violator sentinel rollback');
+		const seen: {
+			rebuild?: Awaited<ReturnType<typeof rebuildOntology>>;
+			repair?: unknown;
+			derive?: { ok: boolean; errors: unknown[] };
+		} = {};
+		await assertTestDatabase('ontology_node_staged_config_native held violator');
+		await clearOntologyDerivedCaches();
+		try {
+			await withTransaction(async () => {
+				await sql.unsafe(
+					'ALTER TABLE dd_ontology DROP CONSTRAINT IF EXISTS "dd_ontology_parent_grammar"',
+				);
+				await sql.unsafe(
+					`UPDATE dd_ontology SET parent = $2, machine_name = NULL, use_machine_name = NULL
+					  WHERE tipo = $1`,
+					[tipo, `${SECTION}'`],
+				);
+				const rebuild = await rebuildOntology(TLD, -1, { mainNode: 'existing' });
+				seen.rebuild = rebuild;
+				// The violator is left where it stands, underived — named, never re-upserted.
+				const left = (await sql.unsafe(
+					'SELECT parent, use_machine_name FROM dd_ontology WHERE tipo = $1',
+					[tipo],
+				)) as { parent: string; use_machine_name: boolean | null }[];
+				expect(left).toEqual([{ parent: `${SECTION}'`, use_machine_name: null }]);
+				// The boot derive over it (the stated exception, deriveUnderivedMachineNames): its tld
+				// is rebuilt AGAIN — ok, never blocked — and the violator is left as it stands.
+				const derive = await deriveUnderivedMachineNames(-1);
+				seen.derive = derive.rebuilt[TLD];
+				expect(
+					(await sql.unsafe('SELECT parent, use_machine_name FROM dd_ontology WHERE tipo = $1', [
+						tipo,
+					])) as unknown[],
+				).toEqual(left);
+				// The identifier repair: the held violator is kept, its tld's rebuild (driven by a
+				// runnable peer row of the same tld) is NOT rolled back by it.
+				const repair = await applyRepair([
+					{
+						id: Number((await rowOf(tipo))?.id),
+						tipo,
+						tld: TLD,
+						violations: ['parent:grammar'],
+						action: 'rebuild',
+						rebuildTld: TLD,
+					},
+					{
+						id: Number(peerRow?.id),
+						tipo: peer,
+						tld: TLD,
+						violations: ['parent:grammar'],
+						action: 'rebuild',
+						rebuildTld: TLD,
+					},
+				]);
+				seen.repair = repair;
+				expect(await rowOf(peer)).not.toBeNull();
+				throw sentinel;
+			});
+		} catch (error) {
+			if (error !== sentinel) throw error;
+		} finally {
+			await clearOntologyDerivedCaches();
+		}
+		const rebuild = mustGet(seen.rebuild, 'rebuild outcome');
+		expect(rebuild.ok, rebuild.msg).toBe(true);
+		expect(rebuild.errors).toEqual([]);
+		expect(rebuild.applied.some((line) => line.startsWith('rebuilt '))).toBe(true);
+		expect(rebuild.applied.find((line) => line.includes('underived'))).toContain(tipo);
+		expect(seen.derive).toMatchObject({ ok: true, errors: [] });
+		const repair = mustGet(seen.repair, 'repair outcome') as Awaited<
+			ReturnType<typeof applyRepair>
+		>;
+		expect(repair.keptHeld).toEqual([tipo]);
+		expect(repair.rebuilt[TLD]).toMatchObject({ ok: true, errors: [] });
+		// Rolled back: the constraint and the row are as they were.
+		expect(await parentCheck()).toEqual(checkBefore);
+		expect((await rowOf(tipo))?.parent).not.toBe(`${SECTION}'`);
+	}, 120_000);
+});
+
+/** A stub of the five export io calls, recording what ran (heldNodes optional). */
+function exportIo(heldNodes?: (tld: string) => Promise<string[]>) {
+	const calls: string[] = [];
+	const step = (name: string) => async () => {
+		calls.push(name);
+		return { result: true, msg: '', errors: [] } as never;
+	};
+	const io = {
+		updateOntologyInfo: async () => {
+			calls.push('updateOntologyInfo');
+			return true;
+		},
+		exportOntologyInfo: step('exportOntologyInfo'),
+		exportToFile: step('exportToFile'),
+		exportPrivateListsToFile: step('exportPrivateListsToFile'),
+		exportLlmMap: step('exportLlmMap'),
+		...(heldNodes === undefined ? {} : { heldNodes }),
+	};
+	return { io, calls };
+}
+
+const exportContext = () =>
+	({ principal: ROOT, userId: -1, options: { selected_ontologies: [TLD] } }) as never;
+
+// ---------------------------------------------------------------------------
+// G5 — the notice rides the commit; the strict doors still refuse
+// ---------------------------------------------------------------------------
+
+describe('G5: the notice rides the COMMIT; the strict doors (D7) still refuse', () => {
+	const flagNoRequest = (sectionId: number) => ({
+		componentTipo: FLAG,
+		sectionTipo: SECTION,
+		sectionId,
+		lang: 'lg-nolan',
+		changedData: [{ action: 'set_data', id: null, value: [flagLocator(false)] }],
+		userId: -1,
+		principal: ROOT,
+	});
+	const emptyNameRequest = (sectionId: number) => ({
+		componentTipo: NAME,
+		sectionTipo: SECTION,
+		sectionId,
+		lang: 'lg-nolan',
+		changedData: [{ action: 'set_data', id: null, value: [] }],
+		userId: -1,
+		principal: ROOT,
+	});
+
+	test('G5 a staged save rolled back by its outer transaction: no notice, no count, record intact', async () => {
+		const before = await scratchRecordBytes(TLD, ID.g5Rollback);
+		const counted = getCounters()[STAGED_COUNTER] ?? 0;
+		const probe = new Error('G5 rollback probe');
+		const notices = await withStagedConfigCollector(async () => {
+			await expect(
+				withTransaction(async () => {
+					const outcome = await saveComponentData(flagNoRequest(ID.g5Rollback) as never);
+					expect(outcome.ok).toBe(true);
+					throw probe;
+				}),
+			).rejects.toBe(probe);
+			return drainStagedConfigNotices();
+		});
+		expect(notices).toEqual([]);
+		expect(getCounters()[STAGED_COUNTER] ?? 0).toBe(counted);
+		expect(await scratchRecordBytes(TLD, ID.g5Rollback)).toBe(before);
+	});
+
+	test('G5b stage then fix in ONE transaction: counted once, NO notice (the drain recomputes)', async () => {
+		const counted = getCounters()[STAGED_COUNTER] ?? 0;
+		const notices = await withStagedConfigCollector(async () => {
+			await withTransaction(async () => {
+				expect((await saveComponentData(flagNoRequest(ID.g5Fix) as never)).ok).toBe(true);
+				expect((await saveComponentData(emptyNameRequest(ID.g5Fix) as never)).ok).toBe(true);
+			});
+			return drainStagedConfigNotices();
+		});
+		expect(notices).toEqual([]);
+		expect((getCounters()[STAGED_COUNTER] ?? 0) - counted).toBe(1);
+		expect(await stored(ID.g5Fix)).toEqual({ names: [], flag: '2' });
+	});
+
+	test('the control: the same staged save committed alone IS counted and noticed', async () => {
+		const counted = getCounters()[STAGED_COUNTER] ?? 0;
+		const notices = await withStagedConfigCollector(async () => {
+			expect((await saveComponentData(flagNoRequest(ID.g5Control) as never)).ok).toBe(true);
+			return drainStagedConfigNotices();
+		});
+		expect(notices.map((notice) => notice.code)).toEqual([NOTICE]);
+		expect(notices[0]?.details).toEqual({ node: tipoOf(ID.g5Control) });
+		expect((getCounters()[STAGED_COUNTER] ?? 0) - counted).toBe(1);
+	});
+
+	test('G5c a staged write rolled back TO A SAVEPOINT, then staged again and COMMITTED: counted once and noticed', async () => {
+		// The dedupe must follow the commit queue: ROLLBACK TO SAVEPOINT truncates the first
+		// write's commit action (postgres.ts rollbackToSavepoint), so the SECOND write of the
+		// same record is the one that commits — it must not be swallowed as a "duplicate".
+		const counted = getCounters()[STAGED_COUNTER] ?? 0;
+		const notices = await withStagedConfigCollector(async () => {
+			await withTransaction(async () => {
+				await sql.unsafe('SAVEPOINT staged_g5c', []);
+				expect((await saveComponentData(flagNoRequest(ID.g5Savepoint) as never)).ok).toBe(true);
+				await sql.unsafe('ROLLBACK TO SAVEPOINT staged_g5c', []);
+				expect((await stored(ID.g5Savepoint)).flag).toBe('1');
+				expect((await saveComponentData(flagNoRequest(ID.g5Savepoint) as never)).ok).toBe(true);
+			});
+			return drainStagedConfigNotices();
+		});
+		expect((getCounters()[STAGED_COUNTER] ?? 0) - counted).toBe(1);
+		expect(stagedNotices(notices)).toEqual([tipoOf(ID.g5Savepoint)]);
+		expect((await stored(ID.g5Savepoint)).flag).toBe('2');
+	});
+
+	test('G5g TWO staged writes of the same record COMMITTED in one transaction: counted once, noticed once', async () => {
+		// Flag No stages `without_flag`; restating the name on the flag-No node stages it AGAIN
+		// (write-scoped: every name write re-reports it), so BOTH writes register a commit
+		// action. Only the per-transaction dedupe at COMMIT (staged_config_notices.ts
+		// firstAtCommit) keeps the counter and the log line at one per record.
+		const name = `zzsg_name_${ID.g5Dedupe}`;
+		const restateName = {
+			...flagNoRequest(ID.g5Dedupe),
+			componentTipo: NAME,
+			changedData: [{ action: 'set_data', id: null, value: [{ lang: 'lg-nolan', value: name }] }],
+		};
+		const counted = getCounters()[STAGED_COUNTER] ?? 0;
+		const notices = await withStagedConfigCollector(async () => {
+			await withTransaction(async () => {
+				expect((await saveComponentData(flagNoRequest(ID.g5Dedupe) as never)).ok).toBe(true);
+				const second = (await saveComponentData(restateName as never)) as { ok: boolean };
+				expect(second.ok).toBe(true);
+			});
+			return drainStagedConfigNotices();
+		});
+		expect((getCounters()[STAGED_COUNTER] ?? 0) - counted).toBe(1);
+		expect(stagedNotices(notices)).toEqual([tipoOf(ID.g5Dedupe)]);
+		expect(await stored(ID.g5Dedupe)).toEqual({ names: [name], flag: '2' });
+	});
+
+	test('G5d a FAILURE envelope after a committed staged write: ok:false carries NO notices (ERRORS_SPEC §3), the commit is counted', async () => {
+		// The save commits (flag No, staged), then the handler's post-commit echo build fails:
+		// the request answers ok:false. The failure shape has no `notices` channel, so the
+		// staged fact reaches the operator through the counter + log line only (the stated
+		// limit, WC-2026-11-04 addendum 2026-12-07).
+		const original = componentDataModule.buildDataItem;
+		const spy = spyOn(componentDataModule, 'buildDataItem').mockImplementation(
+			(componentTipo, sectionTipo, sectionId, ...rest) => {
+				if (
+					componentTipo === FLAG &&
+					sectionTipo === SECTION &&
+					Number(sectionId) === ID.g5FailEnvelope
+				) {
+					throw new Error('G5d probe: the post-commit echo fails');
+				}
+				return original(componentTipo, sectionTipo, sectionId, ...rest);
+			},
+		);
+		const counted = getCounters()[STAGED_COUNTER] ?? 0;
+		let answer: Answer;
+		let probed = 0;
+		try {
+			answer = await save(ID.g5FailEnvelope, FLAG, [flagLocator(false)]);
+			probed = spy.mock.calls.length;
+		} finally {
+			spy.mockRestore();
+		}
+		expect(probed).toBeGreaterThan(0);
+		expect(answer.ok).toBe(false);
+		expect(answer.errorCode).toBeDefined();
+		expect(answer.notices).toEqual([]);
+		// The write is durable and the commit was counted.
+		expect((await stored(ID.g5FailEnvelope)).flag).toBe('2');
+		expect((getCounters()[STAGED_COUNTER] ?? 0) - counted).toBe(1);
+	});
+
+	/**
+	 * One CSV row (flag No on `sectionId`) imported through the REAL dispatch: a FOREGROUND
+	 * `dd_tools_api` tool_request → tool_import_dedalo_csv import_files → saveComponentData.
+	 * The file lands in the root user's import dir (the tool rebuilds it from the session).
+	 */
+	async function dispatchedFlagNoImport(sectionId: number) {
+		const file = `staged_dispatch_${sectionId}_${Date.now()}.csv`;
+		const cell = JSON.stringify([{ section_tipo: 'dd64', section_id: '2' }]).replace(/"/g, '""');
+		mkdirSync(rootImportDir(), { recursive: true });
+		dispatchedCsvFiles.push(file);
+		writeFileSync(resolve(rootImportDir(), file), `section_id;${FLAG}\n${sectionId};"${cell}"\n`);
+		const rqo = {
+			action: 'tool_request',
+			dd_api: 'dd_tools_api',
+			source: { model: 'tool_import_dedalo_csv', action: 'import_files' },
+			options: {
+				files: [
+					{
+						file,
+						section_tipo: SECTION,
+						bulk_process_label: file,
+						ar_columns_map: [
+							{ model: 'component_section_id', tipo: 'section_id' },
+							{ checked: true, tipo: FLAG, map_to: FLAG, model: 'component_radio_button' },
+						],
+					},
+				],
+			},
+		} as unknown as Rqo;
+		const body = (await dispatchRqo(rqo, apiContext as never)).body as {
+			ok?: boolean;
+			notices?: Answer['notices'];
+			data?: { files?: { errors?: string[]; bulk_process_id?: number | null }[] };
+			error?: { code?: string };
+		};
+		const report = body.data?.files?.[0];
+		if (typeof report?.bulk_process_id === 'number') bulkProcessIds.push(report.bulk_process_id);
+		return { body, errors: report?.errors ?? [] };
+	}
+
+	test('G5e the generic drain through a NON-save action: a FOREGROUND tool_request CSV import via dispatchRqo carries the notice', async () => {
+		const tipo = tipoOf(ID.g5Dispatched);
+		const row = await rowOf(tipo);
+		expect(row).not.toBeNull();
+		const counted = getCounters()[STAGED_COUNTER] ?? 0;
+		const { body, errors } = await dispatchedFlagNoImport(ID.g5Dispatched);
+		expect(body.ok, JSON.stringify(body.error ?? null)).toBe(true);
+		expect(errors).toEqual([]);
+		expect((getCounters()[STAGED_COUNTER] ?? 0) - counted).toBe(1);
+		expect(stagedNotices(body.notices ?? [])).toEqual([tipo]);
+		expect((await stored(ID.g5Dispatched)).flag).toBe('2');
+		expect(await rowOf(tipo)).toEqual(row);
+	}, 60_000);
+
+	test('G5d (returned) a handler that RETURNS an ok:false envelope after its real staged commit: no notices either', async () => {
+		// The thrown path never reaches the drain; this is the other failure shape — a handler
+		// that answers ok:false (built by the ONE converter) after the CSV import committed.
+		// The dispatch drain must leave it untouched: `notices` is not a failure-shape key.
+		const loaded = mustGet(await getLoadedTool('tool_import_dedalo_csv'), 'tool_import_dedalo_csv');
+		const spec = mustGet(loaded.module.apiActions.import_files, 'import_files');
+		const original = spec.handler;
+		const spy = spyOn(spec, 'handler').mockImplementation(async (context) => {
+			await original(context);
+			return toErrorEnvelope(new DedaloError('record.save_failed', { message: 'G5d probe' }), {
+				requestId: 'G5d',
+			}).body as never;
+		});
+		const counted = getCounters()[STAGED_COUNTER] ?? 0;
+		let answer: Awaited<ReturnType<typeof dispatchedFlagNoImport>>;
+		try {
+			answer = await dispatchedFlagNoImport(ID.g5FailReturned);
+		} finally {
+			spy.mockRestore();
+		}
+		expect(answer.body.ok).toBe(false);
+		expect(answer.body.error?.code).toBe('record.save_failed');
+		expect(answer.body.notices).toBeUndefined();
+		expect((await stored(ID.g5FailReturned)).flag).toBe('2');
+		expect((getCounters()[STAGED_COUNTER] ?? 0) - counted).toBe(1);
+	}, 60_000);
+
+	test('G5f a staged write BELOW A READ FLOOR (read_floor.ts asCaller): the derived context forwards the collector — noticed', async () => {
+		// searchHopFloor runs its body under asCaller with a principal the ambient context
+		// does not carry, so asCaller builds a FRESH literal context. A write reached from
+		// inside it (here: injected at the floor's first ontology read) must still reach the
+		// request's collector — the forward is the only thing that carries it.
+		const caller: Principal = { ...ROOT };
+		const original = aliasModule.getEffectivePropertiesByTipo;
+		let belowFloor: boolean | undefined;
+		const spy = spyOn(aliasModule, 'getEffectivePropertiesByTipo').mockImplementation(
+			async (...args: Parameters<typeof original>) => {
+				if (args[0] === FLAG && belowFloor === undefined) {
+					belowFloor = currentRequestContext()?.principal === caller;
+					expect((await saveComponentData(flagNoRequest(ID.g5AsCaller) as never)).ok).toBe(true);
+				}
+				return original(...args);
+			},
+		);
+		const counted = getCounters()[STAGED_COUNTER] ?? 0;
+		let notices: Answer['notices'] = [];
+		try {
+			notices = await withStagedConfigCollector(async () => {
+				expect(currentRequestContext()?.principal).not.toBe(caller);
+				await searchHopFloor(caller, FLAG, [SECTION]);
+				return drainStagedConfigNotices();
+			});
+		} finally {
+			spy.mockRestore();
+		}
+		// The write really ran inside asCaller's derived context.
+		expect(belowFloor).toBe(true);
+		expect((getCounters()[STAGED_COUNTER] ?? 0) - counted).toBe(1);
+		expect(stagedNotices(notices)).toEqual([tipoOf(ID.g5AsCaller)]);
+		expect((await stored(ID.g5AsCaller)).flag).toBe('2');
+	});
+
+	test('the strict scope itself (withStrictMachineNameRules): the staged kind is REFUSED, nothing written', async () => {
+		const before = await scratchRecordBytes(TLD, ID.g5Strict);
+		const refusal = await refusalOf(
+			withStrictMachineNameRules(() => saveComponentData(flagNoRequest(ID.g5Strict) as never)),
+		);
+		expect(refusal.code).toBe('ontology.machine_name_without_flag');
+		expect(await scratchRecordBytes(TLD, ID.g5Strict)).toBe(before);
+	});
+
+	test('the converter applyClass (runReconcile ontology_machine_names, D7): a staged-kind save ROLLS BACK, reported failed', async () => {
+		const id = ID.g5Apply;
+		await seedMachineNameScratch(TLD, [legacyNameRecord(id)]);
+		const original = saveComponentModule.saveComponentData;
+		// Every conversion save of THIS record becomes "flag No" — on a name-class node that
+		// introduces flag_mismatch (a STAGED kind): only the apply's strict scope refuses it.
+		const spy = spyOn(saveComponentModule, 'saveComponentData').mockImplementation((request) =>
+			request.sectionTipo === SECTION && Number(request.sectionId) === id
+				? original(flagNoRequest(id) as never)
+				: original(request),
+		);
+		try {
+			await registerAllReconciles();
+			const before = await scratchRecordBytes(TLD, id);
+			const { report } = await runReconcile(ONTOLOGY_MACHINE_NAMES, {
+				apply: true,
+				scope: [TLD],
+			});
+			expect(report.refused).toBeUndefined();
+			expect(spy).toHaveBeenCalled();
+			expect(report.applied).toBe(0);
+			expect(report.detail?.failed_count).toBe(1);
+			expect(JSON.stringify(report.detail?.failed)).toContain(`${SECTION}/${id}`);
+			expect(await scratchRecordBytes(TLD, id)).toBe(before);
+		} finally {
+			spy.mockRestore();
+			await deleteMachineNameScratch(TLD, [id]);
+		}
+	}, 60_000);
+
+	test('the package import rewrite (convertImportedMachineNames, D7): a staged-kind write ROLLS BACK and refuses', async () => {
+		const id = ID.g5Import;
+		await seedMachineNameScratch(TLD, [legacyNameRecord(id)]);
+		const original = recordWrite.persistRecordKeys;
+		// The rewrite's one write of THIS record becomes "flag No" (flag_mismatch, staged).
+		const spy = spyOn(recordWrite, 'persistRecordKeys').mockImplementation(
+			(target, savePath, audit, derived) =>
+				target.sectionTipo === SECTION && Number(target.sectionId) === id
+					? original(
+							target,
+							[{ column: 'relation', key: FLAG, value: machineNameFlagItems(false) }],
+							audit,
+							derived,
+						)
+					: original(target, savePath, audit, derived),
+		);
+		try {
+			const before = await scratchRecordBytes(TLD, id);
+			const refusal = await refusalOf(convertImportedMachineNames(SECTION, false));
+			expect(spy).toHaveBeenCalled();
+			expect(refusal.code).toBe('ontology.machine_name_flag_mismatch');
+			expect(await scratchRecordBytes(TLD, id)).toBe(before);
+		} finally {
+			spy.mockRestore();
+			await deleteMachineNameScratch(TLD, [id]);
+		}
+	}, 60_000);
+
+	test('the observer mirror and resave doors (D7): a staged-kind write is REFUSED, nothing written', async () => {
+		const doors = [
+			[ID.g5Mirror, recordWrite.persistObserverMirrorKeys],
+			[ID.g5Resave, recordWrite.persistObserverResaveKeys],
+		] as const;
+		for (const [id, door] of doors) {
+			const before = await scratchRecordBytes(TLD, id);
+			const refusal = await refusalOf(
+				door(
+					{ table: 'matrix_ontology', sectionTipo: SECTION, sectionId: id },
+					[{ column: 'relation', key: FLAG, value: machineNameFlagItems(false) }],
+					false,
+					{ actor: -1 },
+				),
+			);
+			expect(refusal.code, door.name).toBe('ontology.machine_name_without_flag');
+			expect(await scratchRecordBytes(TLD, id)).toBe(before);
+		}
+	});
+
+	test('relation removal (portal delete_locator, D7): stripping the flag is REFUSED, nothing written', async () => {
+		const before = await scratchRecordBytes(TLD, ID.g5Removal);
+		const { portalUnlink } = await import('../../src/ai/mcp/tools/fields_write.ts');
+		const refusal = await refusalOf(
+			portalUnlink(ROOT, {
+				section_tipo: SECTION,
+				section_id: ID.g5Removal,
+				field: FLAG,
+				target: { section_tipo: 'dd64', section_id: 1 },
+			}),
+		);
+		expect(refusal.code).toBe('ontology.machine_name_without_flag');
+		expect(await scratchRecordBytes(TLD, ID.g5Removal)).toBe(before);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// G6 — config_state on the save answer
+// ---------------------------------------------------------------------------
+
+describe('G6: the save answer carries the record’s config_state, whatever key was written', () => {
+	test('a complete record answers defects [] on a save of an un-ruled component', async () => {
+		const answer = await save(ID.g6, UNRULED, [flagLocator(true, UNRULED)]);
+		expect(answer.ok).toBe(true);
+		expect(answer.configState).toEqual({ defects: [] });
+	});
+
+	test('a defective record answers its defects on a save the rules do not read (no notice)', async () => {
+		expect((await save(ID.g6, FLAG, [flagLocator(false)])).ok).toBe(true);
+		const answer = await save(ID.g6, UNRULED, [flagLocator(false, UNRULED)]);
+		expect(answer.ok).toBe(true);
+		expect(stagedNotices(answer.notices)).toEqual([]);
+		expect(answer.configState?.defects).toEqual([
+			{ kind: 'without_flag', components: [NAME, FLAG] },
+		]);
+	});
+
+	test('a FAILING post-commit config_state read: the committed save still answers ok:true, key omitted', async () => {
+		const spy = spyOn(machineNameSave, 'configStateOf').mockImplementation(async () => {
+			throw new Error('G6 probe: the config_state read fails');
+		});
+		let answer: Answer;
+		let reads = 0;
+		try {
+			answer = await save(ID.g6Soft, UNRULED, [flagLocator(false, UNRULED)]);
+			reads = spy.mock.calls.length;
+		} finally {
+			spy.mockRestore();
+		}
+		// The probe really failed the read (mockRestore clears the call log, so counted first).
+		expect(reads).toBeGreaterThan(0);
+		expect(answer.ok, answer.errorMessage).toBe(true);
+		expect(answer.configState).toBeUndefined();
+		// The write is durable: the un-ruled component stored what was sent.
+		const rows = (await sql.unsafe(
+			`SELECT relation->$3 AS v FROM matrix_ontology WHERE section_tipo = $1 AND section_id = $2`,
+			[SECTION, ID.g6Soft, UNRULED],
+		)) as { v: { section_id?: unknown }[] | null }[];
+		expect(String(rows[0]?.v?.[0]?.section_id)).toBe('2');
+	});
+});
+
+describe('G7: model_unresolved holds only a model of an INSTALLED tld (owner ruling 2026-12-07)', () => {
+	/** A scratch tld this suite never installs (asserted): the anomaly's model tld. */
+	const UNINSTALLED_MODEL = 'zzsn7';
+	/** A model tipo absent from the installed core tld `dd` (asserted; <= 8 chars, the model_tipo column — a longer one is dropped as a grammar defect, never judged). */
+	const ABSENT_DD_MODEL = 'dd999999';
+
+	/** A complete label-class configuration whose only possible defect is its model. */
+	const record = (sectionId: number, modelTipo: string): ScratchRecord => ({
+		sectionId,
+		modelTipo,
+		machineName: `zzsg_model_${sectionId}`,
+		flag: true,
+	});
+
+	test('a model in an UNINSTALLED tld: projected with model NULL, never held', async () => {
+		const id = ID.g7UninstalledModel;
+		const tipo = tipoOf(id);
+		expect(await tldHoldsNodes('zzsn')).toBe(false);
+		await seedMachineNameScratch(TLD, [record(id, UNINSTALLED_MODEL)]);
+		try {
+			expect(await project(id)).toEqual({ kind: 'projected', tipo });
+			expect(await rowOf(tipo)).toMatchObject({ model_tipo: UNINSTALLED_MODEL, model: null });
+			// The save answer agrees: not held ⇒ `config_state` complete.
+			const answer = await save(id, UNRULED, [flagLocator(true, UNRULED)]);
+			expect(answer.ok, answer.errorMessage).toBe(true);
+			expect(answer.configState).toEqual({ defects: [] });
+
+			const outcome = await rebuildOntology(TLD, -1, { mainNode: 'existing' });
+			expect(outcome.errors).toEqual([]);
+			expect(outcome.state.held.filter((item) => item.tipo === tipo)).toEqual([]);
+			expect(await rowOf(tipo)).toMatchObject({ model_tipo: UNINSTALLED_MODEL, model: null });
+		} finally {
+			await deleteMachineNameScratch(TLD, [id]);
+			await rebuildOntology(TLD, -1, { mainNode: 'existing' });
+		}
+		expect(await rowOf(tipo)).toBeNull();
+	}, 120_000);
+
+	test('an unresolvable model in an INSTALLED tld after the fixpoint: held (no row)', async () => {
+		const id = ID.g7InstalledUnresolved;
+		const tipo = tipoOf(id);
+		expect(await tldHoldsNodes('dd')).toBe(true);
+		expect(await rowOf(ABSENT_DD_MODEL)).toBeNull();
+		await seedMachineNameScratch(TLD, [record(id, ABSENT_DD_MODEL)]);
+		try {
+			const refusal = await project(id).catch((error: unknown) => error);
+			expect(refusal).toBeInstanceOf(OntologyNodeConfigHeld);
+			expect((refusal as OntologyNodeConfigHeld).hasRow).toBe(false);
+			expect((refusal as OntologyNodeConfigHeld).defects).toEqual([
+				{ kind: 'model_unresolved', values: [ABSENT_DD_MODEL] },
+			]);
+			expect(await rowOf(tipo)).toBeNull();
+			// The save answer names the hold (never `[]` for a node the projection holds), and
+			// a dangling model locator still SAVES (no refusal, no staged notice).
+			const answer = await save(id, UNRULED, [flagLocator(true, UNRULED)]);
+			expect(answer.ok, answer.errorMessage).toBe(true);
+			expect(stagedNotices(answer.notices)).toEqual([]);
+			expect(answer.configState).toEqual({
+				defects: [{ kind: 'model_unresolved', components: [MODEL] }],
+			});
+
+			const outcome = await rebuildOntology(TLD, -1, { mainNode: 'existing' });
+			expect(outcome.errors).toEqual([]);
+			expect(outcome.state.held.find((item) => item.tipo === tipo)).toEqual({
+				tipo,
+				source: `${SECTION}/${id}`,
+				defects: [{ kind: 'model_unresolved', values: [ABSENT_DD_MODEL] }],
+				hasRow: false,
+			});
+			expect(await rowOf(tipo)).toBeNull();
+		} finally {
+			await deleteMachineNameScratch(TLD, [id]);
+			await rebuildOntology(TLD, -1, { mainNode: 'existing' });
+		}
+		expect(await heldOf(tipo)).toBeUndefined();
+	}, 120_000);
+});
+
+// ---------------------------------------------------------------------------
+// The test-TLD materializer (LAST: it re-derives the whole tld)
+// ---------------------------------------------------------------------------
+
+describe('the test-TLD materializer refuses a held node (never a silent survivor)', () => {
+	test('a JSON node whose machine-name configuration is incomplete: refused, naming it', async () => {
+		const id = ID.g4Materialize;
+		const tipo = tipoOf(id);
+		const [live] = (await sql.unsafe('SELECT current_database() AS name', [])) as {
+			name: string;
+		}[];
+		// A label node stating a machine name with the flag No: `without_flag` (class C —
+		// the import rewrite never touches it), so the materializer's rebuild holds it.
+		const doc = {
+			tld: TLD,
+			nodes: [
+				{
+					tipo,
+					parent: SECTION,
+					term: { 'lg-eng': 'Zzsg materialized' },
+					model: 'component_input_text',
+					model_tipo: labelModel,
+					order_number: null,
+					relations: null,
+					tld: TLD,
+					properties: null,
+					is_model: false,
+					is_translatable: false,
+					is_main: false,
+					propiedades: null,
+					machine_name: 'zzsg_materialized',
+					use_machine_name: false,
+				},
+			],
+		};
+		try {
+			const refusal = await materializeTestTldOntology({
+				expectDatabase: live?.name ?? '',
+				doc: doc as never,
+			}).catch((error: unknown) => error);
+			expect(refusal).toBeInstanceOf(Error);
+			const message = (refusal as Error).message;
+			expect(message).toContain('machine-name configuration incomplete');
+			expect(message).toContain(`${tipo} (${SECTION}/${id}:`);
+		} finally {
+			await deleteMachineNameScratch(TLD, [id]);
+		}
+	}, 120_000);
+});

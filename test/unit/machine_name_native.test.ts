@@ -10,20 +10,32 @@
  *
  *   zzmp1   table  {lg-spa}                       legacy_lang  (+ override: lg-spa REPLACES)
  *   zzmp2   table  {lg-eng} only                  single_value
- *   zzmp3   table  two distinct lg-spa items      collision → NULL, never a guess
+ *   zzmp3   table  two distinct lg-spa items      collision → NULL, never a guess → HELD
  *   zzmp4   table  {lg-spa:'', lg-eng}            '' is absent → single_value
- *   zzmp5   table  no term                        missing → NULL
+ *   zzmp5   table  no term                        missing → NULL → HELD
  *   zzmp6   table  {lg-eus stray, lg-spa}         lg-spa wins; the stray stays a LABEL
  *   zzmp7   component_input_text (label class)    flag no, no name
  *   zzmp8   table  ontology43 + flag yes + lg-spa the component wins over lg-spa
- *   zzmp9   table  flag NO                        a label + flag_mismatch
+ *   zzmp9   table  flag NO                        a label + flag_mismatch → HELD
  *   zzmp10  model → zzmp11                        model = zzmp11's MACHINE NAME
  *   zzmp11  table  {lg-eng} only                  a model whose name has no lg-spa at all
  *   zzmp12  table  {lg-spa}                       (+ override: lg-eng only → never renames)
  *   zzmp13  table  converted (43 + flag yes)      (+ override: LEGACY lg-spa rename → it wins)
- *   zzmp14  table  flag yes, NO 43, {lg-eus}      converted: missing — the stray never names it
+ *   zzmp14  table  flag yes, NO 43, {lg-eus}      converted: missing — the stray never names it → HELD
  *   zzmp15  table  converted, 43 only, NO term    D16 (lg-spa moved out): named by 43 alone
  *   zzmp16  model → zzmp15                        model = zzmp15's name, read from 43 alone
+ *   zzmp17  table  {lg-spa}                       (+ override: flag No — a flip) → HELD
+ *
+ * HELD (staged machine-name config, 2026-12-07, owner decisions D1–D3; the
+ * WC-2026-11-04-ontology-machine-names addendum of that day): a record whose parse
+ * leaves the node's machine-name configuration incomplete — the NULL derivations
+ * (collision / missing on a flag-Yes node → `required`), flag_mismatch, an override
+ * flag flip — is no longer projected with a NULL / label pair: the projection HOLDS
+ * the node (no prior row here → no row, D3) and reports it on its own channel
+ * (`state.held`), never as drift. The NULL DERIVATION itself stays pinned: it is what
+ * the defects channel reports (collision with its values, missing), and the held set
+ * is asserted exactly. The held-row legs (a prior row kept, a NULL pair filled) live in
+ * ontology_node_staged_config_native G4.
  *
  * ontology43/44 ARE READ EVEN WHERE THE RELEASE DOES NOT DEFINE THEM (parser.ts
  * MACHINE_NAME_CONTRACT_MODELS): the update that FIRST brings them also brings
@@ -120,6 +132,7 @@ async function records(): Promise<ScratchRecord[]> {
 		{ sectionId: 14, modelTipo: table, term: [item(1, 'lg-eus', 'Berria')], flag: true },
 		{ sectionId: 15, modelTipo: table, machineName: 'zzmp_d16_model', flag: true },
 		{ sectionId: 16, modelTipo: `${TLD}15`, term: [item(1, 'lg-eng', 'Typed by zzmp15')] },
+		{ sectionId: 17, modelTipo: table, term: [item(1, 'lg-spa', 'zzmp_flip')] },
 	];
 }
 
@@ -187,6 +200,8 @@ let armed = false;
 let seeded: ScratchRecord[] = [];
 let outcome: OntologyWriteResult;
 let pairs: Record<string, StoredPair> = {};
+/** The rebuild's HELD nodes (staged config, owner decisions D1–D3), by tipo. */
+let held: Record<string, { kinds: string[]; hasRow: boolean; source: string }> = {};
 
 beforeAll(async () => {
 	armed =
@@ -194,15 +209,18 @@ beforeAll(async () => {
 	await sweep();
 	seeded = await records();
 	await seedMachineNameScratch(TLD, seeded);
-	// an lg-spa override REPLACES the name (+ a flag flip and, armed, its own ontology43)
+	// an lg-spa override REPLACES the name (armed, its own ontology43 wins; it restates the
+	// node's flag — Yes — which is no flip)
 	await seedOverride(
 		1,
 		{
 			ontology5: [item(1, 'lg-spa', 'zzmp_override_spa')],
 			ontology43: [item(1, 'lg-nolan', 'zzmp_override_component')],
 		},
-		{ ontology44: [locator('dd64', 2, 'ontology44')] },
+		{ ontology44: [locator('dd64', 1, 'ontology44')] },
 	);
+	// an override that FLIPS the flag (No on a flag-Yes node): never applied — the node is held
+	await seedOverride(17, {}, { ontology44: [locator('dd64', 2, 'ontology44')] });
 	// a non-spa override is a label: it never renames
 	await seedOverride(12, { ontology5: [item(1, 'lg-eng', 'zzmp_override_eng')] });
 	// an UNCONVERTED override (lg-spa, no ontology43) of a converted node still renames it
@@ -210,6 +228,12 @@ beforeAll(async () => {
 	await clearOntologyDerivedCaches();
 	outcome = await rebuildOntology(TLD, -1);
 	pairs = await stored();
+	held = Object.fromEntries(
+		outcome.state.held.map((item) => [
+			item.tipo,
+			{ kinds: item.defects.map((d) => d.kind), hasRow: item.hasRow, source: item.source },
+		]),
+	);
 }, 60000);
 
 afterAll(async () => {
@@ -241,12 +265,17 @@ describe('machine-name derivation from source records (G2)', () => {
 		expect(byId.get(11)?.term?.some((entry) => entry.lang === 'lg-spa')).toBe(false);
 	});
 
-	test('the name rungs: lg-spa, single value, `` absent, collision and missing → NULL', () => {
+	test('the name rungs: lg-spa, single value, `` absent; collision and missing derive NULL → HELD', () => {
 		expect(pairs.zzmp2).toMatchObject({ machine_name: 'zzmp_eng', use_machine_name: true });
-		expect(pairs.zzmp3).toMatchObject({ machine_name: null, use_machine_name: true });
 		expect(pairs.zzmp4).toMatchObject({ machine_name: 'zzmp_after_empty', use_machine_name: true });
-		expect(pairs.zzmp5).toMatchObject({ machine_name: null, use_machine_name: true });
 		expect(pairs.zzmp6).toMatchObject({ machine_name: 'zzmp_body', use_machine_name: true });
+		// A flag-Yes node whose parse derives NULL is never written (staged config, D3: no prior
+		// row → none): the NULL derivation itself is on the defects channel (collision / missing,
+		// leg below), the node on the held one.
+		expect(pairs.zzmp3).toBeUndefined();
+		expect(pairs.zzmp5).toBeUndefined();
+		expect(held.zzmp3).toEqual({ kinds: ['required'], hasRow: false, source: `${SECTION}/3` });
+		expect(held.zzmp5).toEqual({ kinds: ['required'], hasRow: false, source: `${SECTION}/5` });
 	});
 
 	test('a label-class node carries no name; its labels stay translations', async () => {
@@ -275,7 +304,10 @@ describe('machine-name derivation from source records (G2)', () => {
 		// recorded so the day the release arms them is visible; the parser reads either way
 		expect(typeof armed).toBe('boolean');
 		expect(pairs.zzmp8).toMatchObject({ machine_name: 'zzmp_component', use_machine_name: true });
-		expect(pairs.zzmp9).toMatchObject({ machine_name: null, use_machine_name: false });
+		// flag No on a name-class node (D12 flag_mismatch): its parse is a label (machine_name
+		// NULL, use_machine_name false — the defects leg reports it) and the node is HELD
+		expect(pairs.zzmp9).toBeUndefined();
+		expect(held.zzmp9).toEqual({ kinds: ['flag_mismatch'], hasRow: false, source: `${SECTION}/9` });
 	});
 
 	test('first arrival (D16): a converted node with NO ontology5 is named, and its instances typed, by 43 alone', () => {
@@ -284,16 +316,27 @@ describe('machine-name derivation from source records (G2)', () => {
 	});
 
 	test('a converted node is named by ontology43 alone: a stray label never fills an empty one', () => {
-		expect(pairs.zzmp14).toMatchObject({ machine_name: null, use_machine_name: true });
+		// The stray lg-eus never names it: the parse derives NULL (`missing`, defects leg), so the
+		// flag-Yes node is HELD (`required`) — never written under the stray label.
+		expect(pairs.zzmp14).toBeUndefined();
+		expect(held.zzmp14).toEqual({ kinds: ['required'], hasRow: false, source: `${SECTION}/14` });
 	});
 
-	test('an override REPLACES the name; a non-spa override never renames; the flag never flips', async () => {
+	test('an override REPLACES the name; a non-spa override never renames; a flag flip is HELD', async () => {
 		expect(pairs.zzmp1).toMatchObject({
 			machine_name: 'zzmp_override_component',
 			use_machine_name: true,
 		});
 		expect(pairs.zzmp12).toMatchObject({ machine_name: 'zzmp_keep', use_machine_name: true });
 		expect(await termByTipo('zzmp12', 'lg-eng')).toBe('zzmp_override_eng');
+		// An override stating another flag than the node's (No on flag-Yes zzmp17) is never
+		// applied: the node is HELD (`override_flag`, D6), no row written.
+		expect(pairs.zzmp17).toBeUndefined();
+		expect(held.zzmp17).toEqual({
+			kinds: ['override_flag'],
+			hasRow: false,
+			source: `${SECTION}/17`,
+		});
 	});
 
 	test("an unconverted override's lg-spa rename wins over the converted canonical ontology43", () => {
@@ -311,7 +354,7 @@ describe('machine-name derivation from source records (G2)', () => {
 			'zzmp3:collision',
 			'zzmp5:missing',
 			'zzmp14:missing',
-			'zzmp1:override_flag_flip',
+			'zzmp17:override_flag_flip',
 			'zzmp9:flag_mismatch',
 		];
 		expect(kinds).toEqual(expected.sort());
@@ -324,15 +367,25 @@ describe('machine-name derivation from source records (G2)', () => {
 		const tally = outcome.state.machineNameLegacyRungs;
 		// every record that states no ontology44 derives it (zzmp8/9/13/14/15 state it)
 		expect(tally.derived_flag).toBe(seeded.length - 5);
-		// lg-spa named: zzmp6, zzmp12, and zzmp13 through its unconverted override
-		expect(tally.legacy_lang).toBe(3);
+		// lg-spa named: zzmp6, zzmp12, zzmp17 (held — the tally counts every parsed node), and
+		// zzmp13 through its unconverted override
+		expect(tally.legacy_lang).toBe(4);
 		// single value: zzmp2, zzmp4, zzmp11
 		expect(tally.single_value).toBe(3);
+	});
+
+	test('the held set is exactly the defective records — its own channel, never drift', () => {
+		expect(Object.keys(held).sort()).toEqual(['zzmp14', 'zzmp17', 'zzmp3', 'zzmp5', 'zzmp9']);
+		// every other parsed node was written; the held ones were not (no prior row)
+		expect(Object.keys(pairs).length + Object.keys(held).length).toBe(seeded.length);
+		expect(outcome.msg).toContain('5 node(s) held');
 	});
 
 	test('inspect after the rebuild: in sync, and the same findings', async () => {
 		const state = await inspectOntology(TLD);
 		expect(state.drift).toEqual([]);
+		expect(state.inSync).toBe(true);
+		expect(state.held.map((item) => item.tipo).sort()).toEqual(Object.keys(held).sort());
 		expect(state.machineNameDefects.length).toBe(outcome.state.machineNameDefects.length);
 	});
 });

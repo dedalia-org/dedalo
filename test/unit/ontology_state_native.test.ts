@@ -13,6 +13,12 @@
  * Scratch: TLD 'zzo'. Its matrix_ontology records are seeded DIRECTLY (section 'zzo0',
  * ontology7=tld, ontology5=term) so each test starts from a known source, independent of the
  * hierarchy provisioning machinery. Everything 'zzo' is swept afterwards.
+ *
+ * HELD NODES (2026-12-07, staged machine-name config D1–D3): a record whose machine-name
+ * configuration is incomplete is held — the rebuild keeps its last good row (never an
+ * orphan), writes none when it had none, reports it in `state.held` (never drift, so
+ * `inSync` converges), and projects it again once the record is complete. Mutations: the
+ * orphan exclusion dropped → the kept-row leg red; the drift exclusion dropped → `inSync` red.
  */
 
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
@@ -267,5 +273,121 @@ describe('dd_ontology id sequence — lag healing (alignDdOntologyIdSequence)', 
 
 		expect(await alignDdOntologyIdSequence()).toBe(false);
 		expect(await readSeq()).toEqual(before);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// HELD nodes (staged machine-name config, 2026-12-07, owner decisions D1–D3;
+// WC-2026-10-21-ontology-update-rebuild addendum): a record whose machine-name
+// configuration is incomplete is HELD — its own channel, never drift.
+// ---------------------------------------------------------------------------
+
+/**
+ * Stage an incomplete machine-name configuration on a seeded record, as an editor's
+ * one-component saves may leave it (D4): a name (ontology43) on a label-class node whose
+ * flag (ontology44) is No — `without_flag`. Undone by `completeRecord`.
+ */
+async function stageDefect(sectionId: number): Promise<void> {
+	await sql.unsafe(
+		`UPDATE matrix_ontology
+		    SET string = string || $3::text::jsonb,
+		        relation = COALESCE(relation, '{}'::jsonb) || $4::text::jsonb
+		  WHERE section_tipo = $1 AND section_id = $2`,
+		[
+			SECTION,
+			sectionId,
+			JSON.stringify({
+				ontology43: [{ id: 1, lang: 'lg-nolan', value: `zzo_staged_${sectionId}` }],
+			}),
+			JSON.stringify({
+				ontology44: [
+					{
+						id: 1,
+						type: 'dd151',
+						section_id: '2',
+						section_tipo: 'dd64',
+						from_component_tipo: 'ontology44',
+					},
+				],
+			}),
+		],
+	);
+	await clearOntologyDerivedCaches();
+}
+
+/** The editor's last save: the flag set to Yes — the staged name is now a valid machine name. */
+async function completeRecord(sectionId: number): Promise<void> {
+	await sql.unsafe(
+		`UPDATE matrix_ontology SET relation = jsonb_set(relation, '{ontology44,0,section_id}', '"1"')
+		  WHERE section_tipo = $1 AND section_id = $2`,
+		[SECTION, sectionId],
+	);
+	await clearOntologyDerivedCaches();
+}
+
+async function wholeRow(tipo: string): Promise<unknown> {
+	const rows = (await sql.unsafe('SELECT to_jsonb(d) AS row FROM dd_ontology d WHERE tipo = $1', [
+		tipo,
+	])) as { row: unknown }[];
+	return rows[0]?.row ?? null;
+}
+
+describe('held nodes (staged machine-name config)', () => {
+	test('the rebuild KEEPS a held node’s last good row (no orphan delete), reports it, is in sync', async () => {
+		await rebuildOntology(TLD, USER_ID);
+		const row = await wholeRow('zzo2');
+		expect(row).not.toBeNull();
+		await stageDefect(2);
+
+		const before = await inspectOntology(TLD);
+		expect(before.held).toEqual([
+			{ tipo: 'zzo2', source: `${SECTION}/2`, defects: [{ kind: 'without_flag' }], hasRow: true },
+		]);
+		// Its own channel: not stale (the parse differs), not orphaned (it is not written).
+		expect(before.drift).toEqual([]);
+		expect(before.inSync).toBe(true);
+		expect(before.matrixNodes).toBe(2);
+
+		const outcome = await rebuildOntology(TLD, USER_ID);
+		expect(outcome.ok).toBe(true);
+		expect(outcome.errors).toEqual([]);
+		expect(outcome.state.held.map((item) => item.tipo)).toEqual(['zzo2']);
+		expect(outcome.msg).toContain('1 node(s) held');
+		expect(outcome.applied).toContain('rebuilt 1 node(s)');
+		expect(await wholeRow('zzo2')).toEqual(row);
+		expect(outcome.state.inSync).toBe(true);
+	});
+
+	test('a held node with NO prior row gets none (D3)', async () => {
+		await stageDefect(2);
+		const outcome = await rebuildOntology(TLD, USER_ID);
+		expect(outcome.ok).toBe(true);
+		expect(outcome.state.held).toEqual([
+			{ tipo: 'zzo2', source: `${SECTION}/2`, defects: [{ kind: 'without_flag' }], hasRow: false },
+		]);
+		expect(await wholeRow('zzo2')).toBeNull();
+		expect(await storedTerm('zzo1')).toBe('First');
+		expect(outcome.state.inSync).toBe(true);
+	});
+
+	test('once the record is complete, the next rebuild projects it again (same row id)', async () => {
+		await rebuildOntology(TLD, USER_ID);
+		const before = (await wholeRow('zzo2')) as { id: number };
+		await stageDefect(2);
+		await rebuildOntology(TLD, USER_ID);
+		await completeRecord(2);
+
+		const stale = await inspectOntology(TLD);
+		expect(stale.held).toEqual([]);
+		expect(stale.drift.find((item) => item.tipo === 'zzo2')?.kind).toBe('stale');
+
+		const outcome = await rebuildOntology(TLD, USER_ID);
+		expect(outcome.state.held).toEqual([]);
+		expect(outcome.state.inSync).toBe(true);
+		expect(await wholeRow('zzo2')).toMatchObject({
+			id: before.id,
+			use_machine_name: true,
+			machine_name: 'zzo_staged_2',
+		});
 	});
 });

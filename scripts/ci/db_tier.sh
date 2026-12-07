@@ -194,6 +194,7 @@ DB_TIER_TRIPWIRES=(
 	test/unit/ontology_registry_row_native.test.ts
 	test/unit/machine_name_outcome_native.test.ts
 	test/unit/machine_name_native.test.ts
+	test/unit/ontology_node_staged_config_native.test.ts
 	test/unit/machine_name_classification_native.test.ts
 	test/unit/machine_name_rung_ratchet_native.test.ts
 	test/unit/machine_name_reconcile_native.test.ts

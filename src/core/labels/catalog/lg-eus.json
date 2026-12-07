@@ -283,6 +283,7 @@
 	"error_ontology_machine_name_invalid": "${node}(r)en makina-izena ez da baliozkoa (${rule}): balio bakarra, inguruan zuriunerik gabe, kontrol-karaktererik gabe",
 	"error_ontology_machine_name_override_flag": "Gainidazketa batek ezin du ${node}(r)en «Erabili makina-izena» aldatu; utzi hutsik gainidazketan",
 	"error_ontology_machine_name_required": "${node}(e)k makina-izena erabiltzen du: bete makina-izena aldaketa hau egin aurretik",
+	"error_ontology_machine_name_staged": "Gordeta. ${node}: makina-izenaren konfigurazioa osatu gabe dago — ez zaio ontologiari aplikatuko osatu arte.",
 	"error_ontology_machine_name_without_flag": "${node}(e)k ez du makina-izenik erabiltzen: jarri lehenik «Erabili makina-izena» Bai aukeran, edo utzi hutsik makina-izena",
 	"error_ontology_teardown_refused": "${tld}(r)en ontologia ezin da ezabatu ez berreraiki erregistro honetatik (${reason})",
 	"error_password_reset_failed": "Ezin izan da pasahitza berrezarri",

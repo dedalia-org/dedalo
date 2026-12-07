@@ -32,7 +32,12 @@
  *   L8 an undelete into a tld whose root `<tld>0` is not projected writes no node;
  *   L9 deleteSectionData removes the node (PHP parity); L9b on an OVERRIDE it re-projects the
  *      target from the locked PRE-WIPE relation (mutation: a null relation image → red);
- *   L10 only the namespace refusal is tolerated by a birth: a grammar / constraint
+ *   L12 (2026-12-07, staged machine-name config D1/D3) a defective record is HELD by the
+ *      lifecycle, never a failed event: L12a a TM undelete of a record whose machine-name
+ *      configuration is incomplete restores the record and writes no node (inspect: `held`,
+ *      not `missing`); L12b an override death that leaves its target defective commits and
+ *      keeps the target's last good row byte-identical (`held`, hasRow);
+ *   L10 only the namespace refusal (and the held verdict, L12) is tolerated by a birth: a grammar / constraint
  *      `ontology.invalid_node` from the re-projection (forced at the write door — no parse
  *      reaches one today) aborts the undelete, row and node both absent;
  *   L11 WHO MAY PROJECT CONTENT (closure r0): the lifecycle is reached by plain section grants
@@ -84,6 +89,7 @@ import {
 	restoreAbsentSectionRow,
 	restoreSection,
 } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
+import { modelTipoNamed } from '../helpers/machine_name_scratch.ts';
 
 const OWN = 'zzlca';
 const OTHER = 'zzlcb';
@@ -550,6 +556,95 @@ describe('L10: only the namespace refusal is tolerated by a birth', () => {
 			}
 			expect(await matrixRowExists(OWN_SECTION, 13)).toBe(false);
 			expect(await readDdOntologyRow(`${OWN}13`)).toBeNull();
+		},
+	);
+});
+
+describe('L12: a defective record is HELD by the lifecycle — the event still commits', () => {
+	/** Stage `without_flag` on a record (D4): a name on a label-class node whose flag is No. */
+	async function stageDefect(sectionId: number): Promise<void> {
+		await sql.unsafe(
+			`UPDATE matrix_ontology
+			    SET string = string || $3::text::jsonb, relation = relation || $4::text::jsonb
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[
+				OWN_SECTION,
+				sectionId,
+				JSON.stringify({ ontology43: [{ id: 1, lang: 'lg-nolan', value: 'zzlca_staged' }] }),
+				JSON.stringify({ ontology44: NO('ontology44') }),
+			],
+		);
+		await clearOntologyDerivedCaches();
+	}
+
+	devTest(
+		'L12a TM undelete of a defective record: restored, no node written, inspect names it held',
+		async () => {
+			await projectedOwnRecord(14);
+			await stageDefect(14);
+			await deleteSectionRecord(OWN_SECTION, 14, USER_ID);
+			expect(await readDdOntologyRow(`${OWN}14`)).toBeNull();
+			const snapshot = await deletedSnapshot(OWN_SECTION, 14);
+
+			await restoreSection(snapshot.data, snapshot.id, OWN_SECTION, 14, USER_ID);
+			expect(await matrixRowExists(OWN_SECTION, 14)).toBe(true);
+			expect(await readDdOntologyRow(`${OWN}14`)).toBeNull();
+			const state = await inspectOntology(OWN);
+			expect(state.held).toEqual([
+				{
+					tipo: `${OWN}14`,
+					source: `${OWN_SECTION}/14`,
+					defects: [{ kind: 'without_flag' }],
+					hasRow: false,
+				},
+			]);
+			expect(kinds(state, 'missing')).toEqual([]);
+		},
+	);
+
+	devTest(
+		'L12b an override death that leaves its target defective: committed, the target row kept (held)',
+		async () => {
+			// zzlca0/15: a NAME-class node (model `table`) whose own record cannot name it (two
+			// lg-spa values — a collision); its override's ontology43 is what names it.
+			const table = await modelTipoNamed('table');
+			await plantRoot(OWN);
+			await seed(OWN_SECTION, 15, OWN, 'canon', {
+				ontology6: [loc('dd0', Number(table.replace(/^dd/, '')), 'ontology6')],
+			});
+			await sql.unsafe(
+				`UPDATE matrix_ontology SET string = jsonb_set(string, '{ontology5}', $3::text::jsonb)
+				  WHERE section_tipo = $1 AND section_id = $2`,
+				[
+					OWN_SECTION,
+					15,
+					JSON.stringify([
+						{ id: 1, lang: 'lg-spa', value: 'zzlca_a' },
+						{ id: 2, lang: 'lg-spa', value: 'zzlca_b' },
+					]),
+				],
+			);
+			await seedOverride(LOCAL_IDS[0], 15, 'local');
+			await sql.unsafe(
+				`UPDATE matrix_ontology SET string = string || $3::text::jsonb
+				  WHERE section_tipo = $1 AND section_id = $2`,
+				[
+					LOCAL,
+					LOCAL_IDS[0],
+					JSON.stringify({ ontology43: [{ id: 1, lang: 'lg-nolan', value: 'zzlca_local' }] }),
+				],
+			);
+			await clearOntologyDerivedCaches();
+			expect(await insertDdOntologyRecord(OWN_SECTION, 15)).toBe(`${OWN}15`);
+			const row = await rowOf(`${OWN}15`);
+			expect(row).toMatchObject({ machine_name: 'zzlca_local', use_machine_name: true });
+
+			await deleteSectionRecord(LOCAL, LOCAL_IDS[0], USER_ID);
+			expect(await matrixRowExists(LOCAL, LOCAL_IDS[0])).toBe(false);
+			expect(await rowOf(`${OWN}15`)).toEqual(row);
+			const state = await inspectOntology(OWN);
+			expect(state.held.map((item) => [item.tipo, item.hasRow])).toEqual([[`${OWN}15`, true]]);
+			expect(state.held[0]?.defects.map((defect) => defect.kind)).toEqual(['required']);
 		},
 	);
 });

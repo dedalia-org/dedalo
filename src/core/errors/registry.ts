@@ -3049,6 +3049,25 @@ export const ERROR_REGISTRY = {
 		retryable: false,
 		details_keys: ['node'],
 	},
+	'ontology.machine_name_staged': {
+		// NOTICE-ONLY (ok:true + notices[], never thrown): a user's component save
+		// left a node's machine-name configuration incomplete (a STAGED kind —
+		// without_flag / required / flag_mismatch, owner decision D4). The write
+		// COMMITTED; the projection holds the node (keeps its last good dd_ontology
+		// row, or none) until the record is consistent. Emitted by the request's
+		// collector drain (section_record/staged_config_notices.ts) only when the
+		// post-commit recompute still finds a defect; the kinds travel in the save
+		// answer's `config_state`, never as raw tokens in the toast.
+		category: 'caller',
+		status: 400,
+		label_key: 'error_ontology_machine_name_staged',
+		message:
+			'Saved; the machine-name configuration is incomplete and is not applied to the ontology until complete',
+		severity: 'warn',
+		disclosure: 'operator',
+		retryable: false,
+		details_keys: ['node'],
+	},
 	'ontology.teardown_refused': {
 		// HIER-REBUILD (WC-2026-11-10-hierarchy-rebuild-ownership): a door that
 		// would erase a TLD's ontology on the strength of a registry row's editable

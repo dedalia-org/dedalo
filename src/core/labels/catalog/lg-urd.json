@@ -283,6 +283,7 @@
 	"error_ontology_machine_name_invalid": "${node} کا مشین نام درست نہیں ہے (${rule}): ایک ہی قدر، آگے پیچھے کوئی خالی جگہ نہیں، کوئی کنٹرول حرف نہیں",
 	"error_ontology_machine_name_override_flag": "اوور رائیڈ ${node} کا \"مشین نام استعمال کریں\" تبدیل نہیں کر سکتا؛ اوور رائیڈ میں اسے خالی چھوڑیں",
 	"error_ontology_machine_name_required": "${node} مشین نام استعمال کرتا ہے: اس تبدیلی سے پہلے مشین نام بھریں",
+	"error_ontology_machine_name_staged": "محفوظ ہو گیا۔ ${node}: مشین نام کی ترتیب نامکمل ہے — مکمل ہونے تک آنٹولوجی پر لاگو نہیں ہوگی۔",
 	"error_ontology_machine_name_without_flag": "${node} مشین نام استعمال نہیں کرتا: پہلے \"مشین نام استعمال کریں\" کو ہاں پر سیٹ کریں، یا مشین نام خالی چھوڑیں",
 	"error_ontology_teardown_refused": "${tld} کی آنٹولوجی اس ریکارڈ سے حذف یا دوبارہ نہیں بنائی جا سکتی (${reason})",
 	"error_password_reset_failed": "پاس ورڈ ری سیٹ نہیں ہو سکا",

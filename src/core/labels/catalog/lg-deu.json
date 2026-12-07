@@ -283,6 +283,7 @@
 	"error_ontology_machine_name_invalid": "Der Maschinenname von ${node} ist ungültig (${rule}): ein einziger Wert, keine umgebenden Leerzeichen, keine Steuerzeichen",
 	"error_ontology_machine_name_override_flag": "Eine Überschreibung kann „Maschinennamen verwenden“ von ${node} nicht ändern; lassen Sie das Feld in der Überschreibung leer",
 	"error_ontology_machine_name_required": "${node} verwendet einen Maschinennamen: Füllen Sie den Maschinennamen aus, bevor Sie diese Änderung vornehmen",
+	"error_ontology_machine_name_staged": "Gespeichert. ${node}: Maschinennamen-Konfiguration unvollständig — wird erst nach Vervollständigung auf die Ontologie angewendet.",
 	"error_ontology_machine_name_without_flag": "${node} verwendet keinen Maschinennamen: Setzen Sie zuerst „Maschinennamen verwenden“ auf Ja oder lassen Sie den Maschinennamen leer",
 	"error_ontology_teardown_refused": "Die Ontologie von ${tld} kann von diesem Eintrag aus nicht gelöscht oder neu aufgebaut werden (${reason})",
 	"error_password_reset_failed": "Das Passwort konnte nicht zurückgesetzt werden",

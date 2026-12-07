@@ -283,6 +283,7 @@
 	"error_ontology_machine_name_invalid": "Le nom machine de ${node} n'est pas valide (${rule}) : une seule valeur, sans espaces autour, sans caractères de contrôle",
 	"error_ontology_machine_name_override_flag": "Une surcharge ne peut pas modifier « Utiliser un nom machine » de ${node} ; laissez-le vide dans la surcharge",
 	"error_ontology_machine_name_required": "${node} utilise un nom machine : renseignez le nom machine avant cette modification",
+	"error_ontology_machine_name_staged": "Enregistré. ${node} : configuration du nom machine incomplète — non appliquée à l'ontologie tant qu'elle n'est pas complète.",
 	"error_ontology_machine_name_without_flag": "${node} n'utilise pas de nom machine : réglez d'abord « Utiliser un nom machine » sur Oui, ou laissez le nom machine vide",
 	"error_ontology_teardown_refused": "L'ontologie de ${tld} ne peut pas être supprimée ni reconstruite depuis cet enregistrement (${reason})",
 	"error_password_reset_failed": "Le mot de passe n'a pas pu être réinitialisé",

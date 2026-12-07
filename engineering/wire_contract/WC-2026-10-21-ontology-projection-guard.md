@@ -72,3 +72,24 @@ a tld with no rows is left empty, nothing is retracted by this action, and the
 "retraction and re-activation become real only if activation is keyed on hierarchy4"
 sentence describes a path the ruling declined. No behaviour change; gate unchanged
 (`ontology_projection_guard_native`, `ontology_projection_race_native` R6/R7).
+
+## Addendum 2026-12-07 — a HELD node is refused by class, before any write (staged machine-name config D1/D3)
+
+- **Shape before (TS):** a record that parsed was projected, whatever its machine-name
+  configuration (a flag-Yes node with no derivable name was written with `machine_name` NULL).
+- **Shape after (TS):** `projectOntologyNode` judges the parsed node by the ONE predicate
+  (`machine_name_rules.ts nodeConfigDefectsFromInput` via `ontology_projection.ts
+  nodeProjectionDefects`: the canonical + override kinds, and `model_unresolved` judged after
+  the model is resolved) BEFORE any write; a defective node throws `OntologyNodeConfigHeld` —
+  a thin class on the existing `ontology.invalid_node` (no new code), coordinates
+  `{node, defects}`, carrying `hasRow`. Its last good `dd_ontology` row stays byte-identical;
+  with none, none is written (D3). Tolerated BY CLASS (like `ForeignOntologyNodeRefused`;
+  a grammar / constraint `ontology.invalid_node` stays fatal): `setRecordsInDdOntology` lists
+  a held record in a new optional `OntologyWriteResponse.held: string[]` (one operator line
+  each; never `errors`, not `processed`) and projects the rest; `insertDdOntologyRecord` and
+  `tool_ontology` edit mode still throw it. Armed only on an ontology defining
+  ontology43/44. The invariant reads "dd_ontology equals the parse EXCEPT held nodes".
+- **Reason:** owner decisions D1/D3 (2026-12-07) — dd_ontology receives only consistent nodes.
+- **Gate reconciliation:** `ontology_projection_guard_native` G2g (the single-record door
+  refuses by class with the row kept; no row for a record that had none; a setRecords batch
+  reports `held` and projects the good record). Frozen store untouched; no re-harvest.

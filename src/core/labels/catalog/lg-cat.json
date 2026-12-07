@@ -283,6 +283,7 @@
 	"error_ontology_machine_name_invalid": "El nom de màquina de ${node} no és vàlid (${rule}): un sol valor, sense espais al principi o al final, sense caràcters de control",
 	"error_ontology_machine_name_override_flag": "Una sobreescriptura no pot canviar «Utilitzar nom de màquina» de ${node}; deixeu-lo buit a la sobreescriptura",
 	"error_ontology_machine_name_required": "${node} usa un nom de màquina: ompliu el nom de màquina abans d'aquest canvi",
+	"error_ontology_machine_name_staged": "Desat. ${node}: la configuració del nom de màquina és incompleta — no s'aplica a l'ontologia fins que estigui completa.",
 	"error_ontology_machine_name_without_flag": "${node} no usa un nom de màquina: poseu primer «Utilitzar nom de màquina» a Sí, o deixeu buit el nom de màquina",
 	"error_ontology_teardown_refused": "L'ontologia de ${tld} no es pot esborrar ni reconstruir des d'aquest registre (${reason})",
 	"error_password_reset_failed": "No s'ha pogut restablir la contrasenya",

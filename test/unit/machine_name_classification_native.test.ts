@@ -26,6 +26,12 @@
  *     instances by a label.
  *  6. NO NAME NODE IS NAMELESS AND NO MODEL IS UNRESOLVED: flag yes ⇒ machine_name
  *     set; model_tipo set ⇒ model set (plan §6b's other two verifications).
+ *  7. NOTHING SHIPPED IS HELD (staged machine-name config, 2026-12-07, D1–D3): over
+ *     every installed tld that has source records, the projection verdict holds NO
+ *     node (`inspectOntology(tld).held` is empty) — a shipped record whose
+ *     configuration is incomplete would be kept at a stale row (or none) on every
+ *     install, and the seed compiler / export refuse one (D2). Floored: the walk
+ *     must inspect the release's tlds, never an empty set.
  *
  * Scratch `zz*` tlds are excluded (another gate's live situation is not the
  * installed ontology). Read-only; needs the suite DB.
@@ -39,6 +45,7 @@ import {
 	MODEL_DEFINITION_ROOT,
 	NAME_MODELS,
 } from '../../src/core/ontology/machine_name.ts';
+import { inspectOntology, tldHasSourceRecords } from '../../src/core/ontology/ontology_state.ts';
 import { DIFFUSION_MODEL_ROOT } from '../../src/core/ontology/ontology_tipos.ts';
 
 /**
@@ -166,6 +173,24 @@ describe('machine-name classification of the installed ontology (G5)', () => {
 		expect(outside).toEqual([]);
 		for (const tipo of DECLARED_NON_DEFINITION_TARGETS.keys()) expect(targets.has(tipo)).toBe(true);
 	});
+
+	test('no shipped node is HELD: every installed tld with source records projects whole', async () => {
+		const tlds = [...new Set(rows.map((row) => row.tld))].sort();
+		const inspected: string[] = [];
+		const held: string[] = [];
+		for (const tld of tlds) {
+			if (!(await tldHasSourceRecords(tld))) continue;
+			inspected.push(tld);
+			for (const item of (await inspectOntology(tld)).held) {
+				held.push(`${item.tipo} (${item.source}): ${item.defects.map((d) => d.kind).join(',')}`);
+			}
+		}
+		// floor: the engine ontology and the default domain ontology are inspected
+		expect(inspected).toContain('dd');
+		expect(inspected).toContain('ontology');
+		expect(inspected.length).toBeGreaterThan(3);
+		expect(held).toEqual([]);
+	}, 300_000);
 
 	test('no name node is nameless; no model_tipo leaves model unresolved', () => {
 		const nameless = rows

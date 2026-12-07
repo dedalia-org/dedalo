@@ -283,6 +283,7 @@
 	"error_ontology_machine_name_invalid": "Il nome macchina di ${node} non è valido (${rule}): un solo valore, senza spazi iniziali o finali, senza caratteri di controllo",
 	"error_ontology_machine_name_override_flag": "Una sovrascrittura non può cambiare «Usa nome macchina» di ${node}; lascialo vuoto nella sovrascrittura",
 	"error_ontology_machine_name_required": "${node} usa un nome macchina: compila il nome macchina prima di questa modifica",
+	"error_ontology_machine_name_staged": "Salvato. ${node}: configurazione del nome macchina incompleta — non applicata all'ontologia finché non è completa.",
 	"error_ontology_machine_name_without_flag": "${node} non usa un nome macchina: imposta prima «Usa nome macchina» su Sì, oppure lascia vuoto il nome macchina",
 	"error_ontology_teardown_refused": "L'ontologia di ${tld} non può essere eliminata né ricostruita da questo registro (${reason})",
 	"error_password_reset_failed": "Non è stato possibile reimpostare la password",

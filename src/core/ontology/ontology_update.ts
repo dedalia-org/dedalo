@@ -241,7 +241,11 @@ export async function importOntologyPackage(
  * rolled-back rebuild, each misfiled record, and a tld of which NO record declares
  * a tld (wholesale failure) — a warning line in the update panel, fatal in the
  * installer and the seed compiler. Drift without errors stays a message: mid-run a
- * model may live in a tld not imported yet. A `model` column is converged twice
+ * model may live in a tld not imported yet. So does a HELD node (ontology_state.ts
+ * HELD NODES, owner decision D1 — its last good row kept, named in the tld's
+ * message): this derive is SHARED by the installer, the client update and the seed
+ * compiler, so it never refuses one; the release doors that must not ship a held
+ * node (the seed compiler's in-sync check, the export door) ask for it themselves. A `model` column is converged twice
  * over: against the parse inside rebuildOntology (same tld), then by pass 2 below
  * (a model in another staged tld). One message per tld (its last derive).
  *
@@ -301,11 +305,27 @@ async function rederiveStaleModels(
 	userId: number,
 ): Promise<void> {
 	for (const [tld, first] of outcomes) {
-		if (first.applied.length === 0 || !(await hasStaleModel(tld))) continue;
+		if (first.applied.length === 0 || !(await needsModelPass(tld, first))) continue;
 		outcomes.set(tld, await rebuildOntology(tld, userId, { mainNode: 'existing' }));
 	}
 }
 
+/**
+ * Whether pass 2 re-derives a committed tld: a stale model / machine-name column, or a
+ * HELD node (ontology_state.ts HELD NODES). A held node is NOT drift, so the stale check
+ * never sees it — yet `model_unresolved` (or a classification read off a model) may have
+ * held it only because its model lives in a tld derived AFTER it in pass 1. Re-judged now,
+ * against every package's committed rows, it is projected; a genuinely defective record
+ * stays held (owner decision D1: reported in messages, never an error).
+ */
+async function needsModelPass(tld: string, first: OntologyWriteResult): Promise<boolean> {
+	return first.state.held.length > 0 || (await hasStaleModel(tld));
+}
+
+/**
+ * The stale check of pass 2 — over `drift`, which excludes HELD nodes by construction
+ * (they never read as a stale model; needsModelPass revisits them instead).
+ */
 async function hasStaleModel(tld: string): Promise<boolean> {
 	const { drift } = await inspectOntology(tld);
 	return drift.some(

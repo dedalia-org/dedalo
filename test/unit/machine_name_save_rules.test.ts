@@ -5,28 +5,40 @@
  *
  * The record-write chokepoint (src/core/section_record/machine_name_save.ts)
  * builds these states from the record under its row lock and acts on the
- * verdicts: the save entries throw the introduced violation as a typed
- * `ontology.machine_name_*` error, the restore entries write the conversion.
- * Pinned here rule by rule: the scope (which writes the rules read), the generic
- * name grammar, every violation kind, the "introduced, not inherited" refusal
- * policy with its write-scoped exceptions, and every outcome of the restore
- * kernel (as_is on a legacy-shape node, dedupe, move with and without rename,
- * kept_current, ambiguous, the flag given back).
+ * verdicts: a refused violation throws as a typed `ontology.machine_name_*`
+ * error, a staged one commits (registered for its notice), the restore entries
+ * write the conversion. Pinned here rule by rule: the scope (which writes the
+ * rules read), the generic name grammar, every violation kind, the "introduced,
+ * not inherited" policy with its write-scoped exceptions, the STAGE / STRICT
+ * verdict split (owner decisions D4–D7: staged kinds commit on a user save, hard
+ * kinds and the D5 emptying never do, strict refuses everything introduced), the
+ * node configuration predicate and its projection builder (override flag,
+ * override legacy rename, model_unresolved), the config_state entries, and
+ * every outcome of the restore kernel (as_is on a legacy-shape node, dedupe,
+ * move with and without rename, kept_current, ambiguous, the flag given back).
  */
 
 import { describe, expect, test } from 'bun:test';
+import type { MachineNameInput } from '../../src/core/ontology/machine_name.ts';
 import {
 	type CanonicalNameState,
 	canonicalNameViolations,
+	canonicalTransitionVerdict,
 	canonicalTransitionViolation,
 	convertRestoredMachineName,
 	flagFromItems,
 	introducedViolation,
+	introducedViolations,
+	isStagedKind,
 	legacyNameMove,
 	machineNameFlagItems,
 	machineNameFormatViolation,
 	machineNameItems,
 	machineNameScope,
+	machineNameSectionScope,
+	nodeConfigDefectEntries,
+	nodeConfigDefects,
+	nodeConfigDefectsFromInput,
 	overrideNameViolations,
 	type RestoreConversionInput,
 } from '../../src/core/ontology/machine_name_rules.ts';
@@ -265,6 +277,195 @@ describe('the refusal policy: introduced, not inherited', () => {
 			introducedViolation(canonicalNameViolations(before), canonicalNameViolations(after), false)
 				?.kind,
 		).toBe('required');
+	});
+});
+
+describe('the verdict: stage vs strict (D4–D7)', () => {
+	const staged = (v: { staged: { kind: string }[] }) => v.staged.map((violation) => violation.kind);
+	test('D4: the staged kinds are the multi-field state rules; invalid and override_flag are hard', () => {
+		expect(isStagedKind('without_flag')).toBe(true);
+		expect(isStagedKind('required')).toBe(true);
+		expect(isStagedKind('flag_mismatch')).toBe(true);
+		expect(isStagedKind('invalid')).toBe(false);
+		expect(isStagedKind('override_flag')).toBe(false);
+	});
+	test('Yes→No on a label-class node, flag first: staged `without_flag`, then the name empties clean', () => {
+		const named = canonical({ flag: true, nameValues: ['x'] });
+		const flagNo = { ...named, flag: false };
+		const stageFlag = canonicalTransitionVerdict(named, flagNo, false, 'stage');
+		expect(stageFlag.refuse).toBeNull();
+		expect(staged(stageFlag)).toEqual(['without_flag']);
+		// the same write is refused on a strict door (today's behaviour, D7)
+		expect(canonicalTransitionVerdict(named, flagNo, false, 'strict')).toEqual({
+			refuse: { kind: 'without_flag' },
+			staged: [],
+		});
+		// then emptying the name on the flag-No node fixes it: nothing staged, nothing refused
+		expect(
+			canonicalTransitionVerdict(flagNo, { ...flagNo, nameValues: [] }, false, 'stage'),
+		).toEqual({ refuse: null, staged: [] });
+	});
+	test('D5: emptying a stated name while the flag stays Yes is refused in BOTH modes', () => {
+		const named = canonical({ flag: true, nameValues: ['x'] });
+		const emptied = { ...named, nameValues: [] };
+		for (const mode of ['stage', 'strict'] as const) {
+			expect(canonicalTransitionVerdict(named, emptied, false, mode).refuse?.kind).toBe('required');
+		}
+		// …even where lg-spa would still derive a name (a stated flag keeps the rung live)
+		const withSpa = { ...named, termItems: [{ lang: 'lg-spa', value: 'x' }] };
+		expect(
+			canonicalTransitionVerdict(withSpa, { ...withSpa, nameValues: [] }, false, 'stage').refuse
+				?.kind,
+		).toBe('required');
+	});
+	test('flag Yes before the name stages `required`; the name then completes it', () => {
+		const label = canonical({ flag: false });
+		const flagged = { ...label, flag: true };
+		const verdict = canonicalTransitionVerdict(label, flagged, false, 'stage');
+		expect(verdict.refuse).toBeNull();
+		expect(staged(verdict)).toEqual(['required']);
+		expect(canonicalTransitionVerdict(label, flagged, false, 'strict').refuse?.kind).toBe(
+			'required',
+		);
+		expect(
+			canonicalTransitionVerdict(flagged, { ...flagged, nameValues: ['x'] }, true, 'stage'),
+		).toEqual({ refuse: null, staged: [] });
+	});
+	test('a name-class node: flag No (D12) and a model change to a name model stage `flag_mismatch`', () => {
+		const named = canonical({ flag: true, nameClass: true, nameValues: ['matrix_x'] });
+		const verdict = canonicalTransitionVerdict(named, { ...named, flag: false }, false, 'stage');
+		expect(verdict.refuse).toBeNull();
+		expect(staged(verdict)).toEqual(['flag_mismatch']);
+		const label = canonical({ flag: false, nameClass: false });
+		expect(
+			staged(canonicalTransitionVerdict(label, { ...label, nameClass: true }, false, 'stage')),
+		).toEqual(['flag_mismatch']);
+		expect(
+			canonicalTransitionVerdict(label, { ...label, nameClass: true }, false, 'strict').refuse
+				?.kind,
+		).toBe('flag_mismatch');
+	});
+	test('a hard kind is refused on a user save too: a malformed name, several names', () => {
+		const node = canonical({ flag: true, nameValues: ['x'] });
+		expect(
+			canonicalTransitionVerdict(node, { ...node, nameValues: [' x'] }, true, 'stage').refuse,
+		).toEqual({ kind: 'invalid', rule: 'surrounding_whitespace' });
+		expect(
+			canonicalTransitionVerdict(node, { ...node, nameValues: ['x', 'y'] }, true, 'stage').refuse,
+		).toEqual({ kind: 'invalid', rule: 'single_value' });
+	});
+	test('a write restating a name on a flag-No label node stages `without_flag` (write-scoped)', () => {
+		const stray = canonical({ flag: false, nameValues: ['x'] });
+		expect(
+			staged(canonicalTransitionVerdict(stray, { ...stray, nameValues: ['y'] }, true, 'stage')),
+		).toEqual(['without_flag']);
+		// an unrelated write on the same defective record stages nothing (inherited)
+		expect(
+			canonicalTransitionVerdict(
+				stray,
+				{ ...stray, termItems: [{ lang: 'lg-eng', value: 'L' }] },
+				false,
+				'stage',
+			),
+		).toEqual({ refuse: null, staged: [] });
+	});
+	test('a pre-existing defect never blocks a strict door (a delete is not hostage to a staged edit)', () => {
+		const defective = canonical({ flag: false, nameValues: ['x'] });
+		expect(
+			canonicalTransitionVerdict(defective, { ...defective, nameClass: false }, false, 'strict'),
+		).toEqual({ refuse: null, staged: [] });
+	});
+	test('introducedViolations lists every introduced kind; introducedViolation is its first', () => {
+		const after = [{ kind: 'without_flag' as const }, { kind: 'flag_mismatch' as const }];
+		expect(introducedViolations([], after, false)).toEqual(after);
+		expect(introducedViolations([{ kind: 'without_flag' }], after, false)).toEqual([
+			{ kind: 'flag_mismatch' },
+		]);
+		expect(introducedViolation([], after, false)).toEqual({ kind: 'without_flag' });
+	});
+	test('canonicalTransitionViolation is the strict refusal', () => {
+		const label = canonical({ flag: false });
+		expect(canonicalTransitionViolation(label, { ...label, flag: true }, false)?.kind).toBe(
+			'required',
+		);
+	});
+});
+
+describe('the node configuration predicate and its builders', () => {
+	const input = (fields: Partial<MachineNameInput>): MachineNameInput => ({
+		componentValues: null,
+		canonicalFlag: null,
+		overrideFlag: null,
+		termItems: null,
+		nameClass: false,
+		overrideLegacyName: null,
+		...fields,
+	});
+	const kindsOf = (defects: { kind: string }[]) => defects.map((defect) => defect.kind);
+	test('the predicate is every canonical kind, staged and hard alike', () => {
+		expect(kindsOf(nodeConfigDefects(canonical({ flag: false, nameValues: ['x'] })))).toEqual([
+			'without_flag',
+		]);
+		expect(kindsOf(nodeConfigDefects(canonical({ flag: true, nameValues: [' x'] })))).toEqual([
+			'invalid',
+		]);
+		expect(nodeConfigDefects(canonical({ flag: true, nameValues: ['x'] }))).toEqual([]);
+	});
+	test('the projection builder reads the parser input: a consistent node has no defect', () => {
+		expect(
+			nodeConfigDefectsFromInput(input({ componentValues: ['x'], canonicalFlag: true })),
+		).toEqual([]);
+		expect(
+			kindsOf(nodeConfigDefectsFromInput(input({ componentValues: ['x'], canonicalFlag: false }))),
+		).toEqual(['without_flag']);
+		expect(kindsOf(nodeConfigDefectsFromInput(input({ canonicalFlag: true })))).toEqual([
+			'required',
+		]);
+	});
+	test("an unconverted override's lg-spa rename satisfies `required` (the kernel's first rung)", () => {
+		expect(
+			nodeConfigDefectsFromInput(input({ canonicalFlag: true, overrideLegacyName: ['x'] })),
+		).toEqual([]);
+	});
+	test('an override stating another flag than the node is `override_flag`', () => {
+		expect(
+			kindsOf(
+				nodeConfigDefectsFromInput(
+					input({ componentValues: ['x'], canonicalFlag: true, overrideFlag: false }),
+				),
+			),
+		).toEqual(['override_flag']);
+		expect(
+			nodeConfigDefectsFromInput(
+				input({ componentValues: ['x'], canonicalFlag: true, overrideFlag: true }),
+			),
+		).toEqual([]);
+	});
+	test('`model_unresolved` only when the model is given and its name resolves to nothing', () => {
+		const ok = input({ componentValues: ['x'], canonicalFlag: true });
+		expect(nodeConfigDefectsFromInput(ok)).toEqual([]);
+		expect(nodeConfigDefectsFromInput(ok, { modelTipo: 'dd6', model: 'section' })).toEqual([]);
+		expect(nodeConfigDefectsFromInput(ok, { modelTipo: null, model: null })).toEqual([]);
+		expect(nodeConfigDefectsFromInput(ok, { modelTipo: 'dd6', model: null })).toEqual([
+			{ kind: 'model_unresolved', values: ['dd6'] },
+		]);
+	});
+	test('config_state entries: one per kind, with the components to fix', () => {
+		expect(
+			nodeConfigDefectEntries('canonical', [{ kind: 'without_flag' }, { kind: 'flag_mismatch' }]),
+		).toEqual([
+			{ kind: 'without_flag', components: ['ontology43', 'ontology44'] },
+			{ kind: 'flag_mismatch', components: ['ontology44', 'ontology6', 'ontology30'] },
+		]);
+		expect(nodeConfigDefectEntries('override', [{ kind: 'override_flag' }])).toEqual([
+			{ kind: 'override_flag', components: ['ontology44'] },
+		]);
+		expect(nodeConfigDefectEntries('canonical', [])).toEqual([]);
+	});
+	test('the section scope judges a whole record, whatever key', () => {
+		expect(machineNameSectionScope('test0')).toBe('canonical');
+		expect(machineNameSectionScope('localontology0')).toBe('override');
+		expect(machineNameSectionScope('test3')).toBeNull();
 	});
 });
 

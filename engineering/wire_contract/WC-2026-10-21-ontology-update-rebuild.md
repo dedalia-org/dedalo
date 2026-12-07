@@ -54,3 +54,39 @@
   `test/unit/ontology_derive_packages_native.test.ts` (G1c orphan + foreign, G1d main-node
   mode, G1f model fixpoint, G1g wholesale failure + unsafe-tld refusal, G1h installation-made
   grouper records re-made, with the bare-rebuild control). No parity gate replays `update_ontology`'s step messages; no re-harvest.
+
+## Addendum 2026-12-07 — HELD nodes are not orphans and not drift (staged machine-name config D1–D3)
+
+- **Shape before (TS):** the one writer upserted every parsed node and deleted every stored row
+  the parse did not produce.
+- **Shape after (TS):** `rebuildOntology` / `inspectOntology` / the activation compute ONE held
+  set (`OntologyState.held: [{tipo, source, defects, hasRow}]`), judged after the model
+  fixpoint (a held MODEL node keeps its last good row visible to the fixpoint, so its instances
+  still resolve). A held node is never written, its last good row is EXCLUDED from the orphan
+  delete (D1), a held node with no row gets none (D3); it is excluded from
+  missing / stale / orphaned, so `inSync` converges (held is its OWN channel, not drift) —
+  `rebuildConverged`, the activation (`settled`, not re-derived), `hasStaleModel` and the
+  ONTOLOGY reconcile (`detail.held`, never applied) all hold over it. A converged rebuild's
+  message names the held nodes (` — N node(s) held: machine-name configuration incomplete, not
+  applied until complete (the last good row is kept): <source> <tipo> (<kinds>[; no row])`);
+  `deriveOntologyPackages` (installer, client update, seed) carries that line in `messages`,
+  never `errors` (D1); pass 2 also revisits a tld whose first rebuild held a node. A held row
+  whose machine-name pair is NULL is filled through the rows-only door, so the boot derive
+  stays idempotent (`MachineNameDeriveOutcome.rebuilt[tld].held`). The identifier-grammar
+  repair keeps held rows out of its pre-delete / reclaim (`detail.kept_held`). The RELEASE
+  doors refuse a held node, listing them (D2): the seed compiler (`seed_build_child.ts`
+  compile + verify, through `ontology_state.ts releaseSyncLines`) and the export
+  (`tool_ontology_parser export_ontologies`, before step 1 AND again after the dumps, before
+  `ontology.json` is written — `tool.action_failed`; a hold found at the re-check leaves the
+  manifest unwritten, so the new dumps stay unverified for consumers); the test-TLD
+  materializer refuses one too.
+- **Gate reconciliation:** `ontology_state_native` (held legs: row kept, no row (D3), re-projected
+  once complete), `ontology_update_shell_native` ONT-1 G1c (an update whose package carries a
+  defective record: ok, row kept, named in the messages, in sync),
+  `ontology_derive_packages_native` (G1c held; G1e a held-only tld is settled; G1f the
+  removed-model instance is held as `model_unresolved` at its last good row — was: rewritten
+  with a NULL model; a cross-package model leaves no hold),
+  `ontology_node_staged_config_native` G4 (NULL-pair fill + idempotent boot derive, export
+  refusal before any step and at the pre-manifest re-check, the seed release check
+  `releaseSyncLines`, the materializer's refusal, the identifier-grammar repair's
+  `kept_held`). Frozen store untouched; no re-harvest.
