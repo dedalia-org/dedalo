@@ -34,8 +34,9 @@
  * rows, and the size (the probe's own arithmetic mirrored over the rows read).
  *   F — fulltext search on a table that HAS a `relevance` column (was a 500: duplicate column
  *       of the probe's derived table); the score is the answered `relevance`.
- *   A — the AV indexation fragment (record × media × speaker join) and the AV text fragment
- *       (a LIMIT 1 read, now probed) on a record table carrying an `image` column.
+ *   A — the AV indexation fragment (media row, the interview holding it, its speakers), the AV
+ *       fragment through an interview's tape relation and the text fragment (LIMIT 1 reads,
+ *       probed) on the published split shape (TODO-108).
  *   R — resolve_relations (fetchRowsByIds) against a record-keyed table.
  *   S — a column DROPPED and a large one ADDED inside the 30 s column-cache TTL: the read
  *       never fails and never reads a column its probe did not measure.
@@ -146,11 +147,11 @@ if (['F', 'A', 'R', 'S', 'D', 'N'].includes(leg)) {
     out = { rows: result.rows.length, relevance: result.rows.map(row => typeof row.relevance), pairs: pairs() };
   }
   if (leg === 'A') {
-    const indexation = await served(() => getAvIndexationFragment(db, { section_id: 1, section_tipo: 'test3', component_tipo: 'test36', tag_id: 3, tc_in: 0, tc_out: 10 }));
+    const indexation = await served(() => getAvIndexationFragment(db, { section_id: 5, section_tipo: 'test3', component_tipo: 'test36', tag_id: 3, tc_in: 0, tc_out: 10 }));
     const indexationPairs = pairs();
     const fragments = await served(() => avFragments(db, '${AV}', 1, { terms: 'alpha', max_characters: 200, max_occurrences: 2 }));
     const fragmentPairs = pairs();
-    const text = await served(() => textFragments(db, '${AV}', 1, { terms: 'alpha', max_characters: 200, max_occurrences: 2 }));
+    const text = await served(() => textFragments(db, '${AV_MEDIA}', 5, { terms: 'alpha', max_characters: 200, max_occurrences: 2 }));
     out = {
       text: { count: text.length, pairs: pairs() },
       indexation: { video: indexation.media.video_url !== '', speakers: indexation.speakers.length, pairs: indexationPairs },
@@ -244,6 +245,9 @@ async function runLeg(leg: Leg): Promise<Record<string, unknown>> {
 			AV_SPEAKER_TABLE: AV_SPEAKER,
 			AV_TRANSCRIPTION_COLUMN: 'transcription',
 			AV_VIDEO_COLUMN: 'rb_video',
+			AV_SUBTITLES_COLUMN: 'rb_subs',
+			AV_INTERVIEW_MEDIA_COLUMN: 'rb_media',
+			AV_INTERVIEW_SPEAKER_COLUMN: 'rb_spk',
 			AV_THESAURUS_TABLES: `${TERMS_A},${TERMS_B}`,
 			LEG: leg,
 		},
@@ -348,18 +352,23 @@ beforeAll(async () => {
 			i,
 			`alpha ${'ñá·'.repeat(i * 1000)}`,
 		]);
+	// The published split shape: interview 1 → tape 5 (its own transcription, video, subtitles).
 	await pool.unsafe(
-		`CREATE TABLE \`${AV}\` (section_id INT NOT NULL, lang VARCHAR(16) NOT NULL, code VARCHAR(32), title VARCHAR(255), image VARCHAR(255), transcription MEDIUMTEXT, PRIMARY KEY (section_id, lang)) DEFAULT CHARSET=utf8mb4`,
+		`CREATE TABLE \`${AV}\` (section_id INT NOT NULL, lang VARCHAR(16) NOT NULL, code VARCHAR(32), title VARCHAR(255), image VARCHAR(255), rb_media TEXT, rb_spk TEXT, PRIMARY KEY (section_id, lang)) DEFAULT CHARSET=utf8mb4`,
 		[],
 	);
-	await pool.unsafe(`INSERT INTO \`${AV}\` VALUES (1, 'lg-eng', 'C1', 'Title', 'own.jpg', ?)`, [
-		`[TC_00:00:01.000_TC] alpha ${'ñ'.repeat(5000)} [TC_00:00:09.000_TC] alpha end`,
-	]);
 	await pool.unsafe(
-		`CREATE TABLE \`${AV_MEDIA}\` (section_id INT NOT NULL PRIMARY KEY, image VARCHAR(255), rb_video VARCHAR(255)) DEFAULT CHARSET=utf8mb4`,
+		`INSERT INTO \`${AV}\` VALUES (1, 'lg-eng', 'C1', 'Title', 'own.jpg', '["5"]', '["1"]')`,
 		[],
 	);
-	await pool.unsafe(`INSERT INTO \`${AV_MEDIA}\` VALUES (1, 'poster.jpg', 'clip.mp4')`, []);
+	await pool.unsafe(
+		`CREATE TABLE \`${AV_MEDIA}\` (section_id INT NOT NULL, lang VARCHAR(16) NOT NULL, transcription MEDIUMTEXT, rb_video VARCHAR(255), rb_subs VARCHAR(255), PRIMARY KEY (section_id, lang)) DEFAULT CHARSET=utf8mb4`,
+		[],
+	);
+	await pool.unsafe(
+		`INSERT INTO \`${AV_MEDIA}\` VALUES (5, 'lg-eng', ?, '/dedalo/media/av/404/clip.mp4', '/subs/?section_id=5')`,
+		[`[TC_00:00:01.000_TC] alpha ${'ñ'.repeat(5000)} [TC_00:00:09.000_TC] alpha end`],
+	);
 	await pool.unsafe(
 		`CREATE TABLE \`${AV_SPEAKER}\` (section_id INT NOT NULL PRIMARY KEY, name VARCHAR(64), surname VARCHAR(64)) DEFAULT CHARSET=utf8mb4`,
 		[],
@@ -480,7 +489,7 @@ describe("Publication API v2: every call shape's probe measures its own read (W7
 		expectPairsAgree(result.pairs, 1, 32);
 	}, 30_000);
 
-	test('A: the AV indexation join, the AV fragment and the text fragment (both LIMIT 1) are probed, probe = read', async () => {
+	test('A: the AV indexation reads, the AV fragment and the text fragment (LIMIT 1) are probed, probe = read', async () => {
 		const result = (await runLeg('A')) as {
 			indexation: { video: boolean; speakers: number; pairs: Pair[] };
 			fragments: { count: number; video: boolean; image: boolean; pairs: Pair[] };
@@ -488,11 +497,13 @@ describe("Publication API v2: every call shape's probe measures its own read (W7
 		};
 		expect(result.indexation.video).toBe(true);
 		expect(result.indexation.speakers).toBe(1);
-		expectPairsAgree(result.indexation.pairs, 1);
+		// The media row, the interview holding it (JSON_CONTAINS), its speakers.
+		expectPairsAgree(result.indexation.pairs, 3);
 		expect(result.fragments.count).toBeGreaterThan(0);
 		expect(result.fragments.video).toBe(true);
 		expect(result.fragments.image).toBe(true);
-		expectPairsAgree(result.fragments.pairs, 1);
+		// The interview's relation cell, then its one tape.
+		expectPairsAgree(result.fragments.pairs, 2);
 		// The text fragment's LIMIT 1 read (fetchRecordText) is probed too.
 		expect(result.text.count).toBeGreaterThan(0);
 		expectPairsAgree(result.text.pairs, 1);

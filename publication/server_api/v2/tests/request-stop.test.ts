@@ -16,7 +16,7 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';
-import { dbNames } from '../src/config';
+import { avSchema, dbNames } from '../src/config';
 import { __setTestDbExecute, mapStatementError } from '../src/db/pool';
 import {
 	BudgetExceededError,
@@ -27,6 +27,7 @@ import {
 import { handleToolCall } from '../src/mcp/tools';
 import { getAvIndexationFragment } from '../src/services/av-indexation.service';
 import { resolveInverseRelations, resolveRelations } from '../src/services/resolve.service';
+import { invalidateSchemaCache } from '../src/services/schema.service';
 
 const DB = dbNames[0];
 
@@ -42,7 +43,37 @@ const killed = () =>
 
 afterEach(() => {
 	__setTestDbExecute(null);
+	// The AV legs answer the schema lookups for shared names (the AV_* tables): never left cached.
+	invalidateSchemaCache();
 });
+
+/**
+ * Seam for the AV legs: the media table and a thesaurus table exist (so the terms statement is
+ * built — discovered or configured), the media row loads; the terms statement fails with `failure()`.
+ */
+function avTermsFail(failure: () => unknown) {
+	const thesaurus = avSchema.thesaurusTables?.[0] ?? 'zz_stop_thesaurus';
+	const columns: Record<string, string[]> = {
+		[avSchema.mediaTable]: ['section_id', avSchema.transcriptionColumn],
+		[thesaurus]: ['term_id', 'term', 'indexation'],
+	};
+	__setTestDbExecute(async (_db, sql, params = []) => {
+		if (sql.includes('indexation LIKE')) throw failure();
+		if (sql.includes('INFORMATION_SCHEMA.TABLES'))
+			return Object.keys(columns).map((name) => ({ TABLE_NAME: name, TABLE_ROWS: 1 }));
+		if (sql.includes('INFORMATION_SCHEMA.COLUMNS')) {
+			const tables = params.length > 0 ? [String(params[0])] : Object.keys(columns);
+			return tables.flatMap((table) =>
+				(columns[table] ?? []).map((name) => ({
+					TABLE_NAME: table,
+					COLUMN_NAME: name,
+					DATA_TYPE: 'text',
+				})),
+			);
+		}
+		return [{ section_id: 3, [avSchema.transcriptionColumn]: '' }];
+	});
+}
 
 /** Seam: statements naming `victim` fail with `failure()`; everything else answers `rows(sql)`. */
 function killStatementsOn(
@@ -145,19 +176,16 @@ describe('a killed resolution statement surfaces as 504, never as an unresolved 
 	test('AV indexation: a killed terms lookup is not "no thesaurus tables"', async () => {
 		// The fragment row itself loads; only the terms statement (the UNION over the thesaurus
 		// tables, the one with the LIKE pattern) is killed.
-		__setTestDbExecute(async (_db, sql) => {
-			if (sql.includes('indexation LIKE')) throw killed();
-			return [
-				{ section_id: 3, transcription: '', video: null, image: null, name: null, surname: null },
-			];
-		});
+		avTermsFail(killed);
 		const thrown = await rejection(() =>
 			getAvIndexationFragment(DB, {
 				section_id: 3,
 				section_tipo: 'test3',
 				component_tipo: 'test17',
 				tag_id: 1,
-			} as Parameters<typeof getAvIndexationFragment>[1]),
+				tc_in: 0,
+				tc_out: 5,
+			}),
 		);
 		expect(thrown).toBeInstanceOf(TimeoutError);
 	});
@@ -207,18 +235,15 @@ describe('control — an ordinary failure is not a stop, and not swallowed eithe
 	});
 
 	test('AV terms: an ordinary failure still serves the fragment without terms', async () => {
-		__setTestDbExecute(async (_db, sql) => {
-			if (sql.includes('indexation LIKE')) throw new Error('Table does not exist');
-			return [
-				{ section_id: 3, transcription: '', video: null, image: null, name: null, surname: null },
-			];
-		});
+		avTermsFail(() => new Error('Table does not exist'));
 		const fragment = await getAvIndexationFragment(DB, {
 			section_id: 3,
 			section_tipo: 'test3',
 			component_tipo: 'test17',
 			tag_id: 1,
-		} as Parameters<typeof getAvIndexationFragment>[1]);
+			tc_in: 0,
+			tc_out: 5,
+		});
 		expect(fragment.terms).toEqual([]);
 	});
 });

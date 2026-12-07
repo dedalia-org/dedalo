@@ -1,7 +1,7 @@
 /**
  * THE TRANSCRIPTION TIMELINE — the ONE place v2 turns a character position of a published
  * transcription into a moment of its video, and a text fragment into a media window
- * (`MEDIA_BASE_URL/<video>?vbegin=<tc_in>&vend=<tc_out>`). Every fragment that carries a
+ * (`<video>?vbegin=<tc_in>&vend=<tc_out>`, its posterframe and its windowed subtitles). Every fragment that carries a
  * clip URL is built here: the free-search av-fragments (search.service) and the indexation
  * fragment (av-indexation.service).
  *
@@ -258,9 +258,51 @@ export function fragmentWindow(
 }
 
 /**
+ * A stored media value as a URL — THE rule for every media URL the API builds. Diffusion
+ * publishes media as a path already (`/dedalo/media/av/404/rsc35_rsc167_59.mp4`), which is
+ * served as stored, like any `/records` column; a value with a URL scheme too. Only a bare
+ * file name is placed under MEDIA_BASE_URL (prefixing a path doubled it: `/dedalo/media//dedalo/…`).
+ */
+export function mediaUrl(value: unknown): string {
+	if (typeof value !== 'string' || value === '') return '';
+	return /^(?:\/|[a-z][a-z0-9+.-]*:)/i.test(value) ? value : `${config.MEDIA_BASE_URL}/${value}`;
+}
+
+/**
  * The clip URL: `?vbegin=&vend=` is the contract a Dédalo media player reads to seek and
- * stop. '' when the record has no video, so a client can test the field directly.
+ * stop, in whole seconds widened outward (v1). '' when the record has no video, so a client
+ * can test the field directly.
  */
 export function mediaWindowUrl(video: unknown, tcIn: number, tcOut: number): string {
-	return video ? `${config.MEDIA_BASE_URL}/${video}?vbegin=${tcIn}&vend=${tcOut}` : '';
+	const url = mediaUrl(video);
+	return url ? `${url}?vbegin=${Math.floor(tcIn)}&vend=${Math.ceil(tcOut)}` : '';
+}
+
+/**
+ * The video's posterframe, a media derivative rather than a published column (v1
+ * get_posterframe_from_video): the quality folder — the segment after the `av` media folder,
+ * wherever a bucket subfolder puts the file — becomes `posterframe`, the extension `.jpg`:
+ * `/dedalo/media/av/404/0/x.mp4` → `/dedalo/media/av/posterframe/0/x.jpg`. '' when the URL
+ * has no quality folder to swap (a bare file name, a foreign URL): guessing one would invent
+ * a path, or rewrite a host.
+ */
+export function posterframeUrl(video: unknown): string {
+	const url = mediaUrl(video);
+	// (?<!/) keeps a scheme's `//av/` host out of the match
+	const quality = /(?<!\/)\/av\/[^/]+\//;
+	if (!quality.test(url)) return '';
+	return url.replace(quality, '/av/posterframe/').replace(/\.[^./]*$/, '.jpg');
+}
+
+/**
+ * The published subtitles URL (diffusion stores it ready: `…/subtitles/?section_id=59&lang=lg-cat`)
+ * cut to the window with v1's keys (get_subtitles_url): `tc_in`/`tc_out`, each only when non-zero.
+ */
+export function subtitlesWindowUrl(subtitles: unknown, tcIn: number, tcOut: number): string {
+	if (typeof subtitles !== 'string' || subtitles === '') return '';
+	const window = [tcIn ? `tc_in=${tcIn}` : '', tcOut ? `tc_out=${tcOut}` : '']
+		.filter(Boolean)
+		.join('&');
+	if (!window) return subtitles;
+	return `${subtitles}${subtitles.includes('?') ? '&' : '?'}${window}`;
 }

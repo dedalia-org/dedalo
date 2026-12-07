@@ -429,8 +429,16 @@ paths:
       description: |
         Extracts transcription excerpts with their media window (seconds, estimated
         from the transcription's `[TC_…_TC]` marks for the excerpt's first and last
-        characters, widened to whole seconds) and media URLs, joining the `audiovisual` table for video and image assets.
-        A database whose AV tables or columns are missing answers `400`.
+        characters, widened to whole seconds) and media URLs.
+        `table` is the audiovisual table (`AV_MEDIA_TABLE`, its own transcription and video)
+        or the interview table (`AV_TABLE`: every tape its `AV_INTERVIEW_MEDIA_COLUMN`
+        relation names, each fragment carrying its own tape's media; `max_occurrences`
+        caps each term across all tapes); any other table
+        is searched in its own transcription column. `video_url` is the stored video path
+        (a bare file name under `MEDIA_BASE_URL`) with `?vbegin=&vend=`, `image_url` its
+        posterframe (derived from the video's `av/<quality>/` folder), `subtitles_url` the
+        stored subtitles URL with `tc_in`/`tc_out`; each `''` when absent.
+        A database without the AV shape answers `501` `av-not-configured`.
       operationId: getAvFragments
       tags: [Search]
       parameters:
@@ -450,8 +458,9 @@ paths:
                 data:
                   - transcription: '...we crossed the <mark>border</mark> at night...'
                     media:
-                      video_url: /dedalo/media/video.mp4?vbegin=120&vend=180
-                      image_url: /dedalo/media/poster.jpg
+                      video_url: /dedalo/media/av/404/rsc35_rsc167_84.mp4?vbegin=120&vend=180
+                      image_url: /dedalo/media/av/posterframe/rsc35_rsc167_84.jpg
+                      subtitles_url: /dedalo/publication/server_api/v1/subtitles/?section_id=84&lang=lg-spa&tc_in=120&tc_out=180
                       tc_in: 120
                       tc_out: 180
                     speakers: []
@@ -466,15 +475,25 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '501':
+          $ref: '#/components/responses/AvNotConfigured'
 
   /{db}/av-indexation-fragment:
     get:
       summary: Resolve an indexation locator
       description: |
-        Resolves a thesaurus indexation locator to an audiovisual fragment:
-        transcription slice between timecodes, media URLs, speakers and
-        associated thesaurus terms. A database whose AV tables or columns are
-        missing answers `400`.
+        Resolves a thesaurus indexation locator to an audiovisual fragment.
+        `section_id` (+ `section_tipo`, `rsc167`) names the AUDIOVISUAL record
+        (`AV_MEDIA_TABLE`; 404 when absent). The passage: with a window
+        (`tc_out` > `tc_in`), the stretches it overlaps; else with a `tag_id`, the
+        text between that tag's index-in and index-out marks, `tc_in`/`tc_out` the
+        `[TC_…_TC]` marks around them (404 when the tag is absent); else the whole
+        transcription. The resolved window is echoed in `locator` and `media`.
+        Speakers come from the interview whose `AV_INTERVIEW_MEDIA_COLUMN` relation
+        holds the tape, terms from the thesaurus tables (`AV_THESAURUS_TABLES`, or
+        every table with `term_id`, `term`, `indexation`) — each `[]` when not
+        published. Media URLs as for av-fragments. A database without the AV shape
+        answers `501` `av-not-configured`.
       operationId: getAvIndexationFragment
       tags: [Search]
       parameters:
@@ -498,6 +517,7 @@ paths:
         - name: tc_out
           in: query
           schema: { type: number, minimum: 0 }
+        - $ref: '#/components/parameters/Lang'
       responses:
         '200':
           description: Audiovisual indexation fragment
@@ -505,13 +525,14 @@ paths:
             application/json:
               example:
                 data:
-                  locator: { section_id: 1, tag_id: 3, tc_in: 120, tc_out: 180 }
+                  locator: { section_id: 84, section_tipo: rsc167, component_tipo: rsc36, tag_id: 52, tc_in: 116, tc_out: 130.5 }
                   transcription: 'We crossed the border at night...'
                   media:
-                    video_url: /dedalo/media/video.mp4?vbegin=120&vend=180
-                    image_url: /dedalo/media/posterframe/poster.jpg
-                    tc_in: 120
-                    tc_out: 180
+                    video_url: /dedalo/media/av/404/rsc35_rsc167_84.mp4?vbegin=116&vend=131
+                    image_url: /dedalo/media/av/posterframe/rsc35_rsc167_84.jpg
+                    subtitles_url: /dedalo/publication/server_api/v1/subtitles/?section_id=84&lang=lg-spa&tc_in=116&tc_out=130.5
+                    tc_in: 116
+                    tc_out: 130.5
                   speakers:
                     - { name: María García, role: informant }
                   terms:
@@ -524,6 +545,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '501':
+          $ref: '#/components/responses/AvNotConfigured'
 
   /batch:
     post:
@@ -882,6 +905,12 @@ components:
         table:
           type: string
           description: The table that has no fulltext (fulltext-not-configured only).
+        media_table:
+          type: string
+          description: The configured audiovisual table (av-not-configured only).
+        transcription_column:
+          type: string
+          description: The configured transcription column (av-not-configured only).
         relation:
           type: object
           description: The relation that failed (relation-resolution-failed only).
@@ -958,6 +987,22 @@ components:
             detail: Table "interview" has no FULLTEXT-indexed text column; fulltext is not configured on it
             instance: /dedalo_web/tables/interview/search?q=guerra
             table: interview
+    AvNotConfigured:
+      description: >-
+        The AV endpoints on a database without the AV shape: no `AV_MEDIA_TABLE`, or no
+        `AV_TRANSCRIPTION_COLUMN` on it. The operator's configuration, not the request.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://dedalo.dev/api/problems/av-not-configured
+            title: AV Not Configured
+            status: 501
+            detail: 'AV fragments are not configured on this database: it has no "audiovisual" table with a "rsc36" transcription column (AV_MEDIA_TABLE, AV_TRANSCRIPTION_COLUMN; the relations AV_TABLE, AV_INTERVIEW_MEDIA_COLUMN, AV_INTERVIEW_SPEAKER_COLUMN, AV_SPEAKER_TABLE)'
+            instance: /web_numisdata/av-indexation-fragment?section_id=84
+            media_table: audiovisual
+            transcription_column: rsc36
     ResponseTooLarge:
       description: >-
         The request would read more than one response may carry (20,000 rows or about 32 MB,

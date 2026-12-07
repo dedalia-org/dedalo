@@ -5024,6 +5024,11 @@
 			"skipped": 0,
 			"assertions": 20
 		},
+		"test/unit/publication_api_v2_av_fragments_native.test.ts": {
+			"tests": 6,
+			"skipped": 0,
+			"assertions": 24
+		},
 		"test/unit/publication_api_v2_dates_native.test.ts": {
 			"tests": 6,
 			"skipped": 0,

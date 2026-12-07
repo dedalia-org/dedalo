@@ -72,17 +72,13 @@ export const MAX_SCAN_LENGTH = 1_000_000;
  * that. DD_RELATIONS names the column holding a record's relation map (JSON in a TEXT
  * column, like all Dédalo JSON), which is what the resolve service walks.
  *
- * The remaining entries are oral-history ontology names; a few (VIDEO, TERM_ID, TERM,
- * INDEXATION) are not currently referenced by any code.
+ * The remaining entries are oral-history ontology names. TRANSCRIPTION is only the fallback
+ * text column; the AV columns themselves are AV_* config (src/config.ts).
  */
 export const COLUMNS = {
   SECTION_ID: 'section_id',
   LANG: 'lang',
-  CODE: 'code',
-  TITLE: 'title',
   TRANSCRIPTION: 'transcription',
-  VIDEO: 'rsc35',
-  IMAGE: 'image',
   TERM_ID: 'term_id',
   TERM: 'term',
   INDEXATION: 'indexation',

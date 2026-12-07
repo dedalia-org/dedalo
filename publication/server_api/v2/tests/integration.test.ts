@@ -1,8 +1,9 @@
 import { describe, test, expect, beforeAll, afterAll, afterEach, setSystemTime } from 'bun:test';
 import { __setTestDbExecute } from '../src/db/pool';
 import type { DbRow } from '../src/db/types';
-import { dbNames } from '../src/config';
+import { avSchema, dbNames } from '../src/config';
 import { MAX_RESOLVE_ROWS } from '../src/constants';
+import { invalidateSchemaCache } from '../src/services/schema.service';
 
 // ---------------------------------------------------------------------------
 // Mocked database layer: pattern-matches the SQL the services produce.
@@ -22,6 +23,8 @@ const interviewRows = [
     transcription: '[TC_00:00:00.000_TC] intro text [page-n-1] the guerra started here [TC_00:00:10.000_TC] more about guerra and exile [page-n-2] ending',
     image: 'img1.jpg',
     dd_relations: '[{"section_tipo":"rsc170","section_id":2}]',
+    audiovisual: '["84","85"]',
+    informant: '["7","8"]',
   },
   {
     section_id: 1,
@@ -31,6 +34,8 @@ const interviewRows = [
     transcription: 'texto en castellano sobre la guerra',
     image: 'img1.jpg',
     dd_relations: null,
+    audiovisual: '["84","85"]',
+    informant: '["7","8"]',
   },
   {
     section_id: 2,
@@ -40,11 +45,48 @@ const interviewRows = [
     transcription: 'nothing relevant',
     image: null,
     dd_relations: null,
+    audiovisual: null,
+    informant: null,
   },
 ];
 
-const INTERVIEW_COLUMNS = ['section_id', 'lang', 'code', 'title', 'transcription', 'image', 'dd_relations'];
+const INTERVIEW_COLUMNS = ['section_id', 'lang', 'code', 'title', 'transcription', 'image', 'dd_relations', 'audiovisual', 'informant'];
 const THEMES_COLUMNS = ['section_id', 'term_id', 'term', 'parent'];
+
+// THE PUBLISHED AV SHAPE (diffusion = v1): the AUDIOVISUAL record carries the transcription, the
+// video path and the subtitles URL, one row per lang; the interview reaches it through a JSON
+// relation whose ids are NOT the interview's (interview 1 → tapes 84, 85). Column names come
+// from the loaded config: a local .env may rename any of them.
+const TAG_TEXT =
+  '[TC_00:00:00.000_TC] hello [TC_00:00:10.000_TC] [index-n-3-t3-data::data]guerra talk here[/index-n-3-t3-data::data] [TC_00:00:20.000_TC] tail';
+const avRow = (section_id: number, lang: string, text: string, video: string | null, subtitles: string | null) => ({
+  section_id,
+  lang,
+  title: `tape ${section_id}`,
+  [avSchema.transcriptionColumn]: text,
+  [avSchema.videoColumn]: video,
+  [avSchema.subtitlesColumn]: subtitles,
+});
+const avRows = [
+  avRow(84, 'lg-eng', TAG_TEXT, '/dedalo/media/av/404/rsc35_rsc167_84.mp4', '/dedalo/publication/server_api/v1/subtitles/?section_id=84&lang=lg-eng'),
+  avRow(84, 'lg-spa', 'texto [TC_00:00:05.000_TC] en castellano', '/dedalo/media/av/404/rsc35_rsc167_84.mp4', null),
+  // The previous fixture's interview text, now where diffusion publishes it; a bare file name.
+  // 'castellano' too, so a fallback to this lg-eng row on an lg-spa request would show.
+  avRow(85, 'lg-eng', '[TC_00:00:00.000_TC] intro text [page-n-1] the guerra started here [TC_00:00:10.000_TC] more about guerra and exile [page-n-2] ending in castellano', 'v85.mp4', null),
+];
+const AV_COLUMNS = ['section_id', 'lang', 'title', avSchema.transcriptionColumn, avSchema.videoColumn, avSchema.subtitlesColumn];
+const informantRows = [
+  { section_id: 7, lang: 'lg-eng', name: 'María', surname: 'García' },
+  { section_id: 7, lang: 'lg-spa', name: 'María', surname: 'García' },
+  { section_id: 8, lang: 'lg-eng', name: 'Juan', surname: 'Pérez' },
+];
+const INFORMANT_COLUMNS = ['section_id', 'lang', 'name', 'surname'];
+// A thesaurus under an install's own name (not ts_*): discovered by its columns.
+const THESAURUS = 'antropologia';
+const THESAURUS_COLUMNS = ['term_id', 'term', 'indexation'];
+
+/** Switches for the AV describes: the media table unpublished / without its transcription, the interview unpublished. */
+const av = { hidden: false, noTranscription: false, interviewHidden: false };
 
 export const sqlLog: Array<{ sql: string; params: unknown[] }> = [];
 
@@ -55,8 +97,21 @@ let schemaRefusal: Error | null = null;
 // Set by the describe that proves a missing AV join table is a 400: the AV joins raise it.
 let avTableRefusal: Error | null = null;
 
+function tableColumns(table: string): string[] {
+  if (table === 'interview') return av.interviewHidden ? [] : INTERVIEW_COLUMNS;
+  if (table === 'ts_themes') return THEMES_COLUMNS;
+  if (table === avSchema.mediaTable) {
+    if (av.hidden) return [];
+    return av.noTranscription ? AV_COLUMNS.filter(name => name !== avSchema.transcriptionColumn) : AV_COLUMNS;
+  }
+  if (table === avSchema.speakerTable) return INFORMANT_COLUMNS;
+  if (table === THESAURUS) return THESAURUS_COLUMNS;
+  return [];
+}
+const MOCK_TABLES = ['interview', 'ts_themes', avSchema.mediaTable, avSchema.speakerTable, THESAURUS];
+
 function columnsResult(table: string, withTableName: boolean): Record<string, string>[] {
-  const cols = table === 'interview' ? INTERVIEW_COLUMNS : table === 'ts_themes' ? THEMES_COLUMNS : [];
+  const cols = tableColumns(table);
   return cols.map(name => ({
     ...(withTableName ? { TABLE_NAME: table } : {}),
     COLUMN_NAME: name,
@@ -74,17 +129,17 @@ function assertMockColumnsExist(s: string): void {
   const known = new Set([
     ...INTERVIEW_COLUMNS,
     ...THEMES_COLUMNS,
-    // The AV join's own columns (AV_VIDEO_COLUMN / AV_TRANSCRIPTION_COLUMN defaults) plus the
-    // aliases the services introduce.
-    'rsc35',
-    'rsc36',
+    ...AV_COLUMNS,
+    ...INFORMANT_COLUMNS,
+    ...THESAURUS_COLUMNS,
+    // The aliases the services introduce.
     'relevance',
     'total',
     'video',
     'data',
   ]);
   // Table names are back-ticked too; skip the one right after FROM/JOIN/INTO.
-  const tableNames = new Set(['interview', 'ts_themes', 'audiovisual', 'informant', 'publication_schema']);
+  const tableNames = new Set([...MOCK_TABLES, ...(avSchema.thesaurusTables ?? []), 'publication_schema']);
 
   for (const [, identifier] of s.matchAll(/`([A-Za-z_][A-Za-z0-9_]*)`/g)) {
     if (tableNames.has(identifier) || known.has(identifier)) continue;
@@ -109,13 +164,13 @@ async function mockDbExecute(_db: string, sql: string, params: unknown[] = []): 
   // else in the suite can provoke it; this switch exists for the one describe that proves the
   // mapping, and for nothing else.
   if (fulltextRefusal !== null && s.includes('MATCH(')) throw fulltextRefusal;
-  if (avTableRefusal !== null && s.includes('LEFT JOIN') && s.includes('audiovisual')) throw avTableRefusal;
+  if (avTableRefusal !== null && s.includes(`FROM \`${avSchema.mediaTable}\``)) throw avTableRefusal;
 
   if (s.includes('INFORMATION_SCHEMA.TABLES')) {
-    return [
-      { TABLE_NAME: 'interview', TABLE_ROWS: interviewRows.length },
-      { TABLE_NAME: 'ts_themes', TABLE_ROWS: 5 },
-    ];
+    return MOCK_TABLES.filter(table => tableColumns(table).length > 0).map(table => ({
+      TABLE_NAME: table,
+      TABLE_ROWS: table === 'interview' ? interviewRows.length : 5,
+    }));
   }
   // The fixture's FULLTEXT index: interview.transcription (the omitted-column default, TODO-110).
   if (s.includes('INFORMATION_SCHEMA.STATISTICS') && s.includes("INDEX_TYPE = 'FULLTEXT'")) {
@@ -123,7 +178,7 @@ async function mockDbExecute(_db: string, sql: string, params: unknown[] = []): 
   }
   if (s.includes('INFORMATION_SCHEMA.COLUMNS')) {
     if (params.length > 0) return columnsResult(String(params[0]), false);
-    return [...columnsResult('interview', true), ...columnsResult('ts_themes', true)];
+    return MOCK_TABLES.flatMap(table => columnsResult(table, true));
   }
   if (s.includes('COUNT(*)')) {
     if (s.includes('MATCH(')) return [{ total: 1 }];
@@ -132,24 +187,33 @@ async function mockDbExecute(_db: string, sql: string, params: unknown[] = []): 
   if (s.includes('MATCH(')) {
     return [structuredClone({ ...interviewRows[0], relevance: 1.5 })];
   }
-  if (s.includes('LEFT JOIN informant')) {
-    return [{
-      section_id: 1, code: 'OH-001', title: 'Interview with María',
-      transcription: '[TC_00:00:00.000_TC] hello [TC_00:00:10.000_TC] guerra talk here [TC_00:00:20.000_TC] tail',
-      video: 'v.mp4', image: 'img1.jpg', name: 'María', surname: 'García',
-    }];
+  // The interview holding a tape: its relation cell CONTAINS the id, as a JSON string (params[0])
+  // or a JSON number (params[1]) — the two candidates the service binds.
+  if (s.includes('JSON_CONTAINS(')) {
+    const [asString, asNumber, lang] = params as string[];
+    const candidates = [JSON.parse(asString), JSON.parse(asNumber)] as unknown[];
+    const rows = interviewRows.filter(
+      r =>
+        (JSON.parse(r.audiovisual ?? '[]') as unknown[]).some(v => candidates.includes(v))
+        && (lang === undefined || r.lang === lang),
+    );
+    return structuredClone(rows.slice(0, 1));
   }
-  // The media table is backtick-quoted and comes from AV_MEDIA_TABLE (default `audiovisual`).
-  if (s.includes('LEFT JOIN `audiovisual`')) {
-    let rows = interviewRows.filter(r => r.section_id === Number(params[0]));
-    if (s.includes('`lang` = ?')) rows = rows.filter(r => r.lang === params[1]);
-    return structuredClone(rows.map(r => ({ ...r, video: 'v.mp4' })));
+  if (s.includes(`FROM \`${avSchema.speakerTable}\``)) {
+    const lang = s.includes('`lang` = ?') ? params.at(-1) : undefined;
+    const ids = (lang === undefined ? params : params.slice(0, -1)).map(Number);
+    return structuredClone(informantRows.filter(r => ids.includes(r.section_id) && (lang === undefined || r.lang === lang)));
+  }
+  if (s.includes(`FROM \`${avSchema.mediaTable}\``) && s.includes('WHERE `section_id` = ?')) {
+    let rows = avRows.filter(r => r.section_id === Number(params[0]));
+    if (s.includes('AND `lang` = ?')) rows = rows.filter(r => r.lang === params[1]);
+    return structuredClone(rows.slice(0, 1));
   }
   // The thesaurus UNION behind av-indexation terms. Modelled on the real thing: a
   // derived table only has the columns it PROJECTS, so filtering on t.indexation when
   // the UNION branches don't select it is an error — which is exactly the bug this
   // mock now catches (the catch in the service used to turn it into a silent []).
-  if (s.includes('UNION ALL')) {
+  if (s.includes('JSON_TABLE')) {
     if (!/SELECT term_id, term, indexation FROM/.test(s)) {
       throw new Error("Unknown column 't.indexation' in 'where clause'");
     }
@@ -157,7 +221,6 @@ async function mockDbExecute(_db: string, sql: string, params: unknown[] = []): 
     // the real server (test/unit/publication_api_v2_result_bounds_native.test.ts, leg T). This
     // mock answers what that statement answers for the bound key, so the ROUTE wiring is
     // what is tested here: params [like, section_id, component_tipo, tag_id, section_tipo?].
-    if (!s.includes('JSON_TABLE')) throw new Error('the terms lookup must match in SQL (JSON_TABLE)');
     const at = (section_tipo: string, section_id: string, component_tipo: string, tag_id: string) =>
       ({ section_tipo, section_id, component_tipo, tag_id });
     const [, sectionId, componentTipo, tagId, sectionTipo] = params as string[];
@@ -165,15 +228,15 @@ async function mockDbExecute(_db: string, sql: string, params: unknown[] = []): 
       l.section_id === sectionId && l.component_tipo === componentTipo && l.tag_id === tagId
       && (sectionTipo === undefined || l.section_tipo === sectionTipo);
     return [
-      { term_id: 'ts_themes_1', term: 'guerra civil', indexation: JSON.stringify([at('oh1', '1', 'rsc36', '3')]) },
+      { term_id: 'ts_themes_1', term: 'guerra civil', indexation: JSON.stringify([at('oh1', '84', 'rsc36', '3')]) },
       {
         term_id: 'ts_onomastic_5',
         term: 'María García',
-        indexation: JSON.stringify([at('oh1', '9', 'rsc36', '1'), at('oh1', '1', 'rsc36', '3')]),
+        indexation: JSON.stringify([at('oh1', '9', 'rsc36', '1'), at('oh1', '84', 'rsc36', '3')]),
       },
-      { term_id: 'ts_span_7', term: 'spanning', indexation: JSON.stringify([at('oh1', '1', 'rsc36', '1'), at('oh1', '9', 'rsc36', '3')]) },
-      { term_id: 'ts_component_8', term: 'other component', indexation: JSON.stringify([at('oh1', '1', 'rsc99', '3')]) },
-      { term_id: 'ts_tipo_9', term: 'other section', indexation: JSON.stringify([at('zz1', '1', 'rsc36', '3')]) },
+      { term_id: 'ts_span_7', term: 'spanning', indexation: JSON.stringify([at('oh1', '84', 'rsc36', '1'), at('oh1', '9', 'rsc36', '3')]) },
+      { term_id: 'ts_component_8', term: 'other component', indexation: JSON.stringify([at('oh1', '84', 'rsc99', '3')]) },
+      { term_id: 'ts_tipo_9', term: 'other section', indexation: JSON.stringify([at('zz1', '84', 'rsc36', '3')]) },
     ]
       .filter(row => (JSON.parse(row.indexation) as ReturnType<typeof at>[]).some(matches))
       .map(({ term_id, term }) => ({ term_id, term }));
@@ -253,10 +316,11 @@ describe('API integration (mocked DB)', () => {
   test('GET /{db}/tables lists tables with counts', async () => {
     const { res, body } = await get(`/${MOCK_DB}/tables`);
     expect(res.status).toBe(200);
-    expect(body.data).toEqual([
-      { name: 'interview', row_count: 3, column_count: INTERVIEW_COLUMNS.length },
-      { name: 'ts_themes', row_count: 5, column_count: THEMES_COLUMNS.length },
-    ]);
+    expect(body.data).toEqual(MOCK_TABLES.map(name => ({
+      name,
+      row_count: name === 'interview' ? 3 : 5,
+      column_count: tableColumns(name).length,
+    })));
   });
 
   test('GET /{db}/tables/{table} returns schema; unknown table is 404', async () => {
@@ -408,13 +472,51 @@ describe('API integration (mocked DB)', () => {
     expect(body.meta).toEqual({ section_id: 1, terms: 'guerra' });
   });
 
-  test('av fragments include timecoded media URLs', async () => {
+  test('av fragments on an interview search EVERY tape it relates to, each fragment with its own media', async () => {
+    // Interview 1 → tapes 84, 85 (ids that are not the interview's): 84 says guerra once, 85 twice.
     const { res, body } = await get(`/${MOCK_DB}/tables/interview/records/1/av-fragments?terms=guerra&max_occurrences=5`);
     expect(res.status).toBe(200);
-    const fragment = body.data[0];
-    expect(fragment.transcription).toContain('<mark>guerra</mark>');
-    expect(fragment.media.video_url).toContain('vbegin=');
-    expect(fragment.media.tc_in).toBeGreaterThanOrEqual(0);
+    expect(body.data).toHaveLength(3);
+    for (const fragment of body.data) expect(fragment.transcription).toContain('<mark>guerra</mark>');
+    const videos = body.data.map((f: { media: { video_url: string } }) => f.media.video_url.split('?')[0]);
+    expect(videos).toEqual([
+      '/dedalo/media/av/404/rsc35_rsc167_84.mp4',
+      `${config.MEDIA_BASE_URL}/v85.mp4`,
+      `${config.MEDIA_BASE_URL}/v85.mp4`,
+    ]);
+    expect(body.data[0].media.image_url).toBe('/dedalo/media/av/posterframe/rsc35_rsc167_84.jpg');
+    // a bare file name has no quality folder to derive a posterframe from
+    expect(body.data[1].media.image_url).toBe('');
+    expect(body.data[1].media.subtitles_url).toBe('');
+  });
+
+  test('av fragments on an interview read its tapes in the interview’s language; a tape not published in it is skipped', async () => {
+    const { res, body } = await get(`/${MOCK_DB}/tables/interview/records/1/av-fragments?terms=castellano&lang=lg-spa`);
+    expect(res.status).toBe(200);
+    // Tape 85's lg-eng text says castellano too: only tape 84's lg-spa row may answer.
+    expect(body.data).toHaveLength(1);
+    expect(body.data[0].transcription).toContain('<mark>castellano</mark>');
+    expect(body.data[0].media.video_url.split('?')[0]).toBe('/dedalo/media/av/404/rsc35_rsc167_84.mp4');
+  });
+
+  test('av fragments on an interview cap max_occurrences per term across ALL its tapes, not per tape', async () => {
+    // guerra: once in tape 84, twice in tape 85 — a per-tape cap of 2 would answer 3.
+    const { res, body } = await get(`/${MOCK_DB}/tables/interview/records/1/av-fragments?terms=guerra&max_occurrences=2`);
+    expect(res.status).toBe(200);
+    expect(body.data).toHaveLength(2);
+  });
+
+  test('av fragments on the audiovisual table read that record: stored paths as is, subtitles windowed', async () => {
+    const { res, body } = await get(`/${MOCK_DB}/tables/${avSchema.mediaTable}/records/84/av-fragments?terms=guerra&max_characters=10`);
+    expect(res.status).toBe(200);
+    expect(body.data).toHaveLength(1);
+    const { media } = body.data[0];
+    // Never `/dedalo/media//dedalo/media/…`: a stored path is not prefixed again.
+    expect(media.video_url).toBe(`/dedalo/media/av/404/rsc35_rsc167_84.mp4?vbegin=${media.tc_in}&vend=${media.tc_out}`);
+    expect(media.subtitles_url).toBe(
+      `/dedalo/publication/server_api/v1/subtitles/?section_id=84&lang=lg-eng&tc_in=${media.tc_in}&tc_out=${media.tc_out}`,
+    );
+    expect(media.tc_in).toBeGreaterThanOrEqual(10);
   });
 
   test('av fragments carry the estimated window of each excerpt (TODO-105)', async () => {
@@ -425,10 +527,16 @@ describe('API integration (mocked DB)', () => {
     // same rate: 7–23 chars after it → 11.9–16.2 s. Floored/ceiled outward.
     const PROBE = [[3, 8], [11, 17]];
     const { body } = await get(
-      `/${MOCK_DB}/tables/interview/records/1/av-fragments?terms=guerra&max_occurrences=5&max_characters=10`,
+      `/${MOCK_DB}/tables/${avSchema.mediaTable}/records/85/av-fragments?terms=guerra&max_occurrences=5&max_characters=10`,
     );
     expect(body.data.map((f: { media: { tc_in: number; tc_out: number } }) => [f.media.tc_in, f.media.tc_out])).toEqual(PROBE);
     expect(body.data[0].media.video_url).toEndWith(`?vbegin=${PROBE[0][0]}&vend=${PROBE[0][1]}`);
+  });
+
+  test('av fragments on a table with neither the AV relation nor a transcription → 501 av-not-configured', async () => {
+    const { res, body } = await get(`/${MOCK_DB}/tables/ts_themes/records/1/av-fragments?terms=guerra`);
+    expect(res.status).toBe(501);
+    expect(body.type).toBe('https://dedalo.dev/api/problems/av-not-configured');
   });
 
   test('fragments 404 for missing record', async () => {
@@ -436,17 +544,50 @@ describe('API integration (mocked DB)', () => {
     expect(res.status).toBe(404);
   });
 
-  test('av-indexation-fragment resolves a locator', async () => {
-    const { res, body } = await get(`/${MOCK_DB}/av-indexation-fragment?section_id=1&tc_in=10&tc_out=20`);
+  test('av-indexation-fragment resolves a locator on the AUDIOVISUAL record', async () => {
+    const { res, body } = await get(`/${MOCK_DB}/av-indexation-fragment?section_id=84&tc_in=10&tc_out=20`);
     expect(res.status).toBe(200);
-    expect(body.data.media.video_url).toContain('vbegin=10');
-    expect(body.data.speakers[0].name).toBe('María García');
+    expect(body.data.media).toEqual({
+      video_url: '/dedalo/media/av/404/rsc35_rsc167_84.mp4?vbegin=10&vend=20',
+      image_url: '/dedalo/media/av/posterframe/rsc35_rsc167_84.jpg',
+      subtitles_url: '/dedalo/publication/server_api/v1/subtitles/?section_id=84&lang=lg-eng&tc_in=10&tc_out=20',
+      tc_in: 10,
+      tc_out: 20,
+    });
+    // The interview holding tape 84 (interview 1), its informants in relation order.
+    expect(body.data.speakers).toEqual([
+      { name: 'María García', role: 'informant' },
+      { name: 'Juan Pérez', role: 'informant' },
+    ]);
     // The point of the endpoint: the words spoken in THIS window, not the whole transcription.
     // Asserting only the status and the media URL is how the extraction bug below stayed hidden.
     expect(body.data.transcription).toBe('guerra talk here');
   });
 
-  // Regression. The transcription is '[TC_00:00:00.000_TC] hello [TC_00:00:10.000_TC] guerra talk here [TC_00:00:20.000_TC] tail'.
+  test('av-indexation-fragment without a window cuts the tag between its index marks, the window from the TC marks around it', async () => {
+    const { res, body } = await get(`/${MOCK_DB}/av-indexation-fragment?section_id=84&section_tipo=rsc167&component_tipo=rsc36&tag_id=3`);
+    expect(res.status).toBe(200);
+    expect(body.data.transcription).toBe('guerra talk here');
+    expect(body.data.locator).toEqual({ section_id: 84, section_tipo: 'rsc167', component_tipo: 'rsc36', tag_id: 3, tc_in: 10, tc_out: 20 });
+    expect(body.data.media.video_url).toEndWith('?vbegin=10&vend=20');
+  });
+
+  test('av-indexation-fragment: a tag the transcription does not carry is a 404', async () => {
+    const { res, body } = await get(`/${MOCK_DB}/av-indexation-fragment?section_id=84&component_tipo=rsc36&tag_id=33`);
+    expect(res.status).toBe(404);
+    expect(body.detail).toContain('Tag 33');
+  });
+
+  test('av-indexation-fragment reads the asked language row; a missing record is a 404', async () => {
+    const { body } = await get(`/${MOCK_DB}/av-indexation-fragment?section_id=84&lang=lg-spa`);
+    expect(body.data.transcription).toBe('texto en castellano');
+    expect(body.data.media.subtitles_url).toBe('');
+    expect(body.data.speakers.map((s: { name: string }) => s.name)).toEqual(['María García']);
+    expect((await get(`/${MOCK_DB}/av-indexation-fragment?section_id=999`)).res.status).toBe(404);
+  });
+
+  // Regression. The transcription is '[TC_00:00:00.000_TC] hello [TC_00:00:10.000_TC] guerra talk here [TC_00:00:20.000_TC] tail'
+  // (plus tag 3's index marks, which take no time).
   // The old scan closed its window only when the start marker was not at index 0, so:
   //   - the 0–10 window never closed and returned the ENTIRE transcription;
   //   - every later window used one marker as both start and end, so the slice held nothing but
@@ -458,7 +599,7 @@ describe('API integration (mocked DB)', () => {
     [20, 30, 'tail'],
   ])('av-indexation-fragment cuts the %i-%i window to exactly its passage', async (tcIn, tcOut, expected) => {
     const { res, body } = await get(
-      `/${MOCK_DB}/av-indexation-fragment?section_id=1&tc_in=${tcIn}&tc_out=${tcOut}`,
+      `/${MOCK_DB}/av-indexation-fragment?section_id=84&tc_in=${tcIn}&tc_out=${tcOut}`,
     );
 
     expect(res.status).toBe(200);
@@ -467,18 +608,18 @@ describe('API integration (mocked DB)', () => {
 
   test('av-indexation-fragment spans every segment the window overlaps', async () => {
     // A window straddling two segments must return both — overlap, not containment.
-    const { res, body } = await get(`/${MOCK_DB}/av-indexation-fragment?section_id=1&tc_in=5&tc_out=15`);
+    const { res, body } = await get(`/${MOCK_DB}/av-indexation-fragment?section_id=84&tc_in=5&tc_out=15`);
 
     expect(res.status).toBe(200);
     expect(body.data.transcription).toBe('hello guerra talk here');
   });
 
-  test('av-indexation-fragment serves the whole transcription when the locator carries no window', async () => {
-    // tc_in/tc_out default to 0: there is no window to cut, so "everything" is the usable answer.
-    const { res, body } = await get(`/${MOCK_DB}/av-indexation-fragment?section_id=1`);
+  test('av-indexation-fragment serves the whole transcription when the locator carries neither window nor tag', async () => {
+    const { res, body } = await get(`/${MOCK_DB}/av-indexation-fragment?section_id=84`);
 
     expect(res.status).toBe(200);
     expect(body.data.transcription).toBe('hello guerra talk here tail');
+    expect(body.data.media.video_url).toEndWith('?vbegin=0&vend=0');
   });
 
   test('av-indexation-fragment returns the indexed terms for a tagged locator', async () => {
@@ -486,7 +627,7 @@ describe('API integration (mocked DB)', () => {
     // the query always errored and the service's catch returned an empty list. Terms
     // were silently ALWAYS empty; the endpoint looked healthy.
     const { res, body } = await get(
-      `/${MOCK_DB}/av-indexation-fragment?section_id=1&component_tipo=rsc36&tag_id=3&tc_in=10&tc_out=20`,
+      `/${MOCK_DB}/av-indexation-fragment?section_id=84&component_tipo=rsc36&tag_id=3&tc_in=10&tc_out=20`,
     );
 
     expect(res.status).toBe(200);
@@ -709,7 +850,7 @@ describe('MCP tools (mocked DB)', () => {
     expect(av.data[0].media).toBeTruthy();
 
     const locator = parsed(await handleToolCall('get_av_indexation_fragment', {
-      db: MOCK_DB, section_id: 1, tc_in: 10, tc_out: 25,
+      db: MOCK_DB, section_id: 84, tc_in: 10, tc_out: 25,
     }));
     expect(locator.data.transcription).toContain('guerra talk here');
   });
@@ -821,38 +962,67 @@ describe('a publication without publication_schema is the client’s problem, no
   });
 });
 
-describe('a publication without the AV tables is the client’s problem, not a 500', () => {
-  // A non-AV publication (a numismatic one) has no AV_MEDIA_TABLE: the joins hit errno 1146.
+describe('a publication without the AV shape is the operator’s 501, never a 400 blaming a column', () => {
+  // The schema cache holds what each switch makes the mock answer: cleared on both sides.
   afterEach(() => {
+    Object.assign(av, { hidden: false, noTranscription: false, interviewHidden: false });
     avTableRefusal = null;
+    invalidateSchemaCache();
   });
-  const missing = () => Object.assign(new Error("Table 'x.audiovisual' doesn't exist"), { errno: 1146 });
+  const notConfigured = (res: Response, body: any) => {
+    expect(res.status).toBe(501);
+    expect(body.type).toBe('https://dedalo.dev/api/problems/av-not-configured');
+    expect(body.detail).toContain('AV fragments are not configured on this database');
+    expect(body.detail).toContain('AV_MEDIA_TABLE');
+    expect(body.media_table).toBe(avSchema.mediaTable);
+  };
 
-  test('av-fragments → 400 naming the table', async () => {
-    avTableRefusal = missing();
-    const { res, body } = await get(`/${MOCK_DB}/tables/interview/records/1/av-fragments?terms=guerra`);
-    expect(res.status).toBe(400);
-    expect(body.detail).toContain('"audiovisual" table is missing');
+  test('no media table: both endpoints → 501', async () => {
+    invalidateSchemaCache();
+    av.hidden = true;
+    const fragments = await get(`/${MOCK_DB}/tables/interview/records/1/av-fragments?terms=guerra`);
+    notConfigured(fragments.res, fragments.body);
+    const indexation = await get(`/${MOCK_DB}/av-indexation-fragment?section_id=84`);
+    notConfigured(indexation.res, indexation.body);
   });
 
-  test('av-fragments on an AV table without the configured columns (errno 1054) → 400', async () => {
-    avTableRefusal = Object.assign(new Error("Unknown column 'a.image' in 'SELECT'"), { errno: 1054 });
-    const { res, body } = await get(`/${MOCK_DB}/tables/interview/records/1/av-fragments?terms=guerra`);
-    expect(res.status).toBe(400);
-    expect(body.detail).toContain("Unknown column 'a.image'");
+  test('a media table without the transcription column → 501', async () => {
+    invalidateSchemaCache();
+    av.noTranscription = true;
+    const { res, body } = await get(`/${MOCK_DB}/av-indexation-fragment?section_id=84`);
+    notConfigured(res, body);
   });
 
-  test('av-indexation-fragment → 400', async () => {
-    avTableRefusal = missing();
-    const { res, body } = await get(`/${MOCK_DB}/av-indexation-fragment?section_id=1`);
-    expect(res.status).toBe(400);
-    expect(body.detail).toContain('AV indexation is not available');
+  test('an unpublished interview table is not an error: the fragment without speakers', async () => {
+    invalidateSchemaCache();
+    av.interviewHidden = true;
+    const { res, body } = await get(`/${MOCK_DB}/av-indexation-fragment?section_id=84&tc_in=10&tc_out=20`);
+    expect(res.status).toBe(200);
+    expect(body.data.transcription).toBe('guerra talk here');
+    expect(body.data.speakers).toEqual([]);
   });
 
   test('any other failure is still a 500', async () => {
     avTableRefusal = new Error('MariaDB server has gone away');
-    const { res } = await get(`/${MOCK_DB}/tables/interview/records/1/av-fragments?terms=guerra`);
+    const { res } = await get(`/${MOCK_DB}/tables/${avSchema.mediaTable}/records/84/av-fragments?terms=guerra&max_characters=10`);
     expect(res.status).toBe(500);
+  });
+});
+
+describe('thesaurus tables are discovered when AV_THESAURUS_TABLES is unset', () => {
+  test('every published table with term_id, term and indexation, whatever its name', async () => {
+    const { listTables } = await import('../src/services/schema.service');
+    const { thesaurusTablesOf } = await import('../src/services/av-indexation.service');
+    // ts_themes has term_id/term but no indexation: not a thesaurus of this shape.
+    expect(thesaurusTablesOf(await listTables(MOCK_DB))).toEqual([THESAURUS]);
+  });
+
+  test('the terms statement reads exactly those tables (or the configured list)', async () => {
+    sqlLog.length = 0;
+    await get(`/${MOCK_DB}/av-indexation-fragment?section_id=84&component_tipo=rsc36&tag_id=3`);
+    const terms = sqlLog.find(entry => entry.sql.includes('JSON_TABLE'));
+    const read = [...(terms?.sql ?? '').matchAll(/indexation FROM `(\w+)`/g)].map(match => match[1]);
+    expect(read).toEqual(avSchema.thesaurusTables ?? [THESAURUS]);
   });
 });
 
@@ -968,7 +1138,7 @@ describe('av-indexation terms match ONE locator, on every key (RCX-264)', () => 
   const termIds = (body: any) => body.data.terms.map((t: { term_id: string }) => t.term_id).sort();
 
   test('a term is attached only when one locator carries section_id, component_tipo and tag_id together', async () => {
-    const { res, body } = await get(`/${MOCK_DB}/av-indexation-fragment?section_id=1&component_tipo=rsc36&tag_id=3`);
+    const { res, body } = await get(`/${MOCK_DB}/av-indexation-fragment?section_id=84&component_tipo=rsc36&tag_id=3`);
     expect(res.status).toBe(200);
     // Not ts_span_7 (the two keys sit in different locators), not ts_component_8 (another
     // component). ts_tipo_9 is allowed here: the caller named no section_tipo.
@@ -976,14 +1146,14 @@ describe('av-indexation terms match ONE locator, on every key (RCX-264)', () => 
   });
 
   test('a section_tipo, when given, is matched too', async () => {
-    const { body } = await get(`/${MOCK_DB}/av-indexation-fragment?section_id=1&section_tipo=oh1&component_tipo=rsc36&tag_id=3`);
+    const { body } = await get(`/${MOCK_DB}/av-indexation-fragment?section_id=84&section_tipo=oh1&component_tipo=rsc36&tag_id=3`);
     expect(termIds(body)).toEqual(['ts_onomastic_5', 'ts_themes_1']);
   });
 
   test('the statement binds its patterns, never interpolates them', async () => {
     sqlLog.length = 0;
-    await get(`/${MOCK_DB}/av-indexation-fragment?section_id=1&component_tipo=rsc36&tag_id=3`);
-    const union = sqlLog.find(entry => entry.sql.includes('UNION ALL'));
+    await get(`/${MOCK_DB}/av-indexation-fragment?section_id=84&component_tipo=rsc36&tag_id=3`);
+    const union = sqlLog.find(entry => entry.sql.includes('JSON_TABLE'));
     expect(union?.sql).not.toContain('rsc36');
     expect(union?.params.length).toBeGreaterThan(0);
   });

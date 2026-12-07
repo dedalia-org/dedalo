@@ -164,35 +164,36 @@ Returns `{ data: [{ text, page?, position }] }`. `page` is derived from `[page-n
 
 ### `get_av_fragment`
 
-Extract audiovisual interview excerpts with video timecodes, media URLs and speaker placeholders.
+Extract audiovisual excerpts matching words, with video timecodes and, per fragment, the media URLs of its own tape.
 
 | Argument | Type | Required | Notes |
 |----------|------|----------|-------|
 | `db` | string | no | Defaults to the first configured database. |
-| `table` | string | no | Default `interview`. |
-| `section_id` | number | **yes** | The interview's record id. |
+| `table` | string | no | Default `interview` (searched through every tape it relates to); the audiovisual table searches that record. |
+| `section_id` | number | **yes** | The record id in `table`. |
 | `terms` | string | **yes** | Whitespace-separated terms within the transcription. |
 | `lang` | string | no | Language variant to read. |
 | `max_characters` | number | no | Characters per fragment (default `320`). |
 | `max_occurrences` | number | no | Fragments per term (default `1`). |
 
-Returns `{ data: [{ transcription, media:{ video_url, image_url, tc_in, tc_out }, speakers:[] }] }`. The media URLs encode the timecode window, e.g. `…/video.mp4?vbegin=120&vend=180`, estimated from the transcription's `[TC_…_TC]` marks exactly as the REST endpoint does (see [How the window is estimated](search_and_fragments.md)). This tool takes **no** `column` argument.
+Returns `{ data: [{ transcription, media:{ video_url, image_url, subtitles_url, tc_in, tc_out }, speakers:[] }] }`. The media URLs encode the timecode window, e.g. `…/video.mp4?vbegin=120&vend=180`, estimated from the transcription's `[TC_…_TC]` marks exactly as the REST endpoint does (see [How the window is estimated](search_and_fragments.md)). This tool takes **no** `column` argument.
 
 ### `get_av_indexation_fragment`
 
-Resolve a thesaurus indexation locator to a single audiovisual fragment: a video clip with timecodes, its transcription and the associated thesaurus terms.
+Resolve a thesaurus indexation locator to a single audiovisual fragment: the tag's passage (or a window's), video clip, posterframe and subtitles URLs with timecodes, the speakers and the associated thesaurus terms.
 
 | Argument | Type | Required | Notes |
 |----------|------|----------|-------|
 | `db` | string | no | Defaults to the first configured database. |
-| `section_id` | number | **yes** | Record id. |
+| `section_id` | number | **yes** | The audiovisual record id (`rsc167`). |
 | `section_tipo` | string | no | Section type identifier. |
 | `component_tipo` | string | no | Component type identifier. |
 | `tag_id` | number | no | Tag id from the indexation. |
 | `tc_in` | number | no | Timecode in (seconds). |
 | `tc_out` | number | no | Timecode out (seconds). |
+| `lang` | string | no | Language variant to read. |
 
-Returns `{ data: { locator:{ section_id, section_tipo, component_tipo, tag_id, tc_in, tc_out }, transcription, media:{ video_url, image_url, tc_in, tc_out }, speakers:[{ name, role }], terms:[{ term_id, term }] } }`.
+Returns `{ data: { locator:{ section_id, section_tipo, component_tipo, tag_id, tc_in, tc_out }, transcription, media:{ video_url, image_url, subtitles_url, tc_in, tc_out }, speakers:[{ name, role }], terms:[{ term_id, term }] } }`.
 
 ## Client usage example
 

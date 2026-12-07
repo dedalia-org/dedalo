@@ -57,21 +57,12 @@ export class ValidationError extends ApiError {
 }
 
 /**
- * MariaDB errno 1146 (no such table) on a table the API names itself (publication_schema,
- * the AV_* join tables): this publication simply lacks the feature — the client's 400,
- * never a 500. Bun's MySQLError carries the server's number in `errno`.
+ * MariaDB errno 1146 (no such table) on a table the API names itself (publication_schema):
+ * this publication simply lacks the feature — the client's 400, never a 500. Bun's
+ * MySQLError carries the server's number in `errno`.
  */
 export function isNoSuchTableError(error: unknown): boolean {
   return error instanceof Error && (error as { errno?: number }).errno === 1146;
-}
-
-/**
- * 1146 or 1054 (unknown column) on a join whose every name comes from configuration (the
- * AV_* keys): the publication does not have the tables in the shape the feature expects —
- * a numismatic database may well have an `audiovisual` table without an `image` column.
- */
-export function isMissingTableOrColumnError(error: unknown): boolean {
-  return isNoSuchTableError(error) || (error instanceof Error && (error as { errno?: number }).errno === 1054);
 }
 
 // Only ever raised when API_KEYS is non-empty; with no keys configured the API is open by
@@ -169,6 +160,25 @@ export class FulltextNotConfiguredError extends ApiError {
       { table },
     );
     this.name = 'FulltextNotConfiguredError';
+  }
+}
+
+/**
+ * The AV endpoints asked of a publication that does not carry the AV shape: no AV_MEDIA_TABLE,
+ * or no AV_TRANSCRIPTION_COLUMN on it (a numismatic publication; one published under other
+ * names and not configured). 501: the request is well formed and the server cannot serve it
+ * HERE — the remedy is the operator's (the AV_* keys), never the caller's, so no column is blamed.
+ */
+export class AvNotConfiguredError extends ApiError {
+  constructor(mediaTable: string, transcriptionColumn: string) {
+    super(
+      501,
+      `${PROBLEM_TYPE_BASE}av-not-configured`,
+      'AV Not Configured',
+      `AV fragments are not configured on this database: it has no "${mediaTable}" table with a "${transcriptionColumn}" transcription column (AV_MEDIA_TABLE, AV_TRANSCRIPTION_COLUMN; the relations AV_TABLE, AV_INTERVIEW_MEDIA_COLUMN, AV_INTERVIEW_SPEAKER_COLUMN, AV_SPEAKER_TABLE)`,
+      { media_table: mediaTable, transcription_column: transcriptionColumn },
+    );
+    this.name = 'AvNotConfiguredError';
   }
 }
 

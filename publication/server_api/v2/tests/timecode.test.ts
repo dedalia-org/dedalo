@@ -1,11 +1,15 @@
 import { describe, expect, test } from 'bun:test';
 import { config } from '../src/config';
+import { tagPassage } from '../src/services/av-indexation.service';
 import { extractFragments } from '../src/utils/fragments';
 import {
 	buildTimeline,
 	fragmentWindow,
+	mediaUrl,
 	mediaWindowUrl,
+	posterframeUrl,
 	stripMarkup,
+	subtitlesWindowUrl,
 	tcMarks,
 	timecodeAt,
 } from '../src/utils/timecode';
@@ -176,6 +180,59 @@ describe('free-search excerpt → media window', () => {
 			`${config.MEDIA_BASE_URL}/av/v.mp4?vbegin=12&vend=15`,
 		);
 		expect(mediaWindowUrl(undefined, 12, 15)).toBe('');
+		// Whole seconds, widened outward (v1).
+		expect(mediaWindowUrl('/m/v.mp4', 3714.569, 3751.95)).toBe('/m/v.mp4?vbegin=3714&vend=3752');
+	});
+});
+
+// TODO-108: one rule for every media URL — a stored path as is, a bare file name under MEDIA_BASE_URL.
+describe('media URLs', () => {
+	test('a stored absolute path or URL is used as is; only a bare file name gets MEDIA_BASE_URL', () => {
+		expect(mediaUrl('/dedalo/media/av/404/x.mp4')).toBe('/dedalo/media/av/404/x.mp4');
+		expect(mediaUrl('https://cdn.example/av/x.mp4')).toBe('https://cdn.example/av/x.mp4');
+		expect(mediaUrl('x.mp4')).toBe(`${config.MEDIA_BASE_URL}/x.mp4`);
+		expect(mediaUrl(null)).toBe('');
+	});
+
+	test('the posterframe is derived from the video: quality folder → posterframe, extension → .jpg (v1)', () => {
+		expect(posterframeUrl('/dedalo/media/av/404/rsc35_rsc167_59.mp4')).toBe(
+			'/dedalo/media/av/posterframe/rsc35_rsc167_59.jpg',
+		);
+		expect(posterframeUrl('https://h/m/av/1080/a.b.mov')).toBe(
+			'https://h/m/av/posterframe/a.b.jpg',
+		);
+		// a bucket subfolder after the quality folder stays (engine media grammar: quality + additional_path)
+		expect(posterframeUrl('/dedalo/media/av/404/0/x.mp4')).toBe(
+			'/dedalo/media/av/posterframe/0/x.jpg',
+		);
+		// no quality folder to swap: never invent a path nor rewrite a host
+		expect(posterframeUrl('https://cdn.example.org/x.mp4')).toBe('');
+		expect(posterframeUrl('https://av/404/x.mp4')).toBe('');
+		expect(posterframeUrl('v.mp4')).toBe('');
+		expect(posterframeUrl('')).toBe('');
+	});
+
+	test('the stored subtitles URL gets the window with v1 keys, zero values omitted', () => {
+		const stored = '/dedalo/publication/server_api/v1/subtitles/?section_id=59&lang=lg-cat';
+		expect(subtitlesWindowUrl(stored, 10, 20)).toBe(`${stored}&tc_in=10&tc_out=20`);
+		expect(subtitlesWindowUrl(stored, 0, 20)).toBe(`${stored}&tc_out=20`);
+		expect(subtitlesWindowUrl(stored, 0, 0)).toBe(stored);
+		expect(subtitlesWindowUrl('/subs/x.vtt', 5, 0)).toBe('/subs/x.vtt?tc_in=5');
+		expect(subtitlesWindowUrl(undefined, 5, 9)).toBe('');
+	});
+});
+
+describe('tag passage (v1 build_fragment)', () => {
+	const text = `${tc(0)} lead ${tc(56)} pre [index-n-52-label in 52-data::data]the tagged words[/index-n-52-label in 52-data::data] after ${tc(90)} rest [index-n-5-x-data::data]five[/index-n-5-x-data::data]`;
+
+	test('the text between the index marks, the window from the TC marks around them', () => {
+		expect(tagPassage(text, 52)).toEqual({ text: 'the tagged words', tcIn: 56, tcOut: 90 });
+	});
+
+	test('tag 5 is not tag 52; past the last TC the out is 0 (play on)', () => {
+		expect(tagPassage(text, 5)).toEqual({ text: 'five', tcIn: 90, tcOut: 0 });
+		expect(tagPassage(text, 2)).toBeNull();
+		expect(tagPassage('[index-n-7-a-data::data] no out', 7)).toBeNull();
 	});
 });
 

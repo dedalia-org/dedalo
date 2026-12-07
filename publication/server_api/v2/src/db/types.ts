@@ -71,15 +71,18 @@ export interface TextFragment {
 }
 
 /**
- * Playable media for a fragment. The URLs are built from MEDIA_BASE_URL and the
- * timecodes (`?vbegin=…&vend=…`), and are the EMPTY STRING when the record has no
- * video/image — never null, so a client can concatenate without a guard.
+ * Playable media for a fragment, from the AUDIOVISUAL record. `video_url` is the stored video
+ * (a bare file name under MEDIA_BASE_URL) with the window (`?vbegin=…&vend=…`), `image_url`
+ * its posterframe (derived from the video's `av/<quality>/` folder), `subtitles_url` the stored subtitles URL
+ * with the window (`tc_in`/`tc_out`). Each is the EMPTY STRING when the record has no such
+ * value — never null, so a client can concatenate without a guard.
  * `tc_in`/`tc_out` are seconds, both `0` when the text carries no `[TC_…_TC]` mark;
  * `tc_out` `0` alone means "play on" (the end could not be placed after the start).
  */
 export interface MediaInfo {
   video_url: string;
   image_url: string;
+  subtitles_url: string;
   tc_in: number;
   tc_out: number;
 }
@@ -92,9 +95,9 @@ export interface Speaker {
 /**
  * A transcription excerpt with its media window (`/records/{id}/av-fragments`).
  *
- * Note that `speakers` is always `[]` on this endpoint — the search service does
- * not join the speaker table. Speakers are only populated for the locator-based
- * AvIndexationFragment below.
+ * Each fragment carries the media of the tape it was cut from (an interview may have several).
+ * `speakers` is always `[]` on this endpoint — speakers are only populated for the
+ * locator-based AvIndexationFragment below.
  */
 export interface AvFragment {
   transcription: string;
@@ -107,7 +110,8 @@ export interface AvFragment {
  * (section + component + tag), reused here as the query for
  * `/av-indexation-fragment`.
  *
- * Only `section_id` identifies the row; the rest narrow WHAT of it is wanted, and
+ * `section_id` (+ `section_tipo`, `rsc167`) identifies the AUDIOVISUAL record; the rest
+ * narrow WHAT of it is wanted (a tc window, else the `tag_id`'s index-in/out passage), and
  * `component_tipo` + `tag_id` together are what the thesaurus-term lookup matches
  * on — omit either and the fragment comes back with an empty `terms` list.
  */
