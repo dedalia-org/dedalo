@@ -17,6 +17,7 @@ Merged since the last release; these ship with the next one.
 
 !!! warning "Action needed when you update"
 
+    - Publication API v2 relation resolution no longer hides a failed read behind a 200.
     - The nightly database backup now removes old dumps instead of filling the disk.
     - A `.env` value followed by a `# comment` on the same line now stops the boot instead of silently reverting to the default.
     - The posterframe image type setting accepts only jpg, jpeg, png or webp; any other value stops the server at start.
@@ -3607,6 +3608,12 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Publication API v2 relation resolution no longer hides a failed read behind a 200.** *(action needed)*
+
+    When `resolve_relations` or `resolve_inverse_relations` could not read a related table, the request still answered `200` with the column left as its raw ids (or the inverse locator silently gone) — and that degraded answer was cached like any other. A read that fails is now a `500` with the problem type `relation-resolution-failed`, naming the column and table (`relation: {path, target}`); the database error goes to the server log only. A target table named in the request that does not exist — a misspelling, or one map reused across tables — is now a `400` instead of a silent no-op: check the maps your website sends. An `auto` link to a table that was not published now resolves to `[]` instead of the raw link. Related records that are simply missing are still left out, as before. See [When resolution fails](./diffusion/publication_api/v2/querying.md#when-resolution-fails).
+
+    Wire contract: `WC-2026-12-07-publication-api-v2-resolve-failures-propagate`.
+
 - **The developer documentation no longer teaches the removed API response shape with `result`, `msg` and `errors`.**
 
     Many code samples and descriptions in the developer manual still showed API answers as `{result, msg, errors}`, refusals as an HTTP 200 answer with `result: false`, and client code reading `api_response.result`. None of that is sent any more: a successful answer carries its payload in `data`, and a refusal comes with an error status and a code in `error.code`. Code copied from those samples read a field that is always empty. Every sample now shows the current answer: the tool references, the client and component pages, the permissions and AI assistant pages, and the media example. Client samples use `response_data()` and `request_failed()`. A documentation check now refuses the old shape.
@@ -3676,7 +3683,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-27-indexation-grid-tool-mode`.
 
-??? note "Wire contract — 122 entries"
+??? note "Wire contract — 123 entries"
 
     - `WC-2026-11-27-implicit-section-ddo-own-mode`
     - `WC-2026-11-27-indexation-grid-tool-mode`
@@ -3798,6 +3805,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-11-30-write-door-membership`
     - `WC-2026-12-01-publication-host-web-access-computed`
     - `WC-2026-12-06-publication-api-v2-resolve-honours-lang`
+    - `WC-2026-12-07-publication-api-v2-resolve-failures-propagate`
     - `WC-2026-12-07-publication-api-v2-resolve-keeps-order`
     - `WC-2026-12-07-publication-api-v2-timecode-estimate`
 

@@ -60,7 +60,7 @@ Each problem `type` maps to a fixed status and title:
 
 | Status | `type` (suffix of `…/problems/`) | `title` | When |
 |--------|----------------------------------|---------|------|
-| `400` | `validation-error` | Validation Error | Invalid query/body parameters: bad operator, unknown sort field, out-of-range `limit`, malformed `resolve_relations` JSON, etc. |
+| `400` | `validation-error` | Validation Error | Invalid query/body parameters: bad operator, unknown sort field, out-of-range `limit`, malformed `resolve_relations` JSON, a resolve target table that does not exist, etc. |
 | `401` | `unauthorized` | Unauthorized | Missing or invalid `X-API-Key` — only when `API_KEYS` is configured. |
 | `404` | `not-found` | Not Found | Unknown database, table, record, or route. |
 | `405` | `method-not-allowed` | Method Not Allowed | Wrong HTTP method for an existing path. Includes an `Allow` header. |
@@ -68,6 +68,7 @@ Each problem `type` maps to a fixed status and title:
 | `429` | `request-budget-exceeded` | Request Budget Exceeded | One request asked for more database statements than its budget allows (page size × resolve keys × related rows × depth). See the DoS bounds in [security.md](security.md). |
 | `413` | `response-too-large` | Response Too Large | One request read more rows or data than one response may carry (20,000 rows / ~32 MB, a `/batch` envelope and an MCP `POST` sharing one allowance). Refused before the body is built; ask with `fields`, a smaller `limit` or fewer resolve keys. See [security.md](security.md). |
 | `500` | `internal-error` | Internal Server Error | Unexpected server-side failure. |
+| `500` | `relation-resolution-failed` | Relation Resolution Failed | A `resolve_relations` / `resolve_inverse_relations` read failed on an existing table. Carries a `relation` member `{path, target}`; `detail` is `Could not resolve "<path>" → "<target>"`, the database error is logged, never returned. The request fails rather than answering with the cell unresolved. See [querying.md](querying.md#when-resolution-fails). |
 | `504` | `timeout` | Gateway Timeout | Request exceeded `REQUEST_TIMEOUT_MS`, or a database statement exceeded its time limit (`DB_STATEMENT_TIMEOUT_MS`). |
 
 !!! note "401 only when keys are configured"

@@ -14,7 +14,7 @@
  */
 
 import { ZodError } from 'zod';
-import { ApiError, ValidationError, ServiceError } from '../errors';
+import { ApiError, ValidationError, ServiceError, causeText } from '../errors';
 import { problem } from '../utils/response';
 import { isDevelopment } from '../config';
 
@@ -53,6 +53,9 @@ export function handleError(error: unknown, req: Request): Response {
   if (error instanceof ApiError) {
     if (error.status >= 500) {
       console.error(`${error.name}:`, error.detail);
+      // A wrapped failure (RelationResolutionError) keeps the driver error off the wire;
+      // the operator still needs it — it is the actual fault (TODO-109).
+      if (error.cause !== undefined) console.error('  caused by:', causeText(error.cause));
     }
     return problem(error, instance);
   }

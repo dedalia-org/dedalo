@@ -79,8 +79,17 @@ describe('resolve_relations keeps the stored order (TODO-107)', () => {
 	});
 
 	test('without lang every variant of an id sits at that id position', async () => {
-		const [row] = await resolveRelations(DB, [{ section_id: 6, eventos: '[39,16]' }], '{"eventos":"eventos"}');
-		expect((row.eventos as Row[]).map((r) => r.title)).toEqual(['39-lg-eng', '39-lg-spa', '16-lg-eng', '16-lg-spa']);
+		const [row] = await resolveRelations(
+			DB,
+			[{ section_id: 6, eventos: '[39,16]' }],
+			'{"eventos":"eventos"}',
+		);
+		expect((row.eventos as Row[]).map((r) => r.title)).toEqual([
+			'39-lg-eng',
+			'39-lg-spa',
+			'16-lg-eng',
+			'16-lg-spa',
+		]);
 	});
 
 	test('nested level keeps its own order too', async () => {
@@ -113,7 +122,7 @@ describe('resolve_relations keeps the stored order (TODO-107)', () => {
 		expect('eventos' in rows[3]).toBe(false);
 	});
 
-	test('auto links: one read per table, each row its own row, a failing table leaves only its link raw', async () => {
+	test('auto links: one read per table, each row its own row, an unpublished table resolves to [] (TODO-109)', async () => {
 		const link = (table: string, id: number) => JSON.stringify({ table, section_id: id });
 		const rows = await resolveRelations(
 			DB,
@@ -126,11 +135,35 @@ describe('resolve_relations keeps the stored order (TODO-107)', () => {
 			'{"link":"auto"}',
 			'lg-spa',
 		);
-		expect(reads.filter((t) => t !== 'nope').sort()).toEqual(['docs', 'eventos']);
+		expect(reads.sort()).toEqual(['docs', 'eventos']); // `nope` was never read
 		expect((rows[0].link as Row[]).map((r) => r.title)).toEqual(['49-lg-spa']);
 		expect(rows[1].link).toEqual([{ section_id: 1, lang: 'lg-spa' }]);
 		expect(idsOf(rows[2].link)).toEqual([16]);
-		expect(rows[3].link).toBe(link('nope', 1));
+		expect(rows[3].link).toEqual([]);
+	});
+
+	test('auto links: a read failing on an existing table fails the request (TODO-109)', async () => {
+		__setTestDbExecute(async (db, sql, params) => {
+			if (/FROM `docs`/.test(sql)) throw new Error('driver could not decode a value');
+			return seam(db, sql, params);
+		});
+		try {
+			await expect(
+				resolveRelations(
+					DB,
+					[
+						{ section_id: 1, link: JSON.stringify({ table: 'eventos', section_id: 49 }) },
+						{ section_id: 2, link: JSON.stringify({ table: 'docs', section_id: 1 }) },
+					],
+					'{"link":"auto"}',
+				),
+			).rejects.toMatchObject({
+				status: 500,
+				extensions: { relation: { path: 'link', target: 'auto:docs' } },
+			});
+		} finally {
+			__setTestDbExecute(seam);
+		}
 	});
 
 	test('a batch wider than MAX_RESOLVE_ROWS is read in bounded chunks, order intact', async () => {

@@ -175,7 +175,7 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/av-indexation-f
 
 ### Relation resolution
 
-`resolve_relations` replaces JSON arrays of section_ids with the full target rows; `resolve_inverse_relations` resolves the `dd_relations` column. A request `lang` also narrows every resolved row (nested levels included) to that language variant; without `lang` all variants come back. Resolved rows keep the stored order of the relation (a repeated id once, at its first position):
+`resolve_relations` replaces JSON arrays of section_ids with the full target rows; `resolve_inverse_relations` resolves the `dd_relations` column. A request `lang` also narrows every resolved row (nested levels included) to that language variant; without `lang` all variants come back. Resolved rows keep the stored order of the relation (a repeated id once, at its first position). Failures are loud or dropped, never a raw cell under a 200: an unknown target table you named is a `400`, an unpublished table the data names (or a missing row) is dropped, and a read that fails is a `500` `relation-resolution-failed` ([querying.md](../../../docs/diffusion/publication_api/v2/querying.md#when-resolution-fails)):
 
 ```bash
 curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/interview/records?resolve_relations=%7B%22image%22%3A%22image%22%7D"

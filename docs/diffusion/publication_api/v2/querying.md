@@ -212,7 +212,7 @@ Three forms are supported:
 **Order.** Resolved rows follow the order of the stored relation, at every nesting level — the relation's order is editorial data (a timeline, a document sequence), never the database's. A repeated id resolves once, at its first position; an id with no published row is omitted without moving the rest. Without `lang`, the variants of an id sit together at that id's position.
 
 !!! note "Resolution bounds"
-    Nested resolution is capped at depth `3` (`MAX_RESOLVE_DEPTH`) and each column resolves at most `50` referenced ids (`MAX_RESOLVE_ROWS`); each resolve statement returns at most `32` rows per id (one per language variant, `MAX_RESOLVE_ROWS_PER_ID`), and every resolved row the response carries counts against the request's row and data budget — a row several cells name counts once per cell. A column is read once for the whole page (in statements of at most `50` ids), not once per row. A column that cannot be resolved is left untouched (its original value is returned) rather than failing the request. A malformed `resolve_relations` JSON value, or a value that is not a JSON object of string values, returns a `400`.
+    Nested resolution is capped at depth `3` (`MAX_RESOLVE_DEPTH`) and each column resolves at most `50` referenced ids (`MAX_RESOLVE_ROWS`); each resolve statement returns at most `32` rows per id (one per language variant, `MAX_RESOLVE_ROWS_PER_ID`), and every resolved row the response carries counts against the request's row and data budget — a row several cells name counts once per cell. A column is read once for the whole page (in statements of at most `50` ids), not once per row. A malformed `resolve_relations` JSON value, or a value that is not a JSON object of string values, returns a `400`.
 
 ## Inverse relation resolution
 
@@ -229,9 +229,23 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/intervie
 curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/interview/records?resolve_inverse_relations=%7B%22rsc170%22%3A%22interview%22%7D"
 ```
 
-After resolution the `dd_relations` column holds the resolved rows. Locators whose `section_tipo` is not in the mapping, or whose target row cannot be fetched, are skipped silently.
+After resolution the `dd_relations` column holds the resolved rows. A locator whose `section_tipo` is not in the mapping, whose `true`-mapping table was not published, or whose row does not exist is dropped.
 
-Three failures are never skipped, in forward or inverse resolution: a request that runs out of its query budget answers `429`, one that runs out of its row or data budget answers `413`, and a database statement stopped at its time limit answers `504` (on MCP the tool call fails). The response never comes back as a success with those relations left unresolved. See [security.md](security.md).
+## When resolution fails
+
+Resolution is **loud or dropped**: a successful response never carries a cell left unresolved because its read failed.
+
+| Situation | Outcome |
+|---|---|
+| A table **you** named does not exist — a `resolve_relations` target, the implied prefix of a dotted key (`eventos.documentos` implies `eventos → eventos`), a nested target, a value of an explicit `resolve_inverse_relations` map | `400` `validation-error`, before any resolution read — resolution runs after the primary read, so a request that answers first (a `404` record, a `limit=0` search) never checks the map |
+| A table the **data** names was not published — an `auto` link's table, a `publication_schema` entry under `true` | that link resolves to `[]`; that locator is dropped |
+| A related row does not exist | dropped in place, the rest keep their order; all missing → `[]` |
+| A read fails on an existing table (a database or driver error) | `500` `relation-resolution-failed`, with a `relation` member `{path, target}` — `path` is the column (`eventos.documentos` when nested, `dd_relations` for inverse), `target` the table (`auto:<table>` for a link) |
+| The request runs out of its query budget / its row or data budget / a statement hits its time limit | `429` / `413` / `504`, unchanged (on MCP the tool call fails) — see [security.md](security.md) |
+
+A cell that is **not a relation** is not a failure and is returned as stored: a row without the column, a cell that is not a JSON array or holds no ids, a malformed locator or link, an `auto` link whose table name is not a valid identifier, an inverse `section_tipo` absent from the map.
+
+The `500` is not cached (only a `200` carries an `ETag`), and its `detail` names only the column and table — the database error is logged for the operator, never returned. In a [batch](batch.md), only the failing sub-query answers `500`.
 
 ## Putting it together
 

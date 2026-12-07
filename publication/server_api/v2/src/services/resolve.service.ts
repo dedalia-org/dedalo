@@ -19,12 +19,30 @@
  *     that map is a property of the publication, not of the request, so `true` loads it
  *     from the `publication_schema` table and the caller supplies nothing.
  *
- * CONTRACT — resolution is DECORATION, never a failure mode. A cell that cannot be
- * resolved (unparseable, wrong shape, target table absent, query fails) is left exactly as
- * it was, and the request still succeeds with the rest of its data. Every `catch` in this
- * file is that promise, not a swallowed bug — EXCEPT a request stop (isRequestStop: the
- * query budget's 429, a statement time limit's 504), which every catch rethrows. Consequently a client must always be prepared
- * to see the raw id array it asked to have expanded.
+ * CONTRACT — LOUD OR DROPPED, never silent-raw (TODO-109):
+ *
+ *   1. The CALLER names a target table that does not exist (a forward target, the implicit
+ *      dotted prefix `eventos → eventos`, a nested target, an explicit inverse map value)
+ *      → 400 validation-error, before any RESOLUTION read. Resolution runs after the
+ *      primary read, so a request that answers first (a 404 record, a `limit=0` search)
+ *      never checks the map.
+ *   2. DATA names a table that does not exist (an `auto` link's table, a
+ *      `publication_schema` value under `true`) → that target was not published: the link
+ *      or locator is DROPPED, like a missing id.
+ *   3. A missing related row is dropped in place, order kept (TODO-107); all missing → `[]`.
+ *   4. Any statement failure on an EXISTING table fails the whole request: 500
+ *      `relation-resolution-failed` (RelationResolutionError), `relation:{path,target}` —
+ *      forward, nested (`a.b`), auto (`auto:<table>`), inverse (`dd_relations`). The driver
+ *      error is the `cause`, logged, never on the wire.
+ *   5. A request stop (isRequestStop: 413/429/504) passes through unchanged.
+ *   6. SHAPE is not failure: a holder without the column, a cell that is not a JSON array or
+ *      holds no ids of the match type, a malformed locator/link, an `auto` link whose stored
+ *      table name is not an identifier, an inverse tipo absent from the map — left as is
+ *      (or skipped), no error.
+ *   7. Invariant: a 200 never carries a cell left raw because its READ failed.
+ *
+ * Every `catch` in this file is a PARSE site (shape) or rethrows; the list is ratcheted by
+ * tests/resolve-failures.test.ts.
  *
  * BOUNDS — resolution is client-directed fan-out, so it is capped in every dimension it
  * has: MAX_RESOLVE_DEPTH (3) on nesting, MAX_RESOLVE_ROWS (50) on ids per cell, and
@@ -43,7 +61,7 @@
 import { dbExecute } from '../db/pool';
 import { validateTableName, validateColumnName } from '../db/query-builder';
 import { parseJsonStrings } from '../utils/parse-json';
-import { ValidationError, isNoSuchTableError, isRequestStop } from '../errors';
+import { RelationResolutionError, ValidationError, isNoSuchTableError, isRequestStop } from '../errors';
 import { COLUMNS, PUBLICATION_SCHEMA_TABLE, PUBLICATION_SCHEMA_ID, MAX_RESOLVE_DEPTH, MAX_RESOLVE_ROWS, MAX_RESOLVE_ROWS_PER_ID, MAX_RESOLVE_KEYS } from '../constants';
 import { columnIsRecordKey, quotedColumns, tableExists, withTableProjection } from './schema.service';
 import { TTLCache } from '../db/schema-cache';
@@ -56,6 +74,25 @@ export type RelationMap = Record<string, string>;
 export type InverseRelationMap = Record<string, string>;
 
 const schemaCache = new TTLCache<InverseRelationMap>(30);
+
+/**
+ * Contract rule 4/5: a failed read becomes RelationResolutionError naming the caller's
+ * path and target — except a request stop (its own status) and an already-wrapped failure
+ * (the innermost path wins). Everything else is wrapped, a NotFoundError included: a table
+ * vanishing mid-request must not answer 404 as if the URL's resource were missing.
+ */
+function asResolutionFailure(error: unknown, path: string, target: string): unknown {
+  if (isRequestStop(error) || error instanceof RelationResolutionError) return error;
+  return new RelationResolutionError(path, target, error);
+}
+
+/** Contract rule 1: a table the CALLER named must exist — a 400 before any resolution read. */
+async function assertCallerTable(db: string, table: string, parameter: string): Promise<void> {
+  validateTableName(table);
+  if (!(await tableExists(db, table))) {
+    throw new ValidationError(`${parameter} target table "${table}" does not exist`);
+  }
+}
 
 /**
  * The publication's own `section_tipo` → table map, written by diffusion into
@@ -199,7 +236,6 @@ export async function resolveRelations(
   lang?: string,
 ): Promise<Record<string, unknown>[]> {
   const relationMap = parseRelationMap(relationMapRaw);
-  await assertResolveTargets(db, relationMap);
 
   // Split the flat request map into "what to expand on THIS row" and "what to expand on
   // the rows that come back", keyed by full path so resolveCells can re-derive its own
@@ -220,6 +256,8 @@ export async function resolveRelations(
       topLevelKeys[key] = target;
     }
   }
+  // Every target, the implicit prefix defaults included, is proven before the first read.
+  await assertResolveTargets(db, { ...topLevelKeys, ...deepKeys });
 
   const result = [...rows];
 
@@ -234,12 +272,7 @@ export async function resolveRelations(
     try {
       await resolveCells(db, result.filter(row => column in row), column, target, deepKeys, 0, lang, costs);
     } catch (error) {
-      // The per-request query budget and a statement time limit are NOT an unresolvable
-      // column: they are the request being stopped. Swallowing them here returned 200 with
-      // silently truncated columns — the documented 429 (PUB-05) / 504 (a statement
-      // MariaDB killed, RCD-26) was unreachable on the path that spends the most.
-      if (isRequestStop(error)) throw error;
-      // skip unresolvable columns, leave original values
+      throw asResolutionFailure(error, column, target);
     }
   }
 
@@ -257,18 +290,17 @@ export async function resolveRelations(
  * it is the caller's own question, and answering a different one silently would be wrong.
  *
  * `section_id` (the default target) is always a key. Every target of the map is checked,
- * the nested (`a.b`) keys' too, before the first statement is built.
+ * the nested (`a.b`) keys' and the implicit prefix defaults too, before the first statement
+ * is built — and its TABLE must exist (contract rule 1: a misspelled target is a 400, not a
+ * silent no-op).
  */
 async function assertResolveTargets(db: string, map: RelationMap): Promise<void> {
-  for (const target of Object.values(map)) {
-    if (!target.includes('.')) continue;
+  for (const target of new Set(Object.values(map))) {
+    if (target === 'auto') continue;
     const [table, column] = target.split('.', 2);
-    validateTableName(table);
+    await assertCallerTable(db, table, 'resolve_relations');
+    if (column === undefined || column === COLUMNS.SECTION_ID) continue;
     validateColumnName(column);
-    if (column === COLUMNS.SECTION_ID) continue;
-    // A missing target table is skipped, as resolveCells skips it (a heterogeneous set
-    // of tables): nothing is read from it, so there is no key to prove.
-    if (!(await tableExists(db, table))) continue;
     if (!(await columnIsRecordKey(db, table, column))) {
       throw new ValidationError(
         `resolve_relations target "${target}": "${column}" is not a unique key of "${table}"; a relation can only be matched on section_id or a column with a unique index`,
@@ -339,9 +371,8 @@ function isTextId(value: unknown): boolean {
  * request lang every variant of an id is emitted at that id's position.
  *
  * A cell that turns out not to be a relation at all (unparseable, no ids) is left exactly
- * as it was — the "resolution is decoration" contract. Only a genuinely broken query
- * throws, and the caller catches that for the whole column (the same table and projection
- * would fail every cell alike).
+ * as it was (contract rule 6, shape). A failed read propagates; the caller wraps it with
+ * its own path (rule 4) — the same table and projection would fail every cell alike.
  */
 async function resolveCells(
   db: string,
@@ -352,6 +383,7 @@ async function resolveCells(
   depth: number,
   lang: string | undefined,
   costs: RowCosts,
+  path: string = field, // full caller path (`a.b` when nested) — what a failure names
 ): Promise<void> {
   // auto case: each cell names its own target table.
   //
@@ -366,22 +398,22 @@ async function resolveCells(
     for (const holder of holders) {
       const link = autoLinkOf(holder[field]);
       if (!link) continue;
-      try {
-        validateTableName(link.table);
-      } catch {
-        continue; // a stored name that is not an identifier: this link stays as it was
-      }
       const group = byTable.get(link.table) ?? [];
       group.push({ holder, id: link.id });
       byTable.set(link.table, group);
     }
     for (const [table, links] of byTable) {
+      // Rule 2: a table the DATA names but that was not published — its links resolve to
+      // nothing, like a missing id.
+      if (!(await tableExists(db, table))) {
+        placeRows(links.map(({ holder }) => ({ holder, rows: [] })), field, costs);
+        continue;
+      }
       try {
         const index = await fetchIndexedRows(db, table, COLUMNS.SECTION_ID, links.map(link => link.id), lang, costs);
         placeRows(links.map(({ holder, id }) => ({ holder, rows: index.rowsFor(id) })), field, costs);
       } catch (error) {
-        if (isRequestStop(error)) throw error;
-        // skip an unresolvable table, leave its links as they were
+        throw asResolutionFailure(error, path, `auto:${table}`);
       }
     }
     return;
@@ -455,10 +487,9 @@ async function resolveCells(
     const fetched = index.rows;
     for (const [childField, childTarget] of Object.entries(childDeepKeys)) {
       try {
-        await resolveCells(db, fetched.filter(row => childField in row), childField, childTarget, {}, depth + 1, lang, costs);
+        await resolveCells(db, fetched.filter(row => childField in row), childField, childTarget, {}, depth + 1, lang, costs, `${path}.${childField}`);
       } catch (error) {
-        if (isRequestStop(error)) throw error;
-        // skip unresolvable child columns
+        throw asResolutionFailure(error, `${path}.${childField}`, childTarget);
       }
     }
   }
@@ -522,7 +553,15 @@ function autoLinkOf(cellValue: unknown): { table: string; id: number } | null {
   const obj = parsed as Record<string, unknown>;
   // A link's section_id is an integer key; anything else is not a link (never NaN bound).
   if (!obj.table || !isIntegerId(obj.section_id)) return null;
-  return { table: String(obj.table), id: Number(obj.section_id) };
+  // The table name comes from stored data — "published" is not "trusted": a name that is
+  // not an identifier makes this not a link (shape, rule 6), never an interpolated name.
+  const table = String(obj.table);
+  try {
+    validateTableName(table);
+  } catch {
+    return null;
+  }
+  return { table, id: Number(obj.section_id) };
 }
 
 /**
@@ -652,9 +691,11 @@ async function fetchRows(
  * function takes a map (explicit, or `true` to load the publication's own).
  *
  * The column is REPLACED by the resolved rows, so `dd_relations` changes type under the
- * client: an array of locators becomes an array of records. Locators whose tipo is absent
- * from the map, or whose row will not load, are dropped silently — an inverse relation to
- * a section the publisher chose not to publish is normal, not an error.
+ * client: an array of locators becomes an array of records. A locator whose tipo is absent
+ * from the map, whose `true`-map table was not published, or whose row is missing is
+ * dropped — an inverse relation to a section the publisher chose not to publish is normal,
+ * not an error. An explicit map naming a table that does not exist is the caller's 400; a
+ * failed read is the request's 500 (contract rules 1-4).
  */
 export async function resolveInverseRelations(
   db: string,
@@ -668,7 +709,14 @@ export async function resolveInverseRelations(
     inverseMap = await getPublicationSchema(db);
   } else {
     inverseMap = parseInverseRelationMap(inverseMapRaw);
+    // Rule 1: every table the CALLER named exists, before any resolution read.
+    for (const table of new Set(Object.values(inverseMap))) {
+      await assertCallerTable(db, table, 'resolve_inverse_relations');
+    }
   }
+  // Rule 2 for the `true` map: whether each stored table was published, asked once per
+  // request per table (the lookup itself is the cached schema probe).
+  const published = new Map<string, boolean>();
 
   const result = [...rows];
 
@@ -731,13 +779,19 @@ export async function resolveInverseRelations(
 
       try {
         // The table name comes from the map, which for `true` came out of the DATABASE —
-        // validated for the same reason the `auto` path validates: stored ≠ trusted.
+        // validated for the same reason the `auto` path validates: stored ≠ trusted. A
+        // publication_schema naming a non-identifier is a corrupt publication: rule 4.
         validateTableName(targetTable);
+        let exists = published.get(targetTable);
+        if (exists === undefined) {
+          exists = await tableExists(db, targetTable);
+          published.set(targetTable, exists);
+        }
+        if (!exists) continue; // rule 2: that section was not published
         const fetched = await fetchRows(db, targetTable, [sectionId], lang);
         resolved.push(...fetched);
       } catch (error) {
-        if (isRequestStop(error)) throw error;
-        // skip unresolvable locators
+        throw asResolutionFailure(error, COLUMNS.DD_RELATIONS, targetTable);
       }
     }
 

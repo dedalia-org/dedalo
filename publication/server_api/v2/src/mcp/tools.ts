@@ -38,7 +38,7 @@ import { listTables, getTable } from '../services/schema.service';
 import { getAvIndexationFragment } from '../services/av-indexation.service';
 import { parseSort } from '../utils/query-params';
 import type { FilterCondition } from '../utils/query-params';
-import { ApiError, ValidationError } from '../errors';
+import { ApiError, ValidationError, causeText } from '../errors';
 import { DEFAULT_TABLE, DEFAULT_COLUMN, DEFAULT_LIMIT, DEFAULT_MAX_CHARACTERS, DEFAULT_MAX_OCCURRENCES, VALID_OPERATORS_HINT } from '../constants';
 import { mcpBounded } from '../validators';
 
@@ -82,7 +82,14 @@ function errorContent(error: unknown): { content: Array<{ type: 'text'; text: st
 }
 
 function disclosableMessage(error: unknown): string {
-  if (error instanceof ApiError) return error.message;
+  if (error instanceof ApiError) {
+    // Same operator log as the HTTP door (middleware/error-handler.ts): a 5xx and its cause.
+    if (error.status >= 500) {
+      console.error(`[mcp] ${error.name}:`, error.detail);
+      if (error.cause !== undefined) console.error('  caused by:', causeText(error.cause));
+    }
+    return error.message;
+  }
   if (error instanceof ZodError) return zodIssuesText(error);
   return unexpectedText(error);
 }

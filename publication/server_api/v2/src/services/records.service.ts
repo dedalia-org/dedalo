@@ -11,7 +11,8 @@
  * one row and no language metadata.
  *
  * Both functions assert the table exists before building any SQL (schema.service), and
- * both apply relation resolution as a final decoration step over the rows they fetched.
+ * both apply relation resolution as a final post-pass over the rows they fetched (a failed
+ * resolution read fails the request — resolve.service.ts contract, TODO-109).
  */
 
 import { executeQuery } from '../db/query-builder';

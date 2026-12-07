@@ -26,3 +26,10 @@
   missing ids, multi-language without `lang`, nested order, one read per column, chunked batch);
   `tests/resolve-ids.test.ts` (one batched bind; collation-folded and binary text keys) and
   `tests/response-bounds.test.ts` (copies charged: shared ids still `413`, never over-charged). No parity gate covers v2; no fixture re-harvest.
+
+## Addendum 2026-12-07 — a failing read no longer leaves the column raw (TODO-109)
+
+The **Unchanged** clause "a failing read leaves the column raw" is superseded by
+`WC-2026-12-07-publication-api-v2-resolve-failures-propagate`: a read that fails on an existing
+table fails the request (`500` `relation-resolution-failed`); a target table the caller named
+that does not exist is a `400`; an `auto` link to an unpublished table resolves to `[]`.

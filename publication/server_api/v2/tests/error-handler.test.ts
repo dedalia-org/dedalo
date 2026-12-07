@@ -1,7 +1,7 @@
-import { describe, test, expect } from 'bun:test';
+import { describe, test, expect, spyOn } from 'bun:test';
 import { z } from 'zod';
 import { handleError } from '../src/middleware/error-handler';
-import { ValidationError, NotFoundError, MethodNotAllowedError, PROBLEM_TYPE_BASE } from '../src/errors';
+import { ValidationError, NotFoundError, MethodNotAllowedError, RelationResolutionError, PROBLEM_TYPE_BASE } from '../src/errors';
 
 const req = (path = '/dedalo_web/tables/interview/records?limit=5') =>
   new Request(`http://localhost:3100${path}`);
@@ -70,5 +70,20 @@ describe('handleError', () => {
   test('non-Error value maps to 500', async () => {
     const res = handleError('boom', req());
     expect(res.status).toBe(500);
+  });
+
+  test('a 5xx ApiError with a cause logs the cause stack; the wire carries only the detail', async () => {
+    const logged: unknown[][] = [];
+    const spy = spyOn(console, 'error').mockImplementation((...args: unknown[]) => { logged.push(args); });
+    try {
+      const res = handleError(new RelationResolutionError('documentos', 'image', new Error('driver secret')), req());
+      expect(res.status).toBe(500);
+      const body = await problemBody(res);
+      expect(body.detail).toBe('Could not resolve "documentos" → "image"');
+      expect(JSON.stringify(body)).not.toContain('driver secret');
+      expect(logged.some(args => String(args[1]).includes('driver secret'))).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

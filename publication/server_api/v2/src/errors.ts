@@ -164,6 +164,32 @@ export class ServiceError extends ApiError {
   }
 }
 
+/**
+ * A relation the request asked to resolve could not be read (TODO-109): a statement on an
+ * EXISTING target table failed — a driver/SQL error, a value the driver cannot decode
+ * (TODO-106). Answering 200 with the cell left raw would be a silent wrong answer (and a
+ * cacheable one), so the whole request fails. `detail` names only what the CALLER sent
+ * (the path and its target); the driver error rides `cause`, logged, never on the wire.
+ */
+export class RelationResolutionError extends ApiError {
+  constructor(public path: string, public target: string, cause: unknown) {
+    super(
+      500,
+      `${PROBLEM_TYPE_BASE}relation-resolution-failed`,
+      'Relation Resolution Failed',
+      `Could not resolve "${path}" → "${target}"`,
+      { relation: { path, target } },
+    );
+    this.name = 'RelationResolutionError';
+    this.cause = cause;
+  }
+}
+
+/** For the operator log only: a cause's stack when it has one, else the value itself. */
+export function causeText(cause: unknown): unknown {
+  return cause instanceof Error ? (cause.stack ?? cause.message) : cause;
+}
+
 // The whole request outran REQUEST_TIMEOUT_MS (middleware/timeout.ts). 504 rather than 503:
 // the race abandons the in-flight work rather than cancelling it, so from the client's point
 // of view the upstream — the database — is what failed to answer in time.
@@ -178,8 +204,9 @@ export class TimeoutError extends ApiError {
  * An error that STOPS the request — the per-request query budget (429), its row/byte
  * budget (413, RCX-115/118) or a time limit
  * (504: a statement MariaDB killed at max_statement_time, or one refused past the request
- * deadline; db/pool.ts). Best-effort code ("resolution is decoration", the AV terms
- * lookup) may skip a cell it cannot resolve, but never one of these: swallowing them
+ * deadline; db/pool.ts). Best-effort code (the AV terms lookup) may skip what it cannot
+ * read, but never one of these; relation resolution passes them through unwrapped
+ * (resolve.service.ts asResolutionFailure). Swallowing them
  * answers 200 with silently missing data where the documented status is 429/504
  * (PUB-05 for the budget; RCD-26 review for the timeout).
  */

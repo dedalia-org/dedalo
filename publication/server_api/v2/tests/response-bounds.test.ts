@@ -359,16 +359,12 @@ describe('a resolve target must be a record key, and its statement is bounded (R
 		);
 	});
 
-	test('a target table that does not exist is skipped, never cached, never a 400', async () => {
+	test("a target table that does not exist is the caller's 400 (TODO-109), never a key lookup", async () => {
 		const rows = [{ section_id: 1, rel: JSON.stringify([1, 2]) }];
 		for (let i = 0; i < 3; i++) {
-			const [row] = await resolveRelations(
-				DB,
-				structuredClone(rows),
-				JSON.stringify({ rel: `nosuch${i}.term_key` }),
-			);
-			// Resolution is decoration: the cell comes back as it was.
-			expect(row.rel).toBe(rows[0].rel);
+			await expect(
+				resolveRelations(DB, structuredClone(rows), JSON.stringify({ rel: `nosuch${i}.term_key` })),
+			).rejects.toThrow(`resolve_relations target table "nosuch${i}" does not exist`);
 		}
 		// No key lookup was ever made for a table that does not exist, so a caller naming
 		// random tables cannot grow the key cache.

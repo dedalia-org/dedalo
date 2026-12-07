@@ -8,6 +8,7 @@ import {
   RateLimitError,
   ServiceError,
   TimeoutError,
+  RelationResolutionError,
   PROBLEM_TYPE_BASE,
 } from '../src/errors';
 
@@ -74,6 +75,19 @@ describe('Error classes', () => {
     expect(err.status).toBe(500);
     expect(err.type).toBe(`${PROBLEM_TYPE_BASE}internal-error`);
     expect(err.name).toBe('ServiceError');
+  });
+
+  test('RelationResolutionError is 500, names path and target, keeps the driver error as cause', () => {
+    const cause = new Error('driver text');
+    const err = new RelationResolutionError('eventos.documentos', 'image', cause);
+    expect(err.status).toBe(500);
+    expect(err.type).toBe(`${PROBLEM_TYPE_BASE}relation-resolution-failed`);
+    expect(err.title).toBe('Relation Resolution Failed');
+    expect(err.detail).toBe('Could not resolve "eventos.documentos" → "image"');
+    expect(err.extensions).toEqual({ relation: { path: 'eventos.documentos', target: 'image' } });
+    expect(err.cause).toBe(cause);
+    expect(err.name).toBe('RelationResolutionError');
+    expect(err instanceof ApiError).toBe(true);
   });
 
   test('TimeoutError is 504 with default detail', () => {
