@@ -700,6 +700,8 @@ components:
         relations (`{"eventos.documentos":"image"}`); `"auto"` resolves link
         columns dynamically. With `lang`, every resolved row (nested levels
         included) is that language variant only; without it, all variants.
+        Resolved rows keep the stored order of the relation (a repeated id
+        once, at its first position; a missing id omitted).
       schema: { type: string }
     ResolveInverseRelations:
       name: resolve_inverse_relations

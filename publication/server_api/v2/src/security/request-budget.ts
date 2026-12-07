@@ -100,11 +100,20 @@ export function chargeQuery(cost: number = 1): void {
  * A no-op outside a scope, like chargeQuery.
  */
 export function chargeResult(rows: readonly Record<string, unknown>[]): void {
+  chargeResultCost(rows.length, estimateResultBytes(rows));
+}
+
+/**
+ * Charge rows/bytes the response will carry that no statement returned: a resolved row
+ * placed under several cells is read once but serialised once per cell (resolve.service
+ * placeRows, TODO-107). Same totals, same 413 as chargeResult. A no-op outside a scope.
+ */
+export function chargeResultCost(rows: number, bytes: number): void {
   const budget = budgetStore.getStore();
   if (!budget) return;
 
-  budget.rows += rows.length;
-  budget.bytes += estimateResultBytes(rows);
+  budget.rows += rows;
+  budget.bytes += bytes;
   if (resultBudgetSpent(budget)) throw resultTooLarge(budget);
 }
 

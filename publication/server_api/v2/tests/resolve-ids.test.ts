@@ -84,7 +84,7 @@ describe('relation ids are typed by their match column', () => {
 		const out = await resolveRelations(DB, rows, '{"place":"terms.term_id"}');
 		expect(titles(out[0]?.place, 'term')).toEqual(['Valencia', 'Alicante']);
 		expect(titles(out[1]?.place, 'term')).toEqual(['Alicante']);
-		expect(bound).toEqual([['es1_23', 'es1_24'], ['es1_24']]);
+		expect(bound).toEqual([['es1_23', 'es1_24']]); // one read for the column across rows (TODO-107)
 	});
 
 	test('a section_id relation binds integers only — never NaN, never a non-numeric string', async () => {
@@ -124,6 +124,52 @@ describe('relation ids are typed by their match column', () => {
 			resolveRelations(DB, [{ section_id: 1, place: '["es1_23"]' }], '{"place":"terms.term"}'),
 		).rejects.toBeInstanceOf(ValidationError);
 		expect(bound).toEqual([]);
+	});
+
+	test('text keys meet rows by the collation: case/accent/trailing-space variants resolve (TODO-107)', async () => {
+		const fold = (v: unknown) => String(v).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trimEnd();
+		const rows = [{ section_id: 3, lang: 'lg-eng', term_id: 'Café_1', term: 'Café' }];
+		__setTestDbExecute(async (_db, sql, params) => {
+			if (!/FROM `terms` WHERE/.test(sql)) return seam(_db, sql, params);
+			bound.push(params);
+			return rows.filter((row) => params.some((p) => fold(p) === fold(row.term_id))) as DbRow[];
+		});
+		try {
+			const out = await resolveRelations(
+				DB,
+				[
+					{ section_id: 1, place: '["cafe_1","CAFÉ_1 "]' },
+					{ section_id: 2, place: '["Café_1"]' },
+				],
+				'{"place":"terms.term_id"}',
+			);
+			expect(titles(out[0]?.place, 'term')).toEqual(['Café']); // one row, once per cell
+			expect(titles(out[1]?.place, 'term')).toEqual(['Café']);
+			expect(bound).toEqual([['cafe_1', 'CAFÉ_1 ', 'Café_1']]);
+		} finally {
+			__setTestDbExecute(seam);
+		}
+	});
+
+	test('a binary-collation key keeps ids that differ only by case apart (TODO-107)', async () => {
+		TERMS.push(
+			{ section_id: 8, lang: 'lg-eng', term_id: 'abc', term: 'lower' },
+			{ section_id: 9, lang: 'lg-eng', term_id: 'ABC', term: 'upper' },
+		);
+		try {
+			const out = await resolveRelations(
+				DB,
+				[
+					{ section_id: 1, place: '["abc"]' },
+					{ section_id: 2, place: '["ABC"]' },
+				],
+				'{"place":"terms.term_id"}',
+			);
+			expect(titles(out[0]?.place, 'term')).toEqual(['lower']);
+			expect(titles(out[1]?.place, 'term')).toEqual(['upper']);
+		} finally {
+			TERMS.splice(2);
+		}
 	});
 
 	test('relationIdsOf: the typing rule itself', () => {

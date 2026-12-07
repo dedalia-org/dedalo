@@ -405,10 +405,35 @@ describe('a resolve target must be a record key, and its statement is bounded (R
 		}
 	});
 
+	// TODO-107: a column is read ONCE across the page, so a row many cells name is fetched once
+	// but serialised once per cell. The copies are charged too (resolve.service placeRows).
+	const repeated = (n: number) =>
+		Array.from({ length: n }, (_, i) => ({ section_id: i, rel: JSON.stringify([1, 2, 3, 4, 5]) }));
+	const resolveUnder = (rows: Record<string, unknown>[], map: Record<string, string>) =>
+		withRequestBudget(
+			async () =>
+				resolveRelations(DB, rows, JSON.stringify(map)).then(
+					() => null,
+					(error) => error,
+				),
+			500,
+			{ rows: 50, bytes: Number.MAX_SAFE_INTEGER },
+		);
+
+	test('rows shared by many cells are charged per copy: 20 cells x the same 5 ids is a 413', async () => {
+		expect(await resolveUnder(repeated(20), { rel: 'big' })).toBeInstanceOf(ResponseTooLargeError);
+	});
+
+	test('copies are charged exactly, never over: 9 cells x the same 5 ids (45 rows) still answers', async () => {
+		expect(await resolveUnder(repeated(9), { rel: 'big' })).toBeNull();
+	});
+
 	test('the rows a resolution returns are charged: a fan-out past the row budget is a 413', async () => {
 		const rows = Array.from({ length: 20 }, (_, i) => ({
 			section_id: i,
-			rel: JSON.stringify([1, 2, 3, 4, 5]),
+			// Distinct ids per row: a column is read once across the page (TODO-107), so repeated
+			// ids would be one 5-row read, not a fan-out.
+			rel: JSON.stringify([1, 2, 3, 4, 5].map((n) => i * 5 + n)),
 		}));
 		const thrown = await withRequestBudget(
 			async () =>

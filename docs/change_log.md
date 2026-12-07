@@ -1580,6 +1580,12 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Publication API v2 relation resolution now keeps the stored order.**
+
+    `resolve_relations` used to return related rows in database order (effectively by `section_id`), so a case whose events were stored as 39, 16, 49, 48, 17 came back 16, 17, 39, 48, 49 and timelines or document sequences built from that order were silently re-sorted. Resolved rows now follow the order of the stored relation, at every nesting level. A repeated id resolves once, at its first position; an id with no published row is left out without moving the rest. Each requested column is also read once for the whole page instead of once per row.
+
+    Wire contract: `WC-2026-12-07-publication-api-v2-resolve-keeps-order`.
+
 - **Publication API v2 relation resolution now returns only the requested language.**
 
     With `lang=lg-spa`, `resolve_relations` and `resolve_inverse_relations` used to return every language variant of each related record in the same array (an image or event appeared once per published language, nested relations too), so galleries repeated items and consumers picking the first entry showed the wrong language. Resolved rows are now the requested language only, at every nesting level. Without `lang`, all variants are still returned.
@@ -3664,7 +3670,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-27-indexation-grid-tool-mode`.
 
-??? note "Wire contract — 120 entries"
+??? note "Wire contract — 121 entries"
 
     - `WC-2026-11-27-implicit-section-ddo-own-mode`
     - `WC-2026-11-27-indexation-grid-tool-mode`
@@ -3786,6 +3792,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-11-30-write-door-membership`
     - `WC-2026-12-01-publication-host-web-access-computed`
     - `WC-2026-12-06-publication-api-v2-resolve-honours-lang`
+    - `WC-2026-12-07-publication-api-v2-resolve-keeps-order`
 
 ## 7.0.0-beta.9 — 2026-11-26
 

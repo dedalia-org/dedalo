@@ -48,6 +48,7 @@ import { COLUMNS, PUBLICATION_SCHEMA_TABLE, PUBLICATION_SCHEMA_ID, MAX_RESOLVE_D
 import { columnIsRecordKey, quotedColumns, tableExists, withTableProjection } from './schema.service';
 import { TTLCache } from '../db/schema-cache';
 import type { DbRow } from '../db/types';
+import { chargeResultCost, estimateResultBytes } from '../security/request-budget';
 
 /** column → target table (forward). */
 export type RelationMap = Record<string, string>;
@@ -128,7 +129,7 @@ function assertResolveCardinality(map: Record<string, string>, parameter: string
 // The relation map arrives as a JSON string in a query parameter, so it is UNTRUSTED
 // input twice over: it must be valid JSON, and it must be a flat object of strings —
 // every value ends up naming a table (and possibly a column), which is then interpolated
-// into SQL after identifier validation. Rejecting the shape here means resolveColumn only
+// into SQL after identifier validation. Rejecting the shape here means resolveCells only
 // ever deals with strings.
 //
 // The re-throw guard matters: JSON.parse and our own ValidationErrors both land in the
@@ -201,7 +202,7 @@ export async function resolveRelations(
   await assertResolveTargets(db, relationMap);
 
   // Split the flat request map into "what to expand on THIS row" and "what to expand on
-  // the rows that come back", keyed by full path so resolveColumn can re-derive its own
+  // the rows that come back", keyed by full path so resolveCells can re-derive its own
   // children.
   const topLevelKeys: RelationMap = {};
   const deepKeys: Record<string, string> = {};
@@ -222,37 +223,23 @@ export async function resolveRelations(
 
   const result = [...rows];
 
-  // One resolution per (row, column). This is an N+1 by construction — the cost is bounded
-  // by the page `limit` above and the caps below, not avoided. Batching every row's ids
-  // into one IN() per column would be the optimisation, at the price of re-splitting the
-  // result back out per row.
-  for (const row of result) {
-    for (const [column, target] of Object.entries(topLevelKeys)) {
-      // A column the caller asked to expand but that this table does not have is not an
-      // error: the same map is often applied across a heterogeneous set of tables.
-      if (!(column in row)) continue;
-      if (column === '_resolved_from') continue;
-
-      const cellValue = row[column];
-
-      try {
-        row[column] = await resolveColumn(
-          db,
-          cellValue,
-          target,
-          column,
-          deepKeys,
-          0,
-          lang,
-        );
-      } catch (error) {
-        // The per-request query budget and a statement time limit are NOT an unresolvable
-        // column: they are the request being stopped. Swallowing them here returned 200 with
-        // silently truncated columns — the documented 429 (PUB-05) / 504 (a statement
-        // MariaDB killed, RCD-26) was unreachable on the path that spends the most.
-        if (isRequestStop(error)) throw error;
-        // skip unresolvable columns, leave original value
-      }
+  // One resolution per COLUMN, not per (row, column) — TODO-107. Every row's cell for a
+  // column is resolved in one batch (resolveCells): the ids are unioned into IN() reads of
+  // at most MAX_RESOLVE_ROWS ids each, then split back out per row in each cell's own order.
+  // A column the caller asked to expand but that this table does not have is not an
+  // error: the same map is often applied across a heterogeneous set of tables.
+  const costs: RowCosts = new WeakMap();
+  for (const [column, target] of Object.entries(topLevelKeys)) {
+    if (column === '_resolved_from') continue;
+    try {
+      await resolveCells(db, result.filter(row => column in row), column, target, deepKeys, 0, lang, costs);
+    } catch (error) {
+      // The per-request query budget and a statement time limit are NOT an unresolvable
+      // column: they are the request being stopped. Swallowing them here returned 200 with
+      // silently truncated columns — the documented 429 (PUB-05) / 504 (a statement
+      // MariaDB killed, RCD-26) was unreachable on the path that spends the most.
+      if (isRequestStop(error)) throw error;
+      // skip unresolvable columns, leave original values
     }
   }
 
@@ -279,7 +266,7 @@ async function assertResolveTargets(db: string, map: RelationMap): Promise<void>
     validateTableName(table);
     validateColumnName(column);
     if (column === COLUMNS.SECTION_ID) continue;
-    // A missing target table is skipped, as resolveColumn skips it (a heterogeneous set
+    // A missing target table is skipped, as resolveCells skips it (a heterogeneous set
     // of tables): nothing is read from it, so there is no key to prove.
     if (!(await tableExists(db, table))) continue;
     if (!(await columnIsRecordKey(db, table, column))) {
@@ -340,48 +327,64 @@ function isTextId(value: unknown): boolean {
 }
 
 /**
- * Expand ONE cell into the rows it references, then recurse into those rows if the request
- * asked for a nested step.
+ * Expand ONE column across every row that carries it (`holders`), IN PLACE, then recurse
+ * into the fetched rows if the request asked for a nested step.
  *
- * Returns the resolved rows on success and the ORIGINAL cell value on any of the several
- * ways a cell can turn out not to be a relation at all — this function's every early
- * `return cellValue` is the "resolution is decoration" contract in action, not an
- * oversight. Only a genuinely broken query throws (and the caller catches that too).
+ * ORDER IS DATA (TODO-107). A relation cell is an editorial sequence — a case timeline, a
+ * document order — so each cell is rebuilt by walking ITS OWN ids and emitting the fetched
+ * rows that match, in that order. The database's order (effectively `section_id` ascending)
+ * never reaches the client. A DUPLICATE id resolves once, at its FIRST position (a relation
+ * is a set of locators; `5`, `"5"` and `{section_id:5}` are one); a MISSING id
+ * (unpublished, other table) is dropped without moving the rest. Without a
+ * request lang every variant of an id is emitted at that id's position.
+ *
+ * A cell that turns out not to be a relation at all (unparseable, no ids) is left exactly
+ * as it was — the "resolution is decoration" contract. Only a genuinely broken query
+ * throws, and the caller catches that for the whole column (the same table and projection
+ * would fail every cell alike).
  */
-async function resolveColumn(
+async function resolveCells(
   db: string,
-  cellValue: unknown,
+  holders: Record<string, unknown>[],
+  field: string,
   target: string,
-  column: string,
   deepKeys: Record<string, string>,
   depth: number,
   lang: string | undefined,
-): Promise<unknown> {
-  // auto case: parse the cell value to determine target table dynamically.
+  costs: RowCosts,
+): Promise<void> {
+  // auto case: each cell names its own target table.
   //
   // A "link" column does not point at a fixed table — the cell itself says where it
   // lands: {"table":"interview","section_id":1}. So the table name comes from the
   // DATABASE CONTENT rather than from the client, which is precisely why it still has to
   // clear validateTableName before being interpolated: "published" is not "trusted", and
   // this is the one place in the API where an identifier originates in stored data.
+  // Links are grouped by table, so each table is still read once.
   if (target === 'auto') {
-    if (typeof cellValue !== 'string') return cellValue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(cellValue);
-    } catch {
-      return cellValue;
+    const byTable = new Map<string, { holder: Record<string, unknown>; id: number }[]>();
+    for (const holder of holders) {
+      const link = autoLinkOf(holder[field]);
+      if (!link) continue;
+      try {
+        validateTableName(link.table);
+      } catch {
+        continue; // a stored name that is not an identifier: this link stays as it was
+      }
+      const group = byTable.get(link.table) ?? [];
+      group.push({ holder, id: link.id });
+      byTable.set(link.table, group);
     }
-    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-      const obj = parsed as Record<string, unknown>;
-      // A link's section_id is an integer key; anything else is not a link (never NaN bound).
-      if (obj.table && isIntegerId(obj.section_id)) {
-        const table = String(obj.table);
-        validateTableName(table);
-        return fetchRows(db, table, [Number(obj.section_id)], lang);
+    for (const [table, links] of byTable) {
+      try {
+        const index = await fetchIndexedRows(db, table, COLUMNS.SECTION_ID, links.map(link => link.id), lang, costs);
+        placeRows(links.map(({ holder, id }) => ({ holder, rows: index.rowsFor(id) })), field, costs);
+      } catch (error) {
+        if (isRequestStop(error)) throw error;
+        // skip an unresolvable table, leave its links as they were
       }
     }
-    return cellValue;
+    return;
   }
 
   // standard case: cell value is a JSON array of section_ids.
@@ -409,32 +412,31 @@ async function resolveColumn(
     validateColumnName(matchColumn);
   }
 
-  const entries = relationEntriesOf(cellValue);
-  if (entries === null) return cellValue;
-  let sectionIds = relationIdsOf(entries, matchColumn);
-
-  if (sectionIds.length === 0) return cellValue;
+  const cells: { holder: Record<string, unknown>; ids: (number | string)[] }[] = [];
+  for (const holder of holders) {
+    const entries = relationEntriesOf(holder[field]);
+    if (entries === null) continue;
+    // DoS bound #1 — the WIDTH of the fan-out. A single cell decides how many ids it
+    // contributes, and cells are data we did not write; a record with thousands of
+    // relations must not turn one request into a thousand-way lookup (multiplied by every
+    // row on the page, and again by every nested level). Truncation is deliberate and
+    // silent: a partially resolved column still serves the request, and there is no error
+    // to report because nothing went wrong.
+    const ids = [...new Set(relationIdsOf(entries, matchColumn))].slice(0, MAX_RESOLVE_ROWS);
+    if (ids.length > 0) cells.push({ holder, ids });
+  }
+  if (cells.length === 0) return;
 
   validateTableName(table);
 
-  // DoS bound #1 — the WIDTH of the fan-out. A single cell decides how many ids go into
-  // one IN(...) list, and cells are data we did not write; a record with thousands of
-  // relations must not turn one request into a thousand-way lookup (multiplied by every
-  // row on the page, and again by every nested level). Truncation is deliberate and
-  // silent: a partially resolved column still serves the request, and there is no error
-  // to report because nothing went wrong.
-  if (sectionIds.length > MAX_RESOLVE_ROWS) {
-    sectionIds = sectionIds.slice(0, MAX_RESOLVE_ROWS);
-  }
-
-  const resolved = await fetchRowsByIds(db, table, matchColumn, sectionIds, lang);
+  const index = await fetchIndexedRows(db, table, matchColumn, cells.flatMap(cell => cell.ids), lang, costs);
 
   // Deep resolution: check if there are nested resolve keys for this column.
   // `deepKeys` is keyed by full path ("eventos.documentos"); strip our own prefix to learn
   // what to expand on the rows we just fetched ("documentos").
   const childDeepKeys: Record<string, string> = {};
   for (const [deepKey, deepTarget] of Object.entries(deepKeys)) {
-    const prefix = `${column}.`;
+    const prefix = `${field}.`;
     if (deepKey.startsWith(prefix)) {
       const childField = deepKey.slice(prefix.length);
       childDeepKeys[childField] = deepTarget;
@@ -446,30 +448,139 @@ async function resolveColumn(
   // MAX_RESOLVE_DEPTH stops it dead. Note the recursive call passes `{}` for deepKeys, so
   // the child cannot spawn grandchildren of its own — a dotted key buys exactly one extra
   // level, and the cap is the ceiling on nesting rather than the usual case.
+  //
+  // Each fetched row is expanded ONCE, before it is placed: a row two parent rows share is
+  // the same object, never resolved twice.
   if (Object.keys(childDeepKeys).length > 0 && depth < MAX_RESOLVE_DEPTH - 1) {
-    const childRelationRaw = JSON.stringify(childDeepKeys);
-    for (const resolvedRow of resolved) {
-      for (const [childField, childTarget] of Object.entries(childDeepKeys)) {
-        if (!(childField in resolvedRow)) continue;
-        try {
-          resolvedRow[childField] = await resolveColumn(
-            db,
-            resolvedRow[childField],
-            childTarget,
-            childField,
-            {},
-            depth + 1,
-            lang,
-          );
-        } catch (error) {
-          if (isRequestStop(error)) throw error;
-          // skip unresolvable child columns
-        }
+    const fetched = index.rows;
+    for (const [childField, childTarget] of Object.entries(childDeepKeys)) {
+      try {
+        await resolveCells(db, fetched.filter(row => childField in row), childField, childTarget, {}, depth + 1, lang, costs);
+      } catch (error) {
+        if (isRequestStop(error)) throw error;
+        // skip unresolvable child columns
       }
     }
   }
 
-  return resolved;
+  // A cell resolves each ROW once, at its first position: ids that are equal for the
+  // collation ("abc"/"ABC" on a case-insensitive key) land on the same row.
+  placeRows(cells.map(({ holder, ids }) => ({ holder, rows: [...new Set(ids.flatMap(id => index.rowsFor(id)))] })), field, costs);
+}
+
+/**
+ * What one fetched row weighs once serialised, ITS RESOLVED CHILDREN INCLUDED. A read charges
+ * each fetched row once (db/pool.ts → chargeResult), but one row placed under k cells is
+ * serialised k times — a page whose rows all name the same ids would answer 200 with a body
+ * k times past the result budget (RCX-115/118). So placement charges the copies.
+ */
+type RowCosts = WeakMap<object, { rows: number; bytes: number }>;
+
+/**
+ * Assign each holder its rows, then charge every copy beyond a row's first placement at
+ * the row's DEEP cost, and add what was placed into a fetched row to that row's cost (its
+ * own extra copies, charged by the level above, then carry its children). Total charged =
+ * total serialised: reads pay first copies, this pays the rest.
+ */
+function placeRows(
+  placements: { holder: Record<string, unknown>; rows: Record<string, unknown>[] }[],
+  field: string,
+  costs: RowCosts,
+): void {
+  const seen = new Set<object>();
+  let rows = 0;
+  let bytes = 0;
+  for (const { holder, rows: placed } of placements) {
+    holder[field] = placed;
+    const parent = costs.get(holder);
+    for (const row of placed) {
+      const cost = costs.get(row) ?? { rows: 1, bytes: 0 };
+      if (seen.has(row)) {
+        rows += cost.rows;
+        bytes += cost.bytes;
+      }
+      seen.add(row);
+      if (parent) {
+        parent.rows += cost.rows;
+        parent.bytes += cost.bytes;
+      }
+    }
+  }
+  if (rows > 0) chargeResultCost(rows, bytes);
+}
+
+/** An `auto` cell's link — `{"table":…, "section_id":<integer>}` as JSON text — or null. */
+function autoLinkOf(cellValue: unknown): { table: string; id: number } | null {
+  if (typeof cellValue !== 'string') return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(cellValue);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+  const obj = parsed as Record<string, unknown>;
+  // A link's section_id is an integer key; anything else is not a link (never NaN bound).
+  if (!obj.table || !isIntegerId(obj.section_id)) return null;
+  return { table: String(obj.table), id: Number(obj.section_id) };
+}
+
+/**
+ * The key a fetched row and a requested id meet on: the integer for `section_id`, the exact
+ * text otherwise.
+ */
+function idKey(id: unknown, matchColumn: string): string {
+  return matchColumn === COLUMNS.SECTION_ID ? String(Number(id)) : String(id);
+}
+
+/**
+ * A text id folded the way MariaDB's default collations compare (case, accents, trailing
+ * spaces): the fallback when no fetched row carries the id EXACTLY — `IN()` matched by the
+ * column's collation, so a row may come back spelled differently ("Café_1" for "cafe_1").
+ * shortcut: the collation is assumed, not read — under a binary key an id with no row of its
+ * own can borrow a fetched case/accent variant, and an exotic collation can leave a row
+ * unplaced; read COLLATION_NAME (schema.service) if either shows up.
+ */
+function foldKey(id: string): string {
+  return id.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trimEnd();
+}
+
+/**
+ * The rows the ids name (`rows`, each once) and `rowsFor(id)`: every lang variant under the
+ * id, in fetch order. Read in chunks of MAX_RESOLVE_ROWS distinct ids, so no statement is
+ * wider than the per-cell bound it replaced — batching cuts the statement COUNT, never
+ * widens one. Each row's own weight is recorded in `costs` for placeRows.
+ */
+async function fetchIndexedRows(
+  db: string,
+  table: string,
+  matchColumn: string,
+  ids: (number | string)[],
+  lang: string | undefined,
+  costs: RowCosts,
+): Promise<{ rows: Record<string, unknown>[]; rowsFor: (id: number | string) => Record<string, unknown>[] }> {
+  const distinct = [...new Map(ids.map(id => [idKey(id, matchColumn), id])).values()];
+  const rows: Record<string, unknown>[] = [];
+  for (let i = 0; i < distinct.length; i += MAX_RESOLVE_ROWS) {
+    rows.push(...await fetchRowsByIds(db, table, matchColumn, distinct.slice(i, i + MAX_RESOLVE_ROWS), lang));
+  }
+  const exact = groupBy(rows, row => idKey(row[matchColumn], matchColumn));
+  for (const row of rows) costs.set(row, { rows: 1, bytes: estimateResultBytes([row]) });
+  if (matchColumn === COLUMNS.SECTION_ID) return { rows, rowsFor: id => exact.get(idKey(id, matchColumn)) ?? [] };
+
+  const folded = groupBy(rows, row => foldKey(String(row[matchColumn])));
+  return { rows, rowsFor: id => exact.get(idKey(id, matchColumn)) ?? folded.get(foldKey(String(id))) ?? [] };
+}
+
+function groupBy<T>(items: T[], key: (item: T) => string): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const k = key(item);
+    const group = groups.get(k);
+    if (group) group.push(item);
+    else groups.set(k, [item]);
+  }
+  return groups;
 }
 
 /**
