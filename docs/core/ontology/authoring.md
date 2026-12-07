@@ -209,6 +209,8 @@ these in `parseSectionRecordToOntologyNode()` (`src/core/ontology/parser.ts`):
 | is_model (yes/no) | `ontology30` | `ONTOLOGY_IS_MODEL` | `component_radio_button` |
 | relations (connected-to) | `ontology10` | `ONTOLOGY_CONNECTED_TO` | autocomplete/portal |
 | term (`lg-*`) | `ontology5` | `ONTOLOGY_TERM` | `component_input_text` (multilingual) |
+| machine name | `ontology43` | `ONTOLOGY_MACHINE_NAME` | `component_input_text` (one value, not translatable) |
+| use machine name (yes/no) | `ontology44` | `ONTOLOGY_USE_MACHINE_NAME` | `component_radio_button` |
 | properties — general | `ontology18` | `ONTOLOGY_PROPERTIES` | `component_json` |
 | properties — css | `ontology16` | `ONTOLOGY_CSS` | `component_json` |
 | properties — source / request_config | `ontology17` | `ONTOLOGY_SOURCE` | `component_json` |
@@ -240,6 +242,13 @@ compile time: the general blob (`ontology18`) plus the dedicated `css`
    `source`/`request_config` in `ontology17`, everything else in `ontology18`.
 8. **Regenerate** so the edit goes live (see
    [How changes apply live](#how-changes-apply-live)).
+
+!!! note "Machine name or label"
+    A node is named either by its translatable term or by a language-free
+    machine name (`ontology43`, used when `ontology44` is *Yes*). Changing a node
+    from one to the other takes several saves; each is kept, and the form shows
+    the configuration as incomplete until it is consistent. See
+    [Machine names in the ontology](machine_names.md).
 
 !!! note "Overriding a shared node locally"
     To change a shared node for your installation only (a label, its CSS, one

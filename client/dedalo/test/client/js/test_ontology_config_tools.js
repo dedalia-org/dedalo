@@ -10,12 +10,16 @@ import {
 	record_config_lines,
 } from '../../../core/inspector/js/render_inspector.js';
 import {
+	render_set_records_result,
+	summary_lines,
+} from '../../../tools/tool_ontology/js/render_tool_ontology.js';
+import {
+	append_held_records,
 	append_linked_lines,
 	append_linked_text,
+	held_record_address,
 	parse_record_address,
 	record_address_segments,
-	append_held_records,
-	held_record_address,
 } from '../../../tools/tool_ontology_parser/js/record_links.js';
 import {
 	held_node_text,
@@ -24,7 +28,6 @@ import {
 	render_machine_name_note,
 	state_has_warning,
 } from '../../../tools/tool_ontology_parser/js/render_tool_ontology_parser.js';
-import { render_set_records_result, summary_lines } from '../../../tools/tool_ontology/js/render_tool_ontology.js';
 
 /**
  * TEST_ONTOLOGY_CONFIG_TOOLS
@@ -43,7 +46,7 @@ const XSS = '<img src=x onerror="window.__xss_fired=1">';
 const label = (key, fallback) => get_label[key] || fallback;
 const no_tool_labels = { get_tool_label: () => null };
 
-describe(`ONTOLOGY CONFIG — record links`, function () {
+describe(`ONTOLOGY CONFIG — record links`, () => {
 	it(`parses one address, nothing else`, () => {
 		assert.deepEqual(parse_record_address('zzmp0/12'), { section_tipo: 'zzmp0', section_id: 12 });
 		assert.deepEqual(parse_record_address('localontology0/3'), {
@@ -70,11 +73,16 @@ describe(`ONTOLOGY CONFIG — record links`, function () {
 		append_held_records(
 			node,
 			[
-				{ section_tipo: 'zzmp0', section_id: 3, node: 'zzmp3', detail: "node 'zzmp3' held — (required); kept" },
+				{
+					section_tipo: 'zzmp0',
+					section_id: 3,
+					node: 'zzmp3',
+					detail: "node 'zzmp3' held — (required); kept",
+				},
 				{ section_tipo: 'zzmp0', section_id: 4, node: 'zzmp4', detail: XSS },
 				{ section_tipo: 'bad tipo', section_id: 5, node: 'x', detail: 'not linked zzmp0/9' },
 			],
-			'Open'
+			'Open',
 		);
 		const links = node.querySelectorAll('a.record_link');
 		assert.equal(links.length, 2, 'only valid addresses link; detail prose is never scanned');
@@ -120,7 +128,7 @@ describe(`ONTOLOGY CONFIG — record links`, function () {
 	});
 });
 
-describe(`ONTOLOGY CONFIG — inspector config row`, function () {
+describe(`ONTOLOGY CONFIG — inspector config row`, () => {
 	let container = null;
 	beforeEach(() => {
 		container = ui.create_dom_element({
@@ -159,7 +167,10 @@ describe(`ONTOLOGY CONFIG — inspector config row`, function () {
 		);
 		assert.equal(
 			lines[0].text,
-			label('ontology_config_not_applied', 'Configuration complete but not yet applied to the ontology.'),
+			label(
+				'ontology_config_not_applied',
+				'Configuration complete but not yet applied to the ontology.',
+			),
 		);
 	});
 
@@ -178,7 +189,10 @@ describe(`ONTOLOGY CONFIG — inspector config row`, function () {
 		);
 		assert.include(lines[0].text, '(2)');
 		assert.equal(lines[1].text, label('ontology_config_kind_flag_mismatch', 'flag_mismatch'));
-		const unheld = record_config_lines({ defects: [{ kind: 'required', components: [] }], held: false });
+		const unheld = record_config_lines({
+			defects: [{ kind: 'required', components: [] }],
+			held: false,
+		});
 		assert.notInclude(
 			unheld.map((l) => l.state),
 			'held',
@@ -200,17 +214,27 @@ describe(`ONTOLOGY CONFIG — inspector config row`, function () {
 		assert.isTrue(nodes.config.classList.contains('config_warn'));
 		assert.isFalse(nodes.config.classList.contains('config_invalid'));
 		assert.isFalse(nodes.config.classList.contains('config_pending'));
-		assert.include(nodes.config.textContent, XSS, 'an unknown kind falls back to its name, as text');
+		assert.include(
+			nodes.config.textContent,
+			XSS,
+			'an unknown kind falls back to its name, as text',
+		);
 		assert.isNull(nodes.config.querySelector('img'));
 		assert.isUndefined(window.__xss_fired);
 
 		// complete, not yet applied: shown as a next step (config_pending), not a fault
-		fill_record_info_nodes(nodes, { publication: {}, config_state: { defects: [], held: false, applied: false } });
+		fill_record_info_nodes(nodes, {
+			publication: {},
+			config_state: { defects: [], held: false, applied: false },
+		});
 		assert.isFalse(nodes.config.classList.contains('hide'));
 		assert.isTrue(nodes.config.classList.contains('config_pending'));
 		assert.isFalse(nodes.config.classList.contains('config_warn'));
 
-		fill_record_info_nodes(nodes, { publication: {}, config_state: { defects: [], held: false, applied: true } });
+		fill_record_info_nodes(nodes, {
+			publication: {},
+			config_state: { defects: [], held: false, applied: true },
+		});
 		assert.isTrue(nodes.config.classList.contains('hide'));
 		assert.isTrue(nodes.config.key_node.classList.contains('hide'));
 		assert.isFalse(nodes.config.classList.contains('config_warn'));
@@ -240,10 +264,15 @@ describe(`ONTOLOGY CONFIG — inspector config row`, function () {
 	});
 });
 
-describe(`ONTOLOGY CONFIG — tool_ontology_parser inspect`, function () {
+describe(`ONTOLOGY CONFIG — tool_ontology_parser inspect`, () => {
 	const held = [
 		{ tipo: 'zzmp3', source: 'zzmp0/3', defects: [{ kind: 'required' }], hasRow: true },
-		{ tipo: 'zzmp4', source: 'zzmp0/4', defects: [{ kind: 'invalid' }, { kind: 'model_unresolved' }], hasRow: false },
+		{
+			tipo: 'zzmp4',
+			source: 'zzmp0/4',
+			defects: [{ kind: 'invalid' }, { kind: 'model_unresolved' }],
+			hasRow: false,
+		},
 	];
 	const defects = [
 		{ source: 'zzmp0/8', tipo: 'zzmp8', kind: 'without_flag' },
@@ -264,8 +293,15 @@ describe(`ONTOLOGY CONFIG — tool_ontology_parser inspect`, function () {
 		assert.equal(render_machine_name_note(no_tool_labels, []), '');
 		const note = render_machine_name_note(no_tool_labels, defects);
 		assert.isTrue(note.startsWith(' — 1 '), 'two findings on one node count one node');
-		assert.include(note, 'zzmp0/8 (without_flag, required)', 'each record named once with its kinds');
-		assert.equal(held_node_text(no_tool_labels, held[1]), 'zzmp4 (invalid, model_unresolved; no row)');
+		assert.include(
+			note,
+			'zzmp0/8 (without_flag, required)',
+			'each record named once with its kinds',
+		);
+		assert.equal(
+			held_node_text(no_tool_labels, held[1]),
+			'zzmp4 (invalid, model_unresolved; no row)',
+		);
 		assert.equal(held_node_text(no_tool_labels, held[0]), 'zzmp3 (required)');
 	});
 
@@ -286,7 +322,15 @@ describe(`ONTOLOGY CONFIG — tool_ontology_parser inspect`, function () {
 							held,
 							machineNameDefects: defects,
 						},
-						{ tld: 'zzok', inSync: true, matrixNodes: 1, mainNodeOk: true, drift: [], held: [], machineNameDefects: [] },
+						{
+							tld: 'zzok',
+							inSync: true,
+							matrixNodes: 1,
+							mainNodeOk: true,
+							drift: [],
+							held: [],
+							machineNameDefects: [],
+						},
 					],
 				},
 			}),
@@ -297,7 +341,10 @@ describe(`ONTOLOGY CONFIG — tool_ontology_parser inspect`, function () {
 			await paint_status(self, container);
 			const checks = container.querySelectorAll('.status_checks > .check');
 			assert.equal(checks.length, 2);
-			assert.isTrue(checks[0].classList.contains('warn'), 'held / findings are a warning, not drift');
+			assert.isTrue(
+				checks[0].classList.contains('warn'),
+				'held / findings are a warning, not drift',
+			);
 			assert.isTrue(checks[1].classList.contains('ok'));
 			assert.include(checks[0].querySelector('.check_detail').textContent, ' — 2 ');
 			assert.equal(
@@ -318,7 +365,7 @@ describe(`ONTOLOGY CONFIG — tool_ontology_parser inspect`, function () {
 	});
 });
 
-describe(`ONTOLOGY CONFIG — tool_ontology set_records`, function () {
+describe(`ONTOLOGY CONFIG — tool_ontology set_records`, () => {
 	it(`render_set_records_result: summary, one linked line per held record, notes`, () => {
 		window.__xss_fired = undefined;
 		const container = document.createElement('div');
@@ -332,13 +379,19 @@ describe(`ONTOLOGY CONFIG — tool_ontology set_records`, function () {
 					{ section_tipo: 'zzmp0', section_id: 4, node: 'zzmp4', detail: XSS },
 				],
 			},
-			'Open'
+			'Open',
 		);
 		const held = container.querySelector('.held_records');
 		assert.isNotNull(held);
 		const links = held.querySelectorAll('a.record_link');
-		assert.deepEqual([...links].map((link) => link.textContent), ['zzmp0/3', 'zzmp0/4']);
-		assert.equal(container.querySelector('.msg').textContent, 'OK. Request completed successfully for zzmp0 — 2 node(s) held (x)');
+		assert.deepEqual(
+			[...links].map((link) => link.textContent),
+			['zzmp0/3', 'zzmp0/4'],
+		);
+		assert.equal(
+			container.querySelector('.msg').textContent,
+			'OK. Request completed successfully for zzmp0 — 2 node(s) held (x)',
+		);
 		assert.equal(container.querySelector('.error a.record_link').textContent, 'zzmp0/9');
 		assert.isNull(container.querySelector('img'), 'server text is never markup');
 		assert.isUndefined(window.__xss_fired);

@@ -51,6 +51,12 @@ interface ExemptSite {
 
 const EXEMPT_SITES: readonly ExemptSite[] = [
 	{
+		file: 'src/core/section/read.ts',
+		contains: "if (mode === 'edit' && (sqo as { mode?: string }).mode !== 'tm')",
+		reason:
+			'the ROW SOURCE: an edit read of the LIVE record stamps its machine-name config_state; a Time Machine read (sqo.mode tm — snapshots) never does (staged machine-name config, WC-2026-11-04 addendum S2)',
+	},
+	{
 		file: 'src/core/section/read_facade.ts',
 		contains: 'rqo.sqo as',
 		reason:

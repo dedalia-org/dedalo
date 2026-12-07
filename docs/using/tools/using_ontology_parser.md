@@ -36,6 +36,9 @@ The tool is restricted to the **Ontology section**, where it appears as the *Ont
    - **Export** writes the ontology definition files.
 5. Each action asks for its own confirmation, runs, then repaints the status panel so you can verify the result.
 
+!!! note "Held nodes"
+    A node whose machine-name configuration is incomplete is **held**: it keeps its last good runtime row (or gets none, if it never had one) until its record is complete. **Refresh status** lists the held nodes of each hierarchy under its line, each with a link to the record to complete; a held node is a warning, not drift, and **Regenerate** keeps its row. **Export** is refused while a selected hierarchy holds a node. See [Machine names in the ontology](../../core/ontology/machine_names.md).
+
 ## Options
 
 | Action | What it does |

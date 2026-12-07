@@ -70,9 +70,11 @@ interface Site {
 
 /**
  * The REVIEWED computed `surface` sites — `<file> | <value text>` → how many
- * such sites that file holds, and why none is a RequestContext setter (none
- * reaches runWithRequestContext). Compared as a MULTISET: one more site with a
- * reviewed key is as red as an unreviewed key.
+ * such sites that file holds, and why none is a RequestContext setter: none
+ * reaches runWithRequestContext, except a FORWARD of the ambient context's own
+ * value (`ambient.surface`), which can only carry what the one setter already
+ * set — never mint it. Compared as a MULTISET: one more site with a reviewed key
+ * is as red as an unreviewed key.
  */
 const COMPUTED_SURFACE_REVIEWED: Record<string, { count: number; reason: string }> = {
 	'src/core/identify/path_read.ts | scope.surface': {
@@ -98,6 +100,11 @@ const COMPUTED_SURFACE_REVIEWED: Record<string, { count: number; reason: string 
 	'src/core/resolve/read_tm.ts | source.tm_surface': {
 		count: 1,
 		reason: 'Time Machine list surface, validated',
+	},
+	'src/core/section_record/staged_config_notices.ts | ambient.surface': {
+		count: 1,
+		reason:
+			'FORWARD, not a set: the collector-carrying derived context (contextWithCollector) copies the ambient context verbatim, so an mcp_stdio request keeps its surface below the staged-config collector',
 	},
 	'scripts/client_test_runner.ts | name': {
 		count: 1,

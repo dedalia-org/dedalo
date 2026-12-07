@@ -30,12 +30,12 @@ The tool surfaces on ontology elements — inline on the matching **component** 
 
 1. Edit and save your ontology record(s) in the ontology editor as usual.
 2. **Single record:** open the tool inline on the component you changed and press **Process** (or Ctrl+S). Dédalo re-syncs just that record.
-3. **A whole section / batch:** open the tool from the section inspector with no single record selected. Dédalo re-syncs **every** record of that section — this is a full scan, not just the records your current list view is filtering to.
-4. Read the result message. On a batch, a record that fails to sync is skipped without losing the others (partial success), and the failing records are named in the messages.
+3. **A batch:** open the tool from the section inspector with no single record selected. Dédalo re-syncs exactly the records your current list matches — its live search and filter, sent with the request. An unfiltered list matches the whole section, but only because you asked for it.
+4. Read the result message. On a batch, a record that fails to sync is skipped without losing the others (partial success), and the failing records are named in the messages. A record whose machine-name configuration is incomplete is **held**, not synced: its node keeps its previous runtime row, and the message lists it with a link to the record to complete (see [Machine names in the ontology](../../core/ontology/machine_names.md)).
 5. The change is live immediately — the caches are cleared for you.
 
-!!! warning "List mode processes the whole section"
-    When you run the tool in batch mode, it re-syncs every record of the section, ignoring any list filter you have applied. There is no way to narrow a batch to "just the records I am looking at" — plan accordingly on large sections.
+!!! warning "List mode processes what the list matches"
+    In batch mode the tool re-syncs the records the list you opened it from matches, filter included. There is no whole-section default: a batch call without the list's search is refused. Clear the filter first if you mean the whole section.
 
 ## Related
 

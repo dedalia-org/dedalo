@@ -289,6 +289,7 @@ The `request_config` system defines how sections and components retrieve and dis
 
 - **[Ontology documentation](ontology/index.md)** — schema and definitions.
 - **[Ontology authoring](ontology/authoring.md)** — writing the ontology: node shape, creating/editing sections, components, groups and tools, the `properties` grammar, TLD management.
+- **[Machine names in the ontology](ontology/machine_names.md)** — a node named by its label or by a language-free machine name; changing between them step by step, incomplete (held) configurations.
 - **[section_map](ontology/section_map.md)** — the global scope/term resolver: which component tipos play role X for a section, with the main → thesaurus → relation_list fallback.
 - **[Request config presets](ontology/request_config_presets.md)** — user-defined layouts.
 

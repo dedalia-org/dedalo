@@ -492,7 +492,7 @@ describe('the node configuration predicate and its builders', () => {
 		);
 		const block = banner.match(/const KIND_LABELS = Object\.freeze\(\{([\s\S]*?)\n\}\)/);
 		expect(block, 'KIND_LABELS block').not.toBeNull();
-		const entries = [...(block?.[1] ?? '').matchAll(/^\t(\w+)\s*:\s*\(\) => get_label\.(\w+)/gm)];
+		const entries = [...(block?.[1] ?? '').matchAll(/^\t(\w+)\s*:\s*\(\)\s*=>\s*get_label\.(\w+)/gm)];
 		const clientKinds = entries.map((match) => match[1]).sort();
 		expect(clientKinds).toEqual([...CONFIG_DEFECT_KINDS].sort());
 		for (const match of entries) expect(match[2]).toBe(`ontology_config_kind_${match[1]}`);

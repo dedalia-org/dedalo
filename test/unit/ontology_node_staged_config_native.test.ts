@@ -2081,10 +2081,10 @@ describe('G6 (S2): every read door carries the SAME config stamp, by its presenc
 				],
 			);
 		const perturb: Record<string, string> = {
-			model: "model = 'zzo'",
+			model: "model = 'qqo'",
 			model_tipo: "model_tipo = 'dd99999'",
 			is_model: 'is_model = NOT COALESCE(is_model, false)',
-			machine_name: "machine_name = 'zzo'",
+			machine_name: "machine_name = 'qqo'",
 			use_machine_name: 'use_machine_name = NOT COALESCE(use_machine_name, false)',
 			order_number: 'order_number = COALESCE(order_number, 0) + 1000',
 			is_translatable: 'is_translatable = NOT COALESCE(is_translatable, false)',

@@ -1,6 +1,6 @@
 # Ontology
 
-> See also: [Ontology authoring](authoring.md) · [ontology (build layer)](ontology_write.md) · [Ontology engine](ontology_engine.md) · [Architecture overview](../architecture_overview.md) · [Glossary](../../understanding/glossary.md)
+> See also: [Ontology authoring](authoring.md) · [Machine names](machine_names.md) · [ontology (build layer)](ontology_write.md) · [Ontology engine](ontology_engine.md) · [Architecture overview](../architecture_overview.md) · [Glossary](../../understanding/glossary.md)
 
 The ontology is the live, dynamic definition of Dédalo's structure and behaviour:
 it defines the sections, components, relations, tools, data formats and outputs of

@@ -82,12 +82,12 @@ describe('tool_ontology module', () => {
 		// The structured `held` list rides only a success payload and the sentence names only
 		// the count: a failed batch (nothing processed, an error line) must not lose WHICH.
 		const message = ontologyWriteFailureMessage({
-			msg: 'Request failed for zz0 — 1 node(s) held (…)',
-			errors: ['zz0/5: refused'],
-			held: [{ section_tipo: 'zz0', section_id: 7, node: 'zz7', detail: "node 'zz7' held — x" }],
+			msg: 'Request failed for qq0 — 1 node(s) held (…)',
+			errors: ['qq0/5: refused'],
+			held: [{ section_tipo: 'qq0', section_id: 7, node: 'qq7', detail: "node 'qq7' held — x" }],
 		});
 		expect(message).toBe(
-			"Request failed for zz0 — 1 node(s) held (…) — zz0/5: refused — held: zz0/7: node 'zz7' held — x",
+			"Request failed for qq0 — 1 node(s) held (…) — qq0/5: refused — held: qq0/7: node 'qq7' held — x",
 		);
 		expect(ontologyWriteFailureMessage({ msg: 'm', errors: [] })).toBe('m');
 	});

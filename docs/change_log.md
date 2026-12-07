@@ -2058,8 +2058,10 @@ Merged since the last release; these ship with the next one.
     follows each inline save. The state is shown only to users allowed to read the machine-name
     fields themselves. The
     inspector's record information gains a configuration row (incomplete, held, not yet applied).
-    The ontology parser tool lists held nodes, each a link to its record, and the ontology tool
-    turns the record addresses in its report into links.
+    The ontology parser tool lists held nodes, each a link to its record; the ontology tool lists
+    the records it held in a run, each a link to the record to complete, and links the record
+    addresses in its other notes. How to change a node between a label and a machine name, step by
+    step: [Machine names in the ontology](./core/ontology/machine_names.md).
 
     Wire contract: `WC-2026-11-04-ontology-machine-names`.
 
