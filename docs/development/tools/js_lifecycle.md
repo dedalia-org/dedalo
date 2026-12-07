@@ -104,7 +104,9 @@ The helper builds the full rqo (source via `create_source`, `prevent_lock: true`
 An `attach` tool runs **init → build → attach**; `render()` is never called, so it needs no `edit()` view. Core loads the tool instance and its CSS in parallel, calls `build(true)`, then `attach()`. The tool implements two methods:
 
 - **`attach()`** — async. Puts the tool's UI on `self.caller` (its node, its map, its toolbar) and returns a truthy value on success. It must be safe to call again: core calls it once more after every re-render of the caller.
-- **`detach()`** — async. Removes everything `attach()` added — nodes, listeners, map layers — and must not fail when that surface is already gone (the caller's DOM may have been replaced before it runs).
+- **`detach()`** — async. Removes everything `attach()` added — nodes, listeners, map layers — and must not fail when that surface is already gone (the caller's DOM may have been replaced before it runs). Detach from what `attach()` used: keep your own references to the node or map you decorated, because by the time `detach()` runs the caller may already hold a new one. Do not let one failing step skip the rest of the cleanup.
+
+Core calls `destroy()` only after `detach()`, so a tool's `destroy()` must not detach again. If `destroy()` throws, core still drops the instance, and the next press builds a fresh one.
 
 ``` js
 tool_x.prototype.attach = async function() {
@@ -131,9 +133,16 @@ Core owns everything around those two calls; the tool does not wire any of it:
 | The tool button is pressed while attached | Toggles the tool off: `detach()`, then `destroy()`. |
 | The caller's DOM goes away (`destroy_<caller.id>`, also sent at the start of every refresh) | `detach()` straight away, so the tool never stays on a dead surface. The tool is destroyed only when the caller itself is destroyed. |
 | The caller re-renders (`render_<caller.id>`) | `attach()` on the new DOM (after `detach()` if the tool was still on the old one). A re-render during the first `attach()` is handled after it. |
+| The caller's surface is not built yet | Waits, before every `attach()`, for the caller's `surface_ready()` (see below). A new render, a caller destroy or a toggle-off ends the wait. |
 | Loading, `build` or `attach()` fails (or `attach()` returns a falsy value) | The error is shown once, through the client's standard error path; nothing is left attached. |
 
 Every attach and detach of one tool on one caller runs in order, one at a time.
+
+#### Callers built lazily: `surface_ready()`
+
+Some callers build their surface after they render. `component_geolocation` builds its Leaflet map only when the map scrolls into view, so after a refresh with the map off-screen there is no map to decorate yet. Such a caller implements `surface_ready()`: it returns a promise that resolves once the surface of its current render exists, and rejects if building it fails. Core awaits it before every `attach()`, with no timeout, so an attach tool never polls for the caller's surface. A rejection is reported like a failed `attach()`. A caller without the method is ready straight away.
+
+`component_geolocation.surface_ready()` resolves once the map of the current render is built and its layers are loaded; it resolves straight away when that map is already on the page, or when the current view has no map. On a plain re-render the component also releases the map left on the replaced node, so `self.caller.map` never points at a map that is no longer on the page.
 
 Attachment belongs to one live caller instance, not to the record: two instances of the same component (an edit form and a hover window, say) each attach their own copy of the tool, and changing the caller's language in place does not lose it.
 

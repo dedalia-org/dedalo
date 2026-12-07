@@ -457,8 +457,13 @@ export const get_content_value = (i, stored_entry, self) =>{
 					})
 					resize_observer.observe( content_value )
 					self.resize_observers.push(resize_observer)
+					// the surface an attached tool waits for (surface_ready)
+					self.notify_surface_ready()
 				})
-				.catch(()=> reveal())
+				.catch((error)=> {
+					reveal()
+					self.notify_surface_ready(error)
+				})
 			}
 		);
 
@@ -529,8 +534,13 @@ export const get_content_value_read = (i, stored_entry, self) =>{
 					})
 					resize_observer.observe( content_value )
 					self.resize_observers.push(resize_observer)
+					// the surface an attached tool waits for (surface_ready)
+					self.notify_surface_ready()
 				})
-				.catch(()=> reveal())
+				.catch((error)=> {
+					reveal()
+					self.notify_surface_ready(error)
+				})
 			}
 		);
 

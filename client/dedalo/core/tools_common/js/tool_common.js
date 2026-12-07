@@ -55,7 +55,7 @@
 
 // imports
 	import {data_manager} from '../../../core/common/js/data_manager.js'
-	import {get_instance} from '../../../core/common/js/instances.js'
+	import {get_instance, delete_instance} from '../../../core/common/js/instances.js'
 	import {dd_request_idle_callback} from '../../../core/common/js/events.js'
 	import {common, create_source} from '../../../core/common/js/common.js'
 	import {ui} from '../../../core/common/js/ui.js'
@@ -1722,6 +1722,97 @@ const enqueue = (entry, task) => {
 
 
 /**
+* SURFACE_INTERRUPTED
+* What a caller-readiness wait resolves to when a lifecycle event (caller render,
+* caller destroy, teardown) cancels it.
+*/
+const SURFACE_INTERRUPTED = Symbol('surface_interrupted')
+
+
+
+/**
+* NEW_INTERRUPT
+* A one-shot cancel signal for the readiness wait of an entry.
+* @returns {{promise: Promise<symbol>, resolve: Function}}
+*/
+const new_interrupt = () => {
+
+	let resolve
+	const promise = new Promise(done => { resolve = () => done(SURFACE_INTERRUPTED) })
+
+	return {promise, resolve}
+}//end new_interrupt
+
+
+
+/**
+* INTERRUPT_SURFACE_WAIT
+* Cancels a readiness wait in progress (if any) and arms a fresh signal for the
+* next one. Called on every lifecycle event of the entry: a newer render
+* supersedes the wait (its own re-attach is queued behind), a caller destroy or a
+* teardown ends it — so a surface that never becomes ready can never hold the
+* queue (and with it the teardown) forever.
+* @param {Object} entry - attached_tools entry
+* @returns {void}
+*/
+const interrupt_surface_wait = (entry) => {
+
+	const current = entry.interrupt
+	entry.interrupt = new_interrupt()
+	current.resolve()
+}//end interrupt_surface_wait
+
+
+
+/**
+* WAIT_SURFACE_READY
+* Optional caller hook `surface_ready()`: a caller whose surface is built lazily
+* (component_geolocation builds its Leaflet map only when the container enters
+* the viewport) resolves it once the surface of its CURRENT render exists; core
+* awaits it before every attach(). No timeout: the wait ends when the hook
+* settles or when interrupt_surface_wait cancels it. A caller without the hook is
+* ready at once. Run inside the queue.
+* @param {Object} entry - attached_tools entry
+* @returns {Promise<boolean>} true = attach now; false = cancelled (do not attach)
+* @throws {*} what the hook rejects with (an attach failure)
+*/
+const wait_surface_ready = async (entry) => {
+
+	if (typeof entry.caller.surface_ready!=='function') {
+		return true
+	}
+
+	const interrupted	= entry.interrupt.promise
+	const ready			= Promise.resolve().then(() => entry.caller.surface_ready())
+	const outcome		= await Promise.race([ready, interrupted])
+
+	return outcome!==SURFACE_INTERRUPTED && entry.state!=='closing'
+}//end wait_surface_ready
+
+
+
+/**
+* RELEASE_FAILED_INSTANCE
+* A tool whose destroy() threw is half torn down and still registered: a later
+* get_instance would return it and view_attach would refuse it as "already
+* running" for good. Evict it from the instances registry and mark it destroyed,
+* so the next open builds a fresh instance.
+* @param {Object} instance - Tool instance
+* @returns {void}
+*/
+const release_failed_instance = (instance) => {
+
+	if (instance?.id) {
+		delete_instance(instance.id)
+	}
+	if (instance) {
+		instance.status = 'destroyed'
+	}
+}//end release_failed_instance
+
+
+
+/**
 * DETACH_SURFACE
 * `detach()` the tool's UI from the caller when it is on it (idempotent: a second
 * call, or a call after a failed attach, does nothing). Run inside the queue.
@@ -1742,16 +1833,23 @@ const detach_surface = async (entry) => {
 /**
 * ATTACH_SURFACE
 * (Re-)attach the tool's UI onto the caller's CURRENT node: detach first when it
-* is still on (a plain re-render, no destroy event before it), then `attach()`
-* and re-apply the attached markers. Run inside the queue.
+* is still on (a plain re-render, no destroy event before it), wait for the
+* caller's surface (wait_surface_ready), then `attach()`. A cancelled wait
+* attaches nothing: the event that cancelled it queued its own re-attach or
+* teardown. Run inside the queue.
 * @param {Object} entry - attached_tools entry
 * @returns {Promise<void>}
-* @throws {Error} when attach() throws or resolves falsy
+* @throws {Error} when the readiness hook rejects, or attach() throws or resolves falsy
 */
 const attach_surface = async (entry) => {
 
 	await detach_surface(entry)
 	if (entry.state==='closing') {
+		return
+	}
+
+	const ready = await wait_surface_ready(entry)
+	if (!ready) {
 		return
 	}
 
@@ -1769,9 +1867,10 @@ const attach_surface = async (entry) => {
 * Removes an attached tool from its caller and releases it:
 *   1. marks the entry closing (is_tool_attached → false at once) and unsubscribes
 *      the lifecycle tokens, so nothing else is scheduled;
-*   2. queued after any running attach/detach: `detach()` when the UI is on the
-*      caller (the tool tolerates an already-gone surface), then
-*      `instance.destroy(true, true, true)`;
+*   2. queued after any running attach/detach (a readiness wait in progress is
+*      cancelled): `detach()` when the UI is on the caller (the tool tolerates an
+*      already-gone surface), then `instance.destroy(true, true, true)` — a
+*      throwing destroy still evicts the instance (release_failed_instance);
 *   3. drops the entry and clears the markers on the caller's current node.
 * Idempotent: concurrent requesters (toggle click + caller destroy) share the
 * one running teardown.
@@ -1795,6 +1894,10 @@ const teardown_attached_tool = (open_key, entry) => {
 		}
 		entry.tokens.length = 0
 
+	// a queued attach waiting on the caller's surface would hold the teardown
+	// behind it forever
+		interrupt_surface_wait(entry)
+
 	entry.closing_promise = enqueue(entry, async () => {
 
 		// detach (the tool removes everything it added)
@@ -1809,6 +1912,7 @@ const teardown_attached_tool = (open_key, entry) => {
 				await entry.instance.destroy(true, true, true)
 			} catch (error) {
 				console.error(`view_attach: '${entry.tool_name}' destroy failed:`, error);
+				release_failed_instance(entry.instance)
 			}
 
 		// unregister + markers
@@ -1842,7 +1946,12 @@ const teardown_attached_tool = (open_key, entry) => {
 */
 const schedule_reattach = (open_key, entry) => {
 
-	if (entry.state==='closing' || entry.reattach_pending===true) {
+	if (entry.state==='closing') {
+		return
+	}
+	// a newer render supersedes an attach still waiting on the previous surface
+	interrupt_surface_wait(entry)
+	if (entry.reattach_pending===true) {
 		return
 	}
 	entry.reattach_pending = true
@@ -1889,6 +1998,12 @@ const on_caller_destroy = (open_key, entry) => {
 		return
 	}
 
+	// the surface being waited on is going away (a refresh whose build fails
+	// publishes no render after it): stop waiting; a later render re-attaches
+	if (entry.state!=='closing') {
+		interrupt_surface_wait(entry)
+	}
+
 	enqueue(entry, () => detach_surface(entry))
 	.catch(error => {
 		console.error(`view_attach: '${entry.tool_name}' detach on caller destroy failed:`, error);
@@ -1909,7 +2024,21 @@ const on_caller_destroy = (open_key, entry) => {
 *                 caller render).
 *   - `detach()`  async; removes everything `attach()` added; tolerates an
 *                 already-gone surface (the caller's node may have been replaced).
+*                 Detach from what attach() used (keep your own references), not
+*                 from the caller's current state: by then the caller may hold a
+*                 new surface. Should not throw: one failing step must not skip
+*                 the rest of the cleanup.
+*   - `destroy()` core calls it AFTER `detach()`: it must not detach again. A
+*                 destroy that throws still has the instance evicted.
 *   - `render()` is NOT called.
+*
+* Caller contract (optional):
+*   - `surface_ready()` a caller whose surface is built lazily resolves it once
+*                 the surface of its CURRENT render exists (component_geolocation:
+*                 the Leaflet map, built when it scrolls into view). Core awaits it
+*                 before every attach(), without timeout; a caller render, caller
+*                 destroy or teardown cancels the wait. A rejection is an attach
+*                 failure.
 *
 * Keys: the attach key is tool name + `caller.id` (get_attach_key) — per live
 * caller instance. The tool instance's `id_variant` is `caller.id` too: with
@@ -1928,7 +2057,8 @@ const on_caller_destroy = (open_key, entry) => {
 *        `render_<caller.id>`  → schedule_reattach
 *        `destroy_<caller.id>` → on_caller_destroy (detach always; teardown when
 *                                the caller is really destroyed)
-*   5. first attach (queued), then the attached markers.
+*   5. first attach (queued; awaits the caller's surface_ready() when it has one),
+*      then the attached markers.
 *
 * Failure (load, build, missing attach/detach, attach throws or is falsy): the
 * instance is destroyed, keys and subscriptions dropped, button markers reset, the
@@ -2009,6 +2139,7 @@ const view_attach = async function(options) {
 					await tool_instance.destroy(true, true, true)
 				} catch (destroy_error) {
 					console.error(`view_attach: '${tool_name}' destroy after failure failed:`, destroy_error);
+					release_failed_instance(tool_instance)
 				}
 			}
 			attaching_tool_keys.delete(open_key)
@@ -2071,7 +2202,8 @@ const view_attach = async function(options) {
 			surface_attached	: false,
 			closing_promise		: null,
 			queue				: Promise.resolve(),
-			reattach_pending	: false
+			reattach_pending	: false,
+			interrupt			: new_interrupt()
 		}
 		attached_tools.set(open_key, entry)
 		const current_entry = entry

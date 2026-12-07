@@ -882,6 +882,107 @@ describe(`COMPONENT_GEOLOCATION REBUILD AFTER destroy(delete_self=false) (refres
 
 
 
+// PLAIN RE-RENDER + THE ATTACH-TOOL SURFACE HOOK
+// A plain render (no destroy before it) gives the component a new node and a new map
+// container; the map on the replaced node must be released, not left alive off-DOM with
+// self.map pointing at it until the lazy build runs. And surface_ready() — the caller
+// hook tool_common's open_as:'attach' awaits before every attach() — resolves only when
+// the map of the CURRENT render exists.
+describe(`COMPONENT_GEOLOCATION STALE MAP RELEASE + surface_ready`, function() {
+
+	this.timeout(15000);
+
+	let instance = null
+
+	after(async function() {
+		if (instance && instance.status!=='destroyed') {
+			await instance.destroy(true)
+		}
+		while (component_container.firstChild) {
+			component_container.removeChild(component_container.firstChild)
+		}
+	})
+
+	it(`get_map releases a map left on a REPLACED container; a live sibling map is kept`, async function() {
+
+		instance = await build_empty_instance('stale_map')
+
+		const old_holder = create_map_holder(component_container, 0)
+		assert.isTrue(await instance.get_map(old_holder, 0))
+		const old_map = instance.map
+		// (release_map calls map.off() first, so an 'unload' listener cannot observe it:
+		// a removed Leaflet map takes its panes out of its container)
+		assert.isNotNull(old_holder.querySelector('.leaflet-pane'), 'precondition: the old map is mounted')
+
+		// a plain re-render replaced the node: the old container leaves the page
+		old_holder.remove()
+		const new_holder = create_map_holder(component_container, 0)
+		assert.isTrue(await instance.get_map(new_holder, 0))
+
+		assert.notStrictEqual(instance.map, old_map, 'a new map on the new container')
+		assert.isNull(old_holder.querySelector('.leaflet-pane'), 'the off-DOM map was removed (released), not left alive')
+		assert.strictEqual(instance.map.getContainer(), new_holder)
+
+		// a container still on the page (a sibling entry) is not released
+		const live_map = instance.map
+		const sibling_holder = create_map_holder(component_container, 1)
+		assert.isTrue(await instance.get_map(sibling_holder, 1))
+		assert.isNotNull(new_holder.querySelector('.leaflet-pane'), 'a map whose container is connected is kept')
+		live_map.remove() // the sibling's map is this test's own; instance.map is released in after()
+	});
+
+	it(`surface_ready: at once when the current map is on the page, or when there is no map container`, async function() {
+
+		// the map built above is connected
+		const at_once = await Promise.race([instance.surface_ready(), new Promise(r => setTimeout(() => r('pending'), 50))])
+		assert.isTrue(at_once, 'resolves at once with a connected map')
+
+		const fresh = await build_empty_instance('surface_no_container')
+		try {
+			fresh.node = document.createElement('div') // a view without .leaflet_map (list/search)
+			const no_container = await Promise.race([fresh.surface_ready(), new Promise(r => setTimeout(() => r('pending'), 50))])
+			assert.isTrue(no_container, 'nothing to wait for without a map container')
+		} finally {
+			await fresh.destroy(true)
+		}
+	});
+
+	it(`surface_ready: waits for the map of the current render; notify resolves, a failed build rejects`, async function() {
+
+		const fresh = await build_empty_instance('surface_pending')
+		try {
+			// the current render's container exists, its map is not built yet (lazy)
+			fresh.node = document.createElement('div')
+			create_map_holder(fresh.node, 0)
+
+			let settled = false
+			const waiting = fresh.surface_ready().then(value => { settled = true; return value })
+			const second = fresh.surface_ready()
+			await new Promise(r => setTimeout(r, 50))
+			assert.isFalse(settled, 'pending until the map is built')
+
+			fresh.notify_surface_ready()
+			assert.isTrue(await waiting, 'resolved by notify_surface_ready')
+			assert.isTrue(await second, 'every pending caller is resolved')
+
+			const failing = fresh.surface_ready()
+			const build_error = new Error('map build failed on purpose')
+			fresh.notify_surface_ready(build_error)
+			let rejected = null
+			try {
+				await failing
+			} catch (error) {
+				rejected = error
+			}
+			assert.strictEqual(rejected, build_error, 'a failed build rejects the wait')
+		} finally {
+			await fresh.destroy(true)
+		}
+	});
+});
+
+
+
 describe(`COMPONENT_GEOLOCATION CHANGED INDICATOR (common .modified line, blocks nothing)`, function() {
 
 	this.timeout(15000);

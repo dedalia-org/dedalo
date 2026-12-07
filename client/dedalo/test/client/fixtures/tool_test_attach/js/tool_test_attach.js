@@ -19,7 +19,7 @@ import { tool_common, wire_tool } from '../../../../../core/tools_common/js/tool
  *
  * Every lifecycle call is recorded in `attach_fixture.log`; the suite steers the
  * failure modes through the same object (a slow attach, a throwing or falsy
- * attach, a missing detach).
+ * attach, a missing detach, a throwing detach or destroy).
  */
 export const attach_fixture = {
 	log: [],
@@ -27,12 +27,16 @@ export const attach_fixture = {
 	attach_throws: false,
 	attach_result: true,
 	omit_detach: false,
+	detach_throws: false,
+	destroy_throws: false,
 	reset() {
 		this.log = [];
 		this.attach_delay_ms = 0;
 		this.attach_throws = false;
 		this.attach_result = true;
 		this.omit_detach = false;
+		this.detach_throws = false;
+		this.destroy_throws = false;
 	},
 	count(op) {
 		return this.log.filter((entry) => entry.op === op).length;
@@ -99,6 +103,9 @@ tool_test_attach.prototype.attach = async function () {
 
 tool_test_attach.prototype.detach = async function () {
 	attach_fixture.log.push({ op: 'detach', id: this.id });
+	if (attach_fixture.detach_throws === true) {
+		throw new Error('tool_test_attach: detach failed on purpose');
+	}
 	// tolerates an already-gone surface (the caller's node may have been replaced)
 	this.surface?.remove();
 	this.surface = null;
@@ -107,5 +114,10 @@ tool_test_attach.prototype.detach = async function () {
 
 tool_test_attach.prototype.destroy = async function (...args) {
 	attach_fixture.log.push({ op: 'destroy', id: this.id });
+	// a half torn-down tool: throws BEFORE common.destroy, so it stays registered
+	// with its 'built' status — what a cached reopen would find
+	if (attach_fixture.destroy_throws === true) {
+		throw new Error('tool_test_attach: destroy failed on purpose');
+	}
 	return common.prototype.destroy.apply(this, args);
 };

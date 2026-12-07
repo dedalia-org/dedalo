@@ -518,34 +518,7 @@ export const component_geolocation = function(){
 	component_geolocation.prototype.render				= common.prototype.render
 	component_geolocation.prototype.destroy				= async function(delete_self=true, delete_dependencies=false, remove_dom=false) {
 		const self = this
-		// theme_observer watches document.documentElement[data-theme] to swap OSM tiles;
-		// it must be disconnected here to prevent the callback referencing a torn-down map.
-		if (self.theme_observer) {
-			self.theme_observer.disconnect()
-			self.theme_observer = null
-		}
-		// disconnect resize observers (created per content_value render)
-		if (Array.isArray(self.resize_observers)) {
-			self.resize_observers.forEach(observer => observer.disconnect())
-			self.resize_observers = []
-		}
-		// release the Leaflet map: it holds tile layers, DOM and many self.map.on(...)
-		// handlers that close over self. Without this the whole instance graph leaks.
-		if (self.map) {
-			try {
-				self.map.off()
-				self.map.remove()
-			} catch (e) {
-				console.warn('component_geolocation destroy: error removing map', e)
-			}
-			self.map = null
-			// the control is bound to the removed map: refresh (destroy without delete_self)
-			// would reuse it, and its overlay clicks add markers to a pane-less map
-			self.layer_control = false
-			self.tile_layer = null
-			self.source_layers = {}
-			self.FeatureGroup = {}
-		}
+		self.release_map()
 		return common.prototype.destroy.call(self, delete_self, delete_dependencies, remove_dom)
 	}
 	component_geolocation.prototype.refresh				= common.prototype.refresh
@@ -590,6 +563,112 @@ export const component_geolocation = function(){
 
 
 /**
+* RELEASE_MAP
+* Releases the Leaflet map and everything bound to it. Shared by destroy (and so by
+* every refresh) and by get_map, which releases a map left on a REPLACED node: a plain
+* re-render (render() without destroy) builds a new container, and without this the old
+* map stayed alive off-DOM — its observers, its handlers closing over self, and
+* whatever an attached tool hung on it.
+* - theme_observer watches document.documentElement[data-theme] to swap OSM tiles;
+*   disconnected so the callback never references a torn-down map.
+* - resize_observers (one per content_value render) keep the old node graph alive.
+* - the map holds tile layers, DOM and many self.map.on(...) handlers closing over self.
+* - layer_control / tile_layer / source_layers / FeatureGroup are bound to the removed
+*   map: a refresh would reuse them, and the control's overlay clicks would add markers
+*   to a pane-less map.
+* @returns {void}
+*/
+component_geolocation.prototype.release_map = function() {
+
+	const self = this
+
+	if (self.theme_observer) {
+		self.theme_observer.disconnect()
+		self.theme_observer = null
+	}
+	if (Array.isArray(self.resize_observers)) {
+		self.resize_observers.forEach(observer => observer.disconnect())
+		self.resize_observers = []
+	}
+	if (self.map) {
+		try {
+			self.map.off()
+			self.map.remove()
+		} catch (e) {
+			console.warn('component_geolocation release_map: error removing map', e)
+		}
+		self.map = null
+		self.layer_control = false
+		self.tile_layer = null
+		self.source_layers = {}
+		self.FeatureGroup = {}
+	}
+}//end release_map
+
+
+
+/**
+* SURFACE_READY
+* Caller readiness hook of the tool `open_as:'attach'` contract (tool_common
+* wait_surface_ready): resolves once the Leaflet map of the CURRENT render exists.
+* The map is built lazily (when its container scrolls into view), so a tool attached
+* — or re-attached after a refresh — while the map is off-screen waits here instead
+* of polling with a timeout. Resolves at once when the map is already on the current
+* node, or when the current node has no map container at all (list/search views:
+* nothing to wait for). Rejects when the map build fails (notify_surface_ready(error)):
+* core reports it as an attach failure. Core cancels the wait on a caller render or
+* destroy.
+* @returns {Promise<boolean>}
+*/
+component_geolocation.prototype.surface_ready = function() {
+
+	const self = this
+
+	if (self.map && self.map.getContainer()?.isConnected) {
+		return Promise.resolve(true)
+	}
+	if (!self.node?.querySelector?.('.leaflet_map')) {
+		return Promise.resolve(true)
+	}
+
+	if (!self.surface_ready_waiter) {
+		let resolve, reject
+		const promise = new Promise((done, fail) => { resolve = done; reject = fail })
+		self.surface_ready_waiter = {promise, resolve, reject}
+	}
+
+	return self.surface_ready_waiter.promise
+}//end surface_ready
+
+
+
+/**
+* NOTIFY_SURFACE_READY
+* Called by the edit views once get_map has built the map AND its layers are loaded
+* (resolves every pending surface_ready()), or with the error when the build failed
+* (rejects it).
+* @param {*} [error] - The map build error; absent on success
+* @returns {void}
+*/
+component_geolocation.prototype.notify_surface_ready = function(error) {
+
+	const self = this
+
+	const waiter = self.surface_ready_waiter
+	self.surface_ready_waiter = null
+	if (!waiter) {
+		return
+	}
+	if (error) {
+		waiter.reject(error)
+	} else {
+		waiter.resolve(true)
+	}
+}//end notify_surface_ready
+
+
+
+/**
 * INIT
 * Initialises the geolocation component instance after the base component_common
 * init has run. Sets all Leaflet-specific state properties to their defaults and
@@ -621,6 +700,7 @@ component_geolocation.prototype.init = async function(options) {
 		self.source_layers		= {}    // proxied source layers by '<kind>:<id>' -> {layer, name}; see build_source_layers
 		self.tile_retry_delays	= TILE_RETRY_DELAYS_MS // ms before each retry of a refused tile; see retry_refused_tiles
 		self.camera_is_moving	= false // true while move_camera drives the map; see move_camera
+		self.surface_ready_waiter = null // pending surface_ready() promise; see notify_surface_ready
 
 	// temporary data_value: component_geolocation does not save the values when the inputs change their value.
 	// We need a temporary value for all current values of the inputs (lat, lon, zoom, alt)
@@ -1514,6 +1594,12 @@ component_geolocation.prototype.get_map = async function(map_container, key) {
 	// map on it would steal self.map/layer_control from the new render and leak its observers
 		if (self.status==='destroyed' || !map_container.isConnected) {
 			return false
+		}
+
+	// a map left on a node a plain re-render replaced: release it before building the new
+	// one (a map whose container is still on the page is a sibling entry's — kept)
+		if (self.map && !self.map.getContainer()?.isConnected) {
+			self.release_map()
 		}
 
 	// stored entry — null when the record has no geolocation value

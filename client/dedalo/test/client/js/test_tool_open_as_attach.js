@@ -527,4 +527,167 @@ describe('TOOL OPEN_AS ATTACH (view_attach)', function () {
 		assert.isTrue(is_tool_attached(TOOL_NAME, caller));
 		assert.equal(signals.length, 0, 'no error surfaced');
 	});
+
+	// DEFERRED. A promise the test settles by hand (the caller's surface_ready hook).
+	const deferred = () => {
+		let resolve;
+		let reject;
+		const promise = new Promise((done, fail) => {
+			resolve = done;
+			reject = fail;
+		});
+		return { promise, resolve, reject };
+	};
+	const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+	it('caller surface_ready: the first attach waits for the caller surface (no timeout), then attaches', async () => {
+		const ready = deferred();
+		let asked = 0;
+		caller.surface_ready = () => {
+			asked++;
+			return ready.promise;
+		};
+
+		const pending = open();
+		await wait_for(() => asked === 1, 'core asked the caller for its surface');
+		await sleep(100);
+		assert.equal(fixture.count('attach'), 0, 'attach() waits for the surface');
+		assert.equal(tool_buttons(caller)[0].getAttribute('aria-busy'), 'true', 'still loading meanwhile');
+
+		ready.resolve(true);
+		const instance = await pending;
+
+		assert.isObject(instance, 'the open resolves once the surface is ready');
+		assert.equal(fixture.count('attach'), 1);
+		assert.equal(surfaces(caller.node).length, 1);
+		assert.isTrue(is_tool_attached(TOOL_NAME, caller));
+		assert.equal(signals.length, 0, 'no error surfaced');
+	});
+
+	it('re-attach waits for the NEW surface; a toggle-off while waiting tears down at once', async () => {
+		const instance = await open();
+		assert.isObject(instance);
+
+		const never_ready = deferred();
+		let asked = 0;
+		caller.surface_ready = () => {
+			asked++;
+			return never_ready.promise;
+		};
+		await caller.build(false);
+		await caller.render();
+		await wait_for(() => asked === 1, 'the re-attach asked for the new surface');
+		assert.equal(fixture.count('detach'), 1, 'detached from the old surface first');
+		assert.equal(fixture.count('attach'), 1, 'not re-attached before the surface is ready');
+
+		// (!) the waiting re-attach holds the entry queue: without the interrupt the
+		// teardown would queue behind it forever and this open would never resolve
+		const off = await open();
+
+		assert.isFalse(off, 'the toggle-off resolves');
+		assert.equal(fixture.count('destroy'), 1, 'torn down');
+		assert.equal(instance.status, 'destroyed');
+		assert.isFalse(is_tool_attached(TOOL_NAME, caller));
+		assert.equal(surfaces().length, 0);
+
+		never_ready.resolve(true); // a late surface attaches nothing
+		await sleep(50);
+		assert.equal(fixture.count('attach'), 1, 'no attach after the teardown');
+	});
+
+	it('a newer render supersedes a pending wait: ONE re-attach, onto the newest node', async () => {
+		assert.isObject(await open());
+
+		const waits = [];
+		caller.surface_ready = () => {
+			const wait = deferred();
+			waits.push(wait);
+			return wait.promise;
+		};
+		await caller.build(false);
+		await caller.render();
+		await wait_for(() => waits.length === 1, 'first re-attach waiting');
+		const superseded_node = caller.node;
+
+		await caller.build(false);
+		await caller.render();
+		await wait_for(() => waits.length === 2, 'the newer render waits on its own surface');
+		const newest_node = caller.node;
+		assert.notStrictEqual(newest_node, superseded_node);
+
+		waits[1].resolve(true);
+		await wait_for(() => fixture.count('attach') === 2, 'the newest render re-attached');
+		waits[0].resolve(true); // the superseded surface turns up late: ignored
+		await sleep(50);
+
+		assert.equal(fixture.count('attach'), 2, 'one re-attach, not one per render');
+		assert.equal(fixture.count('detach'), 1, 'detached once (the cancelled wait attached nothing)');
+		assert.equal(surfaces().length, 1, 'one tool UI in the document');
+		assert.equal(surfaces(newest_node).length, 1, 'on the newest node');
+		assert.isTrue(is_tool_attached(TOOL_NAME, caller));
+		assert.equal(signals.length, 0, 'no error surfaced');
+	});
+
+	it('failure: the caller surface_ready rejects — false, cleaned, one error', async () => {
+		const failed_log = await assert_failure(
+			'surface rejects',
+			() => {
+				let first = true;
+				caller.surface_ready = () => {
+					if (first) {
+						first = false;
+						return Promise.reject(new Error('no surface on purpose'));
+					}
+					return Promise.resolve(true);
+				};
+			},
+			0,
+		);
+		assert.deepEqual(
+			failed_log.map((e) => e.op),
+			['init', 'build', 'destroy'],
+			'a rejected surface → destroyed, attach() never called',
+		);
+	});
+
+	it('detach throws on toggle-off: the teardown still destroys and clears; a reopen attaches', async () => {
+		const instance = await open();
+		assert.isObject(instance);
+
+		fixture.detach_throws = true;
+		const off = await open();
+
+		assert.isFalse(off);
+		assert.equal(fixture.count('detach'), 1);
+		assert.equal(fixture.count('destroy'), 1, 'destroy() still ran');
+		assert.equal(instance.status, 'destroyed');
+		assert.isFalse(is_tool_attached(TOOL_NAME, caller));
+		assert.isFalse(caller.node.hasAttribute('data-tools-attached'), 'marker cleared');
+		assert.equal(tool_buttons(caller)[0].getAttribute('aria-pressed'), 'false');
+
+		fixture.detach_throws = false;
+		for (const surface of surfaces()) surface.remove(); // what the failed detach left
+		const reopened = await open();
+		assert.isObject(reopened, 'a reopen attaches');
+		assert.notStrictEqual(reopened, instance);
+		assert.isTrue(is_tool_attached(TOOL_NAME, caller));
+	});
+
+	it('destroy throws on toggle-off: the instance is evicted; a reopen builds a fresh one (no "already running")', async () => {
+		const instance = await open();
+		assert.isObject(instance);
+
+		fixture.destroy_throws = true;
+		assert.isFalse(await open(), 'the toggle-off resolves');
+		assert.isNull(get_instance_by_id(instance.id), 'evicted from the instances registry');
+		assert.equal(instance.status, 'destroyed', 'never reused as a live instance');
+		assert.isFalse(is_tool_attached(TOOL_NAME, caller));
+
+		fixture.destroy_throws = false;
+		const reopened = await open();
+		assert.isObject(reopened, 'a reopen attaches (the half-destroyed instance is not "already running")');
+		assert.notStrictEqual(reopened, instance, 'a fresh instance');
+		assert.equal(fixture.count('init'), 2, 'built anew');
+		assert.isTrue(is_tool_attached(TOOL_NAME, caller));
+	});
 });
