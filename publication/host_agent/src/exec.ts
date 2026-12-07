@@ -521,11 +521,17 @@ export const hostProbe: ExecProbe = Object.freeze({
   },
 });
 
+/**
+ * The systemctl argument for a planned unit: a BARE name is its service (`<unit>.service`); a name
+ * ending `.timer` is that timer itself (the audit rotation's `<agent unit>-audit-rotate.timer`,
+ * becc9cc4c6). Suffixing the timer too made systemd look for `<…>.timer.service` and refuse the
+ * enable on every real host (EL drill 2026-12-07) — the unit gates fake this door.
+ */
 function provisionUnit(unit: string): string {
   if (!UNIT_NAME_PATTERN.test(unit) || unit.endsWith('.service')) {
     throw new Error(`exec: '${unit}' is not a bare unit name (${UNIT_NAME_PATTERN.source})`);
   }
-  return `${unit}.service`;
+  return unit.endsWith('.timer') ? unit : `${unit}.service`;
 }
 
 function provisionAbsolute(label: string, path: string): string {

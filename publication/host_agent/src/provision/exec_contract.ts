@@ -146,6 +146,7 @@ export interface ProvisionExec {
   groupId(name: string): number | null; //              ['getent','group',name]
   /** The account's database groups: primary + all (primary included). null = unknown user. */
   userGroups(name: string): { primary: number; all: number[] } | null; // ['id','-g',name] + ['id','-G',name]
+  /** A bare unit name means `<unit>.service`; a name ending `.timer` is that timer (the audit rotation's). */
   unitState(unit: string): { enabled: boolean; active: boolean }; // is-enabled / is-active --quiet
   daemonReload(): ExecResult; //                         ['systemctl','daemon-reload']
   enableUnit(unit: string): ExecResult; //               ['systemctl','enable',<unit>.service]

@@ -284,6 +284,27 @@ describe('exact argv through the injected spawner', () => {
     }
   });
 
+  // EL drill 2026-12-07: the audit rotation's timer (becc9cc4c6) was suffixed `.service` too, and
+  // systemd refused `enable <…>.timer.service` on every real host — the plan/apply gates fake this door.
+  test('a planned unit: a bare name is its .service, a .timer name is that timer (never .timer.service)', () => {
+    const { spawner, calls } = recording();
+    const x = provisionExec(spawner, probeOf({}), '/nonexistent/dd_extract_base');
+    const TIMER = 'dedalo-publication-host-drill-audit-rotate.timer';
+    x.enableUnit(TIMER);
+    x.startUnit(TIMER);
+    x.unitState(TIMER);
+    x.enableUnit('dedalo-publication-host-drill');
+    expect(calls.map(c => c.argv)).toEqual([
+      ['systemctl', 'enable', TIMER],
+      ['systemctl', 'reset-failed', TIMER],
+      ['systemctl', 'start', TIMER],
+      ['systemctl', 'is-enabled', '--quiet', TIMER],
+      ['systemctl', 'is-active', '--quiet', TIMER],
+      ['systemctl', 'enable', 'dedalo-publication-host-drill.service'],
+    ]);
+    expect(() => x.enableUnit('dedalo-publication-host-drill.service')).toThrow(/not a bare unit name/);
+  });
+
   test('an EL FPM install is a real file too; EL has no a2enmod', () => {
     const { spawner, calls } = recording();
     const x = initExec(spawner, EL);
