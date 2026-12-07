@@ -312,7 +312,7 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/publicat
 
 ## GET /{db}/tables/{table}/records/{id}/av-fragments
 
-Extracts transcription excerpts with their `[tc-in-out]` timecode ranges and media URLs, joining the audiovisual assets for video and image. Like text fragments, but with media and speakers and **no** `column` parameter (the transcription source is fixed).
+Extracts transcription excerpts with their media window (estimated from the `[TC_…_TC]` marks) and media URLs, joining the audiovisual assets for video and image. Like text fragments, but with media and speakers and **no** `column` parameter (the transcription source is fixed).
 
 **Path params:** `db`, `table`, `id`.
 

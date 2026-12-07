@@ -1580,6 +1580,12 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Publication API v2 audiovisual fragments now play the passage they show.**
+
+    The v2 AV endpoints read a timecode format that Dédalo transcriptions do not use, so on real interviews every free-search fragment pointed at `?vbegin=0&vend=0` and `/av-indexation-fragment` returned the whole transcription with its marks. They now read the transcription's `[TC_…_TC]` marks. The window of a search fragment is estimated for the excerpt's first and last characters, interpolating between the surrounding marks over the spoken text only (index marks and HTML do not count). It is rounded outward to whole seconds, so the clip never cuts the first or last word. An indexation fragment returns just the passages that overlap its window, without marks.
+
+    Wire contract: `WC-2026-12-07-publication-api-v2-timecode-estimate`.
+
 - **Publication API v2 relation resolution now keeps the stored order.**
 
     `resolve_relations` used to return related rows in database order (effectively by `section_id`), so a case whose events were stored as 39, 16, 49, 48, 17 came back 16, 17, 39, 48, 49 and timelines or document sequences built from that order were silently re-sorted. Resolved rows now follow the order of the stored relation, at every nesting level. A repeated id resolves once, at its first position; an id with no published row is left out without moving the rest. Each requested column is also read once for the whole page instead of once per row.
@@ -3670,7 +3676,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-27-indexation-grid-tool-mode`.
 
-??? note "Wire contract — 121 entries"
+??? note "Wire contract — 122 entries"
 
     - `WC-2026-11-27-implicit-section-ddo-own-mode`
     - `WC-2026-11-27-indexation-grid-tool-mode`
@@ -3793,6 +3799,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-01-publication-host-web-access-computed`
     - `WC-2026-12-06-publication-api-v2-resolve-honours-lang`
     - `WC-2026-12-07-publication-api-v2-resolve-keeps-order`
+    - `WC-2026-12-07-publication-api-v2-timecode-estimate`
 
 ## 7.0.0-beta.9 — 2026-11-26
 

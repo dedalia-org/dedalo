@@ -6,7 +6,7 @@
  *   - `textFragments`   — find passages inside ONE known record (books, theses), with page
  *                         references from Dédalo's `[page-n-N]` markers.
  *   - `avFragments`     — the same, for an audiovisual record: passages carry the
- *                         `[tc-in-out]` timecode window, so the answer is a video clip.
+ *                         timecode window of the excerpt, so the answer is a video clip.
  *
  * The division of labour matters: the DATABASE decides which records match (that is what
  * the FULLTEXT index is for), and JAVASCRIPT cuts the excerpts (utils/fragments) — the
@@ -24,7 +24,8 @@ import { avSchema, config } from '../config';
 import { parseJsonStrings } from '../utils/parse-json';
 import { NotFoundError, ValidationError, isMissingTableOrColumnError } from '../errors';
 import { COLUMNS } from '../constants';
-import { extractFragments, extractPreviewFragments, pageAtPosition, timecodesAtPosition } from '../utils/fragments';
+import { extractFragments, extractPreviewFragments, pageAtPosition } from '../utils/fragments';
+import { buildTimeline, fragmentWindow, mediaWindowUrl } from '../utils/timecode';
 import { resolveRelations, resolveInverseRelations, normalizeResolveRelations, normalizeResolveInverseRelations } from './resolve.service';
 import { assertTableExists, quotedColumns, tableHasColumn, withTableProjection } from './schema.service';
 
@@ -260,9 +261,10 @@ export async function textFragments(
 /**
  * Passages from an audiovisual record's transcription, each turned into a playable clip.
  *
- * This is `textFragments` with the timeline attached: the transcription is annotated with
- * `[tc-in-out]` markers, so the character position of a match maps back to a moment in
- * the video, and the fragment is returned as a media URL carrying that window. The record
+ * This is `textFragments` with the timeline attached: the transcription carries
+ * `[TC_…_TC]` point marks, so the excerpt's first and last characters map back to moments
+ * in the video (utils/timecode.ts estimates between marks), and the fragment is returned
+ * as a media URL carrying that window — the clip plays exactly the excerpt shown. The record
  * row and its media row are joined here because the text and the video file that the text
  * transcribes live in different published tables.
  *
@@ -336,10 +338,9 @@ export async function avFragments(
   const transcription =
     (row.transcription as string) || (row[avSchema.transcriptionColumn] as string) || '';
 
+  const timeline = buildTimeline(transcription);
   return extractFragments(transcription, terms, max_characters, max_occurrences).map(fragment => {
-    // The timecode of a match is the window OPEN at that character: markers precede the
-    // speech they time, so the covering window is the last one before the match position.
-    const { tcIn, tcOut } = timecodesAtPosition(transcription, fragment.position);
+    const { tcIn, tcOut } = fragmentWindow(timeline, fragment.start, fragment.end);
     return {
       transcription: fragment.text,
       media: buildMediaInfo(row, tcIn, tcOut),
@@ -361,7 +362,7 @@ export function buildMediaInfo(row: Record<string, unknown>, tcIn: number, tcOut
   const image = row.image as string | undefined;
 
   return {
-    video_url: video ? `${config.MEDIA_BASE_URL}/${video}?vbegin=${tcIn}&vend=${tcOut}` : '',
+    video_url: mediaWindowUrl(video, tcIn, tcOut),
     image_url: image ? `${config.MEDIA_BASE_URL}/${image}` : '',
     tc_in: tcIn,
     tc_out: tcOut,

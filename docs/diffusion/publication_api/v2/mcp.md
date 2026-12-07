@@ -176,7 +176,7 @@ Extract audiovisual interview excerpts with video timecodes, media URLs and spea
 | `max_characters` | number | no | Characters per fragment (default `320`). |
 | `max_occurrences` | number | no | Fragments per term (default `1`). |
 
-Returns `{ data: [{ transcription, media:{ video_url, image_url, tc_in, tc_out }, speakers:[] }] }`. The media URLs encode the timecode window, e.g. `…/video.mp4?vbegin=120&vend=180`. This tool takes **no** `column` argument.
+Returns `{ data: [{ transcription, media:{ video_url, image_url, tc_in, tc_out }, speakers:[] }] }`. The media URLs encode the timecode window, e.g. `…/video.mp4?vbegin=120&vend=180`, estimated from the transcription's `[TC_…_TC]` marks exactly as the REST endpoint does (see [How the window is estimated](search_and_fragments.md)). This tool takes **no** `column` argument.
 
 ### `get_av_indexation_fragment`
 

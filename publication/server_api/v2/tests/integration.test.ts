@@ -19,7 +19,7 @@ const interviewRows = [
     lang: 'lg-eng',
     code: 'OH-001',
     title: 'Interview with María',
-    transcription: '[tc-0-10] intro text [page-n-1] the guerra started here [tc-10-20] more about guerra and exile [page-n-2] ending',
+    transcription: '[TC_00:00:00.000_TC] intro text [page-n-1] the guerra started here [TC_00:00:10.000_TC] more about guerra and exile [page-n-2] ending',
     image: 'img1.jpg',
     dd_relations: '[{"section_tipo":"rsc170","section_id":2}]',
   },
@@ -131,7 +131,7 @@ async function mockDbExecute(_db: string, sql: string, params: unknown[] = []): 
   if (s.includes('LEFT JOIN informant')) {
     return [{
       section_id: 1, code: 'OH-001', title: 'Interview with María',
-      transcription: '[tc-0-10] hello [tc-10-20] guerra talk here [tc-20-30] tail',
+      transcription: '[TC_00:00:00.000_TC] hello [TC_00:00:10.000_TC] guerra talk here [TC_00:00:20.000_TC] tail',
       video: 'v.mp4', image: 'img1.jpg', name: 'María', surname: 'García',
     }];
   }
@@ -413,6 +413,20 @@ describe('API integration (mocked DB)', () => {
     expect(fragment.media.tc_in).toBeGreaterThanOrEqual(0);
   });
 
+  test('av fragments carry the estimated window of each excerpt (TODO-105)', async () => {
+    // Marks at 0 s and 10 s; 'guerra' occurs once per stretch. A 10-char excerpt
+    // around each hit maps to its own second, not to 0–0 and not to the whole stretch.
+    // Stretch 1 speaks 37 characters in 10 s (the [page-n-1] mark is silent): hit 1's excerpt
+    // spans spoken chars 12–28 → 3.2–7.6 s; hit 2 follows the last mark, extrapolated at the
+    // same rate: 7–23 chars after it → 11.9–16.2 s. Floored/ceiled outward.
+    const PROBE = [[3, 8], [11, 17]];
+    const { body } = await get(
+      `/${MOCK_DB}/tables/interview/records/1/av-fragments?terms=guerra&max_occurrences=5&max_characters=10`,
+    );
+    expect(body.data.map((f: { media: { tc_in: number; tc_out: number } }) => [f.media.tc_in, f.media.tc_out])).toEqual(PROBE);
+    expect(body.data[0].media.video_url).toEndWith(`?vbegin=${PROBE[0][0]}&vend=${PROBE[0][1]}`);
+  });
+
   test('fragments 404 for missing record', async () => {
     const { res } = await get(`/${MOCK_DB}/tables/interview/records/999/fragments?terms=x`);
     expect(res.status).toBe(404);
@@ -428,7 +442,7 @@ describe('API integration (mocked DB)', () => {
     expect(body.data.transcription).toBe('guerra talk here');
   });
 
-  // Regression. The transcription is '[tc-0-10] hello [tc-10-20] guerra talk here [tc-20-30] tail'.
+  // Regression. The transcription is '[TC_00:00:00.000_TC] hello [TC_00:00:10.000_TC] guerra talk here [TC_00:00:20.000_TC] tail'.
   // The old scan closed its window only when the start marker was not at index 0, so:
   //   - the 0–10 window never closed and returned the ENTIRE transcription;
   //   - every later window used one marker as both start and end, so the slice held nothing but

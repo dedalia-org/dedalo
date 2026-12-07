@@ -17,7 +17,7 @@
  *      are the names a *standard Dédalo oral-history publication* uses, so the common case
  *      needs no configuration. They are conveniences, never assumptions the query layer is
  *      allowed to depend on.
- *   3. **Dédalo transcription markers** (TC_TAG_PATTERN, PAGE_TAG_PATTERN) — see below.
+ *   3. **Dédalo transcription markers** (TC_TAG_PATTERN, DEDALO_MARK_PATTERN, PAGE_TAG_PATTERN) — see below.
  *
  * Defaults that the client may override live in validators.ts, which imports them from here
  * so the documented default and the enforced default cannot drift apart.
@@ -159,15 +159,28 @@ export const MAX_RESOLVE_ROWS_PER_ID = 32;
 /**
  * Dédalo's inline transcription markers, embedded in the transcription text itself.
  *
- *   [tc-12.5-30.0]  a timecode span (seconds in / seconds out) synchronising the text that
- *                   follows it with the audiovisual media — this is what lets a text search
- *                   return a playable video position.
- *   [page-n-42]     the page of the source document the text that follows came from.
+ *   [TC_00:01:02.345_TC]  a timecode POINT: the speech at this character is at this second.
+ *                         Marks are sparse; utils/timecode.ts estimates the time of any
+ *                         position between them — this is what lets a text search return a
+ *                         playable video window.
+ *   [page-n-42]           the page of the source document the text that follows came from.
  *
- * HAZARD: both carry the `g` flag, which makes them STATEFUL (a /g regex keeps a mutable
- * `lastIndex` between calls). utils/fragments.ts therefore never uses these objects to
- * match — it rebuilds a fresh regex from `.source` each time. Calling .exec()/.test()
- * directly on these exported constants would make a match depend on whoever matched last.
+ * DEDALO_MARK_PATTERN matches EVERY in-text mark of the text_area grammar (timecode, index
+ * open/close, reference, person, geo, page, note, lang, draw, svg — the engine's own
+ * src/core/resolve/tr_marks.ts families): `type-state-id`, an optional `-label` (≤22, no
+ * `-`/`]`) and an optional `-data:…:data` payload that ends at the FIRST `:data]` (a payload
+ * may hold `]`, e.g. draw JSON). The payload is bounded ({0,4096}) so an unterminated opener
+ * costs a bounded scan; a longer payload is not a mark here.
+ * HTML_TAG_PATTERN / HTML_ENTITY_PATTERN: the rich-text editor's markup and escapes.
+ *
+ * HAZARD: all carry the `g` flag, which makes them STATEFUL (a /g regex keeps a mutable
+ * `lastIndex` between calls). Consumers therefore never use these objects to match — they
+ * rebuild a fresh regex from `.source` each time. Calling .exec()/.test() directly on these
+ * exported constants would make a match depend on whoever matched last.
  */
-export const TC_TAG_PATTERN = /\[tc-(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)\]/g;
+export const TC_TAG_PATTERN = /\[TC_([0-9]{1,2}):([0-9]{1,2}):([0-9]{1,2}(?:\.[0-9]{1,3})?)_TC\]/g;
+export const DEDALO_MARK_PATTERN =
+  /\[(?:TC_[0-9]{1,2}:[0-9]{1,2}:[0-9]{1,2}(?:\.[0-9]{1,3})?_TC|(?:\/?(?:index|reference)|geo|page|note|lang|draw|svg)-[a-z]-[0-9]{1,6}(?:-[^\-\]]{0,22})?(?:-data:[\s\S]{0,4096}?:data)?|person-[a-z]-[0-9]{0,6}(?:-[^\-\]]{0,22})?(?:-data:[\s\S]{0,4096}?:data)?)\]/g;
+export const HTML_TAG_PATTERN = /<\/?[a-z][^<>]{0,1024}>/gi;
+export const HTML_ENTITY_PATTERN = /&(?:[a-z][a-z0-9]{0,31}|#[0-9]{1,8}|#x[0-9a-f]{1,8});/gi;
 export const PAGE_TAG_PATTERN = /\[page-n-(\d+)\]/g;

@@ -194,7 +194,7 @@ export type FragmentsQuery = z.infer<typeof fragmentsQuerySchema>;
 export type AvFragmentsQuery = z.infer<typeof avFragmentsQuerySchema>;
 
 // tc_in/tc_out are media timecodes in SECONDS, so unlike every other numeric param here they
-// are deliberately not .int() — a timecode is fractional ([tc-12.5-30.0], see
+// are deliberately not .int() — a timecode is fractional ([TC_00:00:12.500_TC], see
 // TC_TAG_PATTERN). They are non-negative, since they index into a media file from its start.
 export const avIndexationParamsSchema = z.object({
   section_id: boundedSectionId,

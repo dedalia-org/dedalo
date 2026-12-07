@@ -72,7 +72,8 @@ export interface TextFragment {
  * Playable media for a fragment. The URLs are built from MEDIA_BASE_URL and the
  * timecodes (`?vbegin=…&vend=…`), and are the EMPTY STRING when the record has no
  * video/image — never null, so a client can concatenate without a guard.
- * `tc_in`/`tc_out` are seconds, both `0` when no `[tc-…]` marker covers the match.
+ * `tc_in`/`tc_out` are seconds, both `0` when the text carries no `[TC_…_TC]` mark;
+ * `tc_out` `0` alone means "play on" (the end could not be placed after the start).
  */
 export interface MediaInfo {
   video_url: string;

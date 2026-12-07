@@ -1,0 +1,266 @@
+/**
+ * THE TRANSCRIPTION TIMELINE — the ONE place v2 turns a character position of a published
+ * transcription into a moment of its video, and a text fragment into a media window
+ * (`MEDIA_BASE_URL/<video>?vbegin=<tc_in>&vend=<tc_out>`). Every fragment that carries a
+ * clip URL is built here: the free-search av-fragments (search.service) and the indexation
+ * fragment (av-indexation.service).
+ *
+ * The data. A Dédalo transcription is one text carrying inline POINT marks
+ * `[TC_HH:MM:SS.mmm_TC]` — "the speech at this character is at this second" — dropped by
+ * the transcriber every so often, not around every sentence. Between two marks nothing
+ * says when a word was spoken, so a fragment that starts or ends between marks (a free
+ * search hit: always) needs an ESTIMATE. (v2 once read an invented `[tc-in-out]` span
+ * grammar no producer writes, so every real clip came back as 0–0.)
+ *
+ * The estimate (TODO-105). Linear interpolation over SPOKEN characters between the two
+ * marks around the position: `prev.seconds + spoken(prev → position) × rate`, where `rate`
+ * is the segment's own seconds-per-spoken-character. This is the v1 OptimizeTC idea
+ * (`src/core/resolve/optimize_tc.ts` keeps v1's exact algorithm for the back office) with
+ * its accuracy defects removed — a deliberate divergence, WC-2026-12-07-publication-api-v2-
+ * timecode-estimate:
+ *   - characters are SPOKEN characters: other marks (`[index-…]`, `[page-…]`, `[note-…]`…),
+ *     HTML tags and entities take no speaking time, so they are not counted (v1 counted
+ *     every byte of an index tag's label/data as speech);
+ *   - characters are code points, not UTF-16 units;
+ *   - no 55-character snap to a neighbouring mark — the interpolation is already exact AT
+ *     a mark, and the snap moved positions up to 55 characters (~3 s of speech) off;
+ *   - marks are located where they are, never re-found by value (a repeated time code
+ *     resolved to its first occurrence in v1);
+ *   - outside the marked stretch (before the first mark / after the last) the record's OWN
+ *     average rate extrapolates, instead of pinning to the nearest mark.
+ * The window is then widened to whole seconds — `floor(in)`, `ceil(out)`, the v1 wire
+ * shape — so an estimate never cuts the first or the last word.
+ *
+ * Positions are first moved OUT of any markup they fall inside (an excerpt boundary is
+ * markup-blind and often lands mid `[index-…-data:…:data]` tag): a half tag no longer
+ * matches the grammar and would count as speech.
+ *
+ * Bounded: the markup is found in ONE pass per timeline (one per request), which records a
+ * spoken-character count at every markup boundary and every CHECKPOINT_UNITS of plain text;
+ * a lookup is a binary search plus at most CHECKPOINT_UNITS of counting, never a re-walk of
+ * a stretch.
+ */
+
+import { config } from '../config';
+import {
+	DEDALO_MARK_PATTERN,
+	HTML_ENTITY_PATTERN,
+	HTML_TAG_PATTERN,
+	TC_TAG_PATTERN,
+} from '../constants';
+
+/** One `[TC_…_TC]` point mark: where it sits (UTF-16 offsets) and the second it pins. */
+export interface TcMark {
+	start: number;
+	end: number;
+	seconds: number;
+}
+
+/** A spoken-character count at a UTF-16 offset that is never inside markup. */
+interface Anchor {
+	unit: number;
+	spoken: number;
+}
+
+/** A transcription prepared for timecode lookups — build once per text, query many times. */
+export interface Timeline {
+	text: string;
+	marks: TcMark[];
+	/** Markup spans [start, end), in text order, non-overlapping. */
+	spans: Array<{ start: number; end: number }>;
+	/** Ascending by unit: every span boundary plus a checkpoint every CHECKPOINT_UNITS of plain text. */
+	anchors: Anchor[];
+	/** Seconds per spoken character, first → last mark; null when unknowable. */
+	rate: number | null;
+}
+
+/** Longest plain-text run a lookup ever counts character by character. */
+const CHECKPOINT_UNITS = 4096;
+
+/** Marks, HTML tags and entities, in one alternation (entities are markup that speaks ONE character). */
+const MARKUP_SOURCE = `(${DEDALO_MARK_PATTERN.source})|(${HTML_TAG_PATTERN.source})|(${HTML_ENTITY_PATTERN.source})`;
+
+/** `HH:MM:SS(.mmm)` → seconds, milliseconds kept. */
+function tcToSeconds(hours: string, minutes: string, seconds: string): number {
+	return Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds);
+}
+
+/** Every `[TC_…_TC]` mark of `text`, in text order. */
+export function tcMarks(text: string): TcMark[] {
+	// Fresh /g regex per call: a shared one carries `lastIndex` between callers.
+	const pattern = new RegExp(TC_TAG_PATTERN.source, 'g');
+	return [...text.matchAll(pattern)].map((match) => ({
+		start: match.index,
+		end: match.index + match[0].length,
+		seconds: tcToSeconds(match[1], match[2], match[3]),
+	}));
+}
+
+/** Code points in a plain-text run. */
+function codePoints(text: string, from: number, to: number): number {
+	let count = 0;
+	for (let unit = from; unit < to; unit++) {
+		const code = text.charCodeAt(unit);
+		if (code < 0xdc00 || code > 0xdfff) count++; // a low surrogate completes a pair already counted
+	}
+	return count;
+}
+
+export function buildTimeline(text: string): Timeline {
+	const marks = tcMarks(text);
+	const timeline: Timeline = {
+		text,
+		marks,
+		spans: [],
+		anchors: [{ unit: 0, spoken: 0 }],
+		rate: null,
+	};
+	// No mark, nothing to estimate: skip the markup pass.
+	if (marks.length === 0) return timeline;
+
+	const { spans, anchors } = timeline;
+	let spoken = 0;
+	let cursor = 0;
+	const plainTo = (to: number) => {
+		// Checkpoints inside a plain run keep every lookup's count bounded.
+		while (to - cursor > CHECKPOINT_UNITS) {
+			let next = cursor + CHECKPOINT_UNITS;
+			const code = text.charCodeAt(next);
+			if (code >= 0xdc00 && code <= 0xdfff) next++; // never split a surrogate pair
+			spoken += codePoints(text, cursor, next);
+			cursor = next;
+			anchors.push({ unit: cursor, spoken });
+		}
+		spoken += codePoints(text, cursor, to);
+		cursor = to;
+	};
+
+	for (const match of text.matchAll(new RegExp(MARKUP_SOURCE, 'gi'))) {
+		plainTo(match.index);
+		anchors.push({ unit: match.index, spoken });
+		spans.push({ start: match.index, end: match.index + match[0].length });
+		if (match[3] !== undefined) spoken += 1; // an entity is one spoken character
+		cursor = match.index + match[0].length;
+		anchors.push({ unit: cursor, spoken });
+	}
+	plainTo(text.length);
+	anchors.push({ unit: text.length, spoken });
+
+	if (marks.length >= 2) timeline.rate = stretchRate(timeline, marks[0], marks[marks.length - 1]);
+	return timeline;
+}
+
+/** Last index of `items` whose `key` is ≤ `value`, -1 when none. */
+function lastAtOrBefore<T>(items: T[], key: (item: T) => number, value: number): number {
+	let lo = 0;
+	let hi = items.length - 1;
+	let found = -1;
+	while (lo <= hi) {
+		const mid = (lo + hi) >> 1;
+		if (key(items[mid]) <= value) {
+			found = mid;
+			lo = mid + 1;
+		} else {
+			hi = mid - 1;
+		}
+	}
+	return found;
+}
+
+/** `position` moved to the start of the markup span it falls strictly inside, else unchanged. */
+function outOfMarkup(timeline: Timeline, position: number): number {
+	const i = lastAtOrBefore(timeline.spans, (span) => span.start, position);
+	const span = timeline.spans[i];
+	return span && position > span.start && position < span.end ? span.start : position;
+}
+
+/** Spoken characters from the start of the text to `position` (moved out of markup). */
+function spokenAt(timeline: Timeline, position: number): number {
+	const at = outOfMarkup(timeline, Math.min(Math.max(position, 0), timeline.text.length));
+	const anchor = timeline.anchors[lastAtOrBefore(timeline.anchors, (a) => a.unit, at)];
+	return anchor.spoken + codePoints(timeline.text, anchor.unit, at);
+}
+
+/** Seconds per spoken character over a stretch of two marks; null when it says nothing (no time or no speech). */
+function stretchRate(timeline: Timeline, from: TcMark, to: TcMark): number | null {
+	const seconds = to.seconds - from.seconds;
+	if (!(seconds > 0)) return null;
+	const chars = spokenAt(timeline, to.start) - spokenAt(timeline, from.end);
+	return chars > 0 ? seconds / chars : null;
+}
+
+/** Text without Dédalo marks and HTML tags (whitespace and entities untouched). */
+export function stripMarkup(text: string): string {
+	return text
+		.replace(new RegExp(DEDALO_MARK_PATTERN.source, 'g'), '')
+		.replace(new RegExp(HTML_TAG_PATTERN.source, 'gi'), '');
+}
+
+/**
+ * The estimated second at which the speech at character `position` is spoken. null when it
+ * cannot be placed: the text carries no timecode, or the position follows the last mark of a
+ * record with no speaking rate (a single mark) — the mark is then only a lower bound.
+ */
+export function timecodeAt(timeline: Timeline, position: number): number | null {
+	const { marks, rate } = timeline;
+	if (marks.length === 0) return null;
+
+	const i = lastAtOrBefore(marks, (mark) => mark.start, position);
+
+	// Before the first mark: walk back from it at the record's rate (never below 0).
+	if (i < 0) {
+		const next = marks[0];
+		return rate === null
+			? 0
+			: Math.max(
+					0,
+					next.seconds - (spokenAt(timeline, next.start) - spokenAt(timeline, position)) * rate,
+				);
+	}
+
+	const prev = marks[i];
+	if (position < prev.end) return prev.seconds; // inside the mark itself
+	const spokenSince = spokenAt(timeline, position) - spokenAt(timeline, prev.end);
+	const next = marks[i + 1];
+
+	// After the last mark: the record's rate, or unplaceable.
+	if (!next) return rate === null ? null : prev.seconds + spokenSince * rate;
+
+	// Inside a stretch: its own rate. A stretch whose marks do not advance (equal or
+	// out-of-order time codes) carries no rate — the speech stays at the earlier mark.
+	const stretch = next.seconds > prev.seconds ? stretchRate(timeline, prev, next) : null;
+	return stretch === null
+		? prev.seconds
+		: Math.min(prev.seconds + spokenSince * stretch, next.seconds);
+}
+
+/**
+ * The media window of the text fragment `[start, end)`: whole seconds, widened outward.
+ * Both 0 when the text has no timecode (the clip is the whole media); `tcOut` 0 alone
+ * ("play on" — the Dédalo player then omits `vend`) when the end cannot be placed after
+ * the start.
+ */
+export function fragmentWindow(
+	timeline: Timeline,
+	start: number,
+	end: number,
+): { tcIn: number; tcOut: number } {
+	const { marks } = timeline;
+	if (marks.length === 0) return { tcIn: 0, tcOut: 0 };
+	// An unplaceable start still has the last mark before it as a lower bound.
+	const inSeconds =
+		timecodeAt(timeline, start) ??
+		marks[lastAtOrBefore(marks, (mark) => mark.start, start)].seconds;
+	const outSeconds = timecodeAt(timeline, end);
+	const tcIn = Math.floor(inSeconds);
+	const tcOut = outSeconds === null ? 0 : Math.ceil(outSeconds);
+	return { tcIn, tcOut: tcOut > tcIn ? tcOut : 0 };
+}
+
+/**
+ * The clip URL: `?vbegin=&vend=` is the contract a Dédalo media player reads to seek and
+ * stop. '' when the record has no video, so a client can test the field directly.
+ */
+export function mediaWindowUrl(video: unknown, tcIn: number, tcOut: number): string {
+	return video ? `${config.MEDIA_BASE_URL}/${video}?vbegin=${tcIn}&vend=${tcOut}` : '';
+}

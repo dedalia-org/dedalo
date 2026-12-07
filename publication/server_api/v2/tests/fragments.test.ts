@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'bun:test';
-import { splitTerms, extractFragments, pageAtPosition, timecodesAtPosition } from '../src/utils/fragments';
+import { splitTerms, extractFragments, pageAtPosition } from '../src/utils/fragments';
 import { MAX_FRAGMENT_TERMS, MAX_TERM_LENGTH, MAX_SCAN_LENGTH } from '../src/constants';
 import { ValidationError } from '../src/errors';
 
@@ -70,22 +70,5 @@ describe('pageAtPosition', () => {
 
   test('returns undefined when no page tag precedes', () => {
     expect(pageAtPosition('no tags here', 5)).toBeUndefined();
-  });
-});
-
-describe('timecodesAtPosition', () => {
-  test('returns the covering timecode range', () => {
-    const text = '[tc-0-10] hello [tc-10-20] world [tc-20-30] end';
-    const result = timecodesAtPosition(text, text.indexOf('world'));
-    expect(result).toEqual({ tcIn: 10, tcOut: 20 });
-  });
-
-  test('supports fractional timecodes', () => {
-    const text = '[tc-1.5-2.75] hi';
-    expect(timecodesAtPosition(text, text.indexOf('hi'))).toEqual({ tcIn: 1.5, tcOut: 2.75 });
-  });
-
-  test('defaults to zero when no tags precede', () => {
-    expect(timecodesAtPosition('plain text', 3)).toEqual({ tcIn: 0, tcOut: 0 });
   });
 });

@@ -423,8 +423,9 @@ paths:
     get:
       summary: Extract audiovisual fragments
       description: |
-        Extracts transcription excerpts with their `[tc-in-out]` timecode ranges
-        and media URLs, joining the `audiovisual` table for video and image assets.
+        Extracts transcription excerpts with their media window (seconds, estimated
+        from the transcription's `[TC_…_TC]` marks for the excerpt's first and last
+        characters, widened to whole seconds) and media URLs, joining the `audiovisual` table for video and image assets.
         A database whose AV tables or columns are missing answers `400`.
       operationId: getAvFragments
       tags: [Search]
