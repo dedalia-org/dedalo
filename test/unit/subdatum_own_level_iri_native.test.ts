@@ -633,10 +633,22 @@ describe('fix 2 — CSV import of an IRI column carrying dd560 label frames', ()
 		const before = await storedIri();
 		const report = await importIri(ids.iriReader, 'https://example.org/zziri-import-reader');
 		expect(report.failed.length).toBeGreaterThan(0);
-		for (const failure of report.failed) {
+		// RCX-232 (WC-2026-12-06-csv-import-row-verdict): the per-column refusal lines,
+		// plus ONE row verdict — an existing record of which no column was written is
+		// not `updated`. Neither kind is a rollback.
+		const columnLines = report.failed.filter((failure) => failure.component_tipo !== '');
+		const rowLines = report.failed.filter((failure) => failure.component_tipo === '');
+		expect(columnLines.length).toBeGreaterThan(0);
+		for (const failure of columnLines) {
 			expect(String(failure.msg)).toContain('not writable by the importer (perm.denied)');
+		}
+		expect(rowLines.map((failure) => String(failure.msg))).toEqual([
+			`IGNORED: no column of this row was written — record ${record} was not updated`,
+		]);
+		for (const failure of report.failed) {
 			expect(String(failure.msg)).not.toContain('rolled back');
 		}
+		expect(report.updated).toEqual([]);
 		expect(await storedIri()).toBe(before);
 		expect(await storedFrames()).toEqual([]);
 	});
