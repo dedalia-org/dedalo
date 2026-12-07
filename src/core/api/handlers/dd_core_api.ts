@@ -46,7 +46,11 @@ import {
 	SUPERUSER_ID,
 } from '../../security/permissions.ts';
 import { declareRecordless } from '../../security/scope_ledger.ts';
-import { sourceComponentLevel } from '../../security/write_door.ts';
+import {
+	confineLocators,
+	directReadSourceLevel,
+	searchPickAdmission,
+} from '../../security/search_element_grant.ts';
 import type { TargetSearchScope } from '../../security/writer_chain_scope.ts';
 import { getTermByLocator } from '../../ts_object/term_resolver.ts';
 import {
@@ -400,11 +404,16 @@ async function deepLinkNavigationSqo(options: {
  * first (PHP resolve_component_read_permission): tool_user_admin reads the
  * actor's own name/email/password/image, which most profiles grant 0 on. A
  * FIXED dataframe slot source (dd560) is bound by its main, like its write
- * (write_door.ts sourceComponentLevel, T0-4).
+ * (write_door.ts sourceComponentLevel, T0-4). A recordless search-mode build
+ * is judged on the search panel's family grant (searchElementGrant).
  */
 async function gateReadSource(source: RqoSource | undefined, principal: Principal): Promise<void> {
 	if (source?.section_tipo === undefined || source.tipo === undefined) return;
-	const level = await sourceComponentLevel(
+	// A RECORDLESS SEARCH build (mode 'search', no record id) is admitted on the
+	// search panel's family grant — the same rule that offered the field
+	// (security/search_element_grant.ts, WC-2026-12-07-search-element-grant);
+	// every record read keeps the strict check.
+	const level = await directReadSourceLevel(
 		principal,
 		source as RqoSource & { section_tipo: string; tipo: string },
 		'read.gate_a',
@@ -2243,12 +2252,16 @@ async function resolveNonRecordSave(
 	);
 	const searchModel = await modelOf(source.tipo as string);
 	if (searchModel !== null && columnOf(searchModel) === 'relation') {
-		const searchLevel = await getPermissions(
+		// The strict (section, component) grant — or, for a pick on a recordless
+		// search build, the search panel's FAMILY grant, confined to the targets
+		// the same build's resolve_data serves (security/search_element_grant.ts
+		// searchPickAdmission, WC-2026-12-07-search-element-grant).
+		const admission = await searchPickAdmission(
 			principal,
-			source.section_tipo as string,
-			source.tipo as string,
+			source as RqoSource & { section_tipo: string; tipo: string },
+			'save.search_pick',
 		);
-		if (searchLevel < 1) {
+		if (!admission.admitted) {
 			throw new DedaloError('perm.denied', {
 				coordinates: { section_tipo: source.section_tipo ?? '', tipo: source.tipo ?? '' },
 			});
@@ -2256,10 +2269,14 @@ async function resolveNonRecordSave(
 		const { currentChipsFromPayload, mergeRelationChips, resolveRelationEcho } = await import(
 			'../../section/record/resolve_echo.ts'
 		);
-		const picked = mergeRelationChips(
+		const merged = mergeRelationChips(
 			currentChipsFromPayload((rqo.data ?? {}) as { entries?: unknown; value?: unknown }),
 			dataPayload.changed_data as Parameters<typeof mergeRelationChips>[1],
 		);
+		const picked =
+			admission.allowed === null
+				? merged
+				: (confineLocators(merged, admission.allowed) as typeof merged);
 		return await resolveRelationEcho({ rqo, principal, picked, mode: 'search' });
 	}
 	throw new DedaloError('section_id.not_an_address', {

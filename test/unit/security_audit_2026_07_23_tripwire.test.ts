@@ -508,8 +508,16 @@ describe('AUTHZ-06: component_filter project datalist is narrowed per user', () 
 		// which binds a FIXED dataframe slot (dd560) by its main and answers every
 		// other source with the same record-scoped component grant — DRIVEN by
 		// subdatum_own_level_{iri,ported}_native (real principals, real door).
+		// Since 2026-12-07 (WC-2026-12-07-search-element-grant) it asks
+		// directReadSourceLevel — the SAME function Gate A asks — which answers
+		// sourceComponentLevel FIRST and only raises a recordless search field
+		// build to the search panel's family grant (never lower than strict).
+		// DRIVEN by search_element_grant_native.
 		expect(readFacade).toMatch(
-			/sourceComponentLevel\(\s*principal,\s*source as [^,]+,\s*'read\.get_data',?\s*\)/,
+			/directReadSourceLevel\(\s*principal,\s*source as [^,]+,\s*'read\.get_data',?\s*\)/,
+		);
+		expect(read('src/core/security/search_element_grant.ts')).toMatch(
+			/const strict = await sourceComponentLevel\(principal, source, door\);\s*if \(strict >= 1 \|\|/,
 		);
 		expect(readFacade).toMatch(/if \(level < 1\) \{\s*return emptyShell\(\);/);
 	});

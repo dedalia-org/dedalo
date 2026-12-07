@@ -30,7 +30,8 @@ import {
 	isUnimplementedComponentModel,
 } from '../ontology/resolver.ts';
 import { resolveVirtualEditScope } from '../ontology/virtual_scope.ts';
-import { getPermissions, getSectionPermissions, type Principal } from '../security/permissions.ts';
+import { getSectionPermissions, type Principal } from '../security/permissions.ts';
+import { familyElementLevel, SECTION_INFO_GROUP_TIPO } from '../security/search_element_grant.ts';
 import { currentDataLang } from './request_lang.ts';
 import { buildStructureContext, type StructureContextEntry } from './structure_context.ts';
 
@@ -140,8 +141,9 @@ async function elementTiposInSection(
 	return collected;
 }
 
-/** section_info group (dd196) — appended to every non-TM section (PHP :3768). */
-const SECTION_INFO_GROUP_TIPO = 'dd196';
+// section_info group (dd196) — appended to every non-TM section (PHP :3768);
+// SECTION_INFO_GROUP_TIPO lives beside the search grant that floors its
+// elements (security/search_element_grant.ts).
 
 // WC-045's set now lives in concepts/section.ts LOG_SECTION_POLICY, beside the
 // sort policy that shares its cause: an append-only log has no editorial
@@ -412,12 +414,13 @@ async function familyElementGrant(
 	tipo: string,
 	isInfoElement: boolean,
 ): Promise<number> {
-	if (isInfoElement && principal.isGlobalAdmin) return 1;
-	let highest = 0;
-	for (const member of family.members) {
-		highest = Math.max(highest, await getPermissions(principal, member, tipo));
-	}
-	return highest;
+	// THE SHARED RULE (security/search_element_grant.ts familyElementLevel —
+	// the info-element floor included): the members are the requested READABLE
+	// sections of one real family — a subset of the family Gate A asks (the
+	// real section + its readable virtual sections, searchGrantMembers), so a
+	// field offered here is a field the recordless search build is admitted on
+	// (WC-2026-12-07-search-element-grant).
+	return familyElementLevel(principal, family.members, tipo, isInfoElement);
 }
 
 /**

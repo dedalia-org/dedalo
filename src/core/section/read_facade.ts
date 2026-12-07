@@ -32,7 +32,12 @@ import type { RelatedLocatorFilter } from '../search/search_related.ts';
 import { getPermissions, type Principal } from '../security/permissions.ts';
 import { currentRequestId } from '../security/request_context.ts';
 import { admitRecords, declareRecordless, noteScopeConsulted } from '../security/scope_ledger.ts';
-import { sourceComponentLevel } from '../security/write_door.ts';
+import {
+	confineDatalist,
+	confineLocators,
+	directReadSourceLevel,
+	familyAdmittedTargets,
+} from '../security/search_element_grant.ts';
 import { readSection, type SectionReadOptions } from './read.ts';
 
 /**
@@ -432,8 +437,16 @@ export async function gateTimeMachineRead(rqo: Rqo, principal: Principal): Promi
 // resolve_data: a component in SEARCH mode resolves INJECTED locators
 // (source.value) — the portal filter chips. Gate A in the handler covered
 // the (section_tipo, tipo) read permission.
-async function readResolveData(rqo: Rqo, principal: Principal): Promise<ApiResult> {
+async function readResolveData(requested: Rqo, principal: Principal): Promise<ApiResult> {
+	const rqo = await confineFamilyAdmittedChips(requested, principal);
 	const source = rqo.source ?? {};
+	// No injected chip (a fresh search field, or every chip withheld above):
+	// nothing addressed, the answer is recordless — say so, or the scope ledger
+	// refuses the success (record_scope_doors: dd_core_api:read is 'scoped').
+	const injected = (source as { value?: unknown }).value;
+	if (!Array.isArray(injected) || injected.length === 0) {
+		declareRecordless('read.resolve_data: no injected chip — the empty search field');
+	}
 	const requestId = currentRequestId();
 	const { resolveSearchDataEmission, buildGetDataContext } = await import('./read.ts');
 	// Pass the principal so injected target locators outside the caller's
@@ -452,6 +465,52 @@ async function readResolveData(rqo: Rqo, principal: Principal): Promise<ApiResul
 		status: 200,
 		body: ok({ context, data: resolved }, { requestId, notices: joinNotices(nodes.notices()) }),
 	};
+}
+
+/**
+ * resolve_data admitted on the search panel's FAMILY grant only
+ * (security/search_element_grant.ts familyAdmittedTargets): the build is
+ * granted, the named section's records — and the targets its config derives
+ * from it — are not, so every injected chip outside the targets the field
+ * resolves to on a granting member is dropped before the expansion
+ * (WC-2026-12-07-search-element-grant). A copy: the caller's rqo is never
+ * mutated.
+ */
+async function confineFamilyAdmittedChips(rqo: Rqo, principal: Principal): Promise<Rqo> {
+	const source = rqo.source;
+	if (typeof source?.section_tipo !== 'string' || typeof source.tipo !== 'string') return rqo;
+	const value = (source as { value?: unknown }).value;
+	if (!Array.isArray(value) || value.length === 0) return rqo;
+	const allowed = await familyAdmittedTargets(
+		principal,
+		source as typeof source & { section_tipo: string; tipo: string },
+		'read.resolve_data',
+	);
+	if (allowed === null) return rqo;
+	return { ...rqo, source: { ...source, value: confineLocators(value, allowed) } } as Rqo;
+}
+
+/**
+ * component get_data admitted on the search panel's FAMILY grant only
+ * (security/search_element_grant.ts familyAdmittedTargets) serves only the
+ * options the same build on a granting member serves: its datalist was built
+ * on the named section (`'self'` = its records, `section_model` = its twin,
+ * `field_value` = read from its records), so every option outside the
+ * granting members' targets is dropped from the emitted items, in place
+ * (WC-2026-12-07-search-element-grant).
+ */
+async function confineFamilyAdmittedDatalist(
+	source: NonNullable<Rqo['source']>,
+	principal: Principal,
+	items: readonly unknown[],
+): Promise<void> {
+	if (typeof source.section_tipo !== 'string' || typeof source.tipo !== 'string') return;
+	const allowed = await familyAdmittedTargets(
+		principal,
+		source as typeof source & { section_tipo: string; tipo: string },
+		'read.get_data',
+	);
+	if (allowed !== null) confineDatalist(items, source.tipo, allowed);
 }
 
 /**
@@ -677,9 +736,11 @@ export async function routeSectionRead(
 		// The dd128 own-user-record rules apply first, as in Gate A: tool_user_admin
 		// reads the actor's own name/email/password/image with a zero dd128 grant.
 		// A FIXED dataframe slot source (dd560) is bound by its main, as Gate A
-		// binds it (write_door.ts sourceComponentLevel, T0-4).
+		// binds it (write_door.ts sourceComponentLevel, T0-4). A RECORDLESS search
+		// build is judged on the search panel's family grant, exactly as Gate A
+		// judges it (security/search_element_grant.ts directReadSourceLevel).
 		if (typeof source.section_tipo === 'string' && typeof source.tipo === 'string') {
-			const level = await sourceComponentLevel(
+			const level = await directReadSourceLevel(
 				principal,
 				source as typeof source & { section_tipo: string; tipo: string },
 				'read.get_data',
@@ -706,6 +767,7 @@ export async function routeSectionRead(
 		// section read serve the same key — PHP's single json builder.
 		const produced = await readComponentDataEmission(rqo);
 		const { items: componentData, nodes } = produced;
+		await confineFamilyAdmittedDatalist(source, principal, componentData);
 		const componentContext = await buildGetDataContext(rqo, produced, principal);
 		return {
 			status: 200,
@@ -725,6 +787,9 @@ export async function routeSectionRead(
 		(source.action === 'get_data' || (source.model ?? '').startsWith('component_')) &&
 		(source.section_id === undefined || source.section_id === null)
 	) {
+		// Nothing addressed, nothing served: the answer is recordless (the scope
+		// ledger refuses an undeclared success — it 500'd here before).
+		declareRecordless('read.get_data: no section_id — the empty component shell');
 		return emptyShell();
 	}
 
