@@ -282,6 +282,26 @@ export const ROW_CONTRACT: ReadonlyMap<string, RowContract> = new Map<string, Ro
 			none: 'Its door legs reach dd_diffusion_api (lang_sweep) and the maintenance-area widgets, which read each declared target database to report — no leg writes, measured 0/0/0',
 		},
 	],
+	// Acquirers since 2026-12-07: their check_config panel reads run the published-language
+	// coherence AUDIT (each declared target database) — the legs assert the panel, never a write.
+	[
+		'test/unit/media_image_id_translatable_native.test.ts',
+		{
+			none: 'T3 reads the check_config panel, whose published-language coherence AUDIT counts langs in each declared target database — read only',
+		},
+	],
+	[
+		'test/unit/notification_banner_shape_native.test.ts',
+		{
+			none: 'its legs read check_config get_value around set_notification (a Postgres-side setting); the panel AUDIT counts langs in each declared target database — read only',
+		},
+	],
+	[
+		'test/unit/proxy_body_limits_check_native.test.ts',
+		{
+			none: 'leg (d) reads the check_config card through the widget registry; the panel AUDIT counts langs in each declared target database — read only',
+		},
+	],
 ]);
 
 /**

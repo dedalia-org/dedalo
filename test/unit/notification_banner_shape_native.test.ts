@@ -13,7 +13,7 @@
  * setServerState — the per-run scratch state file (test preload), restored after.
  * The client rendering is gated in the browser suite (test_page.js, banner leg).
  */
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Glob } from 'bun';
@@ -28,6 +28,7 @@ import {
 	setServerState,
 } from '../../src/core/resolve/server_state.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
+import { requireSuiteMariadb, SUITE_MARIADB_DATABASES } from '../helpers/suite_mariadb.ts';
 
 const ROOT: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 const before = getServerState().notification;
@@ -61,6 +62,13 @@ async function lockPoll(): Promise<Record<string, unknown>> {
 	);
 	return answer.body as Record<string, unknown>;
 }
+
+// check_config's panel read probes the diffusion lang coherence (and the widget registry
+// the diffusion server control), opening a pool per diffusion target: acquire the lane's
+// suite MariaDB first (PUB-05) so those pools are proved to land there.
+beforeAll(async () => {
+	await requireSuiteMariadb(import.meta.path, SUITE_MARIADB_DATABASES());
+}, 120_000); // a cold suite MariaDB lane installs and starts a server
 
 describe('notification banner: one wire shape, never cleared by activity (RCX-139)', () => {
 	test('a set message is served as {msg, class_name} by the environment AND the lock poll', async () => {

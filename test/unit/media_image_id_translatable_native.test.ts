@@ -71,6 +71,7 @@ import {
 import { magickTestEnv } from '../helpers/magick_test_env.ts';
 import { resetMediaRoot } from '../helpers/media_scratch_root.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
+import { requireSuiteMariadb, SUITE_MARIADB_DATABASES } from '../helpers/suite_mariadb.ts';
 
 const ROOT = scratchDir('media_image_id_translatable');
 const USER_ID = -1;
@@ -240,6 +241,13 @@ afterAll(async () => {
 	const unexpected = failures.filter((failure) => !failure.includes(REFUSAL));
 	if (unexpected.length > 0) throw new Error(`scratch records: ${unexpected.join(' | ')}`);
 });
+
+// check_config's panel read probes the diffusion lang coherence (and the widget registry
+// the diffusion server control), opening a pool per diffusion target: acquire the lane's
+// suite MariaDB first (PUB-05) so those pools are proved to land there.
+beforeAll(async () => {
+	await requireSuiteMariadb(import.meta.path, SUITE_MARIADB_DATABASES());
+}, 120_000); // a cold suite MariaDB lane installs and starts a server
 
 describe('a translatable component_image declaring image_id is refused at every stem door', () => {
 	test('T1 the upload is refused before anything is written — disk and database untouched', async () => {

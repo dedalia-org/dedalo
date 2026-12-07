@@ -21,7 +21,7 @@
  *      process's record and its caps, and is silent when they agree.
  */
 
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
@@ -47,11 +47,19 @@ import type { Principal } from '../../src/core/security/permissions.ts';
 import { REPO_ROOT } from '../helpers/deploy_stack_corpus.ts';
 import { HOST_VARIANTS, productionPlanCtx, stackPlanCtx } from '../helpers/install_host_scratch.ts';
 import { PINNED_IDENTITY, pinInstallerIdentity } from '../helpers/installer_identity.ts';
+import { requireSuiteMariadb, SUITE_MARIADB_DATABASES } from '../helpers/suite_mariadb.ts';
 
 // The stack plan's image decisions follow the installer's release kind: pin a stable one.
 pinInstallerIdentity(PINNED_IDENTITY.stable);
 
 const RAISED: EngineBodyCaps = { jsonAuthBytes: 16 * MIB, uploadBytes: 512 * MIB };
+
+// check_config's panel read probes the diffusion lang coherence (and the widget registry
+// the diffusion server control), opening a pool per diffusion target: acquire the lane's
+// suite MariaDB first (PUB-05) so those pools are proved to land there.
+beforeAll(async () => {
+	await requireSuiteMariadb(import.meta.path, SUITE_MARIADB_DATABASES());
+}, 120_000); // a cold suite MariaDB lane installs and starts a server
 
 describe('(a) the record form', () => {
 	test('round-trips exactly; anything else is refused', () => {
