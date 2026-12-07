@@ -138,8 +138,18 @@ describe('TODO-106 — Publication API v2 serves temporal columns as stored', ()
 		expect(out.list.body.data).toEqual([
 			{ section_id: 84, fecha: null, fecha_fin: null, creado: null },
 			{ section_id: 75, fecha: '0000-00-00', fecha_fin: '0000-00-00 00:00:00', creado: null },
-			{ section_id: 77, fecha: '1947-03-17', fecha_fin: '1947-03-17 10:11:12', creado: '2020-05-06 07:08:09' },
-			{ section_id: 51, fecha: '1984-00-00', fecha_fin: '2011-00-00 00:00:00', creado: '0000-00-00 00:00:00' },
+			{
+				section_id: 77,
+				fecha: '1947-03-17',
+				fecha_fin: '1947-03-17 10:11:12',
+				creado: '2020-05-06 07:08:09',
+			},
+			{
+				section_id: 51,
+				fecha: '1984-00-00',
+				fecha_fin: '2011-00-00 00:00:00',
+				creado: '0000-00-00 00:00:00',
+			},
 			{ section_id: 76, fecha: '1984-05-00', fecha_fin: null, creado: null },
 			{ section_id: 82, fecha: '2017-00-00', fecha_fin: null, creado: null },
 		]);
@@ -150,12 +160,16 @@ describe('TODO-106 — Publication API v2 serves temporal columns as stored', ()
 
 	test('a filter on a date column still compares the stored DATE', () => {
 		expect(out.dateFilter.status).toBe(200);
-		expect(out.dateFilter.body.data.map((row: { section_id: number }) => row.section_id).sort()).toEqual([82]);
+		expect(
+			out.dateFilter.body.data.map((row: { section_id: number }) => row.section_id).sort(),
+		).toEqual([82]);
 	});
 
 	test('no `fields` (the whole row) answers 200', () => {
 		expect(out.whole.status).toBe(200);
-		expect(out.whole.body.data).toEqual([{ section_id: 224, lang: 'lg-spa', title: 'i224', dating: '1984-00-00' }]);
+		expect(out.whole.body.data).toEqual([
+			{ section_id: 224, lang: 'lg-spa', title: 'i224', dating: '1984-00-00' },
+		]);
 	});
 
 	test('relation resolution over rows with partial dates resolves objects, in stored order', () => {

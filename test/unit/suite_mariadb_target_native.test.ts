@@ -86,15 +86,15 @@ import {
 	type MariadbTierListing,
 	MEASURE_SELF_GATE,
 	mariadbTierFaults,
-	measured,
 	mariadbTierSet,
+	measured,
 	NO_CONTACT_IDLE,
 	NO_CONTACT_PARITY_FLOOR,
 	NO_CONTACT_POPULATION_FLOOR,
 	noContactFaults,
-	reachersOf,
 	ROW_CONTRACT,
 	type RowContract,
+	reachersOf,
 	realListing,
 	runMariadbTier,
 	runtimeImports,
@@ -461,12 +461,9 @@ describe("suite MariaDB target — the door's hook cap", () => {
 	test('every beforeAll/beforeEach in the repo that calls requireSuiteMariadb() carries a hook cap', () => {
 		const { INSTALL_TIMEOUT_MS } = helper();
 		const root = join(import.meta.dir, '..', '..');
-		const listed = Bun.spawnSync(['git', 'ls-files', '--', 'test/'], { cwd: root });
-		expect(listed.exitCode).toBe(0);
-		const files = new TextDecoder()
-			.decode(listed.stdout)
-			.split('\n')
-			.filter((f) => f.endsWith('.ts'));
+		// The registered lister's test files: helpers/preload only name the door in comments.
+		const { integration, unit, parity } = realListing();
+		const files = [...integration, ...unit, ...parity];
 		let hooks = 0;
 		const faults: string[] = [];
 		for (const file of files) {
