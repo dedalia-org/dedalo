@@ -117,6 +117,24 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/intervie
 !!! tip "`lang` stays in the projection"
     On a multilingual table the `lang` column is always included in the result even if you do not list it in `fields`, so callers can tell the language variants apart.
 
+### Unknown columns
+
+Every name in `fields`, `filter` and `sort` must be a real column of the table, checked before any SQL runs. One or more unknown names answer `400 validation-error` (version 1 silently ignored them; version 2 refuses, so a stale column list does not render as blanks). The problem lists **all** unknown names at once, plus the table's real columns in table order, so a client can fix its list in one round trip:
+
+```json
+{
+  "type": "https://dedalo.dev/api/problems/validation-error",
+  "title": "Validation Error",
+  "status": 400,
+  "detail": "Unknown column(s) \"pdf\", \"imagen\" in table \"games\"",
+  "instance": "/dedalo_web/tables/games/records/18?fields=section_id,pdf,imagen",
+  "unknown_columns": ["pdf", "imagen"],
+  "valid_columns": ["section_id", "lang", "pdf_resolved", "pdf_title", "images"]
+}
+```
+
+Inside `/batch` the failing sub-query carries this same problem in its result; its siblings still answer.
+
 ## Pagination
 
 - `limit` — page size, `z.coerce.number().int().min(0).max(1000)`, default `100`. The maximum page size is **1000**.

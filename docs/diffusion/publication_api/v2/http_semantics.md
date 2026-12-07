@@ -60,7 +60,7 @@ Each problem `type` maps to a fixed status and title:
 
 | Status | `type` (suffix of `…/problems/`) | `title` | When |
 |--------|----------------------------------|---------|------|
-| `400` | `validation-error` | Validation Error | Invalid query/body parameters: bad operator, unknown sort field, out-of-range `limit`, malformed `resolve_relations` JSON, a resolve target table that does not exist, etc. |
+| `400` | `validation-error` | Validation Error | Invalid query/body parameters: bad operator, unknown column in `fields`/`filter`/`sort` (carries `unknown_columns` and `valid_columns`, see [querying.md](querying.md#unknown-columns)), out-of-range `limit`, malformed `resolve_relations` JSON, a resolve target table that does not exist, etc. |
 | `401` | `unauthorized` | Unauthorized | Missing or invalid `X-API-Key` — only when `API_KEYS` is configured. |
 | `404` | `not-found` | Not Found | Unknown database, table, record, or route. |
 | `405` | `method-not-allowed` | Method Not Allowed | Wrong HTTP method for an existing path. Includes an `Allow` header. |

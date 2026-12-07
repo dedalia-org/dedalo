@@ -3571,6 +3571,12 @@ Merged since the last release; these ship with the next one.
 
 #### Changed
 
+- **Publication API v2 unknown-column errors list every unknown name and the table's columns.**
+
+    A request naming columns the table does not have in `fields`, `filter` or `sort` still answers `400`, but the problem now names all of them at once in `unknown_columns` and lists the table's real columns in `valid_columns`, so a stale column list can be fixed in one round trip. Inside `/batch` the failing sub-query carries the same members. See [Unknown columns](./diffusion/publication_api/v2/querying.md#unknown-columns).
+
+    Wire contract: `WC-2026-12-07-publication-api-v2-unknown-columns-listed`.
+
 - **Publication API v2 reports its processing time only in the X-Response-Time header** *(action needed)*
 
     JSON responses no longer contain `meta.response_time_ms`. To add that one number, the API read, parsed and re-serialised every JSON response a second time; on a large page that meant hundreds of megabytes of extra copies. The same value is still sent in the `X-Response-Time` header, and the body is now exactly what the endpoint produced.
@@ -3689,7 +3695,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-27-indexation-grid-tool-mode`.
 
-??? note "Wire contract — 124 entries"
+??? note "Wire contract — 125 entries"
 
     - `WC-2026-11-27-implicit-section-ddo-own-mode`
     - `WC-2026-11-27-indexation-grid-tool-mode`
@@ -3815,6 +3821,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-07-publication-api-v2-resolve-failures-propagate`
     - `WC-2026-12-07-publication-api-v2-resolve-keeps-order`
     - `WC-2026-12-07-publication-api-v2-timecode-estimate`
+    - `WC-2026-12-07-publication-api-v2-unknown-columns-listed`
 
 ## 7.0.0-beta.9 — 2026-11-26
 

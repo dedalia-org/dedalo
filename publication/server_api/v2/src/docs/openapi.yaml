@@ -635,6 +635,7 @@ components:
         gte, lt, lte, like, in, not_in, is_null, is_not_null; `in`/`not_in`
         take pipe-separated values; `gt`/`gte`/`lt`/`lte` compare a plain
         number as a number.
+        Unknown names (across `fields`, `filter` and `sort`) → 400 listing all of them in `unknown_columns`, with the table's `valid_columns`.
       style: deepObject
       explode: true
       schema:
@@ -645,13 +646,13 @@ components:
     Sort:
       name: sort
       in: query
-      description: 'Comma-separated sort fields; prefix with `-` for descending. Example: `title,-section_id`.'
+      description: 'Comma-separated sort fields; prefix with `-` for descending. Example: `title,-section_id`. Unknown names (across `fields`, `filter` and `sort`) → 400 listing all of them in `unknown_columns`, with the table''s `valid_columns`.'
       schema: { type: string }
       example: '-section_id'
     Fields:
       name: fields
       in: query
-      description: Comma-separated list of columns to return.
+      description: Comma-separated list of columns to return. Unknown names (across `fields`, `filter` and `sort`) → 400 listing all of them in `unknown_columns`, with the table's `valid_columns`.
       schema: { type: string }
       example: section_id,code,title
     Limit:
@@ -813,6 +814,14 @@ components:
             properties:
               pointer: { type: string }
               message: { type: string }
+        unknown_columns:
+          type: array
+          description: Every requested column the table lacks (validation errors only).
+          items: { type: string }
+        valid_columns:
+          type: array
+          description: The table's columns, in table order (with `unknown_columns`).
+          items: { type: string }
         relation:
           type: object
           description: The relation that failed (relation-resolution-failed only).
@@ -835,6 +844,16 @@ components:
                 status: 400
                 detail: 'Invalid filter operator: "lke". Valid: eq, ne, gt, gte, lt, lte, like, in, not_in, is_null, is_not_null'
                 instance: /dedalo_web/tables/interview/records?filter[code][lke]=OH-%
+            unknownColumns:
+              summary: fields/filter/sort name columns the table lacks
+              value:
+                type: https://dedalo.dev/api/problems/validation-error
+                title: Validation Error
+                status: 400
+                detail: 'Unknown column(s) "pdf" in table "games"'
+                instance: /dedalo_web/tables/games/records/18?fields=section_id,pdf
+                unknown_columns: [pdf]
+                valid_columns: [section_id, lang, pdf_resolved, pdf_title]
             unknownResolveTarget:
               summary: resolve_relations names a table that does not exist
               value:

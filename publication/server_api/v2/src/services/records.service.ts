@@ -18,7 +18,7 @@
 import { executeQuery } from '../db/query-builder';
 import { NotFoundError, ValidationError } from '../errors';
 import { COLUMNS } from '../constants';
-import { assertTableExists, tableHasColumn, withTableProjection } from './schema.service';
+import { assertTableExists, tableColumnNames, tableHasColumn, withTableProjection } from './schema.service';
 import { resolveRelations, resolveInverseRelations, normalizeResolveRelations, normalizeResolveInverseRelations } from './resolve.service';
 import { condition } from '../utils/query-params';
 import type { FilterCondition, OrderClause } from '../utils/query-params';
@@ -95,10 +95,15 @@ async function assertColumnsExist(
     ...(options.order ?? []).map(o => o.field),
   ];
 
-  for (const column of named) {
-    if (!(await tableHasColumn(db, table, column))) {
-      throw new ValidationError(`Unknown column "${column}" in table "${table}"`);
-    }
+  // ALL unknown names at once, with the real list (TODO-111): a stale client column list is
+  // fixed in one round trip, not one name per 400.
+  const valid = await tableColumnNames(db, table);
+  const unknown = [...new Set(named.filter(column => !valid.includes(column)))];
+  if (unknown.length > 0) {
+    throw new ValidationError(
+      `Unknown column(s) ${unknown.map(column => `"${column}"`).join(', ')} in table "${table}"`,
+      { unknown_columns: unknown, valid_columns: valid },
+    );
   }
 }
 
