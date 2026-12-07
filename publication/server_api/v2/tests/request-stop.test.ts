@@ -16,7 +16,7 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';
-import { dbNames } from '../src/config';
+import { avSchema, dbNames } from '../src/config';
 import { __setTestDbExecute, mapStatementError } from '../src/db/pool';
 import {
 	BudgetExceededError,
@@ -26,9 +26,8 @@ import {
 } from '../src/errors';
 import { handleToolCall } from '../src/mcp/tools';
 import { getAvIndexationFragment } from '../src/services/av-indexation.service';
-import { invalidateSchemaCache } from '../src/services/schema.service';
-import { avSchema } from '../src/config';
 import { resolveInverseRelations, resolveRelations } from '../src/services/resolve.service';
+import { invalidateSchemaCache } from '../src/services/schema.service';
 
 const DB = dbNames[0];
 
@@ -65,7 +64,11 @@ function avTermsFail(failure: () => unknown) {
 		if (sql.includes('INFORMATION_SCHEMA.COLUMNS')) {
 			const tables = params.length > 0 ? [String(params[0])] : Object.keys(columns);
 			return tables.flatMap((table) =>
-				(columns[table] ?? []).map((name) => ({ TABLE_NAME: table, COLUMN_NAME: name, DATA_TYPE: 'text' })),
+				(columns[table] ?? []).map((name) => ({
+					TABLE_NAME: table,
+					COLUMN_NAME: name,
+					DATA_TYPE: 'text',
+				})),
 			);
 		}
 		return [{ section_id: 3, [avSchema.transcriptionColumn]: '' }];

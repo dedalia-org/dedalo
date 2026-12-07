@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { config } from '../src/config';
-import { extractFragments } from '../src/utils/fragments';
 import { tagPassage } from '../src/services/av-indexation.service';
+import { extractFragments } from '../src/utils/fragments';
 import {
 	buildTimeline,
 	fragmentWindow,
@@ -195,10 +195,16 @@ describe('media URLs', () => {
 	});
 
 	test('the posterframe is derived from the video: quality folder → posterframe, extension → .jpg (v1)', () => {
-		expect(posterframeUrl('/dedalo/media/av/404/rsc35_rsc167_59.mp4')).toBe('/dedalo/media/av/posterframe/rsc35_rsc167_59.jpg');
-		expect(posterframeUrl('https://h/m/av/1080/a.b.mov')).toBe('https://h/m/av/posterframe/a.b.jpg');
+		expect(posterframeUrl('/dedalo/media/av/404/rsc35_rsc167_59.mp4')).toBe(
+			'/dedalo/media/av/posterframe/rsc35_rsc167_59.jpg',
+		);
+		expect(posterframeUrl('https://h/m/av/1080/a.b.mov')).toBe(
+			'https://h/m/av/posterframe/a.b.jpg',
+		);
 		// a bucket subfolder after the quality folder stays (engine media grammar: quality + additional_path)
-		expect(posterframeUrl('/dedalo/media/av/404/0/x.mp4')).toBe('/dedalo/media/av/posterframe/0/x.jpg');
+		expect(posterframeUrl('/dedalo/media/av/404/0/x.mp4')).toBe(
+			'/dedalo/media/av/posterframe/0/x.jpg',
+		);
 		// no quality folder to swap: never invent a path nor rewrite a host
 		expect(posterframeUrl('https://cdn.example.org/x.mp4')).toBe('');
 		expect(posterframeUrl('https://av/404/x.mp4')).toBe('');

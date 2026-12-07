@@ -300,7 +300,9 @@ export function posterframeUrl(video: unknown): string {
  */
 export function subtitlesWindowUrl(subtitles: unknown, tcIn: number, tcOut: number): string {
 	if (typeof subtitles !== 'string' || subtitles === '') return '';
-	const window = [tcIn ? `tc_in=${tcIn}` : '', tcOut ? `tc_out=${tcOut}` : ''].filter(Boolean).join('&');
+	const window = [tcIn ? `tc_in=${tcIn}` : '', tcOut ? `tc_out=${tcOut}` : '']
+		.filter(Boolean)
+		.join('&');
 	if (!window) return subtitles;
 	return `${subtitles}${subtitles.includes('?') ? '&' : '?'}${window}`;
 }
