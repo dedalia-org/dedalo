@@ -41,7 +41,7 @@ describe('the rules', () => {
 
 	test.each([
 		['Ab1', 'length'],
-		['A'.repeat(PASSWORD_POLICY.max_length) + 'b1', 'length'],
+		[`${'A'.repeat(PASSWORD_POLICY.max_length)}b1`, 'length'],
 		['NOLOWER99', 'lower'],
 		['noupper99', 'upper'],
 		['NoDigitsHere', 'digit'],

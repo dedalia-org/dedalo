@@ -1403,7 +1403,7 @@ describe('E. real servers (dedalo-ci:local: Debian 13 nginx + Apache, --network 
 			const cert = (name: string) =>
 				`openssl req -x509 -newkey rsa:2048 -nodes -keyout /op/${name}.key -out /op/${name}.pem -days 2 -subj /CN=${name} -addext subjectAltName=DNS:${name} 2>/dev/null`;
 			const nameless = (tag: string) =>
-				`echo "${tag}[$(echo | openssl s_client -connect ${REAL_CLAIMED}:443 -noservername -CAfile ${a.paths.tlsDir}/dedalo-local-ca.pem 2>/dev/null | grep -E '^(subject=|\s*Verify return code:)' | tr '\\n' ' ')]"`;
+				`echo "${tag}[$(echo | openssl s_client -connect ${REAL_CLAIMED}:443 -noservername -CAfile ${a.paths.tlsDir}/dedalo-local-ca.pem 2>/dev/null | grep -E '^(subject=|s*Verify return code:)' | tr '\\n' ' ')]"`;
 			const dump = (tag: string) => `echo ${tag}_BEGIN; nginx -T 2>/dev/null; echo ${tag}_END`;
 			const out = inImage(
 				dir,

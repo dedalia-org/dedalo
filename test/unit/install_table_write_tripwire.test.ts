@@ -40,7 +40,6 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Glob } from 'bun';
 
-const UNIT_DIR = import.meta.dir;
 /** The WHOLE suite, not one directory of it — see unitFiles() below. */
 const TEST_ROOT = join(import.meta.dir, '..');
 /** This file NAMES the pattern it hunts; it never runs a query. */

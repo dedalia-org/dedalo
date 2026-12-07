@@ -280,6 +280,10 @@ describe('the psql command and its neighbours', () => {
 		expect(importHint()).toContain('\\copy matrix_hierarchy(section_id,section_tipo,');
 	});
 
+	test('the import hint names the section it is given (the first exported file)', () => {
+		expect(importHint('testgeoa1').startsWith("SECTION_TIPO='testgeoa1' ;")).toBe(true);
+	});
+
 	test('a destination that would break out of the shell quoting is REFUSED', () => {
 		expect(exportDirRefusal("/home/o'brien/dedalo/install/import/hierarchy")).toContain(
 			'cannot be used in a shell command',

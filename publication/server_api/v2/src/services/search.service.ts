@@ -150,10 +150,10 @@ export async function fulltextSearch(
     const relMap = normalizeResolveRelations(options.resolve_relations);
     const invMap = normalizeResolveInverseRelations(options.resolve_inverse_relations);
     if (relMap) {
-      rows = await resolveRelations(db, rows, relMap, notices);
+      rows = await resolveRelations(db, rows, relMap, notices, lang);
     }
     if (invMap) {
-      rows = await resolveInverseRelations(db, rows, invMap);
+      rows = await resolveInverseRelations(db, rows, invMap, lang);
     }
   }
 

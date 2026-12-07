@@ -841,20 +841,22 @@ function assertHealth(
 	expected: { on_target: boolean; result: 'ok' | 'error' },
 	label: string,
 ): void {
-	// The engine's OWN rules (RCX-301): a drill-side copy of one drifted once
-	// (RCD-11 made every terminal run own no boot) and hid RUN 3 behind a red;
-	// terminal/phase (RCX-040) are taken the same way, never restated here.
-	const engineFacts = e.production.runFactsOf(journal);
+	// The engine's OWN rule (RCX-301): a drill-side copy of it drifted once
+	// (RCD-11 made every terminal run own no boot) and hid RUN 3 behind a red.
+	// So every fact the ENGINE derives is read from it — including RCX-040's
+	// `terminal` and `phase`, which this expected shape missed (the drill went
+	// red the day they landed on the payload).
+	const facts = e.production.runFactsOf(journal);
 	equal(
 		health.update_run,
 		{
 			run_id: journal.run_id,
 			state: journal.state,
 			target: journal.to.release,
-			owns_boot: engineFacts?.owns_boot,
+			owns_boot: facts?.owns_boot,
 			on_target: expected.on_target,
-			terminal: engineFacts?.terminal,
-			phase: engineFacts?.phase,
+			terminal: facts?.terminal,
+			phase: facts?.phase,
 		},
 		`${label}: /health update_run reads the run as it is`,
 	);

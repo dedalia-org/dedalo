@@ -167,6 +167,14 @@
 			// run and 438 the next (2026-11-05, biome 2.6.4). Files no clone has.
 			"!**/.test-tmp",
 
+			// `.tmp_*` SCRATCH (the root .gitignore's rule, 2026-12-04). A developer's
+			// throwaway probes (`mkdir .tmp_sitecmp; …`), gitignored and therefore never
+			// on a clone. Without this line host-mode `biome check .` linted them and
+			// `bun run lint` was RED here on 90 files no runner can see (measured: 110
+			// organizeImports errors, 5639 files scanned against the runner's 5549) — the
+			// same trap the group above documents, one naming convention later.
+			"!**/.tmp_*",
+
 			// HAND-AUTHORED PROSE — the manual (mkdocs sources, the style guide, the
 			// docs_current_engine_tripwire gate read it), tracked and edited
 			// constantly, so NOT "generated" in the sense above. It is 395 files of

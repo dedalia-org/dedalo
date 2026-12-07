@@ -348,10 +348,22 @@ describe("propose_draft's parts", () => {
 	test('engineFacts: one machine reads the host; two machines read nothing (never asked)', async () => {
 		const asked: string[] = [];
 		const deps = {
-			engineAccount: () => (asked.push('account'), 'dedalo'),
-			engineMediaRoot: () => (asked.push('media'), '/srv/dedalo/media'),
-			engineWebServer: async () => (asked.push('web'), 'nginx' as const),
-			engineInstallInstance: async () => (asked.push('install'), 'museo'),
+			engineAccount: () => {
+				asked.push('account');
+				return 'dedalo';
+			},
+			engineMediaRoot: () => {
+				asked.push('media');
+				return '/srv/dedalo/media';
+			},
+			engineWebServer: async () => {
+				asked.push('web');
+				return 'nginx' as const;
+			},
+			engineInstallInstance: async () => {
+				asked.push('install');
+				return 'museo';
+			},
 		};
 		expect(await engineFacts(deps, 'one')).toEqual({
 			engineAccount: 'dedalo',
@@ -374,7 +386,10 @@ describe("propose_draft's parts", () => {
 
 	test('newDatabaseRequest: only a work system publishing into NO database asks (the entity read then, not before)', () => {
 		let reads = 0;
-		const entity = () => (reads++, 'museo');
+		const entity = () => {
+			reads++;
+			return 'museo';
+		};
 		expect(newDatabaseRequest({ databases: [], invalid: [] }, entity)).toEqual({
 			newDatabase: { entity: 'museo' },
 		});

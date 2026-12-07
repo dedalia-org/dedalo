@@ -243,6 +243,8 @@ export async function resolveRelations(
   relationMapRaw: string,
   /** Where the alerts of this resolution go (ResolveNotice) — the caller serves them. */
   notices: ResolveNotice[],
+  /** The request language (TODO-101): narrows every level to that variant; absent/empty = all. */
+  lang?: string,
   depth: number = 0,
 ): Promise<Record<string, unknown>[]> {
   const relationMap = parseRelationMap(relationMapRaw);
@@ -266,10 +268,6 @@ export async function resolveRelations(
     } else {
       topLevelKeys[key] = target;
     }
-  }
-
-  if (depth >= MAX_RESOLVE_DEPTH) {
-    return rows;
   }
 
   const result = [...rows];
@@ -296,6 +294,7 @@ export async function resolveRelations(
           deepKeys,
           depth,
           notices,
+          lang,
         );
       } catch (error) {
         // The per-request query budget and a statement time limit are NOT an unresolvable
@@ -405,6 +404,7 @@ async function resolveColumn(
   deepKeys: Record<string, string>,
   depth: number,
   notices: ResolveNotice[],
+  lang: string | undefined,
 ): Promise<unknown> {
   // auto case: parse the cell value to determine target table dynamically.
   //
@@ -427,7 +427,7 @@ async function resolveColumn(
       if (obj.table && isIntegerId(obj.section_id)) {
         const table = String(obj.table);
         validateTableName(table);
-        return fetchRows(db, table, [Number(obj.section_id)]);
+        return fetchRows(db, table, [Number(obj.section_id)], lang);
       }
     }
     return cellValue;
@@ -476,7 +476,7 @@ async function resolveColumn(
     sectionIds = sectionIds.slice(0, MAX_RESOLVE_ROWS);
   }
 
-  const resolved = await fetchRowsByIds(db, table, matchColumn, sectionIds, notices);
+  const resolved = await fetchRowsByIds(db, table, matchColumn, sectionIds, notices, lang);
 
   // Deep resolution: check if there are nested resolve keys for this column.
   // `deepKeys` is keyed by full path ("eventos.documentos"); strip our own prefix to learn
@@ -509,6 +509,7 @@ async function resolveColumn(
             {},
             depth + 1,
             notices,
+            lang,
           );
         } catch (error) {
           if (isRequestStop(error)) throw error;
@@ -532,6 +533,12 @@ async function resolveColumn(
  *
  * Rows come back through parseJsonStrings, so a resolved row is as fully interpreted as a
  * top-level one — including the nested id arrays that a deep resolution then descends into.
+ *
+ * LANGUAGE (TODO-101): a request `lang` narrows the read to that variant when the target
+ * carries a `lang` column — one row per id, at every nesting level. Without it every
+ * variant comes back (the request asked for none). A target without the column (a
+ * thesaurus table) is monolingual: the lang does not apply and is not an error there,
+ * because the client validated it against the TOP-LEVEL table, not this one.
  */
 async function fetchRowsByIds(
   db: string,
@@ -539,6 +546,7 @@ async function fetchRowsByIds(
   matchColumn: string,
   ids: (number | string)[],
   notices: ResolveNotice[],
+  lang: string | undefined,
 ): Promise<Record<string, unknown>[]> {
   const coerced: (number | string)[] = matchColumn === COLUMNS.SECTION_ID
     ? ids.map(id => Number(id))
@@ -548,7 +556,7 @@ async function fetchRowsByIds(
   // A column that is not a record key may match several records per id: the last one wins,
   // with an alert (owner ruling 2026-12-06). `section_id` is the key by definition.
   if (matchColumn !== COLUMNS.SECTION_ID && !(await columnIsRecordKey(db, table, matchColumn))) {
-    return fetchLastMatches(db, table, matchColumn, params, notices);
+    return fetchLastMatches(db, table, matchColumn, params, notices, lang);
   }
   const placeholders = params.map(() => '?').join(',');
 
@@ -558,14 +566,16 @@ async function fetchRowsByIds(
   // (db/pool.ts → request-budget chargeResult).
   const rowLimit = params.length * MAX_RESOLVE_ROWS_PER_ID;
   // An EXPLICIT projection the pool probes as is (W7 review 2 #3): one list for both.
-  const rows = await withTableProjection(db, table, columns =>
-    dbExecute<DbRow[]>(
+  const rows = await withTableProjection(db, table, columns => {
+    // Truthy, like the top-level doors: an empty lang (MCP has no pattern) means none.
+    const byLang = !!lang && columns.includes(COLUMNS.LANG);
+    return dbExecute<DbRow[]>(
       db,
-      `SELECT ${quotedColumns(columns)} FROM \`${table}\` WHERE \`${matchColumn}\` IN (${placeholders}) LIMIT ${rowLimit}`,
-      params,
+      `SELECT ${quotedColumns(columns)} FROM \`${table}\` WHERE \`${matchColumn}\` IN (${placeholders})${byLang ? ` AND \`${COLUMNS.LANG}\` = ?` : ''} LIMIT ${rowLimit}`,
+      byLang ? [...params, lang] : params,
       { columns },
-    ),
-  );
+    );
+  });
   return parseJsonStrings(rows as Record<string, unknown>[]);
 }
 
@@ -580,8 +590,11 @@ async function fetchRowsByIds(
  * TWO statements, both bounded:
  *  1. per id, how many records match and which one is last — an aggregate, one short row per
  *     DISTINCT bound id (≤ MAX_RESOLVE_ROWS), whatever the column's cardinality;
- *  2. the winning records' rows only — at most one record per id, all its language rows, under
+ *  2. the winning records' rows only — at most one record per id, all its language rows (only
+ *     the request `lang` variant when given and the table has the column, TODO-101), under
  *     the RCX-115 row LIMIT (ids × MAX_RESOLVE_ROWS_PER_ID) and probed like every row read.
+ * The winner is chosen over the RECORD (all languages): a winner without the requested
+ * variant yields no row for that id — the same "no fallback language" rule as the key path.
  * The pairing "this row answers THIS id's winner" is made IN SQL (a join to the per-value
  * MAX), under the column's own collation — the equality the tally grouped by. A JS byte
  * comparison dropped a winner whose stored spelling differed from the group's representative
@@ -594,6 +607,7 @@ async function fetchLastMatches(
   matchColumn: string,
   params: (number | string)[],
   notices: ResolveNotice[],
+  lang: string | undefined,
 ): Promise<Record<string, unknown>[]> {
   const placeholders = params.map(() => '?').join(',');
   const match = `\`${matchColumn}\``;
@@ -628,10 +642,12 @@ async function fetchLastMatches(
   const rowLimit = params.length * MAX_RESOLVE_ROWS_PER_ID;
   const rows = await withTableProjection(db, table, columns => {
     const order = columns.includes(COLUMNS.LANG) ? `t.${key}, t.\`${COLUMNS.LANG}\`` : `t.${key}`;
+    // Truthy, like fetchRowsByIds: an empty lang (MCP has no pattern) means none.
+    const byLang = !!lang && columns.includes(COLUMNS.LANG);
     return dbExecute<DbRow[]>(
       db,
-      `SELECT ${quotedColumns(columns, 't')} FROM \`${table}\` t JOIN (SELECT ${match} AS match_value, MAX(${key}) AS kept_section_id FROM \`${table}\` WHERE ${match} IN (${placeholders}) GROUP BY ${match}) w ON t.${key} = w.kept_section_id AND t.${match} = w.match_value ORDER BY ${order} LIMIT ${rowLimit}`,
-      params,
+      `SELECT ${quotedColumns(columns, 't')} FROM \`${table}\` t JOIN (SELECT ${match} AS match_value, MAX(${key}) AS kept_section_id FROM \`${table}\` WHERE ${match} IN (${placeholders}) GROUP BY ${match}) w ON t.${key} = w.kept_section_id AND t.${match} = w.match_value${byLang ? ` WHERE t.\`${COLUMNS.LANG}\` = ?` : ''} ORDER BY ${order} LIMIT ${rowLimit}`,
+      byLang ? [...params, lang] : params,
       { columns },
     );
   });
@@ -722,15 +738,14 @@ function suppressAlert(notices: ResolveNotice[], identity: string): void {
   summary.message = `${keys.size} further non-unique match(es) suppressed (more than ${MAX_RESOLVE_NOTICES} in one response)`;
 }
 
-// Note there is no `lang` narrowing anywhere in this file: resolving a relation against a
-// multilingual table returns ALL language variants of the target record.
 // `section_id` is the record key, so a fetch by it never chooses and raises no alert.
 async function fetchRows(
   db: string,
   table: string,
   sectionIds: number[],
+  lang: string | undefined,
 ): Promise<Record<string, unknown>[]> {
-  return fetchRowsByIds(db, table, COLUMNS.SECTION_ID, sectionIds, []);
+  return fetchRowsByIds(db, table, COLUMNS.SECTION_ID, sectionIds, [], lang);
 }
 
 /**
@@ -751,6 +766,7 @@ export async function resolveInverseRelations(
   db: string,
   rows: Record<string, unknown>[],
   inverseMapRaw: string | true,
+  lang?: string,
 ): Promise<Record<string, unknown>[]> {
   let inverseMap: InverseRelationMap;
 
@@ -823,7 +839,7 @@ export async function resolveInverseRelations(
         // The table name comes from the map, which for `true` came out of the DATABASE —
         // validated for the same reason the `auto` path validates: stored ≠ trusted.
         validateTableName(targetTable);
-        const fetched = await fetchRows(db, targetTable, [sectionId]);
+        const fetched = await fetchRows(db, targetTable, [sectionId], lang);
         resolved.push(...fetched);
       } catch (error) {
         if (isRequestStop(error)) throw error;

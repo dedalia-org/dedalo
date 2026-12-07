@@ -702,6 +702,8 @@ components:
         each id resolves to one record. On a column that is not alone a unique
         index the LAST match (highest `section_id`) wins and the response carries
         a `resolve.non_unique_match` entry in `notices`.
+        With `lang`, every resolved row (nested levels included) is that
+        language variant only; without it, all variants.
       schema: { type: string }
     ResolveInverseRelations:
       name: resolve_inverse_relations
@@ -710,7 +712,8 @@ components:
         Resolves the `dd_relations` column. Pass `true` to load the
         section_tipo→table mapping from `publication_schema` (written by every
         diffusion run; `400` on a database that has none), or a JSON object
-        like `{"rsc170":"interview"}`.
+        like `{"rsc170":"interview"}`. With `lang`, resolved rows are that
+        language variant only; without it, all variants.
       schema: { type: string }
 
   headers:

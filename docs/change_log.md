@@ -1709,6 +1709,14 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-04-ontology-machine-names`, `WC-2026-10-21-ontology-projection-guard`, `WC-2026-10-21-ontology-record-lifecycle`, `WC-2026-10-21-ontology-update-rebuild`.
 
+- **An installed hierarchy can now be re-imported from *Maintenance › Install hierarchies*, behind an explicit warning.**
+
+    Ticking an already-installed hierarchy (for example `es`) and pressing *Import hierarchies* used to skip it silently; the separate *Reset to seed* button was the only way to reload it. The import now re-imports it, after a warning that names the hierarchies, states that all their current terms and every change made to them will be deleted with no undo, and stays locked until the administrator ticks *I understand … and I take responsibility for this action*. Hierarchies that are not installed are imported as before. The *Reset to seed* button is gone: it did the same thing.
+
+    The warning also states what the re-import requires — the root user, maintenance mode switched on, a recent verified database backup and no update in progress — so the administrator knows before confirming. When an installed and a new hierarchy are ticked together, the re-import runs first: if it is refused, nothing is imported.
+
+    Without a recent database backup the re-import is refused. The warning offers an opt-in *Re-import WITHOUT a recent database backup* box (never pre-ticked) for an administrator who accepts that the current data can then never be recovered; the waiver is recorded in the server log with the user.
+
 - **A `.env` value followed by a `# comment` on the same line now stops the boot instead of silently reverting to the default.** *(action needed)*
 
     `TRUSTED_PROXY_HOPS=2   # CDN + nginx` used to be read with the comment kept, so the number did not parse and the default (`1`) applied with no message: every client then shared one login throttle. Other tuning keys (`DB_POOL_MAX`, `DB_STATEMENT_TIMEOUT_MS`, `DEDALO_MEDIA_ACCESS_MODE`) failed the same way. The server now refuses to start and names the line and key. **Action:** put each comment on its own line, or quote the value if the `#` is part of it (`KEY="a # b"`). The [production tuning example](./install/production.md#tuning-env) shows the form.
@@ -2175,6 +2183,12 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-06-prefetch-bounds`.
 
+- **Publication API v2 relation resolution now returns only the requested language.**
+
+    With `lang=lg-spa`, `resolve_relations` and `resolve_inverse_relations` used to return every language variant of each related record in the same array (an image or event appeared once per published language, nested relations too), so galleries repeated items and consumers picking the first entry showed the wrong language. Resolved rows are now the requested language only, at every nesting level. Without `lang`, all variants are still returned.
+
+    Wire contract: `WC-2026-12-06-publication-api-v2-resolve-honours-lang`.
+
 - **The code-update panel keeps watching a long update instead of declaring it finished.**
 
     After a code update restarts the server, the new version applies its database steps, which can
@@ -2185,6 +2199,14 @@ Merged since the last release; these ship with the next one.
     running and that you should reopen the panel later — never that it succeeded.
 
     Wire contract: `WC-2026-11-30-health-update-run-terminal`.
+
+- **A developer server restarts into the new code after a code update**
+
+    A code update moves the running tree into `backups/code/…` and asks the server to restart. The `bun run dev` supervisor (and the `dev:server` / `start:supervised` loops) restarted it in the folder it was already in — now the backup — so the old code booted, found no `../private/.env` and stopped with exit 78 ("not installed"). The supervisors now restart by the install's path, so the new tree boots. A terminal that was open in the install folder during the update is in the backup too: `cd` back into the install before running `bun run dev` by hand.
+
+- **A macOS developer install no longer stops when Firefox's profile folder is protected**
+
+    The developer route's trust step reads Firefox's own certificate store, and on macOS the system can refuse access to `~/Library/Application Support/Firefox/Profiles`. The install stopped there with `EPERM`. A folder this process cannot read is now treated as "no profile here": Firefox's store is simply left unchanged (its trust note is unchanged too) and the install goes on.
 
 - **"Publication host guided install: one edit per virtual-host file, and a pairing from an earlier run is no longer claimed as verified."**
 
@@ -4410,7 +4432,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-27-indexation-grid-tool-mode`.
 
-??? note "Wire contract — 173 entries"
+??? note "Wire contract — 174 entries"
 
     - `WC-2026-11-27-implicit-section-ddo-own-mode`
     - `WC-2026-11-27-indexation-grid-tool-mode`
@@ -4565,6 +4587,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-06-prefetch-bounds`
     - `WC-2026-12-06-preset-owner-locator`
     - `WC-2026-12-06-pubhost-audit-rotation`
+    - `WC-2026-12-06-publication-api-v2-resolve-honours-lang`
     - `WC-2026-12-06-publication-api-v2-resolve-last-match-wins`
     - `WC-2026-12-06-published-text-area-entities`
     - `WC-2026-12-06-rdf-reader-and-term-bounds`

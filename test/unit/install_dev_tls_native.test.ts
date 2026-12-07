@@ -78,6 +78,7 @@ import {
 } from '../../src/core/install/dev_tls.ts';
 import {
 	type CommandRunner,
+	firefoxProfiles,
 	machineTrustStoresOff,
 	readTrustRecord,
 	type TrustEnvironment,
@@ -810,6 +811,23 @@ const SYSTEM_DIRS = '/usr/sbin:/sbin:/usr/bin:/bin';
 
 describe('D. Firefox (NSS)', () => {
 	const dir = issuedDir('nss');
+
+	test('a root that cannot be listed (macOS privacy protection, TODO-103) is skipped, never thrown', () => {
+		const machine = linuxMachine('nss_refused');
+		// A listing that fails (EPERM on the real macOS path; ENOTDIR here) is "no
+		// profile", not a failed install — and the readable roots are still scanned.
+		const blocked = join(machine.root, 'blocked-firefox-root');
+		writeFileSync(blocked, '');
+		const profile = join(machine.root, 'home', 'firefox', 'p.default');
+		mkdirSync(profile, { recursive: true });
+		writeFileSync(join(profile, 'cert9.db'), '');
+		expect(
+			firefoxProfiles({
+				...machine.tenv,
+				firefoxRoots: [blocked, join(machine.root, 'home', 'firefox')],
+			}),
+		).toEqual([profile]);
+	});
 
 	test.if(CERTUTIL !== null)(
 		'certutil adds the authority to every profile, and takes it back out',

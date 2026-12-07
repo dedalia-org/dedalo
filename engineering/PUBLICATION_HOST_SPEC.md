@@ -363,7 +363,9 @@ then be enough to drive the host. With mTLS it is useless without the engine's c
   the registry lock's `busy`; coordinate `stage: 'local'`) never reads `ok` on `reachable`
   or `pairing`. The actions `apply_rules`, `probe`, `rollback_api`, `set_host_fields` and `remove_host` are
   ROOT-ONLY: the Dédalo root user, as in the `media_control` precedent. A global admin
-  who is not root gets `perm.denied`, and no agent call is made; it reads the checks
+  who is not root is refused `perm.superuser_required` AT THE DOOR (RCX-295:
+  `publication_hosts.*` are superuser doors, so no handler runs and nothing is read on that
+  admin's behalf), and no agent call is made; it reads the checks
   without the host's network address. `media_control` carries one read-only line
   linking to the panel.
 

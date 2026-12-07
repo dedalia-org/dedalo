@@ -16,8 +16,11 @@
  *             (E9) and lands in a live user-mode Apache (paired over mTLS) and nginx (paired
  *             over the unix socket): published 200 / unpublished 404 THROUGH the server, the
  *             exact configtest → reload stand-in sequence, reported hash = expected hash.
- *   refusals  a global admin who is not root: every action perm.superuser_required (the door, WC-2026-11-30), nothing changes
- *             (Review Focus 3); a re-provisioned agent: pairing_mismatch, and the AGENT'S
+ *   refusals  a global admin who is not root: every action perm.superuser_required, nothing
+ *             changes, and nothing is read on their behalf (Review Focus 3; the code is the
+ *             DOOR's — publication_hosts.* are superuser doors, RCX-295, WC-2026-11-30 — so it arrives
+ *             before any handler, which is the order this row proves); a re-provisioned agent:
+ *             pairing_mismatch, and the AGENT'S
  *             request log (LOG_LEVEL info) shows only the anonymous `GET /health` probe — no
  *             bearer route, no 401 — nothing applied, until the CLI re-pairs (Review Focus 1;
  *             the engine code alone cannot prove the order: a 401 is re-probed and reported
@@ -760,7 +763,7 @@ async function authzRows(ctx: Ctx, scene: Scene, name: string): Promise<void> {
 		},
 	);
 	await ctx.book.row(
-		`${s} every action as that admin (expected rules diverged first) → perm.superuser_required; no stand-in call, registry and live include unchanged`,
+		`${s} every action as that admin (the DOOR refuses first: rules diverged are never read) → perm.superuser_required; no stand-in call, registry and live include unchanged`,
 		() =>
 			withDivergedRules(ctx, scene, name, async () => {
 				const since = logLines(scene).length;
@@ -814,7 +817,7 @@ async function releaseRows(ctx: Ctx, scene: Scene, name: string): Promise<void> 
 	// The [authz] row's rollback_api runs before any release exists, where a leaked call would
 	// change nothing either: here, with a previous release to roll back to, it would restart.
 	await ctx.book.row(
-		`${s} rollback_api v2 as the non-root admin → perm.superuser_required; no restart, ${r2.id} still current`,
+		`${s} rollback_api v2 as the non-root admin → perm.superuser_required (the door, not a handler); no restart, ${r2.id} still current`,
 		async () => {
 			const since = logLines(scene).length;
 			const code = codeOf(await act(ctx, ctx.admin, ACTIONS.rollbackApi, { name, api: 'v2' }));

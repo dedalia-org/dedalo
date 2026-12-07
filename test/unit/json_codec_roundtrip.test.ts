@@ -104,7 +104,7 @@ describe('json_codec round-trip against real data (Phase 2 gate)', () => {
 				return (error as { code?: string }).code ?? 'untyped';
 			}
 		};
-		for (const bad of ['a\u0000b', 'x\uD800', '\uDC00y', { ['k\u0000']: 1 }, [{ v: 'z\uDBFF' }]]) {
+		for (const bad of ['a\u0000b', 'x\uD800', '\uDC00y', { 'k\u0000': 1 }, [{ v: 'z\uDBFF' }]]) {
 			expect(code(bad)).toBe('request.invalid_data');
 		}
 		// controls: a well-formed pair, ordinary text and every other JSON scalar pass

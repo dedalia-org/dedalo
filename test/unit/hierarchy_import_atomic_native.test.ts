@@ -315,7 +315,7 @@ describe('importHierarchyRows: "already imported" is judged on the LISTED sectio
 		expect(result.ok).toBe(false);
 		expect(result.skipped).toBeUndefined();
 		expect(result.msg).toStartWith(`data available, not imported: ${TLD}1 hold(s) only the root`);
-		expect(result.msg).toContain('Reset to seed');
+		expect(result.msg).toContain('re-import it');
 		expect(await rows()).toEqual([`${TLD}1/1:minted-root`]);
 		// The destructive, confirmed door still imports it.
 		const reset = await importHierarchyRows(conn, TLD, {
@@ -341,7 +341,7 @@ describe('importHierarchyRows: one populated section never vouches for an empty 
 		expect(result.msg).toStartWith(
 			`data available, not imported: ${TLD}2 hold(s) none of its rows`,
 		);
-		expect(result.msg).toContain('Reset to seed');
+		expect(result.msg).toContain('re-import it');
 		expect(await rows()).toEqual(OPERATOR_STATE);
 		// The destructive, confirmed door imports the whole thesaurus.
 		const reset = await importHierarchyRows(conn, TLD, {

@@ -126,31 +126,39 @@ regexes = [
 ]
 
 # ---------------------------------------------------------------------------
-# VERIFIED FALSE POSITIVES IN THE TREE (triaged 2026-10-09, the publication-host push).
-# Each block is ONE finding: its FILE *and* its literal (condition = "AND"), so the same
-# value anywhere else — or anything else in that file — is still scanned.
+# VERIFIED FALSE POSITIVES IN THE TREE.
+# Each entry is ONE LITERAL, scoped by VALUE only.
+#
+# NO `paths` HERE, and no `condition = "AND"`: THIS gitleaks IGNORES condition in a
+# global allowlist (measured 2026-10-13, see the installer block above, and again
+# 2026-12-05: an entry with `paths` + `regexes` allowed EVERY secret in that file —
+# a planted `PASSWORD = 'Qq7…'` in the same file went unreported while the identical
+# line in scripts/verify.ts was caught). A path-based entry here reads as a tight
+# file+literal rule and behaves as "this file is not scanned". The literals below are
+# made-up or public; allowing the VALUE anywhere still scans every other value,
+# these files included.
 # ---------------------------------------------------------------------------
 [[allowlists]]
-description = "Bun's release-signing key FINGERPRINT — a public identifier (the key itself is public), pinned so the CI image verifies the Bun download."
-condition = "AND"
-paths = ['''(^|/)scripts/ci/bun_pin_hashes\.ts$''']
+description = "Bun's release-signing key FINGERPRINT — a public identifier (the key itself is public), pinned in scripts/ci/bun_pin_hashes.ts so the CI image verifies the Bun download."
 regexes = ['''^F3DCC08A8572C0749B3E18888EAB4D40A7B22B59$''']
 
 [[allowlists]]
 description = "Test fixture: a made-up SECRET the init report test feeds in to prove it is REDACTED from the report."
-condition = "AND"
-paths = ['''(^|/)publication/host_agent/tests/init_report\.test\.ts$''']
 regexes = ['''^Zq7pX2kN9wLm4vRt$''']
 
 [[allowlists]]
 description = "Test fixture: a made-up publication DB password the v2 .env renderer test writes and reads back."
-condition = "AND"
-paths = ['''(^|/)test/unit/publication_host_init_v2_env_native\.test\.ts$''']
 regexes = ['''^abcdefgh12345678$''']
 
 [[allowlists]]
 description = "Test fixture: a planted PEM HEADER string (no key material) the kit packer must REFUSE to ship."
-condition = "AND"
 regexTarget = "match"
-paths = ['''(^|/)test/unit/publication_host_kit_pack\.test\.ts$''']
 regexes = ['''-----BEGIN PRIVATE KEY-----';''']
+
+[[allowlists]]
+description = "Test fixtures (2026-12-05, first master scan of the publication-host tests): the MADE-UP account password `CREATE USER … IDENTIFIED BY` uses in the admin-provision door test and in the database-account leg (each file carries its own copy), read as a key because the constant is named PASSWORD and the literal is random-looking. Nothing is provisioned: the exec is a stand-in that records argv."
+regexes = ['''^Zx9Qw3Er7Ty1Ui5Op2As4Df6Gh8Jk0LzXcVbNm1Q$''']
+
+[[allowlists]]
+description = "Test fixture: the sentinel the job-status traversal gate plants in a job's `data` to prove the served row comes from the scratch file and never from outside the scratch dir. `secret:` names the FIELD; the value is a made-up marker."
+regexes = ['''^RCD15_SENTINEL$''']
