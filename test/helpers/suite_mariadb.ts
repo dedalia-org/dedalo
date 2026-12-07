@@ -246,7 +246,9 @@ export async function probeSuiteTarget(database: string): Promise<SuiteTargetPro
  * ~6–7 s with the cap (install + start vary), warm 1.05 s. Note the cap is BELOW
  * INSTALL_TIMEOUT_MS (300 s) on purpose: it bounds the 5 s flake, it does not license a
  * five-minute hang — an install that wedges to its own deadline still reports bun's hook
- * message, not this helper's.
+ * message, not this helper's. Held: suite_mariadb_target_native "the door's hook cap" (a
+ * source scan — every beforeAll/beforeEach calling this door passes a literal cap in
+ * [60 s, INSTALL_TIMEOUT_MS)).
  *
  * Order is deliberate — the two checks that need no
  * connection come first:
@@ -390,7 +392,7 @@ function tail(file: string, lines = 20): string {
  * hung binary). Held by suite_mariadb_target_native leg (n).
  */
 const CLIENT_TIMEOUT_MS = 120_000;
-const INSTALL_TIMEOUT_MS = 300_000;
+export const INSTALL_TIMEOUT_MS = 300_000;
 /** A liveness probe answers in milliseconds or not at all. */
 const PING_TIMEOUT_MS = 15_000;
 /** A started server answers within it, or the start fails. */
