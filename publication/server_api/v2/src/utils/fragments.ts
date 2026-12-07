@@ -17,19 +17,22 @@
  * be found literally, never a pattern the caller gets to author.
  *
  * The markers this module reads are Dédalo's, written inline into the published
- * text by the diffusion process: `[page-n-N]` marks the start of a printed page and
- * `[tc-in-out]` the start of a timecoded speech segment. Neither delimits a region,
- * they only ANNOUNCE one, which is why both lookups below work by scanning forward
- * and keeping the last marker at or before the position of interest.
+ * text by the diffusion process: `[page-n-N]` marks the start of a printed page.
+ * It does not delimit a region, it only ANNOUNCES one, which is why the lookup below
+ * scans forward and keeps the last marker at or before the position of interest.
+ * Timecodes (`[TC_…_TC]`) are read by utils/timecode.ts, which owns the timeline.
  */
 
 import { escapeRegExp } from './regex';
 import { ValidationError } from '../errors';
-import { MAX_FRAGMENT_TERMS, MAX_TERM_LENGTH, MAX_SCAN_LENGTH, TC_TAG_PATTERN, PAGE_TAG_PATTERN } from '../constants';
+import { MAX_FRAGMENT_TERMS, MAX_TERM_LENGTH, MAX_SCAN_LENGTH, PAGE_TAG_PATTERN } from '../constants';
 
+/** `position` is the hit; `start`/`end` bound the excerpt `text` was cut from (source offsets). */
 export interface RawFragment {
   text: string;
   position: number;
+  start: number;
+  end: number;
 }
 
 // Splits a terms string into bounded search words. Extra words beyond
@@ -61,7 +64,8 @@ export function splitTerms(terms: string): string[] {
  * - `position` is an offset into the ORIGINAL text, not into the returned excerpt
  *   and not into the truncated scan window. That holds because the window is a
  *   PREFIX of the text, so offsets coincide — which is what lets search.service
- *   feed these positions straight back to pageAtPosition/timecodesAtPosition
+ *   feed these positions straight back to pageAtPosition (and `start`/`end` to
+ *   utils/timecode fragmentWindow)
  *   against the full text.
  * - Results are grouped by term, in term order, then by occurrence — they are NOT
  *   sorted by position, and two terms that hit near each other yield two
@@ -127,8 +131,8 @@ function fragmentsForWords(
     while ((match = regex.exec(scanText)) !== null && count < maxOccurrences) {
       // The excerpt is centred on the hit: half the budget of context each side,
       // clamped to the text. The ellipses then say, honestly, which side was cut.
-      const start = Math.max(0, match.index - maxChars / 2);
-      const end = Math.min(scanText.length, match.index + match[0].length + maxChars / 2);
+      const start = Math.max(0, Math.floor(match.index - maxChars / 2));
+      const end = Math.min(scanText.length, Math.floor(match.index + match[0].length + maxChars / 2));
 
       let fragment = scanText.slice(start, end);
       if (start > 0) fragment = '...' + fragment;
@@ -140,7 +144,7 @@ function fragmentsForWords(
       // though the match itself is case-insensitive.
       fragment = fragment.replace(highlighter, '<mark>$1</mark>');
 
-      fragments.push({ text: fragment, position: match.index });
+      fragments.push({ text: fragment, position: match.index, start, end });
       count++;
     }
   }
@@ -171,26 +175,4 @@ export function pageAtPosition(text: string, position: number): number | undefin
   }
 
   return page;
-}
-
-/**
- * Returns the [tc-in-out] timecode range covering the given position.
- *
- * Zeroes when no marker precedes the position — an un-timecoded passage yields a
- * media URL that simply starts at the beginning, which is why this returns a range
- * rather than an optional (compare pageAtPosition, where the absence is meaningful).
- */
-export function timecodesAtPosition(text: string, position: number): { tcIn: number; tcOut: number } {
-  const pattern = new RegExp(TC_TAG_PATTERN.source, 'g');
-  let tcIn = 0;
-  let tcOut = 0;
-  let match: RegExpExecArray | null;
-
-  while ((match = pattern.exec(text)) !== null) {
-    if (match.index > position) break;
-    tcIn = parseFloat(match[1]);
-    tcOut = parseFloat(match[2]);
-  }
-
-  return { tcIn, tcOut };
 }

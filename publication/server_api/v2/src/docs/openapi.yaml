@@ -182,7 +182,7 @@ paths:
   /{db}/tables/{table}:
     get:
       summary: Get table schema
-      description: Returns the columns (name and SQL type) and row count of one table.
+      description: Returns the columns (name, SQL type, and `fulltext` — whether the column has its own FULLTEXT index, i.e. what `?column=` of search may name) and row count of one table.
       operationId: getTable
       tags: [Schema]
       parameters:
@@ -198,11 +198,11 @@ paths:
                   name: interview
                   row_count: 142
                   columns:
-                    - { name: section_id, type: int }
-                    - { name: lang, type: varchar }
-                    - { name: code, type: varchar }
-                    - { name: title, type: varchar }
-                    - { name: transcription, type: longtext }
+                    - { name: section_id, type: int, fulltext: false }
+                    - { name: lang, type: varchar, fulltext: false }
+                    - { name: code, type: varchar, fulltext: false }
+                    - { name: title, type: varchar, fulltext: false }
+                    - { name: rsc36, type: mediumtext, fulltext: true }
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -333,8 +333,8 @@ paths:
           example: guerra
         - name: column
           in: query
-          description: 'FULLTEXT-indexed column to search (default: transcription).'
-          schema: { type: string, default: transcription }
+          description: 'FULLTEXT-indexed column to search. Omitted → the table decides: the configured transcription column (`AV_TRANSCRIPTION_COLUMN`, then `transcription`) when FULLTEXT-indexed, else the sole FULLTEXT column; several → 400 listing `fulltext_columns`; none → 422 `fulltext-not-configured`. `GET /{db}/tables/{table}` marks the candidates `fulltext: true`.'
+          schema: { type: string }
         - $ref: '#/components/parameters/Lang'
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Offset'
@@ -373,6 +373,8 @@ paths:
           $ref: '#/components/responses/ResponseTooLarge'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/FulltextNotConfigured'
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -392,8 +394,8 @@ paths:
         - $ref: '#/components/parameters/Terms'
         - name: column
           in: query
-          description: 'Column containing the text (default: transcription).'
-          schema: { type: string, default: transcription }
+          description: 'Column containing the text (any text column; no index needed). Omitted → resolved as for search, then a transcription column (`AV_TRANSCRIPTION_COLUMN`, `transcription`) that merely exists; none → 422 `fulltext-not-configured`.'
+          schema: { type: string }
         - $ref: '#/components/parameters/Lang'
         - $ref: '#/components/parameters/MaxCharacters'
         - $ref: '#/components/parameters/MaxOccurrences'
@@ -416,6 +418,8 @@ paths:
           $ref: '#/components/responses/ResponseTooLarge'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/FulltextNotConfigured'
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -423,8 +427,9 @@ paths:
     get:
       summary: Extract audiovisual fragments
       description: |
-        Extracts transcription excerpts with their `[tc-in-out]` timecode ranges
-        and media URLs, joining the `audiovisual` table for video and image assets.
+        Extracts transcription excerpts with their media window (seconds, estimated
+        from the transcription's `[TC_…_TC]` marks for the excerpt's first and last
+        characters, widened to whole seconds) and media URLs, joining the `audiovisual` table for video and image assets.
         A database whose AV tables or columns are missing answers `400`.
       operationId: getAvFragments
       tags: [Search]
@@ -634,6 +639,7 @@ components:
         gte, lt, lte, like, in, not_in, is_null, is_not_null; `in`/`not_in`
         take pipe-separated values; `gt`/`gte`/`lt`/`lte` compare a plain
         number as a number.
+        Unknown names (across `fields`, `filter` and `sort`) → 400 listing all of them in `unknown_columns`, with the table's `valid_columns`.
       style: deepObject
       explode: true
       schema:
@@ -644,13 +650,13 @@ components:
     Sort:
       name: sort
       in: query
-      description: 'Comma-separated sort fields; prefix with `-` for descending. Example: `title,-section_id`.'
+      description: 'Comma-separated sort fields; prefix with `-` for descending. Example: `title,-section_id`. Unknown names (across `fields`, `filter` and `sort`) → 400 listing all of them in `unknown_columns`, with the table''s `valid_columns`.'
       schema: { type: string }
       example: '-section_id'
     Fields:
       name: fields
       in: query
-      description: Comma-separated list of columns to return.
+      description: Comma-separated list of columns to return. Unknown names (across `fields`, `filter` and `sort`) → 400 listing all of them in `unknown_columns`, with the table's `valid_columns`.
       schema: { type: string }
       example: section_id,code,title
     Limit:
@@ -704,6 +710,19 @@ components:
         a `resolve.non_unique_match` entry in `notices`.
         With `lang`, every resolved row (nested levels included) is that
         language variant only; without it, all variants.
+        Resolved rows keep the stored order of the relation (a repeated id
+        once, at its first position; a missing id omitted; all missing → `[]`).
+
+        Failures are loud or dropped, never a raw cell under a 200: a target
+        table that does not exist (explicit, the implied prefix of a dotted
+        key, or nested) is a `400` before any resolution read (resolution runs
+        after the primary read: a `404` record or a `limit=0` search answers
+        first, unchecked); an `auto` link to a table
+        that was not published resolves to `[]`; a read that fails on an
+        existing table fails the request with `500`
+        `relation-resolution-failed` (`relation: {path, target}`). A cell that
+        is not a relation (not a JSON array, no ids, a malformed link) is
+        returned as stored.
       schema: { type: string }
     ResolveInverseRelations:
       name: resolve_inverse_relations
@@ -714,6 +733,11 @@ components:
         diffusion run; `400` on a database that has none), or a JSON object
         like `{"rsc170":"interview"}`. With `lang`, resolved rows are that
         language variant only; without it, all variants.
+
+        A locator whose tipo is not in the map, whose `true`-map table was not
+        published, or whose row is missing is dropped. A table named in an
+        explicit map that does not exist is a `400`; a read that fails is a
+        `500` `relation-resolution-failed` with `relation.path` `dd_relations`.
       schema: { type: string }
 
   headers:
@@ -843,6 +867,27 @@ components:
             properties:
               pointer: { type: string }
               message: { type: string }
+        unknown_columns:
+          type: array
+          description: Every requested column the table lacks (validation errors only).
+          items: { type: string }
+        valid_columns:
+          type: array
+          description: The table's columns, in table order (with `unknown_columns`).
+          items: { type: string }
+        fulltext_columns:
+          type: array
+          description: The table's FULLTEXT-indexed columns, in table order (search/fragments `column` errors only).
+          items: { type: string }
+        table:
+          type: string
+          description: The table that has no fulltext (fulltext-not-configured only).
+        relation:
+          type: object
+          description: The relation that failed (relation-resolution-failed only).
+          properties:
+            path: { type: string, description: 'Column; `a.b` when nested, `dd_relations` for inverse.' }
+            target: { type: string, description: 'Table; `auto:<table>` for a link.' }
 
   responses:
     ValidationError:
@@ -851,12 +896,41 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
-          example:
-            type: https://dedalo.dev/api/problems/validation-error
-            title: Validation Error
-            status: 400
-            detail: 'Invalid filter operator: "lke". Valid: eq, ne, gt, gte, lt, lte, like, in, not_in, is_null, is_not_null'
-            instance: /dedalo_web/tables/interview/records?filter[code][lke]=OH-%
+          examples:
+            invalidFilter:
+              value:
+                type: https://dedalo.dev/api/problems/validation-error
+                title: Validation Error
+                status: 400
+                detail: 'Invalid filter operator: "lke". Valid: eq, ne, gt, gte, lt, lte, like, in, not_in, is_null, is_not_null'
+                instance: /dedalo_web/tables/interview/records?filter[code][lke]=OH-%
+            unknownColumns:
+              summary: fields/filter/sort name columns the table lacks
+              value:
+                type: https://dedalo.dev/api/problems/validation-error
+                title: Validation Error
+                status: 400
+                detail: 'Unknown column(s) "pdf" in table "games"'
+                instance: /dedalo_web/tables/games/records/18?fields=section_id,pdf
+                unknown_columns: [pdf]
+                valid_columns: [section_id, lang, pdf_resolved, pdf_title]
+            fulltextColumns:
+              summary: search/fragments column unknown, or omitted on a table with several FULLTEXT columns
+              value:
+                type: https://dedalo.dev/api/problems/validation-error
+                title: Validation Error
+                status: 400
+                detail: 'Unknown column "transcription" in table "audiovisual"; FULLTEXT-indexed columns: rsc36'
+                instance: /dedalo_web/tables/audiovisual/search?q=guerra&column=transcription
+                fulltext_columns: [rsc36]
+            unknownResolveTarget:
+              summary: resolve_relations names a table that does not exist
+              value:
+                type: https://dedalo.dev/api/problems/validation-error
+                title: Validation Error
+                status: 400
+                detail: 'resolve_relations target table "imagen" does not exist'
+                instance: '/dedalo_web/tables/interview/records/1?resolve_relations={"image":"imagen"}'
     NotFound:
       description: Unknown database, table, record or route
       content:
@@ -869,6 +943,21 @@ components:
             status: 404
             detail: 'Record not found: interview/9999'
             instance: /dedalo_web/tables/interview/records/9999
+    FulltextNotConfigured:
+      description: >-
+        Search or text fragments named no `column` and the table has none to default to (no
+        single-column FULLTEXT index; for fragments, no transcription column either).
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://dedalo.dev/api/problems/fulltext-not-configured
+            title: Fulltext Not Configured
+            status: 422
+            detail: Table "interview" has no FULLTEXT-indexed text column; fulltext is not configured on it
+            instance: /dedalo_web/tables/interview/search?q=guerra
+            table: interview
     ResponseTooLarge:
       description: >-
         The request would read more than one response may carry (20,000 rows or about 32 MB,
@@ -885,17 +974,31 @@ components:
             detail: This request would return more than one response may carry (20000 rows / 33554432 bytes). Select fewer columns (fields), reduce the page size (limit) or the resolve_relations keys, or split the work across requests.
             instance: /dedalo_web/tables/interview/records?limit=1000
     InternalServerError:
-      description: Unexpected server error
+      description: >-
+        Unexpected server error, or a relation the request asked to resolve whose read failed
+        (`relation-resolution-failed`, with a `relation: {path, target}` member; the request is
+        failed rather than answered with the cell unresolved).
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
-          example:
-            type: https://dedalo.dev/api/problems/internal-error
-            title: Internal Server Error
-            status: 500
-            detail: An unexpected error occurred
-            instance: /dedalo_web/tables/interview/records
+          examples:
+            unexpected:
+              value:
+                type: https://dedalo.dev/api/problems/internal-error
+                title: Internal Server Error
+                status: 500
+                detail: An unexpected error occurred
+                instance: /dedalo_web/tables/interview/records
+            relationResolutionFailed:
+              summary: a resolve_relations / resolve_inverse_relations read failed
+              value:
+                type: https://dedalo.dev/api/problems/relation-resolution-failed
+                title: Relation Resolution Failed
+                status: 500
+                detail: 'Could not resolve "documentos" → "image"'
+                instance: '/dedalo_web/tables/eventos/records/51?resolve_relations={"documentos":"image"}'
+                relation: { path: documentos, target: image }
 
 security:
   - {}

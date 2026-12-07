@@ -207,6 +207,9 @@ export const ROW_CONTRACT: ReadonlyMap<string, RowContract> = new Map<string, Ro
 	// W7 review #5/#7 (2026-11-30, from the legs — not yet measured in ci:local): three scratch
 	// api_rb_* tables created, filled (40 + 607 rows) and dropped; the API's real pool reads them.
 	['test/unit/publication_api_v2_result_bounds_native.test.ts', { rises: ['rows_inserted'] }],
+	// TODO-106 (2026-12-07, from the legs — not yet measured in ci:local): two scratch api_dt_*
+	// tables created, filled (6 + 4 rows, zero/partial dates) and dropped; the API reads them.
+	['test/unit/publication_api_v2_dates_native.test.ts', { rises: ['rows_inserted'] }],
 	[
 		'test/unit/public_tier_shared_table_skip_native.test.ts',
 		{
@@ -977,7 +980,7 @@ type Reader<K extends string> = () => Promise<Record<K, number>>;
  * runner or a measure that fails is a FAULT in the result, so the stage always reaches
  * its structured report.
  */
-async function measured<K extends string>(
+export async function measured<K extends string>(
 	read: Reader<K>,
 	runner: (files: string[]) => ParityRun,
 	files: string[],
@@ -1003,7 +1006,8 @@ async function measured<K extends string>(
 		return {
 			run: null,
 			deltas: null,
-			faults: [`${label}: the runner reported nothing (${String(error).split('\n')[0]})`],
+			// Whole message: runTier's carries the run's stderr tail, the only trace of WHY.
+			faults: [`${label}: the runner reported nothing (${String(error)})`],
 		};
 	}
 	try {

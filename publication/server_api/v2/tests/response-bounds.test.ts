@@ -34,7 +34,7 @@ import {
 	withRequestBudget,
 } from '../src/security/request-budget';
 import { raiseNonUniqueMatch, resolveRelations } from '../src/services/resolve.service';
-import { columnIsRecordKey, invalidateSchemaCache } from '../src/services/schema.service';
+import { columnIsRecordKey, invalidateSchemaCache, tableExists } from '../src/services/schema.service';
 
 const DB = dbNames[0];
 const BIG_ROWS = 5000;
@@ -660,17 +660,17 @@ describe('a non-unique resolve target: the LAST match wins, with an alert; every
 		expect(Object.hasOwn((await res.json()) as object, 'notices')).toBe(false);
 	});
 
-	test('a target table that does not exist is skipped, never cached, never a 400', async () => {
+	test("a target table that does not exist is the caller's 400 (TODO-109), never a key lookup", async () => {
 		const rows = [{ section_id: 1, rel: JSON.stringify([1, 2]) }];
 		for (let i = 0; i < 3; i++) {
-			const [row] = await resolveRelations(
-				DB,
-				structuredClone(rows),
-				JSON.stringify({ rel: `nosuch${i}.term_key` }),
-				[],
-			);
-			// Resolution is decoration: the cell comes back as it was.
-			expect(row.rel).toBe(rows[0].rel);
+			await expect(
+				resolveRelations(
+					DB,
+					structuredClone(rows),
+					JSON.stringify({ rel: `nosuch${i}.term_key` }),
+					[],
+				),
+			).rejects.toThrow(`resolve_relations target table "nosuch${i}" does not exist`);
 		}
 		// No key lookup was ever made for a table that does not exist, so a caller naming
 		// random tables cannot grow the key cache.
@@ -713,10 +713,38 @@ describe('a non-unique resolve target: the LAST match wins, with an alert; every
 		}
 	});
 
+	// TODO-107: a column is read ONCE across the page, so a row many cells name is fetched once
+	// but serialised once per cell. The copies are charged too (resolve.service placeRows).
+	const repeated = (n: number) =>
+		Array.from({ length: n }, (_, i) => ({ section_id: i, rel: JSON.stringify([1, 2, 3, 4, 5]) }));
+	const resolveUnder = (rows: Record<string, unknown>[], map: Record<string, string>) =>
+		withRequestBudget(
+			async () =>
+				resolveRelations(DB, rows, JSON.stringify(map), []).then(
+					() => null,
+					(error) => error,
+				),
+			500,
+			{ rows: 50, bytes: Number.MAX_SAFE_INTEGER },
+		);
+
+	test('rows shared by many cells are charged per copy: 20 cells x the same 5 ids is a 413', async () => {
+		expect(await resolveUnder(repeated(20), { rel: 'big' })).toBeInstanceOf(ResponseTooLargeError);
+	});
+
+	test('copies are charged exactly, never over: 9 cells x the same 5 ids (45 rows) still answers', async () => {
+		// The schema lookup of `big` is a charged read of one row per column: warmed outside the
+		// budget, so the bound measures the resolved rows only, whatever the fixture's width.
+		await tableExists(DB, 'big');
+		expect(await resolveUnder(repeated(9), { rel: 'big' })).toBeNull();
+	});
+
 	test('the rows a resolution returns are charged: a fan-out past the row budget is a 413', async () => {
 		const rows = Array.from({ length: 20 }, (_, i) => ({
 			section_id: i,
-			rel: JSON.stringify([1, 2, 3, 4, 5]),
+			// Distinct ids per row: a column is read once across the page (TODO-107), so repeated
+			// ids would be one 5-row read, not a fan-out.
+			rel: JSON.stringify([1, 2, 3, 4, 5].map((n) => i * 5 + n)),
 		}));
 		const thrown = await withRequestBudget(
 			async () =>

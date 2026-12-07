@@ -117,6 +117,24 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/intervie
 !!! tip "`lang` stays in the projection"
     On a multilingual table the `lang` column is always included in the result even if you do not list it in `fields`, so callers can tell the language variants apart.
 
+### Unknown columns
+
+Every name in `fields`, `filter` and `sort` must be a real column of the table, checked before any SQL runs. One or more unknown names answer `400 validation-error` (version 1 silently ignored them; version 2 refuses, so a stale column list does not render as blanks). The problem lists **all** unknown names at once, plus the table's real columns in table order, so a client can fix its list in one round trip:
+
+```json
+{
+  "type": "https://dedalo.dev/api/problems/validation-error",
+  "title": "Validation Error",
+  "status": 400,
+  "detail": "Unknown column(s) \"pdf\", \"imagen\" in table \"games\"",
+  "instance": "/dedalo_web/tables/games/records/18?fields=section_id,pdf,imagen",
+  "unknown_columns": ["pdf", "imagen"],
+  "valid_columns": ["section_id", "lang", "pdf_resolved", "pdf_title", "images"]
+}
+```
+
+Inside `/batch` the failing sub-query carries this same problem in its result; its siblings still answer.
+
 ## Pagination
 
 - `limit` — page size, `z.coerce.number().int().min(0).max(1000)`, default `100`. The maximum page size is **1000**.
@@ -205,9 +223,11 @@ Three forms are supported:
 - **Direct** — `{"image":"image"}`: resolve the `image` column against the `image` table on `section_id`.
 - **Match a non-`section_id` column** — the *target* value may use `table.column` to match on a different column, e.g. `{"birthplace_id":"location.term_id"}`. Each id resolves to **one record**. On a column that alone carries a unique index that is the only match. On any other column — including one unique only together with `lang`, where each language row may belong to a different record — an id can match several records: the **last** one wins — the highest `section_id` — with all its language rows (only the `lang` variant when the request names one) whose value equals the id under the column's collation (so `abc` also meets `ABC` on a case-insensitive column), and the response says so in a `notices` entry (see below); the server also logs a warning. The answer is the same on every request, and a low-cardinality column (a published boolean or year) still returns one record per id, never most of the table.
 - **Nested (dot in the key)** — `{"eventos.documentos":"image"}`: resolve `eventos`, then resolve the `documentos` column inside each resolved `eventos` row against `image`.
-- **Auto** — `{"link":"auto"}`: for "link" columns whose cell value is an object like `{"table":"interview","section_id":1}`, the target table is read from the value itself and resolved dynamically.
+- **Auto** — `{"link":"auto"}`: for "link" columns whose cell value is an object like `{"table":"interview","section_id":1}`, the target table is read from the value itself and resolved dynamically. The column is replaced by the linked rows, also in a nested key (`{"eventos.link":"auto"}`).
 
 **Language.** With `lang`, every resolved row — nested levels, `auto` links and inverse relations included — is that language variant only, so each referenced id yields one row. A related record with no variant in that language is omitted (there is no fallback language). Without `lang`, every variant of each related record is returned. A target table without a `lang` column (a thesaurus table) is resolved as is; the `lang` is not an error there.
+
+**Order.** Resolved rows follow the order of the stored relation, at every nesting level — the relation's order is editorial data (a timeline, a document sequence), never the database's. A repeated id resolves once, at its first position; an id with no published row is omitted without moving the rest. Without `lang`, the variants of an id sit together at that id's position.
 
 A response whose resolution had to choose carries a top-level `notices` array (absent when there is nothing to report), on the record list, the single record and the search, and in the MCP `search_records`, `get_record` and `fulltext_search` results:
 
@@ -230,7 +250,7 @@ A notice is not an error: the request succeeded, and the other matching records 
 One response carries at most one notice per table, column and value (values equal under the column's collation are one value), however many rows or nesting levels met it (`matches` is the largest count seen). It carries at most `50` such notices (`MAX_RESOLVE_NOTICES`); past that, one `resolve.notices_suppressed` entry counts the rest (`suppressed`), and the server log stops at the same point. A `value` longer than `200` characters (`MAX_NOTICE_VALUE_CHARS`) is cut and ends in `…`, in the notice and the log. Each notice counts as a row against the request's row and data budget.
 
 !!! note "Resolution bounds"
-    Nested resolution is capped at depth `3` (`MAX_RESOLVE_DEPTH`) and each column resolves at most `50` referenced ids (`MAX_RESOLVE_ROWS`); each resolve statement returns at most `32` rows per id (one per language variant, `MAX_RESOLVE_ROWS_PER_ID`), and every row it returns counts against the request's row and data budget. A column that cannot be resolved is left untouched (its original value is returned) rather than failing the request. A malformed `resolve_relations` JSON value, or a value that is not a JSON object of string values, returns a `400`.
+    Nested resolution is capped at depth `3` (`MAX_RESOLVE_DEPTH`) and each column resolves at most `50` referenced ids (`MAX_RESOLVE_ROWS`); each resolve statement returns at most `32` rows per id (one per language variant, `MAX_RESOLVE_ROWS_PER_ID`), and every resolved row the response carries counts against the request's row and data budget — a row several cells name counts once per cell. A column is read once for the whole page (in statements of at most `50` ids), not once per row. A malformed `resolve_relations` JSON value, or a value that is not a JSON object of string values, returns a `400`.
 
 ## Inverse relation resolution
 
@@ -247,9 +267,23 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/intervie
 curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/interview/records?resolve_inverse_relations=%7B%22rsc170%22%3A%22interview%22%7D"
 ```
 
-After resolution the `dd_relations` column holds the resolved rows. Locators whose `section_tipo` is not in the mapping, or whose target row cannot be fetched, are skipped silently.
+After resolution the `dd_relations` column holds the resolved rows. A locator whose `section_tipo` is not in the mapping, whose `true`-mapping table was not published, or whose row does not exist is dropped.
 
-Three failures are never skipped, in forward or inverse resolution: a request that runs out of its query budget answers `429`, one that runs out of its row or data budget answers `413`, and a database statement stopped at its time limit answers `504` (on MCP the tool call fails). The response never comes back as a success with those relations left unresolved. See [security.md](security.md).
+## When resolution fails
+
+Resolution is **loud or dropped**: a successful response never carries a cell left unresolved because its read failed.
+
+| Situation | Outcome |
+|---|---|
+| A table **you** named does not exist — a `resolve_relations` target, the implied prefix of a dotted key (`eventos.documentos` implies `eventos → eventos`), a nested target, a value of an explicit `resolve_inverse_relations` map | `400` `validation-error`, before any resolution read — resolution runs after the primary read, so a request that answers first (a `404` record, a `limit=0` search) never checks the map |
+| A table the **data** names was not published — an `auto` link's table, a `publication_schema` entry under `true` | that link resolves to `[]`; that locator is dropped |
+| A related row does not exist | dropped in place, the rest keep their order; all missing → `[]` |
+| A read fails on an existing table (a database or driver error) | `500` `relation-resolution-failed`, with a `relation` member `{path, target}` — `path` is the column (`eventos.documentos` when nested, `dd_relations` for inverse), `target` the table (`auto:<table>` for a link) |
+| The request runs out of its query budget / its row or data budget / a statement hits its time limit | `429` / `413` / `504`, unchanged (on MCP the tool call fails) — see [security.md](security.md) |
+
+A cell that is **not a relation** is not a failure and is returned as stored: a row without the column, a cell that is not a JSON array or holds no ids, a malformed locator or link, an `auto` link whose table name is not a valid identifier, an inverse `section_tipo` absent from the map.
+
+The `500` is not cached (only a `200` carries an `ETag`), and its `detail` names only the column and table — the database error is logged for the operator, never returned. In a [batch](batch.md), only the failing sub-query answers `500`.
 
 ## Putting it together
 

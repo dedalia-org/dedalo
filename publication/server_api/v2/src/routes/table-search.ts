@@ -8,11 +8,11 @@
  * is the sharp edge against the fragment routes, where `terms` is matched
  * literally. The two are not interchangeable.
  *
- * The search column is a client parameter (`?column=`, default `transcription`)
- * because which column is worth indexing is a per-publication decision. It must
- * exist AND carry a FULLTEXT index; both failures are the CLIENT's problem and
- * come back as a 400 (the service translates MariaDB errno 1191 rather than
- * letting it escape as a 500).
+ * The search column is a client parameter (`?column=`) because which column is
+ * worth indexing is a per-publication decision. It must exist AND carry a FULLTEXT
+ * index; both failures are the CLIENT's problem and come back as a 400 (the service
+ * translates MariaDB errno 1191 rather than letting it escape as a 500). Omitted,
+ * the table decides (search.service resolveTextColumn): 422 when it has none.
  *
  * Rows also carry `fragments` — highlighted excerpts — but with a FIXED window
  * (320 chars, 3 occurrences) that no query parameter can tune. Tuning is what

@@ -11,13 +11,14 @@
  * one row and no language metadata.
  *
  * Both functions assert the table exists before building any SQL (schema.service), and
- * both apply relation resolution as a final decoration step over the rows they fetched.
+ * both apply relation resolution as a final post-pass over the rows they fetched (a failed
+ * resolution read fails the request — resolve.service.ts contract, TODO-109).
  */
 
 import { executeQuery } from '../db/query-builder';
 import { NotFoundError, ValidationError } from '../errors';
 import { COLUMNS } from '../constants';
-import { assertTableExists, tableHasColumn, withTableProjection } from './schema.service';
+import { assertTableExists, tableColumnNames, tableHasColumn, withTableProjection } from './schema.service';
 import { resolveRelations, resolveInverseRelations, normalizeResolveRelations, normalizeResolveInverseRelations } from './resolve.service';
 import type { ResolveNotice } from './resolve.service';
 import { condition } from '../utils/query-params';
@@ -96,10 +97,15 @@ async function assertColumnsExist(
     ...(options.order ?? []).map(o => o.field),
   ];
 
-  for (const column of named) {
-    if (!(await tableHasColumn(db, table, column))) {
-      throw new ValidationError(`Unknown column "${column}" in table "${table}"`);
-    }
+  // ALL unknown names at once, with the real list (TODO-111): a stale client column list is
+  // fixed in one round trip, not one name per 400.
+  const valid = await tableColumnNames(db, table);
+  const unknown = [...new Set(named.filter(column => !valid.includes(column)))];
+  if (unknown.length > 0) {
+    throw new ValidationError(
+      `Unknown column(s) ${unknown.map(column => `"${column}"`).join(', ')} in table "${table}"`,
+      { unknown_columns: unknown, valid_columns: valid },
+    );
   }
 }
 
@@ -140,7 +146,7 @@ export async function listRecords(
     conditions.push(condition(COLUMNS.LANG, 'eq', [options.lang]));
   }
 
-  const { rows, total } = await withTableProjection(db, table, tableColumns =>
+  const { rows, total } = await withTableProjection(db, table, (tableColumns, temporalColumns) =>
     executeQuery({
       db,
       table,
@@ -151,6 +157,7 @@ export async function listRecords(
       offset: options.offset,
       withTotal: options.withTotal,
       tableColumns,
+      temporalColumns,
     }),
   );
 
@@ -205,8 +212,8 @@ export async function getRecord(
   // storage engine happens to return is not a contract, and clients index into this.
   const order: OrderClause[] = hasLang ? [{ field: COLUMNS.LANG, direction: 'ASC' }] : [];
 
-  const { rows } = await withTableProjection(db, table, tableColumns =>
-    executeQuery({ db, table, fields, conditions, order, tableColumns }),
+  const { rows } = await withTableProjection(db, table, (tableColumns, temporalColumns) =>
+    executeQuery({ db, table, fields, conditions, order, tableColumns, temporalColumns }),
   );
 
   // No rows at all means the section_id does not exist (or not in that language) — the

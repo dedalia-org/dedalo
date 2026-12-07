@@ -57,6 +57,26 @@ export function validateColumnName(column: string): void {
   }
 }
 
+/** MariaDB DATA_TYPEs read as their stored text, never as a driver Date (TODO-106). */
+const TEMPORAL_TYPES = new Set(['date', 'datetime', 'timestamp']);
+
+/** The columns of `columns` ({name, DATA_TYPE}) that must be projected as text. */
+export function temporalColumnsOf(columns: readonly { name: string; type: string }[]): ReadonlySet<string> {
+  return new Set(columns.filter(column => TEMPORAL_TYPES.has(column.type.toLowerCase())).map(column => column.name));
+}
+
+/**
+ * One projected column. A DATE/DATETIME/TIMESTAMP column is read as `CAST(… AS CHAR)` under
+ * its own name (TODO-106, WC-2026-12-07-publication-api-v2-dates-as-stored): Dédalo publishes
+ * imprecise dates as `1984-00-00` / `1984-05-00`, which the driver turns into an Invalid Date
+ * (no instant, no text left to recover) — so the value is served as MariaDB stores it.
+ */
+export function projectedColumn(column: string, temporal?: ReadonlySet<string>, qualifier?: string): string {
+  const quoted = `\`${column.replaceAll('`', '``')}\``;
+  const ref = qualifier === undefined ? quoted : `${qualifier}.${quoted}`;
+  return temporal?.has(column) ? `CAST(${ref} AS CHAR) AS ${quoted}` : ref;
+}
+
 export interface QueryOptions {
   db: string;
   table: string;
@@ -72,6 +92,8 @@ export interface QueryOptions {
    * before the read is sent (db/pool.ts ReadDeclaration, W7 review #5 / review 2 #3).
    */
   tableColumns: readonly string[];
+  /** Which of them are DATE/DATETIME/TIMESTAMP — projected as their stored text (TODO-106). */
+  temporalColumns?: ReadonlySet<string>;
 }
 
 /**
@@ -90,7 +112,7 @@ export interface QueryOptions {
 export async function executeQuery<T extends TableRow = TableRow>(
   options: QueryOptions,
 ): Promise<{ rows: T[]; total?: number }> {
-  const { db, table, fields, conditions = [], order = [], limit, offset, withTotal = false, tableColumns } = options;
+  const { db, table, fields, conditions = [], order = [], limit, offset, withTotal = false, tableColumns, temporalColumns } = options;
 
   validateTableName(table);
 
@@ -101,10 +123,12 @@ export async function executeQuery<T extends TableRow = TableRow>(
   // column of the probe's derived table, errno 1060; W7 review 2 #4).
   const projection = [...new Set(fields && fields.length > 0 ? fields : tableColumns)];
   for (const column of projection) validateColumnName(column);
-  const selectFields = projection.map(column => `\`${column}\``).join(', ');
+  const selectFields = projection.map(column => projectedColumn(column, temporalColumns)).join(', ');
 
   const { sql: whereSql, params: whereParams } = buildWhere(conditions);
-  const orderSql = buildOrder(order);
+  // Table-qualified: a bare name would bind to the select ALIAS, i.e. the CAST text of a
+  // temporal column (same order, but no index) — the stored column orders.
+  const orderSql = buildOrder(order, table);
 
   let sql = `SELECT ${selectFields} FROM \`${table}\``;
   const params: (string | number | null)[] = [];

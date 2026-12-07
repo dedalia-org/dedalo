@@ -9,7 +9,7 @@ The Publication API v2 ships an embedded [Model Context Protocol](https://modelc
 The server wraps the same services that back the REST routes, so the data, the security model and the DoS bounds described in [endpoints.md](endpoints.md) and [http_semantics.md](http_semantics.md) all still apply — and since the 2026-08-26 audit that is enforced rather than assumed: the tools parse the **same** bound schemas the REST routes do, on every call, before a query is built. It is **read-only**: there is no tool that writes, updates or deletes.
 
 !!! info "Tool results are JSON text"
-    Every tool returns a single MCP `text` content block whose body is a pretty-printed JSON string. The payload is the *service envelope* (`{ data, ... }`), not the full REST envelope — there is no `pagination` block and no `meta.response_time_ms` inside a tool result. On error the block is the plain string `Error: <message>` rather than an RFC 9457 Problem Details body. The message is echoed only for a deliberate API error (a validation failure, an unknown table, a time or size limit); any other failure — a database driver error, say — reads `Error: An unexpected error occurred` and is logged on the server, the same disclosure rule the REST error handler follows.
+    Every tool returns a single MCP `text` content block whose body is a pretty-printed JSON string. The payload is the *service envelope* (`{ data, ... }`), not the full REST envelope — there is no `pagination` block and no `meta.response_time_ms` inside a tool result. On error the block is the plain string `Error: <message>` rather than an RFC 9457 Problem Details body. The message is echoed only for a deliberate API error (a validation failure, an unknown table, a time or size limit, a relation whose read failed — `Error: Could not resolve "documentos" → "image"`, the cause logged on the server); any other failure — a database driver error, say — reads `Error: An unexpected error occurred` and is logged on the server, the same disclosure rule the REST error handler follows.
 
     Source: `src/mcp/tools.ts` (`textContent` / `errorContent`).
 
@@ -122,7 +122,7 @@ Count matching records without fetching them. Counts by structured filters, or b
 | `filters` | array | no | `[{ field, op?, value? }]`. Ignored when `q` is set. |
 | `lang` | string | no | Language filter. |
 | `q` | string | no | Fulltext query; counts fulltext matches instead of filters. |
-| `column` | string | no | Column for the fulltext count (default `transcription`). |
+| `column` | string | no | Column for the fulltext count (omitted → resolved from the table, see [Which column](search_and_fragments.md#which-column)). |
 
 Returns `{ total }`.
 
@@ -135,7 +135,7 @@ MariaDB `FULLTEXT` search (`MATCH … AGAINST` in boolean mode). Returns rows wi
 | `db` | string | no | Defaults to the first configured database. |
 | `table` | string | **yes** | Target table. |
 | `q` | string | **yes** | Query; supports boolean operators (`+word`, `-word`, `"phrase"`). |
-| `column` | string | no | Column to search (default `transcription`). |
+| `column` | string | no | Column to search (omitted → resolved from the table, see [Which column](search_and_fragments.md#which-column)). |
 | `lang` | string | no | One language variant; without it a hit is returned once per language. |
 | `limit` | number | no | Default `100`, max `1000` (a larger value is refused, not clamped). |
 | `offset` | number | no | Default `0`. |
@@ -155,7 +155,7 @@ Extract highlighted excerpts from a large publication text column (books, theses
 | `table` | string | **yes** | Table holding the text (e.g. `publications`). |
 | `section_id` | number | **yes** | Record id. |
 | `terms` | string | **yes** | Whitespace-separated literal terms to find. |
-| `column` | string | no | Text column (default `transcription`). |
+| `column` | string | no | Text column (omitted → resolved from the table, see [Which column](search_and_fragments.md#which-column)). |
 | `lang` | string | no | Language variant to read. |
 | `max_characters` | number | no | Characters per fragment (default `320`). |
 | `max_occurrences` | number | no | Fragments per term (default `1`). |
@@ -176,7 +176,7 @@ Extract audiovisual interview excerpts with video timecodes, media URLs and spea
 | `max_characters` | number | no | Characters per fragment (default `320`). |
 | `max_occurrences` | number | no | Fragments per term (default `1`). |
 
-Returns `{ data: [{ transcription, media:{ video_url, image_url, tc_in, tc_out }, speakers:[] }] }`. The media URLs encode the timecode window, e.g. `…/video.mp4?vbegin=120&vend=180`. This tool takes **no** `column` argument.
+Returns `{ data: [{ transcription, media:{ video_url, image_url, tc_in, tc_out }, speakers:[] }] }`. The media URLs encode the timecode window, e.g. `…/video.mp4?vbegin=120&vend=180`, estimated from the transcription's `[TC_…_TC]` marks exactly as the REST endpoint does (see [How the window is estimated](search_and_fragments.md)). This tool takes **no** `column` argument.
 
 ### `get_av_indexation_fragment`
 

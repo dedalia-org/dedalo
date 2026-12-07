@@ -113,7 +113,7 @@ beforeAll(async () => {
 		throw new Error(
 			'publication/server_api/v2 has no node_modules — install it: bun install --frozen-lockfile --cwd publication/server_api/v2',
 		);
-});
+}, 120_000); // a cold suite MariaDB lane installs and starts a server
 
 describe('RCD-26: the database stops when the bound fires', () => {
 	test('S: DB_STATEMENT_TIMEOUT_MS kills the statement (no request scope — the MCP case)', async () => {
@@ -135,6 +135,9 @@ describe('RCD-26: the database stops when the bound fires', () => {
 			REQUEST_TIMEOUT_MS: String(BOUND_MS),
 		});
 		expect(result.outcome).toEqual({ name: 'TimeoutError', status: 504 });
+		// The deadline is the ONLY bound here (DB_STATEMENT_TIMEOUT_MS=0), so it must be the
+		// 300 ms one that answered — not an earlier abort that would satisfy the upper bound.
+		expect(result.elapsedMs).toBeGreaterThanOrEqual(BOUND_MS - 50);
 		expect(result.elapsedMs).toBeLessThan(SLOW_SECONDS * 1000 - 1000);
 		// Old behaviour: the 504 came at the deadline but SLEEP held the only connection for
 		// the full 3 s, so this waited ~2.7 s.

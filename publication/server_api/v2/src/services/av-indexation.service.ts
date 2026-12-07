@@ -24,6 +24,7 @@ import { avSchema, config } from '../config';
 import { NotFoundError, ValidationError, isMissingTableOrColumnError, isRequestStop } from '../errors';
 import { COLUMNS } from '../constants';
 import { parseJsonStrings } from '../utils/parse-json';
+import { stripMarkup, tcMarks, mediaWindowUrl } from '../utils/timecode';
 import type { Locator, AvIndexationFragment, Speaker } from '../db/types';
 import type { DbRow } from '../db/types';
 
@@ -81,9 +82,8 @@ export async function getAvIndexationFragment(db: string, locator: Locator): Pro
 
   const fragmentText = extractTranscriptionFragment(transcription, tc_in, tc_out);
 
-  const videoUrl = row.video
-    ? `${config.MEDIA_BASE_URL}/${row.video}?vbegin=${tc_in}&vend=${tc_out}`
-    : '';
+  // The locator's own window is authoritative (the indexation knows the tag's times).
+  const videoUrl = mediaWindowUrl(row.video, tc_in, tc_out);
 
   const imageUrl = row.image
     ? `${config.MEDIA_BASE_URL}/posterframe/${row.image}`
@@ -107,28 +107,26 @@ export async function getAvIndexationFragment(db: string, locator: Locator): Pro
 /**
  * Cut the words spoken during a timecode window out of a whole transcription.
  *
- * A Dédalo transcription is one long text carrying INLINE MARKERS: `[tc-in-out]` opens a
- * timed segment (so a marker PRECEDES the speech it times), and `[page-n-N]` marks page
- * breaks. Nothing in the database indexes those positions — the timeline exists only as
- * text — so mapping a `tc_in`/`tc_out` window onto characters means walking the markers,
- * which is what the scan below does: find the segment whose range covers `tc_in`, keep
- * scanning until a segment reaches `tc_out`, and slice between the two.
+ * A Dédalo transcription is one long text carrying INLINE MARKERS: `[TC_…_TC]` is a time
+ * POINT (the speech that follows it starts at that second), and `[index-…]`, `[page-…]`…
+ * annotate. Nothing in the database indexes those positions — the timeline exists only as
+ * text (utils/timecode.ts) — so mapping a `tc_in`/`tc_out` window onto characters means
+ * walking the marks: the stretch from one mark to the next is spoken between their two
+ * seconds, and every stretch that OVERLAPS the window is kept, whole (a passage is cut at
+ * marks, never mid-word). The text before the first mark is the stretch from second 0.
  *
- * The markers are then STRIPPED, along with the whitespace their removal leaves behind:
- * the caller asked for a passage to display next to a video, not for Dédalo's annotation
- * syntax. (The `tc_in`/`tc_out` the caller already holds are echoed back in `media`, so
- * nothing is lost by removing them from the prose.)
+ * The markers and the editor's HTML are then STRIPPED, along with the whitespace their
+ * removal leaves behind: the caller asked for a passage to display next to a video, not for
+ * Dédalo's annotation syntax. (The `tc_in`/`tc_out` the caller already holds are echoed back
+ * in `media`, so nothing is lost by removing them from the prose.)
  *
  * Degradation is toward "everything" rather than "nothing": an unannotated transcription, or
  * a locator that carries no window at all, yields the whole text — a usable answer either way.
  *
- * THIS WAS BROKEN, and the endpoint looked healthy while it was — worth knowing, because the
- * failure was silent rather than loud. The old scan closed the window only `if (fragmentStart
- * > 0)`, so a window opening at the first marker (index 0 — where a transcription that starts
- * with a timecode puts it, and where the default `tc_in = 0` lands) never closed, and the
- * entire remaining transcription came back. For any later window it was worse: the marker that
- * opened the segment was also the one that closed it, so the slice contained nothing but the
- * marker itself, which the strip then removed — and the caller got an EMPTY STRING.
+ * Twice broken before, silently both times: an old scan never closed a window opening at
+ * index 0 (whole text back) and closed later windows on their own opening marker (empty
+ * string); later, the scan read an invented `[tc-in-out]` span grammar no producer writes, so
+ * every real transcription came back whole (TODO-105).
  */
 function extractTranscriptionFragment(transcription: string, tcIn: number, tcOut: number): string {
   if (!transcription) return '';
@@ -136,40 +134,32 @@ function extractTranscriptionFragment(transcription: string, tcIn: number, tcOut
   // No window asked for (a locator carrying no timecodes): the whole transcription is the answer.
   if (!(tcOut > tcIn)) return stripMarkers(transcription);
 
-  const tcPattern = /\[tc-(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)\]/g;
-  const segments: Array<{ start: number; tcIn: number; tcOut: number }> = [];
-
-  let match: RegExpExecArray | null;
-  while ((match = tcPattern.exec(transcription)) !== null) {
-    segments.push({ start: match.index, tcIn: parseFloat(match[1]), tcOut: parseFloat(match[2]) });
-  }
+  const marks = tcMarks(transcription);
 
   // An unannotated transcription has no timeline to cut against — serve it whole.
-  if (segments.length === 0) return stripMarkers(transcription);
+  if (marks.length === 0) return stripMarkers(transcription);
 
+  // Stretch boundaries: text start at second 0, then every mark.
+  const points = [{ start: 0, seconds: 0 }, ...marks];
   const selected: string[] = [];
-  for (let i = 0; i < segments.length; i++) {
-    const segment = segments[i];
-    // A segment's words run from its own marker to the next marker (or to the end of the text).
-    const end = segments[i + 1]?.start ?? transcription.length;
-
-    // OVERLAP, not containment: a caller asking for 12s–18s of a segment timed 10–20 wants that
-    // segment's words, even though the window neither contains it nor aligns with it.
-    if (segment.tcIn < tcOut && segment.tcOut > tcIn) {
-      selected.push(transcription.slice(segment.start, end));
+  for (let i = 0; i < points.length; i++) {
+    const from = points[i];
+    const to = points[i + 1];
+    const end = to?.start ?? transcription.length;
+    if (end <= from.start) continue; // empty lead-in (text opens with a mark)
+    // The last stretch runs on to the end of the media: it overlaps any window past its start.
+    const stretchEnd = to ? to.seconds : Number.POSITIVE_INFINITY;
+    if (from.seconds < tcOut && stretchEnd > tcIn) {
+      selected.push(transcription.slice(from.start, end));
     }
   }
 
   return stripMarkers(selected.join(' '));
 }
 
-/** Strip Dédalo's inline annotation syntax, and the whitespace its removal leaves behind. */
+/** Strip Dédalo's inline annotation syntax and HTML, and the whitespace their removal leaves behind. */
 function stripMarkers(text: string): string {
-  return text
-    .replace(/\[tc-[^\]]+\]/g, '')
-    .replace(/\[page-n-\d+\]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return stripMarkup(text).replace(/\s+/g, ' ').trim();
 }
 
 /** How many terms a fragment lists (the documented "up to 10"). */

@@ -15,6 +15,8 @@ section_id | lang   | code   | title
 
 Not every published table is multilingual. Thesaurus tables (the `ts_*` tables) and other reference tables have **no `lang` column**. Endpoints detect this at runtime (`tableHasColumn(db, table, 'lang')`) and adapt their behaviour accordingly.
 
+Date columns (`DATE`, `DATETIME`, `TIMESTAMP`) are served **as stored**, as text: `1947-03-17`, `1947-03-17 10:11:12`. Dédalo publishes an imprecise date with zeros for the unknown parts, so `1984-00-00` (year only) and `1984-05-00` (year and month) are ordinary values and come back exactly like that. No time zone is added. Sorting and `gt`/`lt` filters on a date column use the stored date.
+
 !!! info "section_id vs. row id"
     `section_id` is the stable, public identifier you address records by. The path parameter on `GET .../records/{id}` is the `section_id`, validated as a positive integer (`z.coerce.number().int().positive()`). It is not the underlying auto-increment row `id`.
 

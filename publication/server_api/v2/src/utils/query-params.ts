@@ -239,9 +239,10 @@ export function buildWhere(conditions: FilterCondition[]): { sql: string; params
 // `direction` is not interpolated user input: it is a closed union produced by
 // parseSort, so only the two literals can reach the SQL. The field still is user
 // input, hence the same validate-then-quote as everywhere else.
-export function buildOrder(clauses: OrderClause[]): string {
+export function buildOrder(clauses: OrderClause[], qualifier?: string): string {
+  const prefix = qualifier === undefined ? '' : `\`${qualifier}\`.`;
   return clauses.map(({ field, direction }) => {
     validateIdentifier(field, 'sort field');
-    return `\`${field}\` ${direction}`;
+    return `${prefix}\`${field}\` ${direction}`;
   }).join(', ');
 }

@@ -45,6 +45,10 @@
  *           (t) install, start and sweep first stop EVERY process on the datadir (an
  *           orphaned installer, a stray server), not only the pid-file one; (u) the
  *           client suite's server arming — a tethered PENDING row until it is armed.
+ *   SOURCE SCAN — every `beforeAll`/`beforeEach` in test/ that calls `requireSuiteMariadb()`
+ *           passes its own hook cap, a literal in [60 s, INSTALL_TIMEOUT_MS): bun's built-in
+ *           5001 ms hook cap kills a cold lane mid-provisioning and bunfig cannot widen it
+ *           (2026-12-07). Comments/strings/regexes are blanked first; controls prove it.
  *
  * SAFETY — NO CONTACT UNLESS ARMED. Every live leg first asks `armingFaults()` (helper-
  * free, reads only the environment and the private file) and throws WITHOUT opening a
@@ -83,12 +87,14 @@ import {
 	MEASURE_SELF_GATE,
 	mariadbTierFaults,
 	mariadbTierSet,
+	measured,
 	NO_CONTACT_IDLE,
 	NO_CONTACT_PARITY_FLOOR,
 	NO_CONTACT_POPULATION_FLOOR,
 	noContactFaults,
 	ROW_CONTRACT,
 	type RowContract,
+	reachersOf,
 	realListing,
 	runMariadbTier,
 	runtimeImports,
@@ -255,6 +261,254 @@ async function errnoOf(work: Promise<unknown>): Promise<number | 'no error'> {
 
 afterAll(async () => {
 	await closeAllTargetPools();
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// THE DOOR'S HOOK CAP (source scan)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Blank comments and string/template/regex bodies (same length), so a bracket scan sees code only. */
+function codeOnly(src: string): string {
+	const out = src.split('');
+	const blank = (from: number, to: number) => {
+		for (let k = from; k < to; k++) if (out[k] !== '\n') out[k] = ' ';
+	};
+	// Each `${` opens a code frame; its `}` returns to the template it came from.
+	const templateResume: number[] = [];
+	let braces = 0;
+	let i = 0;
+	const lastCode = (at: number) => {
+		let k = at - 1;
+		while (k >= 0 && /\s/.test(out[k] as string)) k--;
+		return k < 0 ? '' : (out[k] as string);
+	};
+	const scanTemplate = (from: number): number => {
+		let k = from;
+		while (k < src.length) {
+			if (src[k] === '\\') k += 2;
+			else if (src[k] === '`') return k + 1;
+			else if (src[k] === '$' && src[k + 1] === '{') {
+				blank(from, k);
+				templateResume.push(braces);
+				braces++;
+				return -(k + 2); // negative: resume code after `${`
+			} else k++;
+		}
+		return k;
+	};
+	while (i < src.length) {
+		const c = src[i] as string;
+		const n = src[i + 1];
+		if (c === '/' && n === '/') {
+			const end = src.indexOf('\n', i);
+			const stop = end === -1 ? src.length : end;
+			blank(i, stop);
+			i = stop;
+		} else if (c === '/' && n === '*') {
+			const endComment = src.indexOf('*/', i + 2);
+			const stop = endComment === -1 ? src.length : endComment + 2;
+			blank(i, stop);
+			i = stop;
+		} else if (c === "'" || c === '"') {
+			let k = i + 1;
+			while (k < src.length && src[k] !== c && src[k] !== '\n') k += src[k] === '\\' ? 2 : 1;
+			blank(i + 1, k);
+			i = k + 1;
+		} else if (c === '`') {
+			const r = scanTemplate(i + 1);
+			if (r < 0) i = -r;
+			else {
+				blank(i + 1, r - 1);
+				i = r;
+			}
+		} else if (c === '/' && /^$|[(,=:[!&|?{};+\-*%<>~^]/.test(lastCode(i))) {
+			let k = i + 1;
+			let inClass = false;
+			while (k < src.length && src[k] !== '\n' && (inClass || src[k] !== '/')) {
+				if (src[k] === '\\') k++;
+				else if (src[k] === '[') inClass = true;
+				else if (src[k] === ']') inClass = false;
+				k++;
+			}
+			blank(i + 1, k);
+			i = k + 1;
+		} else if (c === '{') {
+			braces++;
+			i++;
+		} else if (c === '}') {
+			braces--;
+			if (templateResume.length > 0 && templateResume.at(-1) === braces) {
+				templateResume.pop();
+				const r = scanTemplate(i + 1);
+				if (r < 0) i = -r;
+				else {
+					blank(i + 1, r - 1);
+					i = r;
+				}
+			} else i++;
+		} else i++;
+	}
+	return out.join('');
+}
+
+/** The lowest cap that clears a cold lane with room (measured cold ~6–7 s, 2026-12-07). */
+const DOOR_HOOK_CAP_MIN_MS = 60_000;
+
+/**
+ * Every `beforeAll`/`beforeEach` that calls `requireSuiteMariadb(` must pass its own cap,
+ * a numeric literal in [DOOR_HOOK_CAP_MIN_MS, INSTALL_TIMEOUT_MS) — bun's built-in 5001 ms
+ * hook cap kills a cold lane's provisioning mid-flight, and bunfig cannot widen it.
+ * Returns the door-calling hooks checked and one fault per offending hook; `file` only names it.
+ */
+function doorHookCapFaults(
+	file: string,
+	src: string,
+	installTimeoutMs: number,
+): { hooks: number; faults: string[] } {
+	const code = codeOnly(src);
+	const close = new Map<number, number>();
+	const stack: number[] = [];
+	for (let k = 0; k < code.length; k++) {
+		const c = code[k];
+		if (c === '(' || c === '[' || c === '{') stack.push(k);
+		else if (c === ')' || c === ']' || c === '}') {
+			const open = stack.pop();
+			if (open !== undefined) close.set(open, k);
+		}
+	}
+	const lineOf = (at: number) => src.slice(0, at).split('\n').length;
+	const faults: string[] = [];
+	const seen = new Set<number>();
+	for (const call of code.matchAll(/\brequireSuiteMariadb\s*\(/g)) {
+		const at = call.index as number;
+		// The innermost enclosing hook/test call decides; a helper outside any is the caller's job.
+		let owner: { name: string; open: number } | undefined;
+		for (const m of code.slice(0, at).matchAll(/\b(beforeAll|beforeEach|test|it)\s*\(/g)) {
+			const open = (m.index as number) + m[0].length - 1;
+			const end = close.get(open);
+			if (end !== undefined && end > at && (owner === undefined || open > owner.open))
+				owner = { name: m[1] as string, open };
+		}
+		if (owner === undefined || (owner.name !== 'beforeAll' && owner.name !== 'beforeEach'))
+			continue;
+		if (seen.has(owner.open)) continue;
+		seen.add(owner.open);
+		const end = close.get(owner.open) as number;
+		// The top-level comma that separates the callback from the cap.
+		let depth = 0;
+		let comma = -1;
+		for (let k = owner.open + 1; k < end; k++) {
+			const c = code[k];
+			if (c === '(' || c === '[' || c === '{') depth++;
+			else if (c === ')' || c === ']' || c === '}') depth--;
+			else if (c === ',' && depth === 0) comma = k;
+		}
+		const where = `${file}:${lineOf(owner.open)} ${owner.name}`;
+		const arg = comma === -1 ? '' : code.slice(comma + 1, end).trim();
+		const ms = /^[\d_]+$/.test(arg) ? Number(arg.replaceAll('_', '')) : Number.NaN;
+		if (Number.isNaN(ms))
+			faults.push(
+				`${where} calls requireSuiteMariadb() without a numeric hook cap (bun's 5001 ms kills a cold lane)`,
+			);
+		else if (ms < DOOR_HOOK_CAP_MIN_MS || ms >= installTimeoutMs)
+			faults.push(
+				`${where} hook cap ${ms} ms is outside [${DOOR_HOOK_CAP_MIN_MS}, ${installTimeoutMs})`,
+			);
+	}
+	return { hooks: seen.size, faults };
+}
+
+describe("suite MariaDB target — the door's hook cap", () => {
+	test('controls: an uncapped, a too-small and a too-large hook are faults; a capped one, a test body and comments/strings are not', () => {
+		const { INSTALL_TIMEOUT_MS } = helper();
+		const fault = (src: string) => doorHookCapFaults('x.ts', src, INSTALL_TIMEOUT_MS).faults;
+		expect(
+			fault('beforeAll(async () => {\n\tawait requireSuiteMariadb(p, [d]);\n});'),
+		).toHaveLength(1);
+		expect(
+			fault('beforeEach(async () => { await requireSuiteMariadb(p, [d]); }, 5_000);'),
+		).toHaveLength(1);
+		expect(
+			fault('beforeAll(async () => { await requireSuiteMariadb(p, [d]); }, 300_000);'),
+		).toHaveLength(1);
+		expect(
+			fault('beforeAll(async () => { await requireSuiteMariadb(p, [d]); }, CAP);'),
+		).toHaveLength(1);
+		// Two calls in one uncapped hook are ONE fault.
+		expect(
+			fault(
+				'beforeAll(async () => { await requireSuiteMariadb(p, [a]); await requireSuiteMariadb(p, [b]); });',
+			),
+		).toHaveLength(1);
+		expect(
+			fault('beforeAll(async () => {\n\tawait requireSuiteMariadb(p, [d]);\n}, 120_000); // why'),
+		).toEqual([]);
+		// A brace/paren inside a string, template, regex or comment does not end the hook early.
+		expect(
+			fault(
+				"beforeAll(async () => { const s = ')}'; const t = `)${f({a: ')'})}}`; const r = /[)}]/; // )}\n await requireSuiteMariadb(p, [d]); }, 120_000);",
+			),
+		).toEqual([]);
+		// A test body owns its own timeout; a mention in a comment or string is not a call.
+		expect(fault("test('x', async () => { await requireSuiteMariadb(p, [d]); });")).toEqual([]);
+		expect(
+			fault(
+				"// beforeAll(() => requireSuiteMariadb(p))\nconst s = 'beforeAll(() => requireSuiteMariadb(p))';",
+			),
+		).toEqual([]);
+	});
+
+	test('every beforeAll/beforeEach in the repo that calls requireSuiteMariadb() carries a hook cap', () => {
+		const { INSTALL_TIMEOUT_MS } = helper();
+		const root = join(import.meta.dir, '..', '..');
+		// The registered lister's test files: helpers/preload only name the door in comments.
+		const { integration, unit, parity } = realListing();
+		const files = [...integration, ...unit, ...parity];
+		let hooks = 0;
+		const faults: string[] = [];
+		for (const file of files) {
+			const src = readFileSync(join(root, file), 'utf8');
+			if (!src.includes('requireSuiteMariadb')) continue;
+			const verdict = doorHookCapFaults(file, src, INSTALL_TIMEOUT_MS);
+			hooks += verdict.hooks;
+			faults.push(...verdict.faults);
+		}
+		expect(faults).toEqual([]);
+		// Not vacuous: the scan reached the gates that call the door.
+		expect(hooks).toBeGreaterThanOrEqual(20);
+	});
+});
+
+describe('suite MariaDB target — the no-contact run is order-independent and says why it died', () => {
+	// 2026-12-07: record-new mode skips the full unit tier, so publication/host_agent/.test-tmp
+	// was absent; a root gate importing agent config hit its process.exit(1) and the one serial
+	// `bun test` wrote no JUnit — the stage reported only "wrote no JUnit report (exit 1)".
+	test('the root suite preloads host_agent/tests/preload.ts while any test/ file reaches the agent config', () => {
+		const listing = realListing();
+		const reached = reachersOf(listing.imports, 'publication/host_agent/src/config.ts');
+		const gates = [...listing.unit, ...listing.parity, ...listing.integration].filter((f) =>
+			reached.has(f),
+		);
+		// Not vacuous — and when it reaches 0, delete the preload row and this test.
+		expect(gates.length).toBeGreaterThan(0);
+		const bunfig = Bun.TOML.parse(
+			readFileSync(join(import.meta.dir, '..', '..', 'bunfig.toml'), 'utf8'),
+		) as { test: { preload: string[] } };
+		expect(bunfig.test.preload).toContain('./publication/host_agent/tests/preload.ts');
+	});
+
+	test("a runner that throws keeps its WHOLE message (runTier's stderr tail) in the fault", async () => {
+		const { faults } = await measured(
+			async () => ({ n: 0 }),
+			() => {
+				throw new Error('wrote no JUnit report (exit 1)\n--- stderr tail ---\nthe real cause');
+			},
+			[],
+			'probe',
+		);
+		expect(faults).toHaveLength(1);
+		expect(faults[0]).toContain('the real cause');
+	});
 });
 
 // ─────────────────────────────────────────────────────────────────────────────

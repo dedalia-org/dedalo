@@ -220,7 +220,7 @@ describe('the row-width formula matches the live MariaDB boundary', () => {
 	beforeAll(async () => {
 		await requireSuiteMariadb('test/unit/diffusion_row_size_native.test.ts', [TARGET_DATABASE]);
 		await dropSuiteScratchTables(TARGET_DATABASE, [AT_LIMIT_TABLE, OVER_LIMIT_TABLE]);
-	});
+	}, 120_000); // a cold suite MariaDB lane installs and starts a server
 	afterAll(async () => {
 		await dropSuiteScratchTables(TARGET_DATABASE, [AT_LIMIT_TABLE, OVER_LIMIT_TABLE]);
 		await closeAllTargetPools();

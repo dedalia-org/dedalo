@@ -542,12 +542,12 @@ describe("Publication API v2: every call shape's probe measures its own read (W7
 		};
 		// dup → 11 (of 3, 7, 11), both its languages; solo → 5; a → 20 (its `b` row is NOT
 		// a's answer); b → 30 (of 20, 30); abc → 43 `ábc` (of 40-43, one value under the
-		// collation). In the statement's ORDER BY section_id, lang — the order AS RETURNED
-		// (review #12), never re-sorted here.
+		// collation). In the CELL's stored order (TODO-107: order is data — dup, solo, a, b,
+		// abc), an id's language rows in the statement's ORDER BY section_id, lang (review #12).
 		expect(result.resolved).toEqual([
-			[5, 'lg-eng', 'solo'],
 			[11, 'lg-eng', 'dup'],
 			[11, 'lg-spa', 'dup'],
+			[5, 'lg-eng', 'solo'],
 			[20, 'lg-eng', 'a'],
 			[30, 'lg-eng', 'b'],
 			[43, 'lg-eng', 'ábc'],
@@ -566,8 +566,8 @@ describe("Publication API v2: every call shape's probe measures its own read (W7
 		]);
 		// (term, lang) UNIQUE is no key: x → 60 (of 50, 60), with an alert; y → 55, none.
 		expect(result.composite).toEqual([
-			[55, 'lg-eng', 'y'],
 			[60, 'lg-spa', 'x'],
+			[55, 'lg-eng', 'y'],
 		]);
 		expect(result.compositeNotices.map((n) => [n.value, n.matches, n.kept_section_id])).toEqual([
 			['x', 2, 60],

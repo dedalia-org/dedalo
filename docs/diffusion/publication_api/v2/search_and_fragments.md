@@ -8,7 +8,7 @@ The API exposes four read-only extraction endpoints, all under the `Search` tag 
 |----------|---------|
 | `GET /{db}/tables/{table}/search?q=` | MariaDB FULLTEXT search with a `relevance` score and highlighted `fragments` |
 | `GET /{db}/tables/{table}/records/{id}/fragments` | Highlighted text excerpts from a large text column, with page references |
-| `GET /{db}/tables/{table}/records/{id}/av-fragments` | Transcription excerpts with `[tc-in-out]` timecodes and media URLs |
+| `GET /{db}/tables/{table}/records/{id}/av-fragments` | Transcription excerpts with their media window and media URLs |
 | `GET /{db}/av-indexation-fragment` | Resolve a thesaurus indexation locator to an audiovisual fragment |
 
 All examples below assume the default `BASE_PATH` (`/publication/server_api/v2`) and a database named `dedalo_web`. Every value is bound as a query parameter; identifiers (table, column) are validated against `^[A-Za-z_][A-Za-z0-9_]*$` before use.
@@ -31,7 +31,7 @@ Validated by `fulltextQuerySchema`.
 | Parameter | Type | Default | Notes |
 |-----------|------|---------|-------|
 | `q` | string | — | **Required.** 1–512 chars. Boolean mode: `+word` (required), `-word` (excluded), `"phrase"`. |
-| `column` | string | `transcription` | Must name a FULLTEXT-indexed text column. |
+| `column` | string | *from the table* | Must name a FULLTEXT-indexed text column. Omitted → resolved from the table (see [Which column](#which-column)). |
 | `lang` | string | — | `lg-xxx` format. One language variant only — without it a hit comes back once per language row and `pagination.total` counts rows. A `400` on a table without a `lang` column. |
 | `limit` | integer | `100` | `0`–`1000`. `0` skips the data query (count-only). |
 | `offset` | integer | `0` | `≥ 0`. |
@@ -68,7 +68,18 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/intervie
 The envelope is the shared `RecordList` shape: `data` rows plus `pagination`. `pagination.total` is present only with `count=true`, and an RFC 8288 `Link` header carries `rel="next"` / `rel="prev"` when more pages exist (see [HTTP semantics](http_semantics.md)).
 
 !!! warning "Column must have a FULLTEXT index"
-    Searching a column with no FULLTEXT index returns a `400` Validation Error (`Column "…" has no FULLTEXT index; fulltext search is not available on it`), translated from MariaDB error 1191. A column that does not exist on the table also yields a `400`.
+    Searching a column with no FULLTEXT index returns a `400` Validation Error (`Column "…" has no FULLTEXT index; fulltext search is not available on it`), translated from MariaDB error 1191. A column that does not exist on the table also yields a `400`, listing the table's FULLTEXT-indexed columns in a `fulltext_columns` member.
+
+### Which column
+
+A publication names its text column by ontology tipo (the interview transcription is `rsc36` on `audiovisual`), so there is no fixed default. When `column` is omitted the table decides:
+
+1. the configured transcription column (`AV_TRANSCRIPTION_COLUMN`, default `rsc36`), then `transcription`, when it has its own FULLTEXT index;
+2. else the table's **sole** FULLTEXT-indexed column;
+3. several and none preferred → `400` asking for `?column=`, listing them in `fulltext_columns`;
+4. none → `422` `fulltext-not-configured` (`table` member) — the table offers no fulltext.
+
+Text fragments resolve the same way, then fall back to a transcription column (step 1's names) that merely exists, since the scan needs no index. `GET /{db}/tables/{table}` marks each column `fulltext: true|false`: the true ones are what `?column=` of search may name.
 
 ---
 
@@ -85,7 +96,7 @@ Validated by `fragmentsQuerySchema`.
 | Parameter | Type | Default | Notes |
 |-----------|------|---------|-------|
 | `terms` | string | — | **Required.** 1–512 chars. Whitespace-separated, matched **literally** and **case-insensitively** (not boolean operators). |
-| `column` | string | `transcription` | Column holding the text. |
+| `column` | string | *from the table* | Column holding the text. Omitted → resolved from the table (see [Which column](#which-column)). |
 | `lang` | string | — | `lg-xxx` format. Selects one language variant; ignored if the table has no `lang` column. |
 | `max_characters` | integer | `320` | `10`–`5000`. Context window per fragment. |
 | `max_occurrences` | integer | `1` | `1`–`10`. Maximum fragments per term. |
@@ -113,7 +124,7 @@ Each item is `{ text, page?, position }`: `text` wraps matched terms in `<mark>�
 
 `GET /{db}/tables/{table}/records/{id}/av-fragments`
 
-Like text fragments, but tuned for audiovisual interviews: it `LEFT JOIN`s the `audiovisual` table for media assets, reads the transcription (falling back to the `rsc36` column when `transcription` is empty), and resolves each excerpt's `[tc-in-out]` timecode range into playable media URLs.
+Like text fragments, but tuned for audiovisual interviews: it `LEFT JOIN`s the `audiovisual` table for media assets, reads the transcription (falling back to the `rsc36` column when `transcription` is empty), and turns each excerpt into a playable media window (see *How the window is estimated* below).
 
 ### Parameters
 
@@ -153,7 +164,9 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/intervie
 Each item is `{ transcription, media, speakers }`:
 
 - `transcription` — the highlighted excerpt (`<mark>` around terms).
-- `media.tc_in` / `media.tc_out` — the timecodes (seconds) of the `[tc-in-out]` marker covering the match; both are `0` when no marker precedes it.
+- `media.tc_in` / `media.tc_out` — the window (whole seconds) in which the excerpt is spoken; both are `0` when the transcription carries no timecode mark, and `tc_out` alone is `0` ("play on") when the end cannot be placed after the start.
+
+**How the window is estimated.** A transcription carries sparse `[TC_HH:MM:SS.mmm_TC]` point marks. The second of any character between two marks is interpolated linearly over the *spoken* characters of that stretch — other marks (`[index-…]`, `[page-…]`…), HTML tags and entities are not counted — so the estimate is exact at a mark and proportional between marks (an excerpt edge that falls inside a mark counts from the mark's start). Before the first mark and after the last, the record's own average speaking rate extrapolates. `tc_in` is the estimate at the excerpt's first character, floored; `tc_out` at its last, ceiled — the clip plays the excerpt shown and never cuts its first or last word. (Divergence from v1's `OptimizeTC`, which snapped to a mark within 55 characters and counted mark text as speech: WC-2026-12-07-publication-api-v2-timecode-estimate.)
 - `media.video_url` — `MEDIA_BASE_URL/{video}?vbegin={tc_in}&vend={tc_out}`, so the URL itself addresses the clip window. Empty string when the record has no video.
 - `media.image_url` — `MEDIA_BASE_URL/{image}`, or empty string when absent.
 - `speakers` — always an empty array on this endpoint; use [`/av-indexation-fragment`](#av-indexation-fragment) for speaker data.
@@ -214,7 +227,7 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/av-indexation-f
 Notes on the response:
 
 - The envelope is a single object under `data` (not an array): `{ locator, transcription, media, speakers, terms }`.
-- `transcription` is the slice of the interview transcription between the `[tc-…]` markers spanning `tc_in`/`tc_out`, with all `[tc-…]` and `[page-n-…]` markers stripped and whitespace collapsed.
+- `transcription` is every stretch of the interview transcription (from one `[TC_…_TC]` mark to the next; text before the first mark starts at second 0, the last runs on) that overlaps `tc_in`/`tc_out`, with all Dédalo marks and HTML stripped and whitespace collapsed.
 - `media.image_url` uses the **`posterframe/`** path prefix (`MEDIA_BASE_URL/posterframe/{image}`) — distinct from the `av-fragments` endpoint, which serves the image directly.
 - `speakers` carries the joined informant as `{ name, role: "informant" }`; the array is empty when no informant name is present.
 - `terms` lists the thesaurus terms (`{ term_id, term }`, up to 10) attached to the locator. It is **only populated when both `component_tipo` and `tag_id` are supplied**; otherwise it is an empty array. A term is listed only when **one** locator of its indexation carries the requested `section_id`, `component_tipo` and `tag_id` together (and `section_tipo`, when that is supplied) — a term whose locators carry them separately, or for another component or section, is not. Terms are looked up across `ts_themes`, `ts_onomastic` and `ts_chronological`, and any lookup error degrades gracefully to `[]`.
@@ -228,7 +241,8 @@ Notes on the response:
 
 These endpoints follow the same conventions as the rest of the API (see [HTTP semantics](http_semantics.md)):
 
-- **Validation** (`400`) — missing/oversized `q` or `terms` (a single word over 64 characters is refused in a fragment request's `terms`; in a search's `q` it is simply not highlighted — highlighting never fails a search), unknown `column`, a column without a FULLTEXT index, malformed `lang`, out-of-range `max_characters` / `max_occurrences`, or AV fragments / AV indexation on a database whose AV tables are missing or lack the `AV_*` columns (a non-AV publication). The body is RFC 9457 Problem Details, with an `errors:[{ pointer, message }]` array.
+- **Validation** (`400`) — missing/oversized `q` or `terms` (a single word over 64 characters is refused in a fragment request's `terms`; in a search's `q` it is simply not highlighted — highlighting never fails a search), unknown `column` (with `fulltext_columns`), an omitted `column` on a table with several FULLTEXT columns (with `fulltext_columns`), a column without a FULLTEXT index, malformed `lang`, out-of-range `max_characters` / `max_occurrences`, or AV fragments / AV indexation on a database whose AV tables are missing or lack the `AV_*` columns (a non-AV publication). The body is RFC 9457 Problem Details, with an `errors:[{ pointer, message }]` array.
+- **Fulltext not configured** (`422`) — `column` omitted on a table with no column to default to (see [Which column](#which-column)).
 - **Not found** (`404`) — unknown db/table, or a record/section that does not exist.
 - **Caching** — successful responses carry `Cache-Control: public, max-age=N` (`private, max-age=N`, or `private, no-cache` when `CACHE_MAX_AGE` is `0`, plus `Vary: X-API-Key`, when `API_KEYS` is set) and a weak `ETag`; `If-None-Match` yields `304`. The processing time is in the `X-Response-Time` header.
 - **Pagination** — only the `search` endpoint paginates (`limit`/`offset`/`count` + `Link` header); the per-record fragment endpoints return all extracted fragments inline.

@@ -19,7 +19,7 @@
  */
 
 import { z } from 'zod';
-import { DEFAULT_LIMIT, DEFAULT_OFFSET, MAX_LIMIT, DEFAULT_MAX_CHARACTERS, DEFAULT_MAX_OCCURRENCES, MAX_BATCH_QUERIES, DEFAULT_COLUMN } from './constants';
+import { DEFAULT_LIMIT, DEFAULT_OFFSET, MAX_LIMIT, DEFAULT_MAX_CHARACTERS, DEFAULT_MAX_OCCURRENCES, MAX_BATCH_QUERIES } from './constants';
 
 // A query string has no booleans — everything arrives as text — so the usual spellings are
 // mapped by hand. Note that an empty value counts as FALSE, so a bare `?count` (which
@@ -155,7 +155,7 @@ export const getRecordQuerySchema = z.object({
 
 export const fulltextQuerySchema = z.object({
   q: boundedQuery,
-  column: z.string().default(DEFAULT_COLUMN),
+  column: z.string().optional(), // omitted → resolved from the table (search.service resolveTextColumn)
   lang: langSchema.optional(),
   limit: limitSchema,
   offset: offsetSchema,
@@ -169,7 +169,7 @@ export const fulltextQuerySchema = z.object({
 // capped at 512 chars here and split into at most MAX_FRAGMENT_TERMS words downstream.
 export const fragmentsQuerySchema = z.object({
   terms: boundedTerms,
-  column: z.string().default(DEFAULT_COLUMN),
+  column: z.string().optional(), // omitted → resolved from the table (search.service resolveTextColumn)
   lang: langSchema.optional(),
   max_characters: boundedMaxCharacters.default(DEFAULT_MAX_CHARACTERS),
   max_occurrences: boundedMaxOccurrences.default(DEFAULT_MAX_OCCURRENCES),
@@ -194,7 +194,7 @@ export type FragmentsQuery = z.infer<typeof fragmentsQuerySchema>;
 export type AvFragmentsQuery = z.infer<typeof avFragmentsQuerySchema>;
 
 // tc_in/tc_out are media timecodes in SECONDS, so unlike every other numeric param here they
-// are deliberately not .int() — a timecode is fractional ([tc-12.5-30.0], see
+// are deliberately not .int() — a timecode is fractional ([TC_00:00:12.500_TC], see
 // TC_TAG_PATTERN). They are non-negative, since they index into a media file from its start.
 export const avIndexationParamsSchema = z.object({
   section_id: boundedSectionId,

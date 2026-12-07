@@ -100,7 +100,7 @@ export async function executeBatch(request: BatchRequest): Promise<BatchResponse
           return {
             id: query.id,
             status: error.status,
-            problem: { type: error.type, title: error.title, status: error.status, detail: error.detail },
+            problem: { ...error.extensions, type: error.type, title: error.title, status: error.status, detail: error.detail },
           };
         }
         throw error;

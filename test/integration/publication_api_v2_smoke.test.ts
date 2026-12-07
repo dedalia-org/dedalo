@@ -27,14 +27,14 @@
  *      and one row of nulls;
  *   3. boots the API on a free port, pointed at that database only.
  * The records assertion is then EXACT: every value literal on the wire, and every
- * temporal value checked against the driver's own cell (`Date.parse(wire) ===
- * cell.getTime()`), read through the engine's pool.
+ * temporal value checked against the table's own stored text (`CAST(… AS CHAR)`), read
+ * through the engine's pool (WC-2026-12-07-publication-api-v2-dates-as-stored, TODO-106).
  *
- * TIME ZONES. Measured 2026-09-30 (TZ=UTC, Europe/Madrid, America/Los_Angeles,
- * Asia/Tokyo): the driver maps DATE and DATETIME to a Date at that wall-clock instant
- * IN UTC, so the ISO strings do not move with the process zone. The API is spawned
- * under TZ=Asia/Tokyo on purpose — a zone far from UTC — so a regression that made the
- * wire depend on the server's zone reds the exact literals here.
+ * TIME ZONES. A temporal column is served AS STORED (DATE `2024-03-05`, DATETIME
+ * `2024-03-05 10:20:30`), never through a JS Date, so the wire cannot move with the
+ * process zone. The API is spawned under TZ=Asia/Tokyo on purpose — a zone far from UTC
+ * — so a regression that made the wire depend on the server's zone reds the exact
+ * literals here.
  *
  * SAFETY: every write is to the suite target, on the scratch table, dropped in
  * afterAll. The API itself only issues SELECTs.
@@ -114,8 +114,8 @@ const EXPECTED_WIRE = [
 		title: 'smoke çedille 🏛️',
 		counter: 42,
 		amount: '12.5000',
-		day: '2024-03-05T00:00:00.000Z',
-		stamp: '2024-03-05T10:20:30.000Z',
+		day: '2024-03-05',
+		stamp: '2024-03-05 10:20:30',
 	},
 	{
 		section_id: 2,
@@ -240,7 +240,7 @@ describe('publication API v2 over a table the engine published on the suite serv
 		expect(smoke?.column_count).toBe(7);
 	});
 
-	test('reads the records with bound params: every wire value is the exact literal, every temporal one the driver’s instant', async () => {
+	test('reads the records with bound params: every wire value is the exact literal, every temporal one its stored text', async () => {
 		const response = await fetch(
 			`${base}/${TARGET_DATABASE}/tables/${TABLE}/records?limit=3&sort=section_id`,
 		);
@@ -251,29 +251,24 @@ describe('publication API v2 over a table the engine published on the suite serv
 
 		expect(response.status).toBe(200);
 		expect(body.pagination.limit).toBe(3);
-		// THE WIRE ASSERTION, exact. What these literals PIN: the writer's column typing
-		// (DATE/DATETIME/DECIMAL/INT, not TEXT — a TEXT column would echo the written
-		// string, e.g. '2024-03-05' instead of the instant), the DECIMAL scale ('12.5000',
-		// not '12.5'), and that no layer coerces with String(value) (counter stays 42,
-		// null stays null). What they do NOT pin: v2 pool.ts's Date→ISO step
-		// (normalizeValues). It is REDUNDANT on this path — the route serializes with
-		// JSON, and JSON.stringify(Date) already emits the same toISOString() text —
-		// so removing it leaves this literal unchanged (measured: an equivalent mutant).
-		// That step is held by publication/server_api/v2/tests/pool.test.ts, not here.
+		// THE WIRE ASSERTION, exact. What these literals PIN: the DECIMAL scale ('12.5000',
+		// not '12.5'), that no layer coerces with String(value) (counter stays 42, null
+		// stays null), and the temporal columns served as stored text (TODO-106) — the
+		// writer's DATE/DATETIME typing is pinned below, where the cells are Dates.
 		expect(body.data).toEqual(EXPECTED_WIRE);
 
-		// …and the instant on the wire IS the instant in the table, read through the
-		// engine's pool in THIS process (whatever its zone).
+		// …the columns ARE temporal (the driver hands this process Dates), and the text on
+		// the wire IS the table's stored text, read through the engine's pool.
 		const cells = (await getTargetPool(TARGET_DATABASE).unsafe(
-			`SELECT day, stamp FROM \`${TABLE}\` WHERE section_id = 1`,
+			`SELECT day, stamp, CAST(day AS CHAR) AS day_text, CAST(stamp AS CHAR) AS stamp_text FROM \`${TABLE}\` WHERE section_id = 1`,
 			[],
-		)) as { day: Date; stamp: Date }[];
+		)) as { day: Date; stamp: Date; day_text: string; stamp_text: string }[];
 		const cell = cells[0];
 		expect(cell?.day).toBeInstanceOf(Date);
 		expect(cell?.stamp).toBeInstanceOf(Date);
 		const wire = body.data[0] as { day: string; stamp: string };
-		expect(Date.parse(wire.day)).toBe((cell?.day as Date).getTime());
-		expect(Date.parse(wire.stamp)).toBe((cell?.stamp as Date).getTime());
+		expect(wire.day).toBe(cell?.day_text as string);
+		expect(wire.stamp).toBe(cell?.stamp_text as string);
 	});
 
 	test('an unknown database is a 404 problem+json, not a 500', async () => {

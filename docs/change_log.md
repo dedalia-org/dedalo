@@ -18,6 +18,7 @@ Merged since the last release; these ship with the next one.
 !!! warning "Action needed when you update"
 
     - Maps no longer load ArcGIS or DARE by themselves; administrators add them as map sources, relayed or loaded directly.
+    - Publication API v2 relation resolution no longer hides a failed read behind a 200.
     - The nightly database backup now removes old dumps instead of filling the disk.
     - A `.env` value followed by a `# comment` on the same line now stops the boot instead of silently reverting to the default.
     - The posterframe image type setting accepts only jpg, jpeg, png or webp; any other value stops the server at start.
@@ -2159,6 +2160,18 @@ Merged since the last release; these ship with the next one.
     Installing the Spain (`es`), Cuba (`cu`) or France (`fr`) thesaurus from Maintenance › Install hierarchies, or from the installer, failed with "root ambiguous": their data holds more than one term without a parent, so the engine would not guess which one is the top term. Shipped thesauri always keep their top term at record 1, so the import now links record 1 as the top term — when it exists and has no parent itself — and finishes with a warning that names the hierarchy and asks you to review it. Repairing a hierarchy from its record (Activate / repair) still asks you to choose the top term yourself.
 
     Wire contract: `WC-2026-12-07-hierarchy-import-root-section-id-1`.
+
+- **Publication API v2 audiovisual fragments now play the passage they show.**
+
+    The v2 AV endpoints read a timecode format that Dédalo transcriptions do not use, so on real interviews every free-search fragment pointed at `?vbegin=0&vend=0` and `/av-indexation-fragment` returned the whole transcription with its marks. They now read the transcription's `[TC_…_TC]` marks. The window of a search fragment is estimated for the excerpt's first and last characters, interpolating between the surrounding marks over the spoken text only (index marks and HTML do not count). It is rounded outward to whole seconds, so the clip never cuts the first or last word. An indexation fragment returns just the passages that overlap its window, without marks.
+
+    Wire contract: `WC-2026-12-07-publication-api-v2-timecode-estimate`.
+
+- **Publication API v2 relation resolution now keeps the stored order.**
+
+    `resolve_relations` used to return related rows in database order (effectively by `section_id`), so a case whose events were stored as 39, 16, 49, 48, 17 came back 16, 17, 39, 48, 49 and timelines or document sequences built from that order were silently re-sorted. Resolved rows now follow the order of the stored relation, at every nesting level. A repeated id resolves once, at its first position; an id with no published row is left out without moving the rest. Each requested column is also read once for the whole page instead of once per row.
+
+    Wire contract: `WC-2026-12-07-publication-api-v2-resolve-keeps-order`.
 
 - **The dataframe integrity fix no longer removes frames saved before their item, and every removal is recorded in the history.**
 
@@ -4307,6 +4320,12 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-24-tool-open-as-attach`.
 
+- **Publication API v2 unknown-column errors list every unknown name and the table's columns.**
+
+    A request naming columns the table does not have in `fields`, `filter` or `sort` still answers `400`, but the problem now names all of them at once in `unknown_columns` and lists the table's real columns in `valid_columns`, so a stale column list can be fixed in one round trip. Inside `/batch` the failing sub-query carries the same members. See [Unknown columns](./diffusion/publication_api/v2/querying.md#unknown-columns).
+
+    Wire contract: `WC-2026-12-07-publication-api-v2-unknown-columns-listed`.
+
 - **Publication API v2 resolves a relation on a non-unique column instead of refusing it**
 
     A `resolve_relations` target of the form `table.column` on a column that is not alone a unique
@@ -4362,6 +4381,30 @@ Merged since the last release; these ship with the next one.
     Wire contract: `WC-2026-09-27-bulk-revert-undo-log`.
 
 #### Fixed
+
+- **Publication API v2 `auto` links now resolve.**
+
+    `resolve_relations={"<column>":"auto"}` never resolved through the API: the link cell (`{"table":…,"section_id":…}`) is decoded from its stored JSON before resolution runs, and resolution only recognised the still-encoded text, so the link came back unchanged. It now resolves to the linked record, at the top level and in nested keys (`"a.b":"auto"`). A link whose table name is not a valid identifier or whose `section_id` is not an integer is still returned as stored. See [Resolving relations](./diffusion/publication_api/v2/querying.md).
+
+    Wire contract: `WC-2026-12-07-publication-api-v2-auto-links-resolve`.
+
+- **Publication API v2 no longer fails on partial dates; dates are served as stored.**
+
+    A record whose date column held an imprecise date (`1984-00-00` for a year only, `1984-05-00` for a year and month) made the whole request fail with a 500: the record, any list containing it, every `/batch` sub-query touching it and relation resolution through it. Such dates are how Dédalo publishes year-only and month-only dates. They are now returned as stored. All date columns (`DATE`, `DATETIME`, `TIMESTAMP`) now come back as their stored text, `1947-03-17` or `1947-03-17 10:11:12`, instead of an ISO timestamp such as `1947-03-17T00:00:00.000Z`. See [Records and languages](./diffusion/publication_api/v2/records_and_languages.md).
+
+    Wire contract: `WC-2026-12-07-publication-api-v2-dates-as-stored`.
+
+- **Publication API v2 search and text fragments find the table's text column instead of assuming `transcription`.**
+
+    A search or text-fragments request without `column` no longer assumes a column named `transcription` — real publications name it by ontology tipo (`rsc36`) — and so no longer answers a `400` about a column the caller never sent. The table decides: its configured transcription column, else its only FULLTEXT-indexed column; a table with several answers `400` listing them in `fulltext_columns`, one with none answers `422 fulltext-not-configured`. `GET /tables/{table}` now marks each column `fulltext: true|false`. See [Which column](./diffusion/publication_api/v2/search_and_fragments.md#which-column).
+
+    Wire contract: `WC-2026-12-07-publication-api-v2-fulltext-column-resolved`.
+
+- **Publication API v2 relation resolution no longer hides a failed read behind a 200.** *(action needed)*
+
+    When `resolve_relations` or `resolve_inverse_relations` could not read a related table, the request still answered `200` with the column left as its raw ids (or the inverse locator silently gone) — and that degraded answer was cached like any other. A read that fails is now a `500` with the problem type `relation-resolution-failed`, naming the column and table (`relation: {path, target}`); the database error goes to the server log only. A target table named in the request that does not exist — a misspelling, or one map reused across tables — is now a `400` instead of a silent no-op: check the maps your website sends. An `auto` link to a table that was not published now resolves to `[]` instead of the raw link. Related records that are simply missing are still left out, as before. See [When resolution fails](./diffusion/publication_api/v2/querying.md#when-resolution-fails).
+
+    Wire contract: `WC-2026-12-07-publication-api-v2-resolve-failures-propagate`.
 
 - **Repairing ontology TLDs and reordering ontology terms are now recorded, locked and limited to developers.**
 
@@ -4447,7 +4490,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-27-indexation-grid-tool-mode`.
 
-??? note "Wire contract — 175 entries"
+??? note "Wire contract — 182 entries"
 
     - `WC-2026-11-27-implicit-section-ddo-own-mode`
     - `WC-2026-11-27-indexation-grid-tool-mode`
@@ -4622,6 +4665,13 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-07-hierarchy-import-root-section-id-1`
     - `WC-2026-12-07-image-id-translatable-refused`
     - `WC-2026-12-07-map-sources-delivery`
+    - `WC-2026-12-07-publication-api-v2-auto-links-resolve`
+    - `WC-2026-12-07-publication-api-v2-dates-as-stored`
+    - `WC-2026-12-07-publication-api-v2-fulltext-column-resolved`
+    - `WC-2026-12-07-publication-api-v2-resolve-failures-propagate`
+    - `WC-2026-12-07-publication-api-v2-resolve-keeps-order`
+    - `WC-2026-12-07-publication-api-v2-timecode-estimate`
+    - `WC-2026-12-07-publication-api-v2-unknown-columns-listed`
     - `WC-2026-12-07-search-element-grant`
     - `WC-2026-12-07-thesaurus-root-terms-record-scoped`
 

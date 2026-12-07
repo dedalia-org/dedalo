@@ -95,9 +95,9 @@ describe('fulltextQuerySchema', () => {
     expect(fulltextQuerySchema.safeParse({ q: 'guerra' }).success).toBe(true);
   });
 
-  test('column defaults to transcription', () => {
+  test('column has no default — the table decides (TODO-110)', () => {
     const result = fulltextQuerySchema.parse({ q: 'guerra' });
-    expect(result.column).toBe('transcription');
+    expect(result.column).toBeUndefined();
   });
 
   test('rejects oversized q', () => {

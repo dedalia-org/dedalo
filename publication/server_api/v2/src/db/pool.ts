@@ -72,6 +72,10 @@ export function getPool(db: string): SQL {
 }
 
 /**
+ * Row reads never see a Date: every projection reads DATE/DATETIME/TIMESTAMP as its stored text
+ * (query-builder projectedColumn, TODO-106 — a partial date is an Invalid Date here, which throws).
+ * What remains is a 'bounded' read that selects a temporal column itself.
+ *
  * DATE/DATETIME columns come back as JS Date objects. The API's contract is
  * JSON, where a Date would serialize to an ISO-8601 UTC string anyway — do it
  * here, once, so every consumer (services, fragments, the MCP tools) sees the

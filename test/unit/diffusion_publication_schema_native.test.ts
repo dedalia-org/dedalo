@@ -274,7 +274,7 @@ describe('publication_schema — writer', () => {
 			TARGET_DATABASE,
 		]);
 		await dropSuiteScratchTables(TARGET_DATABASE, [TABLE, PUBLICATION_SCHEMA_TABLE]);
-	});
+	}, 120_000); // a cold suite MariaDB lane installs and starts a server
 	afterAll(async () => {
 		await dropSuiteScratchTables(TARGET_DATABASE, [TABLE, PUBLICATION_SCHEMA_TABLE]);
 		await closeAllTargetPools();

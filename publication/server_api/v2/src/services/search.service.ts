@@ -6,7 +6,7 @@
  *   - `textFragments`   — find passages inside ONE known record (books, theses), with page
  *                         references from Dédalo's `[page-n-N]` markers.
  *   - `avFragments`     — the same, for an audiovisual record: passages carry the
- *                         `[tc-in-out]` timecode window, so the answer is a video clip.
+ *                         timecode window of the excerpt, so the answer is a video clip.
  *
  * The division of labour matters: the DATABASE decides which records match (that is what
  * the FULLTEXT index is for), and JAVASCRIPT cuts the excerpts (utils/fragments) — the
@@ -22,12 +22,13 @@ import { validateColumnName } from '../db/query-builder';
 import { dbExecute } from '../db/pool';
 import { avSchema, config } from '../config';
 import { parseJsonStrings } from '../utils/parse-json';
-import { NotFoundError, ValidationError, isMissingTableOrColumnError } from '../errors';
+import { FulltextNotConfiguredError, NotFoundError, ValidationError, isMissingTableOrColumnError } from '../errors';
 import { COLUMNS } from '../constants';
-import { extractFragments, extractPreviewFragments, pageAtPosition, timecodesAtPosition } from '../utils/fragments';
+import { extractFragments, extractPreviewFragments, pageAtPosition } from '../utils/fragments';
+import { buildTimeline, fragmentWindow, mediaWindowUrl } from '../utils/timecode';
 import { resolveRelations, resolveInverseRelations, normalizeResolveRelations, normalizeResolveInverseRelations } from './resolve.service';
 import type { ResolveNotice } from './resolve.service';
-import { assertTableExists, quotedColumns, tableHasColumn, withTableProjection } from './schema.service';
+import { assertTableExists, fulltextColumns, quotedColumns, tableHasColumn, withTableProjection } from './schema.service';
 
 /** The key the fulltext score is answered under (it stands in for a published column of that name). */
 const RELEVANCE = 'relevance';
@@ -37,7 +38,8 @@ import { clampLimit, clampOffset } from '../validators';
 
 export interface FulltextOptions {
   q: string;
-  column: string;
+  /** Omitted → resolved from the table (resolveTextColumn). */
+  column?: string;
   limit: number;
   offset: number;
   withTotal?: boolean;
@@ -49,14 +51,44 @@ export interface FulltextOptions {
 
 // `column` is client-supplied and gets back-tick interpolated (MATCH cannot bind an
 // identifier), so it must both match the identifier grammar and be proven to exist
-// before it reaches a statement. Existence is only half the story — the column also
-// needs a FULLTEXT index, and INFORMATION_SCHEMA.COLUMNS cannot tell us that; MariaDB
-// answers it, which is what mapFulltextError below is for.
-async function assertSearchableColumn(db: string, table: string, column: string): Promise<void> {
-  validateColumnName(column);
-  if (!(await tableHasColumn(db, table, column))) {
-    throw new ValidationError(`Unknown column "${column}" in table "${table}". Pass ?column= with a FULLTEXT-indexed text column`);
+// before it reaches a statement. An explicit column is NOT pre-checked for a FULLTEXT
+// index: MariaDB answers that (mapFulltextError below).
+//
+// Omitted (TODO-110): the table decides — a publication names its text column by ontology
+// tipo (`rsc36`), not by the suite's `transcription`. Preferred: the configured AV
+// transcription column, then `transcription`, when FULLTEXT-indexed; else the SOLE
+// FULLTEXT column; several → 400 listing them. Fragments scan in JS (no index needed), so
+// they fall back to a preferred name that merely exists. Nothing → 422, never a 400 that
+// blames a column the caller did not send.
+async function resolveTextColumn(
+  db: string,
+  table: string,
+  column: string | undefined,
+  needsIndex: boolean,
+): Promise<string> {
+  if (column !== undefined) {
+    validateColumnName(column);
+    if (await tableHasColumn(db, table, column)) return column;
+    const fulltext = await fulltextColumns(db, table);
+    throw new ValidationError(
+      `Unknown column "${column}" in table "${table}"; FULLTEXT-indexed columns: ${fulltext.join(', ') || 'none'}`,
+      { fulltext_columns: fulltext },
+    );
   }
+  const fulltext = await fulltextColumns(db, table);
+  const preferred = [...new Set([avSchema.transcriptionColumn, COLUMNS.TRANSCRIPTION])];
+  const chosen = preferred.find(name => fulltext.includes(name)) ?? (fulltext.length === 1 ? fulltext[0] : undefined);
+  if (chosen) return chosen;
+  if (fulltext.length > 1) {
+    throw new ValidationError(
+      `Table "${table}" has several FULLTEXT-indexed columns (${fulltext.join(', ')}); pass ?column= to choose one`,
+      { fulltext_columns: fulltext },
+    );
+  }
+  if (!needsIndex) {
+    for (const name of preferred) if (await tableHasColumn(db, table, name)) return name;
+  }
+  throw new FulltextNotConfiguredError(table);
 }
 
 // MariaDB raises 1191 when MATCH targets a column without a FULLTEXT index —
@@ -93,12 +125,12 @@ export async function fulltextSearch(
   // db/query-builder.ts, so it needs the same backstop the builder has (validators.ts
   // clampLimit): the page bound must hold for every door and every caller, not only for
   // requests that arrived through an entry schema.
-  const { q, column, withTotal = false } = options;
+  const { q, withTotal = false } = options;
   const limit = clampLimit(options.limit);
   const offset = clampOffset(options.offset);
 
   await assertTableExists(db, table);
-  await assertSearchableColumn(db, table, column);
+  const column = await resolveTextColumn(db, table, options.column, true);
 
   const escapedCol = `\`${column}\``;
 
@@ -120,10 +152,10 @@ export async function fulltextSearch(
     // the score always stood in its place (a `SELECT *, … AS relevance` row kept the last
     // value), and a repeated name is a duplicate column of the probe's derived table (errno
     // 1060 → 500; W7 review 2 #11).
-    const result = await withTableProjection(db, table, tableColumns => {
+    const result = await withTableProjection(db, table, (tableColumns, temporal) => {
       const columns = tableColumns.filter(name => name !== RELEVANCE);
       const sql = `
-      SELECT ${quotedColumns(columns)}, MATCH(${escapedCol}) AGAINST(? IN BOOLEAN MODE) AS \`${RELEVANCE}\`
+      SELECT ${quotedColumns(columns, undefined, temporal)}, MATCH(${escapedCol}) AGAINST(? IN BOOLEAN MODE) AS \`${RELEVANCE}\`
       FROM \`${table}\`
       WHERE MATCH(${escapedCol}) AGAINST(? IN BOOLEAN MODE)${langClause}
       ORDER BY \`${RELEVANCE}\` DESC
@@ -236,7 +268,8 @@ async function fetchRecordText(
  *
  * No FULLTEXT index is involved: the scan is a literal, regex-escaped substring search
  * done in JS, so this works on any text column — matching inside words, and matching the
- * short words a fulltext index would not have. `column` need only exist.
+ * short words a fulltext index would not have. `column` need only exist; omitted, it is
+ * resolved from the table (resolveTextColumn).
  */
 export async function textFragments(
   db: string,
@@ -244,10 +277,10 @@ export async function textFragments(
   id: number,
   options: FragmentOptions,
 ): Promise<TextFragment[]> {
-  const { terms, column = COLUMNS.TRANSCRIPTION, lang, max_characters, max_occurrences } = options;
+  const { terms, lang, max_characters, max_occurrences } = options;
 
   await assertTableExists(db, table);
-  await assertSearchableColumn(db, table, column);
+  const column = await resolveTextColumn(db, table, options.column, false);
 
   const row = await fetchRecordText(db, table, id, [column], lang);
   const text = (row[column] as string) || '';
@@ -262,9 +295,10 @@ export async function textFragments(
 /**
  * Passages from an audiovisual record's transcription, each turned into a playable clip.
  *
- * This is `textFragments` with the timeline attached: the transcription is annotated with
- * `[tc-in-out]` markers, so the character position of a match maps back to a moment in
- * the video, and the fragment is returned as a media URL carrying that window. The record
+ * This is `textFragments` with the timeline attached: the transcription carries
+ * `[TC_…_TC]` point marks, so the excerpt's first and last characters map back to moments
+ * in the video (utils/timecode.ts estimates between marks), and the fragment is returned
+ * as a media URL carrying that window — the clip plays exactly the excerpt shown. The record
  * row and its media row are joined here because the text and the video file that the text
  * transcribes live in different published tables.
  *
@@ -338,10 +372,9 @@ export async function avFragments(
   const transcription =
     (row.transcription as string) || (row[avSchema.transcriptionColumn] as string) || '';
 
+  const timeline = buildTimeline(transcription);
   return extractFragments(transcription, terms, max_characters, max_occurrences).map(fragment => {
-    // The timecode of a match is the window OPEN at that character: markers precede the
-    // speech they time, so the covering window is the last one before the match position.
-    const { tcIn, tcOut } = timecodesAtPosition(transcription, fragment.position);
+    const { tcIn, tcOut } = fragmentWindow(timeline, fragment.start, fragment.end);
     return {
       transcription: fragment.text,
       media: buildMediaInfo(row, tcIn, tcOut),
@@ -363,7 +396,7 @@ export function buildMediaInfo(row: Record<string, unknown>, tcIn: number, tcOut
   const image = row.image as string | undefined;
 
   return {
-    video_url: video ? `${config.MEDIA_BASE_URL}/${video}?vbegin=${tcIn}&vend=${tcOut}` : '',
+    video_url: mediaWindowUrl(video, tcIn, tcOut),
     image_url: image ? `${config.MEDIA_BASE_URL}/${image}` : '',
     tc_in: tcIn,
     tc_out: tcOut,

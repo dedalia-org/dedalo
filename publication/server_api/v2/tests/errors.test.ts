@@ -8,8 +8,10 @@ import {
   RateLimitError,
   ServiceError,
   TimeoutError,
+  RelationResolutionError,
   PROBLEM_TYPE_BASE,
 } from '../src/errors';
+import { problem } from '../src/utils/response';
 
 describe('Error classes', () => {
   test('ApiError exposes problem details fields', () => {
@@ -76,11 +78,36 @@ describe('Error classes', () => {
     expect(err.name).toBe('ServiceError');
   });
 
+  test('RelationResolutionError is 500, names path and target, keeps the driver error as cause', () => {
+    const cause = new Error('driver text');
+    const err = new RelationResolutionError('eventos.documentos', 'image', cause);
+    expect(err.status).toBe(500);
+    expect(err.type).toBe(`${PROBLEM_TYPE_BASE}relation-resolution-failed`);
+    expect(err.title).toBe('Relation Resolution Failed');
+    expect(err.detail).toBe('Could not resolve "eventos.documentos" → "image"');
+    expect(err.extensions).toEqual({ relation: { path: 'eventos.documentos', target: 'image' } });
+    expect(err.cause).toBe(cause);
+    expect(err.name).toBe('RelationResolutionError');
+    expect(err instanceof ApiError).toBe(true);
+  });
+
   test('TimeoutError is 504 with default detail', () => {
     const err = new TimeoutError();
     expect(err.status).toBe(504);
     expect(err.type).toBe(`${PROBLEM_TYPE_BASE}timeout`);
     expect(err.detail).toBeTruthy();
     expect(err.name).toBe('TimeoutError');
+  });
+
+  test('problem(): standard members win over same-named extensions', async () => {
+    const err = new ApiError(418, 'https://example.org/teapot', 'Teapot', 'short and stout', {
+      status: 200, type: 'x', title: 'x', detail: 'x', instance: 'x', extra: 1,
+    });
+    const res = problem(err, '/v2/teapot?q=1');
+    expect(res.status).toBe(418);
+    expect(await res.json()).toEqual({
+      type: 'https://example.org/teapot', title: 'Teapot', status: 418,
+      detail: 'short and stout', instance: '/v2/teapot?q=1', extra: 1,
+    });
   });
 });

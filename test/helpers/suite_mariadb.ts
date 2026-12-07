@@ -236,8 +236,21 @@ export async function probeSuiteTarget(database: string): Promise<SuiteTargetPro
 }
 
 /**
- * THE GATE'S DOOR. Call it in `beforeAll` (with a 120 s hook timeout: a cold lane
- * installs and starts a server). Order is deliberate — the two checks that need no
+ * THE GATE'S DOOR. Call it in `beforeAll` with a hook cap generous enough for a COLD lane:
+ * `}, 120_000); // a cold suite MariaDB lane installs and starts a server`. Without it bun's
+ * built-in 5001 ms hook cap kills the provisioning mid-flight (`mariadb-install-db --no-defaults`
+ * measured 4.52–4.61 s here, plus a server start, so a cold lane overruns 5 s) — and
+ * `bunfig.toml`'s `[test] timeout` does NOT widen it (scripts/lib/test_flags.ts; re-measured
+ * 2026-12-07 on 1.4.5). Measured that day, plain `bun test test/unit/publication_api_v2_statement_timeout_native.test.ts`:
+ * cold RED at 5.0 s with bun's misleading "a beforeEach/afterEach hook timed out", GREEN in
+ * ~6–7 s with the cap (install + start vary), warm 1.05 s. Note the cap is BELOW
+ * INSTALL_TIMEOUT_MS (300 s) on purpose: it bounds the 5 s flake, it does not license a
+ * five-minute hang — an install that wedges to its own deadline still reports bun's hook
+ * message, not this helper's. Held: suite_mariadb_target_native "the door's hook cap" (a
+ * source scan — every beforeAll/beforeEach calling this door passes a literal cap in
+ * [60 s, INSTALL_TIMEOUT_MS)).
+ *
+ * Order is deliberate — the two checks that need no
  * connection come first:
  *   1. every name is a suite target (derived from the situations) — refused by name;
  *   2. the process is armed at this lane's socket;
@@ -379,7 +392,7 @@ function tail(file: string, lines = 20): string {
  * hung binary). Held by suite_mariadb_target_native leg (n).
  */
 const CLIENT_TIMEOUT_MS = 120_000;
-const INSTALL_TIMEOUT_MS = 300_000;
+export const INSTALL_TIMEOUT_MS = 300_000;
 /** A liveness probe answers in milliseconds or not at all. */
 const PING_TIMEOUT_MS = 15_000;
 /** A started server answers within it, or the start fails. */

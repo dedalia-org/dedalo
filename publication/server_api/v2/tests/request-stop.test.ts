@@ -10,14 +10,20 @@
  *
  * Each leg kills exactly the statement the best-effort path issues (the seam throws what the
  * real driver path throws: mapStatementError of a 1969) and asserts the stop reaches the
- * caller. The control leg keeps the decoration contract honest: an ordinary failure of the
- * same statement is still skipped, the cell kept as it was.
+ * caller. The control leg pins the other side (TODO-109): an ordinary failure of the same
+ * statement is NOT a stop — it fails the request as relation-resolution-failed (500), never
+ * the raw ids under a 200.
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';
 import { dbNames } from '../src/config';
 import { __setTestDbExecute, mapStatementError } from '../src/db/pool';
-import { BudgetExceededError, isRequestStop, TimeoutError } from '../src/errors';
+import {
+	BudgetExceededError,
+	isRequestStop,
+	RelationResolutionError,
+	TimeoutError,
+} from '../src/errors';
 import { handleToolCall } from '../src/mcp/tools';
 import { getAvIndexationFragment } from '../src/services/av-indexation.service';
 import { resolveInverseRelations, resolveRelations } from '../src/services/resolve.service';
@@ -182,16 +188,22 @@ describe('MCP — the path with no request race: a killed statement fails the to
 	});
 });
 
-describe('control — the decoration contract still holds for an ordinary failure', () => {
-	test('a non-stop error on the same statement is skipped; the cell keeps its raw ids', async () => {
+describe('control — an ordinary failure is not a stop, and not swallowed either', () => {
+	test('a non-stop error on the same statement fails the request with 500, never the raw ids', async () => {
 		killStatementsOn(TARGET, () => new Error('Table does not exist'));
-		const rows = await resolveRelations(
-			DB,
-			[{ section_id: 1, image: '[7]' }],
-			JSON.stringify({ image: TARGET }),
-			[],
+		const thrown = await rejection(() =>
+			resolveRelations(
+				DB,
+				[{ section_id: 1, image: '[7]' }],
+				JSON.stringify({ image: TARGET }),
+				[],
+			),
 		);
-		expect(rows[0].image).toBe('[7]');
+		expect(thrown).toBeInstanceOf(RelationResolutionError);
+		expect((thrown as RelationResolutionError).status).toBe(500);
+		expect((thrown as RelationResolutionError).extensions).toEqual({
+			relation: { path: 'image', target: TARGET },
+		});
 	});
 
 	test('AV terms: an ordinary failure still serves the fragment without terms', async () => {

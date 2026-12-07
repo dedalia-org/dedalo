@@ -55,3 +55,6 @@ src/core/update/build_info.txt export-subst
 # ---------------------------------------------------------------------------
 /.claude export-ignore
 /CLAUDE.md export-ignore
+
+# Root working notes (TODO-*.md) are developer handoffs, never shipped to an install.
+/TODO-*.md export-ignore
