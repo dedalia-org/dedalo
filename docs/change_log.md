@@ -35,6 +35,125 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **Removing a dataframe value can no longer empty records of projects you cannot see, and a photo identification is not sent twice.**
+
+    When a dataframe value is removed with a policy that also empties its linked record, Dédalo
+    checked only that you may edit that section. It now also checks that you may reach the linked
+    record itself; if you may not, nothing is removed. A link to a record that no longer exists is
+    still removed as before.
+
+    Asking the vision model for identification proposals could take longer than the usual wait, so
+    the request was sent again, and the photograph went to the model twice. The tool now waits for
+    the first answer, and the server never runs the same request twice.
+
+    The server also no longer keeps a growing memory entry for every made-up section name a
+    request mentions.
+
+    Wire contract: `WC-2026-12-06-frame-target-scope-and-bounded-caches`.
+
+- **"The indexation grid hides columns the user may not read."**
+
+    The indexation grid now shows only the columns the user is allowed to read, the same rule as
+    the record lists. Before, it showed values of components, and of records linked through
+    them, that the user had no permission to see.
+
+    Wire contract: `WC-2026-12-06-indexation-grid-column-gate`.
+
+- **"A user can no longer make an editing preset owned by another user."**
+
+    Saving an editing preset with another user as its owner is now refused, unless a global
+    administrator does it. Before, a user could plant a preset in another user's name and later
+    read the search state that user saved into it.
+
+    Wire contract: `WC-2026-12-06-preset-owner-locator`.
+
+- **Users limited to some projects no longer see who is editing, what is being processed, or which colleagues are active in records outside those projects.**
+
+    Several small requests the interface makes in the background checked only whether the user
+    could open the section, not whether the record belonged to one of their projects. A user
+    restricted to project A could therefore learn that a record of project B existed and who was
+    editing it (the "in use" lock warning), see its background media jobs with the colleague's
+    name and the raw error text of a failed conversion, and place "in use" warnings on records
+    or fields they could not edit. These requests now answer the same refusal for a record
+    outside the user's projects as for one that does not exist; placing an editing lock needs
+    permission to edit that field.
+
+    The dashboard's activity chart now counts only the sections the reader can open, and shows
+    which users did the work only to readers of the Activity log (and administrators).
+
+    Wire contract: `WC-2026-12-06-record-scope-primitive`.
+
+- **The "related" field no longer shows the titles of records outside the user's projects, and lists at most 100 references per record.**
+
+    A bidirectional or multidirectional "related" field lists the records that point back at the
+    one shown. It printed the title of every such record, including records outside the user's
+    projects and fields the user cannot read. The list still shows every reference, but the title
+    only of records the user can open; the others appear without a title. Records with very many
+    references now list the first 100 and give the total.
+
+    Wire contract: `WC-2026-12-06-related-references-page-scope`.
+
+- **The children list of a term no longer shows the content of children you are not allowed to read.**
+
+    A record's children list showed every child with its fields, even a child in a section you
+    cannot read or in a project you do not belong to. The list still names every child and its
+    number, so the count stays complete, but a child you may not read now shows no field content.
+    A child in a section you cannot read is marked as such, as the index list already does.
+
+    Wire contract: `WC-2026-12-06-relation-children-content-scope`.
+
+- **The index of records pointing at a term no longer shows content from an unrelated record of each section.**
+
+    To build its columns, the "indexed in" list read the first record of every section that pointed
+    at the term — the lowest-numbered record, which need not point at the term at all and could
+    belong to another project — and showed its content as an extra row. The columns now come from
+    one of the records that really point at the term and that the user may read, and no extra row
+    is shown.
+
+    Wire contract: `WC-2026-12-06-relation-index-context-seed`.
+
+- **Searches no longer reveal records from other projects, and several filters that failed or matched the wrong records now work.**
+
+    A "duplicated values" search compared your records against every record of the section,
+    including records of projects you cannot see, so it could reveal what those records hold. It
+    now compares only against records you can read. Sorting a list by a whole storage column, which
+    ranked rows by fields you may not read, is now refused.
+
+    Several filters also gave wrong answers. "Has children" and "is indexed" matched a record when a
+    record of another section had the same number. Searches over sections stored in different
+    tables skipped the later tables. The root user appeared in some combined lists. These searches
+    now match the right records.
+
+    Some filters stopped a whole list with an error: one old non-numeric value in a number field,
+    an extreme year in a date filter, a very large record number, or a long path through related
+    records. They now return no match, or a clear message about the value. Short years such as 25
+    in History and Activity date filters no longer mean 1925 or 2025. Opening a record from a link
+    no longer waits a long time while the server works out its position in a saved list.
+
+    Wire contract: `WC-2026-12-06-search-row-identity-keys`.
+
+- **The thesaurus tree no longer shows terms of records outside the user's projects, and large trees can no longer stall the server from a search.**
+
+    Opening a branch of a thesaurus or ontology tree, or searching it, showed every term under a
+    node, including records in projects the user does not belong to and records in sections they
+    cannot read. Those nodes are now left out (a branch still says how many children it holds),
+    and an ancestor shown only to place a search hit appears without its content.
+
+    A tree search now shows at most 300 neighbours per level and 5 000 nodes in all, and says when
+    it stopped early; before, one search on a large thesaurus could make the server build hundreds
+    of thousands of nodes.
+
+    Wire contract: `WC-2026-12-06-tree-node-record-scope`.
+
+- **Exported CSV and TSV files now also neutralize spreadsheet formulas that follow leading spaces or line breaks.**
+
+    A value that starts with a line break or spaces followed by `=`, `+`, `-` or `@` was written to
+    a TSV export as a formula a spreadsheet could run. Such values are now written with a leading
+    apostrophe, like every other formula-looking value, in CSV and TSV exports and in published CSV
+    files.
+
+    Wire contract: `WC-2026-12-06-tsv-formula-after-collapse`.
+
 - **The assistant's saved conversations belong to the user who had them and are removed at logout.**
 
     The assistant kept its conversations in the browser under a name shared by every user of the
@@ -105,6 +224,25 @@ Merged since the last release; these ship with the next one.
 
 #### Changed
 
+- **Media uploads now appear in the Time Machine, and a batch import's revert removes the records it created with their media.**
+
+    Uploading an image, audio, video or document file into a record was not recorded in that
+    component's Time Machine history. Every upload now adds a history entry with its author, so the
+    record's history shows when each file was uploaded and by whom. An upload also updates the
+    record's "Modified by" and "Modified date", so lists and searches by modification see it, and
+    components that observe the media field are recalculated.
+
+    Restoring an earlier upload's entry restores the record's description of that upload (file name and
+    file information), not the file itself. The replaced file is kept in the media `deleted` folder; use
+    the media versions tool to check the files against the disk.
+
+    When an upload is part of a batch import (Import files, an acquisition import, a Zotero import), its
+    entry belongs to the batch's process. Reverting that process now also removes the records the
+    batch created together with their uploaded media. Before, those records were kept and reported as
+    changed by someone else.
+
+    Wire contract: `WC-2026-12-06-import-files-bulk-run`.
+
 - **A calculated portal (a mirror of other records) can no longer be edited by hand; a mirror of a mirror stays correct after a restore.**
 
     A portal whose value is **calculated** from the records that point at this one (an *external* mirror) used to accept a hand edit — an added or removed item — that then vanished silently at the next recalculation. Now:
@@ -148,6 +286,175 @@ Merged since the last release; these ship with the next one.
     Wire contract: `WC-2026-11-12-zotero-csl-json-import`.
 
 #### Fixed
+
+- **A field the search panel offers can be added by every user who sees it.**
+
+    In a thesaurus search panel a user whose profile grants a field only in one hierarchy saw the
+    field in the list, but dropping it into the search answered "Insufficient permissions". The
+    same happened to an administrator adding a created/modified field. Those fields are now built
+    for that user, a value can be picked in them, and saved searches using them load again.
+    Building or filling the field does not show the user any record they could not open before. Opening a record still checks the user's
+    permission on that record exactly as before.
+
+    Wire contract: `WC-2026-12-07-search-element-grant`.
+
+- **The thesaurus no longer lists a top term the user cannot open.**
+
+    A user whose projects did not include a thesaurus's top term saw that term listed in the thesaurus area, stuck on "Loading", and the browser console reported an error. The thesaurus now lists only the top terms the user may open — the same projects and record-permission rule the term itself applies — and a thesaurus none of whose top terms the user may open stays searchable (its terms the user may open are still found) without listing a top term. Administrators see every top term, as before.
+
+    Wire contract: `WC-2026-12-07-thesaurus-root-terms-record-scoped`.
+
+- **Progress streams no longer drop or garble updates, and record links open the right place.**
+
+    Long-running jobs (publication, imports, updates) report their progress as a stream. An update
+    that arrived split across two network reads could be lost or shown with broken accented
+    characters, and the last update could be missed when the server closed the stream; every update
+    now arrives whole. The job tray's "open record" link now opens the record in edit mode on the
+    current page. An IRI shown in a list opens only when it is a web or mail address; anything else
+    is shown as plain text.
+
+- **CSV imports now report and stamp each row by what was actually written, and refuse dataframes that point into another section.**
+
+    When a CSV import carried the "modified by" / "modified date" columns but those cells were
+    refused, the changed records kept their previous editor and date. Now the file's values are kept
+    only when they are actually written; otherwise the record shows who imported it and when. If only
+    one of the two is written, it is kept and the other is filled in by the import.
+
+    A row whose every column was refused is no longer counted as updated; the report lists it as
+    ignored. A file whose dataframe data names a field of another section is refused as a whole,
+    before anything is written.
+
+    Wire contract: `WC-2026-12-06-csv-import-row-verdict`.
+
+- **"Presets and hierarchy lists no longer stay stale after a save made during their read."**
+
+    A preset or hierarchy-type list read at the same moment as a save could keep showing the
+    state before the save until the next change. Such a read is now served but not kept, so the
+    next request sees the saved state.
+
+    Wire contract: `WC-2026-12-06-data-cache-generation`.
+
+- **"Ignore the publication status" now applies to one publication run only, and only for global administrators.**
+
+    The publication tool's "Ignore temporarily the publication status when publishing" box was
+    remembered by the browser. Once ticked, a later publication from the same browser could put
+    records marked "not published" on the public site without anyone ticking it again. The box now
+    starts unchecked every time the tool opens, is not remembered, and unchecks itself when a run
+    starts. It is shown only to global administrators, the only users the server honours it for.
+
+    Wire contract: `WC-2026-12-06-diffusion-skip-publication-boolean`.
+
+- **Re-importing a file whose identifier field is an alias no longer creates duplicate records.**
+
+    When a MARC21, Zotero or RDF import identified records through an alias field (for example a
+    virtual section that shows the code through an alias), the import never recognised a record it
+    had already imported, so every run created another copy. It now finds the existing record and
+    updates it. Duplicates left by earlier runs are not merged automatically.
+
+    Wire contract: `WC-2026-12-06-import-code-alias-data-tipo`.
+
+- **A file import can now be undone as one operation.**
+
+    Importing files created records and filled in their fields, but those changes were not recorded
+    as one process, so a wrong batch could only be undone record by record. Each file import is now
+    one process in the Time Machine's process list and can be reverted as a whole. An import in which
+    every file was refused or skipped leaves no empty process behind.
+
+    Wire contract: `WC-2026-12-06-import-files-bulk-run`.
+
+- **Media and CSV imports can no longer exhaust a section's record numbers or stall the server on an unusual file name.**
+
+    Matching uploaded media by file name read every record of the target section whenever the name
+    held an accent, a parenthesis or a leading underscore, which could stall the server for everyone.
+    The match now looks only at records whose file name can match, and refuses (rather than guesses)
+    when more than the configured search limit could. The standalone file-name lookup only reports
+    records you can see.
+
+    A record number taken from a file — a CSV `section_id`, a Zotero call number, or the leading
+    digits of a file name in "enumerate" mode — may no longer jump the section's record counter by
+    more than 10 000: such a row or file is refused with a message, because the jump could never be
+    undone and a jump to the maximum stopped every new record in the section. A global administrator
+    who really means such a jump (a migrated catalogue numbered far above the section's records) can
+    confirm it with the import option `confirm_large_raise`. A file name starting
+    with `0` (for example `0-photo.jpg`) no longer creates an unreachable record 0.
+
+    Wire contract: `WC-2026-12-06-import-files-matcher-and-ids`.
+
+- **The thesaurus tree no longer creates empty terms from stray drops, and refreshes the term you edited.**
+
+    Dropping or tap-placing something that was not meant for the tree (a portal row being reordered,
+    a coin) on a thesaurus or ontology term used to create an empty child term there, with no
+    confirmation and without showing it until a reload. A term now accepts only a moved term or a
+    record card from a tool that links it (Cataloging); anything else is ignored, and on a touch
+    screen the picked item stays picked for its real target. A linked drop shows the new term at once.
+    When the edit window was reused for a second term, saving there refreshed the first term instead
+    of the one you edited; it now refreshes the term the window shows.
+
+- **Several tools now show and save exactly what they claim to.**
+
+    Time Machine's bulk revert names the run you selected, and stays disabled until that run's
+    label has loaded (it could name a previous run). The ontology label tool shows label text as
+    text, never as markup. File import assigns each file to the field its name letter names, the
+    same way the server reads it. The assistant's plan confirmation shows every argument in full
+    (long ones folded), so nothing is hidden behind a cut. The coin-ordering tool reads its data
+    in the current shape again: ordering keeps every coin, the discard mark is saved and awaited,
+    and a failure is reported instead of silently lost. The epigraphy tool reads its portal links
+    again.
+
+- **Automatic transcription saves into the language it transcribed, and swapping speakers keeps both people.**
+
+    The transcription tool's language selector could be changed while an in-browser automatic
+    transcription was running, and the result was then saved into whichever language was shown when
+    the run ended, replacing its text. The language is now locked for the whole run, and the run asks
+    before replacing a language that already has a transcription. In "Assign speakers", swapping two
+    speakers (or re-assigning one onto a speaker another row also changes) gave every turn to one
+    person; all assignments are now applied together, so each turn gets the speaker you chose.
+
+- **Restoring or saving one language of a translatable media field no longer removes the other languages' files.**
+
+    An image, audio, video or document field can hold one file per language. Restoring a Time Machine
+    entry of such a field, saving it, or reverting a batch process that changed it put back every
+    language as it stood at that moment, so a file added later in another language was removed from
+    the record (the file itself stayed on disk).
+
+    The history of such a field is now kept per language, like a translatable text field: each
+    language's timeline lists its own entries, and a restore, a save or a batch revert in one language
+    leaves the other languages as they are. Entries recorded before this change still restore, one
+    language at a time, and appear in every language's timeline.
+
+    When a record is shown in one language, an image, audio, video or document field now presents that
+    language's file first, so drawing on an image edits the file of the language you are viewing.
+    Saving changes to another language's file from a different language is refused with a message
+    naming the file's language, instead of copying that file into the current language.
+
+    A translatable image's drawings now show in the edit view, each over its own language's image:
+    before, the editor showed no drawing for such an image, or a drawing made before the field became
+    translatable was laid over every language's image.
+
+    Wire contract: `WC-2026-12-06-translatable-media-lanes`, `WC-2026-12-06-translatable-image-svg-envelope`.
+
+- **A save whose result was lost is never stored twice.**
+
+    When the server could not confirm whether a field's save had been applied (the first attempt
+    was still running, or its answer was lost), the next save sent the same change again as a new
+    operation, and a new value could be stored twice. The field now asks the server about the
+    original save instead: the server answers what happened to it, and applies it at most once.
+    Further edits to the field wait until that is known. When the server can no longer tell (also
+    when it was restarted in between and lost track of the original save), nothing is re-sent and
+    the field asks you to reload and check the record.
+
+    Wire contract: `WC-2026-12-06-client-unknown-outcome-replay`.
+
+- **Opening the related records of a heavily cited record works for any number of records.**
+
+    Clicking a section header in a record's related-records panel opens those records in a new
+    window. For a record cited by thousands of others (a mint, a place, a material term) the window
+    did not open: the request listed every related record and grew past the server's limit. The
+    window is now asked for "the records of this section that link to this record", a request of the
+    same small size whatever the number of records, and it shows exactly the records the panel lists.
+    Developers: the search API has a new `references` filter leaf for this question.
+
+    Wire contract: `WC-2026-12-05-search-references-leaf`.
 
 - **Audio-only files (MP3…) uploaded to an audiovisual field are processed completely again.**
 
@@ -571,6 +878,186 @@ Merged since the last release; these ship with the next one.
 ### For administrators
 
 #### Security
+
+- **An export can no longer exhaust the server's memory through one record whose values repeat on many rows.**
+
+    Before it is written, an export builds each record's output in memory. A long text repeated on
+    every row of a record with a long list, or a long parent chain repeated for every part of a
+    term, could grow to gigabytes for a single record. Each record's output is now measured before
+    it is built. A record larger than the new setting `DEDALO_EXPORT_RECORD_MAX_CHARS` (32 Mi
+    characters by default) stops the export with a message naming that record.
+
+    Wire contract: `WC-2026-12-06-export-record-output-bound`.
+
+- **One user can no longer block everyone else's exports by keeping several exports open.**
+
+    The server runs only a few exports at once. One user could take all of them with exports read
+    very slowly, and every other user's export was then refused or kept waiting. Each user can now
+    run one export at a time from the export window; a second one is refused until the first ends.
+    An export streamed to the browser also stops after one hour: run very large exports as a
+    background export instead.
+
+    Wire contract: `WC-2026-12-06-export-request-slot-share`.
+
+- **Records fetched from external services are remembered within a memory limit, configurable with DEDALO_EXTERNAL_ROW_CACHE_BYTES.**
+
+    Dédalo remembers the records it fetches from external services such as Zenon, so a page does not
+    ask for them again. That memory had no limit: looking up many different identifiers could fill
+    the server's memory until it stopped. It is now limited (64 MiB by default, set with
+    DEDALO_EXTERNAL_ROW_CACHE_BYTES); the records used least recently are forgotten first, and a
+    record is fetched again once it is older than a day. During an outage, the last known values are
+    still shown for at least that day.
+
+    Wire contract: `WC-2026-12-06-external-row-memory-bound`.
+
+- **Searches in external catalogues now check that the field belongs to the record type it names, and limit the length of the search.**
+
+    A user could run a search in an external catalogue (such as Zenon) through a field they had no
+    access to, by naming it under a system section that grants access to everyone. The field must now
+    belong to the section named in the request.
+
+    A search also accepts at most 256 terms and 65 536 characters in all. A longer search is refused
+    with a message instead of being sent to the external service.
+
+    Wire contract: `WC-2026-12-06-external-search-source-and-terms`.
+
+- **The manual install runs root commands one sudo line at a time, never in a root shell.**
+
+    The hand-install page no longer opens a root shell. Every command that needs root is its own
+    `sudo` line, and only the exact command shapes the page shows run as root. Git clones and checks
+    out the release as you; root only copies the result. Health probes over the instance socket run
+    as the instance's service user (`sudo -u <user> curl …`), not as root. The variables every later
+    command uses are set once, in one block near the top of the page, and the per-system values in
+    the block after it: the Apache site file is written to `$SITE`, so it lands in the right place on
+    the RHEL family too. The release copy fails when either `tar` in its pipe fails, and a `diff`
+    proves the copied tree whole. The page now says plainly that a checkout, unlike the archive, is
+    not verified (release tags are not signed).
+
+- **The list of media files a publication host sends is now read within limits, set with DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_ENTRIES and DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_CHARS.**
+
+    When media are copied to a publication host, Dédalo reads the host's list of files page by page.
+    A damaged or compromised publication machine could keep sending pages forever and fill the memory
+    of the work server. The list is now limited (two million files and 512 Mi characters of names by
+    default); past a limit the copy stops with an error naming the host. The publication panel's
+    check of one file now stops reading as soon as it finds it.
+
+    Wire contract: `WC-2026-12-06-media-manifest-walk-bounds`.
+
+- **Published text fields can no longer carry script to your public website.**
+
+    When a text field (a transcription, a description) was published, every encoded character in it
+    was decoded first. An editor could therefore publish working markup to the public site: text such
+    as `&lt;img onerror=…&gt;` became a real element, and a quote inside a tag's data opened an event
+    attribute on the tag's image. The public site does not have Dédalo's own script protection, so a
+    visitor's browser ran it. Publication now leaves `&`, `<`, `>`, `"` and `'` encoded and decodes
+    everything else as before. Pages show the same text; a published value may now contain `&quot;`
+    or `&#039;` where it used to contain the plain character.
+
+    Wire contract: `WC-2026-12-06-published-text-area-entities`.
+
+- **The RDF import can no longer exhaust the server's memory or the database with a hostile linked-data document.**
+
+    The RDF import now stops reading a document as soon as it holds more than 200 000 elements or
+    nests more than 256 levels, and a document it refuses no longer leaves its contents in the answer.
+    Before, one import of three addresses on a hostile site could take the server to several
+    gigabytes of memory.
+
+    A linked term that names more than 128 identifiers is reported as not matched and not created
+    without searching for any of them. Before, a hostile site could make one import run a hundred
+    thousand searches.
+
+    Wire contract: `WC-2026-12-06-rdf-reader-and-term-bounds`.
+
+- **The map tile proxy now measures a GIF by its picture, not only by its declared screen, and no longer relays animated GIFs.**
+
+    A map tile in GIF format could declare a small size while holding a huge picture, which the
+    browser would still decode and which could freeze the page of everyone opening the record. The
+    tile proxy now reads the picture inside the GIF and refuses it when it is too large. Animated
+    GIFs are not map tiles and are no longer relayed.
+
+    Wire contract: `WC-2026-12-06-tile-gif-frame-walk`.
+
+- **Any logged-in user could read another user's complete activity history through an information widget; this is closed.**
+
+    The request that computes an information widget did not check that the widget's field belongs
+    to the section it was asked about. By asking for the users section's activity widget on a
+    section every user can open, with another user's number as the record, anyone signed in
+    received that user's full activity history. A widget is now computed only for a field of the
+    section it is asked about, and the user-activity widget only on the users section.
+
+    Wire contract: `WC-2026-12-06-widget-data-containment`.
+
+- **An oversized request to the API is refused before the server reads it.**
+
+    A request to the API used to be read and decoded whole, up to 256 MiB, before the server knew
+    who sent it — so one anonymous request could exhaust the server's memory. The body is now
+    capped before it is read: 64 KiB for a visitor without a session, 8 MiB for a logged-in user.
+    A larger request is refused with `request.body_too_large`; a user whose session has expired
+    is asked to log in again instead, and their save is retried after login. A request whose body
+    takes longer than two minutes to arrive is refused with `request.body_timeout`. Media uploads
+    are not affected. The limits are configuration keys: `SERVER_MAX_JSON_BODY_ANON_BYTES`,
+    `SERVER_MAX_JSON_BODY_AUTH_BYTES` and `SERVER_JSON_BODY_READ_TIMEOUT_MS`. The time limit is kept
+    between 1 second and 1 hour.
+
+    Wire contract: `WC-2026-12-05-api-json-body-cap`.
+
+- **MARC21 and RDF/XML imports read files in linear time.**
+
+    A crafted MARC21 file could make one record decode the same bytes thousands of times and use
+    gigabytes of memory, and some RDF/XML files took time that grew with the square of their size.
+    Both importers now read a file in time proportional to its size. A MARC21 record whose directory
+    points at more data than the record holds, or that carries more than 50 000 subfields, is now
+    reported as an error for that record; the other records of the file import as before.
+
+    Wire contract: `WC-2026-12-05-import-parser-decode-bounds`.
+
+- **Uploaded files and stored texts are checked in linear time.**
+
+    Checking an uploaded SVG, an uploaded audio/video container, an SVG envelope during media repair,
+    and the images inside a rich text used to cost time that grew with the square of a crafted
+    input — one upload could hold the server for seconds. Each check now runs in time proportional
+    to the file or text. An uploaded audio or video file made of more than a million top-level
+    chunks (no real file has that many) is refused as invalid.
+
+    Wire contract: `WC-2026-12-05-media-chain-chunk-cap`.
+
+- **The coin acquisition tool reads auction pages in linear time.**
+
+    The numismatic acquisition tool used to read some prices and coin descriptions on auction pages
+    with patterns whose cost grew with the square of the text: one crafted lot could hold the server
+    for seconds. It now reads every page in time proportional to its length, with the same results.
+    A pasted page larger than 20 MiB is refused, and a price cell longer than 256 characters is no
+    longer read as a price.
+
+    Wire contract: `WC-2026-12-05-numisdata-acquisition-input-bounds`.
+
+- **The shipped web server sites limit request bodies to what the engine accepts.**
+
+    The nginx and Apache sites the installer writes, and the ones in `deploy/`, used to admit
+    300 MB on every request. They now allow 9 MiB, the logged-in API cap plus headroom. Only an
+    API multipart upload, which is one chunk of a media file, keeps its own larger limit of
+    288 MiB (`SERVER_MAX_BODY_BYTES` plus headroom). Both limits are derived from the engine's
+    caps: the production installer reads them from the instance's `private/.env` when it plans
+    the install, and the `deploy/` files carry the defaults. If you raise
+    `SERVER_MAX_JSON_BODY_AUTH_BYTES` or `SERVER_MAX_BODY_BYTES` after the install, or on the
+    Docker stack, the site is not changed for you: raise its limit to the new value plus an eighth
+    (at least 1 MiB). The **Check config** card reports the mismatch.
+
+    On Apache, the old `LimitRequestBody` line bounded nothing on the API, because Apache does not
+    apply it to a proxied request. The site now refuses an oversized declared `Content-Length`
+    with mod_rewrite, including one too long to compare (16 digits or more).
+
+    If you keep a hand-edited site, copy the split from `deploy/nginx.conf` or
+    `deploy/apache.conf`: on nginx, the server-scope `if ($http_content_type …)` rewrite and the
+    internal `/__dedalo_upload/` location; on Apache, the three `RewriteCond expr` rules.
+
+- **No pattern match in the server can be made to run for minutes by crafted text.**
+
+    Many small text checks in the server — reading search values, file names, rich text, imported
+    records, harvested pages, installer and update output — used pattern matches whose cost could
+    grow with the square (or worse) of a crafted input. Every one of them has been rewritten to run
+    in time proportional to its input, with identical results, and a test now checks every pattern
+    in the server code and fails when a new one could backtrack this way.
 
 - **The assistant no longer sends the screen summary or a local model's earlier answers to an external model.**
 
@@ -1194,6 +1681,17 @@ Merged since the last release; these ship with the next one.
 
 #### Changed
 
+- **A translatable image that names its files by image_id is now refused as a configuration error.**
+
+    The `image_id` property makes an image's files take their name from another field of the record.
+    A file name is one per record, never per language, so on a translatable image every language
+    would share it and an upload in one language would replace another's. Such a component is now a
+    configuration error: uploads, the media tools and the edit view refuse it with an error before
+    anything is written, and the maintenance area's **check config** panel lists it. Make the
+    component non-translatable or remove `image_id`. The shipped ontology has no such component.
+
+    Wire contract: `WC-2026-12-07-image-id-translatable-refused`.
+
 - **A `.env` value followed by a `# comment` on the same line now stops the boot instead of silently reverting to the default.** *(action needed)*
 
     `TRUSTED_PROXY_HOPS=2   # CDN + nginx` used to be read with the comment kept, so the number did not parse and the default (`1`) applied with no message: every client then shared one login throttle. Other tuning keys (`DB_POOL_MAX`, `DB_STATEMENT_TIMEOUT_MS`, `DEDALO_MEDIA_ACCESS_MODE`) failed the same way. The server now refuses to start and names the line and key. **Action:** put each comment on its own line, or quote the value if the `#` is part of it (`KEY="a # b"`). The [production tuning example](./install/production.md#tuning-env) shows the form.
@@ -1531,6 +2029,37 @@ Merged since the last release; these ship with the next one.
 
 #### Added
 
+- **Check config reports a web server whose body limits no longer fit the engine.**
+
+    The web server in front of Dédalo refuses request bodies past its own limits, which are derived
+    from the engine's caps (`SERVER_MAX_JSON_BODY_AUTH_BYTES`, `SERVER_MAX_BODY_BYTES`). Raising
+    a cap after the site was written used to make the web server refuse, with a bare 413, saves or
+    uploads the engine would accept. The production installer and the Docker stacks now record the
+    limits they gave the web server as `DEDALO_PROXY_BODY_LIMITS`. The Maintenance **Check config**
+    card compares that record with the engine's caps and, when they differ, names the limit to set.
+    On a Docker stack, after you raise the nginx limit, set `DEDALO_PROXY_BODY_LIMITS` in
+    `.dedalo.env` to match. On a production instance, apply a raised cap with the installer's
+    `--refresh-units` (as root): it re-renders the site, the record and the install record together
+    from `private/.env`, tests and reloads the web server, and the card clears after the instance's
+    restart. If `private/.env` is there but cannot be read as the instance's own file (a symbolic
+    link, not a regular file, over 1 MiB) or does not parse, the refresh stops and changes nothing,
+    instead of applying the default limits.
+
+    Wire contract: `WC-2026-12-06-check-config-proxy-body-limits`.
+
+- **A publication host's audit trail is rotated monthly, sealed and hash-chained.**
+
+    `provision apply` now installs a root timer that rotates the agent's audit trail when it is a
+    calendar month old or 64 MiB, whichever comes first. Each rotated segment is compressed,
+    read-only and immutable, and starts with the SHA-256 of the segment before it, so a truncated,
+    edited or deleted segment is detected (`audit_rotate_main.ts verify`, also run by every
+    rotation). No line is lost during a rotation: it waits for every entry being written, and one
+    interrupted at any step is finished by the next run without sealing anything twice. Everything is kept by default. The new optional
+    declaration key `audit_retention_months` deletes older segments, leaving a record of each one.
+    See [the audit trail](./install/publication_host_operations.md#the-audit-trail).
+
+    Wire contract: `WC-2026-12-06-pubhost-audit-rotation`.
+
 - **Publication host install: the guided install ends by fetching every public address through the web server, and says what to do about each one that does not answer.**
 
     The guided install of a publication host (`provision init`) ended with *converged*. Whether
@@ -1571,6 +2100,49 @@ Merged since the last release; these ship with the next one.
       account, the Bun and the directory of this installation.
 
 #### Fixed
+
+- **The dataframe integrity fix no longer removes frames saved before their item, and every removal is recorded in the history.**
+
+    The *Dataframe pairing integrity* maintenance check counted every frame without a matching
+    item as an orphan. A frame saved before its item counted too, although the Time Machine
+    treats it as valid and restores it. The check now counts a frame as an orphan only when the
+    history shows that its item existed and was deleted. Frames saved before their item are
+    reported apart and kept.
+
+    The fix also checks each frame again just before removing it, so a frame whose item was
+    restored after the check stays. Each removal now writes a history row under the main
+    component that names who ran the fix, and updates the record's modification stamp.
+
+    Wire contract: `WC-2026-12-06-dataframe-orphan-fix-law`.
+
+- **The maintenance notification banner shows your message and stays up.**
+
+    The notification set in Maintenance → Check config showed "Unknown notification" instead of the
+    text you wrote, and disappeared as soon as a user clicked into any field. The banner now shows
+    your message, as plain text, on every page for every logged-in user, and stays until you remove
+    it.
+
+    Wire contract: `WC-2026-12-06-notification-banner-shape`.
+
+- **"Lists no longer load linked records that no column shows."**
+
+    A list read loaded ahead the linked records of every relation field of each row, even when no
+    displayed column used them; one large page could use hundreds of megabytes. It now loads
+    ahead only the linked records of the displayed columns, with a fixed limit per read and per
+    batch. The answer is unchanged.
+
+    Wire contract: `WC-2026-12-06-prefetch-bounds`.
+
+- **The code-update panel keeps watching a long update instead of declaring it finished.**
+
+    After a code update restarts the server, the new version applies its database steps, which can
+    take a long time. The panel used to give up after ten minutes and could report the update as
+    complete while those steps were still running. It now keeps watching for as long as the server
+    says the update is still running, and shows which step it is applying and since when. With a
+    server too old to say so, it reports after ten minutes without progress that the update is still
+    running and that you should reopen the panel later — never that it succeeded.
+
+    Wire contract: `WC-2026-11-30-health-update-run-terminal`.
 
 - **"Publication host guided install: one edit per virtual-host file, and a pairing from an earlier run is no longer claimed as verified."**
 
@@ -3526,19 +4098,154 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **"Nested reads verify their position against the ontology, not an editing preset."**
+
+    A request that names where an element sits (`source.callers`) is now checked against the
+    section's ontology column map only, as documented. Before, an editing preset's nested column
+    could make such a request pass and serve that column to users without a grant on it. Lists
+    built from a preset still render; a nested request through a preset-only column falls back to
+    the element's own configuration.
+
+    Wire contract: `WC-2026-12-06-caller-chain-ontology-only`.
+
+- **The harvesting door refuses a scripted connection unless a test run arms it.**
+
+    Every request Dédalo sends to another site for a tool or a map tile goes through the harvesting
+    door, which connects only to the address it has just checked. Tests replace that connection with
+    a scripted site. The door now accepts such a replacement only inside a test's own scope and
+    while the new test seam `DEDALO_TEST_HARVEST_TRANSPORT` is `true` (read from the process
+    environment only; the test suite sets it for every run). Without both, a request carrying a
+    replacement is refused with an error before anything is sent, so no code path in a running
+    installation can make the door connect somewhere it did not check.
+    The door also refuses deps that are not a plain object (a field on a prototype, a hidden field),
+    which it would otherwise have dropped without a word.
+
+- **On macOS, the publication-host provisioner refuses a rename whose source folder was swapped mid-rename.**
+
+    On Linux the provisioner moves a file between two folders through the source folder it already
+    holds open, so nothing can redirect it. macOS has no such route. There, the provisioner now
+    checks after the move that the entry it moved is the one it read, through the folder it holds
+    open, before the move, and stops with an error naming the destination when it is not, including
+    when the folder was swapped and then swapped back. A swap in that short window is detected, not
+    prevented: this is a recorded limit of the macOS development path, never a production host.
+
+    Wire contract: `WC-2026-12-06-pinned-rename-macos-window`.
+
+- **"A single read that would return more than 200 000 items is refused."**
+
+    A read whose columns and related records would add up to more than 200 000 data items in one
+    response now fails with `request.read_too_large` (HTTP 400) instead of building the whole
+    answer in memory. Before, one request with a crafted column map could exhaust the server's
+    memory. Ask for fewer rows or columns. The application's own lists stay far below the limit.
+
+    Wire contract: `WC-2026-12-06-emission-budget`.
+
+- **"The list of records pointing at a record needs access to that record."**
+
+    `get_relation_list` and `related_search` now answer `perm.denied` when the caller cannot read
+    the record asked about, whatever the request's search object carries. A missing record gets
+    the same answer. Before, some request shapes listed who points at a record outside the
+    caller's projects, or revealed that a record did not exist.
+
+    Wire contract: `WC-2026-12-06-related-host-route-gate`.
+
+- **"A Time Machine preview needs the history grant, and a temporary editor copy reads no record."**
+
+    The Time Machine preview of a component (`get_data` with `data_source:'tm'` and a `matrix_id`)
+    now answers empty unless the history row is that component's own and the user holds the
+    section's Time Machine grant and may read that component's past values. Before, a user with
+    only read access could preview any component's history of the record through a sibling it
+    could read. A temporary editor copy (`is_temporal`) now never uses its `section_id` as a
+    record: its Time Machine preview and its relation index answer empty. The application's Time
+    Machine tool already sends only allowed requests.
+
+    Wire contract: `WC-2026-12-06-tm-preview-grant`.
+
+- **"A request can no longer widen what an element reads by sending its own configuration."**
+
+    A read request may carry `source.properties`, which used to replace the element's configuration
+    from the ontology. It could add columns, filters and target sections the user was not
+    allowed to read. Now the server checks it against the ontology configuration, or against the
+    configuration a tool the user holds declares for that element. It may only change presentation
+    (view, styles, labels), page size, which columns show and in what order, and narrow the
+    target sections to readable ones. Any other change is refused with
+    `request.config_override_refused`. The application client already sends only allowed values.
+    API integrators who sent their own configuration must send the ontology's, or only those
+    allowed changes.
+
+    Wire contract: `WC-2026-12-05-client-config-door`.
+
+- **"A list column a request asks for is checked against the records it is read from."**
+
+    A section read may send its own list of columns. Each column used to be checked only against
+    the section the request named for it, but its value comes from each listed record. A request
+    could name a section every user can read and so read a field the user has no permission on.
+    Now a column is also checked against the section of the records it is read from, and a nested
+    column against the sections its parent field points at. A column that fails is left out of the
+    response. The application client is not affected.
+
+    Wire contract: `WC-2026-12-05-column-gate-row-section`.
+
+- **An export separator is limited to 32 characters.**
+
+    A request to the export tool could set a column separator of any length, and the export repeated
+    it once per value, so one request could build a cell of gigabytes and exhaust the server's memory.
+    A separator sent with the request is now at most 32 characters; a longer one is refused with
+    `request.invalid_options`. Separators configured in the ontology are not affected.
+
+    Wire contract: `WC-2026-12-05-export-separator-bound`.
+
+- **A request that repeats the same section many times no longer multiplies the server's work.**
+
+    Asking for the elements of the same section thousands of times in one request built the whole
+    section thousands of times and could exhaust the server's memory. Each section is now built once,
+    and a request naming more than 512 different sections is refused with `request.invalid_options`.
+    The same applies to the list of tag types the transcription print tool asks for.
+
+    Wire contract: `WC-2026-12-05-request-list-fanout`.
+
+- **A search with an absurdly long value is refused instead of stalling the server.**
+
+    A single search value of a few megabytes, or a long run of spaces, could keep the server busy for
+    minutes before any query ran, so one request slowed every user down. A search value is now at
+    most 64 KB, a word-split text search at most 256 words, and a number search holds a single `!=`.
+    Longer requests are refused with `search.invalid_sqo` (or `request.invalid_rqo` at the API
+    schema). Ordinary searches give exactly the same results as before.
+
+    Wire contract: `WC-2026-12-05-search-value-bounds`.
+
 - **Publication API v2 bounds what one request may read, and the MCP endpoint is bounded like /batch** *(action needed)*
 
     An anonymous caller could make one request read far more than any page needs: `limit=1000` over full transcriptions, or a `resolve_relations` target such as `{"rel":"big.flag"}` that matched a whole table per id. The published database is shared with the public website, so one client could exhaust the API's memory or its connections.
 
     - One request (a `/batch` envelope or an MCP `POST` counts as one) may now read at most 20,000 rows and about 32 MB of data. Past either limit the answer is `413` with the problem type `response-too-large`, sent before the body is built. Ask for less with `fields`, a smaller `limit` or fewer resolve keys.
-    - A `table.column` resolve target must be `section_id` or a column with a unique index. Any other column is refused with `400`, and every resolve query now has a row limit.
+    - Every resolve query now has a row limit. A `table.column` resolve target on a column without a unique index resolves each id to one record (see the separate entry on non-unique resolve targets).
     - The MCP endpoint answers only `POST`. `GET` and `DELETE` return `405`: a `GET` used to open an event stream that never ended. A JSON-RPC batch may carry at most 20 messages and costs one rate-limit token per message. Its tool calls run one at a time, within the request timeout.
 
-    **Action:** if a client pages full transcriptions, select the columns it needs. A `table.column` resolve on a column without a unique index needs that index, or must resolve on `section_id`. See [the v2 security bounds](./diffusion/publication_api/v2/security.md) and [the MCP endpoint](./diffusion/publication_api/v2/mcp.md).
+    **Action:** if a client pages full transcriptions, select the columns it needs. See [the v2 security bounds](./diffusion/publication_api/v2/security.md) and [the MCP endpoint](./diffusion/publication_api/v2/mcp.md).
 
     Wire contract: `WC-2026-11-30-publication-api-v2-request-bounds`.
 
 #### Changed
+
+- **Publication API v2 resolves a relation on a non-unique column instead of refusing it**
+
+    A `resolve_relations` target of the form `table.column` on a column that is not alone a unique
+    index was refused with `400` (a column unique only together with `lang` passed as a key, and
+    could return several records for one id without a word). It is now answered: each id resolves to
+    one record, the last one that matches (the highest `section_id`), with all of its language rows.
+    When an id matched several records, the response carries a top-level `notices` array with a
+    `resolve.non_unique_match` entry naming the table, column, value, the number of matching records
+    and the record kept, and the server logs a warning. One response carries one notice per table,
+    column and value, at most 50 of them (then one `resolve.notices_suppressed` entry counting the
+    rest), values cut at 200 characters, each counted against the request's budget. Values that
+    differ only in case or accents on a column that ignores them are one value, so their last record
+    is the one returned. The answer is the same on every request, and every resolve query keeps its
+    row limit. The REST record list, single record and search carry `notices`, and so do the MCP
+    `search_records`, `get_record` and `fulltext_search` results. See
+    [querying](./diffusion/publication_api/v2/querying.md).
+
+    Wire contract: `WC-2026-12-06-publication-api-v2-resolve-last-match-wins`.
 
 - **Publication API v2 reports its processing time only in the X-Response-Time header** *(action needed)*
 
@@ -3576,6 +4283,21 @@ Merged since the last release; these ship with the next one.
     Wire contract: `WC-2026-09-27-bulk-revert-undo-log`.
 
 #### Fixed
+
+- **Repairing ontology TLDs and reordering ontology terms are now recorded, locked and limited to developers.**
+
+    *Repair TLDs* in the ontology parser rewrote the TLD of misfiled ontology records with one
+    database statement. It left no history, named no author, and was not ordered against other
+    saves. Each record is now saved separately through the normal save, with a history row that
+    names the developer. A record changed in the meantime is checked again first.
+
+    Reordering ontology terms in the tree also changed the ontology table directly, for any user
+    allowed to reorder, and outside the reorder's transaction. A rebuild running at the same time
+    could put the old order back. The ontology table now follows a reorder only for a developer,
+    inside the same transaction and ordered against rebuilds. Another user's reorder is reported
+    as out of sync by the ontology tools.
+
+    Wire contract: `WC-2026-12-06-ontology-source-writes-authored`.
 
 - **The developer documentation no longer teaches the removed API response shape with `result`, `msg` and `errors`.**
 
@@ -3646,7 +4368,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-27-indexation-grid-tool-mode`.
 
-??? note "Wire contract — 119 entries"
+??? note "Wire contract — 172 entries"
 
     - `WC-2026-11-27-implicit-section-ddo-own-mode`
     - `WC-2026-11-27-indexation-grid-tool-mode`
@@ -3767,6 +4489,59 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-11-30-update-code-run-readiness`
     - `WC-2026-11-30-write-door-membership`
     - `WC-2026-12-01-publication-host-web-access-computed`
+    - `WC-2026-12-05-api-json-body-cap`
+    - `WC-2026-12-05-client-config-door`
+    - `WC-2026-12-05-column-gate-row-section`
+    - `WC-2026-12-05-export-separator-bound`
+    - `WC-2026-12-05-import-parser-decode-bounds`
+    - `WC-2026-12-05-media-chain-chunk-cap`
+    - `WC-2026-12-05-numisdata-acquisition-input-bounds`
+    - `WC-2026-12-05-request-list-fanout`
+    - `WC-2026-12-05-search-references-leaf`
+    - `WC-2026-12-05-search-value-bounds`
+    - `WC-2026-12-06-caller-chain-ontology-only`
+    - `WC-2026-12-06-check-config-proxy-body-limits`
+    - `WC-2026-12-06-client-unknown-outcome-replay`
+    - `WC-2026-12-06-csv-import-row-verdict`
+    - `WC-2026-12-06-data-cache-generation`
+    - `WC-2026-12-06-dataframe-orphan-fix-law`
+    - `WC-2026-12-06-diffusion-skip-publication-boolean`
+    - `WC-2026-12-06-emission-budget`
+    - `WC-2026-12-06-export-record-output-bound`
+    - `WC-2026-12-06-export-request-slot-share`
+    - `WC-2026-12-06-external-row-memory-bound`
+    - `WC-2026-12-06-external-search-source-and-terms`
+    - `WC-2026-12-06-frame-target-scope-and-bounded-caches`
+    - `WC-2026-12-06-import-code-alias-data-tipo`
+    - `WC-2026-12-06-import-files-bulk-run`
+    - `WC-2026-12-06-import-files-matcher-and-ids`
+    - `WC-2026-12-06-indexation-grid-column-gate`
+    - `WC-2026-12-06-media-manifest-walk-bounds`
+    - `WC-2026-12-06-notification-banner-shape`
+    - `WC-2026-12-06-ontology-source-writes-authored`
+    - `WC-2026-12-06-pinned-rename-macos-window`
+    - `WC-2026-12-06-prefetch-bounds`
+    - `WC-2026-12-06-preset-owner-locator`
+    - `WC-2026-12-06-pubhost-audit-rotation`
+    - `WC-2026-12-06-publication-api-v2-resolve-last-match-wins`
+    - `WC-2026-12-06-published-text-area-entities`
+    - `WC-2026-12-06-rdf-reader-and-term-bounds`
+    - `WC-2026-12-06-record-scope-primitive`
+    - `WC-2026-12-06-related-host-route-gate`
+    - `WC-2026-12-06-related-references-page-scope`
+    - `WC-2026-12-06-relation-children-content-scope`
+    - `WC-2026-12-06-relation-index-context-seed`
+    - `WC-2026-12-06-search-row-identity-keys`
+    - `WC-2026-12-06-tile-gif-frame-walk`
+    - `WC-2026-12-06-tm-preview-grant`
+    - `WC-2026-12-06-translatable-image-svg-envelope`
+    - `WC-2026-12-06-translatable-media-lanes`
+    - `WC-2026-12-06-tree-node-record-scope`
+    - `WC-2026-12-06-tsv-formula-after-collapse`
+    - `WC-2026-12-06-widget-data-containment`
+    - `WC-2026-12-07-image-id-translatable-refused`
+    - `WC-2026-12-07-search-element-grant`
+    - `WC-2026-12-07-thesaurus-root-terms-record-scoped`
 
 ## 7.0.0-beta.9 — 2026-11-26
 

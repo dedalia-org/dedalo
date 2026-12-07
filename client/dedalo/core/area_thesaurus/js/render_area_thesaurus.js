@@ -562,6 +562,19 @@ export const render_root_term = function (options) {
 			}
 		);
 	})
+	.catch((error)=>{
+		// A root the server will not open (get_node_data answers data:null for a
+		// record outside the caller's scope, or a missing record) is no node:
+		// drop its 'Loading' placeholder instead of leaving it, and never let the
+		// rejection go unhandled. The server boot already lists only in-scope
+		// roots (WC-2026-12-07-thesaurus-root-terms-record-scoped); this is the
+		// client's own guard for a stale or racing list.
+		console.warn(`[render_root_term] root term ${section_tipo}/${section_id} could not be opened:`, error?.message || error);
+		// emptied too: a placeholder not yet attached when this runs is
+		// appended later and must not show a stale 'Loading'
+		placeholder_wrapper.replaceChildren()
+		placeholder_wrapper.remove()
+	})
 	self.root_terms_ready?.push(ready)
 
 

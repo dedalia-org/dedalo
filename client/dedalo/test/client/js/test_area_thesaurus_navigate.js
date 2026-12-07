@@ -20,10 +20,18 @@
  *
  * Backend-free: the instance is built on the REAL prototype with refresh stubbed,
  * so gutting navigate fails this file instead of a mock agreeing with itself.
+ *
+ * ALSO the root-term render guard (render_root_term,
+ * WC-2026-12-07-thesaurus-root-terms-record-scoped): a root the server will not
+ * open (get_node_data answers data:null, so build rejects) must not leave a stuck
+ * 'Loading' placeholder nor an unhandled rejection. The REAL render_root_term
+ * runs; only ts_object.get_instance (the server hop) is stubbed, restored after.
  */
 
 // imports
 import { area_thesaurus } from '../../../core/area_thesaurus/js/area_thesaurus.js';
+import { render_root_term } from '../../../core/area_thesaurus/js/render_area_thesaurus.js';
+import { ts_object } from '../../../core/ts_object/js/ts_object.js';
 
 // make_area — an area reduced to what navigate reads
 const make_area = (refresh) => {
@@ -98,6 +106,72 @@ describe('AREA_THESAURUS NAVIGATE (search / show all door)', function () {
 		await area.navigate({});
 
 		assert.strictEqual(area.status, 'destroyed');
+	});
+});
+
+describe('AREA_THESAURUS RENDER_ROOT_TERM (a root the server will not open)', function () {
+
+	// run_root_term — the REAL render_root_term with the server hop stubbed;
+	// resolves once its ready promise settles (a rejection here = unhandled)
+	const run_root_term = async (get_instance) => {
+		const original_get_instance	= ts_object.get_instance;
+		const original_warn			= console.warn;
+		const warnings				= [];
+		ts_object.get_instance	= get_instance;
+		console.warn			= (...args) => warnings.push(args);
+		try {
+			const self = {
+				thesaurus_view_mode	: 'default',
+				model				: 'area_thesaurus',
+				context				: {},
+				root_terms_ready	: [],
+				ar_instances		: []
+			};
+			const container		= document.createElement('div');
+			const placeholder	= render_root_term({
+				self,
+				root_term				: { section_tipo : 'test3', section_id : 1 },
+				hierarchy_sections_item	: { children_tipo : 'test71' }
+			});
+			container.appendChild(placeholder);
+			assert.strictEqual(self.root_terms_ready.length, 1, 'one ready promise registered');
+			// fulfilled, never rejected: an await of a rejected promise throws here
+			await self.root_terms_ready[0];
+			await new Promise((resolve) => requestAnimationFrame(resolve));
+			return { container, placeholder, warnings };
+		} finally {
+			ts_object.get_instance	= original_get_instance;
+			console.warn			= original_warn;
+		}
+	};
+
+	for (const [label, get_instance] of [
+		['build rejects (get_node_data answered data:null)', async () => ({
+			build	: async () => { throw new Error('API response did not contain a valid result'); },
+			render	: async () => document.createElement('div')
+		})],
+		['get_instance itself rejects', async () => { throw new Error('injected failure'); }]
+	]) {
+		it(`${label}: placeholder removed and emptied, rejection handled, warned`, async function () {
+			const { container, placeholder, warnings } = await run_root_term(get_instance);
+
+			assert.isFalse(container.contains(placeholder), 'the Loading placeholder is removed');
+			assert.strictEqual(placeholder.childElementCount, 0, 'no stale Loading if attached later');
+			assert.strictEqual(warnings.length, 1, 'the refusal is reported, not swallowed');
+			assert.include(String(warnings[0][0]), 'test3/1');
+		});
+	}
+
+	it('control: an opened root replaces its placeholder with the node', async function () {
+		const node = document.createElement('div');
+		const { container, placeholder, warnings } = await run_root_term(async () => ({
+			build	: async () => {},
+			render	: async () => node
+		}));
+
+		assert.isFalse(container.contains(placeholder));
+		assert.strictEqual(container.firstChild, node, 'the rendered node takes its place');
+		assert.strictEqual(warnings.length, 0);
 	});
 });
 

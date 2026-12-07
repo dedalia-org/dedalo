@@ -15,6 +15,7 @@
  *
  *   939001  matrix_users           NON-ADMIN  dd244 → dd64/2 (No)
  *                                             dd1725 → dd234/939011
+ *                                             dd170 → dd153/1 (test3/1's project)
  *   939011  matrix_profiles        misc.dd774 grants dd100 = 1 (the
  *                                  thesaurus area), test3 = 1 (the granted
  *                                  hierarchy's target AND its root-term
@@ -212,6 +213,13 @@ export async function installHierarchyPruningFixture(): Promise<void> {
 			dd244: [locator('dd244', YES_NO_SECTION, NO)],
 			dd515: [locator('dd515', YES_NO_SECTION, NO)],
 			dd1725: [locator('dd1725', PROFILES_SECTION, HP_PROFILE_ID)],
+			// Project dd153/1 — the project the granted root term (test3/1)
+			// carries on the suite DB. The boot lists a root only when its RECORD
+			// is in scope (read.ts scopeRootTermRecords, the predicate
+			// get_node_data applies — WC-2026-12-07-thesaurus-root-terms-record-scoped);
+			// without a project the granted hierarchy would be pruned too and
+			// "denied is absent" would hold vacuously.
+			dd170: [locator('dd170', 'dd153', 1)],
 		},
 	});
 

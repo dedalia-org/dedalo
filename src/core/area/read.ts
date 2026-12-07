@@ -46,6 +46,7 @@ import {
 	type Principal,
 } from '../security/permissions.ts';
 import { withScopedPairs } from '../security/read_floor.ts';
+import { scopeRecords } from '../security/record_scope.ts';
 import { currentRequestId } from '../security/request_context.ts';
 import {
 	resolveWriterChainScope,
@@ -599,7 +600,12 @@ interface PrunedHierarchies {
  * Per-hierarchy read-permission filter (PHP area_thesaurus_json loop):
  * ontology area → read on each hierarchy's TLD section only (the superuser
  * holds every grant); thesaurus → read on each hierarchy's target section AND
- * on each root term's section.
+ * on each root term's section, then each root term's RECORD passes the record
+ * scope (scopeRootTermRecords — the predicate get_node_data applies), so no
+ * listed root opens to `data: null`; a hierarchy whose roots are ALL out of
+ * record scope is kept with `root_terms: []` (search + picker stay — see the
+ * call). (The ontology area skips that step: only global admins reach it, and
+ * they are unscoped — see the leg below.)
  *
  * THE TWO EMPTY CASES ARE DIFFERENT FACTS (engineering/AREA_SPEC.md §5) and are
  * counted SEPARATELY as the loop drops each candidate — "nothing survived"
@@ -638,6 +644,12 @@ export async function filterHierarchiesByGrant(
 				pruned.refusedByAcl++;
 				continue;
 			}
+			// NO record scope on its root terms: only global admins reach this leg
+			// (the area page door, canAccessOntologyArea = superuser or global
+			// admin + dd5), and scopeRecords leaves global admins unscoped — a
+			// call here could never drop a root (an equivalent mutant, so no gate
+			// could pin it). Should that door ever admit a non-admin, the
+			// scopeRootTermRecords call belongs here WITH its own gate.
 			pruned.kept.push(hierarchy);
 			continue;
 		}
@@ -657,20 +669,79 @@ export async function filterHierarchiesByGrant(
 			else pruned.droppedByConfig++;
 			continue;
 		}
-		pruned.kept.push({ ...hierarchy, root_terms: rootTerms.kept });
+		// Every root RECORD outside the caller's scope → the hierarchy is STILL
+		// served, with `root_terms: []` (the client renders no root for it). It
+		// is not refused: the caller holds read on its target section, and this
+		// entry is the client's ONLY source of the thesaurus search panel's
+		// sections (area_thesaurus get_sections_selector_data) — dropping it
+		// would cut search to the in-scope terms under an out-of-scope root
+		// (RCX-110, ts_object/search.ts withheld ancestors) and turn a picker
+		// read into perm.denied. An empty entry says only "roots exist you
+		// cannot open", which a search already shows (withheld ancestors).
+		pruned.kept.push({
+			...hierarchy,
+			root_terms: await scopeRootTermRecords(rootTerms.kept, principal, treeScope),
+		});
 	}
 	return pruned;
 }
 
-/** The root terms whose section the principal may read (`readable`), and how many it may not. */
-async function filterRootTermsByGrant<T extends { section_tipo?: unknown }>(
+/**
+ * The root terms whose RECORD the principal may read (RC deep audit, the
+ * thesaurus root-term fix, WC-2026-12-07-thesaurus-root-terms-record-scoped):
+ * every root term the boot lists is opened by the client with
+ * dd_ts_api::get_node_data, and that door builds a node only for a record the
+ * ONE record-scope predicate admits (ts_object.ts parseChildData →
+ * security/record_scope.ts scopeRecords: section grant, projects filter,
+ * record ACL). The boot asks the SAME predicate with the SAME admission (a
+ * picker's tree-scope targets — ts_api pickerAdmittedSections), so it never
+ * lists a root that get_node_data then answers `data: null` for. Non-address
+ * locators never reach here (filterRootTermsByGrant drops them first, so they
+ * count as config, never as refusal); the re-check only narrows the type.
+ * Global admins are unscoped (inside scopeRecords). Input order kept.
+ */
+async function scopeRootTermRecords<T extends { section_tipo?: unknown; section_id?: unknown }>(
+	rootTerms: readonly T[],
+	principal: Principal,
+	treeScope: WriterChainScope | null,
+): Promise<T[]> {
+	const addresses: { term: T; section_tipo: string; section_id: number }[] = [];
+	for (const term of rootTerms) {
+		const sectionId = canonicalizeStoredSectionId(term.section_id);
+		if (typeof term.section_tipo !== 'string' || !isSectionId(sectionId)) continue;
+		addresses.push({ term, section_tipo: term.section_tipo, section_id: sectionId });
+	}
+	if (addresses.length === 0) return [];
+	const admitted = await scopeRecords(
+		principal,
+		addresses,
+		treeScope === null ? {} : { admittedSections: new Set(treeScope.targets) },
+	);
+	return admitted.map((address) => address.term);
+}
+
+/** A root term that addresses a record: a string section_tipo and a canonical section id (the rule parseChildData skips by). */
+function isRootTermAddress<T extends { section_tipo?: unknown; section_id?: unknown }>(
+	rootTerm: T,
+): rootTerm is T & { section_tipo: string } {
+	return (
+		typeof rootTerm.section_tipo === 'string' &&
+		isSectionId(canonicalizeStoredSectionId(rootTerm.section_id))
+	);
+}
+
+/** The ADDRESSABLE root terms whose section the principal may read (`readable`), and how many it may not. */
+async function filterRootTermsByGrant<T extends { section_tipo?: unknown; section_id?: unknown }>(
 	rootTerms: readonly T[],
 	readable: (sectionTipo: string) => Promise<boolean>,
 ): Promise<{ kept: T[]; refused: number }> {
 	const kept: T[] = [];
 	let refused = 0;
 	for (const rootTerm of rootTerms) {
-		if (typeof rootTerm.section_tipo !== 'string') continue;
+		// No record address (no section_tipo, or a section_id that is no id) →
+		// no entry point, counted by NEITHER side: a hierarchy left with only
+		// such roots is droppedByConfig (AREA_SPEC §5), for every principal.
+		if (!isRootTermAddress(rootTerm)) continue;
 		if (!(await readable(rootTerm.section_tipo))) {
 			refused++;
 			continue;
