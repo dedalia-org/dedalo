@@ -100,6 +100,8 @@ describe('installer — install_hierarchies prints the warnings and still accept
 	});
 
 	test('no warnings → none printed', () => {
+		// contrast: the same hook DOES read a carried warning, so the empties below are its verdict
+		expect(step.warnings?.({ ok: true, warnings: [WARNING] })).toHaveLength(1);
 		expect(step.warnings?.({ ok: true, errors: [], warnings: [] })).toEqual([]);
 		expect(step.warnings?.({ ok: true })).toEqual([]);
 	});

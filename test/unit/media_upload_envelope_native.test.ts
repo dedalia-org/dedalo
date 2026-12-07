@@ -140,7 +140,11 @@ afterAll(async () => {
 	for (const keyDir of keyDirs)
 		rmSync(stagingDir(USER_ID, keyDir), { recursive: true, force: true });
 	const root = mustGet(config.media.rootPath, 'the suite media root');
+	// CORPUS FLOOR: the residue walk must SEE the uploads' files before the sweep,
+	// or its empty verdict below would pass on a glob that matches nothing.
+	let seenBeforeSweep = 0;
 	for (const id of scratch) {
+		seenBeforeSweep += residueOf(root, id).length;
 		// the live files AND the ones a re-upload retired to deleted/
 		// (`<stem>_deleted_<stamp>.<ext>`, file_ops.ts moveToDeleted)
 		for (const file of mediaFilesOf(root, id)) rmSync(join(root, file), { force: true });
@@ -151,6 +155,7 @@ afterAll(async () => {
 			[SECTION, id],
 		);
 	}
+	expect(seenBeforeSweep).toBeGreaterThan(0);
 	const tmResidue = (await sql.unsafe(
 		'SELECT count(*)::int AS n FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = ANY($2::int[])',
 		[SECTION, scratch],
