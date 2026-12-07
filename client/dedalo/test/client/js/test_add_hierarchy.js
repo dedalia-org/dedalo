@@ -27,8 +27,8 @@
 
 import {add_hierarchy} from '../../../core/area_maintenance/widgets/add_hierarchy/js/add_hierarchy.js'
 import {render_hierarchies_import_block} from '../../../core/area_maintenance/widgets/add_hierarchy/js/render_hierarchies_import.js'
-import {data_manager} from '../../../core/common/js/data_manager.js'
 import {ApiError} from '../../../core/common/js/api_error.js'
+import {data_manager} from '../../../core/common/js/data_manager.js'
 
 
 
