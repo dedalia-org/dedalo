@@ -86,6 +86,7 @@
 	import {toggle_search_panel} from '../../search/js/render_search.js'
 	import {is_own_record_pin} from '../../search/js/search_utils.js'
 	import {inspector} from '../../inspector/js/inspector.js'
+	import {on_record_save, release_config_banner} from './ontology_config_banner.js'
 	import {render_edit_section} from './render_edit_section.js'
 	import {render_list_section} from './render_list_section.js'
 	import {render_solved_section} from './render_solved_section.js'
@@ -250,6 +251,13 @@ export const section = function() {
 
 	this.config					= null
 	this.fixed_columns_map		= null
+
+	// machine-name config banner state (edit mode, ontology records; ontology_config_banner.js)
+	this.config_state			= null
+	this.config_completed		= false
+	this.config_banner_node		= null
+	this.config_banner_wrapper	= null
+	this.config_marks_observer	= null
 }//end section
 
 
@@ -274,6 +282,10 @@ export const section = function() {
 		// dependencies, so any teardown that reaches them releases the windows
 		if (delete_self || delete_dependencies) {
 			await destroy_row_windows(self)
+		}
+		// machine-name config marks observer (ontology_config_banner.js)
+		if (delete_self) {
+			release_config_banner(self)
 		}
 		if (typeof self.release_graph==='function') {
 			try {
@@ -723,6 +735,16 @@ section.prototype.init = async function(options) {
 			}
 			self.events_tokens.push(
 				event_manager.subscribe('quit', quit_handler)
+			)
+
+		// save event. A successful save of a component of THIS record answers the
+		// record's machine-name config state (data.config_state, ontology node /
+		// override records only): the edit banner follows it (absent = unchanged)
+			const config_state_save_handler = (options) => {
+				on_record_save(self, options)
+			}
+			self.events_tokens.push(
+				event_manager.subscribe('save', config_state_save_handler)
 			)
 
 		// change_lang event

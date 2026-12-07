@@ -43,6 +43,7 @@
 	// the ONE failure test + payload accessor + text resolver (envelope v2)
 	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
 	import {error_text} from '../../../core/common/js/render_api_error.js'
+	import {append_linked_text, parse_record_address, render_record_link} from './record_links.js'
 
 // SEC-031: helper to render API messages safely. Splits on `<br>` literals and emits
 // text nodes so api_response.msg / errors / ar_msg cannot inject HTML/script when
@@ -168,13 +169,22 @@ export const paint_status = async function(self, container) {
 		// full list with each operator sentence rides state.modelRuleViolations).
 		const rule_violations	= Array.isArray(state.modelRuleViolations) ? state.modelRuleViolations : []
 		const rule_note			= render_model_rule_note(self, rule_violations)
+		// STAGED MACHINE-NAME CONFIG (2026-12-07): HELD nodes (configuration incomplete:
+		// the last good row is kept, the record's edit not applied) and machine-name
+		// findings. Their own channels, never drift — the tld can be in sync and still
+		// hold a node the operator must complete. Held nodes are listed below the line,
+		// each with a link to its record.
+		const held				= Array.isArray(state.held) ? state.held : []
+		const machine_defects	= Array.isArray(state.machineNameDefects) ? state.machineNameDefects : []
 		const detail = (state.inSync
 			? 'in sync (' + state.matrixNodes + ' node' + (state.matrixNodes===1?'':'s') + ')'
 			: (reasons || 'out of sync')) + tldless_note + rule_note
+			+ render_held_note(self, held) + render_machine_name_note(self, machine_defects)
 
-		// In sync with a warning (tld-less records, model-rule violations) is 'warn', not
-		// 'failed': the projection IS correct, and the operator still needs to see them.
-		const has_warning = tldless > 0 || rule_violations.length > 0
+		// In sync with a warning (tld-less records, model-rule violations, held nodes,
+		// machine-name findings) is 'warn', not 'failed': the projection IS correct, and
+		// the operator still needs to see them.
+		const has_warning = state_has_warning(state)
 		const item = ui.create_dom_element({
 			element_type	: 'li',
 			class_name		: state.inSync ? (has_warning ? 'check warn' : 'check ok') : 'check failed',
@@ -191,13 +201,179 @@ export const paint_status = async function(self, container) {
 			class_name		: 'check_detail',
 			parent			: item
 		})
-		detail_node.appendChild(document.createTextNode(detail)) // SEC-031: text node, no innerHTML
+		// SEC-031: text nodes, no innerHTML — only a record address becomes a link
+		append_linked_text(detail_node, detail, self.get_tool_label('open_record') || 'Open record')
 		// One line per finding: the server's operator sentence (what, where, the fix).
 		if (rule_violations.length > 0) {
 			item.title = rule_violations.map(v => String(v.message ?? '')).join('\n')
 		}
+		render_held_list(self, held, item)
 	})
 }
+
+
+
+/**
+* STATE_HAS_WARNING
+* True when one tld's inspect state carries a WARNING channel: records without a
+* tld, model-rule violations, held nodes, machine-name findings. Never drift.
+* @param {Object} state - one inspect_ontologies state
+* @returns {boolean}
+*/
+export const state_has_warning = function(state) {
+	const length_of = (value) => Array.isArray(value) ? value.length : 0
+	return Number(state?.tldlessNodes || 0) > 0
+		|| length_of(state?.modelRuleViolations) > 0
+		|| length_of(state?.held) > 0
+		|| length_of(state?.machineNameDefects) > 0
+}//end state_has_warning
+
+
+
+/**
+* COUNT_NODES
+* Distinct node tipos of a finding list (one node may carry several findings).
+* @param {Array} records - items with a `tipo`
+* @returns {number}
+*/
+const count_nodes = function(records) {
+	return new Set(records.map(record => String(record?.tipo ?? '?'))).size
+}//end count_nodes
+
+
+
+/**
+* RENDER_HELD_NOTE
+* The warning suffix for the held nodes of one tld, or ''. The nodes themselves are
+* listed under the line (render_held_list) with a link to each record.
+* @param {Object} self
+* @param {Array} held - state.held ({tipo, source, defects, hasRow})
+* @returns {string}
+*/
+export const render_held_note = function(self, held) {
+	if (!Array.isArray(held) || held.length===0) {
+		return ''
+	}
+	return ' — ' + held.length + ' '
+		+ (self.get_tool_label('held_nodes') || 'node(s) held — machine-name configuration incomplete, not applied until complete')
+}//end render_held_note
+
+
+
+/**
+* RENDER_MACHINE_NAME_NOTE
+* The warning suffix for the machine-name findings of one tld, or ''. Counts NODES
+* (one node may carry several findings) and names the first records (capped, same
+* limit as the model-rule note), each once with its kinds — every address becomes a
+* link when the detail is painted (append_linked_text).
+* @param {Object} self
+* @param {Array} defects - state.machineNameDefects ({source, tipo, kind, values?})
+* @returns {string}
+*/
+export const render_machine_name_note = function(self, defects) {
+	if (!Array.isArray(defects) || defects.length===0) {
+		return ''
+	}
+	const kinds_by_source = new Map()
+	for (const item of defects) {
+		const source = String(item?.source ?? '?')
+		if (!kinds_by_source.has(source)) kinds_by_source.set(source, [])
+		kinds_by_source.get(source).push(String(item?.kind ?? '?'))
+	}
+	const named = [...kinds_by_source]
+		.slice(0, MODEL_RULE_NAMED_LIMIT)
+		.map(([source, kinds]) => source + ' (' + kinds.join(', ') + ')')
+		.join(', ')
+	const rest = kinds_by_source.size - MODEL_RULE_NAMED_LIMIT
+	return ' — ' + count_nodes(defects) + ' '
+		+ (self.get_tool_label('machine_name_defects') || 'node(s) have a machine-name finding — fix the record\'s machine name / use machine name')
+		+ ': ' + named + (rest > 0 ? ' (+' + rest + ')' : '')
+}//end render_machine_name_note
+
+
+
+/**
+* HELD_NODE_TEXT
+* The text after the record link of one held node: `<tipo> (<kinds>[; no row])`.
+* @param {Object} self
+* @param {Object} node - one state.held item
+* @returns {string}
+*/
+export const held_node_text = function(self, node) {
+	const kinds = (Array.isArray(node?.defects) ? node.defects : [])
+		.map(defect => String(defect?.kind ?? '?'))
+		.join(', ')
+	const no_row = node?.hasRow===false
+		? '; ' + (self.get_tool_label('held_no_row') || 'no row')
+		: ''
+	return String(node?.tipo ?? '?') + ' (' + kinds + no_row + ')'
+}//end held_node_text
+
+
+
+/**
+* RENDER_HELD_LIST
+* One line per held node under the tld's check line: a link to the record the
+* operator must complete, the node tipo and its defect kinds; the title carries the
+* operator sentence of each kind (core labels ontology_config_kind_*). Capped at
+* HELD_LISTED_LIMIT lines (the rest counted).
+* @param {Object} self
+* @param {Array} held - state.held
+* @param {HTMLElement} parent - the check line
+* @returns {HTMLElement|null} the list, or null when nothing is held
+*/
+const HELD_LISTED_LIMIT = 50
+const render_held_list = function(self, held, parent) {
+	if (held.length===0) {
+		return null
+	}
+	const list = ui.create_dom_element({
+		element_type	: 'ul',
+		class_name		: 'held_nodes',
+		parent			: parent
+	})
+	const link_title = self.get_tool_label('open_record') || 'Open record'
+	held.slice(0, HELD_LISTED_LIMIT).forEach(node => {
+		const line = ui.create_dom_element({
+			element_type	: 'li',
+			class_name		: 'held_node',
+			parent			: list
+		})
+		const address = parse_record_address(node?.source)
+		if (address) {
+			render_record_link(address, line, link_title)
+		} else {
+			line.appendChild(document.createTextNode(String(node?.source ?? '?')))
+		}
+		line.appendChild(document.createTextNode(' ' + held_node_text(self, node)))
+		line.title = config_kind_sentences(node?.defects)
+	})
+	if (held.length > HELD_LISTED_LIMIT) {
+		ui.create_dom_element({
+			element_type	: 'li',
+			class_name		: 'held_node held_more',
+			text_content	: '(+' + (held.length - HELD_LISTED_LIMIT) + ')',
+			parent			: list
+		})
+	}
+	return list
+}//end render_held_list
+
+
+
+/**
+* CONFIG_KIND_SENTENCES
+* The operator sentence of each defect kind (core labels ontology_config_kind_<kind>),
+* one per line; an unknown kind falls back to its name.
+* @param {Array} defects - [{kind}]
+* @returns {string}
+*/
+const config_kind_sentences = function(defects) {
+	return (Array.isArray(defects) ? defects : [])
+		.map(defect => String(defect?.kind ?? '?'))
+		.map(kind => get_label['ontology_config_kind_' + kind] || kind)
+		.join('\n')
+}//end config_kind_sentences
 
 
 

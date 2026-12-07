@@ -9,6 +9,7 @@
 	import {set_element_css} from '../../page/js/css.js'
 	import {ui} from '../../common/js/ui.js'
 	import {apply_inspector_state, init_inspector_resize} from '../../inspector/js/render_inspector.js'
+	import {sync_config_banner_from_data} from './ontology_config_banner.js'
 
 
 
@@ -105,6 +106,9 @@ view_default_edit_section.render = async function(self, options) {
 		// paginator can call replaceWith / replaceChildren on the correct node.
 		self.node_body = content_data
 		if (render_level==='content') {
+			// machine-name config banner of the record now shown: it sits before
+			// the live content_data, so the caller's swap keeps it in place
+			sync_config_banner_from_data(self, self.node)
 			return content_data
 		}
 
@@ -190,6 +194,10 @@ view_default_edit_section.render = async function(self, options) {
 		wrapper.appendChild(fragment)
 		// set pointers
 		wrapper.content_data = content_data
+
+	// machine-name config banner (ontology node / override records only: the
+	// read stamps entry.config_state; absent on every other record → no banner)
+		sync_config_banner_from_data(self, wrapper)
 
 	// css v6
 	// Inject any per-section CSS rules declared in the ontology context.

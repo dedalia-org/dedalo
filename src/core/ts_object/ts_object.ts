@@ -77,6 +77,7 @@ import {
 import { stripTags } from '../resolve/html_text.ts';
 import { currentDataLang } from '../resolve/request_lang.ts';
 import { countInverseReferences } from '../search/search_related.ts';
+import { recordConfigStamp, treeConfigKeys } from '../section_record/machine_name_save.ts';
 import { currentSectionDataGeneration, memoizeDataReadAt } from '../section_record/save_event.ts';
 import { escapeHtml } from '../security/html_escape.ts';
 import type { Principal } from '../security/permissions.ts';
@@ -158,6 +159,15 @@ export interface TsNodeData {
 	permissions_button_delete: number;
 	children_tipo?: string | null;
 	has_descriptor_children?: boolean;
+	/**
+	 * The machine-name configuration defect KINDS of an ontology node record (staged
+	 * machine-name config plan P4, WC-2026-11-04-ontology-machine-names addendum S2) —
+	 * present only when non-empty, for an armed in-scope record (machine_name_save.ts
+	 * recordConfigStamp, the ONE stamp builder).
+	 */
+	config_defects?: string[];
+	/** `true` when config_defects is present AND the node's last good dd_ontology row exists; else absent. */
+	config_held?: true;
 }
 
 // ---------------------------------------------------------------------------
@@ -690,6 +700,8 @@ export async function buildNodeData(
 		permissions_button_new: permissionsButtonNew,
 		permissions_button_delete: permissionsButtonDelete,
 	};
+	// The node's machine-name config stamp (absent outside the ontology node sections).
+	Object.assign(data, await nodeConfigKeys(sectionTipo, sectionId, principal));
 
 	const arElements = await getArElements(sectionTipo, options.model ?? null);
 	if (arElements.length === 0) return data;
@@ -739,6 +751,20 @@ export async function buildNodeData(
 	}
 
 	return data;
+}
+
+/**
+ * A tree node's machine-name config keys (TsNodeData.config_defects / config_held) from
+ * the ONE stamp builder (machine_name_save.ts recordConfigStamp): `{}` for a complete
+ * record and for every record outside the machine-name scope or rules not armed.
+ */
+async function nodeConfigKeys(
+	sectionTipo: string,
+	sectionId: number,
+	principal: Principal | undefined,
+): Promise<{ config_defects?: string[]; config_held?: true }> {
+	const stamped = await recordConfigStamp(sectionTipo, sectionId, principal);
+	return treeConfigKeys(stamped === null ? null : stamped.stamp);
 }
 
 /**

@@ -86,6 +86,37 @@
  *       of a component the rules do not read still reports the record's state),
  *       `[]` when complete — never omitted while armed; a FAILING post-commit
  *       read omits the key and the committed save still answers ok:true.
+ *   G6 (S2) THE SAME STAMP ON EVERY READ DOOR (plan P4; machine_name_save.ts
+ *       recordConfigStamp, one builder): the EDIT read's `sections` entry
+ *       `config_state` {defects, held} (a list read never), the tree node
+ *       (get_node_data AND get_children_data) `config_defects` (kinds, only when
+ *       non-empty) + `config_held` (only when also a row), `record_info.config_state`
+ *       {defects, held, applied}; the save answer's `held`. Legs: complete (`[]`, the
+ *       tree silent, applied true), staged with a row (held everywhere), defective
+ *       birth (held false, no config_held), applied=false (complete, row still the
+ *       previous configuration) → true after projection, out of scope (dd153/1)
+ *       and NOT ARMED (machineNameComponentsDefined spied false) carry nothing.
+ *       READ-DOOR COMPONENT ACL (WC-2026-09-03-read-door-component-acl): a caller
+ *       holding the section but 0 on ANY ONE stamp component (ontology43/44/6/30, the
+ *       set pinned literally; ddoIsAuthorized spied for that one pair per pass) gets
+ *       NO stamp at any door nor in its save answer — all-or-nothing
+ *       (machine_name_save.ts principalReadsStamp); an override record likewise with
+ *       0 on ontology43/44/42 (edit entry + record_info). A record_info read with no
+ *       principal at all (outside a request scope) omits config_state (fail closed). An OVERRIDE
+ *       record (localontology0, built raw — D6 refuses the kind at every save door):
+ *       `without_flag` held against the node its ontology42 names (edit entry +
+ *       record_info), a complete one `[]` with `applied` null (canonical only). A
+ *       Time Machine edit read (sqo.mode 'tm') stamps no entry — its rows are dd15
+ *       snapshots, outside the machine-name scope; the live record beside it is.
+ *       Mutants red: isHeld always false, applied always true, the edit-entry stamp
+ *       dropped, the component-grant check dropped / narrowed to one tipo / checked
+ *       on the first tipo only / ontology42 dropped from the override set (denied
+ *       legs), record_info's no-principal fail-closed dropped, the override's
+ *       nodeTipo null, applied computed for an override (override leg — the record_info
+ *       `scope === 'canonical'` guard and nodeConfigApplied's own localontology0 return
+ *       are TWO guards of one outcome: dropping either alone is an equivalent mutant,
+ *       dropping both reds). The out-of-scope leg's LOAD row on the SHARED dd153 is
+ *       swept by id above this file's high-water mark (countLoadRows / sweepLoadRows).
  *
  * MUTATION PROOF (the plan's list; each reddens the leg named): the predicate a
  * no-op (G1 held-row / G4), a door guard dropped (G4), the orphan exclusion
@@ -157,6 +188,7 @@ import { getModelByTipo } from '../../src/core/ontology/resolver.ts';
 import { registerAllReconciles } from '../../src/core/reconcile/catalog.ts';
 import { runReconcile } from '../../src/core/reconcile/registry.ts';
 import * as componentDataModule from '../../src/core/resolve/component_data.ts';
+import { getRecordInfo } from '../../src/core/section/record/record_info.ts';
 import * as saveComponentModule from '../../src/core/section/record/save_component.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import * as machineNameSave from '../../src/core/section_record/machine_name_save.ts';
@@ -171,6 +203,7 @@ import {
 	drainStagedConfigNotices,
 	withStagedConfigCollector,
 } from '../../src/core/section_record/staged_config_notices.ts';
+import * as permissionsModule from '../../src/core/security/permissions.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { searchHopFloor } from '../../src/core/security/read_floor.ts';
 import {
@@ -284,11 +317,63 @@ const ID = {
 	g7UninstalledModel: 39,
 	g7InstalledUnresolved: 40,
 	g5Dedupe: 41,
+	g6Stamps: 42,
+	g6Applied: 43,
+	g6Birth: 44,
+	g6Denied: 45,
+	g6OverrideTarget: 46,
+	g6Tm: 47,
 } as const;
 /** The localontology0 ids this run minted (allocator-issued) — the only ones swept by id. */
 const LOCAL_IDS: number[] = [];
 /** dd800 bulk-run records the CSV legs mint (swept with their notes and TM rows). */
 const bulkProcessIds: number[] = [];
+/**
+ * The matrix_activity id high-water mark taken when this file starts (null before). An
+ * EDIT read logs a 'LOAD EDIT' row whose record id rides `misc.dd551.value.id` — not the
+ * `section_id` key sweepActivityRows narrows by — so the reads of a SHARED section (the
+ * out-of-scope dd153/1) and of the allocator-minted overrides are swept by section tipo
+ * + that id + `id > mark`: only rows THIS run wrote, never another gate's.
+ */
+let activityHighWater: number | null = null;
+
+/** The LOAD rows this run's edit reads wrote for `sectionTipo` / `ids` (above the mark). */
+const LOAD_ROWS = `section_tipo = 'dd542' AND id > $1
+	AND string->'dd546'->0->>'value' = $2
+	AND (misc->'dd551'->0->'value'->>'id') = ANY(string_to_array($3, ','))`;
+
+/** The (section, ids) pairs whose LOAD rows this file sweeps by the high-water mark. */
+const loadRowTargets = (): [string, number[]][] => [
+	['dd153', [1]],
+	[LOCAL, LOCAL_IDS],
+];
+
+async function countLoadRows(): Promise<number> {
+	if (activityHighWater === null) return 0;
+	let total = 0;
+	for (const [tipo, ids] of loadRowTargets()) {
+		if (ids.length === 0) continue;
+		const rows = (await sql.unsafe(
+			`SELECT count(*)::int AS n FROM matrix_activity WHERE ${LOAD_ROWS}`,
+			[activityHighWater, tipo, ids.join(',')],
+		)) as { n: number }[];
+		total += rows[0]?.n ?? 0;
+	}
+	return total;
+}
+
+async function sweepLoadRows(): Promise<void> {
+	if (activityHighWater === null) return;
+	await assertTestDatabase('ontology_node_staged_config_native sweepLoadRows');
+	for (const [tipo, ids] of loadRowTargets()) {
+		if (ids.length === 0) continue;
+		await sql.unsafe(`DELETE FROM matrix_activity WHERE ${LOAD_ROWS}`, [
+			activityHighWater,
+			tipo,
+			ids.join(','),
+		]);
+	}
+}
 
 let apiContext: unknown;
 let labelModel = '';
@@ -327,7 +412,7 @@ function legacyNameRecord(sectionId: number): ScratchRecord {
 interface Answer {
 	ok: boolean;
 	notices: { code: string; details?: { node?: string } }[];
-	configState: { defects: { kind: string; components: string[] }[] } | undefined;
+	configState: { defects: { kind: string; components: string[] }[]; held: boolean } | undefined;
 	errorCode: string | undefined;
 	/** The refusal's message (assertion context only). */
 	errorMessage: string;
@@ -549,6 +634,7 @@ async function sweep(): Promise<void> {
 	}
 	await sweepActivityRows(SECTION);
 	await sweepActivityRows(LOCAL, LOCAL_IDS);
+	await sweepLoadRows();
 	await sweepMachineNameScratch(TLD);
 	rmSync(importDir(), { recursive: true, force: true });
 	for (const file of dispatchedCsvFiles) {
@@ -558,6 +644,12 @@ async function sweep(): Promise<void> {
 
 beforeAll(async () => {
 	await sweep();
+	const mark = (await sql.unsafe(
+		'SELECT coalesce(max(id), 0)::int AS id FROM matrix_activity',
+	)) as {
+		id: number;
+	}[];
+	activityHighWater = mark[0]?.id ?? 0;
 	// The rules are ARMED on the suite release (ontology43/44 defined) — asserted, never assumed.
 	expect(await getModelByTipo(NAME)).toBe('component_input_text');
 	expect(await getModelByTipo(FLAG)).toBe('component_radio_button');
@@ -613,6 +705,11 @@ beforeAll(async () => {
 		labelYes(ID.g5AsCaller),
 		labelYes(ID.g5FailReturned),
 		labelYes(ID.g5Dedupe),
+		labelYes(ID.g6Stamps),
+		labelYes(ID.g6Applied),
+		labelYes(ID.g6Denied),
+		labelNo(ID.g6OverrideTarget),
+		labelYes(ID.g6Tm),
 	]);
 	const first = await rebuildOntology(TLD, -1, { mainNode: 'existing' });
 	expect(first.errors).toEqual([]);
@@ -658,6 +755,7 @@ afterAll(async () => {
 	expect(left[0]?.n).toBe(0);
 	expect(await countActivityRows(SECTION)).toBe(0);
 	expect(await countActivityRows(LOCAL, LOCAL_IDS)).toBe(0);
+	expect(await countLoadRows()).toBe(0);
 	expect(existsSync(importDir())).toBe(false);
 	for (const file of dispatchedCsvFiles)
 		expect(existsSync(resolve(rootImportDir(), file))).toBe(false);
@@ -686,7 +784,7 @@ describe('G1: a label node goes Yes→No one component per call, at every user d
 		const emptied = await save(ID.g1Save, NAME, []);
 		expect(emptied.ok).toBe(true);
 		expect(stagedNotices(emptied.notices)).toEqual([]);
-		expect(emptied.configState).toEqual({ defects: [] });
+		expect(emptied.configState).toEqual({ defects: [], held: false });
 		expect(await stored(ID.g1Save)).toEqual({ names: [], flag: '2' });
 		// A plain save never re-projects: the row is still the last good one …
 		expect(await rowOf(tipo)).toEqual(row);
@@ -816,7 +914,7 @@ describe('G2: a name-class node (model table) becomes a label node, in either or
 		const model = await save(ID.g2FlagFirst, MODEL, [modelLocator(labelModel)]);
 		expect(model.ok).toBe(true);
 		expect(stagedNotices(model.notices)).toEqual([]);
-		expect(model.configState).toEqual({ defects: [] });
+		expect(model.configState).toEqual({ defects: [], held: false });
 		expect(await heldOf(tipo)).toBeUndefined();
 		expect(await project(ID.g2FlagFirst)).toEqual({ kind: 'projected', tipo });
 		expect(await rowOf(tipo)).toMatchObject({
@@ -832,7 +930,7 @@ describe('G2: a name-class node (model table) becomes a label node, in either or
 
 		const model = await save(ID.g2ModelFirst, MODEL, [modelLocator(labelModel)]);
 		expect(model.ok).toBe(true);
-		expect(model.configState).toEqual({ defects: [] });
+		expect(model.configState).toEqual({ defects: [], held: false });
 
 		const flagNo = await save(ID.g2ModelFirst, FLAG, [flagLocator(false)]);
 		expect(flagNo.ok).toBe(true);
@@ -842,7 +940,7 @@ describe('G2: a name-class node (model table) becomes a label node, in either or
 
 		const emptied = await save(ID.g2ModelFirst, NAME, []);
 		expect(emptied.ok).toBe(true);
-		expect(emptied.configState).toEqual({ defects: [] });
+		expect(emptied.configState).toEqual({ defects: [], held: false });
 		expect(await project(ID.g2ModelFirst)).toEqual({ kind: 'projected', tipo });
 		expect(await rowOf(tipo)).toMatchObject({ model: 'component_input_text', machine_name: null });
 	}, 60_000);
@@ -1672,7 +1770,7 @@ describe('G6: the save answer carries the record’s config_state, whatever key 
 	test('a complete record answers defects [] on a save of an un-ruled component', async () => {
 		const answer = await save(ID.g6, UNRULED, [flagLocator(true, UNRULED)]);
 		expect(answer.ok).toBe(true);
-		expect(answer.configState).toEqual({ defects: [] });
+		expect(answer.configState).toEqual({ defects: [], held: false });
 	});
 
 	test('a defective record answers its defects on a save the rules do not read (no notice)', async () => {
@@ -1683,10 +1781,12 @@ describe('G6: the save answer carries the record’s config_state, whatever key 
 		expect(answer.configState?.defects).toEqual([
 			{ kind: 'without_flag', components: [NAME, FLAG] },
 		]);
+		// The node has its last good row (projected in beforeAll): `held`.
+		expect(answer.configState?.held).toBe(true);
 	});
 
 	test('a FAILING post-commit config_state read: the committed save still answers ok:true, key omitted', async () => {
-		const spy = spyOn(machineNameSave, 'configStateOf').mockImplementation(async () => {
+		const spy = spyOn(machineNameSave, 'recordConfigStamp').mockImplementation(async () => {
 			throw new Error('G6 probe: the config_state read fails');
 		});
 		let answer: Answer;
@@ -1708,6 +1808,414 @@ describe('G6: the save answer carries the record’s config_state, whatever key 
 		)) as { v: { section_id?: unknown }[] | null }[];
 		expect(String(rows[0]?.v?.[0]?.section_id)).toBe('2');
 	});
+});
+
+// ---------------------------------------------------------------------------
+// G6 (S2) — the same stamp on every READ door (staged config plan P4)
+// ---------------------------------------------------------------------------
+
+/** The stamp shape every door carries (machine_name_save.ts NodeConfigStamp). */
+interface Stamp {
+	defects: { kind: string; components: string[] }[];
+	held: boolean;
+}
+
+/** One dispatched request as root; the body (an ok:false body fails the caller's leg). */
+async function dispatched(rqo: Record<string, unknown>): Promise<Record<string, unknown>> {
+	const body = (await dispatchRqo(structuredClone(rqo) as unknown as Rqo, apiContext as never))
+		.body as Record<string, unknown>;
+	expect(body.ok, JSON.stringify(body.error ?? null)).not.toBe(false);
+	return body;
+}
+
+/** The `sections` envelope entry of an EDIT read of one record (the edit form's read). */
+async function editEntry(
+	sectionTipo: string,
+	sectionId: number,
+	mode: 'edit' | 'list' = 'edit',
+): Promise<Record<string, unknown> & { config_state?: Stamp }> {
+	const body = await dispatched({
+		action: 'read',
+		dd_api: 'dd_core_api',
+		prevent_lock: true,
+		options: {},
+		source: {
+			typo: 'source',
+			model: 'section',
+			tipo: sectionTipo,
+			section_tipo: sectionTipo,
+			action: 'search',
+			mode,
+			lang: 'lg-nolan',
+			session_save: false,
+		},
+		sqo: {
+			section_tipo: [sectionTipo],
+			limit: 1,
+			offset: 0,
+			filter_by_locators: [{ section_tipo: sectionTipo, section_id: String(sectionId) }],
+		},
+	});
+	const items = ((body.data as { data?: unknown[] } | undefined)?.data ?? []) as {
+		typo?: string;
+		entries?: (Record<string, unknown> & { section_id?: unknown })[];
+	}[];
+	const envelope = items.find((item) => item.typo === 'sections');
+	const entry = envelope?.entries?.find((item) => Number(item.section_id) === sectionId);
+	return mustGet(entry, `sections entry of ${sectionTipo}/${sectionId}`);
+}
+
+interface TreeNode {
+	section_tipo: string;
+	section_id: number;
+	config_defects?: string[];
+	config_held?: true;
+}
+
+/** get_node_data of one record (the tree's node door). */
+async function treeNode(sectionTipo: string, sectionId: number): Promise<TreeNode> {
+	const body = await dispatched({
+		action: 'get_node_data',
+		dd_api: 'dd_ts_api',
+		source: { section_tipo: sectionTipo, section_id: sectionId, area_model: 'area_ontology' },
+		options: {},
+	});
+	return mustGet(body.result ?? body.data, 'get_node_data node') as TreeNode;
+}
+
+/** get_children_data with a client children list (mode B) — the same builder per child. */
+async function childNodes(locators: { section_tipo: string; section_id: number }[]) {
+	const body = await dispatched({
+		action: 'get_children_data',
+		dd_api: 'dd_ts_api',
+		source: { model: 'area_ontology', children: locators },
+		options: {},
+	});
+	const data = (body.result ?? body.data) as { ar_children_data?: TreeNode[] };
+	return mustGet(data?.ar_children_data, 'ar_children_data');
+}
+
+/** get_record_info's record_info (the inspector's Information panel). */
+async function recordInfo(
+	sectionTipo: string,
+	sectionId: number,
+): Promise<Record<string, unknown> & { config_state?: Stamp & { applied: boolean | null } }> {
+	const body = await dispatched({
+		action: 'get_record_info',
+		dd_api: 'dd_utils_api',
+		options: { section_tipo: sectionTipo, section_id: sectionId },
+	});
+	return mustGet(body.record_info, 'record_info') as Record<string, unknown> & {
+		config_state?: Stamp & { applied: boolean | null };
+	};
+}
+
+/** Every read door's stamp of one record, in one object (the doors must agree). */
+async function readStamps(sectionTipo: string, sectionId: number) {
+	const [child] = await childNodes([{ section_tipo: sectionTipo, section_id: sectionId }]);
+	const node = await treeNode(sectionTipo, sectionId);
+	const info = await recordInfo(sectionTipo, sectionId);
+	return {
+		entry: (await editEntry(sectionTipo, sectionId)).config_state,
+		node: { config_defects: node.config_defects, config_held: node.config_held },
+		child: { config_defects: child?.config_defects, config_held: child?.config_held },
+		info: info.config_state,
+	};
+}
+
+/**
+ * A record OUT of the machine-name scope: the core seed's project dd153/1 (every install
+ * holds it — never ambient data; asserted). Not test3: its section is an external-record
+ * section, whose read would reach a remote service.
+ */
+const OUT_OF_SCOPE = { sectionTipo: 'dd153', sectionId: 1 } as const;
+
+describe('G6 (S2): every read door carries the SAME config stamp, by its presence rule', () => {
+	test('a complete record: entry + record_info carry defects [] (never omitted), the tree carries nothing', async () => {
+		const id = ID.g6Stamps;
+		// Complete first (beforeAll seeded flag Yes + a name, projected): applied too.
+		expect(await readStamps(SECTION, id)).toEqual({
+			entry: { defects: [], held: false },
+			node: { config_defects: undefined, config_held: undefined },
+			child: { config_defects: undefined, config_held: undefined },
+			info: { defects: [], held: false, applied: true },
+		});
+		// A LIST read never stamps (edit only).
+		expect((await editEntry(SECTION, id, 'list')).config_state).toBeUndefined();
+	}, 60_000);
+
+	test('a staged defect on a node WITH a row: held everywhere, the save answer agrees', async () => {
+		const id = ID.g6Stamps;
+		const saved = await save(id, FLAG, [flagLocator(false)]);
+		expect(saved.ok, saved.errorMessage).toBe(true);
+		const defects = [{ kind: 'without_flag', components: [NAME, FLAG] }];
+		expect(saved.configState).toEqual({ defects, held: true });
+		expect(await readStamps(SECTION, id)).toEqual({
+			entry: { defects, held: true },
+			node: { config_defects: ['without_flag'], config_held: true },
+			child: { config_defects: ['without_flag'], config_held: true },
+			// applied is only computed for a COMPLETE configuration.
+			info: { defects, held: true, applied: null },
+		});
+		// The projection agrees on held (its verdict is authoritative).
+		expect(await heldOf(tipoOf(id))).toMatchObject({ hasRow: true });
+	}, 60_000);
+
+	test('a defective BIRTH (no row): defects everywhere, held false, the tree carries no config_held', async () => {
+		const id = ID.g6Birth;
+		await seedMachineNameScratch(TLD, [
+			{ sectionId: id, modelTipo: labelModel, machineName: `zzsg_birth_${id}`, flag: false },
+		]);
+		try {
+			expect(await rowOf(tipoOf(id))).toBeNull();
+			const defects = [{ kind: 'without_flag', components: [NAME, FLAG] }];
+			expect(await readStamps(SECTION, id)).toEqual({
+				entry: { defects, held: false },
+				node: { config_defects: ['without_flag'], config_held: undefined },
+				child: { config_defects: ['without_flag'], config_held: undefined },
+				info: { defects, held: false, applied: null },
+			});
+		} finally {
+			await deleteMachineNameScratch(TLD, [id]);
+		}
+	}, 60_000);
+
+	test('applied=false: complete but the row still holds the previous configuration; true once projected', async () => {
+		const id = ID.g6Applied;
+		const tipo = tipoOf(id);
+		expect((await recordInfo(SECTION, id)).config_state).toEqual({
+			defects: [],
+			held: false,
+			applied: true,
+		});
+		expect((await save(id, FLAG, [flagLocator(false)])).ok).toBe(true);
+		const emptied = await save(id, NAME, []);
+		expect(emptied.configState).toEqual({ defects: [], held: false });
+		// Complete, but a plain save never re-projects: the row still says Yes + the name.
+		expect(await rowOf(tipo)).toMatchObject({ use_machine_name: true });
+		expect((await recordInfo(SECTION, id)).config_state).toEqual({
+			defects: [],
+			held: false,
+			applied: false,
+		});
+		expect(await project(id)).toEqual({ kind: 'projected', tipo });
+		expect((await recordInfo(SECTION, id)).config_state).toEqual({
+			defects: [],
+			held: false,
+			applied: true,
+		});
+	}, 60_000);
+
+	test('a record OUTSIDE the machine-name scope carries nothing at any door', async () => {
+		const { sectionTipo, sectionId } = OUT_OF_SCOPE;
+		expect(await recordInfo(sectionTipo, sectionId)).toMatchObject({ created: expect.anything() });
+		expect(await readStamps(sectionTipo, sectionId)).toEqual({
+			entry: undefined,
+			node: { config_defects: undefined, config_held: undefined },
+			child: { config_defects: undefined, config_held: undefined },
+			info: undefined,
+		});
+		// The edit read of the SHARED dd153 logged a LOAD row: matched by this file's
+		// sweep (non-vacuity of the zero-residue check in afterAll), then swept now.
+		expect(await countLoadRows()).toBeGreaterThanOrEqual(1);
+		await sweepLoadRows();
+		expect(await countLoadRows()).toBe(0);
+	}, 60_000);
+
+	test('NOT ARMED (no ontology43/44): a defective in-scope record carries nothing at any door', async () => {
+		const id = ID.g6Birth;
+		await seedMachineNameScratch(TLD, [
+			{ sectionId: id, modelTipo: labelModel, machineName: `zzsg_birth_${id}`, flag: false },
+		]);
+		const spy = spyOn(machineNameSave, 'machineNameComponentsDefined').mockImplementation(
+			async () => false,
+		);
+		let stamps: Awaited<ReturnType<typeof readStamps>>;
+		let answer: Answer;
+		try {
+			stamps = await readStamps(SECTION, id);
+			answer = await save(id, UNRULED, [flagLocator(true, UNRULED)]);
+		} finally {
+			spy.mockRestore();
+			await deleteMachineNameScratch(TLD, [id]);
+		}
+		expect(stamps).toEqual({
+			entry: undefined,
+			node: { config_defects: undefined, config_held: undefined },
+			child: { config_defects: undefined, config_held: undefined },
+			info: undefined,
+		});
+		expect(answer.ok, answer.errorMessage).toBe(true);
+		expect(answer.configState).toBeUndefined();
+	}, 60_000);
+
+	/**
+	 * Every component a canonical stamp states facts about, pinned LITERALLY (not read
+	 * from machine_name_save.ts STAMP_COMPONENTS): a narrowed production set, or a check
+	 * of only its first element, leaves one of these denied tipos stamped — red.
+	 */
+	const CANONICAL_STAMP_COMPONENTS = [NAME, FLAG, MODEL, 'ontology30'] as const;
+
+	/** Runs `body` as a caller holding 0 on `componentTipo` of `sectionTipo` only (every other grant unchanged). */
+	async function denying<T>(
+		sectionTipo: string,
+		componentTipo: string,
+		body: () => Promise<T>,
+	): Promise<T> {
+		const original = permissionsModule.ddoIsAuthorized;
+		const spy = spyOn(permissionsModule, 'ddoIsAuthorized').mockImplementation(
+			async (principal, section, component) =>
+				principal !== undefined && section === sectionTipo && component === componentTipo
+					? false
+					: original(principal, section, component),
+		);
+		try {
+			return await body();
+		} finally {
+			spy.mockRestore();
+		}
+	}
+
+	test('a principal granted the section but NOT a config component gets no stamp at any door (read-door component ACL, EVERY stamp component)', async () => {
+		const id = ID.g6Denied;
+		const staged = await save(id, FLAG, [flagLocator(false)]);
+		expect(staged.ok, staged.errorMessage).toBe(true);
+		const defects = [{ kind: 'without_flag', components: [NAME, FLAG] }];
+		// Control: with every grant the stamp is there (the denied passes below are not vacuous).
+		expect((await readStamps(SECTION, id)).info).toEqual({ defects, held: true, applied: null });
+		// All-or-nothing: 0 on ANY ONE of them (the section grant included unchanged)
+		// withholds the whole stamp — a stamp is a fact about every one of those values.
+		for (const denied of CANONICAL_STAMP_COMPONENTS) {
+			const { stamps, answer } = await denying(SECTION, denied, async () => ({
+				stamps: await readStamps(SECTION, id),
+				answer: await save(id, UNRULED, [flagLocator(true, UNRULED)]),
+			}));
+			expect({ denied, stamps }).toEqual({
+				denied,
+				stamps: {
+					entry: undefined,
+					node: { config_defects: undefined, config_held: undefined },
+					child: { config_defects: undefined, config_held: undefined },
+					info: undefined,
+				},
+			});
+			expect(answer.ok, `${denied}: ${answer.errorMessage}`).toBe(true);
+			expect({ denied, configState: answer.configState }).toEqual({
+				denied,
+				configState: undefined,
+			});
+		}
+		// No principal at all (a caller outside any request scope): record_info FAILS CLOSED —
+		// never principalReadsStamp's "undefined = internal, no filter" branch. The threaded
+		// principal on the same direct call is stamped (the omission is not vacuous).
+		const infoDeps = { resolveName: async () => null, canReadAudit: async () => true };
+		const unscoped = mustGet(await getRecordInfo(SECTION, id, infoDeps), 'record_info');
+		expect(unscoped.config_state).toBeUndefined();
+		const threaded = await getRecordInfo(SECTION, id, { ...infoDeps, principal: ROOT });
+		expect(mustGet(threaded, 'record_info').config_state).toEqual({
+			defects,
+			held: true,
+			applied: null,
+		});
+	}, 120_000);
+
+	test('an OVERRIDE record: held against the node its ontology42 names; applied never computed', async () => {
+		await plantLocalRoot();
+		await assertTestDatabase('ontology_node_staged_config_native override stamp');
+		const target = ID.g6OverrideTarget;
+		// The overridden node is a label node at flag No WITH a row; its override carries a
+		// name: `without_flag` (built raw — every override save door refuses that kind, D6).
+		expect(await rowOf(tipoOf(target))).toMatchObject({ use_machine_name: false });
+		const overrideOf = async (string: Record<string, unknown>) => {
+			const localId = await insertMatrixRecordWithCounter('matrix_ontology', LOCAL, {
+				data: { section_tipo: LOCAL },
+				relation: {
+					ontology42: [
+						{
+							id: 1,
+							type: 'dd151',
+							section_id: String(target),
+							section_tipo: SECTION,
+							from_component_tipo: 'ontology42',
+						},
+					],
+				},
+				string: { ontology7: [{ id: 1, lang: 'lg-nolan', value: 'localontology' }], ...string },
+			});
+			LOCAL_IDS.push(localId);
+			await clearOntologyDerivedCaches();
+			return localId;
+		};
+		const named = await overrideOf({
+			[NAME]: [{ id: 1, lang: 'lg-nolan', value: `zzsg_override_${target}` }],
+		});
+		const defects = [{ kind: 'without_flag', components: [NAME] }];
+		expect((await editEntry(LOCAL, named)).config_state).toEqual({ defects, held: true });
+		expect((await recordInfo(LOCAL, named)).config_state).toEqual({
+			defects,
+			held: true,
+			applied: null,
+		});
+		// A complete override: defects [] — and `applied` stays null (canonical only).
+		const plain = await overrideOf({});
+		expect((await editEntry(LOCAL, plain)).config_state).toEqual({ defects: [], held: false });
+		expect((await recordInfo(LOCAL, plain)).config_state).toEqual({
+			defects: [],
+			held: false,
+			applied: null,
+		});
+		// Override-scope ACL: the stamp states facts about the ontology42 locator too —
+		// 0 on it (or on the name / flag) withholds the stamp at both doors.
+		for (const denied of [NAME, FLAG, 'ontology42']) {
+			const seen = await denying(LOCAL, denied, async () => ({
+				entry: (await editEntry(LOCAL, named)).config_state,
+				info: (await recordInfo(LOCAL, named)).config_state,
+			}));
+			expect({ denied, seen }).toEqual({ denied, seen: { entry: undefined, info: undefined } });
+		}
+	}, 60_000);
+
+	test('a Time Machine edit read carries no stamp (its rows are dd15 snapshots)', async () => {
+		const id = ID.g6Tm;
+		// A save writes the Time Machine row the read returns (the record itself is complete).
+		const saved = await save(id, FLAG, [flagLocator(false)]);
+		expect(saved.ok, saved.errorMessage).toBe(true);
+		const body = await dispatched({
+			action: 'read',
+			dd_api: 'dd_core_api',
+			prevent_lock: true,
+			options: {},
+			source: {
+				typo: 'source',
+				model: 'section',
+				tipo: SECTION,
+				section_tipo: SECTION,
+				action: 'search',
+				mode: 'edit',
+				lang: 'lg-nolan',
+				session_save: false,
+			},
+			sqo: {
+				mode: 'tm',
+				section_tipo: [SECTION],
+				limit: 10,
+				offset: 0,
+				filter_by_locators: [{ section_tipo: SECTION, section_id: String(id) }],
+			},
+		});
+		const items = ((body.data as { data?: unknown[] } | undefined)?.data ?? []) as {
+			typo?: string;
+			entries?: Record<string, unknown>[];
+		}[];
+		const entries = items.find((item) => item.typo === 'sections')?.entries ?? [];
+		expect(entries.length).toBeGreaterThanOrEqual(1);
+		for (const entry of entries) expect(entry.config_state).toBeUndefined();
+		// …while the live record, read in edit mode, IS stamped (the leg is not vacuous).
+		expect((await editEntry(SECTION, id)).config_state).toEqual({
+			defects: [{ kind: 'without_flag', components: [NAME, FLAG] }],
+			held: true,
+		});
+	}, 60_000);
 });
 
 describe('G7: model_unresolved holds only a model of an INSTALLED tld (owner ruling 2026-12-07)', () => {
@@ -1735,7 +2243,7 @@ describe('G7: model_unresolved holds only a model of an INSTALLED tld (owner rul
 			// The save answer agrees: not held ⇒ `config_state` complete.
 			const answer = await save(id, UNRULED, [flagLocator(true, UNRULED)]);
 			expect(answer.ok, answer.errorMessage).toBe(true);
-			expect(answer.configState).toEqual({ defects: [] });
+			expect(answer.configState).toEqual({ defects: [], held: false });
 
 			const outcome = await rebuildOntology(TLD, -1, { mainNode: 'existing' });
 			expect(outcome.errors).toEqual([]);
@@ -1769,6 +2277,8 @@ describe('G7: model_unresolved holds only a model of an INSTALLED tld (owner rul
 			expect(stagedNotices(answer.notices)).toEqual([]);
 			expect(answer.configState).toEqual({
 				defects: [{ kind: 'model_unresolved', components: [MODEL] }],
+				// No row to keep: the node is simply not written (D3) — not `held`.
+				held: false,
 			});
 
 			const outcome = await rebuildOntology(TLD, -1, { mainNode: 'existing' });

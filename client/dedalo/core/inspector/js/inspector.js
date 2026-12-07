@@ -212,6 +212,16 @@ inspector.prototype.init = async function(options) {
 				const instance = options.instance
 				// the save moved the Modified stamp: the next section-info render re-reads it
 				self.record_info_cache = null
+				// staged machine-name config: a save answer stating the record's
+				// configuration (data.config_state — ontology node / override records
+				// only) re-reads the record info NOW, so the inspector's config row
+				// (incomplete / held / not applied) follows the edit without waiting
+				// for the next section-info render
+				if (save_states_config(self, options)) {
+					dd_request_idle_callback(
+						() => load_record_info(self)
+					)
+				}
 				if (self.actived_component && self.actived_component.id===instance.id) {
 					// component_history update changes list if saved is current selected.
 					// The save moved the data, so the cached block must be re-read.
@@ -297,6 +307,26 @@ inspector.prototype.build = async function() {
 
 	return true
 }//end build
+
+
+
+/**
+* SAVE_STATES_CONFIG
+* True when a 'save' event's answer carries `data.config_state` (the staged
+* machine-name config stamp) for the inspector's own record.
+* @param {Object} self - Inspector instance.
+* @param {Object} options - the 'save' event payload {instance, api_response}
+* @returns {boolean}
+*/
+export const save_states_config = (self, options) => {
+	const instance	= options?.instance
+	const section	= self.caller
+	if (!instance || !section || response_data(options.api_response)?.config_state===undefined) {
+		return false
+	}
+	return instance.section_tipo===section.section_tipo
+		&& String(instance.section_id)===String(section.section_id)
+}//end save_states_config
 
 
 

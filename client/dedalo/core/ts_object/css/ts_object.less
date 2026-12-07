@@ -237,6 +237,35 @@
 				font-size: 1.1rem;
 				line-height: 1.5rem;
 
+				// an ontology node whose machine-name configuration is incomplete
+				// (node data config_defects): saved, not applied — shown, never silent
+				&.config_invalid > .term_text {
+					text-decoration: underline wavy @color_warning;
+					text-underline-offset: 0.2rem;
+				}
+				>.config_invalid_icon {
+					display: inline-block;
+					flex: 0 0 auto;
+					width: 1rem;
+					height: 1rem;
+					margin-left: 0.4rem;
+					background-color: @color_warning;
+					cursor: help;
+					-webkit-mask-image: url('../../themes/default/icons/warning.svg');
+							mask-image: url('../../themes/default/icons/warning.svg');
+					-webkit-mask-size: contain;
+							mask-size: contain;
+					-webkit-mask-repeat: no-repeat;
+							mask-repeat: no-repeat;
+					-webkit-mask-position: center;
+							mask-position: center;
+
+					&:focus-visible {
+						outline: 2px solid @color_warning;
+						outline-offset: 2px;
+					}
+				}
+
 				// span term_text
 				>.term_text {
 					cursor: pointer;

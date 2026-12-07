@@ -209,7 +209,7 @@
       {
         "id": 1,
         "lang": "lg-nolan",
-        "value": "1.0.4"
+        "value": "1.0.5"
       }
     ],
     "dd1328": [
@@ -403,6 +403,56 @@
             "lang": "lg-por",
             "name": "process",
             "value": "प्रक्रिया"
+          },
+          {
+            "lang": "lg-eng",
+            "name": "open_record",
+            "value": "Open record"
+          },
+          {
+            "lang": "lg-spa",
+            "name": "open_record",
+            "value": "Abrir registro"
+          },
+          {
+            "lang": "lg-cat",
+            "name": "open_record",
+            "value": "Obrir registre"
+          },
+          {
+            "lang": "lg-eus",
+            "name": "open_record",
+            "value": "Ireki erregistroa"
+          },
+          {
+            "lang": "lg-fra",
+            "name": "open_record",
+            "value": "Ouvrir l'enregistrement"
+          },
+          {
+            "lang": "lg-por",
+            "name": "open_record",
+            "value": "Abrir registo"
+          },
+          {
+            "lang": "lg-deu",
+            "name": "open_record",
+            "value": "Datensatz öffnen"
+          },
+          {
+            "lang": "lg-ita",
+            "name": "open_record",
+            "value": "Apri record"
+          },
+          {
+            "lang": "lg-ell",
+            "name": "open_record",
+            "value": "Άνοιγμα εγγραφής"
+          },
+          {
+            "lang": "lg-nep",
+            "name": "open_record",
+            "value": "रेकर्ड खोल्नुहोस्"
           }
         ]
       }

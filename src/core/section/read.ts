@@ -90,6 +90,7 @@ import {
 	type ContextConfigSource,
 	type StructureContextEntry,
 } from '../resolve/structure_context.ts';
+import { type NodeConfigStamp, recordConfigStamp } from '../section_record/machine_name_save.ts';
 import {
 	ddoIsAuthorized,
 	getPermissions,
@@ -3773,6 +3774,26 @@ export async function deriveSectionListSqoDefaults(
 	return { limit, order };
 }
 
+/** A sections-envelope entry that may carry the edit form's machine-name config stamp. */
+type ConfigStampedEntry = SectionsEnvelope['entries'][number] & { config_state?: NodeConfigStamp };
+
+/**
+ * Stamp `config_state` on each edit entry of an ontology node / override record
+ * (machine_name_save.ts recordConfigStamp — the ONE stamp builder the save answer,
+ * the tree node and the record info share). Absent on every other record, when the
+ * rules are not armed, and when the principal lacks a read grant on a component the
+ * stamp states facts about. Every other section pays one string test per entry.
+ */
+async function stampEntryConfigStates(
+	entries: SectionsEnvelope['entries'],
+	principal: Principal | undefined,
+): Promise<void> {
+	for (const entry of entries as ConfigStampedEntry[]) {
+		const stamped = await recordConfigStamp(entry.section_tipo, entry.section_id, principal);
+		if (stamped !== null) entry.config_state = stamped.stamp;
+	}
+}
+
 /** A section read's rows: the envelope + data items (readSectionRowsEmission without its nodes). */
 export async function readSectionRows(
 	rqo: Rqo,
@@ -4094,6 +4115,18 @@ export async function readSectionRowsEmission(
 				if (node !== undefined) entry.is_indexable = node.is_indexable;
 			}
 		}
+	}
+	// THE EDIT FORM'S MACHINE-NAME CONFIG STATE (staged machine-name config plan P4,
+	// WC-2026-11-04-ontology-machine-names addendum S2): an ontology node / override
+	// record read in edit mode carries `config_state` so the form can show its banner
+	// and mark the components to fix. Never on a Time Machine read (its rows are
+	// snapshots, not the record's live state): GUARANTEED by the TM source itself —
+	// it addresses every row as dd15 (read_tm.ts tmReadSource), outside the
+	// machine-name scope — so this `sqo.mode` test is defence in depth (it also
+	// spares the per-entry scope test); gated by outcome (ontology_node_staged_config_native
+	// G6 (S2) TM leg), not by this clause.
+	if (mode === 'edit' && (sqo as { mode?: string }).mode !== 'tm') {
+		await stampEntryConfigStates(envelope.entries, principal);
 	}
 
 	// --- subdatum: record-major, ddo-minor (PHP get_subdatum loop order) ----

@@ -145,6 +145,8 @@ export const render_ts_line = function(self) {
 				fragment.appendChild(term_node)
 				// set pointer
 				self.term_node = term_node
+				// incomplete machine-name configuration (ontology node record)
+				mark_config_invalid(term_node, self.data)
 
 				// id_info (show_section)
 				// Builds the bracketed identifier badge shown after the term,
@@ -618,6 +620,112 @@ const mark_missing_term = function(term_text_node, item) {
 
 	return true
 }//end mark_missing_term
+
+
+
+/**
+* CONFIG_DEFECT_KINDS
+* The machine-name configuration defect kinds the server stamped on the node
+* (TsNodeData.config_defects, WC-2026-11-04-ontology-machine-names): present
+* only for an in-scope ontology node record whose configuration is incomplete.
+* Anything that is not a non-empty string is ignored.
+* @param {Object} node_data - The ts_object node data (self.data).
+* @returns {string[]} kinds, e.g. ['flag_mismatch']; [] when none.
+*/
+const config_defect_kinds = function(node_data) {
+
+	const kinds = node_data?.config_defects
+
+	return Array.isArray(kinds)
+		? kinds.filter(kind => typeof kind==='string' && kind.length > 0)
+		: []
+}//end config_defect_kinds
+
+
+
+/**
+* CONFIG_LABEL
+* A core label read as an own string, never through the prototype: a kind like
+* 'toString' composes a key that must not resolve to a function.
+* @param {string} key - The label key.
+* @param {string} fallback - The text used when the label is absent.
+* @returns {string}
+*/
+const config_label = function(key, fallback) {
+
+	const label = (typeof get_label!=='undefined' && get_label && Object.hasOwn(get_label, key))
+		? get_label[key]
+		: null
+
+	return typeof label==='string' && label.length > 0
+		? label
+		: fallback
+}//end config_label
+
+
+
+/**
+* CONFIG_MARKER_TITLE
+* The marker's tooltip: the heading, one line per translated kind (an unknown
+* kind falls back to its own name), and the held sentence when the ontology
+* still holds the node's previous configuration. Plain text: it is assigned to
+* the `title` attribute, never parsed as HTML.
+* @param {string[]} kinds - The defect kinds.
+* @param {boolean} held - Whether the node data carries config_held.
+* @returns {string}
+*/
+export const config_marker_title = function(kinds, held) {
+
+	const lines = [
+		config_label('ontology_config_incomplete', 'Machine-name configuration incomplete') + ':'
+	]
+	kinds.forEach(kind => {
+		lines.push('- ' + config_label('ontology_config_kind_' + kind, kind))
+	})
+	if (held===true) {
+		lines.push(config_label('ontology_config_held', 'Not applied: the ontology still holds the previous configuration.'))
+	}
+
+	return lines.join('\n')
+}//end config_marker_title
+
+
+
+/**
+* MARK_CONFIG_INVALID
+* An ontology node whose machine-name configuration is incomplete is SAVED but
+* not applied to the ontology: shown as a defect beside its term, never silent.
+* Adds the class 'config_invalid' to the term node and a warning icon whose
+* title lists the translated kinds (+ the held sentence). Read from the node
+* data, so a refresh (refresh_element → get_node_data) sets or clears it.
+* @param {HTMLElement} term_node - The rendered '.term' div.
+* @param {Object} node_data - The ts_object node data (self.data).
+* @returns {boolean} true when the node was marked.
+*/
+export const mark_config_invalid = function(term_node, node_data) {
+
+	const kinds = config_defect_kinds(node_data)
+	if (kinds.length===0) {
+		return false
+	}
+
+	const title = config_marker_title(kinds, node_data.config_held===true)
+	term_node.classList.add('config_invalid')
+	const icon = ui.create_dom_element({
+		element_type	: 'span',
+		class_name		: 'config_invalid_icon',
+		parent			: term_node
+	})
+	// set as text, exactly (create_dom_element's title strips anything tag-like)
+	icon.title = title
+	icon.setAttribute('role', 'img')
+	icon.setAttribute('aria-label', title)
+	// keyboard-reachable: the term text is, so the warning must be too (a
+	// keyboard / screen-reader user reaches its aria-label by focus, not hover)
+	icon.tabIndex = 0
+
+	return true
+}//end mark_config_invalid
 
 
 

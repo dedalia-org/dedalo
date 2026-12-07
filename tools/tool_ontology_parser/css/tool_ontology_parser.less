@@ -317,6 +317,24 @@
 					// glyph on a state no button can clear teaches operators to ignore it.
 					&.warn:before   { content: '!'; color: @color_warning; }
 					&.warn >.check_detail { color: @color_grey_4; }
+
+					// HELD NODES (staged machine-name config): one line per node under the
+					// check line, the record link first — wraps to its own full-width row.
+					flex-wrap: wrap;
+					>.held_nodes {
+						flex: 0 0 100%;
+						list-style: none;
+						margin: .15rem 0 .25rem 7.5rem;
+						padding: 0;
+						color: @color_grey_4;
+
+						>.held_node { padding: .05rem 0; }
+					}
+					.record_link {
+						color: inherit;
+						text-decoration: underline;
+						cursor: pointer;
+					}
 				}
 			}
 		}

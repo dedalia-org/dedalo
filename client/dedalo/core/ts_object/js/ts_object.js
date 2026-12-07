@@ -1385,6 +1385,112 @@ ts_object.prototype.refresh_element = async function(hilite=true, callback) {
 
 
 /**
+* APPLY_TERM_SAVE
+* Called by the inline term editor's save_<id_base> handler
+* (subscribe_term_save, wired by show_component_in_ts_object). Updates the visible label and the cached
+* ar_elements term at once (no round-trip), then re-reads the node through
+* refresh_element(false): a save on an ontology node record can set or clear
+* its machine-name configuration defects (node data config_defects), and the
+* tree marker (render_ts_line mark_config_invalid) is drawn from the node data
+* only. The edit-window path needs nothing extra: open_record's on_blur already
+* calls refresh_element.
+* @param {string} value - The saved term text (plain text).
+* @returns {Promise<boolean>} the refresh_element result (false when it failed).
+*/
+ts_object.prototype.apply_term_save = async function(value) {
+
+	const self = this
+
+	// change the value of the current DOM element (text, never HTML)
+		if (self.term_text) {
+			self.term_text.textContent = value
+		}
+
+	// Update ts_object instance
+		const ar_elements = (self.data?.ar_elements && Array.isArray(self.data.ar_elements))
+			? self.data.ar_elements
+			: [];
+		const term = ar_elements.find(el => el && el.type === 'term');
+		if (term && 'value' in term) {
+			// keep the WIRE form: the server sends the term escaped with
+			// render_class 'html' (WC-2026-11-12-tree-term-escaped), so a
+			// later re-render from ar_elements must not parse raw text
+			term.value = escape_html(value);
+			term.render_class = 'html';
+		}
+
+	// re-read the node: the config marker follows the saved record
+		try {
+			return await self.refresh_element(false)
+		} catch (error) {
+			console.error('[ts_object.apply_term_save] node refresh failed:', error)
+			return false
+		}
+}//end apply_term_save
+
+
+
+/**
+* SUBSCRIBE_TERM_SAVE
+* The inline term editor's save subscription (show_component_in_ts_object,
+* type 'term'): on 'save_<id_base>' of `current_component`, the joined saved
+* text goes through apply_term_save (label now + node re-read — the config
+* marker follows the saved record), then the editor's components are destroyed
+* on idle. The token joins self.events_tokens (released with the next swap).
+* @param {Object} current_component - The term component instance being edited.
+* @param {Array<Object>} components - Every component the swap built (mutated:
+*   emptied after the destroy).
+* @returns {string} the event token
+*/
+ts_object.prototype.subscribe_term_save = function(current_component, components) {
+
+	const self = this
+
+	const save_handler = function() {
+
+		const caller = current_component
+
+		const ar_values = []
+		switch (caller.model) {
+			case 'component_portal': {
+				const data = caller.datum.data.filter(el => el.tipo !== caller.tipo)
+				ar_values.push(...data.map(el => el.value))
+				break;
+			}
+			default: {
+				const components_length = components.length
+				for (let i = 0; i < components_length; i++) {
+					ar_values.push(...components[i].data.entries)
+				}
+				break;
+			}
+		}
+
+		const value = ar_values.map(el => el.value).join(' ')
+		// label now, then re-read the node (config marker)
+		self.apply_term_save(value)
+
+		dd_request_idle_callback(
+			() => {
+				components.forEach((component) => {
+					component.destroy(true, true, true)
+				});
+				// clean up array of components
+				while(components.length > 0) {
+					components.pop();
+				}
+			}
+		)
+	}
+	const token = event_manager.subscribe('save_' + current_component.id_base, save_handler)
+	self.events_tokens.push(token)
+
+	return token
+}//end subscribe_term_save
+
+
+
+/**
 * OPEN_RECORD
 * Opens the full record editor for the given term in a secondary browser
 * window. Reuses the existing window (by target name 'edit_window') when
@@ -2079,60 +2185,8 @@ ts_object.prototype.show_component_in_ts_object = async function(options) {
 			// term edit case
 				if(type==='term') {
 
-					// update value, subscription to the changes: if the DOM input value was changed, observers DOM elements will be changed own value with the observable value
-					const save_handler = function() {
-
-						const caller = current_component
-
-						const ar_values = []
-						switch (caller.model) {
-							case 'component_portal': {
-								const data = caller.datum.data.filter(el => el.tipo !== caller.tipo)
-								ar_values.push(...data.map(el => el.value))
-								break;
-							}
-							default: {
-								const components_length = components.length
-								for (let i = 0; i < components_length; i++) {
-									ar_values.push(...components[i].data.entries)
-								}
-								break;
-							}
-						}
-
-						const value = ar_values.map(el => el.value).join(' ')
-						// change the value of the current DOM element
-						self.term_text.textContent = value
-
-						// Update ts_object instance
-						const ar_elements = (self.data?.ar_elements && Array.isArray(self.data.ar_elements))
-							? self.data.ar_elements
-							: [];
-						const term = ar_elements.find(el => el && el.type === 'term');
-						if (term && 'value' in term) {
-							// keep the WIRE form: the server sends the term escaped with
-							// render_class 'html' (WC-2026-11-12-tree-term-escaped), so a
-							// later re-render from ar_elements must not parse raw text
-							term.value = escape_html(value);
-							term.render_class = 'html';
-						}
-
-						dd_request_idle_callback(
-							() => {
-								// destroy
-								// current_component.destroy(true, true, true)
-								components.forEach((component) => {
-									component.destroy(true, true, true)
-								});
-								// clean up array of components
-								while(components.length > 0) {
-									components.pop();
-								}
-							}
-						)
-					}
-					const token = event_manager.subscribe('save_' + current_component.id_base, save_handler)
-					self.events_tokens.push(token)
+					// inline term save → label + node re-read (subscribe_term_save)
+					self.subscribe_term_save(current_component, components)
 				}
 
 				// build and render component

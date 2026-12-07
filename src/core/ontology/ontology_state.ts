@@ -1051,6 +1051,56 @@ export function nodeDiffColumns(parsed: DdOntologyNode, stored: DdOntologyRow): 
 	return diffs;
 }
 
+/** The dd_ontology columns a machine-name configuration decides (nodeConfigApplied). */
+const CONFIG_APPLIED_COLUMNS: readonly string[] = [
+	'model',
+	'model_tipo',
+	'is_model',
+	'machine_name',
+	'use_machine_name',
+];
+
+/**
+ * "FIXED BUT NOT YET APPLIED" (staged machine-name config plan P4.2/P4.4, the
+ * inspector's `record_info.config_state.applied`): whether a canonical node record's
+ * parse equals its stored dd_ontology row on the machine-name / model columns — the
+ * engine's own equality law (nodeDiffColumns) restricted to the columns its
+ * configuration decides. false = no row, or a row the record no longer parses to (an
+ * operator completed the configuration and the ontology still serves the previous
+ * one); null = not computable (an override record is not a node, the record parses to
+ * no node, or the parse itself failed — e.g. ontology7 unresolvable mid-update). One
+ * record, read-only, never a write: this file is an allowed parse site
+ * (ontology_single_writer_tripwire PARSE_ALLOWLIST). The model resolves against the
+ * LIVE dd_ontology (no cross-package fixpoint), which is the state the row was
+ * projected under once applied.
+ */
+export async function nodeConfigApplied(
+	sectionTipo: string,
+	sectionId: number,
+): Promise<boolean | null> {
+	if (sectionTipo === LOCAL_ONTOLOGY_SECTION) return null;
+	const node = await parsedNodeOrNull(sectionTipo, sectionId);
+	if (node === null) return null;
+	const row = await readDdOntologyRow(node.tipo);
+	if (row === null) return false;
+	return nodeDiffColumns(node, row).every((column) => !CONFIG_APPLIED_COLUMNS.includes(column));
+}
+
+/** One record's parsed node, or null when it parses to none or the parse throws (logged). */
+async function parsedNodeOrNull(
+	sectionTipo: string,
+	sectionId: number,
+): Promise<DdOntologyNode | null> {
+	try {
+		return (await parseSectionRecordToOntologyNodeWithDefects(sectionTipo, sectionId)).node;
+	} catch (error) {
+		console.warn(
+			`[ontology_state] nodeConfigApplied: ${sectionTipo}/${sectionId} not parsed — applied unknown: ${error instanceof Error ? error.message : String(error)}`,
+		);
+		return null;
+	}
+}
+
 /**
  * THE MAIN NODE'S PLACE (the root re-hang class, ONT follow-up 2026-10-21). `<tld>0` is not
  * parsed from a record: it is DERIVED from the tld's registry row, hung under that row's

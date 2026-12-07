@@ -7,7 +7,7 @@
 // imports
 	import {ui} from '../../../core/common/js/ui.js'
 	import {when_in_dom} from '../../../core/common/js/events.js'
-	import {append_text_lines} from '../../../core/common/js/utils/index.js'
+	import {append_linked_lines} from '../../tool_ontology_parser/js/record_links.js'
 	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
 	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
 
@@ -290,32 +290,37 @@ const get_content_data = async function(self) {
 			// `errors` (tools/tool_ontology/server/tool_ontology.ts
 			// ontologyWriteResponse). Server text (labels, tipos, file paths):
 			// appended as TEXT nodes separated by real <br> elements, never parsed
-			// as HTML.
+			// as HTML. HELD records (staged machine-name config: the record saved,
+			// its node not applied until the configuration is complete) ride the
+			// summary's tail, one '<section_tipo>/<section_id>: …' line each: they
+			// are split one per line and every record address is a LINK to the
+			// record the operator must complete (record_links.js).
 			const ontology_data	= response_data(api_response) || {}
-			const summary		= ontology_data.summary
-			const msg_lines		= Array.isArray(summary)
-				? summary
-				: [summary || 'Unknown error']
-			append_text_lines(
+			const link_title	= self.get_tool_label('open_record') || 'Open record'
+			append_linked_lines(
 				ui.create_dom_element({
 					element_type	: 'div',
 					class_name		: 'msg',
 					parent			: messages_container
 				}),
-				msg_lines
+				summary_lines(ontology_data.summary),
+				link_title
 			)
 
 			// A SUCCESS can still carry warnings in the payload's `errors` (per-record
 			// notes, not a wire failure) — same TEXT treatment.
+			// The REFUSED records (a record parsing outside its namespace, …) are
+			// these notes: same TEXT treatment, addresses linked.
 			const ontology_notes = ontology_data.errors
 			if (Array.isArray(ontology_notes) && ontology_notes.length > 0) {
-				append_text_lines(
+				append_linked_lines(
 					ui.create_dom_element({
 						element_type	: 'div',
 						class_name		: 'error',
 						parent			: messages_container
 					}),
-					ontology_notes
+					ontology_notes,
+					link_title
 				)
 			}
 
@@ -361,6 +366,21 @@ const get_content_data = async function(self) {
 
 	return content_data
 }//end get_content_data
+
+
+
+/**
+* SUMMARY_LINES
+* The payload's `summary` (a sentence, or a list of them) as a list of lines; an
+* absent summary reads 'Unknown error' (as before).
+* @param {string|string[]|undefined} summary
+* @returns {string[]}
+*/
+export const summary_lines = function(summary) {
+	return Array.isArray(summary)
+		? summary
+		: [summary || 'Unknown error']
+}//end summary_lines
 
 
 

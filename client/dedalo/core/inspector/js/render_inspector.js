@@ -46,6 +46,8 @@
 *   render_component_info
 *   render_time_machine_list
 *   load_record_info            — fills the created / modified / published rows (own request)
+*                                 and the machine-name config row (record_info.config_state)
+*   record_config_lines         — config_state → the config row's lines (pure)
 *   load_time_machine_list
 *   render_component_history (private, consumed via inspector.js init)
 *   load_component_history
@@ -1363,7 +1365,10 @@ export const render_section_info = function(self) {
 		const record_info_nodes = {
 			created		: record_info_row('created', get_label.created || 'Created'),
 			modified	: record_info_row('modified', get_label.modified || 'Modified'),
-			published	: record_info_row('published', (get_label.published || 'Published') + ' (first/last)')
+			published	: record_info_row('published', (get_label.published || 'Published') + ' (first/last)'),
+			// staged machine-name config: hidden until a record_info carries a
+			// config_state with something to say (ontology node / override records only)
+			config		: render_record_config_row(fragment)
 		}
 		container.record_info_nodes = record_info_nodes
 		const cache_key = section_tipo + '_' + parseInt(section.section_id)
@@ -1539,7 +1544,107 @@ export const fill_record_info_nodes = function(nodes, record_info) {
 		],
 		get_label.never || 'Never'
 	)
+
+	// staged machine-name configuration (absent row nodes: an older caller)
+	if (nodes.config) {
+		fill_record_config_node(nodes.config, record_info?.config_state)
+	}
 }//end fill_record_info_nodes
+
+
+
+/**
+* RENDER_RECORD_CONFIG_ROW
+* The machine-name configuration row of the section panel (staged config plan
+* P4.4): key + value, both HIDDEN until fill_record_config_node has a line to show.
+* @param {DocumentFragment|HTMLElement} parent
+* @returns {HTMLElement} value node, carrying `key_node`
+*/
+const render_record_config_row = function(parent) {
+	const key_node = ui.create_dom_element({
+		element_type	: 'span',
+		class_name		: 'key record_config_key hide',
+		text_content	: get_label.ontology || 'Ontology',
+		parent			: parent
+	})
+	const value_node = ui.create_dom_element({
+		element_type	: 'span',
+		class_name		: 'value record_info_value record_config hide',
+		parent			: parent
+	})
+	value_node.key_node = key_node
+	return value_node
+}//end render_record_config_row
+
+
+
+/**
+* RECORD_CONFIG_LINES
+* The lines a record_info `config_state` ({defects:[{kind, components}], held,
+* applied}) shows, each {text, state}:
+*   - defects → 'Machine-name configuration incomplete (n)', one operator sentence
+*     per defect kind, and — when the node's last good row stands — the held line;
+*   - complete but applied===false → the not-applied line;
+*   - complete and applied (or not computed), or no config_state → [] (row hidden).
+* @param {Object|null|undefined} config_state
+* @returns {Array<{text:string, state:string}>}
+*/
+export const record_config_lines = function(config_state) {
+	if (!config_state || typeof config_state!=='object') {
+		return []
+	}
+	const defects = Array.isArray(config_state.defects) ? config_state.defects : []
+	if (defects.length===0) {
+		return config_state.applied===false
+			? [{ text : get_label.ontology_config_not_applied || 'Configuration complete but not yet applied to the ontology.', state : 'not_applied' }]
+			: []
+	}
+	const lines = [{
+		text	: (get_label.ontology_config_incomplete || 'Machine-name configuration incomplete') + ' (' + defects.length + ')',
+		state	: 'incomplete'
+	}]
+	for (const defect of defects) {
+		const kind = String(defect?.kind ?? '?')
+		lines.push({ text : get_label['ontology_config_kind_' + kind] || kind, state : 'kind' })
+	}
+	if (config_state.held===true) {
+		lines.push({ text : get_label.ontology_config_held || 'Not applied: the ontology still holds the previous configuration.', state : 'held' })
+	}
+	return lines
+}//end record_config_lines
+
+
+
+/**
+* FILL_RECORD_CONFIG_NODE
+* Writes the record_config_lines of `config_state` into the config row (text nodes
+* only) and shows it, or hides it when there is nothing to say. Marked `config_warn`
+* while it reports defects, `config_pending` while it only reports a complete
+* configuration not yet applied (a next step, not a fault). Its OWN class names:
+* the edit banner's `config_invalid` belongs to component wrappers, and the
+* banner's stale-mark sweep must never reach this row (it lives inside the
+* section wrapper).
+* @param {HTMLElement} node - the value node from render_record_config_row
+* @param {Object|null|undefined} config_state
+* @returns {void}
+*/
+const fill_record_config_node = function(node, config_state) {
+	const lines = record_config_lines(config_state)
+	node.replaceChildren()
+	node.classList.remove('loading')
+	lines.forEach((line, index) => {
+		if (index > 0) {
+			node.appendChild(document.createElement('br'))
+		}
+		node.appendChild(document.createTextNode(line.text))
+	})
+	const show		= lines.length > 0
+	const pending	= show && lines.every(line => line.state==='not_applied')
+	node.classList.toggle('hide', !show)
+	node.classList.toggle('config_warn', show && !pending)
+	node.classList.toggle('config_pending', pending)
+	node.key_node?.classList.toggle('hide', !show)
+}//end fill_record_config_node
 
 
 

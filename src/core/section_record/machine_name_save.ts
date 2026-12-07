@@ -102,8 +102,13 @@ import {
 	ONTOLOGY_USE_MACHINE_NAME,
 } from '../ontology/ontology_tipos.ts';
 import { getTermIdFromLocator } from '../ontology/parser.ts';
-import { getColumnNameByModel, getModelByTipo } from '../ontology/resolver.ts';
+import {
+	getColumnNameByModel,
+	getMatrixTableFromTipo,
+	getModelByTipo,
+} from '../ontology/resolver.ts';
 import { buildTipo, getTldFromTipo, requiredOntologyTld } from '../ontology/tld.ts';
+import { ddoIsAuthorized, type Principal } from '../security/permissions.ts';
 
 /** The record a rule reads (record_write.ts RecordWriteTarget, structurally). */
 export interface MachineNameTarget {
@@ -459,19 +464,137 @@ async function readLiveColumns(
 export async function configStateOf(
 	target: MachineNameTarget,
 ): Promise<{ defects: NodeConfigDefectEntry[] } | null> {
+	const live = await liveConfigDefects(target);
+	return live === null ? null : { defects: live.defects };
+}
+
+/** The live defects of a record plus its rule family and the dd_ontology node it projects to. */
+interface LiveConfigDefects {
+	scope: NodeConfigState['scope'];
+	/** The node the record projects to (canonical: `<tld><id>`; override: its ontology42), null = none. */
+	nodeTipo: string | null;
+	defects: NodeConfigDefectEntry[];
+}
+
+/** configStateOf's body, keeping the scope + node tipo the stamps need (one read of the record). */
+async function liveConfigDefects(target: MachineNameTarget): Promise<LiveConfigDefects | null> {
 	const live = await readLiveColumns(target);
 	if (live === null) return null;
 	if (live.scope === 'override') {
 		const defects = overrideNameViolations(await overrideState(live.columns));
-		return { defects: nodeConfigDefectEntries('override', defects) };
+		return {
+			scope: 'override',
+			nodeTipo: await overriddenNodeTipo(live.columns),
+			defects: nodeConfigDefectEntries('override', defects),
+		};
 	}
 	const model = await canonicalModel(live.columns);
 	const state = await canonicalStateWith(target, live.columns, model);
+	const tld = requiredOntologyTld(target.sectionTipo) as string;
 	return {
+		scope: 'canonical',
+		nodeTipo: buildTipo(tld, target.sectionId),
 		defects: [
 			...nodeConfigDefectEntries('canonical', nodeConfigDefects(state)),
 			...modelUnresolvedEntries(await heldModelDefects(model, target)),
 		],
+	};
+}
+
+// --- The config stamps (staged machine-name config plan P4) --------------------
+
+/**
+ * THE WIRE STAMP of a record's machine-name configuration (staged machine-name
+ * config plan P4, WC-2026-11-04-ontology-machine-names addendum S2): configStateOf's
+ * `defects` plus `held` — the defects are non-empty AND the node already has a
+ * dd_ontology row (the projection keeps that last good row; with no row the node is
+ * simply not written, D3). ONE builder for every stamp — the save answer, the
+ * `sections` entry of an edit read, the tree node (config_defects / config_held), the
+ * record info — so they can never disagree with each other nor with configStateOf.
+ */
+export interface NodeConfigStamp {
+	defects: NodeConfigDefectEntry[];
+	held: boolean;
+}
+
+/** A record's stamp plus what a stamp consumer may need beside it (never on the wire). */
+export interface RecordConfigStamp {
+	scope: NodeConfigState['scope'];
+	nodeTipo: string | null;
+	stamp: NodeConfigStamp;
+}
+
+/**
+ * The components whose VALUES a stamp states facts about, by rule family: every
+ * component a defect entry can name (machine_name_rules.ts *_DEFECT_COMPONENTS) plus
+ * what the verdict reads beside them (the override's ontology42 locator — `held`).
+ */
+const STAMP_COMPONENTS: Readonly<Record<NodeConfigState['scope'], readonly string[]>> = {
+	canonical: [ONTOLOGY_MACHINE_NAME, ONTOLOGY_USE_MACHINE_NAME, ONTOLOGY_MODEL, ONTOLOGY_IS_MODEL],
+	override: [ONTOLOGY_MACHINE_NAME, ONTOLOGY_USE_MACHINE_NAME, ONTOLOGY_OVERWRITE],
+};
+
+/**
+ * Whether a principal may receive a record's stamp (read-door component ACL,
+ * WC-2026-09-03-read-door-component-acl): a stamp is DERIVED from component values,
+ * so it is served only to a principal holding a read grant (>=1) on EVERY component
+ * it states facts about (STAMP_COMPONENTS) — the section grant + record scope the
+ * door already checked are not enough. All-or-nothing: a defect kind is a fact about
+ * all of its components at once, and `held` / `applied` about the whole set. An
+ * undefined principal (no request scope — internal callers) applies no filter, as
+ * ddoIsAuthorized does.
+ */
+async function principalReadsStamp(
+	principal: Principal | undefined,
+	sectionTipo: string,
+	scope: NodeConfigState['scope'],
+): Promise<boolean> {
+	for (const tipo of STAMP_COMPONENTS[scope]) {
+		if (!(await ddoIsAuthorized(principal, sectionTipo, tipo))) return false;
+	}
+	return true;
+}
+
+/**
+ * The stamp of one record BY ADDRESS, as `principal` may see it: null (every stamp
+ * omits its key) when the section is outside the machine-name scope (decided without
+ * a read — every other section pays one string test), has no matrix table, the rules
+ * are not armed, the record does not exist, or the principal lacks a read grant on a
+ * component the stamp states facts about (principalReadsStamp).
+ */
+export async function recordConfigStamp(
+	sectionTipo: string,
+	sectionId: number,
+	principal: Principal | undefined,
+): Promise<RecordConfigStamp | null> {
+	const scope = machineNameSectionScope(sectionTipo);
+	if (scope === null || !(await principalReadsStamp(principal, sectionTipo, scope))) return null;
+	const table = await getMatrixTableFromTipo(sectionTipo);
+	if (table === null) return null;
+	const live = await liveConfigDefects({ table, sectionTipo, sectionId });
+	if (live === null) return null;
+	return {
+		scope: live.scope,
+		nodeTipo: live.nodeTipo,
+		stamp: { defects: live.defects, held: await isHeld(live) },
+	};
+}
+
+/** held = defects non-empty AND the node's dd_ontology row exists (the row the projection keeps). */
+async function isHeld(live: LiveConfigDefects): Promise<boolean> {
+	if (live.defects.length === 0 || live.nodeTipo === null) return false;
+	return (await readDdOntologyRow(live.nodeTipo)) !== null;
+}
+
+/** The tree node's form of a stamp (TsNodeData): the defect KINDS, and the held flag. */
+export function treeConfigKeys(stamp: NodeConfigStamp | null): {
+	config_defects?: string[];
+	config_held?: true;
+} {
+	if (stamp === null || stamp.defects.length === 0) return {};
+	return {
+		config_defects: stamp.defects.map((defect) => defect.kind),
+		...(stamp.held ? { config_held: true as const } : {}),
 	};
 }
 

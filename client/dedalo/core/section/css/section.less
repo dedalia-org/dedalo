@@ -273,6 +273,65 @@ body.inspector_resizing {
 			contain: contain;
 		}
 
+		// machine-name config banner (ontology node / override records with an
+		// incomplete configuration; section/js/ontology_config_banner.js)
+		>.ontology_config_banner {
+			margin: 0 0 1rem 0;
+			padding: 0.75rem 1rem;
+			border: 1px solid var(--color_warning_border);
+			border-radius: 4px;
+			background-color: @color_warning;
+			color: var(--fg_on_warning);
+
+			>.ontology_config_title {
+				font-weight: bold;
+			}
+			>.ontology_config_defects {
+				margin: 0.5rem 0;
+				padding-left: 1.25rem;
+
+				>.ontology_config_defect {
+					list-style: disc;
+					>.ontology_config_link {
+						margin-left: 0.5rem;
+						padding: 0;
+						border: none;
+						background: none;
+						color: inherit;
+						font: inherit;
+						text-decoration: underline;
+						cursor: pointer;
+					}
+				}
+			}
+			>.ontology_config_held {
+				margin-top: 0.25rem;
+				font-style: italic;
+			}
+
+			// set → clear: a next step (update the ontology), not a warning
+			&.complete {
+				border-color: @color_success_border;
+				background-color: @color_success;
+				color: @color_white;
+			}
+		}
+
+		// a component a config defect names (the banner's own mark — the class is
+		// scoped to component wrappers, so no other node of the form is styled by it).
+		// An INSET bar: it never reaches past the content edge nor doubles between
+		// two marked neighbours.
+		.wrapper_component.config_invalid {
+			box-shadow: inset 3px 0 0 0 @color_warning;
+
+			>.config_invalid_hint {
+				flex-basis: 100%;
+				padding: 0.25rem 0.5rem;
+				font-size: 0.85em;
+				color: @color_warning;
+			}
+		}
+
 		>.content_data {
 			contain: contain;
 			display: flex;

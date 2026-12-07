@@ -470,6 +470,17 @@
 						min-height: calc(1lh + 2 * var(--space-2));
 					}
 				}
+				// staged machine-name configuration row (fill_record_config_node):
+				// shown only with something to say — incomplete / held / not applied.
+				// The text carries the state; the warning ink only underlines it.
+				&.record_config.config_warn {
+					color: var(--color_warning);
+					font-weight: 600;
+				}
+				// complete, not yet applied: a next step, plain ink
+				&.record_config.config_pending {
+					font-style: italic;
+				}
 				// values that arrive after paint fade in (fill_record_info_nodes);
 				// a row filled from the cache before attach shows at once.
 				&.record_info_value.fade_in {

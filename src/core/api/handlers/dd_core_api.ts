@@ -27,7 +27,6 @@ import { ok } from '../../errors/convert.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { specOf } from '../../errors/registry.ts';
 import type { ApiNotice } from '../../errors/schema.ts';
-import { machineNameSectionScope } from '../../ontology/machine_name_rules.ts';
 import type { DataItem } from '../../resolve/component_data.ts';
 import { currentApplicationLang, currentDataLang } from '../../resolve/request_lang.ts';
 import { withTimeMachineReadScope } from '../../section/list_definitions/time_machine_list.ts';
@@ -39,7 +38,7 @@ import {
 	saveComponentData,
 } from '../../section/record/save_component.ts';
 import { saveRequestLang } from '../../section/record/save_request_lang.ts';
-import { configStateOf } from '../../section_record/machine_name_save.ts';
+import { type NodeConfigStamp, recordConfigStamp } from '../../section_record/machine_name_save.ts';
 import {
 	canOpenAreaPage,
 	getPermissions,
@@ -602,26 +601,28 @@ async function countGatedRows(
 }
 
 /**
- * THE SAVE ANSWER'S `config_state` (staged machine-name config plan P2,
- * WC-2026-11-04-ontology-machine-names addendum 2026-12-07): the saved record's
- * live machine-name configuration judged by the ONE predicate
- * (section_record/machine_name_save.ts configStateOf) — `{defects: [{kind,
- * components}]}` (a canonical record also lists the `model_unresolved` the
- * projection would hold it for), `defects: []` = complete. null (the wire OMITS the key) when
- * the record is not an ontology node / override record, or the rules are not
- * armed. Read AFTER saveComponentData, so it states what was committed — any
- * component of an in-scope record answers it, not only the machine-name keys,
- * which is how the editor learns the state of a record it did not just break.
+ * THE SAVE ANSWER'S `config_state` (staged machine-name config plan P2/P4,
+ * WC-2026-11-04-ontology-machine-names addenda 2026-12-07): the saved record's
+ * live machine-name configuration — the ONE stamp builder
+ * (section_record/machine_name_save.ts recordConfigStamp, the same answer the
+ * edit read's `sections` entry, the tree node and the record info carry):
+ * `{defects: [{kind, components}], held}` (a canonical record also lists the
+ * `model_unresolved` the projection would hold it for), `defects: []` = complete,
+ * `held` = defects AND the node's last good dd_ontology row exists. null (the wire
+ * OMITS the key) when the record is not an ontology node / override record, the
+ * rules are not armed, or the saver lacks a read grant on a component the stamp
+ * states facts about (machine_name_save.ts principalReadsStamp — the read-door
+ * component ACL applies to the answer too). Read AFTER saveComponentData, so it states what was
+ * committed — any component of an in-scope record answers it, not only the
+ * machine-name keys, which is how the editor learns the state of a record it did
+ * not just break.
  */
 async function savedRecordConfigState(
 	sectionTipo: string,
 	sectionId: number,
-): Promise<{ defects: { kind: string; components: string[] }[] } | null> {
-	if (machineNameSectionScope(sectionTipo) === null) return null;
-	const { getMatrixTableFromTipo } = await import('../../ontology/resolver.ts');
-	const table = await getMatrixTableFromTipo(sectionTipo);
-	if (table === null) return null;
-	return configStateOf({ table, sectionTipo, sectionId });
+	principal: Principal,
+): Promise<NodeConfigStamp | null> {
+	return (await recordConfigStamp(sectionTipo, sectionId, principal))?.stamp ?? null;
 }
 
 /**
@@ -635,9 +636,10 @@ async function savedRecordConfigState(
 async function savedRecordConfigStateKey(
 	sectionTipo: string,
 	sectionId: number,
-): Promise<{ config_state?: { defects: { kind: string; components: string[] }[] } }> {
+	principal: Principal,
+): Promise<{ config_state?: NodeConfigStamp }> {
 	try {
-		const configState = await savedRecordConfigState(sectionTipo, sectionId);
+		const configState = await savedRecordConfigState(sectionTipo, sectionId, principal);
 		return configState === null ? {} : { config_state: configState };
 	} catch (error) {
 		console.warn(
@@ -912,7 +914,11 @@ export const coreApiActions: Record<string, ActionHandler> = {
 		// The record's machine-name CONFIG STATE, read AFTER the write committed
 		// (staged machine-name config plan P2): present for an armed in-scope
 		// ontology record whatever key was written, absent otherwise.
-		const configStateKey = await savedRecordConfigStateKey(source.section_tipo, sectionId);
+		const configStateKey = await savedRecordConfigStateKey(
+			source.section_tipo,
+			sectionId,
+			principal,
+		);
 		// Activity audit (PHP logger 'SAVE' code 5) — never fails the save.
 		{
 			const { logActivity, hostFromClientIp } = await import('./activity_log.ts');

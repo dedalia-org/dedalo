@@ -73,4 +73,10 @@
   background-color: transparent !important;
   color: var(--color_danger);
 }
+.wrapper_tool.tool_ontology > .content_data > .messages_container .record_link {
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
 /*# sourceMappingURL=tool_ontology.css.map */

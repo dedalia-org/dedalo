@@ -479,3 +479,67 @@ TLD JSON is unconverted: its loader fills the pair through the same legacy deriv
   `machine_name_classification_native`: no shipped node is held. No fixture in
   `test/parity/fixtures/oracle_harvest/` holds an ontology43/44 write; the frozen store and
   `engineering/parity_baseline.json` are unaffected. Re-harvest: impossible, not needed.
+
+## Addendum 2026-12-07 (S2) — the config stamp on every read door (staged config plan P4)
+
+- **Shape before:** the save answer's `data.config_state` was `{defects}` only; no read door
+  carried the record's machine-name configuration (the S1 addendum above: "S2 — not on the
+  wire yet").
+- **Shape after:** ONE stamp builder, `section_record/machine_name_save.ts recordConfigStamp`
+  (configStateOf's defects + `held`), feeds every key below, so the doors cannot disagree with
+  each other nor with the save answer. `held` = `defects` non-empty AND the node's
+  `dd_ontology` row exists (canonical: `<tld><section_id>`; override: the node its ontology42
+  names) — the last good row the projection keeps (D1); a defective node with no row is not
+  written (D3) and reads `held: false`. Common PRESENCE RULE ("in scope"): the record is a
+  `<tld>0` node record or a `localontology0` override, the rules are ARMED (ontology43 AND
+  ontology44 defined — `machineNameComponentsDefined`), the record exists, AND the caller holds
+  a read grant (>= 1, `ddoIsAuthorized`) on EVERY component the stamp states facts about —
+  canonical: ontology43, ontology44, ontology6, ontology30; override: ontology43, ontology44,
+  ontology42 (`principalReadsStamp`; the read-door component ACL of
+  WC-2026-09-03-read-door-component-acl — the section grant + record scope the door checks are
+  not enough for a value-derived fact; all-or-nothing, since a kind is a fact about all its
+  components at once and `held` / `applied` about the set). Otherwise the key is OMITTED (never
+  null) — on every door below, the save answer included.
+  - **`data.config_state`** (dd_core_api save answer) gains **`held: boolean`** →
+    `{defects: [{kind, components}], held}`. Presence unchanged (in scope; omitted when the
+    post-commit read fails). Client: ABSENT = unchanged, `defects: []` = clear.
+  - **`entries[].config_state`** on the `typo:'sections'` envelope item of a section read
+    (`section/read.ts stampEntryConfigStates`): `{defects, held}`. Present ONLY in `mode:
+    'edit'` (never list / list_thesaurus, never a Time Machine read — `sqo.mode 'tm'`: its
+    entries are dd15 snapshots, outside the scope by address; the `sqo.mode` test in read.ts is
+    defence in depth), for an in-scope entry; `defects: []` = complete (never omitted when
+    empty).
+  - **`TsNodeData.config_defects?: string[]`** (the defect KINDS, in defect order) and
+    **`TsNodeData.config_held?: true`** on every tree node built by `ts_object.ts
+    buildNodeData` — get_node_data, get_children_data (both modes), tree search results
+    (`ts_object/search.ts`) — every node producer calls it. `config_defects` present ONLY when the
+    in-scope record's defects are non-empty; `config_held` present ONLY when
+    `config_defects` is AND `held` is true. A complete or out-of-scope node carries neither.
+  - **`record_info.config_state`** (`dd_utils_api get_record_info`,
+    `section/record/record_info.ts`): `{defects, held, applied: boolean | null}`. Present for an
+    in-scope record. `applied` (`ontology/ontology_state.ts nodeConfigApplied`, an allowed
+    parse site — PARSE_ALLOWLIST unchanged): computed only for a CANONICAL record with
+    `defects: []` — `true` when the record's parse equals its `dd_ontology` row on `model`,
+    `model_tipo`, `is_model`, `machine_name`, `use_machine_name` (the `nodeDiffColumns`
+    equality law, restricted), `false` when they differ or there is no row ("complete but not
+    yet applied" — a plain save never re-projects); `null` otherwise (defects present, an
+    override record, a record that parses to no node or whose parse throws — logged). The
+    model resolves against the live `dd_ontology` (no cross-package fixpoint). FAIL CLOSED:
+    with no caller principal (neither threaded in `RecordInfoDeps.principal` nor in the request
+    scope) the key is omitted — never the "undefined principal = internal, no filter" path.
+  - Not added: a stamp on TM restore responses — the client re-reads after a restore (its
+    sections entry carries the stamp).
+- **Reason:** plan P4 — the editor, the tree and the inspector show "the current configuration
+  is not correct / not applied" from state, not from the one-shot notice.
+- **Gate reconciliation:** `test/unit/ontology_node_staged_config_native.test.ts` G6 (S2): every
+  door's stamp asserted equal per state — complete (`[]`, tree silent, applied true), staged
+  with a row (held everywhere, the save answer agrees), defective birth (held false, no
+  `config_held`), applied=false → true after projection, a list read unstamped, out of scope
+  (`dd153/1`) and NOT ARMED carry nothing; a section-granted caller denied ontology43 gets no
+  stamp at any door nor in its save answer; an override record (`localontology0`) is held
+  against its ontology42 node with `applied` null; a Time Machine edit read stamps no entry.
+  The S1 G6 / G7 save-answer legs now pin `held`. Mutants red: `held` always false, `applied`
+  always true, the edit-entry stamp dropped, the component-grant check dropped, the override's
+  node tipo null. No
+  parity fixture records a `<tld>0` edit read, an ontology tree node or a record_info of one;
+  the frozen store is unaffected. Re-harvest: impossible, not needed.

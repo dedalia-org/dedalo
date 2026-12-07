@@ -13,6 +13,11 @@
  *     dd201/dd197) read off the record row; created falls back to the `data`
  *     column twin (record_metadata.ts) when the components are absent.
  *   - publication: the dd1758 ledger (diffusion_bridge/publication_history.ts).
+ *   - config_state (ontology node / override records only — staged machine-name
+ *     config plan P4.4): the ONE stamp (section_record/machine_name_save.ts
+ *     recordConfigStamp) plus `applied` (ontology/ontology_state.ts
+ *     nodeConfigApplied). The inspector clears its record-info cache on every save,
+ *     so it is re-read after each one.
  *
  * Dates leave as 'YYYY-MM-DD HH:MM:SS' Dédalo wall-clock strings (the
  * dbTimestamp shape); the client formats them for display.
@@ -21,7 +26,11 @@
 import { AUDIT_TIPOS } from '../../concepts/section.ts';
 import { memoizedReadMatrixRecord } from '../../db/record_memo.ts';
 import { readPublicationHistory } from '../../diffusion_bridge/publication_history.ts';
+import { nodeConfigApplied } from '../../ontology/ontology_state.ts';
 import { getMatrixTableFromTipo } from '../../ontology/resolver.ts';
+import { recordConfigStamp } from '../../section_record/machine_name_save.ts';
+import type { Principal } from '../../security/permissions.ts';
+import { currentPrincipal } from '../../security/request_context.ts';
 import { userRecordId } from '../../security/user_identity.ts';
 import { ddDateToDbTimestamp } from './record_metadata.ts';
 
@@ -39,6 +48,62 @@ export interface RecordInfo {
 		last: RecordInfoEvent | null;
 		state: 'published' | 'unpublished' | 'pending' | null;
 	};
+	/**
+	 * The record's machine-name configuration (WC-2026-11-04-ontology-machine-names
+	 * addendum S2): present ONLY for an armed in-scope ontology node / override record.
+	 * `applied`: false when the defects are [] but the node's dd_ontology row differs
+	 * from the record's parse on the machine-name / model columns (or there is no row);
+	 * true when they agree; null when not computed (defects present, an override record,
+	 * an unparseable record).
+	 */
+	config_state?: RecordConfigState;
+}
+
+/** RecordInfo.config_state. */
+export interface RecordConfigState {
+	defects: { kind: string; components: string[] }[];
+	held: boolean;
+	applied: boolean | null;
+}
+
+/**
+ * The record's config_state, or null (the key omitted) when the record is outside the
+ * machine-name scope / the rules are not armed / the principal lacks a read grant on a
+ * component the stamp states facts about (machine_name_save.ts recordConfigStamp).
+ * `applied` is computed only for a canonical record whose configuration is complete —
+ * the only case it can answer.
+ */
+export async function recordConfigState(
+	sectionTipo: string,
+	sectionId: number,
+	principal: Principal | undefined,
+): Promise<RecordConfigState | null> {
+	const stamped = await recordConfigStamp(sectionTipo, sectionId, principal);
+	if (stamped === null) return null;
+	const applied =
+		stamped.scope === 'canonical' && stamped.stamp.defects.length === 0
+			? await nodeConfigApplied(sectionTipo, sectionId)
+			: null;
+	return { ...stamped.stamp, applied };
+}
+
+/**
+ * RecordInfo's `config_state` as a spreadable key (`{}` = omitted), for `principal` —
+ * absent → the request scope's principal (request_context.ts currentPrincipal, the
+ * backstop: dd_utils_api get_record_info threads none today). FAIL CLOSED: with
+ * neither (a caller outside any request scope) the key is omitted — this is a user
+ * door, so a lost scope never reaches principalReadsStamp's "undefined principal =
+ * internal caller, no filter" branch and serves an unfiltered stamp.
+ */
+async function recordConfigStateKey(
+	sectionTipo: string,
+	sectionId: number,
+	principal: Principal | undefined,
+): Promise<{ config_state?: RecordConfigState }> {
+	const caller = principal ?? currentPrincipal();
+	if (caller === undefined) return {};
+	const configState = await recordConfigState(sectionTipo, sectionId, caller);
+	return configState === null ? {} : { config_state: configState };
 }
 
 interface RawEvent {
@@ -120,6 +185,12 @@ export interface RecordInfoDeps {
 	resolveName: (userId: number) => Promise<string | null>;
 	/** The caller's read grant on one audit component of this section. */
 	canReadAudit: (componentTipo: string) => Promise<boolean>;
+	/**
+	 * The caller, for the component grants of `config_state`. Absent → the request
+	 * scope's principal (request_context.ts currentPrincipal, the backstop); neither
+	 * → `config_state` omitted (fail closed, recordConfigStateKey).
+	 */
+	principal?: Principal;
 }
 
 /**
@@ -172,9 +243,11 @@ export async function getRecordInfo(
 					user_id: event.userId,
 					user_name: event.userId === null ? null : (names.get(event.userId) ?? null),
 				};
+	const configStateKey = await recordConfigStateKey(sectionTipo, sectionId, deps.principal);
 	return {
 		created: finish(created),
 		modified: finish(modified),
 		publication: { first: finish(first), last: finish(last), state: history.state },
+		...configStateKey,
 	};
 }

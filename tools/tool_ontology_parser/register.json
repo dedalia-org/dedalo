@@ -209,7 +209,7 @@
       {
         "id": 1,
         "lang": "lg-nolan",
-        "value": "1.1.0"
+        "value": "1.1.1"
       }
     ],
     "dd1328": [
@@ -1574,6 +1574,206 @@
             "lang": "lg-spa",
             "name": "confirm_repair_tlds",
             "value": "¿Reescribir el TLD de cada registro cuyo TLD no coincide con su sección?\n\nEsto edita los REGISTROS de la ontología, no solo la tabla derivada. Los registros sin contenido no se modifican.\n\nEjecute Regenerar después."
+          },
+          {
+            "lang": "lg-eng",
+            "name": "held_nodes",
+            "value": "node(s) held — machine-name configuration incomplete, not applied until complete"
+          },
+          {
+            "lang": "lg-spa",
+            "name": "held_nodes",
+            "value": "nodo(s) retenidos — configuración de nombre de máquina incompleta, no se aplica hasta completarla"
+          },
+          {
+            "lang": "lg-cat",
+            "name": "held_nodes",
+            "value": "node(s) retinguts — configuració de nom de màquina incompleta, no s'aplica fins que es completi"
+          },
+          {
+            "lang": "lg-eus",
+            "name": "held_nodes",
+            "value": "nodo atxikiak — makina-izenaren konfigurazioa osatu gabe, ez da aplikatzen osatu arte"
+          },
+          {
+            "lang": "lg-fra",
+            "name": "held_nodes",
+            "value": "nœud(s) retenus — configuration du nom machine incomplète, non appliquée tant qu'elle n'est pas complète"
+          },
+          {
+            "lang": "lg-por",
+            "name": "held_nodes",
+            "value": "nó(s) retidos — configuração do nome de máquina incompleta, não aplicada até estar completa"
+          },
+          {
+            "lang": "lg-deu",
+            "name": "held_nodes",
+            "value": "Knoten zurückgehalten — Maschinennamen-Konfiguration unvollständig, wird erst nach Vervollständigung angewendet"
+          },
+          {
+            "lang": "lg-ita",
+            "name": "held_nodes",
+            "value": "nodo/i trattenuti — configurazione del nome macchina incompleta, non applicata finché non è completa"
+          },
+          {
+            "lang": "lg-ell",
+            "name": "held_nodes",
+            "value": "κόμβοι σε αναμονή — η διαμόρφωση του ονόματος μηχανής είναι ελλιπής, δεν εφαρμόζεται μέχρι να ολοκληρωθεί"
+          },
+          {
+            "lang": "lg-nep",
+            "name": "held_nodes",
+            "value": "नोड(हरू) रोकिएका — मेसिन नाम कन्फिगरेसन अपूर्ण, पूरा नभएसम्म लागू हुँदैन"
+          },
+          {
+            "lang": "lg-eng",
+            "name": "held_no_row",
+            "value": "no row"
+          },
+          {
+            "lang": "lg-spa",
+            "name": "held_no_row",
+            "value": "sin fila"
+          },
+          {
+            "lang": "lg-cat",
+            "name": "held_no_row",
+            "value": "sense fila"
+          },
+          {
+            "lang": "lg-eus",
+            "name": "held_no_row",
+            "value": "errenkadarik gabe"
+          },
+          {
+            "lang": "lg-fra",
+            "name": "held_no_row",
+            "value": "aucune ligne"
+          },
+          {
+            "lang": "lg-por",
+            "name": "held_no_row",
+            "value": "sem linha"
+          },
+          {
+            "lang": "lg-deu",
+            "name": "held_no_row",
+            "value": "keine Zeile"
+          },
+          {
+            "lang": "lg-ita",
+            "name": "held_no_row",
+            "value": "nessuna riga"
+          },
+          {
+            "lang": "lg-ell",
+            "name": "held_no_row",
+            "value": "χωρίς γραμμή"
+          },
+          {
+            "lang": "lg-nep",
+            "name": "held_no_row",
+            "value": "पङ्क्ति छैन"
+          },
+          {
+            "lang": "lg-eng",
+            "name": "machine_name_defects",
+            "value": "node(s) have a machine-name finding — fix the record's machine name / use machine name"
+          },
+          {
+            "lang": "lg-spa",
+            "name": "machine_name_defects",
+            "value": "nodo(s) con una incidencia de nombre de máquina — corrija el nombre de máquina / usar nombre de máquina del registro"
+          },
+          {
+            "lang": "lg-cat",
+            "name": "machine_name_defects",
+            "value": "node(s) amb una incidència de nom de màquina — corregiu el nom de màquina / usar nom de màquina del registre"
+          },
+          {
+            "lang": "lg-eus",
+            "name": "machine_name_defects",
+            "value": "nodo batzuek makina-izenaren arazo bat dute — zuzendu erregistroaren makina-izena / erabili makina-izena"
+          },
+          {
+            "lang": "lg-fra",
+            "name": "machine_name_defects",
+            "value": "nœud(s) avec une anomalie de nom machine — corrigez le nom machine / utiliser le nom machine de l'enregistrement"
+          },
+          {
+            "lang": "lg-por",
+            "name": "machine_name_defects",
+            "value": "nó(s) com uma anomalia de nome de máquina — corrija o nome de máquina / usar nome de máquina do registo"
+          },
+          {
+            "lang": "lg-deu",
+            "name": "machine_name_defects",
+            "value": "Knoten mit einem Maschinennamen-Befund — korrigieren Sie Maschinenname / Maschinenname verwenden im Datensatz"
+          },
+          {
+            "lang": "lg-ita",
+            "name": "machine_name_defects",
+            "value": "nodo/i con un'anomalia del nome macchina — correggi il nome macchina / usa nome macchina del record"
+          },
+          {
+            "lang": "lg-ell",
+            "name": "machine_name_defects",
+            "value": "κόμβοι με εύρημα ονόματος μηχανής — διορθώστε το όνομα μηχανής / χρήση ονόματος μηχανής της εγγραφής"
+          },
+          {
+            "lang": "lg-nep",
+            "name": "machine_name_defects",
+            "value": "नोड(हरू)मा मेसिन नामको समस्या छ — रेकर्डको मेसिन नाम / मेसिन नाम प्रयोग सच्याउनुहोस्"
+          },
+          {
+            "lang": "lg-eng",
+            "name": "open_record",
+            "value": "Open record"
+          },
+          {
+            "lang": "lg-spa",
+            "name": "open_record",
+            "value": "Abrir registro"
+          },
+          {
+            "lang": "lg-cat",
+            "name": "open_record",
+            "value": "Obrir registre"
+          },
+          {
+            "lang": "lg-eus",
+            "name": "open_record",
+            "value": "Ireki erregistroa"
+          },
+          {
+            "lang": "lg-fra",
+            "name": "open_record",
+            "value": "Ouvrir l'enregistrement"
+          },
+          {
+            "lang": "lg-por",
+            "name": "open_record",
+            "value": "Abrir registo"
+          },
+          {
+            "lang": "lg-deu",
+            "name": "open_record",
+            "value": "Datensatz öffnen"
+          },
+          {
+            "lang": "lg-ita",
+            "name": "open_record",
+            "value": "Apri record"
+          },
+          {
+            "lang": "lg-ell",
+            "name": "open_record",
+            "value": "Άνοιγμα εγγραφής"
+          },
+          {
+            "lang": "lg-nep",
+            "name": "open_record",
+            "value": "रेकर्ड खोल्नुहोस्"
           }
         ]
       }
