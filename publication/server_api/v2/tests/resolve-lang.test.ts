@@ -48,7 +48,9 @@ async function seam(_db: string, sql: string, params: unknown[]): Promise<DbRow[
 	const table = /FROM `(\w+)`/.exec(sql)?.[1] ?? '';
 	const rows = TABLES[table] ?? [];
 	const inList = /`section_id` IN \(([?,]+)\)/.exec(sql);
-	const ids = inList ? params.slice(0, inList[1].split(',').length) : params.filter((p) => typeof p === 'number');
+	const ids = inList
+		? params.slice(0, inList[1].split(',').length)
+		: params.filter((p) => typeof p === 'number');
 	const lang = params.find((p) => typeof p === 'string' && p.startsWith('lg-'));
 	return rows.filter(
 		(row) => ids.includes(row.section_id as number) && (lang === undefined || row.lang === lang),
@@ -64,7 +66,12 @@ const idsOf = (cell: unknown) => (cell as Record<string, unknown>[]).map((row) =
 
 describe('resolve_relations honours lang (TODO-101)', () => {
 	test('top level: one row per locator, in the requested language', async () => {
-		const [row] = await resolveRelations(DB, [{ section_id: 6, eventos: '[39,16]' }], '{"eventos":"eventos"}', 'lg-spa');
+		const [row] = await resolveRelations(
+			DB,
+			[{ section_id: 6, eventos: '[39,16]' }],
+			'{"eventos":"eventos"}',
+			'lg-spa',
+		);
 		expect(idsOf(row.eventos).sort()).toEqual([16, 39]);
 		expect(langsOf(row.eventos)).toEqual(['lg-spa', 'lg-spa']);
 	});
@@ -82,34 +89,63 @@ describe('resolve_relations honours lang (TODO-101)', () => {
 	});
 
 	test('implicit nested prefix (only the dotted key) is narrowed too', async () => {
-		const [row] = await resolveRelations(DB, [{ section_id: 6, eventos: '[39]' }], '{"eventos.docs":"docs"}', 'lg-eng');
+		const [row] = await resolveRelations(
+			DB,
+			[{ section_id: 6, eventos: '[39]' }],
+			'{"eventos.docs":"docs"}',
+			'lg-eng',
+		);
 		const [evento] = row.eventos as Record<string, unknown>[];
 		expect(langsOf(row.eventos)).toEqual(['lg-eng']);
 		expect(langsOf(evento.docs)).toEqual(['lg-eng']);
 	});
 
 	test('without lang every variant comes back (unchanged contract)', async () => {
-		const [row] = await resolveRelations(DB, [{ section_id: 6, eventos: '[39]' }], '{"eventos":"eventos","eventos.docs":"docs"}');
+		const [row] = await resolveRelations(
+			DB,
+			[{ section_id: 6, eventos: '[39]' }],
+			'{"eventos":"eventos","eventos.docs":"docs"}',
+		);
 		expect(langsOf(row.eventos).sort()).toEqual(LANGS2);
 		expect(langsOf((row.eventos as Record<string, unknown>[])[0].docs).sort()).toEqual(LANGS3);
 	});
 
 	test('an empty lang (MCP has no pattern) narrows nothing, as at the top level', async () => {
-		const [row] = await resolveRelations(DB, [{ section_id: 6, eventos: '[39]' }], '{"eventos":"eventos"}', '');
+		const [row] = await resolveRelations(
+			DB,
+			[{ section_id: 6, eventos: '[39]' }],
+			'{"eventos":"eventos"}',
+			'',
+		);
 		expect(langsOf(row.eventos).sort()).toEqual(LANGS2);
 	});
 
 	test('a monolingual target (no lang column) still resolves under lang', async () => {
-		const [row] = await resolveRelations(DB, [{ section_id: 6, place: '[1]' }], '{"place":"terms"}', 'lg-spa');
+		const [row] = await resolveRelations(
+			DB,
+			[{ section_id: 6, place: '[1]' }],
+			'{"place":"terms"}',
+			'lg-spa',
+		);
 		expect(row.place).toEqual([{ section_id: 1, term: 'Valencia' }]);
 	});
 
 	test('auto link and inverse relations are narrowed', async () => {
 		const link = JSON.stringify({ table: 'docs', section_id: 135 });
-		const [auto] = await resolveRelations(DB, [{ section_id: 6, link }], '{"link":"auto"}', 'lg-eng');
+		const [auto] = await resolveRelations(
+			DB,
+			[{ section_id: 6, link }],
+			'{"link":"auto"}',
+			'lg-eng',
+		);
 		expect(langsOf(auto.link)).toEqual(['lg-eng']);
 
-		const [inv] = await resolveInverseRelations(DB, [{ section_id: 6, dd_relations: TABLES.casos[0].dd_relations }], '{"rsc1":"eventos"}', 'lg-spa');
+		const [inv] = await resolveInverseRelations(
+			DB,
+			[{ section_id: 6, dd_relations: TABLES.casos[0].dd_relations }],
+			'{"rsc1":"eventos"}',
+			'lg-spa',
+		);
 		expect(langsOf(inv.dd_relations)).toEqual(['lg-spa']);
 	});
 
