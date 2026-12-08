@@ -20,8 +20,8 @@
  */
 
 import { logSectionSuppressesSectionInfo } from '../concepts/section.ts';
-import { DedaloError } from '../errors/dedalo_error.ts';
 import { sql } from '../db/postgres.ts';
+import { DedaloError } from '../errors/dedalo_error.ts';
 import { labelByTipo } from '../ontology/labels.ts';
 import {
 	getModelByTipo,

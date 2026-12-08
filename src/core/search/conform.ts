@@ -52,16 +52,16 @@ import { conformReferences } from './builders/builder_references.ts';
 import { buildSectionIdFragment, classifySectionId } from './builders/builder_section_id.ts';
 import { buildStringFragment, classifyString } from './builders/builder_string.ts';
 import type { BuilderContext, BuilderOpts, BuilderResult, LeafPolarity } from './builders/types.ts';
-import { BRANCH_TABLE_TOKEN, effectiveOf } from './builders/types.ts';
 import {
+	BRANCH_TABLE_TOKEN,
 	compound,
+	effectiveOf,
 	extractNormalizedQ,
 	fragment as fragmentResult,
 	splitSearchTerms,
 } from './builders/types.ts';
 import { type HopFloor, hopFloorOf, searchComponentReadable } from './component_key.ts';
 import { firstHopSources, hopScopeClause } from './hop_scope.ts';
-import { fitsInt4Id } from './int4_id.ts';
 import {
 	assertValidLang,
 	assertValidTipo,
@@ -69,6 +69,7 @@ import {
 	resolveSqlDataTipo,
 	type SqlTipo,
 } from './identifier_gate.ts';
+import { fitsInt4Id } from './int4_id.ts';
 import { requireRelationIndex, searchStoreCovers } from './search_store.ts';
 
 /**
@@ -1041,7 +1042,14 @@ async function relationLeafConditions(
 	};
 	const conditions: string[] = [];
 	for (const locator of locators) {
-		const componentKey = await locatorComponentKey(locator, scope, keyedSections, table, sink, hopFloor);
+		const componentKey = await locatorComponentKey(
+			locator,
+			scope,
+			keyedSections,
+			table,
+			sink,
+			hopFloor,
+		);
 		conditions.push(locatorCondition(locator, componentKey, sink));
 	}
 	return conditions;

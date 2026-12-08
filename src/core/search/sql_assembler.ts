@@ -56,10 +56,10 @@ import {
 } from '../security/permissions.ts';
 import { noteScopeConsulted } from '../security/scope_ledger.ts';
 import { scopedBrowseCount } from './bare_count.ts';
+import { BRANCH_TABLE_TOKEN } from './builders/types.ts';
 import type { ConformedFilter } from './conform.ts';
 import { conformFilter } from './conform.ts';
 import { composeContains, relationProbeGroups } from './containment.ts';
-import { BRANCH_TABLE_TOKEN } from './builders/types.ts';
 import { planDeepFilters } from './deep_path.ts';
 import {
 	assertOrderColumn,

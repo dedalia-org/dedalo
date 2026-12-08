@@ -17,7 +17,8 @@ import { assertLinear } from '../helpers/linear_timing.ts';
 const svgTag = (id: number): string =>
 	`[svg-n-1--data:{'section_tipo':'test3','section_id':'${id}','component_tipo':'test52'}:data]`;
 
-const textOf = (n: number): string => Array.from({ length: n }, (_, at) => svgTag(at + 1)).join(' ');
+const textOf = (n: number): string =>
+	Array.from({ length: n }, (_, at) => svgTag(at + 1)).join(' ');
 
 describe('tag locator dedup', () => {
 	test('first occurrence wins, distinct identities only', () => {
@@ -26,7 +27,13 @@ describe('tag locator dedup', () => {
 	});
 
 	test('extractTagLocators scales linearly in distinct tags', () => {
-		assertLinear('extractTagLocators', textOf, (text) => extractTagLocators(text, ['svg']), 500, 200_000);
+		assertLinear(
+			'extractTagLocators',
+			textOf,
+			(text) => extractTagLocators(text, ['svg']),
+			500,
+			200_000,
+		);
 	});
 
 	test('tagLocatorsAcrossLangs scales linearly in distinct tags', () => {

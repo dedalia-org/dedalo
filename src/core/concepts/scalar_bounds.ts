@@ -95,13 +95,15 @@ export const boundedLabel = (): z.ZodString => z.string().max(SCALAR_BOUNDS.labe
  * JSON value whose serialized size stays within `searchQBytes` (early-bail walk).
  */
 export const boundedSearchQ = (): z.ZodType<unknown> =>
-	z.unknown().refine(
-		(value) =>
-			typeof value === 'string'
-				? value.length <= SCALAR_BOUNDS.searchQ
-				: !serializedSizeExceeds(value, SCALAR_BOUNDS.searchQBytes),
-		{ message: 'q exceeds the search value bound' },
-	);
+	z
+		.unknown()
+		.refine(
+			(value) =>
+				typeof value === 'string'
+					? value.length <= SCALAR_BOUNDS.searchQ
+					: !serializedSizeExceeds(value, SCALAR_BOUNDS.searchQBytes),
+			{ message: 'q exceeds the search value bound' },
+		);
 /** Any other request-side scalar. */
 export const boundedFreeText = (): z.ZodString => z.string().max(SCALAR_BOUNDS.freeText);
 

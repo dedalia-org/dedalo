@@ -38,8 +38,35 @@ const AUDIT_CASES: ReadonlyArray<readonly [string, string]> = [
 ];
 
 const CORPUS: string[] = (() => {
-	const stems = ['15', '15-img', '15-img_', '15-foto1', '123-2_', 'img', '', '15 -', '0-x-', '15--', 'a-b-c-'];
-	const tails = ['', 'a', 'B', 'ab', 'abc', '-a', '-AB', '-abc', '_b', '1a', ' 2b', '-1', '--a', '-a-'];
+	const stems = [
+		'15',
+		'15-img',
+		'15-img_',
+		'15-foto1',
+		'123-2_',
+		'img',
+		'',
+		'15 -',
+		'0-x-',
+		'15--',
+		'a-b-c-',
+	];
+	const tails = [
+		'',
+		'a',
+		'B',
+		'ab',
+		'abc',
+		'-a',
+		'-AB',
+		'-abc',
+		'_b',
+		'1a',
+		' 2b',
+		'-1',
+		'--a',
+		'-a-',
+	];
 	const exts = ['.jpg', '.JPEG', '.tif', '.mp4x', '.j', ''];
 	const out: string[] = [];
 	for (const s of stems) for (const t of tails) for (const e of exts) out.push(`${s}${t}${e}`);
@@ -54,13 +81,18 @@ describe('tool_import_files filename field letter (RCX-170)', () => {
 	});
 
 	test('the client letter equals the server parse on every corpus name', () => {
-		const diverging = CORPUS.filter((name) => filename_field_letter(name) !== (parseFilename(name).letter ?? ''));
+		const diverging = CORPUS.filter(
+			(name) => filename_field_letter(name) !== (parseFilename(name).letter ?? ''),
+		);
 		expect(diverging).toEqual([]);
 		expect(CORPUS.length).toBeGreaterThan(900);
 	});
 
 	test('control: the retired client regex diverges from the server (the gate can see it)', () => {
-		const old = (name: string) => /^(.*?)-(.*?)-?([a-zA-Z]{1,2})\.([a-zA-Z]{3,4})$/m.exec(name)?.[3] ?? '';
-		expect(CORPUS.filter((name) => old(name) !== (parseFilename(name).letter ?? '')).length).toBeGreaterThan(0);
+		const old = (name: string) =>
+			/^(.*?)-(.*?)-?([a-zA-Z]{1,2})\.([a-zA-Z]{3,4})$/m.exec(name)?.[3] ?? '';
+		expect(
+			CORPUS.filter((name) => old(name) !== (parseFilename(name).letter ?? '')).length,
+		).toBeGreaterThan(0);
 	});
 });

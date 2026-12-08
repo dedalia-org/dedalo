@@ -148,12 +148,9 @@ function buildBetweenFragment(effective: string, context: BuilderContext): Build
 	}
 	const [comparison, bound] = low !== null ? ['>=', low] : ['<=', high];
 	if (bound === null) return false;
-	return fragment(
-		numericEnvelope(context, `${STORED_NUMBER} ${comparison} (_Q1_)::numeric`),
-		{
-			_Q1_: bound,
-		},
-	);
+	return fragment(numericEnvelope(context, `${STORED_NUMBER} ${comparison} (_Q1_)::numeric`), {
+		_Q1_: bound,
+	});
 }
 
 export function buildNumberFragment(

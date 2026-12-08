@@ -40,12 +40,12 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
+import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import type { HarvestDeps } from '../../src/core/harvest/harvest.ts';
 import { ghostscriptAvailable } from '../../src/core/media/engine/ghostscript.ts';
-import type { PinnedHopRequest, PinnedHopResponse } from '../../src/core/security/ssrf_guard.ts';
-import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
+import type { PinnedHopRequest, PinnedHopResponse } from '../../src/core/security/ssrf_guard.ts';
 import {
 	dropSituation,
 	ensureSituation,

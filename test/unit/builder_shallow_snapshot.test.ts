@@ -120,9 +120,11 @@ function paddedDateBounds(expected: string): string {
 
 /** The deliberate rewrites (RCX-130/281/280/282/283), counted so they cannot go vacuous. */
 function rowIdentityRewrite(key: string, expected: string): string {
-	if (key.startsWith('date|') && key.includes('|matrix_time_machine|')) return paddedDateBounds(expected);
+	if (key.startsWith('date|') && key.includes('|matrix_time_machine|'))
+		return paddedDateBounds(expected);
 	if (key.startsWith('number|')) return totalNumberShape(expected);
-	if (key.startsWith('relation_children|')) return expected.replaceAll(CHILDREN_ID_ONLY, CHILDREN_PAIR);
+	if (key.startsWith('relation_children|'))
+		return expected.replaceAll(CHILDREN_ID_ONLY, CHILDREN_PAIR);
 	if (key.startsWith('relation_index|')) return relationIndexPairShape(expected);
 	if (key.startsWith('relation|tm|') || key.startsWith('relation|activity|')) {
 		return typedRelationRefusal(key, expected);

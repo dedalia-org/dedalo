@@ -257,7 +257,13 @@ describe('yearless date q is DROPPED on every "timestamp"-column consumer', () =
 
 describe('builder_date — a year that is no finite integer is refused, never inlined (RCX-280)', () => {
 	const jsonpathCtx = () =>
-		ctx({ alias: 'te3', column: 'date', table: 'matrix_test', sectionTipo: 'test3', dateMode: 'date' });
+		ctx({
+			alias: 'te3',
+			column: 'date',
+			table: 'matrix_test',
+			sectionTipo: 'test3',
+			dateMode: 'date',
+		});
 	test('a 400-digit year → search.invalid_sqo (was `Infinity` in the jsonpath literal → 42601)', () => {
 		for (const year of ['9'.repeat(400), '-' + '9'.repeat(400), 1e15, 'abc']) {
 			expect(() => buildDateFragment([{ start: { year } }], '<', jsonpathCtx())).toThrow(
@@ -282,7 +288,12 @@ describe('builder_date — timestamp bounds: padded, in the date domain, no 19xx
 		});
 	});
 	test('a year outside the timestamp domain is refused, never bound', () => {
-		for (const q of ['99999999', [{ start: { year: 6000000 } }], [{ start: { year: -44, month: 3 } }], '0']) {
+		for (const q of [
+			'99999999',
+			[{ start: { year: 6000000 } }],
+			[{ start: { year: -44, month: 3 } }],
+			'0',
+		]) {
 			expect(() => buildDateFragment(q, '=', tm())).toThrow(
 				expect.objectContaining({ code: 'search.invalid_sqo' }),
 			);

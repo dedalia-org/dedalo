@@ -1783,19 +1783,31 @@ describe('running update run: no verdict while the server says it is not termina
 	// client does not know settles into the version verdict.
 	describe('health_tick_verdict: the run verdicts, in order', () => {
 		const state = { ...init_phase_state('6.4.1'), mode: 'polling' };
-		const base = { run_state: null, state, digest: null, boot_schema: null, boot_schema_moved: null };
+		const base = {
+			run_state: null,
+			state,
+			digest: null,
+			boot_schema: null,
+			boot_schema_moved: null,
+		};
 		const tick = (run: object | null, version: string | null, deadline = 10, now = 1) =>
 			health_tick_verdict({ ...base, version, run, progress: run_progress(run), deadline, now });
 
 		test('a failed run → run_failed, although the expected version answers', () => {
 			for (const run_state of ['MANUAL', 'ABANDONED', 'FAILED_PRE_SWAP', 'REFUSED']) {
-				expect(tick({ state: run_state, terminal: true }, '6.4.1').action, run_state).toBe('run_failed');
+				expect(tick({ state: run_state, terminal: true }, '6.4.1').action, run_state).toBe(
+					'run_failed',
+				);
 			}
 		});
 
 		test('a run that needs a database restore → needs_restore, although the expected version answers', () => {
-			expect(tick({ state: 'NEEDS_DB_RESTORE', terminal: true }, '6.4.1').action).toBe('needs_restore');
-			expect(tick({ state: 'NEEDS_DB_RESTORE', terminal: true }, '6.4.0').action).toBe('needs_restore');
+			expect(tick({ state: 'NEEDS_DB_RESTORE', terminal: true }, '6.4.1').action).toBe(
+				'needs_restore',
+			);
+			expect(tick({ state: 'NEEDS_DB_RESTORE', terminal: true }, '6.4.0').action).toBe(
+				'needs_restore',
+			);
 		});
 
 		test('a rolling-back run is never given a version verdict: poll, then the deadline', () => {

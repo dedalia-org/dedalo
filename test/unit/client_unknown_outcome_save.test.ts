@@ -58,7 +58,10 @@ describe('unknown-outcome save replay window (RCX-035)', () => {
 
 	test('never-replayable codes are outcome-unknown codes the classifier knows', () => {
 		const nonReplayable = codeSet(client, 'NON_REPLAYABLE_CODES');
-		const unknown = codeSet(read('client/dedalo/core/common/js/error_dispatch.js'), 'OUTCOME_UNKNOWN_CODES');
+		const unknown = codeSet(
+			read('client/dedalo/core/common/js/error_dispatch.js'),
+			'OUTCOME_UNKNOWN_CODES',
+		);
 		expect(nonReplayable.length).toBeGreaterThan(0);
 		expect(nonReplayable.filter((code) => !unknown.includes(code))).toEqual([]);
 		expect(nonReplayable).not.toContain('idempotency.in_progress'); // the leader may still answer

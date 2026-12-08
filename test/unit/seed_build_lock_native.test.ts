@@ -618,15 +618,21 @@ describe('the orphan sweep: gone, invalid, and a DROP in progress', () => {
 				() => null,
 				(error: unknown) => error,
 			);
+			// The teardown's settle is awaited whether or not the poll threw; a teardown
+			// failure wins over the poll's own error (thrown after the settle, never from
+			// a `finally`).
+			let pollError: { error: unknown } | null = null;
 			try {
 				for (let poll = 0; poll < 200 && atRelease === null && !sawWaiting; poll++) {
 					sawWaiting = (await dropping()).includes('Lock');
 					if (!sawWaiting) await Bun.sleep(25);
 				}
-			} finally {
-				const failure = await settleWithin(settled, 30_000, 'the teardown');
-				if (failure !== null) throw failure;
+			} catch (error) {
+				pollError = { error };
 			}
+			const failure = await settleWithin(settled, 30_000, 'the teardown');
+			if (failure !== null) throw failure;
+			if (pollError !== null) throw pollError.error;
 		} finally {
 			await unblock();
 		}

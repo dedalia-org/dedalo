@@ -37,12 +37,6 @@ import { initRagHooks } from './ai/rag/bootstrap.ts';
 import { refuseBootWhenNotInstalled } from './boot_refusal.ts';
 import { recordOntologyDataIoDefault } from './config/catalog/maintenance.ts';
 import { config } from './config/config.ts';
-import {
-	bodyRefusalFor,
-	type JsonBodyCaps,
-	jsonBodyCapFor,
-	readJsonBodyWithin,
-} from './core/api/json_body.ts';
 import { projectRoot, readEnv } from './config/env.ts';
 import { refuseBootOutsideWritableRoots } from './config/writable_roots.ts';
 import { AI_MODEL_URL_PREFIX, serveModelRequest } from './core/ai/model_store.ts';
@@ -50,6 +44,12 @@ import { handleCountersRequest } from './core/api/counters.ts';
 import { type ApiRequestContext, dispatchRqo } from './core/api/dispatch.ts';
 import { handleEnvironmentView } from './core/api/environment_view.ts';
 import { anonymousHealthView, buildHealthPayload } from './core/api/health_payload.ts';
+import {
+	bodyRefusalFor,
+	type JsonBodyCaps,
+	jsonBodyCapFor,
+	readJsonBodyWithin,
+} from './core/api/json_body.ts';
 import { handleLabelsRequest, LABELS_PATHS } from './core/api/labels_resource.ts';
 import { handleMapTile } from './core/api/map_tile.ts';
 import { getProcessPoison } from './core/api/process_health.ts';

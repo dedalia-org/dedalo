@@ -1018,9 +1018,9 @@ describe('ReDoS timing proofs — core / diffusion', () => {
 		];
 		for (const pattern of shipped) {
 			const matcher = compileTipoMatcher([pattern], 'redos proof');
-			hostile.forEach((make, index) =>
-				assertLinear(`tipo matcher ${pattern} #${index}`, make, (s) => matcher.matches(s), 5_000),
-			);
+			hostile.forEach((make, index) => {
+				assertLinear(`tipo matcher ${pattern} #${index}`, make, (s) => matcher.matches(s), 5_000);
+			});
 		}
 	});
 
