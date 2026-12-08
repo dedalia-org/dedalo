@@ -4,7 +4,7 @@
  * appending while the swap runs — then the chain verified, then every tamper red. Only the
  * attribute calls (chattr: root's) are recorded instead of run, and their order is asserted.
  */
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import {
 	appendFileSync,
 	chmodSync,
@@ -739,6 +739,24 @@ describe('the root entry, its door and its units', () => {
 		);
 		expect(() => parseArgs(['prune', '--audit-dir', '/a'])).toThrow(/usage/);
 		expect(() => parseArgs(['rotate'])).toThrow(/--audit-dir/);
+	});
+
+	test("ROOT_IO is root's real clock, a real 250 ms settle and a stdout journal line", async () => {
+		const { ROOT_IO } = await import('../src/audit_rotate_main');
+		const before = Date.now();
+		const now = ROOT_IO.now().getTime();
+		expect(now).toBeGreaterThanOrEqual(before);
+		expect(now).toBeLessThanOrEqual(Date.now());
+		const started = performance.now();
+		ROOT_IO.settle();
+		expect(performance.now() - started).toBeGreaterThanOrEqual(245);
+		const log = spyOn(console, 'log').mockImplementation(() => {});
+		try {
+			ROOT_IO.say('[audit-rotate] chain: 1 segment(s)');
+			expect(log.mock.calls).toEqual([['[audit-rotate] chain: 1 segment(s)']]);
+		} finally {
+			log.mockRestore();
+		}
 	});
 
 	test.if(process.getuid?.() !== 0)('main() itself refuses a non-root caller (2), touching nothing', async () => {

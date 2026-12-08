@@ -14,11 +14,16 @@ import { type ChainIo, ROTATE_LOCK, rotateAudit, verifyChain } from './audit_cha
 import { auditAttrExec } from './exec';
 import { flockIo } from './provision/flock';
 
-const ROOT_IO: ChainIo = {
+/** The unit's journal: stdout for progress, stderr for refusals and BROKEN lines. */
+const toStdout = (line: string): void => console.log(line);
+const toStderr = (line: string): void => console.error(line);
+
+/** Root's real chain IO (exported for its own gate: clock, settle and journal line). */
+export const ROOT_IO: ChainIo = {
 	attr: auditAttrExec(),
 	now: () => new Date(),
 	settle: () => Bun.sleepSync(250),
-	say: (line) => console.log(line),
+	say: toStdout,
 };
 
 interface Args {
@@ -91,8 +96,8 @@ export function main(argv: readonly string[]): number {
 		uid: process.getuid?.(),
 		io: ROOT_IO,
 		lockOwner: { uid: 0, gid: 0 },
-		out: (line) => console.log(line),
-		err: (line) => console.error(line),
+		out: toStdout,
+		err: toStderr,
 	});
 }
 
