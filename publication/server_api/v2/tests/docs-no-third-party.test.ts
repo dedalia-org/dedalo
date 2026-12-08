@@ -210,7 +210,12 @@ describe("the renderers' own network defaults are switched off in the options th
 		]) {
 			expect({ name, known: standalone.includes(`${name}:`) }).toEqual({ name, known: true });
 		}
-		// the font switch still governs the vendor's hosted fonts: if they move out from under it, look again
-		expect(standalone).toContain('fonts.scalar.com');
+		// Since @scalar/api-reference 1.87 the bundle loads NO web fonts (system font stack;
+		// `withDefaultFonts` is a deprecated no-op, still passed for older pins). The outcome
+		// that matters is that no hosted font source is named anywhere in the bundle: if a
+		// font host or a remote font file comes back, the switch must be looked at again.
+		expect(standalone.match(/fonts\.(?:scalar|googleapis|gstatic)\.com/g) ?? []).toEqual([]);
+		expect(standalone.match(/https?:\/\/[^`'"\s)]*\.(?:woff2?|ttf|otf)\b/g) ?? []).toEqual([]);
+		expect(standalone.match(/@import\s+url\(\s*['"]?https?:/g) ?? []).toEqual([]);
 	});
 });

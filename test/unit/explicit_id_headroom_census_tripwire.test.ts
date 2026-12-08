@@ -413,8 +413,12 @@ export async function counterAllocated() {
 			// every @ts-expect-error must be consumed (an unused one is TS2578) and every
 			// control must type-check: exit 0, no diagnostic
 			// the repo's own tsc (never bunx: no network, no other version), bounded — a
-			// hung compiler is killed and reported, never a hung suite (fold e59b288c98 #3)
-			const tsc = Bun.spawnSync([join(ROOT, 'node_modules/.bin/tsc'), '--noEmit', '-p', config], {
+			// hung compiler is killed and reported, never a hung suite (fold e59b288c98 #3).
+			// Run UNDER BUN, never the `node_modules/.bin/tsc` shim: its `#!/usr/bin/env node`
+			// exits 127 where no node is installed (the CI image) — same law as
+			// daemon_typecheck_scope_tripwire.
+			const tscEntry = join(ROOT, 'node_modules/typescript/bin/tsc');
+			const tsc = Bun.spawnSync([process.execPath, tscEntry, '--noEmit', '-p', config], {
 				cwd: ROOT,
 				timeout: 90_000,
 				killSignal: 'SIGKILL',
