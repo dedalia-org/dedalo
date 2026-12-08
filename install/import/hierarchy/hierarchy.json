@@ -1812,7 +1812,7 @@
             "data_files": [
                 {
                     "file": "cu1.copy.gz",
-                    "sha256": "266486a446a601516991302c47c96a651b79d5462effe021b985b335b02f5dc3"
+                    "sha256": "4830fa695c1b0622ee8683479e5b3b472c49806ca4424eb0a8c18ac5ba8f79b1"
                 }
             ]
         },
@@ -2584,7 +2584,11 @@
             "data_files": [
                 {
                     "file": "es1.copy.gz",
-                    "sha256": "6e3d0659c0473ad7f1c3abca28e4e40c13f2add4ef1e097d00226867766100df"
+                    "sha256": "6483ed1bfa7d575baf0f8a13b926e39b0b94d1359580ea2344ad0ba0ac80cd37"
+                },
+                {
+                    "file": "es2.copy.gz",
+                    "sha256": "82d9448c46588dc73b8fecd1fea0e3b1db1896f399cf441138713f7de825d6f1"
                 }
             ]
         },
@@ -2829,7 +2833,11 @@
             "data_files": [
                 {
                     "file": "fr1.copy.gz",
-                    "sha256": "ae9d81459a43969b71af9cf8a227d3cc1d99eb6c67758067fe2c38802ec9aeff"
+                    "sha256": "2321e98f8d4ad11556c36439f766099c67617fb2c2e81b4652a9f7dbd08cafa6"
+                },
+                {
+                    "file": "fr2.copy.gz",
+                    "sha256": "a3306a6a438f5dcd361d4eda3498d45a145bb1b6c03318e8b4c83be23a013d43"
                 }
             ]
         },
@@ -2927,7 +2935,7 @@
             "data_files": [
                 {
                     "file": "ge1.copy.gz",
-                    "sha256": "f46458bf11b0a00c54c638cdf1defab4efec9deb6d75919ff45bd7148adbe9f6"
+                    "sha256": "4eb2e42c1f63490956ede8c2585c7480f18ea9679cb2a133b6b902e3f55b1d90"
                 }
             ]
         },
