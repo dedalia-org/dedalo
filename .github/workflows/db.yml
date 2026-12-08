@@ -133,7 +133,7 @@ jobs:
     # runner user that owns the mounted workspace — never root, which defeats the
     # uid/permission gates. ci_workflow_tripwire holds this digest equal to the lock.
     container:
-      image: ghcr.io/dedalia-org/dedalo-ci@sha256:04a0d326338fb259c515fbd40a14ccee4b09e8de0b1c372f9c534c310f569f63
+      image: ghcr.io/dedalia-org/dedalo-ci@sha256:b2667df601c4f8a5bc8ba85ea69f91673f64cf3759e3ce5effb62f0b833e438d
       options: --user 1001 --shm-size 1g
     # In a container job a service is reached by its NAME, not localhost (the tier
     # scripts default DB_HOST to 127.0.0.1 — hosted_env.sh — and honour this).
@@ -211,7 +211,7 @@ jobs:
     # runner user that owns the mounted workspace — never root, which defeats the
     # uid/permission gates. ci_workflow_tripwire holds this digest equal to the lock.
     container:
-      image: ghcr.io/dedalia-org/dedalo-ci@sha256:04a0d326338fb259c515fbd40a14ccee4b09e8de0b1c372f9c534c310f569f63
+      image: ghcr.io/dedalia-org/dedalo-ci@sha256:b2667df601c4f8a5bc8ba85ea69f91673f64cf3759e3ce5effb62f0b833e438d
       options: --user 1001 --shm-size 1g
     # In a container job a service is reached by its NAME, not localhost (the tier
     # scripts default DB_HOST to 127.0.0.1 — hosted_env.sh — and honour this).
