@@ -162,3 +162,10 @@ regexes = ['''^Zx9Qw3Er7Ty1Ui5Op2As4Df6Gh8Jk0LzXcVbNm1Q$''']
 [[allowlists]]
 description = "Test fixture: the sentinel the job-status traversal gate plants in a job's `data` to prove the served row comes from the scratch file and never from outside the scratch dir. `secret:` names the FIELD; the value is a made-up marker."
 regexes = ['''^RCD15_SENTINEL$''']
+
+[[allowlists]]
+description = "Wire-contract ids in a release snapshot (2026-12-08, the 7.0.0-beta.10 cut): changes/7.0.0-beta.10/release.json lists WC ids one per line, and generic-api-key reads a `…keyed-api…` / `…identity-keys` id as the key NAME and the NEXT line's id as its value. Public identifiers of engineering/wire_contract/ entries, not secrets. Exact values only (no path — see the installer block)."
+regexes = [
+  '''^WC-2026-11-28-locator-id-int4$''',
+  '''^WC-2026-12-06-tile-gif-frame-walk$''',
+]
