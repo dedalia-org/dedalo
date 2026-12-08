@@ -137,7 +137,7 @@
  * imports no src/ module.
  */
 
-import { describe, expect, test } from 'bun:test';
+import { beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { stripComments } from '../helpers/strip_comments.ts';
@@ -3041,8 +3041,17 @@ function verdictOf(file: string, invariant: string): LiveVerdict {
 	};
 }
 
+/**
+ * The live census, computed ONCE per run (the classification of every registered gate's
+ * source is the whole cost of this file: ~8 s on a developer machine, ~28 s each on a
+ * GitHub-hosted runner, where the two whole-index tests computing it twice each sat at their
+ * 30 s bound — the anti-vacuity one timed out, 2026-12-08). Filled by the describe's
+ * beforeAll; a read before it ran computes it, so no test can see an empty census.
+ */
+let liveVerdictsOnce: LiveVerdict[] | undefined;
 function liveVerdicts(): LiveVerdict[] {
-	return liveIndexRows().map((row) => verdictOf(row.file, row.invariant));
+	liveVerdictsOnce ??= liveIndexRows().map((row) => verdictOf(row.file, row.invariant));
+	return liveVerdictsOnce;
 }
 
 /**
@@ -3068,7 +3077,14 @@ function describeVerdict(verdict: Verdict): string {
  */
 const CLASSIFY_TIMEOUT_MS = 30_000;
 
+/** The one classification pass, bounded for the slowest runner that executes it (hosted CI). */
+const CENSUS_PASS_TIMEOUT_MS = 120_000;
+
 describe('the census is the index — every registered gate is classified from its source', () => {
+	beforeAll(() => {
+		liveVerdicts();
+	}, CENSUS_PASS_TIMEOUT_MS);
+
 	test(
 		'the index parses, every named gate exists, and the claim set is populated (anti-vacuity)',
 		() => {

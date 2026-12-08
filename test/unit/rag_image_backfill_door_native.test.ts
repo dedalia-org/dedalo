@@ -12,14 +12,30 @@
  * drain through a dispatch that reaches it too. At least one door must be named.
  */
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RagIndexer } from '../../src/ai/rag/indexer.ts';
 import { RagQueue } from '../../src/ai/rag/queue.ts';
 
 const ROOT = join(import.meta.dir, '..', '..');
+
+/**
+ * A changelog fragment's repo-relative path wherever it lives: changes/unreleased/ until a
+ * release is cut, then changes/<version>/ (`bun run changelog release` MOVES it) — a gate that
+ * names the unreleased path goes red at every release cut. Exactly one, or it THROWS.
+ */
+function fragmentPath(name: string): string {
+	const found = readdirSync(join(ROOT, 'changes'), { withFileTypes: true })
+		.filter((entry) => entry.isDirectory())
+		.map((entry) => `changes/${entry.name}/${name}`)
+		.filter((rel) => existsSync(join(ROOT, rel)));
+	if (found.length !== 1)
+		throw new Error(`expected exactly one changes/*/${name}, found ${found.length}`);
+	return found[0] as string;
+}
+
 const TEXTS = [
-	'changes/unreleased/rag-image-context-acl.md',
+	fragmentPath('rag-image-context-acl.md'),
 	'engineering/wire_contract/WC-2026-11-28-rag-image-context-acl.md',
 	// the manual's Operations › Backfill (RCD-08 docs: it once named indexRecordText alone)
 	'docs/administration/ai/rag.md',
