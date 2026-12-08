@@ -1,0 +1,2338 @@
+{
+	"version": "7.0.0-beta.10",
+	"date": "2026-12-08",
+	"from": "v7.0.0-beta.9",
+	"to": "v7.0.0-beta.10",
+	"commits": 1076,
+	"wire_contract": [
+		"WC-2026-11-27-implicit-section-ddo-own-mode",
+		"WC-2026-11-27-indexation-grid-tool-mode",
+		"WC-2026-11-27-login-malformed-argon2-refused",
+		"WC-2026-11-27-root-account-operator",
+		"WC-2026-11-27-subtitles-store-sanitized",
+		"WC-2026-11-27-tm-history-author-visible",
+		"WC-2026-11-28-activity-host-unknown",
+		"WC-2026-11-28-asr-transcript-locked-fill",
+		"WC-2026-11-28-delete-door-bare-callers",
+		"WC-2026-11-28-diffusion-record-slot-key",
+		"WC-2026-11-28-duplicate-parent-link-rule",
+		"WC-2026-11-28-durable-observer-obligations",
+		"WC-2026-11-28-global-row-one-writer",
+		"WC-2026-11-28-hand-install-sibling-judged-by-bytes",
+		"WC-2026-11-28-hierarchy-ensure-serialized",
+		"WC-2026-11-28-import-files-locked-fill",
+		"WC-2026-11-28-import-identifier-claim",
+		"WC-2026-11-28-import-membership-rdf-files",
+		"WC-2026-11-28-import-rdf-locked-fill",
+		"WC-2026-11-28-import-section-membership",
+		"WC-2026-11-28-indexation-grid-media-folder",
+		"WC-2026-11-28-job-status-path-shaped-id",
+		"WC-2026-11-28-json-upload-ceiling",
+		"WC-2026-11-28-keyed-api-cache-private",
+		"WC-2026-11-28-locator-id-int4",
+		"WC-2026-11-28-marc21-batch-size-ceiling",
+		"WC-2026-11-28-mcp-media-path-one-refusal",
+		"WC-2026-11-28-mcp-stdio-request-context",
+		"WC-2026-11-28-mcp-write-scope-children",
+		"WC-2026-11-28-media-stem-in-use-holder-section",
+		"WC-2026-11-28-ocr-langs-probe-memo",
+		"WC-2026-11-28-ocr-langs-probe-never-rejects",
+		"WC-2026-11-28-publication-api-docs-from-pairing",
+		"WC-2026-11-28-publication-statement-timeout",
+		"WC-2026-11-28-rag-image-context-acl",
+		"WC-2026-11-28-rag-seed-acl-gated",
+		"WC-2026-11-28-rdf-term-claim",
+		"WC-2026-11-28-record-delete-one-door",
+		"WC-2026-11-28-registry-delete-cascade-atomic",
+		"WC-2026-11-28-registry-delete-multi-target-atomic",
+		"WC-2026-11-28-relation-index-pool-dump-linear",
+		"WC-2026-11-28-restore-pending-confirm-scope",
+		"WC-2026-11-28-save-order-ontology-mirror-address",
+		"WC-2026-11-28-save-order-section-binding",
+		"WC-2026-11-28-save-parent-link-authz",
+		"WC-2026-11-28-save-section-membership",
+		"WC-2026-11-28-section-id-int4-bound",
+		"WC-2026-11-28-text-area-emit-persons-scoped",
+		"WC-2026-11-28-tm-bulk-label-read",
+		"WC-2026-11-28-tm-restore-parent-link-rule",
+		"WC-2026-11-28-tool-tc-locked-rewrite",
+		"WC-2026-11-28-translation-target-lang-law",
+		"WC-2026-11-28-units-refresh-verb",
+		"WC-2026-11-28-unpublish-delete-chunked",
+		"WC-2026-11-28-update-parent-authz",
+		"WC-2026-11-28-user-duplicate-identity",
+		"WC-2026-11-28-username-unique-on-save",
+		"WC-2026-11-28-writable-roots-remedy",
+		"WC-2026-11-28-write-scope-duplicate-frames",
+		"WC-2026-11-28-write-scope-inverse-frames",
+		"WC-2026-11-28-zotero-batch-size-ceiling",
+		"WC-2026-11-29-publication-api-unreleased-build",
+		"WC-2026-11-30-acquisition-commit-bulk-run",
+		"WC-2026-11-30-agent-provider-door",
+		"WC-2026-11-30-agent-spend-per-turn",
+		"WC-2026-11-30-ancestor-index-every-parent",
+		"WC-2026-11-30-archive-restore-observed",
+		"WC-2026-11-30-archive-restore-untrusted-scope",
+		"WC-2026-11-30-argon2-params-server-owned",
+		"WC-2026-11-30-bulk-revert-admin-door",
+		"WC-2026-11-30-children-authorize-before-probe",
+		"WC-2026-11-30-counters-media-suspect-held",
+		"WC-2026-11-30-dd1758-superseded-owes-nothing",
+		"WC-2026-11-30-diffuse-options-allowlist",
+		"WC-2026-11-30-duplicate-writable-only",
+		"WC-2026-11-30-explicit-id-ceiling",
+		"WC-2026-11-30-health-needs-human",
+		"WC-2026-11-30-health-update-run-terminal",
+		"WC-2026-11-30-hierarchy-root-name-write-grant",
+		"WC-2026-11-30-image-request-data-version",
+		"WC-2026-11-30-image-request-refusal-details",
+		"WC-2026-11-30-inverse-emit-ceiling",
+		"WC-2026-11-30-inverse-search-freeze-before-materialize",
+		"WC-2026-11-30-inverse-search-shape-refusal",
+		"WC-2026-11-30-item-id-law",
+		"WC-2026-11-30-jsonb-unstorable-strings",
+		"WC-2026-11-30-login-decision-binding",
+		"WC-2026-11-30-long-process-dev-only",
+		"WC-2026-11-30-maintenance-door-superuser-flag",
+		"WC-2026-11-30-maintenance-root-and-preauth",
+		"WC-2026-11-30-media-tree-boot-never-from-nothing",
+		"WC-2026-11-30-move-identification-written",
+		"WC-2026-11-30-move-lang-record-obligations",
+		"WC-2026-11-30-move-lang-v7-items",
+		"WC-2026-11-30-observed-data-tag-projection",
+		"WC-2026-11-30-posterframe-extension-server-owned",
+		"WC-2026-11-30-publication-agent-manifest-unaddressable-bounded",
+		"WC-2026-11-30-publication-api-v2-reads-bounded-before",
+		"WC-2026-11-30-publication-api-v2-request-bounds",
+		"WC-2026-11-30-publication-api-v2-resolve-typed-ids",
+		"WC-2026-11-30-publication-api-v2-timing-header",
+		"WC-2026-11-30-publication-host-fapolicyd-rules",
+		"WC-2026-11-30-publication-host-markers-expected",
+		"WC-2026-11-30-publication-host-nothing-published",
+		"WC-2026-11-30-publication-host-push-reason",
+		"WC-2026-11-30-publication-host-reachable-cause",
+		"WC-2026-11-30-rag-store-unsupported",
+		"WC-2026-11-30-recovery-file-generations",
+		"WC-2026-11-30-replace-releases-frames",
+		"WC-2026-11-30-replay-stamps-drain-time",
+		"WC-2026-11-30-source-table-one-owner",
+		"WC-2026-11-30-tag-html-one-pass",
+		"WC-2026-11-30-tag-locator-read-door",
+		"WC-2026-11-30-test-tld-clone-database-names",
+		"WC-2026-11-30-tm-slot-restore-membership",
+		"WC-2026-11-30-tm-user-locator-int",
+		"WC-2026-11-30-update-code-run-readiness",
+		"WC-2026-11-30-write-door-membership",
+		"WC-2026-12-01-publication-host-web-access-computed",
+		"WC-2026-12-05-api-json-body-cap",
+		"WC-2026-12-05-client-config-door",
+		"WC-2026-12-05-column-gate-row-section",
+		"WC-2026-12-05-export-separator-bound",
+		"WC-2026-12-05-import-parser-decode-bounds",
+		"WC-2026-12-05-media-chain-chunk-cap",
+		"WC-2026-12-05-numisdata-acquisition-input-bounds",
+		"WC-2026-12-05-request-list-fanout",
+		"WC-2026-12-05-search-references-leaf",
+		"WC-2026-12-05-search-value-bounds",
+		"WC-2026-12-06-caller-chain-ontology-only",
+		"WC-2026-12-06-check-config-proxy-body-limits",
+		"WC-2026-12-06-client-unknown-outcome-replay",
+		"WC-2026-12-06-csv-import-row-verdict",
+		"WC-2026-12-06-data-cache-generation",
+		"WC-2026-12-06-dataframe-orphan-fix-law",
+		"WC-2026-12-06-diffusion-skip-publication-boolean",
+		"WC-2026-12-06-emission-budget",
+		"WC-2026-12-06-export-record-output-bound",
+		"WC-2026-12-06-export-request-slot-share",
+		"WC-2026-12-06-external-row-memory-bound",
+		"WC-2026-12-06-external-search-source-and-terms",
+		"WC-2026-12-06-frame-target-scope-and-bounded-caches",
+		"WC-2026-12-06-import-code-alias-data-tipo",
+		"WC-2026-12-06-import-files-bulk-run",
+		"WC-2026-12-06-import-files-matcher-and-ids",
+		"WC-2026-12-06-indexation-grid-column-gate",
+		"WC-2026-12-06-media-manifest-walk-bounds",
+		"WC-2026-12-06-notification-banner-shape",
+		"WC-2026-12-06-ontology-source-writes-authored",
+		"WC-2026-12-06-pinned-rename-macos-window",
+		"WC-2026-12-06-prefetch-bounds",
+		"WC-2026-12-06-preset-owner-locator",
+		"WC-2026-12-06-pubhost-audit-rotation",
+		"WC-2026-12-06-publication-api-v2-resolve-honours-lang",
+		"WC-2026-12-06-publication-api-v2-resolve-last-match-wins",
+		"WC-2026-12-06-published-text-area-entities",
+		"WC-2026-12-06-rdf-reader-and-term-bounds",
+		"WC-2026-12-06-record-scope-primitive",
+		"WC-2026-12-06-related-host-route-gate",
+		"WC-2026-12-06-related-references-page-scope",
+		"WC-2026-12-06-relation-children-content-scope",
+		"WC-2026-12-06-relation-index-context-seed",
+		"WC-2026-12-06-search-row-identity-keys",
+		"WC-2026-12-06-tile-gif-frame-walk",
+		"WC-2026-12-06-tm-preview-grant",
+		"WC-2026-12-06-translatable-image-svg-envelope",
+		"WC-2026-12-06-translatable-media-lanes",
+		"WC-2026-12-06-tree-node-record-scope",
+		"WC-2026-12-06-tsv-formula-after-collapse",
+		"WC-2026-12-06-widget-data-containment",
+		"WC-2026-12-07-hierarchy-import-root-section-id-1",
+		"WC-2026-12-07-image-id-translatable-refused",
+		"WC-2026-12-07-map-sources-delivery",
+		"WC-2026-12-07-publication-api-v2-auto-links-resolve",
+		"WC-2026-12-07-publication-api-v2-av-fragments-canonical-schema",
+		"WC-2026-12-07-publication-api-v2-dates-as-stored",
+		"WC-2026-12-07-publication-api-v2-fulltext-column-resolved",
+		"WC-2026-12-07-publication-api-v2-resolve-failures-propagate",
+		"WC-2026-12-07-publication-api-v2-resolve-keeps-order",
+		"WC-2026-12-07-publication-api-v2-timecode-estimate",
+		"WC-2026-12-07-publication-api-v2-unknown-columns-listed",
+		"WC-2026-12-07-search-element-grant",
+		"WC-2026-12-07-thesaurus-root-terms-record-scoped"
+	],
+	"notes": {
+		"action_needed": [
+			"Maps no longer load ArcGIS or DARE by themselves; administrators add them as map sources, relayed or loaded directly.",
+			"Publication API v2 relation resolution no longer hides a failed read behind a 200.",
+			"The nightly database backup now removes old dumps instead of filling the disk.",
+			"A `.env` value followed by a `# comment` on the same line now stops the boot instead of silently reverting to the default.",
+			"The posterframe image type setting accepts only jpg, jpeg, png or webp; any other value stops the server at start.",
+			"Publication host init asks before it gives an existing site home to root",
+			"The publication hosts panel no longer shows Media mount as OK when the shared export is not mounted",
+			"Publication API v2 bounds what one request may read, and the MCP endpoint is bounded like /batch",
+			"Publication API v2 reports its processing time only in the X-Response-Time header",
+			"The semantic index no longer stores oversized fragments of Chinese, Japanese or unpunctuated text.",
+			"Semantic searches now use the vector index instead of reading every stored fragment.",
+			"The web server no longer follows a symlink in an instance's media or client tree to a file another account owns.",
+			"The Publication server API panel opens the API docs on the paired publication host",
+			"Publication host: the v2 API documentation pages work under the site's API path.",
+			"Re-rendering an instance's units is the installer's `--refresh-units` verb: root never runs a file of the instance folder."
+		],
+		"entries": [
+			{
+				"type": "security",
+				"audience": "user",
+				"title": "Removing a dataframe value can no longer empty records of projects you cannot see, and a photo identification is not sent twice."
+			},
+			{
+				"type": "security",
+				"audience": "user",
+				"title": "\"The indexation grid hides columns the user may not read.\""
+			},
+			{
+				"type": "security",
+				"audience": "user",
+				"title": "\"A user can no longer make an editing preset owned by another user.\""
+			},
+			{
+				"type": "security",
+				"audience": "user",
+				"title": "Users limited to some projects no longer see who is editing, what is being processed, or which colleagues are active in records outside those projects."
+			},
+			{
+				"type": "security",
+				"audience": "user",
+				"title": "The \"related\" field no longer shows the titles of records outside the user's projects, and lists at most 100 references per record."
+			},
+			{
+				"type": "security",
+				"audience": "user",
+				"title": "The children list of a term no longer shows the content of children you are not allowed to read."
+			},
+			{
+				"type": "security",
+				"audience": "user",
+				"title": "The index of records pointing at a term no longer shows content from an unrelated record of each section."
+			},
+			{
+				"type": "security",
+				"audience": "user",
+				"title": "Searches no longer reveal records from other projects, and several filters that failed or matched the wrong records now work."
+			},
+			{
+				"type": "security",
+				"audience": "user",
+				"title": "The thesaurus tree no longer shows terms of records outside the user's projects, and large trees can no longer stall the server from a search."
+			},
+			{
+				"type": "security",
+				"audience": "user",
+				"title": "Exported CSV and TSV files now also neutralize spreadsheet formulas that follow leading spaces or line breaks."
+			},
+			{
+				"type": "security",
+				"audience": "user",
+				"title": "The assistant's saved conversations belong to the user who had them and are removed at logout."
+			},
+			{
+				"type": "security",
+				"audience": "user",
+				"title": "A media file is stored only under a file type the server chose and checked, never one sent by the browser."
+			},
+			{
+				"type": "security",
+				"audience": "user",
+				"title": "Record values in the autocomplete filters and the ontology parser are shown as plain text."
+			},
+			{
+				"type": "security",
+				"audience": "user",
+				"title": "A transcription's persons helper no longer shows records or people from projects you cannot read."
+			},
+			{
+				"type": "security",
+				"audience": "user",
+				"title": "Searching through a related field now needs the same permission as seeing it."
+			},
+			{
+				"type": "security",
+				"audience": "user",
+				"title": "Subtitles stored for the Subtitles tool can no longer carry executable markup"
+			},
+			{
+				"type": "changed",
+				"audience": "user",
+				"title": "Media uploads now appear in the Time Machine, and a batch import's revert removes the records it created with their media."
+			},
+			{
+				"type": "changed",
+				"audience": "user",
+				"title": "A calculated portal (a mirror of other records) can no longer be edited by hand; a mirror of a mirror stays correct after a restore."
+			},
+			{
+				"type": "changed",
+				"audience": "user",
+				"title": "Component history and Time Machine lists show who made each change to every user who can read that history"
+			},
+			{
+				"type": "changed",
+				"audience": "user",
+				"title": "\"Zotero import: the same item key from two Zotero libraries now gives two records.\""
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "The Spain, France, Cuba and Georgia toponymies install without terms that had more than one parent."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "A field the search panel offers can be added by every user who sees it."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "The thesaurus no longer lists a top term the user cannot open."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Progress streams no longer drop or garble updates, and record links open the right place."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "CSV imports now report and stamp each row by what was actually written, and refuse dataframes that point into another section."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "\"Presets and hierarchy lists no longer stay stale after a save made during their read.\""
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "\"Ignore the publication status\" now applies to one publication run only, and only for global administrators."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Re-importing a file whose identifier field is an alias no longer creates duplicate records."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "A file import can now be undone as one operation."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Media and CSV imports can no longer exhaust a section's record numbers or stall the server on an unusual file name."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "The thesaurus tree no longer creates empty terms from stray drops, and refreshes the term you edited."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Several tools now show and save exactly what they claim to."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Automatic transcription saves into the language it transcribed, and swapping speakers keeps both people."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Restoring or saving one language of a translatable media field no longer removes the other languages' files."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "A save whose result was lost is never stored twice."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Opening the related records of a heavily cited record works for any number of records."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Audio-only files (MP3…) uploaded to an audiovisual field are processed completely again."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "An acquisition import can now be undone as one operation."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Searching by a broader term now finds records filed under terms with several broader terms or deep hierarchies."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Propagating or importing one value into many records no longer gives later records the first record's item ids."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Deleting a tag from a transcription no longer undoes an edit saved at the same moment."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Opening a record that many records point to no longer loads every one of those links at once."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Text containing characters the database cannot store is now refused with a clear message."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Replacing or clearing a field now also removes the qualifiers attached to the values it drops."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "The summed-dates widget counts years before 100 correctly."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Restoring from the Time Machine no longer writes data frames into fields the section does not have."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "The export preview is usable on a phone."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Media folder names may no longer contain & # ? % or a backslash."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "A server transcription no longer replaces a transcript someone saves at the same moment."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "A bibliography acquisition and a Zotero or MARC21 import of the same publication at the same time no longer create two records."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Opening a record whose text holds many unfinished tag marks no longer freezes the browser tab; the tags render as before."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "A CSV import in append mode no longer freezes the server on a text cell full of unfinished tags."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Published fields that join values from several linked sections no longer merge two different records that share an id."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Exports that spread related values into many columns no longer keep the server busy for minutes."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Exporting a text with many unfinished tag marks no longer freezes the server; the exported cells are unchanged."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "An image file name already used in the same media folder by a record of another section is refused."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Image file names may no longer contain & # ? or %."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Importing files no longer overwrites a filename or date someone saves at the same moment."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Importing the same Zotero or MARC21 file twice at once no longer creates duplicate records."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Importing RDF no longer overwrites a field someone saves at the same moment."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Thesaurus indexation thumbnails use the media folder's naming rule."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Uploading a file into a JSON field is limited to 64 MB."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "An image file name stored before & # ? % were refused can no longer be changed while its files exist."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "A semantic-search ranking or a related-records search naming a record id too large to exist no longer fails."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "A MARC21 import now reads at most 64 MB of files at once."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "A refused image file name now names the record that holds it with its section"
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Two RDF imports linking the same new term at once no longer create duplicate term records."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Opening the indexation list of a heavily referenced record no longer stalls the server."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Searching the Id field with a number too large for a record id no longer breaks the list."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "A transcription with many unfinished tag marks no longer freezes the server; what every view shows is unchanged."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Editing a text with thousands of tags no longer freezes the page for seconds."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Shifting all timecodes no longer undoes a transcription edit saved at the same moment."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Automatic translation only writes a language the installation uses, into a translatable field."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "A Zotero import now reads at most 64 MB of exports at once."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "\"CSV import: a record number above the limit inside a cell is refused with its own message, and the rest of the row is imported.\""
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "A number search with only one end of the range (5... or ...5) now finds the values on that side."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "Thesaurus and Ontology tree search no longer stops working until reload (Safari)."
+			},
+			{
+				"type": "fixed",
+				"audience": "user",
+				"title": "\"An interface language this installation does not offer, left on an old session, is no longer used.\""
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "An export can no longer exhaust the server's memory through one record whose values repeat on many rows."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "One user can no longer block everyone else's exports by keeping several exports open."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Records fetched from external services are remembered within a memory limit, configurable with DEDALO_EXTERNAL_ROW_CACHE_BYTES."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Searches in external catalogues now check that the field belongs to the record type it names, and limit the length of the search."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The manual install runs root commands one sudo line at a time, never in a root shell."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The list of media files a publication host sends is now read within limits, set with DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_ENTRIES and DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_CHARS."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Published text fields can no longer carry script to your public website."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The RDF import can no longer exhaust the server's memory or the database with a hostile linked-data document."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The map tile proxy now measures a GIF by its picture, not only by its declared screen, and no longer relays animated GIFs."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Any logged-in user could read another user's complete activity history through an information widget; this is closed."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "An oversized request to the API is refused before the server reads it."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "MARC21 and RDF/XML imports read files in linear time."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Uploaded files and stored texts are checked in linear time."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The coin acquisition tool reads auction pages in linear time."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The shipped web server sites limit request bodies to what the engine accepts."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "No pattern match in the server can be made to run for minutes by crafted text."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The assistant no longer sends the screen summary or a local model's earlier answers to an external model."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The assistant's daily token limit now holds — each model call is reserved, input included, before it is made."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The assistant and the AI searches now have firm size limits — tool calls per step, tool calls at once, similarity seeds, cluster neighbours and search rows."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "An archive restore no longer writes files outside its records' own media, and restores user accounts or profiles only when you name them."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "A stored password hash must use the server's Argon2 parameters, and a login never runs a hash above a fixed cost"
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Reverting a batch run is now refused on the server for anyone who is not a global administrator."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "An empty list of sections the assistant may write to now allows none in change plans too."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Adding children to a thesaurus term no longer reveals records the user cannot see."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The post-restore counter repair reads only files the engine named, and no longer applies an implausible section number."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "A publication request can only set the run options the server allows"
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Duplicating a record no longer copies fields the person duplicating it is not allowed to edit."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Checking a hierarchy no longer renames a root term in a section the user may not edit."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "On a publication machine shared by several instances, one instance's agent can no longer freeze or empty the others' part of the nginx media map."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The installer's commands no longer share the operator's terminal."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "A v6-migrated install with `DEDALO_PROTECT_MEDIA_FILES=true` now runs in `private` media mode, as documented."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "A login that overlaps a deactivation or password change no longer opens a session"
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "A background data-version update belongs to the user who started it"
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Only root can switch maintenance mode or the banner, and maintenance also holds password recovery"
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The in-application assistant can no longer read the server folder reserved for the stand-alone MCP server's imports."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The nginx media-rule copy refuses a single quote outside a double-quoted string, so the service user can no longer smuggle directives into root's nginx."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "On nginx, the host-wide media map is now accepted only when it is exactly the map this release generates."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "On nginx, an update that changes the media rules now says that nginx still serves the old ones, and --refresh-units copies them."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Symbol tags in a text can no longer create false indexations or block the mirror that lists them."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Password recovery and login can no longer be guessed faster by sending many attempts at once"
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "A publication host's fapolicyd rule is never written for a Bun in a shared program directory"
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The publication host's guided install never runs a Bun that is not root's alone."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The publication host's nginx media include is checked by an allowlist parser that fails closed."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The installer no longer copies an older release's root-run scripts over newer ones."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The root installer no longer hangs on a planted build stamp in an instance's tree."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "A password hash is no longer handed out by the raw read or the raw export"
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Revoking a permission or tool can no longer be undone by a request already in flight"
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "A list's remembered navigation can no longer grow without limit"
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The site builder's provisioner no longer writes or sets a mode through a link planted in a directory the daemon owns."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The site builder's provisioner reaches every directory it writes in one real directory at a time, so a link planted above the file is refused."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Text tags hidden inside another tag's data can no longer add attributes to the rendered page."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "A drawing or image tag in a text field no longer reveals another record's media path"
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The long-process stress test of the maintenance panel is refused outside a development server."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The web server no longer follows a symlink in an instance's media or client tree to a file another account owns."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Every write now checks that the field belongs to the record's section."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Restoring an archive can no longer give a Users record another account's login name, nor change root's password"
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The login and password-recovery throttles count an IPv6 client by its /64 network."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "A job-status request can no longer read or change files outside the job folder."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Publication API v2 responses behind API keys are no longer cacheable by shared proxies."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The AI assistant and MCP record delete now obey the same rules as deleting in the web client."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The MCP media upload no longer reveals which files exist on the server."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "An MCP service account no longer reads backlinks it has no grant on."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The AI write allowlist now also covers the child records a children field changes."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Opening upload panels no longer starts one Tesseract process per request."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Publication API v2: an IPv6 network can no longer bypass the rate limit, and the limiter's memory is bounded."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Publication API v2 time limits now stop slow database statements, MCP included."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Image search no longer shows descriptive fields the user's profile hides."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Similarity searches no longer reveal records outside the caller's access."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Re-rendering an instance's units is the installer's `--refresh-units` verb: root never runs a file of the instance folder."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The AI write allowlist now also covers the TLD a deleted registry record uninstalls."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Reordering thesaurus terms now requires edit permission on the section the terms belong to."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Setting a term's parent in its edit form now checks the new parent the way a move does."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Restoring a term's parent from the Time Machine now checks the parent the way a move does."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Moving a thesaurus term now requires edit permission where it lands, and a parent that exists."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Moving or adding a thesaurus term now also checks the siblings it renumbers and that the parent can show it."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Duplicating a user no longer copies its username, password or email"
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "A login name already used by another account can no longer be saved"
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The AI write allowlist now also covers the frame records a duplicate copies."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "The AI write allowlist now also covers links stripped by a delete and dataframe records it empties."
+			},
+			{
+				"type": "security",
+				"audience": "admin",
+				"title": "Root's password is changed on the server with `bun run root:password`, which also ends root's open sessions."
+			},
+			{
+				"type": "changed",
+				"audience": "admin",
+				"title": "A translatable image that names its files by image_id is now refused as a configuration error."
+			},
+			{
+				"type": "changed",
+				"audience": "admin",
+				"title": "Maps no longer load ArcGIS or DARE by themselves; administrators add them as map sources, relayed or loaded directly."
+			},
+			{
+				"type": "changed",
+				"audience": "admin",
+				"title": "Editing a machine name in the Ontology no longer blocks halfway — each field saves, and the node is applied once its configuration is complete."
+			},
+			{
+				"type": "changed",
+				"audience": "admin",
+				"title": "An installed hierarchy can now be re-imported from *Maintenance › Install hierarchies*, behind an explicit warning."
+			},
+			{
+				"type": "changed",
+				"audience": "admin",
+				"title": "A `.env` value followed by a `# comment` on the same line now stops the boot instead of silently reverting to the default."
+			},
+			{
+				"type": "changed",
+				"audience": "admin",
+				"title": "The server no longer builds the media folders at start when the media volume looks unmounted; it reports it instead."
+			},
+			{
+				"type": "changed",
+				"audience": "admin",
+				"title": "The posterframe image type setting accepts only jpg, jpeg, png or webp; any other value stops the server at start."
+			},
+			{
+				"type": "changed",
+				"audience": "admin",
+				"title": "Publication host: the guided install creates the MariaDB databases and the read-only account of the public APIs itself."
+			},
+			{
+				"type": "changed",
+				"audience": "admin",
+				"title": "Publication host init asks fewer questions, and a second run of a converged host asks none"
+			},
+			{
+				"type": "changed",
+				"audience": "admin",
+				"title": "Publication host init asks before it gives an existing site home to root"
+			},
+			{
+				"type": "changed",
+				"audience": "admin",
+				"title": "A guided publication-host install that did not finish keeps your answers for the next run"
+			},
+			{
+				"type": "changed",
+				"audience": "admin",
+				"title": "The publication host form explains its Layout choice and proposes the one that fits the server"
+			},
+			{
+				"type": "changed",
+				"audience": "admin",
+				"title": "The publication host's public-gate check explains itself, and the panel proposes its probe files"
+			},
+			{
+				"type": "changed",
+				"audience": "admin",
+				"title": "/health now says whether an update run is finished and which phase it is applying."
+			},
+			{
+				"type": "changed",
+				"audience": "admin",
+				"title": "Rebuilding the ontology recovery file keeps earlier copies and refuses a damaged ontology."
+			},
+			{
+				"type": "changed",
+				"audience": "admin",
+				"title": "A work system installed from a git checkout can now push the Publication APIs, as an unreleased build that is marked as one."
+			},
+			{
+				"type": "changed",
+				"audience": "admin",
+				"title": "Publication host install no longer asks for the MariaDB socket file it found, and the panel lists every public address init fetched."
+			},
+			{
+				"type": "changed",
+				"audience": "admin",
+				"title": "Publication host install: the draft names the databases; the database account is asked once, read-only, with the statements that create it."
+			},
+			{
+				"type": "changed",
+				"audience": "admin",
+				"title": "The publication host guide is split into one page per path, and every item the guided install reports has its own entry in Troubleshooting."
+			},
+			{
+				"type": "changed",
+				"audience": "admin",
+				"title": "Publication host on one machine: the guided install creates the group that may reach the agent."
+			},
+			{
+				"type": "changed",
+				"audience": "admin",
+				"title": "Publication host: the guided install's questions explain themselves and are answered with a number."
+			},
+			{
+				"type": "changed",
+				"audience": "admin",
+				"title": "A publication job already queued for an element that is then excluded is no longer run"
+			},
+			{
+				"type": "changed",
+				"audience": "admin",
+				"title": "Every activity-log entry of one password conversion run now carries the same run id."
+			},
+			{
+				"type": "added",
+				"audience": "admin",
+				"title": "An Ontology node whose machine-name configuration is incomplete is now shown as such — in its edit form, in the tree, in the inspector and in the ontology tools."
+			},
+			{
+				"type": "added",
+				"audience": "admin",
+				"title": "Check config reports a web server whose body limits no longer fit the engine."
+			},
+			{
+				"type": "added",
+				"audience": "admin",
+				"title": "A publication host's audit trail is rotated monthly, sealed and hash-chained."
+			},
+			{
+				"type": "added",
+				"audience": "admin",
+				"title": "Publication host install: the guided install ends by fetching every public address through the web server, and says what to do about each one that does not answer."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Installing a thesaurus whose top term is ambiguous (Spain, Cuba, France) no longer fails."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Publication API v2 audiovisual fragments now play the passage they show."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Publication API v2 relation resolution now keeps the stored order."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The dataframe integrity fix no longer removes frames saved before their item, and every removal is recorded in the history."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The maintenance notification banner shows your message and stays up."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "\"Lists no longer load linked records that no column shows.\""
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Publication API v2 relation resolution now returns only the requested language."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The code-update panel keeps watching a long update instead of declaring it finished."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A developer server restarts into the new code after a code update"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A macOS developer install no longer stops when Firefox's profile folder is protected"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "\"Publication host guided install: one edit per virtual-host file, and a pairing from an earlier run is no longer claimed as verified.\""
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A stopped seed compile no longer keeps the cluster-wide compile lock."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Installing the work system no longer restarts fapolicyd"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Large chunked uploads no longer stall at 100% behind the nginx rate limit."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The publication host's guided install checks Apache's alias module too"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Saying no at a publication-host install's confirmation leaves nothing behind"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The publication host installer no longer reports an unanswered fapolicyd check as a denial"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The publication-host init report no longer lists an answered decision as one you still need to make"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The publication-host init page says the read-only account check runs on every run"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Every stop of a publication-host init run ends with the command that runs it again"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Init no longer claims fapolicyd applied the removal of its rule before it did"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Publication-host init removes the installer's fapolicyd rule when it is stopped or refuses to start"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Answers a publication-host init run keeps are dated by the run, not by each answer"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A kept \"Apply these changes?\" answer quotes the question as it was asked"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Publication-host init judges only its own server's MariaDB and shows every command a stop needs"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A publication-host init re-run with MariaDB stopped says so, and never \"everything is already right\""
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Publication-host init lists everything you must do yourself, before and after the run"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A publication-host init run prints its report once, and each fact once"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A publication-host init question about a change to your file shows that change with it"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The publication-host init question list shows the lines its answers refer to"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A publication-host init re-run says again whether the database account can only read"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Publication-host init checks whether Dédalo was restarted with the agent's group"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Publication-host init repeats the Dédalo restart it cannot see"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A stop signal at an init question now says how to run init again"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Publication-host init checks the MariaDB socket again when it names it after Apply"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Publication-host init no longer says a stopped MariaDB's socket was found"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The publication-host init stop lists every question the next run asks"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A publication-host init stop for MariaDB names only the questions the next run really asks"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A publication-host init run that stops lists the undo of everything it created"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The publication-host init stop before the first question says each thing once"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A failed Bun download on the publication host now says how to run the installer again"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Installing the publication host no longer restarts fapolicyd"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The publication host installer refuses a newline in its command"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Stopping the publication host installer at its first question now says how to run it again"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The publication host panel now knows whether the web server reaches shared media"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The publication panel shows its API facts as labelled rows and proposes a new database name"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Probe media on a publication host shows its findings in words, not as raw data"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Listing the publication host's questions no longer restarts fapolicyd"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The Publication API v2 address without its final slash no longer answers \"not found\" on Apache"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The Publication server API panel says its settings are this work system's"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The site builder's provisioner no longer fails when its starting directory is removed"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Restoring an archive now updates the records that depend on the restored ones."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The backup check before a destructive maintenance action or a code update now counts only dumps of this installation's database."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A failed site-builder backup now raises its own alarm, which names the failing unit and stays until that backup succeeds."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Reverting a batch now records in Activity the records it deletes, and a parent gaining a child during its deletion is kept."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Reverting the revert of a very large batch run no longer freezes the server."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Updating the cache or propagating a value over a whole section no longer loads every record into memory first."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A code update is refused when DEDALO_BACKUP_PATH would hide its restore point from the rollback units."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A non-numeric or out-of-range number setting falls back to its default and says so"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "On a Docker install, the engine's healthcheck no longer restarts the container during a slow start after a restart or a reboot."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "One badly named file on a copy-mode publication host no longer stops that host's media copy."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The nightly database backup now removes old dumps instead of filling the disk."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A record number near the database limit can no longer stop a section from creating records."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "RHEL with fapolicyd: the work system installs, publishes and pairs without trusting files one by one"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A v7 server started on a v6 database that was never migrated no longer changes it, and is no longer restarted every 30 seconds."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Installing the same empty thesaurus twice at the same time no longer creates two Hierarchies records for it."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Resetting a thesaurus to its shipped terms now records every term it deletes in the Time Machine."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The installer's run record now survives a power cut, and --abort checks the database itself before deciding whether to reset it."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Two installer runs at once on a fapolicyd server no longer break each other."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The installer no longer leaves its own fapolicyd rule file on the server."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Saving a record that thousands of others point to no longer holds it locked while all of them are listed."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A model file being downloaded is no longer discarded by a request that arrives before the download ends."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Administration and install pages no longer describe behaviour the engine does not have."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The boot refusal for a moved DEDALO_BACKUP_DIR now names the right value to set back."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The Publication server API panel lists its settings in words instead of raw JSON"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The publication API v1 documentation page no longer contacts validator.swagger.io"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Forgetting a publication-host install's kept answers no longer needs the source"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A publication host's fapolicyd rule file that was written but never loaded is loaded by the next run"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Running the publication host's guided install again works under fapolicyd"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "RHEL with fapolicyd: the first API push works, the installer's own package installs, and a re-run no longer asks to change a file's owner"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The first apply of a publication host no longer reports a removed vhost reference."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "First use waits for the API push and shows its result, instead of asking you to reload"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The guided publication-host install now installs its Bun on a server where fapolicyd runs."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Ctrl-C at a question of the publication host's guided install stops the install"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A failed run of a publication host's guided install says how to take back what it created, and why the web server refused a change"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The guided install finds a MariaDB under another unit name, and remembers that MariaDB is elsewhere"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Publication host init says that MariaDB is missing instead of asking six questions about it"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A MariaDB that is not running no longer sends the guided install of a publication host down the by-hand path"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The guided install of a publication host counts the access you granted the agent on the media directory"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Publication host init checks that the web server can reach the media directory, and installs setfacl first when it is missing"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Publication host init's last line names the next true step, not First use again"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Publication host init works on a server whose Dédalo work system runs on nginx"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A real pairing by the guided publication-host install no longer prints a dry-run line."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Publication host init checks what only you can install before it asks anything"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Every run of a publication host's guided install checks again that the APIs' MariaDB account can only read"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The guided install's own fapolicyd rule file is removed however a converged run ends"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The guided publication-host install names the database and the account it created, and checks the account on every run."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A publication host's guided install no longer repeats itself or names answered questions as still open"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The guided publication-host install's stop screen asks nothing it did not ask, and quotes the command to run again."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "After a failed step, the guided publication-host install no longer lists undo commands as things still to do."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A publication host's guided install names an audit trail it cannot read instead of saying \"not paired yet\""
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The publication host's install block can be pasted whole, and a RHEL host no longer needs a hand-run fapolicyd trust entry"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "install.sh of the publication host puts the terminal back when it is interrupted"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Publication host: init says when the agent cannot reach the media directory, with the lines that grant it"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The publication hosts panel no longer shows Media mount as OK when the shared export is not mounted"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A publication host nothing was published to yet no longer shows Media mount as blocked"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The publication hosts panel no longer says that the guided install asks for a read-only account"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Publication hosts panel: a public URL is read as typed, and the empty panel points to the install that pairs by itself"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The publication host panel says who can tell whether the web server reaches the media, and turns OK once it is proved"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A new publication host on this server is proposed with the web server Dédalo already runs behind"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The publication-hosts panel keeps waiting for a push through a failed status read."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Listing a publication-host install's questions no longer changes the server"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Listing a publication-host install's questions no longer leaves an instance lock behind"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Publication host: \"unreachable\" after the install now says that Dédalo must be started from a new login"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Publication host: the documented API v1 calls answer again on Apache and nginx"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Publication host init no longer asks to move logs the distribution already rotates on Debian and Ubuntu, and no longer creates an empty log directory"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The Publication API v2 documentation pages no longer contact any other server."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Publication host: a database that does not exist yet is said, with the statement that creates it; a failed API push says why."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The semantic index no longer stores oversized fragments of Chinese, Japanese or unpunctuated text."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Semantic searches now use the vector index instead of reading every stored fragment."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "With semantic search on, a missing index queue no longer makes every save fail."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A record the semantic index failed to index is no longer forgotten after five attempts."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The `--refresh-units` command now also re-renders the local certificate authority's renewal drop-in."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Recalculated fields finished after a restart are now dated at the moment they are written."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A republished record is no longer removed by an older pending unpublish"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The installer refuses an instance name that is one of its own directory names."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A failed restore now says it left maintenance mode on, and the restore steps start the watchdog timer again."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A database restored by the restore door keeps the encoding, locale and access rights of the one it replaces."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Retention windows on the activity log and the publication ledger now end exactly on time, whatever the database time zone."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The retention scheduler documentation now says what it deletes at default settings."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "An unpublish the publication run could not finish is no longer dropped"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A fresh install now completes on a database whose required extensions a superuser created in advance."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Two sections can no longer publish into one database table"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A restored record no longer shows an unpublish as pending"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A record's change history is ordered by when changes were saved, not by the clock time on each one."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A failing media or tree backup no longer fills the backup volume with partial copies, and two runs into one destination no longer collide."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "On the trial Docker stack, the engine now sees the nightly database backups."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Unpublishing a record never reports success it cannot prove"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The retry queue no longer removes a record republished a moment before"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The administration guide no longer tells you to reset a user's password in SQL."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A Publication API v2 trial boot left running by an interrupted release install is now stopped before its folder is removed."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Migrating a v6 config now moves database dumps to DEDALO_BACKUP_DIR and no longer copies DEDALO_BACKUP_PATH."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The new code's start-up confirmation is retried until the database answers."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "An interrupted code update no longer blocks every later update and restore on a container install."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "An image update can no longer be requested while the database is off the code's data version."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A refused image update request is now explained in the reader's language."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The Maintenance area manual now lists who may run each operation, generated from the rules the server enforces."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A record move's \"Moved from\" stamp now works for URL and link references, and is never created for an empty move."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The move_locator transform now writes the \"Moved from …\" stamp its definitions declare."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Moving a component's language now behaves like any other save, and a locator move no longer overwrites a concurrent edit."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The move_lang transform now moves v7 data, and moves its history only with it."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The move_locator transform no longer loads every referencing record into memory at once."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Rebuilding the ontology recovery file never leaves the recovery slot empty, and a damaged counts file stops the rebuild."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Registering tools twice at the same time no longer creates duplicate tool records."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The Update code panel protects the right restore point after a restore."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A code update that rolled itself back stays rolled back when the new code restarts."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A full disk at the start of a code update no longer blocks every later update until a restart."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Opening the maintenance panel can no longer move a table's id sequence backwards."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The database sequence check repairs the core tables' id sequences again, and says so when a repair fails."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The Update code panel no longer says \"ready\" while an update run blocks a new one."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The start-up check of a production instance's writable folders now covers every folder Dédalo writes, including the media job folder and the published files folder."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Activity entries written by background work show the IP as unknown instead of leaving it blank."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Removing a very large number of records from the public site no longer fails."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The numismatic acquisition tool now logs the image records it removes after a failed coin import."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "\"Updates on a Docker install no longer end as failed after their work landed.\""
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Two publication elements can no longer silently overwrite each other's rows in a shared global table."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "On a host with an instance installed by hand, the shared systemd templates are upgraded again."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Pressing Generate twice on a hierarchy no longer creates two root terms."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The Docker image updater in build mode checks the new release's service pins before it moves anything."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "RDF and media-file imports no longer write fields of another section."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Imports refuse columns and map entries that are not fields of the target section."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "\"The unit re-render command offered after an update names the right instance.\""
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A restart right after a save no longer leaves automatic lists out of date."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A momentary Tesseract failure no longer breaks the upload panel for a minute."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Every remaining ontology-derived answer the server keeps in memory is now protected from a concurrent ontology change."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "An ontology edit is no longer undone in the server's memory by a page that was loading at the same moment."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Ontology labels, section buttons and aliases no longer keep an old answer read while an ontology change was being saved."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The Publication server API panel opens the API docs on the paired publication host"
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "provision init no longer offers a skip that refuses the run, and an FPM configuration that fails its own test is a step with its fix, not a crash."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "provision init pairs again on Ubuntu 24.04 and every other supported system."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The public-site check stays fast on very large publication stores."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The one-machine publication-host install no longer fails with *a symlink is absolute, dangling or leaves the source* under node_modules/.cache."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Publication host: an answer of \"by hand\" to the settings file or to a refused apply no longer lets the rest of the install run."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "On one machine, provision init pairs with the work system even when no dedalo-ts service runs it."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "provision init no longer refuses the run when you answer skip to web.logs, and suggests log names that are rotated."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "\"Publication host: the API docs pages work behind an nginx site that serves its own static files, and pairing fills in the host's public address.\""
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Publication host: the v2 API documentation pages work under the site's API path."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Publication hosts panel: Propose works for every domain and keeps what you typed; the public URL is no longer doubled; a refusal says why; the tab no longer opens empty."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Publishing a large, heavily cited section no longer grows server memory for the whole run."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Publication API v2 relation resolution no longer hides a database time limit as a success."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Publishing records that cite very many thesaurus terms no longer grows server memory for the whole run."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Deleting a hierarchy or ontology registry record now uninstalls its TLD all at once, or not at all."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Deleting several hierarchy or ontology registry records at once now uninstalls all their TLDs, or none."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Reordering thesaurus terms no longer changes the order of ontology nodes."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Saving and propagating refuse a field that does not belong to the record's section."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Time Machine shows the bulk-process name again and no longer releases your edit locks."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Time Machine restores refuse a field that does not belong to the record's section."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A restart no longer confirms an update that is waiting for a database restore."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "Restoring the previous code while an update waits for a database restore is no longer undone."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A production instance that refuses to start because a path in `.env` is outside its writable roots now names the fix that works."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "\"Update cache: an audiovisual duration is measured and written only while no upload or build is working on that file.\""
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "An update on a hand-deployed instance no longer offers a units re-render command that cannot run."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A section's own list always reads from the section itself, and its columns keep the section's mode."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "A damaged stored password no longer makes the login fail with a server error."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "An ontology update no longer fails because the test suite's `test` TLD was offered or selected."
+			},
+			{
+				"type": "fixed",
+				"audience": "admin",
+				"title": "The Update data panel's root-only warning and its empty-selection question are now translated."
+			},
+			{
+				"type": "security",
+				"audience": "developer",
+				"title": "\"Nested reads verify their position against the ontology, not an editing preset.\""
+			},
+			{
+				"type": "security",
+				"audience": "developer",
+				"title": "The harvesting door refuses a scripted connection unless a test run arms it."
+			},
+			{
+				"type": "security",
+				"audience": "developer",
+				"title": "On macOS, the publication-host provisioner refuses a rename whose source folder was swapped mid-rename."
+			},
+			{
+				"type": "security",
+				"audience": "developer",
+				"title": "\"A single read that would return more than 200 000 items is refused.\""
+			},
+			{
+				"type": "security",
+				"audience": "developer",
+				"title": "\"The list of records pointing at a record needs access to that record.\""
+			},
+			{
+				"type": "security",
+				"audience": "developer",
+				"title": "\"A Time Machine preview needs the history grant, and a temporary editor copy reads no record.\""
+			},
+			{
+				"type": "security",
+				"audience": "developer",
+				"title": "\"A request can no longer widen what an element reads by sending its own configuration.\""
+			},
+			{
+				"type": "security",
+				"audience": "developer",
+				"title": "\"A list column a request asks for is checked against the records it is read from.\""
+			},
+			{
+				"type": "security",
+				"audience": "developer",
+				"title": "An export separator is limited to 32 characters."
+			},
+			{
+				"type": "security",
+				"audience": "developer",
+				"title": "A request that repeats the same section many times no longer multiplies the server's work."
+			},
+			{
+				"type": "security",
+				"audience": "developer",
+				"title": "A search with an absurdly long value is refused instead of stalling the server."
+			},
+			{
+				"type": "security",
+				"audience": "developer",
+				"title": "Publication API v2 bounds what one request may read, and the MCP endpoint is bounded like /batch"
+			},
+			{
+				"type": "changed",
+				"audience": "developer",
+				"title": "Attach-mode tools wait for a caller's lazily built surface, and recover when their destroy fails."
+			},
+			{
+				"type": "changed",
+				"audience": "developer",
+				"title": "Publication API v2 unknown-column errors list every unknown name and the table's columns."
+			},
+			{
+				"type": "changed",
+				"audience": "developer",
+				"title": "Publication API v2 resolves a relation on a non-unique column instead of refusing it"
+			},
+			{
+				"type": "changed",
+				"audience": "developer",
+				"title": "Publication API v2 reports its processing time only in the X-Response-Time header"
+			},
+			{
+				"type": "changed",
+				"audience": "developer",
+				"title": "Publication API v2 reports version 2.2.0"
+			},
+			{
+				"type": "changed",
+				"audience": "developer",
+				"title": "The test ontology's cloned publication databases get their own names"
+			},
+			{
+				"type": "changed",
+				"audience": "developer",
+				"title": "\"A save request that names no language is saved in the request's data language, not in the no-language slot.\""
+			},
+			{
+				"type": "fixed",
+				"audience": "developer",
+				"title": "Publication API v2 `auto` links now resolve."
+			},
+			{
+				"type": "fixed",
+				"audience": "developer",
+				"title": "Publication API v2 audiovisual fragments work on real oral-history publications, with posterframe and subtitles URLs."
+			},
+			{
+				"type": "fixed",
+				"audience": "developer",
+				"title": "Publication API v2 no longer fails on partial dates; dates are served as stored."
+			},
+			{
+				"type": "fixed",
+				"audience": "developer",
+				"title": "Publication API v2 search and text fragments find the table's text column instead of assuming `transcription`."
+			},
+			{
+				"type": "fixed",
+				"audience": "developer",
+				"title": "Publication API v2 relation resolution no longer hides a failed read behind a 200."
+			},
+			{
+				"type": "fixed",
+				"audience": "developer",
+				"title": "Repairing ontology TLDs and reordering ontology terms are now recorded, locked and limited to developers."
+			},
+			{
+				"type": "fixed",
+				"audience": "developer",
+				"title": "The developer documentation no longer teaches the removed API response shape with `result`, `msg` and `errors`."
+			},
+			{
+				"type": "fixed",
+				"audience": "developer",
+				"title": "A badly configured reverse-search observer is now reported by name instead of failing every save."
+			},
+			{
+				"type": "fixed",
+				"audience": "developer",
+				"title": "A save can no longer give two values of a field the same id or break a record's id counter."
+			},
+			{
+				"type": "fixed",
+				"audience": "developer",
+				"title": "Publication API v2 answers client mistakes as 400, and lists only the thesaurus terms that index a fragment"
+			},
+			{
+				"type": "fixed",
+				"audience": "developer",
+				"title": "Publication API reads always measure what they return"
+			},
+			{
+				"type": "fixed",
+				"audience": "developer",
+				"title": "Publication API v2 refuses an oversized page before reading it, and finds every indexed term of a fragment"
+			},
+			{
+				"type": "fixed",
+				"audience": "developer",
+				"title": "Publication API v2 resolves relations matched on a textual key"
+			},
+			{
+				"type": "fixed",
+				"audience": "developer",
+				"title": "Time Machine \"Who\" and \"Created by\" now point to the user as a number, like every other record link."
+			},
+			{
+				"type": "fixed",
+				"audience": "developer",
+				"title": "The indexation grid's tool buttons no longer open a tool restricted to another mode."
+			}
+		]
+	}
+}
