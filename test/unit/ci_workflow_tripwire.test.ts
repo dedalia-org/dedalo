@@ -2340,6 +2340,30 @@ describe('CI workflow tripwire', () => {
 		).toEqual([]);
 	});
 
+	// Owner ruling 2026-12-08: the db job's container shares the runner VM's PID
+	// namespace. Without it PID 1 and every process run as uid 1001, nothing answers
+	// `kill -0` with EPERM, and tree_backup_pid_lock_native's another-user-holder leg
+	// skips on GitHub while it runs in ci:local --docker (root PID 1) — one floor, two
+	// measurements, a red either way. The leg is what this option exists for.
+	test('the GitHub db job container runs with --pid=host (a root PID 1, as ci:local has)', () => {
+		const dbJobOptions = (src: string): string | null => {
+			const job = src.match(/^ {2}db:\s*(?:#.*)?\n((?:(?: {4}.*)?\n)*)/m)?.[1] ?? '';
+			const container = job.match(/^ {4}container:\s*(?:#.*)?\n((?:(?: {6}.*)?\n)*)/m)?.[1] ?? '';
+			return container.match(/^ {6}options:\s*([^\n#]*)/m)?.[1]?.trim() ?? null;
+		};
+		// Controls: present → found; absent, or on another job → not.
+		const job = (name: string, options: string) =>
+			`jobs:\n  ${name}:\n    container:\n      image: x\n      # note\n      options: ${options}\n    steps:\n      - run: true\n`;
+		expect(dbJobOptions(job('db', '--user 1001 --pid=host'))).toContain('--pid=host');
+		expect(dbJobOptions(job('db', '--user 1001'))).not.toContain('--pid=host');
+		expect(dbJobOptions(job('instance', '--user 1001 --pid=host'))).toBeNull();
+
+		const options = dbJobOptions(read('.github/workflows/db.yml'));
+		expect(options, 'db.yml has a `db:` job with container options').not.toBeNull();
+		expect(options?.split(/\s+/)).toContain('--pid=host');
+		expect(options?.split(/\s+/)).toContain('1001');
+	});
+
 	// Binds to BOTH tiers: the self-hosted jobs now live in workflows-selfhosted/, and the
 	// invariant has to travel with them or it silently stops guarding anything.
 	test('self-hosted workflows running parity/verify set ORACLE_REQUIRED: "1"', () => {

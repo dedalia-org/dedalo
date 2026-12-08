@@ -134,7 +134,14 @@ jobs:
     # uid/permission gates. ci_workflow_tripwire holds this digest equal to the lock.
     container:
       image: ghcr.io/dedalia-org/dedalo-ci@sha256:b2667df601c4f8a5bc8ba85ea69f91673f64cf3759e3ce5effb62f0b833e438d
-      options: --user 1001 --shm-size 1g
+      # --pid=host (owner ruling 2026-12-08): the job's container otherwise runs PID 1
+      # (`tail -f /dev/null`) and EVERY process as uid 1001, so no pid answers `kill -0`
+      # with EPERM and tree_backup_pid_lock_native's another-user-holder leg cannot run.
+      # The runner VM's PID 1 is root's init — the same root PID 1 ci:local --docker has
+      # (its perl wrapper) — so the leg runs on both hosts at one floor. Cost: the job
+      # sees the ephemeral VM's process list; it cannot signal it (another uid).
+      # ci_workflow_tripwire pins this option on the db job.
+      options: --user 1001 --pid=host --shm-size 1g
     # In a container job a service is reached by its NAME, not localhost (the tier
     # scripts default DB_HOST to 127.0.0.1 — hosted_env.sh — and honour this).
     env:

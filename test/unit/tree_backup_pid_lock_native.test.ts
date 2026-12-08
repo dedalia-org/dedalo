@@ -60,6 +60,11 @@ writeFileSync(join(flockShim, 'flock'), '#!/bin/sh\nexit 0\n');
 chmodSync(join(flockShim, 'flock'), 0o755);
 const WITH_FLOCK = `${flockShim}:${process.env.PATH ?? ''}`;
 
+// Does pid 1 answer `kill -0` with EPERM here (another user's process)? Probed
+// once: the EPERM-holder leg below runs only where it can.
+const PID1_PROBE = spawnSync('sh', ['-c', 'LC_ALL=C kill -0 1'], { encoding: 'utf8' });
+const PID1_ANSWERS_EPERM = PID1_PROBE.status !== 0 && PID1_PROBE.stderr.includes('ot permitted');
+
 const GENERATION = /^\d{4}-\d{2}-\d{2}_\d{6}$/;
 const generations = (dest: string) => readdirSync(dest).filter((name) => GENERATION.test(name));
 const lockDir = (dest: string) => join(dest, '.tree-backup.lock.d');
@@ -115,12 +120,16 @@ describe('the tree backup fallback lock (forced with --pid-lock)', () => {
 	}, 30_000);
 
 	// pid 1 (launchd / init) exists and belongs to root: `kill -0 1` fails with
-	// EPERM for any other user. Under uid 0 kill -0 1 SUCCEEDS and there is no
-	// EPERM to exercise, so the leg SKIPS there rather than pass on the
-	// plain-alive path (the live-holder leg above owns that one). CI runs as uid
-	// 1001, a desk as its user.
-	test.skipIf(process.getuid?.() === 0)(
-		'an EPERM holder (pid 1, another user) counts as ALIVE: refused, nothing copied — SKIPPED under uid 0: kill -0 1 cannot EPERM',
+	// EPERM for any other user. Whether it does is PROBED, not inferred from our
+	// uid: under uid 0 kill -0 1 succeeds, and so it does in a container whose
+	// PID 1 is our own uid (GitHub's job container before --pid=host, owner ruling
+	// 2026-12-08). There is no EPERM to exercise there, so the leg SKIPS rather
+	// than pass on the plain-alive path (the live-holder leg above owns that one).
+	// Every CI host has a root PID 1 — ci:local --docker its perl wrapper, GitHub's
+	// db job the runner VM's init (--pid=host, pinned by ci_workflow_tripwire) —
+	// so the per-file floor counts this leg as RUN; a skip there is a floor red.
+	test.skipIf(!PID1_ANSWERS_EPERM)(
+		'an EPERM holder (pid 1, another user) counts as ALIVE: refused, nothing copied — SKIPPED where kill -0 1 cannot EPERM',
 		() => {
 			// the precondition is real: kill -0 1 fails, and with EPERM
 			const probe = spawnSync('sh', ['-c', 'LC_ALL=C kill -0 1'], { encoding: 'utf8' });
