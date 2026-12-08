@@ -113,7 +113,7 @@
 	},
 	"devDependencies": {
 		"@babel/parser": "8.1.5",
-		"@biomejs/biome": "2.6.9",
+		"@biomejs/biome": "2.6.10",
 		"@types/bun": "^1.4.5",
 		"@types/less": "3.0.8",
 		"axe-core": "^4.14.1",
