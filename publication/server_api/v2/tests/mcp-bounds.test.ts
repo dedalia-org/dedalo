@@ -216,9 +216,12 @@ describe('RCX-116 — a JSON-RPC batch is charged and bounded like /batch', () =
 			request: config.REQUEST_TIMEOUT_MS,
 			statement: config.DB_STATEMENT_TIMEOUT_MS,
 		};
-		config.REQUEST_TIMEOUT_MS = 60;
+		// Scaled for a loaded runner (the full concurrent pre-push gate): a 60 ms budget was
+		// spent by setup alone there, so not even the first statement was sent. The arithmetic
+		// is unchanged — 8 statements × 400 ms can never fit in 600 ms — with headroom for load.
+		config.REQUEST_TIMEOUT_MS = 600;
 		config.DB_STATEMENT_TIMEOUT_MS = 0;
-		statementDelayMs = 40;
+		statementDelayMs = 400;
 		try {
 			const batch = Array.from({ length: 4 }, (_, i) =>
 				toolCall(i + 1, 'count_records', { db: DB, table: `late${i}` }),
@@ -229,9 +232,9 @@ describe('RCX-116 — a JSON-RPC batch is charged and bounded like /batch', () =
 			expect(limits.length).toBeGreaterThan(0);
 			for (const limit of limits) {
 				expect(limit).not.toBeNull();
-				expect(limit as number).toBeLessThanOrEqual(60);
+				expect(limit as number).toBeLessThanOrEqual(600);
 			}
-			// 4 calls × 2 statements × 40 ms cannot fit in 60 ms: the late ones were refused, unsent.
+			// 4 calls × 2 statements × 400 ms cannot fit in 600 ms: the late ones were refused, unsent.
 			expect(statements.length).toBeLessThan(8);
 			expect(text).toContain('took too long');
 		} finally {
