@@ -86,12 +86,16 @@ describe('install.sh syntax', () => {
   if (shellcheck === null && !LINUX) {
     test.skip('shellcheck — not installed on this Darwin machine (required, and RED, on Linux CI)', () => {});
   } else {
+    // An explicit bound, not bun's 5 s default: shellcheck parses the whole
+    // ~1.8k-line script (1.0 s single-core in the CI image) and its cost grows
+    // with the file; on a loaded hosted runner it took 5.06 s and the DEFAULT
+    // timed out (GitHub ci hermetic, 7b60a0eb31). 60 s still catches a hang.
     test('shellcheck -s sh is clean', () => {
       expect(shellcheck, 'shellcheck is required on Linux (apt install shellcheck)').not.toBeNull();
       const run = spawnSync(shellcheck as string, ['-s', 'sh', INSTALL_SH], { encoding: 'utf8' });
       expect(run.stdout + run.stderr).toBe('');
       expect(run.status).toBe(0);
-    });
+    }, 60_000);
   }
 });
 
