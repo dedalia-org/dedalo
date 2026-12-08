@@ -1,5 +1,5 @@
 {
-	"inputs_digest": "242b5217df041bdd07ae71a4b047e9d77f6df90c6f07df177a165ba0f755af66",
+	"inputs_digest": "0f286fed3d99cb85b1ba68b83470a66bf1a9ed8d4e0370c59ae6b7c5f2b53e7c",
 	"hosts": [
 		{
 			"os": "el10",
@@ -7,8 +7,8 @@
 			"version": "10.2",
 			"kernel": "6.12.0-211.7.3.el10_2.aarch64",
 			"selinux": "enforcing",
-			"sha": "5a7f34be94559e3c976597e37e84de1293922d6c",
-			"at": "2026-12-07T20:04:04.420Z",
+			"sha": "ebbe810228807c1d2caa551439fd25a3159df836",
+			"at": "2026-12-08T12:53:34.148Z",
 			"measured": {
 				"booleans": {
 					"httpd_can_network_relay": {
@@ -108,7 +108,7 @@
 				"publication/host_agent/src/audit_actions.ts": "e58effbf7aced7f4255fa38f664c98e856f598e37fd78ae96336fca37c0963c5",
 				"publication/host_agent/src/audit_append.ts": "37c009d5b8cf0eb8ecc2134cb37f502ef36f69b1e2f45543bcf0eb6940107182",
 				"publication/host_agent/src/audit_chain.ts": "c7942dae273043fca700cd976b87f67591623d52c30d5c3eb31a0cb27ae436c8",
-				"publication/host_agent/src/audit_rotate_main.ts": "c6d3c6e25d38537e1835a79c98c7d2c670c85be5975fcd106bb4d2419cecd789",
+				"publication/host_agent/src/audit_rotate_main.ts": "494e3e9df802c9f8c404622c09500d4fadcf1447f2e9e2043214a93ad73a8362",
 				"publication/host_agent/src/exec.ts": "a5beec8660ff4a04a71c346f6876f8f7dd44d1340118905a2c251e6cf8880923",
 				"publication/host_agent/src/media/copy.ts": "7cc1df60ce1066265a18c5419497b323cb235a2f9d0531b6d0013ba410c0350b",
 				"publication/host_agent/src/media/fs_modes.ts": "9e7ae681d4c58317501b183ba4a5014c30ce3f152f7243548d51b145e69dc0e9",
@@ -121,7 +121,7 @@
 				"src/core/media/publication_host_rules.ts": "14add50b0fb71755011dde6099f4b212b2fe4acd65ab841b3a04a9ac83463dcc",
 				"src/core/publication_host/rules.ts": "2d670b39f91a92151ca072ce54d0e775c468cf21463113ec3155a3f02ae5295d"
 			},
-			"legs_digest": "79f284e1467a0fe080ae1de420d89734b752c0f0651b71f4f8a7c8ccd1ba099a",
+			"legs_digest": "46ff22ca2fc3ebdc9d949b0406271968e2d597069c8ed7239f365d646103b3b2",
 			"tree_dirty": false
 		},
 		{
@@ -130,8 +130,8 @@
 			"version": "9.8",
 			"kernel": "5.14.0-687.5.3.el9_8.aarch64",
 			"selinux": "enforcing",
-			"sha": "5a7f34be94559e3c976597e37e84de1293922d6c",
-			"at": "2026-12-07T19:56:39.564Z",
+			"sha": "ebbe810228807c1d2caa551439fd25a3159df836",
+			"at": "2026-12-08T12:51:30.585Z",
 			"measured": {
 				"booleans": {
 					"httpd_can_network_relay": {
@@ -231,7 +231,7 @@
 				"publication/host_agent/src/audit_actions.ts": "e58effbf7aced7f4255fa38f664c98e856f598e37fd78ae96336fca37c0963c5",
 				"publication/host_agent/src/audit_append.ts": "37c009d5b8cf0eb8ecc2134cb37f502ef36f69b1e2f45543bcf0eb6940107182",
 				"publication/host_agent/src/audit_chain.ts": "c7942dae273043fca700cd976b87f67591623d52c30d5c3eb31a0cb27ae436c8",
-				"publication/host_agent/src/audit_rotate_main.ts": "c6d3c6e25d38537e1835a79c98c7d2c670c85be5975fcd106bb4d2419cecd789",
+				"publication/host_agent/src/audit_rotate_main.ts": "494e3e9df802c9f8c404622c09500d4fadcf1447f2e9e2043214a93ad73a8362",
 				"publication/host_agent/src/exec.ts": "a5beec8660ff4a04a71c346f6876f8f7dd44d1340118905a2c251e6cf8880923",
 				"publication/host_agent/src/media/copy.ts": "7cc1df60ce1066265a18c5419497b323cb235a2f9d0531b6d0013ba410c0350b",
 				"publication/host_agent/src/media/fs_modes.ts": "9e7ae681d4c58317501b183ba4a5014c30ce3f152f7243548d51b145e69dc0e9",
@@ -244,7 +244,7 @@
 				"src/core/media/publication_host_rules.ts": "14add50b0fb71755011dde6099f4b212b2fe4acd65ab841b3a04a9ac83463dcc",
 				"src/core/publication_host/rules.ts": "2d670b39f91a92151ca072ce54d0e775c468cf21463113ec3155a3f02ae5295d"
 			},
-			"legs_digest": "79f284e1467a0fe080ae1de420d89734b752c0f0651b71f4f8a7c8ccd1ba099a",
+			"legs_digest": "46ff22ca2fc3ebdc9d949b0406271968e2d597069c8ed7239f365d646103b3b2",
 			"tree_dirty": false
 		}
 	]
