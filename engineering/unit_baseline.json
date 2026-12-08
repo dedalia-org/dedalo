@@ -1382,7 +1382,7 @@
 		"test/unit/database_info_integrity_native.test.ts": {
 			"tests": 7,
 			"skipped": 0,
-			"assertions": 75
+			"assertions": 73
 		},
 		"test/unit/database_statistics_health.test.ts": {
 			"tests": 11,
