@@ -139,7 +139,16 @@ export const tool_transcription = function () {
 	tool_transcription.prototype.render		= tool_common.prototype.render
 	tool_transcription.prototype.destroy	= common.prototype.destroy
 	tool_transcription.prototype.refresh	= common.prototype.refresh
-	tool_transcription.prototype.edit		= render_tool_transcription.prototype.edit
+	// (!) A LAZY delegate, never `= render_tool_transcription.prototype.edit`.
+	// render_tool_transcription.js imports helpers from THIS module, so the two form
+	// an import cycle: when the render module is loaded FIRST (a test importing its
+	// exports, biome-sorted ahead of this file), this body evaluates while
+	// `render_tool_transcription` is still in its temporal dead zone and an eager
+	// read throws 'Cannot access before initialization' — the whole module fails.
+	// Resolving the binding at call time makes evaluation order irrelevant.
+	tool_transcription.prototype.edit		= function(...args) {
+		return render_tool_transcription.prototype.edit.apply(this, args)
+	}
 
 
 
