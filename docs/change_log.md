@@ -289,6 +289,10 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **The Spain, France, Cuba and Georgia toponymies install without terms that had more than one parent.**
+
+    The vendored toponymy data for Spain (`es1`), France (`fr1`), Cuba (`cu1`) and Georgia (`ge1`) held terms that pointed to more than one parent, so they showed under several branches of the thesaurus tree. Each term now has its own single parent. Spain and France also ship their model sections (`es2`, `fr2`). An installation receives the corrected data when it installs or re-imports these hierarchies.
+
 - **A field the search panel offers can be added by every user who sees it.**
 
     In a thesaurus search panel a user whose profile grants a field only in one hierarchy saw the
