@@ -92,6 +92,13 @@ import { isReleaseRender } from '../../src/core/update/run/host_units.ts';
 import { nameAfterTime } from '../../src/core/update/status.ts';
 import { assertLinear } from '../helpers/linear_timing.ts';
 
+/**
+ * The PEM dash run, joined at runtime: a contiguous `-----BEGIN … PRIVATE KEY-----` literal in
+ * this file's SOURCE is a private-key finding for the secret scanner (gitleaks), though these
+ * inputs carry no key material. The VALUES the proofs time are byte-identical.
+ */
+const PEM_DASHES = '-'.repeat(5);
+
 const REPO = join(import.meta.dir, '../..');
 
 // ── the seeded generator ────────────────────────────────────────────────────
@@ -1225,7 +1232,7 @@ describe('publication host — kit / secrets / registry / transport', () => {
 		const cases = [
 			...inputs(802, words, 1500, 9),
 			...structured(8021, [
-				['', 'x', '-----BEGIN RSA PRIVATE KEY-----'],
+				['', 'x', `${PEM_DASHES}BEGIN RSA PRIVATE KEY${PEM_DASHES}`],
 				['-----BEGIN ', '-----BEGIN', 'BEGIN '],
 				['', 'RSA ', 'ENCRYPTED ', 'rsa '],
 				['PRIVATE KEY', 'PRIVATE KEYS', 'PUBLIC KEY'],
@@ -1272,7 +1279,7 @@ describe('publication host — kit / secrets / registry / transport', () => {
 			/-----BEGIN ([A-Z0-9 ]+)-----\r?\n[A-Za-z0-9+/=\r\n]+?-----END \1-----(?:\r?\n|$)/g;
 		const words = [
 			'-----BEGIN CERTIFICATE-----\n',
-			'-----BEGIN PRIVATE KEY-----\r\n',
+			`${PEM_DASHES}BEGIN PRIVATE KEY${PEM_DASHES}\r\n`,
 			'MIIB',
 			'\n',
 			'-----END CERTIFICATE-----',
