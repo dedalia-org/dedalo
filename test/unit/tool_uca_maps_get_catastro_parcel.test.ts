@@ -6,6 +6,7 @@
 
 import { describe, expect, test } from 'bun:test';
 import {
+	cellAfter,
 	extractParcelPosList,
 	parseCatastroRefcat,
 	parseParcelGeometry,
@@ -13,6 +14,7 @@ import {
 import { clickedPoint, featureInfoQuery } from '../../tools/tool_uca_maps/server/click_params.ts';
 import { geoParamAccepts } from '../../tools/tool_uca_maps/server/geo_call.ts';
 import { utmToLatLon, utmZoneOf } from '../../tools/tool_uca_maps/server/utm.ts';
+import { assertLinear } from '../helpers/linear_timing.ts';
 
 /** A reply that is not an answer: the source unavailable, never "no parcel". */
 const SOURCE_UNAVAILABLE = expect.objectContaining({
@@ -69,6 +71,91 @@ describe('clickedPoint and featureInfoQuery', () => {
 		for (const [name, value] of Object.entries(query)) {
 			expect(geoParamAccepts('catastro_wms_featureinfo', name, value)).toBe(true);
 		}
+	});
+});
+
+describe('cellAfter — the labelled cell, scanned', () => {
+	const LABEL = 'nationalCadastralReference';
+
+	// the scan replaced this dynamic regex (then html.slice(at + 1) and the next cell)
+	const retiredAt = (html: string) =>
+		html.search(new RegExp(`<td[^>]*>\\s*${LABEL}\\s*</td>`, 'i'));
+
+	test('finds the cell the retired regex found, on seeded pages', () => {
+		const pieces = [
+			'<td>',
+			'<TD class="a">',
+			'<td',
+			'>',
+			'</td>',
+			'</TD>',
+			' ',
+			'\n',
+			LABEL,
+			'NATIONALcadastralREFERENCE',
+			'nationalCadastral',
+			'x',
+			'5726401YJ2752F',
+			'<',
+		];
+		let seed = 20261209;
+		const next = () => {
+			seed = (seed * 1103515245 + 12345) % 2147483648;
+			return seed;
+		};
+		let found = 0;
+		for (let round = 0; round < 5000; round += 1) {
+			const count = next() % 14;
+			let html = '';
+			for (let at = 0; at < count; at += 1) html += pieces[next() % pieces.length];
+			const at = retiredAt(html);
+			const expected =
+				at === -1
+					? null
+					: (html
+							.slice(at + 1)
+							.match(/<td[^>]*>([^<]*)<\/td>/i)?.[1]
+							?.trim() ?? null);
+			if (at !== -1) found += 1;
+			expect(cellAfter(html, LABEL)).toBe(expected);
+		}
+		// the seeded pages reach the labelled cell, not only its absence
+		expect(found).toBeGreaterThan(50);
+	});
+
+	test.each([
+		[`<td>${LABEL}</td><td>A</td>`, true, 'A'],
+		[`<td class="x"> \n${LABEL}\t </td><td> A </td>`, true, 'A'],
+		[`<TD>NATIONALCADASTRALREFERENCE</TD><TD>A</TD>`, true, 'A'],
+		[`<td>${LABEL}x</td><td>A</td>`, false, null],
+		[`<td>x ${LABEL}</td><td>A</td>`, false, null],
+		[`<td>${LABEL}</tr><td>A</td>`, false, null],
+		[`<td>${LABEL} </td>`, true, null],
+	] as const)('%p: labelled %p, reads %p, as the retired regex did', (html, labelled, cell) => {
+		expect(retiredAt(html) !== -1).toBe(labelled);
+		expect(cellAfter(html, LABEL)).toBe(cell);
+	});
+
+	test('pages built against the scan, or the retired regex, are read in linear time', () => {
+		assertLinear(
+			'cellAfter label never closed',
+			(n) => `<td> ${LABEL}`.repeat(n),
+			(html) => cellAfter(html, LABEL),
+			256,
+		);
+		assertLinear(
+			'cellAfter tag never closed',
+			(n) => `<td${' '.repeat(n)}`,
+			(html) => cellAfter(html, LABEL),
+			1024,
+		);
+		// what made the retired regex quadratic: from each opener `[^>]*` ran to the end
+		assertLinear(
+			'cellAfter openers with no >',
+			(n) => '<td'.repeat(n),
+			(html) => cellAfter(html, LABEL),
+			256,
+		);
 	});
 });
 

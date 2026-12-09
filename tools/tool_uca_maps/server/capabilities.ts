@@ -87,9 +87,38 @@ export interface ReportedBinary {
 	version: string | null;
 }
 
-/** The version number a banner names ("GDAL 3.6.2, released 2023/01/02" → "3.6.2"). */
+const isDigit = (char: string): boolean => char >= '0' && char <= '9';
+
+/** One past the run of digits that starts at `from`. */
+function digitsEnd(text: string, from: number): number {
+	let end = from;
+	while (isDigit(text.charAt(end))) end += 1;
+	return end;
+}
+
+/**
+ * The version number a banner names ("GDAL 3.6.2, released 2023/01/02" → "3.6.2"): the
+ * first run of digits followed by `.digits` groups. A scan, not `/\d+(?:\.\d+)+/`, which
+ * retries from every digit of a long dotless run (quadratic).
+ */
 export function versionNumber(banner: string | null): string | null {
-	return /\d+(?:\.\d+)+/.exec(banner ?? '')?.[0] ?? null;
+	const text = banner ?? '';
+	let at = 0;
+	while (at < text.length) {
+		if (!isDigit(text.charAt(at))) {
+			at += 1;
+			continue;
+		}
+		const start = at;
+		at = digitsEnd(text, at);
+		let end = start;
+		while (text.charAt(at) === '.' && isDigit(text.charAt(at + 1))) {
+			at = digitsEnd(text, at + 1);
+			end = at;
+		}
+		if (end > start) return text.slice(start, end);
+	}
+	return null;
 }
 
 /** A probe as the browser sees it. */

@@ -15,6 +15,7 @@ import {
 	versionNumber,
 } from '../../tools/tool_uca_maps/server/capabilities.ts';
 import * as externalImage from '../../tools/tool_uca_maps/server/external_image.ts';
+import { assertLinear } from '../helpers/linear_timing.ts';
 import { contextOf, dataOf, loadAction } from './fixtures/tool_uca_maps/helpers.ts';
 
 describe('tool_uca_maps get_capabilities — probeOnPath', () => {
@@ -138,6 +139,38 @@ describe('tool_uca_maps get_capabilities — what reaches the browser', () => {
 		[null, null],
 	] as const)('the banner %p names version %p', (banner, version) => {
 		expect(versionNumber(banner)).toBe(version);
+	});
+
+	// the scan replaced this regex: on any banner both name the same version
+	test('the scan names what the retired regex named, on seeded banners', () => {
+		const retired = (banner: string) => /\d+(?:\.\d+)+/.exec(banner)?.[0] ?? null;
+		let seed = 20261209;
+		const next = () => {
+			seed = (seed * 1103515245 + 12345) % 2147483648;
+			return seed;
+		};
+		const alphabet = '0123456789..  ,ax-';
+		for (let round = 0; round < 5000; round += 1) {
+			const length = next() % 24;
+			let banner = '';
+			for (let at = 0; at < length; at += 1) banner += alphabet.charAt(next() % alphabet.length);
+			expect(versionNumber(banner)).toBe(retired(banner));
+		}
+	});
+
+	test('a long dotless run of digits is read in linear time', () => {
+		assertLinear(
+			'versionNumber dotless digits',
+			(n) => `${'0'.repeat(n)}x`,
+			(banner) => versionNumber(banner),
+			1024,
+		);
+		assertLinear(
+			'versionNumber dot-ended groups',
+			(n) => `${'0.'.repeat(n)}x`,
+			(banner) => versionNumber(banner),
+			1024,
+		);
 	});
 
 	test('a binary is reported by availability and version number, never path or banner', async () => {

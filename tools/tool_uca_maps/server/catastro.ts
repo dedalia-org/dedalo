@@ -6,6 +6,7 @@
  * click's UTM zone and is converted here (`utm.ts`).
  */
 
+import { isRegexWhitespace } from '../../../src/core/concepts/linear_text.ts';
 import { DedaloError, isErrorInDomain, ok } from '../../../src/core/errors/index.ts';
 import { htmlTags } from '../../../src/core/resolve/html_text.ts';
 import {
@@ -34,11 +35,30 @@ export const CATASTRO_ZONES: Readonly<Record<number, string>> = Object.freeze({
  * service does not offer. Exported for the gate. */
 export const CANARY_ZONES: readonly number[] = Object.freeze([27, 28]);
 
-/** The text of the first `<td>` after the one that reads `label`, or null. */
-function cellAfter(html: string, label: string): string | null {
-	const at = html.search(new RegExp(`<td[^>]*>\\s*${label}\\s*</td>`, 'i'));
-	if (at === -1) return null;
-	return firstLeafText(html.slice(at + 1), /<td/iy, /^([^<]*)<\/td>/i)?.trim() ?? null;
+/** One past the run of `\s` whitespace that starts at `from`. */
+function spaceEnd(text: string, from: number): number {
+	let end = from;
+	while (end < text.length && isRegexWhitespace(text.charAt(end))) end += 1;
+	return end;
+}
+
+/** Whether `text` holds `word` at `at`, ASCII case-insensitively. */
+function wordAt(text: string, at: number, word: string): boolean {
+	return text.slice(at, at + word.length).toLowerCase() === word.toLowerCase();
+}
+
+/**
+ * The text of the first `<td>` after the one that reads `label`, or null. A scan over the
+ * `<td>` tags: the label is a literal, never a pattern built at run time. Exported for the gate.
+ */
+export function cellAfter(html: string, label: string): string | null {
+	for (const { index, tag } of htmlTags(html, /<td/iy)) {
+		const labelAt = spaceEnd(html, index + tag.length);
+		if (!wordAt(html, labelAt, label)) continue;
+		if (!wordAt(html, spaceEnd(html, labelAt + label.length), '</td>')) continue;
+		return firstLeafText(html.slice(index + 1), /<td/iy, /^([^<]*)<\/td>/i)?.trim() ?? null;
+	}
+	return null;
 }
 
 /**
