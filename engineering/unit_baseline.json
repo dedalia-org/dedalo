@@ -6,9 +6,9 @@
 	},
 	"measured": {
 		"tier_files": 1750,
-		"tier_tests": 28223,
-		"tier_pass": 28173,
-		"tier_skip": 50,
+		"tier_tests": 28225,
+		"tier_pass": 28176,
+		"tier_skip": 49,
 		"failing_files": 0,
 		"failing_tests": 0
 	},
@@ -500,9 +500,9 @@
 			"assertions": 54
 		},
 		"test/unit/build_context_secret_tripwire.test.ts": {
-			"tests": 128,
+			"tests": 129,
 			"skipped": 0,
-			"assertions": 475
+			"assertions": 493
 		},
 		"test/unit/build_stamp_native.test.ts": {
 			"tests": 11,
@@ -640,9 +640,9 @@
 			"assertions": 327
 		},
 		"test/unit/ci_workflow_tripwire.test.ts": {
-			"tests": 51,
+			"tests": 52,
 			"skipped": 0,
-			"assertions": 1519
+			"assertions": 1525
 		},
 		"test/unit/client_a11y_budget_tripwire.test.ts": {
 			"tests": 13,
@@ -1366,8 +1366,8 @@
 		},
 		"test/unit/data_version_tripwire.test.ts": {
 			"tests": 11,
-			"skipped": 1,
-			"assertions": 10
+			"skipped": 0,
+			"assertions": 12
 		},
 		"test/unit/data_version_unreachable_native.test.ts": {
 			"tests": 11,
