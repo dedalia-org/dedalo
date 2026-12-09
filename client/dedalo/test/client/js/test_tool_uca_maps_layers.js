@@ -3570,14 +3570,38 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 			map.getContainer().contains(created_control.getContainer()),
 			'expected the created control on the map',
 		);
+		assert.include(
+			tool._toolbar_nodes,
+			created_control.getContainer(),
+			'expected the created control out of the map image',
+		);
 
 		toggle(); // disarm
 		assert.isFalse(
 			map.getContainer().contains(created_control.getContainer()),
 			'expected the created control gone from the map',
 		);
+		assert.notInclude(
+			tool._toolbar_nodes,
+			created_control.getContainer(),
+			'expected its node let go of with it',
+		);
 		assert.strictEqual(geolocation.layer_control, false, 'expected no control left behind');
 		assert.isTrue(map.hasLayer(original_base_layer), 'expected the original basemap back');
+
+		// a detach with the map gone (a re-render) skips the disarm: the node still goes
+		toggle(); // arm
+		const rebuilt_node = geolocation.layer_control.getContainer();
+		assert.isTrue(tool._ua_created_layer_control, 'precondition: this feature built the control');
+		geolocation.map = null;
+		try {
+			detach_administrative_units(tool);
+		} finally {
+			geolocation.map = map;
+		}
+		assert.notInclude(tool._toolbar_nodes, rebuilt_node, 'expected no node kept by the detach');
+		map.removeControl(geolocation.layer_control);
+		geolocation.layer_control = false;
 	});
 
 	// core's page notice says why, once and translated (details.reason_key):

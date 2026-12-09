@@ -159,7 +159,9 @@ describe('TOOL_UCA_MAPS (structural)', function () {
 			_xyz_created_layer_control: false,
 			_xyz_created_control_node: null,
 			_catastro_created_layer_control: false,
+			_catastro_created_control_node: null,
 			_ua_created_layer_control: false,
+			_ua_created_control_node: null,
 		};
 		for (const [key, value] of Object.entries(initial)) {
 			assert.strictEqual(instance[key], value, 'expected ' + key + ' to start as ' + value);

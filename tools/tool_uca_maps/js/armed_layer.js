@@ -11,7 +11,7 @@
  */
 
 import { escape_html } from '../../../core/common/js/utils/render_escape.js';
-import { register_toolbar_node } from './toolbar.js';
+import { register_toolbar_node, unregister_toolbar_node } from './toolbar.js';
 
 /**
  * IS_SPANISH_OFFICIAL_LANG
@@ -69,7 +69,8 @@ export const enable_armed_layer = function (
 		if (!geolocation.layer_control) {
 			geolocation.layer_control = L.control.layers({}).addTo(map);
 			self[slot(key, 'created_layer_control')] = true;
-			register_toolbar_node(self, geolocation.layer_control.getContainer());
+			self[slot(key, 'created_control_node')] = geolocation.layer_control.getContainer();
+			register_toolbar_node(self, self[slot(key, 'created_control_node')]);
 		}
 		const given_layer = build_layer();
 		// a tile layer, not a drawing one: core's overlayadd would make it the active layer
@@ -146,7 +147,17 @@ export const disable_armed_layer = function (self, key) {
 		geolocation.layer_control = false;
 		self[slot(key, 'created_layer_control')] = false;
 	}
+	release_control_node(self, key);
 }; //end disable_armed_layer
+
+/** The node of the control this feature built leaves the toolbar list with it, map or not. */
+const release_control_node = function (self, key) {
+	const node = self[slot(key, 'created_control_node')];
+	if (node) {
+		unregister_toolbar_node(self, node);
+	}
+	self[slot(key, 'created_control_node')] = null;
+}; //end release_control_node
 
 /**
  * RESET_ARMED_LAYER_STATE
@@ -164,6 +175,7 @@ export const reset_armed_layer_state = function (self, key) {
 	self[slot(key, 'tile_layer')] = null;
 	self[slot(key, 'attribution')] = null;
 	self[slot(key, 'created_layer_control')] = false;
+	release_control_node(self, key);
 	if (self._armed_layer?.key === key) {
 		self._armed_layer = null;
 	}
