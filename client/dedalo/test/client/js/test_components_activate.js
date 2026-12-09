@@ -6,6 +6,7 @@ import {
 	elements
 } from './elements.js'
 import {get_instance} from '../../../core/common/js/instances.js'
+import {event_manager} from '../../../core/common/js/event_manager.js'
 import {ui} from '../../../core/common/js/ui.js'
 import {pause} from '../../../core/common/js/utils/util.js'
 import {owned_target} from './owned_target.js'
@@ -62,6 +63,26 @@ describe("COMPONENTS ACTIVATE", async function() {
 
 	})
 
+	// TEARDOWN. Every Activation case mounts a live instance on test3/1 (the
+	// same record and tipos the FOCUS describe below mounts again) and used to
+	// leave it alive: node in the page, event subscriptions (sync_data_, save_,
+	// activate_component) still answering. A later suite then ran beside ~40
+	// stale twins of the components it tests. They are destroyed when this
+	// describe ends, after every per-element after() (owned-target teardown).
+	const created = []
+	after(async function() {
+		if (page_globals.component_active) {
+			await ui.component.deactivate(page_globals.component_active)
+		}
+		while (created.length) {
+			const instance = created.pop()
+			instance.node?.remove()
+			if (instance.status!=='destroyed') {
+				await instance.destroy(true, true, true)
+			}
+		}
+	})
+
 	for (let i = 0; i < elements.length; i++) {
 
 		// if (i!=0) continue
@@ -109,6 +130,7 @@ describe("COMPONENTS ACTIVATE", async function() {
 					}
 
 					const instance = await get_instance_rendered(options)
+					created.push(instance)
 
 					// pointer content_data
 					assert( instance.node, `wrapper DOES NOT exists`)
@@ -212,6 +234,48 @@ describe("COMPONENTS FOCUS ON ACTIVATION", async function() {
 	}
 	const first_input = (instance) => instance.node.content_data[0].querySelector('input, select')
 
+	// ACTIVATION, AWAITED. The input handlers call ui.component.activate()
+	// without awaiting it (a DOM handler cannot), so the case waits for the
+	// activation's own end: activate() publishes 'activate_component' after it
+	// has deactivated the previous component and set page_globals. Subscribed
+	// BEFORE the gesture; bounded, and named when it never comes.
+	const ACTIVATION_MS = 4000
+	const activation_of = (instance) => new Promise((resolve, reject) => {
+		const timer = setTimeout(() => {
+			event_manager.unsubscribe(token)
+			reject(new Error(`${instance.model} activation ('activate_component') not published after ${ACTIVATION_MS} ms (active: ${instance.active})`))
+		}, ACTIVATION_MS)
+		const token = event_manager.subscribe('activate_component', (component) => {
+			if (component!==instance) return
+			clearTimeout(timer)
+			event_manager.unsubscribe(token)
+			resolve()
+		})
+	})
+
+	// DEACTIVATION TRAP. This case failed 3 times in ~15 gate runs with
+	// '<model> is NOT active' and was never reproduced on demand (0 of 11
+	// instrumented runs, desk under 4-10x CPU throttle and the CI image).
+	// `active` only goes true -> false in ui.component.deactivate or init, so
+	// the trap records the stack of every such transition on the instance
+	// under test: a failure names its caller instead of asking for a rerun.
+	const trap_deactivation = (instance) => {
+		const stacks = []
+		let value = instance.active
+		Object.defineProperty(instance, 'active', {
+			configurable	: true,
+			enumerable		: true,
+			get() { return value },
+			set(next) {
+				if (value===true && next===false) {
+					stacks.push(new Error('deactivated').stack)
+				}
+				value = next
+			}
+		})
+		return stacks
+	}
+
 	const mounted = []
 	const mount = async (model) => {
 		const element = by_model(model)
@@ -249,11 +313,14 @@ describe("COMPONENTS FOCUS ON ACTIVATION", async function() {
 			await ui.component.activate(previous, false)
 			first_input(previous).focus()
 
+			const deactivations	= trap_deactivation(instance)
+			const activated		= activation_of(instance)
 			const input = first_input(instance)
 			mousedown(input)
 			input.focus()
-			await pause(300)
+			await activated
 
+			assert(deactivations.length===0, `${model} was deactivated during its activation by:\n${deactivations.join('\n---\n')}`)
 			assert(instance.active===true, `${model} is NOT active`)
 			assert(document.activeElement===input, `${model} input lost the focus to: ${document.activeElement?.tagName}`)
 		});
@@ -264,10 +331,13 @@ describe("COMPONENTS FOCUS ON ACTIVATION", async function() {
 			const instance	= await mount(model)
 			await ui.component.activate(previous, false)
 
+			const deactivations	= trap_deactivation(instance)
+			const activated		= activation_of(instance)
 			const input = first_input(instance)
 			input.focus()
-			await pause(300)
+			await activated
 
+			assert(deactivations.length===0, `${model} was deactivated during its activation by:\n${deactivations.join('\n---\n')}`)
 			assert(instance.active===true, `${model} is NOT active`)
 			assert(page_globals.component_active===instance, `page_globals.component_active is NOT ${model}`)
 			assert(document.activeElement===input, `${model} input lost the focus to: ${document.activeElement?.tagName}`)
