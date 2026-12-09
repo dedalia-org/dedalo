@@ -17,17 +17,23 @@ import {
 	PLEIADES_DUMP_MAX_BYTES,
 	PLEIADES_DUMP_MAX_EXPANDED_BYTES,
 	pelagiosLayerUrl,
-	readDump,
-	readPelagiosLayer,
+	readDump as readDumpUnarmed,
+	readPelagiosLayer as readPelagiosLayerUnarmed,
 } from '../../tools/tool_uca_maps/gazetteers/provision.ts';
-import { getPleiadesPlace } from '../../tools/tool_uca_maps/server/roman_empire.ts';
-import { getWmsLayers } from '../../tools/tool_uca_maps/server/wms.ts';
+import { getPleiadesPlace as getPleiadesPlaceUnarmed } from '../../tools/tool_uca_maps/server/roman_empire.ts';
+import { getWmsLayers as getWmsLayersUnarmed } from '../../tools/tool_uca_maps/server/wms.ts';
 import { contextOf, dataOf, failureOf } from './fixtures/tool_uca_maps/helpers.ts';
 import {
+	armed,
 	resetHarvestState,
 	type ScriptedRoute,
 	scriptedSite,
 } from './fixtures/tool_uca_maps/scripted_site.ts';
+
+const readDump = armed(readDumpUnarmed);
+const readPelagiosLayer = armed(readPelagiosLayerUnarmed);
+const getPleiadesPlace = armed(getPleiadesPlaceUnarmed);
+const getWmsLayers = armed(getWmsLayersUnarmed);
 
 /** These doors never ask `acceptBody`; an oversized body is refused by the primitive. */
 const cappedSite = (routes: Record<string, ScriptedRoute>) =>

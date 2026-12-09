@@ -19,15 +19,18 @@ import {
 	externalImagesEnabled,
 	externalImagesOn,
 	stagedFileName,
-	stageExternalImage,
+	stageExternalImage as stageExternalImageUnarmed,
 } from '../../tools/tool_uca_maps/server/external_image.ts';
 import { contextOf, dataOf, failureOf } from './fixtures/tool_uca_maps/helpers.ts';
 import {
+	armed,
 	resetHarvestState,
 	type ScriptedRoute,
 	scriptedSite,
 } from './fixtures/tool_uca_maps/scripted_site.ts';
 import { toolUrl } from './fixtures/tool_uca_maps/source_census.ts';
+
+const stageExternalImage = armed(stageExternalImageUnarmed);
 
 /** A 1×1 PNG: real bytes, so the receiver's sniff and structural check pass. */
 const ONE_PIXEL_PNG = new Uint8Array(

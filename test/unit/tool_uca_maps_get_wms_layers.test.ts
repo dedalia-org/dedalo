@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import type { HarvestDeps } from '../../src/core/harvest/harvest.ts';
 import { isSsrfRefusal } from '../../src/core/security/ssrf_guard.ts';
 import {
-	getWmsLayers,
+	getWmsLayers as getWmsLayersUnarmed,
 	normalizeWmsBaseUrl,
 	wmsCapabilitiesUrl,
 } from '../../tools/tool_uca_maps/server/wms.ts';
@@ -19,7 +19,9 @@ import {
 	loadAction,
 	refusal,
 } from './fixtures/tool_uca_maps/helpers.ts';
-import { resetHarvestState } from './fixtures/tool_uca_maps/scripted_site.ts';
+import { armed, resetHarvestState } from './fixtures/tool_uca_maps/scripted_site.ts';
+
+const getWmsLayers = armed(getWmsLayersUnarmed);
 
 beforeEach(resetHarvestState);
 afterEach(resetHarvestState);

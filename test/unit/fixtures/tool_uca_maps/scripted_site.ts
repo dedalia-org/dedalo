@@ -10,6 +10,7 @@ import { DedaloError } from '../../../../src/core/errors/index.ts';
 import type { HarvestDeps } from '../../../../src/core/harvest/harvest.ts';
 import { clearPacingForTests } from '../../../../src/core/harvest/pacing.ts';
 import { clearRobotsCache } from '../../../../src/core/harvest/robots.ts';
+import { withHarvestTransportArmedForTests } from '../../../../src/core/harvest/transport_arming.ts';
 import type {
 	PinnedHopRequest,
 	PinnedHopResponse,
@@ -86,6 +87,15 @@ export function scriptedSite(
 		setTimer: () => {},
 	};
 	return { deps, sent, ceilings, skipped };
+}
+
+/**
+ * `fn` run inside the harvest transport arming scope: the door honours a scripted site
+ * (`hop`, `pinned`) only there (src/core/harvest/transport_arming.ts). The tool's actions
+ * hand the door no override; only a gate arms it, as core's door gates do.
+ */
+export function armed<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
+	return (...args) => withHarvestTransportArmedForTests(() => fn(...args));
 }
 
 /** Robots verdicts and the pace are process-wide: cleared around every test. */
