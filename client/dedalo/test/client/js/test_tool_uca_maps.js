@@ -1426,8 +1426,8 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 		assert.equal(thrown.code, 'client.tool_uca_maps_failed', 'expected the tool client code');
 		assert.equal(
 			thrown.message,
-			'The map did not finish loading. Click the tool button again with the map in view.',
-			'expected the reason and what to do',
+			'The map is not available in this view.',
+			'expected the labelled reason',
 		);
 		assert.isNotOk(
 			geolocation.map.getContainer().querySelector('.uca-maps-toolbar-button'),

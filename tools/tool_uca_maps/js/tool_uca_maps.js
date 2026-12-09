@@ -288,8 +288,7 @@ tool_uca_maps.prototype.attach = async function () {
 	if (!self.geolocation?.map) {
 		throw client_error(
 			self.geolocation
-				? self.get_tool_label('map_not_ready') ||
-						'The map did not finish loading. Click the tool button again with the map in view.'
+				? self.get_tool_label('map_not_ready') || 'The map is not available in this view.'
 				: self.get_tool_label('map_not_found') || 'No map component found for this tool.',
 		);
 	}
