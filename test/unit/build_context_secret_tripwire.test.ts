@@ -359,6 +359,91 @@ describe('B. the artifacts are DERIVED from the tracked tree + the census', () =
 	});
 
 	/**
+	 * THE RELEASE IMAGE IS BUILT FROM A `git archive`, NOT A CHECKOUT
+	 * (2026-12-09). image-release.yml's context is `git archive <tag>`, which
+	 * drops every `export-ignore` path; a COPY of an allowlisted entry the archive
+	 * dropped is "not found" and NO IMAGE SHIPS. It shipped exactly that way: the
+	 * tracked root note TODO-dedalo-v7-date-column-500.md (`/TODO-*.md
+	 * export-ignore`) reached the COPY list, tag v7.0.0-beta.10's arm64 build
+	 * died on it, and every checkout build — local, ci:local, the GitHub tiers —
+	 * passed. Asserted against REAL archives, never against a re-reading of
+	 * .gitattributes: what git archive emits is the outcome.
+	 */
+	test('every allowlisted entry is in a `git archive` of the commit (the release context)', () => {
+		const archivedEntries = (root: string): Set<string> => {
+			const tar = Bun.spawnSync(['git', '-C', root, 'archive', '--format=tar', 'HEAD'], {
+				stdout: 'pipe',
+				stderr: 'pipe',
+			});
+			expect(tar.exitCode, tar.stderr.toString()).toBe(0);
+			const listing = Bun.spawnSync(['tar', '-tf', '-'], {
+				stdin: tar.stdout,
+				stdout: 'pipe',
+				stderr: 'pipe',
+			});
+			expect(listing.exitCode, listing.stderr.toString()).toBe(0);
+			return new Set(
+				listing.stdout
+					.toString()
+					.split('\n')
+					.filter((line) => line.length > 0)
+					.map((line) => line.split('/')[0] as string),
+			);
+		};
+
+		// A synthetic checkout first: an export-ignored root note, an export-ignored
+		// directory (git applies a directory's attribute to the directory only — the
+		// files below it do not report it), and a directory with one ignored file and
+		// one shipped file (the entry still travels).
+		const scratch = scratchDir('release_archive_context');
+		try {
+			const write = (path: string, body: string) => {
+				mkdirSync(join(scratch, dirname(path)), { recursive: true });
+				writeFileSync(join(scratch, path), body);
+			};
+			write(
+				'.gitattributes',
+				'/TODO-*.md export-ignore\n/notes export-ignore\n/mixed/skip.md export-ignore\n',
+			);
+			write('TODO-handoff.md', 'a note\n');
+			write('notes/deep/a.md', 'a note\n');
+			write('mixed/skip.md', 'a note\n');
+			write('mixed/keep.ts', 'export const k = 1;\n');
+			write('src/server.ts', 'export const y = 2;\n');
+			for (const args of [
+				['init', '-q'],
+				['add', '-A'],
+				['-c', 'user.email=gate@dedalo.test', '-c', 'user.name=gate', 'commit', '-qm', 'x'],
+			]) {
+				expect(
+					Bun.spawnSync(['git', '-C', scratch, ...args], { stdout: 'pipe', stderr: 'pipe' })
+						.exitCode,
+				).toBe(0);
+			}
+			const archived = archivedEntries(scratch);
+			const allowlist = contextAllowlist(scratch);
+			// control: the archive really dropped them, and git still tracks them
+			expect(archived.has('TODO-handoff.md')).toBe(false);
+			expect(archived.has('notes')).toBe(false);
+			expect(trackedTopLevelEntries(scratch)).toEqual(
+				expect.arrayContaining(['TODO-handoff.md', 'notes']),
+			);
+			expect(allowlist).toEqual(['.gitattributes', 'mixed', 'src']);
+			for (const entry of allowlist) expect(archived.has(entry), entry).toBe(true);
+		} finally {
+			rmSync(scratch, { recursive: true, force: true });
+		}
+
+		// THIS tree: every entry the Dockerfile COPYs is in the archive of HEAD.
+		const archived = archivedEntries(ROOT);
+		const missing = contextAllowlist(ROOT).filter((entry) => !archived.has(entry));
+		expect(
+			missing,
+			'allowlisted entries a release archive does not carry (COPY would fail)',
+		).toEqual([]);
+	}, 60_000);
+
+	/**
 	 * THE PAIR THAT CANNOT BOTH BE TRUE (2026-09-21). Rule 1 allowlists a
 	 * top-level entry that holds TRACKED files; rule 2 denies it when a
 	 * `.gitignore` names it — and the census is applied after the allowlist, last
@@ -577,12 +662,29 @@ describe('F. the context is not narrowed past what the engine needs', () => {
 		expect(tracked.length).toBeGreaterThan(4000);
 	});
 
-	test('every tracked file is IN the context unless it sits under a named exclusion', () => {
+	// The two deliberate exclusions: a named IMAGE_EXCLUSIONS entry, or a path a
+	// release archive never carries (`.gitattributes` export-ignore — the release
+	// image is built FROM that archive, so the image cannot hold it either). The
+	// archive is read for real, not re-derived from .gitattributes.
+	test('every tracked file is IN the context unless it sits under a named exclusion or the release archive drops it', () => {
+		const tar = Bun.spawnSync(['git', '-C', ROOT, 'archive', '--format=tar', 'HEAD'], {
+			stdout: 'pipe',
+			stderr: 'pipe',
+		});
+		expect(tar.exitCode, tar.stderr.toString()).toBe(0);
+		const listing = Bun.spawnSync(['tar', '-tf', '-'], { stdin: tar.stdout, stdout: 'pipe' });
+		expect(listing.exitCode).toBe(0);
+		const archived = new Set(listing.stdout.toString().split('\n'));
+		// anti-vacuity: the archive is the tree minus a small ignored remainder
+		expect(archived.size).toBeGreaterThan(4000);
 		const dropped = tracked.filter(
-			(path) => !excludedEntries.has(path.split('/')[0] as string) && CONTEXT.excludes(path),
+			(path) =>
+				!excludedEntries.has(path.split('/')[0] as string) &&
+				archived.has(path) &&
+				CONTEXT.excludes(path),
 		);
 		expect(dropped).toEqual([]);
-	});
+	}, 60_000);
 
 	test('every named exclusion is still real (staleness is failure)', () => {
 		const topLevel = new Set(trackedTopLevelEntries(ROOT));

@@ -155,10 +155,79 @@ export function trackedTopLevelEntries(root: string = buildContextRoot): string[
 	return [...entries].sort();
 }
 
-/** The tracked top-level entries that DO travel into the image. */
+/**
+ * The tracked top-level entries a RELEASE ARCHIVE carries: those with at least
+ * one tracked path that `.gitattributes` does not `export-ignore` (on the path
+ * itself or on any directory above it — `git archive` skips an ignored tree
+ * whole, while git applies a directory's attribute to the directory only).
+ *
+ * WHY: the release image (image-release.yml) is built from a `git archive` of
+ * the tag, not from a checkout. An allowlisted entry the archive drops is a COPY
+ * of a missing file: buildx fails and no image ships. 2026-12-09, tag
+ * v7.0.0-beta.10: root `TODO-*.md` notes are export-ignored, a tracked one
+ * reached the COPY list, and the release build died on it while every checkout
+ * build (local, CI) passed. Gate: build_context_secret_tripwire, against a real
+ * `git archive` of HEAD.
+ */
+export function archivedTopLevelEntries(root: string = buildContextRoot): string[] {
+	const listed = Bun.spawnSync(['git', '-C', root, 'ls-files', '-z'], {
+		stdout: 'pipe',
+		stderr: 'pipe',
+	});
+	if (listed.exitCode !== 0) {
+		throw new Error(
+			`build_context: \`git ls-files\` failed in ${root} — the archive census cannot be computed without git: ${listed.stderr.toString()}`,
+		);
+	}
+	const paths = listed.stdout
+		.toString()
+		.split('\0')
+		.filter((path) => path.length > 0);
+	// every path AND every directory above it — one check-attr call for all
+	const candidates = new Set<string>();
+	for (const path of paths) {
+		const parts = path.split('/');
+		for (let depth = 1; depth <= parts.length; depth++) {
+			candidates.add(parts.slice(0, depth).join('/'));
+		}
+	}
+	const checked = Bun.spawnSync(
+		['git', '-C', root, 'check-attr', '-z', '--stdin', 'export-ignore'],
+		{
+			stdin: new TextEncoder().encode([...candidates].join('\0')),
+			stdout: 'pipe',
+			stderr: 'pipe',
+		},
+	);
+	if (checked.exitCode !== 0) {
+		throw new Error(
+			`build_context: \`git check-attr export-ignore\` failed in ${root}: ${checked.stderr.toString()}`,
+		);
+	}
+	// -z output: <path> NUL <attribute> NUL <value> NUL, repeated
+	const fields = checked.stdout.toString().split('\0');
+	const ignored = new Set<string>();
+	for (let i = 0; i + 2 < fields.length; i += 3) {
+		const value = fields[i + 2];
+		if (value === 'set' || value === 'true') ignored.add(fields[i] as string);
+	}
+	const entries = new Set<string>();
+	for (const path of paths) {
+		const parts = path.split('/');
+		let dropped = false;
+		for (let depth = 1; depth <= parts.length && !dropped; depth++) {
+			dropped = ignored.has(parts.slice(0, depth).join('/'));
+		}
+		if (!dropped) entries.add(parts[0] as string);
+	}
+	return [...entries].sort();
+}
+
+/** The tracked top-level entries that DO travel into the image: what the
+ * release archive carries, minus the reasoned {@link IMAGE_EXCLUSIONS}. */
 export function contextAllowlist(root: string = buildContextRoot): string[] {
 	const excluded = new Set(IMAGE_EXCLUSIONS.map((one) => one.entry));
-	return trackedTopLevelEntries(root).filter((entry) => !excluded.has(entry));
+	return archivedTopLevelEntries(root).filter((entry) => !excluded.has(entry));
 }
 
 /**
