@@ -23,6 +23,7 @@ import {
 	is_catastro_enabled,
 } from '../../../tools/tool_uca_maps/js/catastro.js';
 import { default_symbol_icon } from '../../../tools/tool_uca_maps/js/legend.js';
+import { direct_tile_layer_names } from '../../../tools/tool_uca_maps/js/map_image_download.js';
 import { add_source, delete_source } from '../../../tools/tool_uca_maps/js/map_sources.js';
 import { search_places } from '../../../tools/tool_uca_maps/js/place_search.js';
 import { show_ua_message } from '../../../tools/tool_uca_maps/js/render_administrative_units.js';
@@ -295,10 +296,9 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		tool.catastro_control.getContainer().click();
 	};
 
-	// XYZ BASEMAPS (xyz_basemaps.js). The fixture has no geo_provider, so the
-	// core takes its VARIOUS branch and builds a layer_control with arcgis and
-	// osm: the "existing control" path this module must clean up (v6 listed
-	// OSM twice).
+	// XYZ BASEMAPS (xyz_basemaps.js). core's one built-in base is OSM, straight on the
+	// map; a configured default (the `arcgis` entry) adds core's own overlay checkbox:
+	// the "existing control" path this module must clean up (v6 listed OSM twice).
 
 	// accepted: core's own overlay checkbox for the entry beside the tool's basemap of the same source
 	it("ARCGIS configured before the map is built: core's overlay checkbox stays beside the tool's ARCGIS basemap, both through the proxy", async function () {
@@ -3686,6 +3686,41 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 			"expected Esri's own credit, whole, when the entry gives none",
 		);
 		assert.notMatch(esri, /[&<>\x22\x27]/, 'expected a credit escaping leaves unchanged');
+	});
+
+	// `delivery: 'direct'` is the administrator's choice where the provider's terms forbid a
+	// relay: the tool's ARCGIS draws core's direct template, and the map image download, which
+	// cannot read another origin's tiles, names it as a layer the image leaves out
+	it("ARCGIS configured `delivery: 'direct'` draws the provider's template, which the map image download names", function () {
+		const template = 'https://tiles.example.com/arcgis/{z}/{y}/{x}';
+		offer_defaults([
+			{
+				id: 'arcgis',
+				label: 'ArcGIS',
+				type: 'xyz',
+				attribution: 'Esri test credit',
+				delivery: 'direct',
+				url: template,
+			},
+		]);
+		tool.attach_xyz_basemaps();
+		const layer = Object.values(geolocation.layer_control._layers).find(
+			(entry) => entry.name === 'ARCGIS',
+		).layer;
+		assert.equal(layer._url, template, "expected core's direct template, not the tile proxy");
+
+		layer.getTileUrl = () => 'data:image/gif;base64,R0lGODlhAQABAAAAACw='; // no request
+		layer.addTo(geolocation.map);
+		try {
+			assert.include(
+				direct_tile_layer_names(tool),
+				'ARCGIS',
+				'expected the download to name the layer it cannot include',
+			);
+		} finally {
+			geolocation.map.removeLayer(layer);
+			detach_xyz_basemaps(tool);
+		}
 	});
 });
 
