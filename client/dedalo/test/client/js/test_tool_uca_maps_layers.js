@@ -1480,10 +1480,11 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		wms.addTo(geolocation.map);
 
 		const pristine = map_state();
+		// core's one built-in base: its OSM layer straight on the map, never in the control
 		assert.include(
-			pristine.entries.join(' '),
-			'|arcgis@',
-			"precondition: core's own base entries in the control",
+			pristine.tiles,
+			L.stamp(geolocation.tile_layer),
+			"precondition: core's own base layer on the map",
 		);
 		for (let cycle = 0; cycle < 3; cycle++) {
 			await tool.attach();
@@ -1511,6 +1512,13 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 
 		await tool.attach();
 		for (let cycle = 0; cycle < 2; cycle++) {
+			// both paths: the fixture's map came with a control; core builds the re-rendered
+			// one without, so the tool built that one, which the map-gone detach must let go of
+			assert.equal(
+				tool._xyz_created_layer_control,
+				cycle > 0,
+				'precondition: who built the control, cycle ' + cycle,
+			);
 			geolocation.map.off();
 			geolocation.map.remove();
 			geolocation.map = null;

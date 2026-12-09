@@ -158,6 +158,7 @@ describe('TOOL_UCA_MAPS (structural)', function () {
 			_image_upload_busy: false,
 			_xyz_took_over_tiles: false,
 			_xyz_created_layer_control: false,
+			_xyz_created_control_node: null,
 			_catastro_created_layer_control: false,
 			_ua_created_layer_control: false,
 		};

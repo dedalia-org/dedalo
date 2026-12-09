@@ -181,6 +181,7 @@ export const tool_uca_maps = function () {
 	this._xyz_tile_layers = null;
 	this._xyz_took_over_tiles = false;
 	this._xyz_created_layer_control = false;
+	this._xyz_created_control_node = null;
 	this._xyz_core_base = null;
 	this.wms_control = null;
 	this.wms_panel = null;

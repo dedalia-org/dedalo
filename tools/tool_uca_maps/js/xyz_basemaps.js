@@ -173,7 +173,8 @@ const rebuild_xyz_layer_control = function (self, { activate_index = 0 } = {}) {
 	if (!geolocation.layer_control) {
 		geolocation.layer_control = L.control.layers({}).addTo(map);
 		self._xyz_created_layer_control = true;
-		register_toolbar_node(self, geolocation.layer_control.getContainer());
+		self._xyz_created_control_node = geolocation.layer_control.getContainer();
+		register_toolbar_node(self, self._xyz_created_control_node);
 	}
 	const layer_control = geolocation.layer_control;
 
@@ -413,6 +414,11 @@ export const move_basemap = function (self, index, direction) {
 export const detach_xyz_basemaps = function (self) {
 	remove_toolbar_button(self, self.xyz_control);
 	remove_toolbar_panel(self, self.xyz_panel);
+	// kept by node, not read off the control: on a re-render core has already dropped
+	// the map and its control, and the tool must still let go of what it registered
+	if (self._xyz_created_control_node) {
+		unregister_toolbar_node(self, self._xyz_created_control_node);
+	}
 
 	const geolocation = self.geolocation;
 	const map = geolocation && geolocation.map;
@@ -428,7 +434,6 @@ export const detach_xyz_basemaps = function (self) {
 		restore_core_base(self, map);
 		const control = geolocation.layer_control;
 		if (self._xyz_created_layer_control && control) {
-			unregister_toolbar_node(self, control.getContainer());
 			if (Object.values(control._layers || {}).length === 0) {
 				map.removeControl(control);
 				geolocation.layer_control = false;
@@ -442,6 +447,7 @@ export const detach_xyz_basemaps = function (self) {
 	self._xyz_tile_layers = null;
 	self._xyz_took_over_tiles = false;
 	self._xyz_created_layer_control = false;
+	self._xyz_created_control_node = null;
 	self._xyz_core_base = null;
 }; //end detach_xyz_basemaps
 
