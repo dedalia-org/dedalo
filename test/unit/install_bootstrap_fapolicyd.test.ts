@@ -1378,6 +1378,11 @@ describe('fapolicyd reads the rule file by a reload, never a restart, when the r
 		| 'hangs'
 		| 'fails'
 		| 'slow';
+	const HANGING_PROBES: ReadonlySet<Probe> = new Set<Probe>([
+		'hangs',
+		'hangs-after-first',
+		'deny-then-hang',
+	]);
 	const rig = (
 		opts: {
 			readonly fagenrules?: Fagenrules;
@@ -1448,7 +1453,15 @@ ${before}${answer}
 		);
 		for (const name of ['systemctl', 'fagenrules', 'bun']) chmodSync(join(bin, name), 0o755);
 		const file = join(rules, `${FAPOLICYD_RULES_PREFIX}installer.rules`);
-		const seams = `${ROOTS_ALONE}FAPOLICYD_RULES_DIR='${rules}'; FAPOLICYD_PROBE_S=${opts.probeS ?? 1}; FAPOLICYD_SHOW_S=${opts.showS ?? 5}; ${fagenrules === 'absent' ? '' : `FAPOLICYD_FAGENRULES='${bin}/fagenrules'; `}`;
+		// FAPOLICYD_PROBE_S bounds every probe AND every `fagenrules --load`. A leg whose probe HANGS
+		// needs it short (that bound is what it measures, and the run would otherwise wait out the
+		// 60 s sleep); every other leg answers at once, and a 1 s wall bound on its stand-ins measured
+		// the runner, not install.sh: GitHub db run 48293072306 (cf9fcc50f4, 2026-12-09) timed out the
+		// stub `fagenrules --load` (sh + cat) of the bun:'always' leg and took the restart path —
+		// 'systemctl try-restart fapolicyd' appended, ASSERTIONS FELL 373 → 370. Those legs get a
+		// bound no answering stand-in reaches; a leg may still pass its own.
+		const probeS = opts.probeS ?? (HANGING_PROBES.has(bunMode) ? 1 : 30);
+		const seams = `${ROOTS_ALONE}FAPOLICYD_RULES_DIR='${rules}'; FAPOLICYD_PROBE_S=${probeS}; FAPOLICYD_SHOW_S=${opts.showS ?? 5}; ${fagenrules === 'absent' ? '' : `FAPOLICYD_FAGENRULES='${bin}/fagenrules'; `}`;
 		const gate = `${seams}fapolicyd_gate 0 '${cache}' '${tree}' Darwin '${bin}/bun'`;
 		const calls = () =>
 			existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) : [];
