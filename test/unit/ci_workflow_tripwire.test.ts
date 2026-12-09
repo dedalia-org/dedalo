@@ -3664,7 +3664,8 @@ describe('CI workflow tripwire', () => {
 	 * ACCIDENTAL-EDIT TRIPWIRE for the suite-building tier caps. This pins the
 	 * numbers; it does NOT prove a cap fits the work (a tier can outgrow a cap
 	 * while this stays green) and it must not stop a measured re-pin DOWN after
-	 * sharding. The values: db 90 (recent green runs 62–71 min), instance 120
+	 * sharding. The values: db 120 (owner ruling 2026-12-09: green runs 74–81 min,
+	 * two runs cancelled at the old 90 after their unit + parity verdicts), instance 120
 	 * (provisional: the 2026-11-03 full-stage run took 48 min; the 2026-11-04
 	 * run was cancelled at 60 at the end of the root persona's last journey — a
 	 * ~3x excursion whose cause is unestablished). A re-pin changes the number
@@ -3676,8 +3677,8 @@ describe('CI workflow tripwire', () => {
 		};
 		expect(
 			workflow.jobs.db?.['timeout-minutes'],
-			'db job timeout-minutes — recent green runs 62–71 min; 90 is the current cap',
-		).toBe(90);
+			'db job timeout-minutes — green runs 74–81 min, two cancelled at 90 after no drift; 120 is the current cap',
+		).toBe(120);
 		expect(
 			workflow.jobs.instance?.['timeout-minutes'],
 			'instance job timeout-minutes — 120 is provisional; re-pin from the TOOK lines of a complete run',

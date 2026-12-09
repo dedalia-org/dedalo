@@ -127,7 +127,14 @@ jobs:
     # MariaDB no-contact phase still running) — the same tier is 41 min in the CI image
     # on the developer Mac. The cap is a hang detector, not a budget; the durable fix is
     # sharding this job (scripts/test_shard.ts partition), not a higher number.
-    timeout-minutes: 90
+    # 2026-12-09 → 120 (owner ruling, the 7.0.0-beta.10 cut): green hosted runs now take
+    # ~74–81 min (f85e93d5cc 81, 6abb37de02 re-run 74; 3b4068483f ~76). On a slow-runner
+    # evening EVERY stage ran ~1.3x (7b60a0eb31: tripwires 8.5→11.4 min, unit tier
+    # 48.5→65 min, even the pre-test database build) and 7b60a0eb31 + 6abb37de02 were
+    # CANCELLED at 90 after "unit_baseline: no drift" + "parity_baseline: no drift", in
+    # the MariaDB tier — the cap was cutting off finished work, not catching a hang.
+    # Still a hang detector; still the durable fix is sharding (above), then re-pin DOWN.
+    timeout-minutes: 120
     # THE CI IMAGE (ci/image.json — scripts/lib/ci_image.ts), the one ci:local and GitLab
     # run: bun = .bun-version, pg18 client, Chromium, media tools, git. As uid 1001, the
     # runner user that owns the mounted workspace — never root, which defeats the
