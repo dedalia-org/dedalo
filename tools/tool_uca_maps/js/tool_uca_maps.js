@@ -13,7 +13,6 @@
 import { common } from '../../../core/common/js/common.js';
 import { event_manager } from '../../../core/common/js/event_manager.js';
 // imports
-import { pause } from '../../../core/common/js/utils/index.js';
 import { get_caller_by_model } from '../../../core/common/js/utils/util.js';
 import { tool_common, wire_tool } from '../../../core/tools_common/js/tool_common.js';
 import {
@@ -134,10 +133,6 @@ import {
 	move_basemap,
 } from './xyz_basemaps.js';
 
-/** wait_for_map budget and poll interval. */
-const MAP_WAIT_TIMEOUT_MS = 8000;
-const MAP_WAIT_INTERVAL_MS = 100;
-
 /**
  * TOOL_UCA_MAPS
  * Tool constructor. Declares the base tool fields and the first modules' state.
@@ -155,7 +150,6 @@ export const tool_uca_maps = function () {
 	this.type = null;
 	this.caller = null;
 	this.geolocation = null;
-	this.map_ready = false;
 	this.console_control = null;
 	this.console_panel = null;
 	this.active_console_layer = null;
@@ -279,10 +273,11 @@ tool_uca_maps.prototype.build = async function (autoload = false) {
 
 /**
  * ATTACH
- * Waits for the map, then adds every functionality to it. Core calls it again after
- * each re-render of the component, which builds a new map, so the wait is here and
- * not in build(). A map that never comes throws the labelled reason, shown once by
- * core, which then releases the tool.
+ * Adds every functionality to the map. Core calls it again after each re-render of the
+ * component, which builds a new map, and awaits the component's `surface_ready()` before
+ * each call (tool_common.js wait_surface_ready). A view with no map container resolves
+ * that wait with no map: the labelled reason is thrown, shown once by core, which then
+ * releases the tool.
  *
  * @returns {Promise<boolean>} true once everything is on the map
  * @throws {ApiError} when there is no map component or its map did not load
@@ -290,8 +285,7 @@ tool_uca_maps.prototype.build = async function (autoload = false) {
 tool_uca_maps.prototype.attach = async function () {
 	const self = this;
 
-	self.map_ready = await self.wait_for_map();
-	if (!self.map_ready) {
+	if (!self.geolocation?.map) {
 		throw client_error(
 			self.geolocation
 				? self.get_tool_label('map_not_ready') ||
@@ -357,35 +351,6 @@ tool_uca_maps.prototype.detach = async function () {
 
 	return true;
 }; //end detach
-
-/**
- * WAIT_FOR_MAP
- * Polls for `self.geolocation.map`: component_geolocation builds Leaflet lazily
- * (`lazy_in_viewport`, un-awaited) and fires no "map ready" event. Gives up if the tool is
- * destroyed meanwhile; destroy() nulls self.geolocation first, so each read checks both.
- *
- * @returns {Promise<boolean>} true once the map exists; false on timeout or no map component
- */
-tool_uca_maps.prototype.wait_for_map = async function () {
-	const self = this;
-
-	if (!self.geolocation) {
-		return false;
-	}
-
-	const deadline = Date.now() + MAP_WAIT_TIMEOUT_MS;
-	while (Date.now() < deadline) {
-		if (self.status === 'destroyed' || !self.geolocation) {
-			return false;
-		}
-		if (self.geolocation.map) {
-			return true;
-		}
-		await pause(MAP_WAIT_INTERVAL_MS);
-	}
-
-	return Boolean(self.geolocation?.map);
-}; //end wait_for_map
 
 /**
  * GET_CAPABILITIES

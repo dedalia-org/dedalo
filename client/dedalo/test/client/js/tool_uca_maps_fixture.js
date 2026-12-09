@@ -7,7 +7,7 @@
  * TOOL_UCA_MAPS FIXTURE
  * Shared by the test_tool_uca_maps* suites, one per feature group. use_live_map mounts a real
  * component_geolocation (TLD `test`) wired to a tool by hand, init() and tool_common's ceremony
- * skipped: production init only resolves `geolocation` and `map_ready` and the tool reads no
+ * skipped: production init only resolves `geolocation` and the tool reads no
  * ontology. Lookups are stubbed; only the component's first basemap and WMS tiles load from
  * the network, and they are never asserted on.
  */
@@ -487,7 +487,6 @@ export const use_live_map = function (bind) {
 		wired.model = 'tool_uca_maps';
 		wired.caller = component;
 		wired.geolocation = component;
-		wired.map_ready = true;
 		// init's own default: without it create_source() sends `source.mode:
 		// null` and the server rejects every tool_request as request.invalid_rqo
 		wired.mode = 'edit';

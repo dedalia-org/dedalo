@@ -146,7 +146,6 @@ describe('TOOL_UCA_MAPS (structural)', function () {
 		const instance = new tool_uca_maps();
 		const initial = {
 			geolocation: null,
-			map_ready: false,
 			console_control: null,
 			_popupopen_handler: null,
 			_popupclose_handler: null,
@@ -164,34 +163,6 @@ describe('TOOL_UCA_MAPS (structural)', function () {
 		};
 		for (const [key, value] of Object.entries(initial)) {
 			assert.strictEqual(instance[key], value, 'expected ' + key + ' to start as ' + value);
-		}
-	});
-
-	it('destroy() while wait_for_map pauses resolves it false, on the last pause and on a mid-wait one', async function () {
-		// destroy() nulls `geolocation` before (or, with delete_self=false,
-		// without ever) setting status 'destroyed': the read after the pause
-		// is what used to throw, and build() only logged it
-		const original_now = Date.now;
-		try {
-			const last_pause = new tool_uca_maps();
-			last_pause.geolocation = { map: null };
-			const waiting_last = last_pause.wait_for_map();
-			const start = original_now();
-			Date.now = () => start + 60000; // the deadline passes during this pause
-			await last_pause.destroy(true, true, true);
-			assert.isFalse(await waiting_last, 'expected false once the deadline passed after destroy');
-			Date.now = original_now;
-
-			const mid_wait = new tool_uca_maps();
-			mid_wait.geolocation = { map: null };
-			const waiting_mid = mid_wait.wait_for_map();
-			await mid_wait.destroy(false, false, false);
-			assert.isFalse(
-				await waiting_mid,
-				'expected false on the next poll after a destroy that keeps the status',
-			);
-		} finally {
-			Date.now = original_now;
 		}
 	});
 
@@ -1437,15 +1408,19 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 		}
 	});
 
-	// a map the component never built: attach() throws the labelled reason, which
-	// core shows once and then releases the tool (tool_common.js report_attach_failure)
-	it('attach() on a map that never loaded throws the client error that says so, and attaches nothing', async function () {
-		tool.wait_for_map = async () => false;
+	// core's readiness wait resolves with no map on a view that has no map container:
+	// attach() throws the labelled reason, which core shows once and then releases the
+	// tool (tool_common.js report_attach_failure)
+	it('attach() with no map built throws the client error that says so, and attaches nothing', async function () {
+		const map = geolocation.map;
+		geolocation.map = null;
 		let thrown = null;
 		try {
 			await run_attach();
 		} catch (error) {
 			thrown = error;
+		} finally {
+			geolocation.map = map; // afterEach tears down through it
 		}
 		assert.isOk(thrown, 'expected attach() to throw');
 		assert.equal(thrown.code, 'client.tool_uca_maps_failed', 'expected the tool client code');
@@ -1488,7 +1463,7 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 	}; //end destroy_map_component
 
 	// the other tests wire the tool by hand: this is the production init + build
-	it('init finds the map component up its caller chain, and the attach wait sees its map', async function () {
+	it('init finds the map component up its caller chain, and its live map', async function () {
 		const cell = { model: 'section_record', caller: geolocation }; // what a list cell or portal puts between
 		const real = new tool_uca_maps();
 		const sheets_before = new Set(document.querySelectorAll('link[rel=stylesheet]'));
@@ -1500,7 +1475,11 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 
 			await real.build(false);
 			assert.deepEqual(real.ar_instances, [], 'expected no ddo_map clone of the component');
-			assert.isTrue(await real.wait_for_map(), "expected attach()'s wait to see the live map");
+			// what attach() checks once core's readiness wait is over
+			assert.isTrue(
+				real.geolocation.map?.getContainer().isConnected === true,
+				'expected the live map on the page',
+			);
 		} finally {
 			// build loads the tool CSS; the suite runs without it
 			for (const link of document.querySelectorAll('link[rel=stylesheet]')) {
