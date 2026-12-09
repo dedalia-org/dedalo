@@ -140,7 +140,12 @@ describe('the real build: DEDALO_DATA_VERSION is the one its catalog derives', (
 		);
 	});
 
-	test.skipIf(!tagged)('a tagged build is the release it names: NEXT is its tag triple', () => {
+	// Never skipped (2026-12-09): it once ran on tagged checkouts only, so the same
+	// sha measured one skip untagged and none tagged — a per-file floor cannot hold
+	// both, and the v7.0.0-beta.10 tag push's full gate went red on it. Both kinds
+	// name NEXT: a tagged build by its tag triple, an untagged one as NEXT-dev.
+	test('the build names the release it is: NEXT is its triple (tag triple, or NEXT-dev untagged)', () => {
 		expect([...DEDALO_NEXT_RELEASE]).toEqual([...RELEASE_IDENTITY.triple]);
+		expect(RELEASE_IDENTITY.version.endsWith('-dev')).toBe(!tagged);
 	});
 });

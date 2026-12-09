@@ -15,14 +15,14 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { RELEASE_IDENTITY } from '../../src/core/update/build_stamp.ts';
 import {
 	type DataUpdateDescriptor,
+	dataVersionOf,
 	getMatchedDescriptor,
 	UPDATE_CATALOG,
 	type UpdateDescriptor,
 } from '../../src/core/update/catalog.ts';
-import { DEDALO_DATA_VERSION, DEDALO_NEXT_RELEASE } from '../../src/core/update/version.ts';
+import { DEDALO_NEXT_RELEASE } from '../../src/core/update/version.ts';
 
 /** The NEXT-triple data entry the engine would apply to `current` on an untagged build, or null. */
 function nightlyDataMatchOf(
@@ -69,21 +69,25 @@ describe('the predicate is not vacuous (a synthetic catalog that carries the for
 	});
 });
 
-describe('the real catalog on an untagged build', () => {
-	const untagged = RELEASE_IDENTITY.kind === 'dev';
+// THE UNTAGGED SITUATION IS BUILT, not read off the ambient checkout. These legs
+// once ran only when RELEASE_IDENTITY.kind === 'dev', so the SAME sha measured two
+// fewer cases on a tagged checkout — and a release gate runs on one: the pre-push
+// full gate of the v7.0.0-beta.10 tag push (2026-12-09) went red on
+// 'ASSERTIONS FELL 5 → 3 / SKIPS ROSE 0 → 2'. The data version an untagged build
+// of this tree runs is dataVersionOf(catalog, NEXT, untagged) — on an untagged
+// checkout that IS DEDALO_DATA_VERSION (data_version_tripwire holds the equality);
+// on a tagged one it is the nightly the tag was cut from. D2 is a property of the
+// catalog and NEXT, so it is asserted on every checkout.
+describe('the real catalog, as an untagged build of this tree runs it', () => {
+	const untaggedData = dataVersionOf(UPDATE_CATALOG, DEDALO_NEXT_RELEASE, false);
 
-	test.skipIf(!untagged)(
-		'getMatchedDescriptor(DATA) never returns the NEXT data entry (D2)',
-		() => {
-			expect(
-				nightlyDataMatchOf([...DEDALO_DATA_VERSION], UPDATE_CATALOG, DEDALO_NEXT_RELEASE),
-			).toBeNull();
-		},
-	);
+	test('getMatchedDescriptor(DATA) never returns the NEXT data entry (D2)', () => {
+		expect(nightlyDataMatchOf(untaggedData, UPDATE_CATALOG, DEDALO_NEXT_RELEASE)).toBeNull();
+	});
 
-	test.skipIf(!untagged)('the DATA update target of an untagged build is not NEXT', () => {
+	test('the DATA update target of an untagged build is not NEXT', () => {
 		// `null` (no update target) is never the NEXT triple, so one assertion covers both.
-		const matched = getMatchedDescriptor([...DEDALO_DATA_VERSION], UPDATE_CATALOG);
+		const matched = getMatchedDescriptor(untaggedData, UPDATE_CATALOG);
 		const target =
 			matched === null ? null : [matched.versionMajor, matched.versionMedium, matched.versionMinor];
 		expect(target).not.toEqual([...DEDALO_NEXT_RELEASE]);
