@@ -27,11 +27,11 @@ import {
 	OFFLINE_ENV,
 	rasterDriverOf,
 	resolveGdalBinary,
-	runToolBinary,
+	runToolBinary as runToolBinaryUnbounded,
 	scratchRoot,
 	withScratchDir,
 } from '../../tools/tool_uca_maps/server/gdal.ts';
-import { renderImageDownload } from '../../tools/tool_uca_maps/server/image_download.ts';
+import { renderImageDownload as renderImageDownloadUnbounded } from '../../tools/tool_uca_maps/server/image_download.ts';
 import { OVERLAY_EXTENSIONS } from '../../tools/tool_uca_maps/server/image_media.ts';
 import {
 	GEOREFERENCED_EXTENSIONS,
@@ -41,6 +41,7 @@ import { parseStrictGeoJson } from '../../tools/tool_uca_maps/server/vector_uplo
 import { mustGet } from '../helpers/assert.ts';
 import {
 	contextOf,
+	deadlined,
 	expectCode,
 	failureOf,
 	haveGdal,
@@ -52,6 +53,8 @@ import {
 	withTempDir,
 } from './fixtures/tool_uca_maps/helpers.ts';
 
+const runToolBinary = deadlined(runToolBinaryUnbounded);
+const renderImageDownload = deadlined(renderImageDownloadUnbounded);
 const HAVE_GDAL = haveGdal(
 	'ogr2ogr',
 	'ogrinfo',

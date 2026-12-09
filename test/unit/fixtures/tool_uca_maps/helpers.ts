@@ -17,6 +17,7 @@ import type {
 	ToolActionSpec,
 	ToolServerModule,
 } from '../../../../src/core/tools/module.ts';
+import { withActionDeadline } from '../../../../tools/tool_uca_maps/server/action_deadline.ts';
 import type { ReasonKey } from '../../../../tools/tool_uca_maps/server/reasons.ts';
 import { mustGet } from '../../../helpers/assert.ts';
 
@@ -164,4 +165,12 @@ export async function withTempDir<T>(
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
+}
+
+/** A server function called the way an action calls it: under the action's deadline
+ * (action_deadline.ts), outside which no tool binary runs. */
+export function deadlined<A extends unknown[], R>(
+	fn: (...args: A) => Promise<R>,
+): (...args: A) => Promise<R> {
+	return (...args) => withActionDeadline(() => fn(...args));
 }

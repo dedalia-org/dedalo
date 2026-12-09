@@ -14,6 +14,7 @@ import { GEO_ORIGINS, GEO_SERVICE_IDS, GEO_SERVICES } from '../../src/core/geo_s
 import { HARVEST_DEFAULT_TIMEOUT_MS } from '../../src/core/harvest/harvest.ts';
 import { MIN_INTERVAL_MS } from '../../src/core/harvest/pacing.ts';
 import { unguarded } from '../../src/core/tools/reason_keys.ts';
+import { PROBE_TIMEOUT_MS } from '../../tools/tool_uca_maps/server/capabilities.ts';
 import { TOOL_BINARY_TIMEOUT_MS } from '../../tools/tool_uca_maps/server/gdal.ts';
 import { loadTool } from './fixtures/tool_uca_maps/helpers.ts';
 import {
@@ -268,14 +269,6 @@ async function harvestSites(): Promise<HarvestSite[]> {
 	return sites;
 }
 
-/** The GDAL version probe's deadline (capabilities.ts), run before every GDAL binary. */
-function probeTimeoutMs(): number {
-	const source = serverSources().get('capabilities.ts') ?? '';
-	const match = /runBinary\(\[resolved, \.\.\.versionArgs\], \{ timeoutMs: ([0-9_]+)/.exec(source);
-	expect(match, 'the probe names its deadline').not.toBeNull();
-	return Number((match?.[1] ?? '').replaceAll('_', ''));
-}
-
 /**
  * The calls that wait on this server, priced: a binary run (its deadline: it
  * takes a free converter permit or is refused, never queues), gdal.ts's probe
@@ -285,7 +278,7 @@ function probeTimeoutMs(): number {
 function primitivePrices(): ReadonlyMap<string, number> {
 	return new Map([
 		['runToolBinary', TOOL_BINARY_TIMEOUT_MS],
-		['resolveGdalBinary', probeTimeoutMs()],
+		['resolveGdalBinary', PROBE_TIMEOUT_MS],
 		['withConverterSlot', Number(MEDIA_KEYS.DEDALO_MEDIA_CONVERT_QUEUE_SECONDS.default) * 1000],
 	]);
 }

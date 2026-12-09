@@ -17,11 +17,12 @@ import {
 	MAX_IMAGE_DOWNLOAD_SIDE,
 	outputSize,
 	pickDownloadSource,
-	renderImageDownload,
+	renderImageDownload as renderImageDownloadUnbounded,
 } from '../../tools/tool_uca_maps/server/image_download.ts';
 import { mustGet } from '../helpers/assert.ts';
 import {
 	contextOf,
+	deadlined,
 	expectCode,
 	failureOf,
 	haveGdal,
@@ -32,6 +33,7 @@ import {
 } from './fixtures/tool_uca_maps/helpers.ts';
 import { withImageFiles } from './fixtures/tool_uca_maps/image_slot.ts';
 
+const renderImageDownload = deadlined(renderImageDownloadUnbounded);
 const HAVE_GDAL = haveGdal(
 	'gdalinfo',
 	'gdal_create',

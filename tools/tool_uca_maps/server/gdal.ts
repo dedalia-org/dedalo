@@ -19,6 +19,7 @@ import {
 } from '../../../src/core/media/engine/spawn.ts';
 import { assertTestMediaRoot } from '../../../src/core/media/test_media_root.ts';
 import type { ToolBootHandle } from '../../../src/core/tools/module.ts';
+import { deadlineBoundMs, withActionDeadline } from './action_deadline.ts';
 import { GDAL_MIN_VERSION, meetsGdalMinVersion, probeOnPath } from './capabilities.ts';
 import { invalidOptions, tooLarge } from './reasons.ts';
 
@@ -268,15 +269,18 @@ function sweepScratchOrphans(root: string): number {
 /**
  * Run `fn` with a private per-call scratch directory, removed unconditionally
  * afterwards (success or failure) — see the module header for why this is
- * never a shared/predictable path, nor the OS temp dir.
+ * never a shared/predictable path, nor the OS temp dir. Every binary run needs
+ * one, so this is where the action's deadline opens (action_deadline.ts).
  */
 export async function withScratchDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
-	const dir = mkdtempSync(join(scratchRoot(), SCRATCH_PREFIX));
-	try {
-		return await fn(dir);
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
+	return withActionDeadline(async () => {
+		const dir = mkdtempSync(join(scratchRoot(), SCRATCH_PREFIX));
+		try {
+			return await fn(dir);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 }
 
 /**
@@ -340,9 +344,10 @@ export async function runToolBinary(
 			message: `${context}: a GDAL input is opened only with its driver named (-if)`,
 		});
 	}
+	const timeoutMs = deadlineBoundMs(TOOL_BINARY_TIMEOUT_MS, context);
 	const spawn = () =>
 		runBinary(argv, {
-			timeoutMs: TOOL_BINARY_TIMEOUT_MS,
+			timeoutMs,
 			nice: false,
 			env: {
 				...options.env,

@@ -14,6 +14,7 @@ import {
 	type ToolResponse,
 	toolRequestId,
 } from '../../../src/core/tools/module.ts';
+import { deadlineBoundMs } from './action_deadline.ts';
 import { externalImagesEnabled } from './external_image.ts';
 import { type GazetteerCapability, probeGazetteers } from './gazetteer_store.ts';
 
@@ -31,6 +32,9 @@ function firstLine(text: string): string | null {
 	return line !== undefined && line !== '' ? line : null;
 }
 
+/** A `--version` run's own bound; inside an action, cut to what it has left. Exported for the budget gate. */
+export const PROBE_TIMEOUT_MS = 5000;
+
 /**
  * Resolve `name` on $PATH and confirm it runs `versionArgs`. `gdal.ts` resolves
  * through this too: a broken binary must read as unavailable on both sides, so
@@ -44,7 +48,10 @@ export async function probeOnPath(
 	if (resolved === null) {
 		return { available: false, path: null, version: null };
 	}
-	const probe = await runBinary([resolved, ...versionArgs], { timeoutMs: 5000, nice: false });
+	const probe = await runBinary([resolved, ...versionArgs], {
+		timeoutMs: deadlineBoundMs(PROBE_TIMEOUT_MS, `probe ${name}`, false),
+		nice: false,
+	});
 	return {
 		available: probe.ok,
 		path: resolved,
