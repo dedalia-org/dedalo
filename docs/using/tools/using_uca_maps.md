@@ -145,9 +145,9 @@ A scale bar sits in the bottom-right corner of the map, also on the record's sma
     after a reload.
 
 !!! note "Layers that load straight from their provider"
-    Some layers load directly from their provider (DARE, for example) and cannot be drawn into a
-    downloaded image. The download panel names them. You can add the layer to the record from the
-    XYZ panel, which draws it through the server.
+    Some layers load directly from their provider (OSM on an installation with no public address,
+    or a basemap an administrator configured that way) and cannot be drawn into a downloaded image:
+    they come out as a blank background. The download panel names them.
 
 !!! note "ArcGIS satellite imagery"
     The ArcGIS basemap is offered only when an administrator has enabled it for the map (see

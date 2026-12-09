@@ -155,7 +155,7 @@ const refresh_direct_layer_warning = function (self) {
 
 	const template =
 		self.get_tool_label('map_image_direct_layer') ||
-		'The base layer «{name}» cannot be included in the image: it loads directly from its provider. To include it, an administrator can configure it for the section, or you can add it to this record from the XYZ panel.';
+		'The base layer «{name}» cannot be included in the image: it loads directly from its provider.';
 	line.textContent = template.replace('{name}', names.join('», «'));
 	line.dataset.type = 'warning';
 	line.hidden = false;
