@@ -13,7 +13,7 @@
 import { request_failed, response_data } from '../../../core/common/js/api_error.js';
 import { data_manager } from '../../../core/common/js/data_manager.js';
 import { event_manager } from '../../../core/common/js/event_manager.js';
-import { object_to_url_vars } from '../../../core/common/js/utils/util.js';
+import { object_to_url_vars, safe_url } from '../../../core/common/js/utils/util.js';
 import { upload } from '../../../core/services/service_upload/js/service_upload.js';
 import { process_uploaded_file } from '../../tool_upload/js/tool_upload.js';
 import { report_client_error } from './client_error.js';
@@ -111,7 +111,8 @@ const natural_size = function (url) {
 				height: probe.naturalHeight || 1,
 			});
 		probe.onerror = () => resolve({ width: 1, height: 1 });
-		probe.src = url;
+		// a refused URL is an empty src, which fails: the square fallback
+		probe.src = safe_url(url) ?? '';
 	});
 }; //end natural_size
 

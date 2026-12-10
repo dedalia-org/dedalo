@@ -240,9 +240,9 @@ const populate_object_gallery = function (self, layer, gallery) {
 		const thumb = ui.create_dom_element({
 			element_type: 'img',
 			class_name: 'uca-maps-object-gallery-thumb',
+			src: url,
 			parent: link,
 		});
-		thumb.src = url;
 		thumb.alt = image.name || '';
 
 		const remove = ui.create_dom_element({

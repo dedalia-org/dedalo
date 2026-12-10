@@ -2,6 +2,8 @@
 /*global L*/
 /*eslint no-undef: "error"*/
 
+import { safe_url } from '../../../core/common/js/utils/util.js';
+
 /**
  * ROTATED_IMAGE_OVERLAY
  * An image placed by THREE corners (top-left, top-right, bottom-left), not a
@@ -84,7 +86,8 @@ const build_overlay_class = function () {
 				this.fire('load');
 			};
 			picture.onerror = () => this.fire('error');
-			picture.src = this._url;
+			// a refused URL is an empty src, which fails: the overlay's 'error'
+			picture.src = safe_url(this._url) ?? '';
 
 			const container = L.DomUtil.create('div', 'leaflet-image-layer');
 			this._image = container;
@@ -134,7 +137,7 @@ const build_overlay_class = function () {
 		setUrl(url) {
 			this._url = url;
 			if (this._picture) {
-				this._picture.src = url;
+				this._picture.src = safe_url(url) ?? '';
 			}
 			return this;
 		},

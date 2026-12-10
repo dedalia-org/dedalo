@@ -12,6 +12,7 @@
  */
 
 import { ui } from '../../../core/common/js/ui.js';
+import { safe_url } from '../../../core/common/js/utils/util.js';
 import {
 	create_panel_message,
 	render_new_tab_link,
@@ -165,7 +166,7 @@ const render_projection_fields = function (self, panel) {
 	// `input`, not v6's keyup: a pasted code has to move the link too
 	epsg_input.addEventListener('input', () => {
 		const url = EPSG_IO_URL + encodeURIComponent(epsg_input.value.trim());
-		epsg_link.href = url;
+		epsg_link.href = safe_url(url) ?? EPSG_IO_URL;
 		epsg_link.textContent = url;
 	});
 

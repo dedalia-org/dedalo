@@ -10,6 +10,7 @@
  * MB, and a request's `options` are capped far below that.
  */
 
+import { safe_url } from '../../../core/common/js/utils/util.js';
 import { report_client_error } from './client_error.js';
 import { deliver_download, trigger_blob_download } from './download_delivery.js';
 import {
@@ -207,7 +208,8 @@ const load_dom_to_image = function () {
 	if (!dom_to_image_load_promise) {
 		dom_to_image_load_promise = new Promise((resolve, reject) => {
 			const script = document.createElement('script');
-			script.src = DEDALO_ROOT_WEB + '/lib/dom-to-image/dist/dom-to-image-more.min.js';
+			script.src =
+				safe_url(`${DEDALO_ROOT_WEB}/lib/dom-to-image/dist/dom-to-image-more.min.js`) ?? '';
 			script.onload = () => resolve();
 			script.onerror = () => reject(new Error('tool_uca_maps: failed to load dom-to-image-more'));
 			document.head.appendChild(script);

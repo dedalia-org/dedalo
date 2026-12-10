@@ -3625,17 +3625,16 @@ describe('TOOL_UCA_MAPS (live map: images)', function () {
 		const map = geolocation.map;
 		const zoom = map.getZoom();
 		const center = map.getCenter();
-		// a real picture: the matrix needs a natural size, and the fixture's media path is not on disk
-		const canvas = document.createElement('canvas');
-		canvas.width = 40;
-		canvas.height = 20;
+		// a real picture: the matrix needs a natural size, and the fixture's media path is not
+		// on disk. Served, not a data: URI — the overlay's src takes only safe_url schemes
+		const picture_url = `${DEDALO_CORE_URL}/themes/default/dedalo_logo.png`;
 		const corners = {
 			top_left: [center.lat + 0.004, center.lng - 0.006],
 			top_right: [center.lat + 0.006, center.lng + 0.005],
 			bottom_left: [center.lat - 0.003, center.lng - 0.008],
 		};
 		const overlay = rotated_image_overlay(
-			canvas.toDataURL('image/png'),
+			picture_url,
 			corners.top_left,
 			corners.top_right,
 			corners.bottom_left,

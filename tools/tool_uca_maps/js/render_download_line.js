@@ -85,13 +85,14 @@ export const render_attribution = (text, parent, element_type = 'div') => {
  * @returns {HTMLAnchorElement}
  */
 export const render_new_tab_link = (class_name, text, href, parent) => {
+	// the factory's href is the scheme-checked one (safe_url): a refused URL leaves none
 	const link = ui.create_dom_element({
 		element_type: 'a',
 		class_name: class_name,
 		text_content: text,
+		href: href,
 		parent: parent,
 	});
-	link.href = href;
 	link.target = '_blank';
 	link.rel = 'noopener noreferrer';
 
