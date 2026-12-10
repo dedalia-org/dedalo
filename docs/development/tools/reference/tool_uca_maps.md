@@ -290,11 +290,13 @@ The button renders inline on every map component (`getElementTools`, `src/core/t
 **Optional sources, per map component.** Catastro is not one of core's built-in sources (its
 licence is accepted by the institution that turns it on). The Catastro button appears only when the
 map component's ontology node lists a `catastro` entry in `properties.map_sources` **and** the
-record's data language is Spanish, Catalan or Basque. Two more entries are optional: `ign_unidades`
-(IGN administrative units with names, CC BY 4.0) and `arcgis` (the tool's ArcGIS basemap, drawn
-through the tile proxy, so it is included in the map image; without it the tool offers no ArcGIS
-basemap and the page never requests an Esri tile). On a real installation, set them in a
-local override (`docs/core/ontology/local_ontology_overrides.md`), then process the node:
+record's data language is Spanish, Catalan or Basque. One more entry is optional: `ign_unidades`
+(IGN administrative units with names, CC BY 4.0). The tool adds no base map of its own: ArcGIS and
+any other base map are core `map_sources` defaults (recipe in
+`docs/core/components/component_geolocation.md`, *Properties & options*, with
+`"delivery": "direct"` for Esri), drawn by core; a direct one is left out of the map image. On a real
+installation, set the entries in a local override
+(`docs/core/ontology/local_ontology_overrides.md`), then process the node:
 
 ```json
 "map_sources": [
@@ -307,11 +309,7 @@ local override (`docs/core/ontology/local_ontology_overrides.md`), then process 
     "url": "https://www.ign.es/wms-inspire/unidades-administrativas",
     "params": { "version": "1.3.0", "layers": "AU.AdministrativeUnit", "styles": "",
                 "format": "image/png", "transparent": true, "crs": "EPSG:3857" },
-    "attribution": "CC BY 4.0 ign.es" },
-  { "id": "arcgis", "label": "ArcGIS", "type": "xyz",
-    "url": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-    "params": { "min_zoom": 0, "max_zoom": 19 },
-    "attribution": "Tiles © Esri — Source: Esri, i-cubed, USDA, USGS, AEX, GeoEye, Getmapping, Aerogrid, IGN, IGP, UPR-EGP, and the GIS User Community" }
+    "attribution": "CC BY 4.0 ign.es" }
 ]
 ```
 

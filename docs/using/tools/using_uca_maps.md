@@ -168,12 +168,11 @@ A scale bar sits in the bottom-right corner of the map, also on the record's sma
 
 ## For administrators
 
-### Enable Catastro, named administrative units and ArcGIS
+### Enable Catastro and named administrative units
 
 Catastro is not built into Dédalo (its licence must be accepted by the institution that uses it),
 so each map component declares it in its ontology node. The same list can carry the IGN
-administrative units with names, and ArcGIS routed through the server. The steps, as a developer
-or root user:
+administrative units with names. The steps, as a developer or root user:
 
 1. In the ontology, open the node of the map component (for example `rsc900`, the map of the
    Entities section `rsc295`). On a production install, prefer a
@@ -191,18 +190,16 @@ or root user:
        "url": "https://www.ign.es/wms-inspire/unidades-administrativas",
        "params": { "version": "1.3.0", "layers": "AU.AdministrativeUnit", "styles": "",
                    "format": "image/png", "transparent": true, "crs": "EPSG:3857" },
-       "attribution": "CC BY 4.0 ign.es" },
-     { "id": "arcgis", "label": "ArcGIS", "type": "xyz",
-       "url": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-       "params": { "min_zoom": 0, "max_zoom": 19 },
-       "attribution": "Tiles © Esri — Source: Esri, i-cubed, USDA, USGS, AEX, GeoEye, Getmapping, Aerogrid, IGN, IGP, UPR-EGP, and the GIS User Community" }
+       "attribution": "CC BY 4.0 ign.es" }
    ]
    ```
    `catastro` enables the Catastro button. `ign_unidades` is optional: without it, Administrative
    Units shows the built-in boundaries layer (lines only); with it, the IGN layer with unit names.
-   `arcgis` is also optional: with it, the tool offers an ArcGIS basemap, which goes through the
-   server and is included in downloaded images; without it, the tool offers no ArcGIS basemap.
-   Keep only the entries you want.
+   Keep only the entries you want. Base maps such as Esri's ArcGIS imagery are not the tool's: add
+   them with core's recipe in
+   [component_geolocation › Properties & options](../../core/components/component_geolocation.md#properties--options)
+   (`"delivery": "direct"`). Such a layer shows in the map's layer control and is left out of
+   downloaded images.
 3. Process the change: in the inspector, the row under the top buttons has an unlabelled icon
    (**Ontology** on hover, or Ctrl+S) → **Process**. Saving without processing changes nothing.
 4. Reload the record: the Catastro button appears.
