@@ -6,7 +6,7 @@
  *   bun tools/tool_uca_maps/gazetteers/provision.ts --out <dir>
  */
 
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, renameSync, rmSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { DedaloError } from '../../../src/core/errors/index.ts';
@@ -64,6 +64,21 @@ export const PELAGIOS_DATASETS = Object.keys(PELAGIOS_LAYER_SHA256);
 /** Where one layer is served at the pinned commit. */
 export function pelagiosLayerUrl(dataset: string): string {
 	return `https://${PELAGIOS_HOST}/klokantech/roman-empire/${PELAGIOS_COMMIT}/data/${dataset}.geojson`;
+}
+
+/**
+ * Written beside `target`, then renamed over it: a store re-provisioned while the
+ * tool reads it serves the old file or the new one, never half of one.
+ */
+export async function writeReplacing(target: string, data: string | Uint8Array): Promise<void> {
+	const temp = `${target}.${process.pid}.${crypto.randomUUID()}.tmp`;
+	try {
+		await Bun.write(temp, data);
+		renameSync(temp, target);
+	} catch (error) {
+		rmSync(temp, { force: true });
+		throw error;
+	}
 }
 
 function arg(name: string): string | undefined {
@@ -167,7 +182,7 @@ async function buildPleiadesIndex(outDir: string): Promise<void> {
 		}
 	}
 	const target = join(outDir, 'pleiades.json');
-	await Bun.write(target, JSON.stringify(index));
+	await writeReplacing(target, JSON.stringify(index));
 	console.log(`wrote ${target} (${index.length} names)`);
 }
 
@@ -217,7 +232,7 @@ async function installPelagiosLayers(outDir: string): Promise<void> {
 	const target = join(outDir, 'pelagios');
 	mkdirSync(target, { recursive: true });
 	for (const dataset of PELAGIOS_DATASETS) {
-		await Bun.write(join(target, `${dataset}.geojson`), await readPelagiosLayer(dataset));
+		await writeReplacing(join(target, `${dataset}.geojson`), await readPelagiosLayer(dataset));
 	}
 	console.log(`wrote ${PELAGIOS_DATASETS.length} Pelagios layers into ${target}`);
 }

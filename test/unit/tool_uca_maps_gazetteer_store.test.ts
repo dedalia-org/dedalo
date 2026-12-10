@@ -4,12 +4,24 @@
  * resolve inside the configured directory, and an absent file reads as absent.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import {
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DedaloError } from '../../src/core/errors/index.ts';
-import { PELAGIOS_DATASETS as PROVISIONED_DATASETS } from '../../tools/tool_uca_maps/gazetteers/provision.ts';
+import {
+	PELAGIOS_DATASETS as PROVISIONED_DATASETS,
+	writeReplacing,
+} from '../../tools/tool_uca_maps/gazetteers/provision.ts';
 import {
 	gazetteerFilePath,
 	PELAGIOS_DATASETS,
@@ -85,6 +97,43 @@ describe('gazetteer store paths', () => {
 });
 
 describe('gazetteer store — the provisioning script', () => {
+	// the store may be read while it is provisioned again: a file is swapped whole
+	test('a file is replaced whole, and a failed write leaves the old one and no temporary', async () => {
+		const dir = mkdtempSync(join(tmpdir(), 'uca_provision_'));
+		try {
+			const target = join(dir, 'pleiades.json');
+			writeFileSync(target, 'old');
+			const writes = spyOn(Bun, 'write');
+			try {
+				await writeReplacing(target, 'new');
+				expect(writes).toHaveBeenCalledTimes(1);
+				expect(String(writes.mock.calls[0]?.[0])).not.toBe(target); // never written in place
+			} finally {
+				writes.mockRestore();
+			}
+			expect(readFileSync(target, 'utf8')).toBe('new');
+			expect(readdirSync(dir)).toEqual(['pleiades.json']);
+
+			// the rename fails on a directory in the target's place: nothing of it may stay
+			const blocked = join(dir, 'blocked.geojson');
+			mkdirSync(blocked);
+			await expect(writeReplacing(blocked, 'layer')).rejects.toThrow();
+			expect(readdirSync(dir).sort()).toEqual(['blocked.geojson', 'pleiades.json']);
+			expect(readFileSync(target, 'utf8')).toBe('new');
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test('every store file the script writes goes through writeReplacing', () => {
+		const source = readFileSync(
+			join(import.meta.dir, '../../tools/tool_uca_maps/gazetteers/provision.ts'),
+			'utf8',
+		);
+		expect(source.match(/Bun\.write\(/g)).toHaveLength(1); // the temporary, inside writeReplacing
+		expect(source.match(/await writeReplacing\(/g)).toHaveLength(2); // the index and each layer
+	});
+
 	// the script copies the list instead of importing it: a layer added to one
 	// side only is served but never installed, or installed but never served
 	test('provisions exactly the Pelagios layers the store serves', () => {
