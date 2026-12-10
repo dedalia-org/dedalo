@@ -43,17 +43,16 @@ export function pngDimensions(header: Uint8Array): { width: number; height: numb
 	return { width: view.getUint32(16), height: view.getUint32(20) };
 }
 
-/** The staged capture, refused before any copy or conversion when it is too
+/** A capture of `bytes` whose first bytes are `header`, refused when it is too
  * heavy, is no PNG, or declares more pixels than a screen holds. */
-async function assertCaptureBounded(path: string): Promise<void> {
-	const file = Bun.file(path);
-	if (file.size > MAX_CAPTURE_BYTES) {
+function assertCaptureWithin(bytes: number, header: Uint8Array): void {
+	if (bytes > MAX_CAPTURE_BYTES) {
 		throw tooLarge(
-			`The map capture (${file.size} bytes) exceeds the ${MAX_CAPTURE_BYTES}-byte limit`,
+			`The map capture (${bytes} bytes) exceeds the ${MAX_CAPTURE_BYTES}-byte limit`,
 			'map_image_too_large',
 		);
 	}
-	const size = pngDimensions(new Uint8Array(await file.slice(0, 24).arrayBuffer()));
+	const size = pngDimensions(header.subarray(0, 24));
 	if (size === null) {
 		throw invalidOptions('raster_download: the staged capture is not a PNG');
 	}
@@ -63,6 +62,25 @@ async function assertCaptureBounded(path: string): Promise<void> {
 			'map_image_too_large',
 		);
 	}
+}
+
+/** The staged capture, refused before anything is copied. */
+async function assertCaptureBounded(path: string): Promise<void> {
+	const file = Bun.file(path);
+	assertCaptureWithin(file.size, new Uint8Array(await file.slice(0, 24).arrayBuffer()));
+}
+
+/** Copy the staged capture to `dest`, reading it once and at most one byte past
+ * the limit: the bytes checked are the bytes converted, whatever a re-upload
+ * under the same name does to the staged file after the first check. */
+export async function copyCaptureChecked(source: string, dest: string): Promise<void> {
+	const bytes = new Uint8Array(
+		await Bun.file(source)
+			.slice(0, MAX_CAPTURE_BYTES + 1)
+			.arrayBuffer(),
+	);
+	assertCaptureWithin(bytes.length, bytes);
+	await Bun.write(dest, bytes);
 }
 
 /** Each format's MIME and the extension its file gets (a geotiff is `.tif`). */
@@ -177,7 +195,7 @@ export async function rasterDownload(ctx: ToolActionContext): Promise<ToolRespon
 
 		const content = await withScratchDir(async (dir) => {
 			const inputFile = join(dir, 'uca_maps_map.png');
-			await Bun.write(inputFile, Bun.file(capture.path));
+			await copyCaptureChecked(capture.path, inputFile);
 			return bounds === null
 				? convertWithImageMagick(dir, inputFile, format)
 				: convertToGeotiff(dir, inputFile, bounds);

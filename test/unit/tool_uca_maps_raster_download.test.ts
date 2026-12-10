@@ -23,6 +23,7 @@ import {
 	withScratchDir,
 } from '../../tools/tool_uca_maps/server/gdal.ts';
 import {
+	copyCaptureChecked,
 	MAX_CAPTURE_BYTES,
 	MAX_CAPTURE_PIXELS,
 	pngDimensions,
@@ -128,6 +129,46 @@ describe('tool_uca_maps raster_download — the capture and the answer are bound
 				message: expect.stringMatching(/not a PNG/),
 			});
 		}
+	});
+
+	test('the copy converted is the copy checked: a staged file changed after the first check is refused', async () => {
+		await withScratchDir(async (dir) => {
+			const source = join(dir, 'staged.png');
+			const dest = join(dir, 'uca_maps_map.png');
+			// re-uploaded past the limit, its header still a small PNG's
+			writeFileSync(source, pngHeader(4, 4));
+			truncateSync(source, MAX_CAPTURE_BYTES + 1);
+			await refusal(copyCaptureChecked(source, dest), 'media.too_large', 'map_image_too_large');
+			expect(existsSync(dest)).toBe(false);
+
+			// re-uploaded as something that is no PNG
+			writeFileSync(source, gifOfFrames(3), 'base64');
+			await expect(copyCaptureChecked(source, dest)).rejects.toMatchObject({
+				code: 'request.invalid_options',
+			});
+			expect(existsSync(dest)).toBe(false);
+
+			// re-uploaded declaring more pixels than a screen holds
+			const side = Math.ceil(Math.sqrt(MAX_CAPTURE_PIXELS)) + 1;
+			writeFileSync(source, pngHeader(side, side));
+			await refusal(copyCaptureChecked(source, dest), 'media.too_large', 'map_image_too_large');
+			expect(existsSync(dest)).toBe(false);
+
+			// control: a capture within the bounds is copied byte for byte
+			const png = Buffer.from(SAMPLE_PNG_BASE64, 'base64');
+			writeFileSync(source, png);
+			await copyCaptureChecked(source, dest);
+			expect(readFileSync(dest).equals(png)).toBe(true);
+		});
+		// and the action converts that copy: the staged file is never copied unread.
+		// A swap between the two reads cannot be timed from a test, so the call is pinned
+		const action = readFileSync(
+			resolve(import.meta.dir, '../../tools/tool_uca_maps/server/raster_download.ts'),
+			'utf-8',
+		);
+		const body = action.slice(action.indexOf('export async function rasterDownload('));
+		expect(body).toContain('await copyCaptureChecked(capture.path, inputFile);');
+		expect(body).not.toContain('Bun.file(capture.path)');
 	});
 
 	test('the bounds keep room for what they were sized for: an 8K screen, a 4K GeoTIFF', () => {
