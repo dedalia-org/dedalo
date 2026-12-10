@@ -39,6 +39,7 @@ import {
 	contextOf,
 	dataOf,
 	expectCode,
+	failureOf,
 	loadAction,
 	refusal,
 	runFixtureBinary,
@@ -667,22 +668,18 @@ describe('objectPdfReport — bounded, whatever the object holds', () => {
 		expect(existsSync(resolve(OBJECTS, file_data.tmp_name))).toBe(false);
 	});
 
-	test('the sheet waits for a converter slot: with every permit held, it is queued until one is free', async () => {
+	test('with every converter permit held the sheet is refused at once, and its staged object consumed', async () => {
 		const admission = converterAdmission();
-		const releases: Array<() => void> = [];
+		let open = (): void => {};
+		const gate = new Promise<void>((done) => {
+			open = done;
+		});
 		const holders = Array.from({ length: admission.concurrency }, () =>
-			admission.run(
-				'test.hold',
-				() =>
-					new Promise<void>((done) => {
-						releases.push(done);
-					}),
-			),
+			admission.run('test.hold', () => gate),
 		);
 		try {
-			while (admission.active < admission.concurrency) await Bun.sleep(5);
-			// an object the layout refuses: laid out before the permit, it would
-			// already have settled, so the wait proves the layout is inside it
+			// an object the layout refuses (pdf_too_long): laid out before the permit,
+			// it would answer that instead of the refusal for load
 			const properties = Object.fromEntries(
 				Array.from({ length: MAX_PDF_PAGES * 40 }, (_unused, index) => [`p${index}`, 'value']),
 			);
@@ -691,33 +688,18 @@ describe('objectPdfReport — bounded, whatever the object holds', () => {
 				properties,
 				geometry: { type: 'Point', coordinates: [0, 0] },
 			});
-			let settled = false;
-			const report = objectPdfReport(contextOf({ file_data }));
-			report.then(
-				() => {
-					settled = true;
-				},
-				() => {
-					settled = true;
-				},
-			);
-			const deadline = Date.now() + 2000;
-			while (admission.queued === 0 && !settled && Date.now() < deadline) await Bun.sleep(5);
-			await Bun.sleep(50);
-			expect(settled).toBe(false);
-			expect(admission.queued).toBe(1);
-			// queued, it has not read the staged object yet
-			expect(existsSync(resolve(OBJECTS, file_data.tmp_name))).toBe(true);
-
-			for (const release of releases) release();
-			await refusal(report, 'media.too_large', 'pdf_too_long');
-			await Promise.all(holders);
-			// the refusal gave its permit back
-			expect(admission.active).toBe(0);
+			const startedAt = Date.now();
+			expectCode(await failureOf(objectPdfReport(contextOf({ file_data }))), 'rate.limited');
+			// refused, never queued behind core's conversions
+			expect(Date.now() - startedAt).toBeLessThan(1000);
+			expect(admission.queued).toBe(0);
+			// the staged object is claimed before the permit, so the refusal consumes it
+			expect(existsSync(resolve(OBJECTS, file_data.tmp_name))).toBe(false);
 		} finally {
-			for (const release of releases) release();
+			open();
 			await Promise.all(holders);
 		}
+		expect(admission.active).toBe(0);
 	});
 
 	test.skipIf(!HAVE_MAGICK)(

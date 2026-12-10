@@ -237,7 +237,11 @@ describe('tool_uca_maps spawn census — every binary runs through runToolBinary
 		const from = gdal.slice(gdal.indexOf('export async function runToolBinary('));
 		const body = from.slice(0, from.indexOf('\n}\n')).replace(/\s+/g, ' ');
 		expect(body).toContain('const spawn = () => runBinary(argv,');
-		expect(body).toContain('await withConverterSlot(context, spawn)');
+		expect(body).toContain('await withFreeConverterSlot(context, spawn)');
+		// whose permit is core's own, taken without its queue
+		const permit = readFileSync(join(SERVER, 'converter_permit.ts'), 'utf-8').replace(/\s+/g, ' ');
+		expect(permit).toContain('if (admission.active >= admission.concurrency) {');
+		expect(permit).toContain('return withConverterSlot(context, work);');
 		// the runs that take no permit, each a header read: a new one is a decision
 		expect(Object.keys(HEADER_READERS).sort()).toEqual(['gdalinfo', 'gdalsrsinfo', 'ogrinfo']);
 	});

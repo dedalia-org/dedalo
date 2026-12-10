@@ -10,7 +10,6 @@ import { basename, extname, join } from 'node:path';
 import { config } from '../../../src/config/config.ts';
 import { DedaloError } from '../../../src/core/errors/index.ts';
 import { MEDIA_DIR_MODE } from '../../../src/core/install/media_tree.ts';
-import { converterAdmission, withConverterSlot } from '../../../src/core/media/engine/admission.ts';
 import { identifyAvailable, resolveMagick } from '../../../src/core/media/engine/binaries.ts';
 import {
 	assertSpawnOk,
@@ -21,6 +20,7 @@ import { assertTestMediaRoot } from '../../../src/core/media/test_media_root.ts'
 import type { ToolBootHandle } from '../../../src/core/tools/module.ts';
 import { deadlineBoundMs, withActionDeadline } from './action_deadline.ts';
 import { GDAL_MIN_VERSION, meetsGdalMinVersion, probeOnPath } from './capabilities.ts';
+import { withFreeConverterSlot } from './converter_permit.ts';
 import { invalidOptions, tooLarge } from './reasons.ts';
 
 /** Bounded — these are single-object/single-screenshot conversions, never a
@@ -372,16 +372,9 @@ export async function runToolBinary(
 	if (reader !== null && !decodingDriver) {
 		result = await spawn();
 	} else {
-		// a free permit or a refusal, never core's queue: an action runs up to four
-		// binaries in a row, and a wait before each would outlast the request. The
-		// check and the take share one synchronous turn, so the permit is granted
-		const admission = converterAdmission();
-		if (admission.active >= admission.concurrency) {
-			throw new DedaloError('rate.limited', {
-				message: `${context}: every converter permit is in use, and the tool does not queue`,
-			});
-		}
-		result = await withConverterSlot(context, spawn);
+		// an action runs up to four binaries in a row: a wait before each would
+		// outlast the request
+		result = await withFreeConverterSlot(context, spawn);
 	}
 	try {
 		assertSpawnOk(result, context);

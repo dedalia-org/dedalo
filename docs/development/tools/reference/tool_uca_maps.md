@@ -94,9 +94,11 @@ orphaned scratch directories idle for an hour, at boot and then hourly. GDAL is 
   the elevation the console already shows, and up to 30 associated images. Written by the tool's own
   writer (`server/pdf_writer.ts`, no external script). Images are named by record identity only,
   each one passes the same `record_tipo` read gate as `get_image_file`, and a refused or
-  non-embeddable image is named in the document instead of failing it. The whole file is built in
-  memory inside one converter slot (core's media admission), so it is bounded: past 2000 vertices
-  (or 100 000 characters of coordinates) the geometry is summarized instead of printed, a printed
+  non-embeddable image is named in the document instead of failing it. The staged object is claimed
+  and every image checked and located before the converter permit; the layout, the image reads and
+  the base64 copy run inside one permit (core's media admission), never queued for (`rate.limited`
+  when none is free, like the binaries below). The file is built in memory, so it is bounded: past
+  2000 vertices (or 100 000 characters of coordinates) the geometry is summarized instead of printed, a printed
   key, value, caption or label is cut at 2000 characters, an image file over 4 MB is named instead
   of embedded, and a document past 100 pages is refused (`pdf_too_long`, `media.too_large`).
 

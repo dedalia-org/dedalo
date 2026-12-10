@@ -6,10 +6,10 @@
  * gate as `get_image_file`; a refused image is named in the document.
  */
 
-import { withConverterSlot } from '../../../src/core/media/engine/admission.ts';
 import type { ToolActionContext, ToolResponse } from '../../../src/core/tools/module.ts';
 import { assertActionPermission } from '../../../src/core/tools/security.ts';
 import { OBJECT_GEOJSON_KEY_DIR } from '../js/upload_formats.js';
+import { withFreeConverterSlot } from './converter_permit.ts';
 import { downloadAnswer } from './download_answer.ts';
 import { type EmbedRefusal, getImageFile, resolveEmbeddableImage } from './image_media.ts';
 import { PdfDocument } from './pdf_writer.ts';
@@ -151,30 +151,57 @@ export function readRequestedImages(raw: unknown): RequestedImage[] {
 	return images;
 }
 
+/** One requested image once its record is checked: the file to embed, or why
+ * there is none. */
+interface ResolvedImage {
+	caption: string;
+	outcome: { absolutePath: string } | EmbedRefusal | 'forbidden';
+}
+
 export async function objectPdfReport(ctx: ToolActionContext): Promise<ToolResponse> {
-	// one permit for the parsed object, the layout and its base64 copy: a queued
-	// request holds only its staged file. Nothing inside takes a second permit
-	// (that would deadlock at concurrency 1)
-	const content = await withConverterSlot('tool_uca_maps.object_pdf_report', async () => {
-		// staged, not in options: a detailed object outgrows them
-		const geojson = (await takeStagedJson(
-			ctx,
-			OBJECT_GEOJSON_KEY_DIR,
-			'tool_uca_maps.objectPdfReport',
-		)) as Record<string, unknown> | null;
-		if (typeof geojson !== 'object' || geojson === null) {
-			throw invalidOptions('tool_uca_maps: object_pdf_report needs the object as GeoJSON');
-		}
-		return Buffer.from(await composeReport(ctx, geojson)).toString('base64');
-	});
+	// staged, not in options: a detailed object outgrows them. Claimed before the
+	// permit, so a refusal for load still consumes it
+	const geojson = (await takeStagedJson(
+		ctx,
+		OBJECT_GEOJSON_KEY_DIR,
+		'tool_uca_maps.objectPdfReport',
+	)) as Record<string, unknown> | null;
+	if (typeof geojson !== 'object' || geojson === null) {
+		throw invalidOptions('tool_uca_maps: object_pdf_report needs the object as GeoJSON');
+	}
+	// the database lookups run before the permit: it is shared with core's
+	// thumbnail conversions, and holds only the layout, the reads and the base64
+	const images = await resolveImages(ctx);
+	const content = await withFreeConverterSlot('tool_uca_maps.object_pdf_report', async () =>
+		Buffer.from(await composeReport(ctx, geojson, images)).toString('base64'),
+	);
 
 	return downloadAnswer(ctx, content, 'uca_maps_object.pdf', 'application/pdf');
+}
+
+/** Each requested image through the `get_image_file` gate and core's media
+ * lookup; nothing here reads an image file. */
+async function resolveImages(ctx: ToolActionContext): Promise<ResolvedImage[]> {
+	const resolved: ResolvedImage[] = [];
+	for (const image of readRequestedImages(ctx.options.images)) {
+		const caption = image.name ?? `${image.section_tipo} ${image.section_id}`;
+		const imageOptions = {
+			section_tipo: image.section_tipo,
+			section_id: image.section_id,
+			tipo: image.tipo,
+		};
+		const allowed = await assertActionPermission(IMAGE_READ_GATE, imageOptions, ctx.principal);
+		const outcome = allowed.ok ? await resolveImagePath(imageOptions) : 'forbidden';
+		resolved.push({ caption, outcome });
+	}
+	return resolved;
 }
 
 /** The sheet itself: properties, geometry and images, in the client's labels. */
 async function composeReport(
 	ctx: ToolActionContext,
 	geojson: Record<string, unknown>,
+	images: readonly ResolvedImage[],
 ): Promise<Uint8Array> {
 	const options = ctx.options;
 	const geometry = (geojson.geometry ?? {}) as Record<string, unknown>;
@@ -236,27 +263,18 @@ async function composeReport(
 		pdf.text(JSON.stringify(reprojectCoordinates(coordinates)), { size: 9, gap: 6 });
 	}
 
-	const requested = readRequestedImages(options.images);
-	if (requested.length > 0) {
-		pdf.text(`${label('images', 'Associated images')} (${requested.length})`, {
+	if (images.length > 0) {
+		pdf.text(`${label('images', 'Associated images')} (${images.length})`, {
 			size: 14,
 			bold: true,
 			gap: 2,
 		});
 		pdf.rule();
 
-		for (const image of requested) {
-			const caption = image.name ?? `${image.section_tipo} ${image.section_id}`;
-			pdf.text(printableText(caption), { size: 10, bold: true });
+		for (const image of images) {
+			pdf.text(printableText(image.caption), { size: 10, bold: true });
 
-			const imageOptions = {
-				section_tipo: image.section_tipo,
-				section_id: image.section_id,
-				tipo: image.tipo,
-			};
-
-			const allowed = await assertActionPermission(IMAGE_READ_GATE, imageOptions, ctx.principal);
-			if (!allowed.ok) {
+			if (image.outcome === 'forbidden') {
 				pdf.text(label('image_forbidden', 'Not included: you may not read this record.'), {
 					size: 9,
 					gap: 4,
@@ -264,7 +282,8 @@ async function composeReport(
 				continue;
 			}
 
-			const jpeg = await readEmbeddableJpeg(imageOptions);
+			const jpeg =
+				typeof image.outcome === 'string' ? image.outcome : await readEmbeddableJpeg(image.outcome);
 			// the writer refuses a file that IS a jpeg by extension: a CMYK frame,
 			// or a truncated upload
 			const refusal = jpeg instanceof Uint8Array ? (pdf.image(jpeg) ? null : 'format') : jpeg;
@@ -284,20 +303,31 @@ async function composeReport(
 	return pdf.build();
 }
 
-/** The bytes the sheet embeds for one image, or why there are none. */
-async function readEmbeddableJpeg(
+/** Where one image's embeddable file is, or why there is none. */
+async function resolveImagePath(
 	imageOptions: Record<string, unknown>,
-): Promise<Uint8Array | EmbedRefusal | 'too_large'> {
+): Promise<{ absolutePath: string } | EmbedRefusal> {
 	try {
 		const resolved = await resolveEmbeddableImage(imageOptions);
-		if (typeof resolved === 'string') return resolved;
+		return typeof resolved === 'string' ? resolved : { absolutePath: resolved.absolutePath };
+	} catch {
+		// a deleted record, a tier that vanished: named in the document, never a
+		// failed report
+		return 'missing';
+	}
+}
+
+/** The bytes the sheet embeds for one image, or why there are none. */
+async function readEmbeddableJpeg(resolved: {
+	absolutePath: string;
+}): Promise<Uint8Array | EmbedRefusal | 'too_large'> {
+	try {
 		const file = Bun.file(resolved.absolutePath);
 		if (!(await file.exists())) return 'missing';
 		if (file.size > MAX_EMBEDDED_IMAGE_BYTES) return 'too_large';
 		return new Uint8Array(await file.arrayBuffer());
 	} catch {
-		// a deleted record, a swept file, a tier that vanished: named in the
-		// document, never a failed report
+		// a file swept since it was resolved: named in the document
 		return 'missing';
 	}
 }
