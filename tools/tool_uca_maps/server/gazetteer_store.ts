@@ -6,7 +6,7 @@
  * against a closed list and the resolved file prefix-checked against the store.
  */
 
-import { existsSync, realpathSync, statSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import { basename, isAbsolute, resolve, sep } from 'node:path';
 import { DedaloError } from '../../../src/core/errors/index.ts';
 import { createDataCache } from '../../../src/core/ontology/cache_factory.ts';
@@ -54,10 +54,24 @@ export function gazetteerUnavailable(message: string): DedaloError {
 	return new DedaloError('tool.dependency_unavailable', { message });
 }
 
+/** A file found, then gone before it is used: a re-provision is replacing it. */
+function isGone(error: unknown): boolean {
+	return (error as { code?: unknown } | null)?.code === 'ENOENT';
+}
+
 /** A store file's text. A file that is not UTF-8 was damaged where it was
- * installed: unavailable, never searched with its names turned into U+FFFD. */
+ * installed: unavailable, never searched with its names turned into U+FFFD. One
+ * gone since it was found is unavailable too, never a raw ENOENT. */
 export async function readGazetteerFile(path: string): Promise<string> {
-	const text = await readUtf8File(path);
+	let text: string | null;
+	try {
+		text = await readUtf8File(path);
+	} catch (error) {
+		if (isGone(error)) {
+			throw gazetteerUnavailable(`The gazetteer file ${basename(path)} is gone.`);
+		}
+		throw error;
+	}
 	if (text === null) {
 		throw gazetteerUnavailable(`The gazetteer file ${basename(path)} is not UTF-8.`);
 	}
@@ -97,7 +111,16 @@ export async function readGazetteerParsed<T>(
 	if (path === null) {
 		return null;
 	}
-	const { mtimeMs, size } = await Bun.file(path).stat();
+	let stat: { mtimeMs: number; size: number };
+	try {
+		stat = await Bun.file(path).stat();
+	} catch (error) {
+		if (isGone(error)) {
+			return null; // removed since it was found: absent, as if never there
+		}
+		throw error;
+	}
+	const { mtimeMs, size } = stat;
 	const hit = parsedFiles.get(name);
 	if (hit !== undefined && hit.path === path && hit.mtimeMs === mtimeMs && hit.size === size) {
 		return hit.parsed as Promise<T>;
@@ -142,11 +165,15 @@ export function gazetteerFilePath(dir: string, relative: string): string | null 
 	if (target !== dir && !target.startsWith(dir + sep)) {
 		return null;
 	}
-	if (!existsSync(target)) {
+	// unresolvable is absent, as existsSync read it: gone since a check, a file where
+	// a folder should be, a symlink loop, a folder the server may not enter
+	let real: string;
+	try {
+		// a symlink inside the store may still point outside it
+		real = realpathSync(target);
+	} catch {
 		return null;
 	}
-	// a symlink inside the store may still point outside it
-	const real = realpathSync(target);
 	return real === dir || real.startsWith(dir + sep) ? real : null;
 }
 

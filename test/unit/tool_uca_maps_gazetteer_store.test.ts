@@ -28,6 +28,7 @@ import {
 	pelagiosDatasetPath,
 	pleiadesIndexPath,
 	readGazetteerFile,
+	readGazetteerParsed,
 } from '../../tools/tool_uca_maps/server/gazetteer_store.ts';
 
 /**
@@ -81,6 +82,39 @@ describe('gazetteer store paths', () => {
 	test('a SYMLINK pointing out of the store is refused too', () => {
 		symlinkSync(outside, join(store, 'pelagios', 'roads_low.geojson'));
 		expect(pelagiosDatasetPath(store, 'roads_low')).toBeNull();
+	});
+
+	// a re-provision may remove a file between the lookup and its use
+	test('a file gone after it was found, or unresolvable, is absent or unavailable, never a raw error', async () => {
+		symlinkSync(
+			join(store, 'pelagios', 'nowhere.geojson'),
+			join(store, 'pelagios', 'roads_low.geojson'),
+		);
+		expect(pelagiosDatasetPath(store, 'roads_low')).toBeNull();
+		// a symlink loop, and a file where the folder should be: absent, never a throw
+		symlinkSync(
+			join(store, 'pelagios', 'roads_high.geojson'),
+			join(store, 'pelagios', 'roads_high.geojson'),
+		);
+		expect(pelagiosDatasetPath(store, 'roads_high')).toBeNull();
+		writeFileSync(join(store, 'not_a_folder'), 'x');
+		expect(gazetteerFilePath(store, 'not_a_folder/provinces.geojson')).toBeNull();
+
+		await expect(readGazetteerFile(join(store, 'pelagios', 'gone.geojson'))).rejects.toMatchObject({
+			code: 'tool.dependency_unavailable',
+		});
+
+		const opened = spyOn(Bun, 'file').mockImplementationOnce(
+			() =>
+				({
+					stat: () => Promise.reject(Object.assign(new Error('gone'), { code: 'ENOENT' })),
+				}) as unknown as ReturnType<typeof Bun.file>,
+		);
+		try {
+			expect(await readGazetteerParsed(store, 'pleiades.json', JSON.parse)).toBeNull();
+		} finally {
+			opened.mockRestore();
+		}
 	});
 
 	// a file damaged where it was installed is unavailable, never searched as U+FFFD
