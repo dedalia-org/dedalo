@@ -26825,6 +26825,9 @@ body.inspector_resizing {
   line-height: 1.1rem;
   position: relative;
 }
+.component_json.view_collapse.list > span {
+  overflow-wrap: anywhere;
+}
 .component_json.view_collapse:hover {
   background-color: var(--color_hilite_3);
 }

@@ -13,7 +13,15 @@ shape by the id under which the source tree records each one
 
 ## Unreleased
 
-Nothing yet — no change note has been recorded since the last release.
+Merged since the last release; these ship with the next one.
+
+### For users
+
+#### Fixed
+
+- **Long values in the Activity list's Data column no longer widen the list past the window.**
+
+    An upload entry stores its file details as one long unbroken line; the Data column grew to fit it and pushed the list wider than the window. The text now wraps inside the column.
 
 ## 7.0.0-beta.10 — 2026-12-08
 
