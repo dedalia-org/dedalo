@@ -200,7 +200,7 @@ const clear_orphaned_onexone_uid = function (self, removed_layer) {
  * @returns {void}
  */
 export const detach_onexone = function (self) {
-	if (self.geolocation && self.geolocation.map) {
+	if (self._attached_map) {
 		remove_map_listeners(self, 'detach_onexone', [
 			['popupopen', '_onexone_popupopen_handler'],
 			['pm:remove', '_onexone_pmremove_handler'],

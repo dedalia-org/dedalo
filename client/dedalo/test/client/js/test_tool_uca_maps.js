@@ -1461,6 +1461,38 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 		await tool.destroy(true, true, true);
 	}; //end destroy_map_component
 
+	// a re-render gives the component a new map before core detaches the tool:
+	// the teardown must still empty the map the tool was attached to
+	it('detach() tears down the map attach() recorded, not the one the component holds by then', async function () {
+		geolocation.section_lang = 'lg-spa'; // gates Catastro and UA in
+		offer_catastro();
+		await run_attach();
+		const attached = geolocation.map;
+		const container = attached.getContainer();
+		const click_handler = tool._click_handler;
+		assert.isOk(click_handler, 'precondition: the console listens to clicks');
+		assert.isOk(container.querySelector('.uca-maps-toolbar-button'), 'precondition: the bar');
+
+		// a stand-in for the next render's map: any call on it is a teardown aimed wrong
+		geolocation.map = {};
+		try {
+			await tool.detach();
+		} finally {
+			geolocation.map = attached; // afterEach tears down through it
+		}
+
+		assert.isNotOk(
+			container.querySelector('.uca-maps-toolbar'),
+			'expected the bar gone from the attached map',
+		);
+		const clicks = (attached._events && attached._events.click) || [];
+		assert.isFalse(
+			clicks.some((entry) => entry.fn === click_handler),
+			"expected the console's click listener off the attached map",
+		);
+		assert.isNull(tool._attached_map, 'expected the record released with the teardown');
+	});
+
 	// the other tests wire the tool by hand: this is the production init + build
 	it('init finds the map component up its caller chain, and its live map', async function () {
 		const cell = { model: 'section_record', caller: geolocation }; // what a list cell or portal puts between

@@ -215,7 +215,9 @@ non-buttons: the scale bar (bottom right) and the image overlays' own lifecycle 
 the overlays saved on the record. One panel is open at a time; every node the tool creates goes to
 `self._toolbar_nodes`, which the map image capture skips. `detach()` calls every `detach_X`, in the
 reverse order, which removes listeners, subscriptions, controls, overlays, panels and in-flight
-followers: the map outlives the tool.
+followers: the map outlives the tool. The teardown works on the map `attach()` recorded
+(`self._attached_map`) and an armed layer on the layer control it was added to, never on what the
+component holds when `detach()` runs.
 
 Per-object state lives in `layer.feature.properties.uca_maps` (`js/uca_maps_data.js`): style,
 centroid and uncertainty flags, associated images, an image overlay's carrier descriptor.

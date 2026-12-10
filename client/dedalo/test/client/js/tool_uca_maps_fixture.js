@@ -487,6 +487,8 @@ export const use_live_map = function (bind) {
 		wired.model = 'tool_uca_maps';
 		wired.caller = component;
 		wired.geolocation = component;
+		// what attach() records: tests that run one attach_X alone tear down through it
+		wired._attached_map = component.map;
 		// init's own default: without it create_source() sends `source.mode:
 		// null` and the server rejects every tool_request as request.invalid_rqo
 		wired.mode = 'edit';

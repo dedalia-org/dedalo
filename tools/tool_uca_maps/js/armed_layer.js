@@ -76,6 +76,8 @@ export const enable_armed_layer = function (
 		// a tile layer, not a drawing one: core's overlayadd would make it the active layer
 		given_layer.options.dedalo_source = true;
 		self[slot(key, 'tile_layer')] = given_layer;
+		// the disarm takes the layer out of THIS control, even after a re-render
+		self[slot(key, 'layer_control')] = geolocation.layer_control;
 		geolocation.layer_control.addOverlay(given_layer, label);
 		// above any basemap, even one switched on after it (a later sibling of equal z-index wins)
 		given_layer.setZIndex(OVERLAY_Z_INDEX);
@@ -105,7 +107,7 @@ export const enable_armed_layer = function (
  */
 export const disable_armed_layer = function (self, key) {
 	const geolocation = self.geolocation;
-	const map = geolocation.map;
+	const map = self._attached_map;
 
 	const click_handler = self[slot(key, 'click_handler')];
 	if (click_handler) {
@@ -121,8 +123,8 @@ export const disable_armed_layer = function (self, key) {
 			map.removeLayer(core_item.layer);
 		}
 	} else if (tile_layer) {
-		if (geolocation.layer_control) {
-			geolocation.layer_control.removeLayer(tile_layer);
+		if (self[slot(key, 'layer_control')]) {
+			self[slot(key, 'layer_control')].removeLayer(tile_layer);
 		}
 		map.removeLayer(tile_layer);
 	}
@@ -141,11 +143,15 @@ export const disable_armed_layer = function (self, key) {
 	}
 
 	// only remove the control if THIS feature created it (the map had none)
-	if (self[slot(key, 'created_layer_control')] && geolocation.layer_control) {
-		map.removeControl(geolocation.layer_control);
-		geolocation.layer_control = false;
+	const control = self[slot(key, 'layer_control')];
+	if (self[slot(key, 'created_layer_control')] && control) {
+		map.removeControl(control);
+		if (geolocation.layer_control === control) {
+			geolocation.layer_control = false;
+		}
 		self[slot(key, 'created_layer_control')] = false;
 	}
+	self[slot(key, 'layer_control')] = null;
 	release_control_node(self, key);
 }; //end disable_armed_layer
 
@@ -174,6 +180,7 @@ export const reset_armed_layer_state = function (self, key) {
 	self[slot(key, 'tile_layer')] = null;
 	self[slot(key, 'attribution')] = null;
 	self[slot(key, 'created_layer_control')] = false;
+	self[slot(key, 'layer_control')] = null;
 	release_control_node(self, key);
 	if (self._armed_layer?.key === key) {
 		self._armed_layer = null;

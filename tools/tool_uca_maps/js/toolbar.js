@@ -452,8 +452,8 @@ export const remove_toolbar_button = function (self, control) {
 		}
 		unregister_toolbar_node(self, bar.getContainer());
 		try {
-			if (self.geolocation && self.geolocation.map) {
-				self.geolocation.map.removeControl(bar);
+			if (self._attached_map) {
+				self._attached_map.removeControl(bar);
 			} else {
 				bar.getContainer().remove();
 			}

@@ -611,7 +611,7 @@ const detach_overlay = function (self, carrier) {
 
 	// the handles come off even when there is no overlay left to move: they
 	// are markers on the map, and nothing else in the engine tracks them
-	release_overlay(self, self.geolocation && self.geolocation.map, { carrier, overlay });
+	release_overlay(self, self._attached_map, { carrier, overlay });
 
 	if (overlay && Array.isArray(self._image_overlays)) {
 		self._image_overlays = self._image_overlays.filter((el) => el.overlay !== overlay);
@@ -807,7 +807,7 @@ const hydrate_image_overlays = function (self) {
 	for (const entry of self._image_overlays || []) {
 		if (!live.has(entry.carrier)) {
 			// the replaced carrier's handles are as orphaned as its overlay
-			release_overlay(self, self.geolocation && self.geolocation.map, entry);
+			release_overlay(self, self._attached_map, entry);
 		}
 	}
 	self._image_overlays = (self._image_overlays || []).filter((entry) => live.has(entry.carrier));
@@ -874,7 +874,7 @@ export const attach_image_overlays = function (self) {
  * @returns {void}
  */
 export const detach_image_overlays = function (self) {
-	const map = self.geolocation && self.geolocation.map;
+	const map = self._attached_map;
 
 	if (self._image_overlay_remove_handler) {
 		if (map) {

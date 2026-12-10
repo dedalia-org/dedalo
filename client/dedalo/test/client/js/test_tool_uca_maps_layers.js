@@ -140,6 +140,8 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		geolocation.layer_control = false;
 		await geolocation.get_map(map_container, 0);
 		assert.isOk(geolocation.map, 'expected the map built again');
+		// core attaches the tool again on the new map
+		tool._attached_map = geolocation.map;
 	};
 
 	/** The layer-control entries whose tiles are `url_part`'s (the default or built-in it names). */
@@ -3253,7 +3255,8 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		assert.strictEqual(geolocation.layer_control, false, 'expected no control left behind');
 		assert.isTrue(map.hasLayer(original_base_layer), 'expected the original basemap back');
 
-		// a detach with the map gone (a re-render) skips the disarm: the node still goes
+		// a detach once the component dropped its map (a re-render) still disarms the
+		// map the tool was attached to: its control and its node go
 		toggle(); // arm
 		const rebuilt_node = geolocation.layer_control.getContainer();
 		assert.isTrue(tool._ua_created_layer_control, 'precondition: this feature built the control');
@@ -3264,7 +3267,52 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 			geolocation.map = map;
 		}
 		assert.notInclude(tool._toolbar_nodes, rebuilt_node, 'expected no node kept by the detach');
+		assert.isFalse(map.getContainer().contains(rebuilt_node), 'expected the control off the map');
+		assert.strictEqual(geolocation.layer_control, false, 'expected no control left behind');
+	});
+
+	// after a re-render the component holds the next map's control: the disarm takes
+	// the layer out of the control it was added to and leaves the new one alone
+	it('ua: a disarm after a re-render empties the control it armed on, never the one the component holds by then', function () {
+		const map = geolocation.map;
+		geolocation.section_lang = 'lg-spa';
+		tool.attach_administrative_units();
 		map.removeControl(geolocation.layer_control);
+		geolocation.layer_control = false;
+
+		tool.ua_control.getContainer().click(); // arm: the tool builds the control
+		const armed_control = geolocation.layer_control;
+		const armed_layer = tool._ua_tile_layer;
+		assert.isTrue(tool._ua_created_layer_control, 'precondition: this feature built the control');
+		assert.isOk(
+			Object.values(armed_control._layers).some((entry) => entry.layer === armed_layer),
+			'precondition: listed in its control',
+		);
+
+		// the next render's map and control: any call on them is a teardown aimed wrong
+		const next_control = {};
+		geolocation.map = {};
+		geolocation.layer_control = next_control;
+		try {
+			detach_administrative_units(tool);
+		} finally {
+			geolocation.map = map;
+		}
+
+		assert.strictEqual(
+			geolocation.layer_control,
+			next_control,
+			"expected the new render's control kept",
+		);
+		assert.isNotOk(
+			Object.values(armed_control._layers).some((entry) => entry.layer === armed_layer),
+			'expected the layer out of its control',
+		);
+		assert.isFalse(map.hasLayer(armed_layer), 'expected the layer off the attached map');
+		assert.isFalse(
+			map.getContainer().contains(armed_control.getContainer()),
+			'expected the control it built off the attached map',
+		);
 		geolocation.layer_control = false;
 	});
 

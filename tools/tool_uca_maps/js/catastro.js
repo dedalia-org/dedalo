@@ -311,7 +311,7 @@ const clear_catastro_credit = function (self) {
  */
 export const detach_catastro = function (self) {
 	if (self.catastro_control) {
-		if (self.geolocation && self.geolocation.map && is_catastro_enabled(self)) {
+		if (self._attached_map && is_catastro_enabled(self)) {
 			disable_catastro(self);
 		}
 		remove_toolbar_button(self, self.catastro_control);

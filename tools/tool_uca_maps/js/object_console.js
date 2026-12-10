@@ -1275,7 +1275,7 @@ export const find_layer_id = function (self, layer) {
  * @returns {void}
  */
 export const detach_console = function (self) {
-	if (self.geolocation && self.geolocation.map) {
+	if (self._attached_map) {
 		remove_map_listeners(self, 'detach_console', [
 			['popupopen', '_popupopen_handler'],
 			['popupclose', '_popupclose_handler'],

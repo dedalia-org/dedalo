@@ -215,7 +215,7 @@ export const detach_handles = function (self, carrier) {
 		return;
 	}
 
-	const map = self.geolocation && self.geolocation.map;
+	const map = self._attached_map;
 	for (const handle of handles) {
 		handle.off();
 		if (map) {

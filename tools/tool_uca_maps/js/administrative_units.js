@@ -213,7 +213,7 @@ const administrative_unit_text = function (self, unit) {
  * @returns {void}
  */
 export const detach_administrative_units = function (self) {
-	if (self.geolocation && self.geolocation.map) {
+	if (self._attached_map) {
 		disable_ua(self);
 	}
 

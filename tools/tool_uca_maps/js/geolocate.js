@@ -163,9 +163,9 @@ export const create_position_marker = function (self, latlng) {
  * @returns {void}
  */
 export const detach_geolocate = function (self) {
-	if (self.geolocation && self.geolocation.map) {
+	if (self._attached_map) {
 		try {
-			self.geolocation.map.stopLocate();
+			self._attached_map.stopLocate();
 		} catch (error) {
 			console.warn('tool_uca_maps detach_geolocate: error stopping the location request', error);
 		}

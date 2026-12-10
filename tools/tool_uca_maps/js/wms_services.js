@@ -461,7 +461,7 @@ export const delete_wms_layer = async function (self, id) {
  * @returns {void}
  */
 export const detach_wms_services = function (self) {
-	if (self.geolocation && self.geolocation.map) {
+	if (self._attached_map) {
 		remove_map_listeners(self, 'detach_wms_services', [['layeradd', '_wms_layeradd_handler']]);
 	}
 	for (const [layer, opacity] of self._source_opacity_restore || []) {

@@ -170,8 +170,8 @@ const refresh_direct_layer_warning = function (self) {
  * @returns {void}
  */
 export const detach_map_image_download_control = function (self) {
-	if (self._map_image_layers_handler && self.geolocation && self.geolocation.map) {
-		self.geolocation.map.off('layeradd layerremove', self._map_image_layers_handler);
+	if (self._map_image_layers_handler && self._attached_map) {
+		self._attached_map.off('layeradd layerremove', self._map_image_layers_handler);
 	}
 	remove_toolbar_button(self, self.map_image_control);
 	remove_toolbar_panel(self, self.map_image_panel);

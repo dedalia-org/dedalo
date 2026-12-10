@@ -497,8 +497,8 @@ export const detach_roman_empire = function (self) {
 
 	// the "click outside closes the list" listener lives on the MAP container,
 	// which belongs to component_geolocation and outlives this tool
-	if (self._roman_outside_handler && self.geolocation && self.geolocation.map) {
-		self.geolocation.map
+	if (self._roman_outside_handler && self._attached_map) {
+		self._attached_map
 			.getContainer()
 			.removeEventListener('mousedown', self._roman_outside_handler, true);
 	}

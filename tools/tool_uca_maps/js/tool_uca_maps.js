@@ -287,6 +287,10 @@ tool_uca_maps.prototype.attach = async function () {
 		);
 	}
 
+	// the teardown works on THIS map, whatever the caller holds when detach()
+	// runs (a re-render replaces it)
+	self._attached_map = self.geolocation.map;
+
 	// ORDER MATTERS: every button appends to one shared bar (toolbar.js), so
 	// this is the top-to-bottom order. New buttons were appended, never slotted
 	// in, so a known order does not move; that is why Legend sits lower than in
@@ -341,6 +345,8 @@ tool_uca_maps.prototype.detach = async function () {
 	detach_object_viewer(self);
 	detach_map_image_download_control(self);
 	detach_console(self);
+
+	self._attached_map = null;
 
 	return true;
 }; //end detach
