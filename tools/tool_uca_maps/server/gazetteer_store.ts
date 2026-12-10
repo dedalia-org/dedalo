@@ -10,6 +10,10 @@ import { realpathSync, statSync } from 'node:fs';
 import { basename, isAbsolute, resolve, sep } from 'node:path';
 import { DedaloError } from '../../../src/core/errors/index.ts';
 import { createDataCache } from '../../../src/core/ontology/cache_factory.ts';
+import {
+	currentSectionDataGeneration,
+	memoizeDataReadAt,
+} from '../../../src/core/section_record/save_event.ts';
 import { getToolConfigValue } from '../../../src/core/tools/config.ts';
 import {
 	TOOLS_CONFIG_SECTION_TIPO,
@@ -107,6 +111,7 @@ export async function readGazetteerParsed<T>(
 	name: string,
 	parse: (text: string) => T,
 ): Promise<T | null> {
+	const generation = currentSectionDataGeneration(); // before the first await
 	const path = gazetteerFilePath(dir, name);
 	if (path === null) {
 		return null;
@@ -126,7 +131,8 @@ export async function readGazetteerParsed<T>(
 		return hit.parsed as Promise<T>;
 	}
 	const parsed = readGazetteerFile(path).then(parse);
-	parsedFiles.set(name, { path, mtimeMs, size, parsed });
+	// a tool-config write during the stat must not be undone by this entry
+	memoizeDataReadAt(parsedFiles, name, { path, mtimeMs, size, parsed }, generation);
 	parsed.catch(() => {
 		if (parsedFiles.get(name)?.parsed === parsed) {
 			parsedFiles.delete(name);
