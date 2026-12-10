@@ -8024,6 +8024,11 @@
 			"skipped": 0,
 			"assertions": 53
 		},
+		"test/unit/tool_uca_maps_action_deadline.test.ts": {
+			"tests": 4,
+			"skipped": 0,
+			"assertions": 13
+		},
 		"test/unit/tool_uca_maps_action_gates.test.ts": {
 			"tests": 19,
 			"skipped": 0,
