@@ -20,6 +20,7 @@ import { toStructuredErr } from '../../core/errors/convert.ts';
 import { DedaloError } from '../../core/errors/dedalo_error.ts';
 import { runWithWritableSections } from '../../core/security/write_section_scope.ts';
 import type { AgentToolDefinition } from '../agent/llm_provider.ts';
+import { logToolActivity } from './activity.ts';
 import { ok, Page, type Structured } from './envelope.ts';
 import type { ToolSpec } from './tool_spec.ts';
 import { DISCOVERY_SPECS } from './tools/discovery.ts';
@@ -119,6 +120,9 @@ export async function runTool(
 		// applied here, once (a save outcome's own ok/message stays inside data).
 		// A Page result carries its pagination up to the envelope top level.
 		const result = await runHandlerInScope(spec, principal, parsed.data, gates);
+		if (spec.write && spec.activity !== undefined) {
+			await logToolActivity(spec.name, spec.activity, principal.userId, parsed.data, result);
+		}
 		return result instanceof Page ? ok(result.data, result.pagination) : ok(result);
 	} catch (error) {
 		return toStructuredErr(error);

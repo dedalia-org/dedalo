@@ -40,6 +40,20 @@ export interface ToolSpec {
 	 * them into coded envelopes at the surface — see registry.runTool).
 	 */
 	handler: (principal: Principal, input: Record<string, unknown>) => Promise<unknown>;
+	/**
+	 * The Activity row this WRITE tool's successful call appends (registry.runTool →
+	 * activity.ts logToolActivity). Absent only on a write tool whose engine already
+	 * audits itself (create/duplicate → NEW, delete → DELETE): the census in
+	 * test/unit/mcp_activity_native.test.ts names those.
+	 */
+	activity?: ToolActivity;
+}
+
+/** One write tool's Activity declaration. */
+export interface ToolActivity {
+	what: 'SAVE' | 'UPLOAD COMPLETE';
+	/** Did this result write anything? Default: yes. (A no-op answer writes no row.) */
+	wrote?: (result: unknown) => boolean;
 }
 
 /**
@@ -57,6 +71,7 @@ export function defineTool<Shape extends z.ZodRawShape>(spec: {
 	annotations: ToolAnnotations;
 	inputShape: Shape;
 	handler: (principal: Principal, input: z.infer<z.ZodObject<Shape>>) => Promise<unknown>;
+	activity?: ToolActivity;
 }): ToolSpec {
 	return spec as unknown as ToolSpec;
 }

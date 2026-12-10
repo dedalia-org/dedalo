@@ -406,6 +406,7 @@ export const MEDIA_SPECS: ToolSpec[] = [
 			'a derived tier is missing (rebuildable) — it is not an upload failure.',
 		tier: 'agent',
 		write: true,
+		activity: { what: 'UPLOAD COMPLETE' },
 		annotations: {
 			readOnlyHint: false,
 			destructiveHint: false,

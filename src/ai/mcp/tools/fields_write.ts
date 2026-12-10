@@ -267,7 +267,7 @@ export async function portalLink(
 		field: string;
 		target: { section_tipo: string; section_id: number };
 	},
-): Promise<{ linked: boolean; data: unknown }> {
+): Promise<{ linked: boolean; tipo: string; data: unknown }> {
 	const result = await setField(principal, {
 		section_tipo: input.section_tipo,
 		section_id: input.section_id,
@@ -275,7 +275,7 @@ export async function portalLink(
 		value: input.target,
 		mode: 'append',
 	});
-	return { linked: true, data: result.data };
+	return { linked: true, tipo: result.tipo, data: result.data };
 }
 
 /** Remove one locator from a link field (the human delete_locator action). */
@@ -287,7 +287,7 @@ export async function portalUnlink(
 		field: string;
 		target: { section_tipo: string; section_id: number };
 	},
-): Promise<{ unlinked: boolean }> {
+): Promise<{ unlinked: boolean; tipo: string }> {
 	const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.unlink.section_tipo');
 	const fieldTipo = await resolveFieldReference(sectionTipo, input.field);
 	const { sectionId } = await authorizeWrite(
@@ -327,7 +327,7 @@ export async function portalUnlink(
 	// A refusal (missing address, level < 2) now THROWS out of deletePortalLocator
 	// as a typed DedaloError — the MCP envelope converts it, so the former
 	// `errors[]` re-wrap is gone with the legacy shape.
-	return { unlinked: outcome.removed > 0 };
+	return { unlinked: outcome.removed > 0, tipo: fieldTipo };
 }
 
 /**
@@ -493,6 +493,7 @@ export const FIELDS_WRITE_SPECS: ToolSpec[] = [
 			'given language; link fields: the whole locator list).',
 		tier: 'agent',
 		write: true,
+		activity: { what: 'SAVE' },
 		annotations: {
 			readOnlyHint: false,
 			destructiveHint: false,
@@ -523,6 +524,7 @@ export const FIELDS_WRITE_SPECS: ToolSpec[] = [
 			'reach BOTH records.',
 		tier: 'agent',
 		write: true,
+		activity: { what: 'SAVE' },
 		annotations: {
 			readOnlyHint: false,
 			destructiveHint: false,
@@ -545,6 +547,10 @@ export const FIELDS_WRITE_SPECS: ToolSpec[] = [
 			'itself is untouched).',
 		tier: 'agent',
 		write: true,
+		activity: {
+			what: 'SAVE',
+			wrote: (result) => (result as { unlinked?: unknown }).unlinked === true,
+		},
 		annotations: {
 			readOnlyHint: false,
 			destructiveHint: true,
@@ -569,6 +575,11 @@ export const FIELDS_WRITE_SPECS: ToolSpec[] = [
 			'entities (people, places) so they are never duplicated.',
 		tier: 'agent',
 		write: true,
+		// NEW is the engine's; the `set` values written into it are this row.
+		activity: {
+			what: 'SAVE',
+			wrote: (result) => (result as { created?: unknown }).created === true,
+		},
 		annotations: {
 			readOnlyHint: false,
 			destructiveHint: false,

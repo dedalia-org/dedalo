@@ -251,6 +251,7 @@ export const RECORDS_WRITE_SPECS: ToolSpec[] = [
 			'change is audited in the Time Machine).',
 		tier: 'primitive',
 		write: true,
+		activity: { what: 'SAVE', wrote: (result) => (result as { ok?: unknown }).ok === true },
 		annotations: {
 			readOnlyHint: false,
 			// DESTRUCTIVE, and said so 2026-08-30 (DATA-06): 'remove' deletes an
