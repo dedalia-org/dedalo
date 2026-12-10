@@ -3252,19 +3252,22 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 					.slice('uca-maps-icon-'.length);
 			assert.equal(glyphs.length, links.length, 'expected an icon on every button');
 			const CORE_ICONS = ['download', 'info', 'search', 'upload'];
-			// no per-icon pixel count: anti-aliasing differs between Chrome versions,
-			// so only what no renderer changes is asserted
-			const OWN_ICONS = [
-				'administrative_units',
-				'catastro',
-				'geolocate',
-				'legend',
-				'object_viewer',
-				'onexone',
-				'roman_empire',
-				'wms_services',
-				'xyz_basemaps',
-			];
+			// no per-icon pixel count: anti-aliasing differs between Chrome versions. What
+			// no renderer changes is counted instead: the shapes each own icon is written
+			// with, so one that loses a shape fails (the floor is each icon's count today)
+			const OWN_ICON_SHAPES = {
+				administrative_units: 3,
+				catastro: 3,
+				geolocate: 3,
+				legend: 4,
+				object_viewer: 3,
+				onexone: 2,
+				roman_empire: 4,
+				wms_services: 4,
+				xyz_basemaps: 3,
+			};
+			const OWN_ICONS = Object.keys(OWN_ICON_SHAPES);
+			const DRAWABLE = 'path, circle, rect, line, polyline, polygon, ellipse, use';
 			assert.deepEqual(
 				glyphs.map(icon_of).sort(),
 				[...CORE_ICONS, ...OWN_ICONS].sort(),
@@ -3292,9 +3295,15 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 				const painted = await opaque_pixels(source);
 				assert.isAtLeast(painted, 24, 'expected the "' + name + '" icon to paint at 24x24');
 				if (OWN_ICONS.includes(icon_of(glyph))) {
+					const svg = new DOMParser().parseFromString(source, 'image/svg+xml');
 					assert.isNull(
-						new DOMParser().parseFromString(source, 'image/svg+xml').querySelector('text'),
+						svg.querySelector('text'),
 						'expected the "' + name + '" icon drawn in outlines, not <text>',
+					);
+					assert.isAtLeast(
+						svg.querySelectorAll(DRAWABLE).length,
+						OWN_ICON_SHAPES[icon_of(glyph)],
+						'expected the "' + name + '" icon to draw all its shapes',
 					);
 				}
 			}
