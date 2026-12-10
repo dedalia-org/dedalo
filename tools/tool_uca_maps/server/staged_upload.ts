@@ -19,7 +19,7 @@ import {
 } from '../js/upload_formats.js';
 import { uploadStagingBase } from './gdal.ts';
 import { invalidOptions } from './reasons.ts';
-import { readUtf8File } from './utf8_file.ts';
+import { decodeUtf8 } from './utf8_file.ts';
 
 /** The staged file's absolute path; `door` names the caller to the media-root guard. */
 function resolveStagedUpload(
@@ -135,14 +135,12 @@ export async function takeStagedJson(
 	const claimed = claimStagedUpload(ctx, keyDir, door);
 	let text: string;
 	try {
-		const size = statSync(claimed.path).size;
-		if (size > MAX_STAGED_JSON_BYTES) {
-			throw invalidOptions(
-				`The staged payload (${size} bytes) exceeds the ${MAX_STAGED_JSON_BYTES}-byte limit`,
-			);
+		const bytes = await readStagedBounded(claimed.path, MAX_STAGED_JSON_BYTES);
+		if (bytes === null) {
+			throw invalidOptions(`The staged payload exceeds the ${MAX_STAGED_JSON_BYTES}-byte limit`);
 		}
 		// the tool's own client staged it with JSON.stringify: UTF-8, or damaged in transit
-		const decoded = await readUtf8File(claimed.path);
+		const decoded = decodeUtf8(bytes);
 		if (decoded === null) throw invalidOptions('The staged payload is not UTF-8');
 		text = decoded;
 	} finally {

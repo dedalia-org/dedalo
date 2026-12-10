@@ -7,10 +7,14 @@
 
 /** The file's text, or null when it is not UTF-8. A failed read throws its own error. */
 export async function readUtf8File(path: string): Promise<string | null> {
-	const bytes = await Bun.file(path).bytes();
+	return decodeUtf8(await Bun.file(path).bytes());
+}
+
+/** `bytes` as text, or null when they are not UTF-8. */
+export function decodeUtf8(bytes: Uint8Array): string | null {
 	try {
 		return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 	} catch {
-		return null; // the decode is all this guards: the read is outside it
+		return null;
 	}
 }

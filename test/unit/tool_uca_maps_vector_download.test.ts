@@ -5,12 +5,15 @@
  * is installed and labels the data EPSG:4326, never v6's forced EPSG:3857.
  */
 
-import { describe, expect, test } from 'bun:test';
-import { existsSync, truncateSync } from 'node:fs';
+import { describe, expect, spyOn, test } from 'bun:test';
+import { existsSync, rmSync, symlinkSync, truncateSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { ToolResponse } from '../../src/core/tools/module.ts';
 import { OBJECT_GEOJSON_KEY_DIR } from '../../tools/tool_uca_maps/js/upload_formats.js';
-import { MAX_STAGED_JSON_BYTES } from '../../tools/tool_uca_maps/server/staged_upload.ts';
+import {
+	MAX_STAGED_JSON_BYTES,
+	takeStagedJson,
+} from '../../tools/tool_uca_maps/server/staged_upload.ts';
 import { readZip } from '../helpers/zip_xml_reader.ts';
 import {
 	contextOf,
@@ -67,7 +70,7 @@ describe('tool_uca_maps vector_download — caller-fault validation (no binary n
 	);
 
 	// read whole into the one server process: core's own upload ceiling is no bound
-	test('a staged object over the size limit is refused before it is read, and deleted', async () => {
+	test('a staged object over the size limit is refused, read no further than the limit, and deleted', async () => {
 		const action = await loadAction('vector_download');
 		stageFile(-1, 'huge.json', '{}', OBJECT_GEOJSON_KEY_DIR);
 		truncateSync(resolve(OBJECTS, 'huge.json'), MAX_STAGED_JSON_BYTES + 1);
@@ -76,6 +79,35 @@ describe('tool_uca_maps vector_download — caller-fault validation (no binary n
 			/exceeds the .*-byte limit/,
 		);
 		expect(existsSync(resolve(OBJECTS, 'huge.json'))).toBe(false);
+	});
+
+	test('a staged object is read once and never past the limit: one with no end is refused, and deleted', async () => {
+		const action = await loadAction('vector_download');
+		// a re-upload that grows after any size check reads like this: the bytes never end
+		// staged through the marked-root door first, then pointed at the endless source
+		stageFile(-1, 'endless.json', '', OBJECT_GEOJSON_KEY_DIR);
+		rmSync(resolve(OBJECTS, 'endless.json'));
+		symlinkSync('/dev/zero', resolve(OBJECTS, 'endless.json'));
+		const file_data = { key_dir: OBJECT_GEOJSON_KEY_DIR, tmp_name: 'endless.json' };
+		await expect(action.handler(contextOf({ format: 'kml', file_data }))).rejects.toThrow(
+			/exceeds the .*-byte limit/,
+		);
+		expect(existsSync(resolve(OBJECTS, 'endless.json'))).toBe(false);
+	});
+
+	test('a staged object is opened once: the bytes parsed are the bytes the limit was checked on', async () => {
+		const file_data = staged(SAMPLE_GEOJSON);
+		const path = resolve(OBJECTS, file_data.tmp_name);
+		const opens = spyOn(Bun, 'file');
+		try {
+			expect(
+				await takeStagedJson(contextOf({ file_data }), OBJECT_GEOJSON_KEY_DIR, 'test'),
+			).toEqual(SAMPLE_GEOJSON);
+			expect(opens.mock.calls.filter(([opened]) => String(opened) === path)).toHaveLength(1);
+		} finally {
+			opens.mockRestore();
+		}
+		expect(existsSync(path)).toBe(false);
 	});
 
 	test('an object not staged under its own key_dir is refused', async () => {
