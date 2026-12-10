@@ -68,7 +68,13 @@ code. `WHAT_CODES` maps the full set:
 | 7 | `LOAD LIST` | 15 | `STATS` |
 | 8 | `SEARCH` | 16 | `NEW VERSION` |
 
-Four of them — `SEARCH` (8), `UPLOAD` (9), `DOWNLOAD` (10) and `STATS` (15) —
+`DOWNLOAD` (10) is written by the export tool every time export data leaves
+the server: an answered export grid, and every download of a built export file
+(WHERE = the exported section; the payload names the format, and for a file the
+job, file name and record count). Building, previewing, listing or deleting an
+export writes nothing — no data left.
+
+Three of them — `SEARCH` (8), `UPLOAD` (9) and `STATS` (15) —
 have **no emitter**: nothing in the engine writes a row with those codes. They
 stay in the map because `matrix_activity` holds older records that carry them,
 and the read side must still resolve a code it finds in the data. Treat them as

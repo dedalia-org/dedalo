@@ -140,3 +140,57 @@ export async function sweepScratchSectionActivityRows(sectionTipo: string): Prom
 	)) as unknown[];
 	return deleted.length;
 }
+
+/**
+ * tool_export's dd42 DOWNLOAD (code 10) rows — the export audit
+ * (tools/tool_export/server/activity.ts). A gate takes a MARK (the highest row
+ * id now), acts, then reads the rows above it for one actor; every row read is
+ * remembered and swept by sweepExportActivityRows.
+ */
+const exportRowIds = new Set<number>();
+
+export interface ExportActivityRow {
+	where: string;
+	host: string;
+	data: Record<string, unknown>;
+}
+
+/** The highest matrix_activity row id now (rows above it are this gate's). */
+export async function activityMark(): Promise<number> {
+	const rows = (await sql.unsafe(
+		`SELECT COALESCE(max(section_id), 0)::bigint AS m FROM matrix_activity WHERE section_tipo = 'dd542'`,
+	)) as { m: string | number }[];
+	return Number(rows[0]?.m ?? 0);
+}
+
+/** The DOWNLOAD rows `userId` wrote above `mark`, oldest first. */
+export async function exportActivityRowsSince(
+	mark: number,
+	userId: number,
+): Promise<ExportActivityRow[]> {
+	const rows = (await sql.unsafe(
+		`SELECT section_id,
+		        string->'dd546'->0->>'value' AS "where",
+		        string->'dd544'->0->>'value' AS host,
+		        misc->'dd551'->0->'value' AS data
+		   FROM matrix_activity
+		  WHERE section_tipo = 'dd542' AND section_id > $1
+		    AND (relation->'dd545'->0->>'section_id') = '10'
+		    AND (relation->'dd543'->0->>'section_id') = $2
+		  ORDER BY section_id`,
+		[mark, String(userId)],
+	)) as { section_id: number; where: string; host: string; data: Record<string, unknown> }[];
+	for (const row of rows) exportRowIds.add(Number(row.section_id));
+	return rows.map(({ where, host, data }) => ({ where, host, data }));
+}
+
+/** Delete every DOWNLOAD row exportActivityRowsSince returned (SUITE database only). */
+export async function sweepExportActivityRows(): Promise<void> {
+	if (exportRowIds.size === 0) return;
+	await assertTestDatabase('sweepExportActivityRows');
+	await sql.unsafe(
+		`DELETE FROM matrix_activity WHERE section_tipo = 'dd542' AND section_id = ANY($1::bigint[])`,
+		[[...exportRowIds]],
+	);
+	exportRowIds.clear();
+}

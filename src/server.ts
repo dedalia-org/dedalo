@@ -1325,7 +1325,10 @@ export async function handleRequest(request: Request, context: RequestContext): 
 	if (request.method === 'GET' && url.pathname.startsWith('/dedalo/')) {
 		const toolRoute = await toolHttpRouteFor(url.pathname);
 		if (toolRoute !== undefined) {
-			return (await toolRoute.handle(request, url.pathname)) ?? notFoundResponse(context.requestId);
+			return (
+				(await toolRoute.handle(request, url.pathname, clientIpFromRequest(request, context))) ??
+				notFoundResponse(context.requestId)
+			);
 		}
 	}
 

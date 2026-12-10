@@ -424,8 +424,12 @@ export interface ToolServerModule {
 export interface ToolHttpRoute {
 	/** `/dedalo/<seg>[/<seg>…]/` — lowercase [a-z0-9_] segments, trailing slash. */
 	pathPrefix: string;
-	/** Answer the request, or null for the engine's 404. */
-	handle: (request: Request, pathname: string) => Promise<Response | null>;
+	/**
+	 * Answer the request, or null for the engine's 404. `clientIp` is the
+	 * router's resolved client address (server.ts clientIpFromRequest) — for the
+	 * activity row a route writes; never an authorization input.
+	 */
+	handle: (request: Request, pathname: string, clientIp: string) => Promise<Response | null>;
 	/**
 	 * The route's READ POSTURE against the component read grant — the same
 	 * classification every other read door carries (security/read_door.ts

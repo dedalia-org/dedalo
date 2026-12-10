@@ -29,6 +29,7 @@ import {
 	toolRequestId,
 } from '../../../src/core/tools/module.ts';
 import { exportGridUnified } from '../../../src/diffusion/api/export.ts';
+import { logExportActivity } from './activity.ts';
 
 /**
  * Build the export grid through the unified engine (see module doc).
@@ -43,7 +44,20 @@ import { exportGridUnified } from '../../../src/diffusion/api/export.ts';
  */
 export async function toolExportGetExportGrid(context: ToolActionContext): Promise<ToolResponse> {
 	await assertExportSqoSections(context.principal, context.options);
-	return exportGridUnified(context);
+	const response = await exportGridUnified(context);
+	// Audited only once the engine's own gates answered ok — a refusal moved nothing.
+	if (response.ok) {
+		await logExportActivity(
+			context.userId,
+			context.clientIp,
+			String(context.options.section_tipo ?? ''),
+			{
+				msg: 'Export grid',
+				data_format: context.options.data_format ?? null,
+			},
+		);
+	}
+	return response;
 }
 
 /**

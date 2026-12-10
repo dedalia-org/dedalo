@@ -91,6 +91,11 @@ import {
 	removeAclIdentityFixture,
 } from '../helpers/acl_identity_fixture.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
+import {
+	activityMark,
+	exportActivityRowsSince,
+	sweepExportActivityRows,
+} from '../helpers/activity_rows.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 
 /** The suite section the ACL fixture grants (`test3`) and its matrix table. */
@@ -220,8 +225,33 @@ describe.if(DB_READY)('export Gate B — an unauthorized ddo segment is REFUSED'
 		admin = await resolvePrincipal(ACL_ADMIN_USER_ID);
 	});
 	afterAll(async () => {
+		await sweepExportActivityRows();
 		await removeScratchRecord();
 		await removeAclIdentityFixture();
+	});
+
+	test('ACTIVITY — an answered export grid writes ONE dd42 DOWNLOAD row; a refused one writes none', async () => {
+		const mark = await activityMark();
+		const response = await toolExportGetExportGrid({
+			...contextOf(
+				exportOf([{ section_tipo: SECTION, component_tipo: ACL_GRANTED_COMPONENT }], 'dedalo_raw'),
+				reader,
+			),
+			clientIp: '203.0.113.7',
+		});
+		expect(response.ok).toBe(true);
+		await refusalOf(
+			toolExportGetExportGrid(
+				contextOf(
+					exportOf([{ section_tipo: SECTION, component_tipo: ACL_DENIED_COMPONENT }]),
+					reader,
+				),
+			),
+		);
+		const rows = await exportActivityRowsSince(mark, ACL_NON_ADMIN_USER_ID);
+		expect(
+			rows.map((row) => [row.where, row.host, row.data.section_tipo, row.data.data_format]),
+		).toEqual([[SECTION, '203.0.113.7', SECTION, 'dedalo_raw']]);
 	});
 
 	test('the contrast is non-degenerate: the reader holds ≥1 on one component and 0 on the other', async () => {

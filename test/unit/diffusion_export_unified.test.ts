@@ -534,13 +534,16 @@ describe('P6 export — facade seam tripwire', () => {
 		const returns = body.match(/\breturn\b[^;]*/g) ?? [];
 		expect(returns.length).toBeGreaterThan(0);
 		for (const statement of returns) {
-			const isDelegation = statement.includes('exportGridUnified(context)');
+			const isDelegation =
+				statement.includes('exportGridUnified(context)') || statement.trim() === 'return response';
 			const isRefusal = statement.includes('result: false');
 			expect(isDelegation || isRefusal).toBe(true);
 		}
-		// Exactly ONE delegation, and it is the handler's last statement.
+		// Exactly ONE delegation, bound to `response` (audited, tools/tool_export/server/activity.ts),
+		// which the handler's last statement returns.
 		expect(body.match(/exportGridUnified\(/g)?.length).toBe(1);
-		expect(body.trimEnd().endsWith('return exportGridUnified(context);')).toBe(true);
+		expect(body).toContain('const response = await exportGridUnified(context);');
+		expect(body.trimEnd().endsWith('return response;')).toBe(true);
 
 		// The deleted kill-switch must not regrow.
 		expect(source).not.toContain('DEDALO_EXPORT_UNIFIED');

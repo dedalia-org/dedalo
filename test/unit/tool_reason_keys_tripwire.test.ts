@@ -691,7 +691,7 @@ describe('B. the loader guard enforces the closed map at runtime', () => {
 		const route = served.httpRoutes?.[0];
 		expect(route).toBeDefined();
 		await expect(
-			route?.handle(new Request('http://x/'), '/dedalo/zzreason/files/a'),
+			route?.handle(new Request('http://x/'), '/dedalo/zzreason/files/a', ''),
 		).rejects.toMatchObject({
 			code: 'internal.invariant',
 		});

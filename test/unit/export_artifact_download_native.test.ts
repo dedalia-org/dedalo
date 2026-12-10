@@ -67,6 +67,11 @@ import {
 	removeAclIdentityFixture,
 	resolveAclGrantedToolRegistryId,
 } from '../helpers/acl_identity_fixture.ts';
+import {
+	activityMark,
+	exportActivityRowsSince,
+	sweepExportActivityRows,
+} from '../helpers/activity_rows.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 
 registerSessionCleanup();
@@ -187,6 +192,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+	await sweepExportActivityRows();
 	for (const job of jobs) await store.deleteJob(job);
 	for (const userId of [ACL_NON_ADMIN_USER_ID, ACL_ADMIN_USER_ID]) {
 		rmSync(join(store.root, String(userId)), { recursive: true, force: true });
@@ -270,6 +276,26 @@ describe('an UNEXPECTED re-check failure is a 404 — but never a silent one', (
 		expect(served?.status).toBe(200);
 		await served?.arrayBuffer();
 		expect(quiet).toEqual([]);
+	});
+});
+
+describe('ACTIVITY — every served download writes ONE dd42 DOWNLOAD row; a 404 writes none', () => {
+	test('owner download through the real route → one row naming job, file, section; the refused twin → none', async () => {
+		const mark = await activityMark();
+		expect(await statusOf(exportArtifactUrl(ended.jobId, BUILT), readerCookie)).toBe(200);
+		expect(await statusOf(exportArtifactUrl(ended.jobId, BUILT), adminCookie)).toBe(404);
+		const reader = await exportActivityRowsSince(mark, ACL_NON_ADMIN_USER_ID);
+		expect(
+			reader.map((row) => [
+				row.where,
+				row.data.job_id,
+				row.data.file,
+				row.data.format,
+				row.data.records,
+			]),
+		).toEqual([[ACL_GRANTED_SECTION, ended.jobId, BUILT, 'ndjson', 2]]);
+		expect(reader[0]?.host).not.toBe('');
+		expect(await exportActivityRowsSince(mark, ACL_ADMIN_USER_ID)).toEqual([]);
 	});
 });
 
