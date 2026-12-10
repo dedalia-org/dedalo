@@ -377,6 +377,10 @@
 
 		{ "lang": "lg-eng", "name": "wms_error_save", "value": "The WMS layer could not be saved." },
 		{ "lang": "lg-spa", "name": "wms_error_save", "value": "No se ha podido guardar la capa WMS." },
+		{ "lang": "lg-eng", "name": "sources_save_pending", "value": "An earlier save of this map is still pending. Save the map first, then add or remove the layer." },
+		{ "lang": "lg-spa", "name": "sources_save_pending", "value": "Hay un guardado anterior de este mapa pendiente. Guarde primero el mapa y después añada o quite la capa." },
+		{ "lang": "lg-eng", "name": "sources_save_unknown", "value": "The answer did not arrive: the change may have been saved or not. Save the map to find out." },
+		{ "lang": "lg-spa", "name": "sources_save_unknown", "value": "No ha llegado la respuesta: puede que el cambio se haya guardado o no. Guarde el mapa para comprobarlo." },
 
 		{ "lang": "lg-eng", "name": "wms_error_crs", "value": "This layer offers no projection the map can draw (EPSG:3857, EPSG:4326 or EPSG:4258)." },
 		{ "lang": "lg-spa", "name": "wms_error_crs", "value": "Esta capa no ofrece ninguna proyección que el mapa pueda dibujar (EPSG:3857, EPSG:4326 o EPSG:4258)." },

@@ -10,7 +10,7 @@
 
 import { safe_url, strip_tags } from '../../../core/common/js/utils/util.js';
 import { MAX_SOURCE_ZOOM, XYZ_PLACEHOLDERS } from './core_limits.js';
-import { add_source, delete_source, plain_attribution } from './map_sources.js';
+import { add_source, delete_source, plain_attribution, save_error_text } from './map_sources.js';
 import { populate_saved_basemaps, render_xyz_basemaps_panel } from './render_xyz_basemaps.js';
 import {
 	create_toolbar_button,
@@ -171,7 +171,11 @@ export const add_basemap = async function (self, fields) {
 	if (!result.ok) {
 		return {
 			ok: false,
-			error: self.get_tool_label('xyz_error_save') || 'The base map could not be saved.',
+			error: save_error_text(
+				self,
+				result,
+				self.get_tool_label('xyz_error_save') || 'The base map could not be saved.',
+			),
 		};
 	}
 
@@ -191,7 +195,11 @@ export const delete_saved_basemap = async function (self, id) {
 	if (!result.ok) {
 		return {
 			ok: false,
-			error: self.get_tool_label('xyz_error_save') || 'The base map could not be saved.',
+			error: save_error_text(
+				self,
+				result,
+				self.get_tool_label('xyz_error_save') || 'The base map could not be saved.',
+			),
 		};
 	}
 

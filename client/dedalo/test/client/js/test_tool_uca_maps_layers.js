@@ -250,7 +250,9 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 				await hold;
 			}
 			if (transport.refuse) {
-				return api_refusal('request.invalid', 'Invalid data.');
+				// a code in `refuse` picks the refusal: an idempotency one is an unknown outcome
+				const code = typeof transport.refuse === 'string' ? transport.refuse : 'request.invalid';
+				return api_refusal(code, 'Invalid data.');
 			}
 			for (const item of changed_data) {
 				const value = item.value;
@@ -897,7 +899,9 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		}
 	});
 
-	it('a refused layer save leaves an earlier failed save of the user in the retry queue', async function () {
+	// core sends a failed save first on the next one: a layer entry built on the stored
+	// value would overwrite it, so the add is refused before anything is sent
+	it('with an earlier failed save of the user pending, a layer add is refused before it is sent', async function () {
 		tool.attach_xyz_basemaps();
 		tool.attach_legend();
 		const transport = real_transport({ refuse: true });
@@ -910,26 +914,26 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 			});
 			assert.lengthOf(geolocation.failed_changed_data, 1, 'expected the user save kept to retry');
 			const user_item = geolocation.failed_changed_data[0];
+			const sent_before = transport.requests.length;
+			geolocation.is_data_changed = false; // what the map's save handler leaves after a refusal
 
-			assert.isFalse(
-				(
-					await tool.add_basemap({
-						url: XYZ_URL,
-						attribution: 'Example Org',
-						minzoom: 0,
-						maxzoom: 18,
-					})
-				).ok,
-			);
+			const result = await tool.add_basemap({
+				url: XYZ_URL,
+				attribution: 'Example Org',
+				minzoom: 0,
+				maxzoom: 18,
+			});
+			assert.isFalse(result.ok);
+			assert.include(result.error, 'still pending', 'expected the pending line');
+			assert.lengthOf(transport.requests, sent_before, 'expected nothing sent');
 			assert.deepEqual(
 				geolocation.failed_changed_data,
 				[user_item],
-				"expected only the layer's save retired",
+				"expected the user's save untouched",
 			);
-			assert.include(
-				get_unsaved_instances(),
-				geolocation,
-				'expected the record still marked unsaved',
+			assert.isTrue(
+				geolocation.is_data_changed,
+				"expected the map's Save button to send what is pending",
 			);
 
 			transport.refuse = false;
@@ -940,6 +944,49 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 				[],
 				'expected the refused layer never stored',
 			);
+		} finally {
+			transport.restore();
+		}
+	});
+
+	// the server may have stored it: undoing would hide a stored layer, and core sends it again
+	it('a layer save whose answer is lost is not undone: the panel says the outcome is unknown, and the next add waits for it', async function () {
+		tool.attach_xyz_basemaps();
+		const transport = real_transport({ refuse: 'idempotency.in_progress' });
+		try {
+			const result = await tool.add_basemap({
+				url: XYZ_URL,
+				attribution: 'Example Org',
+				minzoom: 0,
+				maxzoom: 18,
+			});
+			assert.isFalse(result.ok);
+			assert.include(result.error, 'may have been saved', 'expected the unknown-outcome line');
+			assert.lengthOf(
+				geolocation.failed_changed_data,
+				1,
+				'expected the save left for core to send again',
+			);
+			assert.isTrue(
+				(geolocation.data.entries[0].sources || []).some((source) => source.url === XYZ_URL),
+				"expected core's model not undone",
+			);
+			assert.include(get_unsaved_instances(), geolocation, 'expected the record still unsaved');
+			assert.isTrue(
+				(geolocation.current_value[0].sources || []).some((source) => source.url === XYZ_URL),
+				"expected the buffer to carry the layer: the map's next save must not send the old list",
+			);
+			assert.isTrue(geolocation.is_data_changed, "expected the map's Save button to send");
+
+			const sent_before = transport.requests.length;
+			const second = await tool.add_basemap({
+				url: 'https://other.example.org/{z}/{x}/{y}.png',
+				attribution: 'Other',
+				minzoom: 0,
+				maxzoom: 18,
+			});
+			assert.include(second.error, 'still pending');
+			assert.lengthOf(transport.requests, sent_before, 'expected nothing sent while it is pending');
 		} finally {
 			transport.restore();
 		}

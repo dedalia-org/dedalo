@@ -17,6 +17,7 @@ import {
 	add_source,
 	delete_source,
 	plain_attribution,
+	save_error_text,
 	source_layer,
 	stored_sources,
 } from './map_sources.js';
@@ -341,7 +342,11 @@ export const add_wms_layer = async function (self, { url, name, title, version, 
 	if (!result.ok) {
 		return {
 			ok: false,
-			error: self.get_tool_label('wms_error_save') || 'The WMS layer could not be saved.',
+			error: save_error_text(
+				self,
+				result,
+				self.get_tool_label('wms_error_save') || 'The WMS layer could not be saved.',
+			),
 		};
 	}
 
@@ -443,7 +448,11 @@ export const delete_wms_layer = async function (self, id) {
 	if (!result.ok) {
 		return {
 			ok: false,
-			error: self.get_tool_label('wms_error_save') || 'The WMS layer could not be saved.',
+			error: save_error_text(
+				self,
+				result,
+				self.get_tool_label('wms_error_save') || 'The WMS layer could not be saved.',
+			),
 		};
 	}
 	delete self._source_opacity[id];

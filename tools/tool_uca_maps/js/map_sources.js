@@ -12,6 +12,7 @@
  */
 
 import { request_failed } from '../../../core/common/js/api_error.js';
+import { outcome_unknown } from '../../../core/common/js/error_dispatch.js';
 import { deregister_unsaved_instance } from '../../../core/common/js/events.js';
 import { clone, is_equal } from '../../../core/common/js/utils/util.js';
 import { is_control_code, MAX_ATTRIBUTION_LENGTH } from './core_limits.js';
@@ -161,7 +162,14 @@ const retire_refused = function (geolocation, item, pending_queue) {
  *
  * @param {Object} self - tool_uca_maps instance
  * @param {function(Array<Object>): Array<Object>} edit - gets a copy, returns the new list
- * @returns {Promise<{ok: boolean, new_ids?: Array<number>}>} new_ids: numbers the save added
+ * An earlier save still pending (refused, or its answer lost) is refused here: core sends it
+ * first on the next save, and this entry, built on the stored value, would overwrite it. A
+ * save whose answer is lost is left as core holds it (it sends it again): not undone, and its
+ * sources go into the buffer, or the map's next save would send the old list after it. Both
+ * mark the map changed, so its Save button sends what is pending, as the panel asks.
+ *
+ * @returns {Promise<{ok: boolean, new_ids?: Array<number>, reason?: 'pending'|'unknown'}>}
+ *   new_ids: numbers the save added
  */
 const save_sources = async function (self, edit) {
 	const geolocation = self.geolocation;
@@ -175,6 +183,10 @@ const save_sources = async function (self, edit) {
 		await (running
 			? Promise.allSettled([running])
 			: new Promise((resolve) => setTimeout(resolve, 0)));
+	}
+	if (geolocation.failed_changed_data || geolocation.unknown_outcome_save) {
+		geolocation.is_data_changed = true;
+		return { ok: false, reason: 'pending' };
 	}
 	const before_ids = new Set(stored_sources(self).map((source) => source.id));
 
@@ -202,6 +214,19 @@ const save_sources = async function (self, edit) {
 	const item = Object.freeze({ action: 'update', key: 0, id: entry_id, value });
 	const api_response = await geolocation.change_value({ changed_data: [item], refresh: false });
 
+	if (api_response && request_failed(api_response) && outcome_unknown(api_response.error)) {
+		const buffer_now = geolocation.current_value && geolocation.current_value[0];
+		if (buffer_now) {
+			if (value.sources) {
+				buffer_now.sources = clone(value.sources);
+			} else {
+				// biome-ignore lint/performance/noDelete: the save sent no `sources` key
+				delete buffer_now.sources;
+			}
+		}
+		geolocation.is_data_changed = true;
+		return { ok: false, reason: 'unknown' };
+	}
 	if (!api_response || request_failed(api_response) || geolocation.data_degraded === true) {
 		// change_value put `value` in core's model: in the stored entry's place, or appended
 		// when it had no id (update_data_value's rule)
@@ -249,14 +274,14 @@ const save_sources = async function (self, edit) {
  *
  * @param {Object} self - tool_uca_maps instance
  * @param {Object} source - {type, url, params, attribution}
- * @returns {Promise<{ok: boolean, id?: number}>}
+ * @returns {Promise<{ok: boolean, id?: number, reason?: string}>} reason: see save_sources
  */
 export const add_source = async function (self, source) {
 	let id = find_equal_source_id(self, source);
 	if (id === null) {
 		const result = await save_sources(self, (list) => [...list, source]);
 		if (!result.ok) {
-			return { ok: false };
+			return { ok: false, reason: result.reason };
 		}
 		id = result.new_ids[0] ?? null;
 	}
@@ -304,7 +329,7 @@ const find_equal_source_id = function (self, source) {
  *
  * @param {Object} self - tool_uca_maps instance
  * @param {number} id
- * @returns {Promise<{ok: boolean}>}
+ * @returns {Promise<{ok: boolean, reason?: string}>} reason: see save_sources
  */
 export const delete_source = async function (self, id) {
 	if (!stored_sources(self).some((source) => source.id === id)) {
@@ -313,7 +338,33 @@ export const delete_source = async function (self, id) {
 
 	const result = await save_sources(self, (list) => list.filter((source) => source.id !== id));
 
-	return { ok: result.ok };
+	return result.ok ? { ok: true } : { ok: false, reason: result.reason };
 }; //end delete_source
+
+/**
+ * SAVE_ERROR_TEXT
+ * The panel's line for a failed save: what to do differs when an earlier save is pending,
+ * or when this one may have been stored after all.
+ *
+ * @param {Object} self - tool_uca_maps instance
+ * @param {{reason?: string}} result - what add_source / delete_source answered
+ * @param {string} otherwise - the panel's own "could not be saved" line
+ * @returns {string}
+ */
+export const save_error_text = function (self, result, otherwise) {
+	if (result.reason === 'pending') {
+		return (
+			self.get_tool_label('sources_save_pending') ||
+			'An earlier save of this map is still pending. Save the map first, then add or remove the layer.'
+		);
+	}
+	if (result.reason === 'unknown') {
+		return (
+			self.get_tool_label('sources_save_unknown') ||
+			'The answer did not arrive: the change may have been saved or not. Save the map to find out.'
+		);
+	}
+	return otherwise;
+}; //end save_error_text
 
 // @license-end
