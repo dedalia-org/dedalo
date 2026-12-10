@@ -15,6 +15,7 @@ import type {
 	PinnedHopRequest,
 	PinnedHopResponse,
 } from '../../../../src/core/security/ssrf_guard.ts';
+import { withUcaMapsSeamForTests } from '../../../../tools/tool_uca_maps/server/harvest_seam.ts';
 
 export interface ScriptedRoute {
 	status: number;
@@ -90,12 +91,12 @@ export function scriptedSite(
 }
 
 /**
- * `fn` run inside the harvest transport arming scope: the door honours a scripted site
- * (`hop`, `pinned`) only there (src/core/harvest/transport_arming.ts). The tool's actions
- * hand the door no override; only a gate arms it, as core's door gates do.
+ * `work` against the scripted site `deps`: the tool's seam hands them to the door, and the
+ * arming scope lets the door honour them (`hop`, `pinned`; src/core/harvest/transport_arming.ts).
+ * The tool's actions take no override; only a gate opens both, as core's door gates do.
  */
-export function armed<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
-	return (...args) => withHarvestTransportArmedForTests(() => fn(...args));
+export function onSite<R>(deps: HarvestDeps, work: () => Promise<R>): Promise<R> {
+	return withHarvestTransportArmedForTests(() => withUcaMapsSeamForTests({ harvest: deps }, work));
 }
 
 /** Robots verdicts and the pace are process-wide: cleared around every test. */

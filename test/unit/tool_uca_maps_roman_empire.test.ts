@@ -17,8 +17,10 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { HarvestDeps } from '../../src/core/harvest/harvest.ts';
 import { fireSaveEvent } from '../../src/core/section_record/save_event.ts';
 import * as toolConfig from '../../src/core/tools/config.ts';
+import type { ToolActionContext } from '../../src/core/tools/module.ts';
 import { roman_min_query } from '../../tools/tool_uca_maps/js/roman_min_query.js';
 import {
 	GAZETTEER_CONFIG_KEY,
@@ -29,7 +31,7 @@ import {
 import {
 	dareQuery,
 	decodeDareText,
-	getPleiadesPlace,
+	getPleiadesPlace as getPleiadesPlaceUnseamed,
 	matchPelagiosFeatures,
 	matchPleiadesIndex,
 	parseDareResults,
@@ -48,7 +50,7 @@ import {
 	refusal,
 	thrownBy,
 } from './fixtures/tool_uca_maps/helpers.ts';
-import { scriptedSite } from './fixtures/tool_uca_maps/scripted_site.ts';
+import { onSite, scriptedSite } from './fixtures/tool_uca_maps/scripted_site.ts';
 
 /** v6's own index shape: a flat array of [name, id] pairs. */
 const PLEIADES_INDEX = JSON.stringify([
@@ -619,6 +621,9 @@ describe('gazetteer reads: each file parsed once per version on disk', () => {
 		}
 	});
 });
+
+const getPleiadesPlace = (ctx: ToolActionContext, deps: HarvestDeps) =>
+	onSite(deps, () => getPleiadesPlaceUnseamed(ctx));
 
 describe('getPleiadesPlace refuses a non-numeric id before any request', () => {
 	test.each([['../1'], ['1a'], ['1234567890123'], ['']])('id %p', async (id) => {

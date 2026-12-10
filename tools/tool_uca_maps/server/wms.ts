@@ -6,13 +6,14 @@
  */
 
 import { DedaloError, ok } from '../../../src/core/errors/index.ts';
-import { type HarvestDeps, harvestFetch } from '../../../src/core/harvest/harvest.ts';
+import { harvestFetch } from '../../../src/core/harvest/harvest.ts';
 import { isAddressRefusal } from '../../../src/core/security/ssrf_guard.ts';
 import {
 	type ToolActionContext,
 	type ToolResponse,
 	toolRequestId,
 } from '../../../src/core/tools/module.ts';
+import { ucaMapsHarvestDeps } from './harvest_seam.ts';
 import { invalidOptions } from './reasons.ts';
 
 /**
@@ -56,10 +57,7 @@ export function wmsCapabilitiesUrl(base: URL): URL {
  * layers live there. A non-2xx is the server's own refusal, a plain failure
  * rather than a retryable one.
  */
-async function fetchWmsCapabilities(
-	base: URL,
-	deps: HarvestDeps = {},
-): Promise<{ url: string; xml: string }> {
+async function fetchWmsCapabilities(base: URL): Promise<{ url: string; xml: string }> {
 	const response = await harvestFetch(
 		{
 			url: wmsCapabilitiesUrl(base).toString(),
@@ -67,7 +65,7 @@ async function fetchWmsCapabilities(
 			maxBytes: 10 * 1024 * 1024,
 			timeoutMs: WMS_CAPABILITIES_TIMEOUT_MS,
 		},
-		deps,
+		ucaMapsHarvestDeps(),
 	).catch((error: unknown) => {
 		// a host the user typed that does not resolve, or resolves somewhere non-public,
 		// gets ONE answer: telling them apart would map the internal DNS. The guard's
@@ -96,12 +94,8 @@ async function fetchWmsCapabilities(
 	return { url: landed.toString(), xml: response.text() };
 }
 
-/** `deps` scripts the site in tests; the action binds the real door. */
-export async function getWmsLayers(
-	ctx: ToolActionContext,
-	deps: HarvestDeps = {},
-): Promise<ToolResponse> {
+export async function getWmsLayers(ctx: ToolActionContext): Promise<ToolResponse> {
 	const base = normalizeWmsBaseUrl(String(ctx.options.url ?? ''));
-	const capabilities = await fetchWmsCapabilities(base, deps);
+	const capabilities = await fetchWmsCapabilities(base);
 	return ok(capabilities, { requestId: toolRequestId(ctx) });
 }

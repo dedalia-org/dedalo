@@ -6,7 +6,7 @@
  */
 
 import { DedaloError, ok } from '../../../src/core/errors/index.ts';
-import { type HarvestDeps, harvestFetch } from '../../../src/core/harvest/harvest.ts';
+import { harvestFetch } from '../../../src/core/harvest/harvest.ts';
 import { receiveUpload } from '../../../src/core/media/ingest/upload.ts';
 import { getToolConfigValue } from '../../../src/core/tools/config.ts';
 import {
@@ -14,6 +14,7 @@ import {
 	type ToolResponse,
 	toolRequestId,
 } from '../../../src/core/tools/module.ts';
+import { ucaMapsHarvestDeps } from './harvest_seam.ts';
 
 /** The tool option that turns the import off. */
 export const EXTERNAL_IMAGES_CONFIG_KEY = 'external_images_enabled';
@@ -35,9 +36,8 @@ const EXTENSION_BY_TYPE: Readonly<Record<string, string>> = {
 	'image/png': 'png',
 };
 
-/** Seams: tests script the site and decide the switch without a config row. */
+/** Tests decide the switch without a config row (the site: `harvest_seam.ts`). */
 export interface ExternalImageDeps {
-	readonly harvest?: HarvestDeps;
 	readonly enabled?: () => Promise<boolean>;
 }
 
@@ -117,7 +117,7 @@ export async function stageExternalImage(
 			expectContentType: Object.keys(EXTENSION_BY_TYPE),
 			maxBytes: EXTERNAL_IMAGE_MAX_BYTES,
 		},
-		deps.harvest ?? {},
+		ucaMapsHarvestDeps(),
 	);
 	if (!response.ok) {
 		// retryable, from a mutating action: its client sends it once

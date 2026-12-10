@@ -10,27 +10,34 @@ import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { toErrorBody } from '../../src/core/errors/convert.ts';
 import { ERROR_REGISTRY } from '../../src/core/errors/registry.ts';
+import type { HarvestDeps } from '../../src/core/harvest/harvest.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import { STAGED_NAME_DIR } from '../../src/core/media/ingest/staged_name_record.ts';
 import * as toolConfig from '../../src/core/tools/config.ts';
+import type { ToolActionContext } from '../../src/core/tools/module.ts';
 import {
 	EXTERNAL_IMAGE_MAX_BYTES,
 	EXTERNAL_IMAGES_CONFIG_KEY,
+	type ExternalImageDeps,
 	externalImagesEnabled,
 	externalImagesOn,
 	stagedFileName,
-	stageExternalImage as stageExternalImageUnarmed,
+	stageExternalImage as stageExternalImageUnseamed,
 } from '../../tools/tool_uca_maps/server/external_image.ts';
 import { contextOf, dataOf, failureOf } from './fixtures/tool_uca_maps/helpers.ts';
 import {
-	armed,
+	onSite,
 	resetHarvestState,
 	type ScriptedRoute,
 	scriptedSite,
 } from './fixtures/tool_uca_maps/scripted_site.ts';
 import { toolUrl } from './fixtures/tool_uca_maps/source_census.ts';
 
-const stageExternalImage = armed(stageExternalImageUnarmed);
+/** The site through the tool's seam, the switch as the action's own deps. */
+const stageExternalImage = (
+	ctx: ToolActionContext,
+	{ harvest, ...deps }: ExternalImageDeps & { harvest: HarvestDeps },
+) => onSite(harvest, () => stageExternalImageUnseamed(ctx, deps));
 
 /** A 1×1 PNG: real bytes, so the receiver's sniff and structural check pass. */
 const ONE_PIXEL_PNG = new Uint8Array(

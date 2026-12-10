@@ -10,8 +10,9 @@ import { mkdirSync, renameSync, rmSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { DedaloError } from '../../../src/core/errors/index.ts';
-import { type HarvestDeps, harvestFetch } from '../../../src/core/harvest/harvest.ts';
+import { harvestFetch } from '../../../src/core/harvest/harvest.ts';
 import { harvestTooLarge, siteOf } from '../../../src/core/harvest/refusals.ts';
+import { ucaMapsHarvestDeps } from '../server/harvest_seam.ts';
 
 const PLEIADES_HOST = 'atlantides.org';
 
@@ -117,9 +118,9 @@ function splitCsvRow(line: string): string[] {
 /**
  * Downloads one dump and yields its [title, place id] pairs. A file on
  * another site: the harvesting door, https only, Pleiades' host only, with an
- * explicit byte ceiling. `deps` scripts the site in tests.
+ * explicit byte ceiling.
  */
-export async function readDump(url: string, deps: HarvestDeps = {}): Promise<[string, string][]> {
+export async function readDump(url: string): Promise<[string, string][]> {
 	console.log(`fetching ${basename(url)}…`);
 	const response = await harvestFetch(
 		{
@@ -128,7 +129,7 @@ export async function readDump(url: string, deps: HarvestDeps = {}): Promise<[st
 			requireHttps: true,
 			maxBytes: PLEIADES_DUMP_MAX_BYTES,
 		},
-		deps,
+		ucaMapsHarvestDeps(),
 	);
 	if (!response.ok) {
 		throw new DedaloError('tool.action_failed', {
@@ -188,12 +189,11 @@ async function buildPleiadesIndex(outDir: string): Promise<void> {
 
 /**
  * One Pelagios layer, refused unless it is byte for byte the pinned file. Same door
- * as the dumps: https only, the one host, an explicit byte ceiling. `deps` scripts
- * the site in tests, and `hashes` lets one pin a body it can build.
+ * as the dumps: https only, the one host, an explicit byte ceiling. `hashes` lets
+ * a test pin a body it can build.
  */
 export async function readPelagiosLayer(
 	dataset: string,
-	deps: HarvestDeps = {},
 	hashes: Readonly<Record<string, string>> = PELAGIOS_LAYER_SHA256,
 ): Promise<Uint8Array> {
 	const expected = Object.hasOwn(hashes, dataset) ? hashes[dataset] : undefined;
@@ -211,7 +211,7 @@ export async function readPelagiosLayer(
 			requireHttps: true,
 			maxBytes: PELAGIOS_LAYER_MAX_BYTES,
 		},
-		deps,
+		ucaMapsHarvestDeps(),
 	);
 	if (!response.ok) {
 		throw new DedaloError('tool.action_failed', {

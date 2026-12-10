@@ -7,7 +7,7 @@
  */
 
 import { ok } from '../../../src/core/errors/index.ts';
-import { type HarvestDeps, harvestFetch } from '../../../src/core/harvest/harvest.ts';
+import { harvestFetch } from '../../../src/core/harvest/harvest.ts';
 import {
 	type ToolActionContext,
 	type ToolResponse,
@@ -25,6 +25,7 @@ import {
 	resolveGazetteerDir,
 } from './gazetteer_store.ts';
 import { askGeoService, geoData, geoParamAccepts } from './geo_call.ts';
+import { ucaMapsHarvestDeps } from './harvest_seam.ts';
 import { invalidOptions, sourceUnavailable } from './reasons.ts';
 
 /** v6's own result count for all three searches (10 result slots per panel). */
@@ -398,17 +399,13 @@ export async function searchPleiades(ctx: ToolActionContext): Promise<ToolRespon
 	);
 }
 
-/** `deps` scripts the site in tests; the action binds the real door. */
-export async function getPleiadesPlace(
-	ctx: ToolActionContext,
-	deps: HarvestDeps = {},
-): Promise<ToolResponse> {
+export async function getPleiadesPlace(ctx: ToolActionContext): Promise<ToolResponse> {
 	const id = String(ctx.options.id ?? '').trim();
 	if (!/^[0-9]{1,12}$/.test(id)) {
 		throw invalidOptions('A numeric Pleiades id is required.');
 	}
 
-	return ok({ place: await fetchPleiadesPlace(id, deps) }, { requestId: toolRequestId(ctx) });
+	return ok({ place: await fetchPleiadesPlace(id) }, { requestId: toolRequestId(ctx) });
 }
 
 /** A Pleiades place's own deadline. */
@@ -418,9 +415,8 @@ const PLEIADES_PLACE_TIMEOUT_MS = 15_000;
  * One place document from Pleiades, a GeoJSON FeatureCollection. A non-2xx
  * answer is the source failing (the id comes from its own index), refused as
  * such; the client sends the action once, so nothing resends it.
- * `deps` scripts the site in tests.
  */
-async function fetchPleiadesPlace(id: string, deps: HarvestDeps = {}): Promise<unknown> {
+async function fetchPleiadesPlace(id: string): Promise<unknown> {
 	const response = await harvestFetch(
 		{
 			url: pleiadesPlaceUrl(id).toString(),
@@ -429,7 +425,7 @@ async function fetchPleiadesPlace(id: string, deps: HarvestDeps = {}): Promise<u
 			maxBytes: 8 * 1024 * 1024,
 			timeoutMs: PLEIADES_PLACE_TIMEOUT_MS,
 		},
-		deps,
+		ucaMapsHarvestDeps(),
 	);
 	if (!response.ok) {
 		throw sourceUnavailable(

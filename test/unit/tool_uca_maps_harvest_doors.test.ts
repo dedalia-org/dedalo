@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { DedaloError } from '../../src/core/errors/index.ts';
 import type { HarvestDeps } from '../../src/core/harvest/harvest.ts';
 import { clearPacingForTests } from '../../src/core/harvest/pacing.ts';
+import type { ToolActionContext } from '../../src/core/tools/module.ts';
 import {
 	PELAGIOS_DATASETS,
 	PELAGIOS_LAYER_MAX_BYTES,
@@ -17,23 +18,26 @@ import {
 	PLEIADES_DUMP_MAX_BYTES,
 	PLEIADES_DUMP_MAX_EXPANDED_BYTES,
 	pelagiosLayerUrl,
-	readDump as readDumpUnarmed,
-	readPelagiosLayer as readPelagiosLayerUnarmed,
+	readDump as readDumpUnseamed,
+	readPelagiosLayer as readPelagiosLayerUnseamed,
 } from '../../tools/tool_uca_maps/gazetteers/provision.ts';
-import { getPleiadesPlace as getPleiadesPlaceUnarmed } from '../../tools/tool_uca_maps/server/roman_empire.ts';
-import { getWmsLayers as getWmsLayersUnarmed } from '../../tools/tool_uca_maps/server/wms.ts';
+import { getPleiadesPlace as getPleiadesPlaceUnseamed } from '../../tools/tool_uca_maps/server/roman_empire.ts';
+import { getWmsLayers as getWmsLayersUnseamed } from '../../tools/tool_uca_maps/server/wms.ts';
 import { contextOf, dataOf, failureOf } from './fixtures/tool_uca_maps/helpers.ts';
 import {
-	armed,
+	onSite,
 	resetHarvestState,
 	type ScriptedRoute,
 	scriptedSite,
 } from './fixtures/tool_uca_maps/scripted_site.ts';
 
-const readDump = armed(readDumpUnarmed);
-const readPelagiosLayer = armed(readPelagiosLayerUnarmed);
-const getPleiadesPlace = armed(getPleiadesPlaceUnarmed);
-const getWmsLayers = armed(getWmsLayersUnarmed);
+const readDump = (url: string, deps: HarvestDeps) => onSite(deps, () => readDumpUnseamed(url));
+const readPelagiosLayer = (dataset: string, deps: HarvestDeps, hashes?: Record<string, string>) =>
+	onSite(deps, () => readPelagiosLayerUnseamed(dataset, hashes));
+const getPleiadesPlace = (ctx: ToolActionContext, deps: HarvestDeps) =>
+	onSite(deps, () => getPleiadesPlaceUnseamed(ctx));
+const getWmsLayers = (ctx: ToolActionContext, deps: HarvestDeps) =>
+	onSite(deps, () => getWmsLayersUnseamed(ctx));
 
 /** These doors never ask `acceptBody`; an oversized body is refused by the primitive. */
 const cappedSite = (routes: Record<string, ScriptedRoute>) =>
