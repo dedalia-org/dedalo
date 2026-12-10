@@ -126,7 +126,8 @@ texts); a binary file, or one already carrying U+FFFD, is refused. One
 for a UTM code, its zone and band, checked against the code's own PROJ string); a file that declares
 one refuses the fields; a GeoJSON `crs` link is never followed. The output is checked to be
 longitude/latitude and split into one feature per part (`explodeToSingleParts`), each part keeping
-the whole feature's properties, so the console can measure and style every part.
+the whole feature's properties, so the console can measure and style every part. Those copies are
+counted before the split: a layer whose answer would pass 50 MB is refused with the same reason.
 
 **Images.** An uploaded image becomes an Image record (`rsc170`, core section; image component
 `rsc29`) through the engine's own `create` and the `tool_upload` ingest. The tool then asks:

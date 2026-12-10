@@ -25,6 +25,7 @@ import { ORPHAN_UPLOAD_AGE_MS } from '../../tools/tool_uca_maps/server/staged_up
 import {
 	assertProjectionMatches,
 	classifyProjectionLookupError,
+	countSingleParts,
 	declaresOwnCrs,
 	explodeToSingleParts,
 	findPositionOutsideLonLat,
@@ -332,6 +333,50 @@ describe('tool_uca_maps explodeToSingleParts (pure)', () => {
 		expect(features).toHaveLength(2);
 		expect(features[0]).toBe(point);
 		expect(features[1]).toBe(bare);
+	});
+
+	test('countSingleParts counts the features explodeToSingleParts makes, shape by shape', () => {
+		const shapes: [string, unknown][] = [
+			['no geometry', null],
+			['a missing geometry', undefined],
+			['a Point', { type: 'Point', coordinates: [-0.4, 39.4] }],
+			['a Polygon', { type: 'Polygon', coordinates: [ring(-0.4)] }],
+			[
+				'a MultiPoint',
+				{
+					type: 'MultiPoint',
+					coordinates: [
+						[-0.4, 39.4],
+						[-0.41, 39.41],
+						[-0.42, 39.42],
+					],
+				},
+			],
+			['a MultiLineString', { type: 'MultiLineString', coordinates: [ring(-0.4), ring(-0.5)] }],
+			['an empty MultiPolygon', { type: 'MultiPolygon', coordinates: [] }],
+			['a Multi* with no array', { type: 'MultiPoint', coordinates: 'x' }],
+			['an empty GeometryCollection', { type: 'GeometryCollection', geometries: [] }],
+			[
+				'a nested GeometryCollection',
+				{
+					type: 'GeometryCollection',
+					geometries: [
+						null,
+						{ type: 'MultiPolygon', coordinates: [[ring(-0.4)], [ring(-0.5)]] },
+						{
+							type: 'GeometryCollection',
+							geometries: [{ type: 'LineString', coordinates: ring(-0.6) }],
+						},
+					],
+				},
+			],
+		];
+		for (const [label, geometry] of shapes) {
+			expect({ label, count: countSingleParts(geometry) }).toEqual({
+				label,
+				count: explode(feature(label, geometry)).length,
+			});
+		}
 	});
 });
 
@@ -809,6 +854,69 @@ describe("tool_uca_maps upload_vector_layer — ogr2ogr's output, checked before
 			{ type: 'Point', coordinates: [-0.4, 39.4] },
 			{ type: 'Point', coordinates: [-0.41, 39.41] },
 		]);
+	});
+
+	// one MultiPoint of `parts` positions whose properties weigh 100 kB: a file of
+	// ~0.1 MB that answers `parts` copies of them
+	const heavyMultiPoint = (parts: number) =>
+		JSON.stringify({
+			type: 'FeatureCollection',
+			features: [
+				{
+					type: 'Feature',
+					properties: { note: 'x'.repeat(100_000) },
+					geometry: {
+						type: 'MultiPoint',
+						coordinates: Array.from({ length: parts }, (_, i) => [-0.4 + i / 1e5, 39.4]),
+					},
+				},
+			],
+		});
+	const answeredBytes = (layer: GeoJsonFeatureCollection) =>
+		Buffer.byteLength(JSON.stringify(layer));
+
+	test('a layer whose parts would answer past 50 MB is refused, though its file is far smaller', async () => {
+		const output = heavyMultiPoint(501);
+		const exploded = explodeToSingleParts(JSON.parse(output) as GeoJsonFeatureCollection);
+		// the precondition: the file passes the 50 MB check, its answer would not
+		expect(Buffer.byteLength(output)).toBeLessThan(MAX_OUTPUT_BYTES / 100);
+		expect(answeredBytes(exploded)).toBeGreaterThan(MAX_OUTPUT_BYTES);
+
+		const refusal = await failureOf(converted(output));
+		expectCode(refusal, 'media.too_large');
+		expect(refusal.details?.reason_key).toBe('converted_layer_too_large');
+		expect(refusal.message).toMatch(/one feature per part, exceeds the 50000000-byte limit/);
+	});
+
+	test('a layer whose parts answer within 50 MB is answered, one feature per part', async () => {
+		const layer = await converted(heavyMultiPoint(300));
+		expect(layer.features).toHaveLength(300);
+		expect(answeredBytes(layer)).toBeGreaterThan(MAX_OUTPUT_BYTES / 2);
+		expect(answeredBytes(layer)).toBeLessThanOrEqual(MAX_OUTPUT_BYTES);
+	});
+
+	test("a layer of many bare parts is refused too: each part's own feature is counted", async () => {
+		// 600,000 positions and no properties: a 7.2 MB file, under the 10 MB upload
+		const output = JSON.stringify({
+			type: 'FeatureCollection',
+			features: [
+				{
+					type: 'Feature',
+					properties: {},
+					geometry: {
+						type: 'MultiPoint',
+						coordinates: Array.from({ length: 600_000 }, () => [-0.4, 39.4]),
+					},
+				},
+			],
+		});
+		const exploded = explodeToSingleParts(JSON.parse(output) as GeoJsonFeatureCollection);
+		expect(Buffer.byteLength(output)).toBeLessThan(10_000_000);
+		expect(answeredBytes(exploded)).toBeGreaterThan(MAX_OUTPUT_BYTES);
+
+		const refusal = await failureOf(converted(output));
+		expectCode(refusal, 'media.too_large');
+		expect(refusal.details?.reason_key).toBe('converted_layer_too_large');
 	});
 });
 

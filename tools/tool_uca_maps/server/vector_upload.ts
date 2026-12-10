@@ -307,6 +307,52 @@ export function explodeToSingleParts(
 	return { ...collection, features };
 }
 
+// exported for the unit gate, which holds it to singleParts' length
+/** How many features explodeToSingleParts makes of this geometry, by
+ * singleParts' rules, with no part built. */
+export function countSingleParts(geometry: unknown): number {
+	if (geometry === null || typeof geometry !== 'object') return 1;
+	const { type, geometries, coordinates } = geometry as {
+		type?: unknown;
+		geometries?: unknown;
+		coordinates?: unknown;
+	};
+	if (type === 'GeometryCollection' && Array.isArray(geometries)) {
+		let count = 0;
+		for (const child of geometries) count += countSingleParts(child);
+		return count;
+	}
+	const partType = typeof type === 'string' ? SINGLE_PART[type] : undefined;
+	return partType !== undefined && Array.isArray(coordinates) ? coordinates.length : 1;
+}
+
+// what each part's feature adds besides the copied members: `,"geometry":`, its
+// `{"type":"LineString","coordinates":…}` wrapper and the separating comma
+const PART_WRAPPER_BYTES = 64;
+
+/**
+ * Exploding copies a feature's other members (its properties) into every part,
+ * and the answer serializes each copy: the converted file's size, plus one copy
+ * per part after the first, is held to the output limit before a part is built.
+ */
+function assertExplodedWithin(collection: GeoJsonFeatureCollection, convertedBytes: number): void {
+	let bytes = convertedBytes;
+	for (const feature of collection.features) {
+		if (feature === null || typeof feature !== 'object') continue;
+		const { geometry, ...members } = feature as Record<string, unknown>;
+		const copies = countSingleParts(geometry) - 1;
+		if (copies < 1) continue;
+		bytes += copies * (Buffer.byteLength(JSON.stringify(members)) + PART_WRAPPER_BYTES);
+		if (bytes > MAX_OUTPUT_BYTES) {
+			throw tooLarge(
+				`The converted layer, one feature per part, exceeds the ${MAX_OUTPUT_BYTES}-byte ` +
+					'limit: upload a smaller file',
+				'converted_layer_too_large',
+			);
+		}
+	}
+}
+
 function singleParts(geometry: unknown): unknown[] {
 	if (geometry === null || typeof geometry !== 'object') return [geometry];
 	const { type, geometries, coordinates } = geometry as {
@@ -392,6 +438,7 @@ export async function readConvertedLayer(
 	if (outside !== null) {
 		throw await outsideLonLatRefusal(dir, outside, projection, inputFile, extension);
 	}
+	assertExplodedWithin(parsed, outputSize);
 	return explodeToSingleParts(parsed);
 }
 
