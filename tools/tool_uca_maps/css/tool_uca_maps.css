@@ -442,16 +442,12 @@
   opacity: 0.4;
   cursor: default;
 }
-.uca-maps-xyz-panel .uca-maps-xyz-move-up,
-.uca-maps-xyz-panel .uca-maps-xyz-move-down,
 .uca-maps-xyz-panel .uca-maps-xyz-delete {
   padding: 0.15rem 0.4rem;
   font-size: 0.85rem;
   background-color: var(--bg_fill_inverse);
   color: var(--fg_inverse);
 }
-.uca-maps-xyz-panel .uca-maps-xyz-move-up:hover,
-.uca-maps-xyz-panel .uca-maps-xyz-move-down:hover,
 .uca-maps-xyz-panel .uca-maps-xyz-delete:hover {
   background-color: var(--bg_fill_inverse);
   filter: brightness(0.92);

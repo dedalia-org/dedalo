@@ -151,7 +151,7 @@ const render_search_form = function (self, panel) {
  * POPULATE_WMS_SEARCH_RESULTS
  * Rebuilds the "Available layers" `<ul>` from `self._wms_search_results` —
  * called after every search/clear, same "no incremental diff" reasoning as
- * `render_xyz_basemaps.js` populate_xyz_basemaps.
+ * `render_object_viewer.js` populate_object_viewer.
  *
  * @param {Object} self - tool_uca_maps instance
  * @param {HTMLElement} panel

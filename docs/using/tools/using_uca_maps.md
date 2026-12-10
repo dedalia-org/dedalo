@@ -89,10 +89,10 @@ The buttons, top to bottom:
    shows or hides each object; the eye button centres the map on it.
 4. **Create 1x1 polygon**: turn the mode on and click a marker: a 1 m² square is drawn around it,
    already marked as uncertainty, and the marker is locked in place.
-5. **XYZ basemaps**: the available basemaps, and a form to add your own by URL template
-   (`https://…/{z}/{x}/{y}.png`), attribution and minimum/maximum zoom. Adding one saves it in
-   the record at once; it is listed under **Saved in this record**, where you reorder or delete
-   it.
+5. **XYZ basemaps**: a form to add your own layer by URL template (`https://…/{z}/{x}/{y}.png`),
+   attribution and minimum/maximum zoom. Adding one saves it in the record at once; it is listed
+   under **Saved in this record**, where you delete it, and switched on and off in the map's layer
+   control.
 6. **WMS services**: paste the address of a WMS server, search its layers and add the ones you
    want; each one is saved in the record as you add it. Each added layer has a visibility
    checkbox, an **Opacity** slider and a delete button.
@@ -146,13 +146,13 @@ A scale bar sits in the bottom-right corner of the map, also on the record's sma
 
 !!! note "Layers that load straight from their provider"
     Some layers load directly from their provider (OSM on an installation with no public address,
-    or a basemap an administrator configured that way) and cannot be drawn into a downloaded image:
+    or a layer an administrator configured that way) and cannot be drawn into a downloaded image:
     the image shows the map's plain background in their place. The download panel names them.
 
-!!! note "ArcGIS satellite imagery"
-    The ArcGIS basemap is offered only when an administrator has enabled it for the map (see
-    below): it then goes through the server and appears in downloaded images. Without it, the
-    tool's basemap is OSM, plus any you add.
+!!! note "The map's base"
+    The base of the map is OpenStreetMap, as without the tool. Any other base an administrator
+    offers (satellite imagery, for example) is a layer in the map's layer control; the tool adds
+    none of its own and leaves the base as it found it.
 
 !!! note "Removing an image from the map keeps its image record"
     The image record created by an upload stays in the image section when you remove the image from

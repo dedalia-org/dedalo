@@ -90,7 +90,8 @@ const toggle_map_image_panel = function (self) {
  * DIRECT_TILE_LAYER_NAMES
  * The tile layers on the map that load straight from their provider (another origin):
  * the page's CSP keeps the capture from reading their tiles, so the image cannot include
- * them. Told by origin, never by name: DARE, or OSM where the server lists it as direct.
+ * them. Told by origin, never by name: a `direct` map-source default, or OSM where the
+ * server lists it as direct.
  * Named as the layer control lists them.
  *
  * @param {Object} self - tool_uca_maps instance

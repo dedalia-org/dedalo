@@ -29,7 +29,7 @@ export const is_spanish_official_lang = function (self) {
 
 const slot = (key, name) => `_${key}_${name}`;
 
-/** Over every basemap (z-index 0 in xyz_basemaps.js, Leaflet's default 1). */
+/** Over the base map (core's BASE_LAYER_Z_INDEX 0, Leaflet's default 1). */
 const OVERLAY_Z_INDEX = 10;
 
 /**
@@ -140,8 +140,7 @@ export const disable_armed_layer = function (self, key) {
 		self._armed_layer = null;
 	}
 
-	// only remove the control if THIS feature created it (no provider one existed):
-	// the same "created_layer_control" convention as xyz_basemaps.js
+	// only remove the control if THIS feature created it (the map had none)
 	if (self[slot(key, 'created_layer_control')] && geolocation.layer_control) {
 		map.removeControl(geolocation.layer_control);
 		geolocation.layer_control = false;

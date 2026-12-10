@@ -127,10 +127,8 @@ import {
 import {
 	add_basemap,
 	attach_xyz_basemaps,
-	delete_basemap,
 	delete_saved_basemap,
 	detach_xyz_basemaps,
-	move_basemap,
 } from './xyz_basemaps.js';
 
 /**
@@ -171,12 +169,6 @@ export const tool_uca_maps = function () {
 	this._onexone_pmremove_handler = null;
 	this.xyz_control = null;
 	this.xyz_panel = null;
-	this.basemaps = null;
-	this._xyz_tile_layers = null;
-	this._xyz_took_over_tiles = false;
-	this._xyz_created_layer_control = false;
-	this._xyz_created_control_node = null;
-	this._xyz_core_base = null;
 	this.wms_control = null;
 	this.wms_panel = null;
 	this._wms_search_results = null;
@@ -420,17 +412,9 @@ tool_uca_maps.prototype.add_basemap = function (fields) {
 	return add_basemap(this, fields);
 }; //end add_basemap
 
-tool_uca_maps.prototype.delete_basemap = function (index) {
-	return delete_basemap(this, index);
-}; //end delete_basemap
-
 tool_uca_maps.prototype.delete_saved_basemap = function (id) {
 	return delete_saved_basemap(this, id);
 }; //end delete_saved_basemap
-
-tool_uca_maps.prototype.move_basemap = function (index, direction) {
-	return move_basemap(this, index, direction);
-}; //end move_basemap
 
 /** wms_services.js wrappers. */
 tool_uca_maps.prototype.attach_wms_services = function () {

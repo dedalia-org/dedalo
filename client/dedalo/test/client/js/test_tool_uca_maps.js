@@ -155,9 +155,6 @@ describe('TOOL_UCA_MAPS (structural)', function () {
 			_ua_busy: false,
 			_upload_busy: false,
 			_image_upload_busy: false,
-			_xyz_took_over_tiles: false,
-			_xyz_created_layer_control: false,
-			_xyz_created_control_node: null,
 			_catastro_created_layer_control: false,
 			_catastro_created_control_node: null,
 			_ua_created_layer_control: false,
@@ -3745,8 +3742,12 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 			const panel = tool.xyz_panel;
 			const form = panel.querySelector('.uca-maps-xyz-add-form');
 			// a panel that scrolls, the form's top line (where the message lands)
-			// 60px into its view: 'start' would lift it to the top, 'nearest' must not
+			// 60px into its view: 'start' would lift it to the top, 'nearest' must not.
+			// The filler gives the scroll room, whatever the panel's own content
 			panel.style.maxHeight = '200px';
+			const filler = document.createElement('div');
+			filler.style.height = '400px';
+			panel.appendChild(filler);
 			const into =
 				form.getBoundingClientRect().top - panel.getBoundingClientRect().top + panel.scrollTop;
 			panel.scrollTop = into - 60;

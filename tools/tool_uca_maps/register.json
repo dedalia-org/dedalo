@@ -300,18 +300,6 @@
 		{ "lang": "lg-eng", "name": "xyz_add_button", "value": "Add and save" },
 		{ "lang": "lg-spa", "name": "xyz_add_button", "value": "Añadir y guardar" },
 
-		{ "lang": "lg-eng", "name": "xyz_available_title", "value": "Available base maps" },
-		{ "lang": "lg-spa", "name": "xyz_available_title", "value": "Mapas base disponibles" },
-
-		{ "lang": "lg-eng", "name": "xyz_move_up_button", "value": "Move up" },
-		{ "lang": "lg-spa", "name": "xyz_move_up_button", "value": "Subir" },
-
-		{ "lang": "lg-eng", "name": "xyz_move_down_button", "value": "Move down" },
-		{ "lang": "lg-spa", "name": "xyz_move_down_button", "value": "Bajar" },
-
-		{ "lang": "lg-eng", "name": "xyz_delete_button", "value": "Delete" },
-		{ "lang": "lg-spa", "name": "xyz_delete_button", "value": "Eliminar" },
-
 		{ "lang": "lg-eng", "name": "xyz_error_url_required", "value": "The base map URL is required." },
 		{ "lang": "lg-spa", "name": "xyz_error_url_required", "value": "La URL del mapa base es requerida." },
 
@@ -338,9 +326,6 @@
 
 		{ "lang": "lg-eng", "name": "xyz_error_maxzoom", "value": "Max zoom must be an integer between 0 and 22." },
 		{ "lang": "lg-spa", "name": "xyz_error_maxzoom", "value": "El zoom máximo debe ser un número entero entre 0 y 22." },
-
-		{ "lang": "lg-eng", "name": "xyz_error_last_basemap", "value": "At least one base map must remain." },
-		{ "lang": "lg-spa", "name": "xyz_error_last_basemap", "value": "Debe quedar al menos un mapa base." },
 
 		{ "lang": "lg-eng", "name": "xyz_error_zoom_range", "value": "Min zoom cannot be greater than max zoom." },
 		{ "lang": "lg-spa", "name": "xyz_error_zoom_range", "value": "El zoom mínimo no puede ser mayor que el máximo." },

@@ -36,10 +36,7 @@ import {
 	remove_toolbar_panel,
 } from '../../../tools/tool_uca_maps/js/toolbar.js';
 import { DEFAULT_WMS_OPACITY } from '../../../tools/tool_uca_maps/js/wms_services.js';
-import {
-	DEFAULT_BASEMAPS,
-	detach_xyz_basemaps,
-} from '../../../tools/tool_uca_maps/js/xyz_basemaps.js';
+import { detach_xyz_basemaps } from '../../../tools/tool_uca_maps/js/xyz_basemaps.js';
 import {
 	api_refusal,
 	roman_hit,
@@ -296,158 +293,23 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		tool.catastro_control.getContainer().click();
 	};
 
-	// XYZ BASEMAPS (xyz_basemaps.js). core's one built-in base is OSM, straight on the
-	// map; a configured default (the `arcgis` entry) adds core's own overlay checkbox:
-	// the "existing control" path this module must clean up (v6 listed OSM twice).
+	// XYZ (xyz_basemaps.js): the layers a user saves in the record. The base map is core's
+	// (OSM, and any administrator default in its layer control): the tool adds none.
 
-	// accepted: core's own overlay checkbox for the entry beside the tool's basemap of the same source
-	it("ARCGIS configured before the map is built: core's overlay checkbox stays beside the tool's ARCGIS basemap, both through the proxy", async function () {
-		await mount_with_defaults([
-			{ id: 'arcgis', label: 'ArcGIS', type: 'xyz', attribution: 'Esri test credit' },
-		]);
-		const core_entries = control_entries_of('default_id=arcgis');
-		assert.lengthOf(core_entries, 1, "expected core's own checkbox, built by get_map");
-		assert.isTrue(core_entries[0].overlay, "expected core's entry an overlay");
-
-		tool.attach_xyz_basemaps();
-		const entries = control_entries_of('default_id=arcgis');
-		assert.lengthOf(entries, 2, "expected core's checkbox kept and the tool's basemap added");
-		assert.lengthOf(
-			entries.filter((entry) => entry.overlay),
-			1,
-			"expected exactly one overlay: core's",
-		);
-		const base = entries.find((entry) => !entry.overlay);
-		assert.equal(base.name, 'ARCGIS', "expected the tool's basemap");
-		assert.equal(base.layer.getAttribution(), 'Esri test credit');
-		for (const entry of Object.values(geolocation.layer_control._layers)) {
-			assert.notInclude(
-				String(entry.layer._url),
-				'arcgisonline',
-				'expected no direct Esri request on any entry',
-			);
-		}
-	});
-
-	it("attach_xyz_basemaps seeds v6's defaults minus Google and the unconfigured ARCGIS, replaces the core's arcgis/osm (no duplicate), activates the first", function () {
+	it('attach_xyz_basemaps builds the "XYZ" button and its hidden panel, and adds no layer', function () {
+		const pristine = map_state();
 		tool.attach_xyz_basemaps();
 
 		const control = geolocation.map.getContainer().querySelector('.uca-maps-xyz-control');
 		assert.isOk(control, 'expected the "XYZ" toggle button');
 		assert.isOk(tool.xyz_panel, 'expected the xyz panel built');
 		assert.equal(tool.xyz_panel.hidden, true, 'expected the panel hidden by default');
-		assert.deepEqual(
-			tool.basemaps,
-			DEFAULT_BASEMAPS.filter((basemap) => !basemap.default_id),
-			'expected the defaults seeded, but no ARCGIS: the fixture configures none',
-		);
-
-		// no leftover arcgis/osm from the core's own VARIOUS branch
-		const tile_entries = Object.values(geolocation.layer_control._layers).filter(
-			(entry) => entry.layer instanceof L.TileLayer,
-		);
-		assert.equal(
-			tile_entries.length,
+		assert.lengthOf(
+			tool.xyz_panel.querySelectorAll('.uca-maps-xyz-list'),
 			1,
-			'expected exactly 1 base layer registered, no leftovers/duplicates',
+			"expected one list, the record's saved layers: no base map list",
 		);
-		assert.deepEqual(
-			tile_entries.map((entry) => entry.name),
-			['OSM'],
-			'expected exactly the default name, no duplicate "OSM" and no core ArcGIS left',
-		);
-
-		// v6 shipped a third default fetched from mt1.google.com, an
-		// undocumented endpoint whose use Google's terms prohibit
-		const live_tiles = [];
-		geolocation.map.eachLayer((layer) => {
-			if (layer instanceof L.TileLayer) live_tiles.push(layer);
-		});
-		assert.isAtLeast(live_tiles.length, 1, 'expected a tile layer on the map to check');
-		for (const layer of [...live_tiles, ...tile_entries.map((entry) => entry.layer)]) {
-			assert.notMatch(
-				layer._url,
-				/google/i,
-				'expected no Google Maps tiles, on the map or offered by the control',
-			);
-		}
-
-		// OSM is the core's built-in: through the tile proxy, or OpenStreetMap's one direct
-		// template where the server lists it in tile_direct; never a host the page names
-		const osm_url = tile_entries.find((entry) => entry.name === 'OSM').layer._url;
-		assert.isTrue(
-			(osm_url.includes('/api/v1/map_tile?') && osm_url.includes('builtin=osm')) ||
-				osm_url === 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-			'expected the built-in osm, got ' + osm_url,
-		);
-		assert.equal(
-			osm_url.includes('/api/v1/map_tile?'),
-			!(geolocation.context.features.tile_direct || []).includes('osm'),
-			'expected the proxy exactly when the server does not list osm as direct',
-		);
-
-		assert.equal(
-			geolocation.map.hasLayer(tool._xyz_tile_layers[0]),
-			true,
-			'expected the first basemap (OSM) active on the map',
-		);
-	});
-
-	it('attach_xyz_basemaps takes over an OSM-provider record: builds a layer_control, drops its raw layer, stops theme_observer', function () {
-		// the core's OSM branch: no layer_control, one raw tile layer on the map.
-		// The fixture's own control is removed for real, not just unreferenced,
-		// or it lingers unremovable in the map's DOM
-		let disconnect_calls = 0;
-		geolocation.map.removeControl(geolocation.layer_control);
-		const raw_tile_layer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(
-			geolocation.map,
-		);
-		geolocation.layer_control = false;
-		geolocation.tile_layer = raw_tile_layer;
-		geolocation.theme_observer = {
-			disconnect: () => {
-				disconnect_calls++;
-			},
-		};
-
-		tool.attach_xyz_basemaps();
-
-		assert.isOk(geolocation.layer_control, 'expected a fresh layer_control created');
-		assert.equal(
-			geolocation.map.hasLayer(raw_tile_layer),
-			false,
-			'expected the raw OSM tile layer removed from the map',
-		);
-		assert.equal(disconnect_calls, 1, 'expected theme_observer.disconnect() called exactly once');
-		assert.equal(
-			geolocation.map.hasLayer(tool._xyz_tile_layers[0]),
-			true,
-			'expected our own first basemap active instead',
-		);
-	});
-
-	it('attach_xyz_basemaps also sweeps an UNTRACKED raw layer (the GOOGLE/ARCGIS providers keep no reference to it)', function () {
-		// the core's GOOGLE/ARCGIS branches add an anonymous layer kept in no
-		// property: only `map.eachLayer` finds it. The fixture's control is
-		// removed for real first, as in the OSM takeover
-		geolocation.map.removeControl(geolocation.layer_control);
-		const untracked_layer = L.tileLayer('https://server.arcgisonline.com/{z}/{y}/{x}').addTo(
-			geolocation.map,
-		);
-		geolocation.layer_control = false;
-
-		tool.attach_xyz_basemaps();
-
-		assert.equal(
-			geolocation.map.hasLayer(untracked_layer),
-			false,
-			'expected the untracked provider layer removed',
-		);
-		assert.equal(
-			geolocation.map.hasLayer(tool._xyz_tile_layers[0]),
-			true,
-			'expected our own first basemap active instead',
-		);
+		assert.deepEqual(map_state(), pristine, 'expected the map as core built it');
 	});
 
 	it('add_basemap validates url/attribution/zoom, then saves the layer in the record and switches it on', async function () {
@@ -535,7 +397,10 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		assert.include(layer._url, '/api/v1/map_tile?', 'expected its tiles through the proxy');
 		assert.include(layer._url, 'source_id=101');
 		assert.notInclude(layer._url, 'tiles.example.org', 'expected no provider address in the page');
-		assert.equal(tool.basemaps.length, 1, 'expected the session base maps untouched');
+		assert.isTrue(
+			geolocation.map.hasLayer(geolocation.tile_layer),
+			"expected core's base map kept under it",
+		);
 		assert.equal(geolocation.is_data_changed, false, 'expected nothing left to save');
 
 		// the same layer again is not saved twice (the server would number a copy): it is switched on
@@ -567,36 +432,6 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 			{ ok: true },
 		);
 		assert.equal(sent.length, 1, 'expected no save for the same params in another key order');
-	});
-
-	it('a saved layer stays above the base maps, already stored when the tool opens or not', async function () {
-		const assert_above_base = (layer, when) => {
-			for (const base of tool._xyz_tile_layers) {
-				assert.isAbove(
-					layer.options.zIndex,
-					base.options.zIndex,
-					'expected the saved layer above ' + base._url + ' ' + when,
-				);
-			}
-		};
-
-		// two base maps, so a move rebuilds them
-		offer_defaults([
-			{ id: 'arcgis', label: 'ArcGIS', type: 'xyz', attribution: 'Esri test credit' },
-		]);
-		tool.attach_xyz_basemaps();
-		fake_component_save();
-		await tool.add_basemap({ url: XYZ_URL, attribution: 'Example Org', minzoom: 0, maxzoom: 18 });
-		const layer = geolocation.source_layers['stored:101'].layer;
-		assert_above_base(layer, 'after adding it');
-
-		assert.deepEqual(tool.move_basemap(0, 1), { ok: true });
-		assert_above_base(layer, 'after a rebuild of the base maps');
-
-		// a reload: the component offers the stored layer before the tool takes the base maps over
-		detach_xyz_basemaps(tool);
-		tool.attach_xyz_basemaps();
-		assert_above_base(layer, 'after the take-over of a map that already offers it');
 	});
 
 	it("a refused save of a base map says so and leaves the layer out of the buffer and of core's model", async function () {
@@ -1170,34 +1005,6 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		);
 	});
 
-	it("the take-over and every rebuild of the base maps leave the record's own layers alone", async function () {
-		// two base maps, so a move and a delete each rebuild them
-		offer_defaults([
-			{ id: 'arcgis', label: 'ArcGIS', type: 'xyz', attribution: 'Esri test credit' },
-		]);
-		tool.attach_xyz_basemaps();
-		fake_component_save();
-		await tool.add_basemap({ url: XYZ_URL, attribution: 'Example Org', minzoom: 0, maxzoom: 18 });
-		const layer = geolocation.source_layers['stored:101'].layer;
-
-		assert.deepEqual(tool.move_basemap(0, 1), { ok: true });
-		assert.deepEqual(tool.delete_basemap(0), { ok: true });
-
-		assert.equal(
-			geolocation.map.hasLayer(layer),
-			true,
-			'expected the saved layer still on the map',
-		);
-		const overlays = Object.values(geolocation.layer_control._layers).filter(
-			(entry) => entry.overlay,
-		);
-		assert.include(
-			overlays.map((entry) => entry.layer),
-			layer,
-			'expected it still in the layer control',
-		);
-	});
-
 	it('an entity-typed attribution never becomes markup; an ordinary one shows as typed', async function () {
 		tool.attach_xyz_basemaps();
 		const sent = fake_component_save();
@@ -1252,56 +1059,6 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		assert.include(panel_names, name, 'expected the panel to list the saved layer as typed');
 	});
 
-	it('delete_basemap refuses to remove the last remaining basemap; removes any other and reactivates index 0', function () {
-		offer_defaults([
-			{ id: 'arcgis', label: 'ArcGIS', type: 'xyz', attribution: 'Esri test credit' },
-		]);
-		tool.attach_xyz_basemaps();
-
-		assert.deepEqual(tool.delete_basemap(1), { ok: true }); // ARCGIS gone
-		assert.equal(tool.basemaps.length, 1);
-		assert.equal(tool.basemaps[0].name, 'OSM', 'expected OSM (index 0) the sole survivor');
-
-		const refused = tool.delete_basemap(0);
-		assert.equal(refused.ok, false);
-		assert.equal(refused.error, 'At least one base map must remain.');
-		assert.equal(tool.basemaps.length, 1, 'expected the last basemap NOT removed');
-		assert.equal(
-			geolocation.map.hasLayer(tool._xyz_tile_layers[0]),
-			true,
-			'expected the sole remaining basemap still active',
-		);
-	});
-
-	it('move_basemap swaps two adjacent entries and reactivates whatever ends up at index 0', function () {
-		offer_defaults([
-			{ id: 'arcgis', label: 'ArcGIS', type: 'xyz', attribution: 'Esri test credit' },
-		]);
-		tool.attach_xyz_basemaps();
-
-		assert.deepEqual(tool.move_basemap(0, 1), { ok: true }); // OSM<->ARCGIS
-		assert.deepEqual(
-			tool.basemaps.map((b) => b.name),
-			['ARCGIS', 'OSM'],
-		);
-		assert.equal(
-			geolocation.map.hasLayer(tool._xyz_tile_layers[0]),
-			true,
-			'expected the new index-0 entry (ARCGIS) active',
-		);
-
-		assert.deepEqual(
-			tool.move_basemap(0, -1),
-			{ ok: false },
-			'expected refusal moving index 0 further up',
-		);
-		assert.deepEqual(
-			tool.move_basemap(1, 1),
-			{ ok: false },
-			'expected refusal moving the last entry further down',
-		);
-	});
-
 	it('the panel form validates, adds and saves, and deletes and saves, through the real DOM', async function () {
 		tool.attach_xyz_basemaps();
 		const sent = fake_component_save();
@@ -1335,12 +1092,6 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		assert.equal(message.hidden, true, 'expected the error message cleared on success');
 		assert.equal(saved().length, 1, 'expected the saved layer listed');
 		assert.equal(saved()[0].querySelector('.uca-maps-xyz-item-name').textContent, 'DOM basemap');
-		assert.equal(
-			panel.querySelectorAll('.uca-maps-xyz-list:not(.uca-maps-xyz-saved-list) .uca-maps-xyz-item')
-				.length,
-			1,
-			'expected the session base map (OSM, no ArcGIS configured) listed apart',
-		);
 
 		saved()[0].querySelector('.uca-maps-xyz-delete').click();
 		await until(() => saved().length === 0);
@@ -1350,75 +1101,27 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		assert.deepEqual(geolocation.source_layers, {}, 'expected the component to offer it no more');
 	});
 
-	it('detach_xyz_basemaps removes the button/panel AND every tile layer it added from the live map', async function () {
+	it('detach_xyz_basemaps removes the button and panel, and leaves the control and the saved layers', async function () {
 		tool.attach_xyz_basemaps();
+		fake_component_save();
+		await tool.add_basemap({ url: XYZ_URL, attribution: 'Example Org', minzoom: 0, maxzoom: 18 });
+		const layer = geolocation.source_layers['stored:101'].layer;
+		const control = geolocation.layer_control;
 		const map_container_node = geolocation.map.getContainer();
-		const tile_layers = tool._xyz_tile_layers;
-		assert.isOk(tool.xyz_control, 'expected the control attached first');
-		assert.isTrue(
-			tile_layers.some((tile_layer) => geolocation.map.hasLayer(tile_layer)),
-			'precondition: a tile layer this tool added is on the map',
-		);
 
-		// this fixture's default provider (VARIOUS) already had a
-		// layer_control — attach_xyz_basemaps reused it (its
-		// `_xyz_created_layer_control` stays false), so detach must leave the
-		// control itself in place, only stripped of the tile layers THIS tool added
-		const reused_control = geolocation.layer_control;
-
-		await tool.destroy(false, false, false);
+		detach_xyz_basemaps(tool);
 
 		assert.equal(tool.xyz_control, null, 'expected xyz_control cleared');
 		assert.equal(tool.xyz_panel, null, 'expected xyz_panel cleared');
-		assert.equal(tool.basemaps, null, 'expected basemaps cleared');
 		assert.isNotOk(
 			map_container_node.querySelector('.uca-maps-xyz-control'),
 			'expected the button removed from the DOM',
 		);
-		for (const tile_layer of tile_layers) {
-			assert.equal(
-				geolocation.map.hasLayer(tile_layer),
-				false,
-				'expected every tile layer this tool added removed from the map',
-			);
-		}
-		assert.equal(
-			geolocation.layer_control,
-			reused_control,
-			"expected the REUSED core control left in place (not this tool's to destroy)",
-		);
-	});
-
-	it('detach_xyz_basemaps removes the layer_control ENTIRELY when this tool is the one that created it (OSM-provider takeover)', async function () {
-		// the fixture's control removed for real first, or it lingers in the DOM
-		geolocation.map.removeControl(geolocation.layer_control);
-		geolocation.layer_control = false;
-		geolocation.tile_layer = L.tileLayer(
-			'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-		).addTo(geolocation.map);
-
-		tool.attach_xyz_basemaps();
-		assert.equal(
-			tool._xyz_created_layer_control,
-			true,
-			'expected this tool to have created the control',
-		);
-		const map_container_node = geolocation.map.getContainer();
-		assert.isOk(
-			map_container_node.querySelector('.leaflet-control-layers'),
-			'expected a real Leaflet layer_control in the DOM',
-		);
-
-		await tool.destroy(false, false, false);
-
-		assert.equal(
-			geolocation.layer_control,
-			false,
-			'expected the control this tool created fully removed, property reset',
-		);
-		assert.isNotOk(
-			map_container_node.querySelector('.leaflet-control-layers'),
-			'expected the layer_control removed from the DOM — no control left stuck to the map',
+		assert.strictEqual(geolocation.layer_control, control, "expected core's control kept");
+		assert.isTrue(geolocation.map.hasLayer(layer), "expected the record's layer kept on the map");
+		assert.isTrue(
+			geolocation.map.hasLayer(geolocation.tile_layer),
+			"expected core's base map kept",
 		);
 	});
 
@@ -1460,7 +1163,7 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		};
 	};
 
-	it('detach() gives the map back as it was, cycle after cycle: base layers, control entries, their order and stacking, attribution, WMS opacity', async function () {
+	it("detach() gives the map back as it was, cycle after cycle: core's base, control entries, their order and stacking, attribution, WMS opacity", async function () {
 		geolocation.section_lang = 'lg-spa'; // gates Catastro in, whose armed layer is credited
 		// a WMS layer the record already holds, switched on: the tool changes its opacity
 		geolocation.data.entries[0].sources = [
@@ -1488,14 +1191,13 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		);
 		for (let cycle = 0; cycle < 3; cycle++) {
 			await tool.attach();
-			assert.notDeepEqual(map_state(), pristine, 'precondition: the tool took the base over');
 			// the session choices a user makes while it is on; the opacity twice, so
 			// what comes back is the layer's own value, not the first one the tool set
 			assert.deepEqual(tool.set_wms_layer_opacity(101, '0.3'), { ok: true });
 			assert.deepEqual(tool.set_wms_layer_opacity(101, '0.5'), { ok: true });
-			assert.deepEqual(tool.move_basemap(1, -1), { ok: true }, 'ARCGIS first, so active');
 			tool.catastro_control.getContainer().click(); // armed: its layer and its credit
 			assert.isOk(tool._armed_layer, 'precondition: Catastro armed');
+			assert.notDeepEqual(map_state(), pristine, 'precondition: the tool changed the map');
 
 			await tool.detach();
 			assert.deepEqual(map_state(), pristine, 'expected the map as it was, cycle ' + cycle);
@@ -1512,13 +1214,6 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 
 		await tool.attach();
 		for (let cycle = 0; cycle < 2; cycle++) {
-			// both paths: the fixture's map came with a control; core builds the re-rendered
-			// one without, so the tool built that one, which the map-gone detach must let go of
-			assert.equal(
-				tool._xyz_created_layer_control,
-				cycle > 0,
-				'precondition: who built the control, cycle ' + cycle,
-			);
 			geolocation.map.off();
 			geolocation.map.remove();
 			geolocation.map = null;
@@ -1527,7 +1222,6 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 			assert.equal(subscriptions(), before, 'expected no subscription left, cycle ' + cycle);
 			assert.isNull(tool._toolbar_bar, 'expected the bar released, cycle ' + cycle);
 			assert.deepEqual(tool._toolbar_nodes, [], 'expected no node kept, cycle ' + cycle);
-			assert.isNull(tool._xyz_core_base, 'expected no takeover kept, cycle ' + cycle);
 
 			await geolocation.get_map(map_container, 0);
 			const pristine = map_state();
@@ -1538,11 +1232,10 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 				'expected one bar on the new map, cycle ' + cycle,
 			);
 			assert.equal(subscriptions() - before, 3, 'expected each subscription once, cycle ' + cycle);
-			const taken = tool._xyz_core_base.on_map;
-			assert.isAbove(taken.length, 0, "expected the new map's base taken over, cycle " + cycle);
-			for (const layer of taken) {
-				assert.isFalse(geolocation.map.hasLayer(layer), 'expected it off the new map');
-			}
+			assert.isTrue(
+				geolocation.map.hasLayer(geolocation.tile_layer),
+				"expected the new map's base left on it, cycle " + cycle,
+			);
 
 			await tool.detach();
 			assert.deepEqual(map_state(), pristine, 'expected the new map given back, cycle ' + cycle);
@@ -1550,20 +1243,8 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		}
 	});
 
-	// the core's OSM branch: no control, one raw tile layer, a theme observer that
-	// swaps it; a real observer here, so its watching again is what is asserted
-	it('detach() gives an OSM-provider map back: its raw layer, no control, and the theme observer watching again', async function () {
-		geolocation.map.removeControl(geolocation.layer_control);
-		geolocation.layer_control = false;
-		const raw = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(
-			geolocation.map,
-		);
-		let swaps = 0;
-		geolocation.theme_observer = new MutationObserver(() => swaps++);
-		geolocation.theme_observer.observe(document.documentElement, {
-			attributes: true,
-			attributeFilter: ['data-theme'],
-		});
+	// core's base: its OSM layer, which its own theme observer swaps on a light/dark change
+	it("attach and detach leave core's base map and its theme observer alone", async function () {
 		const theme = document.documentElement.getAttribute('data-theme');
 		const flip_theme = async () => {
 			document.documentElement.setAttribute('data-theme', 'uca_maps_test');
@@ -1574,45 +1255,28 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 			}
 			await new Promise((resolve) => setTimeout(resolve, 0)); // observers run as microtasks
 		};
-
-		try {
-			await tool.attach();
-			assert.isFalse(geolocation.map.hasLayer(raw), 'precondition: the raw layer taken over');
-			await flip_theme();
-			assert.equal(swaps, 0, 'expected the observer off while the tool holds the base');
-
-			await tool.detach();
-			assert.isTrue(geolocation.map.hasLayer(raw), 'expected the raw layer back on the map');
-			assert.isFalse(geolocation.layer_control, 'expected no control left: core had none');
-			await flip_theme();
-			assert.isAbove(swaps, 0, 'expected the observer watching the theme again');
-		} finally {
-			geolocation.theme_observer.disconnect();
-		}
-	});
-
-	// core puts the record's sources in whatever control the map has (ensure_layer_control)
-	it('a control this tool created stays when core put a source in it meanwhile; only the base entries go', async function () {
-		geolocation.map.removeControl(geolocation.layer_control);
-		geolocation.layer_control = false;
-		L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(geolocation.map);
+		const tiles_on_map = () => {
+			const tiles = [];
+			geolocation.map.eachLayer((layer) => {
+				if (layer instanceof L.TileLayer) tiles.push(layer);
+			});
+			return tiles;
+		};
+		const core_base = geolocation.tile_layer;
+		const before = tiles_on_map();
+		assert.include(before, core_base, "precondition: core's base on the map");
 
 		await tool.attach();
-		assert.isTrue(tool._xyz_created_layer_control, 'precondition: this tool created it');
-		const control = geolocation.layer_control;
-		offer_catastro(); // core offers a default: an overlay in the tool's control
+		assert.deepEqual(tiles_on_map(), before, 'expected no tile layer taken off or added');
+		await flip_theme();
+		const swapped = geolocation.tile_layer;
+		assert.notStrictEqual(swapped, core_base, "expected core's observer still swapping its base");
+		assert.isTrue(geolocation.map.hasLayer(swapped), 'expected the swapped base on the map');
 
 		await tool.detach();
-		assert.strictEqual(geolocation.layer_control, control, 'expected the control kept');
-		assert.deepEqual(
-			control._layers.map((entry) => Boolean(entry.overlay)),
-			[true],
-			"expected core's source left, alone",
-		);
-		assert.isFalse(
-			tool._toolbar_nodes.includes(control.getContainer()),
-			"expected it no longer counted as the tool's node",
-		);
+		assert.isTrue(geolocation.map.hasLayer(swapped), "expected core's base kept by detach");
+		await flip_theme();
+		assert.notStrictEqual(geolocation.tile_layer, swapped, 'expected the observer still watching');
 	});
 
 	// WMS (wms_services.js) — layers saved in the record as WMS sources, drawn
@@ -3644,106 +3308,47 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		}
 	});
 
-	it('ARCGIS is offered only when the component configures an `arcgis` default, and then through the tile proxy', function () {
-		const arcgis_layer = () =>
-			Object.values(geolocation.layer_control._layers).find((entry) => entry.name === 'ARCGIS')
-				.layer;
-
-		tool.attach_xyz_basemaps();
-		assert.notInclude(
-			tool.basemaps.map((basemap) => basemap.name),
-			'ARCGIS',
-			'expected no ARCGIS basemap without a configured default',
-		);
-		const reaches_esri = [];
-		geolocation.map.eachLayer((layer) => {
-			if (String(layer._url || '').includes('arcgisonline')) reaches_esri.push(layer._url);
-		});
-		for (const entry of Object.values(geolocation.layer_control._layers)) {
-			if (String(entry.layer._url || '').includes('arcgisonline')) reaches_esri.push(entry.name);
-		}
-		assert.deepEqual(reaches_esri, [], 'expected no layer, on the map or offered, that asks Esri');
-		detach_xyz_basemaps(tool);
-
-		offer_defaults([
-			{ id: 'arcgis', label: 'ArcGIS', type: 'xyz', attribution: 'Esri test credit' },
-		]);
-		tool.attach_xyz_basemaps();
-		const layer = arcgis_layer();
-		assert.include(
-			String(layer._url),
-			'default_id=arcgis',
-			'expected the configured default, through the tile proxy, so the map image includes it',
-		);
-		assert.notInclude(String(layer._url), 'arcgisonline', 'expected no direct Esri request');
-		assert.notEqual(
-			layer.options.dedalo_source,
-			true,
-			'expected a base layer, which the takeover and rebuilds manage, not a record overlay',
-		);
-		assert.equal(layer.getAttribution(), 'Esri test credit', 'expected the configured credit');
-		assert.equal(
-			layer.options.maxNativeZoom,
-			19,
-			"expected tiles asked no further than Esri's z19 when the entry names no last zoom",
-		);
-		detach_xyz_basemaps(tool);
-
-		offer_defaults([
-			{ id: 'arcgis', label: 'ArcGIS', type: 'xyz', attribution: 'Esri test credit', max_zoom: 17 },
-		]);
-		tool.attach_xyz_basemaps();
-		assert.equal(
-			arcgis_layer().options.maxNativeZoom,
-			17,
-			"expected the entry's own last zoom kept",
-		);
-		detach_xyz_basemaps(tool);
-
-		offer_defaults([{ id: 'arcgis', label: 'ArcGIS', type: 'xyz', attribution: '' }]);
-		tool.attach_xyz_basemaps();
-		// whole and as text: get_source_layer escapes it, so an entity in it would show literally
-		const esri = DEFAULT_BASEMAPS.find((basemap) => basemap.default_id === 'arcgis').attribution;
-		assert.equal(
-			arcgis_layer().getAttribution(),
-			esri,
-			"expected Esri's own credit, whole, when the entry gives none",
-		);
-		assert.notMatch(esri, /[&<>\x22\x27]/, 'expected a credit escaping leaves unchanged');
-	});
-
-	// `delivery: 'direct'` is the administrator's choice where the provider's terms forbid a
-	// relay: the tool's ARCGIS draws core's direct template, and the map image download, which
-	// cannot read another origin's tiles, names it as a layer the image leaves out
-	it("ARCGIS configured `delivery: 'direct'` draws the provider's template, which the map image download names", function () {
-		const template = 'https://tiles.example.com/arcgis/{z}/{y}/{x}';
+	// an administrator's default, `delivery: 'direct'` included (a provider whose terms forbid a
+	// relay), is core's own overlay: the tool seeds no base from it, and the map image download,
+	// which cannot read another origin's tiles, names a direct one as a layer the image leaves out
+	it("a configured default, direct or relayed, stays core's overlay; the map image download names a direct one", function () {
+		const template = 'https://tiles.example.com/esri/{z}/{y}/{x}';
 		offer_defaults([
 			{
-				id: 'arcgis',
-				label: 'ArcGIS',
+				id: 'esri_imagery',
+				label: 'Esri imagery',
 				type: 'xyz',
 				attribution: 'Esri test credit',
 				delivery: 'direct',
 				url: template,
 			},
+			{ id: 'relayed', label: 'Relayed', type: 'xyz', attribution: 'Relay test credit' },
 		]);
+		const pristine = map_state();
 		tool.attach_xyz_basemaps();
-		const layer = Object.values(geolocation.layer_control._layers).find(
-			(entry) => entry.name === 'ARCGIS',
-		).layer;
-		assert.equal(layer._url, template, "expected core's direct template, not the tile proxy");
+		assert.deepEqual(map_state(), pristine, 'expected the control as core built it');
 
-		layer.getTileUrl = () => 'data:image/gif;base64,R0lGODlhAQABAAAAACw='; // no request
-		layer.addTo(geolocation.map);
+		const direct = geolocation.source_layers['default:esri_imagery'].layer;
+		const relayed = geolocation.source_layers['default:relayed'].layer;
+		assert.equal(direct._url, template, "expected core's direct template");
+		assert.include(relayed._url, 'default_id=relayed', 'expected the other through the proxy');
+		const entries = Object.values(geolocation.layer_control._layers);
+		assert.isTrue(
+			entries.every((entry) => entry.overlay),
+			'expected no base map entry in the control: OSM is on the map, never in it',
+		);
+
+		direct.getTileUrl = () => 'data:image/gif;base64,R0lGODlhAQABAAAAACw='; // no request
+		direct.addTo(geolocation.map);
 		try {
+			// include, not equal: the suite server may serve OSM directly too
 			assert.include(
 				direct_tile_layer_names(tool),
-				'ARCGIS',
-				'expected the download to name the layer it cannot include',
+				'Esri imagery',
+				"expected the download to name the direct layer by core's name",
 			);
 		} finally {
-			geolocation.map.removeLayer(layer);
-			detach_xyz_basemaps(tool);
+			geolocation.map.removeLayer(direct);
 		}
 	});
 });

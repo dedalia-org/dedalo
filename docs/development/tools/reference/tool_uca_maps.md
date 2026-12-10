@@ -198,11 +198,12 @@ the closed list and every resolved file is prefix-checked against the store.
 `tools/tool_uca_maps/js/tool_uca_maps.js` opens as `attach` (see
 [JS lifecycle](../js_lifecycle.md#the-attach-lifecycle)): no modal and no window. `init` finds the
 live map with `get_caller_by_model(self.caller, 'component_geolocation')`, never a fixed caller
-depth: the chain differs between edit, a list cell and a portal. `attach()` waits for the map, which
-the component builds only once it is in view, and adds every feature to it; core calls it again
-after each re-render of the component. `detach()`, on the second click of the tool button or before
-a re-render, gives the map back as it was: core's base layers and their entries in the layer
-control, in their order, the attribution, the theme observer, and each WMS layer's opacity.
+depth: the chain differs between edit, a list cell and a portal. Before each `attach()` core awaits
+the component's `surface_ready()`, which resolves once the map of the current render is built;
+`attach()` then adds every feature to it, and core calls it again after each re-render of the
+component. `detach()`, on the second click of the tool button or before a re-render, gives the map
+back as it was: the layer control's entries, in their order, the attribution, and each WMS layer's
+opacity. The base map is core's (OpenStreetMap and its theme swap): the tool never touches it.
 
 Each feature is one `X.js` (logic, `attach_X`/`detach_X`) and one `render_X.js` (DOM). The buttons
 share one bar (`js/toolbar.js`), and the attach order is the visual order, top to bottom: object
