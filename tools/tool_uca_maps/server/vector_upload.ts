@@ -26,7 +26,7 @@ import {
 	withScratchDir,
 } from './gdal.ts';
 import { invalidOptions, tooLarge } from './reasons.ts';
-import { claimStagedUpload } from './staged_upload.ts';
+import { claimStagedUpload, readStagedBounded } from './staged_upload.ts';
 import { readUtf8File } from './utf8_file.ts';
 import { assertZipInflatesWithin } from './zip_inflated_size.ts';
 
@@ -468,28 +468,23 @@ async function convertUpload(ctx: ToolActionContext, staged: string): Promise<To
 
 	const typed = typesManualProjection(ctx.options);
 
-	const size = statSync(staged).size;
-	if (size > MAX_UPLOAD_BYTES) {
+	// read once: the zip check, the decoding and ogr2ogr all see these bytes
+	const bytes = await readStagedBounded(staged, MAX_UPLOAD_BYTES);
+	if (bytes === null) {
 		throw tooLarge(
-			`The uploaded file (${size} bytes) exceeds the ${MAX_UPLOAD_BYTES}-byte limit`,
+			`The uploaded file exceeds the ${MAX_UPLOAD_BYTES}-byte limit`,
 			'upload_too_large',
 		);
 	}
 	// before any GDAL call opens it: declaresOwnCrs runs ogrinfo on the zip too
 	if (extension === 'zip') {
-		await assertZipInflatesWithin(
-			new Uint8Array(await Bun.file(staged).arrayBuffer()),
-			MAX_INFLATED_BYTES,
-		);
+		await assertZipInflatesWithin(bytes, MAX_INFLATED_BYTES);
 	}
 
 	// a GeoJSON is UTF-8 by its standard, but older software writes the system code
 	// page: core converts what it can (windows-1252 is a guess the user must check)
 	// and refuses what it cannot, never substituting U+FFFD
-	const decoded =
-		extension === 'geojson'
-			? decodeUploadedText(new Uint8Array(await Bun.file(staged).arrayBuffer()))
-			: null;
+	const decoded = extension === 'geojson' ? decodeUploadedText(bytes) : null;
 
 	const geojson = await withScratchDir(async (dir) => {
 		// distinct names: for a .geojson they would collide, and ogr2ogr refuses
@@ -497,7 +492,7 @@ async function convertUpload(ctx: ToolActionContext, staged: string): Promise<To
 		const inputFile = join(dir, `uca_maps_upload_in.${format.scratchExtension}`);
 		await Bun.write(
 			inputFile,
-			decoded !== null ? JSON.stringify(parseStrictGeoJson(decoded.text)) : Bun.file(staged),
+			decoded !== null ? JSON.stringify(parseStrictGeoJson(decoded.text)) : bytes,
 		);
 		const outputFile = join(dir, 'uca_maps_upload_out.geojson');
 

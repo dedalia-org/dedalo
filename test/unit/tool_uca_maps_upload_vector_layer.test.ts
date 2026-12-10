@@ -6,7 +6,15 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, rmSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	rmSync,
+	truncateSync,
+	utimesSync,
+	writeFileSync,
+} from 'node:fs';
 import { resolve } from 'node:path';
 import { DedaloError } from '../../src/core/errors/index.ts';
 import { openZipStream } from '../../src/core/files/zip.ts';
@@ -21,7 +29,10 @@ import {
 	runToolBinary,
 	withScratchDir,
 } from '../../tools/tool_uca_maps/server/gdal.ts';
-import { ORPHAN_UPLOAD_AGE_MS } from '../../tools/tool_uca_maps/server/staged_upload.ts';
+import {
+	ORPHAN_UPLOAD_AGE_MS,
+	readStagedBounded,
+} from '../../tools/tool_uca_maps/server/staged_upload.ts';
 import {
 	assertProjectionMatches,
 	classifyProjectionLookupError,
@@ -614,6 +625,28 @@ describe('tool_uca_maps upload_vector_layer — the staged path is confined to t
 	test('a staged file over the 10 MB cap is refused before any conversion runs', async () => {
 		stageUpload(SCRATCH_USER, 'big.geojson', Buffer.alloc(10_000_001));
 		await refusal(uploadStaged(SCRATCH_USER, 'big.geojson'), 'media.too_large', 'upload_too_large');
+	});
+
+	test('the staged file is read once, never past its cap: the checks and ogr2ogr see the same bytes', async () => {
+		await withScratchDir(async (dir) => {
+			const path = resolve(dir, 'staged.bin');
+			writeFileSync(path, 'abcdef');
+			expect(await readStagedBounded(path, 6)).toEqual(new TextEncoder().encode('abcdef'));
+			expect(await readStagedBounded(path, 5)).toBeNull();
+			// a source with no end: only the cap and one byte are read
+			expect(await readStagedBounded('/dev/zero', 10)).toBeNull();
+		});
+		// a re-upload under the same name between a check and a later read would
+		// slip past the zip bound: the action reads the staged path once, through it.
+		// That swap cannot be timed from a test, so the read is pinned
+		const action = readFileSync(
+			resolve(import.meta.dir, '../../tools/tool_uca_maps/server/vector_upload.ts'),
+			'utf-8',
+		);
+		const body = action.slice(action.indexOf('async function convertUpload('));
+		const convert = body.slice(0, body.indexOf('\n}\n'));
+		expect(convert.match(/\bstaged\b/g)).toHaveLength(2);
+		expect(convert).toContain('await readStagedBounded(staged, MAX_UPLOAD_BYTES);');
 	});
 
 	test('a zip under the 10 MB cap that inflates past 200 MB is refused before GDAL opens it', async () => {

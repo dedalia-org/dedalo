@@ -106,6 +106,19 @@ export function claimStagedUpload(
 	return { path, release: () => deleteStagedFile(ctx.userId, keyDir, tmpName) };
 }
 
+/** The staged file at `path`, read once and never past `limit`: null when it
+ * holds more. A size checked first and a read made later can see two different
+ * files (a re-upload under the same name), so the caller checks and uses these
+ * bytes, never the path again. */
+export async function readStagedBounded(path: string, limit: number): Promise<Uint8Array | null> {
+	const bytes = new Uint8Array(
+		await Bun.file(path)
+			.slice(0, limit + 1)
+			.arrayBuffer(),
+	);
+	return bytes.length > limit ? null : bytes;
+}
+
 /**
  * The largest staged JSON read whole into this one process. One object of the
  * map: a 10 MB shapefile upload (`vector_upload.ts`) converts to a few tens of MB
