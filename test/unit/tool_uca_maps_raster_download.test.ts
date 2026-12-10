@@ -6,8 +6,18 @@
  * `bounds`, never v6's degrees read as metres.
  */
 
-import { describe, expect, test } from 'bun:test';
-import { existsSync, readFileSync, rmSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import {
+	chmodSync,
+	existsSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	truncateSync,
+	utimesSync,
+	writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { config } from '../../src/config/config.ts';
@@ -27,6 +37,7 @@ import {
 	MAX_CAPTURE_BYTES,
 	MAX_CAPTURE_PIXELS,
 	pngDimensions,
+	rasterDownload,
 } from '../../tools/tool_uca_maps/server/raster_download.ts';
 import { ORPHAN_UPLOAD_AGE_MS } from '../../tools/tool_uca_maps/server/staged_upload.ts';
 import {
@@ -494,56 +505,75 @@ describe.skipIf(!HAVE_MAGICK)(
 	},
 );
 
+// the permit is taken around gdal_translate's run: a stand-in that writes its output
+// file proves the permit rules wherever GDAL is missing (the CI image)
+describe('tool_uca_maps raster_download — the GeoTIFF run and the converter permits', () => {
+	let standIn = '';
+	const geotiff = () =>
+		rasterDownload(
+			contextOf({
+				format: 'geotiff',
+				file_data: staged(SAMPLE_PNG_BASE64),
+				bounds: SAMPLE_BOUNDS,
+			}),
+			{ resolveGdal: async () => standIn },
+		);
+	const holdPermits = (count: number) => {
+		const admission = converterAdmission();
+		let release = (): void => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const holders = Array.from({ length: count }, () => admission.run('test_hold', () => gate));
+		return async () => {
+			release();
+			await Promise.all(holders);
+		};
+	};
+
+	// the folder is removed only once it exists: never a path built from an unset one
+	let standInDir: string | null = null;
+	beforeAll(() => {
+		standInDir = mkdtempSync(join(tmpdir(), 'uca_gdal_translate_'));
+		standIn = join(standInDir, 'gdal_translate');
+		// writes its last argument, the output gdal_translate is asked for
+		writeFileSync(standIn, '#!/bin/sh\nfor last; do :; done\nprintf "II*" > "$last"\n');
+		chmodSync(standIn, 0o755);
+	});
+	afterAll(() => {
+		if (standInDir !== null) {
+			rmSync(standInDir, { recursive: true, force: true });
+		}
+	});
+
+	test('the GDAL run takes a permit: with every one taken, it is refused at once', async () => {
+		const release = holdPermits(converterAdmission().concurrency);
+		try {
+			const started = performance.now();
+			await expect(geotiff()).rejects.toMatchObject({ code: 'rate.limited' });
+			expect(performance.now() - started).toBeLessThan(1000);
+		} finally {
+			await release();
+		}
+	});
+
+	test('the GDAL run holds no more than one permit: with one left, it converts', async () => {
+		const release = holdPermits(converterAdmission().concurrency - 1);
+		try {
+			const exported = await geotiff();
+			expect(exported.ok).toBe(true);
+			expect(Buffer.from(dataOf(exported).content_base64 as string, 'base64').toString()).toBe(
+				'II*',
+			);
+		} finally {
+			await release();
+		}
+	});
+});
+
 describe.skipIf(!HAVE_GDAL)(
 	'tool_uca_maps raster_download — real GeoTIFF georeference (needs gdal_translate)',
 	() => {
-		test('the GDAL run takes a permit: with every one taken, it is refused at once', async () => {
-			const admission = converterAdmission();
-			let release = (): void => {};
-			const gate = new Promise<void>((resolve) => {
-				release = resolve;
-			});
-			const holders = Array.from({ length: admission.concurrency }, () =>
-				admission.run('test_hold', () => gate),
-			);
-			try {
-				const started = performance.now();
-				await expect(
-					download({
-						format: 'geotiff',
-						file_data: staged(SAMPLE_PNG_BASE64),
-						bounds: SAMPLE_BOUNDS,
-					}),
-				).rejects.toMatchObject({ code: 'rate.limited' });
-				expect(performance.now() - started).toBeLessThan(1000);
-			} finally {
-				release();
-				await Promise.all(holders);
-			}
-		});
-
-		test('the GDAL run holds no more than one permit: with one left, it converts', async () => {
-			const admission = converterAdmission();
-			let release = (): void => {};
-			const gate = new Promise<void>((resolve) => {
-				release = resolve;
-			});
-			const holders = Array.from({ length: admission.concurrency - 1 }, () =>
-				admission.run('test_hold', () => gate),
-			);
-			try {
-				const exported = await download({
-					format: 'geotiff',
-					file_data: staged(SAMPLE_PNG_BASE64),
-					bounds: SAMPLE_BOUNDS,
-				});
-				expect(exported.ok).toBe(true);
-			} finally {
-				release();
-				await Promise.all(holders);
-			}
-		});
-
 		test("geotiff: assigns the REAL EPSG:3857 corners sent in bounds, not v6's degrees-as-meters", async () => {
 			const response: ToolResponse = await download({
 				format: 'geotiff',

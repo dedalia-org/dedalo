@@ -152,9 +152,10 @@ async function convertToGeotiff(
 	dir: string,
 	inputFile: string,
 	bounds: RasterBounds,
+	resolveGdal: typeof resolveGdalBinary,
 ): Promise<string> {
 	const outputFile = join(dir, 'uca_maps_map.tif');
-	const gdalTranslate = await resolveGdalBinary('gdal_translate');
+	const gdalTranslate = await resolveGdal('gdal_translate');
 	await runToolBinary(
 		[
 			gdalTranslate,
@@ -177,7 +178,15 @@ async function convertToGeotiff(
 	return readFileBase64(outputFile);
 }
 
-export async function rasterDownload(ctx: ToolActionContext): Promise<ToolResponse> {
+/** `resolveGdal`: a test points it at a stand-in, so the permit gates run without GDAL. */
+export interface RasterDownloadDeps {
+	readonly resolveGdal?: typeof resolveGdalBinary;
+}
+
+export async function rasterDownload(
+	ctx: ToolActionContext,
+	deps: RasterDownloadDeps = {},
+): Promise<ToolResponse> {
 	const capture = claimStagedUpload(ctx, MAP_IMAGE_KEY_DIR, 'tool_uca_maps.rasterDownload');
 	try {
 		const format = String(ctx.options.format ?? '');
@@ -198,7 +207,7 @@ export async function rasterDownload(ctx: ToolActionContext): Promise<ToolRespon
 			await copyCaptureChecked(capture.path, inputFile);
 			return bounds === null
 				? convertWithImageMagick(dir, inputFile, format)
-				: convertToGeotiff(dir, inputFile, bounds);
+				: convertToGeotiff(dir, inputFile, bounds, deps.resolveGdal ?? resolveGdalBinary);
 		});
 
 		return downloadAnswer(ctx, content, with_extension(baseName, spec.extension), spec.mime);
