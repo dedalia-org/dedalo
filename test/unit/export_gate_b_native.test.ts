@@ -94,7 +94,7 @@ import { DB_READY } from '../helpers/db_ready.ts';
 import {
 	activityMark,
 	exportActivityRowsSince,
-	sweepExportActivityRows,
+	sweepSeenActivityRows,
 } from '../helpers/activity_rows.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 
@@ -225,7 +225,7 @@ describe.if(DB_READY)('export Gate B — an unauthorized ddo segment is REFUSED'
 		admin = await resolvePrincipal(ACL_ADMIN_USER_ID);
 	});
 	afterAll(async () => {
-		await sweepExportActivityRows();
+		await sweepSeenActivityRows();
 		await removeScratchRecord();
 		await removeAclIdentityFixture();
 	});

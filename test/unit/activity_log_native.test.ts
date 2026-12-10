@@ -548,6 +548,11 @@ const OPAQUE_ACTIVITY_EMITTERS: Record<string, { count: number; reason: string }
 		count: 1,
 		reason: 'SAVE of a password-conversion run on the maintenance AREA (dd88): no section',
 	},
+	'src/core/security/password_reset.ts': {
+		count: 1,
+		reason:
+			'LOG IN (request / refused confirm: WHERE dd229, anonymous) / SAVE (a confirmed reset: WHERE dd133, data.section_tipo dd128), typed by logResetActivity',
+	},
 	'src/core/security/root_password_reset.ts': {
 		count: 1,
 		reason:

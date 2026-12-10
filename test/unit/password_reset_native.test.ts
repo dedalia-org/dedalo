@@ -25,6 +25,11 @@ import {
 	resetSessionStoreForTests,
 	storePasswordReset,
 } from '../../src/core/security/session_store.ts';
+import {
+	activityMark,
+	activityRowsSince,
+	sweepSeenActivityRows,
+} from '../helpers/activity_rows.ts';
 
 // Capture the REAL module ONCE; mock.restore() does NOT revert mock.module, so
 // afterAll re-installs it (the code_update.test.ts pattern — without this the
@@ -152,6 +157,7 @@ afterAll(async () => {
 	mock.restore();
 	await cleanupScratchUser(scratchUserId);
 	await cleanupScratchUser(inactiveUserId);
+	await sweepSeenActivityRows();
 });
 
 afterEach(() => {
@@ -258,6 +264,70 @@ describe('RCX-291 — another account claiming the same email cannot disable rec
 			await cleanupScratchUser(ownerId);
 			await cleanupScratchUser(claimantId);
 		}
+	});
+});
+
+describe('ACTIVITY (2026-12-10) — every request, every refusal, the reset and its revocation', () => {
+	const ANONYMOUS = -666;
+	const [LOG_IN, LOG_OUT, SAVE] = [1, 2, 5];
+	/** This file's anonymous reset rows (other gates write -666 LOG IN rows too), polled. */
+	async function resetRows(mark: number, result: string, atLeast: number) {
+		const deadline = Date.now() + 3000;
+		for (;;) {
+			const rows = (await activityRowsSince(mark, LOG_IN, ANONYMOUS)).filter(
+				(row) => row.data.result === result && String(row.data.username ?? '').includes(RUN_TAG),
+			);
+			if (rows.length >= atLeast || Date.now() > deadline) return rows;
+			await Bun.sleep(50);
+		}
+	}
+
+	test('a request writes a row on EVERY path — hit and miss alike, the identifier and cause', async () => {
+		const mark = await activityMark();
+		await requestPasswordReset(`${RUN_TAG}_nobody`, IP);
+		await requestCode();
+		const rows = await resetRows(mark, 'reset_requested', 2);
+		expect(
+			rows.map((row) => [row.where, row.host, row.data.username, row.data.cause, row.data.user_id]),
+		).toEqual([
+			['dd229', IP, `${RUN_TAG}_nobody`, 'no_single_active_account', undefined],
+			['dd229', IP, USERNAME, 'code_issued', scratchUserId],
+		]);
+		expect(JSON.stringify(rows)).not.toMatch(/\b\d{8}\b/); // never the code
+	});
+
+	test('a refused confirm writes reset_denied with the refusal code', async () => {
+		const { resetId, code } = await requestCode();
+		const mark = await activityMark();
+		const wrong = code === '00000000' ? '00000001' : '00000000';
+		expect(await confirmCode(resetId, wrong, NEW_PASSWORD)).toBe(
+			'password_reset.invalid_or_expired',
+		);
+		const rows = (await activityRowsSince(mark, LOG_IN, ANONYMOUS)).filter(
+			(row) => row.data.result === 'reset_denied',
+		);
+		expect(rows.map((row) => [row.where, row.host, row.data.cause])).toEqual([
+			['dd229', IP, 'password_reset.invalid_or_expired'],
+		]);
+	});
+
+	test('a reset writes SAVE on dd133 by the owner, and its revocation writes LOG OUT', async () => {
+		createSession(scratchUserId, USERNAME, false);
+		const { resetId, code } = await requestCode();
+		const mark = await activityMark();
+		await confirmPasswordReset(resetId, code, NEW_PASSWORD, IP);
+		const saves = await activityRowsSince(mark, SAVE, scratchUserId, { atLeast: 1 });
+		expect(saves.map((row) => [row.where, row.host, row.data.action, row.data.section_id])).toEqual(
+			[['dd133', IP, 'password_reset', scratchUserId]],
+		);
+		const logouts = await activityRowsSince(mark, LOG_OUT, scratchUserId, { atLeast: 1 });
+		expect(logouts).toHaveLength(1);
+		expect(logouts[0]?.data).toMatchObject({
+			cause: 'revocation',
+			user_id: scratchUserId,
+			sessions_ended: 1,
+		});
+		expect(JSON.stringify([...saves, ...logouts])).not.toContain(NEW_PASSWORD);
 	});
 });
 

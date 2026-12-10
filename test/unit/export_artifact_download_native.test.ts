@@ -70,7 +70,7 @@ import {
 import {
 	activityMark,
 	exportActivityRowsSince,
-	sweepExportActivityRows,
+	sweepSeenActivityRows,
 } from '../helpers/activity_rows.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 
@@ -192,7 +192,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-	await sweepExportActivityRows();
+	await sweepSeenActivityRows();
 	for (const job of jobs) await store.deleteJob(job);
 	for (const userId of [ACL_NON_ADMIN_USER_ID, ACL_ADMIN_USER_ID]) {
 		rmSync(join(store.root, String(userId)), { recursive: true, force: true });

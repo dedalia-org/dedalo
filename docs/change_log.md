@@ -36,6 +36,21 @@ Merged since the last release; these ship with the next one.
     Building, previewing, listing or deleting an export writes nothing. See
     [Logger](./core/system/logger.md).
 
+- **Password resets and ended sessions are recorded in Activity.**
+
+    Self-service password resets and the system ending a user's sessions left no trace
+    in Activity. Now:
+
+    - every request for a recovery code is recorded (**Login** row, anonymous, with the
+      identifier typed and what happened — code sent, no matching account, throttled),
+      and so is every refused code;
+    - a completed reset is recorded as a **Save** on the user's password, by that user;
+    - whenever an account's sessions or pending recovery codes are ended — the account
+      deactivated or deleted, its password changed, its admin rights removed — a
+      **Logout** row names the account, who caused it and how many sessions ended.
+
+    Never the code or the password. See [Logger](./core/system/logger.md).
+
 ## 7.0.0-beta.10 — 2026-12-08
 
 1076 commits: `git log --no-merges v7.0.0-beta.9..v7.0.0-beta.10`
