@@ -874,24 +874,27 @@ export const attach_image_overlays = function (self) {
  * @returns {void}
  */
 export const detach_image_overlays = function (self) {
-	const map = self._attached_map;
+	try {
+		const map = self._attached_map;
 
-	if (self._image_overlay_remove_handler) {
-		if (map) {
-			map.off('pm:remove', self._image_overlay_remove_handler);
+		if (self._image_overlay_remove_handler) {
+			if (map) {
+				map.off('pm:remove', self._image_overlay_remove_handler);
+			}
+			self._image_overlay_remove_handler = null;
 		}
-		self._image_overlay_remove_handler = null;
-	}
 
-	if (self._image_overlay_token) {
-		event_manager.unsubscribe(self._image_overlay_token);
-		self._image_overlay_token = null;
-	}
+		if (self._image_overlay_token) {
+			event_manager.unsubscribe(self._image_overlay_token);
+			self._image_overlay_token = null;
+		}
 
-	for (const entry of self._image_overlays || []) {
-		release_overlay(self, map, entry);
+		for (const entry of self._image_overlays || []) {
+			release_overlay(self, map, entry);
+		}
+	} finally {
+		self._image_overlays = [];
 	}
-	self._image_overlays = [];
 }; //end detach_image_overlays
 
 /**

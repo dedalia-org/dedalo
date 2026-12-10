@@ -215,7 +215,10 @@ non-buttons: the scale bar (bottom right) and the image overlays' own lifecycle 
 the overlays saved on the record. One panel is open at a time; every node the tool creates goes to
 `self._toolbar_nodes`, which the map image capture skips. `detach()` calls every `detach_X`, in the
 reverse order, which removes listeners, subscriptions, controls, overlays, panels and in-flight
-followers: the map outlives the tool. The teardown works on the map `attach()` recorded
+followers: the map outlives the tool. Each step runs on its own: one that throws is reported, the
+rest still run, and its feature's state is reset so the next `attach()` builds it again.
+`destroy()` does not detach again (core detaches first); an `attach()` that fails partway detaches
+what it had built before it rethrows. The teardown works on the map `attach()` recorded
 (`self._attached_map`) and an armed layer on the layer control it was added to, never on what the
 component holds when `detach()` runs.
 

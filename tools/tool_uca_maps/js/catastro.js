@@ -310,17 +310,19 @@ const clear_catastro_credit = function (self) {
  * @returns {void}
  */
 export const detach_catastro = function (self) {
-	if (self.catastro_control) {
-		if (self._attached_map && is_catastro_enabled(self)) {
-			disable_catastro(self);
+	try {
+		if (self.catastro_control) {
+			if (self._attached_map && is_catastro_enabled(self)) {
+				disable_catastro(self);
+			}
+			remove_toolbar_button(self, self.catastro_control);
 		}
-		remove_toolbar_button(self, self.catastro_control);
+		clear_catastro_credit(self);
+	} finally {
+		self.catastro_control = null;
+		self._catastro_busy = false;
+		reset_armed_layer_state(self, 'catastro');
 	}
-	clear_catastro_credit(self);
-
-	self.catastro_control = null;
-	self._catastro_busy = false;
-	reset_armed_layer_state(self, 'catastro');
 }; //end detach_catastro
 
 // @license-end

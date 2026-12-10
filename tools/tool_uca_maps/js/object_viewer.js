@@ -94,15 +94,17 @@ const toggle_object_viewer_panel = function (self) {
  * @returns {void}
  */
 export const detach_object_viewer = function (self) {
-	if (self._object_viewer_data_token) {
-		event_manager.unsubscribe(self._object_viewer_data_token);
-		self._object_viewer_data_token = null;
+	try {
+		if (self._object_viewer_data_token) {
+			event_manager.unsubscribe(self._object_viewer_data_token);
+			self._object_viewer_data_token = null;
+		}
+		remove_toolbar_button(self, self.object_viewer_control);
+		remove_toolbar_panel(self, self.object_viewer_panel);
+	} finally {
+		self.object_viewer_control = null;
+		self.object_viewer_panel = null;
 	}
-	remove_toolbar_button(self, self.object_viewer_control);
-	remove_toolbar_panel(self, self.object_viewer_panel);
-
-	self.object_viewer_control = null;
-	self.object_viewer_panel = null;
 }; //end detach_object_viewer
 
 /**

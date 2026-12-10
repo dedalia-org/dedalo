@@ -1898,6 +1898,7 @@ describe('TOOL_UCA_MAPS (live map: images)', function () {
 		const live = () => event_manager.get_events().filter((event) => tokens.includes(event.token));
 		assert.equal(live().length, tokens.length, 'expected every token live before teardown');
 
+		await tool.detach(); // core detaches, then destroys
 		await tool.destroy(false, false, false);
 
 		assert.deepEqual(live(), [], "expected the tool's subscriptions gone after destroy(false)");
@@ -1916,6 +1917,7 @@ describe('TOOL_UCA_MAPS (live map: images)', function () {
 			assert.isTrue(map.listens(type, handler), 'expected 1x1 listening to ' + type);
 		}
 
+		await tool.detach(); // core detaches, then destroys
 		await tool.destroy(false, false, false);
 
 		for (const [type, handler] of listeners) {
@@ -2150,6 +2152,7 @@ describe('TOOL_UCA_MAPS (live map: images)', function () {
 				await until(() => resolve_tool_request);
 				assert.isOk(resolve_tool_request, 'expected tool_request reached within the wait budget');
 
+				await tool.detach(); // core detaches, then destroys
 				await tool.destroy(false, false, false);
 				assert.equal(tool.upload_panel, null, 'expected the panel already torn down');
 
@@ -2746,6 +2749,7 @@ describe('TOOL_UCA_MAPS (live map: images)', function () {
 			return original_clear.call(window, id);
 		};
 		try {
+			await tool.detach(); // core detaches, then destroys
 			await tool.destroy(false, false, false);
 		} finally {
 			window.clearTimeout = original_clear;
@@ -4380,6 +4384,7 @@ describe('TOOL_UCA_MAPS (live map: images)', function () {
 		const overlay = carrier._uca_maps_overlay;
 		const handles = carrier._uca_maps_handles.slice();
 
+		await tool.detach(); // core detaches, then destroys
 		await tool.destroy(false, false, false);
 
 		assert.equal(
@@ -4423,6 +4428,7 @@ describe('TOOL_UCA_MAPS (live map: images)', function () {
 		tool.attach_file_upload();
 		const map_container_node = geolocation.map.getContainer();
 
+		await tool.detach(); // core detaches, then destroys
 		await tool.destroy(false, false, false);
 
 		assert.equal(tool.upload_control, null, 'expected upload_control cleared');

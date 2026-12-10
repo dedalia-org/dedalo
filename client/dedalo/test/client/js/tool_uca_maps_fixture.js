@@ -528,6 +528,7 @@ export const use_live_map = function (bind) {
 			restore_tiles = null;
 		}
 		if (tool) {
+			await tool.detach(); // core detaches, then destroys
 			await tool.destroy(true, true, true);
 		}
 		if (geolocation && geolocation.status !== 'destroyed') {

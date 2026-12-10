@@ -163,23 +163,25 @@ export const create_position_marker = function (self, latlng) {
  * @returns {void}
  */
 export const detach_geolocate = function (self) {
-	if (self._attached_map) {
-		try {
-			self._attached_map.stopLocate();
-		} catch (error) {
-			console.warn('tool_uca_maps detach_geolocate: error stopping the location request', error);
+	try {
+		if (self._attached_map) {
+			try {
+				self._attached_map.stopLocate();
+			} catch (error) {
+				console.warn('tool_uca_maps detach_geolocate: error stopping the location request', error);
+			}
+			remove_map_listeners(self, 'detach_geolocate', [
+				['locationfound', '_geolocate_found_handler'],
+				['locationerror', '_geolocate_error_handler'],
+			]);
 		}
-		remove_map_listeners(self, 'detach_geolocate', [
-			['locationfound', '_geolocate_found_handler'],
-			['locationerror', '_geolocate_error_handler'],
-		]);
+
+		remove_toolbar_button(self, self.geolocate_control);
+	} finally {
+		self.geolocate_control = null;
+		self._geolocate_found_handler = null;
+		self._geolocate_error_handler = null;
 	}
-
-	remove_toolbar_button(self, self.geolocate_control);
-
-	self.geolocate_control = null;
-	self._geolocate_found_handler = null;
-	self._geolocate_error_handler = null;
 }; //end detach_geolocate
 
 // @license-end

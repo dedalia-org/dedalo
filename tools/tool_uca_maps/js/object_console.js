@@ -1275,36 +1275,38 @@ export const find_layer_id = function (self, layer) {
  * @returns {void}
  */
 export const detach_console = function (self) {
-	if (self._attached_map) {
-		remove_map_listeners(self, 'detach_console', [
-			['popupopen', '_popupopen_handler'],
-			['popupclose', '_popupclose_handler'],
-			['click', '_click_handler'],
-			['pm:create', '_pmcreate_handler'],
-			['pm:remove', '_pmremove_handler'],
-		]);
+	try {
+		if (self._attached_map) {
+			remove_map_listeners(self, 'detach_console', [
+				['popupopen', '_popupopen_handler'],
+				['popupclose', '_popupclose_handler'],
+				['click', '_click_handler'],
+				['pm:create', '_pmcreate_handler'],
+				['pm:remove', '_pmremove_handler'],
+			]);
+		}
+
+		// the deferred geoman re-assert may still be queued — run after teardown,
+		// it would touch a map this tool no longer owns
+		self._geoman_reassert = null;
+
+		if (self._console_data_token) {
+			event_manager.unsubscribe(self._console_data_token);
+			self._console_data_token = null;
+		}
+
+		remove_toolbar_button(self, self.console_control);
+		remove_toolbar_panel(self, self.console_panel);
+	} finally {
+		self.console_control = null;
+		self.console_panel = null;
+		self._popupopen_handler = null;
+		self._popupclose_handler = null;
+		self._click_handler = null;
+		self._pmcreate_handler = null;
+		self._pmremove_handler = null;
+		self.active_console_layer = null;
 	}
-
-	// the deferred geoman re-assert may still be queued — run after teardown,
-	// it would touch a map this tool no longer owns
-	self._geoman_reassert = null;
-
-	if (self._console_data_token) {
-		event_manager.unsubscribe(self._console_data_token);
-		self._console_data_token = null;
-	}
-
-	remove_toolbar_button(self, self.console_control);
-	remove_toolbar_panel(self, self.console_panel);
-
-	self.console_control = null;
-	self.console_panel = null;
-	self._popupopen_handler = null;
-	self._popupclose_handler = null;
-	self._click_handler = null;
-	self._pmcreate_handler = null;
-	self._pmremove_handler = null;
-	self.active_console_layer = null;
 }; //end detach_console
 
 // @license-end

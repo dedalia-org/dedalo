@@ -207,11 +207,13 @@ export const delete_saved_basemap = async function (self, id) {
  * @returns {void}
  */
 export const detach_xyz_basemaps = function (self) {
-	remove_toolbar_button(self, self.xyz_control);
-	remove_toolbar_panel(self, self.xyz_panel);
-
-	self.xyz_control = null;
-	self.xyz_panel = null;
+	try {
+		remove_toolbar_button(self, self.xyz_control);
+		remove_toolbar_panel(self, self.xyz_panel);
+	} finally {
+		self.xyz_control = null;
+		self.xyz_panel = null;
+	}
 }; //end detach_xyz_basemaps
 
 // @license-end

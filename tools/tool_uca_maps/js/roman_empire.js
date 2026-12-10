@@ -492,29 +492,31 @@ const reset_roman_state = function (self) {
  * @returns {void}
  */
 export const detach_roman_empire = function (self) {
-	// a pending as-you-type search must not fire into a torn-down panel
-	cancel_roman_search_timer(self);
+	try {
+		// a pending as-you-type search must not fire into a torn-down panel
+		cancel_roman_search_timer(self);
 
-	// the "click outside closes the list" listener lives on the MAP container,
-	// which belongs to component_geolocation and outlives this tool
-	if (self._roman_outside_handler && self._attached_map) {
-		self._attached_map
-			.getContainer()
-			.removeEventListener('mousedown', self._roman_outside_handler, true);
+		// the "click outside closes the list" listener lives on the MAP container,
+		// which belongs to component_geolocation and outlives this tool
+		if (self._roman_outside_handler && self._attached_map) {
+			self._attached_map
+				.getContainer()
+				.removeEventListener('mousedown', self._roman_outside_handler, true);
+		}
+		self._roman_outside_handler = null;
+
+		// remove_toolbar_panel is "unregister from _toolbar_nodes + take out of the
+		// DOM" — which is exactly what the dropdown needs too, panel or not
+		remove_toolbar_panel(self, self.roman_dropdown);
+		self.roman_dropdown = null;
+
+		remove_toolbar_panel(self, self.roman_panel);
+		remove_toolbar_button(self, self.roman_control);
+	} finally {
+		self.roman_panel = null;
+		self.roman_control = null;
+		reset_roman_state(self);
 	}
-	self._roman_outside_handler = null;
-
-	// remove_toolbar_panel is "unregister from _toolbar_nodes + take out of the
-	// DOM" — which is exactly what the dropdown needs too, panel or not
-	remove_toolbar_panel(self, self.roman_dropdown);
-	self.roman_dropdown = null;
-
-	remove_toolbar_panel(self, self.roman_panel);
-	remove_toolbar_button(self, self.roman_control);
-
-	self.roman_panel = null;
-	self.roman_control = null;
-	reset_roman_state(self);
 }; //end detach_roman_empire
 
 // @license-end

@@ -200,18 +200,20 @@ const clear_orphaned_onexone_uid = function (self, removed_layer) {
  * @returns {void}
  */
 export const detach_onexone = function (self) {
-	if (self._attached_map) {
-		remove_map_listeners(self, 'detach_onexone', [
-			['popupopen', '_onexone_popupopen_handler'],
-			['pm:remove', '_onexone_pmremove_handler'],
-		]);
+	try {
+		if (self._attached_map) {
+			remove_map_listeners(self, 'detach_onexone', [
+				['popupopen', '_onexone_popupopen_handler'],
+				['pm:remove', '_onexone_pmremove_handler'],
+			]);
+		}
+
+		remove_toolbar_button(self, self.onexone_control);
+	} finally {
+		self.onexone_control = null;
+		self._onexone_popupopen_handler = null;
+		self._onexone_pmremove_handler = null;
 	}
-
-	remove_toolbar_button(self, self.onexone_control);
-
-	self.onexone_control = null;
-	self._onexone_popupopen_handler = null;
-	self._onexone_pmremove_handler = null;
 }; //end detach_onexone
 
 // @license-end

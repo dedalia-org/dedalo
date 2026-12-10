@@ -213,17 +213,19 @@ const administrative_unit_text = function (self, unit) {
  * @returns {void}
  */
 export const detach_administrative_units = function (self) {
-	if (self._attached_map) {
-		disable_ua(self);
+	try {
+		if (self._attached_map) {
+			disable_ua(self);
+		}
+
+		remove_toolbar_button(self, self.ua_control);
+		remove_toolbar_panel(self, self.ua_panel);
+	} finally {
+		self.ua_control = null;
+		self.ua_panel = null;
+		self._ua_busy = false;
+		reset_armed_layer_state(self, 'ua');
 	}
-
-	remove_toolbar_button(self, self.ua_control);
-	remove_toolbar_panel(self, self.ua_panel);
-
-	self.ua_control = null;
-	self.ua_panel = null;
-	self._ua_busy = false;
-	reset_armed_layer_state(self, 'ua');
 }; //end detach_administrative_units
 
 // @license-end

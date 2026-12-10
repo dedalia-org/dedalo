@@ -170,16 +170,18 @@ const refresh_direct_layer_warning = function (self) {
  * @returns {void}
  */
 export const detach_map_image_download_control = function (self) {
-	if (self._map_image_layers_handler && self._attached_map) {
-		self._attached_map.off('layeradd layerremove', self._map_image_layers_handler);
+	try {
+		if (self._map_image_layers_handler && self._attached_map) {
+			self._attached_map.off('layeradd layerremove', self._map_image_layers_handler);
+		}
+		remove_toolbar_button(self, self.map_image_control);
+		remove_toolbar_panel(self, self.map_image_panel);
+	} finally {
+		self.map_image_control = null;
+		self.map_image_panel = null;
+		self._map_image_direct_line = null;
+		self._map_image_layers_handler = null;
 	}
-	remove_toolbar_button(self, self.map_image_control);
-	remove_toolbar_panel(self, self.map_image_panel);
-
-	self.map_image_control = null;
-	self.map_image_panel = null;
-	self._map_image_direct_line = null;
-	self._map_image_layers_handler = null;
 }; //end detach_map_image_download_control
 
 let dom_to_image_load_promise = null;

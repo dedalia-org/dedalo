@@ -210,13 +210,15 @@ const create_features_from_geojson = function (self, geojson) {
  * @returns {void}
  */
 export const detach_file_upload = function (self) {
-	clear_upload_messages(self.upload_panel);
-	remove_toolbar_button(self, self.upload_control);
-	remove_toolbar_panel(self, self.upload_panel);
-
-	self.upload_control = null;
-	self.upload_panel = null;
-	self._upload_busy = false;
+	try {
+		clear_upload_messages(self.upload_panel);
+		remove_toolbar_button(self, self.upload_control);
+		remove_toolbar_panel(self, self.upload_panel);
+	} finally {
+		self.upload_control = null;
+		self.upload_panel = null;
+		self._upload_busy = false;
+	}
 }; //end detach_file_upload
 
 // @license-end

@@ -291,29 +291,35 @@ tool_uca_maps.prototype.attach = async function () {
 	// runs (a re-render replaces it)
 	self._attached_map = self.geolocation.map;
 
-	// ORDER MATTERS: every button appends to one shared bar (toolbar.js), so
-	// this is the top-to-bottom order. New buttons were appended, never slotted
-	// in, so a known order does not move; that is why Legend sits lower than in
-	// v6. Catastro/UA are gated on the record's language (catastro.js), as in v6.
-	self.attach_console();
-	self.attach_map_image_download_control();
-	self.attach_object_viewer();
-	self.attach_onexone();
-	self.attach_xyz_basemaps();
-	self.attach_wms_services();
-	self.attach_catastro();
-	self.attach_administrative_units();
-	self.attach_file_upload();
-	self.attach_place_search();
-	self.attach_geolocate();
-	self.attach_legend();
-	self.attach_roman_empire();
-	// not a button: permanent map furniture in the bottom-right corner (scale_bar.js)
-	self.attach_scale_bar();
-	// not a button: the image half's own lifecycle hook, which rebuilds the
-	// overlays already saved on this record and keeps them following their
-	// carrier objects (image_upload.js)
-	self.attach_image_overlays();
+	// a failed attach leaves nothing on the map: core neither detaches nor keeps it
+	try {
+		// ORDER MATTERS: every button appends to one shared bar (toolbar.js), so
+		// this is the top-to-bottom order. New buttons were appended, never slotted
+		// in, so a known order does not move; that is why Legend sits lower than in
+		// v6. Catastro/UA are gated on the record's language (catastro.js), as in v6.
+		self.attach_console();
+		self.attach_map_image_download_control();
+		self.attach_object_viewer();
+		self.attach_onexone();
+		self.attach_xyz_basemaps();
+		self.attach_wms_services();
+		self.attach_catastro();
+		self.attach_administrative_units();
+		self.attach_file_upload();
+		self.attach_place_search();
+		self.attach_geolocate();
+		self.attach_legend();
+		self.attach_roman_empire();
+		// not a button: permanent map furniture in the bottom-right corner (scale_bar.js)
+		self.attach_scale_bar();
+		// not a button: the image half's own lifecycle hook, which rebuilds the
+		// overlays already saved on this record and keeps them following their
+		// carrier objects (image_upload.js)
+		self.attach_image_overlays();
+	} catch (error) {
+		await self.detach();
+		throw error;
+	}
 
 	return true;
 }; //end attach
@@ -323,28 +329,39 @@ tool_uca_maps.prototype.attach = async function () {
  * Every detach_X, in the reverse order of attach(): each takes off what its attach
  * added (buttons, panels, listeners, subscriptions, overlays) and gives back what
  * it took over. Tolerates a map already gone: core detaches after the component
- * dropped it. Keeps self.geolocation, which the next attach() needs.
+ * dropped it. Each step runs on its own: one that throws is reported and the rest
+ * still run, and each detach_X resets its state even then, so the next attach()
+ * builds every feature again. Keeps self.geolocation, which the next attach() needs.
  *
  * @returns {Promise<boolean>} always true
  */
 tool_uca_maps.prototype.detach = async function () {
 	const self = this;
 
-	detach_image_overlays(self);
-	detach_scale_bar(self);
-	detach_roman_empire(self);
-	detach_legend(self);
-	detach_geolocate(self);
-	detach_place_search(self);
-	detach_file_upload(self);
-	detach_administrative_units(self);
-	detach_catastro(self);
-	detach_wms_services(self);
-	detach_xyz_basemaps(self);
-	detach_onexone(self);
-	detach_object_viewer(self);
-	detach_map_image_download_control(self);
-	detach_console(self);
+	const steps = [
+		detach_image_overlays,
+		detach_scale_bar,
+		detach_roman_empire,
+		detach_legend,
+		detach_geolocate,
+		detach_place_search,
+		detach_file_upload,
+		detach_administrative_units,
+		detach_catastro,
+		detach_wms_services,
+		detach_xyz_basemaps,
+		detach_onexone,
+		detach_object_viewer,
+		detach_map_image_download_control,
+		detach_console,
+	];
+	for (const step of steps) {
+		try {
+			step(self);
+		} catch (error) {
+			console.error(`tool_uca_maps detach: ${step.name} failed`, error);
+		}
+	}
 
 	self._attached_map = null;
 
@@ -742,9 +759,8 @@ tool_uca_maps.prototype.set_geoman_edition = function (layer, enabled) {
 
 /**
  * DESTROY
- * Core detaches before it destroys; detach() again is a no-op then, and it is what
- * keeps a destroy that comes another way from leaving anything stuck to the map,
- * which belongs to component_geolocation and outlives the tool (the v6 defect).
+ * No detach here: core calls detach() first, and evicts the instance even when
+ * destroy() throws (docs/development/tools/js_lifecycle.md).
  *
  * @param {boolean} [delete_self=true]
  * @param {boolean} [delete_dependencies=false]
@@ -754,11 +770,10 @@ tool_uca_maps.prototype.set_geoman_edition = function (layer, enabled) {
 tool_uca_maps.prototype.destroy = async function (delete_self, delete_dependencies, remove_dom) {
 	const self = this;
 
-	await self.detach();
 	self.geolocation = null;
 
 	// common.destroy drops events_tokens only with delete_self; with the map
-	// detached above, a kept subscription would only fire into a torn-down tool
+	// detached before, a kept subscription would only fire into a torn-down tool
 	for (const token of self.events_tokens || []) {
 		event_manager.unsubscribe(token);
 	}

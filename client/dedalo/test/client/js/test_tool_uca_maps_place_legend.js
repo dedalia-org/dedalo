@@ -186,6 +186,7 @@ describe('TOOL_UCA_MAPS (live map: place and legend)', function () {
 			assert.equal(toasts[0].code, 'client.tool_uca_maps_failed');
 
 			const pending = search_places(tool, 'Sagunto');
+			await tool.detach(); // core detaches, then destroys
 			await tool.destroy(false, false, false);
 			assert.equal(tool.place_search_panel, null, 'expected the panel already torn down');
 			search.fail(new Error('Boom.'));
@@ -391,6 +392,7 @@ describe('TOOL_UCA_MAPS (live map: place and legend)', function () {
 		const panel = tool.place_search_panel;
 		assert.isTrue(panel.isConnected, 'expected the panel in the page before teardown');
 
+		await tool.detach(); // core detaches, then destroys
 		await tool.destroy(false, false, false);
 
 		assert.isFalse(
@@ -527,6 +529,7 @@ describe('TOOL_UCA_MAPS (live map: place and legend)', function () {
 			'expected the error listener bound at attach',
 		);
 
+		await tool.detach(); // core detaches, then destroys
 		await tool.destroy(false, false, false);
 
 		assert.equal(tool.geolocate_control, null, 'expected geolocate_control cleared');
@@ -657,6 +660,7 @@ describe('TOOL_UCA_MAPS (live map: place and legend)', function () {
 			'expected the scale bar drawn before teardown',
 		);
 
+		await tool.detach(); // core detaches, then destroys
 		await tool.destroy(false, false, false);
 
 		assert.equal(tool.scale_control, null, 'expected scale_control cleared');
@@ -1922,6 +1926,7 @@ describe('TOOL_UCA_MAPS (live map: place and legend)', function () {
 		tool.attach_legend();
 		const map_container_node = geolocation.map.getContainer();
 
+		await tool.detach(); // core detaches, then destroys
 		await tool.destroy(false, false, false);
 
 		assert.equal(tool.legend, null, 'expected the session legend cleared');

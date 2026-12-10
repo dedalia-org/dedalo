@@ -1322,6 +1322,7 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 
 		const pending = tool.search_wms_layers('https://example.com/geoserver/wms');
 
+		await tool.detach(); // core detaches, then destroys
 		await tool.destroy(false, false, false);
 		assert.equal(tool.wms_panel, null, 'expected the panel already torn down');
 
@@ -1391,6 +1392,7 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 
 			const pending = rows.map((row) => row.run());
 			assert.equal(failures.length, rows.length, 'expected every lookup in flight');
+			await tool.detach(); // core detaches, then destroys
 			await tool.destroy(false, false, false);
 			for (const fail of failures) fail(new Error('Boom.'));
 			await Promise.all(pending);
@@ -1604,6 +1606,7 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 			maxzoom: 18,
 		});
 
+		await tool.detach(); // core detaches, then destroys
 		await tool.destroy(false, false, false);
 		assert.isNull(
 			tool._source_opacity,
@@ -2003,6 +2006,7 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		const map_container_node = geolocation.map.getContainer();
 		const layer = geolocation.source_layers['stored:101'].layer;
 
+		await tool.detach(); // core detaches, then destroys
 		await tool.destroy(false, false, false);
 
 		assert.equal(tool.wms_control, null, 'expected wms_control cleared');
@@ -2295,6 +2299,7 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 			assert.include(map_credits(), 'Catastro, ', 'expected the dated credit while armed');
 			assert.isOk(credit_line(), "expected the parcel's credit line");
 
+			await tool.detach(); // core detaches, then destroys
 			await tool.destroy(false, false, false);
 
 			assert.notInclude(
@@ -2672,6 +2677,7 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 		stub_tool_request(async () => ({ ok: true, data: found }));
 		await check_catastro_at_point(tool, L.latLng(40.15, -3.65));
 		assert.isOk(credit());
+		await tool.detach(); // core detaches, then destroys
 		await tool.destroy(false, false, false);
 		assert.isNull(credit(), 'expected no credit once the tool is closed');
 	});
@@ -3107,6 +3113,7 @@ describe('TOOL_UCA_MAPS (live map: layers)', function () {
 			assert.isOk(tile_layer, 'precondition: the layer armed');
 			const map_container_node = geolocation.map.getContainer();
 
+			await tool.detach(); // core detaches, then destroys
 			await tool.destroy(false, false, false);
 
 			assert.isNull(tool[armed.control], `expected ${armed.control} cleared`);

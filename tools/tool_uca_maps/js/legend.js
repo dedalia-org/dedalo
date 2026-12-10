@@ -658,13 +658,15 @@ const raster_icon = async function (file) {
  * @returns {void}
  */
 export const detach_legend = function (self) {
-	remove_toolbar_button(self, self.legend_control);
-	remove_toolbar_panel(self, self.legend_panel);
-	remove_legend_overlay(self);
-
-	self.legend = null;
-	self.legend_control = null;
-	self.legend_panel = null;
+	try {
+		remove_toolbar_button(self, self.legend_control);
+		remove_toolbar_panel(self, self.legend_panel);
+		remove_legend_overlay(self);
+	} finally {
+		self.legend = null;
+		self.legend_control = null;
+		self.legend_panel = null;
+	}
 }; //end detach_legend
 
 // @license-end

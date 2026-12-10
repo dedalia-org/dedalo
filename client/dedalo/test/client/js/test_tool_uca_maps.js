@@ -467,6 +467,7 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 		}
 
 		assert.isOk(tool._toolbar_resize_observer, 'expected the map watched while the bar lives');
+		await tool.detach(); // core detaches, then destroys
 		await tool.destroy(false, false, false);
 		assert.isNull(tool._toolbar_resize_observer, 'expected the watch ended with the last button');
 	});
@@ -1457,9 +1458,84 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 	const destroy_map_component = async function () {
 		await geolocation.destroy(true);
 		assert.isNull(geolocation.map, 'precondition: the map is gone before the tool hears of it');
-		await tool.detach(); // a detach_* that needs the map rejects here
+		// a step that fails is reported, not thrown: none may fail here
+		const reported = [];
+		const real_error = console.error;
+		console.error = (...args) => reported.push(args);
+		try {
+			await tool.detach();
+		} finally {
+			console.error = real_error;
+		}
+		assert.deepEqual(reported, [], 'expected every detach_* to run clean with the map gone');
 		await tool.destroy(true, true, true);
 	}; //end destroy_map_component
+
+	// one failing step must not skip the rest, nor leave its own state set: a
+	// control left behind would stop the next attach from building the feature
+	it('a detach step that throws is reported; the others still run, and the next attach builds it again', async function () {
+		await run_attach();
+		const container = geolocation.map.getContainer();
+		const legend_button = tool.legend_control.getContainer();
+		tool.legend_control = {
+			getContainer() {
+				throw new Error('legend teardown failed');
+			},
+		};
+
+		const reported = [];
+		const real_error = console.error;
+		console.error = (...args) => reported.push(args);
+		try {
+			await tool.detach();
+		} finally {
+			console.error = real_error;
+		}
+
+		assert.lengthOf(reported, 1, 'expected the one failure reported');
+		assert.include(String(reported[0][0]), 'detach_legend');
+		assert.isNull(tool.legend_control, "expected the failed step's state reset");
+		assert.isNull(tool.console_control, 'expected the steps after it run');
+		assert.isNull(tool.roman_control, 'expected the steps before it run');
+		legend_button.remove(); // the node the failed step could not take off
+
+		await run_attach();
+		assert.isOk(tool.legend_control, 'expected the legend built again');
+		assert.isTrue(container.contains(tool.legend_control.getContainer()));
+	});
+
+	// core destroys a tool whose attach() failed without detaching it first: the
+	// half that was built must already be gone
+	it('an attach() that fails partway takes off what it had built', async function () {
+		tool.attach_legend = function () {
+			throw new Error('legend attach failed');
+		};
+		const container = geolocation.map.getContainer();
+		let thrown = null;
+		try {
+			await run_attach();
+		} catch (error) {
+			thrown = error;
+		}
+		assert.equal(thrown && thrown.message, 'legend attach failed');
+		assert.isNotOk(container.querySelector('.uca-maps-toolbar'), 'expected no bar left on the map');
+		assert.isNull(tool.console_control, 'expected the features built before it taken off');
+		assert.isNull(tool._attached_map, 'expected the attachment released');
+	});
+
+	// core detaches first and evicts the instance even when destroy() throws: a
+	// second detach inside destroy() would only repeat the teardown
+	it('destroy() does not detach again', async function () {
+		await run_attach();
+		await tool.detach();
+		let detaches = 0;
+		tool.detach = async function () {
+			detaches++;
+			return true;
+		};
+		await tool.destroy(false, false, false);
+		assert.equal(detaches, 0, 'expected no detach from destroy()');
+	});
 
 	// a re-render gives the component a new map before core detaches the tool:
 	// the teardown must still empty the map the tool was attached to
@@ -2945,6 +3021,7 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 				'expected the top-to-bottom order with section_lang ' + row.section_lang,
 			);
 
+			await tool.detach(); // core detaches, then destroys
 			await tool.destroy(false, false, false);
 		}
 	});
@@ -3064,6 +3141,7 @@ describe('TOOL_UCA_MAPS (live map: shell)', function () {
 		detach_xyz_basemaps(tool);
 		assert.equal(uca_link.parentElement, bar, 'expected the bar kept while a button remains');
 		assert.isTrue(bar.isConnected);
+		await tool.detach(); // core detaches, then destroys
 		await tool.destroy(false, false, false);
 		assert.isFalse(bar.isConnected, 'expected the bar removed with its last button');
 		assert.isNull(tool._toolbar_bar, 'expected no stale bar handle');

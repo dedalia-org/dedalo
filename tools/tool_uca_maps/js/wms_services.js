@@ -461,21 +461,23 @@ export const delete_wms_layer = async function (self, id) {
  * @returns {void}
  */
 export const detach_wms_services = function (self) {
-	if (self._attached_map) {
-		remove_map_listeners(self, 'detach_wms_services', [['layeradd', '_wms_layeradd_handler']]);
+	try {
+		if (self._attached_map) {
+			remove_map_listeners(self, 'detach_wms_services', [['layeradd', '_wms_layeradd_handler']]);
+		}
+		for (const [layer, opacity] of self._source_opacity_restore || []) {
+			layer.setOpacity(opacity);
+		}
+		remove_toolbar_button(self, self.wms_control);
+		remove_toolbar_panel(self, self.wms_panel);
+	} finally {
+		self.wms_control = null;
+		self.wms_panel = null;
+		self._wms_search_results = null;
+		self._source_opacity = null;
+		self._source_opacity_restore = null;
+		self._wms_layeradd_handler = null;
 	}
-	for (const [layer, opacity] of self._source_opacity_restore || []) {
-		layer.setOpacity(opacity);
-	}
-	remove_toolbar_button(self, self.wms_control);
-	remove_toolbar_panel(self, self.wms_panel);
-
-	self.wms_control = null;
-	self.wms_panel = null;
-	self._wms_search_results = null;
-	self._source_opacity = null;
-	self._source_opacity_restore = null;
-	self._wms_layeradd_handler = null;
 }; //end detach_wms_services
 
 // @license-end

@@ -226,6 +226,7 @@ describe('TOOL_UCA_MAPS (live map: roman)', function () {
 			assert.isTrue(radios(other)[1].checked, 'expected the second panel searching by id');
 			assert.isTrue(radios(tool)[0].checked, 'expected the first panel still searching by name');
 		} finally {
+			await other.detach(); // core detaches, then destroys
 			await other.destroy(false, false, false);
 		}
 	});
@@ -846,6 +847,7 @@ describe('TOOL_UCA_MAPS (live map: roman)', function () {
 		type_into(input, 'Gades');
 
 		assert.isOk(tool._roman_search_timer, 'expected the search waiting out the debounce');
+		await tool.detach(); // core detaches, then destroys
 		await tool.destroy(false, false, false); // BEFORE the debounce window elapses
 		// the dead tool also refuses a late search, so only the timer shows the cancel
 		assert.isNull(tool._roman_search_timer, 'expected teardown to clear the waiting timer');
@@ -1169,6 +1171,7 @@ describe('TOOL_UCA_MAPS (live map: roman)', function () {
 		mount_roman();
 		const map_container_node = geolocation.map.getContainer();
 
+		await tool.detach(); // core detaches, then destroys
 		await tool.destroy(false, false, false);
 
 		assert.equal(tool.roman_control, null, 'expected roman_control cleared');
@@ -1285,6 +1288,7 @@ describe('TOOL_UCA_MAPS (live map: roman)', function () {
 		try {
 			mount_roman();
 			assert.equal(added.length, 1, 'expected ONE capture mousedown listener on the map container');
+			await tool.detach(); // core detaches, then destroys
 			await tool.destroy(false, false, false);
 			assert.include(
 				removed,

@@ -209,13 +209,15 @@ export const clear_place_search = function (self) {
  * @returns {void}
  */
 export const detach_place_search = function (self) {
-	remove_toolbar_panel(self, self.place_search_panel);
-	remove_toolbar_button(self, self.place_search_control);
-
-	self.place_search_panel = null;
-	self.place_search_control = null;
-	self._place_results = null;
-	self._place_attribution = null;
+	try {
+		remove_toolbar_panel(self, self.place_search_panel);
+		remove_toolbar_button(self, self.place_search_control);
+	} finally {
+		self.place_search_panel = null;
+		self.place_search_control = null;
+		self._place_results = null;
+		self._place_attribution = null;
+	}
 }; //end detach_place_search
 
 // @license-end
