@@ -99,8 +99,9 @@ orphaned scratch directories idle for an hour, at boot and then hourly. GDAL is 
   the base64 copy run inside one permit (core's media admission), never queued for (`rate.limited`
   when none is free, like the binaries below). The file is built in memory, so it is bounded: past
   2000 vertices (or 100 000 characters of coordinates) the geometry is summarized instead of printed, a printed
-  key, value, caption or label is cut at 2000 characters, an image file over 4 MB is named instead
-  of embedded, and a document past 100 pages is refused (`pdf_too_long`, `media.too_large`).
+  key, value, caption or label is cut at 2000 characters, an image file over 4 MB, or one past the
+  40 MB the images may weigh together, is named instead of embedded (never read), and a document
+  past 100 pages is refused (`pdf_too_long`, `media.too_large`).
 
 Every download answers `{content_base64, filename, mime}` (`server/download_answer.ts`). The
 generated file is read whole and base64-encoded, so one over 100 MB is refused unread

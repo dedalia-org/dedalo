@@ -11,9 +11,10 @@ import { assertActionPermission } from '../../../src/core/tools/security.ts';
 import { OBJECT_GEOJSON_KEY_DIR } from '../js/upload_formats.js';
 import { withFreeConverterSlot } from './converter_permit.ts';
 import { downloadAnswer } from './download_answer.ts';
+import { MAX_DOWNLOAD_BYTES } from './gdal.ts';
 import { type EmbedRefusal, getImageFile, resolveEmbeddableImage } from './image_media.ts';
 import { PdfDocument } from './pdf_writer.ts';
-import { invalidOptions } from './reasons.ts';
+import { invalidOptions, tooLarge } from './reasons.ts';
 import { takeStagedJson } from './staged_upload.ts';
 import { toWebMercator } from './web_mercator.ts';
 
@@ -34,6 +35,11 @@ export const MAX_PROPERTY_CHARS = 2000;
 /** The sheet asks for the thumbnail, then the default tier: an original it
  * fell back to is named in the document, never read whole. */
 export const MAX_EMBEDDED_IMAGE_BYTES = 4 * 1024 * 1024;
+
+/** What all the embedded images may weigh together: the sheet, its base64 copy
+ * (4/3 of it) and the images read stay bounded, and the file stays well under
+ * `MAX_DOWNLOAD_BYTES`. An image past what is left is named, not read. */
+export const MAX_EMBEDDED_IMAGES_TOTAL_BYTES = 40 * 1024 * 1024;
 
 /** The geometry, the properties and 30 images fit well inside; the file is
  * built and base64-encoded in memory, so its size is refused, never streamed. */
@@ -271,6 +277,7 @@ async function composeReport(
 		});
 		pdf.rule();
 
+		let budget = MAX_EMBEDDED_IMAGES_TOTAL_BYTES;
 		for (const image of images) {
 			pdf.text(printableText(image.caption), { size: 10, bold: true });
 
@@ -283,24 +290,40 @@ async function composeReport(
 			}
 
 			const jpeg =
-				typeof image.outcome === 'string' ? image.outcome : await readEmbeddableJpeg(image.outcome);
+				typeof image.outcome === 'string'
+					? image.outcome
+					: await readEmbeddableJpeg(image.outcome, budget);
 			// the writer refuses a file that IS a jpeg by extension: a CMYK frame,
 			// or a truncated upload
 			const refusal = jpeg instanceof Uint8Array ? (pdf.image(jpeg) ? null : 'format') : jpeg;
+			if (jpeg instanceof Uint8Array && refusal === null) budget -= jpeg.length;
 			if (refusal !== null) {
 				pdf.text(
 					refusal === 'format'
 						? label('image_format', 'Not included: this image format cannot be embedded.')
 						: refusal === 'too_large'
 							? label('image_too_large', 'Not included: this image is too large to embed.')
-							: label('image_missing', 'Not included: this image could not be embedded.'),
+							: refusal === 'over_budget'
+								? label(
+										'image_over_budget',
+										'Not included: the images before it already fill the size limit of the document.',
+									)
+								: label('image_missing', 'Not included: this image could not be embedded.'),
 					{ size: 9, gap: 4 },
 				);
 			}
 		}
 	}
 
-	return pdf.build();
+	const built = pdf.build();
+	// a backstop: the bounds above keep the sheet far below it
+	if (built.length > MAX_DOWNLOAD_BYTES) {
+		throw tooLarge(
+			`The PDF sheet (${built.length} bytes) exceeds the ${MAX_DOWNLOAD_BYTES}-byte limit`,
+			'download_too_large',
+		);
+	}
+	return built;
 }
 
 /** Where one image's embeddable file is, or why there is none. */
@@ -318,13 +341,15 @@ async function resolveImagePath(
 }
 
 /** The bytes the sheet embeds for one image, or why there are none. */
-async function readEmbeddableJpeg(resolved: {
-	absolutePath: string;
-}): Promise<Uint8Array | EmbedRefusal | 'too_large'> {
+async function readEmbeddableJpeg(
+	resolved: { absolutePath: string },
+	budget: number,
+): Promise<Uint8Array | EmbedRefusal | 'too_large' | 'over_budget'> {
 	try {
 		const file = Bun.file(resolved.absolutePath);
 		if (!(await file.exists())) return 'missing';
 		if (file.size > MAX_EMBEDDED_IMAGE_BYTES) return 'too_large';
+		if (file.size > budget) return 'over_budget';
 		return new Uint8Array(await file.arrayBuffer());
 	} catch {
 		// a file swept since it was resolved: named in the document

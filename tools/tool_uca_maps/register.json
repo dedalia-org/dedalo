@@ -60,6 +60,9 @@
 		{ "lang": "lg-eng", "name": "pdf_image_too_large", "value": "Not included: this image is too large to embed." },
 		{ "lang": "lg-spa", "name": "pdf_image_too_large", "value": "No incluida: esta imagen es demasiado grande para incrustarla." },
 
+		{ "lang": "lg-eng", "name": "pdf_image_over_budget", "value": "Not included: the images before it already fill the size limit of the document." },
+		{ "lang": "lg-spa", "name": "pdf_image_over_budget", "value": "No incluida: las imágenes anteriores ya ocupan el tamaño máximo del documento." },
+
 		{ "lang": "lg-eng", "name": "pdf_vertices", "value": "Vertices" },
 		{ "lang": "lg-spa", "name": "pdf_vertices", "value": "Vértices" },
 

@@ -13,10 +13,12 @@ import { converterAdmission } from '../../src/core/media/engine/admission.ts';
 import type { GatedToolActionSpec } from '../../src/core/tools/module.ts';
 import { unguarded } from '../../src/core/tools/reason_keys.ts';
 import { OBJECT_GEOJSON_KEY_DIR } from '../../tools/tool_uca_maps/js/upload_formats.js';
+import { MAX_DOWNLOAD_BYTES } from '../../tools/tool_uca_maps/server/gdal.ts';
 import {
 	countVertices,
 	IMAGE_READ_GATE,
 	MAX_EMBEDDED_IMAGE_BYTES,
+	MAX_EMBEDDED_IMAGES_TOTAL_BYTES,
 	MAX_PDF_PAGES,
 	MAX_PRINTED_COORDINATE_CHARS,
 	MAX_PRINTED_VERTICES,
@@ -748,6 +750,54 @@ describe('objectPdfReport — bounded, whatever the object holds', () => {
 			const embedded = await sheetWith(tiny);
 			expect(await pdfText(embedded, 'small_image')).not.toContain('Not included');
 			expect((await pdfImages(embedded, 'small_image')).rows).toHaveLength(1);
+		},
+	);
+
+	test.skipIf(!HAVE_MAGICK)(
+		'the images together stay within their total: the one past it is named, never read (needs ImageMagick)',
+		async () => {
+			const IMAGE = { section_tipo: 'test3', tipo: 'test99', section_id: 905104 };
+			// each at the per-image limit, so exactly this many fill the total
+			const fitting = MAX_EMBEDDED_IMAGES_TOTAL_BYTES / MAX_EMBEDDED_IMAGE_BYTES;
+			const tiny = await realJpeg('budget');
+			const padded = new Uint8Array(MAX_EMBEDDED_IMAGE_BYTES);
+			padded.set(tiny, 0);
+			const sheet = await withImageFiles(
+				IMAGE,
+				[{ quality: 'default', extension: 'jpg', bytes: padded }] as const,
+				async () => {
+					const response = await objectPdfReport(
+						contextOf(
+							{
+								file_data: stagedJson(
+									OBJECT_GEOJSON_KEY_DIR,
+									{
+										type: 'Feature',
+										properties: {},
+										geometry: { type: 'Point', coordinates: [0, 0] },
+									},
+									-1,
+								),
+								images: Array.from({ length: fitting + 1 }, (_unused, index) => ({
+									...IMAGE,
+									name: `foto_${index}.jpg`,
+								})),
+								labels: { image_over_budget: 'LLENO-ES' },
+							},
+							-1,
+							{ admin: true },
+						),
+					);
+					return new Uint8Array(
+						Buffer.from(dataOf<{ content_base64: string }>(response).content_base64, 'base64'),
+					);
+				},
+			);
+			expect(sheet.length).toBeLessThan(MAX_DOWNLOAD_BYTES);
+			expect((await pdfImages(sheet, 'over_budget')).rows).toHaveLength(fitting);
+			const text = await pdfText(sheet, 'over_budget');
+			expect(text.split('LLENO-ES').length - 1).toBe(1);
+			expect(text).toContain(`foto_${fitting}.jpg`);
 		},
 	);
 
