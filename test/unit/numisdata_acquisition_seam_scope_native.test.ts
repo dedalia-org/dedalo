@@ -18,8 +18,8 @@
  * THE TRANSPORT OVERRIDE IS TEST-ONLY (review fold ab146cd5f8 S3 #2). A seam
  * also carries the harvesting door's `HarvestDeps` — its `hop` replaces the
  * socket (and the SSRF-pinned connect) with a scripted site. Census over the
- * engine corpus (src/, tools/, scripts/, tests excluded), the three tool seams
- * (numisdata and bibliography acquisition, import_rdf), each in a file of its own:
+ * engine corpus (src/, tools/, scripts/, tests excluded), the four tool seams
+ * (numisdata and bibliography acquisition, import_rdf, uca_maps), each in a file of its own:
  *  S4 every `with*SeamForTests` is named by NO other production file, not even in
  *     a comment, and by its own file only at its declaration (comments stripped)
  *     — only a gate opens a seam: no request, no tool option, no handler;
@@ -61,7 +61,7 @@
  * at module level and inside an accessor, a non-accessor function and a method
  * handler in a seam file, a deps door call in src/ and in scripts/, and
  * map_tile's own text under another path — each
- * found. Floors: all three
+ * found. Floors: all four
  * seams, ≥ 1 deps site PER SEAM (a walk that loses one tool's site is red even
  * when another gains one). Indexed: engineering/TRIPWIRES.md (own row), engineering/OUTBOUND_SPEC.md
  * §3 and §6.
@@ -520,12 +520,14 @@ describe('the harvesting transport override reaches the engine only through a te
 				'withAcquisitionSeamForTests',
 				'withBibliographySeamForTests',
 				'withImportRdfSeamForTests',
+				'withUcaMapsSeamForTests',
 			]),
 		);
 		// FLOOR, per seam (shrink-only): each tool's door call is found by its own walk
 		expect(census.depsSites.withAcquisitionSeamForTests).toBeGreaterThanOrEqual(1);
 		expect(census.depsSites.withBibliographySeamForTests).toBeGreaterThanOrEqual(1);
 		expect(census.depsSites.withImportRdfSeamForTests).toBeGreaterThanOrEqual(1);
+		expect(census.depsSites.withUcaMapsSeamForTests).toBeGreaterThanOrEqual(1);
 		expect(census.violations).toEqual([]);
 		// S8 measured: each seam file's RUNTIME exports, exactly
 		expect(census.seamFiles).toEqual({
@@ -541,6 +543,10 @@ describe('the harvesting transport override reaches the engine only through a te
 				'acquisitionHarvestDeps',
 				'acquisitionTargets',
 				'withAcquisitionSeamForTests',
+			],
+			'tools/tool_uca_maps/server/harvest_seam.ts': [
+				'ucaMapsHarvestDeps',
+				'withUcaMapsSeamForTests',
 			],
 		});
 		// S7: ONE exempt file — a second row is red until the spec says why
@@ -565,6 +571,11 @@ describe('the harvesting transport override reaches the engine only through a te
 				'withImportRdfSeamForTests',
 				'tools/tool_import_rdf/server/rdf_seam.ts',
 				'tools/tool_import_rdf/server/index.ts',
+			],
+			[
+				'withUcaMapsSeamForTests',
+				'tools/tool_uca_maps/server/harvest_seam.ts',
+				'tools/tool_uca_maps/server/index.ts',
 			],
 		] as const;
 		for (const [name, seamFile, index] of SEAMS) {

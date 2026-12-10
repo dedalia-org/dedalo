@@ -421,7 +421,8 @@ and each tool's accessor outside its seam, carry no override. Gate: `harvest_tra
 DEFENCE IN DEPTH — where test deps come from. A tool hands the door deps only from its own test
 seam: an AsyncLocalStorage opened by its `with*SeamForTests` function
 (`tool_numisdata_acquisition` `withAcquisitionSeamForTests`, `tool_bibliography_acquisition`
-`withBibliographySeamForTests`, `tool_import_rdf` `withImportRdfSeamForTests`), each in a file
+`withBibliographySeamForTests`, `tool_import_rdf` `withImportRdfSeamForTests`, `tool_uca_maps`
+`withUcaMapsSeamForTests` — which arms nothing: its gates open the arming scope themselves), each in a file
 that holds nothing but the seam, its store (never exported) and the accessors that read it —
 checked from the file's AST. A source census then checks, COARSELY, that no other production
 file names a seam function, that a door call's deps argument in a seam-owning tool is spelled
