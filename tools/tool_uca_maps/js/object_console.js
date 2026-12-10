@@ -264,7 +264,7 @@ export const ensure_uca_maps = function (layer) {
 export const ensure_uid = function (layer) {
 	const uca_maps = ensure_uca_maps(layer);
 	if (!uca_maps.uid) {
-		uca_maps.uid = Math.random().toString(36).slice(2) + Date.now().toString(36);
+		uca_maps.uid = crypto.randomUUID();
 	}
 	return uca_maps.uid;
 }; //end ensure_uid
