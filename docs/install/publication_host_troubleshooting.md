@@ -874,6 +874,7 @@ again.
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | (v1 only) a v1 install is refused: `bundle_refused` (`reserved_path`), naming `config_api/server_config_headers.php` | a `server_config_headers.php` sits in `v1/shared/`, and the release ships its own | remove it from `/home/museum.org/dedalo/publication_api/v1/shared/` (step 5), then push again |
+| **Push API releases** is refused: `bundle_refused:secret`, naming files under `publication/server_api` (or `node_modules/…`) | a file there is named like a credential (an `.env` copy such as `.env.bak` or `.env.development`, a `server_config_api.php` copy such as `server_config_api.php.orig`, a `*.pem`/`*.key` file) or holds a private key. The work system never sends one to a publication host — most often on a work system cloned from git, which builds the APIs from its files as they are on disk | move every named file out of `publication/server_api` on the work system, then push again |
 | an API install is refused: `shared_config_missing` | the API's configuration file in `shared/` does not exist yet (for v1, also the headers file when the release ships none) | create it as root (step 5), then install again |
 | (v1 only) a v1 install is refused: `shared_config_exposed` | the v1 configuration file is readable by its group or by others, is owned by root (created as root and never given to the v1 user), or is not a regular file | `chown museum_org_v1` it and `chmod 0400` it (step 5), then install again |
 

@@ -114,6 +114,19 @@ Merged since the last release; these ship with the next one.
     install Bun under `/opt/dedalo/bun/<version>/`. See
     [the work system under fapolicyd](./install/publication_host_rhel.md#the-work-system-under-fapolicyd).
 
+- **Pushing the Publication APIs never ships a credential file or a private key to a publication host.**
+
+    A work system with no verified release (an install from a git checkout) builds the Publication
+    API bundles from its own files as they stand. A copy of a credential file left in
+    `publication/server_api` — an edit backup such as `v2/.env.bak` or `.env.development`, a backup
+    copy of the v1 configuration file beside it — or a private key was packed into the
+    bundle and installed on the publication host with the work system's database credentials. The
+    bundles now apply the same rule the publication-host kit always applied: a file named like a
+    credential, any copy of the v1 configuration, or a file holding a private key stops the push with
+    `bundle_refused:secret`, naming every such file, and nothing is sent. Move the files out of
+    `publication/server_api` and push again. A bundle built before this update is rebuilt on the
+    next push instead of being reused.
+
 - **One oversized API request can no longer freeze or exhaust the server before it is refused.**
 
     Every API request was limited in size (8 MB for a logged-in user), but not in shape: a request of a few megabytes holding millions of tiny items made the server spend seconds and gigabytes of memory checking it, freezing every other user, before it was refused. Each request is now measured before anything else is done with it — how many values it holds, how deeply they nest, how long its longest list is and how much text it carries — and one past a limit is refused at once with a "request exceeds its budget" message. Each request also has a work budget: what it asks the server to do is counted before it is done, and a request that asks for too much is refused instead of running for minutes. The limits are configuration keys (`SERVER_REQUEST_MAX_NODES`, `SERVER_REQUEST_MAX_DEPTH`, `SERVER_REQUEST_MAX_ARRAY`, `SERVER_REQUEST_MAX_STRING_BYTES`, `SERVER_REQUEST_WORK_UNITS`) far above anything the application sends; an installation with a legitimate need raises the key the message names.
