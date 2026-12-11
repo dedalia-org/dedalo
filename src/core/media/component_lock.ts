@@ -156,6 +156,7 @@
  */
 
 import {
+	chmodSync,
 	closeSync,
 	existsSync,
 	linkSync,
@@ -171,7 +172,7 @@ import {
 	writeSync,
 } from 'node:fs';
 import { hostname } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { writeAtomicallySync } from './atomic.ts';
 
@@ -992,16 +993,46 @@ function linkIntoShare(lock: string, entry: string): RegisterOutcome {
 }
 
 /**
- * mkdir the locks dir (`recursive`) or a share dir — the ONE place a lock dir
- * gets its mode (owner + group: several instances' users share the group) —
- * tolerating one that already exists.
+ * THE PROCESSES TREE'S DIRECTORY MODE (RCY-352 / RCX-250): owner + GROUP read,
+ * write and search, setgid. Several instances sharing one processes dir
+ * (PRODUCTION §8.1) may run as different users of one shared group; each must
+ * create, link, rename and remove lock and pfile entries in a directory another
+ * created — which needs group WRITE on the directory (0o750 refused every lock to
+ * the second user), and setgid so every entry inherits the shared group rather
+ * than the creator's primary one. Nothing outside the group gets anything.
+ * Applied with chmod after the mkdir: mkdir's mode is masked by the umask
+ * (a 022 umask turned 0o2770 into 0o2750, the very defect).
  */
-function makeLockDir(dir: string, recursive: boolean): void {
+export const PROCESSES_DIR_MODE = 0o2770;
+
+/**
+ * mkdir a processes-tree directory (recursive or one level) and give the dirs IT
+ * created {@link PROCESSES_DIR_MODE} — the ONE place the processes tree (the
+ * job pfiles' dir, the locks dir, a share dir) gets its mode — tolerating one that
+ * already exists (left as its operator set it).
+ */
+export function makeProcessesTreeDir(dir: string, recursive: boolean): void {
+	let first: string | undefined;
 	try {
-		mkdirSync(dir, { recursive, mode: 0o750 });
+		first = mkdirSync(dir, { recursive, mode: PROCESSES_DIR_MODE });
+		if (!recursive) first = dir;
 	} catch (error) {
 		if (errnoOf(error) !== 'EEXIST') throw error;
+		return;
 	}
+	if (first === undefined) return; // recursive, and it all existed
+	// Every directory from the first one created down to `dir` — never above it
+	// (an ancestor that existed keeps its operator's mode).
+	const top = resolve(first);
+	for (let at = resolve(dir); ; at = dirname(at)) {
+		chmodSync(at, PROCESSES_DIR_MODE);
+		if (at === top || at === dirname(at)) break;
+	}
+}
+
+/** The lock dir / share dir maker (see {@link makeProcessesTreeDir}). */
+function makeLockDir(dir: string, recursive: boolean): void {
+	makeProcessesTreeDir(dir, recursive);
 }
 
 /**

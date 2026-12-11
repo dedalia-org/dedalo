@@ -1649,6 +1649,14 @@ remove the file by hand once its holder is known dead. A holder that cannot
 read its OWN lock retries, logs, keeps beating, and refuses to publish
 (`media.operation_failed`) rather than concluding the hold was lost.
 
+**The tree is created group-shared.** The engine creates the processes dir,
+`component_locks/` and every share dir with mode `2770` — owner and group read,
+write and search, setgid so every entry inherits the directory's group — set
+after the creation, so the umask cannot narrow it (`PROCESSES_DIR_MODE`,
+`src/core/media/component_lock.ts`). Instances running as different users must
+share one group that owns the dir. A directory the operator created beforehand
+keeps its own mode: give it that group and `chmod 2770`.
+
 **Crash residue cleans itself — on the next attempts, not by a timer.** A dead
 holder's lock is reclaimed by an acquire once the rule above says so: on the
 same machine by the first attempt; from another machine only by an attempt made

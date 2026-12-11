@@ -48,7 +48,6 @@
 
 import {
 	existsSync,
-	mkdirSync,
 	readdirSync,
 	readFileSync,
 	statSync,
@@ -86,6 +85,7 @@ import {
 	componentLockBusy,
 	componentLockIsOurs,
 	joinComponentShare,
+	makeProcessesTreeDir,
 	refreshComponentLock,
 	relabelComponentLock,
 	releaseComponentLock,
@@ -705,7 +705,9 @@ export function verifySmokeBootProcessesDirMount(probe: MountProbe = {}): void {
 function processesDir(): string {
 	const dir = configuredProcessesDir();
 	assertProcessesDirDeclared(dir, 'media jobs processesDir');
-	if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o750 });
+	// Group-writable + setgid (RCY-352): a second instance under another user of
+	// the shared group writes pfiles here too (component_lock.PROCESSES_DIR_MODE).
+	if (!existsSync(dir)) makeProcessesTreeDir(dir, true);
 	return dir;
 }
 

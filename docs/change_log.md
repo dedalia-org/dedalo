@@ -596,6 +596,10 @@ Merged since the last release; these ship with the next one.
     files proposed are the first in name order among the entries read, rather than across the
     whole folder; the panel still checks both files before it saves them.
 
+- **Several Dédalo instances running as different users can now share one media processes directory.**
+
+    The media processes directory and its lock directories are now created group-writable with the setgid bit (mode `2770`), whatever the umask. Before, they were created `0750`, so a second instance running as another user of the shared group could not take any audiovisual lock. A directory you created yourself keeps its mode: give it the shared group and `chmod 2770`.
+
 - **Publication host: the hourly audit trail rotation survives a power cut, and a Bun upgrade reaches it.**
 
     The hourly rotation that seals the agent's audit trail now saves the trail's latest entries to
@@ -928,7 +932,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 40 entries"
+??? note "Wire contract — 41 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -970,6 +974,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-unpublish-identity-and-gate`
     - `WC-2026-12-11-update-run-rollback-order-and-previous-tree`
     - `WC-2026-12-11-update-status-swap-location-lines`
+    - `WC-2026-12-11-upload-staging-quota`
 
 ## 7.0.0-beta.10 — 2026-12-08
 
