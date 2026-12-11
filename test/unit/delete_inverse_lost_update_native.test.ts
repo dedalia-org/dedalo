@@ -858,6 +858,14 @@ const DELETING_ROW_LOCKS: Readonly<Record<string, { count: number; reason: strin
 			'lockTldTeardownRows (2: the <tld>0 records and the ontology35 rows the teardown deletes) — ' +
 			'the rebuild lock order, one transaction for a multi-target delete',
 	},
+	'src/core/update/transform/locators.ts': {
+		count: 1,
+		reason:
+			'movePrimaryRows (RCY-077): the page CTE locks the rows its UPDATE RE-KEYS in the same ' +
+			'statement (section_tipo / section_id — the unique key), the mode a key-changing UPDATE takes ' +
+			'itself (no upgrade); to a locator target the record at the old address is GONE (a move is a ' +
+			'death + birth, the rebase rewrites every locator to it in the same transaction)',
+	},
 	'src/diffusion/jobs/queue.ts': {
 		count: 2,
 		reason:

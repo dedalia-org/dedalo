@@ -12,10 +12,12 @@
  * data loss. Four cases below pin exactly that.
  *
  * SCRATCH SURFACES (this file's namespace only — other agents write the same DB
- * concurrently): matrix_test rows with section_tipo='test3' and section_id in
- * 941000-941999; component tipos `zztportsrc1` / `zztporttgt1` (unique to this
- * file, so no other row in test3 can contribute a move). No table-global count
- * is asserted anywhere.
+ * concurrently): the DRY-RUN and refusal legs use matrix_test rows with
+ * section_tipo='test3' and section_id in 941000-941999 and component tipos
+ * `zztportsrc1` / `zztporttgt1` (unique to this file, so no other row in test3
+ * can contribute a move); the EXECUTED legs (section 9) run on the file's own
+ * scratch situation `zztpx` (counter-allocated records, swept, residue 0). No
+ * table-global count is asserted anywhere.
  *
  * ------------------------------------------------------------------------
  * STILL UNGATED after this file (stated per the plan's requirement):
@@ -23,11 +25,10 @@
  *    zzt* tipo has no ontology node, so the ONLY way to reach the guard is a
  *    section that resolves for one side and not the other — not constructible
  *    on a scratch surface without an ontology write);
- *  - the EXECUTE path entirely: the create→write-flat→link-portal→null-source
- *    →relocate-TM ORDER, and the partial-application window (there is NO
- *    transaction around those five steps; a failure between 1 and 3 leaves the
- *    data duplicated, between 3 and 4 leaves the TM orphaned). Executing it
- *    here would create real records through createSectionRecord + counters;
+ *  - the EXECUTE path is gated in section 9 (RCY-235: the chokepoint for source
+ *    and target, the actor, the paging, the walk ceiling) and by
+ *    obligation_ledger_native 7h/7i (observer mirrors, the relocation posture);
+ *    the TM relocation step's outcome is not asserted here;
  *  - PARTIAL: the four dry-run deltas ARE asserted below, but only for one
  *    scratch row (the delta ORDER and per-op detail strings are pinned; the
  *    multi-row accumulation is not).

@@ -32,7 +32,10 @@
  * tail relabelled page by page — the walk itself never holds a whole table's
  * address set.
  *
- * RCY-236 (2026-12-11, OPEN — the bound is the obligation ledger's): the pages
+ * RCY-236 (2026-12-11, OPEN — the bound is the obligation ledger's). THE ONE
+ * statement of this gap for every paged transform (move_lang here, move_locator
+ * locators.ts, move_to_portal portalize.ts point at it; the open state itself is
+ * the ledger row's, not a header's): the pages
  * bound the walk's OWN reads and writes, not the file's footprint. Every moved
  * row's post-write obligation stays in the server process until the file's
  * COMMIT — its ledger entry (with the before/after items), its commit-lane

@@ -16,27 +16,28 @@
  * links, and a section rename makes a dangling `"<new>"` locator resolve to a
  * renamed record. So every record the entry touched — each renamed record and
  * each record whose `relation` was rewritten — has its stored parent links
- * checked as ADDED once the entry's rewrites are all in (relations/parent.ts
- * assertParentLinkKeysAcyclic, BIRTH mode), under its row lock. A cycle through
+ * checked as ADDED once the entry's rewrites are all in (link_cycle_check.ts —
+ * the check move_locator shares), under its row lock. A cycle through
  * a changed edge passes through such a record, and one through an edge that
  * came alive passes through the renamed record it now reaches. A loop through
  * a touched record refuses the file — one already stored too: the operator
  * repairs it (the tree's loop repair still works) and reruns; a rename never
- * carries a loop forward silently. Gate: tree_cycle_race_native C6
- * `update.move_tld`.
+ * carries a loop forward silently. Gates: tree_cycle_race_native C6
+ * `update.move_tld` (the component rename) and `update.move_tld(section)` (the
+ * section rename bringing a dangling locator alive).
  */
 
 import { BULK_WRITABLE_MATRIX_TABLES, MATRIX_JSONB_COLUMNS } from '../../db/matrix.ts';
 import { sql } from '../../db/postgres.ts';
 import { ensureRecordGenerationTable } from '../../db/record_generation.ts';
 import { requiredOntologyTld } from '../../ontology/tld.ts';
-import { assertParentLinkKeysAcyclic } from '../../relations/parent.ts';
 import {
 	carryPendingTaskAddresses,
 	PENDING_TASK_TABLE,
 	type PendingTaskAddressMove,
 } from '../../section_record/pending_task_store.ts';
 import type { TipoMoveItem } from './definitions.ts';
+import { assertRowLinksAcyclic } from './link_cycle_check.ts';
 import type { TransformRecorder } from './report.ts';
 import { scalarCount } from './sql_util.ts';
 
@@ -125,7 +126,7 @@ export async function executeChangesInTipos(
 		// TM payload column too.
 		await rewriteEmbeddedTipo('matrix_time_machine', 'data', oldTipo, newTipo, recorder);
 		// 3b. ONT-5: no edge the rename changed or brought alive closes a loop.
-		for (const [table, ids] of touched) await assertTouchedLinksAcyclic(table, ids);
+		for (const [table, ids] of touched) await assertRowLinksAcyclic(table, ids);
 		// 4. the Pending tasks: their store carries them (the walk above cannot).
 		await carryPendingTasks({ kind: 'tipo', oldTipo, newTipo }, oldTipo, recorder);
 	}
@@ -433,39 +434,4 @@ async function rewriteEmbeddedTipo(
 			detail: `${needle}→${replacement} (${rows.length} rows)`,
 		});
 	return rows.map((row) => Number(row.id));
-}
-
-/** Records read per chunk by the cycle check below. */
-const CYCLE_CHECK_CHUNK = 500;
-
-/**
- * ONT-5 (RCY-400): each touched record of `table` (by row id) has every stored
- * parent link checked as ADDED (birth mode), under its row lock, in chunks.
- * Throws tree.cycle — the file rolls back.
- */
-async function assertTouchedLinksAcyclic(table: string, ids: readonly number[]): Promise<void> {
-	const unique = [...new Set(ids)].sort((a, b) => a - b);
-	for (let start = 0; start < unique.length; start += CYCLE_CHECK_CHUNK) {
-		const chunk = unique.slice(start, start + CYCLE_CHECK_CHUNK);
-		const rows = (await sql.unsafe(
-			`SELECT section_tipo, section_id, relation::text AS relation FROM "${table}"
-			  WHERE id = ANY(string_to_array($1, ',')::bigint[]) AND relation IS NOT NULL
-			  ORDER BY id FOR NO KEY UPDATE`,
-			[chunk.join(',')],
-		)) as { section_tipo: string; section_id: number; relation: string }[];
-		for (const row of rows) await assertRecordLinksAcyclic(table, row);
-	}
-}
-
-/** One record's stored parent links, every one checked as added. */
-async function assertRecordLinksAcyclic(
-	table: string,
-	row: { section_tipo: string; section_id: number; relation: string },
-): Promise<void> {
-	const relation = JSON.parse(row.relation) as Record<string, unknown>;
-	await assertParentLinkKeysAcyclic(
-		{ table, sectionTipo: row.section_tipo, sectionId: Number(row.section_id) },
-		Object.entries(relation).map(([key, value]) => ({ column: 'relation', key, value })),
-		'birth',
-	);
 }

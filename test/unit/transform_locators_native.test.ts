@@ -37,6 +37,7 @@
 
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { MATRIX_TABLE_ALLOWLIST } from '../../src/core/db/matrix.ts';
+import { insertMatrixRecordWithCounter } from '../../src/core/db/matrix_write.ts';
 import { runDetachedFromTransaction, sql, withTransaction } from '../../src/core/db/postgres.ts';
 import {
 	type RagRecordEvent,
@@ -46,7 +47,6 @@ import {
 	unregisterSectionDataListener,
 } from '../../src/core/section_record/save_event.ts';
 import {
-	assertSectionVacated,
 	executeChangesInLocators as executeChangesInLocatorsUnscoped,
 	movePrimaryRows as movePrimaryRowsUnscoped,
 	REBASE_PAGE_SIZE,
@@ -1010,18 +1010,119 @@ test('RCY-077: a page row deleted under the walk is skipped and the page refille
 	}
 }, 60_000);
 
-test('RCY-077: a section left partly unmoved REFUSES the file (no rebase over a split section)', async () => {
-	await cleanScratch();
-	await seedRow({ section_id: 901120, section_tipo: OLD_TIPO, data: { [KEY_TIPO]: ['left'] } });
-	try {
-		await expect(assertSectionVacated(OLD_TIPO)).rejects.toMatchObject({
-			code: 'update.refused',
-			coordinates: { rule: 'move_locator_incomplete', table: 'matrix_test', remaining: 1 },
+test(
+	'RCY-077: the FILE refuses a section left partly unmoved — move_locator_incomplete, no rebase, everything rolled back',
+	async () => {
+		await cleanScratch();
+		const ids: number[] = [];
+		for (let index = 0; index < 3; index++) {
+			ids.push(
+				await seedRow({
+					section_id: 901130 + index,
+					section_tipo: OLD_TIPO,
+					data: { [KEY_TIPO]: ['row'] },
+				}),
+			);
+		}
+		const refId = await seedRow({
+			section_id: 901139,
+			section_tipo: REF_TIPO,
+			relation: {
+				[KEY_TIPO]: [
+					{
+						type: 'dd151',
+						section_tipo: OLD_TIPO,
+						section_id: 901130,
+						from_component_tipo: KEY_TIPO,
+					},
+				],
+			},
 		});
+		const refBefore = (await readRow(refId)).relation;
+		const recorder = new TransformRecorder(false);
+		let planted = false;
+		try {
+			await expect(
+				withTransaction(() =>
+					executeChangesInLocators([moveItem()], recorder, {
+						onPrimaryPage: async (rows) => {
+							// after the first page that moved rows, one MOVED row is back in the old
+							// section below the walk's keyset: a row the walk can no longer move
+							if (!planted && rows > 0) {
+								planted = true;
+								await sql.unsafe('UPDATE matrix_test SET section_tipo = $1 WHERE id = $2', [
+									OLD_TIPO,
+									ids[0],
+								]);
+							}
+						},
+					}),
+				),
+			).rejects.toMatchObject({
+				code: 'update.refused',
+				coordinates: { rule: 'move_locator_incomplete', table: 'matrix_test', remaining: 1 },
+			});
+			expect(planted, 'FLOOR: the walk moved a page').toBe(true);
+			// refused BEFORE step 2: no locator was rebased, no counter advanced
+			expect(recorder.counts.rewrite_locator ?? 0).toBe(0);
+			expect(recorder.counts.advance_counter ?? 0).toBe(0);
+			// and the file rolled back: every row where it was, the reference untouched
+			expect((await readSection(OLD_TIPO)).map((row) => row.section_id)).toEqual([
+				901130, 901131, 901132,
+			]);
+			expect(await readSection(NEW_TIPO)).toEqual([]);
+			expect((await readRow(refId)).relation).toBe(refBefore);
+		} finally {
+			await cleanScratch();
+		}
+	},
+	RUN_TIMEOUT,
+);
+
+test(
+	'RCY-077: a create of the SOURCE section waits for the move — the counter fence, materialized when the section has no counter row',
+	async () => {
 		await cleanScratch();
-		// FLOOR: an emptied section passes
-		await assertSectionVacated(OLD_TIPO);
-	} finally {
-		await cleanScratch();
-	}
-});
+		await seedRow({ section_id: 901140, section_tipo: OLD_TIPO, data: { [KEY_TIPO]: ['row'] } });
+		// FLOOR (review C16): rows that never went through the allocator — no counter row to lock
+		expect(await counterValue(OLD_TIPO)).toBeNull();
+		const aborted = new Error('zz abort after the fence probe');
+		let creator: Promise<void> | null = null;
+		let creatorDone = false;
+		let blockedWhileMoving = false;
+		try {
+			await expect(
+				withTransaction(() =>
+					executeChangesInLocators([moveItem()], new TransformRecorder(false), {
+						onPrimaryPage: async () => {
+							if (creator !== null) return;
+							const [own] = (await sql.unsafe('SELECT pg_backend_pid() AS pid', [])) as {
+								pid: number;
+							}[];
+							// connection 2: a counter-allocated create of the section being moved
+							creator = runDetachedFromTransaction(async () => {
+								await insertMatrixRecordWithCounter('matrix_test', OLD_TIPO, {
+									data: { [KEY_TIPO]: ['born during the move'] },
+								});
+							}).finally(() => {
+								creatorDone = true;
+							});
+							await waitBlockedBy(Number(own?.pid), () => creatorDone);
+							blockedWhileMoving = !creatorDone;
+							throw aborted;
+						},
+					}),
+				),
+			).rejects.toBe(aborted);
+			await creator;
+			expect(
+				blockedWhileMoving,
+				'a create of the source section committed while it moved — the fence locked nothing, so the walk could pass its row',
+			).toBe(true);
+		} finally {
+			await (creator as Promise<void> | null)?.catch(() => {});
+			await cleanScratch();
+		}
+	},
+	RUN_TIMEOUT,
+);

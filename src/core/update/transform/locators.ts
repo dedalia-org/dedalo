@@ -16,13 +16,24 @@
  * is ADVANCED past the ids the move consumed, the matrix_time_machine tail is
  * re-keyed with the move, and a malformed section item is REPORTED instead of
  * silently dropped. See each helper's docblock.
+ *
+ * ONT-5 (review C4/C13, 2026-12-11): a move can bring a tree edge ALIVE. The
+ * records land at addresses above the destination counter, and a DANGLING
+ * parent locator elsewhere (legal — a save never refuses one) may already name
+ * one of them; if the moved record's own ancestry reaches that holder, the move
+ * closes a loop no locator rewrite touched. So after the rebase every moved
+ * record has its stored parent links checked as added (link_cycle_check.ts) —
+ * tree.cycle rolls the file back. Gate: tree_cycle_race_native C6
+ * `update.move_locator`.
  */
 
 import { encodeForJsonb } from '../../db/json_codec.ts';
 import { BULK_WRITABLE_MATRIX_TABLES, MATRIX_JSONB_COLUMNS } from '../../db/matrix.ts';
+import { counterFloorExpression, counterTableFor } from '../../db/matrix_write.ts';
 import { sql } from '../../db/postgres.ts';
 import { ensureRecordGenerationTable } from '../../db/record_generation.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { getMatrixTableFromTipo } from '../../ontology/resolver.ts';
 import type { KeyChange } from '../../section_record/obligation_ledger.ts';
 import {
 	carryPendingTaskAddresses,
@@ -33,6 +44,7 @@ import { afterRecordWrite, wholeRowCoveredSlots } from '../../section_record/rec
 import { fireRagRecordEvent } from '../../section_record/save_event.ts';
 import { transformActorUserId } from './actor.ts';
 import type { TipoMoveItem } from './definitions.ts';
+import { assertSectionLinksAcyclic } from './link_cycle_check.ts';
 import { rebaseLocatorsInValue } from './locator_rewrite.ts';
 import {
 	type MovedRecords,
@@ -200,9 +212,16 @@ async function advanceDestinationCounter(
 	});
 }
 
+/** Test seam of a move_locator run — production passes none. */
+export interface LocatorMoveOptions {
+	/** Observes each primary page's moved-row count, inside the file's transaction (awaited). */
+	onPrimaryPage?: (rows: number) => void | Promise<void>;
+}
+
 export async function executeChangesInLocators(
 	rawItems: unknown,
 	recorder: TransformRecorder,
+	options: LocatorMoveOptions = {},
 ): Promise<void> {
 	const items = Array.isArray(rawItems) ? (rawItems as TipoMoveItem[]) : [];
 	const sections = collectSectionMoves(items, recorder);
@@ -239,6 +258,7 @@ export async function executeChangesInLocators(
 			{ oldTipo, newTipo, base },
 			{ movedIds, touched },
 			recorder,
+			options,
 		);
 
 		// 1b. the Time Machine tail (D2) and the destination counter (D1). The
@@ -248,16 +268,10 @@ export async function executeChangesInLocators(
 		await advanceDestinationCounter(oldTipo, newTipo, base, touched, recorder);
 
 		// 2. rebase referencing locators in every jsonb column of every table
-		//    (app-layer walk — the id offset is per-reference).
-		for (const table of BULK_WRITABLE_MATRIX_TABLES) {
-			if (table === 'matrix_counter' || table === 'matrix_counter_dd') continue;
-			await rebaseReferencingLocators(table, oldTipo, newTipo, base, recorder);
-		}
-		// TM payloads carry locators too (D2, second face). MATRIX_JSONB_COLUMNS
-		// does not describe TM, so its one payload column is passed explicitly.
-		await rebaseReferencingLocators('matrix_time_machine', oldTipo, newTipo, base, recorder, {
-			columns: ['data'],
-		});
+		//    (app-layer walk — the id offset is per-reference), then (2b) ONT-5:
+		//    no edge the move brought alive closes a loop.
+		await rebaseEverywhere({ oldTipo, newTipo, base }, recorder);
+		for (const table of touched) await assertSectionLinksAcyclic(table, newTipo, movedIds);
 		// 3. set_move_identification_value hooks (append a "Moved from X" locator
 		//    to every moved record — move_identification.ts, RCX-148).
 		await applyIdentificationHooks(
@@ -267,6 +281,25 @@ export async function executeChangesInLocators(
 			recorder,
 		);
 	}
+}
+
+/**
+ * Step 2 — every locator naming the moved section is rebased, in every record
+ * table and in the Time Machine payloads (D2, second face: MATRIX_JSONB_COLUMNS
+ * does not describe TM, so its one payload column is passed explicitly).
+ */
+async function rebaseEverywhere(move: SectionMove, recorder: TransformRecorder): Promise<void> {
+	for (const table of RECORD_TABLES) {
+		await rebaseReferencingLocators(table, move.oldTipo, move.newTipo, move.base, recorder);
+	}
+	await rebaseReferencingLocators(
+		'matrix_time_machine',
+		move.oldTipo,
+		move.newTipo,
+		move.base,
+		recorder,
+		{ columns: ['data'] },
+	);
 }
 
 /** One section move: the old tipo, the new one, the id offset (the destination counter). */
@@ -291,11 +324,12 @@ async function moveSectionPrimaries(
 	move: SectionMove,
 	out: { movedIds: number[]; touched: string[] },
 	recorder: TransformRecorder,
+	options: LocatorMoveOptions,
 ): Promise<number> {
 	if (!recorder.dryRun) await fenceSourceCounters(move.oldTipo);
 	let movedCount = 0;
 	for (const table of RECORD_TABLES) {
-		const count = await primaryRowsOf(table, move, out.movedIds, recorder);
+		const count = await primaryRowsOf(table, move, out.movedIds, recorder, options);
 		movedCount += count;
 		if (count > 0) recordPrimaryMove(table, move, count, out.touched, recorder);
 	}
@@ -314,8 +348,10 @@ async function primaryRowsOf(
 	move: SectionMove,
 	movedIds: number[],
 	recorder: TransformRecorder,
+	options: LocatorMoveOptions,
 ): Promise<number> {
-	if (!recorder.dryRun) return movePrimaryRows(table, move, movedIds);
+	if (!recorder.dryRun)
+		return movePrimaryRows(table, move, movedIds, { onPage: options.onPrimaryPage });
 	return scalarCount(`SELECT count(*)::int AS count FROM "${table}" WHERE section_tipo = $1`, [
 		move.oldTipo,
 	]);
@@ -351,21 +387,10 @@ export interface PrimaryMoveOptions {
  * moved row's post-write obligations (W9 review3 S2-1). Answers how many moved;
  * pushes their NEW ids onto `movedIds`.
  *
- * RCY-236 (2026-12-11, OPEN — the bound is the obligation ledger's): the pages
- * bound the walk's OWN reads and writes, not the file's footprint. Every moved
- * row's post-write obligation stays in the server process until the file's
- * COMMIT — its ledger entry (with the before/after items), its commit-lane
- * closure and durable dd1604 row (section_record/obligation_ledger.ts
- * queueOnCommit), and a section-data fan-out closure per call
- * (section_record/save_event.ts fireSaveEvent) — so a file holds O(rows moved)
- * of them. The structural fix lives in the ledger: past a per-transaction
- * budget, entries are kept in dd1604 only and ONE commit action drains the
- * transaction's group from the store (the boot replay's path), and the
- * fan-out is coalesced per section_tipo per transaction. Not a per-page
- * commit: a half-applied move is not resumable (its offsets and rebases are
- * not idempotent), so the file stays one unit. `movedIds` itself is O(rows moved) too (the
- * provenance stamp's input).
- *
+ * RCY-236 (OPEN): the pages bound the walk's own reads and writes, not the
+ * obligations each moved row leaves until the file's COMMIT — the one statement
+ * of that gap is lang.ts's header. `movedIds` is O(rows moved) too (the
+ * provenance stamp's input and the cycle check's).
  *
  * A move CHANGES A RECORD'S ADDRESS: to everything downstream the record at the
  * old address is gone and one at the new address is born. So each row is a
@@ -418,22 +443,47 @@ export async function movePrimaryRows(
 	}
 }
 
-/** The counter tables a section's ids are allocated from (matrix_write.ts counterTableFor). */
-const COUNTER_TABLES = ['matrix_counter', 'matrix_counter_dd'] as const;
-
 /**
- * RCY-077 — FENCE the moving section's births until the file commits: lock its
- * counter row(s) FOR UPDATE. Every counter-allocated or explicit-id create
- * upserts that row (matrix_write.ts insertMatrixRecordWithCounter /
- * insertMatrixRecordWithExplicitId), so a concurrent create of the SOURCE
- * section waits for this transaction instead of committing a row the walk has
- * already passed. (A section with no counter row has never allocated an id
- * through the counter; assertSectionVacated still catches a row born anyway.)
+ * RCY-077 — FENCE the moving section's births until the file commits: hold its
+ * counter row(s) locked. Every counter-allocated create upserts that row
+ * (matrix_write.ts insertMatrixRecordWithCounter), so a concurrent create of the
+ * SOURCE section waits for this transaction instead of committing a row the walk
+ * has already passed. A fence must lock a row that EXISTS (review C16): a section
+ * with no counter row (rows seeded or imported past the allocator) would lock
+ * nothing, and the allocator's missing-counter branch would INSERT one and go on.
+ * So the row is MATERIALIZED first, at the counter floor (the highest id ever
+ * minted — exactly the value that branch would start from, so nothing is
+ * re-minted and nothing skipped) — an upsert whose conflict arm locks the row
+ * either way, GREATEST-raised (never lowered: matrix_counter_monotonic_tripwire).
+ * The counters fenced are those governing every table holding a row of the
+ * section, and the table a create of it would use (the ontology's); a tipo with
+ * neither has nothing a create could allocate.
  */
 async function fenceSourceCounters(oldTipo: string): Promise<void> {
-	for (const counterTable of COUNTER_TABLES) {
-		await sql.unsafe(`SELECT tipo FROM ${counterTable} WHERE tipo = $1 FOR UPDATE`, [oldTipo]);
+	for (const table of await sourceTablesOf(oldTipo)) {
+		const counterTable = counterTableFor(table);
+		const floor = counterFloorExpression(table, '$1::text');
+		await sql.unsafe(
+			`INSERT INTO ${counterTable} (tipo, value) VALUES ($1::text, ${floor})
+			 ON CONFLICT (tipo) DO UPDATE SET value = GREATEST(${counterTable}.value, EXCLUDED.value)`,
+			[oldTipo],
+		);
 	}
+}
+
+/** The record tables holding a row of `tipo`, plus the one the ontology resolves for it. */
+async function sourceTablesOf(tipo: string): Promise<string[]> {
+	const tables = new Set<string>();
+	const resolved = await getMatrixTableFromTipo(tipo);
+	if (resolved !== null) tables.add(resolved);
+	for (const table of RECORD_TABLES) {
+		const held = await scalarCount(
+			`SELECT count(*)::int AS count FROM (SELECT 1 FROM "${table}" WHERE section_tipo = $1 LIMIT 1) AS one`,
+			[tipo],
+		);
+		if (held > 0) tables.add(table);
+	}
+	return [...tables];
 }
 
 /**
