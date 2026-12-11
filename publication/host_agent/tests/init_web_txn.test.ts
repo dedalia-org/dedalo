@@ -213,6 +213,28 @@ describe('nginx_map_seed', () => {
     expect(host.entries.has(layout.host.nginxMapInclude)).toBe(false);
   });
 
+  // RCY-262: a host map already there (root rendered it from the instances' contributions, or an
+  // earlier run seeded it) is never written over by a seed-only render, nor removed by a rollback.
+  for (const which of ['live', 'seed'] as const) {
+    test(`a ${which === 'live' ? 'live host map' : '_seed.json'} already there: refused under the lock, NOTHING written, the hand map and the host map untouched`, () => {
+      const { layout, host, ports } = nginx();
+      host.seedFile(HAND, handMap);
+      const LIVE = `${layout.host.nginxMapDir}/dedalo_media_map.nginx.conf`;
+      const SEED = `${layout.host.nginxContribDir}/_seed.json`;
+      const present = which === 'live' ? LIVE : SEED;
+      host.seedFile(present, 'rendered from contrib/A.json\n');
+      const before = host.calls.length;
+      const result = seedNginxMap({ item: 'x', target: HAND, beforeSha: sha256(handMap), standalone: true, backup: BACKUP, seeded: [layout.host.nginxMapInclude] }, ports);
+      expect(result.outcome).toBe('failed');
+      expect(result.reason).toContain(`the host map is already there (${present})`);
+      expect(host.body(present)).toBe('rendered from contrib/A.json\n');
+      expect(host.body(HAND)).toBe(handMap);
+      for (const path of [LIVE, SEED, layout.host.nginxMapInclude, BACKUP].filter(path => path !== present)) expect(host.entries.has(path)).toBe(false);
+      const writes = host.calls.slice(before).filter(call => !/^(open|unlock|mkdir \/run|lstat) /.test(call));
+      expect(writes.filter(call => /^(writeBytesAtomic|writeTemp|rename|removeTree|removeTemp|chown|chmod|configtest|reload) /.test(call))).toEqual([]);
+    });
+  }
+
   test('a hand map the grammar refuses is never migrated', () => {
     const { host, ports } = nginx();
     const bad = handMap.replace('"_invalid_"', '"_other_"');

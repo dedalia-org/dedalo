@@ -37,8 +37,9 @@ import { dirname, join } from 'node:path';
 import { AUDIT_ACTION_ORIGIN } from '../../audit_actions';
 import type { InitExec } from '../exec_contract';
 import { PAIR_NAME_PATTERN } from '../exec_contract';
+import { executeRuleRuntime } from '../fapolicyd_instance';
 import type { FapolicydRules, RootOnlyRuntime } from '../fapolicyd_rules';
-import { FAPOLICYD_RULE_DIR, fapolicydRulesPath, judgeRuntimeDir, runtimeRefusedAdvice } from '../fapolicyd_rules';
+import { FAPOLICYD_RULE_DIR, fapolicydRulesPath, RECOMMENDED_RUNTIME_ROOT, runtimeRefusedAdvice } from '../fapolicyd_rules';
 import type { AgentLayout } from '../layout';
 import { ABSOLUTE_PATH_PATTERN, dedicatedEngineGroup } from '../layout';
 import { INIT_BASE } from '../lock';
@@ -66,9 +67,20 @@ export function workRulesName(user: string): string {
   return `work-${user.toLowerCase().replace(/[^a-z0-9_-]/g, '-')}`.slice(0, 64);
 }
 
-/** May a fapolicyd execute rule name the directory of this unit's Bun? (Its lstat facts, observe.ts bunLevelsOf.) */
-function workRuntime(unit: Pick<WorkUnit, 'bun' | 'bunLevels'>): ReturnType<typeof judgeRuntimeDir> {
-  return judgeRuntimeDir(dirname(unit.bun), path => unit.bunLevels?.get(path) ?? null);
+/**
+ * May a fapolicyd execute rule name the directory of this unit's Bun? THE ONE DOOR
+ * (fapolicyd_instance.ts executeRuleRuntime, RCY-123): root's alone all the way up (observe.ts
+ * bunLevelsOf) AND holding the Bun alone (observe.ts bunDirNamesOf; not listed = refused).
+ */
+function workRuntime(unit: Pick<WorkUnit, 'bun' | 'bunLevels' | 'bunDirNames'>): ReturnType<typeof executeRuleRuntime> {
+  const dir = dirname(unit.bun);
+  return executeRuleRuntime(unit.bun, path => unit.bunLevels?.get(path) ?? null, at => (at === dir ? (unit.bunDirNames ?? null) : null));
+}
+
+/** Why no rule is printed for a work unit's Bun, with where Bun belongs. */
+function workRuntimeRefused(bun: string, verdict: { readonly reason: string; readonly strangers?: true }): string {
+  if (verdict.strangers !== true) return runtimeRefusedAdvice(bun, verdict.reason);
+  return `no rule is printed for the Bun at ${bun}: ${verdict.reason}, which the same rule would let every account run (a fapolicyd execute rule names the Bun's directory whole). Bun belongs in a directory of its own: install it under ${RECOMMENDED_RUNTIME_ROOT}/<version>/ (root-owned, mode 0755: the layout the Dédalo installer uses), point the work system's service at it, then run init again`;
 }
 
 export interface WorkRuleFiles {
@@ -84,7 +96,8 @@ export interface WorkRuleFiles {
  *   - ONE file per account (workRulesName) holding ALL of that account's work units — the file
  *     is rewritten whole, so a second unit of the same account never replaces the first one's
  *     rules, and a unit already covered by it stays covered;
- *   - a unit's runtime only when its directory is root's alone all the way up (judgeRuntimeDir):
+ *   - a unit's runtime only when its directory is root's alone all the way up AND holds that Bun
+ *     alone (workRuntime → fapolicyd_instance.ts executeRuleRuntime, the one door):
  *     otherwise no execute rule, and the reason with where Bun belongs;
  *   - sorted (accounts, runtimes, trees): a re-run on the same host prints the same bytes.
  */
@@ -97,7 +110,7 @@ export function workRuleFiles(work: readonly WorkUnit[], needing: readonly WorkU
     for (const unit of work.filter(row => workRulesName(row.user) === name)) {
       const verdict = workRuntime(unit);
       const problem = !verdict.ok
-        ? runtimeRefusedAdvice(unit.bun, verdict.reason)
+        ? workRuntimeRefused(unit.bun, verdict)
         : FAPOLICYD_RULE_DIR.test(unit.checkout)
           ? null
           : `${unit.checkout} cannot be named in a fapolicyd rule (a space or a sign fapolicyd reads apart): move it to a plain path`;

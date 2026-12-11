@@ -1179,6 +1179,25 @@ describe('operator files (§5.10)', () => {
     expect(seededPaths(n.ctx)).toHaveLength(2);
     expect(decodeJournal(n.journalText()).records.find(r => r.phase === 'begin')?.detail).toMatchObject({ standalone: true, target: map });
   });
+
+  test('RCY-262: a host map already there is never "seeded" — not named, so neither a rollback nor a resume removes it', () => {
+    const n = makeWorld({ decl: siteHomeDeclaration({ web: { server: 'nginx', unit: 'nginx' } }) });
+    const LIVE = '/var/lib/dedalo_publication_host/_host/nginx_map/dedalo_media_map.nginx.conf';
+    const SEED = '/var/lib/dedalo_publication_host/_host/nginx_map/contrib/_seed.json';
+    n.host.seedFile(LIVE, 'rendered from contrib/A.json\n');
+    expect(seededPaths(n.ctx)).toEqual([SEED, '/etc/nginx/conf.d/dedalo_media_map.conf']);
+    n.host.seedFile(SEED, '{}\n');
+    expect(seededPaths(n.ctx)).toEqual(['/etc/nginx/conf.d/dedalo_media_map.conf']);
+    // A run that died before the transaction wrote anything: the resume finds the hand map
+    // untouched and removes only what the journal named — the live map and seed stay.
+    const map = '/etc/nginx/conf.d/dedalo_map.conf';
+    n.host.seedFile(map, 'MAP\n');
+    n.host.seedFile(`${INIT_DIR}/backup/5-dedalo_map.conf`, 'MAP\n', 0o600);
+    n.ctx.journal.append('web.nginx_manual_map.0a1b2c3d', 'begin', { target: map, backup: `${INIT_DIR}/backup/5-dedalo_map.conf`, beforeSha: sha('MAP\n'), standalone: true, seeded: seededPaths(n.ctx), previous: { uid: 0, gid: 0, mode: 0o644 } });
+    expect(resumeOpen(n.ctx.journal.unfinished(), n.ctx).settled[0]?.detail).toContain('untouched');
+    expect(n.host.body(LIVE)).toBe('rendered from contrib/A.json\n');
+    expect(n.host.body(SEED)).toBe('{}\n');
+  });
 });
 
 describe('keep_ref (spec §4.3 item 20)', () => {

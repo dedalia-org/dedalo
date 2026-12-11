@@ -174,7 +174,7 @@ import type {
   WorkUnit,
 } from './types';
 import { DRAFT_WORK_UNIT } from './types';
-import { configtestLines, handMapLines } from './web_txn';
+import { configtestLines, handMapLines, hostMapSeedFiles } from './web_txn';
 
 /* ── the doors ───────────────────────────────────────────────────────────────────── */
 
@@ -1041,6 +1041,13 @@ export function bunLevelsOf(fs: Pick<ObserveFs, 'lstat'>, bun: string): Readonly
   }
 }
 
+/** The names in the directory holding `bun` (WorkUnit.bunDirNames); null when it cannot be listed. */
+export function bunDirNamesOf(fs: Pick<ObserveFs, 'readDir'>, bun: string): readonly string[] | null {
+  if (!bun.startsWith('/')) return null;
+  const names = fs.readDir(dirname(bun));
+  return names === null ? null : Object.freeze([...names]);
+}
+
 function observeWork(
   draft: ObserveDraft,
   ports: ObservePorts,
@@ -1080,6 +1087,7 @@ function observeWork(
         checkout,
         bun: command?.argv[0] ?? command?.path ?? '',
         bunLevels: bunLevelsOf(fs, command?.argv[0] ?? command?.path ?? ''),
+        bunDirNames: bunDirNamesOf(fs, command?.argv[0] ?? command?.path ?? ''),
         env: Object.freeze(env),
         privateDir,
         privateUid: privateDir === '' ? null : ownerOf(fs, privateDir),
@@ -1105,6 +1113,7 @@ function observeWork(
         checkout: work.checkout,
         bun: work.bun,
         bunLevels: bunLevelsOf(fs, work.bun),
+        bunDirNames: bunDirNamesOf(fs, work.bun),
         // The private directory reaches the child the way a unit's Environment= would.
         env: Object.freeze<Record<string, string>>(work.private_dir === undefined ? {} : { DEDALO_PRIVATE_DIR: work.private_dir }),
         privateDir,
@@ -1192,6 +1201,12 @@ function secretMeta(fs: ObserveFs, path: string): SecretFileMeta | null {
   if (facts === null) return null;
   // Something that is not a regular file there (a symlink, a directory) is reported as not existing-as-a-file.
   return Object.freeze({ exists: facts.type === 'file', uid: facts.uid, gid: facts.gid, mode: facts.mode });
+}
+
+/** The live host map and `_seed.json` that are there (any type: a link there is there too). */
+function hostMapFilesOf(fs: ObserveFs, layout: AgentLayout): readonly string[] {
+  const { live, seed } = hostMapSeedFiles(layout.host);
+  return Object.freeze([live, seed].filter(path => fs.lstat(path) !== null));
 }
 
 function stateRootKind(fs: ObserveFs, io: ObservePorts['io'], layout: AgentLayout): DeclaredFacts['stateRoot'] {
@@ -1457,6 +1472,7 @@ export function observeDeclared(layout: AgentLayout, facts: HostFacts, ports: De
       locks: fs.lstat(layout.host.locksDir),
       nginxMap: fs.lstat(layout.host.nginxMapDir),
       mapInclude: fs.lstat(layout.host.nginxMapInclude),
+      hostMap: hostMapFilesOf(fs, layout),
       renderer: renderer === null ? null : Object.freeze({ grammar: renderer.grammar, digest: renderer.digest }),
       anyHomeBound: layout.homeBound || anySiblingHomeBound(siblings),
     }),

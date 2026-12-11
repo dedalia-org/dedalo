@@ -210,6 +210,12 @@ export interface WorkUnit {
    * execute rule may name that directory. Absent = not read: no rule is printed for it.
    */
   readonly bunLevels?: ReadonlyMap<string, PathFacts | null>;
+  /**
+   * The names in the directory holding `bun` (observe.ts bunDirNamesOf); null = it could not be
+   * listed. An execute rule names that directory WHOLE, so it may hold the Bun alone
+   * (fapolicyd_instance.ts executeRuleRuntime, RCY-123). Absent or null: no rule is printed for it.
+   */
+  readonly bunDirNames?: readonly string[] | null;
   readonly env: Readonly<Record<string, string>>;
   readonly privateDir: string;
   readonly privateUid: number | null;
@@ -464,6 +470,8 @@ export interface DeclaredFacts {
     readonly locks: PathFacts | null;
     readonly nginxMap: PathFacts | null;
     readonly mapInclude: PathFacts | null;
+    /** The live host map and `_seed.json` that are there (web_txn.ts hostMapSeedFiles): the hand-map seed is offered only onto none. */
+    readonly hostMap: readonly string[];
     readonly renderer: { readonly grammar: number; readonly digest: string } | null;
     /** S10: any declaration in configBase is home-bound. */
     readonly anyHomeBound: boolean;

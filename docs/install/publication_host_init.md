@@ -295,7 +295,7 @@ by id, in [troubleshooting](publication_host_troubleshooting.md#init-items).
 | Exit code | Meaning |
 | --- | --- |
 | 0 | done: everything is right, the agent answers its health check, and it is paired or the pairing commands were printed. Optional items may remain under *still to do* |
-| 1 | a dry run (or no terminal without `--yes`) found something to change; nothing was written |
+| 1 | a dry run (or no terminal without `--yes`) found something to change; nothing it compared was changed (see `--dry-run` below for the one file it withdraws) |
 | 2 | the command line is wrong |
 | 3 | refused: a decision is still open, a blocking item needs your action, you declined, a check failed, a secret was needed without a terminal, or another run holds the instance |
 | 4 | a change failed: what was rolled back, and how, is printed. A web server change its configuration test refused is put back, and the test's own error lines are printed under it; when the test fails with the previous file too, init says the configuration was already broken elsewhere. What the run had already changed stays (a re-run keeps it and goes on); the commands that would take it back (the accounts and groups it created, newest first, and the owners and booleans it changed) are printed apart, under *to undo what this run changed*, and are only for abandoning the install, never steps to finish it |
@@ -314,7 +314,7 @@ by id, in [troubleshooting](publication_host_troubleshooting.md#init-items).
 | `--yes` | apply every *will change* item without asking. It never answers a decision, never edits a file of yours, never sets an SELinux boolean and never types a secret |
 | `--decide <item-id>=<option>` | answer one decision, for example `--decide declaration.layout=system`. Repeat it for each. Through `install.sh`, an option the decision does not offer is refused by init, so only after the source and Bun are staged and, where fapolicyd runs, its rule file is read (no restart): the run then ends with exit 2, says which options there are and the command to run again, removes the stage and leaves fapolicyd's rules as they were |
 | `--resume` | continue a run that stopped halfway (the journal shows it); without it such a run is refused |
-| `--dry-run` | look and compare only; write nothing, not even the journal. On a terminal the report is the one the real run would print, *needs your action* included |
+| `--dry-run` | look and compare only: no journal, and nothing it compares is changed. One thing it does on its way out, on a host with fapolicyd: when the guided install's own rule file (`/etc/fapolicyd/rules.d/40-dedalo-pubhost-init-<instance>.rules`) is there, it takes the instance lock for that alone (creating `/var/lib/dedalo_publication_host_init/<instance>/init.lock` and its directories on a first run), removes the file and reloads fapolicyd's rules. Through `install.sh` that file was written for this same run, so the host ends as it was before `install.sh`, but for the lock file. When another run holds the instance the file is left to it. On a terminal the report is the one the real run would print, *needs your action* included |
 | `--questions` | list every question this host would be asked, in order, each with why it is asked and what each answer does; write nothing. It takes neither `--yes` nor `--resume` |
 | `--pair-name <name>` | the work system's name for this host (default: the instance) |
 | `--no-pair` | print the pairing commands instead of pairing |
@@ -498,7 +498,9 @@ ONE map, which the work system fills. When
 on the work system's **Apply media rules** pushes the map into it, for every instance on the host.
 On such a host the map must not be placed by hand. A map you placed earlier is found and offered
 as a decision (`web.nginx_manual_map.<id>`): init moves it into the host map in one configuration
-test and reload, with a backup, so the media rules never lose their variables. When another file
+test and reload, with a backup, so the media rules never lose their variables. It does so only on a
+host that has no host map yet. When another instance's rules already fill it, init asks you to
+remove the hand map yourself: moving it in would replace their rules with the hand map alone. When another file
 includes that map's file by name, the file stays and only its map blocks are removed: nginx
 refuses its whole configuration when a file named that way is missing.
 

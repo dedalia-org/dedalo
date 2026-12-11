@@ -714,6 +714,9 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['manual lines in a file that also needs the include: ONE item (the vhost edit), never two on one file', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ manualLines: [{ line: 7, text: '  Alias /dedalo/publication/server_api/v1 /x' }] })] } } }), `web.manual_lines.${vhostSha8(vhost())}`, { absent: true }],
   ['manual lines untrusted', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ manualLines: [{ line: 7, text: 'x' }], fileTrust: ['/etc/apache2/sites-available is group-writable'] })] } } }), `web.manual_lines.${vhostSha8(vhost())}`, { blocking: true, fact: /never edited/ }],
   ['nginx hand map, hashed', () => ({ facts: nginx({ foreignMaps: [{ file: '/etc/nginx/conf.d/dedalo_map.conf', line: 1, variable: 'dedalo_auth_key', fileSha: 'b'.repeat(64), standalone: true } as never] }) }), `web.nginx_manual_map.${sha8('/etc/nginx/conf.d/dedalo_map.conf')}`, { list: 'decision', operatorFile: true, options: ['act', 'manual'], action: 'nginx_map_seed' }],
+  // RCY-262: onto a host whose host map is already there, the seed is never offered — its render is the seed alone.
+  ['nginx hand map, the live host map already there', () => ({ facts: nginx({ foreignMaps: [{ file: '/etc/nginx/conf.d/dedalo_map.conf', line: 1, variable: 'dedalo_auth_key', fileSha: 'b'.repeat(64), standalone: true } as never] }), declared: { ...declaredFresh(), hostShared: { ...declaredFresh().hostShared, hostMap: ['/var/lib/dedalo_publication_host/_host/nginx_map/dedalo_media_map.nginx.conf'] } } }), `web.nginx_manual_map.${sha8('/etc/nginx/conf.d/dedalo_map.conf')}`, { blocking: true, options: ['manual'], fact: /the host map is already there \(\/var\/lib\/dedalo_publication_host\/_host\/nginx_map\/dedalo_media_map\.nginx\.conf\): init seeds it from a hand map only onto a host that has none/, command: /^remove the three map blocks from \/etc\/nginx\/conf\.d\/dedalo_map\.conf by hand/ }],
+  ['nginx hand map, only a _seed.json there', () => ({ facts: nginx({ foreignMaps: [{ file: '/etc/nginx/conf.d/dedalo_map.conf', line: 1, variable: 'dedalo_auth_key', fileSha: 'b'.repeat(64), standalone: true } as never] }), declared: { ...declaredFresh(), hostShared: { ...declaredFresh().hostShared, hostMap: ['/var/lib/dedalo_publication_host/_host/nginx_map/contrib/_seed.json'] } } }), `web.nginx_manual_map.${sha8('/etc/nginx/conf.d/dedalo_map.conf')}`, { blocking: true, options: ['manual'] }],
   ['nginx hand map, not hashed', () => ({ facts: nginx({ foreignMaps: [{ file: '/etc/nginx/nginx.conf', line: 30, variable: 'dedalo_svg_csp' }] }) }), `web.nginx_manual_map.${sha8('/etc/nginx/nginx.conf')}`, { blocking: true, fact: /did not hash/ }],
   ['nginx hand map, unparsable', () => ({ facts: nginx({ foreignMaps: [{ file: '/etc/nginx/nginx.conf', line: 30, variable: 'dedalo_svg_csp', fileSha: 'b'.repeat(64), parseProblem: 'a fourth map' } as never] }) }), `web.nginx_manual_map.${sha8('/etc/nginx/nginx.conf')}`, { blocking: true, fact: /a fourth map/ }],
   ['nginx our own map file is not foreign', () => ({ facts: nginx({ foreignMaps: [{ file: '/etc/nginx/conf.d/dedalo_media_map.conf', line: 1, variable: 'dedalo_auth_key' }] }) }), `web.nginx_manual_map.${sha8('/etc/nginx/conf.d/dedalo_media_map.conf')}`, { absent: true }],
@@ -1696,6 +1699,26 @@ describe('host.fapolicyd_work: which rule file is printed, and for which Bun (re
     expect(row.facts.join('\n')).toContain('/opt/dedalo/bun/<version>/');
     expect(row.facts.join('\n')).not.toMatch(/the commands write/);
     expect(row.options?.find(option => option.id === 'manual')?.effect).toMatch(/there is no command to run/);
+  });
+
+  // RCY-123: root's alone is not enough — the rule names the directory WHOLE (the one door,
+  // fapolicyd_instance.ts executeRuleRuntime, as for the agent's own rule and the install's Bun).
+  test('a Bun in a root-owned directory that holds other programs (/usr/local/bin/bun): NO rule, the strangers and where Bun belongs named', () => {
+    const SHARED = '/usr/local/bin/bun';
+    const row = work([workUnit({ bun: SHARED, bunLevels: bunLevels(SHARED), bunDirNames: ['bun', 'bunx', 'node', 'composer'] })]);
+    expect(row.list).toBe('decision');
+    expect(row.commands).toEqual([]);
+    expect(row.commands.join('\n')).not.toContain('dir=/usr/local/bin/');
+    const facts = row.facts.join('\n');
+    expect(facts).toContain('no rule is printed for the Bun at /usr/local/bin/bun: /usr/local/bin also holds composer, node, which the same rule would let every account run');
+    expect(facts).toContain('/opt/dedalo/bun/<version>/');
+    // A directory that could not be listed is refused too: what else it holds is unknown.
+    const unlisted = work([workUnit({ bun: SHARED, bunLevels: bunLevels(SHARED), bunDirNames: null })]);
+    expect(unlisted.commands).toEqual([]);
+    expect(unlisted.facts.join('\n')).toContain('/usr/local/bin could not be listed (what else it holds is unknown)');
+    expect(work([workUnit({ bun: SHARED, bunLevels: bunLevels(SHARED), bunDirNames: undefined })]).commands).toEqual([]);
+    // The control: the same directory holding the Bun alone gets its file.
+    expect(written(work([workUnit({ bun: SHARED, bunLevels: bunLevels(SHARED), bunDirNames: ['bun', 'bunx'] })])).size).toBe(1);
   });
 
   test('every way a runtime directory is not root\'s alone prints no rule; levels never read print none either', () => {

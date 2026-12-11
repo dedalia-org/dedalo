@@ -294,7 +294,23 @@ export function handMapLines(text: string): { lines: number[] } | { why: string 
   return { lines: [...lead, ...blocks] };
 }
 
-/** One transaction under the host web lock: seed the host map from the hand map, then remove it. */
+/**
+ * The host map's two files the hand-map seed would create: the live map and `_seed.json`. ONE
+ * spelling for observe (are they there?), act (seededPaths: what a rollback or a resume may
+ * remove) and the transaction (refused while either is there) — RCY-262.
+ */
+export function hostMapSeedFiles(host: { readonly nginxMapDir: string; readonly nginxContribDir: string }): { readonly live: string; readonly seed: string } {
+  return { live: join(host.nginxMapDir, HOST_MAP_FILE), seed: join(host.nginxContribDir, `${SEED_CONTRIBUTION}.json`) };
+}
+
+/**
+ * One transaction under the host web lock: seed the host map from the hand map, then remove it.
+ * ONLY onto a host with no host map yet (RCY-262): a live map — rendered by root from the
+ * instances' contributions, or seeded by an earlier run — or a `_seed.json` already there is
+ * never written over (the seed-only render would drop every contribution) and never removed by
+ * a rollback (it was not this run's). Compare offers the item only then; this refusal holds it
+ * at the moment of acting, under the lock.
+ */
 export function seedNginxMap(request: MapSeedRequest, ports: WebTxnPorts): TxnResult {
   if (ports.web.server !== 'nginx') return { outcome: 'failed', reason: 'the hand-map migration is nginx only' };
   const untrusted = operatorFileTrust(request.target, ports);
@@ -302,8 +318,7 @@ export function seedNginxMap(request: MapSeedRequest, ports: WebTxnPorts): TxnRe
     return { outcome: 'failed', reason: `not written — a non-root principal could swap it: ${untrusted.join('; ')}` };
   }
   const host = ports.layout.host;
-  const live = join(host.nginxMapDir, HOST_MAP_FILE);
-  const seedFile = join(host.nginxContribDir, `${SEED_CONTRIBUTION}.json`);
+  const { live, seed: seedFile } = hostMapSeedFiles(host);
   let lock: LockHandle;
   try {
     lock = takeLock(ports);
@@ -311,6 +326,8 @@ export function seedNginxMap(request: MapSeedRequest, ports: WebTxnPorts): TxnRe
     return { outcome: 'failed', reason: `the host web lock: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}` };
   }
   try {
+    const present = [live, seedFile].filter(path => ports.lstat(path) !== null);
+    if (present.length > 0) return { outcome: 'failed', reason: `the host map is already there (${present.join(', ')}): it is never seeded over; take the hand map out by hand, then re-run` };
     const before = ports.io.readOperatorFile(request.target);
     if (before.sha !== request.beforeSha) return { outcome: 'failed', reason: 'changed since shown; re-run' };
     const text = new TextDecoder().decode(before.bytes);

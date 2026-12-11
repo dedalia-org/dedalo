@@ -2077,7 +2077,9 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     // `--abort` for an instance init never ran here: nothing to forget — and no lock file, no
     // directory is created to say so (review3 #6).
     if (args.abort && world.fs.lstat(initDir) === null) return abortRun(world, sinks, initDir);
-    // No TTY without --yes IS a dry run (spec §1.2): no lock taken, no journal, nothing written.
+    // No TTY without --yes IS a dry run (spec §1.2): no journal, no change compared or asked. ONE
+    // write it does make, on its way out (withdrawAtTheEnd): when the guided install's own
+    // fapolicyd rule file is there, it takes the instance lock without waiting and withdraws it.
     const dry = isDryRun(args, world.prompter.interactive);
     let lockState: LockState = { held: false };
     if (dry) {
@@ -2352,8 +2354,9 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     // rewritten by bun.install for the Bun it installs) is for THIS run — it goes however a run
     // that holds the lock ends: refused, failed, stopped by Ctrl-C. A converged run withdrew it
     // already (endConverged). LAST: this process may be that Bun. A run without the lock (a dry
-    // run) leaves it: a run that holds the lock may be using it. The census (--questions) never
-    // touches it: install.sh puts it back as it was (questions_undo).
+    // run) withdraws it too when the file is there, taking the lock for that alone and without
+    // waiting; it leaves it only when another run holds the instance (that run may be using it).
+    // The census (--questions) never touches it: install.sh puts it back as it was (questions_undo).
     disarmStop();
     withdrawAtTheEnd(worldOfRun, phaseOfRun(), args.questions, args.instance, sinks, lock, keepRule);
     lock?.release();
@@ -2388,7 +2391,11 @@ function keepPending(world: InitWorld, journal: Journal | null, identity: string
 }
 
 /**
- * No TTY without --yes IS a dry run (spec §1.2): no lock taken, no journal, nothing written.
+ * No TTY without --yes IS a dry run (spec §1.2): no journal, nothing compared is changed. Its one
+ * write is the way out's (withdrawAtTheEnd): the guided install's own fapolicyd rule file, when
+ * there, is withdrawn under the instance lock taken for that alone (`<INIT_BASE>/<instance>/init.lock`,
+ * created with its directories on a fresh host) — under install.sh that file was written for this
+ * very run, so the host ends as it was before install.sh, but for the lock file.
  * `--abort` changes nothing on the host but what init itself keeps: it takes the lock, terminal or not.
  */
 function isDryRun(args: InitArgs, interactive: boolean): boolean {

@@ -136,7 +136,9 @@ installed, and no Dédalo rule file lets the work system's Bun run and open its 
 pairing fails with `EPERM` (*Operation not permitted*). **Fix:** run the commands init prints, as
 root: they write `/etc/fapolicyd/rules.d/40-dedalo-work-<account>.rules` (directories only, no
 trust entry) and load it with `fagenrules --load`. When init prints no command and says *no rule
-is printed for the Bun at …*, that Bun's directory is not root's alone: install Bun under
+is printed for the Bun at …*, that Bun's directory is not root's alone, or it holds other
+programs (a Bun at `/usr/local/bin/bun`: the rule would let every account run everything in
+`/usr/local/bin`), or it could not be listed: install Bun under
 `/opt/dedalo/bun/<version>/`, point the work system's service at it, and run init again
 ([the work system under fapolicyd](publication_host_rhel.md#the-work-system-under-fapolicyd)).
 
@@ -590,6 +592,13 @@ together and use only the later one, so one of the two would be ignored without 
 that holds only the map is removed; one that another file includes by name stays, without its map
 blocks. It stops when the file does not parse as the generated map: remove the three map blocks
 by hand, then re-run.
+
+It also stops, as *the hand-placed media map in <file>*, when the host map is already there
+(`/var/lib/dedalo_publication_host/_host/nginx_map/dedalo_media_map.nginx.conf`, or its
+`contrib/_seed.json`): another instance on this server already has its rules in it. Moving the
+hand map in would replace the host map with the hand map alone and drop every other instance's
+rules, so init never does it. Remove the three map blocks from that file by hand, reload nginx,
+then re-run. The host map already defines the same variables.
 
 The map of a Dédalo work system on the same server (written by its installer, loaded by
 `/etc/nginx/conf.d/dedalo-00-media-map.conf`) never appears here: init leaves it as it is and

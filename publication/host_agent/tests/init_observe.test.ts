@@ -429,6 +429,8 @@ describe('observeHostWide — EL 9, SELinux enforcing, httpd, AppStream + Remi',
           ['/usr', { type: 'dir', uid: 0, gid: 0, mode: 0o755 }],
           ['/', { type: 'dir', uid: 0, gid: 0, mode: 0o755 }],
         ]),
+        // the names in the Bun's directory (RCY-123): /usr/local/bin is not there to list
+        bunDirNames: null,
         env: {},
         privateDir: '/srv/dedalo/site/private',
         privateUid: 1500,
@@ -574,7 +576,7 @@ describe('observeHostWide — SELinux branches and loud failures', () => {
     const work = { checkout: '/srv/dedalo/site/master_dedalo', user: 'dedalo_site', bun: '/usr/local/bin/bun' };
     const named = observeHostWide({ ...EL_DRAFT, work }, ports(bareHost()));
     expect(named.work).toEqual([
-      { unit: 'draft.work', origin: 'draft', ...work, bunLevels: expect.any(Map), group: 'dedalo_site', env: {}, privateDir: '/srv/dedalo/site/private', privateUid: 1500, fragmentPending: true, processes: null },
+      { unit: 'draft.work', origin: 'draft', ...work, bunLevels: expect.any(Map), bunDirNames: null, group: 'dedalo_site', env: {}, privateDir: '/srv/dedalo/site/private', privateUid: 1500, fragmentPending: true, processes: null },
     ]);
     // The block's Bun is read like a unit's: its directory and every one above it, up to /.
     expect([...(named.work[0]?.bunLevels?.keys() ?? [])]).toEqual(['/usr/local/bin', '/usr/local', '/usr', '/'
@@ -1093,6 +1095,8 @@ function declaredHost(homeUid = 1002): { host: FakeHost; declared: DeclaredPorts
   put(host, `${H}/dedalo/publication_api/v2/shared/v2.env`, null, FILE(0, 0o640));
   host.entries.set(layout.host.locksDir, DIR(0, 0o750));
   put(host, `${layout.host.mapRendererDir}/VERSION`, `${JSON.stringify({ digest: 'a'.repeat(64), from: 'other_org', grammar: 2 })}\n`);
+  // A `_seed.json` an earlier run left (RCY-262: the hand-map seed is offered only onto none).
+  host.entries.set(`${layout.host.nginxContribDir}/_seed.json`, FILE(0, 0o644));
   host.files.set('/etc/dedalo_publication_host/other_org.json', JSON.stringify(SYSTEM_SIBLING));
   host.files.set('/etc/dedalo_publication_host/broken.json', '{ not json');
   Object.assign(host.handlers, {
@@ -1329,6 +1333,8 @@ describe('observeDeclared — the home layout on the EL 9 enforcing host', () =>
 
   test('host-wide state, API config metadata, the plan refused (accounts missing), the units', () => {
     expect(result.hostShared).toMatchObject({ group: true, nginxMap: null, mapInclude: null, renderer: { grammar: 2, digest: 'a'.repeat(64) } });
+    // the host map's files that are there: the seed, not the live map
+    expect(result.hostShared.hostMap).toEqual([`${layout.host.nginxContribDir}/_seed.json`]);
     expect(result.hostShared.locks?.mode).toBe(0o750);
     expect(result.apiConfig.v2).toEqual({ exists: true, uid: 0, gid: 0, mode: 0o640 });
     expect(result.apiConfig.v1).toBeNull();

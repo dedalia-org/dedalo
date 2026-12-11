@@ -60,7 +60,13 @@
  * PURE, ZERO-DEPENDENCY.
  */
 import { basename, dirname } from 'node:path';
-import type { FapolicydRules, RootOnlyRuntime, RuntimeLstat } from './fapolicyd_rules';
+import type {
+	FapolicydRules,
+	RootOnlyRuntime,
+	RuntimeJudgeOptions,
+	RuntimeLstat,
+	RuntimeVerdict,
+} from './fapolicyd_rules';
 import {
 	FAPOLICYD_RULE_DIR,
 	fapolicydRulesCover,
@@ -194,18 +200,40 @@ export function runtimeStrangers(bunBin: string, names: readonly string[]): stri
 	return names.filter((name) => !own.has(name)).sort();
 }
 
-/** Why the Bun's directory may not be named for what else it holds, or null. */
-function strangersProblem(layout: AgentLayout, dir: string, list: RuntimeListing): string | null {
-	const names = list(dir);
-	if (names === null) return `${dir} could not be listed (what else it holds is unknown)`;
-	const strangers = runtimeStrangers(layout.bunBin, names);
-	if (strangers.length === 0) return null;
+/**
+ * May an execute rule name `bun`'s directory, for a Bun at `bun`? — THE ONE DOOR (RCY-123). Every
+ * writer of an execute rule for a Bun asks it: the instance's own rule file (judgedRuntime), the
+ * install's own Bun (init/bun_admit.ts) and the work system's (init/pair.ts workRuleFiles).
+ * Two laws, both needed: the directory and every one above it are root's alone (judgeRuntimeDir),
+ * and the directory holds the Bun and nothing else (runtimeStrangers) — root's-alone was the
+ * only judgement once, and a /usr/local/bin/bun rendered "every account may run every program
+ * under /usr/local/bin/". A directory that could not be listed is refused: what else it holds is
+ * unknown. `strangers` says which law refused (the callers word their advice by it).
+ */
+export function executeRuleRuntime(
+	bun: string,
+	lstat: RuntimeLstat,
+	list: RuntimeListing,
+	options: RuntimeJudgeOptions = {},
+): RuntimeVerdict | { readonly ok: false; readonly reason: string; readonly strangers: true } {
+	const dir = dirname(bun);
+	const verdict = judgeRuntimeDir(dir, lstat, options);
+	if (!verdict.ok) return verdict;
+	const names = options.absent === 'root_creates' && lstat(dir) === null ? [] : list(dir);
+	if (names === null)
+		return {
+			ok: false,
+			reason: `${dir} could not be listed (what else it holds is unknown)`,
+			strangers: true,
+		};
+	const strangers = runtimeStrangers(bun, names);
+	if (strangers.length === 0) return verdict;
 	const shown = strangers
 		.slice(0, STRANGERS_NAMED)
 		.map((name) => JSON.stringify(name).slice(1, -1));
 	const rest =
 		strangers.length > shown.length ? ` and ${strangers.length - shown.length} more` : '';
-	return `${dir} also holds ${shown.join(', ')}${rest}, which the same rule would let every account run. Bun belongs in a directory of its own: install it under ${RECOMMENDED_RUNTIME_ROOT}/<version>/ (root-owned, mode 0755), declare that path as bun_bin, then run the guided install again`;
+	return { ok: false, reason: `${dir} also holds ${shown.join(', ')}${rest}`, strangers: true };
 }
 
 /** One runtime directory judged: the value an execute rule may name, or why none is rendered for it. */
@@ -215,16 +243,15 @@ function judgedRuntime(
 	lstat: RuntimeLstat,
 	list: RuntimeListing,
 ): RootOnlyRuntime | string {
-	const verdict = judgeRuntimeDir(
-		entry.dir,
-		lstat,
-		entry.created ? { absent: 'root_creates' } : {},
-	);
-	if (!verdict.ok)
-		return `${verdict.reason}. A rule lets every account run any program under the directory it names, so that directory and every one above it must be root's alone`;
-	// The renderer's directory is created and filled by the plan itself: nothing of anyone else's is in it.
-	if (entry.created) return verdict.runtime;
-	return strangersProblem(layout, entry.dir, list) ?? verdict.runtime;
+	// The renderer's directory is created and filled by the plan itself: nothing of anyone else's is
+	// in it, so only the tree is judged. The Bun's directory passes the one door.
+	const verdict = entry.created
+		? judgeRuntimeDir(entry.dir, lstat, { absent: 'root_creates' })
+		: executeRuleRuntime(layout.bunBin, lstat, list);
+	if (verdict.ok) return verdict.runtime;
+	if ('strangers' in verdict)
+		return `${verdict.reason}, which the same rule would let every account run. Bun belongs in a directory of its own: install it under ${RECOMMENDED_RUNTIME_ROOT}/<version>/ (root-owned, mode 0755), declare that path as bun_bin, then run the guided install again`;
+	return `${verdict.reason}. A rule lets every account run any program under the directory it names, so that directory and every one above it must be root's alone`;
 }
 
 /** Each runtime directory judged root's alone — and the Bun's, the Bun's alone; a refusal is said with what the rule would have given away. */

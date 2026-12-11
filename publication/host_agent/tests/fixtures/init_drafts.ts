@@ -9,7 +9,7 @@
  * `declaredFor(layout)` is the second pass of a FRESH host (nothing of ours exists yet);
  * `compareCtx()` a source-mode run. Instance `demo`, domain `example.org` (RFC 2606).
  */
-import { dirname } from 'node:path';
+import { basename, dirname } from 'node:path';
 import type { AgentLayout } from '../../src/provision/layout';
 import type { DraftDeclaration } from '../../src/provision/init/draft';
 import type {
@@ -132,6 +132,8 @@ export function workUnit(overrides: Partial<WorkUnit> = {}): WorkUnit {
     checkout: '/opt/dedalo/master_dedalo',
     bun,
     bunLevels: bunLevels(bun),
+    // The Bun's directory holds the Bun alone (its installer's second name included).
+    bunDirNames: [basename(bun), 'bunx'],
     env: { DEDALO_PRIVATE_DIR: '/opt/dedalo/private' },
     privateDir: '/opt/dedalo/private',
     privateUid: 1001,
@@ -368,7 +370,7 @@ export function declaredFresh(overrides: Partial<DeclaredFacts> = {}): DeclaredF
       worldReadableCount: 1,
     },
     selinuxPending: [],
-    hostShared: { group: false, locks: null, nginxMap: null, mapInclude: null, renderer: null, anyHomeBound: false },
+    hostShared: { group: false, locks: null, nginxMap: null, mapInclude: null, hostMap: [], renderer: null, anyHomeBound: false },
     apiConfig: { v2: null, v1: null },
     hostState: null,
     plan: null,
