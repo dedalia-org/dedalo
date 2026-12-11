@@ -474,6 +474,81 @@ describe('MediaCopyWorker', () => {
 		expect(order).toEqual(['withdrawNow', 'sync:test3_7', 'exclusive']);
 	});
 
+	test('RCX-207: a withdrawal whose keys MERGE into an already-queued run is awaited by that run (read at its start, not when it was queued)', async () => {
+		const running = gated();
+		const slowSecond = gated();
+		const order: string[] = [];
+		let runs = 0;
+		const created = new MediaCopyWorker({
+			listHosts: () => ['pub1'],
+			publishDebounceMs: 60_000,
+			syncHost: async (_host, keys) => {
+				runs += 1;
+				order.push(`sync:${keys.join(',')}`);
+				if (runs === 1) await running.gate;
+				return null;
+			},
+			withdrawNow: async (_host, keys) => {
+				if (keys.includes('test3_2')) await slowSecond.gate;
+				order.push(`withdrawNow:${keys.join(',')}`);
+			},
+		});
+		stops.push(() => created.stop());
+		const first = created.sync('pub1'); // the running unit
+		await Bun.sleep(1);
+		created.notify('test3_1', false); // its withdrawal (fast) + a QUEUED run
+		await Bun.sleep(5);
+		created.notify('test3_2', false); // its withdrawal (slow) MERGES into that queued run
+		await Bun.sleep(1);
+		running.release();
+		await first;
+		// An unordered lane starts the queued run now, while test3_2's withdrawal is in flight.
+		await Bun.sleep(20);
+		slowSecond.release();
+		await created.idle();
+		expect(order).toEqual([
+			'sync:',
+			'withdrawNow:test3_1',
+			'withdrawNow:test3_2',
+			'sync:test3_1,test3_2',
+		]);
+	});
+
+	test('RCX-207: exclusive work waits for a withdrawal begun AFTER it was queued, before its turn', async () => {
+		const running = gated();
+		const slow = gated();
+		const order: string[] = [];
+		const created = new MediaCopyWorker({
+			listHosts: () => ['pub1'],
+			publishDebounceMs: 60_000,
+			syncHost: async (_host, keys) => {
+				order.push(`sync:${keys.join(',')}`);
+				if (keys.length === 0) await running.gate;
+				return null;
+			},
+			withdrawNow: async () => {
+				await slow.gate;
+				order.push('withdrawNow');
+			},
+		});
+		stops.push(() => created.stop());
+		const first = created.sync('pub1');
+		await Bun.sleep(1);
+		const work = created.exclusive('pub1', async () => {
+			order.push('exclusive');
+			return 1;
+		});
+		created.notify('test3_9', false); // begun after the exclusive unit was queued
+		await Bun.sleep(1);
+		running.release();
+		await first;
+		await Bun.sleep(20);
+		slow.release();
+		await work;
+		await created.idle();
+		expect(order.indexOf('withdrawNow')).toBeLessThan(order.indexOf('exclusive'));
+	});
+
 	test('exclusive work receives the lane pre-empt drain; a queued run starting clears it', async () => {
 		const drained: string[][] = [];
 		const { gate, release } = gated();
