@@ -675,7 +675,13 @@ describe('media protection: the MEDIA-03 response headers stay in lockstep', () 
 			HTACCESS.indexOf('# Protect working files'),
 		);
 		expect(branch).toContain('Require all denied');
-		expect(branch).toContain('Require all granted'); // the envelope stays reachable
+		// RCX-095: the image envelope is a curator drawing, not a fixed template — with no
+		// CSP it is refused too. Nothing in the branch grants anything back.
+		expect(branch).not.toContain('Require all granted');
+		expect(branch).not.toContain('<If "');
+		// the deny covers every quarantine extension, the envelope's .svg included
+		const deny = /<FilesMatch "\(\?i\)\\\.\(([^)]+)\)\$">\s*Require all denied/.exec(branch);
+		expect(deny?.[1]?.split('|')).toContain('svg');
 	});
 
 	test('the Apache <If> is merged AFTER the <FilesMatch> it overrides', () => {

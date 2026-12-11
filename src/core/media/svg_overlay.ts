@@ -33,7 +33,7 @@ import {
 	mediaFileId,
 	requireMediaRoot,
 } from './path.ts';
-import { ENVELOPE_REFUSALS } from './svg_safety.ts';
+import { ENVELOPE_REFUSALS, svgEnvelopeRefusal } from './svg_safety.ts';
 import { fileVersionToken } from './url_version.ts';
 
 /** A resolved SVG-envelope location (relative URL/path + absolute FS path). */
@@ -366,12 +366,13 @@ export async function writeSvgEnvelope(
 			message: 'svg envelope: payload does not start with an <svg> root element',
 		});
 	}
-	for (const { pattern, what } of ENVELOPE_REFUSALS) {
-		if (pattern.test(svgString)) {
-			// PUBLIC: `what` is the refusal table's own English, never the payload.
-			const reason = `svg envelope: refused — the payload carries ${what}. An annotation overlay is drawing markup only; nothing was written and the layer data in lib_data is unchanged`;
-			throw new DedaloError('media.upload_rejected', { message: reason, publicMessage: reason });
-		}
+	// The spelling table first (cheap), then THE structural law (RCX-095): the parse.
+	const spelled = ENVELOPE_REFUSALS.find(({ pattern }) => pattern.test(svgString))?.what;
+	const what = spelled ?? svgEnvelopeRefusal(svgString);
+	if (what != null) {
+		// PUBLIC: `what` is the refusal tables' own English, never the payload.
+		const reason = `svg envelope: refused — the payload carries ${what}. An annotation overlay is drawing markup only; nothing was written and the layer data in lib_data is unchanged`;
+		throw new DedaloError('media.upload_rejected', { message: reason, publicMessage: reason });
 	}
 	const location = svgOverlayLocation(spec, identity, pathOpts);
 	return writeAtomically(location.absolutePath, async (temp) => {

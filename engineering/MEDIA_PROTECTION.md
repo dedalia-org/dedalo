@@ -289,8 +289,16 @@ the Bun media route consumes too:
 Two things about this are load-bearing. The envelope lives one bucket directory BELOW its
 `svg/` segment, so a pattern anchoring the file directly inside `svg/` matches no real
 envelope and blanks every edit view. And **headers may not fail open**: without
-`mod_headers`, Apache cannot emit the CSP, so that branch DENIES the uploader-supplied
-population rather than serving it inline unprotected.
+`mod_headers`, Apache cannot emit the CSP, so that branch DENIES every SVG/XML — the
+image envelope included (template 6, RCX-095) — rather than serving it inline
+unprotected. The envelope is NOT a fixed template: its bytes are the curator's drawing
+(`svg_file_data`), judged at write by `svg_safety.svgEnvelopeRefusal` — PARSED as XML,
+prefixes resolved through their `xmlns`, entities decoded: SVG-namespace elements must be
+drawing markup (an allowlist), XHTML-namespace elements, DOCTYPE/ENTITY, `on…` attributes
+and script URLs are refused. The regex table `ENVELOPE_REFUSALS` stays as the cheap first
+pass and the upload notice; it is not the law (a `<x:script xmlns:x=…svg>` or
+`&#106;avascript:` passes it). An envelope written before that law is still behind the
+CSP, which is why the no-`mod_headers` branch may not grant it.
 
 Uploaded SVG is never refused or sanitized — refusing a curator's vector file is data
 loss, and the quarantine is what makes it inert. Active content in an upload is NOTICED in

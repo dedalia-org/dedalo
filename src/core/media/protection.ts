@@ -101,7 +101,9 @@ export const MEDIA_SCRIPT_DENY_PATTERN = 'phps?|phtml|phar|pht|cgi|pl|py|rb|sh|l
 // never a master tier, a hidden or a deleted/ segment; the nginx work profile is ONE
 // outer `^~` location (RCX-096: a plain prefix lost to any server-level regex location);
 // MEDIA_HTACCESS_ADDONS is a closed grammar (RCX-245).
-export const TEMPLATE_VERSION = 5;
+// 6 (RC remediation C5, 2026-12-11, RCX-095): without mod_headers the image envelope is
+// denied too (it was granted with no CSP — its bytes are a curator drawing).
+export const TEMPLATE_VERSION = 6;
 
 /** The effective access mode. 'off' is a GENERATOR-only value — never returned here. */
 export type MediaAccessMode = 'private' | 'publication' | false;
@@ -974,10 +976,12 @@ export function nginxMapConfigHash(): string {
  * (!) HEADERS MAY NOT FAIL OPEN. mod_headers is not guaranteed to be loaded, and an
  * install without it would silently serve every uploaded SVG inline with no CSP — the
  * exact hole this closes, invisible because the rule file LOOKS right. So the
- * `<IfModule !mod_headers.c>` branch DENIES the quarantine population outright (the
- * engine-written envelopes, whose bytes come from a fixed template, stay served). An
- * operator loses the ability to download a curator's raw SVG until they enable
- * mod_headers; they never lose the guarantee.
+ * `<IfModule !mod_headers.c>` branch DENIES every SVG/XML outright — the image envelope
+ * too (RCX-095): its bytes are NOT a fixed template but the curator's drawing
+ * (`svg_file_data`), judged at write by svgEnvelopeRefusal, and an envelope written
+ * before that law may carry anything; served with no CSP, it would run. An install
+ * without mod_headers shows images without their drawing overlay, and no raw SVG
+ * downloads, until mod_headers is enabled; it never loses the guarantee.
  */
 export function htaccessHardeningBlock(): string {
 	const quarantine = SVG_QUARANTINE_EXTENSIONS.join('|');
@@ -1036,15 +1040,13 @@ export function htaccessHardeningBlock(): string {
 		`\t\tHeader always set Content-Security-Policy "${SVG_ENVELOPE_CSP}"`,
 		'\t</If>',
 		'</IfModule>',
-		'# (!) FAIL CLOSED: without mod_headers the CSP above cannot be emitted, so the',
-		'# uploader-supplied population is refused rather than served inline unprotected.',
+		'# (!) FAIL CLOSED: without mod_headers the CSP above cannot be emitted, so EVERY',
+		'# SVG/XML — the image envelope included (its bytes are a curator drawing) — is',
+		'# refused rather than served inline unprotected.',
 		'<IfModule !mod_headers.c>',
 		`\t<FilesMatch "(?i)\\.(${quarantine})$">`,
 		'\t\tRequire all denied',
 		'\t</FilesMatch>',
-		`\t<If "%{REQUEST_URI} =~ m#${envelope}#">`,
-		'\t\tRequire all granted',
-		'\t</If>',
 		'</IfModule>',
 		'# Protect working files from prying eyes.',
 		'# 404 (never 403) and case-insensitive: on an APFS/SMB mount `.TMP` opens `.tmp`.',

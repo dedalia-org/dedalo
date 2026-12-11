@@ -63,6 +63,7 @@ import {
 	svgOverlayLocation,
 	writeSvgEnvelope,
 } from '../../src/core/media/svg_overlay.ts';
+import { detectActiveSvgContent, svgEnvelopeRefusal } from '../../src/core/media/svg_safety.ts';
 import {
 	buildAvFragment,
 	buildFragmentWatermarkArgv,
@@ -731,6 +732,43 @@ describe('component_image SVG envelope', () => {
 			);
 		}
 		expect(existsSync(location.absolutePath)).toBe(false);
+	});
+
+	test('RCX-095: the envelope is judged by STRUCTURE — spellings the regex table misses are refused, real drawings pass', async () => {
+		if (image === null) throw new Error('image spec unavailable');
+		resetMediaRoot(ROOT);
+		const location = svgOverlayLocation(image, imageIdentity, pathOpts);
+		const head =
+			'<svg version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="10" height="10">';
+		const bypasses = [
+			`${head}<x:script xmlns:x="http://www.w3.org/2000/svg">fetch('/x')</x:script></svg>`,
+			`${head}<h:script xmlns:h="http://www.w3.org/1999/xhtml">x</h:script></svg>`,
+			`${head}<a href="&#106;avascript:alert(1)"><text>x</text></a></svg>`,
+			`${head}<a xlink:href="java&#x09;script:alert(1)"><rect/></a></svg>`,
+			`${head}<g x:onclick="alert(1)" xmlns:x="http://www.w3.org/2000/svg"/></svg>`,
+			`${head}<x:animate xmlns:x="http://www.w3.org/2000/svg" attributeName="href"/></svg>`,
+			`${head}<a xlink:href="data:application/xhtml+xml;base64,PHNjcmlwdD4="><rect/></a></svg>`,
+		];
+		for (const hostile of bypasses) {
+			// the spelling table alone let every one of these through (the RCX-095 finding)
+			expect(detectActiveSvgContent(hostile)).toEqual([]);
+			expect(svgEnvelopeRefusal(hostile)).not.toBeNull();
+			await expect(writeSvgEnvelope(image, imageIdentity, pathOpts, hostile)).rejects.toThrow(
+				/svg envelope/i,
+			);
+		}
+		expect(existsSync(location.absolutePath)).toBe(false);
+		// What SVG-Edit and the engine's template write is never refused.
+		const drawing =
+			`${head.replace('<svg ', '<svg xmlns:se="http://svg-edit.googlecode.com" ')}` +
+			'<g id="raster"><image width="10" height="10" xlink:href="https://h/dedalo/media/image/1.5MB/0/a.jpg"/></g>' +
+			'<g class="layer"><title>Layer 1</title><path d="M0 0L5 5" stroke="#000" se:nonce="1"/>' +
+			'<text x="1" y="1">on=off</text><image xlink:href="data:image/png;base64,AAAA"/></g>' +
+			'<defs><linearGradient id="g"><stop offset="0"/></linearGradient><filter id="f"><feGaussianBlur stdDeviation="1"/></filter></defs>' +
+			'<metadata><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/></metadata></svg>';
+		expect(svgEnvelopeRefusal(drawing)).toBeNull();
+		expect(svgEnvelopeRefusal(annotatedEnvelope('/dedalo/media/image/1.5MB/0/x.jpg'))).toBeNull();
+		await expect(writeSvgEnvelope(image, imageIdentity, pathOpts, drawing)).resolves.toBeDefined();
 	});
 
 	test('a drawing whose TEXT reads like a handler is still written (no false refusal)', async () => {

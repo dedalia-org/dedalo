@@ -31,3 +31,18 @@
   location + real Apache under `AllowOverride None` with a planted `.htaccess`),
   `media_protection_tripwire.test.ts` `GATE_CASES` (4 surfaces), `media_protection.test.ts`
   (addon grammar, marker cap), `served_rule_copies_native.test.ts` (Apache copy verdict).
+
+## Addendum 2026-12-11 — template 6 (RCX-095)
+
+- **Shape before:** without `mod_headers`, the Apache rules granted the image envelope
+  (`image/…/svg/…/x.svg`) with no CSP; `writeSvgEnvelope` refused a payload only by the
+  `ENVELOPE_REFUSALS` spelling table.
+- **Shape after:** without `mod_headers` every SVG/XML is denied, the envelope included
+  (`TEMPLATE_VERSION` 6). `writeSvgEnvelope` also refuses by structure
+  (`svgEnvelopeRefusal`: XML parse, namespace-resolved element allowlist, XHTML elements,
+  DOCTYPE/ENTITY, `on…` attributes, entity-decoded script URLs) — same code
+  (`media.upload_rejected`), more payloads refused (`<x:script xmlns:x=…svg>`,
+  `&#106;avascript:`).
+- **Gates:** `media_protection_tripwire` (the no-`mod_headers` branch grants nothing),
+  `media_lifecycle_native` RCX-095 leg (7 table-invisible payloads refused, SVG-Edit-shaped
+  drawing + template written).

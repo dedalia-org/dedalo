@@ -36,6 +36,7 @@
  * attachment branch — a blank edit view on every Apache/nginx install.
  */
 
+import { Parser } from 'htmlparser2';
 import { config } from '../../config/config.ts';
 
 /**
@@ -181,6 +182,165 @@ export const ENVELOPE_REFUSALS: readonly { pattern: RegExp; what: string }[] = [
 		what: 'a script URL',
 	},
 ];
+
+/** The namespaces whose elements a browser renders or runs in an SVG document. */
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const XHTML_NS = 'http://www.w3.org/1999/xhtml';
+const XML_NS = 'http://www.w3.org/XML/1998/namespace';
+
+/**
+ * The SVG elements an annotation envelope may hold (SVG-Edit's drawing output, the
+ * engine's raster template, gradients/filters/markers a drawing uses). Everything that
+ * runs, animates or embeds a document is absent: script, foreignObject, animate*, set,
+ * mpath, handler, discard, iframe/video/audio/canvas.
+ */
+const ENVELOPE_SVG_ELEMENTS: ReadonlySet<string> = new Set([
+	'svg',
+	'g',
+	'defs',
+	'title',
+	'desc',
+	'metadata',
+	'symbol',
+	'use',
+	'image',
+	'switch',
+	'a',
+	'path',
+	'rect',
+	'circle',
+	'ellipse',
+	'line',
+	'polyline',
+	'polygon',
+	'text',
+	'tspan',
+	'textPath',
+	'marker',
+	'pattern',
+	'clipPath',
+	'mask',
+	'linearGradient',
+	'radialGradient',
+	'stop',
+	'style',
+	'filter',
+	'feBlend',
+	'feColorMatrix',
+	'feComponentTransfer',
+	'feComposite',
+	'feConvolveMatrix',
+	'feDiffuseLighting',
+	'feDisplacementMap',
+	'feDistantLight',
+	'feDropShadow',
+	'feFlood',
+	'feFuncA',
+	'feFuncB',
+	'feFuncG',
+	'feFuncR',
+	'feGaussianBlur',
+	'feImage',
+	'feMerge',
+	'feMergeNode',
+	'feMorphology',
+	'feOffset',
+	'fePointLight',
+	'feSpecularLighting',
+	'feSpotLight',
+	'feTile',
+	'feTurbulence',
+]);
+
+/** A URL-valued attribute's value is a script URL (after entity decoding, blanks/controls dropped). */
+function isScriptUrl(value: string): boolean {
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: browsers skip C0 controls in a scheme
+	const compact = value.replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase();
+	if (compact.startsWith('javascript:') || compact.startsWith('vbscript:')) return true;
+	return compact.startsWith('data:') && !compact.startsWith('data:image/');
+}
+
+/** Split a qualified XML name into [prefix, local]. */
+function qualified(name: string): [string | null, string] {
+	const colon = name.indexOf(':');
+	return colon < 0 ? [null, name] : [name.slice(0, colon), name.slice(colon + 1)];
+}
+
+/** One element's xmlns scope: the parent's, plus this element's own declarations. */
+function scopeOf(
+	parent: ReadonlyMap<string, string>,
+	attribs: Record<string, string>,
+): Map<string, string> {
+	const scope = new Map(parent);
+	for (const [name, value] of Object.entries(attribs)) {
+		if (name === 'xmlns') scope.set('', value);
+		else if (name.startsWith('xmlns:')) scope.set(name.slice(6), value);
+	}
+	return scope;
+}
+
+/** Why one attribute is refused, or null (any namespace: an `on…` name is refused whatever its prefix). */
+function attributeRefusal(name: string, value: string): string | null {
+	const local = qualified(name)[1].toLowerCase();
+	if (local.startsWith('on')) return 'an inline event handler (on…=)';
+	if (['href', 'src', 'from', 'to', 'values', 'begin'].includes(local) && isScriptUrl(value)) {
+		return 'a script URL';
+	}
+	return null;
+}
+
+/** Why one element is refused in its namespace scope, or null. */
+function elementRefusal(name: string, scope: ReadonlyMap<string, string>): string | null {
+	const [prefix, local] = qualified(name);
+	const namespace = scope.get(prefix ?? '') ?? (prefix === 'xml' ? XML_NS : null);
+	if (namespace === XHTML_NS) return 'an XHTML element (arbitrary HTML)';
+	if (namespace === SVG_NS && !ENVELOPE_SVG_ELEMENTS.has(local)) {
+		return `an SVG <${local}> element (not drawing markup)`;
+	}
+	// Any other namespace (RDF metadata, an editor's own) and no namespace: rendered by
+	// no browser, run by none — inert, and refusing it would refuse real drawings.
+	return null;
+}
+
+/**
+ * THE ENVELOPE LAW, BY STRUCTURE (RCX-095): why an envelope payload is refused, or null.
+ * The payload is PARSED as XML (htmlparser2, xmlMode — entities decoded, prefixes
+ * resolved through their xmlns declarations), so a construct is judged by what a browser
+ * will build, not by how it is spelled: `<x:script xmlns:x="…/2000/svg">` is an SVG
+ * script and `&#106;avascript:` is javascript:, neither of which the spelling table
+ * (ENVELOPE_REFUSALS) sees. SVG-namespace elements must be drawing markup (an
+ * allowlist); XHTML-namespace elements are refused; DOCTYPE / ENTITY / processing
+ * instructions other than the XML declaration are refused; an `on…` attribute or a
+ * script URL in a URL-valued attribute is refused. The serving CSP (script-src 'none')
+ * stays the second wall, not the only one.
+ */
+export function svgEnvelopeRefusal(svgString: string): string | null {
+	let refusal: string | null = null;
+	const scopes: Map<string, string>[] = [new Map([['xml', XML_NS]])];
+	const parser = new Parser(
+		{
+			onopentag(name, attribs) {
+				const scope = scopeOf(scopes.at(-1) ?? new Map(), attribs);
+				scopes.push(scope);
+				refusal ??= elementRefusal(name, scope);
+				for (const [attribute, value] of Object.entries(attribs)) {
+					refusal ??= attributeRefusal(attribute, value);
+				}
+			},
+			onclosetag() {
+				scopes.pop();
+			},
+			onprocessinginstruction(name) {
+				if (name.toLowerCase() !== '?xml')
+					refusal ??= 'a DOCTYPE, ENTITY or processing instruction';
+			},
+		},
+		{ xmlMode: true, decodeEntities: true, recognizeCDATA: true },
+	);
+	parser.write(svgString);
+	parser.end();
+	return refusal;
+}
 
 /**
  * Which active-content constructs an SVG payload carries, by name. Empty = none found.
