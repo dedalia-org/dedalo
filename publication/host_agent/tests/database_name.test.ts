@@ -13,8 +13,10 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { adminProvisionStatements } from '../src/exec';
 import { DATABASE_NAME } from '../src/provision/exec_contract';
 import {
+	checkValue,
 	databaseNamesProblem,
 	readOnlyAccountStatements,
 	VALUE_GRAMMARS,
@@ -48,13 +50,67 @@ const NAMES: readonly string[] = [
 	'wéb',
 	'web%',
 	'web*',
+	// MariaDB's own schemas (RCY-261): the public, anonymous API account may never read them
+	'mysql',
+	'MySQL',
+	'information_schema',
+	'INFORMATION_SCHEMA',
+	'performance_schema',
+	'Performance_Schema',
+	'sys',
+	'SYS',
 ];
+
+/** MariaDB's own schemas, in every case a draft could spell them. */
+const SYSTEM_SCHEMAS = NAMES.filter((name) =>
+	['mysql', 'information_schema', 'performance_schema', 'sys'].includes(name.toLowerCase()),
+);
 
 describe('the one database-name grammar', () => {
 	test('the draft and the API configurations use the very same object', () => {
 		expect(VALUE_GRAMMARS.db).toBe(DATABASE_NAME);
-		expect(DATABASE_NAME.source).toBe('^[A-Za-z0-9_.@-]{1,64}$');
-		expect(DATABASE_NAME.flags).toBe('');
+		expect(DATABASE_NAME.source).toBe(
+			'^(?!(?:mysql|information_schema|performance_schema|sys)$)[A-Za-z0-9_.@-]{1,64}$',
+		);
+		expect(DATABASE_NAME.flags).toBe('i');
+	});
+
+	test("MariaDB's own schemas are refused by every door, in any case (RCY-261)", () => {
+		expect(SYSTEM_SCHEMAS).toHaveLength(8);
+		for (const name of SYSTEM_SCHEMAS) {
+			expect(DATABASE_NAME.test(name), name).toBe(false);
+			// the draft (and through it the panel's draft, which the engine judges with this rule)
+			expect(databaseNamesProblem({ v2: [name] }), name).toBe(
+				`databases.v2[0] is MariaDB's own schema ${name.toLowerCase()}: the public APIs never read it`,
+			);
+			expect(databaseNamesProblem({ v1: name }), name).toBe(
+				`databases.v1 is MariaDB's own schema ${name.toLowerCase()}: the public APIs never read it`,
+			);
+			// the API configuration's typed answers
+			expect(() => checkValue('DB_NAMES[0]', 'db', name), name).toThrow(
+				`api config: DB_NAMES[0]: is MariaDB's own schema ${name.toLowerCase()}: the public APIs never read it`,
+			);
+			// the grant itself: no statement is written for it — printed by hand, or run by the
+			// root admin door as MariaDB root
+			expect(() => readOnlyAccountStatements('web_ro', ['localhost'], [name]), name).toThrow();
+			expect(
+				() =>
+					adminProvisionStatements({
+						socket: '/run/mysqld/mysqld.sock',
+						databases: ['web', name],
+						user: 'web_ro',
+						hosts: ['localhost'],
+						account: 'create',
+						password: 'Zx9Qw3Er7Ty1Ui5Op2As4Df6',
+					}),
+				name,
+			).toThrow('exec: a MariaDB database name is outside its grammar');
+			// SHOW DATABASES: never offered as a database the APIs could read
+			expect(parseDatabases(`${name}\n`), name).toEqual([]);
+		}
+		// a name that only CONTAINS one is a database like any other
+		for (const name of ['mysql_web', 'web_sys', 'sysadmin', 'my_mysql'])
+			expect(databaseNamesProblem({ v2: [name] }), name).toBeNull();
 	});
 
 	test('every door takes exactly the names the grammar takes — the draft, SHOW DATABASES, and the v2 health answer', () => {

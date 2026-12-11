@@ -272,12 +272,26 @@ export const MARIADB_OPTION_STALE_MS = 4 * MARIADB_GRANTS_TIMEOUT_MS;
  *     of the v1 and v2 configuration files, or to a JSON key of the v2 health answer;
  *   - no `$` (MariaDB allows it; the v2 env file is read by Bun, where `$NAME` is special even
  *     inside single quotes — api_config.ts), no backtick, quote, backslash or space;
- *   - at most 64 characters: MariaDB's own limit (`ERROR 1102 Incorrect database name` at 65).
+ *   - at most 64 characters: MariaDB's own limit (`ERROR 1102 Incorrect database name` at 65);
+ *   - never one of MariaDB's OWN schemas (MARIADB_SYSTEM_SCHEMAS, any case — RCY-261): the names
+ *     this grammar takes are the databases the public, anonymous API account is granted SELECT
+ *     on, and `mysql` holds every account's password hash, performance_schema and sys query text.
+ *     The refusal is IN the grammar, so every door that reads a name (the draft, the panel's
+ *     draft, the root admin door's GRANT, SHOW DATABASES, the release check) refuses it alike.
  *
  * It lives here because every reader may import this module (src/exec.ts and the agent's runtime
  * may not import init/api_config.ts). Gate: tests/database_name.test.ts.
  */
-export const DATABASE_NAME = /^[A-Za-z0-9_.@-]{1,64}$/;
+export const DATABASE_NAME = /^(?!(?:mysql|information_schema|performance_schema|sys)$)[A-Za-z0-9_.@-]{1,64}$/i;
+
+/** MariaDB's own schemas — DATABASE_NAME's lookahead, spelled for a refusal's words. */
+export const MARIADB_SYSTEM_SCHEMAS: readonly string[] = Object.freeze(['mysql', 'information_schema', 'performance_schema', 'sys']);
+
+/** The system schema a name spells (lower-cased), or null — for the refusal's words only. */
+export function mariadbSystemSchema(name: string): string | null {
+  const lower = name.toLowerCase();
+  return MARIADB_SYSTEM_SCHEMAS.includes(lower) ? lower : null;
+}
 
 /**
  * The grammars of the door's values — init/api_config.ts VALUE_GRAMMARS's, restated here because

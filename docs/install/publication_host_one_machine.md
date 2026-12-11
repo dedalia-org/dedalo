@@ -335,8 +335,11 @@ GRANT SELECT ON `web\_shop`.* TO 'museum_ro'@'localhost';
   the statements for both host parts. This is about the statements you run by hand: an account
   init creates itself is always at `'localhost'`.
 - **A database name** is letters, digits, `_`, `.`, `@` and `-`, at most 64 characters
-  (MariaDB's own limit). Init, the API configurations and the agent's release check all read
-  it under that one rule.
+  (MariaDB's own limit), and never one of MariaDB's own schemas (`mysql`,
+  `information_schema`, `performance_schema`, `sys`, in any case): the public APIs' account
+  is anonymous, and `mysql` holds every account's password hash. Init, the API
+  configurations, the panel's draft and the agent's release check all read it under that one
+  rule.
 - **A `_` in a database name is written `\_`.** In a `GRANT … ON` a bare `_` means "any one
   character", so `web_museum` would also grant `webXmuseum`.
 - **One `GRANT` per database.** The account reads the databases named and no other.
