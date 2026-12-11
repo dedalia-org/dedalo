@@ -553,7 +553,8 @@ to the computed sources. Ledger:
   hold a Postgres transaction across target I/O (no matrix row locks, bounded
   by `idle_in_transaction_session_timeout` = 300 s for a FROZEN holder; a live
   unit's timer keepalive resets the clock however long its target step takes);
-  a runner needs a pool of at least two connections (the unit + its
+  a runner needs a pool of at least three connections (`RUNNER_POOL_MIN`:
+  the run-start pending-retry drain's advisory lock, the unit, its
   heartbeat). Because progress, checkpoint and the terminal transition ride
   the unit, their liveness stamps are the WALL clock (`clock_timestamp()`,
   never the transaction-start `now()`), and a heartbeat stamp never moves

@@ -325,7 +325,7 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 	const { retryPendingUnpublishOpportunistically } = await import('./jobs/pending_retry.ts');
 	const { getMatrixTableFromTipo } = await import('../core/ontology/resolver.ts');
 
-	// Two connections: the fenced unit + the heartbeat beside it.
+	// RUNNER_POOL_MIN (3) connections: the run-start drain's advisory lock, the fenced unit, the heartbeat beside it.
 	assertRunnerPool();
 	const plan = await getCompiledPlan(job.spec.diffusion_element_tipo);
 	const writer = getDiffusionWriter(plan.format);
