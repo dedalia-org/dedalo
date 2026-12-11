@@ -35,11 +35,12 @@
  * mismatch (loud, untouched) instead of a false confirmation.
  */
 
-import { readFile } from 'node:fs/promises';
+import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { BootSchemaVerdict } from '../../../install/db/migrate.ts';
 import { config } from '../../config/config.ts';
-import { writeTextFileDurablyAsync } from '../files/durable_async.ts';
+import { syncPathAsync, writeTextFileDurablyAsync } from '../files/durable_async.ts';
+import { tempPathFor } from '../files/temp_path.ts';
 import { RUNTIME_PATH_CENSUS } from '../install/runtime_paths.ts';
 import { DEDALO_ENGINE_VERSION } from './build_stamp.ts';
 import { INSTALLED_DIGEST } from './install_stamp.ts';
@@ -154,11 +155,14 @@ export async function confirmBootedCodeUpdate(
 	schema: BootSchemaVerdict | null = null,
 	/** False while a NEEDS_DB_RESTORE run is unclosed (RCD-11): only `pending` is confirmable. */
 	needsRestoreConfirmable = true,
+	/** The flip's directory fsync (a gate plants one that fails after the rename landed). */
+	io: SentinelIo = SENTINEL_IO,
 ): Promise<BootConfirmOutcome> {
 	try {
 		return await confirmSentinel(
 			{ sentinelPath, runningVersion, runningDigest, schema, needsRestoreConfirmable },
 			afterConfirmed,
+			io,
 		);
 	} catch (error) {
 		console.error(
@@ -189,10 +193,56 @@ interface ConfirmFacts {
 	needsRestoreConfirmable: boolean;
 }
 
+/** The confirmation's directory fsync — a seam: production is the async durability kernel's. */
+export interface SentinelIo {
+	syncDirectory: (dir: string) => Promise<void>;
+}
+
+const SENTINEL_IO: SentinelIo = { syncDirectory: (dir) => syncPathAsync(dir, true) };
+
+/**
+ * Flip the sentinel at `path` to `confirmed`: a temp sibling → fsync → rename.
+ * THE RENAME IS THE TRANSITION (AB6): once it landed, every reader sees
+ * `confirmed`, so the post-flip work (hook, retention) belongs to this attempt
+ * whatever the directory fsync then does. A directory fsync that fails after the
+ * rename is said loudly and is NOT a failed attempt: a retry would find the
+ * sentinel confirmed (`nothing_to_do`) and the hook and retention would never
+ * run for this process life. The cost of the missing fsync is bounded and safe —
+ * a power cut may bring `pending` back, and the next start confirms again.
+ * A failure BEFORE the rename leaves the sentinel untouched and throws (retried).
+ */
+async function flipToConfirmed(
+	path: string,
+	sentinel: CodeUpdateSentinel,
+	io: SentinelIo,
+): Promise<void> {
+	const temp = tempPathFor(path);
+	try {
+		// 'wx' refuses a name that exists: what it refuses is not ours to remove.
+		await writeFile(temp, JSON.stringify({ ...sentinel, status: 'confirmed' }, null, '\t'), {
+			flag: 'wx',
+			mode: 0o644,
+		});
+		await syncPathAsync(temp, false);
+		await rename(temp, path);
+	} finally {
+		await rm(temp, { force: true });
+	}
+	try {
+		await io.syncDirectory(dirname(path));
+	} catch (error) {
+		console.error(
+			`[code update] the sentinel ${path} is confirmed, but its directory fsync failed — a power cut may bring 'pending' back, and the next start confirms again:`,
+			error,
+		);
+	}
+}
+
 /** One confirmation attempt (see confirmBootedCodeUpdate); throws on a read/write failure. */
 async function confirmSentinel(
 	facts: ConfirmFacts,
 	afterConfirmed: (() => void) | null,
+	io: SentinelIo,
 ): Promise<BootConfirmOutcome> {
 	const { schema } = facts;
 	const pending = await readUnconfirmedSentinel(
@@ -209,10 +259,7 @@ async function confirmSentinel(
 		await refuseConfirmation(sentinel, path, schema);
 		return 'refused';
 	}
-	await writeTextFileDurablyAsync(
-		path,
-		JSON.stringify({ ...sentinel, status: 'confirmed' }, null, '\t'),
-	);
+	await flipToConfirmed(path, sentinel, io);
 	reportBootConfirmed(facts.runningVersion, facts.runningDigest);
 	runAfterConfirmed(afterConfirmed);
 	// RETENTION RUNS HERE AND NOWHERE ELSE. Not when the swap happens — until

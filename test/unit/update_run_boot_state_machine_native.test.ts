@@ -24,7 +24,7 @@
  */
 
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BootSchemaVerdict } from '../../install/db/migrate.ts';
@@ -537,46 +537,91 @@ describe('RCX-153: the post-listen confirmation is retried until the database an
 		expect(once.waits).toEqual([]);
 	});
 
-	test('RCY-315: the REAL confirm reports `failed` on an unwritable sentinel dir, then confirms once it is writable', async () => {
+	// AB7: root ignores the 0555 mode (a root dev container, an install-test VM):
+	// there the first REAL write lands and the leg would be red for the environment
+	test.if(process.getuid?.() !== 0)(
+		'RCY-315 (non-root only: root ignores the mode): the REAL confirm reports `failed` on an unwritable sentinel dir, then confirms once it is writable',
+		async () => {
+			const sentinelPath = plantSentinel();
+			const dir = join(sentinelPath, '..');
+			const quiet = [spyOn(console, 'error'), spyOn(console, 'log')];
+			for (const spy of quiet) spy.mockImplementation(() => {});
+			chmodSync(dir, 0o555);
+			try {
+				const waits: number[] = [];
+				const outcome = await confirmBootWhenReachable(
+					{
+						decision: bootRunDecision(false, null, OK_VERSION),
+						bootRun: null,
+						verdict: () => OK_VERDICT,
+						afterConfirmed: null,
+						stopping: () => false,
+					},
+					{
+						probe: async () => true,
+						wait: async (ms) => {
+							waits.push(ms);
+							chmodSync(dir, 0o755); // the disk comes back between two attempts
+						},
+						confirm: (hook, verdict, needsRestore) =>
+							confirmBootedCodeUpdate(
+								sentinelPath,
+								TARGET.release,
+								TARGET.digest,
+								hook,
+								verdict,
+								needsRestore,
+							),
+					},
+				);
+				expect(outcome).toBe('settled');
+				expect(waits).toEqual([bootConfirmRetryDelay(0)]);
+				expect((JSON.parse(readFileSync(sentinelPath, 'utf8')) as CodeUpdateSentinel).status).toBe(
+					'confirmed',
+				);
+			} finally {
+				chmodSync(dir, 0o755);
+				for (const spy of quiet) spy.mockRestore();
+			}
+		},
+	);
+
+	test('AB6: the flip landed but its directory fsync failed — the attempt is CONFIRMED, the hook runs exactly once, a retry finds nothing to do', async () => {
 		const sentinelPath = plantSentinel();
-		const dir = join(sentinelPath, '..');
 		const quiet = [spyOn(console, 'error'), spyOn(console, 'log')];
 		for (const spy of quiet) spy.mockImplementation(() => {});
-		chmodSync(dir, 0o555);
 		try {
-			const waits: number[] = [];
-			const outcome = await confirmBootWhenReachable(
-				{
-					decision: bootRunDecision(false, null, OK_VERSION),
-					bootRun: null,
-					verdict: () => OK_VERDICT,
-					afterConfirmed: null,
-					stopping: () => false,
-				},
-				{
-					probe: async () => true,
-					wait: async (ms) => {
-						waits.push(ms);
-						chmodSync(dir, 0o755); // the disk comes back between two attempts
+			let hooks = 0;
+			let dirSyncs = 0;
+			const confirm = () =>
+				confirmBootedCodeUpdate(
+					sentinelPath,
+					TARGET.release,
+					TARGET.digest,
+					() => {
+						hooks++;
 					},
-					confirm: (hook, verdict, needsRestore) =>
-						confirmBootedCodeUpdate(
-							sentinelPath,
-							TARGET.release,
-							TARGET.digest,
-							hook,
-							verdict,
-							needsRestore,
-						),
-				},
-			);
-			expect(outcome).toBe('settled');
-			expect(waits).toEqual([bootConfirmRetryDelay(0)]);
+					OK_VERDICT,
+					true,
+					{
+						syncDirectory: async () => {
+							dirSyncs++;
+							throw Object.assign(new Error('planted EIO'), { code: 'EIO' });
+						},
+					},
+				);
+			expect(await confirm()).toBe('confirmed');
+			expect(dirSyncs).toBe(1);
 			expect((JSON.parse(readFileSync(sentinelPath, 'utf8')) as CodeUpdateSentinel).status).toBe(
 				'confirmed',
 			);
+			expect(hooks).toBe(1);
+			// the retry RCY-315 would run: nothing to do, and the hook is not run twice
+			expect(await confirm()).toBe('nothing_to_do');
+			expect(hooks).toBe(1);
+			// no temp sibling left beside the sentinel
+			expect(readdirSync(join(sentinelPath, '..'))).toEqual(['last_code_update.json']);
 		} finally {
-			chmodSync(dir, 0o755);
 			for (const spy of quiet) spy.mockRestore();
 		}
 	});
