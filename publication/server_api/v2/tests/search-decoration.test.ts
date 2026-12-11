@@ -137,7 +137,8 @@ describe('RCY-281: text-fragment pages are found in ONE pass over the scanned pr
 		const best = async (chars: number) => Math.min(await timedFragments(chars), await timedFragments(chars), await timedFragments(chars));
 		const small = await best(MAX_SCAN_LENGTH);
 		const large = await best(30 * MAX_SCAN_LENGTH);
-		// Old: 100 whole-text scans — ~30x. One prefix pass: the same order, whatever the size.
-		expect(large / Math.max(small, 1)).toBeLessThan(5);
+		// Old: 100 whole-text scans — ~1 s at 30 MB. One prefix pass: the 1 MB cost plus noise
+		// (an absolute allowance, so a sub-millisecond control cannot make the bound a coin toss).
+		expect(large).toBeLessThan(5 * small + 100);
 	});
 });
