@@ -202,8 +202,6 @@ const RAW_CALLER_EXEMPT: Record<string, string> = {
 		'installer hierarchy ACTIVATION — the registry row CREATED from the hierarchy.json manifest entry (system provisioning at install time, no principal, no curated content; one transaction).',
 	'src/core/tools/register.ts#writeRegistryRecord':
 		'tools REGISTRY import (dd1324 rows written from the tools’ register.json at boot/import): system rows; it invalidates the tool caches for itself (tools_cache_invalidation gate).',
-	'src/core/update/transform/portalize.ts#applyPortalizeRow':
-		'PENDING RCY-235 (open; not a by-design exemption): the move_to_portal transform is reached from the move_to_portal MAINTENANCE WIDGET (move_common.ts executorFor — an admin-submitted job, dry-run first) as well as the update engine, and writes its rows RAW (the target flat data, the dd151 portal locator, the nulled source keys): the save obligations (stamps, save event, RAG, observer ledger, relation_search _hi) are NOT discharged. Removal condition: portalize.ts persists through persistRecordKeys (RCY-235), which deletes this row and sets the count to 20.',
 	'scripts/repair_geolocation_studio_default.ts#repairUnit':
 		'a one-shot operator repair of the geolocation studio default: a per-key write inside withTransaction with its own recordTimeMachine row per repaired component; never a request-path save.',
 	'src/core/security/root_password_reset.ts#writeRootHash':
@@ -224,7 +222,6 @@ const NON_DERIVED_RAW_WRITERS: Readonly<Record<string, string>> = {
 	'src/core/retention/prune.ts#registerRetentionCatalog': 'retention',
 	'src/core/install/hierarchy_activate.ts#createRegistryRow': 'installer',
 	'src/core/tools/register.ts#writeRegistryRecord': 'registry import',
-	'src/core/update/transform/portalize.ts#applyPortalizeRow': 'update transform',
 	'scripts/repair_geolocation_studio_default.ts#repairUnit': 'operator repair script',
 	'src/core/security/legacy_password_migration.ts#writeHash': 'operator password conversion',
 	'src/core/security/root_password_reset.ts#writeRootHash': 'operator root password reset',
@@ -251,8 +248,11 @@ const RAW_CALLER_EXEMPT_PREFIXES = ['src/core/test_data/', MATRIX_WRITE];
  * removed relations/dataframe.ts#fixDataframeOrphanEntries) while the ceiling
  * stayed 27, so six NEW exemptions could land green. The check is now an
  * EQUALITY: a row added OR removed edits this literal in the same commit.
+ * 21 → 20 (RCY-398 review, 2026-12-11): portalize.ts#applyPortalizeRow is OPEN
+ * debt (RCY-235), not a by-design writer — moved to leg B's PENDING with a change
+ * detector.
  */
-const RAW_CALLER_EXEMPT_COUNT = 21;
+const RAW_CALLER_EXEMPT_COUNT = 20;
 
 interface CensusVerdict {
 	unreached: string[];
@@ -720,6 +720,7 @@ const PENDING_FILES = [
 	'src/core/ts_object/ts_api.ts',
 	'src/core/api/handlers/dd_ts_api.ts',
 	'src/core/archive/restore.ts',
+	'src/core/update/transform/portalize.ts',
 ] as const;
 const ARCHIVE = 'archive door → persistRecordColumns/persistRecordBirth';
 const PENDING: Record<string, { closes: string; body: string }> = {
@@ -751,6 +752,15 @@ const PENDING: Record<string, { closes: string; body: string }> = {
 	// row's COVERED slots are selfRecompute, never edges (wholeRowCoveredSlots) —
 	// still past persist*, so still PENDING (gate archive_restore_observers_native L/C).
 	'src/core/archive/restore.ts#writeRecordRow': { closes: ARCHIVE, body: '65d4300d0ebb7346' },
+	// OPEN (RCY-235, another workstream; moved here from RAW_CALLER_EXEMPT 2026-12-11): the
+	// move_to_portal transform — reached from the move_to_portal MAINTENANCE WIDGET
+	// (move_common.ts executorFor) as well as the update engine — writes its rows RAW (the
+	// target flat data, the dd151 portal locator, the nulled source keys): stamps, save
+	// event, RAG, observer ledger and relation_search _hi are NOT discharged.
+	'src/core/update/transform/portalize.ts#applyPortalizeRow': {
+		closes: 'RCY-235 → portalize.ts persists through persistRecordKeys',
+		body: 'cfecf4fcdd5f0a70',
+	},
 };
 
 const bodyHash = (body: string): string =>
