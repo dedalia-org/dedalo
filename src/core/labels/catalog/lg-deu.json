@@ -1268,6 +1268,7 @@
 	"update_code_image_refused_request_claimed": "Der Host-Updater hat diese Aktualisierung bereits gestartet: Sie kann nicht mehr zurückgezogen werden.",
 	"update_code_image_refused_request_pending": "Eine Image-Aktualisierung ist bereits angefordert oder läuft.",
 	"update_code_image_refused_restore_pending": "Ein Update wartet auf die Wiederherstellung der Datenbank: Stellen Sie sie wieder her und schließen Sie den Lauf (bun run update abort), bevor Sie die Image-Aktualisierung anfordern.",
+	"update_code_image_refused_rollback_ordered": "Ein Update hat diese Codeversion zurückgezogen (Rollback): Warten Sie, bis die vorherige Version wieder läuft, oder behalten Sie diese bewusst, indem Sie den Lauf schließen (bun run update abort), bevor Sie die Image-Aktualisierung anfordern.",
 	"update_code_image_refused_run_in_flight": "Ein Update läuft noch: Lassen Sie es abschließen oder beenden Sie es, bevor Sie die Image-Aktualisierung anfordern.",
 	"update_code_image_refused_run_locked": "Ein Update oder ein destruktiver Wartungsvorgang läuft: Warten Sie, bis er endet, und fordern Sie dann die Image-Aktualisierung an.",
 	"update_code_image_refused_version_refused": "Diese Version liegt nicht auf dem Aktualisierungspfad der laufenden Version: Installieren Sie die Versionen der Reihe nach.",

@@ -52,6 +52,7 @@ import {
 	closeRollback,
 	createRunJournal,
 	type RunJournal,
+	runDoorBlock,
 	writeRunJournal,
 } from '../../src/core/update/run/journal.ts';
 import { runFactsOf } from '../../src/core/update/run/production.ts';
@@ -359,6 +360,22 @@ describe('RCY-078: one policy for an unclosed ROLLED_BACK_CODE — every journal
 			expect(withLater.decision.bootMigrations).toBe(false);
 		});
 	}
+
+	test('the run door refuses a new run on the ordered-out tree — and only there', async () => {
+		const root = scratch();
+		await writeRunJournal(root, runAt('ROLLED_BACK_CODE', ORDER));
+		await writeRunJournal(root, noSwapRun('REFUSED', LATER));
+		expect(await runDoorBlock(root, TARGET)).toEqual({
+			reason: 'rollback_ordered',
+			run_id: ORDER,
+			state: 'ROLLED_BACK_CODE',
+		});
+		// the previous tree the supervisor put back may start the retry
+		expect(await runDoorBlock(root, PREVIOUS)).toBeNull();
+		// the human's close withdraws it
+		await writeRunJournal(root, closeRollback(runAt('ROLLED_BACK_CODE', ORDER), 'kept'));
+		expect(await runDoorBlock(root, TARGET)).toBeNull();
+	});
 });
 
 describe('RCY-396: /health judges on_target by the ENGINE rule (runFactsOf → runsTargetTree)', () => {

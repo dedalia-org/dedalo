@@ -304,6 +304,23 @@ describe('RCY-080: the previous tree resuming a run that already swapped code en
 	});
 });
 
+describe('RCY-078: the ordered-out tree may not start a run (the order is never withdrawn by one)', () => {
+	test('target tree → update.refused rollback_ordered; nothing journaled', async () => {
+		const w = world(false);
+		const within = { ...INPUT, target: '7.0.2', targetData: [7, 0, 0] };
+		await startUpdateRun(within, processOf(w).effects);
+		await resumeUpdateRun(processOf(w, { booted: '7.0.2', fail: '7.0.2 schema' }).effects);
+		expect((await journalOf(w)).state).toBe('ROLLED_BACK_CODE');
+		const files = (await readRunJournals(w.root)).length;
+		const thrown = await startUpdateRun(within, processOf(w, { booted: '7.0.2' }).effects).then(
+			() => null,
+			(error: unknown) => error,
+		);
+		expect(isDedaloError(thrown) ? thrown.coordinates : null).toEqual({ rule: 'rollback_ordered' });
+		expect((await readRunJournals(w.root)).length).toBe(files);
+	});
+});
+
 describe('a developer build: the version stays, the digest moves', () => {
 	const dev = {
 		installedRelease: '7.0.1',

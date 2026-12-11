@@ -1268,6 +1268,7 @@
 	"update_code_image_refused_request_claimed": "主机更新程序已开始此更新：无法再取消。",
 	"update_code_image_refused_request_pending": "已有镜像更新被请求或正在进行。",
 	"update_code_image_refused_restore_pending": "某次更新正在等待数据库恢复：请先恢复数据库并关闭该运行（bun run update abort），再请求镜像更新。",
+	"update_code_image_refused_rollback_ordered": "某次更新已下令撤下此版本代码（已回滚）：请等待旧版本恢复，或通过关闭该运行（bun run update abort）有意保留此版本，然后再请求镜像更新。",
 	"update_code_image_refused_run_in_flight": "某次更新仍在进行：请让它完成或将其结束，再请求镜像更新。",
 	"update_code_image_refused_run_locked": "正在进行更新或破坏性的维护操作：请等待其结束，然后再请求镜像更新。",
 	"update_code_image_refused_version_refused": "该版本不在当前运行版本的升级路径上：请按顺序安装各版本。",

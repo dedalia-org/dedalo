@@ -20,12 +20,13 @@
  *   4. nothing is pending or in flight — one update at a time;
  *   4b. the RUN DOOR (RCY-076): the door class is `update_run`, whose rules
  *      are the update run's own — so it asks what run/start.ts asks
- *      (journal.ts runDoorBlock: an unclosed NEEDS_DB_RESTORE run, a torn
- *      journal, a run in flight) and takes the UPDATE_RUN lock (lock.ts) for
+ *      (journal.ts runDoorBlock: an unclosed NEEDS_DB_RESTORE run, an open
+ *      code-rollback order against this tree (RCY-078), a torn journal, a run
+ *      in flight) and takes the UPDATE_RUN lock (lock.ts) for
  *      the write, re-asking the journal under it. A held lock is a destructive
  *      job (move/reset/ontology import) or a run in progress: the host updater
  *      would replace the container under it. Ids `restore_pending`,
- *      `journal_unreadable`, `run_in_flight`, `run_locked`. The host updater
+ *      `rollback_ordered`, `journal_unreadable`, `run_in_flight`, `run_locked`. The host updater
  *      claims later; a destructive door that starts between the request and
  *      the claim is the destructive door's own question (door_class.ts);
  *   5. a developer (-dev) target is refused, whatever the installation runs:
@@ -318,6 +319,8 @@ async function runDoorRefusal(root: string): Promise<ImageRequestResult | null> 
 function runDoorMessage(block: RunDoorBlock): string {
 	if (block.reason === 'restore_pending')
 		return `Update run ${block.run_id} needs a database restore: restore it, then close the run with: bun run update abort <note>.`;
+	if (block.reason === 'rollback_ordered')
+		return `Update run ${block.run_id} ordered this code version out (ROLLED_BACK_CODE): wait until the previous version is back, or keep this one on purpose by closing the run (bun run update abort <note>), before requesting the image update.`;
 	if (block.reason === 'run_in_flight')
 		return `Update run ${block.run_id} is ${block.state}: resume or end it before requesting the image update.`;
 	return `The run journal ${block.file} cannot be read (${block.cause}): a human must look at it first.`;

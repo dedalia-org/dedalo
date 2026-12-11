@@ -1268,6 +1268,7 @@
 	"update_code_image_refused_request_claimed": "호스트 업데이터가 이미 이 업데이트를 시작했습니다. 더 이상 취소할 수 없습니다.",
 	"update_code_image_refused_request_pending": "이미지 업데이트가 이미 요청되었거나 진행 중입니다.",
 	"update_code_image_refused_restore_pending": "업데이트가 데이터베이스 복원을 기다리고 있습니다. 복원하고 실행을 닫은 후(bun run update abort) 이미지 업데이트를 요청하십시오.",
+	"update_code_image_refused_rollback_ordered": "업데이트가 이 코드 버전의 철회를 지시했습니다(롤백). 이전 버전이 복구될 때까지 기다리거나, 실행을 닫아(bun run update abort) 이 버전을 의도적으로 유지한 후 이미지 업데이트를 요청하십시오.",
 	"update_code_image_refused_run_in_flight": "업데이트가 아직 진행 중입니다. 완료되게 하거나 종료한 후 이미지 업데이트를 요청하십시오.",
 	"update_code_image_refused_run_locked": "업데이트 또는 파괴적인 유지 관리 작업이 실행 중입니다. 끝날 때까지 기다린 후 이미지 업데이트를 요청하십시오.",
 	"update_code_image_refused_version_refused": "해당 릴리스는 실행 중인 버전의 업그레이드 경로에 없습니다. 릴리스를 순서대로 설치하세요.",

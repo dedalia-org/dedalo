@@ -499,6 +499,18 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rdf-link-depth-bound`.
 
+- **A code version an update ordered out can no longer start a new update, nor request an image update.**
+
+    When an update run fails after the code swap, within one data model, it orders the new code
+    out and the supervisor puts the previous version back. Until then, the ordered-out code
+    could still start a new update run, or request an image update, and run its phases with the
+    failed code. Now both refuse with `rollback_ordered`, and the panel's update-run line shows
+    the same block. The previous version, once back, is not blocked. To keep the new code on
+    purpose, close the run with `bun run update abort <note>`. See
+    [the update run](./administration/updates/index.md#when-a-phase-fails).
+
+    Wire contract: `WC-2026-12-11-run-door-rollback-ordered`.
+
 - **Site builder: `provision apply` no longer exits 0 on a host that still serves a removed site**
 
     After a site is removed from a declaration, its vhosts stay on the host until an operator
@@ -645,7 +657,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-publication-api-v2-resolve-paths-and-columns`.
 
-??? note "Wire contract — 28 entries"
+??? note "Wire contract — 29 entries"
 
     - `WC-2026-12-11-ai-usage-billed-total`
     - `WC-2026-12-11-boot-unread-data-version`
@@ -671,6 +683,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-rdf-link-depth-bound`
     - `WC-2026-12-11-request-weight-budget`
     - `WC-2026-12-11-retry-drain-single-flight`
+    - `WC-2026-12-11-run-door-rollback-ordered`
     - `WC-2026-12-11-search-bounds-and-identity`
     - `WC-2026-12-11-unpublish-identity-and-gate`
     - `WC-2026-12-11-update-run-rollback-order-and-previous-tree`

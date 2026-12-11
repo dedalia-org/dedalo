@@ -1268,6 +1268,7 @@
 	"update_code_image_refused_request_claimed": "ホストアップデーターはすでにこの更新を開始しています。取り消すことはできません。",
 	"update_code_image_refused_request_pending": "イメージ更新がすでに依頼済みか実行中です。",
 	"update_code_image_refused_restore_pending": "更新がデータベースの復元を待っています。復元して実行を閉じてから（bun run update abort）、イメージ更新を依頼してください。",
+	"update_code_image_refused_rollback_ordered": "更新がこのバージョンのコードの撤回を指示しました（ロールバック）。以前のバージョンが戻るまで待つか、実行を閉じて（bun run update abort）意図的にこのバージョンを残してから、イメージ更新を依頼してください。",
 	"update_code_image_refused_run_in_flight": "更新がまだ実行中です。完了させるか終了させてから、イメージ更新を依頼してください。",
 	"update_code_image_refused_run_locked": "更新または破壊的なメンテナンス操作が実行中です。終了を待ってから、イメージ更新を依頼してください。",
 	"update_code_image_refused_version_refused": "そのリリースは実行中のバージョンからのアップグレード経路にありません。リリースを順番にインストールしてください。",

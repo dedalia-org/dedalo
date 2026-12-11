@@ -15,8 +15,10 @@ import { SUPERUSER_ID } from '../../src/core/security/permissions.ts';
 import { type RunEffects, startPlannedRun } from '../../src/core/update/run/executor.ts';
 import {
 	closeRestore,
+	closeRollback,
 	createRunJournal,
 	type RunJournal,
+	thisTree,
 	writeRunJournal,
 } from '../../src/core/update/run/journal.ts';
 import type { RunState } from '../../src/core/update/run/states.ts';
@@ -67,7 +69,13 @@ function journalAt(state: RunState): RunJournal {
 
 /** The door's answer: the refusal rule it throws BEFORE the plan, or null when it reaches the plan. */
 async function doorRule(root: string): Promise<string | null> {
-	const effects = { root } as unknown as RunEffects;
+	// the door runs on THIS tree, as the panel's line does (journal.ts thisTree)
+	const tree = thisTree();
+	const effects = {
+		root,
+		bootedRelease: () => tree.release,
+		bootedDigest: () => tree.digest,
+	} as unknown as RunEffects;
 	try {
 		await startPlannedRun({ ok: false, refusal: 'probe_plan', detail: 'probe' } as never, effects);
 	} catch (error) {
@@ -86,7 +94,8 @@ async function agree(root: string, label: string): Promise<void> {
 		const reason = line.detail?.split('/')[0];
 		expect({ label, rule }).toEqual({
 			label,
-			rule: reason === 'restore_pending' ? 'restore_pending' : 'run_in_flight',
+			rule:
+				reason === 'restore_pending' || reason === 'rollback_ordered' ? reason : 'run_in_flight',
 		});
 	}
 }
@@ -109,6 +118,60 @@ describe('RCX-302: update_run readiness = the run door', () => {
 		const closed = scratch();
 		await writeRunJournal(closed, closeRestore(journalAt('NEEDS_DB_RESTORE'), 'restored'));
 		await agree(closed, 'closed restore');
+	});
+
+	test('RCY-078: a code rollback ordered against THIS tree blocks both; against another tree, neither', async () => {
+		const tree = thisTree();
+		const swapped = (to: { release: string; digest: string | null }): RunJournal => {
+			const journal = createRunJournal({
+				from: { release: '7.0.1', data: '7.0.0', model: '7.0.0' },
+				to: {
+					release: to.release,
+					data: '7.0.0',
+					model: '7.0.0',
+					...(to.digest === null ? {} : { digest: to.digest }),
+				},
+				plan: [{ release: to.release, step: { kind: 'code' } }],
+			});
+			const now = journal.created;
+			return {
+				...journal,
+				state: 'ROLLED_BACK_CODE',
+				phases: [
+					{
+						release: to.release,
+						step: { kind: 'code' },
+						started: now,
+						finished: now,
+						outcome: 'ok',
+						evidence: {},
+					},
+				],
+			};
+		};
+		const here = scratch();
+		const ordered = swapped(tree);
+		await writeRunJournal(here, ordered);
+		// a later run that never swapped code does not withdraw it (one policy with the boot)
+		await writeRunJournal(here, {
+			...journalAt('REFUSED'),
+			run_id: '29991231T000000000Z_ffffffff',
+		});
+		await agree(here, 'ordered here');
+		expect(await updateRunCheck(here)).toEqual({
+			id: 'update_run',
+			state: 'blocked',
+			detail: `rollback_ordered/${ordered.run_id}/ROLLED_BACK_CODE`,
+		});
+		expect(await doorRule(here)).toBe('rollback_ordered');
+		const elsewhere = scratch();
+		await writeRunJournal(elsewhere, swapped({ release: '6.9.9', digest: null }));
+		await agree(elsewhere, 'ordered elsewhere');
+		expect((await updateRunCheck(elsewhere)).state).toBe('ok');
+		// the human's close withdraws it
+		const closed = scratch();
+		await writeRunJournal(closed, closeRollback(ordered, 'kept on purpose'));
+		expect((await updateRunCheck(closed)).state).toBe('ok');
 	});
 
 	test('the facts: reason/run_id/state', async () => {

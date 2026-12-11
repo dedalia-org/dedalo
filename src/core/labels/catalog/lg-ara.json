@@ -1268,6 +1268,7 @@
 	"update_code_image_refused_request_claimed": "بدأ محدِّث المضيف هذا التحديث بالفعل: لم يعد من الممكن إلغاؤه.",
 	"update_code_image_refused_request_pending": "هناك تحديث صورة مطلوب أو قيد التنفيذ بالفعل.",
 	"update_code_image_refused_restore_pending": "ينتظر تحديث استعادة قاعدة البيانات: استعدها وأغلق التشغيل (bun run update abort) قبل طلب تحديث الصورة.",
+	"update_code_image_refused_rollback_ordered": "أمر تحديث بسحب هذا الإصدار من الشيفرة (تم التراجع عنه): انتظر عودة الإصدار السابق، أو احتفظ بهذا الإصدار عمدًا بإغلاق التشغيل (bun run update abort)، قبل طلب تحديث الصورة.",
 	"update_code_image_refused_run_in_flight": "هناك تحديث قيد التنفيذ: دعه ينتهي، أو أنهِه، قبل طلب تحديث الصورة.",
 	"update_code_image_refused_run_locked": "يجري تحديث أو عملية صيانة مدمِّرة: انتظر حتى تنتهي، ثم اطلب تحديث الصورة.",
 	"update_code_image_refused_version_refused": "هذا الإصدار ليس على مسار التحديث من الإصدار الجاري: ثبّت الإصدارات بالترتيب.",

@@ -1490,8 +1490,13 @@ describe('update_code image channel: source shape', () => {
 		// every refusal id the widget can put in details.refusal: the CLOSED table
 		// itself (imported, not parsed — W9 review3 S2-3)
 		const reasons = Object.keys(IMAGE_REQUEST_REFUSALS);
-		expect(reasons.length).toBe(16);
-		for (const id of ['nightly_image', 'data_version_pending', 'data_version_ahead'])
+		expect(reasons.length).toBe(17);
+		for (const id of [
+			'nightly_image',
+			'data_version_pending',
+			'data_version_ahead',
+			'rollback_ordered',
+		])
 			expect(reasons).toContain(id);
 		expect(
 			reasons.filter(

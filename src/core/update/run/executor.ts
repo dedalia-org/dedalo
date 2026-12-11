@@ -133,18 +133,26 @@ export interface StartRunInput {
 }
 
 /**
- * Refused while a database restore is not closed, a journal cannot be read, or a
+ * Refused while a database restore is not closed, a code rollback is ordered
+ * against the tree the run starts on (RCY-078), a journal cannot be read, or a
  * run is non-terminal — journal.ts runDoorBlock, the SAME answer the panel's
  * `update_run` readiness line reads (RCX-302).
  */
-async function refuseWhileInFlight(root: string): Promise<void> {
-	const block = await runDoorBlock(root);
+async function refuseWhileInFlight(effects: RunEffects): Promise<void> {
+	const block = await runDoorBlock(effects.root, bootedTreeOf(effects));
 	if (block === null) return;
 	if (block.reason === 'restore_pending') {
 		// D-2: a NEEDS_DB_RESTORE run blocks until a human closes it (B4).
 		throw refused(
 			'restore_pending',
 			`update run ${block.run_id} needs a database restore — restore it, then close the run with: bun run update abort <note>`,
+		);
+	}
+	if (block.reason === 'rollback_ordered') {
+		// RCY-078: the run ordered THIS tree out; only the supervisor or a human ends that.
+		throw refused(
+			'rollback_ordered',
+			`update run ${block.run_id} ordered this tree out (ROLLED_BACK_CODE) — the supervisor puts the previous release back; to keep this tree on purpose, close the run with: bun run update abort <note>`,
 		);
 	}
 	throw refused(
@@ -183,7 +191,7 @@ function withTargetDigest(plan: RunPlan, digest: string | undefined): RunPlan {
  * in flight, when the plan was refused, or when the lock is held.
  */
 export async function startPlannedRun(plan: RunPlan, effects: RunEffects): Promise<DriveOutcome> {
-	await refuseWhileInFlight(effects.root);
+	await refuseWhileInFlight(effects);
 	if (!plan.ok) throw refused(plan.refusal, plan.detail);
 	const lock = await effects.lock();
 	if (lock === null)
@@ -192,7 +200,7 @@ export async function startPlannedRun(plan: RunPlan, effects: RunEffects): Promi
 		// Re-checked UNDER the lock: a run that started while this one waited for it
 		// releases the lock in its restart window, its journal still in flight
 		// (review 2026-10-30 (5) #10).
-		await refuseWhileInFlight(effects.root);
+		await refuseWhileInFlight(effects);
 		return await preflightAndDrive(createRunJournal(plan), fenced(effects, lock));
 	} finally {
 		await lock.release();

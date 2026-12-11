@@ -49,6 +49,8 @@ export const IMAGE_REQUEST_REFUSALS: Readonly<Record<ImageRefusalId, string>> = 
 	request_pending: 'Error. An image update is already requested or running.',
 	restore_pending:
 		'Error. An update run is waiting for a database restore; restore it and close the run (bun run update abort) first.',
+	rollback_ordered:
+		'Error. An update run ordered this code version out; wait until the previous version is back, or close the run (bun run update abort) to keep it, first.',
 	run_in_flight: 'Error. An update run is still in progress; let it finish, or end it, first.',
 	journal_unreadable:
 		'Error. An update-run journal cannot be read; someone must look at it before any update is requested.',

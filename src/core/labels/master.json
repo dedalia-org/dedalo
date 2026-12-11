@@ -1268,6 +1268,7 @@
 	"update_code_image_refused_request_claimed": "The host updater has already started this update: it can no longer be cancelled.",
 	"update_code_image_refused_request_pending": "An image update is already requested or running.",
 	"update_code_image_refused_restore_pending": "An update run is waiting for a database restore: restore it and close the run (bun run update abort) before requesting the image update.",
+	"update_code_image_refused_rollback_ordered": "An update run ordered this code version out (rolled back): wait until the previous version is back, or keep this one on purpose by closing the run (bun run update abort), before requesting the image update.",
 	"update_code_image_refused_run_in_flight": "An update run is still in progress: let it finish, or end it, before requesting the image update.",
 	"update_code_image_refused_run_locked": "An update or a destructive maintenance operation is running: wait until it ends, then request the image update.",
 	"update_code_image_refused_version_refused": "That release is not on the upgrade path from the running version: install the releases in order.",

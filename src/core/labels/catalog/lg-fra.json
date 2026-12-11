@@ -1268,6 +1268,7 @@
 	"update_code_image_refused_request_claimed": "Le programme de mise à jour de l'hôte a déjà commencé cette mise à jour : elle ne peut plus être annulée.",
 	"update_code_image_refused_request_pending": "Une mise à jour d'image est déjà demandée ou en cours.",
 	"update_code_image_refused_restore_pending": "Une mise à jour attend la restauration de la base de données : restaurez-la et clôturez l'exécution (bun run update abort) avant de demander la mise à jour de l'image.",
+	"update_code_image_refused_rollback_ordered": "Une mise à jour a ordonné le retrait de cette version du code (annulée) : attendez le retour de la version précédente, ou conservez celle-ci délibérément en clôturant l'exécution (bun run update abort), avant de demander la mise à jour de l'image.",
 	"update_code_image_refused_run_in_flight": "Une mise à jour est en cours : laissez-la se terminer, ou terminez-la, avant de demander la mise à jour de l'image.",
 	"update_code_image_refused_run_locked": "Une mise à jour ou une opération de maintenance destructive est en cours : attendez qu'elle se termine, puis demandez la mise à jour de l'image.",
 	"update_code_image_refused_version_refused": "Cette version n'est pas sur le chemin de mise à jour depuis la version en cours : installez les versions dans l'ordre.",

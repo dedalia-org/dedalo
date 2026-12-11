@@ -1268,6 +1268,7 @@
 	"update_code_image_refused_request_claimed": "ہوسٹ اپ ڈیٹر یہ اپ ڈیٹ پہلے ہی شروع کر چکا ہے: اب اسے منسوخ نہیں کیا جا سکتا۔",
 	"update_code_image_refused_request_pending": "ایک امیج اپ ڈیٹ پہلے ہی درخواست شدہ یا جاری ہے۔",
 	"update_code_image_refused_restore_pending": "ایک اپ ڈیٹ ڈیٹا بیس کی بحالی کا منتظر ہے: اسے بحال کریں اور رن بند کریں (bun run update abort)، پھر امیج اپ ڈیٹ کی درخواست کریں۔",
+	"update_code_image_refused_rollback_ordered": "ایک اپ ڈیٹ نے کوڈ کے اس ورژن کو ہٹانے کا حکم دیا (رول بیک): پچھلے ورژن کی واپسی کا انتظار کریں، یا رن بند کر کے (bun run update abort) اسے جان بوجھ کر رکھیں، پھر امیج اپ ڈیٹ کی درخواست کریں۔",
 	"update_code_image_refused_run_in_flight": "ایک اپ ڈیٹ ابھی جاری ہے: امیج اپ ڈیٹ کی درخواست سے پہلے اسے مکمل ہونے دیں، یا ختم کریں۔",
 	"update_code_image_refused_run_locked": "ایک اپ ڈیٹ یا تباہ کن دیکھ بھال کا عمل جاری ہے: اس کے ختم ہونے تک انتظار کریں، پھر امیج اپ ڈیٹ کی درخواست کریں۔",
 	"update_code_image_refused_version_refused": "یہ ریلیز چلتے ہوئے ورژن سے اپ گریڈ کے راستے پر نہیں ہے: ریلیزز ترتیب سے انسٹال کریں۔",

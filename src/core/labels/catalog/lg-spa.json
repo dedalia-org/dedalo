@@ -1268,6 +1268,7 @@
 	"update_code_image_refused_request_claimed": "El actualizador del host ya ha iniciado esta actualización: ya no se puede cancelar.",
 	"update_code_image_refused_request_pending": "Ya hay una actualización de imagen solicitada o en curso.",
 	"update_code_image_refused_restore_pending": "Una actualización espera la restauración de la base de datos: restáurela y cierre la ejecución (bun run update abort) antes de solicitar la actualización de imagen.",
+	"update_code_image_refused_rollback_ordered": "Una actualización ordenó retirar esta versión del código (revertida): espere a que vuelva la versión anterior, o consérvela a propósito cerrando la ejecución (bun run update abort), antes de solicitar la actualización de imagen.",
 	"update_code_image_refused_run_in_flight": "Hay una actualización en curso: déjela terminar, o termínela, antes de solicitar la actualización de imagen.",
 	"update_code_image_refused_run_locked": "Hay una actualización o una operación de mantenimiento destructiva en marcha: espere a que termine y solicite después la actualización de imagen.",
 	"update_code_image_refused_version_refused": "Esa versión no está en la ruta de actualización desde la versión en ejecución: instale las versiones en orden.",

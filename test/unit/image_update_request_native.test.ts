@@ -497,6 +497,28 @@ describe('RCY-076: the image request asks the update RUN door (class update_run)
 			},
 		],
 		[
+			// RCY-078: a code rollback ordered against THIS tree (the code phase swapped
+			// onto it, the run ended ROLLED_BACK_CODE, no human closed it)
+			'rollback_ordered',
+			async (root) => {
+				const j = await journals();
+				const tree = j.thisTree();
+				let journal = j.createRunJournal({
+					from: { release: '7.0.0', data: '7.0.0', model: '7.0.0' },
+					to: {
+						release: tree.release,
+						data: '7.0.0',
+						model: '7.0.0',
+						...(tree.digest === null ? {} : { digest: tree.digest }),
+					},
+					plan: [{ release: tree.release, step: { kind: 'code' } }],
+				});
+				journal = j.transition(j.transition(journal, 'PREFLIGHT_OK'), 'BACKED_UP');
+				journal = j.finishPhase(j.startPhase(journal), 'ok', {});
+				await j.writeRunJournal(root, j.transition(journal, 'ROLLED_BACK_CODE', 'zz'));
+			},
+		],
+		[
 			'journal_unreadable',
 			async (root) => {
 				writeFileSync(join(root, '20261211T000000000Z_torn0000.json'), '{"format":1,');

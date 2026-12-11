@@ -411,10 +411,11 @@ export function closeRestore(journal: RunJournal, note: string): RunJournal {
  * the start door (executor.ts refuseWhileInFlight) and the panel's `update_run`
  * readiness line (status.ts) read, so the panel can never say ready while the
  * door refuses. Order is the door's: an unclosed database restore first (D-2),
- * then a torn journal, then a run in flight.
+ * then an open code-rollback order against this tree (RCY-078), then a torn
+ * journal, then a run in flight.
  */
 export interface RunDoorBlock {
-	reason: 'restore_pending' | 'journal_unreadable' | 'run_in_flight';
+	reason: 'restore_pending' | 'rollback_ordered' | 'journal_unreadable' | 'run_in_flight';
 	run_id: string | null;
 	state: RunState | null;
 	/** journal_unreadable: the file and why. */
@@ -422,9 +423,13 @@ export interface RunDoorBlock {
 	cause?: string;
 }
 
-export async function runDoorBlock(root: string): Promise<RunDoorBlock | null> {
+export async function runDoorBlock(
+	root: string,
+	/** The tree the door runs on (a gate names another): an open order against it blocks. */
+	booted: BootedTree = thisTree(),
+): Promise<RunDoorBlock | null> {
 	try {
-		return await journalDoorBlock(root);
+		return await journalDoorBlock(root, booted);
 	} catch (error) {
 		// A runs root that cannot be LISTED (ENOTDIR, EACCES, EIO…) proves no run
 		// is out of flight either: the door's own typed answer, never a raw fs
@@ -436,11 +441,9 @@ export async function runDoorBlock(root: string): Promise<RunDoorBlock | null> {
 }
 
 /** {@link runDoorBlock} over a listable root. */
-async function journalDoorBlock(root: string): Promise<RunDoorBlock | null> {
-	const pending = await unclosedRestore(root);
-	if (pending !== null) {
-		return { reason: 'restore_pending', run_id: pending.run_id, state: pending.state };
-	}
+async function journalDoorBlock(root: string, booted: BootedTree): Promise<RunDoorBlock | null> {
+	const terminal = await terminalBlock(root, booted);
+	if (terminal !== null) return terminal;
 	const blocking = await blockingRun(root);
 	if (blocking === null) return null;
 	if (!blocking.ok) {
@@ -457,6 +460,24 @@ async function journalDoorBlock(root: string): Promise<RunDoorBlock | null> {
 		run_id: blocking.journal.run_id,
 		state: blocking.journal.state,
 	};
+}
+
+/**
+ * A TERMINAL run that still blocks the door: the unclosed database restore (D-2),
+ * then the open code-rollback order against the tree the door runs on (RCY-078):
+ * a new run on the ordered-out tree would put a fresh journal beside the order
+ * and run its phases with the failed code — only the supervisor's rollback or a
+ * human's close (`bun run update abort`) ends the order. A door on another tree
+ * (the previous one the supervisor put back) is not blocked by it.
+ */
+async function terminalBlock(root: string, booted: BootedTree): Promise<RunDoorBlock | null> {
+	const pending = await unclosedRestore(root);
+	if (pending !== null) {
+		return { reason: 'restore_pending', run_id: pending.run_id, state: pending.state };
+	}
+	const ordered = await orderedRollback(root);
+	if (ordered === null || !runsTargetTree(ordered, booted)) return null;
+	return { reason: 'rollback_ordered', run_id: ordered.run_id, state: ordered.state };
 }
 
 /**

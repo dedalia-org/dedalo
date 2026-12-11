@@ -1268,6 +1268,7 @@
 	"update_code_image_refused_request_claimed": "L'actualitzador de l'amfitrió ja ha iniciat aquesta actualització: ja no es pot cancel·lar.",
 	"update_code_image_refused_request_pending": "Ja hi ha una actualització d'imatge sol·licitada o en curs.",
 	"update_code_image_refused_restore_pending": "Una actualització espera la restauració de la base de dades: restaureu-la i tanqueu l'execució (bun run update abort) abans de sol·licitar l'actualització d'imatge.",
+	"update_code_image_refused_rollback_ordered": "Una actualització va ordenar retirar aquesta versió del codi (revertida): espereu que torni la versió anterior, o conserveu-la expressament tancant l'execució (bun run update abort), abans de sol·licitar l'actualització d'imatge.",
 	"update_code_image_refused_run_in_flight": "Hi ha una actualització en curs: deixeu-la acabar, o acabeu-la, abans de sol·licitar l'actualització d'imatge.",
 	"update_code_image_refused_run_locked": "Hi ha una actualització o una operació de manteniment destructiva en marxa: espereu que acabi i sol·liciteu després l'actualització d'imatge.",
 	"update_code_image_refused_version_refused": "Aquesta versió no és al camí d'actualització des de la versió en execució: instal·leu les versions en ordre.",

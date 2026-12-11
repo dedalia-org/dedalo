@@ -1268,6 +1268,7 @@
 	"update_code_image_refused_request_claimed": "Ostalariaren eguneratzaileak eguneraketa hau hasi du jada: ezin da bertan behera utzi.",
 	"update_code_image_refused_request_pending": "Badago irudi-eguneraketa bat eskatuta edo abian.",
 	"update_code_image_refused_restore_pending": "Eguneraketa batek datu-basea leheneratzeko zain dago: leheneratu eta itxi exekuzioa (bun run update abort) irudi-eguneraketa eskatu aurretik.",
+	"update_code_image_refused_rollback_ordered": "Eguneraketa batek kodearen bertsio hau kentzeko agindu du (atzera bota da): itxaron aurreko bertsioa itzuli arte, edo mantendu nahita exekuzioa itxiz (bun run update abort), irudi-eguneraketa eskatu aurretik.",
 	"update_code_image_refused_run_in_flight": "Eguneraketa bat abian dago: utzi amaitzen, edo amaitu, irudi-eguneraketa eskatu aurretik.",
 	"update_code_image_refused_run_locked": "Eguneraketa bat edo mantentze-eragiketa suntsitzaile bat abian dago: itxaron amaitu arte, eta eskatu gero irudi-eguneraketa.",
 	"update_code_image_refused_version_refused": "Bertsio hori ez dago exekutatzen ari den bertsiotik abiatzen den eguneraketa-bidean: instalatu bertsioak ordenan.",
