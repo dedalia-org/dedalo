@@ -100,6 +100,17 @@ Merged since the last release; these ship with the next one.
     and says which schema was named. See
     [when init asks for the account](./install/publication_host_one_machine.md#when-init-asks-for-the-account).
 
+- **Publication host: init no longer removes or renames, as root, a code tree another account owns.**
+
+    In the home layout the site account owns the home until init gives it to root. It could create
+    `host_agent.dedalo-init.new` (the name init builds the new code under), `.dedalo-init.prev`, or
+    the relocated `dedalo_host_agent` beforehand, and init — as root — removed or renamed that tree
+    by walking it by name. Whoever owns a directory in the tree can swap a name for a link to `/etc`
+    mid-walk and have root delete what the link names. Init now stops before acting when any of
+    those names, or the state root, exists and another account owns it, and every tree root removes
+    or renames must be root's alone — the tree and the directory it lives in — or it is refused whole,
+    nothing removed. See [`code.install`](./install/publication_host_troubleshooting.md#init-code-install).
+
 - **Publication host: init no longer prints a credential from a vhost it may not edit.**
 
     Before, when a vhost that is not root's (or is group-writable) still held the old manual
@@ -296,6 +307,16 @@ Merged since the last release; these ship with the next one.
 
     Now a copy round whose media folder is missing, whose publication markers are missing while the host still holds media, or whose public quality folder is empty while the host holds files under it is **refused**: nothing is withdrawn or deleted, the publication host turns red in the maintenance panel with `media.not_configured` and the reason, and the copy resumes by itself at the next period once the folder is back. A read error on the publication markers now stops the run instead of being taken for "not published". The rounds that delete a very large number of files (a mass unpublish, a narrowed quality list) now work in bounded steps, so they finish instead of failing every period.
 
+- **Failed database backups made from the maintenance panel no longer leave their partial files behind forever.**
+
+    When a database backup started from the maintenance panel fails, the partial dump is kept beside
+    the backups under a `.failed` name (or `.orphaned`, for a dump interrupted by a restart that could
+    not be completed) so you can look at it; it is never offered as a restore point. Nothing ever
+    removed these files, so a run of failures kept adding one partial dump each time — and when the
+    failure was a full disk, those files kept it full. Now the next panel backup removes the files
+    earlier failed backups left before it starts: the most recent failure's files stay until then, as
+    evidence. The nightly backup job already removes its own in the same way.
+
 - **Propose probe files reads at most 5 000 directory entries, however many files a media folder holds.**
 
     On a publication host's panel, **Propose probe files** looks through the public-quality media
@@ -458,7 +479,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-update-run-rollback-order-and-previous-tree`.
 
-??? note "Wire contract — 23 entries"
+??? note "Wire contract — 24 entries"
 
     - `WC-2026-12-11-ai-usage-billed-total`
     - `WC-2026-12-11-boot-unread-data-version`
@@ -477,6 +498,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-publication-api-v2-mcp-compact-text`
     - `WC-2026-12-11-publication-api-v2-public-self-links`
     - `WC-2026-12-11-publication-api-v2-resolve-paths-and-columns`
+    - `WC-2026-12-11-rag-group-nested-acl`
     - `WC-2026-12-11-rag-query-bound-and-ask-ceiling`
     - `WC-2026-12-11-rdf-link-depth-bound`
     - `WC-2026-12-11-request-weight-budget`
