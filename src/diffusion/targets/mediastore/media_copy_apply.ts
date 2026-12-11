@@ -6,18 +6,25 @@
  * checked before streaming and again under its key lock), so a key is always MARKED
  * before its files are put, and UNMARKED before they are deleted:
  *
- *  1. RECORD. Every path the round will delete — a withdrawn key's agent marker
- *     (`.publication/pub/<key>`) and every `plan.del` path — goes into the host's
- *     runtime `pending_deletions` BEFORE the first agent call (a path already
- *     pending keeps its first `since`; a NEW unpublish — withdrawNowWith, a pre-empt,
- *     a compensation — renews it). A runtime file that refuses the record
- *     stops the round before anything is sent.
- *  2. WITHDRAW, in bounded target-lock units (MEDIA_COPY_UNIT_KEYS keys, then one
- *     MEDIA_DELETE_BATCH per unit): `media.mark false` for every key — the gate 404s
- *     from that instant — then `media.delete`.
+ *  1. RECORD, PER WINDOW (RCY-097/RCX-064). Every path the round will delete — a withdrawn
+ *     key's agent marker (`.publication/pub/<key>`) and every `plan.del` path — goes into
+ *     the host's runtime `pending_deletions` BEFORE the agent call that deletes it (a
+ *     path already pending keeps its first `since`; a NEW unpublish — withdrawNowWith, a
+ *     pre-empt, a compensation — renews it). The deletions are cut into WINDOWS of at
+ *     most MEDIA_COPY_PENDING_WINDOW_BYTES of runtime-file weight (pendingWeight),
+ *     markers first: a window is recorded, withdrawn/deleted, then VERIFIED (step 3)
+ *     before the next one is recorded — so the round's record in the ONE shared runtime
+ *     file (RUNTIME_MAX_BYTES, every host) is bounded by a window, never by the plan: a
+ *     mass unpublish of hundreds of thousands of paths converges in one round instead of
+ *     being refused `too_large` every period forever. A runtime file that refuses a
+ *     window's record stops the round before that window is sent.
+ *  2. WITHDRAW, per window, in bounded target-lock units (MEDIA_COPY_UNIT_KEYS keys, then
+ *     one MEDIA_DELETE_BATCH per unit): `media.mark false` for every key — the gate 404s
+ *     from that instant — then `media.delete`. Every marker window precedes every file
+ *     window, so a key is unmarked before any of its files is deleted.
  *  3. VERIFY. The agent manifest is read back: a pending path it no longer lists
  *     (as a file, an irregular path or a marker) is cleared, every other stays
- *     pending. Its marker list is the round's `known` set.
+ *     pending. Its marker list (after the last window) is the round's `known` set.
  *  A GRANT SUPERSEDES A PENDING WITHDRAWAL. A record republished before its deletion was
  *     verified (agent down at the unpublish; unpublished and republished inside a round)
  *     must not stay `deletion_unverified` forever: VERIFY also clears a pending marker whose
@@ -99,6 +106,7 @@ import { nonCopyRuntime } from '../../../core/publication_host/media_copy_status
 import {
 	type HostRuntime,
 	loadRuntime,
+	RUNTIME_MAX_BYTES,
 	updateHostRuntime,
 } from '../../../core/publication_host/runtime.ts';
 import { isAgentRefusal } from '../../../core/publication_host/wire.ts';
@@ -135,6 +143,60 @@ export const DELETE_FAILED = 'delete_failed';
  * unpublish, never pins a main-pool connection for the whole plan.
  */
 export const MEDIA_COPY_UNIT_KEYS = 50;
+
+/**
+ * THE WINDOW BOUND (header step 1): the most runtime-file weight one window of a round's
+ * deletions may add to `pending_deletions` before it is verified and cleared. An eighth of
+ * the ONE runtime file every host shares, so concurrent rounds on several hosts — plus
+ * what earlier rounds left pending — still fit under RUNTIME_MAX_BYTES.
+ */
+export const MEDIA_COPY_PENDING_WINDOW_BYTES = Math.floor(RUNTIME_MAX_BYTES / 8);
+
+/**
+ * Upper bound of the bytes one pending entry adds to the runtime file, as the kernel
+ * writes it (tab-indented JSON at its depth): the escaped path plus the fixed frame —
+ * the `{"path": …, "since": "<24-char ISO>"}` keys, indentation and separators (≈ 75).
+ */
+const PENDING_ENTRY_FRAME_BYTES = 96;
+
+export function pendingWeight(path: string): number {
+	return Buffer.byteLength(JSON.stringify(path)) + PENDING_ENTRY_FRAME_BYTES;
+}
+
+/** One window of a round's deletions: marker keys to withdraw, then paths to delete. */
+interface DeletionWindow {
+	keys: string[];
+	paths: string[];
+}
+
+/**
+ * Cut the round's deletions into windows of at most `budget` bytes (pendingWeight),
+ * marker keys first, in order — charged BEFORE anything is recorded or sent. A single
+ * path heavier than the budget still gets a window of its own (never dropped).
+ */
+export function deletionWindows(
+	keys: readonly string[],
+	paths: readonly string[],
+	budget: number = MEDIA_COPY_PENDING_WINDOW_BYTES,
+): DeletionWindow[] {
+	const windows: DeletionWindow[] = [];
+	let current: DeletionWindow = { keys: [], paths: [] };
+	let weight = 0;
+	const add = (item: string, kind: keyof DeletionWindow, recorded: string): void => {
+		const w = pendingWeight(recorded);
+		if (weight > 0 && weight + w > budget) {
+			windows.push(current);
+			current = { keys: [], paths: [] };
+			weight = 0;
+		}
+		current[kind].push(item);
+		weight += w;
+	};
+	for (const key of keys) add(key, 'keys', agentMarkerPath(key));
+	for (const path of paths) add(path, 'paths', path);
+	if (weight > 0) windows.push(current);
+	return windows;
+}
 
 function chunked<T>(items: readonly T[], size: number): T[][] {
 	const out: T[][] = [];
@@ -428,16 +490,49 @@ async function deleteUnits(
 	return true;
 }
 
-async function withdraw(
+/**
+ * One window: recorded pending, its keys unmarked, then (when every unmark unit took the
+ * lock) its paths deleted. Answers whether the round may go on to the next window, and the
+ * first non-transient unmark failure (thrown by the caller once the windows ran).
+ */
+async function withdrawWindow(
+	deps: CopyDeps,
+	host: string,
+	window: DeletionWindow,
+	report: CopyApplyReport,
+): Promise<{ goOn: boolean; failure: unknown }> {
+	await recordPending(deps, host, [...window.keys.map(agentMarkerPath), ...window.paths]);
+	const unmarked = await unmarkUnits(deps, host, window.keys, report);
+	if (!unmarked.acquired) return { goOn: false, failure: unmarked.failure };
+	const deleted = await deleteUnits(deps, host, window.paths, report);
+	return { goOn: deleted, failure: unmarked.failure };
+}
+
+/**
+ * Steps 1–3 (header): each window recorded → withdrawn/deleted → verified before the next
+ * is recorded, so the runtime record stays bounded by a window. A deferred unit (lock
+ * held) stops the windows — the rest is the next round's, unrecorded. A non-transient
+ * unmark failure is thrown after the windows (no final verify, as before); otherwise
+ * answers the final verify's marker set (the round's `known`).
+ */
+async function withdrawAndVerify(
 	deps: CopyDeps,
 	host: string,
 	keys: readonly string[],
 	paths: readonly string[],
 	report: CopyApplyReport,
-): Promise<void> {
-	const unmarked = await unmarkUnits(deps, host, keys, report);
-	if (unmarked.acquired) await deleteUnits(deps, host, paths, report);
-	if (unmarked.failure !== null) throw unmarked.failure;
+	deleting: ReadonlySet<string> | null,
+): Promise<Set<string>> {
+	const windows = deletionWindows(keys, paths);
+	let failure: unknown = null;
+	for (const [index, window] of windows.entries()) {
+		const sent = await withdrawWindow(deps, host, window, report);
+		failure ??= sent.failure;
+		if (!sent.goOn) break;
+		if (index < windows.length - 1) await verifyDeletions(deps, host, deleting);
+	}
+	if (failure !== null) throw failure;
+	return verifyDeletions(deps, host, deleting);
 }
 
 /**
@@ -759,9 +854,8 @@ async function runRound(
 	withdrawOnly: boolean,
 	progress: RoundProgress,
 ): Promise<void> {
-	await withdraw(deps, host, withdrawn, plan.del, report);
 	const deleting: ReadonlySet<string> | null = withdrawOnly ? null : new Set(plan.del);
-	const known = await verifyDeletions(deps, host, deleting);
+	const known = await withdrawAndVerify(deps, host, withdrawn, plan.del, report, deleting);
 	const round: Round = {
 		deps,
 		host,
@@ -851,7 +945,6 @@ export async function applyCopyWith(
 	assertPlanPublic(deps, host, plan);
 	const report = newReport(host);
 	const withdrawn = plan.mark.filter((mark) => !mark.published).map((mark) => mark.key);
-	await recordPending(deps, host, [...withdrawn.map(agentMarkerPath), ...plan.del]);
 	const progress: RoundProgress = { landed: 0, closed: false };
 	try {
 		await runRound(
