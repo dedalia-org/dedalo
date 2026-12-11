@@ -525,6 +525,60 @@ describe('planCopy — desired set × injected agent manifest × sha cache', () 
 		}
 	});
 
+	test('RCY-096: an EMPTY media root (an unmounted volume) is refused, never "nothing is public" — no withdrawal, no deletion planned', async () => {
+		const agentHolds = async () => ({
+			entries: [{ path: IMG1, size: 3, sha256: sha('aaa') }],
+			irregular: [],
+			markers: ['test3_1'],
+		});
+		await expect(
+			planCopy('scratch', { qualities: () => QUALITIES, manifest: agentHolds }),
+		).rejects.toMatchObject({ code: 'media.not_configured' });
+	});
+
+	test('RCY-096: a public quality folder with NO local file while the host holds files under it is refused (a dropped av/ volume)', async () => {
+		plant(IMG1, 'aaa');
+		publish('test3_1');
+		await expect(
+			planCopy('scratch', {
+				qualities: () => QUALITIES,
+				manifest: async () => ({
+					entries: [
+						{ path: IMG1, size: 3, sha256: sha('aaa') },
+						{ path: AV1, size: 5, sha256: sha('vvvvv') },
+					],
+					irregular: [],
+					markers: ['test3_1'],
+				}),
+			}),
+		).rejects.toMatchObject({ code: 'media.not_configured' });
+	});
+
+	test('RCY-096: no false refusal — a record whose files left a populated quality is still deleted; a fresh install (no pub/, nothing held) plans nothing', async () => {
+		plant(IMG1, 'aaa');
+		plant('av/404/test95_test3_7.mp4', 'other'); // the av folder is mounted: it holds a file
+		publish('test3_1');
+		const plan = await planCopy('scratch', {
+			qualities: () => QUALITIES,
+			manifest: async () => ({
+				entries: [
+					{ path: IMG1, size: 3, sha256: sha('aaa') },
+					{ path: AV1, size: 5, sha256: sha('vvvvv') },
+				],
+				irregular: [],
+				markers: ['test3_1'],
+			}),
+		});
+		expect(plan.del).toEqual([AV1]);
+
+		rmSync(join(root, '.publication'), { recursive: true, force: true });
+		const fresh = await planCopy('scratch', {
+			qualities: () => QUALITIES,
+			manifest: async () => ({ entries: [], irregular: [], markers: [] }),
+		});
+		expect(fresh).toMatchObject({ put: [], del: [], mark: [] });
+	});
+
 	test('a malformed agent manifest aborts the plan', async () => {
 		await expect(
 			planCopy('scratch', {

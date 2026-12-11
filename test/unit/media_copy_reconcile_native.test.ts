@@ -23,7 +23,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
-import { getPublicQualities } from '../../src/core/media/protection.ts';
+import {
+	getPublicQualities,
+	overrideMediaProtectionPathsForTests,
+} from '../../src/core/media/protection.ts';
 import { MEDIA_DELETE_BATCH } from '../../src/core/publication_host/agent_client.ts';
 import {
 	COPY_MODE_WITHDRAWN,
@@ -42,6 +45,7 @@ import {
 	activeMediaCopyWorker,
 	startMediaCopyWorker,
 } from '../../src/diffusion/targets/mediastore/media_copy_worker.ts';
+import { overrideMediaIndexBaseForTests } from '../../src/diffusion/targets/mediastore/media_index.ts';
 import { childDriver, repoModule } from '../helpers/child_driver.ts';
 import {
 	type CopyMockAgent,
@@ -52,6 +56,7 @@ import {
 	unregisterCopyMockHost,
 	useScratchMediaCopyStores,
 } from '../helpers/media_copy_mock_agent.ts';
+import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
@@ -387,6 +392,34 @@ describe('media_copy run', () => {
 			expect(hookSaw).toEqual([0, copy.events.length]);
 		} finally {
 			stop();
+		}
+	}, 60_000);
+
+	test('RCY-096: an EMPTY media root (the volume dropped) against a populated copy host: the apply withdraws NOTHING and deletes NOTHING, the run is refused red', async () => {
+		const copy = await agent('zzmc_vanished', 'copy', {
+			entries: {
+				[PUBLISHED.rel]: { size: PUBLISHED.bytes.length, sha256: sha256Hex(PUBLISHED.bytes) },
+				[UNPUBLISHED.rel]: { size: 3, sha256: 'a'.repeat(64) },
+			},
+			markers: [PUBLISHED.key, UNPUBLISHED.key],
+		});
+		const empty = scratchMediaRoot('zzmc_vanished_mount');
+		overrideMediaProtectionPathsForTests({ mediaRoot: empty, authStorePath: join(empty, 'auth') });
+		overrideMediaIndexBaseForTests(join(empty, '.publication'));
+		try {
+			const applied = await runMediaCopyReconcile({ apply: true, scope: ['zzmc_vanished'] });
+			expect(copy.events).toEqual([]);
+			expect(copy.markers.has(PUBLISHED.key)).toBe(true);
+			expect(copy.markers.has(UNPUBLISHED.key)).toBe(true);
+			expect(hostsOf(applied.detail).zzmc_vanished?.error).toBe('media.not_configured');
+			expect(applied.applied).toBe(0);
+			const runtime = (await loadRuntime()).zzmc_vanished?.media_copy;
+			expect(runtime).toMatchObject({ state: 'failed', error: 'media.not_configured' });
+			expect(runtime?.pending_deletions).toEqual([]);
+		} finally {
+			overrideMediaIndexBaseForTests(null);
+			overrideMediaProtectionPathsForTests(null);
+			rmSync(empty, { recursive: true, force: true });
 		}
 	}, 60_000);
 

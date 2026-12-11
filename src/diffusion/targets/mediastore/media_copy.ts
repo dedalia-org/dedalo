@@ -51,6 +51,19 @@
  * installation. Only node:fs/promises and Bun.file streams are used
  * (sync_io_on_request_path_tripwire; media_copy_native pins "no *Sync( call").
  *
+ * A VANISHED TREE IS NOT "NOTHING IS PUBLIC" (RCY-096/RCX-063). The desired set is read
+ * from the local media tree, so a dropped external volume, or a media root briefly pointing
+ * at an empty mount, would read as "nothing is public": every marker withdrawn and every
+ * file deleted on every copy host, on the auto-applied period — the public sites lose all
+ * media and recovery is a full re-transfer. So a plan is REFUSED (nothing sent, the round
+ * fails with `media.not_configured`, the panel red, retried each period) when the tree it
+ * was read from cannot be the real one (refuseVanishedTree): the media root is not a
+ * directory; the marker store's `pub/` is absent while the host holds anything; or a public
+ * quality folder holds NO file here while the host holds files under it (an unpublished
+ * record keeps its local files, so a legitimately emptied quality folder does not occur —
+ * an empty one is an unmounted volume). withdrawStrayMarkers applies the same floor to its
+ * markers. Absence is read only from ENOENT/ENOTDIR; any other errno throws (RCY-250).
+ *
  * THE PLANNER writes nothing to the agent and takes no lock. It diffs the desired set
  * against the agent's media.manifest: `put` / `del` / `mark` (withdrawals FIRST). Every
  * `irregular` agent path (a link, a fifo, a dotfile) is drift and goes to `del`; a desired
@@ -286,8 +299,15 @@ export async function linkedQualities(qualities: readonly string[]): Promise<str
  * pub/ ∩ public files, per quality folder in list order. An empty surviving quality list
  * is REFUSED: a host that may serve nothing is a misconfiguration, never a mode.
  */
+/**
+ * What the planning walk met, per public quality folder: the number of regular files
+ * (published or not) — the evidence refuseVanishedTree judges an empty folder by.
+ */
+export type WalkEvidence = Map<string, number>;
+
 export async function* desiredPublicFiles(
 	qualities: readonly string[] = getPublicQualities(),
+	evidence: WalkEvidence = new Map(),
 ): AsyncGenerator<DesiredFile> {
 	const allowed = filterPublicQualities(qualities);
 	if (allowed.length === 0) {
@@ -302,7 +322,9 @@ export async function* desiredPublicFiles(
 		seen: new Set(),
 	};
 	for (const quality of allowed) {
+		evidence.set(quality, evidence.get(quality) ?? 0);
 		for await (const relpath of walkFiles(ctx.root, quality)) {
+			evidence.set(quality, (evidence.get(quality) ?? 0) + 1);
 			const file = await toDesired(ctx, relpath);
 			if (file !== null) yield file;
 		}
@@ -395,9 +417,17 @@ async function hashStable(
 
 /**
  * UNIQUE tmp (0600, 'wx': never an existing file) → write → fsync → rename: a reader sees
- * the old file or the new, never a torn one; a failure removes the tmp.
+ * the old file or the new, never a torn one; a failure removes the tmp. Called ONLY under
+ * the compaction lock, so a temp sibling it finds is one a crashed compaction left: swept
+ * first (temp siblings are only ever created here).
  */
 async function writeAtomic(file: string, text: string): Promise<void> {
+	const prefix = `${path.basename(file)}.`;
+	for (const name of await fs.readdir(path.dirname(file))) {
+		if (name.startsWith(prefix) && isTempSibling(name)) {
+			await fs.rm(path.join(path.dirname(file), name), { force: true });
+		}
+	}
 	const tmp = tempPathFor(file);
 	const handle = await fs.open(tmp, 'wx', 0o600);
 	try {
@@ -411,16 +441,6 @@ async function writeAtomic(file: string, text: string): Promise<void> {
 	} catch (error) {
 		await fs.rm(tmp, { force: true });
 		throw error;
-	}
-}
-
-/** Temp siblings of `file` a crashed compaction left (only ever created under its lock). */
-async function sweepTempSiblings(file: string): Promise<void> {
-	const prefix = `${path.basename(file)}.`;
-	for (const name of await fs.readdir(path.dirname(file))) {
-		if (name.startsWith(prefix) && isTempSibling(name)) {
-			await fs.rm(path.join(path.dirname(file), name), { force: true });
-		}
 	}
 }
 
@@ -500,7 +520,6 @@ class NdjsonShaCache implements ShaCache {
 		const lock = holdFileLock(`${this.#file}.lock`);
 		if (lock === null) return null;
 		try {
-			await sweepTempSiblings(this.#file);
 			this.#entries.clear();
 			for (const line of (await readCacheText(this.#file)).split('\n')) this.#ingest(line);
 			const kept = await this.#stillMatching();
@@ -706,6 +725,64 @@ function hostQualities(name: string): readonly string[] {
 
 const DEFAULT_PLAN_DEPS: CopyPlanDeps = { qualities: hostQualities, manifest: hostMediaManifest };
 
+/** A directory (links followed: a linked media root is storage layout)? Absent → false; other errors throw. */
+async function isDirectory(abs: string): Promise<boolean> {
+	try {
+		return (await fs.stat(abs)).isDirectory();
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException | null)?.code;
+		if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+		throw error;
+	}
+}
+
+function vanishedTree(host: string, reason: string): DedaloError {
+	return new DedaloError('media.not_configured', {
+		message: `media copy '${host}': ${reason} — the plan is REFUSED, nothing is withdrawn or deleted on the host until the media tree is back (a vanished tree is not "nothing is public")`,
+	});
+}
+
+/**
+ * THE VANISHED-TREE FLOOR, before the walk (header): the media root must be a directory,
+ * and the marker store's pub/ must exist while the host holds anything (`held` = its
+ * files + markers). Throws media.not_configured; never decides "nothing is published".
+ */
+export async function refuseVanishedStores(host: string, held: number): Promise<void> {
+	const { root, pubDir } = requireMediaStores();
+	if (!(await isDirectory(root))) {
+		throw vanishedTree(host, `the media root ${root} is not a directory here`);
+	}
+	if (held > 0 && !(await isDirectory(pubDir))) {
+		throw vanishedTree(
+			host,
+			`the publication marker store ${pubDir} is absent while the host holds ${held} file(s)/marker(s)`,
+		);
+	}
+}
+
+/**
+ * THE VANISHED-TREE FLOOR, after the walk (header): a public quality folder in which the
+ * walk met NO file while the host holds files under it is an unmounted volume, never a
+ * folder whose every record was unpublished (those keep their local files).
+ */
+export function refuseVanishedQualities(
+	host: string,
+	agent: AgentManifestView,
+	evidence: WalkEvidence,
+): void {
+	for (const [quality, files] of evidence) {
+		if (files > 0) continue;
+		const prefix = `${quality}/`;
+		const held = [...agent.entries.keys()].filter((p) => p.startsWith(prefix)).length;
+		if (held > 0) {
+			throw vanishedTree(
+				host,
+				`the public quality folder ${quality} holds no file here while the host holds ${held} under it`,
+			);
+		}
+	}
+}
+
 /** Plan one host: validated agent manifest × desired set × sha cache. Writes only the local cache. */
 export async function planCopy(
 	host: string,
@@ -713,13 +790,16 @@ export async function planCopy(
 ): Promise<CopyPlan> {
 	const qualities = deps.qualities(host);
 	const agent = toManifestView(await deps.manifest(host), host);
+	await refuseVanishedStores(host, agent.entries.size + agent.markers.size);
 	const cache = await openShaCache();
+	const evidence: WalkEvidence = new Map();
 	const plan = await diffCopyPlan(
-		desiredPublicFiles(qualities),
+		desiredPublicFiles(qualities, evidence),
 		agent,
 		(file) => cache.sha256(file),
 		await linkedQualities(qualities),
 	);
+	refuseVanishedQualities(host, agent, evidence);
 	await cache.maybeCompact();
 	return plan;
 }
@@ -801,8 +881,10 @@ export function withdrawNow(host: string, keys: readonly string[]): Promise<void
  */
 export async function withdrawStrayMarkers(host: string): Promise<number> {
 	if (!(await hostTakesCopy(host))) return 0;
+	const markers = await hostMediaMarkers(host);
+	await refuseVanishedStores(host, markers.length); // a vanished pub/ is not "every marker is stray"
 	const stray: string[] = [];
-	for (const key of await hostMediaMarkers(host)) {
+	for (const key of markers) {
 		if (isAgentMarkerKey(key) && !(await hasPubMarker(key))) stray.push(key);
 	}
 	if (stray.length > 0) await withdrawNow(host, stray);

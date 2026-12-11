@@ -5,12 +5,15 @@
  *     through the registry for one host, and FAILS VISIBLY when that host's round failed;
  *   - get_value carries the per-host `media_copy` check (runtime-derived).
  * The REAL widget (loadDefaultDeps) over the scratch publication-hosts stores and a
- * stateful loopback mock copy agent; the SUITE media root (no file planted: the stray
- * entry on the agent is the drift).
+ * stateful loopback mock copy agent; the SUITE media root (the stray entry on the agent is
+ * the drift). The quality folder holds ONE unpublished local file (LOCAL_SIBLING), as a
+ * real work host's does: an EMPTY public quality folder while the host holds files under
+ * it is a vanished volume, and the copy plan refuses it (media_copy.ts, RCY-096).
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { config } from '../../src/config/config.ts';
 import { widget } from '../../src/core/area_maintenance/widgets/publication_hosts.ts';
 import { getPublicQualities } from '../../src/core/media/protection.ts';
 import type { HostCheck } from '../../src/core/publication_host/host_status.ts';
@@ -27,6 +30,14 @@ const ROOT: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 const ADMIN: Principal = { userId: 7, isGlobalAdmin: true, isDeveloper: false };
 const QUALITY = getPublicQualities()[0] as string;
 const STRAY = { rel: `${QUALITY}/0/zzmw2_zzmw1_990003.jpg`, key: 'zzmw1_990003' };
+/** An unpublished local file in the quality folder (never desired, never on the agent). */
+const LOCAL_SIBLING = `${QUALITY}/0/zzmw2_zzmw1_990004.jpg`;
+
+function localSiblingPath(): string {
+	const root = config.media.rootPath;
+	if (root === null) throw new Error('test: suite media root not configured');
+	return join(root, LOCAL_SIBLING);
+}
 
 type Outcome = { data: unknown; msg?: string; extend?: { report: ReconcileReport | null } };
 
@@ -41,6 +52,8 @@ const agents: CopyMockAgent[] = [];
 
 beforeAll(() => {
 	stores = useScratchMediaCopyStores();
+	mkdirSync(dirname(localSiblingPath()), { recursive: true });
+	writeFileSync(localSiblingPath(), 'local');
 });
 afterEach(async () => {
 	for (const started of agents.splice(0)) {
@@ -48,7 +61,10 @@ afterEach(async () => {
 		await unregisterCopyMockHost(started.name);
 	}
 });
-afterAll(() => stores?.dispose());
+afterAll(() => {
+	rmSync(localSiblingPath(), { force: true });
+	stores?.dispose();
+});
 
 async function strayCopyHost(name: string): Promise<CopyMockAgent> {
 	const started = await startCopyMockAgent(name, 'copy', {
