@@ -280,8 +280,10 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    gid through `provision`'s own `getent group`/`id -g`/`id -G` (RCY-271; one `engine_group`
    shared by two instances of one work system is the normal case); and ONE SET OF LOOPBACK
    PORTS per instance — `v2.port`, its scratch band, a loopback TLS agent listener — never
-   meeting another's (RCY-104, RCY-265). The release install proves each 200 it acts on came
-   from the unit itself (below, §3).
+   meeting another's (RCY-104, RCY-265). systemd holds each instance's v2 code to them: the v2
+   unit binds only `tcp:<v2.port>`, the scratch template only its band (`SocketBindAllow=` +
+   `SocketBindDeny=any`, §9.9). The release install proves each 200 it acts on came from the unit
+   itself (below, §3) — the check that holds even where systemd lacks its BPF framework.
 
 Rejected alternatives, for the record: manual operation (drift, no panel visibility,
 unpublish depends on a human); SSH scripts from the engine (a shell credential for a
@@ -1165,7 +1167,7 @@ two API configuration files, prove the agent (B4) and pair it (B5).
   filesystem, a web/FPM unit sandbox hiding `/home`).
 - **Supported:** Debian 12/13, Ubuntu 24.04/26.04, RHEL/Rocky/Alma 9 and 10, SELinux enforcing,
   permissive or disabled (`OS_SUPPORT`, `publication/host_agent/src/provision/init/parse/os.ts`). Not: Ubuntu 22.04
-  (polkit 0.105), RHEL/Rocky/Alma 8 (systemd 239 < the units' 247, kernel 4.18 < Bun's 5.1),
+  (polkit 0.105), RHEL/Rocky/Alma 8 (systemd 239 < the units' 249, kernel 4.18 < Bun's 5.1),
   CentOS Stream, Oracle Linux, musl — each a blocking `host.os` naming the manual guide. EL 8
   never reaches it: `deploy/install.sh` `family_of` refuses an EL major below 9 and
   `refuse_kernel` a kernel below `BUN_KERNEL_FLOOR` before any Bun is fetched (Bun is not
@@ -1558,8 +1560,9 @@ it; right once ours is installed and current, blocked by a foreign one).
 
 ### 9.9 systemd profile
 
-ONE profile: `SYSTEMD_FLOOR` = 247 (`layout.ts`; `LoadCredential=` delivers the token,
-`ProtectProc=` hides other processes). Every supported OS ships more (Debian 12 and EL 9 252,
+ONE profile: `SYSTEMD_FLOOR` = 249 (`layout.ts`; `SocketBindAllow=`/`SocketBindDeny=` keep each v2
+unit on its own loopback ports, RCY-104; `LoadCredential=` delivers the token, `ProtectProc=`
+hides other processes). Every supported OS ships more (Debian 12 and EL 9 252,
 Ubuntu 24.04 255, Debian 13 and EL 10 257, Ubuntu 26.04 259). There is no declaration field: below the floor
 `host.systemd` blocks init and `plan` refuses. Every rendered directive form is dated in
 `publication/host_agent/src/provision/render/systemd_floors.ts`; `checkDirectives` throws on an

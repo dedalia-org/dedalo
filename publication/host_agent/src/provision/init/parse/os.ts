@@ -6,7 +6,7 @@
  * (distribution, major version): Debian 12/13, Ubuntu 24.04 and 26.04, RHEL/Rocky/Alma 9 and 10.
  * Everything else is a blocking "needs your decision → manual guide" item (compare `host.os`), and
  * `unsupportedReason` names why: Ubuntu 22.04 (polkit 0.105, below the JavaScript-rules floor
- * 106); EL 8 (systemd 239, below the units' floor 247, and kernel 4.18, below Bun's); the other
+ * 106); EL 8 (systemd 239, below the units' floor 249, and kernel 4.18, below Bun's); the other
  * RHEL-likes (CentOS Stream, Oracle Linux) "not supported". The rows are the ONLY place a
  * family's package tool, web user, Apache flavor, FPM flavors, nologin shells and dnf-module use
  * are written; compare and draft read them from here.

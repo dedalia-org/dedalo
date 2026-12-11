@@ -249,8 +249,8 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['no panel', () => ({}), 'host.panel', { list: 'right' }],
   ['panel', () => ({ facts: { ...debianHost(), panel: 'plesk' } }), 'host.panel', { blocking: true, options: ['manual'], fact: /plesk/ }],
   // host.systemd
-  ['systemd full', () => ({}), 'host.systemd', { list: 'right', fact: /≥ 247/ }],
-  ['systemd below the floor (EL 8 239)', () => ({ facts: { ...debianHost(), systemd: 239 } }), 'host.systemd', { blocking: true, fact: /systemd 239: below 247/ }],
+  ['systemd full', () => ({}), 'host.systemd', { list: 'right', fact: /≥ 249/ }],
+  ['systemd below the floor (EL 8 239)', () => ({ facts: { ...debianHost(), systemd: 239 } }), 'host.systemd', { blocking: true, fact: /systemd 239: below 249/ }],
   ['systemd too old', () => ({ facts: { ...debianHost(), systemd: 237 } }), 'host.systemd', { blocking: true }],
   ['systemd unknown', () => ({ facts: { ...debianHost(), systemd: null } }), 'host.systemd', { blocking: true }],
   // host.polkit

@@ -200,6 +200,20 @@ describe('v2 scratch template unit (the scratch boot runs as v2, never as the ag
     expect(sandbox(scratch(UNIX).body)).toContain('NoNewPrivileges=yes');
   });
 
+  test('RCY-104: v2 may bind only its own port, the scratch template only its band — every other positive port denied', () => {
+    expect(directives(v2Unit(UNIX).body).filter(line => line.startsWith('SocketBind'))).toEqual([
+      'SocketBindAllow=tcp:3100',
+      'SocketBindDeny=any',
+    ]);
+    expect(directives(scratch(UNIX).body).filter(line => line.startsWith('SocketBind'))).toEqual([
+      'SocketBindAllow=tcp:3101-3104',
+      'SocketBindDeny=any',
+    ]);
+    const high = derive({ ...unixDeclaration(), v2: { ...unixDeclaration().v2, port: 65534, health_url: 'http://127.0.0.1:65534/health' } });
+    expect(directives(scratch(high).body)).toContain('SocketBindAllow=tcp:65530-65533');
+    expect(directives(v2Unit(high).body)).toContain('SocketBindAllow=tcp:65534');
+  });
+
   test('the port is the instance (%i) and loopback is forced by env(1), not Environment=', () => {
     const d = directives(scratch(UNIX).body);
     expect(d).toContain(`ExecStart=${ENV_BIN} NODE_ENV=production HOST=127.0.0.1 PORT=%i /usr/local/bin/bun src/index.ts`);
@@ -230,6 +244,8 @@ describe('systemd floors (keyed by directive AND value)', () => {
     expect(floorRow('RestrictNamespaces=yes')?.since).toBe(233);
     expect(floorRow('SystemCallFilter=@system-service')?.since).toBe(231);
     expect(floorRow('LoadCredential=X:/y')?.since).toBe(247);
+    expect(floorRow('SocketBindAllow=tcp:3100')?.since).toBe(249);
+    expect(floorRow('SocketBindDeny=any')?.since).toBe(249);
     expect(floorRow('ProtectProc=nonsense')).toBeNull();
     expect(floorRow('NoSuchDirective=1')).toBeNull();
     expect(new Set(SYSTEMD_DIRECTIVE_FLOORS.map(formOf)).size).toBe(SYSTEMD_DIRECTIVE_FLOORS.length);
@@ -239,8 +255,8 @@ describe('systemd floors (keyed by directive AND value)', () => {
     const lines = ['# c', '[Service]', 'ProtectClock=yes', 'PrivateTmp=yes', 'LoadCredential=X:/y'];
     expect(checkDirectives(lines)).toBe(lines);
     expect(() => checkDirectives(['Bogus=1'])).toThrow(/does not date/);
-    expect(SYSTEMD_FLOOR).toBe(247);
-    // A form newer than the floor cannot be dated here: the table grows past 247 only by moving SYSTEMD_FLOOR.
+    expect(SYSTEMD_FLOOR).toBe(249);
+    // A form newer than the floor cannot be dated here: the table grows past 249 only by moving SYSTEMD_FLOOR.
     expect(SYSTEMD_DIRECTIVE_FLOORS.every(row => row.since <= SYSTEMD_FLOOR)).toBe(true);
   });
 

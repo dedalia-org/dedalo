@@ -35,7 +35,7 @@ follow the [manual install](publication_host_manual.md) with the panel's own too
 
 #### `host.systemd` {#init-host-systemd}
 
-*systemd*. The units need systemd 247 or newer (`LoadCredential=`, `ProtectProc=`). **Fix:**
+*systemd*. The units need systemd 249 or newer (`LoadCredential=`, `ProtectProc=`, `SocketBindAllow=`). **Fix:**
 upgrade the host; EL 8 is [not supported](publication_host_rhel.md#el-8-is-not-supported).
 
 #### `host.polkit` {#init-host-polkit}

@@ -661,13 +661,13 @@ describe('the pubhost group, systemd floor and host-wide anomalies', () => {
     );
   });
 
-  test('a host systemd below SYSTEMD_FLOOR (247) is refused; 247 and newer plan; the report names no profile', () => {
+  test('a host systemd below SYSTEMD_FLOOR (249) is refused; 249 and newer plan; the report names no profile', () => {
     const l = layout();
     const state = new FakeHost(l).state();
     expect(refusalsOf(l, { ...state, systemdVersion: 239 }).join('\n')).toContain(
-      'systemd 239 is older than 247, the oldest systemd the units are rendered for — this host is not supported',
+      'systemd 239 is older than 249, the oldest systemd the units are rendered for — this host is not supported',
     );
-    expect(refusalsOf(l, { ...state, systemdVersion: 246 }).join('\n')).toContain('systemd 246 is older than 247');
+    expect(refusalsOf(l, { ...state, systemdVersion: 248 }).join('\n')).toContain('systemd 248 is older than 249');
     const reasonsAt = (version: number): string => {
       try {
         plan(l, { ...state, systemdVersion: version });
@@ -677,7 +677,7 @@ describe('the pubhost group, systemd floor and host-wide anomalies', () => {
         throw error;
       }
     };
-    for (const version of [247, 252, 257]) expect(reasonsAt(version)).not.toContain('systemd');
+    for (const version of [249, 252, 257]) expect(reasonsAt(version)).not.toContain('systemd');
     expect(planReport(l, { ...state, systemdVersion: 252 }).facts.join('\n')).not.toContain('profile');
   });
 

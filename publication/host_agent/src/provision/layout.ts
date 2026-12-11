@@ -363,12 +363,13 @@ export const V1_PHP_FLOOR = '8.1';
 /** The lowest nginx the rendered include and map parse on — provisional, measured by the drills. */
 export const NGINX_FLOOR = '1.14';
 /**
- * The oldest systemd the rendered units run on (spec S10): LoadCredential= and ProtectProc= are
+ * The oldest systemd the rendered units run on (spec S10): SocketBindAllow=/SocketBindDeny= (the v2
+ * units bind only their own loopback ports, RCY-104) are 249; LoadCredential= and ProtectProc=
  * 247. ONE profile — every supported OS ships more (Debian 12 and EL 9: 252, Ubuntu 24.04: 255,
  * Debian 13 and EL 10: 257, Ubuntu 26.04: 259); below it `host.systemd` blocks init and plan
  * refuses.
  */
-export const SYSTEMD_FLOOR = 247;
+export const SYSTEMD_FLOOR = 249;
 
 /** A site's domain (spec S6). Lower case: it names a home directory and a pool. */
 export const DOMAIN_PATTERN = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;

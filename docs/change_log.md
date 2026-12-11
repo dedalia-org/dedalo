@@ -150,9 +150,13 @@ Merged since the last release; these ship with the next one.
     owns a fixed set of local ports: its v2 port and the four ports right above it, where a new
     release is test-started. The agent may start that test copy only on those four ports, and
     `provision check`/`apply` refuses two instances whose ports meet — whichever instance is
-    applied second (a loopback agent listener counts too). It also refuses an instance whose v2
-    group, or the group that opens its agent socket, is held by another instance's accounts,
-    compared by group id (a user's own group included), in both directions.
+    applied second (a loopback agent listener counts too). systemd enforces it as well: each
+    instance's v2 service may bind only its own port and its test copy only those four, so the units
+    now need systemd 249 (every supported system ships 252 or newer). The setup panel and `init` now
+    propose a v2 port five above the instance before it (3100, 3105, 3110…) instead of the next one.
+    `provision check`/`apply` also refuses an instance whose v2 group, or the group that opens its
+    agent socket, is held by another instance's accounts, compared by group id (a user's own group
+    included), in both directions.
 
     Installing or rolling back a v2 release now proves that the health answer came from that
     instance's own service: if another process answers on its port, the release is refused as

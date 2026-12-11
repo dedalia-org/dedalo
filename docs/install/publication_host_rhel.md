@@ -368,8 +368,9 @@ fapolicyd, with the file to write, not as a network problem. To see what fapolic
 
 ## EL 8 is not supported
 
-**EL 8 is not supported.** It ships systemd 239 and kernel 4.18: the units need systemd 247
-(`LoadCredential=` delivers the agent's token, `ProtectProc=` hides other processes), and Bun
+**EL 8 is not supported.** It ships systemd 239 and kernel 4.18: the units need systemd 249
+(`LoadCredential=` delivers the agent's token, `ProtectProc=` hides other processes,
+`SocketBindAllow=` keeps each Publication API v2 on its own local ports), and Bun
 documents kernel 5.1 or newer. `install.sh` refuses EL 8 (and any kernel below 5.1) before it
 downloads Bun, and `provision apply` refuses its systemd. Upgrade the host to RHEL, Rocky or
 Alma 9 or 10.

@@ -12,6 +12,7 @@ import { DRAFT_APIS, DraftError, draftSchema, parseDraft } from '../src/provisio
 import type { HostFacts } from '../src/provision/init/types';
 import type { HostDeclaration } from '../src/provision/layout';
 import { DECLARATION_KEY_ORDER, canonicalDeclaration, parseDeclaration } from '../src/provision/schema';
+import { siblingRefusals } from '../src/provision/siblings';
 import { unixDeclaration } from './fixtures/provision_declaration';
 import { DOMAIN, HOME, INSTANCE, appStreamFpm, debianFpm, debianHost, declaredFresh, draft, elHost, remiFpm, v2Draft, vhost, workUnit } from './fixtures/init_drafts';
 
@@ -741,6 +742,21 @@ describe('completeDraft: fields', () => {
     expect(decision(rerun, 'declaration.v2_port')).toBeUndefined();
     const sibling = completeDraft(draft(), debianHost(), { declared: { ...declaredFresh(), siblings: [{ source: '/etc/dedalo_publication_host/other.json', layout: valid(completeDraft(draft(), debianHost())).layout }] } });
     expect(decision(sibling, 'declaration.v2_port')?.facts[0]).toMatch(/sibling/);
+  });
+
+  test("RCY-104: a sibling's v2 port proposes the first port whose whole set (port + scratch band) is clear — and that proposal passes the sibling judgment", () => {
+    const siblingAt = (port: number) => {
+      const other = valid(completeDraft(draft({ v2: { port } }), debianHost())).layout;
+      return { source: '/etc/dedalo_publication_host/other.json', layout: other };
+    };
+    for (const [siblingPort, proposed] of [[3100, 3105], [3104, 3109], [3097, 3102]] as const) {
+      const sibling = siblingAt(siblingPort);
+      const completion = completeDraft(draft(), debianHost(), { declared: { ...declaredFresh(), siblings: [sibling] } });
+      expect(decision(completion, 'declaration.v2_port')?.facts[0]).toMatch(/meets a sibling instance's loopback ports/);
+      expect(decision(completion, 'declaration.v2_port')?.defaultOption).toBe(`port-${proposed}`);
+      const ports = siblingRefusals(valid(completion).layout, [sibling]).filter(line => line.startsWith('v2.port'));
+      expect(ports).toEqual([]);
+    }
   });
 
   test('engine group: from the one work unit; several units ask; none under unix is unfilled and blocking; tls needs none', () => {
