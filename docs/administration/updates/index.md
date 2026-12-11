@@ -41,7 +41,7 @@ The first reconciler that fails stops the list and fails the phase.
 
 - **The superuser.** The run's preflight refuses any other user.
 - **Maintenance mode.** The run switches it on before its backup and holds it until the run ends. When the run ends on its own terms it puts maintenance mode back as you had it; when a human has to act, it leaves it on (the table below).
-- **A database backup, or a waiver.** The run needs the newest database dump to be fresh (inside `DEDALO_BACKUP_TIME_RANGE`) and proven restorable. Its path is recorded in the journal: it is the dump a database restore would use. The panels offer **Update without a recent database backup**; the waiver is recorded in the journal with your user.
+- **A database backup, or a waiver.** The run needs the newest database dump to be fresh (inside `DEDALO_BACKUP_TIME_RANGE`) and proven restorable. The run gives that dump its own name, `update_runs/<run id>/<dump name>` below the backup folder (a hard link where the filesystem allows one, else a copy), and records that path in the journal: it is the dump a database restore would use, and the nightly backup's retention, which deletes old dumps of its own series, never deletes it. It is reclaimed when the next update run takes its backup. The panels offer **Update without a recent database backup**; the waiver is recorded in the journal with your user.
 - **The update lock.** No second run, and no destructive maintenance action (below), can start while a run is in flight.
 
 The journal is `<private>/update/runs/<run_id>.json`, outside the code tree and the database. Every phase is written to it before and after it runs.

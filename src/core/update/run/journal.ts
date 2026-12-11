@@ -65,7 +65,11 @@ export interface PhaseRecord {
 }
 
 export interface RunBackup {
-	/** The verified dump the run took, or null when waived. */
+	/**
+	 * The run's OWN name for the verified dump it adopted
+	 * (`<dump dir>/update_runs/<run_id>/<dump>`, run_backup.ts — RCY-081: a
+	 * pruner of the series never deletes it), or null when waived.
+	 */
 	path: string | null;
 	/** When the dump's snapshot was taken (ISO) — the start of the loss window. */
 	taken: string | null;

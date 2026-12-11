@@ -1827,8 +1827,11 @@ starts a journaled run (`<private>/update/runs/<run_id>.json`): preflight
 (superuser) → maintenance ON (held to the end; restored to the operator's
 prior value on CONFIRMED / FAILED_PRE_SWAP / ROLLED_BACK_CODE, left ON on
 NEEDS_DB_RESTORE) → the run's
-backup (newest PROVEN dump inside `DEDALO_BACKUP_TIME_RANGE`, or a journaled
-waiver) → the release's `steps` from `install/update/catalog.json` (default
+backup (newest PROVEN dump inside `DEDALO_BACKUP_TIME_RANGE`, given the run's
+OWN name `<dump dir>/update_runs/<run_id>/<dump>` — a hard link, else a copy
+with the dump's times — so the nightly series' `--keep` prune never deletes the
+file a NEEDS_DB_RESTORE names (RCY-081, `run/run_backup.ts`; reclaimed by the
+next run's backup step); or a journaled waiver) → the release's `steps` from `install/update/catalog.json` (default
 `code → ontology → schema → ancillary`; ontology preconditions before the
 swap) → post-verify (`schema_clean`, `data_version`, `data_model`, `host_units`) →
 VERIFIED → confirm → CONFIRMED. After the swap the new tree's boot RESUMES the

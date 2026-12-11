@@ -32,7 +32,7 @@ Before anything is downloaded, the update **refuses** unless all of the followin
 
 - the operator is the **superuser** (`root`);
 - the server is in **maintenance mode** (see [maintenance status](../maintenance_status.md)) — the version window keeps the Update button disabled without it (with the switch beside it), and the run holds it from its preflight until it ends;
-- a **recent database backup** exists (inside `DEDALO_BACKUP_TIME_RANGE`) and is proven restorable — the run records its path, because it is the dump a `NEEDS_DB_RESTORE` names;
+- a **recent database backup** exists (inside `DEDALO_BACKUP_TIME_RANGE`) and is proven restorable — the run gives that dump its own name, `update_runs/<run id>/<dump name>` below the backup folder, and records that path: it is the dump a `NEEDS_DB_RESTORE` names, and the nightly backup's retention, which deletes old dumps of its series, never deletes it. The run's copy is a hard link (no second copy of the bytes where the filesystem allows one) and stays until the next update run starts;
 - the database is on the data version the running code declares: a pending data update is run first.
 
 The backup requirement is the only one an operator can waive. When the newest backup is stale — or there is none at all — the version modal offers an **Update without a recent database backup** checkbox above the Update button; ticking it puts `waive_backup: true` in the update request, the confirmation restates the waiver, and the server logs it loudly with the requesting user. The checkbox is not rendered when the backup is fresh, since there would be nothing to waive.

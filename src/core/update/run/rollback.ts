@@ -145,7 +145,7 @@ export function failureExit(
 export interface DbRestoreReport {
 	run_id: string;
 	crossedBy: string | null;
-	/** The dump to restore: the run's own, taken on the previous model. Null = waived (no run backup). */
+	/** The dump to restore: the run's own name for the dump it adopted on the previous model (run_backup.ts). Null = waived. */
 	backup: string | null;
 	/** Writes after this instant are lost by the restore (null when there is no backup). */
 	lossWindowFrom: string | null;
