@@ -1834,7 +1834,12 @@ the draft, `install.sh` and `source/` present. Only then is `source/` the staged
 `draft.json` the staged draft, and the run continues as a source run. The KIT_* constants live
 in `init/constants.ts`; the sh twins are held equal by `publication/host_agent/tests/
 init_install_kit.test.ts`, which also drives the three functions on altered trees; the packer
-READS them from install.sh. Gates: that file; `test/unit/publication_host_kit_pack.test.ts`
+READS them from install.sh. The order of main's guards is gated by OUTCOME, never by where their
+spellings sit (RCY-370, `init_install_sh_questions.test.ts`): no terminal and no `--kit-sha256` →
+exit 3 with the kit's sha256 and nothing extracted; a real archive whose sha256 IS the one given
+but holding a `..` member → `kit_names_ok`'s own refusal, one holding a symlink member →
+`kit_types_ok`'s (a no-op guard would let tar or `verify_kit` speak instead); the `..` archive with
+another sha256 → the hash's refusal, before tar reads it. Gates: that file; `test/unit/publication_host_kit_pack.test.ts`
 (determinism, the closed content, the refusals, and the real checkout's kit extracted by the
 system tar and accepted by install.sh's own functions, one altered byte refused); the init
 drill's `kit-install` leg (the real packer, a real production install, an altered kit refused
