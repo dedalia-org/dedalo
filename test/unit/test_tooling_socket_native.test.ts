@@ -27,7 +27,7 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { SQL } from 'bun';
@@ -354,26 +354,74 @@ describe('E. C3-60: the media line is worded for the server that prints it', () 
 	});
 });
 
-describe('F. C3-65: a test run leaves no session scratch dir behind', () => {
-	test('the preload creates it for the run and removes it at exit', () => {
-		const own = mkdtempSync(join(scratch, 'tmp_'));
-		const run = Bun.spawnSync(
-			[
-				process.execPath,
-				'-e',
-				"await import('./test/preload/session_db.ts'); const { existsSync } = await import('node:fs'); const { dirname } = await import('node:path'); const dir = dirname(process.env.DEDALO_SESSION_DB_PATH); console.log(JSON.stringify({ dir, during: existsSync(dir) }));",
-			],
-			{
-				cwd: ROOT,
-				env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', TMPDIR: own },
-			},
+describe('F. C3-65 / RCY-377: a `bun test` RUN leaves no scratch behind', () => {
+	// A REAL child `bun test` — the process kind the suite is (it never emits `exit`,
+	// so an exit hook proves nothing: the old leg spawned `bun -e`, where it does fire,
+	// while every real run leaked one dedalo_ts_test_sessions-* dir). The child runs
+	// from its own directory with its own bunfig, whose ONE preload is the session seam
+	// (it owns the run-end drain), and its own TMPDIR. Its test makes every kind of
+	// run-end leftover the helpers queue — the session scratch dir, a dev-serve
+	// scratch dir, the suite run lock — and reports that each EXISTS during the run.
+	test('the session dir, a dev-serve dir and the suite run lock are gone after the run', () => {
+		const own = mkdtempSync(join(scratch, 'run_'));
+		const tmp = join(own, 'tmp');
+		mkdirSync(tmp);
+		writeFileSync(
+			join(own, 'bunfig.toml'),
+			`[test]\npreload = [${JSON.stringify(join(ROOT, 'test/preload/session_db.ts'))}]\n`,
 		);
-		const lines = new TextDecoder().decode(run.stdout).trim().split('\n');
-		const report = JSON.parse(lines.at(-1) ?? '{}') as { dir?: string; during?: boolean };
-		// It was made for the run, under this TMPDIR (anti-vacuity) ...
-		expect(report.during).toBe(true);
-		expect(String(report.dir).startsWith(own)).toBe(true);
-		// ... and is gone once the process has exited.
-		expect(existsSync(String(report.dir))).toBe(false);
-	});
+		writeFileSync(
+			join(own, 'leftovers.test.ts'),
+			[
+				"import { expect, test } from 'bun:test';",
+				"import { existsSync } from 'node:fs';",
+				"import { dirname } from 'node:path';",
+				`import { devServeSocket } from ${JSON.stringify(join(ROOT, 'test/helpers/dev_serve_isolation.ts'))};`,
+				`import { acquireSuiteRunLock, suiteRunLockPath } from ${JSON.stringify(join(ROOT, 'test/helpers/suite_run_lock.ts'))};`,
+				"test('leftovers', () => {",
+				'	const session = dirname(String(process.env.DEDALO_SESSION_DB_PATH));',
+				'	const serve = dirname(devServeSocket());',
+				`	const lockDir = ${JSON.stringify(join(own, 'locks'))};`,
+				"	acquireSuiteRunLock('zz_run_end_probe', 'run-end probe', { dir: lockDir });",
+				"	const lock = suiteRunLockPath('zz_run_end_probe', lockDir);",
+				'	console.log(`REPORT ${JSON.stringify({ session, serve, lock, during: [session, serve, lock].map((p) => existsSync(p)) })}`);',
+				'	expect(1).toBe(1);',
+				'});',
+			].join('\n'),
+		);
+		const run = Bun.spawnSync([process.execPath, 'test', './leftovers.test.ts'], {
+			cwd: own,
+			env: {
+				PATH: process.env.PATH ?? '',
+				HOME: process.env.HOME ?? '',
+				TMPDIR: tmp,
+				// The helpers' import graph configures the SQL pool (never connected here): it is
+				// aimed at THIS run's suite database, which is what a test process must name (rule
+				// 9 of test_db_marker_tripwire). No session/state path: the seam must make its own.
+				DEDALO_TEST_DATABASE: String(process.env.DEDALO_TEST_DATABASE),
+				DB_NAME: String(process.env.DEDALO_TEST_DATABASE),
+				DEDALO_DATABASE_CONN: String(process.env.DEDALO_TEST_DATABASE),
+			},
+		});
+		const output = new TextDecoder().decode(run.stdout) + new TextDecoder().decode(run.stderr);
+		expect(run.exitCode, output).toBe(0);
+		const line = output.split('\n').find((entry) => entry.startsWith('REPORT '));
+		const report = JSON.parse(line?.slice('REPORT '.length) ?? '{}') as {
+			session?: string;
+			serve?: string;
+			lock?: string;
+			during?: boolean[];
+		};
+		// Each was made for the run — under this child's TMPDIR / lock dir (anti-vacuity) ...
+		expect(report.during).toEqual([true, true, true]);
+		expect(String(report.session).startsWith(tmp)).toBe(true);
+		expect(String(report.serve).startsWith(tmp)).toBe(true);
+		// ... and none is left once the run has ended.
+		expect(
+			[report.session, report.serve, report.lock].filter((p) => existsSync(String(p))),
+		).toEqual([]);
+		// The child's TMPDIR holds nothing else either: rmdir removes only an EMPTY directory
+		// (ENOTEMPTY names a leftover the three probes above do not know about).
+		expect(() => rmdirSync(tmp)).not.toThrow();
+	}, 60_000);
 });

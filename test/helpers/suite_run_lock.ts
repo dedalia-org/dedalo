@@ -19,6 +19,7 @@
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { atRunEnd } from './run_end.ts';
 
 const TOKEN_ENV = 'DEDALO_SUITE_RUN_LOCK';
 
@@ -45,8 +46,9 @@ function alive(pid: number): boolean {
 }
 
 /**
- * Take the run lock for `suiteDb`, or throw naming the live holder. Released on
- * process exit; the returned function releases it earlier.
+ * Take the run lock for `suiteDb`, or throw naming the live holder. Released when
+ * the run ends (test/helpers/run_end.ts: a `bun test` run's last afterAll, or a
+ * script's `exit`); the returned function releases it earlier.
  */
 export function acquireSuiteRunLock(
 	suiteDb: string,
@@ -76,7 +78,10 @@ export function acquireSuiteRunLock(
 					/* already gone */
 				}
 			};
-			process.once('exit', release);
+			// At the RUN's end, not `process.once('exit')`: `bun test` never emits it, so
+			// the preload's lock was never released and lived on until reclaimed as stale
+			// (RCY-377). The run-end door fires on `exit` in a plain script too.
+			atRunEnd('suite run lock', release);
 			return release;
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
