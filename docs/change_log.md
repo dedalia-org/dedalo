@@ -184,6 +184,16 @@ Merged since the last release; these ship with the next one.
     `publication/server_api` and push again. A bundle built before this update is rebuilt on the
     next push instead of being reused.
 
+- **The publication API v1 documentation page only sends its "Try it out" requests to the site serving it.**
+
+    A link to the v1 documentation page could name another server in its address (`?host=…`), and every "Try it out" request — with the access code the visitor typed — was sent there. The page now always calls the server it is served from, whatever the link says, and the specification it loads no longer names a fixed host.
+
+- **The publication API's per-request data budget now counts what a response really carries, and a batch stops inside the budget.**
+
+    The public API v2 refuses a request that would read more than 20,000 rows or about 32 MB, but several paths were charged far less than they sent: a related record shared by many rows, a resolved JSON column, the excerpts a search adds to its results and the framing of an agent (MCP) answer were weighed as a few bytes each, so one anonymous request could still build a response hundreds of times the budget. Each is now charged at the size it is sent, and a read that would cross the budget is refused before it is sent — including when the sub-queries of one `POST /batch` read at the same time. In a batch, a sub-query stopped by the budget, the statement cap or the time limit now answers its own error inside the `200` envelope, like any other failed sub-query, instead of turning the whole batch into an error; the batch path guard also judges the path the router really runs. Agent (MCP) answers are compact one-line JSON. Scanning a long audiovisual transcription full of unterminated annotation marks, and finding the pages of many text excerpts, now take time proportional to the text, not seconds per request; a failed schema lookup is retried once for all the requests waiting on it, not once per request.
+
+    Wire contract: `WC-2026-12-11-publication-api-v2-batch-stops-inline`, `WC-2026-12-11-publication-api-v2-mcp-compact-text`.
+
 - **One oversized API request can no longer freeze or exhaust the server before it is refused.**
 
     Every API request was limited in size (8 MB for a logged-in user), but not in shape: a request of a few megabytes holding millions of tiny items made the server spend seconds and gigabytes of memory checking it, freezing every other user, before it was refused. Each request is now measured before anything else is done with it — how many values it holds, how deeply they nest, how long its longest list is and how much text it carries — and one past a limit is refused at once with a "request exceeds its budget" message. Each request also has a work budget: what it asks the server to do is counted before it is done, and a request that asks for too much is refused instead of running for minutes. The limits are configuration keys (`SERVER_REQUEST_MAX_NODES`, `SERVER_REQUEST_MAX_DEPTH`, `SERVER_REQUEST_MAX_ARRAY`, `SERVER_REQUEST_MAX_STRING_BYTES`, `SERVER_REQUEST_WORK_UNITS`) far above anything the application sends; an installation with a legitimate need raises the key the message names.
@@ -361,6 +371,10 @@ Merged since the last release; these ship with the next one.
     asks you to remove the hand map yourself, and it never removes a host-map file it did not
     create. See [the troubleshooting entry](./install/publication_host_troubleshooting.md#init-web-nginx-manual-map).
 
+- **A publication API setting left empty in its environment file takes its documented default.**
+
+    The deployment guide says an empty variable takes its default, but an empty number was read as `0`: `REQUEST_TIMEOUT_MS=` or `DB_STATEMENT_TIMEOUT_MS=` switched the public API's time limits off, and an empty `RATE_LIMIT_RPM=` its rate limit. Every variable left empty now takes its default; `0` written explicitly still disables a time limit. Two keep their own meaning: an empty `BASE_PATH` serves the API from the root, and an empty `DB_NAMES` stops startup.
+
 - **Copying media to a publication host keeps working on archives with about a million published records.**
 
     Dédalo read the list of published records a copy-mode publication host holds as one block on the
@@ -478,6 +492,26 @@ Merged since the last release; these ship with the next one.
     check in the run's verification list). See [the update run](./administration/updates/index.md#when-a-phase-fails).
 
     Wire contract: `WC-2026-12-11-update-run-rollback-order-and-previous-tree`.
+
+### For developers
+
+#### Fixed
+
+- **Audiovisual fragments list their thesaurus terms in the language of the transcription, and the agent tools accept exactly what the REST endpoints accept.**
+
+    On a publication in several languages, the terms of an audiovisual indexation fragment counted each language's row against the limit of ten, so as few as three or four terms were listed, labelled in an arbitrary language. Up to ten distinct terms are now listed, labelled in the language of the transcription served. The agent (MCP) tool for indexation fragments accepted a fractional `tag_id` — which could match another tag's passage — and negative timecodes; it now applies the same bounds as the REST endpoint. The agent tool for audiovisual fragments, called without a table, now reads the configured `AV_TABLE` instead of a table named `interview`.
+
+- **Behind the shipped Apache and nginx configurations, the publication API's "next page" links stay inside the API.**
+
+    The shipped proxy configurations remove the API's path prefix before forwarding a request, and the API built its pagination `Link` header (`rel="next"`, `rel="prev"`) and the `instance` of an error from the path it received — so every "next page" link pointed outside the API. Both now carry the public path (`BASE_PATH` followed by the route), whatever the proxy forwarded.
+
+    Wire contract: `WC-2026-12-11-publication-api-v2-public-self-links`.
+
+- **The publication API resolves relation paths three levels deep as documented, and refuses a misspelled target column.**
+
+    A `resolve_relations` key with two dots (`eventos.documentos.image`) left the middle level as raw ids under a `200`. Every level of a path of up to three columns is now resolved — a level you did not name against the table of the same name — and a deeper path, or one with an empty segment, is a `400`. A `table.column` target naming a column that does not exist is a `400` (it was a logged server error), and a date column holding a Dédalo partial date (`1984-00-00`) is served as stored when named as a target or as the `column` of a text fragment (it was a server error).
+
+    Wire contract: `WC-2026-12-11-publication-api-v2-resolve-paths-and-columns`.
 
 ??? note "Wire contract — 24 entries"
 
