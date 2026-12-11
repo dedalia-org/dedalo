@@ -17,7 +17,11 @@ import { dbNames } from '../src/config';
 import { __setTestDbExecute } from '../src/db/pool';
 import type { DbRow } from '../src/db/types';
 import { ResponseTooLargeError } from '../src/errors';
-import { currentResultSpent, estimateResultBytes, withRequestBudget } from '../src/security/request-budget';
+import {
+	currentResultSpent,
+	estimateResultBytes,
+	withRequestBudget,
+} from '../src/security/request-budget';
 import { resolveRelations } from '../src/services/resolve.service';
 import { invalidateSchemaCache, tableExists } from '../src/services/schema.service';
 
@@ -25,7 +29,11 @@ const DB = dbNames[0] as string;
 
 /** ~100 KB of locators, stored as JSON text — the `indexation` of a popular thesaurus term. */
 const INDEXATION = JSON.stringify(
-	Array.from({ length: 1500 }, (_, i) => ({ section_tipo: 'test3', section_id: String(i), tag_id: `t${i}` })),
+	Array.from({ length: 1500 }, (_, i) => ({
+		section_tipo: 'test3',
+		section_id: String(i),
+		tag_id: `t${i}`,
+	})),
 );
 
 const termRow = () => ({ section_id: 1, term: 'popular term', indexation: INDEXATION });
@@ -34,11 +42,15 @@ const COLUMNS_OF: Record<string, string[]> = { terms: ['section_id', 'term', 'in
 
 async function seam(_db: string, sql: string, params: unknown[]): Promise<DbRow[]> {
 	if (sql.includes('INFORMATION_SCHEMA.COLUMNS')) {
-		return (COLUMNS_OF[String(params[0])] ?? []).map((name) => ({ COLUMN_NAME: name, DATA_TYPE: 'text' }));
+		return (COLUMNS_OF[String(params[0])] ?? []).map((name) => ({
+			COLUMN_NAME: name,
+			DATA_TYPE: 'text',
+		}));
 	}
 	if (sql.includes('INFORMATION_SCHEMA.STATISTICS')) return [];
 	// A fresh driver row per read, as MariaDB answers: JSON is TEXT, never an object.
-	if (/FROM `terms` WHERE `section_id` IN/.test(sql)) return params.map(Number).includes(1) ? [termRow()] : [];
+	if (/FROM `terms` WHERE `section_id` IN/.test(sql))
+		return params.map(Number).includes(1) ? [termRow()] : [];
 	return [];
 }
 
@@ -46,10 +58,14 @@ beforeAll(() => __setTestDbExecute(seam));
 afterAll(() => __setTestDbExecute(null));
 afterEach(() => invalidateSchemaCache());
 
-const holders = (n: number) => Array.from({ length: n }, (_, i) => ({ section_id: i + 1, rel: JSON.stringify([1]) }));
+const holders = (n: number) =>
+	Array.from({ length: n }, (_, i) => ({ section_id: i + 1, rel: JSON.stringify([1]) }));
 
 /** Resolve `rows` inside a request budget of `bytes`; the error it stopped with, or null. */
-async function resolveUnder(rows: Record<string, unknown>[], bytes: number): Promise<{ error: unknown; charged: number }> {
+async function resolveUnder(
+	rows: Record<string, unknown>[],
+	bytes: number,
+): Promise<{ error: unknown; charged: number }> {
 	return withRequestBudget(
 		async () => {
 			// The existence lookup is warmed outside the measured part: only resolution is weighed.

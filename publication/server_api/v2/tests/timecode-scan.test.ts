@@ -13,7 +13,12 @@
  *     measured as a ratio on the same machine, never a wall-clock bound.
  */
 import { describe, expect, test } from 'bun:test';
-import { DEDALO_MARK_PATTERN, HTML_ENTITY_PATTERN, HTML_TAG_PATTERN, MARK_DATA_MAX_CHARS } from '../src/constants';
+import {
+	DEDALO_MARK_PATTERN,
+	HTML_ENTITY_PATTERN,
+	HTML_TAG_PATTERN,
+	MARK_DATA_MAX_CHARS,
+} from '../src/constants';
 import { buildTimeline, firstMarkMatch, markScanText, stripMarkup } from '../src/utils/timecode';
 
 const MARKUP_SOURCE = `(${DEDALO_MARK_PATTERN.source})|(${HTML_TAG_PATTERN.source})|(${HTML_ENTITY_PATTERN.source})`;
@@ -57,7 +62,10 @@ function prng(seed: number): () => number {
 
 const random = prng(269);
 const corpus = Array.from({ length: 400 }, () =>
-	Array.from({ length: 1 + Math.floor(random() * 40) }, () => TOKENS[Math.floor(random() * TOKENS.length)]).join(''),
+	Array.from(
+		{ length: 1 + Math.floor(random() * 40) },
+		() => TOKENS[Math.floor(random() * TOKENS.length)],
+	).join(''),
 );
 
 const spansOf = (text: string, source: string, flags: string) =>
@@ -69,9 +77,13 @@ describe('RCY-269: the linear scan answers exactly what the bare regex answers',
 			for (const flags of ['g', 'gi']) {
 				const scan = markScanText(text, flags === 'gi');
 				expect(scan.length).toBe(text.length);
-				expect(spansOf(scan, DEDALO_MARK_PATTERN.source, flags)).toEqual(spansOf(text, DEDALO_MARK_PATTERN.source, flags));
+				expect(spansOf(scan, DEDALO_MARK_PATTERN.source, flags)).toEqual(
+					spansOf(text, DEDALO_MARK_PATTERN.source, flags),
+				);
 			}
-			expect(spansOf(markScanText(text, true), MARKUP_SOURCE, 'gi')).toEqual(spansOf(text, MARKUP_SOURCE, 'gi'));
+			expect(spansOf(markScanText(text, true), MARKUP_SOURCE, 'gi')).toEqual(
+				spansOf(text, MARKUP_SOURCE, 'gi'),
+			);
 		}
 	});
 
@@ -87,7 +99,10 @@ describe('RCY-269: the linear scan answers exactly what the bare regex answers',
 	test('buildTimeline records the spans the bare markup regex finds', () => {
 		for (const text of corpus) {
 			const withMark = `[TC_00:00:00.000_TC]${text}`;
-			const spans = buildTimeline(withMark).spans.map((span) => [span.start, span.end - span.start]);
+			const spans = buildTimeline(withMark).spans.map((span) => [
+				span.start,
+				span.end - span.start,
+			]);
 			expect(spans).toEqual(spansOf(withMark, MARKUP_SOURCE, 'gi'));
 		}
 	});
@@ -96,7 +111,9 @@ describe('RCY-269: the linear scan answers exactly what the bare regex answers',
 		const pattern = () => /\[index-[a-z]-1(?:-[^\-\]]{0,22})?(?:-data:[\s\S]{0,4096}?:data)?\]/;
 		for (const text of corpus) {
 			const bare = pattern().exec(text);
-			expect(firstMarkMatch(text, pattern())).toEqual(bare === null ? null : { index: bare.index, length: bare[0].length });
+			expect(firstMarkMatch(text, pattern())).toEqual(
+				bare === null ? null : { index: bare.index, length: bare[0].length },
+			);
 		}
 	});
 });

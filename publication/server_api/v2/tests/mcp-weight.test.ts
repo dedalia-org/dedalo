@@ -13,7 +13,11 @@ import { dbNames } from '../src/config';
 import { __setTestDbExecute } from '../src/db/pool';
 import type { DbRow } from '../src/db/types';
 import { handleToolCall } from '../src/mcp/tools';
-import { currentResultSpent, estimateResultBytes, withRequestBudget } from '../src/security/request-budget';
+import {
+	currentResultSpent,
+	estimateResultBytes,
+	withRequestBudget,
+} from '../src/security/request-budget';
 import { invalidateSchemaCache } from '../src/services/schema.service';
 
 const DB = dbNames[0] as string;
@@ -21,11 +25,14 @@ const RELATION = JSON.stringify(Array.from({ length: 20_000 }, (_, i) => i + 1))
 // Quote-dense text: each `"` is 1 character read, 2 in the JSON text, 4 in the JSON-RPC message.
 const QUOTED = '"'.repeat(5000);
 const COLUMNS = ['section_id', 'title', 'rel'];
-const rows = () => Array.from({ length: 10 }, (_, i) => ({ section_id: i + 1, title: QUOTED, rel: RELATION }));
+const rows = () =>
+	Array.from({ length: 10 }, (_, i) => ({ section_id: i + 1, title: QUOTED, rel: RELATION }));
 
 async function seam(_db: string, sql: string, params: unknown[]): Promise<DbRow[]> {
 	if (sql.includes('INFORMATION_SCHEMA.COLUMNS')) {
-		return params[0] === 'mcp_rel' ? COLUMNS.map((name) => ({ COLUMN_NAME: name, DATA_TYPE: 'text' })) : [];
+		return params[0] === 'mcp_rel'
+			? COLUMNS.map((name) => ({ COLUMN_NAME: name, DATA_TYPE: 'text' }))
+			: [];
 	}
 	if (sql.includes('INFORMATION_SCHEMA')) return [];
 	if (sql.includes('COUNT(*)')) return [{ total: 10 }];
@@ -40,10 +47,18 @@ afterEach(() => invalidateSchemaCache());
 async function measured(bytes = Number.MAX_SAFE_INTEGER) {
 	return withRequestBudget(
 		async () => {
-			const result = await handleToolCall('search_records', { db: DB, table: 'mcp_rel', limit: 10 });
+			const result = await handleToolCall('search_records', {
+				db: DB,
+				table: 'mcp_rel',
+				limit: 10,
+			});
 			const text = result.content[0]?.text ?? '';
 			// What the SDK puts on the wire for the block: the text as a JSON string.
-			return { text, charged: currentResultSpent()?.bytes ?? 0, serialised: JSON.stringify(text).length };
+			return {
+				text,
+				charged: currentResultSpent()?.bytes ?? 0,
+				serialised: JSON.stringify(text).length,
+			};
 		},
 		500,
 		{ rows: 20_000, bytes },
@@ -67,6 +82,8 @@ describe('RCY-276: the MCP result is charged at the size it is sent', () => {
 	test('a result that fits as read but not as sent is refused with the size error, not emitted', async () => {
 		// 10% over what is read: the rows fit; their JSON-RPC block (each quote x4, each array comma) does not.
 		const { text } = await measured(Math.floor(1.1 * estimateResultBytes(rows())));
-		expect(text.slice(0, 120)).toStartWith('Error: This request would return more than one response may carry');
+		expect(text.slice(0, 120)).toStartWith(
+			'Error: This request would return more than one response may carry',
+		);
 	});
 });

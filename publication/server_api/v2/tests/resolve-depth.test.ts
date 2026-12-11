@@ -41,7 +41,9 @@ async function seam(_db: string, sql: string, params: unknown[]): Promise<DbRow[
 	}
 	if (sql.includes('INFORMATION_SCHEMA')) return [];
 	const table = /FROM `(\w+)`/.exec(sql)?.[1] ?? '';
-	return (TABLES[table] ?? []).filter((row) => params.map(Number).includes(row.section_id as number)) as DbRow[];
+	return (TABLES[table] ?? []).filter((row) =>
+		params.map(Number).includes(row.section_id as number),
+	) as DbRow[];
 }
 
 beforeAll(() => __setTestDbExecute(seam));
@@ -50,7 +52,8 @@ afterEach(() => invalidateSchemaCache());
 
 type Row = Record<string, unknown>;
 const holder = () => [{ section_id: 1, eventos: '[1]' }];
-const resolve = (map: Record<string, string>) => resolveRelations(DB, holder(), JSON.stringify(map), []);
+const resolve = (map: Record<string, string>) =>
+	resolveRelations(DB, holder(), JSON.stringify(map), []);
 
 describe('RCY-279: a path of MAX_RESOLVE_DEPTH segments resolves every level', () => {
 	test('the documented depth is 3', () => {
@@ -59,29 +62,41 @@ describe('RCY-279: a path of MAX_RESOLVE_DEPTH segments resolves every level', (
 
 	test('{"eventos.documentos.image":"image"} — every level resolved, no raw cell left', async () => {
 		const [row] = await resolve({ 'eventos.documentos.image': 'image' });
-		const evento = (row?.eventos as Row[])[0] as Row;
+		const evento = (row?.eventos as Row[] | undefined)?.[0] as Row;
 		const documentos = evento.documentos as Row[];
 		expect(Array.isArray(documentos) && typeof documentos[0] === 'object').toBe(true);
 		expect(documentos.map((doc) => doc.title)).toEqual(['doc 10', 'doc 11']);
-		expect(documentos.map((doc) => ((doc.image as Row[])[0] as Row).url)).toEqual(['/100.jpg', '/101.jpg']);
+		expect(documentos.map((doc) => ((doc.image as Row[])[0] as Row).url)).toEqual([
+			'/100.jpg',
+			'/101.jpg',
+		]);
 	});
 
 	test('an explicit middle target wins over the implied same-named table', async () => {
-		const [row] = await resolve({ 'eventos.documentos': 'docs_alt', 'eventos.documentos.image': 'image' });
-		const documentos = ((row?.eventos as Row[])[0] as Row).documentos as Row[];
+		const [row] = await resolve({
+			'eventos.documentos': 'docs_alt',
+			'eventos.documentos.image': 'image',
+		});
+		const evento = (row?.eventos as Row[] | undefined)?.[0];
+		const documentos = (evento?.documentos ?? []) as Row[];
 		expect(documentos.map((doc) => doc.title)).toEqual(['alt 10']);
-		expect(((documentos[0]?.image as Row[])[0] as Row).url).toBe('/101.jpg');
+		const image = (documentos[0]?.image as Row[] | undefined)?.[0];
+		expect(image?.url).toBe('/101.jpg');
 	});
 
 	test(`a path deeper than ${MAX_RESOLVE_DEPTH} levels is a 400 naming the cap, before any read`, async () => {
-		const thrown = await resolve({ 'eventos.documentos.image.author': 'author' }).catch((error: unknown) => error);
+		const thrown = await resolve({ 'eventos.documentos.image.author': 'author' }).catch(
+			(error: unknown) => error,
+		);
 		expect(thrown).toBeInstanceOf(ValidationError);
 		expect((thrown as Error).message).toContain(String(MAX_RESOLVE_DEPTH));
 	});
 
 	test('an empty path segment is a 400, never a silent no-op', async () => {
 		for (const key of ['eventos..image', '.eventos', 'eventos.']) {
-			expect(await resolve({ [key]: 'image' }).catch((error: unknown) => error)).toBeInstanceOf(ValidationError);
+			expect(await resolve({ [key]: 'image' }).catch((error: unknown) => error)).toBeInstanceOf(
+				ValidationError,
+			);
 		}
 	});
 });

@@ -36,23 +36,44 @@ const SCHEMA: Record<string, Array<[string, string]>> = {
 function driverValue(sql: string, column: string, stored: unknown): unknown {
 	const type = SCHEMA.people?.find(([name]) => name === column)?.[1];
 	if (type !== 'date') return stored;
-	return sql.includes(`CAST(\`${column}\` AS CHAR)`) || sql.includes(`CAST(t.\`${column}\` AS CHAR)`)
+	return sql.includes(`CAST(\`${column}\` AS CHAR)`) ||
+		sql.includes(`CAST(t.\`${column}\` AS CHAR)`)
 		? stored
 		: new Date(Number.NaN);
 }
 
 async function seam(_db: string, sql: string, params: unknown[]): Promise<DbRow[]> {
 	if (sql.includes('INFORMATION_SCHEMA.COLUMNS')) {
-		return (SCHEMA[String(params[0])] ?? []).map(([name, type]) => ({ COLUMN_NAME: name, DATA_TYPE: type }));
+		return (SCHEMA[String(params[0])] ?? []).map(([name, type]) => ({
+			COLUMN_NAME: name,
+			DATA_TYPE: type,
+		}));
 	}
 	if (sql.includes('INFORMATION_SCHEMA')) return [];
-	if (sql.includes('`nosuch`')) throw Object.assign(new Error("Unknown column 'nosuch'"), { errno: 1054 });
+	if (sql.includes('`nosuch`'))
+		throw Object.assign(new Error("Unknown column 'nosuch'"), { errno: 1054 });
 	if (sql.includes('AS match_value') && sql.includes('COUNT(DISTINCT')) {
-		return [{ match_value: driverValue(sql, 'born', STORED_DATE), match_key: 'k', matches: 2, kept_section_id: 2 }] as DbRow[];
+		return [
+			{
+				match_value: driverValue(sql, 'born', STORED_DATE),
+				match_key: 'k',
+				matches: 2,
+				kept_section_id: 2,
+			},
+		] as DbRow[];
 	}
 	const row = { section_id: 2, born: STORED_DATE, bio: `born ${STORED_DATE}` };
-	const names = [...(/^\s*SELECT (.+?) FROM/s.exec(sql)?.[1] ?? '').matchAll(/`(\w+)`/g)].map((match) => match[1] as string);
-	return [Object.fromEntries([...new Set(names)].map((name) => [name, driverValue(sql, name, row[name as keyof typeof row])]))] as DbRow[];
+	const names = [...(/^\s*SELECT (.+?) FROM/s.exec(sql)?.[1] ?? '').matchAll(/`(\w+)`/g)].map(
+		(match) => match[1] as string,
+	);
+	return [
+		Object.fromEntries(
+			[...new Set(names)].map((name) => [
+				name,
+				driverValue(sql, name, row[name as keyof typeof row]),
+			]),
+		),
+	] as DbRow[];
 }
 
 beforeAll(() => __setTestDbExecute(seam));
@@ -60,19 +81,35 @@ afterAll(() => __setTestDbExecute(null));
 afterEach(() => invalidateSchemaCache());
 
 let ipSeq = 0;
-const get = (path: string) => handler(new Request(`http://localhost${path}`, { headers: { 'x-forwarded-for': `198.18.73.${++ipSeq}` } }));
+const get = (path: string) =>
+	handler(
+		new Request(`http://localhost${path}`, {
+			headers: { 'x-forwarded-for': `198.18.73.${++ipSeq}` },
+		}),
+	);
 
 describe('RCY-273: a resolve target column is proven to exist', () => {
 	test('{"rel":"people.nosuch"} is the caller\'s 400, before any read of the column', async () => {
-		const thrown = await resolveRelations(DB, [{ section_id: 1, rel: '[2]' }], '{"rel":"people.nosuch"}', []).catch((error: unknown) => error);
+		const thrown = await resolveRelations(
+			DB,
+			[{ section_id: 1, rel: '[2]' }],
+			'{"rel":"people.nosuch"}',
+			[],
+		).catch((error: unknown) => error);
 		expect(thrown).toBeInstanceOf(ValidationError);
 		expect((thrown as Error).message).toContain('nosuch');
 	});
 
 	test('a target over a DATE column tallies its stored text, never an Invalid Date', async () => {
 		const notices: never[] = [];
-		const [row] = await resolveRelations(DB, [{ section_id: 1, rel: `["${STORED_DATE}"]` }], '{"rel":"people.born"}', notices);
-		expect(((row?.rel as Array<Record<string, unknown>>)[0] as Record<string, unknown>).born).toBe(STORED_DATE);
+		const [row] = await resolveRelations(
+			DB,
+			[{ section_id: 1, rel: `["${STORED_DATE}"]` }],
+			'{"rel":"people.born"}',
+			notices,
+		);
+		const resolved = (row?.rel as Array<Record<string, unknown>> | undefined)?.[0];
+		expect(resolved?.born).toBe(STORED_DATE);
 		expect((notices as Array<{ value: unknown }>)[0]?.value).toBe(STORED_DATE);
 	});
 });

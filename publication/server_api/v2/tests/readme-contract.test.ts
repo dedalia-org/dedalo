@@ -11,7 +11,9 @@ const ROOT = join(import.meta.dir, '..');
 /** Every HTTP status an ApiError subclass is constructed with (`super(<status>, …`). */
 async function registryStatuses(): Promise<string[]> {
 	const source = await Bun.file(join(ROOT, 'src', 'errors.ts')).text();
-	return [...new Set([...source.matchAll(/super\(\s*(\d{3})\s*,/g)].map((match) => match[1] as string))].sort();
+	return [
+		...new Set([...source.matchAll(/super\(\s*(\d{3})\s*,/g)].map((match) => match[1] as string)),
+	].sort();
 }
 
 /** The backticked statuses of the README's "Statuses:" line. */
@@ -30,7 +32,12 @@ describe('README error statuses = the error registry (RCY-270)', () => {
 
 	test('the per-request bounds are named where the README lists the DoS bounds', async () => {
 		const readme = await Bun.file(join(ROOT, 'README.md')).text();
-		for (const name of ['MAX_QUERIES_PER_REQUEST', 'MAX_ROWS_PER_REQUEST', 'MAX_RESULT_BYTES_PER_REQUEST', 'src/constants.ts']) {
+		for (const name of [
+			'MAX_QUERIES_PER_REQUEST',
+			'MAX_ROWS_PER_REQUEST',
+			'MAX_RESULT_BYTES_PER_REQUEST',
+			'src/constants.ts',
+		]) {
 			expect(readme).toContain(name);
 		}
 	});

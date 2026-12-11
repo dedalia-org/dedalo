@@ -20,17 +20,27 @@ import { __setTestDbExecute } from '../src/db/pool';
 import type { DbRow } from '../src/db/types';
 import { ResponseTooLargeError } from '../src/errors';
 import { handleToolCall } from '../src/mcp/tools';
-import { currentResultSpent, estimateResultBytes, withRequestBudget } from '../src/security/request-budget';
-import { fulltextSearch, textFragments } from '../src/services/search.service';
+import {
+	currentResultSpent,
+	estimateResultBytes,
+	withRequestBudget,
+} from '../src/security/request-budget';
 import { invalidateSchemaCache } from '../src/services/schema.service';
+import { fulltextSearch, textFragments } from '../src/services/search.service';
 import { pageAtPosition, pagesAtPositions } from '../src/utils/fragments';
 
 const DB = dbNames[0] as string;
 
 /** Spanish-like prose, dense in single letters. */
-const PROSE = 'la guerra de los años en la sierra fue larga y dura para todos los vecinos del valle '.repeat(40);
+const PROSE =
+	'la guerra de los años en la sierra fue larga y dura para todos los vecinos del valle '.repeat(
+		40,
+	);
 
-const TABLES: Record<string, { columns: string[]; rows: () => Record<string, unknown>[]; fulltext: string[] }> = {
+const TABLES: Record<
+	string,
+	{ columns: string[]; rows: () => Record<string, unknown>[]; fulltext: string[] }
+> = {
 	ft_prose: {
 		columns: ['section_id', 'transcription'],
 		rows: () => Array.from({ length: 50 }, (_, i) => ({ section_id: i + 1, transcription: PROSE })),
@@ -55,7 +65,8 @@ async function seam(_db: string, sql: string, params: unknown[]): Promise<DbRow[
 	if (sql.includes('INFORMATION_SCHEMA.COLUMNS')) {
 		return (table?.columns ?? []).map((name) => ({ COLUMN_NAME: name, DATA_TYPE: 'text' }));
 	}
-	if (sql.includes('INDEX_TYPE')) return (table?.fulltext ?? []).map((name) => ({ INDEX_NAME: name, COLUMN_NAME: name }));
+	if (sql.includes('INDEX_TYPE'))
+		return (table?.fulltext ?? []).map((name) => ({ INDEX_NAME: name, COLUMN_NAME: name }));
 	if (sql.includes('INFORMATION_SCHEMA')) return [];
 	const from = /FROM `(\w+)`/.exec(sql)?.[1] as string;
 	const rows = TABLES[from]?.rows() ?? [];
@@ -68,7 +79,8 @@ beforeAll(() => __setTestDbExecute(seam));
 afterAll(() => __setTestDbExecute(null));
 afterEach(() => invalidateSchemaCache());
 
-const search = (table: string, q: string) => fulltextSearch(DB, table, { q, limit: 100, offset: 0 });
+const search = (table: string, q: string) =>
+	fulltextSearch(DB, table, { q, limit: 100, offset: 0 });
 
 describe('RCY-280: a preview over a JSON-valued FULLTEXT cell', () => {
 	test('REST: a hit in a JSON-array column answers 200 with a preview of the stored text', async () => {
@@ -78,13 +90,19 @@ describe('RCY-280: a preview over a JSON-valued FULLTEXT cell', () => {
 			}),
 		);
 		expect(res.status).toBe(200);
-		const body = (await res.json()) as { data: Array<{ places: unknown; fragments: Array<{ text: string }> }> };
+		const body = (await res.json()) as {
+			data: Array<{ places: unknown; fragments: Array<{ text: string }> }>;
+		};
 		expect(body.data[0]?.places).toEqual(['Madrid', 'España']);
 		expect(body.data[0]?.fragments[0]?.text).toContain('<mark>Madrid</mark>');
 	});
 
 	test('MCP fulltext_search: the same hit is a result, not an error', async () => {
-		const result = await handleToolCall('fulltext_search', { table: 'ft_json', q: 'Madrid', column: 'places' });
+		const result = await handleToolCall('fulltext_search', {
+			table: 'ft_json',
+			q: 'Madrid',
+			column: 'places',
+		});
 		expect(result.content[0]?.text).not.toStartWith('Error');
 	});
 });
@@ -96,7 +114,11 @@ describe('RCY-274: the previews a search adds are charged to the result budget',
 		// The 50 rows read weigh ~170 KB; their previews (10 words x 3 excerpts each) weigh more.
 		const rowsAlone = estimateResultBytes(TABLES.ft_prose.rows());
 		const thrown = await withRequestBudget(
-			() => search('ft_prose', q).then(() => null, (error: unknown) => error),
+			() =>
+				search('ft_prose', q).then(
+					() => null,
+					(error: unknown) => error,
+				),
 			500,
 			{ rows: 20_000, bytes: rowsAlone * 2 },
 		);
@@ -115,8 +137,16 @@ describe('RCY-274: the previews a search adds are charged to the result budget',
 describe('RCY-281: text-fragment pages are found in ONE pass over the scanned prefix', () => {
 	test('pagesAtPositions answers what pageAtPosition answers, position by position', () => {
 		const text = `intro [page-n-1] aaa [page-n-2] bbb [page-n-7] ccc`;
-		const positions = [0, text.indexOf('aaa'), text.indexOf('bbb'), text.indexOf('ccc'), text.indexOf('[page-n-2]')];
-		expect(pagesAtPositions(text, positions)).toEqual(positions.map((position) => pageAtPosition(text, position)));
+		const positions = [
+			0,
+			text.indexOf('aaa'),
+			text.indexOf('bbb'),
+			text.indexOf('ccc'),
+			text.indexOf('[page-n-2]'),
+		];
+		expect(pagesAtPositions(text, positions)).toEqual(
+			positions.map((position) => pageAtPosition(text, position)),
+		);
 		expect(pagesAtPositions('no tags here', [3])).toEqual([undefined]);
 	});
 
@@ -134,7 +164,12 @@ describe('RCY-281: text-fragment pages are found in ONE pass over the scanned pr
 			expect(fragments).toHaveLength(100);
 			return performance.now() - start;
 		};
-		const best = async (chars: number) => Math.min(await timedFragments(chars), await timedFragments(chars), await timedFragments(chars));
+		const best = async (chars: number) =>
+			Math.min(
+				await timedFragments(chars),
+				await timedFragments(chars),
+				await timedFragments(chars),
+			);
 		const small = await best(MAX_SCAN_LENGTH);
 		const large = await best(30 * MAX_SCAN_LENGTH);
 		// Old: 100 whole-text scans — ~1 s at 30 MB. One prefix pass: the 1 MB cost plus noise

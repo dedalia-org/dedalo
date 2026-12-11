@@ -20,7 +20,8 @@ import { invalidateSchemaCache } from '../src/services/schema.service';
 import { avIndexationParamsSchema, mcpBounded } from '../src/validators';
 
 const DB = dbNames[0] as string;
-const TEXT = '[TC_00:00:01.000_TC] [index-n-105]one-oh-five[/index-n-105] [index-n-1]one[/index-n-1]';
+const TEXT =
+	'[TC_00:00:01.000_TC] [index-n-105]one-oh-five[/index-n-105] [index-n-1]one[/index-n-1]';
 
 describe('RCY-278: the locator bounds are the REST bounds', () => {
 	test('a fractional tag_id never matches another tag: refused, not tag 105', () => {
@@ -33,9 +34,15 @@ describe('RCY-278: the locator bounds are the REST bounds', () => {
 		expect(shape.tag_id).toBe(mcpBounded.tag_id);
 		expect(shape.tc_in).toBe(mcpBounded.tc_in);
 		expect(shape.tc_out).toBe(mcpBounded.tc_out);
-		for (const [name, value] of [['tag_id', 1.5], ['tc_in', -1], ['tc_out', -0.5]] as const) {
+		for (const [name, value] of [
+			['tag_id', 1.5],
+			['tc_in', -1],
+			['tc_out', -0.5],
+		] as const) {
 			expect(mcpBounded[name].safeParse(value).success).toBe(false);
-			expect(avIndexationParamsSchema.safeParse({ section_id: 1, [name]: value }).success).toBe(false);
+			expect(avIndexationParamsSchema.safeParse({ section_id: 1, [name]: value }).success).toBe(
+				false,
+			);
 		}
 	});
 
@@ -46,7 +53,12 @@ describe('RCY-278: the locator bounds are the REST bounds', () => {
 			return [];
 		});
 		try {
-			const result = await handleToolCall('get_av_indexation_fragment', { db: DB, section_id: 1, component_tipo: 'rsc36', tag_id: 1.5 });
+			const result = await handleToolCall('get_av_indexation_fragment', {
+				db: DB,
+				section_id: 1,
+				component_tipo: 'rsc36',
+				tag_id: 1.5,
+			});
 			expect(result.content[0]?.text.startsWith('Error:')).toBe(true);
 			expect(result.content[0]?.text).toContain('tag_id');
 			expect(sent).toEqual([]);

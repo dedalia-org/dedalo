@@ -25,7 +25,10 @@ async function seam(_db: string, sql: string, params: unknown[]): Promise<DbRow[
 	}
 	if (sql.includes('INFORMATION_SCHEMA')) return [];
 	const [limit, offset] = params.slice(-2).map(Number);
-	return Array.from({ length: 30 }, (_, i) => ({ section_id: i + 1 })).slice(offset, offset + limit) as DbRow[];
+	return Array.from({ length: 30 }, (_, i) => ({ section_id: i + 1 })).slice(
+		offset,
+		offset + limit,
+	) as DbRow[];
 }
 
 beforeAll(() => __setTestDbExecute(seam));
@@ -43,19 +46,29 @@ describe('RCY-107: outbound self-links are BASE_PATH + route path', () => {
 	});
 
 	test('buildLinkHeader: behind a prefix-stripping proxy, next and prev keep BASE_PATH', () => {
-		const stripped = new URL('http://127.0.0.1:3100/dedalo_web/tables/interview/records?limit=100&offset=100');
+		const stripped = new URL(
+			'http://127.0.0.1:3100/dedalo_web/tables/interview/records?limit=100&offset=100',
+		);
 		const link = buildLinkHeader(stripped, 100, 100, 100, undefined, BASE) ?? '';
-		expect(link).toContain(`<${BASE}/dedalo_web/tables/interview/records?limit=100&offset=200>; rel="next"`);
-		expect(link).toContain(`<${BASE}/dedalo_web/tables/interview/records?limit=100&offset=0>; rel="prev"`);
+		expect(link).toContain(
+			`<${BASE}/dedalo_web/tables/interview/records?limit=100&offset=200>; rel="next"`,
+		);
+		expect(link).toContain(
+			`<${BASE}/dedalo_web/tables/interview/records?limit=100&offset=0>; rel="prev"`,
+		);
 	});
 
 	test('through the chain: a prefix-less request answers Link and problem instance under BASE_PATH', async () => {
 		const headers = { 'x-forwarded-for': '198.18.107.1' };
-		const page = await handler(new Request(`http://127.0.0.1:3100/${DB}/tables/pages/records?limit=10`, { headers }));
+		const page = await handler(
+			new Request(`http://127.0.0.1:3100/${DB}/tables/pages/records?limit=10`, { headers }),
+		);
 		expect(page.status).toBe(200);
 		expect(page.headers.get('link')).toContain(`<${config.BASE_PATH}/${DB}/tables/pages/records?`);
 
-		const missing = await handler(new Request(`http://127.0.0.1:3100/${DB}/tables/nosuch/records`, { headers }));
+		const missing = await handler(
+			new Request(`http://127.0.0.1:3100/${DB}/tables/nosuch/records`, { headers }),
+		);
 		const problem = (await missing.json()) as { instance: string };
 		expect(problem.instance).toBe(`${config.BASE_PATH}/${DB}/tables/nosuch/records`);
 	});

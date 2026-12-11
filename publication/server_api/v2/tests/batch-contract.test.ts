@@ -25,22 +25,34 @@ import { invalidateSchemaCache } from '../src/services/schema.service';
 const DB = dbNames[0] as string;
 // 500 rows of 40 KB: ~20 MB a half — each fits the ~32 MB budget alone, two do not.
 const TEXT = 'x'.repeat(40_000);
-const srcRows = Array.from({ length: 1000 }, (_, i) => ({ section_id: i + 1, transcription: TEXT }));
+const srcRows = Array.from({ length: 1000 }, (_, i) => ({
+	section_id: i + 1,
+	transcription: TEXT,
+}));
 const COLUMNS = ['section_id', 'transcription'];
 
 const sent: string[] = [];
-const probeOf = new RegExp(`^SELECT COUNT\\(\\*\\) AS probe_rows, .* FROM \\((.*)\\) AS ${PROBE_ALIAS}$`, 's');
+const probeOf = new RegExp(
+	`^SELECT COUNT\\(\\*\\) AS probe_rows, .* FROM \\((.*)\\) AS ${PROBE_ALIAS}$`,
+	's',
+);
 
 function rowsFor(sql: string, params: unknown[]): DbRow[] {
 	if (sql.includes('INFORMATION_SCHEMA.COLUMNS')) {
-		return params[0] === 'src' ? COLUMNS.map((name) => ({ COLUMN_NAME: name, DATA_TYPE: 'text' })) : [];
+		return params[0] === 'src'
+			? COLUMNS.map((name) => ({ COLUMN_NAME: name, DATA_TYPE: 'text' }))
+			: [];
 	}
 	if (sql.includes('INFORMATION_SCHEMA')) return [];
 	if (sql.includes('COUNT(*)')) return [{ total: srcRows.length }];
 	const [limit, offset] = params.slice(-2).map(Number);
 	// Only the projected columns come back, as MariaDB answers.
-	const names = [...(/^\s*SELECT (.+?) FROM/s.exec(sql)?.[1] ?? '').matchAll(/`(\w+)`/g)].map((match) => match[1] as string);
-	return srcRows.slice(offset, offset + limit).map((row) => Object.fromEntries(names.map((name) => [name, row[name as keyof typeof row]])));
+	const names = [...(/^\s*SELECT (.+?) FROM/s.exec(sql)?.[1] ?? '').matchAll(/`(\w+)`/g)].map(
+		(match) => match[1] as string,
+	);
+	return srcRows
+		.slice(offset, offset + limit)
+		.map((row) => Object.fromEntries(names.map((name) => [name, row[name as keyof typeof row]])));
 }
 
 // The seam plays the probes too ({ probes: true }) and YIELDS on every statement, so sibling
@@ -62,7 +74,12 @@ afterEach(() => {
 });
 
 let ipSeq = 0;
-async function batch(queries: unknown[]): Promise<{ status: number; body: { results: Array<{ id: string; status: number; problem?: { type: string } }> } }> {
+async function batch(
+	queries: unknown[],
+): Promise<{
+	status: number;
+	body: { results: Array<{ id: string; status: number; problem?: { type: string } }> };
+}> {
 	const res = await handler(
 		new Request('http://localhost/batch', {
 			method: 'POST',
@@ -73,8 +90,15 @@ async function batch(queries: unknown[]): Promise<{ status: number; body: { resu
 	return { status: res.status, body: (await res.json()) as never };
 }
 
-const half = (id: string, offset: number) => ({ id, path: `/${DB}/tables/src/records`, params: { limit: 500, offset } });
-const reads = () => sent.filter((sql) => /FROM `src`/.test(sql) && !sql.includes(PROBE_ALIAS) && !sql.includes('COUNT('));
+const half = (id: string, offset: number) => ({
+	id,
+	path: `/${DB}/tables/src/records`,
+	params: { limit: 500, offset },
+});
+const reads = () =>
+	sent.filter(
+		(sql) => /FROM `src`/.test(sql) && !sql.includes(PROBE_ALIAS) && !sql.includes('COUNT('),
+	);
 
 describe('RCY-272: a probe reserves what it measured — the sibling that would not fit is never sent', () => {
 	test('two halves that each fit alone: ONE read is sent, the other half is a 413', async () => {
@@ -85,7 +109,11 @@ describe('RCY-272: a probe reserves what it measured — the sibling that would 
 	});
 
 	test('CONTROL: two small halves both fit and both are read', async () => {
-		const small = (id: string) => ({ id, path: `/${DB}/tables/src/records`, params: { limit: 10, fields: 'section_id' } });
+		const small = (id: string) => ({
+			id,
+			path: `/${DB}/tables/src/records`,
+			params: { limit: 10, fields: 'section_id' },
+		});
 		const { body } = await batch([small('a'), small('b')]);
 		expect(body.results.map((result) => result.status)).toEqual([200, 200]);
 		expect(reads()).toHaveLength(2);
@@ -111,7 +139,15 @@ describe('RCY-277: a request stop arrives inline, under a 200 envelope — and t
 });
 
 describe('RCY-351: the forbidden-endpoint guard judges the path dispatch routes', () => {
-	const forbidden = ['/x/../health', '/./docs', '/%2e/openapi.yaml', '/a/b/../../health', '/HEALTH', '//health', '/\\health'];
+	const forbidden = [
+		'/x/../health',
+		'/./docs',
+		'/%2e/openapi.yaml',
+		'/a/b/../../health',
+		'/HEALTH',
+		'//health',
+		'/\\health',
+	];
 
 	for (const path of forbidden) {
 		test(`${JSON.stringify(path)} is refused inline with a 400, never run`, async () => {
@@ -122,7 +158,13 @@ describe('RCY-351: the forbidden-endpoint guard judges the path dispatch routes'
 	}
 
 	test('CONTROL: a data route reached through a dot segment is routed (it is the same route)', async () => {
-		const { body } = await batch([{ id: 'q', path: `/x/../${DB}/tables/src/records`, params: { limit: 1, fields: 'section_id' } }]);
+		const { body } = await batch([
+			{
+				id: 'q',
+				path: `/x/../${DB}/tables/src/records`,
+				params: { limit: 1, fields: 'section_id' },
+			},
+		]);
 		expect(body.results[0]?.status).toBe(200);
 	});
 });
