@@ -906,7 +906,7 @@ describe('nginx conf_d (spec §13.5, §13.6): identities, the sweep, the rendere
     expect(write.mode).toBe(0o644);
   });
 
-  test('the sweep: an undeclared instance, a foreign owner, a non-file → removed; the root _seed and own file kept; the renderer started', () => {
+  test('the sweep: an undeclared instance, a foreign owner, a non-file, a name that is no contribution → removed; the root _seed, own file and dot-temps kept; the renderer started', () => {
     const { l, host } = nginxHost();
     const contributions = [
       { name: 'test.json', type: 'file' as const, uid: 990 },
@@ -915,6 +915,9 @@ describe('nginx conf_d (spec §13.5, §13.6): identities, the sweep, the rendere
       { name: 'other.json', type: 'file' as const, uid: 990 },
       { name: 'odd.json', type: 'symlink' as const, uid: 2001 },
       { name: '.test.json.tmp', type: 'file' as const, uid: 990 },
+      // RCY-264: names the renderer never reads — swept, whoever owns them
+      { name: 'test', type: 'file' as const, uid: 990 },
+      { name: 'other.json.bak', type: 'file' as const, uid: 2001 },
     ];
     const sibling = derive(nginxDecl({ instance: 'other', agent_user: 'other_agent', v1: { user: 'other_v1' } }));
     const actions = plan(l, { ...host.state(), siblings: [{ layout: sibling, agentUid: 2001 }], contributions });
@@ -923,6 +926,8 @@ describe('nginx conf_d (spec §13.5, §13.6): identities, the sweep, the rendere
       ['gone.json', "no nginx conf_d declaration names instance 'gone'"],
       ['other.json', "owned by uid 990, not instance 'other''s agent (uid 2001)"],
       ['odd.json', 'a symlink, not a contribution file'],
+      ['test', 'not a contribution name (<instance>.json)'],
+      ['other.json.bak', 'not a contribution name (<instance>.json)'],
     ]);
     expect(actions.filter(a => a.op === 'start').map(a => (a as { unit: string }).unit)).toContain('dedalo-pubhost-map');
   });
@@ -989,7 +994,7 @@ describe('planReport (spec §5.9 check facts)', () => {
     expect(report.facts).toContain('host map: the live map exists; last render map_contribution_newer, 0 contribution(s), 1 invalid');
     expect(report.facts).toContain(`host map renderer: grammar 1, revision 0, digest ${'d'.repeat(12)}, installed by 'test'`);
     expect(report.facts).toContain("the host map renderer refused 'third': map_envelope_rebind");
-    expect(report.drift.join('\n')).toContain("the host map renderer refused 'other': map_contribution_newer — run 'provision apply' for that newer instance");
+    expect(report.drift.join('\n')).toContain("the host map renderer refused 'other': map_contribution_newer — run 'provision apply' for instance 'other' (it upgrades the renderer); its previous map entry is kept");
     expect(planReport(l, { ...state, hostMap: { live: false, result: null } }).facts).toContain(
       'host map: no live map yet (nothing pushed: the variables are undefined); the renderer has not run',
     );

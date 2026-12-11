@@ -376,6 +376,14 @@ Merged since the last release; these ship with the next one.
     configuration with the same file access as that shell. Run `provision apply` on the host to
     install the new service.
 
+- **Publication host: provision apply clears stray files from the shared nginx map store, and names the right instance to update.**
+
+    `provision apply` now also removes files in the shared nginx map's contribution folder
+    whose names are not `<instance>.json`. The map service never reads them, so they only took
+    up space. When the map service holds back one instance's map because it is newer than the
+    service understands, `provision check` now names that instance and says that its previous map
+    entry is still served.
+
 - **Publication host: re-running init no longer drops a declared `audit_retention_months`.**
 
     Before, `install.sh` or `provision init` rewrote the instance declaration without
@@ -537,7 +545,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-publication-api-v2-resolve-paths-and-columns`.
 
-??? note "Wire contract — 25 entries"
+??? note "Wire contract — 26 entries"
 
     - `WC-2026-12-11-ai-usage-billed-total`
     - `WC-2026-12-11-boot-unread-data-version`
@@ -552,6 +560,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-media-access-mode-superuser-door`
     - `WC-2026-12-11-media-served-tree-allowlist`
     - `WC-2026-12-11-media-streams-named-entries`
+    - `WC-2026-12-11-media-tool-lang-rule`
     - `WC-2026-12-11-publication-agent-media-markers-paged`
     - `WC-2026-12-11-publication-api-v2-batch-stops-inline`
     - `WC-2026-12-11-publication-api-v2-mcp-compact-text`

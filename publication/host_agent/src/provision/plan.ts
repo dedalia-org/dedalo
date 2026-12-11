@@ -1544,9 +1544,17 @@ export function plan(
       metadata(metaActions, identitiesPath, facts, own, row.mode);
     }
     for (const entry of host.contributions ?? []) {
-      if (!entry.name.endsWith('.json')) continue; // an agent's in-flight temp, not a contribution
-      const name = entry.name.slice(0, -'.json'.length);
+      // A dot-name is an agent's in-flight temp (`.<instance>.json.<random>.tmp`, rules/map.ts): never
+      // swept here. Any OTHER name that is not `<x>.json` is no contribution at all — the renderer
+      // never reads it (RCY-264) — and is removed like an undeclared one.
+      if (entry.name.startsWith('.')) continue;
       const path = join(layout.host.nginxContribDir, entry.name);
+      if (!entry.name.endsWith('.json')) {
+        fsActions.push({ op: 'remove', path, why: 'not a contribution name (<instance>.json)' });
+        removed.push(path);
+        continue;
+      }
+      const name = entry.name.slice(0, -'.json'.length);
       if (name === '_seed' && entry.type === 'file' && entry.uid === rootUid) continue; // init's seed (§5.10)
       const owner = owners.get(name);
       let why: string | null = null;
@@ -2325,7 +2333,10 @@ export function planReport(layout: AgentLayout, host: HostState): PlanReport {
     }
     for (const refusal of result?.refused ?? []) {
       const line = `the host map renderer refused '${refusal.instance}': ${refusal.reason}`;
-      if (refusal.reason === 'map_contribution_newer') drift.push(`${line} — run 'provision apply' for that newer instance (it upgrades the renderer)`);
+      // RCY-258: a newer refusal holds THAT instance only (its previous entry is kept, every sibling renders).
+      if (refusal.reason === 'map_contribution_newer') {
+        drift.push(`${line} — run 'provision apply' for instance '${refusal.instance}' (it upgrades the renderer); its previous map entry is kept`);
+      }
       else facts.push(line);
     }
   }
