@@ -27,6 +27,9 @@
  *   T — the terms of (section_id 1, test36, tag 3): exactly the terms with ONE locator carrying
  *       every key (numbers and strings alike), none of the RCX-264 traps, and the two real
  *       matches survive 600 large coarse candidates ordered before them.
+ *   L — RCY-266: a thesaurus published one row per (term, lang). The cap counts TERMS (12 terms
+ *       × 3 languages index the locator: 10 distinct term_ids come back, never 4), with `lang`
+ *       every label is that language's, and a table without a `lang` column keeps all its rows.
  *
  * W7 review 2 #2/#3/#4/#11/#13 — EVERY call shape's probe, through the real service, against
  * the real database: a recording seam forwards each statement to the real pool ({ probes:
@@ -73,6 +76,9 @@ const AV_SPEAKER = 'api_rb_av_spk';
 const DRIFT = 'api_rb_drift';
 const NON_UNIQUE = 'api_rb_nonunique';
 const NON_UNIQUE_LANG = 'api_rb_nonunique_lang';
+const TERMS_LANG = 'api_rb_terms_l';
+const TERM_LANGS = ['lg-cat', 'lg-eng', 'lg-spa'];
+const LANG_TERMS = 12;
 
 /** The transcription of row `i`: TEXT_CHARS characters, multibyte ones included. */
 const transcription = (i: number) => `${i}ñ`.padEnd(TEXT_CHARS, 'á·x');
@@ -221,11 +227,24 @@ if (leg === 'T') {
     wild: await ids({ section_id: 1, component_tipo: 'test_6', tag_id: 3 }),
   };
 }
+if (leg === 'L') {
+  const key = { section_id: 1, component_tipo: 'test36', tag_id: 3 };
+  const terms = async (sources, lang) => {
+    const statement = termsForLocatorSql(sources, { ...key, lang });
+    return await dbExecute(db, statement.sql, statement.params, 'bounded');
+  };
+  const langTable = { table: '\`${TERMS_LANG}\`', hasLang: true };
+  out = {
+    spa: await terms([langTable], 'lg-spa'),
+    none: (await terms([langTable], undefined)).map(row => row.term_id),
+    langless: (await terms(['\`${TERMS_B}\`'], 'lg-eng')).map(row => row.term_id).sort(),
+  };
+}
 console.log(JSON.stringify(out));
 await closePools();
 `;
 
-type Leg = 'P' | 'B' | 'T' | 'F' | 'A' | 'R' | 'S' | 'D' | 'N';
+type Leg = 'P' | 'B' | 'T' | 'L' | 'F' | 'A' | 'R' | 'S' | 'D' | 'N';
 
 async function runLeg(leg: Leg): Promise<Record<string, unknown>> {
 	const child = Bun.spawn([process.execPath, '-e', DRIVER], {
@@ -314,6 +333,7 @@ async function dropTables(): Promise<void> {
 		DRIFT,
 		NON_UNIQUE,
 		NON_UNIQUE_LANG,
+		TERMS_LANG,
 	])
 		await pool.unsafe(`DROP TABLE IF EXISTS \`${table}\``, []);
 }
@@ -343,6 +363,18 @@ beforeAll(async () => {
 			`term ${termId}`,
 			cell,
 		]);
+	await pool.unsafe(
+		`CREATE TABLE \`${TERMS_LANG}\` (term_id VARCHAR(64) NOT NULL, lang VARCHAR(16) NOT NULL, term VARCHAR(255), indexation MEDIUMTEXT, PRIMARY KEY (term_id, lang)) DEFAULT CHARSET=utf8mb4`,
+		[],
+	);
+	for (let i = 0; i < LANG_TERMS; i++)
+		for (const lang of TERM_LANGS)
+			await pool.unsafe(`INSERT INTO \`${TERMS_LANG}\` VALUES (?, ?, ?, ?)`, [
+				`l_term_${String(i).padStart(2, '0')}`,
+				lang,
+				`${lang}:${i}`,
+				JSON.stringify([loc('test3', '1', 'test36', '3')]),
+			]);
 	await pool.unsafe(
 		`CREATE TABLE \`${FT}\` (section_id INT NOT NULL PRIMARY KEY, lang VARCHAR(16), relevance VARCHAR(16), transcription MEDIUMTEXT, FULLTEXT KEY ft (transcription)) DEFAULT CHARSET=utf8mb4`,
 		[],
@@ -477,6 +509,23 @@ describe('Publication API v2: a read is bounded before it happens (W7 #5, #7)', 
 		expect(result.test3).toEqual(['z_match_numbers', 'z_match_strings']);
 		// A LIKE wildcard in the caller's component_tipo is matched literally, never as a pattern.
 		expect(result.wild).toEqual([]);
+	}, 60_000);
+});
+
+describe('Publication API v2: AV terms per language (RCY-266)', () => {
+	test('L: the cap counts terms, not language rows; with lang every label is that language', async () => {
+		const result = (await runLeg('L')) as {
+			spa: { term_id: string; term: string }[];
+			none: string[];
+			langless: string[];
+		};
+		const firstTen = Array.from({ length: 10 }, (_, i) => `l_term_${String(i).padStart(2, '0')}`);
+		// Old: DISTINCT (term_id, term) LIMIT 10 over 3 language rows per term = 4 terms.
+		expect(result.spa.map((row) => row.term_id)).toEqual(firstTen);
+		expect(result.spa.every((row) => row.term.startsWith('lg-spa:'))).toBe(true);
+		expect(result.none).toEqual(firstTen);
+		// A table without a lang column is not filtered away by the language.
+		expect(result.langless).toEqual(['z_match_numbers', 'z_match_strings', 'z_other_section']);
 	}, 60_000);
 });
 

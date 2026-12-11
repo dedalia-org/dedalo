@@ -47,7 +47,9 @@ export async function getAvIndexationFragment(
   const { tcIn: tc_in, tcOut: tc_out } = passage;
 
   const speakers = await getSpeakers(db, section_id, source.lang);
-  const terms = await getTermsForLocator(db, locator);
+  // In the language of the transcription served (as the speakers): a thesaurus is published
+  // one row per (term, lang), and a lang-less read listed every variant (RCY-266).
+  const terms = await getTermsForLocator(db, locator, source.lang);
 
   return {
     locator: { section_id, section_tipo, component_tipo, tag_id, tc_in, tc_out },
@@ -222,7 +224,15 @@ export interface TermLocatorKey {
   section_tipo?: string;
   component_tipo: string;
   tag_id: number;
+  /** The language whose rows label the terms — in every thesaurus table that has a `lang` column. */
+  lang?: string;
 }
+
+/**
+ * A thesaurus table of the UNION: its quoted name, and whether it has a `lang` column (a
+ * published table is one row per (term, lang)). A bare string is a table without one.
+ */
+export type ThesaurusSource = string | { table: string; hasLang: boolean };
 
 /** A LIKE pattern that matches `text` literally (its `%`, `_` and `\` escaped). */
 function likeLiteral(text: string): string {
@@ -242,16 +252,23 @@ function likeLiteral(text: string): string {
  * popular term's multi-megabyte indexation never leaves the database, and no candidate cap
  * can drop a term that really indexes the locator.
  *
+ * The cap counts TERMS, not language rows (RCY-266): rows are grouped by term_id before the
+ * LIMIT, so a 3-language thesaurus no longer spends 3 of the 10 places on one term. With
+ * `key.lang`, a table that has a `lang` column contributes only that language's rows (a
+ * lang-less table, all of its rows); the label is MIN(term) of what is left — deterministic,
+ * and the requested language's own whenever the term has a row in it.
+ *
  * The LIKE on the quoted component_tipo is a cheap PRE-filter only (form-agnostic: a tipo is
  * always a JSON string); the JSON_TABLE match decides.
  */
 export function termsForLocatorSql(
-  thesaurusTables: readonly string[],
+  thesaurusTables: readonly ThesaurusSource[],
   key: TermLocatorKey,
 ): { sql: string; params: string[] } | null {
   if (thesaurusTables.length === 0) return null;
   const union = thesaurusTables
-    .map(table => `SELECT term_id, term, indexation FROM ${table}`)
+    .map(source => (typeof source === 'string' ? { table: source, hasLang: false } : source))
+    .map(({ table, hasLang }) => `SELECT term_id, term, indexation, ${hasLang ? 'lang' : 'NULL'} AS term_lang FROM ${table}`)
     .join('\n        UNION ALL\n        ');
   const params = [
     `%${likeLiteral(JSON.stringify(key.component_tipo))}%`,
@@ -264,8 +281,13 @@ export function termsForLocatorSql(
     sectionTipoClause = ' AND loc.section_tipo = ?';
     params.push(key.section_tipo);
   }
+  let langClause = '';
+  if (key.lang !== undefined) {
+    langClause = ' AND (t.term_lang = ? OR t.term_lang IS NULL)';
+    params.push(key.lang);
+  }
   const sql = `
-      SELECT DISTINCT t.term_id, t.term
+      SELECT t.term_id, MIN(t.term) AS term
       FROM (
         ${union}
       ) t,
@@ -279,7 +301,8 @@ export function termsForLocatorSql(
         )
       ) AS loc
       WHERE t.indexation LIKE ?
-        AND loc.section_id = ? AND loc.component_tipo = ? AND loc.tag_id = ?${sectionTipoClause}
+        AND loc.section_id = ? AND loc.component_tipo = ? AND loc.tag_id = ?${sectionTipoClause}${langClause}
+      GROUP BY t.term_id
       ORDER BY t.term_id
       LIMIT ${MAX_TERMS}
     `;
@@ -295,6 +318,13 @@ async function thesaurusTables(db: string): Promise<string[]> {
   return avSchema.thesaurusTables ?? thesaurusTablesOf(await listTables(db));
 }
 
+/** Each thesaurus table quoted, with whether it has a `lang` column (the cached schema lookup). */
+async function thesaurusSources(db: string, tables: readonly string[]): Promise<ThesaurusSource[]> {
+  const sources: ThesaurusSource[] = [];
+  for (const table of tables) sources.push({ table: `\`${table}\``, hasLang: await tableHasColumn(db, table, COLUMNS.LANG) });
+  return sources;
+}
+
 /** The tables of a schema listing that have the thesaurus shape (and a name safe to interpolate). EXPORTED FOR THE TESTS. */
 export function thesaurusTablesOf(tables: readonly TableInfo[]): string[] {
   const shape = [COLUMNS.TERM_ID, COLUMNS.TERM, COLUMNS.INDEXATION];
@@ -307,22 +337,18 @@ export function thesaurusTablesOf(tables: readonly TableInfo[]): string[] {
 async function getTermsForLocator(
   db: string,
   locator: Locator,
+  lang: string | undefined,
 ): Promise<Array<{ term_id: string; term: string }>> {
   const { section_id, section_tipo, component_tipo, tag_id } = locator;
   if (!component_tipo || !tag_id) return [];
 
   try {
-    const tables = (await thesaurusTables(db)).map(table => `\`${table}\``);
-    const statement = termsForLocatorSql(tables, {
-      section_id,
-      section_tipo,
-      component_tipo,
-      tag_id,
-    });
+    const sources = await thesaurusSources(db, await thesaurusTables(db));
+    const statement = termsForLocatorSql(sources, { section_id, section_tipo, component_tipo, tag_id, lang });
     if (statement === null) return [];
-    // 'bounded': at most MAX_TERMS rows of two short columns (term_id, term).
+    // 'bounded': at most MAX_TERMS rows (one per term_id) of two short columns (term_id, term).
     const rows = await dbExecute<DbRow[]>(db, statement.sql, statement.params, 'bounded');
-    return oncePerTerm(rows as unknown as Array<{ term_id: string; term: string }>);
+    return (rows as unknown as Array<{ term_id: string; term: string }>).map(({ term_id, term }) => ({ term_id, term }));
   } catch (error) {
     // A request stop (budget 429 / statement time limit 504) is not a missing thesaurus:
     // serving the fragment without terms would turn it into a silent 200.
@@ -337,13 +363,4 @@ async function getTermsForLocator(
     );
     return [];
   }
-}
-
-/** Once per term_id (a term id published in two thesaurus tables is one term). */
-function oncePerTerm(rows: Array<{ term_id: string; term: string }>): Array<{ term_id: string; term: string }> {
-  const terms = new Map<string, { term_id: string; term: string }>();
-  for (const row of rows) {
-    if (!terms.has(row.term_id)) terms.set(row.term_id, { term_id: row.term_id, term: row.term });
-  }
-  return [...terms.values()];
 }
