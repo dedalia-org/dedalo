@@ -440,7 +440,11 @@ export function resolveMediaAccessModeDetail(): {
 	// only the SOURCE has to be recovered from the raw keys here.
 	const mode = config.features.mediaAccessMode;
 	if (getConfigFileMode() !== null) return { mode, source: 'env' };
-	if (getLegacyProtectFlag() !== null) return { mode, source: 'legacy' };
+	// Only the legacy key's `true` decides anything (readMediaAccessMode, E6): its
+	// `false` is the v6 SAMPLE default, ignored — the mode then IS the default, and its
+	// source must say so (a 'legacy' source there would make an unchosen fail-closed
+	// default look configured, and stop it degrading where nobody chose — see above).
+	if (getLegacyProtectFlag() === true) return { mode, source: 'legacy' };
 	return { mode, source: 'default' };
 }
 
@@ -488,7 +492,11 @@ export function resolveModeSource(): string {
 	if (getLegacyProtectFlag() === true) {
 		return '../private/.env (legacy DEDALO_PROTECT_MEDIA_FILES)';
 	}
-	return "default — fail-closed ('publication'): logged-in users see everything, anonymous users only published records in the public quality folders. No mode is configured; set DEDALO_MEDIA_ACCESS_MODE to make the choice explicit.";
+	const ignoredLegacy =
+		getLegacyProtectFlag() === false
+			? ' The legacy DEDALO_PROTECT_MEDIA_FILES=false is IGNORED: it is the v6 sample default, not a choice — an install that wants world-readable media sets DEDALO_MEDIA_ACCESS_MODE=false.'
+			: '';
+	return `default — fail-closed ('publication'): logged-in users see everything, anonymous users only published records in the public quality folders. No mode is configured; set DEDALO_MEDIA_ACCESS_MODE to make the choice explicit.${ignoredLegacy}`;
 }
 
 // ---------------------------------------------------------------------------

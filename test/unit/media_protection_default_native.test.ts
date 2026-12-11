@@ -36,7 +36,10 @@ import { parseEnvFile } from '../../src/config/env.ts';
 import { classifyLegacyKey, encodeEnvValue } from '../../src/config/migration_map.ts';
 import type { DefineRecord } from '../../src/config/php_defines.ts';
 import { readMediaAccessMode } from '../../src/config/readers.ts';
-import { resolveModeSource } from '../../src/core/media/protection.ts';
+import {
+	resolveMediaAccessModeDetail,
+	resolveModeSource,
+} from '../../src/core/media/protection.ts';
 
 const KEYS = ['DEDALO_MEDIA_ACCESS_MODE', 'DEDALO_PROTECT_MEDIA_FILES'] as const;
 const SAVED = new Map<string, string | undefined>(KEYS.map((k) => [k, process.env[k]]));
@@ -96,6 +99,19 @@ describe('media protection: the default is fail-closed', () => {
 	test('E6: the legacy false (the v6 sample default) is NOT an opt-out — it fails closed', () => {
 		setKeys({ DEDALO_PROTECT_MEDIA_FILES: 'false' });
 		expect(readMediaAccessMode()).toBe('publication');
+	});
+
+	test('E6: an ignored legacy false is the DEFAULT source, and the source says it was ignored', () => {
+		// A 'legacy' source would make the unchosen fail-closed default look configured:
+		// the dev media route stands down and the session media key stops degrading.
+		setKeys({ DEDALO_PROTECT_MEDIA_FILES: 'false' });
+		expect(resolveMediaAccessModeDetail().source).toBe('default');
+		expect(resolveModeSource()).toContain('DEDALO_PROTECT_MEDIA_FILES=false is IGNORED');
+		setKeys({ DEDALO_PROTECT_MEDIA_FILES: 'true' }); // control: a legacy true IS a choice
+		expect(resolveMediaAccessModeDetail().source).toBe('legacy');
+		setKeys({}); // control: nothing set
+		expect(resolveMediaAccessModeDetail().source).toBe('default');
+		expect(resolveModeSource()).not.toContain('IGNORED');
 	});
 
 	test('the legacy protect flag still means private', () => {
