@@ -59,7 +59,7 @@ import {
  * operator reads in the console and the wire never sees); a success carries the
  * summary + the non-fatal per-record notes as PAYLOAD.
  */
-function ontologyWriteResponse(
+export function ontologyWriteResponse(
 	outcome: { ok: boolean; msg: string; errors: string[]; held?: HeldRecord[] },
 	context: ToolActionContext,
 	sectionTipo: string,
