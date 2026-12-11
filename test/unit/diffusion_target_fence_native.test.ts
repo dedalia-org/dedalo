@@ -81,7 +81,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { widget as diffusionServerControl } from '../../src/core/area_maintenance/widgets/diffusion_server_control.ts';
-import { runDetachedFromTransaction, sql } from '../../src/core/db/postgres.ts';
+import { getPoolStats, runDetachedFromTransaction, sql } from '../../src/core/db/postgres.ts';
 import {
 	activityTable,
 	DIFFUSION_ACTION,
@@ -92,6 +92,7 @@ import {
 } from '../../src/core/diffusion_bridge/diffusion_delete.ts';
 import {
 	DELETE_TARGET_LOCK_BOUND_MS,
+	OPERATOR_FENCE_BOUND_MS,
 	withPatientDeleteWait,
 	withTargetLock,
 } from '../../src/core/diffusion_bridge/target_lock.ts';
@@ -165,6 +166,19 @@ import {
 /** The fence's two-int advisory key space: (class, hashtext(target key)). */
 const DIFFUSION_TARGET_LOCK_CLASS = 17580002;
 const SQL_DATABASE = 'zzdif_publication_db';
+/**
+ * The ghosts this gate unpublishes are PLANTED (ids in the 940000s): their matrix
+ * verdict is planted too. unpublishGhosts re-asks each ghost's verdict under the
+ * fence (RCY-251) — and the suite DB's counter may hold a LIVE record at such an id,
+ * which the real re-check rightly keeps. A plain (non-literal) options object
+ * naming the default bound, so it also type-checks against a door without the
+ * option.
+ */
+const PLANTED_GHOSTS = {
+	boundMs: OPERATOR_FENCE_BOUND_MS,
+	recheck: async (_sectionTipo: string, ids: number[]) =>
+		new Map(ids.map((id) => [id, 'absent' as const])),
+};
 const SQL_PRIMARY_TABLE = 'zzdif_primary';
 /** A dedalo_ts_* name: the media-index marker store no-ops on it (no marker writes). */
 const PROBE_TABLE = 'dedalo_ts_zzdif_fence_probe';
@@ -951,15 +965,18 @@ describe('DIFF-2 D — the other target doors take the same fence', () => {
 		let pending: Promise<unknown> | null = null;
 		let whileHeld: number[] = [];
 		try {
-			pending = unpublishGhosts([
-				{
-					store: 'mariadb',
-					target: `${SQL_DATABASE}|${PROBE_TABLE}`,
-					section_tipo: ZZDIF_SECTION,
-					section_id: 940002,
-					reason: 'record_absent',
-				},
-			]);
+			pending = unpublishGhosts(
+				[
+					{
+						store: 'mariadb',
+						target: `${SQL_DATABASE}|${PROBE_TABLE}`,
+						section_tipo: ZZDIF_SECTION,
+						section_id: 940002,
+						reason: 'record_absent',
+					},
+				],
+				PLANTED_GHOSTS,
+			);
 			runnersInFlight.push(pending);
 			await Bun.sleep(1_500);
 			whileHeld = await sqlTableIds(PROBE_TABLE);
@@ -985,16 +1002,19 @@ describe('DIFF-2 D — the other target doors take the same fence', () => {
 		let pending: Promise<unknown> | null = null;
 		let presentWhileHeld = false;
 		try {
-			pending = unpublishGhosts([
-				{
-					store: 'file',
-					target: `${ZZDIF_FILE_FORMAT}:${ZZDIF_FILE_SERVICE_NAME}`,
-					section_tipo: ZZDIF_SECTION,
-					section_id: 940003,
-					path: ghostPath,
-					reason: 'record_absent',
-				},
-			]);
+			pending = unpublishGhosts(
+				[
+					{
+						store: 'file',
+						target: `${ZZDIF_FILE_FORMAT}:${ZZDIF_FILE_SERVICE_NAME}`,
+						section_tipo: ZZDIF_SECTION,
+						section_id: 940003,
+						path: ghostPath,
+						reason: 'record_absent',
+					},
+				],
+				PLANTED_GHOSTS,
+			);
 			runnersInFlight.push(pending);
 			await Bun.sleep(1_500);
 			presentWhileHeld = existsSync(ghostPath);
@@ -1043,15 +1063,18 @@ describe('DIFF-2 D3 — unpublishers never exclude each other, only exclusive wr
 			result = await executeSqlDeleteTargets([
 				{ database_name: SQL_DATABASE, table_name: PROBE_TABLE, section_ids: [940001] },
 			]);
-			const pending = unpublishGhosts([
-				{
-					store: 'mariadb',
-					target: `${SQL_DATABASE}|${PROBE_TABLE}`,
-					section_tipo: ZZDIF_SECTION,
-					section_id: 940002,
-					reason: 'record_absent',
-				},
-			]);
+			const pending = unpublishGhosts(
+				[
+					{
+						store: 'mariadb',
+						target: `${SQL_DATABASE}|${PROBE_TABLE}`,
+						section_tipo: ZZDIF_SECTION,
+						section_id: 940002,
+						reason: 'record_absent',
+					},
+				],
+				PLANTED_GHOSTS,
+			);
 			runnersInFlight.push(pending);
 			ghost = await Promise.race([pending, Bun.sleep(5_000).then(() => 'still waiting' as const)]);
 		} finally {
@@ -1399,28 +1422,77 @@ describe('the lock key is one contract', () => {
 });
 
 describe('a fence unit is BOUNDED (a frozen holder cannot keep a target forever)', () => {
+	/**
+	 * RCY-411: "outside it" is measured on the CONNECTION THE UNIT RAN ON, for BOTH
+	 * bounds. A pooled probe lands on whichever connection the pool hands out, so
+	 * a leaked session-level SET passed whenever it landed elsewhere. Here every
+	 * connection of the pool is reserved at once (the unit's backend pid must be
+	 * among them — else the probe proves nothing), and each must answer exactly
+	 * what it answered before the unit, for idle AND lock.
+	 */
 	test('inside a unit the session is killed after 5 min idle and waits at most 5 s for a lock; outside it, neither bound leaks', async () => {
 		const fence = await import('../../src/core/diffusion_bridge/target_lock.ts');
-		const show = async (): Promise<{ idle: string; lock: string }> => {
-			const [idle] = (await sql.unsafe('SHOW idle_in_transaction_session_timeout')) as {
-				idle_in_transaction_session_timeout: string;
-			}[];
-			const [lock] = (await sql.unsafe('SHOW lock_timeout')) as { lock_timeout: string }[];
-			return {
-				idle: String(idle?.idle_in_transaction_session_timeout),
-				lock: String(lock?.lock_timeout),
-			};
+		type Bounds = { pid: number; idle: string; lock: string };
+		const show = async (on: { unsafe: (q: string) => Promise<unknown> }): Promise<Bounds> => {
+			const [row] = (await on.unsafe(
+				`SELECT pg_backend_pid() AS pid,
+				        current_setting('idle_in_transaction_session_timeout') AS idle,
+				        current_setting('lock_timeout') AS lock`,
+			)) as { pid: number; idle: string; lock: string }[];
+			return { pid: Number(row?.pid), idle: String(row?.idle), lock: String(row?.lock) };
 		};
-		const inside = await fence.withTargetLock('files:zzdif_probe/bound', show, { mode: 'try' });
+		/** Every pooled connection at once: its bounds, by backend pid. */
+		const everyConnection = async (): Promise<Map<number, Bounds>> => {
+			const { max } = getPoolStats();
+			const reserved: Awaited<ReturnType<typeof sql.reserve>>[] = [];
+			try {
+				for (let index = 0; index < max; index++) reserved.push(await sql.reserve());
+				const seen = new Map<number, Bounds>();
+				for (const connection of reserved) {
+					const bounds = await show(connection as never);
+					seen.set(bounds.pid, bounds);
+				}
+				return seen;
+			} finally {
+				for (const connection of reserved) connection.release();
+			}
+		};
+
+		const before = await everyConnection();
+		for (const bounds of before.values()) {
+			// Vacuity guard: a pool already AT the unit's bounds could not show a leak.
+			expect(bounds.idle).not.toBe('5min');
+			expect(bounds.lock).not.toBe('5s');
+		}
+		const inside = await fence.withTargetLock('files:zzdif_probe/bound', () => show(sql as never), {
+			mode: 'try',
+		});
 		expect(inside.acquired).toBe(true);
+		const unit = (inside as { value: Bounds }).value;
 		expect(
-			(inside as { value: { idle: string } }).value.idle,
+			unit.idle,
 			'a fence unit runs without the idle-in-transaction bound: a frozen runner holds its target forever',
 		).toBe('5min');
-		expect((inside as { value: { lock: string } }).value.lock).toBe('5s');
-		// SET LOCAL: the pooled connection goes back without the unit's bounds.
-		const outside = await runDetachedFromTransaction(show);
-		expect(outside.idle).not.toBe('5min');
+		expect(unit.lock).toBe('5s');
+
+		// SET LOCAL: the unit's own connection goes back to the pool without them.
+		const after = await runDetachedFromTransaction(everyConnection);
+		const unitConnection = after.get(unit.pid);
+		expect(
+			unitConnection,
+			`the unit's backend (pid ${unit.pid}) is not in the pool any more — the probe would prove nothing`,
+		).toBeDefined();
+		const baseline = before.get(unit.pid) ?? [...before.values()][0];
+		expect(unitConnection?.idle, "the idle bound LEAKED onto the unit's pooled connection").toBe(
+			baseline?.idle,
+		);
+		expect(unitConnection?.lock, "the lock bound LEAKED onto the unit's pooled connection").toBe(
+			baseline?.lock,
+		);
+		for (const bounds of after.values()) {
+			expect(bounds.idle).not.toBe('5min');
+			expect(bounds.lock).not.toBe('5s');
+		}
 	});
 });
 
