@@ -59,6 +59,16 @@ async function seedDrawing(): Promise<number> {
 	return sectionId;
 }
 
+/** The record's modified-date component (dd201) as stored — the save obligation's stamp. */
+async function modifiedStamp(sectionId: number): Promise<string> {
+	const rows = (await sql.unsafe(
+		`SELECT (date->'dd201')::text AS v
+		   FROM matrix_test WHERE section_tipo = $1 AND section_id = $2`,
+		[SCRATCH_SECTION, sectionId],
+	)) as { v: string | null }[];
+	return rows[0]?.v ?? '';
+}
+
 afterAll(async () => {
 	const failures: string[] = [];
 	for (const id of scratchIds) {
@@ -110,6 +120,45 @@ describe('the delete-time drawing reset', () => {
 		const audited = history[0]?.data as Record<string, unknown>[] | null;
 		expect(audited?.[0]?.lib_data).toBeNull();
 		expect(audited?.[0] !== undefined && 'svg_file_data' in (audited[0] as object)).toBe(false);
+	});
+
+	test('RCY-065: a drawing with NO visible history is recorded BEFORE the clear — restorable', async () => {
+		const sectionId = await seedDrawing();
+		// The state a vector-editor save of an install that predates the TM rows leaves:
+		// the drawing is stored, nothing in the Time Machine names it.
+		await sql.unsafe(
+			'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2',
+			[SCRATCH_SECTION, sectionId],
+		);
+		// a sentinel modified stamp: the save obligation must replace it (seconds-granular
+		// stamps of the seed and the reset may otherwise coincide)
+		await sql.unsafe(
+			`UPDATE matrix_test SET date = jsonb_set(coalesce(date, '{}'::jsonb), '{dd201}', '[]'::jsonb)
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[SCRATCH_SECTION, sectionId],
+		);
+		const modifiedBefore = await modifiedStamp(sectionId);
+		expect(modifiedBefore).toBe('[]');
+
+		const outcome = await reconcileStoredFilesInfo(
+			{
+				sectionTipo: SCRATCH_SECTION,
+				sectionId,
+				componentTipo: IMAGE_COMPONENT,
+				lang: null,
+				freshFilesInfo: [],
+			},
+			{ resetDrawing: true, auditUserId: -1 },
+		);
+		expect(outcome.action).toBe('refreshed');
+		const history = await readTimeMachineHistory(SCRATCH_SECTION, sectionId, IMAGE_COMPONENT, 10);
+		const versions = history.map((row) => (row.data as Record<string, unknown>[] | null)?.[0]);
+		// the BEFORE image, holding the drawing, is a version …
+		expect(versions.some((item) => Bun.deepEquals(item?.lib_data, DRAWING))).toBe(true);
+		// … and the cleared value is the newest one
+		expect(versions[0]?.lib_data).toBeNull();
+		// a save's obligations ran: the record's modified stamp moved
+		expect(await modifiedStamp(sectionId)).not.toBe(modifiedBefore);
 	});
 
 	test('a reconcile WITHOUT resetDrawing keeps the drawing (sync_files/build/rotate)', async () => {

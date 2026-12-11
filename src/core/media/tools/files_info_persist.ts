@@ -31,9 +31,10 @@
  *
  * ONE EXCEPTION, and it is NOT metadata: when the DELETE that emptied the record
  * takes its LAST media file, the same locked write clears the drawing that
- * belonged to that picture (`lib_data` → null, `svg_file_data` dropped) and
- * appends the cleared value to the Time Machine in the same transaction. The
- * layers are scholarship, not a cache — hence the audit row. See
+ * belonged to that picture (`lib_data` → null, `svg_file_data` dropped) as an
+ * AUDITED save in the same transaction (the save path's history, with its
+ * save-before backfill, and every save obligation — RCY-065). The layers are
+ * scholarship, not a cache — hence the audit. See
  * `reconcileStoredFilesInfo` options and the SVG-envelope lifecycle policy in
  * engineering/MEDIA_SPEC.md.
  */
@@ -41,7 +42,6 @@
 import { config } from '../../../config/config.ts';
 import { canonicalEquals } from '../../concepts/canonical_json.ts';
 import type { MediaTypeSpec } from '../../concepts/media.ts';
-import { dbTimestamp } from '../../db/db_timestamp.ts';
 import type { MatrixJsonbColumn } from '../../db/matrix.ts';
 import { readMatrixKeyForUpdate, updateMatrixKeysData } from '../../db/matrix_write.ts';
 import {
@@ -51,7 +51,6 @@ import {
 	sqlStateOf,
 	withTransaction,
 } from '../../db/postgres.ts';
-import { recordTimeMachine } from '../../db/time_machine.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import {
 	effectiveSaveLang,
@@ -424,8 +423,9 @@ export interface FilesInfoReconcileInput {
  * envelope file and the drawing are one thing: when the delete removes the
  * record's LAST media file, the layers that belonged to that picture must go with
  * it, or the next upload loads the old vectors over the new image. The clear is a
- * curated-value change, so it is audited: the same locked transaction appends the
- * cleared value to the Time Machine.
+ * curated-value change, so it is an AUDITED save in the same locked transaction:
+ * beginSaveHistory/finishSaveHistory (a drawing with no visible history is recorded
+ * BEFORE the clear) and persistRecordKeys (RCY-065).
  */
 export interface ReconcileOptions {
 	/** Clear `lib_data`/`svg_file_data` on the matching language item(s). */
@@ -471,7 +471,7 @@ export async function repairStoredFilesInfo(
 function drawingAuditFor(
 	input: FilesInfoReconcileInput,
 	options: ReconcileOptions,
-): { userId: number; lang: string } | null {
+): { userId: number } | null {
 	if (options.resetDrawing !== true) return null;
 	if (typeof options.auditUserId !== 'number') {
 		throw new DedaloError('internal.invariant', {
@@ -484,30 +484,7 @@ function drawingAuditFor(
 			},
 		});
 	}
-	return { userId: options.auditUserId, lang: input.lang ?? 'lg-nolan' };
-}
-
-/** The Time Machine append, as the transform's post-write hook (absent = no reset). */
-function drawingAuditHook(
-	input: FilesInfoReconcileInput,
-	audit: { userId: number; lang: string } | null,
-): Pick<MediaTransformOptions, 'onWrite'> {
-	if (audit === null) return {};
-	return {
-		onWrite: async (items: readonly StoredMediaItem[]) => {
-			await recordTimeMachine(
-				{
-					sectionTipo: input.sectionTipo,
-					sectionId: input.sectionId,
-					componentTipo: input.componentTipo,
-					lang: audit.lang,
-					userId: audit.userId,
-					data: items,
-				},
-				dbTimestamp(new Date()),
-			);
-		},
-	};
+	return { userId: options.auditUserId };
 }
 
 async function runReconcile(
@@ -543,7 +520,15 @@ async function runReconcile(
 		},
 		{
 			lockWait: 'request',
-			...drawingAuditHook(input, drawingAudit),
+			// THE RESET IS A USER EDIT (RCY-065): the layers are scholarship, so the clear
+			// goes through the AUDITED branch — beginSaveHistory/finishSaveHistory (with the
+			// save-before backfill: a drawing that has no visible history is recorded BEFORE
+			// it is cleared, so it stays restorable) and persistRecordKeys (every save
+			// obligation). A hand-written after-only TM row left an unversioned drawing
+			// unrecoverable.
+			...(drawingAudit === null
+				? {}
+				: { audit: { userId: drawingAudit.userId, bulkProcessId: null } }),
 		},
 	);
 	if (outcome.action === 'missing') return { action: 'missing', affected: 0 };
