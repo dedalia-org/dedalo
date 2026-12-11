@@ -2205,7 +2205,7 @@ DEDALO_UPLOAD_TMP_SUBDIR `string`
 
 This parameter defines the staging directory where an upload is assembled, RELATIVE to the media root (MEDIA_PATH).
 
-A file arriving in chunks is written there piece by piece, under a subdirectory of the user who is uploading it, and only when the last chunk has landed and the content has been verified is the finished file moved into its media folder. Nothing outside the staging tree is ever written by an upload in flight, and the path is confined to the media root: a value that escapes it is refused.
+A file arriving in chunks is written there piece by piece, under a subdirectory of the user who is uploading it, and only when the last chunk has landed and the content has been verified is the finished file moved into its media folder. Nothing outside the staging tree is ever written by an upload in flight, and the path is confined: it must be a subdirectory of the media root (not the root itself) and must not lie inside a media type folder (`image`, `av`, `pdf`, `svg`, `3d`), which the web server serves. Any other value is refused as a configuration error, and no upload is accepted until it is corrected.
 
 The default is `upload/service_upload/tmp`, and there is normally no reason to change it. A change is only useful to move the staging tree to a different subdirectory of the media volume — it must stay inside it, because the final move has to be a rename on the same filesystem, not a copy.
 

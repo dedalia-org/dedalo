@@ -60,7 +60,13 @@ import {
 } from '../processing.ts';
 import { regenerateMissingDerivatives } from '../repair.ts';
 import { readStoredMediaItems } from '../tool_support.ts';
-import { type AddFileInput, addFile, stagedFileExtension, stagingDir } from './add_file.ts';
+import {
+	type AddFileInput,
+	commitAddFile,
+	prepareAddFile,
+	stagedFileExtension,
+	stagingDir,
+} from './add_file.ts';
 import { writeMediaCompanions } from './companion_writes.ts';
 import { fireMediaIngestEvent } from './ingest_event.ts';
 import { type PdfTranscriptionOutcome, transcribePdf } from './pdf_transcription.ts';
@@ -461,7 +467,8 @@ export function ocrRefusal(
 
 /**
  * A NEW MASTER of a component_pdf — a PDF or not — supersedes any OCR still
- * running on the old one: stopped BEFORE the move, so a job on the old file
+ * running on the old one: stopped AFTER every refusal of the upload (an upload
+ * that is refused supersedes nothing, RCY-216) and BEFORE the move, so a job on the old file
  * cannot pass its final check in the window the move and the derivative builds
  * open (a `.doc` over a `.pdf` leaves the old PDF on disk, so the job's own
  * fingerprint check would never see that change).
@@ -623,8 +630,11 @@ async function ingestStaged(
 	// file, and the record is dropped with it.
 	const stagingRoot = stagingDir(input.userId, input.keyDir, pathOpts.mediaRoot);
 	const recordedFileName = readStagedDisplayName(stagingRoot, input.tmpName);
-	supersedeLiveOcr(spec, identity, quality);
-	const added = addFile({ ...input, pathOpts, quality, recordedFileName });
+	// Every refusal of the move first (prepareAddFile), THEN the OCR stop, THEN the
+	// move (RCY-216): a refused upload — a staged file gone, a contradicting or
+	// disallowed extension — used to stop the record's live OCR job anyway.
+	const prepared = prepareAddFile({ ...input, pathOpts, quality, recordedFileName });
+	const added = commitAddFile(prepared, () => supersedeLiveOcr(spec, identity, quality));
 	// The staged file is gone (add_file renamed it into the media tree), so its
 	// name record describes nothing. Dropped here rather than by the sweeper so an
 	// ingested file leaves no residue at all.

@@ -50,9 +50,7 @@ import {
 	utimesSync,
 } from 'node:fs';
 import { resolve, sep } from 'node:path';
-import { config } from '../../../config/config.ts';
-import { requireMediaRoot } from '../path.ts';
-import { sanitizeSegment, stagingDir } from './add_file.ts';
+import { sanitizeSegment, stagingBaseOf, stagingDir } from './add_file.ts';
 import { pruneOrphanStagedNames } from './staged_name_record.ts';
 
 /** How long an untouched in-flight upload survives before it is collected. */
@@ -199,7 +197,7 @@ export const STAGING_SWEEP_STAMP = '.last_sweep';
 
 /** `<media root>/<tmpSubdir>` — the base every user's staging dir lives under. */
 export function stagingBase(mediaRoot?: string): string {
-	return resolve(requireMediaRoot(mediaRoot), config.media.upload.tmpSubdir);
+	return stagingBaseOf(mediaRoot); // confined (RCY-213) — one answer for every door
 }
 
 /**
