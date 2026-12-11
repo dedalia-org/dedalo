@@ -132,6 +132,29 @@ describe('RagIndexer group hash-diff', () => {
 		expect(store.staleCalls.length).toBe(1); // stale-prune still runs (idempotent)
 	});
 
+	// RCY-241: a failed embed must leave the stored group EXACTLY as it was —
+	// before the fix the doc's key fell out of liveKeys and the orphan sweep
+	// deleted every stored chunk of it (validCount 0).
+	for (const [name, broken] of [
+		['an empty batch (transport failure / timeout / non-2xx)', async () => []],
+		['a holey batch', async (texts: string[]) => texts.map(() => [] as number[])],
+	] as const) {
+		test(`EMBED FAILURE (${name}): nothing written, NOTHING pruned, retried`, async () => {
+			const stored = 'An earlier version of the record about a Roman silver denarius coin.';
+			const edited = 'The EDITED record about a Roman silver denarius coin, now longer.';
+			const store = new FakeStore();
+			store.hashes = hashesFor(stored); // the group is in the store
+			const provider = new SpyProvider(64);
+			provider.embed = broken as never;
+			const indexer = buildIndexer(store, provider, new Map([[10, edited]]));
+
+			const ok = await indexer.indexRecord({ sectionTipo: SECTION, sectionId: 10 });
+			expect(ok).toBe(false); // the queue retries the record
+			expect(store.upserts).toEqual([]);
+			expect(store.staleCalls).toEqual([]); // the stored chunks survive
+		});
+	}
+
 	test('CHANGED doc: re-embeds and upserts under the rag:<group> storage key', async () => {
 		const text = 'A short record about a Roman silver denarius coin.';
 		const store = new FakeStore(); // empty stored hashes → everything is "changed"

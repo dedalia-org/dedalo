@@ -14,7 +14,8 @@
  *   2. RESOLVE each group's per-lang document (embed_source.resolveEmbedDocs),
  *   3. chunk (structure-aware semantic; chunker.ts) under the group's config,
  *   4. hash-diff against the stored source_hash — skip unchanged chunks,
- *   5. embed only the changed chunks (injected provider; skip on failure),
+ *   5. embed only the changed chunks (injected provider; on failure the group's
+ *      stored chunks are kept whole — write nothing, prune nothing — RCY-241),
  *   6. atomic upsert (store.upsertEmbeddingRows), then prune stale tails AND
  *      whole groups the descriptor no longer declares.
  *
@@ -383,8 +384,14 @@ export class RagIndexer {
 			if (toEmbedIdx.length > 0) {
 				const embedTexts = toEmbedIdx.map((i) => (chunks[i] as Chunk).embedText);
 				const vectors = await this.deps.provider.embed(embedTexts);
+				// A FAILED embed keeps the stored group exactly as it was (RCY-241):
+				// its key stays live, so the orphan sweep below does not read it as a
+				// removed facet and delete every stored chunk — write nothing, prune
+				// nothing, the queue retries (the image half's rule).
+				const keepStored = () => liveKeys.add(`${storageTipo}|${doc.lang}`);
 				if (vectors.length !== toEmbedIdx.length) {
 					embedFailure = true; // do not write garbage; queue retries the record
+					keepStored();
 					continue;
 				}
 				const dimension = vectors[0]?.length ?? 0;
@@ -399,6 +406,7 @@ export class RagIndexer {
 				);
 				if (!usable) {
 					embedFailure = true;
+					keepStored();
 					continue;
 				}
 				for (let v = 0; v < toEmbedIdx.length; v++) {
