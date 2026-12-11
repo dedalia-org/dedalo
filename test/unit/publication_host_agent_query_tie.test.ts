@@ -36,8 +36,10 @@ describe('engine page sizes are within the agent limit, and the engine grammar a
 
 describe("the markers cursor: the engine's rule and the agent's MARKER_KEY agree", () => {
 	test('same rule', () => {
-		expect(markers?.cursor?.source).toBe(MARKER_KEY.source);
-		expect(markers?.cursor?.flags).toBe(MARKER_KEY.flags);
+		const cursor = markers?.cursor;
+		expect(cursor).toBeInstanceOf(RegExp);
+		expect((cursor as RegExp).source).toBe(MARKER_KEY.source);
+		expect((cursor as RegExp).flags).toBe(MARKER_KEY.flags);
 	});
 	// an outcome sample, so the gate does not stand on the spelling alone
 	for (const key of ['rsc37_1', 'test3_99', 'a_0', 'RSC37_1', 'rsc-37_1', 'rsc37_', '_1', 'rsc37_1/x', '']) {
