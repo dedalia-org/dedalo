@@ -643,6 +643,10 @@ Merged since the last release; these ship with the next one.
 
     Now a copy round whose media folder is missing, whose publication markers are missing while the host still holds media, or whose public quality folder is empty while the host holds files under it is **refused**: nothing is withdrawn or deleted, the publication host turns red in the maintenance panel with `media.not_configured` and the reason, and the copy resumes by itself at the next period once the folder is back. A read error on the publication markers now stops the run instead of being taken for "not published". The rounds that delete a very large number of files (a mass unpublish, a narrowed quality list) now work in bounded steps, so they finish instead of failing every period.
 
+- **Replacing a media file twice within a minute no longer loses the first backup, and restores pick the right deleted version.**
+
+    A file moved to a `deleted/` folder is stamped to the minute. A second replacement of the same file within that minute used to overwrite the first backup, so the original was lost. The second move now takes the name `<stamp>-1` (then `-2`, and so on) and never replaces an existing backup. Deleted versions are now ordered by the time their name records. Before this, the seconds-precision names of earlier installs sorted above the minute-precision names of the same day, so a restore could bring back the wrong version.
+
 - **A published record whose media marker waited too long for the marker store's lock is now restored by the next media-index reconcile.**
 
     When two publications on different databases updated the media marker store at once and one
