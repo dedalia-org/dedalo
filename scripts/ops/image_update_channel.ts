@@ -9,7 +9,10 @@
  *                       exit 0 yes; exit 3 no, the reason id on stdout
  *                       (version_walk.ts WalkRefusal: downgrade_or_same_version |
  *                       version_skip | not_newer_release | channel_refused — or
- *                       malformed_version)
+ *                       malformed_version — or, when the walk is legal, the
+ *                       data-version verdict: data_version_pending |
+ *                       data_version_ahead | data_version_unreachable |
+ *                       data_version_unknown)
  *   heartbeat           stdin: the host updater's heartbeat JSON; stamps seen_at
  *   claim               prints `<id> <tag>` when it claimed the pending request;
  *                       nothing when there is none (or one is already in flight)
@@ -37,9 +40,24 @@
  * predates the identity walk answers `malformed_version` there, which
  * deploy/dedalo-image-update.sh still re-asks as the data walk.
  *
+ * THE DATA VERSION (RCY-075, the host half of RCX-150 / U-04). A legal walk
+ * is not enough: the panel's request door (image_update_request.ts gate 7)
+ * refuses while the installed data version is not the one the running code
+ * declares — a pending rung would then run under the NEXT release's code, a
+ * database ahead would be walked further — and the host's `--version` path
+ * must refuse alike. This leaf opens no pool, so it asks the RUNNING engine:
+ * GET /health over its own unix socket (SERVER_UNIX_SOCKET, read through
+ * env.ts — no config.ts), whose `data_version.state` is the boot verdict
+ * (boot_state.ts). Anything but `ok` refuses `data_version_<state>`; no socket,
+ * no answer, or an answer without a verdict refuses `data_version_unknown`
+ * (fail closed: the panel door refuses an unread version too). The host script
+ * reads exit 3 as a refusal and prints the id — no deploy/ change needed.
+ *
  * Gate: test/unit/image_update_channel_native.test.ts (executes every verb).
  */
 
+import { readEnv } from '../../src/config/env.ts';
+import type { DataVersionStateName } from '../../src/core/update/boot_state.ts';
 import { DEDALO_ENGINE_VERSION } from '../../src/core/update/build_stamp.ts';
 import {
 	claimRequest,
@@ -64,6 +82,11 @@ export interface CliIo {
 	out: (line: string) => void;
 	err: (line: string) => void;
 	now: () => Date;
+	/**
+	 * The running engine's data-version verdict (default: its /health over
+	 * SERVER_UNIX_SOCKET); null when it gave none.
+	 */
+	dataVersionState?: () => Promise<DataVersionStateName | null>;
 }
 
 interface Invocation {
@@ -88,17 +111,59 @@ export function parseArgs(argv: readonly string[]): Invocation | null {
 	return { verb: positional[0], args: positional.slice(1), dir: imageUpdateDir(dir) };
 }
 
-function checkTarget(args: readonly string[], io: CliIo): number {
+async function checkTarget(args: readonly string[], io: CliIo): Promise<number> {
 	if (args.length !== 1) return usage(io);
 	const target = parseImageTag(args[0]);
-	if (target === null) {
-		io.out('malformed_version');
-		return EXIT_REFUSED;
-	}
-	const refusal = walkRefusalOf(DEDALO_ENGINE_VERSION, target.identity, target.channel);
+	const refusal =
+		target === null
+			? 'malformed_version'
+			: (walkRefusalOf(DEDALO_ENGINE_VERSION, target.identity, target.channel) ??
+				(await dataVersionRefusal(io)));
 	if (refusal === null) return EXIT_OK;
 	io.out(refusal);
 	return EXIT_REFUSED;
+}
+
+/** Every verdict /health may name (exhaustive over DataVersionStateName: a new one is a type error). */
+const DATA_VERSION_STATES: Readonly<Record<DataVersionStateName, true>> = Object.freeze({
+	ok: true,
+	pending: true,
+	ahead: true,
+	unreachable: true,
+	unknown: true,
+});
+
+/** `data_version_<state>` unless the running engine reports `ok` (RCY-075). */
+async function dataVersionRefusal(io: CliIo): Promise<string | null> {
+	const state = await (io.dataVersionState ?? runningDataVersionState)();
+	return state === 'ok' ? null : `data_version_${state ?? 'unknown'}`;
+}
+
+/** How long the running engine may take to answer /health. */
+const HEALTH_TIMEOUT_MS = 8_000;
+
+/**
+ * `data_version.state` of the running engine's /health (its own unix socket),
+ * or null: no socket configured, no answer, or no verdict in it. A 503 body is
+ * read too — /health is red exactly when the verdict matters most.
+ */
+export async function runningDataVersionState(
+	socket: string = readEnv('SERVER_UNIX_SOCKET') ?? '',
+): Promise<DataVersionStateName | null> {
+	if (socket.trim() === '') return null;
+	try {
+		const response = await fetch('http://localhost/health', {
+			unix: socket,
+			signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS),
+		});
+		const body = (await response.json()) as { data_version?: { state?: unknown } } | null;
+		const state = body?.data_version?.state;
+		return typeof state === 'string' && Object.hasOwn(DATA_VERSION_STATES, state)
+			? (state as DataVersionStateName)
+			: null;
+	} catch {
+		return null;
+	}
 }
 
 /** stdin as JSON, or undefined when it is not JSON. */

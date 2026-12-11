@@ -45,9 +45,11 @@
  *      swap refuses on; RCX-150): a pending rung, a database ahead of the code,
  *      one from an unreachable older major or an unreadable version refuses
  *      with that verdict's own id (`data_version_<state>` — each needs its own
- *      remedy, W9 review3 #4), the door's sentence carried. NOT yet asked by the
- *      host's check-target (a DB-free leaf CLI) — a host-run `--version` update
- *      is still gated only by the walk (RCX-150 host half, open).
+ *      remedy, W9 review3 #4), the door's sentence carried. The host's
+ *      check-target (a DB-free leaf CLI) answers the same ids from the running
+ *      engine's /health `data_version.state` (scripts/ops/image_update_channel.ts,
+ *      RCY-075 — the RCX-150 host half), so a host-run `--version` update is
+ *      gated alike.
  * Refusals are returned as machine ids; the widget turns them into
  * `update.image_request_refused` with the id in `details.refusal`, the client
  * words them (update_code_image_refused_<id>).

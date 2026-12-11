@@ -337,6 +337,16 @@ Merged since the last release; these ship with the next one.
     named, until the job or run has ended — or, for a run that needs a database restore, until the
     restore is done and the run is closed with `bun run update abort`.
 
+- **"Docker: the host's image update command now refuses while the database is not at the code's data version."**
+
+    Requesting an image update from the panel was already refused while a data update was pending,
+    while the database was newer than the code, or while the engine could not read its data
+    version. Running `./deploy/dedalo-image-update.sh --version <next>` on the Docker host only
+    checked that the version was the next step, so it went ahead in those cases. The command now
+    asks the running engine the same question before it changes anything, and refuses with the
+    reason (*data_version_pending*, *data_version_ahead*, *data_version_unreachable* or
+    *data_version_unknown*). An engine that does not answer counts as *data_version_unknown*.
+
 - **The published-languages check now lists every spelling of a stray language value, and a sweep interrupted midway reports the rows it already removed.**
 
     The maintenance check of the languages published in a MariaDB publication target compared
