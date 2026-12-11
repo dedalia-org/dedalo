@@ -20,13 +20,20 @@
  *     `UPDATE "${t}" SET` included), a filesystem write, or an ENGINE door that
  *     reaches a matrix primitive (derived from the write-path closure, so
  *     saveComponentData / createSectionRecord / deleteSectionRecord… are seams by
- *     what they do) — must ask `assertTestDatabase(` on the way (itself, or through a
- *     guarded callee), or be exempt: BY FILE (`EXEMPT_WRITERS`) or BY DECLARATION
- *     (`DECLARATION_EXEMPT`, exact), each with a reason. DERIVED from the sources
+ *     what they do) — must ask `assertTestDatabase(` BEFORE its first write (itself,
+ *     or through a guarded callee; a guard that may not run, or runs after the write,
+ *     guards nothing), or be exempt: BY FILE PER SEAM KIND (`EXEMPT_WRITERS` = the
+ *     filesystem seam, `EXEMPT_DB_WRITERS` = the database seam, mechanically held to
+ *     reach no Postgres door) or BY DECLARATION (`DECLARATION_EXEMPT`), all exact
+ *     counts, each with a reason. Entries include code that runs at import (preload
+ *     bodies, IIFEs) and declarations exported by list. DERIVED from the sources
  *     (test/helpers/marker_law_census.ts), so a NEW writer that forgets the guard is
  *     red the day it lands — even beside a guarded one in the same file, which the
  *     old per-file scan passed (tree_lock_situation.ts newNode).
- *  2. EVERY DOOR REFUSES on a marker-less database. Proved for real, on the
+ *  2. EVERY DOOR REFUSES on a marker-less database — EVERY GUARD SITE: each
+ *     `assertTestDatabase('<door>')` literal in a judged writer-root file has a unique
+ *     door name and a DOORS probe, called with dummy arguments (a guard that is not
+ *     first meets them first and throws something else). Proved for real, on the
  *     real doors: inside ONE transaction the marker row is DELETED, the marker
  *     cache cleared, every door called, and the transaction ROLLED BACK. The
  *     doors see a database with no marker on their own connection; the suite
@@ -111,9 +118,11 @@
  * HONEST LIMITS. The inventory reads raw seams as REGEX over stripped declaration
  * bodies and engine doors through the write-path analyser's resolved references:
  * a write reached through an arbitrary dynamic indirection (a computed import, a
- * callback handed in) is not seen, and ORDER is not checked (a guarded declaration
- * asks the marker somewhere in its code; rule 2 proves door by door that the guard
- * comes first). An engine write to a NON-matrix table counts only through the named
+ * callback handed in) is not seen. ORDER is textual within a declaration (the census
+ * header, test/helpers/marker_law_census.ts, states its limits: a guard inside a
+ * braced `if` still reads as a guard — rule 2's per-site probe is the outcome proof
+ * for every literal guard site; a guard reached only through a guarded CALLEE is
+ * judged by text order, not probed). An engine write to a NON-matrix table counts only through the named
  * doors. It covers the three directories test data lives in — a writer someone puts
  * in a fourth place is outside it, exactly as the corpus of every source-scan gate in
  * this tree is.
@@ -343,6 +352,14 @@ const plantedIife = (async () => {
 const plantedCalledHere = function () {
 	return sql.unsafe('DELETE FROM matrix_test WHERE false');
 }();
+export async function plantedConditionalGuardedCallee(x: boolean) {
+	if (x) await plantedGuarded();
+	await sql.unsafe('DELETE FROM matrix_test WHERE false');
+}
+export async function plantedDeadGuard() {
+	if (Date.now() < 0) await assertTestDatabase('plantedDeadGuard');
+	await sql.unsafe('DELETE FROM matrix_test WHERE false');
+}
 async function listedWriter() { await sql.unsafe('DELETE FROM matrix_test WHERE false'); }
 async function privateUnreached() { await sql.unsafe('DELETE FROM matrix_test WHERE false'); }
 export { listedWriter };
@@ -416,6 +433,19 @@ describe('rule 1 — every test-data writer asks the marker', () => {
 		).toEqual([]);
 		expect(Object.keys(EXEMPT_WRITERS).length).toBe(EXEMPT_WRITERS_COUNT);
 		expect(Object.keys(EXEMPT_DB_WRITERS).length).toBe(EXEMPT_DB_WRITERS_COUNT);
+		// …and the reason is CHECKED: a database-exempt file (but the marker module, the
+		// table's one writer) reaches no POSTGRES door — no import of src/core/db/ or of the
+		// config, no Bun SQL client. A Postgres write landing in one goes red here.
+		const postgresReach =
+			/from\s+['"][^'"]*(?:src\/core\/db\/|src\/config\/config\.ts|\/db\/postgres)[^'"]*['"]|\bnew\s+SQL\s*\(|import\s*\{[^}]*\bSQL\b[^}]*\}\s*from\s*['"]bun['"]/;
+		for (const file of Object.keys(EXEMPT_DB_WRITERS)) {
+			if (file === 'src/core/test_data/test_database_marker.ts') continue;
+			expect(
+				postgresReach.test(stripComments(read(file))),
+				`${file}: a db-exempt file reaches Postgres`,
+			).toBe(false);
+		}
+		expect(postgresReach.test("import { sql } from '../../src/core/db/postgres.ts';")).toBe(true);
 		for (const [file, reason] of [
 			...Object.entries(EXEMPT_WRITERS),
 			...Object.entries(EXEMPT_DB_WRITERS),
@@ -473,6 +503,9 @@ describe('rule 1 — every test-data writer asks the marker', () => {
 				'plantedCalledHere:db',
 				// exported by LIST (`export { f }` sits below another declaration)
 				'listedWriter:db',
+				// a guard that may not run — a conditional guarded call, a dead guard — guards nothing
+				'plantedConditionalGuardedCallee:db',
+				'plantedDeadGuard:db',
 			].sort(),
 		);
 		// a private writer nothing reaches is not an entry (no false positive)

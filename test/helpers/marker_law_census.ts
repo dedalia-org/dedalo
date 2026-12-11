@@ -30,7 +30,9 @@
  * unconditional door `requireTestMediaRoot(`), or a CALL to a writer-root unit that
  * is guarded (fixpoint: a helper composing `ensureSituation` is guarded by it). Its
  * write: its own seam, or a reference to a unit that can write unguarded. So a guard
- * after the write, or a write before the guarded callee, guards nothing.
+ * after the write, or a write before the guarded callee, guards nothing — and a guard
+ * counts only where it STARTS ITS STATEMENT: `if (x) await guard()`, `x && guard()`
+ * may not run, so they guard nothing either.
  *
  * THE VERDICT, per ENTRY unit — exported, exported by list (`export { f }`), the
  * `<module>` body, or code that RUNS AT IMPORT (a non-function const, a wrapped
@@ -43,9 +45,10 @@
  *
  * HONEST LIMITS. Order is TEXTUAL within a unit: a writer closure defined above the
  * guarded closures that call it reads as a write before the guard (fail-closed: define
- * it after them), and a DEAD guard (`if (false) await assertTestDatabase(…)`) still
- * reads as a guard — the rule-2 rollback probe, which calls EVERY guard site's door
- * with dummy arguments, is what proves by outcome that each guard runs and runs first.
+ * it after them), and a guard inside a BRACED conditional (`if (x) { await guard(); }`)
+ * still reads as a guard — the rule-2 rollback probe, which calls EVERY literal guard
+ * site's door with dummy arguments, proves by outcome that each one runs and runs
+ * first; a unit guarded only through a guarded CALLEE is judged by text order alone.
  * An engine unit's own writes count through the closure only when they reach a matrix
  * primitive; an engine write to a non-matrix table is a seam only by the named doors
  * below.
@@ -87,8 +90,8 @@ export const FS_SEAMS: readonly RegExp[] = [
 	/\bBun\.write\s*\(/,
 ];
 
-const DB_GUARD = /\bassertTestDatabase\s*\(/;
-const MEDIA_GUARD = /\brequireTestMediaRoot\s*\(/;
+const DB_GUARD = /\bassertTestDatabase\s*\(/g;
+const MEDIA_GUARD = /\brequireTestMediaRoot\s*\(/g;
 
 export type SeamKind = 'db' | 'fs';
 
@@ -235,11 +238,41 @@ const escapeName = (name: string): string => name.replace(/\$/g, '\\$');
  * a namespace, a `default`): the caller decides which way that fails closed.
  */
 function positionOf(body: string, target: string, call: boolean): number | null {
+	if (call) return firstUnconditional(body, callPattern(target));
 	const name = nameOf(target);
 	if (!/^[A-Za-z_$][\w$]*$/.test(name)) return null;
 	const pattern = new RegExp(`(?<![\\w$.])${escapeName(name)}${call ? '\\s*\\(' : '(?![\\w$])'}`);
 	const match = pattern.exec(body);
 	return match === null ? null : match.index;
+}
+
+/** `name(` as a global pattern (null when `target` has no spellable name). */
+function callPattern(target: string): RegExp | null {
+	const name = nameOf(target);
+	if (!/^[A-Za-z_$][\w$]*$/.test(name)) return null;
+	return new RegExp(`(?<![\\w$.])${escapeName(name)}\\s*\\(`, 'g');
+}
+
+/**
+ * A guard call that STARTS ITS STATEMENT — after `;`, `{`, `}` or `=>`, optionally
+ * behind `await` / `return` / `void` / `const x = [await]` and a `module.` qualifier.
+ * `if (x) await guard()`, `x && guard()`, `c ? guard() : …` do not count: a guard that
+ * may not run guards nothing. (A guard inside a BRACED `if (…) { … }` still counts —
+ * rule 2's dummy-argument probe of every guard site is what proves those by outcome.)
+ */
+const STATEMENT_START =
+	/(?:[;{}]|=>)\s*(?:(?:await|return|void)\s+|(?:const|let|var)\s+[\w$]+(?:\s*:[^=;]+)?\s*=\s*(?:await\s+)?)?$/;
+
+/** The first match of `pattern` (global) in `body` that starts its statement, or null. */
+function firstUnconditional(body: string, pattern: RegExp | null): number | null {
+	if (pattern === null) return null;
+	for (const match of body.matchAll(pattern)) {
+		const before = body
+			.slice(Math.max(0, match.index - 240), match.index)
+			.replace(/[\w$]+\.\s*$/, '');
+		if (STATEMENT_START.test(before)) return match.index;
+	}
+	return null;
 }
 
 /** The first index any of `patterns` matches in `body`, or Infinity. */
@@ -347,13 +380,17 @@ export function markerLawCensus(
 			return answer;
 		};
 		const guards = kind === 'fs' ? [DB_GUARD, MEDIA_GUARD] : [DB_GUARD];
+		const ownGuard = (body: string) =>
+			Math.min(
+				...guards.map((pattern) => firstUnconditional(body, pattern) ?? Number.POSITIVE_INFINITY),
+			);
 		const guarded = new Set<string>();
 		for (let changed = true; changed; ) {
 			changed = false;
 			for (const key of units) {
 				if (guarded.has(key)) continue;
 				const body = codeOf(key);
-				let guard = firstIndex(body, guards);
+				let guard = ownGuard(body);
 				let write = ownWriteOf(key, kind);
 				for (const target of closure.edgesOf(key).keys()) {
 					if (target === key) continue;
