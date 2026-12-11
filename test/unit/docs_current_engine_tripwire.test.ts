@@ -234,16 +234,16 @@ function hits(file: string, pattern: RegExp): string[] {
 }
 
 /**
- * Dead anchors in a page another workstream holds open (Phase C, 2026-12-11). Each is that
- * owner's one-line fix; SHRINK-ONLY — the leg reds when an entry stops being dead.
- */
-/**
  * Anti-vacuity floor for the anchor leg: it resolved 1886 fragment links when it landed
  * (2026-12-11). The floor sits well below that so ordinary doc edits never trip it — it
  * exists to catch the WALK going blind (0, or a collapse), not to pin the corpus size.
  */
 const RESOLVED_FRAGMENT_FLOOR = 1500;
 
+/**
+ * Dead anchors in a page another workstream holds open (Phase C, 2026-12-11). Each is that
+ * owner's one-line fix; SHRINK-ONLY — the leg reds when an entry stops being dead.
+ */
 const KNOWN_DEAD_ANCHORS: ReadonlyMap<string, string> = new Map([
 	[
 		'docs/core/areas/area_maintenance.md → ../../development/ts_install_internals.md#seed',
