@@ -1,5 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global it, describe, assert, get_label */
+/*global it, describe, afterEach, assert, get_label */
 /*eslint no-undef: "error"*/
 'use strict';
 
@@ -53,9 +53,14 @@
 // make_portal — a portal instance reduced to what the pane surface reads. Built on
 // the REAL prototype (never a hand-written stand-in) so gutting either method fails
 // this file instead of a mock agreeing with itself.
+	// every portal a leg makes: destroyed after the leg (each now owns a BUILT
+	// area, RCY-292 — left alive, they would bleed into the suites after this one)
+	const made_portals = []
+
 	const make_portal = (options={}) => {
 
 		const self = Object.create(component_portal.prototype)
+		made_portals.push(self)
 
 		self.id				= options.id || 'test_pane_portal'
 		self.tipo			= 'test111'
@@ -102,6 +107,23 @@
 
 
 describe('THESAURUS PANE (the inline picker surface)', function() {
+
+	// each portal now builds ITS OWN area (keyed per caller, RCY-292) — a real
+	// area_thesaurus build per leg, not a reuse of the first leg's instance
+	this.timeout(10000);
+
+	afterEach(async function() {
+		const portals = made_portals.splice(0)
+		for (const portal of portals) {
+			if (portal.status==='destroyed') continue
+			try {
+				await portal.destroy(true, true, true)
+			} catch (error) {
+				console.warn('thesaurus pane suite: portal teardown failed', error)
+			}
+			portal.node?.remove()
+		}
+	})
 
 	// ─────────────────────────────────────────────────────────────────────────
 	describe('the pane is NEVER inside the component node', function() {
@@ -442,6 +464,29 @@ describe('THESAURUS PANE (the inline picker surface)', function() {
 			assert.equal(portal.ar_instances.length, 0,
 				'the area is NOT in ar_instances: refresh() would destroy it on every pick')
 			assert.equal(pane.querySelector('.thesaurus_pane_error'), null)
+		})
+
+		it('a SECOND tree portal gets its OWN area: never the first caller\'s narrowing (RCY-292)', async function() {
+			// The area reads its caller's declaration ONCE, at init, and the server
+			// answers that caller's hierarchies / mode / cap. A cached area handed
+			// to another portal keeps the first caller's answer while the picker
+			// links into the second.
+			const first		= make_portal({ id:'pane_caller_a' })
+			const second	= make_portal({ id:'pane_caller_b', section_id: 2 })
+
+			await first.toggle_thesaurus_pane()
+			const first_area = first.thesaurus_area
+			assert.notEqual(first_area, null, 'the first picker built its area')
+			await first.toggle_thesaurus_pane() // close (the area is kept built)
+
+			await second.toggle_thesaurus_pane()
+			const second_area = second.thesaurus_area
+			assert.notEqual(second_area, null, 'the second picker built its area')
+			assert.notStrictEqual(second_area, first_area, 'one area per caller')
+			assert.strictEqual(second_area.caller, second, 'the area belongs to the portal that opened it')
+			assert.strictEqual(String(second_area.picker_caller?.section_id), '2',
+				'and its read carries the second caller\'s declaration')
+			await second.toggle_thesaurus_pane()
 		})
 
 		it('the area SURVIVES the component refresh a pick triggers', async function() {

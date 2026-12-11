@@ -488,6 +488,154 @@ describe('TOOL_TRANSCRIPTION CLIENT TEST', function() {
 				ui.confirm = original_confirm
 			}
 		})
+
+		// RCY-112: the editor is NOT locked during a run — text the archivist
+		// changed meanwhile (same language) is never replaced unasked
+		it('run: an edit made DURING the run re-asks before the save; declined → nothing written, kept_edits (RCY-112)', async function() {
+			const original_confirm = ui.confirm
+			const asked = []
+			let answer = false
+			ui.confirm = (options) => { asked.push(options); return Promise.resolve(answer) }
+			try {
+				for (const accept of [false, true]) {
+					answer = accept
+					asked.length = 0
+					const { instance, calls } = run_instance('lg-spa', async () => {
+						// the archivist saved a correction while the engine worked
+						instance.transcription_component.data.entries = [{id:1, lang:'lg-spa', value:'<p>corregido a mano</p>'}]
+						return ['<p>hola</p>']
+					})
+					instance.get_tool_label = () => null
+					const { saved } = await run_browser_transcription(instance, {}, 'lg-spa')
+					let error = null
+					try { await saved } catch (e) { error = e }
+					assert.equal(asked.length, 1, `accept=${accept}: asked again at the save`)
+					if (accept) {
+						assert.isNull(error)
+						assert.equal(calls.length, 1, 'accepted: the result replaces the edit')
+						assert.equal(calls[0].changed_data[0].value.value, '<p>hola</p>')
+					} else {
+						assert.ok(error && error.kept_edits===true, 'declined: the save rejects as kept_edits')
+						assert.equal(calls.length, 0, 'declined: the edit stays')
+					}
+				}
+				// an edit still PENDING in the editor (not saved yet) counts too
+				asked.length = 0
+				answer = false
+				const pending = run_instance('lg-spa', async () => {
+					pending.instance.transcription_component.data.changed_data = [{action:'update', key:0, value:{}}]
+					return ['<p>hola</p>']
+				})
+				pending.instance.get_tool_label = () => null
+				const { saved } = await run_browser_transcription(pending.instance, {}, 'lg-spa')
+				try { await saved } catch (e) { /* kept */ }
+				assert.equal(asked.length, 1, 'a pending edit re-asks')
+				assert.equal(pending.calls.length, 0)
+
+				// control: nothing changed during the run → saved unasked
+				asked.length = 0
+				const quiet = run_instance('lg-spa', async () => ['<p>hola</p>'])
+				await (await run_browser_transcription(quiet.instance, {}, 'lg-spa')).saved
+				assert.equal(asked.length, 0, 'no edit: not asked')
+				assert.equal(quiet.calls.length, 1)
+			} finally {
+				ui.confirm = original_confirm
+			}
+		})
+
+		// RCY-306: one reader of the shown transcription; a language switch that
+		// is still loading holds the OLD language's entries under the NEW lang
+		it('shown_transcription: the item, its OWN lang, and settled only when it is the shown language (RCY-306)', function() {
+			const { instance } = make('lg-eng', [{id:2, lang:'lg-eng', value:'b'}, {id:1, lang:'lg-eng', value:'a'}])
+			const shown = instance.shown_transcription()
+			assert.equal(shown.value, 'a', 'item 1, wherever it sits')
+			assert.equal(shown.key, 1)
+			assert.equal(shown.lang, 'lg-eng')
+			assert.equal(shown.settled, true)
+
+			const switching = make('lg-eng', [{id:1, lang:'lg-spa', value:'<p>hola</p>'}]).instance
+			assert.equal(switching.shown_transcription().lang, 'lg-spa', 'the text is the item language')
+			assert.equal(switching.shown_transcription().settled, false)
+			assert.equal(switching.has_transcription_text(), true, 'unsettled counts as text: the run asks')
+
+			const building = make('lg-spa', [{id:1, lang:'lg-spa', value:'x'}]).instance
+			building.transcription_component.status = 'building'
+			assert.equal(building.shown_transcription().settled, false, 'a component loading data is not settled')
+		})
+
+		it('assign_speakers: a language switch still loading is refused — nothing opened, nothing written (RCY-306)', async function() {
+			const { instance, calls } = make('lg-eng', [{id:1, lang:'lg-spa', value:`<p>${P1_TAG} hola</p>`}])
+			instance.get_tool_label = () => null
+			instance.transcription_component.data.tags_persons = [{full_name: 'Ana', tag: ANA_TAG, data: {section_tipo: 'test3', section_id: 1}}]
+			const before = document.querySelectorAll('.transcription_speakers_map').length
+			let error = null
+			try { await instance.assign_speakers({}) } catch (e) { error = e }
+			assert.ok(error instanceof Error, 'refused with the reason')
+			assert.equal(document.querySelectorAll('.transcription_speakers_map').length, before, 'no dialog opened')
+			assert.equal(calls.length, 0)
+		})
+
+		it('assign_speakers: read from the stored item, the binding is saved into the ITEM language (RCY-306)', async function() {
+			const { instance, calls } = make('lg-spa', [{id:1, lang:'lg-spa', value:`<p>${P1_TAG} hola</p>`}])
+			instance.get_tool_label = () => null
+			instance.transcription_component.tags_to_html = () => ''
+			instance.transcription_component.data.tags_persons = [{full_name: 'Ana', tag: ANA_TAG, data: {section_tipo: 'test3', section_id: 1}}]
+			const pending = instance.assign_speakers({})
+			const dialog = [...document.querySelectorAll('.transcription_speakers_map')].pop()
+			assert.ok(dialog, 'the speaker dialog opened')
+			dialog.querySelector('select').value = '0'
+			;[...(dialog.closest('dd-modal') || document).querySelectorAll('.button_apply_speakers')].pop().click()
+			assert.equal(await pending, true)
+			await until(() => calls.length > 0, 1000)
+			assert.equal(calls[0].changed_data[0].value.lang, 'lg-spa')
+			assert.include(calls[0].changed_data[0].value.value, ANA_TAG)
+		})
+
+		// RCX-038: the Apply HANDLER binds in one simultaneous pass — a swap
+		// through the real dialog must not chain two voices into one person
+		it('assign_speakers Apply: swapping two speakers through the dialog saves the SWAP (RCX-038)', async function() {
+			const JUAN_TAG = "[person-a-3-Juan-data:{'section_tipo':'test3','section_id':'2'}:data]"
+			const { instance, calls } = make('lg-spa', [])
+			instance.get_tool_label = () => null
+			instance.transcription_component.tags_to_html = () => ''
+			const persons = [
+				{full_name: 'Ana', tag: ANA_TAG, data: {section_tipo: 'test3', section_id: 1}},
+				{full_name: 'Juan', tag: JUAN_TAG, data: {section_tipo: 'test3', section_id: 2}}
+			]
+			const pending = instance.assign_speakers({
+				value	: `<p>${ANA_TAG} uno</p><p>${JUAN_TAG} dos</p>`,
+				persons	: persons,
+				lang	: 'lg-spa'
+			})
+			const dialog = [...document.querySelectorAll('.transcription_speakers_map')].pop()
+			assert.ok(dialog, 'the speaker dialog opened')
+			const selects = [...dialog.querySelectorAll('select')]
+			assert.equal(selects.length, 2, 'one row per distinct speaker tag')
+			assert.equal(selects[0].value, '0', 'Ana preselected')
+			assert.equal(selects[1].value, '1', 'Juan preselected')
+			selects[0].value = '1' // Ana's turns → Juan
+			selects[1].value = '0' // Juan's turns → Ana
+			;[...(dialog.closest('dd-modal') || document).querySelectorAll('.button_apply_speakers')].pop().click()
+			assert.equal(await pending, true)
+			await until(() => calls.length > 0, 1000)
+			assert.equal(
+				calls[0].changed_data[0].value.value,
+				`<p>${JUAN_TAG} uno</p><p>${ANA_TAG} dos</p>`,
+				'swapped — a chained replace would leave both turns to one person'
+			)
+		})
+
+		// RCY-303: the resume store is per LANGUAGE
+		it('partial_id: the key carries the language; the default is the shown one (RCY-303)', function() {
+			const { partial_id } = transcription_module
+			const { instance } = make('lg-spa', [])
+			instance.media_component = {section_tipo: 'test3', section_id: 1}
+			instance.transcription_component.tipo = 'test17'
+			const spa = partial_id(instance, 'lg-spa')
+			const eng = partial_id(instance, 'lg-eng')
+			assert.notEqual(spa, eng, 'an lg-spa partial is never the lg-eng run\'s slot')
+			assert.equal(partial_id(instance), spa, 'default: the language the editor shows')
+		})
 	})
 
 })

@@ -517,8 +517,12 @@ describe(`COMPONENT_SELECT_LANG SPECIFIC BEHAVIORS`, function() {
 		select_el.value = JSON.stringify(datalist_item.value)
 		select_el.dispatchEvent(new Event('change', { bubbles: true }))
 
-		// event should be received (async, so wait a tick)
-		await new Promise(resolve => setTimeout(resolve, 100))
+		// the event follows the SAVE (handle_select_change awaits change_value):
+		// wait for it, not for a fixed tick a slow save outlasts
+		const until = Date.now() + 9000
+		while (!event_received && Date.now() < until) {
+			await new Promise(resolve => setTimeout(resolve, 50))
+		}
 		assert.isOk(event_received, 'set_lang_value event should be published on change')
 
 		// cleanup

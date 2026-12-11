@@ -372,15 +372,19 @@ login.prototype.request_password_reset = async function(options) {
 
 /**
 * CONFIRM_PASSWORD_RESET
-* Step 2 of the password recovery flow. Sends the reset_id, the emailed 6-digit
+* Step 2 of the password recovery flow. Sends the reset_id, the emailed 8-digit
 * code and the new password to dd_utils_api. On success the user's password is
 * updated server-side; no session is created, so the user logs in normally.
+* A refusal is an ok:false envelope whose error.code is a registered
+* password_reset.* code (invalid_or_expired, too_many_attempts, weak_password,
+* failed) — the caller reads it with request_failed / error_text.
 *
 * @param {Object} options
 * @param {string} options.reset_id     - opaque token from request_password_reset
-* @param {string} options.code         - 6-digit code received by email
+* @param {string} options.code         - 8-digit code received by email
 * @param {string} options.new_password - the new password to set
-* @returns {Promise<Object>} Raw API response { result, msg, errors }
+* @returns {Promise<Object>} Raw API envelope (v2): { ok:true, data:true, msg } or
+*   { ok:false, error:{ code:'password_reset.*', ... } }
 */
 login.prototype.confirm_password_reset = async function(options) {
 

@@ -43,6 +43,7 @@ import {ui} from '../../../core/common/js/ui.js'
 import {events_init, reset_unsaved_data, register_unsaved_instance} from '../../../core/common/js/events.js'
 import {check_unsaved_data, is_replayable, UNKNOWN_SAVE_REPLAY_WINDOW_MS} from '../../../core/component_common/js/component_common.js'
 import {data_manager} from '../../../core/common/js/data_manager.js'
+import {request_once, has_create_hold, clear_create_holds} from '../../../core/common/js/unknown_outcome.js'
 
 
 
@@ -626,6 +627,127 @@ describe('UNKNOWN-OUTCOME SAVE (RCX-035): replayed under its own key, never re-s
 		})
 	})
 
+	// RCY-109/110: the hold and the pending sets move in LOCKSTEP. An update of
+	// one item of the field, the value the user reverts to, and the server's
+	// answer to a replay (the held value is what the field now holds).
+	const field_item = (instance) => {
+		const entry	= instance.db_data?.entries?.[0] ?? null
+		const id	= entry?.id ?? 987654
+		const lang	= page_globals.dedalo_data_lang
+		return {
+			edit	: Object.freeze({action: 'update', id, key: 0, value: {...(entry || {}), id, lang, value: 'held_' + Date.now()}}),
+			revert	: Object.freeze({action: 'update', id, key: 0, value: entry ? JSON.parse(JSON.stringify(entry)) : null}),
+			echo	: (value) => envelope(200, {
+				ok: true, request_id: 'rq-ok', idempotent_replay: true,
+				data: {context: [], data: [{...instance.data, changed_data: undefined, entries: [value]}]}
+			})
+		}
+	}
+
+	it('a REVERT while a save is held is a real edit: kept registered, sent after the replay (RCY-109)', async function() {
+		let item = null
+		const answers = (n, body, instance) => {
+			if (n === 1) return envelope(409, refusal('idempotency.in_progress'))
+			if (n === 2) return item.echo(item.edit.value)		// the replay: the held value IS stored
+			return ok_echo(instance)
+		}
+		await with_saves(answers, async (instance, saves) => {
+			item = field_item(instance)
+			instance.node = instance.node || document.createElement('div')
+			await instance.save([item.edit])
+			assert.ok(instance.unknown_outcome_save, 'held')
+
+			const changed = instance.set_changed_data(item.revert)
+			assert.isTrue(changed, 'equal to the PRE-save baseline proves nothing while the outcome is unknown')
+			assert.isTrue(instance.node.classList.contains('modified'), 'still flagged unsaved')
+			assert.isTrue(window.unsaved_data === true, 'the guard stays armed')
+
+			await instance.save()
+			const until = Date.now() + 5000
+			while (saves.length < 3 && Date.now() < until) await new Promise(r => setTimeout(r, 20))
+			assert.strictEqual(saves.length, 3, 'replay, then the revert')
+			assert.strictEqual(saves[1].body.idempotency_key, saves[0].body.idempotency_key, 'the held save replayed under its key')
+			assert.deepEqual(saves[2].body.data.changed_data.map(el => el.id), [item.revert.id])
+			assert.deepEqual(saves[2].body.data.changed_data[0].value, item.revert.value, 'the value the user went back to is what is stored last')
+		})
+	})
+
+	// two live instances of ONE field (id_base + lang): A holds an unknown save,
+	// B saves a newer edit of the same item
+	const with_sibling = async function(answers, fn) {
+		const make = (suffix) => get_instance({
+			model: 'component_input_text', tipo: 'test52', section_tipo: 'test3', section_id: 1,
+			mode: 'edit', lang: page_globals.dedalo_data_lang, id_variant: 'w12_sibling_' + suffix + '_' + Date.now()
+		})
+		const a = await make('a')
+		const b = await make('b')
+		await a.build(true)
+		await b.build(true)
+		const original_fetch = window.fetch
+		const saves = []
+		window.fetch = async (url, init) => {
+			let body = null
+			try { body = JSON.parse(init?.body ?? 'null') } catch (_e) { body = null }
+			if (body?.action === 'save') {
+				saves.push({raw: init.body, body})
+				return answers(saves.length, body)
+			}
+			return original_fetch(url, init)
+		}
+		try {
+			return await fn(a, b, saves)
+		} finally {
+			window.fetch = original_fetch
+			reset_unsaved_data()
+			for (const instance of [a, b]) {
+				instance.unknown_outcome_save = null
+				instance.failed_changed_data = null
+				// no orphan left subscribed to test52's events for later suites
+				await instance.destroy(true, true, true).catch(() => {})
+			}
+		}
+	}
+
+	it('a newer save of the same item by a SIBLING releases the hold: the older value is never replayed over it (RCY-110)', async function() {
+		let a_item = null
+		await with_sibling((n) => n === 1 ? envelope(409, refusal('idempotency.in_progress')) : ok_echo(n === 2 ? b_ref : a_ref), async (a, b, saves) => {
+			a_ref = a; b_ref = b
+			a_item = field_item(a)
+			await a.save([a_item.edit])
+			assert.ok(a.unknown_outcome_save, 'A holds its unknown save')
+
+			const b_edit = Object.freeze({...a_item.edit, value: {...a_item.edit.value, value: 'newer_' + Date.now()}})
+			await b.save([b_edit])
+			assert.strictEqual(saves.length, 2)
+			assert.isNull(a.unknown_outcome_save, 'every held item is covered by the newer save: released')
+
+			await a.save([insert_item('C')])
+			assert.strictEqual(saves.length, 3)
+			assert.notStrictEqual(saves[2].body.idempotency_key, saves[0].body.idempotency_key, 'no replay of the held key')
+			assert.notInclude(saves[2].raw, a_item.edit.value.value, 'the older value never goes out again')
+		})
+	})
+
+	it('a sibling that covers only PART of a held save pins it: nothing is replayed (RCY-110)', async function() {
+		await with_sibling((n) => n === 1 ? envelope(409, refusal('idempotency.in_progress')) : ok_echo(b_ref), async (a, b, saves) => {
+			a_ref = a; b_ref = b
+			const a_item = field_item(a)
+			await a.save([a_item.edit, insert_item('A2')])
+			assert.ok(a.unknown_outcome_save)
+
+			await b.save([Object.freeze({...a_item.edit, value: {...a_item.edit.value, value: 'newer_' + Date.now()}})])
+			assert.strictEqual(saves.length, 2)
+			assert.isTrue(a.unknown_outcome_save?.superseded === true, 'pinned')
+			assert.isFalse(is_replayable(a.unknown_outcome_save))
+
+			const third = await a.save()
+			assert.isFalse(third)
+			assert.strictEqual(saves.length, 2, 'the partly superseded save is never replayed verbatim')
+		})
+	})
+	let a_ref = null
+	let b_ref = null
+
 	it('a replay the RESTARTED server refuses (replay_unavailable) pins the edit: nothing more is sent', async function() {
 		const answers = (n) => n === 1
 			? envelope(409, refusal('idempotency.in_progress'))
@@ -642,6 +764,101 @@ describe('UNKNOWN-OUTCOME SAVE (RCX-035): replayed under its own key, never re-s
 			assert.strictEqual(saves.length, 2, 'nothing more went to the wire')
 			assert.isTrue(instance.failed_changed_data.length >= 2, 'both edits are kept, unsaved')
 		})
+	})
+})
+
+
+
+describe('UNKNOWN-OUTCOME CREATION (RCY-288): a record-creating door replays, never creates twice', function() {
+
+	this.timeout(20000)
+
+	const envelope = (status, body) => new Response(JSON.stringify(body), {status, headers: {'Content-Type': 'application/json'}})
+	const GENERATION = 'gen-rcy288'
+	const in_progress = () => envelope(409, {ok: false, request_id: 'rq-288', ledger_generation: GENERATION, error: {code: 'idempotency.in_progress', message: 'in_progress', retryable: false}})
+	const created = (id, extra={}) => envelope(200, {ok: true, request_id: 'rq-288-ok', ledger_generation: GENERATION, data: id, ...extra})
+
+	const with_creates = async function(answers, fn) {
+		const original_fetch = window.fetch
+		const sent = []
+		window.fetch = async (url, init) => {
+			let body = null
+			try { body = JSON.parse(init?.body ?? 'null') } catch (_e) { body = null }
+			if (body?.action === 'create' || body?.action === 'rcy288_create') {
+				sent.push(body)
+				return answers(sent.length, body)
+			}
+			return original_fetch(url, init)
+		}
+		try {
+			return await fn(sent)
+		} finally {
+			window.fetch = original_fetch
+			clear_create_holds()
+		}
+	}
+
+	it('the re-click of an unknown-outcome creation REPLAYS it under its key (the record it made), then a new one is new', async function() {
+		await with_creates((n) => n === 1 ? in_progress() : created(n === 2 ? 77 : 78, n === 2 ? {idempotent_replay: true} : {}), async (sent) => {
+			const body = {action: 'rcy288_create', dd_api: 'dd_core_api', source: {section_tipo: 'test3'}}
+			const first = await request_once('rcy288|test3', {body, retries: 1})
+			assert.isFalse(first.ok)
+			assert.isTrue(has_create_hold('rcy288|test3'), 'held')
+			assert.isString(sent[0].idempotency_key, 'a door asking retries:1 is stamped anyway: no stamp, no replay handle')
+
+			const second = await request_once('rcy288|test3', {body: {...body, source: {section_tipo: 'test3', other: 1}}})
+			assert.strictEqual(second.data, 77, 'the original creation\'s own answer')
+			assert.strictEqual(sent[1].idempotency_key, sent[0].idempotency_key, 'replayed under the SAME key')
+			assert.deepEqual(sent[1].source, sent[0].source, 'verbatim: the original body, not the new one')
+			assert.isFalse(has_create_hold('rcy288|test3'), 'known now')
+
+			await request_once('rcy288|test3', {body})
+			assert.notStrictEqual(sent[2].idempotency_key, sent[0].idempotency_key, 'a deliberate next creation is a NEW operation')
+		})
+	})
+
+	it('another operation (door key) is never answered by the held one', async function() {
+		await with_creates((n) => n === 1 ? in_progress() : created(90 + n), async (sent) => {
+			await request_once('rcy288|A', {body: {action: 'rcy288_create', dd_api: 'dd_core_api', source: {section_tipo: 'A'}}})
+			await request_once('rcy288|B', {body: {action: 'rcy288_create', dd_api: 'dd_core_api', source: {section_tipo: 'B'}}})
+			assert.notStrictEqual(sent[1].idempotency_key, sent[0].idempotency_key)
+			assert.strictEqual(sent[1].source.section_tipo, 'B')
+			assert.isTrue(has_create_hold('rcy288|A'), 'A stays held')
+		})
+	})
+
+	it('a PINNED creation hold answers once with nothing sent, then frees the door (no tab-long refusal)', async function() {
+		const replay_unavailable = () => envelope(409, {ok: false, request_id: 'rq-288-ru', ledger_generation: GENERATION, error: {code: 'idempotency.replay_unavailable', message: 'replay_unavailable', retryable: false}})
+		await with_creates((n) => n === 1 ? in_progress() : n === 2 ? replay_unavailable() : created(500 + n), async (sent) => {
+			const body = {action: 'rcy288_create', dd_api: 'dd_core_api', source: {section_tipo: 'test3'}}
+			await request_once('rcy288|pin', {body})
+			await request_once('rcy288|pin', {body}) // the replay: the restarted ledger cannot answer it
+			assert.strictEqual(sent.length, 2)
+			assert.strictEqual(sent[1].idempotency_key, sent[0].idempotency_key, 'replayed under its key')
+			assert.isTrue(has_create_hold('rcy288|pin'), 'pinned: never replayable again')
+
+			const told = await request_once('rcy288|pin', {body})
+			assert.isTrue(told.held_unknown_outcome === true && told.ok === false, 'reload and check, once more')
+			assert.strictEqual(sent.length, 2, 'nothing sent for the pinned hold')
+			assert.isFalse(has_create_hold('rcy288|pin'), 'released: nothing can resolve it any more')
+
+			const next = await request_once('rcy288|pin', {body})
+			assert.strictEqual(sent.length, 3, 'the next gesture is sent')
+			assert.notStrictEqual(sent[2].idempotency_key, sent[0].idempotency_key, 'a NEW operation')
+			assert.strictEqual(next.data, 503)
+		})
+	})
+
+	it('a REAL door: section New twice after a timeout creates ONE record', async function() {
+		const section = await get_instance({model: 'section', tipo: 'test3', section_tipo: 'test3', mode: 'list', lang: page_globals.dedalo_data_lang, id_variant: 'rcy288_' + Date.now()})
+		await with_creates((n) => n === 1 ? in_progress() : created(4242, {idempotent_replay: true}), async (sent) => {
+			const first = await section.create_section()
+			assert.isNull(first)
+			const second = await section.create_section()
+			assert.strictEqual(second, 4242)
+			assert.strictEqual(sent.length, 2)
+			assert.strictEqual(sent[1].idempotency_key, sent[0].idempotency_key, 'the second New replays the first, never a second blank record')
+		}).finally(() => section.destroy(true, true, true).catch(() => {}))
 	})
 })
 

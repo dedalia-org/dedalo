@@ -1696,7 +1696,12 @@ component_geolocation.prototype.get_map = async function(map_container, key) {
 			if (e.layer && e.layer.options && e.layer.options.dedalo_source) {
 				return
 			}
-			self.active_layer_id = e.name
+			// the layer's OWN id (number or string, as the record stores it),
+			// never e.name: the overlay name is the escaped DISPLAY string, and
+			// update_draw_data matches ar_layer_loaded by strict equality (RCY-290)
+			self.active_layer_id = (e.layer && e.layer.dedalo_layer_id!==undefined)
+				? e.layer.dedalo_layer_id
+				: e.name
 		})
 		// self.map.pm.setGlobalOptions({ measurements: { measurement: true, displayFormat: 'metric' } })
 
@@ -2207,13 +2212,19 @@ component_geolocation.prototype.load_layer = function(layer) {
 			// the FeatureGroup is not loaded and does not exist into the map
 			// Create a new FeatureGroup
 			self.FeatureGroup[layer_id] = new L.FeatureGroup();
+			// the id travels WITH the group: the overlayadd handler reads it back
+			// (the layer control only knows the escaped display name)
+			self.FeatureGroup[layer_id].dedalo_layer_id = layer_id;
 			self.map.pm.setGlobalOptions({layerGroup: self.FeatureGroup[layer_id]})
 
 
 			// set the FeatureGroup to the map
 			self.FeatureGroup[layer_id].addTo(self.map);
-			// add to the layer control with checkbox and the name of the user
-			self.ensure_layer_control().addOverlay(self.FeatureGroup[layer_id], layer_id);
+			// add to the layer control with checkbox and the name of the user.
+			// (!) layer_id is RECORD data (lib_data[].layer_id, any editor's save)
+			// and Leaflet writes the overlay name with innerHTML: escaped, like
+			// every other name this file hands the layer control (RCY-290)
+			self.ensure_layer_control().addOverlay(self.FeatureGroup[layer_id], escape_markup(String(layer_id)));
 		}else{
 			// FeatureGroup exist and it's loaded
 			// remove the checkbox for all FeatureGroup into the control panel (remove the visualization)

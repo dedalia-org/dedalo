@@ -46,6 +46,7 @@
 *   render_component_info
 *   render_time_machine_list
 *   load_record_info            — fills the created / modified / published rows (own request)
+*   invalidate_record_info      — drops the cached record info + moves its epoch
 *                                 and the machine-name config row (record_info.config_state)
 *   record_config_lines         — config_state → the config row's lines (pure)
 *   load_time_machine_list
@@ -1390,6 +1391,22 @@ export const render_section_info = function(self) {
 
 
 /**
+* INVALIDATE_RECORD_INFO
+* Drops the cached record info AND moves the invalidation epoch, so a
+* get_record_info already in flight (sent before the change) cannot re-store
+* its pre-change answer (RCY-297). The one door for the 'save' and section
+* render handlers (inspector.js).
+* @param {Object} self - Inspector instance.
+* @returns {void}
+*/
+export const invalidate_record_info = function(self) {
+	self.record_info_cache	= null
+	self.record_info_epoch	= (self.record_info_epoch || 0) + 1
+}//end invalidate_record_info
+
+
+
+/**
 * LOAD_RECORD_INFO
 * Fills the Created / Modified / Published rows rendered by render_section_info.
 * The values come from their OWN request (dd_utils_api::get_record_info), sent
@@ -1397,7 +1414,9 @@ export const render_section_info = function(self) {
 * A response that arrives after the inspector moved to another record (or after
 * the panel re-rendered) is dropped: the nodes it was asked for are gone.
 * The result is cached per record on the inspector; the 'save' and section
-* render handlers clear it (inspector.js) so a change is re-read.
+* render handlers invalidate it (invalidate_record_info) so a change is re-read.
+* An answer whose request was sent BEFORE an invalidation is the pre-change
+* state: it is neither cached nor written — the load asks again (RCY-297).
 * @param {Object} self - Inspector instance.
 * @returns {Promise<Object|null>} record_info, or null when nothing was loaded
 */
@@ -1415,6 +1434,8 @@ export const load_record_info = async function(self) {
 		? self.record_info_cache.value
 		: undefined
 	if (record_info===undefined) {
+		// the invalidation epoch this request answers for
+		const epoch = self.record_info_epoch || 0
 		try {
 			const response = await data_manager.request({
 				body : {
@@ -1426,6 +1447,13 @@ export const load_record_info = async function(self) {
 					}
 				}
 			})
+			// a save (or a section render) invalidated the record info while this
+			// request was in flight: the answer predates the change. Caching or
+			// writing it would show the pre-save Modified stamp / config row until
+			// the next render — ask again for the current state instead.
+			if ((self.record_info_epoch || 0)!==epoch) {
+				return load_record_info(self)
+			}
 			if (!response || response_data(response)!==true) {
 				release_record_info_nodes(self, nodes)
 				return null

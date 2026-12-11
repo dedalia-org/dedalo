@@ -13,7 +13,8 @@
 * Callers append the returned node to the document; the module handles
 * auto-dismissal via a CSS fade-out animation and click-to-dismiss.
 * `prepend_bubble` places one in a floating container, merging duplicates
-* into a single bubble with a ×N count.
+* into a single bubble with a ×N count. `adopt_dedalo_notification` is the ONE
+* door through which a lock answer updates the operator's maintenance banner.
 *
 * The helper `append_text_with_breaks` (module-private) is the only safe way
 * to inject user-visible messages into the DOM — it prevents XSS by never
@@ -24,6 +25,7 @@
 	import {ui} from '../ui.js'
 	import {request_failed} from '../api_error.js'
 	import {error_text} from '../render_api_error.js'
+	import {event_manager} from '../event_manager.js'
 
 
 
@@ -268,6 +270,33 @@ export function prepend_bubble(container, node_info) {
 
 	return node_info
 }//end prepend_bubble
+
+
+
+/**
+* ADOPT_DEDALO_NOTIFICATION
+* The operator's maintenance banner (dedalo_notification, RCX-139) rides the
+* SUCCESS answer of the lock calls (update_lock_components_state): adopt it into
+* page_globals and publish it — ONLY from a success. A refused or failed answer
+* (data_manager resolves `{ok:false, error}`, which carries no extension key)
+* says nothing about the banner: publishing its absent key as null REMOVED the
+* banner, e.g. on every click on a read-only field with component locks on
+* (perm.denied by design) or on a lost per-navigation lock cleanup (RCY-295).
+* Every lock-answer reader goes through here (census:
+* test/unit/client_page_globals_census.test.ts).
+* @param {Object} api_response - the lock call's envelope
+* @returns {boolean} true when the banner state was adopted
+*/
+export function adopt_dedalo_notification(api_response) {
+
+	if (!api_response || typeof api_response!=='object' || request_failed(api_response)) {
+		return false
+	}
+	page_globals.dedalo_notification = api_response.dedalo_notification || null
+	event_manager.publish('dedalo_notification', page_globals.dedalo_notification)
+
+	return true
+}//end adopt_dedalo_notification
 
 
 

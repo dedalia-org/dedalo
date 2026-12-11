@@ -62,10 +62,10 @@ import {data_manager} from '../../../core/common/js/data_manager.js'
 
 	// render the REAL widget content inside the scope its stylesheet targets
 	// (every add_hierarchy.less rule lives under .wrapper_widget.add_hierarchy)
-	const mount_widget = async () => {
+	const mount_widget = async (value=build_value()) => {
 		const self = new add_hierarchy()
 		self.id				= 'test_add_hierarchy'
-		self.value			= build_value()
+		self.value			= value
 		self.events_tokens	= []
 		const content_data = await self.list({ render_level : 'content' })
 		const host = document.createElement('div')
@@ -206,6 +206,27 @@ describe('ADD_HIERARCHY WIDGET', function() {
 		tick(host, 'material', false)
 		assert.isFalse(checkbox_of(host, 'material').checked, 'still editable')
 		assert.isFalse(row_of(host, 'material').querySelector('.recommended_declined').hidden, 'the declined warning shows')
+	})
+
+
+	it('an INSTALLED declared thesaurus is not pre-ticked, so ticking a new one re-imports nothing (RCY-324)', async function() {
+
+		const value = build_value()
+		value.installed_hierarchies.push({tld : 'material'})
+		const host = await mount_widget(value)
+		hosts.push(host)
+		fake_request({ok : true, data : true, msg : 'imported', errors : []})
+
+		tick(host, 'technique')
+		assert.isFalse(checkbox_of(host, 'material').checked, 'the installed dependency stays as it is')
+		assert.isTrue(row_of(host, 'material').querySelector('.recommended_declined').hidden, 'no "not installed" warning on an installed row')
+
+		mouseup(host.querySelector('.import_hierarchies_button'))
+		await tick_once()
+		assert.isNull(reimport_dialog(), 'no re-import warning: nothing installed was ticked')
+		assert.strictEqual(captured.length, 1, 'one request: the new thesaurus only')
+		assert.deepEqual(captured[0].source, WIDGET_SOURCE('install_hierarchies'))
+		assert.deepEqual(captured[0].options, {hierarchies : ['technique']})
 	})
 
 

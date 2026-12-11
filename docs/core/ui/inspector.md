@@ -353,8 +353,8 @@ event handlers and by the section view.
 
 | function | export? | purpose |
 | --- | --- | --- |
-| `load_time_machine_list(self)` | export | **Serializing entry point.** Chains each load onto the previous one through `self.tm_list_loading`, then delegates to `load_time_machine_list_run`. |
-| `load_time_machine_list_run(self)` | | The actual load: instance a `dd15` `section` (mode `list`, `tm_view` `mini`) for the current record and render it into the Latest-changes body; skips when collapsed/destroyed, destroys the previous `tm_list`. |
+| `load_time_machine_list(self, options)` | export | **Serializing entry point.** Skips when the block is collapsed, then hands the build to `load_block` (placeholder + spinner, one task at a time per container); `options.reload` says the data moved. |
+| `load_time_machine_list_instance(self)` | | The actual load: instance a `dd15` `section` (mode `list`, `tm_view` `mini`) for the current record and render it into the Latest-changes body; destroys the previous `tm_list` first. |
 | `load_component_history(self, component)` | export | Instance a `service_time_machine` (view `history`) for the active component + its notes (`rsc329`/`rsc832`) and render it; clears when `component` is null. |
 | `load_record_info(self)` | export | Fetch `dd_utils_api::get_record_info` for the current record (edit mode, saved record only), cache it, fill the rows; drops a stale response. |
 | `fill_record_info_nodes(nodes, record_info)` | export | Write a `record_info` payload into the created / modified / published rows (text only) and release their reserved height. |
@@ -369,7 +369,7 @@ event handlers and by the section view.
     `caller` on every `section_record` the first call is still rendering (see
     `common.js` `do_delete_self`), and the row render throws
     `Cannot read properties of null (reading 'model')`, leaving the panel stuck on
-    `loading`. Never call `load_time_machine_list_run` directly, and never move the
+    `loading`. Never call `load_time_machine_list_instance` directly, and never move the
     `destroy` up into the entry point.
     Gate: `test/unit/client_tm_list_destroy_race.test.ts`.
 

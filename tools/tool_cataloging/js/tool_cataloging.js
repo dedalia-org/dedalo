@@ -10,6 +10,7 @@
 	import {event_manager} from '../../../core/common/js/event_manager.js'
 	import {get_instance} from '../../../core/common/js/instances.js'
 	import {tool_common} from '../../../core/tools_common/js/tool_common.js'
+	import {register_term_link_guard} from '../../../core/ts_object/js/drag_and_drop.js'
 	import {render_tool_cataloging} from './render_tool_cataloging.js'
 	import {
 		refresh_used_state,
@@ -254,6 +255,14 @@ tool_cataloging.prototype.init = async function(options) {
 		self.events_tokens.push(
 			event_manager.subscribe('ts_add_child_tool_cataloging', ts_add_child_tool_cataloging_handler)
 		)
+		// the link guard (RCX-169 class): the tree refuses a drop BEFORE it
+		// creates the term when this handler would bail out (no
+		// set_new_thesaurus_value: nowhere to put the locator) — an empty term
+		// nobody asked for is never born. Released in destroy.
+		self.release_link_guard = register_term_link_guard('tool_cataloging', function() {
+			const target = self.tool_config && self.tool_config.set_new_thesaurus_value
+			return !!target && typeof target.tipo==='string' && target.tipo.length>0
+		})
 
 
 	return common_init
@@ -364,7 +373,8 @@ tool_cataloging.prototype.refresh_used_state = function(locators=null) {
 /**
 * DESTROY
 * common.prototype.destroy, plus the window listener the used marker
-* recalculation added in init (event_manager tokens are released by common).
+* recalculation added in init and the tree link guard (event_manager tokens are
+* released by common).
 * @param {...*} args - Forwarded to common.prototype.destroy.
 * @returns {Promise<Object>}
 */
@@ -375,6 +385,10 @@ tool_cataloging.prototype.destroy = async function(...args) {
 	const delete_self = args[0] ?? true
 	if (delete_self) {
 		unsubscribe_used_triggers(self)
+		if (typeof self.release_link_guard==='function') {
+			self.release_link_guard()
+			self.release_link_guard = null
+		}
 	}
 
 	return common.prototype.destroy.apply(self, args)

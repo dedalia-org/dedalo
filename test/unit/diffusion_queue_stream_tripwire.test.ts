@@ -295,6 +295,45 @@ describe('follow_queue tripwire', () => {
 		).toEqual([]);
 	});
 
+	test('every hand-held SSE reader in the browser client frames through the ONE parser (RCY-291)', () => {
+		// A client that calls getReader() on an engine SSE stream parses the bytes
+		// itself. The engine's ':\n' heartbeat has no separator of its own and
+		// rides at the head of the next frame, so a reader that drops "frames not
+		// starting with data:" loses that frame (the diffusion widget did, after
+		// every quiet 15 s). The framing lives in data_manager
+		// (create_sse_frame_parser / read_stream, behaviour-gated in
+		// test_error_stream.js); a reader must use it, or parse LINE BY LINE with
+		// a comment filter (the two event-typed streams below, which carry `event:`
+		// lines the frame parser does not model).
+		const LINE_PARSERS: Record<string, string> = {
+			'tools/tool_sitebuilder/js/builder_stream.js':
+				'site_builder relay: typed `event:` records; comment lines filtered per line',
+			'tools/tool_assistant/js/agent_stream.js':
+				'agent stream: typed `event:` records; comment lines filtered per line',
+		};
+		const files = [
+			...new Bun.Glob('client/dedalo/core/**/*.js').scanSync(REPO_ROOT),
+			...new Bun.Glob('tools/*/js/**/*.js').scanSync(REPO_ROOT),
+		];
+		const offenders: string[] = [];
+		let readers = 0;
+		for (const rel of files) {
+			if (rel.includes('/lib/') || rel.endsWith('/data_manager.js')) continue;
+			const code = codeOf(readFileSync(join(REPO_ROOT, rel), 'utf8'));
+			if (!code.includes('getReader(')) continue;
+			readers++;
+			const framed = code.includes('create_sse_frame_parser(') || code.includes('read_stream(');
+			const lineParsed = LINE_PARSERS[rel] !== undefined && /line\[0\]\s*===\s*':'/.test(code);
+			if (!framed && !lineParsed) offenders.push(rel);
+		}
+		expect(readers).toBeGreaterThanOrEqual(3);
+		expect(offenders, 'an SSE reader with its own framing').toEqual([]);
+		// the allowlist names live files that still need it
+		for (const rel of Object.keys(LINE_PARSERS)) {
+			expect(readFileSync(join(REPO_ROOT, rel), 'utf8')).toContain('getReader(');
+		}
+	});
+
 	test('the progress model has ONE definition and stays honest', () => {
 		const WIDGET = 'client/dedalo/core/area_maintenance/widgets/diffusion_server_control/js';
 		const model = readFileSync(join(REPO_ROOT, WIDGET, 'progress_model.js'), 'utf8');

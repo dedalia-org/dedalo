@@ -82,7 +82,7 @@ sequenceDiagram
 
 `core/page/js/index.js` is the first module evaluated. Its async IIFE:
 
-1. Initialises `window.page_globals` (with `api_errors: []`,
+1. Initialises `window.page_globals` (with `page_error: null`,
    `request_message: null`, `csrf_token: null`), `window.get_label`, and debug
    flags.
 2. Calls `events_init()` (from `events.js`) to attach application-level
@@ -168,16 +168,18 @@ walks the `ddo_map` (`get_ar_inverted_paths`) into a `filter_free`. See
 
 - serializes `options.body` to JSON and attaches `X-Dedalo-Csrf-Token` from
   `page_globals.csrf_token` (without overwriting a caller-set header);
-- resets `page_globals.api_errors` / `request_message`;
-- dispatches through `_fetch_with_retry_and_timeout` (default **5 retries,
+- dispatches through `fetch_api` (`api_transport.js`; default **5 retries,
   500 ms base delay, 5 s timeout**) with exponential backoff and a per-attempt
-  `AbortController`; a mid-attempt `check_server_health` probe cancels the abort
-  when the server is alive-but-busy; only statuses
-  `[408, 429, 500, 502, 503, 504]` are retried; progress surfaces through
-  `render_msg_to_inspector`;
-- refreshes `page_globals.csrf_token` from the response; non-fatal `errors`
-  publish `api_response_errors`; fatal errors are recorded via
-  `_record_api_error` for the page renderer.
+  `AbortController`; a mid-attempt `check_server_health` probe only extends the
+  deadline when the server is alive-but-busy; an attempt is retried only when its
+  `ApiError` is `retryable` or the server sent `Retry-After`, and a call that may
+  be resent carries an `idempotency_key`, so a resend is the same operation;
+- refreshes `page_globals.csrf_token` from every envelope (envelope v2);
+- on FAILURE resolves `{ok:false, error}` — `error` is ONE `ApiError` — and
+  publishes `api_error` (the page dispatches it through `error_policy` /
+  `handle_api_error`); on SUCCESS publishes `api_notices` when the envelope
+  carries `notices[]`. Callers test `request_failed(api_response)`; see
+  [Errors](../system/errors.md).
 
 A single transparent retry handles the bootstrap CSRF race (`csrf_failed`).
 The token is adopted — and the retry made — only for a session of the page's own
@@ -187,7 +189,6 @@ user: every token on the wire carries `session_user_id`, and
 
 Specialised actions: `get_element_context` (with `prevent_lock:true`),
 `resolve_model` (cached in `page_globals.models`),
-`get_matrix_ontology_locator` (cached in `page_globals.ontology_info`),
 `get_page_element`, and streaming via
 `request_stream` / `request_fetch_stream` + `read_stream` (SSE / NDJSON,
 readers tracked in `page_globals.stream_readers` and released by
@@ -227,8 +228,9 @@ never sees it — see [`properties.show_interface` on a client-sent ddo](../../a
 
 `common.prototype.render(options)` is the dispatcher. It:
 
-1. **Guards** — renders `render_server_response_error` when
-   `page_globals.api_errors` is non-empty; an `invalid context` error for a
+1. **Guards** — a page-scope instance renders `render_error_panel` when
+   `page_globals.page_error` (the ONE page-level `ApiError`) is set; an
+   `invalid context` error for a
    component with no context; a `no_access` span when `permissions < 1`.
 2. **Status machine** with smart concurrency — `building` waits for
    `built_<id>` then re-calls; `rendering` joins the in-progress waiter for an
@@ -301,7 +303,8 @@ they publish/subscribe. Lifecycle events are keyed by instance id —
 events: `activate_component` / `deactivate_component` (from
 `ui.component.activate`/`deactivate`), `change_value` / `update_value` /
 `update_data`, `sync_data_<id_base_lang>` (TM/sibling refresh),
-`change_search_element`, `api_response_errors`, and `notification` (driven by
+`change_search_element`, `api_error` (one `ApiError` per failed request),
+`api_notices` (a success envelope's `notices[]`), and `notification` (driven by
 `render_msg_to_inspector`). See [Events](../events.md).
 
 ### 6. User edits → save
@@ -332,13 +335,13 @@ const api_response = await data_manager.request({ use_worker:false, body:rqo })
 It guards against double-saves (`self.saving`), skips when an `update` batch is
 unchanged (`is_equal` against `db_data.entries`), toggles `saving` / `loading`
 / `error` / `save_success` classes on `self.node` for UI feedback, and on the
-`not_logged` error waits for the re-login and retries the save **once**, only
+`auth.not_logged` refusal waits for the re-login and retries the save **once**, only
 when the re-login authenticated the page's own user. The save RQO is the same `{action, source, data}` envelope described in
 [RQO](../../api/rqo.md).
 
 !!! note "This is what makes an expired session non-destructive"
     A save that lands after the session died is not lost. The server answers
-    401 / `not_logged`, `page.js` raises the re-login modal in place — no
+    401 with `error.code` `auth.not_logged`, `page.js` raises the re-login modal in place — no
     navigation, no page state lost — and the queued save (or `build_autoload`
     read) is retried once, only when `error_dispatch.settle_relogin_attempt`
     answers `'resume'`: the account that just logged in is the page's own user.
@@ -475,7 +478,7 @@ field `rsc110` from `"old"` to `"new"`.
 | `core/common/js/instances.js` | `get_instance`, `key_instances_builder`, `key_order`, `get_instance_by_id`, `find_instances`, `delete_instance`, `delete_instances`, `instances_map` |
 | `core/common/js/common.js` | `init`, `build`, `set_context_vars`, `render`, `refresh`, `destroy`, `create_source`, `build_rqo_show`, `build_rqo_search`, `do_delete_self` |
 | `core/component_common/js/component_common.js` | `init`, `build` / `do_build`, `change_value`, `save`, `update_data_value`, `save_unsaved_components` |
-| `core/common/js/data_manager.js` | `request`, `_fetch_with_retry_and_timeout`, `check_server_health`, `get_element_context`, `resolve_model`, `get_matrix_ontology_locator`, `get_page_element`, `request_stream` / `request_fetch_stream` / `read_stream`, `get_local_db`, `_record_api_error` |
+| `core/common/js/data_manager.js` | `request`, `replay`, `check_server_health`, `get_element_context`, `resolve_model`, `get_page_element`, `request_stream` / `request_fetch_stream` / `read_stream`, `create_sse_frame_parser`, `get_local_db` |
 | `core/common/js/event_manager.js` | `event_manager_class`, `subscribe`, `subscribe_once`, `publish`, `unsubscribe`, `clear_event`, `clear_all`, `event_exists` |
 | `core/common/js/render_common.js`, `core/common/js/ui.js` | render delegates and the `ui.*` builders (`create_dom_element`, `build_wrapper_*`, `build_content_data`, `add_tools`, `place_element`, `activate`/`deactivate`) |
 | `core/common/js/worker_data.js` | self-contained `request` replica for the optional background Worker (deactivated in `request`) |

@@ -1100,6 +1100,8 @@ const track_process = function(pid, pfile, body_response, expected_version, expe
 			let run_state = null
 			// set once a /health answered boot_schema 'failed' (see below)
 			let schema_failed = false
+			// the first 'schema_failed' answer: the rollback wait counts from it
+			let schema_failed_since = null
 			const tick = async () => {
 				let version = null
 				let digest = null
@@ -1133,7 +1135,8 @@ const track_process = function(pid, pfile, body_response, expected_version, expe
 				// non-terminal run is decided first and never gets a verdict
 				const verdict = health_tick_verdict({
 					version, progress: run_progress(run), run, run_state, deadline,
-					now: Date.now(), state, digest, boot_schema, boot_schema_moved
+					now: Date.now(), state, digest, boot_schema, boot_schema_moved,
+					schema_failed_since
 				})
 				deadline = verdict.deadline
 				if (verdict.step!==null) {
@@ -1181,8 +1184,10 @@ const track_process = function(pid, pfile, body_response, expected_version, expe
 					case 'schema_failed':
 						// ITS MIGRATION FAILED WITHOUT TOUCHING THE SCHEMA. The update
 						// stays pending and the watchdog rolls the code back after its
-						// boot grace. Keep watching; the deadline says it did not come.
+						// boot grace. Keep watching; health_tick_verdict says when it did
+						// not come (SCHEMA_ROLLBACK_WAIT_MS from this first sighting).
 						schema_failed = true
+						schema_failed_since = schema_failed_since ?? Date.now()
 						setTimeout(tick, 2000)
 						return
 					case 'unconfirmed':
@@ -1216,7 +1221,9 @@ const track_process = function(pid, pfile, body_response, expected_version, expe
 					}
 					case 'deadline':
 						state = { ...state, mode:'failed' }
-						finish_failed(schema_failed
+						// a schema_failed answer AT the deadline is that failure, even
+						// when it is the first one this poll saw (RCY-300)
+						finish_failed((schema_failed || verdict.ending?.outcome==='schema_failed')
 							? (get_label.update_code_schema_failed_unmoved || 'The new version started but its database migration failed without changing the database, and the automatic rollback did not happen. Restoring the previous code is enough — check the server log.')
 							: (get_label.update_code_server_gone || 'The server did not come back — check the logs.'))
 						return
@@ -1694,25 +1701,11 @@ export const render_info_modal = function( self, versions_info, body_response, a
 					// end this feature exists to abolish, narrowed to a window.
 					// So re-ask right here, and if a waiver has become necessary,
 					// MOUNT the row and stop instead of submitting a refusal.
-					if (waive_backup_input===null) {
-						try {
-							const late_value = await self.get_value()
-							if (late_value) {
-								self.value = late_value
-								const late_check = backup_waiver_check(late_value.consumer)
-								if (late_check) {
-									mount_waive_row(late_check)
-									response.textContent = get_label.update_code_waive_backup_now_required
-										|| 'The database backup went stale while this dialog was open. Make a backup, or accept the waiver below, then press Update again.'
-									response.classList.add('error')
-									return
-								}
-							}
-						} catch (error) {
-							// never block the update on a failed re-ask: the server
-							// still refuses correctly if the backup really did age
-							console.error('update_code: could not re-check backup freshness before submitting', error)
-						}
+					if (waive_backup_input===null && await recheck_backup_waiver(self, mount_waive_row)) {
+						response.textContent = get_label.update_code_waive_backup_now_required
+							|| 'The database backup went stale while this dialog was open. Make a backup, or accept the waiver below, then press Update again.'
+						response.classList.add('error')
+						return
 					}
 
 					// the operator's explicit waiver of the recent-backup
@@ -2304,6 +2297,43 @@ const delete_restore_point = async function(self, point, body_response) {
 
 
 /**
+* RECHECK_BACKUP_WAIVER
+* Re-asks the server's backup freshness (self.get_value) for a destructive
+* modal whose waiver row is not mounted: the panel value the modal opened with
+* ages, and a backup that was fresh then can be stale now, which the server
+* refuses with no waiver on screen. When the fresh answer needs the waiver the
+* row is mounted through `mount_row` (the modal's own) and true is answered, so
+* the caller stops and says so. The ONE door for the update modal's submit and
+* the restore modal's open + submit (RCY-301).
+* A failed re-ask never blocks: the server still refuses correctly if the
+* backup really did age.
+* @param {Object} self - the update_code widget instance
+* @param {Function} mount_row - (check) => HTMLInputElement, idempotent
+* @returns {Promise<boolean>} true when the waiver row was mounted now
+*/
+export const recheck_backup_waiver = async function(self, mount_row) {
+
+	try {
+		const late_value = await self.get_value()
+		if (!late_value) {
+			return false
+		}
+		self.value = late_value
+		const late_check = backup_waiver_check(late_value.consumer)
+		if (late_check) {
+			mount_row(late_check)
+			return true
+		}
+	} catch (error) {
+		console.error('update_code: could not re-check backup freshness', error)
+	}
+
+	return false
+}//end recheck_backup_waiver
+
+
+
+/**
 * RENDER_RESTORE_MODAL
 * The confirm dialog for putting a previous code tree back into place.
 *
@@ -2473,8 +2503,17 @@ export const render_restore_modal = function( self, point, body_response, engine
 	// same predicate as the update modal (backup_waiver_check): offered only when
 	// the backup check is not ok, so the modal never invites disarming a guard
 	// that is not in the way.
+	// THE VALUE AGES (RCY-301): the panel value this modal opens with was read
+	// when the panel loaded, and a backup fresh then can be stale now — the
+	// server would refuse and the modal would have no waiver to offer. So, like
+	// the update modal: the panel value is RE-SEEDED as the modal opens (the row
+	// mounts when the fresh answer needs it) and RE-CHECKED at submit while the
+	// waiver is not given (recheck_backup_waiver, the update modal's own door).
 		let restore_waive_input = null
-		if (backup_waiver_check(self.value?.consumer)!==null) {
+		const mount_restore_waive_row = function() {
+			if (restore_waive_input!==null) {
+				return restore_waive_input
+			}
 			const waive_row = ui.create_dom_element({
 				element_type	: 'div',
 				class_name		: 'waive_backup_row',
@@ -2500,7 +2539,14 @@ export const render_restore_modal = function( self, point, body_response, engine
 				parent			: waive_row
 			})
 			footer.insertBefore(waive_row, button_restore)
+
+			return restore_waive_input
 		}
+		if (backup_waiver_check(self.value?.consumer)!==null) {
+			mount_restore_waive_row()
+		}
+		// the open-time re-seed: in the background, so the modal opens at once
+		recheck_backup_waiver(self, mount_restore_waive_row)
 
 	// click event
 		const click_handler = async (e) => {
@@ -2511,6 +2557,20 @@ export const render_restore_modal = function( self, point, body_response, engine
 			// busy guard: the update and the restore share the server's run lock
 				if (await job_in_progress()) {
 					response.textContent = get_label.update_code_busy || 'An update is already running.'
+					response.classList.add('error')
+					return
+				}
+
+			// THE DEADLINE CAN FALL WHILE THE MODAL IS OPEN: re-ask right before
+			// the submit while no waiver row is on screen (the update modal's
+			// rule). A waiver the fresh answer needs is MOUNTED and the submit
+			// stops, instead of sending a request the server can only refuse; a
+			// backup made meanwhile answers fresh and the restore goes ahead.
+			// A row already shown is the operator's choice to tick: the
+			// "went stale while open" line would be false there.
+				if (restore_waive_input===null && await recheck_backup_waiver(self, mount_restore_waive_row)) {
+					response.textContent = get_label.update_code_restore_waive_backup_now_required
+						|| 'The database backup went stale while this dialog was open. Make a backup, or accept the waiver below, then press Restore again.'
 					response.classList.add('error')
 					return
 				}

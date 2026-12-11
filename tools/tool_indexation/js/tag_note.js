@@ -65,7 +65,7 @@
 	import {get_instance} from '../../../core/common/js/instances.js'
 	import {ui} from '../../../core/common/js/ui.js'
 	import {JSON_parse_safely} from '../../../core/common/js/utils/index.js'
-	import {data_manager} from '../../../core/common/js/data_manager.js'
+	import {request_once} from '../../../core/common/js/unknown_outcome.js'
 	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
 	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
 	import {when_in_viewport} from '../../../core/common/js/events.js'
@@ -214,7 +214,10 @@ tag_note.prototype.render_empty_note = function(tag) {
 		const section_tipo = self.DEDALO_INDEXATION_SECTION_TIPO
 
 		// create a new tag record
-		new_tag_note(tag, section_tipo)  // return promise resolve: int|null
+		// door scope: the transcription this tag lives in (a tag_id is unique
+		// only within one text_area field)
+		const door_scope = self.transcription_component?.id_base || self.caller?.id_base || self.id
+		new_tag_note(tag, section_tipo, door_scope)  // return promise resolve: int|null
 		.then(async function(new_section_id) {
 
 			// check received value
@@ -373,16 +376,18 @@ tag_note.prototype.render_note = async function(options) {
 * handle_api_error (ONE model, ONE renderer) and the function returns null. A
 * successful call with no usable id returns null silently; the caller reports it.
 *
-* (!) The `tag` parameter is only used for debug logging; it is not sent to the
-*     server.
+* (!) The `tag` parameter is not sent to the server: it is used for debug
+*     logging and (its tag_id) to name the creation for request_once.
 *
 * @param {Object} tag - Tag descriptor (used only for logging/error context).
 *   Shape: { tag_id: string, ... }
 * @param {string} section_tipo - Ontology tipo of the note section (rsc377).
+* @param {string} door_scope - the text_area field the tag lives in: with the
+*   tag_id it names ONE creation for request_once (RCY-288)
 * @returns {Promise<number|null>} Resolves to the new section_id (positive integer)
 *   or null if creation failed.
 */
-const new_tag_note = async function(tag, section_tipo) {
+const new_tag_note = async function(tag, section_tipo, door_scope) {
 
 	// create record
 		const rqo = {
@@ -391,7 +396,9 @@ const new_tag_note = async function(tag, section_tipo) {
 				section_tipo : section_tipo
 			}
 		}
-		const api_response = await data_manager.request({
+		// ONCE (RCY-288): an unknown-outcome creation is replayed by the next
+		// attempt for the same tag, never a second note record
+		const api_response = await request_once('tag_note.create|' + String(door_scope) + '|' + section_tipo + '|' + String(tag?.tag_id ?? ''), {
 			body : rqo
 		})
 		if(SHOW_DEBUG===true) {

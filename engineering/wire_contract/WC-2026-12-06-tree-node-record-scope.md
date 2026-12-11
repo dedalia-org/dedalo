@@ -60,3 +60,24 @@ Code: `src/core/ts_object/search.ts` (`expandSiblings`, `placeSibling`). Gate:
 CLIENT side NOT in this change (client/dedalo/core/ts_object/js/ts_object.js
 `open_search_branches` is held by another lane): it must set the opened level's
 `pagination` from `level_pagination[ts_id]` instead of `null`, and say `truncated`.
+CLIENT side landed 2026-12-11 (C11): `render_area_thesaurus.js` passes
+`{level_pagination, truncated}` to `parse_search_result`; `open_search_branches` sets the
+opened level's `pagination` from `level_pagination[ts_id]` (else `null`); a `truncated`
+answer publishes a warning (`thesaurus_search_truncated`); "Show more"
+(`view_default_edit_ts_object.js` `render_ts_pagination`) drops a child already held by
+`ts_id` (the hit past the cut comes back on the next page). Gate: `test_ts_object`
+'Cut search level (level_pagination)' (+ a whole-level control).
+
+## Addendum 2026-12-11 — `level_pagination`: scope rule + gate reconciliation (RCY-224 review DE8/DE9)
+
+- **Scope.** A cut level under an ancestor withheld as out of scope (RCX-110
+  `withheldNodeData`) gets NO entry: its stored child count is a fact of a record the caller
+  cannot read (`get_children_data` on it refuses). `truncated` still says the tree is
+  partial. Code: `search.ts` `describeCutLevel` (asks `judgeScope` first).
+- **Frozen fixture.** `test/parity/ts_search_differential.test.ts` compares the whole
+  `ts_search` object with the PHP capture; that gate is banked red (corpus-bound,
+  `engineering/parity_baseline.json`) and now ALSO differs by the additive TS-only keys
+  `level_pagination` (this entry) and `truncated` (RCX-109). No fixture re-harvest (none is
+  possible; the capture predates both keys). The keys' contract is pinned by
+  `test/unit/ts_search_bounds_native.test.ts` S1–S4 (S4: withheld ancestor → no entry,
+  superuser control → entry), built on an owned `zztsb*` situation.

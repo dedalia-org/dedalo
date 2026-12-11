@@ -17,11 +17,19 @@
  * The rendered behaviour is gated in the browser suite
  * (client/dedalo/test/client/js/test_unsaved_guard.js, 'UNKNOWN-OUTCOME SAVE').
  *
+ * The replay law has ONE home since RCY-288 (2026-12-11):
+ * client/dedalo/core/common/js/unknown_outcome.js — shared by component saves and
+ * by every RECORD-CREATING door that is not a component save. Those doors are
+ * censused here: a creation rqo (`action: 'create' | 'duplicate' |
+ * 'add_new_element' | 'add_child'`) whose request goes out through plain
+ * `data_manager.request` is RED — an unknown outcome there is re-executed by the
+ * operator's re-click (a NEW key), a second heritage record.
+ *
  * DB-less → hermetic tier.
  */
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const read = (rel: string): string => readFileSync(join(REPO_ROOT, rel), 'utf8');
@@ -45,7 +53,7 @@ function codeSet(source: string, name: string): string[] {
 }
 
 describe('unknown-outcome save replay window (RCX-035)', () => {
-	const client = read('client/dedalo/core/component_common/js/component_common.js');
+	const client = read('client/dedalo/core/common/js/unknown_outcome.js');
 	const server = read('src/core/api/dispatch.ts');
 
 	test('the client window is strictly inside the server ledger TTL', () => {
@@ -65,5 +73,117 @@ describe('unknown-outcome save replay window (RCX-035)', () => {
 		expect(nonReplayable.length).toBeGreaterThan(0);
 		expect(nonReplayable.filter((code) => !unknown.includes(code))).toEqual([]);
 		expect(nonReplayable).not.toContain('idempotency.in_progress'); // the leader may still answer
+	});
+});
+
+// ---------------------------------------------------------------------------
+// RCY-288: every record-creating door sends through request_once
+// ---------------------------------------------------------------------------
+
+const CREATING_ACTION = /\baction\s*:\s*['"](create|duplicate|add_new_element|add_child)['"]/g;
+const TRANSPORT =
+	/\b(request_once|data_manager\.request|data_manager\.request_stream|tool_request|fetch)\s*\(/g;
+
+/**
+ * Every creation rqo in `source` and the transport that first follows it —
+ * BEFORE the next creation rqo: a door whose own send went elsewhere (a
+ * wrapper, a bare fetch) must not borrow the next door's request_once.
+ */
+function creationSends(
+	source: string,
+): Array<{ action: string; via: string | null; line: number }> {
+	const out: Array<{ action: string; via: string | null; line: number }> = [];
+	const rqos = [...source.matchAll(CREATING_ACTION)].filter((match) => {
+		const at = match.index ?? 0;
+		const lineStart = source.lastIndexOf('\n', at) + 1;
+		const prefix = source.slice(lineStart, at).trim();
+		// doc comments and line comments are prose, not requests
+		return !(prefix.startsWith('*') || prefix.startsWith('//'));
+	});
+	for (const [i, match] of rqos.entries()) {
+		const at = match.index ?? 0;
+		const bound = rqos[i + 1]?.index ?? source.length;
+		TRANSPORT.lastIndex = at;
+		const found = TRANSPORT.exec(source);
+		const next = found && (found.index ?? 0) < bound ? found : null;
+		out.push({
+			action: match[1] as string,
+			via: next ? (next[1] as string) : null,
+			line: source.slice(0, at).split('\n').length,
+		});
+	}
+	return out;
+}
+
+function browserJsFiles(): string[] {
+	const roots = [join(REPO_ROOT, 'client', 'dedalo', 'core'), join(REPO_ROOT, 'tools')];
+	const files: string[] = [];
+	const walk = (dir: string): void => {
+		for (const name of readdirSync(dir)) {
+			if (name === 'node_modules' || name === 'test' || name === 'server' || name === 'lib')
+				continue;
+			const path = join(dir, name);
+			const st = statSync(path);
+			if (st.isDirectory()) walk(path);
+			else if (name.endsWith('.js') && !name.endsWith('.min.js')) files.push(path);
+		}
+	};
+	for (const root of roots) walk(root);
+	return files;
+}
+
+describe('record-creating doors never re-execute an unknown outcome (RCY-288)', () => {
+	test('every creation rqo in the browser client goes out through request_once', () => {
+		const offenders: string[] = [];
+		let seen = 0;
+		for (const file of browserJsFiles()) {
+			const source = readFileSync(file, 'utf8');
+			for (const send of creationSends(source)) {
+				seen++;
+				if (send.via !== 'request_once') {
+					offenders.push(
+						`${relative(REPO_ROOT, file)}:${send.line} action '${send.action}' via ${send.via ?? 'nothing'}`,
+					);
+				}
+			}
+		}
+		// the census is not vacuous: the portal/select '+', section New/Duplicate,
+		// ts add_child, notes, references, dataframe, graph, presets, tool doors
+		expect(seen).toBeGreaterThanOrEqual(14);
+		expect(offenders).toEqual([]);
+	});
+
+	test('planted controls: a plain request is caught, a request_once is not, prose is skipped', () => {
+		const red = creationSends(
+			"const rqo = {action:'create', source}\nawait data_manager.request({body:rqo})",
+		);
+		expect(red).toEqual([{ action: 'create', via: 'data_manager.request', line: 1 }]);
+		const green = creationSends(
+			"const rqo = {action : 'add_new_element'}\nawait request_once('k', {body:rqo})",
+		);
+		expect(green.map((s) => s.via)).toEqual(['request_once']);
+		expect(creationSends("* sends action: 'create' to the API\n// action:'duplicate'")).toEqual([]);
+		// a door sent through a wrapper does not borrow the NEXT door's request_once
+		const borrowed = creationSends(
+			"const a = {action:'create'}\nawait self.send_create(a)\nconst b = {action:'duplicate'}\nawait request_once('k', {body:b})",
+		);
+		expect(borrowed.map((s) => s.via)).toEqual([null, 'request_once']);
+		expect(creationSends("const a = {action:'create'}\nawait fetch(url, {body:a})")[0]?.via).toBe(
+			'fetch',
+		);
+	});
+
+	// SPELLING PIN, not the outcome: request_once stamps a retries:1 door anyway
+	// (Math.max(2, …)), and THAT is gated by test_unsaved_guard ('a door asking
+	// retries:1 is stamped anyway'). This only keeps the portal door from asking
+	// for the pre-ledger single attempt it used to.
+	test('the portal add_new_element door no longer asks retries:1 (spelling pin)', () => {
+		const portal = read('client/dedalo/core/component_portal/js/component_portal.js');
+		const body = portal.slice(
+			portal.indexOf('const add_new_element_locked'),
+			portal.indexOf('//end add_new_element_locked'),
+		);
+		expect(body).toContain('request_once(');
+		expect(body).not.toMatch(/retries\s*:\s*1\b/);
 	});
 });

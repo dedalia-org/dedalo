@@ -24,6 +24,7 @@
 
 import {create_sse_frame_parser, data_manager, release_stream_reader} from '../../../core/common/js/data_manager.js'
 import {ApiError, CLIENT_ERROR, is_api_error, normalize_stream_error} from '../../../core/common/js/api_error.js'
+import {create_live_controller} from '../../../core/area_maintenance/widgets/diffusion_server_control/js/live_diffusion_server_control.js'
 
 
 
@@ -297,6 +298,59 @@ describe('ERROR_STREAM — read_stream reassembles frames across ANY chunk bound
 			...parser.flush()
 		]
 		assert.deepEqual(out, ['{"a":1}', '{"a":2}'])
+	})
+})
+
+
+
+describe('ERROR_STREAM — the live diffusion queue widget keeps the frame after a heartbeat (RCY-291)', function() {
+
+	this.timeout(10000)
+
+	// the server's queue stream: a ':\n' comment heartbeat (no separator of its
+	// own) followed by a change frame, exactly as src/diffusion/jobs/sse.ts writes it
+	const stream_of = (chunks) => new ReadableStream({
+		start(controller) {
+			const encoder = new TextEncoder()
+			for (const chunk of chunks) controller.enqueue(encoder.encode(chunk))
+			// stays open: a real follow_queue does not end after one frame
+		}
+	})
+
+	const drive = async function(chunks) {
+		const content_data = document.createElement('div')
+		content_data.innerHTML = '<span class="dsc_live_chip"></span>'
+		document.body.appendChild(content_data)
+		let reloads = 0
+		const self = {
+			value			: {is_admin: true},
+			ar_instances	: [],
+			follow_queue	: async () => stream_of(chunks)
+		}
+		const controller = create_live_controller(self, content_data, {on_reload: () => { reloads++ }})
+		try {
+			controller.evaluate()
+			const until = Date.now() + 3000
+			while (reloads === 0 && Date.now() < until) await new Promise(r => setTimeout(r, 20))
+			return reloads
+		} finally {
+			controller.destroy()
+			content_data.remove()
+		}
+	}
+
+	const frame = 'data:\n' + JSON.stringify({kind: 'diffusion_queue', refresh: true}) + '   \n\n'
+
+	it('a change frame that follows the heartbeat is APPLIED, not dropped', async function() {
+		assert.strictEqual(await drive([':\n' + frame]), 1)
+	})
+
+	it('the heartbeat in its own chunk, the frame in the next: still applied', async function() {
+		assert.strictEqual(await drive([':\n', ':\n', frame]), 1)
+	})
+
+	it('control: a frame with no heartbeat is applied', async function() {
+		assert.strictEqual(await drive([frame]), 1)
 	})
 })
 

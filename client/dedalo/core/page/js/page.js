@@ -50,7 +50,7 @@
 		object_to_url_vars,
 		generate_hash
 	} from '../../common/js/utils/index.js'
-	import {render_node_info, prepend_bubble} from '../../common/js/utils/notifications.js'
+	import {render_node_info, prepend_bubble, adopt_dedalo_notification} from '../../common/js/utils/notifications.js'
 	import {mount_request_activity_indicator} from './request_activity_indicator.js'
 	import {cookie_manager} from '../../common/js/utils/cookie_manager.js'
 	import {check_unsaved_data, deactivate_components, run_escape_ladder} from '../../component_common/js/component_common.js'
@@ -392,11 +392,8 @@ page.prototype.init = async function(options) {
 										)
 								}
 
-								// dedalo_notification from config file
-								// update page_globals
-								page_globals.dedalo_notification = api_response.dedalo_notification || null
-								// dedalo_notification from config file
-								event_manager.publish('dedalo_notification', page_globals.dedalo_notification)
+								// the operator's banner: adopted from a SUCCESS answer only (RCY-295)
+								adopt_dedalo_notification(api_response)
 							})
 						}
 					)
@@ -579,11 +576,16 @@ page.prototype.init = async function(options) {
 * TAKES_LOCK
 * Whether an active component holds a component soft-lock (focus + heartbeat).
 * (!) The id badge is selectable but has nothing to edit: it never locks, or a
-* second user would get an 'in use' modal over the record's identity.
+* second user would get an 'in use' modal over the record's identity. Nor does
+* a read-only field (permissions < 2): the server refuses its lock.
 * @param object component
 * @return bool
 */
-const takes_lock = (component) => component.mode==='edit' && component.model!=='component_section_id'
+const takes_lock = (component) => component.mode==='edit'
+	&& component.model!=='component_section_id'
+	// a read-only field (permissions < 2) holds nothing to edit: the server
+	// refuses its focus lock perm.denied by design (RCY-295), so none is asked
+	&& !(typeof component.permissions==='number' && component.permissions < 2)
 
 
 
@@ -1098,11 +1100,8 @@ const navigate = async function(user_navigation_options) {
 						}
 					})
 					.then(function(api_response){
-						// dedalo_notification from config file
-						// update page_globals
-						page_globals.dedalo_notification = api_response.dedalo_notification || null
-						// dedalo_notification from config file
-						event_manager.publish('dedalo_notification', page_globals.dedalo_notification)
+						// the operator's banner: adopted from a SUCCESS answer only (RCY-295)
+						adopt_dedalo_notification(api_response)
 					})
 				}
 			)

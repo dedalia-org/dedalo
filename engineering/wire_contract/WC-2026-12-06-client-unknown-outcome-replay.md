@@ -81,3 +81,34 @@ key answered; generation outside the fingerprint), `test_unsaved_guard` (replay 
 generation, the first attempt and the new operation do not; the handle carries the generation
 the save was SENT to although a concurrent call adopted another; generation-less handle never
 replayed; restarted-server refusal pins).
+
+## Addendum 2026-12-11 — creation doors share the law; its ONE home is `unknown_outcome.js` (RCY-109/110/288)
+
+- **Home moved.** The replay law (`UNKNOWN_SAVE_REPLAY_WINDOW_MS`, `NON_REPLAYABLE_CODES`,
+  `is_replayable`) lives in `client/dedalo/core/common/js/unknown_outcome.js`;
+  `component_common.js` re-exports `is_replayable` / `UNKNOWN_SAVE_REPLAY_WINDOW_MS` (the
+  component save path is unchanged). `is_replayable` also refuses a hold marked `superseded`.
+- **Creation doors (RCY-288).** Every client request that CREATES a record (`create`,
+  `duplicate`, `add_new_element`, `add_child`: section create/duplicate, portal / select
+  add_new_element, graph create, ts add_child, search + export presets, text_area note /
+  reference, dataframe, print layouts, tag notes, the dev template) goes through
+  `request_once(door_key, options)`: a keyed call (`retries` ≥ 2 → `idempotency_key`; the
+  portal's `retries:1` — which carried NO key — is gone). Shape on the wire: the same body
+  plus `idempotency_key`/`idempotency_generation`, exactly as a component save. An outcome-
+  unknown failure is HELD per door key (`'<door>|<scope…>'`, e.g. `section.create|<tipo>`);
+  the next call on that door REPLAYS the held body under its own key (the server answers the
+  first execution), never sends a new create. A hold past the window or with a
+  non-replayable code answers `{ok:false, held_unknown_outcome:true}` ONCE with nothing sent
+  and is then released (nothing can resolve it; the next gesture is a deliberate creation).
+- **Held edits stay pending (RCY-109/110).** A held component save counts as a pending edit
+  (`has_pending_edit`, `pending_items`); a revert to the original value does not short-circuit
+  while a hold is armed; a sibling instance's supersession releases a fully-superseded hold
+  and pins (`superseded`) a partially superseded one — a pinned hold is never replayed.
+
+Gates: `client_unknown_outcome_save` (constants read from `unknown_outcome.js`; the RCY-288
+creation-door census — every `create`/`duplicate`/`add_new_element`/`add_child` body's first
+transport is `request_once`, planted controls, mutation-checked), `test_unsaved_guard`
+(UNKNOWN-OUTCOME CREATION: replay under the same key and verbatim body; another door key is
+not answered by the held one; a real `create_section` twice after an unknown outcome creates
+ONE record; a pinned hold answers once with nothing sent, then frees the door; the RCY-109
+revert and RCY-110 sibling release/pin legs).

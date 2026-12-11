@@ -49,7 +49,8 @@ The `page` instance consumes both.
   result into `#main`.
 - **Context build** — request the page context from the server `start` action,
   validate the `environment` payload (`set_environment`), and surface
-  start/environment errors into `page_globals.api_errors`.
+  a start/environment failure as the ONE page-level `ApiError`,
+  `page_globals.page_error` (rendered by `render_error_panel`).
 - **Element orchestration** — instantiate each context element via
   `instantiate_page_element()`, build and render each one (with per-element
   spinners), and track them in `self.ar_instances`.
@@ -59,7 +60,7 @@ The `page` instance consumes both.
 - **Global chrome / events** — register window/document listeners (`popstate`,
   `beforeunload`, `keydown`, `mousedown`) and subscribe to UI events
   (`activate_component`, `dedalo_notification`, `render_page`, `render_instance`,
-  `notification`, `quit`, `change_lang`, `api_response_errors`).
+  `notification`, `quit`, `change_lang`, `api_error`, `api_notices`).
 - **Notifications** — render the maintenance / recovery / `dedalo_notification`
   banners and the inspector "bubble" notification container.
 - **Activity tray** — `js/job_tray.js` mounts the user's own background work into
@@ -109,8 +110,8 @@ element *sources*. Each entry describes one page element to instantiate:
 
 The two systemic pieces around the context:
 
-- **`page_globals`** — the global object created in `index.js` (api_errors,
-  request_message, `csrf_token`), then enriched by `set_environment()` with the
+- **`page_globals`** — the global object created in `index.js` (`page_error`,
+  `request_message`, `csrf_token`), then enriched by `set_environment()` with the
   server environment (version, data_version, langs, `is_logged`,
   `maintenance_mode`, `dedalo_notification`, `user_id`, …). Many `page` behaviours
   branch on these flags. It does NOT carry the label dictionary: its
@@ -220,7 +221,7 @@ beyond the empty `page()` factory; state is set in `init()`. The bootstrap in
 // client/dedalo/core/page/js/index.js (essentials)
 import {get_instance} from '../../common/js/instances.js'
 
-window.page_globals = { api_errors:[], request_message:null, csrf_token:null }
+window.page_globals = { page_error:null, request_message:null, csrf_token:null }
 
 // 1. instance the page model (dynamically imports client/dedalo/core/page/js/page.js → init())
 const page_instance = await get_instance({ model:'page' })
@@ -283,7 +284,7 @@ the *exported?* column marks ES-module exports usable by other files.
 | method | exported? | purpose |
 | --- | --- | --- |
 | `page.prototype.init(options)` | (prototype) | Set instance state, subscribe to events, register global listeners, expose `window.dd_page`. Guards against duplicate init. |
-| `page.prototype.build(autoload=false)` | (prototype) | Run the server `start` request, validate `result`+`environment`, set `self.context`. Intended to run once. |
+| `page.prototype.build(autoload=false)` | (prototype) | Run the server `start` request, validate the payload (`response_data(api_response)`) and the `environment.result` block of the `environment` extension key, set `self.context`; a `perm.denied` refusal renders the no-access panel. Intended to run once. |
 | `page.prototype.edit(options)` | (via `render_page`) | Build the `.wrapper.page` DOM, `content_data` and `bubbles_notification_container`. `render_level:'content'` returns only `content_data`. |
 | `page.prototype.render()` / `refresh()` | (via `common`) | Generic render/refresh; `refresh` is how `navigate()` rebuilds the main element. |
 | `page.prototype.destroy(delete_self, delete_dependencies, remove_dom)` | (prototype) | Remove `popstate`/`beforeunload`/`keydown`/`mousedown` listeners, then call `common.destroy`. |

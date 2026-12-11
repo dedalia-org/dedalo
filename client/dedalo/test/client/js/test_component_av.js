@@ -10,6 +10,7 @@ import {event_manager} from '../../../core/common/js/event_manager.js'
 import {is_empty} from '../../../core/component_common/js/component_common.js'
 import {ui} from '../../../core/common/js/ui.js'
 import {response_data} from '../../../core/common/js/api_error.js'
+import {render_running_build, is_own_job} from '../../../core/component_av/js/view_default_edit_av.js'
 
 
 
@@ -449,6 +450,157 @@ describe(`COMPONENT_AV SEARCH DATA OPERATIONS`, function() {
 			}
 	});
 });
+
+
+
+describe(`COMPONENT_AV RUNNING BUILD readout (RCY-289 / RCY-293)`, function() {
+
+	this.timeout(15000)
+
+	const envelope = (body) => new Response(JSON.stringify(body), {status: 200, headers: {'Content-Type': 'application/json'}})
+
+	// a real instance; only get_record_jobs (and a stream attempt, counted) are answered here
+	const with_jobs = async function(jobs, fn) {
+		const instance = await get_instance({
+			model: 'component_av', tipo, section_tipo, section_id, mode: 'edit', lang,
+			id_variant: 'rcy289_' + Date.now() + '_' + Math.random().toString(36).slice(2)
+		})
+		await instance.build(true)
+		instance.status = 'rendered'
+		const original_fetch		= window.fetch
+		const original_interval		= window.setInterval
+		const original_clear		= window.clearInterval
+		const live					= new Set()
+		const calls					= {record_jobs: 0, job_events: 0, refresh: 0}
+		window.setInterval = function(...args) {
+			const id = original_interval.apply(window, args)
+			live.add(id)
+			return id
+		}
+		window.clearInterval = function(id) {
+			live.delete(id)
+			return original_clear.call(window, id)
+		}
+		window.fetch = async (url, init) => {
+			let body = null
+			try { body = JSON.parse(init?.body ?? 'null') } catch (_e) { body = null }
+			if (body?.action === 'get_record_jobs') {
+				calls.record_jobs++
+				return envelope({ok: true, request_id: 'rq-289', data: true, jobs})
+			}
+			if (body?.action === 'get_job_events') {
+				calls.job_events++
+			}
+			return original_fetch(url, init)
+		}
+		instance.refresh = async () => { calls.refresh++ }
+		try {
+			return await fn(instance, calls, live)
+		} finally {
+			window.fetch			= original_fetch
+			window.setInterval		= original_interval
+			window.clearInterval	= original_clear
+			clearTimeout(instance.build_recheck_timer)
+			if (instance.status !== 'destroyed') {
+				await instance.destroy(true, true, true)
+			}
+			for (const id of live) original_clear.call(window, id)
+		}
+	}
+
+	const running = (extra) => [{
+		source: 'media', job_id: 'job_rcy289', label: 'transcode', status: 'running', progress: 10,
+		started_at: new Date().toISOString(), scope: 'component',
+		record: {section_tipo, section_id: Number(section_id), component_tipo: tipo, lang: null},
+		...extra
+	}]
+
+	it('ownership is the explicit field, else the KEY of owner_name, never its value', function() {
+		assert.isTrue(is_own_job({own: true, owner_name: 'X'}))
+		assert.isFalse(is_own_job({own: false}))
+		assert.isTrue(is_own_job({}), 'no owner_name key: the reader\'s own (current server contract)')
+		assert.isFalse(is_own_job({owner_name: null}), 'a foreign owner whose name did not resolve is still foreign')
+		assert.isFalse(is_own_job({owner_name: 'Ana'}))
+	})
+
+	it('a FOREIGN build with an unresolvable owner name takes the timed recheck: no stream, no refresh loop', async function() {
+		await with_jobs(running({owner_name: null}), async (instance, calls) => {
+			const node = document.createElement('div')
+			await render_running_build(instance, node, () => {})
+			await new Promise(r => setTimeout(r, 300))
+			assert.strictEqual(calls.job_events, 0, 'the owner-only stream is never asked for')
+			assert.strictEqual(calls.refresh, 0, 'no immediate re-render')
+			assert.ok(instance.build_recheck_timer, 'the 10 s recheck is armed')
+			assert.ok(node.querySelector('.job_progress_owner') === null, 'no name to show (null), the readout stays')
+		})
+	})
+
+	it('an OWN build whose stream ends while it still runs takes the timed recheck, never an immediate refresh', async function() {
+		// the owner-only stream refused or lost (a not-found frame, no frame):
+		// its end is not the job's (RCY-293 — an immediate refresh re-rendered
+		// straight into the same running job, a tight loop)
+		await with_jobs(running({}), async (instance, calls) => {
+			const followed = []
+			const original_follow = instance.job_followers.follow
+			instance.job_followers.follow = (job_id, handlers) => {
+				followed.push(job_id)
+				handlers.on_done() // the stream ended at once
+			}
+			try {
+				await render_running_build(instance, document.createElement('div'), () => {})
+				await new Promise(r => setTimeout(r, 300))
+			} finally {
+				instance.job_followers.follow = original_follow
+			}
+			assert.deepEqual(followed, ['job_rcy289'], 'the own build is followed through its stream')
+			assert.strictEqual(calls.refresh, 0, 'no immediate re-render into the same running job')
+			assert.strictEqual(calls.record_jobs, 2, 'the stream end asked the job list again')
+			assert.ok(instance.build_recheck_timer, 'still running: the 10 s recheck is armed')
+		})
+	})
+
+	it('an OWN build gone when its stream ends refreshes once', async function() {
+		const jobs = running({})
+		await with_jobs(jobs, async (instance, calls) => {
+			const original_follow = instance.job_followers.follow
+			instance.job_followers.follow = (_job_id, handlers) => {
+				jobs.length = 0 // the job finished: the list no longer has it
+				handlers.on_done()
+			}
+			try {
+				await render_running_build(instance, document.createElement('div'), () => {})
+				await new Promise(r => setTimeout(r, 300))
+			} finally {
+				instance.job_followers.follow = original_follow
+			}
+			assert.strictEqual(calls.refresh, 1, 'the finished build re-renders the component')
+		})
+	})
+
+	it('the readout ticker is stopped by a re-render and by destroy (no interval outlives its render)', async function() {
+		await with_jobs(running({owner_name: 'Ana'}), async (instance, calls, live) => {
+			const before = live.size
+			await render_running_build(instance, document.createElement('div'), () => {})
+			assert.strictEqual(live.size, before + 1, 'one ticker')
+			const first = [...live].pop()
+			const first_recheck = instance.build_recheck_timer
+			const original_clear_timeout = window.clearTimeout
+			const cleared = []
+			window.clearTimeout = (id) => { cleared.push(id); return original_clear_timeout.call(window, id) }
+			try {
+				await render_running_build(instance, document.createElement('div'), () => {})
+			} finally {
+				window.clearTimeout = original_clear_timeout
+			}
+			assert.ok(first_recheck && cleared.includes(first_recheck), 'the re-render cleared the previous recheck timer')
+			assert.isFalse(live.has(first), 'the re-render stopped the previous ticker')
+			assert.strictEqual(live.size, before + 1)
+			clearTimeout(instance.build_recheck_timer)
+			await instance.destroy(true, true, true)
+			assert.strictEqual(live.size, before, 'destroy stopped the last one')
+		})
+	})
+})
 
 
 

@@ -52,8 +52,9 @@ react without ever holding a direct reference to each other.
 !!! note "common.js vs render_common.js"
     The render *dispatcher* (`render`, the lifecycle, RQO construction) lives in
     `core/common/js/common.js`. `core/common/js/render_common.js` is a separate
-    file of shared rendering **utilities** (e.g. `render_server_response_error`,
-    `render_stream`) that `common.js` imports — do not confuse the two.
+    file of shared rendering **utilities** (e.g. `render_error`,
+    `render_stream`) that `common.js` imports — do not confuse the two. The
+    error surfaces (panel, toast, inline, modal) live in `render_api_error.js`.
 
 ## Bootstrap
 
@@ -64,7 +65,7 @@ sequenceDiagram
     participant P as page
     participant DM as data_manager
     participant API as api/v1/json/
-    I->>I: window.page_globals = { api_errors:[], request_message, csrf_token:null }
+    I->>I: window.page_globals = { page_error:null, request_message, csrf_token:null }
     I->>GI: get_instance({ model:'page' })
     GI->>P: import + new + init
     I->>P: page.build(true)
@@ -77,10 +78,10 @@ sequenceDiagram
     P->>P: mount menu + active section/area
 ```
 
-The literal seed object in `index.js` sets only `api_errors`, `request_message`
+The literal seed object in `index.js` sets only `page_error`, `request_message`
 and `csrf_token` (plus `window.get_label` and the debug flags). The richer
 `page_globals` fields the rest of the client reads — `dedalo_data_lang`,
-`fallback_image`, `stream_readers`, `api_errors`, plus the
+`fallback_image`, `stream_readers`, plus the
 `DEDALO_API_URL` / `DEDALO_TOOLS_URLS` globals — are injected from the server
 `start` response by `page`'s `set_environment()`. The CSRF token starts `null` so
 the very first `start` request goes out unauthenticated (the server exempts
@@ -124,8 +125,9 @@ driven by `common.destroy` → `do_delete_self`, which calls `delete_instance(se
 
 `common.prototype.render(options)` (in `common.js`) is the dispatcher. It:
 
-- guards `page_globals.api_errors` (renders `render_server_response_error`),
-  missing context, and `permissions < 1` (renders a `no_access` span);
+- guards `page_globals.page_error` (the ONE page-level `ApiError`; a page-scope
+  instance renders `render_error_panel`), missing context, and
+  `permissions < 1` (renders a `no_access` span);
 - runs a status state-machine (`building` / `built` / `rendering` / `rendered`)
   with smart concurrency — identical in-progress requests join one waiter,
   differing requests queue last-write-wins;
@@ -178,24 +180,26 @@ they publish/subscribe. Lifecycle events are keyed by instance id (`built_<id>`,
 `self.events_tokens` and unsubscribed in `do_delete_self`. Common application
 events include `activate_component` / `deactivate_component`, `change_value` /
 `update_value` / `update_data`, `sync_data_<id_base_lang>`, `change_search_element`,
-`api_response_errors` and `notification`.
+`api_error` (one `ApiError` per failed request), `api_notices` and `notification`.
 
 ### 4. data_manager — RQO transport and caching
 
 `data_manager.request(options)` (in `data_manager.js`) serializes `options.body`
-to JSON, attaches the CSRF header, resets `page_globals.api_errors`, and dispatches via
-`_fetch_with_retry_and_timeout` (default 5 retries, 500 ms base, 5 s timeout).
-That driver does exponential backoff with a per-attempt `AbortController`,
-schedules a mid-attempt `check_server_health` probe that cancels the abort when
-the server is alive-but-busy, retries only on statuses
-`[408, 429, 500, 502, 503, 504]`, and surfaces progress through
-`render_msg_to_inspector`. Responses refresh `page_globals.csrf_token`; non-fatal
-`errors` publish `api_response_errors`; fatal errors are recorded via
-`_record_api_error` for the page renderer.
+to JSON, attaches the CSRF header, and dispatches via `fetch_api`
+(`api_transport.js`; default 5 retries, 500 ms base, 5 s timeout). That driver does
+exponential backoff with a per-attempt `AbortController`, schedules a mid-attempt
+`check_server_health` probe that only extends the deadline when the server is
+alive-but-busy, and retries an attempt only when its `ApiError` is `retryable` or
+the server sent `Retry-After`; a call that may be resent carries an
+`idempotency_key`. Every envelope (v2) refreshes `page_globals.csrf_token`. A
+FAILURE resolves `{ok:false, error}` with ONE `ApiError` and publishes `api_error`
+(dispatched by the page through `error_policy` / `handle_api_error`); a SUCCESS
+that carries `notices[]` publishes `api_notices`. Callers test
+`request_failed(api_response)` — see [Errors](../system/errors.md).
 
 Specialized actions: `get_element_context` (with `prevent_lock:true`),
-`resolve_model` (cached in `page_globals.models`), `get_matrix_ontology_locator`
-(cached in `page_globals.ontology_info`), `get_page_element`, and streaming via
+`resolve_model` (cached in `page_globals.models`), `get_page_element`, and
+streaming via
 `request_stream` / `request_fetch_stream` + `read_stream` (SSE/NDJSON, readers
 tracked in `page_globals.stream_readers` and released by
 `release_stream_reader`).

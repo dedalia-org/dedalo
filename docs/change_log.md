@@ -31,6 +31,11 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-duplicate-aggregate-and-term-budget`.
 
+- **A map layer name is shown as text, never run as markup.**
+
+    The layer switcher of the geolocation component displayed the stored layer identifier as
+    markup. It is now shown as plain text.
+
 - **The map tile relay refuses animated PNG and WebP images, as it already did animated GIFs.**
 
     A map tile is one picture. The tile relay already refused an animated GIF, because each frame costs the browser a full decode, but an animated PNG or an animated WebP with thousands of frames was relayed to every viewer of the record. Animated images of every type are now refused like the GIF, and the map shows the tile as unavailable.
@@ -76,6 +81,23 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **The audiovisual build progress stops when you leave the record, and another user's build no longer reloads your editor.**
+
+    The progress readout of a media build kept counting after the record was closed or
+    re-rendered. A build started by another user also made your component reload as if it were
+    yours. The readout now stops with the record, and only your own build reloads the component;
+    another user's build is re-checked quietly.
+
+- **Creating a record when the connection drops no longer risks a second record.**
+
+    When the answer to a "new record" click (a new section record, a duplicate, a new portal or
+    list element, a new thesaurus child, a note, a preset or a print layout) was lost on the way back,
+    a second click could create a second record. The second click now repeats the first request,
+    and the server answers with the record it already created. An edit whose save had an unknown
+    outcome also now stays marked as unsaved until it is confirmed, even if the field is changed back.
+
+    Wire contract: `WC-2026-12-06-client-unknown-outcome-replay`.
+
 - **Area dashboards count their activity in the database, so a long range no longer loads the whole audit log.**
 
     The activity chart of an area dashboard (1 month to 1 year) read every activity row of the
@@ -101,6 +123,17 @@ Merged since the last release; these ship with the next one.
 
     A file name set through `image_id` is now refused when it is the standard name of another component on the same record: the two images would have shared their files, so uploading or deleting one changed the other. Changing the folder value named by `additional_path` is now refused while files exist in the current folder, as renaming already was: the files stayed in the old folder and the record lost them. Delete the media first, then change the value. A media file name with a language suffix longer than 12 characters is no longer taken as a record's file by the record counter check.
 
+- **Thesaurus terms are easier to tap on a phone.**
+
+    A very short term in the thesaurus tree (one or two letters) was narrower than the 44-pixel
+    touch target on a phone. Every term is now at least that wide.
+
+- **The inspector shows the new modification date right after a save.**
+
+    When a save landed while the inspector was still loading the record information, the
+    inspector kept the information from before the save (modification date, configuration state).
+    It now reads it again.
+
 - **A file uploaded by an AI agent keeps its original name.**
 
     A media file an AI agent uploaded showed Dédalo's internal file name (for example `test99_test3_41.jpg`) as its original name, instead of the name the file had when it was sent. The record now keeps the name the file arrived with, without any folder path.
@@ -117,6 +150,12 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-search-bounds-and-identity`.
 
+- **A refused or failed request no longer changes the operator notice banner, and read-only records take no edit lock.**
+
+    The notice banner at the top of the page could be cleared or replaced by the answer to a
+    request that had failed. It now changes only from a successful answer. Opening a record you can
+    only read no longer takes an edit lock on it.
+
 - **Creating an identifying image from a video no longer leaves empty records behind.**
 
     **Create identifying image** in the posterframe tool now checks the video before it creates anything: a video with no file or with sound only is refused without adding a record to the portal. If the frame cannot be extracted after the record was created, that record is removed again. The image always goes to the image component the portal declares in its ontology. The list of records that can receive the image only shows records you can read, and a video referenced by more than 1000 records is refused with a message instead of loading them all.
@@ -127,9 +166,48 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-search-bounds-and-identity`.
 
+- **A list whose record count failed once shows its total again.**
+
+    When counting the records of a list failed (for example a slow count that timed out), the
+    list never showed a total again for that search until the page was reloaded. The next display
+    now counts again.
+
 - **Shifting all time codes of a transcription no longer merges marks that are out of order.**
 
     The time-code tool's **change all time codes** rewrote the marks one value at a time, so a transcription whose marks were not in time order in the text (a correction, a pasted passage) ended with several different marks on the same time. Each mark is now shifted from its own value in one pass. A shift that rounds the milliseconds up now carries into the seconds instead of writing a four-digit millisecond value that is no longer a time-code mark, and every time code the engine writes stays between 00:00:00.000 and 99:59:59.999.
+
+- **Dropping a record on a thesaurus term creates a term only when the tool can link it.**
+
+    In the cataloging tool, dropping a record on a term created a new empty term even when the
+    tool was not configured to link the record into it. Such a drop is now refused before anything
+    is created.
+
+- **Two thesaurus fields on one record open their own picker.**
+
+    With two thesaurus-backed fields on the same record, the second field reused the picker of
+    the first one, so a term chosen there was added to the first field. Each field now opens its own
+    picker.
+
+- **A thesaurus search that cuts a long level now lets you see the rest of it.**
+
+    A thesaurus search shows at most 300 terms per level. A level cut there ended at the cut, and
+    there was no way to see its other terms from the search result. A cut level now offers
+    "Show more", which adds the rest of the level, and a notice says the result is cut.
+
+- **The Time Machine preview shows the date of the version it shows.**
+
+    Clicking several versions quickly in the Time Machine could leave the date of an earlier
+    click next to the preview of the last one. The preview now shows only the date of the version
+    displayed.
+
+- **Automatic transcription no longer overwrites text you typed during the run, nor mixes languages.**
+
+    Text you saved or typed in the transcription while an automatic transcription was running
+    was replaced by the result without asking. The tool now asks again before replacing it. An
+    interrupted transcription is resumed only in the language it was transcribing, and the readiness
+    line names that language. Assigning speakers or rebuilding paragraphs while another language is
+    still loading is refused instead of writing one language's text into the other. The values in
+    the Record selector are shown as text.
 
 ### For administrators
 
@@ -463,9 +541,9 @@ Merged since the last release; these ship with the next one.
 
 - **A scoped publication run no longer publishes iconography scenes, iconography terms or IRI labels of records its user cannot read; an RDF document that reaches a link limit is published.**
 
-    When a user who is not a global administrator publishes, the values a field copies from other records — the scenes and terms of an iconography field, the label of an IRI — now come only from records that user may read, like the related records of a portal already did. The few value producers that still read another record unchecked are listed, with their reason, in the engine's own code.
+    When a user who is not a global administrator publishes, the values a field copies from other records — the scenes and terms of an iconography field (including a term whose label is itself taken from another record), the label of an IRI, the parents of a term — now come only from records that user may read, like the related records of a portal already did. An iconography term stored without a valid record reference is left out. The few value producers that still read another record unchecked are listed, with their reason, in the engine's own code.
 
-    An RDF document whose link reached its limit (too many skipped references, too many linked records) or links a record that has no identifier was held back on every run, so it was never published or never updated. It is now published without the part beyond the limit, and the run report names what was left out. A property that fails to resolve still holds the document back, keeping the previous one.
+    An RDF document whose link reached its limit (too many skipped references, too many linked records) or links a record that has no identifier was held back on every run, so it was never published or never updated. It is now published without the part beyond the limit, and the run report names what was left out. A property or a linked record that fails to resolve (for example a database timeout) still holds the document back, keeping the previous one.
 
     Wire contract: `WC-2026-12-11-diffusion-hop-target-frontier`, `WC-2026-12-11-diffusion-field-failure-holds-record`, `WC-2026-12-11-rdf-link-depth-bound`.
 
@@ -494,6 +572,12 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-retry-drain-single-flight`.
 
+- **The diffusion server panel no longer misses an update that arrives with the keep-alive signal.**
+
+    The live view of the diffusion server control widget skipped a status update when it arrived
+    in the same chunk as the server's keep-alive line, so the panel could stay on an old state. It
+    now reads the stream with the same parser as the rest of the client.
+
 - **A published value is no longer altered by `$` sequences or `${…}` text it contains.**
 
     Publishing text with reference tags (`get_diffusion_v5_references_html`) copied a reference whose stored data contained `$'`, `$&` or `` $` `` incorrectly — the published text repeated parts of itself, and a record with many such tags could stop the publication run by exhausting its memory. An RDF property built from a `text_format` template also replaced `${…}` text that an editor had typed inside a value. Both now publish the stored text exactly as written.
@@ -505,6 +589,13 @@ Merged since the last release; these ship with the next one.
     A control character pasted into a field (a vertical tab from a word processor, for example) used to be copied into the published XML and RDF files, and every XML reader then refused the whole file and the merged feed. Such characters are now published as the replacement character `�`. The merged XML document of a publication that spans two sections no longer repeats the `<?xml …?>` declaration in the middle of the file.
 
     Wire contract: `WC-2026-12-11-diffusion-xml-rdf-well-formed`.
+
+- **Ticking a new thesaurus no longer re-imports the installed thesauri it depends on.**
+
+    In Maintenance › Install hierarchies, ticking a new thesaurus also ticked the thesauri it
+    declares, including those already installed, which then were re-imported and their data
+    replaced. Installed dependencies are no longer ticked: only the hierarchies you tick yourself
+    are replaced.
 
 - **Generating a hierarchy refuses a typology that does not exist.**
 
@@ -850,6 +941,15 @@ Merged since the last release; these ship with the next one.
     and offers the instance's `--refresh-units` command. See
     [Re-rendering the units](./install/multi_instance.md#re-rendering-the-units).
 
+- **The code update panel reports a migration failure that is never rolled back, and the restore dialog offers the backup waiver when the backup has aged.**
+
+    When a new version failed its database migration without changing the database and the
+    automatic rollback did not come, the update panel kept waiting for ever. It now reports the
+    failure when the wait ends. The restore dialog decided whether to offer the "without a recent
+    database backup" option from the state the panel had when it was opened; a backup that aged
+    meanwhile was refused by the server with no option on screen. The dialog now checks again when
+    it opens and before it sends the restore.
+
 - **The update panel shows, before you press Update, the backup-folder problems that used to stop the update only after the database backup check.**
 
     Two problems with where a code update puts the previous code were found only after the update
@@ -983,7 +1083,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 42 entries"
+??? note "Wire contract — 43 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -1003,6 +1103,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-machine-name-derived-grammar`
     - `WC-2026-12-11-media-access-mode-superuser-door`
     - `WC-2026-12-11-media-item-shape`
+    - `WC-2026-12-11-media-job-instance-owner-ids`
     - `WC-2026-12-11-media-served-tree-allowlist`
     - `WC-2026-12-11-media-streams-named-entries`
     - `WC-2026-12-11-media-tool-lang-rule`

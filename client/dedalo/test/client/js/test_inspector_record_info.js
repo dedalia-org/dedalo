@@ -9,6 +9,7 @@ import '../../../core/inspector/js/inspector.js';
 import {
 	fill_record_info_nodes,
 	format_record_info_date,
+	invalidate_record_info,
 	load_record_info,
 } from '../../../core/inspector/js/render_inspector.js';
 
@@ -115,6 +116,33 @@ describe(`INSPECTOR RECORD INFO`, function () {
 		resolve_request({ data: true, record_info: payload });
 		assert.isNull(await pending);
 		assert.equal(nodes.created.textContent, '', 'stale payload not written');
+	});
+
+	it(`an answer sent BEFORE a save is neither cached nor written; the load asks again (RCY-297)`, async () => {
+		const pre_save = { ...payload, modified: null };
+		const post_save = {
+			...payload,
+			modified: { date: '2026-03-04 05:06:07', user_id: 7, user_name: 'ann' },
+		};
+		const resolvers = [];
+		data_manager.request = () =>
+			new Promise((resolve) => {
+				resolvers.push(resolve);
+			});
+		const self = make_self(5);
+		const nodes = self.element_info_container.record_info_nodes;
+		const pending = load_record_info(self);
+		assert.equal(resolvers.length, 1);
+		invalidate_record_info(self); // the inspector's 'save' handler, mid-flight
+		resolvers[0]({ data: true, record_info: pre_save });
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		assert.equal(resolvers.length, 2, 'the pre-save answer triggers a fresh request');
+		assert.equal(nodes.modified.textContent, '', 'the pre-save answer is not written');
+		assert.isNull(self.record_info_cache, 'nor cached');
+		resolvers[1]({ data: true, record_info: post_save });
+		assert.deepEqual(await pending, post_save);
+		assert.include(nodes.modified.textContent, '04-03-2026 05:06:07');
+		assert.deepEqual(self.record_info_cache.value, post_save, 'the post-save answer is the cache');
 	});
 
 	it(`fill releases the reserved height (no stuck min-height / loading)`, () => {

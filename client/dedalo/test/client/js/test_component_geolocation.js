@@ -1199,6 +1199,84 @@ describe(`COMPONENT_GEOLOCATION EMPTY RECORD FIRST-VALUE CREATION`, function() {
 
 
 
+	it(`a stored layer_id is TEXT in the layer control, never markup (RCY-290)`, async function() {
+
+		const instance	= await build_empty_instance('layer_id_markup')
+		const node		= await instance.render()
+		component_container.appendChild(node)
+
+		const map_holder = create_map_holder(component_container, 0)
+		await instance.get_map(map_holder, 0)
+		instance.ar_layer_loaded	= []
+		instance.layer_control		= instance.layer_control || L.control.layers({}).addTo(instance.map)
+
+		// lib_data[].layer_id is record data any editor's save can set
+		const hostile = '<img src=x onerror="window.dedalo_layer_xss=1"><b>x</b>'
+		window.dedalo_layer_xss = 0
+		instance.load_layer({layer_id: hostile, layer_data: {type: 'FeatureCollection', features: []}})
+		await tick()
+
+		const container = instance.layer_control.getContainer()
+		assert.isNull(container.querySelector('img'), 'the layer name expected to be text, never an element')
+		assert.isNull(container.querySelector('b'), 'no markup expected parsed')
+		assert.include(container.textContent, hostile, 'expected the stored id shown as the text it is')
+		assert.strictEqual(window.dedalo_layer_xss, 0, 'nothing expected to have run')
+
+		await instance.destroy(true)
+		while (component_container.firstChild) {
+			component_container.removeChild(component_container.firstChild)
+		}
+	});
+
+
+
+	it(`a layer ticked in the control stays its NUMERIC id, so its drawings save (RCY-290)`, async function() {
+
+		const instance	= await build_empty_instance('layer_id_numeric')
+		const node		= await instance.render()
+		component_container.appendChild(node)
+
+		const map_holder = create_map_holder(component_container, 0)
+		await instance.get_map(map_holder, 0)
+		instance.ar_layer_loaded	= []
+		instance.layer_control		= instance.layer_control || L.control.layers({}).addTo(instance.map)
+
+		// the stored shape: layer_id is a NUMBER, and update_draw_data matches
+		// ar_layer_loaded by strict equality — an escaped display name ("1")
+		// as the active id would drop every drawing on that layer
+		const layer_1 = {layer_id: 1, layer_data: {type: 'FeatureCollection', features: []}}
+		const layer_2 = {layer_id: 2, layer_data: {type: 'FeatureCollection', features: []}}
+		instance.ar_layer_loaded = [layer_1, layer_2]
+		instance.load_layer(layer_1)
+		instance.load_layer(layer_2)
+		await tick()
+
+		// the operator's gesture: untick layer 1, tick it again in the control
+		const container	= instance.layer_control.getContainer()
+		const inputs	= [...container.querySelectorAll('input.leaflet-control-layers-selector')]
+		const label_of	= (input) => input.closest('label')?.textContent.trim()
+		const input_1	= inputs.find(input => label_of(input)==='1')
+		assert.isOk(input_1, 'expected the overlay of layer 1 in the control')
+		input_1.click()
+		input_1.click()
+		await tick()
+
+		assert.strictEqual(instance.active_layer_id, 1, 'the active layer expected to be the stored NUMBER 1')
+		assert.strictEqual(instance.update_draw_data(1), true, 'control: layer 1 is loaded')
+		assert.strictEqual(
+			instance.update_draw_data(instance.active_layer_id),
+			true,
+			'a drawing on the ticked layer expected to be recorded'
+		)
+
+		await instance.destroy(true)
+		while (component_container.firstChild) {
+			component_container.removeChild(component_container.firstChild)
+		}
+	});
+
+
+
 	it(`map_update_coordinates copies a POPULATED caller onto an empty record`, async function() {
 
 		const instance	= await build_empty_instance('empty_observer')

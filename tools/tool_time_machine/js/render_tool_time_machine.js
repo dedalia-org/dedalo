@@ -569,6 +569,15 @@ export const bulk_revert_summary_message = function(data, get_label=()=>null) {
 */
 export const add_component = async (self, component_container, lang_value, label, mode, matrix_id=null) => {
 
+	// load token (RCY-302): every call supersedes the previous load into this
+	// container. The spinner drops a superseded load's NODE, but the time label
+	// is appended by the callback itself — without the token a row clicked
+	// before the last one still appended its timestamp beside the last row's
+	// snapshot (two labels, one snapshot, Apply restoring the latest row).
+		const load_token = (component_container.tm_load_token || 0) + 1
+		component_container.tm_load_token = load_token
+		const is_current = () => component_container.tm_load_token===load_token
+
 	// user select blank lang_value case
 		if (!lang_value) {
 			while (component_container.firstChild) {
@@ -589,6 +598,9 @@ export const add_component = async (self, component_container, lang_value, label
 					const component = matrix_id===null
 						? self.main_element
 						: await self.get_component(lang_value, mode, matrix_id)
+					if (!is_current()) {
+						return null // superseded: a later row owns the container
+					}
 
 				// set permissions as read
 					component.context.permissions = 1
@@ -604,9 +616,12 @@ export const add_component = async (self, component_container, lang_value, label
 					if (node) {
 						node.classList.add('disabled_component')
 					}
+					if (!is_current()) {
+						return null // superseded while rendering: no label either
+					}
 
 				// time_label_node
-					const time_label_node = ui.create_dom_element({
+					ui.create_dom_element({
 						element_type	: 'div',
 						class_name		: 'time_label',
 						inner_html		: label,

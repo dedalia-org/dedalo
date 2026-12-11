@@ -73,6 +73,7 @@ import {
 	run_phase_since,
 	run_progress,
 	running_run_step,
+	SCHEMA_ROLLBACK_WAIT_MS,
 	SERVER_GONE_MS,
 	UPDATE_PHASES,
 } from '../../client/dedalo/core/area_maintenance/widgets/update_code/js/update_code_phases.js';
@@ -1669,6 +1670,82 @@ describe('running update run: no verdict while the server says it is not termina
 			checked++;
 		}
 		expect(checked).toBeGreaterThan(10);
+	});
+
+	// RCY-300: 'schema_failed' waits for the watchdog's rollback, but the wait
+	// ends — before the fix it re-armed the tick forever. The wait is the
+	// watchdog's boot grace + cadence from the FIRST sighting, never the
+	// server-gone deadline (which would call the rollback missing ~13 min early).
+	test("health_tick_verdict: 'schema_failed' waits SCHEMA_ROLLBACK_WAIT_MS, then is 'deadline' (RCY-300)", () => {
+		const state = { ...init_phase_state('7.0.1'), mode: 'polling' };
+		const first = 5000;
+		const tick = (now: number, schema_failed_since: number | null) =>
+			health_tick_verdict({
+				version: '7.0.0',
+				progress: run_progress(null),
+				run: null,
+				run_state: null,
+				deadline: 1000, // the server-gone deadline, long past: not the wait
+				now,
+				state,
+				digest: null,
+				boot_schema: 'failed',
+				boot_schema_moved: false,
+				schema_failed_since,
+			});
+		expect(tick(first, null).action).toBe('schema_failed'); // the first sighting
+		expect(tick(first + SERVER_GONE_MS + 1, first).action).toBe('schema_failed');
+		expect(tick(first + SCHEMA_ROLLBACK_WAIT_MS - 1, first).action).toBe('schema_failed');
+		const late = tick(first + SCHEMA_ROLLBACK_WAIT_MS, first);
+		expect(late.action).toBe('deadline');
+		expect((late.ending as { outcome?: string } | null)?.outcome).toBe('schema_failed');
+		// the poller keeps the first sighting and words that deadline as the
+		// schema failure, not 'server gone'
+		expect(render_src).toContain('schema_failed_since = schema_failed_since ?? Date.now()');
+		expect(render_src).toContain("verdict.ending?.outcome==='schema_failed'");
+	});
+
+	// the rollback RESTARTS the service: /health is unreachable for a while
+	// INSIDE the wait — that is no server-gone verdict (RCY-300 review)
+	test("health_tick_verdict: an unreachable /health after 'schema_failed' polls through the rollback wait (RCY-300)", () => {
+		const state = { ...init_phase_state('7.0.1'), mode: 'polling' };
+		const first = 5000;
+		const gone = (now: number, schema_failed_since: number | null) =>
+			health_tick_verdict({
+				version: null,
+				progress: null,
+				run: null,
+				run_state: null,
+				deadline: first + 1000, // the server-gone deadline, set before the sighting
+				now,
+				state,
+				digest: null,
+				schema_failed_since,
+			});
+		expect(gone(first + SERVER_GONE_MS + 1, first).action).toBe('poll');
+		expect(gone(first + SCHEMA_ROLLBACK_WAIT_MS - 1, first).action).toBe('poll');
+		expect(gone(first + SCHEMA_ROLLBACK_WAIT_MS, first).action).toBe('deadline');
+		// CONTROL: no sighting, the server-gone deadline holds
+		expect(gone(first + 1000, null).action).toBe('deadline');
+	});
+
+	// the wait is the WATCHDOG's: its grace and its probe period, read from the
+	// shipped units — a longer grace or a slower timer must move the constant
+	test('SCHEMA_ROLLBACK_WAIT_MS outlasts the shipped watchdog grace + two probe periods (RCY-300)', () => {
+		const service = readFileSync(
+			join(import.meta.dir, '..', '..', 'deploy/dedalo-ts-watchdog.service'),
+			'utf8',
+		);
+		const timer = readFileSync(
+			join(import.meta.dir, '..', '..', 'deploy/dedalo-ts-watchdog.timer'),
+			'utf8',
+		);
+		const grace = Number(/--grace\s+(\d+)/.exec(service)?.[1]);
+		const period = Number(/^OnUnitActiveSec=(\d+)\s*$/m.exec(timer)?.[1]);
+		expect(grace).toBeGreaterThan(0);
+		expect(period).toBeGreaterThan(0);
+		expect(SCHEMA_ROLLBACK_WAIT_MS).toBeGreaterThanOrEqual((grace + 2 * period) * 1000);
+		expect(SCHEMA_ROLLBACK_WAIT_MS).toBeGreaterThan(SERVER_GONE_MS);
 	});
 
 	// OUTCOME (review #11): the poll's whole decision is health_tick_verdict, in its

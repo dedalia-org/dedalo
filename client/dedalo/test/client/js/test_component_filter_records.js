@@ -281,6 +281,18 @@ describe(`COMPONENT_FILTER_RECORDS DATA OPERATIONS`, function() {
 
 
 
+	// a save in flight leaves the instance 'changing' (and a refresh then would
+	// race it): wait until it is back, bounded
+	const settled = async () => {
+		await new Promise(resolve => setTimeout(resolve, 50))
+		const until = Date.now() + 9000
+		while ((instance.status==='changing' || instance.saving===true) && Date.now() < until) {
+			await new Promise(resolve => setTimeout(resolve, 50))
+		}
+	}
+
+
+
 	it(`change data via change_value (update)`, async function() {
 
 		const inputs = node.querySelectorAll('input[type="text"].input_value')
@@ -293,7 +305,8 @@ describe(`COMPONENT_FILTER_RECORDS DATA OPERATIONS`, function() {
 		input.value = '5,10,15'
 		input.dispatchEvent(new Event('change', { bubbles: true }))
 
-		await new Promise(resolve => setTimeout(resolve, 500))
+		// the entry follows the SAVE: wait for it to settle, not a fixed tick
+		await settled()
 
 		const entry = (instance.data.entries || []).find(el => el.tipo===row_tipo)
 		assert.isOk(entry, `an entry for ${row_tipo} expected after the update`)
@@ -317,7 +330,7 @@ describe(`COMPONENT_FILTER_RECORDS DATA OPERATIONS`, function() {
 		input.value = ''
 		input.dispatchEvent(new Event('change', { bubbles: true }))
 
-		await new Promise(resolve => setTimeout(resolve, 500))
+		await settled()
 
 		const entry = (instance.data.entries || []).find(el => el.tipo===row_tipo)
 		assert.isNotOk(entry, `no entry for ${row_tipo} expected after clearing the input`)
@@ -399,6 +412,7 @@ describe(`COMPONENT_FILTER_RECORDS DATA OPERATIONS`, function() {
 
 	it(`refresh rebuilds component content`, async function() {
 
+		await settled()
 		await instance.refresh()
 
 		assert.isOk(instance.node, 'node expected after refresh')

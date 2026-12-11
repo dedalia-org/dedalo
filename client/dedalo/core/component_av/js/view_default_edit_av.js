@@ -173,22 +173,63 @@ const get_content_data_edit = function(self) {
 
 
 /**
+* IS_OWN_JOB
+* Whether an activity row is the READER's own job (its owner-only stream is
+* ours to follow). Decided by the explicit server field `own` (boolean) when
+* the row carries it; until then by the server's documented contract that
+* `owner_name` is a key ONLY on foreign rows (activity.ts
+* stampForeignOwnerNames) — its PRESENCE, never its value: a foreign owner
+* whose name does not resolve arrives as `owner_name: null`, and reading that
+* as "mine" followed a stream the server refuses and refreshed in a tight loop
+* for the life of the build (RCY-293).
+* @param {Object} job - activity row
+* @returns {boolean}
+*/
+export const is_own_job = function(job) {
+	if (typeof job?.own==='boolean') {
+		return job.own
+	}
+	return job!==null && typeof job==='object' && !Object.hasOwn(job, 'owner_name')
+}//end is_own_job
+
+
+
+/**
+* STOP_BUILD_PROGRESS
+* Stop the running-build readout's ticker this instance holds, if any.
+* Called by every re-render, by finish and by component_av.destroy (RCY-289).
+* @param {Object} self - component_av instance
+* @returns {void}
+*/
+export const stop_build_progress = function(self) {
+	if (typeof self?.build_progress_stop==='function') {
+		self.build_progress_stop()
+	}
+	if (self) {
+		self.build_progress_stop = null
+	}
+}//end stop_build_progress
+
+
+
+/**
 * RENDER_RUNNING_BUILD
 * While a media build holds THIS component (the upload's transcode, a version
 * build — one per component, A1-01), show its progress where the player will be,
 * and re-render when it ends; otherwise hand the area back to the upload click.
 *
 * The live stream (get_job_events) is OWNER-only, so another operator's build is
-* re-checked through the record-scoped get_record_jobs instead (`owner_name` is
-* set only on a job that is not the reader's own). Both handles die with the
-* instance (component_av destroy).
+* re-checked through the record-scoped get_record_jobs instead (is_own_job). A
+* stream that ends while the job is still listed falls back to that recheck.
+* Every handle — follower, recheck timer, readout ticker — dies with the
+* instance (component_av destroy) or the next render.
 *
 * @param {Object} self - component_av instance
 * @param {HTMLElement} content_value
 * @param {Function} enable_upload - offers the upload click (no build running)
 * @returns {Promise<void>}
 */
-const render_running_build = async function(self, content_value, enable_upload) {
+export const render_running_build = async function(self, content_value, enable_upload) {
 
 	// the hold is keyed by lang: null (the untranslatable slot) unless translatable
 	const lang = self.context?.translatable===true && self.lang && self.lang!=='lg-nolan'
@@ -207,6 +248,10 @@ const render_running_build = async function(self, content_value, enable_upload) 
 	// following its job then would leave a stream nobody releases
 	const token = {}
 	self.build_watch_token = token
+	// and its timed recheck: a re-render arms its own (no orphan timer firing
+	// a get_record_jobs after the render it belonged to is gone)
+	clearTimeout(self.build_recheck_timer)
+	self.build_recheck_timer = null
 	const job = find_build(await get_record_jobs(self.section_tipo, self.section_id))
 	if (self.build_watch_token!==token) {
 		return
@@ -221,29 +266,25 @@ const render_running_build = async function(self, content_value, enable_upload) 
 		class_name		: 'media_build_progress',
 		parent			: content_value
 	})
+	// the readout's 1 s ticker lives until stop(): kept on the instance so a
+	// re-render or destroy stops it (RCY-289 — a cancelled follower gets no
+	// on_done, so finish alone leaked one interval per render)
+	stop_build_progress(self)
 	const progress_ui = render_job_progress(job, build_node)
+	self.build_progress_stop = progress_ui.stop
 	const finish = () => {
-		progress_ui.stop()
+		stop_build_progress(self)
 		if (self.status==='rendered') {
 			self.refresh({ build_autoload : true })
 		}
 	}
 
-	if (!job.owner_name) {
-		self.job_followers.follow(job.job_id, {
-			on_frame : (frame) => {
-				if (frame && typeof frame.progress==='number') {
-					progress_ui.update(frame.progress)
-				}
-			},
-			on_done : finish
-		})
-		return
-	}
-	// another operator's build: no stream for us — look again until it is gone
+	// another operator's build (or ours, when the stream could not say): no
+	// stream — look again until it is gone
 	const recheck = async () => {
 		const current = find_build(await get_record_jobs(self.section_tipo, self.section_id))
 		if (self.build_watch_token!==token) {
+			progress_ui.stop()
 			return
 		}
 		if (!current) {
@@ -252,6 +293,28 @@ const render_running_build = async function(self, content_value, enable_upload) 
 		}
 		progress_ui.update(current.progress)
 		self.build_recheck_timer = setTimeout(recheck, 10000)
+	}
+
+	if (is_own_job(job)) {
+		self.job_followers.follow(job.job_id, {
+			on_frame : (frame) => {
+				if (frame && typeof frame.progress==='number') {
+					progress_ui.update(frame.progress)
+				}
+			},
+			// the stream's end is not the job's: a refused or lost stream (a
+			// not-found frame, no frame at all) of a job still listed as running
+			// falls back to the timed recheck — never an immediate refresh that
+			// re-renders straight into the same running job (RCY-293)
+			on_done : () => {
+				if (self.build_watch_token!==token) {
+					progress_ui.stop()
+					return
+				}
+				recheck()
+			}
+		})
+		return
 	}
 	self.build_recheck_timer = setTimeout(recheck, 10000)
 }//end render_running_build

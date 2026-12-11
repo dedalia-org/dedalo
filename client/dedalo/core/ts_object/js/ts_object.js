@@ -20,6 +20,7 @@
 	import {event_manager} from '../../common/js/event_manager.js'
 	import {dd_request_idle_callback, when_in_dom} from '../../common/js/events.js'
 	import {data_manager} from '../../common/js/data_manager.js'
+	import {request_once} from '../../common/js/unknown_outcome.js'
 	import {render_edit_ts_object} from './render_edit_ts_object.js'
 	import {render_children, reveal_child} from './view_default_edit_ts_object.js'
 	import {ApiError, CLIENT_ERROR, request_failed, response_data} from '../../common/js/api_error.js'
@@ -1600,10 +1601,10 @@ ts_object.prototype.add_child = async function() {
 			source	: source
 		}
 
-	// API request
-		const api_response = await data_manager.request({
-			use_worker	: false,
-			body		: rqo
+	// API request — ONCE (RCY-288): an add_child whose outcome is unknown is
+	// replayed by the next add under the same parent, never a second empty term
+		const api_response = await request_once('ts.add_child|' + this.section_tipo + '|' + this.section_id, {
+			body : rqo
 		})
 
 		// debug
@@ -2421,9 +2422,15 @@ ts_object.prototype.show_indexations = async function(options) {
 *     ar_elements, permissions_*, ... }
 * @param {Array} to_hilite - Locators of the actual search hits (leaf nodes).
 *   Shape: [{ section_tipo: string, section_id: string }, ...]
+* @param {Object} [options]
+* @param {Object} [options.level_pagination] - the levels the answer CUT, keyed by
+*   the opened ancestor's ts_id: {total, limit, offset:0} (RCY-224). A level shown
+*   whole has no entry; its opened children get its page, so "Show more" reaches
+*   the rest of the level.
+* @param {boolean} [options.truncated] - the answer cut something: the operator is told.
 * @returns {Promise<boolean>} true on success; false when data is invalid.
 */
-ts_object.prototype.parse_search_result = async function( data, to_hilite ) {
+ts_object.prototype.parse_search_result = async function( data, to_hilite, options={} ) {
 	const start_time = performance.now();
 	if(SHOW_DEBUG===true) {
 		console.warn('parse_search_result data:', data, to_hilite);
@@ -2473,7 +2480,18 @@ ts_object.prototype.parse_search_result = async function( data, to_hilite ) {
 
 	// 3. Open the branches, top-down by construction (explicit recursion:
 	// a child branch only opens after its parent rendered it)
-	await open_search_branches(node_info, to_open)
+	await open_search_branches(node_info, to_open, options?.level_pagination || null)
+
+	// a cut answer is SAID (RCY-224): the opened levels it cut carry their page,
+	// and the operator learns why a level ends early
+	if (options?.truncated===true) {
+		event_manager.publish('notification', {
+			msg			: get_label.thesaurus_search_truncated
+				|| 'Too many terms to show them all: some opened levels are cut. Use “Show more” in a level to see the rest.',
+			type		: 'warning',
+			remove_time	: 8000
+		})
+	}
 
 	// 4. Hilite found nodes and scroll to the first one.
 	// (!) Awaited on purpose: the 'loading' state of the calling navigate()
@@ -2648,9 +2666,11 @@ const hierarchize_search_instances = function(node_info) {
 * cascade will attempt to look up instances that do not yet have DOM nodes.
 * @param {Map} node_info - Map built by build_search_instances.
 * @param {Set<string>} to_open - Set of ts_id strings to expand.
+* @param {Object|null} [level_pagination] - ts_id → {total, limit, offset} of the
+*   levels the answer cut (RCY-224)
 * @returns {Promise<boolean>} Always resolves to true.
 */
-const open_search_branches = async function(node_info, to_open) {
+const open_search_branches = async function(node_info, to_open, level_pagination=null) {
 
 	const open_branch = async (ts_id) => {
 
@@ -2683,15 +2703,24 @@ const open_search_branches = async function(node_info, to_open) {
 		}
 
 		// REPLACE the instance children_data with the hierarchized children: the
-		// server sends each opened ancestor's unpaged, position-ordered sibling list
-		// (src/core/ts_object/search.ts expandAncestorLevel). Merging into a
-		// pre-search list (possibly paged or stale) would feed save_order a wrong
-		// array — the order control is live in search mode. The list is NOT always
-		// complete (a polyhierarchy ancestor path); the server refuses any list that
-		// is not the parent's exact children (WC-2026-11-07-save-order-complete-list).
+		// server sends each opened ancestor's position-ordered sibling list
+		// (src/core/ts_object/search.ts expandSiblings) — whole, or CUT at
+		// TREE_SEARCH_SIBLINGS_PER_LEVEL / the node budget, and then the level's
+		// page rides in level_pagination[ts_id] ({total, limit: the leading
+		// positions covered, offset: 0}; the hit's own path node may sit past
+		// limit). The page makes "Show more" fetch the rest through
+		// get_children_data (RCY-224) — pagination:null left it unreachable.
+		// Merging into a pre-search list (possibly paged or stale) would feed
+		// save_order a wrong array — the order control is live in search mode.
+		// The list is NOT always complete (a cut level, a polyhierarchy ancestor
+		// path); the server refuses any list that is not the parent's exact
+		// children (WC-2026-11-07-save-order-complete-list).
+		const level_page = level_pagination?.[ts_id]
 		instance.children_data = {
 			ar_children_data	: [...info.children],
-			pagination			: null
+			pagination			: (level_page && typeof level_page==='object')
+				? { ...level_page }
+				: null
 		}
 
 		// Render and attach children nodes (synchronous attach: when this

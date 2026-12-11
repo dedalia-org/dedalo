@@ -30,6 +30,7 @@
 
 // import
 	import {data_manager} from '../../common/js/data_manager.js'
+	import {request_once} from '../../common/js/unknown_outcome.js'
 	import {get_instance} from '../../common/js/instances.js'
 	import {create_source} from '../../common/js/common.js'
 	import {preset_scope_tipo} from './preset_scope.js'
@@ -705,16 +706,16 @@ export const create_new_search_preset = async function(options) {
 		section_tipo	: 'dd128'
 	}
 
-	// data_manager. create
+	// data_manager. create — ONCE (RCY-288): an unknown-outcome creation is
+	// replayed, never re-run
 	const rqo = {
 		action	: 'create',
 		source	: {
 			section_tipo : section_tipo
 		}
 	}
-	const api_response = await data_manager.request({
-		body		: rqo,
-		use_worker	: true
+	const api_response = await request_once('preset.create|' + section_tipo, {
+		body : rqo
 	})
 
 	const new_section_id = response_data(api_response)

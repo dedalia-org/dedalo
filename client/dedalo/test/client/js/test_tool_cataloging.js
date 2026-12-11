@@ -35,6 +35,8 @@ import {data_manager} from '../../../core/common/js/data_manager.js'
 import {event_manager} from '../../../core/common/js/event_manager.js'
 import {section} from '../../../core/section/js/section.js'
 import {tool_cataloging} from '../../../tools/tool_cataloging/js/tool_cataloging.js'
+import {tool_common} from '../../../core/tools_common/js/tool_common.js'
+import {term_drop_kind} from '../../../core/ts_object/js/drag_and_drop.js'
 import {
 	compute_used_keys,
 	get_catalog_target_tipos,
@@ -91,6 +93,64 @@ describe('TOOL_CATALOGING CLIENT TEST', function() {
 		assert.equal(typeof tool_cataloging.prototype.refresh_used_state, 'function', 'expected refresh_used_state defined')
 	})
 
+})
+
+
+
+describe('TOOL_CATALOGING TERM LINK GUARD (RCX-169 class)', function() {
+
+	this.timeout(10000)
+
+	// the REAL init/destroy: a drop on a term links only through the guard the
+	// tool registers. Only the generic tool_common init is stubbed (it reads the
+	// tool's context from the server); it sets what the generic init sets here,
+	// the tool_config.
+	const link_payload = {
+		caller	: 'tool_cataloging',
+		locator	: { section_tipo : 'test3', section_id : '1' }
+	}
+	const with_init = async (tool_config, fn) => {
+		const original_init = tool_common.prototype.init
+		tool_common.prototype.init = async function() {
+			this.tool_config = tool_config
+			return true
+		}
+		const instance = new tool_cataloging()
+		try {
+			await instance.init({})
+		} finally {
+			tool_common.prototype.init = original_init
+		}
+		try {
+			await fn(instance)
+		} finally {
+			if (instance.release_link_guard) {
+				await instance.destroy(true).catch(() => {})
+			}
+		}
+		return instance
+	}
+
+	it('a configured tool lets a drop LINK; destroy withdraws it', async function() {
+		const instance = await with_init(
+			{ set_new_thesaurus_value : { tipo : 'test80', section_tipo : 'test3' } },
+			(instance) => {
+				assert.strictEqual(term_drop_kind(link_payload), 'link', 'the configured tool links the dropped record')
+				assert.isFunction(instance.release_link_guard, 'init keeps the release')
+			}
+		)
+		assert.strictEqual(instance.release_link_guard, null, 'destroy released the guard')
+		assert.isNull(term_drop_kind(link_payload), 'no live tool: nobody links, the drop is refused')
+	})
+
+	it('a tool WITHOUT set_new_thesaurus_value refuses the drop before a term is born', async function() {
+		await with_init({}, () => {
+			assert.isNull(term_drop_kind(link_payload), 'nowhere to put the locator: refused')
+		})
+		await with_init({ set_new_thesaurus_value : { section_tipo : 'test3' } }, () => {
+			assert.isNull(term_drop_kind(link_payload), 'no target component tipo: refused')
+		})
+	})
 })
 
 

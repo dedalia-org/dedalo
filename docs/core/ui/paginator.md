@@ -253,9 +253,9 @@ turn no longer blinks the controls; the pointer lock is still immediate.
   the most common caller. `section.js` creates the paginator
   (`new paginator(); init({caller:self, mode:self.mode})`), subscribes to
   `paginator_goto_<id>` and routes it through `section.update_pagination(offset)`
-  → `section.navigate(...)`. The section's list views (`view_default_list`,
-  `view_base_list`, `view_thesaurus_list`, the user-preset views,
-  `view_default_edit`) call `paginator.build()` then `paginator.render()`.
+  → `section.navigate(...)`. The section's views (`view_default_list_section`,
+  `view_base_list_section`, `view_thesaurus_list_section`, the user-preset views,
+  `view_default_edit_section`) call `paginator.build()` then `paginator.render()`.
 - **[component_portal](../components/component_portal.md)** — uses the `micro`
   view and is the only caller wiring **all three** events: `paginator_goto_`
   (set offset + navigate), `paginator_show_all_` (set `offset=0`, `limit=0`),

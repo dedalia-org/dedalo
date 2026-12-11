@@ -92,8 +92,9 @@ entry point for rendering any instance. It runs **before** any component-specifi
 code:
 
 1. **Pre-render guards** (each short-circuits to an error/empty node):
-    - `page_globals.api_errors` is non-empty → renders
-      `render_server_response_error(...)` (full-page error panel).
+    - `page_globals.page_error` is set (the ONE page-level `ApiError`) and the
+      instance is page scope → renders `render_error_panel(...)` (full-page
+      error panel).
     - `type === 'component'` and `context` is falsy → renders an
       `invalid context` error.
     - `permissions < 1` → renders a `<span class="no_access">` and returns.
@@ -122,7 +123,7 @@ code:
 
 ```mermaid
 flowchart TB
-    R["common.render(options)"] --> G{"guards:<br/>api_errors / context / permissions"}
+    R["common.render(options)"] --> G{"guards:<br/>page_error / context / permissions"}
     G -->|fail| ERR["error / no_access node"]
     G -->|ok| ST{"status<br/>state-machine"}
     ST -->|building| W1["wait built_&lt;id&gt; → re-render"]
@@ -348,11 +349,17 @@ search, `tool_export`, portals and the page shell (not the per-component views):
 
 | export | purpose |
 | --- | --- |
-| `render_server_response_error(errors)` | full-page error panel from a server `errors` array (the dispatcher uses this for `page_globals.api_errors`); handles `not_logged`, `invalid_page_element` and generic `data_manager` cases |
 | `render_stream(options)` | a live SSE/NDJSON progress panel (spinner + info + Stop), returning `update_info_node()` to drive on each chunk |
 | `render_error(error)` | a standard inline error block (`wrapper_error` → `error_wrap` → type/msg/info) from a single error or array |
 | `render_components_list(options)` | a draggable component/section-group picker for a section, with recursive portal/autocomplete drill-down; a relation pointing to several sections gets a section selector in the drilled level (one entry per real-section family when the caller sets `group_target_sections`, one per section otherwise — `get_target_choices`) |
 | `render_lang_behavior_check(self)` | the "search in all languages" toggle for translatable search components; mutates `self.data.q_lang` and publishes `change_search_element` |
+
+A server refusal is not rendered by `render_common.js`: every `ApiError` goes
+through `core/common/js/render_api_error.js` (`render_error_toast`,
+`render_error_inline`, `render_error_panel`, `render_error_modal`), and the
+surface is chosen by the code's action in `error_policy.js` — `auth.not_logged`
+raises the re-login modal, `perm.denied` the no-access page. See
+[the error system](../system/errors.md).
 
 ## Related
 

@@ -2121,7 +2121,9 @@ describe('tool_transcription interrupted-run recovery', () => {
 		expect(client).toContain("action_key		: 'action_use_saved_model'");
 
 		const source = await Bun.file(`${TOOL_DIR}/js/tool_transcription.js`).text();
-		expect(source).toContain('const resume_id = partial_id( self )');
+		// the run's key names the language it transcribes (RCY-303); the panel's
+		// default is the shown language — the outcome leg is the client suite's
+		expect(source).toContain('const resume_id = partial_id( self, source_lang )');
 	});
 
 	test('both new remedies are pressable, or they render as a dead sentence', async () => {
