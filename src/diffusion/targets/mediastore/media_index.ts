@@ -22,6 +22,22 @@
  * Semantics: a pub/ marker exists ⇔ the key exists in at least one
  * dbs/{db}/{table}/ dir. Appliers recompute that union from the full dir
  * state (never counters), so concurrent publish/unpublish stay idempotent.
+ *
+ * THE UNION LOCK (RCY-094/RCX-061). A recompute is a READ of every dbs/ dir then a
+ * WRITE of pub/K — not atomic. Its callers hold only their own database's fence
+ * (`sql:<db>`), and runners on two databases are two PROCESSES: X (db1) could read
+ * Y's `dbs/db2/…/K`, Y unlink it and `pub/K`, and X write `pub/K` back — pub/K with no
+ * dbs/ truth, an unpublished record's media served until the next reconcile. So every
+ * union recompute runs under ONE cross-process lock: flock(2) on
+ * `.publication/.union.lock` (core/files/atomic_json.ts holdFileLock — the kernel
+ * drops it when its holder dies; not re-entrant, so in-process callers serialize on
+ * it too), taken around a whole applyTableState batch. Each door writes its own dbs/
+ * marker BEFORE its recompute, so the last recompute to run sees every dbs/ change
+ * that precedes it: pub/K ends equal to the union. A holder does only filesystem
+ * work under it and never asks for a target lock, so a runner waiting for it while
+ * holding `sql:<db>` closes no cycle. Waiting is bounded
+ * (MEDIA_INDEX_UNION_LOCK_BOUND_MS) and then a typed diffusion.target_busy: the
+ * publish writer logs it, the record-delete door keeps its unpublish pending.
  * A publish whose marker failed is fail-closed: the record is not publicly
  * visible until the next publish/reconcile/rebuild, and the publication itself
  * never fails for it (the writer logs — oracle index.ts:212-224). A WITHDRAWAL
@@ -67,6 +83,7 @@ import {
 	withTargetLocks,
 } from '../../../core/diffusion_bridge/target_lock.ts';
 import { DedaloError } from '../../../core/errors/index.ts';
+import { holdFileLock } from '../../../core/files/atomic_json.ts';
 import { DirectoryBarrier, syncCreatedLevels } from '../../../core/files/durable.ts';
 import { assertTestMediaRoot } from '../../../core/media/test_media_root.ts';
 import { escapeSqlIdentifier } from '../../plan/identifier.ts';
@@ -79,8 +96,10 @@ const KEY_REGEX = /^[a-z0-9]+_[0-9]+$/i;
 // database/table names become directory names: stay strict
 const NAME_REGEX = /^[A-Za-z0-9_.-]+$/;
 
-// Per-key mutation chains: serialize marker updates for the same key so the
-// union recompute never races itself inside this single-writer process.
+// Per-key mutation chains: serialize marker updates for the same key inside this
+// process. Since RCY-094 every batch runs under THE UNION LOCK (header), which already
+// serializes them across and within processes; the chain is kept as the in-process
+// ordering of same-key ops should a caller ever run outside a batch.
 // NOT request state (module_state rule): a pure serialization primitive whose
 // entries are deleted as soon as their chain drains.
 const keyLocks = new Map<string, Promise<void>>();
@@ -136,6 +155,42 @@ export async function hasPubMarker(key: string): Promise<boolean> {
 	const base = markerStoreBase();
 	if (base === null || !KEY_REGEX.test(key)) return false;
 	return fileExists(path.join(base, 'pub', key));
+}
+
+/** The union lock's file, beside pub/ and dbs/ (dot-named: never a marker key, never served). */
+const UNION_LOCK_FILE = '.union.lock';
+
+/** How long a batch waits for the union lock another process (or batch) holds. */
+export const MEDIA_INDEX_UNION_LOCK_BOUND_MS = 30_000;
+
+/** Poll backoff while the union lock is held elsewhere: 1 ms doubling to this. */
+const UNION_LOCK_POLL_MAX_MS = 50;
+
+/**
+ * Run `work` holding THE UNION LOCK (see the header). One non-blocking flock attempt
+ * per poll (the wait yields the event loop), bounded; the lock is released on resolve
+ * AND reject. Creates `.publication/` when absent (touchMarker would, a moment later).
+ */
+async function withUnionLock<T>(base: string, work: () => Promise<T>): Promise<T> {
+	await fs.mkdir(base, { recursive: true });
+	const lockPath = path.join(base, UNION_LOCK_FILE);
+	const deadline = Date.now() + MEDIA_INDEX_UNION_LOCK_BOUND_MS;
+	for (let pause = 1; ; pause = Math.min(pause * 2, UNION_LOCK_POLL_MAX_MS)) {
+		const held = holdFileLock(lockPath);
+		if (held !== null) {
+			try {
+				return await work();
+			} finally {
+				held.release();
+			}
+		}
+		if (Date.now() >= deadline) {
+			throw new DedaloError('diffusion.target_busy', {
+				message: `media_index: the pub/ union lock (${lockPath}) stayed held past ${MEDIA_INDEX_UNION_LOCK_BOUND_MS} ms`,
+			});
+		}
+		await Bun.sleep(pause);
+	}
 }
 
 /** Chains fn onto the per-key mutation queue (oracle with_key_lock). */
@@ -268,6 +323,9 @@ async function recomputeUnion(
  * filesystem failure throws: the publish writer logs it (never failing the
  * publication), the record-delete door keeps its unpublish pending.
  *
+ * The whole batch runs under THE UNION LOCK (header): waiting past
+ * MEDIA_INDEX_UNION_LOCK_BOUND_MS throws diffusion.target_busy, nothing applied.
+ *
  * DURABLE when it returns: every marker it created or unlinked — `dbs/` and
  * `pub/` — is flushed through ONE DirectoryBarrier before the answer, and the
  * pub/ flips are told to the seam only after that flush.
@@ -297,7 +355,6 @@ export async function applyTableState(
 
 	const tableDir = path.join(base, 'dbs', databaseName, tableName);
 	const skipped: string[] = [];
-	let applied = 0;
 
 	const ops: Array<{ key: string; publish: boolean }> = [];
 	for (const id of publishedIds) {
@@ -319,18 +376,10 @@ export async function applyTableState(
 
 	const barrier = new DirectoryBarrier();
 	const flips: PubFlip[] = [];
+	const progress = { applied: 0 };
 	try {
-		for (const op of ops) {
-			await withKeyLock(op.key, async () => {
-				if (op.publish) {
-					await touchMarker(path.join(tableDir, op.key), barrier);
-				} else {
-					await unlinkMarker(path.join(tableDir, op.key), barrier);
-				}
-				const flip = await recomputeUnion(base, op.key, barrier);
-				if (flip !== null) flips.push(flip);
-			});
-			applied++;
+		if (ops.length > 0) {
+			await withUnionLock(base, () => applyOps(base, tableDir, ops, { barrier, flips, progress }));
 		}
 	} finally {
 		// What landed before a failure is made durable and told too: a retry finds
@@ -339,7 +388,31 @@ export async function applyTableState(
 		emitFlips(base, flips);
 	}
 
-	return { applied, skipped };
+	return { applied: progress.applied, skipped };
+}
+
+/**
+ * One batch's marker ops, in order, under the caller's union lock: each key's own
+ * dbs/ marker first, then its pub/ union recompute (flips collected, `applied` counted
+ * as each key lands — what landed before a failure is still flushed and told).
+ */
+async function applyOps(
+	base: string,
+	tableDir: string,
+	ops: readonly { key: string; publish: boolean }[],
+	into: { barrier: DirectoryBarrier; flips: PubFlip[]; progress: { applied: number } },
+): Promise<void> {
+	const { barrier, flips, progress } = into;
+	for (const op of ops) {
+		await withKeyLock(op.key, async () => {
+			const marker = path.join(tableDir, op.key);
+			if (op.publish) await touchMarker(marker, barrier);
+			else await unlinkMarker(marker, barrier);
+			const flip = await recomputeUnion(base, op.key, barrier);
+			if (flip !== null) flips.push(flip);
+		});
+		progress.applied++;
+	}
 }
 
 /**
