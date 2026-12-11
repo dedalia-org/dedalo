@@ -399,6 +399,12 @@ Merged since the last release; these ship with the next one.
     section from being created until it finishes. If any record of the section is still left
     behind, the whole definition file is refused and rolled back, and the report says so.
 
+- **A failed ontology update now restores the ontology it was importing when it failed.**
+
+    When an ontology update failed with an error in the middle of importing one ontology, the
+    ontologies imported before it were restored but the one being imported was not, while the message
+    said the previous state had been restored. Every failure now restores that ontology too.
+
 - **Failed database backups made from the maintenance panel no longer leave their partial files behind forever.**
 
     When a database backup started from the maintenance panel fails, the partial dump is kept beside
@@ -479,6 +485,12 @@ Merged since the last release; these ship with the next one.
     it back. init now moves a hand map only onto a host that has no host map yet; otherwise it
     asks you to remove the hand map yourself, and it never removes a host-map file it did not
     create. See [the troubleshooting entry](./install/publication_host_troubleshooting.md#init-web-nginx-manual-map).
+
+- **A publication API batch with one malformed path now answers that query alone with an error.**
+
+    In a `POST /batch` to the public API v2, a sub-query whose path could not be read as an address (for example `//[`) made the whole batch fail with an internal error, its valid sub-queries included. That sub-query now answers its own `400` inside the batch, and the others are served.
+
+    Wire contract: `WC-2026-12-11-publication-api-v2-batch-stops-inline`.
 
 - **A publication API setting left empty in its environment file takes its documented default.**
 
