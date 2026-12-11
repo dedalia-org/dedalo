@@ -73,7 +73,8 @@ describe("judgeAdmin: init creates nothing unless it is MariaDB's administrator 
 			}),
 		).toEqual({
 			reachable: true,
-			databases: ['information_schema', 'mysql', 'web_museum'],
+			// MariaDB's own schemas are never a database the APIs could read (RCY-261): not listed.
+			databases: ['web_museum'],
 			accounts: [
 				{ user: 'mariadb.sys', host: 'localhost' },
 				// review d85c7665e6 F1: an account at '%' IS an account — read at 'localhost' only, it was "absent".

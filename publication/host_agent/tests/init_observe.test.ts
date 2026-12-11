@@ -849,7 +849,8 @@ describe('observeHostWide — a local MariaDB (B4: the v1 transport default)', (
     } satisfies Handlers);
     expect(observeHostWide({ apis: 'v1_and_v2', instance: 'museum_org' }, ports(admin)).mariadb.admin).toEqual({
       reachable: true,
-      databases: ['information_schema', 'mysql', 'web_museum'],
+      // MariaDB's own schemas are never a database the APIs could read (RCY-261): not listed.
+      databases: ['web_museum'],
       accounts: [{ user: 'mariadb.sys', host: 'localhost' }, { user: 'museum_ro', host: '%' }, { user: 'root', host: 'localhost' }],
     });
     expect(asked(admin)).toEqual([
