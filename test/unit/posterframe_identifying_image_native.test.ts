@@ -26,6 +26,8 @@
  *   zzpf11  VIRTUAL, exclude_elements → [zzpf2] (the GROUPER, not the portal)
  *   zzpf12  VIRTUAL, exclude_elements → [zzpf2, zzpf5]
  *   zzpf14  VIRTUAL with an OWN identifying portal zzpf15 (never part of scope)
+ *   zzpf18  portal in zzpf1 (order 5, after every other) declaring the AV
+ *           component zzpf21 as its identifying image (RCY-230)
  * One record per hit section, each pointing its zzpf6 at the AV record, plus a
  * SECOND zzpf1 record (§SECOND_HIT_ID) so one section answers two hits — the
  * per-section memo is only observable with more hits than distinct sections.
@@ -36,12 +38,15 @@ import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { DedaloError } from '../../src/core/errors/index.ts';
 import { resolveMagick } from '../../src/core/media/engine/imagemagick.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import { buildMediaLocation } from '../../src/core/media/path.ts';
 import { resolveMediaToolContext } from '../../src/core/media/tool_support.ts';
+import * as posterframeCore from '../../src/core/media/tools/posterframe.ts';
 import { termByTipo } from '../../src/core/ontology/labels.ts';
 import * as virtualScope from '../../src/core/ontology/virtual_scope.ts';
+import * as searchRelated from '../../src/core/search/search_related.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import {
 	dropSituation,
@@ -155,6 +160,18 @@ const s = situation({
 			order_number: 4,
 			term: term('Portal configurado'),
 			properties: identifying('zzpf8'),
+		},
+
+		{
+			// RCY-230: declares an identifying image that is NOT a component of its
+			// target section (the AV component of zzpf20): the create must refuse.
+			tipo: 'zzpf18',
+			parent: 'zzpf1',
+			model: 'component_portal',
+			order_number: 5,
+			term: term('Portal mal declarado'),
+			relations: [{ tipo: 'zzpf8' }],
+			properties: { identifying_image: 'zzpf21' },
 		},
 
 		{
@@ -414,14 +431,15 @@ describe.if(DB_READY)('tool_posterframe identifying image — virtual edit scope
 			expect(body.data.section_id).toBeGreaterThan(0);
 			expect(body.data.files_info.length).toBeGreaterThan(0);
 		} else {
-			// No frame tooling: the create still reaches the portal save (the
-			// target resolved) and fails at the media step — never at the target.
+			// No frame tooling: the target resolved (never tool.unsupported_target) and
+			// the media step refuses — before the create (no source, RCY-342) or after
+			// it, when the born record is removed again: the portal is unchanged.
 			const refusal = await refusalOf(createFrom(item) as Promise<unknown>);
 			expect(refusal.code).not.toBe('tool.unsupported_target');
 		}
 		const after = await portalLocators('zzpf1', 'zzpf13');
-		expect(after.length).toBe(before.length + 1);
-		expect(after.at(-1)?.section_tipo).toBe('zzpf8');
+		expect(after.length).toBe(before.length + (HAVE_BOTH ? 1 : 0));
+		if (HAVE_BOTH) expect(after.at(-1)?.section_tipo).toBe('zzpf8');
 	});
 
 	test('round-trip: a virtual hit descriptor posted verbatim creates on the virtual host', async () => {
@@ -437,7 +455,155 @@ describe.if(DB_READY)('tool_posterframe identifying image — virtual edit scope
 			expect(refusal.code).not.toBe('tool.unsupported_target');
 		}
 		const after = await portalLocators('zzpf10', 'zzpf3');
-		expect(after.length).toBe(before.length + 1);
-		expect(after.at(-1)?.section_tipo).toBe('zzpf8');
+		expect(after.length).toBe(before.length + (HAVE_BOTH ? 1 : 0));
+		if (HAVE_BOTH) expect(after.at(-1)?.section_tipo).toBe('zzpf8');
+	});
+});
+
+/** zzpf8 records (the create target) — a born record shows up here. */
+async function targetRecordCount(): Promise<number> {
+	const rows = (await sql.unsafe(
+		`SELECT count(*)::int AS n FROM matrix_test WHERE section_tipo = 'zzpf8'`,
+	)) as { n: number }[];
+	return rows[0]?.n ?? 0;
+}
+
+/** The AV master path (default quality, mp4). */
+async function avPath(): Promise<string> {
+	const av = await resolveMediaToolContext({
+		tipo: 'zzpf21',
+		section_tipo: 'zzpf20',
+		section_id: AV_ID,
+	});
+	return buildMediaLocation(av.spec, av.identity, av.spec.defaultQuality, 'mp4', av.pathOpts)
+		.absolutePath;
+}
+
+const RCY_ITEM = {
+	section_tipo: 'zzpf1',
+	section_id: HIT_ID,
+	component_portal: 'zzpf3',
+	component_image: 'zzpf9',
+};
+
+describe.if(DB_READY)('tool_posterframe create judges BEFORE it creates (RCY-342, RCY-230)', () => {
+	test('RCY-342: an AV with NO file refuses and leaves the portal and the target section unchanged', async () => {
+		rmSync(await avPath(), { force: true });
+		const before = await portalLocators('zzpf1', 'zzpf3');
+		const records = await targetRecordCount();
+		const refusal = await refusalOf(createFrom(RCY_ITEM) as Promise<unknown>);
+		expect(refusal.code).toBe('media.file_not_found');
+		expect(await portalLocators('zzpf1', 'zzpf3')).toEqual(before);
+		expect(await targetRecordCount()).toBe(records);
+	});
+
+	test.if(HAVE_FFMPEG)(
+		'RCY-342: an AUDIO-ONLY AV refuses and leaves the portal and the target section unchanged',
+		async () => {
+			const abs = await avPath();
+			mkdirSync(abs.slice(0, abs.lastIndexOf('/')), { recursive: true });
+			await runBinary(
+				[
+					config.media.binaries.ffmpeg,
+					'-y',
+					'-f',
+					'lavfi',
+					'-i',
+					'anullsrc=r=8000:cl=mono',
+					'-t',
+					'1',
+					abs,
+				],
+				{ nice: false },
+			);
+			try {
+				const before = await portalLocators('zzpf1', 'zzpf3');
+				const records = await targetRecordCount();
+				const refusal = await refusalOf(createFrom(RCY_ITEM) as Promise<unknown>);
+				expect(refusal.code).toBe('tool.action_failed');
+				expect(await portalLocators('zzpf1', 'zzpf3')).toEqual(before);
+				expect(await targetRecordCount()).toBe(records);
+			} finally {
+				rmSync(abs, { force: true });
+			}
+		},
+	);
+
+	test.if(HAVE_FFMPEG)(
+		'a failure AFTER the record is born removes it and the portal locator (delete door)',
+		async () => {
+			await makeAv();
+			const before = await portalLocators('zzpf1', 'zzpf3');
+			const records = await targetRecordCount();
+			const spy = spyOn(posterframeCore, 'createIdentifyingImageCore').mockImplementation(
+				(async () => {
+					throw new DedaloError('tool.action_failed', { message: 'frame extraction died' });
+				}) as never,
+			);
+			try {
+				const refusal = await refusalOf(createFrom(RCY_ITEM) as Promise<unknown>);
+				expect(spy).toHaveBeenCalledTimes(1); // the record WAS born before the failure
+				expect(refusal.code).not.toBe('tool.unsupported_target');
+			} finally {
+				spy.mockRestore();
+			}
+			expect(await portalLocators('zzpf1', 'zzpf3')).toEqual(before);
+			expect(await targetRecordCount()).toBe(records);
+		},
+	);
+
+	test('RCY-230: a payload image the portal does not declare is refused before anything is created', async () => {
+		const before = await portalLocators('zzpf1', 'zzpf3');
+		const records = await targetRecordCount();
+		// zzpf21 is the AV component: a payload naming it wrote `media.zzpf21` on a zzpf8 record.
+		const refusal = await refusalOf(
+			createFrom({ ...RCY_ITEM, component_image: 'zzpf21' }) as Promise<unknown>,
+		);
+		expect(refusal.code).toBe('request.invalid_tipo');
+		expect(await portalLocators('zzpf1', 'zzpf3')).toEqual(before);
+		expect(await targetRecordCount()).toBe(records);
+	});
+
+	test('RCY-230: a DECLARED image that is not a component of the target section is refused (containment law)', async () => {
+		const before = await portalLocators('zzpf1', 'zzpf18');
+		const records = await targetRecordCount();
+		const refusal = await refusalOf(
+			createFrom({
+				...RCY_ITEM,
+				component_portal: 'zzpf18',
+				component_image: 'zzpf21',
+			}) as Promise<unknown>,
+		);
+		expect(refusal.code).toBe('request.invalid_tipo');
+		expect(await portalLocators('zzpf1', 'zzpf18')).toEqual(before);
+		expect(await targetRecordCount()).toBe(records);
+	});
+});
+
+describe.if(DB_READY)('get_ar_identifying_image is scoped in SQL and bounded (RCY-074)', () => {
+	test('the inverse read carries the caller scope and CEILING+1; past the ceiling it refuses typed', async () => {
+		const { IDENTIFYING_HITS_CEILING } = await import(
+			'../../tools/tool_posterframe/server/index.ts'
+		);
+		const spy = spyOn(searchRelated, 'findInverseReferences');
+		try {
+			await identifyingImages();
+			const options = spy.mock.calls[0]?.[1] as { limit?: unknown; scope?: unknown } | undefined;
+			expect(options?.limit).toBe(IDENTIFYING_HITS_CEILING + 1);
+			expect(options?.scope).toBeDefined();
+			// past the ceiling: typed refusal, never a materialized install-sized set
+			const fake = Array.from({ length: IDENTIFYING_HITS_CEILING + 1 }, (_, index) => ({
+				section_tipo: 'zzpf1',
+				section_id: index + 1,
+			}));
+			spy.mockImplementation((async () => fake) as never);
+			const run = await handler('get_ar_identifying_image');
+			const refusal = await refusalOf(
+				run(ctx({ section_tipo: 'zzpf20', section_id: AV_ID })) as Promise<unknown>,
+			);
+			expect(refusal.code).toBe('request.read_too_large');
+		} finally {
+			spy.mockRestore();
+		}
 	});
 });

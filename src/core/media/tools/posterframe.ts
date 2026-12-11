@@ -57,15 +57,57 @@ export interface PosterframeResult {
 	filesInfo: FileInfoEntry[];
 }
 
+/** An AV source a frame can be taken from: its file and its video size. */
+export interface PosterframeSource {
+	path: string;
+	width: number;
+	height: number;
+}
+
 /**
- * Build the identifying image from an AV frame. Resolves the AV original (with
- * the PHP default-quality fallback), sizes the frame to the source video, writes
- * it to the image original path, and regenerates the image derivatives.
+ * THE PRECHECK of a posterframe (RCY-342): the AV file a frame is taken from — the
+ * original quality, else the default quality (PHP fallback) — and its motion-video
+ * size. Throws `media.file_not_found` when the AV has no file; null when it has no
+ * motion video (audio-only). Pure of writes, so a caller that must create something
+ * FIRST (tool_posterframe's portal record) asks it before, never after.
+ */
+export async function resolvePosterframeSource(
+	av: MediaContext,
+): Promise<PosterframeSource | null> {
+	if (av.spec.model !== 'component_av') throw notAvSource();
+	const path = resolveMasterSource(av.spec, av.identity, av.pathOpts) ?? defaultQualitySource(av);
+	if (path === null) {
+		throw new DedaloError('media.file_not_found', {
+			message: 'AV source file not found',
+			publicMessage: 'AV source file not found',
+		});
+	}
+	// Frame size = the source video dimensions (PHP derived it internally).
+	const probe = await probeStreams(path);
+	const video = probe?.streams?.find(isMotionVideo);
+	if (video?.width == null || video?.height == null) return null;
+	return { path, width: Number(video.width), height: Number(video.height) };
+}
+
+/** The AV's default-quality file (any allowed extension), or null. */
+function defaultQualitySource(av: MediaContext): string | null {
+	for (const ext of [av.spec.defaultExtension, ...av.spec.allowedExtensions]) {
+		const loc = buildMediaLocation(av.spec, av.identity, av.spec.defaultQuality, ext, av.pathOpts);
+		if (existsSync(loc.absolutePath)) return loc.absolutePath;
+	}
+	return null;
+}
+
+/**
+ * Build the identifying image from an AV frame. Resolves the AV source (or takes
+ * the caller's {@link resolvePosterframeSource} answer), writes the frame to the
+ * image original path, and regenerates the image derivatives.
  */
 export async function createIdentifyingImageCore(
 	av: MediaContext,
 	image: MediaContext,
 	timecode: string,
+	prepared?: PosterframeSource,
 ): Promise<PosterframeResult> {
 	if (av.spec.model !== 'component_av') throw notAvSource();
 	if (image.spec.model !== 'component_image') {
@@ -74,38 +116,8 @@ export async function createIdentifyingImageCore(
 			publicMessage: 'posterframe target must be component_image',
 		});
 	}
-
-	// AV source: original quality, else default quality (PHP fallback when the
-	// original file is absent).
-	let source = resolveMasterSource(av.spec, av.identity, av.pathOpts);
-	if (source === null) {
-		for (const ext of [av.spec.defaultExtension, ...av.spec.allowedExtensions]) {
-			const loc = buildMediaLocation(
-				av.spec,
-				av.identity,
-				av.spec.defaultQuality,
-				ext,
-				av.pathOpts,
-			);
-			if (existsSync(loc.absolutePath)) {
-				source = loc.absolutePath;
-				break;
-			}
-		}
-	}
-	if (source === null) {
-		throw new DedaloError('media.file_not_found', {
-			message: 'AV source file not found',
-			publicMessage: 'AV source file not found',
-		});
-	}
-
-	// Frame size = the source video dimensions (PHP derived it internally).
-	const probe = await probeStreams(source);
-	const video = probe?.streams?.find(isMotionVideo);
-	if (video?.width == null || video?.height == null) {
-		return { created: false, posterframePath: null, filesInfo: [] };
-	}
+	const source = prepared ?? (await resolvePosterframeSource(av));
+	if (source === null) return { created: false, posterframePath: null, filesInfo: [] };
 
 	const target = buildMediaLocation(
 		image.spec,
@@ -116,9 +128,9 @@ export async function createIdentifyingImageCore(
 	).absolutePath;
 	mkdirSync(dirname(target), { recursive: true, mode: 0o775 });
 
-	const created = await createPosterframe(source, timecode, target, {
-		width: Number(video.width),
-		height: Number(video.height),
+	const created = await createPosterframe(source.path, timecode, target, {
+		width: source.width,
+		height: source.height,
 	});
 	if (!created) return { created: false, posterframePath: null, filesInfo: [] };
 

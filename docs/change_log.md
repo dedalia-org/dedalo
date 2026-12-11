@@ -93,6 +93,10 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-media-tool-lang-rule`.
 
+- **Creating an identifying image from a video no longer leaves empty records behind.**
+
+    **Create identifying image** in the posterframe tool now checks the video before it creates anything: a video with no file or with sound only is refused without adding a record to the portal. If the frame cannot be extracted after the record was created, that record is removed again. The image always goes to the image component the portal declares in its ontology. The list of records that can receive the image only shows records you can read, and a video referenced by more than 1000 records is refused with a message instead of loading them all.
+
 - **Searches that named an impossible date, an enormous number or a malformed relation no longer fail the whole list, and paged multi-section lists no longer repeat or skip records.**
 
     Several searches made the whole list fail with an internal error: a Time Machine or Activity date naming a day its month does not have (30 February), a very distant year searched by day, a number with tens of thousands of digits, or a relation-children search whose value was not a valid record reference. Each is now refused with a clear message saying what is wrong. Sorting by the id of a related record now sorts by that record's id (it sorted by the listed record's own id, and two id sorts in one list failed). A list over several sections stored in the same table (several thesauri, for example) could show the same record on two pages and never show another: its default order now separates records that share an id. Searching the same section several times over, or with thousands of relation values, no longer multiplies the permission checks.

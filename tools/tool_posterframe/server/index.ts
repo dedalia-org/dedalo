@@ -15,18 +15,30 @@
  */
 
 import { mediaTypeOf } from '../../../src/core/concepts/media.ts';
-import { DedaloError, ok } from '../../../src/core/errors/index.ts';
+import { DedaloError, logError, ok, toDedaloError } from '../../../src/core/errors/index.ts';
 import { resolveMediaPathOptions } from '../../../src/core/media/ontology_path.ts';
 import type { MediaIdentity } from '../../../src/core/media/path.ts';
-import { resolveMediaToolContext } from '../../../src/core/media/tool_support.ts';
-import { createIdentifyingImageCore } from '../../../src/core/media/tools/posterframe.ts';
+import {
+	assertMediaComponentOfSection,
+	resolveMediaToolContext,
+} from '../../../src/core/media/tool_support.ts';
+import {
+	createIdentifyingImageCore,
+	type PosterframeSource,
+	resolvePosterframeSource,
+} from '../../../src/core/media/tools/posterframe.ts';
 import { termByTipo } from '../../../src/core/ontology/labels.ts';
-import { getTranslatableByTipo } from '../../../src/core/ontology/resolver.ts';
+import {
+	getModelByTipo,
+	getPropertiesByTipo,
+	getTranslatableByTipo,
+} from '../../../src/core/ontology/resolver.ts';
 import { editScopeComponents } from '../../../src/core/ontology/virtual_scope.ts';
 import { getElementTargetSectionTipos } from '../../../src/core/relations/request_config/build.ts';
 import { toolAddNewElementAccess } from '../../../src/core/relations/save.ts';
 import { currentApplicationLang, currentDataLang } from '../../../src/core/resolve/request_lang.ts';
 import { findInverseReferences } from '../../../src/core/search/search_related.ts';
+import { deleteSectionRecord } from '../../../src/core/section/record/delete_record.ts';
 import { saveComponentData } from '../../../src/core/section/record/save_component.ts';
 import {
 	authorizeRecordAccess,
@@ -122,11 +134,24 @@ async function createIdentifyingImage(ctx: ToolActionContext): Promise<ToolRespo
 	// The NEW record's image is written too: the (target section, image) pair at
 	// write — a create names no record, so the level (consultation-capped) is its
 	// whole authorization; the record itself is born under the portal's save.
+	// RCY-230: the image is the one the PORTAL declares (properties.identifying_image),
+	// a component_image of the target section (THE media containment law, RCX-003) —
+	// never a payload tipo taken on trust, which wrote `media.<any tipo>` there.
+	const imageTipo = await declaredIdentifyingImage(
+		host.componentTipo,
+		portalTargetSectionTipo,
+		imageComponentTipo,
+	);
 	const imageTarget = await authorizeSectionTarget(
 		ctx.principal,
-		{ section_tipo: portalTargetSectionTipo, tipo: imageComponentTipo },
+		{ section_tipo: portalTargetSectionTipo, tipo: imageTipo },
 		{ level: 2, door: 'tool_posterframe.create_identifying_image.image' },
 	);
+	// RCY-342: the frame's SOURCE is judged before anything is created — an AV with no
+	// file or no video stream refuses here, never after a record was born and linked.
+	const source = await resolvePosterframeSource(avContext);
+	if (source === null)
+		throw posterframeFailed('posterframe could not be created (no video stream)');
 	const saveResult = (await saveComponentData({
 		componentTipo: host.componentTipo,
 		sectionTipo: host.sectionTipo,
@@ -146,6 +171,47 @@ async function createIdentifyingImage(ctx: ToolActionContext): Promise<ToolRespo
 		});
 	}
 	const newSectionId = saveResult.created_section_id;
+	// What can still fail past here (the frame extraction, the regen, the persist)
+	// leaves no born record behind: the delete door removes it AND the portal's
+	// locator to it (removeAllInverseReferences), audited like any delete.
+	try {
+		return await fillIdentifyingImage(ctx, {
+			avContext,
+			source,
+			imageTipo: imageTarget.componentTipo,
+			portalTargetSectionTipo,
+			newSectionId,
+			currentTime,
+		});
+	} catch (error) {
+		await deleteSectionRecord(portalTargetSectionTipo, newSectionId, host.userId).catch(
+			(cleanup: unknown) => {
+				// Logged, never masking the failure the caller is told about.
+				logError(toDedaloError(cleanup), {
+					subsystem: 'tool_posterframe',
+					requestId: toolRequestId(ctx),
+				});
+			},
+		);
+		throw error;
+	}
+}
+
+/** The born record's image: the frame, its derivatives and the persisted media item. */
+async function fillIdentifyingImage(
+	ctx: ToolActionContext,
+	input: {
+		avContext: Awaited<ReturnType<typeof resolveMediaToolContext>>;
+		source: PosterframeSource;
+		imageTipo: string;
+		portalTargetSectionTipo: string;
+		newSectionId: number;
+		currentTime: string;
+	},
+): Promise<ToolResponse> {
+	const { avContext, portalTargetSectionTipo, newSectionId } = input;
+	const imageTarget = { componentTipo: input.imageTipo };
+	const currentTime = input.currentTime;
 
 	// Build the IMAGE target context on the new record.
 	const imageSpec = mediaTypeOf('component_image');
@@ -172,6 +238,7 @@ async function createIdentifyingImage(ctx: ToolActionContext): Promise<ToolRespo
 		{ spec: avContext.spec, identity: avContext.identity, pathOpts: avContext.pathOpts },
 		{ spec: imageSpec, identity: imageIdentity, pathOpts: imagePathOpts },
 		currentTime,
+		input.source,
 	);
 	if (!outcome.created) {
 		throw posterframeFailed('posterframe could not be created (no video stream?)');
@@ -216,6 +283,41 @@ async function createIdentifyingImage(ctx: ToolActionContext): Promise<ToolRespo
 	);
 }
 
+/**
+ * The identifying image a portal DECLARES (properties.identifying_image), checked to be
+ * a component_image of the portal's target section (assertMediaComponentOfSection).
+ * The client echoes the descriptor get_ar_identifying_image served it, so a payload
+ * naming another component is refused, never followed.
+ */
+async function declaredIdentifyingImage(
+	portalTipo: string,
+	targetSectionTipo: string,
+	requested: string,
+): Promise<string> {
+	const props = (await getPropertiesByTipo(portalTipo)) as { identifying_image?: unknown } | null;
+	const declared = props?.identifying_image;
+	if (typeof declared !== 'string' || declared === '' || declared !== requested) {
+		throw new DedaloError('request.invalid_tipo', {
+			message: `tool_posterframe: ${requested} is not the identifying image portal ${portalTipo} declares`,
+			coordinates: { tipo: requested },
+		});
+	}
+	await assertMediaComponentOfSection(declared, targetSectionTipo);
+	if ((await getModelByTipo(declared)) !== 'component_image') {
+		throw new DedaloError('request.invalid_tipo', {
+			message: `tool_posterframe: identifying image ${declared} is not a component_image`,
+			coordinates: { tipo: declared },
+		});
+	}
+	return declared;
+}
+
+/**
+ * The most referencing records ONE get_ar_identifying_image answers (RCY-074, the
+ * RCX-045 pattern): read CEILING+1, refuse past it.
+ */
+export const IDENTIFYING_HITS_CEILING = 1000;
+
 /** get_ar_identifying_image — descriptors for records inversely referencing this one. */
 async function getArIdentifyingImage(ctx: ToolActionContext): Promise<ToolResponse> {
 	const sectionTipo = String(ctx.options.section_tipo ?? '');
@@ -226,19 +328,22 @@ async function getArIdentifyingImage(ctx: ToolActionContext): Promise<ToolRespon
 		});
 	}
 
-	const rawHits = await findInverseReferences(
-		[{ section_tipo: sectionTipo, section_id: sectionId }],
-		{
-			order: 'section_id',
-		},
-	);
-	// TOOLS-08 (2026-07-28 audit): scope the inverse-reference hits to the
-	// caller's projects filter — the THIRD door of the AUTHZ-05 class the prior
-	// audit's R4 fix wired into relation_list.ts / dd_core_api.ts but not here.
-	// Without it, a non-admin enumerates the existence of records (in other
-	// tenants' projects) that reference the target. Global admins are unscoped.
-	const { scopeInverseReferenceHits } = await import('../../../src/core/security/record_scope.ts');
-	const hits = await scopeInverseReferenceHits(rawHits, ctx.principal);
+	// RCY-074: the hits are scoped IN THE SQL (record_scope rowScopeFor — the caller's
+	// read grant / projects filter, global admins unscoped inside the predicate; TOOLS-08
+	// scoped them in JS after an UNBOUNDED read) and the read is CEILING+1-bounded: a
+	// hub record referenced install-wide refuses typed, never materializes the set.
+	const { rowScopeFor } = await import('../../../src/core/security/record_scope.ts');
+	const hits = await findInverseReferences([{ section_tipo: sectionTipo, section_id: sectionId }], {
+		order: 'section_id',
+		scope: rowScopeFor(ctx.principal),
+		limit: IDENTIFYING_HITS_CEILING + 1,
+	});
+	if (hits.length > IDENTIFYING_HITS_CEILING) {
+		throw new DedaloError('request.read_too_large', {
+			message: `tool_posterframe: more than ${IDENTIFYING_HITS_CEILING} records reference ${sectionTipo}/${sectionId}`,
+			details: { cap: IDENTIFYING_HITS_CEILING },
+		});
+	}
 	// One scope walk per DISTINCT hit section (request-local — no module state):
 	// every hit of a section answers the same portal + label.
 	const bySection = new Map<string, Promise<IdentifyingPortal | null>>();
