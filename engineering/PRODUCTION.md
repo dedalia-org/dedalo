@@ -352,9 +352,10 @@ installer render places things by them:
    `deploy/dedalo-code-rollback.sh`'s two `mv`s), so the instance dir's
    PARENT may be root-owned. The engine refuses an update or restore BEFORE the
    download when it cannot write the instance dir or the backup root
-   (`assertSwapPreconditions` → `unwritableSwapDirs`); a `DEDALO_BACKUP_PATH`
-   outside the instance dir must still be the service user's and on the same
-   filesystem.
+   (`assertSwapPreconditions` → `unwritableSwapDirs`); the backup root itself is
+   the one the rollback and watchdog units are pinned to (`--backup-root`, see
+   §12 *Backup-root resolution*), so its remedy is ownership of that directory
+   (or storage mounted there), never a moved `DEDALO_BACKUP_PATH`.
 2. **ROOT-RUN THINGS** — the pinned Bun runtime and every script a root-started
    unit executes (watchdog, rollback, backup steps, store 5, alert, media
    rules) — live in a **root-owned directory OUTSIDE the instance dir**, per
@@ -2030,17 +2031,28 @@ tree. Re-run the `install` lines after any code update that touched
 The scripts are deliberately self-contained and change rarely, but a drifted
 copy fails the contract silently — refresh it, don't trust it.
 
-**Backup-root resolution (scripts = engine).** The units do not source
-`../private/.env` (on purpose — systemd's env parser mangles raw-JSON
-values), yet the ENGINE writes the sentinel to `DEDALO_BACKUP_PATH` resolved
-through `readEnv` (process env, then `<private>/.env`). The scripts therefore
-resolve the backup root with the SAME precedence: `--backup-root` flag →
-`DEDALO_BACKUP_PATH` in the process environment → `DEDALO_BACKUP_PATH` in
-`<private>/.env` (private dir = `$DEDALO_PRIVATE_DIR`, default the checkout's
-sibling `private/`) → the documented default `<install>/../backups/code`. A
-wrong or unreadable `.env` degrades to the default and logs a WARN — never
-silently. An install that relocated backups needs no unit edit; pinning
-`--backup-root` in the unit is still the most explicit option.
+**Backup-root resolution (the PIN wins; the engine refuses to disagree).**
+The ENGINE writes the sentinel and the previous tree under `DEDALO_BACKUP_PATH`
+resolved through `readEnv` (process env, then `<private>/.env`), default
+`<install>/../backups/code`. The scripts resolve `--backup-root` flag →
+`DEDALO_BACKUP_PATH` in the process environment → in `<private>/.env` → the
+default — but EVERY shipped unit passes `--backup-root <instance>/backups/code`
+(the installer's drop-ins, `dedalo-ts-rollback.service`,
+`dedalo-ts-watchdog.service`), and the flag outranks any `.env`. So a
+`DEDALO_BACKUP_PATH` set in `.env` alone would move the sentinel where no
+supervisor looks: a new tree that never boots would stay down. The engine
+refuses that swap before a byte moves (`supervisorBackupRootRefusal`, RCX-070 /
+RCY-121) and the update panel shows the same verdict on its
+`backup_root_supervisor_reads` line (`SWAP_LOCATION_REFUSALS`, RCY-234). The pin
+it compares against: the writable-roots manifest's `code_backup_root` on an
+installer instance; with no manifest (the single-unit set) the layout root,
+unless `DEDALO_BACKUP_PATH` is declared in the server's PROCESS environment (a
+unit's `Environment=`, compose's `environment:`) — the launcher that declares
+it owns the matching `--backup-root` of its rollback and watchdog. To keep
+restore points on other storage, **mount it at `<instance>/backups/code`**; to
+really relocate the root, change `--backup-root` in every rollback and watchdog
+unit AND declare `DEDALO_BACKUP_PATH` in the server unit's environment — never
+`.env` alone.
 
 **Automatic rollback** is the systemd units' job, on two triggers:
 

@@ -103,7 +103,13 @@ import {
 } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { config } from '../../config/config.ts';
-import { liveProcessEnv, privateDir, projectRoot, readEnv } from '../../config/env.ts';
+import {
+	liveProcessEnv,
+	privateDir,
+	processEnvValue,
+	projectRoot,
+	readEnv,
+} from '../../config/env.ts';
 import { parseWritableRootsManifest } from '../../config/writable_roots.ts';
 import { isRegexWhitespace } from '../concepts/linear_text.ts';
 import { DedaloError, ok } from '../errors/index.ts';
@@ -1369,7 +1375,10 @@ function expectedIdentityOf(request: UpdateRequest): string | null {
  *  - RUNTIME-PATH CENSUS (install/runtime_paths.ts): any runtime data
  *    resolving inside the code tree would be silently carried into the backup
  *    by the swap.
- *  - The backup root itself must not sit inside the tree the swap renames away.
+ *  - LOCATION REFUSALS — ONE TABLE, SWAP_LOCATION_REFUSALS (RCY-234), which the
+ *    update panel iterates too: the backup root outside the tree the swap renames
+ *    away, the backup root the supervisor units read (RCX-070/RCY-121), and the
+ *    swap dirs writable (below).
  *  - THE INSTANCE-DIR RULE (2026-10-12): every rename the swap (and the
  *    supervisor-side rollback) makes is an entry of the code tree's PARENT —
  *    the INSTANCE DIR, which the service user owns — or of the backup root
@@ -1397,7 +1406,7 @@ export function assertSwapPreconditions(targetRoot: string, seams: CodeUpdateSea
 
 	refuseRuntimeDataInsideTree(targetRoot);
 	const backupRoot = resolveBackupRootOrRefuse(targetRoot, seams);
-	refuseUnwritableSwapDirs(targetRoot, backupRoot);
+	refuseAt(swapLocationOf(targetRoot, backupRoot, seams), 'swap');
 	return backupRoot;
 }
 
@@ -1428,16 +1437,118 @@ export function unwritableSwapDirs(
 	);
 }
 
-/** Refuse a swap whose renames would fail for want of write permission (see the instance-dir rule above). */
-function refuseUnwritableSwapDirs(targetRoot: string, backupRoot: string): void {
+/** WHERE a swap would put things: the facts every location refusal reads. */
+export interface SwapLocation {
+	targetRoot: string;
+	backupRoot: string;
+	/** The writable-roots manifest the installer rendered (undefined/'' = none). */
+	manifestPath: string | undefined;
+	/** Was the backup root declared by the launcher (process env) or a harness seam? */
+	rootDeclared: boolean;
+}
+
+export interface SwapLocationRefusal {
+	id: 'backup_root_outside_tree' | 'backup_root_supervisor_reads' | 'swap_dirs_writable';
+	scope: 'resolve' | 'swap';
+	/** The refusal sentence, or null when the location is fine. */
+	refusal: (location: SwapLocation) => string | null;
+	/** The fact the panel shows beside the line (a path, or the unwritable dirs). */
+	detail: (location: SwapLocation) => string;
+}
+
+/**
+ * THE SWAP'S LOCATION REFUSALS — ONE TABLE (RCY-234). Each entry is a refusal
+ * the swap raises over WHERE it would put things, by the id the update panel
+ * shows it under (status.ts swapLocationChecks iterates this same table, so a
+ * refusal cannot ship without its panel line, and the panel can never say
+ * ready over one). `resolve` entries hold for every reader of the backup root
+ * (the swap, the code restore, the restore-point delete:
+ * resolveBackupRootOrRefuse); `swap` entries only where a tree is renamed.
+ */
+export const SWAP_LOCATION_REFUSALS: readonly SwapLocationRefusal[] = Object.freeze([
+	{
+		id: 'backup_root_outside_tree',
+		scope: 'resolve',
+		refusal: ({ targetRoot, backupRoot }) =>
+			backupRootIsInsideTree(backupRoot, targetRoot)
+				? 'Error. The code-backup dir resolves INSIDE the code tree — its own swap would move it. Remove DEDALO_BACKUP_PATH (the default, <instance>/backups/code, is outside the tree).'
+				: null,
+		detail: ({ backupRoot }) => backupRoot,
+	},
+	{
+		id: 'backup_root_supervisor_reads',
+		scope: 'resolve',
+		refusal: ({ backupRoot, manifestPath, rootDeclared }) =>
+			supervisorBackupRootRefusal(backupRoot, manifestPath, rootDeclared),
+		detail: ({ backupRoot, manifestPath, rootDeclared }) =>
+			supervisorPinnedBackupRoot(manifestPath, rootDeclared) ?? backupRoot,
+	},
+	{
+		id: 'swap_dirs_writable',
+		scope: 'swap',
+		refusal: unwritableSwapDirRefusal,
+		detail: ({ targetRoot, backupRoot }) =>
+			unwritableSwapDirs(targetRoot, backupRoot)
+				.map((entry) => entry.dir)
+				.join(', '),
+	},
+]);
+
+/**
+ * The location facts for a swap/restore of `targetRoot` into `backupRoot`:
+ * the manifest the seams (else the environment) name, and whether the root was
+ * declared — by the launcher's PROCESS environment (never ../private/.env) or by
+ * a harness seam that hands the root in.
+ */
+export function swapLocationOf(
+	targetRoot: string,
+	backupRoot: string,
+	seams: Pick<CodeUpdateSeams, 'writableRootsManifest' | 'backupRoot'> = {},
+): SwapLocation {
+	return {
+		targetRoot,
+		backupRoot,
+		manifestPath: seams.writableRootsManifest ?? readEnv('DEDALO_WRITABLE_ROOTS_MANIFEST'),
+		rootDeclared: seams.backupRoot !== undefined || backupRootDeclaredByLauncher(),
+	};
+}
+
+/** DEDALO_BACKUP_PATH in the PROCESS environment (the launcher's word), not only in .env. */
+function backupRootDeclaredByLauncher(): boolean {
+	return processEnvValue('DEDALO_BACKUP_PATH') !== undefined;
+}
+
+/** Throw the first refusal of `scope` in table order (update.refused), if any. */
+function refuseAt(location: SwapLocation, scope: SwapLocationRefusal['scope']): void {
+	for (const entry of SWAP_LOCATION_REFUSALS) {
+		if (entry.scope !== scope) continue;
+		const message = entry.refusal(location);
+		if (message !== null) refuseUpdate('update.refused', message);
+	}
+}
+
+/**
+ * A swap whose renames would fail for want of write permission (the instance-dir
+ * rule above), or null. RCY-321: the backup-root remedy follows the PIN — where
+ * the supervisor units name a root (an installer manifest, or the shipped
+ * single-unit set), moving DEDALO_BACKUP_PATH is itself refused, so the only
+ * remedy offered is the pinned directory's ownership (or storage mounted there).
+ */
+function unwritableSwapDirRefusal({
+	targetRoot,
+	backupRoot,
+	manifestPath,
+	rootDeclared,
+}: SwapLocation): string | null {
 	const first = unwritableSwapDirs(targetRoot, backupRoot)[0];
-	if (first === undefined) return;
-	refuseUpdate(
-		'update.refused',
-		first.role === 'instance_dir'
-			? `Error. The service user cannot write the instance directory ${first.dir} (the code tree's parent) — a code update renames the tree inside it. Give that directory to the service user; its parent may stay root-owned.`
-			: `Error. The service user cannot write the code-backup root ${first.dir} — a code update moves the live tree there. Give it to the service user, or point DEDALO_BACKUP_PATH inside the instance directory.`,
-	);
+	if (first === undefined) return null;
+	if (first.role === 'instance_dir')
+		return `Error. The service user cannot write the instance directory ${first.dir} (the code tree's parent) — a code update renames the tree inside it. Give that directory to the service user; its parent may stay root-owned.`;
+	const remedy =
+		supervisorPinnedBackupRoot(manifestPath, rootDeclared) === null
+			? 'Give it to the service user, or set DEDALO_BACKUP_PATH in the service environment AND the --backup-root of its rollback and watchdog units to one writable folder outside the code tree.'
+			: 'Give it to the service user (or mount writable storage there): the rollback and watchdog units read this folder, so DEDALO_BACKUP_PATH cannot move it.';
+	return `Error. The service user cannot write the code-backup root ${first.dir} — a code update moves the live tree there. ${remedy}`;
 }
 
 /** The RUNTIME-PATH CENSUS gate (install/runtime_paths.ts): refuse any runtime
@@ -1479,14 +1590,7 @@ function layoutCodeBackupRoot(): string {
  * renames away (its own swap would move it), or that the supervisor does not read (RCX-070). */
 export function resolveBackupRootOrRefuse(targetRoot: string, seams: CodeUpdateSeams): string {
 	const backupRoot = seams.backupRoot ?? resolveCodeBackupRoot();
-	if (backupRootIsInsideTree(backupRoot, targetRoot)) {
-		refuseUpdate(
-			'update.refused',
-			'Error. The code-backup dir resolves INSIDE the code tree — its own swap would move it. Point DEDALO_BACKUP_PATH outside the tree.',
-		);
-	}
-	const unread = supervisorBackupRootRefusal(backupRoot, seams.writableRootsManifest);
-	if (unread !== null) refuseUpdate('update.refused', unread);
+	refuseAt(swapLocationOf(targetRoot, backupRoot, seams), 'resolve');
 	return backupRoot;
 }
 
@@ -1499,15 +1603,37 @@ export function resolveBackupRootOrRefuse(targetRoot: string, seams: CodeUpdateS
  * do": a new tree that never comes up stays down. Such a swap is refused before
  * it starts. The pin is the manifest's `code_backup_root`, or — on a manifest
  * rendered before it — the layout's root, which the installer has always pinned.
- * No manifest: not an installer instance, nothing pins it (null).
+ *
+ * NO MANIFEST (RCY-121 — the class was closed only for installer instances).
+ * The shipped single-unit set (deploy/dedalo-ts-rollback.service,
+ * dedalo-ts-watchdog.service, installed by the manual install) pins
+ * `--backup-root <instance>/backups/code` too, which outranks every .env. So a
+ * DEDALO_BACKUP_PATH read from `../private/.env` pins the LAYOUT root as well —
+ * the route PRODUCTION §12 and STAGING I4d used to recommend, which silently
+ * lost the automatic rollback. A DEDALO_BACKUP_PATH in the PROCESS environment
+ * is the launcher's own declaration (the DEDALO_SUPERVISED rule,
+ * supervision.ts: the thing that restarts the process declares) — a unit's
+ * Environment=, compose's environment:, a drill harness; the launcher that sets
+ * it sets its supervisors' root with it, and nothing here can read that (null).
+ * A harness seam that hands the root in (`seams.backupRoot`) is the same kind
+ * of declaration — the test or drill owns both sides.
  */
 export function supervisorBackupRootRefusal(
 	backupRoot: string,
 	manifestPath: string | undefined = readEnv('DEDALO_WRITABLE_ROOTS_MANIFEST'),
+	rootDeclared: boolean = backupRootDeclaredByLauncher(),
 ): string | null {
-	const pinned = supervisorPinnedBackupRoot(manifestPath);
+	const pinned = supervisorPinnedBackupRoot(manifestPath, rootDeclared);
 	if (pinned === null || resolve(pinned) === resolve(backupRoot)) return null;
-	return `Error. The code-backup root ${resolve(backupRoot)} (DEDALO_BACKUP_PATH) is not the one this instance's rollback and watchdog units read (${pinned}): the previous tree and the pending sentinel would land where no supervisor looks, and a new tree that never comes up would stay down. Remove DEDALO_BACKUP_PATH from .env (or set it to ${pinned}) and restart; to use other storage, mount it at ${pinned}.`;
+	const base = `Error. The code-backup root ${resolve(backupRoot)} (DEDALO_BACKUP_PATH) is not the one this instance's rollback and watchdog units read (${pinned}): the previous tree and the pending sentinel would land where no supervisor looks, and a new tree that never comes up would stay down. Remove DEDALO_BACKUP_PATH from ../private/.env and restart; to use other storage, mount it at ${pinned}.`;
+	return hasManifest(manifestPath)
+		? base
+		: `${base} (A launcher with its own rollback supervisor declares the root in the PROCESS environment — a unit's Environment=, compose environment: — and passes the same --backup-root to its rollback and watchdog.)`;
+}
+
+/** Is a writable-roots manifest named (an installer instance)? */
+function hasManifest(manifestPath: string | undefined): manifestPath is string {
+	return manifestPath !== undefined && manifestPath.trim() !== '';
 }
 
 /** The manifest's text, bounded (a few hundred bytes; past 64 KiB it is malformed), or null. */
@@ -1523,9 +1649,18 @@ function readManifestText(path: string): string | null {
 	}
 }
 
-/** The root the supervisor units are pinned to, or null when no manifest is named. */
-function supervisorPinnedBackupRoot(manifestPath: string | undefined): string | null {
-	if (manifestPath === undefined || manifestPath.trim() === '') return null;
+/**
+ * The root the supervisor units are pinned to, or null when nothing this engine
+ * can read pins it: the manifest's root (an installer instance); with no
+ * manifest, the layout root unless DEDALO_BACKUP_PATH is declared in the process
+ * environment or by a harness seam (see supervisorBackupRootRefusal). Its readers: the refusal
+ * above and the unwritable-root remedy (RCY-321).
+ */
+export function supervisorPinnedBackupRoot(
+	manifestPath: string | undefined,
+	rootDeclared: boolean,
+): string | null {
+	if (!hasManifest(manifestPath)) return rootDeclared ? null : layoutCodeBackupRoot();
 	const text = readManifestText(manifestPath);
 	if (text === null) return layoutCodeBackupRoot();
 	const manifest = parseWritableRootsManifest(text);

@@ -13,11 +13,16 @@
  *      AND the code restore call it) refuses any other root, before a byte moves;
  *  (c) a manifest rendered before `code_backup_root` pins the layout's root (the
  *      only one ever pinned): the same verdicts;
- *  (d) no manifest (docker, a hand-made host): nothing pins a root, no refusal.
+ *  (d) no manifest, root DECLARED by the launcher's process env or a harness
+ *      seam: nothing here can read the units, no refusal;
+ *  (e) RCY-121 — no manifest, root NOT declared (a ../private/.env value): the
+ *      shipped single-unit set pins the layout root, so any other is refused;
+ *  RCY-321 — the unwritable-root remedy follows the pin (never "move
+ *      DEDALO_BACKUP_PATH" where the pin check would refuse the move).
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { projectRoot } from '../../src/config/env.ts';
@@ -32,8 +37,14 @@ import {
 import type { InstallAnswers } from '../../src/core/install/install_plan.ts';
 import {
 	resolveBackupRootOrRefuse,
+	SWAP_LOCATION_REFUSALS,
+	type SwapLocationRefusal,
 	supervisorBackupRootRefusal,
+	swapLocationOf,
 } from '../../src/core/update/code_update.ts';
+
+/** Root ignores mode bits: the unwritable legs are SKIPPED there (never an early return). */
+const AS_ROOT = typeof process.getuid === 'function' && process.getuid() === 0;
 
 const scratch = mkdtempSync(join(tmpdir(), 'dedalo_rcx070_'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -123,9 +134,45 @@ describe('the code-backup root the swap uses is the one the supervisor reads (RC
 		);
 	});
 
-	test('(d) no manifest named: nothing pins the root', () => {
-		expect(supervisorBackupRootRefusal('/anywhere', '')).toBeNull();
+	test('(d) no manifest, root DECLARED (launcher process env / harness seam): nothing here pins it', () => {
+		expect(supervisorBackupRootRefusal('/anywhere', '', true)).toBeNull();
+		// the seam hands the root in: the harness owns both sides
 		expect(refusalOf('/anywhere/code', '')).toBeNull();
+	});
+
+	/**
+	 * RCY-121 — the single-unit set (deploy/dedalo-ts-rollback.service +
+	 * dedalo-ts-watchdog.service, no manifest) pins `--backup-root
+	 * <instance>/backups/code` too, which outranks any .env. A
+	 * DEDALO_BACKUP_PATH from ../private/.env alone moved the swap's root away
+	 * from it, silently: no refusal, no rollback.
+	 */
+	test('(e) no manifest, root NOT declared (a .env value): the shipped units pin the layout root (RCY-121)', () => {
+		const layout = join(projectRoot, '..', 'backups', 'code');
+		const unread = supervisorBackupRootRefusal('/srv/elsewhere/code', '', false);
+		expect(unread).toContain('not the one this instance');
+		expect(unread).toContain(layout);
+		expect(supervisorBackupRootRefusal(layout, '', false)).toBeNull();
+		expect(supervisorBackupRootRefusal(`${layout}/`, undefined, false)).toBeNull();
+	});
+
+	test('(e) the default declaration is the PROCESS environment, never ../private/.env', () => {
+		const saved = process.env.DEDALO_BACKUP_PATH;
+		try {
+			delete process.env.DEDALO_BACKUP_PATH;
+			expect(swapLocationOf('/t/tree', '/srv/x', { writableRootsManifest: '' }).rootDeclared).toBe(
+				false,
+			);
+			expect(supervisorBackupRootRefusal('/srv/elsewhere/code', '')).not.toBeNull();
+			process.env.DEDALO_BACKUP_PATH = '/srv/elsewhere/code';
+			expect(swapLocationOf('/t/tree', '/srv/x', { writableRootsManifest: '' }).rootDeclared).toBe(
+				true,
+			);
+			expect(supervisorBackupRootRefusal('/srv/elsewhere/code', '')).toBeNull();
+		} finally {
+			if (saved === undefined) delete process.env.DEDALO_BACKUP_PATH;
+			else process.env.DEDALO_BACKUP_PATH = saved;
+		}
 	});
 
 	test('a code_backup_root that is not absolute makes the manifest malformed', () => {
@@ -133,5 +180,70 @@ describe('the code-backup root the swap uses is the one the supervisor reads (RC
 		expect(parseWritableRootsManifest(JSON.stringify(bad))).toBe(
 			'code_backup_root is not an absolute path',
 		);
+	});
+});
+
+/**
+ * RCY-321 — the unwritable-backup-root refusal's remedy FOLLOWS THE PIN. Where
+ * the supervisor units name the root, moving DEDALO_BACKUP_PATH is itself
+ * refused (above), so the only remedy offered is the pinned folder's ownership.
+ */
+describe.skipIf(AS_ROOT)('the unwritable backup-root remedy follows the pin (RCY-321)', () => {
+	const instance = join(scratch, 'instance');
+	const tree = join(instance, 'dedalo');
+	const pinnedRoot = join(instance, 'backups', 'code');
+	mkdirSync(tree, { recursive: true });
+	mkdirSync(pinnedRoot, { recursive: true });
+	const writable = SWAP_LOCATION_REFUSALS.find((entry) => entry.id === 'swap_dirs_writable');
+	if (writable === undefined) throw new Error('swap_dirs_writable left the table');
+
+	function remedyFor(manifestPath: string, rootDeclared: boolean): string | null {
+		chmodSync(pinnedRoot, 0o555);
+		try {
+			return (writable as SwapLocationRefusal).refusal({
+				targetRoot: tree,
+				backupRoot: pinnedRoot,
+				manifestPath,
+				rootDeclared,
+			});
+		} finally {
+			chmodSync(pinnedRoot, 0o755);
+		}
+	}
+
+	test('pinned (installer manifest): only the ownership remedy, never "set DEDALO_BACKUP_PATH"', () => {
+		const pinned = { ...(JSON.parse(writableRootsManifest(PATHS, ANSWERS, STAMP)) as object) };
+		const manifest = manifestFile(
+			'pinned_here.json',
+			JSON.stringify({ ...pinned, code_backup_root: pinnedRoot }),
+		);
+		const message = remedyFor(manifest, false);
+		expect(message).toContain(`cannot write the code-backup root ${pinnedRoot}`);
+		expect(message).toContain('DEDALO_BACKUP_PATH cannot move it');
+		expect(message).not.toContain('set DEDALO_BACKUP_PATH');
+		expect(message).not.toContain('point DEDALO_BACKUP_PATH');
+		// following the remedy is not refused by the pin check (same root)
+		expect(supervisorBackupRootRefusal(pinnedRoot, manifest)).toBeNull();
+	});
+
+	test('no manifest, root not declared (single-unit set): same — the layout pin', () => {
+		expect(remedyFor('', false)).toContain('DEDALO_BACKUP_PATH cannot move it');
+	});
+
+	test('nothing here pins it (declared): the remedy names BOTH ends — env and the units', () => {
+		const message = remedyFor('', true);
+		expect(message).toContain('--backup-root');
+		expect(message).toContain('DEDALO_BACKUP_PATH');
+	});
+
+	test('control: a writable pinned root raises nothing', () => {
+		expect(
+			(writable as SwapLocationRefusal).refusal({
+				targetRoot: tree,
+				backupRoot: pinnedRoot,
+				manifestPath: '',
+				rootDeclared: false,
+			}),
+		).toBeNull();
 	});
 });

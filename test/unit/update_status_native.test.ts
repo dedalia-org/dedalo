@@ -35,11 +35,16 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { projectRoot } from '../../src/config/env.ts';
+import { WRITABLE_ROOTS_MANIFEST_FORMAT } from '../../src/config/writable_roots.ts';
 import { SUPERUSER_ID } from '../../src/core/security/permissions.ts';
 import { RELEASE_IDENTITY } from '../../src/core/update/build_stamp.ts';
 import { detectDeploymentChannel } from '../../src/core/update/channel.ts';
 import { planCodeBuild } from '../../src/core/update/code_build_plan.ts';
-import { backupRootIsInsideTree } from '../../src/core/update/code_update.ts';
+import {
+	backupRootIsInsideTree,
+	SWAP_LOCATION_REFUSALS,
+	supervisorBackupRootRefusal,
+} from '../../src/core/update/code_update.ts';
 import {
 	type ImageRegistryList,
 	loadImageRegistries,
@@ -189,6 +194,49 @@ describe('consumer status', () => {
 		const check = byId(status.checks, 'backup_root_outside_tree');
 		const inside = backupRootIsInsideTree(status.tree.backup_root, projectRoot);
 		expect(check.state).toBe(inside ? 'blocked' : 'ok');
+	});
+
+	/**
+	 * RCY-234: every swap LOCATION refusal has its panel line, read from the
+	 * SAME table the swap iterates — so the panel cannot say ready over a
+	 * refusal the pipeline raises only after the backup wait. Outcome: a
+	 * manifest pinning the supervisor units elsewhere turns the panel's line
+	 * blocked and `ready` false (the swap's own refusal for that location fires).
+	 */
+	test('each swap location refusal has a panel line, and the line says what the swap does (RCY-234)', async () => {
+		const ids = (await panel(superuser)).checks.map((check) => check.id);
+		for (const entry of SWAP_LOCATION_REFUSALS) expect(ids).toContain(entry.id);
+		const saved = process.env.DEDALO_WRITABLE_ROOTS_MANIFEST;
+		const manifest = join(PANEL_BACKUP_DIR, 'pinned_elsewhere.json');
+		// a well-formed installer manifest whose units read ANOTHER root
+		writeFileSync(
+			manifest,
+			JSON.stringify({
+				format: WRITABLE_ROOTS_MANIFEST_FORMAT,
+				instance: 'panel',
+				refresh: 'true',
+				read_write_paths: ['/nonexistent/pinned'],
+				code_backup_root: '/nonexistent/pinned/code',
+			}),
+		);
+		process.env.DEDALO_WRITABLE_ROOTS_MANIFEST = manifest;
+		try {
+			const status = await panel(superuser);
+			const line = byId(status.checks, 'backup_root_supervisor_reads');
+			const swapSays = supervisorBackupRootRefusal(status.tree.backup_root, manifest);
+			expect(swapSays, 'precondition: the swap refuses this location').not.toBeNull();
+			expect(line.state).toBe('blocked');
+			expect(status.ready).toBe(false);
+		} finally {
+			if (saved === undefined) delete process.env.DEDALO_WRITABLE_ROOTS_MANIFEST;
+			else process.env.DEDALO_WRITABLE_ROOTS_MANIFEST = saved;
+		}
+		// control: the same panel with no manifest named answers the swap's verdict again
+		const status = await panel(superuser);
+		const refused = supervisorBackupRootRefusal(status.tree.backup_root) !== null;
+		expect(byId(status.checks, 'backup_root_supervisor_reads').state).toBe(
+			refused ? 'blocked' : 'ok',
+		);
 	});
 
 	/**

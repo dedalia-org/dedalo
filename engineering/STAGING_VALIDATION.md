@@ -300,13 +300,19 @@ exactly this), then start `dedalo-ts-rollback.service`.
 `rollback_attempted:true` so neither the watchdog nor a re-fire acts on it
 again.
 
-**I4d. Relocated backup root → scripts still find the sentinel.**
+**I4d. A backup root the supervisor does not read is refused up front.**
 ▢ Set `DEDALO_BACKUP_PATH` in `../private/.env` to a non-default directory
-(no unit edit, no process-env override), run one update, and re-run I4.
-✅ Both scripts resolve the root from `.env` (journal shows the sentinel path
-under the relocated root) — a script that only knows the default would log
-"no sentinel … nothing to do" and leave the broken tree running; that outcome
-is a FAIL.
+(no unit edit, no process-env override), restart, and open the update panel.
+✅ The panel's *backup root the rollback services read* line is BLOCKED (ready
+false), naming the pinned root, and pressing Update refuses before any
+download with "…is not the one this instance's rollback and watchdog units
+read…" — on an installer instance AND on the single-unit set (RCY-121). An
+update that SWAPS here is a FAIL: the units' `--backup-root` outranks `.env`,
+the sentinel lands where no supervisor looks, and a broken tree stays down.
+▢ Remove the key, restart, mount a scratch volume at
+`<instance>/backups/code`, run one update, and re-run I4.
+✅ The rollback finds the sentinel under the mounted root (journal shows the
+path) and restores the previous tree.
 
 **I5. Docker channel refuses the swap.**
 ▢ On a containerized staging stack (`docker-compose.simple.yml`), run the

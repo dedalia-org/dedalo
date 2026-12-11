@@ -532,6 +532,22 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-unpublish-identity-and-gate`.
 
+- **The update panel shows, before you press Update, the backup-folder problems that used to stop the update only after the database backup check.**
+
+    Two problems with where a code update puts the previous code were found only after the update
+    had turned maintenance mode on and waited for the database backup check: a code-backup folder
+    that the rollback services do not read, and a folder the server's user cannot write. The panel
+    said **Ready** over both. It now shows them as two lines, **Backup folder the rollback services
+    read** and **Folders the update writes**, and is not ready while either is blocked.
+
+    The rollback services of a host set up by hand (the single-unit set) also read only
+    `<install>/../backups/code`. Setting `DEDALO_BACKUP_PATH` in `../private/.env` on such a host
+    moved the restore point where they never look, with no warning: a new release that did not
+    start stayed down. That is now refused, as it already was on installer instances. **Action:**
+    delete any `DEDALO_BACKUP_PATH` line from `../private/.env`; to keep restore points on other
+    storage, mount it at `<install>/../backups/code`. When the code-backup folder is not writable,
+    the message now says only that: give the folder to the server's user.
+
 - **The database backup an unfinished code update tells you to restore is no longer deleted by the nightly backup's retention.**
 
     A code update records the backup a database restore would use: the newest proven dump in the
@@ -593,7 +609,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-publication-api-v2-resolve-paths-and-columns`.
 
-??? note "Wire contract — 27 entries"
+??? note "Wire contract — 28 entries"
 
     - `WC-2026-12-11-ai-usage-billed-total`
     - `WC-2026-12-11-boot-unread-data-version`
@@ -622,6 +638,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-search-bounds-and-identity`
     - `WC-2026-12-11-unpublish-identity-and-gate`
     - `WC-2026-12-11-update-run-rollback-order-and-previous-tree`
+    - `WC-2026-12-11-update-status-swap-location-lines`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

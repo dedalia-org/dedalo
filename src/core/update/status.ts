@@ -12,7 +12,9 @@
  *
  * THE LAW OF THIS MODULE: it never re-implements a refusal. Every readiness
  * line asks the SAME function the pipeline refuses on — `isSupervised`,
- * `detectDeploymentChannel`, `runtimePathsInsideTree`, `backupRootIsInsideTree`,
+ * `detectDeploymentChannel`, `runtimePathsInsideTree`, the swap's location table
+ * (`SWAP_LOCATION_REFUSALS`: backup root outside the tree / the root the
+ * supervisor units read / swap dirs writable — iterated, never re-listed),
  * `backupFreshnessWithin`, `planCodeBuild`, `buildCodeUpdateInfo`. A second copy
  * of a rule would drift, and a readiness panel that disagrees with the pipeline
  * is worse than no panel: it would earn trust it cannot keep. Where a check is
@@ -76,7 +78,6 @@ import {
 	restorePointIsBootable,
 } from './code_restore.ts';
 import {
-	backupRootIsInsideTree,
 	codeStagingDir,
 	IGNORED_ROOT_ENTRIES,
 	installedDigestOf,
@@ -84,7 +85,9 @@ import {
 	releaseExcludedRootEntriesOf,
 	resolveCodeBackupRoot,
 	STAGING_KEEP_MARKER,
+	SWAP_LOCATION_REFUSALS,
 	stagingHoldsParkedTree,
+	swapLocationOf,
 } from './code_update.ts';
 import { checkUpdateSpaceWithin, type SpaceSeams } from './disk_space.ts';
 import {
@@ -420,12 +423,18 @@ function runtimeDataCheck(): StatusCheck {
 	});
 }
 
-/** The backup root must resolve OUTSIDE the tree its own swap would rename. */
-function backupLocationCheck(backupRoot: string): StatusCheck {
-	return probe('backup_root_outside_tree', () =>
-		backupRootIsInsideTree(backupRoot, projectRoot)
-			? check('backup_root_outside_tree', 'blocked', backupRoot)
-			: check('backup_root_outside_tree', 'ok', backupRoot),
+/**
+ * The swap's LOCATION refusals, one line each, from the SAME table the swap
+ * iterates (code_update.ts SWAP_LOCATION_REFUSALS, RCY-234): a refusal the
+ * pipeline raises after the backup wait can no longer leave this panel saying
+ * ready, and a refusal added there brings its line here with it.
+ */
+function swapLocationChecks(backupRoot: string): StatusCheck[] {
+	const location = swapLocationOf(projectRoot, backupRoot);
+	return SWAP_LOCATION_REFUSALS.map((entry) =>
+		probe(entry.id, () =>
+			check(entry.id, entry.refusal(location) === null ? 'ok' : 'blocked', entry.detail(location)),
+		),
 	);
 }
 
@@ -776,7 +785,7 @@ export async function consumerStatus(
 		updateRun,
 		dataVersion,
 		backupFresh,
-		backupLocationCheck(backupRoot),
+		...swapLocationChecks(backupRoot),
 		runtimeDataCheck(),
 		toolchainCheck(),
 		bunPinCheck(livePin),
