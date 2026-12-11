@@ -54,6 +54,7 @@ import { writerRootFiles } from '../helpers/marker_law_census.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 import { suitePsqlConnArgs, suitePsqlEnv } from '../helpers/suite_pg.ts';
 import { ensureSuiteRagDatabase, ragConnectionOptions } from '../helpers/test_rag_database.ts';
+import { testTreeSourceFiles } from '../helpers/test_tree_corpus.ts';
 import { connectionTarget } from '../preload/test_database.ts';
 
 const ROOT = resolve(import.meta.dir, '../..');
@@ -435,27 +436,42 @@ describe('F. C3-65 / RCY-377: a `bun test` RUN leaves no scratch behind', () => 
 		expect(() => rmdirSync(tmp)).not.toThrow();
 	}, 60_000);
 
-	// THE CLASS, not only the three sites above: no helper or preload hangs a cleanup on
-	// process 'exit' / 'beforeExit' (dead under `bun test`) — run_end.ts is the ONE door.
+	// THE CLASS, not only the three sites above: no test source hangs a cleanup on process
+	// 'exit' / 'beforeExit' (dead under `bun test`) — run_end.ts is the ONE door. Every .ts
+	// under test/ (gates, helpers, preloads) and src/core/test_data/; the only others are
+	// CHILD-PROCESS sources (`bun run`, where 'exit' fires), each named with its reason.
 	test('no run-end cleanup outside test/helpers/run_end.ts hangs on process exit (class census)', () => {
 		const EXIT_HOOK =
-			/\bprocess\s*\.\s*(?:on|once|addListener|prependListener|prependOnceListener)\s*\(\s*['"`](?:exit|beforeExit)['"`]/;
-		const files = writerRootFiles();
-		expect(files.length).toBeGreaterThan(150);
-		const offenders = files.filter(
-			(file) =>
-				file !== 'test/helpers/run_end.ts' &&
-				EXIT_HOOK.test(stripComments(readFileSync(resolve(ROOT, file), 'utf8'))),
+			/\bprocess\s*(?:\.\s*|\[\s*['"`])(?:on|once|addListener|prependListener|prependOnceListener)(?:['"`]\s*\])?\s*\(\s*['"`](?:exit|beforeExit)['"`]/;
+		const ALLOWED: Readonly<Record<string, string>> = {
+			'test/helpers/run_end.ts':
+				'THE DOOR: drains the run-end queue on exit too (bun -e / scripts).',
+			'test/fixtures/install_tui_restore_fixture.ts':
+				"a CHILD script (`bun run`), not a test: it records the terminal's raw mode at its own process exit, which `bun run` emits.",
+			'test/unit/install_host_privilege_tripwire.test.ts':
+				'the hook is TEXT it writes into a preload for a spawned `bun run` child (the module-registry dump at that process exit), not a hook of this test process.',
+			'test/unit/test_tooling_socket_native.test.ts':
+				'THIS census: the banned shape appears as its own anti-vacuity string.',
+		};
+		const files = [
+			...testTreeSourceFiles(),
+			...writerRootFiles().filter((file) => file.startsWith('src/core/test_data/')),
+		];
+		expect(files.length).toBeGreaterThan(1000);
+		const hooked = files.filter((file) =>
+			EXIT_HOOK.test(stripComments(readFileSync(resolve(ROOT, file), 'utf8'))),
 		);
 		expect(
-			offenders,
+			hooked.filter((file) => ALLOWED[file] === undefined),
 			"These register cleanup on process 'exit', which `bun test` never emits — use atRunEnd (test/helpers/run_end.ts)",
 		).toEqual([]);
-		// anti-vacuity: the door itself is seen, and the pattern fires on the shape it bans
-		expect(EXIT_HOOK.test(readFileSync(resolve(ROOT, 'test/helpers/run_end.ts'), 'utf8'))).toBe(
-			true,
+		// EXACT: an allowance that no longer hooks is stale
+		expect(hooked.filter((file) => ALLOWED[file] !== undefined).sort()).toEqual(
+			Object.keys(ALLOWED).sort(),
 		);
+		// anti-vacuity: the pattern fires on the banned shapes and not on a comment
 		expect(EXIT_HOOK.test("process.on('beforeExit', () => rmSync(dir))")).toBe(true);
+		expect(EXIT_HOOK.test("process['once']('exit', clean)")).toBe(true);
 		expect(EXIT_HOOK.test(stripComments("// process.once('exit', clean)\n"))).toBe(false);
 	});
 });
