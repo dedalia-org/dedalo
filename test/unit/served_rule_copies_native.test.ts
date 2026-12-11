@@ -21,6 +21,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:tes
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { OS_ROWS } from '../../src/core/install/host/os_support.ts';
 import { nginxRuleCopies } from '../../src/core/install/host/web/nginx.ts';
 import {
 	overrideMediaProtectionPathsForTests,
@@ -29,7 +30,10 @@ import {
 } from '../../src/core/media/protection.ts';
 import {
 	manifestInstance,
+	SERVED_APACHE_RULE_COPIES_DIRS,
 	SERVED_RULE_COPIES_DIR,
+	servedApacheRuleCopyPaths,
+	servedApacheRulesState,
 	servedRuleCopyPaths,
 	servedRulesState,
 } from '../../src/core/media/served_rule_copies.ts';
@@ -155,15 +159,21 @@ describe('generate → copy → judge with the default expected hashes (RCX-087)
 	});
 	afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
-	/** Generate under `mode`, then copy the generated nginx files verbatim (as the installer does). */
-	function generateAndCopy(mode: 'private' | 'publication'): (path: string) => string | null {
+	// The EL flavor's path: the Debian one (first) is absent, so the judge must look further.
+	const APACHE_COPY = servedApacheRuleCopyPaths('zzsrv')[1] as string;
+
+	/** Generate under `mode`, then copy the generated files verbatim (as the installer does). */
+	function generateAndCopy(
+		mode: 'private' | 'publication' | false,
+	): (path: string) => string | null {
 		setServerState({ media_access_mode: mode });
-		expect(writeRuleFiles(mode)).toBe(true);
+		expect(writeRuleFiles(mode === false ? 'off' : mode)).toBe(true);
 		const generated = ruleFilePaths();
 		if (generated === null) throw new Error('the scratch media root resolved no rule paths');
 		const files: Record<string, string> = {
 			[COPIES.server]: readFileSync(generated.nginx, 'utf8'),
 			[COPIES.map]: readFileSync(generated.nginxMap, 'utf8'),
+			[APACHE_COPY]: readFileSync(generated.htaccess, 'utf8'),
 		};
 		return (path) => files[path] ?? null;
 	}
@@ -190,14 +200,56 @@ describe('generate → copy → judge with the default expected hashes (RCX-087)
 		});
 	}
 
-	test('off: the map copy alone is current (nothing expected of the server copy)', () => {
-		const copied = generateAndCopy('private');
+	test('off: the hardening-only template is EXPECTED — a gated copy left behind is stale (RCX-245)', () => {
+		// the engine writes the 'off' template in every mode, and the web server serves a copy
+		// in every mode (the hardening is not the access gate): turning protection off is a
+		// change the root refresh must carry, like any other
+		const gated = generateAndCopy('private');
 		setServerState({ media_access_mode: false });
-		const mapOnly = (path: string) => (path === COPIES.map ? copied(path) : null);
-		expect(servedRulesState('zzsrv', mapOnly)).toMatchObject({
+		expect(servedRulesState('zzsrv', gated)).toMatchObject({
+			kind: 'checked',
+			stale: true,
+			server: { up_to_date: false },
+		});
+		expect(servedApacheRulesState('zzsrv', gated)).toMatchObject({ stale: true });
+		const off = generateAndCopy(false);
+		expect(servedRulesState('zzsrv', off)).toMatchObject({ stale: false });
+		expect(servedApacheRulesState('zzsrv', off)).toMatchObject({
 			kind: 'checked',
 			stale: false,
-			map: { up_to_date: true },
+			conf: { path: APACHE_COPY, exists: true, up_to_date: true },
 		});
+	});
+
+	for (const [mode, other] of [
+		['private', 'publication'],
+		['publication', false],
+	] as const) {
+		test(`Apache (RCX-245) ${mode}: a verbatim copy is current; after the mode moves to ${other} it is stale`, () => {
+			const copied = generateAndCopy(mode);
+			expect(servedApacheRulesState('zzsrv', copied)).toMatchObject({
+				kind: 'checked',
+				stale: false,
+				conf: { up_to_date: true },
+			});
+			setServerState({ media_access_mode: other });
+			expect(servedApacheRulesState('zzsrv', copied)).toMatchObject({
+				stale: true,
+				conf: { up_to_date: false },
+			});
+		});
+	}
+
+	test("Apache: the copy directories ARE the installer rows' rulesDir (one per OS flavor)", () => {
+		const installerDirs = new Set(
+			OS_ROWS.map((row) => row.web.apache.rulesDir.replace(/\/<i>$/, '')),
+		);
+		expect(new Set(SERVED_APACHE_RULE_COPIES_DIRS)).toEqual(installerDirs);
+	});
+
+	test('Apache: no copy, or no installer instance, is nothing to judge', () => {
+		expect(APACHE_COPY).toBe('/etc/httpd/dedalo/zzsrv/media_protection.conf');
+		expect(servedApacheRulesState('zzsrv', () => null)).toEqual({ kind: 'none' });
+		expect(servedApacheRulesState(null, generateAndCopy('private'))).toEqual({ kind: 'none' });
 	});
 });

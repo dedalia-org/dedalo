@@ -68,6 +68,12 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-media-streams-named-entries`.
 
+- **The web server now serves only media files — never upload staging, deleted versions or anything else under the media folder.**
+
+    The media folder holds more than media: the upload staging area (files other users have not finished importing), the soft-deleted versions in `deleted/` folders, and the generated web-server rules. Logged-in users could read all of it, and anonymous visitors could read the deleted versions of a published record. Now only the media type folders (`image`, `av`, `pdf`, `svg`, `3d`) are served, and no `deleted` folder ever is, in every protection mode. On nginx, a rule an administrator adds for caching images or video (`location ~* \.(jpg|mp4)$`) can no longer bypass the access gate. Published files of sections that use an initial media path are now visible to anonymous visitors, as intended. `MEDIA_HTACCESS_ADDONS` lines must follow a fixed grammar (rewrite allow/deny lines, CORS headers); a set with one line outside it is ignored entirely and the server log names the line.
+
+    Wire contract: `WC-2026-12-11-media-served-tree-allowlist`.
+
 - **Publication host: root's audit rotation runs from its own copy, never from the agent's tree.**
 
     The hourly audit-rotation job runs as root. It used to run the agent's checkout with the

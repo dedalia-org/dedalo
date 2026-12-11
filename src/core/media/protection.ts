@@ -35,22 +35,28 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 import {
+	closeSync,
 	existsSync,
+	fsyncSync,
 	mkdirSync,
+	opendirSync,
+	openSync,
 	readdirSync,
 	readFileSync,
 	renameSync,
 	statSync,
 	unlinkSync,
 	writeFileSync,
+	writeSync,
 } from 'node:fs';
-import { readdir, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { config } from '../../config/config.ts';
 import { privateDir, readEnv } from '../../config/env.ts';
 import { readString } from '../../config/readers.ts';
 import { trimChars, trimEndChars } from '../concepts/linear_text.ts';
 import { getServerState } from '../resolve/server_state.ts';
+import { writeAtomicallySync } from './atomic.ts';
 import {
 	imageEnvelopePcre,
 	MEDIA_ACTIVE_DOCUMENT_EXTENSIONS,
@@ -62,6 +68,7 @@ import {
 	svgQuarantinePcre,
 } from './svg_safety.ts';
 import { assertTestMediaRoot } from './test_media_root.ts';
+import { mediaTypeFolderNames } from './type_folders.ts';
 
 /**
  * The auth cookie NAME is fixed; only its VALUE changes (one per session, since
@@ -87,7 +94,14 @@ export const MEDIA_SCRIPT_DENY_PATTERN = 'phps?|phtml|phar|pht|cgi|pl|py|rb|sh|l
 // rewrite on Apache (was a case-SENSITIVE 403 FilesMatch: `.TMP` on APFS/SMB was served).
 // (F3, same unreleased series, no second bump): the Apache script deny is a 404 rewrite
 // too (was an unconditional 403 FilesMatch); the FilesMatch is now the no-mod_rewrite fallback.
-export const TEMPLATE_VERSION = 4;
+// 5 (RC remediation C5, 2026-12-11): every media URL outside a media TYPE folder is a 404
+// in every mode (RCX-251: the upload staging tree was readable by any session); every
+// `deleted/` dir is a 404 to everyone (RCX-254: Rule B's descent served soft-deleted
+// files of published records); Rule B crosses an initial_media_path segment (RCY-219) but
+// never a master tier, a hidden or a deleted/ segment; the nginx work profile is ONE
+// outer `^~` location (RCX-096: a plain prefix lost to any server-level regex location);
+// MEDIA_HTACCESS_ADDONS is a closed grammar (RCX-245).
+export const TEMPLATE_VERSION = 5;
 
 /** The effective access mode. 'off' is a GENERATOR-only value — never returned here. */
 export type MediaAccessMode = 'private' | 'publication' | false;
@@ -255,24 +269,80 @@ export function mediaTreeUnreachableReason(): string | null {
  * `markers`: 0 when `pub/` is not there (its one writer makes it with the first marker); null
  * when it is there and cannot be listed — "nothing published" is then not ours to say. An unset
  * media root has no store and no markers. The RAW root, as mediaTreeUnreachableReason reads it:
- * a read-only probe, answerable while the test-media guard is armed.
+ * a read-only probe, answerable while the test-media guard is armed. The count stops at
+ * MARKER_COUNT_CAP (`markers_capped`: "the cap or more") — RCY-257.
  */
-export async function markerStoreFacts(): Promise<{ present: boolean; markers: number | null }> {
+export async function markerStoreFacts(): Promise<{
+	present: boolean;
+	markers: number | null;
+	markers_capped: boolean;
+}> {
 	const root =
 		pathOverridesForTests !== null ? pathOverridesForTests.mediaRoot : config.media.rootPath;
-	if (root === null) return { present: false, markers: 0 };
+	if (root === null) return { present: false, markers: 0, markers_capped: false };
 	const base = join(root, '.publication');
 	const present = await stat(base).then(
 		(found) => found.isDirectory(),
 		() => false,
 	);
-	try {
-		const entries = await readdir(join(base, 'pub'), { withFileTypes: true });
-		return { present, markers: entries.filter((entry) => entry.isFile()).length };
-	} catch (error) {
-		const absent = ABSENT_ROOT_ERRNOS.has((error as NodeJS.ErrnoException).code ?? '');
-		return { present, markers: absent ? 0 : null };
+	const counted = countRegularFilesBounded(join(base, 'pub'), MARKER_COUNT_CAP);
+	if (typeof counted === 'string') {
+		return { present, markers: counted === 'absent' ? 0 : null, markers_capped: false };
 	}
+	return { present, markers: counted.count, markers_capped: counted.capped };
+}
+
+/**
+ * How far a marker count reads before it stops (RCY-257). `pub/` holds ONE file per
+ * published record — hundreds of thousands on a real archive — and its readers (the
+ * publication-hosts panel, polled every 5 s during a push; the media_control widget)
+ * only ever ask "none, or how many-ish". A full readdir materialised the whole directory
+ * per read; this stops at the cap and says so (`markers_capped`: "the cap or more").
+ */
+export const MARKER_COUNT_CAP = 1000;
+
+/**
+ * The regular files of `dir`, counted through a directory ITERATOR that stops at `cap`
+ * (never a whole-directory readdir): `{count, capped}`, or 'absent' (nothing there:
+ * ABSENT_ROOT_ERRNOS) / 'unreadable' (there, and not listable — not ours to call empty).
+ */
+export function countRegularFilesBounded(
+	dir: string,
+	cap: number,
+): { count: number; capped: boolean } | 'absent' | 'unreadable' {
+	let handle: ReturnType<typeof opendirSync>;
+	try {
+		handle = opendirSync(dir);
+	} catch (error) {
+		return absentOrUnreadable(error);
+	}
+	try {
+		return countEntriesUpTo(handle, cap);
+	} catch {
+		return 'unreadable';
+	} finally {
+		handle.closeSync();
+	}
+}
+
+function absentOrUnreadable(error: unknown): 'absent' | 'unreadable' {
+	return ABSENT_ROOT_ERRNOS.has((error as NodeJS.ErrnoException).code ?? '')
+		? 'absent'
+		: 'unreadable';
+}
+
+/** Regular files read off `handle`, one entry at a time, stopping past `cap`. */
+function countEntriesUpTo(
+	handle: ReturnType<typeof opendirSync>,
+	cap: number,
+): { count: number; capped: boolean } {
+	let count = 0;
+	for (let entry = handle.readSync(); entry !== null; entry = handle.readSync()) {
+		if (!entry.isFile()) continue;
+		if (count === cap) return { count, capped: true };
+		count++;
+	}
+	return { count, capped: false };
 }
 
 /**
@@ -306,8 +376,8 @@ export interface RuleFileStatus {
 	/** Absolute path, or null when the media root is unset. */
 	path: string | null;
 	exists: boolean;
-	/** true when the embedded config-hash matches the current config; null when the
-	 * mode is off (there is no expected content to compare against). */
+	/** true when the file is EXACTLY what the current config generates (whole body);
+	 * null when the media root is unset (nothing to compare against). */
 	up_to_date: boolean | null;
 }
 
@@ -552,10 +622,282 @@ export function filterPublicQualities(configured: readonly string[]): string[] {
 	return [...new Set(qualities)];
 }
 
-/** Raw rewrite lines appended before the final deny (MEDIA_HTACCESS_ADDONS). The
- * operator owns their syntax; we only place them. */
+/**
+ * MEDIA_HTACCESS_ADDONS, through the CLOSED GRAMMAR (RCX-245, owner ruling 2026-12-10).
+ *
+ * The lines land in Apache configuration that root copies and Apache parses for EVERY
+ * vhost on the machine, and the value comes from the instance's own `.env` — which the
+ * instance user writes. "The operator owns their syntax; we only place them" (the old
+ * contract) let that file carry `SetHandler server-status`, a proxy or handler flag, or a
+ * header that switches off the SVG quarantine into the shared web server. So an addon is
+ * one of the few shapes the media gate legitimately needs, and nothing else:
+ *
+ *   RewriteCond <%{VAR} from ADDON_COND_VARIABLES> <regex, never a file/int test> [NC|OR]
+ *   RewriteRule <regex> - [L] | [R=404,L]                — the substitution is always `-`
+ *   AddHandler default-handler .<ext>…                    — makes files NOT executable
+ *   SetEnvIf <ADDON_SETENVIF_ATTRIBUTES> <regex> DEDALO_<NAME>[=<value>]
+ *   Header [always|onsuccess] set|append|merge|add|setifempty|unset
+ *          <ADDON_HEADER_NAMES> [<value>] [env=[!]DEDALO_<NAME>]   — CORS / caching only
+ *   <IfModule mod_headers.c|mod_setenvif.c|mod_rewrite.c> … </IfModule>, balanced
+ *   blank lines and `#` comments
+ *
+ * (The CORS shape is what a credentialed cross-origin client needs — this project's own
+ * dev install serves the client on another port.) No `${…}` define expansion, no control
+ * character, exact directive spelling. Rewrite addons sit AFTER rules A and B and before
+ * the default deny, so they can only ever ADD access; header addons can name no MEDIA-03
+ * header (CSP, Content-Disposition, X-Content-Type-Options). An invalid set is refused
+ * WHOLE (a half-applied policy is a policy nobody wrote) — refusing is the closed
+ * direction — loudly, and the refusal is surfaced by getRulesStatus for the widget.
+ */
+const ADDON_COND_VARIABLES: ReadonlySet<string> = new Set([
+	'%{HTTP_COOKIE}',
+	'%{HTTP_REFERER}',
+	'%{HTTP_USER_AGENT}',
+	'%{REMOTE_ADDR}',
+	'%{REQUEST_URI}',
+	'%{QUERY_STRING}',
+]);
+/** The whole flag token a RewriteRule addon may carry: allow, or deny as 404. */
+const ADDON_RULE_FLAGS: ReadonlySet<string> = new Set(['[L]', '[R=404,L]']);
+const ADDON_COND_FLAGS: ReadonlySet<string> = new Set(['[NC]', '[OR]', '[NC,OR]', '[OR,NC]']);
+const ADDON_SETENVIF_ATTRIBUTES: ReadonlySet<string> = new Set([
+	'Origin',
+	'Referer',
+	'Host',
+	'Remote_Addr',
+	'Request_URI',
+	'Request_Method',
+]);
+/** Response headers an addon may touch: CORS and caching. Case-folded on compare. */
+const ADDON_HEADER_NAMES: ReadonlySet<string> = new Set([
+	'access-control-allow-origin',
+	'access-control-allow-credentials',
+	'access-control-allow-methods',
+	'access-control-allow-headers',
+	'access-control-expose-headers',
+	'access-control-max-age',
+	'timing-allow-origin',
+	'vary',
+	'cache-control',
+]);
+const ADDON_HEADER_ACTIONS: ReadonlySet<string> = new Set([
+	'set',
+	'append',
+	'merge',
+	'add',
+	'setifempty',
+	'unset',
+]);
+const ADDON_IFMODULES: ReadonlySet<string> = new Set([
+	'mod_headers.c',
+	'mod_setenvif.c',
+	'mod_rewrite.c',
+]);
+/** An env variable an addon may set or test: the DEDALO_ namespace only (Apache gives
+ * meaning to many bare names — no-gzip, nokeepalive, force-response-1.0…). */
+const ADDON_ENV_NAME = /^DEDALO_[A-Z0-9_]+$/;
+/** Apache's own argument split: a double-quoted token (backslash escapes) or a bare one. */
+const ADDON_TOKEN = /"(?:[^"\\]|\\.)*"|[^\s"]+/g;
+
+function addonFlagsValid(token: string | undefined, allowed: ReadonlySet<string>): boolean {
+	return token === undefined || allowed.has(token);
+}
+
+function addonPatternValid(token: string | undefined): boolean {
+	if (token === undefined || token === '') return false;
+	const bare = token.startsWith('"') ? token.slice(1, -1) : token;
+	const pattern = bare.startsWith('!') ? bare.slice(1) : bare;
+	// `-f`/`-d`/`-s`/`-l`/`-x`/`-U`/`-F`/`-eq`… are FILE and INTEGER tests, not patterns:
+	// a probe of arbitrary paths from a config the instance user writes.
+	return pattern !== '' && !pattern.startsWith('-');
+}
+
+function rewriteRuleRefusal(args: readonly string[]): string | null {
+	const [pattern, substitution, flags, ...rest] = args;
+	if (!addonPatternValid(pattern)) return 'a RewriteRule without a regex pattern';
+	if (substitution !== '-') return "a RewriteRule substitution other than '-'";
+	if (rest.length > 0 || flags === undefined || !addonFlagsValid(flags, ADDON_RULE_FLAGS)) {
+		return `RewriteRule flags other than ${[...ADDON_RULE_FLAGS].join(' or ')}`;
+	}
+	return null;
+}
+
+function rewriteCondRefusal(args: readonly string[]): string | null {
+	const [variable, pattern, flags, ...rest] = args;
+	if (variable === undefined || !ADDON_COND_VARIABLES.has(variable)) {
+		return `a RewriteCond test string outside ${[...ADDON_COND_VARIABLES].join(' ')}`;
+	}
+	if (!addonPatternValid(pattern)) return 'a RewriteCond file/integer test (or no pattern)';
+	if (rest.length > 0 || !addonFlagsValid(flags, ADDON_COND_FLAGS)) {
+		return `RewriteCond flags other than ${[...ADDON_COND_FLAGS].join(' ')}`;
+	}
+	return null;
+}
+
+/** The variable a SetEnvIf assignment (`NAME`, `NAME=value`, `!NAME`) names. */
+function assignedEnvName(assignment: string | undefined): string {
+	return (assignment ?? '').replace(/^!/, '').split('=', 1)[0] ?? '';
+}
+
+function setEnvIfRefusal(args: readonly string[]): string | null {
+	const [attribute = '', pattern, assignment, ...rest] = args;
+	if (!ADDON_SETENVIF_ATTRIBUTES.has(attribute)) {
+		return `a SetEnvIf attribute outside ${[...ADDON_SETENVIF_ATTRIBUTES].join(' ')}`;
+	}
+	if (!addonPatternValid(pattern)) return 'a SetEnvIf without a regex pattern';
+	return rest.length === 0 && ADDON_ENV_NAME.test(assignedEnvName(assignment))
+		? null
+		: 'a SetEnvIf that sets anything but one DEDALO_* variable';
+}
+
+/** `env=DEDALO_X` / `env=!DEDALO_X`, the one condition a Header addon may carry. */
+function headerConditionValid(token: string | undefined): boolean {
+	if (token === undefined) return true;
+	return token.startsWith('env=') && ADDON_ENV_NAME.test(token.slice(4).replace(/^!/, ''));
+}
+
+/** A Header addon's parts: `[always|onsuccess] <action> <name> [<value>] [<condition>]`. */
+function headerParts(args: readonly string[]): {
+	action: string;
+	name: string;
+	value: string | undefined;
+	condition: string | undefined;
+	extra: readonly string[];
+} {
+	const rest = args[0] === 'always' || args[0] === 'onsuccess' ? args.slice(1) : args;
+	const [action = '', name = '', ...tail] = rest;
+	// unset takes no value; every other action takes exactly one, then the condition
+	if (action === 'unset') {
+		const [condition, ...extra] = tail;
+		return { action, name, value: undefined, condition, extra };
+	}
+	const [value, condition, ...extra] = tail;
+	return { action, name, value, condition, extra };
+}
+
+function headerValueValid(action: string, value: string | undefined): boolean {
+	if (action === 'unset') return true;
+	return value !== undefined && !value.replace(/^"/, '').startsWith('expr=');
+}
+
+function headerRefusal(args: readonly string[]): string | null {
+	const header = headerParts(args);
+	if (!ADDON_HEADER_ACTIONS.has(header.action)) {
+		return `a Header action outside ${[...ADDON_HEADER_ACTIONS].join('|')}`;
+	}
+	if (!ADDON_HEADER_NAMES.has(header.name.toLowerCase())) {
+		return `a Header name outside ${[...ADDON_HEADER_NAMES].join(' ')}`;
+	}
+	const shapeValid =
+		headerValueValid(header.action, header.value) &&
+		header.extra.length === 0 &&
+		headerConditionValid(header.condition);
+	return shapeValid ? null : 'a Header value/condition outside `<value> [env=[!]DEDALO_*]`';
+}
+
+function ifModuleRefusal(args: readonly string[]): string | null {
+	const module = args.length === 1 ? (args[0] ?? '').replace(/>$/, '') : '';
+	return ADDON_IFMODULES.has(module) && (args[0] ?? '').endsWith('>')
+		? null
+		: `an <IfModule> outside ${[...ADDON_IFMODULES].join(' ')}`;
+}
+
+/** `AddHandler default-handler .ext…` — makes files NOT executable; nothing else. */
+function addHandlerRefusal(args: readonly string[]): string | null {
+	const [handler, ...extensions] = args;
+	return handler === 'default-handler' &&
+		extensions.length > 0 &&
+		extensions.every((ext) => /^\.[A-Za-z0-9]+$/.test(ext))
+		? null
+		: 'an AddHandler other than `default-handler .<ext>…`';
+}
+
+const ADDON_DIRECTIVES: Readonly<Record<string, (args: readonly string[]) => string | null>> = {
+	RewriteRule: rewriteRuleRefusal,
+	AddHandler: addHandlerRefusal,
+	RewriteCond: rewriteCondRefusal,
+	SetEnvIf: setEnvIfRefusal,
+	Header: headerRefusal,
+	'<IfModule': ifModuleRefusal,
+	'</IfModule>': (args) => (args.length === 0 ? null : 'a malformed </IfModule>'),
+};
+
+/** A line-level refusal before any token is read: a control character, a define. */
+function addonTextRefusal(line: string): string | null {
+	const control = [...line].some((char) => {
+		const code = char.codePointAt(0) ?? 0;
+		return (code < 0x20 && char !== '\t') || code === 0x7f;
+	});
+	if (control) return 'a control character';
+	return line.includes('${') ? 'a ${…} define expansion' : null;
+}
+
+/** Why one addon line is outside the grammar, or null when it is inside it. */
+export function addonLineRefusal(line: string): string | null {
+	const textRefusal = addonTextRefusal(line);
+	if (textRefusal !== null) return textRefusal;
+	const trimmed = line.trim();
+	if (trimmed === '' || trimmed.startsWith('#')) return null; // blank / comment
+	const [directive = '', ...args] = trimmed.match(ADDON_TOKEN) ?? [];
+	const validator = Object.hasOwn(ADDON_DIRECTIVES, directive)
+		? ADDON_DIRECTIVES[directive]
+		: undefined;
+	if (validator === undefined) {
+		return `the directive ${JSON.stringify(directive)} (only ${Object.keys(ADDON_DIRECTIVES).join(' ')})`;
+	}
+	return validator(args);
+}
+
+/** The `<IfModule>` nesting of a set: balanced, or why not. */
+function ifModuleBalanceRefusal(lines: readonly string[]): string | null {
+	let depth = 0;
+	for (const line of lines) {
+		const directive = line.trim().split(/\s+/, 1)[0];
+		if (directive === '<IfModule') depth++;
+		if (directive === '</IfModule>') depth--;
+		if (depth < 0) return 'a </IfModule> with no <IfModule>';
+	}
+	return depth === 0 ? null : 'an <IfModule> that is never closed';
+}
+
+/** The addon set through the grammar: the lines, or the refusal of the WHOLE set. */
+export function validateHtaccessAddons(lines: readonly string[]): {
+	lines: string[];
+	refused: string | null;
+} {
+	const refuse = (why: string) => ({
+		lines: [],
+		refused: `MEDIA_HTACCESS_ADDONS ${why}; the whole set is refused (no addon is emitted)`,
+	});
+	for (const [index, line] of lines.entries()) {
+		const refusal = addonLineRefusal(line);
+		if (refusal !== null) return refuse(`line ${index + 1} has ${refusal}`);
+	}
+	const unbalanced = ifModuleBalanceRefusal(lines);
+	if (unbalanced !== null) return refuse(`has ${unbalanced}`);
+	return { lines: [...lines], refused: null };
+}
+
+/** Addon lines appended before the final deny (MEDIA_HTACCESS_ADDONS), through the
+ * closed grammar above — an invalid set yields NO addons (writeRuleFiles says so, loudly;
+ * getRulesStatus surfaces it as `addons_refused`). */
 export function getAddonLines(): string[] {
-	return [...config.media.htaccessAddons];
+	return validAddonLines();
+}
+
+/** The RAW configured addon lines, before the grammar — the one read of the key (and the
+ * seam a gate injects through: config is frozen at import). */
+export function configuredAddonLines(): readonly string[] {
+	return config.media.htaccessAddons;
+}
+
+function validAddonLines(): string[] {
+	return validateHtaccessAddons(configuredAddonLines()).lines;
+}
+
+/** The refusal of the configured addon set, or null (none configured, or all valid). */
+export function addonRefusal(): string | null {
+	return validateHtaccessAddons(configuredAddonLines()).refused;
 }
 
 // ---------------------------------------------------------------------------
@@ -722,10 +1064,119 @@ export function htaccessHardeningBlock(): string {
 		'RewriteEngine On',
 		'RewriteRule (^|/)\\.publication(/|$) - [R=404,L]',
 		'</IfModule>',
+		...apacheServedTreeLines(),
 		'Options -Indexes -ExecCGI',
 		'AddHandler default-handler .php .phtml .phar .pht',
 		'',
 	].join('\n');
+}
+
+/**
+ * THE SERVED TREE (RCX-251, RCX-254): what may be a media URL at all, decided BEFORE any
+ * access rule and in EVERY mode, for both servers and both profiles.
+ *
+ *  - Only the media TYPE folders (`image/`, `av/`…, derived from the media specs —
+ *    type_folders.ts, the same list the engine's own media route allows). The media root
+ *    also holds the upload STAGING tree (`upload/<user>/…`, another user's un-ingested
+ *    files), the generated rule files and whatever a future feature puts beside them; an
+ *    allowlist makes each of those unreachable by default instead of reachable until
+ *    someone remembers to name it. Rule A used to serve all of it to ANY session.
+ *  - Never a `deleted/` directory, at any depth and in any letter case: the soft-delete
+ *    store (`<dir>/deleted/` and the bulk `<dir>/deleted/<process>/`, whose files keep
+ *    their grammar-valid names) is retired media. Rule B descends from a public quality
+ *    into its subdirs, so a published record's retired files were anonymously readable.
+ *    Nothing in the client links into it; editors restore through the engine.
+ */
+export function servedTypeFolders(): string[] {
+	return mediaTypeFolderNames();
+}
+
+function typeFolderAlternation(): string {
+	return servedTypeFolders().map(escapeRegexLiteral).join('|');
+}
+
+/** The served-tree rules as Apache lines (see servedTypeFolders). */
+function apacheServedTreeLines(): string[] {
+	const url = escapeRegexLiteral(`/dedalo/${config.mediaDir}`);
+	return [
+		'# Only the media TYPE folders are ever served (the upload staging tree, the rule',
+		'# files and anything else beside them are not media), and no `deleted/` directory',
+		'# at any depth: soft-deleted files keep grammar-valid names. Both as a 404.',
+		'<IfModule mod_rewrite.c>',
+		'RewriteEngine On',
+		`RewriteRule !^(?:${typeFolderAlternation()})/ - [R=404,L]`,
+		'RewriteRule (?i)(^|/)deleted/ - [R=404,L]',
+		'</IfModule>',
+		'# FAIL CLOSED without mod_rewrite: refused (403) rather than served.',
+		'<IfModule !mod_rewrite.c>',
+		`\t<If "%{REQUEST_URI} !~ m#^${url}/(?:${typeFolderAlternation()})/# || %{REQUEST_URI} =~ m#/deleted/#i">`,
+		'\t\tRequire all denied',
+		'\t</If>',
+		'</IfModule>',
+	];
+}
+
+/** The served-tree rules as nginx locations (see servedTypeFolders). */
+function nginxServedTreeLocations(url: string): string[] {
+	const escaped = escapeRegexLiteral(url);
+	return [
+		'# Only the media TYPE folders are ever served; no `deleted/` dir at any depth.',
+		`location ~ ^${escaped}/(?!(?:${typeFolderAlternation()})/) {`,
+		'\tdeny all;',
+		'\treturn 404;',
+		'}',
+		`location ~* ^${escaped}/(?:.+/)?deleted/ {`,
+		'\tdeny all;',
+		'\treturn 404;',
+		'}',
+		'',
+	];
+}
+
+/** A literal that matches in ANY letter case, in every regex dialect involved (PCRE,
+ * nginx, JS) — no inline `(?i:…)` group, which JS engines only recently accept. */
+function anyCaseLiteral(value: string): string {
+	return [...value]
+		.map((char) =>
+			char.toLowerCase() !== char.toUpperCase()
+				? `[${char.toLowerCase()}${char.toUpperCase()}]`
+				: escapeRegexLiteral(char),
+		)
+		.join('');
+}
+
+/**
+ * One directory segment Rule B may CROSS, with its trailing slash: never a hidden one,
+ * never a master tier and never `deleted` (any letter case — on APFS/SMB `ORIGINAL/` IS
+ * `original/`).
+ */
+function ruleBSegment(): string {
+	const refused = [...masterQualitiesFolded(), 'deleted'].map(anyCaseLiteral).join('|');
+	return `(?!(?:${refused})/)[^/.][^/]*/`;
+}
+
+/**
+ * Rule B's PATH pattern (relative to the media URL/root, no anchor), shared by Apache,
+ * nginx and the publication-host profile. Captures: exactly the grammar's two (section
+ * tipo, section id) — everything else is non-capturing, so Apache's `$1_$2` holds.
+ *
+ * A public quality `image/1.5MB` is `<type folder>/<quality>`, but the engine writes a
+ * file at `<type folder><initial_media_path>/<quality><bucket>` (path.ts): a section
+ * whose node declares `initial_media_path` puts its segments BETWEEN the two (RCY-219),
+ * and Rule B anchored the quality right after the folder, so every published file of
+ * such a section was a 404. Both gaps — before the quality and below it — admit any
+ * number of crossable segments (ruleBSegment), so neither can reach a master tier, a
+ * soft-delete dir or a hidden one, whatever an ontology or a bucket names.
+ */
+export function ruleBPathPattern(qualities: readonly string[]): string {
+	const segment = ruleBSegment();
+	const alternation = qualities
+		.map((quality) => {
+			const [folder = '', ...rest] = quality.split('/');
+			return `${escapeRegexLiteral(folder)}/(?:${segment})*${escapeRegexLiteral(rest.join('/'))}`;
+		})
+		.join('|');
+	return `(?:${alternation})/(?:${segment})*${MEDIA_FILENAME_GRAMMAR}`;
 }
 
 /**
@@ -737,14 +1188,13 @@ export function htaccessHardeningBlock(): string {
  * The two lines must stay adjacent.
  */
 export function ruleBApacheLines(root: string, qualities: readonly string[]): string[] {
-	const alternation = qualities.map(escapeRegexLiteral).join('|');
 	return [
 		'',
 		'# 2. Rule B: public quality folders, gated by the publication marker the',
 		'#    diffusion engine maintains. The file name identifies the record:',
 		'#    ...{component_tipo}_{section_tipo}_{section_id}[_lg-xxx].ext',
 		`RewriteCond "${root}/.publication/pub/$1_$2" -f`,
-		`RewriteRule ^(?:${alternation})/(?:.+/)?${MEDIA_FILENAME_GRAMMAR} - [L]`,
+		`RewriteRule ^${ruleBPathPattern(qualities)} - [L]`,
 	];
 }
 
@@ -829,9 +1279,15 @@ export function buildHtaccess(
  * which is INDEPENDENT of it. A block copied from the PHP sample would match nothing
  * and enforce nothing while looking perfectly correct — so both are interpolated here.
  *
- * (!) The rule-A location is a PLAIN PREFIX, deliberately. Adding `^~` would make nginx
- * stop before ever consulting the rule-B regex location, and every anonymous
- * public-quality request would 404. Classic pitfall; keep it plain.
+ * (!) ONE OUTER `^~` LOCATION, everything NESTED (RCX-096, 2026-12-11). Rule A used to
+ * be a plain prefix `location <url>/ {…}` beside a sibling Rule B regex, on the reasoning
+ * that a `^~` there skips the sibling regex. True of a SIBLING — and the plain prefix
+ * lost to ANY server-level regex location: an operator's `location ~* \.(jpg|mp4)$
+ * { expires 30d; }` took every media request and served masters and unpublished files
+ * from the server root, the gate never consulted. Nested regex locations ARE evaluated
+ * under a `^~` (the publication-host profile measured it first, nginx 1.31), so the
+ * hardening, the served-tree allowlist and Rule B nest inside, in that order, and Rule A
+ * is the outer location's own default.
  *
  * The `map` that sanitizes the cookie to hex-only belongs in the http{} context, so it
  * cannot live inside this server{} block: it is emitted as a separate file by
@@ -842,6 +1298,7 @@ export function buildNginxConf(mode: RuleMode, qualities: string[] = []): string
 	const root = trimEndChars(mediaRoot() ?? '', '/');
 	const url = `/dedalo/${config.mediaDir}`;
 	const hash = getConfigHash(mode, qualities, []);
+	const nest = (line: string): string => (line === '' ? '' : `\t${line}`);
 
 	const lines: string[] = [
 		'# Dédalo media access control — GENERATED by src/core/media/protection.ts.',
@@ -867,66 +1324,60 @@ export function buildNginxConf(mode: RuleMode, qualities: string[] = []): string
 		'#  - Behind a CDN, PURGE the record media paths on unpublish (especially .vtt',
 		'#    subtitles): the origin denies immediately, downstream caches do not.',
 		'',
-		...nginxHardeningLocations(url),
+		'# ONE outer `^~` prefix: no server-level regex location (a static-asset rule, a',
+		'# php handler) can take a media request away from this gate. Regex locations',
+		'# NESTED here are still evaluated, in order — the hardening, then Rule B.',
+		`location ^~ ${url}/ {`,
+		...nginxHardeningLocations(url).map(nest),
 	];
 
-	if (mode === 'off') {
-		lines.push(
-			'# Protection is OFF: no ACCESS gate is generated. The hardening above and the',
-			'# MEDIA-03 response headers below still apply — "off" means no per-record',
-			'# authorization, never "serve uploaded documents inline with no CSP". Apache',
-			'# gets the same treatment through htaccessHardeningBlock(), which is emitted',
-			'# in every mode; nginx needs a location to hang the headers on, so here it is.',
-			`location ${url}/ {`,
-			...nginxSvgHeaderLines(),
-			"\tmp4;   # '?start='/'?end=' clipping",
-			'}',
-			'',
-		);
-		return lines.join('\n');
-	}
-
 	if (mode === 'publication' && qualities.length > 0) {
-		const alternation = qualities.map(escapeRegexLiteral).join('|');
 		lines.push(
-			'# 2. Rule B: public quality folders. Allowed when the publication marker exists',
-			'#    OR the logged-in auth cookie is valid. The file name identifies the record.',
+			'\t# 2. Rule B: public quality folders. Allowed when the publication marker exists',
+			'\t#    OR the logged-in auth cookie is valid. The file name identifies the record.',
 			// The regex MUST be double-quoted. nginx's CONFIG lexer (not its regex engine)
 			// treats `{` and `}` as block delimiters, so an unquoted pattern containing the
 			// grammar's `{2,12}` repetition quantifier is truncated mid-token and nginx
 			// REFUSES TO START ("pcre2_compile() failed: missing closing parenthesis").
 			// Verified against nginx 1.31.2 — publication mode was unusable without this.
-			`location ~ "^${escapeRegexLiteral(url)}/(?:${alternation})/(?:.+/)?${nginxNamedGrammar()}" {`,
-			'\tset $dd_pass 0;',
-			`\tif (-f ${root}/.publication/auth/$dedalo_auth_key) { set $dd_pass 1; }`,
-			`\tif (-f ${root}/.publication/pub/\${dd_s}_\${dd_i})   { set $dd_pass 1; }`,
-			'\tif ($dd_pass = 0) { return 404; }',
-			...nginxSvgHeaderLines(),
-			"\tmp4;   # ngx_http_mp4_module: '?start='/'?end=' clipping (no-op for non-mp4)",
-			'}',
+			`\tlocation ~ "^${escapeRegexLiteral(url)}/${nginxNamedRuleB(qualities)}" {`,
+			'\t\tset $dd_pass 0;',
+			`\t\tif (-f ${root}/.publication/auth/$dedalo_auth_key) { set $dd_pass 1; }`,
+			`\t\tif (-f ${root}/.publication/pub/\${dd_s}_\${dd_i})   { set $dd_pass 1; }`,
+			'\t\tif ($dd_pass = 0) { return 404; }',
+			...nginxSvgHeaderLines().map(nest),
+			"\t\tmp4;   # ngx_http_mp4_module: '?start='/'?end=' clipping (no-op for non-mp4)",
+			'\t}',
 			'',
 		);
 	}
 
-	lines.push(
-		'# 1. Rule A: everything else under the media tree is for logged-in users only.',
-		'#    PLAIN PREFIX on purpose — a `^~` here would make nginx stop before ever',
-		'#    consulting the rule-B regex location above, and every anonymous request for',
-		'#    published media would 404. Classic pitfall; keep it plain.',
-		`location ${url}/ {`,
-		`\tif (!-f ${root}/.publication/auth/$dedalo_auth_key) { return 404; }`,
-		...nginxSvgHeaderLines(),
-		"\tmp4;   # '?start='/'?end=' clipping for logged-in users too",
-		'}',
-		'',
-	);
+	if (mode === 'off') {
+		lines.push(
+			'\t# Protection is OFF: no ACCESS gate. The hardening above and the MEDIA-03',
+			'\t# response headers below still apply — "off" means no per-record authorization,',
+			'\t# never "serve uploaded documents inline with no CSP" nor the staging tree.',
+		);
+	} else {
+		lines.push(
+			'\t# 1. Rule A, the outer default: everything else is for logged-in users only.',
+			`\tif (!-f ${root}/.publication/auth/$dedalo_auth_key) { return 404; }`,
+		);
+	}
+	lines.push(...nginxSvgHeaderLines(), "\tmp4;   # '?start='/'?end=' clipping", '}', '');
 
 	return lines.join('\n');
 }
 
+/** Rule B's path pattern with nginx's NAMED captures (see nginxNamedGrammar). */
+export function nginxNamedRuleB(qualities: readonly string[]): string {
+	return ruleBPathPattern(qualities).replace(MEDIA_FILENAME_GRAMMAR, nginxNamedGrammar());
+}
+
 /**
  * The always-on nginx hardening locations: rule 0 (marker store), SEC-088 (scripts),
- * MEDIA-03 (active documents), working files. ONE builder for BOTH profiles — the work conf
+ * MEDIA-03 (active documents), working files, the served tree (type folders only, no
+ * `deleted/` — nginxServedTreeLocations). ONE builder for BOTH profiles — the work conf
  * (buildNginxConf) and the publication-host include (publication_host_rules.ts) — so an
  * extension added here reaches both; the tripwire pins both outputs to this function.
  * Regex locations match in order, so these must precede every byte-serving location.
@@ -964,6 +1415,7 @@ export function nginxHardeningLocations(url: string): string[] {
 		'\treturn 404;',
 		'}',
 		'',
+		...nginxServedTreeLocations(url),
 	];
 }
 
@@ -1066,59 +1518,34 @@ export function ruleFilePaths(): { htaccess: string; nginx: string; nginxMap: st
 	};
 }
 
+/** The rule mode the generated files carry for a resolved access mode: `false` is 'off'. */
+function ruleModeOf(mode: MediaAccessMode): RuleMode {
+	return mode === false ? 'off' : mode;
+}
+
+interface RuleArtifact {
+	readonly path: string;
+	readonly text: string;
+	readonly hash: string;
+}
+
 /**
- * Write the rule files when missing or when their embedded config-hash no longer matches
- * the current configuration. Idempotent: on a normal login this compares two hashes and
- * writes nothing.
- *
- * `modeOverride` is REQUIRED by the widget: after changing the mode, the caller cannot
- * re-resolve it, because `config` is a frozen module-level const evaluated once at import
- * (the .env layer is stale for the life of the process). Pass the new mode explicitly.
- * Omitting it resolves the effective mode, and a resolved `false` leaves any existing
- * file alone (login never calls this with protection off).
- *
- * Throws on write failure: a mode is configured but the gate cannot be written is a
- * misconfiguration the operator MUST see (CONVENTIONS §1 — the default is fail-loud).
+ * The three generated artifacts for `mode`, each with ITS OWN hash, because they are
+ * not shaped by the same inputs: MEDIA_HTACCESS_ADDONS is Apache syntax and reaches the
+ * .htaccess only — buildNginxConf never sees it, and embeds `getConfigHash(mode,
+ * qualities, [])` accordingly (judging both by the addons-inclusive hash reported the
+ * nginx file out of date forever on any install with an addon). The map carries its own
+ * hash too: it is not static any more (MEDIA-03 put two $uri classification maps in it),
+ * and a stale map makes nginx refuse to reload. 'off' carries no addons and no
+ * qualities: its template emits neither.
  */
-export function writeRuleFiles(modeOverride?: RuleMode): boolean {
-	// THE MODE FIRST, then the tree, then the paths. Order matters twice over: an install
-	// that turned protection OFF must not get a boot-time error line about an absent tree
-	// whose files it never wanted written (`true` there means "nothing to do"), and the
-	// tree has to be judged before `ruleFilePaths()` resolves anything under it.
-	let mode: RuleMode;
-	if (modeOverride !== undefined) {
-		mode = modeOverride;
-	} else {
-		const resolved = resolveMediaAccessMode();
-		if (resolved === false) return true; // protection off: leave existing files alone
-		mode = resolved;
-	}
-
-	// Nothing to write into — and nothing being served out of it either, so the absent
-	// rules gate nothing. Reported as "not written", never as a throw.
-	const unreachable = mediaTreeUnreachableReason();
-	if (unreachable !== null) {
-		console.error(`[media_protection] media rule files not written: ${unreachable}.`);
-		return false;
-	}
-
-	const paths = ruleFilePaths();
-	if (paths === null) return false; // media root unset — feature off
-
+function ruleArtifacts(
+	paths: { htaccess: string; nginx: string; nginxMap: string },
+	mode: RuleMode,
+): RuleArtifact[] {
 	const qualities = mode === 'publication' ? getPublicQualities() : [];
-	const addons = getAddonLines();
-
-	// EACH ARTIFACT CARRIES ITS OWN HASH, because they are not shaped by the same
-	// inputs: MEDIA_HTACCESS_ADDONS is Apache syntax and reaches the .htaccess
-	// only — buildNginxConf never sees it, and embeds `getConfigHash(mode,
-	// qualities, [])` accordingly.
-	//
-	// Comparing both files against the addons-inclusive hash (which this did until
-	// 2026-07-28) means that the moment an install configures ANY addon, the nginx
-	// file can never match: it is rewritten on every login, and the media_control
-	// widget reports it permanently "out of date" — a false alarm of exactly the
-	// kind that teaches operators to ignore the widget.
-	const artifacts: Array<{ path: string; text: string; hash: string }> = [
+	const addons = mode === 'off' ? [] : validAddonLines();
+	return [
 		{
 			path: paths.htaccess,
 			text: buildHtaccess(mode, qualities, addons),
@@ -1129,102 +1556,138 @@ export function writeRuleFiles(modeOverride?: RuleMode): boolean {
 			text: buildNginxConf(mode, qualities),
 			hash: getConfigHash(mode, qualities, []),
 		},
-		// The map file carries its OWN hash and is rewritten on drift like the others.
-		// It used to be written only when absent, on the reasoning that it was static.
-		// It is not static any more (MEDIA-03 put two $uri classification maps in it),
-		// and "written only when absent" would mean every existing install keeps a map
-		// with no $dedalo_svg_csp while the server block references it — nginx then
-		// refuses to reload, and the media gate goes down on upgrade.
 		{ path: paths.nginxMap, text: buildNginxMap(), hash: nginxMapConfigHash() },
 	];
+}
 
-	writeRuleArtifacts(artifacts);
+/**
+ * Write the rule files when missing or when their content is no longer exactly what the
+ * current configuration generates. Idempotent: on a normal login this reads three small
+ * files, compares, and writes nothing.
+ *
+ * `modeOverride` is REQUIRED by the widget: after changing the mode, the caller cannot
+ * re-resolve it, because `config` is a frozen module-level const evaluated once at import
+ * (the .env layer is stale for the life of the process). Pass the new mode explicitly.
+ *
+ * EVERY MODE WRITES (2026-12-11, RCX-245). A resolved `false` writes the 'off' template
+ * (hardening only) — it used to leave whatever was on disk alone, so an install whose
+ * .env said "off" kept serving an older gate's rules, and one that never had a mode had
+ * NO file: nothing for root to copy into the web server's own configuration, which is
+ * where the rules are served from now (Apache: AllowOverride None + an Include of a
+ * root-owned copy; nginx: the same, since RCX-087). The hardening block is not the
+ * access gate and must hold in every mode.
+ *
+ * Throws on write failure: a gate that cannot be written is a misconfiguration the
+ * operator MUST see (CONVENTIONS §1 — the default is fail-loud).
+ */
+export function writeRuleFiles(modeOverride?: RuleMode): boolean {
+	const mode: RuleMode = modeOverride ?? ruleModeOf(resolveMediaAccessMode());
 
+	// Nothing to write into — and nothing being served out of it either, so the absent
+	// rules gate nothing. Reported as "not written", never as a throw; and not reported at
+	// all with protection off (an install that turned it off gets no boot-time error line
+	// about a tree whose gate it does not run).
+	const unreachable = mediaTreeUnreachableReason();
+	if (unreachable !== null) {
+		if (mode === 'off') return true;
+		console.error(`[media_protection] media rule files not written: ${unreachable}.`);
+		return false;
+	}
+
+	const paths = ruleFilePaths();
+	if (paths === null) return mode === 'off'; // media root unset — feature off
+
+	const refused = addonRefusal();
+	if (refused !== null && mode !== 'off') console.error(`[media_protection] ${refused}.`);
+	writeRuleArtifacts(ruleArtifacts(paths, mode));
 	return true;
 }
 
 /**
- * Write each generated artifact unless the one on disk already carries its hash.
+ * Write each generated artifact unless the one on disk is already EXACTLY it.
  *
- * Split out of writeRuleFiles (2026-09-21) for the complexity ratchet, and it is
- * the right seam anyway: this is the only part of the generator that touches the
- * filesystem, and it holds ONE rule — the idempotency guard below.
+ * ATOMIC (RCX-103/RCY-039): temp sibling, fsync, rename. The previous
+ * `writeFileSync(path)` truncated the live gate first, so ENOSPC/EIO/a crash mid-write
+ * left an empty or partial .htaccess — an Apache directory with no RewriteRule serves
+ * the whole media tree anonymously. Now a failed write leaves the previous gate in place
+ * and throws.
+ *
+ * WHOLE-BODY idempotency: the guard compared a `# config-hash:` SUBSTRING, which sits on
+ * line 3 — so a file truncated after its header (the failure above, from any earlier
+ * writer) counted as current and was never repaired. Comparing the full expected text
+ * repairs it on the next login.
  */
-function writeRuleArtifacts(
-	artifacts: ReadonlyArray<{ path: string; text: string; hash: string }>,
-): void {
+function writeRuleArtifacts(artifacts: readonly RuleArtifact[]): void {
 	for (const artifact of artifacts) {
-		// Idempotency guard: compare the EMBEDDED hash comment rather than the whole body,
-		// so incidental whitespace drift never forces a rewrite.
-		if (existsSync(artifact.path)) {
-			const current = readFileSync(artifact.path, 'utf8');
-			if (current.includes(`# config-hash: ${artifact.hash}`)) continue;
+		if (existsSync(artifact.path) && readFileSync(artifact.path, 'utf8') === artifact.text) {
+			continue;
 		}
-		writeFileSync(artifact.path, artifact.text);
+		writeAtomicallySync(artifact.path, (temp) => {
+			const fd = openSync(temp, 'w', 0o644);
+			try {
+				writeSync(fd, artifact.text);
+				fsyncSync(fd);
+			} finally {
+				closeSync(fd);
+			}
+		});
 	}
 }
 
 /**
  * The config-hash each nginx artifact must carry for the CURRENT config — the
- * server-scope rules (null with the gate off: no expected content) and the map.
- * The served-copy check (served_rule_copies.ts, RCX-087) judges the root-owned
- * copies nginx includes by these, as getRulesStatus judges the engine's own files.
+ * server-scope rules and the map. The served-copy check (served_rule_copies.ts, RCX-087)
+ * judges the root-owned copies nginx includes by these, as getRulesStatus judges the
+ * engine's own files. With protection off the 'off' template is expected (the engine
+ * writes it in every mode); `server` stays nullable for the copy checker's type.
  */
 export function expectedNginxRuleHashes(): { server: string | null; map: string } {
-	const mode = resolveMediaAccessMode();
-	if (mode === false) return { server: null, map: nginxMapConfigHash() };
+	const mode = ruleModeOf(resolveMediaAccessMode());
 	const qualities = mode === 'publication' ? getPublicQualities() : [];
 	return { server: getConfigHash(mode, qualities, []), map: nginxMapConfigHash() };
 }
 
+/**
+ * The config-hash the Apache rules must carry for the CURRENT config — what the
+ * root-owned copy Apache Includes is judged by (served_rule_copies.ts, RCX-245).
+ */
+export function expectedApacheRuleHash(): string {
+	const mode = ruleModeOf(resolveMediaAccessMode());
+	const qualities = mode === 'publication' ? getPublicQualities() : [];
+	return getConfigHash(mode, qualities, mode === 'off' ? [] : validAddonLines());
+}
+
 /** Read-only inspection of the generated files against the current config, for the
- * media_control widget. Never writes. */
+ * media_control widget. Never writes. `up_to_date` is a WHOLE-BODY compare with what
+ * writeRuleFiles would write now (null only with the media root unset);
+ * `addons_refused` names a MEDIA_HTACCESS_ADDONS set the closed grammar refused. */
 export function getRulesStatus(): {
 	htaccess: RuleFileStatus;
 	nginx: RuleFileStatus;
 	nginx_map: RuleFileStatus;
+	addons_refused: string | null;
 } {
 	const paths = ruleFilePaths();
-	const mode = resolveMediaAccessMode();
-
-	// Same per-artifact rule as writeRuleFiles: the .htaccess is shaped by
-	// MEDIA_HTACCESS_ADDONS, the nginx conf is not. Judging both by the
-	// addons-inclusive hash reported the nginx file as out of date forever on any
-	// install that configured an addon.
-	const statusOf = (path: string | null, withAddons: boolean): RuleFileStatus => {
-		const exists = path !== null && existsSync(path);
-		if (mode === false || path === null) {
-			return { path, exists, up_to_date: null };
-		}
-		const qualities = mode === 'publication' ? getPublicQualities() : [];
-		const hash = getConfigHash(mode, qualities, withAddons ? getAddonLines() : []);
-		return {
-			path,
-			exists,
-			up_to_date: exists && readFileSync(path, 'utf8').includes(`# config-hash: ${hash}`),
-		};
-	};
-
-	// The map is judged by its OWN hash — and, unlike the two rule files, its
-	// staleness is not cosmetic: the server block references variables that only a
-	// current map defines, so an out-of-date map means `nginx -t` FAILS. The widget
-	// has to be able to say so.
-	const mapStatus = (): RuleFileStatus => {
-		const path = paths?.nginxMap ?? null;
-		const exists = path !== null && existsSync(path);
-		if (path === null) return { path, exists, up_to_date: null };
-		return {
-			path,
-			exists,
-			up_to_date:
-				exists && readFileSync(path, 'utf8').includes(`# config-hash: ${nginxMapConfigHash()}`),
-		};
-	};
-
+	const addonsRefused = addonRefusal();
+	if (paths === null) {
+		const unset: RuleFileStatus = { path: null, exists: false, up_to_date: null };
+		return { htaccess: unset, nginx: unset, nginx_map: unset, addons_refused: addonsRefused };
+	}
+	const [htaccess, nginx, map] = ruleArtifacts(paths, ruleModeOf(resolveMediaAccessMode())).map(
+		(artifact): RuleFileStatus => {
+			const exists = existsSync(artifact.path);
+			return {
+				path: artifact.path,
+				exists,
+				up_to_date: exists && readFileSync(artifact.path, 'utf8') === artifact.text,
+			};
+		},
+	);
 	return {
-		htaccess: statusOf(paths?.htaccess ?? null, true),
-		nginx: statusOf(paths?.nginx ?? null, false),
-		nginx_map: mapStatus(),
+		htaccess: htaccess as RuleFileStatus,
+		nginx: nginx as RuleFileStatus,
+		nginx_map: map as RuleFileStatus,
+		addons_refused: addonsRefused,
 	};
 }
 

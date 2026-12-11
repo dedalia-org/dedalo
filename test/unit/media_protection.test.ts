@@ -278,17 +278,30 @@ describe('the generated Apache rules', () => {
 	test('quality folders are regex-escaped in the alternation', () => {
 		// Unescaped, `image/1.5MB` also matches `image/1x5MB`.
 		const text = buildHtaccess('publication', ['image/1.5MB']);
-		expect(text).toContain('image/1\\.5MB');
+		const ruleB = text.split('\n').find((line) => line.startsWith('RewriteRule ^(?:image/'));
+		expect(ruleB).toContain('1\\.5MB');
+		expect(ruleB).not.toContain('1.5MB');
 	});
 });
 
 describe('the generated nginx rules', () => {
-	test('the rule-A location is a PLAIN prefix, never ^~', () => {
-		// `^~` on the catch-all makes nginx stop before ever consulting the rule-B regex
-		// location, and every anonymous request for published media 404s.
-		const text = buildNginxConf('publication', ['image/thumb']);
-		expect(text).toContain('location /dedalo/media/ {');
-		expect(text).not.toContain('location ^~ /dedalo/media/ {');
+	test('ONE outer ^~ location with Rule B NESTED (RCX-096): no server regex can take a request', () => {
+		// A plain-prefix rule A lost to ANY server-level regex location (a static-asset
+		// `location ~* \.jpg$`), which then served masters from the server root. The outer
+		// `^~` stops that; Rule B and the hardening are nested, so they still run.
+		for (const mode of ['off', 'private', 'publication'] as const) {
+			const text = buildNginxConf(mode, ['image/thumb']);
+			expect(text).toContain('\nlocation ^~ /dedalo/media/ {');
+			expect(text).not.toContain('\nlocation /dedalo/media/ {');
+			expect(text).not.toMatch(/\nlocation ~/); // every regex location is nested
+		}
+		const publication = buildNginxConf('publication', ['image/thumb']);
+		expect(publication).toContain('\tlocation ~ "^/dedalo/media/');
+		// rule A is the outer default, AFTER the nested Rule B
+		expect(publication.indexOf('\tif (!-f')).toBeGreaterThan(
+			publication.indexOf('\tlocation ~ "^'),
+		);
+		expect(buildNginxConf('off')).not.toContain('auth/$dedalo_auth_key');
 	});
 
 	test('the marker store is denied with ^~ so no regex can reach it', () => {
@@ -309,7 +322,7 @@ describe('the generated nginx rules', () => {
 	});
 
 	test('working files (F2) are denied as 404 in EVERY mode, before rule B', () => {
-		const deny = `location ~* ^/dedalo/media/.+\\.(${MEDIA_WORKING_FILE_EXTENSIONS.join('|')})$ {\n\tdeny all;\n\treturn 404;\n}`;
+		const deny = `\tlocation ~* ^/dedalo/media/.+\\.(${MEDIA_WORKING_FILE_EXTENSIONS.join('|')})$ {\n\t\tdeny all;\n\t\treturn 404;\n\t}`;
 		for (const mode of ['off', 'private', 'publication'] as const) {
 			const text = buildNginxConf(mode, ['image/thumb']);
 			expect(text).toContain(deny);
@@ -353,6 +366,66 @@ describe('the config-hash idempotency guard', () => {
 		expect(readFileSync(paths.htaccess, 'utf8')).not.toBe(firstText);
 	});
 
+	test('RCY-039: a rule file truncated AFTER its hash line is repaired on the next write', () => {
+		// The guard compared a `# config-hash:` substring on line 3, so a file cut short
+		// after its header (ENOSPC, a crash) counted as current forever — an .htaccess
+		// with no RewriteRule serves the whole tree. The whole body is compared now.
+		setServerState({ media_access_mode: 'private' });
+		writeRuleFiles();
+		const paths = ruleFilePaths();
+		if (paths === null) throw new Error('media root not configured');
+		const full = readFileSync(paths.htaccess, 'utf8');
+		const header = full.split('\n').slice(0, 4).join('\n');
+		expect(header).toContain('# config-hash: ');
+		writeFileSync(paths.htaccess, header);
+		expect(getRulesStatus().htaccess.up_to_date).toBe(false);
+		writeRuleFiles();
+		expect(readFileSync(paths.htaccess, 'utf8')).toBe(full);
+	});
+
+	test('RCX-103: the rule files are REPLACED (temp + rename), never rewritten in place', () => {
+		setServerState({ media_access_mode: 'private' });
+		writeRuleFiles();
+		const paths = ruleFilePaths();
+		if (paths === null) throw new Error('media root not configured');
+		const before = {
+			inode: statSync(paths.htaccess).ino,
+			text: readFileSync(paths.htaccess, 'utf8'),
+		};
+		writeRuleFiles('publication');
+		// A rename swaps the inode; an in-place truncate-and-write keeps it (and is what
+		// leaves a partial gate behind when the write fails half way).
+		expect(statSync(paths.htaccess).ino).not.toBe(before.inode);
+		const dir = dirname(paths.htaccess);
+		expect(readdirSync(dir).filter((name) => name.includes('.tmp.'))).toEqual([]);
+
+		// A write that cannot complete leaves the PREVIOUS gate byte for byte, and says so.
+		if (process.getuid?.() === 0) return; // root ignores the directory's mode
+		const previous = readFileSync(paths.htaccess, 'utf8');
+		chmodSync(dir, 0o555);
+		try {
+			expect(() => writeRuleFiles('private')).toThrow();
+		} finally {
+			chmodSync(dir, 0o755);
+		}
+		expect(readFileSync(paths.htaccess, 'utf8')).toBe(previous);
+		expect(previous).not.toBe(before.text);
+	});
+
+	test('the files are written in EVERY mode: unset/false writes the off render (RCX-245 copies)', () => {
+		setServerState({ media_access_mode: 'private' });
+		writeRuleFiles();
+		const paths = ruleFilePaths();
+		if (paths === null) throw new Error('media root not configured');
+		// Root's copy script copies whatever the engine wrote; with the gate turned off a
+		// stale private/publication file would keep gating — or, worse, a stale off file
+		// would keep serving after the gate is turned back on. Both follow the mode.
+		setServerState({ media_access_mode: false });
+		expect(writeRuleFiles()).toBe(true);
+		expect(readFileSync(paths.htaccess, 'utf8')).toBe(buildHtaccess('off'));
+		expect(readFileSync(paths.nginx, 'utf8')).toBe(buildNginxConf('off'));
+	});
+
 	test('an .htaccess ADDON never makes the nginx conf permanently stale', () => {
 		// MEDIA_HTACCESS_ADDONS is Apache syntax and reaches the .htaccess only —
 		// buildNginxConf never sees it. Both files used to be judged by the
@@ -363,10 +436,9 @@ describe('the config-hash idempotency guard', () => {
 		setServerState({ media_access_mode: 'private' });
 		// The addons are INJECTED, not set in process.env: config.media is frozen at
 		// import (src/config/config.ts), so an env write here changes nothing.
-		const addons = spyOn(protection, 'getAddonLines').mockReturnValue([
-			'<IfModule mod_headers.c>',
-			'\tHeader always set Access-Control-Allow-Origin "http://app.example.org"',
-			'</IfModule>',
+		const addons = spyOn(protection, 'configuredAddonLines').mockReturnValue([
+			'RewriteCond %{HTTP_REFERER} ^https://app\\.example\\.org/ [NC]',
+			'RewriteRule ^image/thumb/ - [L]',
 		]);
 		try {
 			writeRuleFiles();
@@ -375,13 +447,14 @@ describe('the config-hash idempotency guard', () => {
 			if (paths === null) return;
 
 			// The addon reached the file it belongs in, and only that one.
-			expect(readFileSync(paths.htaccess, 'utf8')).toContain('Access-Control-Allow-Origin');
-			expect(readFileSync(paths.nginx, 'utf8')).not.toContain('Access-Control-Allow-Origin');
+			expect(readFileSync(paths.htaccess, 'utf8')).toContain('app\\.example\\.org');
+			expect(readFileSync(paths.nginx, 'utf8')).not.toContain('app\\.example\\.org');
 
 			// BOTH report up to date, and a second run rewrites neither.
 			const status = getRulesStatus();
 			expect(status.htaccess.up_to_date).toBe(true);
 			expect(status.nginx.up_to_date).toBe(true);
+			expect(status.addons_refused).toBeNull();
 
 			const nginxWrite = statSync(paths.nginx).mtimeMs;
 			writeRuleFiles();
@@ -389,6 +462,99 @@ describe('the config-hash idempotency guard', () => {
 		} finally {
 			addons.mockRestore();
 		}
+	});
+
+	test('RCX-245: an addon outside the CLOSED grammar refuses the WHOLE set — nothing reaches Apache', () => {
+		setServerState({ media_access_mode: 'private' });
+		const hostile = 'SetHandler server-status';
+		const addons = spyOn(protection, 'configuredAddonLines').mockReturnValue([
+			'RewriteRule ^image/thumb/ - [L]', // valid on its own: refused WITH the set
+			hostile,
+		]);
+		try {
+			writeRuleFiles();
+			const paths = ruleFilePaths();
+			if (paths === null) throw new Error('media root not configured');
+			const text = readFileSync(paths.htaccess, 'utf8');
+			expect(text).not.toContain(hostile);
+			expect(text).not.toContain('RewriteRule ^image/thumb/ - [L]');
+			expect(text).not.toContain('MEDIA_HTACCESS_ADDONS (from config)');
+			expect(getRulesStatus().addons_refused).toContain('line 2');
+			expect(getRulesStatus().htaccess.up_to_date).toBe(true);
+		} finally {
+			addons.mockRestore();
+		}
+	});
+
+	test("the addon grammar: the gate's own two directives, nothing that rewrites, hands off or probes", () => {
+		const ok = [
+			'RewriteRule ^ - [R=404,L]',
+			'RewriteRule ^image/thumb/ - [L]',
+			'RewriteRule "^image/a b/" - [L]',
+			'AddHandler default-handler .php .phtml',
+			'# a comment',
+			'',
+			'RewriteCond %{HTTP_COOKIE} (?:^|;\\s*)partner=1 [NC,OR]',
+			'RewriteCond %{REMOTE_ADDR} !^10\\.0\\.',
+			'RewriteCond %{QUERY_STRING} ^x=1 [OR,NC]',
+			// the CORS shape a credentialed cross-origin client needs (this project's dev .env)
+			'<IfModule mod_headers.c>',
+			'\tSetEnvIf Origin "^http://localhost:3500$" DEDALO_APP_ORIGIN=$0',
+			'\tHeader always set Access-Control-Allow-Origin %{DEDALO_APP_ORIGIN}e env=DEDALO_APP_ORIGIN',
+			'\tHeader always set Access-Control-Allow-Credentials "true" env=DEDALO_APP_ORIGIN',
+			'\tHeader always append Vary "Origin"',
+			'\tHeader unset Cache-Control',
+			'</IfModule>',
+		];
+		for (const line of ok) expect(protection.addonLineRefusal(line), line).toBeNull();
+		const refused = [
+			'SetHandler server-status',
+			'Header always set X-A "b"',
+			'RewriteRule ^image/ /etc/passwd [L]', // a substitution
+			'RewriteRule ^image/ - [H=server-status]', // a handler flag
+			'RewriteRule ^image/ - [P]', // proxy
+			'RewriteRule ^image/ - [E=no-gzip:1,L]', // env
+			'RewriteRule ^image/ - [L] extra',
+			'RewriteCond %{ENV:X} ^1',
+			'RewriteCond expr "true"',
+			'RewriteCond %{REQUEST_URI} -f', // a file probe
+			'RewriteCond %{REQUEST_URI} !-d',
+			'RewriteCond %{HTTP_HOST} ^${SERVER}$',
+			'rewriterule ^ - [L]', // exact spelling only
+			'RewriteRule ^ - [L]\nSetHandler server-status',
+			'RewriteRule ^image/ -', // a flagless rule falls through to the next one
+			'RewriteRule ^image/ - [END]',
+			'RewriteRule ^image/ - [L,NC]',
+			'RewriteCond %{HTTPS} on',
+			'AddHandler cgi-script .jpg',
+			'AddHandler default-handler',
+			// headers: never a MEDIA-03 one, never an expr, never a foreign env name
+			'Header always unset Content-Security-Policy',
+			'Header always set Content-Disposition inline',
+			'Header set X-Content-Type-Options none',
+			'Header always set Vary "Origin" env=no-gzip',
+			'Header always set Vary "expr=%{REQUEST_URI}"',
+			'Header always edit Vary ^ x',
+			'Header always set Vary',
+			'SetEnvIf Origin ".*" no-gzip=1',
+			'SetEnvIf Remote_User ".*" DEDALO_X=1',
+			'SetEnvIf Origin ".*" DEDALO_X=1 DEDALO_Y=2',
+			'<IfModule mod_proxy.c>',
+			'<IfModule mod_headers.c',
+			'<Directory />',
+		];
+		for (const line of refused) {
+			expect(protection.addonLineRefusal(line), JSON.stringify(line)).not.toBeNull();
+		}
+		// <IfModule> must balance across the set
+		expect(protection.validateHtaccessAddons(['<IfModule mod_headers.c>']).refused).toContain(
+			'never closed',
+		);
+		expect(protection.validateHtaccessAddons(['</IfModule>']).refused).toContain('no <IfModule>');
+		expect(protection.validateHtaccessAddons(['RewriteRule ^ - [L]', 'Options +Indexes'])).toEqual({
+			lines: [],
+			refused: expect.stringContaining('line 2') as unknown as string,
+		});
 	});
 
 	test('getRulesStatus reports up_to_date honestly', () => {
@@ -655,15 +821,45 @@ describe("markerStoreFacts — this work system's own marker store, as the publi
 	const pub = () => join(mediaRoot, '.publication', 'pub');
 
 	test('no store yet: absent, zero markers; the store without pub/ (a login made it): present, still zero', async () => {
-		expect(await protection.markerStoreFacts()).toEqual({ present: false, markers: 0 });
+		expect(await protection.markerStoreFacts()).toEqual({
+			present: false,
+			markers: 0,
+			markers_capped: false,
+		});
 		mkdirSync(join(mediaRoot, '.publication', 'auth'), { recursive: true });
-		expect(await protection.markerStoreFacts()).toEqual({ present: true, markers: 0 });
+		expect(await protection.markerStoreFacts()).toEqual({
+			present: true,
+			markers: 0,
+			markers_capped: false,
+		});
 	});
 
 	test('published records are the REGULAR FILES of pub/ — a directory there is not one', async () => {
 		mkdirSync(join(pub(), 'not_a_marker'), { recursive: true });
 		for (const key of ['test3_1', 'test3_2', 'test3_7']) writeFileSync(join(pub(), key), '');
-		expect(await protection.markerStoreFacts()).toEqual({ present: true, markers: 3 });
+		expect(await protection.markerStoreFacts()).toEqual({
+			present: true,
+			markers: 3,
+			markers_capped: false,
+		});
+	});
+
+	test('RCY-257: the count STOPS at the cap and says so — never a whole-directory read', async () => {
+		mkdirSync(pub(), { recursive: true });
+		const cap = protection.MARKER_COUNT_CAP;
+		for (let i = 0; i < cap + 5; i++) writeFileSync(join(pub(), `test3_${i}`), '');
+		expect(await protection.markerStoreFacts()).toEqual({
+			present: true,
+			markers: cap,
+			markers_capped: true,
+		});
+		// exactly the cap is NOT capped: the count is the truth up to and including it
+		expect(protection.countRegularFilesBounded(pub(), cap + 5)).toEqual({
+			count: cap + 5,
+			capped: false,
+		});
+		expect(protection.countRegularFilesBounded(pub(), 3)).toEqual({ count: 3, capped: true });
+		expect(protection.countRegularFilesBounded(join(pub(), 'nope'), 3)).toBe('absent');
 	});
 
 	test('a pub/ that is there and cannot be listed is null — never zero: "nothing published" is not ours to say', async () => {
@@ -675,7 +871,11 @@ describe("markerStoreFacts — this work system's own marker store, as the publi
 		try {
 			const facts = await protection.markerStoreFacts();
 			// root lists anything: the gate is only meaningful (and only asserted) for another account.
-			expect(facts).toEqual({ present: true, markers: process.getuid?.() === 0 ? 1 : null });
+			expect(facts).toEqual({
+				present: true,
+				markers: process.getuid?.() === 0 ? 1 : null,
+				markers_capped: false,
+			});
 		} finally {
 			chmodSync(pub(), 0o755);
 		}
@@ -687,7 +887,11 @@ describe("markerStoreFacts — this work system's own marker store, as the publi
 			authStorePath: authStore,
 		});
 		// Not a declared test media root: mediaRoot() would refuse it; a read-only fact answers.
-		expect(await protection.markerStoreFacts()).toEqual({ present: false, markers: 0 });
+		expect(await protection.markerStoreFacts()).toEqual({
+			present: false,
+			markers: 0,
+			markers_capped: false,
+		});
 		expect(existsSync(join(scratch, 'never_marked'))).toBe(false);
 	});
 });

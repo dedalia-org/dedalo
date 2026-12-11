@@ -1056,15 +1056,25 @@ With the canonical layout it is `root /srv;`.
 
 ### Media is served to *everyone* (Apache)
 
-**Cause.** The generated `.htaccess` is being ignored — silently, and open.
+**Cause.** The media `<Directory>` does not Include root's copy of the generated
+rules, or the copy is the OFF render of an older mode.
 
-**Fix.** The media directory needs `AllowOverride All` (or at least
-`FileInfo Options`) and `mod_rewrite` enabled. This one line is the entire gate
-on Apache.
+**Fix.** The media `<Directory>` is `AllowOverride None` and Includes
+`/etc/apache2/dedalo/<instance>/media_protection.conf` (EL: `/etc/httpd/…`), made by
+`deploy/dedalo-media-rules.sh --apache`; `mod_rewrite` must be enabled. After a mode
+change, refresh the copy and reload Apache. Never point the site at the instance-writable `.htaccess` with an
+`AllowOverride` grant: that file is the instance user's, and the grant lets it
+change Apache's behaviour for the whole media tree.
 
 ### My `MEDIA_HTACCESS_ADDONS` rules are not in the generated `.htaccess`
 
-**Cause.** The value is not valid JSON, so it was refused. The boot log says so:
+**Cause 1.** A line is outside the addon grammar (see
+[Media protection › MEDIA_HTACCESS_ADDONS](../administration/configuration/media_protection.md#media_htaccess_addons)),
+so the whole set was refused. The server log names the line
+(`[media_protection] MEDIA_HTACCESS_ADDONS line N has …`).
+**Fix.** Rewrite that line in the grammar, or drop it.
+
+**Cause 2.** The value is not valid JSON, so it was refused. The boot log says so:
 
 ```text
 [config] MEDIA_HTACCESS_ADDONS must be a JSON array of strings — ignoring the value.

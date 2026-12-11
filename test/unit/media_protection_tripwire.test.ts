@@ -124,6 +124,40 @@ function nginxPattern(text: string = NGINX): RegExp {
 }
 
 /**
+ * Every `location … {}` block of an nginx text, as its OWN directive text: comments
+ * dropped, every nested `{…}` (a nested location, an `if`) cut out. Quoted regexes may
+ * hold braces (`{2,12}`), so quotes are skipped.
+ */
+function nginxLocationBlocks(text: string): string[] {
+	const source = text
+		.split('\n')
+		.map((l) => l.replace(/^\s*#.*$/, ''))
+		.join('\n');
+	const blocks: string[] = [];
+	const stack: { location: boolean; own: string }[] = [];
+	let header = ''; // the statement being read: text since the last `;`, `{` or `}`
+	let quoted = false;
+	for (const char of source) {
+		if (char === '"') quoted = !quoted;
+		const brace = !quoted && (char === '{' || char === '}');
+		if (!brace) {
+			const top = stack.at(-1);
+			if (top !== undefined) top.own += char;
+			header = char === ';' && !quoted ? '' : header + char;
+			continue;
+		}
+		if (char === '{') {
+			stack.push({ location: header.trim().startsWith('location '), own: '' });
+		} else {
+			const closed = stack.pop();
+			if (closed?.location === true) blocks.push(closed.own);
+		}
+		header = '';
+	}
+	return blocks;
+}
+
+/**
  * ONE table. Every surface must reach the SAME verdict on every row.
  * `key` is the record marker the gate must stat, or null = deny (anonymously).
  */
@@ -269,6 +303,85 @@ describe('media protection: the three enforcement surfaces stay in lockstep', ()
 	});
 });
 
+/**
+ * RC remediation C5 (2026-12-11): the rows the GATES decide differently since TEMPLATE 5,
+ * run through all four generated surfaces (work/host × Apache/nginx). Not (yet) in CASES:
+ * the publication-copy classifier (diffusion media_copy.ts) and the host agent's put
+ * classifier are separate lanes' files and still disagree on these rows — recorded in the
+ * C5 report as their needed change, never by weakening a row here.
+ *
+ *  - RCY-219: a section's initial_media_path segment(s) between the type folder and the
+ *    public quality; never a master tier, a hidden or a deleted/ segment, either side.
+ *  - RCX-254: a `deleted/` dir below a public quality (soft delete, bulk store).
+ */
+const GATE_CASES: { path: string; key: string | null; why: string }[] = [
+	{ path: 'image/sub/1.5MB/0/test94_test3_5.jpg', key: 'test3_5', why: 'one initial segment' },
+	{ path: 'image/a/b/1.5MB/0/test94_test3_5.jpg', key: 'test3_5', why: 'a two-segment initial' },
+	{ path: 'av/sub/404/test94_test3_5.mp4', key: 'test3_5', why: 'initial path, av' },
+	{ path: 'image/sub/original/0/test94_test3_5.jpg', key: null, why: 'master under an initial' },
+	{ path: 'image/original/1.5MB/0/test94_test3_5.jpg', key: null, why: 'a master-named initial' },
+	{ path: 'image/ORIGINAL/1.5MB/0/test94_test3_5.jpg', key: null, why: 'master tier, any case' },
+	{
+		path: 'image/1.5MB/original/0/test94_test3_5.jpg',
+		key: null,
+		why: 'a master below the quality',
+	},
+	{ path: 'image/.x/1.5MB/0/test94_test3_5.jpg', key: null, why: 'a hidden initial segment' },
+	{ path: 'image/1.5MB/0/deleted/test94_test3_5.jpg', key: null, why: 'the soft-delete dir' },
+	{
+		path: 'image/1.5MB/0/Deleted/41/test94_test3_5.jpg',
+		key: null,
+		why: 'the bulk store, any case',
+	},
+	{ path: 'image/deleted/1.5MB/0/test94_test3_5.jpg', key: null, why: 'deleted as an initial' },
+];
+
+describe('media protection: Rule B crosses initial_media_path, never a master or deleted/ (RCY-219, RCX-254)', () => {
+	for (const surface of [
+		{ name: 'work Apache', ruleB: apachePattern(HTACCESS), prefix: '' },
+		{ name: 'host Apache', ruleB: apachePattern(HOST_APACHE), prefix: '' },
+		{ name: 'work nginx', ruleB: nginxPattern(NGINX), prefix: '/dedalo/media/' },
+		{ name: 'host nginx', ruleB: nginxPattern(HOST_NGINX), prefix: '/dedalo/media/' },
+	]) {
+		test(`${surface.name} classifies every gate row`, () => {
+			for (const row of GATE_CASES) {
+				const match = surface.ruleB.exec(`${surface.prefix}${row.path}`);
+				const key =
+					match === null
+						? null
+						: `${match.groups?.dd_s ?? match[1] ?? ''}_${match.groups?.dd_i ?? match[2] ?? ''}`;
+				expect(key, `${surface.name}: ${row.path} (${row.why})`).toBe(row.key);
+			}
+		});
+	}
+
+	test('every deleted/ row is ALSO denied by the hardening, before Rule B, on all four', () => {
+		const deny = /deleted\//;
+		for (const text of [HTACCESS, HOST_APACHE, NGINX, HOST_NGINX]) {
+			const lines = text.split('\n').map((l) => l.trimStart());
+			const denyAt = lines.findIndex((l) => deny.test(l) && /R=404|^location ~\*/.test(l));
+			const ruleBAt = lines.findIndex(
+				(l) => l.startsWith('RewriteRule ^(?:') || l.startsWith('location ~ "^/dedalo/'),
+			);
+			expect(denyAt).toBeGreaterThan(-1);
+			expect(denyAt).toBeLessThan(ruleBAt);
+		}
+	});
+
+	test('the type-folder allowlist (RCX-251) is in every mode, both servers, both profiles', () => {
+		for (const mode of ['off', 'private', 'publication'] as const) {
+			expect(buildHtaccess(mode, QUALITIES, [])).toMatch(
+				/^RewriteRule !\^\(\?:[^)]*image[^)]*\)\/ - \[R=404,L\]$/m,
+			);
+			expect(buildNginxConf(mode, QUALITIES)).toMatch(
+				/\tlocation ~ \^\/dedalo\/media\/\(\?!\(\?:[^)]*image/,
+			);
+		}
+		expect(HOST_APACHE).toMatch(/^RewriteRule !\^\(\?:/m);
+		expect(HOST_NGINX).toContain('(?!(?:');
+	});
+});
+
 describe('media protection: the structural traps that historically shipped as bugs', () => {
 	test('Apache rule B uses $1_$2, never %1_%2', () => {
 		// %1 would reference rule A's last RewriteCond capture instead of this rule's — the
@@ -284,16 +397,25 @@ describe('media protection: the structural traps that historically shipped as bu
 		expect(lines[condIndex + 1]).toStartWith('RewriteRule ^(?:');
 	});
 
-	test('the nginx rule-A location is a PLAIN prefix (a ^~ there skips rule B entirely)', () => {
-		expect(NGINX).toContain('location /dedalo/media/ {');
-		expect(NGINX).not.toContain('location ^~ /dedalo/media/ {');
+	test('the nginx work gate is ONE outer ^~ location, everything nested (RCX-096)', () => {
+		// A plain-prefix rule A lost to ANY server-level regex location (an operator's
+		// `location ~* \.(jpg|mp4)$`), which served masters and unpublished files from the
+		// server root. Every mode: the only top-level location is the `^~` prefix.
+		for (const mode of ['off', 'private', 'publication'] as const) {
+			const text = buildNginxConf(mode, QUALITIES);
+			const topLevel = text.split('\n').filter((l) => l.startsWith('location'));
+			expect(topLevel, mode).toEqual(['location ^~ /dedalo/media/ {']);
+		}
+		// the outcome under a real nginx with a hostile regex location:
+		// media_protection_served_drill.test.ts
 	});
 
-	test('the nginx rule-B location precedes the rule-A catch-all', () => {
-		// nginx matches regex locations in file order.
-		expect(NGINX.indexOf('location ~ ^/dedalo/')).toBeLessThan(
-			NGINX.indexOf('location /dedalo/media/ {'),
-		);
+	test('the nginx rule-B location precedes the rule-A default', () => {
+		// nested regex locations match in file order; rule A is the outer location's own
+		// `if`, which only a request NO nested location took reaches.
+		const ruleB = NGINX.indexOf('\tlocation ~ "^/dedalo/');
+		expect(ruleB).toBeGreaterThan(-1);
+		expect(ruleB).toBeLessThan(NGINX.indexOf('\tif (!-f'));
 	});
 
 	test('rule B uses NAMED captures — the inner `if` regex resets the numeric ones', () => {
@@ -531,18 +653,15 @@ describe('media protection: the MEDIA-03 response headers stay in lockstep', () 
 		// and omits these serves them bare.
 		for (const mode of ['off', 'private', 'publication'] as const) {
 			const text = buildNginxConf(mode, mode === 'publication' ? QUALITIES : []);
-			const serving = text
-				.split('\n')
-				.filter((l) => l.startsWith('location') && !l.includes('deny all'));
-			expect(serving.length).toBeGreaterThan(0);
-			// Split on the LINE START only — the word 'location' also occurs in the
-			// generated prose, and splitting on the bare word invents empty blocks.
-			const blocks = text.split('\nlocation ').slice(1);
-			for (const block of blocks) {
-				if (block.includes('deny all')) continue; // a deny location serves no bytes
-				expect(block).toContain('add_header X-Content-Type-Options');
-				expect(block).toContain('add_header Content-Disposition $dedalo_svg_disposition');
-				expect(block).toContain('add_header Content-Security-Policy $dedalo_svg_csp');
+			// Every location block (nested ones too), judged by its OWN directives — a nested
+			// location or `if` is not its parent's. A deny location serves no bytes.
+			const serving = nginxLocationBlocks(text).filter((own) => !own.includes('deny all'));
+			// the outer default (rule A or, off, plain) + Rule B in publication mode
+			expect(serving.length).toBe(mode === 'publication' ? 2 : 1);
+			for (const own of serving) {
+				expect(own).toContain('add_header X-Content-Type-Options');
+				expect(own).toContain('add_header Content-Disposition $dedalo_svg_disposition');
+				expect(own).toContain('add_header Content-Security-Policy $dedalo_svg_csp');
 			}
 		}
 	});
@@ -623,8 +742,9 @@ describe('media protection: the PUBLICATION-HOST profile stays in lockstep (PUBL
 
 	test('host and work nginx share ONE hardening builder (SEC-088 / MEDIA-03 / rule 0)', () => {
 		const work = nginxHardeningLocations(`/dedalo/${config.mediaDir}`);
-		expect(NGINX).toContain(work.join('\n'));
-		expect(HOST_NGINX).toContain(work.map((l) => (l === '' ? '' : `\t${l}`)).join('\n'));
+		const nested = work.map((l) => (l === '' ? '' : `\t${l}`)).join('\n');
+		expect(NGINX).toContain(nested);
+		expect(HOST_NGINX).toContain(nested);
 		// and the shared script list is the Apache 404 rewrite's too (F3)
 		expect(HTACCESS).toContain(`RewriteRule (?i)\\.(${MEDIA_SCRIPT_DENY_PATTERN})$ - [R=404,L]`);
 		expect(HOST_APACHE).toContain(`RewriteRule (?i)\\.(${MEDIA_SCRIPT_DENY_PATTERN})$ - [R=404,L]`);

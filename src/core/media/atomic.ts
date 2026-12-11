@@ -16,11 +16,13 @@
  * sweep is bounded by the temp's UNIQUE stem, which is what makes it
  * concurrency-safe: it can only ever match files this call produced.
  *
- * WHY A SYNC TWIN EXISTS: its ONE caller is
- * `ingest/staged_name_record.ts`, which stages a record of the uploader's own
- * FILE NAME — a fixed-size string of a few dozen bytes, best-effort, beside a
- * file that has already been moved. Its cost does not scale with a media file,
- * so it cannot stall the event loop the way a whole-file copy does.
+ * WHY A SYNC TWIN EXISTS: its callers write small records whose size is fixed
+ * by the engine, never by a media file — `ingest/staged_name_record.ts` (the
+ * uploader's own FILE NAME, a few dozen bytes, beside a file already moved),
+ * `component_lock.ts` (a lock heartbeat) and `protection.ts` (the generated
+ * web-server rule files, a few KiB: a truncated gate serves the whole tree, so
+ * they must be replaced atomically — RCX-103). Their cost does not scale with a
+ * media file, so they cannot stall the event loop the way a whole-file copy does.
  *
  * IT IS NOT A GENERAL ESCAPE HATCH, and it used to be defended as one:
  * `processing.ts::copyToQuality` used it to copy WHOLE MEDIA FILES, arguing that

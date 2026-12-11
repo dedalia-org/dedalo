@@ -182,21 +182,7 @@ export async function runBinary(
 	argv: readonly string[],
 	options: SpawnOptions = {},
 ): Promise<SpawnResult> {
-	if (argv.length === 0) {
-		throw new Error('runBinary: empty argv');
-	}
-	// MEDIA-05 argument-as-flag guard: every media file arg is an ABSOLUTE path
-	// under MEDIA_ROOT today, so a positional file never starts with '-'. If a
-	// future caller ever passes a '-'-leading path that actually exists, a
-	// converter would parse it as an OPTION (e.g. ImageMagick -write, ffmpeg -vf).
-	// Real flags ('-density', '-i') do not exist as files, so this never fires for them.
-	for (const token of argv.slice(1)) {
-		if (token.startsWith('-') && existsSync(token)) {
-			throw new Error(
-				`runBinary: refusing a '-'-leading argv token that is an existing path (argument-injection guard): ${token}`,
-			);
-		}
-	}
+	assertSafeArgv(argv);
 	const nice = options.nice ?? true;
 	// `nice -n 19 <binary> <args…>` — nice is a real argv prefix, not a shell string.
 	const finalArgv = nice ? ['nice', '-n', '19', ...argv] : [...argv];
@@ -269,6 +255,25 @@ export async function runBinary(
 	} finally {
 		settled = true;
 		clearTimeout(timer);
+	}
+}
+
+/**
+ * Refuse an empty argv, and the MEDIA-05 argument-as-flag case: every media file arg is
+ * an ABSOLUTE path under MEDIA_ROOT today, so a positional file never starts with '-'. If
+ * a future caller ever passes a '-'-leading path that actually exists, a converter would
+ * parse it as an OPTION (e.g. ImageMagick -write, ffmpeg -vf). Real flags ('-density',
+ * '-i') do not exist as files, so this never fires for them.
+ */
+function assertSafeArgv(argv: readonly string[]): void {
+	if (argv.length === 0) {
+		throw new Error('runBinary: empty argv');
+	}
+	const flagPath = argv.slice(1).find((token) => token.startsWith('-') && existsSync(token));
+	if (flagPath !== undefined) {
+		throw new Error(
+			`runBinary: refusing a '-'-leading argv token that is an existing path (argument-injection guard): ${flagPath}`,
+		);
 	}
 }
 

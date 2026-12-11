@@ -14,6 +14,7 @@ import {
 	MEDIA_SCRIPT_DENY_PATTERN,
 	MEDIA_WORKING_FILE_EXTENSIONS,
 	nginxHardeningLocations,
+	ruleBPathPattern,
 } from '../../src/core/media/protection.ts';
 import {
 	buildPublicationHostApacheConf,
@@ -114,7 +115,10 @@ describe('buildPublicationHostApacheConf', () => {
 		const lines = text.split('\n');
 		const cond = lines.indexOf(`RewriteCond "${ROOT}/.publication/pub/$1_$2" -f`);
 		expect(cond).toBeGreaterThan(-1);
-		expect(lines[cond + 1]).toStartWith('RewriteRule ^(?:image/thumb|av/404)/');
+		// Rule B's ONE path pattern (protection.ts ruleBPathPattern), anchored
+		expect(lines[cond + 1]).toBe(
+			`RewriteRule ^${ruleBPathPattern(['image/thumb', 'av/404'])} - [L]`,
+		);
 	});
 
 	test('the gate is NOT wrapped in <IfModule>: no mod_rewrite = no boot, never ungated', () => {

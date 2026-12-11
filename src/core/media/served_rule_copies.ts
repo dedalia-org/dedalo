@@ -19,7 +19,8 @@
  *
  * Which instance: the writable-roots manifest the server drop-in names
  * (DEDALO_WRITABLE_ROOTS_MANIFEST) — no manifest, no installer instance, nothing
- * to judge. No copy on disk (Apache, an open media mode, Docker): nothing to judge.
+ * to judge. No copy on disk (an open media mode, Docker): nothing to judge. The
+ * Apache twin (RCX-245) is servedApacheRulesState below.
  *
  * The directory is spelled here, not imported from install/host/ (the root
  * installer's tree stays off the server's import closure); the gate holds the two
@@ -31,7 +32,7 @@ import { readEnv } from '../../config/env.ts';
 import { parseWritableRootsManifest } from '../../config/writable_roots.ts';
 import { readBoundedSync } from '../files/bounded_read.ts';
 import { INSTANCE_PATTERN } from '../install/instance_name.ts';
-import { expectedNginxRuleHashes } from './protection.ts';
+import { expectedApacheRuleHash, expectedNginxRuleHashes } from './protection.ts';
 
 /** Where the copy script puts each instance's copies (install/host/web/nginx.ts nginxRulesDir). */
 export const SERVED_RULE_COPIES_DIR = '/etc/nginx/dedalo';
@@ -123,4 +124,50 @@ export function servedRulesState(
 	const server = copyStatus(paths.server, serverText, expected.server);
 	const map = copyStatus(paths.map, mapText, expected.map);
 	return { kind: 'checked', instance, server, map, stale: isStale(server, map, expected) };
+}
+
+/**
+ * THE APACHE COPY (RCX-245, owner ruling 2026-12-10). Apache used to read the engine's
+ * `<MEDIA_PATH>/.htaccess` directly, under an `AllowOverride` grant — and FileInfo let
+ * the instance user's own .htaccess `SetHandler server-status` (every vhost's live
+ * requests on a public media URL). The media `<Directory>` is now `AllowOverride None`
+ * and Includes a ROOT-OWNED copy of the generated rules made by the copy script (the
+ * installer's side, deploy/), exactly like nginx; a mode change therefore needs the
+ * root refresh, and this is what says so. The .htaccess text is valid unchanged in
+ * `<Directory>` context. The copy carries the `# config-hash:` line byte for byte.
+ */
+export const SERVED_APACHE_RULE_COPIES_DIRS: readonly string[] = Object.freeze([
+	'/etc/apache2/dedalo', // Debian/Ubuntu (os_support APT_WEB.apache.rulesDir)
+	'/etc/httpd/dedalo', // EL (os_support RPM web.apache.rulesDir)
+]);
+
+/** The copies Apache may Include for `instance`, one per OS flavor (the installer writes one). */
+export function servedApacheRuleCopyPaths(instance: string): string[] {
+	return SERVED_APACHE_RULE_COPIES_DIRS.map((dir) => `${dir}/${instance}/media_protection.conf`);
+}
+
+export type ServedApacheRulesState =
+	/** No installer instance, or no copy on disk (nginx, Docker, a hand-written site). */
+	| { readonly kind: 'none' }
+	| {
+			readonly kind: 'checked';
+			readonly instance: string;
+			readonly conf: ServedCopyStatus;
+			/** The copy Apache includes is older than what the current config requires. */
+			readonly stale: boolean;
+	  };
+
+/** Judge the copy Apache serves for `instance` (see SERVED_APACHE_RULE_COPIES_DIRS). */
+export function servedApacheRulesState(
+	instance: string | null,
+	readText: (path: string) => string | null = readTextOrNull,
+	expected: string = expectedApacheRuleHash(),
+): ServedApacheRulesState {
+	if (instance === null) return { kind: 'none' };
+	const found = servedApacheRuleCopyPaths(instance)
+		.map((path) => ({ path, text: readText(path) }))
+		.find((copy) => copy.text !== null);
+	if (found === undefined || found.text === null) return { kind: 'none' };
+	const conf = copyStatus(found.path, found.text, expected);
+	return { kind: 'checked', instance, conf, stale: conf.up_to_date === false };
 }

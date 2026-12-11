@@ -24,14 +24,23 @@ const MEDIA_MODELS: readonly MediaModel[] = [
 	'component_svg',
 ];
 
-/** The absolute type folders (`<root>/image`, `<root>/av`…), de-duplicated. */
-export function mediaTypeFolders(root: string): string[] {
+/**
+ * The type folder NAMES relative to the media root (`image`, `av`…), de-duplicated —
+ * also the allowlist the generated web-server gates serve under (protection.ts,
+ * RCX-251): nothing outside a media type folder is ever a media URL.
+ */
+export function mediaTypeFolderNames(): string[] {
 	const folders = new Set<string>();
 	for (const model of MEDIA_MODELS) {
 		const spec = mediaTypeOf(model);
-		if (spec !== null) folders.add(join(root, spec.folder.replace(/^\/+/, '')));
+		if (spec !== null) folders.add(spec.folder.replace(/^\/+/, '').replace(/\/+$/, ''));
 	}
-	return [...folders];
+	return [...folders].filter((folder) => folder !== '');
+}
+
+/** The absolute type folders (`<root>/image`, `<root>/av`…), de-duplicated. */
+export function mediaTypeFolders(root: string): string[] {
+	return mediaTypeFolderNames().map((folder) => join(root, folder));
 }
 
 /** True when the path exists and is a directory (never throws). */

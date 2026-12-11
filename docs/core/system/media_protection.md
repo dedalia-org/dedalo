@@ -84,15 +84,44 @@ Other invariants the gates pin, each of which shipped as a real bug or a near mi
   value, only the marker whose file name *is* the value.
 * **Apache rule B backreferences `$1_$2`, not `%1_%2`**, and its `RewriteRule` must stay
   immediately after its `RewriteCond`.
-* **The nginx rule-A location is a plain prefix.** A `^~` there would make nginx stop before
-  ever consulting the rule-B regex location, and every anonymous request for published media
-  would 404.
+* **The nginx gate is ONE outer `location ^~ /dedalo/<media dir>/`, everything nested.** It
+  used to be a plain-prefix Rule A beside a sibling Rule B regex — and a plain prefix loses to
+  ANY regex location the server declares, so an operator's `location ~* \.(jpg|mp4)$
+  { expires 30d; }` served masters and unpublished files from the server root, the gate never
+  consulted. Regex locations nested under a `^~` are still evaluated: the hardening, then Rule
+  B, and Rule A is the outer location's own default. The publication-host profile had the same
+  shape first.
+* **Only the media TYPE folders are a media URL, and no `deleted/` directory is**, in every
+  mode, on both servers and both profiles. The media root also holds the upload staging tree
+  (another user's un-ingested files), the generated rule files and whatever a future feature
+  puts beside them; an allowlist keeps each of those unreachable by default. The soft-delete
+  store keeps grammar-valid file names, so without the deny Rule B served a published
+  record's retired files.
+* **Rule B crosses a section's `initial_media_path`**, which the engine writes between the
+  type folder and the quality, but never a master tier, a `deleted` or a hidden segment, on
+  either side of the quality and in any letter case (`ruleBPathPattern`, shared by every
+  profile).
 * **nginx rule B uses named captures.** The inner `if (-f …)` runs its own regex and resets the
   numeric captures, so a rule built on `$1`/`$2` would stat `pub/_` and deny everything.
 * **Master qualities can never enter the public list**, whatever the configuration says — the
   literal `original`/`modified` plus this install's configured original quality per media type.
 * **The script-execution hardening and the marker-store deny are emitted in every mode,
-  including `off`**, and `off` never unlinks a rule file.
+  including `off`**, and `off` never unlinks a rule file. The engine WRITES the files in every
+  mode too (an unset or `false` mode writes the `off` template), so there is always a current
+  file for root to copy.
+* **The web server serves a ROOT-OWNED copy of the rules, never the engine's file.** nginx
+  includes `/etc/nginx/dedalo/<instance>/`; Apache's media `<Directory>` is
+  `AllowOverride None` and Includes `/etc/<apache2|httpd>/dedalo/<instance>/media_protection.conf`
+  (owner ruling RCX-245): the instance user writes `<media>/.htaccess`, and an override grant
+  let it `SetHandler server-status` on a public URL. `served_rule_copies.ts` judges each copy
+  by its config hash: a mode change is a root copy refresh. The generated
+  files are written atomically and compared whole: a failed write leaves the previous gate in
+  place.
+* **`MEDIA_HTACCESS_ADDONS` is a closed grammar** (`validateHtaccessAddons`): the gate's own
+  rewrite shapes (`RewriteRule … - [L]`, `RewriteCond` on a fixed variable), `AddHandler
+  default-handler`, and the CORS shape (`SetEnvIf` into a `DEDALO_*` variable, `Header` on a
+  CORS/caching name only, balanced `<IfModule>`). A set with one line outside it is refused
+  whole, and the log names the line.
 * **The credential is per session, and the marker set is a projection of the sessions table.**
   Every way a session ends unlinks its marker, which is what makes logout and a password reset
   actually revoke media access.
