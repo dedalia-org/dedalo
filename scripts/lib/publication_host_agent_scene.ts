@@ -323,6 +323,12 @@ export const scratchCall = (verb: 'start' | 'stop') =>
 	new RegExp(
 		`^${reEscape(`${SYSTEMCTL} ${verb} ${V2_UNIT}${V2_SCRATCH_TEMPLATE_SUFFIX}`)}[1-9][0-9]{3,4}\\.service$`,
 	);
+/** The orphan sweep every v2 install and rollback runs first (exec.ts v2ScratchStopOrphans, RCY-373). */
+export const scratchListCall = `${SYSTEMCTL} list-units --all --plain --no-legend ${V2_UNIT}${V2_SCRATCH_TEMPLATE_SUFFIX}*.service`;
+/** The listener-identity proof's User= lookup (exec.ts v2PortOwnership, RCY-104): v2 or one scratch instance. */
+export const unitUserCall = new RegExp(
+	`^${reEscape(`${SYSTEMCTL} show --property=User --value ${V2_UNIT}`)}(${reEscape(V2_SCRATCH_TEMPLATE_SUFFIX)}[1-9][0-9]{3,4}\\.service)?$`,
+);
 /** A scratch boot of releases/<id>: the template unit started from it, then stopped. */
 export const scratchCalls = (dir: string): (string | RegExp)[] => [
 	scratchCall('start'),
@@ -366,6 +372,8 @@ export function inClosedSet(
 			line.startsWith('scratch started in ') ||
 			scratchCall('start').test(line) ||
 			scratchCall('stop').test(line) ||
+			line === scratchListCall ||
+			unitUserCall.test(line) ||
 			(phpLintRoot !== undefined && isLintCall(line, phpLintRoot)))
 	);
 }
