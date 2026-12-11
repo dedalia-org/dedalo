@@ -49,6 +49,9 @@ interface RequestBudget {
   readonly max: number;
   rows: number;
   bytes: number;
+  /** What probed reads IN FLIGHT will return (reserveResult) — not yet in rows/bytes. */
+  reservedRows: number;
+  reservedBytes: number;
   readonly limits: ResultLimits;
 }
 
@@ -65,7 +68,7 @@ export function withRequestBudget<T>(
 ): T {
   const existing = budgetStore.getStore();
   if (existing) return fn();
-  return budgetStore.run({ spent: 0, max, rows: 0, bytes: 0, limits }, fn);
+  return budgetStore.run({ spent: 0, max, rows: 0, bytes: 0, reservedRows: 0, reservedBytes: 0, limits }, fn);
 }
 
 /**
@@ -149,15 +152,35 @@ export function insideRequestBudget(): boolean {
 
 /**
  * Refuse a read BEFORE it is sent when what it would return — measured by the database
- * (db/result-probe.ts) — would carry the request past its result budget (W7 review #5).
- * The same 413 chargeResult raises, without reading a row. A no-op outside a scope.
+ * (db/result-probe.ts) — would carry the request past its result budget (W7 review #5), and
+ * otherwise RESERVE it until the read is charged (RCY-272). The same 413 chargeResult raises,
+ * without reading a row.
+ *
+ * Why a reservation: /batch sub-queries run concurrently, and the read totals only grow when a
+ * read RETURNS (chargeResult). Compared against those alone, N sibling probes all saw an empty
+ * budget and all N reads were sent — up to the pool size of reads past the bound the probe
+ * exists to hold. Checked against reads charged PLUS reads in flight, and reserved in the same
+ * synchronous step, the sibling that would not fit beside an in-flight read is never sent.
+ *
+ * Returns the release: call it once the read is over (charged or failed) — db/pool.ts does, in
+ * a `finally`, immediately before chargeResult with no await between. Idempotent. A no-op
+ * outside a scope.
  */
-export function refuseResultBeyondBudget(probed: { rows: number; bytes: number }): void {
+export function reserveResult(probed: { rows: number; bytes: number }): () => void {
   const budget = budgetStore.getStore();
-  if (!budget) return;
-  if (budget.rows + probed.rows > budget.limits.rows || budget.bytes + probed.bytes > budget.limits.bytes) {
-    throw resultTooLarge(budget);
-  }
+  if (!budget) return () => {};
+  const rows = budget.rows + budget.reservedRows + probed.rows;
+  const bytes = budget.bytes + budget.reservedBytes + probed.bytes;
+  if (rows > budget.limits.rows || bytes > budget.limits.bytes) throw resultTooLarge(budget);
+  budget.reservedRows += probed.rows;
+  budget.reservedBytes += probed.bytes;
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    budget.reservedRows -= probed.rows;
+    budget.reservedBytes -= probed.bytes;
+  };
 }
 
 function resultBudgetSpent(budget: RequestBudget): boolean {

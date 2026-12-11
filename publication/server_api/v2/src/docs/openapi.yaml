@@ -75,7 +75,10 @@ info:
     ## Response size
     One request (a `/batch` envelope included) may read at most 20,000 rows and
     about 32 MB of data; past either it is answered `413` with the problem type
-    `response-too-large`, before the body is built.
+    `response-too-large`, before the read that would cross it is sent. A
+    `/batch` envelope shares that one allowance across its queries: the query
+    that would cross it is answered `413` INLINE (its own `status` and
+    `problem`), and the envelope stays `200`.
 
     ## Errors
     All errors are RFC 9457 Problem Details (`application/problem+json`) with
@@ -557,7 +560,12 @@ paths:
         `params`. Array param values become repeated keys, so bracketed filters
         work. Each result carries the per-query HTTP status with either `data`
         or a `problem` (RFC 9457 body). Meta endpoints (`/docs`, `/health`,
-        `/mcp`, `/openapi.yaml`, `/batch`) are not allowed.
+        `/mcp`, `/openapi.yaml`, `/batch`, `/favicon.ico`) are not allowed, judged
+        on the path as routed (dot segments resolved). Every query shares the
+        request's budgets: a query stopped by one — `413` response-too-large,
+        `429` request-budget-exceeded, `504` timeout — is answered inline with
+        that status and its problem, like any other failed query; the envelope
+        itself stays `200` and its siblings keep their data.
       operationId: executeBatch
       tags: [Batch]
       requestBody:
@@ -598,8 +606,6 @@ paths:
                       detail: 'Unknown table: ts_themes'
         '400':
           $ref: '#/components/responses/ValidationError'
-        '413':
-          $ref: '#/components/responses/ResponseTooLarge'
         '500':
           $ref: '#/components/responses/InternalServerError'
 

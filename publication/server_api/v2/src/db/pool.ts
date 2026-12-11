@@ -23,7 +23,7 @@ import {
   chargeResult,
   estimateResultBytes,
   insideRequestBudget,
-  refuseResultBeyondBudget,
+  reserveResult,
 } from '../security/request-budget';
 import { remainingRequestMs } from '../security/request-deadline';
 import { type ProbedResult, probedResultOf, projectionMismatch, repeatedColumn, resultProbeSql } from './result-probe';
@@ -206,10 +206,28 @@ export async function dbExecute<T extends DbRow[] = DbRow[]>(
   // before anything is sent.
   if (read !== 'bounded') assertProjection(read.columns);
   // A row read that would not fit the request's result budget is refused BEFORE it is sent
-  // (W7 review #5): the probe is the statement's own WHERE / ORDER BY / LIMIT, measured.
-  if (read !== 'bounded' && insideRequestBudget()) {
-    refuseResultBeyondBudget(await probeResult(db, sql, params, read.columns));
+  // (W7 review #5): the probe is the statement's own WHERE / ORDER BY / LIMIT, measured — and
+  // what it measured is RESERVED while the read is in flight (RCY-272), so a concurrent
+  // sibling (/batch) is judged against it too.
+  const release =
+    read !== 'bounded' && insideRequestBudget()
+      ? reserveResult(await probeResult(db, sql, params, read.columns))
+      : null;
+  let rows: DbRow[];
+  try {
+    rows = await readRows(db, sql, params, read);
+  } finally {
+    release?.();
   }
+  // What came BACK is charged here too, for the same reason the statement is: this is the one
+  // function every result set passes through, the test seam included (RCX-115/118). Released
+  // and charged with no await between: no sibling sees the read counted twice or not at all.
+  chargeResult(rows);
+  return rows as T;
+}
+
+/** Send the read (or the seam) and hold it to its declaration. */
+async function readRows(db: string, sql: string, params: unknown[], read: ReadDeclaration): Promise<DbRow[]> {
   const limitMs = liveStatementBound();
   // Normalized like the real path, so a fake cannot hand tests a shape production never
   // produces (a Date where every real caller sees an ISO string).
@@ -222,10 +240,7 @@ export async function dbExecute<T extends DbRow[] = DbRow[]>(
   // declaration that drifted from its statement would make every later probe a guess. The
   // seam's canned rows are held to it only when it plays the probes too.
   if (read !== 'bounded' && (testExecute === null || testProbes)) assertReadMatchesProbe(rows, read.columns);
-  // What came BACK is charged here too, for the same reason the statement is: this is the one
-  // function every result set passes through, the test seam included (RCX-115/118).
-  chargeResult(rows);
-  return rows as T;
+  return rows;
 }
 
 /** A declared projection that repeats a column is no projection: refused, nothing sent. */

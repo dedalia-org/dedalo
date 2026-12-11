@@ -40,7 +40,8 @@ The body is validated by `batchRequestSchema` (Zod). The request is rejected wit
 In addition, two per-query path checks run at dispatch time. Instead of failing the whole batch, these surface as an inline `problem` on the offending query (status `400`):
 
 - The `path` contains a `?` (query string). Use `params` instead.
-- The `path` targets a forbidden meta/streaming endpoint. The forbidden prefixes are `/batch`, `/mcp`, `/docs`, `/openapi.yaml`, `/health`, and `/favicon.ico` (matched case-insensitively, as an exact match or as a `prefix/...` parent).
+- The `path` targets a forbidden meta/streaming endpoint. The forbidden prefixes are `/batch`, `/mcp`, `/docs`, `/openapi.yaml`, `/health`, and `/favicon.ico` (matched case-insensitively, as an exact match or as a `prefix/...` parent). They are matched against the path **as it is routed** — dot segments resolved, so `/x/../health` or `/%2e/docs` is the forbidden route it names.
+- The `path` does not stay on this API (`//host/...`, a protocol-relative form).
 
 !!! warning "Params, not query strings"
     `path` is the bare route only. Put everything else in `params`. Because array values expand to repeated keys, you can express the bracketed filter DSL directly, e.g. `"filter[code][like]": "OH-%"` or `"filter[lang][in]": ["lg-eng", "lg-spa"]`.
@@ -164,7 +165,8 @@ For the request above, where `ts_themes` does not exist in this database:
 
 ## Notes and limits
 
-- **GET data routes only.** Meta and streaming endpoints (`/batch`, `/mcp`, `/docs`, `/openapi.yaml`, `/health`, `/favicon.ico`) are rejected per query with a `400` problem.
+- **GET data routes only.** Meta and streaming endpoints (`/batch`, `/mcp`, `/docs`, `/openapi.yaml`, `/health`, `/favicon.ico`) are rejected per query with a `400` problem, however the path spells them.
+- **One budget for the whole envelope.** The queries share the request's statement budget and its result budget (about 32 MB / 20,000 rows). A query that would carry the envelope past a bound is refused before its read is sent and answered **inline** — `413` `response-too-large`, `429` `request-budget-exceeded`, or `504` past the request deadline — with its `problem`, like any other failed query. The envelope itself stays `200`: check each result's `status`, never only the envelope's.
 - **Max 20 queries** per batch (`MAX_BATCH_QUERIES`). More than 20 is a `400` validation error.
 - **Unique, non-empty `id`s** are required; results are correlated by `id`.
 - **`data` envelopes are nested.** Each successful result's `data` is the complete envelope of the inner route, so a record list shows up as `data.data` with its own `pagination`.

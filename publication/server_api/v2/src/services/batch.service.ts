@@ -34,19 +34,38 @@ import type { BatchRequest, BatchQuery } from '../validators';
 // Prefix-matched (and case-insensitively) so that `/docs/swagger` is covered by `/docs`.
 const FORBIDDEN_PREFIXES = ['/batch', '/mcp', '/docs', '/openapi.yaml', '/health', '/favicon.ico'];
 
-function validateBatchPath(path: string): void {
+/** The placeholder origin a sub-query path is resolved against (router.ts dispatch uses the same). */
+const BATCH_ORIGIN = 'http://batch.internal';
+
+/**
+ * The pathname a sub-query is ROUTED to — validated, then handed to dispatch as is (RCY-351).
+ *
+ * The guard must judge the path dispatch will route, not the one the client wrote: URL parsing
+ * removes dot segments ('/x/../health', '/./docs', '/%2e/openapi.yaml' are '/health', '/docs',
+ * '/openapi.yaml'), so a check on the raw text let every meta route run inside a batch. ONE
+ * parse here, and dispatch receives its result: validation and routing cannot disagree. A path
+ * that does not stay on the origin ('//health', '/\\health' — protocol-relative, the host
+ * becomes 'health') is not a route of this API at all and is refused the same way.
+ */
+function routedBatchPath(path: string): string {
   // `path` is the bare route; everything else belongs in `params`. Enforced rather than
   // merged because a query string in the path plus a `params` object gives two sources of
   // truth for the same parameter, with no defined winner.
-  if (path.includes('?')) {
+  if (path.includes('?') || path.includes('#')) {
     throw new ValidationError(`Batch path must not contain a query string; use "params" instead: ${path}`);
   }
-  const normalized = path.toLowerCase();
+  const url = new URL(path, BATCH_ORIGIN);
+  if (url.origin !== BATCH_ORIGIN) {
+    throw new ValidationError(`Batch path must be a route of this API (origin-relative): ${path}`);
+  }
+  const routed = url.pathname;
+  const normalized = routed.toLowerCase();
   for (const prefix of FORBIDDEN_PREFIXES) {
     if (normalized === prefix || normalized.startsWith(`${prefix}/`)) {
       throw new ValidationError(`Endpoint not allowed in batch: ${path}`);
     }
   }
+  return routed;
 }
 
 // Array values become REPEATED keys, not a comma-joined string — that is what lets the
@@ -73,15 +92,23 @@ function buildQueryString(params: BatchQuery['params']): string {
  * Queries run CONCURRENTLY (they are independent reads), while `Promise.all` still hands
  * results back in request order — so a client may correlate by index or by the echoed
  * `id`, and both are correct. Note the concurrency is per batch and unbounded: 20 queries
- * means up to 20 simultaneous connections from a single request.
+ * means up to 20 simultaneous connections from a single request. The result budget still
+ * holds across them BEFORE any read: each probed read reserves what it will return
+ * (security/request-budget reserveResult, RCY-272), so a sibling that would not fit is
+ * refused without being sent.
+ *
+ * REQUEST STOPS ARE INLINE (RCY-277, WC-2026-12-11-publication-api-v2-batch-stops-inline): a
+ * sub-query refused by the shared budget (413 response-too-large, 429 request-budget-exceeded)
+ * or past the request deadline (504) is an inline result with that status and its problem,
+ * like any other failed sub-query; the envelope stays 200 and the siblings keep their data.
  */
 export async function executeBatch(request: BatchRequest): Promise<BatchResponse> {
   const results: BatchResult[] = await Promise.all(
     request.queries.map(async (query: BatchQuery): Promise<BatchResult> => {
       try {
-        validateBatchPath(query.path);
+        const routed = routedBatchPath(query.path);
 
-        const res = await dispatch('GET', query.path + buildQueryString(query.params));
+        const res = await dispatch('GET', routed + buildQueryString(query.params));
         const body = await res.json().catch(() => undefined);
 
         // The status is the inner route's, verbatim: a 404 for one unknown table sits next
@@ -92,7 +119,7 @@ export async function executeBatch(request: BatchRequest): Promise<BatchResponse
         }
         return { id: query.id, status: res.status, problem: body };
       } catch (error) {
-        // validateBatchPath failures: surface as an inline problem.
+        // routedBatchPath failures: surface as an inline problem.
         // Hand-built here because these never reached `dispatch`, which is what normally
         // renders an error as problem+json. Anything else is a genuine server fault and is
         // re-thrown to fail the whole batch — isolating a bug would only hide it.

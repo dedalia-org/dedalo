@@ -148,7 +148,7 @@ v1's `combi` action posted `ar_calls=[{ id, options: { dedalo_get, … } }]` and
 ] }
 ```
 
-`path` must start with `/` and name a GET data route without a query string; `id`s must be unique; meta routes (`/docs`, `/health`, `/mcp`, `/openapi.yaml`, `/batch`) are disallowed. Array values in `params` become repeated keys, which is how bracketed filters work in a batch. See [endpoints — batch](endpoints.md#post-batch).
+`path` must start with `/` and name a GET data route without a query string; `id`s must be unique; meta routes (`/docs`, `/health`, `/mcp`, `/openapi.yaml`, `/batch`, `/favicon.ico`) are disallowed, however the path spells them (dot segments are resolved first). The queries share one request budget; a query it stops is answered inline (`413`/`429`/`504`) while the envelope stays `200`. Array values in `params` become repeated keys, which is how bracketed filters work in a batch. See [endpoints — batch](endpoints.md#post-batch).
 
 ### At-a-glance summary
 

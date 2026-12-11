@@ -93,8 +93,10 @@ which is data the caller did not write). Asking for more work than one request m
 resolve keys × related rows × depth — is a `429` from the per-request query budget, which is counted
 where statements are actually issued. The same budget also counts what the statements RETURN —
 rows and their estimated size, charged where every result set is read — and a request past either
-is a `413` (`response-too-large`) before its body is built. A `/batch` envelope and an MCP `POST`
-share one allowance across all their queries:
+is a `413` (`response-too-large`) before the read that would cross it is sent — a read in flight
+counts against the allowance the moment its size is measured, so concurrent `/batch` queries cannot
+each see an empty budget. A `/batch` envelope and an MCP `POST` share one allowance across all their
+queries; in a `/batch` the query it stops is answered inline and the envelope stays `200`:
 
 ```json
 {
