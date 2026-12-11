@@ -14,6 +14,7 @@
 import { dirname, isAbsolute } from 'node:path';
 import { config } from '../../../config/config.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { withConverterSlot } from './admission.ts';
 import { requireTesseractModel } from './ocr_langs.ts';
 import { assertSpawnOk, describeSpawnFailure, runBinary } from './spawn.ts';
 
@@ -32,28 +33,33 @@ export interface PdfExtractOptions {
 
 /**
  * Text/HTML extraction argv (PHP :808-831):
- * `<engine> -enc UTF-8 [-f <in>] [-l <out>] [html: -i -p -noframes] <src> <out_file>`.
+ * `<engine> -enc UTF-8 [-f <in>] [-l <out>] [html: -i -p -noframes -stdout] <src> [text: -]`.
  * Text mode uses pdftotext; html mode uses pdftohtml.
+ *
+ * THE TEXT GOES TO STDOUT, NEVER A FILE (RCX-092). A PDF's text is not bounded
+ * by its size: 2000 pages referencing ONE compressed content stream turned a
+ * 315 KB file into 100 MB of text in 8.7 s. Written to stdout it reaches the
+ * engine through the spawn door's byte cap (`maxStdoutBytes` =
+ * `DEDALO_PDF_TEXT_MAX_BYTES`), which kills the extractor at the cap — no
+ * gigabyte temp file, no whole-file read. (PHP wrote a predictable file next
+ * to the PDF; the private temp dir that replaced it is gone too.)
  *
  * NO `-layout` for pdftohtml (CLIENT-2, 2026-10-11): it is a pdftotext option
  * pdftohtml does not have — poppler prints its usage and exits 1, so the PHP
  * recipe's flag made EVERY html extraction fail. Measured end to end by
  * test/unit/tool_pdf_extractor.test.ts (the gs-built html case).
  */
-export function buildExtractArgv(
-	source: string,
-	outFile: string,
-	options: PdfExtractOptions,
-): string[] {
+export function buildExtractArgv(source: string, options: PdfExtractOptions): string[] {
 	const engine =
 		options.method === 'html' ? config.media.binaries.pdftohtml : config.media.binaries.pdftotext;
 	const argv: string[] = [engine, '-enc', 'UTF-8'];
 	if (options.pageIn != null) argv.push('-f', String(options.pageIn));
 	if (options.pageOut != null) argv.push('-l', String(options.pageOut));
 	if (options.method === 'html') {
-		argv.push('-i', '-p', '-noframes');
+		argv.push('-i', '-p', '-noframes', '-stdout', source);
+	} else {
+		argv.push(source, '-');
 	}
-	argv.push(source, outFile);
 	return argv;
 }
 
@@ -163,21 +169,27 @@ export async function readPdfPageSize(source: string, page = 1): Promise<PdfPage
 // -------- runners --------
 
 /**
- * Extract text (or html) from a PDF into `outFile`, then read and clean it.
- * Returns the cleaned UTF-8 string. Mirrors PHP's validate + iconv-IGNORE clean.
+ * Extract text (or html) from a PDF, then clean it. Returns the cleaned UTF-8
+ * string. Mirrors PHP's validate + iconv-IGNORE clean.
+ *
+ * Bounded twice (RCX-092): the text arrives through the spawn door's byte cap
+ * (`DEDALO_PDF_TEXT_MAX_BYTES` — past it the extractor is killed and this throws
+ * `media.too_large`, nothing returned), and the run holds a CONVERTER PERMIT
+ * (`withConverterSlot`), so K parallel readers of a big PDF are K queued runs,
+ * not K concurrent multi-hundred-MB extractions on the one engine process.
  */
-export async function extractText(
-	source: string,
-	outFile: string,
-	options: PdfExtractOptions,
-): Promise<string> {
-	const result = await runBinary(buildExtractArgv(source, outFile, options));
+export async function extractText(source: string, options: PdfExtractOptions): Promise<string> {
+	const result = await withConverterSlot('pdftotext', () =>
+		runBinary(buildExtractArgv(source, options), {
+			maxStdoutBytes: config.media.pdfTextMaxBytes,
+		}),
+	);
 	// assertSpawnOk FIRST (T0-11): a killed / timed-out / non-zero pdftotext leaves a
-	// TRUNCATED outFile, and since the ingest persists this text as the record's
+	// TRUNCATED answer, and since the ingest persists this text as the record's
 	// transcription, "no stderr" must never read as success (the old
 	// `/error/ && exitCode !== 0` let a SIGKILL with empty stderr through).
 	assertSpawnOk(result, `pdf extraction of ${source}`);
-	const raw = await Bun.file(outFile).text();
+	const raw = result.stdout;
 	return options.keepPageBreaks === true
 		? raw.split(PAGE_BREAK).map(cleanUtf8).join(PAGE_BREAK)
 		: cleanUtf8(raw);

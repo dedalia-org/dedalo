@@ -36,10 +36,28 @@
  * ffmpeg run its own `-progress pipe:1` liveness channel so a live encode is
  * never silent. An encode that emits nothing for ten minutes is wedged whatever
  * its source's duration; one that reports progress runs to completion.
+ *
+ * OUTPUT IS BOUNDED BY BYTES, AT THIS DOOR (RCY-019, owner ruling E2). A helper
+ * that describes an UPLOADED file answers with a size the file chooses: ffprobe
+ * writes a control-character metadata tag back as `\u0001` escapes, six bytes
+ * out per byte in, and one ~300 MB upload made a 1.9 G-char answer that peaked
+ * the one engine process at ~6 GB. So no stream is ever accumulated unbounded:
+ *   - stdout in 'full' capture (the default — the caller PARSES it) is capped at
+ *     `maxStdoutBytes` (default `config.media.childOutputMaxBytes`); the byte that
+ *     crosses the cap KILLS the child and the run throws `media.too_large`, before
+ *     anything is parsed. A truncated answer is never returned as if whole.
+ *   - stdout in 'tail' capture (producers, whose stdout is the `-progress`
+ *     liveness channel or noise) and stderr ALWAYS keep only the last
+ *     `STREAM_TAIL_CHARS`: enough for `describeSpawnFailure`'s diagnosis, never
+ *     the whole of an hours-long encode's chatter. Neither kills anything.
+ * The cap is charged per chunk as bytes ARRIVE (before the chunk is appended),
+ * so the held string never exceeds the cap plus one pipe chunk.
  */
 
 import { existsSync } from 'node:fs';
-import { delimiter } from 'node:path';
+import { basename, delimiter } from 'node:path';
+import { config } from '../../../config/config.ts';
+import { DedaloError } from '../../errors/dedalo_error.ts';
 
 /** Result of a spawned command. */
 export interface SpawnResult {
@@ -102,8 +120,22 @@ export interface SpawnOptions {
 	nice?: boolean;
 	/** Working directory. */
 	cwd?: string;
-	/** Called with each stdout chunk (for ffmpeg -progress streaming). */
+	/**
+	 * Called with each stdout chunk (for ffmpeg -progress streaming). A streamed
+	 * stdout is consumed by the callback, so the result keeps only its TAIL — the
+	 * same as `stdoutCapture: 'tail'`.
+	 */
 	onStdout?: (chunk: string) => void;
+	/**
+	 * How stdout is kept (module header, RCY-019). 'full' (default): the caller
+	 * parses it, so it is kept whole up to `maxStdoutBytes`, and one byte past
+	 * that kills the child and throws `media.too_large`. 'tail': only the last
+	 * `STREAM_TAIL_CHARS` are kept and nothing is killed — for producers, whose
+	 * stdout is a progress channel nobody parses after the run.
+	 */
+	stdoutCapture?: 'full' | 'tail';
+	/** The 'full' capture's byte cap (default `config.media.childOutputMaxBytes`). */
+	maxStdoutBytes?: number;
 	/** Extra environment variables merged OVER process.env (e.g. MAGICK_CONFIGURE_PATH). */
 	env?: Record<string, string>;
 	/**
@@ -198,15 +230,25 @@ export async function runBinary(
 	arm();
 	const tick = policy.kind === 'idle' ? arm : undefined;
 
+	const stdoutSink = new OutputSink(stdoutCapLimit(options));
+	const stderrSink = new OutputSink(null);
 	try {
 		const onStdoutChunk = options.onStdout;
-		const stdoutPromise = readAll(child.stdout as ReadableStream<Uint8Array>, (text) => {
-			tick?.();
-			if (text !== '') onStdoutChunk?.(text);
-		});
-		const stderrPromise = readAll(child.stderr as ReadableStream<Uint8Array>, tick);
-		const [stdout, stderr] = await Promise.all([stdoutPromise, stderrPromise]);
+		const stdoutPromise = readAll(
+			child.stdout as ReadableStream<Uint8Array>,
+			stdoutSink,
+			(text) => {
+				tick?.();
+				if (text !== '') onStdoutChunk?.(text);
+			},
+			() => child.kill(9),
+		);
+		const stderrPromise = readAll(child.stderr as ReadableStream<Uint8Array>, stderrSink, tick);
+		await Promise.all([stdoutPromise, stderrPromise]);
 		await child.exited;
+		if (stdoutSink.overflowed) throw outputTooLarge(argv[0] as string, stdoutSink.capBytes);
+		const stdout = stdoutSink.value();
+		const stderr = stderrSink.value();
 		// Read the OUTCOME off the child, never the timer flag alone: `child.exited`
 		// resolves 128+n for a signalled process (137 for SIGKILL), which is
 		// indistinguishable from a real exit code, and a cap that expires in the
@@ -278,19 +320,81 @@ export function describeSpawnFailure(result: SpawnResult): string {
 }
 
 /**
- * Read a whole readable stream to a utf-8 string, invoking `onChunk` per decoded
- * chunk. BOTH streams are read through here, and the chunk callback is what feeds
- * the idle watchdog — a command is "alive" when it says anything at all, on
- * either channel, which is why this is one function and not a stdout-only
- * progress hook.
+ * How much of a 'tail' stream (stderr, a producer's stdout) is kept: the last 64 Ki
+ * chars. `describeSpawnFailure` shows the last 2000; the margin is for callers
+ * that grep a tail for an error line (ImageMagick's `ERROR:`).
+ */
+export const STREAM_TAIL_CHARS = 64 * 1024;
+
+/** The 'full' stdout cap for this spawn, or null for a tail-only capture. */
+function stdoutCapLimit(options: SpawnOptions): number | null {
+	if (options.onStdout !== undefined || options.stdoutCapture === 'tail') return null;
+	return options.maxStdoutBytes ?? config.media.childOutputMaxBytes;
+}
+
+/**
+ * Where one stream's decoded text is kept — the ONE place a child's output is
+ * accumulated (module header). `capBytes` null = tail mode: keep the last
+ * `STREAM_TAIL_CHARS`, never refuse. A number = full mode: keep everything up to
+ * that many BYTES; the chunk that crosses it is not appended, the sink empties
+ * and reports the overflow so the caller kills the child.
+ */
+class OutputSink {
+	private text = '';
+	private bytes = 0;
+	overflowed = false;
+	constructor(readonly capBytes: number | null) {}
+
+	/** Account `byteLength` and keep `text`; true exactly once, when the cap is crossed. */
+	push(text: string, byteLength: number): boolean {
+		if (this.overflowed) return false;
+		if (this.capBytes === null) {
+			this.text += text;
+			// Amortised trim: cut back to the tail only once twice its size is held.
+			if (this.text.length > 2 * STREAM_TAIL_CHARS) this.text = this.text.slice(-STREAM_TAIL_CHARS);
+			return false;
+		}
+		this.bytes += byteLength;
+		if (this.bytes > this.capBytes) {
+			this.overflowed = true;
+			this.text = '';
+			return true;
+		}
+		this.text += text;
+		return false;
+	}
+
+	value(): string {
+		return this.capBytes === null ? this.text.slice(-STREAM_TAIL_CHARS) : this.text;
+	}
+}
+
+/** The typed refusal of an answer past the cap. The binary's NAME only, never a path. */
+function outputTooLarge(binary: string, capBytes: number | null): DedaloError {
+	return new DedaloError('media.too_large', {
+		message: `runBinary: ${basename(binary)} wrote more than ${String(capBytes)} bytes to stdout — killed before its answer was read (DEDALO_MEDIA_CHILD_OUTPUT_MAX_BYTES / the caller's maxStdoutBytes)`,
+		publicMessage:
+			'The file could not be processed: the description the media helper produced for it is larger than the allowed maximum.',
+	});
+}
+
+/**
+ * Read a whole readable stream into `sink`, invoking `onChunk` per decoded chunk.
+ * BOTH streams are read through here, and the chunk callback is what feeds the
+ * idle watchdog — a command is "alive" when it says anything at all, on either
+ * channel, which is why this is one function and not a stdout-only progress
+ * hook. `onOverflow` runs once when the sink's cap is crossed (the caller kills
+ * the child); the stream is still DRAINED to its end afterwards, discarding, so
+ * the dead child's pipe never blocks its exit.
  */
 async function readAll(
 	stream: ReadableStream<Uint8Array>,
+	sink: OutputSink,
 	onChunk?: (chunk: string) => void,
-): Promise<string> {
+	onOverflow?: () => void,
+): Promise<void> {
 	const reader = stream.getReader();
 	const decoder = new TextDecoder();
-	let out = '';
 	for (;;) {
 		const { done, value } = await reader.read();
 		if (done) break;
@@ -298,15 +402,19 @@ async function readAll(
 			// BYTES ARRIVED is the liveness fact, not "decoded to a non-empty string":
 			// a chunk that splits a multi-byte character decodes to '' and would
 			// otherwise look like silence to the watchdog.
+			if (sink.overflowed) continue;
 			const text = decoder.decode(value, { stream: true });
-			out += text;
+			if (sink.push(text, value.byteLength)) {
+				onOverflow?.();
+				continue;
+			}
 			onChunk?.(text);
 		}
 	}
+	if (sink.overflowed) return;
 	const tail = decoder.decode();
 	if (tail !== '') {
-		out += tail;
+		sink.push(tail, 0);
 		onChunk?.(tail);
 	}
-	return out;
 }

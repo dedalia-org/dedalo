@@ -66,8 +66,12 @@ export const PRODUCER_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
  * refuses both caps at once.
  */
 export function producerSpawnOptions(options: SpawnOptions = {}): SpawnOptions {
-	if (options.timeoutMs !== undefined || options.idleTimeoutMs !== undefined) return options;
-	return { ...options, idleTimeoutMs: PRODUCER_IDLE_TIMEOUT_MS };
+	// A producer's stdout is the `-progress` channel (or nothing): nobody parses it
+	// after the run, and an hours-long encode's chatter is unbounded — so it is kept
+	// as a TAIL, never capped into a kill (engine/spawn.ts header, RCY-019).
+	const tailed: SpawnOptions = { stdoutCapture: 'tail', ...options };
+	if (options.timeoutMs !== undefined || options.idleTimeoutMs !== undefined) return tailed;
+	return { ...tailed, idleTimeoutMs: PRODUCER_IDLE_TIMEOUT_MS };
 }
 
 /**
@@ -271,6 +275,9 @@ export function buildAudioTrArgv(source: string, target: string): string[] {
 		'16000',
 		'-ac',
 		'1',
+		// Logging only (bytes unchanged): no metadata banner on stderr (RCY-019).
+		'-loglevel',
+		'error',
 		target,
 	];
 }
@@ -336,13 +343,36 @@ export function buildPosterframeArgv(
 		'mjpeg',
 		'-s',
 		`${size.width}x${size.height}`,
+		// Logging only (bytes unchanged): no metadata banner on stderr (RCY-019).
+		'-loglevel',
+		'error',
 		target,
 	];
 }
 
-/** conform_header remux argv (PHP :1374): -c:v copy -c:a copy into a temp. */
+/**
+ * conform_header remux argv (PHP :1374 was `-c:v copy -c:a copy`). EVERY stream
+ * is kept (`-map 0 -c copy`) with the container metadata (`-map_metadata 0`):
+ * without `-map 0` ffmpeg's automatic selection keeps ONE video and ONE audio
+ * stream, so a bilingual interview lost its second language track and its
+ * timecode track to a header fix (RCX-101). A stream the container cannot carry
+ * fails the remux loudly — never a silent narrowing.
+ */
 export function buildConformHeaderArgv(source: string, tempTarget: string): string[] {
-	return [ffmpeg(), '-i', source, '-c:v', 'copy', '-c:a', 'copy', tempTarget];
+	return [
+		ffmpeg(),
+		'-i',
+		source,
+		'-map',
+		'0',
+		'-c',
+		'copy',
+		'-map_metadata',
+		'0',
+		'-loglevel',
+		'error',
+		tempTarget,
+	];
 }
 
 /** build_fragment (no watermark) argv (PHP :1281): -ss in -i src -t dur -vcodec copy -acodec copy -y dst. */
@@ -364,6 +394,9 @@ export function buildFragmentArgv(
 		'copy',
 		'-acodec',
 		'copy',
+		// Logging only (bytes unchanged): no metadata banner on stderr (RCY-019).
+		'-loglevel',
+		'error',
 		'-y',
 		target,
 	];
@@ -371,10 +404,29 @@ export function buildFragmentArgv(
 
 // -------- probes --------
 
-/** ffprobe -show_format as parsed JSON (PHP get_media_attributes :1585). */
+/**
+ * The ONLY entries a probe asks ffprobe for (RCY-019). `-show_format` /
+ * `-show_streams` dump EVERY tag of an uploaded file, and a tag is the file's
+ * choice of size — so the engine names the fields it reads and nothing else. A
+ * field read from a probe result must be added here, or it is not there.
+ */
+export const PROBE_FORMAT_ENTRIES = 'format=duration:format_tags=creation_time';
+export const PROBE_STREAM_ENTRIES =
+	'stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,display_aspect_ratio,duration,channels,sample_rate:stream_disposition=attached_pic';
+
+/** ffprobe format facts (duration, creation_time tag) as parsed JSON (PHP get_media_attributes :1585). */
 export async function probeFormat(source: string): Promise<unknown> {
 	const result = await runBinary(
-		[ffprobe(), '-v', 'quiet', '-print_format', 'json', '-show_format', source],
+		[
+			ffprobe(),
+			'-v',
+			'quiet',
+			'-print_format',
+			'json',
+			'-show_entries',
+			PROBE_FORMAT_ENTRIES,
+			source,
+		],
 		{ nice: false },
 	);
 	try {
@@ -384,10 +436,19 @@ export async function probeFormat(source: string): Promise<unknown> {
 	}
 }
 
-/** ffprobe -show_streams as parsed JSON (PHP get_media_streams :1651). */
+/** ffprobe stream facts (`PROBE_STREAM_ENTRIES`) as parsed JSON (PHP get_media_streams :1651). */
 export async function probeStreams(source: string): Promise<{ streams: MediaStream[] } | null> {
 	const result = await runBinary(
-		[ffprobe(), '-v', 'quiet', '-show_streams', '-print_format', 'json', source],
+		[
+			ffprobe(),
+			'-v',
+			'quiet',
+			'-show_entries',
+			PROBE_STREAM_ENTRIES,
+			'-print_format',
+			'json',
+			source,
+		],
 		{ nice: false },
 	);
 	try {
@@ -404,6 +465,8 @@ export interface MediaStream {
 	width?: number;
 	height?: number;
 	avg_frame_rate?: string;
+	/** Read by the client's frame-step buttons (get_media_streams → view_player_edit_av). */
+	r_frame_rate?: string;
 	display_aspect_ratio?: string;
 	duration?: string;
 	channels?: number;
@@ -689,12 +752,16 @@ async function relocateThrough(
  * encode, where it degrades): relocating the atom is the entire point of the
  * operator's request, and nothing has been touched yet.
  */
+export function untouchedPathOf(source: string): string {
+	const ext = extname(source); // includes the leading dot, or ''
+	return `${dirname(source)}/${basename(source, ext)}_untouched${ext}`;
+}
+
 export async function conformHeader(
 	source: string,
 	spawnOptions: SpawnOptions = {},
 ): Promise<void> {
-	const ext = extname(source); // includes the leading dot, or ''
-	const untouched = `${dirname(source)}/${basename(source, ext)}_untouched${ext}`;
+	const untouched = untouchedPathOf(source);
 
 	// The scratch is atomic.ts's — unique per call and extension-preserving — and
 	// its `finally` removes it whatever happens, so no failure path has to
@@ -715,6 +782,15 @@ export async function conformHeader(
 		//    or claim that LOST its component publishes nothing (job_scope.ts; a
 		//    no-op outside one) — asked here, after the remux, right before acting.
 		assertJobHold();
+		// NEVER over an earlier `_untouched` (RCX-101): rename(2) replaces its target,
+		// and that file may be the ONLY copy of the pre-conform bytes. The caller
+		// (tools/versions.ts conformHeadersCore) moves an earlier one to deleted/
+		// first; one that appeared since is refused, not overwritten.
+		if (existsSync(untouched)) {
+			throw new Error(
+				`conform_header: ${basename(untouched)} already exists — refusing to overwrite the preserved original`,
+			);
+		}
 		renameSync(source, untouched);
 		renameSync(temp, source);
 	});

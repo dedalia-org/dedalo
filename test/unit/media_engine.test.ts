@@ -182,8 +182,10 @@ describe('ffmpeg argv recipes (PHP class.Ffmpeg.php)', () => {
 		expect(argv[argv.length - 1]).toBe('/poster.jpg');
 	});
 
-	test('conform_header: -c:v copy -c:a copy', () => {
-		expect(buildConformHeaderArgv('/s.mp4', '/t.mp4').join(' ')).toContain('-c:v copy -c:a copy');
+	test('conform_header: -map 0 -c copy -map_metadata 0 (every stream kept, RCX-101)', () => {
+		expect(buildConformHeaderArgv('/s.mp4', '/t.mp4').join(' ')).toContain(
+			'-map 0 -c copy -map_metadata 0',
+		);
 	});
 });
 
@@ -636,17 +638,18 @@ describe('imagemagick argv recipes (PHP class.ImageMagick.php)', () => {
 
 describe('pdf argv recipes (PHP component_pdf)', () => {
 	test('text extraction: -enc UTF-8 -f -l', () => {
-		const s = buildExtractArgv('/s.pdf', '/o.txt', { method: 'text', pageIn: 2, pageOut: 5 }).join(
-			' ',
-		);
+		const s = buildExtractArgv('/s.pdf', { method: 'text', pageIn: 2, pageOut: 5 }).join(' ');
 		expect(s).toContain('-enc UTF-8');
 		expect(s).toContain('-f 2');
 		expect(s).toContain('-l 5');
 	});
 
 	test('html extraction adds -i -p -noframes, and no pdftotext-only -layout', () => {
-		const argv = buildExtractArgv('/s.pdf', '/o.html', { method: 'html' });
+		const argv = buildExtractArgv('/s.pdf', { method: 'html' });
 		expect(argv.join(' ')).toContain('-i -p -noframes');
+		// The text goes to STDOUT through the spawn door's cap, never a file (RCX-092).
+		expect(argv).toContain('-stdout');
+		expect(buildExtractArgv('/s.pdf', { method: 'text' }).at(-1)).toBe('-');
 		// pdftohtml has no -layout: it exits 1 on it (the html end-to-end case in
 		// tool_pdf_extractor.test.ts measures the real binary)
 		expect(argv).not.toContain('-layout');
@@ -695,13 +698,12 @@ describe('pdf argv recipes (PHP component_pdf)', () => {
 				);
 				expect(raster.exitCode, raster.stderr.toString()).toBe(0);
 				const textOf = (): string => {
-					const out = join(dir, 'out.txt');
-					const run = Bun.spawnSync(buildExtractArgv(pdf, out, { method: 'text' }), {
+					const run = Bun.spawnSync(buildExtractArgv(pdf, { method: 'text' }), {
 						stderr: 'pipe',
 						env: spawnEnv,
 					});
 					expect(run.exitCode, run.stderr.toString()).toBe(0);
-					return readFileSync(out, 'utf-8');
+					return run.stdout.toString();
 				};
 				// Control: the fixture really is image-only.
 				expect(textOf()).not.toContain('HERITAGE');

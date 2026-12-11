@@ -492,6 +492,14 @@ export interface MediaConfig {
 		readonly concurrency: number;
 		readonly queueSeconds: number;
 	};
+	/**
+	 * CHILD OUTPUT CAPS (RCY-019, E2): the bytes the spawn door
+	 * (`core/media/engine/spawn.ts`) reads back from a media helper's stdout
+	 * before it kills the child and refuses with `media.too_large`, and the
+	 * separate, larger cap for a PDF's extracted text (`engine/pdf.ts`).
+	 */
+	readonly childOutputMaxBytes: number;
+	readonly pdfTextMaxBytes: number;
 	/** Retouched-image twin quality (PHP DEDALO_IMAGE_QUALITY_RETOUCHED, default 'modified'). */
 	readonly imageQualityRetouched: string;
 	/**
@@ -958,6 +966,8 @@ function buildMediaConfig(): MediaConfig {
 			concurrency: readNumber('DEDALO_MEDIA_AV_CONCURRENCY'),
 			queueSeconds: readNumber('DEDALO_MEDIA_AV_QUEUE_SECONDS'),
 		}),
+		childOutputMaxBytes: readNumber('DEDALO_MEDIA_CHILD_OUTPUT_MAX_BYTES'),
+		pdfTextMaxBytes: readNumber('DEDALO_PDF_TEXT_MAX_BYTES'),
 		imageQualityRetouched: readString('DEDALO_IMAGE_QUALITY_RETOUCHED'),
 		// null (unset) is MEANINGFUL: it means "derive the defaults from this install's
 		// quality catalog", which is not the same as an explicitly EMPTY list (= no folder

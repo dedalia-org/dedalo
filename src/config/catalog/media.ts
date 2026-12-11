@@ -1094,6 +1094,42 @@ By default Dédalo runs 2 conversions at a time. Raise it on a server with cores
 DEDALO_MEDIA_CONVERT_CONCURRENCY=2
 \`\`\``,
 	},
+	DEDALO_MEDIA_CHILD_OUTPUT_MAX_BYTES: {
+		type: 'number',
+		scope: 'operator',
+		default: 4 * 1024 * 1024,
+		clamp: { min: 65536 },
+		heading: 'Defining how much output a media helper program may return',
+		typeLabel: 'int (bytes)',
+		doc: `This parameter defines the largest answer, in BYTES, that Dédalo reads back from a media helper program (\`ffprobe\`, \`identify\`, \`pdfinfo\`, …) it runs on a file.
+
+These programs describe a file the user uploaded, so the size of their answer is set by the file. A video can carry a metadata tag that is mostly control characters, which \`ffprobe\` writes back six times larger than it is stored: an ordinary-looking 300 MB upload once produced a 1.9 GB answer that the server tried to hold in memory. Past this limit the program is stopped and the operation is refused with a "too large" error, before the answer is read.
+
+The engine asks these programs only for the few values it uses, so a real answer is a few kilobytes. The default of 4 MB (\`4194304\`) is far above anything a genuine file needs; there is normally no reason to change it. The value is never allowed below 64 KB.
+
+Programs that write a file (conversions, encodes) are not limited by this key: their progress messages are kept as a short tail for the error report, never in full. The text extracted from a PDF has its own limit, \`DEDALO_PDF_TEXT_MAX_BYTES\`.
+
+\`\`\`bash
+DEDALO_MEDIA_CHILD_OUTPUT_MAX_BYTES=4194304
+\`\`\``,
+	},
+	DEDALO_PDF_TEXT_MAX_BYTES: {
+		type: 'number',
+		scope: 'operator',
+		default: 32 * 1024 * 1024,
+		clamp: { min: 65536 },
+		heading: 'Defining the largest text extracted from a PDF',
+		typeLabel: 'int (bytes)',
+		doc: `This parameter defines the largest text, in BYTES, that Dédalo extracts from one PDF — for the automatic transcription of an uploaded PDF and for the PDF extractor tool.
+
+The size of a PDF's text is not bounded by the size of the file: a PDF of a few hundred kilobytes whose pages all repeat one compressed block of text expands to hundreds of megabytes. Past this limit the extraction is stopped and refused with a "too large" error, and nothing is written to the record — a half transcription is never stored as if it were the whole one.
+
+The default of 32 MB (\`33554432\`) holds the text of a book of many thousands of dense pages. Raise it only for collections of very large scanned documents, keeping in mind that the extracted text is held in memory and stored as one value. The value is never allowed below 64 KB.
+
+\`\`\`bash
+DEDALO_PDF_TEXT_MAX_BYTES=33554432
+\`\`\``,
+	},
 	DEDALO_MEDIA_CONVERT_QUEUE_SECONDS: {
 		type: 'number',
 		scope: 'operator',

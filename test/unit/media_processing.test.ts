@@ -1129,7 +1129,7 @@ describe('pdf processing (real pdf tools + ImageMagick)', () => {
 		'pdftotext extracts the embedded text + page count',
 		async () => {
 			await makePdf('/pdf/original/test85_test3_7.pdf');
-			const text = await extractText(`${ROOT}/pdf/original/test85_test3_7.pdf`, `${ROOT}/out.txt`, {
+			const text = await extractText(`${ROOT}/pdf/original/test85_test3_7.pdf`, {
 				method: 'text',
 			});
 			expect(text).toContain('HELLO');

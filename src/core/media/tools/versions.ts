@@ -16,7 +16,7 @@ import {
 } from '../../concepts/media.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { submitAvVersionBuild } from '../av_versions.ts';
-import { conformHeader } from '../engine/ffmpeg.ts';
+import { conformHeader, untouchedPathOf } from '../engine/ffmpeg.ts';
 import { moveToDeleted } from '../file_ops.ts';
 import { type FileInfoEntry, type ScanContext, scanFilesInfo } from '../files_info.ts';
 import { buildMediaLocation, type MediaIdentity, type MediaPathOptions } from '../path.ts';
@@ -522,6 +522,15 @@ export async function conformHeadersCore(
 		});
 	}
 	assertValidQuality(spec, quality);
+	if (spec.masterQualities.includes(quality)) {
+		// RCX-101: the MASTER is the archival original — a remux rewrites it, and the
+		// only guard was the client hiding the button. Same law as build_version.
+		const reason = `conform_headers: '${quality}' is a MASTER tier — the archival original is never remuxed. Conform a derived tier instead.`;
+		throw new DedaloError('media.unsupported_operation', {
+			message: reason,
+			publicMessage: reason,
+		});
+	}
 	const extension = rawExtension ?? spec.defaultExtension;
 	const source = buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath;
 	if (!existsSync(source)) {
@@ -530,6 +539,9 @@ export async function conformHeadersCore(
 			publicMessage: 'conform_headers: file does not exist',
 		});
 	}
+	// An EARLIER `_untouched` is a preserved original of this tier: soft-deleted
+	// (No-hard-delete law), never renamed over by this conform (RCX-101).
+	moveToDeleted(untouchedPathOf(source), { mediaRoot: pathOpts.mediaRoot });
 	await conformHeader(source);
 	return true;
 }

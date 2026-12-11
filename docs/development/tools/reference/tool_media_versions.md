@@ -26,7 +26,7 @@ Use it when: derived media qualities are missing, broken, rotated, un-seekable, 
 | `delete_quality` | file-ops soft-delete for the quality |
 | `build_version` | the processing engine (`buildImageVersion`/`buildPdfCover`/…, pixel-budget resize, never-upscale, CMYK→sRGB). For `component_av` it is the av encoder (`src/core/media/av_versions.ts`): the REQUESTED quality tier is transcoded in a background job (returns `job_id`), and the thumb tier is derived from the posterframe, never from ffmpeg |
 | `get_job_status` | the media job manager — the poll wire for the `job_id` an av `build_version` returns |
-| `conform_headers` | AV header/moov-atom rewrite (`component_av`-only, per `register.json`'s `specific_actions`) |
+| `conform_headers` | AV header/moov-atom rewrite (`component_av`-only, per `register.json`'s `specific_actions`). Derived tiers only: the server refuses a master tier (`media.unsupported_operation`). The remux keeps every stream (`-map 0 -c copy -map_metadata 0`); the pre-conform file is kept as `<stem>_untouched.<ext>`, and an earlier one is moved to `deleted/` first, never overwritten |
 | `rotate` | the rotation engine (`component_image`-only) for the matching quality entry |
 | `sync_files` | re-reads data then re-derives the component's stored `files_info` |
 | `delete_version` | the thumb-specific delete path for the thumb quality, else the general file-ops delete |
