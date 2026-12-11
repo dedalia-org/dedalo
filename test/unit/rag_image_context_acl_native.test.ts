@@ -246,7 +246,11 @@ describe('RCD-08 — image context is gated per contributing role component', ()
 			chunkMeta,
 		});
 		const contributed = (...tipos: string[]) => ({
-			contributors: tipos.map((componentTipo) => ({ componentTipo, sectionTipos: [SECTION] })),
+			contributors: tipos.map((componentTipo) => ({
+				componentTipo,
+				sectionTipos: [SECTION],
+				gated: [],
+			})),
 		});
 		expect(await aclFilterCandidates(SUPERUSER, [groupChunk({})])).toEqual([]);
 		expect(await aclFilterCandidates(SUPERUSER, [groupChunk({ contributors: [] })])).toEqual([]);

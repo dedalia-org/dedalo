@@ -3,7 +3,7 @@ import { chunk } from '../../src/ai/rag/chunker.ts';
 import { type OntologyPort, RagConfig } from '../../src/ai/rag/config.ts';
 import type { EmbedDoc } from '../../src/ai/rag/embed_source.ts';
 import { DeterministicHashProvider } from '../../src/ai/rag/embedding_provider.ts';
-import { RagIndexer, type RagStore } from '../../src/ai/rag/indexer.ts';
+import { groupChunkHash, RagIndexer, type RagStore } from '../../src/ai/rag/indexer.ts';
 import type { EmbeddingRow, RecordLocator } from '../../src/ai/rag/types.ts';
 
 /**
@@ -18,6 +18,9 @@ import type { EmbeddingRow, RecordLocator } from '../../src/ai/rag/types.ts';
 const SECTION = 'dd_rt';
 const GROUP = 'default';
 const STORAGE_TIPO = `rag:${GROUP}`;
+const CONTRIBUTORS: EmbedDoc['contributors'] = [
+	{ componentTipo: 'c_text1', sectionTipos: [SECTION], gated: [] },
+];
 const TITLE = 'Test Record';
 
 const CARD_GROUP = {
@@ -97,7 +100,7 @@ function buildIndexer(store: FakeStore, provider: SpyProvider, values: Map<numbe
 					group: GROUP,
 					lang: 'lg-nolan',
 					text,
-					contributors: [{ componentTipo: 'c_text1', sectionTipos: [SECTION] }],
+					contributors: CONTRIBUTORS,
 				},
 			];
 		},
@@ -105,11 +108,11 @@ function buildIndexer(store: FakeStore, provider: SpyProvider, values: Map<numbe
 	});
 }
 
-/** The source_hashes the chunker WOULD produce for a text (to pre-seed diffHashes). */
+/** The stored hashes the indexer WOULD write for a text (to pre-seed diffHashes). */
 function hashesFor(text: string): Map<string, string> {
 	const out = new Map<string, string>();
 	for (const c of chunk(text, { documentTitle: TITLE })) {
-		out.set(`${STORAGE_TIPO}|lg-nolan|${c.chunkIndex}`, c.sourceHash);
+		out.set(`${STORAGE_TIPO}|lg-nolan|${c.chunkIndex}`, groupChunkHash(c.sourceHash, CONTRIBUTORS));
 	}
 	return out;
 }
@@ -147,9 +150,7 @@ describe('RagIndexer group hash-diff', () => {
 		expect(row.modality).toBe('text');
 		expect(row.embedding.length).toBe(64);
 		// contributors ride on every chunk's meta (the ask-path egress input)
-		expect((row.chunkMeta as { contributors: unknown }).contributors).toEqual([
-			{ componentTipo: 'c_text1', sectionTipos: [SECTION] },
-		]);
+		expect((row.chunkMeta as { contributors: unknown }).contributors).toEqual(CONTRIBUTORS);
 	});
 
 	test('EMPTIED doc: no upsert, no embed (record had no embeddable text)', async () => {

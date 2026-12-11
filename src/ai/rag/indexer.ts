@@ -27,6 +27,7 @@
  * dependency is injected; `buildRagIndexer()` wires the production defaults.
  */
 
+import { createHash } from 'node:crypto';
 import { config } from '../../config/config.ts';
 import { readString } from '../../config/readers.ts';
 import { getTermByTipo } from '../../core/ontology/resolver.ts';
@@ -366,12 +367,16 @@ export class RagIndexer {
 				continue;
 			}
 
-			// determine which chunks changed (hash differs from stored)
+			// determine which chunks changed (hash differs from stored). The stored
+			// hash covers the chunk text AND the doc's contributors (RCY-087): the
+			// ACL reads them from chunk_meta, so a changed record of WHO fed the
+			// text must rewrite the row even when the text is unchanged.
+			const storedHash = (c: Chunk) => groupChunkHash(c.sourceHash, doc.contributors);
 			const toEmbedIdx: number[] = [];
 			for (let i = 0; i < chunks.length; i++) {
 				const c = chunks[i] as Chunk;
 				const key = `${storageTipo}|${doc.lang}|${c.chunkIndex}`;
-				if (existingHashes.get(key) === c.sourceHash) continue; // unchanged: skip
+				if (existingHashes.get(key) === storedHash(c)) continue; // unchanged: skip
 				toEmbedIdx.push(i);
 			}
 
@@ -408,7 +413,7 @@ export class RagIndexer {
 						model,
 						dimension,
 						embedding: vectors[v] as number[],
-						sourceHash: c.sourceHash,
+						sourceHash: storedHash(c),
 						sourceText: c.text,
 						tokenCount: c.tokenCount,
 						modality: 'text',
@@ -614,4 +619,18 @@ function buildImageDeps(): { image: RagImageDeps } | null {
 			allowExternal: cfg.imageEgressPolicy === 'allow_external',
 		},
 	};
+}
+
+/**
+ * The version of what a group chunk's chunk_meta records for the ACL (RCY-087:
+ * `contributors[].gated`). Part of the stored hash, so a version bump re-indexes
+ * every group chunk on its record's next pass; until then the gate withholds it.
+ */
+export const GROUP_META_VERSION = 'gmeta_v1';
+
+/** A group chunk's stored staleness key: its text hash + the contributors the ACL reads. */
+export function groupChunkHash(sourceHash: string, contributors: EmbedDoc['contributors']): string {
+	return createHash('sha256')
+		.update(`${GROUP_META_VERSION}|${sourceHash}|${JSON.stringify(contributors)}`)
+		.digest('hex');
 }

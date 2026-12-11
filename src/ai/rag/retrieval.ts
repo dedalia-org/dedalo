@@ -21,7 +21,11 @@ import { sanitizeClientSqo } from '../../core/concepts/sqo.ts';
 import { DedaloError } from '../../core/errors/dedalo_error.ts';
 import { runSearch } from '../../core/search/search_statement.ts';
 import { buildSearchSql } from '../../core/search/sql_assembler.ts';
-import { getPermissions, type Principal } from '../../core/security/permissions.ts';
+import {
+	ddoIsAuthorized,
+	getPermissions,
+	type Principal,
+} from '../../core/security/permissions.ts';
 import { noteScopeConsulted } from '../../core/security/scope_ledger.ts';
 import {
 	assertRagQueryBound,
@@ -101,6 +105,31 @@ export function contributorComponentTipos(chunkMeta: Record<string, unknown> | n
 	return [...out];
 }
 
+/**
+ * The nested (section, component) pairs a GROUP chunk's text depends on (RCY-087,
+ * chunk_meta.contributors[].gated — embed_source.ts declaredNestedPairs). null
+ * when ANY contributor lacks the record: a row indexed before the law, withheld
+ * until its record is indexed again (the group hash changed with it).
+ */
+export function contributorGatedPairs(
+	chunkMeta: Record<string, unknown> | null,
+): Array<{ sectionTipo: string; componentTipo: string }> | null {
+	const raw = chunkMeta?.contributors;
+	if (!Array.isArray(raw)) return null;
+	const pairs: Array<{ sectionTipo: string; componentTipo: string }> = [];
+	for (const entry of raw) {
+		const gated = (entry as { gated?: unknown } | null)?.gated;
+		if (!Array.isArray(gated)) return null;
+		for (const pair of gated) {
+			const { sectionTipo, componentTipo } = (pair ?? {}) as Record<string, unknown>;
+			if (typeof sectionTipo !== 'string' || typeof componentTipo !== 'string') return null;
+			if (sectionTipo === '' || componentTipo === '') return null;
+			pairs.push({ sectionTipo, componentTipo });
+		}
+	}
+	return pairs;
+}
+
 export interface RagSearchHit {
 	section_tipo: string;
 	section_id: number;
@@ -145,6 +174,7 @@ async function aclGate(
 	const out: Candidate[] = [];
 	const schemaLevel = new Map<string, number>();
 	const recordVisible = new Map<string, boolean>();
+	const nestedDecisions = new Map<string, boolean>();
 	for (const candidate of candidates) {
 		if (out.length >= limit) break;
 		if (scopeSet !== null && !scopeSet.has(candidate.sectionTipo)) continue;
@@ -186,6 +216,11 @@ async function aclGate(
 			}
 		}
 		if (blocked) continue;
+		// 1b. A group chunk's DECLARED nested ddos, each at its own section
+		//     (RCY-087): the human read gates `{dd812 @ dd810, parent rsc138}` at
+		//     dd810 (ddoIsAuthorized), so a role denied it must not match — nor
+		//     read as a snippet — the target text the group document embeds.
+		if (!(await nestedPairsAdmit(principal, candidate, nestedDecisions))) continue;
 		// 2. Per-record projects ACL — principal-scoped existence check.
 		const recordKey = `${candidate.sectionTipo}|${candidate.sectionId}`;
 		let visible = recordVisible.get(recordKey);
@@ -228,6 +263,31 @@ function chunkGateTipos(candidate: Candidate): string[] | null {
 	}
 	if (isPreLawImageContext(candidate)) return null;
 	return [candidate.componentTipo, ...contributors];
+}
+
+/**
+ * Every declared nested pair of a GROUP chunk passes ddoIsAuthorized (all or
+ * nothing, like the host components); a group row without the record fails
+ * closed. A per-component chunk has no declared nested ddos: admitted here.
+ */
+async function nestedPairsAdmit(
+	principal: Principal,
+	candidate: Candidate,
+	decisions: Map<string, boolean>,
+): Promise<boolean> {
+	if (!candidate.componentTipo.startsWith(RAG_GROUP_PREFIX)) return true;
+	const pairs = contributorGatedPairs(candidate.chunkMeta);
+	if (pairs === null) return false;
+	for (const { sectionTipo, componentTipo } of pairs) {
+		const key = `${sectionTipo}|${componentTipo}`;
+		let admitted = decisions.get(key);
+		if (admitted === undefined) {
+			admitted = await ddoIsAuthorized(principal, sectionTipo, componentTipo);
+			decisions.set(key, admitted);
+		}
+		if (!admitted) return false;
+	}
+	return true;
 }
 
 /** An image row carrying context text but no contributors record (pre-RCD-08). */

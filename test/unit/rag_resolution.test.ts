@@ -5,6 +5,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { RagEmbedGroup } from '../../src/ai/rag/config.ts';
 import {
+	declaredNestedPairs,
 	type EmbedSourceDeps,
 	RAG_SYSTEM_PRINCIPAL,
 	resolveEmbedDocs,
@@ -138,8 +139,13 @@ describe('resolveEmbedDocs', () => {
 		// the deep target dd810 (its MAIN locator entries contribute no text) —
 		// the host itself is egress-checked separately as the passage's section.
 		expect(spa!.contributors).toEqual([
-			{ componentTipo: 'test140', sectionTipos: [SECTION] },
-			{ componentTipo: 'test138', sectionTipos: ['dd810'] },
+			{ componentTipo: 'test140', sectionTipos: [SECTION], gated: [] },
+			// the DECLARED nested dd812 @ dd810 is recorded for the retrieval ACL (RCY-087)
+			{
+				componentTipo: 'test138',
+				sectionTipos: ['dd810'],
+				gated: [{ sectionTipo: 'dd810', componentTipo: 'dd812' }],
+			},
 		]);
 	});
 
@@ -201,7 +207,9 @@ describe('resolveEmbedDocs', () => {
 		// lg-eng resolved fully empty → no doc for it
 		expect(docs.map((d) => d.lang)).toEqual(['lg-spa']);
 		expect(docs[0]!.text).toBe('## Título\nSolo español');
-		expect(docs[0]!.contributors).toEqual([{ componentTipo: 'test140', sectionTipos: [SECTION] }]);
+		expect(docs[0]!.contributors).toEqual([
+			{ componentTipo: 'test140', sectionTipos: [SECTION], gated: [] },
+		]);
 	});
 
 	test('a throwing entry is dropped deterministically; the rest of the doc survives', async () => {
@@ -286,5 +294,33 @@ describe('resolveEmbedDocs', () => {
 		);
 		expect(docs[0]!.text).toContain('Hola mundo');
 		expect(docs[0]!.text).not.toContain('<strong>');
+	});
+});
+
+describe('declaredNestedPairs (RCY-087) — what the retrieval ACL judges at its own section', () => {
+	const top: Ddo = { tipo: 'test138', section_tipo: 'self' };
+	test('every declared descendant, at every plain section; a self/undeclared child is the raised own-config case', () => {
+		const map: Ddo[] = [
+			top,
+			{ tipo: 'dd812', section_tipo: 'dd810', parent: 'test138' },
+			{ tipo: 'test90', section_tipo: ['test3', 'self', 'test2'], parent: 'dd812' },
+			{ tipo: 'test91', section_tipo: 'self', parent: 'test138' },
+			{ tipo: 'test92', parent: 'test138' },
+			{ tipo: 'test93', section_tipo: 'test3', parent: 'other' },
+		];
+		expect(declaredNestedPairs(top, map)).toEqual([
+			{ sectionTipo: 'dd810', componentTipo: 'dd812' },
+			{ sectionTipo: 'test3', componentTipo: 'test90' },
+			{ sectionTipo: 'test2', componentTipo: 'test90' },
+		]);
+	});
+
+	test('a cyclic map terminates', () => {
+		const map: Ddo[] = [
+			top,
+			{ tipo: 'a1', section_tipo: 'test3', parent: 'test138' },
+			{ tipo: 'test138', section_tipo: 'test2', parent: 'a1' },
+		];
+		expect(declaredNestedPairs(top, map)).toEqual([{ sectionTipo: 'test3', componentTipo: 'a1' }]);
 	});
 });

@@ -17,6 +17,16 @@
  * deep-resolved cross-section text is guarded via each doc's contributors
  * (stored in chunk_meta by the indexer).
  *
+ * NESTED DDOS ARE GATED AT THEIR OWN SECTION (RCY-087). A declared nested entry
+ * of the group map (`{tipo:'dd812', section_tipo:'dd810', parent:'rsc138'}`) is
+ * what the human read gates at its declared section (read.ts
+ * unscopedColumnReadable → ddoIsAuthorized at ddoGateSection). Each contributor
+ * records those pairs in `gated` — every declared descendant of its top-level
+ * entry, at every plain section it declares. A nested entry with no plain
+ * section ('self' / absent) is the ontology map's own-config child, which the
+ * human read raises to read (decision (d), inheritSubdatumPermission): not
+ * recorded, the same as the human read does not gate it.
+ *
  * INDEX-TIME CONTEXT (request isolation): the read-path resolvers consume the
  * request ALS stores (currentDataLang / currentPrincipal). The drain and the
  * save-hook queue establish NEITHER, and the ambient scope of a save belongs to
@@ -37,6 +47,7 @@ import {
 	getTermByTipo,
 	getTranslatableByTipo,
 } from '../../core/ontology/resolver.ts';
+import { isSelfSectionTipoEntry } from '../../core/relations/request_config/self_depth.ts';
 import {
 	type DataItem,
 	EmissionContext,
@@ -70,7 +81,60 @@ export interface EmbedDoc {
 	lang: string;
 	text: string;
 	/** Which components contributed, and which sections their text came from. */
-	contributors: { componentTipo: string; sectionTipos: string[] }[];
+	contributors: EmbedContributor[];
+}
+
+/** A (section, component) pair the retrieval ACL judges with ddoIsAuthorized. */
+export interface GatedPair {
+	sectionTipo: string;
+	componentTipo: string;
+}
+
+/** One top-level entry's contribution to a group document. */
+export interface EmbedContributor {
+	componentTipo: string;
+	sectionTipos: string[];
+	/**
+	 * The DECLARED nested ddos under this entry, one pair per plain section they
+	 * declare (RCY-087). Always present on a v3 contributor — its absence marks a
+	 * row indexed before the law, which retrieval withholds (fail closed).
+	 */
+	gated: GatedPair[];
+}
+
+/**
+ * Every declared descendant of `entry` in the group map, as (section, component)
+ * pairs at each plain section it declares. Cycle-safe; map order.
+ */
+export function declaredNestedPairs(entry: Ddo, embedMap: readonly Ddo[]): GatedPair[] {
+	const pairs: GatedPair[] = [];
+	const seen = new Set<string>();
+	const visited = new Set<string>([entry.tipo]);
+	const frontier = [entry.tipo];
+	while (frontier.length > 0) {
+		const parent = frontier.shift() as string;
+		for (const child of embedMap) {
+			if (child.parent !== parent || visited.has(child.tipo)) continue;
+			visited.add(child.tipo);
+			frontier.push(child.tipo);
+			for (const sectionTipo of plainSections(child.section_tipo)) {
+				const key = `${sectionTipo}|${child.tipo}`;
+				if (seen.has(key)) continue;
+				seen.add(key);
+				pairs.push({ sectionTipo, componentTipo: child.tipo });
+			}
+		}
+	}
+	return pairs;
+}
+
+/** The plain section tipos a ddo declares ('self' / '' / non-strings are not sections). */
+function plainSections(declared: unknown): string[] {
+	const entries: unknown[] = Array.isArray(declared) ? declared : [declared];
+	return entries.filter(
+		(value): value is string =>
+			typeof value === 'string' && value !== '' && !isSelfSectionTipoEntry(value),
+	);
 }
 
 /** The emit seam — production is emitDdoData; unit tests inject a fake. */
@@ -265,7 +329,11 @@ async function resolveGroupDocInner(
 
 		const label = (await deps.labelOf(entry.tipo, lang).catch(() => null)) ?? entry.tipo;
 		parts.push(`## ${label}\n${harvest.text}`);
-		contributors.push({ componentTipo: entry.tipo, sectionTipos: harvest.sectionTipos });
+		contributors.push({
+			componentTipo: entry.tipo,
+			sectionTipos: harvest.sectionTipos,
+			gated: declaredNestedPairs(entry, embedMap),
+		});
 	}
 
 	if (parts.length === 0) return null;
