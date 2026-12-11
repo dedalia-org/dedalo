@@ -20,18 +20,23 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import {
+	deleteMatrixRecord,
+	insertMatrixRecordWithExplicitId,
+} from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import {
 	ZZSCALE_LEVEL3_FIRST_ID,
 	ZZSCALE_LEVEL3_LAST_ID,
-	ZZSCALE_ORDER_COMPONENT,
 	ZZSCALE_PARENT_COMPONENT,
 	ZZSCALE_SECTION,
 } from '../../src/core/test_data/situations/zzscale_constants.ts';
 import {
 	dropZzScaleCorpus,
 	ensureZzScaleCorpus,
+	zzScaleResidue,
 } from '../../src/core/test_data/situations/zzscale_corpus.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { buildSearchSql } from '../helpers/search_sql.ts';
 
 interface Row {
@@ -61,6 +66,8 @@ const LEVEL3_FILTER = {
 		},
 	],
 };
+/** A sortable number component no record of the suite holds (asserted in its leg). */
+const UNHELD_ORDER_COMPONENT = 'test1114';
 const PARENT_HOP = { section_tipo: ZZSCALE_SECTION, component_tipo: ZZSCALE_PARENT_COMPONENT };
 
 beforeAll(async () => {
@@ -69,6 +76,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
 	await dropZzScaleCorpus();
+	expect(await zzScaleResidue()).toBe(0);
 });
 
 describe('RCY-154: a structural column past a hop is the HOP row’s column', () => {
@@ -109,9 +117,46 @@ describe('RCY-154: a structural column past a hop is the HOP row’s column', ()
 			],
 		});
 		expect(found.length).toBe(ZZSCALE_LEVEL3_LAST_ID - ZZSCALE_LEVEL3_FIRST_ID + 1);
-		// the parent's matrix id orders as the parent's section_id does (inserted in order)
-		const parents = found.map((row) => parentOf(row) as number);
-		expect(parents).toEqual([...parents].sort((a, b) => b - a));
+		// BOTH keys: the parent's matrix id DESC (it orders as the parent's section_id
+		// does — inserted in order), then the row's own matrix id ASC (its section_id,
+		// same reason). Floor: several rows per parent, so the second key is exercised.
+		const keys = found.map((row) => [parentOf(row) as number, Number(row.section_id)] as const);
+		const perParent = new Map<number, number>();
+		for (const [parent] of keys) perParent.set(parent, (perParent.get(parent) ?? 0) + 1);
+		expect(Math.max(...perParent.values())).toBeGreaterThan(1);
+		expect(keys).toEqual([...keys].sort((a, b) => b[0] - a[0] || a[1] - b[1]));
+	});
+
+	test('a single HOP section_id order pages as a partition (its ties broken by the row identity)', async () => {
+		const sqo = (extra: Record<string, unknown>) => ({
+			section_tipo: [ZZSCALE_SECTION],
+			filter: LEVEL3_FILTER,
+			order: [
+				{
+					direction: 'ASC',
+					path: [PARENT_HOP, { section_tipo: ZZSCALE_SECTION, column: 'section_id' }],
+				},
+			],
+			...extra,
+		});
+		const WINDOW = 140;
+		const PAGE = 7;
+		const windowRows = await rows(sqo({ limit: WINDOW }));
+		const window = windowRows.map((row) => Number(row.section_id));
+		const paged: number[] = [];
+		for (let offset = 0; offset < WINDOW; offset += PAGE) {
+			paged.push(
+				...(await rows(sqo({ limit: PAGE, offset }))).map((row) => Number(row.section_id)),
+			);
+		}
+		expect(new Set(paged).size).toBe(paged.length);
+		expect(paged).toEqual(window);
+		// the parent key ASC, its ties by the row's own section_id ASC (the identity tail)
+		const keys = windowRows.map(
+			(row) => [parentOf(row) as number, Number(row.section_id)] as const,
+		);
+		expect(new Set(keys.map(([parent]) => parent)).size).toBeLessThan(keys.length); // ties exist
+		expect(keys).toEqual([...keys].sort((a, b) => a[0] - b[0] || a[1] - b[1]));
 	});
 });
 
@@ -125,11 +170,19 @@ describe('RCY-155: multi-section pages over a shared table are a partition', () 
 	});
 	const identity = (row: Row) => `${row.section_tipo}/${row.section_id}`;
 
-	test('the fixture really has ids shared by both sections (else nothing ties)', async () => {
-		const all = await rows(multi({ limit: WINDOW }));
-		const ids = all.map((row) => Number(row.section_id));
-		expect(new Set(ids).size).toBeLessThan(ids.length);
-	});
+	/** Adjacent rows of DIFFERENT sections sharing a section_id: the ties the leg is about. */
+	const crossSectionTies = (window: Row[]): number => {
+		let ties = 0;
+		for (let index = 1; index < window.length; index += 1) {
+			const [before, after] = [window[index - 1] as Row, window[index] as Row];
+			if (
+				Number(before.section_id) === Number(after.section_id) &&
+				before.section_tipo !== after.section_tipo
+			)
+				ties += 1;
+		}
+		return ties;
+	};
 
 	for (const [label, extra] of [
 		['default order', {}],
@@ -142,21 +195,30 @@ describe('RCY-155: multi-section pages over a shared table are a partition', () 
 			},
 		],
 		[
-			// zzscale5 (the sibling-order number) is held by NO record of either
-			// section here: every row ties on the explicit key, only the identity breaks it
+			// test1114 (a component_number) is held by NO record of either section:
+			// every row ties on the explicit key (NULL), only the identity breaks it.
+			// The leg asserts the null itself (UNHELD_ORDER_COMPONENT check below).
 			'explicit order on a key every row ties on',
 			{
 				order: [
 					{
 						direction: 'DESC',
-						path: [{ section_tipo: ZZSCALE_SECTION, component_tipo: ZZSCALE_ORDER_COMPONENT }],
+						path: [{ section_tipo: 'test3', component_tipo: UNHELD_ORDER_COMPONENT }],
 					},
 				],
 			},
 		],
 	] as const) {
 		test(`${label}: every page of ${PAGE} is disjoint and their union is the first ${WINDOW}`, async () => {
-			const window = (await rows(multi({ ...extra, limit: WINDOW }))).map(identity);
+			const windowRows = await rows(multi({ ...extra, limit: WINDOW }));
+			// floor: the window really holds cross-section ties (else nothing is proven)
+			expect(crossSectionTies(windowRows)).toBeGreaterThan(0);
+			if ('order' in extra && JSON.stringify(extra).includes(UNHELD_ORDER_COMPONENT)) {
+				const held =
+					await sql`SELECT count(*)::int AS n FROM matrix_test WHERE number ? ${UNHELD_ORDER_COMPONENT}`;
+				expect(held[0]?.n).toBe(0);
+			}
+			const window = windowRows.map(identity);
 			const paged: string[] = [];
 			for (let offset = 0; offset < WINDOW; offset += PAGE) {
 				paged.push(...(await rows(multi({ ...extra, limit: PAGE, offset }))).map(identity));
@@ -165,4 +227,52 @@ describe('RCY-155: multi-section pages over a shared table are a partition', () 
 			expect(paged).toEqual(window); // none skipped, same order
 		});
 	}
+});
+
+describe('RCY-038: a date sort survives any stored time', () => {
+	// Scratch rows of the zz corpus section, past its tree, each carrying a date
+	// (test145, test3's component_date) whose `start.time` no bigint holds — or no number.
+	const DATE_COMPONENT = 'test145';
+	const SCRATCH: readonly [number, unknown][] = [
+		[5001, 100],
+		[5002, 1.5],
+		[5003, 1e30],
+		[5004, 'not a time'],
+		[5005, '42'],
+	];
+	const scratchFilter = {
+		$and: [
+			{
+				q: '5001...5005',
+				path: [{ section_tipo: ZZSCALE_SECTION, component_tipo: 'section_id' }],
+			},
+		],
+	};
+
+	test('fractional, huge and non-numeric times sort (numeric, NULL last) — never a failed list', async () => {
+		await assertTestDatabase('search_order_identity_native RCY-038 scratch');
+		try {
+			for (const [sectionId, time] of SCRATCH) {
+				await insertMatrixRecordWithExplicitId('matrix_test', ZZSCALE_SECTION, sectionId, {
+					date: { [DATE_COMPONENT]: [{ id: 1, start: { year: 2000, time } }] },
+				});
+			}
+			const sorted = await rows({
+				section_tipo: [ZZSCALE_SECTION],
+				limit: 10,
+				filter: scratchFilter,
+				order: [
+					{
+						direction: 'ASC',
+						path: [{ section_tipo: ZZSCALE_SECTION, component_tipo: DATE_COMPONENT }],
+					},
+				],
+			});
+			expect(sorted.map((row) => Number(row.section_id))).toEqual([5002, 5005, 5001, 5003, 5004]);
+		} finally {
+			for (const [sectionId] of SCRATCH) {
+				await deleteMatrixRecord('matrix_test', ZZSCALE_SECTION, sectionId);
+			}
+		}
+	});
 });

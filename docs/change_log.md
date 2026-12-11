@@ -99,6 +99,12 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-media-tool-lang-rule`.
 
+- **Sorted lists over several sections, or sorted by a related record's id, no longer repeat or skip records between pages.**
+
+    Some sorted lists could show a record on two pages and leave another one out. This happened in a list over several sections that share storage (several thesauri, for example) sorted by a column where records tie, and in a list sorted only by a related record's id. Records that tie are now always kept in the same order, so the pages split the list exactly. A list sorted by a date no longer fails for everyone because one record stores an out-of-range date: that record now sorts last.
+
+    Wire contract: `WC-2026-12-11-search-bounds-and-identity`.
+
 - **Creating an identifying image from a video no longer leaves empty records behind.**
 
     **Create identifying image** in the posterframe tool now checks the video before it creates anything: a video with no file or with sound only is refused without adding a record to the portal. If the frame cannot be extracted after the record was created, that record is removed again. The image always goes to the image component the portal declares in its ontology. The list of records that can receive the image only shows records you can read, and a video referenced by more than 1000 records is refused with a message instead of loading them all.

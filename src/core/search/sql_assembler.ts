@@ -264,7 +264,13 @@ async function orderSelectExpression(input: {
 }): Promise<string> {
 	const { model, column, source, sortAlias, orderAlias, langRaw } = input;
 	if (column === 'date') {
-		return `(jsonb_path_query_first(${source}, '$[*].start.time') #>> '{}')::bigint AS ${sortAlias}`;
+		// RCY-038: `time` is computed from the saved date's fields, which the save
+		// door types only as containers — a fractional or huge field stores a time
+		// no bigint holds, and one record's 22P02/22003 failed the whole sorted list.
+		// Typed like the number sort: a JSON number (or a numeric string, the legacy
+		// spelling) sorts as numeric; anything else is NULL (sorted last).
+		const time = `jsonb_path_query_first(${source}, '$[*].start.time')`;
+		return `(CASE jsonb_typeof(${time}) WHEN 'number' THEN (${time} #>> '{}')::numeric WHEN 'string' THEN (CASE WHEN (${time} #>> '{}') ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN (${time} #>> '{}')::numeric END) END) AS ${sortAlias}`;
 	}
 	if (column === 'section_id') {
 		return `${orderAlias}.section_id AS ${sortAlias}`;
@@ -517,13 +523,32 @@ async function buildOrderClauses(
 		// nulls to reorder) and matches the section_id ASC default's shape.
 		// jsonb COMPONENT values ARE nullable (a missing component) → keep NULLS
 		// LAST for those. (WC-046.)
+		// The identity tail is decided on the clause KEYS, never a substring of the
+		// joined text: a hop's `<alias>_section_id_order` is not the row's
+		// section_id (review of f1b5a49046). A multi-section search adds
+		// `section_tipo`: sections sharing a table share ids, so (key, section_id)
+		// alone let LIMIT/OFFSET pages repeat one record and skip another (RCY-155).
+		const keys = new Set(orderClauses.map(orderClauseKey));
+		const typeTail = isMultiSection(sqo) && !keys.has('section_tipo') ? ', section_tipo ASC' : '';
 		if (/^(?:section_id|id) (?:asc|desc)$/i.test(flat)) {
-			return [flat];
+			return [`${flat}${typeTail}`];
 		}
 		const withNulls = `${flat} NULLS LAST`;
-		return [flat.includes('section_id') ? withNulls : `${withNulls}, section_id ASC`];
+		const idTail = keys.has('section_id') ? '' : ', section_id ASC';
+		return [`${withNulls}${idTail}${typeTail}`];
 	}
 	return orderClauses;
+}
+
+/** One ORDER clause's key, lower-cased: `section_id DESC` → `section_id`. */
+function orderClauseKey(clause: string): string {
+	return (clause.trim().split(/\s+/)[0] ?? '').toLowerCase();
+}
+
+/** The SQO names more than one section (after the door's dedupe). */
+function isMultiSection(sqo: Parameters<typeof buildSearchSql>[0]): boolean {
+	const sections = (sqo as { section_tipo?: unknown }).section_tipo;
+	return Array.isArray(sections) && new Set(sections).size > 1;
 }
 
 /** Strip a leading 'alias.' prefix (outer ORDER BY references bare columns). */

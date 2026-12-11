@@ -582,6 +582,12 @@ describe('request weight budget — E2', () => {
 		expect(
 			chargeSitesIn("// chargeRequestBudget(1, 'dead.site');\n/* chargeRequestBudget(1, 'x') */"),
 		).toEqual([]);
+		// a non-literal label is SEEN (and, undeclared, red); double quotes are read
+		expect(chargeSitesIn('chargeRequestBudget(n, SITE_LABEL);')).toEqual(['<unresolved label>']);
+		expect(chargeSitesIn('chargeRequestBudget(n, "double.quoted");')).toEqual(['double.quoted']);
+		expect(
+			chargeSitesIn('export function chargeRequestBudget(units: number, site: string) {}'),
+		).toEqual([]);
 		// the save door charges at all three of its doors (persisted, temporal, non-record)
 		const core = readFileSync(join(root, 'src/core/api/handlers/dd_core_api.ts'), 'utf8');
 		expect(core.match(/chargeChangedData\(dataPayload\.changed_data, '/g)?.length).toBe(3);
@@ -605,7 +611,15 @@ function memoSitesIn(source: string): string[] {
 /** The labels of every `chargeRequestBudget(<units>, '<label>')` call in `source` (comments stripped). */
 function chargeSitesIn(source: string): string[] {
 	const code = stripComments(source);
-	return [...code.matchAll(/chargeRequestBudget\(\s*[^'`]*?,\s*(['`])([^'`]+)\1\s*,?\s*\)/g)].map(
-		(match) => match[2] as string,
-	);
+	const sites: string[] = [];
+	// EVERY call token (the definition aside): one whose site label is not a literal
+	// is named as such — unreadable is red, never invisible.
+	for (const token of code.matchAll(/(function\s+)?\bchargeRequestBudget\(/g)) {
+		if (token[1] !== undefined) continue;
+		const call = /^chargeRequestBudget\(\s*[^'`";]*?,\s*(['`"])([^'`"]+)\1\s*,?\s*\)/.exec(
+			code.slice(token.index ?? 0),
+		);
+		sites.push(call?.[2] ?? '<unresolved label>');
+	}
+	return sites;
 }

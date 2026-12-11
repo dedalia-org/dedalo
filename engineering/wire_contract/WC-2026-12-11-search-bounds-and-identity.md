@@ -48,3 +48,32 @@ Gates: `test/unit/request_fanout_linear_native.test.ts` (RCY-010 legs),
 `test/unit/search_date_builder.test.ts` (RCY-129/153), `test/unit/search_number_open_between_native.test.ts`
 (RCY-156), `test/unit/relation_search_builders.test.ts` (RCY-157),
 `test/unit/search_order_identity_native.test.ts` (RCY-154/155).
+
+## Addendum 2026-12-11 (same day) — review of f1b5a49046
+
+- Point 4 restated. A relation_children `q` STRING that decodes to more than one locator gets
+  `engine.uncovered_scope` (503), the same as the array form. Before, it was bound verbatim and
+  answered `ok: true`: an empty set for `=`, and every parent that has children for `!=`.
+- Point 6 completed. The identity tail of an explicit order is decided on the clause KEYS, not on
+  a substring of the joined text. A hop's `<alias>_section_id_order` is not the row's
+  `section_id`, so it gets the `section_id ASC` tail: a single hop `section_id` order pages as a
+  partition. Every multi-section order also ends with `section_tipo ASC` unless it already names
+  `section_tipo`. That covers an explicit `section_id`/`id` order and a component order whose
+  rows tie (NULL included). Sections sharing a table share ids, so `(key, section_id)` alone could
+  serve a record on two pages and skip another. Single-section SQL is unchanged (WC-046).
+- RCY-038 (read side). A date column's sort key is typed like the number sort's. A JSON number
+  `start.time`, or a numeric string (the legacy spelling), sorts as `numeric`; anything else
+  is NULL and sorts last. Before, `::bigint` failed the whole sorted list (22P02/22003) for
+  every user once one record stored a fractional or out-of-range time. The save-side bound on
+  the date fields belongs to the save door's owner (C4).
+- Gates (added): `search_order_identity_native`
+  - every RCY-155 leg has a floor (cross-section ties in its window);
+  - the all-ties leg orders on a component no record holds, and asserts that;
+  - a hop-`section_id` paging leg;
+  - the main+hop `id` leg checks both keys;
+  - a date sort over fractional, huge, non-numeric and string times (RCY-038).
+
+  `request_fanout_linear_native`: the explicit `from_component` key is memoized.
+  `request_budget_native` leg 6: every `chargeRequestBudget(` call is counted, and an unreadable
+  label is red. `search_bounds_linear_native`: the number `!=` build is timed inside the numeric
+  domain, and its refusal past the domain separately.

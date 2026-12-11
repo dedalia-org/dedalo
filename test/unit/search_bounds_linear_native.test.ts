@@ -161,20 +161,25 @@ describe("number '!=': one operator, linear", () => {
 		);
 	});
 
-	test("the classify + build cost of a '!=' leaf scales linearly in q", () => {
-		// Past the numeric domain (131 072 digits, RCY-156) the leaf is REFUSED typed:
-		// the cost measured is the build or the refusal, whichever the length gets.
-		const buildOrRefuse = (q: string) => {
-			try {
-				buildNumberFragment(q, null, NUMBER_CONTEXT);
-			} catch (error) {
-				if ((error as { code?: string }).code !== 'search.invalid_sqo') throw error;
-			}
-		};
+	test("the classify + build cost of a '!=' leaf scales linearly in q (timed inside the numeric domain)", () => {
+		// maxN = the numeric domain's integer digits (RCY-156): every timed run reaches
+		// the full BUILD — past it the leaf is refused, and a refusal is not the build.
+		const NUMERIC_INTEGER_DIGITS = 131_072;
 		assertLinear(
 			"number '!=' leaf",
 			(n) => `!=${'9'.repeat(n)}`,
-			buildOrRefuse,
+			(q) => buildNumberFragment(q, null, NUMBER_CONTEXT),
+			2000,
+			NUMERIC_INTEGER_DIGITS, // the 4N run stays inside it
+		);
+		// the refusal past the domain is linear too, and typed
+		assertLinear(
+			"number '!=' refusal past the domain",
+			(n) => `!=${'9'.repeat(NUMERIC_INTEGER_DIGITS + n)}`,
+			(q) =>
+				expect(() => buildNumberFragment(q, null, NUMBER_CONTEXT)).toThrow(
+					expect.objectContaining({ code: 'search.invalid_sqo' }),
+				),
 			2000,
 			SCALAR_BOUNDS.searchQ * 64,
 		);

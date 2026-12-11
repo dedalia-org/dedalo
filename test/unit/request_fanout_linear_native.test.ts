@@ -524,6 +524,30 @@ describe('request fan-out is linear (C3 S1 sites)', () => {
 			expect((await rootKeyCalls(1, new RequestBudget(3))).outcome).toBe('built');
 		});
 
+		test('the EXPLICIT from_component key is asked once per (section, component): calls do not grow with locators', async () => {
+			const explicitSqo = (count: number) => {
+				const sqo = relationSqo(1, count);
+				const leaf = sqo.filter.$and[0] as { q: Record<string, unknown>[] };
+				for (const locator of leaf.q) locator.from_component_tipo = PORTAL;
+				return sqo;
+			};
+			const calls = spyOn(componentKey, 'searchComponentReadable');
+			try {
+				const count = async (locators: number): Promise<number> => {
+					calls.mockClear();
+					await runWithRequestBudget(new RequestBudget(), () =>
+						withLangs(() => buildSearchSql(explicitSqo(locators) as never, { principal: root })),
+					);
+					return calls.mock.calls.length;
+				};
+				const base = await count(10);
+				expect(base).toBeGreaterThan(0);
+				expect(await count(400)).toBe(base);
+			} finally {
+				calls.mockRestore();
+			}
+		});
+
 		test('E2: every locator × keyed section is charged before the key work — past the budget, refused typed', async () => {
 			await expect(
 				runWithRequestBudget(new RequestBudget(100), () =>
