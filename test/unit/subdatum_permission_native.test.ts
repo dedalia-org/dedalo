@@ -287,6 +287,15 @@ const CALLER_PUB = 'zzsubp57';
 const THES_REL_X = 'zzsubp58';
 /** portal on PEOPLE → THES, own show [TERM, THES_REL_X]. Granted 2 (a writer). */
 const REL7 = 'zzsubp59';
+/**
+ * RCY-069: a thesaurus-TABLE section the profile READS (grant 1) whose
+ * children component reaches THES/3 — a child in a section the profile reads
+ * ONLY through TERM_REF_TREE's picker scope (children resolve inside the
+ * parent's table, so the granted parent must share THES's table).
+ */
+const GTHES = 'zzsubp60';
+const GTHES_PARENT = 'zzsubp61';
+const GTHES_CHILDREN = 'zzsubp62';
 /** The matrix_table node naming matrix_hierarchy (isThesaurusTarget). */
 const MATRIX_HIERARCHY_TABLE = 'dd425';
 
@@ -570,6 +579,20 @@ const S = situation({
 			relations: [{ tipo: MATRIX_HIERARCHY_TABLE }],
 		},
 		{ tipo: TERM2, parent: THES2, model: 'component_input_text', order_number: 1 },
+		{
+			tipo: GTHES,
+			parent: 'test1',
+			model: 'section',
+			relations: [{ tipo: MATRIX_HIERARCHY_TABLE }],
+		},
+		{ tipo: GTHES_PARENT, parent: GTHES, model: 'component_relation_parent', order_number: 1 },
+		{
+			tipo: GTHES_CHILDREN,
+			parent: GTHES,
+			model: 'component_relation_children',
+			relations: [{ tipo: GTHES_PARENT }],
+			order_number: 2,
+		},
 		{ tipo: OTHER_SECRET, parent: OTHER, model: 'component_input_text', order_number: 4 },
 		{ tipo: VTHES, parent: 'test1', model: 'section', relations: [{ tipo: THES }] },
 		{ tipo: OTHER, parent: 'test1', model: 'section', relations: [{ tipo: 'test24' }] },
@@ -775,6 +798,21 @@ const S = situation({
 			},
 		},
 		{
+			// RCY-069: a child of the GRANTED GTHES/1 that lives in THES, a section
+			// the profile reads ONLY through the tree picker's scope — trimmed on
+			// a mode-A page that declares the picker (never served whole).
+			section_tipo: THES,
+			section_id: 3,
+			columns: {
+				string: {
+					[TERM]: textValue('child three'),
+					[THES_NOTE]: textValue('zzsubp secret three'),
+				},
+				relation: { [GTHES_PARENT]: [parentLink(GTHES_PARENT, GTHES, 1)] },
+			},
+		},
+		{ section_tipo: GTHES, section_id: 1, columns: {} },
+		{
 			section_tipo: THES2,
 			section_id: 1,
 			columns: {
@@ -898,6 +936,7 @@ const GRANTS = [
 	// ownWriteLevel cap's subject).
 	grant(31, 'dd542', 'dd542', 2),
 	grant(32, PEOPLE, REL7, 2),
+	grant(33, GTHES, GTHES, 1),
 ];
 
 const yesNo = (from: string, id: number) => ({
@@ -2236,6 +2275,33 @@ describe('(i) DECIDED: the tree picker reads the ungranted thesaurus ONLY throug
 		const answer = await answerOf(childrenPage(LEAF, LEAF_CHILDREN));
 		expect(answer.errorCode).toBeNull();
 		expect(tsIdsOf(answer.data).sort()).toEqual([`${LEAF}_2`]);
+	});
+
+	// RC delta re-audit RCY-069: the picker's targets widen the record scope
+	// (LEG 1) on EVERY node door, so a GRANTED parent's page that declares the
+	// picker must judge each child too — a THES child (scope-only) is trimmed
+	// to the writer config (it was served whole: every THES_TREE_MAP element).
+	test('mode A on a GRANTED parent WITH the picker caller: a scope-only child is TRIMMED (RCY-069)', async () => {
+		clearSecurityCaches();
+		expect(await getPermissions(restricted, GTHES, GTHES)).toBe(1);
+		expect(await getPermissions(restricted, THES, THES)).toBe(0);
+		const answer = await answerOf(
+			childrenPage(GTHES, GTHES_CHILDREN, pickerCaller(TERM_REF_TREE, PEOPLE_ROOT)),
+		);
+		expect(answer.errorCode).toBeNull();
+		expect(tsIdsOf(answer.data).sort()).toEqual([`${THES}_3`]);
+		const page = JSON.stringify(answer.data);
+		expect(page).toContain('child three');
+		expect(page).not.toContain('zzsubp secret three');
+		const scopedNode = (
+			(answer.data as { ar_children_data: { ts_id: string }[] }).ar_children_data
+		).find((node) => node.ts_id === `${THES}_3`);
+		expect(elementTipos(scopedNode)).toContain(TERM);
+		expect(elementTipos(scopedNode)).not.toContain(THES_NOTE);
+		// Control: the same page WITHOUT a caller never reaches THES/3 (record scope).
+		clearSecurityCaches();
+		const bare = await answerOf(childrenPage(GTHES, GTHES_CHILDREN));
+		expect(tsIdsOf(bare.data)).not.toContain(`${THES}_3`);
 	});
 
 	// W4b review: searchThesaurus expands a hit's ancestry across sections and

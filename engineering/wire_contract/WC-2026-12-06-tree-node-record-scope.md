@@ -32,3 +32,15 @@ siblings.
 `test/unit/subdatum_permission_native.test.ts` (mode A: a child in an unreadable section is
 pruned — expectation changed deliberately), `test/unit/ts_api_children_data_native.test.ts`,
 the emitter probe in `test/unit/scope_records_native.test.ts`.
+
+## Addendum 2026-12-11 — a granted parent's children page under a picker is judged per node (RCY-069)
+
+Mode A of `get_children_data` trimmed scope-only children only when the PARENT was itself
+admitted by the picker scope. A parent read by the principal's own grant, requested WITH a
+verified `source.caller`, passed the picker's targets to the record scope (LEG 1) but served
+its scope-only children whole (every `section_list_thesaurus` element). Now one rule for
+every node door: whenever a verified picker is declared, each child of the page is judged —
+pruned when neither granted nor targeted, trimmed to the writer config when scope-only
+(`ts_api.ts` `childrenComponentPage` → `scopedChildrenPage`). Pages without a caller are
+unchanged. No fixture re-harvest (the frozen store holds no picker reads). Gate:
+`subdatum_permission_native` 'mode A on a GRANTED parent WITH the picker caller'.

@@ -290,17 +290,16 @@ async function scopeNodes(
 }
 
 /**
- * Mode A's children page of a parent the scope ALONE admitted (owner decision
- * (i), W4b review): the children component may hold children of OTHER
+ * Mode A's children page under a declared tree picker (owner decision (i), W4b
+ * review; RCY-069): the children component may hold children of OTHER
  * sections, so each child's section is judged too — a child the principal can
  * neither read nor reach through the scope is PRUNED from the page (never a
  * refusal of its readable siblings), a scoped child is trimmed. The page's
  * `pagination` stays the children component's own (offset / limit address
  * positions of that list; a pruned child only leaves its slot empty, so the
- * next page is still fetched at offset + limit). A parent the principal READS
- * by its own grant never comes here: PHP judged only the parent section
- * (dd_ts_api::get_children_data → assert_section_permission), and so does that
- * path.
+ * next page is still fetched at offset + limit). Also the page of a GRANTED
+ * parent read under a declared picker (RCY-069): the picker's targets reached
+ * the record scope, so a scope-only child must be trimmed here as well.
  */
 async function scopedChildrenPage(
 	nodes: readonly TsNodeData[],
@@ -480,10 +479,14 @@ export async function getChildrenData(rqo: Rqo, principal: Principal): Promise<T
 }
 
 /**
- * Mode A of get_children_data: the children component's own page. A parent
- * read by the principal's OWN grant: PHP parity — the parent section is the
- * only one judged. A parent the picker scope ALONE admitted: each child is
- * judged, unreadable ones pruned, scoped ones trimmed (scopedChildrenPage).
+ * Mode A of get_children_data: the children component's own page. ONE RULE
+ * (RC delta re-audit RCY-069): whenever the request declares a VERIFIED tree
+ * picker, its targets widen the record scope (LEG 1, pickerAdmittedSections),
+ * so EVERY child is judged per node — unreadable ones pruned, scope-only ones
+ * trimmed to the writer config (scopedChildrenPage) — whether the PARENT was
+ * admitted by the principal's own grant or by the scope. Without a picker the
+ * record scope admits only readable sections, so the page is served as built
+ * (PHP parity: the parent section is the one judged; RCX-012 record scope).
  */
 async function childrenComponentPage(
 	request: ChildrenDataRequest,
@@ -492,6 +495,7 @@ async function childrenComponentPage(
 	principal: Principal,
 	picker: TreePickerScope,
 ): Promise<TsApiOutcome> {
+	const admitted = await pickerAdmittedSections(picker, principal);
 	const childrenData = await tsGetChildrenData(
 		request.sectionTipo as string,
 		request.sectionId as number,
@@ -501,9 +505,10 @@ async function childrenComponentPage(
 		tsOptions,
 		request.pagination,
 		principal,
-		await pickerAdmittedSections(picker, principal),
+		admitted,
 	);
-	if (parentAdmission === 'scoped') {
+	// A 'scoped' parent implies a resolved scope, so `admitted` is set for it too.
+	if (admitted !== undefined || parentAdmission === 'scoped') {
 		childrenData.ar_children_data = await scopedChildrenPage(
 			childrenData.ar_children_data,
 			principal,
