@@ -18,6 +18,7 @@
  */
 
 import { readNumber } from '../config/readers.ts';
+import { DedaloError } from '../core/errors/dedalo_error.ts';
 
 /** Hard ceilings (the catalog clamps cite these). */
 export const AI_HARD_CEILINGS = Object.freeze({
@@ -63,6 +64,26 @@ export const AGENT_TURN_RESULTS_MAX_CHARS = 262_144;
  * truncated by the embedder.
  */
 export const CHUNK_TOKENS_CEILING = 8_192;
+
+/**
+ * The largest RAG QUERY (UTF-8 bytes) any retrieval door embeds, searches
+ * lexically, or sends to a generation model (RCY-086): a question, not a
+ * document. Before, only the 8 MiB body cap bounded it, and `ask` sent a query
+ * of any size whole to the external LLM after reserving a fixed amount.
+ * Enforced at the retrieval layer every caller goes through
+ * (`assertRagQueryBound`: hybridCandidates, searchByTextImage) and at the
+ * dd_rag_api doors before anything is charged.
+ */
+export const RAG_QUERY_MAX_BYTES = 4_096;
+
+/** Refuse a RAG query over RAG_QUERY_MAX_BYTES (typed, public, before any work). */
+export function assertRagQueryBound(query: string): void {
+	const bytes = Buffer.byteLength(query, 'utf8');
+	if (bytes <= RAG_QUERY_MAX_BYTES) return;
+	throw new DedaloError('request.invalid_options', {
+		publicMessage: `The query is too long (${bytes} bytes; at most ${RAG_QUERY_MAX_BYTES}): ask a question, not a document.`,
+	});
+}
 
 /** The most neighbours a cluster node asks the image index for. */
 export const CLUSTER_NEIGHBOUR_TOP_K_MAX = 50;

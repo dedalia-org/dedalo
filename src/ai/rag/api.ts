@@ -43,13 +43,18 @@ import type { ApiResult } from '../../core/api/response.ts';
 import { isValidTipo } from '../../core/concepts/ontology.ts';
 import type { Rqo } from '../../core/concepts/rqo.ts';
 import { DedaloError, ok } from '../../core/errors/index.ts';
-import { chargeAiSpend, reserveAiSpend } from '../../core/security/ai_spend.ts';
+import {
+	type AiSpendReservation,
+	chargeAiSpend,
+	reserveAiSpend,
+} from '../../core/security/ai_spend.ts';
 import {
 	getPermissions,
 	type Principal,
 	resolvePrincipal,
 } from '../../core/security/permissions.ts';
 import { assertToolGranted } from '../../core/tools/security.ts';
+import { assertRagQueryBound } from '../bounds.ts';
 import { RESTRICTED_MSG, runAsk } from './ask.ts';
 import {
 	askRuntimeConfigFromEnv,
@@ -94,6 +99,19 @@ function clampTopK(value: unknown): number {
 function optionString(options: Record<string, unknown> | undefined, key: string): string {
 	const value = options?.[key];
 	return typeof value === 'string' ? value.trim() : '';
+}
+
+/**
+ * The caller's query: present (else 'Missing query') and within
+ * RAG_QUERY_MAX_BYTES (RCY-086) — refused here, before anything is charged,
+ * reserved or embedded. The retrieval layer re-asserts the bound for every
+ * other caller (the agent's RAG tools).
+ */
+function queryOption(rqo: Rqo): string {
+	const query = optionString(rqo.options, 'query');
+	if (query === '') return badRequest('Missing query');
+	assertRagQueryBound(query);
+	return query;
 }
 
 /** Read an optional section-tipo scope (accepts a string or string[]). */
@@ -156,8 +174,7 @@ async function recordSearch(rqo: Rqo, context: RagApiContext): Promise<ApiResult
 	if (!isRagEnabled()) return disabled();
 	const principal = await resolveCaller(context);
 	if (principal === null) return noPrincipal();
-	const query = optionString(rqo.options, 'query');
-	if (query === '') return badRequest('Missing query');
+	const query = queryOption(rqo);
 	await chargeAiSpend(principal, { door: 'dd_rag_api.semantic_search', embeds: 1 });
 	const hits = await semanticSearch(
 		principal,
@@ -179,8 +196,7 @@ async function passageSearch(
 	if (!isRagEnabled()) return disabled();
 	const principal = await resolveCaller(context);
 	if (principal === null) return noPrincipal();
-	const query = optionString(rqo.options, 'query');
-	if (query === '') return badRequest('Missing query');
+	const query = queryOption(rqo);
 	await chargeAiSpend(principal, { door, embeds: 1 });
 	const passages = await retrievePassages(
 		principal,
@@ -257,28 +273,34 @@ async function askAction(rqo: Rqo, context: RagApiContext): Promise<ApiResult> {
 	// GRANTED before anything else is read: an ungranted caller learns nothing
 	// from the validation below (the agent door's order).
 	await assertToolGranted(principal, GENERATIVE_RAG_TOOL);
-	const query = optionString(rqo.options, 'query');
-	if (query === '') return badRequest('Missing query');
+	const query = queryOption(rqo);
 
 	const env = defaultRagEnv();
 	const cfg = askRuntimeConfigFromEnv(env);
 	const ragConfig = new RagConfig(defaultOntologyPort());
-	// METERED: the model run (its most input + output: the context budget and the
-	// output cap) is reserved FIRST, so an exhausted run budget refuses before the
-	// query is embedded; then the retrieval's one embedding is charged.
-	const reservation = await reserveAiSpend(principal, {
-		door: 'dd_rag_api.ask',
-		runs: 1,
-		tokens: cfg.contextTokenBudget + cfg.maxOutputTokens,
-	});
+	// METERED in two steps. The run (and the context budget + output cap) is
+	// reserved FIRST, so an exhausted budget refuses before the query is
+	// embedded; then the retrieval's one embedding is charged. Right before the
+	// model is called the reservation is TOPPED UP to the upper bound of the
+	// request actually sent (`reserveGeneration`, RCY-086 / RCY-088): the fitted
+	// context is byte-bounded, never the chars/4 estimate it was fitted by.
+	const door = 'dd_rag_api.ask';
+	const baseTokens = cfg.contextTokenBudget + cfg.maxOutputTokens;
+	const reservation = await reserveAiSpend(principal, { door, runs: 1, tokens: baseTokens });
 	try {
-		await chargeAiSpend(principal, { door: 'dd_rag_api.ask', embeds: 1 });
+		await chargeAiSpend(principal, { door, embeds: 1 });
 	} catch (error) {
 		await reservation.release();
 		throw error;
 	}
-	let modelCalled = true;
+	let topUp: AiSpendReservation | null = null;
+	let modelCalled = false;
 	let reportedTokens: number | undefined;
+	const reserveGeneration = async (ceilingTokens: number): Promise<void> => {
+		const extra = ceilingTokens - baseTokens;
+		if (extra > 0) topUp = await reserveAiSpend(principal, { door, tokens: extra });
+		modelCalled = true; // reserved in full: the call happens next
+	};
 	try {
 		const result = await runAsk(
 			{
@@ -298,11 +320,11 @@ async function askAction(rqo: Rqo, context: RagApiContext): Promise<ApiResult> {
 				// A configured HTTP endpoint egresses off-box; the egress gate blocks
 				// it for restricted-section passages. The stub (no endpoint) is local.
 				llmIsExternal: Boolean(env.DEDALO_RAG_LLM_ENDPOINT),
+				reserveGeneration,
 			},
 		);
 		// Both refusals are NORMAL envelopes (no external model was called): a
 		// grounding miss vs. an egress-restricted record.
-		modelCalled = result.grounded;
 		reportedTokens = askUsageTokens(result.usage);
 		const status = result.grounded
 			? 'ok'
@@ -330,11 +352,29 @@ async function askAction(rqo: Rqo, context: RagApiContext): Promise<ApiResult> {
 		if (error instanceof DedaloError) throw error;
 		throw new DedaloError('rag.generation_failed', { cause: error });
 	} finally {
-		// No model call (a grounding miss, an egress refusal) refunds the run; a
-		// call settles on its reported usage — none reported keeps the reservation.
-		if (modelCalled) await reservation.settle({ tokens: reportedTokens });
-		else await reservation.release();
+		await settleAsk(reservation, topUp, modelCalled, reportedTokens);
 	}
+}
+
+/**
+ * Close an ask's reservations. No model call (a grounding miss, an egress
+ * refusal, a refused top-up) refunds everything; a call with reported usage
+ * settles the base reservation to it and gives the top-up back (net: the
+ * usage); a call with none reported — or a failed one — keeps both charged.
+ */
+async function settleAsk(
+	reservation: AiSpendReservation,
+	topUp: AiSpendReservation | null,
+	modelCalled: boolean,
+	reportedTokens: number | undefined,
+): Promise<void> {
+	if (!modelCalled) {
+		await reservation.release();
+		return;
+	}
+	if (reportedTokens === undefined) return;
+	await reservation.settle({ tokens: reportedTokens });
+	await topUp?.release();
 }
 
 /**
@@ -446,8 +486,7 @@ async function searchByTextImageAction(rqo: Rqo, context: RagApiContext): Promis
 	if (stack === null) return mediaDisabled();
 	const principal = await resolveCaller(context);
 	if (principal === null) return noPrincipal();
-	const query = optionString(rqo.options, 'query');
-	if (query === '') return badRequest('Missing query');
+	const query = queryOption(rqo);
 	await chargeAiSpend(principal, { door: 'dd_rag_api.search_by_text_image', embeds: 1 });
 	const hits = await stack.objectRetrieval.searchByTextImage(principal, query, {
 		sectionTipos: optionScope(rqo.options) ?? [],

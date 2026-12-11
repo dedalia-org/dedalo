@@ -30,6 +30,7 @@
 // explicitly with `section_tipo: 'self'` — it is a reuse, not a parentage.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { RAG_QUERY_MAX_BYTES } from '../../src/ai/bounds.ts';
 import { ragApiActions } from '../../src/ai/rag/api.ts';
 import { type AskDeps, fitTokenBudget, RESTRICTED_MSG, runAsk } from '../../src/ai/rag/ask.ts';
 import { defaultOntologyPort, type OntologyPort, RagConfig } from '../../src/ai/rag/config.ts';
@@ -39,11 +40,18 @@ import {
 	getEmbeddingProvider,
 } from '../../src/ai/rag/embedding_provider.ts';
 import { defaultRagStore, RagIndexer } from '../../src/ai/rag/indexer.ts';
-import { StubLlmProvider } from '../../src/ai/rag/llm_provider.ts';
+import {
+	generationTokenCeiling,
+	HttpLlmProvider,
+	type LlmPassage,
+	StubLlmProvider,
+} from '../../src/ai/rag/llm_provider.ts';
 import { PassThroughReranker } from '../../src/ai/rag/reranker.ts';
 import type { RagPassageHit } from '../../src/ai/rag/retrieval.ts';
 import { deleteRecordChunks } from '../../src/ai/rag/vector_store.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
+import { readAiSpend } from '../../src/core/security/ai_spend.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import {
 	type AiSpendLimitSnapshot,
@@ -140,11 +148,17 @@ const passage = (over: Partial<RagPassageHit> = {}): RagPassageHit => ({
 	...over,
 });
 
+/** Every ceiling runAsk reserved before a generation (RCY-086 / RCY-088). */
+const reservedCeilings: number[] = [];
+
 const baseDeps = (llm: AskDeps['llm']): AskDeps => ({
 	llm,
 	reranker: new PassThroughReranker(),
 	egress: async () => 'restricted' as const,
 	systemPrompt: async () => 'system prompt',
+	reserveGeneration: async (ceiling) => {
+		reservedCeilings.push(ceiling);
+	},
 });
 
 /**
@@ -420,5 +434,132 @@ describe('dd_rag_api ask', () => {
 			// assigning undefined coerces to the STRING 'undefined' — only delete truly unsets the key
 			delete process.env.DEDALO_RAG_LLM_ENDPOINT;
 		}
+	});
+});
+
+/**
+ * RCY-086 / RCY-088 (RC delta re-audit 2026-12-11): what an ask reserves is an
+ * UPPER BOUND of what it sends. Before, the door reserved a fixed
+ * context-budget + output figure while (a) the query was sent whole whatever
+ * its size and (b) the context was fitted by chars/4, which under-counts
+ * whitespace-free CJK text several times — so the provider was billed past the
+ * reservation, and N concurrent asks passed the limit check at that figure.
+ */
+describe('ask spend: reserve what is sent (RCY-086 / RCY-088)', () => {
+	const errorCodeOf = async (promise: Promise<unknown>): Promise<string> => {
+		try {
+			await promise;
+			return 'admitted';
+		} catch (error) {
+			return error instanceof DedaloError ? error.code : `untyped: ${String(error)}`;
+		}
+	};
+
+	test('the ceiling bounds the bytes the HTTP provider puts on the wire — CJK context included', async () => {
+		// ~48k CJK chars: chars/4 = 12000 "tokens" (the whole default budget), 144 KB of UTF-8.
+		const cjk = '青銅貨幣騎馬像伊比利亞銘文'.repeat(3_700);
+		const passages: LlmPassage[] = [{ sectionTipo: 'test2', sectionId: 1, sourceText: cjk }];
+		const opts = {
+			system: 'system prompt',
+			prompt: '這枚硬幣是哪裡鑄造的？',
+			context: `\n[source_0]\n${cjk}\n`,
+			passages,
+			maxTokens: 1024,
+		};
+		let sent = 0;
+		const provider = new HttpLlmProvider({
+			endpoint: 'http://127.0.0.1:1/v1/chat/completions',
+			model: 'offline',
+			fetchImpl: (async (_url: string, init: { body: string }) => {
+				const body = JSON.parse(init.body) as { messages: { content: string }[] };
+				for (const message of body.messages) sent += Buffer.byteLength(message.content, 'utf8');
+				return Response.json({ choices: [{ message: { content: 'ok' } }] });
+			}) as unknown as typeof fetch,
+		});
+		await provider.generate(opts);
+		const ceiling = generationTokenCeiling(opts);
+		expect(ceiling).toBeGreaterThanOrEqual(sent + 1024);
+		// The old reservation (budget + output) is passed several times over by this one call.
+		expect(sent).toBeGreaterThan(3 * 12_000);
+	});
+
+	test('runAsk reserves the ceiling of the generation BEFORE calling the model', async () => {
+		reservedCeilings.length = 0;
+		const local = new StubLlmProvider();
+		await runAsk(
+			{ principal: SUPERUSER, query: 'moneda de bronce', sectionTipos: [SECTION_TIPO], topK: 5 },
+			baseDeps(local),
+		);
+		expect(local.calls.length).toBe(1);
+		expect(reservedCeilings).toEqual([generationTokenCeiling(local.calls[0] as never)]);
+	});
+
+	test('a refused reservation calls no model (the refusal propagates)', async () => {
+		const local = new StubLlmProvider();
+		const code = await errorCodeOf(
+			runAsk(
+				{ principal: SUPERUSER, query: 'moneda de bronce', sectionTipos: [SECTION_TIPO], topK: 5 },
+				{
+					...baseDeps(local),
+					reserveGeneration: async () => {
+						throw new DedaloError('ai.budget_exhausted');
+					},
+				},
+			),
+		);
+		expect(code).toBe('ai.budget_exhausted');
+		expect(local.calls.length).toBe(0);
+	});
+
+	test('a query that leaves no room in the context budget is refused, never sent over it', async () => {
+		const local = new StubLlmProvider();
+		const code = await errorCodeOf(
+			runAsk(
+				{ principal: SUPERUSER, query: 'moneda de bronce', sectionTipos: [SECTION_TIPO], topK: 5 },
+				{ ...baseDeps(local), contextTokenBudget: 40 },
+			),
+		);
+		expect(code).toBe('request.invalid_options');
+		expect(local.calls.length).toBe(0);
+	});
+
+	test('the doors refuse a query over RAG_QUERY_MAX_BYTES before anything is charged', async () => {
+		await sweepAiSpendLedger([SUPERUSER.userId]);
+		const long = 'moneda '.repeat(Math.ceil(RAG_QUERY_MAX_BYTES / 7) + 1);
+		for (const action of ['ask', 'semantic_search', 'retrieve', 'get_agent_context'] as const) {
+			const code = await errorCodeOf(
+				ragApiActions[action](askRqo({ query: long, limit: 5 }), { principal: SUPERUSER } as Ctx),
+			);
+			expect({ action, code }).toEqual({ action, code: 'request.invalid_options' });
+		}
+		expect(await readAiSpend(SUPERUSER)).toEqual({ runs: 0, tokens: 0, embeds: 0, vision: 0 });
+	});
+
+	test('a grounded ask settles the ledger to the reported usage (base + top-up net out)', async () => {
+		await sweepAiSpendLedger([SUPERUSER.userId]);
+		// A budget small enough that the request's byte ceiling passes the base
+		// reservation (budget + output): the TOP-UP leg runs and must net out.
+		const prior = process.env.DEDALO_RAG_CONTEXT_TOKEN_BUDGET;
+		process.env.DEDALO_RAG_CONTEXT_TOKEN_BUDGET = '300';
+		let res: Awaited<ReturnType<typeof ragApiActions.ask>>;
+		try {
+			res = await ragApiActions.ask(askRqo({ query: 'moneda de bronce con jinete', limit: 5 }), {
+				principal: SUPERUSER,
+			} as Ctx);
+		} finally {
+			if (prior === undefined) delete process.env.DEDALO_RAG_CONTEXT_TOKEN_BUDGET;
+			else process.env.DEDALO_RAG_CONTEXT_TOKEN_BUDGET = prior;
+		}
+		const result = res.body.data as { grounded: boolean; usage?: Record<string, number> };
+		expect(result.grounded).toBe(true);
+		const usage = result.usage ?? {};
+		const reported = (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
+		expect(reported).toBeGreaterThan(0);
+		expect(await readAiSpend(SUPERUSER)).toEqual({
+			runs: 1,
+			tokens: reported,
+			embeds: 1,
+			vision: 0,
+		});
 	});
 });

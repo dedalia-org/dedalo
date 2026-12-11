@@ -16,10 +16,10 @@
  */
 
 import type { Principal } from '../../core/security/permissions.ts';
-import { similarSeedLimit } from '../bounds.ts';
+import { assertRagQueryBound, similarSeedLimit } from '../bounds.ts';
 import { collapseToRecords, DEFAULT_ID_KEYS, fuse, tagScore } from './fusion.ts';
 import type { MultimodalEmbeddingProvider } from './multimodal_embedding_provider.ts';
-import { aclFilterCandidates, gateSeedVectors } from './retrieval.ts';
+import { aclFilterCandidates, assertQueryVector, gateSeedVectors } from './retrieval.ts';
 import type { Candidate, RecordLocator } from './types.ts';
 import { getRecordVectors, lexicalQuery, queryDense } from './vector_store.ts';
 
@@ -129,9 +129,16 @@ export class ObjectRetrieval {
 	): Promise<Candidate[]> {
 		const trimmed = query.trim();
 		if (trimmed === '') return [];
+		assertRagQueryBound(trimmed);
 		const model = this.multimodal.model();
-		const [queryVector] = await this.multimodal.embedTextForImageSearch([trimmed]);
-		if (!queryVector) return [];
+		// The SAME refusal as the text leg (RCY-408): an encoder that answered
+		// nothing, or a zero-width / non-finite row, is `rag.embedding_unavailable`
+		// — never an empty result a curator reads as "nothing matched", never an
+		// opaque pgvector dimension error.
+		const queryVector = assertQueryVector(
+			await this.multimodal.embedTextForImageSearch([trimmed]),
+			this.multimodal.dimension() ?? 0,
+		);
 
 		const topK = scope.topK ?? DEFAULT_TOP_K;
 		const candidates = scope.candidates ?? Math.max(40, topK * 4);

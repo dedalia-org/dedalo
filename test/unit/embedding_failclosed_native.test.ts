@@ -514,7 +514,11 @@ function stubMultimodal(vectors: number[][]): MultimodalEmbeddingProvider {
 const POISONED_LIMIT = { candidates: Number.NaN };
 
 describe('SITE object_retrieval.ts#embedTextForImageSearch — text→image', () => {
-	test('an empty answer never reaches the store (it degrades to no results)', async () => {
+	// RCY-408 (RC delta re-audit 2026-12-11): this site used to answer an
+	// encoder outage with an EMPTY RESULT SET ("nothing matched" to a curator)
+	// and let a zero-width row through to pgvector. It now refuses exactly as
+	// the text leg does (assertQueryVector).
+	test('an empty answer is the typed refusal, never a result set', async () => {
 		const outcome = await outcomeOf(
 			new ObjectRetrieval(stubMultimodal([])).searchByTextImage(
 				SUPERUSER,
@@ -522,14 +526,18 @@ describe('SITE object_retrieval.ts#embedTextForImageSearch — text→image', ()
 				POISONED_LIMIT,
 			),
 		);
-		// PINNED, not endorsed. This site fails closed in the sense that matters
-		// most — no vector is bound into SQL — but it answers with an EMPTY RESULT
-		// SET rather than a refusal, so a sidecar outage reads to a curator as
-		// "nothing matched". That is the census PENDING row below; when it is
-		// fixed to refuse, this expectation must be updated in the same change,
-		// which is exactly the visibility a pinned behaviour buys.
-		expect(outcome.ok).toBe(true);
-		expect(outcome.ok && outcome.value).toEqual([]);
+		expectEmbeddingRefusal(outcome, 'searchByTextImage([])');
+	});
+
+	test('a zero-width row is the typed refusal, never a pgvector dimension error', async () => {
+		const outcome = await outcomeOf(
+			new ObjectRetrieval(stubMultimodal([[]])).searchByTextImage(
+				SUPERUSER,
+				'a coin',
+				POISONED_LIMIT,
+			),
+		);
+		expectEmbeddingRefusal(outcome, 'searchByTextImage([[]])');
 	});
 
 	test('NEGATIVE CONTROL: a healthy vector is passed on to the store', async () => {
@@ -740,19 +748,18 @@ const CENSUS: Record<string, CensusRow> = {
 			'"what is this?" for material with no record yet. An absent vector declines with a typed identify.embed_failed at HTTP 200 rather than running an ANN over nothing and dressing the result as an identification.',
 	},
 	'src/ai/rag/object_retrieval.ts#embedTextForImageSearch': {
-		verdict: 'PENDING',
+		verdict: 'refuses',
 		occurrences: 1,
-		present: ['if (!queryVector) return [];'],
-		// The width half of the check. Its arrival is the fix, and it must not
-		// arrive silently: this row (and the behavioural pin above) then change.
-		absent: ['queryVector.length === 0'],
+		present: ['assertQueryVector('],
+		// The pre-fix shape (RCY-408): presence-only, an outage answered as "no match".
+		absent: ['if (!queryVector) return [];'],
 		reason:
-			'text→image search checks PRESENCE only. Two residuals, neither the NULL-bind: (a) `[]` is truthy, so a zero-width row passes and reaches pgvector as `\'[]\'::vector`, an opaque dimension error deep in the query; (b) an absent vector returns an EMPTY RESULT SET, which reads to a curator as "nothing matched" rather than "the encoder is down". The correct shape is retrieval.ts’s assertQueryVector — a typed refusal. Behaviour pinned above so the fix cannot land unnoticed.',
+			'text→image search routes its vector through retrieval.ts’s assertQueryVector (RCY-408, 2026-12-11): an absent vector, a zero-width row or a non-finite coordinate is the typed rag.embedding_unavailable — never an empty result set a curator reads as "nothing matched", never an opaque pgvector dimension error. Behaviour pinned in the SITE describe above.',
 	},
 };
 
 /** PINNED. Shrink-only: this may go DOWN when a site starts refusing, never up. */
-const PENDING_COUNT = 1;
+const PENDING_COUNT = 0;
 
 function walk(dir: string, acc: string[] = []): string[] {
 	for (const entry of readdirSync(dir)) {

@@ -60,6 +60,7 @@ import {
 	toAgentToolDefinition,
 } from '../mcp/registry.ts';
 import { retrievePassages, semanticSearch } from '../rag/retrieval.ts';
+import { utf8TokenCeiling } from '../usage_tokens.ts';
 import { type ValidatedChangePlan, validateChangePlan } from './change_plan.ts';
 import {
 	type AgentEgressOptions,
@@ -139,7 +140,7 @@ export function requestTokenCeiling(request: JudgedTurnRequest): number {
 		}
 		return value;
 	});
-	const bytes = Buffer.byteLength(textual, 'utf8');
+	const bytes = utf8TokenCeiling(textual);
 	return bytes + images * IMAGE_TOKEN_CEILING + request.transcript.length * ENTRY_FRAMING_TOKENS;
 }
 

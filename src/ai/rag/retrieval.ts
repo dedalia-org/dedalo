@@ -23,7 +23,12 @@ import { runSearch } from '../../core/search/search_statement.ts';
 import { buildSearchSql } from '../../core/search/sql_assembler.ts';
 import { getPermissions, type Principal } from '../../core/security/permissions.ts';
 import { noteScopeConsulted } from '../../core/security/scope_ledger.ts';
-import { mapBounded, SIMILAR_SCAN_CONCURRENCY, similarSeedLimit } from '../bounds.ts';
+import {
+	assertRagQueryBound,
+	mapBounded,
+	SIMILAR_SCAN_CONCURRENCY,
+	similarSeedLimit,
+} from '../bounds.ts';
 import { RAG_GROUP_PREFIX } from './config.ts';
 import { getEmbeddingProvider } from './embedding_provider.ts';
 import { collapseToRecords, fuse } from './fusion.ts';
@@ -364,7 +369,7 @@ function isUsableVector(vector: number[] | undefined): boolean {
  * non-numeric row, which pgvector rejects with an opaque dimension error deep
  * inside the query — refuse it up front, named, instead.
  */
-function assertQueryVector(vectors: number[][], expectedDimension: number): number[] {
+export function assertQueryVector(vectors: number[][], expectedDimension: number): number[] {
 	const vector = vectors[0];
 	if (vectors.length !== 1 || !isUsableVector(vector)) {
 		// Operator-facing: the only actionable fact is that the embedding
@@ -390,6 +395,7 @@ async function hybridCandidates(
 	group?: string,
 	scope?: string[],
 ): Promise<Candidate[]> {
+	assertRagQueryBound(query);
 	const provider = getEmbeddingProvider();
 	const embedded = await provider.embed([query]);
 	const queryEmbedding = assertQueryVector(embedded, provider.dimension);

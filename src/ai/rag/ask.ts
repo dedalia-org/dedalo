@@ -25,10 +25,11 @@
  * All collaborators are INJECTED (no module-global state).
  */
 
+import { DedaloError } from '../../core/errors/dedalo_error.ts';
 import type { Principal } from '../../core/security/permissions.ts';
 import { estimateTokens, truncateToTokens } from './chunker.ts';
 import type { LlmCitation, LlmPassage, LlmProvider, LlmUsage } from './llm_provider.ts';
-import { passageLocator } from './llm_provider.ts';
+import { generationTokenCeiling, passageLocator } from './llm_provider.ts';
 import type { Reranker } from './reranker.ts';
 import { type RagPassageHit, retrievePassages } from './retrieval.ts';
 
@@ -70,6 +71,14 @@ export interface AskDeps {
 	llmIsExternal?: boolean;
 	/** Optional non-egressing provider used when the egress gate blocks `llm`. */
 	localLlm?: LlmProvider;
+	/**
+	 * THE METER (RCY-086 / RCY-088): called with an UPPER BOUND of the request
+	 * about to be sent (`generationTokenCeiling`: its UTF-8 bytes + the output
+	 * cap) right before the model is called, and nowhere else; it throws to
+	 * refuse (`ai.budget_exhausted`), and no model is called. Required, so an
+	 * ask cannot be wired without reserving what it sends.
+	 */
+	reserveGeneration: (ceilingTokens: number) => Promise<void>;
 }
 
 export interface AskRequest {
@@ -167,13 +176,32 @@ export function fitTokenBudget(
 	return kept;
 }
 
+/** The least passage room (tokens) an ask keeps: the top passage's cut floor. */
+const MIN_PASSAGE_ROOM = 64;
+
+/**
+ * Refuse a query that, beside the system prompt, leaves less than a passage's
+ * floor of the context budget: `fitTokenBudget` never cuts the query, so it
+ * would otherwise be sent whole over the budget (RCY-086).
+ */
+export function assertQueryFitsBudget(system: string, query: string, budget: number): void {
+	const used = estimateTokens(system) + estimateTokens(query);
+	if (used + MIN_PASSAGE_ROOM <= budget) return;
+	throw new DedaloError('request.invalid_options', {
+		publicMessage: `The query is too long for this installation's answer context (${budget} tokens): ask a shorter question.`,
+	});
+}
+
 function snippetTokens(passage: RagPassageHit): number {
 	return estimateTokens(passage.snippet ?? '');
 }
 
 /** The passage with its snippet cut to `room` tokens (never under a 64-token sliver). */
 function cutToRoom(passage: RagPassageHit, room: number): RagPassageHit {
-	return { ...passage, snippet: truncateToTokens(passage.snippet ?? '', Math.max(room, 64)) };
+	return {
+		...passage,
+		snippet: truncateToTokens(passage.snippet ?? '', Math.max(room, MIN_PASSAGE_ROOM)),
+	};
 }
 
 function toLlmPassages(passages: RagPassageHit[]): LlmPassage[] {
@@ -222,8 +250,11 @@ export async function runAsk(req: AskRequest, deps: AskDeps): Promise<AskResult>
 	// 3. reranker (pass-through default; reorder only, never drops).
 	const reranked = await deps.reranker.rerank(req.query, passages);
 
-	// 4. context token-budget fit (keeps ≥1 passage even if over budget).
+	// 4. context token-budget fit (keeps ≥1 passage, cut to the room left). A
+	//    system prompt + query that leave no room for a passage are refused
+	//    rather than sent over the budget (RCY-086).
 	const system = await deps.systemPrompt(req.sectionTipos);
+	assertQueryFitsBudget(system, req.query, budget);
 	const fitted = fitTokenBudget(reranked, system, req.query, budget);
 
 	// 5. LIVE egress decision — recomputed per record from CURRENT config. Any
@@ -262,14 +293,20 @@ export async function runAsk(req: AskRequest, deps: AskDeps): Promise<AskResult>
 		provider = deps.localLlm;
 	}
 
-	// 7. generate — RAW answer (no escaping; client escapes at render).
-	const generated = await provider.generate({
+	// 7. RESERVE what is about to be sent — its upper bound, not an estimate
+	//    (RCY-086 / RCY-088: a fixed reservation was passed by a long query, and
+	//    chars/4 under-counts whitespace-free CJK text several times).
+	const generation = {
 		system,
 		prompt: req.query,
 		context: buildContext(fitted),
 		passages: toLlmPassages(fitted),
 		maxTokens: deps.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
-	});
+	};
+	await deps.reserveGeneration(generationTokenCeiling(generation));
+
+	// 8. generate — RAW answer (no escaping; client escapes at render).
+	const generated = await provider.generate(generation);
 
 	const citations: LlmCitation[] =
 		generated.citations.length > 0

@@ -19,6 +19,7 @@ Registered actions (`src/ai/rag/api.ts`): `semantic_search`, `embed_groups`, `re
 - Envelope: **v2**. A success is `{ ok: true, request_id, msg, data }` — the payload lives in `data` and nowhere else, and `msg` is a RAG outcome token riding as an extension key. A failure is `{ ok: false, request_id, error: { code, category, message, label_key, retryable } }`. The v1 `{ result, msg, errors }` shape is GONE (compat removed 2026-08-16); the response bodies below name `data`.
 - **Results are ACL-gated inside `src/ai/rag/retrieval.ts`** (schema ACL + per-record projects filter) — the retrieval chokepoint, not the handler. A caller never sees a record they could not read directly. A chunk composed from several components — an embed-group document, or an image's `context` summary built from the section's metadata roles — is returned only when the caller holds read on **every** component that wrote it, so `context` and `snippet` never carry a value the caller's profile hides. The **seed** of `similar_to` / `similar_objects` / `characterize_object` passes the same gate before its stored vectors are used: each seed chunk needs the section read grant, its own component(s) and the per-record projects filter. A seed the caller could not read answers exactly like an unindexed record (`data: []`, or no neighbours to characterize), so a seed is never an existence oracle.
 - The retrieval actions accept an optional `group` — an embed-group facet id validated against a slug grammar and applied as a bound filter (never raw SQL). `limit` is clamped to `[1, 50]` (default 10).
+- Every `query` is a question, not a document: one longer than **4096 bytes** (UTF-8) is declined with `request.invalid_options` (400) before anything is charged, embedded or sent to a model. The bound is the same for the assistant's own search tools.
 
 ## semantic_search
 
@@ -162,7 +163,7 @@ Grounded question answering with citations — or a refusal when no context is f
 
 ### Returns
 
-`{ ok: true, msg, data: <answer object> }`. `msg` is `"ok"` for a grounded answer; a grounding miss and an egress-restricted record are both **normal** (ok:true) envelopes (no external model was called) with a distinct `msg`; an LLM transport failure declines with `rag.generation_failed` (503, *"The grounded answer could not be generated"*) — never a fabricated answer. The retrieval step in front of the model can decline first: with no usable query vector the action raises `rag.embedding_unavailable` (503, retryable), because an ungrounded retrieval would feed the model arbitrary passages.
+`{ ok: true, msg, data: <answer object> }`. `msg` is `"ok"` for a grounded answer; a grounding miss and an egress-restricted record are both **normal** (ok:true) envelopes (no external model was called) with a distinct `msg`; an LLM transport failure declines with `rag.generation_failed` (503, *"The grounded answer could not be generated"*) — never a fabricated answer. The retrieval step in front of the model can decline first: with no usable query vector the action raises `rag.embedding_unavailable` (503, retryable), because an ungrounded retrieval would feed the model arbitrary passages. A query that, beside the system prompt, leaves no room in the configured context budget (`DEDALO_RAG_CONTEXT_TOKEN_BUDGET`) declines with `request.invalid_options` rather than being sent over it. Right before the model is called the caller's reservation is raised to an upper bound of the request actually sent (its UTF-8 bytes plus the output cap); a day without room for it declines with `ai.budget_exhausted` (429) and no model is called.
 
 ### Example Request
 
@@ -224,7 +225,7 @@ A text query into the image space (joint text/image tower).
 
 ### Returns
 
-`{ ok: true, msg: "ok", data: [ <object> ] }` (same object shape as `similar_objects`).
+`{ ok: true, msg: "ok", data: [ <object> ] }` (same object shape as `similar_objects`). When the multimodal encoder does not answer the query with a usable vector (no answer, a zero-width or non-finite one), the action declines with `rag.embedding_unavailable` (503, retryable) — never an empty list that reads as "nothing matched".
 
 ### Usage
 

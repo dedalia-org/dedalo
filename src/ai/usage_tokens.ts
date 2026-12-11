@@ -21,6 +21,8 @@
  * category under two aliases is OVER-charged — the conservative side of a
  * spend bound.
  *
+ * `utf8TokenCeiling` (below) is the RESERVATION side of the same law.
+ *
  * Callers: the agent providers (anthropic_provider.ts, openai_compat_provider.ts
  * → `AgentTurnUsage.total_tokens`) and the RAG ask provider (rag/llm_provider.ts
  * → `LlmUsage.totalTokens`). Gate: test/unit/ai_usage_tokens.test.ts.
@@ -44,4 +46,15 @@ export function billedTokensOf(usage: unknown): number | null {
 	}
 	if (!seen && total === null) return null;
 	return Math.max(sum, total ?? 0);
+}
+
+/**
+ * An UPPER BOUND of the tokens `text` costs as model input: its UTF-8 bytes (a
+ * byte-level tokenizer never emits a token for less than one byte). The one
+ * definition the agent door (`requestTokenCeiling`, loop.ts) and the RAG ask
+ * door (`generationTokenCeiling`, rag/llm_provider.ts) reserve by (RCY-088:
+ * the ask door's chars/4 estimate under-counted whitespace-free scripts).
+ */
+export function utf8TokenCeiling(text: string): number {
+	return Buffer.byteLength(text, 'utf8');
 }

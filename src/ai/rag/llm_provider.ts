@@ -15,7 +15,7 @@
 
 import { trimChars } from '../../core/concepts/linear_text.ts';
 import { DedaloError } from '../../core/errors/index.ts';
-import { billedTokensOf } from '../usage_tokens.ts';
+import { billedTokensOf, utf8TokenCeiling } from '../usage_tokens.ts';
 
 /** One grounding passage handed to the LLM (provenance + the text to cite). */
 export interface LlmPassage {
@@ -100,6 +100,32 @@ export interface HttpLlmConfig {
  * so a local TEI/vLLM/llama.cpp endpoint or any OpenAI-compatible API works with
  * no code changes. Egress is decided by the caller, not here.
  */
+/** The user message every generation sends: the context block, then the question. */
+export function composeUserContent(opts: Pick<LlmGenerateOptions, 'context' | 'prompt'>): string {
+	return opts.context.trim() === ''
+		? opts.prompt
+		: `Context:\n${opts.context}\n\nQuestion: ${opts.prompt}`;
+}
+
+/** Per-message allowance for the provider's own framing (role markers, wrappers). */
+const MESSAGE_FRAMING_TOKENS = 16;
+
+/**
+ * An UPPER BOUND of one generation's token cost (RCY-086 / RCY-088): the UTF-8
+ * bytes of the system prompt and the composed user message (a byte-level
+ * tokenizer never emits a token for less than one byte — the agent door's
+ * `requestTokenCeiling` law, `utf8TokenCeiling`), the framing of the two
+ * messages, and the output cap. What the ask door reserves before the call.
+ */
+export function generationTokenCeiling(opts: LlmGenerateOptions): number {
+	return (
+		utf8TokenCeiling(opts.system) +
+		utf8TokenCeiling(composeUserContent(opts)) +
+		2 * MESSAGE_FRAMING_TOKENS +
+		(opts.maxTokens ?? 1024)
+	);
+}
+
 export class HttpLlmProvider implements LlmProvider {
 	private readonly fetchImpl: typeof fetch;
 
@@ -113,10 +139,7 @@ export class HttpLlmProvider implements LlmProvider {
 
 	async generate(opts: LlmGenerateOptions): Promise<LlmResult> {
 		const maxTokens = opts.maxTokens ?? this.cfg.maxOutputTokens ?? 1024;
-		const userContent =
-			opts.context.trim() === ''
-				? opts.prompt
-				: `Context:\n${opts.context}\n\nQuestion: ${opts.prompt}`;
+		const userContent = composeUserContent(opts);
 
 		const payload: Record<string, unknown> = {
 			model: this.cfg.model,
