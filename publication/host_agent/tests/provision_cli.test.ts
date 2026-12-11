@@ -16,6 +16,7 @@ import {
   INIT_VERB,
   parseArgs,
   run,
+  SecretOutputRefused,
   secretShapedAssignment,
   siblingProblems,
   takeInitHandover,
@@ -569,6 +570,35 @@ describe('the secret guard', () => {
     expect(secretShapedAssignment('TLS_KEY_FILE="/etc/dedalo_publication_host/test/tls/server.key"')).toBeNull();
     expect(secretShapedAssignment('SERVICE_TOKEN=short')).toBeNull();
     expect(secretShapedAssignment('STATE_ROOT="/srv/x"')).toBeNull();
+  });
+
+  // RCY-371 class: the guard is the LAST door of every printed line — a credential written as a
+  // directive (not NAME=value) must stop it too, exactly as init's redactLine redacts it.
+  test('directive-shaped credentials are refused; their redacted form, paths, short values and prose pass', () => {
+    const secret = 'hunter2hunter2';
+    for (const [line, name] of [
+      [`SetEnv DB_PASSWORD ${secret}`, 'DB_PASSWORD'],
+      [`    fastcgi_param MYSQL_PASSWORD ${secret};`, 'MYSQL_PASSWORD'],
+      [`env[API_TOKEN] = ${secret}`, 'API_TOKEN'],
+      [`RequestHeader set X-Api-Key ${secret}`, 'X-Api-Key'],
+      [`proxy_set_header Authorization "Bearer${secret}";`, 'Authorization'],
+      [`+AuthLDAPBindPassword ${secret}`, 'AuthLDAPBindPassword'],
+      [`Environment=DEDALO_SECRET=${secret}`, 'DEDALO_SECRET'],
+    ] as const) {
+      expect(secretShapedAssignment(line), line).toBe(name);
+      expect(() => guarded(() => {})(line), line).toThrow(SecretOutputRefused);
+    }
+    for (const line of [
+      'SetEnv DB_PASSWORD ***',
+      `fastcgi_param SCRIPT_FILENAME ${secret};`,
+      'fastcgi_param DB_PASSWORD /run/secrets/db;',
+      `RequestHeader set X-Forwarded-Proto ${secret}`,
+      `ProxyPass /api ${secret}`,
+      'SetEnv DB_PASSWORD short',
+      'passwd and group come from local files',
+    ]) {
+      expect(secretShapedAssignment(line), line).toBeNull();
+    }
   });
 
   test('an error carrying a credential-shaped assignment is refused, the value never printed', () => {

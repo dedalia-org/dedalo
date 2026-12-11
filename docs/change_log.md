@@ -204,6 +204,15 @@ Merged since the last release; these ship with the next one.
     serve files beside the media folder (`location /m { alias <media root>/; }`) is refused. The
     includes Dédalo renders are unchanged and keep passing.
 
+- **Publication host and site builder: provisioning never prints a credential written as a directive.**
+
+    Before printing anything, `provision` on the publication host agent and on the site builder
+    checks that the line does not hold a credential value. That check used to catch only
+    `NAME=value`. It now also stops credentials written as web server or unit directives, such as
+    `SetEnv DB_PASSWORD …`, `fastcgi_param …`, `env[…] = …`, a request header such as
+    `X-Api-Key` or `Authorization`, `AuthLDAPBindPassword …`, and a key placed after
+    `Environment=`. When the check fires, the run stops and names the key, never the value.
+
 - **Publication host: init no longer prints a fapolicyd rule that lets every account run a shared program directory for the work system's Bun.**
 
     When the work system on the same server runs a Bun from a directory that holds other programs

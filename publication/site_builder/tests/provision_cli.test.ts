@@ -1290,6 +1290,32 @@ describe('no secret leaves this process (P7)', () => {
     expect(secretShapedAssignment('LoadCredential=ANTHROPIC_API_KEY:/etc/x/secrets/ANTHROPIC_API_KEY')).toBeNull();
   });
 
+  // RCY-371 class: a credential written as a unit or web-server DIRECTIVE, not as NAME=value.
+  test('directive-shaped credentials, and a key behind Environment=, are caught; their safe twins pass', () => {
+    const secret = 'hunter2hunter2';
+    for (const [line, name] of [
+      [`Environment=X_TOKEN=${secret}`, 'X_TOKEN'],
+      [`Environment="ANTHROPIC_API_KEY=${secret}"`, 'ANTHROPIC_API_KEY'],
+      [`SetEnv DB_PASSWORD ${secret}`, 'DB_PASSWORD'],
+      [`    fastcgi_param MYSQL_PASSWORD ${secret};`, 'MYSQL_PASSWORD'],
+      [`env[API_TOKEN] = ${secret}`, 'API_TOKEN'],
+      [`RequestHeader set X-Api-Key ${secret}`, 'X-Api-Key'],
+      [`proxy_set_header Authorization "Bearer${secret}";`, 'Authorization'],
+      [`AuthLDAPBindPassword ${secret}`, 'AuthLDAPBindPassword'],
+    ] as const) {
+      expect(secretShapedAssignment(line), line).toBe(name);
+    }
+    for (const line of [
+      'Environment=DEDALO_SITE_BUILDER_TOKEN_FILE=/etc/dedalo_sites/x/secrets/T',
+      'SetEnv DB_PASSWORD ***',
+      `fastcgi_param SCRIPT_FILENAME ${secret};`,
+      `RequestHeader set X-Forwarded-Proto ${secret}`,
+      `ProxyPass /api ${secret}`,
+    ]) {
+      expect(secretShapedAssignment(line), line).toBeNull();
+    }
+  });
+
   test('a sibling that hands the CLI a secret takes the run down, and the value never lands', () => {
     const { deps } = fakeDeps(fleetOf([EXAMPLE]), {
       plans: { example: [action('x')] },
