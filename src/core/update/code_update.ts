@@ -155,6 +155,7 @@ import {
 import { writePublicationManifest } from './publication_manifest.ts';
 import { refuseUpdate, rethrowOrRefuseUpdate } from './refuse.ts';
 import { parseReleaseVersion } from './release_identity.ts';
+import { codeRunLockPath, codeStagingDir } from './restore_points.ts';
 import { smokeBootQuarantine } from './smoke_boot.ts';
 import { isSupervised, supervisorRefusalMessage } from './supervision.ts';
 import { parseVersionString } from './version.ts';
@@ -649,10 +650,10 @@ export async function extractArchive(zipPath: string, destDir: string): Promise<
  */
 export const STAGING_KEEP_MARKER = 'DO_NOT_DELETE_holds_live_tree';
 
-/** The ONE staging path (`<backupRoot>/.code_staging`) — never re-joined by hand. */
-export function codeStagingDir(backupRoot: string): string {
-	return join(backupRoot, '.code_staging');
-}
+// The ONE staging path (`<backupRoot>/.code_staging`) and its run-lock sibling
+// live in restore_points.ts (a leaf), because retention's prune takes the same
+// lock (RCX-304) — re-exported here for the pipeline's existing readers.
+export { codeRunLockPath, codeStagingDir } from './restore_points.ts';
 
 /**
  * Does staging hold a PARKED LIVE TREE from a failed swap restore? The pipeline
@@ -1943,12 +1944,7 @@ export function errorText(error: unknown): string {
  * description). The file says WHO holds it (version, startedAt) and is never
  * deleted.
  */
-const RUN_LOCK_SUFFIX = '.lock';
-
-/** `<backupRoot>/.code_staging.lock` — sibling of the staging dir it guards. */
-export function codeRunLockPath(backupRoot: string): string {
-	return `${codeStagingDir(backupRoot)}${RUN_LOCK_SUFFIX}`;
-}
+// `<backupRoot>/.code_staging.lock` — restore_points.ts codeRunLockPath.
 
 /** Who holds the run lock, as its holder wrote it (never a pid — RCX-305). */
 export interface CodeRunLockOwner {
