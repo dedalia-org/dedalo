@@ -202,8 +202,6 @@ const RAW_CALLER_EXEMPT: Record<string, string> = {
 		'installer hierarchy ACTIVATION — the registry row CREATED from the hierarchy.json manifest entry (system provisioning at install time, no principal, no curated content; one transaction).',
 	'src/core/tools/register.ts#writeRegistryRecord':
 		'tools REGISTRY import (dd1324 rows written from the tools’ register.json at boot/import): system rows; it invalidates the tool caches for itself (tools_cache_invalidation gate).',
-	'src/core/update/transform/portalize.ts#applyPortalizeRow':
-		'the UPDATE-PROCESS portalize transform (WC-025): a matrix-COLUMN-level relocation with TM relocated and save_tm suppressed by design; execute-gated behind the standalone update engine, never a request-path write.',
 	'scripts/repair_geolocation_studio_default.ts#repairUnit':
 		'a one-shot operator repair of the geolocation studio default: a per-key write inside withTransaction with its own recordTimeMachine row per repaired component; never a request-path save.',
 	'src/core/security/root_password_reset.ts#writeRootHash':
@@ -224,7 +222,6 @@ const NON_DERIVED_RAW_WRITERS: Readonly<Record<string, string>> = {
 	'src/core/retention/prune.ts#registerRetentionCatalog': 'retention',
 	'src/core/install/hierarchy_activate.ts#createRegistryRow': 'installer',
 	'src/core/tools/register.ts#writeRegistryRecord': 'registry import',
-	'src/core/update/transform/portalize.ts#applyPortalizeRow': 'update transform',
 	'scripts/repair_geolocation_studio_default.ts#repairUnit': 'operator repair script',
 	'src/core/security/legacy_password_migration.ts#writeHash': 'operator password conversion',
 	'src/core/security/root_password_reset.ts#writeRootHash': 'operator root password reset',
@@ -247,8 +244,16 @@ const RAW_CALLER_EXEMPT_PREFIXES = ['src/core/test_data/', MATRIX_WRITE];
  * writeKeys — a chokepoint unit, sanctioned by rule). 26 → 27 (RCD-24,
  * 2026-11-28): the dd1604 pending-task store's ONE raw unit (writeTaskRow) —
  * deliberate, a new engine-owned sequence-id table, not a curated record.
+ * 27 → 26 (RCY-235, 2026-12-11): the move_to_portal transform's row writes go
+ * through the save entry (portalize.ts persistMovedKeys → persistRecordKeys) —
+ * it was exempt as a "standalone update engine" door it never was (the move_*
+ * maintenance widget runs it).
+ * 27 → 21 (RCY-398, 2026-12-11): the list had already shrunk to 21 (RCX-276
+ * removed relations/dataframe.ts#fixDataframeOrphanEntries) while the ceiling
+ * stayed 27, so six NEW exemptions could land green. The check is now an
+ * EQUALITY: a row added OR removed edits this literal in the same commit.
  */
-const RAW_CALLER_EXEMPT_COUNT = 27;
+const RAW_CALLER_EXEMPT_COUNT = 20;
 
 interface CensusVerdict {
 	unreached: string[];
@@ -443,7 +448,7 @@ describe('A. the raw matrix_write caller census is TOTAL', () => {
 	});
 
 	test('the exemption list is SHRINK-ONLY and every reason is a reason', () => {
-		expect(Object.keys(RAW_CALLER_EXEMPT).length).toBeLessThanOrEqual(RAW_CALLER_EXEMPT_COUNT);
+		expect(Object.keys(RAW_CALLER_EXEMPT).length).toBe(RAW_CALLER_EXEMPT_COUNT);
 		for (const [key, reason] of Object.entries(RAW_CALLER_EXEMPT)) {
 			expect(reason.length, `${key}: too short to be a reason`).toBeGreaterThan(40);
 		}
