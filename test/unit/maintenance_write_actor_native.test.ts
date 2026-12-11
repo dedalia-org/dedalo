@@ -304,6 +304,86 @@ const COMPUTED_NAME_EXEMPT: Record<string, string> = {
 		'the plan holds every actor-requiring definition dry (apply: false, asserted)',
 };
 
+/** `args` with its comments blanked (a commented-out actor is no actor). */
+function withoutComments(args: string): string {
+	return args.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' ');
+}
+
+/**
+ * Does a call's option literal NAME an actor — `actorUserId: <expr>` with an expression
+ * that is not `undefined`? A bare spelling (a comment, `actorUserId: undefined`, a
+ * shorthand that may be undefined) is not one (review R2-5).
+ */
+function namesActor(args: string): boolean {
+	return /\bactorUserId\s*:\s*(?!undefined\b)[\w.(]/.test(withoutComments(args));
+}
+
+interface RunReconcileSite {
+	file: string;
+	args: string;
+}
+
+/**
+ * Every call of the REGISTRY's runReconcile in `sources`: a file binds it by a static
+ * import (any shape, multi-line) or a dynamic `import('…/registry.ts')` destructure of
+ * the reconcile registry. files_info_persist's own local runReconcile binds neither.
+ */
+function registryRunReconcileSites(sources: readonly string[]): RunReconcileSite[] {
+	const binds =
+		/import\s*\{[^}]*\brunReconcile\b[^}]*\}\s*from\s*'[^']*reconcile\/registry\.ts'|import\s*\{[^}]*\brunReconcile\b[^}]*\}\s*from\s*'\.\/registry\.ts'|\{[^}]*\brunReconcile\b[^}]*\}\s*=\s*await\s+import\(\s*'[^']*registry\.ts'\s*\)/;
+	const sites: RunReconcileSite[] = [];
+	for (const path of sources) {
+		const text = readFileSync(path, 'utf8');
+		if (!binds.test(text)) continue;
+		const file = path.slice(REPO.length + 1);
+		for (const match of text.matchAll(/(?<![\w.])runReconcile\(/g)) {
+			const before = text.slice(Math.max(0, (match.index as number) - 16), match.index);
+			if (/function\s+$/.test(before)) continue;
+			sites.push({
+				file,
+				args: callArguments(text, (match.index as number) + match[0].length - 1),
+			});
+		}
+	}
+	return sites;
+}
+
+/** The string a `const NAME = '<value>'` declares anywhere under src/ (null when none). */
+function constantValue(name: string): string | null {
+	for (const path of walk(join(REPO, 'src'))) {
+		const found = new RegExp(`\\bconst ${name}\\s*(?::[^=]+)?=\\s*'([^']+)'`).exec(
+			readFileSync(path, 'utf8'),
+		);
+		if (found !== null) return found[1] as string;
+	}
+	return null;
+}
+
+/**
+ * One site's verdict: its first argument resolved (a literal, or a constant resolved to
+ * its value); an actor-requiring name must name the actor; a computed name must name it
+ * or be an exemption (COMPUTED_NAME_EXEMPT, invariants asserted below).
+ */
+function classifySite(
+	site: RunReconcileSite,
+	definitions: readonly { constName: string; name: string }[],
+): string {
+	const first = withoutComments(site.args).trim();
+	const literal = /^'([^']+)'/.exec(first)?.[1];
+	const constant = /^([A-Z][A-Z0-9_]*)\s*,/.exec(first)?.[1];
+	const resolved = literal ?? (constant === undefined ? undefined : constantValue(constant));
+	if (constant !== undefined && resolved === null) return `UNRESOLVED constant ${constant}`;
+	if (resolved !== undefined && resolved !== null) {
+		const requiring = definitions.some((definition) => definition.name === resolved);
+		if (!requiring) return `other definition (${resolved})`;
+		return namesActor(site.args) ? 'actor-requiring, actor named' : 'actor-requiring, NO ACTOR';
+	}
+	if (namesActor(site.args)) return 'computed name, actor named';
+	return COMPUTED_NAME_EXEMPT[site.file] !== undefined
+		? 'computed name, exempt'
+		: 'computed name, NO ACTOR';
+}
+
 describe('E. census — every caller of an actor-requiring reconcile names the actor', () => {
 	const definitions = actorRequiringDefinitions();
 	const sources = [
@@ -334,7 +414,7 @@ describe('E. census — every caller of an actor-requiring reconcile names the a
 					for (const match of text.matchAll(pattern)) {
 						seen++;
 						const args = callArguments(text, (match.index as number) + match[0].indexOf('('));
-						if (!/actorUserId/.test(args) && !/apply:\s*false/.test(args))
+						if (!namesActor(args) && !/apply:\s*false/.test(args))
 							missing.push(`${file}: ${match[0]}`);
 					}
 				}
@@ -344,29 +424,27 @@ describe('E. census — every caller of an actor-requiring reconcile names the a
 		expect(missing).toEqual([]);
 	});
 
-	test('a computed-name runReconcile carries actorUserId, or is an exemption', () => {
-		const unaccounted: string[] = [];
-		for (const path of sources) {
-			const text = readFileSync(path, 'utf8');
-			const file = path.slice(REPO.length + 1);
-			// only the REGISTRY's runReconcile (files_info_persist has a local one)
-			if (!/import \{[^}]*\brunReconcile\b[^}]*\} from '[^']*registry\.ts'/.test(text)) {
-				continue;
-			}
-			for (const match of text.matchAll(/runReconcile\(\s*(?!')/g)) {
-				if (
-					/function runReconcile/.test(
-						text.slice(Math.max(0, (match.index as number) - 16), match.index),
-					)
-				)
-					continue;
-				const args = callArguments(text, (match.index as number) + match[0].indexOf('('));
-				if (/^\s*[A-Z_]+\s*,/.test(args)) continue; // a named constant of ANOTHER definition
-				if (/actorUserId/.test(args) || COMPUTED_NAME_EXEMPT[file] !== undefined) continue;
-				unaccounted.push(file);
-			}
-		}
-		expect(unaccounted).toEqual([]);
+	test('every registry runReconcile site is classified, and the census sees exactly those sites', () => {
+		const sites = registryRunReconcileSites(sources);
+		const verdicts = sites.map((site) => `${site.file}: ${classifySite(site, definitions)}`);
+		// FLOOR, EXACT (review R2-5): a dynamic import, a registry rename or a new door
+		// changes this list — it never silently empties it.
+		expect(verdicts.sort()).toEqual([
+			'scripts/reconcile.ts: computed name, actor named',
+			'src/core/area_maintenance/widgets/publication_hosts.ts: other definition (media_copy)',
+			'src/core/area_maintenance/widgets/reconcile_status.ts: computed name, actor named',
+			'src/core/reconcile/post_restore.ts: computed name, exempt',
+			'src/core/reconcile/scheduler.ts: computed name, exempt',
+			'src/core/relations/declared_order_reconcile.ts: other definition (portal_declared_order)',
+		]);
+	});
+
+	test('the actor test is a real argument, not a spelling (planted controls)', () => {
+		expect(namesActor('{ apply, actorUserId: principal.userId }')).toBe(true);
+		expect(namesActor('{ apply, actorUserId: undefined }')).toBe(false);
+		expect(namesActor('{ apply /* actorUserId: x */ }')).toBe(false);
+		expect(namesActor('{ apply, // actorUserId: x\n }')).toBe(false);
+		expect(namesActor('{ apply, actorUserId }')).toBe(false);
 	});
 
 	test("the exemptions' own invariants hold", () => {
