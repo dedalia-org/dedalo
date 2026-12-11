@@ -889,11 +889,7 @@ function runCheck(context: VerbContext): number {
     }
 
     if (!report.willChange) {
-      out(
-        report.awaiting.length > 0
-          ? `${member.instance}: nothing to do beyond the file(s) above.`
-          : `${member.instance}: converged — nothing to do.`,
-      );
+      out(idleLine(member.instance, orphans.length, report.awaiting.length > 0));
       continue;
     }
 
@@ -993,6 +989,28 @@ function runApply(context: VerbContext): number {
  * be got wrong. What adoption adds is the declaration and the credentials; the converging is
  * this, unchanged.
  */
+/**
+ * THE LINE A RUN WITH NO WORK PRINTS — never "converged" while an undeclared vhost is still on
+ * this host (RCY-287): that word is what an operator stops reading at, and the orphan report
+ * above it says the opposite.
+ */
+function idleLine(instance: string, orphans: number, awaiting: boolean): string {
+  if (orphans > 0) return `${instance}: nothing this provisioner may do, and the host does NOT match its declaration — ${orphans} undeclared vhost file(s) above are still here.`;
+  return awaiting ? `${instance}: nothing to do beyond the file(s) above.` : `${instance}: converged — nothing to do.`;
+}
+
+/** `apply` with nothing that changes the host: the notices, or the idle line. Its own code. */
+function applyNothing(context: VerbContext, instance: string, notices: readonly Action[], orphans: number): number {
+  const { deps, out } = context;
+  if (notices.length === 0) {
+    out(idleLine(instance, orphans, false));
+    return EXIT.OK;
+  }
+  out(`${instance}: nothing this provisioner may do — ${notices.length} notice(s):`);
+  for (const notice of notices) out(`  ${deps.describe(notice)}`);
+  return reportAwaiting(context, instance, notices.map(notice => deps.describe(notice)));
+}
+
 function convergeOne(context: VerbContext, member: FleetMember): number {
   const { deps, out, err } = context;
 
@@ -1009,21 +1027,15 @@ function convergeOne(context: VerbContext, member: FleetMember): number {
   // site's vhost and webspace is a deletion, and this provisioner does not delete), so it is
   // reported and the run is non-zero. Exiting 0 here would tell an operator the host matches
   // its declaration while it goes on serving a site nobody declared.
+  // The code is decided HERE, before any early return (RCY-287): the steady state after a site
+  // is dropped is exactly the run with no work, and that run must not exit 0.
   const orphans = deps.orphanedVhosts(member.layout, planned.host);
   if (orphans.length > 0) reportOrphans(context, member.instance, orphans);
+  const orphanCode = orphans.length > 0 ? EXIT.REFUSED : EXIT.OK;
 
   const work = planned.actions.filter(action => deps.changesTheHost(action));
   const notices = planned.actions.filter(action => !deps.changesTheHost(action));
-  if (work.length === 0) {
-    if (notices.length === 0) {
-      out(`${member.instance}: converged — nothing to do.`);
-      return EXIT.OK;
-    }
-    out(`${member.instance}: nothing this provisioner may do — ${notices.length} notice(s):`);
-    for (const notice of notices) out(`  ${deps.describe(notice)}`);
-    return reportAwaiting(context, member.instance, notices.map(notice => deps.describe(notice)));
-  }
-  const orphanCode = orphans.length > 0 ? EXIT.REFUSED : EXIT.OK;
+  if (work.length === 0) return worse(applyNothing(context, member.instance, notices, orphans.length), orphanCode);
 
   out(`${member.instance}: applying ${planned.actions.length} action(s)`);
 

@@ -805,6 +805,33 @@ describe('vhosts no declared site would produce', () => {
     expect(joined(result.out)).toContain('applying 1 action(s)');
   });
 
+  test('RCY-287: a CONVERGED apply (no work) with orphans is still REFUSED — and never says "converged"', () => {
+    // The steady state after a site is dropped: every later apply plans nothing. The orphan
+    // code used to be computed only AFTER the no-work early return, so that run exited 0.
+    for (const [name, options] of [
+      ['no work at all', { plans: { example: [] as Action[] } }],
+      ['notices only', { plans: { example: [action('awaiting: place /etc/.../secrets/ANTHROPIC_API_KEY')] }, changesTheHost: () => false }],
+    ] as const) {
+      const { deps, calls } = fakeDeps(fleetOf([EXAMPLE]), { orphans: ORPHANS, ...options });
+      const result = invoke(['apply', '--instance', 'example'], { deps });
+      expect({ name, code: result.code, applied: calls.apply.length, named: joined(result.err).includes('dedalo-site-example-archivo.conf') }).toEqual({
+        name,
+        code: EXIT.REFUSED,
+        applied: 0,
+        named: true,
+      });
+      expect([name, joined(result.out).includes('converged')]).toEqual([name, false]);
+    }
+    // …and `check` says the same: DRIFT, and no "converged" line under the orphan report.
+    const { deps } = fakeDeps(fleetOf([EXAMPLE]), { orphans: ORPHANS });
+    const checked = invoke(['check', '--instance', 'example'], { deps });
+    expect([checked.code, joined(checked.out).includes('converged'), joined(checked.out).includes('does NOT match its declaration')]).toEqual([EXIT.DRIFT, false, true]);
+    // CONTROL: the same converged host with no orphan is OK and says converged.
+    const clean = fakeDeps(fleetOf([EXAMPLE]), { plans: { example: [] } });
+    const quiet = invoke(['apply', '--instance', 'example'], { deps: clean.deps });
+    expect([quiet.code, joined(quiet.out).includes('converged — nothing to do')]).toEqual([EXIT.OK, true]);
+  });
+
   test('a host with none of them is silent about it', () => {
     const { deps } = fakeDeps(fleetOf([EXAMPLE]));
     const result = invoke(['check', '--instance', 'example'], { deps });
