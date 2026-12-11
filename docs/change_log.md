@@ -834,6 +834,16 @@ Merged since the last release; these ship with the next one.
     storage, mount it at `<install>/../backups/code`. When the code-backup folder is not writable,
     the message now says only that: give the folder to the server's user.
 
+- **The database backup an update run names now survives a power cut.**
+
+    An update run keeps its own name for the database dump it adopted, under
+    `update_runs/<run>/` in the backup directory, and its journal names that file. The journal
+    was written durably, but the file's own name was not: after a power cut at the wrong moment
+    the journal could point a human at a restore file that was not there. The new directories,
+    the hard link and — where the filesystem refuses a link — the copy are now flushed to disk
+    before the journal names them; a copy is written beside the final name, checked for size and
+    only then renamed in.
+
 - **The database backup an unfinished code update tells you to restore is no longer deleted by the nightly backup's retention.**
 
     A code update records the backup a database restore would use: the newest proven dump in the

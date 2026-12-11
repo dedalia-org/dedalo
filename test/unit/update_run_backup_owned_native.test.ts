@@ -15,20 +15,25 @@
  * earlier run's artifact, but never one an unclosed NEEDS_DB_RESTORE run names.
  */
 
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import {
 	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
+	symlinkSync,
+	utimesSync,
 	writeFileSync,
 } from 'node:fs';
+import { copyFile, link } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { syncPathAsync } from '../../src/core/files/durable_async.ts';
 import type { Freshness } from '../../src/core/update/preconditions.ts';
 import {
 	createRunJournal,
@@ -36,7 +41,13 @@ import {
 	writeRunJournal,
 } from '../../src/core/update/run/journal.ts';
 import { productionRunEffects } from '../../src/core/update/run/production.ts';
-import { RUN_BACKUP_DIR, runBackupPath } from '../../src/core/update/run/run_backup.ts';
+import {
+	ownRunBackup,
+	RUN_BACKUP_DIR,
+	type RunBackupFs,
+	reclaimRunBackups,
+	runBackupPath,
+} from '../../src/core/update/run/run_backup.ts';
 
 const SCRIPT = resolve(import.meta.dir, '../../deploy/dedalo-db-backup.sh');
 const ROOT = mkdtempSync(join(tmpdir(), 'dedalo-run-backup-'));
@@ -120,7 +131,9 @@ describe('RCY-081: the series retention never deletes the dump a run names', () 
 		expect(existsSync(adopted)).toBe(false);
 		// …and the run's own name still holds its bytes
 		expect(readFileSync(backup.path as string, 'utf8')).toBe('PRE-RUN DUMP');
-	});
+		// the REAL retention script runs once per pinned night (bash + fake pg tools):
+		// seconds under a loaded host, past bun's 5 s default
+	}, 60_000);
 
 	test('the next run reclaims the earlier run’s artifact — never an unclosed NEEDS_DB_RESTORE run’s', async () => {
 		const dumps = join(ROOT, 'b', 'db');
@@ -142,5 +155,123 @@ describe('RCY-081: the series retention never deletes the dump a run names', () 
 		const third = runOf();
 		await backupStep(dump, runs, third);
 		expect(existsSync(secondPath)).toBe(true);
+	});
+});
+
+/**
+ * AB2/AB8 — ownRunBackup's own branches, on a scratch dump directory, with the
+ * filesystem doors planted where the host cannot be made to refuse (a hard link
+ * across devices, a short copy): the copy fallback keeps the dump's times, a short
+ * copy is refused and leaves nothing, a resumed step accepts its own published
+ * name, and the name is DURABLE before the journal names it (every created level's
+ * parent, the copy's temp before its rename, the run directory after).
+ */
+describe('AB2/AB8: ownRunBackup — copy fallback, short copy, resume, durability; reclaim never follows', () => {
+	let seq = 0;
+	/** A scratch dump directory holding one dump with an old mtime. */
+	const plantDump = () => {
+		const dir = join(ROOT, `branches_${++seq}`);
+		mkdirSync(dir, { recursive: true });
+		const dump = join(dir, `2026-01-01_000000.${DB}.postgresql_timer.custom.backup`);
+		writeFileSync(dump, 'PGDMP planted dump bytes '.repeat(64));
+		utimesSync(dump, new Date('2026-01-01T00:00:00Z'), new Date('2026-01-01T00:00:00Z'));
+		return { dir, dump };
+	};
+	/** The real doors, a refused link, and every fsync recorded in order. */
+	const doors = (overrides: Partial<RunBackupFs> = {}) => {
+		const synced: [string, boolean][] = [];
+		const fs: RunBackupFs = {
+			link: async (a, b) => link(a, b),
+			copyFile: async (a, b, mode) => copyFile(a, b, mode),
+			sync: async (path, directory) => {
+				synced.push([path, directory]);
+				await syncPathAsync(path, directory);
+			},
+			...overrides,
+		};
+		return { fs, synced };
+	};
+	const refused = (code: string) => async () => {
+		throw Object.assign(new Error(`planted ${code}`), { code });
+	};
+
+	test("a refused link (EXDEV) copies: same bytes, the DUMP's mtime, its own inode, no temp left, durable", async () => {
+		const { dir, dump } = plantDump();
+		const { fs, synced } = doors({ link: refused('EXDEV') });
+		const owned = await ownRunBackup(dump, 'R1', fs);
+		expect(owned).toBe(runBackupPath(dump, 'R1'));
+		expect(readFileSync(owned, 'utf8')).toBe(readFileSync(dump, 'utf8'));
+		expect(statSync(owned).mtimeMs).toBe(statSync(dump).mtimeMs);
+		expect(statSync(owned).ino).not.toBe(statSync(dump).ino);
+		const runDir = join(dir, RUN_BACKUP_DIR, 'R1');
+		expect(readdirSync(runDir)).toEqual([dump.split('/').pop() as string]);
+		// durable: both created levels' parents, the temp before its rename, the run dir last
+		const dirs = synced.filter(([, d]) => d).map(([p]) => p);
+		expect(dirs).toEqual(
+			expect.arrayContaining([resolve(dir), resolve(dir, RUN_BACKUP_DIR), runDir]),
+		);
+		const tempAt = synced.findIndex(([p, d]) => !d && p.startsWith(`${owned}`));
+		expect(tempAt).toBeGreaterThan(-1);
+		expect(synced.at(-1)).toEqual([runDir, true]);
+		// a resumed step accepts its own PUBLISHED copy (EEXIST, same size + mtime)
+		expect(await ownRunBackup(dump, 'R1', fs)).toBe(owned);
+	});
+
+	test('EPERM and ENOTSUP copy too (never a failed step where a link is refused)', async () => {
+		for (const code of ['EPERM', 'ENOTSUP']) {
+			const { dump } = plantDump();
+			const owned = await ownRunBackup(dump, `R_${code}`, doors({ link: refused(code) }).fs);
+			expect(statSync(owned).size).toBe(statSync(dump).size);
+		}
+	});
+
+	test('a link: the run directory is fsynced after it (the journal names the entry next)', async () => {
+		const { dir, dump } = plantDump();
+		const { fs, synced } = doors();
+		const owned = await ownRunBackup(dump, 'R2', fs);
+		expect(statSync(owned).ino).toBe(statSync(dump).ino);
+		expect(synced.at(-1)).toEqual([join(dir, RUN_BACKUP_DIR, 'R2'), true]);
+		expect(synced.map(([p]) => p)).toContain(resolve(dir));
+	});
+
+	test('a short copy (ENOSPC mid-write) is refused: internal.invariant, no name, no temp', async () => {
+		const { dir, dump } = plantDump();
+		const short: RunBackupFs['copyFile'] = async (_source, target) => {
+			writeFileSync(target, 'PGDMP');
+		};
+		await expect(
+			ownRunBackup(dump, 'R3', doors({ link: refused('EXDEV'), copyFile: short }).fs),
+		).rejects.toMatchObject({ code: 'internal.invariant' });
+		expect(readdirSync(join(dir, RUN_BACKUP_DIR, 'R3'))).toEqual([]);
+	});
+
+	test('a run id is never a path', async () => {
+		const { dir, dump } = plantDump();
+		for (const id of ['../x', 'a/b', '', '.']) {
+			await expect(ownRunBackup(dump, id, doors().fs)).rejects.toMatchObject({
+				code: 'internal.invariant',
+			});
+		}
+		expect(existsSync(join(dir, RUN_BACKUP_DIR))).toBe(false);
+	});
+
+	test('reclaim: a symlink and a file under update_runs/ are left, their targets intact; a run directory goes', async () => {
+		const { dir } = plantDump();
+		const root = join(dir, RUN_BACKUP_DIR);
+		mkdirSync(join(root, 'OLD'), { recursive: true });
+		writeFileSync(join(root, 'OLD', 'x.backup'), 'old');
+		const outside = join(dir, 'precious');
+		mkdirSync(outside);
+		writeFileSync(join(outside, 'keep.me'), 'keep');
+		symlinkSync(outside, join(root, 'LINKED'));
+		writeFileSync(join(root, 'FILE'), 'stray');
+		const warn = spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			expect(await reclaimRunBackups(dir, new Set())).toEqual(['OLD']);
+		} finally {
+			warn.mockRestore();
+		}
+		expect(readdirSync(root).sort()).toEqual(['FILE', 'LINKED']);
+		expect(readFileSync(join(outside, 'keep.me'), 'utf8')).toBe('keep');
 	});
 });

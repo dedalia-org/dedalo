@@ -26,9 +26,11 @@
  */
 
 import { constants as fsConstants } from 'node:fs';
-import { copyFile, link, lstat, mkdir, readdir, rm, stat, utimes } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { copyFile, link, lstat, mkdir, readdir, rename, rm, stat, utimes } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { syncPathAsync } from '../../files/durable_async.ts';
+import { tempPathFor } from '../../files/temp_path.ts';
 
 /** The directory (below the dump directory) that holds every run's own artifact. */
 export const RUN_BACKUP_DIR = 'update_runs';
@@ -47,49 +49,121 @@ function assertRunId(runId: string): void {
 	}
 }
 
+/** The filesystem doors ownRunBackup uses — a gate plants a refused link or a short copy. */
+export interface RunBackupFs {
+	link: (source: string, target: string) => Promise<void>;
+	copyFile: (source: string, target: string, mode: number) => Promise<void>;
+	/** fsync a path (`directory`: a rename/link/mkdir in it survives a power cut). */
+	sync: (path: string, directory: boolean) => Promise<void>;
+}
+
+const NODE_FS: RunBackupFs = { link, copyFile, sync: syncPathAsync };
+
+/** The source's identity a resumed step and a copy are judged against. */
+interface SourceFacts {
+	atime: Date;
+	mtime: Date;
+	ino: number;
+	size: number;
+}
+
 /**
  * Give the run `runId` its own name for the verified dump `source`; returns it.
  * A link where the filesystem allows one (no bytes copied), else a copy that
  * keeps the source's times (the loss window is the DUMP's age, never the copy's).
  * The size is read back: a short copy (ENOSPC mid-write) is a failed step.
+ *
+ * DURABLE before it returns (AB2): the executor writes the BACKED_UP journal —
+ * temp + fsync + rename + directory fsync — naming this path right after, so the
+ * name must survive a power cut too: every directory level the mkdir created is
+ * fsynced in its parent, a link's directory is fsynced, and a copy is published
+ * the journal's way (temp sibling → fsync → size read back → rename → directory fsync).
  */
-export async function ownRunBackup(source: string, runId: string): Promise<string> {
+export async function ownRunBackup(
+	source: string,
+	runId: string,
+	fs: RunBackupFs = NODE_FS,
+): Promise<string> {
 	assertRunId(runId);
 	const target = runBackupPath(source, runId);
-	await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+	const created = await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+	await syncCreatedLevels(dirname(target), created, fs);
 	const original = await stat(source);
-	await linkOrCopy(source, target, original);
-	const owned = await stat(target);
-	if (owned.size !== original.size) {
-		throw new DedaloError('internal.invariant', {
-			message: `run backup: ${target} holds ${owned.size} bytes, the dump ${source} ${original.size}`,
-		});
-	}
+	await linkOrCopy(source, target, original, fs);
+	await fs.sync(dirname(target), true);
 	return target;
+}
+
+/** Each directory level `mkdir -p` created lives in its parent: fsync every such parent. */
+async function syncCreatedLevels(
+	dir: string,
+	first: string | undefined,
+	fs: RunBackupFs,
+): Promise<void> {
+	if (first === undefined) return;
+	const stop = dirname(resolve(first));
+	for (let level = resolve(dir); level !== stop; level = dirname(level)) {
+		await fs.sync(dirname(level), true);
+	}
 }
 
 async function linkOrCopy(
 	source: string,
 	target: string,
-	original: { atime: Date; mtime: Date; ino: number },
+	original: SourceFacts,
+	fs: RunBackupFs,
 ): Promise<void> {
 	try {
-		await link(source, target);
+		await fs.link(source, target);
 		return;
 	} catch (error) {
-		if (await linkedAlready(error, target, original.ino)) return;
+		if (await ownedAlready(error, target, original)) return;
 		if (!LINK_REFUSED.has((error as { code?: string }).code ?? '')) throw error;
 	}
-	await copyFile(source, target, fsConstants.COPYFILE_EXCL);
-	await utimes(target, original.atime, original.mtime);
+	await publishCopy(source, target, original, fs);
 }
 
 /** The filesystem refuses a hard link here (another device, no link support): copy instead. */
 const LINK_REFUSED: ReadonlySet<string> = new Set(['EXDEV', 'EPERM', 'ENOTSUP']);
 
-/** A resumed step: the run's own name is already this very file. */
-async function linkedAlready(error: unknown, target: string, ino: number): Promise<boolean> {
-	return (error as { code?: string }).code === 'EEXIST' && (await stat(target)).ino === ino;
+/**
+ * A resumed step: the run's own name is already this dump — the very file (a
+ * link), or a PUBLISHED copy (only a complete, size-checked copy is ever renamed
+ * to the name, so a present one with the dump's size and mtime is it).
+ */
+async function ownedAlready(
+	error: unknown,
+	target: string,
+	original: SourceFacts,
+): Promise<boolean> {
+	if ((error as { code?: string }).code !== 'EEXIST') return false;
+	const present = await stat(target);
+	if (present.ino === original.ino) return true;
+	return present.size === original.size && present.mtimeMs === original.mtime.getTime();
+}
+
+/** Copy to a temp sibling with the dump's times, fsync it, read its size back, rename it in. */
+async function publishCopy(
+	source: string,
+	target: string,
+	original: SourceFacts,
+	fs: RunBackupFs,
+): Promise<void> {
+	const temp = tempPathFor(target);
+	try {
+		await fs.copyFile(source, temp, fsConstants.COPYFILE_EXCL);
+		await utimes(temp, original.atime, original.mtime);
+		await fs.sync(temp, false);
+		const copied = await stat(temp);
+		if (copied.size !== original.size) {
+			throw new DedaloError('internal.invariant', {
+				message: `run backup: the copy of ${source} holds ${copied.size} bytes, the dump ${original.size}`,
+			});
+		}
+		await rename(temp, target);
+	} finally {
+		await rm(temp, { force: true });
+	}
 }
 
 /**
