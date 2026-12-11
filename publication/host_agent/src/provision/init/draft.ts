@@ -203,6 +203,7 @@ export interface DraftDeclaration {
   readonly bun_bin?: string;
   readonly v2?: Partial<HostDeclaration['v2']>;
   readonly releases_retained?: number;
+  readonly audit_retention_months?: number;
   readonly paths?: HostDeclaration['paths'];
   /** Draft-only (one machine): the work system this instance pairs with, as its panel knows itself. */
   readonly work?: DraftWork;
@@ -210,6 +211,19 @@ export interface DraftDeclaration {
   readonly databases?: DraftDatabases;
   /** Draft-only: the work system's entity name, written as API v1's API_ENTITY (draftEntityProblem). */
   readonly entity?: string;
+}
+
+/**
+ * The declaration keys init never reads, proposes nor asks: the draft's value is the declaration's,
+ * verbatim, when it states one (a re-run's draft IS the existing declaration, run.ts). A key the
+ * schema accepts and this list forgets is DROPPED on every re-run (RCY-263: audit_retention_months)
+ * — tests/init_draft.test.ts 'DECLARATION_KEY_ORDER census' round-trips every key.
+ */
+const CARRIED_VERBATIM = Object.freeze(['releases_retained', 'audit_retention_months', 'paths'] as const);
+
+/** The CARRIED_VERBATIM keys the draft states. */
+function carriedVerbatim(draft: DraftDeclaration): Partial<Pick<HostDeclaration, (typeof CARRIED_VERBATIM)[number]>> {
+  return Object.fromEntries(CARRIED_VERBATIM.filter(key => draft[key] !== undefined).map(key => [key, draft[key]]));
 }
 
 /**
@@ -1182,8 +1196,7 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
     ...(phpBin === undefined ? {} : { php_bin: phpBin }),
     bun_bin: bunBin,
     v2: { ...v2, user: v2User, group: v2Group },
-    ...(draft.releases_retained === undefined ? {} : { releases_retained: draft.releases_retained }),
-    ...(draft.paths === undefined ? {} : { paths: draft.paths }),
+    ...carriedVerbatim(draft),
   };
   let layout: AgentLayout | null = null;
   let layoutError: string | null = null;

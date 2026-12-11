@@ -54,7 +54,29 @@ Merged since the last release; these ship with the next one.
     and says which schema was named. See
     [when init asks for the account](./install/publication_host_one_machine.md#when-init-asks-for-the-account).
 
+- **Site builder: `provision adopt` no longer moves a tree a planted link names**
+
+    Adopting a pre-instance install moves each release store and the audit trail into the new
+    layout, as root. Those trees sit under roots the old service user owns. Before, a symbolic
+    link planted on the way (for example `PREPROD_ROOT/.releases` pointing elsewhere) made root
+    move whatever it named — another museum's store, or a system directory — into this
+    museum's webspace. Now the move refuses a link in any directory root does not own alone,
+    and it moves only a real directory (or, for the audit trail, a regular file) owned by the
+    service user named in the old unit. A refused step names the path and moves nothing. The
+    same pinned walk now covers the files `provision remove` deletes. See
+    [Adopting an existing single install](./administration/site_builder.md#adopting-an-existing-single-install).
+
 #### Fixed
+
+- **Publication host: re-running init no longer drops a declared `audit_retention_months`.**
+
+    Before, `install.sh` or `provision init` rewrote the instance declaration without
+    `audit_retention_months`, on the first run with a draft that held it and on every re-run
+    after it was added by hand. The audit rotation then went back to keeping every sealed
+    segment, with only a generic diff line in the plan (none under `--yes`). The key is now
+    carried like every other declaration key, and a gate round-trips every key the declaration
+    has through init. If you declared a retention, check that your declaration still holds it
+    after this update; see [the audit trail](./install/publication_host_operations.md#the-audit-trail).
 
 - **A site builder answering with a malformed pairing fingerprint is refused as a pairing mismatch, not as an internal error.**
 

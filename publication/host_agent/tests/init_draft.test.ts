@@ -10,6 +10,7 @@ import { DEFAULTS, LAYOUTS, addressFamily, completeDraft, describeVhost, draftSe
   installedHome, layoutDecisionFor, versionAtLeast, vhostSha8, draftWorkProblem, draftDatabasesProblem, proposedEngineGroup } from '../src/provision/init/draft';
 import { DRAFT_APIS, DraftError, draftSchema, parseDraft } from '../src/provision/init/draft_schema';
 import type { HostFacts } from '../src/provision/init/types';
+import type { HostDeclaration } from '../src/provision/layout';
 import { DECLARATION_KEY_ORDER, canonicalDeclaration, parseDeclaration } from '../src/provision/schema';
 import { unixDeclaration } from './fixtures/provision_declaration';
 import { DOMAIN, HOME, INSTANCE, appStreamFpm, debianFpm, debianHost, declaredFresh, draft, elHost, remiFpm, v2Draft, vhost, workUnit } from './fixtures/init_drafts';
@@ -418,6 +419,87 @@ describe("a re-run never moves an installed site: the existing declaration's hom
       expect(completion.decisions.map(row => row.id).filter(id => /home/.test(id)), root).toEqual([]);
     }
   });
+});
+
+/* ── completeDraft carries EVERY declaration key (RCY-263) ─────────────────────────────── */
+
+/**
+ * The class, not the instance: `audit_retention_months` was accepted by the draft schema and
+ * dropped by completeDraft's explicit field list, so every re-run rewrote the declaration without
+ * it. A declaration that sets EVERY key DECLARATION_KEY_ORDER names (three situations, because
+ * some keys exclude others: TLS has no engine_group, nginx_map is nginx's), completed with itself
+ * as both the draft and the existing declaration, must come back byte-for-byte. A future key no
+ * situation sets fails the census; one completeDraft forgets fails its round trip.
+ */
+describe('completeDraft carries every declaration key (DECLARATION_KEY_ORDER census)', () => {
+  type Order = { readonly [key: string]: Order | null };
+  const leaves = (order: Order, at = ''): string[] =>
+    Object.entries(order).flatMap(([key, child]) => (child === null ? [`${at}${key}`] : leaves(child, `${at}${key}.`)));
+  const present = (value: unknown, order: Order, at = ''): string[] =>
+    Object.entries(order).flatMap(([key, child]) => {
+      const own = (value as Record<string, unknown> | undefined)?.[key];
+      if (own === undefined) return [];
+      return child === null ? [`${at}${key}`] : present(own, child, `${at}${key}.`);
+    });
+  const completed = (raw: DraftDeclaration, facts: HostFacts) => valid(completeDraft(raw, facts)).declaration;
+
+  /** Every operator-declared optional key, on the one-machine Apache home with API v1. */
+  const everyOptional = (): [HostDeclaration, HostFacts] => {
+    const base = completed(draft(), debianHost());
+    const declaration: HostDeclaration = {
+      ...base,
+      web: { ...base.web, log_dirs: ['/var/log/apache2'] },
+      site: { ...(base.site as NonNullable<HostDeclaration['site']>), home: HOME, os_family: 'debian', api_paths: { v1: '/api/v1', v2: '/api/v2' } },
+      media: { ...base.media, selinux_label: true },
+      releases_retained: 4,
+      audit_retention_months: 120,
+      paths: {
+        config_base: '/etc/dedalo_pubhost',
+        unit_dir: '/etc/systemd/system',
+        sudoers_dir: '/etc/sudoers.d',
+        polkit_rules_dir: '/etc/polkit-1/rules.d',
+        host_base: '/etc/dedalo_publication_host',
+        nginx_conf_d: '/etc/nginx/conf.d',
+        fpm_pool_dir: '/etc/php/8.2/fpm/pool.d',
+        v1_var_base: '/var/lib/dedalo_v1',
+        web_log_base: '/var/log/dedalo',
+        logrotate_dir: '/etc/logrotate.d',
+      },
+    };
+    return [declaration, debianHost()];
+  };
+  /** A pairing over mTLS: listen.host and listen.port. */
+  const overTls = (): [HostDeclaration, HostFacts] => [
+    completed(v2Draft({ listen: { kind: 'tls', host: '10.8.0.2', port: 7443 } }), elHost()),
+    elHost(),
+  ];
+  /** nginx with conf.d inside http{} (web.nginx_map), a vhost logging nowhere of its own (site.web_logs, READ). */
+  const nginxSite = (): [HostDeclaration, HostFacts] => {
+    const base = debianHost();
+    const facts: HostFacts = {
+      ...base,
+      web: { ...base.web, candidates: ['nginx'], server: 'nginx', unit: 'nginx', confDInHttp: true, vhosts: [vhost({ errorLog: null, accessLogs: [] })] },
+    };
+    return [completed(v2Draft(), facts), facts];
+  };
+  const SITUATIONS = { everyOptional, overTls, nginxSite } as const;
+
+  test('the situations together set every key the declaration has', () => {
+    const set = new Set(Object.values(SITUATIONS).flatMap(make => present(make()[0], DECLARATION_KEY_ORDER as Order)));
+    expect(leaves(DECLARATION_KEY_ORDER as Order).filter(path => !set.has(path))).toEqual([]);
+  });
+
+  for (const [name, make] of Object.entries(SITUATIONS)) {
+    test(`${name}: completed with itself as the draft and as the existing declaration, it comes back byte-for-byte`, () => {
+      const [declaration, facts] = make();
+      // a valid declaration, as provision apply reads it
+      expect(parseDeclaration(JSON.parse(canonicalDeclaration(declaration)), name).declaration).toBeDefined();
+      const again = completeDraft(declaration as DraftDeclaration, facts, { existing: declaration });
+      expect(canonicalDeclaration(valid(again).declaration)).toBe(canonicalDeclaration(declaration));
+      // and from the draft alone (a first run with --draft holding it)
+      expect(canonicalDeclaration(valid(completeDraft(declaration as DraftDeclaration, facts)).declaration)).toBe(canonicalDeclaration(declaration));
+    });
+  }
 });
 
 describe('completeDraft: fields', () => {
