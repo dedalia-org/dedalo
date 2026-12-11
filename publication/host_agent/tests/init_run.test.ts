@@ -437,6 +437,7 @@ function makeWorld(options: WorldOptions = {}): World {
           : dumpIncludes(l).includes(join(l.instanceDir, 'web.apache.conf')),
   });
   const provisionDeps: ProvisionDeps = {
+    hostIds: () => null, // no host user table in the fake: declared group names only
     readDeclaration: path => host.readRootFile(path),
     listDeclarations,
     canonical: path => path,

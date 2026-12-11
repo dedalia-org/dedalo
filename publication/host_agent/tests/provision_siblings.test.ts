@@ -3,7 +3,7 @@
  * The CLI wiring (reading, parsing, refusing) is held by tests/provision_cli.test.ts.
  */
 import { describe, expect, test } from 'bun:test';
-import { type ProvisionDeps, siblingProblems } from '../src/provision/cli';
+import { hostDeps, hostSiblingIds, type ProvisionDeps, siblingProblems } from '../src/provision/cli';
 import type { HostDeclaration } from '../src/provision/layout';
 import { derive } from '../src/provision/layout';
 import type { PathFacts } from '../src/provision/plan';
@@ -320,7 +320,7 @@ describe('the CLI passes the host ids (cli.ts readSiblings → siblingRefusals)'
       listDeclarations: () => [OWN, OTHER],
       canonical: (path: string) => path,
       lstat: (path: string) => (path.endsWith('.json') ? file : dir),
-      ...(ids === undefined ? {} : { hostIds: () => ids }),
+      hostIds: () => ids ?? null,
     }) as unknown as ProvisionDeps;
 
   test("a gid-only clash is refused through the CLI's own door, and only with the ids", () => {
@@ -328,5 +328,19 @@ describe('the CLI passes the host ids (cli.ts readSiblings → siblingRefusals)'
     const ids = hostIds({ 'dedalo-api-v2': 5001 }, { 'pubhost-other': [5001] });
     expect(siblingProblems(layout, OWN, deps(ids), new Set()).join('\n')).toContain("agent_user 'pubhost-other''s primary group");
     expect(siblingProblems(layout, OWN, deps(undefined), new Set())).toEqual([]);
+  });
+
+  // second review of C7b (S2): the PRODUCTION factory answers the host's ids (a null there falls back
+  // to names with every harness green), and they come from the closed provisioner exec's own doors.
+  test('hostDeps answers the host ids, routed to the provisioner exec (getent group / id -G)', () => {
+    expect(hostDeps().hostIds()).not.toBeNull();
+    const calls: string[] = [];
+    const ids = hostSiblingIds({
+      groupId: name => (calls.push(`groupId ${name}`), 5001),
+      userGroups: user => (calls.push(`userGroups ${user}`), { primary: 5001, all: [5001, 5002] }),
+    });
+    expect(ids.groupId('dedalo-api-v2')).toBe(5001);
+    expect(ids.userGroups('pubhost-other')).toEqual({ primary: 5001, all: [5001, 5002] });
+    expect(calls).toEqual(['groupId dedalo-api-v2', 'userGroups pubhost-other']);
   });
 });

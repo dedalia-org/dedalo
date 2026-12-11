@@ -85,6 +85,7 @@ function harness(
     reads,
     locks,
     deps: {
+      hostIds: () => null, // no host user table in the harness: declared group names only
       lock: (instance, mode, verb) => {
         const scripted = options.lock;
         if (scripted !== undefined && 'busy' in scripted) {

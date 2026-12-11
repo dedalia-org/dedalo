@@ -258,11 +258,12 @@ export interface ProvisionDeps {
   lock(instance: string, mode: LockMode, verb: string): LockHandle;
   /**
    * RCY-271: the host's group and account ids, so the sibling judgment (siblings.ts) compares
-   * groups BY gid — a principal's primary group has no name in any declaration. hostDeps always
-   * answers; a harness without a host may omit it, and the judgment then compares declared group
-   * names only.
+   * groups BY gid — a principal's primary group has no name in any declaration. REQUIRED (second
+   * review of C7b, S2): an optional member let hostDeps drop it and the judgment fall back to names
+   * with every gate green; now omitting it is a tsc error. hostDeps answers the host's ids; a
+   * harness without a host says so explicitly with null (declared group NAMES only).
    */
-  hostIds?(): SiblingIds;
+  hostIds(): SiblingIds | null;
 }
 
 function readOrNull(path: string): string | null {
@@ -475,7 +476,7 @@ function readSiblings(
       );
     }
   }
-  return { problems: [...problems, ...siblingRefusals(layout, siblings, deps.hostIds?.() ?? null)], siblings };
+  return { problems: [...problems, ...siblingRefusals(layout, siblings, deps.hostIds())], siblings };
 }
 
 export interface RunOptions {
