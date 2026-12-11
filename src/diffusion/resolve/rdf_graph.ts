@@ -314,14 +314,29 @@ function textEntriesOf(atoms: MetaValueIR[], where: string): TextEntry[] {
 	return entries;
 }
 
-/** Replace every `${id}` of a template by the FIRST entry value per id (str_replace chain). */
-function fillTemplate(template: string, entries: TextEntry[], nullAs: string): string {
-	let text = template;
+/** A `${id}` placeholder of a text_format / php_formula template. */
+const TEMPLATE_TOKEN_RE = /\$\{([^}]*)\}/g;
+
+/**
+ * Replace every `${id}` of a template by the FIRST entry value per id; a
+ * placeholder no entry names stays as written. ONE PASS over the TEMPLATE
+ * (RCX-038): the retired str_replace chain substituted over the running
+ * output, so a value carrying another placeholder's token (`${b}` typed into a
+ * title) was itself replaced by the next entry — published text an editor did
+ * not write. A value is inserted once and never re-read.
+ * Exported for its gate (diffusion_rdf_template_single_pass.test.ts).
+ */
+export function fillTemplate(
+	template: string,
+	entries: readonly { id: string | null; value: string | null | undefined }[],
+	nullAs: string,
+): string {
+	const values = new Map<string, string>();
 	for (const entry of entries) {
-		if (entry.id === null) continue;
-		text = text.split(`\${${entry.id}}`).join(entry.value ?? nullAs);
+		if (entry.id === null || values.has(entry.id)) continue;
+		values.set(entry.id, entry.value ?? nullAs);
 	}
-	return text;
+	return template.replace(TEMPLATE_TOKEN_RE, (token, id: string) => values.get(id) ?? token);
 }
 
 /** The default branch: one literal per published lang. */

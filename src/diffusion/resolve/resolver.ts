@@ -1095,7 +1095,7 @@ export async function resolveComponentFnAtoms(
 }
 
 /** A stored tags_reference locator: the companion portal's saved rows. */
-interface ReferenceTagLocator {
+export interface ReferenceTagLocator {
 	tag_id?: unknown;
 	tag_type?: unknown;
 	[extra: string]: unknown;
@@ -1151,51 +1151,7 @@ async function v5ReferencesHtmlAtoms(
 		// PHP !empty($diffusion_value): '' AND '0' are both "no data".
 		if (typeof raw !== 'string' || raw === '' || raw === '0') continue;
 
-		let value = raw;
-		if (tagsReferenceTipo !== null) {
-			// TR::get_mark_pattern('reference', true): the IN tag and the OUT tag
-			// (`\/{0,1}`) alike, which is what makes the oracle's even/odd pairing
-			// work — match 0 an in-tag, match 1 its out-tag (linear scan, RCD-02b).
-			const matches = scanMarks(raw, REFERENCE_SHAPE);
-			for (let index = 0; index < matches.length; index += 2) {
-				const inMatch = matches[index];
-				const tagId = inMatch?.id;
-				if (inMatch === undefined || tagId === undefined) continue;
-				const locator = locators.find(
-					(candidate) =>
-						Number(candidate?.tag_id) === Number(tagId) && candidate?.tag_type === 'reference',
-				);
-				if (locator === undefined) continue;
-
-				// The published locator carries NO `id`. v7 stores a per-item `id` on
-				// every component item; v6 never had one in the tag payload, and the
-				// oracle json_encodes the locator as its get_data() returned it. Keeping
-				// it would put `'id':1,` into every published reference tag — a byte
-				// difference on already-published pages.
-				const { id: _storedItemId, ...publishedLocator } = locator;
-				// section_id publishes as a STRING. v7 stores it int-canonical
-				// (WC-2026-08-10-section-id-int-canonical) but v6 embedded the string form
-				// in the tag payload, and the pages already published read it as one — the
-				// same v6-compat coercion parser_locator::get_v6_section_id makes for
-				// migrated section_id columns.
-				if (publishedLocator.section_id !== undefined && publishedLocator.section_id !== null) {
-					publishedLocator.section_id = String(publishedLocator.section_id);
-				}
-				const dataString = JSON.stringify(publishedLocator).replaceAll('"', "'");
-				value = value.replace(
-					inMatch.mark,
-					`[reference-n-${tagId}-reference ${tagId}-data:[${dataString}]:data]`,
-				);
-				const outMatch = matches[index + 1];
-				if (outMatch?.mark.startsWith('[/reference') === true) {
-					value = value.replace(
-						outMatch.mark,
-						`[/reference-n-${tagId}-reference ${tagId}-data:[${dataString}]:data]`,
-					);
-				}
-			}
-		}
-
+		const value = tagsReferenceTipo === null ? raw : inlineReferenceLocators(raw, locators);
 		out.push({
 			kind: 'scalar',
 			value: await parseTagValueToHtml(value, svgTagPathMemo),
@@ -1204,6 +1160,77 @@ async function v5ReferencesHtmlAtoms(
 		});
 	}
 	return out;
+}
+
+/**
+ * The published payload of one stored tags_reference locator: NO `id` (v7
+ * stores a per-item id; v6 never had one in the tag payload — keeping it would
+ * put `'id':1,` into every published reference tag) and section_id as a STRING
+ * (v7 stores it int-canonical, WC-2026-08-10-section-id-int-canonical; v6
+ * embedded the string form and already-published pages read it as one — the
+ * coercion parser_locator::get_v6_section_id makes). JSON with " swapped for '
+ * (the oracle's str_replace: the tag syntax cannot carry double quotes).
+ */
+function publishedReferenceData(locator: ReferenceTagLocator): string {
+	const { id: _storedItemId, ...publishedLocator } = locator;
+	if (publishedLocator.section_id !== undefined && publishedLocator.section_id !== null) {
+		publishedLocator.section_id = String(publishedLocator.section_id);
+	}
+	return JSON.stringify(publishedLocator).replaceAll('"', "'");
+}
+
+/** The stored locator of reference tag `tagId` (tag_type 'reference'), if any. */
+function referenceLocatorOf(
+	locators: ReferenceTagLocator[],
+	tagId: string,
+): ReferenceTagLocator | undefined {
+	return locators.find(
+		(candidate) =>
+			Number(candidate?.tag_id) === Number(tagId) && candidate?.tag_type === 'reference',
+	);
+}
+
+/**
+ * Re-inline each reference tag's stored locator into its in AND out tag
+ * (get_diffusion_v5_references_html). TR::get_mark_pattern('reference', true)
+ * matches the IN tag and the OUT tag alike, so matches alternate: match 0 an
+ * in-tag, match 1 its out-tag — EVEN indices only, the out tag rewritten as
+ * part of its in tag's iteration (an out tag is rewritten only when it IS an
+ * out tag). An in-tag with no stored locator is left untouched.
+ *
+ * ONE PASS over the SOURCE text, spliced at each mark's own offsets
+ * (RCY-249). The retired `value.replace(mark, string)` read the REPLACEMENT
+ * as a pattern — `$'` / `` $` `` / `$&` in an editor-saved locator value
+ * expanded to the text after/before the match, doubling the value per tag
+ * (2^N, an OOM'd runner) — and re-searched the RUNNING output, so a later mark
+ * could match text an earlier rewrite inserted. A splice inserts the locator
+ * JSON literally (PHP str_replace has no special patterns) and never looks at
+ * what it wrote. Exported for its gate (diffusion_reference_inline.test.ts).
+ */
+export function inlineReferenceLocators(raw: string, locators: ReferenceTagLocator[]): string {
+	const matches = scanMarks(raw, REFERENCE_SHAPE);
+	const rewrites = new Map<number, string>();
+	for (let index = 0; index < matches.length; index += 2) {
+		const tagId = matches[index]?.id;
+		if (tagId === undefined) continue;
+		const locator = referenceLocatorOf(locators, tagId);
+		if (locator === undefined) continue;
+		const data = publishedReferenceData(locator);
+		rewrites.set(index, `[reference-n-${tagId}-reference ${tagId}-data:[${data}]:data]`);
+		if (matches[index + 1]?.mark.startsWith('[/reference') === true) {
+			rewrites.set(index + 1, `[/reference-n-${tagId}-reference ${tagId}-data:[${data}]:data]`);
+		}
+	}
+	if (rewrites.size === 0) return raw;
+	const parts: string[] = [];
+	let kept = 0;
+	for (const [index, text] of rewrites) {
+		const match = matches[index] as (typeof matches)[number];
+		parts.push(raw.slice(kept, match.start), text);
+		kept = match.end;
+	}
+	parts.push(raw.slice(kept));
+	return parts.join('');
 }
 
 /**
