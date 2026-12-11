@@ -24,9 +24,11 @@
  * one whose domain lapsed and was registered again, or a provider that is compromised could hang
  * or crash the tab of everyone who opens the record, and `nosniff` and the sandbox do nothing
  * about that. So the header of each type is read for its width and height (PNG IHDR, GIF logical
- * screen grown by its frame — one frame only, RCX-229 — JPEG start-of-frame, WebP VP8 / VP8L /
- * VP8X) and an image over `RELAYED_IMAGE_LIMITS` —
- * or one whose header does not state a size — is not relayed. The ceiling is generous for what a
+ * screen grown by its frame, JPEG start-of-frame, WebP VP8 / VP8L / VP8X) and an image over
+ * `RELAYED_IMAGE_LIMITS` — or one whose header does not state a size — is not relayed. A map
+ * tile is ONE picture, in every type: an animation multiplies the decode work by its frame
+ * count, so an animated GIF (RCX-229), an APNG (acTL) or an animated WebP (VP8X animation flag
+ * or an ANMF chunk) states no size (RCY-254). The ceiling is generous for what a
  * map asks for (a tile is 256 px, a retina tile 512, a free WMS image at most 1024 per side) and
  * far under what a decoder chokes on.
  *
@@ -121,10 +123,31 @@ function fourcc(bytes: Uint8Array, at: number): string {
 	);
 }
 
-/** PNG: the IHDR chunk must come first (8-byte signature, 4-byte length, "IHDR"), then width and height. */
+/**
+ * PNG: the IHDR chunk must come first (8-byte signature, 4-byte length, "IHDR"), then width
+ * and height. An APNG is no size at all (RCY-254 — the GIF rule below, for every animated
+ * type): its IHDR states only the canvas, while an acTL announces thousands of full-canvas
+ * frames a browser decodes one by one.
+ */
 function pngSize(bytes: Uint8Array): ImageSize | null {
 	if (bytes.length < 24 || fourcc(bytes, 12) !== 'IHDR') return null;
+	if (pngAnimated(bytes)) return null;
 	return { width: u32be(bytes, 16), height: u32be(bytes, 20) };
+}
+
+/**
+ * Whether the chunks before the first IDAT carry an acTL (the APNG animation control, which
+ * the format requires BEFORE the image data). Walked by each chunk's own length (12 bytes of
+ * length + type + CRC around its data), as a decoder reads them; the walk ends at IDAT/IEND
+ * or where the bytes end.
+ */
+function pngAnimated(bytes: Uint8Array): boolean {
+	for (let cursor = 8; cursor + 8 <= bytes.length; cursor += 12 + u32be(bytes, cursor)) {
+		const type = fourcc(bytes, cursor + 4);
+		if (type === 'acTL') return true;
+		if (type === 'IDAT' || type === 'IEND') return false;
+	}
+	return false;
 }
 
 /**
@@ -224,10 +247,30 @@ function webpLosslessSize(bytes: Uint8Array): ImageSize | null {
 	return { width: (word & 0x3fff) + 1, height: ((word >>> 14) & 0x3fff) + 1 };
 }
 
-/** WebP VP8X (extended): flags and 3 reserved bytes, then canvas width-1 and height-1 as 24-bit numbers. */
+/** The VP8X flags bit that announces an animation (flags byte at offset 20). */
+const WEBP_ANIMATION_FLAG = 0x02;
+
+/**
+ * WebP VP8X (extended): flags and 3 reserved bytes, then canvas width-1 and height-1 as 24-bit
+ * numbers. An ANIMATED WebP is no size at all (RCY-254, the one-frame law): the animation flag,
+ * or any ANMF frame chunk after the VP8X header, refuses it.
+ */
 function webpExtendedSize(bytes: Uint8Array): ImageSize | null {
 	if (bytes.length < 30) return null;
+	if (((bytes[20] ?? 0) & WEBP_ANIMATION_FLAG) !== 0 || webpHasChunk(bytes, 30, 'ANMF')) {
+		return null;
+	}
 	return { width: u24le(bytes, 24) + 1, height: u24le(bytes, 27) + 1 };
+}
+
+/** Whether a RIFF chunk of `type` follows `at` (each chunk: fourcc, 32-bit size, data padded to even). */
+function webpHasChunk(bytes: Uint8Array, at: number, type: string): boolean {
+	for (let cursor = at; cursor + 8 <= bytes.length; ) {
+		if (fourcc(bytes, cursor) === type) return true;
+		const size = u32le(bytes, cursor + 4);
+		cursor += 8 + size + (size & 1);
+	}
+	return false;
 }
 
 /** The reader of each WebP first chunk; any other chunk is "no size". */
