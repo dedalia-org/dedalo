@@ -32,6 +32,10 @@
  *      partial view (review DE4): a hidden root beside a visible orphan links
  *      nothing (no repoint of the shared registry); a hidden root alone mints
  *      nothing (no duplicate root); both answer ONE neutral sentence.
+ *   E. the ONE disclosure the rule keeps (review R2-2): to a scoped asker an
+ *      empty section reads "ensure creates the root", a section whose only
+ *      records they cannot see reads the withheld sentence — that existence bit,
+ *      no id, no count.
  *   C. the maintenance reconcile apply (reconcile_status.run_reconcile), pressed
  *      by the non-admin: ensure runs AS THEM — no grant → untouched; level 2 →
  *      named, and the TM row names them, never the superuser (RCY-070).
@@ -538,6 +542,22 @@ describe('ensure names a foreign root only under the actor’s write grant (RCX-
 
 		// CONTROL — the system's view of the same section: ambiguous, also nothing written.
 		expect(await checkDetail('root_model', null)).toContain('ambiguous');
+	}, 60_000);
+
+	test('E. the ONE accepted disclosure: to a scoped asker, "empty" means no record at all — a hidden one reads withheld', async () => {
+		await grantTarget(1);
+		const viewer = await resolvePrincipal(ACL_NON_ADMIN_USER_ID);
+		// A section holding no record at all: the mint is offered (their create rule decides it).
+		await sql.unsafe('DELETE FROM matrix_test WHERE section_tipo = $1', [TARGET]);
+		expect(await checkDetail('root_model', viewer)).toContain('ensure creates the root');
+		// One record they cannot see: the SAME view of theirs (nothing visible) now reads
+		// withheld — the existence of out-of-scope records is what tells the two apart, and
+		// nothing else (no id, no count).
+		await plantVisibleOrphan(ROOT_ID);
+		await moveToProject(ROOT_ID, OTHER_PROJECT);
+		const hidden = await checkDetail('root_model', viewer);
+		expect(hidden).toContain('an administrator must link it');
+		expect(hidden).not.toContain(`${TARGET}/`);
 	}, 60_000);
 
 	test('C. the maintenance reconcile apply runs AS the person who pressed it', async () => {

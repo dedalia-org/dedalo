@@ -432,7 +432,14 @@ async function pickRootRecord(sectionTipo: string): Promise<RootPick> {
  * act only on what they could act on anyway: an empty section (a mint under
  * their create rule), or a single root they can see. Anything else — an
  * ambiguous section, a root outside their view — is ONE neutral answer
- * (`withheld`), so the reply tells nothing about records they cannot see.
+ * (`withheld`): which of those it is, and any id, stays untold.
+ *
+ * ONE DISCLOSURE, ACCEPTED (review R2-2): for a scoped asker 'empty' means the
+ * section holds NO record at all — theirs or anyone's — so 'empty' vs `withheld`
+ * tells a curator whether records they cannot see exist there (never how many,
+ * nor which). Accepted because the mint needs it: refusing 'empty' too would
+ * stop a non-admin from starting the root of an empty section they may create
+ * in. Pinned by hierarchy_root_name_grant_native E.
  */
 async function rootPickIn(sectionTipo: string, probe: RootProbe): Promise<RootPick | 'withheld'> {
 	const pick = await pickRootRecord(sectionTipo);
