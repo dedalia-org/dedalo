@@ -114,6 +114,9 @@ function fragmentsForWords(
   maxChars: number,
   maxOccurrences: number,
 ): RawFragment[] {
+  // Text only: a decoded JSON cell is not a text to cut (an array's slice is an array, whose
+  // `replace` threw — RCY-280). Callers pass the stored string; anything else has no passage.
+  if (typeof text !== 'string') return [];
   const scanText = text.length > MAX_SCAN_LENGTH ? text.slice(0, MAX_SCAN_LENGTH) : text;
   const fragments: RawFragment[] = [];
 
@@ -160,19 +163,46 @@ function fragmentsForWords(
  * be a fact the source never asserted.
  */
 export function pageAtPosition(text: string, position: number): number | undefined {
-  // Rebuilt from `.source` per call rather than reusing the /g constant: a global
-  // regex carries a mutable `lastIndex`, so a shared instance would make each call's
-  // result depend on where the previous one stopped.
+  return pagesAtPositions(text, [position])[0];
+}
+
+/** The longest `[page-n-N]` marker the lookup reads past a position (a page number of ≤ 22 digits). */
+const PAGE_MARKER_MAX_CHARS = 32;
+
+/**
+ * pageAtPosition for many positions in ONE pass (RCY-281): the markers are collected once,
+ * from the text UP TO the last position (plus one marker's length) — never past it, so the
+ * cost is the scanned prefix every fragment position lies in (MAX_SCAN_LENGTH), not the whole
+ * text. A lookup per fragment used to walk the WHOLE text to its end when no marker followed
+ * the hit: up to 100 full scans of an uncapped text per request. Each position is then a
+ * binary search over the markers.
+ */
+export function pagesAtPositions(text: string, positions: readonly number[]): (number | undefined)[] {
+  const markers = pageMarkersUpTo(text, Math.max(-1, ...positions));
+  return positions.map(position => lastPageAtOrBefore(markers, position));
+}
+
+/** Every `[page-n-N]` marker that STARTS at or before `last`, in text order. */
+function pageMarkersUpTo(text: string, last: number): { index: number; page: number }[] {
+  if (last < 0) return [];
+  // Rebuilt from `.source`: a shared /g regex carries a mutable `lastIndex` between callers.
   const pattern = new RegExp(PAGE_TAG_PATTERN.source, 'g');
-  let page: number | undefined;
-  let match: RegExpExecArray | null;
-
-  while ((match = pattern.exec(text)) !== null) {
-    // Markers announce what FOLLOWS them, so the answer is the last one at or before
-    // the position; once the scan passes it, nothing later can change the answer.
-    if (match.index > position) break;
-    page = parseInt(match[1], 10);
+  const markers: { index: number; page: number }[] = [];
+  for (const match of text.slice(0, last + PAGE_MARKER_MAX_CHARS).matchAll(pattern)) {
+    if (match.index > last) break;
+    markers.push({ index: match.index, page: parseInt(match[1], 10) });
   }
+  return markers;
+}
 
-  return page;
+/** Markers announce what FOLLOWS them: the page of the last one at or before `position`. */
+function lastPageAtOrBefore(markers: readonly { index: number; page: number }[], position: number): number | undefined {
+  let lo = 0;
+  let hi = markers.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (markers[mid].index <= position) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo === 0 ? undefined : markers[lo - 1].page;
 }

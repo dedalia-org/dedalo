@@ -24,7 +24,9 @@ import { avSchema } from '../config';
 import { parseJsonStrings } from '../utils/parse-json';
 import { AvNotConfiguredError, FulltextNotConfiguredError, NotFoundError, ValidationError } from '../errors';
 import { COLUMNS, MAX_RESOLVE_ROWS } from '../constants';
-import { extractFragments, extractPreviewFragments, pageAtPosition, splitTerms } from '../utils/fragments';
+import { extractFragments, extractPreviewFragments, pagesAtPositions, splitTerms } from '../utils/fragments';
+import type { RawFragment } from '../utils/fragments';
+import { chargeAddedBytes } from '../security/request-budget';
 import { buildTimeline, fragmentWindow, mediaWindowUrl, posterframeUrl, subtitlesWindowUrl } from '../utils/timecode';
 import { resolveRelations, resolveInverseRelations, normalizeResolveRelations, normalizeResolveInverseRelations } from './resolve.service';
 import type { ResolveNotice } from './resolve.service';
@@ -173,11 +175,13 @@ export async function fulltextSearch(
     // term written `+guerra` simply finds nothing to highlight — the row is still returned.
     // The PREVIEW splitter skips a word over MAX_TERM_LENGTH rather than refusing it: q was
     // validated and answered; decoration must never turn that answer into a 400 (RCX-266).
-    rows = parseJsonStrings(result as Record<string, unknown>[]).map(row => {
-      const text = (row[column] as string) || '';
-      const fragments = extractPreviewFragments(text, q, 320, 3);
-      return { ...row, fragments };
-    });
+    // The preview is cut from the RAW stored text, before parseJsonStrings (RCY-280): a
+    // FULLTEXT column holding a JSON array decodes to an array, and cutting that threw. Each
+    // row's previews are charged as they are built (RCY-274): decoration is response weight
+    // the read never counted.
+    const read = result as Record<string, unknown>[];
+    const previews = read.map(row => chargedPreview(row[column], q));
+    rows = parseJsonStrings(read).map((row, i) => ({ ...row, fragments: previews[i] }));
 
     const relMap = normalizeResolveRelations(options.resolve_relations);
     const invMap = normalizeResolveInverseRelations(options.resolve_inverse_relations);
@@ -204,6 +208,13 @@ export async function fulltextSearch(
   }
 
   return { rows, total, notices };
+}
+
+/** A row's result preview, charged to the request's result budget (RCY-274); [] for a non-text cell. */
+function chargedPreview(text: unknown, q: string): RawFragment[] {
+  const fragments = typeof text === 'string' ? extractPreviewFragments(text, q, 320, 3) : [];
+  chargeAddedBytes({ fragments });
+  return fragments;
 }
 
 export interface FragmentOptions {
@@ -285,11 +296,13 @@ export async function textFragments(
   const row = await fetchRecordText(db, table, id, [column], lang);
   const text = (row[column] as string) || '';
 
-  return extractFragments(text, terms, max_characters, max_occurrences).map(fragment => ({
-    text: fragment.text,
-    page: pageAtPosition(text, fragment.position),
-    position: fragment.position,
-  }));
+  const raw = extractFragments(text, terms, max_characters, max_occurrences);
+  // One page pass over the scanned prefix for every fragment (RCY-281).
+  const pages = pagesAtPositions(text, raw.map(fragment => fragment.position));
+  const fragments = raw.map((fragment, i) => ({ text: fragment.text, page: pages[i], position: fragment.position }));
+  // The excerpts are response weight the read did not count (RCY-274).
+  chargeAddedBytes(fragments);
+  return fragments;
 }
 
 /**
@@ -330,7 +343,7 @@ export async function avFragments(
       remaining.set(word, left - found.length);
       return found;
     });
-    return raw.map(fragment => {
+    const fragments = raw.map(fragment => {
       const { tcIn, tcOut } = fragmentWindow(timeline, fragment.start, fragment.end);
       return {
         transcription: fragment.text,
@@ -338,6 +351,9 @@ export async function avFragments(
         speakers: [],
       };
     });
+    // The excerpts are response weight the read did not count (RCY-274), charged per tape.
+    chargeAddedBytes(fragments);
+    return fragments;
   });
 }
 

@@ -117,6 +117,17 @@ export function chargeResultCost(rows: number, bytes: number): void {
   if (resultBudgetSpent(budget)) throw resultTooLarge(budget);
 }
 
+/**
+ * Charge what a service ADDS to a response after its read — result previews, fragment
+ * excerpts, highlight marks (RCY-274): bytes only (no statement returned them, so no row),
+ * at the same content weight as everything else (estimateResultBytes). Called as each piece
+ * is built, so a decoration past the budget stops at the piece that crossed it, not after the
+ * page. Same totals, same 413 as chargeResult. A no-op outside a scope.
+ */
+export function chargeAddedBytes(value: object): void {
+  chargeResultCost(0, structureBytes(value));
+}
+
 /** Whether a request budget is open (a served request; nothing is charged outside one). */
 export function insideRequestBudget(): boolean {
   return budgetStore.getStore() !== undefined;
