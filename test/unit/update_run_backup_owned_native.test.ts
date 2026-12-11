@@ -213,8 +213,27 @@ describe('AB2/AB8: ownRunBackup — copy fallback, short copy, resume, durabilit
 		const tempAt = synced.findIndex(([p, d]) => !d && p.startsWith(`${owned}`));
 		expect(tempAt).toBeGreaterThan(-1);
 		expect(synced.at(-1)).toEqual([runDir, true]);
-		// a resumed step accepts its own PUBLISHED copy (EEXIST, same size + mtime)
-		expect(await ownRunBackup(dump, 'R1', fs)).toBe(owned);
+	});
+
+	test('a resumed step after a copy fallback: link → EEXIST (Linux reports it before EXDEV) accepts its own PUBLISHED copy; another file of the name is refused', async () => {
+		const { dir, dump } = plantDump();
+		const owned = await ownRunBackup(dump, 'R1b', doors({ link: refused('EXDEV') }).fs);
+		const ino = statSync(owned).ino;
+		expect(ino).not.toBe(statSync(dump).ino); // a copy, not a link: only size + mtime can match
+		const noCopy: RunBackupFs['copyFile'] = async () => {
+			throw new Error('planted: a resumed step must not copy again');
+		};
+		const resumed = doors({ link: refused('EEXIST'), copyFile: noCopy }).fs;
+		expect(await ownRunBackup(dump, 'R1b', resumed)).toBe(owned);
+		expect(statSync(owned).ino).toBe(ino);
+		const runDir = join(dir, RUN_BACKUP_DIR, 'R1b');
+		expect(readdirSync(runDir)).toEqual([dump.split('/').pop() as string]);
+		// negative controls: the name holds another file — a different mtime, a different size
+		utimesSync(owned, new Date('2025-01-01T00:00:00Z'), new Date('2025-01-01T00:00:00Z'));
+		await expect(ownRunBackup(dump, 'R1b', resumed)).rejects.toMatchObject({ code: 'EEXIST' });
+		writeFileSync(owned, 'short');
+		utimesSync(owned, statSync(dump).atime, statSync(dump).mtime);
+		await expect(ownRunBackup(dump, 'R1b', resumed)).rejects.toMatchObject({ code: 'EEXIST' });
 	});
 
 	test('EPERM and ENOTSUP copy too (never a failed step where a link is refused)', async () => {
