@@ -9,6 +9,7 @@ import {
 	type RestoreDoorReport,
 	restoredButIncomplete,
 } from '../../src/core/area_maintenance/restore_door.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 
 /** The CLI's exit for a door that threw: 3 once the swap happened (RCY-322), else 1 (refused, untouched). */
 export const EXIT_REFUSED = 1;
@@ -16,6 +17,24 @@ export const EXIT_RESTORED_INCOMPLETE = 3;
 
 export function failureExitStatus(error: unknown): number {
 	return restoredButIncomplete(error) ? EXIT_RESTORED_INCOMPLETE : EXIT_REFUSED;
+}
+
+/**
+ * The CLI's whole outcome: `main`'s status, or — when the door threw — the failure printed
+ * and mapped by failureExitStatus (3 after the swap, else 1). scripts/restore.ts is
+ * `process.exit(await runRestoreCli(main))`; the gate drives THIS with a thrown door failure
+ * (restore_cli_report.test.ts), so the exit an operator's script reads is proven, not assumed.
+ */
+export async function runRestoreCli(
+	main: () => Promise<number>,
+	printError: (line: unknown) => void = console.error,
+): Promise<number> {
+	try {
+		return await main();
+	} catch (error) {
+		printError(error instanceof DedaloError ? `${error.code}: ${error.message}` : error);
+		return failureExitStatus(error);
+	}
 }
 
 /** The units the restore order stops, and the success report tells the operator to start again. */

@@ -96,10 +96,11 @@
  *    decision (`--drop-previous` at the door, or `DROP DATABASE` later).
  */
 
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { envSnapshot } from '../../config/env.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { writeFileDurably } from '../files/durable.ts';
 import {
 	connArgs,
 	connFromConfig,
@@ -613,7 +614,9 @@ function writeJournal(
 		finished_at: new Date().toISOString(),
 	};
 	mkdirSync(door.journalDir, { recursive: true });
-	writeFileSync(journalPath, `${JSON.stringify(report, null, '\t')}\n`);
+	// DURABLE before anything after it (review F3): --drop-previous drops the parked copy
+	// only once this record is on disk — tmp + fsync + rename + directory fsync.
+	writeFileDurably(journalPath, `${JSON.stringify(report, null, '\t')}\n`);
 	return report;
 }
 
@@ -698,9 +701,19 @@ async function dropAfterJournal(
 	report: RestoreDoorReport,
 ): Promise<RestoreDoorReport> {
 	if (!(await dropPreviousIfAsked(door, report.previous, door.dropPrevious))) return report;
+	return recordDropInJournal(report);
+}
+
+/**
+ * The journal after a successful drop: `previous: null, previous_dropped: true`, written by
+ * ATOMIC replace (a reader — or a crash — sees the old complete record or the new one, never a
+ * truncated file); a failure is warned and the old record stands. Exported for the gate.
+ */
+export function recordDropInJournal(report: RestoreDoorReport): RestoreDoorReport {
 	const dropped = { ...report, previous: null, previous_dropped: true };
 	try {
-		writeFileSync(report.journal_path, `${JSON.stringify(dropped, null, '\t')}\n`);
+		// Atomic replace: a failed rewrite leaves the previous COMPLETE journal (never a torn one).
+		writeFileDurably(report.journal_path, `${JSON.stringify(dropped, null, '\t')}\n`);
 	} catch (error) {
 		console.warn(
 			`[restore] '${report.previous}' was dropped, but the journal ${report.journal_path} still names it:`,

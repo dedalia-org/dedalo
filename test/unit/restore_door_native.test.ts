@@ -803,7 +803,7 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 	);
 
 	test(
-		'13. a failure AFTER the swap is "RESTORED, report incomplete" (CLI exit 3), the previous copy kept despite --drop-previous, maintenance named (RCY-322)',
+		'13. a failure AFTER the swap is "RESTORED, report incomplete" (exit-3 mapping), the previous copy kept despite --drop-previous, maintenance named (RCY-322)',
 		async () => {
 			const stamp = nextStamp();
 			const names = restoreDatabaseNames(TARGET, stamp);
