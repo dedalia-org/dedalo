@@ -573,6 +573,7 @@ export interface JobRecord {
 /** The status frame the vendored client expects (render_common.js SSE shape). */
 export interface JobStatusFrame {
 	pid: number | null;
+	/** `<id>.json` — the basename process_status accepts back; never a server path (RCY-212). */
 	pfile: string;
 	is_running: boolean;
 	data: unknown;
@@ -874,7 +875,11 @@ function recordFailure(record: JobRecord, error: unknown, aborted: boolean): voi
 function frameOf(record: JobRecord): JobStatusFrame {
 	return {
 		pid: record.pid,
-		pfile: jobFilePath(record.id),
+		// THE BASENAME, never the absolute path (RCY-212): the frame goes to the
+		// client, and the processes dir is a private server path. `<id>.json` is what
+		// the submit doors already return and what process_status accepts back
+		// (jobIdFromPfile refuses anything with a slash). jobFilePath stays internal.
+		pfile: `${record.id}.json`,
 		is_running: isLiveStatus(record.status),
 		data: record.data,
 		errors: record.errors,
