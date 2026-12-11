@@ -32,8 +32,15 @@
  * THE SHA CACHE is advisory, never authoritative: `(path, size, mtimeMs) → sha256` in
  * <private>/media_copy/sha_cache.ndjson (0700 dir, 0600 file), append + periodic
  * compaction, so multi-GB AV is not rehashed every round. A file that is not what the
- * walk saw (changed mid-hash, gone) hashes to null and is DEFERRED, never cached. Two
- * planners racing a compaction can lose appended lines — that costs a rehash, never a
+ * walk saw (changed mid-hash, gone) hashes to null and is DEFERRED, never cached. ONE
+ * COMPACTION AT A TIME (RCX-203): hosts plan concurrently in one process and a CLI
+ * reconcile plans in another, so a compaction holds `sha_cache.ndjson.lock` (flock —
+ * atomic_json holdFileLock: across processes AND within one) and a busy lock SKIPS it
+ * (another planner is compacting); under the lock it re-reads the file (lines other
+ * planners appended since it opened), sweeps temp siblings a crashed compaction left,
+ * and writes through a UNIQUE temp ('wx', temp_path.ts) — never a shared
+ * `<file>.<pid>.tmp` two compactions truncate and rename under each other. A planner
+ * appending DURING a compaction can still lose its line — that costs a rehash, never a
  * wrong byte (the key includes size+mtime). A same-size rewrite inside the same mtime
  * tick is the residual blind spot of any (size, mtime) cache; the agent's own sha256 is
  * computed from the bytes it received, so a put is always verified.
@@ -59,6 +66,8 @@ import {
 	withTargetLock,
 } from '../../../core/diffusion_bridge/target_lock.ts';
 import { DedaloError } from '../../../core/errors/index.ts';
+import { holdFileLock } from '../../../core/files/atomic_json.ts';
+import { isTempSibling, tempPathFor } from '../../../core/files/temp_path.ts';
 import {
 	escapeRegexLiteral,
 	filterPublicQualities,
@@ -336,8 +345,8 @@ export interface ShaCache {
 	/** null = the file is no longer what the walk saw (changed or gone); never cached. */
 	sha256(file: DesiredFile): Promise<string | null>;
 	maybeCompact(): Promise<boolean>;
-	/** Entries kept. */
-	compact(): Promise<number>;
+	/** Entries kept; null = another compaction held the lock (skipped). */
+	compact(): Promise<number | null>;
 	readonly stats: { hits: number; misses: number; unstable: number; skipped_lines: number };
 }
 
@@ -384,17 +393,35 @@ async function hashStable(
 	return (await statMatches(abs, seen)) ? hasher.digest('hex') : null;
 }
 
-/** tmp (0600) → write → fsync → rename: a reader sees the old file or the new, never a torn one. */
+/**
+ * UNIQUE tmp (0600, 'wx': never an existing file) → write → fsync → rename: a reader sees
+ * the old file or the new, never a torn one; a failure removes the tmp.
+ */
 async function writeAtomic(file: string, text: string): Promise<void> {
-	const tmp = `${file}.${process.pid}.tmp`;
-	const handle = await fs.open(tmp, 'w', 0o600);
+	const tmp = tempPathFor(file);
+	const handle = await fs.open(tmp, 'wx', 0o600);
 	try {
-		await handle.writeFile(text);
-		await handle.sync();
-	} finally {
-		await handle.close();
+		try {
+			await handle.writeFile(text);
+			await handle.sync();
+		} finally {
+			await handle.close();
+		}
+		await fs.rename(tmp, file);
+	} catch (error) {
+		await fs.rm(tmp, { force: true });
+		throw error;
 	}
-	await fs.rename(tmp, file);
+}
+
+/** Temp siblings of `file` a crashed compaction left (only ever created under its lock). */
+async function sweepTempSiblings(file: string): Promise<void> {
+	const prefix = `${path.basename(file)}.`;
+	for (const name of await fs.readdir(path.dirname(file))) {
+		if (name.startsWith(prefix) && isTempSibling(name)) {
+			await fs.rm(path.join(path.dirname(file), name), { force: true });
+		}
+	}
 }
 
 async function readCacheText(file: string): Promise<string> {
@@ -461,22 +488,39 @@ class NdjsonShaCache implements ShaCache {
 
 	async maybeCompact(): Promise<boolean> {
 		if (this.#lines <= 2 * this.#entries.size + COMPACT_SLACK) return false;
-		await this.compact();
-		return true;
+		return (await this.compact()) !== null;
 	}
 
-	/** Rewrites the file with one line per entry whose file still matches size+mtime. */
-	async compact(): Promise<number> {
+	/**
+	 * Rewrites the file with one line per entry whose file still matches size+mtime —
+	 * under the compaction lock (header). Entries kept, or null when another compaction
+	 * holds the lock (skipped: it is doing the same work).
+	 */
+	async compact(): Promise<number | null> {
+		const lock = holdFileLock(`${this.#file}.lock`);
+		if (lock === null) return null;
+		try {
+			await sweepTempSiblings(this.#file);
+			this.#entries.clear();
+			for (const line of (await readCacheText(this.#file)).split('\n')) this.#ingest(line);
+			const kept = await this.#stillMatching();
+			await writeAtomic(this.#file, kept.map((e) => `${JSON.stringify(e)}\n`).join(''));
+			this.#entries.clear();
+			for (const entry of kept) this.#entries.set(entry.p, entry);
+			this.#lines = kept.length;
+			return kept.length;
+		} finally {
+			lock.release();
+		}
+	}
+
+	async #stillMatching(): Promise<ShaEntry[]> {
 		const kept: ShaEntry[] = [];
 		for (const entry of this.#entries.values()) {
 			if (await statMatches(path.join(this.#root, entry.p), { size: entry.s, mtimeMs: entry.m }))
 				kept.push(entry);
 		}
-		await writeAtomic(this.#file, kept.map((e) => `${JSON.stringify(e)}\n`).join(''));
-		this.#entries.clear();
-		for (const entry of kept) this.#entries.set(entry.p, entry);
-		this.#lines = kept.length;
-		return kept.length;
+		return kept;
 	}
 }
 

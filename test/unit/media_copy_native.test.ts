@@ -12,6 +12,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
@@ -259,6 +260,53 @@ describe('sha cache — (path, size, mtime) → sha256 in <private>/media_copy',
 		expect(lines).toHaveLength(1);
 		expect(JSON.parse(lines[0] as string).p).toBe(IMG1);
 		expect(statSync(cacheFile()).mode & 0o777).toBe(0o600);
+	});
+
+	test('RCX-203: concurrent compactions (two planners, one state dir) never share a temp: none fails, the file stays whole, no temp is left', async () => {
+		const files = Array.from({ length: 120 }, (_, i) => `image/1.5MB/0/test94_test3_${i + 1}.jpg`);
+		for (const rel of files) plant(rel, `bytes-${rel}`);
+		const first = await openShaCache();
+		for (const [i, rel] of files.entries()) await first.sha256(desired(rel, `test3_${i + 1}`));
+		const second = await openShaCache(); // another host's planner on the same file
+		const third = await openShaCache();
+
+		const outcomes = await Promise.allSettled([
+			first.compact(),
+			second.compact(),
+			third.compact(),
+			first.compact(),
+		]);
+		expect(outcomes.filter((outcome) => outcome.status === 'rejected')).toEqual([]);
+		const kept = outcomes.map((outcome) => (outcome.status === 'fulfilled' ? outcome.value : -1));
+		expect(kept).toContain(files.length); // at least one compaction ran …
+		for (const value of kept) expect(value === null || value === files.length).toBe(true); // … the others skipped
+
+		const lines = readFileSync(cacheFile(), 'utf8').trim().split('\n');
+		expect(new Set(lines.map((line) => JSON.parse(line).p))).toEqual(new Set(files));
+		expect(lines).toHaveLength(files.length);
+		expect(
+			readdirSync(stateDir)
+				.filter((name) => name.includes('.tmp'))
+				.sort(),
+		).toEqual([]);
+	});
+
+	test('RCX-203: a compaction sweeps the temp a crashed one left, and re-reads lines another planner appended', async () => {
+		plant(IMG1, 'one');
+		plant(IMG2, 'two');
+		const mine = await openShaCache();
+		await mine.sha256(desired(IMG1, 'test3_1'));
+		const other = await openShaCache();
+		await other.sha256(desired(IMG2, 'test3_2')); // appended after `mine` loaded the file
+		writeFileSync(`${cacheFile()}.tmp-crashed1`, 'half a compaction');
+
+		expect(await mine.compact()).toBe(2);
+		const paths = readFileSync(cacheFile(), 'utf8')
+			.trim()
+			.split('\n')
+			.map((line) => JSON.parse(line).p);
+		expect(paths.sort()).toEqual([IMG1, IMG2].sort());
+		expect(existsSync(`${cacheFile()}.tmp-crashed1`)).toBe(false);
 	});
 });
 
