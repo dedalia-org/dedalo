@@ -892,19 +892,21 @@ describe.if(REAL_BYTES_READY)('OPS-2: handle, ownership, stop, retirement', () =
 		expect(readFileSync(survivorFinal).equals(readFileSync(realArchive.path as string))).toBe(true);
 	});
 
-	test('m — a retirement never overwrites an earlier failure kept under the same name', async () => {
+	test('m — a retirement never overwrites an earlier failure kept under the same name (within the run that keeps them)', async () => {
 		// THE FINDING: retireFailedArtifact unlinked an existing `<final>.failed`
 		// before renaming onto it — a second failure under one name destroyed the
 		// first one's bytes, while every header promised they are kept.
+		// RCX-247: an EARLIER run's kept-aside files are reclaimed when the next dump
+		// starts; inside one run, the two retirements under one name both survive.
 		const dir = join(scratch, 'retire_unique');
 		mkdirSync(dir, { recursive: true });
 		const NOW_M = new Date(2026, 2, 3, 4, 5, 6);
 		setMode('fail');
 		/** A failing dump at NOW_M, held until it has started (so the request answers with its pfile). */
-		const failingRun = async (): Promise<BackupResponse> => {
+		const failingRun = async (now: Date = NOW_M): Promise<BackupResponse> => {
 			hold();
 			const dumpsBefore = lines(DUMP_LOG).length;
-			const response = await start(dir, NOW_M);
+			const response = await start(dir, now);
 			await dumpStarted(dumpsBefore + 1);
 			release();
 			await terminalRecord(response.pfile);
@@ -912,31 +914,62 @@ describe.if(REAL_BYTES_READY)('OPS-2: handle, ownership, stop, retirement', () =
 		};
 		const firstRun = await failingRun();
 		const final = firstRun.file_path as string;
-		// Mark the first failure's bytes, so its survival is observable.
+		// Mark the first failure's bytes, so its fate is observable.
 		writeFileSync(`${final}.failed`, 'the FIRST failure, kept for the operator');
 		// A disproved file under the final name (our suffix, no archive magic): the
 		// next dump's collision check retires it, then that dump fails too.
 		writeFileSync(final, Buffer.alloc(64 * 1024));
 		await failingRun();
 
-		expect(readFileSync(`${final}.failed`, 'utf-8')).toBe(
-			'the FIRST failure, kept for the operator',
-		);
 		const kept = readdirSync(dir)
 			.filter((name) => name.startsWith(basename(final)) && name.includes('.failed'))
 			.sort();
-		expect(kept).toEqual(
-			[
-				`${basename(final)}.failed`,
-				`${basename(final)}.failed.1`,
-				`${basename(final)}.failed.2`,
-			].sort(),
-		);
-		// The disproved file (zeros) and the second dump's bytes are both there.
+		expect(kept).toEqual([`${basename(final)}.failed`, `${basename(final)}.failed.1`].sort());
+		// The run-1 evidence was reclaimed at run 2's start; run 2's two retirements —
+		// the disproved file (zeros) and the second dump's bytes — are both there.
+		const texts = kept.map((name) => readFileSync(join(dir, name), 'utf-8'));
+		expect(texts).not.toContain('the FIRST failure, kept for the operator');
 		const sizes = kept.map((name) => statSync(join(dir, name)).size);
 		expect(sizes).toContain(64 * 1024);
 		expect(sizes.filter((size) => size === 2048)).toHaveLength(1);
 		expect(existsSync(final)).toBe(false);
 		expect(partNames(dir)).toEqual([]);
+	});
+
+	test('n — RCX-247: a failing streak keeps ONE run’s evidence, never every run’s; foreign names are never touched', async () => {
+		const dir = join(scratch, 'failing_streak');
+		mkdirSync(dir, { recursive: true });
+		setMode('fail');
+		const failingRun = async (now: Date): Promise<string> => {
+			hold();
+			const dumpsBefore = lines(DUMP_LOG).length;
+			const response = await start(dir, now);
+			await dumpStarted(dumpsBefore + 1);
+			release();
+			await terminalRecord(response.pfile);
+			return response.file_path as string;
+		};
+		const first = await failingRun(new Date(2026, 3, 1, 1, 0, 0));
+		expect(existsSync(`${first}.failed`)).toBe(true);
+		// an earlier orphan kept aside, a numbered sibling, and FOREIGN kept-aside names
+		const db = basename(first).split('.')[1] as string;
+		writeFileSync(`${first}.orphaned`, 'orphan');
+		writeFileSync(`${first}.failed.3`, 'numbered');
+		const foreign = [
+			`2026-04-01_010000.${db}.postgresql_timer.custom.backup.orphaned`, // the script's own series
+			`2026-04-01_010000.other_db.postgresql_-1_forced_dbv7-0-0.custom.backup.failed`, // another database
+			`${basename(first)}.failed.bak`, // off the grammar
+		];
+		for (const name of foreign) writeFileSync(join(dir, name), 'FOREIGN');
+		const second = await failingRun(new Date(2026, 3, 2, 1, 0, 0));
+		const third = await failingRun(new Date(2026, 3, 3, 1, 0, 0));
+		const keptAside = readdirSync(dir).filter((name) => /\.(failed|orphaned)(\.\d+)?$/.test(name));
+		// exactly the LAST run's evidence, plus the foreign names untouched
+		expect(keptAside.filter((name) => !foreign.includes(name)).sort()).toEqual([
+			`${basename(third)}.failed`,
+		]);
+		for (const name of foreign) expect(existsSync(join(dir, name)), name).toBe(true);
+		expect(existsSync(`${second}.failed`)).toBe(false);
+		expect(existsSync(`${first}.orphaned`)).toBe(false);
 	});
 });

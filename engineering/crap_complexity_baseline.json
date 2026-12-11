@@ -351,7 +351,7 @@
 		"src/core/area/dashboard.ts": 16,
 		"src/core/area/read.ts": 21,
 		"src/core/area/tree.ts": 24,
-		"src/core/area_maintenance/backup.ts": 20,
+		"src/core/area_maintenance/backup.ts": 19,
 		"src/core/area_maintenance/user_stats.ts": 29,
 		"src/core/area_maintenance/widgets/check_config.ts": 14,
 		"src/core/area_maintenance/widgets/counters_status.ts": 7,

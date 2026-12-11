@@ -33,6 +33,7 @@ import {
 	closeSync,
 	existsSync,
 	linkSync,
+	lstatSync,
 	mkdirSync,
 	openSync,
 	readdirSync,
@@ -275,6 +276,61 @@ function isScheduledDumpOf(name: string, database: string): boolean {
 	if (dot < 0 || !name.startsWith(`${database}.`, dot + 1)) return false;
 	const tail = name.slice(dot + database.length + 2);
 	return LABELLED_DUMP_TAIL.test(tail) && !PANEL_DUMP_TAIL.test(tail);
+}
+
+/** The database the panel dumps (its name is in every dump's file name). */
+function configuredDatabaseName(): string {
+	return String((config.db as { database?: string }).database ?? 'dedalo');
+}
+
+/** `<panel dump>.failed[.<n>]` / `.orphaned[.<n>]` — what a run keeps aside (retireFailedArtifact, keepAside). */
+const KEPT_ASIDE_SUFFIX = /\.(failed|orphaned)(\.\d+)?$/;
+
+/** Is `name` a kept-aside artifact of a PANEL dump of `database` (never the nightly script's: it reclaims its own)? */
+function isPanelKeptAsideOf(name: string, database: string): boolean {
+	const match = KEPT_ASIDE_SUFFIX.exec(name);
+	if (match === null) return false;
+	const base = name.slice(0, match.index);
+	return (
+		isDumpOf(base, database) &&
+		PANEL_DUMP_TAIL.test(base.slice(base.indexOf('.') + database.length + 2))
+	);
+}
+
+/**
+ * RCX-247 (the engine's half; deploy/dedalo-db-backup.sh reclaims its own series):
+ * the artifacts EARLIER panel dumps kept aside — a failed dump's `<final>.failed`,
+ * an orphan that could not be promoted `<final>.orphaned` (and their `.<n>`
+ * siblings) — are reclaimed when the NEXT dump starts, BEFORE it adopts or
+ * retires anything. So what a run keeps aside stays as evidence until the next
+ * run, and a failing streak keeps one run's evidence, not every run's (they used
+ * to pile up forever — on ENOSPC, keeping the disk full so every later dump
+ * failed too). Regular files only; another database's or the script's names are
+ * never touched. Returns the names removed.
+ */
+export function reclaimKeptAside(backupDir: string, database: string): string[] {
+	let names: string[];
+	try {
+		names = readdirSync(backupDir);
+	} catch {
+		return [];
+	}
+	const reclaimed: string[] = [];
+	for (const name of names) {
+		if (!isPanelKeptAsideOf(name, database)) continue;
+		const path = join(backupDir, name);
+		try {
+			if (!lstatSync(path).isFile()) continue;
+			unlinkSync(path);
+			reclaimed.push(name);
+			console.error(
+				`[backup] reclaimed '${name}' — kept aside by an earlier dump, never a restore point (RCX-247)`,
+			);
+		} catch (error) {
+			console.error(`[backup] could not reclaim '${path}':`, error);
+		}
+	}
+	return reclaimed;
 }
 
 export interface BackupResponse {
@@ -656,6 +712,8 @@ export async function initBackupSequence(
 		response.errors.push('unable to create the backups folder (see the server log)');
 		return response;
 	}
+	// RCX-247: earlier runs' kept-aside artifacts go BEFORE this run keeps anything aside.
+	reclaimKeptAside(backupDir, configuredDatabaseName());
 	// Detached: every orphan is a full read, and this is an HTTP request.
 	adoptOrphanedParts(backupDir, {
 		pgRestoreBin: overrides.pgRestoreBin,
@@ -682,7 +740,7 @@ export async function initBackupSequence(
 	}
 
 	const db = config.db as { database?: string; user?: string };
-	const databaseName = String(db.database ?? 'dedalo');
+	const databaseName = configuredDatabaseName();
 	const fileName = backupFileName({
 		now: overrides.now ?? new Date(),
 		database: databaseName,

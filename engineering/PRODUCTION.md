@@ -934,7 +934,11 @@ The **backup set is five stores** — the matrix DB alone is not a backup:
    status record is live until the verdict is written, a user stop kills the
    dump, a server shutdown does not. Every failure is kept as `<name>.failed`
    (then `.failed.1`, … — an earlier failure is never overwritten; an empty
-   one is deleted). A `*.custom.backup` without the archive header is not a
+   one is deleted). They are evidence for ONE run: the next panel dump, before
+   it adopts or retires anything, reclaims every earlier `<panel dump of this
+   database>.failed[.n]` / `.orphaned[.n]` (backup.ts `reclaimKeptAside`,
+   RCX-247 — a failing streak, an ENOSPC above all, no longer piles them up;
+   the nightly script reclaims its own series the same way). A `*.custom.backup` without the archive header is not a
    backup (only other names degrade to "foreign format, counted unproven").
    **A backup counts only when that full read proves it** (OPS-1), and only
    the archive's own bytes can DISPROVE it: a read killed from outside, an I/O
