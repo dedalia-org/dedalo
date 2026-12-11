@@ -20,10 +20,12 @@ import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
 import {
 	buildNumberFragment,
 	classifyNumber,
+	NUMERIC_INTEGER_DIGITS,
 } from '../../src/core/search/builders/builder_number.ts';
 import { MAX_SEARCH_TERMS, splitSearchTerms } from '../../src/core/search/builders/types.ts';
 import {
 	MAX_STATEMENT_PARAMS,
+	NamedTokenCollector,
 	ParamsCollector,
 	substituteUsed,
 } from '../../src/core/search/params.ts';
@@ -163,8 +165,7 @@ describe("number '!=': one operator, linear", () => {
 
 	test("the classify + build cost of a '!=' leaf scales linearly in q (timed inside the numeric domain)", () => {
 		// maxN = the numeric domain's integer digits (RCY-156): every timed run reaches
-		// the full BUILD — past it the leaf is refused, and a refusal is not the build.
-		const NUMERIC_INTEGER_DIGITS = 131_072;
+		// the full BUILD — past it the leg is refused, and a refusal is not the build.
 		assertLinear(
 			"number '!=' leaf",
 			(n) => `!=${'9'.repeat(n)}`,
@@ -172,15 +173,15 @@ describe("number '!=': one operator, linear", () => {
 			2000,
 			NUMERIC_INTEGER_DIGITS, // the 4N run stays inside it
 		);
-		// the refusal past the domain is linear too, and typed
+		// the refusal: BOTH runs past the domain, the input itself ×4 (startN past it)
 		assertLinear(
 			"number '!=' refusal past the domain",
-			(n) => `!=${'9'.repeat(NUMERIC_INTEGER_DIGITS + n)}`,
+			(n) => `!=${'9'.repeat(n)}`,
 			(q) =>
 				expect(() => buildNumberFragment(q, null, NUMBER_CONTEXT)).toThrow(
 					expect.objectContaining({ code: 'search.invalid_sqo' }),
 				),
-			2000,
+			NUMERIC_INTEGER_DIGITS + 1,
 			SCALAR_BOUNDS.searchQ * 64,
 		);
 	});
@@ -241,6 +242,69 @@ describe('search term budget per SQO (RCY-037)', () => {
 		expect(() => sanitizeClientSqo(plain(1024) as never)).not.toThrow();
 	});
 
+	// The counter reads q as the BUILDERS do (one normaliser): every wire shape the
+	// schema admits counts its words, a stray q beside an operator counts nothing,
+	// and a referenced_by source filter counts too.
+	const leafOf = (q: unknown) => ({
+		q,
+		q_split: true,
+		path: [{ section_tipo: 'test3', component_tipo: 'test52' }],
+	});
+	for (const [label, wrap] of [
+		['[string]', (text: string) => [text]],
+		['{value}', (text: string) => ({ value: text })],
+		['[{value}]', (text: string) => [{ value: text }]],
+	] as const) {
+		test(`q as ${label}: 5 × 256 words refused, 4 × 256 admitted`, () => {
+			const sqo = (leaves: number) => ({
+				section_tipo: ['test3'],
+				filter: {
+					$or: Array.from({ length: leaves }, () => leafOf(wrap(words(MAX_SEARCH_TERMS)))),
+				},
+			});
+			expect(() => sanitizeClientSqo(sqo(5) as never)).toThrow(
+				expect.objectContaining({ code: 'search.invalid_sqo' }),
+			);
+			expect(() => sanitizeClientSqo(sqo(4) as never)).not.toThrow();
+		});
+	}
+
+	test("a stray q beside an operator never hides the operator's subtree", () => {
+		const sqo = {
+			section_tipo: ['test3'],
+			filter: {
+				$or: Array.from({ length: 5 }, () => leafOf(words(MAX_SEARCH_TERMS))),
+				q: '',
+			},
+		};
+		expect(() => sanitizeClientSqo(sqo as never)).toThrow(
+			expect.objectContaining({ code: 'search.invalid_sqo' }),
+		);
+	});
+
+	test("a referenced_by leaf's source filter is counted", () => {
+		const sqo = (leaves: number) => ({
+			section_tipo: ['test3'],
+			filter: {
+				$and: [
+					{
+						referenced_by: {
+							section_tipo: ['test3'],
+							filter: {
+								$or: Array.from({ length: leaves }, () => leafOf(words(MAX_SEARCH_TERMS))),
+							},
+						},
+					},
+				],
+			},
+		});
+		expect(() => sanitizeClientSqo(sqo(5) as never)).toThrow(
+			expect.objectContaining({ code: 'search.invalid_sqo' }),
+		);
+		// control: under the budget the source is admitted (the refusal is the count's)
+		expect(() => sanitizeClientSqo(sqo(3) as never)).not.toThrow();
+	});
+
 	test('one statement binds at most MAX_STATEMENT_PARAMS values: past it, a typed refusal', () => {
 		const params = new ParamsCollector();
 		for (let index = 0; index < MAX_STATEMENT_PARAMS; index += 1) params.getPlaceholder(index);
@@ -285,5 +349,35 @@ describe('substituteUsed is O(sentence), not O(map × sentence) (RCY-036)', () =
 		});
 		expect(out).toBe('a = $1 OR b = $1 OR c = $2');
 		expect(params.toArray()).toEqual(['one', 'two']);
+	});
+
+	test('tokens minted by EVERY real prefix family round-trip, next to identifier look-alikes', () => {
+		const families = ['ACL', 'ACLr2n', 'RT0x', 'RS1n', 'Q'];
+		const minted = families.map((prefix, index) => {
+			const collector = new NamedTokenCollector(prefix);
+			return { token: collector.getPlaceholder(`v${index}`), value: `v${index}` };
+		});
+		const map = Object.fromEntries(minted.map(({ token, value }) => [token, value]));
+		const glued = new NamedTokenCollector('G');
+		const gluedToken = glued.getPlaceholder('glued');
+		map[gluedToken] = 'glued';
+		// `m2_elem`, `t_ab12_` are identifiers, not tokens; a look-alike (`_x1_`) glued
+		// before a real token named NOWHERE ELSE must not swallow its underscore
+		const sentence = `m2_elem = t_ab12_${minted.map(({ token }) => ` AND x = ${token}`).join('')} AND y = m_x1${gluedToken}`;
+		const params = new ParamsCollector();
+		const out = substituteUsed(params, sentence, map);
+		expect(params.toArray()).toEqual([...minted.map(({ value }) => value), 'glued']);
+		expect(out).toContain('m2_elem = t_ab12_ AND');
+		expect(out).toMatch(/y = m_x1\$6$/);
+		expect(out).not.toContain(gluedToken);
+		for (const { token } of minted) expect(out).not.toContain(token);
+	});
+
+	test('a prefix outside the token grammar is refused at the mint', () => {
+		for (const prefix of ['', '1A', 'A_B', 'A-B']) {
+			expect(() => new NamedTokenCollector(prefix)).toThrow(
+				expect.objectContaining({ code: 'internal.invariant' }),
+			);
+		}
 	});
 });

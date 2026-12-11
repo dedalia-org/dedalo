@@ -77,3 +77,19 @@ Gates: `test/unit/request_fanout_linear_native.test.ts` (RCY-010 legs),
   `request_budget_native` leg 6: every `chargeRequestBudget(` call is counted, and an unreadable
   label is red. `search_bounds_linear_native`: the number `!=` build is timed inside the numeric
   domain, and its refusal past the domain separately.
+
+## Addendum 2026-12-11 (same day) — review of be5a9c467d
+
+- Correction to the previous addendum's last sentence. The `section_tipo` tail never applies to
+  single-section SQL, and a single-section structural order stays WC-046-shaped (no NULLS LAST,
+  no tail). A hop column order is the exception: it gains the `section_id ASC` tail.
+- Gates (added):
+  - `relation_search_builders`: a q STRING decoding to several locators answers
+    `engine.uncovered_scope` under every operator (point 4 restated).
+  - `search_order_identity_native`: a multi-section `section_id DESC` order breaks every
+    cross-section tie `section_tipo ASC`, an outcome the plan's own order cannot satisfy.
+    The RCY-038 scratch ids are derived past the corpus and swept before, with a zero-residue
+    check.
+  - `search_bounds_linear_native`: the number `!=` refusal is timed on inputs entirely past the
+    domain, so the input grows ×4. `NUMERIC_INTEGER_DIGITS` is exported, not copied.
+  - `request_budget_native` leg 6: an optional call and an aliased binding are seen.

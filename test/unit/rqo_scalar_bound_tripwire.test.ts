@@ -473,9 +473,10 @@ describe('rqo scalar bound tripwire (audit 2026-08-26 SEC-21)', () => {
 					e: z.any().catch(null),
 					f: z.lazy(() => z.unknown()),
 					g: z.union([z.string(), z.number()]).nullish(),
+					h: z.unknown().refine((value) => value !== null),
 				}).shape,
 			),
-		).toEqual(['a', 'b', 'd', 'e', 'f']);
+		).toEqual(['a', 'b', 'd', 'e', 'f', 'h']);
 	});
 
 	test('POSITIVE CONTROL: the walk flags a planted unbounded string', () => {
@@ -798,13 +799,26 @@ describe('rqo scalar bound tripwire (audit 2026-08-26 SEC-21)', () => {
 
 /** The top-level keys of `shape` whose schema (through optional/nullable wrappers) is z.unknown()/z.any(). */
 function untypedKeys(shape: Record<string, unknown>): string[] {
-	// BY BEHAVIOUR, not by wrapper spelling: a key whose schema accepts a value of
-	// every JSON type is untyped, however it is wrapped (pipe, catch, lazy, transform).
+	// Two independent tests, either one flags the key: BEHAVIOUR (it accepts a value
+	// of every JSON type, however wrapped) and the DEF CHAIN (it reaches unknown/any
+	// through any wrapper — a refined z.unknown() rejects some probe yet is untyped).
 	const PROBES: unknown[] = [{}, [], 1, 'x', true, null];
 	const acceptsAll = (schema: unknown): boolean =>
 		PROBES.every((probe) => (schema as z.ZodType).safeParse(probe).success);
 	return Object.entries(shape)
-		.filter(([, schema]) => acceptsAll(schema))
+		.filter(([, schema]) => acceptsAll(schema) || reachesUntyped(schema, 0))
 		.map(([key]) => key)
 		.sort();
+}
+
+/** Whether a schema's def chain reaches unknown/any through wrappers (optional … pipe, catch, lazy). */
+function reachesUntyped(schema: unknown, depth: number): boolean {
+	const def = (schema as { def?: Record<string, unknown> } | undefined)?.def;
+	if (def === undefined || depth > 16) return false;
+	if (def.type === 'unknown' || def.type === 'any') return true;
+	if (def.type === 'pipe') return reachesUntyped(def.in, depth + 1);
+	if (def.type === 'lazy' && typeof def.getter === 'function') {
+		return reachesUntyped((def.getter as () => unknown)(), depth + 1);
+	}
+	return 'innerType' in def ? reachesUntyped(def.innerType, depth + 1) : false;
 }

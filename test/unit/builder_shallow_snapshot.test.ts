@@ -44,6 +44,7 @@ import type {
 	BuilderTwin,
 	LeafPolarity,
 } from '../../src/core/search/builders/types.ts';
+import { aggAclClause } from '../../src/core/search/builders/types.ts';
 import { asSqlTipo } from '../../src/core/search/identifier_gate.ts';
 import { ParamsCollector } from '../../src/core/search/params.ts';
 import {
@@ -504,5 +505,16 @@ describe('twins render the exact positive body of the shallow negation', () => {
 			sentence: string;
 		};
 		expect(json.sentence).toContain('AND (m2.x)) dv');
+	});
+
+	test("RCY-034 invariant: a '!!' aggregate for a principal with NO record decision is refused, never unrestricted", () => {
+		const scoped = { tipo: 'test52', recordScoped: true } as never;
+		expect(() => aggAclClause(scoped, undefined)).toThrow(
+			expect.objectContaining({ code: 'internal.invariant' }),
+		);
+		expect(aggAclClause(scoped, { aggUnrestricted: true })).toBe('');
+		expect(aggAclClause(scoped, { aggAcl: (alias) => `${alias}.x` })).toBe(' AND (m2.x)');
+		// an internal search (no caller) has nothing to restrict for
+		expect(aggAclClause({ tipo: 'test52' } as never, undefined)).toBe('');
 	});
 });

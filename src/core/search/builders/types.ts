@@ -18,6 +18,7 @@
  */
 
 import { SCALAR_BOUNDS } from '../../concepts/scalar_bounds.ts';
+import { extractNormalizedQ, splitSearchWords } from '../../concepts/search_terms.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { SqlTipo } from '../identifier_gate.ts';
 
@@ -125,24 +126,6 @@ export function compound(op: '$and' | '$or', items: BuilderResult[]): CompoundFr
 }
 
 /**
- * Normalize a q payload to a plain string (PHP extract_normalized_q):
- * unwraps [scalar] and [{value:…}] shapes. Returns null when q is absent.
- */
-export function extractNormalizedQ(q: unknown): string | null {
-	let value = q;
-	if (Array.isArray(value)) {
-		value = value[0];
-	}
-	if (value !== null && typeof value === 'object' && 'value' in (value as object)) {
-		value = (value as { value: unknown }).value;
-	}
-	if (value === undefined || value === null) {
-		return null;
-	}
-	return String(value);
-}
-
-/**
  * The most tokens ONE q_split leaf may fan out to (RCX-022). Each token becomes
  * its own EXISTS sentence and bound parameter: a few MB of `a a a …` used to
  * build millions of fragments (≈420× amplification, GBs of heap) before a
@@ -152,36 +135,8 @@ export function extractNormalizedQ(q: unknown): string | null {
  */
 export const MAX_SEARCH_TERMS = SCALAR_BOUNDS.searchTerms;
 
-/** One whitespace unit, exactly as the regex `\s` class reads it. */
-const WHITESPACE_RUN = /\s+/y;
-
-/** The end of the whitespace run starting at `index` (== index when there is none). Linear: a sticky greedy run never backtracks. */
-function whitespaceRunEnd(text: string, index: number): number {
-	WHITESPACE_RUN.lastIndex = index;
-	return WHITESPACE_RUN.test(text) ? WHITESPACE_RUN.lastIndex : index;
-}
-
-/**
- * `text` with every whitespace run that is directly followed by `*` removed —
- * the linear twin of `.replace(/\s+(\*)/g, '$1')`, which retried at every
- * space of a run with no `*` after it and rescanned the run: O(run²) (RCX-024,
- * 1 MB of spaces ≈ 500 s, for a leaf that yields two tokens).
- */
-function glueStarsToPrevious(text: string): string {
-	let out = '';
-	let index = 0;
-	while (index < text.length) {
-		const runEnd = whitespaceRunEnd(text, index);
-		if (runEnd === index) {
-			out += text[index];
-			index += 1;
-			continue;
-		}
-		if (text[runEnd] !== '*') out += text.slice(index, runEnd);
-		index = runEnd;
-	}
-	return out;
-}
+/** Re-exported: THE q normaliser lives with the term split in concepts/search_terms.ts. */
+export { extractNormalizedQ };
 
 /**
  * Split a q string into search tokens (PHP split_search_terms): operators and
@@ -191,10 +146,7 @@ function glueStarsToPrevious(text: string): string {
  * MAX_SEARCH_TERMS tokens is refused.
  */
 export function splitSearchTerms(q: string): string[] {
-	// The operator glue is linear as written: it starts only at an operator and
-	// `\s+` after it always succeeds once it matched one char — no failed retry.
-	const compacted = glueStarsToPrevious(q.replace(/(!=|==|!!|!\*|=|-)\s+/g, '$1'));
-	const tokens = compacted.split(/\s/).filter((token) => token.length > 0);
+	const tokens = splitSearchWords(q);
 	if (tokens.length > MAX_SEARCH_TERMS) {
 		throw new DedaloError('search.invalid_sqo', {
 			message: `sqo: a q_split leaf splits into ${tokens.length} terms (maximum ${MAX_SEARCH_TERMS})`,

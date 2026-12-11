@@ -29,12 +29,13 @@
  *
  * DISCLOSURE — the leaf reveals no more than the panel does to the same
  * principal. The panel (section/read_facade.ts readRelationList) gates on read
- * >= 1 on the HOST section (perm.denied otherwise), then lists every owner the
+ * >= 1 on the HOST section AND the host RECORD's scope (perm.denied otherwise —
+ * assertRelatedHostReadable), then lists every owner the
  * principal's record scope keeps (security/record_scope.ts rowScopeFor: the
  * owner SECTION's read grant + the assembler's own per-record predicate
  * buildRowsInScopeSql), whatever component stores the locator. The leaf
- * applies the same host gate here (read >= 1 on every target's section, else
- * perm.denied), and its owners are T rows under T's own search — T's read gate
+ * applies the same host gate here (read >= 1 on every target's section and the
+ * record scope on every target record, else perm.denied — RCY-385), and its owners are T rows under T's own search — T's read gate
  * and the same per-record predicate. No component key: the panel has none
  * either, and the leaf accepts no narrowing (from_component_tipo, type) the
  * panel cannot ask (concepts/sqo.ts referencesTargetSchema is strict).
@@ -45,6 +46,8 @@
  * past-the-page probe already run.
  */
 
+import { chargeRequestBudget } from '../../api/request_budget.ts';
+import { canonicalizeStoredSectionId } from '../../concepts/section_id.ts';
 import { parseReferencesLeaf, type ReferencesBody } from '../../concepts/sqo.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { SqlFrontierScope } from '../../security/frontier_scope.ts';
@@ -53,8 +56,15 @@ import type { ConformedFilter } from '../conform.ts';
 import { inverseReferencesOwnerSql, requireInverseReferenceIndex } from '../search_related.ts';
 import { fragment } from './types.ts';
 
-/** The panel's host gate, per distinct target section: read >= 1, else perm.denied. */
-async function authorizeTargetSections(principal: Principal, body: ReferencesBody): Promise<void> {
+/**
+ * The panel's host gate (section/read_facade.ts assertRelatedHostReadable), per
+ * distinct target: read >= 1 on its section, then the principal's RECORD scope on
+ * the target record (security/record_scope.ts principalCanAccessRecord) — else
+ * perm.denied. RCY-385: the leaf asked the section grant only, so a record of
+ * another project the panel refuses was answerable here ("which of my records
+ * cite it"). Each distinct target is one record-scope probe: charged first.
+ */
+async function authorizeTargetHosts(principal: Principal, body: ReferencesBody): Promise<void> {
 	const sections = new Set(body.locators.map((locator) => locator.section_tipo));
 	for (const sectionTipo of sections) {
 		if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
@@ -64,6 +74,35 @@ async function authorizeTargetSections(principal: Principal, body: ReferencesBod
 			});
 		}
 	}
+	const records = targetRecordsOf(body);
+	chargeRequestBudget(records.size, 'search.references_hosts');
+	// CYCLE-BREAKING (CONVENTIONS.md §2, rationale 1): record_scope builds its
+	// predicate through sql_assembler → conform → this builder
+	const { principalCanAccessRecord } = await import('../../security/record_scope.ts');
+	for (const { sectionTipo, sectionId } of records.values()) {
+		if (!(await principalCanAccessRecord(sectionTipo, sectionId, principal))) {
+			throw new DedaloError('perm.denied', {
+				message: `references: target ${sectionTipo}/${sectionId} is outside the caller's record scope`,
+				coordinates: { section_tipo: sectionTipo, section_id: sectionId },
+			});
+		}
+	}
+}
+
+/** The distinct numeric target records (a non-numeric id names no record of ours: the section grant alone). */
+function targetRecordsOf(
+	body: ReferencesBody,
+): Map<string, { sectionTipo: string; sectionId: number }> {
+	const records = new Map<string, { sectionTipo: string; sectionId: number }>();
+	for (const locator of body.locators) {
+		const sectionId = canonicalizeStoredSectionId(locator.section_id);
+		if (typeof sectionId !== 'number') continue;
+		records.set(`${locator.section_tipo}\u0000${sectionId}`, {
+			sectionTipo: locator.section_tipo,
+			sectionId,
+		});
+	}
+	return records;
 }
 
 /** A push minting NAMED tokens `_RFn<i>_` into `tokenValues` (the trailing `_` keeps n1 off n10). */
@@ -94,7 +133,7 @@ export async function conformReferences(
 	scope: SqlFrontierScope | undefined,
 ): Promise<ConformedFilter> {
 	const body = parseReferencesLeaf(leaf);
-	if (scope?.principal !== undefined) await authorizeTargetSections(scope.principal, body);
+	if (scope?.principal !== undefined) await authorizeTargetHosts(scope.principal, body);
 	await requireInverseReferenceIndex();
 	const tokenValues: Record<string, unknown> = {};
 	const owners = inverseReferencesOwnerSql(

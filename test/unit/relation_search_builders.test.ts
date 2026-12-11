@@ -441,7 +441,7 @@ describe('relation_children builder (PHP trait.search_component_relation_childre
 	});
 
 	test('multi-locator arrays throw cleanly (PHP emits invalid jsonb)', async () => {
-		expect(
+		await expect(
 			buildRelationChildrenFragment(
 				[
 					{ section_tipo: 'test3', section_id: '1' },
@@ -451,6 +451,18 @@ describe('relation_children builder (PHP trait.search_component_relation_childre
 				childrenContext,
 			),
 		).rejects.toThrow(/multi-locator/);
+	});
+
+	test('a q STRING decoding to several locators is the same engine.uncovered_scope (WC addendum point 4), every operator', async () => {
+		const several = JSON.stringify([
+			{ section_tipo: 'test3', section_id: '1' },
+			{ section_tipo: 'test3', section_id: '2' },
+		]);
+		for (const operator of [null, '=', '!=', '!==', '==']) {
+			await expect(
+				buildRelationChildrenFragment(several, operator, childrenContext),
+			).rejects.toMatchObject({ code: 'engine.uncovered_scope' });
+		}
 	});
 
 	test('unpaired components drop the clause (false); matrix_time_machine throws', async () => {

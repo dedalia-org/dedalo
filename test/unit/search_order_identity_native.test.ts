@@ -30,6 +30,7 @@ import {
 	ZZSCALE_LEVEL3_LAST_ID,
 	ZZSCALE_PARENT_COMPONENT,
 	ZZSCALE_SECTION,
+	ZZSCALE_TOTAL_RECORDS,
 } from '../../src/core/test_data/situations/zzscale_constants.ts';
 import {
 	dropZzScaleCorpus,
@@ -184,6 +185,32 @@ describe('RCY-155: multi-section pages over a shared table are a partition', () 
 		return ties;
 	};
 
+	test('a structural section_id DESC order: every cross-section tie is broken by section_tipo ASC (never the plan)', async () => {
+		const window = await rows(
+			multi({
+				limit: WINDOW,
+				order: [
+					{ direction: 'DESC', path: [{ section_tipo: ZZSCALE_SECTION, column: 'section_id' }] },
+				],
+				filter: {
+					$and: [
+						{
+							q: '1...27',
+							path: [{ section_tipo: ZZSCALE_SECTION, component_tipo: 'section_id' }],
+						},
+					],
+				},
+			}),
+		);
+		expect(crossSectionTies(window)).toBeGreaterThan(0);
+		for (let index = 1; index < window.length; index += 1) {
+			const [before, after] = [window[index - 1] as Row, window[index] as Row];
+			if (Number(before.section_id) === Number(after.section_id)) {
+				expect(before.section_tipo < after.section_tipo).toBe(true); // 'test3' < 'zzscale1'
+			}
+		}
+	});
+
 	for (const [label, extra] of [
 		['default order', {}],
 		[
@@ -233,17 +260,25 @@ describe('RCY-038: a date sort survives any stored time', () => {
 	// Scratch rows of the zz corpus section, past its tree, each carrying a date
 	// (test145, test3's component_date) whose `start.time` no bigint holds — or no number.
 	const DATE_COMPONENT = 'test145';
+	// ids just past the corpus (derived, never magic): swept BEFORE (a killed run's
+	// leftovers) and after, with a zero-residue check
+	const FIRST = ZZSCALE_TOTAL_RECORDS + 1;
 	const SCRATCH: readonly [number, unknown][] = [
-		[5001, 100],
-		[5002, 1.5],
-		[5003, 1e30],
-		[5004, 'not a time'],
-		[5005, '42'],
+		[FIRST, 100],
+		[FIRST + 1, 1.5],
+		[FIRST + 2, 1e30],
+		[FIRST + 3, 'not a time'],
+		[FIRST + 4, '42'],
 	];
+	const sweepScratch = async () => {
+		for (const [sectionId] of SCRATCH) {
+			await deleteMatrixRecord('matrix_test', ZZSCALE_SECTION, sectionId);
+		}
+	};
 	const scratchFilter = {
 		$and: [
 			{
-				q: '5001...5005',
+				q: `${FIRST}...${FIRST + 4}`,
 				path: [{ section_tipo: ZZSCALE_SECTION, component_tipo: 'section_id' }],
 			},
 		],
@@ -251,6 +286,7 @@ describe('RCY-038: a date sort survives any stored time', () => {
 
 	test('fractional, huge and non-numeric times sort (numeric, NULL last) — never a failed list', async () => {
 		await assertTestDatabase('search_order_identity_native RCY-038 scratch');
+		await sweepScratch();
 		try {
 			for (const [sectionId, time] of SCRATCH) {
 				await insertMatrixRecordWithExplicitId('matrix_test', ZZSCALE_SECTION, sectionId, {
@@ -268,11 +304,14 @@ describe('RCY-038: a date sort survives any stored time', () => {
 					},
 				],
 			});
-			expect(sorted.map((row) => Number(row.section_id))).toEqual([5002, 5005, 5001, 5003, 5004]);
+			expect(sorted.map((row) => Number(row.section_id))).toEqual(
+				[1, 4, 0, 2, 3].map((offset) => FIRST + offset),
+			);
 		} finally {
-			for (const [sectionId] of SCRATCH) {
-				await deleteMatrixRecord('matrix_test', ZZSCALE_SECTION, sectionId);
-			}
+			await sweepScratch();
 		}
+		const residue = await sql`SELECT count(*)::int AS n FROM matrix_test
+			WHERE section_tipo = ${ZZSCALE_SECTION} AND section_id BETWEEN ${FIRST} AND ${FIRST + 4}`;
+		expect(residue[0]?.n).toBe(0);
 	});
 });

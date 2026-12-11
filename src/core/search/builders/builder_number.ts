@@ -44,7 +44,7 @@ function numericEnvelope(context: BuilderContext, comparison: string): string {
  * and 16383 after. A literal past either is no numeric any value can equal —
  * bound as `::numeric` it 22003'd the whole list.
  */
-const NUMERIC_INTEGER_DIGITS = 131_072;
+export const NUMERIC_INTEGER_DIGITS = 131_072;
 const NUMERIC_FRACTION_DIGITS = 16_383;
 
 /**

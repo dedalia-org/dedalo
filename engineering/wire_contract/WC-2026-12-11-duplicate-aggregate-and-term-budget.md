@@ -49,3 +49,36 @@
 Gates: `test/unit/scope_records_native.test.ts` §C (RCY-034/035/036),
 `test/unit/search_bounds_linear_native.test.ts` (RCY-036 linear `substituteUsed`, RCY-037 term
 budget + param cap), `test/unit/request_budget_native.test.ts` leg 6 (the charge site).
+
+## Addendum 2026-12-11 (same day) — review of 5f1205314d
+
+- Point 1 restated. A leaf is read with the BUILDERS' own unit view (`deepUnits`: a `q_split`
+  string leaf is one unit per token, its `q_operator` glued to each). A unit whose effective
+  string STARTS with `!!` renders one aggregate. Before, any `!!` substring made a leaf a
+  duplicate leaf: a literal `a!!b` was charged 10 000 units and rendered none, and
+  `q_operator '!'` + token `!x` (a `!!x` unit) reached the builder undecided and answered 500
+  `internal.invariant`. Now it is decided and restricted.
+- Point 3 restated. The charge is per rendered aggregate: a `q_split` leaf of five `!!` tokens is
+  charged five times.
+- Point 5 restated. The term budget counts what the builders render. `q` is normalised by the
+  builders' own normaliser (`extractNormalizedQ`, now in `src/core/concepts/search_terms.ts`
+  with the word split), so `q: ["…"]`, `{value: "…"}` and `[{value: "…"}]` count their words.
+  Before, they counted 1 each and fanned out to 256. Nodes are classed as `conformFilter` classes
+  them: an object naming `$and/$or/$not/$nand/$nor` counts its operands only, so a stray `q`
+  beside them no longer hides the subtree. A `referenced_by` leaf's source filter is counted too.
+- `NamedTokenCollector` refuses a prefix outside the grammar `substituteUsed` reads tokens back
+  by (`internal.invariant`). The scan resumes one character on after a look-alike that is no
+  token (`t_ab12_` before a real `_ACL1_`). Internal SQL only.
+- Gate reconciliation: no frozen fixture changes. The harvested '!!' interactions ran as a
+  global admin, whose aggregate renders `aggUnrestricted`, byte-identical. No parity gate
+  absorbs anything, and no re-harvest is needed.
+- Gates (added): `scope_records_native` §C
+  - multi-main both orders, and deep over the hop's admitted sections, each with a root control;
+  - the `'!' + '!x'` token, with a charge control;
+  - a literal `!!` inside a word is charged nothing;
+  - the wiring leg: `recordScoped` reaches the builders for a caller and not for an internal search;
+  - a per-token charge leg.
+
+  `builder_shallow_snapshot`: the `aggAclClause` invariant (DB-free).
+  `search_bounds_linear_native`: the three `q` shapes, a stray `q`, the `referenced_by` source,
+  the real prefix families round-tripping, and a prefix refusal.

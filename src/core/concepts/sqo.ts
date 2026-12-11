@@ -33,6 +33,7 @@ import {
 	boundedShortName,
 	SCALAR_BOUNDS,
 } from './scalar_bounds.ts';
+import { extractNormalizedQ, splitSearchWords } from './search_terms.ts';
 
 /** Max rows an untrusted (client) SQO may request. PHP: DEDALO_SEARCH_CLIENT_MAX_LIMIT. */
 export const CLIENT_MAX_LIMIT = config.features.searchClientMaxLimit;
@@ -534,22 +535,33 @@ function assertSearchTermBudget(filter: unknown): void {
 	});
 }
 
-/** The terms a filter (sub)tree renders: leaves × their q_split words. */
+/** The filter tree's boolean operators — a node naming any of them is NO leaf (conformFilter's classing). */
+const FILTER_OPERATORS = ['$and', '$or', '$not', '$nand', '$nor'] as const;
+
+/**
+ * The terms a filter (sub)tree renders, classed as conformFilter classes it: a
+ * node naming a boolean operator recurses into those operands only (a stray `q`
+ * beside them renders nothing); any other object is a leaf — its terms, plus a
+ * `referenced_by` leaf's own source filter.
+ */
 function searchTermsOf(node: unknown): number {
 	if (Array.isArray(node))
 		return node.reduce((sum: number, child) => sum + searchTermsOf(child), 0);
 	if (node === null || typeof node !== 'object') return 0;
 	const record = node as Record<string, unknown>;
-	if ('q' in record || 'q_operator' in record) return leafTerms(record);
-	let sum = 0;
-	for (const child of Object.values(record)) sum += searchTermsOf(child);
-	return sum;
+	const operators = FILTER_OPERATORS.filter((operator) => Object.hasOwn(record, operator));
+	if (operators.length > 0) {
+		return operators.reduce((sum, operator) => sum + searchTermsOf(record[operator]), 0);
+	}
+	const source = (record.referenced_by as { filter?: unknown } | undefined)?.filter;
+	return leafTerms(record) + (source === undefined ? 0 : searchTermsOf(source));
 }
 
-/** One leaf's terms: its q_split words, else one. */
+/** One leaf's terms: its q_split words as the builders split them (same normaliser), else one. */
 function leafTerms(leaf: Record<string, unknown>): number {
-	if (leaf.q_split !== true || typeof leaf.q !== 'string') return 1;
-	return Math.max(1, leaf.q.split(/\s+/).filter((word) => word.length > 0).length);
+	if (leaf.q_split !== true) return 1;
+	const q = extractNormalizedQ(leaf.q);
+	return q === null ? 1 : Math.max(1, splitSearchWords(q).length);
 }
 
 /**

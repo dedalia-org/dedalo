@@ -37,6 +37,12 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-06-tile-gif-frame-walk`.
 
+- **A "cited by" search no longer answers about a record the user cannot see.**
+
+    A user limited to some projects could ask which of their records cite a record of another project. The relation list refuses that record, but the search answered anyway. The search now checks the cited record with the same rule as the relation list, and refuses a record outside the user's scope.
+
+    Wire contract: `WC-2026-12-11-references-leaf-record-scope`.
+
 - **The thesaurus picker no longer reveals how many links a record outside your projects holds.**
 
     When a relation field opens the thesaurus as a picker, the tree shows how many more terms
@@ -393,7 +399,7 @@ Merged since the last release; these ship with the next one.
 
 - **A slow or oversized answer from an AI provider can no longer hold a request forever.**
 
-    The grounded-answer action's time limit stopped counting as soon as the provider started answering, so a provider that stopped halfway kept the request open for ever, with its AI budget reservation held. No AI provider answer had a size limit either. Every answer from a language model, an embedding service or an image encoder is now read within its time limit and refused past 32 MiB. A grounded answer that runs out of time ends with an error that says so.
+    The grounded-answer action's time limit stopped counting as soon as the provider started answering, so a provider that stopped halfway kept the request open for ever, with its AI budget reservation held. No AI provider answer had a size limit either. Every answer from a language model, an embedding service or an image encoder is now read within its time limit and refused past 32 MiB. A grounded answer or an assistant turn that runs out of time now ends with the usual "could not be generated" or "assistant not available" error instead of waiting for ever; the server log says whether the provider stalled or sent too much.
 
     Wire contract: `WC-2026-12-11-ai-provider-body-bounds`.
 
@@ -960,7 +966,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 41 entries"
+??? note "Wire contract — 42 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -994,6 +1000,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-rag-group-nested-acl`
     - `WC-2026-12-11-rag-query-bound-and-ask-ceiling`
     - `WC-2026-12-11-rdf-link-depth-bound`
+    - `WC-2026-12-11-references-leaf-record-scope`
     - `WC-2026-12-11-request-weight-budget`
     - `WC-2026-12-11-retry-drain-single-flight`
     - `WC-2026-12-11-run-door-rollback-ordered`

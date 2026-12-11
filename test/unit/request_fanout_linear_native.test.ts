@@ -378,6 +378,41 @@ describe('request fan-out is linear (C3 S1 sites)', () => {
 			expect(built.filter((ddo) => ddo.tipo === GRANTED && ddo.parent === PORTAL)).toHaveLength(1);
 		});
 
+		test('non-admin: a nested parent readable ONLY at its real section is admitted there (never judged at the read)', async () => {
+			// test62 (test3 → test65) readable at test3; PORTAL readable at test65 but
+			// NOT at test3; GRANTED readable at PORTAL's targets (test3). Judged at the
+			// read section, PORTAL was refused and GRANTED dropped (34dd5cffad).
+			const { built, calls } = await buildsWhileStaging(
+				[
+					{ tipo: 'test62', parent: 'self', section_tipo: SECTION },
+					{ tipo: PORTAL, parent: 'test62' },
+					{ tipo: GRANTED, parent: PORTAL },
+				],
+				nonAdmin,
+				[`${SECTION}/test62`, `test65/${PORTAL}`],
+			);
+			expect(await permissions.ddoIsAuthorized(nonAdmin, SECTION, PORTAL)).toBe(false);
+			expect(calls.filter((call) => call.startsWith(`${PORTAL}@`))).toEqual([`${PORTAL}@test65`]);
+			expect(built.filter((ddo) => ddo.tipo === GRANTED && ddo.parent === PORTAL)).toHaveLength(1);
+		});
+
+		test('a parent declaring several sections is built at each ADMITTED one only (targets unioned)', async () => {
+			const map = [
+				{ tipo: PORTAL, parent: 'self', section_tipo: [SECTION, 'test65'] },
+				{ tipo: GRANTED, parent: PORTAL },
+			];
+			const narrowed = await buildsWhileStaging(map, nonAdmin, [`test65/${PORTAL}`]);
+			expect(narrowed.calls.filter((call) => call.startsWith(`${PORTAL}@`))).toEqual([
+				`${PORTAL}@test65`,
+			]);
+			// control: root is admitted at both — both built
+			const both = await buildsWhileStaging(map, root);
+			expect(both.calls.filter((call) => call.startsWith(`${PORTAL}@`)).sort()).toEqual([
+				`${PORTAL}@${SECTION}`,
+				`${PORTAL}@test65`,
+			]);
+		});
+
 		test('a parent chain that LOOPS resolves nothing (and terminates)', async () => {
 			const { built, calls } = await buildsWhileStaging(
 				[

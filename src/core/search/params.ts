@@ -122,6 +122,13 @@ export class NamedTokenCollector extends ParamsCollector {
 
 	constructor(private readonly prefix: string) {
 		super();
+		// the grammar substituteUsed reads tokens back by (NAMED_TOKEN): a prefix
+		// outside it would mint tokens no sentence scan finds
+		if (!NAMED_TOKEN_PREFIX.test(prefix)) {
+			throw new DedaloError('internal.invariant', {
+				message: `NamedTokenCollector: prefix '${prefix}' is outside the named-token grammar`,
+			});
+		}
 	}
 
 	override getPlaceholder(value: unknown): string {
@@ -151,14 +158,22 @@ export function substituteUsed(
 	tokenValues: Record<string, unknown>,
 ): string {
 	const used: Record<string, unknown> = {};
-	for (const [token] of sentence.matchAll(NAMED_TOKEN)) {
+	const scan = new RegExp(NAMED_TOKEN.source, 'g');
+	for (let match = scan.exec(sentence); match !== null; match = scan.exec(sentence)) {
+		const token = match[0];
 		if (Object.hasOwn(tokenValues, token)) used[token] = tokenValues[token];
+		// a look-alike that is no token (`_ab12_` in an identifier) must not swallow
+		// the underscore a real token starts with: resume one character on
+		else scan.lastIndex = match.index + 1;
 	}
 	return params.substitute(sentence, used);
 }
 
 /** A NamedTokenCollector token in a sentence: `_<prefix><n>_` (a prefix may hold digits: `RT0x`). */
-const NAMED_TOKEN = /_[A-Za-z][A-Za-z0-9]*?\d+_/g;
+const NAMED_TOKEN = /_[A-Za-z][A-Za-z0-9]*?\d+_/;
+
+/** A NamedTokenCollector prefix: what NAMED_TOKEN reads back (letters, then letters/digits). */
+const NAMED_TOKEN_PREFIX = /^[A-Za-z][A-Za-z0-9]*$/;
 
 /** Substitute one leaf fragment, noting a referenced_by expansion when it is marked as one. */
 function resolveFragment(fragment: Fragment, params: ParamsCollector): string {

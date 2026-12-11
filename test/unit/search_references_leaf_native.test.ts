@@ -64,6 +64,7 @@ import {
 	type Principal,
 	resolvePrincipal,
 } from '../../src/core/security/permissions.ts';
+import { principalCanAccessRecord } from '../../src/core/security/record_scope.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
 import {
@@ -593,6 +594,7 @@ describe.if(DB_READY)('references leaf — a project-scoped persona sees exactly
 	let ownerA2: number;
 	let ownerB: number;
 	let ownerHidden: number;
+	let hostB: number;
 
 	beforeAll(async () => {
 		await assertTestDatabase('search_references_leaf_native persona');
@@ -606,6 +608,8 @@ describe.if(DB_READY)('references leaf — a project-scoped persona sees exactly
 			...projectRelation(CRAWL_PROJECT_A),
 			...toHost(CRAWL_HIDDEN_COMPONENT),
 		});
+		// a host OUTSIDE the editor's projects, cited by an owner she can read
+		hostB = await mintT3(projectRelation(CRAWL_PROJECT_B));
 		editor = await resolvePrincipal(CRAWL_EDITOR_USER_ID);
 		admin = await resolvePrincipal(CRAWL_ADMIN_USER_ID);
 	}, SLOW);
@@ -622,7 +626,7 @@ describe.if(DB_READY)('references leaf — a project-scoped persona sees exactly
 		} finally {
 			await removeCrawlPersonaFixture();
 		}
-		expect(MINTED.length).toBe(5);
+		expect(MINTED.length).toBe(6);
 		const residue = (await sql.unsafe(
 			`SELECT (SELECT count(*)::int FROM "${T3_TABLE}" WHERE section_tipo = $1 AND section_id = ANY($2::int[]))
 			      + (SELECT count(*)::int FROM matrix_relation_index
@@ -673,6 +677,30 @@ describe.if(DB_READY)('references leaf — a project-scoped persona sees exactly
 		expect(panel).toEqual(sorted([ownerA1, ownerA2, ownerB, ownerHidden]));
 		expect(window.ids).toEqual(panel);
 		expect(window.count).toBe(panel.length);
+	});
+
+	test('RCY-385 editor: a target RECORD outside her scope → perm.denied, as the panel refuses its host', async () => {
+		// the panel's host gate (read_facade assertRelatedHostReadable) asks the record
+		// scope after the section grant: the editor reads test3 but not this record
+		expect(await getPermissions(editor, T3, T3)).toBeGreaterThan(0);
+		expect(await principalCanAccessRecord(T3, hostB, editor)).toBe(false);
+		const asked = (principal: Principal) =>
+			runWithRequestContext(
+				{ session: null, requestId: 'zzrefs-persona', clientIp: '', principal },
+				() => codeOf(() => buildSearchSql(windowSqo(T3, clientFilter(T3, hostB)), { principal })),
+			);
+		expect(await asked(editor)).toBe('perm.denied');
+		// controls: her own-project host is answered; the admin reads the out-of-scope one
+		expect(await asked(admin)).toBe('NO THROW');
+		expect(
+			await runWithRequestContext(
+				{ session: null, requestId: 'zzrefs-persona', clientIp: '', principal: editor },
+				() =>
+					codeOf(() =>
+						buildSearchSql(windowSqo(T3, clientFilter(T3, host)), { principal: editor }),
+					),
+			),
+		).toBe('NO THROW');
 	});
 
 	test('editor: no read on the target section → perm.denied (the panel host gate)', async () => {

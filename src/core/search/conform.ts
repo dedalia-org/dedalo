@@ -1525,12 +1525,15 @@ export const DUPLICATE_AGGREGATE_UNITS = 10_000;
 async function duplicateAggregateOpts(
 	scope: SqlFrontierScope | undefined,
 	builderFamily: string | undefined,
-	leaf: { q?: unknown; q_operator?: string | null },
+	leaf: SqoFilterLeaf,
 	at: { sections: readonly string[] | undefined; aggTable: string },
 ): Promise<BuilderOpts | undefined> {
 	if (scope === undefined || at.sections === undefined) return undefined;
-	if (!isDuplicateLeaf(builderFamily, leaf)) return undefined;
-	chargeRequestBudget(DUPLICATE_AGGREGATE_UNITS, 'search.duplicate_aggregate');
+	const aggregates = duplicateAggregateCount(builderFamily, leaf);
+	if (aggregates === 0) return undefined;
+	// one full-table aggregate PER '!!' unit the builder renders (a q_split leaf
+	// renders one per '!!' token)
+	chargeRequestBudget(aggregates * DUPLICATE_AGGREGATE_UNITS, 'search.duplicate_aggregate');
 	if (at.sections.length === 0) return { aggTable: at.aggTable, aggAcl: () => 'FALSE' };
 	const groups = await rowSectionPredicates(scope, at.sections);
 	if ([...groups.keys()].every((predicate) => predicate === '')) {
@@ -1564,17 +1567,19 @@ async function rowSectionPredicates(
 const DUPLICATE_FAMILIES: ReadonlySet<string> = new Set(['string', 'json']);
 
 /**
- * A '!!' leaf of a duplicate-aggregate family. Asked FIRST: the record
+ * How many '!!' duplicate aggregates a leaf of a duplicate-aggregate family
+ * renders, read with the BUILDERS' own unit view (deepUnits: a q_split string
+ * leaf is one unit per token, its operator glued to each): a unit whose
+ * effective operator string starts with '!!' renders one aggregate. Not a
+ * substring match — a literal '!!' inside a word renders none (RCY-034 review),
+ * and `q_operator '!'` + token `'!x'` renders one. Asked FIRST: the record
  * predicate binds placeholders, and a value bound for a sentence that never
  * names it is an untyped parameter.
  */
-function isDuplicateLeaf(
-	builderFamily: string | undefined,
-	leaf: { q?: unknown; q_operator?: string | null },
-): boolean {
-	if (builderFamily === undefined || !DUPLICATE_FAMILIES.has(builderFamily)) return false;
-	// ANY '!!' in the leaf — a q_split token past the first carries its own (RCY-034)
-	return effectiveOf(leaf.q, leaf.q_operator ?? null).includes('!!');
+function duplicateAggregateCount(builderFamily: string | undefined, leaf: SqoFilterLeaf): number {
+	if (builderFamily === undefined || !DUPLICATE_FAMILIES.has(builderFamily)) return 0;
+	const units = deepUnits(leaf, builderFamily as ReturnType<typeof getSearchBuilderFamily>);
+	return units.filter((unit) => effectiveOf(unit.q, unit.qOperator).startsWith('!!')).length;
 }
 
 /** A leaf's builder runner (conformLeaf's `run`). */

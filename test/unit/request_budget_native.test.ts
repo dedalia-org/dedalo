@@ -536,12 +536,14 @@ describe('request weight budget — E2', () => {
 					'memoizedForOwner(o, `c\\u0000${y}`, f);',
 					'budget.memoized(`d`, f); budget.memoizedFor(o, key, f);',
 					'// memoizedInRequest(`hidden`, f);',
+					'memoizedInRequest(k, () => f(`decoy`));',
 				].join('\n'),
 			).sort(),
 		).toEqual([
 			'.memoized d',
 			'.memoizedFor <unresolved key>',
 			'memoizedForOwner c',
+			'memoizedInRequest <unresolved key>',
 			'memoizedInRequest a.b',
 		]);
 	});
@@ -560,6 +562,7 @@ describe('request weight budget — E2', () => {
 			'src/core/search/conform.ts search.root_key',
 			'src/core/search/conform.ts search.relation_leaf',
 			'src/core/search/conform.ts search.duplicate_aggregate',
+			'src/core/search/builders/builder_references.ts search.references_hosts',
 		]);
 		const root = join(import.meta.dir, '..', '..');
 		const found = new Set<string>();
@@ -570,7 +573,7 @@ describe('request weight budget — E2', () => {
 				}
 			}
 		}
-		expect(found.size).toBeGreaterThanOrEqual(8);
+		expect(found.size).toBeGreaterThanOrEqual(9);
 		expect([...found].sort()).toEqual([...SITES].sort());
 		// controls: the scanner sees a planted call, and not a commented-out one
 		expect(chargeSitesIn("chargeRequestBudget(\n\tn * m,\n\t'trailing.comma',\n);")).toEqual([
@@ -584,6 +587,10 @@ describe('request weight budget — E2', () => {
 		).toEqual([]);
 		// a non-literal label is SEEN (and, undeclared, red); double quotes are read
 		expect(chargeSitesIn('chargeRequestBudget(n, SITE_LABEL);')).toEqual(['<unresolved label>']);
+		expect(chargeSitesIn("chargeRequestBudget?.(n, 'optional.call');")).toEqual(['optional.call']);
+		expect(
+			chargeSitesIn("import { chargeRequestBudget as charge } from './request_budget.ts';"),
+		).toEqual(['<aliased binding>']);
 		expect(chargeSitesIn('chargeRequestBudget(n, "double.quoted");')).toEqual(['double.quoted']);
 		expect(
 			chargeSitesIn('export function chargeRequestBudget(units: number, site: string) {}'),
@@ -601,25 +608,64 @@ function memoSitesIn(source: string): string[] {
 	for (const match of code.matchAll(
 		/(\bmemoizedInRequest|\bmemoizedForOwner|\.memoizedFor|\.memoized)\(/g,
 	)) {
-		const after = code.slice((match.index ?? 0) + match[0].length).split(/[;{]/)[0] ?? '';
-		const key = /`([A-Za-z_.]+)(?:\\u0000|\$\{|`)/.exec(after);
-		sites.push(`${match[1]} ${key?.[1] ?? '<unresolved key>'}`);
+		const door = match[1] as string;
+		// the KEY argument: 1st for memoizedInRequest/.memoized, 2nd for the owner doors
+		const keyIndex = door === 'memoizedForOwner' || door === '.memoizedFor' ? 1 : 0;
+		const key = callArguments(code, (match.index ?? 0) + match[0].length)[keyIndex]?.trim() ?? '';
+		const prefix = /^`([A-Za-z_.]+)(?:\\u0000[^`]*)?`$/.exec(key) ?? /^'([A-Za-z_.]+)'$/.exec(key);
+		sites.push(`${door} ${prefix?.[1] ?? '<unresolved key>'}`);
 	}
 	return sites;
+}
+
+/** The top-level arguments of a call whose `(` ends just before `from` (strings and nesting skipped). */
+function callArguments(code: string, from: number): string[] {
+	const args: string[] = [];
+	let depth = 0;
+	let quote: string | null = null;
+	let current = '';
+	for (let index = from; index < code.length; index += 1) {
+		const char = code[index] as string;
+		if (quote !== null) {
+			current += char;
+			if (char === '\\') {
+				current += code[index + 1] ?? '';
+				index += 1;
+			} else if (char === quote) quote = null;
+			continue;
+		}
+		if (char === "'" || char === '"' || char === '`') quote = char;
+		else if ('([{'.includes(char)) depth += 1;
+		else if (')]}'.includes(char)) {
+			if (depth === 0) break;
+			depth -= 1;
+		} else if (char === ',' && depth === 0) {
+			args.push(current);
+			current = '';
+			continue;
+		}
+		current += char;
+	}
+	args.push(current);
+	return args;
 }
 
 /** The labels of every `chargeRequestBudget(<units>, '<label>')` call in `source` (comments stripped). */
 function chargeSitesIn(source: string): string[] {
 	const code = stripComments(source);
 	const sites: string[] = [];
-	// EVERY call token (the definition aside): one whose site label is not a literal
-	// is named as such — unreadable is red, never invisible.
-	for (const token of code.matchAll(/(function\s+)?\bchargeRequestBudget\(/g)) {
+	// EVERY call token (the definition aside), optional calls included: one whose site
+	// label is not a literal is named as such — unreadable is red, never invisible.
+	for (const token of code.matchAll(/(function\s+)?\bchargeRequestBudget(?:\?\.)?\(/g)) {
 		if (token[1] !== undefined) continue;
-		const call = /^chargeRequestBudget\(\s*[^'`";]*?,\s*(['`"])([^'`"]+)\1\s*,?\s*\)/.exec(
+		const call = /^chargeRequestBudget(?:\?\.)?\(\s*[^'`";]*?,\s*(['`"])([^'`"]+)\1\s*,?\s*\)/.exec(
 			code.slice(token.index ?? 0),
 		);
 		sites.push(call?.[2] ?? '<unresolved label>');
+	}
+	// an ALIASED binding (import or re-export `as`) would hide every call under it
+	for (const _alias of code.matchAll(/\bchargeRequestBudget\s+as\s+[A-Za-z_$]/g)) {
+		sites.push('<aliased binding>');
 	}
 	return sites;
 }

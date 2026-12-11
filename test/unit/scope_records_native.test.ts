@@ -39,7 +39,7 @@
  * at explicit ids) minted and swept; activity rows tagged by a TEST-NET IP.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { actionTableFor, dispatchRqo } from '../../src/core/api/dispatch.ts';
 import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
@@ -53,7 +53,7 @@ import {
 	buildStructureContext,
 	structureContextCacheSize,
 } from '../../src/core/resolve/structure_context.ts';
-import { aggAclClause } from '../../src/core/search/builders/types.ts';
+import * as builderTypes from '../../src/core/search/builders/types.ts';
 import { DUPLICATE_AGGREGATE_UNITS } from '../../src/core/search/conform.ts';
 import {
 	clearPermissionsCache,
@@ -98,6 +98,8 @@ const DENIED_TEXT = 'zzsrd12';
 const CHILD_IN_ID = 6;
 const CHILD_OUT_ID = 7;
 const CHILD_DENIED_ID = 8;
+/** An in-project record whose RELATED points at IN_SCOPE_ID — the deep '!!' probe's row (RCY-035). */
+const DEEP_POINTER_ID = 9;
 /** Record 4 is a child of DENIED_SECTION/1 (same id as SECTION/1, another tipo) and indexes SECTION/3. */
 const CHILD_OF_OTHER_ID = 4;
 /** Record 5 is a genuine child of SECTION/3. */
@@ -262,6 +264,7 @@ const SITUATION = situation({
 		pointerRecord(CHILD_OF_HOST_ID, {
 			[PARENT]: [{ ...relatedLocator(HOST_ID), from_component_tipo: PARENT }],
 		}),
+		pointerRecord(DEEP_POINTER_ID, { [RELATED]: [relatedLocator(IN_SCOPE_ID)] }),
 		{ section_tipo: DENIED_SECTION, section_id: HOST_ID, columns: {} },
 		childRecord(SECTION, CHILD_IN_ID, IN_PROJECT_ID, TEXT),
 		childRecord(SECTION, CHILD_OUT_ID, OUT_PROJECT_ID, TEXT),
@@ -881,11 +884,15 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 			});
 		}
 
-		/** The '!!' leaf with an arbitrary path step / q / q_split. */
-		const idsForLeaf = async (leaf: Record<string, unknown>, principal: Principal) => {
+		/** The '!!' leaf with an arbitrary path step / q / q_split (and main sections). */
+		const idsForLeaf = async (
+			leaf: Record<string, unknown>,
+			principal: Principal,
+			mains: string[] = [SECTION],
+		) => {
 			const built = await buildSearchSql(
 				sanitizeClientSqo({
-					section_tipo: [SECTION],
+					section_tipo: mains,
 					limit: 50,
 					offset: 0,
 					filter: { $and: [leaf] },
@@ -915,18 +922,99 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 		] as const) {
 			test(`RCY-035: the aggregate is keyed on the ROW's section — declaring ${label} on the path changes nothing`, async () => {
 				expect(await idsForLeaf({ q: '!!', path: [step] }, persona)).toEqual([]);
+				// control: root sees the pair through the same spelling (the leaf is live)
+				expect(await idsForLeaf({ q: '!!', path: [step] }, ROOT)).toEqual([
+					IN_SCOPE_ID,
+					OUT_OF_SCOPE_ID,
+				]);
 			});
 		}
 
-		test("RCY-034 invariant: a '!!' aggregate for a principal with NO record decision is refused, never unrestricted", () => {
-			const scoped = { tipo: EDITABLE, recordScoped: true } as never;
-			expect(() => aggAclClause(scoped, undefined)).toThrow(
-				expect.objectContaining({ code: 'internal.invariant' }),
-			);
-			expect(aggAclClause(scoped, { aggUnrestricted: true })).toBe('');
-			expect(aggAclClause(scoped, { aggAcl: (alias) => `${alias}.x` })).toBe(' AND (m2.x)');
-			// an internal search (no caller) has nothing to restrict for
-			expect(aggAclClause({ tipo: EDITABLE } as never, undefined)).toBe('');
+		for (const mains of [
+			['dd153', SECTION],
+			[SECTION, 'dd153'],
+		]) {
+			test(`RCY-035 multi-main [${mains.join(', ')}]: each row section keeps its own restriction`, async () => {
+				const leaf = { q: '!!', path: [{ section_tipo: SECTION, component_tipo: EDITABLE }] };
+				expect(await idsForLeaf(leaf, persona, mains)).toEqual([]);
+				expect(await idsForLeaf(leaf, ROOT, mains)).toEqual([IN_SCOPE_ID, OUT_OF_SCOPE_ID]);
+			});
+		}
+
+		test("RCY-035 deep: a '!!' past a hop is restricted over the hop's ADMITTED sections", async () => {
+			// Honest limit: here the admitted section IS the declared last step (a
+			// declared dd153 finds nothing even for root), so keying on the declared
+			// step is equivalent on this fixture; the multi-main legs above pin the
+			// per-row-section keying itself.
+			const leaf = {
+				q: '!!',
+				path: [
+					{ section_tipo: SECTION, component_tipo: RELATED },
+					{ section_tipo: SECTION, component_tipo: EDITABLE },
+				],
+			};
+			// DEEP_POINTER relates to IN_SCOPE, whose only twin is out of the persona's scope
+			expect(await idsForLeaf(leaf, persona)).toEqual([]);
+			expect(await idsForLeaf(leaf, ROOT)).toEqual([DEEP_POINTER_ID]);
+		});
+
+		test("RCY-034: q_operator '!' + a later token '!x' is a '!!' token — decided and restricted, never internal.invariant", async () => {
+			const leaf = {
+				q: 'ZZSRD_NO_SUCH_VALUE !x',
+				q_operator: '!',
+				q_split: true,
+				path: [{ section_tipo: SECTION, component_tipo: EDITABLE }],
+			};
+			expect(await idsForLeaf(leaf, persona)).toEqual([]);
+			// control: the '!!x' token IS an aggregate (charged) — not an inert leaf
+			await expect(
+				runWithRequestBudget(new RequestBudget(DUPLICATE_AGGREGATE_UNITS - 1), () =>
+					idsForLeaf(leaf, persona),
+				),
+			).rejects.toMatchObject({ code: 'request.budget_exceeded' });
+		});
+
+		test("RCY-034: a literal '!!' INSIDE a word renders no aggregate and is charged nothing", async () => {
+			const budget = new RequestBudget(DUPLICATE_AGGREGATE_UNITS - 1);
+			const leaf = { q: 'a!!b', path: [{ section_tipo: SECTION, component_tipo: EDITABLE }] };
+			expect(await runWithRequestBudget(budget, () => idsForLeaf(leaf, persona))).toEqual([]);
+		});
+
+		test('RCY-034 wiring: a caller-scoped search hands the builders recordScoped; an internal one does not', async () => {
+			const spy = spyOn(builderTypes, 'aggAclClause');
+			try {
+				const leaf = { q: '!!', path: [{ section_tipo: SECTION, component_tipo: EDITABLE }] };
+				await idsForLeaf(leaf, persona);
+				const scoped = spy.mock.calls.map(([context]) => context.recordScoped);
+				expect(scoped.length).toBeGreaterThan(0);
+				expect(scoped.every((flag) => flag === true)).toBe(true);
+				spy.mockClear();
+				await buildSearchSql(duplicateSqo(EDITABLE)); // internal: no principal
+				const internal = spy.mock.calls.map(([context]) => context.recordScoped);
+				expect(internal.length).toBeGreaterThan(0);
+				expect(internal.every((flag) => flag !== true)).toBe(true);
+			} finally {
+				spy.mockRestore();
+			}
+		});
+
+		test("RCY-036: a q_split leaf is charged per '!!' TOKEN (one aggregate each)", async () => {
+			const leaf = {
+				q: Array.from({ length: 5 }, () => `!!${SHARED_VALUE}`).join(' '),
+				q_split: true,
+				path: [{ section_tipo: SECTION, component_tipo: EDITABLE }],
+			};
+			await expect(
+				runWithRequestBudget(new RequestBudget(4 * DUPLICATE_AGGREGATE_UNITS), () =>
+					idsForLeaf(leaf, persona),
+				),
+			).rejects.toMatchObject({ code: 'request.budget_exceeded', details: { bound: 'work' } });
+			// control: the budget for five aggregates (plus the build's own units) builds
+			expect(
+				await runWithRequestBudget(new RequestBudget(6 * DUPLICATE_AGGREGATE_UNITS), () =>
+					idsForLeaf(leaf, ROOT),
+				),
+			).toEqual([IN_SCOPE_ID, OUT_OF_SCOPE_ID]);
 		});
 
 		test("RCY-036: every '!!' leaf (a full-table aggregate) is charged — past the budget, refused typed", async () => {
