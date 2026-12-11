@@ -980,6 +980,120 @@ function jobBlocks(src: string): Map<string, string> {
 	return blocks;
 }
 
+/** The holder name of the workflow-wide token in rule 7b's grants and allow-map. */
+const TOP_LEVEL = '(top-level)';
+
+/**
+ * Every write scope a workflow token may hold (rule 7b, RCY-404), keyed
+ * `<workflow> <holder> <scope>` — holder = a job id, or `(top-level)` for the
+ * workflow-wide token every job inherits. EXACT: the corpus's write grants must
+ * equal these keys, so a new write grant is red until it is listed here with its
+ * reason, and a removed one is red until its line goes. `write-all` and
+ * `contents: write` have no entry and can have none: the checker refuses them before
+ * the map is consulted.
+ */
+const WRITE_SCOPE_ALLOWANCES: Readonly<Record<string, string>> = {
+	'.github/workflows/ci-image.yml build packages':
+		'pushes the per-arch CI image (by digest) to ghcr.io',
+	'.github/workflows/ci-image.yml merge packages':
+		'assembles and pushes the multi-arch manifest list (`buildx imagetools create`) to ghcr.io',
+	'.github/workflows/codeql.yml (top-level) security-events':
+		'uploading code-scanning alerts IS the one job’s output',
+	'.github/workflows/image-release.yml build packages':
+		'pushes each arch’s release image to the staging repository before the smoke test',
+	'.github/workflows/image-release.yml publish packages':
+		'carbon-copies the smoked digest to the release tags and attaches signatures',
+	'.github/workflows/image-release.yml publish id-token':
+		'cosign KEYLESS signing — the OIDC token is the signing identity (Rekor)',
+	'.github/workflows/nightly.yml report issues':
+		'opens, updates or closes the ci-nightly issue; runs no repository code (rule 7c)',
+};
+
+/**
+ * Every `permissions:` grant in a workflow, attributed to its holder: `(top-level)` for
+ * the `permissions:` key at column 0 before `jobs:`, else the job id (jobBlocks). A
+ * grant is `write-all` / `read-all` (the scalar forms) or `<scope>: <level>` (block or
+ * flow mapping). Anything this reader does not understand — an expression, an anchor, an
+ * unknown level, a `permissions:` line no holder claims — is a FAULT, never a skip: an
+ * unread value is exactly where a write would hide.
+ */
+function permissionGrants(src: string): {
+	grants: Array<{ holder: string; scope: string; level: string }>;
+	faults: string[];
+} {
+	const grants: Array<{ holder: string; scope: string; level: string }> = [];
+	const faults: string[] = [];
+	let attributed = 0;
+	const readBlock = (holder: string, text: string, keyLine: RegExp): void => {
+		const lines = text.split('\n');
+		for (let i = 0; i < lines.length; i++) {
+			const key = (lines[i] as string).match(keyLine);
+			if (key === null) continue;
+			attributed++;
+			const indent = (key[1] ?? '').length;
+			const inline = (key[2] ?? '').replace(/\s+#.*$/, '').trim();
+			const pair = (raw: string, where: string): void => {
+				const m = raw.trim().match(/^([a-z-]+):\s*(read|write|none)$/);
+				if (m === null) faults.push(`${holder}: unreadable permissions ${where} '${raw.trim()}'`);
+				else grants.push({ holder, scope: m[1] as string, level: m[2] as string });
+			};
+			if (inline === 'write-all' || inline === 'read-all') {
+				grants.push({ holder, scope: '*', level: inline });
+			} else if (/^\{.*\}$/.test(inline)) {
+				const body = inline.slice(1, -1).trim();
+				if (body !== '') for (const raw of body.split(',')) pair(raw, 'flow entry');
+			} else if (inline !== '') {
+				faults.push(`${holder}: unreadable permissions value '${inline}'`);
+			} else {
+				for (let j = i + 1; j < lines.length; j++) {
+					const line = lines[j] as string;
+					if (line.trim() === '' || line.trim().startsWith('#')) continue;
+					if ((line.match(/^\s*/)?.[0].length ?? 0) <= indent) break;
+					pair(line.replace(/\s+#.*$/, ''), 'entry');
+				}
+			}
+		}
+	};
+	const jobsAt = src.search(/^jobs:/m);
+	readBlock(TOP_LEVEL, jobsAt === -1 ? src : src.slice(0, jobsAt), /^()permissions:(.*)$/);
+	for (const [id, block] of jobBlocks(src)) readBlock(id, block, /^(\s+)permissions:(.*)$/);
+	const declared = src.split('\n').filter((l) => /^\s*permissions:/.test(l)).length;
+	if (declared !== attributed)
+		faults.push(
+			`${declared} \`permissions:\` keys but ${attributed} attributed to the workflow or a job — a block no holder claims is a block nobody checks`,
+		);
+	return { grants, faults };
+}
+
+/**
+ * Rule 7b over one workflow: refuses `write-all` and `contents: write` at ANY level,
+ * every unreadable block, and every write scope `allowed` does not name for that
+ * (workflow, holder). Returns the faults and the write keys it saw (for the exact
+ * allow-map comparison).
+ */
+function blanketWriteFaults(
+	rel: string,
+	src: string,
+	allowed: Readonly<Record<string, string>> = WRITE_SCOPE_ALLOWANCES,
+): { faults: string[]; writes: string[] } {
+	const { grants, faults: unread } = permissionGrants(src);
+	const faults = unread.map((f) => `${rel} ${f}`);
+	const writes: string[] = [];
+	for (const { holder, scope, level } of grants) {
+		if (level === 'write-all') faults.push(`${rel} ${holder}: permissions grants write-all`);
+		else if (level !== 'write') continue;
+		else if (scope === 'contents')
+			faults.push(`${rel} ${holder}: contents: write — push rights for a job that reads`);
+		else {
+			const key = `${rel} ${holder} ${scope}`;
+			writes.push(key);
+			if (!(key in allowed))
+				faults.push(`${key}: write — not in WRITE_SCOPE_ALLOWANCES (add it with its reason)`);
+		}
+	}
+	return { faults, writes };
+}
+
 /** The trigger names of a workflow's `on:` block (block form: 2-space keys). */
 function triggerNames(src: string): string[] {
 	const lines = src.split('\n');
@@ -1475,27 +1589,27 @@ describe('CI workflow tripwire', () => {
 	// `!/^permissions:/m`, which is satisfied by `permissions: write-all` — the
 	// single most permissive token GitHub offers, and the exact opposite of what
 	// the rule exists to require. A matcher must match the invariant.
-	test('no workflow grants itself blanket write', () => {
-		const offenders: string[] = [];
+	// RCY-404: it read only the TOP-LEVEL block, so a job's own `permissions:
+	// write-all` or `contents: write` passed. Now every block, top-level and each
+	// job's, is read (permissionGrants), and every other write scope is held to
+	// WRITE_SCOPE_ALLOWANCES per (workflow, holder) — exactly.
+	test('no workflow or job grants itself blanket write', () => {
+		const faults: string[] = [];
+		const writes: string[] = [];
 		for (const { rel, src } of allWorkflows) {
-			const block = src.match(/^permissions:([^\n]*)((?:\n[ \t]+[^\n]*)*)/m);
-			const inline = (block?.[1] ?? '').trim();
-			const nested = block?.[2] ?? '';
-			if (/write-all/.test(inline) || /write-all/.test(nested)) {
-				offenders.push(`${rel}: permissions grants write-all`);
-				continue;
-			}
-			// `contents: write` is push rights. codeql.yml's security-events:write is
-			// its actual output and is the one documented exception.
-			if (/^\s*contents:\s*write\s*$/m.test(nested)) {
-				offenders.push(`${rel}: contents: write — push rights for a job that reads`);
-			}
+			const seen = blanketWriteFaults(rel, src);
+			faults.push(...seen.faults);
+			writes.push(...seen.writes);
 		}
 		expect(
-			offenders,
+			faults,
 			'A workflow token wider than the job needs is ambient push rights handed to every ' +
-				`step, third-party actions included.\n  ${offenders.join('\n  ')}`,
+				`step, third-party actions included.\n  ${faults.join('\n  ')}`,
 		).toEqual([]);
+		expect(
+			writes.sort(),
+			'WRITE_SCOPE_ALLOWANCES must equal the write scopes the workflows declare — a stale entry is an allowance waiting for a grant nobody reviewed; delete it:',
+		).toEqual(Object.keys(WRITE_SCOPE_ALLOWANCES).sort());
 	});
 
 	// Rule 7c — the TRIGGERS the neighbouring rule's own comment names as the
@@ -1771,6 +1885,57 @@ describe('CI workflow tripwire', () => {
 		const pushRights = 'permissions:\n  contents: write\n';
 		expect(/^\s*contents:\s*write\s*$/m.test(pushRights)).toBe(true);
 		expect(/^\s*contents:\s*write\s*$/m.test('permissions:\n  contents: read\n')).toBe(false);
+
+		// Rule 7b through its REAL checker (RCY-404): job-level shapes the top-level-only
+		// reading passed. Each planted workflow keeps a clean top-level block, so only
+		// the job-level read can refuse it.
+		const workflow = (job: string) =>
+			`name: planted\npermissions:\n  contents: read\n\njobs:\n  first:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n\n  build:\n    runs-on: ubuntu-latest\n${job}    steps:\n      - run: true\n`;
+		const refused = (job: string) => blanketWriteFaults('planted.yml', workflow(job)).faults;
+		expect(refused('    permissions: write-all\n')).toEqual([
+			'planted.yml build: permissions grants write-all',
+		]);
+		expect(refused('    permissions:\n      contents: write\n')).toEqual([
+			'planted.yml build: contents: write — push rights for a job that reads',
+		]);
+		expect(refused('    permissions: { contents: write }\n')).toHaveLength(1);
+		expect(refused('    permissions:\n      contents: read\n      packages: write\n')).toEqual([
+			'planted.yml build packages: write — not in WRITE_SCOPE_ALLOWANCES (add it with its reason)',
+		]);
+		expect(refused('    permissions: ${{ inputs.perms }}\n')).toHaveLength(1);
+		// A job header jobBlocks does not split on (trailing comment) as the FIRST job: its
+		// block is dropped with the `jobs:` preamble — the unattributed key is the refusal.
+		expect(
+			blanketWriteFaults(
+				'planted.yml',
+				'permissions:\n  contents: read\njobs:\n  build: # one job\n    permissions: write-all\n    steps:\n      - run: true\n',
+			).faults,
+		).toHaveLength(1);
+		// No allowance reaches the two blanket shapes, even for a listed holder.
+		const listed = { 'planted.yml build contents': 'x', 'planted.yml build *': 'x' };
+		expect(
+			blanketWriteFaults('planted.yml', workflow('    permissions: write-all\n'), listed).faults,
+		).toHaveLength(1);
+		expect(
+			blanketWriteFaults(
+				'planted.yml',
+				workflow('    permissions:\n      contents: write\n'),
+				listed,
+			).faults,
+		).toHaveLength(1);
+		// ...the same scope is accepted once listed for THAT holder, and a read-only job is clean.
+		expect(
+			blanketWriteFaults('planted.yml', workflow('    permissions:\n      packages: write\n'), {
+				'planted.yml build packages': 'x',
+			}),
+		).toEqual({ faults: [], writes: ['planted.yml build packages'] });
+		expect(refused('    permissions:\n      actions: read\n')).toEqual([]);
+		// ...and the real corpus parses: every job-level block is attributed, and the
+		// listed job-level writes are actually SEEN (not vacuously equal by reading nothing).
+		const realWrites = allWorkflows.flatMap(({ rel, src }) => blanketWriteFaults(rel, src).writes);
+		expect(realWrites.filter((k) => !k.includes(TOP_LEVEL)).length).toBeGreaterThan(0);
+		expect(allWorkflows.flatMap(({ rel, src }) => blanketWriteFaults(rel, src).faults)).toEqual([]);
+
 		expect(/^\s{2,}pull_request_target:/m.test('on:\n  pull_request_target:\n')).toBe(true);
 		expect(/^\s{2,}workflow_run:/m.test('on:\n  workflow_run:\n')).toBe(true);
 		// ...and the ordinary trigger is not mistaken for the dangerous one.

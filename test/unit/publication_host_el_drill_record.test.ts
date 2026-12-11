@@ -39,6 +39,7 @@ import {
 	elDrillInputs,
 	elDrillInputsDigest,
 	LEG_INPUT_SELF,
+	LEGS,
 	legInputHashes,
 	legInputPaths,
 	legsDigest,
@@ -369,5 +370,46 @@ describe('system-layout-v2: the httpd control measures SELinux alone', () => {
 		expect(selinuxControlVerdict({ ...good, avc: avc.replace(`:${type}:`, ':var_t:') })).toMatch(
 			/no AVC denial/,
 		);
+	});
+});
+
+/**
+ * RCY-363 — a REQUIRED leg that declares no `inputs` is not covered by legs_digest: a change to
+ * what it proves after a recorded run leaves this record GREEN, and the release ships, e.g., a
+ * root/polkit grant the real-host drill never ran. agent-root-grant, kit-install,
+ * last-screen-after-first-use and configtest-rollback now declare theirs (which re-keys
+ * legs_digest: the record is red until the owner re-drills on real EL 9 / EL 10 hosts). The legs
+ * still without inputs are NAMED here, shrink-only: a new required leg without inputs is red,
+ * and a listed leg that gains inputs must leave the list in the same change (set equality).
+ */
+const REQUIRED_LEGS_WITHOUT_INPUTS_PENDING_REDRILL: readonly string[] = [
+	'fresh-converge',
+	'rerun-all-right',
+	'kill-resume',
+	'precreated-api-files',
+	'v2-only-site',
+	'nginx-host-map',
+	'hand-map-migration',
+	'mixed-version-map',
+	'selinux-labels',
+	'v1-handler-probe',
+	'home-login-and-logs',
+	'network-media',
+	'fapolicyd',
+	'home-v2-migration',
+	'system-layout-v2',
+	'systemd-analyze',
+	'booleans-measured',
+	'no-avc',
+	'no-apparmor-denial',
+];
+
+describe('RCY-363 — every required leg declares what it proves', () => {
+	test('the required legs without inputs are exactly the named pending set (shrink-only)', () => {
+		const without = LEGS.filter((leg) => leg.required && (leg.inputs?.length ?? 0) === 0)
+			.map((leg) => leg.name)
+			.sort();
+		expect(without.length).toBeLessThan(LEGS.filter((leg) => leg.required).length); // some do declare
+		expect(without).toEqual([...REQUIRED_LEGS_WITHOUT_INPUTS_PENDING_REDRILL].sort());
 	});
 });
