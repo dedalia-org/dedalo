@@ -9,9 +9,15 @@
  * only reported would mean the window did nothing until someone remembered to
  * run a command, which is the state P2-9 exists to end.
  *
- * With every window at its default (0 = keep everything) this does nothing at
- * all, so it is safe to leave armed; DEDALO_RETENTION_SCHEDULER_ENABLED=false is
- * for an instance sharing a database it does not own.
+ * It is NOT idle at defaults (RCX-184): `error_reports` (90 days and 100000
+ * rows), terminal `diffusion_jobs` (7 days) and expired `session_store` rows
+ * (about a day) carry non-zero default windows; only `matrix_activity` and the
+ * `diffusion_publication_ledger` default to 0 (keep everything). So
+ * DEDALO_RETENTION_SCHEDULER_ENABLED=false is REQUIRED on an instance sharing a
+ * database it does not own (a maintenance or smoke copy of the live one) —
+ * armed, it deletes the live install's error reports and job history.
+ * store_retention_tripwire holds this header and the catalog doc to the
+ * registry: every window that prunes at defaults is named in both.
  *
  * Fire-and-forget and NON-FATAL, like every boot chore.
  */
