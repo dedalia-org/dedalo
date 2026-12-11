@@ -18,6 +18,8 @@
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { prepareStdioMcp } from '../../src/ai/mcp/server.ts';
 import { ensureRagQueueTable } from '../../src/ai/rag/queue.ts';
 import { sql } from '../../src/core/db/postgres.ts';
@@ -132,5 +134,55 @@ describe('the stdio MCP process registers the write-side hooks (RCY-239)', () =>
 		await clearMarkers();
 		await fireMediaIngestEvent(INGEST);
 		expect(await markers()).toBe(1);
+	});
+});
+
+/**
+ * THE TWIN, until `startServer` calls `registerWriteProcessHooks` (follow-up of
+ * the server-boot owner): the web server registers the same write-side hooks
+ * inline. Each registration this list makes must also be made by `src/server.ts`
+ * and the reverse, so the two lists cannot drift — a hook added to one process
+ * and not the other is the RCY-239 defect again.
+ */
+describe('write_process_boot and startServer register the same write-side hooks', () => {
+	const ROOT = join(import.meta.dir, '../..');
+	const REGISTRATIONS = /\b(initRagHooks|register[A-Z][\w$]*)\(/g;
+	/** Registration calls of a file — its own local helpers are wrappers, not hooks. */
+	const calls = (rel: string) => {
+		const source = readFileSync(join(ROOT, rel), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+		const local = new Set(
+			[...source.matchAll(/function\s+([\w$]+)\s*\(/g)].map((m) => m[1] as string),
+		);
+		return new Set(
+			[...source.matchAll(REGISTRATIONS)]
+				.map((match) => match[1] as string)
+				.filter((name) => !local.has(name)),
+		);
+	};
+	test('every registration of the stdio list is in startServer', () => {
+		const list = calls('src/write_process_boot.ts');
+		expect([...list].sort()).toEqual([
+			'initRagHooks',
+			'registerNativeDiffusionSqlDelete',
+			'registerNativeMediaIndex',
+		]);
+		const server = calls('src/server.ts');
+		for (const name of list)
+			expect({ name, inServer: server.has(name) }).toEqual({ name, inServer: true });
+	});
+	test('every write-side hook startServer registers is in the stdio list', () => {
+		const list = calls('src/write_process_boot.ts');
+		const server = calls('src/server.ts');
+		// Write-side slots only: the hooks a record/media write FIRES into.
+		const WRITE_SIDE = [
+			'initRagHooks',
+			'registerNativeDiffusionSqlDelete',
+			'registerNativeMediaIndex',
+			'registerMediaIngestHook',
+			'registerRagRecordHook',
+		];
+		for (const name of WRITE_SIDE.filter((hook) => server.has(hook))) {
+			expect({ name, inStdio: list.has(name) }).toEqual({ name, inStdio: true });
+		}
 	});
 });

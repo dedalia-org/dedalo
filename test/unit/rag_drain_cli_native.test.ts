@@ -6,9 +6,11 @@
  * reported it. The body now lives in `runRagDrainCli(args)` behind
  * `if (import.meta.main)`.)
  *
- * HERMETIC by construction: neither leg reaches Postgres — the RAG switch is
- * read BEFORE the arguments, and a usage error is answered BEFORE
- * `ensureRagQueueTable()`. The order is the contract here (a cron line on an
+ * HERMETIC by construction, ONE leg excepted: the exit legs never reach
+ * Postgres — the RAG switch is read BEFORE the arguments, a usage error is
+ * answered BEFORE `ensureRagQueueTable()`, and the --reindex exit code is driven
+ * through the CLI's injected seams. The real-queue leg (markers land in
+ * rag_index_queue) is DB-tier: `test.if(DB_READY)`, skipped on the hermetic tier. The order is the contract here (a cron line on an
  * install with RAG off must exit 0 without a database round-trip), and it is
  * what a closed DB_PORT measures: with the order swapped this file reds under
  * `DB_PORT=1`, and only there — a connected suite would not notice.
@@ -23,6 +25,7 @@ import {
 import { buildRagQueue, ensureRagQueueTable, RagQueue } from '../../src/ai/rag/queue.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { DB_READY } from '../helpers/db_ready.ts';
 
 const savedRagEnabled = process.env.DEDALO_RAG_ENABLED;
 afterEach(() => {
@@ -133,41 +136,44 @@ describe('--reindex <section_tipo> (RCY-087 follow-up): every record of the sect
 		expect(outcome).toEqual({ records: 3, queued: 2, failed: 1 });
 	});
 
-	test('the production queue: markers really land in rag_index_queue, and a failed write rejects', async () => {
-		await assertTestDatabase('rag_drain_cli_native');
-		await ensureRagQueueTable();
-		const ids = [946791, 946792];
-		const clear = () =>
-			sql.unsafe(
-				'DELETE FROM rag_index_queue WHERE section_tipo = $1 AND section_id = ANY($2::int[])',
-				['test3', ids],
-			);
-		await clear();
-		try {
-			const outcome = await enqueueSectionReindex(buildRagQueue(), 'test3', async () => ids);
-			expect(outcome).toEqual({ records: 2, queued: 2, failed: 0 });
-			const rows = (await sql.unsafe(
-				'SELECT section_id, op FROM rag_index_queue WHERE section_tipo = $1 AND section_id = ANY($2::int[]) ORDER BY section_id',
-				['test3', ids],
-			)) as Array<{ section_id: number; op: string }>;
-			expect(rows.map((row) => [Number(row.section_id), row.op])).toEqual([
-				[946791, 'index'],
-				[946792, 'index'],
-			]);
-			// enqueueOrThrow is the loud twin: a write the DB refuses rejects.
-			const broken = new RagQueue({
-				query: async () => {
-					throw new Error('refused');
-				},
-			} as never);
-			await expect(broken.enqueueOrThrow({ sectionTipo: 'test3', sectionId: 1 })).rejects.toThrow(
-				'refused',
-			);
-			await broken.enqueue({ sectionTipo: 'test3', sectionId: 1 }); // the save-path twin never throws
-		} finally {
+	test.if(DB_READY)(
+		'DB tier — the production queue: markers really land in rag_index_queue, and a failed write rejects',
+		async () => {
+			await assertTestDatabase('rag_drain_cli_native');
+			await ensureRagQueueTable();
+			const ids = [946791, 946792];
+			const clear = () =>
+				sql.unsafe(
+					'DELETE FROM rag_index_queue WHERE section_tipo = $1 AND section_id = ANY($2::int[])',
+					['test3', ids],
+				);
 			await clear();
-		}
-	});
+			try {
+				const outcome = await enqueueSectionReindex(buildRagQueue(), 'test3', async () => ids);
+				expect(outcome).toEqual({ records: 2, queued: 2, failed: 0 });
+				const rows = (await sql.unsafe(
+					'SELECT section_id, op FROM rag_index_queue WHERE section_tipo = $1 AND section_id = ANY($2::int[]) ORDER BY section_id',
+					['test3', ids],
+				)) as Array<{ section_id: number; op: string }>;
+				expect(rows.map((row) => [Number(row.section_id), row.op])).toEqual([
+					[946791, 'index'],
+					[946792, 'index'],
+				]);
+				// enqueueOrThrow is the loud twin: a write the DB refuses rejects.
+				const broken = new RagQueue({
+					query: async () => {
+						throw new Error('refused');
+					},
+				} as never);
+				await expect(broken.enqueueOrThrow({ sectionTipo: 'test3', sectionId: 1 })).rejects.toThrow(
+					'refused',
+				);
+				await broken.enqueue({ sectionTipo: 'test3', sectionId: 1 }); // the save-path twin never throws
+			} finally {
+				await clear();
+			}
+		},
+	);
 });
 
 describe('runRagDrainCli — the database-free exits', () => {
@@ -181,4 +187,31 @@ describe('runRagDrainCli — the database-free exits', () => {
 		process.env.DEDALO_RAG_ENABLED = 'true';
 		expect(await runRagDrainCli(['--reconcile'])).toBe(1);
 	});
+
+	// --reindex: a marker that could not be written is the RUN's outcome — exit 1,
+	// so a script sees the shortfall; all queued → exit 0. Driven through the seams.
+	for (const [name, failing, code] of [
+		['every marker queued → exit 0', null, 0],
+		['one marker NOT written → exit 1', 2, 1],
+	] as const) {
+		test(`--reindex: ${name}`, async () => {
+			process.env.DEDALO_RAG_ENABLED = 'true';
+			let drained = 0;
+			const exit = await runRagDrainCli(['--reindex', 'test3'], {
+				ensureTable: async () => {},
+				queue: () => ({
+					enqueue: async () => {},
+					enqueueOrThrow: async (locator) => {
+						if (locator.sectionId === failing) throw new Error('queue table unavailable');
+					},
+					drain: async () => {
+						drained++;
+						return { ranSingleFlight: true } as never;
+					},
+				}),
+				sectionIds: async () => [1, 2, 7],
+			});
+			expect({ exit, drained }).toEqual({ exit: code, drained: 1 });
+		});
+	}
 });

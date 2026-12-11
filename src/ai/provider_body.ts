@@ -17,7 +17,7 @@
  */
 
 import { DedaloError } from '../core/errors/dedalo_error.ts';
-import { readBytesCapped } from '../core/security/ssrf_guard.ts';
+import { readBytesCapped, untilAborted } from '../core/security/ssrf_guard.ts';
 import { AI_PROVIDER_ERROR_DETAIL_MAX_BYTES, AI_PROVIDER_RESPONSE_MAX_BYTES } from './bounds.ts';
 
 /**
@@ -89,6 +89,9 @@ export function providerIdleTimeout(idleMs: number): DedaloError {
  * byte → abort, reason `providerIdleTimeout`), and the body is cut at
  * `maxBytes` (`onBreach`). The SDK sees the typed error as its stream's error
  * (it may wrap it — the caller unwraps the cause). A caller abort still aborts.
+ * The deadline is PER ATTEMPT: an SDK that retries a failed request (a stall
+ * before the headers is a connection failure to it) calls this again with a
+ * fresh clock — its caller bounds the attempts (`maxRetries`).
  * `inner` is the test seam (absent: the global fetch — this IS the outbound
  * site, censused in outbound_fetch_tripwire).
  */
@@ -113,19 +116,14 @@ export function boundedTransport(
 			clearTimeout(timer);
 			outer?.removeEventListener('abort', relay);
 		};
-		const aborted = new Promise<never>((_, reject) => {
-			controller.signal.addEventListener('abort', () => reject(controller.signal.reason), {
-				once: true,
-			});
-		});
-		aborted.catch(() => {});
 		touch();
 		let response: Response;
 		try {
-			response = await Promise.race([
+			// The guard's one race primitive: the stop wins, listeners released.
+			response = await untilAborted(
 				(inner ?? fetch)(input, { ...init, signal: controller.signal }),
-				aborted,
-			]);
+				controller.signal,
+			);
 		} catch (error) {
 			stop();
 			throw error;
@@ -139,7 +137,7 @@ export function boundedTransport(
 		const body = new ReadableStream<Uint8Array>({
 			async pull(out) {
 				try {
-					const { done, value } = await Promise.race([reader.read(), aborted]);
+					const { done, value } = await untilAborted(reader.read(), controller.signal);
 					if (done) {
 						stop();
 						out.close();

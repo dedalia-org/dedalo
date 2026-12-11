@@ -205,6 +205,54 @@ describe('every model-provider body is bounded in time and size (RCY-238)', () =
 	}
 });
 
+/** Never answers the headers: rejects only when its signal aborts; counts attempts. */
+function silentFetch(): { fetchImpl: typeof fetch; attempts: () => number } {
+	let attempts = 0;
+	const fetchImpl = ((_url: unknown, init?: RequestInit) => {
+		attempts++;
+		return new Promise<Response>((_, reject) => {
+			init?.signal?.addEventListener('abort', () =>
+				reject(init.signal?.reason ?? new Error('aborted')),
+			);
+		});
+	}) as unknown as typeof fetch;
+	return { fetchImpl, attempts: () => attempts };
+}
+
+describe('AnthropicProvider: a provider that never sends its headers (RCY-238, per-attempt deadline)', () => {
+	const turn = (fetchImpl: typeof fetch, maxRetries: number) =>
+		new AnthropicProvider({
+			model: 'offline',
+			maxTokens: 100,
+			apiKeyEnvKey: OFFLINE_KEY,
+			idleTimeoutMs: DEADLINE_MS,
+			maxRetries,
+			fetchImpl,
+		}).createTurn(
+			judgeTurnRequest(undefined, {
+				system: 's',
+				tools: [],
+				transcript: [questionEntry(undefined, 'q', undefined, undefined)],
+			}),
+		);
+
+	test('no retries: ONE attempt, ended at the idle deadline with the typed refusal', async () => {
+		const silent = silentFetch();
+		const result = await settle(() => turn(silent.fetchImpl, 0));
+		expect(result.outcome).toBe('rejected');
+		expect((result.value as { code?: string })?.code).toBe('ai.provider_failed');
+		expect(silent.attempts()).toBe(1);
+	});
+
+	test('with retries: every attempt has its own deadline — (maxRetries + 1) attempts, then the same refusal', async () => {
+		const silent = silentFetch();
+		const result = await settle(() => turn(silent.fetchImpl, 1));
+		expect(result.outcome).toBe('rejected');
+		expect((result.value as { code?: string })?.code).toBe('ai.provider_failed');
+		expect(silent.attempts()).toBe(2);
+	});
+});
+
 /**
  * THE CLASS, not a hand list: every file under src/ai that makes an outbound
  * call (a fetch seam defaulting to the global, or a direct fetch call) is a
@@ -231,6 +279,71 @@ describe('census — every AI provider body goes through provider_body.ts', () =
 		'src/ai/rag/multimodal_embedding_provider.ts': ['image embeddings (SidecarMultimodalProvider)'],
 		'src/ai/provider_body.ts': ['agent (AnthropicProvider, the SDK under the bounded transport)'],
 	};
+	/**
+	 * Every package src/ai imports, classified. A NETWORK SDK reads its bodies
+	 * itself, so its client must be built over `boundedTransport` — a regex over
+	 * `fetch` cannot see it (the RCY-238 shape). An unclassified package is red.
+	 */
+	const PACKAGES: Record<string, 'network_sdk' | string> = {
+		'@anthropic-ai/sdk': 'network_sdk',
+		'@modelcontextprotocol/sdk':
+			'the MCP SERVER side (stdio transport): inbound, no provider client',
+		zod: 'schema validation, no I/O',
+	};
+	/** Each network-SDK client file → the PROVIDERS legs that drive it. */
+	const SDK_COVERED: Record<string, string[]> = {
+		'src/ai/agent/anthropic_provider.ts': [
+			'agent (AnthropicProvider, the SDK under the bounded transport)',
+		],
+	};
+	const packageOf = (specifier: string) =>
+		specifier.startsWith('@')
+			? specifier.split('/').slice(0, 2).join('/')
+			: (specifier.split('/')[0] as string);
+	const importsOf = (file: string) =>
+		[...code(file).matchAll(/(?:from\s+|import\s*\(\s*)['"]([^'"]+)['"]/g)]
+			.map((m) => m[1] as string)
+			.filter(
+				(spec) =>
+					!spec.startsWith('.') &&
+					!spec.startsWith('node:') &&
+					spec !== 'bun' &&
+					!spec.startsWith('bun:'),
+			)
+			.map(packageOf);
+
+	test('every imported package is classified; every network-SDK client is built over boundedTransport and driven', () => {
+		const sdkFiles: string[] = [];
+		for (const file of files) {
+			for (const pkg of importsOf(file)) {
+				expect({ file, pkg, classified: PACKAGES[pkg] !== undefined }).toEqual({
+					file,
+					pkg,
+					classified: true,
+				});
+				if (PACKAGES[pkg] === 'network_sdk' && !sdkFiles.includes(file)) sdkFiles.push(file);
+			}
+		}
+		expect(sdkFiles.sort()).toEqual(Object.keys(SDK_COVERED).sort());
+		for (const file of sdkFiles) {
+			// every client construction passes the bounded transport as its fetch
+			const source = code(file);
+			const constructions = [...source.matchAll(/new\s+[A-Z][\w$]*\s*\(\s*\{/g)].length;
+			expect({
+				file,
+				bounded: /fetch:\s*boundedTransport\(/.test(source),
+				constructions: constructions > 0,
+			}).toEqual({
+				file,
+				bounded: true,
+				constructions: true,
+			});
+		}
+		for (const legs of Object.values(SDK_COVERED)) {
+			for (const leg of legs) expect(Object.keys(PROVIDERS)).toContain(leg);
+		}
+	});
+
 	/** Body reads that are not a provider response (reason inline). */
 	const NOT_A_PROVIDER_BODY: Record<string, string> = {
 		'src/ai/mcp/tools/media.ts':
@@ -243,19 +356,29 @@ describe('census — every AI provider body goes through provider_body.ts', () =
 	});
 
 	test('every outbound file is a covered provider, and every cover is a real leg', () => {
-		const outbound = files.filter((file) => /\?\?\s*fetch\b|[^.\w]fetch\s*\(/.test(code(file)));
+		const outbound = files.filter((file) =>
+			/\?\?\s*fetch\b|(?:[^.\w]|globalThis\.)fetch\s*\(/.test(code(file)),
+		);
 		expect(outbound).toEqual(Object.keys(COVERED).sort());
 		for (const legs of Object.values(COVERED)) {
 			for (const leg of legs) expect(Object.keys(PROVIDERS)).toContain(leg);
 		}
 	});
 
-	test('no response body is parsed outside the one reader', () => {
-		const reads = files.filter(
-			(file) =>
-				file !== 'src/ai/provider_body.ts' &&
-				/\.(?:json|text|arrayBuffer|blob|formData)\(\)/.test(code(file)),
+	test('no response body is parsed outside the one reader; a streamed body is charged chunk by chunk', () => {
+		const outside = files.filter((file) => file !== 'src/ai/provider_body.ts');
+		const reads = outside.filter((file) =>
+			/\.(?:json|text|arrayBuffer|blob|formData)\(\)/.test(code(file)),
 		);
 		expect(reads).toEqual(Object.keys(NOT_A_PROVIDER_BODY).sort());
+		// A stream consumer (SSE) reads its own chunks: each must be charged to the
+		// one ceiling (chargeStreamBytes) — today the OpenAI-compatible agent stream.
+		const streamed = outside.filter((file) => /\.getReader\(\)/.test(code(file)));
+		expect(streamed).toEqual(['src/ai/agent/openai_compat_provider.ts']);
+		for (const file of streamed)
+			expect({ file, charged: /chargeStreamBytes\(/.test(code(file)) }).toEqual({
+				file,
+				charged: true,
+			});
 	});
 });

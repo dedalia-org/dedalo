@@ -13,7 +13,11 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { CLUSTER_NEIGHBOUR_TOP_K_MAX, CLUSTER_POOL_CAP_MAX } from '../../src/ai/bounds.ts';
+import {
+	CLUSTER_DIAMETER_WORK_MAX,
+	CLUSTER_NEIGHBOUR_TOP_K_MAX,
+	CLUSTER_POOL_CAP_MAX,
+} from '../../src/ai/bounds.ts';
 import {
 	buildClusterGroups,
 	type CandidateRecord,
@@ -172,6 +176,31 @@ describe('the dense pool the finding names — V = pool cap, top-k = its ceiling
 		}
 		return { nodes, links };
 	}
+
+	test('the production path runs under the DECLARED budget: a 2000-cycle (6M visits to prove) is reported as a lower bound', () => {
+		// iFUB's worst case — every member has the same eccentricity — proving
+		// the cycle's diameter (1000) costs ~6M visits, past CLUSTER_DIAMETER_WORK_MAX
+		// (4M). Through the real buildClusterGroups the answer must therefore be
+		// the flagged lower bound: an unbudgeted call site, an infinite default, or
+		// the old all-sources BFS would all report exact=true here.
+		expect(Number.isFinite(CLUSTER_DIAMETER_WORK_MAX)).toBe(true);
+		expect(CLUSTER_DIAMETER_WORK_MAX).toBeGreaterThan(0);
+		const nodes = Array.from({ length: POOL_CAP }, (_, i) => rec(i + 1));
+		const links: ClusterLink[] = nodes.map((node, i) => ({
+			a: node,
+			b: nodes[(i + 1) % POOL_CAP] as CandidateRecord,
+			similarity: 0.95,
+			signal: 'image' as const,
+			detail: '',
+		}));
+		const { clusters } = buildClusterGroups(nodes, links);
+		expect(clusters.length).toBe(1);
+		const cluster = clusters[0] as (typeof clusters)[number];
+		expect(cluster.members.length).toBe(POOL_CAP);
+		expect(cluster.maxChainHopsExact).toBe(false);
+		expect(cluster.maxChainHops).toBeLessThanOrEqual(POOL_CAP / 2);
+		expect(cluster.maxChainHops).toBeGreaterThanOrEqual(1);
+	});
 
 	test('one component of 2000: the chain is reported as measured — exact means the true diameter, otherwise a lower bound — on the wire too', () => {
 		const { nodes, links } = densePool();

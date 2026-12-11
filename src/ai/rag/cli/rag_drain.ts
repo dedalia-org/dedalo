@@ -49,7 +49,7 @@ async function matrixIdsOf(sectionTipo: string, flag: string): Promise<number[]>
 
 /** Enqueue presence-drift corrections for one section (see module doc). */
 async function reconcile(
-	queue: ReturnType<typeof buildRagQueue>,
+	queue: Pick<ReturnType<typeof buildRagQueue>, 'enqueue'>,
 	sectionTipo: string,
 ): Promise<void> {
 	const indexer = buildRagIndexer();
@@ -154,7 +154,25 @@ export function parseDrainArguments(args: readonly string[]): DrainArguments {
  * exits 0 whatever it carries, and the usage error is answered BEFORE any
  * database access.
  */
-export async function runRagDrainCli(args: readonly string[]): Promise<number> {
+/**
+ * The CLI's database seams — production builds them; a hermetic gate drives the
+ * exit-code contract through them without Postgres.
+ */
+export interface DrainCliDeps {
+	ensureTable: () => Promise<void>;
+	queue: () => Pick<ReturnType<typeof buildRagQueue>, 'enqueueOrThrow' | 'enqueue' | 'drain'>;
+	sectionIds?: (sectionTipo: string) => Promise<number[]>;
+}
+
+const PRODUCTION_DEPS: DrainCliDeps = {
+	ensureTable: ensureRagQueueTable,
+	queue: buildRagQueue,
+};
+
+export async function runRagDrainCli(
+	args: readonly string[],
+	deps: DrainCliDeps = PRODUCTION_DEPS,
+): Promise<number> {
 	if (!isRagEnabled()) {
 		console.log('[rag] drain: DEDALO_RAG_ENABLED is not set — nothing to do.');
 		return 0;
@@ -164,15 +182,15 @@ export async function runRagDrainCli(args: readonly string[]): Promise<number> {
 		console.error(`[rag] drain: ${parsed.message}`);
 		return 1;
 	}
-	await ensureRagQueueTable();
-	const queue = buildRagQueue();
+	await deps.ensureTable();
+	const queue = deps.queue();
 	if (parsed.reconcileSectionTipo !== null) {
 		await reconcile(queue, parsed.reconcileSectionTipo);
 	}
 	const reindex =
 		parsed.reindexSectionTipo === null
 			? null
-			: await enqueueSectionReindex(queue, parsed.reindexSectionTipo);
+			: await enqueueSectionReindex(queue, parsed.reindexSectionTipo, deps.sectionIds);
 	const result = await queue.drain({ batch: parsed.batch });
 	console.log(
 		`[rag] drain: ${JSON.stringify(result)}${result.ranSingleFlight ? '' : ' (another worker holds the lock)'}`,

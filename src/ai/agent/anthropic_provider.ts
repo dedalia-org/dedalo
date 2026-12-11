@@ -70,8 +70,15 @@ export interface AnthropicProviderOptions {
 	 * offline. The key stays mandatory.
 	 */
 	fetchImpl?: typeof fetch;
-	/** Idle deadline: the turn fails when the provider sends nothing this long (default 300 s). */
+	/**
+	 * Idle deadline PER ATTEMPT: an attempt fails when the provider sends nothing
+	 * this long (default 300 s). The SDK retries a request that failed before its
+	 * headers (`maxRetries`, SDK default 2), so a provider that never answers ends
+	 * the turn after at most (maxRetries + 1) × this, plus the SDK's backoff.
+	 */
 	idleTimeoutMs?: number;
+	/** The SDK's retry count for a failed attempt (default: the SDK's own, 2). */
+	maxRetries?: number;
 }
 
 /**
@@ -116,6 +123,7 @@ export class AnthropicProvider implements AgentLlmProvider {
 			options.client ??
 			new Anthropic({
 				apiKey: requiredApiKey(options),
+				...(options.maxRetries === undefined ? {} : { maxRetries: options.maxRetries }),
 				fetch: boundedTransport(
 					options.fetchImpl,
 					options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS,

@@ -84,7 +84,10 @@ describe('doc example tipos resolve against the vendored ontology (RCY-340)', ()
 		expect(fresh).toEqual([]);
 		const stale = [...BANKED.keys()].filter((key) => !keys.has(key));
 		expect(stale, 'corrected — delete the bank entry').toEqual([]);
-		expect(BANKED.size).toBeLessThanOrEqual(BANK.max);
+		// A ratchet that lowers itself: `max` IS the size (deleting a row forces it
+		// down in the same commit, so a corrected row's slot cannot be refilled),
+		// and never above the frozen constant — lower BANKED_MAX as the bank shrinks.
+		expect(BANK.max).toBe(BANKED.size);
 		expect(BANK.max).toBeLessThanOrEqual(BANKED_MAX);
 	});
 
