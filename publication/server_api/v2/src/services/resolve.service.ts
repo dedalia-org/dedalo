@@ -283,26 +283,16 @@ export async function resolveRelations(
   /** The request language (TODO-101): narrows every level to that variant; absent/empty = all. */
   lang?: string,
 ): Promise<Record<string, unknown>[]> {
-  const relationMap = parseRelationMap(relationMapRaw);
+  const relationMap = withImpliedPrefixes(parseRelationMap(relationMapRaw));
 
   // Split the flat request map into "what to expand on THIS row" and "what to expand on
   // the rows that come back", keyed by full path so resolveCells can re-derive its own
   // children.
   const topLevelKeys: RelationMap = {};
   const deepKeys: Record<string, string> = {};
-
   for (const [key, target] of Object.entries(relationMap)) {
-    if (key.includes('.')) {
-      const [column, deepField] = key.split('.', 2);
-      deepKeys[key] = target;
-      // The prefix column must be resolved for the nested step to have anything to work
-      // on; default it to the same-named table, unless the caller already said otherwise.
-      if (!topLevelKeys[column]) {
-        topLevelKeys[column] = column;
-      }
-    } else {
-      topLevelKeys[key] = target;
-    }
+    if (key.includes('.')) deepKeys[key] = target;
+    else topLevelKeys[key] = target;
   }
   // Every target, the implicit prefix defaults included, is proven before the first read.
   await assertResolveTargets(db, { ...topLevelKeys, ...deepKeys });
@@ -325,6 +315,64 @@ export async function resolveRelations(
   }
 
   return result;
+}
+
+/**
+ * The request map with every PATH checked and its middle levels filled in (RCY-279).
+ *
+ * A key is a path of columns, one per nesting level: `a.b.c` resolves `a`, then `b` inside each
+ * resolved `a` row, then `c` inside each resolved `b` row. Every proper prefix must itself be
+ * resolved for the next level to have rows to descend into, so a missing one is added against
+ * the same-named table (`a → a`, `a.b → b`); a prefix the caller named keeps the caller's target.
+ * A path deeper than MAX_RESOLVE_DEPTH levels, or with an empty segment, is the caller's 400 —
+ * refused, never silently cut: the third segment of `a.b.c` was once dropped and the middle
+ * cell served raw under a 200.
+ */
+function withImpliedPrefixes(map: RelationMap): RelationMap {
+  const filled: RelationMap = { ...map };
+  for (const key of Object.keys(map)) {
+    const segments = resolvePathSegments(key);
+    for (let level = 1; level < segments.length; level++) {
+      const prefix = segments.slice(0, level).join('.');
+      if (!(prefix in filled)) filled[prefix] = segments[level - 1] as string;
+    }
+  }
+  return filled;
+}
+
+/** The columns of a resolve path, one per level — or the caller's 400. */
+function resolvePathSegments(key: string): string[] {
+  const segments = key.split('.');
+  if (segments.some(segment => segment === '')) {
+    throw new ValidationError(`resolve_relations key "${key}" has an empty path segment`);
+  }
+  if (segments.length > MAX_RESOLVE_DEPTH) {
+    throw new ValidationError(
+      `resolve_relations key "${key}" nests ${segments.length} levels; at most ${MAX_RESOLVE_DEPTH} (MAX_RESOLVE_DEPTH) may be resolved`,
+    );
+  }
+  return segments;
+}
+
+/**
+ * The keys one level down from `field`: `children` (a column of the fetched rows → its target)
+ * and `descendants` (the deeper paths, relative to the fetched rows: `b.c` under `a` for
+ * `a.b.c`), which the child level splits again in turn.
+ */
+function childKeysOf(
+  deepKeys: Record<string, string>,
+  field: string,
+): { children: Record<string, string>; descendants: Record<string, string> } {
+  const children: Record<string, string> = {};
+  const descendants: Record<string, string> = {};
+  const prefix = `${field}.`;
+  for (const [deepKey, deepTarget] of Object.entries(deepKeys)) {
+    if (!deepKey.startsWith(prefix)) continue;
+    const relative = deepKey.slice(prefix.length);
+    if (relative.includes('.')) descendants[relative] = deepTarget;
+    else children[relative] = deepTarget;
+  }
+  return { children, descendants };
 }
 
 /**
@@ -509,33 +557,27 @@ async function resolveCells(
 
   const index = await fetchIndexedRows(db, table, matchColumn, cells.flatMap(cell => cell.ids), context);
 
-  // Deep resolution: check if there are nested resolve keys for this column.
-  // `deepKeys` is keyed by full path ("eventos.documentos"); strip our own prefix to learn
-  // what to expand on the rows we just fetched ("documentos").
-  const childDeepKeys: Record<string, string> = {};
-  for (const [deepKey, deepTarget] of Object.entries(deepKeys)) {
-    const prefix = `${field}.`;
-    if (deepKey.startsWith(prefix)) {
-      const childField = deepKey.slice(prefix.length);
-      childDeepKeys[childField] = deepTarget;
-    }
-  }
+  // Deep resolution: the nested resolve keys under this column. `deepKeys` is keyed by path
+  // RELATIVE to the rows this level holds ("eventos.documentos.image" at the top); strip our
+  // own prefix to learn what to expand on the rows we just fetched ("documentos") and what to
+  // hand down to them ("documentos.image") — each level splits the rest of the path again.
+  const { children, descendants } = childKeysOf(deepKeys, field);
 
   // DoS bound #2 — the DEPTH of the fan-out, which is the dangerous one: each level
   // multiplies the queries of the level above, so an uncapped chain is exponential.
-  // MAX_RESOLVE_DEPTH stops it dead. Note the recursive call passes `{}` for deepKeys, so
-  // the child cannot spawn grandchildren of its own — a dotted key buys exactly one extra
-  // level, and the cap is the ceiling on nesting rather than the usual case.
+  // MAX_RESOLVE_DEPTH bounds it: a deeper path is refused up front (withImpliedPrefixes, a
+  // 400), and this guard is the backstop that holds whatever reaches it.
   //
   // Each fetched row is expanded ONCE, before it is placed: a row two parent rows share is
   // the same object, never resolved twice.
-  if (Object.keys(childDeepKeys).length > 0 && depth < MAX_RESOLVE_DEPTH - 1) {
+  if (Object.keys(children).length > 0 && depth < MAX_RESOLVE_DEPTH - 1) {
     const fetched = index.rows;
-    for (const [childField, childTarget] of Object.entries(childDeepKeys)) {
+    for (const [childField, childTarget] of Object.entries(children)) {
+      const childPath = `${path}.${childField}`;
       try {
-        await resolveCells(db, fetched.filter(row => childField in row), childField, childTarget, {}, depth + 1, context, `${path}.${childField}`);
+        await resolveCells(db, fetched.filter(row => childField in row), childField, childTarget, descendants, depth + 1, context, childPath);
       } catch (error) {
-        throw asResolutionFailure(error, `${path}.${childField}`, childTarget);
+        throw asResolutionFailure(error, childPath, childTarget);
       }
     }
   }

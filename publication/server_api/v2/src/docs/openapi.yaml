@@ -732,7 +732,10 @@ components:
       description: |
         JSON object mapping columns to target tables for forward relation
         resolution, e.g. `{"image":"image"}`. Dot notation resolves nested
-        relations (`{"eventos.documentos":"image"}`); `"auto"` resolves link
+        relations (`{"eventos.documentos":"image"}`), up to 3 levels
+        (`{"eventos.documentos.image":"image"}`; every level the path passes
+        through is resolved, against the same-named table unless named; a
+        deeper path is a 400); `"auto"` resolves link
         columns dynamically. A `table.column` target matches on that column;
         each id resolves to one record. On a column that is not alone a unique
         index the LAST match (highest `section_id`) wins and the response carries
