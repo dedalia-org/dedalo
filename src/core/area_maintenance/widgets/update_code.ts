@@ -47,6 +47,13 @@ export const IMAGE_REQUEST_REFUSALS: Readonly<Record<ImageRefusalId, string>> = 
 	host_updater_not_alive:
 		'Error. The host updater is not running on the Docker host; run the update command there instead.',
 	request_pending: 'Error. An image update is already requested or running.',
+	restore_pending:
+		'Error. An update run is waiting for a database restore; restore it and close the run (bun run update abort) first.',
+	run_in_flight: 'Error. An update run is still in progress; let it finish, or end it, first.',
+	journal_unreadable:
+		'Error. An update-run journal cannot be read; someone must look at it before any update is requested.',
+	run_locked:
+		'Error. An update or a destructive maintenance operation is running; wait until it ends.',
 	malformed_version: 'Error. Invalid release version.',
 	version_refused: 'Error. That release is not on the upgrade path from the running version.',
 	nightly_image:

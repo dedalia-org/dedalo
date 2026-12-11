@@ -88,7 +88,18 @@ const seams = (
 	running: RUNNING,
 	// the data version is CURRENT unless a test says otherwise (RCX-150's own gate below)
 	installedDataVersion: async () => [...DEDALO_DATA_VERSION_OF_CODE],
+	// the run door (RCY-076): an EMPTY scratch journals root and a free lock, unless a
+	// test says otherwise (the run-door describe below; it also takes the REAL lock)
+	runsRoot: emptyRunsRoot(),
+	acquireRunLock: async () => ({ release: async () => {} }),
 });
+
+/** A fresh, empty update-run journals root. */
+function emptyRunsRoot(): string {
+	const root = mkdtempSync(join(tmpdir(), 'dedalo_image_runs_'));
+	dirs.push(root);
+	return root;
+}
 /** The request-state files of a channel dir (the heartbeat is not one). */
 const requestFiles = (dir: string) =>
 	readdirSync(dir).filter((name) => name === 'request.json' || name === 'inflight.json');
@@ -444,6 +455,125 @@ describe("RCX-150: the image request asks the tree swap's data-version door (U-0
 		expect((await m.requestImageUpdate({ version: '7.0.1' }, m.superuser, seams(dir))).ok).toBe(
 			true,
 		);
+		expect(requestFiles(dir)).toEqual(['request.json']);
+	});
+});
+
+describe('RCY-076: the image request asks the update RUN door (class update_run)', () => {
+	async function journals() {
+		return await import('../../src/core/update/run/journal.ts');
+	}
+	/** A planted run of [ontology, code, schema], advanced past its backup and `phasesOk` phases. */
+	async function plantedRun(phasesOk = 0) {
+		const j = await journals();
+		let journal = j.createRunJournal({
+			from: { release: '7.0.0', data: '7.0.0', model: '7.0.0' },
+			to: { release: '7.0.1', data: '7.0.0', model: '7.0.0' },
+			plan: [
+				{ release: '7.0.1', step: { kind: 'ontology' } },
+				{ release: '7.0.1', step: { kind: 'code' } },
+				{ release: '7.0.1', step: { kind: 'schema' } },
+			],
+		});
+		journal = j.transition(journal, 'PREFLIGHT_OK');
+		journal = j.transition(journal, 'BACKED_UP');
+		for (let at = 0; at < phasesOk; at++) journal = j.finishPhase(j.startPhase(journal), 'ok', {});
+		return journal;
+	}
+
+	const blocks: [string, (root: string) => Promise<void>][] = [
+		[
+			'restore_pending',
+			async (root) => {
+				const j = await journals();
+				await j.writeRunJournal(root, j.transition(await plantedRun(2), 'NEEDS_DB_RESTORE', 'zz'));
+			},
+		],
+		[
+			'run_in_flight',
+			async (root) => {
+				const j = await journals();
+				await j.writeRunJournal(root, j.startPhase(await plantedRun()));
+			},
+		],
+		[
+			'journal_unreadable',
+			async (root) => {
+				writeFileSync(join(root, '20261211T000000000Z_torn0000.json'), '{"format":1,');
+			},
+		],
+	];
+	for (const [reason, plant] of blocks) {
+		test(`${reason}: refused with that id and a sentence, the lock never taken, NOTHING written`, async () => {
+			const m = await modules();
+			const dir = channelDir();
+			const root = emptyRunsRoot();
+			await plant(root);
+			let acquired = 0;
+			const result = await m.requestImageUpdate({ version: '7.0.1' }, m.superuser, {
+				...seams(dir),
+				runsRoot: root,
+				acquireRunLock: async () => {
+					acquired++;
+					return { release: async () => {} };
+				},
+			});
+			expect(result).toMatchObject({ ok: false, reason });
+			expect((result.ok ? '' : (result.message ?? '')).length).toBeGreaterThan(20);
+			expect(acquired).toBe(0);
+			expect(requestFiles(dir)).toEqual([]);
+		});
+	}
+
+	test('run_locked: the REAL UPDATE_RUN lock held by a destructive door refuses, NOTHING written', async () => {
+		const m = await modules();
+		const { tryAcquireUpdateRunLock } = await import('../../src/core/update/run/lock.ts');
+		const held = await tryAcquireUpdateRunLock();
+		expect(held, 'the scratch lane must not already hold the update lock').not.toBeNull();
+		try {
+			const dir = channelDir();
+			const { acquireRunLock: _free, ...withRealLock } = seams(dir);
+			const result = await m.requestImageUpdate({ version: '7.0.1' }, m.superuser, withRealLock);
+			expect(result).toMatchObject({ ok: false, reason: 'run_locked' });
+			expect(requestFiles(dir)).toEqual([]);
+		} finally {
+			await held?.release();
+		}
+	});
+
+	test('a run that appears while the lock is taken is refused UNDER the lock (re-check), lock released', async () => {
+		const m = await modules();
+		const j = await journals();
+		const dir = channelDir();
+		const root = emptyRunsRoot();
+		let released = 0;
+		const result = await m.requestImageUpdate({ version: '7.0.1' }, m.superuser, {
+			...seams(dir),
+			runsRoot: root,
+			acquireRunLock: async () => {
+				await j.writeRunJournal(root, j.startPhase(await plantedRun()));
+				return { release: async () => void released++ };
+			},
+		});
+		expect(result).toMatchObject({ ok: false, reason: 'run_in_flight' });
+		expect(released).toBe(1);
+		expect(requestFiles(dir)).toEqual([]);
+	});
+
+	test('control: a free lock and a terminal-only journal → written, the lock released once', async () => {
+		const m = await modules();
+		const j = await journals();
+		const dir = channelDir();
+		const root = emptyRunsRoot();
+		await j.writeRunJournal(root, j.transition(await plantedRun(), 'FAILED_PRE_SWAP', 'zz'));
+		let released = 0;
+		const result = await m.requestImageUpdate({ version: '7.0.1' }, m.superuser, {
+			...seams(dir),
+			runsRoot: root,
+			acquireRunLock: async () => ({ release: async () => void released++ }),
+		});
+		expect(result.ok).toBe(true);
+		expect(released).toBe(1);
 		expect(requestFiles(dir)).toEqual(['request.json']);
 	});
 });
