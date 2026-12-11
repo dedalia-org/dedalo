@@ -346,11 +346,10 @@ const SERVICE_USER = 'dedalo-sites';
  */
 function recordDaemonOwnership(install: Install, access: Map<string, { owner: string; group: string; mode: number }>): void {
   const sources = [join(install.workspaces, '.audit', 'audit.jsonl')];
-  for (const root of [install.preprodRoot, install.prodRoot]) {
-    if (!existsSync(join(root, '.releases'))) continue;
-    for (const slug of readdirSync(join(root, '.releases'))) sources.push(join(root, '.releases', slug));
+  for (const surface of SURFACES) {
+    for (const site of SITES) sources.push(legacySurface(install, surface, site.slug).store);
   }
-  for (const path of sources) access.set(path, { owner: SERVICE_USER, group: SERVICE_USER, mode: lstatSync(path).mode & 0o7777 });
+  for (const path of sources.filter(source => existsSync(source))) access.set(path, { owner: SERVICE_USER, group: SERVICE_USER, mode: lstatSync(path).mode & 0o7777 });
 }
 
 function makeIo(install: Install): RecordingIo {

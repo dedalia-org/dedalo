@@ -16,10 +16,10 @@
 
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { SCRATCH_ROOT } from './fixtures/instance';
-import { adoptIo, applyMigration, type MigrationStep, type PreInstance } from '../src/provision/adopt';
+import { adoptIo, applyMigration, type MigrationStep, type PreInstance, preInstanceSurface } from '../src/provision/adopt';
 
 const GATE_DIR = join(SCRATCH_ROOT, 'adopt_pinned_gate');
 afterEach(() => rmSync(GATE_DIR, { recursive: true, force: true }));
@@ -46,7 +46,12 @@ function scene(): { preprod: string; outside: string; victim: string; to: string
   mkdirSync(preprod, { recursive: true });
   mkdirSync(victim, { recursive: true });
   writeFileSync(join(victim, 'secret'), 'root:$6$must-stay-put\n');
-  return { preprod, outside, victim, to: join(base, 'web', 'x.example', '.releases', 'pre') };
+  return { preprod, outside, victim, to: join(base, 'web', 'x.example', 'store') };
+}
+
+/** `<root>/.releases/<slug>` — ASKED OF adopt.ts (the one place the retired shape is spelled). */
+function storeOf(root: string, slug: string): string {
+  return preInstanceSurface(root, slug, 'preprod').storeDir;
 }
 
 function relocate(from: string, to: string, entry: 'dir' | 'file' = 'dir'): MigrationStep {
@@ -60,8 +65,8 @@ function run(step: MigrationStep, owner = ME) {
 describe('RCY-108: relocate is pinned and moves only what the pre-instance daemon left', () => {
   test('a link PLANTED AT AN INTERMEDIATE COMPONENT of the source (.releases -> elsewhere) is refused; the target never moves', () => {
     const { preprod, outside, victim, to } = scene();
-    symlinkSync(outside, join(preprod, '.releases'));
-    const report = run(relocate(join(preprod, '.releases', 'etc'), to));
+    symlinkSync(outside, dirname(storeOf(preprod, 'etc')));
+    const report = run(relocate(storeOf(preprod, 'etc'), to));
     expect(report.ok).toBe(false);
     expect(report.failure?.detail ?? '').toMatch(/symbolic link in a directory that is not root's alone/);
     expect(readFileSync(join(victim, 'secret'), 'utf8')).toBe('root:$6$must-stay-put\n');
@@ -70,20 +75,20 @@ describe('RCY-108: relocate is pinned and moves only what the pre-instance daemo
 
   test('a link at the FINAL component (the store itself a link) is refused: a store is a real directory', () => {
     const { preprod, victim, to } = scene();
-    mkdirSync(join(preprod, '.releases'));
-    symlinkSync(victim, join(preprod, '.releases', 'etc'));
-    const report = run(relocate(join(preprod, '.releases', 'etc'), to));
+    mkdirSync(dirname(storeOf(preprod, 'etc')));
+    symlinkSync(victim, storeOf(preprod, 'etc'));
+    const report = run(relocate(storeOf(preprod, 'etc'), to));
     expect([report.ok, report.failure?.detail ?? '']).toEqual([false, expect.stringMatching(/is a symlink, not the real directory/)]);
-    expect(lstatSync(join(preprod, '.releases', 'etc')).isSymbolicLink()).toBe(true);
+    expect(lstatSync(storeOf(preprod, 'etc')).isSymbolicLink()).toBe(true);
     expect(existsSync(to)).toBe(false);
   });
 
   test('a source NOT owned by the pre-instance service user is refused — nothing moves', () => {
     const { preprod, to } = scene();
-    mkdirSync(join(preprod, '.releases', 'etc'), { recursive: true });
-    const report = run(relocate(join(preprod, '.releases', 'etc'), to), 'not-the-service-user');
+    mkdirSync(storeOf(preprod, 'etc'), { recursive: true });
+    const report = run(relocate(storeOf(preprod, 'etc'), to), 'not-the-service-user');
     expect([report.ok, report.failure?.detail ?? '']).toEqual([false, expect.stringMatching(/not by the pre-instance service user 'not-the-service-user'/)]);
-    expect(existsSync(join(preprod, '.releases', 'etc'))).toBe(true);
+    expect(existsSync(storeOf(preprod, 'etc'))).toBe(true);
     expect(existsSync(to)).toBe(false);
   });
 
@@ -96,7 +101,7 @@ describe('RCY-108: relocate is pinned and moves only what the pre-instance daemo
 
   test('CONTROL: a real store owned by the service user, no link on the way, moves whole', () => {
     const { preprod, to } = scene();
-    const store = join(preprod, '.releases', 'collection');
+    const store = storeOf(preprod, 'collection');
     mkdirSync(join(store, '20260829-draft'), { recursive: true });
     writeFileSync(join(store, '20260829-draft', 'index.html'), '<h1>draft</h1>\n');
     const report = run(relocate(store, to));
