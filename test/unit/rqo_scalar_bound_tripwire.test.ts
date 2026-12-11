@@ -446,6 +446,35 @@ describe('rqo scalar bound tripwire (audit 2026-08-26 SEC-21)', () => {
 		expect(topLevelRqoReads("// see rqo.flood\nconst m = 'rqo.flood';")).toEqual([]);
 	});
 
+	test('E2: a top-level key declared WITHOUT a type is an enumerated, reasoned exception (shrink-only)', () => {
+		// z.unknown()/z.any() satisfies "declared" while bounding nothing the schema can
+		// see: each such key names WHY its handler, not the schema, judges it. The
+		// structural walk (request_budget.ts) still bounds its size.
+		const UNTYPED_BY_DESIGN: Record<string, string> = {
+			data:
+				'the save payload bag: its shape is the component model’s, judged by the save door (value_shape / itemGate); the walk bounds its depth and changed_data length',
+			mcp_session_id:
+				'dd_mcp_api answers a non-string (a stale client’s null) with mcp.session_invalid — the literal its auto-recovery matches (request_budget_native 4f)',
+			process_id:
+				'the process-status stream answers a missing/non-string id with its terminal SSE chunk (request_budget_native 4f)',
+			update_rate: 'read beside process_id by the same stream; its handler clamps it',
+		};
+		const shape = (rqoSchema as unknown as { shape: Record<string, unknown> }).shape;
+		expect(untypedKeys(shape)).toEqual(Object.keys(UNTYPED_BY_DESIGN).sort());
+		for (const reason of Object.values(UNTYPED_BY_DESIGN))
+			expect(reason.length).toBeGreaterThan(30);
+		// positive control: optional / nullish / any wrappers are seen through
+		expect(
+			untypedKeys(
+				z.object({
+					a: z.unknown().optional(),
+					b: z.any().nullish(),
+					c: z.string().max(1).optional(),
+				}).shape,
+			),
+		).toEqual(['a', 'b']);
+	});
+
 	test('POSITIVE CONTROL: the walk flags a planted unbounded string', () => {
 		const planted = z
 			.object({
@@ -763,3 +792,19 @@ describe('rqo scalar bound tripwire (audit 2026-08-26 SEC-21)', () => {
 		expect(lines, 'the drop was silent — a narrowing nobody can see').toBeGreaterThan(0);
 	});
 });
+
+/** The top-level keys of `shape` whose schema (through optional/nullable wrappers) is z.unknown()/z.any(). */
+function untypedKeys(shape: Record<string, unknown>): string[] {
+	const untyped = (schema: unknown): boolean => {
+		const def = (schema as { def?: { type?: string; innerType?: unknown } }).def;
+		if (def === undefined) return false;
+		if (def.type === 'unknown' || def.type === 'any') return true;
+		return ['optional', 'nullable', 'default', 'readonly'].includes(def.type ?? '')
+			? untyped(def.innerType)
+			: false;
+	};
+	return Object.entries(shape)
+		.filter(([, schema]) => untyped(schema))
+		.map(([key]) => key)
+		.sort();
+}

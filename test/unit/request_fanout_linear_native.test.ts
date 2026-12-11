@@ -27,6 +27,7 @@ import * as build from '../../src/core/relations/request_config/build.ts';
 import { resolveSectionMapGetDdoMap } from '../../src/core/relations/request_config/explicit.ts';
 import {
 	buildRequestConfigFromRqo,
+	REQUEST_CONFIG_BUILD_UNITS,
 	type RqoElement,
 } from '../../src/core/relations/request_config/from_rqo.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
@@ -41,6 +42,7 @@ import {
 	installAclIdentityFixture,
 	removeAclIdentityFixture,
 } from '../helpers/acl_identity_fixture.ts';
+import { assertLinear, LINEAR_RATIO_CEILING } from '../helpers/linear_timing.ts';
 import { buildSearchSql } from '../helpers/search_sql.ts';
 
 const SECTION = ACL_GRANTED_SECTION; // test3
@@ -77,26 +79,40 @@ async function stageOneShow(
 	return (items?.[0]?.show.ddo_map ?? []) as unknown as Record<string, unknown>[];
 }
 
-/** Median wall time of `runs` calls of `fn` (ms). */
-function medianMs(fn: () => void, runs = 5): number {
-	const times: number[] = [];
-	for (let index = 0; index < runs; index += 1) {
-		const started = performance.now();
-		fn();
-		times.push(performance.now() - started);
-	}
-	return times.sort((a, b) => a - b)[Math.floor(runs / 2)] as number;
-}
-
-/** Linear: t(4N) ≤ 8·t(N) (+ a 25 ms floor for GC/timer noise) and under `ceilingMs`. */
-function expectLinear(at: (size: number) => () => void, size: number, ceilingMs: number): void {
-	at(size)(); // warm
-	const small = medianMs(at(size));
-	const large = medianMs(at(4 * size));
-	expect(large, `t(4N)=${large.toFixed(1)}ms vs t(N)=${small.toFixed(1)}ms`).toBeLessThan(
-		8 * small + 25,
+/**
+ * assertLinear's discipline (test/helpers/linear_timing.ts) for an ASYNC call:
+ * N and 4N INTERLEAVED, the minimum of 5 each, one re-measure before any red;
+ * a 4N run under FLOOR_MS is too cheap to be a hazard whatever its ratio.
+ */
+async function assertLinearAsync(
+	label: string,
+	run: (size: number) => Promise<unknown>,
+	size: number,
+): Promise<void> {
+	const FLOOR_MS = 32;
+	const pair = async (): Promise<{ small: number; large: number }> => {
+		let small = Number.POSITIVE_INFINITY;
+		let large = Number.POSITIVE_INFINITY;
+		for (let index = 0; index < 5; index += 1) {
+			for (const [n, set] of [
+				[size, (ms: number) => (small = Math.min(small, ms))],
+				[4 * size, (ms: number) => (large = Math.min(large, ms))],
+			] as const) {
+				const started = performance.now();
+				await run(n);
+				set(performance.now() - started);
+			}
+		}
+		return { small, large };
+	};
+	await run(size); // warm
+	let measured = await pair();
+	if (measured.large >= LINEAR_RATIO_CEILING * measured.small) measured = await pair();
+	const { small, large } = measured;
+	if (large < FLOOR_MS) return;
+	expect(large, `${label}: t(4N)=${large.toFixed(1)}ms t(N)=${small.toFixed(1)}ms`).toBeLessThan(
+		LINEAR_RATIO_CEILING * small,
 	);
-	expect(large).toBeLessThan(ceilingMs);
 }
 
 describe('request fan-out is linear (C3 S1 sites)', () => {
@@ -116,14 +132,12 @@ describe('request fan-out is linear (C3 S1 sites)', () => {
 
 		test('id-less entries mint in linear time (was a full reduce per item)', () => {
 			for (const options of [SLICED, PLAIN]) {
-				expectLinear(
-					(size) => {
-						// built OUTSIDE the timed call (the call copies, never mutates, them)
-						const entries = Array.from({ length: size }, () => ({ value: 'a' }));
-						return () => applyTemporalLiteralChanges(entries, [], options);
-					},
-					50_000,
-					1000,
+				assertLinear(
+					`temporal mint (${options.lang})`,
+					(size) => Array.from({ length: size }, () => ({ value: 'a' })),
+					(entries) => applyTemporalLiteralChanges(entries, [], options),
+					2_000,
+					1 << 18,
 				);
 			}
 		});
@@ -145,6 +159,18 @@ describe('request fan-out is linear (C3 S1 sites)', () => {
 			// the old per-item reduce: max(7,'3')=7 → 8, then 9, then 10
 			expect(ids).toEqual([8, 7, 9, '3', 10]);
 		});
+
+		test('E2: one unit per item, charged before the mint — one short of N is refused typed', () => {
+			const entries = Array.from({ length: 500 }, () => ({ value: 'a' }));
+			expect(() =>
+				runWithRequestBudget(new RequestBudget(499), () =>
+					applyTemporalLiteralChanges(entries, [], PLAIN),
+				),
+			).toThrow(expect.objectContaining({ code: 'request.budget_exceeded' }));
+			const budget = new RequestBudget(500);
+			runWithRequestBudget(budget, () => applyTemporalLiteralChanges(entries, [], PLAIN));
+			expect(budget.spent).toBe(500);
+		});
 	});
 
 	describe('RCY-006 — a get_ddo_map directive', () => {
@@ -155,22 +181,37 @@ describe('request fan-out is linear (C3 S1 sites)', () => {
 
 		test('N copies of one column cost linear time and add nothing (one ddo, one section)', async () => {
 			const one = await resolveSectionMapGetDdoMap('dd623', 'dd623', directive(1));
+			// floor: the section map really resolves the column (else the leg is vacuous)
+			expect(one).toHaveLength(1);
+			expect(one[0]?.section_tipo).toBe('dd623');
 			const many = await resolveSectionMapGetDdoMap('dd623', 'dd623', directive(2048));
 			expect(many).toEqual(one);
 			for (const ddo of many) expect(ddo.section_tipo).toBe('dd623');
-			const time = async (size: number): Promise<number> => {
-				const started = performance.now();
-				await resolveSectionMapGetDdoMap('dd623', 'dd623', directive(size));
-				return performance.now() - started;
-			};
-			await time(20_000);
-			const small = await time(20_000);
-			const large = await time(80_000);
-			expect(large, `t(4N)=${large.toFixed(1)} t(N)=${small.toFixed(1)}`).toBeLessThan(
-				8 * small + 25,
+			await assertLinearAsync(
+				'get_ddo_map directive',
+				(size) => resolveSectionMapGetDdoMap('dd623', 'dd623', directive(size)),
+				20_000,
 			);
-			expect(large).toBeLessThan(1000);
 		});
+	});
+
+	test('RCY-006 E2: the directive charges targets × DISTINCT columns, before the build', async () => {
+		const budget = new RequestBudget(10);
+		await runWithRequestBudget(budget, () =>
+			resolveSectionMapGetDdoMap('dd623', 'dd623', {
+				model: 'section_map',
+				columns: Array.from({ length: 2048 }, () => ({ path: ['default', 'term'] })),
+			}),
+		);
+		expect(budget.spent).toBe(1); // 1 target × 1 distinct column (was 2048)
+		await expect(
+			runWithRequestBudget(new RequestBudget(0), () =>
+				resolveSectionMapGetDdoMap('dd623', 'dd623', {
+					model: 'section_map',
+					columns: [{ path: ['default', 'term'] }],
+				}),
+			),
+		).rejects.toMatchObject({ code: 'request.budget_exceeded' });
 	});
 
 	describe('RCY-002/004 — a client ddo_map’s verbatim repeats', () => {
@@ -246,6 +287,50 @@ describe('request fan-out is linear (C3 S1 sites)', () => {
 				expect(spy.mock.calls.filter((call) => call[0] === DENIED)).toHaveLength(0);
 				// the grandchild under it is unjudgeable → dropped
 				expect(built.filter((ddo) => ddo.parent === DENIED)).toHaveLength(0);
+			} finally {
+				spy.mockRestore();
+			}
+		});
+
+		test('a NESTED parent is not judged at the read section: its targets still resolve for its children', async () => {
+			// DENIED (test91) is unreadable to the non-admin AT test3 — but as a parent
+			// nested under the portal its section is one of the portal's targets, not
+			// test3: refusing it there dropped every child under it.
+			const spy = spyOn(build, 'getElementTargetSectionTipos');
+			try {
+				const map = [
+					{ tipo: PORTAL, parent: 'self', section_tipo: SECTION },
+					{ tipo: DENIED, parent: PORTAL, section_tipo: [SECTION] },
+					{ tipo: GRANTED, parent: DENIED },
+				];
+				await stageOneShow(map, nonAdmin);
+				expect(spy.mock.calls.filter((call) => call[0] === DENIED)).toHaveLength(1);
+			} finally {
+				spy.mockRestore();
+			}
+		});
+
+		test('E2: the parent build is charged ONCE (REQUEST_CONFIG_BUILD_UNITS), before it runs', async () => {
+			const map = [
+				{ tipo: PORTAL, parent: 'self', section_tipo: SECTION },
+				...Array.from({ length: 5 }, (_, index) => ({
+					tipo: GRANTED,
+					parent: PORTAL,
+					label: `g${index}`,
+				})),
+			];
+			const budget = new RequestBudget();
+			await runWithRequestBudget(budget, () => stageOneShow(map, root));
+			// six fresh ddo builds (one unit each) + ONE parent build
+			expect(budget.spent).toBe(6 + REQUEST_CONFIG_BUILD_UNITS);
+			const spy = spyOn(build, 'getElementTargetSectionTipos');
+			try {
+				await expect(
+					runWithRequestBudget(new RequestBudget(REQUEST_CONFIG_BUILD_UNITS), () =>
+						stageOneShow(map, root),
+					),
+				).rejects.toMatchObject({ code: 'request.budget_exceeded' });
+				expect(spy.mock.calls.filter((call) => call[0] === PORTAL)).toHaveLength(0);
 			} finally {
 				spy.mockRestore();
 			}

@@ -1682,11 +1682,14 @@ export async function withTransaction<T>(
 		// writes) and must never fire for state that does not exist.
 		// Each action is awaited: async actions are first-class, a rejection is
 		// logged and the remainder still drains (never an unhandled rejection).
+		// OUTSIDE the request's work budget (request_budget.ts): the write it
+		// follows has COMMITTED, so a budget refusal here could only leave the
+		// committed state's mirrors stale — never undo the write.
 		commitQueue.closed = true;
 		if (committed) {
 			for (const action of commitQueue.actions) {
 				try {
-					await action();
+					await runOutsideRequestBudget(action);
 				} catch (error) {
 					console.error(
 						'withTransaction: commit-only action failed (remainder still drains):',

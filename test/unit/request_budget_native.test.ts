@@ -61,7 +61,12 @@ import {
 	optionsKeyBudget,
 	SCALAR_BOUNDS,
 } from '../../src/core/concepts/scalar_bounds.ts';
-import { runDetachedFromTransaction } from '../../src/core/db/postgres.ts';
+import {
+	registerCommitAction,
+	runDetachedFromTransaction,
+	sql,
+	withTransaction,
+} from '../../src/core/db/postgres.ts';
 import {
 	createSession,
 	destroySession,
@@ -334,27 +339,78 @@ describe('request weight budget — E2', () => {
 		expect(live.error?.details?.bound).toBe('array');
 	});
 
-	test('4e. the WORK bound reaches the wire: a 4M-item save value passes the walk, the save door refuses it', async () => {
+	test('4f. the UNTYPED keys reach their handler’s contract through the door, never request.invalid_rqo', async () => {
+		const { handleRequest } = await import('../../src/server.ts');
+		const { rqoSchema } = await import('../../src/core/concepts/rqo.ts');
+		// the schema admits any type for the three (their handlers judge them)
+		expect(
+			rqoSchema.safeParse({
+				action: 'x',
+				dd_api: 'dd_core_api',
+				mcp_session_id: null,
+				process_id: 7,
+				update_rate: 'x',
+			}).success,
+		).toBe(true);
+		const token = createSession(-1, 'root', true);
+		tokens.push(token);
+		const csrf = getSession(token)?.csrfToken ?? '';
+		const send = async (rqo: Record<string, unknown>) => {
+			const response = await handleRequest(
+				post(JSON.stringify({ ...rqo, csrf_token: csrf }), `${SESSION_COOKIE}=${token}`),
+				CTX,
+			);
+			return { response, text: await response.text() };
+		};
+		// a stale MCP client's null session id: the code its auto-recovery matches on
+		const mcp = await send({
+			action: 'mcp_proxy',
+			dd_api: 'dd_mcp_api',
+			options: { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
+			mcp_session_id: null,
+		});
+		expect((JSON.parse(mcp.text) as { error?: { code?: string } }).error?.code).toBe(
+			'mcp.session_invalid',
+		);
+		// a numeric process id: the process-status stream's own terminal chunk, not a JSON refusal
+		const status = await send({
+			action: 'get_process_status',
+			dd_api: 'dd_diffusion_api',
+			process_id: 123,
+			update_rate: 'fast',
+		});
+		expect(status.text).not.toContain('request.invalid_rqo');
+		expect(status.response.headers.get('content-type') ?? '').toContain('text/event-stream');
+	});
+
+	test('4e. the WORK bound reaches the wire at ALL THREE save doors: a 4M-item value passes the walk, the door refuses it', async () => {
 		const { handleRequest } = await import('../../src/server.ts');
 		const four = `${'1,'.repeat(4_000_000 - 1)}1`;
 		const token = createSession(-1, 'root', true);
 		tokens.push(token);
 		const csrf = getSession(token)?.csrfToken ?? '';
-		// a TEMPORAL source (WC-059): nothing is ever persisted on this path
-		const body =
-			`{"action":"save","dd_api":"dd_core_api","csrf_token":"${csrf}",` +
-			'"source":{"tipo":"test52","section_tipo":"test3",' +
-			`"section_id":"tmp","model":"component_input_text","is_temporal":true},"data":{"changed_data":[{"action":"set_data","key":0,"value":[${four}]}]}}`;
-		expect(body.length).toBeLessThan(8 * 1024 * 1024);
-		const started = performance.now();
-		const response = await handleRequest(post(body, `${SESSION_COOKIE}=${token}`), CTX);
-		const envelope = (await response.json()) as {
-			error?: { code?: string; details?: { bound?: string } };
-		};
-		expect(envelope.error?.code).toBe('request.budget_exceeded');
-		expect(envelope.error?.details?.bound).toBe('work');
-		expect(response.status).toBe(400);
-		expect(performance.now() - started).toBeLessThan(1500);
+		// temporal (WC-059 — never persisted), non-record (a synthetic search id —
+		// never written), persisted (test3 record 1: refused BEFORE the write)
+		for (const [door, address] of [
+			['save.temporal', '"section_id":"tmp","is_temporal":true'],
+			['save.non_record', '"section_id":"search_1"'],
+			['save', '"section_id":1'],
+		] as const) {
+			const body =
+				`{"action":"save","dd_api":"dd_core_api","csrf_token":"${csrf}",` +
+				`"source":{"tipo":"test52","section_tipo":"test3",${address},"model":"component_input_text"},` +
+				`"data":{"changed_data":[{"action":"set_data","key":0,"value":[${four}]}]}}`;
+			expect(body.length).toBeLessThan(8 * 1024 * 1024);
+			const started = performance.now();
+			const response = await handleRequest(post(body, `${SESSION_COOKIE}=${token}`), CTX);
+			const envelope = (await response.json()) as {
+				error?: { code?: string; details?: { bound?: string } };
+			};
+			expect(envelope.error?.code, door).toBe('request.budget_exceeded');
+			expect(envelope.error?.details?.bound, door).toBe('work');
+			expect(response.status, door).toBe(400);
+			expect(performance.now() - started, door).toBeLessThan(1500);
+		}
 	});
 
 	test('5a. the work budget: charges accumulate per request; past it the typed refusal', () => {
@@ -422,6 +478,48 @@ describe('request weight budget — E2', () => {
 		expect(computed).toBe(2);
 	});
 
+	test('5d. the post-COMMIT obligation drain leaves the budget: a committed write’s mirrors are never refused', async () => {
+		const budget = new RequestBudget(10);
+		let drained: { budget: unknown; ran: boolean } = { budget: 'unset', ran: false };
+		await runWithRequestBudget(budget, () =>
+			withTransaction(async () => {
+				await sql`SELECT 1`;
+				registerCommitAction(() => {
+					// a mirror recompute that would blow the request's budget
+					chargeRequestBudget(10 ** 9, 'observer.recompute');
+					drained = { budget: currentRequestBudget(), ran: true };
+				});
+			}),
+		);
+		expect(drained).toEqual({ budget: undefined, ran: true });
+		expect(budget.spent).toBe(0);
+	});
+
+	test('5e. the request MEMO holds only write-invariant answers: every memo site is enumerated with its reason', () => {
+		// request_budget.ts header: a memoized answer must be one no write inside the
+		// request can change, under a key naming every input. A new memo site is a
+		// claim to review — it adds a row here with that claim.
+		const MEMO_SITES: Record<string, string> = {
+			'src/core/relations/request_config/from_rqo.ts memoizedInRequest':
+				'a parent’s configured targets: ontology-derived (no record write changes them); key = parent tipo + section + principal',
+			'src/core/search/conform.ts memoizedForOwner':
+				'search key verdicts (grants, relation components): ontology + profile derived; owner = the search scope / hop floor object, key = section [+ component]',
+		};
+		const root = join(import.meta.dir, '..', '..');
+		const found = new Set<string>();
+		for (const pattern of ['src/**/*.ts', 'tools/**/*.ts']) {
+			for (const file of new Bun.Glob(pattern).scanSync({ cwd: root })) {
+				if (file === 'src/core/api/request_budget.ts') continue;
+				const code = stripComments(readFileSync(join(root, file), 'utf8'));
+				for (const match of code.matchAll(/\b(memoizedInRequest|memoizedForOwner)\(/g)) {
+					found.add(`${file} ${match[1]}`);
+				}
+			}
+		}
+		expect([...found].sort()).toEqual(Object.keys(MEMO_SITES).sort());
+		for (const reason of Object.values(MEMO_SITES)) expect(reason.length).toBeGreaterThan(40);
+	});
+
 	test('6. the charging sites are WIRED: the DERIVED census equals the declared set (floor + controls)', () => {
 		// Each leg of request_fanout_linear_native / leg 4e measures one site's OUTCOME;
 		// this census is the floor under them. It is DERIVED from the code (comments
@@ -448,6 +546,9 @@ describe('request weight budget — E2', () => {
 		expect(found.size).toBeGreaterThanOrEqual(7);
 		expect([...found].sort()).toEqual([...SITES].sort());
 		// controls: the scanner sees a planted call, and not a commented-out one
+		expect(chargeSitesIn("chargeRequestBudget(\n\tn * m,\n\t'trailing.comma',\n);")).toEqual([
+			'trailing.comma',
+		]);
 		expect(chargeSitesIn("x; chargeRequestBudget(Math.max(1, n), 'planted.site');")).toEqual([
 			'planted.site',
 		]);
@@ -463,7 +564,7 @@ describe('request weight budget — E2', () => {
 /** The labels of every `chargeRequestBudget(<units>, '<label>')` call in `source` (comments stripped). */
 function chargeSitesIn(source: string): string[] {
 	const code = stripComments(source);
-	return [...code.matchAll(/chargeRequestBudget\(\s*[^'`]*?,\s*(['`])([^'`]+)\1\s*\)/g)].map(
+	return [...code.matchAll(/chargeRequestBudget\(\s*[^'`]*?,\s*(['`])([^'`]+)\1\s*,?\s*\)/g)].map(
 		(match) => match[2] as string,
 	);
 }

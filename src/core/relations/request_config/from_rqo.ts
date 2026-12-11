@@ -857,16 +857,31 @@ function parentTargetsOf(
 	};
 }
 
-/** A parent that passes validation and, for a principal, the read grant at its section. */
+/**
+ * A parent that passes validation and, for a principal, the read grant at its
+ * section — asked only where that section is KNOWN here: a declared plain
+ * section, or a direct child of the read (its section is the owner's). A NESTED
+ * parent's section is a target of its own parent, resolved later; judged at
+ * the owner section it was wrongly refused and its children dropped (review of
+ * 34dd5cffad). Its children are still judged at their own sections.
+ */
 async function parentAdmitted(
 	parent: Record<string, unknown>,
 	parentTipo: string,
-	parentSection: string,
+	grantSection: string | null,
 	principal: Principal | undefined,
 	verdicts: GrantVerdicts,
 ): Promise<boolean> {
 	if ('why' in (await validateRequestedDdo(parent))) return false;
-	return principal === undefined || allReadable(principal, [parentSection], parentTipo, verdicts);
+	if (principal === undefined || grantSection === null) return true;
+	return allReadable(principal, [grantSection], parentTipo, verdicts);
+}
+
+/** The section a parent's grant is judged at (see parentAdmitted); null = not knowable here. */
+function parentGrantSection(parent: Record<string, unknown>, ownerSection: string): string | null {
+	const declared = parent.section_tipo;
+	if (typeof declared === 'string' && declared !== 'self') return declared;
+	return parent.parent === 'self' ? ownerSection : null;
 }
 
 /** One parent's targets (see parentTargetsOf); `parent` undefined = an orphan. */
@@ -882,7 +897,8 @@ async function judgedParentTargets(
 	const declared = parent.section_tipo;
 	const parentSection =
 		typeof declared === 'string' && declared !== 'self' ? declared : ownerSection;
-	if (!(await parentAdmitted(parent, parentTipo, parentSection, principal, verdicts))) return null;
+	const grantSection = parentGrantSection(parent, ownerSection);
+	if (!(await parentAdmitted(parent, parentTipo, grantSection, principal, verdicts))) return null;
 	return memoizedInRequest(
 		`request_config.parent_targets\u0000${parentTipo}\u0000${parentSection}`,
 		async () => {

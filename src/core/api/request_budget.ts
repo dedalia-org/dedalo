@@ -25,7 +25,9 @@
  *     dispatch). Every fan-out over request input CHARGES it BEFORE the work
  *     (`chargeRequestBudget(units, site)`): items × weight. A charge past the
  *     budget throws the typed refusal — the request fails loudly, nothing partial
- *     is served or written. Outside a request scope (server-built work: a
+ *     is served or written before COMMIT (the post-COMMIT obligation drain of
+ *     db/postgres.ts runs outside the budget: a committed write's mirrors are
+ *     never refused). Outside a request scope (server-built work: a
  *     scheduler, a migration, a gate calling an engine function directly) there
  *     is no caller to bound and a charge is a no-op: the budget bounds what a
  *     CALLER can make the engine do.
@@ -318,7 +320,8 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  * the request, so it can never serve one caller's answer to another. It is NOT
  * invalidated by a write, so it holds only answers a request's own writes
  * cannot change (ontology/configuration derivations), and its key names every
- * input the answer depends on.
+ * input the answer depends on. Every memo site is enumerated with that claim
+ * (request_budget_native leg 5e — a new site adds a row).
  *
  * DETACHED WORK LEAVES IT. A background job a handler submits outlives the
  * request; it must not charge (nor read the memo of) a request that has
