@@ -25,6 +25,7 @@ import { createGunzip } from 'node:zlib';
 import { trimEndChars } from '../../concepts/linear_text.ts';
 import { MATRIX_COPY_COLUMNS } from '../../db/matrix_write.ts';
 import { sql } from '../../db/postgres.ts';
+import { DedaloError } from '../../errors/dedalo_error.ts';
 import { fsyncDirectory, writeFileDurably } from '../../files/durable.ts';
 import { isTempSibling, tempPathFor } from '../../files/temp_path.ts';
 import { isCoreHierarchyTld } from '../../install/hierarchy_meta.ts';
@@ -39,6 +40,8 @@ import {
 } from '../../ontology/hierarchy_manifest_format.ts';
 import { HIERARCHY_MAIN_SECTION } from '../../ontology/ontology_tipos.ts';
 import { composeContains, locatorJsonVariants } from '../../search/containment.ts';
+import type { saveComponentData } from '../../section/record/save_component.ts';
+import type { Principal } from '../../security/permissions.ts';
 import type { WidgetModule, WidgetResponse } from './support.ts';
 
 /** The web path the download route (server.ts serveHierarchyExportFile) answers. */
@@ -124,36 +127,60 @@ export function shouldDeactivate(row: {
 	return true;
 }
 
+/** The registry read and the save door — injectable so a gate can drive the handler (RCY-071). */
+export interface SyncActiveStatusDeps {
+	rows: () => Promise<ActiveHierarchyRow[]>;
+	save: (request: Parameters<typeof saveComponentData>[0]) => Promise<{ ok: boolean }>;
+}
+
+async function realSyncActiveStatusDeps(): Promise<SyncActiveStatusDeps> {
+	const { saveComponentData: save } = await import('../../section/record/save_component.ts');
+	return { rows: activeHierarchyRows, save };
+}
+
 /**
  * Deactivate every ACTIVE hierarchy (hierarchy1 hierarchy4 = dd64/1) whose
  * 'active in thesaurus' flag (hierarchy125) is NOT yes — the registry follows
  * the thesaurus (PHP hierarchy::sync_hierarchy_active_status). The 'People'
  * hierarchy (target rsc197) is exempted. Writes go through the standard
  * component save path (TM row + modification metadata included).
+ *
+ * RCY-071 (the RCX-276 authoring rule, applied to every maintenance write): the
+ * deactivations are written AS the admin who pressed the button — the Time
+ * Machine row and the modified stamp name them — never as the superuser. No
+ * principal is a wiring defect, refused before anything is written.
  */
 /*
  * COVERAGE-EXEMPT (coverage plan §5.2; reason registered in
- * engineering/crap_coverage_exempt.json): the read below is the whole-registry
- * reconcile BY DESIGN — no `section_id` is bound — so no scratch-scoped
- * invocation exists: one call would deactivate every out-of-sync hierarchy in
- * the suite database and write a TM row for each. The DECISION it drives is
+ * engineering/crap_coverage_exempt.json): the REAL read below is the
+ * whole-registry reconcile BY DESIGN — no `section_id` is bound — so no
+ * scratch-scoped invocation against the suite database exists. The DECISION is
  * gated as `shouldDeactivate()`
- * (test/unit/export_hierarchy_deactivate_native.test.ts); the write path is
- * `saveComponentData`, gated elsewhere.
+ * (test/unit/export_hierarchy_deactivate_native.test.ts); the AUTHORSHIP (every
+ * save names the pressing admin; no principal → refused) is gated through the
+ * injected `deps` (test/unit/maintenance_write_actor_native.test.ts).
  */
-async function exportHierarchySyncActiveStatus(): Promise<WidgetResponse> {
-	const rows = await activeHierarchyRows();
-
+export async function exportHierarchySyncActiveStatus(
+	_options?: Record<string, unknown>,
+	principal?: Principal,
+	deps?: SyncActiveStatusDeps,
+): Promise<WidgetResponse> {
+	if (principal === undefined) {
+		throw new DedaloError('internal.invariant', {
+			message:
+				'export_hierarchy.sync_hierarchy_active_status: no principal — every deactivation needs its author',
+		});
+	}
+	const { rows: readRows, save } = deps ?? (await realSyncActiveStatusDeps());
 	let errorCount = 0;
-	const { saveComponentData } = await import('../../section/record/save_component.ts');
-	for (const row of rows) {
+	for (const row of await readRows()) {
 		if (!shouldDeactivate(row)) continue;
-		const outcome = await saveComponentData({
+		const outcome = await save({
 			componentTipo: 'hierarchy4',
 			sectionTipo: 'hierarchy1',
 			sectionId: Number(row.section_id),
 			lang: 'lg-nolan',
-			userId: -1,
+			userId: principal.userId,
 			changedData: [
 				{
 					action: 'set_data',
@@ -173,7 +200,7 @@ async function exportHierarchySyncActiveStatus(): Promise<WidgetResponse> {
 					],
 				},
 			],
-		});
+		} as Parameters<typeof saveComponentData>[0]);
 		if (!outcome.ok) errorCount++;
 	}
 	return { data: errorCount === 0 };
@@ -824,7 +851,8 @@ export const widget: WidgetModule = {
 		label: { kind: 'label', key: 'export_hierarchy' },
 	},
 	apiActions: {
-		sync_hierarchy_active_status: exportHierarchySyncActiveStatus,
+		sync_hierarchy_active_status: (options, principal) =>
+			exportHierarchySyncActiveStatus(options, principal),
 		export_hierarchy: (options) => exportHierarchy(options),
 		export_hierarchy_json: () => exportHierarchyJson(),
 	},

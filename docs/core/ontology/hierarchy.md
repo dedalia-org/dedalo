@@ -245,6 +245,16 @@ column can carry the name; any other model is reported and left untouched. Namin
 an existing term (imported, or edited by a curator) is never overwritten, which is also what
 makes it safe to run on every `ensureHierarchy` and lets it backfill roots created earlier.
 
+A hierarchy may declare (`hierarchy53` / `hierarchy58`) a section that is **not its own**
+provisioned one. Such a section is looked into **with the rights of the user who asked**
+(the tool's *Inspect*, a repair, a reconcile from Maintenance): its records are probed in that
+user's record scope, and a user who may not read the section gets *not inspected* — no record
+id is shown, nothing is linked, dropped or named. A stored root the user cannot see is reported
+*not a record you can see* and left as it is. Naming such a root needs that user's **write**
+grant (level 2); with read only, the root is linked and left unnamed. A global admin and the
+system (install, update) see everything. The reconcile's *apply* writes as the user who pressed
+it and is refused without one.
+
 ### Schema diffing (ontology updates)
 
 | function | module | purpose |
@@ -255,7 +265,7 @@ makes it safe to run on every `ensureHierarchy` and lets it backfill roots creat
 
 | action | module | purpose |
 | --- | --- | --- |
-| `sync_hierarchy_active_status` | `area_maintenance/widgets/export_hierarchy.ts` | Deactivates every active hierarchy whose "active in thesaurus" flag is not yes (People/`rsc197` exempt), writing through the standard component save path (Time Machine row included). |
+| `sync_hierarchy_active_status` | `area_maintenance/widgets/export_hierarchy.ts` | Deactivates every active hierarchy whose "active in thesaurus" flag is not yes (People/`rsc197` exempt), writing through the standard component save path as the user who pressed it (Time Machine row included; refused with no user). |
 | `export_hierarchy` | `area_maintenance/widgets/export_hierarchy.ts` | Dumps the listed section tipos (each the `hierarchy53`/`hierarchy58` section of an ACTIVE hierarchy; `lg` refused) to `<tipo>.copy.gz` in `install/import/hierarchy/`. One error line per refused tipo. |
 | `export_hierarchy_json` | `area_maintenance/widgets/export_hierarchy.ts` | Writes `install/import/hierarchy/hierarchy.json`: the census of the active registry (`ontology/hierarchy_census.ts`) plus the sha256 of the data files present. The installer reads this manifest. |
 

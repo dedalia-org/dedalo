@@ -61,6 +61,17 @@ export interface ReconcileRunOptions {
 	 * A definition that walks nothing large may ignore it.
 	 */
 	signal?: AbortSignal;
+	/**
+	 * WHO RUNS IT (RCY-070): the user whose request started this run — the
+	 * maintenance operator who pressed it (reconcile_status), or the superuser id
+	 * named EXPLICITLY by a root-only door (the CLI runs as the install's OS
+	 * owner). A definition whose apply WRITES records attributes every write to
+	 * this actor and judges it under the actor's own grants; it refuses an apply
+	 * with no actor (`internal.invariant`) rather than writing as the superuser.
+	 * Absent = a system run (boot / interval schedule, post-restore plan): only
+	 * definitions that write no curated record may apply there.
+	 */
+	actorUserId?: number;
 }
 
 export interface ReconcileReport {

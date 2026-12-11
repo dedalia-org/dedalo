@@ -101,7 +101,9 @@ export async function toolHierarchyInspect(context: ToolActionContext): Promise<
 	if (target === null) throw missingTarget('inspect_hierarchy');
 	// `usable` inside the state IS the verdict the panel renders — the legacy
 	// body's 'Hierarchy is ready/incomplete' msg only restated it.
-	const state = await inspectHierarchy(target.sectionId);
+	// The caller SEES this state: a declared root section is probed in their
+	// scope only (RCY-222 — never an existence oracle on a section they cannot read).
+	const state = await inspectHierarchy(target.sectionId, context.principal);
 	const verdict = await classifyHierarchyRebuild(target.sectionId);
 	return ok(
 		{ state, rebuild: { allowed: verdict.allowed, reason: verdict.reason } },

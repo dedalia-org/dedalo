@@ -119,6 +119,21 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-diffusion-refuses-secret-value`.
 
+- **Hierarchy checks and repairs only look into sections you may read, and maintenance repairs are recorded under the user who ran them.**
+
+    A hierarchy may declare a section that is not its own as the home of its terms or models. Checking
+    or repairing such a hierarchy (the hierarchy tool's *Inspect*, the repair, the reconcile from
+    Maintenance) used to look into that section with full rights, whoever ran it, and could show or link
+    record ids of a section the user may not read. It now looks only into what the user may read: a
+    section they cannot read is reported as *not inspected* and left as it is, and a root record they
+    cannot see is never dropped.
+
+    The Maintenance buttons that write records (*Run reconcile* with apply, *Sync active status* in the
+    hierarchy export panel, *Rebuild user stats*) now record their changes in the Time Machine under the
+    user who pressed them, instead of the superuser.
+
+    Wire contract: `WC-2026-12-11-hierarchy-foreign-target-read-judged`.
+
 - **Proposals from a vision model no longer send restricted records to an external provider.**
 
     The identification tool's vision proposals checked only whether the photograph could leave the server. The list of terms it sends with the photograph (up to 200 labels per criterion, each the label of a record) was sent to an external model even when those records belong to a section that is forbidden to leave the server, or when the installation never allowed record content to go to external providers. Now, for an external model, a record whose section is restricted stops the vision proposal, and a criterion whose terms include a restricted record is skipped (the reason is shown as `vocabulary_egress_restricted`). A local model is not affected.
@@ -776,7 +791,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 31 entries"
+??? note "Wire contract — 33 entries"
 
     - `WC-2026-12-11-ai-usage-billed-total`
     - `WC-2026-12-11-boot-unread-data-version`
@@ -785,6 +800,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-diffusion-refuses-secret-value`
     - `WC-2026-12-11-diffusion-single-pass-substitution`
     - `WC-2026-12-11-diffusion-xml-rdf-well-formed`
+    - `WC-2026-12-11-hierarchy-foreign-target-read-judged`
     - `WC-2026-12-11-identify-cluster-chain-bound`
     - `WC-2026-12-11-identify-vision-record-egress`
     - `WC-2026-12-11-image-request-run-door`
@@ -793,6 +809,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-media-served-tree-allowlist`
     - `WC-2026-12-11-media-streams-named-entries`
     - `WC-2026-12-11-media-tool-lang-rule`
+    - `WC-2026-12-11-posterframe-judge-before-create`
     - `WC-2026-12-11-publication-agent-media-markers-paged`
     - `WC-2026-12-11-publication-api-v2-av-terms-lang`
     - `WC-2026-12-11-publication-api-v2-batch-stops-inline`

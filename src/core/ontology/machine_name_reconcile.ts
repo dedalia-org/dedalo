@@ -5,7 +5,8 @@
  *
  *  - `ontology_machine_names` (reconcile, class L — LOSSLESS): boot schedule,
  *    `autoApply`. Writes through the save door (saveComponentData: a Time Machine row
- *    per key, the P2 machine-name save rules, actor the system user -1).
+ *    per key, the P2 machine-name save rules; actor: the operator who applied it, or
+ *    the system user -1 on a scheduled run — RCY-070).
  *  - `ontology_machine_names_strays` (reconcile, class S — STRAYS): operator schedule,
  *    `applyRootOnly`. Same writes; what it changes is which labels a UI lang resolves
  *    to, so root decides with the per-node value list in view (D3: kept as labels).
@@ -73,7 +74,7 @@ import type {
 import { saveComponentData } from '../section/record/save_component.ts';
 import { withStrictMachineNameRules } from '../section_record/machine_name_save.ts';
 import { persistRecordKeys } from '../section_record/record_write.ts';
-import { type Principal, SUPERUSER_ID } from '../security/permissions.ts';
+import { type Principal, resolvePrincipal, SUPERUSER_ID } from '../security/permissions.ts';
 import { deriveLegacyMachineName, isNameClassNode, modelNameOf } from './machine_name.ts';
 import {
 	convertCanonicalRecord,
@@ -119,7 +120,12 @@ const COLUMN_OF: Readonly<Record<string, MatrixJsonbColumn>> = {
 	[ONTOLOGY_OVERWRITE]: 'relation',
 };
 
-/** The actor of a reconcile write: the registry's doors carry none (system user, superuser). */
+/**
+ * The actor of a SYSTEM run's writes (the boot schedule's autoApply, a
+ * post-restore plan: no person pressed it — the superuser, named). An operator's
+ * apply carries its own actor (ReconcileRunOptions.actorUserId) and writes as
+ * THAT user, under their grants (RCY-070 — never the superuser for a human).
+ */
 const CONVERTER_PRINCIPAL: Principal = {
 	userId: SUPERUSER_ID,
 	isGlobalAdmin: true,
@@ -433,6 +439,7 @@ async function saveKey(
 	tipo: string,
 	lang: string,
 	value: unknown[],
+	actor: Principal,
 ): Promise<void> {
 	const saved = await saveComponentData({
 		componentTipo: tipo,
@@ -440,8 +447,8 @@ async function saveKey(
 		sectionId: unit.sectionId,
 		lang,
 		changedData: [{ action: 'set_data', value }],
-		userId: CONVERTER_PRINCIPAL.userId,
-		principal: CONVERTER_PRINCIPAL,
+		userId: actor.userId,
+		principal: actor,
 	});
 	if (!saved.ok) {
 		throw new DedaloError('record.save_failed', {
@@ -459,18 +466,23 @@ async function saveKey(
 async function saveConversion(
 	unit: MachineNameUnit,
 	conversion: MachineNameConversion,
+	actor: Principal,
 ): Promise<void> {
 	if (conversion.machineName !== undefined) {
-		await saveKey(unit, ONTOLOGY_MACHINE_NAME, DATA_NOLAN, [
-			{ lang: DATA_NOLAN, value: conversion.machineName },
-		]);
+		await saveKey(
+			unit,
+			ONTOLOGY_MACHINE_NAME,
+			DATA_NOLAN,
+			[{ lang: DATA_NOLAN, value: conversion.machineName }],
+			actor,
+		);
 	}
 	if (conversion.flag !== undefined) {
-		await saveKey(unit, ONTOLOGY_USE_MACHINE_NAME, DATA_NOLAN, flagLocator(conversion.flag));
+		await saveKey(unit, ONTOLOGY_USE_MACHINE_NAME, DATA_NOLAN, flagLocator(conversion.flag), actor);
 	}
 	const after = conversion.termItems ?? [];
 	for (const lang of conversion.removedLangs ?? []) {
-		await saveKey(unit, ONTOLOGY_TERM, lang, itemsOfLang(after, lang));
+		await saveKey(unit, ONTOLOGY_TERM, lang, itemsOfLang(after, lang), actor);
 	}
 }
 
@@ -514,11 +526,15 @@ function failureCode(error: unknown, unit: MachineNameUnit, door: string): strin
  * One unit of `cls` in its own transaction, re-judged under its lock; false when the
  * record is no longer in the class. Callers run it STRICT (module header, D7).
  */
-async function applyUnit(unit: MachineNameUnit, cls: 'L' | 'S'): Promise<boolean> {
+async function applyUnit(
+	unit: MachineNameUnit,
+	cls: 'L' | 'S',
+	actor: Principal,
+): Promise<boolean> {
 	return withTransaction(async () => {
 		const conversion = await relocked(unit);
 		if (conversion === null || conversion.class !== cls) return false;
-		await saveConversion(unit, conversion);
+		await saveConversion(unit, conversion, actor);
 		return true;
 	});
 }
@@ -529,13 +545,14 @@ async function applyClass(
 	cls: 'L' | 'S',
 	door: string,
 	signal: AbortSignal | undefined,
+	actor: Principal,
 ): Promise<ApplyOutcome> {
 	const outcome: ApplyOutcome = { applied: 0, skipped: 0, failed: [], failedCount: 0, rebuilt: {} };
 	const touched = new Set<string>();
 	for (const unit of units) {
 		checkAborted(signal);
 		try {
-			const written = await withStrictMachineNameRules(() => applyUnit(unit, cls));
+			const written = await withStrictMachineNameRules(() => applyUnit(unit, cls, actor));
 			if (written) {
 				outcome.applied += 1;
 				touched.add(unit.tld);
@@ -547,16 +564,19 @@ async function applyClass(
 				outcome.failed.push({ source: unit.source, error: code });
 		}
 	}
-	outcome.rebuilt = await rebuildTouched(touched);
+	outcome.rebuilt = await rebuildTouched(touched, actor.userId);
 	return outcome;
 }
 
 /** Rebuild every tld whose records an apply changed (CONVENTIONS §2: cycle-breaking import). */
-async function rebuildTouched(tlds: ReadonlySet<string>): Promise<Record<string, RebuiltTld>> {
+async function rebuildTouched(
+	tlds: ReadonlySet<string>,
+	actorUserId: number,
+): Promise<Record<string, RebuiltTld>> {
 	const { rebuildOntology } = await import('./ontology_state.ts');
 	const out: Record<string, RebuiltTld> = {};
 	for (const tld of [...tlds].sort()) {
-		const rebuilt = await rebuildOntology(tld, -1, { mainNode: 'existing' });
+		const rebuilt = await rebuildOntology(tld, actorUserId, { mainNode: 'existing' });
 		out[tld] = { ok: rebuilt.ok, msg: rebuilt.msg, held: rebuilt.state.held };
 	}
 	return out;
@@ -597,7 +617,7 @@ function censusDetail(census: MachineNameCensus, cls: 'L' | 'S'): Record<string,
 async function runClass(
 	cls: 'L' | 'S',
 	door: string,
-	options: { apply: boolean; scope?: ReconcileScope; signal?: AbortSignal },
+	options: { apply: boolean; scope?: ReconcileScope; signal?: AbortSignal; actorUserId?: number },
 ): Promise<ReconcileReport> {
 	const census = await censusMachineNames(options.scope, options.signal);
 	const units = census.units.filter((unit) => unit.conversion.class === cls);
@@ -607,7 +627,11 @@ async function runClass(
 	if (refusal !== null) {
 		return { drift: units.length, applied: 0, detail, refused: { reason: refusal } };
 	}
-	const outcome = await applyClass(units, cls, door, options.signal);
+	const actor =
+		options.actorUserId === undefined
+			? CONVERTER_PRINCIPAL
+			: await resolvePrincipal(options.actorUserId);
+	const outcome = await applyClass(units, cls, door, options.signal, actor);
 	return {
 		drift: units.length,
 		applied: outcome.applied,

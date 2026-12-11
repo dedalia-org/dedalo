@@ -10,9 +10,20 @@
  * one is named only when the acting principal may write that term on that
  * record, through the save door.
  *
- *   N. a non-admin with no grant on the declared section: the root is linked,
- *      its term stays EMPTY, the outcome says why.
+ *   N. a non-admin with no grant on the declared section: NOTHING is probed or
+ *      written there (RCY-222 — the section is not theirs to read): the root key
+ *      stays as it is, the outcome says why, the term stays EMPTY.
+ *   L1. READ-only (level 1) on the section and its term (RCY-413): the root is
+ *      linked (they can see it), its term stays EMPTY, no TM row — the write
+ *      grant, not a read grant, names it.
+ *   L2. the positive non-admin control: WRITE (level 2) → named through the save
+ *      door, the TM row carries THAT user.
  *   R. CONTROL — root: the term gets the name, and the save door left its TM row.
+ *   I. inspect AS the non-admin without a grant answers 'not inspected' — no
+ *      emptiness, no id, no DANGLING per-id line about the section (RCY-222).
+ *   C. the maintenance reconcile apply (reconcile_status.run_reconcile), pressed
+ *      by the non-admin: ensure runs AS THEM — no grant → untouched; level 2 →
+ *      named, and the TM row names them, never the superuser (RCY-070).
  *
  * Situation: a scratch registry row (hierarchy1/900020, TLD `zzhn`), its
  * provisioned zzhn0/1/2, and the scratch `zzhrn` section (records in
@@ -21,18 +32,22 @@
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { widget as reconcileStatusWidget } from '../../src/core/area_maintenance/widgets/reconcile_status.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
-import { ensureHierarchy } from '../../src/core/ontology/hierarchy_state.ts';
+import { ensureHierarchy, inspectHierarchy } from '../../src/core/ontology/hierarchy_state.ts';
 import { deleteOntologyByTld } from '../../src/core/ontology/ontology_delete.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
+import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import {
 	dropSituation,
 	ensureSituation,
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
 import {
+	ACL_NON_ADMIN_PROFILE_ID,
 	ACL_NON_ADMIN_USER_ID,
+	clearAclIdentityCaches,
 	installAclIdentityFixture,
 	removeAclIdentityFixture,
 } from '../helpers/acl_identity_fixture.ts';
@@ -131,12 +146,49 @@ async function termOfRoot(): Promise<unknown[]> {
 }
 
 async function termTmRows(): Promise<number> {
+	return (await termTmAuthors()).length;
+}
+
+/** The user_id of every TM row of the root's term (the save door's actor). */
+async function termTmAuthors(): Promise<string[]> {
 	const rows = (await sql.unsafe(
-		`SELECT count(*)::int AS n FROM matrix_time_machine
-		  WHERE section_tipo = $1 AND section_id = $2 AND tipo = $3`,
+		`SELECT user_id FROM matrix_time_machine
+		  WHERE section_tipo = $1 AND section_id = $2 AND tipo = $3 ORDER BY id`,
 		[TARGET, ROOT_ID, TERM],
-	)) as { n: number }[];
-	return rows[0]?.n ?? 0;
+	)) as { user_id: string }[];
+	return rows.map((row) => String(row.user_id));
+}
+
+/** The model root key of the registry row (hierarchy59). */
+async function modelRootKey(): Promise<unknown[]> {
+	const rows = (await sql.unsafe(
+		`SELECT relation->'hierarchy59' AS v FROM "${REGISTRY_TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+		[REGISTRY, SCRATCH_ID],
+	)) as { v: unknown[] | null }[];
+	return rows[0]?.v ?? [];
+}
+
+/** Grant the non-admin's profile `level` on the scratch section + its term (null = none). */
+async function grantTarget(level: 1 | 2 | null): Promise<void> {
+	const own = (entry: { tipo?: string }) => entry.tipo === TARGET || entry.tipo === TERM;
+	const rows = (await sql.unsafe(
+		`SELECT misc->'dd774' AS v FROM matrix_profiles WHERE section_tipo = 'dd234' AND section_id = $1`,
+		[ACL_NON_ADMIN_PROFILE_ID],
+	)) as { v: { tipo?: string }[] | null }[];
+	const kept = (rows[0]?.v ?? []).filter((entry) => !own(entry));
+	const added =
+		level === null
+			? []
+			: [
+					{ id: 880, tipo: TARGET, section_tipo: TARGET, value: level },
+					{ id: 881, tipo: TERM, section_tipo: TARGET, value: level },
+				];
+	await sql.unsafe(
+		`UPDATE matrix_profiles SET misc = jsonb_set(misc, '{dd774}', $2::text::jsonb)
+		  WHERE section_tipo = 'dd234' AND section_id = $1`,
+		[ACL_NON_ADMIN_PROFILE_ID, JSON.stringify([...kept, ...added])],
+	);
+	clearAclIdentityCaches();
 }
 
 describe('ensure names a foreign root only under the actor’s write grant (RCX-111)', () => {
@@ -144,6 +196,7 @@ describe('ensure names a foreign root only under the actor’s write grant (RCX-
 		await installAclIdentityFixture();
 	});
 	beforeEach(async () => {
+		await grantTarget(null);
 		await sweepRegistry();
 		await dropSituation(S);
 		await ensureSituation(S);
@@ -156,12 +209,34 @@ describe('ensure names a foreign root only under the actor’s write grant (RCX-
 		await removeAclIdentityFixture();
 	});
 
-	test('N. a non-admin without a grant on the declared section: linked, NOT named', async () => {
+	test('N. a non-admin without a grant on the declared section: untouched, NOT probed, NOT named', async () => {
+		const outcome = await ensureHierarchy(SCRATCH_ID, ACL_NON_ADMIN_USER_ID);
+		expect(outcome.errors.join(' ')).toContain(`${TARGET} is not this hierarchy’s own section`);
+		expect(outcome.applied.join(' ')).not.toContain(`${TARGET}/${ROOT_ID}`);
+		expect(await modelRootKey()).toEqual([]);
+		expect(await termOfRoot()).toEqual([]);
+		expect(await termTmRows()).toBe(0);
+	}, 60_000);
+
+	test('L1. READ-only (level 1): linked (they can see it), NOT named, no TM row', async () => {
+		await grantTarget(1);
 		const outcome = await ensureHierarchy(SCRATCH_ID, ACL_NON_ADMIN_USER_ID);
 		expect(outcome.applied.join(' ')).toContain(`linked the existing root ${TARGET}/${ROOT_ID}`);
 		expect(outcome.applied.join(' ')).toContain('root left unnamed');
 		expect(await termOfRoot()).toEqual([]);
 		expect(await termTmRows()).toBe(0);
+	}, 60_000);
+
+	test('L2. WRITE (level 2): named through the save door, the TM row is THIS user', async () => {
+		await grantTarget(2);
+		const outcome = await ensureHierarchy(SCRATCH_ID, ACL_NON_ADMIN_USER_ID);
+		expect(outcome.applied.join(' ')).toContain(`named the root ${TARGET}/${ROOT_ID}`);
+		expect(await termOfRoot()).toEqual([
+			expect.objectContaining({ lang: 'lg-eng', value: 'ZZHN Scratch' }),
+		]);
+		const authors = await termTmAuthors();
+		expect(authors.length).toBeGreaterThan(0);
+		expect(new Set(authors)).toEqual(new Set([String(ACL_NON_ADMIN_USER_ID)]));
 	}, 60_000);
 
 	test('R. CONTROL — root: named through the save door (a TM row)', async () => {
@@ -171,5 +246,39 @@ describe('ensure names a foreign root only under the actor’s write grant (RCX-
 			expect.objectContaining({ lang: 'lg-eng', value: 'ZZHN Scratch' }),
 		]);
 		expect(await termTmRows()).toBeGreaterThan(0);
+	}, 60_000);
+
+	test('I. inspect AS a non-admin without a grant: nothing about the section is disclosed', async () => {
+		const viewer = await resolvePrincipal(ACL_NON_ADMIN_USER_ID);
+		const asViewer = (await inspectHierarchy(SCRATCH_ID, viewer)).checks.find(
+			(check) => check.id === 'root_model',
+		);
+		expect(asViewer?.detail).toContain('not inspected');
+		expect(asViewer?.detail).not.toContain(`${TARGET}/${ROOT_ID}`);
+		expect(asViewer?.detail).not.toContain('creates the root');
+		// CONTROL — the system's view of the same row still names the candidate.
+		const asSystem = (await inspectHierarchy(SCRATCH_ID)).checks.find(
+			(check) => check.id === 'root_model',
+		);
+		expect(asSystem?.detail).toContain(`ensure links ${TARGET}/${ROOT_ID}`);
+	}, 60_000);
+
+	test('C. the maintenance reconcile apply runs AS the person who pressed it', async () => {
+		const operator = await resolvePrincipal(ACL_NON_ADMIN_USER_ID);
+		const press = () =>
+			reconcileStatusWidget.apiActions?.run_reconcile?.(
+				{ name: 'hierarchy', apply: true, scope: [String(SCRATCH_ID)] },
+				operator,
+			);
+		await press(); // no grant: untouched — never named as the superuser
+		expect(await termOfRoot()).toEqual([]);
+		expect(await termTmRows()).toBe(0);
+		await grantTarget(2);
+		await clearOntologyDerivedCaches();
+		await press(); // write grant: named, authored by the operator
+		expect(await termOfRoot()).toEqual([
+			expect.objectContaining({ lang: 'lg-eng', value: 'ZZHN Scratch' }),
+		]);
+		expect(new Set(await termTmAuthors())).toEqual(new Set([String(ACL_NON_ADMIN_USER_ID)]));
 	}, 60_000);
 });

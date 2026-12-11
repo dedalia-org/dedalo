@@ -21,6 +21,7 @@ import { type PgEndpointInput, resolvePgTransport } from '../../../config/pg_tra
 import { sectionIdAddressSqlPredicate } from '../../concepts/section_id.ts';
 import { runWithoutStatementTimeout, sql, withTransaction } from '../../db/postgres.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import type { Principal } from '../../security/permissions.ts';
 import {
 	failAction,
 	fromOutcome,
@@ -493,9 +494,15 @@ async function resolveUserStatsDeps(deps?: UserStatsDeps): Promise<UserStatsDeps
 
 export async function databaseInfoRebuildUserStats(
 	options: Record<string, unknown>,
-	_principal?: unknown,
+	principal?: Principal,
 	deps?: UserStatsDeps,
 ): Promise<WidgetResponse> {
+	// RCY-071: the re-created aggregates are authored by the admin who pressed it.
+	if (principal === undefined) {
+		throw new DedaloError('internal.invariant', {
+			message: 'database_info.rebuild_user_stats: no principal — the rebuild needs its author',
+		});
+	}
 	const users = Array.isArray(options.users) ? (options.users as unknown[]) : null;
 	const errors: string[] = [];
 	const updatedDays: unknown[] = [];
@@ -508,11 +515,12 @@ export async function databaseInfoRebuildUserStats(
 	const rebuilt: number[] = [];
 	for (const rawUserId of users) {
 		const userId = Number(rawUserId);
-		const update = await rebuildUserActivityStats(userId).catch((error: unknown) =>
-			failAction(userRebuildFailure(userId, rebuilt), {
-				cause: error,
-				coordinates: { user_id: userId },
-			}),
+		const update = await rebuildUserActivityStats(userId, principal.userId).catch(
+			(error: unknown) =>
+				failAction(userRebuildFailure(userId, rebuilt), {
+					cause: error,
+					coordinates: { user_id: userId },
+				}),
 		);
 		// A run that did not complete is the aggregate writer's own refusal: it
 		// throws with the writer's sentence (the coded shape of the old body).

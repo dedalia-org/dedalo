@@ -15,6 +15,7 @@
 import { USER_ACTIVITY_SECTION_TIPO } from '../concepts/section.ts';
 import { encodeForJsonb } from '../db/json_codec.ts';
 import { acquireNodeLock, sql, withTransaction } from '../db/postgres.ts';
+import { SUPERUSER_ID } from '../security/permissions.ts';
 import { resolveUserName, USERS_SECTION } from '../security/user_identity.ts';
 
 /** dd1521 record components (PHP USER_ACTIVITY_* constants). */
@@ -558,7 +559,9 @@ async function saveDayUnlessPresent(
 		[...userLocatorFilterPair(UA_USER, userId), year, month, dayNum],
 	)) as unknown[];
 	if (exists.length > 0) return false;
-	await saveUserActivity(totals, userId, 'day', year, month, dayNum);
+	// The incremental fill has no human door (no production caller presses it): the
+	// system authors it, named — never a defaulted actor (RCY-071).
+	await saveUserActivity(totals, userId, 'day', year, month, dayNum, SUPERUSER_ID);
 	return true;
 }
 
@@ -618,6 +621,11 @@ function dayTotals(group: DayGroup): Record<string, unknown>[] {
  */
 export async function rebuildUserActivityStats(
 	userId: number,
+	/**
+	 * Who pressed the rebuild (database_info.rebuild_user_stats): the dd1521
+	 * records it re-creates are authored by THEM, never the superuser (RCY-071).
+	 */
+	actorUserId: number,
 	/** Aggregation page size — a TEST SEAM only (see updateUserActivityStats). */
 	pageRows: number = AGGREGATE_PAGE_ROWS,
 ): Promise<UpdateStatsResponse> {
@@ -648,7 +656,7 @@ export async function rebuildUserActivityStats(
 		const saved: { user: number; date: string }[] = [];
 		for (const { day, totals } of planned) {
 			const [year, month, dayNum] = day.split('-').map(Number) as [number, number, number];
-			await saveUserActivity(totals, userId, 'day', year, month, dayNum);
+			await saveUserActivity(totals, userId, 'day', year, month, dayNum, actorUserId);
 			saved.push({ user: userId, date: day });
 		}
 		return saved;
@@ -1155,11 +1163,13 @@ async function saveUserActivity(
 	year: number,
 	month: number | null,
 	day: number | null,
+	/** The author of the aggregate record (RCY-071 — the caller names it). */
+	actorUserId: number,
 ): Promise<number> {
 	const { createSectionRecord } = await import('../section/record/create_record.ts');
 	// createSectionRecord answers a minted id or THROWS — a day is never skipped
 	// silently (it used to be `if (!sectionId) return false` → `continue`).
-	const sectionId = await createSectionRecord(UA_SECTION, -1);
+	const sectionId = await createSectionRecord(UA_SECTION, actorUserId);
 
 	const start: Record<string, number> = { year };
 	if (month !== null) start.month = month;

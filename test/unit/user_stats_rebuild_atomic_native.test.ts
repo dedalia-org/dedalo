@@ -198,8 +198,8 @@ describe('database_info.rebuild_user_stats: one user = one atomic unit', () => {
 		const before = await statsState();
 		expect(before.map((row) => row.day)).toEqual(['2019-4-4', '2019-4-5']);
 		const { blocked } = await interleave(
-			() => rebuildUserActivityStats(UID),
-			() => rebuildUserActivityStats(UID),
+			() => rebuildUserActivityStats(UID, ADMIN.userId),
+			() => rebuildUserActivityStats(UID, ADMIN.userId),
 		);
 		expect(blocked).toBe(true);
 		const after = await statsState();
