@@ -15,12 +15,27 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	utimesSync,
+	writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
-import { webImageRelDir } from '../../src/core/media/ingest/upload.ts';
+import {
+	claimKeyedWebImage,
+	confinedWebFolderFile,
+	webImageRelDir,
+} from '../../src/core/media/ingest/upload.ts';
 import {
 	isKeyedTo,
 	keyOfWebImage,
@@ -32,6 +47,7 @@ import {
 } from '../../src/core/media/rich_text_image_reconcile.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
+import { refusalOfSync } from '../helpers/refusal.ts';
 
 const REL = 'image/web';
 
@@ -54,6 +70,14 @@ describe('parseLegacyWebImageSrc — every measured historic form', () => {
 		['http://localhost:8080/dedalo/core/themes/default/default.svg', null],
 		['/dedalo/media/image/web/sub/x.jpg', null],
 		['/dedalo/media/image/thumb/x.jpg', null],
+		// RCY-066: judged AFTER decoding — an encoded separator or dot-segment is never a name
+		['/dedalo/media/image/web/..%2F..%2F..%2Fprivate%2F.env', null],
+		['/dedalo/media/image/web/..%2Fzzrt_secret.jpg', null],
+		['/dedalo/media/image/web/%2E%2E', null],
+		['/dedalo/media/image/web/..', null],
+		['/dedalo/media/image/web/a%5C..%5Cb.jpg', null],
+		['/dedalo/media/image/web/x%00.jpg', null],
+		['/dedalo/media/image/web/x%0A.jpg', null],
 	];
 	for (const [src, expected] of cases) {
 		test(src, () => expect(parseLegacyWebImageSrc(src, REL, '')).toBe(expected));
@@ -66,6 +90,46 @@ describe('parseLegacyWebImageSrc — every measured historic form', () => {
 				'https://media.example.org/dedalo/media',
 			),
 		).toBe('x.jpg');
+	});
+});
+
+describe('the copy source is confined at BOTH doors (RCY-066)', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'dd_webfolder_'));
+	const outside = join(dir, '..', `${basename(dir)}_outside.jpg`);
+	writeFileSync(join(dir, 'ok.jpg'), 'ok');
+	writeFileSync(outside, 'SECRET');
+	symlinkSync(outside, join(dir, 'link.jpg'));
+	mkdirSync(join(dir, 'sub.jpg'));
+	afterAll(() => {
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(outside, { force: true });
+	});
+
+	test('confinedWebFolderFile: a regular direct child only', () => {
+		expect(confinedWebFolderFile(dir, 'ok.jpg')).toBe(join(dir, 'ok.jpg'));
+		for (const name of [
+			`../${basename(outside)}`,
+			'..',
+			'.',
+			'',
+			'a/b.jpg',
+			'a\\b.jpg',
+			'x\u0000.jpg',
+			'link.jpg',
+			'sub.jpg',
+			'absent.jpg',
+		]) {
+			expect(refusalOfSync(() => confinedWebFolderFile(dir, name)).code, name).toBe(
+				'media.invalid_path',
+			);
+		}
+	});
+
+	test('claimKeyedWebImage refuses a LINKED source before copying anything', () => {
+		const record = { sectionTipo: 'test3', sectionId: 990079 };
+		expect(
+			refusalOfSync(() => claimKeyedWebImage(join(dir, 'link.jpg'), 'link.jpg', record)).code,
+		).toBe('media.invalid_path');
 	});
 });
 
@@ -124,6 +188,7 @@ const HELD_ID = 990074;
 const ENCODED_EMBEDDER_ID = 990075;
 const LANGLESS_EMBEDDER_ID = 990076;
 const OTHER_COMPONENT_ID = 990077;
+const TRAVERSAL_ID = 990078;
 /** test3's component_input_text: not a text the reconcile rewrites. */
 const INPUT_TEXT = 'test52';
 const IDS = [
@@ -134,6 +199,7 @@ const IDS = [
 	ENCODED_EMBEDDER_ID,
 	LANGLESS_EMBEDDER_ID,
 	OTHER_COMPONENT_ID,
+	TRAVERSAL_ID,
 ];
 
 describe.if(DB_READY)('the reconciles on the suite database', () => {
@@ -270,6 +336,32 @@ describe.if(DB_READY)('the reconciles on the suite database', () => {
 		expect(heldOf(applied)).toHaveLength(3);
 		expect(await rawString(HELD_ID)).toBe(before); // nothing saved
 		expect(existsSync(join(webDir(), `zzrt_held_${SECTION}_${HELD_ID}.jpg`))).toBe(false); // nothing copied
+	});
+
+	test('RCY-066: an encoded traversal src or a planted link copies NOTHING into the public folder', async () => {
+		// A file OUTSIDE the web folder (a master, ../private/.env …) and a link in the web
+		// folder pointing at it. The editor plants both srcs in an ordinary text save.
+		const secret = join(webDir(), '..', 'zzrt_secret.jpg');
+		mkdirSync(webDir(), { recursive: true });
+		writeFileSync(secret, 'SECRET BYTES');
+		files.push(secret);
+		const link = join(webDir(), 'zzrt_link.jpg');
+		rmSync(link, { force: true });
+		symlinkSync(secret, link);
+		files.push(link);
+		const value = `<p><img src="${prefix}/..%2Fzzrt_secret.jpg"><img src="${prefix}/zzrt_link.jpg"></p>`;
+		await plantText(TRAVERSAL_ID, { 'lg-eng': value });
+		const before = await rawString(TRAVERSAL_ID);
+		const report = await runRichTextImages({ apply: true, scope: [SECTION] });
+		const minted = readdirSync(webDir()).filter((name) => name.includes(`_${TRAVERSAL_ID}.`));
+		expect(minted).toEqual([]);
+		for (const name of readdirSync(webDir())) {
+			if (!name.startsWith('zzrt_') || name === 'zzrt_link.jpg') continue;
+			expect(readFileSync(join(webDir(), name), 'utf8'), name).not.toBe('SECRET BYTES');
+		}
+		expect(await rawString(TRAVERSAL_ID)).toBe(before);
+		const lines = JSON.stringify(report.detail);
+		expect(lines).toContain(`${SECTION}/${TRAVERSAL_ID}`);
 	});
 
 	test('web_image_exposure: a published name its record does not embed is drift; apply renames it and repoints its embedder', async () => {
