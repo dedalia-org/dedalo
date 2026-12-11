@@ -12,20 +12,30 @@
  * ITSELF declaring what it is (the `dedalo_test_marker` row), and every
  * test-data writer asking it first.
  *
- * EIGHT RULES, and every one of them has an anti-vacuity probe:
+ * THE RULES, and every one of them has an anti-vacuity probe:
  *
- *  1. THE INVENTORY (source scan). Every file under `src/core/test_data/**` and
- *     `test/helpers/**` that HAS A WRITE SEAM must call `assertTestDatabase(`,
- *     or carry a named reason in `EXEMPT_WRITERS`. The list is DERIVED from the
- *     sources, so a NEW writer that forgets the guard is red the day it lands —
- *     which is the whole point: an enumerated list would rot into a convention
- *     again.
+ *  1. THE INVENTORY (source scan), PER DECLARATION (RCY-392). Every EXPORTED
+ *     declaration (and module body) under `src/core/test_data/**`, `test/helpers/**`
+ *     and `test/preload/**` that can reach a WRITE — raw DML/DDL (an interpolated
+ *     `UPDATE "${t}" SET` included), a filesystem write, or an ENGINE door that
+ *     reaches a matrix primitive (derived from the write-path closure, so
+ *     saveComponentData / createSectionRecord / deleteSectionRecord… are seams by
+ *     what they do) — must ask `assertTestDatabase(` on the way (itself, or through a
+ *     guarded callee), or be exempt: BY FILE (`EXEMPT_WRITERS`) or BY DECLARATION
+ *     (`DECLARATION_EXEMPT`, exact), each with a reason. DERIVED from the sources
+ *     (test/helpers/marker_law_census.ts), so a NEW writer that forgets the guard is
+ *     red the day it lands — even beside a guarded one in the same file, which the
+ *     old per-file scan passed (tree_lock_situation.ts newNode).
  *  2. EVERY DOOR REFUSES on a marker-less database. Proved for real, on the
  *     real doors: inside ONE transaction the marker row is DELETED, the marker
  *     cache cleared, every door called, and the transaction ROLLED BACK. The
  *     doors see a database with no marker on their own connection; the suite
  *     database never loses its row (dropping it mid-suite would poison every
  *     file that runs after this one).
+ *  2b. THE WRITING PRELOADS REFUSE (RCY-390). The test3 reseed and the engine-state
+ *     sweep run before any test; aimed at a REACHABLE database without the marker,
+ *     each stops the run naming itself (a real child `bun test`), where both used
+ *     to warn and go on. An unreachable database still warns (the hermetic tier).
  *  3. THE MARKER'S SHAPE on the suite database: the purpose sentence verbatim,
  *     the database it names, sha256-shaped provenance, and the DB-level
  *     constraints (one row only, purpose pinned) that make it impossible to
@@ -98,11 +108,15 @@
  *     be REFUSED before any connection — and, as the positive control, the same
  *     child with DEDALO_TEST_DATABASE armed at the suite database must connect.
  *
- * HONEST LIMITS. The inventory is a REGEX classifier over stripped sources: it
- * sees DML text and the named write doors, not a write reached through an
- * arbitrary dynamic indirection. It covers the two directories test data lives
- * in — a writer someone puts in a third place is outside it, exactly as the
- * corpus of every source-scan gate in this tree is.
+ * HONEST LIMITS. The inventory reads raw seams as REGEX over stripped declaration
+ * bodies and engine doors through the write-path analyser's resolved references:
+ * a write reached through an arbitrary dynamic indirection (a computed import, a
+ * callback handed in) is not seen, and ORDER is not checked (a guarded declaration
+ * asks the marker somewhere in its code; rule 2 proves door by door that the guard
+ * comes first). An engine write to a NON-matrix table counts only through the named
+ * doors. It covers the three directories test data lives in — a writer someone puts
+ * in a fourth place is outside it, exactly as the corpus of every source-scan gate in
+ * this tree is.
  *
  * And rule 7's binding half is PRESENCE-GATED on `scripts/lib/test_shard_db.ts`
  * (written in parallel with this gate, 2026-08-25): while the provisioner is
@@ -113,7 +127,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { Glob } from 'bun';
@@ -141,6 +155,8 @@ import {
 	testDatabaseFingerprint,
 } from '../../src/core/test_data/test_database_marker.ts';
 import { materializeTestTldOntology } from '../../src/core/test_data/test_tld_materialize.ts';
+import { DB_SEAMS, FS_SEAMS, markerLawCensus } from '../helpers/marker_law_census.ts';
+import { sweepOrphanScratchDatabases } from '../helpers/scratch_database.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 import {
 	applicationDatabaseName,
@@ -157,30 +173,9 @@ const read = (file: string): string => readFileSync(join(REPO_ROOT, file), 'utf-
 // RULE 1 — the writer inventory, derived from the sources.
 // ---------------------------------------------------------------------------
 
-/** The two directories test data is written from. */
-const WRITER_ROOTS = ['src/core/test_data', 'test/helpers'] as const;
-
-/**
- * A write seam: raw DML, the unparameterised escape hatch used for DML, the
- * named matrix/ontology write doors, and the filesystem writes the media kit
- * makes. Same spirit as `test/helpers/no_write_scan.ts` (which asks the
- * opposite question of the identify subsystem), narrowed to actual mutation.
- */
-const WRITE_SEAMS: readonly RegExp[] = [
-	/\bINSERT\s+INTO\b/i,
-	/\bUPDATE\s+"?[a-z_]+"?\s+SET\b/i,
-	/\bDELETE\s+FROM\b/i,
-	/\bTRUNCATE\b/i,
-	/\bCREATE\s+TABLE\b/i,
-	/\b(?:insert|update|delete)MatrixRecord\w*\s*\(/,
-	/\bupsertDdOntologyNode\s*\(/,
-	/\bdeleteTldNodes\s*\(/,
-	/\b(?:writeFileSync|copyFileSync|mkdirSync|rmSync)\s*\(/,
-	// ENGINE write drivers a helper can call without a single SQL string in
-	// its own source — a spawned runner child (runJob writes job, dd1758 and
-	// run-ledger rows and files), a component save, the ledgers' appenders.
-	/\b(?:runJob|saveComponent|appendRunLedger|logDiffusionActivity)\s*\(/,
-];
+// WRITER_ROOTS, the seams (DB_SEAMS / FS_SEAMS) and the per-DECLARATION census live
+// in test/helpers/marker_law_census.ts (RCY-392): one definition, read by this rule
+// and its controls.
 
 /**
  * Files with a write seam that do NOT call the guard, each with the reason it
@@ -235,29 +230,76 @@ const EXEMPT_WRITERS: Readonly<Record<string, string>> = {
 		'WRITES NO DATABASE DATA — the phase-3 publication-host helper (the ONLY one: the transport, mock-agent and pair-CLI gates import it). It creates a mkdtemp scratch base under the OS temp dir and plants `.dedalo_test_publication_hosts` in it (the only directory overridePublicationHostsBaseForTests accepts), and mints a throwaway PKI with the openssl CLI in a second mkdtemp dir it removes before returning. No database connection, no media root, never the live <private>.',
 	'test/helpers/media_copy_mock_agent.ts':
 		"WRITES NO DATABASE DATA — the phase-5 stateful mock copy agent: it keeps the agent's files and markers IN MEMORY, binds a unix socket in a 0700 mkdtemp dir under /tmp, and writes host records, tokens and runtime rows only through the publication-host stores while they resolve under the scratch base publication_host_fixtures.ts declares (useScratchMediaCopyStores arms it, plus a mkdtemp sha-cache dir). No database connection, no media root, never the live <private>.",
-	'src/core/test_data/seed.ts':
-		"NOT A TEST-ONLY WRITER: `resetTestSection`/`restoreCanonicalTest3` write the test3 PLAYGROUND records, and the reset is also the dev-mode maintenance widget (area_maintenance/widgets/unit_test.ts) on whatever database a DEV server runs — refused there unless the test TLD is installed (the playground is the suite's: the install seed is core-only). The suite reaches it through scripts/test_db_setup.ts and the test preload, both after the marker exists.",
+	'test/preload/session_db.ts':
+		"WRITES NO DATA — the session/state isolation preload: it makes ONE mkdtemp scratch dir under the OS temp dir for the run's session store and state file and removes it at the run's end (test/helpers/run_end.ts). It sets environment seams and holds no database connection; the sqlite store it points at is that scratch dir's.",
+	'test/helpers/media_index_union_race_child.ts':
+		'WRITES NO SUITE DATA — the child process of media_index_union_race_native: it writes only signal files and the media-index marker store under the temp base the PARENT gate created (overrideMediaIndexBaseForTests accepts temp paths only), through the real door. No database connection.',
+	'test/helpers/observer_reconcile_poison_preload.ts':
+		"WRITES NOTHING ITSELF — a preload for a SPAWNED observer_reconcile CLI: it WRAPS two members of defaultReconcileIO (so one candidate's recompute throws). The writes are the CLI's own, through the engine's reconcile doors, in a child that inherits the suite pin; this file calls no writer.",
+	'test/helpers/power_loss_model.ts':
+		"WRITES NO DATA OF ITS OWN — the power-cut model SPIES node:fs: its only writes are the spies FORWARDING the code under test's own rename/unlink to the real fs (recording them to model the page cache). It decides no path and holds no database connection; what the spied writer writes is that writer's business, under its own gate's scratch root.",
 };
 
-/** Every `.ts` under the writer roots (tests excluded), repo-relative. */
-function writerRootFiles(): string[] {
-	const files: string[] = [];
-	for (const root of WRITER_ROOTS) {
-		for (const match of new Glob('**/*.ts').scanSync({ cwd: join(REPO_ROOT, root) })) {
-			if (match.endsWith('.test.ts')) continue;
-			files.push(relative(REPO_ROOT, join(REPO_ROOT, root, match)));
-		}
-	}
-	return files.sort();
-}
+/**
+ * DECLARATIONS that reach a write without the marker, each with the reason it is
+ * not a test-data write. Keyed `file#declaration`. EXACT: a key the census no
+ * longer reports is stale (red), and the count is a literal that any added OR
+ * removed row must edit.
+ */
+const DECLARATION_EXEMPT: Readonly<Record<string, string>> = {
+	'test/helpers/host_section_read.ts#hostSectionRead':
+		"A READ through the real API door (its callers, hostSectionReadItems included, are cut here too): it dispatches an EDIT-mode `read` RQO as the principal (the screen an export is compared with). dispatchRqo is a writer-closure member because the door ROUTES write actions too; this helper sends only `action: 'read'`. Its one write is the session it opens — the per-run scratch session store (test/preload/session_db.ts), swept by registerSessionCleanup — never the suite database.",
+	'test/helpers/scratch_database.ts#sweepOrphanScratchDatabases':
+		"DROPS ONLY CLUSTER SCRATCH DATABASES, never the suite's: names matching `<prefix><pid>` (a caller's own throwaway restore/install targets) whose pid is DEAD, by the anchored grammar the function enforces before interpolating. The suite database carries no such name; those scratch databases never carry a marker (they are restored seeds and installs).",
+	'test/helpers/test_rag_database.ts#ensureSuiteRagDatabase':
+		"The suite's VECTOR database (`<suite db>_rag`), a different database with its OWN marker (`dedalo_test_rag_marker`, src/ai/rag/test_rag_db.ts): it refuses one that exists without that marker and DROPs only on the explicit rebuild of one it built. Its law is rule 4's marker-guarded vector pool (assertTestRagDatabase), not this one.",
+	'test/helpers/test_rag_database.ts#dropSuiteRagDatabase':
+		"Drops the suite's VECTOR database by its derived `<suite db>_rag` name (the test:db:setup rebuild and the RAG gates' teardown) — guarded by that database's own marker law (assertTestRagDatabase, rule 4), not the matrix marker.",
+};
 
-/** Does this source MUTATE anything? Comments are prose ABOUT the rule. */
-function hasWriteSeam(source: string): boolean {
-	const code = stripComments(source);
-	return WRITE_SEAMS.some((pattern) => pattern.test(code));
-}
+/** PINNED, EXACT (RCY-398's rule): a row added or removed edits this literal in the same commit. */
+const DECLARATION_EXEMPT_COUNT = 4;
 
-const writerFiles = writerRootFiles().filter((file) => hasWriteSeam(read(file)));
+/** The census, once (the write-path analyser over src/, tools/, scripts/ and the writer roots). */
+const census = markerLawCensus(
+	new Set(Object.keys(EXEMPT_WRITERS)),
+	new Set(Object.keys(DECLARATION_EXEMPT)),
+);
+const writerFiles = census.writerFiles;
+
+/**
+ * The controls' PLANTED file: a helper beside the real ones (it exists only in the
+ * analyser's overlay), each declaration one shape the census must judge right.
+ */
+const PLANTED = 'test/helpers/__marker_census_planted.ts';
+const PLANTED_SOURCE = `
+import { writeFileSync } from 'node:fs';
+import { sql } from '../../src/core/db/postgres.ts';
+import { requireTestMediaRoot } from '../../src/core/media/test_media_root.ts';
+import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
+import { saveComponentData } from '../../src/core/section/record/save_component.ts';
+import { ensureSituation } from '../../src/core/test_data/situations/situation.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+
+export async function plantedCreate() { return createSectionRecord('zzq1', -1); }
+export async function plantedSave(request: never) { return saveComponentData(request); }
+export async function plantedDelete() { return deleteSectionRecord('zzq1', 1); }
+export async function plantedInterpolatedUpdate(table: string) { await sql.unsafe(\`UPDATE "\${table}" SET data = NULL\`); }
+async function unexportedWriter() { await sql.unsafe('DELETE FROM matrix_test WHERE false'); }
+export async function plantedViaUnguardedSibling() { await unexportedWriter(); }
+export async function plantedGuarded() { await assertTestDatabase('plantedGuarded'); return createSectionRecord('zzq1', -1); }
+export async function plantedViaGuardedSibling() { await plantedGuarded(); }
+export async function plantedViaGuardedDoor(s: never) { return ensureSituation(s); }
+export function plantedFile(path: string) { writeFileSync(path, 'x'); }
+export function plantedFileMediaGuarded(root: string) { requireTestMediaRoot(root, 'planted'); writeFileSync(root + '/x', 'x'); }
+export async function plantedRead() { return sql\`SELECT 1\`; }
+`;
+const planted = markerLawCensus(
+	new Set(Object.keys(EXEMPT_WRITERS)),
+	new Set(Object.keys(DECLARATION_EXEMPT)),
+	new Map([[PLANTED, PLANTED_SOURCE]]),
+);
 
 describe('rule 1 — every test-data writer asks the marker', () => {
 	test('the scan finds the writers it is meant to see (anti-vacuity)', () => {
@@ -269,46 +311,86 @@ describe('rule 1 — every test-data writer asks the marker', () => {
 			'src/core/test_data/test_tld_materialize.ts',
 			'src/core/test_data/test_corpus/ensure.ts',
 			'src/core/test_data/situations/situation.ts',
+			'src/core/test_data/seed.ts',
 			'test/helpers/test_data.ts',
 			'test/helpers/acl_identity_fixture.ts',
+			// writes only through the engine's createSectionRecord (a DERIVED door) and raw UPDATEs
+			// on an interpolated table — both invisible to the old per-file seam list
+			'test/helpers/tree_lock_situation.ts',
 			// The spawned runner children's door: its only write seam is the
 			// engine's runJob() — no SQL string in its source.
 			'test/helpers/diffusion_runner_door.ts',
-			// `observer_term_seed.ts` was pinned here until 2026-08-20, when it
-			// stopped writing directly and became a composition over
-			// situations/situation.ts (pinned above). A file that writes nothing
-			// cannot "ask the marker", and pinning it would force a redundant call.
+			// the preloads are a writer root too (RCY-390)
+			'test/preload/session_db.ts',
 		]) {
 			expect(writerFiles, `${pinned} must be classified as a writer`).toContain(pinned);
 		}
 	});
 
-	test('every writer calls assertTestDatabase, or is exempt with a reason', () => {
-		const unguarded = writerFiles.filter(
-			(file) =>
-				!stripComments(read(file)).includes('assertTestDatabase(') &&
-				EXEMPT_WRITERS[file] === undefined,
+	test('every EXPORTED writer declaration asks the marker, or is exempt with a reason', () => {
+		const unexempted = census.unguarded.filter(
+			(finding) => DECLARATION_EXEMPT[finding.key] === undefined,
 		);
 		expect(
-			unguarded,
-			`These files write test data without asking the '${TEST_MARKER_TABLE}' marker. Call assertTestDatabase('<door>') before the first write, or add an entry to EXEMPT_WRITERS with the reason it is not test-only: ${unguarded.join(', ')}`,
+			unexempted.map(
+				(finding) =>
+					`${finding.key} [${finding.kind}] writes via ${[...finding.path.slice(1), finding.seam].join(' > ')}`,
+			),
+			`These declarations can write test data without asking the '${TEST_MARKER_TABLE}' marker. Call assertTestDatabase('<door>') before the first write (requireTestMediaRoot for a media-file write), or add a DECLARATION_EXEMPT row with the reason it is not a test-data write`,
 		).toEqual([]);
 	});
 
-	test('no exemption is stale', () => {
+	test('no exemption is stale, and the declaration list is EXACT', () => {
 		const stale = Object.keys(EXEMPT_WRITERS).filter((file) => !writerFiles.includes(file));
 		expect(
 			stale,
 			`Exempt files that are no longer writers (or no longer exist). Delete the entry — a dead exemption widens the law silently: ${stale.join(', ')}`,
 		).toEqual([]);
+		const live = new Set(census.exemptStillWriting);
+		const staleDeclarations = Object.keys(DECLARATION_EXEMPT).filter((key) => !live.has(key));
+		expect(staleDeclarations, 'DECLARATION_EXEMPT rows the census no longer reports').toEqual([]);
+		expect(Object.keys(DECLARATION_EXEMPT).length).toBe(DECLARATION_EXEMPT_COUNT);
+		for (const [key, reason] of Object.entries(DECLARATION_EXEMPT)) {
+			expect(reason.length, `${key}: too short to be a reason`).toBeGreaterThan(80);
+		}
 	});
 
-	test('the classifier fires on a synthetic offender (anti-vacuity)', () => {
-		expect(hasWriteSeam("await sql.unsafe('DELETE FROM matrix WHERE 1=1');")).toBe(true);
-		expect(hasWriteSeam('await insertMatrixRecordWithExplicitId(t, s, i, c);')).toBe(true);
+	test('the seams fire on synthetic offenders, and not on prose or reads (anti-vacuity)', () => {
+		const dbSeam = (code: string) => DB_SEAMS.some((pattern) => pattern.test(stripComments(code)));
+		expect(dbSeam("await sql.unsafe('DELETE FROM matrix WHERE 1=1');")).toBe(true);
+		expect(dbSeam('await insertMatrixRecordWithExplicitId(t, s, i, c);')).toBe(true);
+		// an INTERPOLATED update target (tree_lock_situation.ts) is an UPDATE too
+		expect(dbSeam('await sql.unsafe(`UPDATE "${s.table}" SET relation = $1`, [x]);')).toBe(true);
 		// …and NOT on prose about writing, nor on a pure read.
-		expect(hasWriteSeam('// this module would DELETE FROM matrix if it could\n')).toBe(false);
-		expect(hasWriteSeam('const rows = await sql`SELECT 1`;')).toBe(false);
+		expect(dbSeam('// this module would DELETE FROM matrix if it could\n')).toBe(false);
+		expect(dbSeam('const rows = await sql`SELECT 1`;')).toBe(false);
+		expect(FS_SEAMS.some((pattern) => pattern.test('await rm(dir, { recursive: true });'))).toBe(
+			true,
+		);
+	});
+
+	test('the census judges each DECLARATION — planted shapes (RCY-392 controls)', () => {
+		const flagged = planted.unguarded
+			.filter((finding) => finding.key.startsWith(`${PLANTED}#`))
+			.map((finding) => `${finding.key.slice(PLANTED.length + 1)}:${finding.kind}`)
+			.sort();
+		expect(flagged).toEqual(
+			[
+				// the engine's record doors are seams BY WHAT THEY DO (derived from the writer
+				// closure), not by a hand list that once named a function that does not exist
+				'plantedCreate:db',
+				'plantedSave:db',
+				'plantedDelete:db',
+				'plantedInterpolatedUpdate:db',
+				// an exported declaration writing through an unguarded sibling — beside a guarded
+				// one in the SAME file (the per-file census passed it)
+				'plantedViaUnguardedSibling:db',
+				'plantedFile:fs',
+			].sort(),
+		);
+		// …and the real tree's census never sees the planted file
+		expect(census.unguarded.some((finding) => finding.key.startsWith(PLANTED))).toBe(false);
+		expect(planted.writerFiles).toContain(PLANTED);
 	});
 });
 
@@ -350,6 +432,17 @@ async function refusalOf(door: () => Promise<unknown>): Promise<string | null> {
 		return `NON-DedaloError: ${String(error)}`;
 	}
 }
+
+/**
+ * Guarded writer files that are CHILD SCRIPTS: their door is the module body, which runs
+ * on import with the process's argv, so it cannot be called inside this file's rollback
+ * probe. Each names the gate that spawns it. EXACT (a literal count below).
+ */
+const PROBED_IN_A_CHILD: Readonly<Record<string, string>> = {
+	'test/helpers/hierarchy_import_memory_probe.ts':
+		"A child script (`bun run … import <tld> …`): its import mode calls assertTestDatabase('hierarchy_import_memory_probe') before importHierarchyRows, in a process that inherits the suite pin. Spawned by the hierarchy import memory gate; the guard is the same door every in-process probe here exercises.",
+};
+const PROBED_IN_A_CHILD_COUNT = 1;
 
 /**
  * THE DOORS, by name, with the call that reaches each one. Every entry is a
@@ -440,6 +533,24 @@ const DOORS: readonly { name: string; run: () => Promise<unknown> }[] = [
 				'tool_marker_probe',
 				{},
 			),
+	},
+	{
+		// The diffusion job harness (test/helpers/diffusion_job_harness.ts): an UPDATE of an
+		// INTERPOLATED scratch jobs table — invisible to the old seam list (RCY-392).
+		name: 'diffusion_job_harness.claimThisJob',
+		run: async () =>
+			(await import('../helpers/diffusion_job_harness.ts')).claimThisJob('zz-marker-probe'),
+	},
+	{
+		// The canonical test3 reseed (seed.ts) — what the test preload runs before every
+		// `bun test` (RCY-390): a DELETE of every test3 row, refused on an unmarked database.
+		name: 'restoreCanonicalTest3',
+		run: async () => (await import('../../src/core/test_data/seed.ts')).restoreCanonicalTest3(),
+	},
+	{
+		// …and the dev-mode unit_test widget's TRUNCATE of matrix_test: refused too.
+		name: 'resetTestSection',
+		run: async () => (await import('../../src/core/test_data/seed.ts')).resetTestSection(),
 	},
 	{
 		name: 'ensureTestCorpus',
@@ -808,7 +919,9 @@ describe('rule 2 — every door refuses without the marker', () => {
 			'the retired installer bypass (allowAnyDatabase) must REFUSE on a database with no marker — no bypass exists',
 		).not.toBeNull();
 		expect(outcome.installer ?? '').toContain('materializeTestTldOntology');
-	});
+		// ~30 doors, each a round trip inside one rollback transaction: the 5 s default is a
+		// load-sensitive clock, not a property of the guard.
+	}, 60_000);
 
 	test('nothing the refused doors touch was written (the rollback restored the marker)', async () => {
 		clearTestDatabaseMarkerCache();
@@ -833,6 +946,7 @@ describe('rule 2 — every door refuses without the marker', () => {
 		const guarded = writerFiles.filter(
 			(file) =>
 				EXEMPT_WRITERS[file] === undefined &&
+				PROBED_IN_A_CHILD[file] === undefined &&
 				stripComments(read(file)).includes('assertTestDatabase('),
 		);
 		const probedIn = new Set<string>();
@@ -843,11 +957,113 @@ describe('rule 2 — every door refuses without the marker', () => {
 			}
 		}
 		const unprobed = guarded.filter((file) => !probedIn.has(file));
+		expect(Object.keys(PROBED_IN_A_CHILD).length).toBe(PROBED_IN_A_CHILD_COUNT);
+		for (const file of Object.keys(PROBED_IN_A_CHILD)) {
+			expect(stripComments(read(file)), `${file}: no longer a guarded child script`).toContain(
+				'assertTestDatabase(',
+			);
+		}
 		expect(
 			unprobed,
 			`These files guard doors that RULE 2 never exercises — add the door to DOORS: ${unprobed.join(', ')}`,
 		).toEqual([]);
 	});
+});
+
+// ---------------------------------------------------------------------------
+// RULE 2b — the WRITING PRELOADS refuse a reachable database without the marker.
+// ---------------------------------------------------------------------------
+//
+// RCY-390: the test3 reseed preload ran restoreCanonicalTest3 (a DELETE of every test3
+// row) with no marker check, and swallowed every failure as a warning — including the
+// refusal two preloads later. Proved for real: a child `bun test`, in a directory of its
+// own whose bunfig preloads the suite-database pin and ONE writing preload, is aimed at a
+// REACHABLE scratch database that carries no marker. The run must stop before its test,
+// naming the preload. (An UNREACHABLE database still only warns — the hermetic tier.)
+
+describe('rule 2b — a writing preload refuses a reachable, unmarked database', () => {
+	const admin: DbConnDescriptor = {
+		database: 'postgres',
+		host: config.db.host,
+		port: config.db.port,
+		user: config.db.user,
+		password: config.db.password,
+		socket: config.db.socket,
+	};
+	const PREFIX = 'dedalo_markerless_';
+	const scratchDb = `${PREFIX}${process.pid}`;
+	const childDir = mkdtempSync(join(tmpdir(), 'dedalo_markerless_run_'));
+
+	beforeAll(async () => {
+		await sweepOrphanScratchDatabases(admin, PREFIX);
+		const made = await runPsql(admin, ['-c', `CREATE DATABASE "${scratchDb}"`]);
+		expect(made.exitCode, made.stderr).toBe(0);
+	}, 120_000);
+
+	afterAll(async () => {
+		await runPsql(admin, ['-c', `DROP DATABASE IF EXISTS "${scratchDb}" WITH (FORCE)`]);
+		rmSync(childDir, { recursive: true, force: true });
+	}, 120_000);
+
+	/** A child `bun test` whose preloads are the pin plus `preload`, aimed at `database`. */
+	function runWithPreload(
+		preload: string,
+		database: string = scratchDb,
+	): { exit: number; out: string } {
+		const dir = mkdtempSync(join(childDir, 'run_'));
+		const tmp = join(dir, 'tmp');
+		mkdirSync(tmp);
+		const preloads = ['test/preload/test_database.ts', preload].map((file) =>
+			join(REPO_ROOT, file),
+		);
+		writeFileSync(join(dir, 'bunfig.toml'), `[test]\npreload = ${JSON.stringify(preloads)}\n`);
+		writeFileSync(
+			join(dir, 'probe.test.ts'),
+			"import { test } from 'bun:test';\ntest('probe', () => { console.log('PROBE RAN'); });\n",
+		);
+		const env: Record<string, string | undefined> = { ...process.env, TMPDIR: tmp };
+		for (const key of [
+			'DB_NAME',
+			'DEDALO_DATABASE_CONN',
+			'DEDALO_TEST_DB_DISABLE',
+			'DEDALO_TEST_SKIP_CANONICAL_RESTORE',
+			'DEDALO_SUITE_RUN_LOCK',
+		]) {
+			delete env[key];
+		}
+		env.DEDALO_TEST_DATABASE = database;
+		const child = Bun.spawnSync([process.execPath, 'test', './probe.test.ts'], {
+			cwd: dir,
+			env,
+			stdout: 'pipe',
+			stderr: 'pipe',
+		});
+		return {
+			exit: child.exitCode ?? -1,
+			out: `${child.stdout.toString()}${child.stderr.toString()}`,
+		};
+	}
+
+	test('the test3 reseed preload stops the run, naming itself — no test runs', () => {
+		const run = runWithPreload('test/preload/canonical_test3.ts');
+		expect(run.out).toContain(`suite database: ${scratchDb}`); // aimed where we said (anti-vacuity)
+		expect(run.out).toContain('test/preload/canonical_test3.ts: REFUSING');
+		expect(run.out).not.toContain('PROBE RAN');
+		expect(run.exit).not.toBe(0);
+	}, 60_000);
+
+	test('the engine-state preload stops the run too', () => {
+		const run = runWithPreload('test/preload/engine_state.ts');
+		expect(run.out).toContain('test/preload/engine_state.ts: REFUSING');
+		expect(run.out).not.toContain('PROBE RAN');
+		expect(run.exit).not.toBe(0);
+	}, 60_000);
+
+	test('positive control: aimed at THIS suite database (marked), the same child runs its test', () => {
+		const run = runWithPreload('test/preload/engine_state.ts', config.db.database);
+		expect(run.out).toContain('PROBE RAN');
+		expect(run.exit, run.out).toBe(0);
+	}, 60_000);
 });
 
 // ---------------------------------------------------------------------------

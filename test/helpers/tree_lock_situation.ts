@@ -186,6 +186,8 @@ export async function dropTreeSituation(tree: TreeSituation): Promise<number> {
 
 /** A fresh record of `s`, through the engine's create door. */
 export async function newNode(s: TreeSection): Promise<number> {
+	// Exported, so a door of its own (RCY-392): it asks the marker, whoever calls it.
+	await assertTestDatabase('newNode');
 	return createSectionRecord(s.section, ROOT_USER_ID);
 }
 

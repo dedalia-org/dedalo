@@ -109,6 +109,8 @@ export async function insert(
 	sectionId: number,
 	columns: Partial<Record<MatrixJsonbColumn, unknown>>,
 ): Promise<void> {
+	// Exported, so it is a door of its own: it asks the marker itself, whoever calls it.
+	await assertTestDatabase('crawl persona insert');
 	await insertMatrixRecordWithExplicitId(table, sectionTipo, sectionId, columns);
 }
 

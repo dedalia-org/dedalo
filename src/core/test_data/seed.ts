@@ -17,6 +17,14 @@
  * would re-issue section_ids that still have TM rows, and the reborn record
  * would inherit the dead one's history (P0-14).
  *
+ * BOTH write modes ask the TEST-DATABASE MARKER first (assertTestDatabase,
+ * test_database_marker.ts) and write nothing on a database without one: the
+ * playground is the SUITE's (the install seed is core-only), so every legitimate
+ * caller — the test preload, test:db:setup after it stamps the marker, the client
+ * runner's reseed, the dev-mode unit_test widget on the suite database — is on a
+ * marked database, and a run aimed anywhere else is refused before the DELETE /
+ * TRUNCATE (RCY-390: the preload used to reach the restore with no check at all).
+ *
  * ALS note: no request principal/lang is read here — callable from the widget
  * handler, tests, scripts and the installer alike. fireSaveEvent self-defers
  * inside the ambient transaction (save_event.ts), so data-derived caches are
@@ -34,6 +42,7 @@ import {
 	CLONE_RECORD_IDS,
 	CLONE_SOURCE_ID,
 } from './manifest.ts';
+import { assertTestDatabase } from './test_database_marker.ts';
 
 export type CanonicalRecord = { section_id: number } & Record<MatrixJsonbColumn, unknown>;
 
@@ -105,6 +114,7 @@ async function writeCanonicalRecord(record: CanonicalRecord): Promise<void> {
  * lowering the counter would re-issue ids that still have history).
  */
 export async function resetTestSection(): Promise<{ records: number }> {
+	await assertTestDatabase('resetTestSection');
 	const fixture = await loadCanonicalTest3Fixture();
 	const records = [...fixture.records].sort((a, b) => a.section_id - b.section_id);
 	await withTransaction(async () => {
@@ -144,6 +154,7 @@ export async function resetTestSection(): Promise<{ records: number }> {
  * the id sequence, or TM history. Counter is raise-only.
  */
 export async function restoreCanonicalTest3(): Promise<{ restored: number }> {
+	await assertTestDatabase('restoreCanonicalTest3');
 	const fixture = await loadCanonicalTest3Fixture();
 	const records = [...fixture.records].sort((a, b) => a.section_id - b.section_id);
 	await withTransaction(async () => {

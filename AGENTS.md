@@ -34,9 +34,10 @@ The live-oracle era is over. The baselines of record are FROZEN:
 - **DB writes in tests only on scratch surfaces**; clean up after. And the
   suite only writes to a database that SAYS it is one: `bun run test:db:setup`
   stamps the `dedalo_test_marker` row, and every test-data writer
-  (`src/core/test_data/**`, `test/helpers/**`) calls `assertTestDatabase()`
-  before its first write — a database without the marker is refused, loudly and
-  without writing. The name (`<app db>_test`) is a convention; the marker is
+  (`src/core/test_data/**`, `test/helpers/**`, `test/preload/**` — judged per
+  exported declaration) calls `assertTestDatabase()` before its first write — a
+  database without the marker is refused, loudly and without writing (a writing
+  preload aimed at a reachable unmarked database stops the run). The name (`<app db>_test`) is a convention; the marker is
   the guarantee. NO bypass exists: the install seed is core-only and an
   installation receives no test fixture (no `test` TLD, no test3), so the
   installer never calls a test-data door. Gate:
