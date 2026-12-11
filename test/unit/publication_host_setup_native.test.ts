@@ -46,7 +46,7 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { parseDraft } from '../../publication/host_agent/src/provision/init/draft_schema.ts';
 import { dedicatedEngineGroup } from '../../publication/host_agent/src/provision/layout.ts';
 import {
@@ -278,7 +278,7 @@ describe('drafts: read, judged by the agent rules, siblings on the machine', () 
 			instance: 'archive_org',
 			site: { domain: 'archive.org', home: '/home/www/vhosts/museum.org' },
 			agent_user: 'archive_org_agent',
-			v2: { unit: 'dedalo-publication-api-v2-archive_org', user: 'archive_org_v2', port: 3101 },
+			v2: { unit: 'dedalo-publication-api-v2-archive_org', user: 'archive_org_v2', port: 3105 },
 			listen: { kind: 'tls', host: '127.0.0.1', port: 8472 },
 			media: { mode: 'copy', root: '/srv/dedalo_pub/archive_org' },
 		});
@@ -325,7 +325,7 @@ describe('drafts: read, judged by the agent rules, siblings on the machine', () 
 			instance: 'archive_org',
 			site: { domain: 'archive.org' },
 			agent_user: 'archive_org_agent',
-			v2: { unit: 'dedalo-publication-api-v2-archive_org', user: 'archive_org_v2', port: 3101 },
+			v2: { unit: 'dedalo-publication-api-v2-archive_org', user: 'archive_org_v2', port: 3105 },
 			listen: { kind: 'tls', host: '127.0.0.1', port: 8472 },
 			media: { mode: 'copy', root: '/srv/dedalo_pub/archive_org' },
 		});
@@ -334,7 +334,7 @@ describe('drafts: read, judged by the agent rules, siblings on the machine', () 
 		// the same v2 port, the same agent account, the same listener: each named
 		const clash = v2Draft({
 			agent_user: 'archive_org_agent',
-			v2: { ...v2Draft().v2, port: 3101 },
+			v2: { ...v2Draft().v2, port: 3105 },
 			listen: { kind: 'tls', host: '127.0.0.1', port: 8472 },
 		});
 		const fields = issuesOf(() => validateDraft('museum_org', clash, context)).map((i) => i.field);
@@ -424,7 +424,7 @@ describe('drafts: read, judged by the agent rules, siblings on the machine', () 
 			listen: { kind: 'tls', host: '10.0.0.5', port: 8473 },
 			agent_user: 'archive_org_agent',
 			v1: { user: 'archive_org_v1' },
-			v2: { unit: 'dedalo-publication-api-v2-archive_org', user: 'archive_org_v2', port: 3101 },
+			v2: { unit: 'dedalo-publication-api-v2-archive_org', user: 'archive_org_v2', port: 3105 },
 			media: { mode: 'copy' },
 		});
 		expect(two.draft.engine_group).toBeUndefined();
@@ -449,6 +449,52 @@ describe('drafts: read, judged by the agent rules, siblings on the machine', () 
 		expect(one.draft.v1).toBeUndefined();
 		// a proposal is a valid draft once the operator has nothing to add
 		expect(validateDraft('archive_org', one.draft, context)).toEqual(one.draft);
+	});
+
+	test('RCY-104: instances proposed one after another on one machine get v2 ports whose scratch bands never meet — each proposal saves', () => {
+		const drafts: StoredDraft[] = [];
+		const ports: number[] = [];
+		for (const domain of ['museum.org', 'archive.org', 'library.org']) {
+			const context = { ...EMPTY, drafts: [...drafts] };
+			const { name, draft } = proposeDraft(
+				{
+					domain,
+					machines: 'one',
+					listenHost: '',
+					apis: 'v2_only',
+					engineAccount: 'dedalo',
+					mediaRoot: '/srv/dedalo/media',
+				},
+				context,
+			);
+			// the next port up (3101) is in 3100's scratch band: proposing it would be refused here
+			expect(validateDraft(name, draft, context)).toEqual(draft);
+			ports.push(draft.v2.port);
+			drafts.push(stored(name, draft));
+		}
+		expect(ports).toEqual([3100, 3105, 3110]);
+		// a sibling off the default grid: the first port whose whole set (port + band) is clear
+		const odd = v2Draft({
+			instance: 'archive_org',
+			site: { domain: 'archive.org' },
+			agent_user: 'archive_org_agent',
+			v2: { unit: 'dedalo-publication-api-v2-archive_org', user: 'archive_org_v2', port: 3103 },
+			listen: { kind: 'unix' },
+			engine_group: 'dedalo_pubagent',
+			media: { mode: 'copy', root: '/srv/dedalo_pub/archive_org' },
+		});
+		const next = proposeDraft(
+			{
+				domain: 'museum.org',
+				machines: 'one',
+				listenHost: '',
+				apis: 'v2_only',
+				engineAccount: 'dedalo',
+				mediaRoot: '/srv/dedalo/media',
+			},
+			{ ...EMPTY, drafts: [stored('archive_org', odd)] },
+		);
+		expect(next.draft.v2.port).toBe(3108);
 	});
 
 	// Measured, Debian 13 (C5 S1 #2): the panel proposed the account's own group (ded_museo), which
@@ -757,40 +803,90 @@ describe('the one-machine install: ONE block, run here as root (§1.1)', () => {
 		expect(statSync(target).mode & 0o777).toBe(0o600); // install.sh refuses group/other write
 	});
 
-	test("RUN, step 2: Bun's cache lives in a throwaway dir OUTSIDE the tree, a stale in-tree cache is dropped, the install's status is the line's", () => {
-		for (const status of [0, 7]) {
-			const root = mkdtempSync(join(scratch, 'agent_install_'));
-			const agent = join(root, 'publication', 'host_agent');
-			// the stale fallback cache Bun left in the tree: an ABSOLUTE link (what install.sh refuses)
-			mkdirSync(join(agent, 'node_modules', '.cache', 'zod'), { recursive: true });
-			symlinkSync(
-				'/nonexistent/zod@4.6.7@@@1',
-				join(agent, 'node_modules', '.cache', 'zod', '4.6.7@@@1'),
-			);
-			// a fake pinned Bun: records its args, cwd and cache dir, fills the cache, answers `status`
-			const record = join(root, 'record');
-			const bun = join(root, 'fake bun');
-			writeFileSync(
-				bun,
-				`#!/bin/sh\nprintf '%s\\n' "$PWD" "$BUN_INSTALL_CACHE_DIR" "$*" > '${record}'\n` +
-					`mkdir -p "$BUN_INSTALL_CACHE_DIR/zod" && : > "$BUN_INSTALL_CACHE_DIR/zod/x"\nexit ${status}\n`,
-				{ mode: 0o755 },
-			);
-			const ran = spawnSync('sh', ['-c', agentDepsInstallCommand({ ...SOURCE, root, bun })], {
+	/**
+	 * A fresh tree under `parent` with the stale in-tree cache Bun leaves, and a fake pinned Bun that
+	 * records its cwd, cache dir and args, fills the cache and answers `status`.
+	 */
+	function agentDepsTree(parent: string, status: number) {
+		const root = mkdtempSync(join(parent, 'agent_install_'));
+		const agent = join(root, 'publication', 'host_agent');
+		// the stale fallback cache Bun left in the tree: an ABSOLUTE link (what install.sh refuses)
+		mkdirSync(join(agent, 'node_modules', '.cache', 'zod'), { recursive: true });
+		symlinkSync(
+			'/nonexistent/zod@4.6.7@@@1',
+			join(agent, 'node_modules', '.cache', 'zod', '4.6.7@@@1'),
+		);
+		const record = join(root, 'record');
+		const bun = join(root, 'fake bun');
+		writeFileSync(
+			bun,
+			`#!/bin/sh\nprintf '%s\\n' "$PWD" "$BUN_INSTALL_CACHE_DIR" "$*" > '${record}'\n` +
+				`mkdir -p "$BUN_INSTALL_CACHE_DIR/zod" && : > "$BUN_INSTALL_CACHE_DIR/zod/x"\nexit ${status}\n`,
+			{ mode: 0o755 },
+		);
+		return { root, agent, record, bun };
+	}
+
+	/**
+	 * The step-2 line on that tree, TMPDIR its OWN dir (RCY-425: with TMPDIR === the tree's parent,
+	 * the `|| mktemp -d` fallback landed exactly where the primary template does, and no leg could
+	 * tell the two apart).
+	 */
+	function runAgentDepsInstall(tree: ReturnType<typeof agentDepsTree>, tmp: string) {
+		const ran = spawnSync(
+			'sh',
+			['-c', agentDepsInstallCommand({ ...SOURCE, root: tree.root, bun: tree.bun })],
+			{
 				encoding: 'utf8',
-				env: { PATH: '/usr/bin:/bin', TMPDIR: scratch },
-			});
+				env: { PATH: '/usr/bin:/bin', TMPDIR: tmp },
+			},
+		);
+		const [cwd, cache, args] = readFileSync(tree.record, 'utf8').trimEnd().split('\n');
+		return { ran, cwd: cwd as string, cache: cache as string, args };
+	}
+
+	test("RUN, step 2: Bun's cache lives in a throwaway dir OUTSIDE the tree, a stale in-tree cache is dropped, the install's status is the line's", () => {
+		const parent = mkdtempSync(join(scratch, 'install_parent_'));
+		const tmp = mkdtempSync(join(scratch, 'tmpdir_'));
+		for (const status of [0, 7]) {
+			const tree = agentDepsTree(parent, status);
+			const { ran, cwd, cache, args } = runAgentDepsInstall(tree, tmp);
 			expect(ran.status, ran.stderr).toBe(status);
-			const [cwd, cache, args] = readFileSync(record, 'utf8').trimEnd().split('\n');
-			expect(realpathSync(cwd as string)).toBe(realpathSync(agent));
+			expect(realpathSync(cwd)).toBe(realpathSync(tree.agent));
 			expect(args).toBe(V2_DEPS_INSTALL_ARGS.join(' '));
-			expect(cache?.startsWith(`${realpathSync(agent)}/`)).toBe(false); // never inside the tree
-			expect(cache?.startsWith(`${realpathSync(root)}/`)).toBe(false);
+			expect(cache.startsWith(`${realpathSync(tree.agent)}/`)).toBe(false); // never inside the tree
+			expect(cache.startsWith(`${realpathSync(tree.root)}/`)).toBe(false);
 			// BESIDE the tree, in its parent (a production work system's install folder, which its
-			// fapolicyd rules name — a /tmp cache was EPERM on every package copy: C6 S4)
-			expect(realpathSync(dirname(cache as string))).toBe(realpathSync(dirname(root)));
-			expect(existsSync(cache as string)).toBe(false); // removed, success or failure
-			expect(existsSync(join(agent, 'node_modules'))).toBe(false); // dropped whole: no stale cache, no dev packages
+			// fapolicyd rules name — a /tmp cache was EPERM on every package copy: C6 S4), by the
+			// PRIMARY template — the fallback would land in TMPDIR (RCY-425)
+			expect(realpathSync(dirname(cache))).toBe(realpathSync(parent));
+			expect(basename(cache).startsWith('.bun-install-cache.')).toBe(true);
+			expect(existsSync(cache)).toBe(false); // removed, success or failure
+			expect(existsSync(join(tree.agent, 'node_modules'))).toBe(false); // dropped whole: no stale cache, no dev packages
+		}
+	});
+
+	test('RUN, step 2 (RCY-425): a parent that cannot be written falls back to TMPDIR — both branches observed', () => {
+		// root ignores the mode, so this leg needs a non-root run (the CI image runs as uid 1001)
+		expect(process.getuid?.()).not.toBe(0);
+		const parent = mkdtempSync(join(scratch, 'install_parent_ro_'));
+		const tmp = mkdtempSync(join(scratch, 'tmpdir_'));
+		const tree = agentDepsTree(parent, 0);
+		chmodSync(parent, 0o555);
+		try {
+			const { ran, cache } = runAgentDepsInstall(tree, tmp);
+			expect(ran.status, ran.stderr).toBe(0);
+			// the fallback branch: not beside the tree, not the primary template's name
+			expect(realpathSync(dirname(cache))).not.toBe(realpathSync(parent));
+			expect(basename(cache).startsWith('.bun-install-cache.')).toBe(false);
+			// GNU mktemp -d honours TMPDIR (the Linux hosts this runs for); BSD/macOS uses the
+			// user's own temp dir whatever TMPDIR says
+			if (process.platform === 'linux')
+				expect(realpathSync(dirname(cache))).toBe(realpathSync(tmp));
+			expect(existsSync(cache)).toBe(false); // removed on this branch too
+			expect(existsSync(join(tree.agent, 'node_modules'))).toBe(false);
+		} finally {
+			chmodSync(parent, 0o755);
 		}
 	});
 

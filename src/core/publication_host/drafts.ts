@@ -73,8 +73,10 @@ import {
 	V1_PHP_FLOOR,
 } from '../../../publication/host_agent/src/provision/layout.ts';
 import {
+	heldLoopbackPorts,
 	type Sibling,
 	siblingRefusals,
+	v2PortSet,
 } from '../../../publication/host_agent/src/provision/siblings.ts';
 import { trimChars, trimEndChars } from '../concepts/linear_text.ts';
 import {
@@ -774,6 +776,23 @@ export function proposalDomainProblem(domain: string): string | null {
 	return instanceFromDomain(domain) === '' ? `'${domain}' gives no instance name` : null;
 }
 
+/** Every loopback port the drafts hold: derived (v2.port, its band, a loopback listener) or, underivable, the declared v2.port. */
+function loopbackPortsHeld(drafts: readonly StoredDraft[]): ReadonlySet<number> {
+	const layouts = drafts.flatMap((stored) => {
+		const derived = deriveDraft(stored.draft);
+		return 'layout' in derived ? [derived.layout] : [];
+	});
+	return new Set([...heldLoopbackPorts(layouts), ...drafts.map((stored) => stored.draft.v2.port)]);
+}
+
+/** The first port from `from` whose v2PortSet meets nothing taken; `from` when none does (save_draft names it). */
+function firstClearV2Port(from: number, taken: ReadonlySet<number>): number {
+	for (let port = from; port <= 65535; port += 1) {
+		if (v2PortSet(port).every((held) => !taken.has(held))) return port;
+	}
+	return from;
+}
+
 function nextFree(from: number, taken: ReadonlySet<number>): number {
 	let port = from;
 	while (taken.has(port) && port < 65535) port += 1;
@@ -933,7 +952,12 @@ function proposedEngineGroup(account: string | null): string {
 	return (account === null ? null : dedicatedEngineGroup(account)) ?? '';
 }
 
-/** The listener (unix on one machine, TLS on the next free port otherwise) and the next free v2 port. */
+/**
+ * The listener (unix on one machine, TLS on the next free port otherwise) and the first v2 port
+ * whose WHOLE set (itself and its scratch band, siblings.ts v2PortSet) no draft on the machine
+ * holds — never the next port up alone: that one is in the scratch band of the draft below it, and
+ * save_draft would refuse the proposal (RCY-104).
+ */
 function proposedListen(
 	input: ProposalInput,
 	context: DraftContext,
@@ -943,10 +967,7 @@ function proposedListen(
 			? { kind: 'unix' }
 			: { kind: 'tls', host: proposedListenHost(input.listenHost), port: DEFAULT_TLS_PORT };
 	const onMachine = context.drafts.filter((stored) => sameMachine(listen, stored.draft.listen));
-	const v2Port = nextFree(
-		DEFAULTS.v2Port,
-		new Set(onMachine.map((stored) => stored.draft.v2.port)),
-	);
+	const v2Port = firstClearV2Port(DEFAULTS.v2Port, loopbackPortsHeld(onMachine));
 	if (listen.kind === 'tls') listen.port = proposedTlsPort(listen.host, onMachine, context, v2Port);
 	return { listen, v2Port };
 }
@@ -959,7 +980,7 @@ function proposedListenHost(host: unknown): string {
 	return typeof host === 'string' ? comparableHost(host.trim()) : '';
 }
 
-/** The next free TLS port on `host`: past the drafts on that machine, its paired hosts, and v2. */
+/** The next free TLS port on `host`: past the drafts on that machine, its paired hosts, and v2's port set. */
 function proposedTlsPort(
 	host: string,
 	onMachine: readonly StoredDraft[],
@@ -975,7 +996,7 @@ function proposedTlsPort(
 				? [paired.address.port]
 				: [],
 		),
-		v2Port,
+		...v2PortSet(v2Port),
 	]);
 	return nextFree(DEFAULT_TLS_PORT, taken);
 }

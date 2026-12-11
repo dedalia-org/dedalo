@@ -90,14 +90,14 @@ function tlsDraft(host: string, port = 8471, over: Partial<PanelDraft> = {}): Pa
 	};
 }
 
-/** A second instance with every principal, unit, port and root of its own. */
+/** A second instance with every principal, unit, port and root of its own (v2 3105: past 3100's scratch band). */
 function otherDraft(host: string, port: number): PanelDraft {
 	return tlsDraft(host, port, {
 		instance: 'archive_org',
 		agent_user: 'archive_org_agent',
 		site: { domain: 'archive.org' },
 		media: { mode: 'copy', root: '/srv/dedalo_pub/archive_org' },
-		v2: { unit: 'dedalo-publication-api-v2-archive_org', user: 'archive_org_v2', port: 3101 },
+		v2: { unit: 'dedalo-publication-api-v2-archive_org', user: 'archive_org_v2', port: 3105 },
 	});
 }
 
