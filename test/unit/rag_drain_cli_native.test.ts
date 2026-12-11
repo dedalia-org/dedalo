@@ -15,7 +15,11 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';
-import { parseDrainArguments, runRagDrainCli } from '../../src/ai/rag/cli/rag_drain.ts';
+import {
+	enqueueSectionReindex,
+	parseDrainArguments,
+	runRagDrainCli,
+} from '../../src/ai/rag/cli/rag_drain.ts';
 
 const savedRagEnabled = process.env.DEDALO_RAG_ENABLED;
 afterEach(() => {
@@ -30,6 +34,7 @@ describe('parseDrainArguments', () => {
 			kind: 'run',
 			batch: 100,
 			reconcileSectionTipo: null,
+			reindexSectionTipo: null,
 		});
 	});
 
@@ -38,16 +43,19 @@ describe('parseDrainArguments', () => {
 			kind: 'run',
 			batch: 25,
 			reconcileSectionTipo: null,
+			reindexSectionTipo: null,
 		});
 		expect(parseDrainArguments(['--reconcile', 'test3', '7'])).toEqual({
 			kind: 'run',
 			batch: 7,
 			reconcileSectionTipo: 'test3',
+			reindexSectionTipo: null,
 		});
 		expect(parseDrainArguments(['7', '--reconcile', 'test3'])).toEqual({
 			kind: 'run',
 			batch: 7,
 			reconcileSectionTipo: 'test3',
+			reindexSectionTipo: null,
 		});
 	});
 
@@ -56,6 +64,7 @@ describe('parseDrainArguments', () => {
 			kind: 'run',
 			batch: 100,
 			reconcileSectionTipo: null,
+			reindexSectionTipo: null,
 		});
 	});
 
@@ -68,6 +77,47 @@ describe('parseDrainArguments', () => {
 			kind: 'usage_error',
 			message: '--reconcile requires a <section_tipo> argument',
 		});
+	});
+});
+
+describe('--reindex <section_tipo> (RCY-087 follow-up): every record of the section is re-queued', () => {
+	test('parsed beside --reconcile and a batch; bare or followed by a flag is the usage error', () => {
+		expect(parseDrainArguments(['--reindex', 'test3', '9'])).toEqual({
+			kind: 'run',
+			batch: 9,
+			reconcileSectionTipo: null,
+			reindexSectionTipo: 'test3',
+		});
+		expect(parseDrainArguments(['--reconcile', 'test2', '--reindex', 'test3'])).toEqual({
+			kind: 'run',
+			batch: 100,
+			reconcileSectionTipo: 'test2',
+			reindexSectionTipo: 'test3',
+		});
+		for (const args of [['--reindex'], ['--reindex', '--reconcile', 'test3']]) {
+			expect(parseDrainArguments(args)).toEqual({
+				kind: 'usage_error',
+				message: '--reindex requires a <section_tipo> argument',
+			});
+		}
+	});
+
+	test('one index marker per record id of the section — re-embedding what is already stored', async () => {
+		const enqueued: Array<{ sectionTipo: string; sectionId: number; op: string }> = [];
+		const queue = {
+			enqueue: async (locator: { sectionTipo: string; sectionId: number }, op = 'index') => {
+				enqueued.push({ ...locator, op });
+			},
+		};
+		const count = await enqueueSectionReindex(queue, 'test3', async (tipo) =>
+			tipo === 'test3' ? [1, 2, 7] : [],
+		);
+		expect(count).toBe(3);
+		expect(enqueued).toEqual([
+			{ sectionTipo: 'test3', sectionId: 1, op: 'index' },
+			{ sectionTipo: 'test3', sectionId: 2, op: 'index' },
+			{ sectionTipo: 'test3', sectionId: 7, op: 'index' },
+		]);
 	});
 });
 

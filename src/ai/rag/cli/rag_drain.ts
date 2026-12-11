@@ -8,6 +8,7 @@
  * on every worker. Usage:
  *   bun run src/ai/rag/cli/rag_drain.ts [batch]
  *   bun run src/ai/rag/cli/rag_drain.ts --reconcile <section_tipo> [batch]
+ *   bun run src/ai/rag/cli/rag_drain.ts --reindex <section_tipo> [batch]
  *
  * --reconcile (S2-13): before draining, run indexer.reconcileSection for the
  * given section — presence-drift repair between the matrix and the vector
@@ -15,6 +16,13 @@
  * This is the safety net for events dropped during the enqueue-unavailable
  * boot window or produced by out-of-band writes; the ordinary save/delete
  * paths fire their own events (save_component.ts / delete_record.ts).
+ *
+ * --reindex: enqueue an `index` marker for EVERY record of the section, so the
+ * drain re-embeds what is already stored. Presence reconcile cannot do this —
+ * it only sees ids missing from one side — and a change to what a stored row
+ * must carry (RCY-087: a group chunk without its nested-ACL `gated` pairs is
+ * withheld from every reader until re-embedded) leaves every existing row
+ * stale. The drain does the work, `batch` markers per run, as for any save.
  */
 
 // S2-20 boot registration: this CLI is its own process — load the component
@@ -27,24 +35,27 @@ import { buildRagIndexer } from '../indexer.ts';
 import { buildRagQueue, ensureRagQueueTable } from '../queue.ts';
 import { isRagEnabled } from '../rag_enabled.ts';
 
+/** Every record id of a section, from its own matrix table. */
+async function matrixIdsOf(sectionTipo: string, flag: string): Promise<number[]> {
+	const table = await getMatrixTableFromTipo(sectionTipo);
+	if (table === null) {
+		throw new Error(`[rag] ${flag}: no matrix table for section '${sectionTipo}'`);
+	}
+	const rows = (await sql.unsafe(`SELECT section_id FROM "${table}" WHERE section_tipo = $1`, [
+		sectionTipo,
+	])) as { section_id: number }[];
+	return rows.map((row) => Number(row.section_id));
+}
+
 /** Enqueue presence-drift corrections for one section (see module doc). */
 async function reconcile(
 	queue: ReturnType<typeof buildRagQueue>,
 	sectionTipo: string,
 ): Promise<void> {
-	const table = await getMatrixTableFromTipo(sectionTipo);
-	if (table === null) {
-		throw new Error(`[rag] reconcile: no matrix table for section '${sectionTipo}'`);
-	}
 	const indexer = buildRagIndexer();
 	const outcome = await indexer.reconcileSection(
 		sectionTipo,
-		async () => {
-			const rows = (await sql.unsafe(`SELECT section_id FROM "${table}" WHERE section_tipo = $1`, [
-				sectionTipo,
-			])) as { section_id: number }[];
-			return rows.map((row) => Number(row.section_id));
-		},
+		() => matrixIdsOf(sectionTipo, 'reconcile'),
 		(locator, op) => queue.enqueue(locator, op),
 	);
 	console.log(
@@ -53,14 +64,49 @@ async function reconcile(
 }
 
 /**
- * The parsed CLI: `[batch]` and `--reconcile <section_tipo>`, or the usage
+ * Enqueue an `index` marker for every record of one section (see module doc).
+ * Exported for the gate; the CLI is its only production caller.
+ */
+export async function enqueueSectionReindex(
+	queue: Pick<ReturnType<typeof buildRagQueue>, 'enqueue'>,
+	sectionTipo: string,
+	ids: (sectionTipo: string) => Promise<number[]> = (tipo) => matrixIdsOf(tipo, 'reindex'),
+): Promise<number> {
+	const sectionIds = await ids(sectionTipo);
+	for (const sectionId of sectionIds) await queue.enqueue({ sectionTipo, sectionId }, 'index');
+	console.log(`[rag] reindex ${sectionTipo}: enqueued ${sectionIds.length} record(s)`);
+	return sectionIds.length;
+}
+
+/**
+ * The parsed CLI: `[batch]`, `--reconcile <section_tipo>`, `--reindex <section_tipo>`, or the usage
  * error. Discriminated by `kind`, deliberately NOT the `{ok:false, error}`
  * wire envelope — an internal parse outcome is not an API failure body
  * (error_taxonomy_tripwire B1 ratchets hand-built envelope literals to zero).
  */
 export type DrainArguments =
-	| { kind: 'run'; batch: number; reconcileSectionTipo: string | null }
+	| {
+			kind: 'run';
+			batch: number;
+			reconcileSectionTipo: string | null;
+			reindexSectionTipo: string | null;
+	  }
 	| { kind: 'usage_error'; message: string };
+
+/** Take `<flag> <section_tipo>` out of `rest`: the tipo, null when absent, or the usage error. */
+function takeSectionFlag(
+	rest: string[],
+	flag: string,
+): { tipo: string | null } | { kind: 'usage_error'; message: string } {
+	const at = rest.indexOf(flag);
+	if (at === -1) return { tipo: null };
+	const tipo = rest[at + 1];
+	if (tipo === undefined || tipo.startsWith('-')) {
+		return { kind: 'usage_error', message: `${flag} requires a <section_tipo> argument` };
+	}
+	rest.splice(at, 2);
+	return { tipo };
+}
 
 /**
  * Parse the drain CLI's arguments (argv WITHOUT the runtime + script entries).
@@ -70,17 +116,17 @@ export type DrainArguments =
  */
 export function parseDrainArguments(args: readonly string[]): DrainArguments {
 	const rest = [...args];
-	let reconcileSectionTipo: string | null = null;
-	const reconcileFlag = rest.indexOf('--reconcile');
-	if (reconcileFlag !== -1) {
-		reconcileSectionTipo = rest[reconcileFlag + 1] ?? null;
-		if (reconcileSectionTipo === null || reconcileSectionTipo.startsWith('-')) {
-			return { kind: 'usage_error', message: '--reconcile requires a <section_tipo> argument' };
-		}
-		rest.splice(reconcileFlag, 2);
-	}
+	const reconcile = takeSectionFlag(rest, '--reconcile');
+	if ('kind' in reconcile) return reconcile;
+	const reindex = takeSectionFlag(rest, '--reindex');
+	if ('kind' in reindex) return reindex;
 	const batch = Number(rest[0] ?? '100') || 100;
-	return { kind: 'run', batch, reconcileSectionTipo };
+	return {
+		kind: 'run',
+		batch,
+		reconcileSectionTipo: reconcile.tipo,
+		reindexSectionTipo: reindex.tipo,
+	};
 }
 
 /**
@@ -105,6 +151,9 @@ export async function runRagDrainCli(args: readonly string[]): Promise<number> {
 	const queue = buildRagQueue();
 	if (parsed.reconcileSectionTipo !== null) {
 		await reconcile(queue, parsed.reconcileSectionTipo);
+	}
+	if (parsed.reindexSectionTipo !== null) {
+		await enqueueSectionReindex(queue, parsed.reindexSectionTipo);
 	}
 	const result = await queue.drain({ batch: parsed.batch });
 	console.log(
