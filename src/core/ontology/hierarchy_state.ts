@@ -417,32 +417,49 @@ async function lockRootLink(targetSectionTipo: string): Promise<void> {
 	]);
 }
 
-async function pickRootRecord(
-	sectionTipo: string,
-	view: ProbeView = SYSTEM_VIEW,
-): Promise<RootPick> {
-	if (!(await sectionHasRecords(sectionTipo, view))) return { kind: 'empty' };
-	const ids = await parentlessRecordIds(sectionTipo, 2, view);
+async function pickRootRecord(sectionTipo: string): Promise<RootPick> {
+	if (!(await sectionHasRecords(sectionTipo))) return { kind: 'empty' };
+	const ids = await parentlessRecordIds(sectionTipo, 2);
 	if (ids.length === 1) return { kind: 'one', sectionId: ids[0] as number };
 	return { kind: 'ambiguous', parentless: ids.length === 0 ? 'none' : 'several' };
 }
 
 /**
- * Does record `sectionId` of `sectionTipo` exist and have NO parent (in `view`)?
+ * THE ROOT LINK RULE IN A PRINCIPAL'S VIEW (RCY-222 review DE4). The rule is
+ * decided over the WHOLE section — never over the asker's partial view, where a
+ * visible orphan would read as 'one' and be written into the shared registry, or
+ * a hidden root as 'empty' and be minted a second time. A scoped asker may then
+ * act only on what they could act on anyway: an empty section (a mint under
+ * their create rule), or a single root they can see. Anything else — an
+ * ambiguous section, a root outside their view — is ONE neutral answer
+ * (`withheld`), so the reply tells nothing about records they cannot see.
+ */
+async function rootPickIn(sectionTipo: string, probe: RootProbe): Promise<RootPick | 'withheld'> {
+	const pick = await pickRootRecord(sectionTipo);
+	if (!probe.scoped || pick.kind === 'empty') return pick;
+	if (pick.kind === 'one' && (await recordExists(sectionTipo, pick.sectionId, probe.view))) {
+		return pick;
+	}
+	return 'withheld';
+}
+
+/** The one answer a scoped asker gets when the root cannot be chosen for them (DE4). */
+function rootWithheld(targetSectionTipo: string): string {
+	return `the root of ${targetSectionTipo} is not set — an administrator must link it`;
+}
+
+/**
+ * Does record `sectionId` of `sectionTipo` exist and have NO parent?
  * The import fallback's guard: record 1 is linked only when it could be a root
  * at all (a record 1 that is some other record's child is never one). Same
  * parent predicate as {@link parentlessRecordIds}.
  */
-async function isParentlessRecord(
-	sectionTipo: string,
-	sectionId: number,
-	view: ProbeView = SYSTEM_VIEW,
-): Promise<boolean> {
+async function isParentlessRecord(sectionTipo: string, sectionId: number): Promise<boolean> {
 	const table = await getMatrixTableFromTipo(sectionTipo);
 	if (table === null) return false;
 	const parentless = await parentlessWhere(sectionTipo, 3);
 	return anyViewedRow(
-		await viewedRows(view, table, sectionTipo, ` AND section_id = $2${parentless.where}`, [
+		await viewedRows(SYSTEM_VIEW, table, sectionTipo, ` AND section_id = $2${parentless.where}`, [
 			sectionId,
 			...parentless.params,
 		]),
@@ -611,7 +628,9 @@ async function rootTermCheck(
 			: { ok: false, detail: `${roots}; ensure drops ${split.invalid.join('; ')}` };
 	}
 	const head = items.length === 0 ? 'not set' : split.invalid.join('; ');
-	const pick = await pickRootRecord(targetSectionTipo, probe.view);
+	const pick = await rootPickIn(targetSectionTipo, probe);
+	if (pick === 'withheld')
+		return { ok: false, detail: `${head} — ${rootWithheld(targetSectionTipo)}` };
 	const next =
 		pick.kind === 'empty'
 			? 'ensure creates the root'
@@ -1610,12 +1629,15 @@ async function ensureRootTerm(
 		}
 	} else {
 		await lockRootLink(targetSectionTipo);
-		const pick = await pickRootRecord(targetSectionTipo, probe.view);
+		const pick = await rootPickIn(targetSectionTipo, probe);
+		if (pick === 'withheld') {
+			return { changed, warnings, error: `${componentTipo}: ${rootWithheld(targetSectionTipo)}` };
+		}
 		const fallback =
 			pick.kind === 'ambiguous' &&
 			pick.parentless === 'several' &&
 			options.ambiguousRootFallback === 'section_id_1' &&
-			(await isParentlessRecord(targetSectionTipo, IMPORT_FALLBACK_ROOT_ID, probe.view));
+			(await isParentlessRecord(targetSectionTipo, IMPORT_FALLBACK_ROOT_ID));
 		if (pick.kind === 'ambiguous' && !fallback) {
 			return {
 				changed,

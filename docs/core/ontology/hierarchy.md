@@ -250,7 +250,11 @@ provisioned one. Such a section is looked into **with the rights of the user who
 (the tool's *Inspect*, a repair, a reconcile from Maintenance): its records are probed in that
 user's record scope, and a user who may not read the section gets *not inspected* — no record
 id is shown, nothing is linked, dropped or named. A stored root the user cannot see is reported
-*not a record you can see* and left as it is. Naming such a root needs that user's **write**
+*not a record you can see* and left as it is. When the root is not set, *which* record becomes
+it is always decided over the **whole** section, never over the part the user sees: a user acts
+only on an empty section (a new root, under their create grant) or on a single root they can see;
+otherwise they are told *the root … is not set — an administrator must link it*, the same words
+whatever they cannot see, and nothing changes. Naming such a root needs that user's **write**
 grant (level 2); with read only, the root is linked and left unnamed. A global admin and the
 system (install, update) see everything. The reconcile's *apply* writes as the user who pressed
 it and is refused without one.

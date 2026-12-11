@@ -244,6 +244,17 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-hierarchy-foreign-target-read-judged`.
 
+- **A hierarchy repair run by a user with partial access no longer links or creates a root from what that user happens to see.**
+
+    When a hierarchy's root term is not set, the repair picks it: the only record without a parent, or a
+    new one when the section is empty. For a user who sees only part of the section, that choice was made
+    over the part they see, so a stray record could be linked as the root for everyone, or a second root
+    created beside one they could not see. The choice is now always made over the whole section. When it
+    cannot be acted on for that user, the repair says that an administrator must link the root, and
+    changes nothing.
+
+    Wire contract: `WC-2026-12-11-hierarchy-foreign-target-read-judged`.
+
 - **Proposals from a vision model no longer send restricted records to an external provider.**
 
     The identification tool's vision proposals checked only whether the photograph could leave the server. The list of terms it sends with the photograph (up to 200 labels per criterion, each the label of a record) was sent to an external model even when those records belong to a section that is forbidden to leave the server, or when the installation never allowed record content to go to external providers. Now, for an external model, a record whose section is restricted stops the vision proposal, and a criterion whose terms include a restricted record is skipped (the reason is shown as `vocabulary_egress_restricted`). A local model is not affected.
@@ -545,9 +556,9 @@ Merged since the last release; these ship with the next one.
 
 - **A scoped publication run no longer publishes iconography scenes, iconography terms or IRI labels of records its user cannot read; an RDF document that reaches a link limit is published.**
 
-    When a user who is not a global administrator publishes, the values a field copies from other records — the scenes and terms of an iconography field (including a term whose label is itself taken from another record), the label of an IRI, the parents of a term — now come only from records that user may read, like the related records of a portal already did. An iconography term stored without a valid record reference is left out. The few value producers that still read another record unchecked are listed, with their reason, in the engine's own code.
+    When a user who is not a global administrator publishes, the values a field copies from other records — the scenes and terms of an iconography field (including a term whose label is itself taken from another record), the label of an IRI, the parents of a term — now come only from records that user may read, like the related records of a portal already did. An iconography term stored without a valid record reference is left out, for every publisher: it no longer leaves an empty or `_<id>` part in the published value. The few value producers that still read another record unchecked are listed, with their reason, in the engine's own code.
 
-    An RDF document whose link reached its limit (too many skipped references, too many linked records) or links a record that has no identifier was held back on every run, so it was never published or never updated. It is now published without the part beyond the limit, and the run report names what was left out. A property or a linked record that fails to resolve (for example a database timeout) still holds the document back, keeping the previous one.
+    An RDF document whose link reached its limit (too many skipped references, too many linked records) or links a record that has no identifier was held back on every run, so it was never published or never updated. It is now published without the part beyond the limit, and the run report names what was left out. A property or a linked record that fails to resolve (for example a database timeout), or a linked class with no base address in the publication services, still holds the document back, keeping the previous one.
 
     Wire contract: `WC-2026-12-11-diffusion-hop-target-frontier`, `WC-2026-12-11-diffusion-field-failure-holds-record`, `WC-2026-12-11-rdf-link-depth-bound`.
 

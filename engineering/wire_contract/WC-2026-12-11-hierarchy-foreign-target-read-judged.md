@@ -28,3 +28,25 @@
 - **Response shape:** `tool_hierarchy` `inspect` details and ensure `errors` may carry the two new
   lines above. No key added or removed.
 - **Gate reconciliation:** none of the parity gates covers these doors. No fixture change.
+
+## Addendum 2026-12-11 — review-diff round 1 (DE4, DE13)
+
+- **The root link rule is decided in the SYSTEM view (DE4).** A scoped asker's partial view used to
+  decide `empty` / `one` / `ambiguous`: a visible orphan beside a hidden root was linked as the
+  root of the shared registry row, and a hidden root alone read as `empty` and was minted a second
+  time. Now the rule runs over the whole section (`pickRootRecord`, no view); a scoped asker acts
+  only on `empty` (a mint under their create rule) or on a single root they can see. Anything else
+  answers ONE line, identical for every hidden case (no oracle):
+  `'<component>: the root of <tipo> is not set — an administrator must link it'` in ensure
+  `errors`; the same sentence ends the inspect detail. Nothing is linked, dropped or minted.
+- **The typology refusal of generate / ensure (RCY-376, DE13).** `generate_virtual_section` /
+  ensure refuse a hierarchy9 typology that does not exist
+  (`'typology hierarchy13/<id> does not exist (choose a typology of the list)'`) or one beyond the
+  explicit-id headroom of a typology grouper
+  (`'typology hierarchy13/<id> is far above the typology groupers (<grouper>0 stands at <n>) —
+  choose a typology of the list'`). The sentence is built from those facts; a caught error's
+  text never reaches the wire. Before: such a typology provisioned (and raised the grouper counter
+  irreversibly). Reaches the tool response through `provisioning failed: …`.
+- **Gates:** `hierarchy_root_name_grant_native` H (hidden root + visible orphan; hidden root
+  alone — one answer, nothing written), U (unseen stored root left as is), D (inspect through the
+  real tool door), T (terms target); `hierarchy_typology_id_native` A–C. No fixture change.
