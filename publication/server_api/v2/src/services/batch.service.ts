@@ -54,7 +54,14 @@ function routedBatchPath(path: string): string {
   if (path.includes('?') || path.includes('#')) {
     throw new ValidationError(`Batch path must not contain a query string; use "params" instead: ${path}`);
   }
-  const url = new URL(path, BATCH_ORIGIN);
+  // A path the URL parser rejects ('//[') is that query's 400, never a TypeError that fails
+  // the whole batch with a 500 (review 2026-12-11).
+  let url: URL;
+  try {
+    url = new URL(path, BATCH_ORIGIN);
+  } catch {
+    throw new ValidationError(`Batch path is not a valid route: ${path}`);
+  }
   if (url.origin !== BATCH_ORIGIN) {
     throw new ValidationError(`Batch path must be a route of this API (origin-relative): ${path}`);
   }

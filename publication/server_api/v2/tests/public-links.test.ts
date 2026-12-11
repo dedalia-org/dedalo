@@ -59,17 +59,27 @@ describe('RCY-107: outbound self-links are BASE_PATH + route path', () => {
 	});
 
 	test('through the chain: a prefix-less request answers Link and problem instance under BASE_PATH', async () => {
-		const headers = { 'x-forwarded-for': '198.18.107.1' };
-		const page = await handler(
-			new Request(`http://127.0.0.1:3100/${DB}/tables/pages/records?limit=10`, { headers }),
-		);
-		expect(page.status).toBe(200);
-		expect(page.headers.get('link')).toContain(`<${config.BASE_PATH}/${DB}/tables/pages/records?`);
+		// An explicit, non-default mount, asserted as a LITERAL: built from config.BASE_PATH the
+		// expectation would equal the raw request path under `BASE_PATH=` and could not fail
+		// with publicPath reverted to identity (review 2026-12-11).
+		const MOUNT = '/zz_mount/api';
+		const saved = config.BASE_PATH;
+		config.BASE_PATH = MOUNT;
+		try {
+			const headers = { 'x-forwarded-for': '198.18.107.1' };
+			const page = await handler(
+				new Request(`http://127.0.0.1:3100/${DB}/tables/pages/records?limit=10`, { headers }),
+			);
+			expect(page.status).toBe(200);
+			expect(page.headers.get('link')).toContain(`</zz_mount/api/${DB}/tables/pages/records?`);
 
-		const missing = await handler(
-			new Request(`http://127.0.0.1:3100/${DB}/tables/nosuch/records`, { headers }),
-		);
-		const problem = (await missing.json()) as { instance: string };
-		expect(problem.instance).toBe(`${config.BASE_PATH}/${DB}/tables/nosuch/records`);
+			const missing = await handler(
+				new Request(`http://127.0.0.1:3100/${DB}/tables/nosuch/records`, { headers }),
+			);
+			const problem = (await missing.json()) as { instance: string };
+			expect(problem.instance).toBe(`/zz_mount/api/${DB}/tables/nosuch/records`);
+		} finally {
+			config.BASE_PATH = saved;
+		}
 	});
 });

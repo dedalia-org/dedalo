@@ -19,7 +19,13 @@ import {
 	HTML_TAG_PATTERN,
 	MARK_DATA_MAX_CHARS,
 } from '../src/constants';
-import { buildTimeline, firstMarkMatch, markScanText, stripMarkup } from '../src/utils/timecode';
+import {
+	__observeMarkScan,
+	buildTimeline,
+	firstMarkMatch,
+	markScanText,
+	stripMarkup,
+} from '../src/utils/timecode';
 
 const MARKUP_SOURCE = `(${DEDALO_MARK_PATTERN.source})|(${HTML_TAG_PATTERN.source})|(${HTML_ENTITY_PATTERN.source})`;
 
@@ -118,33 +124,59 @@ describe('RCY-269: the linear scan answers exactly what the bare regex answers',
 	});
 });
 
-describe('RCY-269: an unterminated-opener flood costs what real markup costs', () => {
+describe('RCY-269: an unterminated-opener flood leaves the mark regex nothing to backtrack on', () => {
+	// WORK, not wall-clock (review 2026-12-11). The flood's cost was the regex trying all 4096
+	// payload lengths at every `-data:` opener with no `:data]` in range; the gate counts those
+	// openers in the text the regex is actually RUN on (seen through the seam), and that every
+	// scanning door hands its regex that text — a loaded host cannot flake a count.
 	const MB = 4_000_000;
 	const flood = `[TC_00:00:01.000_TC]${'[index-a-1-data:'.repeat(MB / 16)}`;
-	// The control: as many characters of TERMINATED marks — real markup the regex must match.
-	const marks = `[TC_00:00:01.000_TC]${'[index-a-1-data:xx:data]'.repeat(MB / 24)}`;
-	const timed = (fn: () => unknown) => {
-		const start = performance.now();
-		fn();
-		return performance.now() - start;
+	const floodOpeners = MB / 16;
+	/** `-data:` openers (case-insensitive) with no `:data]` within the payload bound — linear. */
+	const unterminatedOpeners = (text: string) => {
+		const terminators = [...text.matchAll(/:data\]/gi)].map((match) => match.index);
+		let count = 0;
+		let next = 0;
+		for (const opener of text.matchAll(/-data:/gi)) {
+			const from = opener.index + 6;
+			while (next < terminators.length && (terminators[next] as number) < from) next++;
+			const terminator = terminators[next];
+			if (terminator === undefined || terminator > from + MARK_DATA_MAX_CHARS) count++;
+		}
+		return count;
 	};
-	// The flood's cost over the control's, best of three each (noise only ever adds time). On the
-	// per-opener scan this ratio was ~15-20; a linear scan stays near 1.
-	const ratio = (fn: (text: string) => unknown) => {
-		const best = (text: string) => Math.min(...[0, 1, 2].map(() => timed(() => fn(text))));
-		return best(flood) / Math.max(best(marks), 1);
+	const scannedBy = (fn: (text: string) => unknown) => {
+		const seen: string[] = [];
+		__observeMarkScan((scanText) => seen.push(scanText));
+		try {
+			fn(flood);
+		} finally {
+			__observeMarkScan(null);
+		}
+		return seen;
 	};
 
-	test('buildTimeline', () => {
-		expect(ratio(buildTimeline)).toBeLessThan(5);
+	test('the control: the raw flood IS the backtracking case', () => {
+		expect(unterminatedOpeners(flood)).toBe(floodOpeners);
 	});
 
-	test('stripMarkup', () => {
-		expect(ratio(stripMarkup)).toBeLessThan(5);
-	});
-
-	test('the indexation tag search (firstMarkMatch)', () => {
-		const pattern = () => /\[index-[a-z]-1(?:-[^\-\]]{0,22})?(?:-data:[\s\S]{0,4096}?:data)?\]/;
-		expect(ratio((text) => firstMarkMatch(text, pattern()))).toBeLessThan(5);
-	});
+	const doors: Array<[string, (text: string) => unknown]> = [
+		['buildTimeline', buildTimeline],
+		['stripMarkup', stripMarkup],
+		[
+			'the indexation tag search (firstMarkMatch)',
+			(text) =>
+				firstMarkMatch(text, /\[index-[a-z]-1(?:-[^\-\]]{0,22})?(?:-data:[\s\S]{0,4096}?:data)?\]/),
+		],
+	];
+	for (const [name, door] of doors) {
+		test(`${name}: its regex runs on a same-length text with no unterminated opener`, () => {
+			const seen = scannedBy(door);
+			expect(seen.length).toBeGreaterThan(0);
+			for (const scanText of seen) {
+				expect(scanText.length).toBe(flood.length);
+				expect(unterminatedOpeners(scanText)).toBe(0);
+			}
+		});
+	}
 });

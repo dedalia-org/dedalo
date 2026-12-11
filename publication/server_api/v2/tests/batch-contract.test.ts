@@ -74,9 +74,7 @@ afterEach(() => {
 });
 
 let ipSeq = 0;
-async function batch(
-	queries: unknown[],
-): Promise<{
+async function batch(queries: unknown[]): Promise<{
 	status: number;
 	body: { results: Array<{ id: string; status: number; problem?: { type: string } }> };
 }> {
@@ -156,6 +154,18 @@ describe('RCY-351: the forbidden-endpoint guard judges the path dispatch routes'
 			expect(sent.filter((sql) => sql.includes('SELECT 1'))).toEqual([]);
 		});
 	}
+
+	test('an UNPARSEABLE path is that query’s inline 400 — the batch stays 200 and its sibling is served', async () => {
+		const { status, body } = await batch([
+			{ id: 'bad', path: '//[' },
+			{ id: 'ok', path: `/${DB}/tables/src/records`, params: { limit: 1, fields: 'section_id' } },
+		]);
+		expect(status).toBe(200);
+		expect(body.results.map((result) => [result.id, result.status])).toEqual([
+			['bad', 400],
+			['ok', 200],
+		]);
+	});
 
 	test('CONTROL: a data route reached through a dot segment is routed (it is the same route)', async () => {
 		const { body } = await batch([

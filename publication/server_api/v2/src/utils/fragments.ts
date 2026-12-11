@@ -188,11 +188,23 @@ function pageMarkersUpTo(text: string, last: number): { index: number; page: num
   // Rebuilt from `.source`: a shared /g regex carries a mutable `lastIndex` between callers.
   const pattern = new RegExp(PAGE_TAG_PATTERN.source, 'g');
   const markers: { index: number; page: number }[] = [];
-  for (const match of text.slice(0, last + PAGE_MARKER_MAX_CHARS).matchAll(pattern)) {
+  const scanned = text.slice(0, last + PAGE_MARKER_MAX_CHARS);
+  pageScanObserver?.(scanned.length);
+  for (const match of scanned.matchAll(pattern)) {
     if (match.index > last) break;
     markers.push({ index: match.index, page: parseInt(match[1], 10) });
   }
   return markers;
+}
+
+/**
+ * TEST SEAM (review 2026-12-11): told the characters each page-marker scan reads. The RCY-281
+ * gate counts scans and scanned characters through it instead of timing a 30 MB lookup.
+ * `null` (the default) in production: no cost.
+ */
+let pageScanObserver: ((scannedChars: number) => void) | null = null;
+export function __observePageScan(observer: ((scannedChars: number) => void) | null): void {
+  pageScanObserver = observer;
 }
 
 /** Markers announce what FOLLOWS them: the page of the last one at or before `position`. */

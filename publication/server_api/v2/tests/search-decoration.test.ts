@@ -27,7 +27,7 @@ import {
 } from '../src/security/request-budget';
 import { invalidateSchemaCache } from '../src/services/schema.service';
 import { fulltextSearch, textFragments } from '../src/services/search.service';
-import { pageAtPosition, pagesAtPositions } from '../src/utils/fragments';
+import { __observePageScan, pageAtPosition, pagesAtPositions } from '../src/utils/fragments';
 
 const DB = dbNames[0] as string;
 
@@ -150,11 +150,14 @@ describe('RCY-281: text-fragment pages are found in ONE pass over the scanned pr
 		expect(pagesAtPositions('no tags here', [3])).toEqual([undefined]);
 	});
 
-	test('the lookup cost is the scanned prefix, not the whole text: 30 MB costs what 1 MB costs', async () => {
-		const timedFragments = async (chars: number) => {
+	test('the lookup cost is the scanned prefix, not the whole text: ONE scan, bounded by the 1 MB prefix at 30 MB', async () => {
+		// WORK, not wall-clock (review 2026-12-11): the page-marker scans and the characters they
+		// read are counted through the seam — a loaded host cannot flake a count.
+		const scans: number[] = [];
+		__observePageScan((chars) => scans.push(chars));
+		try {
 			// Hits only in the first megabyte; no page marker anywhere after them.
-			bookText = `${'abcdefghij '.repeat(1000)}${'z'.repeat(chars)}`;
-			const start = performance.now();
+			bookText = `${'abcdefghij '.repeat(1000)}${'z'.repeat(30 * MAX_SCAN_LENGTH)}`;
 			const fragments = await textFragments(DB, 'book', 1, {
 				terms: 'a b c d e f g h i j',
 				column: 'text',
@@ -162,18 +165,11 @@ describe('RCY-281: text-fragment pages are found in ONE pass over the scanned pr
 				max_occurrences: 10,
 			});
 			expect(fragments).toHaveLength(100);
-			return performance.now() - start;
-		};
-		const best = async (chars: number) =>
-			Math.min(
-				await timedFragments(chars),
-				await timedFragments(chars),
-				await timedFragments(chars),
-			);
-		const small = await best(MAX_SCAN_LENGTH);
-		const large = await best(30 * MAX_SCAN_LENGTH);
-		// Old: 100 whole-text scans — ~1 s at 30 MB. One prefix pass: the 1 MB cost plus noise
-		// (an absolute allowance, so a sub-millisecond control cannot make the bound a coin toss).
-		expect(large).toBeLessThan(5 * small + 100);
+		} finally {
+			__observePageScan(null);
+		}
+		// Old: one whole-text walk per fragment — 100 scans of 30 MB.
+		expect(scans).toHaveLength(1);
+		expect(scans[0] as number).toBeLessThanOrEqual(MAX_SCAN_LENGTH + 32);
 	});
 });

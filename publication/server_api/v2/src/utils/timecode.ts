@@ -70,6 +70,23 @@ const DATA_OPENER = '-data:';
  * of the regex the caller runs (the timeline matches case-insensitively).
  */
 export function markScanText(text: string, ignoreCase = false): string {
+	const scan = buildMarkScanText(text, ignoreCase);
+	markScanObserver?.(scan);
+	return scan;
+}
+
+/**
+ * TEST SEAM (review 2026-12-11): sees every text a mark regex is about to run on. The RCY-269
+ * gate measures WORK through it — the unterminated `-data:` openers left in what the regex
+ * scans, and that every scanning door goes through here — instead of wall-clock ratios a
+ * loaded CI host could flake. `null` (the default) in production: no cost.
+ */
+let markScanObserver: ((scanText: string) => void) | null = null;
+export function __observeMarkScan(observer: ((scanText: string) => void) | null): void {
+	markScanObserver = observer;
+}
+
+function buildMarkScanText(text: string, ignoreCase: boolean): string {
 	const flags = ignoreCase ? 'gi' : 'g';
 	const terminators = [...text.matchAll(new RegExp(':data\\]', flags))].map((match) => match.index);
 	const doomed: number[] = [];

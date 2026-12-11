@@ -26,3 +26,13 @@
   that only fit alone, inline `413` problem under a `200`, the openapi `/batch` item carries no `413`,
   every dot-segment/case/protocol-relative spelling of a meta route is an inline `400`). No parity
   gate covers v2; no fixture re-harvest.
+
+## Addendum 2026-12-11 — an unparseable sub-query path (review-diff C6)
+
+- **Before:** a sub-query path the URL parser rejects (`//[`, `//a b`, `//:99999`) passed the schema
+  (it starts with `/`), and `new URL()` threw a TypeError out of `routedBatchPath`: the WHOLE batch
+  answered `500 internal.unexpected`, the valid siblings included.
+- **After:** it is that sub-query's inline `400` (`ValidationError`, "not a valid route"); the
+  envelope stays `200` and the siblings are served.
+- **Gate:** `publication/server_api/v2/tests/batch-contract.test.ts` 'an UNPARSEABLE path is that
+  query's inline 400' (red on the unguarded parse).
