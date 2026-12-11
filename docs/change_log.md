@@ -19,10 +19,15 @@ Merged since the last release; these ship with the next one.
 
     - Retrying pending deletions no longer runs twice beside a publication's own retry, and a publication runner now needs a database pool of at least 3.
     - Publication host — several instances on one server can no longer take each other's local ports, share a group that opens the other's credentials, or pass another instance's answer off as a healthy release.
+    - Semantic search no longer shows text from a linked record that the user may not read; existing search groups must be re-indexed.
 
 ### For users
 
 #### Security
+
+- **The map tile relay refuses animated PNG and WebP images, as it already did animated GIFs.**
+
+    A map tile is one picture. The tile relay already refused an animated GIF, because each frame costs the browser a full decode, but an animated PNG or an animated WebP with thousands of frames was relayed to every viewer of the record. Animated images of every type are now refused like the GIF, and the map shows the tile as unavailable.
 
 - **The thesaurus picker no longer reveals how many links a record outside your projects holds.**
 
@@ -68,9 +73,19 @@ Merged since the last release; these ship with the next one.
 
     When the last file of an image is deleted, Dédalo clears the vector drawing made over it, so the next picture does not open under the old layers. That clear wrote only the emptied value to Time Machine: a drawing that had never been saved through a recorded edit (for example one carried over from an older installation) could not be restored. The clear is now an ordinary audited save: the drawing as it stood is recorded first, so Time Machine can always bring it back, and the record's modification date and every other save step run as for an edit.
 
+- **Grouping a large set of records in the identification tool no longer freezes the server.**
+
+    To report how long the longest chain of resemblances in a group is, the identification tool's grouping measured it from every record of the group. On a large selection that held the whole server for 10 to 24 seconds, during which nobody else's request was answered. The measurement now has a fixed work limit. When a group is too large to measure within it, the tool shows the length as "≥ n", a proven minimum, and marks the group as a chain to read with care. The other results of the grouping are unchanged. See [using the identification tool](./using/tools/using_identify.md).
+
+    Wire contract: `WC-2026-12-11-identify-cluster-chain-bound`.
+
 - **An image file name can no longer take over another image's files.**
 
     A file name set through `image_id` is now refused when it is the standard name of another component on the same record: the two images would have shared their files, so uploading or deleting one changed the other. Changing the folder value named by `additional_path` is now refused while files exist in the current folder, as renaming already was: the files stayed in the old folder and the record lost them. Delete the media first, then change the value. A media file name with a language suffix longer than 12 characters is no longer taken as a record's file by the record counter check.
+
+- **A file uploaded by an AI agent keeps its original name.**
+
+    A media file an AI agent uploaded showed Dédalo's internal file name (for example `test99_test3_41.jpg`) as its original name, instead of the name the file had when it was sent. The record now keeps the name the file arrived with, without any folder path.
 
 - **The PDF text extractor works again on PDFs without a language, and a media upload can no longer overwrite another language's transcription.**
 
@@ -99,6 +114,12 @@ Merged since the last release; these ship with the next one.
     A diffusion map that named the users' password field published the stored password hash to the public database and API. Such a map is now refused: the publication element does not compile and the error names the field to remove. See [component_password](./core/components/component_password.md).
 
     Wire contract: `WC-2026-12-11-diffusion-refuses-secret-value`.
+
+- **Proposals from a vision model no longer send restricted records to an external provider.**
+
+    The identification tool's vision proposals checked only whether the photograph could leave the server. The list of terms it sends with the photograph (up to 200 labels per criterion, each the label of a record) was sent to an external model even when those records belong to a section that is forbidden to leave the server, or when the installation never allowed record content to go to external providers. Now, for an external model, a record whose section is restricted stops the vision proposal, and a criterion whose terms include a restricted record is skipped (the reason is shown as `vocabulary_egress_restricted`). A local model is not affected.
+
+    Wire contract: `WC-2026-12-11-identify-vision-record-egress`.
 
 - **A crafted audio/video or PDF upload can no longer exhaust the server's memory through the media helper programs.**
 
@@ -251,6 +272,12 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-publication-api-v2-batch-stops-inline`, `WC-2026-12-11-publication-api-v2-mcp-compact-text`.
 
+- **Semantic search no longer shows text from a linked record that the user may not read; existing search groups must be re-indexed.** *(action needed)*
+
+    A search group can include text from linked records (for example, the name of a linked person). Semantic search checked the user's access to the record's own fields only, so a user who may not read that linked field still found the record by its text and read it in the result snippet. Every field a group includes is now checked at the section it comes from, in semantic search, retrieval, grounded answers and the AI assistant's search tools. **Action needed:** text indexed before this update does not record which fields it includes, so it is withheld from everyone until it is indexed again. On an installation with semantic search enabled, run `bun run src/ai/rag/cli/rag_drain.ts --reindex <section_tipo>` for each section that has search groups; the regular drain then re-indexes them. See [the RAG guide](./administration/ai/rag.md).
+
+    Wire contract: `WC-2026-12-11-rag-group-nested-acl`.
+
 - **One oversized API request can no longer freeze or exhaust the server before it is refused.**
 
     Every API request was limited in size (8 MB for a logged-in user), but not in shape: a request of a few megabytes holding millions of tiny items made the server spend seconds and gigabytes of memory checking it, freezing every other user, before it was refused. Each request is now measured before anything else is done with it — how many values it holds, how deeply they nest, how long its longest list is and how much text it carries — and one past a limit is refused at once with a "request exceeds its budget" message. Each request also has a work budget: what it asks the server to do is counted before it is done, and a request that asks for too much is refused instead of running for minutes. The limits are configuration keys (`SERVER_REQUEST_MAX_NODES`, `SERVER_REQUEST_MAX_DEPTH`, `SERVER_REQUEST_MAX_ARRAY`, `SERVER_REQUEST_MAX_STRING_BYTES`, `SERVER_REQUEST_WORK_UNITS`) far above anything the application sends; an installation with a legitimate need raises the key the message names. The values a save carries (a profile's whole permission matrix, a long transcription) are not counted against these shape limits — only their size and the work they cause are. Requests that named the same column many times, or a list of new entries without ids, are now handled in time proportional to their size instead of its square; and the relation graph view now labels graphs of any size (it asked for every label in one request, and past 1000 nodes some or all labels stayed provisional).
@@ -288,6 +315,16 @@ Merged since the last release; these ship with the next one.
     Wire contract: `WC-2026-12-11-media-access-mode-superuser-door`.
 
 #### Fixed
+
+- **A slow or oversized answer from an AI provider can no longer hold a request forever.**
+
+    The grounded-answer action's time limit stopped counting as soon as the provider started answering, so a provider that stopped halfway kept the request open for ever, with its AI budget reservation held. No AI provider answer had a size limit either. Every answer from a language model, an embedding service or an image encoder is now read within its time limit and refused past 32 MiB. A grounded answer that runs out of time ends with an error that says so.
+
+- **The AI spending limit now counts every token the provider bills, including prompt-cache writes.**
+
+    The daily AI budget charged the assistant only for some of the token counts the provider reports. Anthropic reports the tokens written to its prompt cache separately, so a turn was charged for almost none of its input and the limit could be passed many times over. Every assistant turn and every grounded answer is now charged the whole billed usage the provider reports. The assistant's usage summary also shows the cache-write tokens and a total. See [the assistant configuration](./administration/ai/assistant/configuration.md).
+
+    Wire contract: `WC-2026-12-11-ai-usage-billed-total`.
 
 - **A server that starts while its database is unreachable, or on a Dédalo v6 database, no longer migrates it or reports a false red.**
 
@@ -353,6 +390,13 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-diffusion-xml-rdf-well-formed`.
 
+- **Generating a hierarchy refuses a typology that does not exist.**
+
+    A hierarchy's typology becomes a record id of the typology groupers when the hierarchy is
+    generated. A typology that does not exist in the typology list, or one far beyond the existing
+    groupers, is now refused with a message, before anything is written, instead of creating a grouper
+    record at that id and raising its counter for good.
+
 - **Docker: an image update can no longer be requested while an update run or a destructive maintenance job is in progress.**
 
     On a Docker installation, **Request this update** used to be accepted while a destructive
@@ -381,6 +425,10 @@ Merged since the last release; these ship with the next one.
     genuine rows were reported as stray. Each exact spelling is now listed with its own row count,
     on the same terms the sweep deletes by. And when a sweep fails partway through a large table, the
     report now counts the rows already removed beside the error, instead of reporting none.
+
+- **Records changed through the stand-alone MCP server are re-indexed for semantic search.**
+
+    The stand-alone MCP server (started with `bun run src/ai/mcp/server.ts`) runs as its own process and never set up what the web server sets up for writes. An edit, a removal or a new record made through it was never queued for semantic indexing, so old or removed text stayed searchable, and deleting a record did not remove it from a publication target immediately. It now sets up the same write handling as the web server before it starts.
 
 - **A dropped media volume no longer wipes the media of the publication hosts**
 
@@ -508,6 +556,10 @@ Merged since the last release; these ship with the next one.
     answers that the route does not exist.
 
     Wire contract: `WC-2026-12-11-publication-agent-media-markers-paged`.
+
+- **A failure of the embedding service no longer empties the semantic index of the records being indexed.**
+
+    When the service that computes the semantic index was unreachable or timed out while a changed record was being indexed, the indexer treated the record's search groups as removed and deleted everything stored for them. An outage during indexing therefore emptied the index of every record it touched. Now a failed embedding writes nothing and deletes nothing, and the record is retried later.
 
 - **RDF publication follows links only as deep as the configured resolution levels.**
 
@@ -646,6 +698,10 @@ Merged since the last release; these ship with the next one.
 
 #### Changed
 
+- **An AI assistant's change plan may point at a record it creates only as that record's id.**
+
+    A change plan proposed by the assistant can create a record and then refer to it before it exists, with `{ref: "<step id>"}`. The reference was accepted anywhere in the plan, so it could stand for a record of another section, or for a value that is not a record id. It is now accepted only as the `section_id` of a target whose `section_tipo` is the section the referenced step creates. Any other use refuses the whole plan before anything is written.
+
 - **A thesaurus search answer now says which levels it cut, and how far each one goes.**
 
     A search tree shows at most 300 siblings per level and 5000 nodes in all. The answer now
@@ -656,6 +712,10 @@ Merged since the last release; these ship with the next one.
     Wire contract: `WC-2026-12-06-tree-node-record-scope`.
 
 #### Fixed
+
+- **Manual examples name real ontology nodes, starting with the identification profile.**
+
+    Several examples in the manual named real ontology nodes with the wrong model, or in a section that does not hold them. The identification profile in the identification tool's reference was one the engine refuses, so copying it made every comparison fail. That profile and the menu, section tab, e-mail and date examples now use verified nodes of ontology release 7.0. A check now runs every example in the manual against the ontology release. See [the identification tool reference](./development/tools/reference/tool_identify.md).
 
 - **A Spanish Term that would become a malformed machine name is refused.**
 
@@ -683,6 +743,12 @@ Merged since the last release; these ship with the next one.
     A `resolve_relations` key with two dots (`eventos.documentos.image`) left the middle level as raw ids under a `200`. Every level of a path of up to three columns is now resolved — a level you did not name against the table of the same name — and a deeper path, or one with an empty segment, is a `400`. A `table.column` target naming a column that does not exist is a `400` (it was a logged server error), and a date column holding a Dédalo partial date (`1984-00-00`) is served as stored when named as a target or as the `column` of a text fragment (it was a server error).
 
     Wire contract: `WC-2026-12-11-publication-api-v2-resolve-paths-and-columns`.
+
+- **Semantic search questions are limited to 4 KB, and a grounded answer reserves what it really sends to the model.**
+
+    The semantic search actions accepted a question of any size, and `ask` sent it whole to the language model. A question over 4096 bytes is now refused with `request.invalid_options` before anything is embedded or sent. `ask` reserves its spend from what it actually sends (question, passages and answer), counted so that text without spaces (Chinese, Japanese) is not under-counted, and the model is told to stop at the reserved answer size. Searching images by text now answers an error when the image encoder is unavailable, instead of an empty result. See [the RAG API](./administration/ai/rag.md).
+
+    Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
 ??? note "Wire contract — 30 entries"
 

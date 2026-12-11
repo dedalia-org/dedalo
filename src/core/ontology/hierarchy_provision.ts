@@ -39,9 +39,11 @@
  */
 
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
+import { assertExplicitIdHeadroom } from '../db/explicit_id_guard.ts';
 import { readMatrixRecord } from '../db/matrix.ts';
 import { updateMatrixKeyData, updateMatrixRecord } from '../db/matrix_write.ts';
 import { isInTransaction, sql, withTransaction } from '../db/postgres.ts';
+import { DedaloError } from '../errors/dedalo_error.ts';
 import { createSectionRecord } from '../section/record/create_record.ts';
 import { setSectionPermissions } from '../security/section_permissions.ts';
 import { clearOntologyDerivedCaches } from './cache_invalidation.ts';
@@ -57,6 +59,7 @@ import {
 	HIERARCHY_TLD,
 	HIERARCHY_TYPE_GROUP,
 	HIERARCHY_TYPE_TLD,
+	HIERARCHY_TYPES_SECTION,
 	HIERARCHY_TYPOLOGY,
 	ONTOLOGY_CONNECTED_TO,
 	ONTOLOGY_IS_DESCRIPTOR,
@@ -145,6 +148,38 @@ function relLocator(fields: {
 	return locator;
 }
 
+/** The door name the explicit-id headroom refusal names (RCY-376). */
+const GENERATE_DOOR = 'tool_hierarchy.generate_virtual_section';
+
+/**
+ * Why `typologyId` may not become the grouper records' explicit id — null when
+ * it may (RCY-376). It must name an EXISTING hierarchy13 typology record (the
+ * typologies are a closed, counter-allocated list), and each grouper section
+ * must have headroom for it (db/explicit_id_guard.ts: an id far above the
+ * section's counter would raise it irreversibly).
+ */
+async function typologyIdRefusal(typologyId: number): Promise<string | null> {
+	const table = (await getMatrixTableFromTipo(HIERARCHY_TYPES_SECTION)) ?? 'matrix_dd';
+	const rows = (await sql.unsafe(
+		`SELECT 1 FROM "${table}" WHERE section_tipo = $1 AND section_id = $2 LIMIT 1`,
+		[HIERARCHY_TYPES_SECTION, typologyId],
+	)) as unknown[];
+	if (rows.length === 0) {
+		return `typology ${HIERARCHY_TYPES_SECTION}/${typologyId} does not exist (choose a typology of the list)`;
+	}
+	try {
+		for (const grouperTld of [HIERARCHY_TYPE_TLD, HIERARCHY_MODEL_TYPE_TLD]) {
+			await assertExplicitIdHeadroom(MATRIX_ONTOLOGY, `${grouperTld}0`, typologyId, {
+				door: GENERATE_DOOR,
+			});
+		}
+	} catch (error) {
+		if (!(error instanceof DedaloError)) throw error;
+		return error.message;
+	}
+	return null;
+}
+
 /**
  * Provision the two virtual sections + dd_ontology nodes for a hierarchy1 record
  * (PHP hierarchy::generate_virtual_section). Validations first, then ONE tx.
@@ -225,6 +260,17 @@ export async function generateVirtualSection(
 	if (typologyId < 1) {
 		response.msg += 'Error on get typology. Empty value (typology is mandatory)';
 		response.errors.push('Invalid typology');
+		return response;
+	}
+	// 4a. The typology id becomes an EXPLICIT record id of the two grouper
+	// sections (createParentGrouper → ensureMatrixRecord(hierarchytype0 /
+	// hierarchymtype0, typologyId)) — and it is editor data (hierarchy9, a
+	// dangling locator is allowed to SAVE). RCY-376: it must name a real typology
+	// and pass the explicit-id headroom rule, before any write.
+	const typologyRefusal = await typologyIdRefusal(typologyId);
+	if (typologyRefusal !== null) {
+		response.msg += `Error on get typology. ${typologyRefusal}`;
+		response.errors.push(typologyRefusal);
 		return response;
 	}
 
