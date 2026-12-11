@@ -8,12 +8,22 @@
  * code. An agent may only `start` it (its one polkit pair, render/polkit.ts); `systemctl start`
  * waits for a oneshot to finish, so the agent reads a fresh result.json afterwards.
  *
- * SANDBOX: what root's run needs and nothing more — it writes HOST_NGINX_MAP_DIR only
- * (ProtectSystem=full keeps /usr, /boot, /etc read-only; /var/lib stays writable), runs
- * `nginx -t` (which opens nginx's own log and pid paths) and `systemctl reload nginx.service`
- * (D-Bus). No MemoryDenyWriteExecute (Bun's JIT). Every directive is dated by
- * render/systemd_floors.ts and within SYSTEMD_FLOOR (`checkDirectives`). Not enabled, never
- * started by the plan: only on demand.
+ * SANDBOX: kernel and privilege hardening, NO filesystem write fence (RCY-105). The run spawns
+ * `nginx -t` as a direct child, inside this namespace, and nginx -t OPENS every log file of the
+ * host's WHOLE configuration for writing: each instance's declared `web.log_dirs`, and any other
+ * vhost's (a Virtualmin/ISPConfig site under /home, a source build under /usr/local) that no
+ * declaration names. The unit is host-wide — one body, rendered by whichever instance applies last
+ * — so a fence derived from one declaration fails configtest for a sibling's logs, and none
+ * derived from declarations covers an undeclared vhost: `ProtectSystem=`/`ProtectHome=` made every
+ * map render on such a host `configtest_failed` forever. It runs what root's own `provision apply`
+ * configtest runs, unfenced like it; its own writes are HOST_NGINX_MAP_DIR only (host_map_main.ts).
+ * `systemctl reload nginx.service` is D-Bus. No MemoryDenyWriteExecute (Bun's JIT).
+ * Gate: tests/host_map_unit_sandbox.test.ts (systemd's write semantics over the rendered body).
+ *
+ * BOUNDED (RCY-106): a oneshot has no start timeout by default, and the run holds the host web
+ * lock — TimeoutStartSec= (HOST_MAP_TIMEOUT_START_SEC) makes systemd kill a hung run, which frees
+ * the flock. Every directive is dated by render/systemd_floors.ts and within SYSTEMD_FLOOR
+ * (`checkDirectives`). Not enabled, never started by the plan: only on demand.
  *
  * On an nginx `conf_d` host only. PURE, ZERO-DEPENDENCY.
  */
@@ -25,6 +35,14 @@ import { HOST_MAP_UNIT } from '../layout';
 import { checkDirectives } from './systemd_floors';
 import type { Artifact, Renderer, RenderFacts } from './types';
 import { artifact } from './types';
+
+/**
+ * systemd kills a renderer run still going after this many seconds (RCY-106). Above the run's own
+ * bounded worst case — the web lock wait (30 s), five spawns bounded by exec.ts COMMAND_TIMEOUT_MS
+ * (60 s each: configtest, reload, rollback configtest, restart, a restore's second configtest) and
+ * two active polls (5 s each) ≈ 340 s; the gate holds the inequality on the real constants.
+ */
+export const HOST_MAP_TIMEOUT_START_SEC = 600;
 
 /** The unit file's path: beside the instance's own units (paths.unit_dir). */
 export function hostMapUnitPath(layout: AgentLayout): string {
@@ -50,11 +68,10 @@ export function hostMapUnitBody(layout: AgentLayout): string {
     // bunfig — so the unit "succeeded" running nothing (measured: the init drill's 503, no result.json).
     `ExecStart=${join(dir, MAP_RENDERER_BUN)} --no-env-file --no-install ${BUN_CONFIG_FLAG_PREFIX}${join(dir, MAP_RENDERER_BUNFIG)} ${join(dir, MAP_RENDERER_ENTRY)}`,
     'Environment=',
+    `TimeoutStartSec=${HOST_MAP_TIMEOUT_START_SEC}`,
     'UMask=0022',
     'NoNewPrivileges=yes',
     'PrivateTmp=yes',
-    'ProtectSystem=full',
-    'ProtectHome=read-only',
     'ProtectKernelTunables=yes',
     'ProtectKernelModules=yes',
     'ProtectControlGroups=yes',

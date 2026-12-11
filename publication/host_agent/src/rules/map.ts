@@ -34,6 +34,7 @@ import {
   HOST_MAP_CONTRIB_DIR,
   HOST_MAP_FILE,
   HOST_MAP_RESULT_FILE,
+  type HostMapRefusal,
   type HostMapRefusalReason,
   type HostMapResult,
   MAX_CONTRIBUTION_BYTES,
@@ -178,18 +179,26 @@ const ROOT_REASONS: Readonly<Record<HostMapRefusalReason, ReasonCode>> = Object.
 
 type MapResultKind = 'applied' | 'unchanged' | 'stale';
 
+/**
+ * map_contribution_newer: a grammar or pin set root's renderer does not know. Since RCY-258 root
+ * refuses only THAT instance (its previous entry stays served, siblings render), so this answer
+ * reaches the newer instance itself; a result from an older renderer (outcome
+ * map_contribution_newer: the whole render refused) still names whichever instance it was.
+ */
+function newerConflict(newer: HostMapRefusal | undefined): Refusal {
+  return conflict(
+    'map_contribution_newer',
+    `instance '${newer?.instance ?? '?'}' contributes grammar ${newer?.grammar ?? '?'} (${newer?.pins_id ?? '?'}), which this host's ` +
+      `map renderer does not know; run 'provision apply' for that instance to upgrade the renderer. Its previous map entry is kept.`,
+    { instance: newer?.instance ?? null, grammar: newer?.grammar ?? null },
+  );
+}
+
 /** Step 4: the answer, or the refusal, root's result gives THIS instance. */
 function fromResult(instance: string, result: HostMapResult, req: RulesMapRequest): Refusal | { kind: MapResultKind; answer: RulesMapAnswer } {
   const mine = result.refused.find(entry => entry.instance === instance);
-  if (result.outcome === 'map_contribution_newer') {
-    const newer = result.refused.find(entry => entry.reason === 'map_contribution_newer');
-    return conflict(
-      'map_contribution_newer',
-      `instance '${newer?.instance ?? '?'}' contributes grammar ${newer?.grammar ?? '?'} (${newer?.pins_id ?? '?'}), which this host's ` +
-        `map renderer does not know; run 'provision apply' for that instance to upgrade the renderer. The host map was left as it is.`,
-      { instance: newer?.instance ?? null, grammar: newer?.grammar ?? null },
-    );
-  }
+  if (result.outcome === 'map_contribution_newer') return newerConflict(result.refused.find(entry => entry.reason === 'map_contribution_newer'));
+  if (mine?.reason === 'map_contribution_newer') return newerConflict(mine);
   if (mine !== undefined && mine.reason !== 'map_envelope_rebind') {
     const reason = ROOT_REASONS[mine.reason] ?? 'map_refused';
     return reason === 'map_refused'

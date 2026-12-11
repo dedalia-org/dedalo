@@ -118,9 +118,6 @@ function install(options: { server?: 'apache' | 'nginx'; mode?: 'conf_d' | 'none
     v2ScratchStopOrphans: async () => {
       throw new Error('rules.map never stops a v2 scratch');
     },
-    v2PortOwnership: async () => {
-      throw new Error('rules.map never probes a v2 port');
-    },
     v2ScratchBoot: () => {
       throw new Error('no');
     },

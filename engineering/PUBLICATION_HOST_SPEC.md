@@ -135,14 +135,11 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    `apachectl` is a symlink), `/usr/sbin/apachectl` (RHEL); nginx: `/usr/sbin/nginx` —
    rendered into both the sudoers rule and the agent env `WEB_CONFIGTEST_BIN`), and a **polkit** rule allowing `reload` of the
    observed web unit, `restart` of the v2 unit, and `start`/`stop` of the v2 scratch
-   template unit `<v2 unit>-scratch@<port>` (a port of the instance's SCRATCH BAND only — the four
-   ports right above `v2.port`, below it when that would pass 65535, `render/unit_v2.ts`
-   `v2ScratchBand`, never any other loopback port: RCY-104; the `publication/site_builder`
-   precedent; RCX-267, RCY-373: EVERY v2 install and rollback first lists its scratch units with
-   an unprivileged `systemctl list-units` and stops each through the same pair, under the per-API
-   lock where none is legitimately live — a scratch the agent died before stopping, or one whose
-   `systemctl stop` failed after its refused release dir was removed, never keeps running) — and,
-   on an nginx host whose http{} map is provisioned (§9.7), `start` of
+   template unit `<v2 unit>-scratch@<port>` (port 1024–65535; the `publication/site_builder`
+   precedent; RCX-267: before a v2 release dir left by an interrupted install is swept, the
+   agent lists its scratch units with an unprivileged `systemctl list-units` and stops each
+   through the same pair, so a scratch the agent died before stopping never runs from a removed
+   tree) — and, on an nginx host whose http{} map is provisioned (§9.7), `start` of
    `dedalo-pubhost-map.service`, a root oneshot that takes no argument. fapolicyd adds NO pair
    (§9.11: the releases run by a rule file root wrote at provision time, so the agent asks root
    for nothing at a push). There is no shell and no free argv. The media include the agent installs
@@ -262,16 +259,6 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    `engine_group` that is a primary group of `agent_user`/`v1.user`/`v2.user` or is
    `v2.group` (by name). Membership of the work system's account is unknown to the
    declaration and NOT checked: the operator's socket request as that account is the proof.
-   **Several instances on one host** (`siblings.ts`, judged on every `check`/`apply` against
-   every sibling declaration, BOTH directions, so the instance applied second is refused):
-   disjoint principals (agent, v1, v2 users); a group that OPENS an instance (`v2.group` reads
-   `v2.env`, `engine_group` its socket) held by none of the other's side — its `v2.group`,
-   `engine_group`, or any primary or supplementary group of its agent/v1/v2 users, compared by
-   gid through `provision`'s own `getent group`/`id -g`/`id -G` (RCY-271; one `engine_group`
-   shared by two instances of one work system is the normal case); and ONE SET OF LOOPBACK
-   PORTS per instance — `v2.port`, its scratch band, a loopback TLS agent listener — never
-   meeting another's (RCY-104, RCY-265). The release install proves each 200 it acts on came
-   from the unit itself (below, §3).
 
 Rejected alternatives, for the record: manual operation (drift, no panel visibility,
 unpublish depends on a human); SSH scripts from the engine (a shell credential for a
@@ -472,13 +459,8 @@ release, state outside the code:
   (fapolicyd) the agent opens one language file of the committed release, refusing
   `fapolicyd_denied` on EPERM (§9.11) → (v1) `php -l` lint of the COMMITTED tree (on staging, fapolicyd
   with `allow_filesystem_mark = 1` denied php the files — outside the directory the rule file names: measured, RHEL 10.2, 2026-10-09) →
-  (v2) boot the release on a free port of the scratch band and probe its health → atomic `current` swap
-  (temporary symlink + `rename`) → (v2) restart the unit, then health. Every v2 health verdict
-  (scratch, restart, the already-current reuse) also proves WHO answered (RCY-104): every LISTEN
-  socket on the port (`/proc/net/tcp{,6}`) belongs to the uid the unit runs as (`systemctl show
-  --property=User` + `id -u`, `exec.ts` `v2PortOwnership`); a 200 from another process — a
-  sibling instance's code holding the port in a restart gap — is unhealthy
-  (`scratch_health_failed` / `health_failed`), never audited ok. A failure before
+  (v2) boot the release on a scratch port and probe its health → atomic `current` swap
+  (temporary symlink + `rename`) → (v2) restart the unit, then health. A failure before
   the swap leaves the old release serving. A failed post-restart health swaps `current`
   back and restarts the unit on the previous release. **Rollback** = swap back to the
   newest non-current release. Keep `RELEASES_RETAINED` releases (default 3, minimum 2).
@@ -1437,7 +1419,21 @@ its OWN contribution (one envelope) into the sticky store
 root-owned code copy per host installed by apply, never downgraded) re-validates every
 contribution against the declared agent uids, merges them (`renderHostMap`), and is the only
 writer of the live map nginx loads through the provisioned include. A contribution of a grammar
-the installed renderer does not know refuses the whole render (`map_contribution_newer`). The
+or pin set the installed renderer does not know refuses THAT instance only
+(`map_contribution_newer`, RCY-258): its previous entry keeps being served and every sibling still
+renders, so no instance — a fabricated pin id included — can freeze the others' map. Root reads a
+contribution through one door (`HostMapIo.readEntry`: `O_NOFOLLOW|O_NONBLOCK`, facts from `fstat`
+of the opened file, RCY-106), so an entry swapped for a FIFO or a link after the `lstat` is refused
+as what was opened (`map_contribution_foreign`), never waited on while the run holds the host web
+lock; and the oneshot carries `TimeoutStartSec=` above its own bounded worst case. A refusal names
+an instance only when the entry is exactly `<instance>.json` (RCY-264): any other name is counted
+`invalid` and never recorded, the owner is judged before the size, and refusals of undeclared names
+are capped (`UNDECLARED_REFUSALS_CAP`), so `result.json` stays bounded whatever a sibling plants.
+The oneshot has kernel and privilege hardening but NO filesystem write fence (RCY-105): its
+`nginx -t` opens every log of the host's whole configuration — every instance's `web.log_dirs`
+and vhosts no declaration names — and its body is host-wide, so no fence derived from
+declarations is right for all of them (`render/host_map_unit.ts`; gate
+`tests/host_map_unit_sandbox.test.ts`). The
 renderer's spawns are a closed set (`src/exec.ts` `rendererExec`: `nginx -t`, `systemctl reload
 nginx.service`, `systemctl is-active nginx.service`, `systemctl restart nginx.service`). After a
 reload that returned 0 the unit is watched for the provisioner's window (`txn.ts`

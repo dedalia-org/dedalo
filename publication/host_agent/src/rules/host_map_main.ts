@@ -9,9 +9,12 @@
  * ONE RUN (no argument, no environment, `User=root`):
  *   1. take the HOST WEB LOCK (30 s; then outcome `host_busy`; a missing lock file `lock_missing`);
  *   2. read `identities.json` (root-written by `provision apply`: instance → agent uid);
- *   3. list `contrib/`: lstat every entry (never followed), read JSON only from an entry whose
- *      name and owner passed (host_map.ts ownerProblem), and decide (planHostMap): a newer
- *      grammar refuses the whole render and leaves the live file; the bindings pin envelopes;
+ *   3. list `contrib/`: lstat every entry (never followed); an entry whose name and owner passed
+ *      (host_map.ts ownerProblem) is opened through THE ONE DOOR (HostMapIo.readEntry: O_NOFOLLOW |
+ *      O_NONBLOCK, facts from fstat of the opened file) and judged AGAIN on what was opened — an
+ *      entry swapped between lstat and open (a FIFO, a link, another owner's file) is refused as
+ *      what it is, never waited on (RCY-106); then decide (planHostMap): a newer grammar holds only
+ *      that instance's previous entry; the bindings pin envelopes;
  *   4. render (renderHostMap), re-parse the result with root's own grammar, and install it
  *      through the shared transaction (./txn.ts): equal bytes and no marker = `unchanged`, no
  *      configtest; otherwise configtest, reload, active poll (nginx down → restore the loaded
@@ -63,7 +66,13 @@ import { runTxn, type TxnExec, txnOutput, txnPaths } from './txn';
 
 /** The root records and the live map are 0644 (nginx's master reads the map; agents read result.json). */
 export const HOST_MAP_FILE_MODE = 0o644;
-const ROOT_RECORD_MAX = 1024 * 1024;
+export const ROOT_RECORD_MAX = 1024 * 1024;
+
+/** What THE ONE DOOR found: the OPENED file's facts (fstat), and its text when it is a regular file within the bound. */
+export interface OpenedEntry {
+  readonly facts: NonNullable<ContribEntry['facts']>;
+  readonly text: string | null;
+}
 
 /** What one run touches outside itself. */
 export interface HostMapIo {
@@ -71,8 +80,13 @@ export interface HostMapIo {
   readDir(dir: string): string[] | null;
   /** lstat (never followed), or null when absent. The gates model foreign uids here. */
   lstat(path: string): ContribEntry['facts'];
-  /** A regular file's text, opened O_NOFOLLOW, at most `max` bytes; null when absent, not regular or larger. */
-  readText(path: string, max: number): string | null;
+  /**
+   * THE ONE DOOR for every file root reads (RCY-106): opened O_RDONLY|O_NOFOLLOW|O_NONBLOCK — a
+   * FIFO never blocks the run that holds the host web lock, a link is never followed (type
+   * `symlink`) — then fstat of the OPENED file gives the facts; text only for a regular file of at
+   * most `max` bytes. null when absent. The gates model foreign uids here too.
+   */
+  readEntry(path: string, max: number): OpenedEntry | null;
   /** tmp (`.<name>.tmp`, O_EXCL|O_NOFOLLOW, fsynced) → rename, at exactly `mode`. */
   writeAtomic(path: string, text: string, mode: number): void;
   remove(path: string): void;
@@ -92,8 +106,12 @@ export interface HostMapDeps {
   log(line: string): void;
 }
 
-function readJson(io: HostMapIo, path: string): unknown {
-  const text = io.readText(path, MAX_CONTRIBUTION_BYTES);
+/** A root record's text through the one door (null: absent, not a regular file, or larger than `max`). */
+function readText(io: HostMapIo, path: string, max: number): string | null {
+  return io.readEntry(path, max)?.text ?? null;
+}
+
+function parseJson(text: string | null): unknown {
   if (text === null) return undefined;
   try {
     return JSON.parse(text);
@@ -106,7 +124,7 @@ function readJson(io: HostMapIo, path: string): unknown {
 function loadedHash(deps: HostMapDeps): string | null {
   const paths = txnPaths(deps.mapDir, join(deps.mapDir, HOST_MAP_FILE));
   if (deps.io.lstat(paths.pending) !== null) return null;
-  const text = deps.io.readText(paths.live, ROOT_RECORD_MAX);
+  const text = readText(deps.io, paths.live, ROOT_RECORD_MAX);
   return text === null ? null : stampedHash(text);
 }
 
@@ -116,7 +134,7 @@ function writeResult(
   fields: { host_hash: string | null; contributions?: readonly HostMapEntry[]; refused?: readonly HostMapRefusal[]; invalid?: number },
 ): HostMapResult {
   const resultPath = join(deps.mapDir, HOST_MAP_RESULT_FILE);
-  const previous = parseHostMapResult(deps.io.readText(resultPath, ROOT_RECORD_MAX));
+  const previous = parseHostMapResult(readText(deps.io, resultPath, ROOT_RECORD_MAX));
   const result: HostMapResult = {
     v: 1,
     seq: (previous?.seq ?? 0) + 1,
@@ -132,34 +150,41 @@ function writeResult(
   return result;
 }
 
+/**
+ * One entry that passed the name/owner judgement on its lstat, read through the one door and
+ * judged AGAIN on the opened file's facts (RCY-106): swapped after the lstat, it is what was opened.
+ */
+function readJudged(io: HostMapIo, name: string, path: string, identities: Readonly<Record<string, number>>): ContribEntry {
+  const opened = io.readEntry(path, MAX_CONTRIBUTION_BYTES);
+  const entry: ContribEntry = { name, facts: opened?.facts ?? null };
+  if (opened === null || ownerProblem(entry, identities) !== null) return entry;
+  return { ...entry, json: parseJson(opened.text) };
+}
+
 function listContributions(deps: HostMapDeps, identities: Readonly<Record<string, number>>): ContribEntry[] {
   const dir = join(deps.mapDir, HOST_MAP_CONTRIB_DIR);
   const entries: ContribEntry[] = [];
   for (const name of deps.io.readDir(dir) ?? []) {
     const path = join(dir, name);
-    const facts = deps.io.lstat(path);
-    const entry: ContribEntry = { name, facts };
-    // Read only what passed the name/owner judgement: a foreign file's bytes are never parsed.
-    entries.push(ownerProblem(entry, identities) === null ? { ...entry, json: readJson(deps.io, path) } : entry);
+    const entry: ContribEntry = { name, facts: deps.io.lstat(path) };
+    // Opened only when the name/owner passed: a foreign entry is never opened, its bytes never parsed.
+    entries.push(ownerProblem(entry, identities) === null ? readJudged(deps.io, name, path, identities) : entry);
   }
   return entries;
 }
 
 /** Steps 2–5, under the lock. */
 async function renderLocked(deps: HostMapDeps): Promise<HostMapResult> {
-  const previous = parseHostMapResult(deps.io.readText(join(deps.mapDir, HOST_MAP_RESULT_FILE), ROOT_RECORD_MAX));
-  const identities = parseIdentities(deps.io.readText(deps.identitiesPath, ROOT_RECORD_MAX));
+  const previous = parseHostMapResult(readText(deps.io, join(deps.mapDir, HOST_MAP_RESULT_FILE), ROOT_RECORD_MAX));
+  const identities = parseIdentities(readText(deps.io, deps.identitiesPath, ROOT_RECORD_MAX));
   if (identities === null) return writeResult(deps, 'identities_invalid', { host_hash: loadedHash(deps) });
   const bindingsPath = join(deps.mapDir, HOST_MAP_BINDINGS_FILE);
   const plan = planHostMap({
     entries: listContributions(deps, identities),
     identities,
-    bindings: parseBindings(deps.io.readText(bindingsPath, ROOT_RECORD_MAX)),
+    bindings: parseBindings(readText(deps.io, bindingsPath, ROOT_RECORD_MAX)),
     previous,
   });
-  if (plan.kind === 'newer') {
-    return writeResult(deps, 'map_contribution_newer', { host_hash: loadedHash(deps), refused: plan.refused, invalid: plan.invalid });
-  }
   const common = { contributions: plan.kept, refused: plan.refused, invalid: plan.invalid };
   if (plan.kept.length === 0) return writeResult(deps, 'empty', { ...common, host_hash: loadedHash(deps) });
 
@@ -222,24 +247,45 @@ export function exitCodeOf(result: HostMapResult): number {
 
 /* ── the real filesystem ──────────────────────────────────────────────────────────── */
 
-function readNoFollow(path: string, max: number): string | null {
+type FileFacts = OpenedEntry['facts'];
+
+function typeOf(st: { isFile(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean }): FileFacts['type'] {
+  if (st.isSymbolicLink()) return 'symlink';
+  if (st.isFile()) return 'file';
+  return st.isDirectory() ? 'dir' : 'other';
+}
+
+/** An open that failed: absent (null), a link O_NOFOLLOW refused (ELOOP; EMLINK on the BSDs), or something else not readable. */
+function unopened(error: unknown): OpenedEntry | null {
+  const code = (error as { code?: unknown }).code;
+  if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+  const type: FileFacts['type'] = code === 'ELOOP' || code === 'EMLINK' ? 'symlink' : 'other';
+  return { facts: { type, uid: -1, size: 0 }, text: null };
+}
+
+function readAll(fd: number, size: number): string {
+  const buffer = Buffer.alloc(size);
+  let offset = 0;
+  while (offset < size) {
+    const read = readSync(fd, buffer, offset, size - offset, offset);
+    if (read === 0) break;
+    offset += read;
+  }
+  return buffer.subarray(0, offset).toString('utf8');
+}
+
+/** HostMapIo.readEntry on the real filesystem (see the interface). */
+function openEntry(path: string, max: number): OpenedEntry | null {
   let fd: number;
   try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  } catch {
-    return null;
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    return unopened(error);
   }
   try {
     const st = fstatSync(fd);
-    if (!st.isFile() || st.size > max) return null;
-    const buffer = Buffer.alloc(st.size);
-    let offset = 0;
-    while (offset < st.size) {
-      const read = readSync(fd, buffer, offset, st.size - offset, offset);
-      if (read === 0) break;
-      offset += read;
-    }
-    return buffer.subarray(0, offset).toString('utf8');
+    const facts: FileFacts = { type: typeOf(st), uid: st.uid, size: st.size };
+    return { facts, text: facts.type === 'file' && st.size <= max ? readAll(fd, st.size) : null };
   } finally {
     closeSync(fd);
   }
@@ -273,13 +319,12 @@ export function hostMapIo(): HostMapIo {
     lstat(path: string): ContribEntry['facts'] {
       try {
         const st = lstatSync(path);
-        const type = st.isSymbolicLink() ? 'symlink' : st.isFile() ? 'file' : st.isDirectory() ? 'dir' : 'other';
-        return { type, uid: st.uid, size: st.size };
+        return { type: typeOf(st), uid: st.uid, size: st.size };
       } catch {
         return null;
       }
     },
-    readText: readNoFollow,
+    readEntry: openEntry,
     writeAtomic: writeAtomicNoFollow,
     remove(path: string): void {
       rmSync(path, { force: true });

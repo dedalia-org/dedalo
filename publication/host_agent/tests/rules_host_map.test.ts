@@ -9,7 +9,7 @@
  * is taken and released on every path" and "configtest runs inside it" are observed.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ExecResult } from '../src/provision/exec_contract';
 import type { LockIo } from '../src/provision/lock';
@@ -25,6 +25,7 @@ import {
 import {
   CONTRIB_SCAN_CAP,
   canonicalRecord,
+  type ContribEntry,
   hostMapHash,
   type HostMapResult,
   MAX_CONTRIBUTION_BYTES,
@@ -33,9 +34,10 @@ import {
   parseIdentities,
   planHostMap,
   renderHostMap,
+  UNDECLARED_REFUSALS_CAP,
   withoutBinding,
 } from '../src/rules/host_map';
-import { exitCodeOf, type HostMapDeps, hostMapIo, runHostMap } from '../src/rules/host_map_main';
+import { exitCodeOf, type HostMapDeps, hostMapIo, ROOT_RECORD_MAX, runHostMap } from '../src/rules/host_map_main';
 import { scratchPath } from './fixtures/instance';
 
 const BASE = scratchPath('rules_host_map');
@@ -85,6 +87,8 @@ const ENGINE_MAP_H1 = [
 
 let log: string[] = [];
 let uids = new Map<string, number>();
+/** A path whose lstat is MODELLED as another type: what root's lstat saw before the entry was swapped. */
+let lstatAs = new Map<string, NonNullable<ContribEntry['facts']>['type']>();
 let lockScript: { held?: boolean; missing?: boolean } = {};
 /** `restart` present: the exec is renderer-shaped (rendererExec's webRestart + sleep) and records 'restart'. */
 let execScript: { configtest?: number[]; reload?: number[]; active?: boolean[]; restart?: number[] } = {};
@@ -158,7 +162,13 @@ function deps(): HostMapDeps {
       lstat(path: string) {
         const facts = real.lstat(path);
         const uid = uids.get(path);
-        return facts === null || uid === undefined ? facts : { ...facts, uid };
+        const seen = facts === null ? null : { ...facts, type: lstatAs.get(path) ?? facts.type };
+        return seen === null || uid === undefined ? seen : { ...seen, uid };
+      },
+      readEntry(path: string, max: number) {
+        const opened = real.readEntry(path, max);
+        const uid = uids.get(path);
+        return opened === null || uid === undefined ? opened : { ...opened, facts: { ...opened.facts, uid } };
       },
     },
     now: () => new Date('2026-10-08T12:00:00.000Z'),
@@ -191,6 +201,7 @@ beforeEach(() => {
   mkdirSync(join(BASE, 'map_renderer'), { recursive: true });
   log = [];
   uids = new Map();
+  lstatAs = new Map();
   lockScript = {};
   execScript = {};
   identities();
@@ -262,20 +273,36 @@ describe('rendering', () => {
 });
 
 describe('refusals', () => {
-  test('a newer-grammar contribution refuses the WHOLE render and leaves the live file as it is', async () => {
+  test('RCY-258: a newer contribution holds only ITS instance (previous entry kept); every sibling still renders', async () => {
     plant('alpha', contribution('alpha'), UID.alpha);
+    plant('beta', contribution('beta', ENV_B, H2), UID.beta);
     await runHostMap(deps());
-    const before = live();
     log = [];
     plant('beta', { grammar: MAP_GRAMMAR + 1, pinsId: 'pins-2', anything: true }, UID.beta);
-    plant('alpha', contribution('alpha', ENV_B, H2), UID.alpha); // a change the refused render must NOT apply
+    plant('alpha', contribution('alpha', ENV_A, H2), UID.alpha); // a sibling's change the newer one must NOT freeze
     const result = await runHostMap(deps());
-    expect(result.outcome).toBe('map_contribution_newer');
-    expect(result.refused).toContainEqual({ instance: 'beta', reason: 'map_contribution_newer', grammar: MAP_GRAMMAR + 1, pins_id: 'pins-2' });
-    expect(live()).toBe(before);
-    expect(result.host_hash).toBe(H1);
-    expect(log).toEqual([...lockedRun, 'unlock']); // no configtest, no reload
-    expect(exitCodeOf(result)).toBe(1);
+    expect(result.outcome).toBe('applied');
+    expect(result.refused).toEqual([{ instance: 'beta', reason: 'map_contribution_newer', grammar: MAP_GRAMMAR + 1, pins_id: 'pins-2' }]);
+    // beta's previous entry is served as it was; alpha's new hash reached the host file
+    expect(result.contributions).toEqual([
+      { instance: 'alpha', hash: H2, grammar: 1, pins_id: 'pins-1', envelope: ENV_A },
+      { instance: 'beta', hash: H2, grammar: 1, pins_id: 'pins-1', envelope: ENV_B },
+    ]);
+    expect(parseNginxMap(live() ?? '')).toMatchObject({ envelopes: [ENV_A, ENV_B].sort(), hash: H2 });
+    expect(log).toEqual([...lockedRun, 'configtest', 'reload', 'active', 'unlock']);
+    expect(exitCodeOf(result)).toBe(0);
+  });
+
+  test('RCY-258: a FABRICATED pin id or grammar (no renderer knows it) cannot veto a sibling either', async () => {
+    plant('alpha', contribution('alpha'), UID.alpha);
+    for (const fabricated of [{ grammar: 1, pinsId: 'zz' }, { grammar: 999, pinsId: 'pins-1' }]) {
+      plant('beta', fabricated, UID.beta); // never contributed before: nothing of beta's to hold
+      const result = await runHostMap(deps());
+      expect(['applied', 'unchanged']).toContain(result.outcome);
+      expect(result.contributions.map(c => c.instance)).toEqual(['alpha']);
+      expect(result.refused).toEqual([{ instance: 'beta', reason: 'map_contribution_newer', grammar: fabricated.grammar, pins_id: fabricated.pinsId }]);
+      expect(live()).toBe(ENGINE_MAP_H1);
+    }
   });
 
   test('a contribution whose lstat uid is not its declared agent is refused, and never read', async () => {
@@ -316,8 +343,8 @@ describe('refusals', () => {
       facts: { type: 'file' as const, uid: 1, size: 2 },
     }));
     const plan = planHostMap({ entries, identities: {}, bindings: {}, previous: null });
-    expect(plan.kind === 'render' && plan.invalid).toBe(CONTRIB_SCAN_CAP + 5);
-    expect(plan.kind === 'render' && plan.kept).toEqual([]);
+    expect(plan.invalid).toBe(CONTRIB_SCAN_CAP + 5);
+    expect(plan.kept).toEqual([]);
   });
 
   test("RCX-265: a sibling's dotfiles and foreign names never use up the cap — a real contribution behind 600 of them is kept", () => {
@@ -342,6 +369,92 @@ describe('refusals', () => {
     expect(plan.kind === 'render' && plan.kept.map(entry => entry.instance)).toEqual(['beta']);
     // the 300 undeclared names are refused (counted), the dotfiles skipped
     expect(plan.kind === 'render' && plan.invalid).toBe(300);
+  });
+
+  test('RCY-264: a name that is not exactly <instance>.json never speaks for that instance: counted invalid, never recorded', async () => {
+    plant('beta', contribution('beta', ENV_B, H2), UID.beta);
+    for (const name of ['beta', 'beta.json.bak', 'beta.jsonl', 'beta-x.json']) {
+      writeFileSync(join(CONTRIB, name), 'x');
+      uids.set(join(CONTRIB, name), UID.alpha); // planted by the sibling alpha
+    }
+    const result = await runHostMap(deps());
+    expect(result.refused).toEqual([]);
+    expect(result.invalid).toBe(4);
+    expect(result.contributions.map(c => c.instance)).toEqual(['beta']);
+  });
+
+  test("RCY-264: the owner is judged before the size — a sibling's oversized file in a victim's name is foreign", () => {
+    const plan = planHostMap({
+      entries: [{ name: 'beta.json', facts: { type: 'file', uid: UID.alpha, size: MAX_CONTRIBUTION_BYTES + 1 } }],
+      identities: { alpha: UID.alpha, beta: UID.beta },
+      bindings: {},
+      previous: null,
+    });
+    expect(plan.refused).toEqual([{ instance: 'beta', reason: 'map_contribution_foreign' }]);
+  });
+
+  test("RCY-264: an instance-shaped name that is an Object prototype key is undeclared, never matched to a prototype member", () => {
+    const plan = planHostMap({
+      entries: ['constructor', 'tostring', 'valueof'].map(name => ({ name: `${name}.json`, facts: { type: 'file' as const, uid: UID.alpha, size: 2 } })),
+      identities: { alpha: UID.alpha },
+      bindings: {},
+      previous: null,
+    });
+    expect(plan.refused.map(entry => entry.reason)).toEqual(['undeclared', 'undeclared', 'undeclared']);
+  });
+
+  test('RCY-264: 15 000 planted undeclared names — refusals capped, result.json far below what root reads back, seq keeps counting', () => {
+    const entries = Array.from({ length: 15_000 }, (_, i) => ({
+      name: `a${String(i).padStart(5, '0')}.json`,
+      facts: { type: 'file' as const, uid: UID.alpha, size: 1 },
+    }));
+    const beta = { name: 'beta.json', facts: { type: 'file' as const, uid: UID.alpha, size: 1 } }; // a declared victim, squatted
+    const plan = planHostMap({ entries: [...entries, beta], identities: { alpha: UID.alpha, beta: UID.beta }, bindings: {}, previous: null });
+    expect(plan.invalid).toBe(15_001);
+    expect(plan.refused.filter(entry => entry.reason === 'undeclared')).toHaveLength(UNDECLARED_REFUSALS_CAP);
+    // a declared instance's refusal is never crowded out by the cap
+    expect(plan.refused).toContainEqual({ instance: 'beta', reason: 'map_contribution_foreign' });
+  });
+
+  test('RCY-264: on disk, seq increments across renders under the flood (result.json stays readable)', async () => {
+    plant('alpha', contribution('alpha'), UID.alpha);
+    for (let i = 0; i < 3000; i++) writeFileSync(join(CONTRIB, `z${String(i).padStart(5, '0')}.json`), '{}');
+    const first = await runHostMap(deps());
+    const second = await runHostMap(deps());
+    expect([first.seq, second.seq]).toEqual([1, 2]);
+    expect(second.invalid).toBe(3000);
+    expect(statSync(RESULT).size).toBeLessThan(ROOT_RECORD_MAX / 64);
+  });
+
+  test('RCY-106: an entry swapped for a FIFO after the lstat is judged as the FIFO — opened without waiting for a writer', async () => {
+    plant('alpha', contribution('alpha'), UID.alpha);
+    const fifo = join(CONTRIB, 'beta.json');
+    expect(Bun.spawnSync(['mkfifo', fifo]).exitCode).toBe(0);
+    uids.set(fifo, UID.beta);
+    lstatAs.set(fifo, 'file'); // root's lstat saw beta's regular file; the open meets the FIFO
+    // A writer that opens the FIFO after 2 s: a blocking open would wait for it (in the attack: forever).
+    const writer = Bun.spawn(['sh', '-c', 'sleep 2; exec 3>"$0"; sleep 5', fifo]);
+    try {
+      const started = performance.now();
+      const result = await runHostMap(deps());
+      expect(performance.now() - started).toBeLessThan(1000);
+      expect(result.refused).toEqual([{ instance: 'beta', reason: 'map_contribution_foreign' }]);
+      expect(result.contributions.map(c => c.instance)).toEqual(['alpha']);
+      expect(log).toEqual([...lockedRun, 'configtest', 'reload', 'active', 'unlock']);
+    } finally {
+      writer.kill();
+    }
+  });
+
+  test('RCY-106: an entry swapped for a symlink after the lstat is never followed: foreign', async () => {
+    plant('alpha', contribution('alpha'), UID.alpha);
+    const link = join(CONTRIB, 'beta.json');
+    symlinkSync(join(CONTRIB, 'alpha.json'), link);
+    lstatAs.set(link, 'file');
+    uids.set(link, UID.beta);
+    const result = await runHostMap(deps());
+    expect(result.refused).toEqual([{ instance: 'beta', reason: 'map_contribution_foreign' }]);
+    expect(result.contributions.map(c => c.instance)).toEqual(['alpha']);
   });
 
   test('a rebind is refused and the BOUND envelope keeps being served', async () => {
