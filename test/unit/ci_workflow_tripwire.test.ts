@@ -1010,12 +1010,18 @@ const WRITE_SCOPE_ALLOWANCES: Readonly<Record<string, string>> = {
 };
 
 /**
- * Every `permissions:` grant in a workflow, attributed to its holder: `(top-level)` for
- * the `permissions:` key at column 0 before `jobs:`, else the job id (jobBlocks). A
- * grant is `write-all` / `read-all` (the scalar forms) or `<scope>: <level>` (block or
- * flow mapping). Anything this reader does not understand — an expression, an anchor, an
- * unknown level, a `permissions:` line no holder claims — is a FAULT, never a skip: an
- * unread value is exactly where a write would hide.
+ * Every `permissions` grant in a workflow, attributed to its holder: `(top-level)` for
+ * the workflow-wide key, else the job id — read from the PARSED workflow
+ * (Bun.YAML.parse), so the census sees exactly the keys GitHub sees, whatever their
+ * spelling (`permissions:`, `"permissions":`, `permissions :`, `? permissions`, an
+ * alias `*p`). Every `jobs.<id>` is a holder, a reusable-workflow call (`uses:`)
+ * included: its `permissions` caps the token the called workflow runs with. A grant is
+ * `write-all` / `read-all` (the scalar forms, scope `*`) or `<scope>: <level>` (a
+ * mapping). Anything this reader does not interpret — an unparseable file, a non-map
+ * workflow / `jobs` / job, an expression, an unknown level, a null or a non-string /
+ * non-map value — is a FAULT, never a skip: an unread value is exactly where a write
+ * would hide. A DUPLICATE key parses last-wins here; GitHub refuses the workflow
+ * (`'permissions' is already defined`), so it never runs with either value.
  */
 function permissionGrants(src: string): {
 	grants: Array<{ holder: string; scope: string; level: string }>;
@@ -1023,45 +1029,40 @@ function permissionGrants(src: string): {
 } {
 	const grants: Array<{ holder: string; scope: string; level: string }> = [];
 	const faults: string[] = [];
-	let attributed = 0;
-	const readBlock = (holder: string, text: string, keyLine: RegExp): void => {
-		const lines = text.split('\n');
-		for (let i = 0; i < lines.length; i++) {
-			const key = (lines[i] as string).match(keyLine);
-			if (key === null) continue;
-			attributed++;
-			const indent = (key[1] ?? '').length;
-			const inline = (key[2] ?? '').replace(/\s+#.*$/, '').trim();
-			const pair = (raw: string, where: string): void => {
-				const m = raw.trim().match(/^([a-z-]+):\s*(read|write|none)$/);
-				if (m === null) faults.push(`${holder}: unreadable permissions ${where} '${raw.trim()}'`);
-				else grants.push({ holder, scope: m[1] as string, level: m[2] as string });
-			};
-			if (inline === 'write-all' || inline === 'read-all') {
-				grants.push({ holder, scope: '*', level: inline });
-			} else if (/^\{.*\}$/.test(inline)) {
-				const body = inline.slice(1, -1).trim();
-				if (body !== '') for (const raw of body.split(',')) pair(raw, 'flow entry');
-			} else if (inline !== '') {
-				faults.push(`${holder}: unreadable permissions value '${inline}'`);
-			} else {
-				for (let j = i + 1; j < lines.length; j++) {
-					const line = lines[j] as string;
-					if (line.trim() === '' || line.trim().startsWith('#')) continue;
-					if ((line.match(/^\s*/)?.[0].length ?? 0) <= indent) break;
-					pair(line.replace(/\s+#.*$/, ''), 'entry');
-				}
+	const isMap = (v: unknown): v is Record<string, unknown> =>
+		typeof v === 'object' && v !== null && !Array.isArray(v);
+	const read = (holder: string, value: unknown): void => {
+		if (value === 'write-all' || value === 'read-all') {
+			grants.push({ holder, scope: '*', level: value });
+		} else if (isMap(value)) {
+			for (const [scope, level] of Object.entries(value)) {
+				if (/^[a-z-]+$/.test(scope) && (level === 'read' || level === 'write' || level === 'none'))
+					grants.push({ holder, scope, level });
+				else
+					faults.push(
+						`${holder}: unreadable permissions entry '${scope}: ${JSON.stringify(level)}'`,
+					);
 			}
+		} else {
+			faults.push(
+				`${holder}: unreadable permissions value ${JSON.stringify(value) ?? 'undefined'}`,
+			);
 		}
 	};
-	const jobsAt = src.search(/^jobs:/m);
-	readBlock(TOP_LEVEL, jobsAt === -1 ? src : src.slice(0, jobsAt), /^()permissions:(.*)$/);
-	for (const [id, block] of jobBlocks(src)) readBlock(id, block, /^(\s+)permissions:(.*)$/);
-	const declared = src.split('\n').filter((l) => /^\s*permissions:/.test(l)).length;
-	if (declared !== attributed)
-		faults.push(
-			`${declared} \`permissions:\` keys but ${attributed} attributed to the workflow or a job — a block no holder claims is a block nobody checks`,
-		);
+	let doc: unknown;
+	try {
+		doc = Bun.YAML.parse(src);
+	} catch (error) {
+		return { grants, faults: [`unparseable workflow — ${(error as Error).message}`] };
+	}
+	if (!isMap(doc)) return { grants, faults: ['the workflow is not a mapping'] };
+	if (Object.hasOwn(doc, 'permissions')) read(TOP_LEVEL, doc.permissions);
+	if (!Object.hasOwn(doc, 'jobs')) return { grants, faults };
+	if (!isMap(doc.jobs)) return { grants, faults: [...faults, '`jobs` is not a mapping'] };
+	for (const [id, job] of Object.entries(doc.jobs)) {
+		if (!isMap(job)) faults.push(`${id}: the job is not a mapping`);
+		else if (Object.hasOwn(job, 'permissions')) read(id, job.permissions);
+	}
 	return { grants, faults };
 }
 
@@ -1577,7 +1578,10 @@ describe('CI workflow tripwire', () => {
 	// worse, not better.
 	test('every workflow declares a top-level permissions block', () => {
 		const offenders = allWorkflows
-			.filter(({ src }) => !/^permissions:/m.test(src))
+			.filter(({ src }) => {
+				const doc = Bun.YAML.parse(src) as Record<string, unknown> | null;
+				return doc === null || typeof doc !== 'object' || !Object.hasOwn(doc, 'permissions');
+			})
 			.map(({ rel }) => rel);
 		expect(
 			offenders,
@@ -1592,7 +1596,9 @@ describe('CI workflow tripwire', () => {
 	// RCY-404: it read only the TOP-LEVEL block, so a job's own `permissions:
 	// write-all` or `contents: write` passed. Now every block, top-level and each
 	// job's, is read (permissionGrants), and every other write scope is held to
-	// WRITE_SCOPE_ALLOWANCES per (workflow, holder) — exactly.
+	// WRITE_SCOPE_ALLOWANCES per (workflow, holder) — exactly. Read from the PARSED
+	// workflow: a line reader keyed on the bare `permissions:` spelling passed
+	// `"permissions": write-all` / `permissions : write-all`, which GitHub honours.
 	test('no workflow or job grants itself blanket write', () => {
 		const faults: string[] = [];
 		const writes: string[] = [];
@@ -1903,8 +1909,57 @@ describe('CI workflow tripwire', () => {
 			'planted.yml build packages: write — not in WRITE_SCOPE_ALLOWANCES (add it with its reason)',
 		]);
 		expect(refused('    permissions: ${{ inputs.perms }}\n')).toHaveLength(1);
-		// A job header jobBlocks does not split on (trailing comment) as the FIRST job: its
-		// block is dropped with the `jobs:` preamble — the unattributed key is the refusal.
+		// Every KEY SPELLING GitHub reads as `permissions` (quoted, spaced, explicit-key,
+		// an alias) is the same grant: the census reads the parsed workflow, not a spelling.
+		for (const key of ['"permissions"', "'permissions'", 'permissions ', '? permissions\n    ']) {
+			expect(refused(`    ${key}: write-all\n`), key).toEqual([
+				'planted.yml build: permissions grants write-all',
+			]);
+			expect(refused(`    ${key}:\n      contents: write\n`), key).toEqual([
+				'planted.yml build: contents: write — push rights for a job that reads',
+			]);
+		}
+		expect(
+			blanketWriteFaults(
+				'planted.yml',
+				'"permissions": write-all\njobs:\n  build:\n    steps: []\n',
+			).faults,
+		).toEqual(['planted.yml (top-level): permissions grants write-all']);
+		expect(
+			refused('    permissions: &p\n      contents: read\n  other:\n    permissions: *p\n'),
+		).toEqual([]);
+		expect(
+			blanketWriteFaults(
+				'planted.yml',
+				'permissions: &w write-all\njobs:\n  build:\n    permissions: *w\n    steps: []\n',
+			).faults,
+		).toEqual([
+			'planted.yml (top-level): permissions grants write-all',
+			'planted.yml build: permissions grants write-all',
+		]);
+		// A reusable-workflow CALL is a job too: its `permissions` caps the called workflow's token.
+		expect(
+			blanketWriteFaults(
+				'planted.yml',
+				'permissions: {}\njobs:\n  call:\n    uses: ./.github/workflows/x.yml\n    "permissions": write-all\n',
+			).faults,
+		).toEqual(['planted.yml call: permissions grants write-all']);
+		// Values the reader cannot interpret are FAULTS: an unknown level, a non-string /
+		// non-map value, an empty key, a non-map job or `jobs`.
+		expect(refused('    permissions:\n      contents: admin\n')).toHaveLength(1);
+		expect(refused('    permissions: [write-all]\n')).toHaveLength(1);
+		expect(refused('    permissions:\n')).toHaveLength(1);
+		expect(refused('    permissions: true\n')).toHaveLength(1);
+		expect(refused('    permissions:\n      contents: ${{ inputs.level }}\n')).toHaveLength(1);
+		expect(
+			blanketWriteFaults('planted.yml', 'permissions: {}\njobs: write-all\n').faults,
+		).toHaveLength(1);
+		expect(
+			blanketWriteFaults('planted.yml', 'permissions: {}\njobs:\n  build: write-all\n').faults,
+		).toHaveLength(1);
+		expect(blanketWriteFaults('planted.yml', 'permissions: [\n').faults).toHaveLength(1);
+		// A job header with a trailing comment, as the FIRST job (the shape a line reader
+		// dropped with the `jobs:` preamble), is still a job.
 		expect(
 			blanketWriteFaults(
 				'planted.yml',

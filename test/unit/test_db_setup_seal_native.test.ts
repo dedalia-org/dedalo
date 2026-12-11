@@ -11,15 +11,24 @@
  * The gate BUILDS the situation: a scratch `zz…` database, sealed, uncommented;
  * runs the real script at it; asserts the refusal AND that the seal still holds.
  * Mutation-checked: restoring the unconditional ALTER turns the seal leg red.
+ *
+ * The LIFT leg builds the other half: a sealed scratch database whose COMMENT is the
+ * suite purpose (what test:db:setup stamps beside the marker) is lifted out loud, and
+ * still refused, because a comment alone is not provenance (no marker row). Honest
+ * limit: that test:db:setup's own stamp lands is proven by the next suite rebuild
+ * reading its comment back, not here (a full build takes minutes, not a unit leg).
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
 import { readEnv } from '../../src/config/env.ts';
 import { resolvePgBinary } from '../../src/core/install/pg_bin.ts';
+import { TEST_MARKER_PURPOSE } from '../../src/core/test_data/test_database_marker_constants.ts';
 import { suitePsqlConnArgs, suitePsqlEnv } from '../helpers/suite_pg.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
 const SCRATCH = `zz_c12_sealed_probe_${process.pid}`;
+/** A sealed database carrying the suite purpose as its COMMENT — a dead test:shard leftover. */
+const SCRATCH_STAMPED = `zz_c12_sealed_stamped_${process.pid}`;
 const user = readEnv('DB_USER') ?? readEnv('DEDALO_USERNAME_CONN') ?? '';
 const password = readEnv('DB_PASSWORD') ?? readEnv('DEDALO_PASSWORD_CONN') ?? '';
 
@@ -44,18 +53,36 @@ function psql(sql: string): string {
 	return proc.stdout.toString().trim();
 }
 
-const allowsConnections = (): string =>
-	psql(`SELECT datallowconn::text FROM pg_database WHERE datname = '${SCRATCH}'`);
+const allowsConnections = (db: string = SCRATCH): string =>
+	psql(`SELECT datallowconn::text FROM pg_database WHERE datname = '${db}'`);
+
+/** The real script, pointed at `db`; its exit code and both streams. */
+function runSetup(db: string): { exitCode: number | null; output: string } {
+	const run = Bun.spawnSync(['bun', join(REPO, 'scripts', 'test_db_setup.ts')], {
+		cwd: REPO,
+		env: { ...process.env, DEDALO_TEST_DATABASE: db },
+		stdout: 'pipe',
+		stderr: 'pipe',
+	});
+	return { exitCode: run.exitCode, output: `${run.stdout.toString()}\n${run.stderr.toString()}` };
+}
 
 beforeAll(() => {
 	psql(`DROP DATABASE IF EXISTS "${SCRATCH}"`);
 	psql(`CREATE DATABASE "${SCRATCH}"`);
 	psql(`ALTER DATABASE "${SCRATCH}" WITH ALLOW_CONNECTIONS false`);
-}, 60_000); // CREATE DATABASE copies template1: seconds on a busy cluster
+	psql(`DROP DATABASE IF EXISTS "${SCRATCH_STAMPED}"`);
+	psql(`CREATE DATABASE "${SCRATCH_STAMPED}"`);
+	// The stamp as test:db:setup writes it: the same constant, as a dollar-quoted literal.
+	psql(`COMMENT ON DATABASE "${SCRATCH_STAMPED}" IS $purpose$${TEST_MARKER_PURPOSE}$purpose$`);
+	psql(`ALTER DATABASE "${SCRATCH_STAMPED}" WITH ALLOW_CONNECTIONS false`);
+}, 120_000); // CREATE DATABASE copies template1: seconds on a busy cluster
 
 afterAll(() => {
-	psql(`ALTER DATABASE "${SCRATCH}" WITH ALLOW_CONNECTIONS true`);
-	psql(`DROP DATABASE IF EXISTS "${SCRATCH}"`);
+	for (const db of [SCRATCH, SCRATCH_STAMPED]) {
+		psql(`ALTER DATABASE "${db}" WITH ALLOW_CONNECTIONS true`);
+		psql(`DROP DATABASE IF EXISTS "${db}"`);
+	}
 }, 60_000);
 
 describe('RCY-367 — a sealed database without the suite comment stays sealed', () => {
@@ -69,16 +96,23 @@ describe('RCY-367 — a sealed database without the suite comment stays sealed',
 	});
 
 	test('test:db:setup refuses, says SEALED, and leaves the seal in place', () => {
-		const run = Bun.spawnSync(['bun', join(REPO, 'scripts', 'test_db_setup.ts')], {
-			cwd: REPO,
-			env: { ...process.env, DEDALO_TEST_DATABASE: SCRATCH },
-			stdout: 'pipe',
-			stderr: 'pipe',
-		});
-		const output = `${run.stdout.toString()}\n${run.stderr.toString()}`;
-		expect(run.exitCode).toBe(1);
+		const { exitCode, output } = runSetup(SCRATCH);
+		expect(exitCode).toBe(1);
 		expect(output).toContain('SEALED');
 		expect(output).not.toContain('lifted');
 		expect(allowsConnections()).toBe('false');
+	}, 60_000);
+});
+
+describe('RCY-367 — a sealed database WITH the suite comment is a dead shard leftover: lifted', () => {
+	test('the seal is lifted out loud, then the marker check still refuses a DB with no marker row', () => {
+		expect(allowsConnections(SCRATCH_STAMPED)).toBe('false'); // the situation is real
+		const { exitCode, output } = runSetup(SCRATCH_STAMPED);
+		expect(output).toContain('lifted a leftover test:shard seal');
+		expect(allowsConnections(SCRATCH_STAMPED)).toBe('true');
+		// the comment alone is not provenance: no marker row, so refused and nothing dropped
+		expect(exitCode).toBe(1);
+		expect(output).toContain('carries no');
+		expect(psql(`SELECT count(*) FROM pg_database WHERE datname = '${SCRATCH_STAMPED}'`)).toBe('1');
 	}, 60_000);
 });

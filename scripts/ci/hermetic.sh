@@ -335,6 +335,7 @@ HERMETIC_TRIPWIRES=(
 	test/unit/proxy_trust_tripwire.test.ts
 	test/unit/client_serving.test.ts
 	test/unit/docs_locator_shape_tripwire.test.ts
+	test/unit/docs_account_sql_tripwire.test.ts
 	test/unit/external_config_narrowing_census.test.ts
 	test/unit/structure_context_own_census.test.ts
 	test/unit/external_registry_totality_tripwire.test.ts

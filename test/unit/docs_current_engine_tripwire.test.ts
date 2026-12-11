@@ -237,6 +237,13 @@ function hits(file: string, pattern: RegExp): string[] {
  * Dead anchors in a page another workstream holds open (Phase C, 2026-12-11). Each is that
  * owner's one-line fix; SHRINK-ONLY — the leg reds when an entry stops being dead.
  */
+/**
+ * Anti-vacuity floor for the anchor leg: it resolved 1886 fragment links when it landed
+ * (2026-12-11). The floor sits well below that so ordinary doc edits never trip it — it
+ * exists to catch the WALK going blind (0, or a collapse), not to pin the corpus size.
+ */
+const RESOLVED_FRAGMENT_FLOOR = 1500;
+
 const KNOWN_DEAD_ANCHORS: ReadonlyMap<string, string> = new Map([
 	[
 		'docs/core/areas/area_maintenance.md → ../../development/ts_install_internals.md#seed',
@@ -481,6 +488,7 @@ describe('docs current-engine tripwire', () => {
 		// the FILE only. The slugger below is mkdocs's (Python-Markdown toc), not GitHub's.
 		const offenders: string[] = [];
 		const stillDead = new Set<string>();
+		let resolvedFragments = 0;
 		for (const file of docsTextFiles()) {
 			if (!file.endsWith('.md') || file === 'change_log.md') continue;
 			const fullPath = join(DOCS_DIR, file);
@@ -492,7 +500,10 @@ describe('docs current-engine tripwire', () => {
 				if (fragment === '') continue;
 				const target = path === '' ? fullPath : resolve(dirname(fullPath), path);
 				if (!target.endsWith('.md') || !existsSync(target)) continue; // the leg above owns that
-				if (pageAnchors(target).has(decodeURIComponent(fragment))) continue;
+				if (pageAnchors(target).has(decodeURIComponent(fragment))) {
+					resolvedFragments++;
+					continue;
+				}
 				const known = `docs/${file} → ${raw}`;
 				if (KNOWN_DEAD_ANCHORS.has(known)) stillDead.add(known);
 				else offenders.push(known);
@@ -502,6 +513,10 @@ describe('docs current-engine tripwire', () => {
 		// shrink-only: an entry whose link was fixed must leave the list in the same change
 		const stale = [...KNOWN_DEAD_ANCHORS.keys()].filter((known) => !stillDead.has(known));
 		expect(stale, 'KNOWN_DEAD_ANCHORS entry no longer dead — delete it').toEqual([]);
+		// anti-vacuity: the walk really reads and resolves fragment links. A change to
+		// MD_LINK / stripCode / the scheme filter that stops extracting them goes red here,
+		// not silently green once KNOWN_DEAD_ANCHORS is empty.
+		expect(resolvedFragments).toBeGreaterThanOrEqual(RESOLVED_FRAGMENT_FLOOR);
 	});
 
 	test('the anchor slugger is mkdocs-faithful (controls)', () => {

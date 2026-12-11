@@ -14,8 +14,8 @@
  *    Baking a guess would write a wrong path into the .env and look like it worked.
  */
 
-import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { afterAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -343,8 +343,19 @@ describe('the .env writer (formatEnvValue + mergeMigratedEnv)', () => {
 		}
 	});
 
-	test('merge: an existing key is never rewritten, new keys appended, comments kept, backup copied', () => {
+	/** Every merge leg's scratch dir, removed after the file (a .env + backups each). */
+	const scratchDirs: string[] = [];
+	const scratch = (): string => {
 		const dir = mkdtempSync(join(tmpdir(), 'dedalo-mig-'));
+		scratchDirs.push(dir);
+		return dir;
+	};
+	afterAll(() => {
+		for (const dir of scratchDirs) rmSync(dir, { recursive: true, force: true });
+	});
+
+	test('merge: an existing key is never rewritten, new keys appended, comments kept, backup copied', () => {
+		const dir = scratch();
 		const target = join(dir, '.env');
 		const original = '# operator notes\nENTITY=mine\nDB_HOST=db.internal\n';
 		writeFileSync(target, original);
@@ -364,10 +375,11 @@ describe('the .env writer (formatEnvValue + mergeMigratedEnv)', () => {
 		expect(result.backupPath).toBe(`${target}.bak.1`);
 		expect(readFileSync(`${target}.bak.1`, 'utf8')).toBe(original); // a COPY: target never moved away
 		expect(statSync(target).mode & 0o777).toBe(0o600);
+		expect(readdirSync(dir).sort()).toEqual(['.env', '.env.bak.1']); // no tmp left behind
 	});
 
 	test('merge: a refused value leaves the target untouched (formatted before any write)', () => {
-		const dir = mkdtempSync(join(tmpdir(), 'dedalo-mig-'));
+		const dir = scratch();
 		const target = join(dir, '.env');
 		writeFileSync(target, 'ENTITY=mine\n');
 		expect(() =>

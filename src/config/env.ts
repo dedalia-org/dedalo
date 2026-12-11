@@ -142,7 +142,7 @@ function isAmbiguousEnvValue(value: string): boolean {
  * each `"` escaped. Empty is written `""`. A CR, LF or NUL cannot live on one line — a
  * newline would START A NEW `KEY=` LINE (key injection, OPS-02) — so it is refused, never
  * written. The installer's envQuote (core/install/config_persist.ts) writes a stricter
- * subset of the same reader's grammar. Gate: test/unit/config_migration_writer_native.test.ts.
+ * subset of the same reader's grammar. Gate: test/unit/config_migration.test.ts.
  */
 export function formatEnvValue(value: string): string {
 	if (/[\r\n\0]/.test(value)) throw new EnvValueRefusal();

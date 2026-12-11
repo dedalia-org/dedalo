@@ -25,8 +25,8 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Glob } from 'bun';
 import { ACCOUNT_TRANSITION_COMPONENTS } from '../../src/core/security/revocation.ts';
+import { docsPages } from '../helpers/docs_corpus.ts';
 
 const DOCS = join(import.meta.dir, '..', '..', 'docs');
 
@@ -70,16 +70,18 @@ function namesAnAccount(text: string): boolean {
 }
 
 /**
- * "in SQL", "by SQL", "directly in SQL"… in a sentence that is not itself a warning against it
- * ("never in SQL", "an UPDATE in SQL does none of that"): a negation anywhere in the SENTENCE
- * makes it a prohibition, not an instruction.
+ * "in SQL", "by SQL", "directly in SQL"… in a CLAUSE that is not itself a warning against it
+ * ("never in SQL", "an UPDATE in SQL does none of that"). The negation must share the
+ * phrase's clause: a sentence is cut at `;`, `:` and dashes, so "Reset the password in SQL
+ * — no restart is needed" stays an instruction (its "no" governs another clause).
  */
 function instructsSql(text: string): boolean {
 	const phrase = /\b(?:in|by|with|via|through|using)\s+(?:raw\s+|plain\s+|direct\s+)?SQL\b/i;
 	const negation = /\b(?:never|not|no|none|nothing|cannot|don't|doesn't|must not)\b/i;
 	return text
 		.split(/(?<=[.!?])\s+/)
-		.some((sentence) => phrase.test(sentence) && !negation.test(sentence));
+		.flatMap((sentence) => sentence.split(/\s*(?:[;:\u2014\u2013]|\s-\s)\s*/))
+		.some((clause) => phrase.test(clause) && !negation.test(clause));
 }
 
 /** Every prose paragraph (fenced blocks skipped) that tells the reader to change an account in SQL. */
@@ -133,15 +135,15 @@ function accountSqlWrites(file: string, text: string): SqlWrite[] {
 	return out;
 }
 
-function markdownPages(): string[] {
-	return [...new Glob('**/*.md').scanSync({ cwd: DOCS })]
-		.filter((f) => f !== 'change_log.md')
-		.sort();
-}
+/** The manual's pages (the shared docs lister), docs/-relative; the generated change log aside. */
+const PAGES: readonly string[] = docsPages()
+	.map((page) => page.slice('docs/'.length))
+	.filter((f) => f !== 'change_log.md');
 
 describe('RCX-071 — account changes by SQL are a fallback, never the procedure', () => {
 	test('every account-SQL block sits under a fallback heading that ends the sessions', () => {
-		const writes = markdownPages().flatMap((file) =>
+		expect(PAGES.length).toBeGreaterThan(200); // the walk floor: the whole manual is read
+		const writes = PAGES.flatMap((file) =>
 			accountSqlWrites(file, readFileSync(join(DOCS, file), 'utf8')),
 		);
 		// anti-vacuity: the one legitimate block (root, engine cannot start) is seen
@@ -169,7 +171,7 @@ describe('RCX-071 — account changes by SQL are a fallback, never the procedure
 	});
 
 	test('no prose tells the reader to change an account in SQL outside the fallback', () => {
-		const prose = markdownPages().flatMap((file) =>
+		const prose = PAGES.flatMap((file) =>
 			accountSqlProse(file, readFileSync(join(DOCS, file), 'utf8')),
 		);
 		const offenders = prose
@@ -196,6 +198,13 @@ describe('RCX-071 — account changes by SQL are a fallback, never the procedure
 			'Set or reset a password in the Users section, never in SQL. An `UPDATE` of `matrix_users` in SQL does none of that.',
 		].join('\n');
 		expect(accountSqlProse('planted.md', negated)).toEqual([]);
+		// a negation in ANOTHER clause does not excuse the instruction (RCY review)
+		const strayNo = [
+			'## Users',
+			'',
+			"Reset the user's password directly in SQL on `matrix_users` \u2014 no restart is needed.",
+		].join('\n');
+		expect(accountSqlProse('planted.md', strayNo).length).toBe(1);
 		const fallback = [
 			'### Fallback: the engine cannot start',
 			'',
@@ -211,9 +220,7 @@ describe('RCX-071 — account changes by SQL are a fallback, never the procedure
 	test('no page claims the password is saved without hashing', () => {
 		const claim =
 			/(?:no save-time hashing|hashing on save is not implemented|plain string column)/i;
-		const offenders = markdownPages().filter((file) =>
-			claim.test(readFileSync(join(DOCS, file), 'utf8')),
-		);
+		const offenders = PAGES.filter((file) => claim.test(readFileSync(join(DOCS, file), 'utf8')));
 		expect(offenders).toEqual([]);
 	});
 });

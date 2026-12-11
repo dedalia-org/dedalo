@@ -152,6 +152,7 @@ const TRIPWIRES = [
 	'test/unit/docs_versioning_tripwire.test.ts',
 	'test/unit/docs_manual_install_tripwire.test.ts',
 	'test/unit/docs_locator_shape_tripwire.test.ts',
+	'test/unit/docs_account_sql_tripwire.test.ts',
 	'test/unit/css_build_tripwire.test.ts',
 	'test/unit/css_token_duplication_tripwire.test.ts',
 	'test/unit/css_corpus_tripwire.test.ts',

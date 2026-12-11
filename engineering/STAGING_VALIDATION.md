@@ -220,14 +220,18 @@ of the live install. A bare `bun test` or `bun run dev` cannot do it: `bun test`
 always repoints to the marked SUITE database (`<DB_NAME>_test`) and the parity
 gates replay the frozen fixture store, so neither ever reads the migrated data;
 a dev server started without a repoint serves the live database. Start one with
-its OWN private directory (a copy, so sessions, `ts_state.json` and the `.env`
-it reads are the rehearsal's), its own socket and port, and the background
+its OWN private directory (a fresh one holding a copy of the `.env` and
+`ts_state.json` only, so sessions and state are the rehearsal's — never a copy of
+the whole private directory: by default it also holds the backup dumps, and a
+second copy of them on the database's volume is how a disk fills), its own socket
+and port, and the background
 schedulers off (a diffusion run from a scratch copy would publish it).
 `MEDIA_PATH` still names the live media tree: the smoke READS media and never
 uploads, rotates or deletes a file:
 
 ```bash
-cp -a ../private <scratch_private>
+mkdir -m 700 <scratch_private> && cp -p ../private/.env <scratch_private>/
+[ ! -e ../private/ts_state.json ] || cp -p ../private/ts_state.json <scratch_private>/
 DEDALO_PRIVATE_DIR=<scratch_private> DB_NAME=<scratch_db> \
   SERVER_UNIX_SOCKET=<scratch_private>/rehearsal.sock SERVER_TCP_PORT=<free port> \
   DEDALO_DIFFUSION_SCHEDULER_ENABLED=false DEDALO_RETENTION_SCHEDULER_ENABLED=false \

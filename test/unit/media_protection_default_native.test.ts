@@ -34,6 +34,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseEnvFile } from '../../src/config/env.ts';
 import { classifyLegacyKey, encodeEnvValue } from '../../src/config/migration_map.ts';
+import type { DefineRecord } from '../../src/config/php_defines.ts';
 import { readMediaAccessMode } from '../../src/config/readers.ts';
 import { resolveModeSource } from '../../src/core/media/protection.ts';
 
@@ -246,5 +247,47 @@ describe('media protection: the real v6 fixture through the migration (E6)', () 
 		// The .env the script would write, read back by the engine's own reader.
 		const env = parseEnvFile(plan.planned.map(migratedEnvLine).join('\n'));
 		expect(readMediaAccessMode((key) => env[key])).toBe('publication');
+	});
+});
+
+/**
+ * The migrator's notice and its transform are ONE predicate: the operator is told "not
+ * carried" exactly when nothing is written. v6 honoured only a strict `true`
+ * (`DEDALO_PROTECT_MEDIA_FILES===true`), so `1` / 'yes' / false were OFF there; a string
+ * 'true' is carried as private (stricter, never weaker).
+ */
+describe('media protection: the migration notice agrees with what is written (E6)', () => {
+	test('every literal shape: notice ⇔ no mode key planned', async () => {
+		const { legacyMediaProtectionNotice, planV6Migration } = await import(
+			'../../scripts/lib/v6_config_migration.ts'
+		);
+		const cases: Array<{ value: unknown; carried: string | null }> = [
+			{ value: true, carried: 'private' },
+			{ value: 'true', carried: 'private' },
+			{ value: false, carried: null },
+			{ value: 1, carried: null },
+			{ value: 'yes', carried: null },
+		];
+		for (const { value, carried } of cases) {
+			const record: DefineRecord = {
+				name: 'DEDALO_PROTECT_MEDIA_FILES',
+				value,
+				raw: JSON.stringify(value),
+				kind: 'literal',
+				file: 'config.php',
+				line: 1,
+			};
+			const records = new Map([[record.name, record]]);
+			const planned = planV6Migration(records).planned.find(
+				(p) => p.key === 'DEDALO_MEDIA_ACCESS_MODE',
+			);
+			const notice = legacyMediaProtectionNotice(records);
+			expect({ value, written: planned?.value ?? null, notice: notice !== null }).toEqual({
+				value,
+				written: carried,
+				notice: carried === null,
+			});
+			if (notice !== null) expect(notice).toContain(JSON.stringify(value)); // names what v6 had
+		}
 	});
 });

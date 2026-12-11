@@ -7,10 +7,20 @@
  * The CLI (scripts/migrate_v6_config.ts) owns reading the v6 directory, the report and the
  * TOOL_CONFIG database moves; everything that decides WHAT is written, and HOW, is here.
  *
- * Gate: test/unit/config_migration_writer_native.test.ts (+ config_migration.test.ts).
+ * Gate: test/unit/config_migration.test.ts.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import {
+	closeSync,
+	existsSync,
+	fsyncSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeSync,
+} from 'node:fs';
 import { dirname } from 'node:path';
 import { formatEnvValue, parseEnvFile } from '../../src/config/env.ts';
 import {
@@ -59,10 +69,16 @@ export function legacyMediaProtectionNotice(
 	records: ReadonlyMap<string, DefineRecord>,
 ): string | null {
 	const legacy = records.get('DEDALO_PROTECT_MEDIA_FILES');
-	if (legacy === undefined || legacy.kind !== 'literal' || legacy.value === true) return null;
+	if (legacy === undefined || legacy.kind !== 'literal') return null;
+	// ONE predicate with the transform that writes the key: the notice fires exactly when
+	// the value is NOT carried (v6 itself honoured only a strict `true`; `false`, `1`,
+	// 'yes'… all meant OFF there, and all land on the fail-closed default here).
+	const transform = V6_MIGRATION.DEDALO_PROTECT_MEDIA_FILES?.transform;
+	if (transform !== undefined && transform(legacy.value) !== null) return null;
 	return [
-		'MEDIA ACCESS CHANGES: v6 DEDALO_PROTECT_MEDIA_FILES=false is NOT carried as "open media".',
-		'   false is the v6 sample default, not a choice, and v7 media is FAIL-CLOSED: logged-in users',
+		`MEDIA ACCESS CHANGES: v6 DEDALO_PROTECT_MEDIA_FILES=${JSON.stringify(legacy.value)} is NOT carried as "open media".`,
+		'   v6 protected media only on a strict true; anything else (false is the v6 sample default)',
+		'   is not a choice v7 honours, and v7 media is FAIL-CLOSED: logged-in users',
 		"   see everything, anonymous users only the published records' public qualities",
 		"   (DEDALO_MEDIA_ACCESS_MODE='publication'). If this install REALLY serves its whole media",
 		'   tree to anyone, set DEDALO_MEDIA_ACCESS_MODE=false in the .env by hand.',
@@ -155,6 +171,30 @@ export interface MergeResult {
 	readonly backupPath: string | null;
 }
 
+/** Write `body` at 0600 and fsync it before the caller renames or relies on it. */
+function writeDurably(path: string, body: string): void {
+	const fd = openSync(path, 'w', 0o600);
+	try {
+		writeSync(fd, body);
+		fsyncSync(fd);
+	} finally {
+		closeSync(fd);
+	}
+}
+
+/** fsync a directory so a rename into it survives a crash (no-op where unsupported). */
+function syncDirectory(dir: string): void {
+	let fd: number | null = null;
+	try {
+		fd = openSync(dir, 'r');
+		fsyncSync(fd);
+	} catch {
+		// Some filesystems refuse fsync on a directory; the rename is still atomic there.
+	} finally {
+		if (fd !== null) closeSync(fd);
+	}
+}
+
 /**
  * MERGE the planned keys into `target`, never rewriting it: `../private/.env` is
  * append-only. A key the target already defines is left exactly as the operator wrote it
@@ -185,13 +225,19 @@ export function mergeMigratedEnv(options: {
 	const body = (previous === null ? '' : previous.replace(/\n*$/, '\n')) + block;
 
 	mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
-	const tmp = `${target}.tmp.${process.pid}`;
-	writeFileSync(tmp, body, { mode: 0o600 });
 	let backupPath: string | null = null;
 	if (previous !== null) {
 		backupPath = `${target}.bak.${options.now ?? Date.now()}`;
-		writeFileSync(backupPath, previous, { mode: 0o600 });
+		writeDurably(backupPath, previous);
 	}
-	renameSync(tmp, target);
+	const tmp = `${target}.tmp.${process.pid}`;
+	try {
+		writeDurably(tmp, body);
+		renameSync(tmp, target);
+	} finally {
+		// A failed write must not leave a 0600 copy of the whole merged .env (secrets) behind.
+		rmSync(tmp, { force: true });
+	}
+	syncDirectory(dirname(target));
 	return { fresh, already, backupPath };
 }
