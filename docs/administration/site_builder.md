@@ -109,7 +109,7 @@ Exit codes, so a monitoring job can branch on them:
 |---|---|
 | `0` | The run did what it was asked, or there was nothing to do. |
 | `1` | `check` only: the host has drifted from its declaration. Nothing was written. |
-| `2` | The command line was not understood. |
+| `2` | The command line was not understood: an unknown option, a missing value, or a value given to a flag that takes none (`--purge-published=false` is refused, not read as "on"). |
 | `3` | An instance was refused — malformed, unknown, overlapping, still publishing, or waiting on a credential file only you can place. |
 | `4` | The work was attempted and failed. |
 

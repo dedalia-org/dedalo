@@ -411,6 +411,58 @@ interface MutableArgs {
   help: boolean;
 }
 
+/** The one positional word: the verb. Words consumed beyond it (0), or the refusal. */
+function readVerb(token: string, state: MutableArgs): number | string {
+  if (state.verb !== null) {
+    return `provision: unexpected argument '${token}' — one verb per run (already reading '${state.verb}').`;
+  }
+  state.verb = token;
+  return 0;
+}
+
+/**
+ * One dashed token (and, for a value option written `--flag value`, the word after it). How
+ * many words beyond the token were consumed, or the refusal.
+ *
+ * `--flag=value` and `--flag value` are both accepted for a VALUE option: the first is what a
+ * script writes, the second is what a person types, and refusing either would be a trap. A
+ * BOOLEAN flag takes no value, and one written with one is REFUSED (RCY-283): ignoring it made
+ * `--purge-published=false` turn the purge ON — a run that did the opposite of what was typed.
+ */
+function readOption(argv: readonly string[], index: number, state: MutableArgs): number | string {
+  const token = argv[index] ?? '';
+  const equals = token.indexOf('=');
+  const name = equals === -1 ? token : token.slice(0, equals);
+  const inlineValue = equals === -1 ? null : token.slice(equals + 1);
+
+  const boolean = BOOLEAN_OPTIONS[name];
+  if (boolean) {
+    if (inlineValue !== null) return `provision: ${name} takes no value (given '${token}'). Nothing was read and nothing was written.`;
+    boolean(state);
+    return 0;
+  }
+  const option = VALUE_OPTIONS[name];
+  if (!option) return `provision: unknown option '${name}'. Nothing was read and nothing was written.`;
+  return readValue(argv, index, inlineValue, name, option, state);
+}
+
+/** A value option's value: inline, or the next word when it is not itself a flag. */
+function readValue(
+  argv: readonly string[],
+  index: number,
+  inlineValue: string | null,
+  name: string,
+  option: { readonly needs: string; readonly take: (state: MutableArgs, value: string) => void },
+  state: MutableArgs,
+): number | string {
+  const next = argv[index + 1];
+  const separate = inlineValue === null && next !== undefined && !next.startsWith('-');
+  const value = separate ? (next as string) : inlineValue;
+  if (value === null || value.length === 0) return `provision: ${name} needs ${option.needs}.`;
+  option.take(state, value);
+  return separate ? 1 : 0;
+}
+
 export function parseArgs(argv: readonly string[]): ParseResult {
   const state: MutableArgs = {
     verb: null,
@@ -427,50 +479,9 @@ export function parseArgs(argv: readonly string[]): ParseResult {
 
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index] ?? '';
-
-    if (!token.startsWith('-')) {
-      if (state.verb !== null) {
-        return {
-          ok: false,
-          message: `provision: unexpected argument '${token}' — one verb per run (already reading '${state.verb}').`,
-        };
-      }
-      state.verb = token;
-      continue;
-    }
-
-    // `--flag=value` and `--flag value` are both accepted: the first is what a script
-    // writes, the second is what a person types, and refusing either would be a trap.
-    const equals = token.indexOf('=');
-    const name = equals === -1 ? token : token.slice(0, equals);
-    const inlineValue = equals === -1 ? null : token.slice(equals + 1);
-
-    const boolean = BOOLEAN_OPTIONS[name];
-    if (boolean) {
-      boolean(state);
-      continue;
-    }
-
-    const option = VALUE_OPTIONS[name];
-    if (!option) {
-      return {
-        ok: false,
-        message: `provision: unknown option '${name}'. Nothing was read and nothing was written.`,
-      };
-    }
-
-    let value = inlineValue;
-    if (value === null) {
-      const next = argv[index + 1];
-      if (next !== undefined && !next.startsWith('-')) {
-        value = next;
-        index += 1;
-      }
-    }
-    if (value === null || value.length === 0) {
-      return { ok: false, message: `provision: ${name} needs ${option.needs}.` };
-    }
-    option.take(state, value);
+    const read = token.startsWith('-') ? readOption(argv, index, state) : readVerb(token, state);
+    if (typeof read === 'string') return { ok: false, message: read };
+    index += read;
   }
 
   return { ok: true, args: { ...state, instances: state.instances } };

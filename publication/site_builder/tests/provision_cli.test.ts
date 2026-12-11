@@ -520,6 +520,28 @@ describe('the command line is refused before anything is loaded', () => {
     for (const name of Object.keys(VERBS)) expect(joined(result.err)).toContain(name);
   });
 
+  test('RCY-283: a BOOLEAN flag written with an inline value is refused — never read as ON', () => {
+    // `--purge-published=false` used to set purgePublished=true and skip the P6 refusal: the
+    // operator typed "do not purge" and the published site was decommissioned.
+    for (const argv of [
+      ['remove', '--instance', 'example', '--purge-published=false'],
+      ['apply', '--all=no'],
+      ['check', '--instance', 'example', '--engine=0'],
+      ['render', '--instance', 'example', '--help=1'],
+      ['render', '--instance', 'example', '-h=yes'],
+      ['remove', '--instance', 'example', '--purge-published='],
+    ]) {
+      const { deps, calls } = fakeDeps(fleetOf([EXAMPLE]));
+      const result = invoke(argv, { deps });
+      const flag = (argv[argv.length - 1] as string).split('=')[0] as string;
+      expect([argv.join(' '), result.code, joined(result.err).includes(`${flag} takes no value`)]).toEqual([argv.join(' '), EXIT.USAGE, true]);
+      expect([argv.join(' '), calls.loadFleet, calls.removal, calls.apply.length]).toEqual([argv.join(' '), [], [], 0]);
+    }
+    // control: the bare flag still reads ON
+    const parsed = parseArgs(['remove', '--instance', 'example', '--purge-published']);
+    expect(parsed.ok && parsed.args.purgePublished).toBe(true);
+  });
+
   test('an unknown option is a usage error, not a warning', () => {
     const result = invoke(['apply', '--all', '--yes']);
     expect(result.code).toBe(EXIT.USAGE);
