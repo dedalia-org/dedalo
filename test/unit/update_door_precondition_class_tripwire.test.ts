@@ -140,11 +140,19 @@ describe('1. totality', () => {
 		expect(switches).toEqual([
 			'check_config.set_maintenance_mode',
 			'check_config.set_notification',
+			// RCY-399: opens/closes every media file to the web server — its handler was
+			// root-only while the table said "a maintenance admin"
+			'media_control.set_media_access_mode',
 		]);
 		const before = getServerState();
+		const VALUES: Record<string, unknown> = {
+			set_maintenance_mode: !before.maintenance_mode,
+			set_notification: 'zz banner',
+			set_media_access_mode: 'off',
+		};
 		for (const what of switches) {
 			const [model, action] = what.split('.') as [string, string];
-			const value = action === 'set_maintenance_mode' ? !before.maintenance_mode : 'zz banner';
+			const value = VALUES[action];
 			expect(await refusalOf(dispatchWidgetRequest(ADMIN, { model, action }, { value }))).toBe(
 				`perm.superuser_required @ ${what}`,
 			);

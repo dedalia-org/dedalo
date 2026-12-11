@@ -80,6 +80,14 @@ export interface DoorDeclaration {
 	reason?: string;
 	/** reversible_admin / read: the superuser only, enforced by enterDoor (RCX-295). */
 	superuser?: true;
+	/**
+	 * reversible_admin / read: the door is a maintenance admin's, but its handler
+	 * refuses some requests to anyone but the superuser — the condition, in words
+	 * the rendered table prints (RCY-399: a handler-level root rule is never
+	 * invisible to the table). The census in maintenance_door_doc_table_native
+	 * admits a conditional identity check only in a door that declares this.
+	 */
+	superuserWhen?: string;
 }
 
 const D: DoorDeclaration = { class: 'destructive_shared' };
@@ -157,7 +165,11 @@ export const DOOR_CLASSES: Readonly<Record<string, DoorDeclaration>> = Object.fr
 	'counters_status.repair_all_counters': A,
 	'counters_status.reconcile_media_counters': A,
 	'media_control.rebuild_media_index': { ...A, reason: 'a derived index, rebuildable' },
-	'media_control.set_media_access_mode': A,
+	'media_control.set_media_access_mode': {
+		class: 'superuser_state',
+		reason:
+			'opens or closes every media file to the web server, for every user; root-only (RCY-399)',
+	},
 	'diffusion_server_control.cancel_process': A,
 	'diffusion_server_control.requeue_job': A,
 	'diffusion_server_control.purge_jobs': A,
@@ -199,7 +211,11 @@ export const DOOR_CLASSES: Readonly<Record<string, DoorDeclaration>> = Object.fr
 		reason: 'derived assets from the declared definitions',
 	},
 	'database_info.backfill_search_stores': { ...A, reason: 'derived stores, rebuildable' },
-	'reconcile_status.run_reconcile': A,
+	'reconcile_status.run_reconcile': {
+		...A,
+		superuserWhen:
+			'it APPLIES a reconcile whose definition declares `applyRootOnly` (e.g. media_copy)',
+	},
 	'legacy_passwords.migrate': {
 		...A,
 		reason:
@@ -357,6 +373,31 @@ const SUPERUSER_CLASSES: ReadonlySet<DoorClass> = new Set([
 /** Whether `what`, run under `declared`, is the superuser's alone (destructive_shared checks its own). */
 function superuserOnly(what: string, declared: DoorClass): boolean {
 	return SUPERUSER_CLASSES.has(declared) || DOOR_CLASSES[what]?.superuser === true;
+}
+
+/** Whether the door `what` is DECLARED the superuser's (its class, or `superuser: true`). */
+export function doorIsSuperusers(what: string): boolean {
+	const declared = DOOR_CLASSES[what];
+	if (declared === undefined) return false;
+	return declared.class === 'destructive_shared' || superuserOnly(what, declared.class);
+}
+
+/**
+ * A HANDLER's own superuser rule — defence in depth behind enterDoor, and the
+ * ONE form a maintenance handler may write it in (RCY-399). It refuses with the
+ * door's own code, and it throws `internal.invariant` when the door is not
+ * DECLARED the superuser's here: a root check inside a handler can then never
+ * sit on a door the rendered table (door_class_table.ts) calls "a maintenance
+ * admin". Gate: maintenance_door_doc_table_native (census of handler identity
+ * checks + every literal call's door refuses a non-superuser at enterDoor).
+ */
+export function requireDoorSuperuser(what: string, principal: Principal): void {
+	if (!doorIsSuperusers(what)) {
+		throw new DedaloError('internal.invariant', {
+			message: `maintenance handler ${what} requires the superuser, but its door is not declared the superuser's (src/core/update/door_class.ts)`,
+		});
+	}
+	requireSuperuser(principal, what);
 }
 
 /**

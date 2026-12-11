@@ -896,7 +896,7 @@ describe('the actions: root only, the store, the panel rows', () => {
 					),
 				),
 				action,
-			).toBe('perm.denied');
+			).toBe('perm.superuser_required');
 		}
 		expect(loads).toBe(0);
 		expect(existsSync(draftsPath())).toBe(false);
@@ -1642,7 +1642,7 @@ describe('pair_package: the sealed package completes a saved draft, through the 
 			await codeOf(
 				h.actions.pair_package({ name: 'museum_org', package_base64: sealed(), passphrase }, ADMIN),
 			),
-		).toBe('perm.denied');
+		).toBe('perm.superuser_required');
 		nothingStored();
 		expect(agent.requests).toEqual([]);
 	});

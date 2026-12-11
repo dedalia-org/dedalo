@@ -1,6 +1,6 @@
 /**
  * publication_hosts widget — the media-copy door (plan M3/M6, phase-3 E10).
- *   - reconcile_media_copy is registered, root-only (perm.denied for a global admin who
+ *   - reconcile_media_copy is registered, root-only (perm.superuser_required for a global admin who
  *     is not root, with NO agent call), refuses an unknown or missing host, applies
  *     through the registry for one host, and FAILS VISIBLY when that host's round failed;
  *   - get_value carries the per-host `media_copy` check (runtime-derived).
@@ -64,10 +64,10 @@ describe('publication_hosts.reconcile_media_copy', () => {
 		expect(typeof widget.apiActions?.reconcile_media_copy).toBe('function');
 	});
 
-	test('a global admin who is not root → perm.denied, and the agent is never called', async () => {
+	test('a global admin who is not root → perm.superuser_required, and the agent is never called', async () => {
 		const host = await strayCopyHost('zzmw_copy');
 		await expect(action({ name: 'zzmw_copy' }, ADMIN)).rejects.toMatchObject({
-			code: 'perm.denied',
+			code: 'perm.superuser_required',
 		});
 		expect(host.calls).toEqual([]);
 	});

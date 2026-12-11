@@ -124,8 +124,9 @@ describe('authorization — the gate that is the point of the function', () => {
 
 		const error = await refusedMode({ value: 'off' }, ADMIN);
 
-		expect(error.code).toBe('perm.denied');
-		expect(error.message).toBe('only the root user can change the media access mode');
+		// RCY-399: the handler's defence in depth answers the door's own code
+		expect(error.code).toBe('perm.superuser_required');
+		expect(error.coordinates).toMatchObject({ door: 'media_control.set_media_access_mode' });
 		// Nothing moved: neither the persisted override nor the bytes on disk.
 		expect(getStateOverride()).toBe('publication');
 		expect(readFileSync(htaccess, 'utf8')).toBe(seededRules);
@@ -140,7 +141,7 @@ describe('authorization — the gate that is the point of the function', () => {
 			{ userId: 0, isGlobalAdmin: true, isDeveloper: true },
 			{ userId: 424262, isGlobalAdmin: false, isDeveloper: false },
 		] as Principal[]) {
-			expect((await refusedMode({ value: 'off' }, principal)).code).toBe('perm.denied');
+			expect((await refusedMode({ value: 'off' }, principal)).code).toBe('perm.superuser_required');
 		}
 		expect(getStateOverride()).toBe('private');
 		expect(readFileSync(htaccess, 'utf8')).toBe(seededRules);
@@ -173,7 +174,7 @@ describe('value validation', () => {
 	});
 
 	test('the authorization gate runs BEFORE validation — a non-root bad token is unauthorized', async () => {
-		expect((await refusedMode({ value: 'nonsense' }, ADMIN)).code).toBe('perm.denied');
+		expect((await refusedMode({ value: 'nonsense' }, ADMIN)).code).toBe('perm.superuser_required');
 	});
 });
 

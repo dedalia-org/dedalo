@@ -69,7 +69,8 @@ import type {
 } from '../../publication_host/pair_flow.ts';
 import { HOST_NAME, RegistryError, type RegistryFile } from '../../publication_host/registry.ts';
 import { registryError } from '../../publication_host/wire.ts';
-import { type Principal, SUPERUSER_ID } from '../../security/permissions.ts';
+import type { Principal } from '../../security/permissions.ts';
+import { requireDoorSuperuser } from '../../update/door_class.ts';
 import { refuseAction, type WidgetResponse } from './support.ts';
 
 /** The most base64 characters a package upload may carry (MAX_PACKAGE_BYTES = 1 MiB, + padding). */
@@ -390,14 +391,6 @@ async function auditActivity(
 
 const TAG = '[publication_hosts]';
 
-function requireRoot(principal: Principal, action: string): void {
-	if (principal.userId !== SUPERUSER_ID) {
-		throw new DedaloError('perm.denied', {
-			message: `only the root user can run publication_hosts.${action}`,
-		});
-	}
-}
-
 function draftName(options: Record<string, unknown>): string {
 	const name = options.name;
 	if (typeof name !== 'string' || !HOST_NAME.test(name)) refuseAction('Error. Invalid draft name.');
@@ -614,7 +607,7 @@ function proposalOptions(options: Record<string, unknown>): {
 }
 
 const proposeDraftAction: Action = async (options, principal, loadDeps) => {
-	requireRoot(principal, 'propose_draft');
+	requireDoorSuperuser('publication_hosts.propose_draft', principal);
 	const { domain, machines, apis, listenHost } = proposalOptions(options);
 	const deps = await loadDeps();
 	const context = loadContext(deps);
@@ -700,7 +693,7 @@ export function proposedNewDatabase(
 }
 
 const saveDraftAction: Action = async (options, principal, loadDeps) => {
-	requireRoot(principal, 'save_draft');
+	requireDoorSuperuser('publication_hosts.save_draft', principal);
 	const name = options.name;
 	if (typeof name !== 'string' || !HOST_NAME.test(name)) {
 		throw new DedaloError('publication_host_setup.draft_invalid', {
@@ -754,7 +747,7 @@ const saveDraftAction: Action = async (options, principal, loadDeps) => {
 };
 
 const removeDraftAction: Action = async (options, principal, loadDeps) => {
-	requireRoot(principal, 'remove_draft');
+	requireDoorSuperuser('publication_hosts.remove_draft', principal);
 	const name = draftName(options);
 	const deps = await loadDeps();
 	try {
@@ -801,7 +794,7 @@ async function settledWithin<T>(job: Promise<T>, ms: number): Promise<T | typeof
  * after answerWithinMs answers `running` and finishes detached — the next panel load shows it.
  */
 const buildKitAction: Action = async (options, principal, loadDeps) => {
-	requireRoot(principal, 'build_kit');
+	requireDoorSuperuser('publication_hosts.build_kit', principal);
 	const name = draftName(options);
 	const deps = await loadDeps();
 	const stored = requireDraft(loadContext(deps), name);
@@ -835,7 +828,7 @@ export function kitReleaseLabel(kit: Pick<PanelKit, 'release' | 'kind'>): string
 
 /** download_kit: the built kit's bytes (base64), re-hashed at read time, with its sha256. */
 const downloadKitAction: Action = async (options, principal, loadDeps) => {
-	requireRoot(principal, 'download_kit');
+	requireDoorSuperuser('publication_hosts.download_kit', principal);
 	const name = draftName(options);
 	const deps = await loadDeps();
 	const stored = requireDraft(loadContext(deps), name);
@@ -973,7 +966,7 @@ async function openUploadedPackage(
  * commit under the registry lock → audit.
  */
 const pairPackageAction: Action = async (options, principal, loadDeps) => {
-	requireRoot(principal, 'pair_package');
+	requireDoorSuperuser('publication_hosts.pair_package', principal);
 	const name = draftName(options);
 	const { bytes, passphrase } = uploadInput(options);
 	try {

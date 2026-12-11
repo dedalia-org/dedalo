@@ -848,7 +848,7 @@ describe('root-only actions', () => {
 		for (const action of ACTIONS) {
 			const h = harness([record('pub_a')]);
 			const code = await codeOf(run(h, action, { name: 'pub_a', api: 'v2' }, ADMIN));
-			expect(code, action).toBe('perm.denied');
+			expect(code, action).toBe('perm.superuser_required');
 			expect(h.loads(), action).toBe(0);
 			expect(h.calls, action).toEqual([]);
 		}
@@ -1793,7 +1793,7 @@ describe('New publication host on the panel: one machine first, then First use',
 		for (const action of ['apply_rules', 'push_apis', 'probe_public'] as const) {
 			const fresh = harness([record('pub_a')]);
 			expect(await codeOf(run(fresh, action, { name: 'pub_a', hosts: ['pub_a'] }, ADMIN))).toBe(
-				'perm.denied',
+				'perm.superuser_required',
 			);
 			expect(fresh.loads()).toBe(0);
 		}
@@ -1873,7 +1873,9 @@ describe('New publication host on the panel: one machine first, then First use',
 			'maintenance.action_refused',
 		);
 		const admin = harness([record('pub_a')]);
-		expect(await codeOf(run(admin, 'propose_probe', { name: 'pub_a' }, ADMIN))).toBe('perm.denied');
+		expect(await codeOf(run(admin, 'propose_probe', { name: 'pub_a' }, ADMIN))).toBe(
+			'perm.superuser_required',
+		);
 		expect(admin.loads()).toBe(0);
 	});
 

@@ -10,23 +10,42 @@
  *      "the superuser"; a row's dry run, when it has one, admits that admin;
  *   3. the page no longer claims the state-writing operations are root-only.
  *
+ *   4. HANDLER-LEVEL identity checks (RCY-399 — the table only saw enterDoor,
+ *      so a root check inside a handler on an admin door stayed invisible):
+ *      every comparison of a user id with the superuser's in the maintenance
+ *      handlers (src/core/area_maintenance/**, src/core/update/**) is one the
+ *      census below classifies — a REFUSAL backs only doors enterDoor refuses
+ *      to a non-superuser, a CONDITIONAL one only a door declaring
+ *      `superuserWhen` (printed in its row), a DISCLOSURE gates no door — and
+ *      every literal `requireDoorSuperuser('<door>'` names a door enterDoor
+ *      refuses to a non-superuser; requireDoorSuperuser itself refuses to run
+ *      on a door that is not declared the superuser's.
+ *
  * Mutations (each red): enterDoor ignores `superuser: true` → leg 2; a row's
  * rule text says "a maintenance admin" for a superuser door → leg 2; a door
- * re-classed without a re-render → leg 1.
+ * re-classed without a re-render → leg 1; a raw `if (principal.userId !== -1)
+ * throw` in a handler → leg 4 (unclassified); set_media_access_mode declared
+ * back to `A` → leg 4 (its requireDoorSuperuser door admits an admin).
  */
 
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import type { Principal } from '../../src/core/security/permissions.ts';
-import { DOOR_CLASSES, type DoorDeps, enterDoor } from '../../src/core/update/door_class.ts';
+import {
+	DOOR_CLASSES,
+	type DoorDeps,
+	enterDoor,
+	requireDoorSuperuser,
+} from '../../src/core/update/door_class.ts';
 import {
 	currentDoorClassBlock,
 	DOOR_TABLE_PAGE,
 	renderDoorClassTable,
 } from '../../src/core/update/door_class_table.ts';
 
-const page = readFileSync(join(import.meta.dir, '..', '..', DOOR_TABLE_PAGE), 'utf8');
+const ROOT_DIR = join(import.meta.dir, '..', '..');
+const page = readFileSync(join(ROOT_DIR, DOOR_TABLE_PAGE), 'utf8');
 
 /** A global admin with the maintenance grant — NOT the superuser. */
 const ADMIN: Principal = { userId: 2, isGlobalAdmin: true, isDeveloper: true };
@@ -88,3 +107,162 @@ describe('the maintenance page’s door table', () => {
 		expect(page).not.toContain('state-writing operations are root-only');
 	});
 });
+
+/**
+ * Every superuser-identity comparison in the maintenance handlers, keyed by
+ * `<repo path>: <trimmed line>`, classified. Equal both ways with the scan.
+ *   refusal      the line refuses anyone but the superuser — `doors` are the
+ *                doors whose handlers reach it; each must refuse a
+ *                non-superuser at enterDoor (so the table says "the superuser")
+ *   conditional  a per-request root rule on an admin door — `doors` must
+ *                declare `superuserWhen` (the table prints the condition)
+ *   disclosure   decides what a reader is SHOWN, refuses no door
+ */
+type IdentityUse =
+	| { kind: 'refusal' | 'conditional'; doors: string[] }
+	| { kind: 'disclosure'; reason: string };
+
+const IDENTITY_USES: Readonly<Record<string, IdentityUse>> = {
+	'src/core/update/door_class.ts: if (principal.userId !== SUPERUSER_ID) {': {
+		kind: 'refusal',
+		doors: [], // enterDoor's own requireSuperuser — the door IS the rule
+	},
+	'src/core/update/preconditions.ts: if (principal.userId !== SUPERUSER_ID) {': {
+		kind: 'refusal',
+		doors: [
+			'update_code.update_code',
+			'update_code.restore_code',
+			'update_code.delete_restore_point',
+			'update_code.request_image_update',
+			'update_data_version.update_data_version',
+		],
+	},
+	'src/core/update/image_update_request.ts: if (principal.userId !== SUPERUSER_ID) {': {
+		kind: 'refusal',
+		doors: ['update_code.cancel_image_update_request'],
+	},
+	'src/core/update/status.ts: if (principal.userId !== SUPERUSER_ID) {': {
+		kind: 'disclosure',
+		reason: 'the update panel’s backup_fresh / disk_space lines: unknown for a non-superuser',
+	},
+	"src/core/update/status.ts: check('superuser', principal.userId === SUPERUSER_ID ? 'ok' : 'blocked'),":
+		{
+			kind: 'disclosure',
+			reason: 'the update panel’s `superuser` line',
+		},
+	'src/core/area_maintenance/widgets/media_control.ts: is_root: principal.userId === -1,': {
+		kind: 'disclosure',
+		reason: 'the widget’s is_root flag (the client hides the mode switch)',
+	},
+	'src/core/area_maintenance/widgets/publication_hosts.ts: const isRoot = principal.userId === SUPERUSER_ID;':
+		{
+			kind: 'disclosure',
+			reason: 'get_value carries the drafts only to root',
+		},
+	"src/core/area_maintenance/widgets/reconcile_status.ts: return policy === 'admin' || principal.userId === SUPERUSER_ID;":
+		{
+			kind: 'disclosure',
+			reason: 'the listing’s can_apply flag',
+		},
+	'src/core/area_maintenance/widgets/reconcile_status.ts: if (principal.userId === SUPERUSER_ID) return;':
+		{
+			kind: 'conditional',
+			doors: ['reconcile_status.run_reconcile'],
+		},
+};
+
+const IDENTITY_CHECK =
+	/\buserId\s*[!=]==?\s*(?:-1|SUPERUSER_ID)\b|\b(?:-1|SUPERUSER_ID)\s*[!=]==?\s*[\w.]*userId\b/;
+const LITERAL_DOOR_CALL = /requireDoorSuperuser\(\s*'([a-z_]+\.[a-z_]+)'/g;
+const SCANNED = ['src/core/area_maintenance', 'src/core/update'];
+
+function tsFiles(dir: string): string[] {
+	return readdirSync(dir).flatMap((name) => {
+		const path = join(dir, name);
+		if (statSync(path).isDirectory()) return tsFiles(path);
+		return name.endsWith('.ts') ? [path] : [];
+	});
+}
+
+function scannedSources(): Array<{ file: string; text: string }> {
+	return SCANNED.flatMap((dir) => tsFiles(join(ROOT_DIR, dir))).map((path) => ({
+		file: relative(ROOT_DIR, path),
+		text: readFileSync(path, 'utf8'),
+	}));
+}
+
+/** The identity comparisons in code (comment lines skipped), keyed like IDENTITY_USES. */
+function identityUsesInCode(): Set<string> {
+	const found = new Set<string>();
+	for (const { file, text } of scannedSources()) {
+		for (const line of text.split('\n')) {
+			const trimmed = line.trim();
+			if (trimmed.startsWith('*') || trimmed.startsWith('//')) continue;
+			if (IDENTITY_CHECK.test(trimmed)) found.add(`${file}: ${trimmed}`);
+		}
+	}
+	return found;
+}
+
+function literalDoorCalls(): Set<string> {
+	const doors = new Set<string>();
+	for (const { text } of scannedSources()) {
+		for (const match of text.matchAll(LITERAL_DOOR_CALL)) doors.add(match[1] as string);
+	}
+	return doors;
+}
+
+describe('4. handler-level superuser rules are the table’s rules (RCY-399)', () => {
+	test('every identity comparison in the handlers is classified, and every class holds', async () => {
+		expect([...identityUsesInCode()].sort()).toEqual(Object.keys(IDENTITY_USES).sort());
+		const wrong: string[] = [];
+		for (const [key, use] of Object.entries(IDENTITY_USES)) {
+			if (use.kind === 'disclosure') continue;
+			for (const door of use.doors) {
+				if (DOOR_CLASSES[door] === undefined) wrong.push(`${key}: unknown door ${door}`);
+				else if (use.kind === 'conditional' && DOOR_CLASSES[door]?.superuserWhen === undefined)
+					wrong.push(`${key}: ${door} declares no superuserWhen`);
+				else if (
+					use.kind === 'refusal' &&
+					(await outcome(door, realRun(door))) !== 'perm.superuser_required'
+				)
+					wrong.push(`${key}: ${door} admits a maintenance admin at the door`);
+			}
+		}
+		expect(wrong).toEqual([]);
+	});
+
+	test('every literal requireDoorSuperuser door refuses a non-superuser at enterDoor', async () => {
+		const doors = [...literalDoorCalls()];
+		// not vacuous: media_control, build_database_version and the publication-host doors
+		expect(doors).toContain('media_control.set_media_access_mode');
+		expect(doors.length).toBeGreaterThan(10);
+		const admitted: string[] = [];
+		for (const door of doors) {
+			if ((await outcome(door, realRun(door))) !== 'perm.superuser_required') admitted.push(door);
+		}
+		expect(admitted).toEqual([]);
+	});
+
+	test('requireDoorSuperuser refuses to stand on an admin door (internal.invariant), and refuses an admin on a superuser door', () => {
+		expect(() => requireDoorSuperuser('media_control.rebuild_media_index', ADMIN)).toThrow(
+			expect.objectContaining({ code: 'internal.invariant' }),
+		);
+		expect(() => requireDoorSuperuser('media_control.set_media_access_mode', ADMIN)).toThrow(
+			expect.objectContaining({ code: 'perm.superuser_required' }),
+		);
+		expect(() =>
+			requireDoorSuperuser('media_control.set_media_access_mode', {
+				userId: -1,
+				isGlobalAdmin: true,
+				isDeveloper: true,
+			}),
+		).not.toThrow();
+	});
+});
+
+/** The options of a REAL (not dry) run of `door`. */
+function realRun(door: string): Record<string, unknown> {
+	const dry = DOOR_CLASSES[door]?.dryRun;
+	return dry === undefined ? {} : { [dry.option]: false };
+}

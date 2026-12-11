@@ -217,7 +217,7 @@ server applies.
 | `make_backup.make_psql_backup` | reversible_admin | a maintenance admin |
 | `media_control.get_value` | read | a maintenance admin |
 | `media_control.rebuild_media_index` | reversible_admin | a maintenance admin |
-| `media_control.set_media_access_mode` | reversible_admin | a maintenance admin |
+| `media_control.set_media_access_mode` | superuser_state | the superuser |
 | `menu_skip_tipos.save_menu_skip_tipos` | reversible_admin | a maintenance admin |
 | `move_lang.move_lang` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight; its dry run (the default): a maintenance admin |
 | `move_locator.move_locator` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight; its dry run (the default): a maintenance admin |
@@ -239,7 +239,7 @@ server applies.
 | `publication_hosts.rollback_api` | reversible_admin | the superuser |
 | `publication_hosts.save_draft` | reversible_admin | the superuser |
 | `publication_hosts.set_host_fields` | reversible_admin | the superuser |
-| `reconcile_status.run_reconcile` | reversible_admin | a maintenance admin |
+| `reconcile_status.run_reconcile` | reversible_admin | a maintenance admin; the superuser when it APPLIES a reconcile whose definition declares `applyRootOnly` (e.g. media_copy) |
 | `register_tools.register_tools` | reversible_admin | a maintenance admin |
 | `runtime_info.clear_cache_files` | reversible_admin | a maintenance admin |
 | `runtime_info.clear_session_files` | reversible_admin | a maintenance admin |

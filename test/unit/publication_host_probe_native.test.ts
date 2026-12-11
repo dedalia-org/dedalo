@@ -1071,10 +1071,10 @@ describe('publication_hosts widget: probe_public (root-only) and the triggers', 
 		return action;
 	})();
 
-	test('a global admin who is not root → perm.denied, no probe, no runtime write', async () => {
+	test('a global admin who is not root → perm.superuser_required, no probe, no runtime write', async () => {
 		saveRegistry({ version: 1, hosts: [record({ public_url: null })] });
 		await expect(probePublic({ name: 'probe_host' }, ADMIN)).rejects.toMatchObject({
-			code: 'perm.denied',
+			code: 'perm.superuser_required',
 		});
 		expect((await loadRuntime()).probe_host).toBeUndefined();
 	});
