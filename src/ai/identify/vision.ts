@@ -133,7 +133,13 @@ import {
 import { getDatalist, probeDatalistSize } from '../../core/relations/datalist.ts';
 import { getPermissions, type Principal } from '../../core/security/permissions.ts';
 import { scopeRecordHits } from '../../core/security/record_scope.ts';
-import { judgeTurnRequest, preJudgedUserEntry } from '../agent/egress_door.ts';
+import { type AgentEgressOptions, buildAgentEgressPolicy } from '../agent/egress.ts';
+import {
+	type EgressSource,
+	judgeTurnRequest,
+	recordContentEntry,
+	restrictedSources,
+} from '../agent/egress_door.ts';
 import type { AgentImage, AgentLlmProvider, AgentTurnRequest } from '../agent/llm_provider.ts';
 import { type CatalogModel, ModelCatalogError, resolveProvider } from '../agent/model_catalog.ts';
 import type { Evidence } from '../rag/characterizer.ts';
@@ -280,6 +286,12 @@ export type VisionSkipReason =
 	| 'no_controlled_vocabulary'
 	/** The list is too long to show the model — refused, never truncated. */
 	| 'vocabulary_too_large'
+	/**
+	 * The list names records the record egress policy keeps from external
+	 * models (DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS /
+	 * DEDALO_AGENT_ALLOW_EXTERNAL_PROVIDER_DEFAULT): its labels are not sent.
+	 */
+	| 'vocabulary_egress_restricted'
 	/** The model offered nothing usable for this criterion. */
 	| 'no_model_suggestion';
 
@@ -366,6 +378,12 @@ export interface VisionProposeInput {
 	componentGrant?: ComponentGrant;
 	/** The institution's image-egress policy. Default: the configured one. */
 	egressPolicy?: ImageEgressPolicy;
+	/**
+	 * The RECORD egress classifier for an external model (RCY-083): which
+	 * records' content — the seed's photograph, the vocabulary labels — may
+	 * reach it. Default: the agent's (`buildAgentEgressPolicy`).
+	 */
+	recordEgress?: AgentEgressOptions['policy'];
 	/** Longest side of the transmitted image. Default: the RAG image cap. */
 	imageMaxPx?: number;
 }
@@ -481,6 +499,20 @@ export async function proposeFromVision(input: VisionProposeInput): Promise<Visi
 	const refusal = visionEgressRefusal(model, policy);
 	if (refusal !== null) {
 		return { ...base, model: modelInfo, declined: { reason: 'egress_forbidden', detail: refusal } };
+	}
+	// 2b. RECORD egress (RCY-083): the image policy rules on photographs leaving
+	//     the host; WHICH RECORDS may reach an external model is the record
+	//     egress policy's question — the seed's own section first.
+	const egress: AgentEgressOptions = {
+		external: model.egress === 'external',
+		policy: input.recordEgress ?? buildAgentEgressPolicy(),
+	};
+	if ((await restrictedSources(egress, [seedSource(seed)])).length > 0) {
+		return {
+			...base,
+			model: modelInfo,
+			declined: { reason: 'egress_forbidden', detail: recordEgressDetail(model.id, seed) },
+		};
 	}
 
 	// 3. THE GAP RULE, identical to propose.ts: a criterion the curator already
@@ -642,6 +674,16 @@ export async function proposeFromVision(input: VisionProposeInput): Promise<Visi
 			);
 			continue;
 		}
+		if ((await restrictedSources(egress, vocabularySources(usable))).length > 0) {
+			skipped.push(
+				skip(
+					criterion,
+					'vocabulary_egress_restricted',
+					`this criterion's values are records the institution keeps from external models; model '${model.id}' is external`,
+				),
+			);
+			continue;
+		}
 		vocabularies.set(criterion.id, indexVocabulary(usable));
 		prompted.push(criterion);
 	}
@@ -660,12 +702,10 @@ export async function proposeFromVision(input: VisionProposeInput): Promise<Visi
 	}
 
 	// 6. ASK. One turn, no tools: this is a classification, not an agent loop.
-	const request = buildVisionRequest(prompted, vocabularies, wireImage);
+	const request = await buildVisionRequest(egress, seed, prompted, vocabularies, wireImage);
 	let answerText: string;
 	try {
-		const turn = await provider.createTurn(
-			judgeTurnRequest({ external: model.egress === 'external' }, request),
-		);
+		const turn = await provider.createTurn(judgeTurnRequest(egress, request));
 		answerText = turn.text;
 	} catch (error) {
 		// The exception text is a provider/transport message (a fetch failure
@@ -906,12 +946,51 @@ const SYSTEM_PROMPT = [
 	'An empty array [] is a perfectly good answer.',
 ].join('\n');
 
-/** The one-turn request: the enumerated vocabularies plus the photograph. */
-function buildVisionRequest(
+/** The seed as an egress source. */
+function seedSource(seed: CandidateRecord): EgressSource {
+	return { sectionTipo: seed.sectionTipo, sectionId: seed.sectionId };
+}
+
+/**
+ * The RECORDS a vocabulary's labels come from: each entry's locators (the
+ * production resolver's only shape — a datalist option IS a record). A value
+ * of another kind names no record, so it has no record source to classify.
+ */
+function vocabularySources(entries: Iterable<VocabularyEntry>): EgressSource[] {
+	const sources: EgressSource[] = [];
+	for (const entry of entries) {
+		if (entry.value.kind !== 'locators') continue;
+		for (const locator of entry.value.locators) {
+			const sectionId = Number(locator.section_id);
+			// An external id ('Q42') names no record of this install: it is
+			// classified by its section alone (the policy is section-level).
+			sources.push({
+				sectionTipo: locator.section_tipo,
+				sectionId: Number.isFinite(sectionId) ? sectionId : -1,
+			});
+		}
+	}
+	return sources;
+}
+
+/** The decline detail for a seed the record egress policy restricts (operator-facing). */
+function recordEgressDetail(modelId: string, seed: CandidateRecord): string {
+	return `model '${modelId}' is external and records of '${seed.sectionTipo}' may not reach external models (DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS / DEDALO_AGENT_ALLOW_EXTERNAL_PROVIDER_DEFAULT)`;
+}
+
+/**
+ * The one-turn request: the enumerated vocabularies plus the photograph,
+ * MINTED through the provider door with every record it carries (the seed +
+ * each vocabulary entry's record) so the record egress policy, not this
+ * module, clears it for an external model (RCY-083).
+ */
+async function buildVisionRequest(
+	egress: AgentEgressOptions,
+	seed: CandidateRecord,
 	criteria: readonly Criterion[],
 	vocabularies: ReadonlyMap<string, ReadonlyMap<string, VocabularyEntry>>,
 	image: AgentImage,
-): AgentTurnRequest {
+): Promise<AgentTurnRequest> {
 	const lines: string[] = [
 		'Identify the object in the attached photograph against these criteria.',
 		'',
@@ -933,12 +1012,18 @@ function buildVisionRequest(
 		}
 		lines.push('');
 	}
+	const sources = [seedSource(seed)];
+	for (const criterion of criteria) {
+		const vocabulary = vocabularies.get(criterion.id);
+		if (vocabulary !== undefined) sources.push(...vocabularySources(vocabulary.values()));
+	}
 	return {
 		system: SYSTEM_PROMPT,
 		tools: [],
-		// The photograph was cleared by THIS module's image-egress gate (step 1,
-		// `imageEgressRefusal`); the prompt is the profile's vocabulary.
-		transcript: [preJudgedUserEntry(lines.join('\n'), [image])],
+		// The photograph was cleared by the image-egress gate (step 2); the
+		// RECORDS it and the vocabulary come from are cleared by the door's
+		// record egress classification (step 2b / step 5 decline them early).
+		transcript: [await recordContentEntry(egress, lines.join('\n'), [image], sources)],
 	};
 }
 

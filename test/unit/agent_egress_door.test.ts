@@ -21,10 +21,12 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AnthropicProvider } from '../../src/ai/agent/anthropic_provider.ts';
 import type { AgentEgressOptions } from '../../src/ai/agent/egress.ts';
+import * as egressDoor from '../../src/ai/agent/egress_door.ts';
 import {
 	historyEntries,
 	judgeTurnRequest,
 	questionEntry,
+	recordContentEntry,
 	sealAnswer,
 	sealIsValid,
 	WITHHELD_ANSWER,
@@ -333,4 +335,66 @@ describe('the judge refuses by construction', () => {
 			}
 		});
 	}
+});
+
+/**
+ * RCY-083 (RC delta re-audit 2026-12-11): the door exported a mint that stamped
+ * 'external_ok' with NO policy input (`preJudgedUserEntry`), and identify
+ * vision sent record labels of forbidden sections through it. Record content
+ * minted outside the loop is cleared by the record egress policy, per source.
+ */
+describe('record content outside the loop: cleared by the record egress policy (RCY-083)', () => {
+	const PUBLIC_EXTERNAL: AgentEgressOptions = {
+		external: true,
+		policy: async () => 'public' as const,
+	};
+	const FORBID_PEOPLE: AgentEgressOptions = {
+		external: true,
+		policy: async (sectionTipo) => (sectionTipo === 'zzpeople' ? 'restricted' : 'public'),
+	};
+	const sources = [
+		{ sectionTipo: 'zzcoins', sectionId: 1 },
+		{ sectionTipo: 'zzpeople', sectionId: 9 },
+	];
+	const judge = async (egress: AgentEgressOptions, from = sources): Promise<string> => {
+		const entry = await recordContentEntry(egress, PROTECTED, undefined, from);
+		try {
+			judgeTurnRequest(egress, { system: 's', tools: [], transcript: [entry] });
+			return 'admitted';
+		} catch (error) {
+			return codeOf(error) ?? String(error);
+		}
+	};
+
+	test('ONE restricted source keeps the whole entry from an external provider', async () => {
+		expect(await judge(FORBID_PEOPLE)).toBe('mcp.egress_restricted');
+	});
+	test('every source public: cleared for the external provider', async () => {
+		expect(await judge(PUBLIC_EXTERNAL)).toBe('admitted');
+		expect(await judge(FORBID_PEOPLE, [{ sectionTipo: 'zzcoins', sectionId: 1 }])).toBe('admitted');
+	});
+	test('a local provider is never gated', async () => {
+		expect(await judge(LOCAL)).toBe('admitted');
+	});
+
+	test('CENSUS: the door exports exactly these — a new mint is a new escape hatch until it is judged here', () => {
+		// Every export that STAMPS a clearance is listed with the input that
+		// decides it. An unconditional 'external_ok' mint (the RCY-083 shape)
+		// cannot be added without this list changing in the same commit.
+		const MINTS_AND_JUDGES: Record<string, string> = {
+			questionEntry: "the user's own words: the run's egress (summary dropped when external)",
+			historyEntries: 'user words: the run egress; assistant answers: a valid seal only',
+			assistantEntry: "this run's own model turn: the run's egress",
+			toolResult: "executeTool's result (read tools gated by egress.ts): the run's egress",
+			toolResultsEntry: "the run's gated tool results: the run's egress",
+			recordContentEntry: 'record content: the record egress policy over EVERY source record',
+			restrictedSources: 'classifier (mints nothing)',
+			judgeTurnRequest: 'THE judge',
+			assertJudgedTurn: "the providers' runtime brand check",
+			sealAnswer: 'seal (mints nothing)',
+			sealIsValid: 'seal check (mints nothing)',
+			WITHHELD_ANSWER: 'placeholder text',
+		};
+		expect(Object.keys(egressDoor).sort()).toEqual(Object.keys(MINTS_AND_JUDGES).sort());
+	});
 });

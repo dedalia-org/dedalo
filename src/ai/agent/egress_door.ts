@@ -40,7 +40,13 @@
  *  - a model turn of THIS run: cleared for the run's own egress;
  *  - tool results: produced by the loop's `executeTool`, which gates every
  *    read tool under external egress (egress.ts) — cleared for the run's
- *    egress.
+ *    egress;
+ *  - record content outside the loop (identify vision: a photograph + the
+ *    labels of the criteria's target records): cleared only when the record
+ *    egress policy classifies every source record 'public' (RCY-083).
+ *
+ * Every module that calls a provider's `createTurn` mints through this
+ * module and passes `judgeTurnRequest` (census: agent_egress_door.test.ts).
  *
  * The seal key is per PROCESS (random at load, never persisted): a restart
  * invalidates every seal, which costs an external conversation its earlier
@@ -180,16 +186,60 @@ export function toolResultsEntry(
 	return stamp({ role: 'tool_results', results }, runClearance(egress));
 }
 
+/** A record whose content rides in a request: what the record egress policy classifies. */
+export interface EgressSource {
+	sectionTipo: string;
+	sectionId: number;
+}
+
 /**
- * A single-turn request whose content was judged by its OWN egress gate
- * before this call (identify/vision.ts: the image-egress policy refused or
- * cleared the photograph; the prompt is the profile's vocabulary).
+ * The sources the record egress policy RESTRICTS from this request's egress
+ * (deduplicated, in order). Under local egress: none — local models are never
+ * gated. Classification is the agent's own (`egress.policy`: the shared
+ * forbidden-sections list + the agent allow-default, fail-closed).
  */
-export function preJudgedUserEntry(
+export async function restrictedSources(
+	egress: AgentEgressOptions | undefined,
+	sources: readonly EgressSource[],
+): Promise<EgressSource[]> {
+	if (egress?.external !== true) return [];
+	const seen = new Set<string>();
+	const restricted: EgressSource[] = [];
+	for (const source of sources) {
+		const key = `${source.sectionTipo}|${source.sectionId}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		if ((await egress.policy(source.sectionTipo, source.sectionId)) !== 'public') {
+			restricted.push(source);
+		}
+	}
+	return restricted;
+}
+
+/**
+ * A single-turn request whose content is drawn from named RECORDS
+ * (identify/vision.ts: the seed record's photograph and the vocabulary labels
+ * of the criteria's target records). Cleared 'external_ok' only under
+ * external egress AND when the record egress policy classifies EVERY source
+ * 'public'; otherwise 'local_only', which the judge refuses for an external
+ * provider. RCY-083: this mint used to stamp 'external_ok' unconditionally
+ * (the image-egress policy rules on the photograph, never on record text), so
+ * a forbidden section's labels reached external models.
+ */
+export async function recordContentEntry(
+	egress: AgentEgressOptions | undefined,
 	text: string,
 	images: AgentImage[] | undefined,
-): AgentTranscriptEntry {
-	return stamp({ role: 'user', text, ...(images !== undefined ? { images } : {}) }, 'external_ok');
+	sources: readonly EgressSource[],
+): Promise<AgentTranscriptEntry> {
+	const entry: AgentTranscriptEntry = {
+		role: 'user',
+		text,
+		...(images !== undefined ? { images } : {}),
+	};
+	const cleared =
+		egress?.external === true && (await restrictedSources(egress, sources)).length === 0;
+	return stamp(entry, cleared ? 'external_ok' : 'local_only');
 }
 
 /* ───────────────────────────────── judge ───────────────────────────────── */
