@@ -224,8 +224,18 @@ export function instanceFingerprint(instance: string, token: string): string {
  * into an offline brute force. Costs one buffer compare on a 64-character hex string.
  */
 export function fingerprintMatches(published: unknown, expected: string): boolean {
-	if (typeof published !== 'string' || published.length !== expected.length) return false;
-	// timingSafeEqual demands equal lengths, which the guard above has established. Both
-	// sides are lower-case hex of a fixed width, so the length itself discloses nothing.
+	if (!isFingerprint(published) || !isFingerprint(expected)) return false;
+	// timingSafeEqual demands equal BYTE lengths. A `.length` guard is not that: it counts
+	// UTF-16 units, so 'é' + 63 hex has length 64 and 65 UTF-8 bytes, and the compare would
+	// throw a RangeError in place of the mismatch (RCY-282). The shape guard above admits only
+	// 64 ASCII hex characters on both sides — 64 bytes each — so the shape itself discloses
+	// nothing and the compare cannot throw.
 	return timingSafeEqual(Buffer.from(published, 'utf8'), Buffer.from(expected, 'utf8'));
+}
+
+/** Exactly 64 lower-case hex characters: the only shape a pairing fingerprint has. */
+const FINGERPRINT_SHAPE = /^[0-9a-f]{64}$/;
+
+function isFingerprint(value: unknown): value is string {
+	return typeof value === 'string' && FINGERPRINT_SHAPE.test(value);
 }
