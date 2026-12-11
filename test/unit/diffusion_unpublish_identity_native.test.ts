@@ -84,8 +84,10 @@ import {
 	combineOverrides,
 	overrideLookup,
 	type PublicTierGhost,
+	scanPublicTier,
 	unpublishGhosts,
 } from '../../src/diffusion/targets/mariadb/public_tier_reconcile.ts';
+import { overrideMediaIndexBaseForTests } from '../../src/diffusion/targets/mediastore/media_index.ts';
 import { localCloseContext } from '../../src/diffusion/writers/files.ts';
 import { xmlWriter } from '../../src/diffusion/writers/xml.ts';
 
@@ -450,6 +452,36 @@ describe.if(DB_READY)('unpublish identity — one identity, one gate (C6 ledger 
 		expect(calls).toHaveLength(before);
 	});
 
+	test('RCY-099 review: a publish of the REBORN record supersedes the dead generation’s door row — not the current one’s', async () => {
+		const sectionId = await liveRecord();
+		const dead = await pendingRow(SQL_SECTION, sectionId, SQL_ELEMENT_B, { epoch: 3 });
+		const current = await pendingRow(SQL_SECTION, sectionId, SQL_ELEMENT_B, { epoch: 7 });
+		const unstamped = await pendingRow(SQL_SECTION, sectionId, SQL_ELEMENT_B);
+		expect(
+			await supersedeOwedUnpublishesOnPublish(
+				SQL_SECTION,
+				[sectionId],
+				SQL_ELEMENT_B,
+				async () => 7,
+			),
+		).toBe(1);
+		const stampOf = async (rowId: number) =>
+			((await ledgerMisc(rowId))[RETRY_STAMP_KEY] as { superseded?: string } | undefined)
+				?.superseded;
+		expect(typeof (await stampOf(dead.section_id))).toBe('string');
+		// The door committing beside the unit carries the CURRENT epoch: still owed.
+		expect(await stampOf(current.section_id)).toBeUndefined();
+		// A row with no generation stamp is not provably dead: still owed.
+		expect(await stampOf(unstamped.section_id)).toBeUndefined();
+		// Control: an address never reborn (epoch 0) discharges no door row.
+		const fresh = await liveRecord();
+		const older = await pendingRow(SQL_SECTION, fresh, SQL_ELEMENT_B, { epoch: 0 });
+		expect(
+			await supersedeOwedUnpublishesOnPublish(SQL_SECTION, [fresh], SQL_ELEMENT_B, async () => 0),
+		).toBe(0);
+		expect(await stampOf(older.section_id)).toBeUndefined();
+	});
+
 	test("RCY-093: the compiled table override (is_publishable: true) keeps a flagless record's copy — nothing removed", async () => {
 		expect(await sectionPublishableOverride(SQL_ELEMENT_A, SQL_SECTION)).toBe(true);
 		const sectionId = await liveRecord();
@@ -472,6 +504,36 @@ describe.if(DB_READY)('unpublish identity — one identity, one gate (C6 ledger 
 		const stamp = (await ledgerMisc(row.section_id))[RETRY_STAMP_KEY] as { superseded?: string };
 		expect(typeof stamp?.superseded).toBe('string');
 	});
+
+	test('RCY-093/095: the reconcile SCAN judges a marker under the table override and a file under the alias’s own service', async () => {
+		const live = await liveRecord();
+		const markerBase = `${ROOT}/markers_scan`;
+		const markerDir = `${markerBase}/dbs/zzui_db/zzui_shared`;
+		mkdirSync(markerDir, { recursive: true });
+		writeFileSync(`${markerDir}/${SQL_SECTION}_${live}`, '');
+		const aliasDir = `${ROOT}/xml/${ALIAS_SERVICE}`;
+		mkdirSync(aliasDir, { recursive: true });
+		// zzui1 holds no records: 424242 is absent → a ghost, found only in the ALIAS's directory.
+		writeFileSync(`${aliasDir}/${FILE_SECTION}_424242.xml`, '<x/>');
+		overrideMediaIndexBaseForTests(markerBase);
+		try {
+			const scan = await scanPublicTier([SQL_SECTION, FILE_SECTION]);
+			// RCY-093: the flagless record is kept public by zzui7's is_publishable — no marker ghost.
+			expect(
+				scan.ghosts.filter((ghost) => ghost.store === 'marker' && ghost.section_id === live),
+			).toEqual([]);
+			// RCY-095: the alias's file is judged where the alias publishes.
+			expect(
+				scan.ghosts
+					.filter((ghost) => ghost.store === 'file' && ghost.section_tipo === FILE_SECTION)
+					.map((ghost) => [ghost.target, ghost.section_id, ghost.path]),
+			).toEqual([[`xml:${ALIAS_SERVICE}`, 424242, `${aliasDir}/${FILE_SECTION}_424242.xml`]]);
+		} finally {
+			overrideMediaIndexBaseForTests(null);
+			rmSync(markerBase, { recursive: true, force: true });
+			rmSync(aliasDir, { recursive: true, force: true });
+		}
+	}, 120_000);
 
 	test('RCY-093: the reconcile combines the overrides of every element writing a store target', () => {
 		expect(combineOverrides([undefined, true, false])).toBe(true);

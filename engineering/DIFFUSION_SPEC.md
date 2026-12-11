@@ -240,7 +240,10 @@ Study these in the reference trees, then re-express their *semantics*:
   reconcile scan and its apply (`record_verdict.ts`, through
   `diffusion/api/publication_override.ts`, RCY-093); an intent row carries the
   record's generation (`misc.dd1758_epoch`) and a record re-born at the address
-  does not pay the dead generation's debt (RCY-099); a publish supersedes the
+  does not pay the dead generation's debt (RCY-099) — and once the reborn
+  record is PUBLISHED over the same address, that publish supersedes the dead
+  generation's door rows (epoch older than the current one) in its own
+  transaction, so the retry never removes the reborn copy; a publish supersedes the
   runner debt of EVERY element writing the same table (RCY-092); a confirmed
   runner withdrawal is ledgered 'unpublished' (RCY-246); unlinking a record's
   file withdraws the directory's merged document + zip with it (delete door

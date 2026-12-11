@@ -748,7 +748,14 @@ export const REPUBLISHED_REASON =
  * committed WHILE this unit writes (the unit checked existence before), and this
  * READ COMMITTED statement sees it — superseding it would leave a deleted record
  * public with no debt anywhere. A matrix-decided row is settled by the matrix
- * read at settle time (probeRowOwed 'live' → RESTORED_REASON), never here.
+ * read at settle time (probeRowOwed 'live' → RESTORED_REASON), never here —
+ * EXCEPT a DEAD GENERATION's intent row (RCY-099 review): its EPOCH_KEY is older
+ * than the generation living at the address now, so it cannot be the door that
+ * is committing beside this unit (that one carries the current epoch), and the
+ * row this unit just wrote is keyed by the same address — the reborn record's
+ * copy overwrote the dead one's. Left owed, the retry (probeSameGeneration →
+ * 'gone') would DELETE the reborn record's fresh copy. Superseded here, in the
+ * same transaction as the write that discharged it.
  * A record-level row (no element) is left alone: it addresses every element,
  * and this run published one. The stamp MERGES into the retry object (attempts
  * kept). Returns how many rows it superseded.
@@ -757,6 +764,7 @@ export async function supersedeOwedUnpublishesOnPublish(
 	sectionTipo: string,
 	sectionIds: readonly number[],
 	elementTipo: string,
+	epochOf: (sectionTipo: string, sectionId: number) => Promise<number> = recordEpoch,
 ): Promise<number> {
 	const elements = (await elementsSharingArtifacts(sectionTipo, elementTipo))
 		.map((tipo) => elementLocatorParts(tipo))
@@ -776,6 +784,7 @@ export async function supersedeOwedUnpublishesOnPublish(
 		     AND relation->'dd1766'->0->>'section_id' = ${bind(String(canonicalizeStoredSectionId(parts.element_id as string)))})`,
 		)
 		.join(' OR ');
+	const deadGenerations = await deadGenerationClause(sectionTipo, sectionIds, bind, epochOf);
 	const rows = (await sql.unsafe(
 		`UPDATE "${activityTable()}"
 		 SET misc = jsonb_set(
@@ -785,7 +794,7 @@ export async function supersedeOwedUnpublishesOnPublish(
 		     )
 		 WHERE section_tipo = 'dd1758'
 		   AND ${owed}
-		   AND misc->>'${DECIDED_BY_KEY}' = ${bind(DECIDED_BY_RUNNER)}
+		   AND (misc->>'${DECIDED_BY_KEY}' = ${bind(DECIDED_BY_RUNNER)}${deadGenerations})
 		   AND relation->'dd1763'->0->>'section_tipo' = ${bind(sectionTipo)}
 		   AND relation->'dd1763'->0->>'section_id' IN (${ids})
 		   AND (${elementMatch})
@@ -793,6 +802,33 @@ export async function supersedeOwedUnpublishesOnPublish(
 		params,
 	)) as { section_id: number }[];
 	return rows.length;
+}
+
+/**
+ * The delete-door rows a publish of `sectionIds` discharges (RCY-099 review):
+ * per id whose address has been reborn (current epoch > 0), an intent row whose
+ * EPOCH_KEY is a numeric generation OLDER than the current one. An address never
+ * reborn contributes nothing (no older generation exists). Returns an
+ * ` OR (…)` fragment, or '' — the caller ORs it beside the runner-row match.
+ */
+async function deadGenerationClause(
+	sectionTipo: string,
+	sectionIds: readonly number[],
+	bind: (value: string) => string,
+	epochOf: (sectionTipo: string, sectionId: number) => Promise<number>,
+): Promise<string> {
+	const legs: string[] = [];
+	for (const sectionId of sectionIds) {
+		const current = await epochOf(sectionTipo, sectionId);
+		if (!(current > 0)) continue;
+		legs.push(
+			`(relation->'dd1763'->0->>'section_id' = ${bind(String(sectionId))}
+		     AND misc->>'${EPOCH_KEY}' ~ '^[0-9]+$'
+		     AND (misc->>'${EPOCH_KEY}')::bigint < ${bind(String(current))}::bigint)`,
+		);
+	}
+	if (legs.length === 0) return '';
+	return ` OR (misc->>'${DECIDED_BY_KEY}' IS NULL AND (${legs.join(' OR ')}))`;
 }
 
 /**

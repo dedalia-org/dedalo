@@ -47,3 +47,23 @@
   `diffusion_delete_chunked_native` plants its re-check verdict (its ghosts
   are synthetic over live playground ids).
 - **Fixture interaction (DEC-14b):** none — no re-harvest.
+
+## Addendum 2026-12-11 — review-diff (C6)
+
+- **RCY-099, the reborn record's publish.** The generation check alone made the
+  retry DELETE a reborn record's fresh copy: the public row is keyed by address,
+  and nothing superseded a dead generation's delete-door row
+  (`supersedeOwedUnpublishesOnPublish` touched runner rows only). A publish now
+  also supersedes, in the same transaction, each pending door row of the
+  published ids whose `dd1758_epoch` is numeric and OLDER than the address's
+  current generation. A row carrying the current epoch (the door committing
+  beside the unit) or no epoch stays owed. Gate: `diffusion_unpublish_identity_native`
+  'RCY-099 review' (mutants: clause dropped, `<=` → both red).
+- **Scan half gated.** `scanPublicTier` judging a marker under the table override
+  (RCY-093) and a file under the alias's own service (RCY-095) is now pinned by
+  outcome (same file; mutants: override dropped at the marker site, service read
+  from the real node → red).
+- **Seam.** The settle's lazy facade import (`sectionPublishableOverride`) is a
+  listed core→diffusion seam in `diffusion_boundaries`, whose dynamic-import
+  scan now runs on full file text (a formatter-split `import(\n'…')` evaded the
+  per-line scan; planted control + stale-seam check).
