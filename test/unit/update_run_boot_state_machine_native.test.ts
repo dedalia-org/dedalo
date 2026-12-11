@@ -160,9 +160,14 @@ interface BootOutcome {
 }
 
 /** One boot of `booted` over `journals` (oldest first), exactly as server.ts composes it. */
-async function boot(journals: RunJournal[], booted: BootedTree): Promise<BootOutcome> {
+async function boot(
+	journals: RunJournal[],
+	booted: BootedTree,
+	plant: (root: string) => void = () => {},
+): Promise<BootOutcome> {
 	const root = scratch();
 	for (const journal of journals) await writeRunJournal(root, journal);
+	plant(root);
 	const sentinelPath = plantSentinel();
 	const quiet = [spyOn(console, 'error'), spyOn(console, 'log'), spyOn(console, 'warn')];
 	for (const spy of quiet) spy.mockImplementation(() => {});
@@ -201,19 +206,14 @@ async function boot(journals: RunJournal[], booted: BootedTree): Promise<BootOut
 			},
 		);
 		expect(outcome).toBe('settled');
-		const facts = run === null ? null : runFactsOf(run.journal);
+		// RCY-396: production's facts AND production's on_target rule, judged on
+		// the tree this boot plays — never a test-side copy of the rule.
 		const health = buildHealthPayload({
 			dbOk: true,
 			entity: 'test',
 			installDigest: booted.digest,
 			requestId: 'r',
-			updateRun:
-				facts === null
-					? null
-					: {
-							...facts,
-							on_target: booted.release === TARGET.release && booted.digest === TARGET.digest,
-						},
+			updateRun: run === null ? null : runFactsOf(run.journal, booted),
 		});
 		return {
 			claimed: run !== null,
@@ -304,6 +304,79 @@ describe('boot × run-journal state machine', () => {
 		const outcome = await boot([older, newerOrder], TARGET);
 		expect(outcome.rollbackOrdered).toBe(true);
 		expect(outcome.sentinel).toBe('pending');
+	});
+});
+
+/** A run that never swapped code, ended at `state` (REFUSED at preflight, FAILED_PRE_SWAP, an ontology-only run). */
+function noSwapRun(state: RunState, runId: string, kind: 'code' | 'ontology' = 'code'): RunJournal {
+	const swapped = runAt(state, runId);
+	const now = new Date().toISOString();
+	return {
+		...swapped,
+		phases:
+			state === 'REFUSED'
+				? []
+				: [
+						{
+							release: DEDALO_ENGINE_VERSION,
+							step: { kind },
+							started: now,
+							finished: now,
+							outcome: 'failed',
+							evidence: {},
+						},
+					],
+	};
+}
+
+describe('RCY-078: one policy for an unclosed ROLLED_BACK_CODE — every journal is read', () => {
+	const ORDER = '20261130T000000000Z_aaaaaaaa';
+	const LATER = '20261130T000001000Z_bbbbbbbb';
+	const laterRuns: [string, (root: string) => RunJournal | null][] = [
+		['a later run REFUSED at preflight', () => noSwapRun('REFUSED', LATER)],
+		['a later FAILED_PRE_SWAP (code phase failed)', () => noSwapRun('FAILED_PRE_SWAP', LATER)],
+		['a later ontology-only run', () => noSwapRun('FAILED_PRE_SWAP', LATER, 'ontology')],
+		[
+			'a later TORN journal',
+			(root) => {
+				writeFileSync(join(root, `${LATER}.json`), '{"run_id": "torn');
+				return null;
+			},
+		],
+	];
+	for (const [label, later] of laterRuns) {
+		test(`${label} does not withdraw the order: red, never confirms, moves nothing`, async () => {
+			// (the order alone is red: P1 above — this leg differs only by the later file)
+			const withLater = await boot([runAt('ROLLED_BACK_CODE', ORDER)], TARGET, (root) => {
+				const journal = later(root);
+				if (journal !== null)
+					writeFileSync(join(root, `${journal.run_id}.json`), JSON.stringify(journal));
+			});
+			expect({ label, ordered: withLater.rollbackOrdered }).toEqual({ label, ordered: true });
+			expect({ label, red: withLater.healthRed }).toEqual({ label, red: true });
+			expect({ label, sentinel: withLater.sentinel }).toEqual({ label, sentinel: 'pending' });
+			expect({ label, hook: withLater.hookCalls }).toEqual({ label, hook: 0 });
+			expect(withLater.decision.bootMigrations).toBe(false);
+		});
+	}
+});
+
+describe('RCY-396: /health judges on_target by the ENGINE rule (runFactsOf → runsTargetTree)', () => {
+	// a run whose target carries a digest (a developer build's identity)
+	const ordered = runAt('ROLLED_BACK_CODE');
+	const run = { ...ordered, to: { ...ordered.to, digest: 'd'.repeat(64) } };
+	const red = (tree: BootedTree) =>
+		buildHealthPayload({
+			dbOk: true,
+			entity: 'test',
+			installDigest: tree.digest,
+			requestId: 'r',
+			updateRun: runFactsOf(run, tree),
+		}).result === 'error';
+	test('the ordered-out tree is red; the previous tree and a same-version build on another digest are not', () => {
+		expect(red({ release: run.to.release, digest: 'd'.repeat(64) })).toBe(true);
+		expect(red(PREVIOUS)).toBe(false);
+		expect(red({ release: run.to.release, digest: 'e'.repeat(64) })).toBe(false);
 	});
 });
 

@@ -17,25 +17,21 @@ import type { BootSchemaVerdict } from '../../../../install/db/migrate.ts';
 import { sql } from '../../db/postgres.ts';
 import { type BootConfirmOutcome, confirmBootedCodeUpdate } from '../boot_confirm.ts';
 import type { DataVersionState } from '../boot_state.ts';
-import { DEDALO_ENGINE_VERSION } from '../build_stamp.ts';
-import { INSTALLED_DIGEST } from '../install_stamp.ts';
-import { resumeUpdateRun, runsTargetTree } from './executor.ts';
+import { resumeUpdateRun } from './executor.ts';
 import {
+	type BootedTree,
 	blockingRun,
 	orderedRollback,
 	type RunJournal,
+	runsTargetTree,
+	thisTree,
 	unclosedRestore,
 	updateRunsRoot,
 } from './journal.ts';
 import { productionRunEffects } from './production.ts';
 
-/** The tree this process runs (a seam: gates name another). */
-export interface BootedTree {
-	release: string;
-	digest: string | null;
-}
-
-const THIS_TREE: BootedTree = { release: DEDALO_ENGINE_VERSION, digest: INSTALLED_DIGEST };
+/** The tree this process runs (a seam: gates name another) — journal.ts's one definition. */
+export type { BootedTree } from './journal.ts';
 
 export interface BootRun {
 	journal: RunJournal;
@@ -66,7 +62,7 @@ export interface BootRun {
  */
 export async function readBootRun(
 	root: string = updateRunsRoot(),
-	booted: BootedTree = THIS_TREE,
+	booted: BootedTree = thisTree(),
 ): Promise<BootRun | null> {
 	const blocking = await blockingRun(root);
 	if (blocking === null) return terminalClaim(root, booted);

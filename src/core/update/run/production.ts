@@ -44,8 +44,15 @@ import { INSTALLED_DIGEST } from '../install_stamp.ts';
 import { backupFreshness, checkUpdatePreconditions, freshBackupRefusal } from '../preconditions.ts';
 import { runAncillaryPhase } from './ancillary.ts';
 import { rungVerdict } from './data_rung.ts';
-import { type PhaseResult, type RunEffects, runsTargetTree } from './executor.ts';
-import { failureSentence, type RunJournal, updateRunsRoot } from './journal.ts';
+import type { PhaseResult, RunEffects } from './executor.ts';
+import {
+	type BootedTree,
+	failureSentence,
+	type RunJournal,
+	runsTargetTree,
+	thisTree,
+	updateRunsRoot,
+} from './journal.ts';
 import { tryAcquireUpdateRunLock } from './lock.ts';
 import { runOntologyPhase } from './ontology_phase.ts';
 import { isTerminal } from './states.ts';
@@ -192,8 +199,15 @@ function codePhase(context: RunStartContext | null): () => Promise<PhaseResult> 
 	};
 }
 
-/** The /health facts of a journal: the run, its target, whether it owns this boot. */
-export function runFactsOf(journal: RunJournal): Parameters<typeof recordUpdateRunFacts>[0] {
+/**
+ * The /health facts of a journal: the run, its target, whether it owns this boot.
+ * `booted`: the tree the facts are judged on — THIS process's (production); a
+ * gate names another and still runs this rule, never a copy of it (RCY-396).
+ */
+export function runFactsOf(
+	journal: RunJournal,
+	booted: BootedTree = thisTree(),
+): Parameters<typeof recordUpdateRunFacts>[0] {
 	return {
 		run_id: journal.run_id,
 		state: journal.state,
@@ -202,10 +216,7 @@ export function runFactsOf(journal: RunJournal): Parameters<typeof recordUpdateR
 		// still reported, but the boot runner applied this boot's migrations).
 		owns_boot:
 			!isTerminal(journal.state) && journal.phases.some((phase) => phase.step.kind === 'code'),
-		on_target: runsTargetTree(journal, {
-			release: DEDALO_ENGINE_VERSION,
-			digest: INSTALLED_DIGEST,
-		}),
+		on_target: runsTargetTree(journal, booted),
 		terminal: isTerminal(journal.state),
 		phase: runningPhaseOf(journal),
 	};

@@ -25,7 +25,9 @@ import { privateDir } from '../../../config/env.ts';
 import { wireMessage } from '../../errors/convert.ts';
 import { DedaloError, isDedaloError } from '../../errors/dedalo_error.ts';
 import { writeTextFileDurablyAsync } from '../../files/durable_async.ts';
+import { DEDALO_ENGINE_VERSION } from '../build_stamp.ts';
 import type { ReleasePlan, ReleaseStep } from '../catalog_file.ts';
+import { INSTALLED_DIGEST } from '../install_stamp.ts';
 import type { DbRestoreReport } from './rollback.ts';
 import { canTransition, isTerminal, PHASE_STATE, type RunState } from './states.ts';
 
@@ -339,21 +341,55 @@ export async function unclosedRestore(root: string): Promise<RunJournal | null> 
 }
 
 /**
- * THE CODE ROLLBACK A RUN ORDERED AND NOBODY CARRIED OUT (RCX-152), or null: the
- * NEWEST journal, when it ended ROLLED_BACK_CODE and no human closed it. The order
- * lives in the journal, not in the process that gave it — so a restart of the
- * target tree (Restart=always, a reboot) still boots red and never confirms. A
- * newer run supersedes it; whether THIS tree is the one ordered out is the boot's
- * question (run/boot.ts, runsTargetTree). An unreadable newest file → null here:
- * blockingRun already refuses on it.
+ * THE CODE ROLLBACK A RUN ORDERED AND NOBODY CARRIED OUT (RCX-152, RCY-078), or
+ * null: the newest run that SWAPPED CODE (its code phase finished ok), when it
+ * ended ROLLED_BACK_CODE and no human closed it. ONE POLICY with the unclosed
+ * NEEDS_DB_RESTORE run (unclosedRestore): every journal is read, not the newest
+ * file only — a later run that never swapped code (REFUSED at preflight,
+ * FAILED_PRE_SWAP, an ontology-only run) or a torn file does not withdraw the
+ * order; only the human's close (`bun run update abort`, closeRollback) or a
+ * later run that actually swapped code off the tree does. The order lives in the
+ * journal, not in the process that gave it — so a restart of the target tree
+ * (Restart=always, a reboot) still boots red and never confirms. Whether THIS
+ * tree is the one ordered out is {@link runsTargetTree}'s question.
  */
 export async function orderedRollback(root: string): Promise<RunJournal | null> {
-	const newest = (await readRunJournals(root)).at(-1);
-	if (newest?.ok !== true) return null;
-	const { journal } = newest;
-	return journal.state === 'ROLLED_BACK_CODE' && journal.rollback_closed === undefined
-		? journal
-		: null;
+	const reads = await readRunJournals(root);
+	for (let at = reads.length - 1; at >= 0; at--) {
+		const read = reads[at];
+		if (read?.ok !== true || !swappedCode(read.journal)) continue;
+		const { journal } = read;
+		return journal.state === 'ROLLED_BACK_CODE' && journal.rollback_closed === undefined
+			? journal
+			: null;
+	}
+	return null;
+}
+
+/** The run put its target tree in place (its code phase finished ok). */
+function swappedCode(journal: RunJournal): boolean {
+	return journal.phases.some((phase) => phase.step.kind === 'code' && phase.outcome === 'ok');
+}
+
+/** A code tree: its release identity and the archive digest it was installed from (null: none). */
+export interface BootedTree {
+	release: string;
+	digest: string | null;
+}
+
+/** The tree THIS process runs. */
+export function thisTree(): BootedTree {
+	return { release: DEDALO_ENGINE_VERSION, digest: INSTALLED_DIGEST };
+}
+
+/**
+ * Does the booted tree run what the run installs? The digest when the run
+ * recorded one (it alone tells a developer build from the tree it replaced),
+ * else the release identity.
+ */
+export function runsTargetTree(journal: RunJournal, booted: BootedTree): boolean {
+	const digest = journal.to.digest;
+	return digest === undefined ? booted.release === journal.to.release : booted.digest === digest;
 }
 
 /** The human's close of an ordered code rollback (pure; the caller writes it). */

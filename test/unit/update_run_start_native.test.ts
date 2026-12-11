@@ -23,7 +23,7 @@ import { RELEASE_PLANS, UPDATE_CATALOG } from '../../src/core/update/catalog.ts'
 import { DEFAULT_RELEASE_STEPS, type ReleasePlan } from '../../src/core/update/catalog_file.ts';
 import { buildCodeUpdateInfo, type CodeReleaseItem } from '../../src/core/update/code_manifest.ts';
 import { readWirePlans, wirePlansAbove } from '../../src/core/update/release_plans_wire.ts';
-import { runsTargetTree } from '../../src/core/update/run/executor.ts';
+import { runsTargetTree } from '../../src/core/update/run/journal.ts';
 import { createRunJournal } from '../../src/core/update/run/journal.ts';
 import { isDefaultOntologyStep } from '../../src/core/update/run/production.ts';
 import {

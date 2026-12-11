@@ -724,6 +724,8 @@ function drillEffects(e: Engine, world: World, options: ProcessOptions): RunEffe
 				installedDataVersion: () => readDrillDataVersion(e),
 				// the drill's scratch instance has no systemd unit (C33): nothing to judge
 				hostUnits: async () => ({ kind: 'not_systemd' as const }),
+				// the tree THIS child plays (RCY-080: VERIFIED only on the run's target)
+				bootedTree: () => ({ release: options.booted, digest: null }),
 			};
 			const plans = { ...e.catalog.RELEASE_PLANS, ...journal.release_plans };
 			const predicates = e.verify.RUN_VERIFY_PREDICATES.map((predicate) =>
@@ -769,19 +771,11 @@ function drillEffects(e: Engine, world: World, options: ProcessOptions): RunEffe
 		bootedRelease: () => options.booted,
 		bootedDigest: () => null,
 		report: (journal) => {
-			// production's facts, with `on_target` judged against THIS process's
-			// tree (production reads the checkout's own build stamp).
-			const facts = e.production.runFactsOf(journal);
+			// production's facts and production's on_target RULE, judged on the tree
+			// THIS child plays (production defaults to the checkout's own build stamp).
+			// RCY-396: never a drill-side copy of the rule.
 			e.bootState.recordUpdateRunFacts(
-				facts === null
-					? null
-					: {
-							...facts,
-							on_target: e.executor.runsTargetTree(journal, {
-								release: options.booted,
-								digest: null,
-							}),
-						},
+				e.production.runFactsOf(journal, { release: options.booted, digest: null }),
 			);
 			writeJson(healthFile(world, options.role), healthNow(e, options.booted));
 		},

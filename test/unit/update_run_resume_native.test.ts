@@ -263,6 +263,47 @@ describe('killed inside every phase, resumed from the journal alone', () => {
 	});
 });
 
+describe('RCY-080: the previous tree resuming a run that already swapped code ends it — never drives', () => {
+	test('a model-crossing phase interrupted, the supervisor put 7.0.1 back: NEEDS_DB_RESTORE, nothing runs, no confirm, maintenance stays ON', async () => {
+		const w = world(false);
+		await startUpdateRun(INPUT, processOf(w).effects);
+		// the target boots, settles the code phase, and dies inside the crossing ontology phase
+		const dying = processOf(w, { booted: '7.1.0', hangAt: 3 });
+		void resumeUpdateRun(dying.effects);
+		await dying.reached;
+		const callsBefore = [...w.calls];
+		const resumed = await resumeUpdateRun(processOf(w, { booted: '7.0.1' }).effects);
+		expect(resumed?.journal.state).toBe('NEEDS_DB_RESTORE');
+		expect(w.calls).toEqual(callsBefore);
+		expect(w.confirmed).toBe(0);
+		expect(w.rolledBack).toBe(0);
+		expect(w.maintenance).toBe(true);
+		const journal = await journalOf(w);
+		expect(journal.restore?.backup).toBe('/backups/run.custom.backup');
+		expect(journal.phases.some((phase) => phase.outcome === 'running')).toBe(false);
+		expect(String(journal.note)).toContain('7.0.1');
+	});
+
+	test('a compatible phase interrupted, the supervisor put the previous tree back: ROLLED_BACK_CODE, no second rollback, maintenance restored', async () => {
+		const w = world(false);
+		const within = { ...INPUT, target: '7.0.2', targetData: [7, 0, 0] };
+		await startUpdateRun(within, processOf(w).effects);
+		const dying = processOf(w, { booted: '7.0.2', hangAt: 1 });
+		void resumeUpdateRun(dying.effects);
+		await dying.reached;
+		const callsBefore = [...w.calls];
+		const resumed = await resumeUpdateRun(processOf(w, { booted: '7.0.1' }).effects);
+		expect(resumed).toMatchObject({ state: 'ended', journal: { state: 'ROLLED_BACK_CODE' } });
+		expect(w.calls).toEqual(callsBefore);
+		expect(w.confirmed).toBe(0);
+		expect(w.rolledBack).toBe(0);
+		expect(w.maintenance).toBe(false);
+		// the order names the TARGET: the previous tree's run door is not blocked by it
+		const retry = await startUpdateRun(within, processOf(w, { booted: '7.0.1' }).effects);
+		expect(retry.state).toBe('restarting');
+	});
+});
+
 describe('a developer build: the version stays, the digest moves', () => {
 	const dev = {
 		installedRelease: '7.0.1',

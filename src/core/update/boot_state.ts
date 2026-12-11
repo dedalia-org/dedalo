@@ -62,7 +62,7 @@ export interface UpdateRunFacts {
 	/** The release identity the run installs. */
 	target: string;
 	owns_boot: boolean;
-	/** This process runs the tree the run installs (executor.ts runsTargetTree). */
+	/** This process runs the tree the run installs (journal.ts runsTargetTree). */
 	on_target: boolean;
 	/**
 	 * The run is OVER (run/states.ts isTerminal) — the server's own verdict, so a

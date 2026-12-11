@@ -7,6 +7,8 @@
  * the full list in its journal either way.
  *
  * The predicates of the phases that exist today:
+ *   - booted_is_target  a run that swapped code is verified by its target tree
+ *                       only (RCY-080);
  *   - schema_clean      no boot migration pending (ONLINE ones run post-confirm),
  *                       and every recorded hash equals the frozen ledger's (U-23);
  *   - data_version      the database's data version equals the target's (U-04);
@@ -46,7 +48,13 @@ import {
 	readHostUnitsState,
 	UNNAMED_INSTANCE,
 } from './host_units.ts';
-import { failureSentence, type RunJournal } from './journal.ts';
+import {
+	type BootedTree,
+	failureSentence,
+	type RunJournal,
+	runsTargetTree,
+	thisTree,
+} from './journal.ts';
 
 export interface PredicateVerdict {
 	id: string;
@@ -65,6 +73,8 @@ export interface VerifyReads {
 	ledger: () => Promise<MigrationLedger>;
 	installedDataVersion: () => Promise<number[]>;
 	hostUnits: () => Promise<HostUnitsState>;
+	/** The tree this process runs (RCY-080: VERIFIED is a fact of the target tree only). */
+	bootedTree: () => BootedTree;
 }
 
 /** The pending files the BOOT runner owns (ONLINE files are post-confirm). */
@@ -87,6 +97,7 @@ export const PRODUCTION_VERIFY_READS: VerifyReads = {
 	ledger: () => readMigrationLedger(),
 	installedDataVersion: readInstalledDataVersionStrict,
 	hostUnits: () => readHostUnitsState(),
+	bootedTree: thisTree,
 };
 
 /** One named check: its verdict's `ok` and `detail` (the id is the predicate's). */
@@ -227,8 +238,26 @@ const hostUnits: Predicate['check'] = async (_journal, reads) => {
 	};
 };
 
+/**
+ * RCY-080, the second fence: a run that swapped code is VERIFIED only by its
+ * target tree. The resume door already ends a run the previous tree resumes
+ * (executor.ts endOnPreviousTree); this keeps any other path from verifying the
+ * wrong tree. A run with no code phase (ontology-only) runs on the tree it found.
+ */
+const bootedIsTarget: Predicate['check'] = async (journal, reads) => {
+	if (!journal.plan.some((entry) => entry.step.kind === 'code')) {
+		return { ok: true, detail: 'no code phase: the run applies to the tree it started on' };
+	}
+	const booted = reads.bootedTree();
+	return {
+		ok: runsTargetTree(journal, booted),
+		detail: `running ${booted.release} (digest ${booted.digest ?? 'none'}), target ${journal.to.release} (digest ${journal.to.digest ?? 'none'})`,
+	};
+};
+
 /** The predicates VERIFIED requires, in report order. */
 export const RUN_VERIFY_PREDICATES: readonly Predicate[] = [
+	{ id: 'booted_is_target', check: bootedIsTarget },
 	{ id: 'schema_clean', check: schemaClean },
 	{ id: 'data_version', check: dataVersion },
 	{ id: 'data_model', check: dataModel },

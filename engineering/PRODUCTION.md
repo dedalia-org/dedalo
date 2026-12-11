@@ -1955,10 +1955,15 @@ The post-listen confirmation is RETRIED until the database answers
 (`run/boot.ts settleBootConfirmationWhenReachable`, its own uncached 10 s
 probe; 2/5/10/30 s, then once a minute while the process lives — RCX-153): a
 missed first ping never leaves a healthy tree's sentinel `pending` behind a
-green `/health`. A tree its own run ordered out (`ROLLED_BACK_CODE`, newest
-journal, unclosed) never confirms at any boot and stays red (RCX-152) until the
+green `/health`. A tree its own run ordered out (`ROLLED_BACK_CODE`, unclosed,
+and the newest run that SWAPPED code — every journal is read, so a later
+refused / pre-swap / ontology-only run or a torn journal does not withdraw it,
+RCY-078) never confirms at any boot and stays red (RCX-152) until the
 supervisor puts the previous tree back or `bun run update abort <note>`
-withdraws the order.
+withdraws the order. The previous tree, resuming a run whose code phase
+finished ok, never drives it: the run ends there (`ROLLED_BACK_CODE`, or
+`NEEDS_DB_RESTORE` past a crossing — RCY-080), and `booted_is_target` keeps any
+other path from verifying the wrong tree.
 `/health` also reports `data_version` (`ok|pending|ahead|unreachable|unknown`
 against the code's declared data version): `pending` is reported, not red (run
 "Update data"); `ahead` — old code over a newer database — is red; `unreachable`
