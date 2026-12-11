@@ -14,6 +14,14 @@
  *      classified; the set read from the SOURCE must equal the map's keys (a
  *      new producer cannot ship unclassified), and the `ungated` carve-outs are
  *      PINNED (shrink-only: adding one is red here; closing one edits the pin).
+ *      Each `frontier` entry names its end-to-end gate (the file + test must
+ *      exist). Each `own` producer of the component-fn dispatch is VERIFIED
+ *      own (4): run on an in-memory owner record with an env that exposes
+ *      only its pure seams (the two seams that reach other records throw on
+ *      touch), it emits a value, and the value is unchanged when the owner also
+ *      stores a locator to a foreign record. `map_locator_to_section_label`
+ *      (a hop fn, reads the target SECTION's ontology label) is argued, not
+ *      run here.
  *
  * The iconography hop is gated end to end on the zzdif domain under a scoped
  * principal: diffusion_frontier_scope_native LAW 5.
@@ -21,11 +29,14 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import type { MatrixRecord } from '../../src/core/db/matrix.ts';
+import type { ResolveStep } from '../../src/diffusion/plan/types.ts';
 import type { ResolvedLink } from '../../src/diffusion/resolve/record_ir.ts';
 import {
 	buildAncestorChain,
+	type ComponentFnEnv,
 	FN_PRODUCER_FRONTIER,
 	iriFrameLabelReader,
+	resolveComponentFnAtoms,
 } from '../../src/diffusion/resolve/resolver.ts';
 
 const RESOLVER_SOURCE = readFileSync(
@@ -114,5 +125,120 @@ describe('reached targets pass the frontier (RCY-242 class)', () => {
 			expect(entry.reason.length, `${fn}: a classification needs its reason`).toBeGreaterThan(10);
 		}
 		expect(FN_PRODUCER_FRONTIER.get_diffusion_iconography?.reach).toBe('frontier');
+
+		// Every `frontier` producer names its end-to-end gate, and the gate exists.
+		for (const [fn, entry] of Object.entries(FN_PRODUCER_FRONTIER)) {
+			if (entry.reach !== 'frontier') continue;
+			const [file, title] = (entry.gate ?? '').split(' › ');
+			expect(
+				file && title,
+				`${fn}: a frontier producer names its gate ('file › test')`,
+			).toBeTruthy();
+			const gate = readFileSync(new URL(`./${file}`, import.meta.url), 'utf8');
+			expect(gate.includes(`test('${title}`), `${fn}: gate '${entry.gate}' not found`).toBe(true);
+		}
+		// Every `own` producer of the component-fn dispatch has an outcome case below.
+		const ownDispatched = componentFns.filter((fn) => FN_PRODUCER_FRONTIER[fn]?.reach === 'own');
+		expect(ownDispatched.sort()).toEqual(Object.keys(OWN_CASES).sort());
+	});
+
+	test("every 'own' component fn is computed from the owner record alone", async () => {
+		for (const [fn, build] of Object.entries(OWN_CASES)) {
+			const { step, record } = build();
+			const touched: string[] = [];
+			const env = ownEnv(touched);
+			const atoms = await resolveComponentFnAtoms(env, record, step);
+			expect(atoms.length, `${fn}: the case must emit (non-degenerate)`).toBeGreaterThan(0);
+			// The owner ALSO stores a locator to a foreign record: the value is the same.
+			const withForeign = structuredClone(record);
+			withForeign.columns.relation = {
+				...((withForeign.columns.relation as Record<string, unknown>) ?? {}),
+				zzrtforeign: [{ type: 'dd151', section_tipo: 'zzrt8', section_id: 5 }],
+			};
+			const again = await resolveComponentFnAtoms(ownEnv(touched), withForeign, step);
+			expect(JSON.stringify(again), `${fn}: a foreign locator changed the value`).toBe(
+				JSON.stringify(atoms),
+			);
+			expect(JSON.stringify(atoms)).not.toContain('zzrt8');
+		}
 	});
 });
+
+const OWN = 'zzrtown';
+const GEO = 'zzrtgeo';
+const ownRecord = (columns: Record<string, unknown>): MatrixRecord => ({
+	id: 1,
+	section_id: 4,
+	section_tipo: OWN,
+	columns: columns as MatrixRecord['columns'],
+	rawText: {},
+});
+const fnStep = (fn: string, tipo: string, model: string) =>
+	({ kind: 'component', tipo, model, sectionTipo: OWN, fn }) as Extract<
+		ResolveStep,
+		{ kind: 'component' }
+	>;
+const GEO_ITEMS = [
+	{
+		lib_data: [
+			{
+				layer_id: 1,
+				layer_data: {
+					type: 'FeatureCollection',
+					features: [{ type: 'Feature', geometry: { type: 'Point', coordinates: [2.17, 41.38] } }],
+				},
+			},
+		],
+		lat: 41.38,
+		lon: 2.17,
+	},
+];
+
+/** One outcome case per `own` component fn (the census requires the set). */
+const OWN_CASES: Record<
+	string,
+	() => { step: Extract<ResolveStep, { kind: 'component' }>; record: MatrixRecord }
+> = {
+	get_diffusion_data_info: () => ({
+		step: fnStep('get_diffusion_data_info', 'zzrt10', 'component_section_id'),
+		record: ownRecord({}),
+	}),
+	map_target_section_tipo: () => ({
+		step: fnStep('map_target_section_tipo', 'zzrt11', 'component_input_text'),
+		record: ownRecord({ string: { zzrt11: [{ id: 1, lang: 'lg-nolan', value: 'zzrttarget' }] } }),
+	}),
+	map_section_id_to_subtitles_url: () => ({
+		step: fnStep('map_section_id_to_subtitles_url', 'zzrt12', 'component_av'),
+		record: ownRecord({}),
+	}),
+	get_geojson_data: () => ({
+		step: fnStep('get_geojson_data', 'zzrt13', 'component_text_area'),
+		record: ownRecord({ geo: { [GEO]: GEO_ITEMS } }),
+	}),
+	get_geolocation_data: () => ({
+		step: fnStep('get_geolocation_data', 'zzrt14', 'component_text_area'),
+		record: ownRecord({ geo: { [GEO]: GEO_ITEMS } }),
+	}),
+};
+
+/**
+ * The env an `own` producer may consult: its PURE seams only. The two seams
+ * that reach other records (the svg path memo reads svg records, the sibling
+ * memo reads the parent's children) throw when touched.
+ */
+function ownEnv(touched: string[]): ComponentFnEnv {
+	const pure: Partial<ComponentFnEnv> = {
+		langs: ['lg-eng'],
+		pairedGeolocationTipo: async () => GEO,
+		targetSectionTableOf: (sectionTipo) => (sectionTipo === 'zzrttarget' ? 'zzrt_table' : null),
+	};
+	return new Proxy(pure, {
+		get(target, key) {
+			touched.push(String(key));
+			if (key === 'svgTagPathMemo' || key === 'siblingOrderMemo') {
+				throw new Error(`an 'own' producer touched the record-reaching seam ${String(key)}`);
+			}
+			return target[key as keyof ComponentFnEnv];
+		},
+	}) as ComponentFnEnv;
+}

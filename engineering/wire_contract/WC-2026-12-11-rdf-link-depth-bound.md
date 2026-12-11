@@ -56,3 +56,13 @@ hold-back (WC-2026-12-11-diffusion-field-failure-holds-record) had swallowed the
 was held back on every run. A bound reached (and a linked record with no subject IRI) is a
 `cut`: the bounded document is published and the cut named in the run report. Gate:
 `diffusion_rdf_link_depth` "rdf document outcome".
+
+## Addendum 2026-12-11 (review-diff round 2) — only a missing subject is a cut
+
+The link builder labelled EVERY throw while building a linked record a `cut`, so a transient
+failure (a timeout reading the publication services, a database error) published a smaller
+document. Only the bounds and a linked record with no subject IRI (`RdfSubjectError`) are cuts;
+any other throw is a failure and holds the record back (the previous document stays). Gate:
+`diffusion_rdf_link_depth` "rdf document outcome" — subject-less link → published; a linked
+record whose base read throws → held back. Mutants: no cut for the subject error / every throw a
+cut → each red.

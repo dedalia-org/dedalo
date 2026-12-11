@@ -122,8 +122,10 @@ export const RDF_DOCUMENT_RECORD_CEILING = 10_000;
  * threw — holds the record back (RCY-091: the document would replace the
  * published one without that triple). A `cut` is a DETERMINISTIC bound of the
  * data, not a fault — a link past its ceilings (RCY-247), a linked record with
- * no subject IRI — so the document still lands, bounded, and the report names
- * what it omits.
+ * no subject IRI (RdfSubjectError, and ONLY it) — so the document still lands,
+ * bounded, and the report names what it omits. Any other throw while building
+ * a linked record (a transient read, a timeout) is a failure: retried next run,
+ * never published as a smaller document.
  */
 export interface RdfPropertyError {
 	fieldId: string;
@@ -690,13 +692,18 @@ async function buildLinks(
 		try {
 			await buildClass(env, state, target, target.rdfClass, linked, depth + 1);
 		} catch (error) {
-			// One linked record without a subject IRI: named and OMITTED (a cut — its
-			// own data, deterministic), the others still build, the document lands.
-			state.errors.push({
+			// ONLY a linked record without a subject IRI is a cut: named and OMITTED
+			// (its own data, deterministic), the others still build, the document
+			// lands. Any other throw — a database / file failure, a timeout, an
+			// engine fault, a definition error — is a FAILURE (no `cut`): the
+			// document would be incomplete for a reason that is not the data's, so
+			// rdfRecordOutcome holds the record back (round-2 RCY-091 S2).
+			const report: RdfPropertyError = {
 				fieldId: property.nodeTipo,
 				message: rdfReportSentence(error, `rdf link '${property.nodeTipo}'`),
-				cut: true,
-			});
+			};
+			if (error instanceof RdfSubjectError) report.cut = true;
+			state.errors.push(report);
 		}
 	}
 }

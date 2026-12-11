@@ -46,3 +46,23 @@ ordinal; component_info — widget-scoped). Gates: `diffusion_frontier_scope_nat
 refusal ledgered); `diffusion_reached_target_frontier` (ancestor dropped before its read; iri frame
 never loaded; producer census derived from the resolver source, `ungated` set pinned
 shrink-only). Mutants: each guard removed → red.
+
+## Addendum 2026-12-11 (review-diff round 2) — term labels, address-less terms, the wiring gated
+
+An iconography term's LABEL may itself cross into other records (a section_map term naming a
+relation): that read now carries the run's frontier (`runCellFrontier` — every crossing is a
+reached target, every implicit child asked of the component key), so a record the principal
+cannot read lends the label nothing. A term with no record ADDRESS (a non-string section_tipo, a
+section_id that is neither number nor string) cannot be asked of the frontier and is now DROPPED —
+it used to be admitted unasked (fail-open; its label read could answer a cached readable term).
+Divergence: v6 rendered such a term as an empty slot of the join; it is now absent. The ancestor
+and iri-frame PRODUCTION wiring is gated end to end (not only the builders). Gates:
+`diffusion_frontier_scope_native` LAW 5 (own `zzdfr` term records: an ungranted term; an
+address-less term; a term whose label crosses into an ungranted record — admin publishes, scoped
+publishes nothing, refusal names the reached section) and LAW 6 (ancestor chain: the hidden parent
+dropped, the readable child kept; iri frame: the hidden label never the title, the iri kept).
+`diffusion_reached_target_frontier`: every `frontier` producer names its gate (checked to exist);
+every `own` component fn is RUN on an in-memory owner with only its pure env seams and is
+unchanged by a foreign locator. Mutants: label read unarmed, address-less term admitted, term
+guard removed, ancestor wiring open, iri wiring open, own fn touching a record seam / reading a
+foreign locator, frontier gate unnamed / stale → each red.

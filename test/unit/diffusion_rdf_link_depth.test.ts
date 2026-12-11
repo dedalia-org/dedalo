@@ -205,6 +205,35 @@ describe('rdf document outcome: a cut publishes, a failure holds back', () => {
 		expect(outcome.graph).not.toBeNull();
 	});
 
+	test('a linked record whose build THREW for a non-subject reason is a FAILURE, not a cut: held back', async () => {
+		// The linked class resolves its own base (not memoized) through the
+		// services record, whose read fails transiently. Only a missing subject
+		// IRI is the data's own (deterministic) cut; this is a fault, so the
+		// document is NOT published smaller — the previous publication stays.
+		const linkedClass = {
+			...section,
+			rdfClass: {
+				...section.rdfClass,
+				subject: { baseTitle: 'linked', baseComponentTipo: 'zzrdlbase' },
+			},
+		} as unknown as SectionPlan;
+		const primary = recordOf(1, [2]);
+		const env = envOf((n) => (n === 2 ? recordOf(2, []) : null), { items: 5, depth: 1 });
+		env.sectionPlanOfClass = () => linkedClass;
+		env.baseMemo.set('\u0000entity|', '77');
+		const realLoad = env.loadRecord;
+		env.loadRecord = async (tipo, id) => {
+			if (tipo === 'dd1010') throw new Error('canceling statement due to statement timeout');
+			return realLoad(tipo, id);
+		};
+		const built = await buildRdfRecordGraph(env, section, primary);
+		expect(built.errors.length).toBe(1);
+		expect(built.errors[0]?.cut).toBeUndefined();
+		const outcome = rdfRecordOutcome(primary, built, null, columnOf);
+		expect(outcome.graph).toBeNull();
+		expect(outcome.skipped?.reason).toContain('col_zzrdl2');
+	});
+
 	test('a property whose resolution THREW holds the record back: no graph, skipped names the column', async () => {
 		const withLiteral = {
 			...section,

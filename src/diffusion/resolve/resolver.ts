@@ -81,6 +81,7 @@ import {
 	readComponentItems,
 	readStoredComponentItems,
 } from '../../core/resolve/component_data.ts';
+import type { CellFrontier } from '../../core/resolve/relation_list.ts';
 import { scanMarks } from '../../core/resolve/tr_mark_scan.ts';
 import { REFERENCE_SHAPE } from '../../core/resolve/tr_marks.ts';
 import {
@@ -90,6 +91,7 @@ import {
 } from '../../core/search/search_related.ts';
 import {
 	type FrontierScope,
+	frontierAllowedComponents,
 	frontierComponentAllowed,
 	frontierRecordAllowed,
 	noteFrontierRefusal,
@@ -1128,13 +1130,15 @@ export function componentFnEnvOf(ctx: RunContext): ComponentFnEnv {
  * `ungated` set (shrink-only — closing one edits the pin, adding one is red).
  *
  * - `own`: reads the owner record, the ontology or the plan only — nothing of
- *   another record reaches the public value.
- * - `frontier`: its cross-record reads pass frontierTargetAllowed.
+ *   another record reaches the public value (the gate RUNS each dispatched one
+ *   on an in-memory owner with only the env's pure seams).
+ * - `frontier`: its cross-record reads pass frontierTargetAllowed; `gate`
+ *   names its end-to-end leg ('<file> › <test title prefix>', checked to exist).
  * - `ungated`: reads another record WITHOUT the frontier; the reason says what
  *   of it can reach the public value and why that is accepted for now.
  */
 export const FN_PRODUCER_FRONTIER: Readonly<
-	Record<string, { reach: 'own' | 'frontier' | 'ungated'; reason: string }>
+	Record<string, { reach: 'own' | 'frontier' | 'ungated'; reason: string; gate?: string }>
 > = {
 	get_diffusion_data_info: { reach: 'own', reason: "the owner record's own address" },
 	map_target_section_tipo: { reach: 'own', reason: 'the compiled plan table map' },
@@ -1147,7 +1151,10 @@ export const FN_PRODUCER_FRONTIER: Readonly<
 	},
 	get_diffusion_iconography: {
 		reach: 'frontier',
-		reason: 'scenes and their terms pass frontierTargetAllowed (iconographyAtoms)',
+		reason:
+			'scenes, their terms (an address-less term refused) and every record a term LABEL ' +
+			'crosses into pass frontierTargetAllowed (iconographyAtoms, runCellFrontier)',
+		gate: 'diffusion_frontier_scope_native.test.ts › LAW 5 — the iconography hop fn: a scene the scoped caller cannot read projects NO value',
 	},
 	parse_tag_to_html: {
 		reach: 'ungated',
@@ -1578,20 +1585,13 @@ async function iconographyAtoms(
 			options.innerTipo,
 			'component_autocomplete_hi',
 		) ?? []) as StoredLocator[];
-		// PHP: !is_object($term) → skipped. A term the principal may not read is dropped.
-		const readable: StoredLocator[] = [];
-		for (const term of terms) {
-			if (term === null || typeof term !== 'object') continue;
-			if (
-				typeof term.section_tipo !== 'string' ||
-				(typeof term.section_id !== 'number' && typeof term.section_id !== 'string') ||
-				(await frontierTargetAllowed(ctx, term.section_tipo, term.section_id))
-			) {
-				readable.push(term);
-			}
-		}
-		sceneTerms.push(readable);
+		sceneTerms.push(await readableIconographyTerms(ctx, terms));
 	}
+
+	// A term's LABEL may itself cross into other records (a section_map term
+	// naming a relation): the run's frontier rides into that read, so a record
+	// the principal may not read lends the label nothing (round-2 S2).
+	const termOpts = { frontier: runCellFrontier(ctx) };
 
 	const atoms: MetaValueIR[] = [];
 	for (const lang of ctx.parserCtx.langs) {
@@ -1604,6 +1604,8 @@ async function iconographyAtoms(
 						{ section_tipo: term.section_tipo, section_id: term.section_id },
 						lang,
 						true,
+						'thesaurus',
+						termOpts,
 					),
 				);
 			}
@@ -1620,6 +1622,28 @@ async function iconographyAtoms(
 		}
 	}
 	return atoms;
+}
+
+/**
+ * The scene's term locators the run may read. PHP: !is_object($term) →
+ * skipped. A term the principal may not read is dropped — and so is one with
+ * no record ADDRESS (a non-string section_tipo, a section_id that is neither
+ * number nor string): it cannot be asked of the frontier, so it is refused,
+ * never admitted unasked (fail-closed, round-2 S3).
+ */
+async function readableIconographyTerms(
+	ctx: RunContext,
+	terms: readonly StoredLocator[],
+): Promise<StoredLocator[]> {
+	const readable: StoredLocator[] = [];
+	for (const term of terms) {
+		if (term === null || typeof term !== 'object') continue;
+		const sectionId = term.section_id;
+		if (typeof term.section_tipo !== 'string' || term.section_tipo === '') continue;
+		if (typeof sectionId !== 'number' && typeof sectionId !== 'string') continue;
+		if (await frontierTargetAllowed(ctx, term.section_tipo, sectionId)) readable.push(term);
+	}
+	return readable;
 }
 
 // ---------------------------------------------------------------------------
@@ -2909,6 +2933,25 @@ async function frontierTargetAllowed(
 	const allowed = await frontierTargetVerdict(ctx, runPrincipal, sectionTipo, sectionId);
 	setBoundedRunMemo(ctx.frontierTargetMemo, key, allowed, RECORD_CACHE_LIMIT);
 	return allowed;
+}
+
+/**
+ * The run's frontier as a {@link CellFrontier}, for a flat read that may cross
+ * into other records (a term label naming a relation): every crossing is a
+ * reached target (frontierTargetAllowed — refusal skips, ledgered), every
+ * implicit child at the target is asked of the component key. No principal /
+ * global admin: everything, as frontierTargetAllowed.
+ */
+function runCellFrontier(ctx: RunContext): CellFrontier {
+	return {
+		crossRecord: (sectionTipo, sectionId) => frontierTargetAllowed(ctx, sectionTipo, sectionId),
+		implicitChildren: async (sectionTipo, componentTipos) => {
+			const principal = ctx.options.principal;
+			if (principal === undefined || principal.isGlobalAdmin) return new Set(componentTipos);
+			const scope: FrontierScope = { principal, surface: 'diffusion', door: 'diffusion.frontier' };
+			return frontierAllowedComponents(scope, sectionTipo, componentTipos);
+		},
+	};
 }
 
 /** The two frontier keys for one target; a refusal leaves its ledger line. */
