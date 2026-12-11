@@ -866,9 +866,9 @@ describe('the one-machine install: ONE block, run here as root (§1.1)', () => {
 		}
 	});
 
-	test('RUN, step 2 (RCY-425): a parent that cannot be written falls back to TMPDIR — both branches observed', () => {
-		// root ignores the mode, so this leg needs a non-root run (the CI image runs as uid 1001)
-		expect(process.getuid?.()).not.toBe(0);
+	// root ignores the mode, so this leg needs a non-root run (the CI image runs as uid 1001); a root
+	// run reports a NAMED skip, never a red the environment caused (second review of C7b, S3 #6)
+	test.if(process.getuid?.() !== 0)('RUN, step 2 (RCY-425, non-root only: root ignores the mode): a parent that cannot be written falls back to TMPDIR — both branches observed', () => {
 		const parent = mkdtempSync(join(scratch, 'install_parent_ro_'));
 		const tmp = mkdtempSync(join(scratch, 'tmpdir_'));
 		const tree = agentDepsTree(parent, 0);
