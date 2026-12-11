@@ -142,8 +142,9 @@ export type FilesInfoReconcileAction =
  * transform refused a change it may not make here, e.g. a shrink).
  *
  * WHAT MAY RUN UNDER THE LOCK. The row lock is held while it runs, so it is
- * SYNCHRONOUS (by type; at run time a promise "decision" is no item array — the
- * jsonb write refuses it `internal.invariant`, rolled back, nothing written) — no
+ * SYNCHRONOUS (by type; at run time a "decision" that is not an item array — a
+ * promise — is refused `internal.invariant` before anything reads it
+ * (assertSyncDecision), rolled back, nothing written) — no
  * await, no network, no file WRITE.
  * The ONE file work allowed is the bounded, read-only STAT of the locked items'
  * own files: repair.ts rescanMediaItems, one stat per quality × extension of each
@@ -219,6 +220,17 @@ export function perRecordLockWaitMs(ceiling: number = config.ops.dbStatementTime
 	return ceiling > 0 ? Math.max(1, Math.min(maintenance, Math.floor(ceiling / 2))) : maintenance;
 }
 
+/** The decision a transform returned, refused unless it is a synchronous one. */
+function assertSyncDecision(
+	decision: ReturnType<MediaItemsTransform>,
+): ReturnType<MediaItemsTransform> {
+	if ('skip' in decision || Array.isArray(decision.write)) return decision;
+	throw new DedaloError('internal.invariant', {
+		message:
+			'files_info_persist: a transform returned no synchronous decision (an async transform?)',
+	});
+}
+
 function parseDurationMs(duration: string): number {
 	const match = /^(\d+)(ms|s)$/.exec(duration);
 	if (match === null) {
@@ -269,7 +281,7 @@ export async function transformStoredMediaItems(
 			);
 			if (stored === null) return { action: 'missing', affected: 0 }; // row gone
 			const locked = stored as StoredMediaItem[];
-			const decision = transform(locked);
+			const decision = assertSyncDecision(transform(locked));
 			if ('skip' in decision) return { action: decision.skip, affected: 0 };
 			// "the transform wrote what was already stored" is a noop (key order ignored)
 			if (canonicalEquals(decision.write, locked)) return { action: 'noop', affected: 0 };

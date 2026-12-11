@@ -118,6 +118,8 @@ export interface RotationResult {
  * a rename that then fails puts it BACK (never a master tier left empty), and the
  * rewrite is recorded (`rewritten`, the Activity row) only once it landed.
  * Derived tiers are rebuildable from the master and are rewritten as before.
+ * `write` is the call site's own `writeAtomically(path, runner…, beforeRename)`:
+ * the runner stays lexically inside its atomic producer (media_writer_discipline).
  */
 async function rewriteTier(
 	spec: MediaTypeSpec,
@@ -125,15 +127,15 @@ async function rewriteTier(
 	path: string,
 	pathOpts: MediaPathOptions,
 	rewritten: Set<string>,
-	produce: (temp: string) => Promise<void>,
+	write: (beforeRename?: () => void) => Promise<string>,
 ): Promise<void> {
 	if (!spec.masterQualities.includes(quality)) {
-		await writeAtomically(path, produce);
+		await write();
 		return;
 	}
 	const moved: { backup: string | null } = { backup: null };
 	try {
-		await writeAtomically(path, produce, () => {
+		await write(() => {
 			moved.backup = renameOldFiles(path, new Date(), pathOpts.mediaRoot);
 		});
 	} catch (error) {
@@ -231,11 +233,15 @@ export async function applyRotationCore(
 					// tempSibling documents), and it was not unique per call, so two
 					// concurrent rotations of the same tier collided. The per-entry
 					// try/catch stays: PHP collects rotate errors rather than aborting.
-					await rewriteTier(spec, entry.quality, path, pathOpts, rewritten, (temp) =>
-						// The TEMP decides the background, and it is a sibling of `path` with
-						// the same extension (tempSibling), so an alpha twin keeps its alpha
-						// and a jpg is still composited onto white.
-						rotateImage(path, temp, options.degrees, mode, backgroundFor(temp)),
+					await rewriteTier(spec, entry.quality, path, pathOpts, rewritten, (beforeRename) =>
+						writeAtomically(
+							path,
+							// The TEMP decides the background, and it is a sibling of `path` with
+							// the same extension (tempSibling), so an alpha twin keeps its alpha
+							// and a jpg is still composited onto white.
+							(temp) => rotateImage(path, temp, options.degrees, mode, backgroundFor(temp)),
+							beforeRename,
+						),
 					);
 					result.rotated.push(relativeFromAbsolute(path, pathOpts.mediaRoot));
 				} catch (error) {
@@ -300,8 +306,8 @@ export async function applyRotationCore(
 						if (box.width < 1 || box.height < 1) continue;
 						// Same writer as the rotate pass above, same reasons (extension-
 						// preserving temp, unique per call, debris swept on failure).
-						await rewriteTier(spec, entry.quality, path, pathOpts, rewritten, (temp) =>
-							cropImage(path, temp, box),
+						await rewriteTier(spec, entry.quality, path, pathOpts, rewritten, (beforeRename) =>
+							writeAtomically(path, (temp) => cropImage(path, temp, box), beforeRename),
 						);
 						result.cropped.push(relativeFromAbsolute(path, pathOpts.mediaRoot));
 					} catch (error) {

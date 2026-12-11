@@ -14,7 +14,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 
@@ -89,7 +89,9 @@ describe('media job status through the tool dispatch (DEC-22a)', () => {
 		expect(response.is_running).toBe(false);
 		expect(response.data).toEqual({ built: ['a.mp4'] });
 		expect(response.errors).toEqual([]);
-		expect(String(response.pfile)).toStartWith(scratchDir);
+		// the frame's file NAME only, never a server path (RCY-212, WC-2026-12-11-media-job-instance-owner-ids)
+		expect(String(response.pfile)).not.toContain('/');
+		expect(existsSync(join(scratchDir, String(response.pfile)))).toBe(true);
 		expect(typeof response.total_time).toBe('number');
 	});
 

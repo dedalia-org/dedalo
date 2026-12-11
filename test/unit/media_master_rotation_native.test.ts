@@ -9,6 +9,7 @@
  * actor; derived tiers stay rebuildable and are rewritten as before. The payload's
  * paths are media-root-relative (RCY-215).
  */
+
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import * as fs from 'node:fs';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
@@ -22,6 +23,7 @@ import { runWithJobHold } from '../../src/core/media/job_scope.ts';
 import { buildMediaLocation, type MediaPathOptions } from '../../src/core/media/path.ts';
 import { applyRotationCore } from '../../src/core/media/tools/rotation.ts';
 import { mustGet } from '../helpers/assert.ts';
+import { magickTestEnv } from '../helpers/magick_test_env.ts';
 import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 
 const ROOT = scratchMediaRoot('master_rotation');
@@ -61,7 +63,10 @@ const pathOf = (quality: string): string =>
 async function paint(quality: string): Promise<Buffer> {
 	const path = pathOf(quality);
 	mkdirSync(dirname(path), { recursive: true });
-	await runBinary([MAGICK as string, '-size', '40x20', 'xc:green', path], { nice: false });
+	await runBinary([MAGICK as string, '-size', '40x20', 'xc:green', path], {
+		nice: false,
+		env: magickTestEnv(),
+	});
 	return readFileSync(path);
 }
 

@@ -10,6 +10,7 @@
  * take the same claim (withAvComponentClaim). pdf is the deliberate exception:
  * its live OCR job is superseded by a new master, not a reason to refuse one.
  */
+
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -33,6 +34,7 @@ import * as filesInfoPersist from '../../src/core/media/tools/files_info_persist
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import { mustGet } from '../helpers/assert.ts';
+import { magickTestEnv } from '../helpers/magick_test_env.ts';
 import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 
@@ -51,6 +53,7 @@ async function stageJpeg(name: string): Promise<void> {
 	mkdirSync(dir, { recursive: true });
 	await runBinary([resolveMagick(), '-size', '40x20', 'xc:green', join(dir, name)], {
 		nice: false,
+		env: magickTestEnv(),
 	});
 }
 
@@ -172,7 +175,10 @@ describe('RCX-094: the image tool doors refuse while the component is held, the 
 		for (const quality of [image.defaultQuality, modified]) {
 			const path = await tierPath(quality);
 			mkdirSync(dirname(path), { recursive: true });
-			await runBinary([resolveMagick(), '-size', '40x20', 'xc:blue', path], { nice: false });
+			await runBinary([resolveMagick(), '-size', '40x20', 'xc:blue', path], {
+				nice: false,
+				env: magickTestEnv(),
+			});
 			painted.push(path);
 		}
 	});

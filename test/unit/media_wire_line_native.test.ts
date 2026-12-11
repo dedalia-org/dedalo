@@ -8,6 +8,7 @@
  * door now builds such a line through wireLine (src/core/media/wire_line.ts): the
  * label + wireMessage on the wire, the raw text in the server log.
  */
+
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -20,6 +21,7 @@ import { buildMediaLocation, type MediaPathOptions } from '../../src/core/media/
 import { regenerateMediaDerivatives } from '../../src/core/media/repair.ts';
 import { wireLine } from '../../src/core/media/wire_line.ts';
 import { mustGet } from '../helpers/assert.ts';
+import { magickTestEnv } from '../helpers/magick_test_env.ts';
 import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 
 const ROOT = scratchMediaRoot('wire_line');
@@ -123,7 +125,10 @@ describe('the update_cache door over a corrupt master (RCY-229, outcome)', () =>
 				pathOpts,
 			).absolutePath;
 			mkdirSync(dirname(master), { recursive: true });
-			await runBinary([resolveMagick(), '-size', '40x20', 'xc:green', master], { nice: false });
+			await runBinary([resolveMagick(), '-size', '40x20', 'xc:green', master], {
+				nice: false,
+				env: magickTestEnv(),
+			});
 			chmodSync(dirname(master), 0o555);
 			const log = spyOn(console, 'error').mockImplementation(() => undefined);
 			const warn = spyOn(console, 'warn').mockImplementation(() => undefined);
