@@ -127,8 +127,11 @@ describe('the renderer closure', () => {
   test('every COMMITTED MAP_RENDERER_HISTORY is a prefix of today\'s (append-only, never an entry edited)', () => {
     const today = MAP_RENDERER_HISTORY.map(entry => `${entry.revision}:${entry.digest}`);
     expect(historyIn(readFileSync(join(PACKAGE, SOURCE), 'utf8'))).toEqual(today); // the parse reads the real list
+    // second review (S3 #6/#12/#13): a shallow clone shows only the tip, which equals today: the
+    // gate would judge one commit and pass whatever was rewritten before it. Refuse to run blind.
+    expect(git('rev-parse', '--is-shallow-repository').trim(), 'a shallow clone cannot judge the history').toBe('false');
     const shas = git('log', '--format=%H', '--', SOURCE).split('\n').filter(Boolean);
-    expect(shas.length, 'no committed version visible (shallow clone?)').toBeGreaterThan(0);
+    expect(shas.length, 'no committed version visible').toBeGreaterThan(0);
     let judged = 0;
     for (const sha of shas) {
       const committed = historyIn(git('show', `${sha}:publication/host_agent/${SOURCE}`));

@@ -304,7 +304,7 @@ const CREDENTIAL_HEADER_PATTERN = /^(Proxy-)?Authorization$|^(Set-)?Cookie$|KEY|
 const CREDENTIAL_DIRECTIVE_PATTERN = /^[A-Z][A-Za-z0-9]*[a-z0-9](Password|Passwd|PassPhrase|Secret|Token)$/;
 
 /**
- * THE DIRECTIVE SHAPES (RCY-371 class; the same rule as publication/host_agent's cli.ts guard):
+ * THE DIRECTIVE SHAPES (RCY-371 class; the same rule as publication/host_agent's cli.ts guard, held equal by test/unit/publication_secret_guard_twin.test.ts):
  * a credential written as a web-server directive, not as `NAME=value` — `SetEnv NAME value`,
  * `fastcgi_param NAME value;`, `env[NAME] = value`, `RequestHeader|Header|proxy_set_header …
  * <header> value`, `AuthLDAPBindPassword value`. The name must be credential-shaped and the value
