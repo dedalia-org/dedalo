@@ -25,7 +25,11 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { $ } from 'bun';
-import { bunTestSummary, judgeBunTestRun } from '../../scripts/lib/bun_test_verdict.ts';
+import {
+	bunTestSummary,
+	judgeBunTestRun,
+	judgeBunTestRunWithFrozen,
+} from '../../scripts/lib/bun_test_verdict.ts';
 import { daemonStageEnv, runDaemonStage } from '../../scripts/lib/daemon_stage.ts';
 import { removeScratchDir, scratchDir } from '../helpers/scratch_dir.ts';
 import { SUITE_RUN_ROOT_VAR } from '../helpers/suite_run_root.ts';
@@ -42,10 +46,12 @@ async function runScratchSuite(
 	label: string,
 	body: string,
 	prelude = 'true',
+	extraFiles: Readonly<Record<string, string>> = {},
 ): Promise<{ exitCode: number; text: string }> {
 	const dir = scratchDir(label, { realpath: true });
 	scratch.push(dir);
 	writeFileSync(join(dir, 'case.test.ts'), body);
+	for (const [name, text] of Object.entries(extraFiles)) writeFileSync(join(dir, name), text);
 	// The stage's own shape: one bash line, stderr folded in, `&&` before the suite.
 	const r = await $`bash -c ${`cd ${dir} && ${prelude} && bun test 2>&1`}`.quiet().nothrow();
 	return { exitCode: r.exitCode, text: r.stdout.toString() + r.stderr.toString() };
@@ -75,10 +81,10 @@ describe('verify.ts daemon stages — judged on the runner, not on a log line', 
 		expect(text.match(/(\d+) fail/)?.[1]).not.toBe('0');
 
 		expect(exitCode).toBe(0);
-		expect(bunTestSummary(text)).toEqual({ pass: 2, fail: 0 });
+		expect(bunTestSummary(text)).toEqual({ pass: 2, fail: 0, errors: 0 });
 		expect(judgeBunTestRun(exitCode, text)).toEqual({
 			ok: true,
-			summary: { pass: 2, fail: 0 },
+			summary: { pass: 2, fail: 0, errors: 0 },
 			detail: '2 pass / 0 fail',
 		});
 	}, 60_000);
@@ -88,7 +94,7 @@ describe('verify.ts daemon stages — judged on the runner, not on a log line', 
 		expect(exitCode).not.toBe(0);
 		const verdict = judgeBunTestRun(exitCode, text);
 		expect(verdict.ok).toBe(false);
-		expect(verdict.summary).toEqual({ pass: 1, fail: 1 });
+		expect(verdict.summary).toEqual({ pass: 1, fail: 1, errors: 0 });
 		expect(verdict.detail).toBe('1 pass / 1 fail');
 		// The summary is a witness of its own: a failing tally under a (forged) exit 0 is red.
 		expect(judgeBunTestRun(0, text).ok).toBe(false);
@@ -132,8 +138,15 @@ describe('verify.ts daemon stages — judged on the runner, not on a log line', 
 		const tallies = [...code.matchAll(/\/([^/\n]*\(\\d\+\) (?:pass|fail)[^/\n]*)\/[a-z]*/g)].map(
 			(m) => m[1] ?? '',
 		);
-		expect(tallies.length).toBeGreaterThan(0); // runTestFiles' anchored pass regex: the scan sees code
 		for (const t of tallies) expect(t.startsWith('^') && t.endsWith('$'), t).toBe(true);
+		// Anti-vacuity: the scan itself sees a tally literal — an anchored and an unanchored
+		// one planted in code text (verify.ts may legitimately hold none: runTestFiles hands
+		// its run to the judge since RCY-366).
+		const planted = 'const a = /^ (\\d+) pass$/;\nconst b = text.match(/(\\d+) fail/);';
+		const seen = [...planted.matchAll(/\/([^/\n]*\(\\d\+\) (?:pass|fail)[^/\n]*)\/[a-z]*/g)].map(
+			(m) => m[1] ?? '',
+		);
+		expect(seen).toEqual(['^ (\\d+) pass$', '(\\d+) fail']);
 	});
 	/**
 	 * THE RUN ROOT REACHES THE SUITE (scripts/lib/daemon_stage.ts). The stage the verify run
@@ -166,4 +179,65 @@ describe('verify.ts daemon stages — judged on the runner, not on a log line', 
 		expect(judgeBunTestRun(control.exitCode, control.text).ok, control.text).toBe(true);
 		expect(seen(control.text)).toEqual(['(unset)']);
 	}, 60_000);
+});
+
+/**
+ * RCY-366 — the neighbour stage's FROZEN-baseline amnesty forgives named frozen failures
+ * and nothing else. Real `bun test` runs: one frozen red beside (a) nothing, (b) a file that
+ * crashes at load, (c) an unfrozen red.
+ */
+const ONE_FROZEN_RED = `
+import { expect, test } from 'bun:test';
+test('frozen parity red', () => { expect(1).toBe(2); });
+test('holds', () => { expect(1).toBe(1); });
+`;
+const LOAD_CRASH = `
+import { test } from 'bun:test';
+throw new Error('load crash outside any test');
+test('never registered', () => {});
+`;
+const FROZEN = new Set(['frozen parity red']);
+
+describe('verify.ts neighbour stage — a frozen red forgives only itself (RCY-366)', () => {
+	test('control: a run whose ONLY failure is frozen stays green', async () => {
+		const { exitCode, text } = await runScratchSuite('frozen_only', ONE_FROZEN_RED);
+		expect(exitCode).not.toBe(0);
+		const verdict = judgeBunTestRunWithFrozen(exitCode, text, FROZEN);
+		expect(verdict.ok).toBe(true);
+		expect(verdict.frozenSeen).toBe(1);
+	}, 60_000);
+
+	test('a load crash beside one frozen red is RED (bun: one (fail) line, 2 fail, 1 error)', async () => {
+		const { exitCode, text } = await runScratchSuite('frozen_plus_crash', ONE_FROZEN_RED, 'true', {
+			'crash.test.ts': LOAD_CRASH,
+		});
+		expect(exitCode).not.toBe(0);
+		const verdict = judgeBunTestRunWithFrozen(exitCode, text, FROZEN);
+		expect(verdict.ok).toBe(false);
+		expect(verdict.summary?.errors ?? 0).toBeGreaterThan(0);
+		// The pre-fix disjunction, kept here as the mutant the gate must out-vote:
+		// `exit === 0 || (named fails > 0 && every named fail frozen)` called this green.
+		const names = text.split('\n').filter((l) => l.startsWith('(fail)'));
+		expect(names.length).toBeGreaterThan(0);
+		expect(names.every((l) => l.includes('frozen parity red'))).toBe(true);
+	}, 60_000);
+
+	test('an unfrozen red beside a frozen one is RED; no baseline forgives nothing', async () => {
+		const { exitCode, text } = await runScratchSuite(
+			'frozen_plus_red',
+			`${ONE_FROZEN_RED}\ntest('new red', () => { expect(3).toBe(4); });\n`,
+		);
+		expect(judgeBunTestRunWithFrozen(exitCode, text, FROZEN).ok).toBe(false);
+		expect(judgeBunTestRunWithFrozen(exitCode, text, FROZEN).unfrozen).toEqual(['new red']);
+		const solo = await runScratchSuite('frozen_no_baseline', ONE_FROZEN_RED);
+		expect(judgeBunTestRunWithFrozen(solo.exitCode, solo.text, undefined).ok).toBe(false);
+	}, 60_000);
+
+	test('wiring: runTestFiles judges through judgeBunTestRunWithFrozen, never an exit-code override', () => {
+		const src = readFileSync(join(import.meta.dir, '../../scripts/verify.ts'), 'utf8');
+		const start = src.indexOf('async function runTestFiles(');
+		const body = src.slice(start, src.indexOf('\n}\n', start));
+		expect(body).toContain('judgeBunTestRunWithFrozen(');
+		expect(body).not.toMatch(/exitCode === 0 \|\|/);
+	});
 });

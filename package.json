@@ -32,6 +32,7 @@
 		"registries:gen": "bun run scripts/image_registries.ts",
 		"registries:check": "bun run scripts/image_registries.ts --check",
 		"dedalo:install": "bun run scripts/install.ts",
+		"deps:subpackages": "bun run scripts/install_subpackages.ts",
 		"dedalo:migrate-config": "bun run scripts/migrate_v6_config.ts",
 		"dedalo:migrate-passwords": "bun run scripts/migrate_v6_passwords.ts",
 		"root:password": "bun run scripts/root_password.ts",

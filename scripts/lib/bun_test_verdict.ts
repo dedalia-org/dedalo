@@ -25,6 +25,8 @@
 export interface BunTestSummary {
 	readonly pass: number;
 	readonly fail: number;
+	/** bun's ` N error(s)` tally — errors OUTSIDE a named test (a load crash, an unhandled rejection between tests). 0 when absent. */
+	readonly errors: number;
 }
 
 export interface BunTestVerdict {
@@ -58,15 +60,17 @@ export function bunTestSummary(output: string): BunTestSummary | null {
 	if (ran < 0) return null;
 	let pass: number | null = null;
 	let fail: number | null = null;
+	let errors = 0;
 	for (let i = ran - 1; i >= 0; i--) {
 		const m = (lines[i] ?? '').match(TALLY_LINE);
 		if (m === null) break;
 		if (m[2] === 'pass' && pass === null) pass = Number(m[1]);
 		if (m[2] === 'fail' && fail === null) fail = Number(m[1]);
+		if (m[2] === 'error' || m[2] === 'errors') errors = Number(m[1]);
 	}
 	// bun always prints both lines; a block without them is not a summary.
 	if (pass === null || fail === null) return null;
-	return { pass, fail };
+	return { pass, fail, errors };
 }
 
 /** Judge one run from its exit code and its output. */
@@ -78,4 +82,73 @@ export function judgeBunTestRun(exitCode: number, output: string): BunTestVerdic
 	const ok = exitCode === 0 && summary.fail === 0;
 	const exitNote = exitCode !== 0 && summary.fail === 0 ? ` (exit ${exitCode})` : '';
 	return { ok, summary, detail: `${summary.pass} pass / ${summary.fail} fail${exitNote}` };
+}
+
+/** The names of bun's `(fail) <name> [1.2ms]` lines, timing stripped. */
+export function bunTestFailedNames(output: string): string[] {
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: \x1b is the ANSI escape being stripped
+	const clean = output.replace(/\x1b\[[0-9;]*m/g, '');
+	return clean
+		.split('\n')
+		.filter((line) => line.startsWith('(fail)'))
+		.map((line) =>
+			line
+				.replace(/^\(fail\)\s*/, '')
+				.replace(/\s*\[[\d.]+m?s\]\s*$/, '')
+				.trim(),
+		);
+}
+
+export interface FrozenAwareVerdict extends BunTestVerdict {
+	/** Failing test names NOT in the frozen baseline. */
+	readonly unfrozen: readonly string[];
+	/** How many failing names the baseline forgave. */
+	readonly frozenSeen: number;
+}
+
+/**
+ * THE NEIGHBOUR-STAGE VERDICT (RCY-366) — a run judged against a FROZEN baseline of known
+ * failing test names, without letting the baseline absorb anything else.
+ *
+ * The amnesty used to be `exit === 0 || every (fail) name is frozen`: it overrode the
+ * EXIT CODE wholesale, so any other reason bun exits 1 — a file that crashes at load, an
+ * error thrown between tests, a failure bun reports without a named `(fail)` line — went
+ * green whenever one frozen red happened to be in the same batch. Measured on bun 1.4.5: a
+ * load crash beside one frozen red prints ONE `(fail)` line, a summary of ` 2 fail` and
+ * ` 1 error`, and exits 1 — the old judge called it green.
+ *
+ * The law: the summary block must exist (fail-closed); green when the run is clean
+ * (judgeBunTestRun), or when it exited non-zero ONLY for frozen failures — the summary's
+ * fail count equals the number of named `(fail)` lines, every one of them is frozen, and
+ * the summary's error tally is 0.
+ */
+export function judgeBunTestRunWithFrozen(
+	exitCode: number,
+	output: string,
+	forgiven: ReadonlySet<string> | undefined,
+): FrozenAwareVerdict {
+	const base = judgeBunTestRun(exitCode, output);
+	const failedNames = bunTestFailedNames(output);
+	const unfrozen =
+		forgiven === undefined ? failedNames : failedNames.filter((n) => !forgiven.has(n));
+	const frozenSeen = failedNames.length - unfrozen.length;
+	const summary = base.summary;
+	if (summary === null) return { ...base, unfrozen, frozenSeen };
+	const onlyFrozen =
+		failedNames.length > 0 &&
+		unfrozen.length === 0 &&
+		summary.fail === failedNames.length &&
+		summary.errors === 0;
+	const ok = (base.ok && summary.errors === 0) || onlyFrozen;
+	const frozenNote = frozenSeen > 0 ? ` (${frozenSeen} frozen)` : '';
+	const errorNote = summary.errors > 0 ? `, ${summary.errors} error(s) outside a test` : '';
+	const unnamed = summary.fail - failedNames.length;
+	const unnamedNote = unnamed > 0 ? `, ${unnamed} failure(s) with no (fail) line` : '';
+	return {
+		ok,
+		summary,
+		unfrozen,
+		frozenSeen,
+		detail: `${summary.pass} pass / ${unfrozen.length} fail${frozenNote}${errorNote}${unnamedNote}${ok || exitCode === 0 ? '' : ` (exit ${exitCode})`}`,
+	};
 }
