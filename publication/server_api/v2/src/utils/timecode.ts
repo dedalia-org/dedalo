@@ -46,8 +46,63 @@ import {
 	DEDALO_MARK_PATTERN,
 	HTML_ENTITY_PATTERN,
 	HTML_TAG_PATTERN,
+	MARK_DATA_MAX_CHARS,
 	TC_TAG_PATTERN,
 } from '../constants';
+
+const DATA_OPENER = '-data:';
+
+/**
+ * The text a mark regex is RUN on (RCY-269) — same length, same marks, linear to scan.
+ *
+ * DEDALO_MARK_PATTERN's `-data:[\s\S]{0,4096}?:data]` payload is bounded per OPENER, not per
+ * text: an opener with no `:data]` within MARK_DATA_MAX_CHARS lets the lazy payload try all
+ * 4096 lengths before the regex gives up, so a published text flooded with `[index-a-1-data:`
+ * cost ~200 ms per megabyte of a single-threaded server on every anonymous AV request.
+ *
+ * Which openers can never terminate is known in ONE linear pass: the `:data]` positions,
+ * sorted, and per opener a binary search for one within its payload range. Those openers get
+ * their `d` replaced (`-_ata:`): the data alternative then fails at once instead of after 4096
+ * steps, and nothing else changes — the character is not a `-`, `]` or `:` the grammar keys
+ * on, so every other alternative and every terminator of a REAL payload matches exactly as in
+ * the original (gate: tests/timecode-scan.test.ts). Same length, so a match's index and length
+ * address the ORIGINAL text: callers match here and slice there. `ignoreCase` mirrors the flags
+ * of the regex the caller runs (the timeline matches case-insensitively).
+ */
+export function markScanText(text: string, ignoreCase = false): string {
+	const flags = ignoreCase ? 'gi' : 'g';
+	const terminators = [...text.matchAll(new RegExp(':data\\]', flags))].map((match) => match.index);
+	const doomed: number[] = [];
+	for (const opener of text.matchAll(new RegExp(DATA_OPENER, flags))) {
+		const from = opener.index + DATA_OPENER.length;
+		if (!hasTerminatorWithin(terminators, from, from + MARK_DATA_MAX_CHARS)) doomed.push(opener.index + 1);
+	}
+	return doomed.length === 0 ? text : withPlaceholders(text, doomed);
+}
+
+/** Whether a sorted `terminators` holds one in [from, to]. */
+function hasTerminatorWithin(terminators: readonly number[], from: number, to: number): boolean {
+	let lo = 0;
+	let hi = terminators.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >> 1;
+		if (terminators[mid] < from) lo = mid + 1;
+		else hi = mid;
+	}
+	return lo < terminators.length && terminators[lo] <= to;
+}
+
+/** `text` with an ASCII `_` at each (ascending) position — same length, same code points. */
+function withPlaceholders(text: string, positions: readonly number[]): string {
+	const parts: string[] = [];
+	let cursor = 0;
+	for (const position of positions) {
+		parts.push(text.slice(cursor, position), '_');
+		cursor = position + 1;
+	}
+	parts.push(text.slice(cursor));
+	return parts.join('');
+}
 
 /** One `[TC_…_TC]` point mark: where it sits (UTF-16 offsets) and the second it pins. */
 export interface TcMark {
@@ -135,7 +190,8 @@ export function buildTimeline(text: string): Timeline {
 		cursor = to;
 	};
 
-	for (const match of text.matchAll(new RegExp(MARKUP_SOURCE, 'gi'))) {
+	// Matched on the scan text (same length and marks, linear: RCY-269), counted on the original.
+	for (const match of markScanText(text, true).matchAll(new RegExp(MARKUP_SOURCE, 'gi'))) {
 		plainTo(match.index);
 		anchors.push({ unit: match.index, spoken });
 		spans.push({ start: match.index, end: match.index + match[0].length });
@@ -191,9 +247,34 @@ function stretchRate(timeline: Timeline, from: TcMark, to: TcMark): number | nul
 
 /** Text without Dédalo marks and HTML tags (whitespace and entities untouched). */
 export function stripMarkup(text: string): string {
-	return text
-		.replace(new RegExp(DEDALO_MARK_PATTERN.source, 'g'), '')
-		.replace(new RegExp(HTML_TAG_PATTERN.source, 'gi'), '');
+	return withoutMatches(text, new RegExp(DEDALO_MARK_PATTERN.source, 'g')).replace(
+		new RegExp(HTML_TAG_PATTERN.source, 'gi'),
+		'',
+	);
+}
+
+/**
+ * `text` without what `pattern` (a fresh /g regex) matches — matched on markScanText, cut from
+ * the original (RCY-269). Same result as `text.replace(pattern, '')`, linear in the text.
+ */
+function withoutMatches(text: string, pattern: RegExp): string {
+	const parts: string[] = [];
+	let cursor = 0;
+	for (const match of markScanText(text, pattern.ignoreCase).matchAll(pattern)) {
+		parts.push(text.slice(cursor, match.index));
+		cursor = match.index + match[0].length;
+	}
+	parts.push(text.slice(cursor));
+	return parts.join('');
+}
+
+/**
+ * The first match of an index-mark regex in `text`, found on markScanText (RCY-269), or null.
+ * Index and length address the original text.
+ */
+export function firstMarkMatch(text: string, pattern: RegExp): { index: number; length: number } | null {
+	const match = pattern.exec(markScanText(text, pattern.ignoreCase));
+	return match === null ? null : { index: match.index, length: match[0].length };
 }
 
 /**

@@ -24,7 +24,7 @@ import { dbExecute } from '../db/pool';
 import { avSchema, SQL_IDENTIFIER } from '../config';
 import { NotFoundError, isRequestStop } from '../errors';
 import { COLUMNS } from '../constants';
-import { stripMarkup, tcMarks } from '../utils/timecode';
+import { firstMarkMatch, stripMarkup, tcMarks } from '../utils/timecode';
 import { assertAvConfigured, buildMediaInfo, fetchAvSource, relationIds } from './search.service';
 import { listTables, tableExists, tableHasColumn, withTableProjection, quotedColumns } from './schema.service';
 import type { Locator, AvIndexationFragment, Speaker, TableInfo } from '../db/types';
@@ -89,10 +89,12 @@ function indexMark(tagId: number, closing: boolean): RegExp {
  * missing. EXPORTED FOR THE TESTS.
  */
 export function tagPassage(transcription: string, tagId: number): { text: string; tcIn: number; tcOut: number } | null {
-  const open = indexMark(tagId, false).exec(transcription);
+  // Found on the scan text (utils/timecode firstMarkMatch): an unterminated `-data:` flood
+  // costs a linear pass, never 4096 steps per opener (RCY-269).
+  const open = firstMarkMatch(transcription, indexMark(tagId, false));
   if (open === null) return null;
-  const from = open.index + open[0].length;
-  const close = indexMark(tagId, true).exec(transcription.slice(from));
+  const from = open.index + open.length;
+  const close = firstMarkMatch(transcription.slice(from), indexMark(tagId, true));
   if (close === null) return null;
   const to = from + close.index;
   const marks = tcMarks(transcription);

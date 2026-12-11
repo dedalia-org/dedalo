@@ -175,8 +175,11 @@ export const MAX_NOTICE_VALUE_CHARS = 200;
  * open/close, reference, person, geo, page, note, lang, draw, svg — the engine's own
  * src/core/resolve/tr_marks.ts families): `type-state-id`, an optional `-label` (≤22, no
  * `-`/`]`) and an optional `-data:…:data` payload that ends at the FIRST `:data]` (a payload
- * may hold `]`, e.g. draw JSON). The payload is bounded ({0,4096}) so an unterminated opener
- * costs a bounded scan; a longer payload is not a mark here.
+ * may hold `]`, e.g. draw JSON). The payload is bounded ({0,4096} = MARK_DATA_MAX_CHARS) so an
+ * unterminated opener costs a bounded scan; a longer payload is not a mark here. Bounded per
+ * opener is not bounded per TEXT: a flood of unterminated openers cost 4096 steps EACH
+ * (~200 ms per MB, RCY-269), so every whole-text scan matches on utils/timecode markScanText,
+ * which neutralises the openers that can never terminate before the regex sees them.
  * HTML_TAG_PATTERN / HTML_ENTITY_PATTERN: the rich-text editor's markup and escapes.
  *
  * HAZARD: all carry the `g` flag, which makes them STATEFUL (a /g regex keeps a mutable
@@ -184,6 +187,8 @@ export const MAX_NOTICE_VALUE_CHARS = 200;
  * rebuild a fresh regex from `.source` each time. Calling .exec()/.test() directly on these
  * exported constants would make a match depend on whoever matched last.
  */
+/** The longest `-data:…:data` payload a mark may carry (DEDALO_MARK_PATTERN's `{0,4096}`). */
+export const MARK_DATA_MAX_CHARS = 4096;
 export const TC_TAG_PATTERN = /\[TC_([0-9]{1,2}):([0-9]{1,2}):([0-9]{1,2}(?:\.[0-9]{1,3})?)_TC\]/g;
 export const DEDALO_MARK_PATTERN =
   /\[(?:TC_[0-9]{1,2}:[0-9]{1,2}:[0-9]{1,2}(?:\.[0-9]{1,3})?_TC|(?:\/?(?:index|reference)|geo|page|note|lang|draw|svg)-[a-z]-[0-9]{1,6}(?:-[^\-\]]{0,22})?(?:-data:[\s\S]{0,4096}?:data)?|person-[a-z]-[0-9]{0,6}(?:-[^\-\]]{0,22})?(?:-data:[\s\S]{0,4096}?:data)?)\]/g;
