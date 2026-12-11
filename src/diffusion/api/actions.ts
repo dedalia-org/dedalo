@@ -70,6 +70,13 @@ import {
 } from '../targets/mariadb/lang_sweep.ts';
 
 /**
+ * The dd1758 drain's advisory-lock key, re-exported through the FACADE — ONE
+ * definition, in jobs/pending_retry.ts. A core unit that must exclude the drain
+ * (the hierarchy reset takes it before its DELETE, RCY-056) reads it here
+ * instead of pinning a duplicate number.
+ */
+export { PENDING_RETRY_LOCK_KEY } from '../jobs/pending_retry.ts';
+/**
  * THE JOB-ROW RETENTION DOOR, on the facade for the same reason the audit above
  * is: the core RETENTION REGISTRY (src/core/retention/) states a rule for every
  * append-only store the engine writes, and the diffusion jobs table is one of

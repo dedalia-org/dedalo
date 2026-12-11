@@ -1717,6 +1717,46 @@ function elementLocatorParts(elementTipo: string | null | undefined): {
 	return { element_section: `${match[1]}0`, element_id: match[2] as string };
 }
 
+/** Why an intent is retired when the delete that wrote it rolled back (RCY-056 review #14). */
+export const ROLLED_BACK_REASON =
+	'the delete that owed this unpublish rolled back — the record was never removed; nothing is owed';
+
+/**
+ * WITHDRAW an intent whose delete did NOT commit (a hierarchy reset writes its rows
+ * before its own unit): every row still OWED is superseded with ROLLED_BACK_REASON —
+ * never the restore verdict (the record never left). One conditional statement per
+ * row (NOT_SUPERSEDED in the WHERE: a row a drain already stamped keeps its stamp).
+ * Never throws: a row it could not withdraw stays pending (logged) and the queue's
+ * probe supersedes it. Returns how many rows it withdrew.
+ */
+export async function withdrawUnpublishIntent(intent: UnpublishIntent): Promise<number> {
+	const { encodeForJsonb } = await import('../db/json_codec.ts');
+	const stamp = encodeForJsonb({ superseded: ROLLED_BACK_REASON });
+	let withdrawn = 0;
+	for (const row of intent.rows) {
+		try {
+			const done = (await sql.unsafe(
+				`UPDATE "${activityTable()}"
+				 SET misc = jsonb_set(
+				         COALESCE(misc, '{}'::jsonb),
+				         '{${RETRY_STAMP_KEY}}',
+				         COALESCE(misc->'${RETRY_STAMP_KEY}', '{}'::jsonb) || $2::text::jsonb
+				     )
+				 WHERE section_tipo = 'dd1758' AND section_id = $1 AND ${NOT_SUPERSEDED}
+				 RETURNING 1`,
+				[row.rowId, stamp],
+			)) as unknown[];
+			withdrawn += done.length;
+		} catch (error) {
+			console.error(
+				`[diffusion] withdrawing intent row ${row.rowId} failed — it stays pending; the queue's probe supersedes it:`,
+				error,
+			);
+		}
+	}
+	return withdrawn;
+}
+
 /**
  * DURABLE INTENT, half two: post-commit, run the unpublish for each intent row
  * and settle it by the retry rule (flip / stamp terminal / stamp attempt).

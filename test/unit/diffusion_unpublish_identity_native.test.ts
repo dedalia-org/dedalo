@@ -62,6 +62,7 @@ import {
 	logDiffusionActivity,
 	MAX_RETRY_WINDOW,
 	RETRY_STAMP_KEY,
+	ROLLED_BACK_REASON,
 	registerNativeDiffusionSqlDelete,
 	resetNativeDiffusionSqlDeleteForTests,
 	resolvePublishedFilePath,
@@ -70,6 +71,7 @@ import {
 	settlePendingRowForTests,
 	supersedeOwedUnpublishesOnPublish,
 	unlinkPublishedFiles,
+	withdrawUnpublishIntent,
 } from '../../src/core/diffusion_bridge/diffusion_delete.ts';
 import {
 	type DiffusionSqlTarget,
@@ -536,6 +538,34 @@ describe.if(DB_READY)('unpublish identity — one identity, one gate (C6 ledger 
 				[SQL_SECTION, sectionId],
 			);
 		}
+	});
+
+	test('RCY-056 review: a rolled-back delete WITHDRAWS its intent as rolled back; a stamped row keeps its stamp', async () => {
+		const sectionId = await liveRecord();
+		const owed = await pendingRow(SQL_SECTION, sectionId, SQL_ELEMENT_A);
+		const stamped = await pendingRow(SQL_SECTION, sectionId, SQL_ELEMENT_B);
+		expect(await supersedeOwedUnpublishesOnPublish(SQL_SECTION, [sectionId], SQL_ELEMENT_B)).toBe(
+			0,
+		); // control: a door row of a never-reborn record is not the publish's to settle
+		await sql.unsafe(
+			`UPDATE "${SCRATCH_ACTIVITY_TABLE}" SET misc = jsonb_set(COALESCE(misc, '{}'::jsonb), '{${RETRY_STAMP_KEY}}', '{"superseded":"drained first"}'::jsonb) WHERE section_id = $1`,
+			[stamped.section_id],
+		);
+		const withdrawn = await withdrawUnpublishIntent({
+			sectionTipo: SQL_SECTION,
+			sectionId,
+			epoch: 0,
+			rows: [
+				{ rowId: owed.section_id, elementTipo: SQL_ELEMENT_A },
+				{ rowId: stamped.section_id, elementTipo: SQL_ELEMENT_B },
+			],
+		});
+		expect(withdrawn).toBe(1);
+		const stampOf = async (rowId: number) =>
+			((await ledgerMisc(rowId))[RETRY_STAMP_KEY] as { superseded?: string } | undefined)
+				?.superseded;
+		expect(await stampOf(owed.section_id)).toBe(ROLLED_BACK_REASON);
+		expect(await stampOf(stamped.section_id)).toBe('drained first');
 	});
 
 	test("RCY-093: the compiled table override (is_publishable: true) keeps a flagless record's copy — nothing removed", async () => {
