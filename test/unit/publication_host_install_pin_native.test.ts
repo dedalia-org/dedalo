@@ -13,6 +13,7 @@ import { dirname, join } from 'node:path';
 import {
 	INSTALL_SCRIPT_REL,
 	installScriptPin,
+	loadDefaultSetupDeps,
 } from '../../src/core/area_maintenance/widgets/publication_host_setup.ts';
 
 const sha256 = (bytes: string | Uint8Array): string =>
@@ -53,6 +54,15 @@ describe('RCY-117 installScriptPin', () => {
 		const target = join(scratch, 'elsewhere.sh');
 		writeFileSync(target, '#!/bin/sh\n');
 		expect(await installScriptPin(tree('linked', null, target))).toBeNull();
+	});
+
+	test('the PRODUCTION deps carry the pin: installSource().installScript is this tree’s install.sh (review F9)', async () => {
+		const root = join(import.meta.dir, '../..');
+		const deps = await loadDefaultSetupDeps();
+		const source = (await deps.installSource()) as { installScript?: { sha256: string } | null };
+		expect(source.installScript?.sha256).toBe(
+			sha256(await Bun.file(join(root, INSTALL_SCRIPT_REL)).bytes()),
+		);
 	});
 
 	test('a missing script pins nothing', async () => {
