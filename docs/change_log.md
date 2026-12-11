@@ -971,6 +971,14 @@ Merged since the last release; these ship with the next one.
     and offers the instance's `--refresh-units` command. See
     [Re-rendering the units](./install/multi_instance.md#re-rendering-the-units).
 
+- **An empty UPDATE_LOG_FILE now writes the update log to its default place instead of discarding it.**
+
+    When `UPDATE_LOG_FILE` was present in `../private/.env` but empty, a data update wrote its
+    step-by-step log nowhere: every line of `update.log` was lost, and an operator resuming a failed
+    update had nothing to read. An empty value now means the same as no value: the log goes to
+    `<private>/update.log`. If an earlier update left no log on an installation with this setting,
+    that is why.
+
 - **The code update panel reports a migration failure that is never rolled back, and the restore dialog offers the backup waiver when the backup has aged.**
 
     When a new version failed its database migration without changing the database and the
