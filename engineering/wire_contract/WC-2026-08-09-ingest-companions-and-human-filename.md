@@ -258,3 +258,17 @@ identifier on ingest.
   `00:00:00.000` is no longer stored (owner FYI-5, C52 — a zero is a fabricated measurement).
   See WC-2026-11-22-media-icons-tc. Gate: `test/unit/media_icons_tc_native.test.ts` (the
   unreadable-file leg, through the update_cache regenerate that re-runs the same companion).
+
+## Addendum 2026-12-11 — the MCP upload door states the curator's name (RCY-085 / RCX-090)
+
+- **Shape before (TS):** `dedalo_upload_media` (`src/ai/mcp/tools/media.ts`) held the caller's
+  file name (base64 `filename`, or the drop-box file's) but passed none to `ingestAndPersist`,
+  whose record half falls back to `result.originalFileName` — the deterministic media
+  identifier — so the record's `original_file_name` read `test99_test3_41.jpg`.
+- **Shape after:** the door states the name's last path segment as the ingest's rank-1
+  `originalFileName` AND the record half's `originalFileName`. Gate:
+  `test/unit/mcp_upload_human_filename_native.test.ts` (non-ASCII + path-shaped names, the
+  stored key read back).
+- **Open (C5):** `ingest_and_persist.ts` `persistIngested` should default to
+  `result.humanFileName`, and `tools/tool_upload/server/index.ts` should drop its
+  `tmp_name` `originalFileName` override (same finding, other doors).

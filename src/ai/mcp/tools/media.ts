@@ -172,6 +172,11 @@ export async function loadMediaSource(
 	return { bytes, fileName: source.filename };
 }
 
+/** The file-name segment of a caller-supplied name ('' when there is none). */
+function humanNameOf(fileName: string): string {
+	return (fileName.split(/[\\/]/).pop() ?? '').trim();
+}
+
 async function assertRecordInScope(
 	principal: Principal,
 	sectionTipo: string,
@@ -267,6 +272,12 @@ export async function uploadMedia(
 		section_id: sectionId,
 		lang: input.lang,
 	});
+	// THE CURATOR'S NAME (RCY-085): the caller's own file name — the base64
+	// `filename` or the drop-box file's — stated to the ingest (its rank-1 human
+	// name) AND to the record half (`original_file_name`), which otherwise falls
+	// back to the deterministic media identifier. Only the last path segment of a
+	// base64 name is a file name.
+	const humanFileName = humanNameOf(fileName);
 	// Ingest + persist + the av transcode through THE ingest door, which releases
 	// the av build claim whatever throws (ingest_and_persist.ts).
 	const result = await ingestAndPersist(
@@ -278,9 +289,13 @@ export async function uploadMedia(
 			keyDir,
 			tmpName,
 			extension,
+			...(humanFileName === '' ? {} : { originalFileName: humanFileName }),
 		},
 		// a single upload is no run: its write-back is an ordinary visible TM row
-		{ bulkProcessId: null },
+		{
+			bulkProcessId: null,
+			...(humanFileName === '' ? {} : { originalFileName: humanFileName }),
+		},
 	);
 	const jobId = result.transcodeJobId;
 	return {
