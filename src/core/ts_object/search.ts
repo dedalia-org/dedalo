@@ -2,7 +2,9 @@
  * TREE SEARCH (PHP area_thesaurus::search_thesaurus :551 + get_hierarchy_terms_sqo
  * :764) — resolve keyword/pinned search hits into a partial tree the client can
  * render: every hit plus the full ancestor chain of each hit (top-down), with the
- * complete sibling list at each ancestor level.
+ * sibling list at each ancestor level — BOUNDED (RCX-109): a level past
+ * TREE_SEARCH_SIBLINGS_PER_LEVEL, or past the answer's node budget, is a page,
+ * described in `level_pagination` (RCY-224).
  *
  * searchThesaurus runs the (sanitized) client SQO, then per hit walks
  * getParentsRecursive, dedups nodes by `${tipo}:${id}` in insertion order, and
@@ -72,6 +74,25 @@ export interface SearchThesaurusResult {
 	 * open in full through get_children_data.
 	 */
 	truncated: boolean;
+	/**
+	 * Per CUT level (RC delta re-audit RCY-224), keyed by the ancestor's ts_id:
+	 * the level is a page of the ancestor's children — `total` the stored count
+	 * (inverse relations always complete), `offset` 0, `limit` the leading
+	 * positions this answer covers (TREE_SEARCH_SIBLINGS_PER_LEVEL, fewer when
+	 * the node budget ran out inside the level). A position in that page that
+	 * is absent was pruned by the record scope; the hit's own path node may
+	 * also ride past it. The client keeps the level's pager from it, so the
+	 * rest of the level opens through get_children_data at offset `limit`.
+	 * A level shown whole has no entry.
+	 */
+	level_pagination: Record<string, LevelPagination>;
+}
+
+/** One cut level's page (SearchThesaurusResult.level_pagination). */
+export interface LevelPagination {
+	total: number;
+	limit: number;
+	offset: 0;
 }
 
 /**
@@ -82,8 +103,9 @@ export interface SearchThesaurusResult {
  * per search, a level shows at most {@link TREE_SEARCH_SIBLINGS_PER_LEVEL}
  * siblings (the children door's default page) plus the node on the hit's path,
  * and one answer holds at most {@link TREE_SEARCH_MAX_NODES} sibling nodes.
- * A cut is said: `truncated: true` on the answer — the client opens the level
- * through get_children_data for the rest.
+ * A cut is said: `truncated: true` on the answer, and the cut level's own
+ * page in `level_pagination` (RCY-224) — the client keeps that level's pager
+ * and opens the rest through get_children_data.
  */
 export const TREE_SEARCH_SIBLINGS_PER_LEVEL = 300;
 export const TREE_SEARCH_MAX_NODES = 5000;
@@ -98,6 +120,8 @@ interface SearchWalk {
 	readonly expanded: Map<string, readonly { section_tipo: string; section_id: StoredSectionId }[]>;
 	/** Record keys (`tipo:id`) the record-scope predicate was asked about → its answer. */
 	readonly inScope: Map<string, boolean>;
+	/** Cut levels, keyed by the ancestor's ts_id (SearchThesaurusResult.level_pagination). */
+	readonly levelPagination: Map<string, LevelPagination>;
 	truncated: boolean;
 }
 
@@ -169,15 +193,22 @@ async function expandSiblings(
 	const visible = page.filter((sibling) => walk.inScope.get(nodeKey(sibling)) === true);
 	const prefetched = await fetchNodeInfo(visible, null);
 	const tsParent = `${ancestorTipo}_${ancestorId}`;
+	// The leading positions this answer covers: the page, or up to the first
+	// sibling the node budget refused.
+	let covered = Math.min(children.length, TREE_SEARCH_SIBLINGS_PER_LEVEL);
 	for (const sibling of visible) {
-		await placeSibling(walk, sibling, pathKey, tsParent, prefetched);
+		const placed = await placeSibling(walk, sibling, pathKey, tsParent, prefetched);
+		if (!placed) covered = Math.min(covered, sibling.index);
+	}
+	if (known === undefined && covered < children.length) {
+		walk.levelPagination.set(tsParent, { total: children.length, limit: covered, offset: 0 });
 	}
 }
 
 /**
  * Build one in-scope sibling into the walk unless it is already there; past
  * the node budget only the hit's own path node is still placed (the answer is
- * then marked truncated).
+ * then marked truncated). False when the BUDGET refused the sibling.
  */
 async function placeSibling(
 	walk: SearchWalk,
@@ -185,12 +216,12 @@ async function placeSibling(
 	pathKey: string,
 	tsParent: string,
 	prefetched: Awaited<ReturnType<typeof fetchNodeInfo>>,
-): Promise<void> {
+): Promise<boolean> {
 	const key = nodeKey(sibling);
-	if (walk.nodes.has(key)) return;
+	if (walk.nodes.has(key)) return true;
 	if (walk.nodes.size >= TREE_SEARCH_MAX_NODES && key !== pathKey) {
 		walk.truncated = true;
-		return;
+		return false;
 	}
 	const nodeInfo = prefetched.get(`${sibling.section_tipo}_${sibling.section_id}`);
 	walk.nodes.set(
@@ -203,6 +234,7 @@ async function placeSibling(
 			walk.principal,
 		),
 	);
+	return true;
 }
 
 /**
@@ -295,6 +327,7 @@ export async function searchThesaurus(
 		nodes: new Map(),
 		expanded: new Map(),
 		inScope: new Map(),
+		levelPagination: new Map(),
 		truncated: false,
 	};
 	const found: { section_tipo: string; section_id: number }[] = [];
@@ -337,6 +370,7 @@ export async function searchThesaurus(
 		total: hits.length,
 		found,
 		truncated: walk.truncated,
+		level_pagination: Object.fromEntries(walk.levelPagination),
 	};
 }
 

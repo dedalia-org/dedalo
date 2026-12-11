@@ -44,3 +44,19 @@ pruned when neither granted nor targeted, trimmed to the writer config when scop
 (`ts_api.ts` `childrenComponentPage` → `scopedChildrenPage`). Pages without a caller are
 unchanged. No fixture re-harvest (the frozen store holds no picker reads). Gate:
 `subdatum_permission_native` 'mode A on a GRANTED parent WITH the picker caller'.
+
+## Addendum 2026-12-11 — a cut search level is described: `level_pagination` (RCY-224)
+
+A tree-search answer cut a level at `TREE_SEARCH_SIBLINGS_PER_LEVEL` (or at the node
+budget) and said only `truncated: true`; the client then replaced the ancestor's children
+with the partial list and `pagination: null`, so the rest of the level was unreachable
+from the search tree. New result key `level_pagination`: for every CUT level, keyed by the
+ancestor's `ts_id`, `{ total, limit, offset: 0 }` — `total` the stored children count,
+`limit` the leading positions the answer covers (300, fewer when the node budget ran out
+inside the level). A level shown whole has no entry; an answer with no cut level carries
+`{}`. The hit's own path node may ride past `limit`. Additive key: no consumer breaks.
+Code: `src/core/ts_object/search.ts` (`expandSiblings`, `placeSibling`). Gate:
+`test/unit/ts_search_bounds_native.test.ts` (S1–S3; also RCX-107's mode-B cap, B1).
+CLIENT side NOT in this change (client/dedalo/core/ts_object/js/ts_object.js
+`open_search_branches` is held by another lane): it must set the opened level's
+`pagination` from `level_pagination[ts_id]` instead of `null`, and say `truncated`.
