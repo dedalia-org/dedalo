@@ -186,7 +186,7 @@ result container. Clicking **Preview**:
   confirm whether the job started — `error_dispatch.outcome_unknown(api_error)`: any `client.*`
   transport failure, `idempotency.in_progress` / `outcome_unknown` / `replay_unavailable`, or a
   non-`ApiError` — the button stays disabled and **Check my jobs** reads `get_activity`, listing only
-  this action's jobs (job id grammar `<tool>_<action>_<pid>_<counter>`); **Show this job** follows one
+  this action's jobs (job id grammar `<tool>_<action>_u<user>_<instance>_<counter>`); **Show this job** follows one
   by its `pfile`, and an explicit re-enable is offered only when none is running or queued. A real
   refusal re-enables as before. While busy, the action buttons carry `disabled` (not only the
   `.loading` class), so the keyboard cannot fire them;

@@ -18,7 +18,7 @@
  *
  * Security posture: both reads run behind dispatch gates 1-4 (authenticated
  * caller, valid tool name, tool ACTIVE in dd1324, tool authorized for the
- * user). Job ids are DERIVED, not secret (kind_pid_counter — a background job now
+ * user). Job ids are DERIVED, not secret (<kind>_u<owner>_<instance>_<counter> — a background job now
  * runs in the same process-job registry as the media jobs, so that its pfile can
  * be streamed by dd_utils_api::get_process_status). Obscurity is therefore NOT the
  * boundary: a background job is scoped to the tool that started it AND to the
@@ -77,7 +77,7 @@ async function mediaJobStatus(ctx: ToolActionContext): Promise<ToolResponse> {
 		throw new DedaloError('request.invalid', { message: 'missing job_id' });
 	}
 	// OWNERSHIP (fail-closed, the same rule get_process_status and get_job_events
-	// apply): ids are DERIVED (kind_pid_counter), so they are guessable. The
+	// apply): ids are DERIVED (<kind>_u<owner>_<instance>_<counter>), so they are guessable. The
 	// registry this reads is SHARED with the background tool executor, whose job
 	// frames carry the handler's full report as `data` — a CSV import's per-record
 	// result, not "operational shape". Without this check any caller authorized

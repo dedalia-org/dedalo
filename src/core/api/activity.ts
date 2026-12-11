@@ -323,8 +323,10 @@ export function registerActivityProvider(name: string, provider: ActivityProvide
  */
 export async function collectActivity(userId: number): Promise<ActivityRow[]> {
 	const since = Date.now() - RECENT_TERMINAL_MS;
+	// `since` bounds the pfile read too (RCY-294): a pfile untouched since then is
+	// not opened — a live job's is beaten by its owner every minute.
 	const rows: ActivityRow[] = mediaJobs
-		.jobsForUser(userId)
+		.jobsForUser(userId, since)
 		.filter((record) => isRecentActivity(record, since))
 		.map(activityRowFromMediaJob);
 	for (const [name, provider] of activityProviders) {

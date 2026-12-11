@@ -15,7 +15,7 @@
  * The poll wire is NOT removed: the AV transcodes and the backup widget speak it
  * and are not worth regressing. New consumers use this one.
  *
- * SECURITY. Job ids are DERIVED (kind_pid_counter), i.e. guessable, and a tool
+ * SECURITY. Job ids are DERIVED (<kind>_u<owner>_<instance>_<counter>), i.e. guessable, and a tool
  * job's frames carry that user's payload (an import report: section ids, values,
  * failed rows). An OWNED job therefore streams only to its owner (a global admin
  * sees any job, as in the maintenance area); an UNOWNED job (transcode, backup:

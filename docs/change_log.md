@@ -560,6 +560,10 @@ Merged since the last release; these ship with the next one.
     so the next reconcile makes the media public. A media-index rebuild that cannot read a marker
     directory now names the table and says the details are in the server log.
 
+- **Media jobs of several server instances sharing one processes directory no longer overwrite or interrupt each other.**
+
+    Media job identifiers now carry the server instance and the user instead of the process id. Two containers sharing a processes directory both run as process 1, so before this they could overwrite each other's jobs, and each restart marked the other's running jobs as interrupted. A running job now refreshes its process file every minute, and only a file from another machine that has stopped refreshing for ten minutes is treated as abandoned. The activity tray now reads only your own recent jobs, and old finished job files are removed while the server runs, not only at start-up.
+
 - **A record move (move_locator) is no longer left half done when a record of the moved section is deleted during it.**
 
     Maintenance → *move_locator* moves every record of one section to another and then

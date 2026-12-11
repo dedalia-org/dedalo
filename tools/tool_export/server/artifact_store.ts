@@ -854,9 +854,10 @@ function processAlive(pid: number): boolean {
 
 /**
  * The lane job recorded on `manifest`, ONLY when THIS boot wrote it; null
- * otherwise. Lane job ids are `<kind>_<pid>_<counter>` (media/jobs.ts nextId):
- * the counter restarts with the process and bun is PID 1 in the container on
- * every start, so another boot's id can equal a job of this one. Every reader
+ * otherwise. Lane job ids were `<kind>_<pid>_<counter>` before RCY-120 (now
+ * `<kind>_u<owner>_<instance>_<counter>`, media/jobs.ts nextId): the counter
+ * restarts with the process and bun is PID 1 in the container on every start, so
+ * an earlier boot's manifest may carry an id equal to a job of this one. Every reader
  * that ties a manifest to a lane job (liveness, list_export_jobs `pending`,
  * the served summary a reopened client matches on) goes through here, so a
  * new job is never bound to an old export.

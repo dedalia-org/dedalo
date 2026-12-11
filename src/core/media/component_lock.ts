@@ -1012,21 +1012,43 @@ export const PROCESSES_DIR_MODE = 0o2770;
  * already exists (left as its operator set it).
  */
 export function makeProcessesTreeDir(dir: string, recursive: boolean): void {
-	let first: string | undefined;
+	const first = createDirTolerant(dir, recursive);
+	if (first !== null) chmodCreatedChain(dir, first);
+}
+
+/** mkdir; the first directory it CREATED, or null when everything existed. */
+function createDirTolerant(dir: string, recursive: boolean): string | null {
 	try {
-		first = mkdirSync(dir, { recursive, mode: PROCESSES_DIR_MODE });
-		if (!recursive) first = dir;
+		const created = mkdirSync(dir, { recursive, mode: PROCESSES_DIR_MODE });
+		return recursive ? (created ?? null) : dir;
 	} catch (error) {
 		if (errnoOf(error) !== 'EEXIST') throw error;
-		return;
+		return null;
 	}
-	if (first === undefined) return; // recursive, and it all existed
-	// Every directory from the first one created down to `dir` — never above it
-	// (an ancestor that existed keeps its operator's mode).
+}
+
+/**
+ * chmod every directory from `dir` up to `first` (the first one created) — never
+ * above it: an ancestor that existed keeps its operator's mode. A directory that
+ * VANISHED in between is not an error: a share dir is rmdir'd by a whole holder
+ * finding it vacant, and the share protocol makes it again on its next step.
+ */
+function chmodCreatedChain(dir: string, first: string): void {
 	const top = resolve(first);
 	for (let at = resolve(dir); ; at = dirname(at)) {
-		chmodSync(at, PROCESSES_DIR_MODE);
-		if (at === top || at === dirname(at)) break;
+		if (!chmodIfPresent(at)) return;
+		if (at === top || at === dirname(at)) return;
+	}
+}
+
+/** chmod to PROCESSES_DIR_MODE; false when the path is gone (ENOENT). */
+function chmodIfPresent(path: string): boolean {
+	try {
+		chmodSync(path, PROCESSES_DIR_MODE);
+		return true;
+	} catch (error) {
+		if (errnoOf(error) === 'ENOENT') return false;
+		throw error;
 	}
 }
 

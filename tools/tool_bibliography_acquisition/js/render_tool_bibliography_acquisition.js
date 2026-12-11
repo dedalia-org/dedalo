@@ -83,8 +83,10 @@ const is_busy = (button) => button.classList.contains('loading');
  * an EMPTY list is what offers the operator a new attempt — so a rule that
  * stopped matching would offer a second commit beside a running first one.
  * ActivityRow carries no kind field today (job_id is documented opaque), so
- * this reads the job manager's id grammar `<kind>_<pid>_<counter>`
- * (media/jobs.ts nextId). Not a convention trusted on faith: the gate
+ * this reads the job manager's id grammar `<kind>_u<owner>_<instance>_<counter>`
+ * (media/jobs.ts nextId, since RCY-120 — the pid gave way to the instance); an id
+ * of the earlier `<kind>_<pid>_<counter>` grammar (a previous server life) still
+ * reads as its kind. Not a convention trusted on faith: the gate
  * test/unit/acquisition_job_activity_native.test.ts runs REAL background jobs
  * through scheduleBackground and feeds their rows to THIS function — a server
  * rename turns it red.
@@ -97,7 +99,9 @@ export const job_row_of_kind = function (row, job_kind) {
 		return false;
 	}
 	const pattern = new RegExp(
-		'^' + String(job_kind).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '_\\d+_\\d+$',
+		'^' +
+			String(job_kind).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') +
+			'_(?:u(?:-?\\d+|x)_[A-Za-z0-9]+|\\d+)_\\d+$',
 	);
 	return pattern.test(row.job_id);
 }; //end job_row_of_kind
