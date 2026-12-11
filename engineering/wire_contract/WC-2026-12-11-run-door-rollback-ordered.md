@@ -19,10 +19,15 @@
 - **Shape after (TS):** `runDoorBlock(root, booted = thisTree())` checks, after the unclosed
   restore, the open code-rollback order (`orderedRollback`, the same one the boot and
   `/health` read) against the tree the door runs on (`runsTargetTree`): reason
-  `rollback_ordered` with that run's id and state. New wire ids: `update.refused`
-  `coordinates.rule: 'rollback_ordered'` (executor start door), image request
-  `reason: 'rollback_ordered'` (+ label `update_code_image_refused_rollback_ordered`, master
-  + 17 catalogs), `update_run` readiness detail `rollback_ordered/<run_id>/ROLLED_BACK_CODE`.
+  `rollback_ordered` with that run's id and state. On the wire (review-diff AB4 — the
+  first wording of this entry named two keys that never reach it): the executor start
+  door answers `update.refused` (409, public) whose `message` is the new sentence —
+  its `coordinates.rule: 'rollback_ordered'` is LOG-ONLY (no client may branch on it;
+  `update.refused` declares no details_keys). The image request answers
+  `update.image_request_refused` with the new closed-set id
+  `details.refusal: 'rollback_ordered'` (worded by the panel's label
+  `update_code_image_refused_rollback_ordered`, master + 17 catalogs). The panel's
+  `update_run` readiness line reports detail `rollback_ordered/<run_id>/ROLLED_BACK_CODE`.
   The previous tree (another release/digest) is not blocked; `bun run update abort <note>`
   (closeRollback) withdraws the order.
 - **Reason:** the order means "this tree is out"; only the supervisor's rollback or a human
