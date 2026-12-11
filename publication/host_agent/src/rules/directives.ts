@@ -116,8 +116,26 @@ function rewriteRuleProblem(args: readonly string[]): string | null {
     : "substitution '-' and [L,NC,R=404] flags only (no proxy, no redirect target)";
 }
 
+/**
+ * `Alias <url> <path>` judged by WHAT APACHE SERVES, not the path string alone (the RCY-374 law, its
+ * Apache twin): mod_alias replaces the matched URL prefix with the path and appends the rest of the
+ * URI as it is — so `Alias /m/ "<ROOT>"` serves GET /m/_old/x from `<ROOT>_old/x`, a SIBLING of
+ * MEDIA_ROOT that a distro's `<Directory /var/www>` grant covers. A URL ending in '/' therefore needs a
+ * path ending in '/'. A URL without one matches only at a segment end (/m, /m/…; never /mx), so its
+ * path may end either way (the renderer writes `Alias /dedalo/media "<ROOT>"`).
+ */
+function apacheAliasProblem(args: readonly string[], root: string | null): string | null {
+  const [url = '', path = ''] = args;
+  if (args.length !== 2) return 'takes a URL and a path';
+  if (!url.startsWith('/')) return 'the URL is an absolute URL-path';
+  if (url.endsWith('/') && !path.endsWith('/')) {
+    return "a URL ending in '/' needs a path ending in '/' (Apache appends the rest of the URL to the path)";
+  }
+  return confined(path, root);
+}
+
 const APACHE_DIRECTIVES: Readonly<Record<string, Check>> = Object.freeze({
-  alias: (args, root) => (args.length === 2 ? confined(args[1], root) : 'takes a URL and a path'),
+  alias: apacheAliasProblem,
   allowoverride: args => (args.length === 1 && args[0]?.toLowerCase() === 'none' ? null : "only 'AllowOverride None'"),
   require: args =>
     args.length === 2 && args[0] === 'all' && (args[1] === 'granted' || args[1] === 'denied')

@@ -162,7 +162,9 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    `<ROOT>/../x`. An alias stands only directly inside a location: a prefix one (none or `^~`)
    whose URI and alias both end in `/`, with no variable; or a regex one, as a fixed path or
    `<path>/$<name>` where `(?<name>…)` directly follows a literal `/`, holds no top-level `|`
-   and runs to the end of the URI.
+   and runs to the end of the URI. Apache's `Alias` is held to the same law: mod_alias appends
+   the rest of the URI to the path, so a URL ending in `/` needs a path ending in `/`
+   (`Alias /m/ "<ROOT>"` would serve `/m/_old/x` from the sibling `<ROOT>_old/x`).
    The Apache check follows the same three laws (RCY-103): Apache's readers split words on
    apr_isspace (blank, tab, LF, VT, FF, CR) and mod_rewrite drops every word after the third, so
    a directive line is printable ASCII and tab only (a comment line may carry non-ASCII text,

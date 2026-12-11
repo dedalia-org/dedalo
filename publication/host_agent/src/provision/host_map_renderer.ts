@@ -62,6 +62,7 @@ export const MAP_RENDERER_FILES: readonly string[] = Object.freeze([
 export const MAP_RENDERER_HISTORY: readonly { readonly revision: number; readonly digest: string }[] = Object.freeze([
   { revision: 1, digest: '46f9405b2eda0ba7c1ce2d4d9823e61556fb872d4b113995bb220d0b6cf15185' },
   { revision: 2, digest: 'e8d41b3b5ebac0c9718cc37aaded4a93fedf64289fca8681f1cd7ae10cb5563b' }, // RCY-104: layout.ts SYSTEMD_FLOOR 249
+  { revision: 3, digest: '052b1ede47cff89df57e0b029ddd514b2615d7a0292b0f1ee55d646ff5e11c4c' }, // rules/directives.ts: Apache Alias slash law (RCY-374 twin)
 ]);
 /** This tree's revision: the last of MAP_RENDERER_HISTORY. */
 export const MAP_RENDERER_REVISION: number = (MAP_RENDERER_HISTORY.at(-1) as { revision: number }).revision;

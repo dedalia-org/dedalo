@@ -133,6 +133,14 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-media-served-tree-allowlist`.
 
+- **Publication host: an Apache media rule can no longer serve a folder beside the media folder.**
+
+    The publication host's agent now refuses an Apache `Alias` whose web address ends in `/` but
+    whose folder does not. Apache adds the rest of the requested address to the folder name, so
+    `Alias /media/ "/var/www/media"` would have served `/media/_old/…` from the neighbouring folder
+    `/var/www/media_old/`. The rules Dédalo writes have never used this form, so existing hosts are
+    not affected. nginx's `alias` was already checked this way.
+
 - **Publication host: root's audit rotation runs from its own copy, never from the agent's tree.**
 
     The hourly audit-rotation job runs as root. It used to run the agent's checkout with the
@@ -354,6 +362,14 @@ Merged since the last release; these ship with the next one.
     Text published as plain text — an RDF literal, a `parser_map` custom map — now removes markup with v6's rules: an unfinished tag such as `<img src=x onerror=…` (typed as text in a text area) is removed to the end of the value instead of being published, where a public page could have turned it into a live element. Text-area fields published through the `parse_tag_to_html` or `get_diffusion_v5_references_html` functions now publish `Tom & Jerry` in those plain-text places, where they published `Tom &amp; Jerry`.
 
     Wire contract: `WC-2026-12-06-published-text-area-entities`.
+
+- **A scoped publication run no longer publishes iconography scenes, iconography terms or IRI labels of records its user cannot read; an RDF document that reaches a link limit is published.**
+
+    When a user who is not a global administrator publishes, the values a field copies from other records — the scenes and terms of an iconography field, the label of an IRI — now come only from records that user may read, like the related records of a portal already did. The few value producers that still read another record unchecked are listed, with their reason, in the engine's own code.
+
+    An RDF document whose link reached its limit (too many skipped references, too many linked records) or links a record that has no identifier was held back on every run, so it was never published or never updated. It is now published without the part beyond the limit, and the run report names what was left out. A property that fails to resolve still holds the document back, keeping the previous one.
+
+    Wire contract: `WC-2026-12-11-diffusion-hop-target-frontier`, `WC-2026-12-11-diffusion-field-failure-holds-record`, `WC-2026-12-11-rdf-link-depth-bound`.
 
 - **Requeuing a failed publication while another run of the same target is waiting or running now says the target is busy, instead of a server error.**
 
@@ -732,6 +748,12 @@ Merged since the last release; these ship with the next one.
 
     On a publication in several languages, the terms of an audiovisual indexation fragment counted each language's row against the limit of ten, so as few as three or four terms were listed, labelled in an arbitrary language. Up to ten distinct terms are now listed, labelled in the language of the transcription served. The agent (MCP) tool for indexation fragments accepted a fractional `tag_id` — which could match another tag's passage — and negative timecodes; it now applies the same bounds as the REST endpoint. The agent tool for audiovisual fragments, called without a table, now reads the configured `AV_TABLE` instead of a table named `interview`.
 
+- **An audiovisual fragment keeps listing a thesaurus term that has no translation in the transcription's language.**
+
+    The terms of an audiovisual indexation fragment are labelled in the language of the transcription served. A term with no label in that language is now still listed, with its label in another language, instead of disappearing from the answer.
+
+    Wire contract: `WC-2026-12-11-publication-api-v2-av-terms-lang`.
+
 - **Behind the shipped Apache and nginx configurations, the publication API's "next page" links stay inside the API.**
 
     The shipped proxy configurations remove the API's path prefix before forwarding a request, and the API built its pagination `Link` header (`rel="next"`, `rel="prev"`) and the `instance` of an error from the path it received — so every "next page" link pointed outside the API. Both now carry the public path (`BASE_PATH` followed by the route), whatever the proxy forwarded.
@@ -750,7 +772,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 30 entries"
+??? note "Wire contract — 31 entries"
 
     - `WC-2026-12-11-ai-usage-billed-total`
     - `WC-2026-12-11-boot-unread-data-version`
@@ -768,6 +790,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-media-streams-named-entries`
     - `WC-2026-12-11-media-tool-lang-rule`
     - `WC-2026-12-11-publication-agent-media-markers-paged`
+    - `WC-2026-12-11-publication-api-v2-av-terms-lang`
     - `WC-2026-12-11-publication-api-v2-batch-stops-inline`
     - `WC-2026-12-11-publication-api-v2-mcp-compact-text`
     - `WC-2026-12-11-publication-api-v2-public-self-links`

@@ -46,6 +46,10 @@ describe('apache', () => {
       '</Directory>',
     ].join('\n');
     expect(why('apache', include)).toBeNull();
+    // the slash-safe Alias shapes (RCY-374's Apache twin): none appends the URI rest past ROOT's segment
+    for (const alias of [`Alias /m "${ROOT}"`, `Alias /m "${ROOT}/"`, `Alias /m/ "${ROOT}/"`, `Alias /m/ "${ROOT}/x/"`]) {
+      expect(why('apache', alias), alias).toBeNull();
+    }
   });
 
   test.each([
@@ -57,6 +61,10 @@ describe('apache', () => {
     ['SetEnv X 1', "2:SetEnv: not a directive the media include may carry"],
     ['Alias /x "/etc"', "2:Alias: path '/etc' is outside MEDIA_ROOT"],
     ['Alias /x', '2:Alias: takes a URL and a path'],
+    // the RCY-374 law's Apache twin: a slash-ended URL with a path that is not — /m/_old/x serves ROOT_old/x
+    ['Alias /m/ "/srv/media"', "2:Alias: a URL ending in '/' needs a path ending in '/' (Apache appends the rest of the URL to the path)"],
+    ['Alias /m/ "/srv/media/x"', "2:Alias: a URL ending in '/' needs a path ending in '/' (Apache appends the rest of the URL to the path)"],
+    ['Alias m "/srv/media"', '2:Alias: the URL is an absolute URL-path'],
     ['Alias /x "/srv/media/../etc"', "2:Alias: path '/srv/media/../etc' has a '.' or '..' segment"],
     ['AllowOverride All', "2:AllowOverride: only 'AllowOverride None'"],
     ['Require ip 10.0.0.1', "2:Require: only 'Require all granted|denied'"],
