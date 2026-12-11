@@ -289,10 +289,17 @@ function attributeRefusal(name: string, value: string): string | null {
 	return null;
 }
 
+/** The namespace a prefix (null = the default one) resolves to in `scope`, or null. */
+function namespaceOf(prefix: string | null, scope: ReadonlyMap<string, string>): string | null {
+	const declared = scope.get(prefix ?? '');
+	if (declared !== undefined) return declared;
+	return prefix === 'xml' ? XML_NS : null;
+}
+
 /** Why one element is refused in its namespace scope, or null. */
 function elementRefusal(name: string, scope: ReadonlyMap<string, string>): string | null {
 	const [prefix, local] = qualified(name);
-	const namespace = scope.get(prefix ?? '') ?? (prefix === 'xml' ? XML_NS : null);
+	const namespace = namespaceOf(prefix, scope);
 	if (namespace === XHTML_NS) return 'an XHTML element (arbitrary HTML)';
 	if (namespace === SVG_NS && !ENVELOPE_SVG_ELEMENTS.has(local)) {
 		return `an SVG <${local}> element (not drawing markup)`;
