@@ -27,7 +27,8 @@ import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { SCRATCH_ROOT } from './fixtures/instance';
 import * as applyModule from '../src/provision/apply';
-import { chmodNoFollow, hostIo, writeFileAtomic } from '../src/provision/apply';
+import { chmodNoFollow, hostIo, vhostStamps, writeFileAtomic } from '../src/provision/apply';
+import { stamp } from '../src/provision/hash';
 import { hostDeps } from '../src/provision/cli';
 import { adoptIo } from '../src/provision/adopt';
 import { removalIo } from '../src/provision/remove';
@@ -222,6 +223,30 @@ describe('RCX-113: a planted link is never written or chmodded through', () => {
       expect(name).toMatch(/^\/srv\/site_builder\/workspaces\/\.\.marker\.dedalo-provision\.[0-9a-f]{32}\.tmp$/);
       expect(name).not.toContain(`.${process.pid}.`);
     }
+  });
+});
+
+describe('RCY-286: the observer reads WHOSE each candidate vhost is from the stamp inside it', () => {
+  test("an 'ab-x' vhost (carrying 'ab''s prefix) reads as 'ab-x'; an enabled link reads through to its file; an unstamped one has no entry", () => {
+    const available = join(dir(), 'sites-available');
+    const enabled = join(dir(), 'sites-enabled');
+    mkdirSync(available, { recursive: true });
+    mkdirSync(enabled, { recursive: true });
+    const write = (name: string, instance: string | null) =>
+      writeFileSync(join(available, name), instance === null ? 'server {}\n' : stamp('vhost', instance, 'server {}\n'));
+    write('dedalo-site-ab-museo.conf', 'ab');
+    write('dedalo-site-ab-x-coleccion.conf', 'ab-x');
+    write('dedalo-site-ab-handmade.conf', null);
+    write('dedalo-site-other-thing.conf', 'other'); // not ab's prefix: never read
+    symlinkSync(join(available, 'dedalo-site-ab-x-coleccion.conf'), join(enabled, 'dedalo-site-ab-x-coleccion.conf'));
+    symlinkSync(join(available, 'dedalo-site-ab-museo.conf'), join(enabled, 'dedalo-site-ab-museo.conf'));
+    const listings = { [available]: readdirSync(available).sort(), [enabled]: readdirSync(enabled).sort() };
+    expect(vhostStamps(listings, 'dedalo-site-ab-')).toEqual({
+      [join(available, 'dedalo-site-ab-museo.conf')]: 'ab',
+      [join(available, 'dedalo-site-ab-x-coleccion.conf')]: 'ab-x',
+      [join(enabled, 'dedalo-site-ab-museo.conf')]: 'ab',
+      [join(enabled, 'dedalo-site-ab-x-coleccion.conf')]: 'ab-x',
+    });
   });
 });
 

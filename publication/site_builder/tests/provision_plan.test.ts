@@ -40,7 +40,7 @@ import { parseManifest } from '../src/provision/schema';
 import { artifact, renderAll } from '../src/provision/render';
 import type { ModeKey } from '../src/provision/render';
 import { SERVICE_TOKEN_KEY } from '../src/provision/render/engine_fragment';
-import { stamp } from '../src/provision/hash';
+import { parseStamp, stamp } from '../src/provision/hash';
 import type {
   Action,
   ExecAction,
@@ -1270,6 +1270,24 @@ describe('a rendered vhost is a served vhost', () => {
  * which is what makes it dangerous rather than merely incomplete.
  * ──────────────────────────────────────────────────────────────────────────────────── */
 
+/**
+ * What the observer's `vhostStamps` reads off a settled host: the instance stamped in each
+ * listed file, an enabled LINK read through to the file it names; no stamp, no entry.
+ */
+function stampsAsObserved(host: HostState, listing: Readonly<Record<string, readonly string[]>>): Record<string, string> {
+  const stamps: Record<string, string> = {};
+  for (const [dir, names] of Object.entries(listing)) {
+    for (const name of names) {
+      const path = join(dir, name);
+      const entry = host.entries[path];
+      const file = entry?.type === 'symlink' ? host.entries[resolve(dir, entry.target ?? '')] : entry;
+      const instance = parseStamp(file?.content ?? '')?.instance;
+      if (instance !== undefined) stamps[path] = instance;
+    }
+  }
+  return stamps;
+}
+
 describe('vhosts the declaration used to carry', () => {
   /** A host settled on TWO sites, then a declaration that carries only one. */
   function afterDropping(): { decl: Declaration; host: HostState } {
@@ -1288,13 +1306,11 @@ describe('vhosts the declaration used to carry', () => {
       Object.keys(host.entries)
         .filter(path => dirname(path) === dir)
         .map(path => path.slice(dir.length + 1));
-    const withListing: HostState = {
-      ...listed,
-      vhostDirEntries: {
-        [two.layout.vhostDir]: names(two.layout.vhostDir),
-        [two.layout.vhostEnabledDir]: names(two.layout.vhostEnabledDir),
-      },
+    const vhostDirEntries = {
+      [two.layout.vhostDir]: names(two.layout.vhostDir),
+      [two.layout.vhostEnabledDir]: names(two.layout.vhostEnabledDir),
     };
+    const withListing: HostState = { ...listed, vhostDirEntries, vhostStamps: stampsAsObserved(host, vhostDirEntries) };
     return {
       decl: declare(docWith({ sites: [{ slug: 'one', domain: 'one.example.org' }] })),
       host: withListing,
@@ -1355,6 +1371,37 @@ describe('vhosts the declaration used to carry', () => {
       },
     };
     expect(orphanedVhosts(decl.layout, listing)).toEqual([]);
+  });
+
+  test("RCY-286: instance 'gate-x' (whose names extend 'gate''s prefix) is never 'gate''s orphan — the STAMP decides, not the name", () => {
+    // Two legal, fleet-disjoint instances on one host, sharing the vhost directories: every
+    // file of 'gate-x' starts `dedalo-site-gate-`. Both settled, both listed, as the observer does.
+    const gate = declare();
+    const sibling = declare(docWith({ instance: 'gate-x', sites: [{ slug: 'coleccion', domain: 'coleccion.example.org' }] }));
+    const gateHost = settle(gate).host;
+    const siblingHost = settle(sibling).host;
+    const both: HostState = { ...gateHost, entries: { ...siblingHost.entries, ...gateHost.entries } };
+    const inDir = (dir: string): string[] =>
+      Object.keys(both.entries)
+        .filter(path => dirname(path) === dir)
+        .map(path => path.slice(dir.length + 1));
+    const vhostDirEntries = { [gate.layout.vhostDir]: inDir(gate.layout.vhostDir), [gate.layout.vhostEnabledDir]: inDir(gate.layout.vhostEnabledDir) };
+    // anti-vacuity: the sibling's four vhost entries ARE listed and DO carry gate's prefix
+    const siblingNames = Object.values(vhostDirEntries).flat().filter(name => name.startsWith('dedalo-site-gate-x-'));
+    expect(siblingNames.length).toBe(4);
+    const listing: HostState = { ...both, vhostDirEntries, vhostStamps: stampsAsObserved(both, vhostDirEntries) };
+    expect(orphanedVhosts(gate.layout, listing)).toEqual([]);
+    // …and a file carrying gate's prefix with NO stamp (hand-written) is not provably gate's either
+    const unstamped: HostState = { ...listing, vhostDirEntries: { ...vhostDirEntries, [gate.layout.vhostDir]: [...(vhostDirEntries[gate.layout.vhostDir] ?? []), 'dedalo-site-gate-handmade.conf'] } };
+    expect(orphanedVhosts(gate.layout, unstamped)).toEqual([]);
+    // CONTROL: the sibling's own dropped site IS reported to the sibling (its stamp is its own)
+    const siblingDropped = declare(docWith({ instance: 'gate-x', sites: [{ slug: 'otra', domain: 'otra.example.org' }] }));
+    expect(orphanedVhosts(siblingDropped.layout, listing).map(orphan => basename(orphan.path)).sort()).toEqual([
+      'dedalo-site-gate-x-coleccion-pre.conf',
+      'dedalo-site-gate-x-coleccion-pre.conf',
+      'dedalo-site-gate-x-coleccion.conf',
+      'dedalo-site-gate-x-coleccion.conf',
+    ]);
   });
 
   test('an observer that did not list the directories reports nothing, and refuses nothing', () => {
