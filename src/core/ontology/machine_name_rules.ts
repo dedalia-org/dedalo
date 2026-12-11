@@ -130,11 +130,16 @@ const TRIGGER_KEYS: ReadonlySet<string> = new Set([
 	ONTOLOGY_IS_MODEL,
 ]);
 
-/** The keys an override's verdict depends on (its name, its flag, the node it overrides). */
+/**
+ * The keys an override's verdict depends on (its name, its flag, the node it
+ * overrides — and its Term: on an override of a flag-Yes node that states no
+ * ontology43, the lg-spa Term IS the rename, the kernel's first rung; RCY-334).
+ */
 const OVERRIDE_TRIGGER_KEYS: ReadonlySet<string> = new Set([
 	ONTOLOGY_MACHINE_NAME,
 	ONTOLOGY_USE_MACHINE_NAME,
 	ONTOLOGY_OVERWRITE,
+	ONTOLOGY_TERM,
 ]);
 
 export type MachineNameScope = 'canonical' | 'override' | null;
@@ -209,6 +214,11 @@ export interface OverrideNameState {
 	overrideFlag: boolean | null;
 	/** The overridden node's effective flag; null when the override names no node. */
 	nodeFlag: boolean | null;
+	/**
+	 * The override's lg-spa Term values (machine_name.ts overrideLegacyName): while
+	 * it states no ontology43 they RENAME a flag-Yes node (RCY-334). Absent = none.
+	 */
+	legacyName?: readonly string[];
 }
 
 export type MachineNameViolationKind =
@@ -232,11 +242,33 @@ function distinctNames(values: readonly string[]): string[] {
 /** `invalid` for the first value breaking the grammar, or several distinct names. */
 function formatViolation(values: readonly string[]): MachineNameViolation | null {
 	const names = distinctNames(values);
-	for (const name of names) {
+	const grammar = grammarViolation(names);
+	if (grammar !== null) return grammar;
+	return names.length > 1 ? { kind: 'invalid', rule: 'single_value' } : null;
+}
+
+/** `invalid` for the first value breaking the name grammar (no single-value rule). */
+function grammarViolation(values: readonly string[]): MachineNameViolation | null {
+	for (const name of values) {
 		const rule = machineNameFormatViolation(name);
 		if (rule !== null) return { kind: 'invalid', rule };
 	}
-	return names.length > 1 ? { kind: 'invalid', rule: 'single_value' } : null;
+	return null;
+}
+
+/**
+ * RCY-334 — the grammar over the name the parser would DERIVE, not only over
+ * ontology43: on a flag-Yes node an empty ontology43 lets the lg-spa rung (or an
+ * unconverted override's lg-spa rename) become the published machine_name, and a
+ * Term typed as a label ('Título ') must not become a malformed identifier.
+ */
+function derivedNameViolation(
+	state: CanonicalNameState,
+	flag: boolean,
+): MachineNameViolation | null {
+	if (!flag) return null;
+	const name = derivedName(state);
+	return name === null ? null : grammarViolation([name]);
 }
 
 /** The effective flag of a canonical state: stated, else the classification (bridge rung). */
@@ -246,8 +278,8 @@ export function effectiveFlag(state: CanonicalNameState): boolean {
 
 /** Every rule a canonical node record breaks in this state (empty = valid). */
 export function canonicalNameViolations(state: CanonicalNameState): MachineNameViolation[] {
-	const invalid = formatViolation(state.nameValues);
 	const flag = effectiveFlag(state);
+	const invalid = formatViolation(state.nameValues) ?? derivedNameViolation(state, flag);
 	const rules: [boolean, MachineNameViolationKind][] = [
 		// A name-class node standing at flag No (its own flag_mismatch) may STAGE its
 		// name first: with no lg-spa left (D16) flag Yes before a name is `required`,
@@ -292,7 +324,7 @@ function derivedName(state: CanonicalNameState): string | null {
 
 /** Every rule an override record breaks in this state. */
 export function overrideNameViolations(state: OverrideNameState): MachineNameViolation[] {
-	const invalid = formatViolation(state.nameValues);
+	const invalid = formatViolation(state.nameValues) ?? legacyRenameViolation(state);
 	const grammar = invalid === null ? [] : [invalid];
 	const nodeFlag = state.nodeFlag;
 	if (nodeFlag === null) return grammar; // names no node: only the grammar applies
@@ -303,6 +335,12 @@ export function overrideNameViolations(state: OverrideNameState): MachineNameVio
 			[state.overrideFlag !== null && state.overrideFlag !== nodeFlag, 'override_flag'],
 		]),
 	];
+}
+
+/** RCY-334: an override's lg-spa rename of a flag-Yes node (no ontology43 stated) obeys the grammar. */
+function legacyRenameViolation(state: OverrideNameState): MachineNameViolation | null {
+	if (state.nodeFlag !== true || hasName(state.nameValues)) return null;
+	return grammarViolation(distinctNames(state.legacyName ?? []));
 }
 
 /**

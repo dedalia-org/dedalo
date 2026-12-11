@@ -657,6 +657,17 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **A Spanish Term that would become a malformed machine name is refused.**
+
+    On an ontology node that uses a machine name and whose *Machine name* field is empty, the Spanish
+    Term is still read as the name, and so is a local override's Spanish Term while the override states
+    no *Machine name*. A Term with surrounding spaces or a control character was published as the
+    machine name (a table or column name). Such a save is now refused, as it already was for the
+    *Machine name* field, and the [machine names](./core/ontology/machine_names.md#local-overrides)
+    page explains how an override's Spanish Term renames a node.
+
+    Wire contract: `WC-2026-12-11-machine-name-derived-grammar`.
+
 - **Audiovisual fragments list their thesaurus terms in the language of the transcription, and the agent tools accept exactly what the REST endpoints accept.**
 
     On a publication in several languages, the terms of an audiovisual indexation fragment counted each language's row against the limit of ten, so as few as three or four terms were listed, labelled in an arbitrary language. Up to ten distinct terms are now listed, labelled in the language of the transcription served. The agent (MCP) tool for indexation fragments accepted a fractional `tag_id` — which could match another tag's passage — and negative timecodes; it now applies the same bounds as the REST endpoint. The agent tool for audiovisual fragments, called without a table, now reads the configured `AV_TABLE` instead of a table named `interview`.
@@ -673,7 +684,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-publication-api-v2-resolve-paths-and-columns`.
 
-??? note "Wire contract — 29 entries"
+??? note "Wire contract — 30 entries"
 
     - `WC-2026-12-11-ai-usage-billed-total`
     - `WC-2026-12-11-boot-unread-data-version`
@@ -685,6 +696,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-identify-cluster-chain-bound`
     - `WC-2026-12-11-identify-vision-record-egress`
     - `WC-2026-12-11-image-request-run-door`
+    - `WC-2026-12-11-machine-name-derived-grammar`
     - `WC-2026-12-11-media-access-mode-superuser-door`
     - `WC-2026-12-11-media-served-tree-allowlist`
     - `WC-2026-12-11-media-streams-named-entries`

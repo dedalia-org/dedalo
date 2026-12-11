@@ -65,7 +65,12 @@ import { type MatrixJsonbColumn, readMatrixRecord } from '../db/matrix.ts';
 import type { MatrixWriteValues } from '../db/matrix_write.ts';
 import { readMatrixKeyForUpdate } from '../db/matrix_write.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
-import { deriveLegacyMachineName, isNameClassNode, modelNameOf } from '../ontology/machine_name.ts';
+import {
+	deriveLegacyMachineName,
+	isNameClassNode,
+	LEGACY_NAME_LANG,
+	modelNameOf,
+} from '../ontology/machine_name.ts';
 import {
 	type CanonicalNameState,
 	canonicalTransitionVerdict,
@@ -256,6 +261,10 @@ async function overrideState(columns: Columns): Promise<OverrideNameState> {
 		nameValues: literalStrings(await itemsOf(columns, ONTOLOGY_MACHINE_NAME)),
 		overrideFlag: flagFromItems(await itemsOf(columns, ONTOLOGY_USE_MACHINE_NAME)),
 		nodeFlag: await nodeFlagOf(await overriddenNodeTipo(columns)),
+		// RCY-334: the lg-spa Term — the kernel's rename rung while no ontology43 is stated.
+		legacyName: termItemsFromStored(await itemsOf(columns, ONTOLOGY_TERM))
+			.filter((item) => item.lang === LEGACY_NAME_LANG)
+			.map((item) => item.value),
 	};
 }
 

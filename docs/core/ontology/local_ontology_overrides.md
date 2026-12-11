@@ -90,7 +90,7 @@ Your override records are then reachable from
 
 | Field on the override record | Tipo | Rule |
 | --- | --- | --- |
-| **Term** | `ontology5` | **Merged per language.** The languages you fill replace the shared ones; the others keep the shared value. Empty values do not count. |
+| **Term** | `ontology5` | **Merged per language.** The languages you fill replace the shared ones; the others keep the shared value. Empty values do not count. **Except** on a node that uses a machine name: while this override's **Machine name** is empty, its Spanish (`lg-spa`) Term **renames** the node (see [Machine names → Local overrides](machine_names.md#local-overrides)). |
 | **CSS** | `ontology16` | **Replaces** the shared CSS **whole**. It is a property key like any other — see below. |
 | **Source** | `ontology17` | **Replaces** the shared source (request config) **whole**. |
 | **Properties** | `ontology18` | **Per top-level key.** Each key you state replaces the shared key whole; keys you leave out are kept; a key set to `null` is **removed**. `css` and `source` can be removed here too. |
