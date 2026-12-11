@@ -33,6 +33,7 @@ import { DedaloError } from '../../errors/dedalo_error.ts';
 import { currentDataLang } from '../../resolve/request_lang.ts';
 // The av encoder lives in ../av_versions.ts — ONE encoder for ingest and for the
 // media-versions tool's per-quality build (see that module's header).
+import { avComponentTarget, holdsComponentClaim } from '../av_component_claim.ts';
 import { avIngestTarget, probeAvSource, submitAvTranscode } from '../av_versions.ts';
 import { fileFingerprint, stillSameFile } from '../file_fingerprint.ts';
 import { moveToDeleted } from '../file_ops.ts';
@@ -84,6 +85,15 @@ export interface IngestInput extends Omit<AddFileInput, 'spec'> {
 	 * gets a notice and no job. Every other caller passes nothing: OCR off.
 	 */
 	processOptions?: IngestProcessOptions;
+	/**
+	 * Keep the component claim past the ingest's return, until the caller's
+	 * `releaseBuildClaim` (RCX-094). The ingest DOOR sets it (ingest_and_persist.ts):
+	 * its files_info persist is part of the write the claim protects, and released
+	 * at return a second upload's write-back interleaved with the first one's.
+	 * Unset, an ingest that offers no transcode gives the claim back when it
+	 * returns (a direct caller has no persist to cover).
+	 */
+	holdThroughPersist?: boolean;
 }
 
 /** See IngestInput.processOptions. */
@@ -220,13 +230,12 @@ export interface IngestResult {
 	 */
 	startTranscode: (() => string) | null;
 	/**
-	 * Give back the av upload's hold on the component's build target (A1-01 —
-	 * see claimAvBuildTarget). startTranscode ADOPTS the hold; a caller that does
-	 * not reach it (its own persist threw) MUST release it, or every upload and
-	 * build of that component is refused until the process restarts. Call it in
-	 * a `finally` around persist + startTranscode: idempotent, a no-op after
-	 * startTranscode, after an ingest that offered no transcode, and for every
-	 * non-av model.
+	 * Give back the upload's hold on the component (A1-01, RCX-094 — see
+	 * claimIngestTarget). startTranscode ADOPTS the hold; otherwise the caller
+	 * MUST release it after its persist (always, under holdThroughPersist), or
+	 * every upload and build of that component is refused until the process
+	 * restarts. Call it in a `finally` around persist + startTranscode:
+	 * idempotent, a no-op after startTranscode and for pdf (which takes no hold).
 	 */
 	releaseBuildClaim: () => void;
 }
@@ -556,15 +565,17 @@ export async function processUploadedFile(input: IngestInput): Promise<IngestRes
 			stagedFileExtension(spec, input.tmpName, input.extension),
 		);
 	}
-	// THE LAST PRE-MOVE REFUSAL (A1-01): an av build of this component is live.
-	// From here the claim occupies the whole component (one build per
-	// component, v6's build lock) until the job
-	// adopts it (startTranscode) or it is released — on a throw below, on an
-	// ingest that starts no transcode, or by the caller (releaseBuildClaim).
-	const claim = claimAvBuildTarget(input, pathOpts);
+	// THE LAST PRE-MOVE REFUSAL (A1-01, RCX-094): a build, an upload or another
+	// operation holds this component. From here the claim occupies the whole
+	// component (one writer per component, v6's build lock — every model but pdf)
+	// until the job adopts it (startTranscode), the CALLER releases it
+	// (releaseBuildClaim, after its persist — input.holdThroughPersist, the door's
+	// mode, RCX-094), an ingest that offers no transcode returns without that mode,
+	// or a throw below.
+	const claim = claimIngestTarget(input, pathOpts);
 	try {
 		const ingested = await ingestUnderClaim(input, pathOpts, quality, claim);
-		if (ingested.startTranscode === null) claim?.release();
+		if (ingested.startTranscode === null && input.holdThroughPersist !== true) claim?.release();
 		return { ...ingested, releaseBuildClaim: () => claim?.release() };
 	} catch (error) {
 		claim?.release();
@@ -598,13 +609,17 @@ function ingestUnderClaim(
  * preview, its name record), and touches nothing in the media tree. The claim,
  * not a bare hasLiveJobForTarget question, is what makes the refusal hold for
  * two concurrent uploads: the second one sees the first one's claim. The
- * target is COMPONENT-scoped (avIngestTarget): a per-quality build of any tier
- * refuses the upload, and the held claim refuses any build. null for every
- * non-av model.
+ * target is COMPONENT-scoped (avIngestTarget; avComponentTarget for image, svg
+ * and 3d — RCX-094): a per-quality build or another operation on the component
+ * refuses the upload, and the held claim refuses them. null for pdf
+ * (holdsComponentClaim).
  */
-function claimAvBuildTarget(input: IngestInput, pathOpts: MediaPathOptions): JobTargetClaim | null {
-	if (input.spec.model !== 'component_av') return null;
-	const target = avIngestTarget(input.spec, input.identity);
+function claimIngestTarget(input: IngestInput, pathOpts: MediaPathOptions): JobTargetClaim | null {
+	if (!holdsComponentClaim(input.spec)) return null;
+	const target =
+		input.spec.model === 'component_av'
+			? avIngestTarget(input.spec, input.identity)
+			: avComponentTarget(input.identity, 'ingest');
 	const claim = mediaJobs.claimTarget(target);
 	if (claim !== null) return claim;
 	deleteStagedFile(input.userId, input.keyDir, input.tmpName, pathOpts.mediaRoot);

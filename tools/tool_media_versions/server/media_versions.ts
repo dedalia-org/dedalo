@@ -197,8 +197,9 @@ async function logMediaActivity(
  * that writes av tier files synchronously holds the component claim
  * (withAvComponentClaim) for the write AND its files_info write-back, and
  * refuses with `media.build_running` while a build, an upload or another
- * operation holds the component. Other models run unheld. The av builds of a
- * non-thumb tier are jobs that hold the component themselves (submitAvVersionBuild).
+ * operation holds the component — every model but pdf since RCX-094
+ * (holdsComponentClaim). The av builds of a non-thumb tier are jobs that hold the
+ * component themselves (submitAvVersionBuild).
  */
 export async function buildVersion(ctx: ToolActionContext): Promise<ToolResponse> {
 	const mediaContext = await resolveMediaToolContext(ctx.options);
@@ -248,7 +249,10 @@ export async function buildVersion(ctx: ToolActionContext): Promise<ToolResponse
 			{ requestId: toolRequestId(ctx), extend: { job_id: built.jobId } },
 		);
 	};
-	if (quality !== config.media.thumb.quality) return work();
+	// An av tier other than the thumb is a JOB that holds the component itself;
+	// every other synchronous build holds it here (RCX-094: an image/svg/3d build
+	// raced an upload of the same component).
+	if (spec.model === 'component_av' && quality !== config.media.thumb.quality) return work();
 	return withAvComponentClaim(spec, identity, quality, work);
 }
 
@@ -606,18 +610,27 @@ export async function rotate(ctx: ToolActionContext): Promise<ToolResponse> {
 	}
 	const degrees = Number(ctx.options.degrees);
 	if (Number.isNaN(degrees)) throw missingOption('rotate: invalid degrees');
-	const outcome = await rotateVersionCore(
+	// The rewrite AND its write-back hold the component (RCX-094).
+	const { outcome, freshFilesInfo } = await withAvComponentClaim(
 		spec,
 		identity,
-		pathOpts,
 		quality,
-		degrees,
-		scanContext(mediaContext),
-		// the actor of the 'NEW VERSION' row a rotated master tier gets (RCX-098)
-		{ userId: ctx.userId, host: hostFromClientIp(ctx.clientIp) },
+		async () => {
+			const rotated = await rotateVersionCore(
+				spec,
+				identity,
+				pathOpts,
+				quality,
+				degrees,
+				scanContext(mediaContext),
+				// the actor of the 'NEW VERSION' row a rotated master tier gets (RCX-098)
+				{ userId: ctx.userId, host: hostFromClientIp(ctx.clientIp) },
+			);
+			const fresh = getFilesInfoCore(spec, identity, pathOpts, scanContext(mediaContext));
+			await writeBack(mediaContext, fresh);
+			return { outcome: rotated, freshFilesInfo: fresh };
+		},
 	);
-	const freshFilesInfo = getFilesInfoCore(spec, identity, pathOpts, scanContext(mediaContext));
-	await writeBack(mediaContext, freshFilesInfo);
 	// A rotation that produced nothing IS a failed action (unlike a missing
 	// twin above): the operator asked for one file to change and none did.
 	if (!outcome.ok) {

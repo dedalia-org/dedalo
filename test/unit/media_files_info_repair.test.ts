@@ -461,7 +461,8 @@ describe('repair: a twin this host cannot write is REPORTED, and costs nothing e
 		);
 		// …and the FATAL half still has its own channel (positive control: both
 		// paths reach `errors`, so this is a merge and not a replacement).
-		expect(source).toMatch(/catch \(error\) \{\s*errors\.push\(\(error as Error\)\.message\);/);
+		// (Since RCY-229 that channel carries the wire sentence through wireLine.)
+		expect(source).toMatch(/catch \(error\) \{\s*errors\.push\(wireLine\(/);
 	});
 
 	test.if(HAVE_MAGICK)(

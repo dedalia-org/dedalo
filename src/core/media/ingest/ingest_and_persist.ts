@@ -103,7 +103,8 @@ export async function ingestAndPersist(
 	input: IngestInput,
 	record: IngestRecordOptions,
 ): Promise<PersistedUpload> {
-	const result = await processUploadedFile(input);
+	// held through the persist below (RCX-094 — see IngestInput.holdThroughPersist)
+	const result = await processUploadedFile({ ...input, holdThroughPersist: true });
 	try {
 		await persistIngested(input, result, record);
 		// AFTER the persist commits: the transcode writes its own files_info back.
@@ -119,7 +120,8 @@ export async function ingestAndPersistDeferred(
 	input: IngestInput,
 	record: IngestRecordOptions,
 ): Promise<IngestedUpload & { transcode: DeferredTranscode }> {
-	const result = await processUploadedFile(input);
+	// held through the persist below (RCX-094 — see IngestInput.holdThroughPersist)
+	const result = await processUploadedFile({ ...input, holdThroughPersist: true });
 	try {
 		await persistIngested(input, result, record);
 	} catch (error) {

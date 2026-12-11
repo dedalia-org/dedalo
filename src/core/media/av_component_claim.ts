@@ -18,6 +18,16 @@
  * before they act, that the claim's lock is still ours on disk — an operation
  * whose hold another instance reclaimed while it awaited publishes nothing.
  *
+ * EVERY MEDIA MODEL BUT PDF (RCX-094). The hold began as av's (v6's build
+ * lock), but two concurrent ingests of one image, svg or 3d component — or an
+ * ingest racing a Regenerate / update-cache rebuild — interleaved their master
+ * moves, derivative builds and files_info write-backs just the same. So image,
+ * svg and 3d take the same component claim, at the same doors (holdsComponentClaim).
+ * PDF is the exception, deliberately: its long OCR job is a live job on the
+ * component, and a new master SUPERSEDES that job (RCY-216) instead of being
+ * refused by it — a pdf ingest binds its OCR hand-off and persist to the master's
+ * fingerprint instead (process_uploaded_file ocrHandoff).
+ *
  * NOT for code already running under the component's hold: the ingest (its
  * upload claim) and the transcode job call the same thumb/posterframe cores —
  * wrapping those cores would refuse the holder itself. That is why the hold is
@@ -48,9 +58,17 @@ export function avComponentTarget(identity: MediaIdentity, quality: string): Job
 }
 
 /**
- * Run `work` holding the av component — or refuse with `media.build_running`
- * when a build, an upload or another operation holds it. Any other model runs
- * `work` directly: the rule is av's (v6 component_av build lock).
+ * Whether a model's writes take the component claim: every media model but pdf
+ * (see the module header, RCX-094).
+ */
+export function holdsComponentClaim(spec: MediaTypeSpec): boolean {
+	return spec.model !== 'component_pdf';
+}
+
+/**
+ * Run `work` holding the media component — or refuse with `media.build_running`
+ * when a build, an upload or another operation holds it. A pdf runs `work`
+ * directly (holdsComponentClaim).
  *
  * `tier` names what the operation writes (a quality, 'posterframe', …): it is
  * the claim's tier key and the log's word, never the scope — the scope is the
@@ -62,7 +80,7 @@ export async function withAvComponentClaim<T>(
 	tier: string,
 	work: () => Promise<T>,
 ): Promise<T> {
-	if (spec.model !== 'component_av') return await work();
+	if (!holdsComponentClaim(spec)) return await work();
 	const target = avComponentTarget(identity, tier);
 	const claim = mediaJobs.claimTarget(target);
 	if (claim === null) {

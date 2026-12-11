@@ -1003,7 +1003,12 @@ export async function buildAlternateVersions(
 				`${spec.alternateExtensionsConfigKey} (${spec.model} ${label})`,
 			);
 		} catch (error) {
-			capabilityFailure = wireLine(`${spec.model} ${label} .${extension}`, error);
+			// The KEY stays on the wire (it is the operator's lever, and safe); the
+			// probe's own text goes to the log (RCY-229).
+			capabilityFailure = wireLine(
+				`${spec.model} ${label} .${extension} (configured by ${spec.alternateExtensionsConfigKey})`,
+				error,
+			);
 		}
 		let capabilityReported = false;
 		for (const quality of options.qualities) {

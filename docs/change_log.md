@@ -667,6 +667,10 @@ Merged since the last release; these ship with the next one.
 
     The stand-alone MCP server (started with `bun run src/ai/mcp/server.ts`) runs as its own process and never set up what the web server sets up for writes. An edit, a removal or a new record made through it was never queued for semantic indexing, so old or removed text stayed searchable, and deleting a record did not remove it from a publication target immediately. It now sets up the same write handling as the web server before it starts.
 
+- **Images, SVG files and 3D models can no longer be changed by two operations at once.**
+
+    Audio/video components already allowed only one upload, build or repair at a time. Images, SVG files and 3D models now follow the same rule: while one upload, version build, rotation or Regenerate is running on a component, a second one is refused with "a build is running" instead of mixing its files and file information with the first. PDF files are unchanged: a new PDF still stops the text recognition running on the previous one.
+
 - **A dropped media volume no longer wipes the media of the publication hosts**
 
     When the media folder of the work server was briefly missing or empty — an external volume that dropped, or a mount that was not ready yet — the periodic copy of published media to the publication hosts read it as "nothing is published any more": it withdrew every record and deleted every copied file on every copy-mode publication host, and the public sites lost all their media until a full re-transfer. The same happened, on a smaller scale, when one temporary read error on a network volume made part of the publication markers look absent.
@@ -1137,7 +1141,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 44 entries"
+??? note "Wire contract — 45 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -1159,6 +1163,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-media-failure-lines-wire-safe`
     - `WC-2026-12-11-media-item-shape`
     - `WC-2026-12-11-media-job-instance-owner-ids`
+    - `WC-2026-12-11-media-rotate-fragment-bounds`
     - `WC-2026-12-11-media-served-tree-allowlist`
     - `WC-2026-12-11-media-streams-named-entries`
     - `WC-2026-12-11-media-tool-lang-rule`

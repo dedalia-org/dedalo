@@ -1009,7 +1009,9 @@ describe('the ingest recovers the curator file name with NO caller cooperation',
 		for (const file of tsFilesUnder('src')) {
 			if (file === 'src/core/media/ingest/add_file.ts') continue;
 			const source = await Bun.file(file).text();
-			if (/(^|[^.\w])addFile\s*\(/m.test(source)) callers.push(file);
+			// addFile, or its two halves (RCY-213: prepareAddFile → commitAddFile)
+			if (/(^|[^.\w])(?:addFile|prepareAddFile|commitAddFile)\s*\(/m.test(source))
+				callers.push(file);
 		}
 		expect(callers).toEqual(['src/core/media/ingest/process_uploaded_file.ts']);
 		const ingest = await Bun.file('src/core/media/ingest/process_uploaded_file.ts').text();
