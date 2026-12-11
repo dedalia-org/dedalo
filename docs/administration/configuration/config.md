@@ -3558,11 +3558,17 @@ outside the served tree for security. Defaults to `<install>/../backups/code`.
 This is distinct from `DEDALO_BACKUP_DIR`, which sets the directory for database
 backups (see [Database connection](config_db.md)).
 
-**On an instance the installer set up, leave it unset.** That instance's rollback and
-watchdog units are pinned to `<install>/../backups/code` and never read this file. A
-code update whose root is anywhere else is refused, because no supervisor would find
-its restore point. To keep code backups on other storage, mount that storage at the
-pinned directory instead.
+**Every shipped unit set pins this directory, so normally leave it unset.** The rollback
+and watchdog units look for restore points in one fixed place: an installer instance
+uses the directory its writable-roots manifest names, and the single-unit `deploy/` set
+passes `--backup-root <instance>/backups/code`. A code update whose root differs from
+that pin is refused, by the update panel and again by the swap, because no supervisor
+would find its restore point. That includes a value set only in this file: the
+engine accepts a relocated root only when `DEDALO_BACKUP_PATH` is declared in the
+server's PROCESS environment (a unit's `Environment=`, compose's `environment:`), and
+whoever declares it there must change `--backup-root` in every rollback and watchdog
+unit to match. To keep code backups on other storage, mount that storage at the pinned
+directory instead.
 
 ```bash
 DEDALO_BACKUP_PATH="/srv/dedalo/backups/code"
