@@ -1266,17 +1266,23 @@ function markersFailure(hostName: string, detail: string): DedaloError {
 
 const MARKERS_CURSOR = AGENT_QUERY_GRAMMAR[MARKERS_PATH]?.cursor;
 
+/** null = the last page; undefined = not a key this door can send back (a missing key included). */
+function markersNext(next: unknown): string | null | undefined {
+	if (next === null) return null;
+	return typeof next === 'string' && MARKERS_CURSOR?.test(next) === true ? next : undefined;
+}
+
 /** One wire page → typed page: `markers` a string list; `next` null or a key this door can send back. */
 export function parseMediaMarkersPage(
 	body: unknown,
 	hostName: string = UNNAMED_HOST,
 ): MediaMarkersPage {
-	const next = isRecord(body) ? body.next : undefined;
-	const nextOk = next === null || (typeof next === 'string' && MARKERS_CURSOR?.test(next) === true);
-	if (!isRecord(body) || !isStringList(body.markers) || !nextOk) {
+	const page = isRecord(body) && isStringList(body.markers) ? body : null;
+	const next = markersNext(page?.next);
+	if (page === null || next === undefined) {
 		throw markersFailure(hostName, 'the page is not {markers, next}');
 	}
-	return { markers: body.markers as string[], next: next as string | null };
+	return { markers: page.markers as string[], next };
 }
 
 /** The operator ceilings as the markers walk's bounds: the count, the characters, ⌈count / page⌉ + 1 pages. */
