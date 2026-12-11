@@ -533,11 +533,57 @@ function sourceMode(w: World): void {
   w.proc.set('/proc/self/cmdline', `${STAGE}/bun/bun\0--no-env-file\0--no-install\0--config=${STAGE}/empty.bunfig.toml\0${SOURCE}/publication/host_agent/src/provision/cli.ts\0init\0test\0`);
 }
 
-const MUTATING = /^(mkdir|writeTemp|chown|chmod|rename|appendOnly|writeBytesAtomic|writeTempNamed|removeInitTemp|removeTree|renameDir|appendSync|symlink|groupadd|useradd|usermod|setsebool|a2enmod|a2dismod|semanage import|reload|restart|start|enable|daemon-reload|pair|admin provision) /;
+/**
+ * THE CENSUS IS INVERTED (RCY-368): the fake's calls that only READ are listed here, and every
+ * other call is a mutation — a door added to the fake tomorrow counts until someone proves it
+ * reads. (A list of known mutators failed open: removeOperatorFile, `fagenrules --load`, a
+ * fapolicyd restart, semodule -i, a restorecon without -n, unzip, chattr… all counted as nothing.)
+ */
+const READ_ONLY = new RegExp(
+  `^(?:${[
+    'systemctl (?:--version|list-units|show)\\b',
+    'getent (?:passwd|group)\\b',
+    'getsebool ',
+    'uname -m$',
+    'getenforce$',
+    'pkaction --version$',
+    'bun --version ',
+    'web -v ',
+    'apache -M',
+    'php version ',
+    'fpm -tt ',
+    'fpm-configtest ',
+    'configtest ',
+    'restorecon -n ',
+    'semanage (?:fcontext|port) -l',
+    'semodule -E ',
+    'stat %C ',
+    'show (?:grants|databases) ',
+    'admin (?:accounts|databases|grants) ',
+    'access as ',
+    'probe ',
+    'pair add \\S+ --dry-run$',
+    'visudo ',
+  ].join('|')})`,
+);
 
-/** The host's mutations outside init's own stage (removed on every success; install.sh recreates it). */
+/**
+ * The host's mutations: every call that is not READ_ONLY — but for the named exemptions, each a
+ * write these legs allow ON PURPOSE:
+ *   - init's own stage (`removeTree <STAGE>`, and `takeHandover`, the stage's handover mark):
+ *     install.sh's, removed on every way out, recreated by install.sh.
+ */
 function hostMutations(w: World): string[] {
-  return w.host.calls.filter(call => (MUTATING.test(call) || call === 'daemon-reload') && !call.startsWith(`removeTree ${STAGE}`));
+  return w.host.calls.filter(call => call !== '' && !READ_ONLY.test(call) && !call.startsWith(`removeTree ${STAGE}`) && call !== 'takeHandover');
+}
+
+/**
+ * THE DRY RUN'S ONE WRITE, NAMED (RCY-368/369): the guided install's own fapolicyd rule file,
+ * withdrawn on the way out under the instance lock taken for that alone (run.ts withdrawAtTheEnd)
+ * — and nothing else. A dry-run leg asserts its mutations EQUAL this, never filters it away.
+ */
+function dryRunWithdrawal(rulesPath: string): string[] {
+  return [`removeOperatorFile ${rulesPath}`, 'fagenrules --load'];
 }
 
 /**
@@ -2038,7 +2084,7 @@ describe("the socket group: the work system's installer put www-data in the acco
     expect(out).not.toContain('is not in the group');
     // ZERO changes to www-data, and the account's own group keeps its member.
     expect(wwwData(w)).toBe(before);
-    expect(w.host.calls.filter(call => /www-data/.test(call) && MUTATING.test(call))).toEqual([]);
+    expect(hostMutations(w).filter(call => /www-data/.test(call))).toEqual([]);
     // The agent's socket group is the dedicated one.
     expect(w.host.body(w.layout.declarationPath)).toBe(canonicalDeclaration(expectedDeclaration(w.profile, { engine_group: GROUP })));
     // Journaled, as one item.
@@ -3045,6 +3091,8 @@ describe('the kit install.sh was given: offered for removal once the install con
       expect(loadsAfterRemoval(w)).toBe(true);
       expect(w.out.at(-1)).toBe(NOT_CONVERGED);
       expect(w.host.lockIo.calls.length).toBeGreaterThan(0); // the withdrawal took the lock (not vacuous)
+      // RCY-368: the withdrawal IS the dry run's only write on the host — named, never invisible.
+      expect(hostMutations(w)).toEqual(dryRunWithdrawal(INIT_RULES));
       // released: another taker gets it at once
       const after = acquireInstanceLockSync('test', 'ex', { base: w.world.initBase, io: w.world.lock, verb: 'init', uid: w.world.root.uid, gid: w.world.root.gid, waitMs: 0 });
       after.release();
@@ -3064,6 +3112,8 @@ describe('the kit install.sh was given: offered for removal once the install con
       expect(w.host.lockIo.clock).toBe(clockBefore);
       expect(w.host.body(INIT_RULES)).toBe(INIT_RULES_TEXT);
       expect(w.host.calls).not.toContain(`removeOperatorFile ${INIT_RULES}`);
+      // the file left to the holder: this dry run wrote nothing at all
+      expect(hostMutations(w)).toEqual([]);
       expect(w.out.join('\n')).not.toContain(NOT_CONVERGED);
     });
   });
