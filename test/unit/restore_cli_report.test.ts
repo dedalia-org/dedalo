@@ -26,9 +26,11 @@ import {
 	restoreSuccessLines,
 	runRestoreCli,
 } from '../../scripts/lib/restore_report.ts';
+import { config } from '../../src/config/config.ts';
 import {
 	type RestoreDoorReport,
 	recordDropInJournal,
+	writeJournalFile,
 } from '../../src/core/area_maintenance/restore_door.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { UNIT_TEMPLATES } from '../../src/core/install/host/systemd/render.ts';
@@ -126,10 +128,48 @@ describe('RCY-322: the CLI exit after a door failure', () => {
 		expect(EXIT_REFUSED).toBe(1);
 	});
 
+	// Review R3-4: comments stripped, the CLI's exits are usage's `process.exit(1)` and the
+	// runRestoreCli tail — no other exit (a catch printing and exiting 1 would bypass exit 3).
 	test('scripts/restore.ts exits through runRestoreCli (the outcome above is the CLI’s)', () => {
-		const cli = readFileSync(join(import.meta.dir, '..', '..', 'scripts/restore.ts'), 'utf8');
-		expect(cli).toContain('process.exit(await runRestoreCli(main));');
+		const cli = readFileSync(join(import.meta.dir, '..', '..', 'scripts/restore.ts'), 'utf8')
+			.replace(/\/\*[\s\S]*?\*\//g, '')
+			.replace(/^\s*\/\/.*$/gm, '');
+		const exits = [...cli.matchAll(/process\.exit\([^;]*;/g)].map((m) => m[0]);
+		expect(exits.sort()).toEqual(['process.exit(1);', 'process.exit(await runRestoreCli(main));']);
+		expect(cli.trimEnd().endsWith('process.exit(await runRestoreCli(main));')).toBe(true);
 	});
+
+	// Review R3-4, the outcome: the real CLI, a door refusal before any statement reaches
+	// Postgres (the artifact is absent: the verify phase refuses first) → exit 1 and the
+	// DedaloError line on stderr. The child inherits the suite repoint and --database /
+	// --maintenance-db name the SUITE database, so even a wrong turn would not address the
+	// installation's.
+	test('the real CLI on a pre-DB refusal exits 1 and prints the DedaloError line', async () => {
+		const dir = mkdtempSync(join(tmpdir(), 'dd-restore-cli-'));
+		try {
+			const suite = config.db.database;
+			expect(suite).toContain('_test'); // the preload's repoint, never the installation's
+			const child = Bun.spawn(
+				[
+					process.execPath,
+					join(import.meta.dir, '..', '..', 'scripts/restore.ts'),
+					join(dir, 'absent.backup'),
+					'--database',
+					suite,
+					'--maintenance-db',
+					suite,
+				],
+				// the preload's repoint rides the child (postgres.ts refuses the installation's
+				// database from a test process — measured: without it the child dies at import)
+				{ env: { ...process.env }, stdout: 'pipe', stderr: 'pipe' },
+			);
+			const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+			expect(code).toBe(EXIT_REFUSED);
+			expect(stderr).toMatch(/^recovery\.artifact_unusable: restore door: /m);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}, 60_000);
 });
 
 /**
@@ -160,6 +200,50 @@ describe('RCY-322: the post-drop journal rewrite is an atomic replace', () => {
 			}
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+/**
+ * Review R3-2/R3-5/R3-8 — EVERY restore journal write (the first one, before any drop, and
+ * the post-drop rewrite) goes through the one writer, writeJournalFile: the directory made
+ * durably (each level it creates, its parent fsynced — the first restore creates
+ * `<backupDir>/restores`), then the record by tmp + fsync + rename + directory fsync.
+ */
+describe('RCY-322: every restore journal write is durable, its directory included', () => {
+	const DOOR = join(import.meta.dir, '..', '..', 'src/core/area_maintenance/restore_door.ts');
+
+	test('census: the file-writing calls of restore_door.ts live only in writeJournalFile, and both journal writes call it', () => {
+		const source = readFileSync(DOOR, 'utf8')
+			.replace(/\/\*[\s\S]*?\*\//g, '')
+			.replace(/^\s*\/\/.*$/gm, '');
+		const writer = /export function writeJournalFile\([^)]*\): void \{([\s\S]*?)\n\}/.exec(source);
+		expect(writer).not.toBeNull();
+		const body = writer?.[1] ?? '';
+		expect(body).toContain('mkdirDurably(dirname(path));');
+		expect(body).toContain('writeFileDurably(path, text);');
+		const outside = source.replace(writer?.[0] ?? '', '');
+		const writes =
+			/\b(?:writeFileSync|writeFileDurably|appendFileSync|mkdirSync|mkdirDurably|openSync|renameSync|Bun\.write)\s*\(/g;
+		expect([...outside.matchAll(writes)].map((m) => m[0])).toEqual([]);
+		expect([...outside.matchAll(/\bwriteJournalFile\(/g)]).toHaveLength(2); // first write + post-drop
+	});
+
+	// Behaviour (the durability of each step is durable.ts's own gate; a spy on node:fs does
+	// not reach its named imports, so the census above pins WHICH doors this writer uses).
+	test('a missing journal directory is created; the record is whole, no temp left', () => {
+		const root = mkdtempSync(join(tmpdir(), 'dd-restore-journal-dir-'));
+		try {
+			const dir = join(root, 'backups', 'restores');
+			const path = join(dir, 'x.json');
+			writeJournalFile(path, '{"ok":true}\n');
+			expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ ok: true });
+			expect(readdirSync(dir)).toEqual(['x.json']);
+			writeJournalFile(path, '{"ok":2}\n'); // the directory exists now: a replace
+			expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ ok: 2 });
+			expect(readdirSync(dir)).toEqual(['x.json']);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
 		}
 	});
 });
