@@ -932,7 +932,7 @@ describe('the root entry, its door and its units', () => {
 		);
 	});
 
-	test('the units: a root oneshot running the fixed entry with the pinned Bun, writing the audit dir only; an hourly persistent timer; retention only when declared', async () => {
+	test('the units: a root oneshot running the fixed entry from its root-owned copy (RCY-100: never agent_dir, never the pinned Bun), writing the audit dir only; an hourly persistent timer; retention only when declared', async () => {
 		const { derive } = await import('../src/provision/layout');
 		const { unixDeclaration } = await import('./fixtures/provision_declaration');
 		const { auditRotateCommand, auditRotateTimerBody, auditRotateUnitBody } = await import(
@@ -940,7 +940,8 @@ describe('the root entry, its door and its units', () => {
 		);
 		const keep = derive(unixDeclaration() as never);
 		expect(auditRotateCommand(keep)).toBe(
-			`${keep.bunBin} --no-env-file --no-install ${keep.agentDir}/src/audit_rotate_main.ts rotate --audit-dir ${keep.state.audit}`,
+			`${keep.auditRotatorDir}/bun --no-env-file --no-install --config=${keep.auditRotatorDir}/empty.bunfig.toml ` +
+				`${keep.auditRotatorDir}/src/audit_rotate_main.ts rotate --audit-dir ${keep.state.audit}`,
 		);
 		const unit = auditRotateUnitBody(keep);
 		for (const line of [
@@ -953,6 +954,7 @@ describe('the root entry, its door and its units', () => {
 			'RestrictAddressFamilies=AF_UNIX',
 			'IPAddressDeny=any',
 			'TimeoutStartSec=15min',
+			`WorkingDirectory=${keep.auditRotatorDir}`,
 		])
 			expect(unit.split('\n')).toContain(line);
 		expect(auditRotateTimerBody(keep).split('\n')).toEqual(

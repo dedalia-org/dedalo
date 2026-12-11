@@ -98,6 +98,7 @@ import {
   WEB_CONFIGTEST_CANDIDATES,
   webLogBase,
 } from './layout';
+import { AUDIT_ROTATOR_FILES, auditRotatorDecision, renderAuditRotatorVersion } from './audit_rotator';
 import { auditRotateTimerRenderer, auditRotateUnitRenderer } from './render/audit_rotate';
 import { engineFragmentRenderer } from './render/engine_fragment';
 import { envRenderer } from './render/env';
@@ -292,6 +293,12 @@ export interface HostState {
    * Absent = not observed: the renderer is then not installed by this plan (planReport says so).
    */
   readonly renderer?: { readonly installed: string | null; readonly ownDigest: string | null };
+  /**
+   * Root's audit-rotator copy (audit_rotator.ts, RCY-100): the installed copy's VERSION text (null =
+   * none) and the digest of THIS agent_dir's rotator closure (null = not readable whole). Absent =
+   * not observed: the rotator is then not installed by this plan (and the unit cannot run).
+   */
+  readonly auditRotator?: { readonly installed: string | null; readonly ownDigest: string | null };
   /** nginx `conf_d`: the live host map exists, and the root renderer's last `result.json` text (null = none). */
   readonly hostMap?: { readonly live: boolean; readonly result: string | null };
   /**
@@ -440,6 +447,32 @@ export function trustProblem(facts: { readonly uid: number; readonly mode: numbe
   if (facts.uid !== 0 && facts.uid !== rootUid) return `owned by uid ${facts.uid}, not root`;
   if ((facts.mode & 0o022) !== 0) return `group- or world-writable (mode ${octal(facts.mode & 0o777)})`;
   return null;
+}
+
+/**
+ * RCY-259: EVERY entry of agent_dir's walked tree is root's and not group/world-writable — not only
+ * the top directory and the entry. Root copies the audit rotator and the host-map renderer FROM
+ * this tree (audit_rotator.ts, host_map_renderer.ts), so whoever can write any file of it (a hand
+ * copy whose `chown -R` stopped half-way, a file a later edit left 0664) could have root run their
+ * bytes. Symbolic links are entries whose target is judged where it lives (never followed); a link
+ * itself cannot be changed in a root-owned, non-writable directory.
+ */
+export function agentTreeTrustRefusals(layout: AgentLayout, host: HostState, rootUid: number): string[] {
+  const untrusted: string[] = [];
+  for (const path of host.agentTree.paths) {
+    const facts = host.paths.get(path);
+    if (!facts || (facts.type !== 'dir' && facts.type !== 'file')) continue;
+    const problem = trustProblem(facts, rootUid);
+    if (problem !== null) untrusted.push(`'${path}' (${problem})`);
+  }
+  if (untrusted.length === 0) return [];
+  const examples = untrusted.slice(0, TREE_EXAMPLES).join(', ');
+  const more = untrusted.length > TREE_EXAMPLES ? ', …' : '';
+  return [
+    `agent_dir '${layout.agentDir}' holds ${untrusted.length} ${untrusted.length === 1 ? 'entry' : 'entries'} a non-root ` +
+      `principal could replace (${examples}${more}) — root copies the code it runs from this tree: ` +
+      `chown -R root:root ${layout.agentDir} && ${TREE_FIX(layout.agentDir)}`,
+  ];
 }
 
 /* ── the account that runs it can read and run it ─────────────────────────────────── */
@@ -943,6 +976,9 @@ export function extraDirectories(layout: AgentLayout): ExtraDir[] {
   const dirs: ExtraDir[] = [
     { path: layout.host.base, modeKey: 'hostBase', hostWide: true },
     { path: layout.host.locksDir, modeKey: 'hostLocks', hostWide: true },
+    // Root's audit-rotator copies (RCY-100): every instance has one, its own directory below.
+    { path: layout.host.auditRotatorBase, modeKey: 'auditRotator', hostWide: true },
+    { path: layout.auditRotatorDir, modeKey: 'auditRotator', hostWide: false },
   ];
   if (layout.web.server === 'nginx' && layout.web.nginxMap === 'conf_d') {
     dirs.push(
@@ -1143,6 +1179,8 @@ export function plan(
         '(frozen, production-only) and copy that tree',
     );
   }
+  // 2a. …all of it, every file root copies code from (RCY-259).
+  refusals.push(...agentTreeTrustRefusals(layout, host, rootUid));
   // 2b. …and the accounts that RUN it can reach it; the socket's group is the work system's.
   refusals.push(...accessRefusals(layout, host));
   const engineGroupProblem = engineGroupRefusal(layout, host);
@@ -1551,6 +1589,9 @@ export function plan(
       }
     }
   }
+
+  // 7d. Root's audit-rotator copy (RCY-100): the instance's own agent's, replaced on any digest change.
+  planAuditRotator(layout, host, rootUid, fsActions, refusals);
 
   // 7f. fapolicyd (C7 campaign 2026-11-30): the instance's RULE FILE (fapolicyd_instance.ts — by
   //     directory, nothing in the trust database), written on drift, never over a file that is
@@ -1962,6 +2003,45 @@ function retireTree(layout: AgentLayout, host: HostState, tree: RecordedTree, ct
 }
 
 /** `src/rules/x.ts` → ['src', 'src/rules']: the directories a relative file needs, parents first. */
+/**
+ * Root's audit-rotator copy (audit_rotator.ts): the closure copied from agent_dir (judged whole:
+ * agentTreeTrustRefusals), the verified bun, the empty bunfig, VERSION last — the same
+ * `renderer-install` action as the host-map renderer, into the instance's own directory.
+ */
+function planAuditRotator(
+  layout: AgentLayout,
+  host: HostState,
+  rootUid: number,
+  fsActions: Action[],
+  refusals: string[],
+): void {
+  if (host.auditRotator === undefined) return;
+  const own = host.auditRotator.ownDigest;
+  if (own === null) {
+    refusals.push(
+      `the audit rotator's files could not be read whole from agent_dir '${layout.agentDir}' ` +
+        `(${AUDIT_ROTATOR_FILES.join(', ')}) — reinstall the agent checkout`,
+    );
+    return;
+  }
+  const decision = auditRotatorDecision(host.auditRotator.installed, own);
+  if (!decision.install) return;
+  fsActions.push({
+    op: 'renderer-install',
+    dir: layout.auditRotatorDir,
+    sourceDir: layout.agentDir,
+    files: [...AUDIT_ROTATOR_FILES],
+    subdirs: [...new Set(AUDIT_ROTATOR_FILES.flatMap(file => subdirsOf(file)))]
+      .sort()
+      .filter(sub => !host.paths.has(join(layout.auditRotatorDir, sub))),
+    bun: layout.bunBin,
+    versionBody: renderAuditRotatorVersion(own, layout.instance),
+    why: decision.why,
+    uid: rootUid,
+    gid: host.groups.get('root') ?? 0,
+  });
+}
+
 function subdirsOf(file: string): string[] {
   const parts = file.split('/').slice(0, -1);
   return parts.map((_, index) => parts.slice(0, index + 1).join('/'));

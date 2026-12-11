@@ -245,3 +245,35 @@ attribute order pinned. Mutants: capture proof skipped → 5 red; seize dropped 
 
 NEEDS (EL VM drill): `lsattr` on the sealing inode during a held rotation shows `a`, `stat` shows
 root:root 0400; the agent account's `truncate` on it gets EPERM.
+
+## Addendum 2026-12-11 (2) — RCY-100 / RCY-259 (delta re-audit, C7b): root runs its own copy
+
+Owner ruling (C7b brief): option (a), the host-map renderer pattern.
+
+- **The unit changed.** `<agent unit>-audit-rotate.service` was
+  `ExecStart=<bun_bin> --no-env-file --no-install <agent_dir>/src/audit_rotate_main.ts …`,
+  `WorkingDirectory=<agent_dir>`. It is now
+  `ExecStart=<D>/bun --no-env-file --no-install --config=<D>/empty.bunfig.toml <D>/src/audit_rotate_main.ts …`,
+  `WorkingDirectory=<D>`, `D = <host_base>/audit_rotator/<instance>` (`AgentLayout.auditRotatorDir`,
+  `root:root 0755`, its base created like `<host_base>` itself, via a temporary name).
+- **The copy** (`src/provision/audit_rotator.ts`): the closure `AUDIT_ROTATOR_FILES`, a copy of the
+  verified Bun, an empty bunfig and `VERSION` (grammar 1 + the copied bytes' digest), written last by
+  the same `renderer-install` action as the host-map renderer. Plan installs when `VERSION` is absent
+  or names another digest; a closure that cannot be read whole is a refusal. Per instance: no
+  instance's copy is another's, so no cross-instance downgrade exists.
+- **SELinux** (S9 rows `Q` `usr_t` recursive, `Q/bun` `bin_t`).
+- **The source is judged** (RCY-259): plan refuses an agent_dir that holds ANY walked entry owned by
+  a non-root uid or group/other-writable (`agentTreeTrustRefusals`), naming the `chown -R`/`chmod -R`
+  fix. Previously only the pinned files were judged and root copied the rest.
+
+Why: the old unit ran, as root, bytes the agent tree's owner (and anyone able to write a deep
+`node_modules` file, or the Bun binary) could change.
+
+Gates: `tests/provision_audit_rotator.test.ts` — the closure equals the computed value-import closure;
+a census of every `User=root` unit across four layouts: each Exec path and WorkingDirectory under
+`<host_base>/` (a planted body → red); install / same / other-digest / unreadable legs; the trust
+legs (a uid-1000 file, a 0664 file, a deep `node_modules` 0646 file → refused; control accepted).
+`provision_access`'s owner case now expects the trust refusal beside the access verdict.
+
+NEEDS (EL VM drill): the timer's run under SELinux enforcing executes `<D>/bun` (`bin_t`) and reads
+`<D>/src` (`usr_t`); with fapolicyd running, the execute line for `<D>` (RCY-100 fapolicyd follow-up).

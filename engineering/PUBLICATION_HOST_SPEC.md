@@ -197,8 +197,18 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    **The log is rotated and sealed by root, never by the agent** (owner ruling 2026-12-06 #5;
    `publication/host_agent/src/audit_chain.ts`, WC-2026-12-06-pubhost-audit-rotation). Apply
    installs `<agent unit>-audit-rotate.{service,timer}` (`render/audit_rotate.ts`): an hourly
-   root oneshot that runs the fixed entry `src/audit_rotate_main.ts` from the root-owned
-   agent tree with the pinned Bun and an empty environment. It rotates at a calendar month or
+   root oneshot that runs the fixed entry `src/audit_rotate_main.ts` with an empty environment
+   from ROOT'S OWN COPY, `<host_base>/audit_rotator/<instance>/` (RCY-100, the host-map renderer
+   pattern: `src/provision/audit_rotator.ts`): the entry's value-import closure
+   (`AUDIT_ROTATOR_FILES`, held equal to the computed closure by
+   `tests/provision_audit_rotator.test.ts`), a copy of the verified Bun as `<dir>/bun`, an empty
+   `empty.bunfig.toml` (`--config=`, so no preload) and a `VERSION` record of the copied bytes'
+   digest written LAST; plan reinstalls when the record is absent or names other bytes. Never
+   agent_dir, never the pinned Bun path: no byte a non-root principal can write is executed by
+   root (the census in the same gate: every `User=root` unit's Exec paths and WorkingDirectory
+   lie under `<host_base>/`). Root copies from agent_dir, so plan refuses an agent_dir holding
+   ANY entry a non-root principal could replace (`agentTreeTrustRefusals`, RCY-259 — owner,
+   group/other write, judged on every walked entry). It rotates at a calendar month or
    64 MiB. No line is lost to it, by a LOCK (`src/audit_append.ts`): every agent append takes
    a shared flock on the live file and re-checks that its descriptor still names the path;
    root takes an exclusive flock, which waits for every append in flight, and holding it
@@ -1670,8 +1680,9 @@ inside the CI image's container, with no privileged sibling and no SELinux kerne
   for EVERY tree of Dédalo's that Bun reads (`instanceTrees`: `<agent_dir>`, `<state_root>` — the
   v2 releases are in it —, `<config_base>/<instance>`, `<INIT_BASE>/<instance>`, `<host_base>`)
   and `: path=<config_base>/<instance>.json` (the declaration alone: its directory holds every
-  instance's); on nginx `conf_d` an execute line for root's host-map renderer directory and the
-  same open lines; with v1 served, `allow perm=open all : dir=<…>/v1/releases/` and
+  instance's); an execute line for root's audit-rotator copy `<host_base>/audit_rotator/<instance>/`
+  (RCY-100: the root rotation runs that directory's own Bun) and the same open lines; on nginx
+  `conf_d` an execute line for root's host-map renderer directory and the same open lines; with v1 served, `allow perm=open all : dir=<…>/v1/releases/` and
   `: dir=<…>/v1/shared/` (PHP, and the config a release requires: php-fpm, `php -l`, the web
   server — every program may OPEN them; what that gives and why it is not narrowed by `exe=` is
   stated at `fapolicyd_rules.ts openTrees`: an interpreter that opens a script there runs it, no

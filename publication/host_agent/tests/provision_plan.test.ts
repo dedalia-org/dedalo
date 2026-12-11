@@ -131,6 +131,10 @@ describe('plan on a fresh host', () => {
       ['/var/lib', '/var/.lib.dedalo-provision.tmp', 'root', 'root', 0o755],
       ['/var/lib/dedalo_publication_host', '/var/lib/.dedalo_publication_host.dedalo-provision.tmp', 'root', 'root', 0o755],
       ['/var/lib/dedalo_publication_host/_host', '/var/lib/dedalo_publication_host/._host.dedalo-provision.tmp', 'root', 'root', 0o755],
+      // The audit rotator's root-owned copies (RCY-100): the host-wide base via a temporary name, the
+      // instance's own directory below it plainly (no other instance creates that name).
+      ['/var/lib/dedalo_publication_host/_host/audit_rotator', '/var/lib/dedalo_publication_host/_host/.audit_rotator.dedalo-provision.tmp', 'root', 'root', 0o755],
+      ['/var/lib/dedalo_publication_host/_host/audit_rotator/test', undefined, 'root', 'root', 0o755],
       ['/var/lib/dedalo_publication_host/_host/locks', '/var/lib/dedalo_publication_host/_host/.locks.dedalo-provision.tmp', 'root', 'dedalo_pubhost', 0o750],
     ]);
     expect(mkdirs.find(a => a.path === l.credentialsDir)).toMatchObject({ owner: 'root', group: 'root', mode: 0o700 });

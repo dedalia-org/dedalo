@@ -72,6 +72,7 @@ import { RELOAD_ACTIVE_POLL } from '../rules/txn';
 import type { AccountGroups } from './access';
 import { instanceRuntimeDirs } from './fapolicyd_instance';
 import { flockIo } from './flock';
+import { AUDIT_ROTATOR_FILES, AUDIT_ROTATOR_VERSION_FILE } from './audit_rotator';
 import { IDENTITIES_FILE, MAP_RENDERER_BUN, MAP_RENDERER_BUNFIG, MAP_RENDERER_FILES, MAP_RENDERER_VERSION_FILE, rendererDigest } from './host_map_renderer';
 import { isNetworkFs, mountOf, parseMountinfo } from './init/parse/mounts';
 import { parseGetenforce, parseGetsebool, parseRestoreconDryRun, parseSelinuxConfig, parseSemanageFcontextLocal, parseSemanagePorts, parseSemoduleList, singlePorts, tcpPortTypes } from './init/parse/selinux';
@@ -1244,10 +1245,14 @@ function observeWebReference(layout: AgentLayout, exec: ProvisionExec, isFile: (
   return dump.code === 0 ? webReferencePresent('nginx', dump.stdout, include) : null;
 }
 
-/** sha-256 digest of THIS agent_dir's renderer closure (host_map_renderer.ts rendererDigest), null when not whole. */
-function ownRendererDigest(layout: AgentLayout): string | null {
+/**
+ * sha-256 digest of THIS agent_dir's copy closure (host_map_renderer.ts rendererDigest) — the
+ * host-map renderer's (MAP_RENDERER_FILES) or the audit rotator's (AUDIT_ROTATOR_FILES) — null
+ * when not whole.
+ */
+function ownRendererDigest(layout: AgentLayout, closure: readonly string[] = MAP_RENDERER_FILES): string | null {
   const files: { path: string; bytes: Uint8Array }[] = [];
-  for (const file of MAP_RENDERER_FILES) {
+  for (const file of closure) {
     const path = join(layout.agentDir, file);
     let bytes: Buffer | null = null;
     try {
@@ -1266,7 +1271,7 @@ function ownRendererDigest(layout: AgentLayout): string | null {
 /**
  * EVERY FILE WHOSE CONTENT observeHost READS (never the credential, never the audit log): the
  * marker, our artifacts, the provision record and what it names, the host-map renderer's two
- * files, the fapolicyd rule file and its loaded record, the policy module's source — and what
+ * files, the audit rotator's VERSION, the fapolicyd rule file and its loaded record, the policy module's source — and what
  * observeSelinux reads. ONE list, exported, because on a fapolicyd host each of these is opened
  * by the instance's Bun and must be admitted (fapolicyd_instance.ts runtimeOpenClass: the census
  * of tests/init_run.test.ts judges this list beside init's own reads).
@@ -1279,6 +1284,7 @@ export function observedContentPaths(layout: AgentLayout, artifactPaths: readonl
     recordPath(layout),
     ...recordedFiles,
     ...(mapManaged ? [join(layout.host.mapRendererDir, IDENTITIES_FILE), join(layout.host.mapRendererDir, MAP_RENDERER_VERSION_FILE)] : []),
+    join(layout.auditRotatorDir, AUDIT_ROTATOR_VERSION_FILE),
     ...(layout.fapolicyd === null ? [] : [layout.fapolicyd.rules, layout.fapolicyd.loaded]),
     selinuxModulePath(layout),
     join(SELINUX_CONFIG_DIR, 'config'),
@@ -1308,10 +1314,12 @@ export function observeHost(
   const extra = extraDirectories(layout);
   const identitiesPath = join(layout.host.mapRendererDir, IDENTITIES_FILE);
   const versionPath = join(layout.host.mapRendererDir, MAP_RENDERER_VERSION_FILE);
-  const rendererSubdirs = [...new Set(MAP_RENDERER_FILES.flatMap(file => {
+  const subdirsBelow = (dir: string, closure: readonly string[]): string[] => [...new Set(closure.flatMap(file => {
     const parts = file.split('/').slice(0, -1);
-    return parts.map((_, index) => join(layout.host.mapRendererDir, ...parts.slice(0, index + 1)));
+    return parts.map((_, index) => join(dir, ...parts.slice(0, index + 1)));
   }))];
+  const rendererSubdirs = subdirsBelow(layout.host.mapRendererDir, MAP_RENDERER_FILES);
+  const rotatorVersionPath = join(layout.auditRotatorDir, AUDIT_ROTATOR_VERSION_FILE);
   const validatedMarkers = artifacts
     .filter(art => art.validate === 'web' || art.validate === 'fpm')
     .flatMap(art => [`${art.path}${BACKUP_SUFFIX}`, `${art.path}${CREATED_SUFFIX}`]);
@@ -1350,6 +1358,7 @@ export function observeHost(
   if (layout.media.root !== null) watched.push(layout.media.root);
   const mapManaged = layout.web.server === 'nginx' && layout.web.nginxMap === 'conf_d';
   if (mapManaged) watched.push(identitiesPath, versionPath, ...rendererSubdirs);
+  watched.push(rotatorVersionPath, ...subdirsBelow(layout.auditRotatorDir, AUDIT_ROTATOR_FILES));
   const observed = new Set<string>([trustRoot]);
   for (const path of watched) {
     observed.add(path);
@@ -1422,6 +1431,10 @@ export function observeHost(
       result: readOrNull(join(layout.host.nginxMapDir, HOST_MAP_RESULT_FILE)),
     };
   }
+  const auditRotator: HostState['auditRotator'] = {
+    installed: contents.get(rotatorVersionPath) ?? null,
+    ownDigest: ownRendererDigest(layout, AUDIT_ROTATOR_FILES),
+  };
   const isFile = (path: string): boolean => facts(path, true)?.type === 'file';
   const webReference = layout.site === null ? null : observeWebReference(layout, exec, isFile);
   // fapolicyd: the daemon's state, and its own group (a rule file it regrouped is not drift).
@@ -1444,6 +1457,7 @@ export function observeHost(
     ...(siblings === undefined ? {} : { siblings }),
     ...(contributions === undefined ? {} : { contributions }),
     ...(renderer === undefined ? {} : { renderer }),
+    auditRotator,
     ...(hostMap === undefined ? {} : { hostMap }),
     ...(fapolicyd === undefined ? {} : { fapolicyd }),
     webReference,

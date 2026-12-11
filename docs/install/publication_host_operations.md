@@ -100,8 +100,13 @@ rotates it once it is a calendar month old or 64 MiB, whichever comes first:
 Check the chain as root:
 
 ```shell
-<bun_bin> <agent_dir>/src/audit_rotate_main.ts verify --audit-dir <state_root>/audit
+R=/var/lib/dedalo_publication_host/_host/audit_rotator/<instance>
+$R/bun --no-env-file --no-install --config=$R/empty.bunfig.toml $R/src/audit_rotate_main.ts verify --audit-dir <state_root>/audit
 ```
+
+`$R` is root's own copy of the rotation code, which `apply` installs and refreshes. Root never runs
+the code in `agent_dir`, which is why `apply` refuses an `agent_dir` holding any file or directory
+that an account other than root owns or can write.
 
 It prints `intact`, or each break by segment and exits `1`. Every rotation runs the same check,
 so a broken chain also fails the timer's unit: `systemctl status

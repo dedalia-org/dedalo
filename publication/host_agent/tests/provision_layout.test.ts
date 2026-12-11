@@ -435,9 +435,11 @@ describe('derive — the site block (spec S5, S6)', () => {
       nginxMapDir: HOST_NGINX_MAP_DIR,
       nginxContribDir: HOST_NGINX_CONTRIB_DIR,
       mapRendererDir: HOST_MAP_RENDERER_DIR,
+      auditRotatorBase: `${HOST_BASE}/audit_rotator`,
       nginxConfD: '/etc/nginx/conf.d',
       nginxMapInclude: NGINX_MAP_INCLUDE_PATH,
     });
+    expect(layout.auditRotatorDir).toBe(`${HOST_BASE}/audit_rotator/${layout.instance}`);
   });
 
   test.each([

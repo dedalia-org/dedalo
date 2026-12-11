@@ -3,10 +3,13 @@
  * root oneshot, kind `audit_rotate_unit`) and its `.timer` (kind `audit_rotate_timer`, enabled and
  * started by the plan), both root:root 0644 beside the instance's own units.
  *
- * The service runs the FIXED entry src/audit_rotate_main.ts from the agent's code tree — root's,
- * read-only to the agent (layout: agent_dir), already the tree fapolicyd lets the pinned Bun open
- * (fapolicyd_instance.ts) — with that Bun, `--no-env-file --no-install`, an EMPTY environment:
- * nothing the agent's account can write is run or read as code. It rotates the trail when it is a
+ * The service runs ROOT'S OWN COPY (provision/audit_rotator.ts, RCY-100): the fixed entry
+ * src/audit_rotate_main.ts and its zero-dependency closure, and the verified Bun, all under
+ * `<host_base>/audit_rotator/<instance>/` (layout auditRotatorDir), installed by apply from a
+ * judged agent_dir — NEVER bun_bin or agent_dir themselves, which in the home layout sit under an
+ * account's home. `--no-env-file --no-install --config=<the copy's empty bunfig>`, an EMPTY
+ * environment, the working directory the copy: nothing a non-root account can write is run or
+ * read as code (gate: tests/provision_audit_rotator.test.ts, the root-unit census). It rotates the trail when it is a
  * calendar month old or 64 MiB (audit_chain.ts), seals the segment (gzip, 0400, chattr +i), keeps
  * the hash chain, and fails the unit when the chain does not verify. Deleting old segments happens
  * ONLY when the declaration says `audit_retention_months` (`--delete-after-months`).
@@ -20,13 +23,15 @@
  * directive is dated by render/systemd_floors.ts. PURE, ZERO-DEPENDENCY.
  */
 import { dirname, join } from 'node:path';
+import { AUDIT_ROTATOR_BUN, AUDIT_ROTATOR_BUNFIG, AUDIT_ROTATOR_ENTRY } from '../audit_rotator';
 import type { AgentLayout } from '../layout';
+import { BUN_CONFIG_FLAG_PREFIX } from '../init/constants';
 import { checkDirectives } from './systemd_floors';
 import type { Artifact, Renderer, RenderFacts } from './types';
 import { artifact } from './types';
 
-/** The fixed entry, relative to the agent's code tree. */
-export const AUDIT_ROTATE_ENTRY = join('src', 'audit_rotate_main.ts');
+/** The fixed entry, relative to the copy (and to the agent's code tree it is copied from). */
+export const AUDIT_ROTATE_ENTRY = AUDIT_ROTATOR_ENTRY;
 
 export function auditRotateUnitName(layout: AgentLayout): string {
 	return `${layout.agentUnitName}-audit-rotate`;
@@ -40,13 +45,14 @@ export function auditRotateTimerPath(layout: AgentLayout): string {
 	return join(dirname(layout.agentUnitPath), `${auditRotateUnitName(layout)}.timer`);
 }
 
-/** The ExecStart command: the pinned Bun, the fixed entry, the audit directory, the declared retention only. */
+/** The ExecStart command: root's copy of Bun, its empty bunfig, the copied entry, the audit directory, the declared retention only. */
 export function auditRotateCommand(layout: AgentLayout): string {
+	const dir = layout.auditRotatorDir;
 	const retention =
 		layout.auditRetentionMonths === null
 			? ''
 			: ` --delete-after-months ${layout.auditRetentionMonths}`;
-	return `${layout.bunBin} --no-env-file --no-install ${join(layout.agentDir, AUDIT_ROTATE_ENTRY)} rotate --audit-dir ${layout.state.audit}${retention}`;
+	return `${join(dir, AUDIT_ROTATOR_BUN)} --no-env-file --no-install ${BUN_CONFIG_FLAG_PREFIX}${join(dir, AUDIT_ROTATOR_BUNFIG)} ${join(dir, AUDIT_ROTATE_ENTRY)} rotate --audit-dir ${layout.state.audit}${retention}`;
 }
 
 export function auditRotateUnitBody(layout: AgentLayout): string {
@@ -59,7 +65,7 @@ export function auditRotateUnitBody(layout: AgentLayout): string {
 		'Type=oneshot',
 		'User=root',
 		'Group=root',
-		`WorkingDirectory=${layout.agentDir}`,
+		`WorkingDirectory=${layout.auditRotatorDir}`,
 		`ExecStart=${auditRotateCommand(layout)}`,
 		'TimeoutStartSec=15min',
 		'Environment=',

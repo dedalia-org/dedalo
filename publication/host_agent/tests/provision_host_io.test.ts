@@ -15,6 +15,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -31,6 +32,7 @@ import {
 import { dirname, join } from 'node:path';
 import type { ProvisionExec } from '../src/exec';
 import { bootPreflight } from '../src/instance/roots';
+import { AUDIT_ROTATOR_FILES } from '../src/provision/audit_rotator';
 import { apply, hostIo, observeHost } from '../src/provision/apply';
 import { parseStamp } from '../src/provision/hash';
 import type { AgentLayout } from '../src/provision/layout';
@@ -155,6 +157,15 @@ beforeAll(() => {
   }
   writeFileSync(join(SCRATCH, 'opt/host_agent/src/index.ts'), '');
   chmodSync(join(SCRATCH, 'opt/host_agent/src/index.ts'), 0o644);
+  // A real agent_dir holds the audit rotator's closure (RCY-100): root copies it from there.
+  const packageRoot = join(import.meta.dir, '..');
+  for (const rel of AUDIT_ROTATOR_FILES) {
+    const target = join(SCRATCH, 'opt/host_agent', rel);
+    mkdirSync(dirname(target), { recursive: true });
+    copyFileSync(join(packageRoot, rel), target);
+    chmodSync(target, 0o644);
+  }
+  chmodTree(join(SCRATCH, 'opt/host_agent'));
   const derived = derive({
     ...unixDeclaration(),
     agent_dir: join(SCRATCH, 'opt/host_agent'),

@@ -289,6 +289,8 @@ export const HOST_LOCKS_DIR = `${HOST_BASE}/locks`;
 export const HOST_NGINX_MAP_DIR = `${HOST_BASE}/nginx_map`;
 export const HOST_NGINX_CONTRIB_DIR = `${HOST_NGINX_MAP_DIR}/contrib`;
 export const HOST_MAP_RENDERER_DIR = `${HOST_BASE}/map_renderer`;
+/** The audit-rotator copies' directory name under host_base (one subdirectory per instance). */
+export const AUDIT_ROTATOR_DIR = 'audit_rotator';
 /** The root oneshot that renders the host-wide nginx map (spec §13.5), a bare unit name. */
 export const HOST_MAP_UNIT = 'dedalo-pubhost-map';
 /**
@@ -653,6 +655,8 @@ export const MODES = Object.freeze({
   /** Sticky + setgid: an agent replaces or removes only its own contribution. */
   hostNginxContrib: row('root', 'pubhost', 0o3770),
   hostMapRenderer: row('root', 'root', 0o755),
+  /** `<host_base>/audit_rotator` and each instance's copy below it (RCY-100): root's, read-only to all. */
+  auditRotator: row('root', 'root', 0o755),
   /** `<INIT_BASE>` and `<INIT_BASE>/<instance>` (spec §7). */
   initState: row('root', 'root', 0o700),
   journal: row('root', 'root', 0o600),
@@ -774,6 +778,8 @@ export interface HostPaths {
   readonly nginxMapDir: string;
   readonly nginxContribDir: string;
   readonly mapRendererDir: string;
+  /** `<host_base>/audit_rotator`: the parent of every instance's audit-rotator copy (audit_rotator.ts). */
+  readonly auditRotatorBase: string;
   readonly nginxConfD: string;
   readonly nginxMapInclude: string;
 }
@@ -825,6 +831,11 @@ export interface AgentLayout {
   readonly homeBound: boolean;
   /** Host-wide paths (spec S11, §13.2), from `paths.host_base` / `paths.nginx_conf_d`. */
   readonly host: HostPaths;
+  /**
+   * `<host_base>/audit_rotator/<instance>`: root's copy of the audit rotator the instance's
+   * audit-rotate unit runs (provision/audit_rotator.ts, RCY-100) — never bun_bin or agent_dir.
+   */
+  readonly auditRotatorDir: string;
   readonly agentDir: string;
   readonly agentEntry: string;
   readonly bunBin: string;
@@ -1385,6 +1396,7 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
     nginxMapDir,
     nginxContribDir: join(nginxMapDir, 'contrib'),
     mapRendererDir: join(hostBase, 'map_renderer'),
+    auditRotatorBase: join(hostBase, AUDIT_ROTATOR_DIR),
     nginxConfD,
     nginxMapInclude: join(nginxConfD, NGINX_MAP_INCLUDE_NAME),
   });
@@ -1602,6 +1614,7 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
     protectHome: homeBound || host.anyHomeBound === true ? 'read-only' : 'yes',
     homeBound,
     host: hostPaths,
+    auditRotatorDir: join(hostPaths.auditRotatorBase, instance),
     agentDir,
     agentEntry: join(agentDir, 'src', 'index.ts'),
     bunBin,

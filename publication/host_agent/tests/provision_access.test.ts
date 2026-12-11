@@ -265,9 +265,16 @@ describe('rule 1: the agent can read its checkout', () => {
     const { l, host } = site();
     const owned = `${AGENT_DIR}/package.json`;
     host.entries.set(owned, { type: 'file', uid: 990, gid: 0, mode: 0o044, body: '' });
+    // RCY-259: a file the agent owns is ALSO a file root would copy from a tree a non-root principal
+    // can replace — refused on its own law, whatever its bits. The access verdict is judged beside it.
+    const trust =
+      `agent_dir '${AGENT_DIR}' holds 1 entry a non-root principal could replace ('${owned}' (owned by uid 990, not root)) — ` +
+      `root copies the code it runs from this tree: chown -R root:root ${AGENT_DIR} && chmod -R u=rwX,go=rX ${AGENT_DIR}`;
     expect(refusals(l, host).join('\n')).toContain(`holds 1 entry not readable by dedalo-pubhost (the agent) ('${owned}')`);
+    expect(refusals(l, host)).toContain(trust);
     entry(host, owned).mode = 0o400;
-    accepted(l, host);
+    // The owner bits grant the read: only the trust refusal remains.
+    expect(refusals(l, host)).toEqual([trust]);
   });
 
   test("group-readable: Group= (the engine group, unix) reads it; a group the agent is NOT in does not; the database's membership does", () => {

@@ -119,12 +119,18 @@ export function installRunFapolicydRules(
 	};
 }
 
-/** The directories whose Bun the rules let run: the instance's, and on nginx `conf_d` root's host-map renderer's. */
+/**
+ * The directories whose Bun the rules let run: the instance's, root's audit-rotator copy (RCY-100:
+ * the hourly root rotation runs `<dir>/bun`, never the pinned Bun), and on nginx `conf_d` root's
+ * host-map renderer's.
+ */
 export function instanceRuntimeDirs(
 	layout: AgentLayout,
 ): { readonly dir: string; readonly created: boolean }[] {
 	return [
 		{ dir: dirname(layout.bunBin), created: false },
+		// The plan creates the rotator's directory itself (root 0755), like the renderer's below.
+		{ dir: layout.auditRotatorDir, created: true },
 		// The plan creates the renderer's directory itself (root 0755): a level not there yet is its own.
 		...(layout.web.nginxMap === 'conf_d'
 			? [{ dir: layout.host.mapRendererDir, created: true }]
