@@ -81,17 +81,19 @@ node is a container to descend into rather than a data-bearing component.
 
 ## The emitted context
 
+The example is the `section_tab` `isad67` of the Archives section `isad1` (ontology release 7.0; its panels are the `tab` nodes `isad26`, `isad10`, …):
+
 ```json
 {
     "context": [
         {
             "typo": "ddo",
             "type": "grouper",
-            "tipo": "rsc12",
-            "section_tipo": "rsc197",
+            "tipo": "isad67",
+            "section_tipo": "isad1",
             "model": "section_tab",
             "legacy_model": null,
-            "label": "Biography",
+            "label": "tabs",
             "permissions": 2,
             "tools": [],
             "buttons": []
@@ -146,7 +148,7 @@ Use [`section_group`](section_group.md) for a layout container that renders.
 
 ```mermaid
 flowchart TD
-    SEC["section (rsc197)"] --> ST["section_tab (grouper, type: 'grouper')"]
+    SEC["section (isad1)"] --> ST["section_tab (grouper, type: 'grouper')"]
     SEC --> SG["section_group (grouper)"]
     ST --> C1["component_input_text"]
     SG --> C2["component_portal"]

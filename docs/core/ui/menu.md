@@ -121,7 +121,7 @@ A `tree_datalist` item (one per visible area/section):
 {
     "tipo"   : "rsc197",
     "model"  : "section",
-    "parent" : "tch188",
+    "parent" : "rsc203",
     "label"  : "People",
     "config" : { /* present only for special cases, see below */ }
 }
@@ -305,8 +305,9 @@ const { tree_datalist } = await getMenuTreeDatalist({
 	isDeveloper: principal.isDeveloper,
 })
 // [
-//   { tipo:'dd241', model:'area_resource', parent:'dd1',   label:'Resources' },
-//   { tipo:'rsc197', model:'section',       parent:'tch188', label:'People' },
+//   { tipo:'dd14',   model:'area_resource', parent:'dd1',    label:'Resources' },
+//   { tipo:'rsc203', model:'area',          parent:'dd14',   label:'Individuals, groups and communities' },
+//   { tipo:'rsc197', model:'section',       parent:'rsc203', label:'People' },
 //   ...
 // ]
 
