@@ -119,11 +119,16 @@ export interface MediaLocation {
  * (counter_reconcile.MEDIA_IDENTIFIER), so a name the engine writes is always one
  * the engine reads back (RCX-097 review).
  *
- * A media lang is `lg-` + lower-case letters/digits: NO underscore. The `_` is the
- * identifier's field separator; a lang carrying one let a user-named file smuggle
- * a forged `_{section}_{id}` tail past an end-anchored parser.
+ * A media lang is `lg-` + 2–12 lower-case letters/digits: NO underscore. The `_` is
+ * the identifier's field separator; a lang carrying one let a user-named file smuggle
+ * a forged `_{section}_{id}` tail past an end-anchored parser. BOUNDED like the
+ * media-protection grammar's lang tail (RCY-210): with an unbounded tail a stem
+ * `dd1_rsc170_900000_lg-abcdefghijklm` named no record for the stem law (whose
+ * grammar stops at 12) yet rsc170's id 900000 for the counter reconcile, which then
+ * raised that counter after every restore. Every name the counter parser reads is
+ * now one the stem law reads, to the same record.
  */
-export const MEDIA_LANG_GRAMMAR = 'lg-[a-z0-9]+';
+export const MEDIA_LANG_GRAMMAR = 'lg-[a-z0-9]{2,12}';
 /** A media file extension: letters/digits, either case (PHP-era masters keep `.TIF`). */
 export const MEDIA_EXTENSION_GRAMMAR = '[A-Za-z0-9]+';
 const MEDIA_LANG = new RegExp(`^${MEDIA_LANG_GRAMMAR}$`);
@@ -226,9 +231,22 @@ export function mediaFileStemRefusal(value: string, identity: MediaIdentity): st
 	if (owner === null) return null;
 	const sameRecord =
 		owner.sectionTipo === identity.sectionTipo && owner.sectionId === identity.sectionId;
-	return sameRecord
-		? null
-		: `names record ${owner.sectionTipo}/${owner.sectionId}'s files (media-protection grammar)`;
+	if (!sameRecord) {
+		return `names record ${owner.sectionTipo}/${owner.sectionId}'s files (media-protection grammar)`;
+	}
+	return otherComponentIdentifierRefusal(owner.prefix, identity.componentTipo);
+}
+
+/**
+ * COMPONENT-EXACT (RCY-067): `<component>_<section>_<id>` is that component's
+ * IDENTIFIER — the name its files carry when it has no image_id stem. On THIS record a
+ * stem equal to ANOTHER component's identifier makes one image's upload and delete act
+ * on the other's masters; only the owner component's own identifier is its own.
+ */
+function otherComponentIdentifierRefusal(prefix: string, componentTipo: string): string | null {
+	return prefix !== componentTipo && isValidTipo(prefix)
+		? `is component ${prefix}'s identifier on this record (its files, not ${componentTipo}'s)`
+		: null;
 }
 
 /**
@@ -240,11 +258,16 @@ export function mediaFileStemRefusal(value: string, identity: MediaIdentity): st
  * section tipo can be — no record's marker exists for them, so the web server
  * publishes nothing by them, and no door reads them as another record's file.
  */
-export function stemRecord(value: string): { sectionTipo: string; sectionId: number } | null {
+export function stemRecord(
+	value: string,
+): { sectionTipo: string; sectionId: number; prefix: string } | null {
 	const parsed = MEDIA_FILE_RECORD_GRAMMAR.exec(`${value}.x`);
 	const sectionTipo = parsed?.[1] ?? '';
 	if (!isValidTipo(sectionTipo)) return null;
-	return { sectionTipo, sectionId: Number(parsed?.[2]) };
+	const sectionId = Number(parsed?.[2]);
+	// What precedes `_<section>_<id>` — the component tipo when the stem IS an identifier.
+	const prefix = value.slice(0, value.lastIndexOf(`_${sectionTipo}_${parsed?.[2]}`));
+	return { sectionTipo, sectionId, prefix };
 }
 
 /**

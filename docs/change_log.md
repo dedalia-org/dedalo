@@ -68,6 +68,10 @@ Merged since the last release; these ship with the next one.
 
     When the last file of an image is deleted, Dédalo clears the vector drawing made over it, so the next picture does not open under the old layers. That clear wrote only the emptied value to Time Machine: a drawing that had never been saved through a recorded edit (for example one carried over from an older installation) could not be restored. The clear is now an ordinary audited save: the drawing as it stood is recorded first, so Time Machine can always bring it back, and the record's modification date and every other save step run as for an edit.
 
+- **An image file name can no longer take over another image's files.**
+
+    A file name set through `image_id` is now refused when it is the standard name of another component on the same record: the two images would have shared their files, so uploading or deleting one changed the other. Changing the folder value named by `additional_path` is now refused while files exist in the current folder, as renaming already was: the files stayed in the old folder and the record lost them. Delete the media first, then change the value. A media file name with a language suffix longer than 12 characters is no longer taken as a record's file by the record counter check.
+
 - **The PDF text extractor works again on PDFs without a language, and a media upload can no longer overwrite another language's transcription.**
 
     The media tools took the language the browser or an AI agent sent as the language of the file. For a PDF field without languages the browser sends a neutral language code, so the PDF text extractor looked for a file that never exists and failed on every such PDF. Now the field's definition decides: a field without languages ignores any language sent, and a translatable field accepts only one of the installation's project languages (another is refused). A PDF uploaded in a named language now fills that language's transcription, never the one the user happens to be working in. An AI agent's upload result now also reports when the upload replaced existing transcription text (the previous text stays in Time Machine).
