@@ -6,7 +6,7 @@
 
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { parseNginx } from '../src/provision/init/parse/nginx';
 import { type RulesServer, refuseDirectives } from '../src/rules/directives';
 
@@ -63,9 +63,9 @@ describe('apache', () => {
     ['SetHandler cgi-script', "2:SetHandler: only 'SetHandler none'"],
     ['AddHandler cgi-script .jpg', "2:AddHandler: only 'AddHandler default-handler <ext>...'"],
     ['Options +ExecCGI', '2:Options: only negative options (-Indexes, -ExecCGI)'],
-    ['Header set', '2:Header: takes an action and a header'],
+    ['Header set', "2:Header: only 'Header always set <name> \"<value>\"' or 'Header always unset <name>'"],
     ['RewriteEngine maybe', "2:RewriteEngine: only 'RewriteEngine On|Off'"],
-    ['RewriteCond a b [X]', '2:RewriteCond: a test string, a pattern and [NC,OR] flags only'],
+    ['RewriteCond a b [X]', "2:RewriteCond: only '<path under MEDIA_ROOT> -f|!-f' with [NC,OR] flags"],
     ['RewriteRule ^ http://x/ [P]', "2:RewriteRule: substitution '-' and [L,NC,R=404] flags only (no proxy, no redirect target)"],
     ['RewriteRule ^ - [E=X:1]', "2:RewriteRule: substitution '-' and [L,NC,R=404] flags only (no proxy, no redirect target)"],
     ['<Directory "/etc">\n</Directory>', "2:Directory: path '/etc' is outside MEDIA_ROOT"],
@@ -76,7 +76,7 @@ describe('apache', () => {
     ['</Directory>', '2:</Directory>: unbalanced section'],
     ['<IfModule mod_x.c>', '3:<ifmodule>: unclosed section'],
     ['Require all granted \\', '2:(continuation): line continuations are not accepted'],
-    ['Header set X "unclosed', '2:Header set X "unclosed: unbalanced quote'],
+    ['Header always set X "unclosed', '2:Header always set X "unclosed: unbalanced quote'],
     // Apache groups a word that starts with ' as one quoted value; this reader does not. A shape the two cut differently is refused, never read.
     ["Alias '/x /srv/media' /etc", "2:Alias '/x /srv/media' /etc: a word starting with a single quote is not accepted (Apache groups it as a quoted value)"],
     ["Alias /x '/srv/media/a b'", "2:Alias /x '/srv/media/a b': a word starting with a single quote is not accepted (Apache groups it as a quoted value)"],
@@ -89,6 +89,71 @@ describe('apache', () => {
     expect(why('apache', 'Alias /x "/srv/media"', null)).toBe(
       '2:Alias: this host has no MEDIA_ROOT, so the include may name no path',
     );
+  });
+});
+
+/**
+ * RCY-103: THE APACHE CHECK IS FAIL CLOSED TOO. Apache's readers (ap_getword_conf, mod_rewrite's
+ * parseargline) split on apr_isspace — VT, FF and CR included — and parseargline drops what follows
+ * the third word; so a form feed let `RewriteRule <one word> -` pass while Apache loaded a [P]
+ * proxy rule. And Header/If/RewriteCond values Apache INTERPRETS (`expr=%{file:…}`, `file()`) are
+ * closed to the literal shapes the renderers write. Each text below is REFUSED.
+ */
+describe('apache: hostile includes are refused (RCY-103)', () => {
+  const HOSTILE: readonly (readonly [string, string])[] = [
+    ['a form feed splitting a proxy rule', 'RewriteRule ^(.*)$\fhttp://169.254.169.254/$1\f[P] -'],
+    ['a vertical tab splitting a proxy rule', 'RewriteRule ^(.*)$\vhttp://169.254.169.254/$1\v[P] -'],
+    ['a mid-line carriage return splitting a proxy rule', 'RewriteRule ^(.*)$\rhttp://169.254.169.254/$1\r[P] -'],
+    ['a trailing carriage return', 'Require all granted\r'],
+    ['a no-break space', 'Require all granted'],
+    ['a NUL byte', 'Require all granted\0'],
+    ['a control byte in a comment', '# a comment\f\nRequire all granted'],
+    ['a comment continued onto the next line', '# a comment \\\nLoadModule x /srv/media/x.so'],
+    ['a backslash-quote inside a quoted word (mod_rewrite ends the word at the quote)', 'RewriteRule "^a\\" http://169.254.169.254/ [P] x" -'],
+    ['a backslash before a blank (mod_rewrite reads one word)', 'RewriteRule a\\ - [L]'],
+    ['a doubled backslash (core collapses it)', 'RewriteRule a\\\\b - [L]'],
+    ['Header expr= reading a file', 'Header always set X-Leak "expr=%{file:/var/www/site/wp-config.php}"'],
+    ['Header expr= in another case', 'Header always set X-Leak "EXPR=%{file:/etc/hosts}"'],
+    ['Header with a format specifier', 'Header always set X "%{HTTP_COOKIE}e"'],
+    ['Header without always', 'Header set X "v"'],
+    ['Header with a condition', 'Header always set X "v" env=Y'],
+    ['Header echo', 'Header always echo .*'],
+    ['Header edit', 'Header always edit X a b'],
+    ['Header unset with a value', 'Header always unset X v'],
+    ['an <If> reading a file', '<If "file(\'/etc/passwd\') =~ /root/">\nRequire all denied\n</If>'],
+    ['an <If> chaining a file test', '<If "%{REQUEST_URI} =~ m#a# || file(\'/etc/x\') =~ m#b#">\nRequire all denied\n</If>'],
+    ['a RewriteCond expression', 'RewriteCond expr "file(\'/etc/passwd\') =~ /root/"'],
+    ['a RewriteCond on a header', 'RewriteCond %{HTTP:X} -f'],
+    ['a RewriteCond path through a header', 'RewriteCond /srv/media/%{HTTP:X} -f'],
+    ['a RewriteCond path through a map', 'RewriteCond /srv/media/${m:x} -f'],
+    ['an inherited property name', 'constructor x'],
+    ['__proto__', '__proto__ x'],
+    ['an inherited section name', '<constructor x>\n</constructor>'],
+  ];
+  for (const [name, body] of HOSTILE) {
+    test(name, () => {
+      expect(refuseDirectives('apache', `# config-hash: x\n${body}\n`, ROOT)).not.toBeNull();
+    });
+  }
+
+  test('what the engine renders around those shapes still passes (non-ASCII in a comment, a \\. in a quoted pattern)', () => {
+    const fine = [
+      '# Dédalo media access control',
+      `<Directory "${ROOT}">`,
+      'Header always set X-Content-Type-Options "nosniff"',
+      'Header always unset Content-Disposition',
+      'Header always set Content-Security-Policy "default-src \'none\'; img-src \'self\' data:"',
+      '<If "%{REQUEST_URI} =~ m#^/dedalo/media/image/(?:[^/]+/)*svg/[^/]+\\.svg$#">',
+      '\tRequire all granted',
+      '</If>',
+      '<FilesMatch "(?i)\\.(phps?|phtml)$">',
+      '\tSetHandler none',
+      '</FilesMatch>',
+      `RewriteCond "${ROOT}/.publication/pub/$1_$2" -f`,
+      'RewriteRule ^(image/1\\.5MB)/[^/]*_([a-z0-9]+)_([0-9]+)\\.jpg$ - [L]',
+      '</Directory>',
+    ].join('\n');
+    expect(why('apache', fine)).toBeNull();
   });
 });
 
@@ -230,14 +295,65 @@ describe('nginx: hostile includes are refused (RCX-114)', () => {
       'location ^~ /dedalo/media/ {',
       `\tif (!-f ${ROOT}/.publication/pub/\${dd_s}_\${dd_i}) { return 404; }`,
       `\tif (-f ${ROOT}/x) { return 404; }`,
-      `\talias ${ROOT}/$dd_path;`,
       '\tlocation ~* ^/dedalo/media\\.v7/.+\\.(php|cgi)$ { deny all; return 404; }',
+      `\tlocation ~ "^/dedalo/media/(?<dd_path>(?:a|b)/[^/]+$)" { alias ${ROOT}/$dd_path; }`,
       '\tlocation ~ "^/a/(?<dd_s>[a-z0-9]{1,8})\\"x;{}#$" { return 404; }',
       '\tlocation = /dedalo/media/x { return 404; }',
       '\tadd_header Content-Disposition $dedalo_svg_disposition always;',
       "\tadd_header X-A 'b; c { } # d';",
       '\tmp4;# a comment after a ;',
       '}',
+    ].join('\n');
+    expect(why('nginx', fine)).toBeNull();
+  });
+});
+
+/**
+ * RCY-374: WHAT NGINX SERVES through an alias stays under MEDIA_ROOT, not just the alias string.
+ * nginx replaces the matched prefix (or substitutes the captures) — so the location and the alias
+ * are judged together. Each text below is REFUSED; the differential below models the substitution.
+ */
+describe('nginx: an alias that serves outside MEDIA_ROOT is refused (RCY-374)', () => {
+  const HOSTILE: readonly (readonly [string, string])[] = [
+    ['the off-by-slash prefix: GET /m../x serves ROOT/../x', `location /m { alias ${ROOT}/; }`],
+    ['a ^~ off-by-slash', `location ^~ /m { alias ${ROOT}/x/; }`],
+    ['a slash-ended prefix, an alias without one: /m/x serves ROOTx', `location /m/ { alias ${ROOT}; }`],
+    ['neither ends in /: /mx serves ROOTx', `location /m { alias ${ROOT}; }`],
+    ['an exact location', `location = /m/ { alias ${ROOT}/; }`],
+    ['a variable in a prefix location', `location /m/ { alias ${ROOT}/$x/; }`],
+    ['a capture that does not start a segment: /m../x captures ../x', `location ~ "^/m(?<p>.*)$" { alias ${ROOT}/$p; }`],
+    ['a capture that does not run to the end', `location ~ "^/m/(?<p>[^/]*)" { alias ${ROOT}/$p; }`],
+    ['a capture glued to the root', `location ~ "^/m/(?<p>.*)$" { alias ${ROOT}$p; }`],
+    ['a capture not last', `location ~ "^/m/(?<p>.*)$" { alias ${ROOT}/$p/x; }`],
+    ['two captures', `location ~ "^/m/(?<a>x)/(?<p>.*)$" { alias ${ROOT}/$a/$p; }`],
+    ['a top-level | inside the capture', `location ~ "^/m/(?<p>\\.\\.|.*$)" { alias ${ROOT}/$p; }`],
+    ['an optional capture', `location ~ "^/m/(?:(?<p>.*))?$" { alias ${ROOT}/$p; }`],
+    ['a numbered capture', `location ~ "^/m/(.*)$" { alias ${ROOT}/$1; }`],
+    ['a variable that is no capture', `location ~ "^/m/(?<p>.*)$" { alias ${ROOT}/$uri; }`],
+    ['a capture name the regex does not define', `location ~ "^/m/(?<p>.*)$" { alias ${ROOT}/$q; }`],
+    ['a capture named twice', `location ~ "^/m/(?<p>.*)$|^/n/(?<p>.*)$" { alias ${ROOT}/$p; }`],
+    ['a quoted-literal escape the check does not follow', `location ~ "^/m/\\Q(?<p>\\E.*)$" { alias ${ROOT}/$p; }`],
+    ['a POSIX class', `location ~ "^/m/[[:alpha:]/](?<p>.*)$" { alias ${ROOT}/$p; }`],
+    ['a capture after a class', `location ~ "^/m[/](?<p>.*)$" { alias ${ROOT}/$p; }`],
+    ['an alias in an if', `location /m/ { if (-f ${ROOT}/x) { alias ${ROOT}/; } }`],
+    ['an alias at the top level', `alias ${ROOT}/;`],
+    ['an alias with a backslash', `location /m/ { alias "${ROOT}/a\\\\b/"; }`],
+  ];
+  for (const [name, body] of HOSTILE) {
+    test(name, () => {
+      // refused BY THE ALIAS LAW (not by the lexer: a refusal for another reason would prove nothing here)
+      expect(refuseDirectives('nginx', `# config-hash: x\n${body}\n`, ROOT)?.directive).toBe('alias');
+    });
+  }
+
+  test('the confined shapes pass: slash-paired prefixes, a whole-segment capture to the end, a fixed path', () => {
+    const fine = [
+      `location /m/ { alias ${ROOT}/; }`,
+      `location ^~ /dedalo/media/ { alias ${ROOT}/sub/; }`,
+      `location ~ "^/m/(?<p>[^/]+\\.jpg)$" { alias ${ROOT}/\${p}; }`,
+      `location ~* "^/m/(?<p>.*$)" { alias ${ROOT}/x/$p; }`,
+      `location ~ "^/m/x$" { alias ${ROOT}/x.jpg; }`,
+      `location ~ "^/dedalo/media/(?<dd_path>(?:av/404|image/1\\.5MB)/(?:.+/)?[^/]*_(?<dd_s>[a-z0-9]+)_(?<dd_i>[0-9]+)\\.[A-Za-z0-9]+$)" { alias ${ROOT}/$dd_path; }`,
     ].join('\n');
     expect(why('nginx', fine)).toBeNull();
   });
@@ -256,17 +372,88 @@ describe('nginx: what the allowlist accepts, nginx reads as listed directives on
   const BLOCKS = new Set(['location', 'if']);
   const SIMPLE = new Set(['return', 'deny', 'alias', 'add_header', 'mp4']);
 
-  /** Every directive of the tree nginx would build; throws when nginx would not parse the text. */
-  function asNginxReads(text: string): { name: string; args: readonly string[]; block: boolean }[] {
-    const out: { name: string; args: readonly string[]; block: boolean }[] = [];
-    const walk = (nodes: readonly ReturnType<typeof parseNginx>[number][]): void => {
+  type Read = { name: string; args: readonly string[]; block: boolean; parent: { name: string; args: readonly string[] } | null };
+
+  /** Every directive of the tree nginx would build (with its enclosing block); throws when nginx would not parse the text. */
+  function asNginxReads(text: string): Read[] {
+    const out: Read[] = [];
+    const walk = (nodes: readonly ReturnType<typeof parseNginx>[number][], parent: Read['parent']): void => {
       for (const node of nodes) {
-        out.push({ name: node.name, args: node.args, block: node.block !== null });
-        if (node.block !== null) walk(node.block);
+        out.push({ name: node.name, args: node.args, block: node.block !== null, parent });
+        if (node.block !== null) walk(node.block, { name: node.name, args: node.args });
       }
     };
-    walk(parseNginx(text, 'include'));
+    walk(parseNginx(text, 'include'), null);
     return out;
+  }
+
+  /**
+   * RCY-374, THE SUBSTITUTION nginx performs (ngx_http_map_uri_to_path): in a prefix location the
+   * matched URI prefix is REPLACED by the alias; in a regex location the alias's variables are the
+   * regex's captures. The oracle serves a corpus of NORMALIZED request URIs (no `.`/`..` segment —
+   * nginx resolves those before matching; `m..` is no dot segment) through that substitution and
+   * resolves the path the filesystem would open: every one must sit under MEDIA_ROOT.
+   */
+  const URI_HEADS = ['/m', '/m/', '/n/', '/a/', '/dedalo/media', '/dedalo/media/', '/'];
+  const URI_TAILS = ['', 'x', 'x/y.jpg', '../etc/passwd', '..', '..x', 'x..', 'image/thumb/a_b_1.jpg', 'av/404/x_t1_2.mp4'];
+  const PROBE_URIS = [...new Set(URI_HEADS.flatMap(head => URI_TAILS.map(tail => head + tail)))].filter(
+    uri => !uri.split('/').some(segment => segment === '.' || segment === '..'),
+  );
+
+  /** The served path's offence, or null when it resolves under MEDIA_ROOT. */
+  function servedOutside(served: string, uri: string): string | null {
+    const resolved = posix.normalize(served);
+    return resolved === ROOT || resolved.startsWith(`${ROOT}/`) ? null : `GET ${uri} serves ${resolved}`;
+  }
+
+  /** The alias with its variables replaced by the match's captures (unknown variable: null). */
+  function substituted(alias: string, match: RegExpExecArray): string | null {
+    let unknown = false;
+    const served = alias.replace(/\$(?:\{(\w+)\}|(\w+))/g, (_, braced: string | undefined, bare: string | undefined) => {
+      const name = (braced ?? bare) as string;
+      const value = /^\d+$/.test(name) ? match[Number(name)] : match.groups?.[name];
+      if (value === undefined && !(match.groups !== undefined && name in match.groups)) unknown = true;
+      return value ?? '';
+    });
+    return unknown ? null : served;
+  }
+
+  function regexAliasOffence(alias: string, modifier: string, pattern: string): string | null {
+    let regex: RegExp;
+    try {
+      regex = new RegExp(pattern, modifier === '~*' ? 'i' : '');
+    } catch {
+      return alias.includes('$') ? `an alias through a regex the oracle cannot run: ${pattern}` : servedOutside(alias, '(any)');
+    }
+    for (const uri of PROBE_URIS) {
+      const match = regex.exec(uri);
+      if (match === null) continue;
+      const served = substituted(alias, match);
+      if (served === null) return `alias '${alias}' names a variable that is no capture of ${pattern}`;
+      const outside = servedOutside(served, uri);
+      if (outside !== null) return outside;
+    }
+    return null;
+  }
+
+  function prefixAliasOffence(alias: string, modifier: string, uri: string): string | null {
+    if (alias.includes('$')) return `a variable in a prefix location's alias: ${alias}`;
+    for (const probe of PROBE_URIS) {
+      const matches = modifier === '=' ? probe === uri : probe.startsWith(uri);
+      if (!matches) continue;
+      const outside = servedOutside(alias + probe.slice(uri.length), probe);
+      if (outside !== null) return outside;
+    }
+    return null;
+  }
+
+  /** Where an alias nginx reads would serve from, or null when every probe stays under MEDIA_ROOT. */
+  function aliasOffence(alias: string, parent: Read['parent']): string | null {
+    if (parent?.name !== 'location') return `alias outside a location (${parent?.name ?? 'top level'})`;
+    const [first = '', second] = parent.args;
+    const modifier = second === undefined ? '' : first;
+    const target = second ?? first;
+    return modifier === '~' || modifier === '~*' ? regexAliasOffence(alias, modifier, target) : prefixAliasOffence(alias, modifier, target);
   }
 
   /** The offence of an ACCEPTED text as nginx reads it, or null. */
@@ -280,7 +467,10 @@ describe('nginx: what the allowlist accepts, nginx reads as listed directives on
     for (const directive of seen) {
       const listed = directive.block ? BLOCKS.has(directive.name) : SIMPLE.has(directive.name);
       if (!listed) return `nginx reads the directive '${directive.name}'${directive.block ? ' {' : ''}`;
-      if (directive.name === 'alias' && !(directive.args[0] ?? '').startsWith(`${ROOT}/`)) return `nginx reads alias '${directive.args[0]}'`;
+      if (directive.name === 'alias') {
+        const outside = aliasOffence(directive.args[0] ?? '', directive.parent);
+        if (outside !== null) return `nginx serves outside MEDIA_ROOT through alias '${directive.args[0]}': ${outside}`;
+      }
     }
     return null;
   }
@@ -297,6 +487,13 @@ describe('nginx: what the allowlist accepts, nginx reads as listed directives on
   }
   const PIECES = ['a', 'N', 'x_1', '/m/', '$v', '${v}', '${', '${x', '}', '{', '\\;', '\\ ', '\\.', '\\{', '"', "'", '"q r"', "'q;r'", '"a{2}"', '#', ';', ' ', '\f', '\n', ')', '~', '.+'];
   const DOORS = ['access_log /etc/cron.d/x;', 'error_log /etc/cron.d/x;', 'include /etc/x;', 'alias /etc/;', 'root /;', 'load_module /tmp/x.so;'];
+  /** RCY-374: location heads and aliases whose pairing decides what nginx serves. */
+  const ALIAS_LOCATIONS = [
+    '/m', '/m/', '^~ /m', '^~ /m/', '= /m/', '= /m',
+    '~ "^/m(?<p>.*)$"', '~ "^/m/(?<p>.*)$"', '~* "^/m/(?<p>.*$)"', '~ "^/m/(?<p>[^/]*)"', '~ "^/m/(?<p>.*)"',
+    '~ "^/m/(?<p>\\.\\.|.*$)"', '~ "^/m/(.*)$"', '~ "^/m(.*)$"', '~ "^/m/x$"', '~ "^/(?<p>m.*)$"', '~ "^/m/(?:(?<p>.*))?$"',
+  ];
+  const ALIASES = [ROOT, `${ROOT}/`, `${ROOT}/sub`, `${ROOT}/sub/`, `${ROOT}/$p`, `${ROOT}$p`, `${ROOT}/\${p}`, `${ROOT}/$p/x`, `${ROOT}/$1`, `${ROOT}/x/$p`];
 
   function generated(count: number): string[] {
     const random = generator(0x114);
@@ -307,7 +504,7 @@ describe('nginx: what the allowlist accepts, nginx reads as listed directives on
       if (kind === 0) return `add_header ${word()} ${word()};`;
       if (kind === 1) return `add_header X ${word()} always;`;
       if (kind === 2) return pick(['deny all;', 'return 404;', 'mp4;']);
-      if (kind === 3) return `alias ${ROOT}/${word()};`;
+      if (kind === 3) return random() < 0.5 ? `alias ${ROOT}/${word()};` : `location ${pick(ALIAS_LOCATIONS)} { alias ${pick(ALIASES)}; }`;
       if (kind === 4) return pick(DOORS);
       if (kind === 5) return `add_header N\${x V; ${pick(DOORS)} location /m/q { } mp4;`;
       if (kind === 6) return `add_header X ${word()}; ${pick(DOORS)} ${word()};`;
@@ -327,10 +524,17 @@ describe('nginx: what the allowlist accepts, nginx reads as listed directives on
     expect(texts.filter(text => text.includes('\\;')).length).toBeGreaterThan(100);
     let accepted = 0;
     let acceptedWithShapes = 0;
+    let acceptedAliasPairs = 0;
+    let refusedAliasEscapes = 0;
     const offences: string[] = [];
     for (const text of texts) {
-      if (refuseDirectives('nginx', text, ROOT) !== null) continue;
+      const pairsAlias = /location [^{]*\{ alias /.test(text);
+      if (refuseDirectives('nginx', text, ROOT) !== null) {
+        if (pairsAlias && /^nginx serves outside MEDIA_ROOT/.test(offence(text) ?? '')) refusedAliasEscapes++;
+        continue;
+      }
       accepted++;
+      if (pairsAlias) acceptedAliasPairs++;
       if (/[$"'\\]/.test(text)) acceptedWithShapes++;
       const found = offence(text);
       if (found !== null) offences.push(`${found} in ${JSON.stringify(text)}`);
@@ -340,6 +544,10 @@ describe('nginx: what the allowlist accepts, nginx reads as listed directives on
     // escapes among them) and ones it refuses, and texts carrying a root door nginx WOULD read.
     expect(accepted).toBeGreaterThan(500);
     expect(acceptedWithShapes).toBeGreaterThan(100);
+    // RCY-374 anti-vacuity: location/alias pairs are accepted, and pairs whose SUBSTITUTION escapes
+    // MEDIA_ROOT (the oracle says so) are generated — and refused.
+    expect(acceptedAliasPairs).toBeGreaterThan(100);
+    expect(refusedAliasEscapes).toBeGreaterThan(100);
     expect(texts.length - accepted).toBeGreaterThan(5_000);
     const doorsNginxReads = texts.filter(text => {
       try {

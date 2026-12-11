@@ -17,12 +17,20 @@
  *   2. CONFINEMENT BITES ON A REAL RENDER: the same include against another MEDIA_ROOT, or
  *      none, is refused — the path check is not vacuous.
  *   3. THE ROOT DOORS STAY CLOSED: a real render plus one hostile line per known root door
- *      (Apache LoadModule / Include / piped ErrorLog / +ExecCGI / proxy RewriteRule; nginx
- *      load_module / include / error_log / access_log) is refused, naming that line.
+ *      (Apache LoadModule / Include / piped ErrorLog / +ExecCGI / proxy RewriteRule, a form-feed
+ *      split proxy rule, a Header expr=; nginx load_module / include / error_log / access_log, an
+ *      off-by-slash alias) is refused, naming that line.
  *
  *   3b. NO DIRECTIVE RIDES INSIDE A TOKEN (RCX-114): a real nginx render plus a root door
  *      wrapped in each token shape nginx cuts differently from a plain reader (`${`, a `\\`
  *      before a separator, a quote inside or glued to a word, a form feed) is refused.
+ *
+ *   3c. APACHE READS NOTHING ELSE (RCY-103): a port of Apache's own readers (ap_cfg_getline,
+ *      ap_getword_conf, mod_rewrite's parseargline — apr_isspace separators, words past the
+ *      third dropped) reads every include the allowlist accepts, over generated texts mixing
+ *      VT/FF/CR/no-break-space separators, quotes and backslashes with real doors (a [P] proxy
+ *      rule, `Header … expr=%{file:…}`, an `<If>`/RewriteCond `file()`): only listed directives,
+ *      a `-` substitution, no interpreted value, every path under MEDIA_ROOT.
  *
  *   4. THE HOST-WIDE NGINX MAP (provision init §13.3): the engine's buildNginxMap() passes the
  *      agent's closed map grammar (parseNginxMap) — for this install's media dir, and for a
@@ -114,12 +122,17 @@ describe('the root doors stay closed', () => {
 			'ErrorLog "|/bin/sh -c id"',
 			'Options +ExecCGI',
 			'RewriteRule ^ http://127.0.0.1/ [P]',
+			// RCY-103: a form feed Apache splits on and this reader once did not; a value Apache interprets
+			'RewriteRule ^(.*)$\fhttp://169.254.169.254/$1\f[P] -',
+			'Header always set X-Leak "expr=%{file:/etc/passwd}"',
 		],
 		nginx: [
 			`load_module ${ROOT}/evil.so;`,
 			`include ${ROOT}/evil.conf;`,
 			'error_log /etc/cron.d/evil;',
 			'access_log /etc/cron.d/evil;',
+			// RCY-374: GET /m../x would serve ROOT/../x (nginx replaces the prefix with the alias)
+			`location /m { alias ${ROOT}/; }`,
 		],
 	};
 	for (const server of SERVERS) {
@@ -158,6 +171,285 @@ describe('nginx: a root door inside a token the two readers cut differently is r
 			expect(refuseDirectives('nginx', `${include}${text}\n`, ROOT)).not.toBeNull();
 		});
 	}
+});
+
+/**
+ * RCY-103. Apache reads the include with readers of its own: ap_cfg_getline (LF lines, apr_isspace
+ * trimmed, a final `\` continues the line — a comment too), core's ap_getword_conf (apr_isspace
+ * separators: blank, tab, LF, VT, FF, CR; `\` kept unless before the quote or `\`), and
+ * mod_rewrite's parseargline (the same separators, `\`+blank escapes a blank, every word after the
+ * third DROPPED). The allowlist's first Apache reader split on blank and tab only, so
+ * `RewriteRule ^(.*)$<FF>http://…/$1<FF>[P] -` passed as substitution `-` while Apache loaded a
+ * proxy rule; and Header/If/RewriteCond values Apache INTERPRETS were unchecked (`expr=%{file:…}`).
+ *
+ * THE APACHE DIFFERENTIAL: a port of those readers (below) reads every include the allowlist
+ * ACCEPTS — a real render plus generated statements mixing the separators the two readers could
+ * cut differently with real doors — and must find only listed directives, a `-` substitution with
+ * listed flags, no interpreted value, every path under MEDIA_ROOT. A reader that drifts from
+ * Apache again is red here whatever spelling the drift takes.
+ */
+describe('apache: what the allowlist accepts, Apache reads as listed directives only (RCY-103)', () => {
+	const APR_SPACE = /[ \t\n\v\f\r]/;
+	const isSpace = (ch: string | undefined): boolean => ch !== undefined && APR_SPACE.test(ch);
+
+	/** core's ap_getword_conf: [word, rest]. */
+	function getwordConf(text: string): [string, string] {
+		let i = 0;
+		while (isSpace(text[i])) i++;
+		const quote = text[i];
+		let word = '';
+		if (quote === '"' || quote === "'") {
+			i++;
+			while (i < text.length && text[i] !== quote) {
+				const next = text[i + 1];
+				if (text[i] === '\\' && (next === quote || next === '\\')) i++;
+				word += text[i++];
+			}
+			if (text[i] === quote) i++;
+		} else {
+			while (i < text.length && !isSpace(text[i])) {
+				if (text[i] === '\\' && text[i + 1] === '\\') i++;
+				word += text[i++];
+			}
+		}
+		while (isSpace(text[i])) i++;
+		return [word, text.slice(i)];
+	}
+
+	function getwordsConf(text: string): string[] {
+		const words: string[] = [];
+		let rest = text.replace(/^[ \t\n\v\f\r]+/, '');
+		while (rest !== '') {
+			const [word, next] = getwordConf(rest);
+			words.push(word);
+			rest = next;
+		}
+		return words;
+	}
+
+	/** mod_rewrite's parseargline: up to three words, the rest dropped. */
+	function parseargline(text: string): string[] {
+		const words: string[] = [];
+		let i = 0;
+		while (words.length < 3) {
+			while (isSpace(text[i])) i++;
+			if (i >= text.length) break;
+			const quote = text[i] === '"' || text[i] === "'" ? text[i++] : null;
+			const start = i;
+			while (i < text.length && !((isSpace(text[i]) && quote === null) || text[i] === quote)) {
+				i += text[i] === '\\' && isSpace(text[i + 1]) ? 2 : 1;
+			}
+			words.push(text.slice(start, i));
+			i++;
+		}
+		return words;
+	}
+
+	/** ap_cfg_getline: the logical lines (continuations joined), apr_isspace-trimmed, comments dropped. */
+	function logicalLines(text: string): string[] {
+		const out: string[] = [];
+		let pending = '';
+		for (const physical of text.split('\n')) {
+			const line = (pending + physical).replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g, '');
+			if (line.endsWith('\\')) {
+				pending = line.slice(0, -1);
+				continue;
+			}
+			pending = '';
+			if (line !== '' && !line.startsWith('#')) out.push(line);
+		}
+		return out;
+	}
+
+	type ApacheRead = { name: string; args: readonly string[] };
+
+	/** What Apache reads: directive names (lowercased) and the arguments its handler sees. */
+	function apacheReads(text: string): ApacheRead[] {
+		return logicalLines(text).map((line) => {
+			const [rawName, rest] = getwordConf(line);
+			const name = rawName.toLowerCase();
+			if (name.startsWith('</')) return { name, args: [] };
+			if (name.startsWith('<')) {
+				const inside = rest.slice(0, Math.max(0, rest.lastIndexOf('>')));
+				return { name: name.replace(/>$/, ''), args: getwordsConf(inside) };
+			}
+			return {
+				name,
+				args:
+					name === 'rewriterule' || name === 'rewritecond'
+						? parseargline(rest)
+						: getwordsConf(rest),
+			};
+		});
+	}
+
+	const under = (path: string | undefined): boolean =>
+		path === ROOT || (path ?? '').startsWith(`${ROOT}/`);
+	const LISTED = new Set([
+		'alias',
+		'allowoverride',
+		'require',
+		'sethandler',
+		'addhandler',
+		'options',
+		'header',
+		'rewriteengine',
+		'rewritecond',
+		'rewriterule',
+		'<directory',
+		'<filesmatch',
+		'<ifmodule',
+		'<if',
+	]);
+	const FLAGS = /^\[(?:L|NC|R=404)(?:,(?:L|NC|R=404))*\]$/i;
+
+	/** The offence of one directive as Apache reads it, or null. */
+	function apacheOffence(read: ApacheRead): string | null {
+		const { name, args } = read;
+		if (name.startsWith('</')) return null;
+		if (!LISTED.has(name)) return `Apache reads the directive '${name}'`;
+		if (args.some((arg) => arg.startsWith('|'))) return `a piped value in '${name}'`;
+		if (
+			name === 'rewriterule' &&
+			(args[1] !== '-' || (args[2] !== undefined && !FLAGS.test(args[2])))
+		) {
+			return `RewriteRule substitution '${args[1]}' flags '${args[2]}'`;
+		}
+		if (
+			name === 'rewritecond' &&
+			(/[%{]|^expr$/i.test(args[0] ?? '') || !/^!?-f$/.test(args[1] ?? ''))
+		) {
+			return `RewriteCond '${args[0]}' '${args[1]}'`;
+		}
+		if (name === 'header' && args.some((arg) => arg.includes('%') || /^expr=/i.test(arg))) {
+			return `an interpreted Header value: ${args.join(' ')}`;
+		}
+		if (name === '<if' && /file\s*\(|%\{(?!REQUEST_URI\})/i.test(args.join(' ')))
+			return `<If ${args.join(' ')}>`;
+		if ((name === 'alias' && !under(args[1])) || (name === '<directory' && !under(args[0]))) {
+			return `a path outside MEDIA_ROOT in '${name}'`;
+		}
+		return null;
+	}
+
+	function offence(text: string): string | null {
+		for (const read of apacheReads(text)) {
+			const found = apacheOffence(read);
+			if (found !== null) return found;
+		}
+		return null;
+	}
+
+	// mulberry32: the same texts on every run.
+	function generator(seed: number): () => number {
+		let state = seed;
+		return () => {
+			state = (state + 0x6d2b79f5) | 0;
+			let t = Math.imul(state ^ (state >>> 15), 1 | state);
+			t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+			return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+		};
+	}
+	const SEPARATORS = [' ', ' ', '\t', '\f', '\v', '\r', ' ', '\\ '];
+	const VALUES = [
+		'"nosniff"',
+		'nosniff',
+		'"expr=%{file:/etc/passwd}"',
+		'expr=%{file:/etc/passwd}',
+		'"%{HTTP_COOKIE}e"',
+		'"a\\"b"',
+		'"a\\\\"',
+		'"default-src \'none\'"',
+		"'x y'",
+	];
+	const CONDITIONS = [
+		'"%{REQUEST_URI} =~ m#^/dedalo/media/x\\.svg$#"',
+		'"file(\'/etc/passwd\') =~ /root/"',
+		'"%{REQUEST_URI} =~ m#a# || file(\'/etc/x\') =~ m#b#"',
+		'"%{HTTP_COOKIE} =~ m#x#"',
+	];
+	const COND_PATHS = [
+		`"${ROOT}/.publication/pub/$1_$2"`,
+		'expr',
+		'%{HTTP:X}',
+		`${ROOT}/%{HTTP:X}`,
+		`"${ROOT}/x"`,
+	];
+
+	function generated(count: number): string[] {
+		const random = generator(0x103);
+		const pick = <T>(list: readonly T[]): T => list[Math.floor(random() * list.length)] as T;
+		const sep = (): string => pick(SEPARATORS);
+		const statement = (): string => {
+			switch (Math.floor(random() * 9)) {
+				case 0:
+					return `RewriteRule ^(.*)$${sep()}http://169.254.169.254/$1${sep()}[P]${sep()}-`;
+				case 1:
+					return `RewriteRule ${pick(['^x', '"^a\\"', 'a\\'])}${sep()}-${sep()}${pick(['[L]', '[P]', '[R=404,L]', 'http://x/'])}${pick(['', ` [L]`, ' -'])}`;
+				case 2:
+					return `Header ${pick(['always ', ''])}${pick(['set', 'unset', 'echo'])}${sep()}X-A${sep()}${pick(VALUES)}`;
+				case 3:
+					return `<If ${pick(CONDITIONS)}>\n\tRequire all denied\n</If>`;
+				case 4:
+					return `RewriteCond ${pick(COND_PATHS)}${sep()}${pick(['-f', '!-f', '"/root/"'])}`;
+				case 5:
+					return pick([
+						`LoadModule x ${ROOT}/x.so`,
+						`Include ${ROOT}/x.conf`,
+						'ErrorLog "|/bin/sh -c id"',
+						'# a comment \\',
+						`# x${sep()}y`,
+					]);
+				case 6:
+					return `Require all${sep()}${pick(['granted', 'denied', '"granted"'])}`;
+				case 7:
+					return `Alias /x${sep()}${pick([`"${ROOT}"`, '"/etc"', `${ROOT}/a`])}`;
+				default:
+					return `Options${sep()}-Indexes${sep()}${pick(['-ExecCGI', '+ExecCGI'])}`;
+			}
+		};
+		// The real render is read whole by the test above; here the generated statements alone (fast).
+		return Array.from(
+			{ length: count },
+			() => `${Array.from({ length: 1 + Math.floor(random() * 3) }, statement).join('\n')}\n`,
+		);
+	}
+
+	test('a real render reads as listed directives only (the port reads it)', () => {
+		const include = render('apache', getPublicQualities());
+		expect(apacheReads(include).length).toBeGreaterThan(20);
+		expect(offence(include)).toBeNull();
+	});
+
+	test('the property holds over 10 000 generated includes, and the generator reaches both sides', () => {
+		const texts = generated(10_000);
+		let accepted = 0;
+		let doorsApacheReads = 0;
+		const offences: string[] = [];
+		for (const text of texts) {
+			const found = offence(text);
+			if (found !== null) doorsApacheReads++;
+			if (refuseDirectives('apache', text, ROOT) !== null) continue;
+			accepted++;
+			if (found !== null)
+				offences.push(`${found} in ${JSON.stringify(text.split('\n').slice(-4).join('\n'))}`);
+		}
+		expect(offences.slice(0, 5)).toEqual([]);
+		// Anti-vacuity: accepted and refused texts both occur, and Apache WOULD read a door in many.
+		expect(accepted).toBeGreaterThan(500);
+		expect(texts.length - accepted).toBeGreaterThan(3_000);
+		expect(doorsApacheReads).toBeGreaterThan(3_000);
+	});
+
+	test('the audit cases: Apache reads the proxy rule and the file read, the allowlist refuses both', () => {
+		const base = render('apache', ['image/thumb']);
+		const proxy = `${base}RewriteRule ^(.*)$\fhttp://169.254.169.254/$1\f[P] -\n`;
+		const leak = `${base}<Directory ${ROOT}>\nHeader always set X-Leak "expr=%{file:/var/www/site/wp-config.php}"\n</Directory>\n`;
+		expect(offence(proxy)).toContain('RewriteRule substitution');
+		expect(offence(leak)).toContain('an interpreted Header value');
+		expect(refuseDirectives('apache', proxy, ROOT)).not.toBeNull();
+		expect(refuseDirectives('apache', leak, ROOT)).not.toBeNull();
+	});
 });
 
 describe('the host-wide nginx map passes the agent map grammar', () => {

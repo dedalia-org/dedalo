@@ -153,7 +153,25 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    same way (a `${` that is not a whole `${name}`, a `\` before a separator, a quote inside
    or glued to a word, a byte that is not printable ASCII are refused, never interpreted), a
    statement only when its unquoted first word is a listed directive, and its arguments only
-   in that directive's grammar (`if` is the file test under MEDIA_ROOT, nothing else).
+   in that directive's grammar (`if` is the file test under MEDIA_ROOT, nothing else). What an
+   `alias` SERVES must stay under MEDIA_ROOT, not only its string (RCY-374): nginx replaces the
+   matched prefix with the alias, so `location /m { alias <ROOT>/; }` serves `/m../x` from
+   `<ROOT>/../x`. An alias stands only directly inside a location: a prefix one (none or `^~`)
+   whose URI and alias both end in `/`, with no variable; or a regex one, as a fixed path or
+   `<path>/$<name>` where `(?<name>…)` directly follows a literal `/`, holds no top-level `|`
+   and runs to the end of the URI.
+   The Apache check follows the same three laws (RCY-103): Apache's readers split words on
+   apr_isspace (blank, tab, LF, VT, FF, CR) and mod_rewrite drops every word after the third, so
+   a directive line is printable ASCII and tab only (a comment line may carry non-ASCII text,
+   never a control byte or a final `\`), a `\` may not precede a blank, a quote or a `\`, and a
+   name is looked up among the list's own entries. The values Apache INTERPRETS are closed to the
+   renderers' literal shapes: `Header always set|unset <name> ["<value>"]` with no `%` format and
+   no `expr=` (`expr=%{file:…}` would send any readable file to every visitor), `<If>` only
+   `%{REQUEST_URI} =~|!~ m#…#[i]` terms joined by `||`/`&&` (no `file()`), `RewriteCond` only
+   `<path under MEDIA_ROOT> -f|!-f`. Gates: `publication/host_agent/tests/rules_directives.test.ts`
+   (hand corpora, the nginx differential modelling the alias substitution) and
+   `test/unit/publication_host_rules_allowlist_tripwire.test.ts` (an Apache differential over a
+   port of Apache's readers).
    **Pushed release code never runs as the agent user.** The agent uid owns `rules/`
    (which root parses at configtest), holds the sudo configtest grant, the TLS server key
    and the bearer. Release code running as that uid could reach root, for example by

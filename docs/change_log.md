@@ -17,22 +17,11 @@ Merged since the last release; these ship with the next one.
 
 !!! warning "Action needed when you update"
 
-    - A database that is not UTF8 is refused by the installer and at server start.
     - Retrying pending deletions no longer runs twice beside a publication's own retry, and a publication runner now needs a database pool of at least 3.
-    - Publication host — several instances on one server can no longer take each other's local ports, share a group that opens the other's credentials, or pass another instance's answer off as a healthy release.
 
 ### For users
 
 #### Security
-
-- **The thesaurus picker no longer reveals how many links a record outside your projects holds.**
-
-    When a relation field opens the thesaurus as a picker, the tree shows how many more terms
-    may still be linked. That count was taken from the record named in the request even when
-    the record lay outside the user's projects. Now such a record answers exactly like a record
-    that holds no links, so nothing about it can be learned. Saving still checks the real limit.
-
-    Wire contract: `WC-2026-08-14-thesaurus-picker-caller-declared`.
 
 - **A thesaurus picker opened on a readable branch no longer shows the hidden fields of terms it may only pick.**
 
@@ -56,23 +45,6 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-28-update-parent-authz`.
 
-#### Fixed
-
-- **Area dashboards count their activity in the database, so a long range no longer loads the whole audit log.**
-
-    The activity chart of an area dashboard (1 month to 1 year) read every activity row of the
-    range into the server and only then kept the sections of the area the user may read. It now
-    asks the database for the counts per day, section and user, for those sections only. The
-    chart shows the same numbers, including activity stored in the older list-shaped format.
-
-- **Three Spain toponymy terms no longer show under two branches.**
-
-    The 7.0.0-beta.10 Spain toponymy data still gave three terms of Polopos (Granada) two parents:
-    Castillo de Baños, Haza del Trigo and La Guapa showed under both Polopos and La Mamola. They
-    now have the single parent La Mamola. A new installation gets the corrected data; an
-    installation that already has the Spain hierarchy gets it by re-importing it (this discards
-    the editors' changes to that hierarchy).
-
 ### For administrators
 
 #### Security
@@ -83,45 +55,11 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-diffusion-refuses-secret-value`.
 
-- **Hierarchy checks and repairs only look into sections you may read, and maintenance repairs are recorded under the user who ran them.**
-
-    A hierarchy may declare a section that is not its own as the home of its terms or models. Checking
-    or repairing such a hierarchy (the hierarchy tool's *Inspect*, the repair, the reconcile from
-    Maintenance) used to look into that section with full rights, whoever ran it, and could show or link
-    record ids of a section the user may not read. It now looks only into what the user may read: a
-    section they cannot read is reported as *not inspected* and left as it is, and a root record they
-    cannot see is never dropped.
-
-    The Maintenance buttons that write records (*Run reconcile* with apply, *Sync active status* in the
-    hierarchy export panel, *Rebuild user stats*) now record their changes in the Time Machine under the
-    user who pressed them, instead of the superuser.
-
-    Wire contract: `WC-2026-12-11-hierarchy-foreign-target-read-judged`.
-
-- **A key or certificate with an upper-case extension (server.KEY, BACKUP.PFX) no longer enters a locally built Docker image.**
-
-    The build context of a local image build denies key and certificate files at every depth (`.pem`, `.key`, `.crt`, `.cer`, `.p12`, `.pfx`), but only in lower case, while Docker matches names case-sensitively. A file such as `client/tls/SITE.KEY` or a Windows export `src/keys/BACKUP.PFX`, left untracked inside the code tree, was copied into the image — although a tree code update refuses the same file. Both now read one definition of a secret-shaped name, and the extensions match in any letter case. Rebuild an image built on a host that held such a file, and treat the key as exposed.
-
-- **The developer route's serve check no longer hands the root password to its curl processes.**
-
-    When the root password was given through `DEDALO_INSTALL_ROOT_PASSWORD`, the developer route's last step (the check that `bun run dev` serves) started each of its `curl` requests with the installer's original environment, password included, where the same user or root could read it. Those requests now get only the path, home and locale variables. Every process the installer starts is now given its environment explicitly.
-
 - **A crafted audio/video or PDF upload can no longer exhaust the server's memory through the media helper programs.**
 
     Dédalo runs helper programs (`ffprobe`, `pdftotext`, …) on every uploaded file, and read their whole answer into memory. The size of that answer is chosen by the file: a video whose metadata tag is mostly control characters, or a small PDF whose pages all repeat one compressed block of text, produced gigabytes and could stop the server for every user. Now every answer is read up to a limit and the helper is stopped past it: `DEDALO_MEDIA_CHILD_OUTPUT_MAX_BYTES` (4 MB) for file descriptions, `DEDALO_PDF_TEXT_MAX_BYTES` (32 MB) for the text extracted from a PDF. A file over a limit is refused with a "too large" message and nothing is written. Video probes now ask only for the few values Dédalo uses, so the stream list the player reads carries those values only. Separately, *Conform headers* in the media versions tool now refuses the original (master) file, keeps every audio, subtitle and timecode track of the file it conforms, and never overwrites an earlier preserved copy — the earlier one goes to the `deleted` folder.
 
     Wire contract: `WC-2026-12-11-media-streams-named-entries`.
-
-- **Publication host: root's audit rotation runs from its own copy, never from the agent's tree.**
-
-    The hourly audit-rotation job runs as root. It used to run the agent's checkout with the
-    installed Bun, so an account able to change a file in `agent_dir`, or the Bun binary, could
-    run code as root. `apply` now copies the rotation code and a verified Bun into
-    `/var/lib/dedalo_publication_host/_host/audit_rotator/<instance>/`, root-owned, and the job
-    runs only that copy. `apply` refreshes the copy whenever the agent's code changes. It also
-    refuses an `agent_dir` that holds any file or directory owned or writable by an account
-    other than root, and names the `chown`/`chmod` that fixes it. The command that checks the
-    audit chain by hand changed to match: see the publication host operations guide.
 
 - **Publication host: a rotated audit segment can no longer be rewritten before it is sealed.**
 
@@ -153,34 +91,6 @@ Merged since the last release; these ship with the next one.
     from your files: the line numbers stay, the values are shown as `***`. Redaction also covers
     `AuthLDAPBindPassword`, a systemd `Environment=` line, and request or proxy headers with a
     credential-shaped name such as `X-Api-Key`.
-
-- **Publication host install: the source checkout's git status no longer runs with root's terminal.**
-
-    `install.sh` prints the source checkout's git commit and its number of uncommitted changes.
-    It runs git as the checkout's owner, which is correct, but that child process still shared
-    root's terminal. A checkout configured to run a program from git (an fsmonitor hook, a
-    filter) could type into root's terminal or read from it. Git now runs in its own session
-    with no terminal, no system or user git configuration, no hooks and no fsmonitor. Its
-    output is shown only when it is a plain commit id and a plain count.
-
-- **Publication host — several instances on one server can no longer take each other's local ports, share a group that opens the other's credentials, or pass another instance's answer off as a healthy release.** *(action needed)*
-
-    When one server runs several publication host instances, each one's Publication API v2 now
-    owns a fixed set of local ports: its v2 port and the four ports right above it, where a new
-    release is test-started. The agent may start that test copy only on those four ports, and
-    `provision check`/`apply` refuses two instances whose ports meet — whichever instance is
-    applied second (a loopback agent listener counts too). It also refuses an instance whose v2
-    group, or the group that opens its agent socket, is held by another instance's accounts,
-    compared by group id (a user's own group included), in both directions.
-
-    Installing or rolling back a v2 release now proves that the health answer came from that
-    instance's own service: if another process answers on its port, the release is refused as
-    unhealthy instead of being reported installed. Every v2 install and rollback also stops any
-    test copy left running, including one whose stop failed earlier.
-
-    **On update:** a second instance declared with a v2 port inside the first one's four test
-    ports (for example 3100 and 3101) is now refused; give it a port at least five above the other
-    (3105), then run `provision apply` again.
 
 - **Publication host: the media include check now closes Apache's word splitting and interpreted values, and an nginx alias that would serve outside the media root.**
 
@@ -224,12 +134,6 @@ Merged since the last release; these ship with the next one.
 
 #### Changed
 
-- **The installer no longer generates DEDALO_SALT_STRING, which nothing in v7 reads.**
-
-    The installer used to generate `DEDALO_SALT_STRING`, show it once, and ask you to keep it with your backups because "the stored passwords cannot be verified without it". That was wrong: v7 stores each password as an Argon2id hash that carries its own salt, and the v6 key only ever seeded a session token. Nothing in v7 reads it.
-
-    A new install no longer writes the key, and the installer no longer requires it to be in `.env`. A line already in your `.env` is kept as it is and ignored; you may delete it. The installer also stops writing `DEDALO_DIFFUSION_DB_NAME`, which nothing reads either: each publication names its own target database. Every key the installer writes is now a documented configuration key.
-
 - **The maintenance manual now lists changing the media access mode as the superuser's operation, which it always was.**
 
     The table "Who may run each operation" in the maintenance manual said any maintenance admin
@@ -241,28 +145,6 @@ Merged since the last release; these ship with the next one.
     copy). Nothing changes for the superuser; delegated admins never had this switch.
 
     Wire contract: `WC-2026-12-11-media-access-mode-superuser-door`.
-
-- **Only the superuser can start a database backup from the maintenance panel.**
-
-    "Make backup" in the maintenance panel starts a full copy of the live database that runs
-    until it ends, on the same two-slot queue the updates use. Any delegated maintenance admin
-    could start any number of them, which kept the superuser's update waiting for hours and could
-    fill the backup disk. The button is now the superuser's, like the other operations that use
-    shared resources; other maintenance admins can still see the list of backups. The nightly
-    backup is not affected.
-
-    Wire contract: `WC-2026-12-11-panel-backup-superuser-door`.
-
-- **"scripts/restore.ts exits with 3 when the database WAS restored but the step after the swap failed."**
-
-    The swap of the restored copy into place is the point of no return. If anything failed after
-    it (the reconcile, the restore report), the command used to say the restore had failed while
-    the live database already held the restored dump, and `--drop-previous` could already have
-    deleted the old database. Now the command ends with exit status `3` and a message that starts
-    `RESTORED, REPORT INCOMPLETE`: it names the database that holds the restored dump, keeps the
-    previous database (whatever `--drop-previous` said) and names it, and says that maintenance
-    mode stays on. The previous database is only dropped after the restore report is written.
-    Exit status `1` still means nothing was swapped. See Backup and restore for the full list.
 
 #### Fixed
 
@@ -282,14 +164,6 @@ Merged since the last release; these ship with the next one.
     to disk is also retried instead of being given up after one try.
 
     Wire contract: `WC-2026-12-11-boot-unread-data-version`.
-
-- **A database that is not UTF8 is refused by the installer and at server start.** *(action needed)*
-
-    A PostgreSQL cluster set up under `LANG=C` creates `SQL_ASCII` databases by default, and a Latin locale creates `LATIN1` ones. Dédalo installed into them without a word: on `SQL_ASCII`, accent- and case-insensitive search quietly missed records and the server stopped checking the encoding of what was written; on `LATIN1`, the first non-Latin character failed.
-
-    The installer now refuses such a database, on the Database screen and when the run starts, and names the command that creates a correct one: `CREATE DATABASE <name> OWNER <role> ENCODING 'UTF8' TEMPLATE template0`. The server refuses to start on a database that is not UTF8 (exit 78, so systemd does not restart it) and says so in one log line. A database that cannot be reached still starts as before.
-
-    **Action needed** only if your server now refuses to start with *is not UTF8*: move the data into a new UTF8 database (dump, create it as above, restore), and point `DB_NAME` at it.
 
 - **Plain-text publication values strip markup exactly as v6 did, and text processed by `parse_tag_to_html` no longer publishes `&amp;`.**
 
@@ -332,29 +206,6 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-diffusion-xml-rdf-well-formed`.
 
-- **Re-importing a published hierarchy withdraws the terms it removes from the public site.**
-
-    Re-importing an installed hierarchy (Maintenance › Install hierarchies, with the re-import
-    warning accepted) deletes its current terms and copies the shipped ones back. When the
-    hierarchy was published, the terms it deleted and did not bring back (terms your editors had
-    added, or terms the shipped data no longer has) stayed on the public site. Nothing recorded
-    that they had to be removed, and the advice in the result, to publish the hierarchy again,
-    cannot remove a term that no longer exists.
-
-    Now the re-import removes those terms from the public site, as deleting each one would. Before
-    anything is deleted, each term is recorded in the publication ledger. A term the public site
-    does not confirm stays pending and is retried. The result line says how many terms were
-    withdrawn and how many are pending. If the publication configuration cannot be read, the
-    re-import is refused and nothing changes. See
-    [Re-importing an installed hierarchy](./administration/install_new_hierarchies.md#re-importing-an-installed-hierarchy).
-
-- **Generating a hierarchy refuses a typology that does not exist.**
-
-    A hierarchy's typology becomes a record id of the typology groupers when the hierarchy is
-    generated. A typology that does not exist in the typology list, or one far beyond the existing
-    groupers, is now refused with a message, before anything is written, instead of creating a grouper
-    record at that id and raising its counter for good.
-
 - **Docker: an image update can no longer be requested while an update run or a destructive maintenance job is in progress.**
 
     On a Docker installation, **Request this update** used to be accepted while a destructive
@@ -365,12 +216,6 @@ Merged since the last release; these ship with the next one.
     named, until the job or run has ended — or, for a run that needs a database restore, until the
     restore is done and the run is closed with `bun run update abort`.
 
-- **Docker image update (build mode) always puts your branch back when an update does not succeed, and a dead update's lock no longer blocks the next one.**
-
-    `deploy/dedalo-image-update.sh` in `build` mode checks your stack checkout out at the release before it builds. Until now only a refused or failed build put it back: a third-party image pin that could not be pulled, a pin that could not be written, or a Ctrl-C or timeout during the backup or the build left the checkout detached at the release. The next update then took that release commit for your checkout, and its rollback went back to it instead of to your branch. Now the script writes where your checkout was before it moves it, and every outcome except a healthy update puts your branch back; a run killed with no chance to do so (`kill -9`, a power cut) has it put back by the next run or by `--recover`, which the host updater runs on its own. A run interrupted before it re-pinned `DEDALO_VERSION` now reports *failed / interrupted*.
-
-    The update lock (`.dedalo-image-update.lock`, and the host updater's own) is now taken over safely when its run is dead: exactly one of several runs starting together takes it, and on Linux a lock a power cut left empty is taken over after a minute instead of blocking every later update until removed by hand. See [Upgrading a Docker installation](./install/docker.md#upgrading).
-
 - **The published-languages check now lists every spelling of a stray language value, and a sweep interrupted midway reports the rows it already removed.**
 
     The maintenance check of the languages published in a MariaDB publication target compared
@@ -379,34 +224,6 @@ Merged since the last release; these ship with the next one.
     genuine rows were reported as stray. Each exact spelling is now listed with its own row count,
     on the same terms the sweep deletes by. And when a sweep fails partway through a large table, the
     report now counts the rows already removed beside the error, instead of reporting none.
-
-- **A record move (move_locator) is no longer left half done when a record of the moved section is deleted during it.**
-
-    Maintenance → *move_locator* moves every record of one section to another and then
-    rewrites every reference to them. If a record of the moved section was deleted while the
-    move ran, the move could stop early: part of the section moved, the rest stayed, and the
-    references to the records left behind were rewritten to records that do not exist — while
-    the report said the file applied cleanly. The move now locks each batch of records before it
-    moves them, keeps going until nothing of the section is left, and blocks new records of the
-    section from being created until it finishes. If any record of the section is still left
-    behind, the whole definition file is refused and rolled back, and the report says so.
-
-- **Moving fields into a portal (move_to_portal) now updates everything that depends on the moved records.**
-
-    Maintenance → *move_to_portal* copies chosen fields of each record into a new linked record
-    and empties them on the original. It wrote both records directly, so the values other
-    records derive from them (observer mirrors such as "used in" lists), the search index for
-    the assistant and the cached section data were not updated until something else touched
-    those records. Each moved record now goes through the same post-save steps as an ordinary
-    save. The new records are also stamped with the operator who ran the move instead of a
-    fixed system user, and large sections are read in batches (each batch locked while it is
-    moved) instead of all at once.
-
-- **A failed ontology update now restores the ontology it was importing when it failed.**
-
-    When an ontology update failed with an error in the middle of importing one ontology, the
-    ontologies imported before it were restored but the one being imported was not, while the message
-    said the previous state had been restored. Every failure now restores that ontology too.
 
 - **Propose probe files reads at most 5 000 directory entries, however many files a media folder holds.**
 
@@ -442,19 +259,6 @@ Merged since the last release; these ship with the next one.
     An RDF element whose class links to itself (a person's related persons, a term's related terms) copied the whole chain of linked records into every published document, however deep it went, and such a run could occupy a publication runner for hours. Linked records are now followed only as many steps as `DEDALO_DIFFUSION_RESOLVE_LEVELS` (or the run's *levels*) allows — the limit that already applied to how many records each link adds. A link is examined over at most its limit plus 1 000 skipped references and one document holds at most 10 000 linked records; reaching either is reported in the run report.
 
     Wire contract: `WC-2026-12-11-rdf-link-depth-bound`.
-
-- **An instance name that Dédalo already uses beside the instances' directories (`sites`, `media`, `code`…) is refused.**
-
-    The installer already refused instance names that are directories of its own state root
-    (`acme`, `instances`, `bun`…). Every other directory an instance's name lands in is shared too,
-    and some hold fixed names Dédalo ships: an instance named `sites` would have taken over the
-    site builder's socket directory `/run/dedalo-sites/` and had it removed whenever it stopped, one
-    named `media` the hand-installed layout's `/srv/dedalo/media/`. The installer now also refuses
-    `backups`, `client`, `code`, `egress`, `geoip`, `media`, `ontology`, `private` and `sites`, and
-    says so when you type one. The same rule holds wherever an instance name is read (`--refresh-units`,
-    the code update's units step): an instance installed under one of these names during the beta must be
-    reinstalled under another.
-    See [Several instances on one host](./install/multi_instance.md#the-named-instance-model).
 
 - **Site builder: `provision apply` no longer exits 0 on a host that still serves a removed site**
 
@@ -502,72 +306,17 @@ Merged since the last release; these ship with the next one.
     The run also checks that no process of the service user is left. If one is, the run halts
     before it changes anything, as it already did for the earlier owners.
 
-- **A tool switched off in Register tools stays off even when the registry holds a duplicate record for it.**
-
-    An older registry could hold two records for the same tool. Register tools changed the first
-    one, but the toolbars and the permission check kept reading the second, so a tool you
-    switched off could still appear and open. Every part of the application now reads only the
-    first record of each tool. The Register tools list shows such a tool once and names the
-    duplicate records it ignores, so you can delete them.
-
-    Wire contract: `WC-2026-12-11-tool-registry-one-row-per-name`.
-
-- **The move_tld and move_to_portal maintenance moves can no longer store a loop in a hierarchy.**
-
-    A thesaurus parent field that points, through its parents, back to the record itself breaks
-    the tree. Every editing path already refuses such a loop. Two maintenance moves did not:
-    *move_tld*, when it renames a field onto a parent field, and *move_to_portal*, when it maps a
-    field onto a parent field or links through a parent field. Both now check the records they
-    change. If the result would contain a loop, the whole definition file is refused and rolled
-    back, and the report names the record. That includes a loop that was already stored in a
-    record the move touches: repair it in the tree (cutting a loop still works) and run the move
-    again.
-
-- **A moved update log or export folder outside the server's writable folders is refused at start.**
-
-    On a production install, the server checks at start that every path it writes lies in a folder its systemd unit may write, and refuses to start otherwise. Two paths were not checked: `UPDATE_LOG_FILE` and an absolute `DEDALO_TOOL_EXPORT_FOLDER_PATH`. A moved update log passed the start, then every line of an update's progress log was silently lost, the log you read to resume a failed update. Both are now checked, and every configuration key that names a path is now either checked or documented as one the server never writes.
-
-### For developers
-
-#### Changed
-
-- **A thesaurus search answer now says which levels it cut, and how far each one goes.**
-
-    A search tree shows at most 300 siblings per level and 5000 nodes in all. The answer now
-    carries `level_pagination`: for every level it cut, keyed by the parent's `ts_id`, the
-    level's `total`, `offset` 0 and the `limit` of leading positions it covers, so a client can
-    keep the level's pager and load the rest through `get_children_data`.
-
-    Wire contract: `WC-2026-12-06-tree-node-record-scope`.
-
-#### Fixed
-
-- **A Spanish Term that would become a malformed machine name is refused.**
-
-    On an ontology node that uses a machine name and whose *Machine name* field is empty, the Spanish
-    Term is still read as the name, and so is a local override's Spanish Term while the override states
-    no *Machine name*. A Term with surrounding spaces or a control character was published as the
-    machine name (a table or column name). Such a save is now refused, as it already was for the
-    *Machine name* field, and the [machine names](./core/ontology/machine_names.md#local-overrides)
-    page explains how an override's Spanish Term renames a node.
-
-    Wire contract: `WC-2026-12-11-machine-name-derived-grammar`.
-
-??? note "Wire contract — 22 entries"
+??? note "Wire contract — 17 entries"
 
     - `WC-2026-12-11-ai-usage-billed-total`
     - `WC-2026-12-11-boot-unread-data-version`
     - `WC-2026-12-11-diffusion-refuses-secret-value`
     - `WC-2026-12-11-diffusion-single-pass-substitution`
     - `WC-2026-12-11-diffusion-xml-rdf-well-formed`
-    - `WC-2026-12-11-hierarchy-foreign-target-read-judged`
     - `WC-2026-12-11-identify-vision-record-egress`
     - `WC-2026-12-11-image-request-run-door`
-    - `WC-2026-12-11-machine-name-derived-grammar`
     - `WC-2026-12-11-media-access-mode-superuser-door`
     - `WC-2026-12-11-media-streams-named-entries`
-    - `WC-2026-12-11-panel-backup-superuser-door`
-    - `WC-2026-12-11-publication-agent-media-markers-paged`
     - `WC-2026-12-11-publication-api-v2-batch-stops-inline`
     - `WC-2026-12-11-publication-api-v2-mcp-compact-text`
     - `WC-2026-12-11-publication-api-v2-public-self-links`
@@ -576,7 +325,6 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-rdf-link-depth-bound`
     - `WC-2026-12-11-request-weight-budget`
     - `WC-2026-12-11-retry-drain-single-flight`
-    - `WC-2026-12-11-tool-registry-one-row-per-name`
 
 ## 7.0.0-beta.10 — 2026-12-08
 
@@ -3299,7 +3047,7 @@ Merged since the last release; these ship with the next one.
 
 - **The nightly database backup now removes old dumps instead of filling the disk.** *(action needed)*
 
-    Each nightly run writes a full database dump, and nothing ever removed one, so a default install filled its disk in weeks or months, and PostgreSQL on the same disk then stopped writing. After a new dump is verified, `deploy/dedalo-db-backup.sh` now keeps the 14 newest nightly dumps plus the newest dump of each of the last 12 months, and removes the rest. It touches only its own nightly series. Dumps from the maintenance panel, from before a code update, and any other file in the directory are left alone. The installer's units pass `--keep 14 --keep-monthly 12`. The compose stacks pass `DEDALO_BACKUP_KEEP` and 12, and the Docker image updater keeps its own 5 newest pre-update dumps. **Action:** a unit written before this release has no `--keep`. Its runs still make and keep the dump, but they report a failure until you [re-render the units](./install/multi_instance.md#re-rendering-the-units). On a Docker stack the backup loop and the script it runs are files of your checkout (the compose file and `deploy/`), which the image updater never touches: update the checkout to this release, then `ddc up -d` — an image update alone keeps the old loop, which never removes a dump. See [Backup › How long the database dumps are kept](./administration/backup.md#the-nightly-backup).
+    Each nightly run writes a full database dump, and nothing ever removed one, so a default install filled its disk in weeks or months, and PostgreSQL on the same disk then stopped writing. After a new dump is verified, `deploy/dedalo-db-backup.sh` now keeps the 14 newest nightly dumps plus the newest dump of each of the last 12 months, and removes the rest. It touches only its own nightly series. Dumps from the maintenance panel, from before a code update, and any other file in the directory are left alone. The installer's units pass `--keep 14 --keep-monthly 12`. The compose stacks pass `DEDALO_BACKUP_KEEP` and 12, and the Docker image updater keeps its own 5 newest pre-update dumps. **Action:** a unit written before this release has no `--keep`. Its runs still make and keep the dump, but they report a failure until you [re-render the units](./install/multi_instance.md#re-rendering-the-units). Docker stacks pick up the change on the next `up`. See [Backup › How long the database dumps are kept](./administration/backup.md#the-nightly-backup).
 
 - **A record number near the database limit can no longer stop a section from creating records.**
 

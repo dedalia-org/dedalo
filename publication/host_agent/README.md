@@ -70,7 +70,15 @@ Neither grant opens a path to root:
   allowlist parser that fails closed: a token nginx's own tokenizer could cut differently
   (a `${` that is not a whole `${name}`, a `\` before a separator, a quote inside a word, a
   non-ASCII or control byte) is refused, and so is every statement that is not a listed
-  directive with that directive's arguments.
+  directive with that directive's arguments. The Apache check follows the same laws: a
+  directive line is printable ASCII and tab only (Apache also splits words on a vertical tab,
+  a form feed and a carriage return), a `\` only where Apache's readers keep it, and the values
+  Apache interprets are closed to the literal shapes the renderers write: `Header always
+  set|unset <name> ["<literal>"]` (no `%`, no `expr=`), `<If>` only request-URI regex tests,
+  `RewriteCond` only `<path under MEDIA_ROOT> -f`. An nginx `alias` is judged with its
+  location, because nginx replaces the matched prefix with it: a prefix location and its alias
+  both end in `/`, a regex location's alias ends in one named capture that starts a URI segment
+  and runs to the end of the URI.
 - The provisioner runs as root and runs one program from a declared path, the pinned Bun
   (`bunVersion`). The exec door spawns it only when the file and every directory above it
   are root-owned, closed to group and other writes, and no symbolic link

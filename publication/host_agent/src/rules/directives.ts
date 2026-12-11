@@ -50,9 +50,71 @@ const exactly =
 
 /* ── Apache ───────────────────────────────────────────────────────────────────────── */
 
+/**
+ * THE SAME THREE LAWS AS NGINX (RCY-103; RCX-114 closed only nginx). Root reads this text with
+ * Apache's own readers — core's ap_getword_conf and mod_rewrite's parseargline split words on
+ * apr_isspace (blank, tab, LF, VT, FF, CR), parseargline drops every word after the third and
+ * reads `\`+blank as an escaped blank, substring_conf keeps a `\` unless it precedes the quote
+ * or a `\`. A word this reader cut differently let `RewriteRule ^(.*)$<FF>http://…/$1<FF>[P] -`
+ * pass as substitution `-` while Apache loaded a proxy rule. So:
+ *   1. A BYTE THE TWO READERS COULD CUT DIFFERENTLY IS REFUSED: a directive line is printable
+ *      ASCII and tab only (no VT, FF, CR, NUL, no-break space); a comment line may also carry
+ *      non-ASCII text (the renderers write `Dédalo`), never a control byte nor a final `\`
+ *      (Apache would continue the comment onto the next line). Inside a word a `\` may only
+ *      precede a byte that is neither blank, quote nor `\` — both readers then keep it.
+ *   2. A STATEMENT IS ACCEPTED ONLY WHEN ITS NAME IS A LISTED DIRECTIVE OR SECTION.
+ *   3. ITS ARGUMENTS ARE ACCEPTED ONLY IN THE SHAPE THE RENDERERS WRITE. A value Apache
+ *      INTERPRETS is closed: `Header always set|unset <name> ["<literal>"]` (no `%` format,
+ *      no `expr=` — `expr=%{file:…}` sends any readable file to every visitor), `<If>` only
+ *      `%{REQUEST_URI} =~ m#…#` and `RewriteCond` only `<path under MEDIA_ROOT> -f` (an
+ *      expression's `file()` would be a request-time oracle on any readable file).
+ */
+
 const REWRITE_FLAGS = /^\[(?:L|NC|R=404)(?:,(?:L|NC|R=404))*\]$/;
 const COND_FLAGS = /^\[(?:NC|OR)(?:,(?:NC|OR))*\]$/;
 const MODULE_TEST = /^!?mod_[a-z0-9_]+\.c$/;
+const APACHE_HEADER_NAME = /^[A-Za-z][A-Za-z0-9-]*$/;
+/** Words (condition included) of each Header action the renderers write. */
+const HEADER_ARITY: Readonly<Record<string, number>> = Object.freeze({ set: 4, unset: 3 });
+/** What makes a Header value more than a literal: a mod_headers format specifier, or an expression. */
+const HEADER_INTERPRETED = /%|^expr=/i;
+/**
+ * The `<If>` expressions the renderers write: request-URI regex tests (`=~`/`!~`, `m#…#[i]`, no `#`
+ * inside) joined by `||`/`&&` — no function (`file()`), no other variable.
+ */
+const IF_URI_TERM = '%\\{REQUEST_URI\\} [=!]~ m#[^#]+#i?';
+const IF_URI_TEST = new RegExp(`^${IF_URI_TERM}(?: (?:\\|\\||&&) ${IF_URI_TERM})*$`);
+/** A RewriteCond test path: path bytes and `$N` back-references only (no `%{…}`, no `${map:…}`). */
+const COND_PATH = /^[A-Za-z0-9._/$-]+$/;
+/** What a `\` may NOT precede (law 1): the readers differ on a blank, a quote and a `\`. */
+const APACHE_UNESCAPABLE = new Set([' ', '\t', '"', "'", '\\']);
+// biome-ignore lint/suspicious/noControlCharactersInRegex: the control bytes ARE the refusal
+const CONTROL_BYTE = /[\x00-\x08\x0a-\x1f\x7f]/;
+const DIRECTIVE_LINE = /^[\t\x20-\x7e]*$/;
+
+function headerProblem(args: readonly string[]): string | null {
+  const [condition, action = '', name = '', value = ''] = args;
+  const arity = Object.hasOwn(HEADER_ARITY, action) ? HEADER_ARITY[action] : -1;
+  if (condition !== 'always' || args.length !== arity || !APACHE_HEADER_NAME.test(name)) {
+    return "only 'Header always set <name> \"<value>\"' or 'Header always unset <name>'";
+  }
+  return HEADER_INTERPRETED.test(value) ? 'a header value is a literal: no % format specifier, no expr=' : null;
+}
+
+function rewriteCondProblem(args: readonly string[], root: string | null): string | null {
+  const [path = '', test, flags = '[OR]'] = args;
+  if ((test !== '-f' && test !== '!-f') || args.length > 3 || !COND_FLAGS.test(flags)) {
+    return "only '<path under MEDIA_ROOT> -f|!-f' with [NC,OR] flags";
+  }
+  return COND_PATH.test(path) ? confined(path, root) : 'the test path is path bytes and $N back-references only';
+}
+
+function rewriteRuleProblem(args: readonly string[]): string | null {
+  const [, substitution, flags = '[L]'] = args;
+  return args.length <= 3 && substitution === '-' && REWRITE_FLAGS.test(flags)
+    ? null
+    : "substitution '-' and [L,NC,R=404] flags only (no proxy, no redirect target)";
+}
 
 const APACHE_DIRECTIVES: Readonly<Record<string, Check>> = Object.freeze({
   alias: (args, root) => (args.length === 2 ? confined(args[1], root) : 'takes a URL and a path'),
@@ -66,87 +128,135 @@ const APACHE_DIRECTIVES: Readonly<Record<string, Check>> = Object.freeze({
     args.length >= 2 && args[0] === 'default-handler' ? null : "only 'AddHandler default-handler <ext>...'",
   options: args =>
     args.length > 0 && args.every(arg => /^-[A-Za-z]+$/.test(arg)) ? null : 'only negative options (-Indexes, -ExecCGI)',
-  header: args => (args.length >= 2 ? null : 'takes an action and a header'),
+  header: headerProblem,
   rewriteengine: args => (args.length === 1 && /^(on|off)$/i.test(args[0] ?? '') ? null : "only 'RewriteEngine On|Off'"),
-  rewritecond: args =>
-    args.length === 2 || (args.length === 3 && COND_FLAGS.test(args[2] ?? '')) ? null : 'a test string, a pattern and [NC,OR] flags only',
-  rewriterule: args =>
-    (args.length === 2 || args.length === 3) && args[1] === '-' && (args.length === 2 || REWRITE_FLAGS.test(args[2] ?? ''))
-      ? null
-      : "substitution '-' and [L,NC,R=404] flags only (no proxy, no redirect target)",
+  rewritecond: rewriteCondProblem,
+  rewriterule: rewriteRuleProblem,
 });
 
 const APACHE_SECTIONS: Readonly<Record<string, Check>> = Object.freeze({
   directory: (args, root) => (args.length === 1 ? confined(args[0], root) : 'takes one path'),
   filesmatch: exactly(1, 'takes one pattern'),
   ifmodule: args => (args.length === 1 && MODULE_TEST.test(args[0] ?? '') ? null : 'takes one [!]mod_<name>.c'),
-  if: exactly(1, 'takes one quoted expression'),
+  if: args => (args.length === 1 && IF_URI_TEST.test(args[0] ?? '') ? null : "only '<If \"%{REQUEST_URI} =~|!~ m#<regex>#[i] [|| …]\">'"),
 });
 
+/** Law 1 over one raw line (before any trim): why its bytes are not accepted, or null. */
+function apacheLineBytes(line: string): string | null {
+  const body = line.replace(/^[ \t]+/, '');
+  if (!body.startsWith('#')) {
+    return DIRECTIVE_LINE.test(line) ? null : 'a directive line is printable ASCII and tab only (no CR, VT, FF, NUL, non-ASCII)';
+  }
+  if (CONTROL_BYTE.test(body)) return 'a comment line carries no control byte (no CR, VT, FF, NUL)';
+  return body.endsWith('\\') ? 'a comment line may not end in \\ (Apache continues it onto the next line)' : null;
+}
+
+/** The index after the byte (or accepted `\` pair) at `i` (law 1), or why that pair is not accepted. */
+function apacheStep(text: string, i: number): number | string {
+  if (text[i] !== '\\') return i + 1;
+  const next = text[i + 1];
+  return next === undefined || APACHE_UNESCAPABLE.has(next)
+    ? 'a \\ may only precede a byte that is not blank, a quote or \\ (Apache readers differ on those)'
+    : i + 2;
+}
+
+/** The index of the first byte from `i` that `stop` accepts (or the end), stepping over `\` pairs; or why not. */
+function apacheScan(text: string, i: number, stop: (ch: string) => boolean): number | string {
+  let at: number | string = i;
+  while (typeof at === 'number' && at < text.length && !stop(text[at] as string)) at = apacheStep(text, at);
+  return at;
+}
+
+const isBlank = (ch: string): boolean => ch === ' ' || ch === '\t';
+
+/** One word starting at the non-blank `i`: [its text, the index after it], or why not. */
+function apacheWord(text: string, i: number): [string, number] | string {
+  if (text[i] === "'") return 'a word starting with a single quote is not accepted (Apache groups it as a quoted value)';
+  if (text[i] !== '"') {
+    const end = apacheScan(text, i, isBlank);
+    return typeof end === 'string' ? end : [text.slice(i, end), end];
+  }
+  const close = apacheScan(text, i + 1, ch => ch === '"');
+  if (typeof close === 'string') return close;
+  return close >= text.length ? 'unbalanced quote' : [text.slice(i + 1, close), close + 1];
+}
+
 /**
- * Apache argument words: whitespace-separated, double quotes grouped and stripped. Apache
+ * Apache argument words: blank/tab-separated (law 1 left no other separator), double quotes
+ * grouped and stripped, every accepted `\` pair kept as both readers keep it. Apache
  * (ap_getword_conf) also groups a word that STARTS with a single quote; the renderers never
- * write one, so that shape is refused rather than read a second way (the RCX-114 law: a token
- * the two readers could cut differently is never interpreted). Returns the words, or why not.
+ * write one, so that shape is refused rather than read a second way. Returns the words, or why not.
  */
 function apacheWords(text: string): string[] | string {
   const words: string[] = [];
   let i = 0;
   while (i < text.length) {
-    const ch = text[i] as string;
-    if (ch === ' ' || ch === '\t') {
+    if (isBlank(text[i] as string)) {
       i++;
       continue;
     }
-    if (ch === '"') {
-      let word = '';
-      i++;
-      while (i < text.length && text[i] !== '"') {
-        if (text[i] === '\\' && i + 1 < text.length) i++;
-        word += text[i];
-        i++;
-      }
-      if (i >= text.length) return 'unbalanced quote';
-      i++;
-      words.push(word);
-      continue;
-    }
-    if (ch === "'") return 'a word starting with a single quote is not accepted (Apache groups it as a quoted value)';
-    let word = '';
-    while (i < text.length && text[i] !== ' ' && text[i] !== '\t') word += text[i++];
-    words.push(word);
+    const word = apacheWord(text, i);
+    if (typeof word === 'string') return word;
+    words.push(word[0]);
+    i = word[1];
   }
   return words;
+}
+
+/** The check a name resolves to: OWN properties only (`constructor` is no directive). */
+function apacheCheck(isSection: boolean, name: string): Check | undefined {
+  const table = isSection ? APACHE_SECTIONS : APACHE_DIRECTIVES;
+  const key = name.toLowerCase();
+  return Object.hasOwn(table, key) ? table[key] : undefined;
+}
+
+/** A closing `</name>` line against the open sections. */
+function apacheClose(raw: string, line: number, open: string[]): DirectiveRefusal | null {
+  const name = raw.slice(2).replace(/>$/, '').trim().toLowerCase();
+  return raw.endsWith('>') && open.pop() === name ? null : { line, directive: raw, why: 'unbalanced section' };
+}
+
+/** A statement line's words (a section's between `<` and `>`), or why not. */
+function apacheParts(raw: string, isSection: boolean): string[] | string {
+  if (isSection && !raw.endsWith('>')) return 'unterminated section';
+  return apacheWords(isSection ? raw.slice(1, -1) : raw);
+}
+
+/** Laws 2 and 3 over one statement's name and arguments. */
+function apacheJudge(name: string, args: readonly string[], isSection: boolean, mediaRoot: string | null): string | null {
+  if (args.some(arg => arg.startsWith('|'))) return 'a value starting with | (a piped program) is never accepted';
+  const check = apacheCheck(isSection, name);
+  return check === undefined ? `not a ${isSection ? 'section' : 'directive'} the media include may carry` : check(args, mediaRoot);
+}
+
+/** One directive or opening-section line; an accepted section is pushed on `open`. */
+function apacheStatement(raw: string, line: number, open: string[], mediaRoot: string | null): DirectiveRefusal | null {
+  const isSection = raw.startsWith('<');
+  const words = apacheParts(raw, isSection);
+  if (typeof words === 'string') return { line, directive: raw, why: words };
+  const [name = '', ...args] = words;
+  const why = apacheJudge(name, args, isSection, mediaRoot);
+  if (why !== null) return { line, directive: name, why };
+  if (isSection) open.push(name.toLowerCase());
+  return null;
+}
+
+/** One raw line: its refusal, or null (a blank line and a comment are nothing). */
+function apacheLine(text: string, line: number, open: string[], mediaRoot: string | null): DirectiveRefusal | null {
+  const bytes = apacheLineBytes(text);
+  if (bytes !== null) return { line, directive: '(bytes)', why: bytes };
+  const raw = text.trim();
+  if (raw === '' || raw.startsWith('#')) return null;
+  if (raw.endsWith('\\')) return { line, directive: '(continuation)', why: 'line continuations are not accepted' };
+  return raw.startsWith('</') ? apacheClose(raw, line, open) : apacheStatement(raw, line, open, mediaRoot);
 }
 
 function refuseApache(text: string, mediaRoot: string | null): DirectiveRefusal | null {
   const open: string[] = [];
   const lines = text.split('\n');
   for (let index = 0; index < lines.length; index++) {
-    const line = index + 1;
-    const raw = (lines[index] as string).replace(/\r$/, '').trim();
-    if (raw === '' || raw.startsWith('#')) continue;
-    if (raw.endsWith('\\')) return { line, directive: '(continuation)', why: 'line continuations are not accepted' };
-    if (raw.startsWith('</')) {
-      const name = raw.slice(2).replace(/>$/, '').trim().toLowerCase();
-      if (!raw.endsWith('>') || open.pop() !== name) return { line, directive: raw, why: 'unbalanced section' };
-      continue;
-    }
-    const isSection = raw.startsWith('<');
-    const body = isSection ? raw.slice(1).replace(/>$/, '') : raw;
-    if (isSection && !raw.endsWith('>')) return { line, directive: raw, why: 'unterminated section' };
-    const words = apacheWords(body);
-    if (typeof words === 'string' || words.length === 0) return { line, directive: raw, why: typeof words === 'string' ? words : 'unbalanced quote' };
-    const [name = '', ...args] = words;
-    const piped = args.find(arg => arg.startsWith('|'));
-    if (piped !== undefined) return { line, directive: name, why: 'a value starting with | (a piped program) is never accepted' };
-    const check = (isSection ? APACHE_SECTIONS : APACHE_DIRECTIVES)[name.toLowerCase()];
-    if (check === undefined) {
-      return { line, directive: name, why: `not a ${isSection ? 'section' : 'directive'} the media include may carry` };
-    }
-    const why = check(args, mediaRoot);
-    if (why !== null) return { line, directive: name, why };
-    if (isSection) open.push(name.toLowerCase());
+    const refused = apacheLine(lines[index] as string, index + 1, open, mediaRoot);
+    if (refused !== null) return refused;
   }
   return open.length === 0 ? null : { line: lines.length, directive: `<${open.at(-1)}>`, why: 'unclosed section' };
 }
@@ -182,7 +292,10 @@ type NginxToken = {
   readonly quoted: boolean;
 };
 
-type NginxCheck = (args: readonly NginxToken[], mediaRoot: string | null) => string | null;
+/** The words of the innermost OPEN block statement (`location ~ "…"`); undefined at the top level. */
+type Enclosing = readonly NginxToken[] | undefined;
+
+type NginxCheck = (args: readonly NginxToken[], mediaRoot: string | null, enclosing: Enclosing) => string | null;
 
 interface NginxDirective {
   readonly block: boolean;
@@ -222,12 +335,155 @@ function addHeaderProblem(args: readonly NginxToken[]): string | null {
   return plain(name, HEADER_NAME) ? null : 'the header name is letters, digits and - only';
 }
 
+/**
+ * THE ALIAS LAW (RCY-374). nginx REPLACES the matched location prefix with the alias, so the
+ * alias STRING starting under MEDIA_ROOT proves nothing: `location /m { alias <ROOT>/; }` serves
+ * GET /m../x from <ROOT>/../x (`m..` is no dot segment: the URI is already normal), and
+ * `location /m/ { alias <ROOT>; }` serves /m/x from <ROOT>x, a sibling. A regex capture is no
+ * better: `location ~ ^/m(?<p>.*)$ { alias <ROOT>/$p; }` captures `../x` from the same URI. What
+ * nginx SERVES must stay under MEDIA_ROOT, so alias is accepted only:
+ *   - directly inside a `location` (never `=`, never inside `if`; the renderers write neither);
+ *   - in a prefix location (none or `^~`): no variable, and the location URI AND the alias both
+ *     end in `/` — the served path is then <alias> + a remainder that starts a whole segment;
+ *   - in a regex location: no variable (one fixed path), or `<path under MEDIA_ROOT>/$<name>`
+ *     with the variable LAST, where <name> is a named capture `(?<name>…)` that directly follows
+ *     a literal `/`, holds no top-level `|`, and runs to the end of the URI (`…$)` or `…)$`): the
+ *     capture is then whole segments of the normalized URI, never a `..`.
+ */
+/** `<path>/$<name>` or `<path>/${name}`: ONE variable, last. */
+const ALIAS_CAPTURE = /^([^$]*)\/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/;
+
+function aliasProblem(args: readonly NginxToken[], mediaRoot: string | null, enclosing: Enclosing): string | null {
+  const [alias, extra] = args;
+  if (alias === undefined || extra !== undefined) return 'takes one path';
+  if (alias.text.includes('\\')) return 'an alias holds no \\';
+  return aliasPlaceProblem(alias.text, enclosing ?? [], mediaRoot);
+}
+
+type AliasPlace = (alias: string, uri: string, mediaRoot: string | null) => string | null;
+
+function prefixAliasProblem(alias: string, uri: string, mediaRoot: string | null): string | null {
+  if (alias.includes('$')) return 'an alias in a prefix location names no variable';
+  if (!uri.endsWith('/') || !alias.endsWith('/')) {
+    return "a prefix location's URI and its alias both end in '/' (nginx replaces the prefix with the alias)";
+  }
+  return confined(alias, mediaRoot);
+}
+
+function regexAliasProblem(alias: string, pattern: string, mediaRoot: string | null): string | null {
+  const match = ALIAS_CAPTURE.exec(alias);
+  if (match !== null) return confined(match[1] as string, mediaRoot) ?? captureProblem(pattern, match[2] as string);
+  return alias.includes('$')
+    ? 'in a regex location the alias is <path under MEDIA_ROOT>/$<named capture>, the capture last and alone'
+    : confined(alias, mediaRoot);
+}
+
+/** Where an alias may stand, by its location's modifier ('' = none). `=` is not one: the renderers write none. */
+const ALIAS_PLACES: Readonly<Record<string, AliasPlace>> = Object.freeze({
+  '': prefixAliasProblem,
+  '^~': prefixAliasProblem,
+  '~': regexAliasProblem,
+  '~*': regexAliasProblem,
+});
+
+function aliasPlaceProblem(alias: string, enclosing: readonly NginxToken[], mediaRoot: string | null): string | null {
+  const [head, first, second] = enclosing;
+  if (head?.text !== 'location' || first === undefined) return 'alias is accepted only directly inside a location';
+  const place = aliasPlace(second === undefined ? '' : first.text);
+  return place === undefined
+    ? 'alias is accepted only in a prefix (none or ^~) or a regex location'
+    : place(alias, (second ?? first).text, mediaRoot);
+}
+
+function aliasPlace(modifier: string): AliasPlace | undefined {
+  return Object.hasOwn(ALIAS_PLACES, modifier) ? ALIAS_PLACES[modifier] : undefined;
+}
+
+/** One `(` of a PCRE as the scanner met it. */
+interface RegexGroup {
+  readonly open: number;
+  readonly name: string | null;
+  /** A `|` at this group's own level was met. */
+  alternation: boolean;
+}
+
+interface RegexScan {
+  readonly stack: RegexGroup[];
+  readonly found: { readonly group: RegexGroup; readonly close: number }[];
+}
+
+/** A PCRE escape this scan cannot follow (`\Q…\E` quotes the rest; `\c` eats the next byte). */
+const OPAQUE_ESCAPE = /^\\[QEc]/;
+const NAMED_GROUP = /^\(\?<([A-Za-z_][A-Za-z0-9_]*)>/;
+/** A whole character class (a leading `]` is literal, `\` pairs skipped). */
+const CHARACTER_CLASS = /^\[\^?\]?(?:\\[\s\S]|[^\]\\])*\]/;
+const UNFOLLOWED = 'the regex uses a construct this check does not follow (\\Q, \\E, \\c, a POSIX class, an open [)';
+
+/** The index after the class opening at `start`, or -1 (unclosed, or a POSIX `[:…:]` this scan does not follow). */
+function classEnd(pattern: string, start: number): number {
+  const match = CHARACTER_CLASS.exec(pattern.slice(start));
+  return match === null || match[0].includes('[:') ? -1 : start + match[0].length;
+}
+
+function markAlternation(stack: readonly RegexGroup[]): void {
+  const top = stack.at(-1);
+  if (top !== undefined) top.alternation = true;
+}
+
+/** The index after the non-paren token at `i`, or -1 when the scan cannot follow the pattern. */
+function regexStep(pattern: string, i: number, stack: readonly RegexGroup[]): number {
+  const ch = pattern[i];
+  if (ch === '\\') return OPAQUE_ESCAPE.test(pattern.slice(i, i + 2)) ? -1 : i + 2;
+  if (ch === '[') return classEnd(pattern, i);
+  if (ch === '|') markAlternation(stack);
+  return i + 1;
+}
+
+/** The index after the token at `i` (groups pushed and popped; `name`'s closings recorded), or -1. */
+function regexToken(pattern: string, i: number, scan: RegexScan, name: string): number {
+  const ch = pattern[i];
+  if (ch === '(') {
+    scan.stack.push({ open: i, name: NAMED_GROUP.exec(pattern.slice(i))?.[1] ?? null, alternation: false });
+    return i + 1;
+  }
+  if (ch !== ')') return regexStep(pattern, i, scan.stack);
+  const closed = scan.stack.pop();
+  if (closed?.name === name) scan.found.push({ group: closed, close: i });
+  return i + 1;
+}
+
+/** The named group `name` with its closing index, or why the scan could not find exactly one. */
+function namedGroup(pattern: string, name: string): RegexScan['found'][number] | string {
+  const scan: RegexScan = { stack: [], found: [] };
+  for (let i = 0; i < pattern.length; ) {
+    i = regexToken(pattern, i, scan, name);
+    if (i === -1) return UNFOLLOWED;
+  }
+  if (scan.found.length > 1) return `the capture '${name}' is named twice`;
+  return scan.found[0] ?? `'$${name}' is not a named capture (?<${name}>…) of the location's regex`;
+}
+
+/** The capture closing at `close` runs to the end of the URI: `…)$`, or `…$)` closing the pattern. */
+function runsToEnd(pattern: string, close: number): boolean {
+  const rest = pattern.slice(close + 1);
+  return rest === '$' || (rest === '' && pattern.endsWith('$)') && !pattern.endsWith('\\$)'));
+}
+
+/** Why capture `name` of `pattern` is not whole URI segments to the end, or null. */
+function captureProblem(pattern: string, name: string): string | null {
+  const found = namedGroup(pattern, name);
+  if (typeof found === 'string') return found;
+  if (pattern[found.group.open - 1] !== '/') return `the capture '${name}' must directly follow a '/' (a whole URI segment)`;
+  if (found.group.alternation) return `the capture '${name}' holds a top-level |`;
+  return runsToEnd(pattern, found.close) ? null : `the capture '${name}' must run to the end of the URI ($)`;
+}
+
 const NGINX_DIRECTIVES: Readonly<Record<string, NginxDirective>> = Object.freeze({
   location: { block: true, check: locationProblem },
   if: { block: true, check: ifProblem },
   return: { block: false, check: args => (args.length === 1 && plain(args[0], /^\d{3}$/) ? null : 'only a status code') },
   deny: { block: false, check: args => (args.length === 1 && plain(args[0], /^all$/) ? null : "only 'deny all'") },
-  alias: { block: false, check: (args, root) => (args.length === 1 ? confined(args[0]?.text, root) : 'takes one path') },
+  alias: { block: false, check: aliasProblem },
   add_header: { block: false, check: addHeaderProblem },
   mp4: { block: false, check: args => (args.length === 0 ? null : 'takes no argument') },
 });
@@ -313,7 +569,12 @@ function nginxTokens(text: string): NginxToken[] {
 }
 
 /** One statement (`words` closed by `closer`), judged against the list (laws 2 and 3). */
-function statementProblem(words: readonly NginxToken[], closer: NginxToken, mediaRoot: string | null): DirectiveRefusal | null {
+function statementProblem(
+  words: readonly NginxToken[],
+  closer: NginxToken,
+  mediaRoot: string | null,
+  enclosing: Enclosing,
+): DirectiveRefusal | null {
   const [head, ...rest] = words;
   if (head === undefined) return { line: closer.line, directive: closer.text, why: 'empty statement' };
   const rule = head.quoted || !Object.hasOwn(NGINX_DIRECTIVES, head.text) ? undefined : NGINX_DIRECTIVES[head.text];
@@ -321,13 +582,14 @@ function statementProblem(words: readonly NginxToken[], closer: NginxToken, medi
   if (rule.block !== (closer.kind === '{')) {
     return { line: head.line, directive: head.text, why: rule.block ? 'must open a block' : 'must not open a block' };
   }
-  const why = rule.check(rest, mediaRoot);
+  const why = rule.check(rest, mediaRoot, enclosing);
   return why === null ? null : { line: head.line, directive: head.text, why };
 }
 
 function parseNginx(text: string, mediaRoot: string | null): DirectiveRefusal | null {
   const tokens = nginxTokens(text);
-  let depth = 0;
+  /** The open blocks' statements, innermost last (the alias law reads its enclosing location). */
+  const open: NginxToken[][] = [];
   let words: NginxToken[] = [];
   for (const token of tokens) {
     if (token.kind === 'word') {
@@ -335,17 +597,16 @@ function parseNginx(text: string, mediaRoot: string | null): DirectiveRefusal | 
       continue;
     }
     if (token.kind === '}') {
-      if (words.length > 0 || depth === 0) return { line: token.line, directive: '}', why: 'unbalanced block' };
-      depth--;
+      if (words.length > 0 || open.pop() === undefined) return { line: token.line, directive: '}', why: 'unbalanced block' };
       continue;
     }
-    const refused = statementProblem(words, token, mediaRoot);
+    const refused = statementProblem(words, token, mediaRoot, open.at(-1));
     if (refused !== null) return refused;
-    if (token.kind === '{') depth++;
+    if (token.kind === '{') open.push(words);
     words = [];
   }
   if (words.length > 0) return { line: words[0]?.line ?? 0, directive: words[0]?.text ?? '', why: 'statement without ;' };
-  return depth === 0 ? null : { line: tokens.at(-1)?.line ?? 0, directive: '{', why: 'unclosed block' };
+  return open.length === 0 ? null : { line: tokens.at(-1)?.line ?? 0, directive: '{', why: 'unclosed block' };
 }
 
 function refuseNginx(text: string, mediaRoot: string | null): DirectiveRefusal | null {
