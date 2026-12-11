@@ -46,6 +46,7 @@ import type { VirtualDiffusionTree } from '../../src/diffusion/plan/virtual_tree
 import { buildVirtualDiffusionTree } from '../../src/diffusion/plan/virtual_tree.ts';
 import type { ResolvedBatch, ResolveOptions } from '../../src/diffusion/resolve/resolver.ts';
 import { resolvePublication } from '../../src/diffusion/resolve/resolver.ts';
+import { publishedRecordsOf } from '../../src/diffusion/runner.ts';
 import {
 	dropZzdifDomain,
 	ensureZzdifDomain,
@@ -188,11 +189,13 @@ describe('end-to-end resolution of one real record', () => {
 		}
 	});
 
-	test('an UNKNOWN parser fn fails LOUD: named batch error + empty column, never silent green', async () => {
+	test('an UNKNOWN parser fn fails LOUD: named batch error, record HELD BACK, never an empty column (RCY-091)', async () => {
 		// The fn-registry contract (dd1190 v7 properties are evolvable): an
 		// unknown FUTURE fn lands via the parser registry, and until it does the
-		// resolve path must surface a NAMED per-field error while leaving the
-		// column empty — never a silently-skipped step with a green run.
+		// resolve path must surface a NAMED per-field error — and, since RCY-091
+		// (RCX-059), HOLD THE RECORD BACK: projecting the errored field as an
+		// empty column would overwrite the value the public site holds (the C49
+		// posture of an external outage, extended to every field failure).
 		const sectionPlan = plan.sections.find((section) => section.sectionTipo === SECTION_TIPO);
 		if (sectionPlan === undefined) throw new Error('no primary SectionPlan');
 		const baselineRow = batches[0]?.rows[0];
@@ -228,15 +231,22 @@ describe('end-to-end resolution of one real record', () => {
 		const [primary] = evilBatches;
 		if (primary === undefined) throw new Error('no batch yielded');
 		// PINNED contract: the error is COLLECTED on the batch (the run itself
-		// does not abort — other columns of the record still publish)…
+		// does not abort)…
 		const named = primary.errors.filter((error) => error.fieldId === victim.id);
 		expect(named.length).toBe(1);
-		// …it NAMES the missing fn and the affected column…
+		// …it NAMES the missing fn and the affected column, and says the row was held…
 		expect(named[0]?.message).toContain('parser_future::thing');
+		expect(named[0]?.message).toContain('row SKIPPED');
 		expect(named[0]?.columnName).toBe(victim.columnName);
-		// …and the column lands EMPTY — a value here would be a silent wrong value.
-		expect(primary.rows[0]?.columns[victim.columnName] ?? null).toBeNull();
-		// The record still resolved (fail-loud is per-field, not run-fatal).
+		// …and NO row is produced: no column lands empty over the published value…
+		expect(primary.rows.filter((row) => Number(row.sectionId) === publishableId)).toEqual([]);
+		// …the record is held back (nothing written, nothing removed)…
+		expect(primary.skipped.map((entry) => Number(entry.sectionId))).toEqual([publishableId]);
+		expect(primary.skipped[0]?.reason).toContain(victim.columnName);
+		expect(primary.unpublishIds).toEqual([]);
+		// …so the runner publishes nothing for it (no dd1758 'published' row).
+		expect(publishedRecordsOf(primary)).toEqual([]);
+		// The gate still said publish: a held record is not an unpublished one.
 		expect(primary.records[0]?.status).toBe('publish');
 	}, 120_000);
 });

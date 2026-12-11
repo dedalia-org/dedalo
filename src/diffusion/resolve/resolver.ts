@@ -359,6 +359,8 @@ export interface RunContext {
 	relationChildrenCache: LocatorRunMemo<StoredLocator>;
 	/** `${parent_tipo}|${parent_id}` → its ordered child keys (map_parent_to_norder, RCX-201). */
 	siblingOrderMemo: LocatorRunMemo<string>;
+	/** record key → may the run's principal read this hop / link TARGET (RCY-242, bounded). */
+	frontierTargetMemo: Map<string, boolean>;
 	/** section_tipo → section_map thesaurus 'model' element tipo (typology). */
 	typologyElementCache: Map<string, { tipo: string; model: string } | null>;
 	/** section_tipo → dd_ontology term translations (section-label hop fn). */
@@ -508,6 +510,45 @@ function drainExternalDegradations(
 		});
 	}
 	return outages.length === 0 ? null : { sectionId: record.section_id, reason: outages.join('; ') };
+}
+
+/** The report suffix of a field-failure hold-back (RCY-091). */
+const FIELD_FAILURE_SKIP_SUFFIX =
+	' — row SKIPPED (field could not be resolved; previous publication kept; retried by the next run)';
+
+/**
+ * A record whose FIELD failed to resolve is HELD BACK (RCY-091 / RCX-059 —
+ * the C49 posture, extended from external outages to every field failure).
+ * Writing the row would project the errored field as EMPTY over the value the
+ * public site holds (ON DUPLICATE KEY UPDATE NULL): a transient fault — a
+ * statement timeout, an unmaintained relation index — would blank a published
+ * column for every record of the run while the job reported 'completed'. So
+ * nothing is written and nothing removed for it (the previous publication
+ * stays, ResolvedBatch.skipped), each failure line says so, and the next run
+ * retries it. A DETERMINISTIC failure (an unported fn, a broken definition)
+ * holds the record back on every run, loudly, until the definition is fixed —
+ * an empty column is never the outcome of an error.
+ */
+function heldBackOnFieldFailures(
+	record: MatrixRecord,
+	failedFields: readonly FieldResolutionError[],
+): SkippedRecord | null {
+	if (failedFields.length === 0) return null;
+	for (const failure of failedFields) failure.message += FIELD_FAILURE_SKIP_SUFFIX;
+	return {
+		sectionId: record.section_id,
+		reason: `field resolution failed: ${failedFields.map((failure) => failure.columnName).join(', ')}`,
+	};
+}
+
+/** The record's hold-back: an external OUTAGE and/or a failed field (both keep the previous publication). */
+function heldBack(
+	outage: SkippedRecord | null,
+	fieldFailure: SkippedRecord | null,
+): SkippedRecord | null {
+	if (outage === null) return fieldFailure;
+	if (fieldFailure === null) return outage;
+	return { sectionId: outage.sectionId, reason: `${outage.reason}; ${fieldFailure.reason}` };
 }
 
 /**
@@ -853,6 +894,8 @@ async function ancestorChainOf(ctx: RunContext, link: ResolvedLink): Promise<Res
 	const { ancestors } = await getParentsRecursive(link.sectionId, link.sectionTipo);
 	for (const ancestor of ancestors) {
 		if (typeof ancestor.section_tipo !== 'string' || ancestor.section_id === undefined) continue;
+		// DIFF-C (RCY-242): an ancestor is a reached target too — its term is published.
+		if (!(await frontierTargetAllowed(ctx, ancestor.section_tipo, ancestor.section_id))) continue;
 		chain.push(await nodeOf(ancestor.section_tipo, ancestor.section_id));
 	}
 	setBoundedRunMemo(ctx.ancestorCache, selfKey, chain, RECORD_CACHE_LIMIT);
@@ -2212,6 +2255,12 @@ async function resolveHop(
 		const sectionId = locator.section_id as number | string;
 		const key = RECORD_KEY(sectionTipo, sectionId);
 
+		// DIFF-C (RCY-242): a target the run's principal may not read is DROPPED
+		// before any read — no child value, no fallback locator (a later parser
+		// would resolve it to the target's term), no queueing — with the
+		// `[frontier] REFUSED` ledger line. The frontier row path's law, applied
+		// to the values a hop projects into its OWNER's row.
+		if (!(await frontierTargetAllowed(ctx, sectionTipo, sectionId))) continue;
 		// Load the target now: the gate and any child ddo both need the record.
 		const loaded = await loadRecords(ctx, sectionTipo, [sectionId]);
 		const target = loaded.get(key) ?? null;
@@ -2526,6 +2575,7 @@ async function processRecord(
 	const fieldLangValues = new Map<string, ColumnLangValues>();
 	const fieldPolicies = new Map<string, FieldProjectionPolicy>();
 	const deferredMergeColumns: PreparedField[] = [];
+	const failedFields: FieldResolutionError[] = [];
 
 	for (const field of sectionPlan.fields) {
 		const prepared = ctx.preparedFields.get(preparedFieldKey(sectionPlan.sectionTipo, field.id));
@@ -2574,13 +2624,15 @@ async function processRecord(
 			if (prepared.mergeColumns.length > 0) spec.mergeColumns = prepared.mergeColumns;
 			langValues = fieldValuesToColumn(atoms, spec, ctx.parserCtx);
 		} catch (error) {
-			errors.push({
+			const failure: FieldResolutionError = {
 				sectionTipo: record.section_tipo,
 				sectionId: record.section_id,
 				fieldId: field.id,
 				columnName: field.columnName,
 				message: error instanceof Error ? error.message : String(error),
-			});
+			};
+			errors.push(failure);
+			failedFields.push(failure);
 			recordIr.fields.set(field.id, { planFieldId: field.id, values: [] });
 		}
 
@@ -2609,9 +2661,13 @@ async function processRecord(
 		if (field.excludeColumn !== true) columnValues.set(field.columnName, langValues);
 	}
 
-	const skipped = drainExternalDegradations(ctx, record, errors);
 	// Owner C49: an outage holds the row back — nothing written, nothing
 	// removed, the previous publication stays until a run can read the source.
+	// RCY-091: so does a field that failed to resolve (never projected empty).
+	const skipped = heldBack(
+		drainExternalDegradations(ctx, record, errors),
+		heldBackOnFieldFailures(record, failedFields),
+	);
 	if (skipped !== null) return { record: recordIr, rows: [], errors, skipped };
 	const rows = projectRecordRows(
 		record.section_id,
@@ -2630,26 +2686,46 @@ async function processRecord(
 const RDF_SUBJECT_ERROR_FIELD = '(rdf subject)';
 
 /**
- * DIFF-C for an rdf-INLINED record (T1-4 review). An rdf run queues no
- * frontier, but a record an `rdf` link inlines lands in the PUBLIC document
- * exactly like a frontier row lands in the public table — so it passes the
- * SAME two keys processBatch applies to the frontier (section grant, then
- * record scope; door 'diffusion.frontier') for a principal that is not a
- * global admin. Refused ⇒ dropped with the `[frontier] REFUSED` ledger line,
- * never read, never unpublished (DIFFUSION_SPEC §8 item 8).
+ * DIFF-C for a record the walk REACHES without queueing it (RCY-242 / RCX-197;
+ * T1-4 review for rdf links): a relation hop's target whose child values the
+ * chain walker projects into the hop owner's row, and a record an rdf `link`
+ * inlines. Both land in the PUBLIC artifact exactly like a frontier row lands
+ * in the public table, so they pass the SAME two keys processBatch applies to
+ * the frontier (section grant, then record scope; door 'diffusion.frontier')
+ * for a principal that is not a global admin. Refused ⇒ the target is never
+ * read, its values never published (a hop keeps the stored locator — the
+ * owner's own data, an address — and drops the content), one `[frontier]
+ * REFUSED` ledger line per target per run (DIFFUSION_SPEC §8 item 8). Before
+ * RCY-242 only queued frontier rows and rdf links asked: a project-scoped
+ * editor diffusing A/12 published the name and child values of a portal
+ * target B/7 of a project they cannot read.
+ *
+ * Memoized per run (bounded): one verdict per target, however many hops and
+ * columns reach it.
  */
-async function rdfLinkFrontierAllowed(
+async function frontierTargetAllowed(
 	ctx: RunContext,
 	sectionTipo: string,
 	sectionId: number | string,
 ): Promise<boolean> {
 	const runPrincipal = ctx.options.principal;
 	if (runPrincipal === undefined || runPrincipal.isGlobalAdmin) return true;
-	const scope: FrontierScope = {
-		principal: runPrincipal,
-		surface: 'diffusion',
-		door: 'diffusion.frontier',
-	};
+	const key = RECORD_KEY(sectionTipo, sectionId);
+	const known = getBoundedRunMemo(ctx.frontierTargetMemo, key);
+	if (known !== undefined) return known;
+	const allowed = await frontierTargetVerdict(ctx, runPrincipal, sectionTipo, sectionId);
+	setBoundedRunMemo(ctx.frontierTargetMemo, key, allowed, RECORD_CACHE_LIMIT);
+	return allowed;
+}
+
+/** The two frontier keys for one target; a refusal leaves its ledger line. */
+async function frontierTargetVerdict(
+	ctx: RunContext,
+	principal: Principal,
+	sectionTipo: string,
+	sectionId: number | string,
+): Promise<boolean> {
+	const scope: FrontierScope = { principal, surface: 'diffusion', door: 'diffusion.frontier' };
 	const table = await matrixTableOf(ctx, sectionTipo);
 	const sectionReadable =
 		table !== null &&
@@ -2693,7 +2769,7 @@ function rdfGraphEnvOf(ctx: RunContext): RdfGraphEnv {
 			if (override !== null && override !== undefined) return override;
 			return isRecordPublishable(ctx, record);
 		},
-		linkAllowed: (sectionTipo, sectionId) => rdfLinkFrontierAllowed(ctx, sectionTipo, sectionId),
+		linkAllowed: (sectionTipo, sectionId) => frontierTargetAllowed(ctx, sectionTipo, sectionId),
 		iriTitles: (record, iriTipo) => iriTitlesByItemId(ctx, record, iriTipo),
 		baseMemo: ctx.rdfBaseMemo,
 		maxLinkItems: ctx.maxLevels,
@@ -2734,17 +2810,19 @@ async function processRdfRecord(
 		sectionPlan.fields.find((field) => field.id === fieldId)?.columnName ?? fieldId;
 	try {
 		const built = await buildRdfRecordGraph(rdfGraphEnvOf(ctx), sectionPlan, record);
-		const skipped = drainExternalDegradations(ctx, record, errors);
-		for (const failure of built.errors) {
-			errors.push({
-				sectionTipo: record.section_tipo,
-				sectionId: record.section_id,
-				fieldId: failure.fieldId,
-				columnName: columnOf(failure.fieldId),
-				message: failure.message,
-			});
-		}
-		// Owner C49: an outage holds the document back (the previous one stays).
+		const outage = drainExternalDegradations(ctx, record, errors);
+		const failedProperties: FieldResolutionError[] = built.errors.map((failure) => ({
+			sectionTipo: record.section_tipo,
+			sectionId: record.section_id,
+			fieldId: failure.fieldId,
+			columnName: columnOf(failure.fieldId),
+			message: failure.message,
+		}));
+		errors.push(...failedProperties);
+		// Owner C49: an outage holds the document back (the previous one stays);
+		// RCY-091: so does a property that failed (a document missing a triple
+		// would replace the published one).
+		const skipped = heldBack(outage, heldBackOnFieldFailures(record, failedProperties));
 		if (skipped !== null) return { record: recordIr, graph: null, errors, skipped };
 		return { record: recordIr, graph: built.graph, errors };
 	} catch (error) {
@@ -3008,6 +3086,7 @@ export async function* resolvePublication(
 		relationIndexCache: new LocatorRunMemo(),
 		relationChildrenCache: new LocatorRunMemo(),
 		siblingOrderMemo: new LocatorRunMemo(),
+		frontierTargetMemo: new Map(),
 		typologyElementCache: new Map(),
 		sectionLabelCache: new Map(),
 		geoPairCache: new Map(),

@@ -270,6 +270,66 @@ describe.if(DB_READY)(
 			expect(refusals.some((line) => line.includes(`user ${ACL_NON_ADMIN_USER_ID}`))).toBe(true);
 		}, 60_000);
 
+		test('LAW 4 — a hop TARGET the scoped caller cannot read projects NO value into the owner row (RCY-242); ledgered', async () => {
+			const portalFields = (
+				plan.sections.find((section) => section.sectionTipo === ZZDIF_SECTION)?.fields ?? []
+			).filter(
+				(field) => (field.sourceChain[0] as { tipo?: string } | undefined)?.tipo === ZZDIF_PORTAL,
+			);
+			expect(portalFields.length).toBeGreaterThan(0);
+			const columnsOf = async (principal: Principal) => {
+				const values: Record<string, unknown> = {};
+				for await (const batch of resolvePublication(plan, {
+					sectionTipo: ZZDIF_SECTION,
+					runStartedAt: 1_751_700_000,
+					tree,
+					principal,
+					maxLevels: 0,
+					sqo: {
+						section_tipo: ZZDIF_SECTION,
+						filter_by_locators: [
+							{ section_tipo: ZZDIF_SECTION, section_id: String(ZZDIF_PUBLISHABLE_ID) },
+						],
+					},
+				})) {
+					for (const row of batch.rows) {
+						if (Number(row.sectionId) !== ZZDIF_PUBLISHABLE_ID) continue;
+						for (const field of portalFields) {
+							values[`${field.columnName}|${row.lang}`] = row.columns[field.columnName] ?? null;
+						}
+					}
+				}
+				return values;
+			};
+			// Non-degenerate: the ADMIN run publishes a linked value through the hop.
+			const admin = await columnsOf(ADMIN);
+			expect(Object.values(admin).some((value) => value !== null && value !== '')).toBe(true);
+
+			const refusals: string[] = [];
+			const originalWarn = console.warn;
+			console.warn = (...args: unknown[]) => {
+				const line = args.map(String).join(' ');
+				if (line.includes('[frontier] REFUSED')) refusals.push(line);
+				originalWarn(...args);
+			};
+			let scoped: Record<string, unknown>;
+			try {
+				scoped = await columnsOf(SCOPED);
+			} finally {
+				console.warn = originalWarn;
+			}
+			// The same row is published for the scoped caller (the record is theirs)…
+			expect(Object.keys(scoped).sort()).toEqual(Object.keys(admin).sort());
+			// …but NOT ONE value of the linked records it cannot read reaches it.
+			for (const [cell, value] of Object.entries(scoped)) {
+				expect(
+					value === null || value === '' || value === '[]',
+					`${cell} leaked ${String(value)}`,
+				).toBe(true);
+			}
+			expect(refusals.some((line) => line.includes(ZZDIF_LINKED_SECTION))).toBe(true);
+		}, 60_000);
+
 		test('LAW 3 — a non-address locator id is dropped and ledgered: never read as another record, never unpublished, never fatal', async () => {
 			// The reader itself: '0940101' is not record 940101.
 			await expect(readMatrixRecords(TABLE, ZZDIF_LINKED_SECTION, ['0940101'])).rejects.toThrow(

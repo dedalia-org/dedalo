@@ -50,6 +50,12 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **Publication by a project-scoped user no longer copies values from records they cannot read.**
+
+    A user limited to some projects who published their own records also published values taken from linked records outside their projects (a portal's target names, terms and their parents). Those values are now left out of the published record, and each refused link is logged. Publication by a global administrator is unchanged.
+
+    Wire contract: `WC-2026-12-11-diffusion-hop-target-frontier`.
+
 - **A password field can no longer be published by diffusion.**
 
     A diffusion map that named the users' password field published the stored password hash to the public database and API. Such a map is now refused: the publication element does not compile and the error names the field to remove. See [component_password](./core/components/component_password.md).
@@ -206,6 +212,12 @@ Merged since the last release; these ship with the next one.
     to disk is also retried instead of being given up after one try.
 
     Wire contract: `WC-2026-12-11-boot-unread-data-version`.
+
+- **A field that fails during publication no longer blanks the published value.**
+
+    When one field of a record could not be resolved during a publication run (a database timeout, a broken publication definition), the record was still published with that field empty, overwriting the value on the public site. The record is now held back instead: nothing is written or removed for it, the previous publication stays, and the run report names the field and says the record was skipped. The next run retries it.
+
+    Wire contract: `WC-2026-12-11-diffusion-field-failure-holds-record`.
 
 - **Plain-text publication values strip markup exactly as v6 did, and text processed by `parse_tag_to_html` no longer publishes `&amp;`.**
 
@@ -435,10 +447,12 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-update-run-rollback-order-and-previous-tree`.
 
-??? note "Wire contract — 21 entries"
+??? note "Wire contract — 23 entries"
 
     - `WC-2026-12-11-ai-usage-billed-total`
     - `WC-2026-12-11-boot-unread-data-version`
+    - `WC-2026-12-11-diffusion-field-failure-holds-record`
+    - `WC-2026-12-11-diffusion-hop-target-frontier`
     - `WC-2026-12-11-diffusion-refuses-secret-value`
     - `WC-2026-12-11-diffusion-single-pass-substitution`
     - `WC-2026-12-11-diffusion-xml-rdf-well-formed`
