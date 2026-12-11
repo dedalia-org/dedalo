@@ -312,7 +312,52 @@ describe('census — every AI provider body goes through provider_body.ts', () =
 			)
 			.map(packageOf);
 
-	test('every imported package is classified; every network-SDK client is built over boundedTransport and driven', () => {
+	/** The local names a file binds from a network SDK package (default + named imports). */
+	const sdkBindings = (source: string): string[] => {
+		const names: string[] = [];
+		for (const m of source.matchAll(/import\s+([^'"]+?)\s+from\s+['"]([^'"]+)['"]/g)) {
+			if (PACKAGES[packageOf(m[2] as string)] !== 'network_sdk') continue;
+			const clause = (m[1] as string).replace(/\btype\b/g, '');
+			const [defaultName, named] = clause.split(/,(?=\s*\{)/);
+			if (defaultName && !defaultName.includes('{')) names.push(defaultName.trim());
+			for (const part of (named ?? (defaultName?.includes('{') ? defaultName : ''))
+				.replace(/[{}]/g, '')
+				.split(',')) {
+				const local = part
+					.split(/\s+as\s+/)
+					.pop()
+					?.trim();
+				if (local) names.push(local);
+			}
+		}
+		return names.filter((name) => /^[A-Z]/.test(name));
+	};
+	/** Per construction: `new <SdkClass>(` sites whose argument does not open with a fetch: boundedTransport(. */
+	const unboundedConstructions = (source: string): number => {
+		let unbounded = 0;
+		for (const name of sdkBindings(source)) {
+			for (const m of source.matchAll(new RegExp(`new\\s+${name}\\s*\\(`, 'g'))) {
+				// the construction's own argument list, by balanced parentheses
+				let depth = 0;
+				let at = (m.index as number) + m[0].length - 1;
+				const start = at;
+				for (; at < source.length; at++) {
+					if (source[at] === '(') depth++;
+					else if (source[at] === ')' && --depth === 0) break;
+				}
+				if (!/fetch:\s*boundedTransport\(/.test(source.slice(start, at))) unbounded++;
+			}
+		}
+		return unbounded;
+	};
+	const constructionsOf = (source: string): number =>
+		sdkBindings(source).reduce(
+			(total, name) =>
+				total + [...source.matchAll(new RegExp(`new\\s+${name}\\s*\\(`, 'g'))].length,
+			0,
+		);
+
+	test('every imported package is classified; EVERY network-SDK client construction is built over boundedTransport and driven', () => {
 		const sdkFiles: string[] = [];
 		for (const file of files) {
 			for (const pkg of importsOf(file)) {
@@ -326,22 +371,26 @@ describe('census — every AI provider body goes through provider_body.ts', () =
 		}
 		expect(sdkFiles.sort()).toEqual(Object.keys(SDK_COVERED).sort());
 		for (const file of sdkFiles) {
-			// every client construction passes the bounded transport as its fetch
 			const source = code(file);
-			const constructions = [...source.matchAll(/new\s+[A-Z][\w$]*\s*\(\s*\{/g)].length;
 			expect({
 				file,
-				bounded: /fetch:\s*boundedTransport\(/.test(source),
-				constructions: constructions > 0,
+				constructions: constructionsOf(source) >= 1,
+				unbounded: unboundedConstructions(source),
 			}).toEqual({
 				file,
-				bounded: true,
 				constructions: true,
+				unbounded: 0,
 			});
 		}
 		for (const legs of Object.values(SDK_COVERED)) {
 			for (const leg of legs) expect(Object.keys(PROVIDERS)).toContain(leg);
 		}
+	});
+
+	test('POSITIVE CONTROL: a second, bare client in the covered file is counted', () => {
+		const planted = `${code('src/ai/agent/anthropic_provider.ts')}\nconst spare = new Anthropic({ apiKey: 'x' });\n`;
+		expect(unboundedConstructions(planted)).toBe(1);
+		expect(constructionsOf(planted)).toBe(2);
 	});
 
 	/** Body reads that are not a provider response (reason inline). */
@@ -375,10 +424,16 @@ describe('census — every AI provider body goes through provider_body.ts', () =
 		// one ceiling (chargeStreamBytes) — today the OpenAI-compatible agent stream.
 		const streamed = outside.filter((file) => /\.getReader\(\)/.test(code(file)));
 		expect(streamed).toEqual(['src/ai/agent/openai_compat_provider.ts']);
-		for (const file of streamed)
-			expect({ file, charged: /chargeStreamBytes\(/.test(code(file)) }).toEqual({
+		// Per site: every reader loop has its own charge (a second, uncharged loop is red).
+		for (const file of streamed) {
+			const source = code(file);
+			const readers = [...source.matchAll(/\.getReader\(\)/g)].length;
+			const charges = [...source.matchAll(/chargeStreamBytes\(/g)].length;
+			expect({ file, readers, charged: charges >= readers }).toEqual({
 				file,
+				readers,
 				charged: true,
 			});
+		}
 	});
 });

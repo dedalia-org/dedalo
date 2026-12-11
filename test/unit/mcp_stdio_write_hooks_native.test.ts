@@ -146,10 +146,10 @@ describe('the stdio MCP process registers the write-side hooks (RCY-239)', () =>
  */
 describe('write_process_boot and startServer register the same write-side hooks', () => {
 	const ROOT = join(import.meta.dir, '../..');
-	const REGISTRATIONS = /\b(initRagHooks|register[A-Z][\w$]*)\(/g;
-	/** Registration calls of a file — its own local helpers are wrappers, not hooks. */
-	const calls = (rel: string) => {
-		const source = readFileSync(join(ROOT, rel), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+	const REGISTRATIONS = /\b(init[A-Z][\w$]*Hooks|register[A-Z][\w$]*)\(/g;
+	/** Registration calls of a source — its own local helpers are wrappers, not hooks. */
+	const callsIn = (raw: string) => {
+		const source = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
 		const local = new Set(
 			[...source.matchAll(/function\s+([\w$]+)\s*\(/g)].map((m) => m[1] as string),
 		);
@@ -159,7 +159,27 @@ describe('write_process_boot and startServer register the same write-side hooks'
 				.filter((name) => !local.has(name)),
 		);
 	};
-	test('every registration of the stdio list is in startServer', () => {
+	const calls = (rel: string) => callsIn(readFileSync(join(ROOT, rel), 'utf8'));
+
+	/**
+	 * Every OTHER registration startServer makes, classified with its reason: not
+	 * a slot a record/media write fires into, so a write process without the web
+	 * server does not need it. A registration in neither list is RED until someone
+	 * decides which side it belongs to.
+	 */
+	const NOT_WRITE_SIDE: Record<string, string> = {
+		registerOpsGauge: 'observability gauges served at /api/v1/counters (web server only)',
+		registerActivityProvider: 'the activity panel’s read-side providers (web server only)',
+		registerGracefulShutdown: 'web server process lifecycle (SIGTERM drain)',
+		registerAllReconciles: 'the maintenance reconcile catalog (an admin panel, not a write hook)',
+		registerSectionIdCoercionObserver: 'a /api/v1/counters coercion counter (observability)',
+	};
+
+	/** The reverse direction, as a function so its positive control runs the same code. */
+	const unclassified = (server: Set<string>, stdio: Set<string>) =>
+		[...server].filter((name) => !stdio.has(name) && NOT_WRITE_SIDE[name] === undefined).sort();
+
+	test('the stdio list is exactly the three write-side registrations, and startServer makes each', () => {
 		const list = calls('src/write_process_boot.ts');
 		expect([...list].sort()).toEqual([
 			'initRagHooks',
@@ -170,19 +190,23 @@ describe('write_process_boot and startServer register the same write-side hooks'
 		for (const name of list)
 			expect({ name, inServer: server.has(name) }).toEqual({ name, inServer: true });
 	});
-	test('every write-side hook startServer registers is in the stdio list', () => {
-		const list = calls('src/write_process_boot.ts');
+
+	test('every registration startServer makes is in the stdio list or classified NOT write-side', () => {
 		const server = calls('src/server.ts');
-		// Write-side slots only: the hooks a record/media write FIRES into.
-		const WRITE_SIDE = [
-			'initRagHooks',
-			'registerNativeDiffusionSqlDelete',
-			'registerNativeMediaIndex',
-			'registerMediaIngestHook',
-			'registerRagRecordHook',
-		];
-		for (const name of WRITE_SIDE.filter((hook) => server.has(hook))) {
-			expect({ name, inStdio: list.has(name) }).toEqual({ name, inStdio: true });
-		}
+		// floor: the census really read startServer (the three write-side ones at least)
+		expect(server.size).toBeGreaterThanOrEqual(3);
+		expect(unclassified(server, calls('src/write_process_boot.ts'))).toEqual([]);
+		// every exemption is still real (a stale row is a hole)
+		for (const name of Object.keys(NOT_WRITE_SIDE))
+			expect({ name, inServer: server.has(name) }).toEqual({ name, inServer: true });
+	});
+
+	test('POSITIVE CONTROL: a new write hook registered inline by startServer only is caught', () => {
+		const planted = callsIn(
+			`${readFileSync(join(ROOT, 'src/server.ts'), 'utf8')}\nregisterObserverRelay(relay);\n`,
+		);
+		expect(unclassified(planted, calls('src/write_process_boot.ts'))).toEqual([
+			'registerObserverRelay',
+		]);
 	});
 });
