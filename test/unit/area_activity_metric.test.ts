@@ -19,6 +19,7 @@ import {
 	readActivityAggregate,
 } from '../../src/core/area/dashboard.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { runWithQueryTap } from '../../src/core/db/query_tap.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 
@@ -110,6 +111,50 @@ describe('the activity metric aggregates in SQL (RCY-220)', () => {
 		const volume = await readActivityAggregate([IN], window.from, window.to, false);
 		expect(volume.map((row) => [row.where_tipo, row.user_id, row.n])).toEqual([[IN, null, 55]]);
 	}, 30000);
+
+	// THE PRODUCTION PATH, measured at the sql layer (review DE2): every row
+	// any statement of metricActivity carries into the process, counted by the
+	// query tap. Neither 400 rows of a section the reader cannot read nor 50
+	// more rows of an existing bucket may add one — a per-row read (the old
+	// body, or any reader that is not the aggregate) carries all of them.
+	test('metricActivity carries the same number of rows after N out-of-scope and same-bucket rows', async () => {
+		const carried = async (): Promise<{ rows: number; payload: unknown }> => {
+			const { result, report } = await runWithQueryTap('rcy220 activity rows', () =>
+				metricActivity([IN], 30),
+			);
+			const rows = report.callers.reduce((sum, caller) => sum + caller.sumRows, 0);
+			return { rows, payload: result };
+		};
+		const before = await carried();
+		try {
+			await seedActivity(OUT, 958004, 400);
+			await seedActivity(IN, 958001, 50);
+			const after = await carried();
+			expect(after.rows).toBe(before.rows);
+			// anti-vacuity: the seeded rows ARE in the window and counted
+			const total = (payload: unknown) =>
+				((payload as { days: { by_section: Record<string, number> }[] }).days ?? []).reduce(
+					(sum, day) => sum + (day.by_section[IN] ?? 0),
+					0,
+				);
+			expect(total(after.payload)).toBe(total(before.payload) + 50);
+		} finally {
+			// restore the counts the next leg pins (even when this leg is red)
+			await sql.unsafe(
+				`DELETE FROM matrix_activity WHERE string->'dd544'->0->>'value' = $1
+				   AND relation->'dd543'->0->>'section_id' IN ('958004')`,
+				[MARK],
+			);
+			await sql.unsafe(
+				`DELETE FROM matrix_activity WHERE id IN (
+				   SELECT id FROM matrix_activity
+				   WHERE string->'dd544'->0->>'value' = $1 AND string->'dd546'->0->>'value' = $2
+				     AND relation->'dd543'->0->>'section_id' = '958001'
+				   ORDER BY id DESC LIMIT 50)`,
+				[MARK, IN],
+			);
+		}
+	}, 60000);
 
 	test('metricActivity serves the same counts (legacy WHERE included), nothing of other sections', async () => {
 		const payload = await metricActivity([IN], 30);
