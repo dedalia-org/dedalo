@@ -244,12 +244,7 @@ const RESOLVED_FRAGMENT_FLOOR = 1500;
  * Dead anchors in a page another workstream holds open (Phase C, 2026-12-11). Each is that
  * owner's one-line fix; SHRINK-ONLY — the leg reds when an entry stops being dead.
  */
-const KNOWN_DEAD_ANCHORS: ReadonlyMap<string, string> = new Map([
-	[
-		'docs/core/areas/area_maintenance.md → ../../development/ts_install_internals.md#seed',
-		'KNOWN DEBT (C8 owns area_maintenance.md): the heading is "Seed — …"; the fix and this entry go together',
-	],
-]);
+const KNOWN_DEAD_ANCHORS: ReadonlyMap<string, string> = new Map([]);
 
 const WHY_ANCHORS_RESOLVE =
 	'A #fragment must be an id the BUILT page has. mkdocs slugs a heading its own way (no `--`, accents folded: `#what-is-dedalo`, not `#what-is-dédalo`), an explicit `{#id}` replaces the slug, and a repeated heading gets `_1`. Point the link at the heading as mkdocs names it, or give the heading an explicit `{#id}`.';
@@ -287,12 +282,6 @@ const LEGACY_ENVELOPE_PATTERNS: readonly RegExp[] = [
 ];
 const LEGACY_ENVELOPE_EXCLUDED_FILES: ReadonlySet<string> = new Set(['change_log.md']);
 const LEGACY_ENVELOPE_ALLOWED: readonly { file: string; line: string; reason: string }[] = [
-	{
-		file: 'docs/core/areas/area_maintenance.md',
-		line: 'Every handler returns the same envelope: `{ result, msg, errors }`.',
-		reason:
-			'KNOWN DEBT (C8 owns area_maintenance.md): the widget handler sentence predates envelope v2; the rewrite and this entry go together',
-	},
 	{
 		file: 'docs/core/client/index.md',
 		line: 'file of shared rendering **utilities** (e.g. `render_server_response_error`,',
