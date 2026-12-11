@@ -72,6 +72,12 @@ Merged since the last release; these ship with the next one.
     and says which schema was named. See
     [when init asks for the account](./install/publication_host_one_machine.md#when-init-asks-for-the-account).
 
+- **One oversized API request can no longer freeze or exhaust the server before it is refused.**
+
+    Every API request was limited in size (8 MB for a logged-in user), but not in shape: a request of a few megabytes holding millions of tiny items made the server spend seconds and gigabytes of memory checking it, freezing every other user, before it was refused. Each request is now measured before anything else is done with it — how many values it holds, how deeply they nest, how long its longest list is and how much text it carries — and one past a limit is refused at once with a "request exceeds its budget" message. Each request also has a work budget: what it asks the server to do is counted before it is done, and a request that asks for too much is refused instead of running for minutes. The limits are configuration keys (`SERVER_REQUEST_MAX_NODES`, `SERVER_REQUEST_MAX_DEPTH`, `SERVER_REQUEST_MAX_ARRAY`, `SERVER_REQUEST_MAX_STRING_BYTES`, `SERVER_REQUEST_WORK_UNITS`) far above anything the application sends; an installation with a legitimate need raises the key the message names.
+
+    Wire contract: `WC-2026-12-11-request-weight-budget`.
+
 - **Site builder: `provision adopt` no longer moves a tree a planted link names**
 
     Adopting a pre-instance install moves each release store and the audit trail into the new
@@ -106,6 +112,12 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-06-published-text-area-entities`.
 
+- **A published value is no longer altered by `$` sequences or `${…}` text it contains.**
+
+    Publishing text with reference tags (`get_diffusion_v5_references_html`) copied a reference whose stored data contained `$'`, `$&` or `` $` `` incorrectly — the published text repeated parts of itself, and a record with many such tags could stop the publication run by exhausting its memory. An RDF property built from a `text_format` template also replaced `${…}` text that an editor had typed inside a value. Both now publish the stored text exactly as written.
+
+    Wire contract: `WC-2026-12-11-diffusion-single-pass-substitution`.
+
 - **Published XML and RDF files are always well-formed XML.**
 
     A control character pasted into a field (a vertical tab from a word processor, for example) used to be copied into the published XML and RDF files, and every XML reader then refused the whole file and the merged feed. Such characters are now published as the replacement character `�`. The merged XML document of a publication that spans two sections no longer repeats the `<?xml …?>` declaration in the middle of the file.
@@ -121,16 +133,6 @@ Merged since the last release; these ship with the next one.
     The request now asks the same questions as **Update code**: it is refused, with the reason
     named, until the job or run has ended — or, for a run that needs a database restore, until the
     restore is done and the run is closed with `bun run update abort`.
-
-- **Propose probe files reads at most 5 000 directory entries, however many files a media folder holds.**
-
-    On a publication host's panel, **Propose probe files** looks through the public-quality media
-    folders for one published and one unpublished file. It stopped after 5 000 entries, but it
-    first listed and sorted each folder whole, so a flat folder (a quality with no per-folder
-    item limit) holding hundreds of thousands of files was read in full on every click. Each
-    folder is now read one entry at a time and the reading stops at the 5 000-entry bound. The
-    files proposed are the first in name order among the entries read, rather than across the
-    whole folder; the panel still checks both files before it saves them.
 
 - **Publication host: re-running init no longer drops a declared `audit_retention_months`.**
 
@@ -169,14 +171,16 @@ Merged since the last release; these ship with the next one.
     The run also checks that no process of the service user is left. If one is, the run halts
     before it changes anything, as it already did for the earlier owners.
 
-??? note "Wire contract — 6 entries"
+??? note "Wire contract — 8 entries"
 
     - `WC-2026-12-11-ai-usage-billed-total`
+    - `WC-2026-12-11-diffusion-single-pass-substitution`
     - `WC-2026-12-11-diffusion-xml-rdf-well-formed`
     - `WC-2026-12-11-image-request-run-door`
     - `WC-2026-12-11-media-access-mode-superuser-door`
     - `WC-2026-12-11-media-streams-named-entries`
     - `WC-2026-12-11-rag-query-bound-and-ask-ceiling`
+    - `WC-2026-12-11-request-weight-budget`
 
 ## 7.0.0-beta.10 — 2026-12-08
 
