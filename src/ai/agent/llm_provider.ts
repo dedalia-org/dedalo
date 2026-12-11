@@ -41,11 +41,19 @@ export interface AgentAssistantTurn {
 	usage?: AgentTurnUsage;
 }
 
-/** Token usage for one provider turn (all fields optional/provider-dependent). */
+/**
+ * Token usage for one provider turn (all fields optional/provider-dependent).
+ * `total_tokens` is the BILLED figure — every category the provider reported,
+ * derived from its whole usage object by `billedTokensOf` (src/ai/usage_tokens.ts),
+ * so a category no field below names still reaches the spend settlement
+ * (RCY-082). The named fields are the reporting breakdown.
+ */
 export interface AgentTurnUsage {
 	input_tokens?: number;
 	output_tokens?: number;
+	cache_creation_input_tokens?: number;
 	cache_read_input_tokens?: number;
+	total_tokens?: number;
 }
 
 /**

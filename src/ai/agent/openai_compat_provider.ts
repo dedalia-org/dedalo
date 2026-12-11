@@ -18,6 +18,7 @@
  */
 
 import { DedaloError } from '../../core/errors/index.ts';
+import { billedTokensOf } from '../usage_tokens.ts';
 import { assertJudgedTurn } from './egress_door.ts';
 import type {
 	AgentAssistantTurn,
@@ -350,5 +351,9 @@ function extractUsage(decoded: Record<string, unknown>): AgentTurnUsage | undefi
 	const outTok = usage.completion_tokens ?? usage.output_tokens;
 	if (typeof inTok === 'number') out.input_tokens = inTok;
 	if (typeof outTok === 'number') out.output_tokens = outTok;
+	// The BILLED figure from the whole object (RCY-082): a category neither
+	// name above carries (an Anthropic-shaped endpoint's cache writes) still settles.
+	const billed = billedTokensOf(usage);
+	if (billed !== null) out.total_tokens = billed;
 	return Object.keys(out).length > 0 ? out : undefined;
 }

@@ -337,12 +337,20 @@ async function askAction(rqo: Rqo, context: RagApiContext): Promise<ApiResult> {
 	}
 }
 
-/** The answer's reported usage as one token count, or undefined when none was reported. */
-function askUsageTokens(usage: { inputTokens?: number; outputTokens?: number } | undefined) {
+/**
+ * The answer's reported usage as one token count (the billed total floors the
+ * named parts — RCY-082), or undefined when none was reported.
+ */
+export function askUsageTokens(
+	usage: { inputTokens?: number; outputTokens?: number; totalTokens?: number } | undefined,
+): number | undefined {
 	const parts = [usage?.inputTokens, usage?.outputTokens].filter(
 		(value): value is number => typeof value === 'number' && Number.isFinite(value),
 	);
-	return parts.length === 0 ? undefined : parts.reduce((sum, value) => sum + value, 0);
+	const total = usage?.totalTokens;
+	const named = parts.reduce((sum, value) => sum + value, 0);
+	if (typeof total === 'number' && Number.isFinite(total)) return Math.max(total, named);
+	return parts.length === 0 ? undefined : named;
 }
 
 // ─────────────────────────────── multimodal (images) ───────────────────────────────

@@ -48,7 +48,7 @@ Every assistant setting lives in `../private/.env` and is read once at boot. All
 
 ### AI spend limits
 
-Every conversation turn is one **run** against the user's daily AI limits, checked before the model is called. A run reserves the most output it can produce (the model's per-turn output limit times the twelve turns a run may take) and is then charged the tokens the model reports; a model that reports no usage keeps the whole reservation charged. A user whose limit is used up gets `ai.budget_exhausted` (429) with the time it resets (midnight UTC) — as a normal error, never an opened stream. Nobody is exempt, administrators and root included. The searches the assistant makes inside a conversation belong to that run.
+Every conversation turn is one **run** against the user's daily AI limits, checked before the model is called. Before **each** model call a run reserves that call's most possible cost — an upper bound of its input (the request's bytes, each image at a fixed ceiling) plus the model's per-turn output limit — and a call that would pass the limit is refused before it is made. After the call the reservation is replaced by every token the model reports: input, output, and the tokens it wrote to or read from its prompt cache. A model that reports no usage, or a call that fails, keeps the whole reservation charged. A user whose limit is used up gets `ai.budget_exhausted` (429) with the time it resets (midnight UTC) — as a normal error, never an opened stream. Nobody is exempt, administrators and root included. The searches the assistant makes inside a conversation belong to that run.
 
 The limits are **not** `.env` settings: they are data, edited in the *AI usage* group of each profile and of each user (Administration).
 

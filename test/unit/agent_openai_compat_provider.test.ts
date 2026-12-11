@@ -148,7 +148,7 @@ describe('openai-compat provider — non-streaming parse', () => {
 		const turn = await provider.createTurn(judgedQ(TOOLS));
 		expect(turn.text).toBe('ANSWER');
 		expect(turn.stop_reason).toBe('end_turn');
-		expect(turn.usage).toEqual({ input_tokens: 10, output_tokens: 5 });
+		expect(turn.usage).toEqual({ input_tokens: 10, output_tokens: 5, total_tokens: 15 });
 	});
 
 	test('quirk: finish_reason "stop" with tool_calls still maps to tool_use', () => {
@@ -241,7 +241,7 @@ describe('openai-compat provider — SSE streaming parse', () => {
 		const turn = await provider.createTurn(judgedQ([]), (delta) => deltas.push(delta));
 		expect(turn.text).toBe('Hello');
 		expect(turn.stop_reason).toBe('end_turn');
-		expect(turn.usage).toEqual({ input_tokens: 3, output_tokens: 2 });
+		expect(turn.usage).toEqual({ input_tokens: 3, output_tokens: 2, total_tokens: 5 });
 		expect(deltas.filter((d) => d.type === 'text_delta').length).toBe(2);
 	});
 

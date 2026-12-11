@@ -15,6 +15,7 @@
 
 import { trimChars } from '../../core/concepts/linear_text.ts';
 import { DedaloError } from '../../core/errors/index.ts';
+import { billedTokensOf } from '../usage_tokens.ts';
 
 /** One grounding passage handed to the LLM (provenance + the text to cite). */
 export interface LlmPassage {
@@ -49,6 +50,8 @@ export interface LlmGenerateOptions {
 export interface LlmUsage {
 	inputTokens?: number;
 	outputTokens?: number;
+	/** Every billed category the endpoint reported (`billedTokensOf`, RCY-082). */
+	totalTokens?: number;
 	[k: string]: number | undefined;
 }
 
@@ -203,6 +206,10 @@ function extractUsage(decoded: unknown): LlmUsage | undefined {
 	const outTok = usage.completion_tokens ?? usage.output_tokens;
 	if (typeof inTok === 'number') out.inputTokens = inTok;
 	if (typeof outTok === 'number') out.outputTokens = outTok;
+	// The BILLED figure from the whole object (RCY-082): the ask settlement
+	// charges it, so a category neither name above carries still counts.
+	const billed = billedTokensOf(usage);
+	if (billed !== null) out.totalTokens = billed;
 	return Object.keys(out).length > 0 ? out : undefined;
 }
 

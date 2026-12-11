@@ -32,6 +32,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { readEnv } from '../../config/env.ts';
 import { readString } from '../../config/readers.ts';
 import { DedaloError } from '../../core/errors/index.ts';
+import { billedTokensOf } from '../usage_tokens.ts';
 import { assertJudgedTurn } from './egress_door.ts';
 import type {
 	AgentAssistantTurn,
@@ -40,6 +41,7 @@ import type {
 	AgentToolUse,
 	AgentTranscriptEntry,
 	AgentTurnDelta,
+	AgentTurnUsage,
 	JudgedTurnRequest,
 } from './llm_provider.ts';
 
@@ -55,24 +57,35 @@ export interface AnthropicProviderOptions {
 	apiKeyEnvKey?: string;
 	/** Per-turn output-token cap (default DEDALO_AGENT_MAX_TOKENS, then 16000). */
 	maxTokens?: number;
+	/**
+	 * TRANSPORT SEAM (tests only): a client whose `messages.stream` answers
+	 * offline, so a gate drives THIS class's request/usage mapping without a
+	 * network or a key. Production never passes it: the key stays mandatory.
+	 */
+	client?: Pick<Anthropic, 'messages'>;
+}
+
+/** The configured API key, or a typed refusal: the agent never runs keyless. */
+function requiredApiKey(options: AnthropicProviderOptions): string {
+	const keyName = options.apiKeyEnvKey ?? 'ANTHROPIC_API_KEY';
+	const apiKey = readEnv(keyName);
+	if (apiKey === undefined || apiKey === '') {
+		throw new DedaloError('ai.provider_failed', {
+			message: `AnthropicProvider requires ${keyName} (private/.env or process env). The agent fails closed without credentials.`,
+			coordinates: { env_key: keyName },
+		});
+	}
+	return apiKey;
 }
 
 export class AnthropicProvider implements AgentLlmProvider {
 	readonly name = 'anthropic';
-	private readonly client: Anthropic;
+	private readonly client: Pick<Anthropic, 'messages'>;
 	private readonly model: string;
 	private readonly maxTokens: number;
 
 	constructor(options: AnthropicProviderOptions = {}) {
-		const keyName = options.apiKeyEnvKey ?? 'ANTHROPIC_API_KEY';
-		const apiKey = readEnv(keyName);
-		if (apiKey === undefined || apiKey === '') {
-			throw new DedaloError('ai.provider_failed', {
-				message: `AnthropicProvider requires ${keyName} (private/.env or process env). The agent fails closed without credentials.`,
-				coordinates: { env_key: keyName },
-			});
-		}
-		this.client = new Anthropic({ apiKey });
+		this.client = options.client ?? new Anthropic({ apiKey: requiredApiKey(options) });
 		this.model = options.model ?? readString('AGENT_MODEL');
 		this.maxTokens = options.maxTokens ?? defaultMaxTokens();
 	}
@@ -143,13 +156,27 @@ export class AnthropicProvider implements AgentLlmProvider {
 			stop_reason: stopReason,
 			// Echoed verbatim on replay — this is how thinking blocks survive.
 			provider_content: response.content,
-			usage: {
-				input_tokens: response.usage.input_tokens,
-				output_tokens: response.usage.output_tokens,
-				cache_read_input_tokens: response.usage.cache_read_input_tokens ?? undefined,
-			},
+			usage: turnUsageFromAnthropic(response.usage),
 		};
 	}
+}
+
+/**
+ * The SDK's usage as an AgentTurnUsage. `total_tokens` is derived from the WHOLE
+ * usage object (`billedTokensOf`): under the cache breakpoints below
+ * `input_tokens` is only what follows the last breakpoint, and everything
+ * written to the cache is the separate `cache_creation_input_tokens` — a
+ * settlement that summed named fields refunded it (RCY-082).
+ */
+export function turnUsageFromAnthropic(usage: Anthropic.Usage): AgentTurnUsage {
+	const billed = billedTokensOf(usage);
+	return {
+		input_tokens: usage.input_tokens,
+		output_tokens: usage.output_tokens,
+		cache_creation_input_tokens: usage.cache_creation_input_tokens ?? undefined,
+		cache_read_input_tokens: usage.cache_read_input_tokens ?? undefined,
+		...(billed !== null ? { total_tokens: billed } : {}),
+	};
 }
 
 /** The per-turn output cap from config (shared by catalog-built providers). */
