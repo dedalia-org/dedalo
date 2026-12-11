@@ -257,9 +257,11 @@ function likeLiteral(text: string): string {
  *
  * The cap counts TERMS, not language rows (RCY-266): rows are grouped by term_id before the
  * LIMIT, so a 3-language thesaurus no longer spends 3 of the 10 places on one term. With
- * `key.lang`, a table that has a `lang` column contributes only that language's rows (a
- * lang-less table, all of its rows); the label is MIN(term) of what is left — deterministic,
- * and the requested language's own whenever the term has a row in it.
+ * `key.lang` the LABEL is that language's (MIN(term) of the term's rows in it, or of a
+ * lang-less table's rows) and, for a term with no row in it, FALLS BACK to MIN(term) of every
+ * language — an untranslated term stays listed (review 2026-12-11: filtering its rows out
+ * dropped an indexation fact from the public answer with no notice). Deterministic either way;
+ * one row per term_id.
  *
  * The LIKE on the quoted component_tipo is a cheap PRE-filter only (form-agnostic: a tipo is
  * always a JSON string); the JSON_TABLE match decides.
@@ -273,7 +275,13 @@ export function termsForLocatorSql(
     .map(source => (typeof source === 'string' ? { table: source, hasLang: false } : source))
     .map(({ table, hasLang }) => `SELECT term_id, term, indexation, ${hasLang ? 'lang' : 'NULL'} AS term_lang FROM ${table}`)
     .join('\n        UNION ALL\n        ');
+  // The label's language, bound FIRST: its placeholder is in the SELECT list, before WHERE's.
+  const label =
+    key.lang === undefined
+      ? 'MIN(t.term)'
+      : 'COALESCE(MIN(CASE WHEN t.term_lang = ? OR t.term_lang IS NULL THEN t.term END), MIN(t.term))';
   const params = [
+    ...(key.lang === undefined ? [] : [key.lang]),
     `%${likeLiteral(JSON.stringify(key.component_tipo))}%`,
     String(key.section_id),
     key.component_tipo,
@@ -284,13 +292,8 @@ export function termsForLocatorSql(
     sectionTipoClause = ' AND loc.section_tipo = ?';
     params.push(key.section_tipo);
   }
-  let langClause = '';
-  if (key.lang !== undefined) {
-    langClause = ' AND (t.term_lang = ? OR t.term_lang IS NULL)';
-    params.push(key.lang);
-  }
   const sql = `
-      SELECT t.term_id, MIN(t.term) AS term
+      SELECT t.term_id, ${label} AS term
       FROM (
         ${union}
       ) t,
@@ -304,7 +307,7 @@ export function termsForLocatorSql(
         )
       ) AS loc
       WHERE t.indexation LIKE ?
-        AND loc.section_id = ? AND loc.component_tipo = ? AND loc.tag_id = ?${sectionTipoClause}${langClause}
+        AND loc.section_id = ? AND loc.component_tipo = ? AND loc.tag_id = ?${sectionTipoClause}
       GROUP BY t.term_id
       ORDER BY t.term_id
       LIMIT ${MAX_TERMS}

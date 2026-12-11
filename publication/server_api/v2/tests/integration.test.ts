@@ -223,8 +223,8 @@ async function mockDbExecute(_db: string, sql: string, params: unknown[] = []): 
     // what is tested here: params [like, section_id, component_tipo, tag_id, section_tipo?].
     const at = (section_tipo: string, section_id: string, component_tipo: string, tag_id: string) =>
       ({ section_tipo, section_id, component_tipo, tag_id });
-    // A trailing lang param (RCY-266) is the language filter, not the section_tipo.
-    const keys = s.includes('t.term_lang = ?') ? (params as string[]).slice(0, -1) : (params as string[]);
+    // A LEADING lang param (RCY-266) is the label's language, not a key.
+    const keys = s.includes('t.term_lang = ?') ? (params as string[]).slice(1) : (params as string[]);
     const [, sectionId, componentTipo, tagId, sectionTipo] = keys;
     const matches = (l: ReturnType<typeof at>) =>
       l.section_id === sectionId && l.component_tipo === componentTipo && l.tag_id === tagId
@@ -1027,7 +1027,7 @@ describe('thesaurus tables are discovered when AV_THESAURUS_TABLES is unset', ()
     expect(read).toEqual(avSchema.thesaurusTables ?? [THESAURUS]);
     // RCY-266: the terms are asked for in the language of the transcription served.
     expect(terms?.sql).toContain('t.term_lang = ?');
-    expect(terms?.params.at(-1)).toBe('lg-eng');
+    expect(terms?.params[0]).toBe('lg-eng');
   });
 });
 

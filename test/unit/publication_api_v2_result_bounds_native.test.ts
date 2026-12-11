@@ -29,7 +29,9 @@
  *       matches survive 600 large coarse candidates ordered before them.
  *   L — RCY-266: a thesaurus published one row per (term, lang). The cap counts TERMS (12 terms
  *       × 3 languages index the locator: 10 distinct term_ids come back, never 4), with `lang`
- *       every label is that language's, and a table without a `lang` column keeps all its rows.
+ *       every label is that language's, a language no term is translated into still lists every
+ *       term (labelled from another language), and a table without a `lang` column keeps all
+ *       its rows.
  *
  * W7 review 2 #2/#3/#4/#11/#13 — EVERY call shape's probe, through the real service, against
  * the real database: a recording seam forwards each statement to the real pool ({ probes:
@@ -236,6 +238,7 @@ if (leg === 'L') {
   const langTable = { table: '\`${TERMS_LANG}\`', hasLang: true };
   out = {
     spa: await terms([langTable], 'lg-spa'),
+    deu: await terms([langTable], 'lg-deu'),
     none: (await terms([langTable], undefined)).map(row => row.term_id),
     langless: (await terms(['\`${TERMS_B}\`'], 'lg-eng')).map(row => row.term_id).sort(),
   };
@@ -516,6 +519,7 @@ describe('Publication API v2: AV terms per language (RCY-266)', () => {
 	test('L: the cap counts terms, not language rows; with lang every label is that language', async () => {
 		const result = (await runLeg('L')) as {
 			spa: { term_id: string; term: string }[];
+			deu: { term_id: string; term: string }[];
 			none: string[];
 			langless: string[];
 		};
@@ -523,6 +527,10 @@ describe('Publication API v2: AV terms per language (RCY-266)', () => {
 		// Old: DISTINCT (term_id, term) LIMIT 10 over 3 language rows per term = 4 terms.
 		expect(result.spa.map((row) => row.term_id)).toEqual(firstTen);
 		expect(result.spa.every((row) => row.term.startsWith('lg-spa:'))).toBe(true);
+		// An UNTRANSLATED term stays listed, labelled from another language (MIN(term): lg-cat):
+		// a language filter used to drop every term with no row in it (review 2026-12-11).
+		expect(result.deu.map((row) => row.term_id)).toEqual(firstTen);
+		expect(result.deu.every((row) => row.term.startsWith('lg-cat:'))).toBe(true);
 		expect(result.none).toEqual(firstTen);
 		// A table without a lang column is not filtered away by the language.
 		expect(result.langless).toEqual(['z_match_numbers', 'z_match_strings', 'z_other_section']);
