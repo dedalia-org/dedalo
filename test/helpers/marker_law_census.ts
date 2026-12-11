@@ -25,22 +25,30 @@
  *    and a renamed door stays one;
  *  - `fs`: a filesystem write call.
  *
- * A unit is GUARDED when its code calls `assertTestDatabase(` — or, for an `fs`
- * seam only, the media root's unconditional door `requireTestMediaRoot(` — or it
- * calls (by resolved reference) a writer-root unit that is guarded (fixpoint): a
- * helper composing `ensureSituation` is guarded by it.
+ * A unit is GUARDED, IN ORDER, when its first guard comes before its first write.
+ * Its guard: its own `assertTestDatabase(` (for an `fs` seam also the media root's
+ * unconditional door `requireTestMediaRoot(`), or a CALL to a writer-root unit that
+ * is guarded (fixpoint: a helper composing `ensureSituation` is guarded by it). Its
+ * write: its own seam, or a reference to a unit that can write unguarded. So a guard
+ * after the write, or a write before the guarded callee, guards nothing.
  *
- * THE VERDICT, per EXPORTED unit (and every `<module>` body): walking its resolved
- * references through UNGUARDED writer-root units, does it reach a unit with a
- * seam? Then it can write without the marker, and the census names it with the
- * path that does. Units of files exempt BY FILE (declared not to be test-data
- * writers) are neither walked nor judged.
+ * THE VERDICT, per ENTRY unit — exported, exported by list (`export { f }`), the
+ * `<module>` body, or code that RUNS AT IMPORT (a non-function const, a wrapped
+ * IIFE, a private declaration followed by module-level code): walking its resolved
+ * references through UNGUARDED writer-root units, does it reach a unit with a seam?
+ * Then it can write without the marker, and the census names it with the path that
+ * does. A file exemption is per SEAM KIND (a file declared to write no data is exempt
+ * from `fs`; a database write landing in it is still judged); a unit of an exempt kind
+ * is neither walked nor judged for that kind.
  *
- * HONEST LIMITS. ORDER is not checked: a guarded unit is one that asks the marker
- * somewhere in its code (the rule-2 rollback probe proves, door by door, that the
- * guard comes first). An engine unit's own writes count through the closure only
- * when they reach a matrix primitive; an engine write to a non-matrix table is a
- * seam only by the named doors below.
+ * HONEST LIMITS. Order is TEXTUAL within a unit: a writer closure defined above the
+ * guarded closures that call it reads as a write before the guard (fail-closed: define
+ * it after them), and a DEAD guard (`if (false) await assertTestDatabase(…)`) still
+ * reads as a guard — the rule-2 rollback probe, which calls EVERY guard site's door
+ * with dummy arguments, is what proves by outcome that each guard runs and runs first.
+ * An engine unit's own writes count through the closure only when they reach a matrix
+ * primitive; an engine write to a non-matrix table is a seam only by the named doors
+ * below.
  */
 
 import { readFileSync } from 'node:fs';
@@ -103,6 +111,8 @@ export interface MarkerLawCensus {
 	readonly exemptStillWriting: string[];
 	/** Writer-root files with at least one unit carrying a seam (of either kind). */
 	readonly writerFiles: string[];
+	/** The seam KINDS each writer file's own code carries. */
+	readonly writerFileKinds: Readonly<Record<string, SeamKind[]>>;
 	/** Exported writer-root units that reach a seam through no guard. */
 	readonly unguarded: UnguardedWriter[];
 }
@@ -128,44 +138,130 @@ const fileOf = (key: string): string => key.slice(0, key.indexOf('#'));
 const nameOf = (key: string): string => key.slice(key.indexOf('#') + 1);
 
 /**
- * Does the unit's code RUN, or is it reachable, from outside the file? An ENTRY is:
- *  - the `<module>` body, and an EXPORTED declaration;
- *  - a non-exported `const`/`let`/`var` whose initialiser is not a function (it runs
- *    at import);
- *  - a non-exported function or class FOLLOWED by module-level code: the analyser's
- *    line-based splitter credits every column-0 statement to the declaration above it
- *    (a preload's `if (…) { … }` after a helper function, a top-level `afterAll(…)`),
- *    so a body that goes on after the declaration's own closing `}` carries code that
- *    runs at import.
- * A private function with nothing after it runs only when an entry calls it, which
- * the walk follows.
+ * The local names a file exports by LIST — `export { a, b as c }` (not a re-export
+ * `… from`) and `export default a;`. The line splitter credits such a line to the
+ * declaration ABOVE it, so the listed declaration itself would look private.
  */
-function isEntry(key: string, code: string): boolean {
-	if (nameOf(key) === '<module>') return true;
+function listExportedNames(code: string): Set<string> {
+	const names = new Set<string>();
+	for (const match of code.matchAll(/^export\s*\{([^}]*)\}(\s*from\b)?/gm)) {
+		if (match[2] !== undefined) continue;
+		for (const item of (match[1] ?? '').split(',')) {
+			const local = item
+				.trim()
+				.replace(/^type\s+/, '')
+				.split(/\s+as\s+/)[0]
+				?.trim();
+			if (local !== undefined && /^[A-Za-z_$][\w$]*$/.test(local)) names.add(local);
+		}
+	}
+	for (const match of code.matchAll(/^export\s+default\s+([A-Za-z_$][\w$]*)\s*;?\s*$/gm)) {
+		if (match[1] !== undefined) names.add(match[1]);
+	}
+	return names;
+}
+
+const FUNCTION_DECLARATION = /^(?:async\s+)?function\b|^(?:abstract\s+)?class\b/;
+/**
+ * `const f = function …` / `async function …` / `(params) =>` / `async (params) =>` /
+ * `ident =>`. (A WRAPPED one — `(async () => {…})()` — matches too; its closing line's
+ * call is what marks it as code that runs at import, see isEntry.)
+ */
+const FUNCTION_INITIALISER =
+	/^(?:const|let|var)\s+[A-Za-z0-9_$]+(?:\s*:[^=]+)?\s*=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*(?::[^=]+)?=>|[A-Za-z0-9_$]+\s*=>)/;
+
+/** A local `export { … }` list (or `export default name;`) — a declaration, never code that runs. */
+const EXPORT_LIST =
+	/^export\s*(?:\{[^}]*\}(?!\s*from\b)|default\s+[A-Za-z_$][\w$]*\s*(?:;|$))[^\n]*$/gm;
+
+/**
+ * A column-0 CLOSING-only line — `}`, `};`, `})();`, `}('x');`, `];`, `);`, `}));` — never
+ * a multi-line signature's `): Promise<void> {`.
+ */
+const DECLARATION_END = /^[}\])][)\]}]*(?:\([^()]*\))?[)\]}]*;?\s*$/;
+
+/** Bracket balance of one line (strings not parsed: a heuristic for one-line declarations). */
+function balanced(line: string): boolean {
+	let depth = 0;
+	for (const char of line) {
+		if (char === '{' || char === '(' || char === '[') depth++;
+		else if (char === '}' || char === ')' || char === ']') depth--;
+	}
+	return depth === 0;
+}
+
+/**
+ * Does the unit's code RUN, or is it reachable, from outside the file? An ENTRY is:
+ *  - an EXPORTED declaration, a declaration exported by LIST (`export { f }`,
+ *    `export default f;`), and the `<module>` body (imports and statements: never a
+ *    definition, so the rules below always make it one);
+ *  - a non-exported `const`/`let`/`var` whose initialiser is not a plain function —
+ *    a value, a call, a wrapped IIFE `(async () => {…})()` — or a function CALLED where
+ *    it is defined (`= function () {…}()`): it runs at import;
+ *  - a non-exported definition FOLLOWED by module-level code: the analyser's line-based
+ *    splitter credits every column-0 statement to the declaration above it (a preload's
+ *    `if (…) { … }` after a helper, a top-level `afterAll(…)`), so a body that goes on
+ *    after the declaration's own end carries code that runs at import.
+ * A private function with nothing after it runs only when an entry calls it, which the
+ * walk follows.
+ */
+function isEntry(key: string, code: string, listed: ReadonlySet<string>): boolean {
+	if (listed.has(key)) return true;
 	const text = code.trimStart();
 	if (/^export\b/.test(text)) return true;
-	const declaration = /^(?:async\s+)?function\b|^(?:abstract\s+)?class\b/.test(text);
-	if (!declaration) {
-		// `const f = (…) => …` / `const f = function …` / `const f = async (…) => …` defines, the rest runs
-		return !/^(?:const|let|var)\s+[A-Za-z0-9_$]+(?:\s*:[^=]+)?\s*=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*(?::[^=]+)?=>|[A-Za-z0-9_$]+\s*=>)/.test(
-			text,
-		);
+	// an `export { … }` list credited to this unit by the splitter is not code that runs
+	const lines = text.replace(EXPORT_LIST, '').split('\n');
+	const first = lines[0] ?? '';
+	// the declaration's own end: its first line when that line closes itself, else the
+	// first column-0 closing line (`}` / `};` / `})();` / `];` / `);`)
+	const end =
+		balanced(first) && /[;}]\s*$/.test(first)
+			? 0
+			: lines.findIndex((line, index) => index > 0 && DECLARATION_END.test(line));
+	if (end === -1) return true; // no recognisable end: judge it (fail-closed)
+	if (lines.slice(end + 1).some((line) => line.trim() !== '')) return true;
+	if (FUNCTION_DECLARATION.test(text)) return false;
+	if (!FUNCTION_INITIALISER.test(text)) return true;
+	// a function expression called where it is defined: its closing line (or, one-line,
+	// the line itself) goes on with a call — `})();`, `}();`, `}('x');`
+	return /[})]\s*\(/.test(lines[end] ?? '');
+}
+
+const escapeName = (name: string): string => name.replace(/\$/g, '\\$');
+
+/**
+ * Where `body` first REFERS to `target` (its declaration name, `\bname\b`) — or, with
+ * `call`, first CALLS it (`name(`). Null when the name is not spelled there (an alias,
+ * a namespace, a `default`): the caller decides which way that fails closed.
+ */
+function positionOf(body: string, target: string, call: boolean): number | null {
+	const name = nameOf(target);
+	if (!/^[A-Za-z_$][\w$]*$/.test(name)) return null;
+	const pattern = new RegExp(`(?<![\\w$.])${escapeName(name)}${call ? '\\s*\\(' : '(?![\\w$])'}`);
+	const match = pattern.exec(body);
+	return match === null ? null : match.index;
+}
+
+/** The first index any of `patterns` matches in `body`, or Infinity. */
+function firstIndex(body: string, patterns: readonly RegExp[]): number {
+	let first = Number.POSITIVE_INFINITY;
+	for (const pattern of patterns) {
+		const match = pattern.exec(body);
+		if (match !== null && match.index < first) first = match.index;
 	}
-	// the declaration's own end: the first column-0 `}` line
-	const lines = code.split('\n');
-	const end = lines.findIndex((line, index) => index > 0 && /^};?\s*$/.test(line));
-	return end !== -1 && lines.slice(end + 1).some((line) => line.trim() !== '');
+	return first;
 }
 
 /**
  * The census over the real tree, plus planted files (controls) whose text comes from
- * `overlay`. `exemptFiles` are exempt BY FILE (neither judged nor walked);
- * `exemptDeclarations` (`file#declaration`) are declared not to be test-data writes:
- * never reported, and a CUT for the walk — a caller writing only through one is not
- * reported either.
+ * `overlay`. `exemptFiles` maps a file to the seam KINDS it is exempt from (a file
+ * declared to write no data is exempt from `fs` only: a database write landing in it is
+ * judged like any other); `exemptDeclarations` (`file#declaration`) are declared not to
+ * be test-data writes: never reported, and a CUT for the walk — a caller writing only
+ * through one is not reported either.
  */
 export function markerLawCensus(
-	exemptFiles: ReadonlySet<string>,
+	exemptFiles: ReadonlyMap<string, ReadonlySet<SeamKind>>,
 	exemptDeclarations: ReadonlySet<string> = new Set(),
 	overlay: ReadonlyMap<string, string> = new Map(),
 ): MarkerLawCensus {
@@ -184,11 +280,34 @@ export function markerLawCensus(
 		}
 		return code;
 	};
-	const judged = (key: string): boolean => {
+	const judged = (key: string, kind: SeamKind): boolean => {
 		const file = fileOf(key);
-		return inWriterRoots(file) && !exemptFiles.has(file);
+		return inWriterRoots(file) && exemptFiles.get(file)?.has(kind) !== true;
 	};
+	/** Declarations exported by list, per writer-root file. */
+	const listed = new Set<string>();
+	for (const file of new Set([...roots, ...[...overlay.keys()].filter(inWriterRoots)])) {
+		for (const name of listExportedNames(stripComments(read(file)))) listed.add(`${file}#${name}`);
+	}
 
+	/** Where the unit's OWN code first writes (raw seam, or for `db` a derived engine door). */
+	const ownWrite = new Map<string, number>();
+	const ownWriteOf = (key: string, kind: SeamKind): number => {
+		const memo = `${kind}:${key}`;
+		let at = ownWrite.get(memo);
+		if (at === undefined) {
+			const body = codeOf(key);
+			at = firstIndex(body, kind === 'fs' ? FS_SEAMS : DB_SEAMS);
+			if (kind === 'db') {
+				for (const target of closure.edgesOf(key).keys()) {
+					if (inWriterRoots(fileOf(target)) || !closure.members.has(target)) continue;
+					at = Math.min(at, positionOf(body, target, false) ?? 0);
+				}
+			}
+			ownWrite.set(memo, at);
+		}
+		return at;
+	};
 	/** The seam of a unit's OWN code, per kind, or null (memoised: the walks ask often). */
 	const seams = new Map<string, string | null>();
 	const seamOf = (key: string, kind: SeamKind): string | null => {
@@ -207,20 +326,46 @@ export function markerLawCensus(
 		return null;
 	};
 
-	const units = [...closure.bodies.keys()].filter(judged);
+	const allUnits = [...closure.bodies.keys()];
+	/**
+	 * GUARDED, in ORDER: the unit's first guard — its own `assertTestDatabase(` (or, for
+	 * `fs`, `requireTestMediaRoot(`), or a CALL to a guarded unit — comes before its first
+	 * write: its own seam, or a reference to a unit that can write unguarded. A guard after
+	 * the write, or a write before a guarded callee, guards nothing. Monotone fixpoint (a
+	 * unit joining the set only moves guards earlier and writes later).
+	 */
 	const guardedBy = (kind: SeamKind): Set<string> => {
-		const own = (body: string) => DB_GUARD.test(body) || (kind === 'fs' && MEDIA_GUARD.test(body));
-		const guarded = new Set(units.filter((key) => own(codeOf(key))));
+		const units = allUnits.filter((key) => judged(key, kind));
+		const reaches = new Map<string, boolean>();
+		const reachesSeam = (key: string): boolean => {
+			let answer = reaches.get(key);
+			if (answer === undefined) {
+				answer =
+					unguardedPath(closure, key, kind, new Set(), (k) => judged(k, kind), seamOf) !== null;
+				reaches.set(key, answer);
+			}
+			return answer;
+		};
+		const guards = kind === 'fs' ? [DB_GUARD, MEDIA_GUARD] : [DB_GUARD];
+		const guarded = new Set<string>();
 		for (let changed = true; changed; ) {
 			changed = false;
 			for (const key of units) {
 				if (guarded.has(key)) continue;
+				const body = codeOf(key);
+				let guard = firstIndex(body, guards);
+				let write = ownWriteOf(key, kind);
 				for (const target of closure.edgesOf(key).keys()) {
+					if (target === key) continue;
 					if (guarded.has(target)) {
-						guarded.add(key);
-						changed = true;
-						break;
+						guard = Math.min(guard, positionOf(body, target, true) ?? Number.POSITIVE_INFINITY);
+					} else if (judged(target, kind) && reachesSeam(target)) {
+						write = Math.min(write, positionOf(body, target, false) ?? 0);
 					}
+				}
+				if (guard < write) {
+					guarded.add(key);
+					changed = true;
 				}
 			}
 		}
@@ -230,41 +375,47 @@ export function markerLawCensus(
 	const unguarded: UnguardedWriter[] = [];
 	const exemptStillWriting = new Set<string>();
 	for (const kind of ['db', 'fs'] as const) {
+		const judgedK = (key: string) => judged(key, kind);
 		const guarded = guardedBy(kind);
 		// an exempt declaration is a cut: the walk never enters it
 		const cut = new Set([...guarded, ...exemptDeclarations]);
 		for (const key of exemptDeclarations) {
-			if (guarded.has(key) || !judged(key)) continue;
+			if (guarded.has(key) || !judgedK(key)) continue;
 			const blocked = new Set([...cut].filter((other) => other !== key));
-			if (unguardedPath(closure, key, kind, blocked, judged, seamOf) !== null) {
+			if (unguardedPath(closure, key, kind, blocked, judgedK, seamOf) !== null) {
 				exemptStillWriting.add(key);
 			}
 		}
-		for (const entry of units) {
-			if (cut.has(entry) || !isEntry(entry, codeOf(entry))) continue;
-			const path = unguardedPath(closure, entry, kind, cut, judged, seamOf);
+		for (const entry of allUnits) {
+			if (!judgedK(entry) || cut.has(entry) || !isEntry(entry, codeOf(entry), listed)) continue;
+			const path = unguardedPath(closure, entry, kind, cut, judgedK, seamOf);
 			if (path !== null) {
-				unguarded.push({
-					key: entry,
-					kind,
-					path: path.path,
-					seam: path.seam,
-				});
+				unguarded.push({ key: entry, kind, path: path.path, seam: path.seam });
 			}
 		}
 	}
-	// Every writer-root file with a writing unit — exempt files included (their exemption's
-	// staleness is judged against this list).
-	const writerFiles = [
-		...new Set(
-			[...closure.bodies.keys()]
-				.filter((key) => inWriterRoots(fileOf(key)))
-				.filter((key) => seamOf(key, 'db') !== null || seamOf(key, 'fs') !== null)
-				.map(fileOf),
-		),
-	].sort();
+	// Every writer-root file with a writing unit, and the KINDS it writes — exempt files
+	// included (each exemption's staleness is judged against this, per kind).
+	const writerFileKinds: Record<string, SeamKind[]> = {};
+	for (const key of allUnits) {
+		const file = fileOf(key);
+		if (!inWriterRoots(file)) continue;
+		for (const kind of ['db', 'fs'] as const) {
+			if (seamOf(key, kind) === null) continue;
+			const kinds = writerFileKinds[file] ?? [];
+			if (!kinds.includes(kind)) kinds.push(kind);
+			writerFileKinds[file] = kinds;
+		}
+	}
+	const writerFiles = Object.keys(writerFileKinds).sort();
 	unguarded.sort((a, b) => (a.key + a.kind).localeCompare(b.key + b.kind));
-	return { closure, writerFiles, unguarded, exemptStillWriting: [...exemptStillWriting].sort() };
+	return {
+		closure,
+		writerFiles,
+		writerFileKinds,
+		unguarded,
+		exemptStillWriting: [...exemptStillWriting].sort(),
+	};
 }
 
 /** Breadth-first from `entry` through unguarded judged units: the first path to a unit with a seam. */

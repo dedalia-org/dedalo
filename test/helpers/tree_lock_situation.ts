@@ -162,7 +162,7 @@ export function treeSituation(tld: string, table = 'matrix_test'): TreeSituation
 }
 
 export async function ensureTreeSituation(tree: TreeSituation): Promise<void> {
-	await assertTestDatabase(`tree situation ${tree.tld}`);
+	await assertTestDatabase(`ensureTreeSituation ${tree.tld}`);
 	await ensureSituation(tree.situation);
 }
 
@@ -172,7 +172,7 @@ export async function ensureTreeSituation(tree: TreeSituation): Promise<void> {
  * then the nodes. Returns the residue.
  */
 export async function dropTreeSituation(tree: TreeSituation): Promise<number> {
-	await assertTestDatabase(`tree situation ${tree.tld}`);
+	await assertTestDatabase(`dropTreeSituation ${tree.tld}`);
 	let activity = 0;
 	for (const s of [tree.ordered, tree.plain]) {
 		await sql.unsafe('DELETE FROM dedalo_ts_record_generation WHERE section_tipo = $1', [

@@ -129,13 +129,6 @@ export function profileIdentities<Name extends string>(
 			['matrix_profiles', PROFILES, profileOf(userId)],
 		]),
 	];
-	// the raw deletes: only ever reached behind one of the two marker checks below
-	const purge = async () => {
-		for (const [table, sectionTipo, sectionId] of owned) {
-			await deleteMatrixRecord(table, sectionTipo, sectionId);
-		}
-		clearSecurityCaches();
-	};
 	// set once install() passed its marker check — an afterAll after a refused
 	// beforeAll deletes nothing (the ids are not a reserved band)
 	let installed = false;
@@ -159,6 +152,14 @@ export function profileIdentities<Name extends string>(
 		const principals = {} as Record<Name, Principal>;
 		for (const [name, spec] of specs) principals[name] = await resolvePrincipal(spec.userId);
 		return principals;
+	};
+	// the raw deletes, defined AFTER the two marker checks above and only ever reached
+	// behind one of them (the marker-law census reads a unit's guard-then-write ORDER)
+	const purge = async () => {
+		for (const [table, sectionTipo, sectionId] of owned) {
+			await deleteMatrixRecord(table, sectionTipo, sectionId);
+		}
+		clearSecurityCaches();
 	};
 	return { install, sweep };
 }
