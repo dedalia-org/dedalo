@@ -58,6 +58,15 @@ function plantProc(
 	return proc;
 }
 
+/** Plant `<proc>/<pid>/stat` with a start time `age` seconds before the fake uptime. */
+function plantPidStat(proc: string, pid: number, age: number): void {
+	const uptime = Number.parseFloat(readFileSync(join(proc, 'uptime'), 'utf8')); // the script reads it with awk %d
+	const startTicks = Math.max(0, Math.round((uptime - age) * CLK_TCK));
+	const fields = ['S', ...Array.from({ length: 18 }, () => '0'), String(startTicks), '0'];
+	mkdirSync(join(proc, String(pid)), { recursive: true });
+	writeFileSync(join(proc, String(pid), 'stat'), `${pid} (bun) ${fields.join(' ')}\n`);
+}
+
 /**
  * One probe run. Returns the exit code and how many escalations exist so far.
  * `redBody`: what a red probe prints (curl --fail-with-body), default nothing.
@@ -208,7 +217,7 @@ describe('the container watchdog acts on a red /health', () => {
 	 * a migration mid-transaction) was killed at ~90 s, forever. The arming is now
 	 * keyed on PID 1's identity (kernel boot id + start time), and a live boot marker
 	 * (`<socket dir>/booting`, as the systemd watchdog honours) holds escalation off,
-	 * bounded by PID 1's age.
+	 * bounded by the age of the pid the marker names — the engine, not PID 1 (RCY-364).
 	 */
 	test('RCX-224: an arming earned by a previous PID 1 does not survive the restart', () => {
 		const dir = mkdtempSync(join(tmpdir(), 'dedalo-watchdog-'));
@@ -253,13 +262,50 @@ describe('the container watchdog acts on a red /health', () => {
 	});
 
 	// The systemd twin: install_restart_supervisor_tripwire GRACE_CASES ('booting marker, live pid').
-	const MARKER_CASES: { name: string; live: boolean; age: number; recycled: boolean }[] = [
-		{ name: 'armed + a live boot marker, PID 1 young', live: true, age: 600, recycled: false },
-		{ name: 'armed + a DEAD boot marker', live: false, age: 600, recycled: true },
+	// RCY-364: the bound is the age of the pid the MARKER names (the engine), not PID 1's.
+	// `engineAge` null = that pid's stat is unreadable (never "young").
+	const MARKER_CASES: {
+		name: string;
+		live: boolean;
+		pid1Age: number;
+		engineAge: number | null;
+		recycled: boolean;
+	}[] = [
 		{
-			name: 'armed + a live marker past the bound (PID 1 too old)',
+			name: 'armed + a live boot marker, engine young',
 			live: true,
-			age: 99999,
+			pid1Age: 600,
+			engineAge: 600,
+			recycled: false,
+		},
+		{
+			name: 'armed + a DEAD boot marker',
+			live: false,
+			pid1Age: 600,
+			engineAge: 600,
+			recycled: true,
+		},
+		{
+			name: 'armed + a live marker past the bound (engine too old)',
+			live: true,
+			pid1Age: 99999,
+			engineAge: 99999,
+			recycled: true,
+		},
+		{
+			// the QNAP dev overlay: PID 1 is the exit-75 wrapper, as old as the container;
+			// a code update reboots the engine IN PLACE and its boot outlasts three probes
+			name: 'RCY-364: PID 1 an hour-old wrapper, the engine it restarted in place young',
+			live: true,
+			pid1Age: 99999,
+			engineAge: 120,
+			recycled: false,
+		},
+		{
+			name: "RCY-364: the engine's start time unreadable",
+			live: true,
+			pid1Age: 600,
+			engineAge: null,
 			recycled: true,
 		},
 	];
@@ -268,7 +314,10 @@ describe('the container watchdog acts on a red /health', () => {
 			const dir = mkdtempSync(join(tmpdir(), 'dedalo-watchdog-'));
 			const sleeper = Bun.spawn(['sleep', '30']);
 			try {
-				plantProc(dir, { pid1Age: item.age });
+				const proc = plantProc(dir, { pid1Age: item.pid1Age });
+				if (item.engineAge !== null && sleeper.pid !== undefined) {
+					plantPidStat(proc, sleeper.pid, item.engineAge);
+				}
 				expect(probe(dir, true).code).toBe(0); // armed by THIS PID 1
 				mkdirSync(join(dir, 'run'), { recursive: true });
 				writeFileSync(join(dir, 'run', 'booting'), `${item.live ? sleeper.pid : 99999999}\n`);

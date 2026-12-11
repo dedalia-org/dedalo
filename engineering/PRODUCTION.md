@@ -1730,8 +1730,11 @@ diffusion job rows purged after 7 days (daily, sweeper cadence).
 configured window and an executable prune, or an explicit reasoned "kept
 forever" (the records themselves, the Time Machine). The scheduler
 (`DEDALO_RETENTION_SCHEDULER_ENABLED`, on by default) applies the windows once
-shortly after boot and daily thereafter; with every window at its default it has
-nothing to do.
+shortly after boot and daily thereafter. **It is not idle at defaults**: error
+reports, terminal diffusion jobs and expired session-store rows are pruned on a
+default window (the table below names each default; the catalog entry of each key
+is the source). Turn the scheduler off on an instance that shares its database with
+the live installation (a maintenance or smoke-test copy).
 
 | store | rule |
 |---|---|
@@ -1739,9 +1742,9 @@ nothing to do.
 | `matrix_time_machine` | kept forever — it is the only store an undelete restores from |
 | `matrix_activity` | `DEDALO_ACTIVITY_RETENTION_DAYS` (default `0` = keep) |
 | dd1758 publication ledger | `DEDALO_DIFFUSION_LEDGER_RETENTION_DAYS` (default `0` = keep); rows still OWING an unpublish are never pruned |
-| error reports (master only) | `DEDALO_ERROR_REPORT_RETENTION_DAYS` **and** `DEDALO_ERROR_REPORT_MAX_ROWS` — an age window alone cannot bound a burst |
+| error reports (master only) | `DEDALO_ERROR_REPORT_RETENTION_DAYS` (default `90`) **and** `DEDALO_ERROR_REPORT_MAX_ROWS` (default `100000`) — an age window alone cannot bound a burst |
 | diffusion jobs | terminal rows at 7 days (the diffusion sweeper) |
-| session store | sessions/attempts/resets GC'd past their own windows |
+| session store | expired sessions, login buckets and password resets GC'd past their own windows (about a day) |
 
 Why the two matrix windows default to keeping everything: the activity log is
 the record of who changed what and the ledger is the record of what was
