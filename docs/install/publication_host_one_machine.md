@@ -85,8 +85,11 @@ the panel shows this step, which reinstalls `node_modules/`.
 
 `install.sh` shows the source's digest (and, only when the source is a git checkout, a line
 above it with its git commit and the number of uncommitted changes; a work system installed by
-the production installer is not one) and asks you to confirm it before any of its code runs as root:
-[whoever can write the source can become root](publication_host_init.md). Type `y` once the
+the production installer is not one) and asks you to confirm it before any other code from the
+source runs as root. `install.sh` itself is the exception: the block runs it as root from the
+release tree, which the account that runs Dédalo can write, so it runs before the question —
+[whoever can write the source can become root](publication_host_init.md), and that includes
+`install.sh`. Paste the block only on a release tree no other account has changed. Type `y` once the
 question is on the screen: the answer is read from the terminal after the question is printed,
 so whatever the paste carried after the last command (an empty line, for example) is discarded
 and never answers it. init then reads

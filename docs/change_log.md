@@ -507,6 +507,13 @@ Merged since the last release; these ship with the next one.
     section from being created until it finishes. If any record of the section is still left
     behind, the whole definition file is refused and rolled back, and the report says so.
 
+- **"The one-machine publication host page now says that install.sh itself runs as root before the digest question."**
+
+    The page said the source digest is confirmed before any of its code runs as root. The
+    install block runs `install.sh` as root straight from the release tree, which the account
+    that runs Dédalo can write, so `install.sh` itself runs before that question. The page now says
+    so and asks you to paste the block only on a release tree no other account has changed.
+
 - **A failed ontology update now restores the ontology it was importing when it failed.**
 
     When an ontology update failed with an error in the middle of importing one ontology, the

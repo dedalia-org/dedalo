@@ -280,6 +280,9 @@ export async function loadDefaultSetupDeps(): Promise<SetupDeps> {
 			user: ownUserName(),
 			privateDir,
 			agentDeps: await agentDepsInstalled(projectRoot),
+			// install.sh's sha256 as read NOW (RCY-117): the block copies the script to a
+			// root-owned file and verifies it before root runs it (drafts.ts consumes it)
+			installScript: await installScriptPin(projectRoot),
 			// this work system's own entity name: the draft file's `entity` (API v1's API_ENTITY)
 			entity: config.entity,
 		}),
@@ -334,6 +337,38 @@ export async function agentDepsInstalled(root: string): Promise<boolean> {
 		if (!(await provenAbsent(join(agentDir, rel)))) return false;
 	}
 	return true;
+}
+
+/** install.sh's path inside a release tree (the one-machine block's entry point). */
+export const INSTALL_SCRIPT_REL = 'publication/host_agent/deploy/install.sh';
+
+/** install.sh pinned by content: where it is in the tree and its sha256 (hex). */
+export interface InstallScriptPin {
+	path: string;
+	sha256: string;
+}
+
+/**
+ * RCY-117 — ROOT NEVER RUNS A FILE A NON-ROOT ACCOUNT CAN WRITE, install.sh included. The
+ * release tree belongs to the account that runs Dédalo, so `sh <tree>/…/install.sh` as root
+ * runs bytes that account chose, BEFORE install.sh's own staging and digest consent. The panel
+ * pins the script's sha256 when it renders the block; the block copies the script to a root-only
+ * file and checks it against the pin before running the COPY (a rewrite between the panel and the
+ * paste is refused, not run). Null when the script is absent, unreadable or not a regular file
+ * (a symlink is refused: its target is not the tree's bytes) — the block then has nothing
+ * pinned to run and says so. Async (request path).
+ */
+export async function installScriptPin(root: string): Promise<InstallScriptPin | null> {
+	const { lstat } = await import('node:fs/promises');
+	const path = join(root, INSTALL_SCRIPT_REL);
+	try {
+		if (!(await lstat(path)).isFile()) return null;
+		const hasher = new Bun.CryptoHasher('sha256');
+		hasher.update(await Bun.file(path).bytes());
+		return { path, sha256: hasher.digest('hex') };
+	} catch {
+		return null;
+	}
 }
 
 /** The agent's devDependencies when every runtime dependency is installed; null otherwise. */
