@@ -464,6 +464,34 @@ describe('audit rotation — the real drill', () => {
 		expect(verifyChain(dir).ok).toBe(true);
 	});
 
+	// review of 3b21825d40 (S3): call ORDER cannot tell where the seize happens relative to the lock —
+	// a seize moved to sealPending's start (after closeSync released the lock) keeps the same order.
+	// Measured at 'swapped' (the swap's last step, the lock still held: closeSync is after it), and
+	// by a non-blocking flock of our own on the set-aside inode, which must still be refused there.
+	test('RCY-101: the set-aside inode is seized and +a WHILE the swap still holds the exclusive lock', () => {
+		const dir = scratch();
+		seed(dir);
+		let atSwapped: string[] = [];
+		let lockHeld = false;
+		const io = drillIo({ now: new Date('2026-12-06T00:00:00Z') });
+		rotateAudit(dir, {
+			...io,
+			window(step: ChainStep) {
+				if (step !== 'swapped') return;
+				atSwapped = [...io.calls];
+				const fd = openSync(join(dir, SEALING_NAME), 'r');
+				try {
+					lockHeld = !flockIo().tryFlock(fd, 'ex');
+				} finally {
+					closeSync(fd);
+				}
+			},
+		});
+		expect(atSwapped).toContain(`seize ${base(dir)}/${SEALING_NAME}`);
+		expect(atSwapped).toContain(`+a ${base(dir)}/${SEALING_NAME}`);
+		expect(lockHeld).toBe(true);
+	});
+
 	test('RCY-101: a crash after the rename leaves the old inode the agent\'s; the next run seizes it BEFORE reading, then proves the capture', () => {
 		const dir = scratch();
 		seed(dir);

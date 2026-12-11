@@ -15,7 +15,7 @@
  * not group/world-writable (RCY-259), not only the top directory and the agent's entry.
  */
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import {
 	AUDIT_ROTATOR_ENTRY,
@@ -38,6 +38,7 @@ import { PENDING_FACTS } from '../src/provision/render/types';
 import { selinuxRules } from '../src/provision/selinux';
 import { tlsDeclaration, unixDeclaration } from './fixtures/provision_declaration';
 import { FakeHost } from './support/provision_fake_host';
+import { scratchDir } from '../../../test/helpers/scratch_dir';
 
 const PACKAGE = join(import.meta.dir, '..');
 const HOME = '/home/museum.example.org';
@@ -125,9 +126,9 @@ interface RootUnit {
 }
 
 /** Every root-run unit's program, its absolute path arguments (`--config=<p>` included) and its working directory. */
-function rootUnits(layout: AgentLayout): RootUnit[] {
+function rootUnits(artifacts: readonly { readonly path: string; readonly body: string }[]): RootUnit[] {
 	const out: RootUnit[] = [];
-	for (const art of renderAll(layout, PENDING_FACTS, RENDERERS)) {
+	for (const art of artifacts) {
 		const body = art.body;
 		if (!/^\[Service\]$/m.test(body)) continue;
 		const user = /^User=(.*)$/m.exec(body)?.[1] ?? 'root';
@@ -149,37 +150,121 @@ function rootUnits(layout: AgentLayout): RootUnit[] {
 	return out;
 }
 
+/**
+ * THE CENSUS (one function: the per-layout legs and the planted-body control both run it — review
+ * of 3b21825d40 S3): every root unit's path that is not under `<host_base>/`, under a home tree,
+ * in agent_dir or the pinned Bun; the rotate unit's audit directory is DATA (an argument), not code.
+ */
+function rootUnitViolations(layout: AgentLayout, artifacts = renderAll(layout, PENDING_FACTS, RENDERERS)): string[] {
+	const out: string[] = [];
+	for (const unit of rootUnits(artifacts)) {
+		if (unit.paths.length === 0) out.push(`${unit.path}: no path seen (the parse went blind)`);
+		const rotate = unit.path.endsWith('-audit-rotate.service');
+		for (const path of unit.paths) {
+			if (rotate && path === layout.state.audit) continue;
+			const bad =
+				!path.startsWith(`${layout.host.base}/`) ||
+				HOME_TREES.test(path) ||
+				path === layout.agentDir ||
+				path.startsWith(`${layout.agentDir}/`) ||
+				path === layout.bunBin;
+			if (bad) out.push(`${unit.path}: ${path}`);
+		}
+	}
+	return out;
+}
+
+/**
+ * THE CLOSURE BY OUTCOME (review of 3b21825d40, S3): the census above reads import spellings and a
+ * hand-kept LAZY_EXEMPT; this RUNS the entry from a copy holding exactly AUDIT_ROTATOR_FILES and an
+ * empty bunfig, as the unit does. A module the closure misses — a shape the regexes do not parse,
+ * or the lazy './config' edge becoming reachable — is 'Cannot find module' here, not hourly on a host.
+ */
+describe('the copy runs from AUDIT_ROTATOR_FILES alone', () => {
+	const PACKAGE = join(import.meta.dir, '..');
+	const copyOf = (): string => {
+		const dir = scratchDir('dd_audit_rotator_copy', { realpath: true });
+		for (const rel of AUDIT_ROTATOR_FILES) {
+			mkdirSync(dirname(join(dir, rel)), { recursive: true });
+			copyFileSync(join(PACKAGE, rel), join(dir, rel));
+		}
+		writeFileSync(join(dir, 'empty.bunfig.toml'), '');
+		return dir;
+	};
+	const bun = (dir: string, args: string[]) =>
+		Bun.spawnSync([process.execPath, '--no-env-file', '--no-install', `--config=${join(dir, 'empty.bunfig.toml')}`, ...args], {
+			cwd: dir,
+			env: { PATH: '/usr/bin:/bin' },
+		});
+
+	test.if(process.getuid?.() !== 0)('the unit\'s command line: every static import resolves (the non-root refusal, 2)', () => {
+		const dir = copyOf();
+		try {
+			mkdirSync(join(dir, 'audit'));
+			const run = bun(dir, [join(dir, AUDIT_ROTATOR_ENTRY), 'verify', '--audit-dir', join(dir, 'audit')]);
+			expect(run.stderr.toString()).not.toContain('Cannot find module');
+			expect(run.exitCode).toBe(2);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test('a whole rotation through the copy\'s own modules, chattr through its own exec door (spawner recorded)', () => {
+		const dir = copyOf();
+		try {
+			const audit = join(dir, 'audit');
+			mkdirSync(audit);
+			writeFileSync(join(audit, 'audit.jsonl'), '{"ts":"2026-10-01T00:00:00.000Z","actor":"drill","action":"x","outcome":"ok"}\n', { mode: 0o600 });
+			const script = join(dir, 'drive.ts');
+			writeFileSync(
+				script,
+				[
+					"import { chmodSync, fsyncSync } from 'node:fs';",
+					"import { rotateAudit, verifyChain } from './src/audit_chain';",
+					"import { auditAttrExec } from './src/exec';",
+					'const calls: string[] = [];',
+					'const spawner = { run: (argv: string[]) => { calls.push(argv.slice(0, 2).join(" ")); return { code: 0, stdout: "", stderr: "" }; } };',
+					'const io = { attr: auditAttrExec(spawner as never), seize: (p: string) => chmodSync(p, 0o400), sync: (fd: number) => fsyncSync(fd),',
+					"  now: () => new Date('2026-12-06T00:00:00Z'), settle: () => {}, say: () => {} };",
+					`const head = rotateAudit(${JSON.stringify(audit)}, io);`,
+					`console.log(JSON.stringify({ seq: head?.seq, ok: verifyChain(${JSON.stringify(audit)}).ok, calls }));`,
+				].join('\n'),
+			);
+			const run = bun(dir, [script]);
+			expect(run.stderr.toString()).not.toContain('Cannot find module');
+			const out = JSON.parse(run.stdout.toString().trim().split('\n').at(-1) ?? '{}');
+			expect(out.seq).toBe(1);
+			expect(out.ok).toBe(true);
+			expect(out.calls).toContain('chattr +i');
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
 describe('the root-unit census (RCY-100): root runs only what is under root\'s own host directory', () => {
 	for (const [name, layout] of LAYOUTS) {
 		test(name, () => {
-			const units = rootUnits(layout);
 			// anti-vacuity: the audit rotation is every instance's root unit
+			const units = rootUnits(renderAll(layout, PENDING_FACTS, RENDERERS));
 			expect(units.map((u) => u.path).some((p) => p.endsWith('-audit-rotate.service'))).toBe(true);
-			for (const unit of units) {
-				expect(unit.paths.length).toBeGreaterThan(0);
-				const rotate = unit.path.endsWith('-audit-rotate.service');
-				for (const path of unit.paths) {
-					const where = `${unit.path}: ${path}`;
-					// the audit directory it rotates is DATA, an argument; everything else is code or its cwd
-					if (rotate && path === layout.state.audit) continue;
-					expect(path.startsWith(`${layout.host.base}/`), where).toBe(true);
-					expect(HOME_TREES.test(path), where).toBe(false);
-					expect(path === layout.agentDir || path.startsWith(`${layout.agentDir}/`), where).toBe(false);
-					expect(path === layout.bunBin, where).toBe(false);
-				}
-			}
+			expect(rootUnitViolations(layout)).toEqual([]);
 		});
 	}
 
-	test('the census sees a unit that runs agent_dir code (anti-vacuity on a planted body)', () => {
+	test('the census names a unit that runs agent_dir code with the pinned Bun (the same function, a planted body)', () => {
 		const layout = LAYOUTS[2]?.[1] as AgentLayout;
 		const planted = auditRotateUnitBody(layout).replace(
 			/^ExecStart=.*$/m,
 			`ExecStart=${layout.bunBin} --no-env-file ${layout.agentDir}/src/audit_rotate_main.ts rotate --audit-dir ${layout.state.audit}`,
 		);
-		const exec = /^ExecStart=(.*)$/m.exec(planted)?.[1] ?? '';
-		const offending = exec.split(/\s+/).filter((w) => w.startsWith('/') && !w.startsWith(`${layout.host.base}/`));
-		expect(offending).toContain(layout.bunBin);
+		const artifacts = renderAll(layout, PENDING_FACTS, RENDERERS).map((a) =>
+			a.path.endsWith('-audit-rotate.service') ? { ...a, body: planted } : a,
+		);
+		const found = rootUnitViolations(layout, artifacts).join('\n');
+		expect(found).toContain(`: ${layout.bunBin}`);
+		expect(found).toContain(`: ${layout.agentDir}/src/audit_rotate_main.ts`);
+		expect(found).not.toContain(`: ${layout.state.audit}`);
 	});
 
 	test('the rotate unit runs the copy with --config=<its empty bunfig>, from the copy', () => {
