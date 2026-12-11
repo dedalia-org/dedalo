@@ -52,9 +52,14 @@
  *       written at the end of a fenced unit held past the stale bound leave the
  *       row live at commit (the sweeper revokes nothing) and finished_at is the
  *       completion, not the unit start.
- *   G.  a runner in a pool of ONE connection (the real runJob, in a process of
- *       its own) fails loudly before it touches the target; in a pool of two it
- *       publishes.
+ *   G.  a runner in a pool of fewer than THREE connections (the real runJob, in
+ *       a process of its own) fails loudly before it touches the target — the
+ *       run-start drain's lock + delete transaction and the heartbeat need three
+ *       (RCX-212); in a pool of three it publishes.
+ *   K.  the writer's additive ALTER keeps the LIVE table under the 64-key cap
+ *       (RCX-209), and the phantom-lang audit/sweep classify byte-exactly under a
+ *       real case-insensitive PAD SPACE collation (RCX-206) — both on this
+ *       database's real MariaDB.
  *   +   the rdf/xml `abort()` sweeps no temps, while a FENCED close does
  *       (writer level: diffusion_rdfxml_writers.test.ts).
  *
@@ -118,10 +123,18 @@ import {
 	withFencedBatch,
 } from '../../src/diffusion/jobs/target_fence.ts';
 import { bumpOntologyRevision } from '../../src/diffusion/plan/cache.ts';
+import type { FieldPlan, PublicationPlan, SectionPlan } from '../../src/diffusion/plan/types.ts';
 import { runJob } from '../../src/diffusion/runner.ts';
 import { closeAllTargetPools, getTargetPool } from '../../src/diffusion/targets/mariadb/db.ts';
 import { executeSqlDeleteTargets } from '../../src/diffusion/targets/mariadb/delete_record.ts';
+import {
+	auditPublishedLangs,
+	type LangSweepDependencies,
+	OPERATOR_AUDIT_BUDGET,
+	sweepPhantomLangs,
+} from '../../src/diffusion/targets/mariadb/lang_sweep.ts';
 import { unpublishGhosts } from '../../src/diffusion/targets/mariadb/public_tier_reconcile.ts';
+import { mariadbSqlWriter } from '../../src/diffusion/writers/mariadb_sql.ts';
 import { markdownWriter } from '../../src/diffusion/writers/markdown.ts';
 import {
 	claimThisJob,
@@ -1453,4 +1466,161 @@ describe('DIFF-2 F — a LIVE unit never loses its fence to the idle bound', () 
 			'the idle bound killed a LIVE unit — another session took its target mid-step',
 		).toBe(false);
 	}, 30_000);
+});
+
+/**
+ * K (RCX-209) — THE 64-KEY CAP COUNTS THE LIVE TABLE. A wide section (60
+ * indexable INT fields — narrow, so InnoDB row size is no factor) is published:
+ * its table holds 50 secondary keys + PRIMARY. The ontology then gains 14
+ * indexable fields AHEAD of the old ones — all inside the new plan's first 50.
+ * Before the fix the additive ALTER added an index per new column (the cap was
+ * the plan's): the ALTER making the 65th key failed with errno 1069, the earlier
+ * ALTERs had autocommitted, and every later run re-hit it at ensureSchema.
+ */
+describe('K — the additive ALTER keeps the LIVE table under the key cap (RCX-209)', () => {
+	const WIDE_TABLE = 'zz_rcx209_wide';
+	const intField = (i: number): FieldPlan => ({
+		id: `test${i}`,
+		columnName: `col_${i}`,
+		sourceChain: [],
+		transform: [],
+		column: { fieldModel: 'field_int' },
+		policy: {} as FieldPlan['policy'],
+		outputFormat: 'string',
+	});
+	const widePlan = (fields: FieldPlan[]): PublicationPlan =>
+		({
+			planId: 'rcx209',
+			elementTipo: 'test6097',
+			format: 'sql',
+			serviceName: null,
+			target: { kind: 'table', database: SQL_DATABASE },
+			sections: [
+				{
+					sectionTipo: 'test6098',
+					tableName: WIDE_TABLE,
+					tableTipo: 'testT',
+					fields,
+				} as SectionPlan,
+			],
+			warnings: [],
+		}) as unknown as PublicationPlan;
+	async function liveKeys(): Promise<{ secondary: number; columns: number }> {
+		const pool = getTargetPool(SQL_DATABASE);
+		const keys = (await pool.unsafe(
+			`SELECT COUNT(DISTINCT INDEX_NAME) AS n FROM INFORMATION_SCHEMA.STATISTICS
+			 WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME <> 'PRIMARY'`,
+			[SQL_DATABASE, WIDE_TABLE],
+		)) as { n: number | bigint }[];
+		const columns = (await pool.unsafe(
+			'SELECT COUNT(*) AS n FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?',
+			[SQL_DATABASE, WIDE_TABLE],
+		)) as { n: number | bigint }[];
+		return { secondary: Number(keys[0]?.n ?? 0), columns: Number(columns[0]?.n ?? 0) };
+	}
+
+	test('14 indexable fields added ahead of a 50-key table: columns added, keys stay ≤ 50, the next run is not wedged', async () => {
+		const pool = getTargetPool(SQL_DATABASE);
+		await pool.unsafe(`DROP TABLE IF EXISTS \`${WIDE_TABLE}\``, []);
+		try {
+			const old = Array.from({ length: 60 }, (_, i) => intField(i + 1));
+			await (await mariadbSqlWriter.open(widePlan(old))).ensureSchema();
+			expect(await liveKeys()).toEqual({ secondary: 50, columns: 62 }); // + section_id, lang
+
+			const fresh = Array.from({ length: 14 }, (_, i) => intField(100 + i));
+			const v2 = widePlan([...fresh, ...old]);
+			await (await mariadbSqlWriter.open(v2)).ensureSchema(); // old code: errno 1069
+			const evolved = await liveKeys();
+			expect(evolved.columns).toBe(76);
+			expect(evolved.secondary).toBeLessThanOrEqual(50);
+
+			// The next run's ensureSchema: nothing left to add, nothing wedged.
+			await (await mariadbSqlWriter.open(v2)).ensureSchema();
+			expect(await liveKeys()).toEqual(evolved);
+		} finally {
+			await pool.unsafe(`DROP TABLE IF EXISTS \`${WIDE_TABLE}\``, []).catch(() => {});
+		}
+	}, 60_000);
+});
+
+/**
+ * K (RCX-206) — THE LANG AUDIT CLASSIFIES BYTE-EXACTLY on a real collation. A
+ * `GROUP BY lang` under a case-insensitive PAD SPACE collation folded `lg-spa`,
+ * `LG-SPA` and `lg-spa ` into ONE group: the phantom spellings were hidden behind
+ * the genuine policy value (never listed, never sweepable). The audit groups on
+ * `BINARY lang` — the sweep DELETE's own terms.
+ */
+describe('K — the phantom-lang audit is byte-exact on a real collation (RCX-206)', () => {
+	const LANG_TABLE = 'zz_rcx206_langs';
+	const ROWS: [number, string][] = [
+		[1, 'lg-spa'],
+		[2, 'lg-spa'],
+		[3, 'lg-spa'],
+		[4, 'LG-SPA'],
+		[5, 'LG-SPA'],
+		[6, 'lg-spa '],
+		[7, 'lg-eng'],
+	];
+	const dependencies: LangSweepDependencies = {
+		getPool: (name) => getTargetPool(name),
+		listTargetDatabases: async () => ({ databases: [SQL_DATABASE], invalid: [] }),
+		listDeclaredTables: async () => new Set([LANG_TABLE]),
+		policyLangs: () => ['lg-spa', 'lg-eng'],
+	};
+	const tableAudit = async () =>
+		(await auditPublishedLangs(OPERATOR_AUDIT_BUDGET, dependencies)).databases
+			.find((entry) => entry.database === SQL_DATABASE)
+			?.tables.find((entry) => entry.table === LANG_TABLE);
+	const byLang = (entries: { lang: string; rows: number }[] | undefined) =>
+		Object.fromEntries((entries ?? []).map((entry) => [entry.lang, entry.rows]));
+
+	test('each spelling is its own entry with its own count; sweeping the listed phantoms keeps every genuine row', async () => {
+		const pool = getTargetPool(SQL_DATABASE);
+		await pool.unsafe(`DROP TABLE IF EXISTS \`${LANG_TABLE}\``, []);
+		try {
+			// The generator's marker anatomy (PK (section_id, lang)), an explicit
+			// case-insensitive PAD SPACE collation (each spelling under its own id).
+			await pool.unsafe(
+				`CREATE TABLE \`${LANG_TABLE}\` (
+					section_id INT NOT NULL,
+					lang VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NOT NULL,
+					PRIMARY KEY (section_id, lang)
+				)`,
+				[],
+			);
+			for (const [sectionId, lang] of ROWS) {
+				await pool.unsafe(`INSERT INTO \`${LANG_TABLE}\` (section_id, lang) VALUES (?, ?)`, [
+					sectionId,
+					lang,
+				]);
+			}
+			// Vacuity guard: the collation really folds the spellings.
+			const [folded] = (await pool.unsafe(
+				`SELECT COUNT(*) AS n FROM \`${LANG_TABLE}\` WHERE lang = 'lg-spa'`,
+				[],
+			)) as { n: number | bigint }[];
+			expect(Number(folded?.n)).toBe(6);
+
+			const audit = await tableAudit();
+			expect(byLang(audit?.published)).toEqual({
+				'lg-spa': 3,
+				'LG-SPA': 2,
+				'lg-spa ': 1,
+				'lg-eng': 1,
+			});
+			expect(byLang(audit?.phantom)).toEqual({ 'LG-SPA': 2, 'lg-spa ': 1 });
+
+			const result = await sweepPhantomLangs({ langs: ['LG-SPA', 'lg-spa '] }, dependencies);
+			expect(result.errors).toEqual([]);
+			expect(result.total_rows).toBe(3);
+			const left = (await pool.unsafe(
+				`SELECT lang FROM \`${LANG_TABLE}\` ORDER BY section_id`,
+				[],
+			)) as { lang: string }[];
+			expect(left.map((row) => row.lang)).toEqual(['lg-spa', 'lg-spa', 'lg-spa', 'lg-eng']);
+			expect((await tableAudit())?.phantom).toEqual([]);
+		} finally {
+			await pool.unsafe(`DROP TABLE IF EXISTS \`${LANG_TABLE}\``, []).catch(() => {});
+		}
+	}, 60_000);
 });

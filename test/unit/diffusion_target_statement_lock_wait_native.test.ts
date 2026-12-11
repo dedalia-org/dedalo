@@ -23,7 +23,8 @@
  *   W2. writer ensureSchema: the CREATE TABLE IF NOT EXISTS queued behind a
  *       pending ALTER (another session's), itself behind a reader.
  *   W3. writer writeRows: the upsert behind a row lock.
- *   W4. writer removeRecords: the DELETE behind a row lock.
+ *   W4. writer removeRecords: the DELETE behind a row lock — answered
+ *       `unconfirmed` (the runner's pending debt, RCY-244), never a throw.
  *   D1. the record-delete executor (request path, SHARED lock): the DELETE
  *       behind a row lock — the target in `errors` (the unpublish stays
  *       pending), the row still there.
@@ -39,7 +40,7 @@
  * a temp marker store for M1 (removed).
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -49,6 +50,7 @@ import {
 	DIFFUSION_TARGET_LOCK_CLASS,
 	SQL_TARGET_LOCK_WAIT_S,
 	sqlTargetLockKey,
+	type TargetLockOutcome,
 	withSqlTargetLockWaitForTests,
 	withTargetLock,
 } from '../../src/core/diffusion_bridge/target_lock.ts';
@@ -65,7 +67,7 @@ import {
 	rebuildMediaIndexStore,
 } from '../../src/diffusion/targets/mediastore/media_index.ts';
 import { mariadbSqlWriter } from '../../src/diffusion/writers/mariadb_sql.ts';
-import type { WriterSession } from '../../src/diffusion/writers/types.ts';
+import type { WriteBatchResult, WriterSession } from '../../src/diffusion/writers/types.ts';
 import { databasesOf, requireSuiteMariadb } from '../helpers/suite_mariadb.ts';
 import { ZZDIF_SITUATION } from '../helpers/zzdif_diffusion_domain.ts';
 
@@ -313,16 +315,33 @@ describe('the MariaDB writer in its fenced unit', () => {
 		expect(rows.map((row) => row.title)).toEqual(['kept']);
 	}, 60_000);
 
-	test('W4 — the unpublish DELETE behind a row lock fails at the bound', async () => {
+	test('W4 — the unpublish DELETE behind a row lock fails at the bound — answered UNCONFIRMED (pending debt), never a throw', async () => {
 		await resetTable();
 		const session = await openSession();
 		await session.ensureSchema();
-		const outcome = await doorUnderBlocker(await holdRows(), () =>
-			withTargetLock(TARGET_KEY, () => session.removeRecords(section, [7])),
-		);
-		expect(errnoOf(outcome.error), 'the DELETE did not fail on its lock wait').toBe(
-			LOCK_WAIT_TIMEOUT_ERRNO,
-		);
+		const logged: unknown[] = [];
+		const quiet = spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+			logged.push(...args);
+		});
+		let outcome: Awaited<ReturnType<typeof doorUnderBlocker<TargetLockOutcome<WriteBatchResult>>>>;
+		try {
+			outcome = await doorUnderBlocker(await holdRows(), () =>
+				withTargetLock(TARGET_KEY, () => session.removeRecords(section, [7])),
+			);
+		} finally {
+			quiet.mockRestore();
+		}
+		expect(
+			logged.some((entry) => errnoOf(entry) === LOCK_WAIT_TIMEOUT_ERRNO),
+			'the DELETE did not fail on its lock wait (no errno 1205 in the log)',
+		).toBe(true);
+		// RCY-244 (ruling D7): a removal that cannot prove itself complete is the
+		// runner's durable unpublish_pending debt, not a failed run with no record.
+		expect(outcome.error, 'removeRecords threw instead of answering unconfirmed').toBeUndefined();
+		const removal = outcome.value?.acquired === true ? outcome.value.value : undefined;
+		expect(removal?.unconfirmed?.sectionIds).toEqual([7]);
+		expect(removal?.unconfirmed?.reason).toBe('rows not removed (cause in the server log)');
+		expect(outcome.elapsed, 'the DELETE did not fail on its lock wait').toBeLessThan(HANG_MS);
 	}, 60_000);
 });
 

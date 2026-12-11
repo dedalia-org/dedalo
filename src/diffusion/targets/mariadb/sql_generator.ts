@@ -285,6 +285,10 @@ function indexDefinition(field: FieldPlan): string | null {
  * unlike the oracle (which capped ONLY the CREATE and could still overflow via
  * ALTER ADD), apply it through a single source of truth consulted by BOTH the
  * CREATE and the additive-ALTER path, so schema evolution can never exceed it.
+ * The ALTER path counts the LIVE table's keys (RCX-209): the plan's first 50 are
+ * not the table's — a table created from an earlier plan already holds its own
+ * 50, and a new plan that puts indexable fields AHEAD of them would add an index
+ * per new column (errno 1069 at the 65th, every later run re-hitting it).
  */
 const MAX_SECONDARY_KEYS = 50;
 
@@ -410,25 +414,73 @@ export function generateColumnsQuery(database: string, tableName: string): SqlSt
 	};
 }
 
+/** INFORMATION_SCHEMA read listing a table's existing KEYS (one row per key name). */
+export function generateKeysQuery(database: string, tableName: string): SqlStatement {
+	return {
+		sql: 'SELECT DISTINCT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?',
+		params: [database, tableName],
+	};
+}
+
+/** What the live table already holds, key-wise: the ALTER path's budget. */
+export interface LiveTableKeys {
+	/** Key names other than PRIMARY (every kind counts against MariaDB's 64). */
+	secondaryKeyNames: ReadonlySet<string>;
+}
+
+/** The live keys of a table from its generateKeysQuery rows. */
+export function liveTableKeys(rows: readonly { INDEX_NAME: string }[]): LiveTableKeys {
+	return {
+		secondaryKeyNames: new Set(
+			rows.map((row) => row.INDEX_NAME).filter((name) => name !== 'PRIMARY'),
+		),
+	};
+}
+
 /**
  * Additive-only schema evolution: ALTER TABLE ADD COLUMN (+ its index) for
  * every plan field missing from the live table. NEVER drops or retypes —
  * published tables only grow (oracle ensure_columns posture).
+ *
+ * A column's index rides along only while the LIVE table stays under
+ * MAX_SECONDARY_KEYS (its existing keys + those this call adds — RCX-209), only
+ * for a column the CREATE would index too, and never when a key of that name
+ * already exists (errno 1061). A column added without its index still publishes;
+ * it is merely unindexed, as a CREATE past the cap leaves it.
  */
-export function generateAddColumns(section: SectionPlan, missingColumnNames: string[]): string[] {
+export function generateAddColumns(
+	section: SectionPlan,
+	missingColumnNames: string[],
+	live: LiveTableKeys,
+): string[] {
 	const safeTable = escapeSqlIdentifier(section.tableName);
 	const fieldsByColumn = new Map(tableColumnFields(section).map((f) => [f.columnName, f]));
-	const indexed = indexedColumnNames(section); // same 64-key cap as CREATE
+	const indexed = indexedColumnNames(section); // same plan-order choice as CREATE
+	let keys = live.secondaryKeyNames.size;
 
 	const statements: string[] = [];
 	for (const columnName of missingColumnNames) {
 		const field = fieldsByColumn.get(columnName);
 		if (field === undefined) continue; // not a plan column (defensive)
-		const indexClause = indexed.has(columnName) ? indexDefinition(field) : null;
+		const indexClause = addableIndex(field, indexed, live, keys);
+		if (indexClause !== null) keys++;
 		const addIndex = indexClause !== null ? `, ADD ${indexClause}` : '';
 		statements.push(`ALTER TABLE ${safeTable} ADD COLUMN ${columnDefinition(field)}${addIndex};`);
 	}
 	return statements;
+}
+
+/** The index an added column may carry under the live key budget, or null. */
+function addableIndex(
+	field: FieldPlan,
+	indexed: ReadonlySet<string>,
+	live: LiveTableKeys,
+	keysSoFar: number,
+): string | null {
+	if (!indexed.has(field.columnName)) return null;
+	if (keysSoFar >= MAX_SECONDARY_KEYS) return null;
+	if (live.secondaryKeyNames.has(field.columnName)) return null;
+	return indexDefinition(field);
 }
 
 /** Byte-budget knobs for slicing rows into multi-row statements. */

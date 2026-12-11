@@ -14,7 +14,12 @@ import type { FieldPlan, SectionPlan } from '../../src/diffusion/plan/types.ts';
 import {
 	generateAddColumns,
 	generateCreateTable,
+	type LiveTableKeys,
+	liveTableKeys,
 } from '../../src/diffusion/targets/mariadb/sql_generator.ts';
+
+/** A table that exists with no secondary key yet (the CREATE-equivalent ALTER budget). */
+const EMPTY_TABLE: LiveTableKeys = { secondaryKeyNames: new Set() };
 
 function field(i: number, fieldModel = 'field_varchar'): FieldPlan {
 	return {
@@ -95,6 +100,7 @@ describe('MariaDB 64-key cap', () => {
 		const alters = generateAddColumns(
 			section,
 			section.fields.map((f) => f.columnName),
+			EMPTY_TABLE,
 		);
 		const withIndex = alters.filter((s) => /ADD (?:FULLTEXT )?KEY/.test(s)).length;
 		expect(withIndex).toBe(50);
@@ -105,9 +111,54 @@ describe('MariaDB 64-key cap', () => {
 		const alters = generateAddColumns(
 			section,
 			section.fields.map((f) => f.columnName),
+			EMPTY_TABLE,
 		);
 		const withIndex = alters.filter((s) => /ADD (?:FULLTEXT )?KEY/.test(s)).length;
 		expect(alters).toHaveLength(70); // every missing column added
 		expect(withIndex).toBe(50); // but only 50 carry an index
+	});
+	/**
+	 * RCX-209: the ALTER budget is the LIVE table's. A table created from a plan
+	 * of 60 indexable fields already holds 50 keys; plan v2 puts 14 new indexable
+	 * fields AHEAD of them (all inside the plan's first 50) — measured before the
+	 * fix: 14 `ADD KEY` → 65 keys, errno 1069, every later run wedged.
+	 */
+	test('a table already holding 50 keys gains columns but NO key, whatever the new plan orders first', () => {
+		const old = wideSection(60);
+		const live = liveTableKeys([
+			{ INDEX_NAME: 'PRIMARY' },
+			...old.fields.slice(0, 50).map((f) => ({ INDEX_NAME: f.columnName })),
+		]);
+		expect(live.secondaryKeyNames.size).toBe(50);
+		const fresh = Array.from({ length: 14 }, (_, i) => field(100 + i));
+		const v2: SectionPlan = { ...old, fields: [...fresh, ...old.fields] };
+		const alters = generateAddColumns(
+			v2,
+			fresh.map((f) => f.columnName),
+			live,
+		);
+		expect(alters).toHaveLength(14);
+		expect(alters.filter((s) => /ADD (?:FULLTEXT )?KEY/.test(s))).toEqual([]);
+	});
+
+	test('a table with room gets keys only up to the cap (live + added ≤ 50)', () => {
+		const old = wideSection(45);
+		const live = liveTableKeys(old.fields.map((f) => ({ INDEX_NAME: f.columnName })));
+		const fresh = Array.from({ length: 10 }, (_, i) => field(200 + i));
+		const v2: SectionPlan = { ...old, fields: [...fresh, ...old.fields] };
+		const alters = generateAddColumns(
+			v2,
+			fresh.map((f) => f.columnName),
+			live,
+		);
+		expect(alters.filter((s) => /ADD (?:FULLTEXT )?KEY/.test(s))).toHaveLength(5);
+	});
+
+	test('a key already named after the column is never added twice (errno 1061)', () => {
+		const section = wideSection(3);
+		const live = liveTableKeys([{ INDEX_NAME: 'col_2' }]);
+		const alters = generateAddColumns(section, ['col_2', 'col_3'], live);
+		expect(alters[0]).not.toMatch(/ADD (?:FULLTEXT )?KEY/);
+		expect(alters[1]).toMatch(/ADD KEY `col_3`/);
 	});
 });

@@ -64,7 +64,9 @@ import {
 	generateColumnsQuery,
 	generateCreateTable,
 	generateDelete,
+	generateKeysQuery,
 	generatePublicationSchemaStatements,
+	liveTableKeys,
 	mergePublicationSchema,
 	PUBLICATION_SCHEMA_TABLE,
 	planUpsertBatches,
@@ -289,11 +291,18 @@ class MariadbWriterSession implements WriterSession {
 		}[];
 		const existingColumns = new Set(rows.map((row) => row.COLUMN_NAME));
 
-		// 3. Additive ALTER ADD for every plan column the table lacks.
+		// 3. Additive ALTER ADD for every plan column the table lacks — its index
+		//    only under the LIVE table's key budget (RCX-209: the 64-key cap counts
+		//    the keys the table holds, not the plan's), read the same unbounded way.
 		const missingColumns = tableColumnFields(table)
 			.map((field) => field.columnName)
 			.filter((columnName) => !existingColumns.has(columnName));
-		for (const alterSql of generateAddColumns(table, missingColumns)) {
+		if (missingColumns.length === 0) return;
+		const keysQuery = generateKeysQuery(this.database, table.tableName);
+		const live = liveTableKeys(
+			(await pool.unsafe(keysQuery.sql, keysQuery.params)) as { INDEX_NAME: string }[],
+		);
+		for (const alterSql of generateAddColumns(table, missingColumns, live)) {
 			await pool.unsafe(boundSqlTargetStatement(alterSql), []);
 		}
 	}
