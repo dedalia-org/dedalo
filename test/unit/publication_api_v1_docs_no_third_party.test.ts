@@ -12,8 +12,17 @@
  * Plus: the page names no absolute URL in its markup — a census FLOORED by the relative addresses
  * it must have read (the vendored bundle, preset and stylesheet).
  * The v2 twin: publication/server_api/v2/tests/docs-no-third-party.test.ts.
+ *
+ * RCY-268 — the server the page's "Try it out" calls (and hands the visitor's access code) is
+ * the one serving the page, whatever the link said: the page forwarded its query string to
+ * json.php wholesale and json.php copied `?host=` into the Swagger 2.0 spec's `host`, so
+ * `…/docu/ui/?host=attacker.example` sent every request there. Measured on the OUTCOME: the
+ * page's script runs with a hostile query (what json.php is asked for), and json.php itself
+ * runs under the PHP CLI (the CI image installs php-cli; without `php` the leg is RED, never
+ * skipped) with a hostile `host` and a PATH_INFO-carrying PHP_SELF (what spec it serves).
  */
 import { describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -42,6 +51,62 @@ const absoluteIn = (text: string): string[] =>
 			/(?:\b[a-z][a-z0-9+.-]*:\/\/|(?<=["'`(=,\s[+^}])\/\/(?=[a-z0-9-]+(?:\.[a-z0-9-]+)+))[^\s"'<>()`]*/gi,
 		),
 	].map((match) => match[0]);
+
+/** The SwaggerUIBundle options the page's inline script passes, run on `search` (its query string). */
+function pageOptions(search: string): Array<Record<string, unknown>> {
+	const scripts = inlineScripts(page);
+	expect(scripts.length).toBe(1);
+	const calls: Array<Record<string, unknown>> = [];
+	const bundle = Object.assign(
+		(options: Record<string, unknown>) => {
+			calls.push(options);
+			return {};
+		},
+		{ presets: { apis: 'apis' }, plugins: { DownloadUrl: 'download' } },
+	);
+	const win: { onload?: () => void; location: Record<string, string> } = {
+		location: { origin: 'https://archive.example.org', pathname: '/api/v1/docu/ui/', search, host: 'archive.example.org' },
+	};
+	new Function('window', 'SwaggerUIBundle', 'SwaggerUIStandalonePreset', scripts[0]!)(win, bundle, 'standalone');
+	win.onload?.();
+	return calls;
+}
+
+describe('publication API v1 docs: "Try it out" calls the host serving the page (RCY-268)', () => {
+	test('the page asks json.php for the example defaults only — never a host, never the query wholesale', () => {
+		const [options] = pageOptions('?host=attacker.example&code=abc&db_name=web&lang=lg-eng&extra=1');
+		const url = new URL(String(options?.url));
+		expect(url.origin + url.pathname).toBe('https://archive.example.org/api/v1/docu/ui/json/json.php');
+		expect([...url.searchParams.keys()].sort()).toEqual(['code', 'db_name', 'lang']);
+		expect(url.searchParams.get('code')).toBe('abc');
+		// the defaults still apply when the link names none
+		const [plain] = pageOptions('');
+		expect(new URL(String(plain?.url)).search).toBe('?code=XXXX&lang=lg-spa');
+	});
+
+	test('json.php serves a spec with NO host (Swagger 2.0: the serving host) and a basePath free of PATH_INFO, whatever the request says', () => {
+		const run = spawnSync(
+			'php',
+			[
+				'-r',
+				[
+					"$_REQUEST = ['host' => 'attacker.example', 'code' => 'abc'];",
+					"$_SERVER['SCRIPT_NAME'] = '/museum/v1/docu/ui/json/json.php';",
+					"$_SERVER['PHP_SELF'] = '/museum/v1/docu/ui/json/json.php/attacker.example';",
+					"$_SERVER['SERVER_PORT'] = 443;",
+					"include 'json.php';",
+				].join(' '),
+			],
+			{ cwd: join(UI, 'json'), encoding: 'utf-8' },
+		);
+		expect({ status: run.status, error: run.error?.message ?? null, stderr: run.stderr }).toEqual({ status: 0, error: null, stderr: '' });
+		const spec = JSON.parse(run.stdout) as Record<string, unknown>;
+		expect(Object.hasOwn(spec, 'host')).toBe(false);
+		expect(spec.basePath).toBe('/museum/v1/json');
+		// not vacuous: the request's other input still reached the spec
+		expect((spec.parameters as { code: { default: string } }).code.default).toBe('abc');
+	});
+});
 
 describe('publication API v1 docs: Swagger UI reaches no server of the vendor', () => {
 	test('validatorUrl is null in the options the page really passes; the bundle reads that option', () => {
