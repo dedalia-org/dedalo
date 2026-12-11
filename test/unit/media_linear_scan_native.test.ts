@@ -220,6 +220,21 @@ describe('RCX-010 repair: the envelope raster href lookup is linear', () => {
 		);
 	});
 
+	test("RCY-217: a replacement href carrying $& / $' / $$ is written LITERALLY, never pattern-expanded", () => {
+		const drifted = `<svg><g id="raster"><image xlink:href="/old/media/x.${envelopeSpec.defaultExtension}"/></g><g id="drawing">curator</g></svg>`;
+		for (const initialMediaPath of ['/a$&b', "/a$'b", '/a$$b', '/a$`b']) {
+			const opts: MediaPathOptions = { ...envelopeOpts, initialMediaPath };
+			const expected = defaultRasterUrl(envelopeSpec, envelopeIdentity, opts);
+			expect(expected).toContain('$');
+			fixEnvelopeRasterPath(writeOverlay(drifted), envelopeSpec, envelopeIdentity, opts);
+			const at = drifted.indexOf('/old/media/');
+			const oldHref = `/old/media/x.${envelopeSpec.defaultExtension}`;
+			expect(readFileSync(overlayPath, 'utf8')).toBe(
+				drifted.slice(0, at) + expected + drifted.slice(at + oldHref.length),
+			);
+		}
+	});
+
 	test('repeated xlink:href=" (the 8 MiB envelope payload)', () => {
 		assertLinear(
 			'xlink:href=" × n',

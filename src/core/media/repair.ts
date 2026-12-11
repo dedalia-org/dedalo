@@ -42,6 +42,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { config } from '../../config/config.ts';
 import { type MediaTypeSpec, mediaTypeOf } from '../concepts/media.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { writeAtomicallySync } from './atomic.ts';
 import { withAvComponentClaim } from './av_component_claim.ts';
 import { moveToDeleted } from './file_ops.ts';
 import { refreshStoredFilesInfo } from './files_info.ts';
@@ -544,7 +545,14 @@ export function fixEnvelopeRasterPath(
 	if (current === null) return;
 	const expected = defaultRasterUrl(spec, identity, pathOpts);
 	if (current === expected) return;
-	writeFileSync(overlayPath, content.replace(current, expected));
+	// SPLICED BY INDEX, WRITTEN ATOMICALLY (RCY-217). `content.replace(current,
+	// expected)` pattern-expanded `$&` / `$'` / `$$` in `expected`, whose bucket and
+	// stem are user-controlled (an image_id), copying envelope text into the href;
+	// and writeFileSync truncated the curator's drawing in place, so a crash mid-write
+	// left half an envelope. Every other envelope writer is already atomic.
+	const at = content.indexOf(current);
+	const repaired = content.slice(0, at) + expected + content.slice(at + current.length);
+	writeAtomicallySync(overlayPath, (temp) => writeFileSync(temp, repaired));
 }
 
 const XLINK_HREF_OPEN = 'xlink:href="';

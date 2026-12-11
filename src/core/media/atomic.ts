@@ -109,8 +109,11 @@ export async function writeAtomically(
  * Synchronous twin of `writeAtomically`, for a FIXED-SIZE payload only (see the
  * header). Its callers write a short string: `ingest/staged_name_record.ts`
  * (the uploader's display name) and `component_lock.ts` (a lock's heartbeat —
- * synchronous by design, see that header). Never use it for bytes that scale
- * with a media file or a subprocess — that blocks the event loop.
+ * synchronous by design, see that header) — and one bounded document:
+ * `repair.ts` fixEnvelopeRasterPath, an SVG envelope (at most the save door's
+ * body cap), the same synchronous write its in-place writeFileSync made before
+ * RCY-217, now atomic. Never use it for bytes that scale with a media file or a
+ * subprocess — that blocks the event loop.
  */
 export function writeAtomicallySync(target: string, produce: (temp: string) => void): string {
 	ensureDir(target);
