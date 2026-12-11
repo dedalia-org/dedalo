@@ -1,0 +1,8 @@
+---
+title: RDF publication follows links only as deep as the configured resolution levels.
+type: fixed
+audience: admin
+date: 2026-12-11
+wc: WC-2026-12-11-rdf-link-depth-bound
+---
+An RDF element whose class links to itself (a person's related persons, a term's related terms) copied the whole chain of linked records into every published document, however deep it went, and such a run could occupy a publication runner for hours. Linked records are now followed only as many steps as `DEDALO_DIFFUSION_RESOLVE_LEVELS` (or the run's *levels*) allows — the limit that already applied to how many records each link adds. A link is examined over at most its limit plus 1 000 skipped references and one document holds at most 10 000 linked records; reaching either is reported in the run report.

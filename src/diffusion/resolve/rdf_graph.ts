@@ -32,6 +32,10 @@
  *   are skipped and EXTEND the cap — :612-650) built with their class; a
  *   record the run's principal may not read (DIFF-C frontier, env.linkAllowed)
  *   is skipped the same way — it would otherwise reach the PUBLIC document.
+ *   DEPTH-bounded by the same levels (RCY-247 — PHP had no depth bound, so a
+ *   self/cyclic link class inlined the whole connected component into every
+ *   document); the scan and the document are ceiling-bounded (RDF_LINK_SKIP_CEILING,
+ *   RDF_DOCUMENT_RECORD_CEILING) — loudly.
  *
  * Subject IRIs: the dd1010 publication-services record of
  * (DEDALO_ENTITY_ID, element service_type) — PHP resolve_entity_locator —
@@ -83,9 +87,32 @@ export interface RdfGraphEnv {
 	iriTitles(record: MatrixRecord, iriTipo: string): Promise<Map<string, string>>;
 	/** Run-scoped memo of resolved base IRIs ('' key parts → null = unresolvable). */
 	baseMemo: Map<string, string | null>;
-	/** DEDALO_DIFFUSION_RESOLVE_LEVELS — the `rdf` link item cap. */
+	/** DEDALO_DIFFUSION_RESOLVE_LEVELS — the `rdf` link item cap (BREADTH, per link). */
 	maxLinkItems: number;
+	/**
+	 * DEDALO_DIFFUSION_RESOLVE_LEVELS — how many `rdf` link HOPS a document
+	 * inlines (DEPTH, RCY-247): the primary is hop 0; a record at hop
+	 * `maxLinkDepth` publishes its own triples but inlines no further — the same
+	 * bound the row path's frontier applies level by level.
+	 */
+	maxLinkDepth: number;
 }
+
+/**
+ * The work bounds of one document's link inlining (RCY-247, D2: typed, charged
+ * BEFORE the work). Depth and breadth come from the plan's levels; these two
+ * stop the cases levels cannot see:
+ * - a link's locator scan: a skipped locator (another section, not readable,
+ *   not publishable, missing) extends the item cap, so a record citing 100k
+ *   unpublishable records walked all of them. At most `maxLinkItems +
+ *   RDF_LINK_SKIP_CEILING` locators of one link are examined;
+ * - the document: at most RDF_DOCUMENT_RECORD_CEILING records inlined into one
+ *   document (breadth^depth grows fast when an operator raises the levels).
+ * Reaching either is a LOUD property error naming the link (the record's
+ * document is then incomplete, and the resolver says so) — never a silent cut.
+ */
+export const RDF_LINK_SKIP_CEILING = 1000;
+export const RDF_DOCUMENT_RECORD_CEILING = 10_000;
 
 /** A property-level failure: the triple is missing, the document still lands. */
 export interface RdfPropertyError {
@@ -490,6 +517,9 @@ interface BuildState {
 	built: Set<string>;
 }
 
+/** Where a property is built: its record's link HOP (0 = the published record). */
+type LinkDepth = number;
+
 async function chainProperty(
 	env: RdfGraphEnv,
 	section: SectionPlan,
@@ -538,6 +568,7 @@ async function buildProperty(
 	property: RdfPropertyPlan,
 	record: MatrixRecord,
 	subject: string,
+	depth: LinkDepth,
 ): Promise<boolean> {
 	try {
 		switch (property.kind) {
@@ -547,7 +578,7 @@ async function buildProperty(
 				state.graph.resource(uri);
 				let linked = false;
 				for (const child of property.children) {
-					if (await buildProperty(env, state, section, child, record, uri)) {
+					if (await buildProperty(env, state, section, child, record, uri, depth)) {
 						state.graph.add(subject, property.predicate, { kind: 'resource', uri });
 						linked = true;
 					}
@@ -561,7 +592,7 @@ async function buildProperty(
 				return false;
 			}
 			case 'link':
-				await buildLinks(env, state, property, record);
+				await buildLinks(env, state, property, record, depth);
 				return false;
 			default:
 				return await chainProperty(env, section, property, record, subject, state.graph);
@@ -575,43 +606,77 @@ async function buildProperty(
 	}
 }
 
-/** `rdf` link: the linked records' class subjects, frontier-scoped, capped (skip ⇒ cap extends). */
+/** The linked record a locator names, or null when it is skipped (the cap extends). */
+async function linkedRecordOf(
+	env: RdfGraphEnv,
+	targetSectionTipo: string,
+	locator: unknown,
+): Promise<MatrixRecord | null> {
+	const candidate = locator as { section_tipo?: unknown; section_id?: unknown } | null;
+	const sectionId = candidate?.section_id;
+	if (
+		candidate === null ||
+		typeof candidate !== 'object' ||
+		candidate.section_tipo !== targetSectionTipo ||
+		(typeof sectionId !== 'number' && typeof sectionId !== 'string')
+	) {
+		return null;
+	}
+	// DIFF-C: a linked record the run's principal cannot read is never read,
+	// never inlined — a skip like any other (the cap extends).
+	if (!(await env.linkAllowed(targetSectionTipo, sectionId))) return null;
+	const linked = await env.loadRecord(targetSectionTipo, sectionId);
+	if (linked === null || !(await env.isPublishable(linked))) return null;
+	return linked;
+}
+
+/** A link bound reached: one loud property error naming the link (RCY-247). */
+function linkBoundError(
+	state: BuildState,
+	property: Extract<RdfPropertyPlan, { kind: 'link' }>,
+	record: MatrixRecord,
+	bound: string,
+): void {
+	state.errors.push({
+		fieldId: property.nodeTipo,
+		message: `rdf link '${property.nodeTipo}' on ${record.section_tipo}/${record.section_id}: ${bound} — the document is incomplete`,
+	});
+}
+
+/**
+ * `rdf` link: the linked records' class subjects, frontier-scoped, capped
+ * (skip ⇒ cap extends), DEPTH-bounded (RCY-247: a self or cyclic link class
+ * inlined the whole connected component into every document — levels only
+ * capped breadth), the scan and the document ceiling-bounded.
+ */
 async function buildLinks(
 	env: RdfGraphEnv,
 	state: BuildState,
 	property: Extract<RdfPropertyPlan, { kind: 'link' }>,
 	record: MatrixRecord,
+	depth: LinkDepth,
 ): Promise<void> {
+	if (!(depth < env.maxLinkDepth)) return; // the configured levels: deeper is not inlined
 	const target = env.sectionPlanOfClass(property.classTipo);
 	if (target?.rdfClass === undefined) return; // compile-time guaranteed (rdfLinkErrors)
 	const locators =
 		readComponentItems(record, property.componentTipo, property.componentModel) ?? [];
-	let cap = env.maxLinkItems;
-	for (let position = 0; position < locators.length && position < cap; position++) {
-		const locator = locators[position] as { section_tipo?: unknown; section_id?: unknown } | null;
-		const sectionId = locator?.section_id;
-		if (
-			locator === null ||
-			typeof locator !== 'object' ||
-			locator.section_tipo !== target.sectionTipo ||
-			(typeof sectionId !== 'number' && typeof sectionId !== 'string')
-		) {
-			cap++;
-			continue;
+	const scanBudget = env.maxLinkItems + RDF_LINK_SKIP_CEILING;
+	let inlined = 0;
+	for (let position = 0; position < locators.length && inlined < env.maxLinkItems; position++) {
+		if (position >= scanBudget) {
+			linkBoundError(state, property, record, `${RDF_LINK_SKIP_CEILING} skipped locators`);
+			return;
 		}
-		// DIFF-C: a linked record the run's principal cannot read is never read,
-		// never inlined — a skip like any other (the cap extends).
-		if (!(await env.linkAllowed(target.sectionTipo, sectionId))) {
-			cap++;
-			continue;
-		}
-		const linked = await env.loadRecord(target.sectionTipo, sectionId);
-		if (linked === null || !(await env.isPublishable(linked))) {
-			cap++;
-			continue;
+		const linked = await linkedRecordOf(env, target.sectionTipo, locators[position]);
+		if (linked === null) continue;
+		inlined++;
+		if (state.built.size >= RDF_DOCUMENT_RECORD_CEILING) {
+			linkBoundError(state, property, record, `${RDF_DOCUMENT_RECORD_CEILING} records inlined`);
+			return;
 		}
 		try {
-			await buildClass(env, state, target, target.rdfClass, linked);
+			await buildClass(env, state, target, target.rdfClass, linked, depth + 1);
 		} catch (error) {
 			// One linked record without a subject IRI: named, the others still build.
 			state.errors.push({
@@ -622,13 +687,14 @@ async function buildLinks(
 	}
 }
 
-/** One class subject + its properties for one record. */
+/** One class subject + its properties for one record (at link hop `depth`). */
 async function buildClass(
 	env: RdfGraphEnv,
 	state: BuildState,
 	section: SectionPlan,
 	rdfClass: RdfClassPlan,
 	record: MatrixRecord,
+	depth: LinkDepth,
 ): Promise<void> {
 	const key = `${rdfClass.classTipo}|${record.section_tipo}|${record.section_id}`;
 	if (state.built.has(key)) return;
@@ -637,7 +703,7 @@ async function buildClass(
 	const subject = await subjectIri(env, rdfClass.subject, record, where);
 	state.graph.resource(subject, rdfClass.typeUri);
 	for (const property of rdfClass.properties) {
-		await buildProperty(env, state, section, property, record, subject);
+		await buildProperty(env, state, section, property, record, subject, depth);
 	}
 }
 
@@ -658,6 +724,6 @@ export async function buildRdfRecordGraph(
 		});
 	}
 	const state: BuildState = { graph: new RdfGraph(), errors: [], built: new Set() };
-	await buildClass(env, state, section, rdfClass, record);
+	await buildClass(env, state, section, rdfClass, record, 0);
 	return { graph: state.graph, errors: state.errors };
 }

@@ -1,0 +1,37 @@
+# WC-2026-12-11-rdf-link-depth-bound — rdf link inlining stops at the configured levels
+
+- **Date:** 2026-12-11 (RC deep audit RCY-247 / RCX-057; lane C6-RESOLVE).
+- Code: `src/diffusion/resolve/rdf_graph.ts` (`buildLinks`, `RdfGraphEnv.maxLinkDepth`,
+  `RDF_LINK_SKIP_CEILING`, `RDF_DOCUMENT_RECORD_CEILING`), `src/diffusion/resolve/resolver.ts`
+  (`rdfGraphEnvOf`: `maxLinkDepth = maxLevels`).
+
+## Shape before (PHP / previous TS)
+
+`DEDALO_DIFFUSION_RESOLVE_LEVELS` (the run's `levels`) capped only how many records ONE `rdf` link
+inlines (breadth). A linked record's own links were inlined again, with no depth bound: a self or
+cyclic link class (person → related persons, term → related term) inlined the whole connected
+component into every primary document — the per-document dedup stopped infinite recursion, not
+the cost (O(records × component) loads per run, uncancellable inside a batch). A skipped locator
+(other section, unreadable, unpublishable, missing) extended the cap without limit.
+
+## Shape after (TS)
+
+- Depth: the published record is hop 0; records are inlined up to hop `levels` — the record at
+  that hop publishes its own triples, its links are not followed (the row path's frontier stops at
+  the same level). Breadth unchanged (`levels` items per link).
+- One link examines at most `levels + 1000` locators; one document inlines at most 10 000
+  records. Reaching either is a loud property error naming the link (the run report says the
+  document is incomplete), never a silent cut.
+- Documents whose link chains are no deeper than `levels`: byte-identical.
+
+## Reason
+
+A publication run must cost what its configuration says; `levels` is the operator's bound on how
+far a publication reaches, and it now bounds the rdf path as it bounds the row path.
+
+## Gate reconciliation
+
+`test/unit/diffusion_rdf_link_depth.test.ts` (200-record self-linked chain: subjects = depth+1,
+loads = depth; cycle; skip ceiling charged before the loads; document ceiling) — each bound red
+under its own mutant. `diffusion_rdf_graph_native` link legs unchanged (their chains are within
+levels). No parity fixture; no re-harvest.

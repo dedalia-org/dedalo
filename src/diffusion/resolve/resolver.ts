@@ -2697,6 +2697,7 @@ function rdfGraphEnvOf(ctx: RunContext): RdfGraphEnv {
 		iriTitles: (record, iriTipo) => iriTitlesByItemId(ctx, record, iriTipo),
 		baseMemo: ctx.rdfBaseMemo,
 		maxLinkItems: ctx.maxLevels,
+		maxLinkDepth: ctx.maxLevels,
 	};
 }
 

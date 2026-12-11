@@ -203,6 +203,12 @@ Merged since the last release; these ship with the next one.
     has through init. If you declared a retention, check that your declaration still holds it
     after this update; see [the audit trail](./install/publication_host_operations.md#the-audit-trail).
 
+- **RDF publication follows links only as deep as the configured resolution levels.**
+
+    An RDF element whose class links to itself (a person's related persons, a term's related terms) copied the whole chain of linked records into every published document, however deep it went, and such a run could occupy a publication runner for hours. Linked records are now followed only as many steps as `DEDALO_DIFFUSION_RESOLVE_LEVELS` (or the run's *levels*) allows — the limit that already applied to how many records each link adds. A link is examined over at most its limit plus 1 000 skipped references and one document holds at most 10 000 linked records; reaching either is reported in the run report.
+
+    Wire contract: `WC-2026-12-11-rdf-link-depth-bound`.
+
 - **Site builder: `provision apply` no longer exits 0 on a host that still serves a removed site**
 
     After a site is removed from a declaration, its vhosts stay on the host until an operator
@@ -249,7 +255,7 @@ Merged since the last release; these ship with the next one.
     The run also checks that no process of the service user is left. If one is, the run halts
     before it changes anything, as it already did for the earlier owners.
 
-??? note "Wire contract — 14 entries"
+??? note "Wire contract — 15 entries"
 
     - `WC-2026-12-11-ai-usage-billed-total`
     - `WC-2026-12-11-boot-unread-data-version`
@@ -263,6 +269,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-publication-api-v2-batch-stops-inline`
     - `WC-2026-12-11-publication-api-v2-mcp-compact-text`
     - `WC-2026-12-11-rag-query-bound-and-ask-ceiling`
+    - `WC-2026-12-11-rdf-link-depth-bound`
     - `WC-2026-12-11-request-weight-budget`
     - `WC-2026-12-11-retry-drain-single-flight`
 
