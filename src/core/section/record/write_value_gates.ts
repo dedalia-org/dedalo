@@ -33,6 +33,10 @@
  * it is keyed on the matrix COLUMN the model stores in ('number'), and read off
  * the DATA tipo the value is stored under (an alias writes with its target's format).
  *
+ * RCY-068 — a MEDIA model's items keep their addressing keys (`lang`, the normalized
+ * names) inside the path grammar the read rescans the disk from (media/item_shape.ts);
+ * outside it the save is refused, never stored to fail every later read.
+ *
  * WHO CALLS IT. Not the record chokepoint (`persistRecordKeys` writes keys whose
  * model it does not know — relations, counters, ontology rows, TM replays), but
  * every writer that KNOWS it is storing a component value: the save door
@@ -53,7 +57,9 @@ import {
 	numberFormatOf,
 } from '../../components/component_number/number_format.ts';
 import { getComponentModel, getRenderClass } from '../../components/registry.ts';
+import { mediaTypeOf } from '../../concepts/media.ts';
 import { DedaloError, isDedaloError } from '../../errors/index.ts';
+import { assertMediaItemShapes } from '../../media/item_shape.ts';
 import {
 	getColumnNameByModel,
 	getModelByTipo,
@@ -89,9 +95,21 @@ export async function applyWriteValueGates<T extends { value: unknown }>(
 		const { mapRichTextStoreChanges } = await import('../../security/html_sanitize.ts');
 		return mapRichTextStoreChanges(changes, await richTextTransform());
 	}
+	return await storageGates(model, componentTipo, changes);
+}
+
+/** The gates keyed on how the model STORES: a number column, a media item. */
+async function storageGates<T extends { value: unknown }>(
+	model: string,
+	componentTipo: string,
+	changes: readonly T[],
+): Promise<T[]> {
 	if (getColumnNameByModel(model) === 'number') {
 		return await formatNumberChanges(componentTipo, changes);
 	}
+	// RCY-068: a media item's addressing keys (lang, normalized names) are path grammar
+	// the read rescans the disk from — refused here when outside it (media/item_shape.ts).
+	if (mediaTypeOf(model) !== null) assertMediaItemShapes(componentTipo, changes);
 	return [...changes];
 }
 

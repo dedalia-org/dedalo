@@ -25,6 +25,7 @@
 import type { ComponentEmitHook, EmitHookContext } from '../components/emit_hooks.ts';
 import { mediaTypeOf } from '../concepts/media.ts';
 import type { MatrixRecord } from '../db/matrix.ts';
+import { isDedaloError, logError } from '../errors/index.ts';
 import { getTranslatableByTipo } from '../ontology/resolver.ts';
 import { buildDataItem } from '../resolve/component_data.ts';
 
@@ -57,18 +58,31 @@ export const mediaEmitHook: ComponentEmitHook = {
 				);
 				effectiveItems = storedItems.map((raw) => {
 					const it = raw as Record<string, unknown>;
-					const freshFilesInfo = scanFilesInfo(
-						avSpec,
-						{
-							componentTipo: ddo.tipo,
-							sectionTipo: row.section_tipo,
-							sectionId: Number(row.section_id),
-							lang: (it.lang as string | null) ?? null,
-						},
-						avPathOpts,
-						{ originalNormalizedName: (it.original_normalized_name as string | undefined) ?? null },
-					);
-					return { ...it, files_info: freshFilesInfo };
+					// FAIL SOFT PER ITEM (RCY-068): a stored item whose lang or normalized
+					// name is outside the path grammar (written before the save door judged
+					// it — media/item_shape.ts) makes the path builder throw. A read never
+					// throws for it: that item keeps its STORED files_info, the line is
+					// logged, every other item and every other component still emit.
+					try {
+						const freshFilesInfo = scanFilesInfo(
+							avSpec,
+							{
+								componentTipo: ddo.tipo,
+								sectionTipo: row.section_tipo,
+								sectionId: Number(row.section_id),
+								lang: (it.lang as string | null) ?? null,
+							},
+							avPathOpts,
+							{
+								originalNormalizedName: (it.original_normalized_name as string | undefined) ?? null,
+							},
+						);
+						return { ...it, files_info: freshFilesInfo };
+					} catch (error) {
+						if (!isDedaloError(error)) throw error;
+						logError(error, { subsystem: 'media' });
+						return { ...it, files_info: Array.isArray(it.files_info) ? it.files_info : [] };
+					}
 				});
 			}
 		}

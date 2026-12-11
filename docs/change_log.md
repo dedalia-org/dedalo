@@ -854,6 +854,10 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-machine-name-derived-grammar`.
 
+- **A malformed media entry can no longer break the reading of a record.**
+
+    Saving a media component now refuses an entry whose language code or stored file name could not be a media file address (`request.invalid_data`), instead of storing it. For audiovisual records that already hold such an entry, reading the record no longer fails: that one entry is shown with the file information it had, and everything else reads as usual.
+
 - **Audiovisual fragments list their thesaurus terms in the language of the transcription, and the agent tools accept exactly what the REST endpoints accept.**
 
     On a publication in several languages, the terms of an audiovisual indexation fragment counted each language's row against the limit of ten, so as few as three or four terms were listed, labelled in an arbitrary language. Up to ten distinct terms are now listed, labelled in the language of the transcription served. The agent (MCP) tool for indexation fragments accepted a fractional `tag_id` — which could match another tag's passage — and negative timecodes; it now applies the same bounds as the REST endpoint. The agent tool for audiovisual fragments, called without a table, now reads the configured `AV_TABLE` instead of a table named `interview`.
