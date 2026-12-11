@@ -203,7 +203,7 @@ const RAW_CALLER_EXEMPT: Record<string, string> = {
 	'src/core/tools/register.ts#writeRegistryRecord':
 		'tools REGISTRY import (dd1324 rows written from the tools’ register.json at boot/import): system rows; it invalidates the tool caches for itself (tools_cache_invalidation gate).',
 	'src/core/update/transform/portalize.ts#applyPortalizeRow':
-		'the UPDATE-PROCESS portalize transform (WC-025): a matrix-COLUMN-level relocation with TM relocated and save_tm suppressed by design; execute-gated behind the standalone update engine, never a request-path write.',
+		'PENDING RCY-235 (open; not a by-design exemption): the move_to_portal transform is reached from the move_to_portal MAINTENANCE WIDGET (move_common.ts executorFor — an admin-submitted job, dry-run first) as well as the update engine, and writes its rows RAW (the target flat data, the dd151 portal locator, the nulled source keys): the save obligations (stamps, save event, RAG, observer ledger, relation_search _hi) are NOT discharged. Removal condition: portalize.ts persists through persistRecordKeys (RCY-235), which deletes this row and sets the count to 20.',
 	'scripts/repair_geolocation_studio_default.ts#repairUnit':
 		'a one-shot operator repair of the geolocation studio default: a per-key write inside withTransaction with its own recordTimeMachine row per repaired component; never a request-path save.',
 	'src/core/security/root_password_reset.ts#writeRootHash':
