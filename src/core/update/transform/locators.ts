@@ -217,7 +217,6 @@ export async function executeChangesInLocators(
 		const touched: string[] = [];
 		/** The moved records' NEW ids (execute) / how many would move (dry run). */
 		const movedIds: number[] = [];
-		let movedCount = 0;
 
 		// 0. the Pending tasks: their store carries them (the walks below cannot).
 		//    FIRST, before this move enqueues obligations of its own (W9 review3
@@ -236,28 +235,11 @@ export async function executeChangesInLocators(
 		//    the source EMPTY — the rebase below rewrites by tipo, so a row left
 		//    behind would have every reference to it rebased onto an id that
 		//    does not exist. A source that is not empty refuses the file.
-		if (!recorder.dryRun) await fenceSourceCounters(oldTipo);
-		for (const table of BULK_WRITABLE_MATRIX_TABLES) {
-			if (table === 'matrix_counter' || table === 'matrix_counter_dd') continue;
-			const count = recorder.dryRun
-				? await scalarCount(
-						`SELECT count(*)::int AS count FROM "${table}" WHERE section_tipo = $1`,
-						[oldTipo],
-					)
-				: await movePrimaryRows(table, { oldTipo, newTipo, base }, movedIds);
-			movedCount += count;
-			if (count > 0) {
-				touched.push(table);
-				recorder.record({
-					op: 'update',
-					table,
-					target: oldTipo,
-					detail: `→${newTipo}, id+=${base} (${count} rows)`,
-				});
-			}
-		}
-
-		if (!recorder.dryRun) await assertSectionVacated(oldTipo);
+		const movedCount = await moveSectionPrimaries(
+			{ oldTipo, newTipo, base },
+			{ movedIds, touched },
+			recorder,
+		);
 
 		// 1b. the Time Machine tail (D2) and the destination counter (D1). The
 		//     counter MUST be advanced here, before the next entry reads its
@@ -296,6 +278,65 @@ export interface SectionMove {
 
 /** A moved primary row: its NEW id and its record columns (decoded jsonb). */
 type MovedPrimaryRow = Record<string, unknown> & { section_id: unknown };
+
+/**
+ * Step 1 of a section move — the primary records, every table: section_tipo →
+ * new, section_id += base (a dry run counts them). RCY-077: the source
+ * section's counter rows are locked FIRST, and the source must be EMPTY after
+ * the walk, else the file is refused (assertSectionVacated). Answers how many
+ * rows moved; fills `out.movedIds` (execute) and `out.touched` (tables that
+ * held rows — the D1 counter input).
+ */
+async function moveSectionPrimaries(
+	move: SectionMove,
+	out: { movedIds: number[]; touched: string[] },
+	recorder: TransformRecorder,
+): Promise<number> {
+	if (!recorder.dryRun) await fenceSourceCounters(move.oldTipo);
+	let movedCount = 0;
+	for (const table of RECORD_TABLES) {
+		const count = await primaryRowsOf(table, move, out.movedIds, recorder);
+		movedCount += count;
+		if (count > 0) recordPrimaryMove(table, move, count, out.touched, recorder);
+	}
+	if (!recorder.dryRun) await assertSectionVacated(move.oldTipo);
+	return movedCount;
+}
+
+/** The record tables a section's rows live in (the counter tables are not records). */
+const RECORD_TABLES = BULK_WRITABLE_MATRIX_TABLES.filter(
+	(table) => table !== 'matrix_counter' && table !== 'matrix_counter_dd',
+);
+
+/** One table's primary rows: moved (execute) or counted (dry run). */
+async function primaryRowsOf(
+	table: string,
+	move: SectionMove,
+	movedIds: number[],
+	recorder: TransformRecorder,
+): Promise<number> {
+	if (!recorder.dryRun) return movePrimaryRows(table, move, movedIds);
+	return scalarCount(`SELECT count(*)::int AS count FROM "${table}" WHERE section_tipo = $1`, [
+		move.oldTipo,
+	]);
+}
+
+/** A table that held rows of the moved section: the D1 input and the report line. */
+function recordPrimaryMove(
+	table: string,
+	move: SectionMove,
+	count: number,
+	touched: string[],
+	recorder: TransformRecorder,
+): void {
+	touched.push(table);
+	recorder.record({
+		op: 'update',
+		table,
+		target: move.oldTipo,
+		detail: `→${move.newTipo}, id+=${move.base} (${count} rows)`,
+	});
+}
 
 /** The primary walk's bound and observer — production passes none (test seam). */
 export interface PrimaryMoveOptions {
