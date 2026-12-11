@@ -973,6 +973,8 @@ export const NEW_IN_V7: readonly string[] = [
 	'DEDALO_TEST_HARVEST_TRANSPORT',
 	// The update probe's plain-http LAN master seam (2026-10-30, U-24 https-only masters). New in v7.
 	'DEDALO_UPDATE_HTTP_SOURCES_DEV',
+	// The image-update channel dir seam (2026-12-11, C8 review F10/F11): the suite never reads the installation's channel. New in v7.
+	'DEDALO_IMAGE_UPDATE_DIR',
 	// diffusion (the native engine)
 	'DEDALO_DIFFUSION_NATIVE',
 	'DEDALO_DIFFUSION_NATIVE_ELEMENTS',

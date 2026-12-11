@@ -65,6 +65,16 @@ if (process.env.DEDALO_TS_STATE_PATH === undefined) {
 	process.env.DEDALO_TS_STATE_PATH = join(scratchDir(), 'ts_state.json');
 }
 
+// Image-update channel isolation seam (C8 review F10/F11): the panel's request door,
+// the image block and the claim CLI default to <private>/image_update — the
+// INSTALLATION's channel, where a real pending request or a live host heartbeat would
+// change a gate's verdict (and a gate could answer a real request). Every gate that takes
+// the production default reads this run's own empty dir instead. Gate:
+// test/unit/image_update_dir_seam_native.test.ts. An externally provided value wins.
+if (process.env.DEDALO_IMAGE_UPDATE_DIR === undefined) {
+	process.env.DEDALO_IMAGE_UPDATE_DIR = join(scratchDir(), 'image_update');
+}
+
 // S1-17 / DEC-18a — diffusion job-queue isolation seam: point every queue and
 // scheduler that a test process spins up at a SCRATCH jobs table, so bun test
 // and the live dev server's always-on scheduler stop claiming each other's
