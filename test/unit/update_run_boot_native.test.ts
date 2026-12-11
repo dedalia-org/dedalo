@@ -36,10 +36,12 @@ import {
 import {
 	type DataVersionState,
 	readDataVersionState,
+	recordBootSchemaVerdict,
 	refreshDataVersionState,
 } from '../../src/core/update/boot_state.ts';
 import { DEDALO_ENGINE_VERSION } from '../../src/core/update/build_stamp.ts';
 import { INSTALLED_DIGEST } from '../../src/core/update/install_stamp.ts';
+import { scheduleServerRestart } from '../../src/core/update/restart.ts';
 import {
 	BOOT_DATA_VERSION_RETRY_MS,
 	type BootRun,
@@ -508,7 +510,9 @@ describe('runBootSchemaPreamble: the data version is classified before anything 
 		);
 		expect(calls.at(-1)).toBe('databaseUnreached');
 		// the retry budget outlasts systemd's start limit window share (5 starts / 300 s)
-		expect(BOOT_DATA_VERSION_RETRY_MS.reduce((sum, ms) => sum + ms, 0)).toBeGreaterThanOrEqual(60_000);
+		expect(BOOT_DATA_VERSION_RETRY_MS.reduce((sum, ms) => sum + ms, 0)).toBeGreaterThanOrEqual(
+			60_000,
+		);
 	});
 
 	test('RCY-113: a read that answers after a blip classifies and migrates — no restart', async () => {
@@ -1010,22 +1014,89 @@ describe('server.ts runs the preamble with the production seams, and moves nothi
 	});
 
 	test('the seams module: each move sits inside the seam body productionBootSchemaSeams wires', () => {
-		expect(seamsSource).toMatch(/runMigrations:\s*runBootMigrations\b/);
+		expect(seamsSource).toMatch(/runMigrations:\s*\(\)\s*=>\s*runBootMigrations\(readers\)/);
+		expect(seamsSource).toMatch(
+			/databaseUnreached:\s*\(reason\)\s*=>\s*restartUnreached\(readers,\s*reason\)/,
+		);
 		expect(seamsSource).toMatch(/provisionSearchStores:\s*provisionSearchStoresAtBoot\b/);
 		const inside = (token: string, [from, to]: [number, number]) => {
 			expect(count(seamsSource, token), token).toBe(1);
 			const at = seamsSource.indexOf(token);
 			expect(at > from && at < to, `${token} inside its seam body`).toBe(true);
 		};
+		// AB1: the run's collaborators are the readers (the outcome legs below drive
+		// the very runMigrations / databaseUnreached); this is only their wiring
 		const migrations = bodyOf(seamsSource, 'runBootMigrations');
-		inside('runBootSchema(', migrations);
-		inside('markFailedBootSchema(', migrations);
+		inside('readers.runBootSchema(', migrations);
 		inside('await migrationRunUnreached(', migrations);
-		// RCY-113: the outage check sits BEFORE the verdict is recorded or marked
-		expect(seamsSource.indexOf('await migrationRunUnreached(', migrations[0])).toBeLessThan(
-			seamsSource.indexOf('recordBootSchemaVerdict(', migrations[0]),
-		);
+		inside('readers.recordVerdict(', migrations);
+		inside('readers.markFailed(', migrations);
+		inside('readers.restart(', bodyOf(seamsSource, 'restartUnreached'));
+		expect(seamsSource).toMatch(/\brunBootSchema:\s*\(\)\s*=>\s*runBootSchema\(\)/);
+		expect(seamsSource).toMatch(/\bprobe:\s*\(\)\s*=>\s*probeDatabaseForConfirmation\(\)/);
+		expect(count(seamsSource, 'await markFailedBootSchema(verdict)')).toBe(1);
+		expect(BOOT_SCHEMA_READERS.recordVerdict).toBe(recordBootSchemaVerdict);
+		expect(BOOT_SCHEMA_READERS.restart).toBe(scheduleServerRestart);
 		inside('ensureSearchStores(', bodyOf(seamsSource, 'provisionSearchStoresAtBoot'));
+	});
+
+	/** A failed migration run's verdict (the schema did not land). */
+	const FAILED: BootSchemaVerdict = {
+		state: 'failed',
+		applied: [],
+		deferred: [],
+		schemaMoved: null,
+		error: 'planted: the run failed',
+	} as BootSchemaVerdict;
+	/** The production seams with a planted run, probe, recorder and marker; what they saw. */
+	const plantedMigrations = (probeUp: boolean) => {
+		const seen = { recorded: 0, marked: 0, probed: 0 };
+		const seams = productionBootSchemaSeams({
+			runBootSchema: async () => FAILED,
+			probe: async () => {
+				seen.probed++;
+				return probeUp;
+			},
+			recordVerdict: () => {
+				seen.recorded++;
+			},
+			markFailed: async () => {
+				seen.marked++;
+			},
+		});
+		return { seams, seen };
+	};
+
+	test('AB1/RCY-113: the PRODUCTION runMigrations — a failed run on a database that no longer answers is unreached: no verdict, no sentinel mark', async () => {
+		const down = plantedMigrations(false);
+		expect(await down.seams.runMigrations()).toBe('unreached');
+		expect(down.seen).toEqual({ recorded: 0, marked: 0, probed: 1 });
+		// control: the same failed run on a database that answers is a schema verdict
+		const up = plantedMigrations(true);
+		expect(await up.seams.runMigrations()).toBe('ran');
+		expect(up.seen).toEqual({ recorded: 1, marked: 1, probed: 1 });
+	});
+
+	test('AB3/RCY-113: the PRODUCTION databaseUnreached asks the supervisor for a restart and never settles', async () => {
+		const reasons: string[] = [];
+		const seams = productionBootSchemaSeams({ restart: (reason) => void reasons.push(reason) });
+		const errors = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			let settled = false;
+			void seams.databaseUnreached('planted: unread at boot').then(
+				() => {
+					settled = true;
+				},
+				() => {
+					settled = true;
+				},
+			);
+			await Bun.sleep(50);
+			expect(reasons).toEqual(['the database could not be reached at boot']);
+			expect(settled).toBe(false);
+		} finally {
+			errors.mockRestore();
+		}
 	});
 });
 
