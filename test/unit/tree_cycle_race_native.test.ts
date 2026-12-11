@@ -82,6 +82,9 @@ import { createSession, getSession } from '../../src/core/security/session_store
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import { addChild, updateParentData } from '../../src/core/ts_object/ts_api.ts';
+import { portalizeOne } from '../../src/core/update/transform/portalize.ts';
+import { TransformRecorder } from '../../src/core/update/transform/report.ts';
+import { executeChangesInTipos } from '../../src/core/update/transform/tipos.ts';
 import { tool as csvTool } from '../../tools/tool_import_dedalo_csv/server/index.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
@@ -98,12 +101,14 @@ import { buildWriterClosure, MATRIX_WRITE, rawCallsIn } from '../helpers/matrix_
 import { scratchDir } from '../helpers/scratch_dir.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
+import { asTransformOperator } from '../helpers/transform_operator.ts';
 import {
 	dropTreeSituation,
 	ensureTreeSituation,
 	newNodes,
 	PARENT_LINK_TYPE,
 	parentIds,
+	parentLink,
 	ROOT_USER_ID,
 	seedLinks,
 	storedLinks,
@@ -783,6 +788,8 @@ const PROVEN_CLOSED: readonly string[] = [
 	'tm.bulk_revert',
 	'tm.restore_deleted',
 	'tool_propagate_component_data',
+	'update.move_tld',
+	'update.move_to_portal',
 ];
 
 /** What a door did with a cycle-forming payload. */
@@ -968,6 +975,50 @@ async function coreApiContext(): Promise<Record<string, unknown>> {
 		};
 	}
 	return dispatchContext;
+}
+
+/**
+ * Scratch component keys of the update-transform probes: no ontology node, so
+ * no model — a key nothing reads as a parent link until a transform maps or
+ * renames it onto one.
+ */
+const RENAMED_KEY = 'zztcy91';
+const PORTALIZED_KEY = 'zztcy92';
+
+/** Plant raw `key` on a PLAIN node: one locator naming `target` (the plant checks nothing). */
+async function plantKey(id: number, key: string, target: number): Promise<void> {
+	await assertTestDatabase('plantKey');
+	await sql.unsafe(
+		`UPDATE "${PLAIN.table}"
+		    SET relation = jsonb_set(COALESCE(relation, '{}'::jsonb), ARRAY[$3::text], $4::text::jsonb)
+		  WHERE section_tipo = $1 AND section_id = $2`,
+		[
+			PLAIN.section,
+			id,
+			key,
+			JSON.stringify([{ ...parentLink(PLAIN, target, 1), from_component_tipo: key }]),
+		],
+	);
+}
+
+/**
+ * An update transform run as its job runs it (the operator's principal, ONE
+ * transaction per definition file). A tree.cycle that names a node OTHER than
+ * the probe's own is not this probe's answer: it becomes a plain error, so a
+ * loop elsewhere in the suite tree can never pass the probe.
+ */
+async function transformFile(own: readonly number[], run: () => Promise<void>): Promise<void> {
+	try {
+		await asTransformOperator(() => withTransaction(run));
+	} catch (error) {
+		const named = isDedaloError(error) ? Number(error.coordinates?.section_id) : Number.NaN;
+		if (isDedaloError(error) && error.code === 'tree.cycle' && !own.includes(named)) {
+			throw new Error(
+				`tree.cycle refused at ${JSON.stringify(error.coordinates)}, not the probe's nodes`,
+			);
+		}
+		throw error;
+	}
 }
 
 const DOORS: Record<string, () => Promise<DoorProbe>> = {
@@ -1286,6 +1337,48 @@ const DOORS: Record<string, () => Promise<DoorProbe>> = {
 			return response;
 		});
 	},
+	'update.move_tld': async () => {
+		// D's parent is A; A holds D under a key with no model. Renaming that key
+		// onto the parent component makes it A's parent link: A→D→A.
+		const [a, d] = await newNodes(PLAIN, 2);
+		await seedLinks(PLAIN, d, [{ parent: a, itemId: 1 }]);
+		await plantKey(a, RENAMED_KEY, d);
+		return probe(
+			a,
+			() =>
+				transformFile([a, d], () =>
+					executeChangesInTipos(
+						[{ old: RENAMED_KEY, new: PLAIN.parent, type: 'component' }],
+						new TransformRecorder(false),
+					),
+				),
+			[a, d],
+		);
+	},
+	'update.move_to_portal': async () => {
+		// A (under R) holds A itself under a key with no model. Portalizing that
+		// key onto the parent component, through a portal that IS the parent key,
+		// makes the new record N a child of A and A a child of N: A→N→A.
+		const { a } = await chain();
+		await plantKey(a, PORTALIZED_KEY, a);
+		const born = await nextSectionId(PLAIN);
+		return probe(
+			a,
+			() =>
+				transformFile([a, born], () =>
+					portalizeOne(
+						{
+							source_section: PLAIN.section,
+							target_section: PLAIN.section,
+							portal: PLAIN.parent,
+							components: [{ source_tipo: PORTALIZED_KEY, target_tipo: PLAIN.parent }],
+						},
+						new TransformRecorder(false),
+					),
+				),
+			[a],
+		);
+	},
 };
 
 describe('ONT-5: every door that writes a parent key refuses a cycle (census)', () => {
@@ -1416,6 +1509,7 @@ const RAW_WRITERS: Readonly<Record<string, ParentWriteClass>> = {
 			'race.children_write',
 			'c8.persistRecordKeys',
 			'c8.persistRestoredKeys',
+			'update.move_to_portal',
 		],
 	},
 	'src/core/section_record/record_write.ts#persistAppendedKeyItems': { probed: ['save_engine'] },
@@ -1498,10 +1592,41 @@ const RAW_WRITERS: Readonly<Record<string, ParentWriteClass>> = {
 	'src/core/ontology/ontology_write.ts#createParentGrouper': {
 		unchecked: 'install-time typology grouper rows with their parent link, stored unchecked',
 	},
-	'src/core/update/transform/portalize.ts#applyPortalizeRow': {
-		unchecked:
-			'an update transform copies mapped component data verbatim into a new record — a mapping onto a component_relation_parent is stored unchecked',
+	// --- T2: raw matrix DML outside a writer home (sql_confinement_tripwire's
+	// T2_DML_OUTSIDE_WRITER, keyed by FILE; its suite-fixture rows are excluded
+	// like every test_data writer) ---------------------------------------------
+	'src/core/update/transform/tipos.ts': { probed: ['update.move_tld'] },
+	'src/core/update/transform/portalize.ts': {
+		no_parent_link:
+			'its T2 statement re-keys matrix_time_machine rows (history, not records); its record writes are persistRecordKeys saves (writeKeys above, C6 `update.move_to_portal`)',
 	},
+	'src/core/update/transform/locators.ts': {
+		no_parent_link:
+			'a BIJECTIVE relabel: every record of the moved section gets a fresh address above the destination counter (a collision is a unique-key violation, never a merge) and every locator naming the old address is rebased onto the new one — the edge set is the same graph renamed, so it closes no loop; a locator the rebase misses dangles (assertSectionVacated: no old row survives), and a dangling link closes none either',
+	},
+	'src/core/update/transform/lang.ts': {
+		no_parent_link:
+			'relabels the `lang` of one component’s items — no locator’s section_tipo / section_id changes',
+	},
+	'src/core/update/transform/tables.ts': {
+		no_parent_link:
+			'moves whole rows between record tables at the SAME (section_tipo, section_id) address — the edge set is unchanged',
+	},
+	'src/core/area_maintenance/user_stats.ts': {
+		no_parent_link: 'writes matrix_stats (no component keys)',
+	},
+	'src/core/area_maintenance/widgets/database_info.ts': {
+		no_parent_link: 'renumbers the primary key `id` only; the jsonb columns are untouched',
+	},
+	'src/core/diffusion_bridge/diffusion_delete.ts': {
+		no_parent_link: 'writes the dd1758 unpublish-intent ledger rows (no component_relation_parent)',
+	},
+	'scripts/migrate_section_id_locators.ts': {
+		no_parent_link:
+			'canonicalizes a locator’s section_id string → int: the same record under the locator law, no new edge',
+	},
+	'scripts/repair_tm_test_tail.ts': { no_parent_link: 'repairs matrix_time_machine rows only' },
+	'scripts/repair_tm_timestamps.ts': { no_parent_link: 'repairs matrix_time_machine rows only' },
 	'src/core/install/hierarchy_import.ts#runImportUnit': {
 		unchecked: 'a release thesaurus imported by psql \\copy — whole rows, links unchecked',
 	},
@@ -1510,11 +1635,37 @@ const RAW_WRITERS: Readonly<Record<string, ParentWriteClass>> = {
 	},
 };
 
-/** The pinned number of `unchecked` writers. Lowering it is the closure of one; raising it needs its reason above. */
-const UNCHECKED_CEILING = 7;
+/**
+ * The pinned number of `unchecked` writers. Lowering it is the closure of one;
+ * raising it needs its reason above. 7 → 6 (RCY-400, 2026-12-11): portalize's
+ * row writes are saves through the chokepoint now (writeKeys, C6
+ * `update.move_to_portal`); the T2 writers the census now also derives add
+ * none (move_tld is checked, C6 `update.move_tld`).
+ */
+const UNCHECKED_CEILING = 6;
 
 /** Suite fixture builders: every one refuses a database without the dedalo_test_marker row. */
 const TEST_DATA_PREFIX = 'src/core/test_data/';
+
+/**
+ * The FILES of sql_confinement_tripwire's T2_DML_OUTSIDE_WRITER — every matrix
+ * DML statement outside a writer home (that gate derives the set and pins it).
+ * READ from its source, never imported: importing a *.test.ts registers its
+ * tests in the importer's run (measured, bun 1.4.5).
+ */
+function t2DmlOutsideWriterFiles(): string[] {
+	const source = readFileSync(
+		join(REPO_ROOT, 'test/unit/sql_confinement_tripwire.test.ts'),
+		'utf8',
+	);
+	const start = source.indexOf('const T2_DML_OUTSIDE_WRITER');
+	const end = source.indexOf('\n};', start);
+	if (start < 0 || end < 0)
+		throw new Error('T2_DML_OUTSIDE_WRITER not found in sql_confinement_tripwire');
+	return [...source.slice(start, end).matchAll(/^\t'([^']+)': \{/gm)].map(
+		(match) => match[1] ?? '',
+	);
+}
 
 describe('ONT-5: the door census is complete by derivation (C9)', () => {
 	const derived = (): string[] => {
@@ -1528,8 +1679,20 @@ describe('ONT-5: the door census is complete by derivation (C9)', () => {
 		for (const seed of buildWriterClosure().psqlSeeds) {
 			if (!seed.startsWith(TEST_DATA_PREFIX)) keys.add(seed);
 		}
+		// RCY-400: a raw DML statement outside a writer home calls no matrix_write
+		// primitive, so rawCallsIn never sees it — sql_confinement_tripwire's T2
+		// census does (derived there, every site listed by file).
+		for (const file of t2DmlOutsideWriterFiles()) {
+			if (!file.startsWith(TEST_DATA_PREFIX)) keys.add(file);
+		}
 		return [...keys].sort();
 	};
+
+	test('C9 the T2 census is read, not assumed (floor)', () => {
+		const files = t2DmlOutsideWriterFiles();
+		expect(files).toContain('src/core/update/transform/tipos.ts');
+		expect(files.filter((file) => file.startsWith(TEST_DATA_PREFIX)).length).toBeGreaterThan(0);
+	});
 
 	test('C9 every raw matrix writer is classified, and every classified writer exists', () => {
 		const found = derived();

@@ -10,12 +10,27 @@
  * precedent: diffusion's functional-parity bar). The embedded-locator rewrite
  * uses PHP's OWN string-level approach (`replace_tm_data`: `"old"` → `"new"`)
  * generalized across the jsonb columns — schema-agnostic and faithful.
+ *
+ * ONT-5 (RCY-400, 2026-12-11): a rename can ADD tree edges — a component key
+ * renamed onto a component_relation_parent turns its locators into parent
+ * links, and a section rename makes a dangling `"<new>"` locator resolve to a
+ * renamed record. So every record the entry touched — each renamed record and
+ * each record whose `relation` was rewritten — has its stored parent links
+ * checked as ADDED once the entry's rewrites are all in (relations/parent.ts
+ * assertParentLinkKeysAcyclic, BIRTH mode), under its row lock. A cycle through
+ * a changed edge passes through such a record, and one through an edge that
+ * came alive passes through the renamed record it now reaches. A loop through
+ * a touched record refuses the file — one already stored too: the operator
+ * repairs it (the tree's loop repair still works) and reruns; a rename never
+ * carries a loop forward silently. Gate: tree_cycle_race_native C6
+ * `update.move_tld`.
  */
 
 import { BULK_WRITABLE_MATRIX_TABLES, MATRIX_JSONB_COLUMNS } from '../../db/matrix.ts';
 import { sql } from '../../db/postgres.ts';
 import { ensureRecordGenerationTable } from '../../db/record_generation.ts';
 import { requiredOntologyTld } from '../../ontology/tld.ts';
+import { assertParentLinkKeysAcyclic } from '../../relations/parent.ts';
 import {
 	carryPendingTaskAddresses,
 	PENDING_TASK_TABLE,
@@ -81,38 +96,12 @@ export async function executeChangesInTipos(
 	const tables = rewritableTables();
 	for (const entry of safeMap) {
 		const { old: oldTipo, new: newTipo, type } = entry;
+		/** The records this entry touched, by table (ONT-5 check, step 3b). */
+		const touched: TouchedRows = new Map();
 
 		// 1. section_tipo column rename (section-type entries only)
 		if (type === 'section') {
-			for (const table of tables) {
-				if (recorder.dryRun) {
-					const count = await scalarCount(
-						`SELECT count(*)::int AS count FROM "${table}" WHERE section_tipo = $1`,
-						[oldTipo],
-					);
-					if (count > 0) {
-						recorder.record({
-							op: 'update',
-							table,
-							target: oldTipo,
-							detail: `section_tipo→${newTipo} (${count} rows)`,
-						});
-					}
-				} else {
-					const rows = (await sql.unsafe(
-						`UPDATE "${table}" SET section_tipo = $1 WHERE section_tipo = $2 RETURNING id`,
-						[newTipo, oldTipo],
-					)) as unknown[];
-					if (rows.length > 0) {
-						recorder.record({
-							op: 'update',
-							table,
-							target: oldTipo,
-							detail: `section_tipo→${newTipo} (${rows.length} rows)`,
-						});
-					}
-				}
-			}
+			await renameSectionRows(tables, oldTipo, newTipo, recorder, touched);
 			// matrix_time_machine also keys sections by section_tipo.
 			await renameColumn('matrix_time_machine', 'section_tipo', oldTipo, newTipo, recorder);
 			// ...and so does the GENERATION store, which fences a reborn record from
@@ -132,15 +121,80 @@ export async function executeChangesInTipos(
 
 		// 3. embedded-tipo string rewrite across every jsonb column (PHP replace_tm_data,
 		//    generalized): a quoted "<old>" becomes "<new>" inside locators/keys.
-		for (const table of tables) {
-			for (const column of MATRIX_JSONB_COLUMNS) {
-				await rewriteEmbeddedTipo(table, column, oldTipo, newTipo, recorder);
-			}
-		}
+		await rewriteEmbeddedEverywhere(tables, oldTipo, newTipo, recorder, touched);
 		// TM payload column too.
 		await rewriteEmbeddedTipo('matrix_time_machine', 'data', oldTipo, newTipo, recorder);
+		// 3b. ONT-5: no edge the rename changed or brought alive closes a loop.
+		for (const [table, ids] of touched) await assertTouchedLinksAcyclic(table, ids);
 		// 4. the Pending tasks: their store carries them (the walk above cannot).
 		await carryPendingTasks({ kind: 'tipo', oldTipo, newTipo }, oldTipo, recorder);
+	}
+}
+
+/** Row ids an entry touched, by table (the ONT-5 check's input). */
+type TouchedRows = Map<string, number[]>;
+
+function addTouched(touched: TouchedRows, table: string, ids: readonly number[]): void {
+	if (ids.length > 0) touched.set(table, [...(touched.get(table) ?? []), ...ids]);
+}
+
+/** Step 1: every table's rows of the section renamed (a dry run counts them); ids → `touched`. */
+async function renameSectionRows(
+	tables: readonly string[],
+	oldTipo: string,
+	newTipo: string,
+	recorder: TransformRecorder,
+	touched: TouchedRows,
+): Promise<void> {
+	for (const table of tables) {
+		const count = recorder.dryRun
+			? await scalarCount(`SELECT count(*)::int AS count FROM "${table}" WHERE section_tipo = $1`, [
+					oldTipo,
+				])
+			: await renameSectionRowsIn(table, oldTipo, newTipo, touched);
+		if (count === 0) continue;
+		recorder.record({
+			op: 'update',
+			table,
+			target: oldTipo,
+			detail: `section_tipo→${newTipo} (${count} rows)`,
+		});
+	}
+}
+
+/** One table's section rename; the renamed ids → `touched`. Answers how many. */
+async function renameSectionRowsIn(
+	table: string,
+	oldTipo: string,
+	newTipo: string,
+	touched: TouchedRows,
+): Promise<number> {
+	const rows = (await sql.unsafe(
+		`UPDATE "${table}" SET section_tipo = $1 WHERE section_tipo = $2 RETURNING id`,
+		[newTipo, oldTipo],
+	)) as { id: number }[];
+	addTouched(
+		touched,
+		table,
+		rows.map((row) => Number(row.id)),
+	);
+	return rows.length;
+}
+
+/** Step 3: the embedded-tipo rewrite in every jsonb column; `relation` rewrites → `touched`. */
+async function rewriteEmbeddedEverywhere(
+	tables: readonly string[],
+	oldTipo: string,
+	newTipo: string,
+	recorder: TransformRecorder,
+	touched: TouchedRows,
+): Promise<void> {
+	for (const table of tables) {
+		for (const column of MATRIX_JSONB_COLUMNS) {
+			const ids = await rewriteEmbeddedTipo(table, column, oldTipo, newTipo, recorder);
+			// parent links live in `relation` only (relations/parent.ts lockedKey)
+			if (column === 'relation') addTouched(touched, table, ids);
+		}
 	}
 }
 
@@ -349,7 +403,7 @@ async function rewriteEmbeddedTipo(
 	oldTipo: string,
 	newTipo: string,
 	recorder: TransformRecorder,
-): Promise<void> {
+): Promise<number[]> {
 	const needle = `"${oldTipo}"`;
 	const replacement = `"${newTipo}"`;
 	if (recorder.dryRun) {
@@ -364,13 +418,13 @@ async function rewriteEmbeddedTipo(
 				target: `${column}`,
 				detail: `${needle}→${replacement} (${count} rows)`,
 			});
-		return;
+		return [];
 	}
 	const rows = (await sql.unsafe(
 		`UPDATE "${table}" SET "${column}" = replace("${column}"::text, $1::text, $2::text)::jsonb
 		 WHERE "${column}" IS NOT NULL AND "${column}"::text LIKE $3 RETURNING id`,
 		[needle, replacement, `%${needle}%`],
-	)) as unknown[];
+	)) as { id: number }[];
 	if (rows.length > 0)
 		recorder.record({
 			op: 'rewrite_locator',
@@ -378,4 +432,40 @@ async function rewriteEmbeddedTipo(
 			target: `${column}`,
 			detail: `${needle}→${replacement} (${rows.length} rows)`,
 		});
+	return rows.map((row) => Number(row.id));
+}
+
+/** Records read per chunk by the cycle check below. */
+const CYCLE_CHECK_CHUNK = 500;
+
+/**
+ * ONT-5 (RCY-400): each touched record of `table` (by row id) has every stored
+ * parent link checked as ADDED (birth mode), under its row lock, in chunks.
+ * Throws tree.cycle — the file rolls back.
+ */
+async function assertTouchedLinksAcyclic(table: string, ids: readonly number[]): Promise<void> {
+	const unique = [...new Set(ids)].sort((a, b) => a - b);
+	for (let start = 0; start < unique.length; start += CYCLE_CHECK_CHUNK) {
+		const chunk = unique.slice(start, start + CYCLE_CHECK_CHUNK);
+		const rows = (await sql.unsafe(
+			`SELECT section_tipo, section_id, relation::text AS relation FROM "${table}"
+			  WHERE id = ANY(string_to_array($1, ',')::bigint[]) AND relation IS NOT NULL
+			  ORDER BY id FOR NO KEY UPDATE`,
+			[chunk.join(',')],
+		)) as { section_tipo: string; section_id: number; relation: string }[];
+		for (const row of rows) await assertRecordLinksAcyclic(table, row);
+	}
+}
+
+/** One record's stored parent links, every one checked as added. */
+async function assertRecordLinksAcyclic(
+	table: string,
+	row: { section_tipo: string; section_id: number; relation: string },
+): Promise<void> {
+	const relation = JSON.parse(row.relation) as Record<string, unknown>;
+	await assertParentLinkKeysAcyclic(
+		{ table, sectionTipo: row.section_tipo, sectionId: Number(row.section_id) },
+		Object.entries(relation).map(([key, value]) => ({ column: 'relation', key, value })),
+		'birth',
+	);
 }

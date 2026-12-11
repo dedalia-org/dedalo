@@ -43,6 +43,9 @@
  *    committed in between — the W9 review S2-1 lost update). The walk stops at
  *    the section's highest section_id read before the first page, so a target
  *    record this run creates in the SAME section is never walked as a source.
+ * ONT-5 (RCY-400): through the save entry a component mapped onto a
+ * component_relation_parent, or a portal that is one, is cycle-checked like a
+ * curator's save (gate: tree_cycle_race_native C6 `update.move_to_portal`).
  */
 
 import { MATRIX_JSONB_COLUMNS, type MatrixJsonbColumn } from '../../db/matrix.ts';
