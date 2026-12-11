@@ -3,6 +3,7 @@ title: Requeuing a failed publication while another run of the same target is wa
 type: fixed
 audience: admin
 date: 2026-12-11
+wc: WC-2026-12-11-diffusion-requeue-target-busy
 ---
 In the *Diffusion engine & queue* maintenance panel, requeuing a failed or cancelled run while a
 newer run of the same element and section was already queued or running answered with a generic

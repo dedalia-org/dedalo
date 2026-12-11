@@ -31,9 +31,10 @@
  * union recompute runs under ONE cross-process lock: flock(2) on
  * `.publication/.union.lock` (core/files/atomic_json.ts holdFileLock — the kernel
  * drops it when its holder dies; not re-entrant, so in-process callers serialize on
- * it too), taken around a whole applyTableState batch. Each door writes its own dbs/
- * marker BEFORE its recompute, so the last recompute to run sees every dbs/ change
- * that precedes it: pub/K ends equal to the union. A holder does only filesystem
+ * it too), taken around a whole applyTableState batch's RECOMPUTES. Each door writes
+ * its own dbs/ markers BEFORE (and outside) the lock, then recomputes under it, so
+ * the last recompute to run sees every dbs/ change that precedes it: pub/K ends
+ * equal to the union — and a lock timeout leaves dbs/ right for the reconcile. A holder does only filesystem
  * work under it and never asks for a target lock, so a runner waiting for it while
  * holding `sql:<db>` closes no cycle. Waiting is bounded
  * (MEDIA_INDEX_UNION_LOCK_BOUND_MS) and then a typed diffusion.target_busy: the
@@ -163,6 +164,21 @@ const UNION_LOCK_FILE = '.union.lock';
 /** How long a batch waits for the union lock another process (or batch) holds. */
 export const MEDIA_INDEX_UNION_LOCK_BOUND_MS = 30_000;
 
+/**
+ * @internal TEST SEAM (named exemption, DEC-12): the union-lock wait, so a gate
+ * proves the timeout path in milliseconds (media_index_union_race_native). Null
+ * restores MEDIA_INDEX_UNION_LOCK_BOUND_MS.
+ */
+let unionLockBoundOverrideForTests: number | null = null;
+export function overrideMediaIndexUnionLockBoundForTests(boundMs: number | null): void {
+	if (boundMs !== null && !(Number.isInteger(boundMs) && boundMs > 0)) {
+		throw new DedaloError('internal.invariant', {
+			message: 'overrideMediaIndexUnionLockBoundForTests takes a positive integer (ms) or null',
+		});
+	}
+	unionLockBoundOverrideForTests = boundMs;
+}
+
 /** Poll backoff while the union lock is held elsewhere: 1 ms doubling to this. */
 const UNION_LOCK_POLL_MAX_MS = 50;
 
@@ -174,7 +190,8 @@ const UNION_LOCK_POLL_MAX_MS = 50;
 async function withUnionLock<T>(base: string, work: () => Promise<T>): Promise<T> {
 	await fs.mkdir(base, { recursive: true });
 	const lockPath = path.join(base, UNION_LOCK_FILE);
-	const deadline = Date.now() + MEDIA_INDEX_UNION_LOCK_BOUND_MS;
+	const boundMs = unionLockBoundOverrideForTests ?? MEDIA_INDEX_UNION_LOCK_BOUND_MS;
+	const deadline = Date.now() + boundMs;
 	for (let pause = 1; ; pause = Math.min(pause * 2, UNION_LOCK_POLL_MAX_MS)) {
 		const held = holdFileLock(lockPath);
 		if (held !== null) {
@@ -186,7 +203,7 @@ async function withUnionLock<T>(base: string, work: () => Promise<T>): Promise<T
 		}
 		if (Date.now() >= deadline) {
 			throw new DedaloError('diffusion.target_busy', {
-				message: `media_index: the pub/ union lock (${lockPath}) stayed held past ${MEDIA_INDEX_UNION_LOCK_BOUND_MS} ms`,
+				message: `media_index: the pub/ union lock (${lockPath}) stayed held past ${boundMs} ms — dbs/ written, pub/ heals on the next reconcile`,
 			});
 		}
 		await Bun.sleep(pause);
@@ -323,8 +340,14 @@ async function recomputeUnion(
  * filesystem failure throws: the publish writer logs it (never failing the
  * publication), the record-delete door keeps its unpublish pending.
  *
- * The whole batch runs under THE UNION LOCK (header): waiting past
- * MEDIA_INDEX_UNION_LOCK_BOUND_MS throws diffusion.target_busy, nothing applied.
+ * Each key's OWN dbs/ marker is written first, outside THE UNION LOCK; the pub/
+ * recomputes then run under it (header). Waiting past
+ * MEDIA_INDEX_UNION_LOCK_BOUND_MS throws diffusion.target_busy with the dbs/ truth
+ * already landed and NO pub/ recompute done — the periodic reconcile (which diffs
+ * pub/ against dbs/) heals the union; before, a timeout skipped the dbs/ marker
+ * too and no reconcile could ever see the debt (review 2026-12-11). Safe to split:
+ * every recompute follows its own dbs/ write and reads the dbs/ state under the
+ * lock, so the last recompute of a key sees every write before it.
  *
  * DURABLE when it returns: every marker it created or unlinked — `dbs/` and
  * `pub/` — is flushed through ONE DirectoryBarrier before the answer, and the
@@ -379,7 +402,8 @@ export async function applyTableState(
 	const progress = { applied: 0 };
 	try {
 		if (ops.length > 0) {
-			await withUnionLock(base, () => applyOps(base, tableDir, ops, { barrier, flips, progress }));
+			await writeOwnMarkers(tableDir, ops, barrier);
+			await withUnionLock(base, () => recomputeUnions(base, ops, { barrier, flips, progress }));
 		}
 	} finally {
 		// What landed before a failure is made durable and told too: a retry finds
@@ -392,22 +416,37 @@ export async function applyTableState(
 }
 
 /**
- * One batch's marker ops, in order, under the caller's union lock: each key's own
- * dbs/ marker first, then its pub/ union recompute (flips collected, `applied` counted
- * as each key lands — what landed before a failure is still flushed and told).
+ * One batch's OWN dbs/<db>/<table>/ markers, in order, each under its key lock —
+ * outside the union lock (applyTableState), so a union-lock timeout still leaves
+ * the dbs/ truth the reconcile heals pub/ from.
  */
-async function applyOps(
-	base: string,
+async function writeOwnMarkers(
 	tableDir: string,
+	ops: readonly { key: string; publish: boolean }[],
+	barrier: DirectoryBarrier,
+): Promise<void> {
+	for (const op of ops) {
+		await withKeyLock(op.key, async () => {
+			const marker = path.join(tableDir, op.key);
+			if (op.publish) await touchMarker(marker, barrier);
+			else await unlinkMarker(marker, barrier);
+		});
+	}
+}
+
+/**
+ * One batch's pub/ union recomputes, in order, under the caller's union lock
+ * (flips collected, `applied` counted as each key lands — what landed before a
+ * failure is still flushed and told).
+ */
+async function recomputeUnions(
+	base: string,
 	ops: readonly { key: string; publish: boolean }[],
 	into: { barrier: DirectoryBarrier; flips: PubFlip[]; progress: { applied: number } },
 ): Promise<void> {
 	const { barrier, flips, progress } = into;
 	for (const op of ops) {
 		await withKeyLock(op.key, async () => {
-			const marker = path.join(tableDir, op.key);
-			if (op.publish) await touchMarker(marker, barrier);
-			else await unlinkMarker(marker, barrier);
 			const flip = await recomputeUnion(base, op.key, barrier);
 			if (flip !== null) flips.push(flip);
 		});
@@ -717,7 +756,14 @@ async function syncTargetMarkers(
 	try {
 		current = await readdirOrEmpty(tableDir);
 	} catch (error) {
-		errors.push(`${target.database_name}.${target.table_name}: ${(error as Error).message}`);
+		// The raw I/O text goes to the log; the report names the table and the class.
+		console.error(
+			`[media_index] rebuild: ${target.database_name}.${target.table_name} marker directory unreadable:`,
+			error,
+		);
+		errors.push(
+			`${target.database_name}.${target.table_name}: marker directory unreadable — not resynced (see the server log)`,
+		);
 		return null;
 	}
 
@@ -856,8 +902,11 @@ export async function rebuildMediaIndexStore(
 			try {
 				tableEntries = await readdirOrEmpty(path.join(dbsDir, dbName));
 			} catch (error) {
-				// unreadable ≠ empty: nothing is swept, and the rebuild says so
-				errors.push(`${dbName}: ${(error as Error).message} — stale tables not swept`);
+				// unreadable ≠ empty: nothing is swept, and the rebuild says so (raw text: the log)
+				console.error(`[media_index] rebuild: dbs/${dbName} unreadable:`, error);
+				errors.push(
+					`${dbName}: marker directory unreadable — stale tables not swept (see the server log)`,
+				);
 				return;
 			}
 			const barrier = new DirectoryBarrier();

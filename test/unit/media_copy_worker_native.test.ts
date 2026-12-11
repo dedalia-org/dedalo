@@ -546,7 +546,11 @@ describe('MediaCopyWorker', () => {
 		slow.release();
 		await work;
 		await created.idle();
-		expect(order.indexOf('withdrawNow')).toBeLessThan(order.indexOf('exclusive'));
+		// The whole sequence (review 2026-12-11): an indexOf of -1 passed when the withdrawal never ran.
+		expect(order.filter((step) => step === 'withdrawNow' || step === 'exclusive')).toEqual([
+			'withdrawNow',
+			'exclusive',
+		]);
 	});
 
 	test('exclusive work receives the lane pre-empt drain; a queued run starting clears it', async () => {

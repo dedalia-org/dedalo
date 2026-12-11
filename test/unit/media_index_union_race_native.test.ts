@@ -20,6 +20,13 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { holdFileLock } from '../../src/core/files/atomic_json.ts';
+import {
+	applyTableState,
+	diffMediaIndex,
+	overrideMediaIndexBaseForTests,
+	overrideMediaIndexUnionLockBoundForTests,
+} from '../../src/diffusion/targets/mediastore/media_index.ts';
 
 const CHILD = join(import.meta.dir, '..', 'helpers', 'media_index_union_race_child.ts');
 const FIRST_ID = 1;
@@ -83,4 +90,42 @@ describe('media_index: the pub/ union recompute is serialized across processes',
 		const orphans = await fs.readdir(join(base, 'pub'));
 		expect(orphans.length).toBe(0);
 	}, 120_000);
+});
+
+describe('media_index: a union-lock timeout leaves the dbs/ truth the reconcile heals from', () => {
+	test('publish under a held union lock → target_busy, dbs/ marker written, pub/ absent and owed by the diff', async () => {
+		overrideMediaIndexBaseForTests(base);
+		overrideMediaIndexUnionLockBoundForTests(40);
+		await fs.mkdir(base, { recursive: true });
+		const held = holdFileLock(join(base, '.union.lock'));
+		expect(held).not.toBeNull();
+		try {
+			let caught: unknown;
+			try {
+				await applyTableState('db1', 't1', 'test3', [7], []);
+			} catch (error) {
+				caught = error;
+			}
+			expect((caught as { code?: string } | undefined)?.code).toBe('diffusion.target_busy');
+			// The ground truth landed; the union did not (no recompute ran).
+			expect(await fs.readdir(join(base, 'dbs/db1/t1'))).toEqual(['test3_7']);
+			expect(await fs.readdir(join(base, 'pub')).catch(() => [])).toHaveLength(0);
+			// The periodic reconcile's diff now owes it — healable, not lost.
+			expect((await diffMediaIndex())?.toAdd).toEqual(['test3_7']);
+		} finally {
+			held?.release();
+			overrideMediaIndexUnionLockBoundForTests(null);
+			overrideMediaIndexBaseForTests(null);
+		}
+		// Control: lock free → a call lands both halves for ITS key; test3_7 stays owed
+		// to the reconcile (a batch recomputes only the keys it touched).
+		overrideMediaIndexBaseForTests(base);
+		try {
+			await applyTableState('db1', 't1', 'test3', [8], []);
+			expect(await fs.readdir(join(base, 'pub'))).toEqual(['test3_8']);
+			expect((await diffMediaIndex())?.toAdd).toEqual(['test3_7']);
+		} finally {
+			overrideMediaIndexBaseForTests(null);
+		}
+	});
 });
