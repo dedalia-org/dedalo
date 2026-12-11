@@ -924,9 +924,21 @@ gates. The standing rule: no third resolution walker may ever be written.
    per-record publication gate (item 5). An rdf run queues no frontier, but
    a record its `rdf` link nodes INLINE into the public document passes the
    same two keys (door `diffusion.frontier`) and is dropped the same way
-   (T1-4 review; gate `diffusion_rdf_graph_native`). Gate:
+   (T1-4 review; gate `diffusion_rdf_graph_native`). Since 2026-12-11 the
+   same two keys (`frontierTargetAllowed`, per-run memo) also gate every
+   resolveHop TARGET before it is read and the `add_parents` ancestors — a
+   refused target contributes no value, no fallback locator, no queueing
+   (RCY-242; the fn producers that read other records — parse_tag_to_html,
+   v5 references, iconography, info — are not yet behind it). A field that
+   FAILS to resolve holds its record back like an external outage
+   (`ResolvedBatch.skipped`: no row, nothing removed, no published row,
+   RCY-091). rdf link inlining is bounded in DEPTH by `maxLevels` and in scan
+   and document size by typed ceilings (RCY-247), and the job's cancel is
+   asked BETWEEN RECORDS of a batch too (at most once per second; a yes
+   discards the batch in flight — `ResolveOptions.shouldStop`). Gate:
    `test/unit/diffusion_frontier_scope_native.test.ts` (the flag ↔ frontier
-   census and the drop-and-ledger law); class gate `frontier_class_native`.
+   census and the drop-and-ledger law); class gate `frontier_class_native`;
+   cancel: `diffusion_resolver` + `diffusion_runner_native`.
 
 ## 9. Phases & parity gates
 

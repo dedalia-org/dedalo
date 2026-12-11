@@ -45,7 +45,11 @@ import type { PublicationPlan } from '../../src/diffusion/plan/types.ts';
 import type { VirtualDiffusionTree } from '../../src/diffusion/plan/virtual_tree.ts';
 import { buildVirtualDiffusionTree } from '../../src/diffusion/plan/virtual_tree.ts';
 import type { ResolvedBatch, ResolveOptions } from '../../src/diffusion/resolve/resolver.ts';
-import { resolvePublication } from '../../src/diffusion/resolve/resolver.ts';
+import {
+	resolvePublication,
+	STOP_PROBE_INTERVAL_MS,
+	throttledStopProbe,
+} from '../../src/diffusion/resolve/resolver.ts';
 import { publishedRecordsOf } from '../../src/diffusion/runner.ts';
 import {
 	dropZzdifDomain,
@@ -351,4 +355,64 @@ describe('determinism (parity + resume both depend on it)', () => {
 		const second = serialize(await runResolution(singleRecordOptions(publishableId, 1)));
 		expect(second).toEqual(first);
 	}, 480_000);
+});
+
+describe('cancel between the records of a batch (RCY-247)', () => {
+	test('a stop answered inside a batch throws diffusion.cancelled — the batch is never yielded', async () => {
+		let asked = 0;
+		const yielded: ResolvedBatch[] = [];
+		let caught: unknown;
+		try {
+			for await (const batch of resolvePublication(plan, {
+				sectionTipo: SECTION_TIPO,
+				runStartedAt: RUN_STARTED_AT,
+				tree,
+				...singleRecordOptions(publishableId, 0),
+				shouldStop: () => {
+					asked++;
+					return true;
+				},
+			})) {
+				yielded.push(batch);
+			}
+		} catch (error) {
+			caught = error;
+		}
+		expect(asked).toBe(1);
+		expect(yielded).toHaveLength(0);
+		expect((caught as { code?: string } | undefined)?.code).toBe('diffusion.cancelled');
+	}, 120_000);
+
+	test('a probe that says no lets the batch through (asked, never per record past the throttle)', async () => {
+		let asked = 0;
+		const batches = await runResolution({
+			...singleRecordOptions(publishableId, 0),
+			shouldStop: () => {
+				asked++;
+				return false;
+			},
+		});
+		expect(batches.length).toBeGreaterThan(0);
+		expect(asked).toBeGreaterThan(0);
+	}, 120_000);
+
+	test('the probe is throttled: at most one ask per STOP_PROBE_INTERVAL_MS', async () => {
+		let clock = 0;
+		let asked = 0;
+		const probe = throttledStopProbe(
+			() => {
+				asked++;
+				return false;
+			},
+			STOP_PROBE_INTERVAL_MS,
+			() => clock,
+		);
+		for (let i = 0; i < 50; i++) await probe();
+		expect(asked).toBe(1);
+		clock += STOP_PROBE_INTERVAL_MS;
+		await probe();
+		await probe();
+		expect(asked).toBe(2);
+		expect(await throttledStopProbe(undefined)()).toBe(false);
+	});
 });

@@ -35,3 +35,16 @@ far a publication reaches, and it now bounds the rdf path as it bounds the row p
 loads = depth; cycle; skip ceiling charged before the loads; document ceiling) — each bound red
 under its own mutant. `diffusion_rdf_graph_native` link legs unchanged (their chains are within
 levels). No parity fixture; no re-harvest.
+
+## Addendum 2026-12-11 — cancel between records (RCY-247, runner half)
+
+A run's cancel request is now also asked between the records of a batch
+(`ResolveOptions.shouldStop`, throttled to one probe per
+`STOP_PROBE_INTERVAL_MS` = 1 s). A yes throws `diffusion.cancelled` out of the
+resolver; the runner ends the job `cancelled` with the same pinned msg and
+result as the between-batch cancel, the batch in flight discarded (nothing of
+it written or removed, the cursor at the last committed batch). Before, a batch
+whose records each cost minutes ran to its end before the cancel was seen.
+Gates: `diffusion_resolver` (in-batch stop, pass-through, throttle) and
+`diffusion_runner_native` (cancel before the first batch now ends through
+this path) — each red against its mutant.

@@ -466,11 +466,23 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 			maxLevels: Number(options.levels) > 0 ? Number(options.levels) : undefined,
 			principal: ownerPrincipal,
 			...(resume !== undefined ? { resume } : {}),
+			// RCY-247: the same probe, asked between the records of a batch too.
+			shouldStop: () => isCancelRequested(jobId),
 		})[Symbol.asyncIterator]();
 
 		for (;;) {
 			// Resolution and the cancel check hold no transaction.
-			const step = await batches.next();
+			let step: IteratorResult<ResolvedBatch>;
+			try {
+				step = await batches.next();
+			} catch (error) {
+				// Cancelled mid-batch: the batch is discarded, nothing consolidated.
+				if (error instanceof DedaloError && error.code === 'diffusion.cancelled') {
+					await finishCancelled();
+					return;
+				}
+				throw error;
+			}
 			if (step.done === true) break;
 			const batch = step.value;
 			if (await isCancelRequested(jobId)) {

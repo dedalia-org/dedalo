@@ -267,6 +267,32 @@ export interface ResolveOptions {
 	 * mutated.
 	 */
 	resume?: ResumeState;
+	/**
+	 * The job's cancel probe (RCY-247): asked BETWEEN RECORDS of a batch, at most
+	 * once per STOP_PROBE_INTERVAL_MS. A yes throws `diffusion.cancelled` — the
+	 * batch in flight is discarded (nothing of it reaches a target, the cursor
+	 * stays at the last committed batch). Without it a batch whose records each
+	 * cost minutes (an rdf link closure) could not be cancelled until it ended.
+	 */
+	shouldStop?: () => Promise<boolean> | boolean;
+}
+
+/** The least time between two cancel probes inside a batch (one DB read each). */
+export const STOP_PROBE_INTERVAL_MS = 1000;
+
+/** A throttled cancel probe: answers the caller's probe at most once per interval. */
+export function throttledStopProbe(
+	probe: (() => Promise<boolean> | boolean) | undefined,
+	intervalMs: number = STOP_PROBE_INTERVAL_MS,
+	now: () => number = Date.now,
+): () => Promise<boolean> {
+	if (probe === undefined) return async () => false;
+	let askedAt = Number.NEGATIVE_INFINITY;
+	return async () => {
+		if (now() - askedAt < intervalMs) return false;
+		askedAt = now();
+		return await probe();
+	};
 }
 
 // ---------------------------------------------------------------------------
@@ -302,6 +328,8 @@ interface PreparedField {
 
 export interface RunContext {
 	plan: PublicationPlan;
+	/** The throttled cancel probe asked between records (RCY-247; throttledStopProbe). */
+	stopRequested: () => Promise<boolean>;
 	options: Required<Pick<ResolveOptions, 'sectionTipo' | 'runStartedAt'>> & ResolveOptions;
 	parserCtx: ParserContext;
 	maxLevels: number;
@@ -2951,6 +2979,11 @@ async function processBatch(
 	const errors: FieldResolutionError[] = [];
 
 	for (const sectionId of visibleIds) {
+		if (await ctx.stopRequested()) {
+			throw new DedaloError('diffusion.cancelled', {
+				message: `diffusion resolver: cancelled between records of a ${sectionPlan.sectionTipo} batch — the batch is discarded`,
+			});
+		}
 		const record = byId.get(String(sectionId));
 		markUsed(ctx, sectionPlan.sectionTipo, sectionId);
 		if (record !== undefined && sectionPlan.rdfClass !== undefined) {
@@ -3065,6 +3098,7 @@ export async function* resolvePublication(
 	const rewriterEnv: RewriterEnv = { planTables, runStartedAt: options.runStartedAt };
 	const ctx: RunContext = {
 		plan,
+		stopRequested: throttledStopProbe(options.shouldStop),
 		options: { ...options },
 		parserCtx: { langs: plan.langPolicy.langs, mainLang: plan.langPolicy.mainLang },
 		maxLevels: options.maxLevels ?? plan.recursion.maxLevels,
