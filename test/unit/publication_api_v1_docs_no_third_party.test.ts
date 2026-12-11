@@ -65,18 +65,31 @@ function pageOptions(search: string): Array<Record<string, unknown>> {
 		{ presets: { apis: 'apis' }, plugins: { DownloadUrl: 'download' } },
 	);
 	const win: { onload?: () => void; location: Record<string, string> } = {
-		location: { origin: 'https://archive.example.org', pathname: '/api/v1/docu/ui/', search, host: 'archive.example.org' },
+		location: {
+			origin: 'https://archive.example.org',
+			pathname: '/api/v1/docu/ui/',
+			search,
+			host: 'archive.example.org',
+		},
 	};
-	new Function('window', 'SwaggerUIBundle', 'SwaggerUIStandalonePreset', scripts[0]!)(win, bundle, 'standalone');
+	new Function('window', 'SwaggerUIBundle', 'SwaggerUIStandalonePreset', scripts[0]!)(
+		win,
+		bundle,
+		'standalone',
+	);
 	win.onload?.();
 	return calls;
 }
 
 describe('publication API v1 docs: "Try it out" calls the host serving the page (RCY-268)', () => {
 	test('the page asks json.php for the example defaults only — never a host, never the query wholesale', () => {
-		const [options] = pageOptions('?host=attacker.example&code=abc&db_name=web&lang=lg-eng&extra=1');
+		const [options] = pageOptions(
+			'?host=attacker.example&code=abc&db_name=web&lang=lg-eng&extra=1',
+		);
 		const url = new URL(String(options?.url));
-		expect(url.origin + url.pathname).toBe('https://archive.example.org/api/v1/docu/ui/json/json.php');
+		expect(url.origin + url.pathname).toBe(
+			'https://archive.example.org/api/v1/docu/ui/json/json.php',
+		);
 		expect([...url.searchParams.keys()].sort()).toEqual(['code', 'db_name', 'lang']);
 		expect(url.searchParams.get('code')).toBe('abc');
 		// the defaults still apply when the link names none
@@ -99,7 +112,11 @@ describe('publication API v1 docs: "Try it out" calls the host serving the page 
 			],
 			{ cwd: join(UI, 'json'), encoding: 'utf-8' },
 		);
-		expect({ status: run.status, error: run.error?.message ?? null, stderr: run.stderr }).toEqual({ status: 0, error: null, stderr: '' });
+		expect({ status: run.status, error: run.error?.message ?? null, stderr: run.stderr }).toEqual({
+			status: 0,
+			error: null,
+			stderr: '',
+		});
 		const spec = JSON.parse(run.stdout) as Record<string, unknown>;
 		expect(Object.hasOwn(spec, 'host')).toBe(false);
 		expect(spec.basePath).toBe('/museum/v1/json');
