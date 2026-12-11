@@ -123,6 +123,43 @@ function isRef(value: unknown): value is { ref: string } {
 	);
 }
 
+/**
+ * THE REF ADDRESSES ITS OWN RECORD (RCY-237). A {ref} stands for the section_id
+ * a create-op minted IN ITS SECTION: it is only ever a `section_id` beside a
+ * `section_tipo` naming that same section (the op's own target, a link target,
+ * a locator in a value). Anywhere else — another section's `section_tipo`
+ * beside it (A's counter value addressing an existing record of B), no
+ * section beside it, or a key that is not `section_id` — the plan is refused,
+ * before a human is asked to confirm "the record created above".
+ */
+function assertRefsAddressTheirRecord(
+	value: unknown,
+	createdIn: ReadonlyMap<string, string>,
+	opId: string,
+): void {
+	if (Array.isArray(value)) {
+		for (const entry of value) assertRefsAddressTheirRecord(entry, createdIn, opId);
+		return;
+	}
+	if (value === null || typeof value !== 'object' || isRef(value)) return;
+	for (const [key, entry] of Object.entries(value)) {
+		if (!isRef(entry)) {
+			assertRefsAddressTheirRecord(entry, createdIn, opId);
+			continue;
+		}
+		const section = (value as { section_tipo?: unknown }).section_tipo;
+		const createdSection = createdIn.get(entry.ref);
+		if (key !== 'section_id' || typeof section !== 'string' || section !== createdSection) {
+			throw new DedaloError('request.invalid', {
+				publicMessage:
+					`Op '${opId}': {ref:'${entry.ref}'} is a record of section '${createdSection}' — ` +
+					"use it only as a section_id beside section_tipo '" +
+					`${createdSection}'.`,
+			});
+		}
+	}
+}
+
 /** Collect every {ref} inside a value (deep). */
 function collectRefs(value: unknown, into: string[]): void {
 	if (isRef(value)) {
@@ -325,7 +362,8 @@ export async function validateChangePlan(
 	const plan = parsed.data as ChangePlan;
 
 	const seenOps = new Set<string>();
-	const createOps = new Set<string>();
+	// create-op id → the section its record is born in (RCY-237).
+	const createOps = new Map<string, string>();
 	for (const op of plan.ops) {
 		if (seenOps.has(op.op_id)) {
 			throw new DedaloError('request.invalid', { publicMessage: `Duplicate op_id '${op.op_id}'.` });
@@ -349,6 +387,7 @@ export async function validateChangePlan(
 				});
 			}
 		}
+		assertRefsAddressTheirRecord(op.args, createOps, op.op_id);
 
 		// Section allowlist + permission gates (the same wall apply re-runs).
 		const sectionTipo = op.args.section_tipo;
@@ -377,7 +416,7 @@ export async function validateChangePlan(
 		// door its tool asks at apply — never a weaker preview of it.
 		await authorizeOp(principal, op, sectionTipo);
 
-		if (CREATE_TOOLS.has(op.tool)) createOps.add(op.op_id);
+		if (CREATE_TOOLS.has(op.tool)) createOps.set(op.op_id, sectionTipo);
 	}
 
 	return { ...plan, plan_hash: hashChangePlan(plan) };

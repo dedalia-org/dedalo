@@ -239,7 +239,8 @@ Send `mode:"write"` (only when `write_allowed` is true). Instead of answering, a
         "args": { "section_tipo": "rsc197", "match": { "…": "…" }, "set": { "…": "…" } },
         "summary": "Find or create person Anna Pujol" },
       { "op_id": "l1", "tool": "dedalo_portal_link",
-        "args": { "section_tipo": "oh1", "section_id": 1, "field": "oh24", "target": { "ref": "p1" } },
+        "args": { "section_tipo": "oh1", "section_id": 1, "field": "oh24",
+                  "target": { "section_tipo": "rsc197", "section_id": { "ref": "p1" } } },
         "summary": "Link the person as informant of this interview" }
     ],
     "plan_hash": "…sha256…"
