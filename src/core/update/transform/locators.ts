@@ -351,6 +351,21 @@ export interface PrimaryMoveOptions {
  * moved row's post-write obligations (W9 review3 S2-1). Answers how many moved;
  * pushes their NEW ids onto `movedIds`.
  *
+ * RCY-236 (2026-12-11, OPEN — the bound is the obligation ledger's): the pages
+ * bound the walk's OWN reads and writes, not the file's footprint. Every moved
+ * row's post-write obligation stays in the server process until the file's
+ * COMMIT — its ledger entry (with the before/after items), its commit-lane
+ * closure and durable dd1604 row (section_record/obligation_ledger.ts
+ * queueOnCommit), and a section-data fan-out closure per call
+ * (section_record/save_event.ts fireSaveEvent) — so a file holds O(rows moved)
+ * of them. The structural fix lives in the ledger: past a per-transaction
+ * budget, entries are kept in dd1604 only and ONE commit action drains the
+ * transaction's group from the store (the boot replay's path), and the
+ * fan-out is coalesced per section_tipo per transaction. Not a per-page
+ * commit: a half-applied move is not resumable (its offsets and rebases are
+ * not idempotent), so the file stays one unit. `movedIds` itself is O(rows moved) too (the
+ * provenance stamp's input).
+ *
  *
  * A move CHANGES A RECORD'S ADDRESS: to everything downstream the record at the
  * old address is gone and one at the new address is born. So each row is a

@@ -36,8 +36,9 @@
  *    with none is refused before any write; it was the constant -1);
  *  - the source walk is KEYSET-PAGED (PORTALIZE_PAGE_SIZE rows, the RCX-303
  *    bound on the walk's own reads — it used to read a whole section's columns
- *    into one array) and, on execute, each page is read FOR NO KEY UPDATE:
- *    the merge the portal write makes is that of the
+ *    into one array; the obligations each row leaves until the file's COMMIT
+ *    are NOT bounded by it: RCY-236, see lang.ts) and, on execute, each page is
+ *    read FOR NO KEY UPDATE: the merge the portal write makes is that of the
  *    locked row (an unlocked read then write-back overwrote a save that
  *    committed in between — the W9 review S2-1 lost update). The walk stops at
  *    the section's highest section_id read before the first page, so a target
