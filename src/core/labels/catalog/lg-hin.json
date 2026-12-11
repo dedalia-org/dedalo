@@ -328,6 +328,7 @@
 	"error_record_temporal_action_refused": "यह कार्रवाई अस्थायी इंस्टेंस पर उपलब्ध नहीं है",
 	"error_recovery_artifact_unusable": "बैकअप फ़ाइल उपयोग योग्य पुनर्स्थापना बिंदु नहीं है; कुछ भी नहीं लिखा गया",
 	"error_recovery_restore_failed": "पुनर्स्थापना विफल रही; सहायक डेटाबेस हटा दिया गया और लक्ष्य डेटाबेस को छुआ नहीं गया",
+	"error_recovery_restored_report_incomplete": "डेटाबेस पुनर्स्थापित हो गया है (अदला-बदली हो चुकी है), लेकिन उसके बाद का एक चरण विफल रहा: लक्ष्य में अब पुनर्स्थापित डंप है और पिछला डेटाबेस सुरक्षित रखा गया है",
 	"error_recovery_writers_active": "लक्ष्य डेटाबेस में अभी भी कनेक्शन हैं; पुनर्स्थापना के लिए शून्य कनेक्शन आवश्यक हैं",
 	"error_relation_depth_bound_stopped": "रिकॉर्ड ${section_tipo} ${section_id}: ${tipo} का विस्तार नहीं किया गया, संबंधित रिकॉर्डों की श्रृंखला गहराई ${depth} तक पहुँचती है (अन्य कटौतियाँ: ${more})",
 	"error_relation_insert_refused": "'${section_tipo}' में लिंक अस्वीकार कर दिया गया (${constraint})",

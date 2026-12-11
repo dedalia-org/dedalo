@@ -328,6 +328,7 @@
 	"error_record_temporal_action_refused": "La acción no está disponible en una instancia temporal",
 	"error_recovery_artifact_unusable": "El artefacto de copia de seguridad no es un punto de restauración utilizable; no se escribió nada",
 	"error_recovery_restore_failed": "La restauración falló; se descartó la base de datos auxiliar y la base de datos de destino no se ha tocado",
+	"error_recovery_restored_report_incomplete": "La base de datos SE HA restaurado (el intercambio se hizo), pero falló un paso posterior: el destino contiene ahora el volcado restaurado y se conserva la base de datos anterior",
 	"error_recovery_writers_active": "La base de datos de destino aún tiene conexiones; una restauración necesita que no haya ninguna",
 	"error_relation_depth_bound_stopped": "Registro ${section_tipo} ${section_id}: ${tipo} no se expandió, la cadena de registros relacionados alcanza la profundidad ${depth} (otros cortes: ${more})",
 	"error_relation_insert_refused": "El enlace a '${section_tipo}' fue rechazado (${constraint})",

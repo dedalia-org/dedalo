@@ -328,6 +328,7 @@
 	"error_record_temporal_action_refused": "此操作在临时实例上不可用",
 	"error_recovery_artifact_unusable": "该备份文件不是可用的还原点；未写入任何内容",
 	"error_recovery_restore_failed": "还原失败；辅助数据库已删除，目标数据库未受影响",
+	"error_recovery_restored_report_incomplete": "数据库已恢复（已完成替换），但之后的某个步骤失败：目标数据库现在包含已恢复的转储，先前的数据库已保留",
 	"error_recovery_writers_active": "目标数据库仍有连接；还原需要零连接",
 	"error_relation_depth_bound_stopped": "记录 ${section_tipo} ${section_id}：${tipo} 未展开，相关记录链达到深度 ${depth}（其他截断：${more}）",
 	"error_relation_insert_refused": "到 '${section_tipo}' 的链接被拒绝（${constraint}）",

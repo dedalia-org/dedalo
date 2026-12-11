@@ -328,6 +328,7 @@
 	"error_record_temporal_action_refused": "কাজটি একটি অস্থায়ী ইনস্ট্যান্সে উপলব্ধ নয়",
 	"error_recovery_artifact_unusable": "ব্যাকআপ ফাইলটি ব্যবহারযোগ্য পুনরুদ্ধার বিন্দু নয়; কিছুই লেখা হয়নি",
 	"error_recovery_restore_failed": "পুনরুদ্ধার ব্যর্থ হয়েছে; সহায়ক ডেটাবেসটি সরানো হয়েছে এবং লক্ষ্য ডেটাবেস অক্ষত আছে",
+	"error_recovery_restored_report_incomplete": "ডেটাবেস পুনরুদ্ধার করা হয়েছে (অদলবদল হয়েছে), কিন্তু পরের একটি ধাপ ব্যর্থ হয়েছে: লক্ষ্য ডেটাবেসে এখন পুনরুদ্ধার করা ডাম্প রয়েছে এবং আগের ডেটাবেস রাখা হয়েছে",
 	"error_recovery_writers_active": "লক্ষ্য ডেটাবেসে এখনো সংযোগ আছে; পুনরুদ্ধারের জন্য শূন্য সংযোগ প্রয়োজন",
 	"error_relation_depth_bound_stopped": "রেকর্ড ${section_tipo} ${section_id}: ${tipo} প্রসারিত করা হয়নি, সম্পর্কিত রেকর্ডের শৃঙ্খল গভীরতা ${depth}-এ পৌঁছায় (আরও কাটা: ${more})",
 	"error_relation_insert_refused": "'${section_tipo}'-এ সংযোগ প্রত্যাখ্যাত হয়েছে (${constraint})",

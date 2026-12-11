@@ -328,6 +328,7 @@
 	"error_record_temporal_action_refused": "The action is not available on a temporal instance",
 	"error_recovery_artifact_unusable": "The backup artifact is not a usable restore point; nothing was written",
 	"error_recovery_restore_failed": "The restore failed; the sidecar was dropped and the target database is untouched",
+	"error_recovery_restored_report_incomplete": "The database WAS restored (the swap happened), but a step after it failed: the target now holds the restored dump and the previous database is kept",
 	"error_recovery_writers_active": "The target database still has connections; a restore needs zero",
 	"error_relation_depth_bound_stopped": "Record ${section_tipo} ${section_id}: ${tipo} was not expanded, the chain of related records reaches depth ${depth} (further cuts: ${more})",
 	"error_relation_insert_refused": "The link into '${section_tipo}' was refused (${constraint})",

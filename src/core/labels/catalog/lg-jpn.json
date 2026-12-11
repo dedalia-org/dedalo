@@ -328,6 +328,7 @@
 	"error_record_temporal_action_refused": "この操作は一時インスタンスでは利用できません",
 	"error_recovery_artifact_unusable": "このバックアップファイルは使用可能な復元ポイントではありません。何も書き込まれていません",
 	"error_recovery_restore_failed": "復元に失敗しました。サイドカーは削除され、対象のデータベースには変更がありません",
+	"error_recovery_restored_report_incomplete": "データベースは復元されました（切り替えは完了）が、その後の手順が失敗しました。対象には復元されたダンプが入っており、以前のデータベースは保持されています",
 	"error_recovery_writers_active": "対象のデータベースにまだ接続があります。復元には接続数 0 が必要です",
 	"error_relation_depth_bound_stopped": "レコード ${section_tipo} ${section_id}：${tipo} は展開されませんでした。関連レコードの連鎖が深さ ${depth} に達しています（その他の打ち切り：${more}）",
 	"error_relation_insert_refused": "'${section_tipo}' へのリンクは拒否されました（${constraint}）",

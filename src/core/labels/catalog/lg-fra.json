@@ -328,6 +328,7 @@
 	"error_record_temporal_action_refused": "L'action n'est pas disponible sur une instance temporaire",
 	"error_recovery_artifact_unusable": "L'artefact de sauvegarde n'est pas un point de restauration utilisable ; rien n'a été écrit",
 	"error_recovery_restore_failed": "La restauration a échoué ; la base auxiliaire a été supprimée et la base de données cible est intacte",
+	"error_recovery_restored_report_incomplete": "La base de données A ÉTÉ restaurée (l'échange a eu lieu), mais une étape ultérieure a échoué : la cible contient maintenant la sauvegarde restaurée et la base précédente est conservée",
 	"error_recovery_writers_active": "La base de données cible a encore des connexions ; une restauration exige qu'il n'y en ait aucune",
 	"error_relation_depth_bound_stopped": "Enregistrement ${section_tipo} ${section_id} : ${tipo} n'a pas été développé, la chaîne d'enregistrements liés atteint la profondeur ${depth} (autres coupures : ${more})",
 	"error_relation_insert_refused": "Le lien vers '${section_tipo}' a été refusé (${constraint})",

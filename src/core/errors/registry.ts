@@ -2571,6 +2571,21 @@ export const ERROR_REGISTRY = {
 		disclosure: 'operator',
 		retryable: false,
 	},
+	// RCY-322 (C8 review F13): a restore whose SWAP happened and a later step failed — the
+	// target now holds the restored dump; restore_failed's "untouched" would be false there.
+	'recovery.restored_report_incomplete': {
+		category: 'unavailable',
+		status: 503,
+		label_key: 'error_recovery_restored_report_incomplete',
+		message:
+			'The database WAS restored (the swap happened), but a step after it failed: the target now holds the restored dump and the previous database is kept',
+		severity: 'error',
+		disclosure: 'operator',
+		retryable: false,
+		reason:
+			'Registered ahead of its one thrower: restore_door.ts committedOrIncomplete switches to it in ' +
+			"C8's RCY-322 commit, which deletes this reason (C1c reds a reason on a thrown code).",
+	},
 
 	// Translation. WC-2026-08-09: the provider sentence is UNTRUSTED third-party
 	// prose (an Apertium box answers whole HTML error pages), so it rides as the

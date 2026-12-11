@@ -328,6 +328,7 @@
 	"error_record_temporal_action_refused": "L'acció no està disponible en una instància temporal",
 	"error_recovery_artifact_unusable": "L'artefacte de còpia de seguretat no és un punt de restauració utilitzable; no s'ha escrit res",
 	"error_recovery_restore_failed": "Ha fallat la restauració; s'ha descartat la base de dades auxiliar i la base de dades de destinació no s'ha tocat",
+	"error_recovery_restored_report_incomplete": "La base de dades S'HA restaurat (s'ha fet l'intercanvi), però ha fallat un pas posterior: la base de dades de destinació conté ara la còpia restaurada i es conserva l'anterior",
 	"error_recovery_writers_active": "La base de dades de destinació encara té connexions; una restauració en requereix zero",
 	"error_relation_depth_bound_stopped": "Registre ${section_tipo} ${section_id}: ${tipo} no s'ha expandit, la cadena de registres relacionats arriba a la profunditat ${depth} (altres talls: ${more})",
 	"error_relation_insert_refused": "S'ha rebutjat l'enllaç a '${section_tipo}' (${constraint})",

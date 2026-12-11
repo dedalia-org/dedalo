@@ -328,6 +328,7 @@
 	"error_record_temporal_action_refused": "یہ کارروائی عارضی نسخے پر دستیاب نہیں",
 	"error_recovery_artifact_unusable": "بیک اپ فائل بحالی کا قابلِ استعمال نقطہ نہیں؛ کچھ نہیں لکھا گیا",
 	"error_recovery_restore_failed": "بحالی ناکام ہو گئی؛ ضمنی ڈیٹا بیس ہٹا دیا گیا اور ہدف ڈیٹا بیس کو نہیں چھیڑا گیا",
+	"error_recovery_restored_report_incomplete": "ڈیٹا بیس بحال ہو گیا ہے (تبادلہ ہو چکا ہے)، لیکن اس کے بعد کا ایک مرحلہ ناکام ہو گیا: ہدف میں اب بحال شدہ ڈمپ موجود ہے اور پچھلا ڈیٹا بیس محفوظ رکھا گیا ہے",
 	"error_recovery_writers_active": "ہدف ڈیٹا بیس میں ابھی بھی کنکشن موجود ہیں؛ بحالی کے لیے صفر کنکشن درکار ہیں",
 	"error_relation_depth_bound_stopped": "ریکارڈ ${section_tipo} ${section_id}: ${tipo} کو پھیلایا نہیں گیا، متعلقہ ریکارڈز کا سلسلہ گہرائی ${depth} تک پہنچ جاتا ہے (مزید کٹوتیاں: ${more})",
 	"error_relation_insert_refused": "'${section_tipo}' سے ربط مسترد کر دیا گیا (${constraint})",
