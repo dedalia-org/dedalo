@@ -458,6 +458,33 @@ describe('indexation grid av + media branches (TS-native, oracle-captured golden
 		expect(text).toContain('<img src=x>');
 	});
 
+	test('a float-carry interval: the duration_tc cell is a TC mark, never 00:00:02.1000 (RCY-118, WC-2026-12-11-grid-duration-tc)', async () => {
+		// tc_in 1.100, tc_out 4.100: in floating point 4.1 − 1.1 = 2.9999999999999996,
+		// whose milliseconds round UP to 1000 — the PHP seg2tc spelled that
+		// '00:00:02.1000', a cell that is no time code at all.
+		const transcription =
+			'<p>[TC_00:00:01.100_TC]antes [index-n-77-fragmento av-data::data]texto' +
+			'[/index-n-77-fragmento av-data::data] cola [TC_00:00:04.100_TC] fin</p>';
+		const hostString = { [seed('rsc', 36)]: [{ id: 1, lang: 'lg-spa', value: transcription }] };
+		await sql`
+			UPDATE matrix_test SET string = ${JSON.stringify(hostString)}::text::jsonb
+			WHERE section_tipo = 'test3' AND section_id = ${SCRATCH_ID}`;
+		const { status, data } = await tsGrid(gridRqo(['test3']));
+		expect(status).toBe(200);
+		const durations: unknown[] = [];
+		const collect = (node: unknown): void => {
+			if (Array.isArray(node)) {
+				for (const n of node) collect(n);
+			} else if (node !== null && typeof node === 'object') {
+				const record = node as Record<string, unknown>;
+				if (record.class_list === 'duration_tc') durations.push(...(record.value as unknown[]));
+				for (const v of Object.values(record)) collect(v);
+			}
+		};
+		collect(data);
+		expect(durations).toEqual(['00:00:03.000']);
+	});
+
 	test('media: seeded test6101/test2 chain renders the image thumb URL DEEP-EQUAL to the golden', async () => {
 		const { status, data } = await tsGrid(gridRqo(['test6101']));
 		expect(status).toBe(200);

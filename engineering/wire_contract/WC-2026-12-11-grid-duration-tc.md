@@ -13,5 +13,7 @@
 - **Reason:** a TC cell that is not a TC mark breaks every consumer that parses it back
   (tool_tc, the player seek); one producer spells every mark (RCY-118 class).
 - **Gate reconciliation:** no parity fixture holds a degenerate `duration_tc` (the AV
-  golden has only the ordinary interval); no re-harvest. Gate: `indexation_grid_tc_native`
-  ('the grid duration_tc cell always spells a TC mark').
+  golden has only the ordinary interval); no re-harvest. Gates: `indexation_grid_av_native`
+  ('a float-carry interval…' — the emitted grid cell, built on the test
+  chain) and `indexation_grid_tc_native` ('the grid duration_tc cell always spells a TC
+  mark' — the formatter's clamp and carry).

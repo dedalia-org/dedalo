@@ -516,8 +516,11 @@ export async function deletePosterframe(ctx: MediaContext): Promise<DeletePoster
 function placeStagedSegment(source: string, target: string, mediaRoot: string | undefined): void {
 	const incoming = tempSibling(target);
 	renameSync(source, incoming);
-	const backup = renameOldFiles(target, new Date(), mediaRoot);
+	let backup: string | null = null;
 	try {
+		// the backup can throw too (deleted/ unwritable, its name ladder exhausted):
+		// the staged bytes go back to staging either way, never stranded as a temp
+		backup = renameOldFiles(target, new Date(), mediaRoot);
 		renameSync(incoming, target);
 	} catch (error) {
 		if (backup !== null) restoreBackedUp(backup, target, 'posterframe upload');

@@ -53,7 +53,7 @@
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import * as fs from 'node:fs';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import type { ApiRequestContext } from '../../src/core/api/handler_context.ts';
@@ -282,6 +282,65 @@ describe('B2. a REPLACED posterframe goes to deleted/ (RCY-218, the No-hard-dele
 		const deletedDir = `${dirname(target)}/deleted`;
 		expect(existsSync(deletedDir) ? readdirSync(deletedDir) : []).toEqual([]);
 		expect(existsSync(staged)).toBe(true);
+	});
+
+	/** A bound posterframe + a second staged upload: the replace situation (review round 2). */
+	async function replaceSituation() {
+		resetMediaRoot(ROOT);
+		const jpeg = (w: number) => new Uint8Array([...jpegBytes(w, w), 0xff, 0xd9]);
+		const first = jpeg(10);
+		const target = buildMediaSegmentLocation(
+			spec3d,
+			identity,
+			'posterframe',
+			pathOpts,
+		).absolutePath;
+		const bind = (tmpName: string) =>
+			moveUploadedToMediaDir({
+				ctx: ctx(),
+				userId: USER,
+				keyDir: '3d',
+				tmpName,
+				targetDir: 'posterframe',
+			});
+		stage('3d', `one.${ext}`, first);
+		expect(await bind(`one.${ext}`)).toBe(true);
+		const staged = stage('3d', `two.${ext}`, jpeg(20));
+		return { first, target, staged, bind, tierDir: dirname(target) };
+	}
+
+	test('a BACKUP that throws (deleted/ unusable) returns the staged bytes, no temp left in the tier (C5 review)', async () => {
+		const s = await replaceSituation();
+		// a FILE where deleted/ must be: the backup's rename into it fails for real
+		writeFileSync(`${s.tierDir}/deleted`, 'not a dir');
+		try {
+			await expect(s.bind(`two.${ext}`)).rejects.toThrow();
+		} finally {
+			rmSync(`${s.tierDir}/deleted`, { force: true });
+		}
+		expect(new Uint8Array(readFileSync(s.target))).toEqual(new Uint8Array(s.first));
+		expect(existsSync(s.staged)).toBe(true);
+		expect(readdirSync(s.tierDir).filter((name) => name.includes('.tmp.'))).toEqual([]);
+	});
+
+	test('a staged → tier move that fails (EXDEV) happens BEFORE any backup: the live posterframe never moves (C5 review)', async () => {
+		const s = await replaceSituation();
+		const real = fs.renameSync;
+		const rename = spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+			if (String(from) === s.staged) {
+				throw Object.assign(new Error('forced EXDEV'), { code: 'EXDEV' });
+			}
+			return real(from, to);
+		});
+		try {
+			await expect(s.bind(`two.${ext}`)).rejects.toThrow('forced EXDEV');
+		} finally {
+			rename.mockRestore();
+		}
+		expect(new Uint8Array(readFileSync(s.target))).toEqual(new Uint8Array(s.first));
+		const deletedDir = `${s.tierDir}/deleted`;
+		expect(existsSync(deletedDir) ? readdirSync(deletedDir) : []).toEqual([]);
+		expect(existsSync(s.staged)).toBe(true);
 	});
 });
 

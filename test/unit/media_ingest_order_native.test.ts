@@ -14,7 +14,7 @@
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import * as fs from 'node:fs';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { addFile, stagingBaseOf, stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import { processUploadedFile } from '../../src/core/media/ingest/process_uploaded_file.ts';
@@ -162,5 +162,83 @@ describe('RCY-213: the staging base is confined; nothing live moves before the c
 		expect(readFileSync(master, 'utf8')).toBe('NEW BYTES');
 		expect(readdirSync(join(dirname(master), 'deleted'))).toHaveLength(1);
 		expect(readdirSync(dirname(master)).filter((name) => name.includes('.tmp.'))).toEqual([]);
+	});
+
+	/** A live master + a staged upload for `sectionId`, and the call that ingests it. */
+	function finalRenameSituation(sectionId: number) {
+		const identity = { componentTipo: 'test99', sectionTipo: 'test3', sectionId, lang: null };
+		const master = buildMediaLocation(
+			image,
+			identity,
+			image.originalQuality,
+			'jpg',
+			pathOpts,
+		).absolutePath;
+		mkdirSync(dirname(master), { recursive: true });
+		writeFileSync(master, 'LIVE MASTER');
+		const staged = stage(`n${sectionId}.jpg`, 'NEW BYTES');
+		const ingest = () =>
+			addFile({
+				spec: image,
+				identity,
+				pathOpts,
+				userId: USER,
+				keyDir: KEY,
+				tmpName: `n${sectionId}.jpg`,
+				extension: 'jpg',
+			});
+		const deleted = join(dirname(master), 'deleted');
+		const stem = basename(master).replace(/\.[^.]+$/, '');
+		// this record's backups only: the bucket's deleted/ is shared with the other legs
+		const backups = () =>
+			existsSync(deleted) ? readdirSync(deleted).filter((name) => name.startsWith(stem)) : [];
+		return { master, staged, ingest, deleted, backups };
+	}
+
+	/** renameSync failing for the renames `fails` picks (the rest really rename). */
+	function failingRename(fails: (from: string, to: string) => boolean) {
+		const realRename = fs.renameSync;
+		return spyOn(fs, 'renameSync').mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
+			if (fails(String(from), String(to))) {
+				throw Object.assign(new Error(`forced EIO ${String(from)}`), { code: 'EIO' });
+			}
+			return realRename(from, to);
+		}) as typeof fs.renameSync);
+	}
+
+	test('a FINAL rename (incoming → master) that fails puts the master back and the bytes back in staging (C5 review)', () => {
+		const s = finalRenameSituation(9_214);
+		const rename = failingRename((from, to) => from.includes('.tmp.') && to === s.master);
+		try {
+			expect(s.ingest).toThrow(/forced EIO .*\.tmp\./);
+		} finally {
+			rename.mockRestore();
+		}
+		expect(readFileSync(s.master, 'utf8')).toBe('LIVE MASTER');
+		expect(s.backups()).toEqual([]);
+		expect(readFileSync(s.staged, 'utf8')).toBe('NEW BYTES');
+		expect(readdirSync(dirname(s.master)).filter((name) => name.includes('.tmp.'))).toEqual([]);
+	});
+
+	test('a RESTORE that fails too keeps the ingest error, returns the staged bytes, and the master stays in deleted/ (C5 review)', () => {
+		const s = finalRenameSituation(9_215);
+		const errors = spyOn(console, 'error').mockImplementation(() => {});
+		const rename = failingRename(
+			(from, to) =>
+				(from.includes('.tmp.') && to === s.master) ||
+				(from.includes('/deleted/') && to === s.master),
+		);
+		try {
+			// the INGEST's error, not the restore's
+			expect(s.ingest).toThrow(/forced EIO .*\.tmp\./);
+			expect(errors.mock.calls.flat().join(' ')).toContain('could not be restored');
+		} finally {
+			rename.mockRestore();
+			errors.mockRestore();
+		}
+		expect(readFileSync(s.staged, 'utf8')).toBe('NEW BYTES');
+		const kept = s.backups();
+		expect(kept).toHaveLength(1);
+		expect(readFileSync(join(s.deleted, String(kept[0])), 'utf8')).toBe('LIVE MASTER');
 	});
 });

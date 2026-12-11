@@ -15,8 +15,10 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:f
 import { dirname, join } from 'node:path';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { resolveMagick } from '../../src/core/media/engine/binaries.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
+import { runWithJobHold } from '../../src/core/media/job_scope.ts';
 import { buildMediaLocation, type MediaPathOptions } from '../../src/core/media/path.ts';
 import { applyRotationCore } from '../../src/core/media/tools/rotation.ts';
 import { mustGet } from '../helpers/assert.ts';
@@ -140,6 +142,64 @@ describe('applyRotationCore on a master tier', () => {
 			const deletedDir = join(dirname(pathOf(master)), 'deleted');
 			expect(existsSync(deletedDir) ? readdirSync(deletedDir) : []).toEqual([]);
 			expect(await activityCount()).toBe(rowsBefore);
+		},
+		60_000,
+	);
+
+	test.if(MAGICK !== null && modified !== undefined)(
+		"a hold lost at the LAST check (after the backup step's own) moves nothing: atomic checks before the backup hook (C5 review)",
+		async () => {
+			const master = mustGet(modified, 'retouched master tier');
+			const deletedDir = join(dirname(pathOf(master)), 'deleted');
+			const rotate = (check: () => void) =>
+				runWithJobHold(check, () =>
+					applyRotationCore(
+						image,
+						identity,
+						pathOpts,
+						[{ quality: master, extension: 'jpg', file_exist: true }],
+						{ degrees: 90, audit: { userId: ACTOR, host: '127.0.0.1' } },
+					),
+				);
+			// 1. a clean run COUNTS the hold checks of one master rewrite: writeAtomically's
+			//    own and the backup's (moveToDeleted). Deterministic for this situation.
+			await paint(master);
+			let checks = 0;
+			expect((await rotate(() => void checks++)).errors).toEqual([]);
+			expect(checks).toBeGreaterThanOrEqual(2);
+			// 2. the same rewrite with the hold lost at the LAST check. Checked first by
+			//    atomic, the last one is the backup's, BEFORE it moves anything; checked
+			//    after the hook (the pre-fix order), the master is already in deleted/.
+			rmSync(deletedDir, { recursive: true, force: true });
+			const masterBefore = await paint(master);
+			const intoDeleted: string[] = [];
+			const realLink = fs.linkSync;
+			const realRename = fs.renameSync;
+			const link = spyOn(fs, 'linkSync').mockImplementation((from, to) => {
+				if (String(to).includes('/deleted/')) intoDeleted.push(String(to));
+				return realLink(from, to);
+			});
+			const rename = spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+				if (String(to).includes('/deleted/')) intoDeleted.push(String(to));
+				return realRename(from, to);
+			});
+			let seen = 0;
+			let result: Awaited<ReturnType<typeof applyRotationCore>>;
+			try {
+				result = await rotate(() => {
+					seen++;
+					if (seen === checks) {
+						throw new DedaloError('media.build_running', { message: 'hold lost (test)' });
+					}
+				});
+			} finally {
+				link.mockRestore();
+				rename.mockRestore();
+			}
+			expect(result.errors).toHaveLength(1);
+			// the master never left its path, not even for a restore
+			expect(intoDeleted).toEqual([]);
+			expect(readFileSync(pathOf(master)).equals(masterBefore)).toBe(true);
 		},
 		60_000,
 	);

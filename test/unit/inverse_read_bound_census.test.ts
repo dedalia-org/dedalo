@@ -108,6 +108,8 @@ function enclosingFunction(code: string, index: number): { name: string; start: 
 interface InverseReadSite {
 	call: string;
 	before: string;
+	/** The whole module (comments stripped): where an UPPER_CASE bound must be declared. */
+	module: string;
 }
 
 /** Every call site of the two reads in `source`, keyed `file fn[#n]`. */
@@ -124,6 +126,7 @@ function inverseReadSites(file: string, source: string): Map<string, InverseRead
 		sites.set(key, {
 			call: callText(code, at + match[0].length - 1),
 			before: code.slice(fn.start, at),
+			module: code,
 		});
 	}
 	return sites;
@@ -134,27 +137,41 @@ function inverseReadSites(file: string, source: string): Map<string, InverseRead
  * judged by what it can be, not how it is spelled (review: a wrapper forwarding an
  * optional limit went green). `undefined`/`false` mean NO LIMIT (search_related's
  * pageWindow), so a value is a bound only when it is a numeric literal or an
- * UPPER_CASE constant (`+` another), with no branch that can yield no limit
- * (`false`, `undefined`, `??`, a ternary arm) — or a clamp call (clampClientLimit /
- * inversePageLimit: finite whatever its arguments). The shorthand `{ limit }` is judged by the function's own
- * `const limit = …` before the call; a parameter, a destructured field or a
+ * UPPER_CASE constant DECLARED IN THE MODULE as a numeric literal (`const N = 100`;
+ * an imported or non-numeric one fails closed), `+` another such operand, with no
+ * branch that can yield no limit (`false`, `undefined`, `??`, a ternary arm) — or a
+ * clamp call (clampClientLimit / inversePageLimit: finite whatever its arguments).
+ * The shorthand `{ limit }` is judged by the function's own `const limit = …` (or a
+ * `let` never reassigned) before the call; a parameter, a destructured field or a
  * forwarded `options.limit` is whatever the caller passes — NOT a bound.
  */
-function namesBound(call: string, before = ''): boolean {
+function namesBound(call: string, before = '', module = ''): boolean {
 	if (/\bscope\s*[:,}]/.test(call)) return true;
 	const value = /\blimit\s*:\s*([^,}\n]+)/.exec(call)?.[1]?.trim();
-	if (value !== undefined) return isBoundValue(value);
+	if (value !== undefined) return isBoundValue(value, module);
 	if (!/\blimit\s*[,}]/.test(call)) return false;
 	const bindings = [...before.matchAll(/\b(?:const|let)\s+limit\s*=\s*([^;]+);/g)];
-	const binding = bindings.at(-1)?.[1]?.trim();
-	return binding !== undefined && isBoundValue(binding);
+	const last = bindings.at(-1);
+	if (last === undefined) return false;
+	// a reassignment after the binding makes the value whatever was assigned last
+	const after = before.slice((last.index ?? 0) + last[0].length);
+	if (/(?:^|[^.\w])limit\s*[-+*/]?=(?!=)/.test(after)) return false;
+	return isBoundValue(String(last[1]).trim(), module);
 }
 
-function isBoundValue(value: string): boolean {
-	return (
-		/^(?:clampClientLimit|inversePageLimit)\(/.test(value) ||
-		/^(?:\d+|[A-Z][A-Z0-9_]{2,})(?:\s*[+]\s*(?:\d+|[A-Z][A-Z0-9_]{2,}))?$/.test(value)
-	);
+function isBoundValue(value: string, module: string): boolean {
+	if (/^(?:clampClientLimit|inversePageLimit)\(/.test(value)) return true;
+	const operands = /^(\d+|[A-Z][A-Z0-9_]{2,})(?:\s*\+\s*(\d+|[A-Z][A-Z0-9_]{2,}))?$/.exec(value);
+	if (operands === null) return false;
+	return operands
+		.slice(1)
+		.filter((operand): operand is string => operand !== undefined)
+		.every((operand) => /^\d+$/.test(operand) || declaresNumber(module, operand));
+}
+
+/** Whether `module` declares `const NAME = <numeric literal>` (underscores allowed). */
+function declaresNumber(module: string, name: string): boolean {
+	return new RegExp(`\\bconst\\s+${name}\\s*(?::\\s*number\\s*)?=\\s*\\d[\\d_]*\\s*;`).test(module);
 }
 
 function derivedSites(): Map<string, InverseReadSite> {
@@ -183,7 +200,7 @@ describe('every inverse read names a bound or a reason (RCY-074 class)', () => {
 		for (const [key, row] of Object.entries(SITES)) {
 			const site = found.get(key);
 			if (site === undefined) continue;
-			if ((row.kind === 'bounded') !== namesBound(site.call, site.before)) {
+			if ((row.kind === 'bounded') !== namesBound(site.call, site.before, site.module)) {
 				wrong.push(`${key}: declared ${row.kind}`);
 			}
 			if (row.kind === 'unbounded') expect(row.reason.length).toBeGreaterThan(40);
@@ -200,8 +217,13 @@ describe('every inverse read names a bound or a reason (RCY-074 class)', () => {
 		expect([...planted.keys()]).toEqual(['x.ts a', 'x.ts b']);
 		expect(namesBound(planted.get('x.ts a')?.call ?? '')).toBe(false);
 		expect(namesBound(planted.get('x.ts b')?.call ?? '')).toBe(true);
-		expect(namesBound('(l, { limit: CEILING + 1 })')).toBe(true);
+		const consts = 'const CEILING = 1_000; const NO_CAP = false; const MAX = Infinity;';
+		expect(namesBound('(l, { limit: CEILING + 1 })', '', consts)).toBe(true);
 		expect(namesBound('(l, { limit: 50 })')).toBe(true);
+		// a constant is judged by its DECLARATION, not its case (review round 2)
+		expect(namesBound('(l, { limit: NO_CAP })', '', consts)).toBe(false);
+		expect(namesBound('(l, { limit: MAX })', '', consts)).toBe(false);
+		expect(namesBound('(l, { limit: IMPORTED_CAP })', '', consts)).toBe(false);
 		// what a limit CAN be, not how it is spelled (review: these went green)
 		expect(namesBound('(l, { limit: options.limit ?? false })')).toBe(false);
 		expect(namesBound('(l, { limit: opts.limit })')).toBe(false);
@@ -213,6 +235,8 @@ describe('every inverse read names a bound or a reason (RCY-074 class)', () => {
 		expect(namesBound(shorthand, 'function f(limit: number) {')).toBe(false);
 		expect(namesBound(shorthand, 'const limit = args.sqo.limit ?? 500;')).toBe(false);
 		expect(namesBound(shorthand, 'const limit = clampClientLimit(raw, "x");')).toBe(true);
-		expect(namesBound(shorthand, 'const limit = PAGE;')).toBe(true);
+		expect(namesBound(shorthand, 'const limit = PAGE;', 'const PAGE = 20;')).toBe(true);
+		expect(namesBound(shorthand, 'let limit = 20; limit = opts.limit;')).toBe(false);
+		expect(namesBound(shorthand, 'let limit = 20; if (limit === 3) {}')).toBe(true);
 	});
 });

@@ -10,9 +10,9 @@
  * take the same claim (withAvComponentClaim). pdf is the deliberate exception:
  * its live OCR job is superseded by a new master, not a reason to refuse one.
  */
-import { afterAll, describe, expect, spyOn, test } from 'bun:test';
-import { mkdirSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import {
@@ -26,7 +26,9 @@ import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import { ingestAndPersist } from '../../src/core/media/ingest/ingest_and_persist.ts';
 import { processUploadedFile } from '../../src/core/media/ingest/process_uploaded_file.ts';
 import { mediaJobs } from '../../src/core/media/jobs.ts';
-import type { MediaPathOptions } from '../../src/core/media/path.ts';
+import { resolveMediaPathOptions } from '../../src/core/media/ontology_path.ts';
+import { buildMediaLocation, type MediaPathOptions } from '../../src/core/media/path.ts';
+import * as toolSupport from '../../src/core/media/tool_support.ts';
 import * as filesInfoPersist from '../../src/core/media/tools/files_info_persist.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
@@ -140,13 +142,43 @@ describe('RCX-094: the image tool doors refuse while the component is held, the 
 	// A record id of its own under the configured (suite) media root: the tools
 	// resolve their paths from config, and the hold is the in-process claim.
 	const toolIdentity = { ...identity, sectionId: 9_095 };
-	const stem = `${toolIdentity.componentTipo}_${toolIdentity.sectionTipo}_${toolIdentity.sectionId}`;
-	const filesOfRecord = () =>
-		[
-			...new Bun.Glob(`image/**/${stem}*`).scanSync({
-				cwd: mustGet(config.media.rootPath, 'suite media root'),
-			}),
-		].sort();
+	const toolRoot = () => mustGet(config.media.rootPath, 'suite media root');
+	let toolPathOpts: MediaPathOptions | null = null;
+	const tierPath = async (quality: string) => {
+		toolPathOpts ??= await resolveMediaPathOptions(
+			toolIdentity.componentTipo,
+			toolIdentity.sectionTipo,
+			toolIdentity.sectionId,
+		);
+		return buildMediaLocation(image, toolIdentity, quality, 'jpg', toolPathOpts).absolutePath;
+	};
+	const modified = mustGet(
+		image.masterQualities.find((quality) => quality !== image.originalQuality),
+		'retouched master tier',
+	);
+	const painted: string[] = [];
+	/** Every file of the record under the suite root, with its BYTES (sha-free: equal bytes). */
+	const diskOfRecord = () => {
+		const stem = `${toolIdentity.componentTipo}_${toolIdentity.sectionTipo}_${toolIdentity.sectionId}`;
+		return [...new Bun.Glob(`image/**/${stem}*`).scanSync({ cwd: toolRoot() })]
+			.sort()
+			.map((path) => [path, readFileSync(join(toolRoot(), path)).toString('base64')]);
+	};
+
+	// BUILD the situation: a derived tier and the retouched master on disk, so a
+	// door that moved or rewrote a file before checking the claim would show.
+	beforeAll(async () => {
+		if (!HAVE_MAGICK) return;
+		for (const quality of [image.defaultQuality, modified]) {
+			const path = await tierPath(quality);
+			mkdirSync(dirname(path), { recursive: true });
+			await runBinary([resolveMagick(), '-size', '40x20', 'xc:blue', path], { nice: false });
+			painted.push(path);
+		}
+	});
+	afterAll(() => {
+		for (const path of painted) rmSync(path, { force: true });
+	});
 
 	async function call(tool: string, action: string, options: Record<string, unknown>) {
 		const loaded = await getLoadedTool(tool);
@@ -185,8 +217,9 @@ describe('RCX-094: the image tool doors refuse while the component is held, the 
 		],
 	];
 	for (const [label, tool, action, options] of doors) {
-		test(label, async () => {
-			const before = filesOfRecord();
+		test.if(HAVE_MAGICK)(label, async () => {
+			const before = diskOfRecord();
+			expect(before.length).toBeGreaterThanOrEqual(2); // the situation is built
 			const held = mediaJobs.claimTarget(avComponentTarget(toolIdentity, 'held'));
 			expect(held).not.toBeNull();
 			try {
@@ -194,7 +227,30 @@ describe('RCX-094: the image tool doors refuse while the component is held, the 
 			} finally {
 				held?.release();
 			}
-			expect(filesOfRecord()).toEqual(before);
+			expect(diskOfRecord()).toEqual(before); // names AND bytes
 		});
 	}
+
+	test.if(HAVE_MAGICK)(
+		'apply_rotation reads the stored files_info UNDER the claim (an upload landing before it is rotated too)',
+		async () => {
+			const heldAtRead: boolean[] = [];
+			const real = toolSupport.resolveMediaToolContext;
+			const resolve = spyOn(toolSupport, 'resolveMediaToolContext').mockImplementation(
+				async (options) => {
+					const probe = mediaJobs.claimTarget(avComponentTarget(toolIdentity, 'probe'));
+					probe?.release();
+					heldAtRead.push(probe === null);
+					return real(options);
+				},
+			);
+			try {
+				await call('tool_image_rotation', 'apply_rotation', { rotation_degrees: 0 });
+			} finally {
+				resolve.mockRestore();
+			}
+			// the files_info read (the LAST resolve) happens while the component is held
+			expect(heldAtRead.at(-1)).toBe(true);
+		},
+	);
 });
