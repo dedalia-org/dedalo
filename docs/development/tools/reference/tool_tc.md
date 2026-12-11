@@ -24,7 +24,7 @@ The handler (`changeAllTimecodes`):
 4. When at least one item changed, the whole rebuilt slice is written back with ONE `set_data` through `saveComponentData` (`src/core/section/record/save_component.ts`), which joins the same transaction: one data write and one Time Machine row. When nothing changed, nothing is written. A record that does not exist (or was deleted while the tool waited) answers `tool.target_not_found`.
 5. Returns `{ changes, changed }`: the map of changed marks keyed by slice index (`{ "0": { oldTc: newTc, … } }`) and the number of items rewritten — also when nothing moved.
 
-`replaceTimecodes` is a pure text transform: it collects the inner timecodes in document order, builds an `old → new` map clamping each result at zero (`Math.max(0, tcToSeconds(tc) + offsetSeconds)`), and applies the replacements. For **positive** offsets the map is applied in reverse document order so an earlier mark's new value can never overwrite a later mark's still-original value. On any parse failure it returns the text unchanged.
+`replaceTimecodes` is a pure text transform: it collects the inner timecodes in document order, builds an `old → new` map clamping each result at zero (`Math.max(0, tcToSeconds(tc) + offsetSeconds)`), and rewrites every mark in **one pass** over the original text, each from its own original value — so marks that are not in time order in the text (a transcriber's correction, a pasted passage) stay distinct whatever the sign of the offset. A result always spells a valid mark: milliseconds that round up carry into the seconds, and the time is clamped to `[00:00:00.000, 99:59:59.999]`. On any parse failure it returns the text unchanged.
 
 ### Client
 

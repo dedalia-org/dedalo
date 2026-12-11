@@ -11,6 +11,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { sql } from '../../src/core/db/postgres.ts';
 import { replaceTimecodes } from '../../src/core/media/tools/timecode.ts';
+import { secondsToTc, tcToSeconds } from '../../src/core/resolve/tr_marks.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolResponse } from '../../src/core/tools/module.ts';
@@ -37,6 +38,43 @@ describe('replaceTimecodes (PHP replace_tc_codes)', () => {
 		const { text: out } = replaceTimecodes(text, 10);
 		// 10→20, 20→30 — each mark shifted exactly once.
 		expect(out).toBe('[TC_00:00:20.000_TC] [TC_00:00:30.000_TC]');
+	});
+
+	test('RCY-118/RCX-100: marks OUT of time order stay distinct, both offset signs', () => {
+		const descending = '[TC_00:00:30.000_TC] a [TC_00:00:10.000_TC] b';
+		expect(replaceTimecodes(descending, 20).text).toBe(
+			'[TC_00:00:50.000_TC] a [TC_00:00:30.000_TC] b',
+		);
+		expect(replaceTimecodes(descending, -20).text).toBe(
+			'[TC_00:00:10.000_TC] a [TC_00:00:00.000_TC] b',
+		);
+		const mixed = '[TC_00:00:01.000_TC] [TC_00:00:05.000_TC] [TC_00:00:03.000_TC]';
+		expect(replaceTimecodes(mixed, 2).text).toBe(
+			'[TC_00:00:03.000_TC] [TC_00:00:07.000_TC] [TC_00:00:05.000_TC]',
+		);
+		expect(replaceTimecodes(mixed, -2).text).toBe(
+			'[TC_00:00:00.000_TC] [TC_00:00:03.000_TC] [TC_00:00:01.000_TC]',
+		);
+	});
+
+	test('RCX-100: a sub-ms offset carries into the seconds — the result is still a TC mark', () => {
+		const { text } = replaceTimecodes('[TC_00:00:01.999_TC]', 0.0006);
+		expect(text).toBe('[TC_00:00:02.000_TC]');
+		expect(replaceTimecodes('[TC_00:59:59.9996_TC]', 0).text).toBe('[TC_00:59:59.9996_TC]'); // not a mark: untouched
+		expect(replaceTimecodes('[TC_99:59:59.000_TC]', 3600).text).toBe('[TC_99:59:59.999_TC]'); // clamped, 2-digit hours
+	});
+
+	test('secondsToTc always spells a TC mark (seeded sweep)', () => {
+		const mark = /^[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}$/;
+		let state = 0x7c;
+		for (let index = 0; index < 5000; index += 1) {
+			state = (state * 1103515245 + 12345) % 2 ** 31;
+			const seconds = (state / 2 ** 31) * 400_000 - 1000; // negatives and > 99 h included
+			const tc = secondsToTc(seconds);
+			expect(mark.test(tc)).toBe(true);
+			if (seconds >= 0 && seconds < 359_999)
+				expect(Math.abs(tcToSeconds(tc) - seconds)).toBeLessThanOrEqual(0.0005);
+		}
 	});
 
 	test('no marks / empty / non-finite → unchanged', () => {

@@ -168,16 +168,23 @@ export function tcToSeconds(tc: string): number {
 	return Number.parseFloat(`${hours * 3600 + minutes * 60 + seconds}.${ms}`);
 }
 
-/** PHP seg2tc: 322.342 → '00:05:22.342'. */
+/** The largest time a TC mark can spell (TC_PATTERN's hours are 1–2 digits). */
+const TC_MAX_MS = (99 * 3600 + 59 * 60 + 59) * 1000 + 999;
+
+/**
+ * PHP seg2tc: 322.342 → '00:05:22.342'. ALWAYS a string TC_PATTERN reads back (RCX-100):
+ * the value is rounded to whole milliseconds FIRST, so a fraction rounding up carries
+ * into the seconds (1.9996 → '00:00:02.000', never the 4-digit '00:00:01.1000' the
+ * fraction-only rounding wrote), and it is clamped to [0, 99:59:59.999] — a negative or
+ * a 3-digit-hour value is no mark.
+ */
 export function secondsToTc(seconds: number): string {
-	let floor = Math.floor(seconds);
-	const hours = floor >= 3600 ? Math.floor(floor / 3600) : 0;
-	floor -= hours * 3600;
-	const minutes = floor >= 60 ? Math.floor(floor / 60) : 0;
-	floor -= minutes * 60;
-	const ms = Math.round((seconds - Math.floor(seconds)) * 1000);
+	const totalMs = Math.min(TC_MAX_MS, Math.max(0, Math.round(seconds * 1000)));
+	const totalSeconds = Math.floor(totalMs / 1000);
+	const hours = Math.floor(totalSeconds / 3600);
+	const minutes = Math.floor((totalSeconds % 3600) / 60);
 	const pad = (value: number, width: number) => String(value).padStart(width, '0');
-	return `${pad(hours, 2)}:${pad(minutes, 2)}:${pad(floor, 2)}.${pad(ms, 3)}`;
+	return `${pad(hours, 2)}:${pad(minutes, 2)}:${pad(totalSeconds % 60, 2)}.${pad(totalMs % 1000, 3)}`;
 }
 
 /** PHP TR::get_chars_info: strip marks + html, decode entities, count. */
