@@ -276,11 +276,11 @@ async function readerPickerConstraint(
 		caller.section_tipo,
 		caller.section_id,
 	);
-	const address = {
-		section_tipo: caller.section_tipo,
-		section_id: canonicalizeStoredSectionId(caller.section_id),
-	};
-	const visible = await scopeRecords(principal, [address]);
+	// resolvePickerConstraint already refused a non-address section_id.
+	const sectionId = canonicalizeStoredSectionId(caller.section_id);
+	const visible = isSectionId(sectionId)
+		? await scopeRecords(principal, [{ section_tipo: caller.section_tipo, section_id: sectionId }])
+		: [];
 	if (visible.length === 1 || constraint.selection_limit === null) return constraint;
 	return { ...constraint, remaining: constraint.selection_limit };
 }
