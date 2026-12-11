@@ -336,6 +336,7 @@
 	"error_relation_target_deleted": "O registo ligado ${section_tipo} foi eliminado: remova a ligação (ou restaure o registo a partir do Time Machine) e guarde novamente",
 	"error_request_body_timeout": "O pedido demorou demasiado a chegar; tente novamente",
 	"error_request_body_too_large": "O pedido é demasiado grande para este servidor",
+	"error_request_budget_exceeded": "O pedido solicita mais trabalho do que um pedido pode solicitar (o seu orçamento de ${bound} é ${limit}); envie um pedido menor",
 	"error_request_config_override_refused": "O pedido tenta alterar uma chave de configuração que não pode substituir: ${key}",
 	"error_request_invalid": "O pedido é inválido",
 	"error_request_invalid_context": "Não foi possível construir o contexto da página",

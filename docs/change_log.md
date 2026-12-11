@@ -72,6 +72,12 @@ Merged since the last release; these ship with the next one.
     and says which schema was named. See
     [when init asks for the account](./install/publication_host_one_machine.md#when-init-asks-for-the-account).
 
+- **One oversized API request can no longer freeze or exhaust the server before it is refused.**
+
+    Every API request was limited in size (8 MB for a logged-in user), but not in shape: a request of a few megabytes holding millions of tiny items made the server spend seconds and gigabytes of memory checking it, freezing every other user, before it was refused. Each request is now measured before anything else is done with it — how many values it holds, how deeply they nest, how long its longest list is and how much text it carries — and one past a limit is refused at once with a "request exceeds its budget" message. Each request also has a work budget: what it asks the server to do is counted before it is done, and a request that asks for too much is refused instead of running for minutes. The limits are configuration keys (`SERVER_REQUEST_MAX_NODES`, `SERVER_REQUEST_MAX_DEPTH`, `SERVER_REQUEST_MAX_ARRAY`, `SERVER_REQUEST_MAX_STRING_BYTES`, `SERVER_REQUEST_WORK_UNITS`) far above anything the application sends; an installation with a legitimate need raises the key the message names.
+
+    Wire contract: `WC-2026-12-11-request-weight-budget`.
+
 - **Site builder: `provision adopt` no longer moves a tree a planted link names**
 
     Adopting a pre-instance install moves each release store and the audit trail into the new
@@ -99,6 +105,12 @@ Merged since the last release; these ship with the next one.
     Wire contract: `WC-2026-12-11-media-access-mode-superuser-door`.
 
 #### Fixed
+
+- **Plain-text publication values strip markup exactly as v6 did, and text processed by `parse_tag_to_html` no longer publishes `&amp;`.**
+
+    Text published as plain text — an RDF literal, a `parser_map` custom map — now removes markup with v6's rules: an unfinished tag such as `<img src=x onerror=…` (typed as text in a text area) is removed to the end of the value instead of being published, where a public page could have turned it into a live element. Text-area fields published through the `parse_tag_to_html` or `get_diffusion_v5_references_html` functions now publish `Tom & Jerry` in those plain-text places, where they published `Tom &amp; Jerry`.
+
+    Wire contract: `WC-2026-12-06-published-text-area-entities`.
 
 - **Published XML and RDF files are always well-formed XML.**
 
@@ -153,7 +165,7 @@ Merged since the last release; these ship with the next one.
     The run also checks that no process of the service user is left. If one is, the run halts
     before it changes anything, as it already did for the earlier owners.
 
-??? note "Wire contract — 6 entries"
+??? note "Wire contract — 7 entries"
 
     - `WC-2026-12-11-ai-usage-billed-total`
     - `WC-2026-12-11-diffusion-xml-rdf-well-formed`
@@ -161,6 +173,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-media-access-mode-superuser-door`
     - `WC-2026-12-11-media-streams-named-entries`
     - `WC-2026-12-11-rag-query-bound-and-ask-ceiling`
+    - `WC-2026-12-11-request-weight-budget`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

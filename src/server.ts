@@ -42,6 +42,11 @@ import { refuseBootOutsideWritableRoots } from './config/writable_roots.ts';
 import { AI_MODEL_URL_PREFIX, serveModelRequest } from './core/ai/model_store.ts';
 import { handleCountersRequest } from './core/api/counters.ts';
 import { type ApiRequestContext, dispatchRqo } from './core/api/dispatch.ts';
+import {
+	assertRequestStructure,
+	RequestBudget,
+	runWithRequestBudget,
+} from './core/api/request_budget.ts';
 import { handleEnvironmentView } from './core/api/environment_view.ts';
 import { anonymousHealthView, buildHealthPayload } from './core/api/health_payload.ts';
 import {
@@ -1388,6 +1393,19 @@ export async function handleRequest(request: Request, context: RequestContext): 
 		// or expired during the upload is not dispatched (712d168dc7 review #1/#2).
 		// The dispatcher applies Gate 2b (maintenance) itself — see dispatchSessionFromCookie.
 		const dispatchSession = dispatchSessionFromCookie(cookieHeader);
+		// E2 — THE STRUCTURAL WALK, BEFORE zod (RCY-021): the body's nodes, depth,
+		// widest array and string bytes are bounded on the parsed JSON, so validation
+		// cost is bounded by the policy, never by what 8 MiB of `[1,1,…]` buys
+		// (core/api/request_budget.ts). Refused typed, before any validation or work.
+		// A session that died while its body uploaded is told to log in again FIRST
+		// (the client's relogin + retry), exactly as the byte cap does (bodyRefusalFor).
+		try {
+			assertRequestStructure(rawBody);
+		} catch (error) {
+			const refusal =
+				bodyCallerClass(cookieHeader) === 'dead' ? new DedaloError('auth.not_logged') : error;
+			return jsonFailureResponse(refusal, context.requestId);
+		}
 		const parsedRqo = rqoSchema.safeParse(rawBody);
 		if (!parsedRqo.success) {
 			// The zod issues are summarized to their PATHS (a bounded scalar) —
@@ -1424,7 +1442,12 @@ export async function handleRequest(request: Request, context: RequestContext): 
 			startedAt: context.startedAt,
 		};
 
-		const outcome = await dispatchRqo(parsedRqo.data, apiContext);
+		// E2 — ONE work budget per request, carried in ALS: every fan-out over request
+		// input charges it BEFORE the work (chargeRequestBudget), and it holds the
+		// request's memo (memoizedInRequest). Streams opened inside keep it.
+		const outcome = await runWithRequestBudget(new RequestBudget(), () =>
+			dispatchRqo(parsedRqo.data, apiContext),
+		);
 		// A Headers OBJECT, not a Record<string,string>: a login must ship the session
 		// cookie AND the media-auth cookie, and an object key can hold exactly ONE
 		// Set-Cookie value — the second assignment would silently drop the first (either

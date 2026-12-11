@@ -3028,6 +3028,102 @@ SERVER_JSON_BODY_READ_TIMEOUT_MS=120000
 
 ---
 
+### Defining how many values one API request may carry
+
+SERVER_REQUEST_MAX_NODES `int`
+
+The most JSON values (objects, arrays, numbers, strings…) one API request body may hold in
+all. It is checked on the parsed body BEFORE the request is validated, so the cost of validating
+a body is bounded by this number rather than by the body's size. A request past it is refused with `request.budget_exceeded` before any validation or
+work runs, and the refusal names this key.
+
+Default `10000`: an ordinary read or save carries a few hundred.
+
+```bash
+SERVER_REQUEST_MAX_NODES=10000
+```
+
+*Default: 10000*
+
+---
+
+### Defining how deeply one API request may nest
+
+SERVER_REQUEST_MAX_DEPTH `int`
+
+The deepest nesting of objects and arrays one API request body may have (the body itself
+is level 1). A request past it is refused with `request.budget_exceeded` before any validation or
+work runs, and the refusal names this key.
+
+Default `64`: real search filters nest a handful of levels.
+
+```bash
+SERVER_REQUEST_MAX_DEPTH=64
+```
+
+*Default: 64*
+
+---
+
+### Defining how many items one list in an API request may hold
+
+SERVER_REQUEST_MAX_ARRAY `int`
+
+The most items one list (and the most fields one object) in an API request body may hold:
+a list of changes in a save, the columns of a read, the sections of a search. A request past it is refused with `request.budget_exceeded` before any validation or
+work runs, and the refusal names this key.
+
+Default `2000`. A drawn map shape with more points than this in one ring is refused too;
+raise the key if your installation stores such shapes.
+
+```bash
+SERVER_REQUEST_MAX_ARRAY=2000
+```
+
+*Default: 2000*
+
+---
+
+### Defining how much text one API request may carry
+
+SERVER_REQUEST_MAX_STRING_BYTES `int`
+
+The most text, in bytes, one API request body may carry across all its values and field
+names together. The image attachments of the assistant and of identification by photograph are
+not counted here: they have their own limits. A request past it is refused with `request.budget_exceeded` before any validation or
+work runs, and the refusal names this key.
+
+Default `4194304` (4 MiB), far above the text of any record save.
+
+```bash
+SERVER_REQUEST_MAX_STRING_BYTES=4194304
+```
+
+*Default: 4194304*
+
+---
+
+### Defining how much work one API request may ask for
+
+SERVER_REQUEST_WORK_UNITS `int`
+
+The work budget of one API request, in work units. Each step the engine takes over what a
+request asked for — one column of one row, one change applied, one search condition checked —
+costs a unit, and a costly step (building the configuration of a component) costs more. The
+budget is charged before the work, so a request that asks for too much is refused at once
+instead of running for minutes. A request past it is refused with `request.budget_exceeded` before any validation or
+work runs, and the refusal names this key.
+
+Default `1000000`: the widest list page the client asks for uses a small part of it.
+
+```bash
+SERVER_REQUEST_WORK_UNITS=1000000
+```
+
+*Default: 1000000*
+
+---
+
 ### Defining the shutdown grace period
 
 SERVER_SHUTDOWN_GRACE_MS `int`

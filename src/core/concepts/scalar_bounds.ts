@@ -80,6 +80,21 @@ export const SCALAR_BOUNDS = {
 	searchQBytes: 64 * 1024,
 	/** Tokens ONE `q_split` leaf may fan out to (each is its own SQL sentence). */
 	searchTerms: 256,
+	/**
+	 * Entries of ONE request list that is not a ddo_map (E2, RCY-021): the sections of
+	 * an SQO or a ddo, the children of one `$and`/`$or`, the record pins of
+	 * `filter_by_locators`, a term batch's locators, the columns of a `get_ddo_map`
+	 * directive. Every array reachable from `rqoSchema` declares a maximum
+	 * (rqo_scalar_bound_tripwire census); a list with a narrower SEMANTIC clamp
+	 * (CLIENT_MAX_LOCATOR_PINS, MAX_TERM_LOCATORS) keeps it downstream — this is the
+	 * wire's outer bound, the structural walk (SERVER_REQUEST_MAX_ARRAY) the
+	 * installation's.
+	 */
+	listEntries: 2048,
+	/** Steps of ONE component path (a filter leaf, an order clause, a select). */
+	pathSteps: 32,
+	/** Clauses of an SQO `select` or `order`. */
+	sqoClauses: 256,
 } as const;
 
 /** An ontology tipo / component / section / model / api / action name. */

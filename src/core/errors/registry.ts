@@ -305,6 +305,24 @@ export const ERROR_REGISTRY = {
 		retryable: false,
 		details_keys: ['cap'],
 	},
+	// E2 (RC delta C3, WC-2026-12-11-request-weight-budget): the request broke one of its
+	// weight bounds (core/api/request_budget.ts) — the parse door's structural walk
+	// (nodes / depth / array / string_bytes) or the per-request work budget a fan-out
+	// charges before the work (work). Refused, never truncated. `bound` names which,
+	// `limit` its configured value. Caller: a narrower request is served.
+	'request.budget_exceeded': {
+		category: 'caller',
+		status: 400,
+		label_key: 'error_request_budget_exceeded',
+		message: 'The request exceeds its weight budget',
+		severity: 'warn',
+		disclosure: 'operator',
+		retryable: false,
+		details_keys: ['bound', 'limit'],
+		hint:
+			'Send a smaller request (fewer items, columns or conditions). An installation that ' +
+			'legitimately needs more raises the SERVER_REQUEST_* key the message names.',
+	},
 	'request.invalid_tipo': {
 		category: 'caller',
 		status: 400,

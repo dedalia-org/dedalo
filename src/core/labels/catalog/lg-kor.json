@@ -336,6 +336,7 @@
 	"error_relation_target_deleted": "연결된 레코드 ${section_tipo}이(가) 삭제되었습니다. 링크를 제거하고 (또는 Time Machine에서 레코드를 복원하고) 다시 저장하세요",
 	"error_request_body_timeout": "요청이 도착하는 데 너무 오래 걸렸습니다. 다시 시도하세요",
 	"error_request_body_too_large": "요청이 이 서버에서 허용하는 크기보다 큽니다",
+	"error_request_budget_exceeded": "요청이 한 요청에 허용된 것보다 많은 작업을 요구합니다(${bound} 예산은 ${limit}). 더 작은 요청을 보내세요",
 	"error_request_config_override_refused": "요청이 재정의할 수 없는 설정 키를 변경하려고 합니다: ${key}",
 	"error_request_invalid": "요청이 유효하지 않습니다",
 	"error_request_invalid_context": "페이지 컨텍스트를 만들 수 없습니다",

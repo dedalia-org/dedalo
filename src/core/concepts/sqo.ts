@@ -84,7 +84,7 @@ export const sqoFilterLeafSchema = z
 		// The REAL client sends explicit null for an unset operator (verified in
 		// the browser E2E); accept + treat as absent (see conform.ts `?? null`).
 		q_operator: boundedShortName().nullish(),
-		path: z.array(sqoPathStepSchema).optional(),
+		path: z.array(sqoPathStepSchema).max(SCALAR_BOUNDS.pathSteps).optional(),
 		format: boundedShortName().optional(), // direct | array_elements | typeof | column | in_column | relation | function (deprecated)
 		use_function: boundedIdentifier().optional(), // DEPRECATED (format:'function' only): legacy flat-variant name, e.g. relations_flat_fct_st_si — wire vocabulary, no DB function exists
 		q_split: z.boolean().optional(),
@@ -105,8 +105,16 @@ export type SqoFilterNode =
 
 export const sqoFilterNodeSchema: z.ZodType<SqoFilterNode> = z.lazy(() =>
 	z.union([
-		z.object({ $and: z.array(z.union([sqoFilterNodeSchema, sqoFilterLeafSchema])) }),
-		z.object({ $or: z.array(z.union([sqoFilterNodeSchema, sqoFilterLeafSchema])) }),
+		z.object({
+			$and: z
+				.array(z.union([sqoFilterNodeSchema, sqoFilterLeafSchema]))
+				.max(SCALAR_BOUNDS.listEntries),
+		}),
+		z.object({
+			$or: z
+				.array(z.union([sqoFilterNodeSchema, sqoFilterLeafSchema]))
+				.max(SCALAR_BOUNDS.listEntries),
+		}),
 	]),
 );
 
@@ -114,7 +122,7 @@ export const sqoFilterNodeSchema: z.ZodType<SqoFilterNode> = z.lazy(() =>
 export const sqoOrderSchema = z
 	.object({
 		direction: z.enum(['ASC', 'DESC']).optional(),
-		path: z.array(sqoPathStepSchema).optional(),
+		path: z.array(sqoPathStepSchema).max(SCALAR_BOUNDS.pathSteps).optional(),
 	})
 	.passthrough();
 
@@ -136,22 +144,29 @@ export const sqoSchema = z
 		/** Optional identifier, e.g. 'oh1_list'. */
 		id: boundedIdentifier().nullish(),
 		/** MANDATORY target section(s). Single string accepted, normalized to array. */
-		section_tipo: z.union([boundedIdentifier(), z.array(boundedIdentifier())]),
+		section_tipo: z.union([
+			boundedIdentifier(),
+			z.array(boundedIdentifier()).max(SCALAR_BOUNDS.listEntries),
+		]),
 		/** Which matrix table model to target: edit | list | tm | related. */
 		mode: boundedShortName().nullish(),
 		filter: sqoFilterNodeSchema.optional().nullable(),
-		select: z.array(sqoPathStepSchema).nullish(),
+		select: z.array(sqoPathStepSchema).max(SCALAR_BOUNDS.sqoClauses).nullish(),
 		// The REAL client sends explicit nulls for unset limit/offset (verified in
 		// the browser E2E); accept + treat as absent ('all' allowed server-side only).
 		limit: z.union([z.number(), boundedShortName()]).nullish(),
 		offset: z.number().nullish(),
 		total: z.number().nullable().optional(),
 		full_count: z.boolean().nullish(),
-		order: z.union([z.array(sqoOrderSchema), z.literal(false)]).nullish(),
+		order: z
+			.union([z.array(sqoOrderSchema).max(SCALAR_BOUNDS.sqoClauses), z.literal(false)])
+			.nullish(),
 		// The REAL client sends explicit null when no locator pin is set (verified
 		// in the browser E2E); accept + treat as absent (sql_assembler guards with
 		// Array.isArray before use).
-		filter_by_locators: z.array(sqoLocatorPinSchema).nullish(),
+		// Wire bound (listEntries); the SEMANTIC clamp to CLIENT_MAX_LOCATOR_PINS (DEC-07) stays
+		// in sanitizeClientSqo.
+		filter_by_locators: z.array(sqoLocatorPinSchema).max(SCALAR_BOUNDS.listEntries).nullish(),
 		filter_by_locators_op: z.enum(['OR', 'AND']).nullish(),
 		allow_sub_select_by_id: z.boolean().nullish(),
 		children_recursive: z.boolean().nullish(),
@@ -271,7 +286,7 @@ export const MAX_REFERENCED_BY_DEPTH = 4;
  */
 export const referencedBySourceSchema = z
 	.object({
-		section_tipo: z.array(boundedIdentifier()).min(1),
+		section_tipo: z.array(boundedIdentifier()).min(1).max(SCALAR_BOUNDS.listEntries),
 		filter: sqoFilterNodeSchema.nullish(),
 		filter_by_locators: z.array(sqoLocatorPinSchema).max(CLIENT_MAX_LOCATOR_PINS).nullish(),
 		filter_by_locators_op: z.literal('OR').nullish(),

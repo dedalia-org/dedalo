@@ -27,7 +27,11 @@ import {
 	boundedLang,
 	boundedOptionsBag,
 	boundedShortName,
+	SCALAR_BOUNDS,
 } from './scalar_bounds.ts';
+
+/** A language code as the engine names it: `lg-` + a lowercase code (`lg-spa`, `lg-nolan`). */
+export const LANG_CODE_GRAMMAR = /^lg-[a-z]{2,8}$/;
 import { wireSqoSchema } from './sqo.ts';
 
 /**
@@ -276,6 +280,25 @@ export const rqoDdoBlockSchema = z
 	.object({
 		ddo_map: ddoMapSchema.optional(),
 		sqo_config: z.record(boundedIdentifier(), z.unknown()).optional(),
+		/**
+		 * The DYNAMIC ddo_map directive (`{model:'section_map', columns:[…]}`, the
+		 * search-panel preset picker names its label column by role): resolved
+		 * server-side per column (request_config/explicit.ts resolveGetDdoMap).
+		 * Declared — not left to `.passthrough()` — so its column list carries a
+		 * maximum like the ddo_map it stands for (RCY-006: N copies of one column
+		 * were O(N²) work, unbounded). `false`/`null` = no directive.
+		 */
+		get_ddo_map: z
+			.union([
+				z
+					.object({
+						model: boundedShortName().nullish(),
+						columns: z.array(z.unknown()).max(SCALAR_BOUNDS.ddoMapEntries).nullish(),
+					})
+					.passthrough(),
+				z.boolean(),
+			])
+			.nullish(),
 	})
 	.passthrough();
 
@@ -384,6 +407,21 @@ export const rqoSchema = z
 		 * the csrf refusal this fallback exists to cure.
 		 */
 		csrf_token: boundedLabel().nullable().optional(),
+		/**
+		 * TOP-LEVEL keys a handler reads (RCY-001). They rode through `.passthrough()`
+		 * UNDECLARED, so no bound reached them: a 7.9 MB `lang` became part of every
+		 * key of the process-lifetime term cache. Declared here so each carries the
+		 * parse door's bound; rqo_scalar_bound_tripwire fails a handler that reads an
+		 * undeclared top-level key.
+		 *  - `locators`/`scope`/`lang`: dd_core_api get_section_terms (the graph
+		 *    view's batch term read; build_graph_data.js). `lang` is a language CODE
+		 *    (`lg-` + letters) — anything else is not a language.
+		 *  - `mcp_session_id`: dd_mcp_api's MCP session echo.
+		 */
+		locators: z.array(z.unknown()).max(SCALAR_BOUNDS.listEntries).optional(),
+		scope: boundedIdentifier().nullish(),
+		lang: boundedLang().regex(LANG_CODE_GRAMMAR).optional(),
+		mcp_session_id: boundedLabel().optional(),
 	})
 	.passthrough();
 

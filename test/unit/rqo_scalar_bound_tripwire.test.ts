@@ -46,6 +46,13 @@
  *     flood of oversize denials on both axes leaves kilobytes rather than
  *     megabytes attributable to those keys.
  *
+ *  6. ARRAYS TOO (E2, RCY-021): every `ZodArray` reachable from `rqoSchema` declares a
+ *     maximum (zod 4 checks it BEFORE walking the elements), and no source file
+ *     reads an UNDECLARED top-level rqo key through the `.passthrough()` hole
+ *     (`(rqo as { k?: … }).k` — RCY-001: an undeclared `lang` reached a cache key
+ *     unbounded). The structural walk (core/api/request_budget.ts) is the generic
+ *     net; this census is why no wire list depends on it alone.
+ *
  * MUTATION-VERIFIED: removing `.max()` from one field, removing the options-bag
  * ceiling, and removing `limit_req` from one shipped config each turn a leg RED.
  */
@@ -72,7 +79,7 @@ import {
 	THROTTLE_IDENTITY_MAX_CHARS,
 } from '../../src/core/security/session_store.ts';
 import { DEPLOY_DIR, nginxConfNames } from '../helpers/deploy_artifact_corpus.ts';
-import { apiHandlerFiles } from '../helpers/engine_source_corpus.ts';
+import { apiHandlerFiles, engineSourceFiles } from '../helpers/engine_source_corpus.ts';
 
 /**
  * Fields that legitimately carry NO maximum, each with the reason. SHRINK-ONLY:
@@ -213,6 +220,73 @@ function collectStringLeaves(schema: unknown, path: string, seen: Set<unknown>):
 
 const leaves = collectStringLeaves(rqoSchema, 'rqo', new Set());
 
+interface ArrayNode {
+	path: string;
+	maximum: number | null;
+}
+
+/** The declared maximum of a zod 4 array (its `max_length` check), or null. */
+function arrayMaximum(def: Record<string, unknown>): number | null {
+	const checks = (def.checks as { _zod?: { def?: { check?: string; maximum?: number } } }[]) ?? [];
+	for (const check of checks) {
+		const checkDef = check._zod?.def;
+		if (checkDef?.check === 'max_length' && typeof checkDef.maximum === 'number') {
+			return checkDef.maximum;
+		}
+	}
+	return null;
+}
+
+/** Every ZodArray under `schema`, with its maximum — the same traversal as the string census. */
+function collectArrays(schema: unknown, path: string, seen: Set<unknown>): ArrayNode[] {
+	if (schema === null || typeof schema !== 'object' || seen.has(schema)) return [];
+	seen.add(schema);
+	const def = (schema as { def?: Record<string, unknown> }).def;
+	if (def === undefined) return [];
+	const next = (child: unknown, suffix: string): ArrayNode[] =>
+		collectArrays(child, `${path}${suffix}`, seen);
+	switch (def.type as string) {
+		case 'array':
+			return [{ path, maximum: arrayMaximum(def) }, ...next(def.element, '[]')];
+		case 'object':
+			return [
+				...Object.entries(def.shape as Record<string, unknown>).flatMap(([key, child]) =>
+					next(child, `.${key}`),
+				),
+				...(def.catchall === undefined ? [] : next(def.catchall, '.<catchall>')),
+			];
+		case 'union':
+			return (def.options as unknown[]).flatMap((option, index) => next(option, `|${index}`));
+		case 'record':
+			return next(def.valueType, '.<value>');
+		case 'optional':
+		case 'nullable':
+		case 'default':
+		case 'catch':
+		case 'readonly':
+		case 'nonoptional':
+			return next(def.innerType, '');
+		case 'lazy':
+			return next((def.getter as () => unknown)(), '');
+		case 'pipe':
+			return [...next(def.in, ''), ...next(def.out, '')];
+		default:
+			return [];
+	}
+}
+
+const arrays = collectArrays(rqoSchema, 'rqo', new Set());
+
+/**
+ * Top-level rqo keys a source file reads through a type cast — `(rqo as { k?: … }).k` —
+ * the spelling a handler uses for a key the schema does not declare.
+ */
+function castTopLevelReads(source: string): string[] {
+	return [...source.matchAll(/\(\s*rqo\s+as\s+\{[^}]*\}\s*\)\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)/g)].map(
+		(match) => match[1] as string,
+	);
+}
+
 /** A valid, ordinary RQO — the control that must keep parsing. */
 function ordinaryRqo(action = 'read'): Record<string, unknown> {
 	return {
@@ -265,6 +339,49 @@ describe('rqo scalar bound tripwire (audit 2026-08-26 SEC-21)', () => {
 			unbounded,
 			`unbounded string scalar(s) in the RQO contract:\n  ${unbounded.join('\n  ')}\nDeclare a bound from src/core/concepts/scalar_bounds.ts, or add an entry to UNBOUNDED_BY_DESIGN with the reason.`,
 		).toEqual([]);
+	});
+
+	test('E2: every ARRAY in the request contract declares a maximum (census + floor)', () => {
+		// Floor: the RQO + SQO + DDO schemas held 14 arrays when this leg was written.
+		expect(arrays.length, `only ${arrays.length} arrays reached — the walk is not reaching the RQO tree`).toBeGreaterThan(10);
+		const paths = arrays.map((node) => node.path);
+		expect(paths.some((path) => path.includes('.sqo.filter'))).toBe(true);
+		expect(paths.some((path) => path.includes('ddo_map'))).toBe(true);
+		expect(paths.some((path) => path.endsWith('.get_ddo_map|0.columns'))).toBe(true);
+		const unbounded = arrays.filter((node) => node.maximum === null).map((node) => node.path);
+		expect(
+			unbounded,
+			`unbounded array(s) in the RQO contract:\n  ${unbounded.join('\n  ')}\nDeclare .max() from SCALAR_BOUNDS.`,
+		).toEqual([]);
+		// POSITIVE CONTROL: a planted unbounded array is found.
+		const planted = z.object({ ok: z.array(z.string().max(1)).max(3), bad: z.array(z.number()) });
+		const found = collectArrays(planted, 'p', new Set());
+		expect(found.filter((node) => node.maximum === null).map((node) => node.path)).toEqual(['p.bad']);
+	});
+
+	test('E2: no source reads an UNDECLARED top-level rqo key through the passthrough hole (RCY-001)', () => {
+		const declared = new Set(Object.keys((rqoSchema as unknown as { shape: Record<string, unknown> }).shape));
+		// src/ (the handlers included) + every tool server: wherever an rqo is read.
+		const toolServers = [...new Bun.Glob('tools/*/server/**/*.ts').scanSync({ absolute: true })];
+		const files = [...engineSourceFiles(), ...toolServers];
+		expect(files.length).toBeGreaterThan(100);
+		const undeclared: string[] = [];
+		let castReads = 0;
+		for (const path of files) {
+			for (const key of castTopLevelReads(readFileSync(path, 'utf8'))) {
+				castReads += 1;
+				if (!declared.has(key)) undeclared.push(`${basename(path)}: rqo.${key}`);
+			}
+		}
+		// the census reaches the reads it exists for (get_section_terms, dd_mcp_api)
+		expect(castReads).toBeGreaterThan(3);
+		expect(
+			undeclared,
+			`undeclared top-level rqo key(s) read by a handler — declare each in rqoSchema with a bound: ${undeclared.join(', ')}`,
+		).toEqual([]);
+		// POSITIVE CONTROL
+		expect(castTopLevelReads('const x = (rqo as { flood?: unknown }).flood;')).toEqual(['flood']);
+		expect(declared.has('flood')).toBe(false);
 	});
 
 	test('POSITIVE CONTROL: the walk flags a planted unbounded string', () => {

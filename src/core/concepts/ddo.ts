@@ -73,7 +73,9 @@ export const ddoSchema = z.object({
 	/** Target section tipo; 'self' = current section. Multi-target components
 	 * (hierarchy_types portals) carry the full ARRAY of target tipos — the
 	 * client echoes back the shape our own context responses ship. */
-	section_tipo: z.union([boundedIdentifier(), z.array(boundedIdentifier())]).optional(),
+	section_tipo: z
+		.union([boundedIdentifier(), z.array(boundedIdentifier()).max(SCALAR_BOUNDS.listEntries)])
+		.optional(),
 	/** Explicit record id (rare; usually resolved at runtime). Ontology-authored
 	 * tool/button ddos that name a section but NO record write an explicit null
 	 * (rsc36/oh83 tool_transcription roles, numisdata672), and the client echoes
