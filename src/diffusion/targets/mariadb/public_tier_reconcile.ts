@@ -53,15 +53,20 @@ import {
 	activityTable,
 	owedUnpublishClause,
 	RETRY_STAMP_KEY,
+	serviceNameOf,
 } from '../../../core/diffusion_bridge/diffusion_delete.ts';
 import type { DiffusionSqlTarget } from '../../../core/diffusion_bridge/diffusion_map.ts';
-import { getAllSectionDiffusionTargets } from '../../../core/diffusion_bridge/diffusion_map.ts';
+import {
+	getAllSectionDiffusionTargets,
+	getElementIdentity,
+} from '../../../core/diffusion_bridge/diffusion_map.ts';
 import {
 	globalRowKey,
 	globalRowKeyLikePattern,
 	parseGlobalRowKey,
 } from '../../../core/diffusion_bridge/global_tables.ts';
 import {
+	CONSOLIDATED_ARTIFACT_NAMES,
 	diffusionFilesRoot,
 	PER_RECORD_FILE_FORMATS,
 	parsePublishedRecordFileName,
@@ -77,11 +82,13 @@ import {
 	sqlTargetLockKey,
 	withTargetLock,
 } from '../../../core/diffusion_bridge/target_lock.ts';
-import { getMatrixTableFromTipo, getNode } from '../../../core/ontology/resolver.ts';
+import { getMatrixTableFromTipo } from '../../../core/ontology/resolver.ts';
 import type { ReconcileReport } from '../../../core/reconcile/registry.ts';
+import { planSectionOverride } from '../../api/publication_override.ts';
 import { getCompiledPlan } from '../../plan/cache.ts';
 import { escapeSqlIdentifier } from '../../plan/identifier.ts';
 import type { PublicationPlan } from '../../plan/types.ts';
+import { withdrawConsolidated } from '../../writers/rdf.ts';
 import { applyTableState, markerStoreBase } from '../mediastore/media_index.ts';
 import { getTargetPool, isMissingDatabaseError, isMissingTableError } from './db.ts';
 import { executeSqlDeleteTargets } from './delete_record.ts';
@@ -133,8 +140,8 @@ export interface PublicTierScan {
 	examined: { targets: number; markers: number; mariadb_rows: number; files: number };
 }
 
-/** Every publishable record id of one section (the MISSING side's ground truth). */
-async function publishableIds(sectionTipo: string): Promise<number[]> {
+/** Every publishable record id of one section under a plan override (the MISSING side's ground truth). */
+async function publishableIds(sectionTipo: string, override?: boolean): Promise<number[]> {
 	const table = await getMatrixTableFromTipo(sectionTipo);
 	if (table === null) return [];
 	const rows = (await sql.unsafe(
@@ -142,8 +149,59 @@ async function publishableIds(sectionTipo: string): Promise<number[]> {
 		[sectionTipo],
 	)) as { section_id: number }[];
 	const ids = rows.map((row) => Number(row.section_id));
-	const verdicts = await recordPublicationVerdicts(sectionTipo, ids);
+	const verdicts = await recordPublicationVerdicts(sectionTipo, ids, override);
 	return ids.filter((id) => verdicts.get(id) === 'publishable');
+}
+
+/** Which store target a judgement is about: the targets of the section that write it. */
+type TargetMatch = (target: DiffusionSqlTarget) => boolean | Promise<boolean>;
+
+/**
+ * RCY-093: the compiled table-level override (SectionPlan.publishable) the
+ * runner's gate decides by FIRST, for the targets of a section that write one
+ * store target. Several elements may write it: any `true` wins (a record some
+ * plan publishes there is not a ghost), all-`false` → false, otherwise none.
+ * An element that does not compile declares nothing.
+ */
+export type OverrideLookup = (
+	sectionTipo: string,
+	match: TargetMatch,
+) => Promise<boolean | undefined>;
+
+export function overrideLookup(
+	targetsBySection: ReadonlyMap<string, readonly DiffusionSqlTarget[]>,
+	planOf: ElementPlanLookup,
+): OverrideLookup {
+	return async (sectionTipo, match) => {
+		const overrides: (boolean | undefined)[] = [];
+		for (const target of targetsBySection.get(sectionTipo) ?? []) {
+			if (!(await match(target))) continue;
+			const plan = await planOf(target.element_tipo);
+			overrides.push(plan === null ? undefined : planSectionOverride(plan, sectionTipo));
+		}
+		return combineOverrides(overrides);
+	};
+}
+
+/** Any true → true; every one false → false; else none. PURE. */
+export function combineOverrides(overrides: readonly (boolean | undefined)[]): boolean | undefined {
+	if (overrides.includes(true)) return true;
+	if (overrides.length > 0 && overrides.every((value) => value === false)) return false;
+	return undefined;
+}
+
+/** A sql/socrata target writing `db|table` (its source table or one of its globals). */
+function writesTable(database: string, table: string): TargetMatch {
+	return (target) =>
+		(target.type === 'sql' || target.type === 'socrata') &&
+		target.database_name === database &&
+		(target.table_name === table || (target.global_tables ?? []).includes(table));
+}
+
+/** A file target publishing into `<type>/<service>` (the effective service, RCY-095). */
+function writesFileDir(type: string, service: string): TargetMatch {
+	return async (target) =>
+		target.type === type && (await elementServiceName(target.element_tipo)) === service;
 }
 
 /**
@@ -287,6 +345,40 @@ function skipSharedSource(
 	return true;
 }
 
+/** Verdicts memoized per (section, override) — one matrix read per id per judgement rule. */
+function verdictMemo(): (
+	sectionTipo: string,
+	ids: number[],
+	override?: boolean,
+) => Promise<Map<number, MatrixVerdict>> {
+	const cache = new Map<string, Map<number, MatrixVerdict>>();
+	return async (sectionTipo, ids, override) => {
+		const cacheKey = `${sectionTipo}|${String(override)}`;
+		const cached = cache.get(cacheKey) ?? new Map<number, MatrixVerdict>();
+		const unknown = ids.filter((id) => !cached.has(id));
+		if (unknown.length > 0) {
+			for (const [id, verdict] of await recordPublicationVerdicts(sectionTipo, unknown, override))
+				cached.set(id, verdict);
+		}
+		cache.set(cacheKey, cached);
+		return cached;
+	};
+}
+
+/** The section's publishable ids, read once per override. */
+function publishableMemo(sectionTipo: string): (override?: boolean) => Promise<number[]> {
+	const cache = new Map<string, Promise<number[]>>();
+	return (override) => {
+		const cacheKey = String(override);
+		let pending = cache.get(cacheKey);
+		if (pending === undefined) {
+			pending = publishableIds(sectionTipo, override);
+			cache.set(cacheKey, pending);
+		}
+		return pending;
+	};
+}
+
 /**
  * THE DRY RUN: compare every tier store against the matrix. Writes nothing.
  */
@@ -301,20 +393,10 @@ export async function scanPublicTier(scope?: readonly string[]): Promise<PublicT
 		terminal_debt: 0,
 		examined: { targets: 0, markers: 0, mariadb_rows: 0, files: 0 },
 	};
-	const verdictCache = new Map<string, Map<number, MatrixVerdict>>();
-	const verdictOf = async (
-		sectionTipo: string,
-		ids: number[],
-	): Promise<Map<number, MatrixVerdict>> => {
-		const cached = verdictCache.get(sectionTipo) ?? new Map<number, MatrixVerdict>();
-		const unknown = ids.filter((id) => !cached.has(id));
-		if (unknown.length > 0) {
-			for (const [id, verdict] of await recordPublicationVerdicts(sectionTipo, unknown))
-				cached.set(id, verdict);
-		}
-		verdictCache.set(sectionTipo, cached);
-		return cached;
-	};
+	const verdictOf = verdictMemo();
+	const targetsBySection = await getAllSectionDiffusionTargets();
+	const planOf = elementPlanLookup();
+	const overrideOf = overrideLookup(targetsBySection, planOf);
 
 	// (a) the marker store — every dbs/<db>/<table>/<key>, whatever the ontology says now.
 	const base = markerStoreBase();
@@ -333,7 +415,8 @@ export async function scanPublicTier(scope?: readonly string[]): Promise<PublicT
 					appendToGroup(byTipo, sectionTipo, Number(match[2]));
 				}
 				for (const [sectionTipo, ids] of byTipo) {
-					const verdicts = await verdictOf(sectionTipo, ids);
+					const override = await overrideOf(sectionTipo, writesTable(dbName, tableName));
+					const verdicts = await verdictOf(sectionTipo, ids, override);
 					for (const id of ids) {
 						const reason = ghostReason(verdicts.get(id));
 						if (reason === null) continue;
@@ -352,7 +435,6 @@ export async function scanPublicTier(scope?: readonly string[]): Promise<PublicT
 	}
 
 	// (b) + (c) + MISSING: per section, per target the ontology declares.
-	const targetsBySection = await getAllSectionDiffusionTargets();
 	let filesRoot: string | null = null;
 	try {
 		filesRoot = diffusionFilesRoot();
@@ -361,20 +443,19 @@ export async function scanPublicTier(scope?: readonly string[]): Promise<PublicT
 	}
 	const probedDatabases = new Map<string, boolean>();
 	const scannedFileDirs = new Set<string>();
-	const planOf = elementPlanLookup();
 	for (const [sectionTipo, targets] of targetsBySection) {
 		if (inScope !== null && !inScope.has(sectionTipo)) continue;
-		let publishable: number[] | null = null;
-		const publishableOf = async (): Promise<number[]> => {
-			if (publishable === null) publishable = await publishableIds(sectionTipo);
-			return publishable;
-		};
+		const publishableOf = publishableMemo(sectionTipo);
 		for (const target of targets) {
 			scan.examined.targets++;
 			if (target.type === 'sql' || target.type === 'socrata') {
 				if (target.database_name === '' || target.table_name === '') continue; // terminal, on the ledger
 				const written = globalWrittenProbe(planOf, target, sectionTipo);
 				for (const table of scannableTablesOf(scan, target, sectionTipo)) {
+					const override = await overrideOf(
+						sectionTipo,
+						writesTable(target.database_name, table.name),
+					);
 					await scanSqlTable(scan, {
 						database: target.database_name,
 						table: table.name,
@@ -382,8 +463,8 @@ export async function scanPublicTier(scope?: readonly string[]): Promise<PublicT
 						global: table.global,
 						reportMissing: !table.global || (await written(table.name)),
 						probedDatabases,
-						verdictOf,
-						publishableOf,
+						verdictOf: (tipo, ids) => verdictOf(tipo, ids, override),
+						publishableOf: () => publishableOf(override),
 					});
 				}
 				continue;
@@ -408,6 +489,7 @@ export async function scanPublicTier(scope?: readonly string[]): Promise<PublicT
 					const verdicts = await verdictOf(
 						fileTipo,
 						entries.map((entry) => entry.id),
+						await overrideOf(fileTipo, writesFileDir(target.type, service)),
 					);
 					for (const entry of entries) {
 						if (fileTipo === sectionTipo) held.add(entry.id);
@@ -429,7 +511,8 @@ export async function scanPublicTier(scope?: readonly string[]): Promise<PublicT
 					if (parsed !== null && parsed.sectionTipo === sectionTipo) held.add(parsed.sectionId);
 				}
 			}
-			for (const id of await publishableOf()) {
+			const fileOverride = await overrideOf(sectionTipo, writesFileDir(target.type, service));
+			for (const id of await publishableOf(fileOverride)) {
 				if (!held.has(id))
 					scan.missing.push({ target: key, section_tipo: sectionTipo, section_id: id });
 			}
@@ -566,13 +649,13 @@ function compareGhosts(a: PublicTierGhost, b: PublicTierGhost): number {
 	);
 }
 
-/** The element's `properties.diffusion.service_name`, or null (cached ontology accessor). */
+/**
+ * The element's EFFECTIVE `properties.diffusion.service_name`, or null — by
+ * the one identity rule publish and the delete door use (RCY-095: an element
+ * alias declaring its own service publishes into its own directory).
+ */
 async function elementServiceName(elementTipo: string): Promise<string | null> {
-	const node = await getNode(elementTipo);
-	const diffusion = (node?.properties as { diffusion?: { service_name?: unknown } } | null)
-		?.diffusion;
-	const service = diffusion?.service_name;
-	return typeof service === 'string' && service !== '' ? service : null;
+	return serviceNameOf((await getElementIdentity(elementTipo)).properties);
 }
 
 /**
@@ -593,19 +676,24 @@ async function elementServiceName(elementTipo: string): Promise<string | null> {
  */
 export async function unpublishGhosts(
 	ghosts: readonly PublicTierGhost[],
-	options: { boundMs?: number } = {},
+	options: { boundMs?: number; recheck?: GhostRecheck } = {},
 ): Promise<{ removed: number; failed: string[] }> {
 	const outcome = { removed: 0, failed: [] as string[] };
 	const deadline = Date.now() + (options.boundMs ?? OPERATOR_FENCE_BOUND_MS);
 	const byTarget = new Map<string, PublicTierGhost[]>();
 	for (const ghost of ghosts) appendToGroup(byTarget, ghostLockKey(ghost), ghost);
+	const recheck = options.recheck ?? ghostRecheck(await getAllSectionDiffusionTargets());
 	for (const lockKey of [...byTarget.keys()].sort()) {
 		const group = byTarget.get(lockKey) as PublicTierGhost[];
 		// SHARED (a delete-only door): excludes a writing runner, not a record delete.
-		const fenced = await withTargetLock(lockKey, () => unpublishTargetGhosts(group, outcome), {
-			mode: remainingFenceBudget(deadline),
-			shared: true,
-		});
+		const fenced = await withTargetLock(
+			lockKey,
+			async () => unpublishTargetGhosts(await stillGhosts(group, recheck, outcome), outcome),
+			{
+				mode: remainingFenceBudget(deadline),
+				shared: true,
+			},
+		);
 		if (!fenced.acquired) {
 			outcome.failed.push(
 				`${lockKey}: publication target busy (held by a publication writer past the apply's wait) — ${group.length} ghost(s) left; re-run the reconcile`,
@@ -613,6 +701,72 @@ export async function unpublishGhosts(
 		}
 	}
 	return outcome;
+}
+
+/**
+ * RE-ASK UNDER THE FENCE (RCY-251 — the W7 #13 rule every delete door obeys,
+ * REMEDIATION rule 1): the scan holds no fence and can take minutes; a record
+ * re-flagged and republished meanwhile is publishable again. Inside the target
+ * fence (no runner writes it now) each ghost's verdict is read again, by the
+ * same rule the scan judged it (plan override first, then the flag), and only
+ * the ids that are STILL ghosts are removed. A read that fails removes nothing
+ * from that group (fail closed — reported in `failed`).
+ */
+export type GhostRecheck = (
+	sectionTipo: string,
+	ids: number[],
+	ghost: PublicTierGhost,
+) => Promise<Map<number, MatrixVerdict>>;
+
+/** The production recheck: the scan's own judgement rule over a fresh target map. */
+function ghostRecheck(
+	targetsBySection: ReadonlyMap<string, readonly DiffusionSqlTarget[]>,
+): GhostRecheck {
+	const overrideOf = overrideLookup(targetsBySection, elementPlanLookup());
+	return async (sectionTipo, ids, ghost) => {
+		const override = await overrideOf(sectionTipo, ghostTargetMatch(ghost));
+		return recordPublicationVerdicts(sectionTipo, ids, override);
+	};
+}
+
+/** The store target a ghost lives in, as a target matcher. */
+function ghostTargetMatch(ghost: PublicTierGhost): TargetMatch {
+	if (ghost.store === 'file') {
+		const separator = ghost.target.indexOf(':');
+		return writesFileDir(ghost.target.slice(0, separator), ghost.target.slice(separator + 1));
+	}
+	const [database, table] = ghost.target.split('|') as [string, string];
+	return writesTable(database, table);
+}
+
+/** The ghosts of one fenced group that the matrix still says are ghosts. */
+async function stillGhosts(
+	ghosts: readonly PublicTierGhost[],
+	recheck: GhostRecheck,
+	outcome: { failed: string[] },
+): Promise<PublicTierGhost[]> {
+	const bySection = new Map<string, PublicTierGhost[]>();
+	for (const ghost of ghosts)
+		appendToGroup(bySection, `${ghost.section_tipo}#${ghost.store}#${ghost.target}`, ghost);
+	const kept: PublicTierGhost[] = [];
+	for (const group of bySection.values()) {
+		const first = group[0] as PublicTierGhost;
+		try {
+			const verdicts = await recheck(
+				first.section_tipo,
+				group.map((ghost) => ghost.section_id),
+				first,
+			);
+			for (const ghost of group) {
+				if (ghostReason(verdicts.get(ghost.section_id)) !== null) kept.push(ghost);
+			}
+		} catch (error) {
+			outcome.failed.push(
+				`${first.store} ${first.target} ${first.section_tipo}: verdict re-check failed — ${group.length} ghost(s) left (${error instanceof Error ? error.message : String(error)})`,
+			);
+		}
+	}
+	return kept;
 }
 
 /** The fence key of the target a ghost lives in. */
@@ -674,6 +828,13 @@ async function unpublishTargetGhosts(
 						`marker ${ghost.target} ${ghost.section_tipo}_${ghost.section_id}: not applied`,
 					);
 			} else if (ghost.store === 'file' && ghost.path !== undefined) {
+				// RCY-090: the directory's merged document + zip still carry the
+				// record — withdrawn FIRST (a failure keeps the record file, so the
+				// next apply repeats both); the next run re-renders them.
+				withdrawConsolidated(
+					path.dirname(ghost.path),
+					CONSOLIDATED_ARTIFACT_NAMES[ghost.target.slice(0, ghost.target.indexOf(':'))] ?? [],
+				);
 				await fs.unlink(ghost.path);
 				outcome.removed++;
 			}

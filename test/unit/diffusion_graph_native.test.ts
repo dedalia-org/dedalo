@@ -26,6 +26,7 @@ import {
 	collectConsumedReals,
 	type DiffusionGraph,
 	type DiffusionSqlTarget,
+	keepWrittenTargets,
 	resolveAliasTarget,
 	resolveDomainTipo,
 	selectMediaIndexTargets,
@@ -559,6 +560,32 @@ describe('walkDiffusionTargets — one owner section per table (RCX-056/066)', (
 		expect(map.get('sec1')?.[0]?.shared_with).toEqual(['sec2']);
 		expect(map.get('sec2')?.[0]?.shared_with).toEqual(['sec1']);
 	});
+
+	test("RCY-253: a real table's alias under the SAME element (the compile never writes it) marks no other section shared", async () => {
+		// secS: real 'objects' + an alias 'people' of an unrelated node (one element — the compile writes
+		// the real table only); secT: its own real 'people'. Before, the unwritten
+		// alias made secT's table shared_with secS and every secT delete terminal.
+		const graph = makeGraph([
+			{ tipo: 'D', model: 'diffusion_domain' },
+			{ tipo: 'E', parent: 'D', model: 'diffusion_element', properties: SQL_ELEMENT },
+			{ tipo: 'DB', parent: 'E', model: 'database', term: t('web_a') },
+			{ tipo: 'T0', parent: 'DB', model: 'table', term: t('objects'), relations: ['secS'] },
+			{
+				tipo: 'TA',
+				parent: 'DB',
+				model: 'table_alias',
+				term: t('people'),
+				relations: ['TX', 'secS'],
+			},
+			{ tipo: 'T2', parent: 'DB', model: 'table', term: t('people'), relations: ['secT'] },
+			{ tipo: 'TX', model: 'table', term: t('elsewhere') },
+			{ tipo: 'secS', model: 'section' },
+			{ tipo: 'secT', model: 'section' },
+		]);
+		const map = await walkDiffusionTargets(graph, 'D');
+		expect(map.get('secS')?.map((target) => target.table_name)).toEqual(['objects']);
+		expect(map.get('secT')?.map((target) => target.shared_with)).toEqual([undefined]);
+	});
 });
 
 describe('walkDiffusionTargets — element type', () => {
@@ -600,8 +627,10 @@ describe('walkDiffusionTargets — element type', () => {
 		]);
 		const target = (await walkDiffusionTargets(graph, 'D')).get('sec1')?.[0];
 		expect(target?.type).toBe('sql');
-		// element_tipo is the REAL node, never the alias
-		expect(target?.element_tipo).toBe('E');
+		// RCY-089: element_tipo is the PUBLISHING element (the alias the run is
+		// enqueued and ledgered under); the real node rides element_real_tipo.
+		expect(target?.element_tipo).toBe('EA');
+		expect(target?.element_real_tipo).toBe('E');
 	});
 
 	test('an alias declaring its OWN properties does NOT inherit', async () => {
@@ -667,7 +696,8 @@ describe('walkDiffusionTargets — alias inheritance', () => {
 		]);
 		expect((await walkDiffusionTargets(graph, 'D')).get('sec1')).toEqual([
 			{
-				element_tipo: 'E',
+				element_tipo: 'EA',
+				element_real_tipo: 'E',
 				type: 'sql',
 				database_name: 'web_x_pre',
 				table_name: 'people',
@@ -708,9 +738,20 @@ const sqlTarget = (over: Partial<DiffusionSqlTarget>): DiffusionSqlTarget => ({
 	...over,
 });
 
+/**
+ * The marker rebuild reads the WALK's list, which keepWrittenTargets already
+ * reduced to what the compile writes (RCY-253) — so the selection legs run the
+ * two together, exactly as getAllMediaIndexTargets does.
+ */
+function selectWritten(map: Map<string, DiffusionSqlTarget[]>) {
+	const copy = new Map([...map].map(([section, list]) => [section, [...list]]));
+	keepWrittenTargets(copy);
+	return selectMediaIndexTargets(copy);
+}
+
 describe('selectMediaIndexTargets', () => {
 	test('an empty map yields nothing', () => {
-		expect(selectMediaIndexTargets(new Map())).toEqual([]);
+		expect(selectWritten(new Map())).toEqual([]);
 	});
 
 	test('real + alias in ONE database → the REAL table, order-independent', () => {
@@ -720,7 +761,7 @@ describe('selectMediaIndexTargets', () => {
 			[real, alias],
 			[alias, real],
 		]) {
-			expect(selectMediaIndexTargets(new Map([['test6099', list]]))).toEqual([
+			expect(selectWritten(new Map([['test6099', list]]))).toEqual([
 				{ database_name: 'web_a', table_name: 'people', section_tipo: 'test6099' },
 			]);
 		}
@@ -736,14 +777,14 @@ describe('selectMediaIndexTargets', () => {
 				],
 			],
 		]);
-		expect(selectMediaIndexTargets(map)).toEqual([
+		expect(selectWritten(map)).toEqual([
 			{ database_name: 'web_a', table_name: 'alias_one', section_tipo: 'test6099' },
 		]);
 	});
 
 	test('socrata counts as a publication target', () => {
 		const map = new Map([['test6099', [sqlTarget({ type: 'socrata' })]]]);
-		expect(selectMediaIndexTargets(map)).toEqual([
+		expect(selectWritten(map)).toEqual([
 			{ database_name: 'web_a', table_name: 'people', section_tipo: 'test6099' },
 		]);
 	});
@@ -758,7 +799,7 @@ describe('selectMediaIndexTargets', () => {
 			['empty table', sqlTarget({ database_name: 'web_e', table_name: '' })],
 		];
 		for (const [name, negative] of negatives) {
-			const out = selectMediaIndexTargets(new Map([['test6099', [negative, accepted]]]));
+			const out = selectWritten(new Map([['test6099', [negative, accepted]]]));
 			expect(`${name}: ${JSON.stringify(out)}`).toBe(
 				`${name}: ${JSON.stringify([
 					{ database_name: 'web_ok', table_name: 'ok_table', section_tipo: 'test6099' },
@@ -778,7 +819,7 @@ describe('selectMediaIndexTargets', () => {
 			],
 			['test6100', [sqlTarget({ database_name: 'web_a', table_name: 'images' })]],
 		]);
-		expect(selectMediaIndexTargets(map)).toEqual([
+		expect(selectWritten(map)).toEqual([
 			{ database_name: 'web_a', table_name: 'people', section_tipo: 'test6099' },
 			{ database_name: 'web_b', table_name: 'people', section_tipo: 'test6099' },
 			{ database_name: 'web_a', table_name: 'images', section_tipo: 'test6100' },
@@ -800,7 +841,7 @@ describe('selectMediaIndexTargets', () => {
 				],
 			],
 		]);
-		expect(selectMediaIndexTargets(map)).toEqual([
+		expect(selectWritten(map)).toEqual([
 			{ database_name: 'web_a', table_name: 'people', section_tipo: 'test6099' },
 			{ database_name: 'web_a', table_name: 'places', section_tipo: 'test6099' },
 		]);
@@ -817,11 +858,28 @@ describe('selectMediaIndexTargets', () => {
 				],
 			],
 		]);
-		// D12 (fixed 2026-08-09): the alias drops out because the database has a
-		// real table; BOTH real tables are now kept (the second used to be lost).
-		expect(selectMediaIndexTargets(map)).toEqual([
+		// D12 (fixed 2026-08-09): BOTH real tables are kept (the second used to be
+		// lost). RCY-253: the alias drops out because ITS ELEMENT has a real table
+		// for the section — the compile never writes it.
+		expect(selectWritten(map)).toEqual([
 			{ database_name: 'web_a', table_name: 'people', section_tipo: 'test6099' },
 			{ database_name: 'web_a', table_name: 'second_real', section_tipo: 'test6099' },
+		]);
+	});
+
+	test('RCY-253: the alias a DIFFERENT element writes in the same database IS indexed (per-element rule)', () => {
+		const map = new Map([
+			[
+				'test6099',
+				[
+					sqlTarget({ element_tipo: 'E1', table_name: 'people', table_is_alias: false }),
+					sqlTarget({ element_tipo: 'E2', table_name: 'people_view', table_is_alias: true }),
+				],
+			],
+		]);
+		expect(selectWritten(map)).toEqual([
+			{ database_name: 'web_a', table_name: 'people', section_tipo: 'test6099' },
+			{ database_name: 'web_a', table_name: 'people_view', section_tipo: 'test6099' },
 		]);
 	});
 });

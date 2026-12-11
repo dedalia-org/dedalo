@@ -230,6 +230,24 @@ Study these in the reference trees, then re-express their *semantics*:
   section, an sql element without a database) are TERMINAL — ledgered with a
   reason, excluded from the queue, reported by the `public_tier` reconcile
   (PUB-02). Gate: `test/unit/unpublish_debt_native.test.ts`.
+  Since 2026-12-11 (delta re-audit, C6) every door that proves a record left
+  the public tier judges it by the publish side's identity and gate: the target
+  map names the PUBLISHING element (an alias stays the alias,
+  `element_real_tipo` rides along, RCY-089); the delete door and the reconcile
+  resolve an element's service directory by the alias-wins identity
+  (`diffusion_graph.ts` `resolveElementIdentity`, RCY-095); the compiled
+  table-level `is_publishable` is asked before the flag by the settle, the
+  reconcile scan and its apply (`record_verdict.ts`, through
+  `diffusion/api/publication_override.ts`, RCY-093); an intent row carries the
+  record's generation (`misc.dd1758_epoch`) and a record re-born at the address
+  does not pay the dead generation's debt (RCY-099); a publish supersedes the
+  runner debt of EVERY element writing the same table (RCY-092); a confirmed
+  runner withdrawal is ledgered 'unpublished' (RCY-246); unlinking a record's
+  file withdraws the directory's merged document + zip with it (delete door
+  and reconcile apply; the next run re-renders them, RCY-090); the reconcile
+  apply re-asks each ghost's verdict under the target fence (RCY-251); a retry
+  window is clamped to [1, 1000] (RCX-204). Gate:
+  `test/unit/diffusion_unpublish_identity_native.test.ts`.
 - **v6-parity side-channels** — `merge_columns`, `preserve_order`,
   `empty_value`, `empty_to_string`, `default_value`, `add_parents`: the old
   engine smuggled them through the wire context; in the new engine they are

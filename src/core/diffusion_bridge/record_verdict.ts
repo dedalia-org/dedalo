@@ -13,7 +13,9 @@
  *   unknown_section the ontology no longer resolves the section's table.
  *
  * Flag rule: THE one rule the runner's gate also calls (publication_flag.ts
- * isFlaggedPublishable / publicationComponentOf — never a copy, W7 review #3).
+ * isFlaggedPublishable / publicationComponentOf — never a copy, W7 review #3),
+ * AFTER the compiled table-level override the gate asks first (RCY-093 — the
+ * `override` argument).
  */
 
 import type { MatrixRecord } from '../db/matrix.ts';
@@ -24,10 +26,22 @@ import { isFlaggedPublishable, publicationComponentOf } from './publication_flag
 /** The matrix's verdict on one record: exists? flagged publishable? */
 export type MatrixVerdict = 'publishable' | 'unpublishable' | 'absent' | 'unknown_section';
 
-/** Batched verdicts for `ids` of one section (one read). Throws on a failed read — callers fail closed. */
+/**
+ * Batched verdicts for `ids` of one section (one read). Throws on a failed read
+ * — callers fail closed.
+ *
+ * `override` is the publishing element's COMPILED table-level is_publishable
+ * for the section (SectionPlan.publishable — src/diffusion/api/
+ * publication_override.ts): the runner's gate asks it BEFORE the flag
+ * (resolver.ts resolveGate), so every door judging a record by that gate does
+ * too (RCY-093). true → an existing record is publishable whatever its flag;
+ * false → unpublishable; undefined → the flag decides. Absence is never
+ * overridden: a deleted record owes its unpublish under any plan.
+ */
 export async function recordPublicationVerdicts(
 	sectionTipo: string,
 	ids: readonly number[],
+	override?: boolean,
 ): Promise<Map<number, MatrixVerdict>> {
 	const verdicts = new Map<number, MatrixVerdict>();
 	if (ids.length === 0) return verdicts;
@@ -46,9 +60,20 @@ export async function recordPublicationVerdicts(
 	for (const id of ids) verdicts.set(id, 'absent');
 	for (const row of rows) {
 		const record = recordOf(sectionTipo, row);
-		verdicts.set(record.section_id, flagVerdict(record, publicationTipo));
+		verdicts.set(record.section_id, existingVerdict(record, publicationTipo, override));
 	}
 	return verdicts;
+}
+
+/** An existing row's verdict: the plan override first, then the shared flag rule. */
+function existingVerdict(
+	record: MatrixRecord,
+	publicationTipo: string | null,
+	override: boolean | undefined,
+): MatrixVerdict {
+	if (override === true) return 'publishable';
+	if (override === false) return 'unpublishable';
+	return flagVerdict(record, publicationTipo);
 }
 
 /** An existing row's verdict by the shared flag rule. */

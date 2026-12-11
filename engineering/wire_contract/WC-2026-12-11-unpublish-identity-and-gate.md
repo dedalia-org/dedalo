@@ -1,0 +1,49 @@
+# WC-2026-12-11-unpublish-identity-and-gate — the unpublish doors judge a record by the publish side's identity and gate
+
+- **Date:** 2026-12-11 (RC delta re-audit `audits/2026-11-29_rc_deep/delta_reaudit/`
+  RCY-089, RCY-090, RCY-092, RCY-093, RCY-095, RCY-099, RCY-246, RCY-251).
+- **Decision:** delta REMEDIATION C6 (D7: an unpublish fails closed). DEC-12 gate:
+  `test/unit/diffusion_unpublish_identity_native.test.ts` (each leg red against
+  its mutant).
+- **Shape before (TS):**
+  - `DiffusionSqlTarget.element_tipo` named the REAL element for an element alias;
+    the delete door and the reconcile read the real node's `service_name`;
+  - the settle, the reconcile scan and its apply judged a record by its
+    publication flag alone (the plan's table-level `is_publishable` ignored);
+  - a dd1758 intent row carried no record generation; a publish superseded only
+    its own element's runner debt; a confirmed runner withdrawal wrote no row;
+  - unlinking a record's per-record file left the directory's
+    `diffusion_{rdf,xml}_merged.*` / `diffusion_{rdf,xml,md}.zip`;
+  - the reconcile apply removed what the scan had listed without re-reading it.
+- **Shape after (TS):**
+  - `element_tipo` is the PUBLISHING element (the alias); new optional
+    `element_real_tipo` names the real node it re-parents. Element-restricted
+    doors match either;
+  - service directory + owl:Class come from `resolveElementIdentity` (alias own
+    properties win, else the real node's);
+  - `recordPublicationVerdicts(section, ids, override?)`: `true` → an existing
+    record is publishable, `false` → unpublishable, undefined → the flag;
+    absence is never overridden. Override = the element's compiled
+    `SectionPlan.publishable` (`src/diffusion/api/publication_override.ts`); the
+    reconcile combines the elements writing one store target (any true wins);
+  - intent rows carry `misc.dd1758_epoch` (the record generation at delete); a
+    live record of ANOTHER generation leaves the debt owed;
+  - a publish supersedes the runner debt of every element sharing a target
+    `db|table` with the publishing element;
+  - `removeOrLedgerDebt` writes an `unpublished` (decided_by runner) row for each
+    confirmed id whose latest row for that element is not already `unpublished`
+    — `readPublicationHistory().state` reads 'unpublished';
+  - the delete door (and the reconcile apply for a file ghost) withdraws the
+    directory's consolidated artifacts BEFORE the record file, only when the
+    record had a file; the next run re-renders them;
+  - the reconcile apply re-reads each ghost's verdict under the target fence
+    and removes only what is still a ghost; an unreadable re-check removes
+    nothing and is reported in `failed`.
+- **Reason:** a door that judges by another identity or another gate than the
+  publish side either reports a withdrawal that did not happen or removes a
+  record that belongs online.
+- **Gate reconciliation:** no parity gate covers these doors (TS-native ledger);
+  `diffusion_graph_native` pins the alias target shape;
+  `diffusion_delete_chunked_native` plants its re-check verdict (its ghosts
+  are synthetic over live playground ids).
+- **Fixture interaction (DEC-14b):** none — no re-harvest.

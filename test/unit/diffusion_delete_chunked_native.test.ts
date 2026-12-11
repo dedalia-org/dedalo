@@ -92,6 +92,17 @@ async function rowCount(table: string): Promise<number> {
 	return Number(rows[0]?.n);
 }
 
+/**
+ * The apply re-asks each ghost's verdict under the fence (RCY-251 — gated in
+ * diffusion_unpublish_identity_native); these ghosts are PLANTED over test3 ids
+ * the playground also holds, so the re-check answers the planted verdict and
+ * this gate measures what it is about: the chunked removal.
+ */
+const PLANTED_ABSENT = {
+	recheck: async (_sectionTipo: string, ids: number[]) =>
+		new Map(ids.map((id) => [id, 'absent' as const])),
+};
+
 function ghostsOf(table: string, ids: readonly number[], global: boolean): PublicTierGhost[] {
 	return ids.map((section_id) => ({
 		store: 'mariadb',
@@ -123,7 +134,7 @@ describe('a bulk unpublish past the placeholder ceiling', () => {
 		const ids = range(BULK);
 		await fill(SOURCE_TABLE, ids);
 		expect(await rowCount(SOURCE_TABLE)).toBe(BULK);
-		const outcome = await unpublishGhosts(ghostsOf(SOURCE_TABLE, ids, false));
+		const outcome = await unpublishGhosts(ghostsOf(SOURCE_TABLE, ids, false), PLANTED_ABSENT);
 		expect(outcome.failed).toEqual([]);
 		expect(outcome.removed).toBe(BULK);
 		expect(await rowCount(SOURCE_TABLE)).toBe(0);
@@ -136,7 +147,7 @@ describe('a bulk unpublish past the placeholder ceiling', () => {
 			GLOBAL_TABLE,
 			ids.map((id) => `${SECTION_TIPO}_${id}`),
 		);
-		const outcome = await unpublishGhosts(ghostsOf(GLOBAL_TABLE, ids, true));
+		const outcome = await unpublishGhosts(ghostsOf(GLOBAL_TABLE, ids, true), PLANTED_ABSENT);
 		expect(outcome.failed).toEqual([]);
 		expect(outcome.removed).toBe(BULK);
 		expect(await rowCount(GLOBAL_TABLE)).toBe(0);

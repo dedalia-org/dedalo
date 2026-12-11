@@ -55,7 +55,20 @@ export interface DiffusionGraph {
 
 /** One publish target of a section (PHP diffusion_delete step 2). */
 export interface DiffusionSqlTarget {
+	/**
+	 * THE PUBLISHING ELEMENT — the tipo a publication run is enqueued and
+	 * ledgered under (job spec diffusion_element_tipo, dd1758 dd1766). For a
+	 * diffusion_element_alias that is the ALIAS (RCY-089/095): the real element
+	 * it re-parents is consumed domain-wide and never compiles on its own, so a
+	 * target keyed by the real tipo matched no runner debt and no compiled plan.
+	 */
 	element_tipo: string;
+	/**
+	 * The REAL element an alias re-parents (absent for a real element). Matched
+	 * beside element_tipo by every element restriction, so a ledger row written
+	 * under the real tipo before RCY-089 still addresses its targets.
+	 */
+	element_real_tipo?: string;
 	type: string;
 	database_name: string;
 	table_name: string;
@@ -331,6 +344,9 @@ export async function walkDiffusionSections(
 
 /** The element context carried down the walk (database is FIRST-WINS). */
 interface ElementContext {
+	/** The publishing element (the alias itself for an element alias). */
+	tipo: string;
+	/** The real element (== tipo for a real element). */
 	realTipo: string;
 	type: string;
 	database: string | null;
@@ -352,10 +368,38 @@ async function resolveElementContext(
 	const properties = await elementProperties(graph, tipo, realTipo);
 	const declared = (properties as { diffusion?: { type?: string } } | null)?.diffusion?.type;
 	return {
+		tipo,
 		realTipo: realTipo ?? tipo,
 		type: declared || 'unknown', // null / '' / absent all mean 'unknown'
 		database: null,
 	};
+}
+
+/** An element's publication identity: the alias resolution and the effective properties. */
+export interface ElementIdentity {
+	/** The element as named (an alias stays the alias). */
+	tipo: string;
+	/** The real element an alias re-parents; null for a real element (or an unresolvable alias). */
+	realTipo: string | null;
+	/** The effective properties: the alias's own when it declares any, else the real node's. */
+	properties: Record<string, unknown> | null;
+}
+
+/**
+ * THE ONE RULE that names an element's effective properties (service_name,
+ * type) for every door that has to find what a run published — the delete
+ * door's per-record file path, the public_tier reconcile's file scan — the
+ * same rule the publish side applies (plan/virtual_tree.ts resolveNode: alias
+ * own properties win, the real node's otherwise). RCY-095: those doors read the
+ * REAL node's service_name, so an alias declaring its own published into one
+ * directory and was withdrawn / reconciled in another.
+ */
+export async function resolveElementIdentity(
+	graph: DiffusionGraph,
+	tipo: string,
+): Promise<ElementIdentity> {
+	const realTipo = await resolveAliasTarget(graph, tipo);
+	return { tipo, realTipo, properties: await elementProperties(graph, tipo, realTipo) };
 }
 
 /** The element's own properties, or the real node's when it declares none. */
@@ -502,7 +546,7 @@ function materializeHit(map: Map<string, DiffusionSqlTarget[]>, hit: TargetHit):
 	const list = map.get(hit.section) ?? [];
 	const existing = list.find(
 		(t) =>
-			t.element_tipo === hit.element.realTipo &&
+			t.element_tipo === hit.element.tipo &&
 			t.database_name === databaseName &&
 			t.table_name === tableName,
 	);
@@ -511,12 +555,13 @@ function materializeHit(map: Map<string, DiffusionSqlTarget[]>, hit: TargetHit):
 		return;
 	}
 	const target: DiffusionSqlTarget = {
-		element_tipo: hit.element.realTipo,
+		element_tipo: hit.element.tipo,
 		type: hit.element.type,
 		database_name: databaseName,
 		table_name: tableName,
 		table_is_alias: hit.tableIsAlias,
 	};
+	if (hit.element.realTipo !== hit.element.tipo) target.element_real_tipo = hit.element.realTipo;
 	mergeGlobalTables(target, hit.globalTables);
 	list.push(target);
 	map.set(hit.section, list);
@@ -593,8 +638,47 @@ export async function walkDiffusionTargets(
 	// materialize (database labels resolved after the full walk), dedup per
 	// section by db|table
 	for (const hit of pending) materializeHit(map, hit);
+	keepWrittenTargets(map);
 	markSharedSourceTables(map);
 	return map;
+}
+
+/** A source-table target (sql/socrata) — the only kind a table node selection applies to. */
+function isTableTarget(target: DiffusionSqlTarget): boolean {
+	return target.type === 'sql' || target.type === 'socrata';
+}
+
+/**
+ * THE ONE NODE-SELECTION RULE (RCY-253): keep only the table targets a
+ * publication run WRITES. The compile publishes a section through ONE node
+ * per element (plan/virtual_tree.ts getSectionNodeForElement): a REAL 'table'
+ * wins over a 'table_alias', an alias only as fallback (first alias). So per
+ * (section, element), an alias target is dropped when the element also has a
+ * real table for the section, and every alias after the first is dropped when
+ * it has none. v6 wrote the same way, so nothing was ever published there.
+ *
+ * Every consumer reads THIS list — the delete door, the shared-table owner
+ * rule (markSharedSourceTables), the public_tier reconcile and the media-index
+ * selection — so an alias node the compile never writes can no longer mark
+ * another section's table `shared_with` (which made that section's record
+ * deletes terminal) nor be indexed. Real tables are all kept: deleting a row
+ * a run never wrote is a no-op, and a withdraw set may be a superset.
+ */
+export function keepWrittenTargets(map: Map<string, DiffusionSqlTarget[]>): void {
+	for (const [section, list] of map) {
+		const withRealTable = new Set(
+			list.filter((t) => isTableTarget(t) && t.table_is_alias !== true).map((t) => t.element_tipo),
+		);
+		const aliasKept = new Set<string>();
+		const kept = list.filter((target) => {
+			if (!isTableTarget(target) || target.table_is_alias !== true) return true;
+			if (withRealTable.has(target.element_tipo)) return false; // real wins
+			if (aliasKept.has(target.element_tipo)) return false; // first alias only
+			aliasKept.add(target.element_tipo);
+			return true;
+		});
+		map.set(section, kept);
+	}
 }
 
 /** Only a sql/socrata target with a database writes global tables. */
@@ -614,19 +698,18 @@ function mergeGlobalTables(target: DiffusionSqlTarget, names: readonly string[])
  * EVERY sql/socrata publication target, deduped — PHP
  * dd_diffusion_api::resolve_media_index_targets. File-based elements
  * (rdf/xml/markdown) and targets without a database or table name are
- * skipped, as PHP does. PHP's per-section node selection is mirrored: a
- * section related by BOTH a real 'table' node and a 'table_alias' publishes
- * to the REAL table — the engine only ever writes there, so only that table
- * holds rows worth indexing (real-preferred, first-alias fallback). Order is
- * section-major — the engine treats the list as a set.
+ * skipped, as PHP does. The node selection (a REAL 'table' wins over a
+ * 'table_alias', first alias as fallback) is applied ONCE, per (section,
+ * element), by the target walk itself (keepWrittenTargets, RCY-253) — the same
+ * rule the compile writes by — so this selection only dedupes what is left by
+ * (database, table). Order is section-major — the engine treats the list as a
+ * set.
  *
- * D12, FIXED 2026-08-09: the selection key was `database_name` ALONE, so when
- * one database held TWO REAL tables only the first survived and the second
- * table's media markers were never built (published media denied/absent for
- * that whole table). The key is now (database, table) — PHP's own
- * resolve_media_index_targets dedupes on the db|table|section triple, so this
- * RESTORES parity. The real-preferred / first-alias-fallback rule is the
- * remaining deliberate divergence and is ledgered:
+ * D12, FIXED 2026-08-09: the key is (database, table), never `database_name`
+ * alone. RCY-253, 2026-12-11: the real-preferred rule moved from per DATABASE
+ * (across elements) to per ELEMENT (what the compile writes): an alias table
+ * another element writes in a database that also holds a real table is
+ * indexed now. Ledgered:
  * engineering/wire_contract/WC-2026-08-09-media-index-target-selection.md.
  */
 export function selectMediaIndexTargets(
@@ -645,32 +728,12 @@ export function selectMediaIndexTargets(
 	return targets;
 }
 
-/**
- * One section's indexable targets, in first-seen order: every distinct
- * (database, table) pair, minus the alias tables of any database that also
- * publishes to a REAL table (the engine only ever writes the real one), and
- * minus every alias after the first in a database that has no real table.
- */
+/** One section's indexable targets, in first-seen order: every distinct (database, table) pair. */
 function selectSectionMediaIndexTargets(list: readonly DiffusionSqlTarget[]): DiffusionSqlTarget[] {
-	const eligible = list.filter(
-		(target) =>
-			(target.type === 'sql' || target.type === 'socrata') &&
-			target.database_name !== '' &&
-			target.table_name !== '',
-	);
-	const databasesWithRealTable = new Set(
-		eligible.filter((target) => target.table_is_alias !== true).map((t) => t.database_name),
-	);
-	const aliasedDatabases = new Set<string>();
 	const chosen = new Map<string, DiffusionSqlTarget>();
-	for (const target of eligible) {
-		if (target.table_is_alias === true) {
-			if (databasesWithRealTable.has(target.database_name)) continue; // real wins
-			if (aliasedDatabases.has(target.database_name)) continue; // first alias only
-			aliasedDatabases.add(target.database_name);
-		}
-		const key = `${target.database_name}|${target.table_name}`;
-		if (!chosen.has(key)) chosen.set(key, target);
+	for (const target of list) {
+		const key = sourceTableKey(target);
+		if (key !== null && !chosen.has(key)) chosen.set(key, target);
 	}
 	return [...chosen.values()];
 }

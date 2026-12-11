@@ -1,0 +1,588 @@
+/**
+ * UNPUBLISH IDENTITY — the doors that prove a record left the public tier judge
+ * it by the SAME identity and the SAME gate the publish side used (C6 ledger
+ * cluster, delta re-audit 2026-12).
+ *
+ *  - RCY-089: an element ALIAS publishes under its own tipo; the target map
+ *    named the real node, so an alias-keyed pending row found no target and
+ *    went terminal while the copy stayed public.
+ *  - RCY-095: the delete door and the reconcile read the REAL node's
+ *    service_name; an alias declaring its own published elsewhere.
+ *  - RCY-090: a per-record file unlinked while the directory's merged
+ *    document + zip still carried the record — 'unpublished' was false.
+ *  - RCY-092: a publish superseded only its OWN element's runner debt; another
+ *    element writing the same table kept a debt that deleted the fresh row.
+ *  - RCY-099: a record re-born at the same address (explicit-id create) read
+ *    'live' for the dead generation's debt — the debt was superseded unpaid.
+ *  - RCY-093: the plan's table-level is_publishable (the runner's FIRST gate)
+ *    was ignored by the settle and the reconcile.
+ *  - RCY-251: the reconcile apply removed what the scan judged a ghost without
+ *    re-asking under the fence — a record republished meanwhile was removed.
+ *  - RCY-246: a confirmed runner withdrawal wrote no ledger row: the record's
+ *    publication history kept saying 'published'.
+ *  - RCX-204: the retry window was caller-sized (no upper bound).
+ *
+ * The situation is BUILT (zzui scratch TLD under the configured domain name,
+ * torn down after); records are created at runtime in matrix_test; the dd1758
+ * ledger is this file's own scratch table; the files root is a marked scratch.
+ */
+
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { readEnv } from '../../src/config/env.ts';
+import { insertMatrixRecordWithCounter } from '../../src/core/db/matrix_write.ts';
+import { sql } from '../../src/core/db/postgres.ts';
+import {
+	dropSituation,
+	ensureSituation,
+	residueOf,
+	situation,
+} from '../../src/core/test_data/situations/situation.ts';
+import { DB_READY } from '../helpers/db_ready.ts';
+import { ensureDiffusionScratchTables } from '../helpers/diffusion_scratch_tables.ts';
+import { markMediaRoot } from '../helpers/media_scratch_root.ts';
+import { scratchDir } from '../helpers/scratch_dir.ts';
+
+const SCRATCH_ACTIVITY_TABLE = 'dedalo_ts_test_zzui_activity';
+const PRELOAD_ACTIVITY_TABLE = process.env.DIFFUSION_ACTIVITY_TABLE;
+process.env.DIFFUSION_ACTIVITY_TABLE = SCRATCH_ACTIVITY_TABLE;
+const ROOT = scratchDir('ts_zzui_unpublish_identity');
+const PRELOAD_FILES_ROOT = process.env.DEDALO_DIFFUSION_FILES_ROOT;
+
+import { recordEpoch } from '../../src/core/db/record_generation.ts';
+import {
+	DECIDED_BY_RUNNER,
+	DIFFUSION_ACTION,
+	EPOCH_KEY,
+	ledgerUnpublishIntent,
+	logDiffusionActivity,
+	MAX_RETRY_WINDOW,
+	RETRY_STAMP_KEY,
+	registerNativeDiffusionSqlDelete,
+	resetNativeDiffusionSqlDeleteForTests,
+	resolvePublishedFilePath,
+	retryWindow,
+	type SettleProbes,
+	settlePendingRowForTests,
+	supersedeOwedUnpublishesOnPublish,
+	unlinkPublishedFiles,
+} from '../../src/core/diffusion_bridge/diffusion_delete.ts';
+import {
+	type DiffusionSqlTarget,
+	getSectionDiffusionTargets,
+} from '../../src/core/diffusion_bridge/diffusion_map.ts';
+import { readPublicationHistory } from '../../src/core/diffusion_bridge/publication_history.ts';
+import {
+	type MatrixVerdict,
+	recordPublicationVerdicts,
+} from '../../src/core/diffusion_bridge/record_verdict.ts';
+import { sectionPublishableOverride } from '../../src/diffusion/api/publication_override.ts';
+import { getCompiledPlan } from '../../src/diffusion/plan/cache.ts';
+import type { FieldPlan, PublicationPlan, SectionPlan } from '../../src/diffusion/plan/types.ts';
+import { removeOrLedgerDebt } from '../../src/diffusion/runner.ts';
+import {
+	combineOverrides,
+	overrideLookup,
+	type PublicTierGhost,
+	unpublishGhosts,
+} from '../../src/diffusion/targets/mariadb/public_tier_reconcile.ts';
+import { localCloseContext } from '../../src/diffusion/writers/files.ts';
+import { xmlWriter } from '../../src/diffusion/writers/xml.ts';
+
+/** The record section of the sql legs (matrix_test). */
+const SQL_SECTION = 'test3';
+const TABLE = 'matrix_test';
+/** The scratch section of the file legs (no records needed: the doors take ids). */
+const FILE_SECTION = 'zzui1';
+/** The real xml element and its alias (the alias declares its OWN service). */
+const REAL_XML = 'zzui2';
+const ALIAS_XML = 'zzui4';
+const REAL_SERVICE = 'uisvc_real';
+const ALIAS_SERVICE = 'uisvc_alias';
+/** Two sql elements writing ONE table (zzui_db.zzui_shared) of test3. */
+const SQL_ELEMENT_A = 'zzui5';
+const SQL_ELEMENT_B = 'zzui8';
+/** The merged document + zip the xml close lands next to the record files. */
+const XML_CONSOLIDATED = ['diffusion_xml_merged.xml', 'diffusion_xml.zip'] as const;
+
+function buildSituation() {
+	const domainName = readEnv('DEDALO_DIFFUSION_DOMAIN');
+	if (domainName === undefined || domainName === '') {
+		throw new Error(
+			'DEDALO_DIFFUSION_DOMAIN is unset — the unpublish identity gate cannot be built',
+		);
+	}
+	const sqlElement = { diffusion: { type: 'sql' } };
+	return situation({
+		name: 'zzui unpublish identity',
+		tld: 'zzui',
+		nodes: [
+			{
+				tipo: 'zzui0',
+				parent: 'dd1190',
+				model: 'diffusion_domain',
+				term: { 'lg-spa': domainName },
+			},
+			{
+				tipo: FILE_SECTION,
+				parent: 'test1',
+				model: 'section',
+				term: { 'lg-spa': 'zzui file section' },
+			},
+			{
+				tipo: REAL_XML,
+				parent: 'zzui0',
+				model: 'diffusion_element',
+				term: { 'lg-spa': 'zzui real xml element' },
+				properties: { diffusion: { type: 'xml', service_name: REAL_SERVICE } },
+			},
+			{
+				tipo: 'zzui3',
+				parent: REAL_XML,
+				model: 'owl:Class',
+				term: { 'lg-spa': 'nmo:ZzuiClass' },
+				relations: [{ tipo: FILE_SECTION }],
+			},
+			{
+				tipo: ALIAS_XML,
+				parent: 'zzui0',
+				model: 'diffusion_element_alias',
+				term: { 'lg-spa': 'zzui alias xml element' },
+				relations: [{ tipo: REAL_XML }],
+				properties: { diffusion: { type: 'xml', service_name: ALIAS_SERVICE } },
+			},
+			{
+				tipo: SQL_ELEMENT_A,
+				parent: 'zzui0',
+				model: 'diffusion_element',
+				term: { 'lg-spa': 'zzui sql element a' },
+				properties: sqlElement,
+			},
+			{ tipo: 'zzui6', parent: SQL_ELEMENT_A, model: 'database', term: { 'lg-spa': 'zzui_db' } },
+			{
+				tipo: 'zzui7',
+				parent: SQL_ELEMENT_A,
+				model: 'table',
+				term: { 'lg-spa': 'zzui_shared' },
+				relations: [{ tipo: SQL_SECTION }],
+				// RCY-093: the table-level override the runner's gate asks FIRST.
+				properties: { is_publishable: true },
+			},
+			{
+				tipo: SQL_ELEMENT_B,
+				parent: 'zzui0',
+				model: 'diffusion_element',
+				term: { 'lg-spa': 'zzui sql element b' },
+				properties: sqlElement,
+			},
+			{ tipo: 'zzui9', parent: SQL_ELEMENT_B, model: 'database', term: { 'lg-spa': 'zzui_db' } },
+			{
+				tipo: 'zzui10',
+				parent: SQL_ELEMENT_B,
+				model: 'table',
+				term: { 'lg-spa': 'zzui_shared' },
+				relations: [{ tipo: SQL_SECTION }],
+			},
+		],
+	});
+}
+
+const scratchRecords: number[] = [];
+
+/** A test3 record that exists (no publication flag). */
+async function liveRecord(): Promise<number> {
+	const id = await insertMatrixRecordWithCounter(TABLE, SQL_SECTION, {
+		data: { label: 'zzui unpublish identity: live record' },
+	});
+	scratchRecords.push(id);
+	return id;
+}
+
+/** A test3 id whose record was created and deleted (an absent address). */
+async function absentRecord(): Promise<number> {
+	const id = await liveRecord();
+	await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`, [
+		SQL_SECTION,
+		id,
+	]);
+	return id;
+}
+
+async function ledgerMisc(rowId: number): Promise<Record<string, unknown>> {
+	const rows = (await sql.unsafe(
+		`SELECT misc FROM "${SCRATCH_ACTIVITY_TABLE}" WHERE section_tipo = 'dd1758' AND section_id = $1`,
+		[rowId],
+	)) as { misc: Record<string, unknown> | string | null }[];
+	const misc = rows[0]?.misc ?? null;
+	return (typeof misc === 'string' ? JSON.parse(misc) : misc) ?? {};
+}
+
+/** A pending row for (section, id) addressed to `elementTipo`, as the settle reads it. */
+async function pendingRow(
+	sectionTipo: string,
+	sectionId: number,
+	elementTipo: string,
+	extra: { decidedBy?: typeof DECIDED_BY_RUNNER; epoch?: number } = {},
+) {
+	const rowId = await logDiffusionActivity({
+		sectionTipo,
+		sectionId,
+		elementTipo,
+		action: DIFFUSION_ACTION.unpublishPending,
+		...extra,
+	});
+	return {
+		section_id: rowId,
+		target_section: sectionTipo,
+		target_id: String(sectionId),
+		element_section: elementTipo.replace(/[0-9]+$/, '0'),
+		element_id: elementTipo.match(/[0-9]+$/)?.[0] as string,
+		...(extra.decidedBy === undefined ? {} : { decided_by: extra.decidedBy }),
+		...(extra.epoch === undefined ? {} : { epoch: String(extra.epoch) }),
+	};
+}
+
+/** Every sql delete the settle sends, answered `confirm`. */
+function recordingExecutor(): unknown[] {
+	const calls: unknown[] = [];
+	registerNativeDiffusionSqlDelete(async (targets) => {
+		calls.push(targets);
+		return {
+			deleted: targets.map((target) => `${target.database_name}|${target.table_name}`),
+			errors: [],
+		};
+	});
+	return calls;
+}
+
+const verdictsAre =
+	(verdict: MatrixVerdict): SettleProbes['verdicts'] =>
+	async (_sectionTipo, ids) =>
+		new Map(ids.map((id) => [id, verdict]));
+
+function xmlField(columnName: string): FieldPlan {
+	return {
+		id: `zzui_${columnName}`,
+		columnName,
+		sourceChain: [],
+		transform: [],
+		column: { fieldModel: 'field_text' },
+		policy: {},
+		excludeColumn: false,
+	};
+}
+
+/** Land two records + the consolidated set through the REAL xml writer's fenced close. */
+async function publishXml(serviceName: string, ids: readonly number[]): Promise<string> {
+	const section: SectionPlan = {
+		sectionTipo: FILE_SECTION,
+		tableName: 'objects',
+		tableTipo: 'zzui3',
+		fields: [xmlField('title')],
+	};
+	const plan: PublicationPlan = {
+		planId: 'zzui_identity_xml',
+		elementTipo: ALIAS_XML,
+		format: 'xml',
+		serviceName,
+		target: { kind: 'files', serviceName },
+		sections: [section],
+		recursion: { maxLevels: 2 },
+		langPolicy: { langs: ['lg-eng'], mainLang: 'lg-eng' },
+		warnings: [],
+	};
+	const session = await xmlWriter.open(plan);
+	await session.ensureSchema();
+	await session.writeRows(
+		section,
+		ids.map((sectionId) => ({
+			sectionId,
+			lang: 'lg-eng',
+			columns: { title: `zzui ${sectionId}` },
+		})),
+	);
+	const summary = await session.close({
+		...localCloseContext(session.takeArtifacts?.() ?? []),
+		fenced: true,
+	});
+	expect(summary.errors).toEqual([]);
+	return `${ROOT}/xml/${serviceName}`;
+}
+
+describe.if(DB_READY)('unpublish identity — one identity, one gate (C6 ledger cluster)', () => {
+	let quiet: ReturnType<typeof spyOn>[] = [];
+
+	beforeAll(async () => {
+		await ensureDiffusionScratchTables();
+		await sql.unsafe(`DELETE FROM "${SCRATCH_ACTIVITY_TABLE}" WHERE section_tipo = 'dd1758'`);
+		const s = buildSituation();
+		await dropSituation(s);
+		expect(await residueOf(s)).toBe(0);
+		await ensureSituation(s);
+		process.env.DEDALO_DIFFUSION_FILES_ROOT = ROOT;
+		markMediaRoot(ROOT);
+	}, 120_000);
+
+	afterEach(() => {
+		resetNativeDiffusionSqlDeleteForTests();
+		for (const spy of quiet.splice(0)) spy.mockRestore();
+	});
+
+	afterAll(async () => {
+		resetNativeDiffusionSqlDeleteForTests();
+		await sql.unsafe(`DROP TABLE IF EXISTS "${SCRATCH_ACTIVITY_TABLE}"`);
+		for (const id of scratchRecords.splice(0)) {
+			await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`, [
+				SQL_SECTION,
+				id,
+			]);
+		}
+		const s = buildSituation();
+		await dropSituation(s);
+		expect(await residueOf(s)).toBe(0);
+		rmSync(ROOT, { recursive: true, force: true });
+		if (PRELOAD_FILES_ROOT === undefined) delete process.env.DEDALO_DIFFUSION_FILES_ROOT;
+		else process.env.DEDALO_DIFFUSION_FILES_ROOT = PRELOAD_FILES_ROOT;
+		if (PRELOAD_ACTIVITY_TABLE === undefined) delete process.env.DIFFUSION_ACTIVITY_TABLE;
+		else process.env.DIFFUSION_ACTIVITY_TABLE = PRELOAD_ACTIVITY_TABLE;
+	}, 120_000);
+
+	function silence(): void {
+		quiet = [
+			spyOn(console, 'error').mockImplementation(() => {}),
+			spyOn(console, 'warn').mockImplementation(() => {}),
+		];
+	}
+
+	test('RCY-089: the target map names the PUBLISHING element (the alias), the real node rides along', async () => {
+		const targets = await getSectionDiffusionTargets(FILE_SECTION);
+		const alias = targets.filter((target) => target.element_tipo === ALIAS_XML);
+		expect(alias).toHaveLength(1);
+		expect(alias[0]?.element_real_tipo).toBe(REAL_XML);
+	});
+
+	test('RCY-089: an alias-keyed pending row SETTLES (its target is found) — never terminal', async () => {
+		const row = await pendingRow(FILE_SECTION, 901, ALIAS_XML);
+		const settled = await settlePendingRowForTests(row, {
+			verdicts: verdictsAre('absent'),
+			targets: getSectionDiffusionTargets,
+		});
+		expect(settled).toBe(true);
+		const misc = await ledgerMisc(row.section_id);
+		expect((misc[RETRY_STAMP_KEY] as { terminal?: unknown } | undefined)?.terminal).toBeUndefined();
+	});
+
+	test("RCY-095: the delete door resolves the ALIAS's own service directory", async () => {
+		expect(await resolvePublishedFilePath(ALIAS_XML, 'xml', FILE_SECTION, 7, ROOT)).toBe(
+			`${ROOT}/xml/${ALIAS_SERVICE}/${FILE_SECTION}_7.xml`,
+		);
+		expect(await resolvePublishedFilePath(REAL_XML, 'xml', FILE_SECTION, 7, ROOT)).toBe(
+			`${ROOT}/xml/${REAL_SERVICE}/${FILE_SECTION}_7.xml`,
+		);
+	});
+
+	test('RCY-090: the delete door withdraws the merged document + zip with the record file', async () => {
+		const dir = await publishXml(ALIAS_SERVICE, [11, 12]);
+		for (const name of XML_CONSOLIDATED) expect(existsSync(`${dir}/${name}`)).toBe(true);
+		expect(await unlinkPublishedFiles(ALIAS_XML, 'xml', FILE_SECTION, 11, ROOT)).toEqual({
+			kind: 'unpublished',
+		});
+		expect(existsSync(`${dir}/${FILE_SECTION}_11.xml`)).toBe(false);
+		for (const name of XML_CONSOLIDATED) {
+			expect(existsSync(`${dir}/${name}`), `${name} still carries the unpublished record`).toBe(
+				false,
+			);
+		}
+		// The other record's own file is untouched; the next run re-renders the set.
+		expect(existsSync(`${dir}/${FILE_SECTION}_12.xml`)).toBe(true);
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	test('RCY-090: a never-published record withdraws nothing shared', async () => {
+		const dir = await publishXml(ALIAS_SERVICE, [13]);
+		expect(await unlinkPublishedFiles(ALIAS_XML, 'xml', FILE_SECTION, 14, ROOT)).toEqual({
+			kind: 'unpublished',
+		});
+		for (const name of XML_CONSOLIDATED) expect(existsSync(`${dir}/${name}`)).toBe(true);
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	test('RCY-092: a publish supersedes the runner debt of ANOTHER element writing the same table', async () => {
+		const sectionId = await absentRecord();
+		const row = await pendingRow(SQL_SECTION, sectionId, SQL_ELEMENT_A, {
+			decidedBy: DECIDED_BY_RUNNER,
+		});
+		expect(await supersedeOwedUnpublishesOnPublish(SQL_SECTION, [sectionId], SQL_ELEMENT_B)).toBe(
+			1,
+		);
+		const stamp = (await ledgerMisc(row.section_id))[RETRY_STAMP_KEY] as { superseded?: string };
+		expect(typeof stamp?.superseded).toBe('string');
+	});
+
+	test('RCY-099: the intent row is stamped with the generation it was written for', async () => {
+		const sectionId = await liveRecord();
+		const intent = await ledgerUnpublishIntent(SQL_SECTION, sectionId, 77);
+		expect(intent.rows.length).toBeGreaterThan(0);
+		const epoch = await recordEpoch(SQL_SECTION, sectionId);
+		expect(intent.epoch).toBe(epoch);
+		for (const { rowId } of intent.rows) expect((await ledgerMisc(rowId))[EPOCH_KEY]).toBe(epoch);
+	});
+
+	test('RCY-099: a record RE-BORN at the address does not pay the dead generation’s debt — it executes', async () => {
+		const sectionId = await liveRecord();
+		const row = await pendingRow(SQL_SECTION, sectionId, SQL_ELEMENT_B, { epoch: 3 });
+		const calls = recordingExecutor();
+		const settled = await settlePendingRowForTests(row, {
+			verdicts: verdictsAre('publishable'),
+			targets: getSectionDiffusionTargets,
+			epoch: async () => 7,
+		});
+		expect(settled).toBe(true);
+		expect(calls).toHaveLength(1);
+		// Control: the SAME generation is the record the row was written for → superseded, nothing run.
+		const same = await pendingRow(SQL_SECTION, sectionId, SQL_ELEMENT_B, { epoch: 7 });
+		const before = calls.length;
+		await settlePendingRowForTests(same, {
+			verdicts: verdictsAre('publishable'),
+			targets: getSectionDiffusionTargets,
+			epoch: async () => 7,
+		});
+		expect(calls).toHaveLength(before);
+	});
+
+	test("RCY-093: the compiled table override (is_publishable: true) keeps a flagless record's copy — nothing removed", async () => {
+		expect(await sectionPublishableOverride(SQL_ELEMENT_A, SQL_SECTION)).toBe(true);
+		const sectionId = await liveRecord();
+		// The per-record flag alone says unpublishable (no component_publication value).
+		expect((await recordPublicationVerdicts(SQL_SECTION, [sectionId])).get(sectionId)).not.toBe(
+			'publishable',
+		);
+		expect((await recordPublicationVerdicts(SQL_SECTION, [sectionId], true)).get(sectionId)).toBe(
+			'publishable',
+		);
+		const row = await pendingRow(SQL_SECTION, sectionId, SQL_ELEMENT_A);
+		const calls = recordingExecutor();
+		await settlePendingRowForTests(row, {
+			verdicts: recordPublicationVerdicts,
+			targets: getSectionDiffusionTargets,
+			override: sectionPublishableOverride,
+			epoch: recordEpoch,
+		});
+		expect(calls).toEqual([]);
+		const stamp = (await ledgerMisc(row.section_id))[RETRY_STAMP_KEY] as { superseded?: string };
+		expect(typeof stamp?.superseded).toBe('string');
+	});
+
+	test('RCY-093: the reconcile combines the overrides of every element writing a store target', () => {
+		expect(combineOverrides([undefined, true, false])).toBe(true);
+		expect(combineOverrides([false, false])).toBe(false);
+		expect(combineOverrides([false, undefined])).toBeUndefined();
+		expect(combineOverrides([])).toBeUndefined();
+	});
+
+	test('RCY-093: the reconcile reads the REAL compiled plans of the elements writing a table', async () => {
+		const targets = await getSectionDiffusionTargets(SQL_SECTION);
+		const lookup = overrideLookup(new Map([[SQL_SECTION, targets]]), async (elementTipo) =>
+			getCompiledPlan(elementTipo),
+		);
+		const writes = (element: string) => (target: DiffusionSqlTarget) =>
+			target.element_tipo === element && target.table_name === 'zzui_shared';
+		// A declares is_publishable: true; B declares nothing; together A wins.
+		expect(await lookup(SQL_SECTION, writes(SQL_ELEMENT_A))).toBe(true);
+		expect(await lookup(SQL_SECTION, writes(SQL_ELEMENT_B))).toBeUndefined();
+		expect(await lookup(SQL_SECTION, (target) => target.table_name === 'zzui_shared')).toBe(true);
+	});
+
+	test('RCY-251 + RCY-090: the reconcile apply re-asks under the fence; a still-ghost file takes the consolidated set with it', async () => {
+		silence();
+		const dir = `${ROOT}/xml/${ALIAS_SERVICE}`;
+		mkdirSync(dir, { recursive: true });
+		const plant = (id: number): PublicTierGhost => {
+			const path = `${dir}/${FILE_SECTION}_${id}.xml`;
+			writeFileSync(path, '<r/>');
+			return {
+				store: 'file',
+				target: `xml:${ALIAS_SERVICE}`,
+				section_tipo: FILE_SECTION,
+				section_id: id,
+				reason: 'record_absent',
+				path,
+			};
+		};
+		for (const name of XML_CONSOLIDATED) writeFileSync(`${dir}/${name}`, 'merged');
+
+		// Republished between the scan and the apply: nothing removed.
+		const republished = plant(21);
+		const kept = await unpublishGhosts([republished], {
+			recheck: async (_s, ids) => new Map(ids.map((id) => [id, 'publishable' as MatrixVerdict])),
+		});
+		expect(kept).toEqual({ removed: 0, failed: [] });
+		expect(existsSync(republished.path as string)).toBe(true);
+
+		// A re-check that cannot be read removes nothing (fail closed, reported).
+		const unreadable = await unpublishGhosts([republished], {
+			recheck: async () => {
+				throw new Error('injected: verdict read failed');
+			},
+		});
+		expect(unreadable.removed).toBe(0);
+		expect(unreadable.failed).toHaveLength(1);
+		expect(existsSync(republished.path as string)).toBe(true);
+		for (const name of XML_CONSOLIDATED) expect(existsSync(`${dir}/${name}`)).toBe(true);
+
+		// Still a ghost: the file AND the merged document + zip go.
+		const gone = await unpublishGhosts([republished], {
+			recheck: async (_s, ids) => new Map(ids.map((id) => [id, 'absent' as MatrixVerdict])),
+		});
+		expect(gone).toEqual({ removed: 1, failed: [] });
+		expect(existsSync(republished.path as string)).toBe(false);
+		for (const name of XML_CONSOLIDATED) expect(existsSync(`${dir}/${name}`)).toBe(false);
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	test("RCY-246: a confirmed runner withdrawal is ledgered — the record's history says 'unpublished'", async () => {
+		const published = await absentRecord();
+		const neverPublished = await absentRecord();
+		const unconfirmed = await absentRecord();
+		for (const sectionId of [published, unconfirmed]) {
+			await logDiffusionActivity({
+				sectionTipo: SQL_SECTION,
+				sectionId,
+				elementTipo: SQL_ELEMENT_A,
+				action: DIFFUSION_ACTION.published,
+			});
+		}
+		await removeOrLedgerDebt(
+			{
+				removeRecords: async () => ({
+					written: 0,
+					deleted: 2,
+					unconfirmed: { sectionIds: [unconfirmed], reason: 'planted' },
+				}),
+			},
+			{ sectionTipo: SQL_SECTION } as Parameters<typeof removeOrLedgerDebt>[1],
+			[published, neverPublished, unconfirmed],
+			{ elementTipo: SQL_ELEMENT_A, userId: 77, errorLines: [] },
+		);
+		expect((await readPublicationHistory(SQL_SECTION, published)).state).toBe('unpublished');
+		expect((await readPublicationHistory(SQL_SECTION, unconfirmed)).state).toBe('pending');
+		const never = (await sql.unsafe(
+			`SELECT count(*)::int AS n FROM "${SCRATCH_ACTIVITY_TABLE}" WHERE section_tipo = 'dd1758'
+			   AND relation->'dd1763'->0->>'section_id' = $1`,
+			[String(neverPublished)],
+		)) as { n: number }[];
+		expect(never[0]?.n).toBe(0);
+	});
+});
+
+describe('RCX-204: the retry window is bounded', () => {
+	test('clamped to [1, MAX_RETRY_WINDOW]; a non-number is the default', () => {
+		expect(retryWindow(10 ** 9)).toBe(MAX_RETRY_WINDOW);
+		expect(retryWindow(Number.POSITIVE_INFINITY)).toBe(100);
+		expect(retryWindow(0)).toBe(1);
+		expect(retryWindow(-5)).toBe(1);
+		expect(retryWindow(50)).toBe(50);
+		expect(retryWindow(Number.NaN)).toBe(100);
+		expect(retryWindow('500')).toBe(100);
+	});
+});

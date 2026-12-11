@@ -54,6 +54,7 @@ import {
 } from '../db/batched_prune.ts';
 import { sessionWallClockCutoff } from '../db/db_timestamp.ts';
 import { isInTransaction, sql } from '../db/postgres.ts';
+import { recordEpoch } from '../db/record_generation.ts';
 import { DedaloError } from '../errors/index.ts';
 import { fsyncDirectory } from '../files/durable.ts';
 import { assertTestMediaRoot } from '../media/test_media_root.ts';
@@ -61,9 +62,10 @@ import { nameOrLabelOf } from '../ontology/labels.ts';
 import { relationProbeGroups } from '../search/containment.ts';
 import { virtualDateNow } from '../section/record/create_record.ts';
 import type { DiffusionSqlTarget } from './diffusion_graph.ts';
-import { getSectionDiffusionTargets } from './diffusion_map.ts';
+import { getElementIdentity, getSectionDiffusionTargets } from './diffusion_map.ts';
 import { globalRowKey } from './global_tables.ts';
 import {
+	CONSOLIDATED_ARTIFACT_NAMES,
 	diffusionFilesRoot,
 	PER_RECORD_FILE_FORMATS,
 	publishedRecordFilePath,
@@ -404,13 +406,22 @@ export async function deleteDiffusionRecord(
 /**
  * Keep only the named elements (PHP retry_pending's `only_element_tipos`).
  * An absent/empty restriction means "every element", never "no element".
+ * A target answers to its publishing element AND, for an element alias, to the
+ * real element it re-parents (RCY-089): runner debt is ledgered under the
+ * alias, rows written before the fix under the real tipo — both address it.
  */
 function restrictToElements(
 	targets: readonly DiffusionSqlTarget[],
 	onlyElementTipos: readonly string[] | undefined,
 ): readonly DiffusionSqlTarget[] {
 	if (onlyElementTipos === undefined || onlyElementTipos.length === 0) return targets;
-	return targets.filter((target) => onlyElementTipos.includes(target.element_tipo));
+	return targets.filter((target) => targetAnswersTo(target, onlyElementTipos));
+}
+
+/** Does the target belong to one of these element tipos (publishing or real)? */
+function targetAnswersTo(target: DiffusionSqlTarget, elementTipos: readonly string[]): boolean {
+	if (elementTipos.includes(target.element_tipo)) return true;
+	return target.element_real_tipo !== undefined && elementTipos.includes(target.element_real_tipo);
 }
 
 /** Hand the sql/socrata targets to the registered executor and record each outcome. */
@@ -693,6 +704,18 @@ export const DECIDED_BY_KEY = 'dd1758_decided_by';
 export const DECIDED_BY_RUNNER = 'runner';
 
 /**
+ * THE GENERATION an intent row was written for — misc.dd1758_epoch (RCY-099):
+ * the record generation epoch (core/db/record_generation.ts recordEpoch) of the
+ * deleted record's address at delete time. A record later BORN at that address
+ * (explicit-id import, archive restore) opens a new epoch: it is a DIFFERENT
+ * record, so its existence must not read as 'the deleted record came back' —
+ * the dead record's unpublish stays owed and runs. A Time Machine undelete
+ * puts the same record back without a new epoch, so it still supersedes.
+ * Absent on runner rows and rows written before this key: no generation check.
+ */
+export const EPOCH_KEY = 'dd1758_epoch';
+
+/**
  * SQL: a dd1758 row whose unpublish is still OWED — action unpublish_pending and
  * NOT superseded (RCX-055: a superseded row's record was restored and publishes
  * again; it owes nothing and is history). Terminal rows still owe (reported
@@ -735,8 +758,10 @@ export async function supersedeOwedUnpublishesOnPublish(
 	sectionIds: readonly number[],
 	elementTipo: string,
 ): Promise<number> {
-	const match = elementTipo.match(/^([a-z]+)([0-9]+)$/);
-	if (sectionIds.length === 0 || match === null) return 0;
+	const elements = (await elementsSharingArtifacts(sectionTipo, elementTipo))
+		.map((tipo) => elementLocatorParts(tipo))
+		.filter((parts) => parts.element_section !== null);
+	if (sectionIds.length === 0 || elements.length === 0) return 0;
 	await ensureDiffusionActivityTable();
 	const { encodeForJsonb } = await import('../db/json_codec.ts');
 	// $1 = the stamp (a literal bind in the SET position), then the WHERE binds.
@@ -744,6 +769,13 @@ export async function supersedeOwedUnpublishesOnPublish(
 	const bind = (value: string) => `$${params.push(value)}`;
 	const owed = owedUnpublishClause('relation', bind);
 	const ids = sectionIds.map((id) => bind(String(id))).join(', ');
+	const elementMatch = elements
+		.map(
+			(parts) =>
+				`(relation->'dd1766'->0->>'section_tipo' = ${bind(parts.element_section as string)}
+		     AND relation->'dd1766'->0->>'section_id' = ${bind(String(canonicalizeStoredSectionId(parts.element_id as string)))})`,
+		)
+		.join(' OR ');
 	const rows = (await sql.unsafe(
 		`UPDATE "${activityTable()}"
 		 SET misc = jsonb_set(
@@ -756,12 +788,45 @@ export async function supersedeOwedUnpublishesOnPublish(
 		   AND misc->>'${DECIDED_BY_KEY}' = ${bind(DECIDED_BY_RUNNER)}
 		   AND relation->'dd1763'->0->>'section_tipo' = ${bind(sectionTipo)}
 		   AND relation->'dd1763'->0->>'section_id' IN (${ids})
-		   AND relation->'dd1766'->0->>'section_tipo' = ${bind(`${match[1]}0`)}
-		   AND relation->'dd1766'->0->>'section_id' = ${bind(String(canonicalizeStoredSectionId(match[2])))}
+		   AND (${elementMatch})
 		 RETURNING section_id`,
 		params,
 	)) as { section_id: number }[];
 	return rows.length;
+}
+
+/**
+ * THE PUBLIC ARTIFACT, NOT THE ELEMENT (RCY-092). The elements whose debt a
+ * publication through `elementTipo` settles: itself, and every element that
+ * writes one of the SAME public tables for this section (db|table — the
+ * compile lets one section reach one table through two elements). A runner
+ * row owed by E1 must not outlive E2 republishing the very row it would
+ * DELETE. File targets are per element (their own directory), so they add
+ * nobody. A target map that cannot be read narrows to the element itself
+ * (logged) — the run must not fail on it.
+ */
+async function elementsSharingArtifacts(
+	sectionTipo: string,
+	elementTipo: string,
+): Promise<string[]> {
+	const elements = new Set([elementTipo]);
+	try {
+		const targets = await getSectionDiffusionTargets(sectionTipo);
+		const keys = new Set(
+			targets.filter((t) => targetAnswersTo(t, [elementTipo])).map((t) => targetKey(t)),
+		);
+		for (const target of targets) {
+			if (!keys.has(targetKey(target))) continue;
+			elements.add(target.element_tipo);
+			if (target.element_real_tipo !== undefined) elements.add(target.element_real_tipo);
+		}
+	} catch (error) {
+		console.error(
+			`[diffusion] target map unreadable for ${sectionTipo} — supersede narrowed to element ${elementTipo}:`,
+			error,
+		);
+	}
+	return [...elements];
 }
 
 /** Is the row still OWED right now (not superseded, not flipped)? The locked re-check's first read. */
@@ -804,10 +869,12 @@ export interface RetryStamp {
 function ledgerMiscOf(entry: {
 	retry?: RetryStamp;
 	decidedBy?: typeof DECIDED_BY_RUNNER;
+	epoch?: number;
 }): Record<string, unknown> {
 	const misc: Record<string, unknown> = {};
 	if (entry.retry !== undefined) misc[RETRY_STAMP_KEY] = entry.retry;
 	if (entry.decidedBy !== undefined) misc[DECIDED_BY_KEY] = entry.decidedBy;
+	if (entry.epoch !== undefined) misc[EPOCH_KEY] = entry.epoch;
 	return misc;
 }
 
@@ -822,6 +889,8 @@ export async function logDiffusionActivity(entry: {
 	retry?: RetryStamp;
 	/** The runner's own debt (DECIDED_BY_KEY): a restore never supersedes it. */
 	decidedBy?: typeof DECIDED_BY_RUNNER;
+	/** The record generation the row is about (EPOCH_KEY); intent rows only. */
+	epoch?: number;
 }): Promise<number> {
 	const now = entry.now ?? new Date();
 	const relation: Record<string, unknown[]> = {
@@ -886,6 +955,89 @@ export async function logDiffusionActivity(entry: {
 		],
 	)) as { section_id: number }[];
 	return Number(inserted[0]?.section_id);
+}
+
+/**
+ * A RUN'S PROVEN WITHDRAWAL IS LEDGERED (RCY-246). The runner removes a record
+ * its gate no longer publishes (flag NO, table-level is_publishable:false, a
+ * gate that failed closed, a record that vanished): when the writer PROVES the
+ * removal, the record's history must say 'unpublished' — the inspector state is
+ * the latest non-superseded dd1758 row, and without this row it kept showing
+ * the old 'published' one. One 'unpublished' row (decided_by runner) per id
+ * whose latest row for THIS element still says something other than
+ * 'unpublished' — a record the element never published (or already withdrew)
+ * gets none, so a section of never-published records does not grow the ledger
+ * on every run. Called inside the runner's fenced unit (same transaction as
+ * its 'published' rows). Returns the ids it ledgered.
+ */
+export async function ledgerConfirmedWithdrawals(entry: {
+	sectionTipo: string;
+	sectionIds: readonly (number | string)[];
+	elementTipo: string;
+	userId?: number;
+}): Promise<number[]> {
+	const ledgered: number[] = [];
+	await ensureDiffusionActivityTable();
+	for (const raw of entry.sectionIds) {
+		const sectionId = Number(raw);
+		const latest = await latestElementRow(entry.sectionTipo, sectionId, entry.elementTipo);
+		if (latest === null || (await rowRecordsAction(latest, DIFFUSION_ACTION.unpublished))) continue;
+		await logDiffusionActivity({
+			sectionTipo: entry.sectionTipo,
+			sectionId,
+			elementTipo: entry.elementTipo,
+			action: DIFFUSION_ACTION.unpublished,
+			userId: entry.userId,
+			decidedBy: DECIDED_BY_RUNNER,
+		});
+		ledgered.push(sectionId);
+	}
+	return ledgered;
+}
+
+/**
+ * The id of the latest non-superseded dd1758 row of one record for one element
+ * (null = none). The record locator rides the relation GIN (dual-typed
+ * section_id, the containment law); the element filter narrows that set. Ids
+ * only: the action is asked in SQL (rowRecordsAction) — no ledger jsonb is read
+ * back into a write (sql_confinement P0-3).
+ */
+async function latestElementRow(
+	sectionTipo: string,
+	sectionId: number,
+	elementTipo: string,
+): Promise<number | null> {
+	const element = elementLocatorParts(elementTipo);
+	if (element.element_section === null || element.element_id === null) return null;
+	const params: string[] = [];
+	const bind = (value: string): string => `$${params.push(value)}`;
+	const recordVariants = (
+		relationProbeGroups('dd1763', [{ section_tipo: sectionTipo, section_id: sectionId }])[0] ?? []
+	).map((payload) => `relation @> ${bind(payload)}::text::jsonb`);
+	const elementSection = bind(element.element_section);
+	const elementId = bind(String(canonicalizeStoredSectionId(element.element_id)));
+	const rows = (await sql.unsafe(
+		`SELECT section_id FROM "${activityTable()}"
+		  WHERE section_tipo = 'dd1758' AND (${recordVariants.join(' OR ')}) AND ${NOT_SUPERSEDED}
+		    AND relation->'dd1766'->0->>'section_tipo' = ${elementSection}
+		    AND relation->'dd1766'->0->>'section_id' = ${elementId}
+		  ORDER BY section_id DESC LIMIT 1`,
+		params,
+	)) as { section_id: number }[];
+	return rows[0] === undefined ? null : Number(rows[0].section_id);
+}
+
+/** Does ledger row `rowId` record `action` (either dd1767 shape)? */
+async function rowRecordsAction(rowId: number, action: number): Promise<boolean> {
+	const params: (string | number)[] = [rowId];
+	const bind = (payload: string): string => `$${params.push(payload)}`;
+	const rows = (await sql.unsafe(
+		`SELECT count(*)::int AS n FROM "${activityTable()}"
+		  WHERE section_tipo = 'dd1758' AND section_id = $1
+		    AND ${diffusionActionContains('relation', action, bind)}`,
+		params,
+	)) as { n: number }[];
+	return Number(rows[0]?.n) > 0;
 }
 
 /**
@@ -994,10 +1146,13 @@ export interface PendingRow {
 	element_id: string | null;
 	/** DECIDED_BY_KEY: 'runner' for the runner's own debt; absent/null for the delete door's. */
 	decided_by?: string | null;
+	/** EPOCH_KEY: the record generation an intent row was written for; absent = unchecked. */
+	epoch?: string | number | null;
 }
 
 const PENDING_ROW_PROJECTION = `section_id,
 	        misc->>'${DECIDED_BY_KEY}' AS decided_by,
+	        misc->>'${EPOCH_KEY}' AS epoch,
 	        relation->'dd1763'->0->>'section_tipo' AS target_section,
 	        relation->'dd1763'->0->>'section_id' AS target_id,
 	        relation->'dd1766'->0->>'section_tipo' AS element_section,
@@ -1041,6 +1196,15 @@ export async function countPendingDiffusion(): Promise<number> {
 	return rows[0]?.n ?? 0;
 }
 
+/** The most rows one retry pass reads (RCX-204: a caller's limit is clamped, never trusted). */
+export const MAX_RETRY_WINDOW = 1000;
+
+/** A caller's retry limit as an integer in [1, MAX_RETRY_WINDOW] (NaN / non-finite → 100). */
+export function retryWindow(limit: unknown): number {
+	const value = typeof limit === 'number' && Number.isFinite(limit) ? Math.floor(limit) : 100;
+	return Math.min(MAX_RETRY_WINDOW, Math.max(1, value));
+}
+
 export async function retryPendingDiffusion(
 	limit = 100,
 ): Promise<{ total: number; retried: number; remaining: number }> {
@@ -1051,7 +1215,7 @@ export async function retryPendingDiffusion(
 		 FROM "${activityTable()}"
 		 WHERE ${where}
 		 ORDER BY (misc->'${RETRY_STAMP_KEY}'->>'last_attempt') ASC NULLS FIRST, section_id ASC
-		 LIMIT ${Math.max(1, Math.floor(limit))}`,
+		 LIMIT ${retryWindow(limit)}`,
 		pendingParams,
 	)) as PendingRow[];
 	const outcome = { total: rows.length, retried: 0, remaining: 0 };
@@ -1202,16 +1366,44 @@ function isSettled(retry: DiffusionDeleteOutcome): boolean {
 
 /** The reads a settle proves its preconditions with — the seam a gate injects faults through. */
 export interface SettleProbes {
-	/** The matrix's verdict per id (record_verdict.ts). */
-	verdicts(sectionTipo: string, sectionIds: readonly number[]): Promise<Map<number, MatrixVerdict>>;
+	/** The matrix's verdict per id (record_verdict.ts), honouring the plan's table override. */
+	verdicts(
+		sectionTipo: string,
+		sectionIds: readonly number[],
+		override?: boolean,
+	): Promise<Map<number, MatrixVerdict>>;
 	/** The section's publication targets. */
 	targets(sectionTipo: string): Promise<readonly DiffusionSqlTarget[]>;
+	/**
+	 * The element's compiled table-level `is_publishable` for the section
+	 * (RCY-093 — the runner's gate decides by it first); undefined = no override.
+	 * Absent from a probe set = no override.
+	 */
+	override?(elementTipo: string, sectionTipo: string): Promise<boolean | undefined>;
+	/** The address's current record generation epoch (RCY-099). Absent = recordEpoch. */
+	epoch?(sectionTipo: string, sectionId: number): Promise<number>;
 }
 
 const DEFAULT_SETTLE_PROBES: SettleProbes = {
 	verdicts: recordPublicationVerdicts,
 	targets: getSectionDiffusionTargets,
+	override: compiledPublishableOverride,
+	epoch: recordEpoch,
 };
+
+/**
+ * The compiled override through the diffusion FACADE (the boundary-seam rule:
+ * core reaches src/diffusion only through src/diffusion/api/).
+ */
+async function compiledPublishableOverride(
+	elementTipo: string,
+	sectionTipo: string,
+): Promise<boolean | undefined> {
+	const { sectionPublishableOverride } = await import(
+		'../../diffusion/api/publication_override.ts'
+	);
+	return sectionPublishableOverride(elementTipo, sectionTipo);
+}
 
 /** Test hook: the settle loop with its probes injected (fault-injection matrix). */
 export async function settlePendingRowForTests(
@@ -1236,8 +1428,57 @@ async function probeRowOwed(
 	row: PendingRow & { target_section: string },
 	sectionId: number,
 ): Promise<'live' | 'gone' | 'unknown'> {
-	const verdict = await probeRecordLive(probes, row.target_section, sectionId);
-	return verdict === 'live' && row.decided_by === DECIDED_BY_RUNNER ? 'gone' : verdict;
+	const element = pendingRowElementTipo(row.element_section, row.element_id);
+	const override = await probeOverride(probes, element, row.target_section);
+	const verdict = await probeRecordLive(probes, row.target_section, sectionId, override);
+	if (verdict !== 'live') return verdict;
+	if (row.decided_by === DECIDED_BY_RUNNER) return 'gone';
+	return probeSameGeneration(probes, row, sectionId);
+}
+
+/**
+ * RCY-099: a 'live' record answers for THIS row only when it is the generation
+ * the row was written for; a record born at the address since is another
+ * record — the debt is still owed ('gone'). A read that fails: 'unknown'.
+ */
+async function probeSameGeneration(
+	probes: SettleProbes,
+	row: PendingRow & { target_section: string },
+	sectionId: number,
+): Promise<'live' | 'gone' | 'unknown'> {
+	if (row.epoch === undefined || row.epoch === null || row.epoch === '') return 'live';
+	try {
+		const current = await (probes.epoch ?? recordEpoch)(row.target_section, sectionId);
+		return current === Number(row.epoch) ? 'live' : 'gone';
+	} catch (error) {
+		console.error(
+			`[diffusion] could not read the record generation of ${row.target_section}/${sectionId} — the unpublish stays pending:`,
+			error,
+		);
+		return 'unknown';
+	}
+}
+
+/**
+ * The plan's table-level override for the row's element (RCY-093). A record-
+ * level row, a probe set without the seam, or an element whose plan cannot be
+ * compiled has none (logged): the per-record flag decides, as before.
+ */
+async function probeOverride(
+	probes: SettleProbes,
+	element: string | null,
+	sectionTipo: string,
+): Promise<boolean | undefined> {
+	if (element === null || probes.override === undefined) return undefined;
+	try {
+		return await probes.override(element, sectionTipo);
+	} catch (error) {
+		console.error(
+			`[diffusion] the compiled override of ${element}/${sectionTipo} is unreadable — the per-record flag decides:`,
+			error,
+		);
+		return undefined;
+	}
 }
 
 /**
@@ -1249,10 +1490,11 @@ async function probeRecordLive(
 	probes: SettleProbes,
 	sectionTipo: string,
 	sectionId: number,
+	override?: boolean,
 ): Promise<'live' | 'gone' | 'unknown'> {
 	if (!Number.isSafeInteger(sectionId) || sectionId < 1) return 'gone';
 	try {
-		const verdict = (await probes.verdicts(sectionTipo, [sectionId])).get(sectionId);
+		const verdict = (await probes.verdicts(sectionTipo, [sectionId], override)).get(sectionId);
 		if (verdict === undefined) return 'unknown';
 		return verdict === 'publishable' ? 'live' : 'gone';
 	} catch (error) {
@@ -1382,6 +1624,8 @@ async function stampPendingRow(
 export interface UnpublishIntent {
 	sectionTipo: string;
 	sectionId: number;
+	/** The deleted record's generation epoch at delete time (EPOCH_KEY, RCY-099). */
+	epoch: number;
 	/** dd1758 row ids written, with the element each represents (null = record-level). */
 	rows: { rowId: number; elementTipo: string | null }[];
 }
@@ -1394,7 +1638,14 @@ export async function ledgerUnpublishIntent(
 		sectionTipo: string,
 	) => Promise<readonly DiffusionSqlTarget[]> = getSectionDiffusionTargets,
 ): Promise<UnpublishIntent> {
-	const intent: UnpublishIntent = { sectionTipo, sectionId, rows: [] };
+	// RCY-099: the generation of the record being deleted, read INSIDE its delete
+	// transaction — a later birth at this address opens a newer epoch.
+	const intent: UnpublishIntent = {
+		sectionTipo,
+		sectionId,
+		epoch: await recordEpoch(sectionTipo, sectionId),
+		rows: [],
+	};
 	let elements: (string | null)[];
 	try {
 		const targets = await resolveTargets(sectionTipo);
@@ -1413,6 +1664,7 @@ export async function ledgerUnpublishIntent(
 			elementTipo,
 			action: DIFFUSION_ACTION.unpublishPending,
 			userId,
+			epoch: intent.epoch,
 		});
 		intent.rows.push({ rowId, elementTipo });
 	}
@@ -1444,6 +1696,7 @@ export async function settleUnpublishIntent(
 				section_id: row.rowId,
 				target_section: intent.sectionTipo,
 				target_id: String(intent.sectionId),
+				epoch: intent.epoch,
 				...elementLocatorParts(row.elementTipo),
 			});
 			if (settled) summary.settled++;
@@ -1481,6 +1734,13 @@ export function pendingRowElementTipo(
  * can ever produce a path (PUB-02); `unavailable` = transient (no root
  * configured here and now) — pending, retried.
  */
+/** `properties.diffusion.service_name` when it is a non-empty string, else null. */
+export function serviceNameOf(properties: Record<string, unknown> | null): string | null {
+	const service = (properties as { diffusion?: { service_name?: unknown } } | null)?.diffusion
+		?.service_name;
+	return typeof service === 'string' && service !== '' ? service : null;
+}
+
 export type PublishedFileResolution =
 	| {
 			kind: 'file';
@@ -1521,12 +1781,11 @@ export async function resolvePublishedFile(
 		console.error('[diffusion] published-files root unavailable:', error);
 		return { kind: 'unavailable', reason: 'published-files root unavailable (see log)' };
 	}
-	const propsRows = (await sql.unsafe(
-		`SELECT properties->'diffusion'->>'service_name' AS service FROM dd_ontology WHERE tipo = $1`,
-		[elementTipo],
-	)) as { service: string | null }[];
-	const service = propsRows[0]?.service ?? null;
-	if (service === null || service === '') {
+	// RCY-095: the EFFECTIVE identity, by the rule publish uses — an element
+	// alias declaring its own service_name published under IT, not the real one.
+	const identity = await getElementIdentity(elementTipo);
+	const service = serviceNameOf(identity.properties);
+	if (service === null) {
 		// The compiler refuses such an element (compile.ts service_name check):
 		// it never published a file, so there is nothing a retry could remove.
 		return {
@@ -1541,9 +1800,13 @@ export async function resolvePublishedFile(
 		// The class is a name node: its file name is its MACHINE NAME, read by
 		// the same nameOrLabelOf as the publish side (virtual_tree), so the two
 		// sides can never name a different rdf file.
+		// An alias descends into its real element's children (the walk's rule), so
+		// the class may hang under either.
 		const owlRows = (await sql.unsafe(
-			`SELECT term, machine_name, use_machine_name, relations FROM dd_ontology WHERE parent = $1 AND model = 'owl:Class'`,
-			[elementTipo],
+			`SELECT term, machine_name, use_machine_name, relations FROM dd_ontology
+			 WHERE parent = ANY($1::text[]) AND model = 'owl:Class'
+			 ORDER BY (parent = $2) DESC, order_number ASC NULLS LAST, tipo ASC`,
+			[`{${[elementTipo, identity.realTipo].filter((t) => t !== null).join(',')}}`, elementTipo],
 		)) as {
 			term: Record<string, string> | null;
 			machine_name: string | null;
@@ -1673,7 +1936,16 @@ async function unlinkIfStillOwed(
 export const NOT_OWED_UNDER_LOCK =
 	'record is not owed an unpublish any more (re-checked under the delete-door lock) — nothing removed';
 
-/** Unlink one record's file (+ the rdf legacy variants), then fsync the directory. */
+/**
+ * Unlink one record's file (+ the rdf legacy variants) AND the directory's
+ * consolidated artifacts (RCY-090: the merged document and zip a close built
+ * still carry the record — 'unpublished' over them was a false success), then
+ * fsync the directory. The consolidated set goes FIRST: a failure after it
+ * leaves the record file in place, so the retry repeats the whole step; a
+ * failure before it leaves everything (the row stays pending). Only when the
+ * record HAD a file — a never-published record withdraws nothing shared. The
+ * next run re-renders the set without the record.
+ */
 function unlinkRecordFiles(filePath: string, type: string): void {
 	const slash = filePath.lastIndexOf('/');
 	const dir = filePath.slice(0, slash);
@@ -1685,8 +1957,13 @@ function unlinkRecordFiles(filePath: string, type: string): void {
 			if (name.startsWith(`${base}_`) && name.endsWith('.rdf')) toUnlink.push(`${dir}/${name}`);
 		}
 	}
+	if (toUnlink.length === 0) return;
+	for (const name of CONSOLIDATED_ARTIFACT_NAMES[type] ?? []) {
+		const path = `${dir}/${name}`;
+		if (existsSync(path)) unlinkSync(path);
+	}
 	for (const path of toUnlink) unlinkSync(path);
-	if (toUnlink.length > 0) fsyncDirectory(dir);
+	fsyncDirectory(dir);
 }
 
 /**
