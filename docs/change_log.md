@@ -176,6 +176,15 @@ Merged since the last release; these ship with the next one.
     named, until the job or run has ended — or, for a run that needs a database restore, until the
     restore is done and the run is closed with `bun run update abort`.
 
+- **The published-languages check now lists every spelling of a stray language value, and a sweep interrupted midway reports the rows it already removed.**
+
+    The maintenance check of the languages published in a MariaDB publication target compared
+    language values the way the table does — ignoring case and trailing spaces — so a stray `LG-SPA`
+    or `lg-spa ` beside the genuine `lg-spa` was either hidden (and could never be swept) or the
+    genuine rows were reported as stray. Each exact spelling is now listed with its own row count,
+    on the same terms the sweep deletes by. And when a sweep fails partway through a large table, the
+    report now counts the rows already removed beside the error, instead of reporting none.
+
 - **Publication host: re-running init no longer drops a declared `audit_retention_months`.**
 
     Before, `install.sh` or `provision init` rewrote the instance declaration without

@@ -407,7 +407,21 @@ export async function discoverPublishedTables(
 	return { tables, unmarked: Math.max(0, langColumnTables - tables.length) };
 }
 
-/** `SELECT lang, COUNT(*)` for one published table, under the statement budget. */
+/**
+ * The audit's read: one row per BYTE-EXACT lang value (RCX-206). A plain
+ * `GROUP BY lang` groups under the table's collation — case-insensitive and PAD
+ * SPACE on a stock MariaDB — so `lg-spa`, `LG-SPA` and `lg-spa ` fold into ONE
+ * group under an arbitrary representative: a phantom spelling either hidden
+ * behind the genuine value (never listed, never sweepable) or reported with the
+ * genuine rows' count. Grouping on `BINARY lang` classifies on the SAME terms as
+ * the sweep's `BINARY lang = ?` DELETE; inside a byte-identical group every value
+ * is the same, so `MIN(lang)` is that exact value (as a string, not bytes).
+ */
+export function langAuditSql(table: string): string {
+	return `SELECT MIN(lang) AS lang, COUNT(*) AS n FROM ${escapeSqlIdentifier(table)} GROUP BY BINARY lang`;
+}
+
+/** The byte-exact lang audit of one published table, under the statement budget. */
 async function auditTable(
 	database: string,
 	table: string,
@@ -419,10 +433,7 @@ async function auditTable(
 	try {
 		const pool = dependencies.getPool(database);
 		const rows = (await pool.unsafe(
-			withStatementBudget(
-				`SELECT lang, COUNT(*) AS n FROM ${escapeSqlIdentifier(table)} GROUP BY lang`,
-				budget.statementSeconds,
-			),
+			withStatementBudget(langAuditSql(table), budget.statementSeconds),
 			[],
 		)) as { lang: string | null; n: number | string }[];
 		for (const row of rows) {
@@ -692,6 +703,54 @@ export async function sweepPhantomLangs(
 	return result;
 }
 
+/**
+ * Remove one phantom lang from one table, in chunks, and REPORT what was
+ * removed — also when a later chunk fails (RCX-206): each `DELETE … LIMIT`
+ * autocommits, so the rows of the chunks before the failure are gone, and a
+ * report saying 0 would contradict the table. The failure goes to `errors`
+ * beside the partial count.
+ *
+ * Chunked so one sweep never becomes a single multi-million-row transaction on
+ * the operator's live publication server.
+ *
+ * `BINARY lang = ?` — the byte-exact half is LOAD-BEARING, not belt and braces.
+ * Classification (auditTable, `GROUP BY BINARY lang` + an exact JS compare) is
+ * byte-exact, but a bare `lang = ?` compares under the TABLE's collation, which
+ * on a stock MariaDB is case-insensitive and PAD SPACE. So a published `lg-spa `
+ * (trailing space) or `LG-SPA` is phantom to us while its DELETE would ALSO
+ * match the real `lg-spa` rows — the sweep would destroy the translations it
+ * exists to protect. Comparing on the same terms as the classification closes
+ * that gap. The plain `lang = ?` stays alongside it so the index seek is
+ * preserved; BINARY alone would force a scan.
+ */
+async function sweepOneLang(
+	pool: MariadbQueryable,
+	database: string,
+	table: string,
+	lang: string,
+	result: LangSweepResult,
+): Promise<void> {
+	let removed = 0;
+	try {
+		for (let iteration = 0; iteration < SWEEP_MAX_ITERATIONS; iteration++) {
+			const outcome = (await pool.unsafe(
+				`DELETE FROM ${escapeSqlIdentifier(table)} WHERE lang = ? AND BINARY lang = ? LIMIT ${SWEEP_DELETE_CHUNK}`,
+				[lang, lang],
+			)) as MariadbExecResult;
+			const affected = outcome?.affectedRows ?? 0;
+			removed += affected;
+			if (affected < SWEEP_DELETE_CHUNK) break;
+		}
+	} catch (error) {
+		if (!isMissingTableError(error) && !isMissingDatabaseError(error)) {
+			result.errors.push(`${database}.${table} [${lang}]: ${errorText(error)}`);
+		}
+	}
+	if (removed === 0) return;
+	result.swept.push({ database, table, lang, rows: removed });
+	result.total_rows += removed;
+}
+
 /** One database's phantom-lang sweep (inside its fence). */
 async function sweepDatabase(
 	database: string,
@@ -727,37 +786,7 @@ async function sweepDatabase(
 			.map((entry) => entry.lang)
 			.filter((lang) => requested.includes(lang));
 		for (const lang of deletable) {
-			let removed = 0;
-			try {
-				// Chunked so one sweep never becomes a single multi-million-row
-				// transaction on the operator's live publication server.
-				//
-				// `BINARY lang = ?` — the byte-exact half is LOAD-BEARING, not belt and
-				// braces. Classification above is an exact JS string compare, but a bare
-				// `lang = ?` compares under the TABLE's collation, which on a stock
-				// MariaDB is case-insensitive and PAD SPACE. So a published `lg-spa `
-				// (trailing space) or `LG-SPA` is phantom to us while its DELETE would
-				// ALSO match the real `lg-spa` rows — the sweep would destroy the
-				// translations it exists to protect. Comparing on the same terms as the
-				// classification closes that gap. The plain `lang = ?` stays alongside it
-				// so the index seek is preserved; BINARY alone would force a scan.
-				for (let iteration = 0; iteration < SWEEP_MAX_ITERATIONS; iteration++) {
-					const outcome = (await pool.unsafe(
-						`DELETE FROM ${escapeSqlIdentifier(table)} WHERE lang = ? AND BINARY lang = ? LIMIT ${SWEEP_DELETE_CHUNK}`,
-						[lang, lang],
-					)) as MariadbExecResult;
-					const affected = outcome?.affectedRows ?? 0;
-					removed += affected;
-					if (affected < SWEEP_DELETE_CHUNK) break;
-				}
-			} catch (error) {
-				if (isMissingTableError(error) || isMissingDatabaseError(error)) continue;
-				result.errors.push(`${database}.${table} [${lang}]: ${errorText(error)}`);
-				continue;
-			}
-			if (removed === 0) continue;
-			result.swept.push({ database, table, lang, rows: removed });
-			result.total_rows += removed;
+			await sweepOneLang(pool, database, table, lang, result);
 		}
 	}
 }

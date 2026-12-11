@@ -64,7 +64,7 @@ interface FakeTargetSpec {
 	markerTables: string[];
 	/** How many tables of the schema carry a `lang` column at all. */
 	langColumnTables: number;
-	/** Rows per table, as the GROUP BY lang read would answer. */
+	/** Rows per table, as the byte-exact GROUP BY BINARY lang read would answer. */
 	rowsByTable: Record<string, { lang: string | null; n: number }[]>;
 }
 
@@ -85,7 +85,7 @@ function fakePool(spec: FakeTargetSpec, log: RecordedStatement[]): MariadbQuerya
 			if (sql.includes('INFORMATION_SCHEMA.COLUMNS')) {
 				return Promise.resolve([{ n: spec.langColumnTables }]);
 			}
-			const audited = /FROM `([^`]+)` GROUP BY lang/.exec(sql);
+			const audited = /FROM `([^`]+)` GROUP BY BINARY lang/.exec(sql);
 			if (audited !== null) {
 				const table = audited[1] ?? '';
 				const rows = (spec.rowsByTable[table] ?? []).filter(
@@ -203,6 +203,48 @@ describe('sweep — the DELETE is as narrow as the audit that justified it', () 
 		]);
 		expect(result.total_rows).toBe(7);
 		expect(result.errors).toEqual([]);
+	});
+
+	test('a chunk failure after committed chunks REPORTS the rows already removed (RCX-206)', async () => {
+		// Each `DELETE … LIMIT 5000` autocommits: when chunk 2 fails, chunk 1's
+		// 5000 rows are gone, and the report must say so beside the error.
+		let deletes = 0;
+		const pool: MariadbQueryable = {
+			unsafe(statement: string): PromiseLike<unknown> {
+				if (statement.includes('INFORMATION_SCHEMA.STATISTICS')) {
+					return Promise.resolve([{ table_name: MARKED_TABLE }]);
+				}
+				if (statement.includes('INFORMATION_SCHEMA.COLUMNS')) return Promise.resolve([{ n: 1 }]);
+				if (statement.includes('GROUP BY BINARY lang')) {
+					return Promise.resolve([
+						{ lang: 'lg-spa', n: 10 },
+						{ lang: PHANTOM, n: 7000 },
+					]);
+				}
+				if (statement.startsWith('DELETE')) {
+					deletes++;
+					if (deletes === 1) return Promise.resolve({ affectedRows: 5000 });
+					return Promise.reject(new Error('injected: Lost connection to server during query'));
+				}
+				throw new Error(`unexpected statement: ${statement}`);
+			},
+		};
+		const result = await sweepPhantomLangs(
+			{ langs: [PHANTOM] },
+			{
+				getPool: () => pool,
+				listTargetDatabases: async () => ({ databases: [TARGET_DB], invalid: [] }),
+				listDeclaredTables: async () => new Set([MARKED_TABLE]),
+				policyLangs: () => [...POLICY],
+			},
+		);
+		expect(deletes).toBe(2);
+		expect(result.swept).toEqual([
+			{ database: TARGET_DB, table: MARKED_TABLE, lang: PHANTOM, rows: 5000 },
+		]);
+		expect(result.total_rows).toBe(5000);
+		expect(result.errors).toHaveLength(1);
+		expect(result.errors[0]).toContain('Lost connection');
 	});
 
 	test('NO DELETE is ever issued against a table lacking the marker', async () => {
