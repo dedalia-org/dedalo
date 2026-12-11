@@ -105,6 +105,43 @@ function engineCliOf(engine: string): string {
 
 afterAll(() => rmSync(SCRATCH, { recursive: true, force: true }));
 
+/**
+ * The RUNNING engine's /health, as check-target asks it: since RCY-075 the CLI,
+ * after a legal walk, refuses unless the engine it serves reports
+ * `data_version.state: ok` over SERVER_UNIX_SOCKET (fail closed: nothing
+ * answering is `data_version_unknown`). A separate process — runUpdate and the
+ * direct asks are spawnSync, an in-process server would never answer. Short
+ * socket dir: macOS caps a unix socket path at 104 bytes.
+ */
+const HEALTH_DIRS: string[] = [];
+const HEALTH_STUBS: { kill: () => void }[] = [];
+async function healthEngine(state: string): Promise<string> {
+	const dir = mkdtempSync(join(tmpdir(), 'dd_h_'));
+	HEALTH_DIRS.push(dir);
+	const socket = join(dir, 'engine.sock');
+	const script = join(dir, 'stub.ts');
+	const body = JSON.stringify({ status: 'ok', data_version: { state } });
+	writeFileSync(
+		script,
+		`Bun.serve({ unix: ${JSON.stringify(socket)}, fetch: () => new Response(${JSON.stringify(body)}, { headers: { 'content-type': 'application/json' } }) });`,
+	);
+	HEALTH_STUBS.push(Bun.spawn([process.execPath, script], { stdout: 'ignore', stderr: 'ignore' }));
+	for (let tries = 0; tries < 200 && !existsSync(socket); tries++) await Bun.sleep(25);
+	if (!existsSync(socket)) throw new Error('the /health stub never bound its socket');
+	return socket;
+}
+afterAll(() => {
+	for (const stub of HEALTH_STUBS) stub.kill();
+	for (const dir of HEALTH_DIRS) rmSync(dir, { recursive: true, force: true });
+});
+
+/** The engine every case asks: a database at the code's data version. Every
+ * engine tree reads `<SCRATCH>/private/.env` (its `../private`), which names it —
+ * runUpdate's minimal environment carries no SERVER_UNIX_SOCKET of its own. */
+const OK_HEALTH = await healthEngine('ok');
+mkdirSync(join(SCRATCH, 'private'), { recursive: true });
+writeFileSync(join(SCRATCH, 'private', '.env'), `SERVER_UNIX_SOCKET=${OK_HEALTH}\n`);
+
 const IMAGE_ID = `sha256:${'a'.repeat(64)}`;
 const REPO_DIGEST = `sha256:${'b'.repeat(64)}`;
 const BACKUP = '/backups/db/pre-image-update_2026-10-09.dump';
@@ -1045,12 +1082,31 @@ describe('prereleases against an engine that PREDATES the identity walk (design 
 	});
 });
 
+/** The engine's own check-target, its /health named in the process environment (which outranks .env). */
+function askEngine(
+	engine: string,
+	tag: string,
+	health: string,
+): { out: string; code: number | null } {
+	const run = Bun.spawnSync([process.execPath, engineCliOf(engine), 'check-target', tag], {
+		env: { ...process.env, SERVER_UNIX_SOCKET: health },
+	});
+	return { out: run.stdout.toString().trim(), code: run.exitCode };
+}
+
 describe('prereleases against the CURRENT engine: the identity walk answers directly, no re-ask (design step 9c)', () => {
+	test('a legal walk still refuses while the running engine reports its data version not current (RCY-075)', async () => {
+		const pending = await healthEngine('pending');
+		expect(askEngine(`${T}-beta.6`, `${T}-beta.7`, pending)).toEqual({
+			out: 'data_version_pending',
+			code: 3,
+		});
+		// control: the same walk against the `ok` engine passes
+		expect(askEngine(`${T}-beta.6`, `${T}-beta.7`, OK_HEALTH)).toEqual({ out: '', code: 0 });
+	});
+
 	test('the current engine reads a prerelease tag and walks it from what it calls itself — the premise the re-ask no longer needs', () => {
-		const ask = (engine: string, tag: string) => {
-			const run = Bun.spawnSync([process.execPath, engineCliOf(engine), 'check-target', tag]);
-			return { out: run.stdout.toString().trim(), code: run.exitCode };
-		};
+		const ask = (engine: string, tag: string) => askEngine(engine, tag, OK_HEALTH);
 		expect(ask(`${T}-beta.6`, `${T}-beta.7`)).toEqual({ out: '', code: 0 });
 		expect(ask(`${T}-rc.1`, T)).toEqual({ out: '', code: 0 });
 		expect(ask(`${T}-beta.7`, `${T}-beta.6`)).toEqual({ out: 'not_newer_release', code: 3 });
