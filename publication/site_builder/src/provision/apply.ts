@@ -73,7 +73,8 @@ import { agentHomeFor, agentUnitNames, isAgentOrdinal, TURN_HOME_CONFIG, TURN_HO
 import { DOORS } from '../drivers/network_profile';
 import { SYSTEMD_FLOOR } from '../drivers/unit_properties';
 import { type AgentLedger, ledgerAllOrdinals, ledgerOrdinals, parseAgentLedger } from './identities';
-import { INSTANCE_MARKER, type InstanceLayout, type InstanceManifest } from './layout';
+import { parseStamp } from './hash';
+import { INSTANCE_MARKER, type InstanceLayout, type InstanceManifest, USER_PREFIX } from './layout';
 import { renderAll } from './render';
 import { SHIM_RELATIVE } from './render/agent_units';
 import { inPinnedDirectory, inPinnedParent, isUnsupportedDirectoryFlush, mkdirPinned, type PinOptions, renamePinned, syncOf } from './pinned_path';
@@ -1369,6 +1370,23 @@ function htpasswdNames(path: string): readonly string[] | undefined {
  * owner and mtime are facts the plan needs; the value is not, in any mode, ever.
  */
 /** Directory → its entry names, for the directories that could be read. */
+/**
+ * THE INSTANCE STAMPED INSIDE EACH CANDIDATE VHOST — path → instance, for every listed `.conf`
+ * whose name carries `prefix`; a file with no readable stamp has no entry. Read like every
+ * other provisioner read (`readRegularFile`: never blocks; an enabled LINK is read through to
+ * the file it enables — both vhost directories are root's). The names select; the stamp proves.
+ */
+export function vhostStamps(listings: Readonly<Record<string, readonly string[]>>, prefix: string): Record<string, string> {
+  const stamps: Record<string, string> = {};
+  for (const [dir, names] of Object.entries(listings)) {
+    for (const name of names.filter(entry => entry.startsWith(prefix) && entry.endsWith('.conf'))) {
+      const instance = parseStamp(readRegularFile(join(dir, name)) ?? '')?.instance;
+      if (instance !== undefined) stamps[join(dir, name)] = instance;
+    }
+  }
+  return Object.freeze(stamps);
+}
+
 function directoryListings(dirs: readonly string[], opts: { readonly realDirsOnly?: boolean } = {}): Record<string, readonly string[]> {
   const listings: Record<string, readonly string[]> = {};
   for (const dir of new Set(dirs)) {
@@ -1601,6 +1619,7 @@ export function observeHost(layout: InstanceLayout, manifest: InstanceManifest):
     layout.identity.engineGroup,
   ];
 
+  const vhostListing = directoryListings([layout.vhostDir, layout.vhostEnabledDir]);
   return Object.freeze({
     // The service user (the retired per-museum agent is read into the ledger instead: it is
     // only ever locked, never created).
@@ -1621,7 +1640,10 @@ export function observeHost(layout: InstanceLayout, manifest: InstanceManifest):
     // a site the declaration used to carry (`orphanedVhosts`), which nothing else on the
     // host remembers. A directory that cannot be read contributes no entry rather than an
     // empty one — the same rule as every stat above.
-    vhostDirEntries: directoryListings([layout.vhostDir, layout.vhostEnabledDir]),
+    vhostDirEntries: vhostListing,
+    // WHOSE each candidate is, by the stamp INSIDE it (RCY-286): a name carrying this instance's
+    // prefix is only a candidate — instance `ab-x`'s vhosts carry `ab`'s prefix too.
+    vhostStamps: vhostStamps(vhostListing, `${USER_PREFIX}${layout.instance}-`),
     // EACH TURN HOME, LISTED (S3-HOME): the closed world the daemon holds it to — a stray entry
     // at HOME level or in `.config` is what the plan rebuilds the HOME for. Root reads it; the
     // names only, never a byte of what a turn wrote.

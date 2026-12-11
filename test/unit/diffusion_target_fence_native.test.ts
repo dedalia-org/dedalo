@@ -112,7 +112,11 @@ import {
 	DIFFUSION_JOB_LEDGER_TABLE,
 	DIFFUSION_JOBS_TABLE,
 } from '../../src/diffusion/jobs/schema.ts';
-import { withFencedBatch } from '../../src/diffusion/jobs/target_fence.ts';
+import {
+	assertRunnerPool,
+	RUNNER_POOL_MIN,
+	withFencedBatch,
+} from '../../src/diffusion/jobs/target_fence.ts';
 import { bumpOntologyRevision } from '../../src/diffusion/plan/cache.ts';
 import { runJob } from '../../src/diffusion/runner.ts';
 import { closeAllTargetPools, getTargetPool } from '../../src/diffusion/targets/mariadb/db.ts';
@@ -699,7 +703,7 @@ describe('DIFF-2 H2 — a liveness stamp NEVER moves the heartbeat backwards', (
 	});
 });
 
-describe('DIFF-2 G — a runner needs two connections (its fenced batch + the heartbeat beside it)', () => {
+describe('DIFF-2 G — a runner needs three connections (the run-start drain: lock + delete transaction, and the heartbeat beside them)', () => {
 	/** The REAL runJob on `job`, in a process whose pool holds `max` connections. */
 	async function runInPool(max: number, job: DiffusionJobRow): Promise<string> {
 		const child = Bun.spawn(
@@ -736,28 +740,43 @@ describe('DIFF-2 G — a runner needs two connections (its fenced batch + the he
 		return err;
 	}
 
-	test('a pool of ONE: the run fails loudly (internal.invariant naming DB_POOL_MAX) and nothing reaches the target; a pool of two publishes', async () => {
-		resetOutput();
-		await clearActivity();
-		const job = await seedJob(ZZDIF_FILE_ELEMENT, ZZDIF_FILE_FORMAT);
-		const stderr = await runInPool(1, job);
-		const refused = await getJobById(job.job_id);
-		expect(
-			refused?.state,
-			'a runner ran in a pool of one (its heartbeat would queue behind its own batch)',
-		).toBe('failed');
-		expect((refused?.result as { error?: { code?: string } } | null)?.error?.code).toBe(
-			'internal.invariant',
-		);
-		expect(stderr).toContain('DB_POOL_MAX');
-		expect(publishedIds()).toEqual([]);
-		expect(await publishedActivityIds()).toEqual([]);
+	/**
+	 * RCX-212: the run-start pending-unpublish drain pins one connection (its
+	 * session lock) and holds a second (each row's delete-door transaction) while
+	 * the heartbeat needs a third — a pool of TWO, which the floor used to accept,
+	 * starved the heartbeat past STALE_AFTER_SECONDS and ended as runner_lost.
+	 */
+	for (const max of [1, 2]) {
+		test(`a pool of ${max}: the run fails loudly (internal.invariant naming DB_POOL_MAX and the drain) and nothing reaches the target`, async () => {
+			resetOutput();
+			await clearActivity();
+			const job = await seedJob(ZZDIF_FILE_ELEMENT, ZZDIF_FILE_FORMAT);
+			const stderr = await runInPool(max, job);
+			const refused = await getJobById(job.job_id);
+			expect(
+				refused?.state,
+				`a runner ran in a pool of ${max} (its heartbeat would starve beside the drain or its batch)`,
+			).toBe('failed');
+			expect((refused?.result as { error?: { code?: string } } | null)?.error?.code).toBe(
+				'internal.invariant',
+			);
+			expect(stderr).toContain('DB_POOL_MAX');
+			expect(stderr).toContain('drain');
+			expect(publishedIds()).toEqual([]);
+			expect(await publishedActivityIds()).toEqual([]);
 
-		// POSITIVE CONTROL — the same job, a pool of two.
-		await runInPool(2, await requeueAndClaim(job.job_id));
-		expect((await getJobById(job.job_id))?.state).toBe('completed');
-		expect(publishedIds()).toEqual(PUBLISHABLE_IDS);
-	}, 120_000);
+			// POSITIVE CONTROL — the same job, a pool of RUNNER_POOL_MIN.
+			await runInPool(RUNNER_POOL_MIN, await requeueAndClaim(job.job_id));
+			expect((await getJobById(job.job_id))?.state).toBe('completed');
+			expect(publishedIds()).toEqual(PUBLISHABLE_IDS);
+		}, 120_000);
+	}
+
+	test('RUNNER_POOL_MIN is three, and the floor refuses below it by its own arithmetic', () => {
+		expect(RUNNER_POOL_MIN).toBe(3);
+		expect(() => assertRunnerPool(2)).toThrow(/at least 3 .*drain.*DB_POOL_MAX/);
+		expect(() => assertRunnerPool(3)).not.toThrow();
+	});
 });
 
 describe('DIFF-2 B — a runner INSIDE its batch cannot be revoked', () => {
