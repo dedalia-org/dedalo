@@ -24,6 +24,7 @@ import { chargeRequestBudget, memoizedForOwner } from '../api/request_budget.ts'
 import { getSearchBuilderFamily } from '../components/registry.ts';
 import { sectionIdAddressSqlValue } from '../concepts/section_id.ts';
 import {
+	FILTER_BOOLEAN_OPERATORS,
 	isReferencedByLeaf,
 	isReferencesLeaf,
 	type SqoFilterLeaf,
@@ -432,7 +433,8 @@ export async function buildJoinChain(
 	return { joins, lastAlias: previousAlias, lastTable, authorized, hops, admitted, floor };
 }
 
-const BOOLEAN_OPERATORS: ReadonlySet<string> = new Set(['$and', '$or', '$not', '$nand', '$nor']);
+/** THE operator set (concepts/sqo.ts) — the term budget classes nodes by the same one. */
+const BOOLEAN_OPERATORS: ReadonlySet<string> = new Set(FILTER_BOOLEAN_OPERATORS);
 
 /** Tables with no `relation_search` ancestor index (scalar TM relation data). */
 const TIME_MACHINE_TABLES: ReadonlySet<string> = new Set([

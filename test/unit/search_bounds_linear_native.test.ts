@@ -282,6 +282,23 @@ describe('search term budget per SQO (RCY-037)', () => {
 		);
 	});
 
+	test('a node with TWO operator keys counts the FIRST only — what conformFilter renders', () => {
+		const leaves = (count: number) =>
+			Array.from({ length: count }, () => leafOf(words(MAX_SEARCH_TERMS)));
+		const sqo = (first: string, second: string) => ({
+			section_tipo: ['test3'],
+			filter: { [first]: leaves(1), [second]: leaves(5) },
+		});
+		// the parsed node lists $and first whatever the wire order (schema key order) —
+		// conformFilter renders $and (1 × 256): admitted; the unrendered $or is not counted
+		expect(() => sanitizeClientSqo(sqo('$and', '$or') as never)).not.toThrow();
+		expect(() => sanitizeClientSqo(sqo('$or', '$and') as never)).not.toThrow();
+		// control: the big operand alone is refused (the count is live)
+		expect(() =>
+			sanitizeClientSqo({ section_tipo: ['test3'], filter: { $or: leaves(5) } } as never),
+		).toThrow(expect.objectContaining({ code: 'search.invalid_sqo' }));
+	});
+
 	test("a referenced_by leaf's source filter is counted", () => {
 		const sqo = (leaves: number) => ({
 			section_tipo: ['test3'],

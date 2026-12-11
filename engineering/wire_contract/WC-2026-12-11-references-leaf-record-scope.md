@@ -22,9 +22,14 @@ ours, so the section gate alone applies. Each distinct target is one record-scop
 probes are charged to the request work budget before they run. An internal search (no principal)
 is unchanged.
 
-Gate reconciliation: no frozen fixture changes. The harvested `references` interactions ran as a
-global admin, whose record scope is every record. No re-harvest is needed.
+The target id is read exactly as the owner SQL reads it (`Number(section_id)`), so the gate and
+the query agree on which record is meant: a zero-padded `"0123"` is judged as record 123. An id
+below 1 names no record (none can exist), so the section grant alone answers it, as before.
+
+Gate reconciliation: no frozen fixture involves this leaf. It was born 2026-12-06, after the
+2026-07-11 freeze. No re-harvest is needed.
 
 Gates: `test/unit/search_references_leaf_native.test.ts` ('RCY-385 editor: a target RECORD
-outside her scope → perm.denied', with an in-scope control), `test/unit/request_budget_native.test.ts`
+outside her scope → perm.denied', with an in-scope control; the zero-padded spelling; one charge
+per DISTINCT target, made before any probe), `test/unit/request_budget_native.test.ts`
 leg 6 (the charge site).

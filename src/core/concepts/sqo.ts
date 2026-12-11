@@ -535,13 +535,20 @@ function assertSearchTermBudget(filter: unknown): void {
 	});
 }
 
-/** The filter tree's boolean operators — a node naming any of them is NO leaf (conformFilter's classing). */
-const FILTER_OPERATORS = ['$and', '$or', '$not', '$nand', '$nor'] as const;
+/** The filter tree's boolean operators — THE set (conform.ts classes nodes by it too): a node naming one is NO leaf. */
+export const FILTER_BOOLEAN_OPERATORS: readonly string[] = Object.freeze([
+	'$and',
+	'$or',
+	'$not',
+	'$nand',
+	'$nor',
+]);
 
 /**
  * The terms a filter (sub)tree renders, classed as conformFilter classes it: a
- * node naming a boolean operator recurses into those operands only (a stray `q`
- * beside them renders nothing); any other object is a leaf — its terms, plus a
+ * node naming a boolean operator recurses into the FIRST one's operands only
+ * (Object.keys order — a second operator key, or a stray `q`, renders nothing);
+ * any other object is a leaf — its terms, plus a
  * `referenced_by` leaf's own source filter.
  */
 function searchTermsOf(node: unknown): number {
@@ -549,10 +556,9 @@ function searchTermsOf(node: unknown): number {
 		return node.reduce((sum: number, child) => sum + searchTermsOf(child), 0);
 	if (node === null || typeof node !== 'object') return 0;
 	const record = node as Record<string, unknown>;
-	const operators = FILTER_OPERATORS.filter((operator) => Object.hasOwn(record, operator));
-	if (operators.length > 0) {
-		return operators.reduce((sum, operator) => sum + searchTermsOf(record[operator]), 0);
-	}
+	// conformFilter renders the FIRST operator key (Object.keys order), only it
+	const operator = Object.keys(record).find((key) => FILTER_BOOLEAN_OPERATORS.includes(key));
+	if (operator !== undefined) return searchTermsOf(record[operator]);
 	const source = (record.referenced_by as { filter?: unknown } | undefined)?.filter;
 	return leafTerms(record) + (source === undefined ? 0 : searchTermsOf(source));
 }

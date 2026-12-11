@@ -39,9 +39,11 @@
  * sweeps exactly those ids.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { build_related_records_filter } from '../../client/dedalo/core/relation_list/js/related_records_filter.js';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
+import * as requestBudget from '../../src/core/api/request_budget.ts';
+import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import { SCALAR_BOUNDS } from '../../src/core/concepts/scalar_bounds.ts';
 import {
 	CLIENT_MAX_LIMIT,
@@ -55,6 +57,7 @@ import {
 	insertMatrixRecordWithExplicitId,
 } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { buildRelationList } from '../../src/core/resolve/relation_list.ts';
 import { assertNoTmReferencedBy } from '../../src/core/resolve/tm_filter.ts';
 import { runSearch } from '../../src/core/search/search_statement.ts';
@@ -64,6 +67,7 @@ import {
 	type Principal,
 	resolvePrincipal,
 } from '../../src/core/security/permissions.ts';
+import * as recordScope from '../../src/core/security/record_scope.ts';
 import { principalCanAccessRecord } from '../../src/core/security/record_scope.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
@@ -701,6 +705,60 @@ describe.if(DB_READY)('references leaf — a project-scoped persona sees exactly
 					),
 			),
 		).toBe('NO THROW');
+	});
+
+	test('RCY-385 review: a ZERO-PADDED id names the same record — judged, never skipped', async () => {
+		const padded = {
+			$and: [{ references: { locators: [{ section_tipo: T3, section_id: `0${hostB}` }] } }],
+		};
+		const asked = (principal: Principal) =>
+			runWithRequestContext(
+				{ session: null, requestId: 'zzrefs-persona', clientIp: '', principal },
+				() => codeOf(() => buildSearchSql(windowSqo(T3, padded), { principal })),
+			);
+		expect(await asked(editor)).toBe('perm.denied');
+		expect(await asked(admin)).toBe('NO THROW'); // control: the spelling is admitted
+	});
+
+	test('RCY-385: one record-scope probe per DISTINCT target, charged BEFORE any probe runs', async () => {
+		const ids = [host, hostB, host + 100_000, host + 100_001];
+		const many = {
+			$and: [
+				{
+					references: {
+						locators: [...ids, host].map((id) => ({ section_tipo: T3, section_id: id })),
+					},
+				},
+			],
+		};
+		const probes = spyOn(recordScope, 'principalCanAccessRecord');
+		const charges = spyOn(requestBudget, 'chargeRequestBudget');
+		const build = () =>
+			runWithRequestContext(
+				{ session: null, requestId: 'zzrefs-persona', clientIp: '', principal: admin },
+				() =>
+					runWithRequestBudget(new RequestBudget(), () =>
+						codeOf(() => buildSearchSql(windowSqo(T3, many), { principal: admin })),
+					),
+			);
+		try {
+			expect(await build()).toBe('NO THROW');
+			const charged = charges.mock.calls.filter(([, site]) => site === 'search.references_hosts');
+			expect(charged.map(([units]) => units)).toEqual([ids.length]); // distinct, the repeat dedup'd
+			expect(probes.mock.calls.length).toBe(ids.length);
+			// the charge refusing → NO probe ran (charged before, never after, the probes)
+			probes.mockClear();
+			charges.mockImplementation(((units: number, site: string) => {
+				if (site === 'search.references_hosts') {
+					throw new DedaloError('request.budget_exceeded', { message: `planted: ${units}` });
+				}
+			}) as never);
+			expect(await build()).toBe('request.budget_exceeded');
+			expect(probes.mock.calls.length).toBe(0);
+		} finally {
+			probes.mockRestore();
+			charges.mockRestore();
+		}
 	});
 
 	test('editor: no read on the target section → perm.denied (the panel host gate)', async () => {

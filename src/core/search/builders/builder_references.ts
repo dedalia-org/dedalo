@@ -47,7 +47,6 @@
  */
 
 import { chargeRequestBudget } from '../../api/request_budget.ts';
-import { canonicalizeStoredSectionId } from '../../concepts/section_id.ts';
 import { parseReferencesLeaf, type ReferencesBody } from '../../concepts/sqo.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { SqlFrontierScope } from '../../security/frontier_scope.ts';
@@ -89,14 +88,21 @@ async function authorizeTargetHosts(principal: Principal, body: ReferencesBody):
 	}
 }
 
-/** The distinct numeric target records (a non-numeric id names no record of ours: the section grant alone). */
+/**
+ * The distinct target records, each id read EXACTLY as the owner SQL reads it
+ * (search_related.ts locatorIndexClause: `Number(section_id)`) — one id rule for
+ * the gate and the query, so '0123' is judged as record 123 (RCY-385 review: the
+ * strict canonicaliser skipped a zero-padded id the query still answered). The
+ * schema admits only decimal ids; an id < 1 names no record (none can exist), so
+ * the section grant alone answers it.
+ */
 function targetRecordsOf(
 	body: ReferencesBody,
 ): Map<string, { sectionTipo: string; sectionId: number }> {
 	const records = new Map<string, { sectionTipo: string; sectionId: number }>();
 	for (const locator of body.locators) {
-		const sectionId = canonicalizeStoredSectionId(locator.section_id);
-		if (typeof sectionId !== 'number') continue;
+		const sectionId = Number(locator.section_id);
+		if (!Number.isSafeInteger(sectionId) || sectionId < 1) continue;
 		records.set(`${locator.section_tipo}\u0000${sectionId}`, {
 			sectionTipo: locator.section_tipo,
 			sectionId,

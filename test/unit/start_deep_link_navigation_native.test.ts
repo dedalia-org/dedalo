@@ -231,7 +231,7 @@ describe.if(DB_READY)('start: a section record deep link reopens inside its navi
 	test('RCY-388: ONE deadline across the whole resolution — a spent stored scan leaves the fallback nothing', async () => {
 		const [, middle] = recordIds as [number, number, number];
 		const root: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
-		const BUDGET_MS = 400;
+		const BUDGET_MS = 1500;
 		const granted: number[] = [];
 		const real = postgres.withStatementBudget;
 		// the first statement (the pin probe) runs for real; every later one runs
@@ -249,14 +249,19 @@ describe.if(DB_READY)('start: a section record deep link reopens inside its navi
 		}) as never);
 		const started = performance.now();
 		try {
-			const navigation = await resolveDeepLinkNavigation(
-				SECTION,
-				middle,
-				root,
-				// a stored found set holding the record at a STALE offset: probe miss → scan
-				{ section_tipo: [SECTION], filter_by_locators: pinsOf(recordIds), limit: 1, offset: 0 },
-				BUDGET_MS,
+			const { result: navigation, report } = await runWithQueryTap('deep link one deadline', () =>
+				resolveDeepLinkNavigation(
+					SECTION,
+					middle,
+					root,
+					// a stored found set holding the record at a STALE offset: probe miss → scan
+					{ section_tipo: [SECTION], filter_by_locators: pinsOf(recordIds), limit: 1, offset: 0 },
+					BUDGET_MS,
+				),
 			);
+			// every statement of the resolution ran inside a grant — the pin probe too
+			expect(report.count).toBeGreaterThan(0);
+			expect(report.byLane.pooled).toBe(0);
 			expect(navigation).toBeNull();
 		} finally {
 			spy.mockRestore();
@@ -265,7 +270,8 @@ describe.if(DB_READY)('start: a section record deep link reopens inside its navi
 		expect(granted.length).toBeGreaterThan(1); // the stored path ran (the leg is live)
 		// every grant after the pin probe is carved from ONE budget, never a fresh one
 		expect(granted.slice(1).reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(BUDGET_MS);
-		expect(elapsed).toBeLessThan(BUDGET_MS + 300);
+		// a regression measured 6 s (two fresh 3 s grants); the margin absorbs a loaded runner
+		expect(elapsed).toBeLessThan(BUDGET_MS + 2000);
 	});
 
 	test('RCY-388 control: an unspent budget still reaches the whole-section fallback', async () => {

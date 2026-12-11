@@ -66,6 +66,8 @@ budget + param cap), `test/unit/request_budget_native.test.ts` leg 6 (the charge
   Before, they counted 1 each and fanned out to 256. Nodes are classed as `conformFilter` classes
   them: an object naming `$and/$or/$not/$nand/$nor` counts its operands only, so a stray `q`
   beside them no longer hides the subtree. A `referenced_by` leaf's source filter is counted too.
+  A node naming several operator keys counts the FIRST (Object.keys order), the only one
+  `conformFilter` renders; both read ONE operator set (`FILTER_BOOLEAN_OPERATORS`, concepts/sqo.ts).
 - `NamedTokenCollector` refuses a prefix outside the grammar `substituteUsed` reads tokens back
   by (`internal.invariant`). The scan resumes one character on after a look-alike that is no
   token (`t_ab12_` before a real `_ACL1_`). Internal SQL only.

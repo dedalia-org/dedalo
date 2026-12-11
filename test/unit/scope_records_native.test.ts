@@ -941,11 +941,11 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 			});
 		}
 
-		test("RCY-035 deep: a '!!' past a hop is restricted over the hop's ADMITTED sections", async () => {
-			// Honest limit: here the admitted section IS the declared last step (a
-			// declared dd153 finds nothing even for root), so keying on the declared
-			// step is equivalent on this fixture; the multi-main legs above pin the
-			// per-row-section keying itself.
+		test("RCY-035 deep: a '!!' past a hop is restricted to the caller's records", async () => {
+			// What this does NOT prove (open gap, C3 report): that the deep key is the
+			// hop's ADMITTED sections rather than the declared last step — on this
+			// fixture they are the same section (a declared dd153 finds nothing even for
+			// root). The multi-main legs above pin the shallow per-row-section keying.
 			const leaf = {
 				q: '!!',
 				path: [
