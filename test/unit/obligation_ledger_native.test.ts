@@ -334,6 +334,15 @@ const MOVE_FROM_LEGEND = 'zzot95';
  */
 const PORTALIZE_FROM = 'zzot94';
 const PORTALIZE_PORTAL = 'zzot93';
+/**
+ * Case 7i (move_to_portal relocation posture): two scratch SOURCE keys (no
+ * ontology node) — one holding a locator to a DELETED record with history, one a
+ * value mapped onto the covered MIRROR — and the scratch key of the new term the
+ * dangling locator lands on.
+ */
+const RELOCATE_DANGLING = 'zzot92';
+const RELOCATE_MIRROR = 'zzot91';
+const RELOCATED_KEY = 'zzot90';
 
 /** A section's record counter (the move's id offset). */
 async function counterOf(tipo: string): Promise<number> {
@@ -1548,6 +1557,78 @@ describe('the INSERT and DELETE doors declare their change (birth, death)', () =
 			await mirrorOf(T58),
 			'the portalized record points at 58 through its observed key, but 58’s mirror does not list it — the transform declared no change to the ledger',
 		).toContain(born);
+	}, 60_000);
+
+	test('7i: a move_to_portal RELOCATES verbatim — a moved locator to a deleted record (with history) is kept, a moved MIRROR converges on the new record’s truth, the file commits', async () => {
+		// d: a record deleted through the delete door — its history row stays, so a
+		// hand save ADDING a locator to it is refused (relation.target_deleted).
+		const d = await newRef();
+		await deleteSectionRecord(REF_SECTION, d, USER_ID);
+		const [deletedHistory] = (await sql.unsafe(
+			'SELECT count(*)::int AS n FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2',
+			[REF_SECTION, d],
+		)) as { n: number }[];
+		expect(deletedHistory?.n, 'FLOOR: the deleted record has history').toBeGreaterThan(0);
+		const r = await newRef();
+		const dangling = {
+			id: 1,
+			type: 'dd151',
+			section_tipo: REF_SECTION,
+			section_id: d,
+			from_component_tipo: RELOCATE_DANGLING,
+		};
+		// a past derivation of the covered slot: a phantom referencer
+		const phantom = {
+			id: 1,
+			...indexerLocator(T58),
+			section_tipo: REF_SECTION,
+			section_id: r,
+			from_component_tipo: MIRROR,
+		};
+		await sql.unsafe(
+			`UPDATE "${TABLE}" SET relation = COALESCE(relation, '{}'::jsonb)
+			   || jsonb_build_object($3::text, jsonb_build_array($4::text::jsonb), $5::text, jsonb_build_array($6::text::jsonb))
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[
+				REF_SECTION,
+				r,
+				RELOCATE_DANGLING,
+				JSON.stringify(dangling),
+				RELOCATE_MIRROR,
+				JSON.stringify(phantom),
+			],
+		);
+		const recorder = new TransformRecorder(false);
+		await executePortalize(
+			[
+				{
+					source_section: REF_SECTION,
+					target_section: TERM_SECTION,
+					portal: PORTALIZE_PORTAL,
+					components: [
+						{ source_tipo: RELOCATE_DANGLING, target_tipo: RELOCATED_KEY },
+						{ source_tipo: RELOCATE_MIRROR, target_tipo: MIRROR },
+					],
+				},
+			],
+			recorder,
+		);
+		expect(recorder.errors).toEqual([]);
+		const portal = (await keyOf(REF_SECTION, r, 'relation', PORTALIZE_PORTAL)) as {
+			section_id: number;
+		}[];
+		expect(portal?.length, 'the row committed: the source links one new record').toBe(1);
+		const born = Number(portal[0]?.section_id);
+		expect(
+			await keyOf(TERM_SECTION, born, 'relation', RELOCATED_KEY),
+			'the moved locator to the deleted record is history: relocated verbatim, never refused',
+		).toEqual([expect.objectContaining({ section_tipo: REF_SECTION, section_id: d })]);
+		expect(
+			await mirrorOf(born),
+			'the moved MIRROR is a derivation: the new term’s slot converges on ITS truth (nobody references it), never the phantom',
+		).toEqual([]);
+		expect(await keyOf(REF_SECTION, r, 'relation', RELOCATE_DANGLING)).toBeUndefined();
+		expect(await keyOf(REF_SECTION, r, 'relation', RELOCATE_MIRROR)).toBeUndefined();
 	}, 60_000);
 
 	test('7d: a CREATE stores the birth-column law — an `_hi` default indexed by its literal chain, a covered slot’s default NEVER stored', async () => {

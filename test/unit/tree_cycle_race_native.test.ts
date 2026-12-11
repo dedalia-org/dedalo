@@ -1598,7 +1598,7 @@ const RAW_WRITERS: Readonly<Record<string, ParentWriteClass>> = {
 	'src/core/update/transform/tipos.ts': { probed: ['update.move_tld'] },
 	'src/core/update/transform/portalize.ts': {
 		no_parent_link:
-			'its T2 statement re-keys matrix_time_machine rows (history, not records); its record writes are persistRecordKeys saves (writeKeys above, C6 `update.move_to_portal`)',
+			'its T2 statement re-keys matrix_time_machine rows (history, not records); its record writes go through the record chokepoint (persistRestoredKeys → writeKeys above, C6 `update.move_to_portal`)',
 	},
 	'src/core/update/transform/locators.ts': {
 		no_parent_link:

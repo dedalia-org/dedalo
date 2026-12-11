@@ -26,12 +26,25 @@
  * the RAG index, the section-data caches, the `relation_search` index and the
  * modified stamps went stale after a move. Now:
  *  - the new record's flat data and the source's portal link + nulled keys
- *    are each ONE persistRecordKeys write (record_write.ts — the save entry:
+ *    are each ONE key write through the record chokepoint (record_write.ts —
  *    the locked before-images, the operator's modified stamps, the derived
- *    `relation_search`, the locator-target law, the tree's cycle check, then
- *    the post-write hook: cache fan-out, RAG index event, observer obligation,
- *    drained after the file's COMMIT); the new record's birth is
- *    createSectionRecord's own;
+ *    `relation_search`, the tree's cycle check, then the post-write hook:
+ *    cache fan-out, RAG index event, observer obligation, drained after the
+ *    file's COMMIT); the new record's birth is createSectionRecord's own;
+ *  - the entry is the RELOCATION posture, persistRestoredKeys (review C0): a
+ *    move writes EXISTING values verbatim, never a curator's new ones. So
+ *    (a) the locator-target law is EXEMPT — a moved locator to a record
+ *    deleted years ago (pre-protocol residue, kept on purpose) is history,
+ *    not an added link; the hand-save entry judged every moved locator ADDED
+ *    (the new record's before-image is empty) and refused relation.target_deleted,
+ *    rolling the whole definition file back; (b) a COVERED observer slot
+ *    (a set_dato_external mirror) is a DERIVATION, never moved: written, it
+ *    is not declared as a change and is recomputed from truth after COMMIT —
+ *    on the new record (whoever references IT) and on the source, whose
+ *    NULL is decided the same way: the source slot converges on its own
+ *    truth, refilled if the source is still referenced (the hand-save entry
+ *    refused both as record.derived_slot); (c) a legacy machine-name value
+ *    is converted, not refused. Gate: obligation_ledger_native case 7i;
  *  - the actor is the operator the job carries (transform/actor.ts — a run
  *    with none is refused before any write; it was the constant -1);
  *  - the source walk is KEYSET-PAGED (PORTALIZE_PAGE_SIZE rows, the RCX-303
@@ -52,7 +65,7 @@ import { MATRIX_JSONB_COLUMNS, type MatrixJsonbColumn } from '../../db/matrix.ts
 import { sql, withTransaction } from '../../db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../ontology/resolver.ts';
 import { createSectionRecord } from '../../section/record/create_record.ts';
-import { persistRecordKeys, type RecordWriteTarget } from '../../section_record/record_write.ts';
+import { persistRestoredKeys, type RecordWriteTarget } from '../../section_record/record_write.ts';
 import { transformActorUserId } from './actor.ts';
 import type { PortalizeItem } from './definitions.ts';
 import {
@@ -395,8 +408,10 @@ async function applyPortalizeRow(context: {
 }
 
 /**
- * One portalize key write through the record chokepoint's SAVE entry
- * (RCY-235): stamped by the operator, every obligation declared there.
+ * One portalize key write through the record chokepoint's RELOCATION posture
+ * (persistRestoredKeys — see the header: targets exempt, covered slots
+ * recomputed, machine names converted): stamped by the operator, every other
+ * obligation declared there (RCY-235).
  */
 async function persistMovedKeys(
 	target: RecordWriteTarget,
@@ -404,5 +419,5 @@ async function persistMovedKeys(
 	actor: number,
 ): Promise<void> {
 	if (writes.length === 0) return;
-	await persistRecordKeys(target, writes, { userId: actor }, { actor });
+	await persistRestoredKeys(target, writes, { userId: actor }, { actor });
 }

@@ -710,6 +710,9 @@ Merged since the last release; these ship with the next one.
     save. The new records are also stamped with the operator who ran the move instead of a
     fixed system user, and large sections are read in batches (each batch locked while it is
     moved) instead of all at once.
+    The values are moved as they are, never re-judged as new input: a moved link to a record that
+    was deleted long ago is kept (it is history, not a new link), and a derived list such as
+    "used in" is recalculated for each record instead of being copied, so neither stops the move.
 
 - **"The one-machine publication host page now says that install.sh itself runs as root before the digest question."**
 
@@ -1130,7 +1133,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 43 entries"
+??? note "Wire contract — 44 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -1149,6 +1152,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-image-request-run-door`
     - `WC-2026-12-11-machine-name-derived-grammar`
     - `WC-2026-12-11-media-access-mode-superuser-door`
+    - `WC-2026-12-11-media-failure-lines-wire-safe`
     - `WC-2026-12-11-media-item-shape`
     - `WC-2026-12-11-media-job-instance-owner-ids`
     - `WC-2026-12-11-media-served-tree-allowlist`

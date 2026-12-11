@@ -157,6 +157,7 @@ const U = {
 		'tools/tool_time_machine/server/tool_time_machine.ts#toolTimeMachineApplyValue',
 	writeRevertedKey: 'tools/tool_time_machine/server/bulk_revert_undo.ts#writeRevertedKey',
 	restoreWipedFilterKey: 'src/core/section/record/wiped_filter_reconcile.ts#restoreWipedFilterKey',
+	persistMovedKeys: 'src/core/update/transform/portalize.ts#persistMovedKeys',
 	writeComposedUnit: 'tools/tool_time_machine/server/bulk_revert_undo.ts#writeComposedUnit',
 	archiveWriteRecordRow: 'src/core/archive/restore.ts#writeRecordRow',
 	deriveRelationSearch: `${RELATIONS_SAVE}#deriveRelationSearch`,
@@ -245,7 +246,7 @@ const RAW_CALLER_EXEMPT_PREFIXES = ['src/core/test_data/', MATRIX_WRITE];
  * 2026-11-28): the dd1604 pending-task store's ONE raw unit (writeTaskRow) —
  * deliberate, a new engine-owned sequence-id table, not a curated record.
  * 27 → 26 (RCY-235, 2026-12-11): the move_to_portal transform's row writes go
- * through the save entry (portalize.ts persistMovedKeys → persistRecordKeys) —
+ * through the chokepoint (portalize.ts persistMovedKeys → persistRestoredKeys) —
  * it was exempt as a "standalone update engine" door it never was (the move_*
  * maintenance widget runs it).
  */
@@ -671,8 +672,9 @@ const EXCLUSIVE: readonly { target: string; allowed: readonly string[]; why: str
 			U.writeComposedUnit,
 			U.writeWipedKey,
 			U.restoreWipedFilterKey,
+			U.persistMovedKeys,
 		],
-		why: 'the COMPONENT-RESTORE entry is the doors that write a key’s PAST value: apply_value, the bulk revert-undo’s key write and its composed unit, the soft-cascade restore’s key write, and the wiped_filter_projects reconcile’s restore of a pre-wipe project filter from its Time Machine history (T0-5). Any other door writing a restored mirror through it would skip propagating a curator’s value; a restore through persistRecordKeys would propagate a past derivation as truth (a phantom referencer’s back-mirror lists the record again — cases 14d, 14e, 17b).',
+		why: 'the COMPONENT-RESTORE entry is the doors that write a key’s PAST value: apply_value, the bulk revert-undo’s key write and its composed unit, the soft-cascade restore’s key write, and the wiped_filter_projects reconcile’s restore of a pre-wipe project filter from its Time Machine history (T0-5) — and the one RELOCATION, move_to_portal’s key write (portalize.ts persistMovedKeys: existing values moved verbatim — a moved locator to a since-deleted record is history, a moved mirror is a derivation recomputed on both records after COMMIT; obligation_ledger_native 7i). Any other door writing a restored mirror through it would skip propagating a curator’s value; a restore through persistRecordKeys would propagate a past derivation as truth (a phantom referencer’s back-mirror lists the record again — cases 14d, 14e, 17b).',
 	},
 	{
 		target: U.prepareBirthColumns,
