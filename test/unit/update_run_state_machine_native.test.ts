@@ -761,6 +761,58 @@ describe('post-verify', () => {
 				servedRules: served(false),
 			}),
 		).toEqual({ kind: 'current', refresh });
+		// C7a review A #1: Apache serves root's COPY too (RCX-245, AllowOverride None +
+		// Include) — a stale Apache copy is the same offer, named; a fresh one is current
+		const apacheConf = `/etc/apache2/dedalo/${manifestInstance}/media_protection.conf`;
+		const apache = (stale: boolean) => (instance: string) =>
+			({
+				kind: 'checked',
+				instance,
+				conf: { path: apacheConf, exists: true, up_to_date: !stale },
+				stale,
+			}) as const;
+		expect(
+			await readHostUnitsState({
+				manifestPath: manifest,
+				readText,
+				source,
+				servedRules: () => ({ kind: 'none' }),
+				servedApacheRules: apache(true),
+			}),
+		).toEqual({ kind: 'media_rules_stale', refresh, copies: [apacheConf] });
+		expect(
+			await readHostUnitsState({
+				manifestPath: manifest,
+				readText,
+				source,
+				servedRules: () => ({ kind: 'none' }),
+				servedApacheRules: apache(false),
+			}),
+		).toEqual({ kind: 'current', refresh });
+		// the PRODUCTION Apache reader judges the copy by the hash this config requires
+		const { servedApacheRulesState } = await import('../../src/core/media/served_rule_copies.ts');
+		const copyOnHost = (hash: string) => (path: string) =>
+			path === apacheConf ? `# config-hash: ${hash}\n` : null;
+		expect(
+			await readHostUnitsState({
+				manifestPath: manifest,
+				readText,
+				source,
+				servedRules: () => ({ kind: 'none' }),
+				servedApacheRules: (instance) =>
+					servedApacheRulesState(instance, copyOnHost('old0hash'), 'new1hash'),
+			}),
+		).toEqual({ kind: 'media_rules_stale', refresh, copies: [apacheConf] });
+		expect(
+			await readHostUnitsState({
+				manifestPath: manifest,
+				readText,
+				source,
+				servedRules: () => ({ kind: 'none' }),
+				servedApacheRules: (instance) =>
+					servedApacheRulesState(instance, copyOnHost('new1hash'), 'new1hash'),
+			}),
+		).toEqual({ kind: 'current', refresh });
 		// RCD-33 review: the same host with a manifest rendered BEFORE `planned` (2026-11-14..27):
 		// the templates alone say current, but the re-render is owed — it writes the plan's
 		// places the boot refusal needs (RED before: `current`, never offered)

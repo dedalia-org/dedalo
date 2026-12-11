@@ -837,6 +837,15 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-unpublish-identity-and-gate`.
 
+- **After an update, an Apache instance is told when the media rules it serves are out of date.**
+
+    Apache now serves a root-owned copy of the media rules, as nginx already did, and an update
+    rewrites only the engine's own files. The update's `host_units` check read only nginx's copies,
+    so on Apache it called the media gate current while Apache kept serving the old rules. It now
+    reads the Apache copy too and, when it is older than the rules the release generated, names it
+    and offers the instance's `--refresh-units` command. See
+    [Re-rendering the units](./install/multi_instance.md#re-rendering-the-units).
+
 - **The update panel shows, before you press Update, the backup-folder problems that used to stop the update only after the database backup check.**
 
     Two problems with where a code update puts the previous code were found only after the update

@@ -48,7 +48,12 @@ import {
 	type WritableRootsManifest,
 } from '../../../config/writable_roots.ts';
 import { INSTANCE_PATTERN } from '../../install/instance_name.ts';
-import { type ServedRulesState, servedRulesState } from '../../media/served_rule_copies.ts';
+import {
+	type ServedApacheRulesState,
+	type ServedRulesState,
+	servedApacheRulesState,
+	servedRulesState,
+} from '../../media/served_rule_copies.ts';
 
 /** Where the installer writes the templates (host/systemd/render.ts SYSTEMD_DIR — spelled here to stay off host/). */
 const SYSTEMD_DIR = '/etc/systemd/system';
@@ -105,10 +110,12 @@ export type HostUnitsState =
 	 */
 	| { kind: 'manifest_predates_plan'; path: string; refresh: string }
 	/**
-	 * Every template is this release's, but a media-rule COPY nginx includes
-	 * (/etc/nginx/dedalo/<i>/) is older than the rules the engine generated
-	 * (RCX-087): the update rewrote the engine's files, never root's copies. The
-	 * same root verb copies them again (and reloads nginx) — offered.
+	 * Every template is this release's, but a media-rule COPY the web server
+	 * includes — nginx's (/etc/nginx/dedalo/<i>/, RCX-087) or Apache's
+	 * (/etc/{apache2,httpd}/dedalo/<i>/, RCX-245: `AllowOverride None` + Include)
+	 * — is older than the rules the engine generated: the update rewrote the
+	 * engine's files, never root's copies. The same root verb copies them again
+	 * (and reloads the web server, either one — RCY-058) — offered.
 	 */
 	| { kind: 'media_rules_stale'; refresh: string; copies: string[] }
 	/** Every template is this release's. */
@@ -127,6 +134,8 @@ export interface HostUnitsReads {
 	source?: string;
 	/** The media-rule copies nginx serves for an instance (served_rule_copies.ts; a seam for the gates). */
 	servedRules?: (instance: string) => ServedRulesState;
+	/** The media-rule copy Apache serves for an instance (served_rule_copies.ts; a seam for the gates). */
+	servedApacheRules?: (instance: string) => ServedApacheRulesState;
 }
 
 async function readTextOrNull(path: string): Promise<string | null> {
@@ -404,19 +413,23 @@ export async function readHostUnitsState(reads: HostUnitsReads = {}): Promise<Ho
 	if (!manifestCarriesPlan(manifest)) {
 		return { kind: 'manifest_predates_plan', path: manifestPath, refresh };
 	}
-	return servedRulesVerdict(manifest.instance, refresh, reads.servedRules ?? servedRulesState);
+	const copies = [
+		...staleNginxCopies((reads.servedRules ?? servedRulesState)(manifest.instance)),
+		...staleApacheCopies((reads.servedApacheRules ?? servedApacheRulesState)(manifest.instance)),
+	];
+	if (copies.length === 0) return { kind: 'current', refresh };
+	return { kind: 'media_rules_stale', refresh, copies };
 }
 
-/** `current`, unless a media-rule copy nginx serves is stale (RCX-087): the verb copies it again. */
-function servedRulesVerdict(
-	instance: string,
-	refresh: string,
-	servedRules: (instance: string) => ServedRulesState,
-): HostUnitsState {
-	const served = servedRules(instance);
-	if (served.kind === 'none' || !served.stale) return { kind: 'current', refresh };
-	const copies = [served.server, served.map]
+/** The nginx copies older than the engine's rules, or expected and absent (RCX-087). */
+function staleNginxCopies(served: ServedRulesState): string[] {
+	if (served.kind === 'none' || !served.stale) return [];
+	return [served.server, served.map]
 		.filter((copy) => copy.up_to_date === false || !copy.exists)
 		.map((copy) => copy.path);
-	return { kind: 'media_rules_stale', refresh, copies };
+}
+
+/** The Apache copy, when older than the engine's rules (RCX-245: Apache serves root's copy too). */
+function staleApacheCopies(served: ServedApacheRulesState): string[] {
+	return served.kind === 'checked' && served.stale ? [served.conf.path] : [];
 }
