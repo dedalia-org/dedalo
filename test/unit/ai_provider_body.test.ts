@@ -318,6 +318,11 @@ describe('census — every AI provider body goes through provider_body.ts', () =
 		for (const m of source.matchAll(/import\s+([^'"]+?)\s+from\s+['"]([^'"]+)['"]/g)) {
 			if (PACKAGES[packageOf(m[2] as string)] !== 'network_sdk') continue;
 			const clause = (m[1] as string).replace(/\btype\b/g, '');
+			const namespace = /\*\s+as\s+([\w$]+)/.exec(clause);
+			if (namespace) {
+				names.push(`${namespace[1]}.`);
+				continue;
+			}
 			const [defaultName, named] = clause.split(/,(?=\s*\{)/);
 			if (defaultName && !defaultName.includes('{')) names.push(defaultName.trim());
 			for (const part of (named ?? (defaultName?.includes('{') ? defaultName : ''))
@@ -330,13 +335,40 @@ describe('census — every AI provider body goes through provider_body.ts', () =
 				if (local) names.push(local);
 			}
 		}
-		return names.filter((name) => /^[A-Z]/.test(name));
+		return names.filter((name) => /^[A-Z]/.test(name) || name.endsWith('.'));
+	};
+	/** `new <binding>(` — or, for a namespace binding `NS.`, `new NS.<Member>(`. */
+	const constructionPattern = (name: string) =>
+		name.endsWith('.')
+			? new RegExp(`new\\s+${name.slice(0, -1)}\\.[A-Z][\\w$]*\\s*\\(`, 'g')
+			: new RegExp(`new\\s+${name}\\s*\\(`, 'g');
+	/**
+	 * Every OTHER value use of an SDK binding: a subclass, an alias, the class
+	 * handed to something else, a reflective construction, a withOptions clone —
+	 * each builds a client the per-construction count cannot see. Type positions
+	 * (`Pick<Anthropic, …>`, `: Anthropic`) are not values and pass.
+	 */
+	const strayBindingUses = (source: string): string[] => {
+		const strays: string[] = [];
+		for (const raw of sdkBindings(source)) {
+			const name = raw.endsWith('.') ? raw.slice(0, -1) : raw;
+			for (const [pattern, form] of [
+				[`extends\\s+${name}\\b`, 'subclass'],
+				[`(?:=|\\(|,)\\s*${name}\\s*[,);]`, 'alias / argument'],
+				[`Reflect\\.construct\\(\\s*${name}\\b`, 'reflective construction'],
+			] as const) {
+				if (new RegExp(pattern).test(source)) strays.push(`${name}: ${form}`);
+			}
+		}
+		if (sdkBindings(source).length > 0 && /\.withOptions\(/.test(source))
+			strays.push('withOptions clone');
+		return strays;
 	};
 	/** Per construction: `new <SdkClass>(` sites whose argument does not open with a fetch: boundedTransport(. */
 	const unboundedConstructions = (source: string): number => {
 		let unbounded = 0;
 		for (const name of sdkBindings(source)) {
-			for (const m of source.matchAll(new RegExp(`new\\s+${name}\\s*\\(`, 'g'))) {
+			for (const m of source.matchAll(constructionPattern(name))) {
 				// the construction's own argument list, by balanced parentheses
 				let depth = 0;
 				let at = (m.index as number) + m[0].length - 1;
@@ -352,8 +384,7 @@ describe('census — every AI provider body goes through provider_body.ts', () =
 	};
 	const constructionsOf = (source: string): number =>
 		sdkBindings(source).reduce(
-			(total, name) =>
-				total + [...source.matchAll(new RegExp(`new\\s+${name}\\s*\\(`, 'g'))].length,
+			(total, name) => total + [...source.matchAll(constructionPattern(name))].length,
 			0,
 		);
 
@@ -376,10 +407,12 @@ describe('census — every AI provider body goes through provider_body.ts', () =
 				file,
 				constructions: constructionsOf(source) >= 1,
 				unbounded: unboundedConstructions(source),
+				strays: strayBindingUses(source),
 			}).toEqual({
 				file,
 				constructions: true,
 				unbounded: 0,
+				strays: [],
 			});
 		}
 		for (const legs of Object.values(SDK_COVERED)) {
@@ -392,6 +425,37 @@ describe('census — every AI provider body goes through provider_body.ts', () =
 		expect(unboundedConstructions(planted)).toBe(1);
 		expect(constructionsOf(planted)).toBe(2);
 	});
+
+	test('POSITIVE CONTROL: a client built around the count is a stray use (subclass, alias, argument, reflect, clone, namespace)', () => {
+		const base = code('src/ai/agent/anthropic_provider.ts');
+		expect(strayBindingUses(base)).toEqual([]);
+		for (const [plant, expected] of [
+			['class Spare extends Anthropic {}\nnew Spare({ apiKey: "x" });', 'Anthropic: subclass'],
+			['const C = Anthropic;\nnew C({ apiKey: "x" });', 'Anthropic: alias / argument'],
+			['factory(Anthropic);', 'Anthropic: alias / argument'],
+			['Reflect.construct(Anthropic, [{}]);', 'Anthropic: reflective construction'],
+			['this.client.withOptions({});', 'withOptions clone'],
+		] as const) {
+			expect(strayBindingUses(`${base}\n${plant}\n`)).toContain(expected);
+		}
+		const namespaced =
+			"import * as Sdk from '@anthropic-ai/sdk';\nconst c = new Sdk.Anthropic({ apiKey: 'x' });\n";
+		expect({
+			constructions: constructionsOf(namespaced),
+			unbounded: unboundedConstructions(namespaced),
+		}).toEqual({
+			constructions: 1,
+			unbounded: 1,
+		});
+	});
+
+	/** Every way a ReadableStream body is consumed chunk by chunk. */
+	const STREAM_CONSUMERS =
+		/\.getReader\(\)|for\s+await\s*\([^)]*\bof\s+[\w$.]*body\b|\.pipeTo\(|\.pipeThrough\(|\.tee\(\)|readableStreamTo[A-Z]\w*\(/g;
+	const streamConsumers = (source: string): number => [...source.matchAll(STREAM_CONSUMERS)].length;
+	/** Consumers past the charges: each consumer needs its own chargeStreamBytes. */
+	const unchargedStreams = (source: string): number =>
+		Math.max(0, streamConsumers(source) - [...source.matchAll(/chargeStreamBytes\(/g)].length);
 
 	/** Body reads that are not a provider response (reason inline). */
 	const NOT_A_PROVIDER_BODY: Record<string, string> = {
@@ -422,17 +486,26 @@ describe('census — every AI provider body goes through provider_body.ts', () =
 		expect(reads).toEqual(Object.keys(NOT_A_PROVIDER_BODY).sort());
 		// A stream consumer (SSE) reads its own chunks: each must be charged to the
 		// one ceiling (chargeStreamBytes) — today the OpenAI-compatible agent stream.
-		const streamed = outside.filter((file) => /\.getReader\(\)/.test(code(file)));
+		const streamed = outside.filter((file) => streamConsumers(code(file)) > 0);
 		expect(streamed).toEqual(['src/ai/agent/openai_compat_provider.ts']);
-		// Per site: every reader loop has its own charge (a second, uncharged loop is red).
-		for (const file of streamed) {
-			const source = code(file);
-			const readers = [...source.matchAll(/\.getReader\(\)/g)].length;
-			const charges = [...source.matchAll(/chargeStreamBytes\(/g)].length;
-			expect({ file, readers, charged: charges >= readers }).toEqual({
-				file,
-				readers,
-				charged: true,
+		for (const file of streamed)
+			expect({ file, uncharged: unchargedStreams(code(file)) }).toEqual({ file, uncharged: 0 });
+	});
+
+	test('POSITIVE CONTROL: a second, uncharged stream consumer in the streamed file is caught (every shape)', () => {
+		const base = code('src/ai/agent/openai_compat_provider.ts');
+		expect(unchargedStreams(base)).toBe(0);
+		for (const plant of [
+			'const r2 = body.getReader();',
+			'for await (const chunk of response.body) {}',
+			'await response.body.pipeTo(sink);',
+			'response.body.pipeThrough(decoder);',
+			'const [a, b] = response.body.tee();',
+			'await Bun.readableStreamToText(response.body);',
+		]) {
+			expect({ plant, uncharged: unchargedStreams(`${base}\n${plant}\n`) }).toEqual({
+				plant,
+				uncharged: 1,
 			});
 		}
 	});
