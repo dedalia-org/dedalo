@@ -26,7 +26,12 @@ import { DedaloError } from '../../errors/dedalo_error.ts';
 import { isFramedBy } from '../file_ops.ts';
 import { sanitizeSegment, stagingDir } from './add_file.ts';
 import { forgetStagedDisplayName } from './staged_name_record.ts';
-import { cancelStagedUpload, sweepStagedOrphans, UPLOAD_DIR_PREFIX } from './staging_gc.ts';
+import {
+	cancelStagedUpload,
+	maybeSweepAllStaging,
+	sweepStagedOrphans,
+	UPLOAD_DIR_PREFIX,
+} from './staging_gc.ts';
 import { stagedTmpName } from './upload.ts';
 
 /**
@@ -98,6 +103,9 @@ export function listStagedFiles(userId: number, keyDir: string, mediaRoot?: stri
 	} catch (error) {
 		console.warn('[staged_files] staging sweep failed:', (error as Error).message);
 	}
+	// …and, at most hourly, every OTHER user's and key_dir's too (RCY-115) — a
+	// transfer of a user who never lists again is collected all the same.
+	maybeSweepAllStaging(mediaRoot);
 
 	const out: StagedFile[] = [];
 	for (const name of readdirSync(dir)) {

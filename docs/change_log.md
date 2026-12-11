@@ -35,6 +35,8 @@ Merged since the last release; these ship with the next one.
 
     A map tile is one picture. The tile relay already refused an animated GIF, because each frame costs the browser a full decode, but an animated PNG or an animated WebP with thousands of frames was relayed to every viewer of the record. Animated images of every type are now refused like the GIF, and the map shows the tile as unavailable.
 
+    Wire contract: `WC-2026-12-06-tile-gif-frame-walk`.
+
 - **The thesaurus picker no longer reveals how many links a record outside your projects holds.**
 
     When a relation field opens the thesaurus as a picker, the tree shows how many more terms
@@ -358,6 +360,10 @@ Merged since the last release; these ship with the next one.
 
     The drawing layer saved over an image (its SVG overlay) is now read as XML before it is written: anything other than drawing markup — a script in any namespace, an HTML element, an event handler, a disguised `javascript:` link — refuses the save, where before only some spellings were caught. On Apache without `mod_headers`, the drawing overlays are no longer served at all (images show without their drawing) until `mod_headers` is enabled, because they could not be served with their protective headers.
 
+- **Each user's upload area now has a size limit, and abandoned uploads are cleaned up for everyone.**
+
+    Files uploaded but not yet imported, and unfinished uploads, now count against a per-user limit, `DEDALO_UPLOAD_STAGING_QUOTA_BYTES` (20 GB by default, `0` switches it off). An upload that would go past it is refused with a message telling the user to import or remove staged files first. Unfinished uploads untouched for 24 hours are now collected for every user, by a sweep that runs at most once an hour when anyone uploads or opens an upload list. Before, they were only collected when the same user opened the same upload list again. Files waiting to be imported are never removed.
+
 #### Changed
 
 - **The maintenance manual now lists changing the media access mode as the superuser's operation, which it always was.**
@@ -388,6 +394,8 @@ Merged since the last release; these ship with the next one.
 - **A slow or oversized answer from an AI provider can no longer hold a request forever.**
 
     The grounded-answer action's time limit stopped counting as soon as the provider started answering, so a provider that stopped halfway kept the request open for ever, with its AI budget reservation held. No AI provider answer had a size limit either. Every answer from a language model, an embedding service or an image encoder is now read within its time limit and refused past 32 MiB. A grounded answer that runs out of time ends with an error that says so.
+
+    Wire contract: `WC-2026-12-11-ai-provider-body-bounds`.
 
 - **The AI spending limit now counts every token the provider bills, including prompt-cache writes.**
 
@@ -860,6 +868,8 @@ Merged since the last release; these ship with the next one.
 
     A change plan proposed by the assistant can create a record and then refer to it before it exists, with `{ref: "<step id>"}`. The reference was accepted anywhere in the plan, so it could stand for a record of another section, or for a value that is not a record id. It is now accepted only as the `section_id` of a target whose `section_tipo` is the section the referenced step creates. Any other use refuses the whole plan before anything is written.
 
+    Wire contract: `WC-2026-10-01-change-plan-write-door`.
+
 - **A thesaurus search answer now says which levels it cut, and how far each one goes.**
 
     A search tree shows at most 300 siblings per level and 5000 nodes in all. The answer now
@@ -918,8 +928,9 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 39 entries"
+??? note "Wire contract — 40 entries"
 
+    - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
     - `WC-2026-12-11-boot-unread-data-version`
     - `WC-2026-12-11-destructive-door-image-update-outstanding`

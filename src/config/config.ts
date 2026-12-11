@@ -377,6 +377,12 @@ export interface MediaUploadConfig {
 	readonly maxSizeBytes: number;
 	/** Session cache expiry in minutes, reported verbatim by get_system_info (DEDALO_SESSION_CACHE_EXPIRE). */
 	readonly sessionCacheExpire: number;
+	/**
+	 * Bytes one user may hold staged at once, in-flight parts included
+	 * (DEDALO_UPLOAD_STAGING_QUOTA_BYTES, RCY-115); 0 = no quota. Never below
+	 * maxSizeBytes in effect (media/ingest/staging_quota.ts).
+	 */
+	readonly stagingQuotaBytes: number;
 }
 
 /** The whole media catalog (engineering/MEDIA_SPEC.md §3). */
@@ -1002,6 +1008,7 @@ function buildMediaConfig(): MediaConfig {
 			tmpSubdir: readString('DEDALO_UPLOAD_TMP_SUBDIR'),
 			maxSizeBytes: readNumber('DEDALO_UPLOAD_MAX_SIZE_BYTES'),
 			sessionCacheExpire: readNumber('DEDALO_SESSION_CACHE_EXPIRE'),
+			stagingQuotaBytes: readNumber('DEDALO_UPLOAD_STAGING_QUOTA_BYTES'),
 		}),
 	});
 }

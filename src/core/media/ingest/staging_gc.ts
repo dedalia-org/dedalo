@@ -24,14 +24,34 @@
  * institutional policy, and the value only has to be far larger than any
  * possible client-side stall — which it is by three orders of magnitude.
  *
- * WHERE IT RUNS. On `listStagedFiles` (the upload queue calls it on every
- * render, so it is the natural low-frequency hook, once per key_dir), and on a
- * completed join. It NEVER walks another user's tree: every entry point takes
- * the user id from the session and rebuilds the path through `stagingDir`.
+ * WHERE IT RUNS (RCY-115 / RCX-091). Per (user, key_dir): on `listStagedFiles`
+ * and on a completed join — the caller's own tree, path rebuilt through
+ * `stagingDir`. INSTALL-WIDE: {@link maybeSweepAllStaging} walks EVERY user's
+ * every key_dir, at most once per {@link STAGING_SWEEP_INTERVAL_MS}, from every
+ * upload request and every listing (any user's) — so an abandoned transfer of a
+ * user who never comes back, or of a key_dir nobody lists again, is collected
+ * too. The throttle is a FILE, not process state: the mtime of
+ * `<staging base>/.last_sweep` — so two engine instances on one media tree share
+ * it, and a restart does not reset it. Before RCX-091 only the per-(user,
+ * key_dir) hooks existed, and a quarantined transfer the error sentences said
+ * "the 24 h sweep" collects was collected only if that same user re-listed that
+ * same key_dir. COMPLETED staged files are never collected (a curator's batch
+ * may wait days for its import); their total is bounded per user by the staging
+ * quota (staging_quota.ts).
  */
 
-import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
+import {
+	closeSync,
+	existsSync,
+	openSync,
+	readdirSync,
+	rmSync,
+	statSync,
+	utimesSync,
+} from 'node:fs';
 import { resolve, sep } from 'node:path';
+import { config } from '../../../config/config.ts';
+import { requireMediaRoot } from '../path.ts';
 import { sanitizeSegment, stagingDir } from './add_file.ts';
 import { pruneOrphanStagedNames } from './staged_name_record.ts';
 
@@ -169,4 +189,70 @@ export function cancelStagedUpload(
 	if (!existsSync(dir)) return false;
 	rmSync(dir, { recursive: true, force: true });
 	return true;
+}
+
+/** How often, at most, the install-wide sweep walks every user's staging tree. */
+export const STAGING_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
+
+/** The throttle file, beside the per-user dirs (a dotfile: never a user id). */
+export const STAGING_SWEEP_STAMP = '.last_sweep';
+
+/** `<media root>/<tmpSubdir>` — the base every user's staging dir lives under. */
+export function stagingBase(mediaRoot?: string): string {
+	return resolve(requireMediaRoot(mediaRoot), config.media.upload.tmpSubdir);
+}
+
+/**
+ * Sweep every user's every key_dir — at most once per interval (RCY-115). Claims
+ * the interval FIRST (the stamp's mtime moves to `now`), so concurrent requests
+ * do not all walk the tree; a lost race only means two walks, and a walk is
+ * idempotent. Returns how many artifacts were removed (0 when throttled).
+ * Best effort by contract: never throws (an upload or a listing calls it).
+ */
+export function maybeSweepAllStaging(mediaRoot?: string, now: number = Date.now()): number {
+	try {
+		const base = stagingBase(mediaRoot);
+		if (!existsSync(base)) return 0;
+		if (!claimSweepInterval(resolve(base, STAGING_SWEEP_STAMP), now)) return 0;
+		return sweepAllStaging(base, mediaRoot, now);
+	} catch (error) {
+		console.warn('[staging_gc] install-wide sweep failed:', (error as Error).message);
+		return 0;
+	}
+}
+
+/** True (and the stamp moved to `now`) when the last sweep is older than the interval. */
+function claimSweepInterval(stamp: string, now: number): boolean {
+	let last = 0;
+	try {
+		last = statSync(stamp).mtimeMs;
+	} catch {
+		closeSync(openSync(stamp, 'a')); // first sweep on this tree
+	}
+	if (now - last < STAGING_SWEEP_INTERVAL_MS) return false;
+	const at = new Date(now);
+	utimesSync(stamp, at, at);
+	return true;
+}
+
+/** Walk `<base>/<user id>/<key_dir>` and sweep each — the user id re-parsed, never trusted. */
+function sweepAllStaging(base: string, mediaRoot: string | undefined, now: number): number {
+	let removed = 0;
+	for (const userEntry of safeReaddir(base)) {
+		const userId = Number(userEntry);
+		if (!/^-?[1-9][0-9]*$/.test(userEntry) || !Number.isSafeInteger(userId)) continue;
+		for (const keyDir of safeReaddir(resolve(base, userEntry))) {
+			removed += sweepStagedOrphans(userId, keyDir, mediaRoot, now);
+		}
+	}
+	return removed;
+}
+
+/** readdir that answers [] for an unreadable or vanished directory. */
+function safeReaddir(dir: string): string[] {
+	try {
+		return readdirSync(dir);
+	} catch {
+		return [];
+	}
 }

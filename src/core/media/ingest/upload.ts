@@ -79,6 +79,7 @@ import { MEDIA_FILENAME_GRAMMAR } from '../protection.ts';
 import { sanitizeSegment, stagingDir } from './add_file.ts';
 import { forgetStagedDisplayName, recordStagedDisplayName } from './staged_name_record.ts';
 import { sweepStagedOrphans, UPLOAD_DIR_PREFIX, uploadArtifactDir } from './staging_gc.ts';
+import { assertStagingQuota } from './staging_quota.ts';
 
 /** The parsed upload request fields. */
 export interface ParsedUpload {
@@ -603,6 +604,9 @@ export function receiveUpload(
 	const uploadId = resolveUploadId(parsed);
 	const dir = stagingDir(userId, parsed.keyDir, mediaRoot);
 	const upDir = uploadArtifactDir(userId, parsed.keyDir, uploadId, mediaRoot);
+	// THE USER'S STAGING QUOTA (RCY-115), before any byte is written: the transfer
+	// cap below bounds ONE upload, this bounds everything the user holds staged.
+	assertStagingQuota(userId, parsed.blob.length, mediaRoot);
 	if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o750 });
 	const proposal = stagedTmpName(parsed.fileName);
 	// TWO NAMES, TWO PURPOSES: `proposal` is the filesystem segment, `name` is the

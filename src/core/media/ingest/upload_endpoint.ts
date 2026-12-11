@@ -28,6 +28,7 @@ import type { Session } from '../../security/session_store.ts';
 import { verifyCsrf } from '../../security/session_store.ts';
 import { authorizeRecordAccess, type RecordGrant } from '../../security/write_door.ts';
 import { createStagedThumbnail } from './staged_thumbnail.ts';
+import { maybeSweepAllStaging } from './staging_gc.ts';
 import {
 	assertWebImageFormat,
 	parseUploadRequest,
@@ -84,6 +85,10 @@ export async function handleMediaUpload(
 	if (!verifyCsrf(session, csrfCandidate) && !verifyCsrf(session, parsed.csrfToken)) {
 		return refusal(new DedaloError('auth.csrf_failed'), requestId);
 	}
+	// THE INSTALL-WIDE STAGING SWEEP (RCY-115): at most hourly, every user's every
+	// key_dir — BEFORE the receipt, so abandoned bytes stop counting against the
+	// staging quota the receipt checks (staging_quota.ts). Never throws.
+	maybeSweepAllStaging();
 	// Rich-text editor image (CKEditor SimpleUploadAdapter, PHP `case 'web'`): its
 	// wire is a bare { url } — the adapter reads `url`, or `error.message` on refusal.
 	if (parsed.keyDir === WEB_IMAGE_KEY_DIR) {

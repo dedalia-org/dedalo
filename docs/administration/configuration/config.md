@@ -2120,7 +2120,7 @@ This parameter defines the largest file, in BYTES, that Dédalo will accept in a
 
 The limit is enforced at three points, and it is a ceiling on the FILE, not on one request. The server publishes it to the client (the upload service reads it when it starts), so the interface can refuse an oversize file before a single byte travels and tell the user why; the server checks the size of every part it receives, so a single oversize request is refused whatever the client believes; and, because a chunked upload is many requests, the server also keeps a running total per transfer and sums the parts before it assembles them, so a file that only exceeds the limit once its chunks are added together is refused too.
 
-A transfer refused for size is QUARANTINED, never deleted: the parts already received stay on disk under a rejection marker, and are released by cancelling the upload or by the ordinary 24 h sweep of staged files.
+A transfer refused for size is QUARANTINED, never deleted: the parts already received stay on disk under a rejection marker, and are released by cancelling the upload or collected once nothing has touched them for 24 hours (see `DEDALO_UPLOAD_STAGING_QUOTA_BYTES` for when that sweep runs). Until then they count against the user's staging quota.
 
 By default the limit is 2 GB (`2147483648`). Raise it for collections of long, high-resolution video. The web server in front of Dédalo limits each upload REQUEST, not the file: the client sends a file in chunks (DEDALO_UPLOAD_SERVICE_CHUNK_FILES), and the shipped sites allow one chunk up to `SERVER_MAX_BODY_BYTES` plus headroom. Chunking is what keeps a single request small; it does not raise this ceiling.
 
@@ -2129,6 +2129,24 @@ DEDALO_UPLOAD_MAX_SIZE_BYTES=2147483648
 ```
 
 *Default: 2147483648*
+
+---
+
+### Defining the upload staging quota per user
+
+DEDALO_UPLOAD_STAGING_QUOTA_BYTES `int`
+
+This parameter defines how many bytes of uploaded files one user may hold on the server, waiting to be processed, at the same time.
+
+An upload is first STAGED: its parts, and then the assembled file, wait in the user's upload area until a tool (the upload or the import tool) moves them into the archive. Everything a user has staged counts: finished files not yet imported, transfers still arriving, and transfers that were stopped or refused and are waiting to be collected. A part that would take the user past this amount is refused before it is written, with a message that says so; the upload succeeds again once the user imports or removes staged files, or abandoned transfers have been collected. Abandoned transfers are collected once nothing has touched them for 24 hours, by a sweep that runs over every user's upload area at most once an hour, whenever anyone uploads or opens an upload list. Finished files waiting for import are never removed by it.
+
+Twenty gigabytes by default — ten files of the default maximum upload size. A value smaller than `DEDALO_UPLOAD_MAX_SIZE_BYTES` acts as that size: one file of the maximum size always fits. Set `0` to switch the quota off; size the media volume for this amount times the number of users who upload at once.
+
+```bash
+DEDALO_UPLOAD_STAGING_QUOTA_BYTES=21474836480
+```
+
+*Default: 21474836480*
 
 ---
 

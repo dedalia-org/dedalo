@@ -903,6 +903,9 @@ export const NEW_IN_V7: readonly string[] = [
 	'MEDIA_TREE_BOOT_BUDGET_MS',
 	'DEDALO_UPLOAD_TMP_SUBDIR',
 	'DEDALO_UPLOAD_MAX_SIZE_BYTES',
+	// The per-user staging quota (RCY-115). NEW_IN_V7 by construction: v6 bounded
+	// nothing a user staged, so there is no v6 constant this could be a rename of.
+	'DEDALO_UPLOAD_STAGING_QUOTA_BYTES',
 	// v6 shipped *_ALTERNATIVE_EXTENSIONS only for image and pdf; v7 has all five.
 	'DEDALO_AV_ALTERNATIVE_EXTENSIONS',
 	'DEDALO_SVG_ALTERNATIVE_EXTENSIONS',
