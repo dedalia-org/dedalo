@@ -27,8 +27,14 @@ import { widget } from '../../src/core/area_maintenance/widgets/register_tools.t
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { TIPO, TOOLS_REGISTER_SECTION_TIPO } from '../../src/core/tools/ontology_map.ts';
 import { listToolDirectories } from '../../src/core/tools/register.ts';
+import {
+	buildToolElementContext,
+	getSuperuserUserTools,
+	resetRegistryCache,
+} from '../../src/core/tools/registry.ts';
 
 const ADMIN: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true } as Principal;
 
@@ -38,12 +44,41 @@ const GHOST_SECTION_ID = 999_702;
 const GHOST_VERSION = '9.9.9';
 const GHOST_DEVELOPER = 'ghost row (test scratch)';
 
+/**
+ * RCX-294 class (the readers' half): a LEGACY TWIN — two dd1324 rows of one name.
+ * The LOW row is inactive (the admin switched the tool off: the writer addresses
+ * the lowest row), the HIGH twin still says active and is planted FIRST so heap
+ * order disagrees with id order. Every reader must treat the lowest row as the
+ * tool: the panel lists it once and names the twin, and no reader offers the
+ * tool on the twin's Active flag.
+ */
+const TWIN = 'tool_zz_twin_registry';
+const TWIN_LOW_ID = 999_703;
+const TWIN_HIGH_ID = 999_704;
+const ACTIVE_YES = [{ section_tipo: 'dd64', section_id: '1', type: 'dd96' }];
+const ACTIVE_NO = [{ section_tipo: 'dd64', section_id: '2', type: 'dd96' }];
+
 async function cleanGhost(): Promise<void> {
 	await sql`
 		DELETE FROM matrix_tools
 		WHERE section_tipo = ${TOOLS_REGISTER_SECTION_TIPO}
-		  AND section_id = ${GHOST_SECTION_ID}
+		  AND section_id IN (${GHOST_SECTION_ID}, ${TWIN_LOW_ID}, ${TWIN_HIGH_ID})
 	`;
+}
+
+async function plantTwin(sectionId: number, active: typeof ACTIVE_YES): Promise<void> {
+	await sql.unsafe(
+		`INSERT INTO matrix_tools (section_tipo, section_id, string, relation, misc)
+		 VALUES ($1, $2, $3::text::jsonb, $4::text::jsonb, $5::text::jsonb)`,
+		[
+			TOOLS_REGISTER_SECTION_TIPO,
+			sectionId,
+			encodeForJsonb({ [TIPO.NAME]: [{ id: 1, value: TWIN }] }),
+			encodeForJsonb({ [TIPO.ACTIVE]: active, [TIPO.ALWAYS_ACTIVE]: ACTIVE_YES }),
+			// which row a reader used, visible in its answer
+			encodeForJsonb({ [TIPO.PROPERTIES]: [{ id: 1, value: { zz_row: sectionId } }] }),
+		],
+	);
 }
 
 beforeAll(async () => {
@@ -65,7 +100,17 @@ beforeAll(async () => {
 	);
 });
 
-afterAll(cleanGhost);
+beforeAll(async () => {
+	await assertTestDatabase('register_tools_panel twin rows');
+	await plantTwin(TWIN_HIGH_ID, ACTIVE_YES);
+	await plantTwin(TWIN_LOW_ID, ACTIVE_NO);
+	resetRegistryCache();
+});
+
+afterAll(async () => {
+	await cleanGhost();
+	resetRegistryCache();
+});
 
 interface ToolListItem {
 	name: string;
@@ -130,8 +175,8 @@ describe('register_tools get_value', () => {
 		for (const item of datalist) {
 			expect(item.on_disk).toBe(onDisk.has(item.name));
 			if (!item.on_disk) {
-				// The client keys the disabled checkbox off this warning.
-				expect(item.warning).toBe('Not found on disk');
+				// The warning names it (the client disables the checkbox off on_disk).
+				expect(item.warning?.startsWith('Not found on disk')).toBe(true);
 			}
 		}
 	});
@@ -155,6 +200,25 @@ describe('register_tools get_value', () => {
 			// No directory ⇒ the importer cannot reach it; the button is not the fix.
 			state: 'missing',
 		});
+	});
+
+	test('RCX-294: a legacy twin is listed ONCE, as its lowest row (inactive), with the twin named', async () => {
+		const { datalist } = await panel();
+		const rows = datalist.filter((item) => item.name === TWIN);
+		expect(rows).toHaveLength(1);
+		expect(rows[0]?.active).toBe(false);
+		expect(rows[0]?.warning).toBe(
+			`Not found on disk; Duplicate registry records ${TWIN_HIGH_ID} are ignored (the lowest record is the tool)`,
+		);
+	});
+
+	test('RCX-294: no reader offers the tool on the higher twin’s Active flag (always_active included)', async () => {
+		resetRegistryCache();
+		const names = (await getSuperuserUserTools()).map((tool) => tool.name);
+		expect(names).not.toContain(TWIN);
+		// the element context by name addresses the lowest row (never an arbitrary twin)
+		const context = await buildToolElementContext(TWIN);
+		expect(context?.properties).toEqual({ zz_row: TWIN_LOW_ID });
 	});
 
 	/**

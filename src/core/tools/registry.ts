@@ -296,19 +296,28 @@ async function readActiveToolRows(): Promise<(ToolRow & { section_id: number })[
 	// surface), so it stays interpolated as the jsonb key.
 	const queryParams: string[] = [TOOLS_REGISTER_SECTION_TIPO];
 	const activeClause = composeContains(
-		`relation->'${TIPO.ACTIVE}'`,
+		`t.relation->'${TIPO.ACTIVE}'`,
 		[locatorJsonVariants({ section_id: 1, section_tipo: 'dd64' }).map((json) => `[${json}]`)],
 		(payload) => {
 			queryParams.push(payload);
 			return `$${queryParams.length}`;
 		},
 	);
+	// ONE ROW PER NAME (RCX-294 class, the readers' half): the LOWEST section_id
+	// of a name is the tool — the row writeRegistryRecord addresses under its lock.
+	// A higher twin (a legacy duplicate) is never offered or authorized on its own
+	// Active flag, so an admin's Active=off on the tool reaches every reader.
 	const rows = (await sql.unsafe(
-		`SELECT section_id, string, misc, relation
-		 FROM matrix_tools
-		 WHERE section_tipo = $1
+		`SELECT t.section_id, t.string, t.misc, t.relation
+		 FROM matrix_tools t
+		 WHERE t.section_tipo = $1
 		   AND ${activeClause}
-		 ORDER BY section_id`,
+		   AND NOT EXISTS (
+		     SELECT 1 FROM matrix_tools twin
+		      WHERE twin.section_tipo = t.section_tipo
+		        AND twin.section_id < t.section_id
+		        AND twin.string->'${TIPO.NAME}'->0->>'value' = t.string->'${TIPO.NAME}'->0->>'value')
+		 ORDER BY t.section_id`,
 		queryParams,
 	)) as (ToolRow & { section_id: number })[];
 	return rows;
@@ -721,8 +730,9 @@ export async function buildToolElementContext(
 		FROM matrix_tools
 		WHERE section_tipo = ${TOOLS_REGISTER_SECTION_TIPO}
 		  AND string->${TIPO.NAME}->0->>'value' = ${name}
+		ORDER BY section_id
 		LIMIT 1
-	`) as ToolRow[];
+	`) as ToolRow[]; // the lowest twin IS the tool (RCX-294 class)
 	const row = rows[0];
 	if (row === undefined) return null;
 	// A tool hidden on this deployment has no element context either (open_tool by name).

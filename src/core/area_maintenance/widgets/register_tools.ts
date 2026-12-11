@@ -85,21 +85,56 @@ function summarizeRegistryState(datalist: ToolListItem[]): RegistryStateSummary 
  * widget's danger badge, which are the panel's whole reason to exist.
  * Component tipos come from tool_ontology_map — never inline a registry tipo here.
  */
+/** One dd1324 row as the panel reads it. */
+interface RegistryPanelRow {
+	section_id: number;
+	name: string | null;
+	version: string | null;
+	developer: string | null;
+	active_id: string | null;
+}
+
+/** name → the section_ids of its HIGHER twins (rows in section_id order; the first is the tool). */
+export function duplicateRegistryIds(
+	rows: readonly Pick<RegistryPanelRow, 'section_id' | 'name'>[],
+): Map<string, number[]> {
+	const seen = new Set<string>();
+	const twins = new Map<string, number[]>();
+	for (const row of rows) {
+		if (row.name === null || row.name === '') continue;
+		if (!seen.has(row.name)) {
+			seen.add(row.name);
+			continue;
+		}
+		twins.set(row.name, [...(twins.get(row.name) ?? []), Number(row.section_id)]);
+	}
+	return twins;
+}
+
+/** The row's warning: missing directory and/or ignored duplicate registry rows. */
+function panelWarning(present: boolean, twinIds: number[] | undefined): string | null {
+	const parts: string[] = [];
+	if (!present) parts.push('Not found on disk');
+	if (twinIds !== undefined)
+		parts.push(
+			`Duplicate registry records ${twinIds.join(', ')} are ignored (the lowest record is the tool)`,
+		);
+	return parts.length === 0 ? null : parts.join('; ');
+}
+
 async function registerToolsGetValue(): Promise<WidgetResponse> {
 	const rows = (await sql.unsafe(
-		`SELECT string->'${TIPO.NAME}'->0->>'value' AS name,
+		`SELECT section_id,
+		        string->'${TIPO.NAME}'->0->>'value' AS name,
 		        string->'${TIPO.VERSION}'->0->>'value' AS version,
 		        string->'${TIPO.DEVELOPER}'->0->>'value' AS developer,
 		        relation->'${TIPO.ACTIVE}'->0->>'section_id' AS active_id
 		 FROM matrix_tools
-		 WHERE section_tipo = $1`,
+		 WHERE section_tipo = $1
+		 ORDER BY section_id`,
 		[TOOLS_REGISTER_SECTION_TIPO],
-	)) as {
-		name: string | null;
-		version: string | null;
-		developer: string | null;
-		active_id: string | null;
-	}[];
+	)) as RegistryPanelRow[];
+	const twins = duplicateRegistryIds(rows);
 
 	// Cold path (a panel load), so the importer's scanner is loaded lazily —
 	// dynamic-import rationale 3, engineering/CONVENTIONS.md §2.
@@ -116,14 +151,16 @@ async function registerToolsGetValue(): Promise<WidgetResponse> {
 	const datalist: ToolListItem[] = [];
 	const registered = new Set<string>();
 	for (const row of rows) {
-		if (row.name === null || row.name === '') continue;
+		// ONE ROW PER NAME (RCX-294 class): the lowest section_id is the tool every
+		// reader and the writer address; a higher twin is named in its warning.
+		if (row.name === null || row.name === '' || registered.has(row.name)) continue;
 		registered.add(row.name);
 		const present = onDisk.has(row.name);
 		// No directory ⇒ nothing declares a version; the row is registry-only.
 		const declaredVersion = present ? (declared.get(row.name) ?? null) : null;
 		datalist.push({
 			name: row.name,
-			warning: present ? null : 'Not found on disk',
+			warning: panelWarning(present, twins.get(row.name)),
 			version: declaredVersion,
 			developer: row.developer,
 			installed_version: row.version,

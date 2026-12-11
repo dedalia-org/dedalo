@@ -694,6 +694,16 @@ Merged since the last release; these ship with the next one.
     The run also checks that no process of the service user is left. If one is, the run halts
     before it changes anything, as it already did for the earlier owners.
 
+- **A tool switched off in Register tools stays off even when the registry holds a duplicate record for it.**
+
+    An older registry could hold two records for the same tool. Register tools changed the first
+    one, but the toolbars and the permission check kept reading the second, so a tool you
+    switched off could still appear and open. Every part of the application now reads only the
+    first record of each tool. The Register tools list shows such a tool once and names the
+    duplicate records it ignores, so you can delete them.
+
+    Wire contract: `WC-2026-12-11-tool-registry-one-row-per-name`.
+
 - **Withdrawing a record from the public site is now judged the way it was published, so fewer withdrawn records stay online.**
 
     Several cases could leave a deleted or unpublished record online while the system reported it
@@ -825,7 +835,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 35 entries"
+??? note "Wire contract — 36 entries"
 
     - `WC-2026-12-11-ai-usage-billed-total`
     - `WC-2026-12-11-boot-unread-data-version`
@@ -859,6 +869,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-retry-drain-single-flight`
     - `WC-2026-12-11-run-door-rollback-ordered`
     - `WC-2026-12-11-search-bounds-and-identity`
+    - `WC-2026-12-11-tool-registry-one-row-per-name`
     - `WC-2026-12-11-unpublish-identity-and-gate`
     - `WC-2026-12-11-update-run-rollback-order-and-previous-tree`
     - `WC-2026-12-11-update-status-swap-location-lines`
