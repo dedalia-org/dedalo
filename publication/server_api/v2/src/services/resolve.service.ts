@@ -646,7 +646,8 @@ function foldKey(id: string): string {
  * The rows the ids name (`rows`, each once) and `rowsFor(id)`: every lang variant under the
  * id, in fetch order. Read in chunks of MAX_RESOLVE_ROWS distinct ids, so no statement is
  * wider than the per-cell bound it replaced — batching cuts the statement COUNT, never
- * widens one. Each row's own weight is recorded in `costs` for placeRows.
+ * widens one. Each row's own weight is recorded in `costs` for placeRows — by fetchRowsByIds,
+ * from the RAW row, before it is decoded (decodeWeighed, RCY-020).
  */
 async function fetchIndexedRows(
   db: string,
@@ -659,10 +660,9 @@ async function fetchIndexedRows(
   const distinct = [...new Map(ids.map(id => [idKey(id, matchColumn), id])).values()];
   const rows: Record<string, unknown>[] = [];
   for (let i = 0; i < distinct.length; i += MAX_RESOLVE_ROWS) {
-    rows.push(...await fetchRowsByIds(db, table, matchColumn, distinct.slice(i, i + MAX_RESOLVE_ROWS), lang, notices));
+    rows.push(...await fetchRowsByIds(db, table, matchColumn, distinct.slice(i, i + MAX_RESOLVE_ROWS), lang, notices, costs));
   }
   const exact = groupBy(rows, row => idKey(row[matchColumn], matchColumn));
-  for (const row of rows) costs.set(row, { rows: 1, bytes: estimateResultBytes([row]) });
   if (matchColumn === COLUMNS.SECTION_ID) return { rows, rowsFor: id => exact.get(idKey(id, matchColumn)) ?? [] };
 
   const folded = groupBy(rows, row => foldKey(String(row[matchColumn])));
@@ -705,6 +705,8 @@ async function fetchRowsByIds(
   ids: (number | string)[],
   lang: string | undefined,
   notices: ResolveNotice[],
+  /** Where each fetched row's weight is recorded for placeRows (absent: no copies are placed). */
+  costs?: RowCosts,
 ): Promise<Record<string, unknown>[]> {
   const coerced: (number | string)[] = matchColumn === COLUMNS.SECTION_ID
     ? ids.map(id => Number(id))
@@ -714,7 +716,7 @@ async function fetchRowsByIds(
   // A column that is not a record key may match several records per id: the last one wins,
   // with an alert (owner ruling 2026-12-06). `section_id` is the key by definition.
   if (matchColumn !== COLUMNS.SECTION_ID && !(await columnIsRecordKey(db, table, matchColumn))) {
-    return fetchLastMatches(db, table, matchColumn, params, notices, lang);
+    return fetchLastMatches(db, table, matchColumn, params, notices, lang, costs);
   }
   const placeholders = params.map(() => '?').join(',');
 
@@ -734,7 +736,22 @@ async function fetchRowsByIds(
       { columns },
     );
   });
-  return parseJsonStrings(rows as Record<string, unknown>[]);
+  return decodeWeighed(rows as Record<string, unknown>[], costs);
+}
+
+/**
+ * Decode fetched rows (utils/parse-json), recording each row's weight FIRST (RCY-020): the RAW
+ * row — JSON-in-TEXT still a string, by length — is the shape db/pool.ts chargeResult charged
+ * for the row's first copy, so every further copy placeRows charges weighs the same. Weighed
+ * after decode, a multi-megabyte relation array was one non-string value at the scalar cost,
+ * and a popular row placed under a thousand holders serialised gigabytes past the budget.
+ * parseJsonStrings decodes IN PLACE, so the recorded row is the very object placed.
+ */
+function decodeWeighed(rows: Record<string, unknown>[], costs: RowCosts | undefined): Record<string, unknown>[] {
+  if (costs !== undefined) {
+    for (const row of rows) costs.set(row, { rows: 1, bytes: estimateResultBytes([row]) });
+  }
+  return parseJsonStrings(rows);
 }
 
 /**
@@ -766,6 +783,7 @@ async function fetchLastMatches(
   params: (number | string)[],
   notices: ResolveNotice[],
   lang: string | undefined,
+  costs?: RowCosts,
 ): Promise<Record<string, unknown>[]> {
   const placeholders = params.map(() => '?').join(',');
   const match = `\`${matchColumn}\``;
@@ -809,7 +827,7 @@ async function fetchLastMatches(
       { columns },
     );
   });
-  return parseJsonStrings(rows as Record<string, unknown>[]);
+  return decodeWeighed(rows as Record<string, unknown>[], costs);
 }
 
 /**

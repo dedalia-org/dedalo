@@ -76,7 +76,7 @@ Several independent caps keep a single request (or a flood of them) from monopol
 | Resolve-map keys | `10` columns per request (`MAX_RESOLVE_KEYS`) | request `resolve_*` param |
 | Database statements per request | `500` (`MAX_QUERIES_PER_REQUEST`) → `429` | — |
 | Rows read per request | `20000` (`MAX_ROWS_PER_REQUEST`) → `413` | — |
-| Data read per request | ~32 MB (`MAX_RESULT_BYTES_PER_REQUEST`, estimated from the rows) → `413` | — |
+| Data read per request | ~32 MB (`MAX_RESULT_BYTES_PER_REQUEST`, estimated from the rows as read; a resolved row placed under several cells is charged once per copy at that same weight) → `413` | — |
 | Rows per resolve statement | related ids × `32` (`MAX_RESOLVE_ROWS_PER_ID`) | — |
 | Resolve target column | one record per id: on a column that is not alone a unique index the last match (highest `section_id`) wins, reported in `notices` (one per value, at most 50, then a count) and logged | request `resolve_relations` |
 | MCP JSON-RPC batch | `20` messages, one rate-limit token each, run one at a time | — |

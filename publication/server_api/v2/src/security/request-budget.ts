@@ -165,19 +165,41 @@ const SCALAR_BYTES = 8;
  * value by length, binary by byteLength, other scalars at a fixed cost. An ESTIMATE (UTF-16
  * length, not UTF-8 bytes; no JSON punctuation), never an over-count of plain text — a
  * bound that errs low can only admit a little more, never refuse an honest small answer.
+ *
+ * ONE RULE FOR EVERY SHAPE (RCY-020): an object or array value — a JSON-in-TEXT cell after
+ * utils/parse-json decoded it, a fragments list a service added — is weighed by its CONTENT
+ * (its keys, strings and scalars, by the same rule), never at the scalar cost. Weighing a
+ * decoded multi-megabyte relation array at 8 bytes is how shared resolved-row copies once
+ * serialised gigabytes past the budget. A raw driver row (flat: text, numbers, binary, null)
+ * weighs exactly what it always did, so the size probe (db/result-probe.ts) still mirrors it.
+ * The input is JSON-shaped — what the driver or JSON.parse produced, so acyclic; a value
+ * reached twice is counted twice, as it is serialised twice.
  */
 export function estimateResultBytes(rows: readonly Record<string, unknown>[]): number {
+  return structureBytes(rows);
+}
+
+/** Every key (an array's indices are not serialised) and every leaf of `root`, iteratively. */
+function structureBytes(root: object): number {
   let total = 0;
-  for (const row of rows) {
-    for (const key in row) {
-      total += key.length + valueBytes(row[key]);
+  const pending: object[] = [root];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    const isArray = Array.isArray(node);
+    for (const key in node) {
+      if (!isArray) total += key.length;
+      total += leafBytes((node as Record<string, unknown>)[key], pending);
     }
   }
   return total;
 }
 
-function valueBytes(value: unknown): number {
+/** A leaf's weight; a nested object or array is queued (weighed by its content) instead. */
+function leafBytes(value: unknown, pending: object[]): number {
   if (typeof value === 'string') return value.length;
   if (value instanceof Uint8Array) return value.byteLength;
+  if (typeof value === 'object' && value !== null) {
+    pending.push(value);
+    return 0;
+  }
   return SCALAR_BYTES;
 }
