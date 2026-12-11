@@ -52,6 +52,7 @@
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getServerState } from '../resolve/server_state.ts';
 import { type Principal, SUPERUSER_ID } from '../security/permissions.ts';
+import { requestOutstanding } from './image_update_channel.ts';
 import { requireFreshBackup } from './preconditions.ts';
 import { blockingRun, updateRunsRoot } from './run/journal.ts';
 import { tryAcquireUpdateRunLock, type UpdateRunLock } from './run/lock.ts';
@@ -286,6 +287,8 @@ export interface DoorDeps {
 	runsRoot: string;
 	requireBackup: () => Promise<void>;
 	acquire: () => Promise<UpdateRunLock | null>;
+	/** An image update request is pending or claimed (image_update_channel requestOutstanding). */
+	imageRequestOutstanding?: () => boolean;
 }
 
 function productionDeps(): DoorDeps {
@@ -293,7 +296,23 @@ function productionDeps(): DoorDeps {
 		runsRoot: updateRunsRoot(),
 		requireBackup: () => requireFreshBackup(),
 		acquire: tryAcquireUpdateRunLock,
+		imageRequestOutstanding: () => requestOutstanding(),
 	};
+}
+
+/**
+ * No IMAGE update may be outstanding beside a destructive door (RCY-076 class, the image
+ * side): between the panel's request and the host's outcome the host updater swaps the
+ * container, which kills whatever the door started half-way. Pending (not yet claimed) or
+ * claimed, valid or not — the channel's own reading (`requestOutstanding`).
+ */
+function refuseWhileImageRequestOutstanding(outstanding: () => boolean = requestOutstanding): void {
+	if (outstanding()) {
+		throw refused(
+			'image_update_outstanding',
+			'An image update is requested or running on the host — cancel the pending request from the Update panel, or let the host finish it, first',
+		);
+	}
 }
 
 /** No update run may be in flight beside a destructive door (an unreadable journal counts). */
@@ -318,8 +337,8 @@ async function backupOrWaiver(
 }
 
 /**
- * The destructive_shared rules (superuser, maintenance, no run in flight,
- * backup or waiver), then the lock — held until the returned release is
+ * The destructive_shared rules (superuser, maintenance, no run in flight, no
+ * image update outstanding, backup or waiver), then the lock — held until the returned release is
  * called. A job door gets the lock probed and released at once: its job holds
  * it (holdUpdateRunLock).
  */
@@ -332,6 +351,7 @@ export async function enterDestructiveDoor(
 	requireSuperuser(principal, what);
 	requireMaintenance(what);
 	await refuseWhileRunInFlight(deps.runsRoot);
+	refuseWhileImageRequestOutstanding(deps.imageRequestOutstanding);
 	await backupOrWaiver(what, principal, options, deps);
 	const lock = await deps.acquire();
 	if (lock === null) {
@@ -436,6 +456,7 @@ export async function holdUpdateRunLock<T>(
 	body: () => Promise<T>,
 	acquire: () => Promise<UpdateRunLock | null> = tryAcquireUpdateRunLock,
 	runsRoot: string = updateRunsRoot(),
+	imageRequestOutstanding: () => boolean = requestOutstanding,
 ): Promise<T> {
 	const lock = await acquire();
 	if (lock === null) {
@@ -450,6 +471,8 @@ export async function holdUpdateRunLock<T>(
 		// lock cannot — a job queued at the door re-checks it once it holds the
 		// lock (review 2026-10-30 #9).
 		await refuseWhileRunInFlight(runsRoot);
+		// …and an image update requested while the job waited in the queue (RCY-076 class)
+		refuseWhileImageRequestOutstanding(imageRequestOutstanding);
 		return await body();
 	} finally {
 		await lock.release();

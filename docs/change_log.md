@@ -385,6 +385,16 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-boot-unread-data-version`.
 
+- **Destructive maintenance operations wait while an image update is requested or running.**
+
+    A container (image) update replaces the running container. An operation such as resetting a
+    hierarchy, moving a TLD or updating the data version could start after the update was
+    requested and be cut off half-way when the container was swapped. These operations now refuse
+    while an image update is pending or running: cancel the pending request in the Update panel, or
+    let the host finish the update, then run them.
+
+    Wire contract: `WC-2026-12-11-destructive-door-image-update-outstanding`.
+
 - **A field that fails during publication no longer blanks the published value.**
 
     When one field of a record could not be resolved during a publication run (a database timeout, a broken publication definition), the record was still published with that field empty, overwriting the value on the public site. The record is now held back instead: nothing is written or removed for it, the previous publication stays, and the run report names the field and says the record was skipped. The next run retries it.
@@ -806,10 +816,11 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 34 entries"
+??? note "Wire contract — 35 entries"
 
     - `WC-2026-12-11-ai-usage-billed-total`
     - `WC-2026-12-11-boot-unread-data-version`
+    - `WC-2026-12-11-destructive-door-image-update-outstanding`
     - `WC-2026-12-11-diffusion-field-failure-holds-record`
     - `WC-2026-12-11-diffusion-hop-target-frontier`
     - `WC-2026-12-11-diffusion-refuses-secret-value`
