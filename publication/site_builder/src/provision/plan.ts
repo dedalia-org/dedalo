@@ -2655,13 +2655,17 @@ export function declaredTrees(actions: readonly Action[], layout: InstanceLayout
 }
 
 /**
- * The absolute paths one argv word carries: the word itself, and the value after EVERY '=' in it
- * — `--flag=<path>`, a bare `KEY=<path>` (useradd -K, env-style operands) and the nested
- * `--flag=KEY=<path>` alike. A command reads such a value as a path whatever spells the key.
+ * The absolute paths one argv word carries: the word itself, the value after EVERY '=' in it —
+ * `--flag=<path>`, a bare `KEY=<path>` (useradd -K, env-style operands) and the nested
+ * `--flag=KEY=<path>` alike — and the suffix from its FIRST '/' (RCY-372): a getopt short option
+ * takes its value ATTACHED (`-d/<tree>`, `-t<tree>`, `-C<tree>`, bundled `-Rd/<tree>`), with no
+ * '=' and no leading '/'. A command reads such a value as a path whatever spells the option.
+ * Over-reading is a refusal of a plan that names no tree, never a tree let through.
  */
 function argvPaths(word: string): string[] {
   const values = [word];
   for (let at = word.indexOf('='); at >= 0; at = word.indexOf('=', at + 1)) values.push(word.slice(at + 1));
+  if (word.indexOf('/') > 0) values.push(word.slice(word.indexOf('/')));
   return values.filter(value => value.startsWith('/')).map(value => normalize(value));
 }
 

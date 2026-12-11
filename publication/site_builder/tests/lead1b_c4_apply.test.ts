@@ -559,11 +559,23 @@ describe('G18 — provision apply, in the spec §5 order', () => {
       expect(carried.filter(path => prefixed.some(tree => path === tree || path.startsWith(`${tree}/`))).length).toBeGreaterThanOrEqual(2);
       const commands = own.filter(action => action.kind === 'exec' || action.kind === 'user' || action.kind === 'group') as { argv: readonly string[] }[];
       expect(commands.length).toBeGreaterThan(10);
-      const under = (word: string): boolean => ownTrees.some(tree => word === tree || word.includes(`${tree}/`) || word.endsWith(`=${tree}`));
+      // A tree ANYWHERE in the word, at a path boundary (RCY-372: `-d<tree>` exactly has no '/'
+      // after it and no '=' before it) — not the law's own parse.
+      const under = (word: string): boolean =>
+        ownTrees.some(tree => {
+          for (let at = word.indexOf(tree); at >= 0; at = word.indexOf(tree, at + 1)) {
+            if ([undefined, '/'].includes(word[at + tree.length])) return true;
+          }
+          return false;
+        });
+      // the census SEES the attached spellings (and a boundary: `<tree>x` is another name)
+      const tree0 = prefixed[0] as string;
+      expect([`-d${tree0}`, `-t${tree0}/x`, `--x=${tree0}`, `${tree0}x`].map(under)).toEqual([true, true, true, false]);
       expect(commands.flatMap(command => command.argv.filter(under))).toEqual([]);
     }
 
-    // …and the law BITES: the old spelling, and each other way of naming a tree, refuses the plan.
+    // …and the law BITES: the old spelling, and each other way of naming a tree (bare, '=', KEY=,
+    // nested, attached short option), refuses the plan.
     const walk = actions.find(action => action.kind === 'exec' && action.step === 'normalise_ownership') as Extract<Action, { kind: 'exec' }>;
     const alpha = join(s.layout.roots.workspaces, 'alpha');
     // In the walk's own place, so no other law (the phase order) is what refuses.
@@ -576,6 +588,11 @@ describe('G18 — provision apply, in the spec §5 order', () => {
       ['chown', `--reference=${join(s.layout.agentStateRoot, 's1')}`, 'x'], // as a flag's value
       ['chmod', 'g+w', `/nowhere/..${alpha}`], // not normalised
       ['chmod', 'g+w', join((made[0] as { path: string }).path, 'x')], // under a directory this plan hands to an account
+      // RCY-372: a getopt short option with its value ATTACHED — no '=', no leading '/'
+      ['install', `-d${join(webspace, 'x')}`], // -d<tree>/x
+      ['install', `-t${s.layout.agentStateRoot}`, 'x'], // -t<tree>, exactly
+      ['tar', '-x', `-C${alpha}`], // -C<tree>, exactly
+      ['cp', `-Rt${alpha}`, 'x'], // bundled: -R then -t<tree>
     ]) {
       expect(() => assertPlanIsCoherent(planted(argv), s.layout), argv.join(' ')).toThrow(/names '.*', a path under a tree this instance declares/);
     }
@@ -595,6 +612,7 @@ describe('G18 — provision apply, in the spec §5 order', () => {
       [group, [...group.argv.slice(0, -1), '--prefix', alpha, group.name]], // a group command naming a workspace (groupadd -P)
       [user, [...user.argv.slice(0, -1), '-K', `HOME_X=${join(s.layout.agentStateRoot, 'x')}`, user.name]], // a bare KEY=<path> (useradd -K)
       [user, [...user.argv.slice(0, -1), `--key=HOME_X=${join(webspace, 'x')}`, user.name]], // nested --flag=KEY=<path>
+      [user, withHome([`-d${join(s.layout.agentStateRoot, 's1')}`])], // RCY-372: useradd -d<path>, attached
     ] as const) {
       expect(() => assertPlanIsCoherent(plantedIn(target, [...argv]), s.layout), `${target.kind}: ${argv.join(' ')}`).toThrow(/names '.*', a path under a tree this instance declares/);
     }
