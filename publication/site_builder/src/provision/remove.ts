@@ -49,6 +49,7 @@ import { basename, dirname, resolve } from 'node:path';
 import type { AdoptIo } from './adopt';
 import { legacyTransientUnitGlob, parseAgentIdentityName } from '../drivers/agent_identity';
 import { parseStamp } from './hash';
+import { inPinnedParent, type PinOptions } from './pinned_path';
 import { type AgentLedger, RETIRED_EXPIRE_DAYS } from './identities';
 import { agentRunGlobs } from './plan';
 import {
@@ -591,7 +592,10 @@ export interface RemovalReport {
   readonly failure: RemovalOutcome | null;
 }
 
-/** What executing a removal may do. `unlink` exists here and in no other io in the phase. */
+/**
+ * What executing a removal may do. Its `unlink` is wider than apply's in one way only: it may
+ * remove a LINK entry (the enabled vhost) — pinned all the same (`removalIo`).
+ */
 export interface RemovalIo extends AdoptIo {
   unlink(path: string): void;
 }
@@ -692,12 +696,21 @@ function firstLine(stderr: string | undefined): string {
   return line ? line.trim() : '';
 }
 
-/** The real wiring: the adopter's io plus the one door only removal has. */
-export function removalIo(base: AdoptIo): RemovalIo {
+/**
+ * The real wiring: the adopter's io plus the one door only removal has.
+ *
+ * THE UNLINK IS PINNED (RCY-108, the RCX-113 law): the parent is walked from `/` and the entry
+ * is removed by BARE NAME inside it — a link at an intermediate component that a non-root
+ * account could have planted is a refusal, never a detour into another museum's tree or /etc.
+ * Unlike `hostIo().unlink` it does NOT refuse a link at the FINAL component: what removal
+ * unlinks includes the `sites-enabled` link itself (`disabledVhosts` proves its target), and
+ * `unlink(2)` of a bare name removes that entry — it never follows it. `pin` is for gates.
+ */
+export function removalIo(base: AdoptIo, pin: PinOptions = {}): RemovalIo {
   return {
     ...base,
     unlink(path: string): void {
-      unlinkSync(path);
+      inPinnedParent(path, name => unlinkSync(name), pin, true);
     },
   };
 }

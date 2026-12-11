@@ -483,6 +483,12 @@ Two consequences worth planning for:
   `PROD_ROOT` and the webspace base are on different volumes, copy the tree yourself with
   `cp -a` (ownership, modes and symlinks preserved), remove the original, and run `adopt`
   again. This command does not copy a museum's published bytes.
+- **Only what the old daemon wrote is moved.** Each store must be a real directory, and the
+  audit trail a regular file, owned by the service user from the unit's `User=`. A symbolic
+  link anywhere on the way is refused too, in a directory root does not own alone (such as
+  `PREPROD_ROOT/.releases` pointing elsewhere). That step fails and nothing moves: these roots
+  belong to the service user, and a link planted there must never make root move another
+  tree into this museum's webspace. Inspect the path the report names, then run `adopt` again.
 
 What the run does, in order:
 

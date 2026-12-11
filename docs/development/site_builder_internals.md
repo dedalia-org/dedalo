@@ -438,6 +438,15 @@ password file, but the one place a credential value exists in the adoption path 
 `PreInstance.credentials`, kept in its own field so that "does this record carry a secret" is
 answerable by reading a type, and leaving it exactly once — into a `0600` file.
 
+**Every io the CLI wires reaches its directory pinned.** `hostIo()` walks each mutating
+door's parent from `/` (`pinned_path.ts`): a link at an intermediate component, in a directory
+that is not root's alone, is refused, never followed. `adoptIo()` and `removalIo()` spread
+`hostIo()` and add only reads, except removal's `unlink`. That `unlink` is pinned as well,
+and it may remove a link entry (the `sites-enabled` link) without following it. Adoption's
+relocate moves only a real directory or regular file owned by the pre-instance service user.
+`tests/provision_host_io.test.ts` probes every mutating door of every `*Io` factory in
+`hostDeps()`, so an override that goes back to a by-path call is red.
+
 Operator-facing procedure (declaring, provisioning, adopting, decommissioning, backups) is in
 the [site builder management page](../administration/site_builder.md).
 

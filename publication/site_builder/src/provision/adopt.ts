@@ -60,12 +60,13 @@
  * exactly once, into `io.writeFile(path, value, 0600)`.
  */
 
-import { readdirSync, readlinkSync, renameSync } from 'node:fs';
+import { readdirSync, readlinkSync } from 'node:fs';
 import { basename, dirname, join, relative, sep } from 'node:path';
 
 import { parseEnvFile } from '../env_file';
-import type { ProvisionIo } from './apply';
+import type { PathFacts, ProvisionIo } from './apply';
 import { hostIo, readRegularFile } from './apply';
+import type { PinOptions } from './pinned_path';
 import { MARKER_MODE, markedRoots, markerPath } from './plan';
 import {
   INSTANCE_MARKER,
@@ -108,7 +109,12 @@ import { parseManifest } from './schema';
  * why it declares its own narrower interface that this one satisfies.
  */
 export interface AdoptIo extends ProvisionIo {
-  /** Move a path. Never used to overwrite: every caller checks the destination first. */
+  /**
+   * Move a path. Never used to overwrite: every caller checks the destination first. It is
+   * `hostIo()`'s PINNED rename (RCY-108): both parents walked from `/`, a link a non-root
+   * account planted at an intermediate component refused — the sources live under roots the
+   * pre-instance service user owns.
+   */
   rename(from: string, to: string): void;
   /** A symlink's target, verbatim, or null when the path is not a symlink. */
   readLink(path: string): string | null;
@@ -122,9 +128,17 @@ export interface AdoptIo extends ProvisionIo {
   readInstanceMarker(root: string): string | null;
 }
 
-/** The real wiring: the provisioner's own io, plus the three doors above. */
-export function adoptIo(): AdoptIo {
-  const base = hostIo();
+/**
+ * The real wiring: the provisioner's own io, plus the three READ doors above.
+ *
+ * EVERY MUTATING DOOR IS `hostIo()`'s, never overridden here (RCY-108). `rename` included:
+ * the relocate sources sit under PREPROD_ROOT / PROD_ROOT / SITES_ROOT, roots the pre-instance
+ * service user owns, and a by-path rename let it plant `.releases -> /` and have root move
+ * `/etc` into a webspace. `pin` is for gates (PinOptions); production passes nothing.
+ * Census: tests/provision_host_io.test.ts walks every io factory `hostDeps()` wires.
+ */
+export function adoptIo(pin: PinOptions = {}): AdoptIo {
+  const base = hostIo(pin);
   return {
     readInstanceMarker(root: string): string | null {
       // The same never-blocking reader as every other provisioner read: the marker sits in
@@ -132,9 +146,6 @@ export function adoptIo(): AdoptIo {
       return readRegularFile(join(root, INSTANCE_MARKER))?.trim() || null;
     },
     ...base,
-    rename(from: string, to: string): void {
-      renameSync(from, to);
-    },
     readLink(path: string): string | null {
       try {
         return readlinkSync(path);
@@ -857,8 +868,16 @@ export type MigrationStep =
    * A tree the new layout keeps somewhere else, RENAMED whole. One rename per tree, never a
    * file-by-file copy: a rename is atomic, keeps every mode and owner inside, and either
    * happens or does not. See `migrationSteps` for the two that exist and why each moves.
+   * `entry` is what the source must BE — a real directory (a release store) or a regular
+   * file (the audit trail) owned by the pre-instance service user (`relocateTree`).
    */
-  | { readonly kind: 'relocate'; readonly what: string; readonly from: string; readonly to: string }
+  | {
+      readonly kind: 'relocate';
+      readonly what: string;
+      readonly from: string;
+      readonly to: string;
+      readonly entry: 'dir' | 'file';
+    }
   /** The served link for a relocated surface, re-made at its new address. */
   | { readonly kind: 'serve'; readonly what: string; readonly path: string; readonly target: string }
   | { readonly kind: 'secret'; readonly key: string; readonly path: string }
@@ -1003,6 +1022,7 @@ function relocations(pre: PreInstance, layout: InstanceLayout): MigrationStep[] 
         what: `site '${site.slug}'s ${surface} release store`,
         from: current.paths.storeDir,
         to: (placed as SiteLayout).releasesDir(surface),
+        entry: 'dir',
       });
       steps.push({
         kind: 'serve',
@@ -1024,6 +1044,7 @@ function relocations(pre: PreInstance, layout: InstanceLayout): MigrationStep[] 
       what: `the audit trail, out of a root the service user can unlink from`,
       from: join(pre.settings.SITES_ROOT, '.audit', AUDIT_FILE_NAME),
       to: layout.auditFile,
+      entry: 'file',
     });
   }
 
@@ -1139,7 +1160,7 @@ function runStep(step: MigrationStep, pre: PreInstance, io: AdoptIo): MigrationO
       case 'marker':
         return claimRoot(step, io);
       case 'relocate':
-        return relocateTree(step, io);
+        return relocateTree(step, pre, io);
       case 'serve':
         return serveLink(step, io);
       case 'secret':
@@ -1234,6 +1255,33 @@ function placeCredential(step: MigrationStep & { kind: 'secret' }, pre: PreInsta
   return { step, status: 'done', detail: `${step.key} placed at ${step.path}, 0600 root:root` };
 }
 
+/** What a relocate source must be, in a refusal's words. */
+const ENTRY_WORDS: Readonly<Record<'dir' | 'file', string>> = { dir: 'real directory', file: 'regular file' };
+
+/**
+ * IS THE SOURCE WHAT THE PRE-INSTANCE DAEMON LEFT? (RCY-108) — the refusal, or null.
+ *
+ * The rename itself is pinned (no link at an intermediate component a non-root account owns),
+ * which closes the redirect. This closes the substitution: the entry moved must be the KIND the
+ * step names — a real directory for a release store, a regular file for the audit trail, never
+ * a link or anything else — and owned by the pre-instance service user, the only account that
+ * ever wrote one. A store root-owned (or another account's) was not made by that daemon, and
+ * root moving it into this museum's webspace — where converge then re-owns it — is exactly what
+ * a planted tree is for. No identity read off the unit: nothing can be proved, nothing moves.
+ */
+function foreignSource(step: MigrationStep & { kind: 'relocate' }, source: PathFacts, pre: PreInstance): string | null {
+  if (source.type !== step.entry) {
+    return `'${step.from}' is a ${source.type}, not the ${ENTRY_WORDS[step.entry]} the pre-instance daemon left; nothing was moved.`;
+  }
+  // No unit, no identity: a name no account carries, so nothing can match and nothing moves.
+  const owner = pre.identity?.user ?? '(none read off the unit)';
+  if (source.owner === owner) return null;
+  return (
+    `'${step.from}' is owned by '${source.owner}', not by the pre-instance service user '${owner}' — ` +
+    `it is not a tree that daemon wrote; nothing was moved.`
+  );
+}
+
 /**
  * ONE RENAME, GUARDED FROM BOTH SIDES.
  *
@@ -1246,10 +1294,13 @@ function placeCredential(step: MigrationStep & { kind: 'secret' }, pre: PreInsta
  * `EXDEV`: it is the one failure here an operator can actually act on, and the action is
  * theirs to take — this tool does not copy a museum's published bytes.
  */
-function relocateTree(step: MigrationStep & { kind: 'relocate' }, io: AdoptIo): MigrationOutcome {
-  if (io.stat(step.from) === null) {
+function relocateTree(step: MigrationStep & { kind: 'relocate' }, pre: PreInstance, io: AdoptIo): MigrationOutcome {
+  const source = io.stat(step.from);
+  if (source === null) {
     return { step, status: 'skipped', detail: `'${step.from}' is not there — already moved, or never was` };
   }
+  const foreign = foreignSource(step, source, pre);
+  if (foreign !== null) return { step, status: 'failed', detail: foreign };
   if (io.stat(step.to) !== null) {
     return {
       step,

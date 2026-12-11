@@ -68,6 +68,12 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Published XML and RDF files are always well-formed XML.**
+
+    A control character pasted into a field (a vertical tab from a word processor, for example) used to be copied into the published XML and RDF files, and every XML reader then refused the whole file and the merged feed. Such characters are now published as the replacement character `�`. The merged XML document of a publication that spans two sections no longer repeats the `<?xml …?>` declaration in the middle of the file.
+
+    Wire contract: `WC-2026-12-11-diffusion-xml-rdf-well-formed`.
+
 - **Publication host: re-running init no longer drops a declared `audit_retention_months`.**
 
     Before, `install.sh` or `provision init` rewrote the instance declaration without
@@ -87,9 +93,10 @@ Merged since the last release; these ship with the next one.
     the curator gets the pairing refusal, and the server log carries the usual
     `PAIRING REFUSED` line naming the configuration causes.
 
-??? note "Wire contract — 1 entry"
+??? note "Wire contract — 2 entries"
 
     - `WC-2026-12-11-ai-usage-billed-total`
+    - `WC-2026-12-11-diffusion-xml-rdf-well-formed`
 
 ## 7.0.0-beta.10 — 2026-12-08
 
