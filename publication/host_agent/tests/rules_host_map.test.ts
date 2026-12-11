@@ -9,7 +9,8 @@
  * is taken and released on every path" and "configtest runs inside it" are observed.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ExecResult } from '../src/provision/exec_contract';
 import type { LockIo } from '../src/provision/lock';
@@ -432,19 +433,22 @@ describe('refusals', () => {
     expect(Bun.spawnSync(['mkfifo', fifo]).exitCode).toBe(0);
     uids.set(fifo, UID.beta);
     lstatAs.set(fifo, 'file'); // root's lstat saw beta's regular file; the open meets the FIFO
-    // A writer that opens the FIFO after 2 s: a blocking open would wait for it (in the attack: forever).
-    const writer = Bun.spawn(['sh', '-c', 'sleep 2; exec 3>"$0"; sleep 5', fifo]);
+    // A writer that opens the FIFO after 3 s: a blocking open would wait for it (in the attack: forever).
+    // It touches a MARKER just before it opens (second review of C7b, S3 #15): a blocking open can only
+    // return after the writer opened, so the marker would exist. The outcome is judged, not a stopwatch,
+    // and a correct run has 3 s of headroom on a loaded runner, not the 1 s it had.
+    const marker = join(mkdtempSync(join(tmpdir(), 'fifo_marker_')), 'writer_opened'); // outside the map tree
+    const writer = Bun.spawn(['sh', '-c', 'sleep 3; : > "$1"; exec 3>"$0"; sleep 5', fifo, marker]);
     try {
-      const started = performance.now();
       const result = await runHostMap(deps());
-      expect(performance.now() - started).toBeLessThan(1000);
+      expect(existsSync(marker), 'runHostMap returned only after a writer opened the FIFO: the open blocked').toBe(false);
       expect(result.refused).toEqual([{ instance: 'beta', reason: 'map_contribution_foreign' }]);
       expect(result.contributions.map(c => c.instance)).toEqual(['alpha']);
       expect(log).toEqual([...lockedRun, 'configtest', 'reload', 'active', 'unlock']);
     } finally {
       writer.kill();
     }
-  });
+  }, 15_000);
 
   test('RCY-106: an entry swapped for a symlink after the lstat is never followed: foreign', async () => {
     plant('alpha', contribution('alpha'), UID.alpha);

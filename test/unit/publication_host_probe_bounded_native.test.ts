@@ -130,7 +130,10 @@ describe('bounded_dir: the libc lister lists what readdir lists', () => {
 		try {
 			const best = (run: () => void): number => {
 				let min = Number.POSITIVE_INFINITY;
-				for (let attempt = 0; attempt < 3; attempt++) {
+				// best of 5 (second review of C7b, S3 #8): the minimum sheds a scheduler stall or a GC
+				// pause on a loaded runner; the bound below stays whole/4 (a lister that reads half the
+				// directory first must still go red)
+				for (let attempt = 0; attempt < 5; attempt++) {
 					const started = performance.now();
 					run();
 					min = Math.min(min, performance.now() - started);
