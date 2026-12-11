@@ -468,6 +468,42 @@ describe('3. the remaining legs, through seams', () => {
 		expect(lock.state.released).toBe(1);
 	});
 
+	// Review R3-0/R3-1: the twin for a RUN — a run journal written while the SYNC door waited
+	// (a run started in the backup window) refuses it under the lock, not only an image request.
+	test('a run journal written while a SYNC destructive door waited refuses it UNDER the lock; the lock is released', async () => {
+		setServerState({ maintenance_mode: true });
+		const root = scratchRoot();
+		const lock = lockSpy();
+		let backupAsked = false;
+		const refusal = await enterDestructiveDoor(
+			'add_hierarchy.reset_hierarchies',
+			SUPERUSER,
+			{},
+			{
+				runsRoot: root,
+				requireBackup: async () => {
+					backupAsked = true;
+				},
+				acquire: async () => {
+					await writeRunJournal(
+						root,
+						createRunJournal({
+							from: { release: '7.0.1', data: '7.0.0', model: '7.0.0' },
+							to: { release: '7.0.2', data: '7.0.0', model: '7.0.0' },
+							plan: [],
+						}),
+					);
+					return lock.acquire();
+				},
+				imageRequestOutstanding: NO_IMAGE,
+			},
+		).catch((error: unknown) => error);
+		expect(backupAsked).toBe(true);
+		expect(isDedaloError(refusal) && refusal.coordinates?.rule).toBe('run_in_flight');
+		expect(lock.state.held).toBe(false);
+		expect(lock.state.released).toBe(1);
+	});
+
 	test('#9: a job that gets the FREE lock in a run’s restart window is still refused by the journal; the lock is released', async () => {
 		const lock = lockSpy();
 		const root = scratchRoot();
