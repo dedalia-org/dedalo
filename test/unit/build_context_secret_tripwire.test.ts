@@ -667,14 +667,7 @@ describe('F. the context is not narrowed past what the engine needs', () => {
 	// image is built FROM that archive, so the image cannot hold it either). The
 	// archive is read for real, not re-derived from .gitattributes.
 	test('every tracked file is IN the context unless it sits under a named exclusion or the release archive drops it', () => {
-		const tar = Bun.spawnSync(['git', '-C', ROOT, 'archive', '--format=tar', 'HEAD'], {
-			stdout: 'pipe',
-			stderr: 'pipe',
-		});
-		expect(tar.exitCode, tar.stderr.toString()).toBe(0);
-		const listing = Bun.spawnSync(['tar', '-tf', '-'], { stdin: tar.stdout, stdout: 'pipe' });
-		expect(listing.exitCode).toBe(0);
-		const archived = new Set(listing.stdout.toString().split('\n'));
+		const archived = releaseArchiveEntries();
 		// anti-vacuity: the archive is the tree minus a small ignored remainder
 		expect(archived.size).toBeGreaterThan(4000);
 		const dropped = tracked.filter(
@@ -720,12 +713,88 @@ describe('F. the context is not narrowed past what the engine needs', () => {
 			'.bun-version',
 			'src/core/update/build_info.txt',
 		];
+		// RCY-379: present in the checkout is not shipped. The release image and the
+		// code-update zip are both built from the git archive, so each required path
+		// must be IN that archive — read for real, the same listing leg F uses.
+		const archived = releaseArchiveEntries();
 		for (const path of required) {
 			expect({ path, present: existsSync(join(ROOT, path)) }).toEqual({ path, present: true });
 			expect({ path, excluded: CONTEXT.excludes(path) }).toEqual({ path, excluded: false });
+			expect({ path, archived: archived.has(path) }).toEqual({ path, archived: true });
 		}
+	}, 60_000);
+
+	// RCY-379: the archive's drop set is not authoritative — one `export-ignore`
+	// line (nested, or a broad glob) silently removes engine code or the seed
+	// from BOTH the image and the zip while leg F, built on the archive, stays
+	// green. Every export-ignored tracked path is therefore pinned here, equal
+	// both ways: a new export-ignore is a reviewed edit of this list.
+	const EXPORT_IGNORED: ReadonlyArray<{ rule: string | RegExp; reason: string }> = [
+		{
+			rule: '.claude',
+			reason: 'agent-tooling alias SYMLINK (→ .agents/): the installer refuses symlink entries',
+		},
+		{
+			rule: 'CLAUDE.md',
+			reason: 'agent-tooling alias SYMLINK (→ AGENTS.md): the installer refuses symlink entries',
+		},
+		{
+			rule: /^TODO-[^/]+\.md$/,
+			reason: 'root developer hand-off notes (a class: zero matches is allowed)',
+		},
+	];
+
+	test('the export-ignored tracked paths are exactly the pinned list (both ways)', () => {
+		const ignored = exportIgnoredTrackedPaths(tracked);
+		const ruleOf = (path: string) =>
+			EXPORT_IGNORED.find((one) =>
+				typeof one.rule === 'string' ? one.rule === path : one.rule.test(path),
+			);
+		expect(ignored.filter((path) => ruleOf(path) === undefined)).toEqual([]);
+		const exactMissing = EXPORT_IGNORED.filter(
+			(one) => typeof one.rule === 'string' && !ignored.includes(one.rule),
+		).map((one) => one.rule);
+		expect(exactMissing).toEqual([]);
 	});
 });
+
+let releaseArchiveCache: Set<string> | null = null;
+
+/** The entry names of `git archive HEAD` — what the image and the zip are built from. */
+function releaseArchiveEntries(): Set<string> {
+	if (releaseArchiveCache !== null) return releaseArchiveCache;
+	const tar = Bun.spawnSync(
+		['git', '-C', ROOT, 'archive', '--worktree-attributes', '--format=tar', 'HEAD'],
+		{
+			stdout: 'pipe',
+			stderr: 'pipe',
+		},
+	);
+	expect(tar.exitCode, tar.stderr.toString()).toBe(0);
+	const listing = Bun.spawnSync(['tar', '-tf', '-'], { stdin: tar.stdout, stdout: 'pipe' });
+	expect(listing.exitCode).toBe(0);
+	releaseArchiveCache = new Set(listing.stdout.toString().split('\n'));
+	return releaseArchiveCache;
+}
+
+/** Every tracked path git marks `export-ignore` (git check-attr, the archive's own rule). */
+function exportIgnoredTrackedPaths(tracked: readonly string[]): string[] {
+	const checked = Bun.spawnSync(
+		['git', '-C', ROOT, 'check-attr', '--stdin', '-z', 'export-ignore'],
+		{
+			stdin: Buffer.from(`${tracked.join('\0')}\0`),
+			stdout: 'pipe',
+			stderr: 'pipe',
+		},
+	);
+	expect(checked.exitCode, checked.stderr.toString()).toBe(0);
+	const fields = checked.stdout.toString().split('\0');
+	const ignored: string[] = [];
+	for (let i = 0; i + 2 < fields.length; i += 3) {
+		if (fields[i + 2] === 'set') ignored.push(fields[i] as string);
+	}
+	return ignored;
+}
 
 // --- G. The second layer: the COPY list -------------------------------------
 
