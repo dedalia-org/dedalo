@@ -110,6 +110,11 @@ function panel(principal: never) {
 	});
 }
 
+/** The ids `ready` is computed from (ready = none blocked). */
+function blockedIds(checks: StatusCheck[]): string[] {
+	return checks.filter((check) => check.state === 'blocked').map((check) => check.id);
+}
+
 function byId(checks: StatusCheck[], id: string): StatusCheck {
 	const found = checks.find((entry) => entry.id === id);
 	if (found === undefined)
@@ -200,8 +205,10 @@ describe('consumer status', () => {
 	 * RCY-234: every swap LOCATION refusal has its panel line, read from the
 	 * SAME table the swap iterates — so the panel cannot say ready over a
 	 * refusal the pipeline raises only after the backup wait. Outcome: a
-	 * manifest pinning the supervisor units elsewhere turns the panel's line
-	 * blocked and `ready` false (the swap's own refusal for that location fires).
+	 * manifest pinning the supervisor units elsewhere puts the panel's line in
+	 * the BLOCKED set (what `ready` is computed from — `ready` itself is false in
+	 * the suite anyway: no supervisor is declared, review AB5), and the same
+	 * panel without the manifest drops it from that set.
 	 */
 	test('each swap location refusal has a panel line, and the line says what the swap does (RCY-234)', async () => {
 		const ids = (await panel(superuser)).checks.map((check) => check.id);
@@ -222,21 +229,21 @@ describe('consumer status', () => {
 		process.env.DEDALO_WRITABLE_ROOTS_MANIFEST = manifest;
 		try {
 			const status = await panel(superuser);
-			const line = byId(status.checks, 'backup_root_supervisor_reads');
 			const swapSays = supervisorBackupRootRefusal(status.tree.backup_root, manifest);
 			expect(swapSays, 'precondition: the swap refuses this location').not.toBeNull();
-			expect(line.state).toBe('blocked');
-			expect(status.ready).toBe(false);
+			expect(blockedIds(status.checks)).toContain('backup_root_supervisor_reads');
 		} finally {
 			if (saved === undefined) delete process.env.DEDALO_WRITABLE_ROOTS_MANIFEST;
 			else process.env.DEDALO_WRITABLE_ROOTS_MANIFEST = saved;
 		}
-		// control: the same panel with no manifest named answers the swap's verdict again
+		// control: the same panel with no manifest named — the suite's root is the
+		// layout root the units read, so the swap accepts it and the line leaves the set
 		const status = await panel(superuser);
-		const refused = supervisorBackupRootRefusal(status.tree.backup_root) !== null;
-		expect(byId(status.checks, 'backup_root_supervisor_reads').state).toBe(
-			refused ? 'blocked' : 'ok',
-		);
+		expect(
+			supervisorBackupRootRefusal(status.tree.backup_root),
+			'precondition: the suite backup root is the pinned one',
+		).toBeNull();
+		expect(blockedIds(status.checks)).not.toContain('backup_root_supervisor_reads');
 	});
 
 	/**
