@@ -46,7 +46,9 @@ import {
 	unregisterSectionDataListener,
 } from '../../src/core/section_record/save_event.ts';
 import {
+	assertSectionVacated,
 	executeChangesInLocators as executeChangesInLocatorsUnscoped,
+	movePrimaryRows as movePrimaryRowsUnscoped,
 	REBASE_PAGE_SIZE,
 	rebaseReferencingLocators as rebaseReferencingLocatorsUnscoped,
 } from '../../src/core/update/transform/locators.ts';
@@ -58,6 +60,8 @@ const executeChangesInLocators = (...args: Parameters<typeof executeChangesInLoc
 	asTransformOperator(() => executeChangesInLocatorsUnscoped(...args));
 const rebaseReferencingLocators = (...args: Parameters<typeof rebaseReferencingLocatorsUnscoped>) =>
 	asTransformOperator(() => rebaseReferencingLocatorsUnscoped(...args));
+const movePrimaryRows = (...args: Parameters<typeof movePrimaryRowsUnscoped>) =>
+	asTransformOperator(() => movePrimaryRowsUnscoped(...args));
 
 const OLD_TIPO = 'zztlocmva1';
 const NEW_TIPO = 'zztlocmvb1';
@@ -918,3 +922,106 @@ test('W9 review3 #20: an EXECUTE with no acting principal is refused before any 
 		await cleanScratch();
 	}
 }, 60_000);
+
+// ---------------------------------------------------------------------------
+// RCY-077 — a concurrent delete never ends the primary walk early
+// ---------------------------------------------------------------------------
+
+/** Wait (observed state, never a timer) until some backend is blocked by `pid`. */
+async function waitBlockedBy(pid: number, settled: () => boolean): Promise<void> {
+	const deadline = Date.now() + 10_000;
+	for (;;) {
+		const [blocked] = (await sql.unsafe(
+			`SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))`,
+			[pid],
+		)) as { waiting: number }[];
+		if (settled() || (blocked?.waiting ?? 0) > 0) return;
+		if (Date.now() > deadline) throw new Error('within 10 s the walk neither ended nor waited');
+		await Bun.sleep(20);
+	}
+}
+
+test('RCY-077: a page row deleted under the walk is skipped and the page refilled — every other row moves', async () => {
+	await cleanScratch();
+	const ids: number[] = [];
+	for (let index = 0; index < 5; index++) {
+		ids.push(
+			await seedRow({
+				section_id: 901100 + index,
+				section_tipo: OLD_TIPO,
+				data: { [KEY_TIPO]: [`row ${index}`] },
+			}),
+		);
+	}
+	// Connection 2: deletes the SECOND row of the first page and holds its lock.
+	let release: () => void = () => {};
+	const held = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	let deleterPid = 0;
+	let deleted: () => void = () => {};
+	const deleting = new Promise<void>((resolve) => {
+		deleted = resolve;
+	});
+	const deleter = runDetachedFromTransaction(() =>
+		withTransaction(async () => {
+			const [own] = (await sql.unsafe('SELECT pg_backend_pid() AS pid', [])) as { pid: number }[];
+			deleterPid = Number(own?.pid);
+			await sql.unsafe('DELETE FROM matrix_test WHERE id = $1', [ids[1]]);
+			deleted();
+			await held;
+		}),
+	);
+	try {
+		await deleting;
+		const movedIds: number[] = [];
+		const pages: number[] = [];
+		let done = false;
+		const move = runDetachedFromTransaction(() =>
+			withTransaction(() =>
+				movePrimaryRows(
+					'matrix_test',
+					{ oldTipo: OLD_TIPO, newTipo: NEW_TIPO, base: 100 },
+					movedIds,
+					{ pageSize: 2, onPage: (rows) => void pages.push(rows) },
+				),
+			),
+		).finally(() => {
+			done = true;
+		});
+		// the walk's first page waits on the deleted row's lock — then the delete commits
+		await waitBlockedBy(deleterPid, () => done);
+		release();
+		await deleter;
+		const moved = await move;
+		expect(moved).toBe(4);
+		// nothing of the old section is left behind: the walk did not stop on the thinned page
+		expect(await readSection(OLD_TIPO)).toEqual([]);
+		expect((await readSection(NEW_TIPO)).map((row) => row.section_id)).toEqual([
+			901200, 901202, 901203, 901204,
+		]);
+		expect(movedIds.sort()).toEqual([901200, 901202, 901203, 901204]);
+		// the walk ended on an EMPTY page, not on a short one
+		expect(pages.at(-1)).toBe(0);
+	} finally {
+		release();
+		await deleter.catch(() => {});
+		await cleanScratch();
+	}
+}, 60_000);
+
+test('RCY-077: a section left partly unmoved REFUSES the file (no rebase over a split section)', async () => {
+	await cleanScratch();
+	await seedRow({ section_id: 901120, section_tipo: OLD_TIPO, data: { [KEY_TIPO]: ['left'] } });
+	try {
+		await expect(assertSectionVacated(OLD_TIPO)).rejects.toMatchObject({
+			code: 'update.refused',
+			coordinates: { rule: 'move_locator_incomplete', table: 'matrix_test', remaining: 1 },
+		});
+		await cleanScratch();
+		// FLOOR: an emptied section passes
+		await assertSectionVacated(OLD_TIPO);
+	} finally {
+		await cleanScratch();
+	}
+});

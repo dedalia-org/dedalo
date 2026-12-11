@@ -368,6 +368,17 @@ Merged since the last release; these ship with the next one.
 
     Now a copy round whose media folder is missing, whose publication markers are missing while the host still holds media, or whose public quality folder is empty while the host holds files under it is **refused**: nothing is withdrawn or deleted, the publication host turns red in the maintenance panel with `media.not_configured` and the reason, and the copy resumes by itself at the next period once the folder is back. A read error on the publication markers now stops the run instead of being taken for "not published". The rounds that delete a very large number of files (a mass unpublish, a narrowed quality list) now work in bounded steps, so they finish instead of failing every period.
 
+- **A record move (move_locator) is no longer left half done when a record of the moved section is deleted during it.**
+
+    Maintenance → *move_locator* moves every record of one section to another and then
+    rewrites every reference to them. If a record of the moved section was deleted while the
+    move ran, the move could stop early: part of the section moved, the rest stayed, and the
+    references to the records left behind were rewritten to records that do not exist — while
+    the report said the file applied cleanly. The move now locks each batch of records before it
+    moves them, keeps going until nothing of the section is left, and blocks new records of the
+    section from being created until it finishes. If any record of the section is still left
+    behind, the whole definition file is refused and rolled back, and the report says so.
+
 - **Failed database backups made from the maintenance panel no longer leave their partial files behind forever.**
 
     When a database backup started from the maintenance panel fails, the partial dump is kept beside

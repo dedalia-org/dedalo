@@ -22,6 +22,7 @@ import { encodeForJsonb } from '../../db/json_codec.ts';
 import { BULK_WRITABLE_MATRIX_TABLES, MATRIX_JSONB_COLUMNS } from '../../db/matrix.ts';
 import { sql } from '../../db/postgres.ts';
 import { ensureRecordGenerationTable } from '../../db/record_generation.ts';
+import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { KeyChange } from '../../section_record/obligation_ledger.ts';
 import {
 	carryPendingTaskAddresses,
@@ -230,6 +231,12 @@ export async function executeChangesInLocators(
 		);
 
 		// 1. move the primary records: section_tipo→new, section_id += base.
+		//    RCY-077: the source section's counter rows are locked FIRST (no
+		//    record of it can be born while it moves), and the walk must leave
+		//    the source EMPTY — the rebase below rewrites by tipo, so a row left
+		//    behind would have every reference to it rebased onto an id that
+		//    does not exist. A source that is not empty refuses the file.
+		if (!recorder.dryRun) await fenceSourceCounters(oldTipo);
 		for (const table of BULK_WRITABLE_MATRIX_TABLES) {
 			if (table === 'matrix_counter' || table === 'matrix_counter_dd') continue;
 			const count = recorder.dryRun
@@ -249,6 +256,8 @@ export async function executeChangesInLocators(
 				});
 			}
 		}
+
+		if (!recorder.dryRun) await assertSectionVacated(oldTipo);
 
 		// 1b. the Time Machine tail (D2) and the destination counter (D1). The
 		//     counter MUST be advanced here, before the next entry reads its
@@ -279,7 +288,7 @@ export async function executeChangesInLocators(
 }
 
 /** One section move: the old tipo, the new one, the id offset (the destination counter). */
-interface SectionMove {
+export interface SectionMove {
 	oldTipo: string;
 	newTipo: string;
 	base: number;
@@ -288,11 +297,19 @@ interface SectionMove {
 /** A moved primary row: its NEW id and its record columns (decoded jsonb). */
 type MovedPrimaryRow = Record<string, unknown> & { section_id: unknown };
 
+/** The primary walk's bound and observer — production passes none (test seam). */
+export interface PrimaryMoveOptions {
+	pageSize?: number;
+	/** Observes each page's moved-row count (awaited). */
+	onPage?: (rows: number) => void | Promise<void>;
+}
+
 /**
  * Move one table's rows of the section, page by page (the walk's bound —
  * RCX-303: never a whole section's records in one array), and discharge each
  * moved row's post-write obligations (W9 review3 S2-1). Answers how many moved;
  * pushes their NEW ids onto `movedIds`.
+ *
  *
  * A move CHANGES A RECORD'S ADDRESS: to everything downstream the record at the
  * old address is gone and one at the new address is born. So each row is a
@@ -301,18 +318,26 @@ type MovedPrimaryRow = Record<string, unknown> & { section_id: unknown };
  * BIRTH at the new one (the targets list it; the RAG index indexes it) — the
  * same two declarations the record delete and create make.
  *
- * No page lock is needed: the UPDATE takes the row locks itself, and its
- * re-checked `section_tipo = $3` (READ COMMITTED re-evaluates the WHERE on a
- * row a concurrent writer changed) keeps a row moved once. The RETURNING image
- * is the row as the UPDATE wrote it — the latest committed content.
+ * RCY-077 (2026-12-11): the page is LOCKED IN ITS OWN SELECT (`LIMIT n FOR
+ * UPDATE` — the write changes the row's key, section_tipo/section_id, so the
+ * key-changing lock mode). An unlocked page CTE snapshotted ids, and a row a
+ * concurrent delete removed while the UPDATE waited on it was skipped: the page
+ * came back SHORT and the walk, which ended on a short page, stopped with every
+ * higher row of the section unmoved. Locked, PostgreSQL's LockRows skips the
+ * deleted row and refills the page from the next one. And the walk now ends
+ * only on an EMPTY page, never on a short one — whatever shortened a page, the
+ * next pass looks again. The caller then asserts the source is empty
+ * (assertSectionVacated).
  */
-async function movePrimaryRows(
+export async function movePrimaryRows(
 	table: string,
 	move: SectionMove,
 	movedIds: number[],
+	options: PrimaryMoveOptions = {},
 ): Promise<number> {
 	const actor = transformActorUserId('move_locator');
 	const columns = MATRIX_JSONB_COLUMNS.map((column) => `t."${column}"`).join(', ');
+	const pageSize = Math.max(1, Math.trunc(options.pageSize ?? REBASE_PAGE_SIZE));
 	let moved = 0;
 	// keyset on id (W9 review4 #1/#5): every pass starts past the last row it
 	// took, so the walk progresses whatever the write does to the page predicate
@@ -320,19 +345,62 @@ async function movePrimaryRows(
 	for (;;) {
 		const rows = (await sql.unsafe(
 			`WITH page AS (SELECT id FROM "${table}" WHERE section_tipo = $3 AND id > $4
-			                ORDER BY id LIMIT ${REBASE_PAGE_SIZE})
+			                ORDER BY id LIMIT ${pageSize} FOR UPDATE)
 			 UPDATE "${table}" t SET section_tipo = $1, section_id = t.section_id + $2
 			   FROM page WHERE t.id = page.id AND t.section_tipo = $3
 			 RETURNING t.id, t.section_id, ${columns}`,
 			[move.newTipo, move.base, move.oldTipo, after],
 		)) as (MovedPrimaryRow & { id: number | string })[];
+		await options.onPage?.(rows.length);
+		if (rows.length === 0) return moved;
 		for (const row of rows) {
 			after = Math.max(after, Number(row.id));
 			movedIds.push(Number(row.section_id));
 			await dischargeAddressMove(table, move, row, actor);
 		}
 		moved += rows.length;
-		if (rows.length < REBASE_PAGE_SIZE) return moved;
+	}
+}
+
+/** The counter tables a section's ids are allocated from (matrix_write.ts counterTableFor). */
+const COUNTER_TABLES = ['matrix_counter', 'matrix_counter_dd'] as const;
+
+/**
+ * RCY-077 — FENCE the moving section's births until the file commits: lock its
+ * counter row(s) FOR UPDATE. Every counter-allocated or explicit-id create
+ * upserts that row (matrix_write.ts insertMatrixRecordWithCounter /
+ * insertMatrixRecordWithExplicitId), so a concurrent create of the SOURCE
+ * section waits for this transaction instead of committing a row the walk has
+ * already passed. (A section with no counter row has never allocated an id
+ * through the counter; assertSectionVacated still catches a row born anyway.)
+ */
+async function fenceSourceCounters(oldTipo: string): Promise<void> {
+	for (const counterTable of COUNTER_TABLES) {
+		await sql.unsafe(`SELECT tipo FROM ${counterTable} WHERE tipo = $1 FOR UPDATE`, [oldTipo]);
+	}
+}
+
+/**
+ * RCY-077 — after the primary walk, NO row of the old section may remain in any
+ * table: the rebase that follows rewrites every locator naming `oldTipo`, by
+ * tipo, so a row left behind would keep its data while every reference to it
+ * names `newTipo`/(id + base), a record that does not exist — silent reference
+ * corruption across the install. Refused instead: `update.refused` (rule
+ * `move_locator_incomplete`), and the file's transaction rolls the whole move
+ * back (engine.ts — one definition file, one atomic unit).
+ */
+export async function assertSectionVacated(oldTipo: string): Promise<void> {
+	for (const table of BULK_WRITABLE_MATRIX_TABLES) {
+		if (table === 'matrix_counter' || table === 'matrix_counter_dd') continue;
+		const remaining = await scalarCount(
+			`SELECT count(*)::int AS count FROM "${table}" WHERE section_tipo = $1`,
+			[oldTipo],
+		);
+		if (remaining === 0) continue;
+		throw new DedaloError('update.refused', {
+			message: `changes_in_locators: ${remaining} row(s) of ${oldTipo} in ${table} were not moved — the move is refused and rolled back (a reference rebase over a partly moved section corrupts every locator to the rows left behind)`,
+			coordinates: { rule: 'move_locator_incomplete', table, section_tipo: oldTipo, remaining },
+		});
 	}
 }
 
@@ -494,6 +562,9 @@ export async function rebaseReferencingLocators(
 		const rows = (await sql.unsafe(pageSql, [`%"${oldTipo}"%`, after])) as RebaseRow[];
 		await options.onPage?.(rows.length);
 		for (const row of rows) await rebaseRow(table, row, { columns, rebase, actor }, recorder);
+		// A short page IS the end (RCY-077 class, checked): an executing walk
+		// locks its page in the SELECT, so LockRows refills a page a concurrent
+		// delete thinned; a dry run writes nothing.
 		const last = rows[rows.length - 1];
 		if (last === undefined || rows.length < pageSize) return;
 		after = last.id;

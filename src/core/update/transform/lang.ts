@@ -287,6 +287,11 @@ async function relabelPages(
 			await relabelTimeMachine(move, rows, recorder);
 			await dischargeObligations({ table, column, move, actor }, rows);
 		}
+		// A short page IS the end (RCY-077 class, checked): the page is locked in
+		// its own SELECT, so LockRows refills a page a concurrent delete or a
+		// no-longer-matching update thinned — short only when the table holds
+		// no further match (an extra empty-page pass would only rescan the
+		// table's tail, once per column).
 		if (rows.length < pageSize) return total;
 		after = lastId(rows);
 	}
