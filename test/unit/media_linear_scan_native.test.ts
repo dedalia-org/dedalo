@@ -345,9 +345,11 @@ describe('RCX-102 rich_text_image_reconcile: the <img src> scans are linear', ()
 	test('parseLegacyWebImageSrc (the call site) strips a ? run linearly, same answer as the retired strip', () => {
 		const base = '/dedalo/media';
 		expect(parseLegacyWebImageSrc(`${base}/image/a.jpg?v=1#f`, 'image', base)).toBe('a.jpg');
-		expect(parseLegacyWebImageSrc(`${base}/image/a.jpg?x\ny`, 'image', base)).toBe(
-			retiredDropQuery('a.jpg?x\ny'),
-		);
+		// The retired strip answered 'a.jpg?x\ny' here; since RCY-066 a name carrying a
+		// control character is no plain file name, so the parse answers null — the
+		// linear property below is what this leg measures.
+		expect(retiredDropQuery('a.jpg?x\ny')).toBe('a.jpg?x\ny');
+		expect(parseLegacyWebImageSrc(`${base}/image/a.jpg?x\ny`, 'image', base)).toBeNull();
 		assertLinear(
 			'parseLegacyWebImageSrc ? × n + \\n',
 			(n) => `${base}/image/${'?'.repeat(n)}\nx`,
