@@ -139,7 +139,36 @@ export function memoizeAtGeneration<K, V>(
 	value: V,
 	generation: number,
 ): void {
-	if (mayMemoizeAt(generation)) cache.set(key, value);
+	if (mayMemoizeAt(generation)) boundedMemoSet(cache, key, value);
+}
+
+/**
+ * THE BOUND OF EVERY MEMO WRITTEN THROUGH THIS DOOR (RCY-223, the RCX-162 class).
+ * Many ontology caches are keyed by what a CLIENT sends (a section_tipo, a
+ * tipo + lang): unbounded, each distinct invented key — up to a request body
+ * long — stayed in the heap until the next ontology write. Every memo written
+ * through memoizeAtGeneration / memoizeOntologyRead is capped here, by
+ * construction: at the cap, the oldest tenth (insertion order) is dropped. The
+ * same rule as the resolver's node cache and the structural core
+ * (resolve/structure_context.ts memoizeCore). A memo may always be evicted — a
+ * miss only re-reads. Gate: test/unit/ontology_cache_bound_native.test.ts.
+ */
+export const MAX_MEMOIZED_ENTRIES = 10_000;
+
+/**
+ * THE bounded memo write — every memo door calls it (memoizeAtGeneration here; the
+ * record-data and two-channel doors in section_record/save_event.ts). Drops the
+ * oldest tenth when a NEW key would take the cache past its bound.
+ */
+export function boundedMemoSet<K, V>(cache: Map<K, V>, key: K, value: V): void {
+	if (cache.size >= MAX_MEMOIZED_ENTRIES && !cache.has(key)) {
+		let dropped = 0;
+		for (const oldest of cache.keys()) {
+			cache.delete(oldest);
+			if (++dropped >= MAX_MEMOIZED_ENTRIES / 10) break;
+		}
+	}
+	cache.set(key, value);
 }
 
 /**

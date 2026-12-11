@@ -13,14 +13,20 @@
  * they cannot disagree on who the family is).
  *
  * Cache: createOntologyCache (every dd_ontology write clears it), written
- * only through the shared memoizeOntologyRead door — outside a transaction,
- * and only when the ontology generation did not move during the read (S1-14 /
- * RCD-45; ontology_derived_cache_generation_guard census).
+ * only through the shared memoizeAtGeneration door — outside a transaction,
+ * only when the ontology generation did not move during the read (S1-14 /
+ * RCD-45; ontology_derived_cache_generation_guard census), capped by that door
+ * (RCY-223), and only for a tipo that names an ontology node (the key is
+ * client-chosen).
  */
 
 import { sql } from '../db/postgres.ts';
 import { createOntologyCache } from './cache_factory.ts';
-import { memoizeOntologyRead, registerOntologyCacheClearer } from './cache_invalidation.ts';
+import {
+	currentOntologyGeneration,
+	memoizeAtGeneration,
+	registerOntologyCacheClearer,
+} from './cache_invalidation.ts';
 import { getModelByTipo, getSectionRealTipo } from './resolver.ts';
 
 const virtualSectionsCache = createOntologyCache<string, readonly string[]>();
@@ -38,13 +44,26 @@ registerOntologyCacheClearer(clearVirtualSectionsCache);
  * walk says so and it is listed, exactly as getSectionRealTipo answers).
  */
 export async function getVirtualSectionsOf(realTipo: string): Promise<readonly string[]> {
-	return memoizeOntologyRead(virtualSectionsCache, realTipo, async () => {
-		const virtuals: string[] = [];
-		for (const tipo of await relationCandidates(realTipo)) {
-			if (await isVirtualOf(tipo, realTipo)) virtuals.push(tipo);
-		}
-		return Object.freeze(virtuals);
-	});
+	const cached = virtualSectionsCache.get(realTipo);
+	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
+	const virtuals: string[] = [];
+	for (const tipo of await relationCandidates(realTipo)) {
+		if (await isVirtualOf(tipo, realTipo)) virtuals.push(tipo);
+	}
+	const answer = Object.freeze(virtuals);
+	// RCY-223: the key is the CLIENT's source.section_tipo (the search panel's
+	// grant asks before it refuses) — a tipo that names no ontology node is
+	// served, never memoized, so invented keys cannot grow the heap.
+	if ((await getModelByTipo(realTipo)) !== null) {
+		memoizeAtGeneration(virtualSectionsCache, realTipo, answer, generation);
+	}
+	return answer;
+}
+
+/** The cache's size (the RCY-223 bound gate). */
+export function virtualSectionsCacheSize(): number {
+	return virtualSectionsCache.size;
 }
 
 /** Every node whose `relations` names `realTipo` (the probe — unconfirmed). */
