@@ -71,6 +71,7 @@ import {
 	sweepRecordActivityRows,
 	sweepScratchSectionActivityRows,
 } from '../helpers/activity_rows.ts';
+import { mustGet } from '../helpers/assert.ts';
 import { cleanScratchTipo } from '../helpers/test_data.ts';
 
 const SECTION = 'test3';
@@ -80,6 +81,14 @@ const IMAGE = 'test99';
 const TRANSLATABLE = 'test3205';
 const TRANSLATABLE_SECTION = 'test3202';
 const USER_ID = -1;
+/**
+ * The UPLOADER — deliberately NOT -1 (RCY-423): -1 is root's id AND the system
+ * actor's, so a writer that stamped the system actor instead of the uploader
+ * passed every leg while the uploads were made as root. A distinct positive id
+ * (no user record is needed: an audit locator may dangle) makes "author = the
+ * uploader" a claim that can go red.
+ */
+const UPLOADER_ID = 942_301;
 const TABLE = 'matrix_test';
 const scratch: { sectionTipo: string; id: number }[] = [];
 const planted: string[] = [];
@@ -117,7 +126,7 @@ async function upload(
 		sectionId: at.sectionId,
 		componentTipo: at.componentTipo,
 		lang: at.lang ?? null,
-		audit: { userId: USER_ID, bulkProcessId: null },
+		audit: { userId: UPLOADER_ID, bulkProcessId: null },
 		filesInfo: [],
 		originalFileName: name,
 		originalNormalizedName: `${at.componentTipo}_${at.sectionTipo}_${at.sectionId}.jpg`,
@@ -275,7 +284,7 @@ describe('the upload write-back outside a run — a Time Machine row the panel c
 		expect(rows).toHaveLength(2);
 		for (const row of rows) {
 			expect(row.bulk_process_id).toBeNull();
-			expect(Number(row.user_id)).toBe(USER_ID);
+			expect(Number(row.user_id)).toBe(UPLOADER_ID);
 		}
 		expect(JSON.stringify(rows[0]?.data)).toContain('first.jpg');
 		expect(JSON.stringify(rows[1]?.data)).toContain('second.jpg');
@@ -385,7 +394,7 @@ describe('the upload carries every save obligation (review fold 679979e65a S2 #1
 		expect(fanned).toContain(SECTION);
 		expect(rag).toContainEqual({ kind: 'index', sectionTipo: SECTION, sectionId });
 		const { by, at } = await auditStamps(SECTION, sectionId);
-		expect(by, 'dd197 — the uploader').toEqual([USER_ID]);
+		expect(by, 'dd197 — the uploader, not root / the system actor').toEqual([UPLOADER_ID]);
 		expect(at).toHaveLength(1);
 		// dd201 — the upload's own moment: its calendar day is today's (local or UTC, so a
 		// run across midnight cannot flake), never the epoch or the creation's
@@ -436,6 +445,30 @@ describe('the upload carries every save obligation (review fold 679979e65a S2 #1
 });
 
 describe('translatable media: one TM lane per language (review fold 679979e65a #10, fixed)', () => {
+	test('a new language item is numbered from the component counter, never from max(stored) + 1 (RCX-309)', async () => {
+		const sectionId = await mint(TRANSLATABLE_SECTION);
+		// The counter stands above every stored id — items 1..7 were minted and retired.
+		await sql.unsafe(
+			`UPDATE "${TABLE}" SET meta = jsonb_set(COALESCE(meta, '{}'::jsonb), '{${TRANSLATABLE}}', '[{"count": 7}]'::jsonb)
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[TRANSLATABLE_SECTION, sectionId],
+		);
+		const at = { sectionTipo: TRANSLATABLE_SECTION, sectionId, componentTipo: TRANSLATABLE };
+		await upload({ ...at, lang: 'lg-eng' }, 'counted-eng.pdf');
+		await upload({ ...at, lang: 'lg-spa' }, 'counted-spa.pdf');
+		const rows = (await sql.unsafe(
+			`SELECT media->'${TRANSLATABLE}' AS items, meta->'${TRANSLATABLE}'->0->>'count' AS count
+			   FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+			[TRANSLATABLE_SECTION, sectionId],
+		)) as { items: { id: number; lang: string }[]; count: string }[];
+		const items = mustGet(rows[0], 'record').items;
+		expect(items.map((item) => [item.lang, item.id])).toEqual([
+			['lg-eng', 8],
+			['lg-spa', 9],
+		]);
+		expect(Number(rows[0]?.count)).toBe(9);
+	});
+
 	test('an English restore keeps the Spanish item and its file', async () => {
 		const sectionId = await mint(TRANSLATABLE_SECTION);
 		const at = { sectionTipo: TRANSLATABLE_SECTION, sectionId, componentTipo: TRANSLATABLE };

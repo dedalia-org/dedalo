@@ -43,7 +43,11 @@ import { config } from '../../../config/config.ts';
 import { canonicalEquals } from '../../concepts/canonical_json.ts';
 import type { MediaTypeSpec } from '../../concepts/media.ts';
 import type { MatrixJsonbColumn } from '../../db/matrix.ts';
-import { readMatrixKeyForUpdate, updateMatrixKeysData } from '../../db/matrix_write.ts';
+import {
+	allocateComponentItemId,
+	readMatrixKeyForUpdate,
+	updateMatrixKeysData,
+} from '../../db/matrix_write.ts';
 import {
 	isInTransaction,
 	MAINTENANCE_LOCK_TIMEOUT,
@@ -268,20 +272,61 @@ export async function transformStoredMediaItems(
 			if ('skip' in decision) return { action: decision.skip, affected: 0 };
 			// "the transform wrote what was already stored" is a noop (key order ignored)
 			if (canonicalEquals(decision.write, locked)) return { action: 'noop', affected: 0 };
+			const write = await mintIntroducedItemIds(table, target, locked, decision.write);
 			const history = await beginMediaHistory(table, target, options.audit);
 			const affected =
 				options.audit === undefined
-					? await writeItems(table, target, decision.write)
-					: await writeAuditedItems(table, target, decision.write, options.audit);
+					? await writeItems(table, target, write)
+					: await writeAuditedItems(table, target, write, options.audit);
 			if (affected === 0) return { action: 'missing', affected: 0 };
 			if (history !== null) await finishSaveHistory(history, { saveTm: true, now: new Date() });
-			await runPostWriteHook(options, decision.write);
-			return { action: 'written', affected, items: decision.write };
+			await runPostWriteHook(options, write);
+			return { action: 'written', affected, items: write };
 		});
 	} catch (error) {
 		if (isLockTimeout(error)) return { action: 'locked', affected: 0 };
 		throw error;
 	}
+}
+
+/**
+ * THE ITEM-ID LAW at the media door (RCX-309): an item the transform INTRODUCES —
+ * an id that no locked item carries (an upload's first item of a language, a
+ * reconcile creating the item of an empty key) — is numbered from the component's
+ * item COUNTER (allocateComponentItemId, the save path's door), never from the ids
+ * that happen to survive: `max(stored) + 1` handed a retired id (an item deleted,
+ * its frames or its Time Machine history still naming it) to new content. The
+ * counter only rises; the stored ids are the floor where a record's counter lags
+ * its data. Items the lock already holds keep their ids.
+ */
+async function mintIntroducedItemIds(
+	table: string,
+	target: { sectionTipo: string; sectionId: number; componentTipo: string },
+	locked: readonly StoredMediaItem[],
+	write: readonly StoredMediaItem[],
+): Promise<StoredMediaItem[]> {
+	const known = new Set(locked.map((item) => item.id).filter(isItemId));
+	let floor = Math.max(0, ...known);
+	const out: StoredMediaItem[] = [];
+	for (const item of write) {
+		if (isItemId(item.id) && known.has(item.id)) {
+			out.push(item);
+			continue;
+		}
+		const counted = await allocateComponentItemId(
+			table,
+			target.sectionTipo,
+			target.sectionId,
+			target.componentTipo,
+		);
+		floor = Math.max(counted, floor + 1);
+		out.push({ ...item, id: floor });
+	}
+	return out;
+}
+
+function isItemId(id: unknown): id is number {
+	return typeof id === 'number' && Number.isSafeInteger(id);
 }
 
 /** The save-path history of an audited media write, opened under the row lock (null: unaudited). */
@@ -693,6 +738,9 @@ export function buildUploadedMediaItems(input: UploadedMediaItemsInput): StoredM
 	if (targetIndex >= 0) {
 		items[targetIndex] = applied(items[targetIndex] as StoredMediaItem);
 	} else {
+		// PROVISIONAL: the DB-free answer. The door renumbers an introduced item from
+		// the component's item counter (transformStoredMediaItems →
+		// mintIntroducedItemIds, RCX-309); this id stands only for pure callers.
 		const nextId =
 			items.reduce((max, i) => (typeof i.id === 'number' && i.id > max ? i.id : max), 0) + 1;
 		const fresh: StoredMediaItem = { id: nextId };
