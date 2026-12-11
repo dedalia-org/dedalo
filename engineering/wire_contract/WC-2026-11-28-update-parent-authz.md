@@ -69,3 +69,22 @@ Three gaps the first fix left, each now refused before anything is written
   SHARE` to COMMIT after its advisory lock and BEFORE the birth (`requireLiveParent`, the
   helper the move uses); absent → `404 resource.not_found` (coordinates `{section_tipo,
   section_id, action: 'add_child'}`), no record minted.
+
+## Addendum 2026-12-11 — a named node is judged before it is probed (RCX-311)
+
+The "Not gated, deliberately" paragraph above held for the new parent's WRITE scope and
+still does (its record is not written). It left every probe of the node — the render check,
+the unlocked cycle walk, the locked existence check — answering a caller who may not SEE the
+node, so `resource.not_found` (missing), `tree.cycle` (an ancestor), success (a term born or
+moved under it) and, for `save_order`, `resource.conflict` (it has children) told a
+project-scoped editor which ids exist outside their projects and how they hang. Now
+`ts_api.ts` `requireNamedNodeVisible` judges every node a tree write NAMES without writing —
+`add_child`'s parent, `update_parent_data`'s new parent, `save_order`'s parent — with the
+record-scope predicate the tree's read doors apply (RCX-012: section read grant, projects
+filter, record ACL; global admins unscoped; a non-positive id is no node for anyone)
+BEFORE any probe. Refusal: `403 perm.out_of_scope`, coordinates `{section_tipo, section_id,
+operation}` — the same for a hidden and a missing node. A global admin keeps
+`resource.not_found` / `tree.cycle`. Behaviour change: a project-scoped editor can no longer
+hang a term under a node outside their projects (they could not see it in the tree either).
+Gates: `ts_update_parent_authz_native` leg J (and leg B's editor answer), the
+`authz_door_matrix_native` add_child row (OUT_OF_SCOPE and ADMIN_ID0 → `perm.out_of_scope`).

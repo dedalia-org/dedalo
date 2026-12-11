@@ -2294,8 +2294,8 @@ describe('(i) DECIDED: the tree picker reads the ungranted thesaurus ONLY throug
 		expect(page).toContain('child three');
 		expect(page).not.toContain('zzsubp secret three');
 		const scopedNode = (
-			(answer.data as { ar_children_data: { ts_id: string }[] }).ar_children_data
-		).find((node) => node.ts_id === `${THES}_3`);
+			answer.data as { ar_children_data: { ts_id: string }[] }
+		).ar_children_data.find((node) => node.ts_id === `${THES}_3`);
 		expect(elementTipos(scopedNode)).toContain(TERM);
 		expect(elementTipos(scopedNode)).not.toContain(THES_NOTE);
 		// Control: the same page WITHOUT a caller never reaches THES/3 (record scope).

@@ -49,6 +49,13 @@
  *                                                           (red before: served)
  *   I  add_child under a never-existed node → resource.not_found, no record
  *      born; under a live node → served and linked.        (red before: served)
+ *   J  RCX-311: a NAMED node (add_child's parent, the new parent, save_order's
+ *      parent) is judged for the caller's record scope BEFORE any existence /
+ *      ancestry / children probe: for EDITOR a missing node, a hidden one
+ *      (project OUT) and a hidden DESCENDANT (a cycle) all answer
+ *      perm.out_of_scope, nothing written. Control: the superuser still gets
+ *      resource.not_found / tree.cycle.
+ *                         (red before: not_found / tree.cycle / served / conflict)
  *
  * Default link order (beforeEach): CHILD_OUT (1), CHILD_IN (2) — moving
  * CHILD_IN renumbers nobody, so A–F judge only the move itself.
@@ -75,7 +82,7 @@ import {
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
-import { addChild, updateParentData } from '../../src/core/ts_object/ts_api.ts';
+import { addChild, saveOrder, updateParentData } from '../../src/core/ts_object/ts_api.ts';
 
 const TLD = 'zzmov';
 const REAL = 'zzmov1';
@@ -213,7 +220,12 @@ const IDENTITIES = [
 	{
 		user: EDITOR_USER,
 		profile: EDITOR_PROFILE,
-		grants: [grant(1, OWN, 2), grant(2, FOREIGN, 1)],
+		// the button_new grant lets leg J reach add_child's named-node rule
+		grants: [
+			grant(1, OWN, 2),
+			grant(2, FOREIGN, 1),
+			{ id: 3, tipo: BUTTON_NEW, section_tipo: OWN, value: 2 },
+		],
 		projects: [PROJECT_IN],
 	},
 	{
@@ -478,12 +490,12 @@ describe('update_parent_data authorizes the move (RCD-21)', () => {
 
 	test('B: a never-existed new parent is refused, for an editor and a global admin alike', async () => {
 		const since = await tmWatermark();
+		// RCX-311: the editor is told only that the node is not one it may see
+		// (the same answer as a hidden node, leg J); the global admin, who sees
+		// every record, still gets resource.not_found.
 		const own = await refusal(updateParentData(moveRequest(CHILD_IN, OWN, NEVER), editor));
-		expect(own.code).toBe('resource.not_found');
-		expect(own.coordinates).toMatchObject({
-			new_parent_section_tipo: OWN,
-			new_parent_section_id: NEVER,
-		});
+		expect(own.code).toBe('perm.out_of_scope');
+		expect(own.coordinates).toMatchObject({ section_tipo: OWN, section_id: NEVER });
 		const admin = await refusal(updateParentData(moveRequest(CHILD_IN, OWN, NEVER), SUPERUSER));
 		expect(admin.code).toBe('resource.not_found');
 		await expectUnmoved(CHILD_IN, since);
@@ -634,5 +646,66 @@ describe('update_parent_data authorizes the move (RCD-21)', () => {
 				[OWN, newId],
 			);
 		}
+	});
+
+	test('J: a named node is judged before it is probed — missing, hidden, ancestor answer alike (RCX-311)', async () => {
+		const outOfScope = { code: 'perm.out_of_scope' };
+		const codeOf = async (run: Promise<unknown>) => ({ code: String((await refusal(run)).code) });
+		// CHILD_OUT (project OUT, hidden from the editor) becomes a CHILD of
+		// CHILD_IN, so moving CHILD_IN under it closes a loop (an ancestor probe).
+		await linkInOrder([[OWN, CHILD_IN]]);
+		await withTransaction(() =>
+			addParent(
+				OWN,
+				CHILD_OUT,
+				PARENT,
+				{ section_tipo: OWN, section_id: CHILD_IN, from_component_tipo: PARENT, type: 'dd47' },
+				SUPERUSER.userId,
+			),
+		);
+		const since = await tmWatermark();
+		// update_parent_data: missing / hidden descendant (was: not_found / tree.cycle)
+		expect(await codeOf(updateParentData(moveRequest(CHILD_IN, OWN, NEVER), editor))).toEqual(
+			outOfScope,
+		);
+		expect(await codeOf(updateParentData(moveRequest(CHILD_IN, OWN, CHILD_OUT), editor))).toEqual(
+			outOfScope,
+		);
+		// add_child: missing / hidden (was: not_found / served — a term born under it)
+		for (const node of [NEVER, CHILD_OUT]) {
+			expect(
+				await codeOf(
+					addChild({ source: { section_tipo: OWN, section_id: node } } as never, editor),
+				),
+			).toEqual(outOfScope);
+		}
+		// save_order with an empty list: missing / hidden WITH a child (was: served /
+		// resource.conflict — the complete-list read told whether it has children)
+		for (const node of [NEVER, CHILD_OUT]) {
+			expect(
+				await codeOf(
+					saveOrder(
+						{
+							source: {
+								section_tipo: OWN,
+								parent_section_tipo: OWN,
+								parent_section_id: node,
+								ar_locators: [],
+							},
+						} as never,
+						editor,
+					),
+				),
+			).toEqual(outOfScope);
+		}
+		expect(await tmRowsAbove(since)).toBe(0);
+		expect(await parentsOf(CHILD_IN)).toEqual([`${OWN}/${P_OLD}`]);
+		// controls: the superuser (sees every record) still gets the real answers.
+		expect(await codeOf(updateParentData(moveRequest(CHILD_IN, OWN, NEVER), SUPERUSER))).toEqual({
+			code: 'resource.not_found',
+		});
+		expect(
+			await codeOf(updateParentData(moveRequest(CHILD_IN, OWN, CHILD_OUT), SUPERUSER)),
+		).toEqual({ code: 'tree.cycle' });
 	});
 });

@@ -110,6 +110,35 @@ function optionalDoorSectionId(raw: unknown, door: string): number | undefined {
 	return doorSectionId(raw, door);
 }
 
+/**
+ * THE NAMED-NODE RULE of the tree WRITE doors (RC deep audit RCX-311): a node
+ * the request NAMES but does not write — add_child's parent, update_parent_data's
+ * new parent, save_order's parent — must be one the caller may SEE (the record
+ * scope the tree's read doors already apply, RCX-012: section read grant,
+ * projects filter, record ACL; global admins unscoped) BEFORE any existence or
+ * ancestry probe runs. Without it the door answered a missing node
+ * (`resource.not_found`), an ancestor (`tree.cycle`), a node with children
+ * (`resource.conflict`) and a hidden one differently: an oracle on records
+ * outside the caller's projects. A node the caller cannot see and one that does
+ * not exist now answer the same `perm.out_of_scope`. The section WRITE grant
+ * where the term is attached stays the parent-link rule's own question
+ * (relations/parent_link_rule.ts THE GRANT). A non-positive id is no node for
+ * any caller (scopeRecords keeps positive ids only).
+ */
+async function requireNamedNodeVisible(
+	principal: Principal,
+	sectionTipo: string,
+	sectionId: number,
+	door: string,
+): Promise<void> {
+	const address = { section_tipo: sectionTipo, section_id: sectionId };
+	if ((await scopeRecordHits(sectionId >= 1 ? [address] : [], principal)).length === 1) return;
+	throw new DedaloError('perm.out_of_scope', {
+		message: `${door}: the named node ${sectionTipo}/${String(sectionId)} is not one the caller may see`,
+		coordinates: { section_tipo: sectionTipo, section_id: sectionId, operation: door },
+	});
+}
+
 /** The section grant every action gates on (reads 1, writes 2 — PHP parity). */
 async function requireSectionLevel(
 	principal: Principal,
@@ -567,6 +596,8 @@ export async function addChild(rqo: Rqo, principal: Principal): Promise<TsApiOut
 	await authorizeRecordCreate(principal, sectionTipo, { door: 'add_child' });
 
 	const sectionId = doorSectionId(source.section_id, 'add_child.section_id');
+	// RCX-311: the node the term is born under is judged before it is probed.
+	await requireNamedNodeVisible(principal, sectionTipo, sectionId, 'add_child');
 
 	// Validations BEFORE any write (no orphan window).
 	const sectionMap = await getSectionMap(sectionTipo);
@@ -698,7 +729,9 @@ interface MoveAddresses {
  *    node's children (the same right its edit form's children component asks),
  *    so a reader of a foreign thesaurus cannot graft into it;
  *  - the moved RECORD inside the caller's projects (record_scope.ts, the target
- *    gate of every record door; a non-positive id is refused for every caller).
+ *    gate of every record door; a non-positive id is refused for every caller);
+ *  - the NEW parent a node the caller may see (requireNamedNodeVisible,
+ *    RCX-311) — before the render / cycle / existence probes answer about it.
  * The old parent's link is removed on the child's record (moveParent answers
  * from_not_found otherwise); the old parent's REMAINING children are renumbered,
  * and those writes are judged where they land ({@link authorizeSiblingRenumber}).
@@ -707,6 +740,14 @@ async function authorizeMove(principal: Principal, move: MoveAddresses): Promise
 	// THE GRANT of the one parent-link rule (relations/parent_link_rule.ts).
 	await requireParentSectionWrite(principal, move.newParentSectionTipo);
 	await assertRecordWriteTarget(move.sectionTipo, move.sectionId, principal, 'update_parent_data');
+	// RCX-311: the new parent is judged before the render, cycle and existence
+	// probes below can answer anything about it.
+	await requireNamedNodeVisible(
+		principal,
+		move.newParentSectionTipo,
+		move.newParentSectionId,
+		'update_parent_data',
+	);
 }
 
 /**
@@ -968,7 +1009,8 @@ async function assertCompleteSiblingList(
  * hierarchy20 virtual shares one order component). So write (2) is required
  * on EVERY distinct child section, refused up front, before the transaction:
  * one unwritable section refuses the whole list — never half-applied. The
- * parent record itself is not written, so its section is not gated here.
+ * parent record itself is not written, so its section is not WRITE-gated here;
+ * it must be visible to the caller (requireNamedNodeVisible, RCX-311).
  * RCD-20, WC-2026-11-28-save-order-section-binding.
  */
 async function requireChildSectionsWrite(
@@ -987,8 +1029,8 @@ async function requireChildSectionsWrite(
  * child refuses the whole list, before the transaction. Batched: one scope probe
  * per (section, chunk), never one per child. The non-positive-id refusal runs
  * first and for every caller, global admins included (assertRecordWriteTarget's
- * order). The parent is not gated: it is not written, and the complete-list rule
- * already makes every child of it in-scope. RCD-20 review,
+ * order). The parent is not written; it is judged for visibility only
+ * (requireNamedNodeVisible, RCX-311). RCD-20 review,
  * WC-2026-11-28-save-order-section-binding.
  */
 async function requireChildRecordsInScope(
@@ -1050,6 +1092,9 @@ export async function saveOrder(rqo: Rqo, principal: Principal): Promise<TsApiOu
 	// every child section the list names — not only on the request-named one.
 	await requireChildSectionsWrite(principal, arLocators);
 	await requireChildRecordsInScope(principal, arLocators);
+	// RCX-311: the complete-list read below answers whether the parent has
+	// children — only to a caller who may see the parent.
+	await requireNamedNodeVisible(principal, parentSectionTipo, parentSectionId, 'save_order');
 
 	let result: Awaited<ReturnType<typeof sortChildren>>;
 	try {

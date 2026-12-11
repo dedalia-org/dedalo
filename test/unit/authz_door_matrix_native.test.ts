@@ -2248,12 +2248,13 @@ const TREE_WRITE_CODES: TreeCodes = {
 function treeDoorProbes(): Map<string, Probe> {
 	return new Map([
 		// add_child BIRTHS a record: the create predicate (section 2 AND button_new 2 —
-		// NO_COMPONENT holds the button at 0), then the parent must be a live node
-		// (ADMIN_ID0's -1 is none: nothing minted). The parent is not written, so
-		// its record scope is not this door's question (no OUT_OF_SCOPE column) —
-		// the parent-link ruling: the section grant binds where a term may be
-		// attached, never the parent RECORD's scope (WC-2026-11-28-update-parent-authz
-		// "Not gated, deliberately"; relations/parent_link_rule.ts THE GRANT).
+		// NO_COMPONENT holds the button at 0). The parent is not written, so its
+		// WRITE scope is not asked (the section grant binds where a term may be
+		// attached — relations/parent_link_rule.ts THE GRANT), but it is a NAMED node
+		// the caller must be able to SEE before it is probed (RCX-311, ts_api
+		// requireNamedNodeVisible): OUT_OF_SCOPE (project Q, the parent in P) and
+		// ADMIN_ID0's -1 (no node for any caller) answer perm.out_of_scope — the
+		// same answer as a missing node, nothing minted.
 		[
 			'dd_ts_api:add_child',
 			treeProbe(
@@ -2262,7 +2263,8 @@ function treeDoorProbes(): Map<string, Probe> {
 					NO_SECTION: 'perm.denied',
 					NO_COMPONENT: 'perm.denied',
 					READ_ONLY: 'perm.denied',
-					ADMIN_ID0: 'resource.not_found',
+					OUT_OF_SCOPE: 'perm.out_of_scope',
+					ADMIN_ID0: 'perm.out_of_scope',
 				},
 				async (identity) => ({
 					section_tipo: TREE_SECTION,
