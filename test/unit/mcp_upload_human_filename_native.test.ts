@@ -108,3 +108,31 @@ describe('dedalo_upload_media stores the caller’s file name (RCY-085)', () => 
 		}, 60_000);
 	}
 });
+
+describe('dedalo_upload_media: the ontology decides the media language; notices reach the agent (RCY-062)', () => {
+	test("a lang named for NON-translatable media is ignored: no '_lg-' file, no lang item", async () => {
+		const sectionId = await createSectionRecord(SECTION, USER_ID);
+		scratch.push(sectionId);
+		const result = await uploadMedia(await resolvePrincipal(USER_ID), {
+			section_tipo: SECTION,
+			section_id: sectionId,
+			field: IMAGE,
+			source: { kind: 'base64', data: jpegBase64(), filename: 'any.jpg' },
+			lang: 'lg-zzz',
+		});
+		// The result carries the notices channel (empty: a JPEG replaces no transcription).
+		expect(result.notices).toEqual([]);
+		const table = await getMatrixTableFromTipo(SECTION);
+		const record = await readMatrixRecord(table as string, SECTION, sectionId);
+		const items = (readComponentItems(record as never, IMAGE, 'component_image') ?? []) as Array<
+			Record<string, unknown>
+		>;
+		expect(items.length).toBe(1);
+		expect(items[0]?.lang ?? null).not.toBe('lg-zzz');
+		const minted = [...filesUnder(MEDIA_ROOT)].filter(
+			(path) => !mediaBefore.has(path) && path.includes(`_${sectionId}`),
+		);
+		expect(minted.length).toBeGreaterThan(0);
+		expect(minted.filter((path) => path.includes('_lg-zzz'))).toEqual([]);
+	}, 60_000);
+});

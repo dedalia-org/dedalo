@@ -446,7 +446,7 @@
 		"src/core/media/repair.ts": 30,
 		"src/core/media/svg_overlay.ts": 9,
 		"src/core/media/thumb.ts": 8,
-		"src/core/media/tool_support.ts": 13,
+		"src/core/media/tool_support.ts": 11,
 		"src/core/media/tools/files_info_persist.ts": 9,
 		"src/core/media/tools/fragment.ts": 11,
 		"src/core/media/tools/posterframe.ts": 10,

@@ -5,9 +5,11 @@
  * tool_pdf_extractor / tool_posterframe).
  */
 
+import { config } from '../../config/config.ts';
 import { isMediaModel, type MediaTypeSpec, mediaTypeOf } from '../concepts/media.ts';
 import { readMatrixRecord } from '../db/matrix.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { DATA_NOLAN } from '../ontology/ontology_tipos.ts';
 import {
 	getMatrixTableFromTipo,
 	getModelByTipo,
@@ -104,9 +106,38 @@ export async function assertMediaComponentOfSection(
 }
 
 /**
+ * THE ONE LANG RULE of a media tool request (RCY-062/064). The ONTOLOGY decides
+ * whether the media has a language, never the payload:
+ *   - non-translatable → null, whatever the caller sends. The client sends its
+ *     component's `lang`, which for such a component is `lg-nolan`; taking it built
+ *     `<id>_lg-nolan.pdf`, a name nothing writes (the PDF extractor failed on the
+ *     shipped rsc37), and an MCP caller could store a master under it.
+ *   - translatable → the caller's lang only when it is one of this install's project
+ *     languages (DEDALO_PROJECTS_DEFAULT_LANGS); absent or `lg-nolan` (the client's
+ *     neutral token) → the request's data lang; anything else is refused, loudly —
+ *     never a file under a language nobody reads.
+ * currentDataLang(), NOT config.menu.dataLang: the tools operate on the media of the
+ * record the OPERATOR is looking at. Reading the install default made every user whose
+ * data lang differs from it scan — and, since sync_files may MINT an item, write — the
+ * wrong language's media. It falls back to the config default outside a request scope.
+ */
+export function mediaToolLang(translatable: boolean, requested: unknown): string | null {
+	if (!translatable) return null;
+	if (requested === undefined || requested === null || requested === DATA_NOLAN) {
+		return currentDataLang();
+	}
+	if (typeof requested === 'string' && config.menu.projectsDefaultLangs.includes(requested)) {
+		return requested;
+	}
+	throw new DedaloError('request.invalid_options', {
+		message: `media tool: lang ${JSON.stringify(String(requested))} is not one of this installation's project languages (${config.menu.projectsDefaultLangs.join(', ')})`,
+	});
+}
+
+/**
  * Resolve the media context for a tool request. Throws on a non-media component
- * or a missing target. `lang` defaults to the data lang for translatable
- * components, null otherwise (matches the identifier suffix rule).
+ * or a missing target. `lang` follows mediaToolLang (the ontology decides, never the
+ * payload).
  */
 export async function resolveMediaToolContext(
 	options: MediaToolOptions,
@@ -138,15 +169,7 @@ export async function resolveMediaToolContext(
 		// unreachable after the isMediaModel gate above — fail loud, not silently
 		throw new Error(`media tool: no media spec registered for model '${model}'`);
 	}
-	const translatable = await getTranslatableByTipo(componentTipo);
-	// currentDataLang(), NOT config.menu.dataLang: the tools operate on the media
-	// of the record the OPERATOR is looking at, and the client does not send `lang`
-	// with these requests. Reading the install default made every user whose data
-	// lang differs from it scan — and, since sync_files may MINT an item, write —
-	// the wrong language's media. It falls back to the config default outside a
-	// request scope, so nothing regresses for background callers.
-	const lang =
-		typeof options.lang === 'string' ? options.lang : translatable ? currentDataLang() : null;
+	const lang = mediaToolLang(await getTranslatableByTipo(componentTipo), options.lang);
 	const identity: MediaIdentity = { componentTipo, sectionTipo, sectionId, lang };
 	// RECORD-SCOPED: `additional_path`'s bucket and an image's `image_id` file stem
 	// are this record's sibling values, so every media tool (and the ingest it

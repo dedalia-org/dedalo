@@ -219,6 +219,12 @@ export async function uploadMedia(
 	 * be told the upload failed when the record now holds the original.
 	 */
 	derivative_errors: string[];
+	/**
+	 * NON-failures the agent must still see (RCY-062): today a PDF transcription that
+	 * REPLACED existing text in that language. Time Machine keeps the previous text;
+	 * an agent told nothing would not know curated text was overwritten.
+	 */
+	notices: string[];
 	job_id?: unknown;
 }> {
 	const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.media.section_tipo');
@@ -307,6 +313,7 @@ export async function uploadMedia(
 			(message) =>
 				`${result.originalFileName}: imported, but a derivative could not be built — ${message}`,
 		),
+		notices: result.notices,
 		job_id: jobId,
 	};
 }
@@ -418,7 +425,9 @@ export const MEDIA_SPECS: ToolSpec[] = [
 			'attach it to a media field (image/av/pdf/svg/3d) of a record. Images ' +
 			'regenerate their derived qualities synchronously; AV returns a job_id. ' +
 			'A non-empty derivative_errors means the file IS stored and indexed but ' +
-			'a derived tier is missing (rebuildable) — it is not an upload failure.',
+			'a derived tier is missing (rebuildable) — it is not an upload failure. ' +
+			'notices names what the upload changed beyond the file (a PDF transcription ' +
+			'that replaced existing text; Time Machine keeps the previous one).',
 		tier: 'agent',
 		write: true,
 		annotations: {
@@ -432,7 +441,12 @@ export const MEDIA_SPECS: ToolSpec[] = [
 			section_id: z.number().describe('The record id.'),
 			field: z.string().describe('The media field (tipo or label), e.g. "Image".'),
 			source: sourceShape,
-			lang: z.string().optional().describe('Language for translatable media (rare).'),
+			lang: z
+				.string()
+				.optional()
+				.describe(
+					"A project language (e.g. lg-spa) for translatable media; ignored for media with no language. Default: the request's data language.",
+				),
 		},
 		handler: uploadMedia,
 	}),

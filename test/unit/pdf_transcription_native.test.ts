@@ -835,6 +835,29 @@ describe.if(HAVE_PDF_TOOLS)(
 			expect(stillSameFile(file)()).toBe(false);
 		});
 
+		test("RCY-062: a PDF of a NAMED language transcribes into THAT language's slice, never the ambient one", async () => {
+			// An MCP upload may name the media language; the transcription used the
+			// AMBIENT lang's slice, so it overwrote another language's curated text.
+			const id = await newRecord();
+			await setText(id, 'AMBIENT LANG CURATED TEXT');
+			const other = config.menu.projectsDefaultLangs.find((code) => code !== lang) ?? 'lg-zzz';
+			const source = join(ROOT, 'named_lang_master.pdf');
+			await textPdf(source, ['NAMED LANG TEXT']);
+			const outcome = await transcribePdf({
+				spec,
+				identity: { ...identityOf(id), lang: other },
+				pathOpts: scratchPathOpts,
+				userId: USER_ID,
+				mode: 'overwrite',
+				source,
+				stillCurrent: () => true,
+			});
+			expect(outcome.status, outcome.messages.join(' ')).toBe('written');
+			expect(await sliceValue(id)).toContain('AMBIENT LANG CURATED TEXT');
+			const named = (await textItems(id)).filter((item) => item.lang === other);
+			expect(named.map((item) => String(item.value)).join('')).toContain('NAMED LANG TEXT');
+		}, 60_000);
+
 		test('a transcription whose master was replaced meanwhile is `superseded`: nothing written', async () => {
 			const id = await newRecord();
 			await setText(id, 'NEWER UPLOAD TEXT');

@@ -61,6 +61,7 @@ import { type MediaTypeSpec, mediaTypeOf } from '../../concepts/media.ts';
 import { MATRIX_JSONB_COLUMNS, type MatrixJsonbColumn, readMatrixRecord } from '../../db/matrix.ts';
 import { readMatrixKeyForUpdate } from '../../db/matrix_write.ts';
 import { withTransaction } from '../../db/postgres.ts';
+import { DATA_NOLAN } from '../../ontology/ontology_tipos.ts';
 import {
 	effectiveSaveLang,
 	getColumnNameByModel,
@@ -214,6 +215,16 @@ export async function transcribePdf(
 	}
 }
 
+/**
+ * The language a PDF's transcription is written in: the PDF's OWN (RCY-062) — an upload
+ * that names a language transcribes into that language, never into the ambient request
+ * lang's slice (which would overwrite another language's text). A language-neutral PDF
+ * (null / lg-nolan) writes the request's data lang.
+ */
+function transcriptionLangOf(identity: MediaIdentity): string {
+	return identity.lang !== null && identity.lang !== DATA_NOLAN ? identity.lang : currentDataLang();
+}
+
 async function transcribeInto(
 	input: PdfTranscriptionInput,
 	targetTipo: string,
@@ -225,7 +236,7 @@ async function transcribeInto(
 	if (model === null) {
 		return outcome('failed', targetTipo, [`${label}: no such ontology node — nothing was written`]);
 	}
-	const saveLang = await effectiveSaveLang(targetTipo, model, currentDataLang());
+	const saveLang = await effectiveSaveLang(targetTipo, model, transcriptionLangOf(input.identity));
 	// fill_empty: a cheap UNLOCKED look first, so a sweep over thousands of curated
 	// records does not run pdftotext on every one. The decision itself is re-taken
 	// under the lock (writeLocked).
