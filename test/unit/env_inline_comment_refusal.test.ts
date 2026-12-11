@@ -41,6 +41,10 @@ describe('RCX-054 (a) parseEnvFile refuses an inline comment', () => {
 		"DB_PASSWORD='s3cret' # single-quoted, then a comment",
 		'DB_PASSWORD="unterminated',
 		"DB_PASSWORD='",
+		// RCY-409: an EMPTY value followed by a comment — the trimmed value is `# note`,
+		// which used to parse as the VALUE `# note` (a key "set" to its own comment).
+		'DEDALO_AGENT_WRITE_SECTIONS= # nothing yet',
+		'DEDALO_AGENT_WRITE_SECTIONS=\t#x',
 	];
 	for (const line of ambiguous) {
 		test(`refused: ${line}`, () => {
@@ -64,6 +68,17 @@ describe('RCX-054 (a) parseEnvFile refuses an inline comment', () => {
 		['A=""', ''],
 		['A=two words', 'two words'],
 	];
+	test('RCY-199: a malformed key name is never echoed (the line may be a pasted secret)', () => {
+		for (const line of ['p@ss w0rd-s3cret=x # c', 'MY KEY s3cret=1 # c', '$(echo s3cret)=1 # c']) {
+			const error = refusal(`${line}\n`);
+			expect(error).toBeInstanceOf(EnvFileSyntaxError);
+			expect(error?.key).toBe('a malformed key name');
+			expect(error?.message).not.toContain('s3cret');
+		}
+		// a well-formed key is still named, so the operator can find the line
+		expect(refusal('GOOD_KEY=1 # c\n')?.key).toBe('GOOD_KEY');
+	});
+
 	for (const [line, expected] of unambiguous) {
 		test(`parsed as written: ${line}`, () => {
 			expect(parseEnvFile(`${line}\n# a comment line\n`).A ?? parseEnvFile(line).URL).toBe(

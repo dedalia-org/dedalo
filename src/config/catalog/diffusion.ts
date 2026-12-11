@@ -32,8 +32,9 @@ run v1. Only an \`http(s)://\` or a root-relative address is accepted. An entry 
 reported at boot. The v6 configuration migrator carries the v6 value across, leaving
 out the empty entry a stock v6 configuration ships.
 
-Empty by default: no buttons are shown. The codes are only sent to global administrators,
-the only users who can open the maintenance area. The publication server API v2 is configured in its own \`.env\`;
+Empty by default: no buttons are shown. The codes are sent to EVERY user who can open the
+maintenance area: the superuser, and every global administrator or developer whose profile
+grants the maintenance area. Give that grant only to people you would also give these codes. The publication server API v2 is configured in its own \`.env\`;
 its documentation buttons come from the paired publication hosts (or
 \`DEDALO_PUBLICATION_API_V2_URL\` for an API not paired through the panel).
 

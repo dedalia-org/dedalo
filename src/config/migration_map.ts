@@ -57,7 +57,7 @@ export interface MigrationRule {
 }
 
 // ---------------------------------------------------------------------------
-// SAME — the v6 constant name IS the v7 env key, WITH the v6 meaning (91).
+// SAME — the v6 constant name IS the v7 env key, WITH the v6 meaning.
 // ---------------------------------------------------------------------------
 
 const SAME_KEYS: readonly string[] = [
@@ -136,23 +136,18 @@ const SAME_KEYS: readonly string[] = [
 	'DEDALO_3D_QUALITY_ORIGINAL',
 	'DEDALO_QUALITY_THUMB',
 	'DEDALO_THUMB_EXTENSION',
-	// The three media-tree folder names v6 kept configurable. They were DROPPED
+	// Two of the media-tree folder names v6 kept configurable. They were DROPPED
 	// while the TS media tree hardcoded them (2026-08-09), which made the tree of
-	// a migrated install silently differ from the one its files are actually in —
-	// and, for the export path, removed a capability outright (v6 allowed an
-	// ABSOLUTE path on another volume; a hardcoded '<media>/export/files' cannot
-	// express one). The tree reads all three from the catalog now, so they carry
-	// across unchanged.
+	// a migrated install silently differ from the one its files are actually in.
+	// The tree reads them from the catalog now, so they carry across unchanged.
+	// (The third, DEDALO_TOOL_EXPORT_FOLDER_PATH, is DROPPED below — RCY-312.)
 	'DEDALO_IMAGE_WEB_FOLDER',
 	'DEDALO_HTML_FILES_FOLDER',
-	'DEDALO_TOOL_EXPORT_FOLDER_PATH',
-	// media — access + upload
-	'DEDALO_PROTECT_MEDIA_FILES',
+	// media — access + upload (DEDALO_PROTECT_MEDIA_FILES is RESHAPED below — E6)
 	// Rule-B public quality folders + the raw .htaccess addon lines. Same names as the
 	// PHP install's (core/media_protection); read by core/media/protection.ts.
 	'DEDALO_MEDIA_PUBLIC_QUALITIES',
 	'MEDIA_HTACCESS_ADDONS',
-	'DEDALO_UPLOAD_SERVICE_CHUNK_FILES',
 	'DEDALO_UPLOAD_SERVICE_MAX_CONCURRENT',
 	// ops / backup (DEDALO_BACKUP_PATH changed meaning: RESHAPED/DROPPED below)
 	'DEDALO_BACKUP_TIME_RANGE',
@@ -227,6 +222,35 @@ const asPublicationApiUsers = (value: unknown): unknown => {
 };
 
 /**
+ * E6 (RCY-418): v6 `DEDALO_PROTECT_MEDIA_FILES=true` is v7 `DEDALO_MEDIA_ACCESS_MODE=private`.
+ * Anything else — above all `false`, the v6 SAMPLE default every untouched install
+ * carries — is SKIPPED (null): v7's default is the fail-closed `publication` mode, and
+ * a value copied across would read as an operator's choice of open media that nobody
+ * made. Opening the media tree is a deliberate `DEDALO_MEDIA_ACCESS_MODE=false`; the
+ * migration warns about it (scripts/lib/v6_config_migration.ts).
+ */
+const asMediaAccessMode = (value: unknown): unknown =>
+	value === true ||
+	String(value ?? '')
+		.trim()
+		.toLowerCase() === 'true'
+		? 'private'
+		: null;
+
+/**
+ * RCY-320: v6 wrote `DEDALO_UPLOAD_SERVICE_CHUNK_FILES=false` to switch chunking off;
+ * v7 reads a NUMBER, and `false` is not one — it fell back to 4 MB chunks with a log
+ * line. v7's off switch is `0`, so `false` becomes `0`; a number passes unchanged.
+ */
+const asChunkMegabytes = (value: unknown): unknown =>
+	value === false ||
+	String(value ?? '')
+		.trim()
+		.toLowerCase() === 'false'
+		? 0
+		: value;
+
+/**
  * NOT a rename of SERVER_PROXY → TRUSTED_PROXY_HOPS. They point in opposite
  * directions: v6's SERVER_PROXY was an OUTBOUND egress proxy (host:port) handed to
  * curl when Dédalo FETCHES from an ontology/code master; v7's TRUSTED_PROXY_HOPS is
@@ -251,6 +275,19 @@ const RESHAPED: Readonly<Record<string, MigrationRule>> = {
 	// database dumps go — v7's DEDALO_BACKUP_DIR. A runtime v6 root (dirname()) folds to
 	// runtime and is reported NOT MIGRATABLE, never guessed.
 	DEDALO_BACKUP_PATH_DB: { cls: 'RESHAPED', target: 'DEDALO_BACKUP_DIR', transform: asDir },
+
+	// E6 — see asMediaAccessMode: only a v6 `true` carries (as `private`).
+	DEDALO_PROTECT_MEDIA_FILES: {
+		cls: 'RESHAPED',
+		target: 'DEDALO_MEDIA_ACCESS_MODE',
+		transform: asMediaAccessMode,
+	},
+	// RCY-320 — same name, but v6's `false` off switch is v7's `0`.
+	DEDALO_UPLOAD_SERVICE_CHUNK_FILES: {
+		cls: 'RESHAPED',
+		target: 'DEDALO_UPLOAD_SERVICE_CHUNK_FILES',
+		transform: asChunkMegabytes,
+	},
 };
 
 // ---------------------------------------------------------------------------
@@ -278,6 +315,15 @@ const DROPPED: Readonly<Record<string, MigrationRule>> = {
 	// RCX-217: the v7 key of this NAME is the code-update staging root (pinned by the
 	// installer's supervisors; normally unset) — a v6 backup volume carried into it
 	// blocks code updates and never moves a dump. The dumps migrate via _DB above.
+	// RCY-312: v6 wrote export bundles here; v7's tool_export writes every bundle and
+	// working copy to DEDALO_EXPORT_ARTIFACTS_DIR, and the v7 key of this name only
+	// reserves an (empty) media-tree folder. Copied as SAME, a v6 export volume read as
+	// "kept" while every export filled the system disk. Reported, never carried.
+	DEDALO_TOOL_EXPORT_FOLDER_PATH: {
+		cls: 'DROPPED',
+		reason:
+			'no v7 writer: export bundles go to DEDALO_EXPORT_ARTIFACTS_DIR — set that key by hand to keep exports on the same volume (never inside the media directory, which the web server serves)',
+	},
 	DEDALO_BACKUP_PATH: {
 		cls: 'DROPPED',
 		reason:
@@ -700,6 +746,16 @@ export const NEW_IN_V7: readonly string[] = [
 	// RCX-217: the NAME existed in v6 (the backup root), the meaning is new — the
 	// code-update staging root. The v6 define is DROPPED with that reason.
 	'DEDALO_BACKUP_PATH',
+	// RCY-312: the v6 define is DROPPED (no writer); the v7 key of the same name only
+	// reserves a media-tree folder (src/core/install/media_tree.ts).
+	'DEDALO_TOOL_EXPORT_FOLDER_PATH',
+	// E6: the v6 define is RESHAPED into DEDALO_MEDIA_ACCESS_MODE. The engine still
+	// reads a legacy `true` left in an .env (readMediaAccessMode); nothing writes it.
+	'DEDALO_PROTECT_MEDIA_FILES',
+	// media engine output bounds (284f3fc1ab): a child process's captured output and a
+	// PDF's extracted text. v6 had no such bound.
+	'DEDALO_MEDIA_CHILD_OUTPUT_MAX_BYTES',
+	'DEDALO_PDF_TEXT_MAX_BYTES',
 	// identity: the installation colour (src/config/instance_color.ts)
 	'DEDALO_INSTANCE_COLOR',
 	// server / runtime
@@ -1078,7 +1134,9 @@ export function classifyLegacyKey(name: string): MigrationRule | undefined {
 }
 
 /**
- * Encode a resolved PHP value for the `.env` line format.
+ * Encode a resolved PHP value as the VALUE of an `.env` line — the raw text, not
+ * yet quoted: the writer (`formatEnvValue`, src/config/env.ts) chooses the quoting
+ * by round-trip through the reader, and refuses a value no line can carry.
  * Returns null when the key must be SKIPPED (a PHP `null` = "unset", so writing
  * it would pin an empty string over the engine's own default).
  *

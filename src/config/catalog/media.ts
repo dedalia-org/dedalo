@@ -292,9 +292,9 @@ DEDALO_3D_AR_QUALITY=["original","web"]
 		default: 'glb',
 		heading: '3D',
 		typeLabel: 'string',
-		doc: `This parameter defines the standard file type of 3d files.
+		doc: `This parameter defines the file type of the 3D files Dédalo serves and publishes.
 
-By default Dédalo use glb standard definition for the 3d files. All other formats will be exported to this standard.
+The default is \`glb\` (binary glTF), the format the 3D viewer reads. Dédalo does NOT convert other 3D formats: the served copy is made from an uploaded file of this type only.
 
 \`\`\`bash
 DEDALO_3D_EXTENSION="glb"
@@ -303,18 +303,16 @@ DEDALO_3D_EXTENSION="glb"
 	DEDALO_3D_EXTENSIONS_SUPPORTED: {
 		type: 'string_list',
 		scope: 'operator',
-		default: ['glb', 'gltf', 'obj', 'fbx', 'dae', 'zip'],
+		default: ['glb'],
 		heading: '3D',
 		typeLabel: 'array',
-		doc: `This parameter defines the standards file type admitted for the 3d files.
+		doc: `This parameter defines the file types a user may upload to a 3D field.
 
-Dédalo will use this parameter to identify the file format of the original files uploaded by the users before transform it to the standard defined in the DEDALO_3D_EXTENSION parameter.
+The default accepts \`glb\` only. Dédalo has no 3D converter: a model in another format (\`gltf\`, \`obj\`, \`fbx\`, \`dae\`, a \`zip\`) cannot become the \`glb\` the viewer reads and the site publishes. Convert it to \`glb\` before uploading. Adding another type here only lets that file be stored as an original; it is never served as the model.
 
 \`\`\`bash
 DEDALO_3D_EXTENSIONS_SUPPORTED=["glb"]
-\`\`\`
-
-> Note: in current version only glb files are available, in future versions other format files will be supported: as 'gltf', 'obj', 'fbx', 'dae', 'zip'`,
+\`\`\``,
 	},
 	DEDALO_3D_FOLDER: {
 		type: 'string',
@@ -1578,13 +1576,11 @@ DEDALO_THUMB_EXTENSION="jpg"
 		heading: 'Generated and exported files',
 		typeLabel: 'string',
 		typeSuffix: '*optional — unset means the default location inside the media directory*',
-		doc: `This parameter defines where the export tool writes the bundles it produces.
+		doc: `A folder of the media tree reserved for export bundles. **Nothing writes to it**: the export tool writes every bundle and its working copy to \`DEDALO_EXPORT_ARTIFACTS_DIR\` (default \`<private dir>/export_artifacts\`). To keep large exports off the system disk, set THAT key.
 
-Left unset — the normal case — the bundles go to \`export/files\` inside the media directory, and that directory is created and verified with the rest of the media tree when the server starts.
+Left unset, the reserved folder is \`export/files\` inside the media directory, created with the rest of the media tree when the server starts. Set to an ABSOLUTE path, that directory is created instead (its parent must already exist; a relative value is refused). Either way it stays empty.
 
-Set it to an ABSOLUTE path to put exports somewhere else entirely, which is the reason the setting exists: an export bundle can be large, is regenerated rather than curated, and an institution often wants it on a scratch volume, a shared mount, or a disk that is backed up on a different schedule from the archive itself. A relative value is refused rather than guessed at.
-
-When the path lands OUTSIDE the media directory, Dédalo will create the directory itself but not the volume above it: its parent must already exist, so that a mount that has not come up is reported as a problem you can see instead of quietly recreated as an empty local directory — which is how an export lands on the system disk and fills it.
+The v6 configuration migrator does not carry the v6 value of this key: v6 wrote export bundles here, v7 does not. It reports the key and names \`DEDALO_EXPORT_ARTIFACTS_DIR\` instead.
 
 \`\`\`bash
 DEDALO_TOOL_EXPORT_FOLDER_PATH="/srv/exports/dedalo"
@@ -1602,7 +1598,7 @@ The limit is enforced at three points, and it is a ceiling on the FILE, not on o
 
 A transfer refused for size is QUARANTINED, never deleted: the parts already received stay on disk under a rejection marker, and are released by cancelling the upload or collected once nothing has touched them for 24 hours (see \`DEDALO_UPLOAD_STAGING_QUOTA_BYTES\` for when that sweep runs). Until then they count against the user's staging quota.
 
-By default the limit is 2 GB (\`2147483648\`). Raise it for collections of long, high-resolution video. The web server in front of Dédalo limits each upload REQUEST, not the file: the client sends a file in chunks (DEDALO_UPLOAD_SERVICE_CHUNK_FILES), and the shipped sites allow one chunk up to \`SERVER_MAX_BODY_BYTES\` plus headroom. Chunking is what keeps a single request small; it does not raise this ceiling.
+By default the limit is 2 GB (\`2147483648\`). Raise it for collections of long, high-resolution video. The web server in front of Dédalo limits each upload REQUEST, not the file: the client sends a file in chunks (DEDALO_UPLOAD_SERVICE_CHUNK_FILES), and the shipped sites allow one chunk up to \`SERVER_MAX_BODY_BYTES\` plus headroom. Chunking is what keeps a single request small; it does not raise this ceiling. With chunking switched off (\`0\`) a file is one request, so \`SERVER_MAX_BODY_BYTES\` is the effective limit whenever it is lower.
 
 \`\`\`bash
 DEDALO_UPLOAD_MAX_SIZE_BYTES=2147483648
@@ -1630,20 +1626,16 @@ DEDALO_UPLOAD_STAGING_QUOTA_BYTES=21474836480
 		scope: 'operator',
 		default: 4,
 		heading: 'Defining upload split files in chunks',
-		typeLabel: 'int || false',
-		doc: `Defines the size at which files are split into chunks for upload.
+		typeLabel: 'int',
+		doc: `The size, in megabytes, of the pieces the client splits an upload into. A whole number without a unit: \`5\` means 5 MB. Every file larger than this travels as several requests and is reassembled on the server, which is what lets an upload far larger than one request's limit succeed and resume.
 
-This parameter allows you to break large files into smaller, more manageable pieces for reliable resumable uploads.
+\`0\` switches chunking off: every file then travels as ONE request, so no single upload can be larger than \`SERVER_MAX_BODY_BYTES\` or the web server's limit for an upload request (headroom included), whatever \`DEDALO_UPLOAD_MAX_SIZE_BYTES\` allows. Leave chunking on unless something between the browser and Dédalo cannot handle it.
 
-This parameter will use to split files at specific size into small chunks or blobs. The value is expressed in MB, but do not use the MB string, the value is a integer, for ex: 5 will be interpreted as 5MB.
-
-When an integer is provided, any file larger than this value will be automatically segmented into chunks. The value is interpreted as Megabytes (MB). For example, chunkSize: 95 will create chunks of approximately 95MB each.
-
-When set to \`false\`, the chunking feature is disabled, and all files are uploaded in a single request.
+The value is a number: \`false\` (the v6 spelling) is not one and is ignored with a boot log line, which leaves the default 4 MB chunks in force. The v6 configuration migrator writes a v6 \`false\` as \`0\`.
 
 \`\`\`bash
-# integer = split threshold in MB (e.g. 5 = 5MB); false = disable chunking
-DEDALO_UPLOAD_SERVICE_CHUNK_FILES=false
+# whole megabytes per chunk; 0 = no chunking (one request per file)
+DEDALO_UPLOAD_SERVICE_CHUNK_FILES=4
 \`\`\``,
 	},
 	DEDALO_UPLOAD_SERVICE_MAX_CONCURRENT: {

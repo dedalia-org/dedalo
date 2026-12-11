@@ -513,7 +513,7 @@ click failing. Every authenticated response carries \`session_expires_in\`; the 
 warns once that value drops below this threshold.
 
 Default \`300\` (5 minutes). Set \`0\` to disable the warning: expiry then surfaces only
-through the re-login modal, which the client already raises on the \`not_logged\` error.
+through the re-login modal, which the client already raises on the \`auth.not_logged\` refusal (HTTP 401).
 
 \`\`\`bash
 SESSION_WARNING_SECONDS=300

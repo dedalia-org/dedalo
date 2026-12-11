@@ -65,6 +65,10 @@ const NOT_ENV_KEYS = new Set([
 	// variable (`key.startsWith('GIT_')`) before asking git for this tree's tag. No
 	// `GIT_` setting exists; the engine reads none of them.
 	'GIT_',
+	// A Wikidata id quoted in PROSE: `id ('001338683', 'Q42')` in comments across src/
+	// (e.g. src/ai/identify/vision.ts) reads as `id('Q42'` to the call regex. An external
+	// remote id, never a setting.
+	'Q42',
 ]);
 
 /**

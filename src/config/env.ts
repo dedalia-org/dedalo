@@ -62,8 +62,12 @@ export function parseEnvFile(fileContent: string): Record<string, string> {
 			continue; // not a KEY=value line; ignore silently like dotenv does
 		}
 		const key = line.slice(0, separatorIndex).trim();
-		let value = line.slice(separatorIndex + 1).trim();
-		if (isAmbiguousEnvValue(value)) {
+		const tail = line.slice(separatorIndex + 1);
+		let value = tail.trim();
+		// The check reads the UNTRIMMED tail too (RCY-409): `KEY= # note` trims to
+		// '# note', which has no whitespace before its `#` any more — compose reads
+		// that line as EMPTY, so a value may begin with `#` only when quoted.
+		if (isAmbiguousEnvValue(value) || /^\s+#/.test(tail)) {
 			throw new EnvFileSyntaxError(lineIndex + 1, key);
 		}
 		// Strip one matching pair of surrounding quotes, if present. Inside DOUBLE
@@ -82,19 +86,37 @@ export function parseEnvFile(fileContent: string): Record<string, string> {
 	return parsedEntries;
 }
 
-/** A .env line no reader can agree on (see parseEnvFile). Names line + key, never the value. */
+/**
+ * A .env line no reader can agree on (see parseEnvFile). Names line + key, never the value.
+ *
+ * The KEY is named only when it is a well-formed key name (RCY-199): it is raw text from a
+ * file the service user may write, and this message reaches root's terminal (the
+ * installer's --refresh-units verb, a boot refusal on a supervised console). A key that
+ * carries escape sequences or anything else outside the key grammar is described, never
+ * echoed — an echoed ESC/OSC sequence can repaint the screen or write root's clipboard.
+ */
 export class EnvFileSyntaxError extends Error {
 	readonly line: number;
+	/** The key as it may be displayed: the key itself, or a description when it is not printable. */
 	readonly key: string;
 	constructor(line: number, key: string) {
+		const shownKey = displayableEnvKey(key);
 		super(
-			`.env line ${line} (${key}): a '#' after the value is not a comment here — ` +
+			`.env line ${line} (${shownKey}): a '#' after the value is not a comment here — ` +
 				'move the comment to its own line, or quote the value if the # belongs to it',
 		);
 		this.name = 'EnvFileSyntaxError';
 		this.line = line;
-		this.key = key;
+		this.key = shownKey;
 	}
+}
+
+/** The key grammar every .env reader and writer of the engine uses. */
+const ENV_KEY_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** A raw key from a .env line as it may be shown on a terminal: itself when well-formed, else a description. */
+export function displayableEnvKey(key: string): string {
+	return ENV_KEY_NAME.test(key) ? key : 'a malformed key name';
 }
 
 /**
@@ -108,6 +130,43 @@ function isAmbiguousEnvValue(value: string): boolean {
 		return value.length < 2 || !value.endsWith(opener);
 	}
 	return /\s#/.test(value);
+}
+
+/**
+ * THE WRITER GRAMMAR — the exact inverse of parseEnvFile (RCY-310):
+ * `parseEnvFile(`K=${formatEnvValue(v)}`).K === v` for every value a `.env` line can hold.
+ * It is DEFINED by that round trip, so it cannot drift from the reader: a value the
+ * parser reads back verbatim is written verbatim (a JSON list stays a readable plain
+ * line); otherwise it is single-quoted (literal inside — the remedy the refusal message
+ * names for a value holding ` #`); a value that itself holds a `'` is double-quoted with
+ * each `"` escaped. Empty is written `""`. A CR, LF or NUL cannot live on one line — a
+ * newline would START A NEW `KEY=` LINE (key injection, OPS-02) — so it is refused, never
+ * written. The installer's envQuote (core/install/config_persist.ts) writes a stricter
+ * subset of the same reader's grammar. Gate: test/unit/config_migration_writer_native.test.ts.
+ */
+export function formatEnvValue(value: string): string {
+	if (/[\r\n\0]/.test(value)) throw new EnvValueRefusal();
+	if (value === '') return '""';
+	if (readsBackAs(value, value)) return value;
+	if (!value.includes("'")) return `'${value}'`;
+	return `"${value.replace(/"/g, '\\"')}"`;
+}
+
+/** Does the line `K=<written>` parse back to exactly `expected`? */
+function readsBackAs(written: string, expected: string): boolean {
+	try {
+		return parseEnvFile(`K=${written}`).K === expected;
+	} catch {
+		return false;
+	}
+}
+
+/** A value no `.env` line can hold (a CR, LF or NUL). Never echoes the value — it may be a secret. */
+export class EnvValueRefusal extends Error {
+	constructor() {
+		super('a configuration value contains a line break or NUL, which a .env line cannot hold');
+		this.name = 'EnvValueRefusal';
+	}
 }
 
 /**

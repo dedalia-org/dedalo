@@ -40,6 +40,7 @@ import { UNCONFIGURED } from './install_state.ts';
 import { resolveInstanceColor } from './instance_color.ts';
 import { isDiffusionLangCode } from './lang_code.ts';
 import {
+	assertBooleanConfigValues,
 	readBool,
 	readJsonArray,
 	readList,
@@ -1021,6 +1022,12 @@ function buildMediaConfig(): MediaConfig {
 // renamed refuses the boot, every such key named at once (env_retired_rename.ts).
 const retiredKeyRefusal = settleRetiredEnvKeys();
 if (retiredKeyRefusal !== null) throw new Error(retiredKeyRefusal);
+
+// A boolean key holds exactly `true` or `false` (RCY-326). The readers disagreed
+// on everything else — `readBool` took `TRUE`/`1`/`yes` as false, some sites
+// compared the raw string — so one value could switch a feature on in one place
+// and off in another. Any other spelling refuses the boot, naming the key.
+assertBooleanConfigValues();
 
 /**
  * Build the config once at import time and freeze it. A boot failure here is a

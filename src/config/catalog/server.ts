@@ -268,10 +268,12 @@ SERVER_IDLE_TIMEOUT_S=255
 is buffered whole in a long-lived process, so an unbounded one is a memory-exhaustion
 hazard — this is the cap that bounds it.
 
-Default \`268435456\` (256 MiB). It does **not** limit the size of a media file: the client
-always uploads large files in chunks, so a single request only ever has to carry one chunk.
-The per-file limit is \`DEDALO_UPLOAD_MAX_SIZE_BYTES\`, and the chunk size is
-\`DEDALO_UPLOAD_SERVICE_CHUNK_FILES\`.
+Default \`268435456\` (256 MiB). With chunking on (the default) it does **not** limit the size
+of a media file: the client uploads a large file in chunks, so a single request only ever
+carries one chunk. The per-file limit is \`DEDALO_UPLOAD_MAX_SIZE_BYTES\`, and the chunk size
+is \`DEDALO_UPLOAD_SERVICE_CHUNK_FILES\`. With chunking switched off
+(\`DEDALO_UPLOAD_SERVICE_CHUNK_FILES=0\`) every file is one request, and this cap (and the web
+server's upload limit) becomes the largest file anyone can upload.
 
 Raise it only if a legitimate single request genuinely needs more. The web server has its own
 limit on an upload request, which refuses it first if it is lower. The production installer writes the web server's limit

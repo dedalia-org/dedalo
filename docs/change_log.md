@@ -17,7 +17,10 @@ Merged since the last release; these ship with the next one.
 
 !!! warning "Action needed when you update"
 
+    - A true/false setting must now be written exactly `true` or `false`; any other spelling stops the server from starting.
     - Retrying pending deletions no longer runs twice beside a publication's own retry, and a publication runner now needs a database pool of at least 3.
+    - A configuration line whose value is empty but followed by a comment (`KEY= # note`) is now refused instead of setting the key to the comment.
+    - The old `DEDALO_PROTECT_MEDIA_FILES=false` no longer opens the media files to everyone; only `DEDALO_MEDIA_ACCESS_MODE=false` does.
     - Publication host — several instances on one server can no longer take each other's local ports, share a group that opens the other's credentials, or pass another instance's answer off as a healthy release.
     - Semantic search no longer shows text from a linked record that the user may not read; existing search groups must be re-indexed.
 
@@ -78,6 +81,12 @@ Merged since the last release; these ship with the next one.
     record get the same answers as before.
 
     Wire contract: `WC-2026-11-28-update-parent-authz`.
+
+#### Changed
+
+- **A 3D field now accepts only `.glb` files by default, because no other 3D format can be shown or published.**
+
+    The default list of accepted 3D formats also offered `obj`, `fbx`, `dae`, `gltf` and `zip`. Dédalo has no 3D converter, so such a file was stored as the record's viewable model without being converted: the viewer could not open it and a published record served a broken file. Convert a model to `.glb` before uploading it. An administrator who set `DEDALO_3D_EXTENSIONS_SUPPORTED` keeps that setting. See [the configuration reference](./administration/configuration/config.md).
 
 #### Fixed
 
@@ -270,6 +279,10 @@ Merged since the last release; these ship with the next one.
     Dédalo runs helper programs (`ffprobe`, `pdftotext`, …) on every uploaded file, and read their whole answer into memory. The size of that answer is chosen by the file: a video whose metadata tag is mostly control characters, or a small PDF whose pages all repeat one compressed block of text, produced gigabytes and could stop the server for every user. Now every answer is read up to a limit and the helper is stopped past it: `DEDALO_MEDIA_CHILD_OUTPUT_MAX_BYTES` (4 MB) for file descriptions, `DEDALO_PDF_TEXT_MAX_BYTES` (32 MB) for the text extracted from a PDF. A file over a limit is refused with a "too large" message and nothing is written. Video probes now ask only for the few values Dédalo uses, so the stream list the player reads carries those values only. Separately, *Conform headers* in the media versions tool now refuses the original (master) file, keeps every audio, subtitle and timecode track of the file it conforms, and never overwrites an earlier preserved copy — the earlier one goes to the `deleted` folder.
 
     Wire contract: `WC-2026-12-11-media-streams-named-entries`.
+
+- **The old `DEDALO_PROTECT_MEDIA_FILES=false` no longer opens the media files to everyone; only `DEDALO_MEDIA_ACCESS_MODE=false` does.** *(action needed)*
+
+    Every v6 sample configuration shipped `DEDALO_PROTECT_MEDIA_FILES=false`, so an installation that never chose open media still carried the line, and the server read it as "media protection off": unpublished records and master-quality originals readable by anyone who guessed a URL. That value is now ignored, and the server uses the protected default (`publication`: logged-in users see everything, anonymous visitors only published records in the public quality folders). `DEDALO_PROTECT_MEDIA_FILES=true` still means `private`. The v6 configuration migrator now writes a v6 `true` as `DEDALO_MEDIA_ACCESS_MODE=private`, does not carry a `false`, and prints a warning that says so. **Action:** if this installation really must serve its whole media tree to anyone, set `DEDALO_MEDIA_ACCESS_MODE=false` in `private/.env` and regenerate the web server rules. See [Media access protection](./administration/configuration/media_protection.md).
 
 - **The web server now serves only media files — never upload staging, deleted versions or anything else under the media folder.**
 
@@ -471,7 +484,15 @@ Merged since the last release; these ship with the next one.
 
     Files uploaded but not yet imported, and unfinished uploads, now count against a per-user limit, `DEDALO_UPLOAD_STAGING_QUOTA_BYTES` (20 GB by default, `0` switches it off). An upload that would go past it is refused with a message telling the user to import or remove staged files first. Unfinished uploads untouched for 24 hours are now collected for every user, by a sweep that runs at most once an hour when anyone uploads or opens an upload list. Before, they were only collected when the same user opened the same upload list again. Files waiting to be imported are never removed.
 
+- **An empty `DEDALO_AGENT_WRITE_SECTIONS=` or `DEDALO_MCP_WRITE_SECTIONS=` now means nothing is writable, as documented; it used to open every section.**
+
+    These settings narrow which sections the assistant and the MCP server may write. Left out, they narrow nothing. Written with an empty value — the way an administrator locks writes — they were read as "left out", so every section the user could write stayed writable. An empty value (or `[]`) now allows no section at all. A listed set of sections works as before. See [the assistant's configuration](./administration/ai/assistant/configuration.md).
+
 #### Changed
+
+- **A true/false setting must now be written exactly `true` or `false`; any other spelling stops the server from starting.** *(action needed)*
+
+    Before, the server read a true/false setting in several places that disagreed: `TRUE`, `1` or `yes` switched a feature on in one place and left it off in another, and an empty value on a setting whose default is on meant "on" in one place and "off" in the next. Now each true/false setting in `private/.env` (or the environment) is checked once when the server starts. Anything other than exactly `true` or `false`, in lower case, stops the start with a message that names the setting. An empty value is still accepted where the default is off. **Action:** if the server refuses to start after the update, write the setting it names as `true` or `false`, or delete the line to use the default. See [Configuration › administration](./administration/configuration/administration.md).
 
 - **The maintenance manual now lists changing the media access mode as the superuser's operation, which it always was.**
 
@@ -619,6 +640,10 @@ Merged since the last release; these ship with the next one.
     A control character pasted into a field (a vertical tab from a word processor, for example) used to be copied into the published XML and RDF files, and every XML reader then refused the whole file and the merged feed. Such characters are now published as the replacement character `�`. The merged XML document of a publication that spans two sections no longer repeats the `<?xml …?>` declaration in the middle of the file.
 
     Wire contract: `WC-2026-12-11-diffusion-xml-rdf-well-formed`.
+
+- **A configuration line whose value is empty but followed by a comment (`KEY= # note`) is now refused instead of setting the key to the comment.** *(action needed)*
+
+    `private/.env` already refused a comment written after a value (`KEY=value # note`), because the reader cannot tell the value from the note. A line with an EMPTY value and a note (`KEY= # note`, or a tab before the `#`) still slipped through: the key was set to `# note`. That line now stops the server from starting, naming the line and the key, like the other ambiguous lines. The message no longer shows a key name that is not a valid name, in case the line was a pasted secret. **Action:** if the server refuses to start after the update, move the comment to its own line above the setting.
 
 - **Ticking a new thesaurus no longer re-imports the installed thesauri it depends on.**
 
@@ -1072,6 +1097,10 @@ Merged since the last release; these ship with the next one.
 - **A misplaced upload staging directory can no longer cost a record its master, and a refused PDF upload no longer stops OCR.**
 
     `DEDALO_UPLOAD_TMP_SUBDIR` must now be a subdirectory of the media root that is not inside a media type folder. Any other value is refused as a configuration error, and no upload is accepted until it is corrected. Before this, a staging directory on another disk made every re-upload move the current master to `deleted/` and then fail to move the new file in, which left the record with no master. An upload now moves its file next to the target first, so a failure at that step leaves the current master untouched and the uploaded file in staging. A PDF upload that is refused (missing file, wrong or disallowed extension) no longer stops an OCR job already running on that record.
+
+- **The v6 configuration migrator now writes every value so the server reads it back exactly, and no longer carries two settings whose meaning changed.**
+
+    `scripts/migrate_v6_config.ts` wrote each value raw. A value with a ` #`, a leading or trailing space, or quotes was then refused or misread by the server's own reader. Each line is now written in the plainest form that reads back exactly, quoted only when it has to be, and a value no line can hold (a line break) stops the migration before anything is written. The existing `private/.env` is kept as a backup copy and is never moved away. Two settings changed meaning and are no longer copied: `DEDALO_TOOL_EXPORT_FOLDER_PATH` (v7 writes exports to `DEDALO_EXPORT_ARTIFACTS_DIR`; the report names it), and the old media protection switch (see the media access note in this release). A v6 `DEDALO_UPLOAD_SERVICE_CHUNK_FILES=false` is written as `0`, the v7 way to switch upload chunking off. See [Migrating from v6](./install/migrating_from_v6.md).
 
 ### For developers
 

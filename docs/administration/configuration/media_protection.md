@@ -151,9 +151,16 @@ server — or a server sharing the media tree — also feeds public websites.
    `false` means "explicitly off" and does **not** fall through to the `.env` value.
 2. `DEDALO_MEDIA_ACCESS_MODE` from `../private/.env`.
 3. The deprecated `DEDALO_PROTECT_MEDIA_FILES=true`, honored as `private`.
-4. Otherwise: off.
+4. Otherwise: the **fail-closed default, `publication`** — logged-in users see everything,
+   anonymous users only the published records' public qualities.
 
-Anything that is not exactly `private` or `publication` resolves to off. The override is
+Only `DEDALO_MEDIA_ACCESS_MODE=false` (or `off`, `0`) turns protection off. A value that is
+not a mode (`privat`, `public`) is a typo: it falls back to the fail-closed default and is
+logged at boot. The deprecated key's `false` is **not** an opt-out: it is the value every v6
+sample configuration shipped, so a v6-migrated `.env` that carries
+`DEDALO_PROTECT_MEDIA_FILES=false` and no mode resolves to `publication`, and the
+media_control widget says that this key was ignored. An install that really serves its
+whole media tree to anyone sets `DEDALO_MEDIA_ACCESS_MODE=false` explicitly. The override is
 re-read from disk on every request, so a mode change from the widget takes effect immediately,
 with no restart.
 

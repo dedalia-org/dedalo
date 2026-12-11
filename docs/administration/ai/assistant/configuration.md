@@ -31,7 +31,7 @@ Every assistant setting lives in `../private/.env` and is read once at boot. All
 | Key | Default | Effect |
 |---|---|---|
 | `DEDALO_AGENT_ALLOW_WRITE` | `false` | Exposes the write tools + the change-plan flow. Even on, the loop never writes — it proposes a plan a human confirms. **Refused to global-admin sessions** regardless (confused-deputy wall). |
-| `DEDALO_AGENT_WRITE_SECTIONS` | *(unset = none extra)* | Comma-separated allowlist of section `tipo`s the assistant may propose writes to. |
+| `DEDALO_AGENT_WRITE_SECTIONS` | *(unset = no narrowing)* | Comma-separated allowlist of section `tipo`s the assistant may propose writes to. **Unset** = no narrowing (any section the user may edit); **present and empty** (`DEDALO_AGENT_WRITE_SECTIONS=` or `[]`) = nothing writable. |
 
 ### Privacy / egress
 
