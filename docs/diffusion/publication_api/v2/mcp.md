@@ -169,7 +169,7 @@ Extract audiovisual excerpts matching words, with video timecodes and, per fragm
 | Argument | Type | Required | Notes |
 |----------|------|----------|-------|
 | `db` | string | no | Defaults to the first configured database. |
-| `table` | string | no | Default `interview` (searched through every tape it relates to); the audiovisual table searches that record. |
+| `table` | string | no | Default `AV_TABLE` — the configured interview table, `interview` unless changed (searched through every tape it relates to); the audiovisual table searches that record. |
 | `section_id` | number | **yes** | The record id in `table`. |
 | `terms` | string | **yes** | Whitespace-separated terms within the transcription. |
 | `lang` | string | no | Language variant to read. |
@@ -188,9 +188,9 @@ Resolve a thesaurus indexation locator to a single audiovisual fragment: the tag
 | `section_id` | number | **yes** | The audiovisual record id (`rsc167`). |
 | `section_tipo` | string | no | Section type identifier. |
 | `component_tipo` | string | no | Component type identifier. |
-| `tag_id` | number | no | Tag id from the indexation. |
-| `tc_in` | number | no | Timecode in (seconds). |
-| `tc_out` | number | no | Timecode out (seconds). |
+| `tag_id` | integer | no | Tag id from the indexation. A fractional value is refused, as on the REST endpoint. |
+| `tc_in` | number | no | Timecode in (seconds, `>= 0`). |
+| `tc_out` | number | no | Timecode out (seconds, `>= 0`). |
 | `lang` | string | no | Language variant to read. |
 
 Returns `{ data: { locator:{ section_id, section_tipo, component_tipo, tag_id, tc_in, tc_out }, transcription, media:{ video_url, image_url, subtitles_url, tc_in, tc_out }, speakers:[{ name, role }], terms:[{ term_id, term }] } }`.

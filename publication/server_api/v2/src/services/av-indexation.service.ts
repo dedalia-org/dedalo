@@ -22,7 +22,7 @@
 
 import { dbExecute } from '../db/pool';
 import { avSchema, SQL_IDENTIFIER } from '../config';
-import { NotFoundError, isRequestStop } from '../errors';
+import { NotFoundError, ValidationError, isRequestStop } from '../errors';
 import { COLUMNS } from '../constants';
 import { firstMarkMatch, stripMarkup, tcMarks } from '../utils/timecode';
 import { assertAvConfigured, buildMediaInfo, fetchAvSource, relationIds } from './search.service';
@@ -81,6 +81,9 @@ function cutPassage(transcription: string, locator: Locator): { text: string; tc
 
 /** An index mark of `tagId` in the text_area grammar (constants DEDALO_MARK_PATTERN): `[index-<state>-<id>(-label)(-data:…:data)]`. */
 function indexMark(tagId: number, closing: boolean): RegExp {
+  // Interpolated into a pattern: only an integer may get there — `1.5` would be `1<any>5`
+  // and match tag 105 (RCY-278). The doors refuse it first; this is the backstop.
+  if (!Number.isSafeInteger(tagId)) throw new ValidationError(`tag_id must be an integer, got ${tagId}`);
   return new RegExp(`\\[${closing ? '\\/' : ''}index-[a-z]-${tagId}(?:-[^\\-\\]]{0,22})?(?:-data:[\\s\\S]{0,4096}?:data)?\\]`);
 }
 

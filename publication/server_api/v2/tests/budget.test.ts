@@ -80,6 +80,11 @@ const OVER_CAP: Record<string, unknown> = {
   max_occurrences: 11,
   q: 'x'.repeat(513),
   terms: 'x'.repeat(513),
+  // RCY-278: a fractional tag would be `1<any>5` inside the index-mark pattern; a timecode
+  // indexes the media from its start.
+  tag_id: 1.5,
+  tc_in: -1,
+  tc_out: -1,
 };
 
 const WITHIN_CAP: Record<string, unknown> = {
@@ -90,6 +95,9 @@ const WITHIN_CAP: Record<string, unknown> = {
   max_occurrences: 1,
   q: 'guerra',
   terms: 'guerra',
+  tag_id: 3,
+  tc_in: 0,
+  tc_out: 12.5,
 };
 
 // Arguments a tool needs beyond the bounded one under test, so that a call which is NOT

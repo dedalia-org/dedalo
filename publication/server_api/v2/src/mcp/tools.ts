@@ -30,7 +30,7 @@
  */
 
 import { ZodError, z } from 'zod';
-import { dbNames, isDevelopment } from '../config';
+import { avSchema, dbNames, isDevelopment } from '../config';
 import { assertKnownDb } from '../db/pool';
 import { listRecords, getRecord } from '../services/records.service';
 import { servedNotices } from '../services/resolve.service';
@@ -40,7 +40,7 @@ import { getAvIndexationFragment } from '../services/av-indexation.service';
 import { parseSort } from '../utils/query-params';
 import type { FilterCondition } from '../utils/query-params';
 import { ApiError, ValidationError, causeText } from '../errors';
-import { DEFAULT_TABLE, DEFAULT_LIMIT, DEFAULT_MAX_CHARACTERS, DEFAULT_MAX_OCCURRENCES, VALID_OPERATORS_HINT } from '../constants';
+import { DEFAULT_LIMIT, DEFAULT_MAX_CHARACTERS, DEFAULT_MAX_OCCURRENCES, VALID_OPERATORS_HINT } from '../constants';
 import { mcpBounded } from '../validators';
 import { chargeSerialisedFraming } from '../security/request-budget';
 
@@ -385,18 +385,20 @@ export const tools: ToolDefinition[] = [
     description: 'Extract audiovisual fragments matching words. Pass the audiovisual table (its own transcription) or the interview table (searched through every tape it relates to). Returns transcription excerpts with timecodes and, per fragment, the media URLs of its tape (video clip, posterframe, subtitles).',
     inputSchema: {
       db: dbParam,
-      table: z.string().optional().describe(`Table name (default: ${DEFAULT_TABLE})`),
+      table: z.string().optional().describe(`Table name (default: ${avSchema.table}, the configured AV_TABLE)`),
       section_id: mcpBounded.section_id,
       terms: mcpBounded.terms,
       lang: z.string().optional().describe('Language variant to read (e.g., lg-eng)'),
       max_characters: mcpBounded.max_characters,
       max_occurrences: mcpBounded.max_occurrences,
     },
-    // The only tool with a default TABLE (the interview, which reaches every tape): the AV
-    // path is tied to the configured shape anyway (AV_*), so naming it would be ceremony.
+    // The only tool with a default TABLE: the configured interview table (AV_TABLE, which
+    // reaches every tape) — the AV path is tied to the configured shape anyway (AV_*), so
+    // naming it would be ceremony. Never the ontology default name (RCY-275: with another
+    // AV_TABLE the default call read `interview`, a 404 or the wrong table).
     handler: async (args) => {
       const db = resolveDb(args);
-      const fragments = await avFragments(db, (args.table as string) || DEFAULT_TABLE, args.section_id as number, {
+      const fragments = await avFragments(db, (args.table as string) || avSchema.table, args.section_id as number, {
         terms: args.terms as string,
         lang: args.lang as string | undefined,
         max_characters: (args.max_characters ?? DEFAULT_MAX_CHARACTERS) as number,
@@ -413,9 +415,9 @@ export const tools: ToolDefinition[] = [
       section_id: mcpBounded.section_id,
       section_tipo: z.string().optional().describe('Section type identifier'),
       component_tipo: z.string().optional().describe('Component type identifier'),
-      tag_id: z.number().optional().describe('Tag ID from indexation'),
-      tc_in: z.number().optional().describe('Timecode in (seconds)'),
-      tc_out: z.number().optional().describe('Timecode out (seconds)'),
+      tag_id: mcpBounded.tag_id,
+      tc_in: mcpBounded.tc_in,
+      tc_out: mcpBounded.tc_out,
       lang: z.string().optional().describe('Language variant to read (e.g., lg-eng)'),
     },
     handler: async (args) => {

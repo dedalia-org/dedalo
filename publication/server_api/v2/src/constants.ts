@@ -12,7 +12,7 @@
  *      CPU, memory or connection time. Raising one widens an attack surface — do it
  *      knowingly, and see docs/diffusion/publication_api/v2/security.md, which publishes
  *      these numbers as part of the contract.
- *   2. **Dédalo ontology names** (DEFAULT_TABLE/COLUMN, TABLES, COLUMNS). The API is
+ *   2. **Dédalo ontology names** (TABLES, COLUMNS). The API is
  *      otherwise schema-agnostic — it reads whatever the diffusion process published. These
  *      are the names a *standard Dédalo oral-history publication* uses, so the common case
  *      needs no configuration. They are conveniences, never assumptions the query layer is
@@ -26,9 +26,9 @@
 // Reported in the discovery index, /health and the MCP server handshake.
 export const API_VERSION = '2.2.0';
 
-// The table an MCP AV-fragments call gets when it names none. No default COLUMN: a text
-// column is resolved from the table (search.service resolveTextColumn, TODO-110).
-export const DEFAULT_TABLE = 'interview';
+// No default TABLE (an MCP AV-fragments call that names none gets the configured AV_TABLE,
+// avSchema.table — RCY-275) and no default COLUMN: a text column is resolved from the table
+// (search.service resolveTextColumn, TODO-110).
 
 export const DEFAULT_LIMIT = 100;
 export const DEFAULT_OFFSET = 0;
