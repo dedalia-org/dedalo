@@ -145,16 +145,20 @@ const HEALTH_TIMEOUT_MS = 8_000;
 /**
  * `data_version.state` of the running engine's /health (its own unix socket),
  * or null: no socket configured, no answer, or no verdict in it. A 503 body is
- * read too — /health is red exactly when the verdict matters most.
+ * read too — /health is red exactly when the verdict matters most. A WEDGED
+ * engine (accepts, never answers) is cut at `timeoutMs` and counts as no
+ * answer: the host's `--version` refuses instead of hanging (review AB9; the
+ * parameter is the gate's seam, the CLI always passes the default).
  */
 export async function runningDataVersionState(
 	socket: string = readEnv('SERVER_UNIX_SOCKET') ?? '',
+	timeoutMs: number = HEALTH_TIMEOUT_MS,
 ): Promise<DataVersionStateName | null> {
 	if (socket.trim() === '') return null;
 	try {
 		const response = await fetch('http://localhost/health', {
 			unix: socket,
-			signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS),
+			signal: AbortSignal.timeout(timeoutMs),
 		});
 		const body = (await response.json()) as { data_version?: { state?: unknown } } | null;
 		const state = body?.data_version?.state;

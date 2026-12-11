@@ -30,6 +30,8 @@
  *      the CLI is spawned synchronously), every non-ok verdict, a 503 body, no
  *      verdict, no socket and a dead socket each refuse `data_version_<state>`
  *      after a legal walk; the walk's own refusal is printed first.
+ *      A WEDGED engine (accepts, never answers) is cut at the /health timeout
+ *      (runningDataVersionState's bound, in-process with a short one): no verdict.
  *
  * Hermetic: no DB, no network — scratch dirs and sockets under the OS tmp dir.
  */
@@ -38,6 +40,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runningDataVersionState } from '../../scripts/ops/image_update_channel.ts';
 import {
 	type ImageUpdateRequest,
 	readChannelStatus,
@@ -81,15 +84,25 @@ interface Run {
  */
 const STUBS: { kill: () => void }[] = [];
 async function healthStub(body: unknown, status = 200): Promise<string> {
+	return stubServing(
+		`() => new Response(${JSON.stringify(JSON.stringify(body))}, { status: ${status}, headers: { 'content-type': 'application/json' } })`,
+	);
+}
+
+/** A WEDGED engine: accepts the connection, never answers. */
+function hungStub(): Promise<string> {
+	return stubServing('() => new Promise(() => {})');
+}
+
+/** A separate bun process serving `fetch` (source text) on a scratch unix socket. */
+async function stubServing(fetchSource: string): Promise<string> {
 	const dir = mkdtempSync(join(tmpdir(), 'dd_ic_'));
 	SCRATCH.push(dir);
 	const socket = join(dir, 'engine.sock');
 	const script = join(dir, 'stub.ts');
 	writeFileSync(
 		script,
-		`Bun.serve({ unix: ${JSON.stringify(socket)}, fetch: () => new Response(${JSON.stringify(
-			JSON.stringify(body),
-		)}, { status: ${status}, headers: { 'content-type': 'application/json' } }) });`,
+		`Bun.serve({ unix: ${JSON.stringify(socket)}, idleTimeout: 0, fetch: ${fetchSource} });`,
 	);
 	STUBS.push(Bun.spawn([process.execPath, script], { stdout: 'ignore', stderr: 'ignore' }));
 	for (let tries = 0; tries < 200 && !existsSync(socket); tries++) await Bun.sleep(25);
@@ -306,7 +319,9 @@ describe('check-target asks the running engine its data version (RCY-075, U-04 h
 	test('no verdict, a foreign verdict, no socket, a dead socket → data_version_unknown (fail closed)', async () => {
 		const silent = await healthStub({ status: 'ok' });
 		const foreign = await healthStub({ status: 'ok', data_version: { state: 'zz_bogus' } });
-		const dead = join(mkdtempSync(join(tmpdir(), 'dd_ic_')), 'nobody.sock');
+		const deadDir = mkdtempSync(join(tmpdir(), 'dd_ic_'));
+		SCRATCH.push(deadDir);
+		const dead = join(deadDir, 'nobody.sock');
 		for (const socket of [silent, foreign, '', dead]) {
 			expect(cli(['check-target', LEGAL], undefined, socket), socket).toMatchObject({
 				code: 3,
@@ -314,6 +329,15 @@ describe('check-target asks the running engine its data version (RCY-075, U-04 h
 			});
 		}
 	});
+
+	test('a WEDGED engine (accepts, never answers) is cut at the timeout: no verdict, never a hang (AB9)', async () => {
+		const socket = await hungStub();
+		const started = performance.now();
+		expect(await runningDataVersionState(socket, 300)).toBeNull();
+		const elapsed = performance.now() - started;
+		expect(elapsed).toBeGreaterThanOrEqual(250); // it really waited on the engine…
+		expect(elapsed).toBeLessThan(5_000); // …and did not hang past its bound
+	}, 10_000);
 
 	test('the walk refuses first: a skip names the walk reason even over a pending database', async () => {
 		const socket = await healthStub({ status: 'ok', data_version: { state: 'pending' } });
