@@ -68,6 +68,7 @@ import {
 	getSession,
 	SESSION_COOKIE,
 } from '../../src/core/security/session_store.ts';
+import { stripComments } from '../helpers/strip_comments.ts';
 
 const CTX = { requestId: 'request-budget', startedAt: 0 };
 
@@ -421,27 +422,48 @@ describe('request weight budget — E2', () => {
 		expect(computed).toBe(2);
 	});
 
-	test('6. the charging sites are WIRED: every declared fan-out charges (census, floor)', () => {
+	test('6. the charging sites are WIRED: the DERIVED census equals the declared set (floor + controls)', () => {
 		// Each leg of request_fanout_linear_native / leg 4e measures one site's OUTCOME;
-		// this census is the floor under them: a site whose charge is deleted is red
-		// here even where no outcome leg reaches it. A new charging site adds a row.
-		const SITES: readonly [string, string][] = [
-			['src/core/api/handlers/dd_core_api.ts', 'dd_core_api.${door}.changed_data'],
-			['src/core/section/record/temporal.ts', "'temporal.literal_mint'"],
-			['src/core/relations/request_config/explicit.ts', "'request_config.get_ddo_map'"],
-			['src/core/relations/request_config/from_rqo.ts', "'request_config.ddo_map'"],
-			['src/core/relations/request_config/from_rqo.ts', "'request_config.parent_targets'"],
-		];
+		// this census is the floor under them. It is DERIVED from the code (comments
+		// stripped — a commented-out charge is no charge): a deleted site, or a new one
+		// not declared here, is red.
+		const SITES = new Set([
+			'src/core/api/handlers/dd_core_api.ts dd_core_api.${door}.changed_data',
+			'src/core/section/record/temporal.ts temporal.literal_mint',
+			'src/core/relations/request_config/explicit.ts request_config.get_ddo_map',
+			'src/core/relations/request_config/from_rqo.ts request_config.ddo_map',
+			'src/core/relations/request_config/from_rqo.ts request_config.parent_targets',
+			'src/core/search/conform.ts search.root_key',
+			'src/core/search/conform.ts search.relation_leaf',
+		]);
 		const root = join(import.meta.dir, '..', '..');
-		for (const [file, site] of SITES) {
-			const source = readFileSync(join(root, file), 'utf8');
-			expect(
-				source.includes(`chargeRequestBudget(`) && source.includes(site),
-				`${file}: ${site}`,
-			).toBe(true);
+		const found = new Set<string>();
+		for (const pattern of ['src/**/*.ts', 'tools/**/*.ts']) {
+			for (const file of new Bun.Glob(pattern).scanSync({ cwd: root })) {
+				for (const label of chargeSitesIn(readFileSync(join(root, file), 'utf8'))) {
+					found.add(`${file} ${label}`);
+				}
+			}
 		}
+		expect(found.size).toBeGreaterThanOrEqual(7);
+		expect([...found].sort()).toEqual([...SITES].sort());
+		// controls: the scanner sees a planted call, and not a commented-out one
+		expect(chargeSitesIn("x; chargeRequestBudget(Math.max(1, n), 'planted.site');")).toEqual([
+			'planted.site',
+		]);
+		expect(
+			chargeSitesIn("// chargeRequestBudget(1, 'dead.site');\n/* chargeRequestBudget(1, 'x') */"),
+		).toEqual([]);
 		// the save door charges at all three of its doors (persisted, temporal, non-record)
 		const core = readFileSync(join(root, 'src/core/api/handlers/dd_core_api.ts'), 'utf8');
 		expect(core.match(/chargeChangedData\(dataPayload\.changed_data, '/g)?.length).toBe(3);
 	});
 });
+
+/** The labels of every `chargeRequestBudget(<units>, '<label>')` call in `source` (comments stripped). */
+function chargeSitesIn(source: string): string[] {
+	const code = stripComments(source);
+	return [...code.matchAll(/chargeRequestBudget\(\s*[^'`]*?,\s*(['`])([^'`]+)\1\s*\)/g)].map(
+		(match) => match[2] as string,
+	);
+}

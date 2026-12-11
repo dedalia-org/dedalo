@@ -157,10 +157,19 @@ describe("number '!=': one operator, linear", () => {
 	});
 
 	test("the classify + build cost of a '!=' leaf scales linearly in q", () => {
+		// Past the numeric domain (131 072 digits, RCY-156) the leaf is REFUSED typed:
+		// the cost measured is the build or the refusal, whichever the length gets.
+		const buildOrRefuse = (q: string) => {
+			try {
+				buildNumberFragment(q, null, NUMBER_CONTEXT);
+			} catch (error) {
+				if ((error as { code?: string }).code !== 'search.invalid_sqo') throw error;
+			}
+		};
 		assertLinear(
 			"number '!=' leaf",
 			(n) => `!=${'9'.repeat(n)}`,
-			(q) => buildNumberFragment(q, null, NUMBER_CONTEXT),
+			buildOrRefuse,
 			2000,
 			SCALAR_BOUNDS.searchQ * 64,
 		);

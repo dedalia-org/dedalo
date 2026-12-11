@@ -67,6 +67,12 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-media-tool-lang-rule`.
 
+- **Searches that named an impossible date, an enormous number or a malformed relation no longer fail the whole list, and paged multi-section lists no longer repeat or skip records.**
+
+    Several searches made the whole list fail with an internal error: a Time Machine or Activity date naming a day its month does not have (30 February), a very distant year searched by day, a number with tens of thousands of digits, or a relation-children search whose value was not a valid record reference. Each is now refused with a clear message saying what is wrong. Sorting by the id of a related record now sorts by that record's id (it sorted by the listed record's own id, and two id sorts in one list failed). A list over several sections stored in the same table (several thesauri, for example) could show the same record on two pages and never show another: its default order now separates records that share an id. Searching the same section several times over, or with thousands of relation values, no longer multiplies the permission checks.
+
+    Wire contract: `WC-2026-12-11-search-bounds-and-identity`.
+
 ### For administrators
 
 #### Security
@@ -587,7 +593,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-publication-api-v2-resolve-paths-and-columns`.
 
-??? note "Wire contract — 26 entries"
+??? note "Wire contract — 27 entries"
 
     - `WC-2026-12-11-ai-usage-billed-total`
     - `WC-2026-12-11-boot-unread-data-version`
@@ -613,6 +619,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-rdf-link-depth-bound`
     - `WC-2026-12-11-request-weight-budget`
     - `WC-2026-12-11-retry-drain-single-flight`
+    - `WC-2026-12-11-search-bounds-and-identity`
     - `WC-2026-12-11-unpublish-identity-and-gate`
     - `WC-2026-12-11-update-run-rollback-order-and-previous-tree`
 

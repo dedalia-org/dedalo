@@ -329,6 +329,8 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 export class RequestBudget {
 	#spent = 0;
 	readonly #memo = new Map<string, Promise<unknown>>();
+	/** The memo of answers that belong to an engine OBJECT (a search scope, a hop floor). */
+	readonly #ownedMemo = new WeakMap<object, Map<string, Promise<unknown>>>();
 
 	constructor(readonly units: number = CONFIGURED_WORK_UNITS) {}
 
@@ -355,12 +357,35 @@ export class RequestBudget {
 
 	/** The request's answer for `key`, computed once (the promise is shared). */
 	memoized<T>(key: string, compute: () => Promise<T>): Promise<T> {
-		const held = this.#memo.get(key);
-		if (held !== undefined) return held as Promise<T>;
-		const fresh = compute();
-		this.#memo.set(key, fresh);
-		return fresh;
+		return memoOnce(this.#memo, key, compute);
 	}
+
+	/**
+	 * The answer for `key` that belongs to `owner` — an object whose identity
+	 * carries the inputs no string can (a search's scope: its principal and read
+	 * floor; a hop's floor). Dies with the owner or the request, whichever first.
+	 */
+	memoizedFor<T>(owner: object, key: string, compute: () => Promise<T>): Promise<T> {
+		let memo = this.#ownedMemo.get(owner);
+		if (memo === undefined) {
+			memo = new Map();
+			this.#ownedMemo.set(owner, memo);
+		}
+		return memoOnce(memo, key, compute);
+	}
+}
+
+/** `memo`'s answer for `key`, computed once (the promise is shared). */
+function memoOnce<T>(
+	memo: Map<string, Promise<unknown>>,
+	key: string,
+	compute: () => Promise<T>,
+): Promise<T> {
+	const held = memo.get(key);
+	if (held !== undefined) return held as Promise<T>;
+	const fresh = compute();
+	memo.set(key, fresh);
+	return fresh;
 }
 
 const budgetStore = new AsyncLocalStorage<RequestBudget>();
@@ -395,4 +420,17 @@ export function chargeRequestBudget(units: number, site: string): void {
 export function memoizedInRequest<T>(key: string, compute: () => Promise<T>): Promise<T> {
 	const budget = budgetStore.getStore();
 	return budget === undefined ? compute() : budget.memoized(key, compute);
+}
+
+/**
+ * The request's memoized answer for (`owner`, `key`) — see RequestBudget.memoizedFor;
+ * outside a request, computed directly.
+ */
+export function memoizedForOwner<T>(
+	owner: object,
+	key: string,
+	compute: () => Promise<T>,
+): Promise<T> {
+	const budget = budgetStore.getStore();
+	return budget === undefined ? compute() : budget.memoizedFor(owner, key, compute);
 }

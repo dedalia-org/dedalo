@@ -420,6 +420,26 @@ describe('relation_children builder (PHP trait.search_component_relation_childre
 		);
 	});
 
+	test('RCY-157: a q STRING is decoded first — malformed / non-object JSON is request.invalid, never bound', async () => {
+		for (const q of ['{x', '{"section_tipo":', '[{"a":1', '"{}"', '[1]', '{"a":1}garbage']) {
+			await expect(
+				buildRelationChildrenFragment(q, null, childrenContext),
+				q,
+			).rejects.toMatchObject({
+				code: 'request.invalid',
+			});
+		}
+		// a well-formed locator string binds RE-ENCODED (client id stripped), as an object would
+		const { params } = render(
+			(await buildRelationChildrenFragment(
+				'[{"section_tipo":"test3","section_id":"5","id":"dom-1"}]',
+				null,
+				childrenContext,
+			)) as never,
+		);
+		expect(params).toEqual(['test71', '{"section_tipo":"test3","section_id":"5"}']);
+	});
+
 	test('multi-locator arrays throw cleanly (PHP emits invalid jsonb)', async () => {
 		expect(
 			buildRelationChildrenFragment(

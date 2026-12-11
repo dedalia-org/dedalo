@@ -20,6 +20,7 @@
  * ledger, not a bug.
  */
 
+import { chargeRequestBudget, memoizedForOwner } from '../api/request_budget.ts';
 import { getSearchBuilderFamily } from '../components/registry.ts';
 import { sectionIdAddressSqlValue } from '../concepts/section_id.ts';
 import {
@@ -693,8 +694,13 @@ async function rootStepKey(
 	const root: PathStep = path[0] ?? {};
 	const componentTipo = root.component_tipo;
 	if (componentTipo === undefined) return ROOT_ALL; // no component read at the root
-	const granted = await grantedSections(scope, mains, componentTipo);
-	return rootVerdict(scope, root.section_tipo, componentTipo, mains, granted);
+	// RCY-010: one key per (search, component) — every leaf naming the component
+	// reuses it — and each leaf charges its mains to the request budget.
+	chargeRequestBudget(mains.length, 'search.root_key');
+	const granted = await memoizedForOwner(scope, `root\u0000${componentTipo}`, () =>
+		grantedSections(scope, mains, componentTipo),
+	);
+	return rootVerdict(scope, root.section_tipo, componentTipo, mains, [...granted]);
 }
 
 /** The sections among `sections` on which the component is readable (THE search key, component_key.ts). */
@@ -895,20 +901,36 @@ export async function sectionFromComponentCondition(
 	const explicit = locator.find(([column]) => column === 'from_component_tipo');
 	if (explicit !== undefined) return explicitFromKey(scope, sectionTipo, explicit[2], hopFloor);
 	if (frontierSectionIsGloballyVisible(sectionTipo)) return '';
-	const all = await relationComponentsOf(sectionTipo);
-	const granted = await grantedComponents(scope, sectionTipo, all, hopFloor);
-	if (granted.length === all.length) {
-		// Nothing hidden: "any" is unchanged — or, keyed, exactly the declared ones.
-		if (!allowlistAlways) return '';
-		return grantedComponentCondition(granted, sink);
-	}
-	noteFrontierRefusal(scope, {
-		surface: scope.surface,
-		door: scope.door,
-		sectionTipo,
-		key: 'component',
-	});
+	const { granted, hidden } = await relationComponentVerdict(scope, sectionTipo, hopFloor);
+	// Nothing hidden: "any" is unchanged — or, keyed, exactly the declared ones.
+	if (!hidden && !allowlistAlways) return '';
 	return grantedComponentCondition(granted, sink);
+}
+
+/**
+ * The section's relation components readable in this search (and whether any
+ * is hidden) — asked ONCE per (search, hop, section) (RCY-010: it was asked per
+ * locator × per main section, K grant awaits each), its refusal noted once.
+ */
+function relationComponentVerdict(
+	scope: SqlFrontierScope,
+	sectionTipo: string,
+	hopFloor: HopFloor | undefined,
+): Promise<{ granted: readonly string[]; hidden: boolean }> {
+	return memoizedForOwner(hopFloor ?? scope, `relation\u0000${sectionTipo}`, async () => {
+		const all = await relationComponentsOf(sectionTipo);
+		const granted = await grantedComponents(scope, sectionTipo, all, hopFloor);
+		const hidden = granted.length !== all.length;
+		if (hidden) {
+			noteFrontierRefusal(scope, {
+				surface: scope.surface,
+				door: scope.door,
+				sectionTipo,
+				key: 'component',
+			});
+		}
+		return { granted, hidden };
+	});
 }
 
 /** The granted components as an IN list — or null (matches nothing) when none is granted. */
@@ -951,15 +973,25 @@ async function explicitFromKey(
 	componentTipo: string,
 	hopFloor: HopFloor | undefined,
 ): Promise<string | null> {
-	if (await searchComponentReadable(scope, sectionTipo, componentTipo, hopFloor)) return '';
-	noteFrontierRefusal(scope, {
-		surface: scope.surface,
-		door: scope.door,
-		sectionTipo,
-		componentTipo,
-		key: 'component',
-	});
-	return null;
+	// once per (search, hop, section, component) — RCY-010, as relationComponentVerdict
+	const readable = await memoizedForOwner(
+		hopFloor ?? scope,
+		`explicit\u0000${sectionTipo}\u0000${componentTipo}`,
+		async () => {
+			const admitted = await searchComponentReadable(scope, sectionTipo, componentTipo, hopFloor);
+			if (!admitted) {
+				noteFrontierRefusal(scope, {
+					surface: scope.surface,
+					door: scope.door,
+					sectionTipo,
+					componentTipo,
+					key: 'component',
+				});
+			}
+			return admitted;
+		},
+	);
+	return readable ? '' : null;
 }
 
 /** The components among `components` readable on the section. */
@@ -1040,6 +1072,12 @@ async function relationLeafConditions(
 			return `_Qf${tokenIndex}_`;
 		},
 	};
+	// RCY-010: every locator is keyed over every keyed section — charged before
+	// the work (the per-section verdicts themselves are memoized per search).
+	chargeRequestBudget(
+		locators.length * Math.max(1, keyedSections?.length ?? 0),
+		'search.relation_leaf',
+	);
 	const conditions: string[] = [];
 	for (const locator of locators) {
 		const componentKey = await locatorComponentKey(

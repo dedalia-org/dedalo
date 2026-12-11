@@ -39,10 +39,34 @@ function numericEnvelope(context: BuilderContext, comparison: string): string {
 	);
 }
 
-/** SEARCH-02: coerce to a numeric literal string; garbage → '0'. */
+/**
+ * Postgres' `numeric` domain (RCY-156): at most 131072 digits before the point
+ * and 16383 after. A literal past either is no numeric any value can equal —
+ * bound as `::numeric` it 22003'd the whole list.
+ */
+const NUMERIC_INTEGER_DIGITS = 131_072;
+const NUMERIC_FRACTION_DIGITS = 16_383;
+
+/**
+ * SEARCH-02: coerce to a numeric literal string; garbage → '0'. A well-formed
+ * number past the numeric domain is REFUSED (search.invalid_sqo), never bound.
+ */
 function coerceNumeric(value: string): string {
 	const normalized = value.replaceAll(',', '.').replace(/[+\s]/g, '');
-	return /^-?\d+(\.\d+)?$/.test(normalized) ? normalized : '0';
+	const match = /^-?(\d+)(?:\.(\d+))?$/.exec(normalized);
+	if (match === null) return '0';
+	assertNumericDomain(match[1] as string, match[2] ?? '');
+	return normalized;
+}
+
+/** Refuse a literal whose integer or fraction part overflows Postgres' numeric. */
+function assertNumericDomain(integer: string, fraction: string): void {
+	if (integer.length <= NUMERIC_INTEGER_DIGITS && fraction.length <= NUMERIC_FRACTION_DIGITS)
+		return;
+	throw new DedaloError('search.invalid_sqo', {
+		message: `number search: a value of ${integer.length}+${fraction.length} digits is outside the numeric domain (${NUMERIC_INTEGER_DIGITS}.${NUMERIC_FRACTION_DIGITS})`,
+		publicMessage: 'A number search value has too many digits',
+	});
 }
 
 /** The one parsed operator of a number leaf. */

@@ -14,12 +14,15 @@
  *  - RCY-013 temporal literal id mint (section/record/temporal.ts applyTemporalLiteralChanges)
  *  - RCY-006 a get_ddo_map directive's repeated columns (request_config/explicit.ts)
  *  - RCY-002/004 a client ddo_map's verbatim repeats collapse before work (from_rqo.ts)
+ *  - RCY-010 an SQO's repeated sections are one section, and the search key's
+ *    per-section verdicts are asked once per search, not per leaf × locator (conform.ts)
  *  - RCY-003 a parent's configured targets resolve once, only for a judged parent (from_rqo.ts)
  *  - E2 the stage-1 build charges the request budget per fresh ddo
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
+import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
 import * as build from '../../src/core/relations/request_config/build.ts';
 import { resolveSectionMapGetDdoMap } from '../../src/core/relations/request_config/explicit.ts';
 import {
@@ -27,6 +30,7 @@ import {
 	type RqoElement,
 } from '../../src/core/relations/request_config/from_rqo.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
+import * as componentKey from '../../src/core/search/component_key.ts';
 import { applyTemporalLiteralChanges } from '../../src/core/section/record/temporal.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import {
@@ -37,6 +41,7 @@ import {
 	installAclIdentityFixture,
 	removeAclIdentityFixture,
 } from '../helpers/acl_identity_fixture.ts';
+import { buildSearchSql } from '../helpers/search_sql.ts';
 
 const SECTION = ACL_GRANTED_SECTION; // test3
 const GRANTED = ACL_GRANTED_COMPONENT; // test92
@@ -261,6 +266,62 @@ describe('request fan-out is linear (C3 S1 sites)', () => {
 			} finally {
 				spy.mockRestore();
 			}
+		});
+	});
+
+	describe('RCY-010 — an SQO’s repeated sections and the search key', () => {
+		/** A relation leaf on test3's portal with `count` locators, over `copies` × test3. */
+		const relationSqo = (copies: number, count: number) => ({
+			section_tipo: Array.from({ length: copies }, () => SECTION),
+			limit: 10,
+			filter: {
+				$and: [
+					{
+						format: 'relation',
+						path: [{ section_tipo: SECTION, component_tipo: PORTAL }],
+						q: Array.from({ length: count }, (_, index) => ({
+							section_tipo: SECTION,
+							section_id: index + 1,
+						})),
+					},
+				],
+			},
+		});
+
+		test('the client door dedupes section_tipo (first-seen order)', () => {
+			const sqo = sanitizeClientSqo({
+				section_tipo: [...Array(2000).fill(SECTION), 'test1', SECTION],
+			});
+			expect(sqo.section_tipo).toEqual([SECTION, 'test1']);
+		});
+
+		test('the per-section key is asked once per search: grant calls do not grow with copies or locators', async () => {
+			const calls = spyOn(componentKey, 'searchComponentReadable');
+			try {
+				const count = async (copies: number, locators: number): Promise<number> => {
+					calls.mockClear();
+					await runWithRequestBudget(new RequestBudget(), () =>
+						withLangs(() =>
+							buildSearchSql(relationSqo(copies, locators) as never, { principal: root }),
+						),
+					);
+					return calls.mock.calls.length;
+				};
+				const base = await count(1, 10);
+				expect(base).toBeGreaterThan(0);
+				// 500 copies of the section and 40× the locators: the same verdicts
+				expect(await count(500, 400)).toBe(base);
+			} finally {
+				calls.mockRestore();
+			}
+		});
+
+		test('E2: every locator × keyed section is charged before the key work — past the budget, refused typed', async () => {
+			await expect(
+				runWithRequestBudget(new RequestBudget(100), () =>
+					withLangs(() => buildSearchSql(relationSqo(1, 200) as never, { principal: root })),
+				),
+			).rejects.toMatchObject({ code: 'request.budget_exceeded', details: { bound: 'work' } });
 		});
 	});
 });

@@ -761,12 +761,24 @@ function clampClientLocatorPins(stripped: Record<string, unknown>): void {
 }
 
 /**
+ * A client `section_tipo` list as its DISTINCT sections, first-seen order
+ * (RCY-010): a repeated section names no new row and multiplied the per-section
+ * search key work (and Gate B) by every copy. Applied at the client door so the
+ * SQO every later stage reads (and echoes) is the deduped one.
+ */
+function dedupeSectionTipos(stripped: Record<string, unknown>): void {
+	if (Array.isArray(stripped.section_tipo))
+		stripped.section_tipo = [...new Set(stripped.section_tipo)];
+}
+
+/**
  * §7.5 SECURITY GATE — scrub an untrusted client SQO before it may enter the
  * search pipeline. PHP: search_query_object::sanitize_client_sqo (:834).
  *
  * - strips SQL fragments and ACL flags, recursively
  * - clamps limit to CLIENT_MAX_LIMIT ('all'/non-positive/out-of-range → ceiling)
  * - coerces offset/total to integers
+ * - dedupes section_tipo (first-seen order — RCY-010)
  * - forces parsed=false so component conform can never be skipped
  *
  * Server-internal code builds SQOs directly and does NOT pass through here
@@ -792,6 +804,7 @@ export function sanitizeClientSqo(untrustedSqo: Record<string, unknown>): Sqo {
 	}
 
 	clampClientLocatorPins(stripped);
+	dedupeSectionTipos(stripped);
 
 	// referenced_by leaves: strict shape + nesting bound, refused here at the
 	// client gate (server-only keys inside a nested source were already
@@ -904,5 +917,8 @@ export function isFoundSetSqoOf(value: unknown, sectionTipo: string): value is S
 
 /** Normalize section_tipo to the array form the engine works with. */
 export function getSectionTipos(sqo: Sqo): string[] {
-	return Array.isArray(sqo.section_tipo) ? sqo.section_tipo : [sqo.section_tipo];
+	// DISTINCT, first-seen order (RCY-010): a repeated section is the same row
+	// set; repeated, it multiplied every per-section key (SEC-1) per leaf and per
+	// locator. Server-built SQOs reach here without the client door's dedupe.
+	return Array.isArray(sqo.section_tipo) ? [...new Set(sqo.section_tipo)] : [sqo.section_tipo];
 }

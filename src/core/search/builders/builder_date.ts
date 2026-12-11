@@ -303,16 +303,39 @@ function pad2(value: number): string {
 	return String(value).padStart(2, '0');
 }
 
+/** The proleptic Gregorian leap rule (Postgres' `date` calendar). */
+function isLeapYear(year: number): boolean {
+	return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+/** Days in `month` (1-12) of `year`. */
+function daysInMonth(year: number, month: number): number {
+	if (month === 2) return isLeapYear(year) ? 29 : 28;
+	return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
+}
+
 /**
- * Add one day to a Y/M/D date; UTC arithmetic handles month/year/leap rollover.
- * setUTCFullYear, never Date.UTC: Date.UTC maps years 0-99 to 1900-1999
- * (RCX-283 — '25-3-1' searched 1925).
+ * The day after a VALID Y/M/D date, by INTEGER calendar arithmetic (RCY-153):
+ * a JS Date ends at year 275760, so a day-precision year past it rendered
+ * '0NaN-NaN-NaN'; the timestamp domain runs to 5874896. (And never Date.UTC:
+ * it maps years 0-99 to 1900-1999 — RCX-283.)
  */
 function nextDay(year: number, month: number, day: number): string {
-	const date = new Date(0);
-	date.setUTCFullYear(year, month - 1, day);
-	date.setUTCDate(date.getUTCDate() + 1);
-	return `${pad4(date.getUTCFullYear())}-${pad2(date.getUTCMonth() + 1)}-${pad2(date.getUTCDate())}`;
+	if (day < daysInMonth(year, month)) return `${pad4(year)}-${pad2(month)}-${pad2(day + 1)}`;
+	if (month < 12) return `${pad4(year)}-${pad2(month + 1)}-01`;
+	return `${pad4(year + 1)}-01-01`;
+}
+
+/**
+ * A day the month does not have (2025-02-30, 2025-04-31) names no date: refused
+ * (RCY-129) — rendered, its `::date` literal 22008'd the whole list.
+ */
+function assertDayInMonth(year: number, month: number, day: number): void {
+	if (day <= daysInMonth(year, month)) return;
+	throw new DedaloError('search.invalid_sqo', {
+		message: `date search: ${pad4(year)}-${pad2(month)} has no day ${day}`,
+		publicMessage: 'A Time Machine / Activity date must name a day its month has',
+	});
 }
 
 /**
@@ -370,6 +393,7 @@ function periodBounds(
 		};
 	}
 	// Full date: [YYYY-MM-DD, +1 day)
+	assertDayInMonth(year, month, day);
 	return {
 		lower: `${y}-${pad2(month)}-${pad2(day)}`,
 		upper: nextDay(year, month, day),

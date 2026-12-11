@@ -63,11 +63,11 @@ function isAbsentRelationQ(rawQ: unknown): boolean {
 	return rawQ === undefined || rawQ === null || rawQ === '' || rawQ === 'only_operator';
 }
 
-function isLocatorObject(value: unknown): value is Record<string, unknown> {
+export function isLocatorObject(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function decodeRelationQString(text: string): unknown {
+export function decodeRelationQString(text: string): unknown {
 	const trimmed = text.trim();
 	if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
 		try {
