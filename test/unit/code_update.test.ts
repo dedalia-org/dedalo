@@ -35,8 +35,8 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { crc32 as zlibCrc32 } from 'node:zlib';
 import { dirname, join } from 'node:path';
+import { crc32 as zlibCrc32 } from 'node:zlib';
 import * as realConfigModule from '../../src/config/config.ts';
 import { config } from '../../src/config/config.ts';
 import { readEnv } from '../../src/config/env.ts';
@@ -428,7 +428,13 @@ describe('archive hardening', () => {
 			const dir = join(ROOT, 'slip_names');
 			mkdirSync(dir, { recursive: true });
 			const zipPath = join(dir, `${createHash('sha1').update(entryName).digest('hex')}.zip`);
-			writeFileSync(zipPath, storedZip([['dedalo_code/package.json', '{}'], [entryName, 'x']]));
+			writeFileSync(
+				zipPath,
+				storedZip([
+					['dedalo_code/package.json', '{}'],
+					[entryName, 'x'],
+				]),
+			);
 			expect(await preValidateArchive(zipPath)).toBe(`unsafe archive entry name: ${entryName}`);
 		});
 	}
