@@ -34,7 +34,7 @@ import {
 } from '../processing.ts';
 import { identityHasMediaFiles, retireOverlayIfNoMediaFiles } from '../svg_overlay.ts';
 import { rebuildThumb } from '../thumb.ts';
-import { applyRotationCore } from './rotation.ts';
+import { type ApplyRotationOptions, applyRotationCore } from './rotation.ts';
 
 /**
  * Re-scan and return the current files_info (get_files_info / sync_files).
@@ -566,6 +566,7 @@ export async function rotateVersionCore(
 	quality: string,
 	degrees: number,
 	context: ScanContext = {},
+	audit: ApplyRotationOptions['audit'] = null,
 ): Promise<RotateVersionResult> {
 	if (spec.model !== 'component_image') {
 		throw new DedaloError('media.unsupported_operation', {
@@ -587,6 +588,7 @@ export async function rotateVersionCore(
 	const rotation = await applyRotationCore(spec, identity, pathOpts, entries, {
 		degrees: Number(degrees),
 		mode: 'expanded',
+		audit,
 	});
 	return { ok: rotation.errors.length === 0, errors: rotation.errors };
 }

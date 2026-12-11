@@ -14,6 +14,7 @@
  */
 
 import { config } from '../../../src/config/config.ts';
+import { hostFromClientIp } from '../../../src/core/api/handlers/activity_log.ts';
 import { DedaloError, ok } from '../../../src/core/errors/index.ts';
 import { withAvComponentClaim } from '../../../src/core/media/av_component_claim.ts';
 import {
@@ -612,6 +613,8 @@ export async function rotate(ctx: ToolActionContext): Promise<ToolResponse> {
 		quality,
 		degrees,
 		scanContext(mediaContext),
+		// the actor of the 'NEW VERSION' row a rotated master tier gets (RCX-098)
+		{ userId: ctx.userId, host: hostFromClientIp(ctx.clientIp) },
 	);
 	const freshFilesInfo = getFilesInfoCore(spec, identity, pathOpts, scanContext(mediaContext));
 	await writeBack(mediaContext, freshFilesInfo);

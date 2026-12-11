@@ -1,8 +1,10 @@
 /**
  * tool_image_rotation server module — rotate + crop non-original image tiers
- * (the original is never mutated). Level>=2 on the record.
+ * (the original is never mutated; a rewritten retouched master is backed up to
+ * deleted/ and gets a 'NEW VERSION' Activity row, RCX-098). Level>=2 on the record.
  */
 
+import { hostFromClientIp } from '../../../src/core/api/handlers/activity_log.ts';
 import { DedaloError, ok } from '../../../src/core/errors/index.ts';
 import { resolveMediaToolContext } from '../../../src/core/media/tool_support.ts';
 import { reconcileStoredFilesInfo } from '../../../src/core/media/tools/files_info_persist.ts';
@@ -58,6 +60,8 @@ async function applyRotation(ctx: ToolActionContext): Promise<ToolResponse> {
 						: undefined,
 			cropArea:
 				(ctx.options.crop_area as { x: number; y: number; width: number; height: number }) ?? null,
+			// the actor of the 'NEW VERSION' row a rewritten master tier gets (RCX-098)
+			audit: { userId: ctx.userId, host: hostFromClientIp(ctx.clientIp) },
 		},
 	);
 	const freshFilesInfo = getFilesInfoCore(spec, identity, pathOpts);

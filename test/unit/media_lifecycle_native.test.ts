@@ -37,8 +37,16 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	utimesSync,
+	writeFileSync,
+} from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { componentAvApiActions } from '../../src/core/api/handlers/dd_component_av_api.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
@@ -67,6 +75,7 @@ import { detectActiveSvgContent, svgEnvelopeRefusal } from '../../src/core/media
 import {
 	buildAvFragment,
 	buildFragmentWatermarkArgv,
+	FRAGMENT_FOLDER_MAX,
 	fragmentFileName,
 	fragmentLocation,
 	watermarkFilePath,
@@ -76,6 +85,7 @@ import { deleteSectionRecord } from '../../src/core/section/record/delete_record
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
+import { mustGet } from '../helpers/assert.ts';
 import { magickTestEnv } from '../helpers/magick_test_env.ts';
 import { resetMediaRoot } from '../helpers/media_scratch_root.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
@@ -588,6 +598,23 @@ describe('dd_component_av_api::download_fragment', () => {
 		).rejects.toThrow(/duration/i);
 	});
 
+	test('a MASTER tier is never a fragment source (RCX-099): refused before any spawn', async () => {
+		if (av === null) throw new Error('av spec unavailable');
+		const master = mustGet(av.masterQualities[0], 'av master tier');
+		await expect(
+			buildAvFragment({
+				spec: av,
+				identity: avIdentity,
+				pathOpts,
+				quality: master,
+				tagId: '17',
+				tcInSeconds: 0,
+				tcOutSeconds: 1,
+				watermark: false,
+			}),
+		).rejects.toThrow(/master tier/);
+	});
+
 	/**
 	 * Synthesize a 3 s test-pattern clip at the scratch identity's default
 	 * quality (ffmpeg's lavfi `testsrc` + a sine tone, the tool_posterframe
@@ -665,6 +692,67 @@ describe('dd_component_av_api::download_fragment', () => {
 			},
 		);
 	}
+
+	test.if(HAVE_FFMPEG)(
+		'the cut is bounded by the SOURCE (RCX-099): an in-point past its end is refused, a far out-point is clamped',
+		async () => {
+			if (av === null) throw new Error('av spec unavailable');
+			await synthesizeAvSource();
+			const request = {
+				spec: av,
+				identity: avIdentity,
+				pathOpts,
+				quality: av.defaultQuality,
+				tagId: '18',
+				watermark: false,
+			};
+			await expect(
+				buildAvFragment({ ...request, tcInSeconds: 600, tcOutSeconds: 700 }),
+			).rejects.toThrow(/past the end/);
+			const outcome = await buildAvFragment({
+				...request,
+				tcInSeconds: 1,
+				tcOutSeconds: 86_400,
+			});
+			expect(existsSync(outcome.absolutePath)).toBe(true);
+		},
+	);
+
+	test.if(HAVE_FFMPEG)(
+		'fragments/ is a bounded cache (RCX-099): a cut keeps the newest FRAGMENT_FOLDER_MAX, itself included',
+		async () => {
+			if (av === null) throw new Error('av spec unavailable');
+			await synthesizeAvSource();
+			const folder = dirname(
+				fragmentLocation(av, avIdentity, av.defaultQuality, '17', 'mp4', pathOpts).absolutePath,
+			);
+			mkdirSync(folder, { recursive: true });
+			// FRAGMENT_FOLDER_MAX + 6 earlier cuts of OTHER caller-named tags, oldest first.
+			const planted = Array.from({ length: FRAGMENT_FOLDER_MAX + 6 }, (_, index) => {
+				const path = join(folder, `fragment_test94_test3_987654_old${index}.mp4`);
+				writeFileSync(path, 'old');
+				const seconds = 1_700_000_000 + index;
+				utimesSync(path, seconds, seconds);
+				return path;
+			});
+			const outcome = await buildAvFragment({
+				spec: av,
+				identity: avIdentity,
+				pathOpts,
+				quality: av.defaultQuality,
+				tagId: '17',
+				tcInSeconds: 0,
+				tcOutSeconds: 1,
+				watermark: false,
+			});
+			const left = readdirSync(folder);
+			expect(left).toHaveLength(FRAGMENT_FOLDER_MAX);
+			expect(left).toContain(basename(outcome.absolutePath));
+			// The OLDEST went: the first 7 planted are gone, the newest kept.
+			expect(existsSync(mustGet(planted[6], 'planted'))).toBe(false);
+			expect(existsSync(mustGet(planted[7], 'planted'))).toBe(true);
+		},
+	);
 });
 
 // ---------------------------------------------------------------------------

@@ -450,7 +450,7 @@
 		"src/core/media/tools/files_info_persist.ts": 9,
 		"src/core/media/tools/fragment.ts": 11,
 		"src/core/media/tools/posterframe.ts": 10,
-		"src/core/media/tools/rotation.ts": 26,
+		"src/core/media/tools/rotation.ts": 23,
 		"src/core/media/tools/subtitles.ts": 16,
 		"src/core/media/tools/timecode.ts": 12,
 		"src/core/media/tools/versions.ts": 12,

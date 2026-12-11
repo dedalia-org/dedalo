@@ -1,0 +1,96 @@
+/**
+ * Rotate / crop never rewrite a MASTER tier without keeping the previous one
+ * (RCX-098, the No-hard-delete law).
+ *
+ * applyRotationCore (tool_media_versions rotate, the image editor's apply) skips the
+ * original but rewrote the retouched master (`modified`) in place: the curator's
+ * previous file was unrecoverable. The master now goes to deleted/ in the last step
+ * before the rename, and the rewrite gets a 'NEW VERSION' Activity row naming the
+ * actor; derived tiers stay rebuildable and are rewritten as before. The payload's
+ * paths are media-root-relative (RCY-215).
+ */
+import { afterAll, describe, expect, test } from 'bun:test';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { mediaTypeOf } from '../../src/core/concepts/media.ts';
+import { sql } from '../../src/core/db/postgres.ts';
+import { resolveMagick } from '../../src/core/media/engine/binaries.ts';
+import { runBinary } from '../../src/core/media/engine/spawn.ts';
+import { buildMediaLocation, type MediaPathOptions } from '../../src/core/media/path.ts';
+import { applyRotationCore } from '../../src/core/media/tools/rotation.ts';
+import { mustGet } from '../helpers/assert.ts';
+import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
+
+const ROOT = scratchMediaRoot('master_rotation');
+const ACTOR = 942_098;
+/** This file's Activity rows, addressed through the payload (misc->dd551). */
+const ACTIVITY_WHERE = `section_tipo = 'dd542' AND misc->'dd551'->0->'value'->>'section_id' = '7098'
+	AND misc->'dd551'->0->'value'->>'tipo' = 'test99'`;
+afterAll(async () => {
+	rmSync(ROOT, { recursive: true, force: true });
+	await sql.unsafe(`DELETE FROM matrix_activity WHERE ${ACTIVITY_WHERE}`);
+});
+const pathOpts: MediaPathOptions = { initialMediaPath: '', maxItemsFolder: null, mediaRoot: ROOT };
+const image = mustGet(mediaTypeOf('component_image'), 'image');
+const identity = { componentTipo: 'test99', sectionTipo: 'test3', sectionId: 7_098, lang: null };
+const MAGICK = (() => {
+	try {
+		return resolveMagick();
+	} catch {
+		return null;
+	}
+})();
+
+const pathOf = (quality: string): string =>
+	buildMediaLocation(image, identity, quality, 'jpg', pathOpts).absolutePath;
+
+async function paint(quality: string): Promise<Buffer> {
+	const path = pathOf(quality);
+	mkdirSync(dirname(path), { recursive: true });
+	await runBinary([MAGICK as string, '-size', '40x20', 'xc:green', path], { nice: false });
+	return readFileSync(path);
+}
+
+describe('applyRotationCore on a master tier', () => {
+	const modified = image.masterQualities.find((quality) => quality !== image.originalQuality);
+
+	test.if(MAGICK !== null && modified !== undefined)(
+		'rotating the retouched master keeps its previous bytes in deleted/; a derived tier is just rewritten',
+		async () => {
+			const master = mustGet(modified, 'retouched master tier');
+			const derived = image.defaultQuality;
+			const masterBefore = await paint(master);
+			await paint(derived);
+			const result = await applyRotationCore(
+				image,
+				identity,
+				pathOpts,
+				[
+					{ quality: master, extension: 'jpg', file_exist: true },
+					{ quality: derived, extension: 'jpg', file_exist: true },
+				],
+				{ degrees: 90, audit: { userId: ACTOR, host: '127.0.0.1' } },
+			);
+			expect(result.errors).toEqual([]);
+			expect(result.rotated).toEqual([
+				pathOf(master).slice(ROOT.length),
+				pathOf(derived).slice(ROOT.length),
+			]);
+			const masterDeleted = join(dirname(pathOf(master)), 'deleted');
+			const kept = readdirSync(masterDeleted);
+			expect(kept).toHaveLength(1);
+			expect(readFileSync(join(masterDeleted, String(kept[0]))).equals(masterBefore)).toBe(true);
+			expect(readFileSync(pathOf(master)).equals(masterBefore)).toBe(false); // rotated
+			expect(existsSync(join(dirname(pathOf(derived)), 'deleted'))).toBe(false);
+			// ONE 'NEW VERSION' row (dd42 code 16), for the master only, by the actor.
+			const rows = (await sql.unsafe(
+				`SELECT relation->'dd543'->0->>'section_id' AS actor,
+				        relation->'dd545'->0->>'section_id' AS what,
+				        misc->'dd551'->0->'value'->>'quality' AS quality
+				 FROM matrix_activity WHERE ${ACTIVITY_WHERE}`,
+			)) as { actor: string; what: string; quality: string }[];
+			expect(rows).toEqual([{ actor: String(ACTOR), what: '16', quality: master }]);
+		},
+		60_000,
+	);
+});
