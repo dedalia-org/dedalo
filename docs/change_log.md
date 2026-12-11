@@ -450,6 +450,8 @@ Merged since the last release; these ship with the next one.
     publication gets for that conflict — and the failed run is left as it was; requeue it again once
     the other run has finished.
 
+    Wire contract: `WC-2026-12-11-diffusion-requeue-target-busy`.
+
 - **Retrying pending deletions no longer runs twice beside a publication's own retry, and a publication runner now needs a database pool of at least 3.** *(action needed)*
 
     Pressing *Retry* on the pending deletions (the diffusion tool or the *Diffusion engine & queue*
@@ -523,6 +525,14 @@ Merged since the last release; these ship with the next one.
 
     Now a copy round whose media folder is missing, whose publication markers are missing while the host still holds media, or whose public quality folder is empty while the host holds files under it is **refused**: nothing is withdrawn or deleted, the publication host turns red in the maintenance panel with `media.not_configured` and the reason, and the copy resumes by itself at the next period once the folder is back. A read error on the publication markers now stops the run instead of being taken for "not published". The rounds that delete a very large number of files (a mass unpublish, a narrowed quality list) now work in bounded steps, so they finish instead of failing every period.
 
+- **A published record whose media marker waited too long for the marker store's lock is now restored by the next media-index reconcile.**
+
+    When two publications on different databases updated the media marker store at once and one
+    waited past its bound, that record's media stayed private even after the periodic media-index
+    reconcile ran: the wait skipped the marker the reconcile reads. That marker is now always written,
+    so the next reconcile makes the media public. A media-index rebuild that cannot read a marker
+    directory now names the table and says the details are in the server log.
+
 - **A record move (move_locator) is no longer left half done when a record of the moved section is deleted during it.**
 
     Maintenance → *move_locator* moves every record of one section to another and then
@@ -533,6 +543,17 @@ Merged since the last release; these ship with the next one.
     moves them, keeps going until nothing of the section is left, and blocks new records of the
     section from being created until it finishes. If any record of the section is still left
     behind, the whole definition file is refused and rolled back, and the report says so.
+
+- **Moving fields into a portal (move_to_portal) now updates everything that depends on the moved records.**
+
+    Maintenance → *move_to_portal* copies chosen fields of each record into a new linked record
+    and empties them on the original. It wrote both records directly, so the values other
+    records derive from them (observer mirrors such as "used in" lists), the search index for
+    the assistant and the cached section data were not updated until something else touched
+    those records. Each moved record now goes through the same post-save steps as an ordinary
+    save. The new records are also stamped with the operator who ran the move instead of a
+    fixed system user, and large sections are read in batches (each batch locked while it is
+    moved) instead of all at once.
 
 - **"The one-machine publication host page now says that install.sh itself runs as root before the digest question."**
 
@@ -886,7 +907,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 37 entries"
+??? note "Wire contract — 39 entries"
 
     - `WC-2026-12-11-ai-usage-billed-total`
     - `WC-2026-12-11-boot-unread-data-version`
@@ -894,6 +915,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-diffusion-field-failure-holds-record`
     - `WC-2026-12-11-diffusion-hop-target-frontier`
     - `WC-2026-12-11-diffusion-refuses-secret-value`
+    - `WC-2026-12-11-diffusion-requeue-target-busy`
     - `WC-2026-12-11-diffusion-single-pass-substitution`
     - `WC-2026-12-11-diffusion-xml-rdf-well-formed`
     - `WC-2026-12-11-duplicate-aggregate-and-term-budget`
@@ -903,6 +925,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-image-request-run-door`
     - `WC-2026-12-11-machine-name-derived-grammar`
     - `WC-2026-12-11-media-access-mode-superuser-door`
+    - `WC-2026-12-11-media-item-shape`
     - `WC-2026-12-11-media-served-tree-allowlist`
     - `WC-2026-12-11-media-streams-named-entries`
     - `WC-2026-12-11-media-tool-lang-rule`

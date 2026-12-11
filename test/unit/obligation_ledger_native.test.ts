@@ -162,6 +162,7 @@ import { ensureSituation, situation } from '../../src/core/test_data/situations/
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { executeMoveLang as executeMoveLangUnscoped } from '../../src/core/update/transform/lang.ts';
 import { executeChangesInLocators as executeChangesInLocatorsUnscoped } from '../../src/core/update/transform/locators.ts';
+import { executePortalize as executePortalizeUnscoped } from '../../src/core/update/transform/portalize.ts';
 import { asTransformOperator } from '../helpers/transform_operator.ts';
 
 /** The executor as its job door runs it: under the operator's principal. */
@@ -169,6 +170,8 @@ const executeMoveLang = (...args: Parameters<typeof executeMoveLangUnscoped>) =>
 	asTransformOperator(() => executeMoveLangUnscoped(...args));
 const executeChangesInLocators = (...args: Parameters<typeof executeChangesInLocatorsUnscoped>) =>
 	asTransformOperator(() => executeChangesInLocatorsUnscoped(...args));
+const executePortalize = (...args: Parameters<typeof executePortalizeUnscoped>) =>
+	asTransformOperator(() => executePortalizeUnscoped(...args));
 
 import { TransformRecorder } from '../../src/core/update/transform/report.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
@@ -324,6 +327,13 @@ const MOVE_FROM_REF = 'zzot97';
 const MOVE_FROM_TERM = 'zzot96';
 /** Case 7f-copy: a scratch source of a record moved INTO the S7 legend section. */
 const MOVE_FROM_LEGEND = 'zzot95';
+/**
+ * Case 7h (move_to_portal): a scratch SOURCE key nothing observes (no ontology
+ * node) mapped onto the observed INDEXER of the new record, and the portal key
+ * the source record links it through.
+ */
+const PORTALIZE_FROM = 'zzot94';
+const PORTALIZE_PORTAL = 'zzot93';
 
 /** A section's record counter (the move's id offset). */
 async function counterOf(tipo: string): Promise<number> {
@@ -1496,6 +1506,48 @@ describe('the INSERT and DELETE doors declare their change (birth, death)', () =
 			await historyRows(TERM_SECTION, term, RELAY_INFO),
 			'the relay observer at the moved term never fired for the rebased referencer',
 		).toBeGreaterThan(0);
+	}, 60_000);
+
+	test('7h: a move_to_portal (portalize) row is a record write — the NEW record’s observed key is mirrored at its target', async () => {
+		// The source: a referencer whose UNOBSERVED scratch key points at 58,
+		// planted raw (the plant itself propagates nothing).
+		const r = await newRef();
+		await sql.unsafe(
+			`UPDATE "${TABLE}" SET relation = COALESCE(relation, '{}'::jsonb) || jsonb_build_object($3::text, jsonb_build_array($4::text::jsonb))
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[
+				REF_SECTION,
+				r,
+				PORTALIZE_FROM,
+				JSON.stringify({ id: 1, ...indexerLocator(T58), from_component_tipo: PORTALIZE_FROM }),
+			],
+		);
+		const recorder = new TransformRecorder(false);
+		await executePortalize(
+			[
+				{
+					source_section: REF_SECTION,
+					target_section: REF_SECTION,
+					portal: PORTALIZE_PORTAL,
+					components: [{ source_tipo: PORTALIZE_FROM, target_tipo: INDEXER }],
+				},
+			],
+			recorder,
+		);
+		expect(recorder.errors).toEqual([]);
+		// FLOOR: the source links ONE new record, which carries the moved key as INDEXER.
+		const portal = (await keyOf(REF_SECTION, r, 'relation', PORTALIZE_PORTAL)) as {
+			section_id: number;
+		}[];
+		expect(portal.length).toBe(1);
+		const born = Number(portal[0]?.section_id);
+		expect(await keyOf(REF_SECTION, born, 'relation', INDEXER)).toEqual([
+			expect.objectContaining({ section_id: T58, from_component_tipo: INDEXER }),
+		]);
+		expect(
+			await mirrorOf(T58),
+			'the portalized record points at 58 through its observed key, but 58’s mirror does not list it — the transform declared no change to the ledger',
+		).toContain(born);
 	}, 60_000);
 
 	test('7d: a CREATE stores the birth-column law — an `_hi` default indexed by its literal chain, a covered slot’s default NEVER stored', async () => {

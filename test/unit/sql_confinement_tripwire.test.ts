@@ -391,7 +391,8 @@ const T2_DML_OUTSIDE_WRITER: Readonly<Record<string, { writes: number; reason: s
 	},
 	'src/core/update/transform/portalize.ts': {
 		writes: 1,
-		reason: 'v6→v7 portalize: matrix_time_machine whole-table rewrite, offline.',
+		reason:
+			'move_to_portal: the per-row matrix_time_machine relocation of the moved components (tipo / section_id / section_tipo re-keyed onto the new record), in the file transaction — history rows, not records; the record writes themselves are persistRecordKeys saves (RCY-235).',
 	},
 	'src/core/update/transform/tables.ts': {
 		writes: 2,

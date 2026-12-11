@@ -253,7 +253,7 @@ const CENSUS: Readonly<Record<string, Readonly<Record<string, CensusRow>>>> = {
 			binding: 'derived',
 			sectionArgs: ['item.target_section'],
 			reason:
-				'a code-update data transform run by the updater as userId -1: the target section is DERIVED from the release’s portalize transform definition (repo-owned update catalog), never from a request.',
+				'the move_to_portal transform (RCY-235), run by the move_* maintenance widget as the operator its job carries (transform/actor.ts): the target section is DERIVED from the shipped portalize definition file (repo-owned update catalog), never from a request.',
 		},
 		'src/core/update/transform/move_identification.ts#createReference': {
 			verdict: 'system',

@@ -341,7 +341,8 @@ const CENSUS: Record<string, CensusRow> = {
 	},
 	'src/core/update/transform/portalize.ts': {
 		verdict: 'system',
-		reason: 'a code-update data transform, run by the updater as userId -1.',
+		reason:
+			"move_to_portal (RCY-235): inside the move_* maintenance widget's destructive_shared unit (superuser + maintenance mode) it creates one target record per source row and writes its flat data — targets fixed by the shipped definition file, not by a request; the actor is the operator the job carries (transform/actor.ts), the key writes are persistRecordKeys saves.",
 	},
 	'src/core/update/transform/move_identification.ts': {
 		verdict: 'system',

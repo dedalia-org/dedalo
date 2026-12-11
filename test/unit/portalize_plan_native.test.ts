@@ -50,7 +50,14 @@
 
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { MATRIX_JSONB_COLUMNS, type MatrixJsonbColumn } from '../../src/core/db/matrix.ts';
-import { sql } from '../../src/core/db/postgres.ts';
+import { sql, withTransaction } from '../../src/core/db/postgres.ts';
+import {
+	type RagRecordEvent,
+	registeredRagRecordHook,
+	registerRagRecordHook,
+	registerSectionDataListener,
+	unregisterSectionDataListener,
+} from '../../src/core/section_record/save_event.ts';
 import { executePortalize, portalizeOne } from '../../src/core/update/transform/portalize.ts';
 import {
 	collectPortalizeMoves,
@@ -61,6 +68,9 @@ import {
 	portalValueRefusal,
 } from '../../src/core/update/transform/portalize_plan.ts';
 import { TransformRecorder } from '../../src/core/update/transform/report.ts';
+import { sweepRecordActivityRows } from '../helpers/activity_rows.ts';
+import { cleanScratchRecord } from '../helpers/test_data.ts';
+import { asTransformOperator } from '../helpers/transform_operator.ts';
 
 const SRC = 'zztportsrc1';
 const TGT = 'zztporttgt1';
@@ -633,4 +643,122 @@ test('D6: a row whose portal holds a non-array is reported and SKIPPED, not clob
 	)) as { data: string; relation: string }[];
 	expect(JSON.parse(after[0]?.data ?? 'null')).toEqual({ [REFUSE_SRC]: 'keep me' });
 	expect(JSON.parse(after[0]?.relation ?? 'null')).toEqual({ test99: 'not-a-locator-array' });
+});
+
+// ---------------------------------------------------------------------------
+// 9. RCY-235: an EXECUTED portalize is a record write — obligations, actor, paging
+// ---------------------------------------------------------------------------
+
+const EXEC_SRC = 'zztportx1';
+const EXEC_TGT = 'zztportxt1';
+const EXEC_PORTAL = 'zztportxp1';
+const EXEC_IDS = [941101, 941102];
+/** A user id that is not root: the run's actor must be the operator's, never -1. */
+const OPERATOR = 4242;
+const EXEC_ITEM = {
+	source_section: SCRATCH_TIPO,
+	target_section: SCRATCH_TIPO,
+	portal: EXEC_PORTAL,
+	components: [{ source_tipo: EXEC_SRC, target_tipo: EXEC_TGT }],
+};
+
+async function seedExecRows(): Promise<void> {
+	for (const [index, id] of EXEC_IDS.entries()) {
+		await sql.unsafe(
+			`INSERT INTO matrix_test (section_id, section_tipo, data) VALUES ($1, $2, $3::text::jsonb)`,
+			[id, SCRATCH_TIPO, JSON.stringify({ [EXEC_SRC]: [{ id: 1, value: `moved ${index}` }] })],
+		);
+	}
+}
+
+/** The new records a portalize made: the ids its portal links on the source rows name. */
+async function linkedTargets(): Promise<number[]> {
+	const rows = (await sql.unsafe(
+		`SELECT relation::text AS relation FROM matrix_test
+		  WHERE section_tipo = $1 AND section_id = ANY(string_to_array($2, ',')::int[]) ORDER BY section_id`,
+		[SCRATCH_TIPO, EXEC_IDS.join(',')],
+	)) as { relation: string | null }[];
+	return rows.flatMap((row) =>
+		((JSON.parse(row.relation ?? '{}')[EXEC_PORTAL] ?? []) as { section_id: number }[]).map(
+			(locator) => Number(locator.section_id),
+		),
+	);
+}
+
+async function cleanExec(extra: readonly number[] = []): Promise<void> {
+	for (const id of [...EXEC_IDS, ...extra]) await cleanScratchRecord(SCRATCH_TIPO, id);
+	await sweepRecordActivityRows(SCRATCH_TIPO, extra);
+}
+
+test('RCY-235: an executed portalize runs the record chokepoint for source AND target, as the operator', async () => {
+	await cleanExec();
+	await seedExecRows();
+	const ragEvents: RagRecordEvent[] = [];
+	const notified: string[] = [];
+	const listener = (tipo: string): void => void notified.push(tipo);
+	const previousRag = registeredRagRecordHook();
+	registerSectionDataListener(listener);
+	registerRagRecordHook(async (event) => void ragEvents.push(event));
+	const pages: number[] = [];
+	let targets: number[] = [];
+	try {
+		const recorder = new TransformRecorder(false);
+		await asTransformOperator(
+			() =>
+				withTransaction(() =>
+					portalizeOne(EXEC_ITEM, recorder, {
+						pageSize: 3,
+						onPage: (rows) => void pages.push(rows),
+					}),
+				),
+			OPERATOR,
+		);
+		targets = await linkedTargets();
+		expect(recorder.errors).toEqual([]);
+		// FLOOR: both rows moved — one new record each
+		expect(targets.length).toBe(2);
+		// the source rows lost the moved key; each new record holds it
+		const sources = (await sql.unsafe(
+			`SELECT data::text AS data FROM matrix_test WHERE section_tipo = $1 AND section_id = ANY(string_to_array($2, ',')::int[])`,
+			[SCRATCH_TIPO, EXEC_IDS.join(',')],
+		)) as { data: string }[];
+		for (const row of sources) expect(JSON.parse(row.data)[EXEC_SRC] ?? null).toBeNull();
+		for (const id of targets) {
+			const [born] = (await sql.unsafe(
+				`SELECT data::text AS data, relation::text AS relation FROM matrix_test WHERE section_tipo = $1 AND section_id = $2`,
+				[SCRATCH_TIPO, id],
+			)) as { data: string; relation: string }[];
+			expect(JSON.parse(born?.data ?? '{}')[EXEC_TGT]?.[0]?.value).toMatch(/^moved /);
+			// the actor is the OPERATOR the run carries, never the constant -1
+			expect(JSON.parse(born?.relation ?? '{}').dd200?.[0]?.section_id).toBe(OPERATOR);
+		}
+		// THE OUTCOME: each source row and each new record was re-indexed, and the
+		// section's data caches fanned out — the chokepoint's hook ran for both
+		const indexed = ragEvents
+			.filter((event) => event.kind === 'index' && event.sectionTipo === SCRATCH_TIPO)
+			.map((event) => Number(event.sectionId));
+		for (const id of [...EXEC_IDS, ...targets]) expect(indexed).toContain(id);
+		expect(notified).toContain(SCRATCH_TIPO);
+		// paged: no page above the bound, and the walk ends on an EMPTY page
+		expect(Math.max(...pages)).toBeLessThanOrEqual(3);
+		expect(pages.at(-1)).toBe(0);
+	} finally {
+		unregisterSectionDataListener(listener);
+		registerRagRecordHook(previousRag);
+		await cleanExec(targets);
+	}
+}, 60_000);
+
+test('RCY-235: an EXECUTE with no acting principal is refused before any write', async () => {
+	await cleanExec();
+	await seedExecRows();
+	try {
+		await expect(portalizeOne(EXEC_ITEM, new TransformRecorder(false))).rejects.toMatchObject({
+			code: 'update.refused',
+			coordinates: { rule: 'move_to_portal_no_principal' },
+		});
+		expect(await linkedTargets()).toEqual([]);
+	} finally {
+		await cleanExec();
+	}
 });
