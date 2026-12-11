@@ -841,13 +841,16 @@ export function addonLineRefusal(line: string): string | null {
 	const trimmed = line.trim();
 	if (trimmed === '' || trimmed.startsWith('#')) return null; // blank / comment
 	const [directive = '', ...args] = trimmed.match(ADDON_TOKEN) ?? [];
-	const validator = Object.hasOwn(ADDON_DIRECTIVES, directive)
-		? ADDON_DIRECTIVES[directive]
-		: undefined;
+	const validator = addonValidatorOf(directive);
 	if (validator === undefined) {
 		return `the directive ${JSON.stringify(directive)} (only ${Object.keys(ADDON_DIRECTIVES).join(' ')})`;
 	}
 	return validator(args);
+}
+
+/** The grammar's validator for one directive name; undefined when it is not allowed. */
+function addonValidatorOf(directive: string): (typeof ADDON_DIRECTIVES)[string] | undefined {
+	return Object.hasOwn(ADDON_DIRECTIVES, directive) ? ADDON_DIRECTIVES[directive] : undefined;
 }
 
 /** The `<IfModule>` nesting of a set: balanced, or why not. */
@@ -1590,11 +1593,7 @@ export function writeRuleFiles(modeOverride?: RuleMode): boolean {
 	// all with protection off (an install that turned it off gets no boot-time error line
 	// about a tree whose gate it does not run).
 	const unreachable = mediaTreeUnreachableReason();
-	if (unreachable !== null) {
-		if (mode === 'off') return true;
-		console.error(`[media_protection] media rule files not written: ${unreachable}.`);
-		return false;
-	}
+	if (unreachable !== null) return unreachableTreeOutcome(mode, unreachable);
 
 	const paths = ruleFilePaths();
 	if (paths === null) return mode === 'off'; // media root unset — feature off
@@ -1603,6 +1602,13 @@ export function writeRuleFiles(modeOverride?: RuleMode): boolean {
 	if (refused !== null && mode !== 'off') console.error(`[media_protection] ${refused}.`);
 	writeRuleArtifacts(ruleArtifacts(paths, mode));
 	return true;
+}
+
+/** writeRuleFiles on a tree it cannot reach: silent with protection off, else reported. */
+function unreachableTreeOutcome(mode: RuleMode, unreachable: string): boolean {
+	if (mode === 'off') return true;
+	console.error(`[media_protection] media rule files not written: ${unreachable}.`);
+	return false;
 }
 
 /**

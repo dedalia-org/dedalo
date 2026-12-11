@@ -1036,20 +1036,40 @@ export function pruneExpiredTerminalPfiles(now: number = Date.now()): number {
 	}
 	invalidateMirrorScan(); // a fresh listing: the memo is for request paths, not this
 	for (const id of persistedJobIds()) {
-		const filePath = join(dir, `${id}.json`);
-		try {
-			const mtimeMs = statSync(filePath).mtimeMs;
-			if (now - mtimeMs <= PFILE_RETENTION_MS) continue;
-			const record = JSON.parse(readFileSync(filePath, 'utf-8')) as JobRecord;
-			if (!isExpiredTerminal(record, mtimeMs, now)) continue;
-			unlinkSync(filePath);
-			pruned += 1;
-		} catch {
-			// vanished / unreadable: hygiene never breaks the caller
-		}
+		if (prunePfileIfExpired(join(dir, `${id}.json`), now)) pruned += 1;
 	}
 	if (pruned > 0) invalidateMirrorScan();
 	return pruned;
+}
+
+/** Unlink one pfile past retention whose record is terminal; mtime BEFORE parse. */
+function prunePfileIfExpired(filePath: string, now: number): boolean {
+	try {
+		const mtimeMs = statSync(filePath).mtimeMs;
+		if (now - mtimeMs <= PFILE_RETENTION_MS) return false;
+		const record = JSON.parse(readFileSync(filePath, 'utf-8')) as JobRecord;
+		if (!isExpiredTerminal(record, mtimeMs, now)) return false;
+		unlinkSync(filePath);
+		return true;
+	} catch {
+		return false; // vanished / unreadable: hygiene never breaks the caller
+	}
+}
+
+/** The component-lock timing of a manager: the options' seams, else the defaults. */
+function lockTimingOf(options: MediaJobManagerOptions): {
+	heartbeatMs: number;
+	staleAfterMs: number;
+} {
+	return {
+		heartbeatMs: options.lockHeartbeatMs ?? COMPONENT_LOCK_HEARTBEAT_MS,
+		staleAfterMs: options.lockStaleAfterMs ?? COMPONENT_LOCK_STALE_AFTER_MS,
+	};
+}
+
+/** The instance segment of a job id: the instance id's alphanumerics, ≤ 12 chars (RCY-120). */
+function instanceTagOf(instance: string): string {
+	return instance.replace(/[^A-Za-z0-9]/g, '').slice(0, 12) || 'i';
 }
 
 /**
@@ -1246,10 +1266,10 @@ export class MediaJobManager {
 		for (const lane of JOB_LANES) this.lanes[lane] = { active: 0, queue: [] };
 		this.clock = options.clock ?? (() => Math.round(globalThis.performance.now()));
 		this.instance = options.instanceId ?? crypto.randomUUID();
-		this.instanceTag = this.instance.replace(/[^A-Za-z0-9]/g, '').slice(0, 12) || 'i';
+		this.instanceTag = instanceTagOf(this.instance);
 		this.pfileBeatMs = options.pfileBeatMs ?? JOB_PFILE_BEAT_MS;
-		this.lockHeartbeatMs = options.lockHeartbeatMs ?? COMPONENT_LOCK_HEARTBEAT_MS;
-		this.lockStaleAfterMs = options.lockStaleAfterMs ?? COMPONENT_LOCK_STALE_AFTER_MS;
+		({ heartbeatMs: this.lockHeartbeatMs, staleAfterMs: this.lockStaleAfterMs } =
+			lockTimingOf(options));
 		this.lockClock = options.lockClock;
 		this.lockShareHooks = options.lockShareHooks;
 		this.lockMountProbe = options.lockMountProbe;
