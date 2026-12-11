@@ -127,7 +127,11 @@ import {
 	joinIconographyScenes,
 	parseTagValueToHtml,
 } from './ddo_fns.ts';
-import { defaultPublicationValue, markupSafeMeta, PHP_NUMBER_TYPES_OPTION } from './default_value.ts';
+import {
+	defaultPublicationValue,
+	markupSafeMeta,
+	PHP_NUMBER_TYPES_OPTION,
+} from './default_value.ts';
 import {
 	type ExternalPublicationDegradation,
 	type ExternalPublicationEnv,
@@ -150,6 +154,7 @@ import type { RdfGraph, RdfRecordDocument } from './rdf_graph_ir.ts';
 import type { FieldIR, RecordIR, ResolvedLink } from './record_ir.ts';
 import type { RewriterEnv } from './rewriters.ts';
 import { buildRewriterFns } from './rewriters.ts';
+import { refuseSecretValuePublication } from './secret_value_refusal.ts';
 import { readMatrixRecords, selectRecordBatches } from './selection.ts';
 import type { ExtraStepFn, FieldTransformSpec, MergeColumnRef } from './transform.ts';
 import { fieldValuesToColumn } from './transform.ts';
@@ -1016,6 +1021,8 @@ export async function resolveComponentFnAtoms(
 	record: MatrixRecord,
 	step: Extract<ResolveStep, { kind: 'component' }>,
 ): Promise<MetaValueIR[]> {
+	// D3 (RCY-319): the fn door reads the stored slice itself — same refusal.
+	refuseSecretValuePublication(step.tipo, step.model);
 	const meta: ValueMeta = { tipo: step.tipo };
 	if (step.ddoId !== undefined) meta.sourceId = step.ddoId;
 

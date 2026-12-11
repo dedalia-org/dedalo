@@ -45,6 +45,19 @@ import { createSession, getSession } from '../../src/core/security/session_store
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import type { ToolActionContext, ToolResponse } from '../../src/core/tools/module.ts';
 import { EXPORT_DATA_FORMATS } from '../../src/diffusion/export/grid.ts';
+import type { CompileOptions, ParserClassifier } from '../../src/diffusion/plan/compile.ts';
+import { compileElementPlan, PlanCompileError } from '../../src/diffusion/plan/compile.ts';
+import type { ResolveStep } from '../../src/diffusion/plan/types.ts';
+import type {
+	OntologyIndex,
+	RawOntologyNode,
+	VirtualDiffusionTree,
+	VirtualTreeNode,
+} from '../../src/diffusion/plan/virtual_tree.ts';
+import { createSvgTagPathMemo } from '../../src/diffusion/resolve/ddo_fns.ts';
+import { defaultPublicationValue } from '../../src/diffusion/resolve/default_value.ts';
+import { resolveComponentFnAtoms } from '../../src/diffusion/resolve/resolver.ts';
+import { readMatrixRecords } from '../../src/diffusion/resolve/selection.ts';
 import { handleRequest } from '../../src/server.ts';
 import { toolExportGetExportGrid } from '../../tools/tool_export/server/tool_export.ts';
 import {
@@ -349,6 +362,132 @@ describe('the SQO dev console (convert_search_object_to_sql_query)', () => {
 		]);
 		expectNoLeak(body);
 		probed.add('dd_utils_api:convert_search_object_to_sql_query');
+	});
+});
+
+/**
+ * THE PUBLICATION PATH (RCY-319). READ_DOOR_POSTURE lists the API's read doors;
+ * diffusion is not one of them, yet it is the door to an ANONYMOUS reader (the
+ * MariaDB target, the public API). A secretValue model is not masked there —
+ * it is REFUSED: the element does not compile, and a plan that reaches the
+ * resolver anyway throws at both value doors (defaultPublicationValue — every
+ * stored slice the resolver publishes — and resolveComponentFnAtoms — the ddo
+ * fn door). Probed with the REAL dd133 row (the sentinel), for EVERY secretValue
+ * model of the registry.
+ */
+describe('diffusion publication: a secret value is refused, never published (RCY-319)', () => {
+	const secretModels = () =>
+		allComponentModels()
+			.filter((model) => model.secretValue === true)
+			.map((model) => model.model);
+
+	/** One sql element → db → table → one field whose ddo_map names `tipo`. */
+	function treeWith(fieldDdoTipo: string): VirtualDiffusionTree {
+		const field: RawOntologyNode = {
+			tipo: 'zzsv_f1',
+			parent: 'zzsv_tb',
+			model: 'field_text',
+			term: { 'lg-spa': 'password' },
+			properties: {
+				process: { ddo_map: [{ tipo: fieldDdoTipo, section_tipo: 'self', parent: 'self' }] },
+			},
+			relations: null,
+		};
+		const index: OntologyIndex = {
+			nodeOf: async (tipo) => (tipo === field.tipo ? field : null),
+			childTipos: async () => [],
+			relatedByModel: async () => [],
+			relationTipos: async () => [],
+			resolveAlias: async () => null,
+		};
+		const parents: VirtualTreeNode['parents'] = [
+			{ tipo: 'zzsv_el', model: 'diffusion_element', label: 'el', realTipo: null, type: 'sql' },
+		];
+		const node = (
+			tipo: string,
+			model: string,
+			label: string,
+			children: string[],
+			extra: Partial<VirtualTreeNode> = {},
+		): VirtualTreeNode => ({
+			tipo,
+			model,
+			label,
+			properties: null,
+			realTipo: null,
+			isAlias: false,
+			parents,
+			childrenTipos: children,
+			directChildrenTipos: children,
+			relatedSections: [],
+			...extra,
+		});
+		const nodes = [
+			node('zzsv_el', 'diffusion_element', 'el', ['zzsv_db'], {
+				properties: { diffusion: { type: 'sql' } },
+				parents: [],
+				childrenTipos: [],
+			}),
+			node('zzsv_db', 'database', 'web_test', ['zzsv_tb'], { childrenTipos: [] }),
+			node('zzsv_tb', 'table', 'users', [field.tipo], { relatedSections: [USERS] }),
+		];
+		return { domainName: 'test', domainTipo: 'zzsv_dom', nodes, index };
+	}
+	const compileWith = (tipo: string, model: string): CompileOptions => ({
+		tree: treeWith(tipo),
+		classifyParserFn: (() => 'unknown') as ParserClassifier,
+		resolveModelByTipo: async (asked) => (asked === tipo ? model : null),
+	});
+
+	test('PLAN COMPILE: an element mapping dd133 (each secret model) does not compile', async () => {
+		expect(secretModels().length).toBeGreaterThan(0);
+		for (const model of secretModels()) {
+			const promise = compileElementPlan('zzsv_el', compileWith(PASSWORD, model));
+			await expect(promise).rejects.toThrow(PlanCompileError);
+			await expect(compileElementPlan('zzsv_el', compileWith(PASSWORD, model))).rejects.toThrow(
+				/secret value is never published/,
+			);
+		}
+		// control: the same element over a non-secret model compiles
+		const plan = await compileElementPlan(
+			'zzsv_el',
+			compileWith('zzsv_c1', 'component_input_text'),
+		);
+		expect(plan.sections[0]?.fields.map((field) => field.columnName)).toContain('password');
+	});
+
+	test('VALUE DOORS: the stored dd133 row throws at both doors; the hash leaks nowhere', async () => {
+		const table = await getMatrixTableFromTipo(USERS);
+		const [record] = await readMatrixRecords(table as string, USERS, [ACL_NON_ADMIN_USER_ID]);
+		expect(JSON.stringify(record)).toContain(digestOf(sentinel)); // the row IS the sentinel
+		for (const model of secretModels()) {
+			let leaked: unknown = null;
+			try {
+				leaked = defaultPublicationValue(record as never, PASSWORD, model, { tipo: PASSWORD });
+			} catch (error) {
+				expect(String(error)).toMatch(/secret value is never published/);
+				expect(String(error)).not.toContain(digestOf(sentinel));
+			}
+			expect(leaked).toBeNull();
+			for (const fn of ['parse_tag_to_html', 'get_diffusion_v5_references_html']) {
+				const step: Extract<ResolveStep, { kind: 'component' }> = {
+					kind: 'component',
+					tipo: PASSWORD,
+					model,
+					sectionTipo: USERS,
+					fn,
+				};
+				const env = {
+					langs: ['lg-eng'],
+					pairedGeolocationTipo: async () => null,
+					svgTagPathMemo: createSvgTagPathMemo(),
+					targetSectionTableOf: () => null,
+				};
+				await expect(resolveComponentFnAtoms(env, record as never, step)).rejects.toThrow(
+					/secret value is never published/,
+				);
+			}
+		}
 	});
 });
 

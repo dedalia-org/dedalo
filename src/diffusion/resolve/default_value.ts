@@ -48,6 +48,7 @@ import { readComponentItems } from '../../core/resolve/component_data.ts';
 import { phpTrim } from '../parsers/php_string.ts';
 import type { MetaValueIR, ValueMeta } from '../parsers/types.ts';
 import { hasCoordinate, isStudioDefault, toCoordinate } from './geo_coordinate.ts';
+import { refuseSecretValuePublication } from './secret_value_refusal.ts';
 
 /** A stored literal item ({id?, value, lang?} — component_data.ts contract). */
 interface StoredItem {
@@ -339,6 +340,8 @@ export function defaultPublicationValue(
 			coordinates: { tipo: componentTipo, model },
 		});
 	}
+	// D3 (RCY-319): a secretValue model's stored slice is never a publication value.
+	refuseSecretValuePublication(componentTipo, model);
 	const meta = metaFrom(provenance);
 	const mediaSpec = mediaTypeOf(model);
 	// Validated BEFORE the empty-slice return: an option the engine does not

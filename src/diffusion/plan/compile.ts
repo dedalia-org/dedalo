@@ -78,6 +78,7 @@ import { getModelByTipo } from '../../core/ontology/resolver.ts';
 import { getTldFromTipo } from '../../core/ontology/tld.ts';
 import { resolveDataframeSlotTipos } from '../../core/relations/dataframe_slots.ts';
 import { RdfNamespaceTable } from '../resolve/rdf_graph_ir.ts';
+import { secretValuePublicationRefusal } from '../resolve/secret_value_refusal.ts';
 import {
 	PUBLICATION_SCHEMA_TABLE,
 	tableRowSizeViolation,
@@ -577,6 +578,12 @@ async function compileSourceChain(
 			diagnostics.errors.push(
 				`field '${fieldTipo}' (${fieldLabel}): ddo tipo '${ddo.tipo}' not found in the ontology`,
 			);
+			continue;
+		}
+		// D3 (RCY-319): a secretValue model (component_password) is never published.
+		const secretRefusal = secretValuePublicationRefusal(ddo.tipo, model);
+		if (secretRefusal !== null) {
+			diagnostics.errors.push(`field '${fieldTipo}' (${fieldLabel}): ${secretRefusal}`);
 			continue;
 		}
 		// A ddo `config` is a relation_list's filters (owner C14): judged here,

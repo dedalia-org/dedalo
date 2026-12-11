@@ -65,7 +65,7 @@ A full column slice for one record, keyed by tipo:
 !!! info "Multilingual = one item per language"
     A translatable string holds **one logical position per language**, all in the
     same flat array. The items that represent the *same* logical value across
-    languages share the same `id` (see [the lang dimension](#multilingual-one-item-per-language)).
+    languages share the same `id` (see [the lang dimension](index.md#6-the-lang-dimension)).
     Non-translatable strings collapse to a single `lg-nolan` item.
 
 ---
@@ -124,12 +124,14 @@ full column set and the matrix model.
     shape is identical to any other string item, e.g.
     `{"id":1,"lang":"lg-nolan","value":"$argon2id$v=19$..."}`.
 
-!!! warning "Diffusion is not masked yet"
+!!! note "Masked on every read, refused by diffusion"
     The record page, the raw read and the "Dédalo raw" export all serve a
     fixed mask in place of a `component_password` value, for every user.
-    A diffusion (publication) mapping that names the field would still
-    publish the stored hash: never map a password field in a diffusion
-    ontology.
+    Diffusion (publication) does not publish it at all: a diffusion element
+    whose map names a password field does not compile (the error names the
+    field), and the publication value doors refuse the model even in a plan
+    that was built before the rule
+    (`src/diffusion/resolve/secret_value_refusal.ts`).
 
 !!! note "plain vs formatted"
     `component_input_text` is the **plain-text** field — no HTML is expected in
