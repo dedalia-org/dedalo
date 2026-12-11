@@ -22,6 +22,7 @@
 import { existsSync, renameSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, extname } from 'node:path';
 import { config } from '../../../config/config.ts';
+import { DedaloError } from '../../errors/dedalo_error.ts';
 import { withTempSibling, writeAtomically } from '../atomic.ts';
 import { assertJobHold } from '../job_scope.ts';
 import { withAvSlot } from './admission.ts';
@@ -787,9 +788,9 @@ export async function conformHeader(
 		// (tools/versions.ts conformHeadersCore) moves an earlier one to deleted/
 		// first; one that appeared since is refused, not overwritten.
 		if (existsSync(untouched)) {
-			throw new Error(
-				`conform_header: ${basename(untouched)} already exists — refusing to overwrite the preserved original`,
-			);
+			throw new DedaloError('media.operation_failed', {
+				message: `conform_header: ${basename(untouched)} already exists — refusing to overwrite the preserved original`,
+			});
 		}
 		renameSync(source, untouched);
 		renameSync(temp, source);
