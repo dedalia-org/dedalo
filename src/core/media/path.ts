@@ -550,6 +550,17 @@ export function absoluteFromRelative(relativePath: string, mediaRoot?: string): 
 	return assertInsideMediaRoot(resolve(root, `.${relativePath}`), root);
 }
 
+/**
+ * The inverse of {@link absoluteFromRelative}: a confined absolute path as its
+ * media-root-relative form (leading slash, the files_info.file_path shape) — what
+ * a payload may carry instead of the server's absolute location (RCY-215).
+ */
+export function relativeFromAbsolute(absolutePath: string, mediaRoot?: string): string {
+	const root = requireMediaRoot(mediaRoot);
+	const inside = assertInsideMediaRoot(absolutePath, root);
+	return inside.slice(root.replace(/\/+$/, '').length);
+}
+
 // ---------------------------------------------------------------------------
 // Subtitles grammar (PHP component_av::get_subtitles_path/:619 get_subtitles_url/:644)
 // ---------------------------------------------------------------------------

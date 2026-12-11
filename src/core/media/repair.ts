@@ -71,6 +71,7 @@ import {
 	svgOverlayLocation,
 } from './svg_overlay.ts';
 import { rebuildThumb, thumbIsMissing } from './thumb.ts';
+import { wireLine } from './wire_line.ts';
 
 export interface MediaItemsRefreshResult {
 	/** The stored items with a fresh files_info spliced per item (same order, same length). */
@@ -160,7 +161,7 @@ export async function regenerateMediaDerivatives(input: MediaRegenerateInput): P
 				)),
 			);
 		} catch (error) {
-			errors.push((error as Error).message);
+			errors.push(wireLine(`regenerate ${buildMediaIdentifier(identity)}`, error));
 		}
 	}
 	return errors;
@@ -252,7 +253,7 @@ async function healMissingMasterCopies(
 			});
 		} catch (error) {
 			errors.push(
-				`${quality}.${spec.defaultExtension} of ${buildMediaIdentifier(identity)}: ${(error as Error).message}`,
+				wireLine(`${quality}.${spec.defaultExtension} of ${buildMediaIdentifier(identity)}`, error),
 			);
 		}
 	}
@@ -426,7 +427,7 @@ export async function regenerateMissingDerivatives(
 			await rebuildThumb({ spec, identity, pathOpts });
 		} catch (error) {
 			errors.push(
-				`${config.media.thumb.quality} of ${buildMediaIdentifier(identity)}: ${(error as Error).message}`,
+				wireLine(`${config.media.thumb.quality} of ${buildMediaIdentifier(identity)}`, error),
 			);
 		}
 	}
@@ -486,7 +487,7 @@ export async function regenerateMissingDerivatives(
 						});
 						errors.push(...outcome.errors);
 					} catch (error) {
-						errors.push(`alternate '.${extension}': ${(error as Error).message}`);
+						errors.push(wireLine(`alternate '.${extension}'`, error));
 					}
 				}
 			}

@@ -60,6 +60,7 @@ import {
 } from '../processing.ts';
 import { regenerateMissingDerivatives } from '../repair.ts';
 import { readStoredMediaItems } from '../tool_support.ts';
+import { wireLine } from '../wire_line.ts';
 import {
 	type AddFileInput,
 	commitAddFile,
@@ -262,7 +263,7 @@ async function mintPosterframe(
 		return [];
 	} catch (error) {
 		// An unreadable source, or one ffmpeg cannot read a frame from: the reason travels.
-		return [`posterframe of ${buildMediaIdentifier(identity)}: ${(error as Error).message}`];
+		return [wireLine(`posterframe of ${buildMediaIdentifier(identity)}`, error)];
 	}
 }
 
@@ -293,7 +294,10 @@ function retireStalePosterframeAndThumb(
 		return [];
 	} catch (error) {
 		return [
-			`retiring the previous posterframe/thumb of ${buildMediaIdentifier(identity)}: ${(error as Error).message}`,
+			wireLine(
+				`retiring the previous posterframe/thumb of ${buildMediaIdentifier(identity)}`,
+				error,
+			),
 		];
 	}
 }
@@ -326,7 +330,7 @@ async function noteMasterCopy(
 			rebuild: true,
 		});
 	} catch (error) {
-		derivativeErrors.push(`${targetQuality}.${spec.defaultExtension}: ${(error as Error).message}`);
+		derivativeErrors.push(wireLine(`${targetQuality}.${spec.defaultExtension}`, error));
 	}
 }
 
@@ -747,10 +751,11 @@ async function ingestStaged(
 		// Never swallowed: logged here for the operator's server log AND returned
 		// so the calling tool can put it in front of the user (the scan below
 		// records which tiers actually exist, so the record stays honest about it).
-		const message = (error as Error).message;
-		derivativeErrors.push(message);
-		console.warn(
-			`[process_uploaded_file] derivative build failed for ${spec.model} ${identity.componentTipo}_${identity.sectionTipo}_${identity.sectionId}: ${message}`,
+		derivativeErrors.push(
+			wireLine(
+				`derivative build of ${spec.model} ${identity.componentTipo}_${identity.sectionTipo}_${identity.sectionId}`,
+				error,
+			),
 		);
 	}
 
