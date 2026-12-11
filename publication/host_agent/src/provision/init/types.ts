@@ -433,6 +433,11 @@ export interface DeclaredFacts {
   /** judgeAncestors' refusals per declared path. */
   readonly ancestorProblems: ReadonlyMap<string, readonly AncestorProblem[]>;
   readonly agentTreeDigest: string | null;
+  /**
+   * RCY-102: agent_dir, `<agent_dir>.dedalo-init.new` and `.prev` where they exist and another
+   * account owns them — root never removes, renames or runs such a tree (compare: code.install).
+   */
+  readonly agentTreeStrangers: readonly { readonly path: string; readonly uid: number }[];
   readonly bunVersion: string | null;
   readonly siblings: readonly Sibling[];
   readonly stateRoot: 'absent' | 'ours' | 'foreign';

@@ -2051,6 +2051,18 @@ function homeLevelsAnsweredElsewhere(env: Env, bunBin: string): string[] {
   return foreignStandard ? [env.home, standard] : [env.home];
 }
 
+/**
+ * RCY-102: the code tree's names (agent_dir, `.dedalo-init.new`, `.dedalo-init.prev`) another
+ * account owns — code.install would remove or rename them as root, and run what stands at
+ * agent_dir. A standard `<home>/host_agent` of another account is declaration.layout_dirs'
+ * (a decision that offers the other name), so it is not repeated here.
+ */
+function agentTreeStrangers(env: Env, agentDir: string): readonly { readonly path: string; readonly uid: number }[] {
+  const all = env.declared?.agentTreeStrangers ?? [];
+  const answered = env.homeLayout && env.home !== null && agentDir === join(env.home, HOME_LAYOUT_NAMES.agentDir) ? agentDir : null;
+  return all.filter(stranger => stranger.path !== answered);
+}
+
 function codeItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] {
   const { ctx, layout, decl, declared } = env;
   const out: ComparedItem[] = [];
@@ -2086,8 +2098,22 @@ function codeItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] {
 
   // code.install
   const source = ctx.source;
+  const strangers = agentTreeStrangers(env, layout.agentDir);
   if (source === null) out.push(right('code.install', 'code', 'agent code', ['no source given: the installed code is left as it is']));
-  else if (source.missingDependencies.length > 0 || source.devDependenciesPresent.length > 0 || source.testScratchPresent) {
+  else if (strangers.length > 0) {
+    out.push(
+      blocked(
+        'code.install',
+        'code',
+        'agent code',
+        [
+          ...strangers.map(stranger => `${stranger.path} exists, owned by uid ${stranger.uid}`),
+          'root never removes, renames or runs a code tree another account owns: whoever owns it could steer what root deletes, or what the agent runs',
+        ],
+        [`as its owner, remove ${strangers.map(stranger => stranger.path).join(' and ')} (or move it out of ${dirname(layout.agentDir)}), then re-run`],
+      ),
+    );
+  } else if (source.missingDependencies.length > 0 || source.devDependenciesPresent.length > 0 || source.testScratchPresent) {
     const why = [
       ...(source.missingDependencies.length > 0 ? [`production dependencies missing under node_modules: ${source.missingDependencies.join(', ')}`] : []),
       ...(source.devDependenciesPresent.length > 0 ? [`development dependencies present: ${source.devDependenciesPresent.join(', ')}`] : []),

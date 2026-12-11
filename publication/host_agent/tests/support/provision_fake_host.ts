@@ -1309,9 +1309,22 @@ export class FakeInitHost extends FakeHost implements InitIo {
     this.entries.delete(path);
   }
 
+  /**
+   * The real door's RCY-102 judgement (host_io.ts refuseStranger): an entry of the tree that is not
+   * root's, or a directory (the parent included) another account can write — refused WHOLE, first.
+   */
+  private strangerIn(verb: string, path: string, tree = true): void {
+    const parent = this.entries.get(dirname(path));
+    const judged = [...(parent === undefined ? [] : [[dirname(path), parent] as const]), ...(tree ? this.children(path).map(child => [child, this.entries.get(child) as Entry] as const) : [])];
+    const bad = judged.find(([, entry]) => entry.uid !== 0 || (entry.type === 'dir' && (entry.mode & 0o022) !== 0));
+    if (bad !== undefined) throw new Error(`init io: refusing to ${verb} '${path}': '${bad[0]}' is not root's alone (uid ${bad[1].uid}, mode ${bad[1].mode.toString(8)})`);
+  }
+
   removeTree(path: string, mustBeUnder: string): void {
     this.calls.push(`removeTree ${path}`);
     if (!path.startsWith(`${mustBeUnder}/`)) throw new Error(`init io: refusing to remove '${path}': it is not under '${mustBeUnder}'`);
+    if (!this.entries.has(path)) return;
+    this.strangerIn('remove', path);
     for (const child of this.children(path)) this.entries.delete(child);
   }
 
@@ -1320,6 +1333,8 @@ export class FakeInitHost extends FakeHost implements InitIo {
     if (this.failOn === `renameDir ${from} ${to}`) throw new Error(`EIO: simulated rename failure`);
     if (this.entries.get(from)?.type !== 'dir') throw new Error(`init io: refusing to rename '${from}': not a real directory`);
     if (this.entries.has(to)) throw new Error(`init io: refusing to rename onto '${to}': it exists`);
+    this.strangerIn('rename', from);
+    this.strangerIn('rename onto', to, false);
     for (const child of this.children(from)) {
       const entry = this.entries.get(child) as Entry;
       this.entries.delete(child);

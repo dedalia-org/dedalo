@@ -296,16 +296,6 @@ Merged since the last release; these ship with the next one.
 
     Now a copy round whose media folder is missing, whose publication markers are missing while the host still holds media, or whose public quality folder is empty while the host holds files under it is **refused**: nothing is withdrawn or deleted, the publication host turns red in the maintenance panel with `media.not_configured` and the reason, and the copy resumes by itself at the next period once the folder is back. A read error on the publication markers now stops the run instead of being taken for "not published". The rounds that delete a very large number of files (a mass unpublish, a narrowed quality list) now work in bounded steps, so they finish instead of failing every period.
 
-- **Failed database backups made from the maintenance panel no longer leave their partial files behind forever.**
-
-    When a database backup started from the maintenance panel fails, the partial dump is kept beside
-    the backups under a `.failed` name (or `.orphaned`, for a dump interrupted by a restart that could
-    not be completed) so you can look at it; it is never offered as a restore point. Nothing ever
-    removed these files, so a run of failures kept adding one partial dump each time — and when the
-    failure was a full disk, those files kept it full. Now the next panel backup removes the files
-    earlier failed backups left before it starts: the most recent failure's files stay until then, as
-    evidence. The nightly backup job already removes its own in the same way.
-
 - **Propose probe files reads at most 5 000 directory entries, however many files a media folder holds.**
 
     On a publication host's panel, **Propose probe files** looks through the public-quality media

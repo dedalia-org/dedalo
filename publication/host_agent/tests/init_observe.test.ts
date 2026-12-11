@@ -1383,6 +1383,26 @@ describe('observeDeclared — branches', () => {
     expect(observeDeclared(layout, facts, declared).stateRoot).toBe('absent');
   });
 
+  // RCY-102: the account that held the home before init can plant the names root removes, renames or
+  // takes over: the code tree's working names, a relocated agent_dir, the state root. Each is OBSERVED as
+  // not root's (compare blocks code.install / declaration.state_root on it); root's own are not.
+  test('RCY-102: account-owned code-tree names and an account-owned (even empty) state root are observed as such', () => {
+    const { host, declared, layout } = declaredHost();
+    const facts = observeHostWide(EL_DRAFT, ports(host));
+    expect(observeDeclared(layout, facts, declared).agentTreeStrangers).toEqual([]);
+    host.entries.set(`${layout.agentDir}.dedalo-init.new`, DIR(1002));
+    host.entries.set(`${layout.agentDir}.dedalo-init.prev`, DIR(0));
+    expect(observeDeclared(layout, facts, declared).agentTreeStrangers).toEqual([{ path: `${layout.agentDir}.dedalo-init.new`, uid: 1002 }]);
+    host.entries.set(`${layout.agentDir}.dedalo-init.prev`, DIR(1002));
+    host.entries.set(layout.agentDir, DIR(1002));
+    expect(observeDeclared(layout, facts, declared).agentTreeStrangers.map(stranger => stranger.path)).toEqual([layout.agentDir, `${layout.agentDir}.dedalo-init.new`, `${layout.agentDir}.dedalo-init.prev`]);
+    host.dirs.set(layout.state.root, []);
+    host.entries.set(layout.state.root, DIR(1002));
+    expect(observeDeclared(layout, facts, declared).stateRoot).toBe('foreign');
+    host.entries.set(layout.state.root, DIR(0));
+    expect(observeDeclared(layout, facts, declared).stateRoot).toBe('ours');
+  });
+
   test('a system layout: no home facts; no agent dir → no digest; a secret path that is a symlink is not a file', () => {
     const { host, declared } = declaredHost();
     const { layout } = parseDeclaration(JSON.parse(JSON.stringify(SYSTEM_SIBLING)), '/etc/dedalo_publication_host/other_org.json');

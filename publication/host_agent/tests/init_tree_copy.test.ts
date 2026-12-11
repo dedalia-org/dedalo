@@ -192,6 +192,33 @@ describe('installTree', () => {
     expect(restoreTree(dst, reader, io)).toBe('restored');
   });
 
+  // RCY-102: a `.new`/`.prev` (or agent_dir itself) another account can change is never walked by root: the
+  // walk is by path, and an entry it owns could be swapped for a link to /etc between lstat and unlink.
+  // (This uid is "root" here, so "another account can change it" is a group-writable directory in it.)
+  test('RCY-102: a planted .new, .prev or agent_dir another account can change is refused, left exactly as it is', () => {
+    const { src, dst, writer } = setup();
+    const planted = (path: string) => {
+      mkdirSync(join(path, 'a'), { recursive: true });
+      writeFileSync(join(path, 'a', 'sudoers'), 'x');
+      chmodSync(join(path, 'a'), 0o775);
+    };
+    planted(newPathOf(dst));
+    expect(() => installTree(src, dst, reader, writer, { uid: UID, gid: GID })).toThrow(/refusing to remove '\S+\.dedalo-init\.new': '\S+\/a' is group- or world-writable/);
+    expect(readFileSync(join(newPathOf(dst), 'a', 'sudoers'), 'utf8')).toBe('x');
+    expect(lstatSync(dst, { throwIfNoEntry: false })).toBeUndefined();
+    // agent_dir itself: never renamed aside (then removed by commitTree) as root
+    chmodSync(join(newPathOf(dst), 'a'), 0o755);
+    installTree(src, dst, reader, writer, { uid: UID, gid: GID });
+    chmodSync(join(dst, 'src'), 0o775);
+    expect(() => installTree(src, dst, reader, writer, { uid: UID, gid: GID })).toThrow(/refusing to rename '\S+': '\S+\/src' is group- or world-writable/);
+    expect(lstatSync(prevPathOf(dst), { throwIfNoEntry: false })).toBeUndefined();
+    chmodSync(join(dst, 'src'), 0o755);
+    // .prev: commitTree never walks it
+    planted(prevPathOf(dst));
+    expect(() => commitTree(dst, reader, io)).toThrow(/refusing to remove '\S+\.dedalo-init\.prev'/);
+    expect(readFileSync(join(prevPathOf(dst), 'a', 'sudoers'), 'utf8')).toBe('x');
+  });
+
   test('a build that fails half-way removes its .new tree', () => {
     const { src, dst } = setup();
     let writes = 0;

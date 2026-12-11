@@ -448,6 +448,65 @@ describe('the other doors', () => {
     expect(() => io.removeTree(root, root)).toThrow('is not under');
   });
 
+  // RCY-102: an account that can change a tree root walks (a directory of its own in it, or the
+  // directory it lives in) could swap a name for a link between the walk's lstat and its unlink.
+  // Every such tree is refused WHOLE, before the first unlink: nothing in it is removed.
+  describe('RCY-102: root never removes or renames a tree another account can change', () => {
+    /** <root>/<name>/{keep, a/{shadow, b/sudoers}}: every entry listed, to prove nothing went. */
+    const plant = (name: string): string[] => {
+      const top = nested(name, 'a', 'b');
+      writeFileSync(join(root, name, 'keep'), 'k');
+      writeFileSync(join(root, name, 'a', 'shadow'), 's');
+      writeFileSync(join(top, 'sudoers'), 'x');
+      return [join(root, name), join(root, name, 'keep'), join(root, name, 'a'), join(root, name, 'a', 'shadow'), top, join(top, 'sudoers')];
+    };
+    const allThere = (paths: string[]) => expect(paths.filter(path => lstatFacts(path) === null)).toEqual([]);
+
+    test('a directory deep in the tree another account can write (group-writable): refused, nothing removed', () => {
+      const paths = plant('tree.dedalo-init.new');
+      chmodSync(join(root, 'tree.dedalo-init.new', 'a', 'b'), 0o775);
+      expect(() => io.removeTree(join(root, 'tree.dedalo-init.new'), root)).toThrow(/refusing to remove .*'\S+\/a\/b' is group- or world-writable/);
+      allThere(paths);
+    });
+
+    test('the directory the tree lives in is writable by others: refused (the tree name itself could be swapped)', () => {
+      nested('home');
+      const tree = join(root, 'home', 'tree');
+      mkdirSync(join(tree, 'a'), { recursive: true });
+      writeFileSync(join(tree, 'a', 'f'), 'x');
+      chmodSync(join(root, 'home'), 0o777);
+      expect(() => io.removeTree(tree, root)).toThrow(/its directory '\S+\/home' is group- or world-writable/);
+      expect(readFileSync(join(tree, 'a', 'f'), 'utf8')).toBe('x');
+    });
+
+    test('a tree owned by another uid (this uid is not "root" here): refused, nothing removed or renamed', () => {
+      const paths = plant('dedalo_host_agent');
+      const strict = initHostIo(exec, { trustRoot: root, rootUid: UID + 1, procRoot: join(root, 'fakeproc') });
+      expect(() => strict.removeTree(join(root, 'dedalo_host_agent'), root)).toThrow(`owned by uid ${UID}, not root`);
+      expect(() => strict.renameDir(join(root, 'dedalo_host_agent'), join(root, 'x.dedalo-init.prev'))).toThrow('refusing to rename');
+      allThere(paths);
+      expect(lstatFacts(join(root, 'x.dedalo-init.prev'))).toBeNull();
+    });
+
+    test('renameDir refuses a tree with a directory another account can write, and onto a name in such a directory', () => {
+      const paths = plant('host_agent');
+      chmodSync(join(root, 'host_agent', 'a'), 0o770);
+      expect(() => io.renameDir(join(root, 'host_agent'), join(root, 'host_agent.dedalo-init.prev'))).toThrow(/refusing to rename '\S+host_agent': '\S+\/a' is group/);
+      allThere(paths);
+      chmodSync(join(root, 'host_agent', 'a'), 0o755);
+      const open = nested('open');
+      chmodSync(open, 0o777);
+      expect(() => io.renameDir(join(root, 'host_agent'), join(open, 'moved'))).toThrow('refusing to rename onto');
+      allThere(paths);
+    });
+
+    test('control: the same trees, root\'s alone, go', () => {
+      const paths = plant('tree.dedalo-init.new');
+      io.removeTree(paths[0] as string, root);
+      expect(lstatFacts(paths[0] as string)).toBeNull();
+    });
+  });
+
   test('renameDir moves a real directory onto a free name only', () => {
     nested('from');
     io.renameDir(join(root, 'from'), join(root, 'to'));

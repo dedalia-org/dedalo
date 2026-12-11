@@ -352,6 +352,7 @@ export function declaredFresh(overrides: Partial<DeclaredFacts> = {}): DeclaredF
     ]),
     ancestorProblems: new Map(),
     agentTreeDigest: null,
+    agentTreeStrangers: [],
     bunVersion: null,
     siblings: [],
     stateRoot: 'absent',

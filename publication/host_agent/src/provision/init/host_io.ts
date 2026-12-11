@@ -384,6 +384,43 @@ export function initHostIo(exec: ProvisionExec, options: InitHostIoOptions = {})
     unlinkSync(temp); // unlink removes a link itself, never its target
   };
 
+  /**
+   * RCY-102: a tree root removes or renames must be one no other account can change. removeWalk
+   * walks by path, so an account that owns a directory in the tree (or its parent) could swap a name
+   * for a link between the walk's lstat and its unlink and have root unlink — recursively — what
+   * the link names. With every entry root's and every directory (the parent included) writable by
+   * root alone, nothing can move under the walk: a path walk is then as safe as a pinned one. Judged
+   * WHOLE before the first unlink, so a refusal removes nothing. Never follows a link.
+   */
+  const strangerIn = (path: string): string | null => {
+    const stats = lstatSync(path);
+    const facts = { uid: stats.uid, mode: stats.mode & 0o7777 };
+    const isDir = stats.isDirectory() && !stats.isSymbolicLink();
+    const problem = isDir ? trustProblem(facts, rootUid) : trustProblem({ uid: facts.uid, mode: 0 }, rootUid);
+    if (problem !== null) return `'${path}' is ${problem}`;
+    if (!isDir) return null;
+    for (const name of readdirSync(path)) {
+      const found = strangerIn(join(path, name));
+      if (found !== null) return found;
+    }
+    return null;
+  };
+
+  /** The directory a name lives in decides who may swap that name (RCY-102). */
+  const parentProblem = (path: string): string | null => {
+    const parent = lstatSync(dirname(path));
+    const problem = trustProblem({ uid: parent.uid, mode: parent.mode & 0o7777 }, rootUid);
+    return problem === null ? null : `its directory '${dirname(path)}' is ${problem}`;
+  };
+
+  /** `tree`: the entry and all below it are judged too; false: only the directory it lands in. */
+  const refuseStranger = (verb: string, path: string, tree = true): void => {
+    const problem = parentProblem(path) ?? (tree ? strangerIn(path) : null);
+    if (problem !== null) {
+      throw new Error(`init io: refusing to ${verb} '${path}': ${problem} — root never removes or renames a tree another account can change; take it out as its owner, then re-run`);
+    }
+  };
+
   const removeWalk = (path: string): void => {
     const stats = lstatSync(path);
     if (!stats.isDirectory() || stats.isSymbolicLink()) {
@@ -520,6 +557,7 @@ export function initHostIo(exec: ProvisionExec, options: InitHostIoOptions = {})
       }
       safeParent(path);
       if (lstatFacts(path) === null) return;
+      refuseStranger('remove', path);
       removeWalk(path);
     },
     renameDir(from: string, to: string): void {
@@ -528,6 +566,8 @@ export function initHostIo(exec: ProvisionExec, options: InitHostIoOptions = {})
       const found = lstatFacts(from);
       if (found?.type !== 'dir') throw new Error(`init io: refusing to rename '${from}': not a real directory`);
       if (lstatFacts(to) !== null) throw new Error(`init io: refusing to rename onto '${to}': it exists`);
+      refuseStranger('rename', from);
+      refuseStranger('rename onto', to, false);
       renameSync(from, to);
       // the same durability as writeBytesAtomic: the tree's own entries, then both parents' renames
       fsyncDirTree(to);

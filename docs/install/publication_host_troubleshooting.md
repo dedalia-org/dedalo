@@ -271,9 +271,10 @@ draft.
 
 #### `declaration.state_root` {#init-declaration-state-root}
 
-*the state root*. The state root exists and is not an agent state tree: it is never taken
-over. In the home layout init proposes another name; otherwise do it by hand: move that
-directory aside, or declare another `state_root`.
+*the state root*. The state root exists and is not an agent state tree, or another account
+owns it (even empty: the state root is root's): it is never taken over. In the home layout init
+proposes another name; otherwise do it by hand: move that directory aside, or declare another
+`state_root`.
 
 #### `declaration.layout_dirs` {#init-declaration-layout-dirs}
 
@@ -528,6 +529,15 @@ remove that directory or give it to root (`chown -R root:root`), or declare a `b
 production dependencies missing, development dependencies present, or a `.test-tmp/`. **Fix:**
 the dependency install init prints ([run it](publication_host_one_machine.md#run-it)), then
 `install.sh` with `--source` again.
+
+It also stops when the code directory, or one of the names it is built and swapped under
+(`<agent_dir>.dedalo-init.new`, `<agent_dir>.dedalo-init.prev`), exists and another account
+owns it — in the home layout, the site account could have made it before init. Root removes and
+renames those trees, and runs the agent from the first: it never does so for a tree whose owner
+could change it under its feet. **Fix:** remove the directory init names as its owner (or move it
+out of the home), then run init again. Root's own removals hold the same rule: a tree with an
+entry another account owns, or a directory it can write, is refused whole and nothing in it is
+removed.
 
 #### `provision.apply` {#init-provision-apply}
 
