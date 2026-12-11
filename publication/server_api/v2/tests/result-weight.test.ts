@@ -94,4 +94,12 @@ describe('RCY-020: a shared resolved row is charged per copy at its serialised w
 		// Content without punctuation: below the raw text, but of the same order — never 8 bytes.
 		expect(estimateResultBytes([decoded])).toBeGreaterThan(estimateResultBytes([raw]) / 2);
 	});
+
+	test("a driver result array's enumerable extras (count, command) are not weighed — JSON never emits them", () => {
+		const rows = [{ a: 'xyz' }, { a: 'q' }];
+		const driverResult = Object.assign([...rows], { count: 2, command: 'SELECT' });
+		// The probe (SQL) measures the rows alone: so must the estimate it is compared with.
+		expect(estimateResultBytes(driverResult)).toBe(estimateResultBytes(rows));
+		expect(estimateResultBytes(rows)).toBe(1 + 3 + 1 + 1);
+	});
 });

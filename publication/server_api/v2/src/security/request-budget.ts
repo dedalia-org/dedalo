@@ -225,19 +225,25 @@ const NULL_BYTES = 8;
  * reached twice is counted twice, as it is serialised twice.
  */
 export function estimateResultBytes(rows: readonly Record<string, unknown>[]): number {
-  return structureBytes(rows);
+  let total = 0;
+  for (const row of rows) total += structureBytes(row);
+  return total;
 }
 
-/** Every key (an array's indices are not serialised) and every leaf of `root`, iteratively. */
+/**
+ * Every key and every leaf of `root`, iteratively. An array is walked by its ELEMENTS only:
+ * its indices are not serialised, and a driver's result array carries enumerable extras
+ * (`count`, `command`) JSON never emits.
+ */
 function structureBytes(root: object): number {
   let total = 0;
   const pending: object[] = [root];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    const isArray = Array.isArray(node);
-    for (const key in node) {
-      if (!isArray) total += key.length;
-      total += leafBytes((node as Record<string, unknown>)[key], pending);
+    if (Array.isArray(node)) {
+      for (const element of node) total += leafBytes(element, pending);
+      continue;
     }
+    for (const key in node) total += key.length + leafBytes((node as Record<string, unknown>)[key], pending);
   }
   return total;
 }
