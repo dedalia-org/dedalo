@@ -3,18 +3,33 @@
  * AST (comments and strings are not code), for the ReDoS lint
  * (test/unit/redos_lint_tripwire.test.ts, RC deep audit W3 / the G2 class).
  *
- * What counts as a regex SITE:
+ * What counts as a regex SITE (FAIL-CLOSED: every way the tree can compile a
+ * pattern, RCY-375):
  *  - a regex literal `/…/flags`;
- *  - `new RegExp(pattern, flags)` / `RegExp(pattern, flags)`.
+ *  - `new RegExp(pattern, flags)` / `RegExp(pattern, flags)`, bare or QUALIFIED
+ *    (`new globalThis.RegExp(…)`, `window['RegExp'](…)`);
+ *  - an IMPLICIT compile: `.match(x)` / `.search(x)` / `.matchAll(x)` whose
+ *    argument is not PROVABLY a RegExp (a regex literal, a construction, a binding
+ *    typed `: RegExp`, a const holding one, a call of a function declared
+ *    `(): RegExp`) — String compiles any other argument into a RegExp
+ *    (`matchAll` with `g`);
+ *  - the constructor used as a VALUE (`const R = RegExp`, passed, stored): a later
+ *    `new R(x)` compiles a pattern no site above can see, so the reference itself
+ *    is a DYNAMIC site (the callee of a construction, `RegExp.x` member reads,
+ *    `instanceof RegExp` and type positions are not value uses).
  *
  * A constructed pattern is CONSTANT-FOLDED when every part of it is known at
  * build time: string / template / `String.raw` literals, `+` concatenation,
- * `const` identifiers of the same file whose initialiser folds (recursively),
- * `<regexLiteralConst>.source`, `String.fromCharCode(<number>)` and
- * `[<foldable>, …].join(<foldable>)`. A folded site is checked exactly like a
- * literal. A site that does not fold (its pattern depends on a runtime value or
- * an import) is DYNAMIC: the static checker cannot see it, so the lint holds it
- * to a named exemption with a timing proof.
+ * `const` identifiers whose initialiser folds (recursively), `<regexLiteralConst>.source`,
+ * `String.fromCharCode(<number>)` and `[<foldable>, …].join(<foldable>)`. A name
+ * resolves to the binding VISIBLE AT THE SITE (lexical scopes: functions,
+ * blocks, `for` heads, `catch`, `switch`; `var` hoisted): a parameter, `let`,
+ * `var` or destructured name is a runtime value and never folds, even when a
+ * same-named `const` exists in another function (the scope-blind folder read
+ * such a parameter as that const's literal). A folded site is checked exactly
+ * like a literal. A site that does not fold (its pattern depends on a runtime
+ * value) is DYNAMIC: the static checker cannot see it, so the lint holds it to a
+ * named exemption with a timing proof.
  *
  * Pure: reads files, never imports them.
  */
@@ -32,7 +47,7 @@ export interface StaticRegexSite {
 	readonly line: number;
 	readonly source: string;
 	readonly flags: string;
-	readonly kind: 'literal' | 'folded';
+	readonly kind: 'literal' | 'folded' | 'implicit';
 }
 
 export interface DynamicRegexSite {
@@ -53,18 +68,193 @@ type Node = any;
 const NOT_FOLDABLE = Symbol('not-foldable');
 type Folded = string | typeof NOT_FOLDABLE;
 
-/** Every `const NAME = init` of a file (name → init node; a reused name is ambiguous → null). */
-function constInitialisers(program: Node): Map<string, Node | null> {
-	const inits = new Map<string, Node | null>();
-	walk(program, (node) => {
-		if (node.type !== 'VariableDeclaration' || node.kind !== 'const') return;
-		for (const declarator of node.declarations) {
-			if (declarator.id?.type !== 'Identifier' || declarator.init == null) continue;
-			const name = declarator.id.name as string;
-			inits.set(name, inits.has(name) ? null : declarator.init);
+/** Where an imported name lives: the folder of its module and the exported name. */
+type ImportTarget = () => { folder: Folder; name: string } | null;
+
+/**
+ * What a NAME is bound to in one scope (RCY-375: the folder resolves a name to
+ * the binding VISIBLE at the site, never to a same-named `const` of another
+ * function):
+ *  - `const` — a `const NAME = init` (simple identifier): foldable through `init`,
+ *    resolved in the scope that declares it;
+ *  - `import` — a relative named import, folded in its own module;
+ *  - `regexp` — a binding with no foldable value but TYPED `RegExp` (a parameter
+ *    `re: RegExp`): the checker types it, so as a `.match` argument it compiles nothing;
+ *  - `factory` — a function DECLARED to return `RegExp` (`function f(): RegExp`): its
+ *    call is a RegExp, compiled (and counted) inside the function;
+ *  - `opaque` — anything else (a parameter, `let`, `var`, a destructured name, a
+ *    function, a class, a catch binding, a redeclared name): never folded.
+ */
+type Binding =
+	| { readonly kind: 'const'; readonly init: Node; readonly scope: Scope; readonly typed: boolean }
+	| { readonly kind: 'import'; readonly target: ImportTarget }
+	| { readonly kind: 'regexp' }
+	| { readonly kind: 'factory' }
+	| { readonly kind: 'opaque' };
+
+const OPAQUE: Binding = { kind: 'opaque' };
+const TYPED_REGEXP: Binding = { kind: 'regexp' };
+const REGEXP_FACTORY: Binding = { kind: 'factory' };
+
+/** One lexical scope: its own bindings and the enclosing scope. */
+class Scope {
+	private readonly bindings = new Map<string, Binding>();
+	constructor(readonly parent: Scope | null) {}
+
+	/** Declare `name` here. A second declaration of one name in one scope is ambiguous → opaque. */
+	declare(name: string, binding: Binding): void {
+		this.bindings.set(name, this.bindings.has(name) ? OPAQUE : binding);
+	}
+
+	/** The binding a reference to `name` resolves to from this scope, or undefined (a global). */
+	lookup(name: string): Binding | undefined {
+		for (let scope: Scope | null = this; scope !== null; scope = scope.parent) {
+			const found = scope.bindings.get(name);
+			if (found !== undefined) return found;
 		}
-	});
-	return inits;
+		return undefined;
+	}
+}
+
+/** Is this TS annotation exactly `RegExp`? */
+function annotatedRegExp(id: Node): boolean {
+	const type = id?.typeAnnotation?.typeAnnotation;
+	return type?.type === 'TSTypeReference' && type.typeName?.name === 'RegExp';
+}
+
+/** Is `node` a function DECLARED to return exactly `RegExp` (`(): RegExp => …`, `function f(): RegExp`)? */
+function returnsRegExp(node: Node): boolean {
+	const type = node?.returnType?.typeAnnotation;
+	return (
+		FUNCTION_TYPES.has(node?.type) &&
+		type?.type === 'TSTypeReference' &&
+		type.typeName?.name === 'RegExp'
+	);
+}
+
+/** Every identifier a binding pattern declares (`a`, `{a, b: c}`, `[a, ...b]`, `a = 1`). */
+function patternNames(pattern: Node, into: string[] = []): string[] {
+	switch (pattern?.type) {
+		case 'Identifier':
+			into.push(pattern.name);
+			break;
+		case 'ObjectPattern':
+			for (const property of pattern.properties) {
+				patternNames(property.type === 'RestElement' ? property.argument : property.value, into);
+			}
+			break;
+		case 'ArrayPattern':
+			for (const element of pattern.elements) if (element !== null) patternNames(element, into);
+			break;
+		case 'RestElement':
+			patternNames(pattern.argument, into);
+			break;
+		case 'AssignmentPattern':
+			patternNames(pattern.left, into);
+			break;
+		case 'TSParameterProperty':
+			patternNames(pattern.parameter, into);
+			break;
+	}
+	return into;
+}
+
+/** Declare a parameter (or any non-const binding pattern): typed `RegExp` → regexp, else opaque. */
+function declarePattern(pattern: Node, scope: Scope): void {
+	const id = pattern?.type === 'TSParameterProperty' ? pattern.parameter : pattern;
+	if (id?.type === 'Identifier') {
+		scope.declare(id.name, annotatedRegExp(id) ? TYPED_REGEXP : OPAQUE);
+		return;
+	}
+	for (const name of patternNames(pattern)) scope.declare(name, OPAQUE);
+}
+
+/** Declare one `VariableDeclaration` into `scope` (only a simple `const x = init` is foldable). */
+function declareVariables(declaration: Node, scope: Scope): void {
+	for (const declarator of declaration.declarations) {
+		const id = declarator.id;
+		if (declaration.kind === 'const' && id?.type === 'Identifier' && declarator.init != null) {
+			scope.declare(id.name, {
+				kind: 'const',
+				init: declarator.init,
+				scope,
+				typed: annotatedRegExp(id),
+			});
+		} else declarePattern(id, scope);
+	}
+}
+
+/**
+ * Declare the block-level bindings of `statements` into `scope` (let/const/class/
+ * function/enum/namespace, exported or not). `var` is hoisted separately to the
+ * function scope ({@link hoistVars}); imports go through `importBinding` (Program only).
+ */
+function declareStatements(
+	statements: readonly Node[],
+	scope: Scope,
+	importBinding?: (statement: Node) => void,
+): void {
+	for (const statement of statements) {
+		if (statement.type === 'ImportDeclaration') {
+			if (importBinding !== undefined) importBinding(statement);
+			continue;
+		}
+		if (statement.type === 'TSImportEqualsDeclaration') {
+			scope.declare(statement.id.name, OPAQUE);
+			continue;
+		}
+		const declaration =
+			statement.type === 'ExportNamedDeclaration' || statement.type === 'ExportDefaultDeclaration'
+				? statement.declaration
+				: statement;
+		if (declaration == null) continue;
+		if (declaration.type === 'VariableDeclaration') {
+			if (declaration.kind !== 'var') declareVariables(declaration, scope);
+		} else if (
+			declaration.type === 'FunctionDeclaration' &&
+			declaration.id?.type === 'Identifier'
+		) {
+			scope.declare(declaration.id.name, returnsRegExp(declaration) ? REGEXP_FACTORY : OPAQUE);
+		} else if (
+			(declaration.type === 'ClassDeclaration' ||
+				declaration.type === 'TSEnumDeclaration' ||
+				declaration.type === 'TSModuleDeclaration') &&
+			declaration.id?.type === 'Identifier'
+		) {
+			scope.declare(declaration.id.name, OPAQUE);
+		}
+	}
+}
+
+const FUNCTION_TYPES = new Set([
+	'FunctionDeclaration',
+	'FunctionExpression',
+	'ArrowFunctionExpression',
+	'ObjectMethod',
+	'ClassMethod',
+	'ClassPrivateMethod',
+]);
+
+/** Every `var` under `node` that is not inside a nested function, hoisted into `scope` (opaque). */
+function hoistVars(node: Node, scope: Scope): void {
+	const stack: Node[] = [node];
+	while (stack.length > 0) {
+		const current = stack.pop();
+		if (current === null || typeof current !== 'object') continue;
+		if (Array.isArray(current)) {
+			for (const child of current) stack.push(child);
+			continue;
+		}
+		if (FUNCTION_TYPES.has(current.type)) continue;
+		if (current.type === 'VariableDeclaration' && current.kind === 'var') {
+			for (const declarator of current.declarations) declarePattern(declarator.id, scope);
+		}
+		for (const key of Object.keys(current)) {
+			if (key === 'loc' || key === 'start' || key === 'end' || key === 'extra') continue;
+			const child = current[key];
+			if (child !== null && typeof child === 'object') stack.push(child);
+		}
+	}
 }
 
 /** Depth-first walk over every AST node (skipping location bookkeeping). */
@@ -86,126 +276,266 @@ function walk(node: Node, visit: (node: Node) => void): void {
 	}
 }
 
-/** The folder of one file: resolves a pattern/flags expression to its string, or NOT_FOLDABLE. */
-class Folder {
-	private readonly resolving = new Set<string>();
-	constructor(
-		private readonly inits: Map<string, Node | null>,
-		/** local name → the folder of the module it is imported from + its exported name. */
-		private readonly imports: Map<
-			string,
-			() => { folder: Folder; name: string } | null
-		> = new Map(),
-	) {}
+/** A visit callback of the scoped walk: the node, the scope it sits in, its parent and the key it hangs off. */
+type ScopedVisit = (node: Node, scope: Scope, parent: Node | null, key: string) => void;
 
-	fold(node: Node): Folded {
+/** The children of `node` (each with the key it hangs off), skipping location bookkeeping. */
+function childrenOf(node: Node): { child: Node; key: string }[] {
+	const out: { child: Node; key: string }[] = [];
+	for (const key of Object.keys(node)) {
+		if (key === 'loc' || key === 'start' || key === 'end' || key === 'extra') continue;
+		const value = node[key];
+		if (Array.isArray(value)) {
+			for (const child of value)
+				if (child !== null && typeof child === 'object') out.push({ child, key });
+		} else if (value !== null && typeof value === 'object') out.push({ child: value, key });
+	}
+	return out;
+}
+
+/**
+ * Walk `node` keeping the LEXICAL SCOPE of every visited node: a function opens a
+ * scope holding its parameters (and its own name, for a named function expression)
+ * and its hoisted `var`s; a block, a `for` head, a `catch` clause and a `switch`
+ * body each open one holding their own declarations.
+ */
+function walkScoped(
+	node: Node,
+	scope: Scope,
+	visit: ScopedVisit,
+	parent: Node | null,
+	key: string,
+): void {
+	if (node === null || typeof node !== 'object' || typeof node.type !== 'string') return;
+	visit(node, scope, parent, key);
+	if (FUNCTION_TYPES.has(node.type)) {
+		const inner = new Scope(scope);
+		if (node.type === 'FunctionExpression' && node.id?.type === 'Identifier') {
+			inner.declare(node.id.name, OPAQUE);
+		}
+		for (const param of node.params ?? []) declarePattern(param, inner);
+		const body = node.body;
+		if (body?.type === 'BlockStatement') {
+			declareStatements(body.body, inner);
+			hoistVars(body.body, inner);
+		}
+		for (const { child, key: childKey } of childrenOf(node)) {
+			if (child === body && body?.type === 'BlockStatement') {
+				visit(body, inner, node, 'body');
+				for (const statement of body.body) walkScoped(statement, inner, visit, body, 'body');
+			} else {
+				// the computed key / decorators of a method belong to the outer scope; params and an
+				// expression body to the inner one
+				const outer = childKey === 'key' || childKey === 'decorators';
+				walkScoped(child, outer ? scope : inner, visit, node, childKey);
+			}
+		}
+		return;
+	}
+	let inner = scope;
+	switch (node.type) {
+		case 'BlockStatement':
+		case 'StaticBlock':
+			inner = new Scope(scope);
+			declareStatements(node.body, inner);
+			break;
+		case 'ForStatement':
+		case 'ForInStatement':
+		case 'ForOfStatement': {
+			inner = new Scope(scope);
+			const head = node.type === 'ForStatement' ? node.init : node.left;
+			if (head?.type === 'VariableDeclaration' && head.kind !== 'var')
+				declareVariables(head, inner);
+			break;
+		}
+		case 'CatchClause':
+			inner = new Scope(scope);
+			if (node.param != null) declarePattern(node.param, inner);
+			break;
+		case 'SwitchStatement':
+			inner = new Scope(scope);
+			declareStatements(
+				node.cases.flatMap((entry: Node) => entry.consequent),
+				inner,
+			);
+			break;
+	}
+	for (const { child, key: childKey } of childrenOf(node)) {
+		// a switch's discriminant is evaluated outside its case scope
+		const own = node.type === 'SwitchStatement' && childKey === 'discriminant' ? scope : inner;
+		walkScoped(child, own, visit, node, childKey);
+	}
+}
+
+/** The folder of one MODULE: resolves a pattern/flags expression, AT A SCOPE, to its string or NOT_FOLDABLE. */
+class Folder {
+	private readonly resolving = new Set<Node>();
+	constructor(readonly programScope: Scope) {}
+
+	fold(node: Node, scope: Scope): Folded {
 		switch (node?.type) {
 			case 'StringLiteral':
 				return node.value;
 			case 'TemplateLiteral':
-				return this.foldTemplate(node.quasis, node.expressions, 'cooked');
+				return this.foldTemplate(node.quasis, node.expressions, 'cooked', scope);
 			case 'TaggedTemplateExpression':
-				return this.foldTagged(node);
+				return this.foldTagged(node, scope);
 			case 'BinaryExpression':
-				return node.operator === '+' ? this.concat([node.left, node.right]) : NOT_FOLDABLE;
+				return node.operator === '+' ? this.concat([node.left, node.right], scope) : NOT_FOLDABLE;
 			case 'Identifier':
-				return this.foldIdentifier(node.name);
+				return this.foldBinding(scope.lookup(node.name));
 			case 'MemberExpression':
-				return this.foldMember(node);
+				return this.foldMember(node, scope);
 			case 'CallExpression':
-				return this.foldCall(node);
+				return this.foldCall(node, scope);
 			case 'TSAsExpression':
 			case 'TSSatisfiesExpression':
 			case 'TSNonNullExpression':
-				return this.fold(node.expression);
+				return this.fold(node.expression, scope);
 			default:
 				return NOT_FOLDABLE;
 		}
 	}
 
-	private concat(parts: readonly Node[]): Folded {
+	/** An EXPORTED name of this module, folded at its top level (what an importer resolves to). */
+	foldExport(name: string): Folded {
+		return this.foldBinding(this.programScope.lookup(name));
+	}
+
+	/** Does this module's exported `name` PROVABLY hold a RegExp (a const regex literal or construction)? */
+	exportIsRegExp(name: string): boolean {
+		return this.bindingIsRegExp(this.programScope.lookup(name));
+	}
+
+	/** Does `node`, read at `scope`, PROVABLY evaluate to a RegExp? (fail-closed: unknown → false) */
+	isRegExp(node: Node, scope: Scope): boolean {
+		if (node?.type === 'RegExpLiteral' || isRegExpConstruction(node)) return true;
+		if (node?.type === 'Identifier') return this.bindingIsRegExp(scope.lookup(node.name));
+		if (node?.type === 'CallExpression' && node.callee?.type === 'Identifier') {
+			return this.bindingIsFactory(scope.lookup(node.callee.name));
+		}
+		return false;
+	}
+
+	/** Does this module's exported `name` name a function declared to return `RegExp`? */
+	exportIsFactory(name: string): boolean {
+		return this.bindingIsFactory(this.programScope.lookup(name));
+	}
+
+	private bindingIsFactory(binding: Binding | undefined): boolean {
+		if (binding?.kind === 'factory') return true;
+		if (binding?.kind === 'const') return returnsRegExp(binding.init);
+		if (binding?.kind === 'import') {
+			const target = binding.target();
+			return target?.folder.exportIsFactory(target.name) === true;
+		}
+		return false;
+	}
+
+	private bindingIsRegExp(binding: Binding | undefined): boolean {
+		if (binding === undefined) return false;
+		switch (binding.kind) {
+			case 'regexp':
+				return true;
+			case 'const':
+				return binding.typed || this.isRegExp(binding.init, binding.scope);
+			case 'import': {
+				const target = binding.target();
+				return target?.folder.exportIsRegExp(target.name) === true;
+			}
+			default:
+				return false;
+		}
+	}
+
+	private foldBinding(binding: Binding | undefined): Folded {
+		if (binding === undefined) return NOT_FOLDABLE; // a global (or an undeclared name)
+		if (binding.kind === 'import') {
+			const target = binding.target();
+			return target === null ? NOT_FOLDABLE : target.folder.foldExport(target.name);
+		}
+		if (binding.kind !== 'const' || this.resolving.has(binding.init)) return NOT_FOLDABLE;
+		this.resolving.add(binding.init);
+		try {
+			return this.fold(binding.init, binding.scope);
+		} finally {
+			this.resolving.delete(binding.init);
+		}
+	}
+
+	private concat(parts: readonly Node[], scope: Scope): Folded {
 		let out = '';
 		for (const part of parts) {
-			const value = this.fold(part);
+			const value = this.fold(part, scope);
 			if (value === NOT_FOLDABLE) return NOT_FOLDABLE;
 			out += value;
 		}
 		return out;
 	}
 
-	private foldTemplate(quasis: Node[], expressions: Node[], form: 'cooked' | 'raw'): Folded {
+	private foldTemplate(
+		quasis: Node[],
+		expressions: Node[],
+		form: 'cooked' | 'raw',
+		scope: Scope,
+	): Folded {
 		let out = '';
 		for (let index = 0; index < quasis.length; index += 1) {
 			out += quasis[index].value[form];
 			if (index >= expressions.length) continue;
-			const value = this.fold(expressions[index]);
+			const value = this.fold(expressions[index], scope);
 			if (value === NOT_FOLDABLE) return NOT_FOLDABLE;
 			out += value;
 		}
 		return out;
 	}
 
-	private foldTagged(node: Node): Folded {
+	private foldTagged(node: Node, scope: Scope): Folded {
 		const tag = node.tag;
 		const isRaw =
 			tag?.type === 'MemberExpression' &&
 			tag.object?.name === 'String' &&
 			tag.property?.name === 'raw';
 		return isRaw
-			? this.foldTemplate(node.quasi.quasis, node.quasi.expressions, 'raw')
+			? this.foldTemplate(node.quasi.quasis, node.quasi.expressions, 'raw', scope)
 			: NOT_FOLDABLE;
 	}
 
-	foldIdentifier(name: string): Folded {
-		const init = this.inits.get(name);
-		if (init === undefined) return this.foldImported(name);
-		if (init === null || this.resolving.has(name)) return NOT_FOLDABLE;
-		this.resolving.add(name);
-		try {
-			return this.fold(init);
-		} finally {
-			this.resolving.delete(name);
-		}
-	}
-
-	/** An identifier imported from a relative module: folded in THAT module. */
-	private foldImported(name: string): Folded {
-		const target = this.imports.get(name)?.();
-		return target == null ? NOT_FOLDABLE : target.folder.foldIdentifier(target.name);
-	}
-
-	/** `<const regex literal>.source` */
-	private foldMember(node: Node): Folded {
+	/** `<const regex literal>.source` (the binding visible at the site). */
+	private foldMember(node: Node, scope: Scope): Folded {
 		if (node.computed || node.property?.name !== 'source') return NOT_FOLDABLE;
 		if (node.object?.type === 'RegExpLiteral') return node.object.pattern;
 		if (node.object?.type !== 'Identifier') return NOT_FOLDABLE;
-		const init = this.inits.get(node.object.name);
-		return init?.type === 'RegExpLiteral' ? init.pattern : NOT_FOLDABLE;
+		const binding = scope.lookup(node.object.name);
+		return binding?.kind === 'const' && binding.init?.type === 'RegExpLiteral'
+			? binding.init.pattern
+			: NOT_FOLDABLE;
 		// (an imported regex's .source is not followed: rare, and stays dynamic)
 	}
 
 	/** `String.fromCharCode(n)` and `[…].join(sep)`. */
-	private foldCall(node: Node): Folded {
+	private foldCall(node: Node, scope: Scope): Folded {
 		const callee = node.callee;
 		if (callee?.type !== 'MemberExpression' || callee.computed) return NOT_FOLDABLE;
 		if (callee.object?.name === 'String' && callee.property?.name === 'fromCharCode') {
+			if (scope.lookup('String') !== undefined) return NOT_FOLDABLE; // a shadowed `String`
 			const codes = node.arguments.map((arg: Node) =>
-				arg.type === 'NumericLiteral' ? arg.value : NaN,
+				arg.type === 'NumericLiteral' ? arg.value : Number.NaN,
 			);
 			return codes.some(Number.isNaN) ? NOT_FOLDABLE : String.fromCharCode(...codes);
 		}
 		if (callee.property?.name === 'join' && callee.object?.type === 'ArrayExpression') {
-			return this.foldJoin(callee.object.elements, node.arguments[0]);
+			return this.foldJoin(callee.object.elements, node.arguments[0], scope);
 		}
 		return NOT_FOLDABLE;
 	}
 
-	private foldJoin(elements: Node[], separatorNode: Node | undefined): Folded {
-		const separator = separatorNode === undefined ? ',' : this.fold(separatorNode);
+	private foldJoin(elements: Node[], separatorNode: Node | undefined, scope: Scope): Folded {
+		const separator = separatorNode === undefined ? ',' : this.fold(separatorNode, scope);
 		if (separator === NOT_FOLDABLE) return NOT_FOLDABLE;
 		const parts: string[] = [];
 		for (const element of elements) {
-			const value = this.fold(element);
+			const value = this.fold(element, scope);
 			if (value === NOT_FOLDABLE) return NOT_FOLDABLE;
 			parts.push(value);
 		}
@@ -213,13 +543,97 @@ class Folder {
 	}
 }
 
-/** `new RegExp(…)` / `RegExp(…)` — the constructor call shapes. */
+/** Is `callee` the RegExp constructor — bare `RegExp`, or qualified (`globalThis.RegExp`, `window['RegExp']`)? */
+function isRegExpCallee(callee: Node): boolean {
+	if (callee?.type === 'Identifier') return callee.name === 'RegExp';
+	if (callee?.type !== 'MemberExpression') return false;
+	return callee.computed
+		? callee.property?.type === 'StringLiteral' && callee.property.value === 'RegExp'
+		: callee.property?.name === 'RegExp';
+}
+
+/** `new RegExp(…)` / `RegExp(…)` / `new globalThis.RegExp(…)` — the constructor call shapes. */
 function isRegExpConstruction(node: Node): boolean {
 	return (
-		(node.type === 'NewExpression' || node.type === 'CallExpression') &&
-		node.callee?.type === 'Identifier' &&
-		node.callee.name === 'RegExp'
+		(node?.type === 'NewExpression' || node?.type === 'CallExpression') &&
+		isRegExpCallee(node.callee)
 	);
+}
+
+/** The String methods that COMPILE a non-RegExp argument into a RegExp (`'g'` for matchAll). */
+const IMPLICIT_COMPILERS: Readonly<Record<string, string>> = {
+	match: '',
+	matchAll: 'g',
+	search: '',
+};
+
+/** `x.match(arg)` / `x.matchAll(arg)` / `x.search(arg)`: the method name, or null. */
+function implicitCompiler(node: Node): string | null {
+	if (node.type !== 'CallExpression' && node.type !== 'OptionalCallExpression') return null;
+	const callee = node.callee;
+	if (
+		(callee?.type !== 'MemberExpression' && callee?.type !== 'OptionalMemberExpression') ||
+		callee.computed ||
+		node.arguments.length === 0
+	) {
+		return null;
+	}
+	const name = callee.property?.name as string | undefined;
+	return name !== undefined && Object.hasOwn(IMPLICIT_COMPILERS, name) ? name : null;
+}
+
+/**
+ * A reference to the RegExp CONSTRUCTOR used as a VALUE — aliased (`const R = RegExp`),
+ * passed, stored — through which a later `new R(x)` compiles a pattern the census
+ * cannot follow. Fail-closed: such a reference IS a dynamic site. Not a value use:
+ * the callee of a construction, the object of a member read (`RegExp.escape`),
+ * the right side of `instanceof`, and every TypeScript type position.
+ */
+function isEscapingRegExpReference(node: Node, parent: Node | null, key: string): boolean {
+	const named =
+		(node.type === 'Identifier' && node.name === 'RegExp') ||
+		((node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression') &&
+			isRegExpCallee(node));
+	if (!named || parent === null) return false;
+	if ((parent.type === 'NewExpression' || parent.type === 'CallExpression') && key === 'callee') {
+		return false;
+	}
+	if (
+		(parent.type === 'MemberExpression' || parent.type === 'OptionalMemberExpression') &&
+		key === 'object'
+	) {
+		return false;
+	}
+	// the `.RegExp` property NAME of a member expression is not itself a reference
+	if (
+		(parent.type === 'MemberExpression' || parent.type === 'OptionalMemberExpression') &&
+		key === 'property'
+	) {
+		return false;
+	}
+	if (parent.type === 'BinaryExpression' && parent.operator === 'instanceof' && key === 'right') {
+		return false;
+	}
+	if (
+		typeof parent.type === 'string' &&
+		parent.type.startsWith('TS') &&
+		parent.type !== 'TSAsExpression' &&
+		parent.type !== 'TSSatisfiesExpression' &&
+		parent.type !== 'TSNonNullExpression'
+	) {
+		return false; // a type position (TSTypeReference, TSQualifiedName, TSExpressionWithTypeArguments…)
+	}
+	// an object/class property KEY named RegExp, an import/export specifier
+	if (
+		(parent.type === 'ObjectProperty' ||
+			parent.type === 'ClassProperty' ||
+			parent.type === 'ObjectMethod') &&
+		key === 'key' &&
+		!parent.computed
+	) {
+		return false;
+	}
+	return !/Specifier$/.test(parent.type);
 }
 
 /** Parsed module + folder per repo-relative file, shared across one census run. */
@@ -241,30 +655,35 @@ class ModuleTable {
 		return folder;
 	}
 
+	/** The module's TOP-LEVEL scope: its own declarations, its hoisted vars, its relative imports. */
 	buildFolder(file: string, program: Node): Folder {
-		return new Folder(constInitialisers(program), this.importsOf(file, program));
+		const scope = new Scope(null);
+		declareStatements(program.body, scope, (statement) =>
+			this.declareImport(file, statement, scope),
+		);
+		hoistVars(program.body, scope);
+		return new Folder(scope);
 	}
 
-	private importsOf(
-		file: string,
-		program: Node,
-	): Map<string, () => { folder: Folder; name: string } | null> {
-		const imports = new Map<string, () => { folder: Folder; name: string } | null>();
-		for (const statement of program.body) {
-			if (statement.type !== 'ImportDeclaration') continue;
-			const from = String(statement.source.value);
-			if (!from.startsWith('.')) continue;
-			const target = relative(this.repo, join(this.repo, dirname(file), from));
-			for (const specifier of statement.specifiers) {
-				if (specifier.type !== 'ImportSpecifier') continue;
-				const exported = specifier.imported.name ?? specifier.imported.value;
-				imports.set(specifier.local.name, () => {
+	private declareImport(file: string, statement: Node, scope: Scope): void {
+		const from = String(statement.source.value);
+		const target = from.startsWith('.')
+			? relative(this.repo, join(this.repo, dirname(file), from))
+			: null;
+		for (const specifier of statement.specifiers) {
+			if (target === null || specifier.type !== 'ImportSpecifier') {
+				scope.declare(specifier.local.name, OPAQUE); // a package, a default or a namespace import
+				continue;
+			}
+			const exported = specifier.imported.name ?? specifier.imported.value;
+			scope.declare(specifier.local.name, {
+				kind: 'import',
+				target: () => {
 					const folder = this.folderOf(target);
 					return folder === null ? null : { folder, name: exported };
-				});
-			}
+				},
+			});
 		}
-		return imports;
 	}
 }
 
@@ -273,28 +692,50 @@ function parseModule(text: string): Node {
 		.program;
 }
 
-/** The census of ONE file (its constants folded, relative imports followed through `table`). */
+/** The census of ONE file (names resolved in the scope of each site, relative imports followed through `table`). */
 function censusOfFile(file: string, table: ModuleTable, text: string): RegexCensus {
 	const program = parseModule(text);
 	const folder = table.buildFolder(file, program);
 	const statics: StaticRegexSite[] = [];
 	const dynamics: DynamicRegexSite[] = [];
-	walk(program, (node) => {
+	const asWritten = (node: Node) => text.slice(node.start, node.end).replace(/\s+/g, ' ');
+	const visit: ScopedVisit = (node, scope, parent, key) => {
 		const line = node.loc?.start.line ?? 0;
 		if (node.type === 'RegExpLiteral') {
 			statics.push({ file, line, source: node.pattern, flags: node.flags, kind: 'literal' });
 			return;
 		}
-		if (!isRegExpConstruction(node)) return;
-		const [patternNode, flagsNode] = node.arguments;
-		const source = patternNode === undefined ? '' : folder.fold(patternNode);
-		const flags = flagsNode === undefined ? '' : folder.fold(flagsNode);
-		if (source === NOT_FOLDABLE || flags === NOT_FOLDABLE) {
-			const expression = text.slice(node.start, node.end).replace(/\s+/g, ' ');
-			dynamics.push({ file, line, expression });
-		} else statics.push({ file, line, source, flags, kind: 'folded' });
-	});
-	// The walk is a stack (reverse order): report sites in source order.
+		if (isRegExpConstruction(node)) {
+			const [patternNode, flagsNode] = node.arguments;
+			const source = patternNode === undefined ? '' : folder.fold(patternNode, scope);
+			const flags = flagsNode === undefined ? '' : folder.fold(flagsNode, scope);
+			if (source === NOT_FOLDABLE || flags === NOT_FOLDABLE) {
+				dynamics.push({ file, line, expression: asWritten(node) });
+			} else statics.push({ file, line, source, flags, kind: 'folded' });
+			return;
+		}
+		const method = implicitCompiler(node);
+		if (method !== null) {
+			const argument = node.arguments[0];
+			if (folder.isRegExp(argument, scope)) return; // compiled (and counted) where it was built
+			const source =
+				argument.type === 'SpreadElement' ? NOT_FOLDABLE : folder.fold(argument, scope);
+			if (source === NOT_FOLDABLE) dynamics.push({ file, line, expression: asWritten(node) });
+			else
+				statics.push({
+					file,
+					line,
+					source,
+					flags: IMPLICIT_COMPILERS[method] ?? '',
+					kind: 'implicit',
+				});
+			return;
+		}
+		if (isEscapingRegExpReference(node, parent, key)) {
+			dynamics.push({ file, line, expression: asWritten(parent ?? node) });
+		}
+	};
+	walkScoped(program, folder.programScope, visit, null, '');
 	statics.sort((a, b) => a.line - b.line);
 	dynamics.sort((a, b) => a.line - b.line);
 	return { statics, dynamics };
