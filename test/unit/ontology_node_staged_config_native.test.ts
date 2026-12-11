@@ -614,6 +614,28 @@ async function seedOverride(target: number): Promise<number> {
 	return localId;
 }
 
+/** Delete every localontology0 override of `zzsg0/<target>` and its TM rows (suite DB only). */
+async function sweepOverridesOf(target: number): Promise<void> {
+	await assertTestDatabase('ontology_node_staged_config_native sweepOverridesOf');
+	const gone = (await sql.unsafe(
+		`DELETE FROM matrix_ontology WHERE section_tipo = $1
+		   AND (relation->'ontology42' @> $2::text::jsonb OR relation->'ontology42' @> $3::text::jsonb)
+		 RETURNING section_id`,
+		[
+			LOCAL,
+			JSON.stringify([{ section_tipo: SECTION, section_id: String(target) }]),
+			JSON.stringify([{ section_tipo: SECTION, section_id: target }]),
+		],
+	)) as { section_id: number }[];
+	if (gone.length > 0) {
+		await sql.unsafe(
+			'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = ANY($2::int[])',
+			[LOCAL, `{${gone.map((row) => row.section_id).join(',')}}`],
+		);
+	}
+	await clearOntologyDerivedCaches();
+}
+
 async function sweep(): Promise<void> {
 	await assertTestDatabase('ontology_node_staged_config_native sweep');
 	if (plantedLocalRoot) {
@@ -1042,49 +1064,46 @@ describe('G3: the hard kinds are refused at the user door, the record byte-ident
 
 	test('RCY-334 (review DE12): an override lg-spa Term of a flag-Yes node, no ontology43 — the derived name obeys the grammar', async () => {
 		await plantLocalRoot();
+		// Pre-sweep (review R2-9): a crashed earlier run's override of the same node would
+		// otherwise ride into this leg and into G5's converter census.
+		await sweepOverridesOf(ID.g3Hard);
 		// g3Hard is a flag-Yes node; its override states no ontology43, so its lg-spa Term
 		// is the rename rung the kernel would publish (machine_name_save overrideState).
 		const localId = await seedOverride(ID.g3Hard);
-		const term = 'ontology5';
-		const bytes = () =>
-			sql.unsafe(
-				'SELECT string::text s, relation::text r FROM matrix_ontology WHERE section_tipo = $1 AND section_id = $2',
-				[LOCAL, localId],
+		try {
+			const term = 'ontology5';
+			const bytes = () =>
+				sql.unsafe(
+					'SELECT string::text s, relation::text r FROM matrix_ontology WHERE section_tipo = $1 AND section_id = $2',
+					[LOCAL, localId],
+				);
+			const before = await bytes();
+			const refused = await save(
+				localId,
+				term,
+				[{ lang: 'lg-spa', value: 'Título ' }],
+				LOCAL,
+				'set_data',
+				'lg-spa',
 			);
-		const before = await bytes();
-		const refused = await save(
-			localId,
-			term,
-			[{ lang: 'lg-spa', value: 'Título ' }],
-			LOCAL,
-			'set_data',
-			'lg-spa',
-		);
-		expect(refused.ok).toBe(false);
-		expect(refused.errorCode, refused.errorMessage).toBe('ontology.machine_name_invalid');
-		expect(await bytes()).toEqual(before);
-		// the control: a Term that is a valid name is accepted through the same door
-		const accepted = await save(
-			localId,
-			term,
-			[{ lang: 'lg-spa', value: 'zzsg_renamed' }],
-			LOCAL,
-			'set_data',
-			'lg-spa',
-		);
-		expect(accepted.ok, accepted.errorMessage).toBe(true);
-		// Leave no override behind: a legacy-shaped lg-spa rename is converter work (G5's
-		// applyClass census would count it).
-		await assertTestDatabase('ontology_node_staged_config_native DE12 sweep');
-		await sql.unsafe('DELETE FROM matrix_ontology WHERE section_tipo = $1 AND section_id = $2', [
-			LOCAL,
-			localId,
-		]);
-		await sql.unsafe(
-			'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2',
-			[LOCAL, localId],
-		);
-		await clearOntologyDerivedCaches();
+			expect(refused.ok).toBe(false);
+			expect(refused.errorCode, refused.errorMessage).toBe('ontology.machine_name_invalid');
+			expect(await bytes()).toEqual(before);
+			// the control: a Term that is a valid name is accepted through the same door
+			const accepted = await save(
+				localId,
+				term,
+				[{ lang: 'lg-spa', value: 'zzsg_renamed' }],
+				LOCAL,
+				'set_data',
+				'lg-spa',
+			);
+			expect(accepted.ok, accepted.errorMessage).toBe(true);
+		} finally {
+			// Leave no override behind, red or green: a legacy-shaped lg-spa rename is
+			// converter work (G5's applyClass census would count it).
+			await sweepOverridesOf(ID.g3Hard);
+		}
 	});
 });
 
