@@ -15,9 +15,9 @@
  * The derived table keeps the statement's LIMIT, so the probe measures EXACTLY the rows the
  * read would return. The per-row size mirrors request-budget.ts estimateResultBytes: every
  * key by its length, a text value by its CHARACTER length (the estimate counts UTF-16 units,
- * not UTF-8 bytes), a NULL at the fixed scalar cost. A non-text scalar is measured by its
- * text form — never more than the estimate's fixed cost by much, and the post-read charge
- * still runs: the probe bounds what is READ, chargeResult still decides on what was.
+ * not UTF-8 bytes), a NULL at the fixed NULL cost, a non-text scalar by its text form — the
+ * estimate weighs a number the same way since RCY-276. The post-read charge still runs: the
+ * probe bounds what is READ, chargeResult still decides on what was.
  *
  * ONE PROJECTION (W7 review 2 #3): the declared `columns` must BE the statement's own
  * projection — every row read builds an explicit column list (schema.service
@@ -35,7 +35,7 @@
 /** The derived-table alias of a probe (also how the test seam recognises one). */
 export const PROBE_ALIAS = '__dedalo_result_probe';
 
-/** The fixed cost the estimate gives a value that is not text (request-budget.ts SCALAR_BYTES). */
+/** The fixed cost the estimate gives an absent value (request-budget.ts NULL_BYTES). */
 const NULL_CHARS = 8;
 
 /** One projected column, quoted as an identifier (a backtick doubled, never trusted). */
