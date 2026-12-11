@@ -81,6 +81,12 @@ export const SCALAR_BOUNDS = {
 	/** Tokens ONE `q_split` leaf may fan out to (each is its own SQL sentence). */
 	searchTerms: 256,
 	/**
+	 * Search TERMS a whole SQO may render (RCY-037): every leaf counts one, a
+	 * `q_split` leaf one per word. The per-leaf cap alone let a ~1 MB body fan out
+	 * to ~365k fragments and ~68M chars of SQL; a real advanced search holds tens.
+	 */
+	searchTermsPerSqo: 1024,
+	/**
 	 * Entries of ONE request list that is not a ddo_map (E2, RCY-021): the sections of
 	 * an SQO or a ddo, the children of one `$and`/`$or`, the record pins of
 	 * `filter_by_locators`, a term batch's locators, the columns of a `get_ddo_map`

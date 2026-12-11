@@ -559,6 +559,7 @@ describe('request weight budget — E2', () => {
 			'src/core/relations/request_config/from_rqo.ts request_config.parent_targets',
 			'src/core/search/conform.ts search.root_key',
 			'src/core/search/conform.ts search.relation_leaf',
+			'src/core/search/conform.ts search.duplicate_aggregate',
 		]);
 		const root = join(import.meta.dir, '..', '..');
 		const found = new Set<string>();
@@ -569,7 +570,7 @@ describe('request weight budget — E2', () => {
 				}
 			}
 		}
-		expect(found.size).toBeGreaterThanOrEqual(7);
+		expect(found.size).toBeGreaterThanOrEqual(8);
 		expect([...found].sort()).toEqual([...SITES].sort());
 		// controls: the scanner sees a planted call, and not a commented-out one
 		expect(chargeSitesIn("chargeRequestBudget(\n\tn * m,\n\t'trailing.comma',\n);")).toEqual([

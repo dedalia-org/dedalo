@@ -62,7 +62,7 @@ import {
 	splitSearchTerms,
 } from './builders/types.ts';
 import { type HopFloor, hopFloorOf, searchComponentReadable } from './component_key.ts';
-import { firstHopSources, hopScopeClause } from './hop_scope.ts';
+import { firstHopSources, hopScopeClause, renderGroups } from './hop_scope.ts';
 import {
 	assertValidLang,
 	assertValidTipo,
@@ -1403,6 +1403,7 @@ async function conformLeafBody(
 		// the leaf is the driving set, gets its own prefiltered twin below.
 		searchStoreCovered:
 			column === 'string' && plan === null ? await searchStoreCovers(leafTable) : false,
+		recordScoped: scope?.principal !== undefined,
 		// A SHALLOW leaf's own sub-selects read the ROW's table — one per UNION
 		// branch, bound by the assembler (RCX-278); a deep leaf reads its hop's.
 		...(plan === null ? { fromTable: BRANCH_TABLE_TOKEN } : {}),
@@ -1462,13 +1463,14 @@ async function conformLeafBody(
 	};
 
 	// '!!' (duplicated), shallow AND deep alike: the aggregate reads the leaf's
-	// table restricted by the caller's record predicate for the leaf's section,
-	// so a record the caller may not see never makes a visible one a
-	// "duplicate" (R = the visible records; RCX-128/131 — the shallow shape once
-	// aggregated over every record of the table, a cross-project value oracle).
+	// table restricted, per ROW section, by the caller's record predicate, so a
+	// record the caller may not see never makes a visible one a "duplicate"
+	// (R = the visible records; RCX-128/131 — the shallow shape once aggregated
+	// over every record of the table, a cross-project value oracle). The row
+	// sections are the mains (shallow) or the last hop's ADMITTED sections
+	// (deep) — never the client-declared path section (RCY-035 / RCX-281 class).
 	const posOpts = await duplicateAggregateOpts(scope, builderFamily, leaf, {
-		sectionTipo: lastStep.section_tipo ?? '',
-		table: leafTable,
+		sections: relationKeySections(scope, path, admitted),
 		aggTable: context.fromTable ?? leafTable,
 	});
 	if (plan === null) {
@@ -1501,27 +1503,61 @@ function joinAliasOf(purpose: string, aliasChain: readonly string[]): string {
 const DUPLICATE_AGGREGATE_ALIAS = 'm2';
 
 /**
- * The '!!' duplicate aggregate's record restriction (BuilderOpts aggAcl): the
- * caller's record predicate for the leaf's section over the leaf's table,
- * asked of the frontier scope (sql_assembler buildPathScope → recordPredicate:
- * projects + user-records ACL). undefined when there is nothing to restrict —
- * an internal search (no scope), a family without '!!', or a caller the
- * predicate leaves unscoped (global admin) — so those sentences are
- * byte-identical to the unrestricted aggregate.
+ * Each '!!' leaf is a full-table aggregate: its weight on the request budget
+ * (request_budget.ts), charged before it is built — bounding the '!!' leaves of
+ * one request (RCY-036, the D2 policy) at budget / this.
+ */
+export const DUPLICATE_AGGREGATE_UNITS = 10_000;
+
+/**
+ * The '!!' duplicate aggregate's record decision (BuilderOpts): for each ROW
+ * section (`sections` — the mains, or a deep leaf's admitted sections), the
+ * caller's record predicate judged on THAT section's own table, over the
+ * aggregate's alias, the m2 rows restricted to those sections:
+ * `(m2.section_tipo IN (…) AND (pred)) OR …` (hop_scope renderGroups). Keyed on
+ * the row, never on the client-declared path section nor the first UNION
+ * table: declaring an exempt section (or listing one first) removed the
+ * project restriction (RCY-035). Every principal gets an explicit decision —
+ * `aggUnrestricted` when every predicate is empty (global admin) — so the
+ * builder's invariant (aggAclClause) holds. undefined: no '!!' in the leaf, or
+ * an internal search (no caller to restrict for).
  */
 async function duplicateAggregateOpts(
 	scope: SqlFrontierScope | undefined,
 	builderFamily: string | undefined,
 	leaf: { q?: unknown; q_operator?: string | null },
-	at: { sectionTipo: string; table: string; aggTable: string },
+	at: { sections: readonly string[] | undefined; aggTable: string },
 ): Promise<BuilderOpts | undefined> {
-	if (scope === undefined || !isDuplicateLeaf(builderFamily, leaf)) return undefined;
-	const aggAcl = await scope.recordPredicate({
-		sectionTipo: at.sectionTipo,
-		table: at.table,
-		alias: DUPLICATE_AGGREGATE_ALIAS,
-	});
-	return aggAcl === '' ? undefined : { aggTable: at.aggTable, aggAcl: () => aggAcl };
+	if (scope === undefined || at.sections === undefined) return undefined;
+	if (!isDuplicateLeaf(builderFamily, leaf)) return undefined;
+	chargeRequestBudget(DUPLICATE_AGGREGATE_UNITS, 'search.duplicate_aggregate');
+	if (at.sections.length === 0) return { aggTable: at.aggTable, aggAcl: () => 'FALSE' };
+	const groups = await rowSectionPredicates(scope, at.sections);
+	if ([...groups.keys()].every((predicate) => predicate === '')) {
+		return { aggTable: at.aggTable, aggUnrestricted: true };
+	}
+	const clause = renderGroups(groups, DUPLICATE_AGGREGATE_ALIAS);
+	return { aggTable: at.aggTable, aggAcl: () => clause };
+}
+
+/** predicate → the row sections sharing it, each judged on its own table. */
+async function rowSectionPredicates(
+	scope: SqlFrontierScope,
+	sections: readonly string[],
+): Promise<Map<string, string[]>> {
+	const { getMatrixTableFromTipo } = await import('../ontology/resolver.ts');
+	const groups = new Map<string, string[]>();
+	for (const section of sections) {
+		const table = await getMatrixTableFromTipo(section);
+		if (table === null) continue; // no table: no row of it can be in the aggregate
+		const predicate = await scope.recordPredicate({
+			sectionTipo: section,
+			table,
+			alias: DUPLICATE_AGGREGATE_ALIAS,
+		});
+		groups.set(predicate, [...(groups.get(predicate) ?? []), section]);
+	}
+	return groups;
 }
 
 /** The builder families whose '!!' reads a duplicate aggregate (string, json). */
@@ -1537,7 +1573,8 @@ function isDuplicateLeaf(
 	leaf: { q?: unknown; q_operator?: string | null },
 ): boolean {
 	if (builderFamily === undefined || !DUPLICATE_FAMILIES.has(builderFamily)) return false;
-	return effectiveOf(leaf.q, leaf.q_operator ?? null).startsWith('!!');
+	// ANY '!!' in the leaf — a q_split token past the first carries its own (RCY-034)
+	return effectiveOf(leaf.q, leaf.q_operator ?? null).includes('!!');
 }
 
 /** A leaf's builder runner (conformLeaf's `run`). */

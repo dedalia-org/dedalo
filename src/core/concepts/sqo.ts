@@ -519,6 +519,40 @@ function assertSearchStringBound(value: unknown): void {
 }
 
 /**
+ * THE SEARCH TERM BUDGET of a client SQO (RCY-037): the terms its filter tree
+ * renders — one per leaf, one per word of a `q_split` leaf — summed across the
+ * WHOLE tree, at most SCALAR_BOUNDS.searchTermsPerSqo. Refused, never cut (a
+ * dropped term widens the result). Counted on the stripped tree with the
+ * builders' own word split (whitespace), before any builder runs.
+ */
+function assertSearchTermBudget(filter: unknown): void {
+	const terms = searchTermsOf(filter);
+	if (terms <= SCALAR_BOUNDS.searchTermsPerSqo) return;
+	throw new DedaloError('search.invalid_sqo', {
+		message: `sqo: the filter renders ${terms} search terms (maximum ${SCALAR_BOUNDS.searchTermsPerSqo} per search)`,
+		publicMessage: `The search holds more than the maximum of ${SCALAR_BOUNDS.searchTermsPerSqo} search terms`,
+	});
+}
+
+/** The terms a filter (sub)tree renders: leaves × their q_split words. */
+function searchTermsOf(node: unknown): number {
+	if (Array.isArray(node))
+		return node.reduce((sum: number, child) => sum + searchTermsOf(child), 0);
+	if (node === null || typeof node !== 'object') return 0;
+	const record = node as Record<string, unknown>;
+	if ('q' in record || 'q_operator' in record) return leafTerms(record);
+	let sum = 0;
+	for (const child of Object.values(record)) sum += searchTermsOf(child);
+	return sum;
+}
+
+/** One leaf's terms: its q_split words, else one. */
+function leafTerms(leaf: Record<string, unknown>): number {
+	if (leaf.q_split !== true || typeof leaf.q !== 'string') return 1;
+	return Math.max(1, leaf.q.split(/\s+/).filter((word) => word.length > 0).length);
+}
+
+/**
  * Recursively delete server-only keys from a plain JSON value. Mirrors PHP
  * strip_keys_recursive: nested filter clauses may hide smuggled SQL. Also
  * enforces the depth/node ceilings (L7), throwing on an abusive tree — the
@@ -805,6 +839,7 @@ export function sanitizeClientSqo(untrustedSqo: Record<string, unknown>): Sqo {
 
 	clampClientLocatorPins(stripped);
 	dedupeSectionTipos(stripped);
+	assertSearchTermBudget(stripped.filter);
 
 	// referenced_by leaves: strict shape + nesting bound, refused here at the
 	// client gate (server-only keys inside a nested source were already

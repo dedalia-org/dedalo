@@ -59,6 +59,15 @@ export interface BuilderContext {
 	 */
 	searchStoreCovered?: boolean;
 	/**
+	 * The search runs for a PRINCIPAL (a frontier scope with a caller): every
+	 * '!!' duplicate aggregate must then carry an explicit record decision —
+	 * `aggAcl`, or `aggUnrestricted` for a caller the predicate leaves unscoped —
+	 * and one rendered without either is an internal.invariant (aggAclClause), so
+	 * no future call site can silently aggregate over records the caller may not
+	 * see (RCY-034).
+	 */
+	recordScoped?: boolean;
+	/**
 	 * relation-family leaves only: a full SQL EXPRESSION to compare against in
 	 * place of the default `<alias>.<column>`. Built by the builder itself from
 	 * already-gated identifiers — never from leaf input — so it carries the same
@@ -318,6 +327,8 @@ export interface BuilderOpts {
 	mode?: 'nonEmpty' | 'containsRaw' | 'hasEntries' | 'differentTwin';
 	aggTable?: string;
 	aggAcl?: (alias: string) => string;
+	/** '!!': the caller's record predicate is empty for every row section (global admin). */
+	aggUnrestricted?: true;
 }
 
 /** A builder invocation: what the deep renderer runs INSIDE its semi-join. */
@@ -359,8 +370,14 @@ export function effectiveOf(rawQ: unknown, qOperator: string | null): string {
  * shallow and deep alike (conform.ts duplicateAggregateOpts): '' only when the
  * caller's record predicate is empty (internal search, global admin).
  */
-export function aggAclClause(opts: BuilderOpts | undefined): string {
-	return opts?.aggAcl ? ` AND (${opts.aggAcl('m2')})` : '';
+export function aggAclClause(context: BuilderContext, opts: BuilderOpts | undefined): string {
+	if (opts?.aggAcl) return ` AND (${opts.aggAcl('m2')})`;
+	if (context.recordScoped === true && opts?.aggUnrestricted !== true) {
+		throw new DedaloError('internal.invariant', {
+			message: `search: a '!!' duplicate aggregate on ${context.tipo} reached rendering with no record decision for its caller`,
+		});
+	}
+	return '';
 }
 
 /**

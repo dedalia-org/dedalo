@@ -33,6 +33,13 @@
 import { DedaloError } from '../errors/dedalo_error.ts';
 import type { BuilderResult, Fragment } from './builders/types.ts';
 
+/**
+ * The most values ONE search statement may bind (RCY-037). Postgres' wire limit
+ * is 65 535; past half of it no legitimate search lives (a 2 048-locator
+ * relation leaf binds ~6 k). Refused typed — never a driver error mid-render.
+ */
+export const MAX_STATEMENT_PARAMS = 32_768;
+
 export class ParamsCollector {
 	private readonly values: unknown[] = [];
 	private referencedBy = false;
@@ -49,6 +56,12 @@ export class ParamsCollector {
 
 	/** Register a value and return a FRESH '$N' placeholder (never shared — see the header). */
 	getPlaceholder(value: unknown): string {
+		if (this.values.length + this.firstPlaceholder > MAX_STATEMENT_PARAMS) {
+			throw new DedaloError('search.invalid_sqo', {
+				message: `search: the statement binds more than ${MAX_STATEMENT_PARAMS} values (RCY-037)`,
+				publicMessage: 'The search is too large to run as one statement — narrow it',
+			});
+		}
 		this.values.push(value);
 		return `$${this.values.length - 1 + this.firstPlaceholder}`;
 	}
@@ -125,17 +138,27 @@ export class NamedTokenCollector extends ParamsCollector {
 	}
 }
 
-/** substitute() limited to the tokens `sentence` actually contains (no orphan `$N`). */
+/**
+ * substitute() limited to the tokens `sentence` actually contains (no orphan `$N`).
+ * The named tokens are READ OFF THE SENTENCE (`_<prefix><n>_`) and looked up,
+ * never found by scanning the map: a shared hop-ACL map handed to every leaf of
+ * a ~1 600-leaf SQO made each leaf O(map × sentence) — seconds of blocked event
+ * loop (RCY-036). Now O(sentence) per leaf, whatever the map holds.
+ */
 export function substituteUsed(
 	params: ParamsCollector,
 	sentence: string,
 	tokenValues: Record<string, unknown>,
 ): string {
-	const used = Object.fromEntries(
-		Object.entries(tokenValues).filter(([token]) => sentence.includes(token)),
-	);
+	const used: Record<string, unknown> = {};
+	for (const [token] of sentence.matchAll(NAMED_TOKEN)) {
+		if (Object.hasOwn(tokenValues, token)) used[token] = tokenValues[token];
+	}
 	return params.substitute(sentence, used);
 }
+
+/** A NamedTokenCollector token in a sentence: `_<prefix><n>_` (a prefix may hold digits: `RT0x`). */
+const NAMED_TOKEN = /_[A-Za-z][A-Za-z0-9]*?\d+_/g;
 
 /** Substitute one leaf fragment, noting a referenced_by expansion when it is marked as one. */
 function resolveFragment(fragment: Fragment, params: ParamsCollector): string {

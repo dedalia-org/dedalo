@@ -41,6 +41,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { actionTableFor, dispatchRqo } from '../../src/core/api/dispatch.ts';
+import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { deleteMatrixRecord } from '../../src/core/db/matrix_write.ts';
@@ -52,6 +53,8 @@ import {
 	buildStructureContext,
 	structureContextCacheSize,
 } from '../../src/core/resolve/structure_context.ts';
+import { aggAclClause } from '../../src/core/search/builders/types.ts';
+import { DUPLICATE_AGGREGATE_UNITS } from '../../src/core/search/conform.ts';
 import {
 	clearPermissionsCache,
 	clearPrincipalCache,
@@ -877,6 +880,70 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 				expect(await idsFound(componentTipo, ROOT)).toEqual([IN_SCOPE_ID, OUT_OF_SCOPE_ID]);
 			});
 		}
+
+		/** The '!!' leaf with an arbitrary path step / q / q_split. */
+		const idsForLeaf = async (leaf: Record<string, unknown>, principal: Principal) => {
+			const built = await buildSearchSql(
+				sanitizeClientSqo({
+					section_tipo: [SECTION],
+					limit: 50,
+					offset: 0,
+					filter: { $and: [leaf] },
+				} as never),
+				{ principal },
+			);
+			const rows = (await sql.unsafe(built.sql, built.params as never)) as {
+				section_id: number | string;
+			}[];
+			return rows.map((row) => Number(row.section_id)).sort((a, b) => a - b);
+		};
+
+		test("RCY-034: a '!!' that is a LATER q_split token keeps the caller's record ACL", async () => {
+			const leaf = {
+				q: `${SHARED_VALUE} !!`,
+				q_split: true,
+				path: [{ section_tipo: SECTION, component_tipo: EDITABLE }],
+			};
+			expect(await idsForLeaf(leaf, persona)).toEqual([]);
+			// control: root sees the pair (the leaf really finds the duplicate)
+			expect(await idsForLeaf(leaf, ROOT)).toEqual([IN_SCOPE_ID, OUT_OF_SCOPE_ID]);
+		});
+
+		for (const [label, step] of [
+			['an exempt section (dd153)', { section_tipo: 'dd153', component_tipo: EDITABLE }],
+			['no section at all', { component_tipo: EDITABLE }],
+		] as const) {
+			test(`RCY-035: the aggregate is keyed on the ROW's section — declaring ${label} on the path changes nothing`, async () => {
+				expect(await idsForLeaf({ q: '!!', path: [step] }, persona)).toEqual([]);
+			});
+		}
+
+		test("RCY-034 invariant: a '!!' aggregate for a principal with NO record decision is refused, never unrestricted", () => {
+			const scoped = { tipo: EDITABLE, recordScoped: true } as never;
+			expect(() => aggAclClause(scoped, undefined)).toThrow(
+				expect.objectContaining({ code: 'internal.invariant' }),
+			);
+			expect(aggAclClause(scoped, { aggUnrestricted: true })).toBe('');
+			expect(aggAclClause(scoped, { aggAcl: (alias) => `${alias}.x` })).toBe(' AND (m2.x)');
+			// an internal search (no caller) has nothing to restrict for
+			expect(aggAclClause({ tipo: EDITABLE } as never, undefined)).toBe('');
+		});
+
+		test("RCY-036: every '!!' leaf (a full-table aggregate) is charged — past the budget, refused typed", async () => {
+			const many = Array.from({ length: 5 }, () => ({
+				q: '!!',
+				path: [{ section_tipo: SECTION, component_tipo: EDITABLE }],
+			}));
+			const budget = new RequestBudget(4 * DUPLICATE_AGGREGATE_UNITS);
+			await expect(
+				runWithRequestBudget(budget, () =>
+					buildSearchSql(
+						sanitizeClientSqo({ section_tipo: [SECTION], filter: { $or: many } } as never),
+						{ principal: persona },
+					),
+				),
+			).rejects.toMatchObject({ code: 'request.budget_exceeded', details: { bound: 'work' } });
+		});
 
 		const rowsFound = async (sectionTipos: string[], componentTipo: string, qOperator: string) => {
 			const built = await buildSearchSql(

@@ -185,7 +185,7 @@ export function buildJsonFragment(
                  f_unaccent(m2_elem->>'value') AS val
           FROM ${aggregateTableOf(context, opts)} AS m2,
                jsonb_path_query(m2.${context.column}, '${path}') AS m2_elem
-          WHERE m2_elem->>'value' IS NOT NULL${aggAclClause(opts)}) dv
+          WHERE m2_elem->>'value' IS NOT NULL${aggAclClause(context, opts)}) dv
     GROUP BY dv.section_tipo, dv.val
     HAVING count(DISTINCT dv.section_id) > 1
   ) dup, unnest(dup.ids) AS dup_id

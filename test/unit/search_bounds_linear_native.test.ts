@@ -22,6 +22,11 @@ import {
 	classifyNumber,
 } from '../../src/core/search/builders/builder_number.ts';
 import { MAX_SEARCH_TERMS, splitSearchTerms } from '../../src/core/search/builders/types.ts';
+import {
+	MAX_STATEMENT_PARAMS,
+	ParamsCollector,
+	substituteUsed,
+} from '../../src/core/search/params.ts';
 import { assertLinear } from '../helpers/linear_timing.ts';
 
 /** The retired tokenizer, verbatim — the differential's oracle (short inputs only). */
@@ -187,5 +192,93 @@ describe('match trim (RCX-044)', () => {
 
 	test('an interior whitespace run scales linearly', () => {
 		assertLinear('trimMatchText', (n) => `a${' '.repeat(n)}b`, trimMatchText, 2000, 1 << 24);
+	});
+});
+
+describe('search term budget per SQO (RCY-037)', () => {
+	const words = (count: number) =>
+		Array.from({ length: count }, (_, index) => `w${index}`).join(' ');
+	const sqoOf = (leaves: number, wordsPerLeaf: number) => ({
+		section_tipo: ['test3'],
+		filter: {
+			$or: Array.from({ length: leaves }, () => ({
+				q: words(wordsPerLeaf),
+				q_split: true,
+				path: [{ section_tipo: 'test3', component_tipo: 'test52' }],
+			})),
+		},
+	});
+
+	test('5 leaves × 256 words (each under the per-leaf cap) is refused typed, before any builder', () => {
+		expect(() => sanitizeClientSqo(sqoOf(5, MAX_SEARCH_TERMS) as never)).toThrow(
+			expect.objectContaining({ code: 'search.invalid_sqo' }),
+		);
+	});
+
+	test('exactly the budget is admitted (floor: 4 × 256 = searchTermsPerSqo)', () => {
+		expect(SCALAR_BOUNDS.searchTermsPerSqo as number).toBe(4 * MAX_SEARCH_TERMS);
+		expect(() => sanitizeClientSqo(sqoOf(4, MAX_SEARCH_TERMS) as never)).not.toThrow();
+	});
+
+	test('a plain leaf counts one term: a 1 025-leaf filter is refused, 1 024 admitted', () => {
+		const plain = (count: number) => ({
+			section_tipo: ['test3'],
+			filter: {
+				$or: Array.from({ length: count }, () => ({
+					q: 'x',
+					path: [{ section_tipo: 'test3', component_tipo: 'test52' }],
+				})),
+			},
+		});
+		expect(() => sanitizeClientSqo(plain(1025) as never)).toThrow(
+			expect.objectContaining({ code: 'search.invalid_sqo' }),
+		);
+		expect(() => sanitizeClientSqo(plain(1024) as never)).not.toThrow();
+	});
+
+	test('one statement binds at most MAX_STATEMENT_PARAMS values: past it, a typed refusal', () => {
+		const params = new ParamsCollector();
+		for (let index = 0; index < MAX_STATEMENT_PARAMS; index += 1) params.getPlaceholder(index);
+		expect(() => params.getPlaceholder('one more')).toThrow(
+			expect.objectContaining({ code: 'search.invalid_sqo' }),
+		);
+		// an offset collector counts its own first placeholder
+		const offset = new ParamsCollector(MAX_STATEMENT_PARAMS);
+		offset.getPlaceholder('the last');
+		expect(() => offset.getPlaceholder('past it')).toThrow(
+			expect.objectContaining({ code: 'search.invalid_sqo' }),
+		);
+	});
+});
+
+describe('substituteUsed is O(sentence), not O(map × sentence) (RCY-036)', () => {
+	test('N leaves sharing an N-token map: linear in N', () => {
+		assertLinear(
+			'substituteUsed over a shared token map',
+			(size) => {
+				const map: Record<string, unknown> = {};
+				for (let index = 0; index < size; index += 1) map[`_HA${index}_`] = index;
+				return { size, map };
+			},
+			({ size, map }) => {
+				const params = new ParamsCollector();
+				for (let index = 0; index < size; index += 1) {
+					substituteUsed(params, `x = _HA${index}_ AND y = _HA${index}_`, map);
+				}
+			},
+			500,
+			8_000,
+		);
+	});
+
+	test('it binds exactly the tokens the sentence names, each once', () => {
+		const params = new ParamsCollector();
+		const out = substituteUsed(params, 'a = _RT0x1_ OR b = _RT0x1_ OR c = _HA2_', {
+			_RT0x1_: 'one',
+			_HA2_: 'two',
+			_HA3_: 'unused',
+		});
+		expect(out).toBe('a = $1 OR b = $1 OR c = $2');
+		expect(params.toArray()).toEqual(['one', 'two']);
 	});
 });

@@ -141,7 +141,7 @@ function buildDuplicatedFragment(context: BuilderContext, opts?: BuilderOpts): F
                  f_unaccent(m2_elem->>'value') AS val
           FROM ${aggregateTableOf(context, opts)} AS m2,
                jsonb_path_query(m2.${context.column}, '${jsonPath}') AS m2_elem
-          WHERE m2_elem->>'value' IS NOT NULL${aggAclClause(opts)}) dv
+          WHERE m2_elem->>'value' IS NOT NULL${aggAclClause(context, opts)}) dv
     GROUP BY dv.section_tipo, dv.val
     HAVING count(DISTINCT dv.section_id) > 1
   ) dup, unnest(dup.ids) AS dup_id
@@ -282,7 +282,8 @@ export function buildStringFragment(
 		if (tokens.length > 1) {
 			return compound(
 				'$and',
-				tokens.map((token) => buildStringFragment(token, qOperator, false, context)),
+				// opts ride every token: a '!!' token's aggregate keeps its record ACL (RCY-034)
+				tokens.map((token) => buildStringFragment(token, qOperator, false, context, opts)),
 			);
 		}
 	}
