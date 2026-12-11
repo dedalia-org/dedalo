@@ -228,11 +228,22 @@ async function writeVersionRowReal(version: string): Promise<void> {
 }
 
 function resolveLogPath(seams: UpdateEngineSeams): string {
-	return (
-		seams.logPath ??
-		(readEnv('UPDATE_LOG_FILE') as string | undefined) ??
-		join(privateDir, 'update.log')
-	);
+	return seams.logPath ?? updateLogPath();
+}
+
+/**
+ * THE update.log path — UPDATE_LOG_FILE, else `<private>/update.log`. The ONE
+ * resolver: the runtime-path census (install/runtime_paths.ts, boot's writable
+ * judgement) calls it too, so the path judged is the path appended to. An
+ * EMPTY value means UNSET (the config readers' rule): it used to pass through,
+ * so the engine appended to '' and lost every line while the census judged the
+ * default.
+ */
+export function updateLogPath(): string {
+	const configured = readEnv('UPDATE_LOG_FILE');
+	return configured === undefined || configured === ''
+		? join(privateDir, 'update.log')
+		: configured;
 }
 
 /**
