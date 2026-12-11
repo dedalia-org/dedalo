@@ -143,13 +143,24 @@ Merged since the last release; these ship with the next one.
     with exit code 2, and nothing is read or written. See the exit codes in
     [the site builder guide](./administration/site_builder.md).
 
-??? note "Wire contract — 5 entries"
+- **Site builder: `provision apply` always stops the daemon before it re-owns workspaces**
+
+    When `provision apply` moves a museum's sites to their own identities, or rebuilds a site's
+    agent home, it stops the daemon first so that nothing writes while files change owner.
+    Before, it stopped the daemon only if systemd reported it as running. A daemon that had just
+    crashed and was waiting to restart was missed, and systemd could start it again in the
+    middle of that work. Now the daemon is always stopped, which also cancels a pending restart.
+    The run also checks that no process of the service user is left. If one is, the run halts
+    before it changes anything, as it already did for the earlier owners.
+
+??? note "Wire contract — 6 entries"
 
     - `WC-2026-12-11-ai-usage-billed-total`
     - `WC-2026-12-11-diffusion-xml-rdf-well-formed`
     - `WC-2026-12-11-image-request-run-door`
     - `WC-2026-12-11-media-access-mode-superuser-door`
     - `WC-2026-12-11-media-streams-named-entries`
+    - `WC-2026-12-11-rag-query-bound-and-ask-ceiling`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

@@ -694,8 +694,10 @@ skills, the MCP servers of its account file) is closed by the PLANT argv
 The daemon checks the shape, as a closed world, inside conformance — at admission, at the
 run's open and at boot — and refuses a site whose HOME differs (`unit_nonconformant`, naming
 the path). `provision apply` rebuilds exactly the HOMEs that check refuses (one predicate,
-`turnHomeShapeProblems`, shared by the daemon and the plan): the daemon is stopped, the
-identity proved idle, the skeleton staged at `s<k>/turn.next`, the CLI's STATE — an allowlist:
+`turnHomeShapeProblems`, shared by the daemon and the plan): the daemon is stopped (always,
+even when `is-active` says it is not running: a crashed `Restart=always` daemon waiting to
+restart reads inactive, and `stop` cancels the pending restart), the identity and the service
+user proved idle (`pgrep -U`), the skeleton staged at `s<k>/turn.next`, the CLI's STATE — an allowlist:
 its session transcripts, account file and login — carried into `state/claude` by rename, the
 old HOME closed root-only and archived into `<agent state root>/retired/` (masked by every
 unit; the rename is proved to stay on one filesystem first), then swapped in — never re-owned

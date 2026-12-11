@@ -502,9 +502,10 @@ export interface ExecAction extends ActionBase {
    */
   readonly absentOk?: string;
   /**
-   * The exit codes that mean SUCCESS, when 0 is not one of them — the quiesce proof's
+   * The exit codes that mean SUCCESS, when [0] is not the whole answer — the quiesce proof's
    * `pgrep`, whose 1 ("no process matched") is the fact it exists to establish, and whose 0
-   * (a process of that uid is still alive) must halt the run before anything is re-owned.
+   * (a process of that uid is still alive) must halt the run before anything is re-owned; and
+   * the quiesce's `systemctl stop`, whose 5 ("unit not loaded") means nothing can be running.
    */
   readonly succeedsOn?: readonly number[];
 }
@@ -1699,12 +1700,15 @@ function secretActions(layout: InstanceLayout, host: HostState): Action[] {
  * per-museum agent still active, or its shared HOME still here) or when a site's identity
  * changed under it (a re-declared slug, or an env that binds another ordinal). In order:
  *
- *   1. the daemon is STOPPED (its runs are bound to it and die with it);
+ *   1. the daemon is STOPPED (its runs are bound to it and die with it) — ALWAYS, whatever
+ *      `is-active` said: a crashed Restart=always daemon in its RestartSec gap reads inactive
+ *      and would be restarted mid-walk; `stop` cancels the pending restart (RCY-285);
  *   2. while migrating, every PRE-LEAD-1b transient run of this museum is stopped as root —
  *      `<prefix><uuid>.service`, started by `systemd-run --uid=<agent>`, NOT bound to the
  *      daemon and able to outlive it; the glob is exact-length, so it reaches no other
  *      museum's units;
- *   3. PROOF: no process of any earlier owner is left (`pgrep -U`, success = exit 1). One that
+ *   3. PROOF: no process of any earlier owner, rebuilt identity or the SERVICE USER (the
+ *      daemon's own uid) is left (`pgrep -U`, success = exit 1). One that
  *      is HALTS the apply here, before anything is re-owned — a live writer in a workspace
  *      root is about to walk is exactly the race this phase exists to close;
  *   4. each earlier owner's files become the site identity's: `chown -R -h -P --from=<owner>`,
@@ -1722,23 +1726,29 @@ function secretActions(layout: InstanceLayout, host: HostState): Action[] {
  *
  * Idempotent: a second pass finds nothing to re-own and no process to refuse on.
  */
+/** `systemctl`'s exit status for a unit that is not loaded (LSB "not installed"): nothing to stop. */
+const SYSTEMCTL_UNIT_NOT_LOADED = 5;
+
 function quiesceActions(layout: InstanceLayout, host: HostState, agents: AgentPlan): Action[] {
   if (agents.normalise.length === 0 && agents.homeRebuild.length === 0) return [];
-  const actions: Action[] = [];
-  if (host.unitActive) {
-    actions.push({
+  // UNCONDITIONAL (RCY-285): `is-active` answers no for a Restart=always daemon waiting out its
+  // RestartSec after a crash, and systemd would start it again mid-walk. `stop` cancels that
+  // pending restart and exits 0 on an inactive unit; 5 is "not loaded" — no unit, nothing to run.
+  const actions: Action[] = [
+    {
       kind: 'exec',
       phase: 'quiesce',
       step: 'daemon_stop',
       argv: ['systemctl', 'stop', layout.unitName],
+      succeedsOn: [0, SYSTEMCTL_UNIT_NOT_LOADED],
       reason:
         agents.normalise.length > 0
           ? `the workspaces are re-owned to their sites' identities, and a live agent run must not race ` +
             `it; the daemon is started again after the rule, the units and the env are in place`
           : `the sites' turn HOMEs are rebuilt root's, and a live agent run must not race it; the daemon is ` +
             `started again once they are in place`,
-    });
-  }
+    },
+  ];
   if (agents.migrating) {
     actions.push({
       kind: 'exec',
@@ -1751,7 +1761,9 @@ function quiesceActions(layout: InstanceLayout, host: HostState, agents: AgentPl
     });
   }
   const rebuilt = agents.homeRebuild.map(k => identityNameOf(layout, k));
-  const owners = [...new Set([...agents.normalise.flatMap(site => site.from), ...rebuilt])].sort();
+  // The SERVICE USER is proved idle too (RCY-285): it is the daemon's uid and owns the
+  // workspaces, so it is the writer the stop above must have ended.
+  const owners = [...new Set([...agents.normalise.flatMap(site => site.from), ...rebuilt, layout.identity.user])].sort();
   for (const owner of owners) {
     actions.push({
       kind: 'exec',

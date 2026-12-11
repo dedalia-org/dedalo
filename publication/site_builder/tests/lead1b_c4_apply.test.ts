@@ -84,6 +84,14 @@ interface FakeHost {
   nextGid: number;
   /** Accounts with a process still running (what `pgrep -U` finds). */
   liveUids?: Set<string>;
+  /**
+   * A Restart=always daemon in its RestartSec gap after a crash — 'activating (auto-restart)':
+   * `is-active` says no, and systemd starts it again unless a `systemctl stop` cancels that.
+   * Here it fires at the first workspace walk (the earliest it can hurt): the daemon is up again.
+   */
+  restartPending?: boolean;
+  /** Workspace walks (`chown -R`, `find`) that ran while the daemon was up — must stay 0. */
+  walksWhileLive?: number;
 }
 
 interface Op {
@@ -208,6 +216,14 @@ function makeIo(s: Omit<Synthetic, 'io'>): ProvisionIo {
       else record('exec', [...argv], inDir);
       const host = s.host;
       const name = argv[argv.length - 1] as string;
+      if (argv[0] === 'chown' || argv[0] === 'find') {
+        if (host.restartPending) {
+          host.restartPending = false;
+          host.unitActive = true;
+          host.liveUids = new Set([...(host.liveUids ?? []), SVC]);
+        }
+        if (host.unitActive) host.walksWhileLive = (host.walksWhileLive ?? 0) + 1;
+      }
       if (argv[0] === 'groupadd') host.groups.set(name, { name, gid: host.nextGid++, members: [] });
       if (argv[0] === 'useradd') {
         const primary = host.groups.get(flagValue(argv, '--gid') ?? '');
@@ -265,7 +281,10 @@ function makeIo(s: Omit<Synthetic, 'io'>): ProvisionIo {
         if (verb === 'enable' && daemon) host.unitEnabled = true;
         if ((verb === 'start' || verb === 'restart') && daemon) host.unitActive = true;
         if (verb === 'enable' && argv.includes('--now') && daemon) host.unitActive = true;
-        if (verb === 'stop' && daemon) host.unitActive = false;
+        if (verb === 'stop' && daemon) {
+          host.unitActive = false;
+          host.restartPending = false;
+        }
         for (const unit of units) {
           if (!unit.endsWith('.socket')) continue;
           if (verb === 'enable') host.enabledSockets.add(unit);
@@ -852,6 +871,50 @@ describe('G18 — provision apply, in the spec §5 order', () => {
       chowned: execs(s).filter(({ op }) => (op.args[0] as string[])[0] === 'chown').length,
       started: firstIndex(s, isExec(new RegExp(`^systemctl (start|restart) ${unitName}$`))),
     }).toEqual({ ok: false, failedAt: 'quiesce_proof', stopped: true, chowned: 0, started: -1 });
+  });
+
+  /**
+   * RCY-285: THE QUIESCE STOPS THE DAEMON WHATEVER `is-active` SAID. A Restart=always daemon
+   * that crashed is in its RestartSec gap — `is-active` exits non-zero — and systemd restarts
+   * it a few seconds later, in the middle of the re-own / re-mode walk that assumes no writer.
+   */
+  test('RCY-285: a daemon in its auto-restart gap (is-active: no) is STOPPED before the walk — no walk runs with it up', () => {
+    for (const [name, build] of [
+      ['legacy migration', legacyHost],
+      ['service-user era', (s: Synthetic) => void svcEraHost(s)],
+    ] as const) {
+      const s = synthetic(['alpha', 'beta']);
+      build(s);
+      s.host.unitActive = false;
+      s.host.restartPending = true;
+      const report = apply(plan(s.layout, s.manifest, observe(s)), s.io);
+      const walks = execs(s).filter(({ op }) => ['chown', 'find'].includes((op.args[0] as string[])[0] as string)).length;
+      expect({ name, ok: report.ok, walked: walks > 0, walksWhileLive: s.host.walksWhileLive ?? 0, restartStillPending: s.host.restartPending }).toEqual({
+        name,
+        ok: true,
+        walked: true,
+        walksWhileLive: 0,
+        restartStillPending: false,
+      });
+    }
+  });
+
+  test('RCY-285: a live process of the SERVICE USER (the daemon restarted, or anything else of its uid) HALTS the quiesce before anything is walked', () => {
+    for (const [name, build] of [
+      ['legacy migration', legacyHost],
+      ['service-user era', (s: Synthetic) => void svcEraHost(s)],
+    ] as const) {
+      const s = synthetic(['alpha', 'beta']);
+      build(s);
+      s.host.liveUids = new Set([SVC]);
+      const report = apply(plan(s.layout, s.manifest, observe(s)), s.io);
+      expect({
+        name,
+        ok: report.ok,
+        failedAt: report.failure?.action.kind === 'exec' ? report.failure.action.argv.join(' ') : null,
+        walks: execs(s).filter(({ op }) => ['chown', 'find'].includes((op.args[0] as string[])[0] as string)).length,
+      }).toEqual({ name, ok: false, failedAt: `pgrep -U ${SVC}`, walks: 0 });
+    }
   });
 
   /**
