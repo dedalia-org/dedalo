@@ -207,6 +207,51 @@ describe('create_test_record refusal', () => {
 		expect(seen.after).toBe(seen.before);
 	});
 
+	test('a marker naming ANOTHER database is the misroute alarm, not "no suite marker" — matrix_test untouched', async () => {
+		await assertTestDatabase('unit_test_dev_gate_native');
+		setDevMode(true);
+		const action = widget.apiActions?.create_test_record;
+		const rollback = new Error('unit_test_dev_gate_native: intentional rollback');
+		const seen: { caught: unknown; before: number; after: number } = {
+			caught: null,
+			before: -1,
+			after: -2,
+		};
+		const count = async (): Promise<number> =>
+			Number(
+				(
+					(await sql.unsafe(`SELECT count(*)::int AS n FROM "${CANONICAL_TABLE}"`)) as {
+						n: number;
+					}[]
+				)[0]?.n ?? -1,
+			);
+		try {
+			await withTransaction(async () => {
+				await sql.unsafe(
+					`UPDATE "${TEST_MARKER_TABLE}" SET database_name = 'zz_not_this_database'`,
+				);
+				clearTestDatabaseMarkerCache();
+				seen.before = await count();
+				try {
+					await action?.({}, {} as Principal);
+				} catch (error) {
+					seen.caught = error;
+				}
+				seen.after = await count();
+				throw rollback;
+			});
+		} catch (error) {
+			if (error !== rollback) throw error;
+		} finally {
+			clearTestDatabaseMarkerCache();
+		}
+		expect(seen.before).toBeGreaterThan(0);
+		expect(isDedaloError(seen.caught)).toBe(true);
+		expect((seen.caught as { code: string }).code).toBe('internal.invariant');
+		expect(String((seen.caught as Error).message)).toContain('zz_not_this_database');
+		expect(seen.after).toBe(seen.before);
+	});
+
 	test('the guard precedes the reset in the action body', async () => {
 		const source = await Bun.file(
 			resolve(ROOT, 'src/core/area_maintenance/widgets/unit_test.ts'),
@@ -214,7 +259,7 @@ describe('create_test_record refusal', () => {
 		const body = source.slice(source.indexOf('async function unitTestCreateTestRecord'));
 		const guard = body.indexOf("'maintenance.dev_mode_required'");
 		const installed = body.indexOf('readDdOntologyRow(CANONICAL_SECTION_TIPO)');
-		const marked = body.indexOf('carriesSuiteMarker()');
+		const marked = body.indexOf('readTestDatabaseMarker()');
 		const reset = body.indexOf('resetTestSection()');
 		expect(guard).toBeGreaterThan(-1);
 		expect(installed).toBeGreaterThan(guard);

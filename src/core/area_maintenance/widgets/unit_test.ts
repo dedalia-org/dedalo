@@ -15,11 +15,11 @@
 import { CLIENT_LIBS, isDevMode } from '../../client_libs/registry.ts';
 import { resolveClientLibPath } from '../../client_libs/serving.ts';
 import { readDdOntologyRow } from '../../db/dd_ontology.ts';
-import { DedaloError, isDedaloError } from '../../errors/dedalo_error.ts';
+import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { Principal } from '../../security/permissions.ts';
 import { CANONICAL_SECTION_TIPO } from '../../test_data/manifest.ts';
 import { resetTestSection } from '../../test_data/seed.ts';
-import { assertTestDatabase } from '../../test_data/test_database_marker.ts';
+import { readTestDatabaseMarker } from '../../test_data/test_database_marker.ts';
 import { refuseAction, type WidgetModule, type WidgetResponse } from './support.ts';
 
 /**
@@ -86,9 +86,10 @@ async function unitTestCreateTestRecord(): Promise<WidgetResponse> {
 	// …and the database must SAY it is the suite's: the marker row that
 	// bun run test:db:setup stamps. A dev copy still carrying test3 from before the
 	// installer was unified has the section and no marker. Refused publicly, like the
-	// check above (resetTestSection's own marker check is the backstop: it would answer
-	// an internal invariant).
-	if (!(await carriesSuiteMarker())) {
+	// check above (resetTestSection's own marker check is the backstop). ABSENCE only:
+	// a marker naming another database (a misrouted restore) or a forged one THROWS
+	// from readTestDatabaseMarker and reaches the operator as that alarm, unrelabelled.
+	if ((await readTestDatabaseMarker()) === null) {
 		refuseAction(
 			`This database carries no suite marker: it is not the suite database, and the ${CANONICAL_SECTION_TIPO} playground is reset only there (bun run test:db:setup, browse it with bun run test:client:server). Nothing was written.`,
 			{ widget_action: 'unit_test.create_test_record' },
@@ -96,17 +97,6 @@ async function unitTestCreateTestRecord(): Promise<WidgetResponse> {
 	}
 	await resetTestSection();
 	return { data: true, msg: 'OK. Request done unit_test::create_test_record' };
-}
-
-/** Does this database carry the suite marker? (assertTestDatabase's refusal → false; any other failure propagates.) */
-async function carriesSuiteMarker(): Promise<boolean> {
-	try {
-		await assertTestDatabase('unit_test.create_test_record');
-		return true;
-	} catch (error) {
-		if (isDedaloError(error) && error.code === 'internal.invariant') return false;
-		throw error;
-	}
 }
 
 /**
