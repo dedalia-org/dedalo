@@ -243,6 +243,26 @@ export interface ProductionSeams {
 	sentinelPath?: string | null;
 	/** The run journals' root (default: the production one). */
 	runsRoot?: string;
+	/** Start the post-listen online migration lane (default: migrate.ts startOnlineMigrations). */
+	startOnlineLane?: () => void;
+}
+
+/**
+ * Start the online lane this boot gave up to the run — unless the process is
+ * shutting down (R2-6): stopOnlineMigrations has then snapshotted the live runs,
+ * and a CREATE INDEX CONCURRENTLY (statement_timeout 0) started after it is
+ * cancelled by nobody while closeDatabasePool waits for it. LEFTOVER (migrate.ts
+ * is not this lane's file): the latch belongs in migrate.ts itself — set by
+ * stopOnlineMigrations, refused by startOnlineMigrations — so no caller can miss it.
+ */
+function startLaneUnlessStopping(stopping: (() => boolean) | undefined, start: () => void): void {
+	if (stopping?.() === true) {
+		console.warn(
+			'[update run] the process is shutting down: the online migration lane is not started',
+		);
+		return;
+	}
+	start();
 }
 
 /** The runs whose own backup the next reclaim keeps: this one, and any unclosed NEEDS_DB_RESTORE run. */
@@ -263,6 +283,14 @@ export function productionRunEffects(
 		seams.sentinelPath === undefined ? codeUpdateSentinelPath() : seams.sentinelPath;
 	const freshnessOf = seams.freshness ?? backupFreshness;
 	const runsRoot = seams.runsRoot ?? updateRunsRoot();
+	const startLane = () =>
+		startLaneUnlessStopping(
+			stopping,
+			seams.startOnlineLane ??
+				(() => {
+					void startOnlineMigrations();
+				}),
+		);
 	return {
 		...(stopping === undefined ? {} : { stopping }),
 		root: runsRoot,
@@ -330,13 +358,11 @@ export function productionRunEffects(
 				},
 			);
 			await assertSentinelConfirmed(sentinelPath);
-			void startOnlineMigrations();
+			startLane();
 		},
 		// AB10: the boot gave the online lane up to this run's confirm; ended on the
 		// previous tree, which keeps serving, the lane is started here instead.
-		onEndedOnPreviousTree: () => {
-			void startOnlineMigrations();
-		},
+		onEndedOnPreviousTree: startLane,
 		rollbackCode: async (journal) => {
 			console.error(
 				`[update run] ${journal.run_id}: code rollback ORDERED (${journal.note ?? 'a phase failed'}) — /health is red on this tree, the supervisor puts ${journal.from.release} back`,
