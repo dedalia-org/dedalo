@@ -88,10 +88,10 @@ A column in `append` mode ADDS its cell to the stored data instead of replacing 
 | Action | Permission gate | Key options it reads | Returns |
 | --- | --- | --- | --- |
 | `get_csv_files` | `permission: null` — always scoped to the caller's own per-user dir | *(none — client `files_path` is ignored)* | `{files, errors, notices}` — `files`: array of `{dir, name, n_records, n_columns, file_info, ar_columns_map, sample_data, sample_data_errors}`; `errors`: the per-file read problems (one unreadable CSV must not hide the files that did parse); `notices`: what was done to a file that WAS read (an encoding conversion — the sample values below it are the converted text) |
-| `delete_csv_file` | `permission: null` — path-confined to per-user dir | `file_name` (basename-confined; client `files_path` ignored) | `result`: bool — moves the file to `deleted/<name>_deleted_<date>.csv` |
+| `delete_csv_file` | `permission: null` — path-confined to per-user dir | `file_name` (basename-confined; client `files_path` ignored) | `data`: `{ deleted: <file_name> }` — moves the file to `deleted/<epoch ms>_<name>`; a name that is not a file is refused with `tool.target_not_found` |
 | `validate_import` | declarative `permission: 'section_list', minLevel: 1` on every file's `section_tipo` | `files` (same shape as `import_files`) | `{ready, files}` — `ready`: every file validated clean; per file `{ok, file, section_tipo, rows_total, rows_sampled, errors, notices, failed, warnings, columns}` — `columns`: one `{index, column, tipo, model, mode, refused}` per imported column — the `section_id` key column included; a deselected column, or one ignored for a stale map / unknown target (named in `errors`), has none (`mode`: `'replace'` \| `'append'`; `refused`: the append refusal as a string, or `null`), an empty array when the file itself was refused. Every per-column append refusal is also named in `errors` (the same refusal the run raises). **Preflight only, writes nothing.** `ok` is computed from `errors` + `failed` ONLY, so a converted file validates (`ok: true`) and says what was done to it |
-| `import_files` | declarative `permission: 'section_list', minLevel: 2` on **every** file's `section_tipo` (the targets ride inside `options.files[]`, one section per file) | `files` (array of `{file, section_tipo, ar_columns_map, bulk_process_label}`); optional `confirm_large_raise` (see Notes) | `job_id` (the handle); the job's terminal frame carries `result`: per-file array of `ImportFileReport` |
-| `process_uploaded_file` | `permission: null` — user-scoped by construction (staged source and destination are both rebuilt from the caller's id) | `file_data` (`{name, tmp_name, key_dir, …}`) | `result`: bool, `file_name` — moves the temp upload into the user's import dir |
+| `import_files` | declarative `permission: 'section_list', minLevel: 2` on **every** file's `section_tipo` (the targets ride inside `options.files[]`, one section per file) | `files` (array of `{file, section_tipo, ar_columns_map, bulk_process_label}`); optional `confirm_large_raise` (see Notes) | `job_id` (the handle); the job's terminal frame carries the handler's envelope, whose `data` is `{ files: ImportFileReport[], summary, created, updated, failed }` (see *The report*) |
+| `process_uploaded_file` | `permission: null` — user-scoped by construction (staged source and destination are both rebuilt from the caller's id) | `file_data` (`{name, tmp_name, key_dir, …}`) | `data`: `{ file_name }` — moves the temp upload into the user's import dir |
 | `get_section_components_list` | declarative `permission: 'section', minLevel: 1` | `section_tipo` | `{components, label}` — `components`: array of `{label, value, model, import_append}` for the section's components + section-info components, `import_append` being the model's append policy (`'items'` / `'geo_layer'` / `'text_paragraphs'`) or `null` when append is refused; `label`: section label |
 
 Notes:
@@ -156,26 +156,32 @@ Hand-authored CSVs can skip the wrapper and use flat strings instead (`062`, a d
 
 ### The report
 
-`import_files` answers immediately with a `job_id`. The report arrives on the job's **terminal** event frame (`dd_utils_api::get_job_events`), one `ImportFileReport` per file:
+`import_files` answers immediately with a `job_id`. The report arrives on the job's **terminal** event frame (`dd_utils_api::get_job_events`): that frame's `data` is the handler's whole envelope v2 body, so the client reads the report with `response_data(frame.data)` — `files` holds one `ImportFileReport` per file, `summary` the run's sentence, and `created` / `updated` / `failed` the run's totals (counts):
 
 ```json
 {
-  "result": [{
-    "ok": true,
-    "file": "types_clean-numisdata3.csv",
-    "section_tipo": "numisdata3",
-    "bulk_process_id": 412,
-    "created": [],
-    "updated": [1, 2],
-    "failed": [],
-    "warnings": [],
-    "errors": [],
-    "notices": [],
-    "rows_total": 2,
-    "ms": 34
-  }],
-  "msg": "Import done. Created 0, updated 2, failed 0.",
-  "errors": []
+  "ok": true,
+  "request_id": "c0ffea00",
+  "data": {
+    "files": [{
+      "ok": true,
+      "file": "types_clean-numisdata3.csv",
+      "section_tipo": "numisdata3",
+      "bulk_process_id": 412,
+      "created": [],
+      "updated": [1, 2],
+      "failed": [],
+      "warnings": [],
+      "errors": [],
+      "notices": [],
+      "rows_total": 2,
+      "ms": 34
+    }],
+    "summary": "Import done. Created 0, updated 2, failed 0.",
+    "created": 0,
+    "updated": 2,
+    "failed": 0
+  }
 }
 ```
 

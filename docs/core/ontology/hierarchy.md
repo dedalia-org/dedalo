@@ -144,7 +144,7 @@ import { getSectionMapValue } from 'src/core/ontology/section_map.ts';
 
 // Activate a hierarchy: create its {tld}1/{tld}2 virtual sections.
 const response = await generateVirtualSection({ section_id: 3, section_tipo: 'hierarchy1' });
-// response = { result, msg, errors }
+// response = { ok, msg, errors } — an internal outcome object, never a wire body
 
 // Resolve the 'term' element tipo of a thesaurus section (scope chain
 // main → thesaurus → relation_list).
@@ -347,7 +347,7 @@ const state = await inspectHierarchy(3); // the master (hierarchy1) record id
 import { ensureHierarchy } from 'src/core/ontology/hierarchy_state.ts';
 
 const outcome = await ensureHierarchy(3, userId);
-// outcome.result  → true
+// outcome.ok      → true   (internal outcome, never a wire body)
 // outcome.msg     → "Hierarchy 'al' is ready"
 // outcome.applied → [
 //   "provisioned the ontology (al0, al1, al2)",

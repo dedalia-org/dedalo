@@ -171,7 +171,7 @@ Realistic `properties` block (the live instance ships an empty `properties` plus
 
 - **`css`** — style stamped on the wrapper / `content_data` (the verified instance uses it to set `grid-column: span 4` and `max-height: none`).
 - **`request_config`** — RQO context (null on the live instance; the target is resolved from constants, not from an RQO).
-- **`view`** — the render view to use (see [Render views & modes](#render-views--modes)).
+- **`view`** — the render view to use (see [Render views & modes](#render-views-modes)).
 
 [component_filter](component_filter.md) documents an optional per-node default-data mechanism (`properties.data_default`); that mechanism has no confirmed implementation in this checkout, and in practice the master instance relies on the global-admin / first-authorized-project fallbacks rather than per-node defaults.
 

@@ -1,6 +1,6 @@
 # Internationalization (i18n)
 
-> See also: [Components introduction](../core/components/index.md#translatable-property) · [Glossary → translatable / lg-nolan / transliterate](../understanding/glossary.md#translatable--lg-nolan--transliterate) · [Glossary → TLD](../understanding/glossary.md#tld) · [Importing data → Multiple languages](../using/importing_data.md#multiple-languages)
+> See also: [Components introduction](../core/components/index.md#translatable-property) · [Glossary → translatable / lg-nolan / transliterate](../understanding/glossary.md#translatable-lg-nolan-transliterate) · [Glossary → TLD](../understanding/glossary.md#tld) · [Importing data → Multiple languages](../using/importing_data.md#multiple-languages)
 
 Dédalo is multilingual to the core: the same record can hold a Spanish, English and Catalan version of every field, the application interface can be shown in any configured language, and content can be tagged with the language it is *in*. This page ties together how those mechanisms fit so a developer can reason about "what language is this string in, and where does it come from".
 
@@ -85,7 +85,7 @@ The user's choice is persisted onto the session row by the `change_lang` action 
 
 ## Plane 1 — DATA: language lives on the value
 
-Every component is resolved **for a language** (see [Components → Instantiation](../core/components/index.md#instantiation)). What that language *means* depends on the component's `translatable` flag, declared in the ontology node and read when its data is resolved. There are three behaviours — they map one-to-one onto the [Components → Translatable property](../core/components/index.md#translatable-property) section.
+Every component is resolved **for a language** (see [Components → Resolution inputs](../core/components/index.md#resolution-inputs)). What that language *means* depends on the component's `translatable` flag, declared in the ontology node and read when its data is resolved. There are three behaviours — they map one-to-one onto the [Components → Translatable property](../core/components/index.md#translatable-property) section.
 
 ### Translatable components
 
@@ -118,7 +118,7 @@ The component behaves identically to a translatable one — it just has exactly 
 
 ### Transliterate components
 
-The hybrid case, for things like personal names that have a canonical form plus script/spelling variants in other languages. Enabled with `with_lang_versions: true` on a string component: the **main value lives in `lg-nolan`**, but extra `lg-*` slots may be added (typically through [`tool_lang`](#plane-3-the-translation-workflow-tool_lang--tool_lang_multi)):
+The hybrid case, for things like personal names that have a canonical form plus script/spelling variants in other languages. Enabled with `with_lang_versions: true` on a string component: the **main value lives in `lg-nolan`**, but extra `lg-*` slots may be added (typically through [`tool_lang`](#plane-3-the-translation-workflow-tool_lang-tool_lang_multi)):
 
 ```json
 [
@@ -130,7 +130,7 @@ The hybrid case, for things like personal names that have a canonical form plus 
 The render layer shows the transliteration in parentheses (list) or as a `transliterate_value` line (edit), and the flag lets exports emit all language versions. See [`component_input_text` → `with_lang_versions`](../core/components/component_input_text.md#with_lang_versions).
 
 !!! note "Server-side per-language data"
-    On the server, per-language items are read and written **per language slot**: the translation flow reads the items in a *source* language and writes the translated items into a *target* language's slot, leaving the other slots untouched — the pattern [`tool_lang`](#plane-3-the-translation-workflow-tool_lang--tool_lang_multi) uses (read `source_lang`, write `target_lang`). This is the same per-key, per-lang isolation the save path guarantees for every translatable component.
+    On the server, per-language items are read and written **per language slot**: the translation flow reads the items in a *source* language and writes the translated items into a *target* language's slot, leaving the other slots untouched — the pattern [`tool_lang`](#plane-3-the-translation-workflow-tool_lang-tool_lang_multi) uses (read `source_lang`, write `target_lang`). This is the same per-key, per-lang isolation the save path guarantees for every translatable component.
 
 ### Tagging the language of content: `component_select_lang`
 
@@ -188,10 +188,10 @@ A **single tool's** own interface strings — its button captions and progress m
 
 ## Plane 3 — the translation workflow: `tool_lang` / `tool_lang_multi`
 
-Maintaining the parallel per-language values of the DATA plane is the job of two tools, both in the [Language / i18n](tools/reference/index.md#language--i18n) catalog group.
+Maintaining the parallel per-language values of the DATA plane is the job of two tools, both in the [Language / i18n](tools/reference/index.md#language-i18n) catalog group.
 
 - **[`tool_lang`](tools/reference/tool_lang.md)** — side-by-side editing of **one text component of one record**. Left pane: the value in a *source* language (read-only). Right pane: the same component in a *target* language (editable). The cataloguer presses **Automatic translation** (through a configured engine) or **Copy to target** (verbatim). It is wired onto a component through that component's ontology `properties->tool_config->tool_lang`, and surfaces as an inline *Translation* button on the configured text component — only on translatable (or transliterate) components, never on non-translatable ones.
-- **`tool_lang_multi`** — translate one source component into **several target languages at once**, in a single run. Its `automatic_translation` delegates to `tool_lang::automatic_translation()` (with its own defense-in-depth permission gate) and shares the in-browser engine. Listed in the [tools catalog](tools/reference/index.md#language--i18n).
+- **`tool_lang_multi`** — translate one source component into **several target languages at once**, in a single run. Its `automatic_translation` delegates to `tool_lang::automatic_translation()` (with its own defense-in-depth permission gate) and shares the in-browser engine. Listed in the [tools catalog](tools/reference/index.md#language-i18n).
 
 Both expose two engine families: **server** engines (Babel, an Apertium-based service; "Google translator" is declared but not implemented) that run the single `automatic_translation` API action, and a **browser** engine ("Local AI translator", `browser_transformer`) that runs a translation model entirely in a Web Worker with no server round-trip. The server action reads the component's items in the **source** language, translates each value, and saves the result into the **target** language's slot, leaving every other slot untouched — exactly the DATA-plane mechanism described above. Full details, options table and security gate: [`tool_lang` reference](tools/reference/tool_lang.md).
 
@@ -256,8 +256,8 @@ Adding a language is configuration plus (sometimes) one data step — never a sc
 - [Components introduction → Translatable property](../core/components/index.md#translatable-property) — the per-component translatable / non-translatable / transliterate model.
 - [`component_input_text`](../core/components/component_input_text.md) · [`component_text_area`](../core/components/component_text_area.md) — the translatable string components (`with_lang_versions` for transliterables).
 - [`component_select_lang`](../core/components/component_select_lang.md) — tagging the language *of content* as data.
-- [`tool_lang`](tools/reference/tool_lang.md) · [Tools catalog → Language / i18n](tools/reference/index.md#language--i18n) — the translation workflow tools (`tool_lang`, `tool_lang_multi`, `tool_dd_label`).
+- [`tool_lang`](tools/reference/tool_lang.md) · [Tools catalog → Language / i18n](tools/reference/index.md#language-i18n) — the translation workflow tools (`tool_lang`, `tool_lang_multi`, `tool_dd_label`).
 - [Menu](../core/ui/menu.md) — the two language selectors (interface and data) in the top bar.
 - [Importing data → Multiple languages](../using/importing_data.md#multiple-languages) · [Exporting data](../using/exporting_data.md) — multi-language round-trips.
-- [Glossary](../understanding/glossary.md#translatable--lg-nolan--transliterate) — `translatable` / `lg-nolan` / `transliterate` and the [`lg` TLD](../understanding/glossary.md#tld).
+- [Glossary](../understanding/glossary.md#translatable-lg-nolan-transliterate) — `translatable` / `lg-nolan` / `transliterate` and the [`lg` TLD](../understanding/glossary.md#tld).
 - Source: `src/config/config.ts` (the `lang` config domain), `src/core/resolve/request_lang.ts` (the request-scoped langs), `src/core/resolve/lang_names.ts` + `src/core/relations/select_lang.ts` (the `matrix_langs` resolvers), `src/core/resolve/component_data.ts` (the per-value language filter and the empty-slot fallback chain).

@@ -158,7 +158,7 @@ ontology. Each entry has up to three parts:
       `{type:'data_diamenter'}`. Used by `get_archive_weights`,
       `get_coins_by_period`, `sum_dates`, `get_archive_states`.
 - **`process`** — *how to transform it (optional).* Only `calculation` uses it,
-  and only through the STATIC fn registry (see [SEC-052](#security-sec-052)).
+  and only through the STATIC fn registry (see [SEC-052](#security-no-dynamic-code-loading)).
 - **`output`** — *what to emit.* An array of `{id, …}` maps; each `id` becomes
   one item in the returned array, and the grid/export paths use the output `id`
   as the column id.
@@ -177,7 +177,7 @@ fields: `id`, `label`, `value` (a type hint like `int` / `float` / `text` /
     render matches on `widget_id`; the **grid/export** builders match on `id`.
     The emit hook dualises every top-level string key
     (`normalizeWidgetEntryKeys`) so both resolve — see
-    [component_info → the widget outputs](../components/component_info.md#dataentries--the-widget-outputs-wc-026).
+    [component_info → the widget outputs](../components/component_info.md#dataentries-the-widget-outputs-wc-026).
 
 ## The widgets that exist
 
@@ -188,7 +188,7 @@ on the host page. In brief:
 | widget | TLD | facet |
 |---|---|---|
 | `calculation` | — | static process fns; emits `id` |
-| `state` | — | `computeDataList` (edit datalist); `total` items carry `items`, [the divisor](../components/component_info.md#state--detail-total-and-the-items-divisor) |
+| `state` | — | `computeDataList` (edit datalist); `total` items carry `items`, [the divisor](../components/component_info.md#state-detail-total-and-the-items-divisor) |
 | `user_activity` | `dd` | `isAsync` |
 | `get_archive_states` | `dmm` | shape-gated |
 | `sum_dates` | `mdcat` | `computeDataParsed` |

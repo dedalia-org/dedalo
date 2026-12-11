@@ -151,6 +151,69 @@ function stripCode(text: string): string {
 		.replace(/`[^`\n]*`/g, blank); // inline spans
 }
 
+/**
+ * The heading id mkdocs emits — Python-Markdown's toc `slugify`: the rendered text (code
+ * spans keep their text, links their label, tags and emphasis marks go), NFKD-folded to
+ * ASCII, `[^\w\s-]` dropped, lower-cased, runs of `-`/space collapsed to one `-`.
+ */
+function mkdocsSlug(heading: string): string {
+	const rendered = heading
+		.replace(/`([^`]*)`/g, '$1')
+		.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+		.replace(/<[^>]+>/g, '')
+		// emphasis marks only: `*`/`**` anywhere, `_`/`__` at word edges (Python-Markdown's
+		// smart emphasis leaves an intraword underscore — `dd_rag_api` — alone)
+		.replace(/(\*\*|\*)(?=\S)([^*]+?)\1/g, '$2')
+		.replace(/(?<![\w])(__|_)(?=\S)([^_]+?)\1(?![\w])/g, '$2');
+	return rendered
+		.normalize('NFKD')
+		.replace(/[^\p{ASCII}]/gu, '')
+		.replace(/[^\w\s-]/g, '')
+		.trim()
+		.toLowerCase()
+		.replace(/[-\s]+/g, '-');
+}
+
+/**
+ * Every id a page's HTML carries: a heading's explicit attr_list id (`{#x}` — mkdocs then
+ * emits ONLY that id), else its slug with toc's `_1`, `_2` suffix for repeats; plus raw
+ * `<a id|name>` and attr_list ids on other blocks. Fenced code is not markdown.
+ */
+function headingAnchors(markdown: string): Set<string> {
+	const ids = new Set<string>();
+	const text = markdown.replace(/^```[\s\S]*?^```/gm, '');
+	for (const line of text.split('\n')) {
+		for (const a of line.matchAll(/<a\s+(?:id|name)="([^"]+)"/g)) ids.add(a[1] ?? '');
+		const heading = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
+		if (heading === null) {
+			for (const attr of line.matchAll(/\{:?[^}]*#([\w-]+)[^}]*\}/g)) ids.add(attr[1] ?? '');
+			continue;
+		}
+		const body = heading[2] ?? '';
+		const attrList = /\s*\{:?([^}]*)\}\s*$/.exec(body);
+		const explicit = attrList === null ? null : /#([\w-]+)/.exec(attrList[1] ?? '');
+		if (explicit !== null) {
+			ids.add(explicit[1] ?? '');
+			continue;
+		}
+		const base = mkdocsSlug(attrList === null ? body : body.slice(0, attrList.index));
+		let id = base;
+		for (let n = 1; ids.has(id); n++) id = `${base}_${n}`;
+		ids.add(id);
+	}
+	return ids;
+}
+
+const ANCHOR_CACHE = new Map<string, Set<string>>();
+function pageAnchors(path: string): Set<string> {
+	let ids = ANCHOR_CACHE.get(path);
+	if (ids === undefined) {
+		ids = headingAnchors(readFileSync(path, 'utf8'));
+		ANCHOR_CACHE.set(path, ids);
+	}
+	return ids;
+}
+
 function docsTextFiles(): string[] {
 	const glob = new Glob(DOCS_TEXT_GLOB);
 	return [...glob.scanSync({ cwd: DOCS_DIR })]
@@ -169,6 +232,20 @@ function hits(file: string, pattern: RegExp): string[] {
 	});
 	return out;
 }
+
+/**
+ * Dead anchors in a page another workstream holds open (Phase C, 2026-12-11). Each is that
+ * owner's one-line fix; SHRINK-ONLY — the leg reds when an entry stops being dead.
+ */
+const KNOWN_DEAD_ANCHORS: ReadonlyMap<string, string> = new Map([
+	[
+		'docs/core/areas/area_maintenance.md → ../../development/ts_install_internals.md#seed',
+		'KNOWN DEBT (C8 owns area_maintenance.md): the heading is "Seed — …"; the fix and this entry go together',
+	],
+]);
+
+const WHY_ANCHORS_RESOLVE =
+	'A #fragment must be an id the BUILT page has. mkdocs slugs a heading its own way (no `--`, accents folded: `#what-is-dedalo`, not `#what-is-dédalo`), an explicit `{#id}` replaces the slug, and a repeated heading gets `_1`. Point the link at the heading as mkdocs names it, or give the heading an explicit `{#id}`.';
 
 /** What a maintainer needs to be told when one of these fires. */
 const WHY_NO_PHP =
@@ -192,9 +269,47 @@ const LEGACY_ENVELOPE_PATTERNS: readonly RegExp[] = [
 	/\b(?:api_)?response\??\.result\b/, // reading the removed compat mirror
 	/["']?\bresult["']?\s*:\s*(?:false|true)\b/, // result:false / "result": true
 	/\{\s*["']?result["']?\s*:/, // an envelope sample opening with result
+	// RCY-327 — the spellings the 2026-12 sweep found that the three above missed:
+	// `{ result, msg, errors }` — the shorthand with no colon. A sentence that LABELS it
+	// v1 (`the v1 \`{ result, msg, errors }\` shape was removed…`, the history line every
+	// api/classes page carries) names the removed shape to say it is gone, so it passes.
+	/(?<!\bv1 `)\{\s*result\s*,\s*msg\b/,
+	/\bpermissions_denied\b/, // the v1 refusal token (v2: 403 perm.denied)
+	/\berrors\s*:\s*\[\s*['"](?:not_logged|csrf_failed)['"]/, // v1 errors-array codes (v2: error.code)
+	/\brender_server_response_error\b/, // the deleted v1 client renderer (v2: render_api_error.js)
 ];
 const LEGACY_ENVELOPE_EXCLUDED_FILES: ReadonlySet<string> = new Set(['change_log.md']);
 const LEGACY_ENVELOPE_ALLOWED: readonly { file: string; line: string; reason: string }[] = [
+	{
+		file: 'docs/core/areas/area_maintenance.md',
+		line: 'Every handler returns the same envelope: `{ result, msg, errors }`.',
+		reason:
+			'KNOWN DEBT (C8 owns area_maintenance.md): the widget handler sentence predates envelope v2; the rewrite and this entry go together',
+	},
+	{
+		file: 'docs/core/client/index.md',
+		line: 'file of shared rendering **utilities** (e.g. `render_server_response_error`,',
+		reason:
+			'KNOWN DEBT (C11 owns the client docs): render_server_response_error is deleted from the client; the page_error rewrite and this entry go together',
+	},
+	{
+		file: 'docs/core/client/index.md',
+		line: '- guards `page_globals.api_errors` (renders `render_server_response_error`),',
+		reason:
+			'KNOWN DEBT (C11 owns the client docs): the page_error rewrite and this entry go together',
+	},
+	{
+		file: 'docs/core/client/lifecycle.md',
+		line: '1. **Guards** — renders `render_server_response_error` when',
+		reason:
+			'KNOWN DEBT (C11 owns the client docs): the page_error rewrite and this entry go together',
+	},
+	{
+		file: 'docs/core/client/render_and_views.md',
+		line: '`render_server_response_error(...)` (full-page error panel).',
+		reason:
+			'KNOWN DEBT (C11 owns the client docs): the page_error rewrite and this entry go together',
+	},
 	{
 		file: 'docs/install/production.md',
 		line: '{"result":"ok","entity":"<entity>"',
@@ -212,6 +327,18 @@ const LEGACY_ENVELOPE_ALLOWED: readonly { file: string; line: string; reason: st
 		line: '"ts_search": { "result": [], "found": [], "total": 0 }',
 		reason:
 			'ts_search is a payload FIELD whose own key is `result` (src/core/ts_object/search.ts returns {result, found, total}), inside data',
+	},
+	{
+		file: 'docs/core/areas/area_thesaurus.md',
+		line: 'It returns a `SearchThesaurusResult` object, `{ result, msg, errors, total, found,',
+		reason:
+			'SearchThesaurusResult is the in-payload ts_search object (src/core/ts_object/search.ts), carried inside `data` — not the API envelope',
+	},
+	{
+		file: 'docs/diffusion/publication_api/v2/migration_from_v1.md',
+		line: 'v1 returned bare arrays/objects (or `{result, msg, total, debug}` for a `count` request)',
+		reason:
+			'describes the standalone publication API v1 (its own frozen wire) on the page about migrating off it — not the engine envelope',
 	},
 	{
 		file: 'docs/api/classes/dd_diffusion_api.md',
@@ -345,6 +472,49 @@ describe('docs current-engine tripwire', () => {
 			}
 		}
 		expect(offenders, `${WHY_LINKS_RESOLVE}\n${offenders.join('\n')}`).toEqual([]);
+	});
+
+	test('every #fragment in an internal link names a heading the built site really has', () => {
+		// RCY-346 / RCY-360: 170 links pointed at anchors the site does not emit — GitHub-
+		// style slugs (`#a--b`, `#dédalo`) or headings since renamed — so a reader landed at
+		// the top of a long page instead of the section. The link-resolves leg above checked
+		// the FILE only. The slugger below is mkdocs's (Python-Markdown toc), not GitHub's.
+		const offenders: string[] = [];
+		const stillDead = new Set<string>();
+		for (const file of docsTextFiles()) {
+			if (!file.endsWith('.md') || file === 'change_log.md') continue;
+			const fullPath = join(DOCS_DIR, file);
+			const text = stripCode(readFileSync(fullPath, 'utf8'));
+			for (const match of text.matchAll(MD_LINK)) {
+				const raw = (match[1] ?? '').trim().split(/\s+/)[0] ?? '';
+				if (!raw.includes('#') || /^([a-z][a-z0-9+.-]*:|\/|\{)/i.test(raw)) continue;
+				const [path = '', fragment = ''] = raw.split('#');
+				if (fragment === '') continue;
+				const target = path === '' ? fullPath : resolve(dirname(fullPath), path);
+				if (!target.endsWith('.md') || !existsSync(target)) continue; // the leg above owns that
+				if (pageAnchors(target).has(decodeURIComponent(fragment))) continue;
+				const known = `docs/${file} → ${raw}`;
+				if (KNOWN_DEAD_ANCHORS.has(known)) stillDead.add(known);
+				else offenders.push(known);
+			}
+		}
+		expect(offenders, `${WHY_ANCHORS_RESOLVE}\n${offenders.join('\n')}`).toEqual([]);
+		// shrink-only: an entry whose link was fixed must leave the list in the same change
+		const stale = [...KNOWN_DEAD_ANCHORS.keys()].filter((known) => !stillDead.has(known));
+		expect(stale, 'KNOWN_DEAD_ANCHORS entry no longer dead — delete it').toEqual([]);
+	});
+
+	test('the anchor slugger is mkdocs-faithful (controls)', () => {
+		expect(mkdocsSlug('Relation: bidirectional / unidirectional')).toBe(
+			'relation-bidirectional-unidirectional',
+		);
+		expect(mkdocsSlug('What is Dédalo?')).toBe('what-is-dedalo');
+		expect(mkdocsSlug('The `ok` key and [links](x.md)')).toBe('the-ok-key-and-links');
+		expect(mkdocsSlug('The API (`dd_rag_api`) and **bold** _em_')).toBe(
+			'the-api-dd_rag_api-and-bold-em',
+		);
+		const anchors = headingAnchors('## Setup\n\n## Setup\n\n## Diffusion DB {#diffusion_db}\n');
+		expect([...anchors].sort()).toEqual(['diffusion_db', 'setup', 'setup_1']);
 	});
 
 	test('the PHP allowlist is exactly the reason-stamped set (no quiet additions)', () => {

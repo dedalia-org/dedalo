@@ -236,7 +236,7 @@ any other parameter, so a key kept in a default stays on the server.
 **A record with no position stores no geolocation item.** Emptiness is the
 absence of a value, never a particular value. (One pair *is* refused, but at
 the publication door only — see
-[the studio default](#the-studio-default--the-one-pair-publication-refuses).)
+[the studio default](#the-studio-default-the-one-pair-publication-refuses).)
 
 | stored | meaning |
 | --- | --- |
@@ -391,7 +391,7 @@ coordinate and does build a point. `parser_geo::geojson`
 [Diffusion parsers](../../diffusion/parsers.md). The single parse law is
 `src/core/concepts/geo_coordinate.ts`, read by these paths and by the import
 door. The only pair with a meaning of its own is the
-[studio default](#the-studio-default--the-one-pair-publication-refuses), refused
+[studio default](#the-studio-default-the-one-pair-publication-refuses), refused
 at the publication doors and ordinary everywhere else.
 
 That fallback-point builder is wired into one specific diffusion path today:
@@ -577,7 +577,7 @@ including its values that did conform; the run report says so.
 
 See the full import definition in
 [Importing data](../../using/importing_data.md#geolocation) and the round-trip raw format
-in [Exporting data](../../using/exporting_data.md#raw-export-and-round-trip).
+in [Exporting data](../../using/exporting_data.md#raw-export-and-the-import-tool).
 
 ## v7 consolidation / evolution
 
@@ -618,5 +618,5 @@ in [Exporting data](../../using/exporting_data.md#raw-export-and-round-trip).
 - [Sections — typed-column storage](../sections/index.md#storage-detail-the-data-column-is-split-into-typed-jsonb-columns)
   — how `geo` and the other typed columns are split out of the record payload.
 - [Importing data](../../using/importing_data.md#geolocation) ·
-  [Exporting data](../../using/exporting_data.md#raw-export-and-round-trip) — the import
+  [Exporting data](../../using/exporting_data.md#raw-export-and-the-import-tool) — the import
   shapes and round-trip raw format.

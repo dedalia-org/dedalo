@@ -58,7 +58,7 @@ Pick the path that matches what you are trying to do. Each is a short, ordered l
 6. [The diffusion engine](diffusion/native_engine.md#client-compatibility) — the `dd_diffusion_api` publication action set served by the work API, plus [RQO field mapping](api/RQO_FIELD_MAPPING.md)
 7. [Publication API](diffusion/publication_api/index.md) — serving published data to websites, integrations and AI agents. Use **[v2](diffusion/publication_api/v2/index.md)** (Bun/TypeScript: resource-oriented REST, bracketed filter DSL, RFC 9457 errors, `ETag`/`Link` caching, batch and MCP) for all new integrations; v1 is legacy
 8. [RAG & semantic search](administration/ai/rag.md) — the `dd_rag_api` action set (semantic search, grounded `ask`, object-image similarity) and the agent/MCP surface; the **[operational cookbook](administration/ai/rag_cookbook.md)** has the request recipes
-9. [AI Assistant](administration/ai/assistant/index.md) — the in-app chat agent; drive it from your own code via `dd_mcp_api` (`agent_models` / `agent_chat_stream` / `agent_apply`), with the full **[SSE protocol + HTTP recipes](administration/ai/assistant/cookbook.md#part-b--for-integrators)**
+9. [AI Assistant](administration/ai/assistant/index.md) — the in-app chat agent; drive it from your own code via `dd_mcp_api` (`agent_models` / `agent_chat_stream` / `agent_apply`), with the full **[SSE protocol + HTTP recipes](administration/ai/assistant/cookbook.md#part-b-for-integrators)**
 
 ### 3. Core developer — extend Dédalo
 

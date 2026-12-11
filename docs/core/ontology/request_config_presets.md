@@ -61,7 +61,7 @@ map).
 ---
 
 - #### Tipo [dd1242](https://dedalo.dev/ontology/dd1242) String
-  Tipo (ontology identifier [see more info](index.md#what-the-dédalo-ontology-is)) of the element. Support is currently limited to sections.  
+  Tipo (ontology identifier [see more info](index.md#what-the-dedalo-ontology-is)) of the element. Support is currently limited to sections.  
   It is used to locate the preset by tipo.  
 
     Sample: '[numisdata4](https://dedalo.dev/ontology/numisdata4)'
@@ -69,7 +69,7 @@ map).
 ---
 
 - #### Section tipo [dd642](https://dedalo.dev/ontology/dd642) String  
-  Tipo (ontology identifier [see more info](index.md#what-the-dédalo-ontology-is)) of the section.  
+  Tipo (ontology identifier [see more info](index.md#what-the-dedalo-ontology-is)) of the section.  
   It is used to locate the preset by section_tipo.  
   This may look redundant with `tipo`, but the combination of `tipo` and `section_tipo` will be used to extend presets to components such as portals in the future.  
 
@@ -122,10 +122,10 @@ map).
 
 --- 
 
-## Creating a [ddo_map](../../api/rqo.md#parameters)
+## Creating a [ddo_map](../../api/rqo.md#show-object-optional)
 
 The **ddo_map** contains the list of all [ddo](../../api/dd_object.md) items to display.  
-There are various **ddo_map** wrappers for different uses, but for display we use [show](../../api/rqo.md#parameters), as follows:  
+There are various **ddo_map** wrappers for different uses, but for display we use [show](../../api/rqo.md#show-object-optional), as follows:  
 *{show > ddo_map > [ddo 1, ddo 2, …]}*.
 
 All [ddo](../../api/dd_object.md) items to render must sit inside the **show > ddo_map** array property and follow this pattern:

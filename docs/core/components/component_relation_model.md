@@ -257,7 +257,7 @@ Properties live in the ontology node `properties` JSON. Verified names consumed 
     Like every component, `component_relation_model` also honours the generic ontology context blocks carried into the datum `context`: `css` (style stamped on `.wrapper_component`), `request_config` (RQO) and `view` (the render view to use). These are not component-specific options. Any other custom key seen in production should be verified in the ontology.
 
 !!! warning "sort_by_column"
-    This component is sortable by default (its descriptor declares no `sortable: false` override), so its locator list is sortable and column-sort is available in principle. The `sort_by_column` property and the column-sort UI are documented under [component_portal](component_portal.md#properties); if you rely on it here, verify the behaviour in the ontology for your instance.
+    This component is sortable by default (its descriptor declares no `sortable: false` override), so its locator list is sortable and column-sort is available in principle. The `sort_by_column` property and the column-sort UI are documented under [component_portal](component_portal.md#column-order-sort_by_column-and-order-per-ddo); if you rely on it here, verify the behaviour in the ontology for your instance.
 
 ## Render views & modes
 

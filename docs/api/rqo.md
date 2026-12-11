@@ -97,7 +97,7 @@ graph TD
 	E -- SQO --> F["buildSearchSql() / search engine<br/>(src/core/search/)"]
 	F -- SQL --> G[("matrix tables (PostgreSQL)")]
 	G --> E
-	E -- "response {result, msg, errors}" --> A
+	E -- "envelope v2 {ok, request_id, data} / {ok:false, request_id, error}" --> A
 ```
 
 Step by step:
@@ -157,22 +157,22 @@ The default when `dd_api` is unset is `dd_core_api`.
 
 The API class method to execute. The core action set (`ACTION_REGISTRY['dd_core_api']`, `src/core/api/dispatch.ts`):
 
-| Action | Purpose | `result` shape |
+| Action | Purpose | `data` shape (envelope v2 payload) |
 |--------|---------|----------------|
-| `start` | First-load bootstrap. Resolves the URL element (section / section_tool / area_* / tool_* / component_*) to its structure context plus environment. Handles not-logged (login context). | `{context: array, data: []}`; always also `response.environment` |
+| `start` | First-load bootstrap. Resolves the URL element (section / section_tool / area_* / tool_* / component_*) to its structure context plus environment. Handles not-logged (login context). | `{context: array, data: []}`; plus the top-level `environment` extension key |
 | `read` | Fetch context+data for a source element. Sub-dispatches on `source->action` (see below). | `{context: array, data: array}` |
-| `read_raw` | Unrendered JSONB straight from the matrix table, by `options->type` (`section` / `component` / `target_section`). Used by `tool_export`. | `result: array` of raw rows; plus `response.table` |
+| `read_raw` | Unrendered JSONB straight from the matrix table, by `options->type` (`section` / `component` / `target_section`). Used by `tool_export`. | array of raw rows; plus the top-level `table` extension key |
 | `relation_targets` | Which sections the records of a source set point at, and how many records of each — the census behind "Open relationships". Input in `options.source` (a [`referenced_by` source set](sqo.md#relationship-filter-leaves-referenced_by)). Read-only. | `data: [{tipo, label, total}]` |
-| `create` | Insert an empty record into a section's matrix table (counter service). Requires write (≥ 2). | `result: int` new `section_id`, or `false` |
-| `duplicate` | Deep-copy a record. Two gates: section write (≥ 2) **and** the caller's project/tenant scope over the source record. | `result: int` new `section_id`, or `false` |
-| `delete` | Remove records. Target = `sqo` (preferred, multi-record) or `source->section_id`. Section model only, write (≥ 2). | forwarded result |
-| `save` | Persist component changes. Only `source->type:'component'` is implemented. | `result: {context, data}` (refreshed element) or `false` |
-| `count` | `COUNT(*)` for the SQO. Forces `full_count=true`, merges the session filter, returns `0` on permission denial (no leak). | `result: {total: int}` (or `0`) |
-| `get_element_context` | Structure context for one element, **no data**. `simple:true` → lightweight context. | `result: object` (context) |
-| `get_section_elements_context` | Component contexts for one/more sections (filter panel, export columns). | `result: array` of component contexts |
-| `get_indexation_grid` | Thesaurus indexation grid for a component in a record. | `result: object` (grid) |
-| `get_environment` | Bootstrap payload (`page_globals`, `plain_vars`). No-arg; also called inside `start`. Labels: `GET /api/v1/labels?lang=&v=<page_globals.labels_version>`. | `result: {page_globals, plain_vars}` |
-| `get_section_terms` | Batch-resolves authoritative section_map term labels for locators (graph node labels). Silent skip on unreadable. | `result: object` keyed `"{section_tipo}_{section_id}" => term` |
+| `create` | Insert an empty record into a section's matrix table (counter service). Requires write (≥ 2). | int — the new `section_id` |
+| `duplicate` | Deep-copy a record. Two gates: section write (≥ 2) **and** the caller's project/tenant scope over the source record. | int — the new `section_id` |
+| `delete` | Remove records. Target = `sqo` (preferred, multi-record) or `source->section_id`. Section model only, write (≥ 2). | array of the deleted `section_id`s (ints); children that refused to go ride as a `record.delete_children_refused` notice |
+| `save` | Persist component changes. Only `source->type:'component'` is implemented. | `{context, data}` (the refreshed element) |
+| `count` | `COUNT(*)` for the SQO. Forces `full_count=true`, merges the session filter; a target section the caller cannot read is refused with `perm.denied` (403), exactly as `read` refuses it. | `{total: int}` |
+| `get_element_context` | Structure context for one element, **no data**. `simple:true` → lightweight context. | array of one context entry (empty when nothing resolves) |
+| `get_section_elements_context` | Component contexts for one/more sections (filter panel, export columns). | array of component contexts |
+| `get_indexation_grid` | Thesaurus indexation grid for a component in a record. | array of grid cells |
+| `get_environment` | Bootstrap payload (`page_globals`, `plain_vars`). No-arg; also called inside `start`. Labels: `GET /api/v1/labels?lang=&v=<page_globals.labels_version>`. | `{page_globals, plain_vars}` |
+| `get_section_terms` | Batch-resolves authoritative section_map term labels for locators (graph node labels). Silent skip on unreadable. | object keyed `"{section_tipo}_{section_id}" => term` |
 
 `get_matrix_ontology_locator` and `test` are not registered.
 
@@ -567,13 +567,13 @@ The envelope is always `{ok, request_id, data | error, notices?, csrf_token}`; o
 |--------|---------------------|
 | `read` (`search`/`get_data`/...) | `{context: [...], data: [...]}` |
 | `read` (`get_value`) | the plain rendered component value |
-| `read_raw` | `array` of raw JSONB rows (+ `response.table`) |
+| `read_raw` | `array` of raw JSONB rows (+ the top-level `table` extension key) |
 | `relation_targets` | `[{tipo, label, total}]` (empty array = no targets) |
-| `count` | `{total: <int>}` (or `0` on permission denial) |
-| `create` / `duplicate` | `<new section_id>` (int) or `false` |
-| `delete` | object forwarded from `sections::delete()` |
-| `save` | `{context, data}` of the refreshed element, or `false` |
-| `get_element_context` | a single context `object` |
+| `count` | `{total: <int>}` |
+| `create` / `duplicate` | `<new section_id>` (int) |
+| `delete` | `[<deleted section_id>, …]` (ints); refused children ride as a `record.delete_children_refused` notice |
+| `save` | `{context, data}` of the refreshed element |
+| `get_element_context` | `[<one context entry>]` (empty when nothing resolves) |
 | `get_section_elements_context` | `array` of component contexts |
 | `get_environment` | `{page_globals, plain_vars}` |
 | `get_section_terms` | `{ "<tipo>_<id>": "<term>", ... }` |
@@ -623,7 +623,7 @@ The reverse path also exists: when a client sends `rqo->show` (e.g. time machine
 | 2 | Body validation | `rqoSchema.safeParse()` (`src/core/concepts/rqo.ts`) rejects the WHOLE malformed body up front; `ddoMapSchema`'s strict `.strip()` whitelists `show`/`search`/`choose` ddos as a side effect of that same parse; `sanitizeClientSqo()` (`src/core/concepts/sqo.ts`) additionally scrubs `rqo.sqo` | Server-only SQO fields, unbounded limits, pre-parsed SQL, injected ddo fields beyond the display whitelist |
 | 3 | `dd_api` + `action` allowlist | `dispatchRqo()` gate 1: `ACTION_REGISTRY[dd_api]?.[action]` — ONE explicit lookup; a missing/non-string `action` fails the same lookup; there is no reflection fallback, so an unregistered pair is unreachable by construction | Only known (class, action) pairs are callable |
 | 4 | Login + no-login allowlist | `dispatchRqo()` gate 2: `NO_LOGIN_ACTIONS` (`src/core/api/dispatch.ts`), keyed on the `dd_api:action` pair | Session required except the no-login actions |
-| 5 | CSRF token | `dispatchRqo()` gate 3: `CSRF_EXEMPT_ACTIONS` (`src/core/api/dispatch.ts`) — `verifyCsrf()` constant-time compare; on failure the response carries `errors:['csrf_failed']` plus the session's current token so the client's one-shot retry can succeed | Cross-site request forgery |
+| 5 | CSRF token | `dispatchRqo()` gate 3: `CSRF_EXEMPT_ACTIONS` (`src/core/api/dispatch.ts`) — `verifyCsrf()` constant-time compare; on failure it throws `auth.csrf_failed` (HTTP 403, `{ ok: false, request_id, error, action, csrf_token }`): the session's current token rides as the `csrf_token` extension key so the client's one-shot retry can succeed | Cross-site request forgery |
 | 6 | Maintenance permission | not a separate dispatch-level gate — each `dd_area_maintenance_api` handler (`widget_request`, `get_widget_value`, `lock_components_actions`, `parse_simple_schema_changes_files`) resolves the principal and checks permission itself, inside the handler | `dd_area_maintenance_api` requires maintenance-area perm ≥ 2 |
 | 7 | Permission checks | per handler in `ACTION_REGISTRY` (`getPermissions()`, `src/core/security/permissions.ts`); handlers return a `denied()` `ApiResult` directly | Section/element access levels |
 

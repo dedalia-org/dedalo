@@ -101,7 +101,7 @@ sequenceDiagram
 The very first `start` request goes out **without** a CSRF header (the server
 exempts `start`); every subsequent request carries
 `X-Dedalo-Csrf-Token`, refreshed from each response (see
-[step 3](#3-request-data-data_manager--rqo)).
+[step 3](#3-request-data-data_manager-rqo)).
 
 ### 2. Build the instance — `instances.js`
 

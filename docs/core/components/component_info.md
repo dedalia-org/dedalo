@@ -129,7 +129,7 @@ straight from the ontology node's `properties`. Each entry is:
   `core/widgets`. The server never uses it to load code; the registry tripwire
   only **verifies** each descriptor's `path` resolves to a real client module.
 - **`ipo`** — the Input–Process–Output config (see
-  [The IPO config](../ui/widgets.md#ipo--input--process--output)).
+  [The IPO config](../ui/widgets.md#ipo-input-process-output)).
 
 ### data.entries — the widget outputs (WC-026)
 
@@ -308,7 +308,7 @@ byte-identical client (`client/dedalo/core/widgets/<tld>/<name>/js/`).
 The widget's behaviour is **data**, not code: the `ipo` array read from the
 ontology. Each block has up to three parts — `input` (what to read), `process`
 (optional transform, only `calculation` uses it), `output` (`{id, …}` maps, one
-item per `id`). Full field reference: [widgets → IPO](../ui/widgets.md#ipo--input--process--output).
+item per `id`). Full field reference: [widgets → IPO](../ui/widgets.md#ipo-input-process-output).
 
 Two input shapes appear in the real ontology:
 

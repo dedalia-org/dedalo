@@ -107,7 +107,7 @@ Locator fields:
 - `section_tipo` / `section_id` — point at the target record.
 - `from_component_tipo` — names the component that owns the locator. When the relations engine normalises a locator on save it **forces** this to the owning portal's own `tipo` (cloning the incoming locator first, so observers still see the value they were handed), which is how the section-wide relations bag is partitioned per component.
 - `id` — per-item counter id used for ordering and dataframe pairing.
-- `type_rel` *(optional)* — directionality (uni / bi / multidirectional); see [Directionality](#directionality).
+- `type_rel` *(optional)* — directionality (uni / bi / multidirectional); see [Directionality](../locator.md#directionality-type_rel).
 - `tag_id` *(optional)* — present for indexation locators.
 
 `component_portal` is **non-translatable** (`could_be_translatable: false`), so its locators have no `lang`; an instance is built in `lg-nolan`. The *resolved value* is still shown in the application/data language because the target component is instantiated in that language at resolution time.
@@ -196,7 +196,7 @@ All properties are optional and live in the ontology node `properties` JSON. Ver
 ### config_relation
 
 - **Values:** an object `{relation_type, relation_type_rel}`.
-- **Effect:** read on instantiation. `relation_type` overrides the locator `type` (default `dd151`); `relation_type_rel` sets directionality (locator `type_rel`). See [Directionality](#directionality). Also carries `tag_id` config for indexation portals.
+- **Effect:** read on instantiation. `relation_type` overrides the locator `type` (default `dd151`); `relation_type_rel` sets directionality (locator `type_rel`). See [Directionality](../locator.md#directionality-type_rel). Also carries `tag_id` config for indexation portals.
 
 ### Column order: `sort_by_column` and `order` (per-ddo)
 
@@ -242,7 +242,7 @@ Both keys share ONE ranking engine (`rankLocatorsByColumns`): a search over the 
 ### with_value
 
 - **Values:** an object `{mode, view}`, declared on a **ddo** of a caller's `ddo_map` (see [dd_object `with_value`](../../api/dd_object.md#properties)).
-- **Effect:** when the portal has data, it renders in the `mode` / `view` declared here instead of the ddo's own (e.g. a compact `list` / `line` once populated). It is a render-time choice only; it no longer drives an interaction. (Until 2026-11 a double-click on a `list` line view switched the portal to this mode/view in place; a click now opens the portal in the edit window, as every list-mode component — see [Modes](#render-views--modes).)
+- **Effect:** when the portal has data, it renders in the `mode` / `view` declared here instead of the ddo's own (e.g. a compact `list` / `line` once populated). It is a render-time choice only; it no longer drives an interaction. (Until 2026-11 a double-click on a `list` line view switched the portal to this mode/view in place; a click now opens the portal in the edit window, as every list-mode component — see [Modes](#render-views-modes).)
 
 ### service_autocomplete
 

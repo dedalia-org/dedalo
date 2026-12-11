@@ -120,7 +120,7 @@ A stored item with drawn shapes:
 
 ### No value, no data
 
-A component with no position **stores nothing**: absence is the absence of an item, never a particular coordinate. Opening a record and saving it writes no geolocation value, the four coordinate inputs render empty, and nothing is published. Every finite coordinate is real — `0` included, so the equator and the prime meridian are legal positions. See [Geolocation values](../data_model/geolocation.md#absence-is-structural--there-is-no-magic-coordinate) for the full storage law.
+A component with no position **stores nothing**: absence is the absence of an item, never a particular coordinate. Opening a record and saving it writes no geolocation value, the four coordinate inputs render empty, and nothing is published. Every finite coordinate is real — `0` included, so the equator and the prime meridian are legal positions. See [Geolocation values](../data_model/geolocation.md#absence-is-structural-there-is-no-magic-coordinate) for the full storage law.
 
 Where the map *opens* on an empty component is a **camera**, not data: `default_view` (below). It is never stored and never published, and it is operator-configurable per install and per component.
 
@@ -131,7 +131,7 @@ Where the map *opens* on an empty component is a **camera**, not data: `default_
 **Both of the operator's gestures are data.** Panning or zooming sets the view, writes it into the component's value and marks it dirty — on an empty record too, where it creates the view — and the `lat`/`lon`/`zoom` inputs track the map live. The `map_point` button in the map-inputs row reads those inputs and creates a **feature**. Nothing auto-saves: only the save button commits. A record whose value is features with no stored view opens fitted to the extent of its own drawing, which is a camera move and not a write.
 
 !!! danger "Legacy data: the studio default"
-    `39.462571 / -0.376295` is the coordinates of the Dédalo facilities, shipped as the client's factory map position. The v6 client wrote it into the record on save whether or not anyone touched the map, so an item holding exactly that pair is fabricated — and because it is a factory default rather than a place, a record merely *named* after the studio's city is fabricated like any other. **Publication refuses that pair**, at that one door; everywhere else it is an ordinary coordinate. To take the fabricated views out of an upgraded store, `scripts/repair_geolocation_studio_default.ts` removes a default-only item outright and, for an item that also carries features, **fits the view to the geometry** (bounding-box centre of its own features; features, `zoom`, `alt` and `id` untouched). Fitting a view to the features is not authoring a location — it is what a view is for. Full law: [Geolocation values](../data_model/geolocation.md#the-studio-default--the-one-pair-publication-refuses).
+    `39.462571 / -0.376295` is the coordinates of the Dédalo facilities, shipped as the client's factory map position. The v6 client wrote it into the record on save whether or not anyone touched the map, so an item holding exactly that pair is fabricated — and because it is a factory default rather than a place, a record merely *named* after the studio's city is fabricated like any other. **Publication refuses that pair**, at that one door; everywhere else it is an ordinary coordinate. To take the fabricated views out of an upgraded store, `scripts/repair_geolocation_studio_default.ts` removes a default-only item outright and, for an item that also carries features, **fits the view to the geometry** (bounding-box centre of its own features; features, `zoom`, `alt` and `id` untouched). Fitting a view to the features is not authoring a location — it is what a view is for. Full law: [Geolocation values](../data_model/geolocation.md#the-studio-default-the-one-pair-publication-refuses).
 
 ## Ontology instantiation
 
@@ -150,7 +150,7 @@ Node JSON (structure):
 }
 ```
 
-Example `properties` block for this component (observers; see [Properties & options](#properties--options)):
+Example `properties` block for this component (observers; see [Properties & options](#properties-options)):
 
 ```json
 {
@@ -178,7 +178,7 @@ Example `properties` block for this component (observers; see [Properties & opti
 
 ## Properties & options
 
-**Base map.** The map is drawn over one built-in base layer, OpenStreetMap. The server sends it through the [map tile proxy](../system/map_tile_proxy.md#built-in-sources); on an installation without a public `DEDALO_HOST`, the browser loads it straight from OpenStreetMap, and `features.tile_direct` is then `["osm"]` instead of `[]`. Dédalo itself names no other tile provider. Esri's ArcGIS imagery, the DARE atlas of the Roman Empire and any other base map are added by the administrators as [`map_sources`](#properties--options) defaults, below. The former `geo_provider` property and the `DEDALO_GEO_PROVIDER` setting (`OSM`, `GOOGLE`, `ARCGIS`, `NUMISDATA`, `VARIOUS`) are retired: they no longer change the map (the setting is listed under *Not honored* in `install/sample.env`).
+**Base map.** The map is drawn over one built-in base layer, OpenStreetMap. The server sends it through the [map tile proxy](../system/map_tile_proxy.md#built-in-sources); on an installation without a public `DEDALO_HOST`, the browser loads it straight from OpenStreetMap, and `features.tile_direct` is then `["osm"]` instead of `[]`. Dédalo itself names no other tile provider. Esri's ArcGIS imagery, the DARE atlas of the Roman Empire and any other base map are added by the administrators as [`map_sources`](#properties-options) defaults, below. The former `geo_provider` property and the `DEDALO_GEO_PROVIDER` setting (`OSM`, `GOOGLE`, `ARCGIS`, `NUMISDATA`, `VARIOUS`) are retired: they no longer change the map (the setting is listed under *Not honored* in `install/sample.env`).
 
 `default_view`
 
@@ -308,7 +308,7 @@ An item with **no coordinate but with drawn `lib_data` features** is a value in 
 !!! warning "A refusal is not a clear"
     An empty cell — and only a source that **states** there is no location: both coordinate keys present and blank, or an item carrying a `lib_data` key — clears the component data. Everything else with no usable coordinate (a typo'd header, `{}`, `{latitude,longitude}`, `{"zoom":12}`, an out-of-range value) is **refused**: it is reported in the run's failed rows and the record's stored value is left untouched. A field with any refused value is not written at all, including the values of that field which did conform, and the report says so. This is the one door that enforces the coordinate ranges — by refusing loudly, never by silently dropping a stored value.
 
-See the full geolocation import definition in [Importing data](../../using/importing_data.md#geolocation) and the round-trip raw format in [Exporting data](../../using/exporting_data.md#raw-export-and-round-trip).
+See the full geolocation import definition in [Importing data](../../using/importing_data.md#geolocation) and the round-trip raw format in [Exporting data](../../using/exporting_data.md#raw-export-and-the-import-tool).
 
 ## Notes
 

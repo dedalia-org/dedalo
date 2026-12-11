@@ -82,13 +82,17 @@ cat /home/ded_<i>/backups/state/LAST_OK          # the stores of the last good r
 journalctl -u dedalo-backup@<i> -n 50
 ```
 
-**A host set up by hand** uses the reference units `deploy/dedalo-backup.service`
-and `.timer` ([A host set up by hand › The units](../install/manual_install.md#the-units)).
-The set runs as the service user; it pulls in `deploy/dedalo-backup-site-builder.service`,
-which copies the site-builder store as root, in a unit of its own: it reads no
-`EnvironmentFile`, runs its scripts from the root-owned root bin directory, and
-writes to `/var/backups/dedalo-site-builder`. A failed run fires
-`dedalo-backup-alert@.service`, which runs as the service user.
+**A host set up by hand** runs the SAME units: the shared templates
+`dedalo-backup@.service` and `dedalo-backup@.timer`, each with the instance's own
+drop-in `/etc/systemd/system/dedalo-backup@<i>.service.d/10-dedalo-install.conf`
+([A host set up by hand › `host_units`](../install/manual_install.md#manual-host_units)).
+So the commands above apply unchanged, with `<i>` the instance name and the paths of
+its own install folder and backup directory. The optional site-builder store is
+`dedalo-backup-site-builder@<i>.service` there too: it runs as root in a unit of its
+own, reads no `EnvironmentFile`, runs its scripts from the root-owned
+`/opt/dedalo/instances/<i>/bin/`, and writes to `/var/backups/dedalo-site-builder/<i>`.
+A failed run fires `dedalo-backup-alert@<i>.service` (the set, as the service user) or
+`dedalo-backup-site-builder-alert@<i>.service` (the site-builder store).
 
 Each unit declares the stores it promises (`DEDALO_BACKUP_EXPECTED_STORES`), and
 a run that leaves one of them without a status fails, so a truncated store list
@@ -114,7 +118,7 @@ You can perform a backup in different ways:
 
 ### Automatic backup
 
-You can change the backup configuration — directory, cadence and other parameters — by editing Dédalo's [backup](configuration/config.md#backup-variables) settings in `../private/.env`.
+You can change the backup configuration — directory, cadence and other parameters — by editing Dédalo's [backup](configuration/config.md#ops) settings in `../private/.env`.
 
 !!! warning "Gap: no automatic trigger on save"
     `initBackupSequence()` (`src/core/area_maintenance/backup.ts`) implements
@@ -187,9 +191,12 @@ builds the restored database beside the current one and swaps them by name):
 ALTER ROLE dedalo_database_user CREATEDB;
 ```
 
-The commands below name an instance `<i>` installed by the installer; on a host
-set up by hand, use its unit `dedalo-ts`, its code `<instance directory>/master_dedalo`
-and its runtime `<root bin directory>/bun` ([The layout](../install/manual_install.md#the-layout)).
+The commands below name an instance `<i>` installed by the installer. A host set up
+by hand uses the same units (`dedalo-ts@<i>`, `dedalo-ts-watchdog@<i>`) and runtime
+(`/opt/dedalo/bun/<pin>/bun`); only its install folder may differ: run the door from
+`<install folder>/dedalo` as its service user ([The layout](../install/manual_install.md#the-layout)).
+A Docker stack has none of these units: use
+[Restoring a database dump in a container](../install/docker.md#restoring-a-database-dump-in-a-container).
 
 1. Stop the engine, and the watchdog timer that would restart it:
 

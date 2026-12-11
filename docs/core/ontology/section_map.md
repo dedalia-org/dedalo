@@ -357,7 +357,7 @@ const label = parts.join(get_fields_separator(section_map))
   `relation_list` scope for its grid columns, so it does **not** go through
   `getSectionMapValue()`: it reads the `section_map` node's
   `properties.relation_list.term` directly, with no chain fallback.
-- **`request_config`** ([request_config](../request_config.md#get_ddo_map--dynamic-ddo_map))
+- **`request_config`** ([request_config](../request_config.md#get_ddo_map-dynamic-ddo_map))
   uses the `section_map` model in `resolveGetDdoMap()`
   (`relations/request_config/explicit.ts`) to build dynamic `ddo_map` columns, via
   `getSectionMapValue()`.
@@ -368,7 +368,7 @@ const label = parts.join(get_fields_separator(section_map))
   `resolveGetDdoMap()`.
 - [section](../sections/section.md) — the section engine's own virtual-section
   resolution.
-- [request_config](../request_config.md#get_ddo_map--dynamic-ddo_map) — the
+- [request_config](../request_config.md#get_ddo_map-dynamic-ddo_map) — the
   `get_ddo_map` directive that consumes the section_map model.
 - [relation_list](relation_list.md) — the inverse view that reads the
   `relation_list` scope.

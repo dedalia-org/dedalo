@@ -81,7 +81,7 @@ flowchart TB
 
 ### For developers — *architecture & internals*
 
-- **[RAG & Semantic Search — Part V](rag.md#part-v--for-developers)** — the vector
+- **[RAG & Semantic Search — Part V](rag.md#part-v-for-developers)** — the vector
   store, chunker, hybrid retrieval, `ask()` pipeline, the object-image stack, and
   the agent loop & MCP server. Code: `src/ai/rag/`, `src/ai/agent/`, `src/ai/mcp/`.
 
@@ -91,7 +91,7 @@ flowchart TB
 
 1. **Opt-in everywhere.** Nothing is indexed or answerable until you switch RAG on
    (`DEDALO_RAG_ENABLED`) *and* opt each section/component in via the ontology
-   `properties.rag`. See the [cookbook](rag_cookbook.md#enable--the-two-checklists).
+   `properties.rag`. See the [cookbook](rag_cookbook.md#enable-the-two-checklists).
 2. **ACL on every hit.** Retrieval enforces the schema permission *and* the
    per-record projects filter before any result leaves the server — and the
    assistant/agent/MCP surfaces call straight into those same gated engines. The

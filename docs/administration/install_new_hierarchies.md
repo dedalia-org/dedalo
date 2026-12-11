@@ -27,7 +27,7 @@ Is necessary to identify two different hierarchies types:
 
 #### Common or shared hierarchies
 
-Every hierarchy has a unique TLD that identify it and is used into Dédalo [ontology](../core/index.md#dédalo-ontology) as a specific section with his own configuration. To create or import a common or shared hierarchies you will need to know the TLD before open the new hierarchy.
+Every hierarchy has a unique TLD that identify it and is used into Dédalo [ontology](../core/index.md#dedalo-ontology) as a specific section with his own configuration. To create or import a common or shared hierarchies you will need to know the TLD before open the new hierarchy.
 
 In some hierarchies this TLD use a standard denomination, as toponymy hierarchies, that use the [ISO 3166-1](https://www.iso.org/iso-3166-country-codes.html) definition to identify the countries.
 

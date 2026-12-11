@@ -125,7 +125,9 @@ const stream = await data_manager.request_stream({ body: rqo })
 Reading just the pending-deletion badge count:
 
 ```js
-await self.retry_pending_deletions({ count_only: true })  // → { result, count }
+const response = await self.retry_pending_deletions({ count_only: true })
+// envelope v2: { ok: true, request_id, data: { summary, total, retried, remaining } }
+const pending = response_data(response)?.remaining ?? 0
 ```
 
 ## Related

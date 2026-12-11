@@ -55,7 +55,7 @@ Each value is one IRI item object. The stored value is an **array** of them.
 
 A fifth field, `label_id`, is documented as an **import-only** carrier that is
 never persisted — see the import gap note in
-[Import / interop](#import--interop).
+[Import / interop](#import-interop).
 
 ### Language versions (`with_lang_versions`)
 

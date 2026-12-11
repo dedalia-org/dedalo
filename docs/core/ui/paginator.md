@@ -56,7 +56,7 @@ set the user currently is* and emits the intent to move.
     The paginator is a plain constructor function (`export const paginator =
     function(){…}`), not a class and not an `extends`. Instead of inheriting, it
     **assigns prototype methods** from three render modules and from the shared
-    `common` module (see [Files & structure](#files--structure)). Its
+    `common` module (see [Files & structure](#files-structure)). Its
     `render()` / `refresh()` come straight from `common.prototype`.
 
 ## Responsibilities

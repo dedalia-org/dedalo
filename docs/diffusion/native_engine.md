@@ -276,15 +276,18 @@ against the old architecture's floor of one full API round-trip per record
 ## Client compatibility
 
 The copied `tool_diffusion` client works with **zero edits**. The full action
-set it calls is served natively:
+set it calls is served natively. Every non-stream action answers envelope v2
+(`{ ok: true, request_id, data }`, or `{ ok: false, request_id, error }` with the
+registry's HTTP status — see [dd_diffusion_api](../api/classes/dd_diffusion_api.md));
+the shapes below are the `data` payload.
 
 | Action | Behavior |
 | --- | --- |
 | `diffuse` | Enqueue-or-attach + SSE stream |
 | `get_process_status` | Reconnect stream by client process label (poll rate honored, `:\n` heartbeat, pinned not-found chunk) |
-| `list_processes` | `{result, processes: progress_data[]}`, 24 h window — the reconnect-by-label predicate **actually works** (the old engine only ever exposed its internal UUID, so the client's reconnect could never match) |
-| `cancel_process` | Pinned `{result, msg}` shapes |
-| `get_diffusion_info` | Panel descriptors from the virtual tree, with a real per-target-database `connection_status` (`{result,msg}`, or `null` for non-MariaDB formats — WC-065) |
+| `list_processes` | `data: { processes: progress_data[] }`, 24 h window — the reconnect-by-label predicate **actually works** (the old engine only ever exposed its internal UUID, so the client's reconnect could never match) |
+| `cancel_process` | `data: { cancelled, message }` — owner-scoped; a cancel that finds nothing is not a failure (`cancelled: false`); a malformed id is refused as `diffusion.invalid_process_id` |
+| `get_diffusion_info` | Panel descriptors from the virtual tree, with a real per-target-database `connection_status` (`{ ok, message }`, plus `code` when `ok` is `false`; `null` for non-MariaDB formats — WC-065). This object lives inside `data`; it is not the response envelope |
 | `get_engine_advisory` | Native subsystem health (there is no separate engine process to be "down") |
 | `retry_pending_deletions` | Native dd1758 pending-unpublish retry |
 | `validate` | Admin plan validation |

@@ -14,7 +14,7 @@ Use it when: a derived image needs straightening, reframing, or its subject isol
 
 ## How it works (server + client)
 
-**Server** (`tools/tool_image_rotation/server/index.ts`). One API action, `apply_rotation`, declaratively gated `permission: 'record', minLevel: 2` (write + per-record project scope). The handler resolves the media tool context (`resolveMediaToolContext`, `src/core/media/tool_support.ts`), **refuses unless `spec.model === 'component_image'`**, reads the tiers to touch from the stored `files_info` (falling back to a live disk scan via `getFilesInfoCore` when the record has none), and delegates to the rotation core `applyRotationCore` (`src/core/media/tools/rotation.ts`). After the transform it re-scans disk and writes the refreshed `files_info` back to the record with `persistScannedFilesInfo` (rotation changes tier dimensions, so the cached metadata must be renewed). It returns `{ result, msg, errors, rotated, cropped, files_info }`.
+**Server** (`tools/tool_image_rotation/server/index.ts`). One API action, `apply_rotation`, declaratively gated `permission: 'record_tipo', minLevel: 2` (write on the `(section_tipo, tipo)` component pair **plus** the record's project scope). The handler resolves the media tool context (`resolveMediaToolContext`, `src/core/media/tool_support.ts`), **refuses unless `spec.model === 'component_image'`** (it throws `tool.unsupported_target`), reads the tiers to touch from the stored `files_info` (falling back to a live disk scan via `getFilesInfoCore` when the record has none), and delegates to the rotation core `applyRotationCore` (`src/core/media/tools/rotation.ts`). After the transform it re-scans disk and writes the refreshed `files_info` back to the record with `reconcileStoredFilesInfo` (`src/core/media/tools/files_info_persist.ts`; rotation changes tier dimensions, so the cached metadata must be renewed). It succeeds with `ok({ rotated, cropped, files_info, errors })` — envelope v2 `{ ok: true, request_id, data }`, the four keys inside `data`.
 
 The rotation core enforces the **Original law**: it iterates the entries, **skips `spec.originalQuality`** and any tier whose file is absent, and rewrites each derivative through a temp-file + rename. The rotate pass is skipped when `degrees` is `0` or `NaN`. The crop pass runs only when a `cropArea` with positive width and height is supplied; each tier's box is scaled from the default-quality reference dimensions, and rotate errors are collected per tier rather than aborting the whole run.
 
@@ -27,16 +27,16 @@ The rotation core enforces the **Original law**: it iterates the entries, **skip
 
 ## Actions & options
 
-`apply_rotation` is the only remotely callable action. `permission: 'record', minLevel: 2` runs before the handler. There is no `backgroundRunnable` — the rotation runs inline. Required options are `tipo` (the image component tipo), `section_tipo`, `section_id`; the transform parameters are read from the same `options` object.
+`apply_rotation` is the only remotely callable action. `permission: 'record_tipo', minLevel: 2` runs before the handler. There is no `backgroundRunnable` — the rotation runs inline. Required options are `tipo` (the image component tipo), `section_tipo`, `section_id`; the transform parameters are read from the same `options` object.
 
 | Action | Gate | Options it reads | Purpose |
 | --- | --- | --- | --- |
-| `apply_rotation` | `record`, level 2 | `tipo`, `section_tipo`, `section_id` (req.); `rotation_degrees` (number; `0` skips the rotate pass); `rotation_mode` (`'expanded'` grows the canvas, else `'default'`); `background_color` (hex, e.g. `#ffffff`; default `#ffffff`); `crop_area` (`{ x, y, width, height }` or `null`) | Rotate + optionally crop every non-original tier; refresh and persist `files_info`. |
+| `apply_rotation` | `record_tipo`, level 2 | `tipo`, `section_tipo`, `section_id` (req.); `rotation_degrees` (number; `0` skips the rotate pass); `rotation_mode` (`'default'` keeps the canvas; anything else, or absent, is `'expanded'`, which grows it); `alpha` (`true` = per-file background, see below); `background_color` (hex, e.g. `#ffffff`; used only when `alpha` is not `true`); `crop_area` (`{ x, y, width, height }` or `null`) | Rotate + optionally crop every non-original tier; refresh and persist `files_info`. |
 
-Response: `{ result, msg, errors, rotated, cropped, files_info }` — `result` is `true` when `errors` is empty; `rotated` / `cropped` list the touched absolute paths.
+Response: envelope v2 `{ ok: true, request_id, data: { rotated, cropped, files_info, errors } }` — `rotated` / `cropped` list the touched absolute paths, `files_info` is the re-scanned quality list, and `errors` holds the per-tier failure strings (`<quality>: <message>`). A per-tier failure does **not** fail the request: the tiers that did rotate are written and reported beside it, so read `response_data(response).errors`. A refusal (gate, non-image component) is `{ ok: false, request_id, error }` with the registry status; there is no `result` key.
 
-!!! note "`alpha` and the client"
-    The client sends an `alpha` flag (transparent background) alongside the rotation options, but the server handler maps only `rotation_degrees`, `rotation_mode`, `background_color` and `crop_area` into the core call. Transparency at render time is governed by the tier's own extension/format (alpha-capable formats such as PNG/AVIF), not by a distinct server option.
+!!! note "`alpha` decides the background"
+    The client's "Transparent" checkbox is sent as `alpha`, and it is what the handler reads first. Ticked (`alpha: true`), no background is passed to the core, so the rule is **per file**: an alpha-capable tier keeps transparent corners and a tier without alpha (JPEG) is still composited onto white — never a transparent JPEG. Unticked, the picker's `background_color` fills every tier. The picker always sends a value (it defaults to white), which is why the checkbox, not the colour, has to decide.
 
 ## How it is registered & surfaced
 

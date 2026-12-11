@@ -108,13 +108,22 @@ Tools and diffusion resolve through their own registries and serving layers
 
 ## Error handling
 
-There are no global error, exception or shutdown handlers. Instead:
+Every wire failure body comes from one converter, `toErrorEnvelope`
+(`src/core/errors/convert.ts`); see [the error system](errors.md). In practice:
 
 - the API dispatch layer (`src/core/api/dispatch.ts`) wraps handler execution and
-  returns the standard `{result, msg, …}` JSON envelope on a failure;
+  converts any throw into the envelope v2 refusal
+  `{ ok: false, request_id, error: { code, category, message, label_key, retryable } }`,
+  sent with the registry's HTTP status (there is no `result` key);
+- the HTTP layer (`jsonFailureResponse` in `src/server.ts`) builds its own
+  refusals — an unparsable body, a route 404, the `Bun.serve` `error` catch-all —
+  through the same converter, so an unhandled throw inside a request answers
+  `internal.unexpected` (500) and its detail stays in the server log;
 - audit writes (`src/core/api/handlers/activity_log.ts`) catch and log their own
   failures, so an audit write can never break the user's action;
-- an uncaught throw surfaces through Bun's normal process error path.
+- at process level, an `unhandledRejection` guard logs a detached promise that
+  rejected with no `.catch` (the process survives), and `SIGTERM` / `SIGINT`
+  run the graceful shutdown drain.
 
 ## Caching
 

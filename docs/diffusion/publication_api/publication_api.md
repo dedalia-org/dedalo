@@ -60,11 +60,11 @@ but, you can move or copy this folder to another location or server. The only re
 
 Requests must be made to:
 
-[https://mydomain.org/my_path/server_api/v1/json/](#dédalo-publication-server-api)
+[https://mydomain.org/my_path/server_api/v1/json/](#dedalo-publication-server-api)
 
 Example to get a list with all available tables in the database:
 
-[http://mydomain.org/my_path/server_api/v1/json/tables_info?code=XXXX](#dédalo-publication-server-api)
+[http://mydomain.org/my_path/server_api/v1/json/tables_info?code=XXXX](#dedalo-publication-server-api)
 
 The manager receives http requests from the public site, processes them and returns the data in JSON format.
 
@@ -1327,7 +1327,7 @@ Response:
     The `space` member mirrors the term's published geolocation. A term whose
     map was never set has **no** coordinates published for it — emptiness is
     the absence of a value, never a reserved coordinate (see
-    [Geolocation values](../../core/data_model/geolocation.md#absence-is-structural--there-is-no-magic-coordinate)).
+    [Geolocation values](../../core/data_model/geolocation.md#absence-is-structural-there-is-no-magic-coordinate)).
     `0` is a legal coordinate, so a `lat` or `lon` of `0` is a real position on
     the equator or the prime meridian and must not be read as "unset". Terms on
     the equator or the prime meridian published nothing under the v6 engine,
@@ -1380,7 +1380,7 @@ see [lang](#lang)
 #### table
 
 Defines the table/s of the data.
-see [table](#table-1)
+see [table](#table_1)
 
 #### exclude_tld
 
@@ -1444,7 +1444,7 @@ see [lang](#lang)
 #### table
 
 Defines the table/s of the data.
-see [table](#table-1)
+see [table](#table_1)
 
 #### exclude_tld
 

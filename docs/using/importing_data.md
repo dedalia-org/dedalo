@@ -919,7 +919,7 @@ erDiagram
 It says that Type 1 has a link with Mint 5.
 The field Mint [numisdata30](https://dedalo.dev/ontology/numisdata30) in the section Types [numisdata3](https://dedalo.dev/ontology/numisdata3) has a link to id 5 of the section Mints [numisdata6](https://dedalo.dev/ontology/numisdata6)
 
-In Dédalo format it will be: the record's row in the section's matrix table carries the locator inside its `relation` column (a typed JSONB column keyed by component tipo — see the [matrix storage model](../api/sqo.md#about-the-sql-examples-in-this-page)), not inside the component's own value:
+In Dédalo format it will be: the record's row in the section's matrix table carries the locator inside its `relation` column (a typed JSONB column keyed by component tipo — see the [matrix storage model](../core/sections/index.md#the-matrix-table-model)), not inside the component's own value:
 
 ```json
 {

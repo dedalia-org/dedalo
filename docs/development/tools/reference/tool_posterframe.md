@@ -19,7 +19,7 @@ Concrete scenario: an `oh1` interview video is open. The operator scrubs to `00:
 
 ### Server
 
-`tools/tool_posterframe/server/index.ts` exposes exactly two API actions, both declaratively gated `permission: 'record', minLevel: 1`; the media (frame-extract + derivative regen) half reuses the tested `src/core/media/tools/posterframe.ts` core, and the DB portal-create + ontology walk is wired in the module itself.
+`tools/tool_posterframe/server/index.ts` exposes exactly two API actions, both declaratively gated at read level 1 (`record_tipo` for `create_identifying_image`, `record` for `get_ar_identifying_image`); the media (frame-extract + derivative regen) half reuses the tested `src/core/media/tools/posterframe.ts` core, and the DB portal-create + ontology walk is wired in the module itself.
 
 **`create_identifying_image`** — the full capture-and-attach workflow (`tools/tool_posterframe/server/index.ts::createIdentifyingImage`):
 
@@ -47,11 +47,11 @@ Both tool actions confirm with the user before running. The posterframe image pr
 
 ## Actions & options
 
-Both actions declare `permission: 'record', minLevel: 1` — read + record-scope on the **source** AV record. There is no `backgroundRunnable`; both run inline. `create_identifying_image` additionally asserts an **imperative write (level 2) gate on the target portal** inside the handler, since that second permission target (a different section_tipo/tipo pair than the declared one) cannot be expressed by a single declarative spec.
+`create_identifying_image` declares `permission: 'record_tipo', minLevel: 1` (the AV component pair plus the record scope) and `get_ar_identifying_image` declares `permission: 'record', minLevel: 1` — both read + record-scope on the **source** AV record. There is no `backgroundRunnable`; both run inline. `create_identifying_image` additionally asserts an **imperative write (level 2) gate on the target portal** inside the handler, since that second permission target (a different section_tipo/tipo pair than the declared one) cannot be expressed by a single declarative spec.
 
-| Action | Permission gate | Key options it reads | Returns (`result`) |
+| Action | Permission gate | Key options it reads | Returns (envelope v2 `data`) |
 | --- | --- | --- | --- |
-| `create_identifying_image` | declarative `record`/1 on the source AV (`section_tipo`, `section_id`) **+** imperative write (2) on `(item_value.section_tipo, item_value.component_portal)` | `tipo` (AV component), `section_tipo`, `section_id` (source AV record); `item_value` `{ section_tipo, section_id, component_portal, component_image }` (the target); `current_time` (timecode, e.g. `"00:14:32.000"` or seconds from the player) | `true` on success (with `msg:'OK. Posterframe created successfully'`, plus `section_id`/`files_info`), else `false` + `errors` |
+| `create_identifying_image` | declarative `record_tipo`/1 on the source AV (`section_tipo`, `tipo`, `section_id`) **+** imperative write (2) on `(item_value.section_tipo, item_value.component_portal)` | `tipo` (AV component), `section_tipo`, `section_id` (source AV record); `item_value` `{ section_tipo, section_id, component_portal, component_image }` (the target); `current_time` (timecode, e.g. `"00:14:32.000"` or seconds from the player) | `{ section_id, files_info }` — the new image record created through the portal, and the quality list written for it. A failure is a refusal (`{ ok: false, request_id, error }`): `request.invalid_options`, `tool.unsupported_target`, `record.save_failed`, or the write door's `perm.*` code for the portal |
 | `get_ar_identifying_image` | declarative `record`/1 on `section_tipo`/`section_id` | `section_tipo`, `section_id` (the AV's section) | `array` of `{ section_id, section_tipo, component_portal, component_image, label }`, one per inverse-referencing section that exposes a portal with `properties.identifying_image` |
 
 `item_value` for `create_identifying_image` is exactly one element of the `get_ar_identifying_image` result, so the UI round-trips it: read the selector options, then post the chosen one back.

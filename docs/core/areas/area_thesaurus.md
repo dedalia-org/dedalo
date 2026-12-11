@@ -264,8 +264,14 @@ things:
    one per child. Nodes are keyed by `section_tipo:section_id`, so a branch shared
    by two hits is emitted once.
 
-It returns `{ result, msg, errors, total, found }`: `found` is the raw hit
-locators, `result` is the tree data covering every branch that leads to one.
+It returns a `SearchThesaurusResult` object, `{ result, msg, errors, total, found,
+truncated }`: `found` is the raw hit locators, `result` is the tree data covering
+every branch that leads to one, and `truncated` is `true` when a sibling level or
+the whole answer reached its cap (the levels then open in full through
+`get_children_data`). This is an object **inside** the payload, not the HTTP
+envelope: the area read (`src/core/area/read.ts`) places it on the area's data
+item as `ts_search`, and the response itself is envelope v2
+(`{ ok: true, request_id, data, … }`).
 
 `getHierarchyTermsSqo(hierarchyTerms)` builds the SQO that scopes a search to a
 chosen set of `{section_tipo, section_id}` terms — used to seed a search from the

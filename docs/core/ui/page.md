@@ -38,7 +38,7 @@ The `page` instance consumes both.
 !!! note "No inheritance from a server base"
     On the client, the `page` constructor borrows a few prototype methods
     from the shared client `common` and from `render_page` (see
-    [Instantiation & lifecycle](#instantiation--lifecycle)), but there is no
+    [Instantiation & lifecycle](#instantiation-lifecycle)), but there is no
     server-side class to extend — `page` has no server-side model at all.
 
 ## Responsibilities

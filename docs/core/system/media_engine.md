@@ -106,7 +106,7 @@ decides *which CLI command builds it*, and the OS does the work.
   job (`src/core/media/pdf_ocr.ts`); see
   [component_pdf › Transcription and OCR](../components/component_pdf.md#transcription-and-ocr).
 - **Run every binary through one spawn discipline** — argv arrays over
-  `Bun.spawn`, never a shell string (see [Statelessness & execution](#statelessness--execution)).
+  `Bun.spawn`, never a shell string (see [Statelessness & execution](#statelessness-execution)).
 
 The engine deliberately owns **none** of: file naming, where files live in the
 media tree, which qualities a record should have, save/delete of records, or

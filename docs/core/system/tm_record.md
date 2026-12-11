@@ -12,7 +12,7 @@ row, the shape of the `matrix_time_machine` table, how a TM row is
 transformed back into a renderable section record, the read-only `tm` mode,
 and how a value is restored. TM-as-save-side-effect is preserved end to end;
 Time Machine is served through the generic section read pipeline rather than
-a bespoke viewer (see [How it fits](#how-it-fits-with-the-rest-of-dédalo)).
+a bespoke viewer (see [How it fits](#how-it-fits-with-the-rest-of-dedalo)).
 
 ## Role
 
@@ -439,7 +439,7 @@ model, both still true of the TS pipeline:
 no "save blocked in tm mode" guard, because the generic write path is never
 reached from a TM read at all — the client's *Apply* button drives a
 **different**, explicit action
-(`tool_time_machine.apply_value`, see [Restore](#restore-is-a-normal-save)),
+(`tool_time_machine.apply_value`, see [Restore](#restore-a-historical-value)),
 not a save through the `tm`-mode component.
 
 ## Public API
