@@ -15,6 +15,10 @@ shape by the id under which the source tree records each one
 
 Merged since the last release; these ship with the next one.
 
+!!! warning "Action needed when you update"
+
+    - Retrying pending deletions no longer runs twice beside a publication's own retry, and a publication runner now needs a database pool of at least 3.
+
 ### For users
 
 #### Security
@@ -112,6 +116,21 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-06-published-text-area-entities`.
 
+- **Retrying pending deletions no longer runs twice beside a publication's own retry, and a publication runner now needs a database pool of at least 3.** *(action needed)*
+
+    Pressing *Retry* on the pending deletions (the diffusion tool or the *Diffusion engine & queue*
+    maintenance panel) while a publication was retrying the same queue attempted every record twice.
+    The explicit retry now waits its turn: when another retry is already running it does nothing and
+    says so ("a pending-deletion drain is already running"). One request retries at most 1000
+    records.
+
+    A publication runner retries the pending deletions when it starts, and that needs three database
+    connections at once, not two: with `DB_POOL_MAX=2` a run could be stopped as lost. A runner now
+    refuses to start below 3, naming the key — raise `DB_POOL_MAX` to at least 3 if you lowered it
+    (the default is 10). See [Database connection](./administration/configuration/config_db.md).
+
+    Wire contract: `WC-2026-12-11-retry-drain-single-flight`.
+
 - **A published value is no longer altered by `$` sequences or `${…}` text it contains.**
 
     Publishing text with reference tags (`get_diffusion_v5_references_html`) copied a reference whose stored data contained `$'`, `$&` or `` $` `` incorrectly — the published text repeated parts of itself, and a record with many such tags could stop the publication run by exhausting its memory. An RDF property built from a `text_format` template also replaced `${…}` text that an editor had typed inside a value. Both now publish the stored text exactly as written.
@@ -181,7 +200,7 @@ Merged since the last release; these ship with the next one.
     The run also checks that no process of the service user is left. If one is, the run halts
     before it changes anything, as it already did for the earlier owners.
 
-??? note "Wire contract — 8 entries"
+??? note "Wire contract — 9 entries"
 
     - `WC-2026-12-11-ai-usage-billed-total`
     - `WC-2026-12-11-diffusion-single-pass-substitution`
@@ -189,6 +208,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-image-request-run-door`
     - `WC-2026-12-11-media-access-mode-superuser-door`
     - `WC-2026-12-11-media-streams-named-entries`
+    - `WC-2026-12-11-publication-api-v2-mcp-compact-text`
     - `WC-2026-12-11-rag-query-bound-and-ask-ceiling`
     - `WC-2026-12-11-request-weight-budget`
 
