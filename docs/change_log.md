@@ -865,6 +865,15 @@ Merged since the last release; these ship with the next one.
     it. It is removed when the next update run takes its backup. See
     [Updating code: options](./administration/updates/updating_code_options.md).
 
+- **When an update ends on the previous code version, that version runs its online migrations again.**
+
+    While an update run owns a start of the server, the run itself starts the online database
+    migrations once it confirms. When the run instead ended on the previous code version — the
+    code swap did not land, or the supervisor put the previous version back — nothing started
+    them for the life of that process. Now they start there. They do not start when the run ends
+    waiting for a database restore: that database is left untouched until you restore it. See
+    [the update run](./administration/updates/index.md#when-a-phase-fails).
+
 - **A code update that failed after the swap can no longer be confirmed, or carried on, by the wrong tree.**
 
     When an update run fails after it swapped the code, within one data model, it orders the

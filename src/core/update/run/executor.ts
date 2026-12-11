@@ -91,6 +91,17 @@ export interface RunEffects {
 	report?: (journal: RunJournal) => void;
 	/** NEEDS_DB_RESTORE: flip the code sentinel to needs_restore — no supervisor may roll back. */
 	markNeedsRestore: (journal: RunJournal) => Promise<void>;
+	/**
+	 * AB10: a run that OWNED this boot (it has a code phase: the boot gave the online
+	 * migration lane up to the run's confirm) ended on the PREVIOUS tree without
+	 * confirming — the swap did not land (FAILED_PRE_SWAP) or the supervisor put
+	 * the previous tree back (ROLLED_BACK_CODE). The tree stays and serves, so it
+	 * gets back the lane its boot gave up (production: startOnlineMigrations).
+	 * NOT on NEEDS_DB_RESTORE: the database waits for a human restore, and nothing
+	 * may write schema to it — least of all the previous code over a crossed model.
+	 * NOT on a target-tree failure: an ordered-out tree stands still (RCX-152).
+	 */
+	onEndedOnPreviousTree?: (journal: RunJournal) => void;
 	/** The catalog plans (default: the shipped RELEASE_PLANS) — a gate plants its own. */
 	plans?: Readonly<Record<string, ReleasePlan>>;
 	/**
@@ -622,7 +633,17 @@ async function endOnPreviousTree(
 		});
 		return { state: 'ended', journal: ended };
 	}
-	return endRun(effects, transition(settled, exit, why));
+	return endedOnPreviousTree(effects, transition(settled, exit, why));
+}
+
+/** End a boot-owning run on the previous tree, which keeps serving: its lane back (AB10). */
+async function endedOnPreviousTree(
+	effects: RunEffects,
+	journal: RunJournal,
+): Promise<DriveOutcome> {
+	const outcome = await endRun(effects, journal);
+	effects.onEndedOnPreviousTree?.(outcome.journal);
+	return outcome;
 }
 
 /** The code phase's outcome is the booted tree: the run's target, or the previous release. */
@@ -636,7 +657,7 @@ async function settleCodePhase(journal: RunJournal, effects: RunEffects): Promis
 		finishPhase(journal, 'failed', { booted, expected: journal.to.release }),
 	);
 	// The previous tree answers: the swap did not land, or the supervisor already put it back.
-	return endRun(
+	return endedOnPreviousTree(
 		effects,
 		transition(
 			failed,

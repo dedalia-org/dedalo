@@ -332,6 +332,11 @@ export function productionRunEffects(
 			await assertSentinelConfirmed(sentinelPath);
 			void startOnlineMigrations();
 		},
+		// AB10: the boot gave the online lane up to this run's confirm; ended on the
+		// previous tree, which keeps serving, the lane is started here instead.
+		onEndedOnPreviousTree: () => {
+			void startOnlineMigrations();
+		},
 		rollbackCode: async (journal) => {
 			console.error(
 				`[update run] ${journal.run_id}: code rollback ORDERED (${journal.note ?? 'a phase failed'}) — /health is red on this tree, the supervisor puts ${journal.from.release} back`,
