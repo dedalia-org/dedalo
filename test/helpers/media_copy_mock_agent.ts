@@ -145,15 +145,28 @@ function statusBody(state: State) {
 	};
 }
 
-function manifestBody(state: State) {
+/** One page holding every file; `markers=0` (what the engine always asks, RCX-210) leaves the markers off. */
+function manifestBody(state: State, url: URL) {
 	return {
 		entries: [...state.entries.entries()]
 			.sort(([a], [b]) => (a < b ? -1 : 1))
 			.map(([path, entry]) => ({ path, size: entry.size, sha256: entry.sha256 })),
 		irregular: [],
-		markers: [...state.markers].sort(),
+		markers: url.searchParams.get('markers') === '0' ? [] : [...state.markers].sort(),
 		next: null,
 	};
+}
+
+/** media.markers: the sorted keys after `cursor`, `limit` a page, `next` = the page's last key. */
+function markersBody(state: State, url: URL) {
+	const keys = [...state.markers].sort();
+	const cursor = url.searchParams.get('cursor');
+	const limit = Number(url.searchParams.get('limit') ?? 1000);
+	const start = cursor === null ? 0 : keys.findIndex((key) => key > cursor);
+	const from = start === -1 ? keys.length : start;
+	const page = keys.slice(from, from + limit);
+	const more = keys.length > from + limit;
+	return { markers: page, next: more ? (page[page.length - 1] ?? null) : null };
 }
 
 /** `<component>_<key>.<ext>` → key (the agent's own reading, for the marker check). */
@@ -217,7 +230,8 @@ function mediaRoute(
 	req: Request,
 ): Promise<Response> | Response {
 	if (state.mode !== 'copy') return problem(409, 'media_mode');
-	if (route === 'GET /v1/media/manifest') return json(200, manifestBody(state));
+	if (route === 'GET /v1/media/manifest') return json(200, manifestBody(state, url));
+	if (route === 'GET /v1/media/markers') return json(200, markersBody(state, url));
 	if (route === 'PUT /v1/media/file') return putFile(state, url, req);
 	if (route === 'POST /v1/media/delete') return deleteFiles(state, req);
 	if (route === 'POST /v1/media/mark') return markKey(state, req);

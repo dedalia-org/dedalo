@@ -1010,12 +1010,16 @@ export async function hostMediaMark(
 		throw unreadable(host, 'media.mark', answer.status);
 }
 
-// ── media.manifest (copy mode): GET /v1/media/manifest?cursor=<c>&limit=<n> ─────────────
-// → {entries:{path,size,sha256}[], irregular:string[] (every page), markers:string[] (first
-// page only), next}. SHAPE validation here; the semantic checks (safe relpaths, sha256 hex,
-// marker grammar, irregular disjoint from entries) live in media_copy.ts toManifestView,
-// beside the grammar. `irregular` is REQUIRED on every page: a parser that dropped it would
-// hide a planted link or dotfile from reconcile and from deletion verification.
+// ── media.manifest (copy mode): GET /v1/media/manifest?cursor=<c>&limit=<n>&markers=0 ────
+// → {entries:{path,size,sha256}[], irregular:string[] (every page), markers:[], next}. ALWAYS
+// asked with `markers=0`: the `pub/` markers are never on a manifest page — a first page that
+// carried every marker outgrew the 16 MiB response cap past ~0.8–1M published records, and the
+// host never converged again (RCX-210, RCY-355). They page through media.markers below. Any
+// `markers` key a page carries is ignored. SHAPE validation here; the semantic checks (safe
+// relpaths, sha256 hex, marker grammar, irregular disjoint from entries) live in media_copy.ts
+// toManifestView, beside the grammar. `irregular` is REQUIRED on every page: a parser that
+// dropped it would hide a planted link or dotfile from reconcile and from deletion
+// verification.
 
 export interface MediaManifestEntry {
 	path: string;
@@ -1025,8 +1029,17 @@ export interface MediaManifestEntry {
 export interface MediaManifestPage {
 	entries: MediaManifestEntry[];
 	irregular: string[];
+	next: string | null;
+}
+/** One media.markers page: `pub/` keys, sorted; `next` = the last key when more follow. */
+export interface MediaMarkersPage {
 	markers: string[];
 	next: string | null;
+}
+/** The files of a manifest walk (the markers walk is separate: collectMediaMarkers). */
+export interface MediaFileManifest {
+	entries: MediaManifestEntry[];
+	irregular: string[];
 }
 export interface MediaManifest {
 	entries: MediaManifestEntry[];
@@ -1035,8 +1048,18 @@ export interface MediaManifest {
 }
 
 export const MEDIA_MANIFEST_PAGE_LIMIT = 1000;
-/** A first page also carries every marker (one short line per published record). */
+/**
+ * One manifest page, worst case: MEDIA_MANIFEST_PAGE_LIMIT entries + irregular paths together
+ * (the agent's `limit` counts both), each path ≤ 1024 bytes JSON-escaped to ≤ 6 bytes a byte
+ * (≈ 6.2 KB an entry with its sha and size), plus the unaddressable sample (≤ 100 such names):
+ * ≈ 7 MB. Never a marker — they page through media.markers.
+ */
 const MEDIA_MANIFEST_MAX_BYTES = 16 * 1024 * 1024;
+/** Keys a media.markers page asks for: the agent's MANIFEST_MAX_LIMIT. */
+export const MEDIA_MARKERS_PAGE_LIMIT = 5000;
+/** One markers page: 5000 keys of a few tens of bytes (`<tipo>_<section_id>`) — far under this. */
+const MEDIA_MARKERS_MAX_BYTES = 4 * 1024 * 1024;
+const MARKERS_PATH = '/v1/media/markers';
 const MANIFEST_PATH = '/v1/media/manifest';
 const MANIFEST_CURSOR = AGENT_QUERY_GRAMMAR[MANIFEST_PATH]?.cursor;
 /** What a pure parse (no host in hand: a test, the collector) names in the log coordinates. */
@@ -1068,26 +1091,23 @@ function manifestShapeOk(page: Record<string, unknown>): boolean {
 	return (
 		Array.isArray(page.entries) &&
 		page.entries.every(isManifestEntry) &&
-		isStringList(page.irregular) &&
-		isStringList(page.markers)
+		isStringList(page.irregular)
 	);
 }
 
-/** One wire page → typed page. Markers are read from the FIRST page only. */
+/** One wire page → typed page. A `markers` key is ignored: markers come from media.markers only. */
 export function parseMediaManifestPage(
 	body: unknown,
-	first: boolean,
 	hostName: string = UNNAMED_HOST,
 ): MediaManifestPage {
 	const page = isRecord(body) && manifestShapeOk(body) ? body : null;
 	const next = manifestNext(page?.next);
 	if (page === null || next === undefined) {
-		throw manifestFailure(hostName, 'the page is not {entries, irregular, markers, next}');
+		throw manifestFailure(hostName, 'the page is not {entries, irregular, next}');
 	}
 	return {
 		entries: page.entries as MediaManifestEntry[],
 		irregular: page.irregular as string[],
-		markers: first ? (page.markers as string[]) : [],
 		next,
 	};
 }
@@ -1187,19 +1207,16 @@ function appendAll<T>(into: T[], items: readonly T[]): void {
 	for (const item of items) into.push(item);
 }
 
-/** Follows `next` to the end, within the walk's bounds; markers from the first page. */
+/** Follows `next` to the end, within the walk's bounds: the FILES (markers: collectMediaMarkers). */
 export async function collectMediaManifest(
 	fetchPage: (cursor: string | null) => Promise<MediaManifestPage>,
 	hostName: string = UNNAMED_HOST,
 	bounds: MediaManifestBounds = mediaManifestBounds(),
-): Promise<MediaManifest> {
-	const manifest: MediaManifest = { entries: [], irregular: [], markers: [] };
-	let first = true;
+): Promise<MediaFileManifest> {
+	const manifest: MediaFileManifest = { entries: [], irregular: [] };
 	await walkMediaManifest(
 		fetchPage,
 		(page) => {
-			if (first) manifest.markers = page.markers;
-			first = false;
 			// a LOOP, never push(...page.x): a spread is one call argument per element,
 			// and a page within an operator's raised bounds can pass Bun's argument
 			// limit (~1M) — a RangeError instead of the walk's typed refusal
@@ -1213,8 +1230,9 @@ export async function collectMediaManifest(
 	return manifest;
 }
 
+/** Every manifest page is asked `markers=0`: the markers never ride a manifest page (RCX-210). */
 function manifestCommand(cursor: string | null, limit = MEDIA_MANIFEST_PAGE_LIMIT): Command {
-	const query: Record<string, string> = { limit: String(limit) };
+	const query: Record<string, string> = { limit: String(limit), markers: '0' };
 	if (cursor !== null) query.cursor = cursor;
 	return command('media.manifest', 'GET', MANIFEST_PATH, {
 		query,
@@ -1222,30 +1240,133 @@ function manifestCommand(cursor: string | null, limit = MEDIA_MANIFEST_PAGE_LIMI
 	});
 }
 
+function markersCommand(cursor: string | null): Command {
+	const query: Record<string, string> = { limit: String(MEDIA_MARKERS_PAGE_LIMIT) };
+	if (cursor !== null) query.cursor = cursor;
+	return command('media.markers', 'GET', MARKERS_PATH, {
+		query,
+		maxResponseBytes: MEDIA_MARKERS_MAX_BYTES,
+	});
+}
+
+// ── media.markers (copy mode): GET /v1/media/markers?cursor=<key>&limit=<n> ──────────────
+// → {markers: string[] (sorted keys), next: <the page's last key> | null}. Paged by key, so
+// one response stays bounded whatever the published-record count (RCX-210). The walk is held
+// to the same operator ceilings as the manifest (a count, characters, pages) and refuses a
+// cursor that does not ADVANCE (repeated or earlier: keys are sorted, so an honest agent's
+// cursor only grows) — a compromised publication host can neither loop a reconcile nor fill
+// the work server's memory. Marker GRAMMAR is media_copy.ts's check (toManifestView).
+
+function markersFailure(hostName: string, detail: string): DedaloError {
+	return engineFailure(hostName, 'unreadable_body', {
+		message: `publication host '${hostName}': media.markers: ${detail}`,
+		coordinates: { command: 'media.markers' },
+	});
+}
+
+const MARKERS_CURSOR = AGENT_QUERY_GRAMMAR[MARKERS_PATH]?.cursor;
+
+/** One wire page → typed page: `markers` a string list; `next` null or a key this door can send back. */
+export function parseMediaMarkersPage(
+	body: unknown,
+	hostName: string = UNNAMED_HOST,
+): MediaMarkersPage {
+	const next = isRecord(body) ? body.next : undefined;
+	const nextOk = next === null || (typeof next === 'string' && MARKERS_CURSOR?.test(next) === true);
+	if (!isRecord(body) || !isStringList(body.markers) || !nextOk) {
+		throw markersFailure(hostName, 'the page is not {markers, next}');
+	}
+	return { markers: body.markers as string[], next: next as string | null };
+}
+
+/** The operator ceilings as the markers walk's bounds: the count, the characters, ⌈count / page⌉ + 1 pages. */
+export function mediaMarkersBounds(
+	ceilings: MediaManifestCeilings = config.ops,
+): MediaManifestBounds {
+	const maxEntries = ceilings.mediaManifestMaxEntries;
+	return {
+		maxEntries,
+		maxChars: ceilings.mediaManifestMaxChars,
+		maxPages: Math.ceil(maxEntries / MEDIA_MARKERS_PAGE_LIMIT) + 1,
+	};
+}
+
+/** Count one markers page in; past a ceiling → publication_host.failed naming the bound. */
+function tallyMarkersPage(
+	tally: ManifestTally,
+	page: MediaMarkersPage,
+	bounds: MediaManifestBounds,
+	hostName: string,
+): void {
+	tally.pages += 1;
+	tally.entries += page.markers.length;
+	for (const key of page.markers) tally.chars += key.length;
+	const over = overBound(tally, bounds);
+	if (over !== null) throw markersFailure(hostName, `the markers hold ${over} — not read further`);
+}
+
+/** The next cursor must come strictly AFTER the last one (sorted keys): else the walk is refused. */
+function assertAdvances(previous: string | null, next: string, hostName: string): void {
+	if (previous !== null && next <= previous) {
+		throw markersFailure(
+			hostName,
+			`cursor ${JSON.stringify(next)} does not advance past ${JSON.stringify(previous)} (repeated or earlier)`,
+		);
+	}
+}
+
+/** Every `pub/` marker the agent holds, page by page, within the walk's bounds. */
+export async function collectMediaMarkers(
+	fetchPage: (cursor: string | null) => Promise<MediaMarkersPage>,
+	hostName: string = UNNAMED_HOST,
+	bounds: MediaManifestBounds = mediaMarkersBounds(),
+): Promise<string[]> {
+	const tally: ManifestTally = { pages: 0, entries: 0, chars: 0 };
+	const markers: string[] = [];
+	let cursor: string | null = null;
+	for (;;) {
+		const page = await fetchPage(cursor);
+		tallyMarkersPage(tally, page, bounds, hostName);
+		appendAll(markers, page.markers);
+		if (page.next === null) return markers;
+		assertAdvances(cursor, page.next, hostName);
+		cursor = page.next;
+	}
+}
+
+function markersPages(host: ReturnType<typeof requireHost>) {
+	return async (cursor: string | null): Promise<MediaMarkersPage> => {
+		const answer = await readCall(host, markersCommand(cursor));
+		return parseMediaMarkersPage(answer.body, host.name);
+	};
+}
+
 /**
- * The agent's full media manifest (copy mode only — the agent refuses otherwise). A READ:
- * it rides the cached pairing proof like status (E6), every page through the one door.
- */
-/**
- * The agent's mirrored `pub/` markers ONLY: one first manifest page of ONE entry (the first
- * page carries every marker), never the whole file list. A READ, like hostMediaManifest.
+ * The agent's mirrored `pub/` markers ONLY, paged through media.markers — never a manifest
+ * page, never the file list. A READ, like hostMediaManifest.
  */
 export async function hostMediaMarkers(name: string): Promise<string[]> {
 	const host = requireHost(name);
-	const answer = await readCall(host, manifestCommand(null, 1));
-	return parseMediaManifestPage(answer.body, true, host.name).markers;
+	return collectMediaMarkers(markersPages(host), host.name);
 }
 
 function manifestPages(host: ReturnType<typeof requireHost>) {
 	return async (cursor: string | null): Promise<MediaManifestPage> => {
 		const answer = await readCall(host, manifestCommand(cursor));
-		return parseMediaManifestPage(answer.body, cursor === null, host.name);
+		return parseMediaManifestPage(answer.body, host.name);
 	};
 }
 
+/**
+ * The agent's full media manifest (copy mode only — the agent refuses otherwise): its
+ * markers (media.markers, paged), then its files (media.manifest, paged, markers=0). A READ:
+ * it rides the cached pairing proof like status (E6), every page through the one door.
+ */
 export async function hostMediaManifest(name: string): Promise<MediaManifest> {
 	const host = requireHost(name);
-	return collectMediaManifest(manifestPages(host), host.name);
+	const markers = await collectMediaMarkers(markersPages(host), host.name);
+	const files = await collectMediaManifest(manifestPages(host), host.name);
+	return { entries: files.entries, irregular: files.irregular, markers };
 }
 
 /**

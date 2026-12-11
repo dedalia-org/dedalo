@@ -35,27 +35,29 @@ function codeOf(fn: () => unknown): string | undefined {
 }
 
 describe('parseMediaManifestPage', () => {
-	test('a first page carries entries, irregular paths, markers and a cursor', () => {
+	test('a page carries entries, irregular paths and a cursor', () => {
 		const body = {
 			entries: [{ path: 'av/404/x_test3_1.mp4', size: 3, sha256: SHA }],
 			irregular: ['av/404/link_test3_1.mp4'],
-			markers: ['test3_1'],
 			next: 'c1',
 		};
-		expect(parseMediaManifestPage(body, true)).toEqual(body);
+		expect(parseMediaManifestPage(body)).toEqual(body);
 	});
 
-	test('markers on a later page are ignored (first page only, per the wire); irregular is kept on every page', () => {
-		const page = parseMediaManifestPage(
-			{ entries: [], irregular: ['image/.DS_Store'], markers: ['test3_1'], next: null },
-			false,
-		);
-		expect(page.markers).toEqual([]);
-		expect(page.irregular).toEqual(['image/.DS_Store']);
+	test('a markers key is IGNORED (RCY-355: markers come from media.markers only); irregular is kept', () => {
+		for (const markers of [['test3_1'], [], [1], 'x', undefined]) {
+			const page = parseMediaManifestPage({
+				entries: [],
+				irregular: ['image/.DS_Store'],
+				markers,
+				next: null,
+			});
+			expect(page).toEqual({ entries: [], irregular: ['image/.DS_Store'], next: null });
+		}
 	});
 
 	test('a malformed page is publication_host.failed', () => {
-		const ok = { entries: [], irregular: [], markers: [], next: null };
+		const ok = { entries: [], irregular: [], next: null };
 		const bad: unknown[] = [
 			null,
 			'text',
@@ -63,18 +65,16 @@ describe('parseMediaManifestPage', () => {
 			[],
 			{ ...ok, entries: [{ path: 1, size: 1, sha256: SHA }] },
 			{ ...ok, entries: [{ path: 'p', size: '1', sha256: SHA }] },
-			{ ...ok, markers: [1] },
 			{ ...ok, next: 5 },
 			{ ...ok, next: 'bad cursor/with spaces' },
 			{ ...ok, next: '' },
-			{ entries: [], markers: [], next: null }, // irregular missing: a stray would vanish
+			{ entries: [], next: null }, // irregular missing: a stray would vanish
 			{ ...ok, irregular: [1] },
-			{ entries: [], irregular: [], next: null }, // markers missing
 		];
 		expect(bad.length).toBeGreaterThan(10); // anti-vacuity: the refusal table is populated
 		for (const body of bad) {
 			expect(
-				codeOf(() => parseMediaManifestPage(body, true)),
+				codeOf(() => parseMediaManifestPage(body)),
 				JSON.stringify(body),
 			).toBe('publication_host.failed');
 		}
@@ -82,22 +82,21 @@ describe('parseMediaManifestPage', () => {
 });
 
 describe('collectMediaManifest', () => {
-	test('follows cursors to the end; markers come from the first page; irregular from all', async () => {
+	test('follows cursors to the end; entries and irregular from every page (the FILES only)', async () => {
 		const pages = new Map<string | null, MediaManifestPage>([
 			[
 				null,
 				{
 					entries: [{ path: 'a', size: 1, sha256: SHA }],
 					irregular: ['a.lnk'],
-					markers: ['test3_1'],
 					next: 'c1',
 				},
 			],
 			[
 				'c1',
-				{ entries: [{ path: 'b', size: 2, sha256: SHA }], irregular: [], markers: [], next: 'c2' },
+				{ entries: [{ path: 'b', size: 2, sha256: SHA }], irregular: [], next: 'c2' },
 			],
-			['c2', { entries: [], irregular: ['z/.x'], markers: [], next: null }],
+			['c2', { entries: [], irregular: ['z/.x'], next: null }],
 		]);
 		const asked: (string | null)[] = [];
 		const manifest = await collectMediaManifest(async (cursor) => {
@@ -111,7 +110,6 @@ describe('collectMediaManifest', () => {
 				{ path: 'b', size: 2, sha256: SHA },
 			],
 			irregular: ['a.lnk', 'z/.x'],
-			markers: ['test3_1'],
 		});
 	});
 
@@ -126,7 +124,7 @@ describe('collectMediaManifest', () => {
 		expect(spread, 'the page no longer passes the spread limit — enlarge it').toThrow(RangeError);
 		const bounds = { maxEntries: size, maxChars: size * 2, maxPages: 2 };
 		const manifest = await collectMediaManifest(
-			async () => ({ entries: [], irregular: oversize, markers: [], next: null }),
+			async () => ({ entries: [], irregular: oversize, next: null }),
 			'h',
 			bounds,
 		);
@@ -135,7 +133,7 @@ describe('collectMediaManifest', () => {
 
 	test('a repeated cursor is refused (an agent paging in a loop never hangs the reconcile)', async () => {
 		await expect(
-			collectMediaManifest(async () => ({ entries: [], irregular: [], markers: [], next: 'c1' })),
+			collectMediaManifest(async () => ({ entries: [], irregular: [], next: 'c1' })),
 		).rejects.toMatchObject({ code: 'publication_host.failed' });
 	});
 });
@@ -155,7 +153,7 @@ describe('RCX-077: the manifest walk is bounded — an agent cannot fill the wor
 				size: 1,
 				sha256: SHA,
 			}));
-			return { entries, irregular: [], markers: [], next: `c${asked}` };
+			return { entries, irregular: [], next: `c${asked}` };
 		};
 		return { fetchPage, asked: () => asked };
 	}
@@ -183,7 +181,7 @@ describe('RCX-077: the manifest walk is bounded — an agent cannot fill the wor
 		const fetchPage = async (): Promise<MediaManifestPage> => {
 			asked += 1;
 			const irregular = Array.from({ length: 20 }, (_, index) => `l${asked}_${index}`);
-			return { entries: [], irregular, markers: [], next: `c${asked}` };
+			return { entries: [], irregular, next: `c${asked}` };
 		};
 		await expect(collectMediaManifest(fetchPage, 'h', BOUNDS)).rejects.toMatchObject({
 			message: expect.stringContaining('more than 50 entries'),
@@ -199,7 +197,6 @@ describe('RCX-077: the manifest walk is bounded — an agent cannot fill the wor
 		const irregularOnly = async (): Promise<MediaManifestPage> => ({
 			entries: [],
 			irregular: ['x'.repeat(4_001)],
-			markers: [],
 			next: null,
 		});
 		await expect(collectMediaManifest(irregularOnly, 'h', BOUNDS)).rejects.toMatchObject({
@@ -216,7 +213,7 @@ describe('RCX-077: the manifest walk is bounded — an agent cannot fill the wor
 				size: 1,
 				sha256: SHA,
 			}));
-			return { entries, irregular: [], markers: [], next: asked < 5 ? `c${asked}` : null };
+			return { entries, irregular: [], next: asked < 5 ? `c${asked}` : null };
 		};
 		const manifest = await collectMediaManifest(fetchPage, 'h', BOUNDS);
 		expect(manifest.entries.length).toBe(BOUNDS.maxEntries);
@@ -281,7 +278,7 @@ describe('RCX-077: the manifest walk is bounded — an agent cannot fill the wor
 					);
 					const entries = listed === MEDIA_MANIFEST_PAGE_LIMIT ? full : full.slice(0, listed);
 					const last = asked >= fullPages + trailingEmpty;
-					return { entries, irregular: [], markers: [], next: last ? null : `c${asked}` };
+					return { entries, irregular: [], next: last ? null : `c${asked}` };
 				},
 			};
 		};

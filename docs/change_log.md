@@ -267,6 +267,19 @@ Merged since the last release; these ship with the next one.
     asks you to remove the hand map yourself, and it never removes a host-map file it did not
     create. See [the troubleshooting entry](./install/publication_host_troubleshooting.md#init-web-nginx-manual-map).
 
+- **Copying media to a publication host keeps working on archives with about a million published records.**
+
+    Dédalo read the list of published records a copy-mode publication host holds as one block on the
+    first page of the host's media list. On an archive of roughly 0.8 to 1 million published records
+    with public media that block passed the 16 MiB a single answer may carry, and from then on every
+    copy round, every check of a removal and every withdrawal of a record unpublished elsewhere failed
+    for that host. Dédalo now reads that list page by page, 5 000 records at a time, within the same
+    limits as the media list (`DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_ENTRIES` and `…_MAX_CHARS`).
+    Update the publication host's agent together with Dédalo: an agent too old to page the list
+    answers that the route does not exist.
+
+    Wire contract: `WC-2026-12-11-publication-agent-media-markers-paged`.
+
 - **RDF publication follows links only as deep as the configured resolution levels.**
 
     An RDF element whose class links to itself (a person's related persons, a term's related terms) copied the whole chain of linked records into every published document, however deep it went, and such a run could occupy a publication runner for hours. Linked records are now followed only as many steps as `DEDALO_DIFFUSION_RESOLVE_LEVELS` (or the run's *levels*) allows — the limit that already applied to how many records each link adds. A link is examined over at most its limit plus 1 000 skipped references and one document holds at most 10 000 linked records; reaching either is reported in the run report.

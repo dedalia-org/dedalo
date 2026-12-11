@@ -83,6 +83,7 @@ export const AGENT_PATHS: readonly string[] = Object.freeze([
 	'/v1/releases/v1/rollback',
 	'/v1/releases/v2/rollback',
 	'/v1/media/manifest',
+	'/v1/media/markers',
 	'/v1/media/file',
 	'/v1/media/delete',
 	'/v1/media/mark',
@@ -158,13 +159,20 @@ const MEDIA_PATH_RULE: QueryValueRule = Object.freeze({ test: isAgentMediaRelpat
  * THE ONLY QUERY KEYS ANY ROUTE TAKES, each with its value grammar (anchored, no flags).
  * A route absent here takes no query. The manifest cursor is the agent's own opaque
  * base64url (publication/host_agent/src/media/copy.ts CURSOR, same bound); the limit is
- * a plain decimal (the agent bounds it 1–5000).
+ * a plain decimal (the agent bounds it 1–5000). `markers=0` asks a manifest page WITHOUT the
+ * `pub/` markers (the only value the agent takes); the markers page through `media.markers`,
+ * whose cursor is a marker key — the last key of the previous page (RCX-210, RCY-355).
  */
 export const AGENT_QUERY_GRAMMAR: Readonly<
 	Record<string, Readonly<Record<string, QueryValueRule>>>
 > = Object.freeze({
 	'/v1/media/manifest': Object.freeze({
 		cursor: /^[A-Za-z0-9_-]{1,2000}$/,
+		limit: /^[1-9][0-9]{0,3}$/,
+		markers: /^0$/,
+	}),
+	'/v1/media/markers': Object.freeze({
+		cursor: /^[a-z0-9]+_[0-9]+$/,
 		limit: /^[1-9][0-9]{0,3}$/,
 	}),
 	'/v1/media/file': Object.freeze({ path: MEDIA_PATH_RULE }),

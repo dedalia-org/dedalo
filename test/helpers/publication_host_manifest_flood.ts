@@ -37,7 +37,6 @@ export function floodPage(n: number, plan: Pick<FloodPlan, 'perPage' | 'last'>):
 	return {
 		entries: [],
 		irregular: new Array<string>(plan.perPage).fill('x'),
-		markers: [],
 		next: n >= plan.last ? null : `f${n + 1}`,
 	};
 }
