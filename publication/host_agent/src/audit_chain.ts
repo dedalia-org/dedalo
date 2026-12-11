@@ -17,7 +17,17 @@
  * START line, LINKS the live file aside (`.sealing.jsonl`), RENAMES the ready agent-owned file over
  * the path (one atomic step: never an instant without a trail) and sets +a on it. An append that
  * opened the old file but locks after that sees another inode and starts again on the new file;
- * the seal reads the old inode under an exclusive lock again. The START line
+ * the seal reads the old inode under an exclusive lock again.
+ *
+ * NO WRITE REACHES THE SEGMENT ONCE IT IS SET ASIDE (RCY-101). +a must come off the live inode for
+ * the link and the rename (Linux refuses both on an append-only inode) — the one instant an agent
+ * descriptor could clear O_APPEND, and the old inode stayed the agent's, open-by-path writable,
+ * until the seal. So, under the lock: FIRST the live bytes are CAPTURED while +a still holds (their
+ * length and sha256 in root's 0400 `.sealing.capture.json`); then the link and the rename; then the
+ * sealing inode is SEIZED (root:root 0400) and made append-only again — all before the lock is
+ * released. The seal proves the file still begins with the captured bytes, or refuses and keeps it
+ * as evidence; bytes past the capture (a writer that bypassed the lock) are sealed and said.
+ * The START line
  * (`{"audit_chain":"start",…}`) is stamped under the lock, so every entry dated after it is in the
  * new file: a reader that reaches it knows the lines before it are sealed (init/pair.ts).
  *
@@ -27,7 +37,8 @@
  *
  * A CRASH MID-ROTATION is finished by the next run, at any step: a `.sealing.jsonl` the head
  * already covers (its content sha256 is the head's `content_sha256`: sealed, crashed before the
- * unlink) is only unlinked; any other is sealed; a `.next.jsonl` that never replaced the live file
+ * unlink) is only unlinked; any other is seized (root 0400, +a) BEFORE it is read, then sealed
+ * against its capture; a capture with no sealing file (crashed before the link) is dropped; a `.next.jsonl` that never replaced the live file
  * is removed. EVERY run then re-asserts +a on the live file (a crash or a failed chattr after the
  * rename would otherwise leave it truncatable until the next rotation).
  *
@@ -61,6 +72,8 @@ export const SEGMENT_DIR = 'segments';
 export const CHAIN_HEAD = 'chain.head';
 export const SEALING_NAME = '.sealing.jsonl';
 export const NEXT_NAME = '.next.jsonl';
+/** Root's record of the bytes the swap captured under the lock (RCY-101): `{bytes, sha256}`, root 0400. */
+export const CAPTURE_NAME = '.sealing.capture.json';
 export const ROTATE_LOCK = '.rotate.lock';
 /** Rotate at this size, whatever the age. */
 export const ROTATE_BYTES = 64 * 1024 * 1024;
@@ -70,6 +83,7 @@ const LOCK_ROUNDS = 120;
 /** The instants of a rotation a gate may land on (an append, or a crash: a throw). */
 export type ChainStep =
 	| 'locked'
+	| 'captured'
 	| 'append-off'
 	| 'linked'
 	| 'renamed'
@@ -86,6 +100,11 @@ export interface AttrOps {
 
 export interface ChainIo {
 	readonly attr: AttrOps;
+	/**
+	 * Make a file root's alone: root:root, 0400 (RCY-101 — the old live inode, still the agent's,
+	 * is seized before the lock is released). Root's chown on a host; the drill records it.
+	 */
+	seize(path: string): void;
 	now(): Date;
 	/** Wait between two size reads of the sealing file (an in-flight append settling). */
 	settle(): void;
@@ -110,6 +129,14 @@ interface SealHeader {
 	readonly sealed_at: string;
 	readonly bytes: number;
 	readonly lines: number;
+	/** The bytes captured under the lock (CAPTURE_NAME); `bytes` beyond it came from a writer that bypassed the lock. */
+	readonly captured_bytes?: number;
+}
+
+/** What the swap captured of the old live inode, under the exclusive lock, +a still on (RCY-101). */
+interface Capture {
+	readonly bytes: number;
+	readonly sha256: string;
 }
 
 interface Head extends ChainLink {
@@ -271,6 +298,8 @@ function swapLive(dir: string, io: ChainIo, seq: number, after: string | null): 
 	try {
 		exclusiveLock(fd, live, io);
 		io.window?.('locked');
+		captureLive(dir, fd);
+		io.window?.('captured');
 		const next = prepareNext(dir, live, seq, io, after);
 		io.attr.appendOnly(live, false);
 		io.window?.('append-off');
@@ -279,22 +308,74 @@ function swapLive(dir: string, io: ChainIo, seq: number, after: string | null): 
 		renameSync(next, live);
 		io.window?.('renamed');
 		io.attr.appendOnly(live, true);
+		protectSealing(sealing, io);
 		io.window?.('swapped');
 	} finally {
 		closeSync(fd); // releases the lock: a waiting append finds another inode and reopens
 	}
 }
 
-/** The sealing file's bytes, read under an exclusive lock (no append can still be in it). */
-function readSealing(sealing: string, io: ChainIo): Buffer {
+/**
+ * THE CAPTURE (RCY-101). Under the exclusive lock and while the live inode is still append-only,
+ * its bytes are exactly the trail: no append is in flight (the lock), and no descriptor can rewrite
+ * or truncate an append-only inode. Their length and sha256 go into a root 0400 record BEFORE +a
+ * comes off for the link and the rename — the instant a descriptor the agent opened earlier could
+ * clear O_APPEND, or a path open could write. The seal then proves the sealing file still begins
+ * with exactly these bytes, or refuses (sealPending).
+ */
+function captureLive(dir: string, fd: number): void {
+	const content = readFileSync(fd);
+	const capture: Capture = { bytes: content.length, sha256: sha256(content) };
+	writeRootFile(join(dir, CAPTURE_NAME), `${JSON.stringify(capture)}\n`, 0o400);
+}
+
+/** The capture of the pending seal, or null (none: a sealing file from before RCY-101). */
+function readCapture(dir: string): Capture | null {
+	const path = join(dir, CAPTURE_NAME);
+	if (!existsSync(path)) return null;
+	return JSON.parse(readFileSync(path, 'utf8')) as Capture;
+}
+
+/**
+ * The old live inode, now `.sealing.jsonl`, becomes root's alone and append-only BEFORE the lock
+ * is released (RCY-101): the agent account can no longer open it for writing, and no descriptor
+ * can truncate or rewrite it. Also every leftover a crash left (recover), before it is read.
+ */
+function protectSealing(sealing: string, io: ChainIo): void {
+	io.seize(sealing);
+	io.attr.appendOnly(sealing, true);
+}
+
+/**
+ * The sealing file's bytes, proved against the capture: they must BEGIN with exactly the captured
+ * bytes, or the seal is refused and the file kept as evidence (root 0400 +a). Bytes beyond the
+ * capture came from a writer that bypassed the append lock: they are sealed too (evidence), and
+ * said. Read under an exclusive lock (belt: no honest append can still be in it).
+ */
+function readSealing(dir: string, sealing: string, io: ChainIo): { content: Buffer; captured: number | null } {
 	const fd = openSync(sealing, FS.O_RDONLY | FS.O_NOFOLLOW);
+	let content: Buffer;
 	try {
 		exclusiveLock(fd, sealing, io);
 		quiesce(sealing, io);
-		return readFileSync(sealing);
+		content = readFileSync(fd);
 	} finally {
 		closeSync(fd);
 	}
+	const capture = readCapture(dir);
+	if (capture === null) return { content, captured: null };
+	const head = content.subarray(0, capture.bytes);
+	if (head.length !== capture.bytes || sha256(head) !== capture.sha256) {
+		throw new Error(
+			`audit rotate: '${sealing}' no longer begins with the ${capture.bytes} bytes captured under the lock (sha256 ${capture.sha256}) — it was rewritten after the swap: refused to seal; the file is kept, root's and append-only, as evidence`,
+		);
+	}
+	if (content.length > capture.bytes) {
+		io.say(
+			`[audit-rotate] WARNING: ${content.length - capture.bytes} byte(s) reached '${sealing}' after the capture — a writer bypassed the append lock; sealed as evidence`,
+		);
+	}
+	return { content, captured: capture.bytes };
 }
 
 function countLines(content: Uint8Array): number {
@@ -306,7 +387,7 @@ function countLines(content: Uint8Array): number {
 /** Seal `.sealing.jsonl` as segment `seq`: header + content, gzip, 0400, +i; then the head. */
 function sealPending(dir: string, io: ChainIo): Head {
 	const sealing = join(dir, SEALING_NAME);
-	const content = readSealing(sealing, io);
+	const { content, captured } = readSealing(dir, sealing, io);
 	const prev = readHead(dir);
 	const seq = (prev?.seq ?? 0) + 1;
 	const header: SealHeader = {
@@ -316,6 +397,7 @@ function sealPending(dir: string, io: ChainIo): Head {
 		sealed_at: io.now().toISOString(),
 		bytes: content.length,
 		lines: countLines(content),
+		...(captured === null ? {} : { captured_bytes: captured }),
 	};
 	const sealed = gzipSync(Buffer.concat([Buffer.from(`${JSON.stringify(header)}\n`), content]));
 	const segments = join(dir, SEGMENT_DIR);
@@ -338,9 +420,21 @@ function sealPending(dir: string, io: ChainIo): Head {
 	// the head is flushed (writeRootFile: file + directory) before the only other copy goes
 	writeRootFile(join(dir, CHAIN_HEAD), `${JSON.stringify(head)}\n`, 0o444);
 	io.window?.('head');
-	unlinkSync(sealing);
+	dropSealing(dir, sealing, io);
 	io.say(`[audit-rotate] sealed ${name} (${header.lines} lines, sha256 ${head.sha256})`);
 	return head;
+}
+
+/** The sealing link goes (its +a first: an append-only inode cannot be unlinked), then its capture. */
+function dropSealing(dir: string, sealing: string, io: ChainIo): void {
+	io.attr.appendOnly(sealing, false);
+	unlinkSync(sealing);
+	dropCapture(dir);
+}
+
+function dropCapture(dir: string): void {
+	const path = join(dir, CAPTURE_NAME);
+	if (existsSync(path)) unlinkSync(path);
 }
 
 /** A crash's leftovers: a pending seal is finished; a ready file that never swapped is removed. */
@@ -356,17 +450,24 @@ function recover(dir: string, io: ChainIo): void {
 		// (review of f625296fa1 #6). Never rename the stale ready file over the live trail.
 		if (existsSync(next)) unlinkSync(next);
 		unlinkSync(sealing);
+		dropCapture(dir);
 		io.attr.appendOnly(live, true);
 		io.say(`[audit-rotate] an interrupted swap was undone; the rotation runs again`);
 		return;
 	} else if (existsSync(next)) {
 		unlinkSync(next);
 	}
-	if (!existsSync(sealing)) return;
+	if (!existsSync(sealing)) {
+		// crashed after the capture, before the link: nothing was set aside
+		dropCapture(dir);
+		return;
+	}
+	// a crash after the rename may have left the old inode the agent's: root's before any read
+	protectSealing(sealing, io);
 	// sealed, head written, crashed before the unlink: the head already covers it — never twice
 	const head = readHead(dir);
 	if (head?.content_sha256 !== undefined && head.content_sha256 === sha256(readFileSync(sealing))) {
-		unlinkSync(sealing);
+		dropSealing(dir, sealing, io);
 		io.say(`[audit-rotate] ${SEALING_NAME} was already sealed as ${head.name}: removed`);
 		return;
 	}

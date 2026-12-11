@@ -21,6 +21,8 @@ import {
 	truncateSync,
 	unlinkSync,
 	writeFileSync,
+	writeSync,
+	closeSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,6 +32,7 @@ import { appendTrailLine, gateSeams, MAX_REOPENS } from '../src/audit_append';
 import { flockIo } from '../src/provision/flock';
 import {
 	addMonths,
+	CAPTURE_NAME,
 	CHAIN_HEAD,
 	type ChainIo,
 	type ChainStep,
@@ -76,6 +79,10 @@ function drillIo(clock: { now: Date }): ChainIo & { calls: string[] } {
 				calls.push(`${on ? '+a' : '-a'} ${path.split('/').slice(-2).join('/')}`),
 			immutable: (path, on) =>
 				calls.push(`${on ? '+i' : '-i'} ${path.split('/').slice(-2).join('/')}`),
+		},
+		seize: (path) => {
+			chmodSync(path, 0o400);
+			calls.push(`seize ${path.split('/').slice(-2).join('/')}`);
 		},
 		now: () => clock.now,
 		settle: () => Bun.sleepSync(20),
@@ -189,13 +196,18 @@ describe('audit rotation — the real drill', () => {
 		const io = drillIo(clock);
 		const head = rotateAudit(dir, io);
 		expect(head?.seq).toBe(1);
-		// the order: +a re-asserted, -a the live file, +a the one renamed over it, +i the segment
+		// the order: +a re-asserted, -a the live file, +a the one renamed over it, the set-aside inode
+		// seized and +a (RCY-101), +i the segment, -a the sealing link only to unlink it
 		expect(io.calls).toEqual([
 			`+a ${base(dir)}/audit.jsonl`,
 			`-a ${base(dir)}/audit.jsonl`,
 			`+a ${base(dir)}/audit.jsonl`,
+			`seize ${base(dir)}/${SEALING_NAME}`,
+			`+a ${base(dir)}/${SEALING_NAME}`,
 			`+i segments/${segmentName(1)}`,
+			`-a ${base(dir)}/${SEALING_NAME}`,
 		]);
+		expect(existsSync(join(dir, CAPTURE_NAME))).toBe(false);
 		const one = sealed(dir, 1);
 		expect(one.header).toMatchObject({
 			audit_chain: 'seal',
@@ -356,8 +368,96 @@ describe('audit rotation — the real drill', () => {
 		for (const path of [...kept, live(dir)]) expect(readFileSync(path, 'utf8')).not.toContain('lost?');
 	});
 
+	// RCY-101: the set-aside inode is the agent's own file with +a off for an instant. Whatever its
+	// owner writes into it after the capture — by path or through a descriptor opened earlier —
+	// never becomes a sealed segment that verifies as intact.
+	const forgeries: Array<[string, (dir: string, fd: number) => void]> = [
+		['truncated by path', (dir) => truncateSync(join(dir, SEALING_NAME), 0)],
+		['rewritten by path', (dir) => writeFileSync(join(dir, SEALING_NAME), '{"forged":1}\n')],
+		['rewritten in place through an earlier descriptor', (_dir, fd) => writeSync(fd, 'XXXX', 0)],
+	];
+	for (const [how, forge] of forgeries) {
+		test(`RCY-101: the sealing file ${how} after the capture → refused, nothing sealed, kept as evidence`, () => {
+			const dir = scratch();
+			seed(dir);
+			const fd = openSync(live(dir), 'r+'); // the agent's descriptor, opened before the rotation
+			const io = drillIo({ now: new Date('2026-12-06T00:00:00Z') });
+			try {
+				expect(() =>
+					rotateAudit(dir, {
+						...io,
+						window(step: ChainStep) {
+							if (step !== 'renamed') return;
+							chmodSync(join(dir, SEALING_NAME), 0o600); // the owner, before root seized it
+							forge(dir, fd);
+						},
+					}),
+				).toThrow('no longer begins with the');
+			} finally {
+				closeSync(fd);
+			}
+			expect(existsSync(join(dir, CHAIN_HEAD))).toBe(false);
+			expect(existsSync(join(dir, SEGMENT_DIR, segmentName(1)))).toBe(false);
+			expect(existsSync(join(dir, SEALING_NAME))).toBe(true);
+			// seized and +a BEFORE the lock went (the swap's last step), not later
+			expect(io.calls.slice(0, 5)).toEqual([
+				`+a ${base(dir)}/audit.jsonl`,
+				`-a ${base(dir)}/audit.jsonl`,
+				`+a ${base(dir)}/audit.jsonl`,
+				`seize ${base(dir)}/${SEALING_NAME}`,
+				`+a ${base(dir)}/${SEALING_NAME}`,
+			]);
+			// every later run refuses too: never sealed as intact
+			expect(() => rotateAudit(dir, drillIo({ now: new Date('2026-12-06T00:00:00Z') }))).toThrow(
+				'no longer begins with the',
+			);
+		});
+	}
+
+	test('RCY-101: bytes appended past the capture by a writer that bypassed the lock are sealed as evidence and said', () => {
+		const dir = scratch();
+		seed(dir);
+		const before = readFileSync(live(dir));
+		const said: string[] = [];
+		rotateAudit(dir, {
+			...drillIo({ now: new Date('2026-12-06T00:00:00Z') }),
+			say: (line) => said.push(line),
+			window(step: ChainStep) {
+				if (step === 'renamed') appendFileSync(join(dir, SEALING_NAME), '{"late":1}\n');
+			},
+		});
+		const one = sealed(dir, 1);
+		expect(one.header).toMatchObject({ captured_bytes: before.length, bytes: before.length + 11 });
+		expect(one.body).toBe(`${before.toString('utf8')}{"late":1}\n`);
+		expect(said.join('\n')).toContain('bypassed the append lock');
+		expect(verifyChain(dir).ok).toBe(true);
+	});
+
+	test('RCY-101: a crash after the rename leaves the old inode the agent\'s; the next run seizes it BEFORE reading, then proves the capture', () => {
+		const dir = scratch();
+		seed(dir);
+		const now = { now: new Date('2026-12-06T00:00:00Z') };
+		expect(() =>
+			rotateAudit(dir, {
+				...drillIo(now),
+				window(step: ChainStep) {
+					if (step === 'renamed') throw new Error('crash at renamed');
+				},
+			}),
+		).toThrow('crash at renamed');
+		writeFileSync(join(dir, SEALING_NAME), '{"forged":1}\n'); // the owner, in the crash's window
+		const io = drillIo(now);
+		expect(() => rotateAudit(dir, io)).toThrow('no longer begins with the');
+		expect(io.calls.slice(0, 2)).toEqual([
+			`seize ${base(dir)}/${SEALING_NAME}`,
+			`+a ${base(dir)}/${SEALING_NAME}`,
+		]);
+		expect(existsSync(join(dir, CHAIN_HEAD))).toBe(false);
+	});
+
 	const STEPS: ChainStep[] = [
 		'locked',
+		'captured',
 		'append-off',
 		'linked',
 		'renamed',

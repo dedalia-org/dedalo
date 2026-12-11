@@ -214,3 +214,34 @@ Mutants red (8):
 - a `writeFileSync` and a `createWriteStream` on the trail under `provision/`.
 
 NEEDS: the EL re-record, because `src/audit_append.ts` (an input) changed. The parent owns it at the beta checkpoint.
+
+## Addendum 2026-12-11 — RCY-101 (delta re-audit, C7b): the set-aside inode is sealed as captured
+
+Shape changes on the host (`src/audit_chain.ts`):
+- **The capture.** Under the exclusive lock and while the live inode is still `+a`, root reads its
+  bytes and writes `<audit>/.sealing.capture.json` (`{bytes, sha256}`, root 0400) BEFORE `-a` for
+  the link and the rename. New `ChainStep` `captured` (between `locked` and `append-off`).
+- **The seize.** After the rename, still under the lock: `.sealing.jsonl` becomes `root:root 0400`
+  (`ChainIo.seize`, a new required member; root's `chown` + `chmod` in `ROOT_IO`) and `+a` again.
+  The seal unsets `+a` on it only to unlink it, then drops the capture.
+- **The proof.** The seal refuses (throws; the file stays root's and append-only as evidence; every
+  later run refuses again) unless the sealing file BEGINS with exactly the captured bytes. Bytes past
+  the capture (a writer that bypassed the append lock) are sealed too, with a journal WARNING; the
+  seal header gains optional `captured_bytes` (absent for a sealing file left by an older agent).
+- **Recovery** seizes and `+a`s any leftover `.sealing.jsonl` BEFORE it reads it; a capture with no
+  sealing file (a crash between the capture and the link) is dropped; the half-swap undo drops it too.
+
+Why: `-a` must come off for `link`/`rename` (Linux refuses both on an append-only inode). In that
+instant an agent descriptor could clear `O_APPEND`, and the old inode stayed the agent's (0600,
+open-by-path writable) until the seal — so the agent account could rewrite or truncate a whole
+month before root chain-hashed it, and `verifyChain` said intact.
+
+Gates: `tests/audit_chain.test.ts` — the sealing file truncated by path, rewritten by path, and
+rewritten in place through a descriptor opened before the rotation, each in the `renamed` window →
+refused, no head, no segment, file kept, seize + `+a` recorded BEFORE the swap ends; bytes appended
+past the capture → sealed with `captured_bytes`, warned; a crash at `renamed` then a forgery → the
+next run seizes first, then refuses; `captured` joins the crash-at-every-step legs; the swap's
+attribute order pinned. Mutants: capture proof skipped → 5 red; seize dropped from the swap → 4 red.
+
+NEEDS (EL VM drill): `lsattr` on the sealing inode during a held rotation shows `a`, `stat` shows
+root:root 0400; the agent account's `truncate` on it gets EPERM.
