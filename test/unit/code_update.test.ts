@@ -35,6 +35,7 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { crc32 as zlibCrc32 } from 'node:zlib';
 import { dirname, join } from 'node:path';
 import * as realConfigModule from '../../src/config/config.ts';
 import { config } from '../../src/config/config.ts';
@@ -125,6 +126,51 @@ afterAll(() => {
  * the swap refuses a quarantine that calls itself anything but the release the
  * request names (refuseForeignQuarantine).
  */
+/**
+ * A STORE-only zip written byte by byte (APPNOTE local header + central
+ * directory + end record), names taken VERBATIM — the only way to plant a
+ * `..` / `.` / absolute / backslash entry name (RCY-407). Test-only: not an
+ * engine encoder (the zip_encoder census scans src/ and tools/).
+ */
+function storedZip(entries: ReadonlyArray<readonly [string, string]>): Buffer {
+	const locals: Buffer[] = [];
+	const centrals: Buffer[] = [];
+	let offset = 0;
+	for (const [name, body] of entries) {
+		const nameBytes = Buffer.from(name, 'utf8');
+		const data = Buffer.from(body, 'utf8');
+		const crc = zlibCrc32(data);
+		const local = Buffer.alloc(30);
+		local.writeUInt32LE(0x04034b50, 0);
+		local.writeUInt16LE(20, 4);
+		local.writeUInt32LE(crc, 14);
+		local.writeUInt32LE(data.length, 18);
+		local.writeUInt32LE(data.length, 22);
+		local.writeUInt16LE(nameBytes.length, 26);
+		const central = Buffer.alloc(46);
+		central.writeUInt32LE(0x02014b50, 0);
+		central.writeUInt16LE((3 << 8) | 20, 4); // made by: unix
+		central.writeUInt16LE(20, 6);
+		central.writeUInt32LE(crc, 16);
+		central.writeUInt32LE(data.length, 20);
+		central.writeUInt32LE(data.length, 24);
+		central.writeUInt16LE(nameBytes.length, 28);
+		central.writeUInt32LE((0o100644 << 16) >>> 0, 38);
+		central.writeUInt32LE(offset, 42);
+		locals.push(local, nameBytes, data);
+		centrals.push(central, nameBytes);
+		offset += local.length + nameBytes.length + data.length;
+	}
+	const centralBytes = Buffer.concat(centrals);
+	const end = Buffer.alloc(22);
+	end.writeUInt32LE(0x06054b50, 0);
+	end.writeUInt16LE(entries.length, 8);
+	end.writeUInt16LE(entries.length, 10);
+	end.writeUInt32LE(centralBytes.length, 12);
+	end.writeUInt32LE(offset, 16);
+	return Buffer.concat([...locals, centralBytes, end]);
+}
+
 async function buildReleaseZip(
 	dir: string,
 	extra?: (codeDir: string) => void,
@@ -357,6 +403,48 @@ describe('archive hardening', () => {
 		});
 		await child.exited;
 		expect(await preValidateArchive(zipPath)).toContain('unsafe archive entry');
+	});
+
+	// RCY-407: the leg above plants a name WITHOUT the prefix, so it measures the
+	// prefix rule only. These legs carry the prefix and break the name another
+	// way, each aimed at ONE clause of entryNameIsSafe. The archives are written
+	// by `storedZip` (below, bytes by hand) because the `zip` CLI and the engine's
+	// own encoder both normalize or refuse such names — they could never plant
+	// one. Mutation-checked 2026-12-11: deleting the '..' clause, the '.' clause or
+	// the backslash normalization each turns exactly its leg red. The absolute
+	// clause is SUBSUMED by the prefix rule (no absolute name starts with
+	// `dedalo_code/`), so its legs stay green under that one mutation and red
+	// only when the prefix rule goes too — they pin the outcome, not the clause.
+	const UNSAFE_PREFIXED_NAMES: ReadonlyArray<readonly [string, string]> = [
+		['a `..` segment walks out of the release root', 'dedalo_code/../evil'],
+		['a deep `..` segment walks out of the release root', 'dedalo_code/src/../../evil'],
+		['a `.` segment', 'dedalo_code/./x'],
+		['a backslash `..` (Windows separator) walks out', 'dedalo_code/..\\evil'],
+		['an absolute POSIX name', '/dedalo_code/x'],
+		['a drive-letter name', 'C:/dedalo_code/x'],
+	];
+	for (const [label, entryName] of UNSAFE_PREFIXED_NAMES) {
+		test(`preValidateArchive rejects ${label} (${entryName})`, async () => {
+			const dir = join(ROOT, 'slip_names');
+			mkdirSync(dir, { recursive: true });
+			const zipPath = join(dir, `${createHash('sha1').update(entryName).digest('hex')}.zip`);
+			writeFileSync(zipPath, storedZip([['dedalo_code/package.json', '{}'], [entryName, 'x']]));
+			expect(await preValidateArchive(zipPath)).toBe(`unsafe archive entry name: ${entryName}`);
+		});
+	}
+
+	test('control: the hand-written archive with only safe names PASSES (the writer is sound)', async () => {
+		const dir = join(ROOT, 'slip_names');
+		mkdirSync(dir, { recursive: true });
+		const zipPath = join(dir, 'control.zip');
+		writeFileSync(
+			zipPath,
+			storedZip([
+				['dedalo_code/package.json', '{}'],
+				['dedalo_code/src/x.ts', 'x'],
+			]),
+		);
+		expect(await preValidateArchive(zipPath)).toBeNull();
 	});
 
 	test('preValidateArchive rejects a symlink entry', async () => {
