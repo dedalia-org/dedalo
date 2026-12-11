@@ -20,7 +20,9 @@
  *   old engine's one-INSERT-per-record loop is deliberately replaced.
  * - removeRecords(): batched DELETE by section_id; a missing table/database
  *   (errno 1146/1049) is a tolerated no-op — the old engine's delete
- *   posture, kept verbatim.
+ *   posture, kept verbatim. Fails CLOSED (ruling D7): a removal it cannot
+ *   prove complete (a DELETE that threw, markers not withdrawn) answers
+ *   `unconfirmed` — the runner's durable pending debt — never a bare throw.
  * - close(): per-table {table_name, records_affected, records_count} — the
  *   old engine's engine_response.tables shape (lib/types.ts:186), which the
  *   byte-identical client renders.
@@ -33,7 +35,8 @@
  * as a statement waits — a metadata lock held by the public site's long read
  * would otherwise hold the target fence (and every door on it) for MariaDB's
  * default `lock_wait_timeout`, a day. Waited out, the statement fails (errno
- * 1205), the unit rolls back and the run fails loudly.
+ * 1205), the unit rolls back and the run fails loudly — except an unpublish's
+ * DELETE, which removeRecords answers `unconfirmed` (durable pending debt).
  */
 
 import { readString } from '../../config/readers.ts';
@@ -179,13 +182,16 @@ export function rejectedValueError(
 /**
  * Batched DELETE by section_id. A missing table or database means "nothing was
  * ever published there" — a zero-row no-op (oracle errno 1146/1049 posture).
+ * `progress.rows` counts as each statement returns, so a caller that catches a
+ * LATER chunk's failure still knows what the earlier chunks removed.
  */
 async function deleteByIds(
 	runner: SqlRunner,
 	tableName: string,
 	sectionIds: readonly (number | string)[],
+	progress: { rows: number } = { rows: 0 },
 ): Promise<number> {
-	let deletedRows = 0;
+	const before = progress.rows;
 	for (let offset = 0; offset < sectionIds.length; offset += DELETE_BATCH_IDS) {
 		const statement = generateDelete(
 			tableName,
@@ -196,13 +202,22 @@ async function deleteByIds(
 				boundSqlTargetStatement(statement.sql),
 				statement.params,
 			)) as MariadbExecResult;
-			deletedRows += result.affectedRows ?? 0;
+			progress.rows += result.affectedRows ?? 0;
 		} catch (error) {
 			if (isMissingTableError(error) || isMissingDatabaseError(error)) break;
 			throw error;
 		}
 	}
-	return deletedRows;
+	return progress.rows - before;
+}
+
+/** The unconfirmed answer of a removal (RCX-065 / RCY-244): fixed reasons, cause LOG-ONLY. */
+function unconfirmedRemoval(
+	sectionIds: readonly (number | string)[],
+	deleted: number,
+	reason: string,
+): WriteBatchResult {
+	return { written: 0, deleted, unconfirmed: { sectionIds: [...sectionIds], reason } };
 }
 
 class MariadbWriterSession implements WriterSession {
@@ -350,48 +365,103 @@ class MariadbWriterSession implements WriterSession {
 	 * Remove published records (unpublish sentinel + delete propagation). A
 	 * missing table or database means "nothing was ever published there" —
 	 * tolerated as a zero-row no-op (oracle errno 1146/1049 posture).
+	 *
+	 * Fails CLOSED (ruling D7): an unpublish this call cannot PROVE complete comes
+	 * back `unconfirmed`, which the runner turns into a run error AND durable
+	 * dd1758 unpublish_pending debt the retry drain re-runs — never a throw that
+	 * fails the run with no record of what it already removed (RCY-244). That
+	 * covers BOTH halves:
+	 * - the rows: the DELETEs autocommit statement by statement, so a throw after
+	 *   the source DELETE (the global table's DELETE, a later chunk, a dropped
+	 *   connection) leaves the record half-withdrawn — and even the FIRST
+	 *   statement's throw cannot prove it did not commit (a connection lost after
+	 *   the server's commit). A ledgered unpublish is always safe to retry: the
+	 *   DELETE is idempotent and the drain asks the matrix verdict first. The
+	 *   markers are still withdrawn on that path, so the media fails closed now.
+	 * - the markers (RCX-065, WC-2026-10-21-unpublish-markers-durable): a marker
+	 *   left behind keeps the record's media anonymously served, and no automatic
+	 *   reconcile heals it (pub/ is derived FROM dbs/).
 	 */
 	async removeRecords(
 		section: SectionPlan,
 		sectionIds: (number | string)[],
 	): Promise<WriteBatchResult> {
 		if (sectionIds.length === 0) return { written: 0, deleted: 0 };
-
-		const pool = getTargetPool(this.database);
-		const deletedRows = await deleteByIds(pool, section.tableName, sectionIds);
-		this.countersFor(section.tableName).records_affected += deletedRows;
-
-		// The record's global rows leave with it (v6 publication=no :1439-1483).
-		const globalKeys = sectionIds.map((id) => globalRowKey(section.sectionTipo, id));
-		for (const global of section.globalTables ?? []) {
-			const deleted = await deleteByIds(pool, global.schema.tableName, globalKeys);
-			this.countersFor(global.schema.tableName).records_affected += deleted;
-		}
-
-		// S2-31: drop the markers for the unpublished ids. The withdrawal is PART
-		// of the unpublish (WC-2026-10-21-unpublish-markers-durable — the delete
-		// door's rule, now the runner's too, RCX-065): a marker left behind keeps
-		// the record's media anonymously served, and no automatic reconcile heals
-		// it (pub/ is derived FROM dbs/). The ids come back unconfirmed: the
-		// runner reports them and ledgers them pending for the retry drain.
+		const progress = { rows: 0 };
+		let rowsFailed = false;
 		try {
-			await applyTableState(this.database, section.tableName, section.sectionTipo, [], sectionIds);
+			await this.deleteRecordRows(section, sectionIds, progress);
 		} catch (error) {
 			console.error(
-				`[media_index] marker removal failed for ${this.database}.${section.tableName} (rows removed; the unpublish stays pending for the retry queue):`,
+				`[diffusion sql] row removal failed for ${this.database}.${section.tableName} (some rows may be gone; the unpublish stays pending for the retry queue):`,
 				error,
 			);
-			return {
-				written: 0,
-				deleted: deletedRows,
-				unconfirmed: {
-					sectionIds: [...sectionIds],
-					// A fixed sentence: the raw cause is LOG-ONLY (logged just above).
-					reason: 'media markers not withdrawn (cause in the server log)',
-				},
-			};
+			rowsFailed = true;
 		}
-		return { written: 0, deleted: deletedRows };
+		const markersWithdrawn = await this.withdrawMarkers(section, sectionIds);
+		if (rowsFailed) {
+			// A fixed sentence: the raw cause is LOG-ONLY (logged just above).
+			return unconfirmedRemoval(
+				sectionIds,
+				progress.rows,
+				'rows not removed (cause in the server log)',
+			);
+		}
+		if (!markersWithdrawn) {
+			return unconfirmedRemoval(
+				sectionIds,
+				progress.rows,
+				'media markers not withdrawn (cause in the server log)',
+			);
+		}
+		return { written: 0, deleted: progress.rows };
+	}
+
+	/**
+	 * The record's source rows, then its global rows (v6 publication=no
+	 * :1439-1483). `progress` counts the SOURCE rows removed so far.
+	 */
+	private async deleteRecordRows(
+		section: SectionPlan,
+		sectionIds: (number | string)[],
+		progress: { rows: number },
+	): Promise<void> {
+		await this.deleteCounted(section.tableName, sectionIds, progress);
+		const globalKeys = sectionIds.map((id) => globalRowKey(section.sectionTipo, id));
+		for (const global of section.globalTables ?? []) {
+			await this.deleteCounted(global.schema.tableName, globalKeys, { rows: 0 });
+		}
+	}
+
+	/** deleteByIds on the pool, charging the table's counter with what committed — even on a throw. */
+	private async deleteCounted(
+		tableName: string,
+		ids: readonly (number | string)[],
+		progress: { rows: number },
+	): Promise<void> {
+		const before = progress.rows;
+		try {
+			await deleteByIds(getTargetPool(this.database), tableName, ids, progress);
+		} finally {
+			this.countersFor(tableName).records_affected += progress.rows - before;
+		}
+	}
+
+	/** Withdraw the ids' media markers (S2-31) — false when the store refused (cause logged). */
+	private async withdrawMarkers(
+		section: SectionPlan,
+		sectionIds: (number | string)[],
+	): Promise<boolean> {
+		try {
+			await applyTableState(this.database, section.tableName, section.sectionTipo, [], sectionIds);
+			return true;
+		} catch (error) {
+			console.error(
+				`[media_index] marker removal failed for ${this.database}.${section.tableName} (the unpublish stays pending for the retry queue):`,
+				error,
+			);
+			return false;
+		}
 	}
 
 	/** SQL targets publish rows, not files: no artifact ever enters the run manifest. */

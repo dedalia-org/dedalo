@@ -20,7 +20,9 @@
  *       superseded).
  *
  * And the RUNNER's unpublish (removeRecords) that could not withdraw the media
- * markers is a run error AND durable dd1758 debt (RCX-065), never a log line.
+ * markers (RCX-065) — or whose row DELETE threw once a statement may have
+ * committed (RCY-244: markers still withdrawn) — is a run error AND durable
+ * dd1758 debt, never a log line nor a bare throw.
  *
  * Every leg injects ONE failure and asserts the row is not flipped. Situations:
  * the `zzd` diffusion fixture on the SUITE database, a private dd1758 seam
@@ -615,6 +617,118 @@ describe.if(DB_READY)('unpublish fails closed — the fault-injection matrix (D7
 			await pool.unsafe(`DROP TABLE IF EXISTS \`${section.tableName}\``, []).catch(() => {});
 		}
 	}, 60_000);
+
+	/**
+	 * RCY-244: removeRecords that THROWS once a DELETE may have committed. The
+	 * DELETEs autocommit statement by statement, so a failure at the global
+	 * table's DELETE (or a dropped connection) leaves the record half-withdrawn:
+	 * that must come back unconfirmed (durable pending debt), with the markers
+	 * withdrawn anyway (media fails closed) — never a bare throw that fails the
+	 * run with no record of the removal.
+	 */
+	for (const fault of [
+		{ name: 'the GLOBAL table DELETE after the source DELETE committed', at: 'global' },
+		{ name: 'the FIRST (source) DELETE — its commit cannot be disproved', at: 'source' },
+	] as const) {
+		test(`RUNNER: removeRecords that throws at ${fault.name} → unconfirmed, markers withdrawn, durable pending debt (RCY-244)`, async () => {
+			silence();
+			const base = mkdtempSync(join(tmpdir(), 'dedalo_rcy244_rows_'));
+			overrideMediaIndexBaseForTests(base);
+			const tree = await buildVirtualDiffusionTree(readEnv('DEDALO_DIFFUSION_DOMAIN'));
+			if (tree === null) throw new Error('the zzd domain did not resolve after seed');
+			const plan = await compileElementPlan(SQL_ELEMENT_ONE, { tree });
+			if (plan.target.kind !== 'table') throw new Error(`${SQL_ELEMENT_ONE} is not a table plan`);
+			const section = plan.sections.find((entry) => entry.sectionTipo === SQL_SECTION);
+			if (section === undefined) throw new Error(`no ${SQL_SECTION} section in the plan`);
+			const pool = getTargetPool(plan.target.database);
+			// A fresh id (created + deleted here): no other leg's ledger row names it.
+			const sectionId = await insertMatrixRecordWithCounter(TABLE, SQL_SECTION, {
+				data: { label: 'rcy244: a record whose unpublish throws' },
+			});
+			await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`, [
+				SQL_SECTION,
+				sectionId,
+			]);
+			// The global table never exists: only the injected fault answers for it.
+			const globalTable = 'zz_rcy244_global';
+			const withGlobal = {
+				...section,
+				globalTables: [{ schema: { tableName: globalTable } }],
+			} as unknown as typeof section;
+			const failingTable = fault.at === 'global' ? globalTable : section.tableName;
+			const marker = join(
+				base,
+				'dbs',
+				plan.target.database,
+				section.tableName,
+				`${SQL_SECTION}_${sectionId}`,
+			);
+			const published = async (): Promise<number> => {
+				const rows = (await pool.unsafe(
+					`SELECT count(*) AS n FROM \`${section.tableName}\` WHERE section_id = ?`,
+					[sectionId],
+				)) as { n: number | bigint }[];
+				return Number(rows[0]?.n ?? 0);
+			};
+			const original = pool.unsafe.bind(pool);
+			let unsafeSpy: ReturnType<typeof spyOn> | null = null;
+			try {
+				await pool.unsafe(`DROP TABLE IF EXISTS \`${section.tableName}\``, []);
+				const session = await mariadbSqlWriter.open(plan);
+				await session.ensureSchema();
+				await session.writeRows(section, [{ sectionId, lang: 'lg-eng', columns: {} }]);
+				expect(nodeFs.existsSync(marker), 'the publish minted no marker').toBe(true);
+				// The fault: the DELETE on `failingTable` dies (connection lost, errno 2013).
+				unsafeSpy = spyOn(pool, 'unsafe').mockImplementation(((
+					statement: string,
+					params?: unknown[],
+				) => {
+					if (/\bDELETE\s+FROM\b/i.test(statement) && statement.includes(failingTable)) {
+						return Promise.reject(
+							Object.assign(new Error('injected: Lost connection to server during query'), {
+								errno: 2013,
+							}),
+						);
+					}
+					return original(statement, params as never);
+				}) as never);
+
+				const direct = await session.removeRecords(withGlobal, [sectionId]);
+				expect(direct.unconfirmed?.sectionIds).toEqual([sectionId]);
+				expect(direct.unconfirmed?.reason).toBe('rows not removed (cause in the server log)');
+				expect(nodeFs.existsSync(marker), 'the media stayed public after a failed unpublish').toBe(
+					false,
+				);
+				expect(await published()).toBe(fault.at === 'global' ? 0 : 1);
+
+				// Through the runner's door: an error line and one durable pending row.
+				const errorLines: string[] = [];
+				await removeOrLedgerDebt(session, withGlobal, [sectionId], {
+					elementTipo: SQL_ELEMENT_ONE,
+					userId: 77,
+					errorLines,
+				});
+				expect(errorLines).toHaveLength(1);
+				expect(errorLines[0]).toContain('ledgered pending');
+				const owed = (await sql.unsafe(
+					`SELECT count(*)::int AS n FROM "${SCRATCH_ACTIVITY_TABLE}"
+					 WHERE section_tipo = 'dd1758'
+					   AND relation->'dd1763'->0->>'section_id' = $1
+					   AND (relation->'dd1767'->0->>'diffusion_action')::int = $2`,
+					[String(sectionId), DIFFUSION_ACTION.unpublishPending],
+				)) as { n: number }[];
+				expect(owed[0]?.n).toBe(1);
+				unsafeSpy.mockRestore();
+				unsafeSpy = null;
+				await session.close();
+			} finally {
+				unsafeSpy?.mockRestore();
+				overrideMediaIndexBaseForTests(null);
+				rmSync(base, { recursive: true, force: true });
+				await pool.unsafe(`DROP TABLE IF EXISTS \`${section.tableName}\``, []).catch(() => {});
+			}
+		}, 60_000);
+	}
 
 	test('RUNNER control: a removal the writer proves complete ledgers nothing', async () => {
 		const errorLines: string[] = [];
