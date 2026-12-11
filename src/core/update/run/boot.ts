@@ -15,7 +15,7 @@
 
 import type { BootSchemaVerdict } from '../../../../install/db/migrate.ts';
 import { sql } from '../../db/postgres.ts';
-import { confirmBootedCodeUpdate } from '../boot_confirm.ts';
+import { type BootConfirmOutcome, confirmBootedCodeUpdate } from '../boot_confirm.ts';
 import type { DataVersionState } from '../boot_state.ts';
 import { DEDALO_ENGINE_VERSION } from '../build_stamp.ts';
 import { INSTALLED_DIGEST } from '../install_stamp.ts';
@@ -182,14 +182,53 @@ export interface BootSchemaSeams {
 	readRun: () => Promise<BootRun | null>;
 	/** Called with the run read, when there is one (production: recordUpdateRunFacts). */
 	recordRun: (run: BootRun) => void;
-	/** Classify the installed data version — read BEFORE any migration (RCX-069). */
-	readDataVersion: () => Promise<DataVersionState>;
+	/**
+	 * Classify the installed data version — read BEFORE any migration (RCX-069).
+	 * `null`: the read FAILED (RCY-079/113) — retried, never classified as migratable.
+	 */
+	readDataVersion: () => Promise<DataVersionState | null>;
 	/** Re-read the data version into the state /health reports. */
 	refreshDataVersion: () => Promise<void>;
-	/** The boot schema migrations (production: runBootSchema + its recorded verdict). */
-	runMigrations: () => Promise<void>;
+	/**
+	 * The boot schema migrations (production: runBootSchema + its recorded verdict).
+	 * `unreached`: the run failed AND the database no longer answers — an outage,
+	 * not a schema verdict: nothing was recorded, no sentinel was touched (RCY-113).
+	 */
+	runMigrations: () => Promise<'ran' | 'unreached'>;
 	/** The derived search-store self-provisioning (DDL + one-time backfill). */
 	provisionSearchStores: () => Promise<void>;
+	/** The wait between two data-version reads (production: Bun.sleep). */
+	wait: (ms: number) => Promise<void>;
+	/**
+	 * The database could not be reached pre-listen (RCY-113): end THIS process for a
+	 * supervised restart (production: scheduleServerRestart, exit 75, never resolving)
+	 * — a process that serves without having classified its database would either
+	 * stay green over an unmigrated schema or latch a red no restart clears.
+	 */
+	databaseUnreached: (reason: string) => Promise<void>;
+}
+
+/**
+ * RCY-113: the waits between two pre-listen data-version reads when the database
+ * does not answer (≈107 s in all) — then the process exits for a supervised
+ * restart. Long enough that a restart loop never trips systemd's start limit
+ * (deploy/dedalo-ts.service: 5 starts / 300 s); short enough that a host reboot
+ * racing PostgreSQL's start settles in the first attempts.
+ */
+export const BOOT_DATA_VERSION_RETRY_MS: readonly number[] = Object.freeze([
+	2_000, 5_000, 10_000, 30_000, 60_000,
+]);
+
+/** The pre-listen read, retried while the database does not answer; null when it never did. */
+async function readDataVersionWhenReachable(
+	seams: BootSchemaSeams,
+): Promise<DataVersionState | null> {
+	for (const delay of BOOT_DATA_VERSION_RETRY_MS) {
+		const state = await seams.readDataVersion();
+		if (state !== null) return state;
+		await seams.wait(delay);
+	}
+	return seams.readDataVersion();
 }
 
 /** What the pre-listen preamble decided, carried to the rest of the boot. */
@@ -219,7 +258,11 @@ async function applyBootSchemaDecision(
 		return;
 	}
 	if (!decision.bootMigrations) return;
-	await seams.runMigrations();
+	if ((await seams.runMigrations()) === 'unreached') {
+		return seams.databaseUnreached(
+			'[boot] the database stopped answering during the boot migrations: no verdict is recorded and no update sentinel is touched — restarting to classify it again',
+		);
+	}
 	await seams.refreshDataVersion();
 	await seams.provisionSearchStores();
 }
@@ -236,6 +279,11 @@ function ownedBootLine(bootRun: BootRun): string {
  * bootRunDecision), then migrate + backfill only when decided. A database of an
  * older major (`unreachable`) gets no migration and no backfill; a run that owns
  * the boot gets neither either (its own schema phase applies them post-listen).
+ *
+ * FAIL CLOSED ON AN UNREAD VERSION (RCY-079/113): a read that fails is retried
+ * ({@link BOOT_DATA_VERSION_RETRY_MS}); still unread, nothing moves and the
+ * process restarts (seams.databaseUnreached) — never "unknown, so migrate", and
+ * never a boot that serves on, latched red, after the database came back.
  */
 export async function runBootSchemaPreamble(
 	smokeBoot: boolean,
@@ -243,8 +291,14 @@ export async function runBootSchemaPreamble(
 ): Promise<BootSchemaPreamble> {
 	const bootRun = smokeBoot ? null : await seams.readRun();
 	if (bootRun !== null) seams.recordRun(bootRun);
-	const dataVersion = smokeBoot ? null : await seams.readDataVersion();
+	const dataVersion = smokeBoot ? null : await readDataVersionWhenReachable(seams);
 	const decision = bootRunDecision(smokeBoot, bootRun, dataVersion);
+	if (!smokeBoot && dataVersion === null) {
+		await seams.databaseUnreached(
+			'[boot] the installed data version could not be read (the database does not answer, or refuses the read): nothing was migrated — restarting to classify it again',
+		);
+		return { bootRun, dataVersion, decision };
+	}
 	await applyBootSchemaDecision(bootRun, dataVersion, decision, seams);
 	return { bootRun, dataVersion, decision };
 }
@@ -267,15 +321,17 @@ export async function settleBootConfirmation(
 		afterConfirmed: (() => void) | null,
 		verdict: BootSchemaVerdict | null,
 		needsRestore: boolean,
-	) => Promise<void> = (hook, schema, needsRestore) =>
+	) => Promise<BootConfirmOutcome> = (hook, schema, needsRestore) =>
 		confirmBootedCodeUpdate(undefined, undefined, undefined, hook, schema, needsRestore),
-): Promise<void> {
-	if (decision.resumeRun) return resumeBootRun(afterConfirmed, stopping);
+): Promise<BootConfirmOutcome | 'resumed'> {
+	if (decision.resumeRun) {
+		await resumeBootRun(afterConfirmed, stopping);
+		return 'resumed';
+	}
 	if (bootRun?.restorePending === true) reportRestorePending(bootRun.journal);
 	if (bootRun?.rollbackOrdered === true) reportRollbackOrdered(bootRun.journal);
-	if (decision.confirmSentinel) {
-		return confirm(afterConfirmed, verdict, decision.confirmNeedsRestore);
-	}
+	if (!decision.confirmSentinel) return 'nothing_to_do';
+	return confirm(afterConfirmed, verdict, decision.confirmNeedsRestore);
 }
 
 /**
@@ -320,33 +376,46 @@ export async function probeDatabaseForConfirmation(
 
 /**
  * POST-LISTEN (server.ts): THE CONFIRMATION AS A RETRIED STATE TRANSITION
- * (RCX-153). `settle` (settleBootConfirmation) runs once the database answers —
- * attempt after attempt, until it does or the process stops; a probe that misses
- * is said once, then retried quietly. Never throws (a `settle` that throws is
- * logged: its own doors keep the run/sentinel for the next boot).
+ * (RCX-153, RCY-315). `settle` (settleBootConfirmation) runs once the database
+ * answers — and runs AGAIN when it reports `failed` (the sentinel could not be
+ * read or written: ENOSPC, EIO, EROFS on the backup root), on the same backoff,
+ * until it lands or the process stops. A probe that misses is said once, then
+ * retried quietly. Never throws (a `settle` that throws is logged: its own doors
+ * keep the run/sentinel for the next boot).
  */
 export async function settleBootConfirmationWhenReachable(options: {
 	probe: () => Promise<boolean>;
-	settle: () => Promise<void>;
+	settle: () => Promise<BootConfirmOutcome | 'resumed' | void>;
 	stopping: () => boolean;
 	wait?: (ms: number) => Promise<void>;
 }): Promise<'settled' | 'stopped'> {
 	const wait = options.wait ?? ((ms: number) => Bun.sleep(ms));
 	for (let attempt = 0; !options.stopping(); attempt++) {
-		if (await options.probe()) {
-			await options.settle().catch((error) => {
-				console.error('[code update] boot confirmation errored:', error);
-			});
-			return 'settled';
-		}
-		if (attempt === 0) {
-			console.warn(
-				'[code update] boot confirmation waits: the database does not answer yet — retried until it does (the sentinel stays pending meanwhile)',
-			);
-		}
+		const reached = await options.probe();
+		if (reached && (await settledOnce(options.settle))) return 'settled';
+		if (!reached) sayWaitingOnce(attempt);
 		await wait(bootConfirmRetryDelay(attempt));
 	}
 	return 'stopped';
+}
+
+/** The first missed probe is said; the rest are retried quietly. */
+function sayWaitingOnce(attempt: number): void {
+	if (attempt !== 0) return;
+	console.warn(
+		'[code update] boot confirmation waits: the database does not answer yet — retried until it does (the sentinel stays pending meanwhile)',
+	);
+}
+
+/** One settle attempt: true unless the confirmation itself FAILED (RCY-315: retried). */
+async function settledOnce(
+	settle: () => Promise<BootConfirmOutcome | 'resumed' | void>,
+): Promise<boolean> {
+	const outcome = await settle().catch((error) => {
+		console.error('[code update] boot confirmation errored:', error);
+		return 'errored' as const;
+	});
+	return outcome !== 'failed';
 }
 
 /** What the boot decided before listen (readBootRun → bootRunDecision), carried to post-listen. */

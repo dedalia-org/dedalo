@@ -15,10 +15,6 @@ shape by the id under which the source tree records each one
 
 Merged since the last release; these ship with the next one.
 
-!!! warning "Action needed when you update"
-
-    - Retrying pending deletions no longer runs twice beside a publication's own retry, and a publication runner now needs a database pool of at least 3.
-
 ### For users
 
 #### Security
@@ -110,26 +106,28 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **A server that starts while its database is unreachable, or on a Dédalo v6 database, no longer migrates it or reports a false red.**
+
+    At every start the server reads the database's data version before it changes anything.
+    Two cases went wrong. A database restored from a Dédalo v6 dump that never went through the
+    v6 → v7 migration stores that version where v7 does not look, so the read failed, and the
+    server applied its v7 migrations to the v6 database anyway, with `/health` green. It now
+    reads the v6 version, refuses to touch the database, and `/health` says the database must
+    first be migrated on v6 ([Migrating from v6](./install/migrating_from_v6.md)). And a server
+    that started while PostgreSQL was still starting or restarting could stay red, flagged as
+    needing a person, after the database came back — and could tell you to restore a database
+    backup after a code update. Now it waits about two minutes for the database and, if it
+    still does not answer, exits so its supervisor (systemd or Docker) starts it again; nothing
+    is migrated or recorded in between. A code update's confirmation that could not be written
+    to disk is also retried instead of being given up after one try.
+
+    Wire contract: `WC-2026-12-11-boot-unread-data-version`.
+
 - **Plain-text publication values strip markup exactly as v6 did, and text processed by `parse_tag_to_html` no longer publishes `&amp;`.**
 
     Text published as plain text — an RDF literal, a `parser_map` custom map — now removes markup with v6's rules: an unfinished tag such as `<img src=x onerror=…` (typed as text in a text area) is removed to the end of the value instead of being published, where a public page could have turned it into a live element. Text-area fields published through the `parse_tag_to_html` or `get_diffusion_v5_references_html` functions now publish `Tom & Jerry` in those plain-text places, where they published `Tom &amp; Jerry`.
 
     Wire contract: `WC-2026-12-06-published-text-area-entities`.
-
-- **Retrying pending deletions no longer runs twice beside a publication's own retry, and a publication runner now needs a database pool of at least 3.** *(action needed)*
-
-    Pressing *Retry* on the pending deletions (the diffusion tool or the *Diffusion engine & queue*
-    maintenance panel) while a publication was retrying the same queue attempted every record twice.
-    The explicit retry now waits its turn: when another retry is already running it does nothing and
-    says so ("a pending-deletion drain is already running"). One request retries at most 1000
-    records.
-
-    A publication runner retries the pending deletions when it starts, and that needs three database
-    connections at once, not two: with `DB_POOL_MAX=2` a run could be stopped as lost. A runner now
-    refuses to start below 3, naming the key — raise `DB_POOL_MAX` to at least 3 if you lowered it
-    (the default is 10). See [Database connection](./administration/configuration/config_db.md).
-
-    Wire contract: `WC-2026-12-11-retry-drain-single-flight`.
 
 - **A published value is no longer altered by `$` sequences or `${…}` text it contains.**
 
@@ -163,16 +161,6 @@ Merged since the last release; these ship with the next one.
     has through init. If you declared a retention, check that your declaration still holds it
     after this update; see [the audit trail](./install/publication_host_operations.md#the-audit-trail).
 
-- **Site builder: an instance whose name begins with another's is no longer reported as that one's undeclared site**
-
-    `provision check` and `provision apply` name the vhosts of sites that were removed from a
-    declaration but are still served. They chose those files by name alone. On a host with
-    instances `ab` and `ab-x`, every vhost of `ab-x` also starts with `ab`'s prefix, so `ab`
-    always reported them as its own, exited with drift or a refusal, and told the operator to
-    retire a live site of another museum by hand. Now a file counts only when the provisioner
-    stamp inside it names the instance being checked. See
-    [the site builder guide](./administration/site_builder.md).
-
 - **A site builder answering with a malformed pairing fingerprint is refused as a pairing mismatch, not as an internal error.**
 
     Before, a wrong daemon at the configured site-builder address whose `/health` answered
@@ -203,12 +191,12 @@ Merged since the last release; these ship with the next one.
 ??? note "Wire contract — 9 entries"
 
     - `WC-2026-12-11-ai-usage-billed-total`
+    - `WC-2026-12-11-boot-unread-data-version`
     - `WC-2026-12-11-diffusion-single-pass-substitution`
     - `WC-2026-12-11-diffusion-xml-rdf-well-formed`
     - `WC-2026-12-11-image-request-run-door`
     - `WC-2026-12-11-media-access-mode-superuser-door`
     - `WC-2026-12-11-media-streams-named-entries`
-    - `WC-2026-12-11-publication-api-v2-mcp-compact-text`
     - `WC-2026-12-11-rag-query-bound-and-ask-ceiling`
     - `WC-2026-12-11-request-weight-budget`
 

@@ -36,24 +36,6 @@
  * runner that does not win it simply does not retry this pass (the queue is
  * drained by the one that did, and the next publish run retries again).
  *
- * EVERY drain door takes that lock — not only the automatic ones (RCX-204). The
- * explicit doors (the `retry_pending_deletions` action and the maintenance
- * widget's retry, both through retryPendingDeletionsExplicitly) run inside the
- * same single-flight: an administrator pressing retry while a run's opening
- * drain is working would otherwise SELECT the same unclaimed rows and attempt
- * each twice (duplicate target deletes, `attempts` stamped twice). Losing the
- * lock there is answered, not silent — `{ busy: true }`, "a drain is already
- * running" — and the caller's `limit` is clamped at the door to an integer in
- * [1, MAX_EXPLICIT_RETRY_LIMIT]: the drain is serial, so the limit bounds the
- * work of one request.
- *
- * CONNECTIONS (RCX-212): a drain holds TWO Postgres connections — the reserved
- * one carrying the session lock, and each row's delete-door transaction beside
- * it (core/diffusion_bridge/target_lock.ts withDeleteDoorLock, held for the
- * whole target DELETE). A publication runner drains at its start while its
- * heartbeat must keep running, so a runner needs THREE
- * (jobs/target_fence.ts assertRunnerPool, the DB_POOL_MAX floor).
- *
  * THE RETURN CONTRACT, precisely (the previous version documented "report
  * lines the run report prints" while the runner only console.error'd them —
  * the job row, which the same change calls the operator's only view of a
@@ -108,7 +90,7 @@ export interface PendingRetryReport {
  * greppable: `LOCK_KEY` in src/ai/rag/queue.ts (918273645) is the only other
  * session-level one; matrix node locks are xact-scoped hashtext values.
  */
-export const PENDING_RETRY_LOCK_KEY = 17581758;
+const PENDING_RETRY_LOCK_KEY = 17581758;
 
 /**
  * Default: the native dd1758 retry (src/core/diffusion_bridge/diffusion_delete.ts,
@@ -116,8 +98,11 @@ export const PENDING_RETRY_LOCK_KEY = 17581758;
  * two doors). Lazily imported so a runner that never publishes does not pull
  * the delete subsystem in.
  */
-function defaultPendingRetry(): Promise<PendingRetryOutcome> {
-	return defaultExplicitRetry(DEFAULT_EXPLICIT_RETRY_LIMIT);
+async function defaultPendingRetry(): Promise<PendingRetryOutcome> {
+	const { retryPendingDiffusion } = await import('../../core/diffusion_bridge/diffusion_delete.ts');
+	const { withPatientDeleteWait } = await import('../../core/diffusion_bridge/target_lock.ts');
+	// A drain exists to pay the debt: it waits (one bounded budget) for a busy target.
+	return withPatientDeleteWait(() => retryPendingDiffusion());
 }
 
 /**
@@ -155,59 +140,6 @@ async function defaultSingleFlight(work: PendingRetryFn): Promise<PendingRetryOu
 	} finally {
 		reserved.release();
 	}
-}
-
-/** Default `limit` of an explicit drain that names none (retryPendingDiffusion's own default). */
-export const DEFAULT_EXPLICIT_RETRY_LIMIT = 100;
-
-/**
- * Ceiling of an explicit drain's `limit`: the drain retries its rows serially,
- * each one possibly waiting on its target, inside ONE request — a caller's
- * 1e6 would retry the whole queue in one call (RCX-204).
- */
-export const MAX_EXPLICIT_RETRY_LIMIT = 1000;
-
-/**
- * A caller-supplied drain limit made safe BEFORE the work: an integer in
- * [1, MAX_EXPLICIT_RETRY_LIMIT]; anything that is not a finite number (absent,
- * a string, NaN, ±Infinity) is the default. Never a value that renders as
- * `1e+21` in SQL.
- */
-export function clampExplicitRetryLimit(limit: unknown): number {
-	if (typeof limit !== 'number' || !Number.isFinite(limit)) return DEFAULT_EXPLICIT_RETRY_LIMIT;
-	return Math.min(MAX_EXPLICIT_RETRY_LIMIT, Math.max(1, Math.floor(limit)));
-}
-
-/** An explicit drain's answer: the outcome, or `busy` when another drain holds the lock. */
-export type ExplicitRetryOutcome = (PendingRetryOutcome & { busy: false }) | { busy: true };
-
-/** The explicit drain's work for one clamped limit; injectable for the gate. */
-export type ExplicitRetryFn = (limit: number) => Promise<PendingRetryOutcome>;
-
-/**
- * Default drain work, every door: the native retry, PATIENT — a drain exists to
- * pay the debt, so it waits (one bounded budget) for a busy target.
- */
-async function defaultExplicitRetry(limit: number): Promise<PendingRetryOutcome> {
-	const { retryPendingDiffusion } = await import('../../core/diffusion_bridge/diffusion_delete.ts');
-	const { withPatientDeleteWait } = await import('../../core/diffusion_bridge/target_lock.ts');
-	return withPatientDeleteWait(() => retryPendingDiffusion(limit));
-}
-
-/**
- * THE EXPLICIT DRAIN DOOR (the action and the widget, through the api facade):
- * the caller's limit clamped, the work inside the SAME single-flight as the
- * automatic drains. It never waits for the lock — losing it answers
- * `{ busy: true }` at once (the rows are being drained right now).
- */
-export async function retryPendingDeletionsExplicitly(
-	limit?: unknown,
-	retry: ExplicitRetryFn = defaultExplicitRetry,
-	singleFlight: PendingRetrySingleFlight = defaultSingleFlight,
-): Promise<ExplicitRetryOutcome> {
-	const bounded = clampExplicitRetryLimit(limit);
-	const outcome = await singleFlight(() => retry(bounded));
-	return outcome === null ? { busy: true } : { ...outcome, busy: false };
 }
 
 /**

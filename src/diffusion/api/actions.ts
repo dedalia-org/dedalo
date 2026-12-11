@@ -748,33 +748,14 @@ export async function getEngineAdvisoryAction(_rqo: Rqo, principal: Principal): 
  * `withPatientDeleteWait`: a target an exclusive writer holds (a run's unit,
  * the lang sweep, the media rebuild) is waited for on ONE bounded budget for the
  * whole drain, never given up at once (WC-2026-09-30-diffusion-target-fence R3;
- * gate: diffusion_target_fence_native D2). It runs inside the SAME single-flight
- * as the automatic drains, with the caller's `limit` clamped to an integer in
- * [1, 1000] (jobs/pending_retry.ts retryPendingDeletionsExplicitly, RCX-204):
- * when another drain holds the lock nothing is retried and the answer says so —
- * `busy: true`, `retried: 0`, the queue's current count as total/remaining.
+ * gate: diffusion_target_fence_native D2).
  */
 export async function retryPendingDeletionsPatiently(
-	limit?: unknown,
-): Promise<{ total: number; retried: number; remaining: number; busy: boolean }> {
-	const { retryPendingDeletionsExplicitly } = await import('../jobs/pending_retry.ts');
-	const outcome = await retryPendingDeletionsExplicitly(limit);
-	if (!outcome.busy) return outcome;
-	const { countPendingDiffusion } = await import('../../core/diffusion_bridge/diffusion_delete.ts');
-	const pending = await countPendingDiffusion();
-	return { total: pending, retried: 0, remaining: pending, busy: true };
-}
-
-/** The action's sentence for one explicit drain (WC-2026-12-11-retry-drain-single-flight). */
-export function retryDrainSummary(outcome: {
-	total: number;
-	retried: number;
-	remaining: number;
-	busy: boolean;
-}): string {
-	return outcome.busy
-		? `A pending-deletion drain is already running; nothing retried (${outcome.remaining} pending)`
-		: `Retried ${outcome.retried} of ${outcome.total} pending deletions (${outcome.remaining} remaining)`;
+	limit?: number,
+): Promise<{ total: number; retried: number; remaining: number }> {
+	const { retryPendingDiffusion } = await import('../../core/diffusion_bridge/diffusion_delete.ts');
+	const { withPatientDeleteWait } = await import('../../core/diffusion_bridge/target_lock.ts');
+	return withPatientDeleteWait(() => retryPendingDiffusion(limit));
 }
 
 /**
@@ -804,7 +785,7 @@ export async function retryPendingDeletionsAction(
 		status: 200,
 		body: ok(
 			{
-				summary: retryDrainSummary(summary),
+				summary: `Retried ${summary.retried} of ${summary.total} pending deletions (${summary.remaining} remaining)`,
 				...summary,
 			},
 			{ requestId: requestId() },

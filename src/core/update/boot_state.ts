@@ -229,9 +229,30 @@ export function dataVersionAdviceFacts(state: DataVersionState): DataVersionAdvi
 }
 
 /**
- * Read and classify the installed data version WITHOUT recording or reporting it
- * — the boot's decision input, taken before any migration runs (RCX-069,
- * run/boot.ts bootRunDecision). A read failure classifies as `unknown`.
+ * THE BOOT'S DECISION INPUT (RCX-069, RCY-079/113): read and classify the
+ * installed data version WITHOUT recording it, before any migration runs —
+ * or `null` when the read FAILED. A failed read is not a classification: the
+ * boot cannot tell a transient outage from a database it may not touch, so it
+ * moves nothing on it (run/boot.ts runBootSchemaPreamble retries, then restarts
+ * the process). An empty read (`[]`: no matrix_updates table or no version row —
+ * a fresh install) still classifies as `unknown` and migrates.
+ */
+export async function readDataVersionStateOrNull(
+	read: () => Promise<number[]>,
+	code: readonly number[] = DEDALO_DATA_VERSION,
+): Promise<DataVersionState | null> {
+	try {
+		return classifyDataVersion(await read(), code);
+	} catch (error) {
+		console.error('[boot] installed data version unreadable (nothing moves on it):', error);
+		return null;
+	}
+}
+
+/**
+ * Read and classify the installed data version WITHOUT recording or reporting it.
+ * A read failure classifies as `unknown` — the REPORTING read (/health after a
+ * committed rung); the boot's decision reads through {@link readDataVersionStateOrNull}.
  */
 export async function readDataVersionState(
 	read: () => Promise<number[]>,
@@ -241,7 +262,7 @@ export async function readDataVersionState(
 	try {
 		installed = await read();
 	} catch (error) {
-		console.error('[boot] installed data version unreadable (reported as unknown):', error);
+		console.error('[data version] installed data version unreadable (reported as unknown):', error);
 		installed = null;
 	}
 	return classifyDataVersion(installed, code);

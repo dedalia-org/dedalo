@@ -205,13 +205,6 @@ export interface HostState {
    */
   readonly vhostDirEntries?: Readonly<Record<string, readonly string[]>>;
   /**
-   * THE INSTANCE STAMPED INSIDE each listed vhost whose name carries this instance's prefix,
-   * keyed by its path (an enabled link read through to its file); no entry = no readable stamp.
-   * The PROOF `orphanedVhosts()` needs (RCY-286): a name is not one — instance `ab-x`'s
-   * `dedalo-site-ab-x-….conf` starts with `ab`'s prefix, and both names are legal.
-   */
-  readonly vhostStamps?: Readonly<Record<string, string>>;
-  /**
    * THE NAMES IN EACH TURN HOME and in its `.config` (S3-HOME), keyed by directory — the closed
    * world `turnHomeShapeProblems` holds a HOME to. Optional in the TYPE (a hand-built state for
    * a host with no turn HOME has none to list), but NOT in the plan: a turn HOME (or its
@@ -1037,10 +1030,9 @@ export interface OrphanedVhost {
  * IT IS READ OFF THE DIRECTORIES, not out of the previous site table. The table is rewritten
  * by the same run that drops the site, so a memory kept there would last exactly one run and
  * then agree that nothing was wrong. The file names are this instance's own
- * (`<USER_PREFIX><instance>-…`) and each file is STAMPED with the instance that rendered it,
- * so what is on disk is a permanent record of every site this declaration ever provisioned,
- * and the answer is the same on the hundredth run as on the first. The name only selects a
- * candidate; the stamp decides (`isOrphanOf`).
+ * (`<USER_PREFIX><instance>-…`), so what is on disk is a permanent record of every site this
+ * declaration ever provisioned, and the answer is the same on the hundredth run as on the
+ * first.
  *
  * IT IS REPORTED AND NEVER ACTED ON. Removing one would be a deletion, and this provisioner
  * does not delete — `provision remove` archives, and it works on a whole tenancy. So the
@@ -1066,24 +1058,15 @@ export function orphanedVhosts(layout: InstanceLayout, host: HostState): Orphane
   const found: OrphanedVhost[] = [];
   for (const [dir, names] of Object.entries(listing)) {
     for (const name of [...names].sort()) {
-      if (!isOrphanOf(layout, host, dir, name, prefix, ours)) continue;
+      // OUR OWN NAMING, AND NOTHING ELSE'S. Another museum's vhosts, an operator's own, and
+      // the web server's defaults all live in these directories; a file is this instance's
+      // to speak about only when it carries this instance's generated prefix.
+      if (!name.startsWith(prefix) || !name.endsWith('.conf')) continue;
+      if (ours.has(name)) continue;
       found.push(Object.freeze({ path: join(dir, name), enabled: dir === layout.vhostEnabledDir }));
     }
   }
   return found.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-}
-
-/**
- * ONE LISTED NAME: an undeclared vhost THIS instance wrote? Another museum's vhosts, an
- * operator's own and the web server's defaults all live in these directories. The NAME selects
- * (this instance's generated prefix, `.conf`, not a declared site's); the STAMP inside proves
- * (RCY-286): a prefix is not ownership — instance `ab-x`'s files start `dedalo-site-ab-`, and
- * reporting them would tell `ab`'s operator to retire a live museum's site by hand. A file with
- * no readable stamp is not provably ours, and is not spoken about.
- */
-function isOrphanOf(layout: InstanceLayout, host: HostState, dir: string, name: string, prefix: string, ours: ReadonlySet<string>): boolean {
-  if (!name.startsWith(prefix) || !name.endsWith('.conf') || ours.has(name)) return false;
-  return host.vhostStamps?.[join(dir, name)] === layout.instance;
 }
 
 /**

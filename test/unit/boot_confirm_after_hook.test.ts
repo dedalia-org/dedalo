@@ -93,7 +93,7 @@ describe('confirmBootedCodeUpdate afterConfirmed hook', () => {
 			confirmBootedCodeUpdate(path, '7.0.3', DIGEST_NEW, () => {
 				throw new Error('hook boom');
 			}),
-		).resolves.toBeUndefined();
+		).resolves.toBe('confirmed');
 		expect(statusOf(path)).toBe('confirmed');
 		expect(errors).toHaveBeenCalled();
 		errors.mockRestore();

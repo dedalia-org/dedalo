@@ -307,26 +307,13 @@ async function diffusionRetryPending(options: Record<string, unknown>): Promise<
 	// select over the run-shared dd1758 pending table and flips rows in place, so a
 	// gate would act on other agents' data. It is already gated by a SUBPROCESS test
 	// (prior-plan drop) — do not re-propose an in-process one.
+	const limit = typeof options.limit === 'number' ? options.limit : 100;
 	// Through the facade's PATIENT drain: a target a run holds is waited for (one
-	// bounded budget), so the widget heals while a publication runs (R3). The
-	// facade clamps the limit (an integer in [1, 1000]) and runs inside the drain
-	// single-flight: another drain running answers busy, nothing retried (RCX-204).
+	// bounded budget), so the widget heals while a publication runs (R3).
 	const { retryPendingDeletionsPatiently } = await import('../../../diffusion/api/actions.ts');
-	const outcome = await retryPendingDeletionsPatiently(options.limit);
-	const data = {
-		total: outcome.total,
-		retried: outcome.retried,
-		remaining: outcome.remaining,
-		busy: outcome.busy,
-	};
-	if (outcome.busy) {
-		return {
-			data,
-			msg: `A pending-deletion drain is already running; nothing retried (${outcome.remaining} pending)`,
-		};
-	}
+	const outcome = await retryPendingDeletionsPatiently(limit);
 	return {
-		data,
+		data: { total: outcome.total, retried: outcome.retried, remaining: outcome.remaining },
 		msg: `OK. Retried ${outcome.retried} of ${outcome.total} pending deletion(s); ${outcome.remaining} remaining`,
 	};
 }

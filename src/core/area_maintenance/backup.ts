@@ -72,24 +72,60 @@ export function getBackupDir(): string {
  * when the table does not exist (42P01, a fresh install); any other failure
  * propagates. The update engine's in-transaction re-read uses this — a
  * transient read error must never look like "no version" to a migration.
+ *
+ * TWO SHAPES (RCY-079): a v7 database stores the version in `data`; a Dédalo v6
+ * database — a v6 dump restored without the v6 → v7 migration — stores it in
+ * `datos` (the v7 `data` column is that migration's work). The shape is read
+ * from the catalog first (never by provoking an error, which would abort an
+ * ambient transaction), so a v6 dump classifies as `unreachable`
+ * (boot_state.ts) with its advice instead of failing the read. A table with
+ * neither column is no shape we know: the read throws (the boot moves nothing).
  */
 export async function readInstalledDataVersionStrict(): Promise<number[]> {
-	try {
-		// (!) `WHERE data ? 'dedalo_version'`: matrix_updates also carries NON-version
-		// rows (the section_id_int_normalize marker, WC-2026-08-10-section-id-int-canonical) — without the guard their NULL version sorts FIRST under DESC
-		// (Postgres NULLS FIRST default) and version detection silently breaks.
-		const rows = (await sql.unsafe(
-			`SELECT data FROM "matrix_updates"
-			 WHERE data ? 'dedalo_version'
-			 ORDER BY string_to_array(data->>'dedalo_version', '.')::int[] DESC LIMIT 1`,
-			[],
-		)) as { data: { dedalo_version?: string } | null }[];
-		const version = rows[0]?.data?.dedalo_version;
-		return typeof version === 'string' ? version.split('.').map((part) => Number(part)) : [];
-	} catch (error) {
-		if ((error as { errno?: unknown } | null)?.errno === '42P01') return [];
-		throw error;
-	}
+	const column = await versionColumnOf();
+	return column === null ? [] : readVersionColumn(column);
+}
+
+/**
+ * Which column of matrix_updates (resolved like the read: search_path) holds the
+ * version — `data` (v7) or `datos` (v6); null when the table does not exist (a
+ * fresh install). Throws on a table with neither.
+ */
+async function versionColumnOf(): Promise<'data' | 'datos' | null> {
+	const rows = (await sql.unsafe(
+		`SELECT to_regclass('matrix_updates') IS NOT NULL AS present,
+		        ARRAY(SELECT attname::text FROM pg_attribute
+		              WHERE attrelid = to_regclass('matrix_updates')
+		                AND attnum > 0 AND NOT attisdropped
+		                AND attname IN ('data', 'datos')) AS columns`,
+		[],
+	)) as { present: boolean; columns: string[] }[];
+	const facts = rows[0];
+	if (facts === undefined || !facts.present) return null;
+	if (facts.columns.includes('data')) return 'data';
+	if (facts.columns.includes('datos')) return 'datos';
+	throw new DedaloError('internal.invariant', {
+		message: 'matrix_updates has neither a `data` (v7) nor a `datos` (v6) column',
+	});
+}
+
+/**
+ * The newest version row of matrix_updates read from `column` (`data` v7, `datos`
+ * v6 — a literal pair, never caller text).
+ * (!) `WHERE … ? 'dedalo_version'`: matrix_updates also carries NON-version
+ * rows (the section_id_int_normalize marker, WC-2026-08-10-section-id-int-canonical) —
+ * without the guard their NULL version sorts FIRST under DESC (Postgres NULLS FIRST
+ * default) and version detection silently breaks. `::jsonb`: a v6 `datos` may be text.
+ */
+async function readVersionColumn(column: 'data' | 'datos'): Promise<number[]> {
+	const rows = (await sql.unsafe(
+		`SELECT "${column}"::jsonb AS data FROM "matrix_updates"
+		 WHERE "${column}"::jsonb ? 'dedalo_version'
+		 ORDER BY string_to_array("${column}"::jsonb->>'dedalo_version', '.')::int[] DESC LIMIT 1`,
+		[],
+	)) as { data: { dedalo_version?: string } | null }[];
+	const version = rows[0]?.data?.dedalo_version;
+	return typeof version === 'string' ? version.split('.').map((part) => Number(part)) : [];
 }
 
 /**

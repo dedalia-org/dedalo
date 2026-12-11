@@ -3,22 +3,23 @@
  * closures server.ts hands to runBootSchemaPreamble (run/boot.ts). They live
  * here, not inline in startServer, so a gate can build the very seams the
  * server runs and confirm what they read — the data version through the
- * STRICT reader (a database error must classify as `unknown`, never as an
- * empty, migratable version) — while the wiring gate keeps server.ts honest:
+ * STRICT reader (a database error is an UNREAD version, `null`: never an
+ * empty, migratable one — RCY-079/113) — while the wiring gate keeps server.ts honest:
  * one preamble call, given these seams, and no migration/backfill outside it
  * (test/unit/update_run_boot_native.test.ts, describe 'server.ts runs the
  * preamble with the production seams…').
  */
 
-import { runBootSchema } from '../../../../install/db/migrate.ts';
+import { type BootSchemaVerdict, runBootSchema } from '../../../../install/db/migrate.ts';
 import { readInstalledDataVersionStrict } from '../../area_maintenance/backup.ts';
 import {
-	readDataVersionState,
+	readDataVersionStateOrNull,
 	recordBootSchemaVerdict,
 	recordUpdateRunFacts,
 	refreshDataVersionState,
 } from '../boot_state.ts';
-import { type BootSchemaSeams, readBootRun } from './boot.ts';
+import { scheduleServerRestart } from '../restart.ts';
+import { type BootSchemaSeams, probeDatabaseForConfirmation, readBootRun } from './boot.ts';
 import { runFactsOf } from './production.ts';
 
 /** What the production seams read the installed data version with. */
@@ -64,14 +65,34 @@ async function provisionSearchStoresAtBoot(): Promise<void> {
 	}
 }
 
-/** The boot schema migrations + their recorded verdict (runMigrations' body). */
-async function runBootMigrations(): Promise<void> {
+/**
+ * RCY-113: a FAILED boot migration run on a database that does not answer the
+ * confirmation probe any more — an outage, not a verdict on the schema. `probe`:
+ * the gate's plant (production: the uncached, bounded `SELECT 1`).
+ */
+export async function migrationRunUnreached(
+	verdict: BootSchemaVerdict,
+	probe: () => Promise<boolean> = () => probeDatabaseForConfirmation(),
+): Promise<boolean> {
+	return verdict.state === 'failed' && !(await probe());
+}
+
+/**
+ * The boot schema migrations + their recorded verdict (runMigrations' body).
+ * RCY-113: a FAILED run on a database that no longer answers is an outage, not a
+ * schema verdict — recorded, it latched /health red with needs_human for the life
+ * of the process and flipped a pending update's sentinel to needs_restore ("restore
+ * a backup") over a healthy schema. It answers `unreached` instead: nothing is
+ * recorded or marked, and the preamble restarts the process to classify again.
+ */
+async function runBootMigrations(): Promise<'ran' | 'unreached'> {
 	// runBootSchema logs a failed run and continues, then heals the
 	// tm_role column outside any transaction (migrate.ts) — never throws.
 	// Its VERDICT is recorded (U-01): /health turns red on a failed run and
 	// the code-update confirmation refuses a tree whose schema did not land.
 	// The data version is classified next to it (U-04).
 	const schemaVerdict = await runBootSchema();
+	if (await migrationRunUnreached(schemaVerdict)) return 'unreached';
 	recordBootSchemaVerdict(schemaVerdict);
 	// A FAILED run is written into a pending update's sentinel NOW, before
 	// the listener: the watchdog must never see a red /health beside a
@@ -81,6 +102,14 @@ async function runBootMigrations(): Promise<void> {
 		const { markFailedBootSchema } = await import('../boot_confirm.ts');
 		await markFailedBootSchema(schemaVerdict);
 	}
+	return 'ran';
+}
+
+/** RCY-113: end this pre-listen process for a supervised restart; never resolves. */
+async function restartUnreached(reason: string): Promise<void> {
+	console.error(reason);
+	scheduleServerRestart('the database could not be reached at boot');
+	await new Promise<never>(() => {});
 }
 
 /** The seams server.ts runs the pre-listen preamble with. `readers`: a gate's plant. */
@@ -90,11 +119,13 @@ export function productionBootSchemaSeams(
 	return {
 		readRun: () => readBootRun(),
 		recordRun: (run) => recordUpdateRunFacts(runFactsOf(run.journal)),
-		readDataVersion: () => readDataVersionState(readers.installedDataVersion),
+		readDataVersion: () => readDataVersionStateOrNull(readers.installedDataVersion),
 		refreshDataVersion: async () => {
 			await refreshDataVersionState(readers.installedDataVersion);
 		},
 		runMigrations: runBootMigrations,
 		provisionSearchStores: provisionSearchStoresAtBoot,
+		wait: (ms) => Bun.sleep(ms),
+		databaseUnreached: restartUnreached,
 	};
 }

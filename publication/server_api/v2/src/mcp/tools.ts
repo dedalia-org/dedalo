@@ -42,7 +42,6 @@ import type { FilterCondition } from '../utils/query-params';
 import { ApiError, ValidationError, causeText } from '../errors';
 import { DEFAULT_TABLE, DEFAULT_LIMIT, DEFAULT_MAX_CHARACTERS, DEFAULT_MAX_OCCURRENCES, VALID_OPERATORS_HINT } from '../constants';
 import { mcpBounded } from '../validators';
-import { chargeSerialisedFraming } from '../security/request-budget';
 
 /**
  * A tool as this module defines it, before the MCP SDK sees it.
@@ -63,32 +62,10 @@ export interface ToolDefinition {
 }
 
 // MCP answers in CONTENT BLOCKS, not JSON bodies, so a result is a JSON string inside a
-// text block. Note what this costs: the REST envelope's `pagination` and `meta` are not here,
-// only the service payload.
-//
-// COMPACT, and charged as sent (RCY-276, WC-2026-12-11-publication-api-v2-mcp-compact-text):
-// the SDK JSON-encodes the text again into the JSON-RPC result, so the pretty-printed form
-// (one indented line per array element, every quote then escaped) emitted ~4x what the result
-// budget charged. The framing the block adds beyond the data's content weight is charged
-// before the block is built — a result that fits as read but not as sent is the size error.
-function textContent(data: object): { content: Array<{ type: 'text'; text: string }> } {
-  const text = JSON.stringify(data);
-  chargeSerialisedFraming(data, jsonStringLength(text));
-  return { content: [{ type: 'text', text }] };
-}
-
-/**
- * The length of `text` once JSON-encoded as a string, as the JSON-RPC message carries it: the
- * quotes plus one escape per `"` and `\`. A JSON text holds no raw control character (its own
- * encoding escaped them), so those two are all a second encoding adds.
- */
-function jsonStringLength(text: string): number {
-  let length = text.length + 2;
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (code === 0x22 || code === 0x5c) length++;
-  }
-  return length;
+// text block — pretty-printed because a model reads it. Note what this costs: the REST
+// envelope's `pagination` and `meta` are not here, only the service payload.
+function textContent(data: unknown): { content: Array<{ type: 'text'; text: string }> } {
+  return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
 }
 
 // A failed tool call must come back as a READABLE RESULT, not a protocol error: an agent

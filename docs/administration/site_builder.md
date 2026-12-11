@@ -365,10 +365,7 @@ this host, the links that enable them stay, and its webspace still holds every r
 the site goes on answering on its domain with nothing in the declaration saying it exists.
 The provisioner will not take them away (removing a museum's published bytes is not
 something a re-applied declaration may do), so instead it NAMES them: `check` lists every
-such file, says which are enabled, and exits `1`; `apply` lists them and exits `3`. A file
-counts only when the provisioner stamp on its first line names this instance. On a host with
-instances `ab` and `ab-x`, the files of `ab-x` begin with `ab`'s prefix too, and they are never
-reported as `ab`'s. A file with no stamp is not reported either. Retiring
+such file, says which are enabled, and exits `1`; `apply` lists them and exits `3`. Retiring
 a single site is a manual, deliberate act — remove its enabled link, `nginx -t && systemctl
 reload nginx`, then move its webspace aside — and the run tells you exactly which paths.
 

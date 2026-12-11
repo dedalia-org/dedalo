@@ -92,11 +92,9 @@ defaults — a server and two runners — the installation uses at most 36 conne
 which leaves ample room. Raise this only when the database server has the connections
 to spare.
 
-A publication runner needs at least **3**: at its start it drains the pending-unpublish
-queue, holding one connection for the drain's lock and another for each record's removal
-from the publication target, and the runner's heartbeat needs a third beside them (after
-the drain, each batch holds one connection for its whole write, beside the heartbeat). A
-runner started with \`DB_POOL_MAX\` below 3 refuses to start, naming this key.
+A publication runner needs at least **2**: each batch holds one connection for its whole
+write to the publication target, and the runner's heartbeat needs another beside it. A
+runner started with \`DB_POOL_MAX=1\` refuses to start, naming this key.
 
 Exports need at least **2** as well: an export holds one connection for its whole run while it
 reads its selection, and needs another beside it to read the records. Each process runs at most a

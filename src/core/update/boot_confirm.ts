@@ -154,47 +154,85 @@ export async function confirmBootedCodeUpdate(
 	schema: BootSchemaVerdict | null = null,
 	/** False while a NEEDS_DB_RESTORE run is unclosed (RCD-11): only `pending` is confirmable. */
 	needsRestoreConfirmable = true,
-): Promise<void> {
+): Promise<BootConfirmOutcome> {
 	try {
-		const pending = await readUnconfirmedSentinel(
-			sentinelPath,
-			needsRestoreConfirmable && schema?.state === 'ok',
+		return await confirmSentinel(
+			{ sentinelPath, runningVersion, runningDigest, schema, needsRestoreConfirmable },
+			afterConfirmed,
 		);
-		if (pending === null) return;
-		const { sentinel, path } = pending;
-		if (!bootedTreeMatches(sentinel, runningVersion, runningDigest)) {
-			reportBootMismatch(sentinel, path, runningVersion, runningDigest);
-			return;
-		}
-		if (schema?.state === 'failed') {
-			await refuseConfirmation(sentinel, path, schema);
-			return;
-		}
-		await writeTextFileDurablyAsync(
-			path,
-			JSON.stringify({ ...sentinel, status: 'confirmed' }, null, '\t'),
-		);
-		reportBootConfirmed(runningVersion, runningDigest);
-		runAfterConfirmed(afterConfirmed);
-		// RETENTION RUNS HERE AND NOWHERE ELSE. Not when the swap happens — until
-		// this flip the new tree is unproven and the points behind it are the way
-		// back; pruning them at swap time would delete the rollbacks for an update
-		// that has not yet shown it can boot. One confirmed boot later, the tree
-		// has proven itself and the older copies are just disk.
-		// THE SENTINEL'S OWN DIRECTORY IS THE BACKUP ROOT, and passing it is what
-		// makes the seam honest. `sentinelPath` is a test seam; retention used to
-		// resolve the root itself through resolveCodeBackupRoot(), so a suite
-		// pointing this function at a scratch sentinel still pruned the REAL
-		// installation's restore points — `bun test` deleting disaster-recovery
-		// trees on a developer box (review 2026-08-28, S1). Deriving the root
-		// from the path we were handed removes the class of bug rather than
-		// asking every caller to remember a second seam: the two can no longer
-		// name different disks. codeUpdateSentinelPath() builds it as
-		// <backupRoot>/last_code_update.json, so dirname IS the root.
-		await pruneConfirmedRestorePoints(sentinel, dirname(path));
 	} catch (error) {
-		console.error('[code update] boot confirmation failed (sentinel unreadable?):', error);
+		console.error(
+			'[code update] boot confirmation FAILED (the sentinel could not be read or written) — retried while the process lives:',
+			error,
+		);
+		return 'failed';
 	}
+}
+
+/**
+ * What one confirmation attempt did (RCY-315) — the caller's retry reads it, so a
+ * sentinel write that failed (ENOSPC right after an archive unpack, EIO/EROFS on
+ * the backup root) is a missed attempt, retried, never a "settled" confirmation
+ * left pending beside a green /health:
+ *  - `confirmed`: THIS tree flipped the sentinel;
+ *  - `nothing_to_do`: no open sentinel, or one for another tree (said loudly);
+ *  - `refused`: the schema verdict failed and the sentinel says so;
+ *  - `failed`: the sentinel could not be read or written — retry.
+ */
+export type BootConfirmOutcome = 'confirmed' | 'nothing_to_do' | 'refused' | 'failed';
+
+interface ConfirmFacts {
+	sentinelPath: string | null;
+	runningVersion: string;
+	runningDigest: string | null;
+	schema: BootSchemaVerdict | null;
+	needsRestoreConfirmable: boolean;
+}
+
+/** One confirmation attempt (see confirmBootedCodeUpdate); throws on a read/write failure. */
+async function confirmSentinel(
+	facts: ConfirmFacts,
+	afterConfirmed: (() => void) | null,
+): Promise<BootConfirmOutcome> {
+	const { schema } = facts;
+	const pending = await readUnconfirmedSentinel(
+		facts.sentinelPath,
+		facts.needsRestoreConfirmable && schema?.state === 'ok',
+	);
+	if (pending === null) return 'nothing_to_do';
+	const { sentinel, path } = pending;
+	if (!bootedTreeMatches(sentinel, facts.runningVersion, facts.runningDigest)) {
+		reportBootMismatch(sentinel, path, facts.runningVersion, facts.runningDigest);
+		return 'nothing_to_do';
+	}
+	if (schema?.state === 'failed') {
+		await refuseConfirmation(sentinel, path, schema);
+		return 'refused';
+	}
+	await writeTextFileDurablyAsync(
+		path,
+		JSON.stringify({ ...sentinel, status: 'confirmed' }, null, '\t'),
+	);
+	reportBootConfirmed(facts.runningVersion, facts.runningDigest);
+	runAfterConfirmed(afterConfirmed);
+	// RETENTION RUNS HERE AND NOWHERE ELSE. Not when the swap happens — until
+	// this flip the new tree is unproven and the points behind it are the way
+	// back; pruning them at swap time would delete the rollbacks for an update
+	// that has not yet shown it can boot. One confirmed boot later, the tree
+	// has proven itself and the older copies are just disk.
+	// THE SENTINEL'S OWN DIRECTORY IS THE BACKUP ROOT, and passing it is what
+	// makes the seam honest. `sentinelPath` is a test seam; retention used to
+	// resolve the root itself through resolveCodeBackupRoot(), so a suite
+	// pointing this function at a scratch sentinel still pruned the REAL
+	// installation's restore points — `bun test` deleting disaster-recovery
+	// trees on a developer box (review 2026-08-28, S1). Deriving the root
+	// from the path we were handed removes the class of bug rather than
+	// asking every caller to remember a second seam: the two can no longer
+	// name different disks. codeUpdateSentinelPath() builds it as
+	// <backupRoot>/last_code_update.json, so dirname IS the root.
+	// (Best-effort: it never throws — the flip stands whatever pruning does.)
+	await pruneConfirmedRestorePoints(sentinel, dirname(path));
+	return 'confirmed';
 }
 
 /**

@@ -24,7 +24,7 @@
  */
 
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BootSchemaVerdict } from '../../install/db/migrate.ts';
@@ -380,6 +380,8 @@ describe('RCX-153: the post-listen confirmation is retried until the database an
 		answersAfter: number;
 		stopAfterWaits?: number;
 		resumeRun?: boolean;
+		/** RCY-315: the first N confirmations FAIL (the sentinel write did not land). */
+		confirmFails?: number;
 	}) {
 		let probes = 0;
 		let confirms = 0;
@@ -412,6 +414,7 @@ describe('RCX-153: the post-listen confirmation is retried until the database an
 					},
 					confirm: async () => {
 						confirms++;
+						return confirms <= (options.confirmFails ?? 0) ? 'failed' : 'confirmed';
 					},
 					resume: async (_hook, resumeStopping) => {
 						resumedWith.push(resumeStopping === stopping);
@@ -430,6 +433,62 @@ describe('RCX-153: the post-listen confirmation is retried until the database an
 		expect(run.probes).toBe(4);
 		expect(run.confirms).toBe(1);
 		expect(run.waits).toEqual([0, 1, 2].map(bootConfirmRetryDelay));
+	});
+
+	test('RCY-315: a confirmation whose sentinel write FAILED is retried on the same backoff until it lands', async () => {
+		const run = await compose({ answersAfter: 0, confirmFails: 2 });
+		expect(run.outcome).toBe('settled');
+		expect(run.confirms).toBe(3);
+		expect(run.probes).toBe(3);
+		expect(run.waits).toEqual([0, 1].map(bootConfirmRetryDelay));
+		// control: a refused or nothing-to-do outcome is final (no retry loop)
+		const once = await compose({ answersAfter: 0 });
+		expect(once.confirms).toBe(1);
+		expect(once.waits).toEqual([]);
+	});
+
+	test('RCY-315: the REAL confirm reports `failed` on an unwritable sentinel dir, then confirms once it is writable', async () => {
+		const sentinelPath = plantSentinel();
+		const dir = join(sentinelPath, '..');
+		const quiet = [spyOn(console, 'error'), spyOn(console, 'log')];
+		for (const spy of quiet) spy.mockImplementation(() => {});
+		chmodSync(dir, 0o555);
+		try {
+			const waits: number[] = [];
+			const outcome = await confirmBootWhenReachable(
+				{
+					decision: bootRunDecision(false, null, OK_VERSION),
+					bootRun: null,
+					verdict: () => OK_VERDICT,
+					afterConfirmed: null,
+					stopping: () => false,
+				},
+				{
+					probe: async () => true,
+					wait: async (ms) => {
+						waits.push(ms);
+						chmodSync(dir, 0o755); // the disk comes back between two attempts
+					},
+					confirm: (hook, verdict, needsRestore) =>
+						confirmBootedCodeUpdate(
+							sentinelPath,
+							TARGET.release,
+							TARGET.digest,
+							hook,
+							verdict,
+							needsRestore,
+						),
+				},
+			);
+			expect(outcome).toBe('settled');
+			expect(waits).toEqual([bootConfirmRetryDelay(0)]);
+			expect((JSON.parse(readFileSync(sentinelPath, 'utf8')) as CodeUpdateSentinel).status).toBe(
+				'confirmed',
+			);
+		} finally {
+			chmodSync(dir, 0o755);
+			for (const spy of quiet) spy.mockRestore();
+		}
 	});
 
 	test('the boot composition stops when stopping flips — nothing confirmed', async () => {
@@ -467,6 +526,7 @@ describe('RCX-153: the post-listen confirmation is retried until the database an
 					},
 					confirm: async () => {
 						confirms++;
+						return 'confirmed';
 					},
 				},
 			),
@@ -515,6 +575,7 @@ describe('RCX-153: the post-listen confirmation is retried until the database an
 			confirm: async (hook) => {
 				order.push('flipped');
 				hook?.();
+				return 'confirmed';
 			},
 		});
 		await Bun.sleep(0);
@@ -559,6 +620,7 @@ describe('RCX-153: the post-listen confirmation is retried until the database an
 				},
 				confirm: async () => {
 					confirms++;
+					return 'confirmed';
 				},
 			});
 			expect(outcome).toBe('stopped');

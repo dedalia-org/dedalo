@@ -128,20 +128,6 @@ export function chargeAddedBytes(value: object): void {
   chargeResultCost(0, structureBytes(value));
 }
 
-/**
- * Charge the FRAMING a door wraps around data whose content was already charged (RCY-276):
- * `serialised` is the length the door actually emits for `data`; what exceeds the data's
- * content weight (estimateResultBytes' rule) — punctuation, escapes, a second encoding — is
- * charged. The MCP door emits a tool result as a JSON text inside a JSON-RPC string, so every
- * quote of the data costs 4 characters on the wire against 1 read: uncharged, a result passed
- * the budget and was sent several times larger. Never a refund (a content estimate above the
- * emitted length charges nothing). A no-op outside a scope.
- */
-export function chargeSerialisedFraming(data: object, serialised: number): void {
-  const framing = serialised - structureBytes(data);
-  if (framing > 0) chargeResultCost(0, framing);
-}
-
 /** Whether a request budget is open (a served request; nothing is charged outside one). */
 export function insideRequestBudget(): boolean {
   return budgetStore.getStore() !== undefined;
@@ -181,14 +167,13 @@ export function currentResultSpent(): { rows: number; bytes: number } | null {
   return budget ? { rows: budget.rows, bytes: budget.bytes } : null;
 }
 
-// A fixed cost for an ABSENT value (SQL NULL): the size probe (db/result-probe.ts) charges a
-// NULL the same, so the two stay one rule.
-const NULL_BYTES = 8;
+// A fixed cost for a scalar that is not text: its JSON form is short, and the point of the
+// estimate is the size of the TEXT columns, which is where a response grows without bound.
+const SCALAR_BYTES = 8;
 
 /**
  * The size a result set will at least occupy once serialised: every key and every string
- * value by length, binary by byteLength, a number or boolean by its text form (as the size
- * probe measures one — and as it is serialised), an absent value at a fixed cost. An ESTIMATE (UTF-16
+ * value by length, binary by byteLength, other scalars at a fixed cost. An ESTIMATE (UTF-16
  * length, not UTF-8 bytes; no JSON punctuation), never an over-count of plain text — a
  * bound that errs low can only admit a little more, never refuse an honest small answer.
  *
@@ -227,12 +212,5 @@ function leafBytes(value: unknown, pending: object[]): number {
     pending.push(value);
     return 0;
   }
-  return scalarBytes(value);
-}
-
-/** A non-text scalar: a number, bigint or boolean by its text form; null/undefined at NULL_BYTES. */
-function scalarBytes(value: unknown): number {
-  const kind = typeof value;
-  if (kind === 'number' || kind === 'bigint' || kind === 'boolean') return String(value).length;
-  return NULL_BYTES;
+  return SCALAR_BYTES;
 }
