@@ -17,13 +17,9 @@
  * root writes into a directory the instance owns (critique B10/A5).
  *
  * Its progress comes back as JSON lines (--events-jsonl): each log line and
- * step event is relayed, redacted; the one-time salt line (`show_once`) is
- * handed to the front end's one-time display and NEVER stored or logged
- * (critique A4). The HOST owns that display (campaign 3 C3-18): it records
- * `salt_shown` only when the line reached a terminal, and at the end of any
- * run that completes the install — a resume that adopted a child which
- * finished as an orphan included — shows the salt it reads back from the
- * instance's .env (as the instance), once, or prints the command that reads it.
+ * step event is relayed, redacted. No secret comes back: the child mints none
+ * (RCY-184 retired the DEDALO_SALT_STRING it once generated and the host showed
+ * once — no v7 code reads that key).
  *
  * The child DIES WITH THE INSTALLER (C3-29): `setpriv --pdeathsig KILL` at
  * both ends of the runuser chain (execute.ts) — and a resume refuses while
@@ -53,7 +49,7 @@ import {
 } from '../contract.ts';
 import { requestOf, succeeded } from '../execute.ts';
 import { hostRefuse } from '../refuse.ts';
-import { confirmFlags, probe, probeText, ran } from './common.ts';
+import { confirmFlags, ran } from './common.ts';
 
 /**
  * The engine child's answers: the host's minus the host-only keys (critique
@@ -115,8 +111,6 @@ export interface EngineStatus {
 	failed_step: string | null;
 	/** The secrets a resume of the child still needs (C3-51); absent from an older child. */
 	needs?: string[];
-	/** The child generated the salt (C3-18). */
-	salt_generated?: boolean;
 	/** A LIVE process holding the child's install lock (C3-29), or null. */
 	running?: { pid: number; started_at: string } | null;
 }
@@ -141,7 +135,6 @@ export async function engineStatus(ctx: HostCtx): Promise<EngineStatus | null> {
 interface ChildEvent {
 	event?: string;
 	line?: string;
-	lines?: string[];
 	step?: string;
 	phase?: string;
 	label?: string;
@@ -248,28 +241,10 @@ export function childFailure(
 }
 
 /**
- * The command that reads the salt back (the instance's .env is 0600, its user's)
- * — AS that user: root never reads a path inside the instance dir, which the
- * service user controls (RCD-04: operator_sudo_commands_tripwire).
+ * The events the host relays. Any other is DROPPED, never printed: an older
+ * child's `show_once` (the retired salt line — RCY-184) included.
  */
-function saltCommand(ctx: HostPlanCtx): string {
-	return `sudo -u ${ctx.paths.user} grep ^DEDALO_SALT_STRING= ${ctx.paths.privateDir}/.env`;
-}
-
-/**
- * The salt line: to the one-time display, never to the transcript (critique
- * A4) — recorded shown ONLY when it reached a terminal (C3-18).
- */
-function relayShowOnce(ctx: HostCtx, event: ChildEvent): void {
-	// The child sends this line only for a salt it GENERATED (scripts/install.ts).
-	ctx.created.salt_generated = true;
-	const shown = ctx.io.showOnce?.(event.lines ?? []) ?? false;
-	if (shown) ctx.created.salt_shown = true;
-	else ctx.say(`    the generated salt is stored in ${ctx.paths.privateDir}/.env (0600)`);
-}
-
 const RELAY: Readonly<Record<string, (ctx: HostCtx, event: ChildEvent) => void>> = Object.freeze({
-	show_once: relayShowOnce,
 	warn: (ctx: HostCtx, event: ChildEvent) => ctx.warn(`    ${event.line ?? ''}`),
 	log: (ctx: HostCtx, event: ChildEvent) => ctx.say(`    ${event.line ?? ''}`),
 	step: (ctx: HostCtx, event: ChildEvent) =>
@@ -392,72 +367,6 @@ export function stillNeeded(status: EngineStatus | null): SecretKey[] | null {
 	return Array.isArray(status.needs) ? (status.needs as SecretKey[]) : null;
 }
 
-/** `grep` of the salt line in the instance's .env, as the instance (its stdout is the secret). */
-function saltProbe(ctx: HostPlanCtx): ExecCommand {
-	return probe(
-		ctx,
-		'grep',
-		['-m', '1', '^DEDALO_SALT_STRING=', `${ctx.paths.privateDir}/.env`],
-		'the generated salt (shown once, never logged)',
-		{ as: 'instance' },
-	);
-}
-
-/**
- * Show the generated salt ONCE (C3-18) — the end of any run that completes the
- * install, when no run reached a terminal with it: read back as `read` answers
- * it, handed to the one-time display; no terminal (or nothing read): the
- * command that reads it. Never logged.
- */
-export async function showSaltLine(
-	ctx: HostCtx,
-	read: () => Promise<string>,
-	command: string,
-): Promise<void> {
-	const salt = (await read()).trim().replace(/^DEDALO_SALT_STRING=/, '');
-	const shown =
-		salt !== '' && (ctx.io.showOnce?.([`  generated DEDALO_SALT_STRING = ${salt}`]) ?? false);
-	if (shown) ctx.created.salt_shown = true;
-	else
-		ctx.say(
-			`  the generated salt (DEDALO_SALT_STRING) is not shown here — read it with: ${command}`,
-		);
-}
-
-/**
- * The closing To-do's salt line of an install that GENERATED it: on every run
- * that completes the install — shown just now, by an earlier run, or not at
- * all — the command that reads it back (campaign 3c D3: production's closing
- * block said "shown above" with neither the value nor the command; a docker
- * --resume completing after a failure screen had shown it said nothing).
- */
-export function saltTodo(command: string): string {
-	return `keep a copy of the generated salt (DEDALO_SALT_STRING) with your backups — the stored passwords cannot be verified without it; read it with: ${command}`;
-}
-
-/**
- * The failure / interruption block's salt line (campaign 3e E3): once the
- * engine child generated the salt, every ✖ block names the command that reads
- * it back — the value itself only ever went to the one-time display, which a
- * full screen takes with it when a Ctrl-C leaves it. Never the value.
- */
-export function saltHintLines(ctx: HostCtx, command: string): string[] {
-	if (ctx.created.salt_generated !== true) return [];
-	return [
-		`  The generated salt (DEDALO_SALT_STRING) — keep a copy with your backups; read it with: ${command}`,
-	];
-}
-
-/** The production engine's one-time salt (see showSaltLine), then its To-do line. */
-async function showSaltOnce(ctx: HostCtx): Promise<string[] | undefined> {
-	if (!ctx.created.salt_shown) {
-		const status = await engineStatus(ctx);
-		if (status?.salt_generated !== true) return undefined;
-		await showSaltLine(ctx, () => probeText(ctx, saltProbe(ctx)), saltCommand(ctx));
-	}
-	return [saltTodo(saltCommand(ctx))];
-}
-
 export const host_engine: HostStepDefinition = {
 	id: 'host_engine',
 	privilege: 'root',
@@ -476,7 +385,5 @@ export const host_engine: HostStepDefinition = {
 		ctx.created.engine_run_dir = ctx.paths.privateDir;
 	},
 	undo: undoEngine,
-	afterComplete: showSaltOnce,
-	hintLines: (ctx) => saltHintLines(ctx, saltCommand(ctx)),
 	secretsStillNeeded: async (ctx) => stillNeeded(await engineStatus(ctx)),
 };

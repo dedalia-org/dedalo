@@ -105,7 +105,13 @@ and removes it once the socket listens or the process exits; the watchdog's
 `--service/--grace` skip extends while that pid lives (bounded by four graces). It
 is written only in a socket directory that is not world-writable (the unit's
 `RuntimeDirectory`, never a shared `/tmp`), never over a live foreign marker, and
-never by a smoke boot. Gate: `boot_marker_native`.
+never by a smoke boot. The watchdog runs as root and the marker is the service
+user's: it reads it (like the update sentinel, the `.env` fallback and the
+`/health` body) only through `read_bounded` — a regular file, not a link, one
+`head -c <cap>` under `timeout` — so a FIFO, a huge or sparse file or a swapped
+link reads as "no marker" in bounded time (RCY-192); the watchdog units carry
+`TimeoutStartSec=` too. Gates: `boot_marker_native`,
+`install_restart_supervisor_tripwire`.
 
 **The sandbox baseline (T1-26 / S15).** Both engine units
 (`deploy/dedalo-ts.service`, `deploy/systemd/dedalo-ts@.service`) carry a
@@ -480,8 +486,9 @@ Full definition: **`engineering/MEDIA_PROTECTION.md`**. The operator-facing cont
   (nginx `server{}`), `dedalo_media_protection_map.nginx.conf` (nginx `http{}` —
   a `map` cannot live in `server{}`; **omit it and nginx refuses to start**, which
   is deliberate: a half-wired gate must never boot half-open).
-- **nginx needs a reload on a mode change** (`nginx -t && nginx -s reload`); Apache's
-  `.htaccess` applies immediately. The daily cookie rotation needs no reload — that
+- **A mode change needs root's copy refreshed and a reload**, on both web servers:
+  the sites include root's own render of these files (`deploy/dedalo-media-rules.sh`,
+  `--apache` for the `.htaccess`), never the files in the media root. The daily cookie rotation needs no reload — that
   is why the cookie NAME is fixed and only its value rotates.
 - **Never proxy media through Bun.** The gate is one `stat()` in the web server so
   multi-GB files keep `sendfile`/Range and the `mp4` `?start=` clipping handler. A
@@ -489,8 +496,10 @@ Full definition: **`engineering/MEDIA_PROTECTION.md`**. The operator-facing cont
   put in the byte path.
 - `open_file_cache` off (or `_valid ≤ 2s`) on the media locations, or an unpublish
   will not take effect on the next request.
-- **Apache**: the media vhost needs `AllowOverride All` (or at least `FileInfo Options`)
-  and `mod_rewrite`, or the generated `.htaccess` is ignored — silently, and open.
+- **Apache**: the media `<Directory>` is `AllowOverride None` and Includes root's copy
+  (`/etc/apache2/dedalo/<i>/media_protection.conf`); `mod_rewrite` is required. An
+  `AllowOverride` grant on the media tree would let the instance user's `.htaccess`
+  change Apache's behaviour (RCX-245).
 - `MEDIA_DEV_ROUTE_ENABLED` must stay `false`: that route serves media from Bun with
   no per-record ACL and bypasses these rules entirely (MEDIA-04).
 
@@ -1002,8 +1011,17 @@ the root bin directory (outside the instance dir — §2.2), and keeps its verdi
 destination (`/var/backups/dedalo-site-builder`, created `0700 root:root` under the unit's
 `UMask=0077`) outside every tree `DEDALO_USER` owns. The destination holds credentials:
 treat the whole backup tree as secret material, which store 4 already made true. The
-failure alarm (`dedalo-backup-alert@.service`) runs as `DEDALO_USER` (journal access through
-`systemd-journal`), also from the root bin directory. Leg E2 of
+set's failure alarm (`dedalo-backup-alert@.service`) runs as `DEDALO_USER` (journal access through
+`systemd-journal`), also from the root bin directory. Store 5 has its OWN alarm,
+`dedalo-backup-site-builder-alert.service` (RCY-190; the installer's twin is
+`dedalo-backup-site-builder-alert@<i>`, RCX-243): root, `UMask=0077`, writing
+`BACKUP_FAILED` beside store 5's own verdict — the set's alarm would land in the set's state
+dir, where the set's 4-store success erased it every night while store 5 kept failing, and
+would copy a root unit's journal into a file `DEDALO_USER` owns. Every alarm unit names the
+ONE mail setting, `--mail-conf /etc/dedalo/backup-alert.conf` (RCY-200: a `systemctl edit`
+drop-in on one alarm never reached the others) — read, never sourced, and ignored unless
+root's and writable by no group or other; `backup_site_builder_alert_native` runs every alarm
+unit, installer's and hand-install's, through a failure, the mail and the next success. Leg E2 of
 `test/unit/operator_commands_tripwire.test.ts` holds every shipped unit, RENDERED for three
 layouts, to this: no root line beside an `EnvironmentFile=`, nothing run as root from outside
 the root bin directory (or a system binary), nothing root executes inside the instance dir, no root write into a tree `DEDALO_USER` owns, no root line naming such a tree
@@ -1219,12 +1237,28 @@ The rule for an installation:
   dump is kept, nothing is pruned and the run exits 3) the N newest, plus
   `--keep-monthly M` the newest of each of the last M months. The series is
   exactly `<stamp>.<db>.postgresql_<label>.custom.backup` for this database
-  and label: a panel dump, another label's or database's dumps, a `.part` or
-  `.orphaned` file are never touched. The systemd unit passes
+  and label: a panel dump, another label's or database's dumps and a `.part`
+  are never pruned — but a file an OPERATOR puts there under the series' own
+  name IS a member and is pruned with it (RCY-405): a restore point to keep
+  belongs under another label or name. Newest is the NAME's stamp, counted
+  only up to the run's own clock (RCY-361): a stamp later than it (a clock that
+  ran ahead) takes no keep or monthly slot, stays, and is named in a warning.
+  What failed runs leave is reclaimed too (RCX-247): every run, a failing one
+  included, first reads again the `.orphaned[.<n>]` files earlier runs (or the
+  engine) kept aside from its own series and removes only those whose bytes are
+  damaged now — a complete one is adopted back, an unreadable one stays (a run's
+  own stay until the next run), and a stop while
+  pg_dump writes removes the run's own `.part`; an empty or undecided part is
+  left for the adoption rule. The systemd unit passes
   `--keep 14 --keep-monthly 12`, the compose stacks `DEDALO_BACKUP_KEEP` and 12,
   the image updater's pre-update dumps `--keep 5`. Leg G (below) holds every
   shipped invocation to `--keep`; `test/unit/db_backup_retention_native.test.ts`
-  runs the pruning.
+  runs the pruning. The installer's units run a root-owned COPY of the script
+  (the instance's bin dir), which an in-app code update does not refresh
+  (RCY-365): an install updated in-app from before RCX-086 keeps the old script
+  and the old drop-in — every dump kept, exit 0, no alarm — until
+  `--refresh-units` re-stages both. The exit 3 above is what the CURRENT script
+  says about an old command line (a compose file, a hand-rendered unit).
 - **A `--delete` mirror is ONE generation, and the shipped jobs no longer
   ship one.** Stores 3 and 4 are copied by `deploy/dedalo-tree-backup.sh`:
   dated `rsync --link-dest` generations (one hardlink per unchanged file),
@@ -1752,15 +1786,19 @@ published, so a heritage installation's correct default is permanence. What was
 missing was not a deletion policy but a STATED one with a door the engine can
 open (audit 2026-08-26 P2-9 / SEC-21 / PUB-14).
 
-**Rate ceiling at the proxy.** The shipped nginx configs declare a
-`dedalo_api` zone keyed by the source address (`rate=20r/s`) and apply it with
-`burst=40 nodelay` on the API location. Upload chunks — requests carrying
-`Content-Range`, split off by a `map` — count against a separate `dedalo_upload`
-zone (`rate=100r/s`, `burst=100`), so the client's 50 concurrent chunks fit; the
-client retries the rare 503 left (very small chunks on a fast LAN, an unbounded
-pool, several uploaders behind one NAT). The header is client-set: any request
-may claim the upload allowance, so the per-address ceiling is effectively
-100 r/s, not 20 — still finite, beside the login bucket. It is the cheapest of the three
+**Rate ceiling at the proxy.** Every nginx site (the installer's render and the
+shipped `deploy/` files) declares two zones keyed by the source address: `dedalo_api`
+(`rate=20r/s`, `burst=40 nodelay`) on the API location and `dedalo_upload`
+(`rate=100r/s`, `burst=100`) on the multipart-upload location, so the client's 50
+concurrent chunks fit; the client retries the rare 503 left (very small chunks on
+a fast LAN, an unbounded pool, several uploaders behind one NAT). Each location
+counts every request against ONE address-keyed zone, whatever its headers: the
+earlier `Content-Range`-keyed map let any request out of the API zone (RCY-427).
+A request that claims multipart gets the upload ceiling (100 r/s): still finite,
+beside the login bucket. Apache sites carry NO request-rate ceiling
+(`mod_ratelimit` limits bandwidth, not requests — RCY-358). Gates:
+`nginx_site_policy_tripwire` (every site), `web_site_gate_drill` (e) (a real nginx).
+It is the cheapest of the three
 walls in front of the audit trail — the other two being the request-scalar
 bounds at the parse door and the source-global login bucket.
 

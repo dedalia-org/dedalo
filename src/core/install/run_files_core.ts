@@ -63,13 +63,14 @@ export type Secrets = Partial<Record<SecretKey, string>>;
 
 /**
  * The .env keys that hold a secret (never recorded in the plan file's
- * env_entries) — and the secret each carries back on a resume.
+ * env_entries) — and the secret each carries back on a resume. (No
+ * DEDALO_SALT_STRING: the plan owns no such key since RCY-184 — a prior .env's
+ * line is preserved verbatim by config_persist.ts, never planned.)
  */
-export const ENV_SECRET_KEYS: Readonly<Record<string, SecretKey | null>> = Object.freeze({
+export const ENV_SECRET_KEYS: Readonly<Record<string, SecretKey>> = Object.freeze({
 	DB_PASSWORD: 'db_password',
 	DEDALO_DIFFUSION_DB_PASSWORD: 'mysql_password',
 	DEDALO_SMTP_PASS: 'smtp_pass',
-	DEDALO_SALT_STRING: null,
 });
 
 // ── the plan file ────────────────────────────────────────────────────────────
@@ -282,8 +283,6 @@ export interface InstallPreflight {
 	env_backups_before?: string[];
 	env_existed: boolean;
 	env_sha256: string | null;
-	/** The prior .env already carried DEDALO_SALT_STRING (so this install generates none). */
-	env_had_salt: boolean;
 	sample_env_existed: boolean;
 	install_status_before: string | null;
 	directories_missing: string[];
@@ -316,8 +315,6 @@ export interface InstallCreated {
 	/** Written when the seed step STARTS (intent): from then on every object is the install's. */
 	seed_started: boolean;
 	seed_restored: boolean;
-	salt_generated: boolean;
-	salt_shown: boolean;
 	/** The media tree directories check_directories created (absolute; C3-9). Optional on an older record. */
 	media_tree?: string[];
 	/**
@@ -386,8 +383,6 @@ export function newInstallState(plan: PlanFile, preflight: InstallPreflight): In
 			staging_dir: false,
 			seed_started: false,
 			seed_restored: false,
-			salt_generated: !preflight.env_had_salt,
-			salt_shown: false,
 		},
 		steps: Object.fromEntries(plan.steps.map((step) => [step, pendingStep()])),
 	};
@@ -715,7 +710,7 @@ export function redactSecrets(text: string, secrets: readonly (string | undefine
 export function secretsFromEnv(env: Readonly<Record<string, string>>): Secrets {
 	const secrets: Secrets = {};
 	for (const [key, secret] of Object.entries(ENV_SECRET_KEYS)) {
-		if (secret !== null && env[key] !== undefined) secrets[secret] = env[key];
+		if (env[key] !== undefined) secrets[secret] = env[key];
 	}
 	return secrets;
 }

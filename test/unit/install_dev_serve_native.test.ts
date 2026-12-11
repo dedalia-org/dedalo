@@ -640,7 +640,6 @@ async function plainClosing(view: ServedEnding): Promise<string[]> {
 	const sink = (line: string) => lines.push(line);
 	await plainReporter({
 		sinks: { log: sink, warn: sink, error: sink },
-		terminal: { isTTY: false, write: () => true },
 	}).finish(
 		{ exitCode: 0, result: 'complete', message: null, failedStep: null, hint: [] },
 		{
@@ -757,7 +756,6 @@ describe('E. the final screen — from the written keys, one text source, derive
 				outcome: { exitCode: 0, result: 'complete', message: null, failedStep: null, hint: [] },
 				mode: 'fresh',
 				rootVerified: true,
-				shownOnce: [],
 				ending: { route: 'engine', instance: '', keptLive: false, served: view as ServedEnding },
 			},
 			400,

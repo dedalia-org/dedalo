@@ -43,13 +43,15 @@
  */
 
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
-import { join, relative, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { bootstrapMention, REFRESH_UNITS_FLAG } from '../../../../config/units_refresh_command.ts';
 import { BUILD_INFO_PATH, parseBuildInfo } from '../../../update/release_identity.ts';
 import { INSTANCE_PATTERN, instanceNameSentence } from '../../instance_name.ts';
-import type { HostCommand } from '../contract.ts';
+import type { HostCommand, HostPlanCtx } from '../contract.ts';
 import { hostRefuse } from '../refuse.ts';
+import { otherEntries } from '../registry.ts';
 import { pathUnderRoot } from '../systemd/render.ts';
+import { mapEnvelopePrefix, nginxRuleCopies } from '../web/nginx.ts';
 import { recordedPlanContext } from './instance_record.ts';
 import { assertNotDowngrade } from './release_provenance.ts';
 import { scriptWrites, stagedProvenance } from './runtime.ts';
@@ -59,7 +61,7 @@ import {
 	type UnitsRefreshDeps,
 	type UnitsRefreshReport,
 } from './units_refresh.ts';
-import { ruleRefreshArgv } from './web.ts';
+import { ruleCopyDir, ruleRefreshArgv } from './web.ts';
 
 /** Where install.sh stages a verified release, as root (install.sh ROOT_CACHE/release). */
 export const VERIFIED_STAGE_ROOT = '/var/lib/dedalo-install/release';
@@ -88,19 +90,21 @@ export interface RefreshUnitsVerbReport extends UnitsRefreshReport {
 	/** The root-run scripts re-staged into the instance's bin dir. */
 	readonly scripts: string[];
 	/**
-	 * The media-rule copies nginx serves (RCX-087): copied again from the engine's
-	 * current rules and nginx reloaded (`refreshed`), or `not_served` (Apache, the
-	 * gate off). An update rewrites only the engine's files; this is root's half.
+	 * The media-rule copies the web server serves (RCX-087): rendered again by root
+	 * from the engine's current rules and the web server reloaded — on nginx and
+	 * Apache, whatever the mode (RCY-058). An update rewrites only the engine's
+	 * files; this is root's half.
 	 */
-	readonly mediaRules: 'refreshed' | 'not_served';
+	readonly mediaRules: 'refreshed';
 	/** The verified stage the run came from. */
 	readonly stage: string;
 }
 
-function refuseStage(source: string, why: string): never {
+/** The stage judge's refusal; `verb`: the root verb that asked (its own flag names it). */
+function refuseStage(source: string, why: string, verb: string): never {
 	return hostRefuse(
 		'install.state_conflict',
-		`${REFRESH_UNITS_FLAG} runs only from a release install.sh verified and staged as root: ${source} ${why} — nothing was read or written. Run it as ${bootstrapMention('--release <archive> --release-sha256 <sha256> -- …')}`,
+		`${verb} runs only from a release install.sh verified and staged as root: ${source} ${why} — nothing was read or written. Run it as ${bootstrapMention('--release <archive> --release-sha256 <sha256> -- …')}`,
 	);
 }
 
@@ -127,11 +131,11 @@ function stageDirFault(path: string, uid: number): string | null {
 	return null;
 }
 
-function realPathOf(source: string): string {
+function realPathOf(source: string, verb: string): string {
 	try {
 		return realpathSync(source);
 	} catch {
-		return refuseStage(source, 'cannot be read');
+		return refuseStage(source, 'cannot be read', verb);
 	}
 }
 
@@ -146,21 +150,27 @@ function isStageShape(real: string, stageRoot: string): boolean {
 	);
 }
 
-/** The tree must be a verified stage (see the header); answers its real path. */
+/**
+ * The tree must be a verified stage (see the header); answers its real path.
+ * `verb`: the root verb asking (another verb that runs from the stage — C7b's
+ * --publication-host — names itself in every refusal).
+ */
 export function assertVerifiedStage(
 	source: string,
 	stageRoot: string = VERIFIED_STAGE_ROOT,
 	uid = 0,
+	verb: string = REFRESH_UNITS_FLAG,
 ): string {
-	const real = realPathOf(source);
-	if (real !== resolve(source)) refuseStage(source, `is reached through a symbolic link (${real})`);
+	const real = realPathOf(source, verb);
+	if (real !== resolve(source))
+		refuseStage(source, `is reached through a symbolic link (${real})`, verb);
 	if (!isStageShape(real, stageRoot)) {
-		refuseStage(source, `is not a verified stage (${stageRoot}/<sha256>/tree/)`);
+		refuseStage(source, `is not a verified stage (${stageRoot}/<sha256>/tree/)`, verb);
 	}
 	const fault = stageChain(stageRoot, real)
 		.map((dir) => stageDirFault(dir, uid))
 		.find((found) => found !== null);
-	if (fault) refuseStage(source, `is not a root-owned stage: ${fault}`);
+	if (fault) refuseStage(source, `is not a root-owned stage: ${fault}`, verb);
 	return real;
 }
 
@@ -206,24 +216,87 @@ function restageScripts(
 	return written;
 }
 
+/** The verb's failure sentence for a root command (its last two lines, never more). */
+function refuseFailedRun(
+	what: string,
+	argv: readonly string[],
+	run: { exitCode: number; output: string },
+): never {
+	return hostRefuse(
+		'install.step_failed',
+		`${what} FAILED (${argv.join(' ')} exited ${run.exitCode}: ${run.output.trim().split('\n').slice(-2).join(' ')}) — the web server keeps the previous copies and nothing else was re-rendered; fix the cause and run --refresh-units again`,
+	);
+}
+
 /**
- * Copy the media rules nginx serves again, from the script just staged, and
- * reload nginx (RCX-087). The script validates every line, tests nginx and puts
- * the previous copies back on a failed test — a failure is the verb's failure,
- * said after the units it already rendered.
+ * THE HOST-WIDE MAP SERVES ONE PREFIX (RCY-194): nginx includes ONE instance's
+ * map copy for every instance, and its SVG envelope prefix decides which URLs
+ * of EVERY instance are served inline. So this instance's new map copy — rendered
+ * first into a root-owned staging dir — must carry the prefix every sibling's
+ * root-owned map copy carries; a compromised instance cannot re-scope its
+ * neighbours' SVG headers through the refresh. Apache has no host-wide map.
+ */
+function assertMapPrefix(deps: RefreshUnitsVerbDeps, ctx: HostPlanCtx, argv: string[]): void {
+	if (ctx.facts.web.kind !== 'nginx') return;
+	const dest = argv.indexOf('--dest');
+	const stage = `${dirname(ruleCopyDir(ctx))}/.stage-${ctx.paths.instance}`;
+	deps.fs.mkdir(stage, 0o700, 'root', 'root');
+	const staged = [
+		...argv.slice(0, dest + 1),
+		stage,
+		...argv.slice(dest + 2, argv.indexOf('--reload')),
+	];
+	try {
+		const run = deps.runRoot(staged);
+		if (run.exitCode !== 0) refuseFailedRun('rendering the media rules', staged, run);
+		const ours = mapEnvelopePrefix(deps.fs.readText(`${stage}/media_protection_map.conf`));
+		for (const entry of otherEntries(deps.fs, ctx.paths))
+			assertSamePrefix(deps, ours, entry.instance);
+	} finally {
+		for (const name of deps.fs.list(stage)) deps.fs.remove(`${stage}/${name}`);
+		deps.fs.rmdirIfEmpty(stage);
+	}
+}
+
+/** Refuses when sibling `other`'s root map copy serves another SVG prefix than `ours`. */
+function assertSamePrefix(deps: RefreshUnitsVerbDeps, ours: string | null, other: string): void {
+	const theirs = mapEnvelopePrefix(deps.fs.readText(nginxRuleCopies(other).map));
+	if (theirs === null || theirs === ours) return;
+	hostRefuse(
+		'install.state_conflict',
+		`the media map this instance's engine generates serves the SVG prefix /dedalo/${ours ?? '(none)'}/, instance ${other}'s /dedalo/${theirs}/ — nginx includes ONE map for every instance on this host, so they must serve one media URL (DEDALO_MEDIA_DIR, DEDALO_IMAGE_FOLDER); nothing was re-rendered`,
+	);
+}
+
+/**
+ * The refresh argv run from the VERIFIED STAGE's own script (`/bin/sh <stage>/deploy/…`,
+ * never a mode bit an archive may not carry): the bin/ copy is restaged only once
+ * every media-rule refusal is past (review C7a #20) — byte-equal to this one.
+ */
+function stagedRuleArgv(ctx: HostPlanCtx, stage: string): string[] {
+	const [, ...args] = ruleRefreshArgv(ctx);
+	return ['/bin/sh', join(stage, 'deploy', 'dedalo-media-rules.sh'), ...args];
+}
+
+/**
+ * Render the media rules the web server serves again, from the verified stage's
+ * script, and reload it (RCX-087). The script renders root's own copy (byte-equal
+ * to this release's rules), tests the configuration and puts the previous copies
+ * back on a failed test. Runs BEFORE the site re-render (the site includes them)
+ * and before bin/ is restaged: a refusal here leaves the instance's scripts, its
+ * bin/.release and its units as they were.
  */
 function refreshMediaRules(
 	deps: RefreshUnitsVerbDeps,
-	argv: string[] | null,
-): 'refreshed' | 'not_served' {
-	if (argv === null) return 'not_served';
+	ctx: HostPlanCtx,
+	stage: string,
+): 'refreshed' {
+	const argv = stagedRuleArgv(ctx, stage);
+	assertMapPrefix(deps, ctx, argv);
+	deps.fs.mkdir(dirname(ruleCopyDir(ctx)), 0o755, 'root', 'root');
 	const run = deps.runRoot(argv);
-	if (run.exitCode !== 0) {
-		hostRefuse(
-			'install.step_failed',
-			`the units were re-rendered, but copying the media rules nginx serves FAILED (${argv.join(' ')} exited ${run.exitCode}: ${run.output.trim().split('\n').slice(-2).join(' ')}) — nginx keeps the previous copies; fix the cause and run --refresh-units again`,
-		);
-	}
+	if (run.exitCode !== 0)
+		refuseFailedRun('rendering the media rules the web server serves', argv, run);
 	return 'refreshed';
 }
 
@@ -250,10 +323,21 @@ export function refreshUnitsVerb(
 			deps.allowDowngrade === true,
 		);
 		const writes = scriptWrites(ctx);
-		const report = refreshInstanceUnits(instance, { ...deps, source: stage });
-		const scripts = restageScripts(deps, writes, ctx.paths.binDir);
-		const mediaRules = refreshMediaRules(deps, ruleRefreshArgv(ctx));
-		return { ...report, scripts, stage, mediaRules };
+		// After every refusal, before the site: the copies the re-rendered site includes
+		// (RCY-058/060), from the stage. The scripts (bin/.release last) only once the
+		// media rules and the site are in place (review C7a #20).
+		let scripts: string[] = [];
+		const report = refreshInstanceUnits(
+			instance,
+			{ ...deps, source: stage },
+			{
+				beforeSite: (live) => refreshMediaRules(deps, live, stage),
+				afterSite: () => {
+					scripts = restageScripts(deps, writes, ctx.paths.binDir);
+				},
+			},
+		);
+		return { ...report, scripts, stage, mediaRules: 'refreshed' };
 	} finally {
 		release();
 	}

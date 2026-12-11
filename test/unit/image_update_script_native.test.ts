@@ -265,6 +265,13 @@ case "$1" in
 		# the context the build READ, kept for the assertions (the builder removes its own)
 		ctx="$(last_arg "$@")"
 		rm -rf "$S/context_seen"; cp -R "$ctx" "$S/context_seen"
+		# signal_on_build: a signal name sent ONCE to the update script (the lock
+		# holder) during the build — an operator's Ctrl-C, the unit's start timeout,
+		# or (KILL) a power cut, with the checkout on the release (RCY-195)
+		if [ -e "$S/signal_on_build" ]; then
+			sig="$(cat "$S/signal_on_build")"; rm -f "$S/signal_on_build"
+			kill -"$sig" "$(cat .dedalo-image-update.lock/pid)"
+		fi
 		[ -e "$S/build_fail" ] && exit 1 ;;
 	image)
 		case "$2" in
@@ -360,15 +367,56 @@ exit "$(cat "$STUB_STATE/cosign_code" 2>/dev/null || echo 0)"
 const SLEEP_STUB = '#!/bin/sh\nexit 0\n';
 
 /**
+ * mktemp: the real one, except that `mktemp_fail_pin` / `mktemp_fail_env` make the
+ * temp file of the PIN MARKER / of the DEDALO_VERSION re-pin fail — the two writes
+ * between the pin reconcile and the recreation that can fail (RCY-191).
+ */
+const REAL_MKTEMP = Bun.which('mktemp', { PATH: '/usr/bin:/bin' }) ?? '/usr/bin/mktemp';
+const MKTEMP_STUB = `#!/bin/bash
+for arg in "$@"; do
+	case "$arg" in
+		*.dedalo-image-update-pin.*)
+			[ -e "$STUB_STATE/mktemp_fail_pin" ] && exit 1
+			# the healthy=1 rewrite (the marker exists already): mark_pin_healthy's fallback
+			[ -e "$STUB_STATE/mktemp_fail_healthy" ] && [ -e .dedalo-image-update.pin ] && exit 1
+			;;
+		*.dedalo-env.*) [ -e "$STUB_STATE/mktemp_fail_env" ] && exit 1 ;;
+	esac
+done
+exec ${REAL_MKTEMP} "$@"
+`;
+
+/**
  * sync: a no-op, except `signal_on_marker_sync` — a signal name sent ONCE to the
  * update script (the lock holder) while it syncs the freshly written pin marker
  * (`sync .dedalo-image-update.pin .`): the window between the marker's mv and the
- * re-pin.
+ * re-pin. `kill_on_dir_sync`: SIGKILL ONCE at the first bare `sync .` — the
+ * durable removal of a marker (a power cut right after it).
  */
 const SYNC_STUB = `#!/bin/bash
 S="$STUB_STATE"
 if [ "$1" = .dedalo-image-update.pin ] && [ -e "$S/signal_on_marker_sync" ]; then
 	sig="$(cat "$S/signal_on_marker_sync")"; rm -f "$S/signal_on_marker_sync"
+	kill -"$sig" "$(cat .dedalo-image-update.lock/pid)"
+fi
+if [ "$#" = 1 ] && [ "$1" = . ] && [ -e "$S/kill_on_dir_sync" ]; then
+	rm -f "$S/kill_on_dir_sync"
+	kill -KILL "$(cat .dedalo-image-update.lock/pid)"
+fi
+exit 0
+`;
+
+/**
+ * mv: the real one, except `signal_on_marker_mv` — a signal name sent ONCE to the
+ * update script right after the pin marker is moved into place: the window between
+ * write_pin_marker's mv and the line that owns the marker (review C2#13).
+ */
+const REAL_MV = Bun.which('mv', { PATH: '/usr/bin:/bin' }) ?? '/bin/mv';
+const MV_STUB = `#!/bin/bash
+${REAL_MV} "$@" || exit
+for last in "$@"; do :; done
+if [ "$last" = .dedalo-image-update.pin ] && [ -e "$STUB_STATE/signal_on_marker_mv" ]; then
+	sig="$(cat "$STUB_STATE/signal_on_marker_mv")"; rm -f "$STUB_STATE/signal_on_marker_mv"
 	kill -"$sig" "$(cat .dedalo-image-update.lock/pid)"
 fi
 exit 0
@@ -457,6 +505,8 @@ function makeStack(situation: Situation = {}): Stack {
 		git: GIT_STUB,
 		sleep: SLEEP_STUB,
 		sync: SYNC_STUB,
+		mktemp: MKTEMP_STUB,
+		mv: MV_STUB,
 	};
 	if (situation.cosign !== false) stubs.cosign = COSIGN_STUB;
 	for (const [name, body] of Object.entries(stubs)) {
@@ -1328,6 +1378,12 @@ describe('red → rollback', () => {
  */
 describe('interrupted after the re-pin (U-20)', () => {
 	const MARKER = '.dedalo-image-update.pin';
+	/** The rollback anchor an interrupted update's pin marker names (checked non-empty). */
+	const markerAnchor = (stack: Stack): string => {
+		const anchor = /^rollback=(.+)$/m.exec(readFileSync(join(stack.dir, MARKER), 'utf8'))?.[1];
+		expect(anchor).toMatch(/:rollback-\d{8}T\d{6}Z$/);
+		return anchor as string;
+	};
 	const killedAfterRepin = (signal: string, extra: Record<string, string> = {}): Stack =>
 		makeStack({ state: { signal_on_up_1: signal, ...extra } });
 
@@ -1377,6 +1433,24 @@ describe('interrupted after the re-pin (U-20)', () => {
 		const result = runUpdate(stack, ['--version', '7.0.1', '--request-id', REQUEST_ID]);
 		expect(result.code, result.stderr).toBe(1);
 		expect(existsSync(join(stack.state, 'signal_on_marker_sync'))).toBe(false); // it fired
+		expect(result.outcome).toMatchObject({ status: 'rolled_back', detail: 'interrupted' });
+		expect(result.env).toBe(stack.envBefore);
+		expect(existsSync(join(stack.dir, MARKER))).toBe(false);
+		const next = runUpdate(stack, ['--version', '7.0.1']);
+		expect(next.code, next.stderr).toBe(0);
+		expect(next.outcome).toMatchObject({ from: '7.0.0', to: '7.0.1', status: 'green' });
+	});
+
+	/**
+	 * Review C2#13: a signal between write_pin_marker's mv and its MARKER_OWNED
+	 * found an unowned flag: `failed`, the marker left behind and its rollback tag
+	 * dropped — every later run refused, every --recover rollback_failed (no tag).
+	 */
+	test('SIGTERM right after the pin marker is moved into place: the marker adopted, rolled back, the next run is not refused', () => {
+		const stack = makeStack({ state: { signal_on_marker_mv: 'TERM' } });
+		const result = runUpdate(stack, ['--version', '7.0.1', '--request-id', REQUEST_ID]);
+		expect(result.code, result.stderr).toBe(1);
+		expect(existsSync(join(stack.state, 'signal_on_marker_mv'))).toBe(false); // it fired
 		expect(result.outcome).toMatchObject({ status: 'rolled_back', detail: 'interrupted' });
 		expect(result.env).toBe(stack.envBefore);
 		expect(existsSync(join(stack.dir, MARKER))).toBe(false);
@@ -1507,6 +1581,7 @@ describe('interrupted after the re-pin (U-20)', () => {
 	test('a healthy marker whose pin someone changed by hand: refused, nothing rolled back, the marker stays', () => {
 		const stack = makeStack({ state: { signal_on_image_ls: 'KILL' } });
 		const before = runUpdate(stack, ['--version', '7.0.1']).calls.length;
+		const anchor = markerAnchor(stack);
 		writeFileSync(stack.envFile, repinned(stack, '7.0.0'));
 		const result = runUpdate(stack, ['--recover']);
 		expect(result.code).toBe(1);
@@ -1516,11 +1591,14 @@ describe('interrupted after the re-pin (U-20)', () => {
 		expect(result.calls.slice(before).some((line) => / up -d |^docker tag /.test(line))).toBe(
 			false,
 		);
+		// the anchor the later recovery re-tags is kept (review C#10)
+		expect(result.calls.slice(before)).not.toContain(`docker rmi ${anchor}`);
 	});
 
 	test('--recover refuses a pin someone changed by hand (neither side of the marker): the marker stays', () => {
 		const stack = killedAfterRepin('KILL');
 		const before = runUpdate(stack, ['--version', '7.0.1']).calls.length;
+		const anchor = markerAnchor(stack);
 		writeFileSync(stack.envFile, repinned(stack, '7.0.5'));
 		const result = runUpdate(stack, ['--recover']);
 		expect(result.code).toBe(1);
@@ -1531,6 +1609,26 @@ describe('interrupted after the re-pin (U-20)', () => {
 		expect(result.calls.slice(before).some((line) => / up -d |^docker tag /.test(line))).toBe(
 			false,
 		);
+		// the interrupted update's rollback anchor survives the refusal (review C#10)
+		expect(result.calls.slice(before)).not.toContain(`docker rmi ${anchor}`);
+	});
+
+	test('--recover refuses an UNREADABLE marker and keeps the rollback anchor it names (review C#10)', () => {
+		const stack = killedAfterRepin('KILL');
+		const before = runUpdate(stack, ['--version', '7.0.1']).calls.length;
+		const anchor = markerAnchor(stack);
+		const marker = join(stack.dir, MARKER);
+		// one field outside its grammar: the anchor read, the marker refused
+		writeFileSync(
+			marker,
+			readFileSync(marker, 'utf8').replace(/^request=.*$/m, 'request=not-a-request-id'),
+		);
+		const result = runUpdate(stack, ['--recover']);
+		expect(result.code).toBe(1);
+		expect(result.outcome).toMatchObject({ status: 'rollback_failed', detail: 'interrupted' });
+		expect(result.env).toBe(repinned(stack, '7.0.1'));
+		expect(existsSync(marker)).toBe(true);
+		expect(result.calls.slice(before)).not.toContain(`docker rmi ${anchor}`);
 	});
 
 	test('--recover takes no version', () => {
@@ -1924,6 +2022,330 @@ describe("build mode: the RELEASE's stack file pins are the ones judged (RCD-12)
 		expect(result.code, result.stderr).toBe(0);
 		expect(result.calls).toContain(`docker pull ${MOVED}`);
 		expectStackHygiene(stack, result, ['postgres']);
+	});
+});
+
+/**
+ * BUILD MODE NEVER STRANDS THE OPERATOR'S CHECKOUT (RCY-191 / RCY-195). Build mode
+ * moves the stack checkout to the release before anything is re-pinned. Every
+ * outcome but green must put it back — the BRANCH, not just the commit — and a
+ * run that dies where nothing can answer (a KILL) must leave a durable record of
+ * where it was, so the NEXT run (or --recover) restores the operator's checkout
+ * instead of taking the release commit for it. REAL git, so HEAD and the branch
+ * are git's own answer, never the stub's.
+ *
+ * RED BEFORE THE FIX: a failed pin reconcile, a pin marker / re-pin that could not
+ * be written, and a TERM/INT/HUP during the build all left HEAD detached at
+ * v7.0.1; after a KILL the next run recorded that release commit as PREV_HEAD
+ * (PREV_BRANCH empty) and its rollback detached there.
+ */
+describe('build mode: every outcome but green puts the operator checkout back (RCY-191, RCY-195)', () => {
+	const MOVED = `postgres:18.7@${D('6')}`;
+	const CHECKOUT_MARKER = '.dedalo-image-update.checkout';
+
+	/** git's own answer: HEAD's commit, the branch ('' when detached), the stack file. */
+	const checkoutOf = (stack: Stack) => {
+		const out = (...args: string[]): string =>
+			Bun.spawnSync(['git', ...args], {
+				cwd: stack.dir,
+				env: { PATH: '/usr/bin:/bin', HOME: stack.dir, GIT_CONFIG_NOSYSTEM: '1' },
+			})
+				.stdout.toString()
+				.trim();
+		return {
+			head: out('rev-parse', 'HEAD'),
+			branch: out('symbolic-ref', '-q', '--short', 'HEAD'),
+			stackFile: readFileSync(join(stack.dir, 'docker-compose.simple.yml'), 'utf8'),
+		};
+	};
+
+	/** A REAL-git build stack on branch master whose release moves a same-major postgres pin. */
+	const operatorStack = (flags: Record<string, string> = {}): Stack => {
+		const stack = realGitStack({
+			stackFile: pinnedStackFile(),
+			releaseStackFile: pinnedStackFile({ postgres: MOVED }),
+		});
+		const state = { ...running({ postgres: PG_PIN, nginx: NGINX_PIN }), ...flags };
+		for (const [name, content] of Object.entries(state)) {
+			writeFileSync(join(stack.state, name), content);
+		}
+		return stack;
+	};
+
+	/** The rollback tag this run anchored (the `docker tag <running image> <ref>` call). */
+	const anchorOf = (result: Result): string =>
+		((result.calls.find((line) => line.startsWith(`docker tag ${IMAGE_ID} `)) ?? '').split(
+			' ',
+		)[3] ?? '') as string;
+
+	const expectPutBack = (
+		stack: Stack,
+		result: Result,
+		before: ReturnType<typeof checkoutOf>,
+	): void => {
+		expect(checkoutOf(stack), result.stderr).toEqual(before);
+		expect(before.branch).toBe('master');
+		expect(existsSync(join(stack.dir, CHECKOUT_MARKER))).toBe(false);
+		expect(existsSync(join(stack.dir, '.dedalo-image-update.pin'))).toBe(false);
+		expect(existsSync(join(stack.dir, BUILD_CONTEXT))).toBe(false);
+		expect(result.env).toBe(stack.envBefore);
+		expect(existsSync(join(stack.dir, '.dedalo-image-update.lock'))).toBe(false);
+	};
+
+	test('the release pin cannot be pulled after the checkout: failed / service_pin_failed, HEAD + branch back, the rollback tag dropped', () => {
+		const stack = operatorStack({ service_pull_fail: '' });
+		const before = checkoutOf(stack);
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(result.code).toBe(1);
+		expect(result.outcome).toMatchObject({ status: 'failed', detail: 'service_pin_failed' });
+		// the failure really came after the checkout and the build (the RCY-191 window)
+		expect(at(result.calls, /^docker build /)).toBeGreaterThan(-1);
+		expect(result.calls).toContain(`docker pull ${MOVED}`);
+		expectPutBack(stack, result, before);
+		const anchor = anchorOf(result);
+		expect(anchor).toMatch(/^localhost\/dedalo:rollback-\d{8}T\d{6}Z$/);
+		expect(result.calls).toContain(`docker rmi ${anchor}`);
+		expectStackHygiene(stack, result);
+	});
+
+	test('the pin marker, or the re-pin itself, cannot be written: failed, HEAD + branch back', () => {
+		for (const flag of ['mktemp_fail_pin', 'mktemp_fail_env']) {
+			const stack = operatorStack({ [flag]: '' });
+			const before = checkoutOf(stack);
+			const result = runUpdate(stack, ['--version', '7.0.1']);
+			expect({ flag, code: result.code }).toEqual({ flag, code: 1 });
+			expect(result.outcome).toMatchObject({ status: 'failed', detail: 'pull_failed' });
+			expect(result.calls.some((line) => / up -d dedalo backup$/.test(line))).toBe(false);
+			expectPutBack(stack, result, before);
+		}
+	});
+
+	for (const signal of ['TERM', 'INT', 'HUP']) {
+		test(`SIG${signal} during the build: failed / interrupted, HEAD + branch back, nothing re-pinned, the rollback tag dropped`, () => {
+			const stack = operatorStack({ signal_on_build: signal });
+			const before = checkoutOf(stack);
+			const result = runUpdate(stack, ['--version', '7.0.1', '--request-id', REQUEST_ID]);
+			expect(existsSync(join(stack.state, 'signal_on_build'))).toBe(false); // it fired
+			expect(result.code, result.stderr).toBe(1);
+			expect(result.outcome).toMatchObject({
+				request_id: REQUEST_ID,
+				status: 'failed',
+				detail: 'interrupted',
+			});
+			expect(result.calls.some((line) => / up -d /.test(line))).toBe(false);
+			expectPutBack(stack, result, before);
+			expect(result.calls).toContain(`docker rmi ${anchorOf(result)}`);
+			expectStackHygiene(stack, result);
+		});
+	}
+
+	test('KILLED during the build: the checkout marker survives; the NEXT run puts the branch back first, and its rollback lands on the branch, not the release', () => {
+		const stack = operatorStack({ signal_on_build: 'KILL' });
+		const before = checkoutOf(stack);
+		const killed = runUpdate(stack, ['--version', '7.0.1']);
+		expect(killed.code).not.toBe(0);
+		expect(killed.outcome).toBeNull();
+		// what the dead run left: the release checked out, detached, and the marker naming the branch
+		expect(checkoutOf(stack).branch).toBe('');
+		expect(checkoutOf(stack).head).not.toBe(before.head);
+		const marker = readFileSync(join(stack.dir, CHECKOUT_MARKER), 'utf8');
+		expect(marker).toContain(`prev_head=${before.head}\n`);
+		expect(marker).toContain('prev_branch=master\n');
+		// the next run (the release health-checks red, so it rolls back)
+		writeFileSync(join(stack.state, 'health_1'), 'unhealthy');
+		const next = runUpdate(stack, ['--version', '7.0.1', '--health-timeout', '10']);
+		expect(next.stderr).toContain('putting the checkout back on master first');
+		expect(next.outcome).toMatchObject({ status: 'rolled_back', detail: 'unhealthy' });
+		expect(next.calls).toContain(`docker rmi ${anchorOf(killed)}`);
+		expectPutBack(stack, next, before);
+	});
+
+	test('KILLED during the build: --recover (the host updater next pass) puts the branch back, no outcome, exit 0', () => {
+		const stack = operatorStack({ signal_on_build: 'KILL' });
+		const before = checkoutOf(stack);
+		runUpdate(stack, ['--version', '7.0.1']);
+		expect(existsSync(join(stack.dir, CHECKOUT_MARKER))).toBe(true);
+		const recovered = runUpdate(stack, ['--recover']);
+		expect(recovered.code, recovered.stderr).toBe(0);
+		expect(recovered.outcome).toBeNull();
+		expectPutBack(stack, recovered, before);
+		// and the stack is a plain baseline again: the next run goes green from the branch
+		const next = runUpdate(stack, ['--version', '7.0.1']);
+		expect(next.code, next.stderr).toBe(0);
+		expect(next.outcome).toMatchObject({ from: '7.0.0', to: '7.0.1', status: 'green' });
+		expect(existsSync(join(stack.dir, CHECKOUT_MARKER))).toBe(false);
+	});
+
+	/**
+	 * Review C#5/#13: the HOST UPDATER's step 2b (reconcile_checkout) — its next
+	 * pass after a build killed before the re-pin runs `--recover`, which puts the
+	 * branch back. The REAL updater, copied into the stack like the U-20 leg.
+	 */
+	const runPass = (stack: Stack) => {
+		copyFileSync(
+			join(REPO_ROOT, 'deploy', 'dedalo-image-updater.sh'),
+			join(stack.dir, 'deploy', 'dedalo-image-updater.sh'),
+		);
+		const pass = Bun.spawnSync(
+			[
+				'bash',
+				join(stack.dir, 'deploy', 'dedalo-image-updater.sh'),
+				'run',
+				'--stack-dir',
+				stack.dir,
+			],
+			{
+				cwd: stack.dir,
+				env: {
+					PATH: `${join(stack.state, '..', 'bin')}:/usr/bin:/bin`,
+					STUB_STATE: stack.state,
+					ENGINE_BUN: process.execPath,
+					TMPDIR: stack.state,
+				},
+			},
+		);
+		return { code: pass.exitCode, stderr: pass.stderr.toString() };
+	};
+	const STEP_2B = 'an image build was interrupted before it re-pinned';
+
+	test("KILLED during the build: the HOST UPDATER's next pass puts the branch back (step 2b), records nothing, exits 0", () => {
+		const stack = operatorStack({ signal_on_build: 'KILL' });
+		const before = checkoutOf(stack);
+		runUpdate(stack, ['--version', '7.0.1']);
+		expect(existsSync(join(stack.dir, CHECKOUT_MARKER))).toBe(true);
+		expect(checkoutOf(stack).branch).toBe('');
+		const pass = runPass(stack);
+		expect(pass.code, pass.stderr).toBe(0);
+		expect(pass.stderr).toContain(STEP_2B);
+		expect(checkoutOf(stack)).toEqual(before);
+		expect(existsSync(join(stack.dir, CHECKOUT_MARKER))).toBe(false);
+		// the pin never moved: no outcome to record
+		expect(existsSync(join(stack.state, 'recorded_outcome'))).toBe(false);
+		expect(readFileSync(stack.envFile, 'utf8')).toBe(stack.envBefore);
+	});
+
+	test('KILLED after the re-pin (both markers): the pin reconcile rolls back AND puts the branch back; step 2b does not run --recover again', () => {
+		const stack = operatorStack({ signal_on_up_1: 'KILL' });
+		const before = checkoutOf(stack);
+		runUpdate(stack, ['--version', '7.0.1', '--request-id', REQUEST_ID]);
+		expect(existsSync(join(stack.dir, CHECKOUT_MARKER))).toBe(true);
+		expect(existsSync(join(stack.dir, '.dedalo-image-update.pin'))).toBe(true);
+		const pass = runPass(stack);
+		expect(pass.code, pass.stderr).toBe(0);
+		expect(pass.stderr).not.toContain(STEP_2B);
+		expect(checkoutOf(stack)).toEqual(before);
+		expect(existsSync(join(stack.dir, CHECKOUT_MARKER))).toBe(false);
+		expect(readFileSync(stack.envFile, 'utf8')).toBe(stack.envBefore);
+		const recorded = JSON.parse(readFileSync(join(stack.state, 'recorded_outcome'), 'utf8'));
+		expect(recorded).toMatchObject({
+			request_id: REQUEST_ID,
+			status: 'rolled_back',
+			detail: 'interrupted',
+		});
+	});
+
+	test("both markers and a pin marker --recover refuses: step 2b leaves the checkout to the pin marker's next recovery (never a second --recover in the pass)", () => {
+		const stack = operatorStack({ signal_on_up_1: 'KILL' });
+		runUpdate(stack, ['--version', '7.0.1', '--request-id', REQUEST_ID]);
+		const pin = join(stack.dir, '.dedalo-image-update.pin');
+		writeFileSync(
+			pin,
+			readFileSync(pin, 'utf8').replace(/^request=.*$/m, 'request=not-a-request-id'),
+		);
+		const pass = runPass(stack);
+		expect(pass.code, pass.stderr).toBe(0);
+		expect(pass.stderr).toContain('rolling it back');
+		expect(pass.stderr).not.toContain(STEP_2B);
+		expect(existsSync(pin)).toBe(true);
+		expect(existsSync(join(stack.dir, CHECKOUT_MARKER))).toBe(true);
+	});
+
+	test('a checkout marker --recover cannot settle (unreadable): the pass says so, leaves the marker, exits 0', () => {
+		const stack = operatorStack({ signal_on_build: 'KILL' });
+		runUpdate(stack, ['--version', '7.0.1']);
+		const marker = join(stack.dir, CHECKOUT_MARKER);
+		writeFileSync(
+			marker,
+			readFileSync(marker, 'utf8').replace(/^prev_head=.*$/m, 'prev_head=not a ref'),
+		);
+		const pass = runPass(stack);
+		expect(pass.code, pass.stderr).toBe(0);
+		expect(pass.stderr).toContain(STEP_2B);
+		expect(pass.stderr).toContain('the marker is left for the next pass');
+		expect(existsSync(marker)).toBe(true);
+	});
+
+	/**
+	 * Review C2#11: a GREEN build whose checkout marker outlived its pin marker
+	 * (killed between the two removals, or in mark_pin_healthy's fallback) read as
+	 * "interrupted before the re-pin": --recover put the operator's branch back
+	 * under the live release and dropped its rollback anchor.
+	 */
+	test('a checkout marker whose target IS the pin (no pin marker): --recover keeps the release checkout and the anchor, drops the marker', () => {
+		const stack = operatorStack();
+		const before = checkoutOf(stack);
+		const green = runUpdate(stack, ['--version', '7.0.1']);
+		expect(green.code, green.stderr).toBe(0);
+		const release = checkoutOf(stack);
+		expect(release.branch).toBe('');
+		const anchor = anchorOf(green);
+		expect(anchor).toMatch(/:rollback-\d{8}T\d{6}Z$/);
+		// the state a lost marker removal leaves: the green run's own checkout marker
+		writeFileSync(
+			join(stack.dir, CHECKOUT_MARKER),
+			`prev_head=${before.head}\nprev_branch=master\nrollback=${anchor}\nfrom=7.0.0\nto=7.0.1\n`,
+		);
+		rmSync(join(stack.state, 'outcome.json'));
+		const recovered = runUpdate(stack, ['--recover']);
+		expect(recovered.code, recovered.stderr).toBe(0);
+		expect(recovered.outcome).toBeNull();
+		expect(checkoutOf(stack)).toEqual(release);
+		expect(existsSync(join(stack.dir, CHECKOUT_MARKER))).toBe(false);
+		expect(recovered.calls.slice(green.calls.length)).not.toContain(`docker rmi ${anchor}`);
+		expect(recovered.env).toBe(repinned(stack, '7.0.1'));
+	});
+
+	test('a green build KILLED at the first durable marker removal: the checkout marker went FIRST; --recover settles green on the release', () => {
+		const stack = operatorStack({ kill_on_dir_sync: '' });
+		const killed = runUpdate(stack, ['--version', '7.0.1', '--request-id', REQUEST_ID]);
+		expect(existsSync(join(stack.state, 'kill_on_dir_sync'))).toBe(false); // it fired
+		const release = checkoutOf(stack);
+		expect(release.branch).toBe('');
+		// what survives the kill: the healthy pin marker, never a lone checkout marker
+		expect(existsSync(join(stack.dir, CHECKOUT_MARKER))).toBe(false);
+		expect(readFileSync(join(stack.dir, '.dedalo-image-update.pin'), 'utf8')).toContain(
+			'healthy=1\n',
+		);
+		const recovered = runUpdate(stack, ['--recover']);
+		expect(recovered.code, recovered.stderr).toBe(0);
+		expect(recovered.outcome).toMatchObject({ status: 'green', detail: 'healthy' });
+		expect(checkoutOf(stack)).toEqual(release);
+		expect(killed.env).toBe(repinned(stack, '7.0.1'));
+	});
+
+	test("mark_pin_healthy's fallback (healthy=1 cannot be written), then KILLED: no lone checkout marker; the release checkout stays", () => {
+		const stack = operatorStack({ mktemp_fail_healthy: '', signal_on_image_ls: 'KILL' });
+		const killed = runUpdate(stack, ['--version', '7.0.1']);
+		expect(killed.outcome).toBeNull();
+		expect(killed.stderr).toContain('could not mark');
+		const release = checkoutOf(stack);
+		expect(release.branch).toBe('');
+		expect(existsSync(join(stack.dir, '.dedalo-image-update.pin'))).toBe(false);
+		expect(existsSync(join(stack.dir, CHECKOUT_MARKER))).toBe(false);
+		rmSync(join(stack.state, 'signal_on_image_ls'));
+		const recovered = runUpdate(stack, ['--recover']);
+		expect(recovered.code, recovered.stderr).toBe(0);
+		expect(checkoutOf(stack)).toEqual(release);
+	});
+
+	test('green keeps the release checkout and leaves no marker', () => {
+		const stack = operatorStack();
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(result.code, result.stderr).toBe(0);
+		expect(checkoutOf(stack).branch).toBe('');
+		expect(existsSync(join(stack.dir, CHECKOUT_MARKER))).toBe(false);
+		// the anchor of a green run is the rollback point: kept
+		expect(result.calls).not.toContain(`docker rmi ${anchorOf(result)}`);
 	});
 });
 

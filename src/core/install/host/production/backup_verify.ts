@@ -29,6 +29,9 @@ import {
 } from '../systemd/render.ts';
 import { exec, probe, probeOk, probeText, ran, remember, systemctl, verdictOf } from './common.ts';
 
+/** A LAST_OK is one line per store: far below this; anything larger is no verdict. */
+const LAST_OK_MAX_BYTES = 65_536;
+
 function unit(instance: string): string {
 	return `dedalo-backup@${instance}.service`;
 }
@@ -44,7 +47,9 @@ function verdictChecks(
 	stores: readonly string[],
 	since: number,
 ): [boolean, string][] {
-	const lastOk = ctx.fs.readText(`${state}/LAST_OK`) ?? '';
+	// The instance's verdict dir is its SERVICE USER's (the backup unit writes it):
+	// read as untrusted — no link, no FIFO, bounded (RCY-186/202, RCX-244's door).
+	const lastOk = ctx.fs.readUntrustedText(`${state}/LAST_OK`, LAST_OK_MAX_BYTES) ?? '';
 	const fresh = (ctx.fs.stat(`${state}/LAST_OK`)?.mtimeMs ?? 0) >= since;
 	return [
 		[!ctx.fs.exists(`${state}/BACKUP_FAILED`), `BACKUP_FAILED is present in ${state}`],

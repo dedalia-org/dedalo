@@ -1738,20 +1738,17 @@ describe('the nightly backup unit reads keys that exist and reports the failures
 	 * This is the census the old unit contradicted.
 	 */
 	function installerWrittenKeys(): Set<string> {
-		const plan = buildInstallPlan(
-			{
-				db_database: 'x',
-				db_username: 'u',
-				entity: 'e',
-				diffusion: true,
-				mailer: true,
-				smtp_host: 'h',
-				media_path: '/m',
-				unix_socket: '/s',
-				media_access_mode: 'publication',
-			},
-			{ salt: 's' },
-		);
+		const plan = buildInstallPlan({
+			db_database: 'x',
+			db_username: 'u',
+			entity: 'e',
+			diffusion: true,
+			mailer: true,
+			smtp_host: 'h',
+			media_path: '/m',
+			unix_socket: '/s',
+			media_access_mode: 'publication',
+		});
 		const keys = new Set(plan.envKeys);
 		expect(keys.size, 'install_plan.ts: no written keys — this leg went blind').toBeGreaterThan(5);
 		return keys;
@@ -1844,20 +1841,24 @@ describe('the nightly backup unit reads keys that exist and reports the failures
 		).toEqual([]);
 	});
 
-	test('the unit names a failure alarm, and the alarm exists', () => {
-		const unit = read(UNIT);
-		const onFailure = unit.match(/^OnFailure=(\S+)$/m);
-		expect(
-			onFailure,
-			`${UNIT}: no OnFailure=. A backup that fails silently every night is worse than no backup, because it is believed.`,
-		).not.toBeNull();
-		// `%n` is the failed unit's name; the target is a template unit, so the file on
-		// disk is the part before the '@'.
-		const target = (onFailure?.[1] as string).replace(/@.*$/, '@.service');
-		expect(existsSync(join(REPO_ROOT, 'deploy', target))).toBe(true);
-		const alarm = read(`deploy/${target}`);
-		const script = alarm.match(/ExecStart=(\S+)/)?.[1] as string;
-		expect(existsSync(join(REPO_ROOT, 'deploy', script.split('/').pop() as string))).toBe(true);
+	test('each backup unit names a failure alarm, and the alarm exists', () => {
+		// The set and store 5 (root, its OWN alarm since RCY-190 — which alarm it raises,
+		// and where that lands, is run by backup_site_builder_alert_native).
+		for (const backupUnit of [UNIT, 'deploy/dedalo-backup-site-builder.service']) {
+			const unit = read(backupUnit);
+			const onFailure = unit.match(/^OnFailure=(\S+)$/m);
+			expect(
+				onFailure,
+				`${backupUnit}: no OnFailure=. A backup that fails silently every night is worse than no backup, because it is believed.`,
+			).not.toBeNull();
+			// A template instance (`x@%n.service`) lives on disk as `x@.service`; a plain
+			// unit as itself.
+			const target = (onFailure?.[1] as string).replace(/@.*$/, '@.service');
+			expect(existsSync(join(REPO_ROOT, 'deploy', target)), `${backupUnit} → ${target}`).toBe(true);
+			const alarm = read(`deploy/${target}`);
+			const script = alarm.match(/^ExecStart=(\S+)/m)?.[1] as string;
+			expect(existsSync(join(REPO_ROOT, 'deploy', script.split('/').pop() as string))).toBe(true);
+		}
 	});
 
 	test('the media store keeps generations and states its retention rule', () => {

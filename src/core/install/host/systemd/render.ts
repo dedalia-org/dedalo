@@ -333,6 +333,16 @@ export function backupDropin(
 	].join('\n');
 }
 
+/**
+ * THE ONE MAIL SETTING every backup alarm unit names (RCY-200): the instance's
+ * alarm (this drop-in), the site-builder alarm template and the hand-install
+ * units all pass it as `--mail-conf`, so one root-owned file reaches them all — a
+ * `systemctl edit` drop-in on one alarm unit never reached the others.
+ * deploy/dedalo-backup-alert.sh reads it (never sources it) and trusts it only
+ * when root's (or the alarm account's) and writable by no group or other.
+ */
+export const BACKUP_ALERT_MAIL_CONF = '/etc/dedalo/backup-alert.conf';
+
 /** The alert unit's drop-in: the service account, its command, the same state dir the backup writes. */
 export function alertDropin(paths: InstancePaths, stamp: string): string {
 	return [
@@ -341,7 +351,7 @@ export function alertDropin(paths: InstancePaths, stamp: string): string {
 		...accountLines(paths),
 		systemdEnvironment({ key: 'DEDALO_BACKUP_STATE_DIR', value: paths.backupStateDir }),
 		'ExecStart=',
-		`ExecStart=${paths.binDir}/dedalo-backup-alert.sh dedalo-backup@${paths.instance}.service`,
+		`ExecStart=${paths.binDir}/dedalo-backup-alert.sh --mail-conf ${BACKUP_ALERT_MAIL_CONF} dedalo-backup@${paths.instance}.service`,
 		'',
 	].join('\n');
 }

@@ -732,6 +732,24 @@ describe("executor — what is the install's, and what is not", () => {
 		});
 	});
 
+	test('a target that is not UTF8 (SQL_ASCII) is refused before any write, with the CREATE DATABASE that fixes it (RCY-122)', async () => {
+		await withPrivateDir(scratchPrivateDir(), async (dir) => {
+			const { plan, planFile } = fakePlan();
+			const calls: string[] = [];
+			const { host, state: machine } = fakeHost();
+			machine.database = { ...machine.database, encoding: 'SQL_ASCII' };
+			const outcome = await executeInstall(freshRequest(planFile, plan), recordingIo().io, {
+				table: fakeTable(calls),
+				host,
+			});
+			expect(outcome.result).toBe('refused');
+			expect(outcome.message).toContain('is not UTF8 (its encoding is SQL_ASCII)');
+			expect(outcome.message).toContain("ENCODING 'UTF8' TEMPLATE template0");
+			expect(calls).toEqual([]);
+			expect(readdirSync(dir)).toEqual([]);
+		});
+	});
+
 	test('a neverAdopt step left RUNNING is re-run even though its verify passes', async () => {
 		await withPrivateDir(scratchPrivateDir(), async (dir) => {
 			const landed = new Set<InstallStepId>();
@@ -958,9 +976,9 @@ describe('run files — the stale-lock reclaim is atomic', () => {
 	});
 });
 
-// ── phase 2 (2026-10-12): per-item rows, and the salt shown once ─────────────
+// ── phase 2 (2026-10-12): per-item rows; no secret shown (RCY-184) ───────────
 
-describe('executor — the per-item rows and the one-time display (phase 2)', () => {
+describe('executor — the per-item rows, and no secret displayed (phase 2; RCY-184)', () => {
 	test("a step's details are printed after it, one row per directory / per tool, in WORDS", async () => {
 		await withPrivateDir(scratchPrivateDir(), async () => {
 			const { plan, planFile } = fakePlan();
@@ -1013,9 +1031,12 @@ describe('executor — the per-item rows and the one-time display (phase 2)', ()
 		});
 	});
 
-	/** A table whose persist_config writes a .env with a GENERATED salt (as the real one does). */
+	/**
+	 * A table whose persist_config leaves a RETIRED DEDALO_SALT_STRING in the .env —
+	 * what a .env written by an older installer (or v6) still carries (RCY-184).
+	 */
 	const SALT = 'feedfacecafebeef0123456789abcdef';
-	const saltTable = (calls: string[], dir: string): FakeTable =>
+	const retiredSaltTable = (calls: string[], dir: string): FakeTable =>
 		fakeTable(calls, {
 			persist_config: {
 				run: async () => {
@@ -1026,64 +1047,22 @@ describe('executor — the per-item rows and the one-time display (phase 2)', ()
 			},
 		});
 
-	test('the generated salt reaches the front end showOnce EXACTLY once, never the log; a resume never shows it again', async () => {
+	test('the run mints and prints NO secret (RCY-184): a retired salt in .env reaches no line, the record claims none', async () => {
 		await withPrivateDir(scratchPrivateDir(), async (dir) => {
 			const { plan, planFile } = fakePlan();
 			const { host } = fakeHost();
-			const shown: string[][] = [];
 			const { io, lines } = recordingIo();
-			const terminalIo = {
-				...io,
-				showOnce: (out: readonly string[]) => {
-					shown.push([...out]);
-					return true;
-				},
-			};
-			const outcome = await executeInstall(freshRequest(planFile, plan), terminalIo, {
-				table: saltTable([], dir),
+			const outcome = await executeInstall(freshRequest(planFile, plan), io, {
+				table: retiredSaltTable([], dir),
 				host,
 			});
 			expect(outcome.result).toBe('complete');
-			expect(shown).toHaveLength(1);
-			expect(shown[0]?.join('\n')).toContain(SALT);
+			// Floor: the run DID print (its steps, its root login) — a silent run proves nothing.
+			expect(lines.length).toBeGreaterThan(3);
 			expect(lines.join('\n')).not.toContain(SALT);
-			expect(readState(dir).created.salt_shown).toBe(true);
-			// A resume of the finished install: nothing shown again.
-			const again = await executeInstall(
-				{ mode: 'resume', planFile, plan, secrets: { root_password: ROOT_PW } },
-				terminalIo,
-				{ table: saltTable([], dir), host },
-			);
-			expect(again.exitCode).toBe(0);
-			expect(shown).toHaveLength(1);
-		});
-	});
-
-	test('a showOnce with no terminal (output redirected): the salt is NOT printed, NOT marked shown — the run says where it is stored', async () => {
-		await withPrivateDir(scratchPrivateDir(), async (dir) => {
-			const { plan, planFile } = fakePlan();
-			const { host } = fakeHost();
-			const { io, lines } = recordingIo();
-			const redirected = { ...io, showOnce: () => false };
-			const outcome = await executeInstall(freshRequest(planFile, plan), redirected, {
-				table: saltTable([], dir),
-				host,
-			});
-			expect(outcome.result).toBe('complete');
-			expect(lines.join('\n')).not.toContain(SALT);
-			expect(lines.some((line) => line.includes('DEDALO_SALT_STRING stored in'))).toBe(true);
-			expect(readState(dir).created.salt_shown).toBe(false);
-		});
-	});
-
-	test('without a showOnce (the headless CLI) the salt is logged once, as before (control)', async () => {
-		await withPrivateDir(scratchPrivateDir(), async (dir) => {
-			const { plan, planFile } = fakePlan();
-			const { host } = fakeHost();
-			const { io, lines } = recordingIo();
-			await executeInstall(freshRequest(planFile, plan), io, { table: saltTable([], dir), host });
-			expect(lines.filter((line) => line.includes(SALT))).toHaveLength(1);
-			expect(readState(dir).created.salt_shown).toBe(true);
+			expect(lines.join('\n')).not.toContain('DEDALO_SALT_STRING');
+			// The record keeps no salt bookkeeping a host parent could act on.
+			expect(JSON.stringify(readState(dir))).not.toMatch(/salt/i);
 		});
 	});
 });

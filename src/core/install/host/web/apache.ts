@@ -9,13 +9,19 @@
  * NAME GUARD (nameGuard: any Host but the site's own is refused with 421;
  * campaign 3 C3-30).
  *
- * THE MEDIA .htaccess IS THE GATE, and the instance user writes it: so the
- * override is only what the generated file uses — AuthConfig (Require),
- * FileInfo (Rewrite*, Header, SetHandler/AddHandler) and
- * Options=Indexes,ExecCGI (its own `Options -Indexes -ExecCGI`) — never
- * `All`; and a <Location> (merged AFTER every .htaccess) turns Indexes and
- * ExecCGI off again, so the instance's .htaccess can never switch CGI on and
- * run code as the web user, who is in every instance's group.
+ * THE MEDIA GATE IS ROOT'S COPY (owner ruling RCX-245, 2026-12-10): the media
+ * <Directory> has `AllowOverride None` and INCLUDES the root-owned render of the
+ * engine's .htaccess (/etc/<apache>/dedalo/<i>/media_protection.conf, made by
+ * deploy/dedalo-media-rules.sh --apache — byte-equal to this release's
+ * generator, addons a closed grammar). The instance user writes the .htaccess
+ * in MEDIA_PATH, so reading it let a compromised instance switch on
+ * `SetHandler server-status` (every vhost's live requests) or CGI. Always
+ * included, whatever the mode (RCY-058): with the gate off it is the OFF render.
+ *
+ * THE APP PAGE IS THE ENGINE'S (RCY-057): HTML documents and directory URLs
+ * under /dedalo/ are proxied (ProxyPassMatch before `ProxyPass /dedalo !`), so
+ * the engine's own Content-Security-Policy reaches the browser
+ * (web/site.ts enginePagePattern — the one pattern).
  *
  * MODULES ARE THE SYSADMIN'S (owner): ssl, headers, http2, rewrite, proxy and
  * proxy_http are CHECKED (`-M` through the row's query binary — EL: httpd) and the exact enabling command TOLD;
@@ -27,8 +33,9 @@
 import { apacheBodyLimitLines, proxyBodyLimits } from './body_limits.ts';
 import {
 	ENGINE_PREFIXES,
+	enginePagePattern,
 	httpsOrigin,
-	mediaGated,
+	type MediaRules,
 	SECURITY_HEADERS,
 	type SiteInput,
 	siteHeader,
@@ -119,7 +126,9 @@ function proxyLines(input: SiteInput): string[] {
 			(path) => `\tProxyPass ${path} ${backend(input, path)}`,
 		),
 		`\tProxyPassReverse /health ${backend(input, '/health')}`,
-		'\tProxyPass /dedalo/media !',
+		`\tProxyPass /dedalo/${input.paths.mediaDir} !`,
+		'\t# The app page and every HTML document: the engine (its Content-Security-Policy — RCY-057).',
+		`\tProxyPassMatch "${enginePagePattern(input.paths.mediaDir).replace(/^\^(.*)\$$/, '^($1)$')}" "${backend(input, '$1')}"`,
 		'\tProxyPass /dedalo !',
 		'\tRedirectMatch 302 "^/dedalo/?$" /dedalo/core/page/',
 		'\tRedirectMatch 302 "^/dedalo/core/?$" /dedalo/core/page/',
@@ -134,37 +143,42 @@ function proxyLines(input: SiteInput): string[] {
  * instance user plants in its own media or client tree (to another instance's
  * master, or its TLS key) would be served. SymLinksIfOwnerMatch follows a link
  * only when it and its target have one owner — the engine's client release link
- * still resolves, and mod_rewrite's per-directory rules (the media .htaccess)
- * keep the symlink option they require. The .htaccess override is
- * `Options=Indexes,ExecCGI`, so the instance cannot switch FollowSymLinks back
- * on. Gate: test/unit/web_symlink_plant_drill.test.ts (a real Apache).
+ * still resolves, and mod_rewrite's per-directory rules (the included media
+ * rules) keep the symlink option they require. No served directory reads an
+ * .htaccess (AllowOverride None), so the instance cannot switch FollowSymLinks
+ * back on. Gate: test/unit/web_symlink_plant_drill.test.ts (a real Apache).
  */
 export const APACHE_SYMLINK_OPTIONS = '-FollowSymLinks +SymLinksIfOwnerMatch';
 
-/** The media directory: the generated .htaccess gate (only the overrides it uses), or open. */
+/** The root-owned directory of an instance's media-rule copy (os_support rulesDir). */
+export function apacheMediaRules(rulesDir: string): MediaRules {
+	return {
+		server: `${rulesDir}/media_protection.conf`,
+		map: null,
+		note: [
+			"The media gate: root's own render of the engine's .htaccess (deploy/dedalo-media-rules.sh",
+			"--apache — RCX-245). The instance's own .htaccess is never read (AllowOverride None);",
+			'always included — with the gate off it is the OFF render (RCY-058).',
+		],
+	};
+}
+
+/** The media directory: root's rendered copy of the gate, included (never an override); or open. */
 function mediaLines(input: SiteInput): string[] {
 	const media = input.paths.media;
-	const override = mediaGated(input.answers)
-		? [
-				'\t\t# The generated .htaccess IS the gate: without these overrides it is ignored, OPEN.',
-				'\t\t# Only what it uses — never All (the instance user writes it).',
-				'\t\tAllowOverride AuthConfig FileInfo Options=Indexes,ExecCGI',
-			]
-		: [
-				'\t\t# MEDIA ACCESS CONTROL IS OFF (media_access_mode false): every media file is public.',
-				'\t\tAllowOverride None',
-			];
+	const rules = input.mediaRules;
+	const gate =
+		rules === null
+			? ['\t\t# MEDIA ACCESS CONTROL IS OFF (media_access_mode false): every media file is public.']
+			: [...rules.note.map((line) => `\t\t# ${line}`), `\t\tInclude ${rules.server}`];
 	return [
-		`\tAlias /dedalo/media ${media}`,
+		`\tAlias /dedalo/${input.paths.mediaDir} ${media}`,
 		`\t<Directory ${media}>`,
-		...override,
+		'\t\tAllowOverride None',
 		`\t\tOptions -Indexes -ExecCGI ${APACHE_SYMLINK_OPTIONS}`,
 		'\t\tRequire all granted',
+		...gate,
 		'\t</Directory>',
-		'\t# Merged after every .htaccess: whatever the media tree says, no listing, no CGI.',
-		'\t<Location "/dedalo/media/">',
-		`\t\tOptions -Indexes -ExecCGI ${APACHE_SYMLINK_OPTIONS}`,
-		'\t</Location>',
 	];
 }
 

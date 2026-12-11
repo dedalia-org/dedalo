@@ -79,7 +79,8 @@ function scratchTrees(root: string): { media: string; publish: string; foreign: 
 	const publish = join(root, 'client');
 	const release = join(publish, 'releases', 'r1', 'dedalo');
 	mkdirSync(join(release, 'core', 'page'), { recursive: true });
-	writeFileSync(join(release, 'core', 'page', 'index.html'), 'CLIENT-PAGE');
+	// A static asset through the release link (a page is the engine's own — RCY-057).
+	writeFileSync(join(release, 'core', 'page', 'page.js'), 'CLIENT-PAGE');
 	symlinkSync(foreign, join(release, 'core', 'foreign.txt'));
 	// The engine's own release link (client_publish.ts): relative, one owner.
 	symlinkSync(join('releases', 'r1', 'dedalo'), join(publish, 'dedalo'));
@@ -133,7 +134,9 @@ function siteInput(root: string, httpsPort: number): SiteInput {
 		cert,
 		acme: false,
 		logDir: join(root, 'log'),
-		mediaRules: { server: join(root, 'none.conf'), map: join(root, 'none_map.conf'), note: [] },
+		// No media gate at all (the docker shape): this drill is not about the rules
+		// (their own gates: media_rules_copy_native, web_site_gate_drill).
+		mediaRules: null,
 		bodyCaps: DEFAULT_BODY_CAPS,
 	};
 }
@@ -175,7 +178,7 @@ async function legs(port: number, foreign: string): Promise<void> {
 		status: 200,
 		body: 'REAL-MEDIA',
 	});
-	const page = await get(port, '/dedalo/core/page/index.html');
+	const page = await get(port, '/dedalo/core/page/page.js');
 	expect(page).toEqual({ status: 200, body: 'CLIENT-PAGE' });
 	// (b) a planted media link to a file another account owns is refused
 	const media = await get(port, '/dedalo/media/image/foreign.jpg');

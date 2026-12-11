@@ -39,20 +39,32 @@
  * (catchAllServes), so a resume never adopts a step stopped before it.
  */
 
+import { dirname } from 'node:path';
+import {
+	acquireRunLock,
+	type LockInfo,
+	type LockMode,
+	type LockNotes,
+	releaseRunLock,
+} from '../../run_files_core.ts';
 import type {
 	ExecCommand,
 	HostCommand,
 	HostCtx,
 	HostPlanCtx,
 	HostStepDefinition,
+	WriteCommand,
 } from '../contract.ts';
 import { executeCommands, requestOf, succeeded } from '../execute.ts';
 import { planBodyCaps } from '../facts.ts';
+import type { HostFs } from '../fs.ts';
+import { INSTALL_STATE_ROOT } from '../layout.ts';
 import { binaryOf } from '../os_support.ts';
 import { hostRefuse } from '../refuse.ts';
 import { otherClaims, otherEntries, ownEntry, setMapOwner, updateEntry } from '../registry.ts';
 import {
 	APACHE_EMPTY_ROOT,
+	apacheMediaRules,
 	apacheModuleCommand,
 	missingApacheModules,
 	renderApacheSite,
@@ -74,12 +86,11 @@ import {
 	mapInclude,
 	NGINX_MAP_INCLUDE,
 	nginxRuleCopies,
-	nginxRulesDir,
 	productionMediaRules,
 	renderNginxSite,
 	sameMapRules,
 } from '../web/nginx.ts';
-import { mediaGated, type SiteInput } from '../web/site.ts';
+import type { SiteInput } from '../web/site.ts';
 import {
 	claimConflicts,
 	claimsTold,
@@ -123,7 +134,11 @@ export function siteText(ctx: HostPlanCtx, cert: SiteInput['cert']): string {
 		cert,
 		acme: ctx.answers.tls_mode === 'letsencrypt',
 		logDir: webFlavor(ctx).logDir,
-		mediaRules: productionMediaRules(ctx.paths.instance),
+		// ALWAYS the root-owned copies, whatever the media mode (RCY-058, RCX-245).
+		mediaRules:
+			ctx.facts.web.kind === 'nginx'
+				? productionMediaRules(ctx.paths.instance)
+				: apacheMediaRules(ruleCopyDir(ctx)),
 		// The instance's own private/.env (a state frozen before the fact: the defaults).
 		bodyCaps: planBodyCaps(ctx.facts),
 	};
@@ -205,38 +220,75 @@ export function httpCommands(ctx: HostPlanCtx): HostCommand[] {
 	];
 }
 
-/** The nginx map include write, when this instance becomes the map's owner. */
-function mapCommands(ctx: HostPlanCtx, owner: boolean): HostCommand[] {
-	if (!owner) return [];
-	return [
-		{
-			kind: 'write',
-			path: NGINX_MAP_INCLUDE,
-			mode: 0o644,
-			owner: 'root',
-			group: 'root',
-			content: mapInclude(ctx.paths.instance),
-			label: 'the host-wide media map include',
-		},
-	];
+/** The host-wide nginx media map include naming this instance's map copy (its ONE render). */
+function mapIncludeWrite(ctx: HostPlanCtx): WriteCommand {
+	return {
+		kind: 'write',
+		path: NGINX_MAP_INCLUDE,
+		mode: 0o644,
+		owner: 'root',
+		group: 'root',
+		content: mapInclude(ctx.paths.instance),
+		label: 'the host-wide media map include',
+	};
 }
 
-/** Does this site include the engine's nginx rules (nginx with the media gate on)? */
-function nginxGated(ctx: HostPlanCtx): boolean {
-	return ctx.facts.web.kind === 'nginx' && mediaGated(ctx.answers);
+/** The nginx map include write, when this instance becomes the map's owner. */
+function mapCommands(ctx: HostPlanCtx, owner: boolean): HostCommand[] {
+	return owner ? [mapIncludeWrite(ctx)] : [];
+}
+
+/** The instance whose registry entry owns the host-wide nginx map (this one's included), or null. */
+function mapOwnerOf(fs: HostFs, paths: HostPlanCtx['paths']): string | null {
+	const entries = [ownEntry(fs, paths), ...otherEntries(fs, paths)];
+	return entries.find((entry) => entry?.nginx_map_owner === true)?.instance ?? null;
 }
 
 /**
- * nginx with the media gate: the engine's generated rules copied — VALIDATED,
- * root-owned — under /etc/nginx/dedalo/<i>/ by the root-run script (never the
- * instance-writable files included in place: web/nginx.ts header).
+ * The map include `--refresh-units` must write before the site it re-renders
+ * (review C7a #8): on nginx, when NO registry entry owns the host-wide map —
+ * every instance installed with the gate off before RCY-058 never wrote it, and
+ * the site now always includes the copies, whose OFF render uses the map's
+ * variables — or when this instance owns it and the include is not its render
+ * (a run killed after the flag, RCY-203). null: another instance's map is the
+ * host's, or ours is in place. The caller records the ownership first.
+ */
+export function refreshMapClaim(ctx: HostPlanCtx, fs: HostFs): WriteCommand | null {
+	if (ctx.facts.web.kind !== 'nginx') return null;
+	const owner = mapOwnerOf(fs, ctx.paths);
+	const write = mapIncludeWrite(ctx);
+	if (owner === null) return write;
+	return owner === ctx.paths.instance && fs.readText(write.path) !== write.content ? write : null;
+}
+
+/** The root-owned directory of this instance's media-rule copies (the row's web flavour). */
+export function ruleCopyDir(ctx: HostPlanCtx): string {
+	return webFlavor(ctx).rulesDir.replace('<i>', ctx.paths.instance);
+}
+
+/** The root-owned copies the site includes: nginx server scope + map, Apache the media rules. */
+export function ruleCopyFiles(ctx: HostPlanCtx): string[] {
+	if (ctx.facts.web.kind === 'nginx') {
+		const copies = nginxRuleCopies(ctx.paths.instance);
+		return [copies.server, copies.map];
+	}
+	return [apacheMediaRules(ruleCopyDir(ctx)).server];
+}
+
+/**
+ * The engine's generated rules brought into root's configuration as ROOT'S OWN
+ * RENDER (deploy/dedalo-media-rules.sh: byte-equal to this release's generator,
+ * holes aside), root-owned under /etc/<web server>/dedalo/<i>/ — never the
+ * instance-writable files included in place (web/nginx.ts, web/apache.ts
+ * headers). ALWAYS, whatever the media mode (RCY-058): an absent generated file
+ * gets the OFF render, so the site — which always includes the copies — stays
+ * valid and turning the gate on is a copy refresh.
  */
 function ruleCopyCommands(ctx: HostPlanCtx): HostCommand[] {
-	if (!nginxGated(ctx)) return [];
 	return [
 		{
 			kind: 'mkdir',
-			path: '/etc/nginx/dedalo',
+			path: dirname(ruleCopyDir(ctx)),
 			mode: 0o755,
 			owner: 'root',
 			group: 'root',
@@ -246,37 +298,47 @@ function ruleCopyCommands(ctx: HostPlanCtx): HostCommand[] {
 			kind: 'exec',
 			argv: ruleCopyArgv(ctx),
 			as: 'root',
-			label: "copy the engine's media rules, validated, root-owned",
+			label: "render the engine's media rules as root's own copy (byte-equal to this release's)",
 			mutates: true,
 		},
 	];
 }
 
-/** The rule-copy script's argv (the refresh adds `--reload <nginx> <service>`). */
+/**
+ * The rule-copy script's argv: the media root and the media URL dir are ROOT
+ * FACTS from the frozen plan (never read out of the generated file — RCY-194);
+ * `--apache` for the Apache render. The refresh adds `--reload <bin> <service>`.
+ */
 function ruleCopyArgv(ctx: HostPlanCtx): string[] {
 	return [
 		`${ctx.paths.binDir}/dedalo-media-rules.sh`,
 		'--source',
 		ctx.paths.media,
 		'--dest',
-		nginxRulesDir(ctx.paths.instance),
+		ruleCopyDir(ctx),
+		'--media-dir',
+		ctx.paths.mediaDir,
+		...(ctx.facts.web.kind === 'apache' ? ['--apache'] : []),
 	];
 }
 
 /**
- * The copy-and-reload of the rules nginx serves: the installer's copy argv plus
- * `--reload <nginx> <service>`. null when nginx serves no copy (Apache, or the
- * media gate off). The `--refresh-units` verb RUNS it (RCX-087).
+ * The copy-and-reload of the rules the web server serves: the installer's copy
+ * argv plus `--reload <binary> <service>` (the script tests the configuration and
+ * puts the previous copies back on a failed test). The `--refresh-units` verb
+ * RUNS it (RCX-087) — on both web servers, whatever the mode (RCY-058).
  */
-export function ruleRefreshArgv(ctx: HostPlanCtx): string[] | null {
-	if (ctx.facts.web.kind !== 'nginx' || !mediaGated(ctx.answers)) return null;
-	return [...ruleCopyArgv(ctx), '--reload', binaryOf(ctx.row, 'nginx'), webFlavor(ctx).service];
+export function ruleRefreshArgv(ctx: HostPlanCtx): string[] {
+	const binary = binaryOf(ctx.row, ctx.facts.web.kind === 'nginx' ? 'nginx' : 'apachectl');
+	// --require-source: a refresh of a LIVE instance never renders OFF for an absent
+	// generated file (a booted engine writes one in every mode) — it refuses, the
+	// previous copies stay (review C7a round 2 #1: absent ⇒ no gate was fail-open).
+	return [...ruleCopyArgv(ctx), '--require-source', '--reload', binary, webFlavor(ctx).service];
 }
 
 /** The operator's refresh after the engine regenerated its rules (told on Done). */
 export function ruleRefreshLine(ctx: HostPlanCtx): string {
-	const argv = ruleRefreshArgv(ctx) ?? [];
-	return `the media gate nginx serves is a root-owned COPY of the engine's rules: after changing the media access mode, refresh it as root — ${argv.join(' ')} (after an update, the update run says when the copy is stale and offers --refresh-units, which runs this)`;
+	return `the media gate the web server serves is root's own COPY of the engine's rules (${ruleCopyDir(ctx)}): after changing the media access mode or the public qualities, refresh it as root — ${ruleRefreshArgv(ctx).join(' ')} (after an update, the update run says when the copy is stale and offers --refresh-units, which runs this)`;
 }
 
 /** The standard ports where an operator's `default_server` stays the default (told). */
@@ -432,13 +494,24 @@ export function plannedDefaultTold(ctx: HostPlanCtx): string[] {
  */
 export function siteCommands(
 	ctx: HostPlanCtx,
-	mapOwner = nginxGated(ctx),
+	mapOwner = ctx.facts.web.kind === 'nginx',
 	others: readonly AddressClaim[] = frozenClaims(ctx),
 ): HostCommand[] {
+	return [...siteCopyPhase(ctx), ...siteWritePhase(ctx, mapOwner, others)];
+}
+
+/** Stage 2, first phase: the group, Apache's empty root, the rule copies. */
+function siteCopyPhase(ctx: HostPlanCtx): HostCommand[] {
+	return [groupCommand(ctx), ...apacheRootCommands(ctx), ...ruleCopyCommands(ctx)];
+}
+
+/** Stage 2, second phase: the map include, the site, the catch-all, test, reload. */
+function siteWritePhase(
+	ctx: HostPlanCtx,
+	mapOwner: boolean,
+	others: readonly AddressClaim[],
+): HostCommand[] {
 	return [
-		groupCommand(ctx),
-		...apacheRootCommands(ctx),
-		...ruleCopyCommands(ctx),
 		...mapCommands(ctx, mapOwner),
 		siteWrite(
 			ctx,
@@ -511,35 +584,41 @@ async function withoutDoneGroup(ctx: HostCtx, commands: HostCommand[]): Promise<
 }
 
 /**
- * The nginx media map (F1/B6): ONE include host-wide. The first gated
- * instance owns it; a later one is refused when its map's RULES differ from the
- * included copy (a different release's map would silently serve the other's
- * rules) — compared as text, never by the config-hash comment alone (RCX-248;
- * the copy itself is the release's own map, deploy/dedalo-media-rules.sh).
+ * The nginx media map (F1/B6): ONE include host-wide. The first nginx instance
+ * owns it (the map is included whatever the mode — RCY-058); a later one is
+ * refused when its map copy's RULES differ from the included copy
+ * (assertSameMap, after the copy is rendered).
  */
-async function mapOwnership(ctx: HostCtx): Promise<boolean> {
-	if (ctx.facts.web.kind !== 'nginx' || !mediaGated(ctx.answers)) return false;
+function mapOwnerNeeded(ctx: HostCtx): boolean {
+	if (ctx.facts.web.kind !== 'nginx') return false;
+	return !otherEntries(ctx.fs, ctx.paths).some((entry) => entry.nginx_map_owner);
+}
+
+/** A value copied out of a file into a message: printable ASCII only, bounded (RCX-246). */
+function printable(value: string | null, fallback: string): string {
+	if (value === null) return fallback;
+	return /^[\x21-\x7e]{1,128}$/.test(value) ? value : '(unprintable)';
+}
+
+/**
+ * Refuse when the included map (the owner's copy) and this instance's copy
+ * serve different rules — compared as text, never by the config-hash comment
+ * alone (RCX-248). BOTH ARE ROOT'S OWN RENDERS (deploy/dedalo-media-rules.sh
+ * rendered ours a moment ago), so no service-user file is read here (RCY-202):
+ * the comparison judges the copies nginx will actually include.
+ */
+function assertSameMap(ctx: HostCtx): void {
+	if (ctx.facts.web.kind !== 'nginx') return;
 	const owner = otherEntries(ctx.fs, ctx.paths).find((entry) => entry.nginx_map_owner);
-	if (owner === undefined) return true;
-	assertSameMap(ctx, owner);
-	return false;
-}
-
-/** The GENERATED map file in an instance's media (compared with the included copy). */
-function mapFile(media: string): string {
-	return `${media}/dedalo_media_protection_map.nginx.conf`;
-}
-
-/** Refuse when another instance's map (the one included) differs from this one's. */
-function assertSameMap(ctx: HostCtx, owner: { instance: string; media: string }): void {
+	if (owner === undefined) return;
 	const theirText = ctx.fs.readText(nginxRuleCopies(owner.instance).map);
-	const ourText = ctx.fs.readText(mapFile(ctx.paths.media));
+	const ourText = ctx.fs.readText(nginxRuleCopies(ctx.paths.instance).map);
 	if (sameMapRules(theirText, ourText)) return;
-	const theirs = mapConfigHash(theirText) ?? 'unknown';
-	const ours = mapConfigHash(ourText) ?? 'not generated yet';
+	const theirs = printable(mapConfigHash(theirText), 'missing');
+	const ours = printable(mapConfigHash(ourText), 'missing');
 	hostRefuse(
 		'install.state_conflict',
-		`the nginx media map of instance ${owner.instance} (config-hash ${theirs}) differs from this one's (${ours}) — same-host instances must run the same release (the map's variables are global to nginx)`,
+		`the nginx media map of instance ${owner.instance} (config-hash ${theirs}) differs from this one's (${ours}) — same-host instances must run the same release and the same media URL (the map's variables are global to nginx); nothing of the site was written`,
 	);
 }
 
@@ -571,14 +650,13 @@ async function siteVerdict(
 	copies = false,
 	extra: readonly [boolean, string][] = [],
 ) {
-	const rules = nginxRuleCopies(ctx.paths.instance);
 	return verdictOf(
 		[
 			[ctx.fs.readText(sitePath(ctx)) === text, `${sitePath(ctx)} differs from its render`],
 			...extra,
 			[
-				!copies || (ctx.fs.exists(rules.server) && ctx.fs.exists(rules.map)),
-				`the root-owned media-rule copies are missing in ${nginxRulesDir(ctx.paths.instance)}`,
+				!copies || ruleCopyFiles(ctx).every((path) => ctx.fs.exists(path)),
+				`the root-owned media-rule copies are missing in ${ruleCopyDir(ctx)}`,
 			],
 			[await probeOk(ctx, configTest(ctx)), 'the web server configuration test fails'],
 		],
@@ -596,7 +674,7 @@ function recordWeb(ctx: HostCtx, member: boolean, stage: 'http' | 'site'): void 
 	ctx.created.web_group_member ||= !member;
 	remember(ctx.created.site_files, sitePath(ctx));
 	if (ctx.facts.web.kind === 'apache') rememberNewDir(ctx, APACHE_EMPTY_ROOT);
-	if (stage === 'site' && nginxGated(ctx)) recordRuleCopies(ctx);
+	if (stage === 'site') recordRuleCopies(ctx);
 }
 
 /**
@@ -618,7 +696,7 @@ function recordClaims(ctx: HostCtx): void {
 
 /** The rule-copy directories this install created, once empty (a live abort keeps the identity step's). */
 function removeRuleDirs(ctx: HostCtx): void {
-	for (const dir of [nginxRulesDir(ctx.paths.instance), '/etc/nginx/dedalo'])
+	for (const dir of [ruleCopyDir(ctx), dirname(ruleCopyDir(ctx))])
 		if (ctx.created.dirs.includes(dir)) ctx.fs.rmdirIfEmpty(dir);
 }
 
@@ -627,13 +705,11 @@ function rememberNewDir(ctx: HostCtx, dir: string): void {
 	if (!ctx.fs.exists(dir)) remember(ctx.created.dirs, dir);
 }
 
-/** The root-owned rule copies and their directories (nginx with the media gate). */
+/** The root-owned rule copies and their directories. */
 function recordRuleCopies(ctx: HostCtx): void {
-	rememberNewDir(ctx, '/etc/nginx/dedalo');
-	rememberNewDir(ctx, nginxRulesDir(ctx.paths.instance));
-	const rules = nginxRuleCopies(ctx.paths.instance);
-	remember(ctx.created.site_files, rules.server);
-	remember(ctx.created.site_files, rules.map);
+	rememberNewDir(ctx, dirname(ruleCopyDir(ctx)));
+	rememberNewDir(ctx, ruleCopyDir(ctx));
+	for (const path of ruleCopyFiles(ctx)) remember(ctx.created.site_files, path);
 }
 
 /** A file's bytes before the work (null: absent). */
@@ -664,19 +740,108 @@ async function restoreSnapshot(ctx: HostCtx, snapshot: readonly Snapshot[]): Pro
 }
 
 /**
- * Apply the site commands. Any failure (the configuration test above all) puts
- * the files back as they were before the step — the host's web server is never
- * left with a configuration it would refuse at its next reload — then refuses.
+ * Apply the site commands, phase by phase (`check` runs between them). Any
+ * failure (the configuration test above all) puts the files back as they were
+ * before the step — every file a phase writes, the rule copies the script
+ * renders included (RCY-205: a copy nginx -t refuses must not stay included) —
+ * so the host's web server is never left with a configuration it would refuse
+ * at its next reload; then refuses.
  */
-async function applySite(ctx: HostCtx, commands: readonly HostCommand[]): Promise<void> {
-	const snapshot: Snapshot[] = commands
+async function applySite(
+	ctx: HostCtx,
+	phases: readonly (readonly HostCommand[])[],
+	check: () => void = () => {},
+): Promise<void> {
+	const written = phases
+		.flat()
 		.filter((command) => command.kind === 'write')
-		.map((command) => ({ path: command.path, before: ctx.fs.readText(command.path) }));
+		.map((command) => command.path);
+	const copies = phases.flat().some((command) => command.kind === 'exec' && isRuleCopy(command))
+		? ruleCopyFiles(ctx)
+		: [];
+	const snapshot: Snapshot[] = [...new Set([...copies, ...written])].map((path) => ({
+		path,
+		before: ctx.fs.readText(path),
+	}));
 	try {
-		await executeCommands(commands, ctx);
+		for (const [index, phase] of phases.entries()) {
+			if (index > 0) check();
+			await executeCommands(phase, ctx);
+		}
 	} catch (error) {
 		await restoreSnapshot(ctx, snapshot);
 		throw error;
+	}
+}
+
+/** The rule-copy script's run. */
+function isRuleCopy(command: ExecCommand): boolean {
+	return command.argv[0]?.endsWith('/dedalo-media-rules.sh') === true;
+}
+
+/**
+ * THE HOST-WIDE WEB LOCK (RCY-209): the claim check, the catch-all render, the
+ * map ownership and the registry updates of two installs (or an install and an
+ * --abort) on one host are one critical section — a check-then-act across them
+ * let two installs claim one address or overwrite each other's catch-all. Held
+ * from the registry read through the registry update; waits for a live holder
+ * (at most WEB_LOCK_WAIT_MS), reclaims a dead one.
+ */
+export const WEB_LOCK_WAIT_MS = 300_000;
+
+/**
+ * The lock's directory. `web-lock`: a hyphen no instance name can spell
+ * (INSTANCE_PATTERN), so this host-wide dir never shares
+ * /var/lib/dedalo-install/<i> with an instance (RCX-241).
+ */
+export const WEB_LOCK_DIR = `${INSTALL_STATE_ROOT}/web-lock`;
+
+/** One attempt at the host-wide web lock (a dead holder reclaimed and said). */
+function tryHostWebLock(fs: HostFs, notes: LockNotes, mode: LockMode) {
+	fs.mkdir(WEB_LOCK_DIR, 0o700, 'root', 'root');
+	return acquireRunLock(mode, notes, fs.real(WEB_LOCK_DIR));
+}
+
+/** A live holder kept the lock: refused, `then` saying what to do. */
+function webLockRefusal(holder: LockInfo, then: string): never {
+	return hostRefuse(
+		'install.state_conflict',
+		`another install holds the host-wide web lock (pid ${holder.pid}, since ${holder.started_at}) — ${then}`,
+	);
+}
+
+async function withHostWebLock<T>(ctx: HostCtx, work: () => Promise<T>): Promise<T> {
+	const notes = {
+		note: (line: string) => ctx.say(`  ${line}`),
+		warn: (line: string) => ctx.warn(`  ⚠ ${line}`),
+	};
+	const started = ctx.now();
+	for (;;) {
+		const lock = tryHostWebLock(ctx.fs, notes, 'fresh');
+		if (lock.ok) break;
+		if (ctx.now() - started > WEB_LOCK_WAIT_MS)
+			webLockRefusal(lock.holder, 'let it finish, then run the installer with --resume');
+		await ctx.sleep(500);
+	}
+	try {
+		return await work();
+	} finally {
+		releaseRunLock(ctx.fs.real(WEB_LOCK_DIR));
+	}
+}
+
+/**
+ * The same lock for `--refresh-units` (a synchronous root command): it never
+ * waits — a live holder refuses before the verb writes anything of the site.
+ */
+export function withHostWebLockNow<T>(fs: HostFs, notes: LockNotes, work: () => T): T {
+	const lock = tryHostWebLock(fs, notes, 'refresh_units');
+	if (!lock.ok)
+		webLockRefusal(lock.holder, 'nothing was re-rendered; run --refresh-units again when it ends');
+	try {
+		return work();
+	} finally {
+		releaseRunLock(fs.real(WEB_LOCK_DIR));
 	}
 }
 
@@ -779,8 +944,12 @@ function groupRemoval(ctx: HostCtx): HostCommand[] {
 /** Undo the site: remove our files (+ a2dissite), hand the map over or remove it, test, reload; the group. */
 async function undoSite(ctx: HostCtx): Promise<string> {
 	const files = ctx.created.site_files.filter((path) => ctx.fs.exists(path));
-	const catchAll = catchAllRemoval(ctx);
-	await executeCommands([...siteRemoval(ctx, files, catchAll), ...groupRemoval(ctx)], ctx);
+	const catchAll = await withHostWebLock(ctx, async () => {
+		const removal = catchAllRemoval(ctx);
+		await executeCommands(siteRemoval(ctx, files, removal), ctx);
+		return removal;
+	});
+	await executeCommands(groupRemoval(ctx), ctx);
 	ctx.created.web_group_member = false;
 	removeRuleDirs(ctx);
 	if (files.length === 0 && catchAll.length === 0) return 'no site file left to remove';
@@ -789,7 +958,10 @@ async function undoSite(ctx: HostCtx): Promise<string> {
 
 /** The map include: pointed at another gated instance's map, or removed with the last one. */
 function mapHandover(ctx: HostCtx): HostCommand[] {
-	if (ownEntry(ctx.fs, ctx.paths)?.nginx_map_owner !== true) return [];
+	// The registry flag (recorded BEFORE the include is written — RCY-203), or the
+	// include itself naming this instance (a run killed between the two).
+	const named = ctx.fs.readText(NGINX_MAP_INCLUDE) === mapInclude(ctx.paths.instance);
+	if (ownEntry(ctx.fs, ctx.paths)?.nginx_map_owner !== true && !named) return [];
 	updateEntry(ctx.fs, ctx.paths, { nginx_map_owner: false });
 	const heir = otherEntries(ctx.fs, ctx.paths).find((entry) =>
 		ctx.fs.exists(nginxRuleCopies(entry.instance).map),
@@ -830,7 +1002,7 @@ export const host_web_http: HostStepDefinition = {
 		const member = await inGroup(ctx);
 		recordWeb(ctx, member, 'http');
 		ctx.save();
-		await applySite(ctx, await withoutDoneGroup(ctx, httpCommands(ctx)));
+		await applySite(ctx, [await withoutDoneGroup(ctx, httpCommands(ctx))]);
 		return ran(`${sitePath(ctx)} (stage 1) — ${webFlavor(ctx).service} reloaded`, {
 			told: [sharedGroupLine(ctx)].filter((line): line is string => line !== null),
 		});
@@ -847,28 +1019,34 @@ export const host_web_site: HostStepDefinition = {
 		`web: the site of ${String(plan.answers.server_name)} (HTTPS, media gate, client)`,
 	commands: (ctx) => siteCommands(ctx),
 	verify: async (ctx) =>
-		siteVerdict(
-			ctx,
-			siteText(ctx, certificatePaths(ctx)),
-			nginxGated(ctx),
-			catchAllClaimCheck(ctx),
-		),
+		siteVerdict(ctx, siteText(ctx, certificatePaths(ctx)), true, catchAllClaimCheck(ctx)),
 	run: async (ctx) => {
 		await assertApacheModules(ctx);
-		const owner = await mapOwnership(ctx);
-		const others = liveClaimCheck(ctx);
 		const member = await inGroup(ctx);
 		recordWeb(ctx, member, 'site');
-		recordClaims(ctx);
 		ctx.save();
-		await applySite(ctx, await withoutDoneGroup(ctx, siteCommands(ctx, owner, others)));
-		updateEntry(ctx.fs, ctx.paths, {
-			...(owner ? { nginx_map_owner: true } : {}),
-			catch_all: usesCatchAll(ctx),
+		await withHostWebLock(ctx, async () => {
+			const others = liveClaimCheck(ctx);
+			const owner = mapOwnerNeeded(ctx);
+			recordClaims(ctx);
+			// RCY-203: the ownership recorded BEFORE the include is written, as the claims are.
+			if (owner) updateEntry(ctx.fs, ctx.paths, { nginx_map_owner: true });
+			ctx.save();
+			try {
+				await applySite(
+					ctx,
+					[await withoutDoneGroup(ctx, siteCopyPhase(ctx)), siteWritePhase(ctx, owner, others)],
+					() => assertSameMap(ctx),
+				);
+			} catch (error) {
+				if (owner) updateEntry(ctx.fs, ctx.paths, { nginx_map_owner: false });
+				throw error;
+			}
+			updateEntry(ctx.fs, ctx.paths, { catch_all: usesCatchAll(ctx) });
 		});
 		return ran(`${sitePath(ctx)} — ${webFlavor(ctx).service} reloaded`, {
 			told: [
-				...(nginxGated(ctx) ? [ruleRefreshLine(ctx)] : []),
+				ruleRefreshLine(ctx),
 				...[sharedGroupLine(ctx)].filter((line): line is string => line !== null),
 				...catchAllTold(ctx, await siteDefaults(ctx)),
 				...claimsTold(ctx),

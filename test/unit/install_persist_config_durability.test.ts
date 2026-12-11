@@ -2,8 +2,8 @@
  * NATIVE GATE — persist_config's `.env` survives a POWER CUT, not only a kill
  * (cross-ops:r0, finding "installer .env renamed into place with no fsync").
  *
- * The `.env` persist_config writes is the only home of the generated
- * DEDALO_SALT_STRING and the database password. The executor checkpoints the
+ * The `.env` persist_config writes is the only home of the database
+ * password. The executor checkpoints the
  * step as done through a FSYNCED state file (run_files_core writeFileAtomic),
  * so the `.env` it vouches for must be on disk before persistConfig returns —
  * the law of the durability kernel (src/core/files/durable.ts: "a rename makes
@@ -76,18 +76,17 @@ const CFG = {
 };
 
 describe('persist_config durability (power-cut model)', () => {
-	test('a fresh install: the private dir it creates and its .env (salt, password) survive a cut', async () => {
+	test('a fresh install: the private dir it creates and its .env (password) survive a cut', async () => {
 		const root = scratchRoot();
 		const privateDir = join(root, 'private');
 		process.env.DEDALO_INSTALL_PRIVATE_DIR = privateDir;
 		const model = startPowerLossModel(root);
 		try {
-			const result = await persistConfig({ ...CFG });
+			await persistConfig({ ...CFG });
 			const envPath = join(privateDir, '.env');
 			expect(model.survives(envPath), model.explain(envPath)).toBe(true);
 			// Non-vacuous: what survives is the file holding THIS run's secrets.
 			const parsed = parseEnvFile(readFileSync(envPath, 'utf8'));
-			expect(parsed.DEDALO_SALT_STRING).toBe(result.generated.DEDALO_SALT_STRING);
 			expect(parsed.DB_PASSWORD).toBe('secret pass');
 			// The private dir the installer created is owner-only, and the key census
 			// written beside the .env (sample.env) survives the cut too.

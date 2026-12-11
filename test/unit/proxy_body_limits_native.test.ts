@@ -506,7 +506,9 @@ function siteInput(
 		cert: certificate(root),
 		acme: false,
 		logDir: join(root, 'log'),
-		mediaRules: { server: join(root, 'none.conf'), map: join(root, 'none_map.conf'), note: [] },
+		// No media gate at all (the docker shape): this drill is not about the rules
+		// (their own gates: media_rules_copy_native, web_site_gate_drill).
+		mediaRules: null,
 		bodyCaps,
 	};
 }
@@ -650,7 +652,14 @@ async function apacheDrill(root: string, site: string, target: Target, modules: 
 /** A shipped nginx file made runnable: our socket, our ports, our certificate, no IPv6. */
 function runnableShippedNginx(file: string, socket: string, ports: Ports, root: string): string {
 	const cert = certificate(root);
+	// root's media-rules copies (deploy/nginx.conf includes them): empty ones — this
+	// drill is about body limits (the media gate: web_site_gate_drill)
+	const rules = join(root, 'media_rules');
+	mkdirSync(rules, { recursive: true });
+	for (const name of ['media_protection.conf', 'media_protection_map.conf'])
+		writeFileSync(join(rules, name), '# the drill serves no media\n');
 	return readFileSync(join(projectRoot, file), 'utf8')
+		.replace(/\/etc\/nginx\/dedalo\/dedalo\//g, `${rules}/`)
 		.split('\n')
 		.filter((line) => !/^\s*listen \[::\]/.test(line))
 		.join('\n')
@@ -673,6 +682,8 @@ function runnableShippedApache(socket: string, port: number, root: string): stri
 	const cert = certificate(root);
 	mkdirSync(join(root, 'www', 'dedalo', 'media'), { recursive: true });
 	mkdirSync(join(root, 'client'), { recursive: true });
+	const rules = join(root, 'media_protection.conf');
+	writeFileSync(rules, '# the drill serves no media\n');
 	const shipped = readFileSync(join(projectRoot, 'deploy/apache.conf'), 'utf8');
 	const out = shipped
 		.replace(/<VirtualHost \*:80>[\s\S]*?<\/VirtualHost>\n/, '')
@@ -684,10 +695,27 @@ function runnableShippedApache(socket: string, port: number, root: string): stri
 		.replace(/\/run\/dedalo\/dedalo_ts\.sock/g, socket)
 		.replace(/\/srv\/dedalo\/media/g, join(root, 'www', 'dedalo', 'media'))
 		.replace(/\/opt\/dedalo\/master_dedalo\/client\/dedalo/g, join(root, 'client'))
+		.replace(/\/var\/log\/apache2/g, root)
+		// the root-owned media rules copy: an empty one (this drill is about body limits)
+		.replace(/\/etc\/apache2\/dedalo\/dedalo\/media_protection\.conf/g, rules)
+		// the name guard's regex form, then the plain name
+		.replace(/dedalo\\\.example\\\.org/g, HOST.replaceAll('.', '\\.'))
 		.replace(/dedalo\.example\.org/g, HOST);
 	// every rewrite really happened (a renamed anchor in the shipped file must fail here, loudly)
-	for (const gone of ['*:80', '*:443', '/etc/letsencrypt', '/var/www/empty', '/run/dedalo/'])
-		expect(out.includes(gone), `deploy/apache.conf still names ${gone}`).toBe(false);
+	const directives = out
+		.split('\n')
+		.filter((line) => !/^\s*#/.test(line))
+		.join('\n');
+	for (const gone of [
+		'*:80',
+		'*:443',
+		'/etc/letsencrypt',
+		'/var/www/empty',
+		'/run/dedalo/',
+		'/etc/apache2',
+		'example',
+	])
+		expect(directives.includes(gone), `deploy/apache.conf still names ${gone}`).toBe(false);
 	return out;
 }
 

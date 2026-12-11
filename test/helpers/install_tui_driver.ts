@@ -575,7 +575,6 @@ export function drivenPrompter(
 			const command = review.shift();
 			return drive('review', real.review(view), () => reviewKeys(rig, keys, command));
 		},
-		showOnce: (lines) => real.showOnce(lines),
 		stopReason: () => real.stopReason?.() ?? null,
 	};
 }

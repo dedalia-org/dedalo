@@ -93,7 +93,7 @@ meaning.)
 | Flag | Required | Default | Notes |
 | --- | --- | --- | --- |
 | `--route` | no | `developer` | how this Dédalo runs: `production` (native services, a named instance), `docker` (the compose stack), `trial` (Docker **without** media protection — evaluation only) or `developer` (a git checkout; the behaviour before routes). The route changes the [defaults below](#route-defaults), never what is installed. An unknown route is refused |
-| `--instance` | with `--route production` | — | the instance name on a production host that can carry several: a lowercase letter, then `a-z`, `0-9` or `_`, 28 characters at most (it becomes the default service user `ded_<instance>`, the database `dedalo_<instance>` owned by the service user's peer role, a path segment and a systemd instance — see [Several instances on one host](multi_instance.md) and [Production host steps](#production-host-steps)). Refused on any other route |
+| `--instance` | with `--route production` | — | the instance name on a production host that can carry several: a lowercase letter, then `a-z`, `0-9` or `_`, 28 characters at most, and not one of the names Dédalo already uses beside instance directories (`acme`, `backup`, `backups`, `bun`, `client`, `code`, `egress`, `geoip`, `instances`, `media`, `ontology`, `private`, `release`, `selinux`, `sites`) (it becomes the default service user `ded_<instance>`, the database `dedalo_<instance>` owned by the service user's peer role, a path segment and a systemd instance — see [Several instances on one host](multi_instance.md) and [Production host steps](#production-host-steps)). Refused on any other route |
 | `--db-name` | **yes** (except `production` / `docker` / `trial`, which derive it) | see [Route defaults](#route-defaults) | the **empty** database you created |
 | `--db-user` | **yes** (except `production` / `docker` / `trial`) | see [Route defaults](#route-defaults) | the PostgreSQL user (a login role) Dédalo connects as; it owns the database |
 | `--entity` | **yes** | — | this instance's identifier, e.g. `myentity` |
@@ -153,7 +153,7 @@ meaning.)
 | `--image-version` | no — `custom` or `build` | the installer's own release (`7.0.1`, `7.0.0-beta.7`; a development build has none) | the image's version: with `custom` the tag pulled, with `build` the tag the local build gets. Only the installer's own release tag is accepted (docker images are immutable tags of tagged releases; no `-dev` tag is ever accepted, and a development build is refused) — the engine steps run inside the image with this installer's request format — and any other value is refused where it is typed (the Image screen), never first after `yes` |
 | `--engine-only` | no | off | run only the ENGINE steps, here, with no host step and no root: the delegated child of `host_engine` / `stack_engine`, and the engine step of an [install by hand](manual_install.md#manual-host_engine) (run as the service user, with `--route production --instance <i>`) |
 | `--request-stdin` | no | off | **internal**: the delegated child's input — ONE JSON object `{schema, answers, secrets}` on standard input, never argv, never a file |
-| `--events-jsonl` | no | off | **internal**: the delegated child's output — its log lines and step events as JSON lines (the one-time salt as a `show_once` frame the parent shows once and never stores) |
+| `--events-jsonl` | no | off | **internal**: the delegated child's output — its log lines and step events as JSON lines |
 | `--pg-bin-path` | no | — | written as `DEDALO_PG_BIN_PATH`; the production route derives it from the system's PostgreSQL 18 binaries and hands it to its engine child, and an [install by hand](manual_install.md#manual-host_engine) gives it on its engine step |
 | `--status --json` | no | off | prints the install record (`{exists, outcome, failed_step}`) and exits — how a host step verifies its child, and how you can check one by hand. On the Docker route the host command reads the same record as the in-container command, so both report the same outcome (see [Docker](docker.md)) |
 | `--resume` | no | off | finish the interrupted install: on the developer route the one recorded in `<private>/install/`; on `production` / `docker` / `trial` repeat `--route` (and `--instance`) so the installer finds the host record. See [Resuming an install](#resuming-an-install-resume) |
@@ -370,9 +370,8 @@ installer's own affordances.
     shell.
 19. **Verify the root login** — an actual login against the freshly installed
     database. This is the end-to-end proof, and it is why the CLI prints
-    `✔ install complete — root login verified`. The generated secret
-    (`DEDALO_SALT_STRING`) is shown here, once, by the run that completes the
-    install — a `--resume` included — and never mid-run (see [Secrets](#secrets)).
+    `✔ install complete — root login verified`. No secret is shown: the
+    installer generates none for you to keep (see [Secrets](#secrets)).
     On the developer route the closing lines then say what to do next, from
     the keys the install wrote: start the server with `bun run dev`, open the
     client at every address it answers on (`https://127.0.0.1:3500/dedalo/core/page/`
@@ -888,22 +887,14 @@ The screens are the steps listed above, plus:
 - **Install** lists every step with its state (`◐` running, `✓` done, `↷`
   verified from an earlier run, `✗` failed) and its time. Ctrl-C here stops the
   running step at once and records it failed; `--resume` runs it again later.
-- **Done** shows the outcome; on a fresh install, the generated
-  `DEDALO_SALT_STRING` **once** — copy it then (the mouse is not captured, so
-  your terminal's own selection works; the value is also kept in the private
-  `.env`, mode 0600). Whichever run completes the install shows it, a
-  `--resume` in line mode included; on production, docker and trial the closing
-  *To do on this host* list of every run that completes the install — the one
-  that showed it, a later `--resume`, or one that could not show it on a
-  terminal — names the command that reads it back
-  (production: `sudo -u <service user> grep ^DEDALO_SALT_STRING= <install folder>/private/.env`;
-  docker and trial: `docker compose … run --rm --no-deps dedalo grep ^DEDALO_SALT_STRING= /private/.env`). Then what comes next, per route: on production the
+- **Done** shows the outcome (no secret: the installer generates none for you
+  to keep), then what comes next, per route: on production the
   instance is already running under systemd with its watchdog and backup timer
   armed; on docker and trial the stack is up; on developer, start the server
   under a supervisor. Thesauri, toponymies, restores and updates after the
   install are done in the browser (**Maintenance**), not here. On production,
   docker and trial the card then lists **To do on this host** — the firewall
-  command, Apache's modules, the outside check, the salt's read command — the
+  command, Apache's modules, the outside check — the
   same list a headless or `--resume` run prints at its end, and left on your
   normal screen when the card closes. The screen stays until you press a key.
 
@@ -1064,16 +1055,11 @@ never on its command line or in its environment.
 
 No secret is ever written to the plan or state files, and none is printed: every
 line the installer prints and every message it records has the supplied secrets
-replaced by `***`. The one secret the installer **generates**,
-`DEDALO_SALT_STRING`, is written to `.env` and printed **once**, in the summary
-at the end of the run that completes the install
-(`generated DEDALO_SALT_STRING = …`) — a fresh run, or the `--resume` that
-finishes it. Keep it with your backups. It is shown only on a terminal and never
-written into a log: when no run could show it there (its output redirected to a
-file), the end of the run prints the command that reads it back instead —
-`sudo -u <service user> grep ^DEDALO_SALT_STRING= <install folder>/private/.env` on production,
-`docker compose -f <stack file> -f compose.override.yaml --env-file .dedalo.env run --rm --no-deps dedalo grep ^DEDALO_SALT_STRING= /private/.env`
-on docker and trial, `<private>/.env` (`0600`) on developer.
+replaced by `***`. The installer **generates** no secret for you to keep: the
+stored user passwords are Argon2id hashes that carry their own salt. Older
+installers wrote a `DEDALO_SALT_STRING` and printed it once; v7 reads no such
+key. A line already in your `.env` is kept as it is and ignored, and you may
+delete it.
 
 ## Validation before anything is written
 
@@ -1133,8 +1119,7 @@ A run that passed validation and the database check records itself under
 The host routes keep a record of their own, with the same two files and the same
 schemas, in a directory the engine child never writes — plus `install.log`
 (`0600`): every line the run showed, warnings and the engine steps' output
-included, appended run after run and redacted (passwords and the salt never
-reach it). It is where Docker's own error messages end up. A completed
+included, appended run after run and redacted (no password reaches it). It is where Docker's own error messages end up. A completed
 `--abort` removes it with the record:
 
 | Route | Host record | Engine record |
@@ -1346,23 +1331,32 @@ vhost (`sites-available/dedalo-<i>.conf` + `a2ensite` on Debian/Ubuntu,
 Its `root` is `/srv/dedalo/<i>` — so `/dedalo/media/…` is `MEDIA_PATH/…` — and the
 client is the engine's published copy under `/srv/dedalo/<i>/client`.
 
-nginx never includes a file the instance can write: the media rules the engine
-generates in `MEDIA_PATH` are copied — **validated** line by line against the
-forms the engine writes, root-owned — to `/etc/nginx/dedalo/<i>/` by
-`/opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh`, and the site includes the
-copies. After you change the media access mode, refresh them (the installer
+The web server never includes a file the instance can write: the media rules the
+engine generates in `MEDIA_PATH` are rendered again by root — **validated**
+against this release's rules, with only the values the engine fills in allowed
+to differ — into `/etc/nginx/dedalo/<i>/` by
+`/opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh`, and the site includes
+that copy. After you change the media access mode, refresh it (the installer
 prints this command on Done):
 
 ```shell
 sudo /opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh --source /srv/dedalo/<i>/dedalo/media \
-  --dest /etc/nginx/dedalo/<i> --reload /usr/sbin/nginx nginx
+  --dest /etc/nginx/dedalo/<i> --media-dir media --require-source --reload /usr/sbin/nginx nginx
 ```
 
-An update rewrites the engine's rule files, never the copies: when a release
-changes the rules, nginx keeps serving the old gate until root copies them again.
-The update's `host_units` check reads the copies and, when one is older than the
-rules the release generated, offers the instance's `--refresh-units` command,
-which copies them and reloads nginx ([Re-rendering the units](multi_instance.md#re-rendering-the-units));
+`--require-source` makes a missing generated file a refusal that keeps the
+current copy. A running engine writes its rule files in every mode, so a missing
+one means the media tree is not mounted or the file was lost. Without the flag
+the script would install the hardening alone, with no access gate.
+
+On Apache it is the same script with `--apache`, into `/etc/apache2/dedalo/<i>/`
+(`/etc/httpd/dedalo/<i>/` on the RHEL family), reloading `apache2` (`httpd`).
+An update rewrites the engine's rule files, never the copy: when a release
+changes the rules, the web server keeps serving the old gate until root renders
+the copy again. The update's `host_units` check reads the copy and, when it is
+older than the rules the release generated, offers the instance's
+`--refresh-units` command, which renders it and reloads the web server
+([Re-rendering the units](multi_instance.md#re-rendering-the-units)); on nginx
 the Maintenance panel's media control shows the same as *nginx served rules*.
 
 A copy that fails the test of the nginx configuration is put back. The media map's
@@ -1372,9 +1366,11 @@ byte for byte the map this release generates, apart from its `# config-hash:` li
 and the media URL prefix; any other map is refused, nothing copied. An instance
 whose map differs from the included one (another release) is refused — keep
 same-host instances at the same release. On
-Apache the media `.htaccess` is the gate: the vhost allows only the overrides it
-uses (`AuthConfig FileInfo Options=Indexes,ExecCGI`, never `All`) and turns
-listing and CGI off again after it.
+Apache the same script (`--apache`) renders root's copy of the media `.htaccess`
+into `/etc/apache2/dedalo/<i>/` (`/etc/httpd/dedalo/<i>/` on the RHEL family) and
+the vhost Includes it with `AllowOverride None`: no `.htaccess` is ever read. On
+both web servers the copy is always included; with the gate off it holds the
+hardening alone, so a mode change is a refresh of the copy, never a new site.
 
 ### What changes after the install
 
@@ -1413,10 +1409,24 @@ SHA=$(curl -fsSL --proto =https "$URL.sha256" | cut -c1-64)
 sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --route production --instance <i> --refresh-units
 ```
 
-It copies the root-run scripts into `/opt/dedalo/instances/<i>/bin/` again,
-re-renders the instance's systemd templates, drop-ins and writable-roots manifest
-from its install record (see [Re-rendering the units](multi_instance.md#re-rendering-the-units)),
-runs `systemctl daemon-reload`, and stops. It does not restart the instance.
+It renders the media rules the web server serves again (root's own copy, from
+the downloaded release's script), re-renders the instance's site file when it is
+not this release's render, copies the root-run scripts into
+`/opt/dedalo/instances/<i>/bin/` again, re-renders the instance's systemd
+templates, drop-ins and writable-roots manifest from its install record (see
+[Re-rendering the units](multi_instance.md#re-rendering-the-units)), runs
+`systemctl daemon-reload`, and stops. It does not restart the instance. A
+refusal of the media rules or of the site leaves the scripts in `bin/` as they
+were.
+
+The site file is re-rendered whenever it differs from what this release
+renders: that is how an installed site gets a fix to the site the installer
+writes. It is tested with the web server's configuration test before the reload,
+and put back if the test fails. On nginx, when no instance on the host includes
+its media map yet (every instance was installed with the media gate off by an
+earlier release), the verb also writes the host-wide
+`/etc/nginx/conf.d/dedalo-00-media-map.conf` for this instance: the site now
+includes the media rules, and they need the map.
 
 It is also the one way to apply a request-body cap (`SERVER_MAX_BODY_BYTES`,
 `SERVER_MAX_JSON_BODY_AUTH_BYTES`) raised in the instance's `private/.env` after

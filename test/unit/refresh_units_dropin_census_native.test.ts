@@ -59,7 +59,7 @@ import {
 	SCRATCH_DIR,
 	variantName,
 } from '../helpers/install_host_scratch.ts';
-import { readRecordOver, sceneHost } from '../helpers/refresh_units_scene.ts';
+import { plantRuntime, readRecordOver, sceneHost } from '../helpers/refresh_units_scene.ts';
 
 /** A path inside a unit's drop-in dir. */
 function isDropinFile(path: string): boolean {
@@ -110,6 +110,7 @@ describe('RCX-242 (W8b #12): the verb WRITES the local-CA renewal drop-in back',
 		const host = sceneHost(base, variant);
 		const done = await runHost(host, freshRequest(productionPlan(variant).planFile));
 		expect(done.outcome.result).toBe('complete');
+		plantRuntime(host);
 		// the verified stage: a copy of the source, both trees stamped with one build
 		const stage = join(host.root, VERIFIED_STAGE_ROOT, STAGE_SHA, 'tree', 'dedalo');
 		mkdirSync(dirname(stage), { recursive: true });

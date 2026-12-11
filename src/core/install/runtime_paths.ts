@@ -46,7 +46,7 @@
  */
 
 import { existsSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { isAbsolute, join, resolve, sep } from 'node:path';
 import { legacyAwareDefaultDir } from '../../config/catalog/media.ts';
 import { privateDir, processEnvValue, projectRoot, readEnv } from '../../config/env.ts';
 import { readString } from '../../config/readers.ts';
@@ -54,6 +54,7 @@ import { deriveProcessesDir } from '../media/processes_dir.ts';
 import { registryPath } from '../publication_host/registry.ts';
 import { runtimePath } from '../publication_host/runtime.ts';
 import { secretsRoot } from '../publication_host/secrets.ts';
+import { updateLogPath } from '../update/update_log_path.ts';
 
 /** One runtime-writable path the engine (or its operator) can aim somewhere. */
 export interface RuntimePathEntry {
@@ -342,6 +343,35 @@ export const RUNTIME_PATH_CENSUS: readonly RuntimePathEntry[] = Object.freeze([
 		},
 	},
 	{
+		// RCY-182: the per-step status log of an Update data run, which the catalog
+		// doc tells operators to read to resume a failed update. Its writer swallows a
+		// failed append as advisory, so a path the unit cannot write would pass boot
+		// and then lose every line (EROFS) — judged here, its DIRECTORY (the append
+		// creates the file).
+		id: 'update_log_file',
+		bootCheck: 'directory',
+		envKey: 'UPDATE_LOG_FILE',
+		consumer: 'src/core/update/engine.ts:resolveLogPath (appendUpdateLog)',
+		// THE engine's own resolver (update/update_log_path.ts — '' = unset), never a
+		// copy: the boot judges the directory the engine actually appends to.
+		resolve: () => updateLogPath(),
+	},
+	{
+		// RCY-182: the boot media-tree pass (media_tree.ts exportEntry, run by
+		// provisionMediaTreeAtBoot) MKDIRs an ABSOLUTE DEDALO_TOOL_EXPORT_FOLDER_PATH
+		// outside the media root. Unset, the folder is <media root>/export/files — the
+		// media_root entry's path (one place, one entry); a RELATIVE value is refused
+		// by media_tree.ts itself, so it resolves to nothing here.
+		id: 'tool_export_folder',
+		bootCheck: 'path',
+		envKey: 'DEDALO_TOOL_EXPORT_FOLDER_PATH',
+		consumer: 'src/core/install/media_tree.ts:exportEntry (boot mkdir)',
+		resolve: () => {
+			const configured = optional('DEDALO_TOOL_EXPORT_FOLDER_PATH')?.trim() ?? '';
+			return isAbsolute(configured) ? resolve(configured) : null;
+		},
+	},
+	{
 		id: 'publication_hosts_registry',
 		bootCheck: 'path',
 		envKey: null,
@@ -438,6 +468,73 @@ export const RUNTIME_PATH_SCAN_EXEMPTIONS: Readonly<Record<string, string>> = Ob
 		'the readiness PANEL: read-only introspection of the live tree (the shipped .bun-version pin, the unaccounted root entries) — it writes nothing and asks this census itself for the swap blockers',
 	'src/core/area_maintenance/widgets/system_info.ts':
 		'statfsSync(process.cwd()) — a read-only disk-usage probe, writes nothing',
+});
+
+// ---------------------------------------------------------------------------
+// PATH-KEY EXEMPTIONS (RCY-182) — the catalog keys that NAME a filesystem path
+// (by name: *_DIR, *_PATH, *_ROOT, *_FOLDER, *_FILE, *_SOCKET…, or by type
+// label) but are NOT an engine writer, each with the reason. The tripwire
+// (runtime_paths_census_tripwire, leg 4) walks EVERY such catalog key: it is a
+// census envKey (judged by the writable-roots boot check, consulted by the
+// updater) or it is here — so a new path key cannot reach the catalog unjudged.
+// ---------------------------------------------------------------------------
+
+const MEDIA_FOLDER =
+	'a FOLDER NAME inside the media root (media_tree.ts folderName: one tree segment, leading slash stripped) — written under MEDIA_PATH, which the media_root entry judges';
+const TOOL_BINARY =
+	'an EXECUTABLE the engine runs (read + exec), never writes — the unit only needs it readable';
+const CONNECTED_SOCKET =
+	"a socket of ANOTHER server the engine CONNECTS to (it never binds or creates it) — that server's unit owns its directory";
+
+export const RUNTIME_PATH_KEY_EXEMPTIONS: Readonly<Record<string, string>> = Object.freeze({
+	DEDALO_3D_FOLDER: MEDIA_FOLDER,
+	DEDALO_AV_FOLDER: MEDIA_FOLDER,
+	DEDALO_IMAGE_FOLDER: MEDIA_FOLDER,
+	DEDALO_PDF_FOLDER: MEDIA_FOLDER,
+	DEDALO_SVG_FOLDER: MEDIA_FOLDER,
+	DEDALO_SUBTITLES_FOLDER: MEDIA_FOLDER,
+	DEDALO_HTML_FILES_FOLDER: MEDIA_FOLDER,
+	DEDALO_IMAGE_WEB_FOLDER: MEDIA_FOLDER,
+	DEDALO_MEDIA_DIR:
+		'the media URL SEGMENT under the web root (/dedalo/<DEDALO_MEDIA_DIR>/…, install_validation.ts) — a name, not a place the engine writes; the files live under MEDIA_PATH (media_root entry)',
+	DEDALO_UPLOAD_TMP_SUBDIR:
+		'the upload staging SUBDIR, relative to the media root (media_tree.ts relativeSubdir creates it there; add_file.ts and system_info.ts resolve it against MEDIA_PATH) — judged through the media_root entry',
+	DEDALO_AV_FASTSTART_PATH: TOOL_BINARY,
+	DEDALO_AV_FFMPEG_PATH: TOOL_BINARY,
+	DEDALO_AV_FFPROBE_PATH: TOOL_BINARY,
+	DEDALO_FILE_BIN_PATH: TOOL_BINARY,
+	DEDALO_IDENTIFY_PATH: TOOL_BINARY,
+	DEDALO_RSVG_CONVERT_PATH: TOOL_BINARY,
+	DEDALO_MAGICK_PATH: TOOL_BINARY,
+	DEDALO_PDFINFO_PATH: TOOL_BINARY,
+	DEDALO_PDFTOHTML_PATH: TOOL_BINARY,
+	DEDALO_GS_PATH: TOOL_BINARY,
+	DEDALO_TESSERACT_PATH: TOOL_BINARY,
+	DEDALO_PG_BIN_PATH:
+		'the DIRECTORY of the PostgreSQL client binaries (psql, pg_dump) the engine runs — read + exec only',
+	DB_SOCKET: CONNECTED_SOCKET,
+	DEDALO_DIFFUSION_DB_SOCKET: CONNECTED_SOCKET,
+	DEDALO_SITE_BUILDER_SOCKET: CONNECTED_SOCKET,
+	DEDALO_RAG_DB_SOCKET_CONN: CONNECTED_SOCKET,
+	SERVER_TCP_TLS_CERT_FILE:
+		'the development listener certificate the server READS at boot (written by the installer into <private>/tls, under the private_dir entry)',
+	SERVER_TCP_TLS_KEY_FILE:
+		'the development listener key the server READS at boot (written by the installer into <private>/tls, under the private_dir entry)',
+	DEDALO_WRITABLE_ROOTS_MANIFEST:
+		"the writable-roots manifest the boot check READS (written by root's installer beside the unit drop-in, never by the engine)",
+	DEDALO_SMOKE_PROCESSES_DIR:
+		"the LIVE processes dir the updater's read-only smoke boot inspects (media/jobs.ts smokeProcessesDir: a mount verdict, no write) — the real boot's media_processes_dir entry judges it",
+	DEDALO_SMOKE_ENV_FILE:
+		'the LIVE .env the read-only smoke boot reads to judge retired keys (env_retired_rename.ts smokeVerdict: accessSync, never written) — under the private_dir entry',
+	DEDALO_IMAGE_UPDATE_DIR:
+		"a test seam read from the PROCESS environment only (update/image_update_channel.ts: processEnvValue, never the .env) — the running engine's channel is always <private>/image_update, under the private_dir entry",
+	DEDALO_INSTALL_PRIVATE_DIR:
+		"the INSTALLER's target private dir (the terminal installer process writes .env there, as the operator or the instance user) — not a path of the running engine, whose private dir is the private_dir entry",
+	DEDALO_TEST_MEDIA_ROOT:
+		'test seam: repoints the media root for the suite (the media_root entry already resolves through it)',
+	DEDALO_INSTALL_HOST_ROOT:
+		"test seam: the installer's scratch host root (install_host_scratch.ts) — never set on an installation",
+	DEDALO_INSTALL_PROBE_CA_FILE: "test seam: a CA bundle the installer's probe child READS",
 });
 
 /**

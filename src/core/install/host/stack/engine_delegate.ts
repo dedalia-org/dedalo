@@ -17,8 +17,7 @@
  * its own plan and state in the `private` volume (/private/install).
  *
  * Its progress comes back as JSON lines and is relayed (the production
- * delegate's relay: the one-time salt line goes to the front end's one-time
- * display, never stored or logged — critique A4). VERIFY asks the child
+ * delegate's relay — no secret comes back: RCY-184). VERIFY asks the child
  * (`--status --json`, in a throw-away container); UNDO is the child's own
  * --abort (it refuses a sealed install unless the host attests the stack
  * never started serving — C3-11) — run first in the reverse order, its events
@@ -29,8 +28,7 @@
  * stops it (`docker stop`, so the child's own interrupt path runs, then
  * `docker rm -f` — a killed `compose run` client leaves its container
  * working), and a resume refuses while one of an earlier run is
- * still running. The salt is the host's to show once (C3-18): read back from
- * /private/.env in the running engine container at the end of the install.
+ * still running.
  */
 
 import { HOST_ONLY_ANSWER_KEYS, type InstallAnswers } from '../../install_plan.ts';
@@ -49,9 +47,6 @@ import {
 	childReport,
 	type EngineStatus,
 	relay,
-	saltHintLines,
-	saltTodo,
-	showSaltLine,
 	stillNeeded,
 } from '../production/engine_delegate.ts';
 import { hostRefuse } from '../refuse.ts';
@@ -59,7 +54,7 @@ import { databasePassword, rememberNewVolumes, stackCreated } from './common.ts'
 import { composeCommand, composeProbe, dockerCommand, dockerProbe } from './compose.ts';
 import { stackFactsOf } from './facts.ts';
 import { assertPinnedImage } from './image_verify.ts';
-import { ENGINE_VOLUMES, ENV_FILE, OVERRIDE_FILE, PRIVATE_VOLUME, stackFileOf } from './layout.ts';
+import { ENGINE_VOLUMES, PRIVATE_VOLUME } from './layout.ts';
 
 /** The request schema of scripts/install.ts --request-stdin. */
 const REQUEST_SCHEMA = 'dedalo.install.request/1';
@@ -287,30 +282,6 @@ async function undoStackEngine(ctx: HostCtx): Promise<string> {
 	return 'engine steps undone';
 }
 
-/** The command that reads the salt back from the engine container (docker.md and quickstart.md quote it — gate: install_stack_steps_native). */
-export function stackSaltCommand(ctx: HostPlanCtx): string {
-	return `docker compose -f ${stackFileOf(ctx.answers)} -f ${OVERRIDE_FILE} --env-file ${ENV_FILE} run --rm --no-deps dedalo grep ^DEDALO_SALT_STRING= /private/.env`;
-}
-
-/** The stack engine's one-time salt (production/engine_delegate.ts showSaltLine — C3-18). */
-async function showStackSalt(ctx: HostCtx): Promise<string[] | undefined> {
-	if (!ctx.created.salt_shown) {
-		const status = await stackEngineStatus(ctx);
-		if (status?.salt_generated !== true) return undefined;
-		// The host record says what the container's says (campaign C4 S4: the host's
-		// `--status --json` reported salt_generated:false beside the engine's true).
-		ctx.created.salt_generated = true;
-		const read = composeProbe(
-			ctx,
-			['exec', '-T', 'dedalo', 'grep', '-m', '1', '^DEDALO_SALT_STRING=', '/private/.env'],
-			'the generated salt (shown once, never logged)',
-		);
-		await showSaltLine(ctx, () => probeText(ctx, read), stackSaltCommand(ctx));
-	}
-	// The closing To-do names the read command on EVERY completing run (campaign 3c D3).
-	return [saltTodo(stackSaltCommand(ctx))];
-}
-
 export const stack_engine: HostStepDefinition = {
 	id: 'stack_engine',
 	privilege: 'operator',
@@ -332,7 +303,5 @@ export const stack_engine: HostStepDefinition = {
 	},
 	undo: undoStackEngine,
 	onInterrupt: removeEngineContainer,
-	afterComplete: showStackSalt,
-	hintLines: (ctx) => saltHintLines(ctx, stackSaltCommand(ctx)),
 	secretsStillNeeded: async (ctx) => stillNeeded(await stackEngineStatus(ctx)),
 };

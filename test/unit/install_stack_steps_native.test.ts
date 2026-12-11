@@ -20,8 +20,8 @@
  *  (c) THE DELEGATE (F5, critique B10): the engine child is `compose run --rm
  *      -T` with its request on STDIN — never `-e NAME=value` (shown by `docker
  *      inspect`), never a bind mount of an answers file; the root password and
- *      the generated database password reach it only there; the one-time salt
- *      goes to the one-time display, never the transcript.
+ *      the generated database password reach it only there; an older child's
+ *      retired salt frame (`show_once` — RCY-184) is printed NOWHERE.
  *  (d) THE IMAGE: an official image is cosign-verified over its ONE digest with
  *      the bundled identity; a re-pointed tag (label ≠ tag) is refused at
  *      stack_image; an image version that is not the installer's, an official
@@ -57,7 +57,6 @@ import {
 	scratchRunner,
 } from '../../src/core/install/host/runner.ts';
 import { stackImages } from '../../src/core/install/host/stack/database.ts';
-import { stackSaltCommand } from '../../src/core/install/host/stack/engine_delegate.ts';
 import { curlReason } from '../../src/core/install/host/stack/health.ts';
 import {
 	IMAGE_BUILDER,
@@ -309,8 +308,12 @@ describe('trial and docker run end to end (a, b, c, e)', () => {
 				),
 			).toEqual([]);
 			expect(child?.stdin).toBe(true);
-			expect(first.transcript.shown.join('\n')).toContain('scratch-stack-salt');
-			expect(first.transcript.lines.join('\n')).not.toContain('scratch-stack-salt');
+			// The scratch child still SENDS an old salt frame (install_host_scratch.ts): the host
+			// prints it in no line, no To-do (RCY-184 — nothing is shown once any more).
+			const printed = [...first.transcript.lines, ...first.transcript.told].join('\n');
+			expect(printed).toContain('engine steps inside the container');
+			expect(printed).not.toContain('scratch-stack-salt');
+			expect(printed).not.toContain('DEDALO_SALT_STRING');
 			// (e) trial: no certificate step, no media gate probe, the label on Done.
 			if (raw.route === 'trial') {
 				expect(plan.steps).not.toContain('stack_tls');
@@ -1331,11 +1334,11 @@ describe('stack served = the engine container ever started or the engine answere
  * engine's container was ever created) said it "stopped and removed dedalo,
  * nginx, backup" — none existed — and named nginx:alpine, never pulled, in its
  * `docker image rm` (which then failed). The undo names what it MEASURED.
- * E3: once the engine steps generated the salt, the ✖ block names its read
- * command (a Ctrl-C leaves the full screen, where the salt was shown) — never
- * the value; and the command works with the stack down (`run --rm --no-deps`).
+ * E3 (re-pointed by RCY-184): the ✖ block once named the salt's read command;
+ * no salt is generated now, so no ✖ block — past the engine steps or before
+ * them — names a salt, its value or its command.
  */
-describe('campaign 3e: an abort names only what exists; a failure block names the salt read command', () => {
+describe('campaign 3e: an abort names only what exists; a failure block names no salt', () => {
 	const compose = composePrefix('trial');
 	/** `up -d dedalo` killed before it created anything; nginx never pulled. */
 	const neverCreated: RecordedResponse[] = [
@@ -1370,17 +1373,17 @@ describe('campaign 3e: an abort names only what exists; a failure block names th
 		expect(said).toContain(NGINX_IMAGE);
 	});
 
-	test('E3: past the engine steps the ✖ hint names the salt read command (never the value); before them it does not', async () => {
+	test('E3: past the engine steps the ✖ hint names no salt (RCY-184); before them neither', async () => {
 		const host = machine(TRIAL, { responses: neverCreated });
 		const { request } = fresh(TRIAL);
 		const failed = await runHost(host, request);
 		expect(failed.outcome.failedStep).toBe('stack_up');
 		const hint = failed.outcome.hint.join('\n');
-		const command = stackSaltCommand(stackPlanCtx(TRIAL));
-		expect(command).toContain('run --rm --no-deps dedalo grep');
-		expect(hint).toContain(`read it with: ${command}`);
+		// Floor: the block is the real one (its resume line), not an empty hint.
+		expect(hint).toContain('--resume');
 		expect(hint).not.toContain('scratch-stack-salt');
-		// CONTROL: a failure before the engine steps ran says nothing of a salt.
+		expect(hint).not.toContain('DEDALO_SALT_STRING');
+		// Before the engine steps ran: nothing of a salt either.
 		const early = machine(TRIAL, {
 			responses: [{ match: `${compose} up -d postgres`, exit: 1, stderr: 'no space' }],
 		});
@@ -2026,14 +2029,12 @@ describe('a served abort says how the stack is removed, per route, and names the
 		}
 	});
 
-	test('each page quotes the command the closing To-do prints to read the salt back (campaign 3c D3)', () => {
-		for (const [raw, page] of [
-			[DOCKER_LE, 'docs/install/docker.md'],
-			[TRIAL, 'docs/install/quickstart.md'],
-		] as const) {
+	test('no page asks the operator to keep or read back a salt (RCY-184; was campaign 3c D3)', () => {
+		for (const page of ['docs/install/docker.md', 'docs/install/quickstart.md']) {
 			const text = readFileSync(join(REPO_ROOT, page), 'utf8');
-			expect(text, page).toContain(stackSaltCommand(stackPlanCtx(raw)));
-			expect(text, page).toContain('a later `--resume` does not show it again');
+			expect(text, page).toContain('The installer generates no secret for you to keep');
+			expect(text, page).not.toMatch(/grep \^?DEDALO_SALT_STRING=/);
+			expect(text, page).not.toMatch(/keep (a copy|it) with your backups/i);
 		}
 	});
 
@@ -2089,7 +2090,7 @@ describe('a Ctrl-C that kills the engine child is ONE interruption; an abort run
 			exits.push(code ?? 0);
 			throw new Exited(`exit ${code}`);
 		}) as never);
-		const transcript = { lines: [] as string[], told: [] as string[], shown: [] as string[] };
+		const transcript = { lines: [] as string[], told: [] as string[] };
 		let settled: unknown = null;
 		try {
 			settled = await runHost(host, fresh(TRIAL).request, { wrapRunner, transcript });
@@ -2128,7 +2129,7 @@ describe('a Ctrl-C that kills the engine child is ONE interruption; an abort run
 		const exit = spyOn(process, 'exit').mockImplementation(((code?: number) => {
 			throw new Error(`exit ${code}`);
 		}) as never);
-		const transcript = { lines: [] as string[], told: [] as string[], shown: [] as string[] };
+		const transcript = { lines: [] as string[], told: [] as string[] };
 		try {
 			await runHost(host, fresh(TRIAL).request, { wrapRunner, transcript });
 		} catch {

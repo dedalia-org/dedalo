@@ -316,8 +316,6 @@ const FLOORLESS_WALK_BASELINE: Readonly<Record<string, string>> = {
 	'test/unit/proxy_trust_tripwire.test.ts': 'DEBT: the src/ proxy-trust glob is never floored.',
 	'test/unit/remove_sentinel_native.test.ts':
 		'DEBT: `scanFiles()` over src/ is never floored (floors are on call sites and reasons).',
-	'test/unit/runtime_paths_census_tripwire.test.ts':
-		'DEBT: `sourceFiles()` is never floored (floors are on census entries and reasons).',
 	'test/unit/seed_definitions_equality_tripwire.test.ts':
 		'DEBT: the migrations glob is never floored (floors are on the seed file and the declarations).',
 	'test/unit/tm_mode_retired_tripwire.test.ts':

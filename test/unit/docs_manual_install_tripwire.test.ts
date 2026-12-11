@@ -18,8 +18,7 @@
  *     The manual's step sections are in the run order, and no section names a
  *     step that no longer exists.
  *  2. EVERY FILE THE PAGE PRINTS IS THE RENDER. The drop-ins, the nginx and
- *     Apache sites (stage 1 and full), the media map include, and the lines the
- *     sites carry with the media gate OFF are produced HERE
+ *     Apache sites (stage 1 and full) and the media map include are produced HERE
  *     by the installer's own renderers (systemd/render.ts, web/nginx.ts,
  *     web/apache.ts) — and nginx's host-wide catch-all site (web/catch_all.ts) — over the page's `@@NAME@@` placeholders and must appear in
  *     the page byte for byte; the template and root-run-script lists, the
@@ -84,7 +83,7 @@ import {
 	tlsRenewDropin,
 	UNIT_TEMPLATES,
 } from '../../src/core/install/host/systemd/render.ts';
-import { renderApacheSite } from '../../src/core/install/host/web/apache.ts';
+import { apacheMediaRules, renderApacheSite } from '../../src/core/install/host/web/apache.ts';
 import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
 import { renderNginxCatchAll } from '../../src/core/install/host/web/catch_all.ts';
 import {
@@ -258,7 +257,7 @@ function renderedBlocks(): Map<string, string> {
 		fullchain: '/etc/letsencrypt/live/dedalo-@@INSTANCE@@/fullchain.pem',
 		key: '/etc/letsencrypt/live/dedalo-@@INSTANCE@@/privkey.pem',
 	};
-	const site = (stage: SiteInput['cert']): SiteInput => ({
+	const nginxSite = (stage: SiteInput['cert']): SiteInput => ({
 		paths,
 		answers,
 		stamp: MANUAL_STAMP,
@@ -268,24 +267,43 @@ function renderedBlocks(): Map<string, string> {
 		mediaRules: productionMediaRules('@@INSTANCE@@'),
 		bodyCaps: DEFAULT_BODY_CAPS,
 	});
-	blocks.set('nginx stage 1', renderNginxSite(site(null)));
-	blocks.set('nginx full site', renderNginxSite(site(cert)));
-	blocks.set('Apache stage 1', apachePageForm(renderApacheSite(site(null))));
-	blocks.set('Apache full site', apachePageForm(renderApacheSite(site(cert))));
+	const apacheSite = (stage: SiteInput['cert']): SiteInput => ({
+		...nginxSite(stage),
+		mediaRules: PAGE_APACHE_RULES,
+	});
+	blocks.set('nginx stage 1', renderNginxSite(nginxSite(null)));
+	blocks.set('nginx full site', renderNginxSite(nginxSite(cert)));
+	blocks.set('Apache stage 1', apachePageForm(renderApacheSite(apacheSite(null))));
+	blocks.set('Apache full site', apachePageForm(renderApacheSite(apacheSite(cert))));
 	blocks.set('nginx media map include', mapInclude('@@INSTANCE@@'));
 	// nginx's host-wide catch-all (campaign 3 C3-30).
 	blocks.set('nginx catch-all', renderNginxCatchAll());
-	// The media gate OFF: the page prints only the lines that replace the gate's.
-	const off = { ...site(cert), answers: placeholderAnswers({ media_access_mode: 'false' }) };
-	blocks.set(
-		'nginx media gate off',
-		replacedLines(renderNginxSite(site(cert)), renderNginxSite(off as SiteInput)),
-	);
-	blocks.set(
-		'Apache media gate off',
-		replacedLines(renderApacheSite(site(cert)), renderApacheSite(off as SiteInput)),
-	);
 	return new Map([...blocks].map(([name, text]) => [name, text.replace(/\n$/, '')]));
+}
+
+/**
+ * The Apache sites the page prints include the Debian/Ubuntu copy dir (the first
+ * OS row's); the page says what the RHEL family changes.
+ */
+const PAGE_APACHE_RULES = apacheMediaRules(
+	(OS_ROWS[0] as (typeof OS_ROWS)[number]).web.apache.rulesDir.replace('<i>', '@@INSTANCE@@'),
+);
+
+/** A production site for both access modes (RCY-058: the mode never changes the site). */
+function sitesForModes(render: (input: SiteInput) => string, mediaRules: SiteInput['mediaRules']) {
+	return (['publication', 'private', 'false'] as const).map((mode) => {
+		const answers = placeholderAnswers({ media_access_mode: mode });
+		return render({
+			paths: instancePaths(answers, '@@PIN@@', '@@GROUP@@'),
+			answers,
+			stamp: MANUAL_STAMP,
+			cert: null,
+			acme: true,
+			logDir: '@@LOG_DIR@@',
+			mediaRules,
+			bodyCaps: DEFAULT_BODY_CAPS,
+		});
+	});
 }
 
 /** The installer's Apache site over the placeholders, for a real `name` (leg 4). */
@@ -305,25 +323,9 @@ function renderApacheSiteFor(stage: 'cert' | null, name: string): string {
 					},
 		acme: true,
 		logDir: '@@LOG_DIR@@',
-		mediaRules: productionMediaRules('@@INSTANCE@@'),
+		mediaRules: PAGE_APACHE_RULES,
 		bodyCaps: DEFAULT_BODY_CAPS,
 	});
-}
-
-/** What `variant` puts in place of `base`'s differing run: the lines between their common head and tail. */
-function replacedLines(base: string, variant: string): string {
-	const a = base.split('\n');
-	const b = variant.split('\n');
-	let head = 0;
-	while (head < a.length && head < b.length && a[head] === b[head]) head += 1;
-	let tail = 0;
-	while (
-		tail < a.length - head &&
-		tail < b.length - head &&
-		a[a.length - 1 - tail] === b[b.length - 1 - tail]
-	)
-		tail += 1;
-	return b.slice(head, b.length - tail).join('\n');
 }
 
 /** The page form of an Apache render over the placeholders: the name guard carries `@@SERVER_NAME_RE@@` (leg 4 proves it). */
@@ -478,9 +480,19 @@ describe('manual_install.md: every file it prints is the installer render (2)', 
 
 	test('every drop-in, site stage and the map include, byte for byte', () => {
 		expect(blocks.size).toBeGreaterThanOrEqual(12);
-		expect(blocks.get('nginx media gate off')?.split('\n').length).toBe(2);
-		expect(blocks.get('Apache media gate off')?.split('\n').length).toBe(2);
 		expect(missingBlocks(MANUAL, blocks)).toEqual([]);
+	});
+
+	test('the access mode never changes a production site, so the page prints no gate-off variation (RCY-058)', () => {
+		// The root copy carries the mode (the OFF render is the hardening alone): one site
+		// for every mode, and a page that told the operator to hand-edit one would be wrong.
+		for (const sites of [
+			sitesForModes(renderNginxSite, productionMediaRules('@@INSTANCE@@')),
+			sitesForModes(renderApacheSite, PAGE_APACHE_RULES),
+		]) {
+			expect(new Set(sites).size).toBe(1);
+		}
+		expect(MANUAL).not.toMatch(/MEDIA ACCESS CONTROL IS OFF|Without the media gate/);
 	});
 
 	test("4. the page's own render of its Apache sites, for a DOTTED name, is the installer's render", () => {
@@ -542,13 +554,12 @@ describe('manual_install.md: every file it prints is the installer render (2)', 
 		expect(missingBlocks(drifted, blocks)).toEqual(['drop-in dedalo-ts']);
 	});
 
-	test('red: a media-gate-off variation without its comment is reported', () => {
-		const drifted = MANUAL.replace(
-			'\t# MEDIA ACCESS CONTROL IS OFF (media_access_mode false): every media file is public.\n\tlocation',
-			'\tlocation',
-		);
+	test('red: an Apache site whose media gate is not the root copy is reported', () => {
+		const copy = (PAGE_APACHE_RULES?.server ?? '') as string;
+		expect(copy).not.toBe('');
+		const drifted = MANUAL.replaceAll(`Include ${copy}`, 'AllowOverride All');
 		expect(drifted).not.toBe(MANUAL);
-		expect(missingBlocks(drifted, blocks)).toEqual(['nginx media gate off']);
+		expect(missingBlocks(drifted, blocks)).toEqual(['Apache full site']);
 	});
 });
 

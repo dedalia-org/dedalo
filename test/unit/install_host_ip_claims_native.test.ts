@@ -42,7 +42,9 @@
  *  D. THE GENERATOR'S --key-group, EXECUTED: the key root:<group> 0640 on the
  *     issue, kept by a renewal, applied by a no-op renewal, REMEMBERED by a
  *     renewal or a local-ca rotation without the flag (the documented
- *     rotation command); never given → 0600.
+ *     rotation command); never given → 0600. The group is a SUPPLEMENTARY one of
+ *     the runner, never the default a new file gets, so the key's gid proves the
+ *     chgrp ran (RCY-414); a runner with none FAILS the leg, never skips it.
  *  E. REAL SERVERS (Docker image dedalo-ci:local — Debian 13, nginx 1.26,
  *     Apache 2.4; --network none, two addresses added on lo): the rendered
  *     site + catch-all files, the certificates made by the plan's own
@@ -74,7 +76,7 @@ import {
 	statSync,
 	writeFileSync,
 } from 'node:fs';
-import { tmpdir, userInfo } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
 	ExecCommand,
@@ -907,9 +909,10 @@ describe('C2. resume — host_web_site verify reads the catch-all (a step stoppe
 			fs.write(path, text, 0o644, 'root', 'root');
 		};
 		write(site, siteText(plan, certificatePaths(plan)));
-		// nginx with the media gate: the rule copies (not this gate's subject).
-		write(`/etc/nginx/dedalo/${plan.paths.instance}/media_protection.conf`, '');
-		write(`/etc/nginx/dedalo/${plan.paths.instance}/media_protection_map.conf`, '');
+		// root's media-rule copies, both web servers (not this gate's subject — RCX-245).
+		const rules = flavor.rulesDir.replace('<i>', plan.paths.instance);
+		write(`${rules}/media_protection.conf`, '');
+		if (variant.web === 'nginx') write(`${rules}/media_protection_map.conf`, '');
 		const path = catchAllPath(flavor);
 		if (catchAll !== null) write(path, catchAll);
 		if (catchAll !== null && enabled && flavor.enableWithA2ensite)
@@ -956,7 +959,10 @@ describe('D. the generator keeps the key readable by --key-group (executed)', ()
 	const root = mkdtempSync(join(tmpdir(), 'dedalo_key_group_'));
 	afterAll(() => rmSync(root, { recursive: true, force: true }));
 	const script = join(REPO_ROOT, 'deploy', 'dedalo-tls-rotate.sh');
-	const group = spawnSync('id', ['-gn'], { encoding: 'utf8' }).stdout.trim();
+	// RCY-414: the group the key must END in is one a new file would NOT get by default (a
+	// supplementary group of the runner, not the directory's default), so the gid proves the
+	// generator's chgrp ran — with the runner's primary group a dropped chgrp stayed green.
+	const keyGroup = foreignKeyGroup(root);
 
 	function run(dir: string, args: readonly string[]) {
 		return spawnSync('bash', [script, ...args, '--dir', dir, '--no-reload', '--quiet'], {
@@ -968,8 +974,15 @@ describe('D. the generator keeps the key readable by --key-group (executed)', ()
 		const stat = statSync(join(dir, 'privkey.pem'));
 		return { mode: stat.mode & 0o777, gid: stat.gid };
 	}
+	/** The group this leg names, or a FAILED test saying why the runner has none (never a skip). */
+	function grouped(): ForeignGroup {
+		if (typeof keyGroup === 'string') throw new Error(keyGroup);
+		expect(keyGroup.gid).not.toBe(keyGroup.defaultGid);
+		return keyGroup;
+	}
 
-	test(`issue with --key-group (${group}): 0640 and that group; a forced renewal keeps it; one WITHOUT the flag keeps it too (remembered)`, () => {
+	test(`issue with --key-group (a supplementary group of the runner): 0640 and that group; a forced renewal keeps it; one WITHOUT the flag keeps it too (remembered)`, () => {
+		const { name, gid } = grouped();
 		const dir = join(root, 'grouped');
 		const issued = run(dir, [
 			'--mode',
@@ -979,26 +992,26 @@ describe('D. the generator keeps the key readable by --key-group (executed)', ()
 			'--host',
 			CLAIMED,
 			'--key-group',
-			group,
+			name,
 		]);
 		expect(issued.status, issued.stderr).toBe(0);
-		const gid = userInfo().gid;
 		expect(keyMode(dir)).toEqual({ mode: 0o640, gid });
-		const renewed = run(dir, ['--mode', 'renew', '--force', '--key-group', group]);
+		const renewed = run(dir, ['--mode', 'renew', '--force', '--key-group', name]);
 		expect(renewed.status, renewed.stderr).toBe(0);
-		expect(keyMode(dir).mode).toBe(0o640);
+		expect(keyMode(dir)).toEqual({ mode: 0o640, gid });
 		const plain = run(dir, ['--mode', 'renew', '--force']);
 		expect(plain.status, plain.stderr).toBe(0);
 		expect(keyMode(dir)).toEqual({ mode: 0o640, gid });
 	}, 120_000);
 
 	test('the DOCUMENTED rotation (--mode local-ca, no --key-group) over a 0640 key keeps 0640 and the group; a directory never given one stays 0600', () => {
+		const { name, gid } = grouped();
 		const dir = join(root, 'rotated');
 		const hosts = ['--host', 'demo.example.org', '--host', CLAIMED];
-		expect(run(dir, ['--mode', 'local-ca', ...hosts, '--key-group', group]).status).toBe(0);
+		expect(run(dir, ['--mode', 'local-ca', ...hosts, '--key-group', name]).status).toBe(0);
 		const rotated = run(dir, ['--mode', 'local-ca', ...hosts]);
 		expect(rotated.status, rotated.stderr).toBe(0);
-		expect(keyMode(dir)).toEqual({ mode: 0o640, gid: userInfo().gid });
+		expect(keyMode(dir)).toEqual({ mode: 0o640, gid });
 		const fresh = join(root, 'fresh');
 		expect(run(fresh, ['--mode', 'local-ca', ...hosts]).status).toBe(0);
 		expect(run(fresh, ['--mode', 'local-ca', ...hosts]).status).toBe(0);
@@ -1006,12 +1019,13 @@ describe('D. the generator keeps the key readable by --key-group (executed)', ()
 	}, 120_000);
 
 	test('a renewal with NOTHING to renew still applies --key-group (an install claiming an address over an existing authority)', () => {
+		const { name, gid } = grouped();
 		const dir = join(root, 'adopted');
 		expect(run(dir, ['--mode', 'local-ca', '--host', 'demo.example.org']).status).toBe(0);
 		expect(keyMode(dir).mode).toBe(0o600);
-		const noop = run(dir, ['--mode', 'renew', '--key-group', group]);
+		const noop = run(dir, ['--mode', 'renew', '--key-group', name]);
 		expect(noop.status, noop.stderr).toBe(0);
-		expect(keyMode(dir).mode).toBe(0o640);
+		expect(keyMode(dir)).toEqual({ mode: 0o640, gid });
 	}, 120_000);
 
 	test('a group that is not a group NAME is refused before anything changes', () => {
@@ -1020,6 +1034,36 @@ describe('D. the generator keeps the key readable by --key-group (executed)', ()
 		expect(result.stderr).toContain('--key-group takes a group name');
 	});
 });
+
+/** A group the runner may give a file, and the gid a new file under the scratch root gets without it. */
+interface ForeignGroup {
+	name: string;
+	gid: number;
+	defaultGid: number;
+}
+
+/**
+ * A supplementary group of the runner whose gid differs from what a new file in `root` gets by
+ * default (Linux: the process's egid; macOS: the parent directory's group) and that `chgrp`
+ * accepts — or the sentence saying why there is none. `id -G` and `id -Gn` list the same groups
+ * in the same order.
+ */
+function foreignKeyGroup(root: string): ForeignGroup | string {
+	const probe = join(root, '.default_group_probe');
+	writeFileSync(probe, '');
+	const defaultGid = statSync(probe).gid;
+	const ids = spawnSync('id', ['-G'], { encoding: 'utf8' }).stdout.trim().split(/\s+/);
+	const names = spawnSync('id', ['-Gn'], { encoding: 'utf8' }).stdout.trim().split(/\s+/);
+	const primary = spawnSync('id', ['-g'], { encoding: 'utf8' }).stdout.trim();
+	for (const [index, id] of ids.entries()) {
+		const name = names[index];
+		const gid = Number(id);
+		if (name === undefined || id === primary || gid === defaultGid) continue;
+		if (!/^[a-z_][a-z0-9_-]*$/.test(name)) continue; // the generator's KEY_GROUP_PATTERN
+		if (spawnSync('chgrp', [name, probe]).status === 0) return { name, gid, defaultGid };
+	}
+	return `D needs the runner to belong to a SUPPLEMENTARY group (not its primary, gid ≠ ${defaultGid}, the default of a new file here) that chgrp accepts — this runner has groups [${names.join(' ')}]. Without one the key's group cannot tell a chgrp from no chgrp (RCY-414). Add one to the runner (e.g. docker --group-add) — never skip this leg.`;
+}
 
 // ── E. real servers ──────────────────────────────────────────────────────────
 
@@ -1261,6 +1305,9 @@ describe('E. real servers (dedalo-ci:local: Debian 13 nginx + Apache, --network 
 					'a2enmod -q ssl headers http2 rewrite proxy proxy_http >/dev/null',
 					'a2dissite -q 000-default >/dev/null',
 					'mkdir -p /var/www/empty',
+					// root's media-rules copy the site includes (RCX-245; not this leg's subject)
+					`mkdir -p /etc/apache2/dedalo/${a.paths.instance}`,
+					`: > /etc/apache2/dedalo/${a.paths.instance}/media_protection.conf`,
 					'cp /t/catch_all.conf /etc/apache2/sites-available/dedalo-00-default.conf && a2ensite -q dedalo-00-default',
 					`cp /t/site_a.conf /etc/apache2/sites-available/dedalo-${a.paths.instance}.conf && a2ensite -q dedalo-${a.paths.instance}`,
 					'cp /t/op.conf /etc/apache2/sites-available/op.conf && a2ensite -q op',
@@ -1347,6 +1394,8 @@ describe('E. real servers (dedalo-ci:local: Debian 13 nginx + Apache, --network 
 					'a2enmod -q ssl headers http2 rewrite proxy proxy_http >/dev/null',
 					'a2dissite -q 000-default >/dev/null',
 					'mkdir -p /var/www/empty',
+					`mkdir -p /etc/apache2/dedalo/${apacheA.paths.instance}`,
+					`: > /etc/apache2/dedalo/${apacheA.paths.instance}/media_protection.conf`,
 					'cp /t/apache_catch_all.conf /etc/apache2/sites-available/dedalo-00-default.conf && a2ensite -q dedalo-00-default',
 					`cp /t/apache_site_a.conf /etc/apache2/sites-available/dedalo-${apacheA.paths.instance}.conf && a2ensite -q dedalo-${apacheA.paths.instance}`,
 					'cp /t/apache_op_bound.conf /etc/apache2/sites-available/zz-op.conf && a2ensite -q zz-op',

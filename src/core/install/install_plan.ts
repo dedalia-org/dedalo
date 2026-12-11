@@ -557,7 +557,10 @@ export interface InstallPlan {
 	 * null unless it presents the generator's pair (dev_tls.ts).
 	 */
 	readonly devCertificate: DevCertificatePlan | null;
-	/** Every key the plan OWNS, in file order (DEDALO_SALT_STRING included). */
+	/**
+	 * Every key the plan OWNS, in file order — each one a config-catalog key (the
+	 * installer mints no uncatalogued secret: RCY-184; gate: install_env_catalog_native).
+	 */
 	readonly envKeys: readonly string[];
 	readonly steps: readonly StepId[];
 	/**
@@ -1261,15 +1264,6 @@ function langSection(l: LangConfig): EnvSection {
 	};
 }
 
-function secretSection(salt: string): EnvSection {
-	return {
-		// No PHP-era wording in a TS install's .env (C3-60). The value is generated
-		// once and preserved on every re-run, never rotated.
-		comment: '# --- Install secret (generated once, kept on every re-run; never rotate it) ---',
-		entries: [entry('DEDALO_SALT_STRING', salt)],
-	};
-}
-
 /**
  * A prior server list the operator CUSTOMISED: a JSON array with at least one
  * entry (a mirror, an extra master). `[]` is the air-gapped answer an earlier
@@ -1437,7 +1431,10 @@ function diffusionSection(a: InstallAnswers): EnvSection {
 			entry('DEDALO_DIFFUSION_DB_SOCKET', a.mysql_socket),
 			entry('DEDALO_DIFFUSION_DB_USER', a.mysql_username),
 			entry('DEDALO_DIFFUSION_DB_PASSWORD', a.mysql_password),
-			entry('DEDALO_DIFFUSION_DB_NAME', a.mysql_database),
+			// NOT DEDALO_DIFFUSION_DB_NAME (RCY-184's class: every key written is a catalog
+			// key): v7 names the target database per publication, and nothing reads that
+			// key (config/migration_map.ts). The mysql_database answer only feeds the
+			// connection probe (db_probe_plan.ts diffusionConnFromOptions).
 		],
 	};
 }
@@ -1521,7 +1518,6 @@ function onlyIf<T>(condition: boolean, item: T): T[] {
 function envSections(
 	a: InstallAnswers,
 	l: LangConfig,
-	salt: string,
 	prior: Readonly<Record<string, string>>,
 	activeOntologyTlds: readonly string[],
 	listener: DevListenerPlan | null,
@@ -1530,7 +1526,6 @@ function envSections(
 		databaseSection(a),
 		entitySection(a),
 		langSection(l),
-		secretSection(salt),
 		updateServersSection(a, prior),
 		ontologiesSection(activeOntologyTlds),
 		servingSection(a, listener),
@@ -1758,14 +1753,12 @@ function closedThesauri(
 }
 
 /**
- * Answers → the whole plan. `salt` defaults to '' (the CLI's `--plan` has none);
- * `ontologyCatalog` is the resolved source catalog when the choice needs one
+ * Answers → the whole plan. `ontologyCatalog` is the resolved source catalog when the choice needs one
  * (ontology_catalog.ts resolveOntologyCatalog / resolvePlanCatalog).
  */
 export function buildInstallPlan(
 	raw: RawAnswers,
 	context: {
-		salt?: string;
 		priorEnv?: Readonly<Record<string, string>>;
 		ontologyCatalog?: OntologyCatalog;
 		/** The root password the run will set (never an answer — see ANSWER_CLASS). */
@@ -1797,14 +1790,7 @@ export function buildInstallPlan(
 		...keptDevListenerProblems(devListener),
 		...(devCertificate?.errors ?? []),
 	];
-	const env = envSections(
-		answers,
-		langConfig,
-		context.salt ?? '',
-		prior,
-		ontologies.activeOntologyTlds,
-		devListener,
-	);
+	const env = envSections(answers, langConfig, prior, ontologies.activeOntologyTlds, devListener);
 	const thesauri = closedThesauri(
 		[
 			...answers.hierarchies,

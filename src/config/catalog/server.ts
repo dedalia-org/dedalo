@@ -184,8 +184,11 @@ web server refuses, with a bare 413, bodies the engine would accept. Raise the w
 limit to the value the error names, then this record with it — on a production instance both
 at once with the installer's \`--refresh-units\` (the site, this drop-in record and the install
 record re-rendered from \`private/.env\`; then restart the instance), on a container stack
-\`DEDALO_PROXY_BODY_LIMITS\` in its \`.dedalo.env\`. A value not in the
-\`api=<bytes>,upload=<bytes>\` form is reported too. Unset (a host set up by hand): no check.`,
+\`DEDALO_PROXY_BODY_LIMITS\` in its \`.dedalo.env\`. A host set up by hand carries it in
+the server drop-in its Install by hand page writes (the defaults, like that page's site): raise
+the site's limit and this line together, then \`systemctl daemon-reload\` and restart. A value
+not in the \`api=<bytes>,upload=<bytes>\` form is reported too. Unset (an engine with no web
+server in front: a developer checkout): no check.`,
 	},
 	DEDALO_CONTAINER_IMAGE: {
 		// Read from the PROCESS environment only (src/core/update/image_source.ts):

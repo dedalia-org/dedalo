@@ -155,7 +155,7 @@ const EXTERNAL_VARIABLES: ReadonlyMap<string, string> = new Map([
 	],
 	[
 		'DEDALO_BACKUP_MAILTO',
-		'Deliberately NOT a .env key: ../private/.env is append-only/documented-keys-only, and the failure alarm must still work when the engine cannot start. Set with `systemctl edit` on dedalo-backup-alert@.service, whose commented Environment= line documents it. Read as `${…:-}`, so unset simply means the optional local-mail channel is off',
+		'Set in the one root-owned file every backup alarm unit names (`--mail-conf /etc/dedalo/backup-alert.conf`, read never sourced), or per unit with `systemctl edit dedalo-backup-alert@.service`, which wins there. Read as `${…:-}`; unset = mail off',
 	],
 ]);
 
@@ -276,20 +276,17 @@ const EXTERNAL_REFERENCES: readonly Reference[] = SCANS.flatMap((s) =>
  * socket, access mode, update servers).
  */
 function installerWrittenKeys(): ReadonlySet<string> {
-	const plan = buildInstallPlan(
-		{
-			db_database: 'x',
-			db_username: 'u',
-			entity: 'e',
-			diffusion: true,
-			mailer: true,
-			smtp_host: 'h',
-			media_path: '/m',
-			unix_socket: '/s',
-			media_access_mode: 'publication',
-		},
-		{ salt: 's' },
-	);
+	const plan = buildInstallPlan({
+		db_database: 'x',
+		db_username: 'u',
+		entity: 'e',
+		diffusion: true,
+		mailer: true,
+		smtp_host: 'h',
+		media_path: '/m',
+		unix_socket: '/s',
+		media_access_mode: 'publication',
+	});
 	return new Set(plan.envKeys);
 }
 

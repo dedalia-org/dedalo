@@ -31,7 +31,7 @@
  *      a secret is refused before anything is written.
  *
  * DB-FREE (the hermetic tier runs it). The same scan over a REAL install —
- * faulted, resumed, the generated salt printed exactly once — is
+ * faulted, resumed, no salt minted or printed (RCY-184) — is
  * test/unit/install_resume_drill.test.ts's.
  */
 

@@ -3,8 +3,15 @@
  * terminal installer's `.env` writer (core/install/step_runs.ts). Writes
  * ../private/.env with the catalog's canonical key names (DB_NAME, ENTITY, … —
  * never a PHP_KEY_ALIASES fallback spelling; install_plan.ts) via an atomic,
- * power-cut-durable two-phase commit, records the install state (`terminal_installing`), and
- * generates the secrets.
+ * power-cut-durable two-phase commit, and records the install state (`terminal_installing`).
+ *
+ * IT MINTS NO SECRET (RCY-184). It used to generate DEDALO_SALT_STRING and tell
+ * the operator to safeguard it, but no v7 code reads that key: passwords are
+ * Argon2id hashes with their per-password salt embedded (security/password_hash.ts),
+ * and v6's key only ever seeded a session token (config/migration_map.ts: DROPPED).
+ * A prior .env that carries it keeps the line VERBATIM among the preserved keys
+ * (retired: never required, never regenerated); every key this writer OWNS is a
+ * config-catalog key (gate: test/unit/install_env_catalog_native.test.ts).
  */
 
 import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
@@ -19,7 +26,6 @@ import type { HierarchyDependency, OntologyCatalog } from './ontology_choice.ts'
 import { installPrivateDir, SAMPLE_ENV_PATH } from './paths.ts';
 import { readPriorEnv } from './prior_env.ts';
 import { refuseInstall } from './refuse.ts';
-import { generateSecret } from './secret.ts';
 import { assertStateInPrivateDir } from './state_path_guard.ts';
 
 /**
@@ -108,7 +114,6 @@ function ontologyOutcome(
 export interface PersistConfigResult {
 	ok: true;
 	msg: string;
-	generated: Record<string, string>;
 	/** The domain ontologies the install will stage + import, deps first. */
 	ontology_install: string[];
 	/** The ACTIVE_ONTOLOGY_TLDS written (core + that order). */
@@ -168,16 +173,12 @@ export async function persistConfig(
 	// LIVE installation unfinished (state_path_guard.ts).
 	assertStateInPrivateDir();
 	const prior = await readPriorEnv();
-	const generated: Record<string, string> = {};
-
-	// Secrets: preserve an existing value, else generate (and surface once).
-	const salt = prior.DEDALO_SALT_STRING ?? generateSecret();
-	if (prior.DEDALO_SALT_STRING === undefined) generated.DEDALO_SALT_STRING = salt;
 	// OPS-04 (2026-07-28 audit): DEDALO_DIFFUSION_INTERNAL_TOKEN is NO LONGER
 	// minted. The TS engine removed the diffusion socket + internal-token control
 	// plane (see diffusion_bridge/diffusion_delete.ts) — the whole diffusion API
 	// runs behind the normal dispatch gates now — so writing a fresh secret here
 	// only left a weak, never-verified token sitting in every install's .env.
+	// RCY-184: DEDALO_SALT_STRING likewise — no v7 reader (see the header).
 
 	// THE PLAN (install_plan.ts) owns the answers → .env mapping, its defaults and
 	// its section order — the CLI renders the SAME plan, so the two front ends
@@ -193,7 +194,7 @@ export async function persistConfig(
 	// its declared dependencies decides ACTIVE_ONTOLOGY_TLDS. A source that cannot
 	// be read refuses here too, before any write.
 	const ontologyCatalog = await planCatalog(o, prior, options.ontologyCatalog);
-	const plan = buildInstallPlan(o, { salt, priorEnv: prior, ontologyCatalog });
+	const plan = buildInstallPlan(o, { priorEnv: prior, ontologyCatalog });
 	if (plan.errors.length > 0) {
 		refuseInstall('install.invalid_input', `Install answers invalid: ${plan.errors.join('; ')}`);
 	}
@@ -246,7 +247,7 @@ export async function persistConfig(
 	// (2026-10-11: a resumable install finds either the old file or the new one),
 	// and now that holds across a POWER CUT too, not only a process kill: the
 	// executor checkpoints this step through an fsynced state file, so the .env
-	// it vouches for — the only home of the generated salt and the database
+	// it vouches for — the only home of the database
 	// password — must be on disk before this returns. A failed write removes its
 	// own temp: no staged copy of the secrets is left behind.
 	// Gate: test/unit/install_persist_config_durability.test.ts.
@@ -314,7 +315,6 @@ export async function persistConfig(
 	return {
 		ok: true,
 		msg: 'Configuration saved.',
-		generated,
 		...ontologyOutcome(plan),
 	};
 }

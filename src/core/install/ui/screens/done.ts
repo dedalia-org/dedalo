@@ -1,8 +1,8 @@
 /**
  * THE DONE SCREEN (terminal installer phase 3, 2026-10-12) — the card with the
  * logo (≥ 30 rows): the outcome in the plain CLI's own sentences (screen_text.ts
- * DONE_TEXT), the generated secret shown ONCE (and where it is kept), and what
- * comes next — the supervisor, then the browser: post-install work
+ * DONE_TEXT) and what comes next — the supervisor, then the browser (no
+ * secret: the run mints none — RCY-184): post-install work
  * (thesauri, toponymies, restore, updates) stays in Maintenance. Variants: a
  * failed run (its message and resume hint), an aborted one, the answers file
  * written from the Review (trial: "Docker without media protection"). It
@@ -15,7 +15,6 @@ import type { CardModel } from '../frame.ts';
 import { type Line, seg } from '../styled.ts';
 import { wrapped } from '../widgets/field_parts.ts';
 import { BLANK } from '../widgets/notices.ts';
-import { shownOnceLines } from './install.ts';
 
 export type DoneModel =
 	| {
@@ -23,7 +22,6 @@ export type DoneModel =
 			outcome: RunOutcomeView;
 			mode: 'fresh' | 'resume' | 'abort';
 			rootVerified: boolean;
-			shownOnce: readonly string[];
 			ending: RunEnding;
 	  }
 	/** `route`: the route the answers are for (its own entry command runs them — C3-53). */
@@ -62,15 +60,6 @@ function todoCardLines(ending: RunEnding, width: number): Line[] {
 	];
 }
 
-/**
- * The generated secret, on WHATEVER card ends the run: once handed to the
- * screen it is recorded as shown, so a failed run's card must show it too.
- */
-function secretLines(shownOnce: readonly string[], width: number): Line[] {
-	const secret = shownOnceLines(shownOnce, width);
-	return secret.length === 0 ? [] : [...secret, ...wrapped(DONE_TEXT.saltStored, width, 'muted')];
-}
-
 function completeCard(model: Extract<DoneModel, { kind: 'run' }>, width: number): CardModel {
 	return {
 		title: 'installed',
@@ -78,7 +67,6 @@ function completeCard(model: Extract<DoneModel, { kind: 'run' }>, width: number)
 		info: [
 			[seg('Dédalo is installed', 'ok', { bold: true })],
 			...wrapped(DONE_TEXT.complete(model.rootVerified), width, 'muted'),
-			...secretLines(model.shownOnce, width),
 		],
 		below: nextLines(model.ending, width),
 	};
@@ -98,7 +86,6 @@ function failedCard(model: Extract<DoneModel, { kind: 'run' }>, width: number): 
 				}),
 			],
 			...wrapped(`${at.trim()} ${outcome.message ?? ''}`.trim(), width, 'text'),
-			...secretLines(model.shownOnce, width),
 		],
 		below: outcome.hint.flatMap((line) => wrapped(line, width, 'muted')),
 	};

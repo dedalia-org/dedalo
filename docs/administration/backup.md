@@ -98,17 +98,62 @@ Each unit declares the stores it promises (`DEDALO_BACKUP_EXPECTED_STORES`), and
 a run that leaves one of them without a status fails, so a truncated store list
 cannot report success.
 
+The site-builder store's alarm runs as root and writes its `BACKUP_FAILED` beside
+that store's own verdict, and only a successful site-builder run removes it: the
+set's own success never does. This holds for the single-unit reference set of
+`deploy/` too ([The single-unit set](../install/manual_install.md#the-single-unit-set)):
+there the store is `dedalo-backup-site-builder.service` and its alarm
+`dedalo-backup-site-builder-alert.service`, writing to
+`/var/lib/dedalo/backup-site-builder/`. Install that alarm unit with the others.
+
+**Mail on failure.** Every backup alarm, the site-builder ones included, can also
+mail the failure through the host's `sendmail`. One root-owned file sets it for
+all of them:
+
+```shell
+sudo install -d -m 0755 /etc/dedalo
+echo 'DEDALO_BACKUP_MAILTO=collections@museum.example' | sudo tee /etc/dedalo/backup-alert.conf
+sudo chmod 0644 /etc/dedalo/backup-alert.conf
+```
+
+The alarm reads this one line and does not run the file. It ignores the file,
+with a line in the journal, when the file is not owned by root or when its group
+or anyone else can write to it. If you set the address before with
+`systemctl edit dedalo-backup-alert@.service` (`Environment=DEDALO_BACKUP_MAILTO=…`),
+that setting still applies to that alarm and takes precedence over the file there.
+It never reached the site-builder alarms, so write the file as well.
+
 **How long the database dumps are kept.** Each run writes a full dump, so the
 job prunes them after the new one is verified: it keeps the 14 newest nightly
 dumps and the newest dump of each of the last 12 months (`--keep 14
 --keep-monthly 12` in the unit; in the compose stacks `DEDALO_BACKUP_KEEP` and
-12). It removes only its own nightly series: dumps made from the maintenance
-panel or before a code update, and any file you put in the directory, are never
-pruned, so remove those yourself when you no longer need them (the Docker image
-updater keeps its own 5 newest pre-update dumps). A unit written before this
-change has no `--keep`: its runs still make and keep the dump, but report a
-failure until the units are rendered again ([Re-rendering the units](../install/multi_instance.md#re-rendering-the-units)). The media and
-`private` copies keep 14 dated generations.
+12). It removes only its own nightly series, the files named
+`<stamp>.<database>.postgresql_timer.custom.backup`. Dumps made from the maintenance
+panel or before a code update, and files under any other name, are never pruned,
+so remove those yourself when you no longer need them (the Docker image updater
+keeps its own 5 newest pre-update dumps). A file you copy into the directory
+**under the series' own name is part of the series and is pruned** like a nightly
+dump: give a dump you want to keep another label or another name.
+
+"Newest" is read from the date in the file name. A dump whose date is later than
+the clock at the time of the run (written while the host's clock was wrong) is
+not counted and not removed: the run names it in a warning in the journal. Check
+the clock, then move or rename those files. A dump the job was killed while
+writing (`.part`) is checked by a later run: a complete one is kept, a damaged one
+is set aside as `.orphaned`. The run after that reads it again: it removes it only if the file is still damaged, gives a complete one back its normal name, and leaves one it cannot read for a later run.
+
+**After an update, re-render the units once.** The installer's units run root-owned
+copies of the backup scripts, in the instance's `bin` directory. An in-app code
+update does not replace those copies, and it does not rewrite the unit's drop-in,
+where `--keep` is set. A systemd install updated in-app from a release before
+7.0.0-beta.10 therefore keeps every dump and prunes nothing, and **no alarm reports
+it**: the old script has no `--keep` check. Run the installer's `--refresh-units`
+as root once after updating; it copies the scripts and rewrites the drop-ins
+([Re-rendering the units](../install/multi_instance.md#re-rendering-the-units)).
+On a host set up by hand, install the scripts and render the units again. Only
+the current script with an old command line (a compose file or a hand-rendered
+unit without `--keep`) keeps the dump and then exits with status 3, which raises
+the alarm. The media and `private` copies keep 14 dated generations.
 
 ## Backup the work system
 

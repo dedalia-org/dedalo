@@ -25,24 +25,29 @@
 # a root-owned verdict and destination outside every tree DEDALO_USER writes.
 #
 # Pulled in by dedalo-backup.service (its Wants=) and ordered after it, so the
-# nightly timer still runs the whole set; a failure raises the same alarm as any
-# other store. It is the last (and only) store of THIS unit, hence `--last`: it
-# aggregates its own verdict. Exits 0 with one line on a host that declares no
-# site-builder instance.
+# nightly timer still runs the whole set. A failure raises its OWN alarm, root
+# like this unit (RCY-190, the hand-install twin of RCX-243):
+# dedalo-backup-site-builder-alert.service writes BACKUP_FAILED beside THIS
+# unit's verdict, naming and quoting THIS unit's journal. The instance's alarm
+# (dedalo-backup-alert@) would land in the instance's state dir, where the set's
+# own 4-store success erases it every night while this store keeps failing, and
+# would copy this root unit's journal into a file the service user owns. It is
+# the last (and only) store of THIS unit, hence `--last`: it aggregates its own
+# verdict. Exits 0 with one line on a host that declares no site-builder instance.
 #
 # The destination holds root-owned 0600 credentials: it is created 0700 root:root
 # (UMask below) and the whole backup tree is secret material.
 #
-#   sudo install -m 0755 "$SRC"/deploy/dedalo-backup-step.sh "$SRC"/deploy/dedalo-site-builder-backup.sh "$ROOT_BIN_DIR"/
-#   sudo cp "$SRC"/deploy/dedalo-backup-site-builder.service /etc/systemd/system/
+#   sudo install -m 0755 "$SRC"/deploy/dedalo-backup-step.sh "$SRC"/deploy/dedalo-site-builder-backup.sh "$SRC"/deploy/dedalo-backup-alert.sh "$ROOT_BIN_DIR"/
+#   sudo cp "$SRC"/deploy/dedalo-backup-site-builder.service "$SRC"/deploy/dedalo-backup-site-builder-alert.service /etc/systemd/system/
 #   ($SRC: a root-owned copy of the release verified against its sha256 — the
 #   installer refreshes these with --refresh-units; never the instance's own tree)
 
 [Unit]
 Description=Dedalo nightly backup — site-builder instances (host-wide, root)
 After=dedalo-backup.service
-# %n is this unit's own name, so the alarm can quote the right journal.
-OnFailure=dedalo-backup-alert@%n.service
+# This store's own alarm (root, this unit's state dir and journal — RCY-190).
+OnFailure=dedalo-backup-site-builder-alert.service
 
 [Service]
 Type=oneshot

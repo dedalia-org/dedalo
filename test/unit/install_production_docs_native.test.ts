@@ -20,7 +20,9 @@
  *      registry.ts updateEntry (it must match that pin, not another); step 9
  *      says the gpasswd exit an --abort leaves (web.ts GPASSWD_NOT_A_MEMBER)
  *      is harmless.
- *  D3  production.md quotes the salt's read command the closing To-do prints.
+ *  D3  (RCY-184) no salt to keep: the production delegate prints NOTHING of
+ *      an (older) engine child's one-time salt frame, and production.md tells
+ *      no operator to keep or read one — it says none is generated.
  *  D17 (local CA on production, 2026-10-16) every table and sentence of
  *      docs/install that lists the certificate modes of a route lists exactly
  *      the modes the route ACCEPTS — measured by asking the plan validator
@@ -42,7 +44,7 @@ import type { HostCtx } from '../../src/core/install/host/contract.ts';
 import type { HostFs } from '../../src/core/install/host/fs.ts';
 import { instancePaths } from '../../src/core/install/host/layout.ts';
 import { OS_ROWS } from '../../src/core/install/host/os_support.ts';
-import { host_engine } from '../../src/core/install/host/production/engine_delegate.ts';
+import { relay } from '../../src/core/install/host/production/engine_delegate.ts';
 import { bunCacheDir } from '../../src/core/install/host/production/runtime.ts';
 import { localCaTold } from '../../src/core/install/host/production/tls.ts';
 import { GPASSWD_NOT_A_MEMBER } from '../../src/core/install/host/production/web.ts';
@@ -286,16 +288,31 @@ describe("D16: the removal list removes the instance's Bun when unused, and a gp
 	});
 });
 
-describe('D3: production.md quotes the salt read command the closing To-do prints', () => {
-	test('the command, for the page’s own placeholder', async () => {
-		const lines = (await host_engine.afterComplete?.({
-			paths: { privateDir: '<install folder>/private', user: '<service user>' },
-			created: { salt_shown: true },
-		} as unknown as HostCtx)) as string[];
-		const command = /read it with: (.+)$/.exec(lines.join('\n'))?.[1];
-		expect(command).toBeDefined();
-		expect(PRODUCTION).toContain(`\`${command}\``);
-		expect(PRODUCTION).toContain('Every run that completes the install');
+describe('D3 (RCY-184): no salt is shown, and production.md asks no one to keep one', () => {
+	const SALT = 'feedfacecafebeef0123456789abcdef';
+
+	test("an older engine child's `show_once` salt frame is printed NOWHERE by the host relay", () => {
+		const printed: string[] = [];
+		const ctx = {
+			say: (line: string) => printed.push(line),
+			warn: (line: string) => printed.push(line),
+			created: {},
+		} as unknown as HostCtx;
+		relay(
+			ctx,
+			JSON.stringify({ event: 'show_once', lines: [`  generated DEDALO_SALT_STRING = ${SALT}`] }),
+		);
+		// Floor: the same relay DOES print an ordinary log frame (this leg is not blind).
+		relay(ctx, JSON.stringify({ event: 'log', line: 'engine says hello' }));
+		expect(printed.join('\n')).toContain('engine says hello');
+		expect(printed.join('\n')).not.toContain(SALT);
+		expect(printed.join('\n')).not.toContain('DEDALO_SALT_STRING');
+	});
+
+	test('the page says no secret is generated, and quotes no salt read command', () => {
+		expect(PRODUCTION).toContain('The installer generates no secret for you to keep');
+		expect(PRODUCTION).not.toMatch(/grep \^?DEDALO_SALT_STRING=/);
+		expect(PRODUCTION).not.toMatch(/keep a copy[^.]*salt/i);
 	});
 });
 

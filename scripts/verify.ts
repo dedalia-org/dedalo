@@ -521,6 +521,11 @@ const TRIPWIRES = [
 	'test/unit/scope_records_native.test.ts',
 	// W11 / RCX-079 — every explicit-id create site classified; user-input ones ask the headroom under a gated door; confirmations come from the judge (2026-12-06).
 	'test/unit/explicit_id_headroom_census_tripwire.test.ts',
+	// C7a / RCX-245 + RCY-057/183/193/427 — root's media-rules copy, one nginx site policy, the reference Apache site as the installer's render, installer children spawned with an explicit env (2026-12-11).
+	'test/unit/media_rules_copy_native.test.ts',
+	'test/unit/nginx_site_policy_tripwire.test.ts',
+	'test/unit/reference_apache_site_tripwire.test.ts',
+	'test/unit/install_child_env_tripwire.test.ts',
 ];
 
 // ---------------------------------------------------------------------------

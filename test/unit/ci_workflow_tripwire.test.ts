@@ -151,6 +151,13 @@ import { join } from 'node:path';
 import { Glob } from 'bun';
 import { PACKAGES } from '../../scripts/ci/audit.ts';
 import {
+	DRIVER_SCRIPT,
+	groupsFileName,
+	setprivGroups,
+	stepsFileName,
+	TIERS,
+} from '../../scripts/ci_local.ts';
+import {
 	CI_IMAGE_LEGACY,
 	CI_IMAGE_NAME,
 	CI_IMAGE_NAME_PATTERN,
@@ -2582,6 +2589,56 @@ describe('CI workflow tripwire', () => {
 		expect(options, 'db.yml has a `db:` job with container options').not.toBeNull();
 		expect(options?.split(/\s+/)).toContain('--pid=host');
 		expect(options?.split(/\s+/)).toContain('1001');
+	});
+
+	// RCY-414: install_host_ip_claims_native leg D proves a chgrp by a gid the runner holds
+	// as a SUPPLEMENTARY group; without one the leg FAILS (never skips). Each hosted job and
+	// ci:local --docker must hand uid 1001 the SAME groups for that tier — not the union
+	// (review: one set for every tier made hermetic/instance differ from their jobs).
+	test("each tier runs under its hosted job's supplementary groups in ci:local --docker (RCY-414)", () => {
+		const jobGroups = (file: string, job: string): number[] => {
+			const text = read(file);
+			const body =
+				text.match(new RegExp(`^ {2}${job}:\\s*(?:#.*)?\\n((?:(?: {4}.*)?\\n)*)`, 'm'))?.[1] ?? '';
+			expect(body, `${file} job ${job}`).not.toBe('');
+			const options =
+				body
+					.match(/^ {6}options:\s*([^\n#]*)/m)?.[1]
+					?.trim()
+					.split(/\s+/) ?? [];
+			expect(options, `${file} ${job}: --user 1001`).toContain('1001');
+			return options.flatMap((option, at) =>
+				options[at - 1] === '--group-add' ? [Number(option)] : [],
+			);
+		};
+		const HOSTED: Record<string, [string, string]> = {
+			hermetic: ['.github/workflows/ci.yml', 'hermetic'],
+			db: ['.github/workflows/db.yml', 'db'],
+			instance: ['.github/workflows/db.yml', 'instance'],
+		};
+		expect(Object.keys(HOSTED).sort()).toEqual(TIERS.map((tier) => tier.id).sort());
+		for (const tier of TIERS) {
+			const [file, job] = HOSTED[tier.id] as [string, string];
+			expect([...tier.supplementaryGroups], `${tier.id} ↔ ${file} ${job}`).toEqual(
+				jobGroups(file, job),
+			);
+		}
+		// leg D's own need: the db job has one (anti-vacuity)
+		expect(jobGroups('.github/workflows/db.yml', 'db').length).toBeGreaterThan(0);
+		// the driver applies the tier's file, never a fixed set
+		expect(DRIVER_SCRIPT).toContain('setpriv --reuid=1001 --regid=0 "$tier_groups" --');
+		expect(DRIVER_SCRIPT).not.toMatch(/--groups=\d/);
+		for (const tier of TIERS) {
+			expect(setprivGroups(tier)).toBe(
+				tier.supplementaryGroups.length === 0
+					? '--clear-groups'
+					: `--groups=${tier.supplementaryGroups.join(',')}`,
+			);
+			expect(groupsFileName(tier)).toBe(stepsFileName(tier).replace(/\.lst$/, '.groups'));
+		}
+		expect(DRIVER_SCRIPT).toContain(
+			'tier_groups=$(cat "/ci-in/steps/$(basename "$DEDALO_CI_TIER_SCRIPT" .sh).groups")',
+		);
 	});
 
 	// Binds to BOTH tiers: the self-hosted jobs now live in workflows-selfhosted/, and the

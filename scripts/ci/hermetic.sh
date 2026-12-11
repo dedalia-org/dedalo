@@ -652,6 +652,13 @@ HERMETIC_TRIPWIRES=(
 	# provenance: a source scan over the shared write-path lister, no DB. Verified
 	# DB-less (DB_PORT=59999).
 	test/unit/explicit_id_headroom_census_tripwire.test.ts
+	# C7a (2026-12-11): root's media-rules copy (executes the bash script), the nginx site
+	#     policy, the reference Apache render, the installer-child env census — all DB-free
+	#     (verified with DB_NAME=dedalo_mib_v7_test_c7ax, a database that does not exist).
+	test/unit/media_rules_copy_native.test.ts
+	test/unit/nginx_site_policy_tripwire.test.ts
+	test/unit/reference_apache_site_tripwire.test.ts
+	test/unit/install_child_env_tripwire.test.ts
 )
 
 # THE SERIAL LANE — tripwires that cannot share the machine with another test file, run

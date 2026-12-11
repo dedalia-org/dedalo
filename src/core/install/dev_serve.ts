@@ -447,7 +447,32 @@ const CURL_TLS_EXITS: ReadonlySet<number> = new Set([
 	35, 51, 53, 54, 58, 59, 60, 64, 66, 77, 80, 83, 90, 91,
 ]);
 
-class Curl {
+/**
+ * The ONLY keys a curl child inherits (RCY-183): where to find programs, the
+ * operator's home (curl's own config lookup, as before) and the locale. Never
+ * the rest of the installer's environment — Bun.spawn WITHOUT `env` hands a
+ * child the process's ORIGINAL environ, deletes ignored (config/env.ts
+ * liveProcessEnv), which is how DEDALO_INSTALL_ROOT_PASSWORD reached every
+ * /health poll; and a live env would still carry the database password the
+ * installer seeds for its own boot. curl needs neither, nor any proxy
+ * variable (every request passes --noproxy '*').
+ */
+const CURL_ENV_KEYS = ['PATH', 'HOME', 'LANG', 'LC_ALL', 'LC_CTYPE'] as const;
+
+/** curl's explicit environment: CURL_ENV_KEYS from the LIVE environment, nothing else. */
+export function curlChildEnv(
+	base: Readonly<Record<string, string>> = liveProcessEnv(),
+): Record<string, string> {
+	const env: Record<string, string> = {};
+	for (const key of CURL_ENV_KEYS) {
+		const value = base[key];
+		if (value !== undefined) env[key] = value;
+	}
+	return env;
+}
+
+/** One curl per request (exported for its gate: test/unit/install_child_env_tripwire.test.ts). */
+export class Curl {
 	constructor(
 		private readonly binary: string,
 		private readonly anchor: readonly string[],
@@ -476,6 +501,7 @@ class Curl {
 				stdin: stdin === undefined ? 'ignore' : new TextEncoder().encode(stdin),
 				stdout: 'pipe',
 				stderr: 'pipe',
+				env: curlChildEnv(),
 			},
 		);
 		trackInstallChild(child);

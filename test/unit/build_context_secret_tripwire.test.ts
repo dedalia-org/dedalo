@@ -107,6 +107,8 @@ import {
 	trackedTopLevelEntries,
 } from '../../deploy/build_context.ts';
 import { tlsCommands as stackTlsCommands } from '../../src/core/install/host/stack/tls.ts';
+import { SECRET_KEY_EXTENSIONS } from '../../src/core/update/secret_shape.ts';
+import { BuildContext, compilePattern } from '../helpers/dockerignore_matcher.ts';
 import { engineSourceFiles } from '../helpers/engine_source_corpus.ts';
 import { stackPlanCtx } from '../helpers/install_host_scratch.ts';
 import { PINNED_IDENTITY, pinInstallerIdentity } from '../helpers/installer_identity.ts';
@@ -121,97 +123,6 @@ const DOCKERIGNORE = readFileSync(join(ROOT, '.dockerignore'), 'utf-8');
 const DOCKERFILE = readFileSync(join(ROOT, 'Dockerfile'), 'utf-8');
 
 // --- A. The matcher ---------------------------------------------------------
-
-type CompiledPattern = { raw: string; exclusion: boolean; regex: RegExp };
-
-/** Go's `filepath.Clean`, reduced to what a pattern needs: collapse `//`, drop
- * `./` segments and any trailing slash. */
-function cleanPattern(pattern: string): string {
-	const cleaned = pattern
-		.split('/')
-		.filter((segment, index) => segment !== '' || index === 0)
-		.filter((segment) => segment !== '.')
-		.join('/');
-	return cleaned.length > 1 && cleaned.endsWith('/') ? cleaned.slice(0, -1) : cleaned;
-}
-
-/** moby/patternmatcher `Pattern.compile`: `**` spans separators, `*` and `?`
- * never do, everything else is a literal. */
-function compilePattern(line: string): CompiledPattern | null {
-	let raw = line.trim();
-	if (raw.length === 0 || raw.startsWith('#')) return null;
-	let exclusion = false;
-	if (raw.startsWith('!')) {
-		exclusion = true;
-		raw = raw.slice(1).trim();
-	}
-	const pattern = cleanPattern(raw);
-	if (pattern.length === 0) return null;
-	let source = '^';
-	for (let index = 0; index < pattern.length; index++) {
-		const char = pattern[index] as string;
-		if (char === '*') {
-			if (pattern[index + 1] === '*') {
-				index++;
-				if (pattern[index + 1] === '/') index++;
-				source += index >= pattern.length - 1 ? '.*' : '((.*/)|([^/]*))';
-			} else {
-				source += '[^/]*';
-			}
-		} else if (char === '?') {
-			source += '[^/]';
-		} else if ('.+()^$|{}\\'.includes(char)) {
-			source += `\\${char}`;
-		} else {
-			source += char;
-		}
-	}
-	return { raw, exclusion, regex: new RegExp(`${source}$`) };
-}
-
-/**
- * The build context's decision for a path, the way Docker takes it: each
- * pattern's match is inherited from the path's ancestors (a file under an
- * excluded directory stays excluded), and the LAST matching pattern decides.
- */
-class BuildContext {
-	private readonly patterns: CompiledPattern[];
-	private readonly cache = new Map<string, boolean[]>();
-
-	constructor(dockerignore: string) {
-		this.patterns = dockerignore
-			.split('\n')
-			.map((line) => compilePattern(line))
-			.filter((pattern): pattern is CompiledPattern => pattern !== null);
-	}
-
-	get size(): number {
-		return this.patterns.length;
-	}
-
-	private vector(path: string): boolean[] {
-		const cached = this.cache.get(path);
-		if (cached !== undefined) return cached;
-		const parent = dirname(path);
-		const inherited =
-			parent === '.' || parent === path ? this.patterns.map(() => false) : this.vector(parent);
-		const vector = this.patterns.map(
-			(pattern, index) => (inherited[index] as boolean) || pattern.regex.test(path),
-		);
-		this.cache.set(path, vector);
-		return vector;
-	}
-
-	/** true = the path does NOT enter the build context. */
-	excludes(path: string): boolean {
-		const vector = this.vector(path);
-		let excluded = false;
-		for (const [index, pattern] of this.patterns.entries()) {
-			if (vector[index] === true) excluded = !pattern.exclusion;
-		}
-		return excluded;
-	}
-}
 
 const CONTEXT = new BuildContext(DOCKERIGNORE);
 
@@ -262,6 +173,20 @@ describe('A. the ignore matcher behaves the way Docker does', () => {
 		expect(extension.excludes('backup.pem')).toBe(true);
 		expect(extension.excludes('a/b/backup.pem')).toBe(true);
 		expect(extension.excludes('a/b/backup.pemx')).toBe(false);
+	});
+
+	test('matching is CASE-SENSITIVE; a `[xX]` class is how a pattern folds case (RCY-198)', () => {
+		// Docker compiles a pattern to a Go regexp with no case flag: `**/*.pem` does
+		// not deny `X.PEM`. A bracket is passed through as a character class, as in
+		// filepath.Match — the spelling build_context.ts derives for every extension.
+		expect(new BuildContext('**/*.pem\n').excludes('a/b/X.PEM')).toBe(false);
+		const folded = new BuildContext('**/*.[pP][eE][mM]\n');
+		for (const path of ['x.pem', 'a/b/X.PEM', 'a/b/x.Pem', 'a/x.pEm']) {
+			expect({ path, excluded: folded.excludes(path) }).toEqual({ path, excluded: true });
+		}
+		for (const path of ['a/b/x.pemx', 'a/b/x.pe', 'a/b/xpem']) {
+			expect({ path, excluded: folded.excludes(path) }).toEqual({ path, excluded: false });
+		}
 	});
 
 	test('ANTI-VACUITY: the real context answers false for ordinary source', () => {
@@ -1319,11 +1244,12 @@ describe('H. a key that already shipped in an image can be ROTATED', () => {
 
 /**
  * `SECRET_LIKE_NAME` / `isSecretShapedPath` are imported from the build-context
- * policy, which MIRRORS `src/core/update/code_update.ts` — the rule the
- * tree-swap lane already enforces. Mirrored rather than imported there:
- * importing the updater pulls the whole update subsystem into a gate that must
- * run with no database and no config. The mirror is checked against the
- * original below.
+ * policy, which reads the ONE shape definition (`src/core/update/secret_shape.ts`).
+ * That the tree-swap lane REFUSES exactly that shape, and that every name it
+ * refuses is out of this context, is asserted by OUTCOME in
+ * test/unit/secret_shape_parity_native.test.ts — it drives the updater's real
+ * refusal, which pulls the update subsystem in, so it is not done here (this
+ * gate runs with no database and no config).
  */
 
 /** Every file a Docker build would SEND from `root`, given the ignore rules.
@@ -1377,11 +1303,6 @@ const SECRET_SHAPED_IN_CONTEXT: ReadonlyArray<{ path: string; reason: string }> 
 ];
 
 describe('I. walking an operator tree sends the code and nothing else', () => {
-	test('the secret-shape rule is the one the tree-swap lane already uses', () => {
-		const updater = readFileSync(join(ROOT, 'src/core/update/code_update.ts'), 'utf-8');
-		expect(updater).toContain(String(SECRET_LIKE_NAME));
-	});
-
 	test('a synthetic install host: only the code is sent', () => {
 		const root = scratchDir('ops01_context');
 		// What a machine that ran ./install.sh actually holds.
@@ -1462,6 +1383,15 @@ describe('J. the deny-all is deny-all AT DEPTH 1, and the residual is exactly th
 	test('a nested untracked secret-shaped drop-in is denied — at every depth', () => {
 		for (const path of [
 			'src/keys/backup.pem',
+			// any letter case: the tree-swap lane refuses these too (RCY-198)
+			'src/keys/BACKUP.PEM',
+			'client/dedalo/server.KEY',
+			'client/tls/SITE.Key',
+			'scripts/tls/site.CRT',
+			'docs/install/INSTITUTION.P12',
+			'engineering/ca.Cer',
+			'src/keys/BACKUP.PFX',
+			'SCRATCH.PEM',
 			'client/dedalo/private.key',
 			'scripts/tls/site.crt',
 			'docs/install/institution.p12',
@@ -1472,6 +1402,24 @@ describe('J. the deny-all is deny-all AT DEPTH 1, and the residual is exactly th
 			'publication/site_builder/.env.local',
 			'tools/tool_export/.env',
 		]) {
+			expect({ path, excluded: CONTEXT.excludes(path) }).toEqual({ path, excluded: true });
+		}
+	});
+
+	test('MUTATION: the lower-case-only spelling (the artifact before RCY-198) lets an upper-case key travel', () => {
+		const lowerOnly = new BuildContext(
+			DOCKERIGNORE.split('\n')
+				.map((line) => line.trim())
+				.map((line) =>
+					SECRET_SHAPE_PATTERNS.includes(line) && line.startsWith('**/*.')
+						? line.replace(/\[(.)(.)\]/g, '$1')
+						: line,
+				)
+				.join('\n'),
+		);
+		expect(lowerOnly.excludes('src/keys/backup.pem')).toBe(true);
+		for (const path of ['src/keys/BACKUP.PEM', 'client/dedalo/server.KEY', 'src/keys/BACKUP.PFX']) {
+			expect({ path, excluded: lowerOnly.excludes(path) }).toEqual({ path, excluded: false });
 			expect({ path, excluded: CONTEXT.excludes(path) }).toEqual({ path, excluded: true });
 		}
 	});
@@ -1521,11 +1469,16 @@ describe('J. the deny-all is deny-all AT DEPTH 1, and the residual is exactly th
 		expect(DOCKERIGNORE).toContain('deny-all AT DEPTH');
 	});
 
-	test('the shape rule is the tree-swap lane rule, unchanged', () => {
-		expect(readFileSync(join(ROOT, 'src/core/update/code_update.ts'), 'utf-8')).toContain(
-			String(SECRET_LIKE_NAME),
-		);
+	test('the shape rule, by path: any directory above or the name itself; extensions in any case', () => {
+		// the tree-swap lane's verdict on the same names: secret_shape_parity_native
 		expect(isSecretShapedPath('deploy/certs/key.txt')).toBe(true);
+		expect(isSecretShapedPath('src/keys/BACKUP.PEM')).toBe(true);
+		expect(SECRET_LIKE_NAME.test('server.KEY')).toBe(true);
+		// the static literal spells exactly the extension list (no dynamic pattern: ReDoS lint)
+		expect(SECRET_LIKE_NAME.source).toBe(`\\.(${SECRET_KEY_EXTENSIONS.join('|')})$`);
+		expect(SECRET_LIKE_NAME.flags).toBe('i');
+		expect(isSecretShapedPath('a/.env.d/x.txt')).toBe(true);
 		expect(isSecretShapedPath('src/server.ts')).toBe(false);
+		expect(isSecretShapedPath('src/keys.ts')).toBe(false);
 	});
 });

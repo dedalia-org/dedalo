@@ -157,11 +157,6 @@ export function tuiPrompter(app: App): InstallPrompter & { pending(): PendingVie
 			),
 		probe: (view) => ask<string | Nav>(app, (done) => probePage(view, done)),
 		review: (view) => ask<string | Nav>(app, (done) => reviewPage(view, done)),
-		showOnce: (lines) => {
-			app.run.shownOnce = [...app.run.shownOnce, ...lines];
-			app.draw();
-			return true;
-		},
 		stopReason: () => app.stopped,
 		pending: () => (app.cancel === null ? null : (app.widget?.pending() ?? null)),
 	};

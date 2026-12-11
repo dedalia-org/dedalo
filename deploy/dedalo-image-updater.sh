@@ -22,15 +22,19 @@
 # type (deploy/dedalo-image-update.sh --version <tag>) instead of a button.
 #
 # ONE PASS (`run`, every minute from the timer):
-#   1. one pass at a time (a mkdir lock in the stack directory); a held lock is
-#      a pass already running — this one stops quietly;
+#   1. one pass at a time (a mkdir lock in the stack directory, the protocol of
+#      dedalo_lock_acquire in deploy/dedalo-image-lib.sh: a dead pass's lock is
+#      taken over); a held lock is a pass already running — this one stops quietly;
 #   2. .dedalo.env says where the image comes from, or nothing happens (logged);
 #   2b. RECONCILE: an update interrupted after it re-pinned DEDALO_VERSION (its pin
 #      marker, .dedalo-image-update.pin, is still in the stack directory — a KILL
 #      or a host reboot between the re-pin and the health check) is rolled back
 #      by `./deploy/dedalo-image-update.sh --recover`, and its outcome recorded —
 #      before anything else, the engine may be down or running the unverified
-#      target (U-20);
+#      target (U-20); a BUILD that was killed before it re-pinned (its checkout
+#      marker, .dedalo-image-update.checkout, and no pin marker) has the operator's
+#      checkout put back by the same --recover (RCY-195) — its request is recorded
+#      as interrupted by step 5 or by the pass that ran it;
 #   3. the engine is running, or nothing happens (the request waits);
 #   4. HEARTBEAT: tells the engine "a host updater is installed" — its interval,
 #      the pinned source and version — which is what turns the panel's manual
@@ -307,6 +311,22 @@ reconcile_pin() {
 	read_pinned
 }
 
+# The update script's checkout marker (RCY-195): a BUILD moved the stack checkout
+# to the release and was killed before it re-pinned — no outcome to record (the
+# pin never moved), but the checkout must go back to the operator's branch before
+# anything brings the stack up under the release's stack file.
+CHECKOUT_MARKER='.dedalo-image-update.checkout'
+
+# reconcile_checkout — `--recover` puts the checkout back (no pin marker: the pin
+# marker is reconcile_pin's, whose rollback restores the checkout itself).
+reconcile_checkout() {
+	local code=0
+	[ -f "$CHECKOUT_MARKER" ] && ! [ -f "$PIN_MARKER" ] || return 0
+	say "an image build was interrupted before it re-pinned ($CHECKOUT_MARKER) — putting the checkout back"
+	./deploy/dedalo-image-update.sh --recover || code=$?
+	[ "$code" = 0 ] || say "the checkout could not be put back (exit $code) — the marker is left for the next pass"
+}
+
 # --- 8. the update ----------------------------------------------------------------
 
 # run_update — the update script with exactly three flags; its outcome recorded.
@@ -333,6 +353,7 @@ pass() {
 	env_ready || return 0
 	read_pinned
 	reconcile_pin
+	reconcile_checkout
 	engine_running || { say 'the dedalo service is not running — nothing to do'; return 0; }
 	send_heartbeat || return 0
 	record_orphan
@@ -357,7 +378,7 @@ run_pass() {
 	dedalo_registries_load deploy/image_registries.sh || say 'deploy/image_registries.sh is missing — the update script will say so too'
 	dedalo_env_isolate
 	if ! dedalo_lock_acquire "$STACK_DIR" "$UNIT_NAME"; then
-		say "a pass is already running (lock: $STACK_DIR/.$UNIT_NAME.lock)"
+		say "a pass is already running (lock: $STACK_DIR/.$UNIT_NAME.lock — a dead pass's lock is taken over by itself; one that stays with no pass behind it is removed by hand)"
 		return 0
 	fi
 	trap 'dedalo_lock_release "$STACK_DIR" "$UNIT_NAME"' EXIT

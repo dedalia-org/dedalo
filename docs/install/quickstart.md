@@ -116,15 +116,11 @@ At the Review, `write <path>` (or **w** on the full screen) saves your answers a
 
 ## Done
 
-When the install completes, the Done screen shows the outcome and the generated `DEDALO_SALT_STRING` **once** — keep it with your backups. Open `http://<this machine's address>/dedalo/` (add `:<port>` if you published another HTTP port) and log in as **`root`** with the password you chose.
+When the install completes, the Done screen shows the outcome. Open `http://<this machine's address>/dedalo/` (add `:<port>` if you published another HTTP port) and log in as **`root`** with the password you chose.
 
 The installer's record of this install is in `<checkout>/.dedalo-install/`. If the install stops part-way, fix the cause and run `sh install.sh --route trial --resume`; it continues from the failed step. A resume runs in line mode, not on the full screen, and asks again for the secrets the remaining steps need. See [Resume and abort](installer_reference.md#resuming-an-install-resume).
 
-The salt is shown once, by the run whose engine steps generate it — on the full screen in the install view and on the card that ends that run (installed, or failed); a later `--resume` does not show it again. A run stopped with Ctrl-C leaves the full screen without that card, so its ✖ block names the command that reads the salt back instead — as does the ✖ block of every run that fails after the salt was generated. Every run that completes the install also lists, under *To do on this host*, the same command, which reads the salt from the `private` volume whether the stack is running or not:
-
-```shell
-docker compose -f docker-compose.simple.yml -f compose.override.yaml --env-file .dedalo.env run --rm --no-deps dedalo grep ^DEDALO_SALT_STRING= /private/.env
-```
+The installer generates no secret for you to keep: your `.env` holds the passwords you gave it, and the stored user passwords carry their own salt. An older `.env` may still hold a `DEDALO_SALT_STRING` line; v7 does not read it.
 
 Then continue with [After the install](index.md#after-the-install).
 

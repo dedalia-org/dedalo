@@ -54,7 +54,7 @@ A `DEDALO_SUPERVISED` line in `.env` is **ignored**: that file is read by every 
 
 **The release: an archive or a checkout.** Run the installer from a release archive or from a `git` clone checked out at a release tag. A clone usually belongs to the account you cloned it as, not to root. The installer handles that: `install.sh` installs its own dependencies **as the clone's owner**, so root writes nothing in your clone, and `host_runtime` archives the checked-out commit with that one checkout marked safe for `git`, without changing any global `git` setting. A `--route production` run on a system the route does not support is refused before anything is downloaded.
 
-**An instance name.** A lowercase letter, then lowercase letters, digits or `_`, at most 28 characters. It becomes the database `dedalo_<i>`, the units, the web paths and the default service user `ded_<i>`, and cannot be changed later.
+**An instance name.** A lowercase letter, then lowercase letters, digits or `_`, at most 28 characters. It becomes the database `dedalo_<i>`, the units, the web paths and the default service user `ded_<i>`, and cannot be changed later. A name Dédalo already uses beside the instances' own directories is refused: `acme`, `backup`, `backups`, `bun`, `client`, `code`, `egress`, `geoip`, `instances`, `media`, `ontology`, `private`, `release`, `selinux`, `sites` ([why](multi_instance.md#the-named-instance-model)).
 
 ### The install folder and the service account
 
@@ -403,7 +403,7 @@ Runs the backup set once (`systemctl start --wait dedalo-backup@<i>`) and verifi
 
 ## Done
 
-The Done screen shows the generated `DEDALO_SALT_STRING` **once** — keep it with your backups — and what comes next. A `--resume` that completes the install shows it too, when no earlier run did. Every run that completes the install, whichever run showed the salt, lists under *To do on this host* the command that reads it back: `sudo -u <service user> grep ^DEDALO_SALT_STRING= <install folder>/private/.env` (read as the service user, who owns the file: root runs nothing of the instance folder). A run that stops after the engine steps generated the salt — a failure, or a Ctrl-C that leaves the full screen without its card — names the same command in its ✖ block. The instance is running under systemd and starts at boot; the watchdog and the nightly backup are armed.
+The Done screen shows the outcome and what comes next. The installer generates no secret for you to keep: the stored user passwords carry their own salt, and a `DEDALO_SALT_STRING` line left in an older `.env` is not read by v7. The instance is running under systemd and starts at boot; the watchdog and the nightly backup are armed.
 
 With a **local CA**, the *To do on this host* list names the authority's file, `/opt/dedalo/instances/<i>/tls/dedalo-local-ca.pem`, and its SHA-256 fingerprint. Copy the file to each computer that uses Dédalo, check the fingerprint there, and trust it once:
 
@@ -457,16 +457,20 @@ DEDALO_SLOW_REQUEST_MS=5000
 
 ### Changing the media access mode
 
-Set `DEDALO_MEDIA_ACCESS_MODE` in `.env` and restart the engine, which regenerates the rule files in `MEDIA_PATH`. On nginx, refresh the validated copies the site includes (the installer prints this command on Done):
+Set `DEDALO_MEDIA_ACCESS_MODE` in `.env` and restart the engine, which regenerates the rule files in `MEDIA_PATH`. The web server never reads those files: the site includes root's own copy of them, so refresh it as root (the installer prints this command on Done):
 
 ```shell
+# nginx
 sudo /opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh --source /srv/dedalo/<i>/dedalo/media \
-  --dest /etc/nginx/dedalo/<i> --reload /usr/sbin/nginx nginx
+  --dest /etc/nginx/dedalo/<i> --media-dir media --require-source --reload /usr/sbin/nginx nginx
+# Apache (Debian, Ubuntu; on the RHEL family /etc/httpd/dedalo/<i> and httpd)
+sudo /opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh --source /srv/dedalo/<i>/dedalo/media \
+  --dest /etc/apache2/dedalo/<i> --media-dir media --apache --require-source --reload /usr/sbin/apachectl apache2
 ```
 
-A copy that fails the nginx configuration test is put back. Apache reads the generated `.htaccess` on every request and needs nothing.
+The script accepts a rule file only if it is this release's rules with only the values the engine fills in changed, and a copy that fails the configuration test is put back. With `--require-source`, a missing rule file is refused and the current copy stays: the engine writes its rule files in every mode once it has started, so a missing one means the media tree is not mounted. The site itself does not change with the mode: with the gate off, the copy holds only the hardening (no access gate), so turning the gate on later is this refresh, never a new site.
 
-An update can change the rules too, and it rewrites only the engine's files. When the copies nginx serves are then older than the rules, the update's `host_units` check offers the instance's [`--refresh-units` command](multi_instance.md#re-rendering-the-units), which copies them and reloads nginx, and the media control panel shows *nginx served rules: Outdated*.
+An update can change the rules too, and it rewrites only the engine's files. When root's copy is then older than the rules, the update's `host_units` check offers the instance's [`--refresh-units` command](multi_instance.md#re-rendering-the-units), which renders the copy again and reloads the web server; on nginx the media control panel also shows *nginx served rules: Outdated*.
 
 ### Adding a domain ontology later
 

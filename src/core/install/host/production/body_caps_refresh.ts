@@ -16,18 +16,29 @@
  *      before any write — never read as the defaults, which would silently
  *      lower a raised cap on the site, the drop-in and the record (review of
  *      61fbefb4c6 #4);
- *   2. when they differ from the record's: re-renders the instance's ONE site
- *      file from them — only over a file whose first line is this plan's stamp
- *      (anything else is not the installer's: refused before any write) — tests
- *      the web server's configuration (nginx -t / apachectl configtest, as root)
- *      and on failure RESTORES the previous bytes and refuses; else reloads it;
+ *   2. THE SITE'S ONE MAINTENANCE DOOR (RCY-060/207): whenever the instance's
+ *      site file differs from THIS release's render from those caps — moved
+ *      caps, or an earlier release's render (a security fix to the renderer: the
+ *      symlink policy, the rate zones, the media include, the page routed to the
+ *      engine) — re-renders it, only over a file whose first line is this plan's
+ *      stamp (anything else is not the installer's: refused before any write),
+ *      tests the web server's configuration (nginx -t / apachectl configtest, as
+ *      root) and on failure RESTORES the previous bytes and refuses; else
+ *      reloads it. So the drop-in's DEDALO_PROXY_BODY_LIMITS record is written
+ *      only beside a site that IS its render — a pre-beta.10 site with its old
+ *      300 MB limit no longer sits under a 9 MiB record. On an nginx host whose
+ *      registry names NO map owner (every instance installed with the gate off
+ *      before RCY-058), the door also writes the host-wide media map include the
+ *      site's rule copies need — ownership recorded first, put back with the
+ *      site on a failed test (web.ts refreshMapClaim, review C7a #8). All of it
+ *      under the host-wide web lock (web.ts withHostWebLockNow, RCY-209);
  *   3. the drop-ins are then rendered from the same caps by the refresh itself
  *      (units_refresh.ts: one ctx), so the record line and the site agree;
  *   4. last, the caps are written into the install record (state.json
  *      `preflight.host.facts.bodyCaps`): a later refresh, a sibling's template
  *      decision and the host steps' verify all render what is now on disk.
  *
- * Unchanged caps touch nothing here (no site write, no reload). The engine reads
+ * A site already equal to its render is not touched (no write, no reload). The engine reads
  * the new record at its next start — the maintenance check_config card compares
  * the record it started with against the caps it enforces, so it clears after
  * the restart the refresh's report names.
@@ -41,9 +52,10 @@ import { ENV_READ_MAX_BYTES, planBodyCaps } from '../facts.ts';
 import type { HostFs } from '../fs.ts';
 import { INSTALL_STATE_ROOT } from '../layout.ts';
 import { hostRefuse } from '../refuse.ts';
+import { ownEntry, updateEntry } from '../registry.ts';
 import { bodyCapsFromEnvText } from '../web/body_limits.ts';
 import { configTest, sitePath, stampOf, webFlavor } from './common.ts';
-import { certificatePaths, siteText } from './web.ts';
+import { certificatePaths, refreshMapClaim, siteText } from './web.ts';
 
 /** What the caps half needs of the host (the refresh's own seams). */
 export interface BodyCapsRefreshDeps {
@@ -60,11 +72,12 @@ export interface LiveCaps {
 	readonly changed: boolean;
 }
 
-/** The site re-render a moved cap needs: its path, the bytes on disk, the new render. */
+/** The site re-render: its path, the bytes on disk, the new render, and whether the caps moved. */
 export interface SiteRefresh {
 	readonly path: string;
 	readonly before: string;
 	readonly after: string;
+	readonly capsMoved: boolean;
 }
 
 /** The two caps equal, key by key. */
@@ -111,37 +124,96 @@ export function liveCapsContext(recorded: HostPlanCtx, fs: HostFs): LiveCaps {
 	};
 }
 
-/** The site to re-render (null: the caps did not move). Refuses a site that is not the installer's. */
+/**
+ * The site to re-render (null: it IS this release's render from the live caps).
+ * Refuses, before any write, a site that is not the installer's.
+ */
 export function planSiteRefresh(live: LiveCaps, fs: HostFs): SiteRefresh | null {
-	if (!live.changed) return null;
 	const path = sitePath(live.ctx);
+	const after = siteText(live.ctx, certificatePaths(live.ctx));
 	const before = fs.readText(path);
+	if (before === after) return null;
 	if (before === null || before.split('\n', 1)[0] !== stampOf(live.ctx)) {
 		hostRefuse(
 			'install.state_conflict',
-			`the body caps in private/.env changed, but ${path} is ${before === null ? 'missing' : `not this instance's site (its first line is not the installer's stamp '${stampOf(live.ctx)}')`}: the web server's limits follow the caps only through the installer's render — nothing re-rendered`,
+			`${path} is ${before === null ? 'missing' : `not this instance's site (its first line is not the installer's stamp '${stampOf(live.ctx)}')`}: the site follows this release and the body caps in private/.env only through the installer's render — nothing re-rendered`,
 		);
 	}
-	return { path, before, after: siteText(live.ctx, certificatePaths(live.ctx)) };
+	return { path, before, after, capsMoved: live.changed };
 }
 
-/** Write the site, test the configuration (restore + refuse on failure), reload. */
+/** A file the site door writes before the configuration test (before null: absent). */
+interface DoorFile {
+	readonly path: string;
+	readonly before: string | null;
+	readonly after: string;
+}
+
+/** The host-wide map include the door claims (web.ts refreshMapClaim), or null. */
+function mapDoorFile(ctx: HostPlanCtx, fs: HostFs): DoorFile | null {
+	const claim = refreshMapClaim(ctx, fs);
+	if (claim === null) return null;
+	return { path: claim.path, before: fs.readText(claim.path), after: claim.content };
+}
+
+/** Put every door file at its `which` bytes (null: removed). */
+function writeDoorFiles(files: readonly DoorFile[], fs: HostFs, which: 'before' | 'after'): void {
+	for (const file of files) {
+		const text = file[which];
+		if (text === null) fs.remove(file.path);
+		else fs.write(file.path, text, 0o644, 'root', 'root');
+	}
+}
+
+/** The map ownership the claim records — BEFORE the include is written, its prior value back after it is gone (RCY-203). */
+function recordMapClaim(
+	ctx: HostPlanCtx,
+	fs: HostFs,
+	include: DoorFile | null,
+	owner: boolean,
+): void {
+	if (include !== null) updateEntry(fs, ctx.paths, { nginx_map_owner: owner });
+}
+
+/** The refusal of a failed configuration test (the door's files already put back). */
+function refuseFailedTest(
+	ctx: HostPlanCtx,
+	files: readonly DoorFile[],
+	test: { exitCode: number; output: string },
+): never {
+	const paths = files.map((file) => file.path).join(' and ');
+	return hostRefuse(
+		'install.step_failed',
+		`the web server's configuration test FAILED with the site re-rendered (${configTest(ctx).argv.join(' ')} exited ${test.exitCode}: ${test.output.trim().split('\n').slice(-2).join(' ')}) — the previous ${paths} ${files.length === 1 ? 'is' : 'are'} restored and nothing else was re-rendered; fix the cause and run --refresh-units again`,
+	);
+}
+
+/**
+ * Write the site — and, on an nginx host whose registry names no map owner, the
+ * host-wide media map include the site's rule copies need (review C7a #8, its
+ * ownership recorded first) — test the configuration (every file put back and
+ * refused on failure), reload. Answers the map include written, or null.
+ */
 export function applySiteRefresh(
 	site: SiteRefresh | null,
 	ctx: HostPlanCtx,
 	deps: BodyCapsRefreshDeps,
-): void {
-	if (site === null) return;
-	deps.fs.write(site.path, site.after, 0o644, 'root', 'root');
+): string | null {
+	const include = mapDoorFile(ctx, deps.fs);
+	const files = [include, site].filter((file): file is DoorFile => file !== null);
+	if (files.length === 0) return null;
+	// the flag as it was: a failed test puts it BACK (an owner whose include drifted stays the owner)
+	const wasOwner = ownEntry(deps.fs, ctx.paths)?.nginx_map_owner === true;
+	recordMapClaim(ctx, deps.fs, include, true);
+	writeDoorFiles(files, deps.fs, 'after');
 	const test = deps.runRoot(configTest(ctx).argv);
 	if (test.exitCode !== 0) {
-		deps.fs.write(site.path, site.before, 0o644, 'root', 'root');
-		hostRefuse(
-			'install.step_failed',
-			`the web server's configuration test FAILED with the site rendered for the new body caps (${configTest(ctx).argv.join(' ')} exited ${test.exitCode}: ${test.output.trim().split('\n').slice(-2).join(' ')}) — the previous ${site.path} is restored and nothing else was re-rendered; fix the cause and run --refresh-units again`,
-		);
+		writeDoorFiles(files, deps.fs, 'before');
+		recordMapClaim(ctx, deps.fs, include, wasOwner);
+		refuseFailedTest(ctx, files, test);
 	}
 	deps.systemctl(['reload', webFlavor(ctx).service]);
+	return include?.path ?? null;
 }
 
 /** Write the live caps into the install record (only when they moved). */

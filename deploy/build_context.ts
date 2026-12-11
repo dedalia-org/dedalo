@@ -78,6 +78,12 @@
 
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import {
+	caseFoldedGlob,
+	isSecretShapedName,
+	SECRET_KEY_EXTENSIONS,
+	SECRET_LIKE_NAME,
+} from '../src/core/update/secret_shape.ts';
 
 /** Repo root — this file lives at <root>/deploy/. */
 export const buildContextRoot = resolve(import.meta.dir, '..');
@@ -411,21 +417,22 @@ export function censusPatterns(root: string = buildContextRoot): string[] {
 }
 
 /**
- * Filenames that smell like credentials wherever they sit. This is the SAME
- * rule the tree-swap lane refuses on (`src/core/update/code_update.ts`,
- * `SECRET_LIKE_NAME` + `isSecretShapedName`); the two lanes agree on the shape
- * or one of them is a hole.
+ * Filenames that smell like credentials wherever they sit: the shared definition
+ * (`src/core/update/secret_shape.ts`). The tree-swap lane (`code_update.ts`)
+ * still refuses on its OWN copy of the same rule until it imports this module;
+ * the two are held equal by outcome (test/unit/secret_shape_parity_native.test.ts)
+ * — the lanes agree on the shape or one of them is a hole. Re-exported for the gate. A key/certificate extension matches in ANY letter
+ * case (RCY-198: `server.KEY`, `BACKUP.PFX`).
  */
-export const SECRET_LIKE_NAME = /\.(pem|key|crt|cer|p12|pfx)$/i;
+export { SECRET_LIKE_NAME };
 
-/** The updater's `isSecretShapedName`, applied to a whole path. */
+/** The shared `isSecretShapedName`, applied to a whole path: the name, or any
+ * directory above it. */
 export function isSecretShapedPath(path: string): boolean {
 	const segments = path.split('/');
 	const name = segments[segments.length - 1] as string;
 	return (
-		SECRET_LIKE_NAME.test(name) ||
-		name.startsWith('.env') ||
-		segments.slice(0, -1).includes('certs')
+		isSecretShapedName(name) || segments.slice(0, -1).some((segment) => isSecretShapedName(segment))
 	);
 }
 
@@ -439,14 +446,11 @@ export function isSecretShapedPath(path: string): boolean {
  */
 export const SECRET_SHAPE_PATTERNS: readonly string[] = [
 	// An extension body already begins with `*`, so the plain globstar spelling
-	// cannot fake a partial segment here — `**​/*.pem` means exactly "a name
-	// ending .pem, at any depth".
-	'**/*.pem',
-	'**/*.key',
-	'**/*.crt',
-	'**/*.cer',
-	'**/*.p12',
-	'**/*.pfx',
+	// cannot fake a partial segment here — `**​/*.[pP][eE][mM]` means exactly "a
+	// name ending .pem, in any letter case, at any depth". Docker matches
+	// case-SENSITIVELY and the tree-swap lane does not (RCY-198), so each letter
+	// is a class — DERIVED from the shared extension list, never hand-spelled.
+	...SECRET_KEY_EXTENSIONS.map((extension) => `**/*.${caseFoldedGlob(extension)}`),
 	// These two begin with a literal, so they need `atAnyDepth`'s spelling or
 	// they would also deny `sample.env` and `mycerts`.
 	...atAnyDepth('.env*'),
@@ -546,9 +550,11 @@ export function renderDockerignore(root: string = buildContextRoot): string {
 		'# nested inside an allowlisted tree (src/keys/backup.pem, client/certs/…). The',
 		'# shape is the one the code updater already refuses on the tree-swap lane',
 		'# (code_update.ts, isSecretShapedName): a `certs` directory, a `.env*` name, a',
-		'# key/certificate extension. An extension pattern needs one spelling; a pattern',
-		'# starting with a literal needs two, because moby lets a leading `**/` match a',
-		'# PARTIAL segment (`**/.env` would also deny `sample.env`).',
+		'# key/certificate extension in ANY letter case (Docker matches case-sensitively,',
+		'# so each letter is a class: server.KEY and BACKUP.Pfx are denied too). An',
+		'# extension pattern needs one spelling; a pattern starting with a literal needs',
+		'# two, because moby lets a leading `**/` match a PARTIAL segment (`**/.env`',
+		'# would also deny `sample.env`).',
 		'#',
 		'# WHAT IS LEFT: a NON-secret-shaped untracked file nested inside an allowlisted',
 		'# tree still enters the context. Denying that would mean allowlisting every',

@@ -33,6 +33,23 @@
  * hand-installed one (RCD-34: no record + server drop-in stamped 'manual',
  * `isManualSibling`): it is judged by its BYTES against this release's page
  * render (`manualSiblingBlocker`, manual_sibling.ts) — equal = ready.
+ * The law covers an ABSENT template too (RCY-208): one is written only when no
+ * sibling that is not ready holds a drop-in of it — otherwise it is DEFERRED
+ * like an upgrade (never written under another release's drop-ins).
+ *
+ * A LATER RELEASE'S TEMPLATE (RCY-208). The ledger knows every earlier render,
+ * never a later one. Every template write is therefore recorded host-wide with
+ * its writer (release_provenance.ts TEMPLATE_PROVENANCE_PATH): a template whose
+ * bytes are its recorded writer's, a writer that orders AFTER the release being
+ * rendered — or an absent template such a writer last wrote — is `newer`, and
+ * the decision REFUSES with "this instance runs an older release than the
+ * host's templates — update it first", never "remove it". A deliberate rollback
+ * (`--allow-downgrade`, the verb only) writes them back and re-records them,
+ * unless another instance runs a later release (downgradeBlockers).
+ *
+ * ONE CRITICAL SECTION (review A #18): judgement → writes → record → registry
+ * flag, and the last instance's removal, run under the host-wide template lock
+ * (release_provenance.ts TEMPLATE_LOCK_DIR) — the verb's re-render takes it too.
  */
 
 import { readFileSync } from 'node:fs';
@@ -49,9 +66,11 @@ import type {
 import { executeCommands } from '../execute.ts';
 import { planBodyCaps } from '../facts.ts';
 import { type HostFs, sha256Text } from '../fs.ts';
+import { instancePaths } from '../layout.ts';
 import { hostRefuse } from '../refuse.ts';
 import { type InstanceEntry, otherEntries, updateEntry } from '../registry.ts';
 import {
+	dropinPath,
 	instanceDropins,
 	instanceManifests,
 	renderTemplate,
@@ -66,8 +85,25 @@ import {
 	type ShippedDigests,
 } from '../systemd/shipped_digests.ts';
 import { exec, probe, probeOk, ran, remember, stampOf, systemctl, verdictOf } from './common.ts';
-import { type RecordReader, readRecordVia, recordedPlanContext } from './instance_record.ts';
+import { type RecordReader, readRecordVia, recordedSiblingContext } from './instance_record.ts';
 import { isManualSibling, manualSiblingBlocker } from './manual_sibling.ts';
+import {
+	ALLOW_DOWNGRADE_FLAG,
+	forgetTemplateWriters,
+	isLaterWriter,
+	provenancePath,
+	type ReleaseProvenance,
+	readProvenanceRecord,
+	readTemplateWriters,
+	recordTemplateWriters,
+	TEMPLATE_PROVENANCE_PATH,
+	type TemplateWriter,
+	type TemplateWriters,
+	takeTemplateLock,
+	templateLockSentence,
+	writerName,
+} from './release_provenance.ts';
+import { stagedProvenance } from './runtime.ts';
 
 /** The template writes (0644 root). */
 export function templateWrites(ctx: HostPlanCtx): WriteCommand[] {
@@ -155,9 +191,52 @@ export interface TemplateVerdict {
 	 * absent: nothing there; current: byte-equal to this release's render; shipped:
 	 * an EARLIER release's render (its digest in deploy/systemd/shipped_digests.json —
 	 * the installer's own, upgraded in place); foreign: bytes no release shipped
-	 * (another installer's, a hand edit — refused, never overwritten).
+	 * (another installer's, a hand edit — refused, never overwritten); newer: a
+	 * LATER release's render (its recorded writer orders after this release — or
+	 * an absent template such a writer last wrote): refused, "update it first".
 	 */
-	readonly verdict: 'absent' | 'current' | 'shipped' | 'foreign';
+	readonly verdict: 'absent' | 'current' | 'shipped' | 'foreign' | 'newer';
+	/** The recorded writer of a `newer` template. */
+	readonly writer?: TemplateWriter;
+}
+
+/** What judging the templates needs besides the ledger: who wrote what, and who renders now. */
+export interface TemplateProvenance {
+	readonly writers: TemplateWriters;
+	readonly staged: ReleaseProvenance;
+}
+
+/** The host's record and this render's provenance (the stage's identity + build). */
+function hostTemplateProvenance(ctx: HostPlanCtx, fs: HostFs): TemplateProvenance {
+	return { writers: readTemplateWriters(fs), staged: stagedProvenance(ctx.source) };
+}
+
+/** The recorded writer of `name` when it orders after this render and wrote `digest` (null digest: absent). */
+function laterWriterOf(
+	name: UnitTemplate,
+	digest: string | null,
+	provenance: TemplateProvenance,
+): TemplateWriter | null {
+	const writer = provenance.writers[name];
+	if (writer === undefined || !isLaterWriter(writer, provenance.staged)) return null;
+	return digest === null || writer.digest === digest ? writer : null;
+}
+
+/** One template's verdict (see TemplateVerdict). */
+function verdictOfTemplate(
+	write: WriteCommand,
+	name: UnitTemplate,
+	text: string | null,
+	ledger: ShippedDigests,
+	provenance: TemplateProvenance,
+): TemplateVerdict {
+	const at = { name, path: write.path };
+	if (text === write.content) return { ...at, verdict: 'current' };
+	const digest = text === null ? null : sha256Text(text);
+	const later = laterWriterOf(name, digest, provenance);
+	if (later !== null) return { ...at, verdict: 'newer', writer: later };
+	if (digest === null) return { ...at, verdict: 'absent' };
+	return { ...at, verdict: isShippedDigest(ledger, name, digest) ? 'shipped' : 'foreign' };
 }
 
 /**
@@ -169,22 +248,87 @@ export function templateVerdicts(
 	ctx: HostPlanCtx,
 	fs: HostFs,
 	ledger: ShippedDigests = readShippedDigests(ctx.source),
+	provenance: TemplateProvenance = hostTemplateProvenance(ctx, fs),
 ): TemplateVerdict[] {
-	return templateWrites(ctx).map((write, index) => {
-		const name = UNIT_TEMPLATES[index] as UnitTemplate;
-		const text = fs.readText(write.path);
-		if (text === null) return { name, path: write.path, verdict: 'absent' };
-		if (text === write.content) return { name, path: write.path, verdict: 'current' };
-		if (isShippedDigest(ledger, name, sha256Text(text))) {
-			return { name, path: write.path, verdict: 'shipped' };
+	return templateWrites(ctx).map((write, index) =>
+		verdictOfTemplate(
+			write,
+			UNIT_TEMPLATES[index] as UnitTemplate,
+			fs.readText(write.path),
+			ledger,
+			provenance,
+		),
+	);
+}
+
+/**
+ * The refusal sentence for templates no release up to this one shipped (host_units
+ * and the refresh share it). It may also be a LATER release's render written before
+ * the host recorded template writers (RCY-208): never "just remove it" — a template
+ * is shared, and another instance may run it.
+ */
+export function foreignTemplateSentence(paths: readonly string[]): string {
+	return `${paths.join(', ')} already exist(s) with other content than any release shipped up to this one — another installer's, an edited copy, or the render of a LATER release than this one; the installer never overwrites it. If another instance on this host runs a later release, update this instance to it first; otherwise compare it with deploy/systemd/ and remove it only if no instance on this host runs it`;
+}
+
+/**
+ * The refusal sentence for a LATER release's templates (RCY-208): this instance is
+ * the one behind — update it, never remove what the newer instances run.
+ */
+export function newerTemplateSentence(
+	newer: readonly TemplateVerdict[],
+	ctx: HostPlanCtx,
+	downgradeRefused: readonly SiblingBlocker[] | null = null,
+): string {
+	const which = newer
+		.map((v) => `${v.path} (${v.writer === undefined ? 'a later release' : writerName(v.writer)})`)
+		.join(', ');
+	const back =
+		downgradeRefused === null
+			? `Only to take the host's templates back to this release on purpose (no other instance on this host runs a later one): the same re-render with ${ALLOW_DOWNGRADE_FLAG}`
+			: `${ALLOW_DOWNGRADE_FLAG} cannot take them back: ${downgradeRefused.map((b) => `${b.instance} (${b.reason})`).join('; ')}`;
+	return `this instance runs an older release (${writerName(stagedProvenance(ctx.source))}) than the host's templates: ${which} — written by a later release (${TEMPLATE_PROVENANCE_PATH}). Update this instance to that release (or a later one) first — its Maintenance panel — then re-render it from that release's archive: ${unitsRefreshClause(ctx.paths.instance)}. Never remove a template: the other instances on this host run it. ${back}. Nothing was written`;
+}
+
+/**
+ * A DELIBERATE DOWNGRADE (review A #10, `--allow-downgrade`): the later writer's
+ * templates go back to this release's render only when no OTHER instance on the
+ * host runs a release later than this one (it runs those templates), nor one whose
+ * release record root cannot read (`.release` in its bin dir, runtime.ts — a
+ * hand-installed instance has none: its release is unknown, never guessed).
+ */
+function downgradeBlockers(ctx: HostPlanCtx, fs: HostFs): SiblingBlocker[] {
+	const staged = stagedProvenance(ctx.source);
+	return otherEntries(fs, ctx.paths).flatMap((entry) => {
+		const binDir = instancePaths({ ...ctx.answers, instance: entry.instance }, '').binDir;
+		const runs = readProvenanceRecord(fs, binDir);
+		if (runs === null || runs === 'unreadable') {
+			const reason = `it has no release record root can read (${provenancePath(binDir)})`;
+			return [{ instance: entry.instance, reason }];
 		}
-		return { name, path: write.path, verdict: 'foreign' };
+		if (!isLaterWriter(runs, staged)) return [];
+		return [{ instance: entry.instance, reason: `it runs a later release (${writerName(runs)})` }];
 	});
 }
 
-/** The refusal sentence for templates no release shipped (host_units and the refresh share it). */
-export function foreignTemplateSentence(paths: readonly string[]): string {
-	return `${paths.join(', ')} already exist(s) with other content than any release shipped — another installer's or an edited copy; the installer never overwrites it (compare it with deploy/systemd/, then remove it or keep this host's instances on it)`;
+/**
+ * With `--allow-downgrade` and no blocker, a `newer` template is this render's to
+ * write again — `absent` when gone, else counted with the upgrades (`shipped`) —
+ * then judged by the sibling law and re-recorded like any other write.
+ */
+function downgradedVerdicts(
+	ctx: HostPlanCtx,
+	fs: HostFs,
+	verdicts: TemplateVerdict[],
+	allowDowngrade: boolean,
+): TemplateVerdict[] {
+	if (!allowDowngrade || !verdicts.some((v) => v.verdict === 'newer')) return verdicts;
+	if (downgradeBlockers(ctx, fs).length > 0) return verdicts;
+	return verdicts.map((v) =>
+		v.verdict !== 'newer'
+			? v
+			: { name: v.name, path: v.path, verdict: fs.exists(v.path) ? 'shipped' : 'absent' },
+	);
 }
 
 /** Why another instance on this host is not ready for this release's shared templates. */
@@ -311,7 +455,7 @@ function siblingBlocker(
 	}
 	const unjudgeable = recordBlocker(instance, record);
 	if (unjudgeable !== null) return unjudgeable;
-	const sibling = recordedPlanContext(instance, { fs, readRecord, source: ctx.source });
+	const sibling = recordedSiblingContext(instance, { fs, readRecord, source: ctx.source });
 	const stale = dropinWrites(sibling)
 		.filter((write) => fs.readText(write.path) !== write.content)
 		.map((write) => write.path.slice(SYSTEMD_DIR.length + 1));
@@ -360,39 +504,107 @@ function readRecordOrNull(readRecord: RecordReader, instance: string): ReturnTyp
 	}
 }
 
-/** What host_units / the refresh do with each template: write it, keep it (deferred), or refuse (foreign). */
+/** What host_units / the refresh do with each template: write it, keep it (deferred), or refuse (foreign / newer). */
 export interface TemplateUpgradeDecision {
 	readonly verdicts: TemplateVerdict[];
-	/** Templates no release shipped: the caller refuses, nothing is written. */
+	/** Templates no release up to this one shipped: the caller refuses, nothing is written. */
 	readonly foreign: TemplateVerdict[];
-	/** Templates written now: absent ones, and the shipped ones when no sibling blocks. */
+	/** A LATER release's templates: templateUpgradeDecision refuses ("update it first"). */
+	readonly newer: TemplateVerdict[];
+	/** Templates written now: absent and shipped ones the sibling law lets through. */
 	readonly write: TemplateVerdict[];
-	/** Shipped templates KEPT at the earlier render — `blockers` are not ready. */
+	/**
+	 * Templates NOT written — `blockers` are not ready: shipped ones KEPT at the
+	 * earlier render, absent ones a blocker holds a drop-in of (never written under it).
+	 */
 	readonly deferred: TemplateVerdict[];
 	readonly blockers: SiblingBlocker[];
 }
 
+/** Does `instance` hold a drop-in of `template` (would it run the template's render)? */
+function holdsDropin(fs: HostFs, template: UnitTemplate, instance: string): boolean {
+	return fs.exists(dropinPath(template, instance));
+}
+
+/** The write / defer split under the sibling law's blockers. */
+function splitBySiblings(
+	absent: TemplateVerdict[],
+	shipped: TemplateVerdict[],
+	blockers: SiblingBlocker[],
+	fs: HostFs,
+): Pick<TemplateUpgradeDecision, 'write' | 'deferred'> {
+	if (blockers.length === 0) return { write: [...absent, ...shipped], deferred: [] };
+	const held = (v: TemplateVerdict) => blockers.some((b) => holdsDropin(fs, v.name, b.instance));
+	return {
+		write: absent.filter((v) => !held(v)),
+		deferred: [...shipped, ...absent.filter(held)],
+	};
+}
+
 /**
- * Judge the templates and decide the upgrade by the sibling law. The sibling
- * check runs only when a shipped template is there to upgrade and no foreign
- * one refuses: a host whose templates are current or absent reads no other
- * instance's record.
+ * Judge the templates and apply the sibling law, never refusing (the verify reads
+ * it too). The sibling check runs when a template is to be WRITTEN — upgraded or
+ * absent — and none refuses: a host whose templates are all current reads no
+ * other instance's record.
+ */
+function judgeTemplates(
+	ctx: HostPlanCtx,
+	fs: HostFs,
+	readRecord: RecordReader,
+	ledger?: ShippedDigests,
+	allowDowngrade = false,
+): TemplateUpgradeDecision {
+	const verdicts = downgradedVerdicts(ctx, fs, templateVerdicts(ctx, fs, ledger), allowDowngrade);
+	const of = (kind: TemplateVerdict['verdict']) => verdicts.filter((v) => v.verdict === kind);
+	const [foreign, newer, absent, shipped] = [
+		of('foreign'),
+		of('newer'),
+		of('absent'),
+		of('shipped'),
+	];
+	const none = { write: [], deferred: [], blockers: [] };
+	if (foreign.length > 0 || newer.length > 0) return { verdicts, foreign, newer, ...none };
+	const toWrite = absent.length + shipped.length;
+	const blockers = toWrite === 0 ? [] : siblingUnitsBlockers(ctx, fs, readRecord);
+	return { verdicts, foreign, newer, blockers, ...splitBySiblings(absent, shipped, blockers, fs) };
+}
+
+/**
+ * Judge the templates and decide the upgrade by the sibling law. A LATER release's
+ * template REFUSES here, before any write (RCY-208 — every caller writes nothing
+ * on it) unless `allowDowngrade` (the verb's --allow-downgrade) and no other
+ * instance runs a later release (downgradeBlockers); a foreign one is the
+ * caller's refusal (its sentence names its own scope).
  */
 export function templateUpgradeDecision(
 	ctx: HostPlanCtx,
 	fs: HostFs,
 	readRecord: RecordReader = readRecordVia(fs),
 	ledger?: ShippedDigests,
+	allowDowngrade = false,
 ): TemplateUpgradeDecision {
-	const verdicts = templateVerdicts(ctx, fs, ledger);
-	const foreign = verdicts.filter((v) => v.verdict === 'foreign');
-	const absent = verdicts.filter((v) => v.verdict === 'absent');
-	const shipped = verdicts.filter((v) => v.verdict === 'shipped');
-	if (foreign.length > 0) return { verdicts, foreign, write: [], deferred: [], blockers: [] };
-	const blockers = shipped.length === 0 ? [] : siblingUnitsBlockers(ctx, fs, readRecord);
-	return blockers.length === 0
-		? { verdicts, foreign, write: [...absent, ...shipped], deferred: [], blockers }
-		: { verdicts, foreign, write: absent, deferred: shipped, blockers };
+	const decision = judgeTemplates(ctx, fs, readRecord, ledger, allowDowngrade);
+	if (decision.newer.length > 0) {
+		const refused = allowDowngrade ? downgradeBlockers(ctx, fs) : null;
+		hostRefuse('install.state_conflict', newerTemplateSentence(decision.newer, ctx, refused));
+	}
+	return decision;
+}
+
+/** The deferred templates, named: shipped ones KEPT, absent ones NOT WRITTEN. */
+function deferredNames(decision: TemplateUpgradeDecision): string {
+	const named = (kind: TemplateVerdict['verdict']) =>
+		decision.deferred.filter((v) => v.verdict === kind).map((v) => v.name);
+	const kept = named('shipped');
+	const held = named('absent');
+	return [
+		kept.length === 0
+			? ''
+			: `${kept.length} template(s) of an earlier release KEPT (${kept.join(', ')})`,
+		held.length === 0 ? '' : `${held.length} absent template(s) NOT WRITTEN (${held.join(', ')})`,
+	]
+		.filter((part) => part !== '')
+		.join(' and ');
 }
 
 /** The sentence a deferred upgrade is reported with (host_units' line and the refresh's `next`). */
@@ -400,11 +612,34 @@ export function deferredTemplateSentence(
 	decision: TemplateUpgradeDecision,
 	ctx: HostPlanCtx,
 ): string {
-	const names = decision.deferred.map((v) => v.name).join(', ');
 	const who = decision.blockers
 		.map((b) => `${b.instance}: ${b.reason}${b.remedy === undefined ? '' : ` — ${b.remedy}`}`)
 		.join('; ');
-	return `${decision.deferred.length} template(s) of an earlier release KEPT (${names}): a shared template is upgraded only once every instance on this host runs this release's drop-ins, and these do not — ${who}. The last instance brought to this release upgrades the template; then re-render this one: ${unitsRefreshClause(ctx.paths.instance)}`;
+	return `${deferredNames(decision)}: a shared template is written or upgraded only once every instance on this host that runs it runs this release's drop-ins, and these do not — ${who}. The last instance brought to this release upgrades the template; then re-render this one: ${unitsRefreshClause(ctx.paths.instance)}`;
+}
+
+/**
+ * RECORD WHO WROTE THE TEMPLATES (RCY-208) — after the decision's writes: each
+ * template written, and each CURRENT one the record does not describe yet (a
+ * host whose templates predate the record — never one a later writer's entry
+ * names: equal bytes, and the later writer stays the newest).
+ */
+export function recordTemplateWrites(
+	ctx: HostPlanCtx,
+	fs: HostFs,
+	decision: TemplateUpgradeDecision,
+): void {
+	const writers = readTemplateWriters(fs);
+	const contents = new Map(templateWrites(ctx).map((write) => [write.path, write.content]));
+	const digestOf = (v: TemplateVerdict) => sha256Text(contents.get(v.path) ?? '');
+	const undescribed = decision.verdicts.filter(
+		(v) => v.verdict === 'current' && writers[v.name]?.digest !== digestOf(v),
+	);
+	recordTemplateWriters(
+		fs,
+		[...decision.write, ...undescribed].map((v) => ({ name: v.name, digest: digestOf(v) })),
+		stagedProvenance(ctx.source),
+	);
 }
 
 /** The step's decision; a template present with bytes no release shipped is someone else's: refused, never overwritten. */
@@ -419,9 +654,13 @@ function decideTemplates(ctx: HostCtx): TemplateUpgradeDecision {
 	return decision;
 }
 
-/** The verify's template checks: current, or a shipped render the sibling law keeps; a foreign one is drift. */
+/**
+ * The verify's template checks: current, or a render the sibling law keeps
+ * (deferred); a foreign one, or a LATER release's, is drift — judged without
+ * refusing (a verify reports, it never throws).
+ */
 function templateChecks(ctx: HostCtx): [boolean, string][] {
-	const decision = templateUpgradeDecision(ctx, ctx.fs);
+	const decision = judgeTemplates(ctx, ctx.fs, readRecordVia(ctx.fs));
 	const deferred = new Set(decision.deferred.map((v) => v.path));
 	return templateWrites(ctx).map((write): [boolean, string] => [
 		ctx.fs.readText(write.path) === write.content || deferred.has(write.path),
@@ -437,13 +676,50 @@ function templateChecks(ctx: HostCtx): [boolean, string][] {
  * whichever instance wrote it); another byte content is someone else's.
  */
 async function removeTemplates(ctx: HostCtx): Promise<string> {
+	return withHostTemplateLock(ctx, async () => removeUnusedTemplates(ctx));
+}
+
+/** removeTemplates' body, under the host-wide template lock. */
+function removeUnusedTemplates(ctx: HostCtx): string {
 	if (otherEntries(ctx.fs, ctx.paths).some((entry) => entry.templates)) {
 		return 'templates kept (another instance uses them)';
 	}
 	const ours = templateWrites(ctx).filter((write) => ctx.fs.readText(write.path) === write.content);
 	for (const write of ours) ctx.fs.remove(write.path);
+	forgetTemplateWriters(
+		ctx.fs,
+		ours.map((write) => write.path.slice(SYSTEMD_DIR.length + 1)),
+	);
 	if (ours.length === 0) return 'no installer template left to remove';
 	return `${ours.length} template(s) removed (no instance uses them)`;
+}
+
+/**
+ * Hold the host-wide template lock (release_provenance.ts) around `work`: waits
+ * for a live holder (at most TEMPLATE_LOCK_WAIT_MS — an install's step), reclaims
+ * a dead one.
+ */
+const TEMPLATE_LOCK_WAIT_MS = 300_000;
+async function withHostTemplateLock<T>(ctx: HostCtx, work: () => Promise<T>): Promise<T> {
+	const notes = {
+		note: (line: string) => ctx.say(`  ${line}`),
+		warn: (line: string) => ctx.warn(`  ⚠ ${line}`),
+	};
+	const started = ctx.now();
+	for (;;) {
+		const lock = takeTemplateLock(ctx.fs, notes);
+		if (lock.ok) {
+			try {
+				return await work();
+			} finally {
+				lock.release();
+			}
+		}
+		if (ctx.now() - started > TEMPLATE_LOCK_WAIT_MS) {
+			hostRefuse('install.state_conflict', templateLockSentence(lock.holder));
+		}
+		await ctx.sleep(500);
+	}
 }
 
 export const host_units: HostStepDefinition = {
@@ -475,9 +751,15 @@ export const host_units: HostStepDefinition = {
 		// An earlier release's template is upgraded by the same write (C33) — unless
 		// a sibling instance is not ready for it (the sibling law: kept, said); a
 		// foreign one refuses the step.
-		const decision = decideTemplates(ctx);
-		await executeCommands(unitCommandsFor(ctx, decision), ctx);
-		updateEntry(ctx.fs, ctx.paths, { templates: true });
+		// The judgement, the writes, the record and the registry flag are ONE host-wide
+		// critical section (review A #18, release_provenance.ts TEMPLATE_LOCK_DIR).
+		const decision = await withHostTemplateLock(ctx, async () => {
+			const judged = decideTemplates(ctx);
+			await executeCommands(unitCommandsFor(ctx, judged), ctx);
+			recordTemplateWrites(ctx, ctx.fs, judged);
+			updateEntry(ctx.fs, ctx.paths, { templates: true });
+			return judged;
+		});
 		const upgraded = decision.write.filter((v) => v.verdict === 'shipped');
 		const notes = [
 			upgraded.length === 0

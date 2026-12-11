@@ -17,7 +17,10 @@ Merged since the last release; these ship with the next one.
 
 !!! warning "Action needed when you update"
 
+    - Site-builder backup failures raise their own alarm on hosts set up by hand, and are mailed again.
     - A true/false setting must now be written exactly `true` or `false`; any other spelling stops the server from starting.
+    - A database that is not UTF8 is refused by the installer and at server start.
+    - "Correction: after an in-app update, old database dumps are pruned only once the units are re-rendered, and nothing warns before that."
     - Retrying pending deletions no longer runs twice beside a publication's own retry, and a publication runner now needs a database pool of at least 3.
     - A configuration line whose value is empty but followed by a comment (`KEY= # note`) is now refused instead of setting the key to the comment.
     - The old `DEDALO_PROTECT_MEDIA_FILES=false` no longer opens the media files to everyone; only `DEDALO_MEDIA_ACCESS_MODE=false` does.
@@ -217,6 +220,14 @@ Merged since the last release; these ship with the next one.
     click next to the preview of the last one. The preview now shows only the date of the version
     displayed.
 
+- **Three Spain toponymy terms no longer show under two branches.**
+
+    The 7.0.0-beta.10 Spain toponymy data still gave three terms of Polopos (Granada) two parents:
+    Castillo de Baños, Haza del Trigo and La Guapa showed under both Polopos and La Mamola. They
+    now have the single parent La Mamola. A new installation gets the corrected data; an
+    installation that already has the Spain hierarchy gets it by re-importing it (this discards
+    the editors' changes to that hierarchy).
+
 - **Automatic transcription no longer overwrites text you typed during the run, nor mixes languages.**
 
     Text you saved or typed in the transcription while an automatic transcription was running
@@ -229,6 +240,10 @@ Merged since the last release; these ship with the next one.
 ### For administrators
 
 #### Security
+
+- **The app page is served by the engine, with its Content-Security-Policy, on every web server site.**
+
+    The installer's sites and the reference configurations served `/dedalo/core/page/` and the other HTML documents straight from the client folder, so the page reached the browser without the engine's `Content-Security-Policy`. Every site now proxies the page and every `.html` document under `/dedalo/` to the engine; scripts, styles and images are still served from the folder. Re-render an installed site with `--refresh-units`; a hand-written site needs the page location of the updated [reference configurations](./install/reverse_proxy.md#a-site-written-by-hand).
 
 - **Publication by a project-scoped user no longer copies values from records they cannot read.**
 
@@ -274,6 +289,14 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-identify-vision-record-egress`.
 
+- **A key or certificate with an upper-case extension (server.KEY, BACKUP.PFX) no longer enters a locally built Docker image.**
+
+    The build context of a local image build denies key and certificate files at every depth (`.pem`, `.key`, `.crt`, `.cer`, `.p12`, `.pfx`), but only in lower case, while Docker matches names case-sensitively. A file such as `client/tls/SITE.KEY` or a Windows export `src/keys/BACKUP.PFX`, left untracked inside the code tree, was copied into the image — although a tree code update refuses the same file. The image build now matches those extensions in any letter case, exactly as the tree code update does, and a gate holds the two rules equal. Rebuild an image built on a host that held such a file, and treat the key as exposed.
+
+- **The developer route's serve check no longer hands the root password to its curl processes.**
+
+    When the root password was given through `DEDALO_INSTALL_ROOT_PASSWORD`, the developer route's last step (the check that `bun run dev` serves) started each of its `curl` requests with the installer's original environment, password included, where the same user or root could read it. Those requests now get only the path, home and locale variables. Every process the installer starts is now given its environment explicitly.
+
 - **Media failure messages shown to curators no longer reveal server file paths.**
 
     When an upload, a cache rebuild or an audio/video version build partly failed, the messages returned to the user quoted the underlying error, which named absolute paths on the server. They now give the failing tier or record and a plain reason; the full error is written to the server log. Finished audio/video version jobs report their new files relative to the media folder.
@@ -294,11 +317,23 @@ Merged since the last release; these ship with the next one.
 
     The web-server rules that let anonymous visitors read published media matched the public quality name anywhere before the file. A record whose files sat in a sub-folder named like a public quality (for example a `1.5MB` folder inside the private `6MB` quality) had its private file served. The rules now accept only the section's own path prefix before the public quality, so these files answer 404 to anonymous visitors. The rule files regenerate on their own at the next login or update; nginx still needs a reload.
 
+- **Apache sites no longer read the instance's `.htaccess`; both web servers include root's own copy of the media rules.**
+
+    The media access rules the engine generates live in `MEDIA_PATH`, a folder the instance user writes. An Apache site used to read the generated `.htaccess` from there, so a file the web-facing engine wrote changed Apache's behaviour for the media tree (and, with the override list the site allowed, could switch CGI back on). Every Apache site now has `AllowOverride None` everywhere and includes root's own copy of the rules, which `dedalo-media-rules.sh --apache` renders into `/etc/apache2/dedalo/<instance>/` (`/etc/httpd/dedalo/<instance>/` on the RHEL family), as nginx sites already did. The script accepts a generated file only when it is this release's rules with the engine's values in their fixed form, and `MEDIA_HTACCESS_ADDONS` only in the engine's own closed grammar, judged again by the script.
+
+    The site now includes the copy whatever the media access mode: with the gate off the copy holds the hardening alone. **After changing the media access mode, refresh the copy as root and reload the web server**, on Apache too (the command is in [Production › Changing the media access mode](./install/production.md#changing-the-media-access-mode)). An existing install gets the new site with `--refresh-units`, on Apache and on nginx. On an nginx host where no instance included the media map yet (all installed with the gate off), the same run also writes the host-wide `/etc/nginx/conf.d/dedalo-00-media-map.conf`, which the rules need. The Docker full stack's nginx also includes the engine's rule files in every mode now; with the gate off they hold the hardening alone.
+
+    A refresh of a running instance (`--refresh-units`, or the command printed on Done) refuses when the engine's rule file is missing and keeps the current copy: it no longer installs the rules without the access gate.
+
 - **The web server now serves only media files — never upload staging, deleted versions or anything else under the media folder.**
 
     The media folder holds more than media: the upload staging area (files other users have not finished importing), the soft-deleted versions in `deleted/` folders, and the generated web-server rules. Logged-in users could read all of it, and anonymous visitors could read the deleted versions of a published record. Now only the media type folders (`image`, `av`, `pdf`, `svg`, `3d`) are served, and no `deleted` folder ever is, in every protection mode. On nginx, a rule an administrator adds for caching images or video (`location ~* \.(jpg|mp4)$`) can no longer bypass the access gate. Published files of sections that use an initial media path are now visible to anonymous visitors, as intended. `MEDIA_HTACCESS_ADDONS` lines must follow a fixed grammar (rewrite allow/deny lines, CORS headers); a set with one line outside it is ignored entirely and the server log names the line.
 
     Wire contract: `WC-2026-12-11-media-served-tree-allowlist`.
+
+- **The nginx request-rate ceiling can no longer be skipped by sending a `Content-Range` header.**
+
+    The API location counted a request against the per-address zone only when it carried no `Content-Range` header, so any client could send one and leave the 20-requests-a-second ceiling. Both zones are now keyed by the source address alone: the API location counts every request in the API zone, and the multipart-upload location every request in the upload zone. Apache sites have no request-rate ceiling, and the documentation no longer suggests `mod_ratelimit`, which limits bandwidth, not requests. Re-render an installed site with `--refresh-units`.
 
 - **Publication host: an Apache media rule can no longer serve a folder beside the media folder.**
 
@@ -474,6 +509,38 @@ Merged since the last release; these ship with the next one.
 
     The *rich text images* maintenance repair copies the images a text embeds into keyed, publishable names. An editor could write an image address with an encoded `../` in a text, and the repair, run by the root user, copied whatever file that address reached — another record's master, or the server's private settings — into the public web image folder. Image addresses are now decoded before they are judged, any address that leaves the web image folder is ignored, and the repair copies only regular files that sit directly in that folder (never a link).
 
+- **The root installer, the --refresh-units verb and the health watchdog can no longer be stalled or blown up by what the service user controls**
+
+    Hardening against a compromised instance account (code running as the service user).
+    Root-run pieces that waited on, or read, something that account controls now bound it
+    in time and in bytes:
+
+    - **The production installer's host steps** return at their timeout even when a process
+      that left the step's process group keeps the command's output open (the output is
+      closed after a short grace, and the step says so), and a command's output line is cut
+      at 64 KiB instead of growing without limit.
+    - **`--refresh-units`** kills a root command's whole process group at its bound, so a
+      script's helper (for example the copy of the media rules) never keeps running as root
+      after the verb reported the timeout. Its commands also run with the installer's fixed
+      environment, never the operator's.
+    - **The health watchdog** (it runs as root every 30 s) reads the boot marker, the code
+      update sentinel, the `.env` fallback and the `/health` answer only as small regular
+      files or bodies: a FIFO, a huge file or a symbolic link reads as "no marker" / "no
+      pending update", so the server is restarted rather than skipped or rolled back. Both
+      watchdog units now carry `TimeoutStartSec=300`, so a probe that hangs anyway fails and
+      the timer fires again — before, one stuck probe silently switched automatic restart
+      and rollback off.
+    - **The installer's first-backup check** (`host_backup_verify`) reads the instance's
+      `LAST_OK` verdict only as a small regular file: a FIFO, a link or an oversized file is
+      "no verdict" (the step fails, it never hangs).
+    - **`install.sh`**, run as root in a checkout another account owns, installs the
+      installer's dependencies as that owner in a new session with no access to root's
+      terminal; its output is shown once it ends, with control characters removed.
+
+    Installer-managed hosts get the new watchdog script and units with `--refresh-units`; a
+    hand-installed host installs the root-run scripts and the unit templates again, as after
+    any update ([Upgrading](./install/upgrading.md)).
+
 - **Site builder: `provision adopt` no longer moves a tree a planted link names**
 
     Adopting a pre-instance install moves each release store and the audit trail into the new
@@ -506,6 +573,12 @@ Merged since the last release; these ship with the next one.
 
     Before, the server read a true/false setting in several places that disagreed: `TRUE`, `1` or `yes` switched a feature on in one place and left it off in another, and an empty value on a setting whose default is on meant "on" in one place and "off" in the next. Now each true/false setting in `private/.env` (or the environment) is checked once when the server starts. Anything other than exactly `true` or `false`, in lower case, stops the start with a message that names the setting. An empty value is still accepted where the default is off. **Action:** if the server refuses to start after the update, write the setting it names as `true` or `false`, or delete the line to use the default. See [Configuration › administration](./administration/configuration/administration.md).
 
+- **The installer no longer generates DEDALO_SALT_STRING, which nothing in v7 reads.**
+
+    The installer used to generate `DEDALO_SALT_STRING`, show it once, and ask you to keep it with your backups because "the stored passwords cannot be verified without it". That was wrong: v7 stores each password as an Argon2id hash that carries its own salt, and the v6 key only ever seeded a session token. Nothing in v7 reads it.
+
+    A new install no longer writes the key, and the installer no longer requires it to be in `.env`. A line already in your `.env` is kept as it is and ignored; you may delete it. The installer also stops writing `DEDALO_DIFFUSION_DB_NAME`, which nothing reads either: each publication names its own target database. Every key the installer writes is now a documented configuration key. For scripts: `install.sh --status --json` no longer reports `salt_generated`.
+
 - **The maintenance manual now lists changing the media access mode as the superuser's operation, which it always was.**
 
     The table "Who may run each operation" in the maintenance manual said any maintenance admin
@@ -517,6 +590,10 @@ Merged since the last release; these ship with the next one.
     copy). Nothing changes for the superuser; delegated admins never had this switch.
 
     Wire contract: `WC-2026-12-11-media-access-mode-superuser-door`.
+
+- **nginx now streams request bodies to the engine instead of storing them first.**
+
+    The API and upload locations buffered each request body to disk before the engine saw the request, so an anonymous client could make nginx store up to the body limit (288 MB on an upload) before the engine refused it. With `proxy_request_buffering off` the engine refuses such a request on its headers. Re-render an installed site with `--refresh-units`.
 
 - **Only the superuser can start a database backup from the maintenance panel.**
 
@@ -554,6 +631,10 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-ai-usage-billed-total`.
 
+- **Site-builder backup failures raise their own alarm on hosts set up by hand, and are mailed again.** *(action needed)*
+
+    On a host that uses the single-unit reference set from `deploy/`, a failed site-builder backup raised the instance's backup alarm. That alarm was erased by the instance's next successful backup while the site-builder store kept failing, and it copied a root unit's journal into a file the service user owns. The store now has its own alarm unit, `dedalo-backup-site-builder-alert.service`, which runs as root and writes `BACKUP_FAILED` into `/var/lib/dedalo/backup-site-builder/`. Only a successful site-builder run removes it. In 7.0.0-beta.10 the installer's site-builder alarm also stopped mailing failures, because the mail address was set on another unit. Every backup alarm now reads one mail setting: `DEDALO_BACKUP_MAILTO=…` in `/etc/dedalo/backup-alert.conf`, owned by root. **Action:** if you set the address with `systemctl edit dedalo-backup-alert@.service`, also write it to that file, or site-builder failures are not mailed. Then run `--refresh-units` for each instance. On a host set up by hand, install `deploy/dedalo-backup-alert.sh` and the units again, including the new `deploy/dedalo-backup-site-builder-alert.service`. See [Backup › The nightly backup](./administration/backup.md#the-nightly-backup).
+
 - **A confirmed code update always runs its follow-up work, even when the disk refuses the last flush.**
 
     When a new code version starts, it confirms the update, then pushes the publication API and
@@ -579,6 +660,22 @@ Merged since the last release; these ship with the next one.
     to disk is also retried instead of being given up after one try.
 
     Wire contract: `WC-2026-12-11-boot-unread-data-version`.
+
+- **A database that is not UTF8 is refused by the installer and at server start.** *(action needed)*
+
+    A PostgreSQL cluster set up under `LANG=C` creates `SQL_ASCII` databases by default, and a Latin locale creates `LATIN1` ones. Dédalo installed into them without a word: on `SQL_ASCII`, accent- and case-insensitive search quietly missed records and the server stopped checking the encoding of what was written; on `LATIN1`, the first non-Latin character failed.
+
+    The installer now refuses such a database, on the Database screen and when the run starts, and names the command that creates a correct one: `CREATE DATABASE <name> OWNER <role> ENCODING 'UTF8' TEMPLATE template0`. The server refuses to start on a database that is not UTF8 (exit 78, so systemd does not restart it) and says so in one log line. A database that cannot be reached still starts as before.
+
+    **Action needed** only if your server now refuses to start with *is not UTF8*: move the data into a new UTF8 database (dump, create it as above, restore), and point `DB_NAME` at it.
+
+- **The nightly database backup no longer loses its history after the clock ran ahead, and cleans up after failed runs.**
+
+    The nightly job keeps the newest dumps by the date in their file names. If the host's clock had once run ahead, the dumps written then carried future dates. They took every place the job keeps, so each run deleted the previous real dump and only one real dump remained. Dumps dated later than the clock at the time of the run are now left out of that count. They are kept, the run names them in a warning in the journal, and they rejoin the series once the real date passes theirs. A dump the job was killed while writing is removed when the job is stopped, and a damaged one that a later run set aside as `.orphaned` is removed by the run after that, so these files no longer pile up. The job also no longer says that it never deletes dumps: a file you copy into the backup directory under the nightly dumps' own name is pruned with them, so keep a dump you want under another name. See [Backup › How long the database dumps are kept](./administration/backup.md#the-nightly-backup).
+
+- **"Correction: after an in-app update, old database dumps are pruned only once the units are re-rendered, and nothing warns before that."** *(action needed)*
+
+    The 7.0.0-beta.10 note on pruning old database dumps said that a unit written before that release reports a failure until the units are re-rendered. On an install made by the installer this is not true. The units run root-owned copies of the backup scripts, and an in-app code update replaces neither those copies nor the unit settings that turn pruning on. So the nightly job keeps every dump, prunes nothing and reports success, and the disk keeps filling. **Action:** after updating in-app from a release before 7.0.0-beta.10, run the installer's `--refresh-units` as root once for each instance ([Re-rendering the units](./install/multi_instance.md#re-rendering-the-units)). On a host set up by hand, install the scripts and render the units again. Only a host that runs the current script with an old unit or compose file gets the failure the earlier note described. See [Backup › How long the database dumps are kept](./administration/backup.md#the-nightly-backup).
 
 - **Destructive maintenance operations wait while an image update is requested or running.**
 
@@ -657,12 +754,34 @@ Merged since the last release; these ship with the next one.
 
     `private/.env` already refused a comment written after a value (`KEY=value # note`), because the reader cannot tell the value from the note. A line with an EMPTY value and a note (`KEY= # note`, or a tab before the `#`) still slipped through: the key was set to `# note`. That line now stops the server from starting, naming the line and the key, like the other ambiguous lines. The message no longer shows a key name that is not a valid name, in case the line was a pasted secret. **Action:** if the server refuses to start after the update, move the comment to its own line above the setting.
 
+- **A hand-installed instance whose body-size limits were raised, as Check config asks, no longer blocks shared unit template upgrades.**
+
+    Raising a body cap on an instance [installed by hand](./install/manual_install.md) means raising its web server's limit and the `DEDALO_PROXY_BODY_LIMITS` line in its server drop-in, as Check config says. The installer compared that drop-in with the page's default line, so every other instance's `--refresh-units` kept the host's unit templates at an earlier release, and the remedy it gave put the default line back and turned Check config red again. A hand-installed instance is now judged with its own `DEDALO_PROXY_BODY_LIMITS` line and the runtime its `ExecStart=` runs. The configuration reference also no longer says a hand-installed host has no such line.
+
 - **Ticking a new thesaurus no longer re-imports the installed thesauri it depends on.**
 
     In Maintenance › Install hierarchies, ticking a new thesaurus also ticked the thesauri it
     declares, including those already installed, which then were re-imported and their data
     replaced. Installed dependencies are no longer ticked: only the hierarchies you tick yourself
     are replaced.
+
+- **Re-importing a published hierarchy withdraws the terms it removes from the public site.**
+
+    Re-importing an installed hierarchy (Maintenance › Install hierarchies, with the re-import
+    warning accepted) deletes its current terms and copies the shipped ones back. When the
+    hierarchy was published, the terms it deleted and did not bring back (terms your editors had
+    added, or terms the shipped data no longer has) stayed on the public site. Nothing recorded
+    that they had to be removed, and the advice in the result, to publish the hierarchy again,
+    cannot remove a term that no longer exists.
+
+    Now the re-import removes those terms from the public site, as deleting each one would. Before
+    anything is deleted, each term is recorded in the publication ledger. A term the public site
+    does not confirm stays pending and is retried. The result line says how many terms were
+    withdrawn and how many are pending. If the publication configuration cannot be read, the
+    re-import is refused and nothing changes. See
+    [Re-importing an installed hierarchy](./administration/install_new_hierarchies.md#re-importing-an-installed-hierarchy).
+
+    Wire contract: `WC-2026-12-11-hierarchy-reset-unpublish-debt`.
 
 - **Generating a hierarchy refuses a typology that does not exist.**
 
@@ -680,6 +799,12 @@ Merged since the last release; these ship with the next one.
     The request now asks the same questions as **Update code**: it is refused, with the reason
     named, until the job or run has ended — or, for a run that needs a database restore, until the
     restore is done and the run is closed with `bun run update abort`.
+
+- **Docker image update (build mode) always puts your branch back when an update does not succeed, and a dead update's lock no longer blocks the next one.**
+
+    `deploy/dedalo-image-update.sh` in `build` mode checks your stack checkout out at the release before it builds. Until now only a refused or failed build put it back: a third-party image pin that could not be pulled, a pin that could not be written, or a Ctrl-C or timeout during the backup or the build left the checkout detached at the release. The next update then took that release commit for your checkout, and its rollback went back to it instead of to your branch. Now the script writes where your checkout was before it moves it, and every outcome except a healthy update puts your branch back; a run killed with no chance to do so (`kill -9`, a power cut) has it put back by the next run or by `--recover`, which the host updater runs on its own. A run interrupted before it re-pinned `DEDALO_VERSION` now reports *failed / interrupted*.
+
+    The update lock (`.dedalo-image-update.lock`, and the host updater's own) is now taken over safely when its run is dead: exactly one of several runs starting together takes it, and on Linux a lock a power cut left empty is taken over after a minute instead of blocking every later update until removed by hand; a background process an update leaves behind (git's own maintenance after a fetch) no longer keeps the lock after the update ended. A `--recover` that refuses a marker (a pin changed by hand, an unreadable marker) now keeps the rollback image it names. See [Upgrading a Docker installation](./install/docker.md#upgrading).
 
 - **"Docker: the host's image update command now refuses while the database is not at the code's data version."**
 
@@ -699,6 +824,10 @@ Merged since the last release; these ship with the next one.
     genuine rows were reported as stray. Each exact spelling is now listed with its own row count,
     on the same terms the sweep deletes by. And when a sweep fails partway through a large table, the
     report now counts the rows already removed beside the error, instead of reporting none.
+
+- **"An instance on an older release than the host's unit templates is now told to update first, not to remove the templates."**
+
+    On a host with [several instances](./install/multi_instance.md), once one instance was updated and upgraded the shared unit templates, `--refresh-units` for an instance still on an earlier release called them "another installer's or an edited copy" and said to remove them. Removing them let the older release write its older template back under the updated instance. The installer now records which release wrote each template (`/var/lib/dedalo-install/template_provenance.json`), and refuses with *this instance runs an older release … than the host's templates*, naming the release to update to. A missing template is not written back either when a later release wrote it, or while an instance that is not ready runs a drop-in of it. Templates written before this release have no record: the refusal still reads "other content than any release shipped up to this one", and now says to update this instance first when another instance runs a later release. A deliberate rollback still works: `--refresh-units --allow-downgrade` writes this release's templates back, unless another instance runs a later release. Installs, `--abort` and re-renders on one host take a host-wide lock around the templates, so an older re-render can no longer write over a later one that ran at the same moment.
 
 - **Records changed through the stand-alone MCP server are re-indexed for semantic search.**
 
@@ -912,6 +1041,27 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rdf-link-depth-bound`.
 
+- **The reference web server configurations now carry the installer's policy.**
+
+    `deploy/apache.conf` is now generated from the installer's own Apache renderer, so it has root's media-rules copy, `AllowOverride None`, the page proxied to the engine and the name guard. The nginx reference files and the sample in [The web server site](./install/reverse_proxy.md#a-site-written-by-hand) repeat the security headers in every location that sets its own headers, and the TLS template refuses a symbolic link to a file another account owns (`disable_symlinks if_not_owner`). A site written by hand from the older files should be compared with the new ones.
+
+- **"`--refresh-units` keeps the Bun runtime the instance runs: after a pin moved by hand, it no longer puts the old runtime back."**
+
+    [Updating the Bun runtime](./install/bun_runtime.md) moves a pin by repointing `ExecStart=` in the server drop-in. The re-render took the pin from the host registry instead, which that procedure does not touch: `--refresh-units` — offered after an update, or by another instance's re-render — wrote the old runtime back, or one the page had told you to delete, and the instance failed to start at its next restart. Another instance moved this way was also named as blocking a shared template upgrade. The pin now comes from the drop-in's `ExecStart=`, and the registry records it after each re-render. `--refresh-units` refuses, with nothing written, a drop-in line it cannot read, a pin that is neither the registry's nor the release's `.bun-version` (a move whose code update is not installed yet), and a runtime that is not installed. After moving a pin, run `--refresh-units` once the code update is installed ([Record the move](./install/bun_runtime.md#record-the-move)).
+
+- **An instance name that Dédalo already uses beside the instances' directories (`sites`, `media`, `code`…) is refused.**
+
+    The installer already refused instance names that are directories of its own state root
+    (`acme`, `instances`, `bun`…). Every other directory an instance's name lands in is shared too,
+    and some hold fixed names Dédalo ships: an instance named `sites` would have taken over the
+    site builder's socket directory `/run/dedalo-sites/` and had it removed whenever it stopped, one
+    named `media` the hand-installed layout's `/srv/dedalo/media/`. The installer now also refuses
+    `backups`, `client`, `code`, `egress`, `geoip`, `media`, `ontology`, `private` and `sites`, and
+    says so when you type one. The same rule holds wherever an instance name is read (`--refresh-units`,
+    the code update's units step): an instance installed under one of these names during the beta must be
+    reinstalled under another.
+    See [Several instances on one host](./install/multi_instance.md#the-named-instance-model).
+
 - **Rotating or cropping a retouched master keeps the previous file, and audio/video fragment downloads are bounded.**
 
     Rotating or cropping an image used to overwrite the retouched master with no copy kept. The previous file is now moved to the tier's `deleted/` folder first, and the change is recorded as a new version in the Activity log. The *Download fragment* button no longer cuts from master files, and a cut ends at the end of the recording. Downloaded fragments are kept as a cache of the 64 most recent per folder, so repeated downloads no longer fill the disk.
@@ -1029,6 +1179,10 @@ Merged since the last release; these ship with the next one.
     reads the Apache copy too and, when it is older than the rules the release generated, names it
     and offers the instance's `--refresh-units` command. See
     [Re-rendering the units](./install/multi_instance.md#re-rendering-the-units).
+
+- **A moved update log or export folder outside the server's writable folders is refused at start.**
+
+    On a production install, the server checks at start that every path it writes lies in a folder its systemd unit may write, and refuses to start otherwise. Two paths were not checked: `UPDATE_LOG_FILE` and an absolute `DEDALO_TOOL_EXPORT_FOLDER_PATH`. A moved update log passed the start, then every line of an update's progress log was silently lost, the log you read to resume a failed update. Both are now checked, and every configuration key that names a path is now either checked or documented as one the server never writes.
 
 - **An empty UPDATE_LOG_FILE now writes the update log to its default place instead of discarding it.**
 
@@ -1191,7 +1345,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 48 entries"
+??? note "Wire contract — 49 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -1206,6 +1360,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-duplicate-aggregate-and-term-budget`
     - `WC-2026-12-11-grid-duration-tc`
     - `WC-2026-12-11-hierarchy-foreign-target-read-judged`
+    - `WC-2026-12-11-hierarchy-reset-unpublish-debt`
     - `WC-2026-12-11-identify-cluster-chain-bound`
     - `WC-2026-12-11-identify-vision-record-egress`
     - `WC-2026-12-11-image-request-run-door`

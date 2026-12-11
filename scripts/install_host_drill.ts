@@ -64,6 +64,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { liveProcessEnv } from '../src/config/env.ts';
 import { installerCommand } from '../src/config/units_refresh_command.ts';
 import { apacheModuleCommand } from '../src/core/install/host/web/apache.ts';
 
@@ -162,6 +163,9 @@ async function spawn(
 		stdin: options.stdin ?? 'ignore',
 		stdout: 'pipe',
 		stderr: 'pipe',
+		// The LIVE env, never Bun's default (the ORIGINAL environ — a removed key would
+		// still reach docker): install_child_env_tripwire's census (RCY-183).
+		env: liveProcessEnv(),
 	});
 	const timer = setTimeout(() => child.kill('SIGKILL'), options.timeoutMs ?? 600_000);
 	try {
@@ -215,7 +219,11 @@ function armSignalCleanup(): void {
 	const stop = (signal: 'SIGINT' | 'SIGTERM') => {
 		if (cleanup.name !== null && !cleanup.keep) {
 			console.error(`${TAG} ${signal}: removing container ${cleanup.name}`);
-			Bun.spawnSync(['docker', 'rm', '-f', cleanup.name], { stdout: 'ignore', stderr: 'ignore' });
+			Bun.spawnSync(['docker', 'rm', '-f', cleanup.name], {
+				stdout: 'ignore',
+				stderr: 'ignore',
+				env: liveProcessEnv(),
+			});
 		}
 		process.exit(signal === 'SIGINT' ? 130 : 143);
 	};

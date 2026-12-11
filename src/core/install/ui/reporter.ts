@@ -56,11 +56,6 @@ export function tuiReporter(app: App, showDone: ShowDone): RunReporter {
 		io: {
 			log: line,
 			warn: line,
-			showOnce: (lines) => {
-				app.run.shownOnce = [...app.run.shownOnce, ...lines];
-				app.draw();
-				return true;
-			},
 			step: (event) => {
 				if (event.phase === 'interrupted') interrupted = true;
 				applyStepEvent(app.run, event);
@@ -106,7 +101,6 @@ export function tuiReporter(app: App, showDone: ShowDone): RunReporter {
 					outcome,
 					mode: context.mode,
 					rootVerified: context.rootVerified,
-					shownOnce: app.run.shownOnce,
 					ending: context.ending,
 				},
 				outcome.exitCode,

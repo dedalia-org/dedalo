@@ -231,6 +231,21 @@ The data files are checked against `hierarchy.json` as for any import: a data
 file that was re-exported without exporting `hierarchy.json` again refuses with a
 checksum mismatch, and nothing changes.
 
+**A published hierarchy.** When your publication publishes the hierarchy, the
+re-import also withdraws the terms it removes from the public site — the terms
+your editors added, and any term the shipped data no longer contains — exactly
+as deleting each of them would. Each one is recorded in the publication ledger
+before anything is deleted, and the re-import is refused if one could not be
+recorded. Once the re-import has run, the terms are removed from the public site.
+A term the public site could not confirm stays pending in the ledger and is
+retried until it is gone. The result line says how many terms were withdrawn and
+how many are still pending. The re-imported terms keep their old published
+values until you publish the hierarchy again. The re-import is refused when the
+publication configuration cannot be read, because it cannot tell which terms are
+public. While a publication run is retrying pending removals, the re-import waits
+for it to finish; if the wait is too long, the re-import is refused and nothing
+changes, so run it again a little later.
+
 The same re-import applies when a hierarchy was installed **empty** and a later
 release ships its terms: the plain import refuses it and tells you to re-import
 it, because the only row it holds is the root created when it was activated.

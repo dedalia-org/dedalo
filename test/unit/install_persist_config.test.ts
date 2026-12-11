@@ -3,8 +3,8 @@
  *
  * DEDALO_INSTALL_PRIVATE_DIR redirects the installer's writes to a scratch dir
  * so the live ../private/.env is never touched. Asserts: the .env carries the
- * catalog's canonical key names (never a PHP_KEY_ALIASES spelling), is chmod 600, backs up an existing file on overwrite, `generated`
- * carries only NEW secrets, and the state flips to 'terminal_installing'.
+ * catalog's canonical key names (never a PHP_KEY_ALIASES spelling), is chmod 600, backs up an existing file on overwrite, mints
+ * no secret (RCY-184: no DEDALO_SALT_STRING; a prior one is preserved verbatim), and the state flips to 'terminal_installing'.
  *
  * `terminal_installing` is the ONLY status persistConfig writes (2026-10-12, the
  * browser wizard and its `configured` status removed —
@@ -75,10 +75,9 @@ const BASE_CFG = {
 };
 
 describe('persist_config (P2)', () => {
-	test('writes canonical key names, 0600, and generates the salt', async () => {
+	test('writes canonical key names, 0600, and mints NO salt (RCY-184)', async () => {
 		const result = await persistConfig({ ...BASE_CFG });
 		expect(result.ok).toBe(true);
-		expect(result.generated.DEDALO_SALT_STRING).toMatch(/^[0-9a-f]{64}$/);
 
 		const envPath = join(scratch, '.env');
 		const parsed = parseEnvFile(readFileSync(envPath, 'utf8'));
@@ -93,7 +92,8 @@ describe('persist_config (P2)', () => {
 		// over from PHP, never a second name the installer emits.
 		const aliasSpellings = new Set(Object.values(PHP_KEY_ALIASES));
 		expect(Object.keys(parsed).filter((key) => aliasSpellings.has(key))).toEqual([]);
-		expect(parsed.DEDALO_SALT_STRING).toBe(result.generated.DEDALO_SALT_STRING);
+		// The retired key is never written by a fresh install: no v7 code reads it.
+		expect(parsed.DEDALO_SALT_STRING).toBeUndefined();
 
 		// 0600 perms (owner-only).
 		expect(statSync(envPath).mode & 0o777).toBe(0o600);
@@ -133,8 +133,7 @@ describe('persist_config (P2)', () => {
 		writeFileSync(envPath, 'DEDALO_SALT_STRING=deadbeef\nOLD=1\n');
 		const result = await persistConfig({ ...BASE_CFG });
 		expect(result.ok).toBe(true);
-		// Salt preserved → NOT in `generated`.
-		expect(result.generated.DEDALO_SALT_STRING).toBeUndefined();
+		// Salt preserved verbatim (retired: kept, never regenerated, never owned).
 		const parsed = parseEnvFile(readFileSync(envPath, 'utf8'));
 		expect(parsed.DEDALO_SALT_STRING).toBe('deadbeef');
 		// A timestamped backup of the prior file exists.
@@ -182,7 +181,7 @@ describe('persist_config (P2)', () => {
 		expect(parsed.DEDALO_SALT_STRING).toBe('deadbeef');
 	});
 
-	test('diffusion enabled → diffusion keys + internal token written', async () => {
+	test('diffusion enabled → the catalog diffusion keys written (no internal token, no DB name)', async () => {
 		const result = await persistConfig({
 			...BASE_CFG,
 			diffusion: true,
@@ -194,14 +193,14 @@ describe('persist_config (P2)', () => {
 		});
 		expect(result.ok).toBe(true);
 		// OPS-04: the dead internal token is no longer minted (the control plane
-		// that used it was removed) — it must NOT appear in the generated secrets
-		// nor in the written .env.
-		expect(result.generated.DEDALO_DIFFUSION_INTERNAL_TOKEN).toBeUndefined();
+		// that used it was removed) — it must NOT appear in the written .env.
 		const parsed = parseEnvFile(readFileSync(join(scratch, '.env'), 'utf8'));
 		expect(parsed.DEDALO_DIFFUSION_INTERNAL_TOKEN).toBeUndefined();
 		expect(parsed.DEDALO_DIFFUSION_NATIVE).toBe('true');
 		expect(parsed.DEDALO_DIFFUSION_DB_USER).toBe('diff');
-		expect(parsed.DEDALO_DIFFUSION_DB_NAME).toBe('web_dedalo');
+		// RCY-184's class: no uncatalogued key — each publication names its own
+		// target database, so the mysql_database answer is never written.
+		expect(parsed.DEDALO_DIFFUSION_DB_NAME).toBeUndefined();
 	});
 
 	test('mailer enabled → the DEDALO_SMTP_* keys are written from the posted form', async () => {
@@ -621,14 +620,15 @@ describe('campaign 3: what a fresh install writes', () => {
 	test('C3-60: the written .env carries no PHP-era wording', async () => {
 		await persistConfig({ ...BASE_CFG });
 		const body = readFileSync(join(scratch, '.env'), 'utf8');
-		expect(body).toContain('DEDALO_SALT_STRING=');
+		// Floor: the file was written (a real body, not an empty pass).
+		expect(body).toContain('DB_NAME=');
 		expect(body).not.toMatch(/PHP|coexistence/i);
 	});
 
 	test('C3-44: a production --engine-only plan writes DEDALO_MEDIA_ACCESS_MODE=publication, as the host route does', () => {
 		const raw = { route: 'production', instance: 'museo', entity: 'museo', root_password: 'x' };
 		for (const engineOnly of [true, false]) {
-			const plan = buildInstallPlan({ ...raw, engine_only: engineOnly }, { salt: 's' });
+			const plan = buildInstallPlan({ ...raw, engine_only: engineOnly });
 			const entries = plan.env.flatMap((section) => section.entries);
 			expect(entries.find((item) => item.key === 'DEDALO_MEDIA_ACCESS_MODE')?.value).toBe(
 				'publication',
@@ -727,7 +727,7 @@ const R = ${JSON.stringify(REPO)};
 const answers = JSON.parse(process.env.ZZ_ANSWERS);
 const { buildInstallPlan, cliBootEnv } = await import(R + '/src/core/install/install_plan.ts');
 const { seedProcessEnv } = await import(R + '/src/config/env.ts');
-seedProcessEnv(cliBootEnv(buildInstallPlan(answers, { salt: 's' })));
+seedProcessEnv(cliBootEnv(buildInstallPlan(answers)));
 const d = await import(R + '/src/core/install/directories.ts');
 const report = d.checkDirectories({ create: true, mediaRoot: answers.media_path });
 console.log(JSON.stringify({ paths: d.installDirectoryPaths(), dirs: report.dirs }));
@@ -760,7 +760,7 @@ function runChild(answers: Record<string, unknown>, privateDir: string): ChildRe
 
 /** The .env's DEDALO_BACKUP_DIR as the plan writes it. */
 function envBackupDir(answers: Record<string, unknown>): string {
-	const plan = buildInstallPlan(answers, { salt: 's' });
+	const plan = buildInstallPlan(answers);
 	const entry = plan.env
 		.flatMap((section) => section.entries)
 		.find((e) => e.key === 'DEDALO_BACKUP_DIR');

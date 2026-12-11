@@ -430,13 +430,13 @@ $RU /usr/bin/env HOME="$DIR" "/opt/dedalo/bun/$PIN/bun" run --cwd "$DIR/dedalo" 
 
 Run this way, at a terminal and without `--execute`, the installer **asks** for the `root` password (hidden, typed twice, checked against the policy). The password never appears on a command line or in the environment. For an unattended run, add `--execute --secrets-stdin` and pipe the secrets in as one JSON object, `{"root_password":"…"}`, plus `mysql_password` or `smtp_pass` when diffusion or the mailer is on. See [Installer reference › Secrets](installer_reference.md#secrets). Avoid `DEDALO_INSTALL_ROOT_PASSWORD` here: exported in your shell, the password stays in its environment for every later command on this page (and `sudo` does not hand it to the installer anyway), and typed inline it lands in the shell history.
 
-The run prints the generated `DEDALO_SALT_STRING` **once**. Keep it with your backups.
+The run generates no secret for you to keep: the stored user passwords carry their own salt.
 
 **Verify:**
 
 ```shell
 $RU /usr/bin/env HOME="$DIR" "/opt/dedalo/bun/$PIN/bun" run --cwd "$DIR/dedalo" "$DIR/dedalo/scripts/install.ts" --status --json
-# {"exists":true,"outcome":"complete","failed_step":null,"needs":[],"salt_generated":true,"running":null}
+# {"exists":true,"outcome":"complete","failed_step":null,"needs":[],"running":null}
 ```
 
 If it fails, fix the cause and run the same command with `--resume`. A database it filled is undone with `--abort --confirm-database dedalo_<i>`, which resets it to empty and refuses a completed install.
@@ -550,7 +550,7 @@ User=@@USER@@
 Group=@@GROUP@@
 Environment="DEDALO_BACKUP_STATE_DIR=@@BACKUP_DIR@@/state"
 ExecStart=
-ExecStart=/opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-backup-alert.sh dedalo-backup@@@INSTANCE@@.service
+ExecStart=/opt/dedalo/instances/@@INSTANCE@@/bin/dedalo-backup-alert.sh --mail-conf /etc/dedalo/backup-alert.conf dedalo-backup@@@INSTANCE@@.service
 EOF
 sudo install -d -m 0755 "/etc/systemd/system/dedalo-ts-rollback@$I.service.d"
 render <<'EOF' | sudo tee "/etc/systemd/system/dedalo-ts-rollback@$I.service.d/10-dedalo-install.conf" >/dev/null
@@ -701,10 +701,8 @@ render <<'EOF' | sudo tee "/etc/nginx/conf.d/dedalo-$I.conf" >/dev/null
 # compares this file with its own render: change the answers and re-run the installer;
 # a by-hand host edits it only where manual_install.md says.
 
-map $http_content_range $dedalo_@@INSTANCE@@_api_key { "" $binary_remote_addr; default ""; }
-map $http_content_range $dedalo_@@INSTANCE@@_upload_key { "" ""; default $binary_remote_addr; }
-limit_req_zone $dedalo_@@INSTANCE@@_api_key zone=dedalo_@@INSTANCE@@_api:10m rate=20r/s;
-limit_req_zone $dedalo_@@INSTANCE@@_upload_key zone=dedalo_@@INSTANCE@@_upload:10m rate=100r/s;
+limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_api:10m rate=20r/s;
+limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_upload:10m rate=100r/s;
 upstream dedalo_@@INSTANCE@@ { server unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock; }
 
 server {
@@ -827,11 +825,16 @@ The full site serves HTTPS, the API routes to the socket, the published client a
 
 If you skipped [`host_web_http`](#manual-host_web_http) (your institution's certificate), add the web server's user to the service group and create `/var/www/empty` (Apache) first, as shown there.
 
-**nginx: the media rules.** nginx never includes the rule files from the media tree, which the service user writes. It includes root-owned copies that a script validates first. One host-wide file includes the media map, whose variables are global to nginx. Write it only if no other instance on this host has written it already:
+**The media rules.** The web server never reads the rule files in the media tree, which the service user writes. A script run as root renders its own copy of them: it accepts a file only if it is this release's rules, with only the values the engine fills in changed, and refuses anything else. The site always includes that copy. With `DEDALO_MEDIA_ACCESS_MODE=false` the copy holds only the hardening (no access gate), so the site is the same in every mode, and changing the mode later means running this command again, never editing the site. On Apache, add `--apache`, and use `/etc/apache2/dedalo` (Debian and Ubuntu) or `/etc/httpd/dedalo` (RHEL family) in place of `/etc/nginx/dedalo`:
 
 ```shell
 sudo install -d -o root -g root -m 0755 /etc/nginx/dedalo
-sudo /opt/dedalo/instances/$I/bin/dedalo-media-rules.sh --source "/srv/dedalo/$I/dedalo/media" --dest "/etc/nginx/dedalo/$I"
+sudo /opt/dedalo/instances/$I/bin/dedalo-media-rules.sh --source "/srv/dedalo/$I/dedalo/media" --dest "/etc/nginx/dedalo/$I" --media-dir media
+```
+
+On nginx, one host-wide file includes the media map, whose variables are global to nginx. Write it only if no other instance on this host has written it already:
+
+```shell
 if ! test -e /etc/nginx/conf.d/dedalo-00-media-map.conf; then
   MAP_OWNER=true   # this instance writes the map: its host record says so
   render <<'EOF' | sudo tee /etc/nginx/conf.d/dedalo-00-media-map.conf >/dev/null
@@ -846,7 +849,7 @@ fi
 
 When the file exists, it names another instance's copy. Both instances must run the same release, because the map is shared.
 
-**The site file, nginx** (Let's Encrypt, media gate on):
+**The site file, nginx** (Let's Encrypt):
 
 ```shell
 render <<'EOF' | sudo tee "/etc/nginx/conf.d/dedalo-$I.conf" >/dev/null
@@ -857,10 +860,8 @@ render <<'EOF' | sudo tee "/etc/nginx/conf.d/dedalo-$I.conf" >/dev/null
 # compares this file with its own render: change the answers and re-run the installer;
 # a by-hand host edits it only where manual_install.md says.
 
-map $http_content_range $dedalo_@@INSTANCE@@_api_key { "" $binary_remote_addr; default ""; }
-map $http_content_range $dedalo_@@INSTANCE@@_upload_key { "" ""; default $binary_remote_addr; }
-limit_req_zone $dedalo_@@INSTANCE@@_api_key zone=dedalo_@@INSTANCE@@_api:10m rate=20r/s;
-limit_req_zone $dedalo_@@INSTANCE@@_upload_key zone=dedalo_@@INSTANCE@@_upload:10m rate=100r/s;
+limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_api:10m rate=20r/s;
+limit_req_zone $binary_remote_addr zone=dedalo_@@INSTANCE@@_upload:10m rate=100r/s;
 upstream dedalo_@@INSTANCE@@ { server unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock; }
 
 server {
@@ -901,8 +902,10 @@ server {
 	add_header X-Content-Type-Options "nosniff" always;
 	add_header X-Frame-Options "SAMEORIGIN" always;
 	add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-	# The media gate: a root-owned, validated copy of the rules the engine generates
-	# (deploy/dedalo-media-rules.sh — never the instance-writable file itself).
+	# The media gate: root's own render of the rules the engine generates
+	# (deploy/dedalo-media-rules.sh — never the instance-writable file itself). Always
+	# included: with the gate off it is the OFF render (hardening, no access gate), so
+	# turning the gate on is a copy refresh, never a new site (RCY-058).
 	include /etc/nginx/dedalo/@@INSTANCE@@/media_protection.conf;
 	open_file_cache off;
 	location = /health {
@@ -915,12 +918,12 @@ server {
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
 		limit_req zone=dedalo_@@INSTANCE@@_api burst=40 nodelay;
-		limit_req zone=dedalo_@@INSTANCE@@_upload burst=100 nodelay;
 		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 		proxy_set_header X-Forwarded-Proto $scheme;
 		proxy_read_timeout 300s;
 		proxy_send_timeout 300s;
 		proxy_buffering off;
+		proxy_request_buffering off;
 	}
 	location ^~ /__dedalo_upload/ {
 		proxy_pass http://dedalo_@@INSTANCE@@;
@@ -929,13 +932,13 @@ server {
 		internal;
 		client_max_body_size 288m;
 		rewrite ^/__dedalo_upload(/.*)$ $1 break;
-		limit_req zone=dedalo_@@INSTANCE@@_api burst=40 nodelay;
 		limit_req zone=dedalo_@@INSTANCE@@_upload burst=100 nodelay;
 		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 		proxy_set_header X-Forwarded-Proto $scheme;
 		proxy_read_timeout 300s;
 		proxy_send_timeout 300s;
 		proxy_buffering off;
+		proxy_request_buffering off;
 	}
 	location /dedalo/lib/ {
 		proxy_pass http://dedalo_@@INSTANCE@@;
@@ -997,6 +1000,11 @@ server {
 	location = /dedalo/ { return 302 /dedalo/core/page/; }
 	location = /dedalo/core { return 302 /dedalo/core/page/; }
 	location = /dedalo/core/ { return 302 /dedalo/core/page/; }
+	location ~ "^/dedalo/(?!media/)(?:[^/]+/)*(?:[^/]*\.x?html?)?$" {
+		proxy_pass http://dedalo_@@INSTANCE@@;
+		proxy_http_version 1.1;
+		proxy_set_header Host $host;
+	}
 	location /dedalo/ {
 		alias /srv/dedalo/@@INSTANCE@@/client/dedalo/;
 		etag on;
@@ -1022,7 +1030,7 @@ server {
 EOF
 ```
 
-**The site file, Apache** (Let's Encrypt, media gate on):
+**The site file, Apache** (Let's Encrypt; on the RHEL family the `Include` names `/etc/httpd/dedalo/…`):
 
 ```shell
 render <<'EOF' | sudo tee "$SITE" >/dev/null   # SITE: the Apache line of your system (Debian/Ubuntu sites-available, RHEL family conf.d)
@@ -1091,22 +1099,22 @@ render <<'EOF' | sudo tee "$SITE" >/dev/null   # SITE: the Apache line of your s
 	ProxyPass /dedalo/export/artifact/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/export/artifact/
 	ProxyPassReverse /health unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/health
 	ProxyPass /dedalo/media !
+	# The app page and every HTML document: the engine (its Content-Security-Policy — RCY-057).
+	ProxyPassMatch "^(/dedalo/(?!media/)(?:[^/]+/)*(?:[^/]*\.x?html?)?)$" "unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost$1"
 	ProxyPass /dedalo !
 	RedirectMatch 302 "^/dedalo/?$" /dedalo/core/page/
 	RedirectMatch 302 "^/dedalo/core/?$" /dedalo/core/page/
 	RedirectMatch 302 "^/$" /dedalo/core/page/
 	Alias /dedalo/media /srv/dedalo/@@INSTANCE@@/dedalo/media
 	<Directory /srv/dedalo/@@INSTANCE@@/dedalo/media>
-		# The generated .htaccess IS the gate: without these overrides it is ignored, OPEN.
-		# Only what it uses — never All (the instance user writes it).
-		AllowOverride AuthConfig FileInfo Options=Indexes,ExecCGI
+		AllowOverride None
 		Options -Indexes -ExecCGI -FollowSymLinks +SymLinksIfOwnerMatch
 		Require all granted
+		# The media gate: root's own render of the engine's .htaccess (deploy/dedalo-media-rules.sh
+		# --apache — RCX-245). The instance's own .htaccess is never read (AllowOverride None);
+		# always included — with the gate off it is the OFF render (RCY-058).
+		Include /etc/apache2/dedalo/@@INSTANCE@@/media_protection.conf
 	</Directory>
-	# Merged after every .htaccess: whatever the media tree says, no listing, no CGI.
-	<Location "/dedalo/media/">
-		Options -Indexes -ExecCGI -FollowSymLinks +SymLinksIfOwnerMatch
-	</Location>
 	Alias /dedalo /srv/dedalo/@@INSTANCE@@/client/dedalo
 	<Directory /srv/dedalo/@@INSTANCE@@/client/dedalo>
 		Options -Indexes -FollowSymLinks +SymLinksIfOwnerMatch
@@ -1123,25 +1131,10 @@ EOF
 sudo a2ensite "dedalo-$I"                             # Debian and Ubuntu only, if not done in host_web_http
 ```
 
-Three variations of these files:
+Two variations of these files:
 
 - **Your institution's certificate.** Put its two paths on the `ssl_certificate`/`ssl_certificate_key` lines (or `SSLCertificateFile`/`SSLCertificateKeyFile` on Apache), and delete the challenge lines from the plain-HTTP server: the `location ^~ /.well-known/acme-challenge/ { … }` block on nginx; the `Alias /.well-known/…` line, its `<Directory …>` block and the `RewriteCond` line on Apache.
-- **`DEDALO_MEDIA_ACCESS_MODE=false`** (no media gate): see below, and skip the media rules above.
 - **Ports other than 80 and 443.** Change the `listen` and `<VirtualHost>` ports, and add the HTTPS port to the redirect (`https://$host:8443$request_uri`). Apache also needs a `Listen` line in its global configuration.
-
-**Without the media gate**, the installer writes two other lines in place of the gate's three. On nginx, replace the two `# The media gate: …` comment lines and the `include …/media_protection.conf;` line with:
-
-```nginx
-	# MEDIA ACCESS CONTROL IS OFF (media_access_mode false): every media file is public.
-	location /dedalo/media/ { open_file_cache off; }
-```
-
-On Apache, replace the two `# The generated .htaccess IS the gate: …` comment lines and the `AllowOverride AuthConfig …` line with:
-
-```apache
-		# MEDIA ACCESS CONTROL IS OFF (media_access_mode false): every media file is public.
-		AllowOverride None
-```
 
 **The catch-all site (nginx).** A web server answers a name no site declares with its default site, which on a host with only Dédalo sites would be an instance. On nginx, one host-wide site, written once, takes that place for ports 80 and 443 and serves nothing ([The catch-all site](reverse_proxy.md#the-catch-all-site)). Skip it when this instance uses other ports, or when the file already exists (another instance wrote it). Apache needs no such file: each of its virtual hosts above refuses any `Host` but its own with `421`.
 
@@ -1235,7 +1228,7 @@ EOF
 
 `"selinux_module"` is rendered from `$SELINUX_MODULE` (set with the variables): `true` whenever [`host_selinux`](#manual-host_selinux) applied on this host (the RHEL family, SELinux `Enforcing` or `Permissive`), whether you loaded the policy module or found it already loaded. The flag means *this instance uses the module*, and an installer `--abort` of another instance keeps the module only while a record says so. `"nginx_map_owner"` is rendered from `$MAP_OWNER`: `true` when [`host_web_site`](#manual-host_web_site) wrote `/etc/nginx/conf.d/dedalo-00-media-map.conf` for this instance, `false` when another instance had written it, and always `false` on Apache. In a shell other than the one that wrote the map, set `MAP_OWNER=true` by hand before rendering the record. Set `"catch_all": false` on Apache, if this instance uses other ports than 80 and 443, or if you skipped the catch-all because the file is not the installer's: the flag counts the instances that use the catch-all, and an `--abort` of another instance removes it only when no record says `true`. `"media"` stays as printed: on this page `MEDIA_PATH` is always `/srv/dedalo/<i>/dedalo/media`.
 
-The record also lets the installer judge this instance's units when it upgrades a shared template for another instance on the host: there is no install record to re-render from, so it compares the drop-ins and the manifest of [`host_units`](#manual-host_units) with what this page writes for the values in the record (`bun_pin` included). Keep them as printed. When a later release changes them, the installer keeps the earlier template and names the files to rewrite from that release's page; rewrite them, run `sudo systemctl daemon-reload`, and the next re-render of any instance upgrades the template ([Several instances › Re-rendering the units](multi_instance.md#re-rendering-the-units)).
+The record also lets the installer judge this instance's units when it upgrades a shared template for another instance on the host: there is no install record to re-render from, so it compares the drop-ins and the manifest of [`host_units`](#manual-host_units) with what this page writes for the user, group and folders in the record, the runtime its server drop-in's `ExecStart` names and the `DEDALO_PROXY_BODY_LIMITS` record that drop-in carries. Keep them as printed. The record's `bun_pin` is what an `--abort` of another instance counts before it removes a shared runtime: if you move this instance to another Bun pin, update `bun_pin` too. When a later release changes them, the installer keeps the earlier template and names the files to rewrite from that release's page; rewrite them, run `sudo systemctl daemon-reload`, and the next re-render of any instance upgrades the template ([Several instances › Re-rendering the units](multi_instance.md#re-rendering-the-units)).
 
 ## After the install
 

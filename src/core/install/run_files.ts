@@ -118,9 +118,8 @@ export function envBackups(dir: string = installPrivateDir()): string[] {
 /**
  * persist_config's VERIFY — config-free (the resume decides where its secrets
  * come from BEFORE config is frozen): the .env parses; every non-secret entry
- * the plan renders is present with the plan's value; DEDALO_SALT_STRING is
- * there; the install status says the config was written by an install. The
- * status is the CALLER's read (server_state.ts): this module stays off the
+ * the plan renders is present with the plan's value; the install status says
+ * the config was written by an install. The status is the CALLER's read (server_state.ts): this module stays off the
  * server-state module, which the host route's root process never loads.
  */
 export function persistedConfigMatches(
@@ -141,8 +140,9 @@ function envProblem(plan: PlanFile, env: Readonly<Record<string, string>>): stri
 	const differing = plan.env_entries
 		.filter((entry) => env[entry.key] !== entry.value)
 		.map((entry) => entry.key);
-	if (differing.length > 0) return `.env differs from the plan: ${differing.join(', ')}`;
-	return (env.DEDALO_SALT_STRING ?? '') === '' ? '.env has no DEDALO_SALT_STRING' : null;
+	// No key OUTSIDE the plan is required (RCY-184: the retired DEDALO_SALT_STRING
+	// was, though nothing reads it — a prior one is kept, never demanded).
+	return differing.length > 0 ? `.env differs from the plan: ${differing.join(', ')}` : null;
 }
 
 /** The install statuses a written install config can carry. */

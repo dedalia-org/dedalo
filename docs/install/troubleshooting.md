@@ -248,6 +248,19 @@ sudo -u postgres psql -c 'SHOW server_version;'
 
 **Fix.** Point at an empty database. If you are certain the contents are disposable, drop and re-create it (on the Developer route, `dropdb` and `createdb`). Be certain first: a populated database usually means *somebody already installed here*. On the Production route with `--db-mode create`, the installer creates the database itself and the System check refuses a name that exists.
 
+### `database '<db>' is not UTF8 (its encoding is …) — Dédalo needs UTF8`
+
+**Cause.** The database was created with the cluster's default encoding — `SQL_ASCII` on a cluster initialised under `LANG=C`, `LATIN1` under a Latin locale — and not with UTF8. Dédalo refuses it at every door: the installer before it writes anything, and the server at boot (it exits `78`, see [below](#the-database-is-not-utf8-at-boot)). On `SQL_ASCII`, accent- and case-insensitive search quietly misses records and PostgreSQL stops checking the encoding of what is written.
+
+**Fix.** The installer only installs into an empty database, so drop it and create it again as UTF8. `TEMPLATE template0` is required: PostgreSQL refuses a different encoding copied from `template1`.
+
+```sql
+DROP DATABASE <db>;
+CREATE DATABASE <db> OWNER <db user> ENCODING 'UTF8' TEMPLATE template0;
+```
+
+From the shell: `createdb -E UTF8 -T template0 -O <db user> <db>`. On the Production route with `--db-mode create`, the installer creates the database UTF8 itself.
+
 ### `the install role does not own database '<db>'`
 
 **Cause.** The seed restore marks the database as this install's (its comment), which only the owner may write.
@@ -334,6 +347,20 @@ The systemd units do **not** restart a server that exits 78
 (`RestartPreventExitStatus=78`): the unit stays `failed` until you fix the cause
 and `systemctl start` it. A container under `restart: unless-stopped` is
 restarted by Docker (about once a minute) and prints the same line each time.
+
+### The database is not UTF8 at boot
+
+**Cause.** The server exits `78` with `[boot] REFUSED — database '<db>' is not UTF8 (its encoding is SQL_ASCII) …`. The database `DB_NAME` names was created with another encoding: an install made before the installer refused that, a database made by hand, or a restore into one. The server refuses it before any migration or write, because every request served would add data that must later be converted. A database that does not answer at all is not refused: the server boots and `/health` reports the database down.
+
+**Fix.** Move the data into a new UTF8 database, then point `DB_NAME` at it. With the server stopped:
+
+```shell
+pg_dump -Fc -f <db>.dump <db>
+createdb -E UTF8 -T template0 -O <db user> <new db>
+pg_restore -d <new db> <db>.dump
+```
+
+The SQL form of the second line is `CREATE DATABASE <new db> OWNER <db user> ENCODING 'UTF8' TEMPLATE template0`. If the restore reports `invalid byte sequence for encoding "UTF8"`, the old database holds bytes that are not UTF8, and those rows must be converted before the restore succeeds. Set `DB_NAME=<new db>` in `../private/.env` and start the server. The systemd units do not restart a server that exits `78`: start it once the fix is in.
 
 ### `Config keys RETIRED and not renamed: …`
 

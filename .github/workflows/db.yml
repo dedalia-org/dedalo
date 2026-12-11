@@ -148,7 +148,10 @@ jobs:
       # (its perl wrapper) — so the leg runs on both hosts at one floor. Cost: the job
       # sees the ephemeral VM's process list; it cannot signal it (another uid).
       # ci_workflow_tripwire pins this option on the db job.
-      options: --user 1001 --pid=host --shm-size 1g
+      # --group-add 100 (RCY-414): one SUPPLEMENTARY group (gid 100, not the primary 0),
+      # so install_host_ip_claims_native leg D can tell a chgrp from no chgrp — a runner
+      # without one fails that leg, never skips it. ci:local --docker sets the same group.
+      options: --user 1001 --group-add 100 --pid=host --shm-size 1g
     # In a container job a service is reached by its NAME, not localhost (the tier
     # scripts default DB_HOST to 127.0.0.1 — hosted_env.sh — and honour this).
     env:

@@ -1,0 +1,694 @@
+/**
+ * THE MEDIA RULES REACH ROOT'S WEB SERVER ONLY AS ROOT'S OWN RENDER
+ * (deploy/dedalo-media-rules.sh, EXECUTED — RCY-189/194/205/186, RCX-084/246/248,
+ * owner ruling RCX-245 2026-12-10).
+ *
+ * The engine generates its media gate into MEDIA_PATH (service-user-writable);
+ * root's web server parses whatever its site includes as ROOT. The copy root
+ * installs is therefore root's render of THIS release's generator templates
+ * (generated into the script by scripts/media_rules_templates.ts), and the
+ * instance's file must be byte-equal to it, holes aside. This gate:
+ *
+ *   (1) the template region in the script IS the generator's current render
+ *       (a protection.ts change without a re-render is red here, never an
+ *       install that refuses every instance's rules);
+ *   (2) every artifact the generator writes — nginx server + map, Apache
+ *       .htaccess, every mode, qualities, addons, another media dir — is
+ *       accepted and copied byte-equal;
+ *   (3) at install (before the first boot) an absent file renders the OFF
+ *       artifact (the site always includes the copy — RCY-058), never a missing
+ *       include; (3b) under --require-source (every refresh of a live instance)
+ *       absence is REFUSED and the previous gate stays (absent ⇒ OFF failed open);
+ *   (4) every attack is refused with NOTHING installed and none of the file's
+ *       bytes echoed: directives the generator never writes, a file-existence
+ *       oracle on a request variable (RCY-189), a `location /` (RCY-205), a
+ *       prefix outside the root-fact media dir (RCY-194), a tampered map
+ *       (RCX-248), addons outside the closed grammar (RCX-245), a symlink, a
+ *       FIFO or an oversized source (RCY-186);
+ *   (5) `--test`: a failing web-server test puts the previous copies back.
+ *
+ * The real-Apache drill (the Include under AllowOverride None, a planted
+ * `.htaccess` ignored) is test/unit/web_site_gate_drill.test.ts (c).
+ */
+
+import { afterAll, describe, expect, test } from 'bun:test';
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	truncateSync,
+	writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+	generatedRegion,
+	MEDIA_RULES_SCRIPT,
+	withRegion,
+} from '../../scripts/media_rules_templates.ts';
+import { sameMapRules } from '../../src/core/install/host/web/nginx.ts';
+import {
+	buildHtaccess,
+	buildNginxConf,
+	buildNginxMap,
+	validateHtaccessAddons,
+} from '../../src/core/media/protection.ts';
+
+const SERVER = 'dedalo_media_protection.nginx.conf';
+const MAP = 'dedalo_media_protection_map.nginx.conf';
+const HTACCESS = '.htaccess';
+const base = mkdtempSync(join(tmpdir(), 'dedalo_media_rules_'));
+afterAll(() => rmSync(base, { recursive: true, force: true }));
+
+type Mode = 'off' | 'private' | 'publication';
+const QUALITIES = ['1.5MB', 'thumb', 'original'];
+const ADDONS = [
+	'# a comment the operator wrote',
+	'RewriteCond %{HTTP_REFERER} ^https://museum\\.example\\.org/ [NC]',
+	'RewriteRule ^image/thumb/ - [L]',
+	'AddHandler default-handler .txt .md',
+	// the CORS shape (engine grammar): balanced IfModule, a DEDALO_* env, a CORS header on it
+	'<IfModule mod_headers.c>',
+	'\tSetEnvIf Origin "^https://museum\\.example\\.org$" DEDALO_CORS_ORIGIN=$0',
+	'\tHeader always set Access-Control-Allow-Origin "%{DEDALO_CORS_ORIGIN}e" env=DEDALO_CORS_ORIGIN',
+	'\tHeader merge Vary Origin',
+	'</IfModule>',
+];
+
+/** The configured root the generator names in its marker probes. */
+const generatorRoot = /if \(!?-f (\S+)\/\.publication\//.exec(buildNginxConf('private'))?.[1] ?? '';
+const atSource = (text: string, source: string) => text.split(generatorRoot).join(source);
+
+const nginxServer = (mode: Mode) => buildNginxConf(mode, mode === 'publication' ? QUALITIES : []);
+const htaccess = (mode: Mode, addons: string[] = []) =>
+	buildHtaccess(mode, mode === 'publication' ? QUALITIES : [], addons);
+
+interface Run {
+	code: number | null;
+	err: string;
+	out: string;
+	dest: string;
+	source: string;
+}
+
+/**
+ * One run of the script. `files` maps a file name in the source dir to its text
+ * (written with the source dir as the media root) or to a builder; `args` adds flags.
+ */
+/** How a run is spawned: a wrapper argv before the script, extra PATH dirs first. */
+interface Spawn {
+	wrap?: string[];
+	pathFirst?: string;
+}
+
+function run(
+	files: Record<string, string | ((source: string) => void)>,
+	args: string[] = [],
+	prepare?: (dest: string) => void,
+	spawn: Spawn = {},
+): Run {
+	const dir = mkdtempSync(join(base, 'case_'));
+	const source = join(dir, 'source');
+	const dest = join(dir, 'dest');
+	mkdirSync(source);
+	for (const [name, content] of Object.entries(files)) {
+		if (typeof content === 'function') content(source);
+		else writeFileSync(join(source, name), atSource(content, source));
+	}
+	prepare?.(dest);
+	const proc = Bun.spawnSync(
+		[...(spawn.wrap ?? ['sh']), MEDIA_RULES_SCRIPT, '--source', source, '--dest', dest, ...args],
+		{
+			env: { PATH: `${spawn.pathFirst ? `${spawn.pathFirst}:` : ''}/usr/bin:/bin`, TMPDIR: dir },
+			stdout: 'pipe',
+			stderr: 'pipe',
+		},
+	);
+	return {
+		code: proc.exitCode,
+		err: proc.stderr.toString(),
+		out: proc.stdout.toString(),
+		dest,
+		source,
+	};
+}
+
+const copied = (r: Run, name = 'media_protection.conf') => readFileSync(join(r.dest, name), 'utf8');
+
+/** A refusal: exit 1, REFUSED, nothing installed, and the planted marker never echoed. */
+function expectRefused(r: Run, marker?: string): void {
+	expect(r.code, r.err).toBe(1);
+	expect(r.err).toContain('REFUSED');
+	expect(existsSync(join(r.dest, 'media_protection.conf'))).toBe(false);
+	expect(existsSync(join(r.dest, 'media_protection_map.conf'))).toBe(false);
+	if (marker !== undefined) expect(r.err + r.out).not.toContain(marker);
+}
+
+// ── (1) the templates are the generator's current render ────────────────────
+
+test('(1) the template region in deploy/dedalo-media-rules.sh is the generator render (bun run scripts/media_rules_templates.ts)', () => {
+	const script = readFileSync(MEDIA_RULES_SCRIPT, 'utf8');
+	expect(withRegion(script, generatedRegion())).toBe(script);
+});
+
+test('(1) positive control: a generator change makes the region stale', () => {
+	const script = readFileSync(MEDIA_RULES_SCRIPT, 'utf8');
+	const drifted = script.replace('# 3. Default deny:', '# 3. Default deny (edited):');
+	expect(drifted).not.toBe(script);
+	expect(withRegion(drifted, generatedRegion())).not.toBe(drifted);
+});
+
+test('the generated root is known (the marker probes name it)', () => {
+	expect(generatorRoot.startsWith('/')).toBe(true);
+});
+
+// ── (2) every generator artifact accepted byte-equal ────────────────────────
+
+describe('(2) nginx: every artifact the generator writes is copied byte-equal', () => {
+	for (const mode of ['off', 'private', 'publication'] as const) {
+		test(`mode ${mode}`, () => {
+			const r = run({ [SERVER]: nginxServer(mode), [MAP]: buildNginxMap() });
+			expect(r.code, r.err).toBe(0);
+			expect(copied(r)).toBe(atSource(nginxServer(mode), r.source));
+			expect(copied(r, 'media_protection_map.conf')).toBe(buildNginxMap());
+		});
+	}
+	test('publication with one quality, a dotted one, a sub-folder quality among several', () => {
+		for (const q of [['thumb'], ['1.5MB'], ['thumb/web', '1.5MB', 'x_y-z']]) {
+			const text = buildNginxConf('publication', q);
+			const r = run({ [SERVER]: text, [MAP]: buildNginxMap() });
+			expect(r.code, r.err).toBe(0);
+			expect(copied(r)).toBe(atSource(text, r.source));
+		}
+	});
+	// TEMPLATE_VERSION 7: rule B's refused-name list grows per folder, so it is judged by
+	// GRAMMAR — literal case-classed names only; regex smuggled into it is refused.
+	test('v7 refused-name list: literal names accepted, any regex in it refused', () => {
+		const text = buildNginxConf('publication', ['thumb/web', '1.5MB']);
+		expect(text).toContain('|[wW][eE][bB])/)');
+		for (const smuggled of ['|.*)/)', '|[^/]+)/)', '|(?:x))/)', '|)/)']) {
+			const r = run({
+				[SERVER]: text.replace('|[wW][eE][bB])/)', smuggled),
+				[MAP]: buildNginxMap(),
+			});
+			expect(r.code, smuggled).toBe(1);
+			expect(r.err, smuggled).toContain('not literal folder names');
+		}
+	});
+	test('another media dir (a root fact: --media-dir), its prefix under it', () => {
+		const server = nginxServer('private').split('/dedalo/media/').join('/dedalo/m2/');
+		const map = buildNginxMap().split('/dedalo/media/image/').join('/dedalo/m2/image/');
+		const r = run({ [SERVER]: server, [MAP]: map }, ['--media-dir', 'm2']);
+		expect(r.code, r.err).toBe(0);
+		expect(copied(r)).toBe(atSource(server, r.source));
+		expect(copied(r, 'media_protection_map.conf')).toBe(map);
+	});
+});
+
+describe('(2) Apache (--apache): every .htaccess the generator writes is copied byte-equal', () => {
+	for (const mode of ['off', 'private', 'publication'] as const) {
+		for (const addons of mode === 'off' ? [[]] : [[], ADDONS]) {
+			test(`mode ${mode}${addons.length > 0 ? ' + addons' : ''}`, () => {
+				const text = htaccess(mode, addons);
+				const r = run({ [HTACCESS]: text }, ['--apache']);
+				expect(r.code, r.err).toBe(0);
+				expect(copied(r)).toBe(atSource(text, r.source));
+				expect(existsSync(join(r.dest, 'media_protection_map.conf'))).toBe(false);
+			});
+		}
+	}
+});
+
+// ── (3) an absent file renders OFF ──────────────────────────────────────────
+
+test('(3) nginx, both files absent: the OFF server rules + the default map', () => {
+	const r = run({});
+	expect(r.code, r.err).toBe(0);
+	const off = copied(r);
+	expect(off).toContain(
+		'# config-hash: 0000000000000000000000000000000000000000000000000000000000000000',
+	);
+	expect(off).not.toContain('.publication/auth/');
+	expect(off).toContain('/dedalo/media/ {');
+	expect(copied(r, 'media_protection_map.conf')).toContain('/dedalo/media/image/');
+});
+
+test('(3) Apache, .htaccess absent: the OFF hardening render', () => {
+	const r = run({}, ['--apache']);
+	expect(r.code, r.err).toBe(0);
+	const off = copied(r);
+	expect(off).not.toContain('RewriteRule ^ - [R=404,L]');
+	expect(off.replace(/# config-hash: \S+/, '')).toBe(
+		atSource(htaccess('off'), r.source).replace(/# config-hash: \S+/, ''),
+	);
+});
+
+// Round 2 #1: a REFRESH of a live instance never renders OFF for an absent file — the
+// gate it would replace stays (a booted engine writes its file in every mode).
+describe('(3b) --require-source (every refresh): an absent file is refused, the previous gate stays', () => {
+	for (const [label, files, extra] of [
+		['nginx, server file absent', { [MAP]: buildNginxMap() }, []],
+		['nginx, map absent', { [SERVER]: nginxServer('private') }, []],
+		['Apache, .htaccess absent', {}, ['--apache']],
+	] as [string, Record<string, string>, string[]][]) {
+		test(label, () => {
+			const reload = join(mkdtempSync(join(base, 'bin_')), 'web');
+			writeFileSync(reload, '#!/bin/sh\necho reloaded >&2\nexit 0\n');
+			chmodSync(reload, 0o755);
+			const r = run(
+				files,
+				[...extra, '--require-source', '--reload', reload, 'zz-none'],
+				(dest) => {
+					mkdirSync(dest);
+					writeFileSync(join(dest, 'media_protection.conf'), 'the private gate\n');
+				},
+			);
+			expect(r.code).toBe(1);
+			expect(r.err).toContain('is absent — a booted engine writes it in every mode');
+			expect(copied(r)).toBe('the private gate\n');
+			expect(r.err).not.toContain('reloaded');
+		});
+	}
+	test('control: without --require-source (the install, before the first boot) absent renders OFF', () => {
+		expect(run({}).code).toBe(0);
+	});
+});
+
+// ── (4) attacks: refused, nothing installed, nothing echoed ─────────────────
+
+describe('(4) nginx server scope: anything that is not the release text is refused', () => {
+	const ATTACKS: [string, string][] = [
+		['an include', 'include /etc/nginx/secrets.conf;'],
+		['a log written as root', 'access_log /etc/ld.so.preload;'],
+		['a log format', "log_format x '$request';"],
+		['a second statement after a whitelisted one', 'add_header X "a" always; include /x;'],
+		['a server block', 'server { listen 80; server_name other.example.org; }'],
+		['an alias', 'location /x { alias /etc/; }'],
+		['a location / (breaks nginx -t host-wide — RCY-205)', 'location / { return 200; }'],
+		[
+			'a marker probe outside this instance',
+			'if (-f /srv/dedalo/other/.publication/auth/$x) { set $dd_pass 1; }',
+		],
+		[
+			'a file-existence oracle on a request header (RCY-189)',
+			'if (-f /etc/$http_x_probe) { return 204; }',
+		],
+		['an unterminated quote', 'add_header X "open'],
+		[
+			"a single quote that spans lines (RCX-084's payload)",
+			'location ~ \'a {\nadd_header X "\' { access_log /ANY/PATH; } location /zz { #" always;\n}',
+		],
+	];
+	for (const [name, line] of ATTACKS) {
+		test(name, () => {
+			const r = run({ [SERVER]: `${nginxServer('private')}${line}\n`, [MAP]: buildNginxMap() });
+			expectRefused(r);
+		});
+	}
+	test('the rule-B quality alternation carrying a regex (a capture, a wildcard)', () => {
+		for (const q of ['.*', '(?<x>a)', 'a|.+', 'th.mb']) {
+			const text = buildNginxConf('publication', ['thumb']).replace('(?:thumb', `(?:${q}`);
+			expect(text).not.toBe(buildNginxConf('publication', ['thumb']));
+			expectRefused(run({ [SERVER]: text, [MAP]: buildNginxMap() }));
+		}
+	});
+	test('a quality hole holding a newline (the line no longer is the template line)', () => {
+		const text = buildNginxConf('publication', ['thumb', 'web']).replace('(?:thumb', '(?:th\numb');
+		expect(text).not.toBe(buildNginxConf('publication', ['thumb', 'web']));
+		expectRefused(run({ [SERVER]: text, [MAP]: buildNginxMap() }));
+	});
+	test('--source / : refused before anything is read or installed', () => {
+		const dir = mkdtempSync(join(base, 'root_'));
+		const dest = join(dir, 'dest');
+		const proc = Bun.spawnSync(['sh', MEDIA_RULES_SCRIPT, '--source', '/', '--dest', dest], {
+			env: { PATH: '/usr/bin:/bin', TMPDIR: dir },
+			stdout: 'pipe',
+			stderr: 'pipe',
+		});
+		expect(proc.exitCode).toBe(1);
+		expect(proc.stderr.toString()).toContain('--source must not be /');
+		expect(existsSync(dest)).toBe(false);
+	});
+	test("a refusal never prints the file (control bytes would reach root's terminal — RCX-246)", () => {
+		const marker = 'ZZ\u001b]0;owned\u0007ZZ';
+		expectRefused(
+			run({ [SERVER]: `${nginxServer('private')}# ${marker}\n`, [MAP]: buildNginxMap() }),
+			marker,
+		);
+	});
+});
+
+describe('(4) the host-wide map: the release text, holes only for the hash and the prefix (RCX-248)', () => {
+	const map = buildNginxMap();
+	const insertAfter = (text: string, anchor: string, line: string) =>
+		text.replace(anchor, `${anchor}\n\t${line}`);
+	const TAMPERED: [string, string][] = [
+		['a capture handed to the auth key (a path)', `${map}"~^(?<h>.*)$"  $h;\n`],
+		['another map variable', `${map}map $uri $dedalo_other {\n}\n`],
+		[
+			'a first-match CSP entry that empties every SVG CSP',
+			insertAfter(map, 'map $uri $dedalo_svg_csp {', '"~." "";'),
+		],
+		[
+			'a first-match disposition entry that serves every SVG inline',
+			insertAfter(map, 'map $uri $dedalo_svg_disposition {', '"~." "";'),
+		],
+		[
+			'an auth-key entry ahead of the sanitizer',
+			insertAfter(
+				map,
+				'map $cookie_dedalo_media_auth $dedalo_auth_key {',
+				'"~^[a-f0-9]{128}$" "x";',
+			),
+		],
+		['a weakened CSP value', map.replace("script-src 'none'", "script-src 'self'")],
+		['a pathological regex', map.replace('"~\\.(?:svg|xml|xsl|xslt)$"', '"~(a+)+$"')],
+		['two config-hash lines', map.replace(/(# config-hash: \S+)/, '$1\n$1')],
+		['a prefix that is a regex', map.split('/dedalo/media/image/').join('/dedalo/.*/')],
+		[
+			'a prefix outside the root-fact media dir (RCY-194)',
+			map.split('/dedalo/media/image/').join('/dedalo/other/image/'),
+		],
+	];
+	for (const [name, text] of TAMPERED) {
+		test(name, () => {
+			expect(text).not.toBe(map);
+			expectRefused(run({ [SERVER]: nginxServer('private'), [MAP]: text }));
+		});
+	}
+	test('another image folder and hash under the media dir: accepted byte-equal', () => {
+		const other = map
+			.split('/dedalo/media/image/')
+			.join('/dedalo/media/img_2/')
+			.replace(/# config-hash: \S+/, `# config-hash: ${'c'.repeat(64)}`);
+		const r = run({ [SERVER]: nginxServer('private'), [MAP]: other });
+		expect(r.code, r.err).toBe(0);
+		expect(copied(r, 'media_protection_map.conf')).toBe(other);
+	});
+	test('the cross-instance map check compares the rules, never the hash comment alone', () => {
+		const forged = TAMPERED[2]?.[1] as string;
+		expect(sameMapRules(map, forged)).toBe(false);
+		expect(
+			sameMapRules(map, map.replace(/# config-hash: \S+/, `# config-hash: ${'d'.repeat(64)}`)),
+		).toBe(true);
+		expect(sameMapRules(map, null)).toBe(false);
+	});
+});
+
+describe('(4) Apache: directives the generator never writes and addons outside the closed grammar (RCX-245)', () => {
+	const BAD_ADDONS: [string, string][] = [
+		["SetHandler server-status (every vhost's live requests)", 'SetHandler server-status'],
+		['a CGI handler', 'AddHandler cgi-script .txt'],
+		['Options +ExecCGI', 'Options +ExecCGI'],
+		['an Include', 'Include /etc/shadow'],
+		['php_value', 'php_value auto_prepend_file /etc/passwd'],
+		['a RewriteRule with a substitution', 'RewriteRule ^x /etc/passwd [L]'],
+		['a RewriteRule proxying', 'RewriteRule ^x http://127.0.0.1:9/ [P]'],
+		['a RewriteCond file test (an existence oracle)', 'RewriteCond /etc/%{HTTP:X} -f'],
+		['a RewriteCond on a request header', 'RewriteCond %{HTTP:X-Probe} ^a'],
+		['a Header with an expansion', 'Header set X "%{HTTP_COOKIE}e"'],
+		['ErrorDocument', 'ErrorDocument 404 /etc/passwd'],
+		['a <Files> section', '<Files "*">'],
+	];
+	for (const [name, line] of BAD_ADDONS) {
+		test(name, () => {
+			expectRefused(run({ [HTACCESS]: htaccess('private', [line]) }, ['--apache']));
+		});
+	}
+	test('a directive appended after the generated rules', () => {
+		expectRefused(
+			run({ [HTACCESS]: `${htaccess('private')}SetHandler server-status\n` }, ['--apache']),
+		);
+	});
+	test('the marker probe pointed at another instance', () => {
+		const text = htaccess('private').replace(
+			`"${generatorRoot}/.publication/auth/%1"`,
+			'"/srv/other/.publication/auth/%1"',
+		);
+		expectRefused(run({ [HTACCESS]: text }, ['--apache']));
+	});
+	test('the SVG envelope prefix outside the media dir', () => {
+		const text = htaccess('private').split('m#^/dedalo/media/image/').join('m#^/dedalo/x/image/');
+		expectRefused(run({ [HTACCESS]: text }, ['--apache']));
+	});
+});
+
+// ── (4b) ONE addon grammar, two implementations: the engine's and root's ─────────────
+// The engine writes only a set its grammar accepts (protection.ts validateHtaccessAddons);
+// root judges the copied set again (the file is the instance user's). A set the engine
+// accepts and root refuses blocks the copy; one root accepts and the engine refuses is a
+// door the engine never opened — both are red. Each corpus entry is one SET of lines.
+// The script's ONE stricter rule: a non-ASCII byte outside a comment (STRICT_ONLY).
+describe('(4b) the addon grammar: the script and the engine agree on every set (RCX-245 lockstep)', () => {
+	const script = readFileSync(MEDIA_RULES_SCRIPT, 'utf8');
+	const grammar = /# BEGIN addon grammar\n([\s\S]*?)# END addon grammar/.exec(script)?.[1] ?? '';
+	/** The script's verdict: null (accepted) or its refusal text. */
+	const scriptRefusal = (lines: readonly string[]): string | null => {
+		const dir = mkdtempSync(join(base, 'grammar_'));
+		const file = join(dir, 'addons');
+		writeFileSync(file, lines.length === 0 ? '' : `${lines.join('\n')}\n`);
+		const proc = Bun.spawnSync(['sh', '-c', `${grammar}\naddon_refusal "$1"`, 'sh', file], {
+			env: { PATH: '/usr/bin:/bin' },
+			stdout: 'pipe',
+			stderr: 'pipe',
+		});
+		expect(proc.exitCode, proc.stderr.toString()).toBe(0);
+		const out = proc.stdout.toString().trim();
+		return out === '' ? null : out;
+	};
+	const ACCEPTED: string[][] = [
+		[],
+		['', '   ', '# a comment', '\t# indented comment'],
+		['RewriteRule ^image/thumb/ - [L]'],
+		['RewriteRule "^a b/" - [R=404,L]'],
+		['RewriteRule !^x - [L]'],
+		['RewriteCond %{HTTP_COOKIE} !^$ [NC]', 'RewriteRule ^x - [L]'],
+		['RewriteCond %{REMOTE_ADDR} ^10\\. [OR]'],
+		['RewriteCond %{QUERY_STRING} ^a'],
+		['SetEnvIf Request_Method "^OPTIONS$" DEDALO_PREFLIGHT'],
+		['SetEnvIf Host ^m DEDALO_X=1'],
+		['SetEnvIf Referer ^m !DEDALO_X'],
+		['Header unset Cache-Control'],
+		['Header always unset Vary env=!DEDALO_X'],
+		['Header onsuccess setifempty Cache-Control "max-age=60"'],
+		['Header add Timing-Allow-Origin "*"'],
+		['<IfModule mod_setenvif.c>', '<IfModule mod_rewrite.c>', '</IfModule>', '</IfModule>'],
+		['AddHandler default-handler .txt'],
+		ADDONS,
+	];
+	const REFUSED: string[][] = [
+		['SetHandler server-status'],
+		['Options +ExecCGI'],
+		['Include /etc/shadow'],
+		['rewriterule ^x - [L]'],
+		['RewriteRule ^x /etc/passwd [L]'],
+		['RewriteRule ^x - [P]'],
+		['RewriteRule ^x - [L] extra'],
+		['RewriteRule ^x -'],
+		['RewriteRule -f - [L]'],
+		['RewriteRule "" - [L]'],
+		['RewriteRule ! - [L]'],
+		['RewriteCond /etc/%{HTTP:X} -f'],
+		['RewriteCond %{HTTP:X-Probe} ^a'],
+		['RewriteCond %{REQUEST_URI} -d'],
+		['RewriteCond %{REQUEST_URI} !-f'],
+		['RewriteCond %{REQUEST_URI} ^a [NC,L]'],
+		['RewriteCond %{REQUEST_URI} ^a [NC] x'],
+		['RewriteCond %{REQUEST_URI}'],
+		['SetEnvIf Origin ^a no-gzip'],
+		['SetEnvIf User-Agent ^a DEDALO_X'],
+		['SetEnvIf Origin ^a DEDALO_X DEDALO_Y'],
+		['SetEnvIf Origin -f DEDALO_X'],
+		['SetEnvIf Origin ^a dedalo_x'],
+		['Header always unset Content-Security-Policy'],
+		['Header set Content-Disposition inline'],
+		['Header set X-Robots-Tag "noindex"'],
+		['Header edit Vary a b'],
+		['Header set Vary'],
+		['Header set Vary "expr=%{REQUEST_URI}"'],
+		['Header set Vary expr=x'],
+		['Header set Vary a env=OTHER'],
+		['Header set Vary a env=!OTHER'],
+		['Header set Vary a env=DEDALO_X extra'],
+		['Header unset Vary env=DEDALO_X extra'],
+		['Header unset Vary notenv'],
+		['Header always'],
+		['<IfModule mod_headers.c>'],
+		['</IfModule>'],
+		['</IfModule>', '<IfModule mod_headers.c>'],
+		['<IfModule mod_php.c>', '</IfModule>'],
+		['<IfModule !mod_headers.c>', '</IfModule>'],
+		['<IfModule mod_headers.c', '</IfModule>'],
+		['<IfModule mod_headers.c> x', '</IfModule>'],
+		['<IfModule mod_headers.c>', '</IfModule> x'],
+		['AddHandler cgi-script .txt'],
+		['AddHandler default-handler'],
+		['AddHandler default-handler txt'],
+		['RewriteRule ^${X} - [L]'],
+		['# a comment with ${X}'],
+		['RewriteRule ^x - [L]\r'],
+		['RewriteRule ^x\u0001 - [L]'],
+		['RewriteRule ^x\u0000 - [L]'],
+		['Header set Vary "a\\" b'],
+	];
+	/** The script's stricter rule (engine accepts, root refuses): never the reverse. */
+	const STRICT_ONLY: string[][] = [
+		['RewriteRule ^é - [L]'],
+		['\u00a0# a comment behind a no-break space'],
+	];
+	test('the grammar slice is in the script (anti-vacuity)', () => {
+		expect(grammar).toContain('addon_refusal() {');
+		expect(scriptRefusal(['SetHandler server-status'])).not.toBeNull();
+		expect(scriptRefusal([])).toBeNull();
+	});
+	for (const set of ACCEPTED) {
+		test(`accepted by both: ${JSON.stringify(set).slice(0, 90)}`, () => {
+			expect(validateHtaccessAddons(set).refused, 'engine').toBeNull();
+			expect(scriptRefusal(set), 'script').toBeNull();
+		});
+	}
+	for (const set of REFUSED) {
+		test(`refused by both: ${JSON.stringify(set).slice(0, 90)}`, () => {
+			expect(validateHtaccessAddons(set).refused, 'engine').not.toBeNull();
+			expect(scriptRefusal(set), 'script').not.toBeNull();
+		});
+	}
+	for (const set of STRICT_ONLY) {
+		test(`the script's stricter rule (non-ASCII outside a comment): ${JSON.stringify(set)}`, () => {
+			expect(validateHtaccessAddons(set).refused, 'engine').toBeNull();
+			expect(scriptRefusal(set), 'script').not.toBeNull();
+		});
+	}
+	test('the copy itself: an engine-accepted CORS set is copied; an engine-refused header is refused', () => {
+		const ok = run({ [HTACCESS]: htaccess('private', ADDONS) }, ['--apache']);
+		expect(ok.code, ok.err).toBe(0);
+		expectRefused(
+			run({ [HTACCESS]: htaccess('private', ['Header always unset Content-Security-Policy']) }, [
+				'--apache',
+			]),
+		);
+	});
+});
+
+describe('(4) the source file itself (RCY-186)', () => {
+	test('a symbolic link: refused', () => {
+		const r = run({
+			[SERVER]: (source) => {
+				writeFileSync(join(source, '..', 'real'), atSource(nginxServer('private'), source));
+				symlinkSync(join(source, '..', 'real'), join(source, SERVER));
+			},
+			[MAP]: buildNginxMap(),
+		});
+		expectRefused(r);
+		expect(r.err).toContain('is a symbolic link');
+	});
+	test('a FIFO: refused without blocking', () => {
+		const r = run({
+			[MAP]: buildNginxMap(),
+			[SERVER]: (source) => {
+				Bun.spawnSync(['mkfifo', join(source, SERVER)]);
+			},
+		});
+		expectRefused(r);
+		expect(r.err).toContain('not a regular file');
+	});
+	// Round 3 #2: the BOUND is measured, not the size check after it — a 1 GiB sparse
+	// source under a 300 KiB file-size limit: a bounded read (cap+1) fits and is
+	// refused 'larger than'; an unbounded `cat` hits the limit and that refusal is lost.
+	test('a file over the cap (a sparse giant): refused after reading at most cap+1 bytes', () => {
+		const r = run(
+			{
+				[MAP]: buildNginxMap(),
+				[SERVER]: (source) => {
+					const file = join(source, SERVER);
+					writeFileSync(file, atSource(nginxServer('private'), source));
+					truncateSync(file, 1 << 30);
+				},
+			},
+			[],
+			undefined,
+			{ wrap: ['sh', '-c', 'ulimit -f 600; exec sh "$0" "$@"'] },
+		);
+		expectRefused(r);
+		expect(r.err).toContain('larger than');
+	});
+});
+
+// Round 3 #3: every copy reaches $DEST durably — the file fsynced BEFORE the rename,
+// the directory after (a crash never leaves a renamed, empty include).
+test('(4c) durable install: sync the new file, rename, sync the directory', () => {
+	const shims = mkdtempSync(join(base, 'shims_'));
+	const log = join(shims, 'calls');
+	// a GNU sync (the production hosts'): answers --version, records every other call
+	writeFileSync(
+		join(shims, 'sync'),
+		`#!/bin/sh\n[ "$1" = --version ] && { echo 'sync (GNU coreutils) 9.5'; exit 0; }\necho "sync $*" >> '${log}'\n`,
+	);
+	writeFileSync(join(shims, 'mv'), `#!/bin/sh\necho "mv $*" >> '${log}'\nexec /bin/mv "$@"\n`);
+	for (const tool of ['sync', 'mv']) chmodSync(join(shims, tool), 0o755);
+	const r = run({}, [], undefined, { pathFirst: shims });
+	expect(r.code, r.err).toBe(0);
+	const calls = readFileSync(log, 'utf8').trim().split('\n');
+	const fresh = join(r.dest, '.media_protection.conf.new');
+	const syncFile = calls.indexOf(`sync ${fresh}`);
+	const rename = calls.findIndex((call) => call.startsWith(`mv -f ${fresh} `));
+	const syncDir = calls.findIndex((call, index) => index > rename && call === `sync ${r.dest}`);
+	expect({ syncFile, rename, syncDir }).toEqual({
+		syncFile: expect.any(Number),
+		rename: syncFile + 1,
+		syncDir: rename + 1,
+	});
+	expect(syncFile).toBeGreaterThanOrEqual(0);
+});
+
+// ── (5) a failing web-server test restores the previous copies ──────────────
+
+describe('(5) --test', () => {
+	function fakeBinary(code: number): string {
+		const path = join(mkdtempSync(join(base, 'bin_')), 'web');
+		writeFileSync(path, `#!/bin/sh\nexit ${code}\n`);
+		chmodSync(path, 0o755);
+		return path;
+	}
+	test('a failing test: exit 1, the previous copies back, an absent one removed', () => {
+		const r = run(
+			{ [SERVER]: nginxServer('private'), [MAP]: buildNginxMap() },
+			['--test', fakeBinary(1)],
+			(dest) => {
+				mkdirSync(dest);
+				writeFileSync(join(dest, 'media_protection.conf'), 'previous\n');
+			},
+		);
+		expect(r.code).toBe(1);
+		expect(copied(r)).toBe('previous\n');
+		expect(existsSync(join(r.dest, 'media_protection_map.conf'))).toBe(false);
+	});
+	test('a failed SECOND install: both copies as they were, no .new left (review: never a half pair)', () => {
+		const r = run({ [SERVER]: nginxServer('private'), [MAP]: buildNginxMap() }, [], (dest) => {
+			mkdirSync(dest);
+			writeFileSync(join(dest, 'media_protection.conf'), 'previous\n');
+			// the map's beside-file is an unwritable dir: its cp fails after the server copy went in
+			const blocker = join(dest, '.media_protection_map.conf.new');
+			mkdirSync(blocker);
+			chmodSync(blocker, 0o555);
+		});
+		chmodSync(join(r.dest, '.media_protection_map.conf.new'), 0o755);
+		expect(r.code).toBe(1);
+		expect(r.err).toContain('the previous copies are back');
+		expect(copied(r)).toBe('previous\n');
+		expect(existsSync(join(r.dest, 'media_protection_map.conf'))).toBe(false);
+		expect(existsSync(join(r.dest, '.media_protection.conf.new'))).toBe(false);
+	});
+	test('a passing test: the new copies stay', () => {
+		const r = run({ [SERVER]: nginxServer('private'), [MAP]: buildNginxMap() }, [
+			'--test',
+			fakeBinary(0),
+		]);
+		expect(r.code, r.err).toBe(0);
+		expect(copied(r)).toBe(atSource(nginxServer('private'), r.source));
+	});
+});

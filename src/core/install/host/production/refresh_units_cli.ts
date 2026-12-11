@@ -14,6 +14,7 @@ import { acquireRunLock, type LockNotes, releaseRunLock } from '../../run_files_
 import { hostFs } from '../fs.ts';
 import { hostRunDirOf, readHostRecord } from '../host_executor.ts';
 import { hostRefuse } from '../refuse.ts';
+import { runBoundedSync } from '../runner.ts';
 import { readHostRootSeam } from '../scratch.ts';
 import { sourceTreeRoot } from '../source.ts';
 import {
@@ -72,21 +73,26 @@ const LOCK_NOTES: LockNotes = {
  * Every spawn of the verb is BOUNDED (review of 61fbefb4c6 #3): it runs under the
  * instance's run lock, and a configuration test that hangs would hold that lock
  * with an untested site on disk. Past the bound the command is SIGKILLed and
- * answers 124 — a failure: the site is restored, the verb refuses.
+ * answers 124 — a failure: the site is restored, the verb refuses. Both spawns go
+ * through the runner's synchronous door (runBoundedSync, RCY-186): a new session,
+ * the fixed environment, and the child's whole PROCESS GROUP killed when it
+ * returns — a SIGKILL of the child alone orphaned its grandchildren (a script's
+ * `cat` copying on as root after the bound).
  */
 export const ROOT_COMMAND_TIMEOUT_MS = 120_000;
 
 /** The exit code of a command the bound killed (timeout(1)'s). */
 export const ROOT_COMMAND_TIMED_OUT = 124;
 
+/** systemd's client, where every supported row has it (the units name the same path). */
+const SYSTEMCTL = '/usr/bin/systemctl';
+
 function systemctl(argv: readonly string[]): void {
-	const run = Bun.spawnSync(['systemctl', ...argv], {
-		stdout: 'inherit',
-		stderr: 'inherit',
-		timeout: ROOT_COMMAND_TIMEOUT_MS,
-		killSignal: 'SIGKILL',
+	const run = runBoundedSync([SYSTEMCTL, ...argv], {
+		timeoutMs: ROOT_COMMAND_TIMEOUT_MS,
+		output: 'inherit',
 	});
-	if (run.exitedDueToTimeout === true)
+	if (run.timedOut)
 		hostRefuse(
 			'install.step_failed',
 			`systemctl ${argv.join(' ')} did not finish within ${ROOT_COMMAND_TIMEOUT_MS / 1000} s (killed)`,
@@ -97,29 +103,20 @@ function systemctl(argv: readonly string[]): void {
 
 /**
  * One root command of the verb: the root-owned script it just staged from the verified
- * release. Exported for its gate (the spawn-failure sentence).
+ * release. Exported for its gate (the spawn-failure sentence, the group kill).
  */
 export function runRootCommand(
 	argv: readonly string[],
 	timeoutMs: number = ROOT_COMMAND_TIMEOUT_MS,
 ): { exitCode: number; output: string } {
 	try {
-		const run = Bun.spawnSync([...argv], {
-			stdin: 'ignore',
-			stdout: 'pipe',
-			stderr: 'pipe',
-			timeout: timeoutMs,
-			killSignal: 'SIGKILL',
-		});
-		if (run.exitedDueToTimeout === true)
+		const run = runBoundedSync(argv, { timeoutMs, output: 'pipe' });
+		if (run.timedOut)
 			return {
 				exitCode: ROOT_COMMAND_TIMED_OUT,
 				output: `${argv[0]} did not finish within ${timeoutMs / 1000} s (killed)`,
 			};
-		return {
-			exitCode: run.exitCode ?? 1,
-			output: `${run.stdout.toString()}${run.stderr.toString()}`,
-		};
+		return { exitCode: run.exitCode, output: `${run.stdout}${run.stderr}` };
 	} catch (error) {
 		// A deliberate sentence, never the raw exception text (A6): the operator
 		// needs which command could not start and the errno class to fix it.
@@ -151,6 +148,8 @@ export function realDeps(
 		readRecord: (name: string) => readHostRecord({ route: 'production', instance: name }),
 		systemctl,
 		source: sourceTreeRoot(),
+		// a reclaimed host-wide web lock (web.ts withHostWebLockNow) is said like the run lock's
+		lockNotes: LOCK_NOTES,
 	};
 	if (seam === null) {
 		return {

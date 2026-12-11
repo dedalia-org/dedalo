@@ -40,7 +40,8 @@
 #      `bun install --frozen-lockfile --production --ignore-scripts`, only when
 #      the tree has none. Run as root in a checkout that is NOT root's (an
 #      operator's clone), they are installed BY THAT CHECKOUT'S OWNER (runuser,
-#      a root-owned copy of the verified Bun it can run): root never writes in
+#      a root-owned copy of the verified Bun it can run, in a new session with
+#      no descriptor of root's terminal — RCX-088): root never writes in
 #      a user's tree (campaign 3 C3-24 — a root-owned node_modules the user
 #      could not `git clean`, and a 400 MB /root/.bun). Root installing into its
 #      own tree (a staged --release) keeps Bun's package cache under the cache
@@ -470,19 +471,42 @@ shared_bun() {
 	echo "$2/bun-shared/$3/bun"
 }
 
+# show_owner_output <log>: the output of a command run as another account (install_deps), shown
+# on stderr once that command ended — at most 1 MiB, every control character but tab and
+# newline removed (no escape sequence of that account's reaches the operator's screen) — then
+# the file removed.
+show_owner_output() {
+	head -c 1048576 "$1" | LC_ALL=C tr -d '\000-\010\013-\037\177' >&2
+	rm -f "$1"
+}
+
 # install_deps <bun> <tree> <uid> <cache> <kernel> <pin>: the installer's dependencies, when
 # the tree has none — as the tree's owner (deps_user), or as this process with root's
 # package cache under <cache> (never /root/.bun).
+#
+# AS THE OWNER (RCX-088): an account this root process does not trust with its terminal. Its
+# `bun install` starts in a NEW SESSION (setsid -w: no controlling terminal — no /dev/tty to
+# read a later prompt from, no TIOCSTI into root's shell) and holds NO descriptor of root's
+# terminal: stdin is /dev/null, its output goes to a root-owned file in the cache root, shown
+# when it ended (show_owner_output). A file, never a pipe: a grandchild that kept a pipe open
+# would hold this bootstrap until it exits (RCY-201's class); one that keeps the file open
+# holds nothing of root's.
 install_deps() {
 	[ -d "$2/node_modules" ] && return 0
 	say 'Installing the installer'"'"'s dependencies (bun install --frozen-lockfile --production)…'
 	_as=$(deps_user "$2" "$3" "$5") || exit 3
 	if [ -n "$_as" ]; then
 		require_tool runuser "to install the dependencies as $_as, the owner of $2"
+		require_tool setsid "to install the dependencies as $_as without root's terminal"
 		_run=$(shared_bun "$1" "$4" "$6") || exit 3
-		say "  as $_as (the owner of $2: root never writes in it)"
-		(cd "$2" && runuser -u "$_as" -- "$_run" install --frozen-lockfile --production --ignore-scripts ${DEPS_QUIET-}) \
-			|| deps_failed
+		say "  as $_as (the owner of $2: root never writes in it; its output follows when it ends)"
+		_log=$4/deps-install.log
+		rm -f "$_log"
+		_rc=0
+		(cd "$2" && setsid -w runuser -u "$_as" -- "$_run" install --frozen-lockfile --production --ignore-scripts ${DEPS_QUIET-}) \
+			</dev/null >"$_log" 2>&1 || _rc=$?
+		show_owner_output "$_log"
+		[ "$_rc" = 0 ] || deps_failed
 		return 0
 	fi
 	if [ "$3" = 0 ]; then

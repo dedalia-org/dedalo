@@ -64,6 +64,7 @@ import { CLIENT_LIB_URL_PREFIX, serveClientLibRequest } from './core/client_libs
 import { handleTagRequest } from './core/components/component_text_area/tag_endpoint.ts';
 import { mediaTypeOf } from './core/concepts/media.ts';
 import { CLIENT_ROOT, publishClientAtBoot } from './core/install/client_publish.ts';
+import { refuseBootOnNonUtf8Database } from './core/install/database_encoding_boot.ts';
 import { provisionMediaTreeAtBoot } from './core/install/media_tree.ts';
 import { resolveStagedPath, STAGED_URL_PREFIX } from './core/media/ingest/staged_files.ts';
 import {
@@ -1892,6 +1893,13 @@ export async function startServer() {
 	// command — a path moved in .env outside the roots fails at boot, not at its
 	// first write. Unset manifest (docker, trial, developer): no check.
 	refuseBootOutsideWritableRoots();
+
+	// THE DATABASE ENCODING (RCY-122, core/install/database_encoding_boot.ts): a database
+	// that is MEASURED non-UTF8 (an older install, a hand-made or restored database) is
+	// REFUSED here, exit 78, before the boot marker, the migrations or any writer — it
+	// would serve silently wrong. One bounded SELECT; an unreachable database boots as
+	// before (the fault-tolerant boot, S1-15). A smoke boot asks too (read-only).
+	await refuseBootOnNonUtf8Database();
 
 	// The dev listener's configuration is checked here, before this function's boot writers
 	// and any listener: a refused TLS pair leaves nothing half-started.

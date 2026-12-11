@@ -42,7 +42,7 @@ The update and restore refusals are the opposite: they stop before changing anyt
 | the runtime | `/opt/dedalo/bun/<pin>/bun` | `root` | **you**, by hand (this page) |
 | the unit | `/etc/systemd/system/dedalo-ts@.service` — **one template per host** — plus the instance's drop-in `dedalo-ts@<i>.service.d/10-dedalo-install.conf` | `root` | the installer wrote both; you repoint `ExecStart` in the drop-in |
 | the pin the code declares | `<dir>/dedalo/.bun-version` | the service user | the release — never you |
-| the host registry entry | `/var/lib/dedalo-install/instances/<i>.json`, field `bun_pin` | `root` | the installer only (it is its shared-pin refcount, not a status) |
+| the host registry entry | `/var/lib/dedalo-install/instances/<i>.json`, field `bun_pin` | `root` | the installer: the install, then every `--refresh-units`, which records the pin the drop-in runs ([Record the move](#record-the-move)) — it is the count an `--abort` checks before removing a runtime |
 | the installer's copies | `/var/lib/dedalo-install/bun/<pin>/` (the verified zip cache) and `…/bun-shared/<pin>/` (the copy the bootstrap's engine child runs) | `root` | the installer |
 
 `<i>` is the instance name and `<dir>` its install folder — `/home/ded_<i>` unless you chose another. The split follows one rule: **what root-run units execute lives in root-owned directories, outside every instance directory**. The unit runs the binary as the service user, but the service user can never replace what it runs; an in-app code update, which runs as the instance, cannot touch the runtime either. That is why this one step stays yours.
@@ -57,7 +57,8 @@ The update panel refuses a release whose pin differs from the running runtime, s
 
 1. install the new Bun beside the old one;
 2. repoint the unit and restart — the boot echo names the new runtime and warns about the old pin;
-3. apply the code update — the panel now finds the runtime it needs, and the warning is gone on the next start.
+3. apply the code update — the panel now finds the runtime it needs, and the warning is gone on the next start;
+4. record the move on the host — `--refresh-units` from the new release's archive ([Record the move](#record-the-move)).
 
 !!! warning "Do not move the runtime while you still need the previous release"
     The gate is exact in **both** directions. A host running Bun 1.4.4 refuses a release whose `.bun-version` is 1.4.3, in the same way a host running 1.4.3 refuses one that pins 1.4.4. Move the runtime when you are ready to take the release that carries the new pin — not before, or you cannot install the releases you were still on.
@@ -130,7 +131,7 @@ ExecStart=/opt/dedalo/bun/1.4.3/bun run src/server.ts
 
 The template's `ExecStart=/bin/false` and the drop-in's bare `ExecStart=` are the two halves of the same mechanism: the drop-in clears the template's command, so a template without a drop-in runs nothing. Leave both lines in place.
 
-The `bun_pin` in the registry is the value the installer recorded at install time, and this procedure does not update it — [Removing the old runtime](#removing-the-old-runtime) explains what that value is and is not good for.
+The `bun_pin` in the registry is the pin the installer last recorded: at the install, then at each `--refresh-units`. You never edit it: after the code update, [Record the move](#record-the-move) sets it to the pin the drop-in runs.
 
 ## 2. Get the verified binary
 
@@ -319,6 +320,26 @@ After the update, the boot echo loses the warning and both lines name the same v
 Dédalo TS server starting on Bun 1.4.4 (pinned: 1.4.4)
 ```
 
+## Record the move
+
+The installer's one maintenance command, `--refresh-units`, finishes the move on the host side, as root, from the archive of the release you just installed ([Several instances › Re-rendering the units](multi_instance.md#re-rendering-the-units) has the lines that set `URL` and `SHA`, and how the archive is checked). Put the instance's name, `$I`, in place of `<i>`:
+
+```bash
+sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --route production --instance <i> --refresh-units
+```
+
+`install.sh` is a copy you downloaded, never the one inside the instance folder.
+
+It takes the runtime from the drop-in's `ExecStart=` — the line you repointed in step 4, never the registry — re-renders the drop-ins with it, and then records it as the registry's `bun_pin`. That record is what keeps an `--abort` of another instance on this host from removing the runtime this one runs. The instance is not restarted; nothing in its command changes.
+
+It refuses, with nothing written:
+
+- a drop-in pin that is neither the registry's nor the release's `.bun-version` — run before the code update, it is a move half done: install the update first, then run it from that release's archive;
+- a pin whose `/opt/dedalo/bun/<pin>/bun` is not there — the binary was removed, or never installed;
+- a drop-in whose `ExecStart=` it cannot read — exactly one `ExecStart=/opt/dedalo/bun/<x.y.z>/bun run src/server.ts` line after the empty reset is expected.
+
+The same command is what the update's `host_units` check, or another instance's re-render, offers when the units need it; after a hand move it keeps the pin you moved to.
+
 ## Removing the old runtime
 
 Keep the previous pin until the new release is confirmed healthy: it is the way back if the new runtime misbehaves on this host, and a rollback is then a one-line repoint instead of a fresh download. Remove it when you are satisfied, and only when no unit still names it:
@@ -335,8 +356,8 @@ else
 fi
 ```
 
-!!! note "The registry's `bun_pin` is a refcount, not a status"
-    `/var/lib/dedalo-install/instances/<i>.json` records the pin each instance was installed with, and the installer's `--abort` counts those entries before it deletes `/opt/dedalo/bun/<pin>/`. This procedure does not rewrite the field, so after a hand-moved pin the registry still names the old one. That makes the field useless as a "who uses this pin" test — the units are the test, as above — and it means an instance removed later with `--abort` may not protect the pin you just installed. If you are about to remove an instance, read [Removing an instance](multi_instance.md#removing-an-instance) with that in mind rather than editing installer state by hand.
+!!! note "The registry's `bun_pin` follows the unit"
+    `/var/lib/dedalo-install/instances/<i>.json` records the pin each instance runs, and the installer's `--abort` counts those entries before it deletes `/opt/dedalo/bun/<pin>/`. The installer writes it at the install and at every `--refresh-units`, from the drop-in's `ExecStart=`. Between step 4 and [Record the move](#record-the-move) it still names the old pin, so the units — the `grep` above — stay the test of who uses a runtime, and an instance removed in that window with `--abort` may not protect the pin you just installed. Record the move before you remove anything; never edit installer state by hand.
 
 A restore point is a separate question from an installed binary: restoring code whose `.bun-version` differs from the running runtime is refused, so rolling the *code* back to an older release means pointing the unit at that release's pin first — the repoint above, which needs the old directory to still be there.
 
@@ -366,6 +387,8 @@ Nothing else changed, so nothing else is undone. Note what this does and does no
 | `Error. The release pins Bun 1.4.4 but this server runs Bun 1.4.3 — install the pinned Bun first, then retry the update.` | update, after the archive is downloaded and checked, before any dependency is installed or anything is swapped | run this page for the named version, then retry the update |
 | `Error. That restore point pins Bun 1.4.4 but this server runs Bun 1.4.3 — install the pinned Bun first, then retry the restore.` | restoring a code restore point | same — the panel also shows the short reason *This copy pins a different Bun runtime than the one running. Install the pinned Bun first.* |
 | `Error. No supervisor declared; …` | update, on a unit without `DEDALO_SUPERVISED=true` | not a runtime issue — [troubleshooting](troubleshooting.md#error-no-supervisor-declared-the-server-would-not-restart-onto-the-new-tree) |
+| `…/10-dedalo-install.conf runs Bun 1.4.4, which is neither the pin the host registry records (1.4.3, …) nor the pin of the release rendered here (1.4.3, …)` | `--refresh-units` between step 4 and the code update, or from the archive of an older release | install the update that pins 1.4.4, then run it from that release's archive — [Record the move](#record-the-move) |
+| `the runtime the re-rendered ExecStart names is not installed (/opt/dedalo/bun/<pin>/bun) …` | `--refresh-units`, when the drop-in's runtime was removed | install that pin again (steps 2–3), or repoint the drop-in at an installed one |
 
 Both refusals come before the code swap, so the live tree is unchanged. A run whose release declares an ontology precondition has already applied it (and taken its backup first); phases other than the code swap are safe to repeat, which is why retrying after the runtime step is safe.
 
@@ -418,6 +441,7 @@ Two more, less common:
 - [ ] The old runtime directory is still in place.
 - [ ] `systemctl show -p ExecStart` names the new path; `daemon-reload` was run.
 - [ ] `readlink -f /proc/<MainPID>/exe` names the new binary.
+- [ ] After the code update, `--refresh-units` run from that release's archive: the registry's `bun_pin` names the new pin.
 - [ ] The boot echo names the new runtime; the pin warning is expected until the update lands.
 - [ ] `/health` answers `200` with `"db":"ok"` — over the socket, and through the web server.
 - [ ] The code update is applied, and a later boot has no pin warning.

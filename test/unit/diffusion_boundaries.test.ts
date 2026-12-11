@@ -79,6 +79,11 @@ const DIFFUSION_IMPORT_SEAMS = new Set([
 	// lazily, only when a row is settled; the matrix flag alone would remove a
 	// copy the plan keeps public.
 	'core/diffusion_bridge/diffusion_delete.ts',
+	// The thesaurus reset's debt (RCY-056 review): the reset unit holds the dd1758
+	// drain's own advisory lock, whose key (PENDING_RETRY_LOCK_KEY) the diffusion
+	// FACADE re-exports (src/diffusion/api/actions.ts) — imported lazily, only when
+	// a published thesaurus is reset.
+	'core/install/hierarchy_reset_debt.ts',
 ]);
 const DISPATCH_SEAM = 'core/api/handlers/dd_diffusion_api.ts';
 

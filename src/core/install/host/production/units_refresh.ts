@@ -9,11 +9,18 @@
  *
  * What it does, from the record host_units wrote (/var/lib/dedalo-install/<i>/:
  * the plan's answers, the preflight's frozen facts) and the host registry's bun
- * pin: renders this release's templates and the instance's drop-ins + the
+ * pin the instance RUNS (its server drop-in's ExecStart, cross-checked against the
+ * registry and the tree — RCY-119; the pin's binary must be installed): renders this release's templates and the instance's drop-ins + the
  * writable-roots manifest EXACTLY as host_units would (one derivation —
  * units.ts templateWrites / dropinWrites, instance_record.ts), then
  *
- *   - a template ABSENT or byte-equal                    → written / kept;
+ *   - a template byte-equal                              → kept;
+ *   - a template ABSENT                                  → written, unless a
+ *     sibling that is not ready holds a drop-in of it (the sibling law below):
+ *     then it is held back (`deferred`) like an upgrade;
+ *   - a template a LATER release wrote (the host-wide writer record,
+ *     release_provenance.ts — RCY-208)                    → the whole refresh
+ *     REFUSED, nothing written: update this instance to that release first;
  *   - a template of an EARLIER SHIPPED RELEASE (its digest in
  *     deploy/systemd/shipped_digests.json — units.ts templateVerdicts)  → upgraded,
  *     UNLESS another instance on the host does not yet run this release's
@@ -27,11 +34,18 @@
  *     REFUSED, nothing written (units.ts: the installer never overwrites it);
  *   - the drop-ins and the manifest                        → rewritten (they are
  *     this instance's own — the operator's answers, re-rendered);
- *   - a BODY CAP the instance's private/.env moved since the record (owner ruling
- *     2026-12-06 #1 — body_caps_refresh.ts) → the site re-rendered from it (only
- *     over the installer's stamped file), the configuration tested as root
- *     (restored and refused on failure), the web server reloaded; the drop-ins
- *     carry the same caps in DEDALO_PROXY_BODY_LIMITS; the record takes them LAST;
+ *   - the SITE, whenever it differs from this release's render from the caps the
+ *     instance's private/.env sets now (owner ruling 2026-12-06 #1, RCY-060/207 —
+ *     body_caps_refresh.ts: a moved cap, or an earlier release's render) → re-
+ *     rendered (only over the installer's stamped file), the configuration tested
+ *     as root (restored and refused on failure), the web server reloaded; the
+ *     drop-ins carry the same caps in DEDALO_PROXY_BODY_LIMITS; the record takes
+ *     them LAST. On nginx, a host whose registry names no map owner gets the
+ *     host-wide media map include with the site (web.ts refreshMapClaim). The
+ *     site's work runs under the host-wide web lock (RCY-209); the verb's
+ *     `beforeSite` (the media-rule copies the new site includes, from the
+ *     verified stage) runs inside it after every other refusal, its `afterSite`
+ *     (the root-run scripts, bin/.release last) only once the site is in place;
  *   - `systemctl daemon-reload`; the instance is NOT restarted (the operator
  *     chooses the moment: the new unit applies at the next restart).
  *
@@ -46,6 +60,7 @@
  */
 
 import { INSTANCE_PATTERN, instanceNameSentence } from '../../instance_name.ts';
+import type { LockNotes } from '../../run_files_core.ts';
 import type { HostPlanCtx, WriteCommand } from '../contract.ts';
 import type { HostFs } from '../fs.ts';
 import { hostRefuse } from '../refuse.ts';
@@ -55,19 +70,28 @@ import {
 	liveCapsContext,
 	persistBodyCaps,
 	planSiteRefresh,
+	type SiteRefresh,
 } from './body_caps_refresh.ts';
 import { webFlavor } from './common.ts';
-import { type RecordReader, recordedPlanContext } from './instance_record.ts';
+import {
+	assertRuntimeInstalled,
+	type RecordReader,
+	recordedPlanContext,
+	recordRunningPin,
+} from './instance_record.ts';
+import { withTemplateLock } from './release_provenance.ts';
 import { tlsRenewWrite } from './tls.ts';
 import {
 	deferredTemplateSentence,
 	dropinWrites,
 	foreignTemplateSentence,
+	recordTemplateWrites,
 	type SiblingBlocker,
 	type TemplateUpgradeDecision,
 	templateUpgradeDecision,
 	templateWrites,
 } from './units.ts';
+import { withHostWebLockNow } from './web.ts';
 
 /** What the refresh reads of the host: the record (readHostRecord — the scratch seam applies) and systemctl. */
 export interface UnitsRefreshDeps {
@@ -79,11 +103,25 @@ export interface UnitsRefreshDeps {
 	/**
 	 * Run one root command (argv[0] absolute) and answer its exit code and output: the
 	 * web server's configuration test after a moved body cap (body_caps_refresh.ts) and,
-	 * in the verb, the media-rule copy from the freshly staged bin dir.
+	 * in the verb, the media-rule copy from the verified stage's own script.
 	 */
 	readonly runRoot: (argv: readonly string[]) => { exitCode: number; output: string };
 	readonly source?: string;
+	/** --allow-downgrade: a LATER release's templates may go back to this render (units.ts downgradeBlockers). */
+	readonly allowDowngrade?: boolean;
+	/** Where a reclaimed host-wide web lock is said (default: nowhere). */
+	readonly lockNotes?: LockNotes;
 }
+
+/** The verb's own work around the site (refresh_units_verb.ts). */
+export interface UnitsRefreshHooks {
+	/** Inside the host-wide web lock, before the site: the media-rule copies the new site includes. */
+	readonly beforeSite?: (ctx: HostPlanCtx) => void;
+	/** Once the site is in place, before the units: the root-run scripts and bin/.release. */
+	readonly afterSite?: (ctx: HostPlanCtx) => void;
+}
+
+const QUIET: LockNotes = { note: () => {}, warn: () => {} };
 
 export interface UnitsRefreshReport {
 	readonly instance: string;
@@ -93,21 +131,24 @@ export interface UnitsRefreshReport {
 	readonly upgraded: string[];
 	/** Templates already this release's render. */
 	readonly kept: string[];
-	/** Shipped templates KEPT at an earlier render — the sibling law: `blockers` are not ready. */
+	/** Templates KEPT at an earlier render or held back absent — the sibling law: `blockers` are not ready. */
 	readonly deferred: string[];
 	/** The other instances that are not on this release's drop-ins yet, each with its re-render command. */
 	readonly blockers: SiblingBlocker[];
 	/** Drop-ins and the manifest rewritten (always — they are re-rendered from the plan). */
 	readonly dropins: string[];
-	/** The site re-rendered for moved body caps (body_caps_refresh.ts), or null: the caps did not move. */
+	/** The site re-rendered (body_caps_refresh.ts), or null: it was this release's render already. */
 	readonly site: string | null;
+	/** The host-wide nginx media map include this refresh wrote (no instance owned it), or null. */
+	readonly mapInclude: string | null;
 	/** The one-line hint for the operator. */
 	readonly next: string;
 }
 
 /** The template decision; a foreign template refuses (nothing written yet). */
 function decideTemplates(ctx: HostPlanCtx, deps: UnitsRefreshDeps): TemplateUpgradeDecision {
-	const decision = templateUpgradeDecision(ctx, deps.fs, deps.readRecord);
+	const downgrade = deps.allowDowngrade === true;
+	const decision = templateUpgradeDecision(ctx, deps.fs, deps.readRecord, undefined, downgrade);
 	if (decision.foreign.length > 0) {
 		hostRefuse(
 			'install.state_conflict',
@@ -137,6 +178,8 @@ function applyTemplates(
 		deps.fs.write(write.path, write.content, write.mode, write.owner, write.group);
 		(verdict.verdict === 'absent' ? report.written : report.upgraded).push(verdict.path);
 	}
+	// Who wrote them (RCY-208): a later release's bytes are then never taken for an earlier one's.
+	recordTemplateWrites(ctx, deps.fs, decision);
 	return report;
 }
 
@@ -167,8 +210,39 @@ function rewriteInstanceFiles(ctx: HostPlanCtx, deps: UnitsRefreshDeps): string[
 	return dropins;
 }
 
+/** The site door under the host-wide web lock (RCY-209): the hook's copies, then the site. */
+function siteUnderWebLock(
+	site: SiteRefresh | null,
+	ctx: HostPlanCtx,
+	deps: UnitsRefreshDeps,
+	hooks: UnitsRefreshHooks,
+): string | null {
+	return withHostWebLockNow(deps.fs, deps.lockNotes ?? QUIET, () => {
+		hooks.beforeSite?.(ctx);
+		return applySiteRefresh(site, ctx, deps);
+	});
+}
+
+/** The report's words for the site door (empty: nothing of the web server touched). */
+function siteNote(site: SiteRefresh | null, mapInclude: string | null, ctx: HostPlanCtx): string {
+	const why = site?.capsMoved ? 'the body caps in private/.env moved' : "this release's render";
+	const written = [
+		...(mapInclude === null
+			? []
+			: [`${mapInclude} written (no instance's media map was included)`]),
+		...(site === null ? [] : [`${site.path} re-rendered (${why})`]),
+	];
+	return written.length === 0
+		? ''
+		: `; ${written.join(', ')} and ${webFlavor(ctx).service} reloaded`;
+}
+
 /** Re-render the instance's units (see the header). Refuses before writing anything. */
-export function refreshInstanceUnits(instance: string, deps: UnitsRefreshDeps): UnitsRefreshReport {
+export function refreshInstanceUnits(
+	instance: string,
+	deps: UnitsRefreshDeps,
+	hooks: UnitsRefreshHooks = {},
+): UnitsRefreshReport {
 	if (!INSTANCE_PATTERN.test(instance)) {
 		hostRefuse(
 			'install.state_conflict',
@@ -179,12 +253,22 @@ export function refreshInstanceUnits(instance: string, deps: UnitsRefreshDeps): 
 	// renders the site, the drop-ins' DEDALO_PROXY_BODY_LIMITS and the record.
 	const live = liveCapsContext(recordedPlanContext(instance, deps), deps.fs);
 	const ctx = live.ctx;
-	const decision = decideTemplates(ctx, deps);
-	const site = planSiteRefresh(live, deps.fs);
-	applySiteRefresh(site, ctx, deps);
-	const { written, upgraded, kept, deferred, blockers } = applyTemplates(ctx, deps, decision);
+	assertRuntimeInstalled(ctx, deps.fs);
+	// Judgement → template writes → writer record: ONE host-wide critical section
+	// (review A #18, release_provenance.ts TEMPLATE_LOCK_DIR). Taken BEFORE the web lock,
+	// never after it: no path nests them the other way round.
+	const notes = deps.lockNotes ?? QUIET;
+	const { decision, site, mapInclude, applied } = withTemplateLock(deps.fs, notes, () => {
+		const decision = decideTemplates(ctx, deps);
+		const site = planSiteRefresh(live, deps.fs);
+		const mapInclude = siteUnderWebLock(site, ctx, deps, hooks);
+		hooks.afterSite?.(ctx);
+		return { decision, site, mapInclude, applied: applyTemplates(ctx, deps, decision) };
+	});
+	const { written, upgraded, kept, deferred, blockers } = applied;
 	const dropins = rewriteInstanceFiles(ctx, deps);
 	deps.systemctl(['daemon-reload']);
+	recordRunningPin(deps.fs, ctx.paths);
 	persistBodyCaps(instance, live, deps.fs);
 	const deferredNote = deferred.length === 0 ? '' : `; ${deferredTemplateSentence(decision, ctx)}`;
 	return {
@@ -196,6 +280,7 @@ export function refreshInstanceUnits(instance: string, deps: UnitsRefreshDeps): 
 		blockers,
 		dropins,
 		site: site?.path ?? null,
-		next: `the rendered units apply at the next start: systemctl restart dedalo-ts@${instance}.service (${UNIT_TEMPLATES.length} templates: ${written.length} written, ${upgraded.length} upgraded, ${kept.length} current, ${deferred.length} kept at an earlier release; ${dropins.length} instance files re-rendered)${site === null ? '' : `; ${site.path} re-rendered for the body caps in private/.env and ${webFlavor(ctx).service} reloaded`}${deferredNote}`,
+		mapInclude,
+		next: `the rendered units apply at the next start: systemctl restart dedalo-ts@${instance}.service (${UNIT_TEMPLATES.length} templates: ${written.length} written, ${upgraded.length} upgraded, ${kept.length} current, ${deferred.length} kept or held back; ${dropins.length} instance files re-rendered)${siteNote(site, mapInclude, ctx)}${deferredNote}`,
 	};
 }

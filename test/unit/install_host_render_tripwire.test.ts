@@ -38,13 +38,8 @@
  *      server unit (every OS row) and deploy/dedalo-ts.service carry the
  *      path-independent systemd sandbox (SANDBOX_BASELINE) and none of the
  *      deliberately excluded keys (SANDBOX_EXCLUDED); positive controls.
- *  (e) THE ENGINE'S MEDIA RULES REACH ROOT'S NGINX ONLY AS VALIDATED COPIES
- *      (deploy/dedalo-media-rules.sh, EXECUTED): every rule file the engine
- *      generates (protection.ts, every mode) is accepted and copied byte-equal;
- *      a file carrying anything else — include, a log path, a server block,
- *      a marker probe outside the instance's store, a map handing out a path,
- *      a second capture, an unterminated quote, a symlink — refuses the whole
- *      copy and installs nothing.
+ *  (e) moved: the media-rule copy (deploy/dedalo-media-rules.sh) is gated by
+ *      test/unit/media_rules_copy_native.test.ts (root renders the copy itself).
  *  (d) TWO INSTANCES SHARE NO NGINX NAME (upstream, rate-limit zone, log files),
  *      every nginx `location` that sets its own add_header carries the whole
  *      security set (L5/L55), `server_tokens off` (L76), and THE ROOT RULE: for
@@ -55,17 +50,9 @@
  * DB-FREE, pure renders (the hermetic tier runs it).
  */
 
-import { afterAll, describe, expect, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import {
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	symlinkSync,
-	writeFileSync,
-} from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
@@ -113,10 +100,9 @@ import {
 import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
 import { CATCH_ALL_STAMP, catchAllPath } from '../../src/core/install/host/web/catch_all.ts';
 import { nginxSites } from '../../src/core/install/host/web/clash.ts';
-import { NGINX_SYMLINK_POLICY, sameMapRules } from '../../src/core/install/host/web/nginx.ts';
+import { NGINX_SYMLINK_POLICY } from '../../src/core/install/host/web/nginx.ts';
 import { SECURITY_HEADERS } from '../../src/core/install/host/web/site.ts';
 import { backupDbDir, buildInstallPlan } from '../../src/core/install/install_plan.ts';
-import { buildNginxConf, buildNginxMap } from '../../src/core/media/protection.ts';
 import {
 	HOST_VARIANTS,
 	type HostVariant,
@@ -131,6 +117,7 @@ import {
 	unitEnvironment,
 	variantName,
 } from '../helpers/install_host_scratch.ts';
+import { nginxConfNames } from '../helpers/deploy_artifact_corpus.ts';
 import { escapeRegExp } from '../helpers/regex_escape.ts';
 
 /** The effective unit of `template` for the instance of `ctx` (its drop-in, when it has one). */
@@ -1007,190 +994,6 @@ describe('the shipped-template digest ledger: append-only, current render and HE
 	});
 });
 
-// ── (e) the media rules, copied validated (deploy/dedalo-media-rules.sh) ─────
-
-describe("the engine's media rules reach root's nginx only as validated copies (e)", () => {
-	const SCRIPT = join(REPO_ROOT, 'deploy/dedalo-media-rules.sh');
-	const SERVER = 'dedalo_media_protection.nginx.conf';
-	const MAP = 'dedalo_media_protection_map.nginx.conf';
-	const base = mkdtempSync(join(tmpdir(), 'dedalo_media_rules_'));
-	// The generated rules name the configured media root; the copy is validated against it.
-	const generated = (mode: 'off' | 'private' | 'publication') =>
-		buildNginxConf(mode, mode === 'publication' ? ['1.5MB', 'thumb', 'original'] : []);
-	const root = /if \(!?-f (\S+)\/\.publication\//.exec(generated('private'))?.[1] ?? '';
-
-	/** A scratch source dir (the media root's two files) and a destination; answers the run. */
-	function copy(server: string, map: string, link = false) {
-		const dir = mkdtempSync(join(base, 'case_'));
-		const dest = join(dir, 'dest');
-		const source = join(dir, 'source');
-		mkdirSync(source);
-		writeFileSync(join(dir, 'server.real'), server);
-		if (link) symlinkSync(join(dir, 'server.real'), join(source, SERVER));
-		else writeFileSync(join(source, SERVER), server);
-		writeFileSync(join(source, MAP), map);
-		const run = Bun.spawnSync(['sh', SCRIPT, '--source', source, '--dest', dest], {
-			env: { PATH: '/usr/bin:/bin', TMPDIR: dir },
-			stdout: 'pipe',
-			stderr: 'pipe',
-		});
-		return { code: run.exitCode, err: run.stderr.toString(), dest, source };
-	}
-	const forSource = (text: string, source: string) => text.split(root).join(source);
-
-	test('the generated root is known (the marker probes name it)', () => {
-		expect(root.startsWith('/')).toBe(true);
-	});
-
-	for (const mode of ['off', 'private', 'publication'] as const) {
-		test(`every rule file the engine generates is accepted, copied byte-equal — mode ${mode}`, () => {
-			const dir = mkdtempSync(join(base, 'ok_'));
-			const source = join(dir, 'source');
-			mkdirSync(source);
-			const server = forSource(generated(mode), source);
-			writeFileSync(join(source, SERVER), server);
-			writeFileSync(join(source, MAP), buildNginxMap());
-			const dest = join(dir, 'dest');
-			const run = Bun.spawnSync(['sh', SCRIPT, '--source', source, '--dest', dest], {
-				env: { PATH: '/usr/bin:/bin', TMPDIR: dir },
-				stdout: 'pipe',
-				stderr: 'pipe',
-			});
-			expect(run.exitCode, run.stderr.toString()).toBe(0);
-			expect(readFileSync(join(dest, 'media_protection.conf'), 'utf8')).toBe(server);
-			expect(readFileSync(join(dest, 'media_protection_map.conf'), 'utf8')).toBe(buildNginxMap());
-		});
-	}
-
-	const SERVER_ATTACKS: [string, string][] = [
-		['an include', 'include /etc/nginx/secrets.conf;'],
-		['a log written as root', 'access_log /etc/ld.so.preload;'],
-		['a log format', "log_format x '$request';"],
-		['a second statement after a whitelisted one', 'add_header X "a" always; include /x;'],
-		['a server block', 'server { listen 80; server_name other.example.org; }'],
-		['an alias', 'location /x { alias /etc/; }'],
-		[
-			'a marker probe outside this instance',
-			'if (-f /srv/dedalo/other/.publication/auth/$x) { set $dd_pass 1; }',
-		],
-		['an unterminated quote', 'add_header X "open'],
-		// RCX-084: nginx opens a single-quoted string at a token's ' and runs it across
-		// lines; every line below matched a fixed form, and nginx read an access_log.
-		[
-			"a single quote that spans lines (the audit's payload)",
-			'location ~ \'a {\nadd_header X "\' { access_log /ANY/PATH; } location /zz { #" always;\n}',
-		],
-		['a location opened with a single-quoted token', "location ~ 'x' {\n}"],
-		['a single quote inside a bare token', "location ~ a'b {\n}"],
-		['a backslash-escaped space in a bare token', 'location ~ a\\ b {\n}'],
-		['a backslash-escaped brace in a bare token', 'location ~ a\\{ {\n}'],
-	];
-	for (const [name, line] of SERVER_ATTACKS) {
-		test(`server scope refused, nothing installed: ${name}`, () => {
-			const dir = mkdtempSync(join(base, 'bad_'));
-			const source = join(dir, 'source');
-			mkdirSync(source);
-			writeFileSync(join(source, SERVER), `${forSource(generated('private'), source)}${line}\n`);
-			writeFileSync(join(source, MAP), buildNginxMap());
-			const dest = join(dir, 'dest');
-			const run = Bun.spawnSync(['sh', SCRIPT, '--source', source, '--dest', dest], {
-				env: { PATH: '/usr/bin:/bin', TMPDIR: dir },
-				stdout: 'pipe',
-				stderr: 'pipe',
-			});
-			expect(run.exitCode).toBe(1);
-			expect(run.stderr.toString()).toContain('REFUSED');
-			expect(existsSync(join(dest, 'media_protection.conf'))).toBe(false);
-		});
-	}
-
-	const MAP_ATTACKS: [string, string][] = [
-		['a capture handed to the auth key (a path)', '"~^(?<h>.*)$"  $h;'],
-		['a value that is a path', 'default "../../srv/dedalo/other/x";'],
-		['another map variable', 'map $uri $dedalo_other {'],
-	];
-	for (const [name, line] of MAP_ATTACKS) {
-		test(`map refused, nothing installed: ${name}`, () => {
-			const result = copy('', `${buildNginxMap()}${line}\n`);
-			expect(result.code).toBe(1);
-			expect(existsSync(join(result.dest, 'media_protection_map.conf'))).toBe(false);
-		});
-	}
-
-	// RCX-248: the map is HOST-WIDE (every instance's server rules consume its variables)
-	// and the copy comes from ONE instance's service-user-written file. A shape check let
-	// ded_A rewrite B's SVG headers or auth-key mapping inside the grammar; the copy is now
-	// the release's own text, holes only for the config-hash and the media URL prefix.
-	const map = buildNginxMap();
-	const insertAfter = (text: string, anchor: string, line: string) =>
-		text.replace(anchor, `${anchor}\n\t${line}`);
-	const TAMPERED_MAPS: [string, string][] = [
-		[
-			'a first-match CSP entry that empties every SVG CSP',
-			insertAfter(map, 'map $uri $dedalo_svg_csp {', '"~." "";'),
-		],
-		[
-			'a first-match disposition entry that serves every SVG inline',
-			insertAfter(map, 'map $uri $dedalo_svg_disposition {', '"~." "";'),
-		],
-		[
-			'an auth-key entry ahead of the sanitizer (every session a missing key)',
-			insertAfter(
-				map,
-				'map $cookie_dedalo_media_auth $dedalo_auth_key {',
-				'"~^[a-f0-9]{128}$" "x";',
-			),
-		],
-		['a weakened CSP value', map.replace("script-src 'none'", "script-src 'self'")],
-		['a dropped quarantine line', map.replace(/\n\t"~\\\.\(\?:svg[^\n]*"attachment";/, '')],
-		['a pathological regex', map.replace('"~\\.(?:svg|xml|xsl|xslt)$"', '"~(a+)+$"')],
-		['two config-hash lines', map.replace(/(# config-hash: \S+)/, '$1\n$1')],
-	];
-	for (const [name, text] of TAMPERED_MAPS) {
-		test(`a map that is not the release's text is refused, nothing installed: ${name}`, () => {
-			expect(text).not.toBe(map);
-			const result = copy('# x\n', text);
-			expect(result.code, result.err).toBe(1);
-			expect(result.err).toContain('REFUSED');
-			expect(existsSync(join(result.dest, 'media_protection_map.conf'))).toBe(false);
-		});
-	}
-
-	test("the release's map with another media URL prefix and hash: accepted byte-equal", () => {
-		const other = map
-			.split('/dedalo/media/image/')
-			.join('/dedalo/media/img_2/')
-			.replace(/# config-hash: \S+/, `# config-hash: ${'c'.repeat(64)}`);
-		const result = copy('# x\n', other);
-		expect(result.code, result.err).toBe(0);
-		expect(readFileSync(join(result.dest, 'media_protection_map.conf'), 'utf8')).toBe(other);
-	});
-
-	test('a media URL prefix outside the literal charset (a regex in the hole): refused', () => {
-		const result = copy('# x\n', map.split('/dedalo/media/image/').join('/dedalo/.*/'));
-		expect(result.code).toBe(1);
-	});
-
-	test('the cross-instance map check compares the rules, never the hash comment alone', () => {
-		const forgedHash = TAMPERED_MAPS[0]?.[1] as string;
-		// different rules under the SAME config-hash: not the same map
-		expect(sameMapRules(map, forgedHash)).toBe(false);
-		// the same rules under another hash (a TEMPLATE_VERSION bump alone): the same map
-		expect(
-			sameMapRules(map, map.replace(/# config-hash: \S+/, `# config-hash: ${'d'.repeat(64)}`)),
-		).toBe(true);
-		expect(sameMapRules(map, null)).toBe(false);
-	});
-
-	test('a generated file that is a symbolic link: refused', () => {
-		const result = copy('# x\n', buildNginxMap(), true);
-		expect(result.code).toBe(1);
-		expect(result.err).toContain('is a symbolic link');
-	});
-
-	afterAll(() => rmSync(base, { recursive: true, force: true }));
-});
-
 // ── (g) an unknown name reaches no instance (campaign 3 C3-30) ──────────────
 
 /** The plan context of `variant` with the web facts `web` (a second instance, an operator's default…). */
@@ -1460,7 +1263,13 @@ function nginxServerBlocks(text: string): { body: string; direct: string[] }[] {
 }
 
 describe('RCX-085: the shipped deploy/ web configs follow a symlink only when the owner matches', () => {
-	for (const file of ['deploy/nginx.conf', 'deploy/nginx.simple.conf']) {
+	// Every shipped nginx file, the TLS template included (RCY-187: a spelled-out list
+	// skipped it) — derived from the corpus, never named here.
+	const shipped = nginxConfNames().map((name) => `deploy/${name}`);
+	test('the corpus holds the three shipped nginx files (a lister that read nothing is red)', () => {
+		expect(shipped.length).toBeGreaterThanOrEqual(3);
+	});
+	for (const file of shipped) {
 		test(`${file}: every server block that serves files carries NGINX_SYMLINK_POLICY; nothing overrides it`, () => {
 			const blocks = nginxServerBlocks(readFileSync(join(REPO_ROOT, file), 'utf8'));
 			const serving = blocks.filter((block) => /(^|[\s;{])(root|alias)\s+\S/.test(block.body));

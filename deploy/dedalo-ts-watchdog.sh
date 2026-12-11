@@ -39,8 +39,41 @@
 # Without --service the probe behaves as before (no grace). --uptime-file
 # (default /proc/uptime) is the clock the age is measured on — systemd's
 # ActiveEnterTimestampMonotonic counts from boot in microseconds, as it does.
+#
+# BOUNDED READS (RCY-192, RCX-244's class): this script runs as ROOT, and every
+# file it reads in the instance's space — the boot marker (the engine's
+# RuntimeDirectory), the update sentinel (the code-backup root), the .env
+# fallback — and the /health body are written by the SERVICE USER. Each is read
+# through read_bounded: only a regular file that is not a symbolic link, opened
+# ONCE by `head -c <cap>` under `timeout`, so a FIFO, a sparse 8E file, a link to
+# /dev/zero or a swap between the test and the open answers in bounded time and
+# bytes. Anything else, or anything over its cap, reads as 'no marker' / 'not
+# pending' / the default backup root. The units carry TimeoutStartSec= too: a
+# run that hangs anyway fails, and the timer fires again.
 
 set -euo pipefail
+
+# The caps: a boot marker is a pid line; a sentinel and an .env are small text;
+# a /health body is one small JSON object.
+MARKER_CAP=64
+SENTINEL_CAP=65536
+ENV_CAP=1048576
+HEALTH_CAP=65536
+READ_TIMEOUT_S=2
+
+# read_bounded <path> <cap>: the file's bytes on stdout, NUL bytes removed, ONLY if
+# it is a regular file, not a symbolic link, and at most <cap> bytes; otherwise
+# nothing and a non-zero status. One open (head), bounded in time and bytes: a
+# FIFO swapped in after the test blocks the open until `timeout` kills it; a
+# link or device swapped in yields at most <cap>+1 bytes: over the cap, or (NULs
+# dropped) nothing a caller can parse.
+read_bounded() {
+	local path="$1" cap="$2" body LC_ALL=C
+	if [ ! -f "$path" ] || [ -L "$path" ]; then return 1; fi
+	body="$(timeout -k 1 "$READ_TIMEOUT_S" head -c "$(( cap + 1 ))" -- "$path" 2>/dev/null | LC_ALL=C tr -d '\000')" || return 1
+	[ "${#body}" -le "$cap" ] || return 1
+	printf '%s' "$body"
+}
 
 SOCKET="/run/dedalo/dedalo_ts.sock"
 APP_DIR="/opt/dedalo/master_dedalo"
@@ -82,7 +115,7 @@ resolve_backup_root() {
 	private_dir="${DEDALO_PRIVATE_DIR:-$(dirname "$APP_DIR")/private}"
 	env_file="$private_dir/.env"
 	if [ -f "$env_file" ] && [ -r "$env_file" ]; then
-		value="$(sed -n 's/^[[:space:]]*DEDALO_BACKUP_PATH[[:space:]]*=[[:space:]]*//p' "$env_file" | tail -n1)"
+		value="$( { read_bounded "$env_file" "$ENV_CAP" || true; } | sed -n 's/^[[:space:]]*DEDALO_BACKUP_PATH[[:space:]]*=[[:space:]]*//p' | tail -n1)"
 		value="${value%$'\r'}"
 		case "$value" in
 			\"*\") value="${value#\"}"; value="${value%\"}" ;;
@@ -102,9 +135,11 @@ SENTINEL="$BACKUP_ROOT/last_code_update.json"
 
 # --fail-with-body: non-2xx is red (exit 22) and the BODY is still kept — a
 # red /health may carry a boot fact (below) that no restart can fix (curl
-# >= 7.76). --max-time bounds a hung server.
+# >= 7.76). --max-time bounds a hung server; `head -c` bounds the body the
+# service user's process sends (a body over the cap ends curl with a write
+# error: red, like any answer that is not a small JSON object).
 if HEALTH_BODY="$(curl --fail-with-body --silent --show-error --max-time 10 \
-	--unix-socket "$SOCKET" http://localhost/health)"; then
+	--unix-socket "$SOCKET" http://localhost/health | head -c "$HEALTH_CAP")"; then
 	exit 0
 fi
 
@@ -125,8 +160,9 @@ in_boot_grace() {
 	age=$(( (now_us - entered) / 1000000 ))
 	[ "$age" -lt "$GRACE" ] && return 0
 	marker="$(dirname "$SOCKET")/booting"
-	if [ -f "$marker" ] && [ "$age" -lt $(( GRACE * 4 )) ]; then
-		pid="$(head -n1 "$marker" 2>/dev/null || true)"
+	if [ "$age" -lt $(( GRACE * 4 )) ]; then
+		pid="$(read_bounded "$marker" "$MARKER_CAP" || true)"
+		pid="${pid%%$'\n'*}"
 		case "$pid" in ''|*[!0-9]*) return 1 ;; esac
 		kill -0 "$pid" 2>/dev/null && return 0
 	fi
@@ -160,9 +196,15 @@ fi
 # migration failed WITHOUT moving the schema leaves the sentinel pending, so it
 # is rolled back here; one that moved the schema wrote needs_restore before it
 # listened — src/core/update/boot_confirm.ts — and is not pending.)
-if [ -f "$SENTINEL" ] \
-	&& grep -q '"status"[[:space:]]*:[[:space:]]*"pending"' "$SENTINEL" \
-	&& grep -q '"rollback_attempted"[[:space:]]*:[[:space:]]*false' "$SENTINEL"; then
+update_pending() {
+	local body
+	body="$(read_bounded "$SENTINEL" "$SENTINEL_CAP")" || return 1
+	# here-strings, never `printf | grep -q`: under pipefail an early-exiting grep
+	# SIGPIPEs the printf and a match would read as a miss
+	grep -q '"status"[[:space:]]*:[[:space:]]*"pending"' <<<"$body" \
+		&& grep -q '"rollback_attempted"[[:space:]]*:[[:space:]]*false' <<<"$body"
+}
+if update_pending; then
 	echo "== watchdog: /health RED with a pending unconfirmed code update — starting rollback" >&2
 	systemctl start "$ROLLBACK_UNIT"
 	exit 1
@@ -178,7 +220,7 @@ fi
 # WHICH reds those are is decided ONCE, by the server: /health carries
 # "needs_human":true (src/core/api/health_payload.ts restartCannotHeal) — this
 # script keeps no list of states of its own.
-if printf '%s' "$HEALTH_BODY" | grep -q '"needs_human"[[:space:]]*:[[:space:]]*true'; then
+if grep -q '"needs_human"[[:space:]]*:[[:space:]]*true' <<<"$HEALTH_BODY"; then
 	echo "== watchdog: /health RED on a boot fact (failed boot migration, or a data version ahead of the code or not migrated from an older major) — the server NEEDS A HUMAN: no rollback, no restart; see its journal and $SENTINEL" >&2
 	exit 1
 fi

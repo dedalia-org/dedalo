@@ -287,8 +287,6 @@ export interface InstallPrompter {
 	probe(view: ProbeView): Promise<string | Nav>;
 	/** The Review's command: `install`, `edit <n>`, `write <path>`, `quit`. */
 	review(view: ReviewView): Promise<string | Nav>;
-	/** A generated secret, shown once — only on a terminal; answers whether it reached one. */
-	showOnce(lines: readonly string[]): boolean;
 	/**
 	 * Why the prompter itself ended the session, when it did: `interrupted`
 	 * (Ctrl-C, Ctrl-D, SIGINT) or `refused` (secret entries that never matched);

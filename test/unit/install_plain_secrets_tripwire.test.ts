@@ -26,7 +26,10 @@
  *      narrow or short terminal, stdout redirected (prompts to stderr / the
  *      tty device; refused when neither), no raw mode, piped stdin, NO_COLOR
  *      (colour only), every headless source, and --plain + --resume.
- *  (g) A prompt sink that is not a terminal never receives a one-time display.
+ *  (g) NO SALT, ON A TERMINAL OR REDIRECTED (RCY-184 — the one-time display of
+ *      a generated DEDALO_SALT_STRING is gone with the salt): a completing run's
+ *      closing block, engine route or host route, names no salt, and nothing
+ *      reaches this process's stdout behind the reporter's sinks.
  *
  * DB-FREE; the only writes are mkdtemp scratch dirs, removed in afterAll.
  */
@@ -50,12 +53,7 @@ import { passwordFeedback } from '../../src/core/install/screen_model.ts';
 import { DONE_TEXT } from '../../src/core/install/screen_text.ts';
 import { ttyInstallPrompter } from '../../src/core/install/ui_plain/prompter.ts';
 import { plainReporter } from '../../src/core/install/ui_plain/reporter.ts';
-import {
-	autoTerminal,
-	FakeTtyOutput,
-	fakeProbes,
-	thesaurusOffer,
-} from '../helpers/install_plain_script.ts';
+import { autoTerminal, fakeProbes, thesaurusOffer } from '../helpers/install_plain_script.ts';
 
 const ROOT = resolve(import.meta.dir, '../..');
 const CLI = join(ROOT, 'scripts/install.ts');
@@ -423,31 +421,9 @@ describe('the front-end selection (f)', () => {
 	});
 });
 
-// ── (g) a one-time display needs a terminal ──────────────────────────────────
+// ── (g) no salt shown, on a terminal or redirected (RCY-184; was C3-18, N28) ──
 
-describe('a one-time display never goes to a redirected sink (g)', () => {
-	test('showOnce on a non-terminal output writes nothing and answers false; on a terminal, true', () => {
-		const pipe = new FakeTtyOutput();
-		pipe.isTTY = false;
-		const input = {
-			isTTY: true,
-			setRawMode: () => undefined,
-			on: () => undefined,
-			removeListener: () => undefined,
-			resume: () => undefined,
-			pause: () => undefined,
-		};
-		expect(ttyInstallPrompter({ input, output: pipe }).showOnce(['salt = abc'])).toBe(false);
-		expect(pipe.text).toBe('');
-		const tty = new FakeTtyOutput();
-		expect(ttyInstallPrompter({ input, output: tty }).showOnce(['salt = \x1b[31mabc'])).toBe(true);
-		expect(tty.text).toBe('salt = abc\n');
-	});
-});
-
-// ── (h) a HEADLESS run's salt reaches its own terminal (campaign 3b C3-18, N28, N24) ──
-
-describe('a headless run (--resume typed at a terminal) shows the salt on its own stdout (h)', () => {
+describe('a completing run names no salt, on a terminal or redirected (g)', () => {
 	const ending = { route: 'trial' as const, instance: '', keptLive: false };
 	const complete = {
 		exitCode: 0,
@@ -457,7 +433,7 @@ describe('a headless run (--resume typed at a terminal) shows the salt on its ow
 		hint: [],
 	};
 
-	test("the default reporter writes the one-time line to this process's stdout when it is a terminal; redirected, it offers no one-time display", async () => {
+	test('the closing block (engine and host route) names no salt, and nothing bypasses the sinks to stdout', async () => {
 		const stdout = process.stdout as { isTTY?: boolean };
 		const wasTty = stdout.isTTY;
 		const written: string[] = [];
@@ -469,36 +445,23 @@ describe('a headless run (--resume typed at a terminal) shows the salt on its ow
 		const logged: string[] = [];
 		const sinks = { log: (line: string) => logged.push(line), warn: () => {}, error: () => {} };
 		try {
-			stdout.isTTY = true;
-			const onTty = plainReporter({ sinks });
-			expect(onTty.io.showOnce?.(['  generated DEDALO_SALT_STRING = abc'])).toBe(true);
-			expect(written.join('')).toContain('generated DEDALO_SALT_STRING = abc');
-			// The closing block repeats where it is kept and that it belongs with the backups (N28):
-			// a host route in its To-do, WITH the read command (campaign 3c D3) — the engine route
-			// in the generic sentence.
-			const told = [
-				'keep a copy of the generated salt … read it with: docker compose … run --rm --no-deps dedalo grep',
-			];
-			await onTty.finish(complete, {
-				mode: 'resume',
-				rootVerified: false,
-				ending: { ...ending, told },
-			});
-			expect(logged.join('\n')).toContain(`  • ${told[0]}`);
-			expect(logged.join('\n')).not.toContain(DONE_TEXT.saltKeep);
-			logged.length = 0;
-			const engine = { ...ending, route: 'engine' as const };
-			await onTty.finish(complete, { mode: 'resume', rootVerified: false, ending: engine });
-			expect(logged.join('\n')).toContain(DONE_TEXT.saltKeep);
-			// Redirected: no one-time display at all (the executors' own rule then applies).
-			written.length = 0;
-			logged.length = 0;
-			stdout.isTTY = false;
-			const redirected = plainReporter({ sinks });
-			expect(redirected.io.showOnce).toBeUndefined();
-			expect(written.join('')).toBe('');
-			await redirected.finish(complete, { mode: 'resume', rootVerified: false, ending });
-			expect(logged.join('\n')).not.toContain(DONE_TEXT.saltKeep);
+			for (const isTTY of [true, false]) {
+				stdout.isTTY = isTTY;
+				for (const route of ['engine', 'trial'] as const) {
+					logged.length = 0;
+					written.length = 0;
+					await plainReporter({ sinks }).finish(complete, {
+						mode: 'resume',
+						rootVerified: false,
+						ending: { ...ending, route },
+					});
+					const said = logged.join('\n');
+					// Floor: the closing block WAS printed (this leg reads a real block).
+					expect(said, `${route} tty=${isTTY}`).toContain(DONE_TEXT.complete(false));
+					expect(said, `${route} tty=${isTTY}`).not.toMatch(/salt/i);
+					expect(written.join(''), `${route} tty=${isTTY}`).toBe('');
+				}
+			}
 		} finally {
 			process.stdout.write = write;
 			stdout.isTTY = wasTty;

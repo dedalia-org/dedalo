@@ -1,0 +1,7 @@
+---
+title: "An instance on an older release than the host's unit templates is now told to update first, not to remove the templates."
+type: fixed
+audience: admin
+date: 2026-12-11
+---
+On a host with [several instances](./install/multi_instance.md), once one instance was updated and upgraded the shared unit templates, `--refresh-units` for an instance still on an earlier release called them "another installer's or an edited copy" and said to remove them. Removing them let the older release write its older template back under the updated instance. The installer now records which release wrote each template (`/var/lib/dedalo-install/template_provenance.json`), and refuses with *this instance runs an older release … than the host's templates*, naming the release to update to. A missing template is not written back either when a later release wrote it, or while an instance that is not ready runs a drop-in of it. Templates written before this release have no record: the refusal still reads "other content than any release shipped up to this one", and now says to update this instance first when another instance runs a later release. A deliberate rollback still works: `--refresh-units --allow-downgrade` writes this release's templates back, unless another instance runs a later release. Installs, `--abort` and re-renders on one host take a host-wide lock around the templates, so an older re-render can no longer write over a later one that ran at the same moment.

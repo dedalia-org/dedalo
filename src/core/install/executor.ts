@@ -7,8 +7,9 @@
  *
  * THREE MODES.
  *  - fresh: refuse on an existing install record; prove the target database
- *    EMPTY (zero user objects — db_restore.ts inspectTargetDatabase) and
- *    STAMPABLE (the install role owns it) under the server-side install lock;
+ *    EMPTY (zero user objects — db_restore.ts inspectTargetDatabase), UTF8
+ *    (database_encoding.ts — RCY-122) and STAMPABLE (the install role owns it)
+ *    under the server-side install lock;
  *    record the preflight; write the plan + state; run every step.
  *  - resume: same plan (hash, engine version, answers); re-ask only the secrets
  *    a NOT-done step still consumes; then the step loop below.
@@ -41,9 +42,9 @@
  *
  * NOTHING SECRET IS WRITTEN OR PRINTED: run files are built from plain answers
  * (run_files.ts), every message is redacted, and console output is redacted
- * for the run's duration (engine modules print directly). The one exception is
- * the generated DEDALO_SALT_STRING, shown ONCE in the final summary (through
- * ExecutorIo.showOnce when the front end has a terminal for it).
+ * for the run's duration (engine modules print directly). There is NO
+ * exception: the run mints no secret to show (RCY-184 — the DEDALO_SALT_STRING
+ * it used to generate and print once has no v7 reader; config_persist.ts).
  *
  * A step's `details` (steps.ts — one row per directory, one per tool) are
  * printed after its run, through the same redacted `say`.
@@ -98,7 +99,6 @@ import {
 	planHash,
 	type RunMode,
 	type RunRecord,
-	readInstallEnv,
 	readPlanFile,
 	readStateFile,
 	releaseRunLock,
@@ -148,8 +148,7 @@ import {
 export { type InstallFault, readInstallFault, secretsNeeded };
 
 /**
- * What the run writes to: log/warn lines, the one-time display of the salt,
- * and (optional, the full-screen front end) the step events and the signal
+ * What the run writes to: log/warn lines and (optional, the full-screen front end) the step events and the signal
  * arming — run_events.ts RunIo.
  */
 export type ExecutorIo = RunIo;
@@ -433,7 +432,7 @@ function originalBackup(fresh: readonly string[], sha: string | null): string | 
  * persist_config's creations: the backups (every `.env.bak.*` that appeared
  * since the PREFLIGHT's baseline — never minus a per-attempt list, so an
  * operator's own older backup is never recorded, and one written by an attempt
- * that died before its checkpoint is), the original's backup, sample.env, the salt.
+ * that died before its checkpoint is), the original's backup, sample.env.
  */
 function recordPersisted(ctx: RunContext): void {
 	const state = ctx.state as InstallState;
@@ -445,13 +444,6 @@ function recordPersisted(ctx: RunContext): void {
 	}
 	created.sample_env =
 		!preflight.sample_env_existed && existsSync(join(installPrivateDir(), 'sample.env'));
-	rememberSalt(ctx);
-}
-
-/** The salt the .env now holds joins the redaction list (it is printed once, at the end only). */
-function rememberSalt(ctx: RunContext): void {
-	const salt = readInstallEnv()?.DEDALO_SALT_STRING ?? '';
-	if (salt !== '' && !ctx.redactions.includes(salt)) ctx.redactions.push(salt);
 }
 
 /**
@@ -508,13 +500,11 @@ async function freshPreflight(
 	database: TargetDatabaseState,
 ): Promise<InstallPreflight> {
 	const envPath = installEnvPath();
-	const salt = readInstallEnv(envPath)?.DEDALO_SALT_STRING ?? '';
 	return {
 		preexisting_extensions: [...database.extensions],
 		env_backups_before: envBackups(),
 		env_existed: existsSync(envPath),
 		env_sha256: sha256Of(envPath),
-		env_had_salt: salt !== '',
 		sample_env_existed: existsSync(join(installPrivateDir(), 'sample.env')),
 		install_status_before: ctx.host.installStatus(),
 		directories_missing: missingWithAncestors(await ctx.host.directoryPaths()),
@@ -550,7 +540,7 @@ function missingWithAncestors(paths: readonly string[]): string[] {
 	return [...missing];
 }
 
-/** The database must exist, be EMPTY for an install, and have no seed restore on it. */
+/** The database must exist, be UTF8 and EMPTY for an install, and have no seed restore on it. */
 function assertFreshTarget(db: string, target: TargetDatabaseState): void {
 	// The first problem, in the rule's order (fresh_target.ts —
 	// the Database screen shows the same sentences before the Review).
@@ -995,36 +985,6 @@ async function verifyLogin(ctx: RunContext): Promise<void> {
 }
 
 /**
- * Print the ONE unredacted line: through the front end's one-time display when
- * it has one (answers whether it reached a terminal), else logged. The console
- * redaction is lifted only for this call.
- */
-function displayUnredacted(ctx: RunContext, line: string): boolean {
-	ctx.unredacted = true;
-	try {
-		if (ctx.io.showOnce !== undefined) return ctx.io.showOnce([line]);
-		ctx.io.log(line);
-		return true;
-	} finally {
-		ctx.unredacted = false;
-	}
-}
-
-/**
- * The generated salt, shown ONCE (the one secret line — unredacted by design).
- * Through the front end's terminal when it has one: recorded as shown only
- * when it reached a terminal; otherwise (output redirected to a file) the run
- * says where the salt is stored instead of writing it into a log.
- */
-function showSaltOnce(ctx: RunContext): void {
-	const { created } = ctx.state as InstallState;
-	const salt = readInstallEnv()?.DEDALO_SALT_STRING ?? '';
-	if (!created.salt_generated || created.salt_shown || salt === '') return;
-	if (displayUnredacted(ctx, `  generated DEDALO_SALT_STRING = ${salt}`)) created.salt_shown = true;
-	else say(ctx, `  generated DEDALO_SALT_STRING stored in ${installEnvPath()} (0600)`);
-}
-
-/**
  * May this run (re)take the seal fingerprint (C3-11)? A host route's engine
  * child only, and only while the database is still what the last seal saw (or
  * none was taken yet) — so a later run never launders a served database into
@@ -1043,14 +1003,13 @@ async function recordSeal(ctx: RunContext): Promise<void> {
 		(await ctx.host.databaseFingerprint?.()) ?? null;
 }
 
-/** The end of a fresh/resume run: the root login, the salt (once), the seal's fingerprint, the outcome. */
+/** The end of a fresh/resume run: the root login, the seal's fingerprint, the outcome. */
 async function finishRun(
 	ctx: RunContext,
 	wasComplete: boolean,
 ): Promise<ExecutorOutcome['result']> {
 	const clean = await sealStillClean(ctx);
 	await verifyLogin(ctx);
-	showSaltOnce(ctx);
 	if (clean) await recordSeal(ctx);
 	(ctx.state as InstallState).outcome = 'complete';
 	closeRun(ctx, 'complete');
@@ -1190,7 +1149,6 @@ function newContext(
 		runLock: false,
 		lastOutcome: null,
 		ranAny: false,
-		unredacted: false,
 		interruption: null,
 		stepOf: (step) => engineStep(ctx, step),
 		verifyOwn: async (step) => {
