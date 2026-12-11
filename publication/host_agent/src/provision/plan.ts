@@ -2030,7 +2030,7 @@ function planAuditRotator(
   if (own === null) {
     refusals.push(
       `the audit rotator's files could not be read whole from agent_dir '${layout.agentDir}' ` +
-        `(${AUDIT_ROTATOR_FILES.join(', ')}) — reinstall the agent checkout`,
+        `(${AUDIT_ROTATOR_FILES.join(', ')}) or bun_bin '${layout.bunBin}' — reinstall the agent checkout or its Bun`,
     );
     return;
   }

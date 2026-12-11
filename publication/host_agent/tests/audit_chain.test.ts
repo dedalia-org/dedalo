@@ -8,16 +8,19 @@ import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import {
 	appendFileSync,
 	chmodSync,
+	chownSync,
 	existsSync,
 	linkSync,
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	openSync,
+	fsyncSync,
 	readdirSync,
 	readFileSync,
 	renameSync,
 	rmSync,
+	statSync,
 	truncateSync,
 	unlinkSync,
 	writeFileSync,
@@ -70,19 +73,44 @@ function scratch(): string {
 	return dir;
 }
 
+/**
+ * The drill's model of the kernel's append-only rule, PER INODE (the flag follows the inode across
+ * link and rename): Linux refuses chown/chmod on a +a inode with EPERM. Shared across one test's
+ * runs (a crash run, then the run that finishes it), keyed by device+inode.
+ */
+const appendOnlyInodes = new Set<string>();
+const inodeKey = (path: string): string | null => {
+	if (!existsSync(path)) return null;
+	const st = statSync(path);
+	return `${st.dev}:${st.ino}`;
+};
+
 function drillIo(clock: { now: Date }): ChainIo & { calls: string[] } {
 	const calls: string[] = [];
 	return {
 		calls,
 		attr: {
-			appendOnly: (path, on) =>
-				calls.push(`${on ? '+a' : '-a'} ${path.split('/').slice(-2).join('/')}`),
+			appendOnly: (path, on) => {
+				const key = inodeKey(path);
+				if (key !== null) on ? appendOnlyInodes.add(key) : appendOnlyInodes.delete(key);
+				calls.push(`${on ? '+a' : '-a'} ${path.split('/').slice(-2).join('/')}`);
+			},
 			immutable: (path, on) =>
 				calls.push(`${on ? '+i' : '-i'} ${path.split('/').slice(-2).join('/')}`),
 		},
 		seize: (path) => {
+			const key = inodeKey(path);
+			if (key !== null && appendOnlyInodes.has(key)) {
+				throw Object.assign(new Error(`EPERM: operation not permitted, chown '${path}'`), { code: 'EPERM' });
+			}
 			chmodSync(path, 0o400);
 			calls.push(`seize ${path.split('/').slice(-2).join('/')}`);
+		},
+		sync: (fd) => {
+			// the capture must not exist yet: durable bytes FIRST, then the record that claims them
+			const captured = dirs.some(d => existsSync(join(d, CAPTURE_NAME)));
+			calls.push(`sync${captured ? ' AFTER capture' : ''}`);
+			fsyncSync(fd);
 		},
 		now: () => clock.now,
 		settle: () => Bun.sleepSync(20),
@@ -196,10 +224,12 @@ describe('audit rotation — the real drill', () => {
 		const io = drillIo(clock);
 		const head = rotateAudit(dir, io);
 		expect(head?.seq).toBe(1);
-		// the order: +a re-asserted, -a the live file, +a the one renamed over it, the set-aside inode
-		// seized and +a (RCY-101), +i the segment, -a the sealing link only to unlink it
+		// the order: +a re-asserted, the live bytes made durable BEFORE the capture claims them, -a
+		// the live file, +a the one renamed over it, the set-aside inode seized and +a (RCY-101), +i
+		// the segment, -a the sealing link only to unlink it
 		expect(io.calls).toEqual([
 			`+a ${base(dir)}/audit.jsonl`,
+			'sync',
 			`-a ${base(dir)}/audit.jsonl`,
 			`+a ${base(dir)}/audit.jsonl`,
 			`seize ${base(dir)}/${SEALING_NAME}`,
@@ -400,8 +430,9 @@ describe('audit rotation — the real drill', () => {
 			expect(existsSync(join(dir, SEGMENT_DIR, segmentName(1)))).toBe(false);
 			expect(existsSync(join(dir, SEALING_NAME))).toBe(true);
 			// seized and +a BEFORE the lock went (the swap's last step), not later
-			expect(io.calls.slice(0, 5)).toEqual([
+			expect(io.calls.slice(0, 6)).toEqual([
 				`+a ${base(dir)}/audit.jsonl`,
+				'sync',
 				`-a ${base(dir)}/audit.jsonl`,
 				`+a ${base(dir)}/audit.jsonl`,
 				`seize ${base(dir)}/${SEALING_NAME}`,
@@ -448,7 +479,8 @@ describe('audit rotation — the real drill', () => {
 		writeFileSync(join(dir, SEALING_NAME), '{"forged":1}\n'); // the owner, in the crash's window
 		const io = drillIo(now);
 		expect(() => rotateAudit(dir, io)).toThrow('no longer begins with the');
-		expect(io.calls.slice(0, 2)).toEqual([
+		expect(io.calls.slice(0, 3)).toEqual([
+			`-a ${base(dir)}/${SEALING_NAME}`,
 			`seize ${base(dir)}/${SEALING_NAME}`,
 			`+a ${base(dir)}/${SEALING_NAME}`,
 		]);
@@ -857,6 +889,32 @@ describe('the root entry, its door and its units', () => {
 		} finally {
 			log.mockRestore();
 		}
+	});
+
+	// review of 3b21825d40 (S3): the PRODUCTION seize and sync, not the drill's stand-ins.
+	test.if(process.getuid?.() !== 0)('ROOT_IO.seize attempts the chown to root (EPERM as non-root, file untouched); ROOT_IO.sync fsyncs the descriptor', async () => {
+		const { ROOT_IO } = await import('../src/audit_rotate_main');
+		const dir = scratch();
+		const file = join(dir, 'audit.jsonl');
+		expect(() => ROOT_IO.seize(file)).toThrow(/EPERM|operation not permitted/);
+		expect(lstatSync(file).mode & 0o777).toBe(0o600); // chown first: a refused chown never half-seizes
+		const fd = openSync(file, 'r');
+		try {
+			expect(() => ROOT_IO.sync(fd)).not.toThrow();
+			expect(() => ROOT_IO.sync(999_999)).toThrow(/EBADF/); // it really reaches fsync(2)
+		} finally {
+			closeSync(fd);
+		}
+	});
+
+	test.if(process.getuid?.() === 0)('ROOT_IO.seize makes the file root:root 0400', async () => {
+		const { ROOT_IO } = await import('../src/audit_rotate_main');
+		const dir = scratch();
+		const file = join(dir, 'audit.jsonl');
+		chownSync(file, 1, 1);
+		ROOT_IO.seize(file);
+		const st = lstatSync(file);
+		expect([st.uid, st.gid, st.mode & 0o777]).toEqual([0, 0, 0o400]);
 	});
 
 	test.if(process.getuid?.() !== 0)('main() itself refuses a non-root caller (2), touching nothing', async () => {

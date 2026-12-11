@@ -72,7 +72,7 @@ import { RELOAD_ACTIVE_POLL } from '../rules/txn';
 import type { AccountGroups } from './access';
 import { instanceRuntimeDirs } from './fapolicyd_instance';
 import { flockIo } from './flock';
-import { AUDIT_ROTATOR_FILES, AUDIT_ROTATOR_VERSION_FILE } from './audit_rotator';
+import { AUDIT_ROTATOR_BUN, AUDIT_ROTATOR_FILES, AUDIT_ROTATOR_VERSION_FILE } from './audit_rotator';
 import { IDENTITIES_FILE, MAP_RENDERER_BUN, MAP_RENDERER_BUNFIG, MAP_RENDERER_FILES, MAP_RENDERER_VERSION_FILE, rendererDigest } from './host_map_renderer';
 import { isNetworkFs, mountOf, parseMountinfo } from './init/parse/mounts';
 import { parseGetenforce, parseGetsebool, parseRestoreconDryRun, parseSelinuxConfig, parseSemanageFcontextLocal, parseSemanagePorts, parseSemoduleList, singlePorts, tcpPortTypes } from './init/parse/selinux';
@@ -1248,12 +1248,16 @@ function observeWebReference(layout: AgentLayout, exec: ProvisionExec, isFile: (
 /**
  * sha-256 digest of THIS agent_dir's copy closure (host_map_renderer.ts rendererDigest) — the
  * host-map renderer's (MAP_RENDERER_FILES) or the audit rotator's (AUDIT_ROTATOR_FILES) — null
- * when not whole.
+ * when not whole. `withBun`: the instance's Bun (bun_bin) is part of the identity too, as `bun`
+ * — the audit rotator's copy is this instance's alone, so a Bun-only upgrade (a new .bun-version
+ * pin, closure unchanged) must reach root's copied Bun (review of 3b21825d40, S2). The host-wide
+ * renderer is ordered by revision across instances, so its Bun stays out (spec §13.5).
  */
-function ownRendererDigest(layout: AgentLayout, closure: readonly string[] = MAP_RENDERER_FILES): string | null {
+function ownRendererDigest(layout: AgentLayout, closure: readonly string[] = MAP_RENDERER_FILES, withBun = false): string | null {
   const files: { path: string; bytes: Uint8Array }[] = [];
-  for (const file of closure) {
-    const path = join(layout.agentDir, file);
+  const sources = closure.map(file => ({ file, path: join(layout.agentDir, file) }));
+  if (withBun) sources.push({ file: AUDIT_ROTATOR_BUN, path: layout.bunBin });
+  for (const { file, path } of sources) {
     let bytes: Buffer | null = null;
     try {
       onDescriptor(path, 0, (fd, stats) => {
@@ -1433,7 +1437,7 @@ export function observeHost(
   }
   const auditRotator: HostState['auditRotator'] = {
     installed: contents.get(rotatorVersionPath) ?? null,
-    ownDigest: ownRendererDigest(layout, AUDIT_ROTATOR_FILES),
+    ownDigest: ownRendererDigest(layout, AUDIT_ROTATOR_FILES, true),
   };
   const isFile = (path: string): boolean => facts(path, true)?.type === 'file';
   const webReference = layout.site === null ? null : observeWebReference(layout, exec, isFile);

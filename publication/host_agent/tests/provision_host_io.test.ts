@@ -226,6 +226,25 @@ describe('hostIo + observeHost on a real tree', () => {
     expect(plan(layout, observe())).toEqual([]);
   });
 
+  // review of 3b21825d40 (S2): the audit rotator's copy is identified by its closure AND the
+  // instance's Bun — a Bun-only upgrade (closure unchanged) must reinstall root's copied Bun.
+  test("the audit rotator's identity covers bun_bin: new Bun bytes, same closure → another digest → plan reinstalls", () => {
+    const bun = join(SCRATCH, 'bin/bun');
+    const before = observe().auditRotator?.ownDigest;
+    expect(before).toMatch(/^[0-9a-f]{64}$/);
+    expect(plan(layout, observe()).filter(a => a.op === 'renderer-install')).toEqual([]);
+    try {
+      writeFileSync(bun, 'a newer bun');
+      const after = observe();
+      expect(after.auditRotator?.ownDigest).not.toBe(before);
+      const install = plan(layout, after).filter(a => a.op === 'renderer-install');
+      expect(install.map(a => [(a as { dir: string }).dir, (a as { why: string }).why])).toEqual([[layout.auditRotatorDir, 'digest']]);
+    } finally {
+      writeFileSync(bun, '');
+    }
+    expect(observe().auditRotator?.ownDigest).toBe(before);
+  });
+
   test('modes are what MODES says, not what the umask left', () => {
     expect(statSync(layout.credentialsDir).mode & 0o7777).toBe(0o700);
     expect(statSync(layout.serviceTokenPath).mode & 0o7777).toBe(0o600);

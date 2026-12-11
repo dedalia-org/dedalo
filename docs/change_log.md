@@ -415,6 +415,15 @@ Merged since the last release; these ship with the next one.
     files proposed are the first in name order among the entries read, rather than across the
     whole folder; the panel still checks both files before it saves them.
 
+- **Publication host: the hourly audit trail rotation survives a power cut, and a Bun upgrade reaches it.**
+
+    The hourly rotation that seals the agent's audit trail now saves the trail's latest entries to
+    disk before it records what it is about to seal. Before this, a power cut at the wrong moment
+    could make the next run refuse the trail as rewritten, and every later run would refuse it
+    again. A rotation interrupted after the old file had been set aside also stopped every later
+    rotation. Both cases are now completed by the next run. `provision apply` now also refreshes
+    root's copy of the rotation program when only the instance's Bun changed.
+
 - **Publication host: an older instance can no longer roll back the host-wide nginx map renderer.**
 
     On a host where several publication-host instances share the nginx map, root runs one copy of

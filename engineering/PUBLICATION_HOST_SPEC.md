@@ -203,7 +203,8 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    (`AUDIT_ROTATOR_FILES`, held equal to the computed closure by
    `tests/provision_audit_rotator.test.ts`), a copy of the verified Bun as `<dir>/bun`, an empty
    `empty.bunfig.toml` (`--config=`, so no preload) and a `VERSION` record of the copied bytes'
-   digest written LAST; plan reinstalls when the record is absent or names other bytes. Never
+   digest written LAST — the closure AND the Bun, so a Bun-only upgrade reaches the copy too;
+   plan reinstalls when the record is absent or names other bytes. Never
    agent_dir, never the pinned Bun path: no byte a non-root principal can write is executed by
    root (the census in the same gate: every `User=root` unit's Exec paths and WorkingDirectory
    lie under `<host_base>/`). Root copies from agent_dir, so plan refuses an agent_dir holding
@@ -213,7 +214,12 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    a shared flock on the live file and re-checks that its descriptor still names the path;
    root takes an exclusive flock, which waits for every append in flight, and holding it
    stamps the next file's START line, links the live file aside and renames a ready
-   agent-owned file over the path (no instant without a trail). The old inode is sealed under
+   agent-owned file over the path (no instant without a trail). Before the link the live
+   bytes are made durable (fsync) and their length and sha256 recorded (root `0400`, RCY-101),
+   and before the lock goes the set-aside inode is seized (root `0400`, `chattr +a`); the seal
+   proves the file still begins with exactly the recorded bytes, or refuses and keeps it as
+   evidence. A run that finishes a crashed rotation clears `+a` before seizing again (the
+   kernel refuses chown/chmod on an append-only inode). The old inode is sealed under
    an exclusive lock again: gzip, root `0400`, `chattr +i`, `audit/segments/audit.<n>.jsonl.gz`.
    Each segment starts with the sha256 of the previous sealed file; `audit/chain.head` names
    the newest and the sha256 of the content it sealed, so a run that crashed after the head

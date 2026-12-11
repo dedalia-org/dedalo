@@ -105,6 +105,13 @@ export interface ChainIo {
 	 * is seized before the lock is released). Root's chown on a host; the drill records it.
 	 */
 	seize(path: string): void;
+	/**
+	 * Make the live file's bytes DURABLE before the capture claims them (fsync on the open
+	 * descriptor): the agent appends without fsync, so a power cut after the capture record was
+	 * made durable but before the page cache was flushed would leave a sealing file SHORTER than
+	 * its capture — an honest crash refused forever as a rewrite (review of 3b21825d40, S2).
+	 */
+	sync(fd: number): void;
 	now(): Date;
 	/** Wait between two size reads of the sealing file (an in-flight append settling). */
 	settle(): void;
@@ -298,7 +305,7 @@ function swapLive(dir: string, io: ChainIo, seq: number, after: string | null): 
 	try {
 		exclusiveLock(fd, live, io);
 		io.window?.('locked');
-		captureLive(dir, fd);
+		captureLive(dir, fd, io);
 		io.window?.('captured');
 		const next = prepareNext(dir, live, seq, io, after);
 		io.attr.appendOnly(live, false);
@@ -323,7 +330,8 @@ function swapLive(dir: string, io: ChainIo, seq: number, after: string | null): 
  * clear O_APPEND, or a path open could write. The seal then proves the sealing file still begins
  * with exactly these bytes, or refuses (sealPending).
  */
-function captureLive(dir: string, fd: number): void {
+function captureLive(dir: string, fd: number, io: ChainIo): void {
+	io.sync(fd); // durable first: the capture never claims bytes a power cut can still take back
 	const content = readFileSync(fd);
 	const capture: Capture = { bytes: content.length, sha256: sha256(content) };
 	writeRootFile(join(dir, CAPTURE_NAME), `${JSON.stringify(capture)}\n`, 0o400);
@@ -462,7 +470,11 @@ function recover(dir: string, io: ChainIo): void {
 		dropCapture(dir);
 		return;
 	}
-	// a crash after the rename may have left the old inode the agent's: root's before any read
+	// a crash after the rename may have left the old inode the agent's: root's before any read.
+	// A crash AFTER protectSealing left it +a, and the kernel refuses chown/chmod on an append-only
+	// inode (EPERM): clear +a first, or every later run fails here for good (review of 3b21825d40,
+	// S2). Harmless when already root's 0400: no other account can open it for writing.
+	io.attr.appendOnly(sealing, false);
 	protectSealing(sealing, io);
 	// sealed, head written, crashed before the unlink: the head already covers it — never twice
 	const head = readHead(dir);

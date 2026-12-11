@@ -9,7 +9,7 @@
  * verify of the whole chain: a broken chain fails the unit (the journal says where). `verify` is
  * the operator's check, read-only. Both refuse to run as anyone but root: the files are root's.
  */
-import { chmodSync, chownSync } from 'node:fs';
+import { chmodSync, chownSync, fsyncSync } from 'node:fs';
 import { join } from 'node:path';
 import { type ChainIo, ROTATE_LOCK, rotateAudit, verifyChain } from './audit_chain';
 import { auditAttrExec } from './exec';
@@ -26,6 +26,7 @@ export const ROOT_IO: ChainIo = {
 		chownSync(path, 0, 0);
 		chmodSync(path, 0o400);
 	},
+	sync: (fd) => fsyncSync(fd),
 	now: () => new Date(),
 	settle: () => Bun.sleepSync(250),
 	say: toStdout,

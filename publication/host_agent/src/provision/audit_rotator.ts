@@ -20,7 +20,8 @@
  *
  * PER INSTANCE, so never a downgrade between siblings (RCY-267's class): each instance's apply
  * installs ITS OWN agent's rotator, replacing the copy whenever the digest differs — there is no
- * other instance's code to keep.
+ * other instance's code to keep. The digest covers the closure AND the instance's Bun (apply.ts
+ * observeHost, `bun` beside the closure paths): a Bun-only upgrade reinstalls root's copied Bun.
  *
  * PURE, ZERO-DEPENDENCY: node: builtins and host_map_renderer.ts (the digest and VERSION format).
  */
