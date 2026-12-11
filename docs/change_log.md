@@ -33,12 +33,6 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
-- **A crafted audio/video or PDF upload can no longer exhaust the server's memory through the media helper programs.**
-
-    Dédalo runs helper programs (`ffprobe`, `pdftotext`, …) on every uploaded file, and read their whole answer into memory. The size of that answer is chosen by the file: a video whose metadata tag is mostly control characters, or a small PDF whose pages all repeat one compressed block of text, produced gigabytes and could stop the server for every user. Now every answer is read up to a limit and the helper is stopped past it: `DEDALO_MEDIA_CHILD_OUTPUT_MAX_BYTES` (4 MB) for file descriptions, `DEDALO_PDF_TEXT_MAX_BYTES` (32 MB) for the text extracted from a PDF. A file over a limit is refused with a "too large" message and nothing is written. Video probes now ask only for the few values Dédalo uses, so the stream list the player reads carries those values only. Separately, *Conform headers* in the media versions tool now refuses the original (master) file, keeps every audio, subtitle and timecode track of the file it conforms, and never overwrites an earlier preserved copy — the earlier one goes to the `deleted` folder.
-
-    Wire contract: `WC-2026-12-11-media-streams-named-entries`.
-
 - **Publication host: a rotated audit segment can no longer be rewritten before it is sealed.**
 
     When the publication host's audit trail rotates, the month being sealed was set aside as a
@@ -71,20 +65,6 @@ Merged since the last release; these ship with the next one.
     service user named in the old unit. A refused step names the path and moves nothing. The
     same pinned walk now covers the files `provision remove` deletes. See
     [Adopting an existing single install](./administration/site_builder.md#adopting-an-existing-single-install).
-
-#### Changed
-
-- **The maintenance manual now lists changing the media access mode as the superuser's operation, which it always was.**
-
-    The table "Who may run each operation" in the maintenance manual said any maintenance admin
-    could switch the media access mode (`off`, `private`, `publication`), but the switch has
-    always refused anyone but the superuser. The switch is now refused at the door, the table
-    says "the superuser", and a non-superuser receives the same "superuser required" answer as
-    every other superuser-only operation. The table also says when a reconcile APPLY is the
-    superuser's (a reconcile whose definition is root-only, such as the publication-host media
-    copy). Nothing changes for the superuser; delegated admins never had this switch.
-
-    Wire contract: `WC-2026-12-11-media-access-mode-superuser-door`.
 
 #### Fixed
 
@@ -121,12 +101,10 @@ Merged since the last release; these ship with the next one.
     with exit code 2, and nothing is read or written. See the exit codes in
     [the site builder guide](./administration/site_builder.md).
 
-??? note "Wire contract — 4 entries"
+??? note "Wire contract — 2 entries"
 
     - `WC-2026-12-11-ai-usage-billed-total`
     - `WC-2026-12-11-diffusion-xml-rdf-well-formed`
-    - `WC-2026-12-11-media-access-mode-superuser-door`
-    - `WC-2026-12-11-media-streams-named-entries`
 
 ## 7.0.0-beta.10 — 2026-12-08
 
