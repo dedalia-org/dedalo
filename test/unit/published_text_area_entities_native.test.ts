@@ -24,14 +24,16 @@ import type { MatrixRecord } from '../../src/core/db/matrix.ts';
 import { toItems } from '../../src/diffusion/parsers/item_bridge.ts';
 import { mapCustom } from '../../src/diffusion/parsers/parser_misc.ts';
 import type { ParserItem } from '../../src/diffusion/parsers/types.ts';
-import type { SectionPlan } from '../../src/diffusion/plan/types.ts';
-import { parseTagValueToHtml } from '../../src/diffusion/resolve/ddo_fns.ts';
+import type { ResolveStep, SectionPlan } from '../../src/diffusion/plan/types.ts';
+import { createSvgTagPathMemo, parseTagValueToHtml } from '../../src/diffusion/resolve/ddo_fns.ts';
 import {
 	decodeHtmlEntities,
 	decodeMarkupKeptEntities,
 	defaultPublicationValue,
 } from '../../src/diffusion/resolve/default_value.ts';
+import { phpStripTags } from '../../src/diffusion/resolve/php_strip_tags.ts';
 import { buildRdfRecordGraph, type RdfGraphEnv } from '../../src/diffusion/resolve/rdf_graph.ts';
+import { resolveComponentFnAtoms } from '../../src/diffusion/resolve/resolver.ts';
 
 const RENDERER_ATTRIBUTES = new Set([
 	'id',
@@ -319,38 +321,35 @@ describe('PLAIN-TEXT sinks complete the decode (RCX-041 review #5)', () => {
 });
 
 // FOLD REVIEW #2: "every plain-text sink completes the decode" is a CENSUS, not a
-// sentence. Every stripTags( call in src/diffusion (comments stripped) is a sink,
+// sentence. Every strip call in src/diffusion (comments stripped) is a sink,
 // keyed by file + its normalized line; each is registered here as COMPLETES (a
 // markupSafe value is decoded before it — the named leg above proves it, and was
 // red under its mutant) or UNMARKED-ONLY (no markupSafe value can reach it, with
-// the reason). A new sink, or a stale entry, is red. Honest limit: src/diffusion
-// only — src/core's stripTags callers (tools: translation, babel) are not
-// publication sinks and carry no markupSafe atoms.
-describe('plain-text sink census over src/diffusion (RCX-041 fold review #2)', () => {
+// the reason). A new sink, or a stale entry, is red. RCY-245: every sink strips
+// with phpStripTags (PHP strip_tags: an UNTERMINATED opener is dropped to the end)
+// — a bare core stripTags( in src/diffusion is red (it leaves `<img … onerror=…`
+// in place). Honest limit: src/diffusion only — src/core's stripTags callers
+// (tools: translation, babel) are not publication sinks and carry no markupSafe atoms.
+describe('plain-text sink census over src/diffusion (RCX-041 fold review #2, RCY-245)', () => {
 	const REPO_ROOT = join(import.meta.dir, '..', '..');
 	const SINKS: Record<string, string> = {
-		'src/diffusion/resolve/rdf_graph.ts :: const text = stripTags(value);':
+		'src/diffusion/resolve/rdf_graph.ts :: const text = phpStripTags(value);':
 			'COMPLETES — literalTriples; textEntriesOf decodes via plainTextOf (leg: an RDF literal of a text_area…)',
-		'src/diffusion/resolve/rdf_graph.ts :: const text = stripTags(part);':
+		'src/diffusion/resolve/rdf_graph.ts :: const text = phpStripTags(part);':
 			'COMPLETES — section_id property; valueParts decodes via plainTextOf (same leg, section_id property)',
-		"src/diffusion/parsers/parser_misc.ts :: const str = text !== null ? stripTags(text).trim() : '';":
+		"src/diffusion/parsers/parser_misc.ts :: const str = text !== null ? phpStripTags(text).trim() : '';":
 			'COMPLETES — mapCustom decodes a markupSafe item first (leg: a strip_tags map (mapCustom)…)',
-		'src/diffusion/parsers/parser_helper.ts :: const stripped = stripTags(v);':
+		'src/diffusion/parsers/parser_helper.ts :: const stripped = phpStripTags(v);':
 			'UNMARKED-ONLY — guarded by col.model === component_input_text; only text_area atoms are marked markupSafe',
 	};
-	const stripComments = (src: string): string =>
-		src
-			.replace(/\/\*[\s\S]*?\*\//g, (block) => block.replace(/[^\n]/g, ' '))
-			.split('\n')
-			.map((line) => line.replace(/(^|[^:'"`\\])\/\/.*$/, '$1'))
-			.join('\n');
 	const sinksOf = (file: string, source: string): string[] =>
 		stripComments(source)
 			.split('\n')
-			.filter((line) => /\bstripTags\(/.test(line))
+			.filter((line) => /\b(?:phpStripTags|stripTags)\(/.test(line))
+			.filter((line) => !/\bfunction\s+(?:phpStripTags|stripTags)\(/.test(line))
 			.map((line) => `${file} :: ${line.trim().replace(/\s+/g, ' ')}`);
 
-	test('every stripTags sink is registered, and every entry still exists', () => {
+	test('every strip sink is registered, and every entry still exists', () => {
 		const found: string[] = [];
 		for (const file of new Glob('src/diffusion/**/*.ts').scanSync({ cwd: REPO_ROOT }))
 			found.push(...sinksOf(file, readFileSync(join(REPO_ROOT, file), 'utf8')));
@@ -359,9 +358,197 @@ describe('plain-text sink census over src/diffusion (RCX-041 fold review #2)', (
 		expect(Object.keys(SINKS).filter((site) => !found.includes(site))).toEqual([]);
 	});
 
+	test('no sink strips with the complete-tags-only core stripTags (RCY-245)', () => {
+		const bare: string[] = [];
+		for (const file of new Glob('src/diffusion/**/*.ts').scanSync({ cwd: REPO_ROOT }))
+			bare.push(
+				...sinksOf(file, readFileSync(join(REPO_ROOT, file), 'utf8')).filter((site) =>
+					/(^|[^\w])stripTags\(/.test(site.split(' :: ')[1] as string),
+				),
+			);
+		expect(bare).toEqual([]);
+	});
+
 	test('controls: a new sink is seen, a commented one is not', () => {
 		expect(sinksOf('x.ts', 'const a = stripTags(b);')).toEqual(['x.ts :: const a = stripTags(b);']);
+		expect(sinksOf('x.ts', 'const a = phpStripTags(b);')).toEqual([
+			'x.ts :: const a = phpStripTags(b);',
+		]);
 		expect(sinksOf('x.ts', '// const a = stripTags(b);')).toEqual([]);
 		expect(sinksOf('x.ts', '/* stripTags(b) */')).toEqual([]);
+	});
+});
+
+const stripComments = (src: string): string =>
+	src
+		.replace(/\/\*[\s\S]*?\*\//g, (block) => block.replace(/[^\n]/g, ' '))
+		.split('\n')
+		.map((line) => line.replace(/(^|[^:'"`\\])\/\/.*$/, '$1'))
+		.join('\n');
+
+// RCY-245 — PHP strip_tags, not "complete tags only": the markup-safe completion
+// in front of a plain-text sink decodes stored `&lt;img … onerror=…//` (no `&gt;`)
+// to a live opener; PHP's strip_tags dropped everything from it to the end.
+describe('plain-text sinks strip like PHP strip_tags (RCY-245)', () => {
+	const OPENER = '&lt;img src=x onerror=alert(document.domain)//';
+
+	test('phpStripTags: the PHP state machine on the inputs a sink sees', () => {
+		expect(phpStripTags('<img src=x onerror=alert(1)//')).toBe('');
+		expect(phpStripTags('safe <img src=x onerror=alert(1)//')).toBe('safe ');
+		expect(phpStripTags('a < b and c > d')).toBe('a < b and c > d');
+		expect(phpStripTags('<p>Tom <b>&amp;</b> Jerry</p>')).toBe('Tom &amp; Jerry');
+		expect(phpStripTags('<a title="x>y">t</a>')).toBe('t');
+		expect(phpStripTags("<a title='x>y'>t</a>")).toBe('t');
+		expect(phpStripTags('<!-- c > d -->t')).toBe('t');
+		expect(phpStripTags('<!DOCTYPE html>t')).toBe('t');
+		expect(phpStripTags('<?php echo 1; ?>t')).toBe('t');
+		expect(phpStripTags('x<y')).toBe('x');
+		expect(phpStripTags('x<')).toBe('x');
+		expect(phpStripTags('<b<i>>t')).toBe('t');
+		expect(phpStripTags('no tags > here')).toBe('no tags > here');
+	});
+
+	test('mapCustom over a text_area holding an unterminated escaped opener publishes ""', () => {
+		const record: MatrixRecord = {
+			id: 1,
+			section_id: 7,
+			section_tipo: 'test3',
+			columns: { string: { test17: [{ id: 1, lang: 'lg-eng', value: OPENER }] } },
+			rawText: {},
+		};
+		const atoms = defaultPublicationValue(record, 'test17', 'component_text_area', {
+			tipo: 'test17',
+			sourceId: 'a',
+		});
+		const items = [{ ...toItems(atoms)[0], section_id: 7, section_tipo: 'test3' }] as ParserItem[];
+		const out = mapCustom(
+			items,
+			{ map: [{ section_tipo: 'test3', title: 'by ${a}' }] },
+			{ langs: ['lg-eng'], mainLang: 'lg-eng' },
+		);
+		const row = (out as { value: Record<string, unknown>[] }[])[0]?.value[0];
+		expect(String(row?.title ?? '')).not.toContain('<');
+		expect(String(row?.title ?? '')).not.toContain('onerror');
+	});
+});
+
+// RCY-248 — the markupSafe marker is set by EVERY producer whose value went
+// through decodeHtmlEntities, not only the defaultPublicationValue text_area
+// branch: the fn door's parse_tag_to_html and get_diffusion_v5_references_html
+// atoms were unmarked, so an rdf literal / mapCustom published the kept entities.
+describe('every decodeHtmlEntities PRODUCER marks its atoms (RCY-248)', () => {
+	const TIPO = 'zzptae17';
+	const STORED = '<p>Tom &amp; Jerry &quot;Q&quot; &#233;</p>';
+	const record: MatrixRecord = {
+		id: 1,
+		section_id: 7,
+		section_tipo: 'test3',
+		columns: { string: { [TIPO]: [{ id: 1, lang: 'lg-eng', value: STORED }] } },
+		rawText: {},
+	};
+	const fnEnv = {
+		langs: ['lg-eng'],
+		pairedGeolocationTipo: async () => null,
+		svgTagPathMemo: createSvgTagPathMemo(),
+		targetSectionTableOf: () => null,
+	};
+	const step = (fn: string): Extract<ResolveStep, { kind: 'component' }> => ({
+		kind: 'component',
+		tipo: TIPO,
+		model: 'component_text_area',
+		sectionTipo: 'test3',
+		fn,
+		ddoId: 'a',
+	});
+
+	for (const fn of ['parse_tag_to_html', 'get_diffusion_v5_references_html']) {
+		test(`${fn}: the atom keeps the entities AND is marked`, async () => {
+			const [atom, ...rest] = await resolveComponentFnAtoms(fnEnv, record, step(fn));
+			expect(rest).toEqual([]);
+			expect(String((atom as { value: unknown }).value)).toContain('Tom &amp; Jerry');
+			expect(atom?.meta?.markupSafe).toBe(true);
+		});
+
+		test(`${fn} → an RDF literal publishes "Tom & Jerry" (never &amp;)`, async () => {
+			const atoms = await resolveComponentFnAtoms(fnEnv, record, step(fn));
+			const predicate = 'http://purl.org/dc/terms/title';
+			const section = {
+				sectionTipo: 'test3',
+				rdfClass: {
+					classTipo: 'zzptae1',
+					typeUri: 'http://example.test/ns#Thing',
+					subject: { baseTitle: 'self', baseComponentTipo: 'zzptaebase' },
+					properties: [
+						{
+							kind: 'literal',
+							nodeTipo: 'zzptae2',
+							predicate,
+							fieldId: 'zzptae2',
+							endDdos: [{ tipo: TIPO, id: 'a' }],
+						},
+					],
+				},
+			} as unknown as SectionPlan;
+			const env = {
+				plan: { elementTipo: 'zzptae0', langPolicy: { langs: ['lg-eng'], mainLang: 'lg-eng' } },
+				sectionPlanOfClass: () => section,
+				resolveField: async () => atoms,
+				loadRecord: async () => null,
+				isPublishable: async () => true,
+				linkAllowed: async () => true,
+				iriTitles: async () => new Map<string, string>(),
+				baseMemo: new Map<string, string | null>([['zzptaebase|self', 'https://example.test/id/']]),
+				maxLinkItems: 1,
+			} as unknown as RdfGraphEnv;
+			const { graph, errors } = await buildRdfRecordGraph(env, section, record);
+			expect(errors).toEqual([]);
+			const literals = (graph.properties('https://example.test/id/7').get(predicate) ?? []).map(
+				(term) => (term as { value: string }).value,
+			);
+			expect(literals).toEqual(['Tom & Jerry "Q" é']);
+		});
+
+		test(`${fn} → a mapCustom map publishes "Tom & Jerry"`, async () => {
+			const atoms = await resolveComponentFnAtoms(fnEnv, record, step(fn));
+			const items = [
+				{ ...toItems(atoms)[0], section_id: 7, section_tipo: 'test3' },
+			] as ParserItem[];
+			const out = mapCustom(
+				items,
+				{ map: [{ section_tipo: 'test3', title: '${a}' }] },
+				{ langs: ['lg-eng'], mainLang: 'lg-eng' },
+			);
+			expect((out as { value: Record<string, unknown>[] }[])[0]?.value[0]?.title).toBe(
+				'Tom & Jerry "Q" é',
+			);
+		});
+	}
+
+	// The CENSUS: every call of a decodeHtmlEntities producer in src/diffusion is
+	// registered with the leg proving its atom is marked. A new caller is red
+	// until it marks (markupSafeMeta) and is registered here.
+	const REPO_ROOT = join(import.meta.dir, '..', '..');
+	const PRODUCERS: Record<string, string> = {
+		"src/diffusion/resolve/default_value.ts :: const decoded = typeof raw === 'string' ? decodeHtmlEntities(raw) : (raw ?? null);":
+			'MARKED — text_area branch, textMeta = markupSafeMeta(meta) (leg: the HTML atom keeps… and is marked markupSafe)',
+		"src/diffusion/resolve/ddo_fns.ts :: return decodeHtmlEntities(await renderTagsWithResolvedSvg(raw, 'published', memo, options));":
+			'DELEGATES — parseTagValueToHtml itself; its callers below are the producers',
+		'src/diffusion/resolve/resolver.ts :: value: await parseTagValueToHtml(raw, env.svgTagPathMemo),':
+			'MARKED — parse_tag_to_html, htmlMeta = markupSafeMeta(meta) (leg: parse_tag_to_html: … is marked)',
+		'src/diffusion/resolve/resolver.ts :: value: await parseTagValueToHtml(value, svgTagPathMemo),':
+			'MARKED — v5ReferencesHtmlAtoms, htmlMeta = markupSafeMeta(meta) (leg: get_diffusion_v5_references_html: … is marked)',
+	};
+	test('every decodeHtmlEntities / parseTagValueToHtml call is a registered producer', () => {
+		const found: string[] = [];
+		for (const file of new Glob('src/diffusion/**/*.ts').scanSync({ cwd: REPO_ROOT }))
+			found.push(
+				...stripComments(readFileSync(join(REPO_ROOT, file), 'utf8'))
+					.split('\n')
+					.filter((line) => /\b(?:decodeHtmlEntities|parseTagValueToHtml)\(/.test(line))
+					.filter((line) => !/\bfunction\s+(?:decodeHtmlEntities|parseTagValueToHtml)\(/.test(line))
+					.map((line) => `${file} :: ${line.trim().replace(/\s+/g, ' ')}`),
+			);
+		expect(found.filter((site) => !(site in PRODUCERS))).toEqual([]);
+		expect(Object.keys(PRODUCERS).filter((site) => !found.includes(site))).toEqual([]);
 	});
 });

@@ -8,7 +8,7 @@
  */
 
 import { isRegexWhitespace, trimEndRegexWhitespace } from '../../core/concepts/linear_text.ts';
-import { stripTags } from '../../core/resolve/html_text.ts';
+import { phpStripTags } from '../resolve/php_strip_tags.ts';
 import { phpTrim } from './php_string.ts';
 import { recordSlotKey } from './record_slot.ts';
 import type { ItemParserFn, ParserItem } from './types.ts';
@@ -222,7 +222,7 @@ export const merge: ItemParserFn = (items, options, ctx) => {
 				// and uses trim() solely as its emptiness test; the real trim happens on
 				// the component READ (see default_value.ts component_input_text).
 				if (col.model !== 'component_input_text' || v === '') return v;
-				const stripped = stripTags(v);
+				const stripped = phpStripTags(v);
 				// phpTrim, not JS trim: PHP's charlist excludes U+00A0, so a decoded
 				// &nbsp; slot is NON-empty to v6 and must survive here too.
 				return phpTrim(stripped) === '' ? '' : stripped;

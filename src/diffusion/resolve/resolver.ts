@@ -127,7 +127,7 @@ import {
 	joinIconographyScenes,
 	parseTagValueToHtml,
 } from './ddo_fns.ts';
-import { defaultPublicationValue, PHP_NUMBER_TYPES_OPTION } from './default_value.ts';
+import { defaultPublicationValue, markupSafeMeta, PHP_NUMBER_TYPES_OPTION } from './default_value.ts';
 import {
 	type ExternalPublicationDegradation,
 	type ExternalPublicationEnv,
@@ -1035,6 +1035,8 @@ export async function resolveComponentFnAtoms(
 				lang?: string | null;
 			}[];
 			const out: MetaValueIR[] = [];
+			// decodeHtmlEntities output: a plain-text sink completes the decode (RCY-248)
+			const htmlMeta = markupSafeMeta(meta);
 			for (const item of stored) {
 				const raw = item?.value;
 				// PHP !empty($current_data->value): '' AND '0' are both skipped.
@@ -1043,7 +1045,7 @@ export async function resolveComponentFnAtoms(
 					kind: 'scalar',
 					value: await parseTagValueToHtml(raw, env.svgTagPathMemo),
 					lang: !item.lang || item.lang === 'lg-nolan' ? null : item.lang,
-					meta,
+					meta: htmlMeta,
 				});
 			}
 			return out;
@@ -1146,6 +1148,8 @@ async function v5ReferencesHtmlAtoms(
 	}
 
 	const out: MetaValueIR[] = [];
+	// decodeHtmlEntities output: a plain-text sink completes the decode (RCY-248)
+	const htmlMeta = markupSafeMeta(meta);
 	for (const item of stored) {
 		const raw = item?.value;
 		// PHP !empty($diffusion_value): '' AND '0' are both "no data".
@@ -1156,7 +1160,7 @@ async function v5ReferencesHtmlAtoms(
 			kind: 'scalar',
 			value: await parseTagValueToHtml(value, svgTagPathMemo),
 			lang: !item.lang || item.lang === 'lg-nolan' ? null : item.lang,
-			meta,
+			meta: htmlMeta,
 		});
 	}
 	return out;

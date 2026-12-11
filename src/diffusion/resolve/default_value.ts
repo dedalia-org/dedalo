@@ -171,6 +171,21 @@ export function decodeHtmlEntities(input: string): string {
 }
 
 /**
+ * THE marker of a markup-safe value (RCY-248): every PRODUCER whose output went
+ * through {@link decodeHtmlEntities} — the text_area branch below,
+ * resolveComponentFnAtoms 'parse_tag_to_html' and
+ * 'get_diffusion_v5_references_html' (both over ddo_fns parseTagValueToHtml) —
+ * returns its atoms under this meta, so a plain-text sink (an rdf literal, a
+ * mapCustom map) completes the decode for each of them. An unmarked
+ * producer published the kept entities as text (`Tom &amp; Jerry`, then
+ * serialised `&amp;amp;`). Census: published_text_area_entities_native
+ * §producers.
+ */
+export function markupSafeMeta(meta: ValueMeta): ValueMeta {
+	return { ...meta, markupSafe: true };
+}
+
+/**
  * The PLAIN-TEXT completion of {@link decodeHtmlEntities}: decodes exactly the
  * markup-significant entities it kept (`&amp; &lt; &gt; &quot; &#039;`, named
  * or numeric). Only for a sink whose output is plain text the serializer
@@ -491,7 +506,7 @@ export function defaultPublicationValue(
 
 		case 'component_text_area': {
 			// markupSafe: a plain-text sink completes the decode (ValueMeta.markupSafe)
-			const textMeta: ValueMeta = { ...meta, markupSafe: true };
+			const textMeta = markupSafeMeta(meta);
 			return items.map((item) => {
 				const raw = item.value;
 				const decoded = typeof raw === 'string' ? decodeHtmlEntities(raw) : (raw ?? null);

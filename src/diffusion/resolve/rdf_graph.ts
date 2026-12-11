@@ -46,7 +46,6 @@ import type { Sqo } from '../../core/concepts/sqo.ts';
 import type { MatrixRecord } from '../../core/db/matrix.ts';
 import { DedaloError } from '../../core/errors/index.ts';
 import { readComponentItems } from '../../core/resolve/component_data.ts';
-import { stripTags } from '../../core/resolve/html_text.ts';
 import { getAlpha2FromCode } from '../../core/resolve/lang_names.ts';
 import { runSearch } from '../../core/search/search_statement.ts';
 import { buildSearchSql } from '../../core/search/sql_assembler.ts';
@@ -60,6 +59,7 @@ import type {
 	SectionPlan,
 } from '../plan/types.ts';
 import { decodeMarkupKeptEntities, defaultPublicationValue } from './default_value.ts';
+import { phpStripTags } from './php_strip_tags.ts';
 import { plainLiteral, RdfGraph, RdfLiteralError, typedLiteral } from './rdf_graph_ir.ts';
 
 /** What the resolver lends the builder (no import back into resolver.ts). */
@@ -271,7 +271,7 @@ interface TextEntry {
 
 /**
  * A scalar atom's value for a PLAIN-TEXT literal: a markup-safe text_area value
- * gets its kept entities decoded before the caller's stripTags (RCX-041 —
+ * gets its kept entities decoded before the caller's phpStripTags (RCX-041 —
  * PHP's html_entity_decode-then-strip_tags; the literal serializer escapes).
  */
 function plainTextOf(value: unknown, meta: MetaValueIR['meta']): string {
@@ -381,7 +381,7 @@ function literalTriples(
 		} else {
 			value = join.map((entry) => entry.value).join(', ');
 		}
-		const text = stripTags(value);
+		const text = phpStripTags(value);
 		if (text === '') continue;
 		graph.add(subject, property.predicate, plainLiteral(text, alpha2));
 		produced = true;
@@ -512,7 +512,7 @@ async function chainProperty(
 		case 'section_id': {
 			let produced = false;
 			for (const part of valueParts(atoms, where)) {
-				const text = stripTags(part);
+				const text = phpStripTags(part);
 				if (text === '') continue;
 				graph.add(subject, property.predicate, plainLiteral(text, null));
 				produced = true;
