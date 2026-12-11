@@ -51,7 +51,7 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/intervie
   "title": "Validation Error",
   "status": 400,
   "detail": "Invalid field name",
-  "instance": "/dedalo_web/tables/interview/records?fields=title'"
+  "instance": "/publication/server_api/v2/dedalo_web/tables/interview/records?fields=title'"
 }
 ```
 
@@ -133,7 +133,7 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/intervie
   "title": "Validation Error",
   "status": 400,
   "detail": "Invalid query parameters",
-  "instance": "/dedalo_web/tables/interview/records?limit=5000",
+  "instance": "/publication/server_api/v2/dedalo_web/tables/interview/records?limit=5000",
   "errors": [
     { "pointer": "limit", "message": "Number must be less than or equal to 1000" }
   ]
@@ -148,7 +148,7 @@ A timed-out request returns the standard problem body with status `504`:
   "title": "Request Timeout",
   "status": 504,
   "detail": "Request exceeded time limit",
-  "instance": "/dedalo_web/tables/interview/records"
+  "instance": "/publication/server_api/v2/dedalo_web/tables/interview/records"
 }
 ```
 
@@ -197,7 +197,7 @@ otherwise from the connection's own peer address — so the limiter buckets per 
   "title": "Too Many Requests",
   "status": 429,
   "detail": "Rate limit exceeded. Try again later.",
-  "instance": "/dedalo_web/tables/interview/records"
+  "instance": "/publication/server_api/v2/dedalo_web/tables/interview/records"
 }
 ```
 
@@ -258,7 +258,7 @@ A missing or wrong key returns `401`:
   "title": "Unauthorized",
   "status": 401,
   "detail": "Missing API key. Provide X-API-Key header.",
-  "instance": "/dedalo_web/tables/interview/records"
+  "instance": "/publication/server_api/v2/dedalo_web/tables/interview/records"
 }
 ```
 

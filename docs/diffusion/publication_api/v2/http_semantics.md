@@ -17,7 +17,7 @@ Every error response uses the `application/problem+json` media type and the [RFC
 | `title` | string | Short, human-readable summary of the problem class. |
 | `status` | integer | HTTP status code, repeated in the body. |
 | `detail` | string | Explanation specific to this occurrence. |
-| `instance` | string | The request path + query string that produced the error. |
+| `instance` | string | The public path (`BASE_PATH` + route) + query string of the request that produced the error — the same whether or not the proxy in front stripped the prefix. |
 
 Validation errors add one extension member:
 
@@ -33,7 +33,7 @@ A malformed filter operator, for example, returns:
   "title": "Validation Error",
   "status": 400,
   "detail": "Invalid filter operator: \"lke\". Valid: eq, ne, gt, gte, lt, lte, like, in, not_in, is_null, is_not_null",
-  "instance": "/dedalo_web/tables/interview/records?filter[code][lke]=OH-%"
+  "instance": "/publication/server_api/v2/dedalo_web/tables/interview/records?filter[code][lke]=OH-%"
 }
 ```
 
@@ -45,7 +45,7 @@ A request that fails Zod schema validation collects every issue into the `errors
   "title": "Validation Error",
   "status": 400,
   "detail": "One or more request parameters are invalid",
-  "instance": "/dedalo_web/tables/interview/records?limit=5000",
+  "instance": "/publication/server_api/v2/dedalo_web/tables/interview/records?limit=5000",
   "errors": [
     { "pointer": "limit", "message": "Number must be less than or equal to 1000" }
   ]
@@ -84,7 +84,7 @@ A `404` for a missing record looks like:
   "title": "Not Found",
   "status": 404,
   "detail": "Record not found: interview/9999",
-  "instance": "/dedalo_web/tables/interview/records/9999"
+  "instance": "/publication/server_api/v2/dedalo_web/tables/interview/records/9999"
 }
 ```
 
@@ -96,7 +96,7 @@ A `500` never leaks internals in production — `detail` is the constant `"An un
   "title": "Internal Server Error",
   "status": 500,
   "detail": "An unexpected error occurred",
-  "instance": "/dedalo_web/tables/interview/records"
+  "instance": "/publication/server_api/v2/dedalo_web/tables/interview/records"
 }
 ```
 
@@ -120,7 +120,7 @@ Content-Type: application/problem+json
   "title": "Method Not Allowed",
   "status": 405,
   "detail": "Method POST is not allowed for this resource. Allowed: GET",
-  "instance": "/dedalo_web/tables"
+  "instance": "/publication/server_api/v2/dedalo_web/tables"
 }
 ```
 
@@ -179,7 +179,7 @@ Matching is tolerant: the `W/` prefix is ignored on both sides, a comma-separate
 
 ## Pagination — RFC 8288 `Link` header
 
-List and search responses paginate by `offset`/`limit` (see [querying.md](querying.md)). When more pages are reachable, the response adds an [RFC 8288](https://www.rfc-editor.org/rfc/rfc8288) `Link` header with `rel="next"` and/or `rel="prev"` URLs. The links preserve the original path, query string (filters, sort, `BASE_PATH`), and `limit`, advancing only `offset`.
+List and search responses paginate by `offset`/`limit` (see [querying.md](querying.md)). When more pages are reachable, the response adds an [RFC 8288](https://www.rfc-editor.org/rfc/rfc8288) `Link` header with `rel="next"` and/or `rel="prev"` URLs. The links carry the public path (`BASE_PATH` + route — present even when the reverse proxy strips the prefix before forwarding, as the shipped Apache and nginx samples do), the original query string (filters, sort) and `limit`, advancing only `offset`.
 
 ```bash
 curl -s -i "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/interview/records?limit=100&offset=100" \

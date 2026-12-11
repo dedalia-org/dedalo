@@ -941,7 +941,7 @@ components:
                 title: Validation Error
                 status: 400
                 detail: 'Invalid filter operator: "lke". Valid: eq, ne, gt, gte, lt, lte, like, in, not_in, is_null, is_not_null'
-                instance: /dedalo_web/tables/interview/records?filter[code][lke]=OH-%
+                instance: /publication/server_api/v2/dedalo_web/tables/interview/records?filter[code][lke]=OH-%
             unknownColumns:
               summary: fields/filter/sort name columns the table lacks
               value:
@@ -949,7 +949,7 @@ components:
                 title: Validation Error
                 status: 400
                 detail: 'Unknown column(s) "pdf" in table "games"'
-                instance: /dedalo_web/tables/games/records/18?fields=section_id,pdf
+                instance: /publication/server_api/v2/dedalo_web/tables/games/records/18?fields=section_id,pdf
                 unknown_columns: [pdf]
                 valid_columns: [section_id, lang, pdf_resolved, pdf_title]
             fulltextColumns:
@@ -959,7 +959,7 @@ components:
                 title: Validation Error
                 status: 400
                 detail: 'Unknown column "transcription" in table "audiovisual"; FULLTEXT-indexed columns: rsc36'
-                instance: /dedalo_web/tables/audiovisual/search?q=guerra&column=transcription
+                instance: /publication/server_api/v2/dedalo_web/tables/audiovisual/search?q=guerra&column=transcription
                 fulltext_columns: [rsc36]
             unknownResolveTarget:
               summary: resolve_relations names a table that does not exist
@@ -980,7 +980,7 @@ components:
             title: Not Found
             status: 404
             detail: 'Record not found: interview/9999'
-            instance: /dedalo_web/tables/interview/records/9999
+            instance: /publication/server_api/v2/dedalo_web/tables/interview/records/9999
     FulltextNotConfigured:
       description: >-
         Search or text fragments named no `column` and the table has none to default to (no
@@ -994,7 +994,7 @@ components:
             title: Fulltext Not Configured
             status: 422
             detail: Table "interview" has no FULLTEXT-indexed text column; fulltext is not configured on it
-            instance: /dedalo_web/tables/interview/search?q=guerra
+            instance: /publication/server_api/v2/dedalo_web/tables/interview/search?q=guerra
             table: interview
     AvNotConfigured:
       description: >-
@@ -1009,7 +1009,7 @@ components:
             title: AV Not Configured
             status: 501
             detail: 'AV fragments are not configured on this database: it has no "audiovisual" table with a "rsc36" transcription column (AV_MEDIA_TABLE, AV_TRANSCRIPTION_COLUMN; the relations AV_TABLE, AV_INTERVIEW_MEDIA_COLUMN, AV_INTERVIEW_SPEAKER_COLUMN, AV_SPEAKER_TABLE)'
-            instance: /web_numisdata/av-indexation-fragment?section_id=84
+            instance: /publication/server_api/v2/web_numisdata/av-indexation-fragment?section_id=84
             media_table: audiovisual
             transcription_column: rsc36
     ResponseTooLarge:
@@ -1026,7 +1026,7 @@ components:
             title: Response Too Large
             status: 413
             detail: This request would return more than one response may carry (20000 rows / 33554432 bytes). Select fewer columns (fields), reduce the page size (limit) or the resolve_relations keys, or split the work across requests.
-            instance: /dedalo_web/tables/interview/records?limit=1000
+            instance: /publication/server_api/v2/dedalo_web/tables/interview/records?limit=1000
     InternalServerError:
       description: >-
         Unexpected server error, or a relation the request asked to resolve whose read failed
@@ -1043,7 +1043,7 @@ components:
                 title: Internal Server Error
                 status: 500
                 detail: An unexpected error occurred
-                instance: /dedalo_web/tables/interview/records
+                instance: /publication/server_api/v2/dedalo_web/tables/interview/records
             relationResolutionFailed:
               summary: a resolve_relations / resolve_inverse_relations read failed
               value:

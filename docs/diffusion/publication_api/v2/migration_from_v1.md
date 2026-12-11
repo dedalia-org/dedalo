@@ -97,7 +97,7 @@ v1 echoed ad-hoc JSON strings (e.g. `"Error. Invalid user code"`) and `die()`d, 
   "title": "Not Found",
   "status": 404,
   "detail": "Record not found: interview/9999",
-  "instance": "/dedalo_web/tables/interview/records/9999"
+  "instance": "/publication/server_api/v2/dedalo_web/tables/interview/records/9999"
 }
 ```
 

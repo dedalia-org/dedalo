@@ -212,7 +212,7 @@ All errors are `application/problem+json`:
   "title": "Validation Error",
   "status": 400,
   "detail": "Invalid filter operator: \"lke\". Valid: eq, ne, gt, gte, lt, lte, like, in, not_in, is_null, is_not_null",
-  "instance": "/dedalo_web/tables/interview/records?filter[code][lke]=OH-%",
+  "instance": "/publication/server_api/v2/dedalo_web/tables/interview/records?filter[code][lke]=OH-%",
   "errors": [{ "pointer": "limit", "message": "Number must be less than or equal to 1000" }]
 }
 ```

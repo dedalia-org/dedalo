@@ -338,7 +338,7 @@ describe('API integration (mocked DB)', () => {
     const { res, body } = await get('/not_a_db/tables');
     expect(res.status).toBe(404);
     expect(body.title).toBe('Not Found');
-    expect(body.instance).toBe('/not_a_db/tables');
+    expect(body.instance).toBe(`${config.BASE_PATH}/not_a_db/tables`);
   });
 
   test('GET records returns envelope with pagination', async () => {

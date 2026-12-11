@@ -127,7 +127,7 @@ Every name in `fields`, `filter` and `sort` must be a real column of the table, 
   "title": "Validation Error",
   "status": 400,
   "detail": "Unknown column(s) \"pdf\", \"imagen\" in table \"games\"",
-  "instance": "/dedalo_web/tables/games/records/18?fields=section_id,pdf,imagen",
+  "instance": "/publication/server_api/v2/dedalo_web/tables/games/records/18?fields=section_id,pdf,imagen",
   "unknown_columns": ["pdf", "imagen"],
   "valid_columns": ["section_id", "lang", "pdf_resolved", "pdf_title", "images"]
 }

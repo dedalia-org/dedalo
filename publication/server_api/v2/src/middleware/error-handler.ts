@@ -17,13 +17,16 @@ import { ZodError } from 'zod';
 import { ApiError, ValidationError, ServiceError, causeText } from '../errors';
 import { problem } from '../utils/response';
 import { isDevelopment } from '../config';
+import { publicPath } from '../utils/base-path';
 
-// RFC 9457's `instance`: which request produced this problem. A handler must not itself
-// throw, hence the guard — an unparseable URL costs us the field, not the response.
+// RFC 9457's `instance`: which request produced this problem — its PUBLIC path (BASE_PATH +
+// route path, utils/base-path publicPath, RCY-107), not the path a prefix-stripping proxy
+// forwarded. A handler must not itself throw, hence the guard — an unparseable URL costs us
+// the field, not the response.
 function requestInstance(req: Request): string {
   try {
     const url = new URL(req.url);
-    return url.pathname + url.search;
+    return publicPath(url.pathname) + url.search;
   } catch {
     return '';
   }
