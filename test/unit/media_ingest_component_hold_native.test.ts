@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import {
+	avComponentTarget,
 	holdsComponentClaim,
 	withAvComponentClaim,
 } from '../../src/core/media/av_component_claim.ts';
@@ -24,8 +25,11 @@ import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import { ingestAndPersist } from '../../src/core/media/ingest/ingest_and_persist.ts';
 import { processUploadedFile } from '../../src/core/media/ingest/process_uploaded_file.ts';
+import { mediaJobs } from '../../src/core/media/jobs.ts';
 import type { MediaPathOptions } from '../../src/core/media/path.ts';
 import * as filesInfoPersist from '../../src/core/media/tools/files_info_persist.ts';
+import { resolvePrincipal } from '../../src/core/security/permissions.ts';
+import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 import { refusalOf } from '../helpers/refusal.ts';
@@ -130,4 +134,67 @@ describe('RCX-094: an image component has one writer at a time', () => {
 		},
 		60_000,
 	);
+});
+
+describe('RCX-094: the image tool doors refuse while the component is held, the disk untouched', () => {
+	// A record id of its own under the configured (suite) media root: the tools
+	// resolve their paths from config, and the hold is the in-process claim.
+	const toolIdentity = { ...identity, sectionId: 9_095 };
+	const stem = `${toolIdentity.componentTipo}_${toolIdentity.sectionTipo}_${toolIdentity.sectionId}`;
+	const filesOfRecord = () =>
+		[
+			...new Bun.Glob(`image/**/${stem}*`).scanSync({
+				cwd: mustGet(config.media.rootPath, 'suite media root'),
+			}),
+		].sort();
+
+	async function call(tool: string, action: string, options: Record<string, unknown>) {
+		const loaded = await getLoadedTool(tool);
+		const entry = mustGet(loaded?.module.apiActions[action], `${tool}.${action}`);
+		return entry.handler({
+			principal: await resolvePrincipal(-1),
+			userId: -1,
+			background: false,
+			options: {
+				tipo: toolIdentity.componentTipo,
+				section_tipo: toolIdentity.sectionTipo,
+				section_id: toolIdentity.sectionId,
+				...options,
+			},
+		});
+	}
+
+	const doors: [string, string, string, Record<string, unknown>][] = [
+		[
+			'tool_media_versions build_version',
+			'tool_media_versions',
+			'build_version',
+			{ quality: image.defaultQuality },
+		],
+		[
+			'tool_media_versions rotate',
+			'tool_media_versions',
+			'rotate',
+			{ quality: image.defaultQuality, degrees: 90 },
+		],
+		[
+			'tool_image_rotation apply_rotation',
+			'tool_image_rotation',
+			'apply_rotation',
+			{ rotation_degrees: 90 },
+		],
+	];
+	for (const [label, tool, action, options] of doors) {
+		test(label, async () => {
+			const before = filesOfRecord();
+			const held = mediaJobs.claimTarget(avComponentTarget(toolIdentity, 'held'));
+			expect(held).not.toBeNull();
+			try {
+				expect((await refusalOf(call(tool, action, options))).code).toBe('media.build_running');
+			} finally {
+				held?.release();
+			}
+			expect(filesOfRecord()).toEqual(before);
+		});
+	}
 });

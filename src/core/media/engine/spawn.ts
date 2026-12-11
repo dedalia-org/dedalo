@@ -403,18 +403,7 @@ async function readAll(
 	for (;;) {
 		const { done, value } = await reader.read();
 		if (done) break;
-		if (value) {
-			// BYTES ARRIVED is the liveness fact, not "decoded to a non-empty string":
-			// a chunk that splits a multi-byte character decodes to '' and would
-			// otherwise look like silence to the watchdog.
-			if (sink.overflowed) continue;
-			const text = decoder.decode(value, { stream: true });
-			if (sink.push(text, value.byteLength)) {
-				onOverflow?.();
-				continue;
-			}
-			onChunk?.(text);
-		}
+		if (value) feedChunk(value, decoder, sink, onChunk, onOverflow);
 	}
 	if (sink.overflowed) return;
 	const tail = decoder.decode();
@@ -422,4 +411,21 @@ async function readAll(
 		sink.push(tail, 0);
 		onChunk?.(tail);
 	}
+}
+
+/** One chunk of readAll: decoded into the sink (nothing once it overflowed). */
+function feedChunk(
+	value: Uint8Array,
+	decoder: TextDecoder,
+	sink: OutputSink,
+	onChunk?: (chunk: string) => void,
+	onOverflow?: () => void,
+): void {
+	// BYTES ARRIVED is the liveness fact, not "decoded to a non-empty string":
+	// a chunk that splits a multi-byte character decodes to '' and would
+	// otherwise look like silence to the watchdog.
+	if (sink.overflowed) return;
+	const text = decoder.decode(value, { stream: true });
+	if (sink.push(text, value.byteLength)) onOverflow?.();
+	else onChunk?.(text);
 }

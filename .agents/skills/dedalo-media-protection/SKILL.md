@@ -112,7 +112,9 @@ generation were PHP-owned and died with the cutover.
 - **Only the media TYPE folders are a media URL; no `deleted/` directory is** (RCX-251/254):
   `upload/` (other users' staging), the rule files, everything else under the root 404s in
   every mode. Rule B crosses `initial_media_path` segments but never a master tier, `deleted`
-  or a hidden segment, in any case (`ruleBPathPattern`, RCY-219).
+  or a hidden segment, in any case (`ruleBPathPattern`, RCY-219) — and, BEFORE the public
+  quality, never another quality-position name (`qualityPositionNames`), or a bucket named
+  like the public tier under a private one is served anonymously.
 - **The web server serves ROOT-OWNED COPIES** (nginx `/etc/nginx/dedalo/<i>/`, Apache
   `AllowOverride None` + Include `/etc/<apache2|httpd>/dedalo/<i>/media_protection.conf`, RCX-245) — a
   mode change is a root refresh. The engine writes its files in EVERY mode, atomically.

@@ -11,7 +11,8 @@
 // generic `test` ones (test94 = component_av, test99 = component_image,
 // test26 = component_3d, test17 = component_text_area, test80 = component_portal).
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
@@ -222,6 +223,32 @@ describe('component_av posterframe (the tool_posterframe primary path)', () => {
 			expect(await createAvPosterframe(avCtx(), '00:00:00')).toBe(false);
 			expect(existsSync(target)).toBe(true);
 			expect(readdirSync(deleted)).toHaveLength(1);
+		},
+	);
+
+	test.if(HAVE_BOTH)(
+		'an extraction whose final rename FAILS puts the previous frame back: never an empty path (C5 review)',
+		async () => {
+			resetMediaRoot(ROOT);
+			await makeAv('test94_test3_8', true);
+			const target = posterframeAbsolutePath(av, avIdentity, pathOpts);
+			expect(await createAvPosterframe(avCtx(), '00:00:00')).toBe(true);
+			const firstBytes = readFileSync(target);
+			const real = fs.renameSync;
+			const rename = spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+				if (String(from).includes('.tmp.') && String(to) === target) {
+					throw Object.assign(new Error('forced EIO'), { code: 'EIO' });
+				}
+				return real(from, to);
+			});
+			try {
+				await expect(createAvPosterframe(avCtx(), '00:00:00.5')).rejects.toThrow('forced EIO');
+			} finally {
+				rename.mockRestore();
+			}
+			expect(readFileSync(target).equals(firstBytes)).toBe(true);
+			const deleted = `${ROOT}/av/posterframe/deleted`;
+			expect(existsSync(deleted) ? readdirSync(deleted) : []).toEqual([]);
 		},
 	);
 

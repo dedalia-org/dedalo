@@ -334,6 +334,35 @@ const GATE_CASES: { path: string; key: string | null; why: string }[] = [
 		why: 'the bulk store, any case',
 	},
 	{ path: 'image/deleted/1.5MB/0/test94_test3_5.jpg', key: null, why: 'deleted as an initial' },
+	// C5 review: the gap BEFORE the quality never crosses a quality-position name — a
+	// bucket named like the public tier, under a private tier, is that private tier.
+	{
+		path: 'image/6MB/1.5MB/0/test94_test3_5.jpg',
+		key: null,
+		why: 'a private tier, public-named bucket',
+	},
+	{
+		path: 'av/1080/404/test94_test3_5.mp4',
+		key: null,
+		why: 'a private av tier, public-named bucket',
+	},
+	{ path: 'av/720/404/test94_test3_5.mp4', key: null, why: 'another private av tier' },
+	{
+		path: 'image/sub/6MB/1.5MB/0/test94_test3_5.jpg',
+		key: null,
+		why: 'an initial, then a private tier',
+	},
+	// …while under a PUBLIC tier the same nesting is that public tier's own file
+	{
+		path: 'image/thumb/1.5MB/0/test94_test3_5.jpg',
+		key: 'test3_5',
+		why: 'under the public thumb tier (bucket named 1.5MB)',
+	},
+	{
+		path: 'av/posterframe/404/test94_test3_5.mp4',
+		key: 'test3_5',
+		why: 'under the public posterframe segment',
+	},
 ];
 
 describe('media protection: Rule B crosses initial_media_path, never a master or deleted/ (RCY-219, RCX-254)', () => {

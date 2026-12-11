@@ -33,6 +33,7 @@ import { DedaloError } from '../errors/dedalo_error.ts';
 import { assertValidTipo } from '../search/identifier_gate.ts';
 import { MEDIA_FILENAME_GRAMMAR } from './protection.ts';
 import { assertTestMediaRoot } from './test_media_root.ts';
+import { MEDIA_SEGMENT_NAMES } from './type_folders.ts';
 
 /** A media component instance's identity (the identifier inputs). */
 export interface MediaIdentity {
@@ -399,7 +400,7 @@ function locationNamed(
  * the filesystem as a directory, so it may not come from a caller's string.
  */
 export type MediaSegment = 'posterframe';
-const MEDIA_SEGMENTS: ReadonlySet<string> = new Set<MediaSegment>(['posterframe']);
+const MEDIA_SEGMENTS: ReadonlySet<string> = new Set<string>(MEDIA_SEGMENT_NAMES);
 
 /**
  * The raster extensions a posterframe may be configured to (DEDALO_AV_POSTERFRAME_EXTENSION)

@@ -7,8 +7,9 @@
  * a mint is pointed at by everything). This census is DERIVED from the code
  * (comments stripped) and must equal the declared set below, one row per call site
  * (file + enclosing function [+ ordinal]):
- *   - `bounded` rows: the call text names a `limit` that is not `false`, or a
- *     `scope` — checked mechanically here, so the claim cannot drift.
+ *   - `bounded` rows: the call names a `scope`, or a `limit` whose VALUE is a bound
+ *     (namesBound: a literal/constant, a clamp, or a shorthand bound to one in the
+ *     function) — checked mechanically here, so the claim cannot drift.
  *   - `unbounded` rows: a reason. SHRINK-ONLY: a new unbounded site is red until it
  *     is bounded or declared with its reason; a declared one that gains a bound is
  *     red until it moves to `bounded`.
@@ -29,12 +30,18 @@ const unbounded = (reason: string): Row => ({ kind: 'unbounded', reason });
 
 const SITES: Record<string, Row> = {
 	'tools/tool_posterframe/server/index.ts getArIdentifyingImage': bounded,
-	'src/core/section/record/external_laws/inverse_search.ts searchReferencers': bounded,
-	'src/core/section/indexation_grid.ts buildIndexationGrid': bounded,
+	'src/core/section/record/external_laws/inverse_search.ts searchReferencers': unbounded(
+		'the LOCKED branch reads FREEZE+1; the unlocked branch (limit:false) is the dry-run diagnostic read, uncapped by its own docblock — owner observer/external-laws lane (reported by C5)',
+	),
+	'src/core/section/indexation_grid.ts buildIndexationGrid': unbounded(
+		'limit = args.sqo.limit ?? 500: the caller sqo decides, and a false/huge sqo.limit is no bound at this site — owner indexation lane (reported by C5)',
+	),
 	'src/core/relations/related.ts inversePage': bounded,
 	'src/core/relations/models/relation_index.ts emitOwnConfigIndexData': bounded,
 	'src/core/relations/models/relation_index.ts emitRelationIndexData': bounded,
-	'src/core/relations/models/relation_index.ts readRelationIndexData': bounded,
+	'src/core/relations/models/relation_index.ts readRelationIndexData': unbounded(
+		'limit is a parameter (read.ts page.limit) — no clamp at this site; whether the caller clamps it is the relations lane to prove (reported by C5)',
+	),
 	'src/core/relations/models/relation_index.ts contextSeedId': bounded,
 	'src/core/resolve/relation_list.ts buildRelationList': bounded,
 	'src/core/section/record/delete_record.ts removeAllInverseReferences': unbounded(
@@ -66,8 +73,9 @@ const SITES: Record<string, Row> = {
 	),
 	// scoped in SQL (rowScopeFor) — the window is the caller's option
 	'src/core/resolve/related_sections.ts buildRelatedSections': bounded,
-	// the RCX-045 emit passes CEILING+1; its `undefined` branch is the full-entries reader
-	'src/core/components/component_inverse/emit.ts scanBacklinks': bounded,
+	'src/core/components/component_inverse/emit.ts scanBacklinks': unbounded(
+		'the RCX-045 emit passes CEILING+1, but resolveInverseEntries passes undefined = the FULL backlink set (relation_list flat reader on the request path; diffusion atoms/grid) — owner relations lane (reported by C5)',
+	),
 };
 
 const CALL = /\b(findInverseReferences|findInverseReferenceLocators)\(/g;
@@ -87,43 +95,76 @@ function callText(code: string, open: number): string {
 	return code.slice(open);
 }
 
-/** The name of the last function declared before `index`. */
-function enclosingFunction(code: string, index: number): string {
-	let name = '<module>';
-	for (const match of code.slice(0, index).matchAll(FUNCTION)) name = match[1] ?? match[2] ?? name;
-	return name;
+/** The last function declared before `index`: its name and where it starts. */
+function enclosingFunction(code: string, index: number): { name: string; start: number } {
+	let found = { name: '<module>', start: 0 };
+	for (const match of code.slice(0, index).matchAll(FUNCTION)) {
+		found = { name: match[1] ?? match[2] ?? found.name, start: match.index ?? 0 };
+	}
+	return found;
 }
 
-/** Every call site of the two reads in `source`, keyed `file fn[#n]`, with its call text. */
-export function inverseReadSites(file: string, source: string): Map<string, string> {
+/** One call site: its call text, and the enclosing function's code before it. */
+interface InverseReadSite {
+	call: string;
+	before: string;
+}
+
+/** Every call site of the two reads in `source`, keyed `file fn[#n]`. */
+function inverseReadSites(file: string, source: string): Map<string, InverseReadSite> {
 	const code = stripComments(source);
-	const sites = new Map<string, string>();
+	const sites = new Map<string, InverseReadSite>();
 	for (const match of code.matchAll(CALL)) {
 		const at = match.index ?? 0;
 		if (/function\s+$/.test(code.slice(Math.max(0, at - 20), at))) continue; // the definition
-		const base = `${file} ${enclosingFunction(code, at)}`;
+		const fn = enclosingFunction(code, at);
+		const base = `${file} ${fn.name}`;
 		let key = base;
 		for (let n = 2; sites.has(key); n += 1) key = `${base}#${n}`;
-		sites.set(key, callText(code, at + match[0].length - 1));
+		sites.set(key, {
+			call: callText(code, at + match[0].length - 1),
+			before: code.slice(fn.start, at),
+		});
 	}
 	return sites;
 }
 
-/** Whether a call text names a bound: a non-false `limit`, or a `scope`. */
-export function namesBound(text: string): boolean {
-	const limit = /\blimit\s*:\s*([^,}\n]+)/.exec(text)?.[1]?.trim();
-	const limitBound = limit !== undefined && limit !== 'false' && !/\?\?\s*false$/.test(limit);
-	return limitBound || /\blimit\s*[,}]/.test(text) || /\bscope\s*[:,}]/.test(text);
+/**
+ * Whether a call names a bound: a `scope`, or a `limit` whose VALUE is a bound —
+ * judged by what it can be, not how it is spelled (review: a wrapper forwarding an
+ * optional limit went green). `undefined`/`false` mean NO LIMIT (search_related's
+ * pageWindow), so a value is a bound only when it is a numeric literal or an
+ * UPPER_CASE constant (`+` another), with no branch that can yield no limit
+ * (`false`, `undefined`, `??`, a ternary arm) — or a clamp call (clampClientLimit /
+ * inversePageLimit: finite whatever its arguments). The shorthand `{ limit }` is judged by the function's own
+ * `const limit = …` before the call; a parameter, a destructured field or a
+ * forwarded `options.limit` is whatever the caller passes — NOT a bound.
+ */
+function namesBound(call: string, before = ''): boolean {
+	if (/\bscope\s*[:,}]/.test(call)) return true;
+	const value = /\blimit\s*:\s*([^,}\n]+)/.exec(call)?.[1]?.trim();
+	if (value !== undefined) return isBoundValue(value);
+	if (!/\blimit\s*[,}]/.test(call)) return false;
+	const bindings = [...before.matchAll(/\b(?:const|let)\s+limit\s*=\s*([^;]+);/g)];
+	const binding = bindings.at(-1)?.[1]?.trim();
+	return binding !== undefined && isBoundValue(binding);
 }
 
-function derivedSites(): Map<string, string> {
-	const all = new Map<string, string>();
+function isBoundValue(value: string): boolean {
+	return (
+		/^(?:clampClientLimit|inversePageLimit)\(/.test(value) ||
+		/^(?:\d+|[A-Z][A-Z0-9_]{2,})(?:\s*[+]\s*(?:\d+|[A-Z][A-Z0-9_]{2,}))?$/.test(value)
+	);
+}
+
+function derivedSites(): Map<string, InverseReadSite> {
+	const all = new Map<string, InverseReadSite>();
 	for (const pattern of ['src/**/*.ts', 'tools/**/*.ts']) {
 		for (const file of new Bun.Glob(pattern).scanSync({ cwd: ROOT })) {
 			if (file === DEFINITION) continue;
 			const source = readFileSync(join(ROOT, file), 'utf8');
 			if (!source.includes('findInverseReference')) continue;
-			for (const [key, text] of inverseReadSites(file, source)) all.set(key, text);
+			for (const [key, site] of inverseReadSites(file, source)) all.set(key, site);
 		}
 	}
 	return all;
@@ -134,15 +175,17 @@ describe('every inverse read names a bound or a reason (RCY-074 class)', () => {
 
 	test('the derived call sites equal the declared set', () => {
 		expect([...found.keys()].sort()).toEqual(Object.keys(SITES).sort());
-		expect(found.size).toBeGreaterThanOrEqual(19); // floor: the scan still sees the sites
+		expect(found.size).toBeGreaterThanOrEqual(20); // floor: the scan still sees the sites
 	});
 
 	test('a bounded row names its bound; an unbounded row does not (shrink-only)', () => {
 		const wrong: string[] = [];
 		for (const [key, row] of Object.entries(SITES)) {
-			const text = found.get(key);
-			if (text === undefined) continue;
-			if ((row.kind === 'bounded') !== namesBound(text)) wrong.push(`${key}: declared ${row.kind}`);
+			const site = found.get(key);
+			if (site === undefined) continue;
+			if ((row.kind === 'bounded') !== namesBound(site.call, site.before)) {
+				wrong.push(`${key}: declared ${row.kind}`);
+			}
 			if (row.kind === 'unbounded') expect(row.reason.length).toBeGreaterThan(40);
 		}
 		expect(wrong).toEqual([]);
@@ -155,10 +198,21 @@ describe('every inverse read names a bound or a reason (RCY-074 class)', () => {
 				'// findInverseReferences(l)\nasync function b() { return findInverseReferenceLocators(l, { scope }); }',
 		);
 		expect([...planted.keys()]).toEqual(['x.ts a', 'x.ts b']);
-		expect(namesBound(planted.get('x.ts a') ?? '')).toBe(false);
-		expect(namesBound(planted.get('x.ts b') ?? '')).toBe(true);
+		expect(namesBound(planted.get('x.ts a')?.call ?? '')).toBe(false);
+		expect(namesBound(planted.get('x.ts b')?.call ?? '')).toBe(true);
 		expect(namesBound('(l, { limit: CEILING + 1 })')).toBe(true);
+		expect(namesBound('(l, { limit: 50 })')).toBe(true);
+		// what a limit CAN be, not how it is spelled (review: these went green)
 		expect(namesBound('(l, { limit: options.limit ?? false })')).toBe(false);
+		expect(namesBound('(l, { limit: opts.limit })')).toBe(false);
+		expect(namesBound('(l, { limit: lock ? FREEZE + 1 : false })')).toBe(false);
+		expect(namesBound('(l, x === undefined ? { order } : { order, limit })')).toBe(false);
 		expect(namesBound('(l, { order: "section_id" })')).toBe(false);
+		// shorthand: judged by the function's own binding
+		const shorthand = '(l, { limit, offset })';
+		expect(namesBound(shorthand, 'function f(limit: number) {')).toBe(false);
+		expect(namesBound(shorthand, 'const limit = args.sqo.limit ?? 500;')).toBe(false);
+		expect(namesBound(shorthand, 'const limit = clampClientLimit(raw, "x");')).toBe(true);
+		expect(namesBound(shorthand, 'const limit = PAGE;')).toBe(true);
 	});
 });

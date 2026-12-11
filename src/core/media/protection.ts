@@ -68,7 +68,7 @@ import {
 	svgQuarantinePcre,
 } from './svg_safety.ts';
 import { assertTestMediaRoot } from './test_media_root.ts';
-import { mediaTypeFolderNames } from './type_folders.ts';
+import { mediaTypeFolderNames, qualityPositionNames } from './type_folders.ts';
 
 /**
  * The auth cookie NAME is fixed; only its VALUE changes (one per session, since
@@ -103,7 +103,10 @@ export const MEDIA_SCRIPT_DENY_PATTERN = 'phps?|phtml|phar|pht|cgi|pl|py|rb|sh|l
 // MEDIA_HTACCESS_ADDONS is a closed grammar (RCX-245).
 // 6 (RC remediation C5, 2026-12-11, RCX-095): without mod_headers the image envelope is
 // denied too (it was granted with no CSP — its bytes are a curator drawing).
-export const TEMPLATE_VERSION = 6;
+// 7 (C5 review, 2026-12-11): Rule B's gap BEFORE the public quality no longer crosses a
+// quality-position name (another tier, the thumb, posterframe) — a bucket named like the
+// public tier under a private one was served anonymously.
+export const TEMPLATE_VERSION = 7;
 
 /** The effective access mode. 'off' is a GENERATOR-only value — never returned here. */
 export type MediaAccessMode = 'private' | 'publication' | false;
@@ -885,7 +888,7 @@ export function validateHtaccessAddons(lines: readonly string[]): {
 
 /** Addon lines appended before the final deny (MEDIA_HTACCESS_ADDONS), through the
  * closed grammar above — an invalid set yields NO addons (writeRuleFiles says so, loudly;
- * getRulesStatus surfaces it as `addons_refused`). */
+ * addonRefusal() names the refused line). */
 export function getAddonLines(): string[] {
 	return validAddonLines();
 }
@@ -1153,10 +1156,12 @@ function anyCaseLiteral(value: string): string {
 /**
  * One directory segment Rule B may CROSS, with its trailing slash: never a hidden one,
  * never a master tier and never `deleted` (any letter case — on APFS/SMB `ORIGINAL/` IS
- * `original/`).
+ * `original/`), nor any of `alsoRefused`.
  */
-function ruleBSegment(): string {
-	const refused = [...masterQualitiesFolded(), 'deleted'].map(anyCaseLiteral).join('|');
+function ruleBSegment(alsoRefused: readonly string[] = []): string {
+	const refused = [...new Set([...masterQualitiesFolded(), 'deleted', ...alsoRefused])]
+		.map(anyCaseLiteral)
+		.join('|');
 	return `(?!(?:${refused})/)[^/.][^/]*/`;
 }
 
@@ -1171,14 +1176,29 @@ function ruleBSegment(): string {
  * and Rule B anchored the quality right after the folder, so every published file of
  * such a section was a 404. Both gaps — before the quality and below it — admit any
  * number of crossable segments (ruleBSegment), so neither can reach a master tier, a
- * soft-delete dir or a hidden one, whatever an ontology or a bucket names.
+ * soft-delete dir or a hidden one, whatever an ontology or a bucket names. The gap
+ * BEFORE the quality also refuses every name the engine writes AT the quality
+ * position (qualityPositionNames): crossing `6MB/` there would let a bucket named
+ * `1.5MB` stand in for the public tier and serve the private one (review of RCY-219).
  */
+/** The quality names (first segment after the folder) the public list holds under `folder`. */
+function publicQualityNamesIn(qualities: readonly string[], folder: string): string[] {
+	return qualities
+		.map((quality) => quality.split('/'))
+		.filter(([head, name]) => head === folder && name !== undefined && name !== '')
+		.map(([, name]) => name as string);
+}
+
 export function ruleBPathPattern(qualities: readonly string[]): string {
 	const segment = ruleBSegment();
 	const alternation = qualities
 		.map((quality) => {
 			const [folder = '', ...rest] = quality.split('/');
-			return `${escapeRegexLiteral(folder)}/(?:${segment})*${escapeRegexLiteral(rest.join('/'))}`;
+			const leading = ruleBSegment([
+				...qualityPositionNames(folder),
+				...publicQualityNamesIn(qualities, folder),
+			]);
+			return `${escapeRegexLiteral(folder)}/(?:${leading})*${escapeRegexLiteral(rest.join('/'))}`;
 		})
 		.join('|');
 	return `(?:${alternation})/(?:${segment})*${MEDIA_FILENAME_GRAMMAR}`;
@@ -1667,19 +1687,18 @@ export function expectedApacheRuleHash(): string {
 
 /** Read-only inspection of the generated files against the current config, for the
  * media_control widget. Never writes. `up_to_date` is a WHOLE-BODY compare with what
- * writeRuleFiles would write now (null only with the media root unset);
- * `addons_refused` names a MEDIA_HTACCESS_ADDONS set the closed grammar refused. */
+ * writeRuleFiles would write now (null only with the media root unset). A map of RULE
+ * FILES only (the update's media_rules reconciler reads every entry as one): a refused
+ * MEDIA_HTACCESS_ADDONS set is addonRefusal()'s answer. */
 export function getRulesStatus(): {
 	htaccess: RuleFileStatus;
 	nginx: RuleFileStatus;
 	nginx_map: RuleFileStatus;
-	addons_refused: string | null;
 } {
 	const paths = ruleFilePaths();
-	const addonsRefused = addonRefusal();
 	if (paths === null) {
 		const unset: RuleFileStatus = { path: null, exists: false, up_to_date: null };
-		return { htaccess: unset, nginx: unset, nginx_map: unset, addons_refused: addonsRefused };
+		return { htaccess: unset, nginx: unset, nginx_map: unset };
 	}
 	const [htaccess, nginx, map] = ruleArtifacts(paths, ruleModeOf(resolveMediaAccessMode())).map(
 		(artifact): RuleFileStatus => {
@@ -1695,7 +1714,6 @@ export function getRulesStatus(): {
 		htaccess: htaccess as RuleFileStatus,
 		nginx: nginx as RuleFileStatus,
 		nginx_map: map as RuleFileStatus,
-		addons_refused: addonsRefused,
 	};
 }
 

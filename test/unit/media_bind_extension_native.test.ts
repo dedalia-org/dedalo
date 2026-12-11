@@ -51,7 +51,8 @@
  * ignored by readString (E).
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
@@ -241,6 +242,46 @@ describe('B2. a REPLACED posterframe goes to deleted/ (RCY-218, the No-hard-dele
 		expect(new Uint8Array(readFileSync(`${deletedDir}/${String(kept[0])}`))).toEqual(
 			new Uint8Array(first),
 		);
+	});
+
+	test('a final rename that FAILS puts the previous posterframe back and the bytes back in staging (C5 review)', async () => {
+		resetMediaRoot(ROOT);
+		const jpeg = (w: number) => new Uint8Array([...jpegBytes(w, w), 0xff, 0xd9]);
+		const first = jpeg(10);
+		const target = buildMediaSegmentLocation(
+			spec3d,
+			identity,
+			'posterframe',
+			pathOpts,
+		).absolutePath;
+		stage('3d', `one.${ext}`, first);
+		const bind = (tmpName: string) =>
+			moveUploadedToMediaDir({
+				ctx: ctx(),
+				userId: USER,
+				keyDir: '3d',
+				tmpName,
+				targetDir: 'posterframe',
+			});
+		expect(await bind(`one.${ext}`)).toBe(true);
+		const staged = stage('3d', `two.${ext}`, jpeg(20));
+		const real = fs.renameSync;
+		const rename = spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+			if (String(from).includes('.tmp.') && String(to) === target) {
+				throw Object.assign(new Error('forced EIO'), { code: 'EIO' });
+			}
+			return real(from, to);
+		});
+		try {
+			await expect(bind(`two.${ext}`)).rejects.toThrow('forced EIO');
+		} finally {
+			rename.mockRestore();
+		}
+		// never an empty posterframe path; the operator's upload is still staged
+		expect(new Uint8Array(readFileSync(target))).toEqual(new Uint8Array(first));
+		const deletedDir = `${dirname(target)}/deleted`;
+		expect(existsSync(deletedDir) ? readdirSync(deletedDir) : []).toEqual([]);
+		expect(existsSync(staged)).toBe(true);
 	});
 });
 

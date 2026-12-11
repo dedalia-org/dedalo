@@ -36,7 +36,7 @@
  * runs everywhere the binary does.
  */
 
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import {
 	existsSync,
 	mkdirSync,
@@ -51,6 +51,7 @@ import { config } from '../../src/config/config.ts';
 import { componentAvApiActions } from '../../src/core/api/handlers/dd_component_av_api.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import * as ffmpeg from '../../src/core/media/engine/ffmpeg.ts';
 import { resolveMagick } from '../../src/core/media/engine/imagemagick.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import {
@@ -709,12 +710,37 @@ describe('dd_component_av_api::download_fragment', () => {
 			await expect(
 				buildAvFragment({ ...request, tcInSeconds: 600, tcOutSeconds: 700 }),
 			).rejects.toThrow(/past the end/);
-			const outcome = await buildAvFragment({
-				...request,
-				tcInSeconds: 1,
-				tcOutSeconds: 86_400,
-			});
+			// the clamp is visible in the argv ffmpeg is handed: ffmpeg itself stops at
+			// EOF, so the file exists either way — the DURATION is the outcome
+			const durations: number[] = [];
+			const real = ffmpeg.buildFragmentArgv;
+			const argv = spyOn(ffmpeg, 'buildFragmentArgv').mockImplementation(
+				(source, target, startTc, durationSeconds) => {
+					durations.push(Number(durationSeconds));
+					return real(source, target, startTc, durationSeconds);
+				},
+			);
+			let outcome: Awaited<ReturnType<typeof buildAvFragment>>;
+			try {
+				outcome = await buildAvFragment({ ...request, tcInSeconds: 1, tcOutSeconds: 86_400 });
+			} finally {
+				argv.mockRestore();
+			}
 			expect(existsSync(outcome.absolutePath)).toBe(true);
+			const source = buildMediaLocation(
+				av,
+				avIdentity,
+				av.defaultQuality,
+				av.defaultExtension,
+				pathOpts,
+			);
+			const probed = (await ffmpeg.probeFormat(source.absolutePath)) as {
+				format?: { duration?: unknown };
+			} | null;
+			const length = Number(probed?.format?.duration);
+			expect(length).toBeLessThan(60); // the synthesized source is short
+			expect(durations.length).toBeGreaterThan(0);
+			for (const duration of durations) expect(duration).toBeLessThanOrEqual(length - 1 + 0.01);
 		},
 	);
 

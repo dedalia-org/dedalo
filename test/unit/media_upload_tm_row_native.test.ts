@@ -469,6 +469,37 @@ describe('translatable media: one TM lane per language (review fold 679979e65a #
 		expect(Number(rows[0]?.count)).toBe(9);
 	});
 
+	test('a LAGGING counter is raised past the stored ids first: the minted id IS the counter (review: no id above it to hand out again)', async () => {
+		const sectionId = await mint(TRANSLATABLE_SECTION);
+		const at = { sectionTipo: TRANSLATABLE_SECTION, sectionId, componentTipo: TRANSLATABLE };
+		await upload({ ...at, lang: 'lg-eng' }, 'lag-eng.pdf');
+		// The counter falls behind the data (a pre-RCX-309 upload; a TM restore that
+		// absorbs only its after-image): stored id 1, counter 0.
+		await sql.unsafe(
+			`UPDATE "${TABLE}" SET meta = jsonb_set(COALESCE(meta, '{}'::jsonb), '{${TRANSLATABLE}}', '[{"count": 0}]'::jsonb)
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[TRANSLATABLE_SECTION, sectionId],
+		);
+		await upload({ ...at, lang: 'lg-spa' }, 'lag-spa.pdf');
+		const rows = (await sql.unsafe(
+			`SELECT media->'${TRANSLATABLE}' AS items, meta->'${TRANSLATABLE}'->0->>'count' AS count
+			   FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+			[TRANSLATABLE_SECTION, sectionId],
+		)) as { items: { id: number; lang: string }[]; count: string }[];
+		const items = mustGet(rows[0], 'record').items;
+		const eng = mustGet(
+			items.find((item) => item.lang === 'lg-eng'),
+			'eng item',
+		).id;
+		const spa = mustGet(
+			items.find((item) => item.lang === 'lg-spa'),
+			'spa item',
+		).id;
+		expect(spa).toBe(eng + 1);
+		// …and the counter stands AT it, so the next allocation cannot re-issue it.
+		expect(Number(rows[0]?.count)).toBe(spa);
+	});
+
 	test('an English restore keeps the Spanish item and its file', async () => {
 		const sectionId = await mint(TRANSLATABLE_SECTION);
 		const at = { sectionTipo: TRANSLATABLE_SECTION, sectionId, componentTipo: TRANSLATABLE };

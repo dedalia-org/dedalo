@@ -81,8 +81,9 @@ export function ensureDir(absolutePath: string): void {
  *
  * `beforeRename` (optional, SYNCHRONOUS by type): a last veto run after the
  * producer and immediately before the rename, with no promise step between the
- * two — a long producer's "is my output still wanted" check (pdf_ocr.ts). A
- * throw discards the temp like a producer throw.
+ * two — a long producer's "is my output still wanted" check (pdf_ocr.ts), or a
+ * backup of the file about to be replaced (rotation.ts, which restores it when
+ * the rename then fails). A throw discards the temp like a producer throw.
  */
 export async function writeAtomically(
 	target: string,
@@ -93,11 +94,12 @@ export async function writeAtomically(
 	const temp = tempSibling(target);
 	try {
 		await produce(temp);
-		beforeRename?.();
 		// A job that LOST its component hold (another instance reclaimed it) must
-		// not publish: checked at the last moment before the one publication step
+		// not publish: checked before the caller's hook — which may move the live
+		// file aside (a master backup) — and the one publication step
 		// (job_scope.ts assertJobHold — a no-op outside a held job).
 		assertJobHold();
+		beforeRename?.();
 		renameSync(temp, target);
 		return target;
 	} finally {

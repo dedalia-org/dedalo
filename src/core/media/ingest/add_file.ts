@@ -27,7 +27,7 @@ import {
 } from '../../concepts/media.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { tempSibling } from '../atomic.ts';
-import { renameOldFiles } from '../file_ops.ts';
+import { renameOldFiles, restoreBackedUp } from '../file_ops.ts';
 import {
 	buildMediaLocation,
 	type MediaIdentity,
@@ -345,8 +345,10 @@ export function commitAddFile(
 		renameSync(prepared.incoming, prepared.target);
 	} catch (error) {
 		// The previous master back in place before anything else: a failed ingest
-		// must leave the record as it was.
-		if (backup !== null) renameSync(backup, prepared.target);
+		// must leave the record as it was. A restore that fails too is LOGGED (the
+		// backup's path names where the master is) and never replaces the ingest's
+		// own error, nor skips returning the staged bytes.
+		if (backup !== null) restoreBackedUp(backup, prepared.target, 'add_file');
 		abortAddFile(prepared);
 		throw error;
 	}

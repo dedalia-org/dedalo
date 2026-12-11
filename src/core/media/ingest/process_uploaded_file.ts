@@ -537,8 +537,40 @@ async function assertUploadStemUnique(
 	await assertUploadStemFree(identity, stem);
 }
 
+/**
+ * The requested tier, refused BEFORE the file is moved when it is impossible — a
+ * rejected upload must leave the staging dir and the media tree exactly as they
+ * were. '' is "unset", not a tier: the client sends an empty selector value, and
+ * tool_upload / tool_import_files must not disagree about what it means (one
+ * normalisation for every entry point). Both rules live beside assertValidQuality
+ * (concepts/media.ts) so their carve-out lists cannot drift from that one's: a
+ * DERIVED tier is unscannable, and a non-normalized extension in a derivative tier
+ * is shadowed by the tier's canonical file.
+ */
+function ingestQualityOf(input: IngestInput): string | undefined {
+	const { spec } = input;
+	const quality = input.quality === '' ? undefined : input.quality;
+	if (quality === undefined) return undefined;
+	assertIngestableQuality(spec, quality);
+	assertNormalizedExtensionForTier(
+		spec,
+		quality,
+		stagedFileExtension(spec, input.tmpName, input.extension),
+	);
+	return quality;
+}
+
+/** An ingest that offers no transcode gives its claim back on return — unless the
+ * caller holds it through its persist (holdThroughPersist, RCX-094). */
+function releasesOnReturn(
+	input: IngestInput,
+	ingested: Omit<IngestResult, 'releaseBuildClaim'>,
+): boolean {
+	return ingested.startTranscode === null && input.holdThroughPersist !== true;
+}
+
 export async function processUploadedFile(input: IngestInput): Promise<IngestResult> {
-	const { spec, identity } = input;
+	const { identity } = input;
 	// RECORD-SCOPED PATH OPTIONS. `properties.additional_path` names a sibling
 	// component whose value ON THIS RECORD is the bucket folder, so the options a
 	// caller resolved from (component, section) alone cannot carry it. Completing
@@ -547,24 +579,7 @@ export async function processUploadedFile(input: IngestInput): Promise<IngestRes
 	// stays authoritative (completeMediaPathOptions never overrides).
 	const pathOpts = await completeMediaPathOptions(identity, input.pathOpts);
 	await assertUploadStemUnique(identity, pathOpts);
-	// '' is "unset", not a tier: the client sends an empty selector value, and
-	// tool_upload / tool_import_files must not disagree about what it means. One
-	// normalisation for every entry point.
-	const quality = input.quality === undefined || input.quality === '' ? undefined : input.quality;
-	// Refuse an impossible target BEFORE the file is moved — a rejected upload
-	// must leave the staging dir and the media tree exactly as they were. Both
-	// rules live beside assertValidQuality (concepts/media.ts) so their carve-out
-	// lists cannot drift from that one's: a DERIVED tier is unscannable, and a
-	// non-normalized extension in a derivative tier is shadowed by the tier's
-	// canonical file.
-	if (quality !== undefined) {
-		assertIngestableQuality(spec, quality);
-		assertNormalizedExtensionForTier(
-			spec,
-			quality,
-			stagedFileExtension(spec, input.tmpName, input.extension),
-		);
-	}
+	const quality = ingestQualityOf(input);
 	// THE LAST PRE-MOVE REFUSAL (A1-01, RCX-094): a build, an upload or another
 	// operation holds this component. From here the claim occupies the whole
 	// component (one writer per component, v6's build lock — every model but pdf)
@@ -575,7 +590,7 @@ export async function processUploadedFile(input: IngestInput): Promise<IngestRes
 	const claim = claimIngestTarget(input, pathOpts);
 	try {
 		const ingested = await ingestUnderClaim(input, pathOpts, quality, claim);
-		if (ingested.startTranscode === null && input.holdThroughPersist !== true) claim?.release();
+		if (releasesOnReturn(input, ingested)) claim?.release();
 		return { ...ingested, releaseBuildClaim: () => claim?.release() };
 	} catch (error) {
 		claim?.release();

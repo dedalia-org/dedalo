@@ -169,6 +169,8 @@ Merged since the last release; these ship with the next one.
 
     **Create identifying image** in the posterframe tool now checks the video before it creates anything: a video with no file or with sound only is refused without adding a record to the portal. If the frame cannot be extracted after the record was created, that record is removed again. The image always goes to the image component the portal declares in its ontology. The list of records that can receive the image only shows records you can read, and a video referenced by more than 1000 records is refused with a message instead of loading them all.
 
+    Wire contract: `WC-2026-12-11-posterframe-judge-before-create`.
+
 - **Replacing a posterframe keeps the previous one in deleted/.**
 
     Choosing a new frame for an audiovisual record, or uploading a new 3D capture, used to overwrite the existing posterframe permanently. The previous posterframe now goes to the `deleted/` folder first, as every other replaced media file does, so it can be recovered. An extraction or upload that fails moves nothing.
@@ -188,6 +190,8 @@ Merged since the last release; these ship with the next one.
 - **Shifting all time codes of a transcription no longer merges marks that are out of order.**
 
     The time-code tool's **change all time codes** rewrote the marks one value at a time, so a transcription whose marks were not in time order in the text (a correction, a pasted passage) ended with several different marks on the same time. Each mark is now shifted from its own value in one pass. A shift that rounds the milliseconds up now carries into the seconds instead of writing a four-digit millisecond value that is no longer a time-code mark, and every time code the engine writes stays between 00:00:00.000 and 99:59:59.999.
+
+    Wire contract: `WC-2026-12-11-grid-duration-tc`.
 
 - **Dropping a record on a thesaurus term creates a term only when the tool can link it.**
 
@@ -274,15 +278,21 @@ Merged since the last release; these ship with the next one.
 
     When an upload, a cache rebuild or an audio/video version build partly failed, the messages returned to the user quoted the underlying error, which named absolute paths on the server. They now give the failing tier or record and a plain reason; the full error is written to the server log. Finished audio/video version jobs report their new files relative to the media folder.
 
+    Wire contract: `WC-2026-12-11-media-failure-lines-wire-safe`.
+
 - **A crafted audio/video or PDF upload can no longer exhaust the server's memory through the media helper programs.**
 
     Dédalo runs helper programs (`ffprobe`, `pdftotext`, …) on every uploaded file, and read their whole answer into memory. The size of that answer is chosen by the file: a video whose metadata tag is mostly control characters, or a small PDF whose pages all repeat one compressed block of text, produced gigabytes and could stop the server for every user. Now every answer is read up to a limit and the helper is stopped past it: `DEDALO_MEDIA_CHILD_OUTPUT_MAX_BYTES` (4 MB) for file descriptions, `DEDALO_PDF_TEXT_MAX_BYTES` (32 MB) for the text extracted from a PDF. A file over a limit is refused with a "too large" message and nothing is written. Video probes now ask only for the few values Dédalo uses, so the stream list the player reads carries those values only. Separately, *Conform headers* in the media versions tool now refuses the original (master) file, keeps every audio, subtitle and timecode track of the file it conforms, and never overwrites an earlier preserved copy — the earlier one goes to the `deleted` folder.
 
-    Wire contract: `WC-2026-12-11-media-streams-named-entries`.
+    Wire contract: `WC-2026-12-11-media-streams-named-entries`, `WC-2026-12-11-media-child-output-caps`.
 
 - **The old `DEDALO_PROTECT_MEDIA_FILES=false` no longer opens the media files to everyone; only `DEDALO_MEDIA_ACCESS_MODE=false` does.** *(action needed)*
 
     Every v6 sample configuration shipped `DEDALO_PROTECT_MEDIA_FILES=false`, so an installation that never chose open media still carried the line, and the server read it as "media protection off": unpublished records and master-quality originals readable by anyone who guessed a URL. That value is now ignored, and the server uses the protected default (`publication`: logged-in users see everything, anonymous visitors only published records in the public quality folders). `DEDALO_PROTECT_MEDIA_FILES=true` still means `private`. The v6 configuration migrator now writes a v6 `true` as `DEDALO_MEDIA_ACCESS_MODE=private`, does not carry a `false`, and prints a warning that says so. **Action:** if this installation really must serve its whole media tree to anyone, set `DEDALO_MEDIA_ACCESS_MODE=false` in `private/.env` and regenerate the web server rules. See [Media access protection](./administration/configuration/media_protection.md).
+
+- **A private image or video quality can no longer be served to anonymous visitors through a folder named like a public one.**
+
+    The web-server rules that let anonymous visitors read published media matched the public quality name anywhere before the file. A record whose files sat in a sub-folder named like a public quality (for example a `1.5MB` folder inside the private `6MB` quality) had its private file served. The rules now accept only the section's own path prefix before the public quality, so these files answer 404 to anonymous visitors. The rule files regenerate on their own at the next login or update; nginx still needs a reload.
 
 - **The web server now serves only media files — never upload staging, deleted versions or anything else under the media folder.**
 
@@ -483,6 +493,8 @@ Merged since the last release; these ship with the next one.
 - **Each user's upload area now has a size limit, and abandoned uploads are cleaned up for everyone.**
 
     Files uploaded but not yet imported, and unfinished uploads, now count against a per-user limit, `DEDALO_UPLOAD_STAGING_QUOTA_BYTES` (20 GB by default, `0` switches it off). An upload that would go past it is refused with a message telling the user to import or remove staged files first. Unfinished uploads untouched for 24 hours are now collected for every user, by a sweep that runs at most once an hour when anyone uploads or opens an upload list. Before, they were only collected when the same user opened the same upload list again. Files waiting to be imported are never removed.
+
+    Wire contract: `WC-2026-12-11-upload-staging-quota`.
 
 - **An empty `DEDALO_AGENT_WRITE_SECTIONS=` or `DEDALO_MCP_WRITE_SECTIONS=` now means nothing is writable, as documented; it used to open every section.**
 
@@ -696,6 +708,8 @@ Merged since the last release; these ship with the next one.
 
     Audio/video components already allowed only one upload, build or repair at a time. Images, SVG files and 3D models now follow the same rule: while one upload, version build, rotation or Regenerate is running on a component, a second one is refused with "a build is running" instead of mixing its files and file information with the first. PDF files are unchanged: a new PDF still stops the text recognition running on the previous one.
 
+    Wire contract: `WC-2026-12-11-media-component-hold-all-models`.
+
 - **A dropped media volume no longer wipes the media of the publication hosts**
 
     When the media folder of the work server was briefly missing or empty — an external volume that dropped, or a mount that was not ready yet — the periodic copy of published media to the publication hosts read it as "nothing is published any more": it withdrew every record and deleted every copied file on every copy-mode publication host, and the public sites lost all their media until a full re-transfer. The same happened, on a smaller scale, when one temporary read error on a network volume made part of the publication markers look absent.
@@ -717,6 +731,8 @@ Merged since the last release; these ship with the next one.
 - **Media jobs of several server instances sharing one processes directory no longer overwrite or interrupt each other.**
 
     Media job identifiers now carry the server instance and the user instead of the process id. Two containers sharing a processes directory both run as process 1, so before this they could overwrite each other's jobs, and each restart marked the other's running jobs as interrupted. A running job now refreshes its process file every minute, and only a file from another machine that has stopped refreshing for ten minutes is treated as abandoned. The activity tray now reads only your own recent jobs, and old finished job files are removed while the server runs, not only at start-up.
+
+    Wire contract: `WC-2026-12-11-media-job-instance-owner-ids`.
 
 - **A record move (move_locator) is no longer left half done when a record of the moved section is deleted during it.**
 
@@ -899,6 +915,8 @@ Merged since the last release; these ship with the next one.
 - **Rotating or cropping a retouched master keeps the previous file, and audio/video fragment downloads are bounded.**
 
     Rotating or cropping an image used to overwrite the retouched master with no copy kept. The previous file is now moved to the tier's `deleted/` folder first, and the change is recorded as a new version in the Activity log. The *Download fragment* button no longer cuts from master files, and a cut ends at the end of the recording. Downloaded fragments are kept as a cache of the 64 most recent per folder, so repeated downloads no longer fill the disk.
+
+    Wire contract: `WC-2026-12-11-media-rotate-fragment-bounds`.
 
 - **A code version an update ordered out can no longer start a new update, nor request an image update.**
 
@@ -1143,6 +1161,8 @@ Merged since the last release; these ship with the next one.
 
     Saving a media component now refuses an entry whose language code or stored file name could not be a media file address (`request.invalid_data`), instead of storing it. For audiovisual records that already hold such an entry, reading the record no longer fails: that one entry is shown with the file information it had, and everything else reads as usual.
 
+    Wire contract: `WC-2026-12-11-media-item-shape`.
+
 - **Audiovisual fragments list their thesaurus terms in the language of the transcription, and the agent tools accept exactly what the REST endpoints accept.**
 
     On a publication in several languages, the terms of an audiovisual indexation fragment counted each language's row against the limit of ten, so as few as three or four terms were listed, labelled in an arbitrary language. Up to ten distinct terms are now listed, labelled in the language of the transcription served. The agent (MCP) tool for indexation fragments accepted a fractional `tag_id` — which could match another tag's passage — and negative timecodes; it now applies the same bounds as the REST endpoint. The agent tool for audiovisual fragments, called without a table, now reads the configured `AV_TABLE` instead of a table named `interview`.
@@ -1171,7 +1191,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 46 entries"
+??? note "Wire contract — 48 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -1184,12 +1204,14 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-diffusion-single-pass-substitution`
     - `WC-2026-12-11-diffusion-xml-rdf-well-formed`
     - `WC-2026-12-11-duplicate-aggregate-and-term-budget`
+    - `WC-2026-12-11-grid-duration-tc`
     - `WC-2026-12-11-hierarchy-foreign-target-read-judged`
     - `WC-2026-12-11-identify-cluster-chain-bound`
     - `WC-2026-12-11-identify-vision-record-egress`
     - `WC-2026-12-11-image-request-run-door`
     - `WC-2026-12-11-machine-name-derived-grammar`
     - `WC-2026-12-11-media-access-mode-superuser-door`
+    - `WC-2026-12-11-media-child-output-caps`
     - `WC-2026-12-11-media-component-hold-all-models`
     - `WC-2026-12-11-media-failure-lines-wire-safe`
     - `WC-2026-12-11-media-item-shape`

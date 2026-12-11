@@ -41,7 +41,7 @@ import {
 	getDimensions,
 	rotateImage,
 } from '../engine/imagemagick.ts';
-import { renameOldFiles } from '../file_ops.ts';
+import { renameOldFiles, restoreBackedUp } from '../file_ops.ts';
 import {
 	buildMediaLocation,
 	type MediaIdentity,
@@ -109,26 +109,38 @@ export interface RotationResult {
 }
 
 /**
- * The No-hard-delete law on a MASTER tier (RCX-098): rotating or cropping the
- * retouched master (`modified` — the original is never rewritten, see the passes)
- * rewrote the curator's file in place, the previous one unrecoverable. The
- * returned hook runs as writeAtomically's last step before the rename — the new
- * bytes are produced, so a failed rotation backs up nothing — and moves the
- * current master to deleted/ (renameOldFiles). Derived tiers are rebuildable from
- * the master and are rewritten as before.
+ * Rewrite one tier file atomically. The No-hard-delete law on a MASTER tier
+ * (RCX-098): rotating or cropping the retouched master (`modified` — the original
+ * is never rewritten, see the passes) rewrote the curator's file in place, the
+ * previous one unrecoverable. For a master the backup runs as writeAtomically's
+ * last step before the rename — the new bytes are produced, so a failed rotation
+ * backs up nothing — and moves the current master to deleted/ (renameOldFiles);
+ * a rename that then fails puts it BACK (never a master tier left empty), and the
+ * rewrite is recorded (`rewritten`, the Activity row) only once it landed.
+ * Derived tiers are rebuildable from the master and are rewritten as before.
  */
-function backUpMaster(
+async function rewriteTier(
 	spec: MediaTypeSpec,
 	quality: string,
 	path: string,
 	pathOpts: MediaPathOptions,
 	rewritten: Set<string>,
-): (() => void) | undefined {
-	if (!spec.masterQualities.includes(quality)) return undefined;
-	return () => {
-		renameOldFiles(path, new Date(), pathOpts.mediaRoot);
-		rewritten.add(quality);
-	};
+	produce: (temp: string) => Promise<void>,
+): Promise<void> {
+	if (!spec.masterQualities.includes(quality)) {
+		await writeAtomically(path, produce);
+		return;
+	}
+	const moved: { backup: string | null } = { backup: null };
+	try {
+		await writeAtomically(path, produce, () => {
+			moved.backup = renameOldFiles(path, new Date(), pathOpts.mediaRoot);
+		});
+	} catch (error) {
+		if (moved.backup !== null) restoreBackedUp(moved.backup, path, 'rotation');
+		throw error;
+	}
+	rewritten.add(quality);
 }
 
 /**
@@ -219,14 +231,11 @@ export async function applyRotationCore(
 					// tempSibling documents), and it was not unique per call, so two
 					// concurrent rotations of the same tier collided. The per-entry
 					// try/catch stays: PHP collects rotate errors rather than aborting.
-					await writeAtomically(
-						path,
-						(temp) =>
-							// The TEMP decides the background, and it is a sibling of `path` with
-							// the same extension (tempSibling), so an alpha twin keeps its alpha
-							// and a jpg is still composited onto white.
-							rotateImage(path, temp, options.degrees, mode, backgroundFor(temp)),
-						backUpMaster(spec, entry.quality, path, pathOpts, rewritten),
+					await rewriteTier(spec, entry.quality, path, pathOpts, rewritten, (temp) =>
+						// The TEMP decides the background, and it is a sibling of `path` with
+						// the same extension (tempSibling), so an alpha twin keeps its alpha
+						// and a jpg is still composited onto white.
+						rotateImage(path, temp, options.degrees, mode, backgroundFor(temp)),
 					);
 					result.rotated.push(relativeFromAbsolute(path, pathOpts.mediaRoot));
 				} catch (error) {
@@ -291,10 +300,8 @@ export async function applyRotationCore(
 						if (box.width < 1 || box.height < 1) continue;
 						// Same writer as the rotate pass above, same reasons (extension-
 						// preserving temp, unique per call, debris swept on failure).
-						await writeAtomically(
-							path,
-							(temp) => cropImage(path, temp, box),
-							backUpMaster(spec, entry.quality, path, pathOpts, rewritten),
+						await rewriteTier(spec, entry.quality, path, pathOpts, rewritten, (temp) =>
+							cropImage(path, temp, box),
 						);
 						result.cropped.push(relativeFromAbsolute(path, pathOpts.mediaRoot));
 					} catch (error) {

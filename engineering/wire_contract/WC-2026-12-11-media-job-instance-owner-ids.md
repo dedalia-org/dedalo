@@ -9,7 +9,8 @@
   pruned only at boot.
 - **Shape after:** ids are `<kind>_u<user id | x>_<instance>_<counter>` (instance = the
   manager's id, alphanumerics, ≤ 12 chars), claims `claim_<instance>_<counter>`. Still
-  `JOB_ID_PATTERN`-shaped; `pfile` = `<id>.json` as before. Records add `owner_host`
+  `JOB_ID_PATTERN`-shaped; the submit doors' `pfile` key = `<id>.json` as before (the
+  status FRAME's `pfile` changed in this phase too — see the addendum). Records add `owner_host`
   (hostname + boot id + pid namespace) and `owner_instance`. A live pfile of another
   host is stale only when its mtime is older than 10 minutes; its owner touches it every
   minute while the job lives. `get_activity` opens only the caller's pfiles touched in
@@ -24,3 +25,15 @@
   foreign fresh vs silent pfile; the beat, hand-ticked and armed; 80 other-owner/legacy
   pfiles → 0 reads; runtime prune), `acquisition_job_activity_native` (the client
   grammar against real minted ids).
+
+## Addendum (same day, RCY-212 — review of C5)
+
+- **Shape before:** every job status FRAME (`process_status` poll and SSE, the
+  `get_job_status` tool action's top-level JobStatusFrame fields, `get_activity` rows)
+  carried `pfile` = the ABSOLUTE processes-dir path (`/…/private/processes/<id>.json`).
+- **Shape after:** the frame's `pfile` is the basename `<id>.json` — the same value
+  `process_status` accepts back and the submit doors already returned.
+- **Reason:** a private server path reached the wire on every frame (RCY-212).
+- **Gate reconciliation:** no parity fixture records a frame `pfile`; no re-harvest. Gate:
+  `media_ingest` (the frame leg: `pfile` is the basename, no `/`).
+

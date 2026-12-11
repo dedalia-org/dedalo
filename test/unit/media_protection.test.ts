@@ -31,6 +31,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import * as protection from '../../src/core/media/protection.ts';
 import {
+	addonRefusal,
 	buildHtaccess,
 	buildNginxConf,
 	dropAuthMarker,
@@ -454,7 +455,7 @@ describe('the config-hash idempotency guard', () => {
 			const status = getRulesStatus();
 			expect(status.htaccess.up_to_date).toBe(true);
 			expect(status.nginx.up_to_date).toBe(true);
-			expect(status.addons_refused).toBeNull();
+			expect(addonRefusal()).toBeNull();
 
 			const nginxWrite = statSync(paths.nginx).mtimeMs;
 			writeRuleFiles();
@@ -479,7 +480,7 @@ describe('the config-hash idempotency guard', () => {
 			expect(text).not.toContain(hostile);
 			expect(text).not.toContain('RewriteRule ^image/thumb/ - [L]');
 			expect(text).not.toContain('MEDIA_HTACCESS_ADDONS (from config)');
-			expect(getRulesStatus().addons_refused).toContain('line 2');
+			expect(addonRefusal()).toContain('line 2');
 			expect(getRulesStatus().htaccess.up_to_date).toBe(true);
 		} finally {
 			addons.mockRestore();

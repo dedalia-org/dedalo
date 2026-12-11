@@ -189,6 +189,23 @@ export function renameOldFiles(
 }
 
 /**
+ * Put a file renameOldFiles moved into deleted/ BACK at `target`, after the step
+ * that was to replace it failed: a failed replace must leave the tier as it was,
+ * never with no file at its path. Best-effort and never throws — the caller is
+ * already propagating the replace's own error; a failed restore is LOGGED with
+ * the backup's path (where the file still is). `who` names the door in the log.
+ */
+export function restoreBackedUp(backup: string, target: string, who: string): void {
+	try {
+		renameSync(backup, target);
+	} catch (error) {
+		console.error(
+			`[media] ${who}: the previous file could not be restored from ${backup}: ${(error as Error).message}`,
+		);
+	}
+}
+
+/**
  * Copy every existing quality × extension file of a source identity to a target
  * identity (PHP duplicate_component_media_files :1999). Returns the created
  * absolute paths. The caller then refreshStoredFilesInfo + save on the target so

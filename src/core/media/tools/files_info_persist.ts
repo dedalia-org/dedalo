@@ -44,6 +44,7 @@ import { canonicalEquals } from '../../concepts/canonical_json.ts';
 import type { MediaTypeSpec } from '../../concepts/media.ts';
 import type { MatrixJsonbColumn } from '../../db/matrix.ts';
 import {
+	absorbComponentItemIds,
 	allocateComponentItemId,
 	readMatrixKeyForUpdate,
 	updateMatrixKeysData,
@@ -295,9 +296,12 @@ export async function transformStoredMediaItems(
  * reconcile creating the item of an empty key) — is numbered from the component's
  * item COUNTER (allocateComponentItemId, the save path's door), never from the ids
  * that happen to survive: `max(stored) + 1` handed a retired id (an item deleted,
- * its frames or its Time Machine history still naming it) to new content. The
- * counter only rises; the stored ids are the floor where a record's counter lags
- * its data. Items the lock already holds keep their ids.
+ * its frames or its Time Machine history still naming it) to new content. Where a
+ * record's counter lags its data (an upload before this door, a TM restore that
+ * absorbs only its after-image) the LOCKED ids are absorbed first, so the counter
+ * itself rises past them and every minted id is the counter's own — never an id
+ * above it that a later allocation could hand out again (the import doors' order:
+ * absorb, then allocate). Items the lock already holds keep their ids.
  */
 async function mintIntroducedItemIds(
 	table: string,
@@ -306,21 +310,28 @@ async function mintIntroducedItemIds(
 	write: readonly StoredMediaItem[],
 ): Promise<StoredMediaItem[]> {
 	const known = new Set(locked.map((item) => item.id).filter(isItemId));
-	let floor = Math.max(0, ...known);
+	if (write.some((item) => !(isItemId(item.id) && known.has(item.id)))) {
+		await absorbComponentItemIds(
+			table,
+			target.sectionTipo,
+			target.sectionId,
+			target.componentTipo,
+			locked,
+		);
+	}
 	const out: StoredMediaItem[] = [];
 	for (const item of write) {
 		if (isItemId(item.id) && known.has(item.id)) {
 			out.push(item);
 			continue;
 		}
-		const counted = await allocateComponentItemId(
+		const id = await allocateComponentItemId(
 			table,
 			target.sectionTipo,
 			target.sectionId,
 			target.componentTipo,
 		);
-		floor = Math.max(counted, floor + 1);
-		out.push({ ...item, id: floor });
+		out.push({ ...item, id });
 	}
 	return out;
 }

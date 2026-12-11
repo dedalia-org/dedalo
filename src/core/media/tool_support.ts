@@ -121,11 +121,14 @@ export async function assertMediaComponentOfSection(
  * data lang differs from it scan — and, since sync_files may MINT an item, write — the
  * wrong language's media. It falls back to the config default outside a request scope.
  */
+/** No lang asked for: absent, null, or the no-lang marker. */
+function isUnsetLang(requested: unknown): boolean {
+	return requested === undefined || requested === null || requested === DATA_NOLAN;
+}
+
 export function mediaToolLang(translatable: boolean, requested: unknown): string | null {
 	if (!translatable) return null;
-	if (requested === undefined || requested === null || requested === DATA_NOLAN) {
-		return currentDataLang();
-	}
+	if (isUnsetLang(requested)) return currentDataLang();
 	if (typeof requested === 'string' && config.menu.projectsDefaultLangs.includes(requested)) {
 		return requested;
 	}

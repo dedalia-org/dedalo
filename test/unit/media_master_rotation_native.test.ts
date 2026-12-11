@@ -9,7 +9,8 @@
  * actor; derived tiers stay rebuildable and are rewritten as before. The payload's
  * paths are media-root-relative (RCY-215).
  */
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
@@ -26,10 +27,21 @@ const ACTOR = 942_098;
 /** This file's Activity rows, addressed through the payload (misc->dd551). */
 const ACTIVITY_WHERE = `section_tipo = 'dd542' AND misc->'dd551'->0->'value'->>'section_id' = '7098'
 	AND misc->'dd551'->0->'value'->>'tipo' = 'test99'`;
+const clearActivity = () => sql.unsafe(`DELETE FROM matrix_activity WHERE ${ACTIVITY_WHERE}`);
+// a prior run's rows (a crash before afterAll) must not count toward this one's
+beforeAll(clearActivity);
 afterAll(async () => {
 	rmSync(ROOT, { recursive: true, force: true });
-	await sql.unsafe(`DELETE FROM matrix_activity WHERE ${ACTIVITY_WHERE}`);
+	await clearActivity();
 });
+const activityCount = async (): Promise<number> =>
+	Number(
+		(
+			(await sql.unsafe(`SELECT count(*) AS n FROM matrix_activity WHERE ${ACTIVITY_WHERE}`)) as {
+				n: string;
+			}[]
+		)[0]?.n,
+	);
 const pathOpts: MediaPathOptions = { initialMediaPath: '', maxItemsFolder: null, mediaRoot: ROOT };
 const image = mustGet(mediaTypeOf('component_image'), 'image');
 const identity = { componentTipo: 'test99', sectionTipo: 'test3', sectionId: 7_098, lang: null };
@@ -90,6 +102,44 @@ describe('applyRotationCore on a master tier', () => {
 				 FROM matrix_activity WHERE ${ACTIVITY_WHERE}`,
 			)) as { actor: string; what: string; quality: string }[];
 			expect(rows).toEqual([{ actor: String(ACTOR), what: '16', quality: master }]);
+		},
+		60_000,
+	);
+
+	test.if(MAGICK !== null && modified !== undefined)(
+		'a rename that fails AFTER the backup puts the master back: never an empty master path, no Activity row (C5 review)',
+		async () => {
+			const master = mustGet(modified, 'retouched master tier');
+			rmSync(join(dirname(pathOf(master)), 'deleted'), { recursive: true, force: true });
+			const masterBefore = await paint(master);
+			const rowsBefore = await activityCount();
+			const real = fs.renameSync;
+			const rename = spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+				// only the publication rename (temp → tier) fails; the backup moves work
+				if (String(from).includes('.tmp.') && String(to) === pathOf(master)) {
+					throw Object.assign(new Error('forced EIO'), { code: 'EIO' });
+				}
+				return real(from, to);
+			});
+			let result: Awaited<ReturnType<typeof applyRotationCore>>;
+			try {
+				result = await applyRotationCore(
+					image,
+					identity,
+					pathOpts,
+					[{ quality: master, extension: 'jpg', file_exist: true }],
+					{ degrees: 90, audit: { userId: ACTOR, host: '127.0.0.1' } },
+				);
+			} finally {
+				rename.mockRestore();
+			}
+			expect(result.errors).toHaveLength(1);
+			expect(result.rotated).toEqual([]);
+			// the master is AT its path with its previous bytes; deleted/ holds nothing
+			expect(readFileSync(pathOf(master)).equals(masterBefore)).toBe(true);
+			const deletedDir = join(dirname(pathOf(master)), 'deleted');
+			expect(existsSync(deletedDir) ? readdirSync(deletedDir) : []).toEqual([]);
+			expect(await activityCount()).toBe(rowsBefore);
 		},
 		60_000,
 	);

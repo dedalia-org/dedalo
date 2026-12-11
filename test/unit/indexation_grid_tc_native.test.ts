@@ -154,6 +154,15 @@ describe('OptimizeTC: the grid computes the SAME fragment time codes as the v1 p
 		expect(secondsToTc(12.5 - 5)).toBe('00:00:07.500');
 	});
 
+	test('the grid duration_tc cell always spells a TC mark (RCY-118/RCX-100, WC-2026-12-11-grid-duration-tc)', () => {
+		// The degenerate intervals PHP's seg2tc rendered as non-marks ('00:00:-67.500',
+		// '.1000') — the grid computes secondsToTc(tcOut - tcIn), and an absent tag_out
+		// makes that negative. Now: clamped at zero, the ms carried into the seconds.
+		expect(secondsToTc(0 - 67.5)).toBe('00:00:00.000');
+		expect(secondsToTc(1.9996)).toBe('00:00:02.000');
+		expect(secondsToTc(59.9999)).toBe('00:01:00.000');
+	});
+
 	test('the intentional zero-position short circuit never scans', () => {
 		const zero = caseById('start_position_zero');
 		expect(optimizeTcIn(zero.text, null, 0, 100)).toBe('00:00:00.000');

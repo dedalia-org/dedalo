@@ -100,7 +100,9 @@ Other invariants the gates pin, each of which shipped as a real bug or a near mi
 * **Rule B crosses a section's `initial_media_path`**, which the engine writes between the
   type folder and the quality, but never a master tier, a `deleted` or a hidden segment, on
   either side of the quality and in any letter case (`ruleBPathPattern`, shared by every
-  profile).
+  profile). Before the quality it also never crosses another quality-position name (any
+  tier, the thumb, `posterframe`, `qualityPositionNames`): a bucket named `1.5MB` under the
+  private `6MB` tier is the `6MB` tier, not a public file.
 * **nginx rule B uses named captures.** The inner `if (-f …)` runs its own regex and resets the
   numeric captures, so a rule built on `$1`/`$2` would stat `pub/_` and deny everything.
 * **Master qualities can never enter the public list**, whatever the configuration says — the

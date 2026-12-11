@@ -57,7 +57,8 @@ describe('the component_av emit fails soft per item (RCY-068)', () => {
 					[AV]: [
 						{ id: 1, lang: 'lg-x_y', files_info: stored },
 						{ id: 2, original_normalized_name: 'a.j/pg', files_info: stored },
-						{ id: 3, files_info: [] },
+						// a SENTINEL only a fresh scan replaces (no such quality exists)
+						{ id: 3, files_info: [{ quality: 'not_rescanned', file_exist: true }] },
 					],
 				},
 			},
@@ -81,8 +82,11 @@ describe('the component_av emit fails soft per item (RCY-068)', () => {
 			.entries;
 		expect(entries?.find((entry) => entry.id === 1)?.files_info).toEqual(stored);
 		expect(entries?.find((entry) => entry.id === 2)?.files_info).toEqual(stored);
-		// the healthy item WAS rescanned (a fresh scan answers one row per quality)
-		expect(Array.isArray(entries?.find((entry) => entry.id === 3)?.files_info)).toBe(true);
+		// the healthy item WAS rescanned: its stored sentinel is gone (kept, it would mean
+		// the emit fell soft for EVERY item, not just the two outside the grammar)
+		const healthy = entries?.find((entry) => entry.id === 3)?.files_info;
+		expect(Array.isArray(healthy)).toBe(true);
+		expect(JSON.stringify(healthy)).not.toContain('not_rescanned');
 	});
 });
 

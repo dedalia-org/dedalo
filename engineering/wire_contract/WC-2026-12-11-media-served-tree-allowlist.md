@@ -23,7 +23,8 @@
   `false` writes the `off` render), atomically. `TEMPLATE_VERSION` 5.
 - **Reason:** the media root holds more than media; an allowlist keeps whatever is beside the
   type folders unreachable by default, and the soft-delete store is not a publication.
-- **Engine payload additions (additive):** `getRulesStatus().addons_refused` (string | null);
+- **Engine payload additions (additive):** `addonRefusal()` (string | null — NOT a
+  `getRulesStatus()` key: that stays a map of rule files, read entry-wise by the update);
   `markerStoreFacts().markers_capped` (boolean; `markers` counts at most
   `MARKER_COUNT_CAP` = 1000 entries, RCY-257). Not yet forwarded by `media_control`.
 - **Gate reconciliation:** no parity fixture serves media files; no re-harvest. Outcome gates:
@@ -46,3 +47,16 @@
 - **Gates:** `media_protection_tripwire` (the no-`mod_headers` branch grants nothing),
   `media_lifecycle_native` RCX-095 leg (7 table-invisible payloads refused, SVG-Edit-shaped
   drawing + template written).
+
+## Addendum (same day — review of C5, TEMPLATE_VERSION 7)
+
+- **Shape after (narrowed):** the gap BEFORE the public quality crosses no
+  quality-position name of that type folder either (`qualityPositionNames`: every
+  configured quality, the masters, the thumb, `posterframe`, and the public list's own
+  names under that folder). `image/6MB/1.5MB/<stem>.jpg` (a bucket named `1.5MB` under the
+  private `6MB` tier) answers 404 anonymously; a file under a PUBLIC tier's own bucket
+  (`image/thumb/1.5MB/…` when the thumb is public) is that tier's and is served.
+- **Gates:** `media_protection_tripwire` (rows on all four surfaces), the served drill
+  (`image/6MB/1.5MB/…` → 404 on a real nginx and Apache);
+  `engineering/derivation_versions.json` re-recorded at version 7.
+

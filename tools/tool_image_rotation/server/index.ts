@@ -22,19 +22,22 @@ import {
 } from '../../../src/core/tools/module.ts';
 
 async function applyRotation(ctx: ToolActionContext): Promise<ToolResponse> {
-	const { spec, identity, pathOpts, items } = await resolveMediaToolContext(ctx.options);
+	const { spec, identity, pathOpts } = await resolveMediaToolContext(ctx.options);
 	if (spec.model !== 'component_image') {
 		throw new DedaloError('tool.unsupported_target', {
 			publicMessage: 'Rotation is image-only',
 			coordinates: { model: spec.model },
 		});
 	}
-	// The tiers to touch come from the stored files_info (all non-original).
-	const filesInfo = (items[0]?.files_info as RotationTargetEntry[] | undefined) ?? [];
-	const entries = filesInfo.length > 0 ? filesInfo : getFilesInfoCore(spec, identity, pathOpts);
 	// The rewrite AND its write-back hold the component (RCX-094): an upload or a
 	// rebuild of the same image cannot interleave with it.
 	return withAvComponentClaim(spec, identity, 'rotation', async () => {
+		// The tiers to touch come from the stored files_info (all non-original), read
+		// UNDER the claim: read before it, an upload that landed in between would leave
+		// its fresh tiers out of the rotation.
+		const { items } = await resolveMediaToolContext(ctx.options);
+		const filesInfo = (items[0]?.files_info as RotationTargetEntry[] | undefined) ?? [];
+		const entries = filesInfo.length > 0 ? filesInfo : getFilesInfoCore(spec, identity, pathOpts);
 		const result = await applyRotationCore(
 			spec,
 			identity,

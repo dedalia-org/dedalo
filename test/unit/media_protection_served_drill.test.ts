@@ -73,6 +73,7 @@ const FILES: Record<string, string> = {
 	'image/1.5MB/0/test94_test3_6.jpg': 'UNPUBLISHED',
 	'image/original/0/test94_test3_5.jpg': 'MASTER',
 	'image/sub/1.5MB/0/test94_test3_5.jpg': 'INITIAL-PUBLISHED',
+	'image/6MB/1.5MB/0/test94_test3_5.jpg': 'PRIVATE-TIER-PUBLIC-NAMED-BUCKET',
 	'image/sub/original/0/test94_test3_5.jpg': 'INITIAL-MASTER',
 	'image/1.5MB/0/deleted/test94_test3_5.jpg': 'SOFT-DELETED',
 	'image/1.5MB/0/deleted/41/test94_test3_5.jpg': 'BULK-DELETED',
@@ -125,6 +126,8 @@ async function legs(port: number): Promise<void> {
 		body: 'INITIAL-PUBLISHED',
 	});
 	expect((await get(port, 'image/sub/original/0/test94_test3_5.jpg')).status).toBe(404);
+	// C5 review: a private tier holding a bucket named like the public one is NOT public
+	expect((await get(port, 'image/6MB/1.5MB/0/test94_test3_5.jpg')).status).toBe(404);
 	for (const headers of [{}, LOGGED_IN]) {
 		const who = Object.keys(headers).length === 0 ? 'anonymous' : 'logged-in';
 		// RCX-254: soft-deleted files of a published record, to anyone

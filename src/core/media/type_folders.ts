@@ -14,7 +14,7 @@
 
 import { statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { type MediaModel, mediaTypeOf } from '../concepts/media.ts';
+import { type MediaModel, mediaTypeOf, thumbQuality } from '../concepts/media.ts';
 
 const MEDIA_MODELS: readonly MediaModel[] = [
 	'component_3d',
@@ -36,6 +36,30 @@ export function mediaTypeFolderNames(): string[] {
 		if (spec !== null) folders.add(spec.folder.replace(/^\/+/, '').replace(/\/+$/, ''));
 	}
 	return [...folders].filter((folder) => folder !== '');
+}
+
+/**
+ * The named media SEGMENTS a type folder holds beside its quality tiers (path.ts
+ * buildMediaSegmentLocation): a directory at the quality position, not a tier.
+ */
+export const MEDIA_SEGMENT_NAMES: readonly string[] = Object.freeze(['posterframe']);
+
+/**
+ * Every directory name the engine writes at the QUALITY position of a type folder
+ * (`<folder><initial_media_path>/<HERE><bucket>`, path.ts): every configured
+ * quality, every master tier, the thumb and the named segments, of every model that
+ * lives in that folder. The generated Rule B may not cross one of these BEFORE the
+ * public quality (protection.ts ruleBPathPattern): there, a public quality name met
+ * deeper in the path is a bucket under another tier, not the tier itself.
+ */
+export function qualityPositionNames(folder: string): string[] {
+	const names = new Set<string>([thumbQuality(), ...MEDIA_SEGMENT_NAMES]);
+	for (const model of MEDIA_MODELS) {
+		const spec = mediaTypeOf(model);
+		if (spec === null || spec.folder.replace(/^\/+|\/+$/g, '') !== folder) continue;
+		for (const quality of [...spec.qualities, ...spec.masterQualities]) names.add(quality);
+	}
+	return [...names].filter((name) => name !== '');
 }
 
 /** The absolute type folders (`<root>/image`, `<root>/av`…), de-duplicated. */

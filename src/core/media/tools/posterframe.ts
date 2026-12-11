@@ -19,10 +19,10 @@ import {
 	POSTERFRAME_WRITER_BY_MODEL,
 } from '../../concepts/media.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
-import { writeAtomically } from '../atomic.ts';
+import { tempSibling, writeAtomically } from '../atomic.ts';
 import { createPosterframe, isMotionVideo, probeFormat, probeStreams } from '../engine/ffmpeg.ts';
 import { verifyFileContent } from '../engine/verify_content.ts';
-import { moveToDeleted, renameOldFiles } from '../file_ops.ts';
+import { moveToDeleted, renameOldFiles, restoreBackedUp } from '../file_ops.ts';
 import { type FileInfoEntry, scanFilesInfo } from '../files_info.ts';
 import { sanitizeSegment, stagingDir } from '../ingest/add_file.ts';
 import {
@@ -269,6 +269,7 @@ export async function createAvPosterframe(av: MediaContext, timecode: string): P
 	// erase it. Backed up in the last synchronous step before the rename, so a
 	// failed extraction backs up nothing.
 	let created = false;
+	const moved: { backup: string | null } = { backup: null };
 	await writeAtomically(
 		target,
 		async (temp) => {
@@ -282,10 +283,12 @@ export async function createAvPosterframe(av: MediaContext, timecode: string): P
 			}
 		},
 		() => {
-			renameOldFiles(target, new Date(), av.pathOpts.mediaRoot);
+			moved.backup = renameOldFiles(target, new Date(), av.pathOpts.mediaRoot);
 		},
 	).catch((error) => {
 		if (error instanceof PosterframeNotCreated) return '';
+		// the rename failed after the backup: the previous frame goes back
+		if (moved.backup !== null) restoreBackedUp(moved.backup, target, 'posterframe');
 		throw error;
 	});
 	if (!created) return false;
@@ -503,6 +506,37 @@ export async function deletePosterframe(ctx: MediaContext): Promise<DeletePoster
  * target is `posterframe` the thumb is regenerated from it (PHP create_thumb),
  * best-effort. Returns false when the staged source is missing.
  */
+/**
+ * Bind staged bytes at a segment path. The file being REPLACED goes to deleted/
+ * first (RCY-218, the No-hard-delete law). The staged bytes cross into the tier's
+ * own directory FIRST (an EXDEV staging mount, a vanished staged file fail here,
+ * nothing live touched); a final rename that fails puts the previous file back and
+ * the bytes back in staging — never an empty segment path.
+ */
+function placeStagedSegment(source: string, target: string, mediaRoot: string | undefined): void {
+	const incoming = tempSibling(target);
+	renameSync(source, incoming);
+	const backup = renameOldFiles(target, new Date(), mediaRoot);
+	try {
+		renameSync(incoming, target);
+	} catch (error) {
+		if (backup !== null) restoreBackedUp(backup, target, 'posterframe upload');
+		returnToStaging(incoming, source);
+		throw error;
+	}
+}
+
+/** The staged bytes back under their staged name; best-effort, logged. */
+function returnToStaging(incoming: string, source: string): void {
+	try {
+		renameSync(incoming, source);
+	} catch (error) {
+		console.error(
+			`[media] posterframe upload: staged bytes left at ${incoming}: ${(error as Error).message}`,
+		);
+	}
+}
+
 export async function moveUploadedToMediaDir(input: {
 	ctx: MediaContext;
 	userId: number;
@@ -561,10 +595,8 @@ export async function moveUploadedToMediaDir(input: {
 	}
 	const target = location.absolutePath;
 	mkdirSync(dirname(target), { recursive: true, mode: 0o750 });
-	// The file being REPLACED goes to deleted/ first (RCY-218, the No-hard-delete
-	// law) — after every refusal above, so a refused upload backs up nothing.
-	renameOldFiles(target, new Date(), ctx.pathOpts.mediaRoot);
-	renameSync(source, target);
+	// after every refusal above, so a refused upload backs up nothing
+	placeStagedSegment(source, target, ctx.pathOpts.mediaRoot);
 
 	// Regenerate the thumb from a freshly moved posterframe (PHP create_thumb) —
 	// FROM `target`, the file just bound, not from the configured posterframe path:

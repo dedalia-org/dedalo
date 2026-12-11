@@ -250,7 +250,7 @@ CORS/`Vary`/`Cache-Control` name with an optional `env=[!]DEDALO_<NAME>`, balanc
 `<IfModule mod_headers.c|mod_setenvif.c|mod_rewrite.c>`), blank lines and comments. ONE
 line outside it refuses the whole set (a half-applied set is a different policy), the
 generated file carries none, the log names the line on every write, and
-`getRulesStatus().addons_refused` carries it.
+`addonRefusal()` returns it (`getRulesStatus()` stays a map of rule files only).
 
 **What a media URL is.** Only the media TYPE folders (`image/`, `av/`, `pdf/`, `svg/`,
 `3d/` — `mediaTypeFolderNames()`) are served, and no `deleted/` directory at any depth, in
@@ -379,6 +379,7 @@ rule files (never hand-written ones) over a scratch media tree, then:
 | working file (`.deleted`/`.temp`/`.tmp`/`.import`/`.csv`, any case) of a **published** record | any | **404 — denied outright**, before rule B (also in mode `off`) |
 | published file, then `rm` its `pub/` marker | none | **404 on the very next request**; `touch` it back → 200 |
 | published file under an `initial_media_path` segment (`image/<path>/thumb/…`) | none | **200**; its master under the same segment **404** |
+| a private tier holding a bucket named like the public one (`image/6MB/1.5MB/…`), record published | none | **404** |
 | `deleted/` (any case, any depth) of a published record | none / valid | **404** |
 | `upload/…`, the rule files, anything outside the type folders | none / valid | **404** |
 | a server-level `location ~* \.(jpg\|mp4)$` the operator added (nginx) | none | master / unpublished still **404** |
