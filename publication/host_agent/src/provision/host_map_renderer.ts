@@ -13,7 +13,9 @@
  * different agent versions. A copy is ordered by (grammar, revision): MAP_GRAMMAR, then
  * MAP_RENDERER_REVISION — a monotonic number raised with EVERY change of the closure's bytes,
  * each revision's digest pinned in MAP_RENDERER_HISTORY (tests/provision_host_map_renderer.test.ts
- * holds the last entry equal to the computed digest: a closure edit without a new revision is red).
+ * holds the last entry equal to the computed digest — a closure edit without a new entry is red —
+ * and every COMMITTED history (git log of this file) a prefix of today's — an entry rewritten in
+ * place instead of appended is red).
  * An apply installs when nothing is installed or its (grammar, revision) is newer; an OLDER one
  * keeps the installed copy (an older instance's apply neither drops a newer instance's
  * contributions nor reverts a renderer fix); the SAME (grammar, revision) with other bytes is never

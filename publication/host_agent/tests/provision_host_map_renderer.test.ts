@@ -110,6 +110,35 @@ describe('the renderer closure', () => {
     expect(new Set(MAP_RENDERER_HISTORY.map(entry => entry.digest)).size).toBe(MAP_RENDERER_HISTORY.length);
   });
 
+  // Review of 3b21825d40 (S2): the last-entry check alone is green when a developer REWRITES the last
+  // digest in place instead of appending — every host holding that revision then keeps the old copy
+  // ('mismatch'), and the fix never lands. The released history lives outside the edited file: in
+  // git. EVERY committed version of host_map_renderer.ts must still be a prefix of today's history
+  // (CI checks out with fetch-depth 0, so a shallow run cannot pass by seeing nothing).
+  const SOURCE = 'src/provision/host_map_renderer.ts';
+  const ENTRY = /\{ revision: (\d+), digest: '([0-9a-f]{64})' \}/g;
+  const historyIn = (text: string): string[] => [...text.matchAll(ENTRY)].map(m => `${m[1]}:${m[2]}`);
+  const git = (...args: string[]): string => {
+    const run = Bun.spawnSync(['git', '-C', PACKAGE, ...args]);
+    if (run.exitCode !== 0) throw new Error(`git ${args.join(' ')}: ${run.stderr.toString()}`);
+    return run.stdout.toString();
+  };
+
+  test('every COMMITTED MAP_RENDERER_HISTORY is a prefix of today\'s (append-only, never an entry edited)', () => {
+    const today = MAP_RENDERER_HISTORY.map(entry => `${entry.revision}:${entry.digest}`);
+    expect(historyIn(readFileSync(join(PACKAGE, SOURCE), 'utf8'))).toEqual(today); // the parse reads the real list
+    const shas = git('log', '--format=%H', '--', SOURCE).split('\n').filter(Boolean);
+    expect(shas.length, 'no committed version visible (shallow clone?)').toBeGreaterThan(0);
+    let judged = 0;
+    for (const sha of shas) {
+      const committed = historyIn(git('show', `${sha}:publication/host_agent/${SOURCE}`));
+      if (committed.length === 0) continue; // before RCY-267: no history yet
+      judged += 1;
+      expect(today.slice(0, committed.length), `${sha.slice(0, 10)}'s history was edited, not appended to`).toEqual(committed);
+    }
+    expect(judged).toBeGreaterThan(0);
+  });
+
   test('src/config.ts and every package import stay outside it', () => {
     const { files, packages } = closure(MAP_RENDERER_ENTRY);
     expect(files).not.toContain('src/config.ts');
