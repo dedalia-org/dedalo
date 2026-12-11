@@ -81,6 +81,7 @@ import {
   agentPlan,
   changesTheHost,
   observedPaths,
+  orphanedVhosts,
   plan,
   plannedTurnHomeProblems,
   type Action,
@@ -1037,6 +1038,40 @@ describe('observeHost', () => {
       expect(observation.mode).toBeGreaterThanOrEqual(0);
       expect(typeof observation.owner).toBe('string');
     }
+  });
+});
+
+/* ────────────────────────────────────────────────────────────────────────────────────
+ * THE ORPHAN PATH, END TO END (RCY-286 wiring — second review of C7b, S2). orphanedVhosts
+ * trusts `host.vhostStamps`, and observeHost is its only producer: a dropped or mis-prefixed
+ * `vhostStamps:` line would make every orphan read as 'unstamped' and vanish (RCY-287's
+ * outcome: 'converged', exit 0, an undeclared vhost still served) with every hand-built
+ * HostState green. Here the REAL observer reads a REAL scratch tree.
+ * ──────────────────────────────────────────────────────────────────────────────────── */
+
+describe('observeHost → orphanedVhosts on a real tree (RCY-286 wiring)', () => {
+  test("this instance's stamped vhost of an undeclared site is named; a sibling's and an unstamped one are not", () => {
+    const instance = makeInstance();
+    const io = makeIo(instance);
+    placeCredentials(instance, io);
+    provision(instance, io);
+    const layout = instance.layout;
+    const rendered = renderAll(layout, instance.manifest).find(a => a.path.startsWith(`${layout.vhostDir}/`));
+    expect(rendered).toBeDefined();
+    const body = rendered!.body;
+    const prefix = `dedalo-site-${layout.instance}-`;
+    const own = join(layout.vhostDir, `${prefix}gone-public.conf`);
+    const sibling = join(layout.vhostDir, `${prefix}x-site-public.conf`); // instance '<i>-x' shares the prefix
+    const unstamped = join(layout.vhostDir, `${prefix}junk.conf`);
+    writeFileSync(own, body);
+    const stampOf = (instanceName: string): string => `# dedalo-provision: ${instanceName} `;
+    writeFileSync(sibling, body.replace(stampOf(layout.instance), stampOf(`${layout.instance}-x`)));
+    writeFileSync(unstamped, 'server {}\n');
+    expect(body.startsWith(stampOf(layout.instance))).toBe(true); // the stamp the observer reads, not a guess
+
+    const state = observeHost(layout, instance.manifest);
+    expect(state.vhostStamps?.[own]).toBe(layout.instance);
+    expect(orphanedVhosts(layout, state).map(o => o.path)).toEqual([own]);
   });
 });
 
