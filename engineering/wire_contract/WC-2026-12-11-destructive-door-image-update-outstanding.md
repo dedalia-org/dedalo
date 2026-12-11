@@ -11,11 +11,16 @@
   pending or `inflight.json` claimed, valid or not) answers true: `update.refused`,
   `coordinates.rule = 'image_update_outstanding'`, public message "An image update is requested
   or running on the host — cancel the pending request from the Update panel, or let the host
-  finish it, first". Checked after the run-journal rule and before the backup and the lock, so
-  nothing is taken.
+  finish it, first". Checked after the run-journal rule and before the backup and the lock (a
+  fast refusal: nothing is taken), and AGAIN under the lock together with the run journal
+  (review F4/F5: the backup proof can take minutes and a request written meanwhile must still
+  refuse a synchronous door); a refusal under the lock releases it. `DoorDeps.imageRequestOutstanding`
+  is REQUIRED, so no seam silently reads the installation's own channel.
 - **Compatibility:** a new refusal rule id on an existing refusal code; no door that ran
   before is refused unless an image update is outstanding.
 - **Gates:** `test/unit/update_door_precondition_class_tripwire.test.ts` ("an outstanding IMAGE
   update…": real channel dir, request.json and inflight.json each refuse the door AND a job,
-  no lock taken, no backup asked; empty channel = control).
+  no lock taken, no backup asked; empty channel = control; "an image request written while a
+  SYNC destructive door waited…": the request lands inside `acquire`, the door is refused under
+  the lock and the lock released).
 - **Fixtures:** none.

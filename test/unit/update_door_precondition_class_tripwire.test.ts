@@ -233,6 +233,8 @@ describe('3. the remaining legs, through seams', () => {
 		};
 		return { state, acquire };
 	};
+	/** No image update outstanding — stated, never read from the installation's channel (review F10). */
+	const NO_IMAGE = () => false;
 	const scratchRoot = () => {
 		const root = mkdtempSync(join(tmpdir(), 'dedalo_door_class_'));
 		roots.push(root);
@@ -258,7 +260,12 @@ describe('3. the remaining legs, through seams', () => {
 					'add_hierarchy.reset_hierarchies',
 					SUPERUSER,
 					{},
-					{ runsRoot: root, requireBackup: ok, acquire: lock.acquire },
+					{
+						runsRoot: root,
+						requireBackup: ok,
+						acquire: lock.acquire,
+						imageRequestOutstanding: NO_IMAGE,
+					},
 				),
 			),
 		).toBe('update.refused');
@@ -272,7 +279,12 @@ describe('3. the remaining legs, through seams', () => {
 					'add_hierarchy.reset_hierarchies',
 					SUPERUSER,
 					{},
-					{ runsRoot: clean, requireBackup: noBackup, acquire: lock.acquire },
+					{
+						runsRoot: clean,
+						requireBackup: noBackup,
+						acquire: lock.acquire,
+						imageRequestOutstanding: NO_IMAGE,
+					},
 				),
 			),
 		).toBe('Error: planted: no backup');
@@ -281,7 +293,12 @@ describe('3. the remaining legs, through seams', () => {
 			'add_hierarchy.reset_hierarchies',
 			SUPERUSER,
 			{ waive_backup: true },
-			{ runsRoot: clean, requireBackup: noBackup, acquire: lock.acquire },
+			{
+				runsRoot: clean,
+				requireBackup: noBackup,
+				acquire: lock.acquire,
+				imageRequestOutstanding: NO_IMAGE,
+			},
 		);
 		expect(warn.mock.calls.flat().join(' ')).toContain(`WAIVED by user ${SUPERUSER_ID}`);
 		warn.mockRestore();
@@ -292,7 +309,12 @@ describe('3. the remaining legs, through seams', () => {
 		setServerState({ maintenance_mode: true });
 		const root = scratchRoot();
 		const lock = lockSpy();
-		const deps = { runsRoot: root, requireBackup: async () => {}, acquire: lock.acquire };
+		const deps = {
+			runsRoot: root,
+			requireBackup: async () => {},
+			acquire: lock.acquire,
+			imageRequestOutstanding: NO_IMAGE,
+		};
 		const release = await enterDestructiveDoor(
 			'add_hierarchy.reset_hierarchies',
 			SUPERUSER,
@@ -414,6 +436,36 @@ describe('3. the remaining legs, through seams', () => {
 			() => requestOutstanding(empty),
 		);
 		expect(ran).toBe(true);
+	});
+
+	// Review F4/F5: the backup proof can take minutes; an image request written while the
+	// door waited (underRunDoor takes the still-free lock) must refuse the SYNC door once it
+	// holds the lock — the request lands INSIDE `acquire`, after every early check passed.
+	test('an image request written while a SYNC destructive door waited refuses it UNDER the lock; the lock is released', async () => {
+		setServerState({ maintenance_mode: true });
+		const channel = scratchRoot();
+		const lock = lockSpy();
+		let backupAsked = false;
+		const refusal = await enterDestructiveDoor(
+			'add_hierarchy.reset_hierarchies',
+			SUPERUSER,
+			{},
+			{
+				runsRoot: scratchRoot(),
+				requireBackup: async () => {
+					backupAsked = true;
+				},
+				acquire: async () => {
+					writeFileSync(join(channel, REQUEST_FILE), '{}');
+					return lock.acquire();
+				},
+				imageRequestOutstanding: () => requestOutstanding(channel),
+			},
+		).catch((error: unknown) => error);
+		expect(backupAsked).toBe(true);
+		expect(isDedaloError(refusal) && refusal.coordinates?.rule).toBe('image_update_outstanding');
+		expect(lock.state.held).toBe(false);
+		expect(lock.state.released).toBe(1);
 	});
 
 	test('#9: a job that gets the FREE lock in a run’s restart window is still refused by the journal; the lock is released', async () => {

@@ -287,8 +287,11 @@ export interface DoorDeps {
 	runsRoot: string;
 	requireBackup: () => Promise<void>;
 	acquire: () => Promise<UpdateRunLock | null>;
-	/** An image update request is pending or claimed (image_update_channel requestOutstanding). */
-	imageRequestOutstanding?: () => boolean;
+	/**
+	 * An image update request is pending or claimed (image_update_channel requestOutstanding).
+	 * REQUIRED: a seam that left it out would read the installation's own channel.
+	 */
+	imageRequestOutstanding: () => boolean;
 }
 
 function productionDeps(): DoorDeps {
@@ -306,7 +309,7 @@ function productionDeps(): DoorDeps {
  * container, which kills whatever the door started half-way. Pending (not yet claimed) or
  * claimed, valid or not — the channel's own reading (`requestOutstanding`).
  */
-function refuseWhileImageRequestOutstanding(outstanding: () => boolean = requestOutstanding): void {
+function refuseWhileImageRequestOutstanding(outstanding: () => boolean): void {
 	if (outstanding()) {
 		throw refused(
 			'image_update_outstanding',
@@ -357,11 +360,28 @@ export async function enterDestructiveDoor(
 	if (lock === null) {
 		throw refused('run_locked', 'An update or another destructive operation holds the update lock');
 	}
+	// UNDER the lock, again (review F4/F5): the backup proof above can take minutes, and an
+	// image request (underRunDoor) or a run written in that window would otherwise let a
+	// synchronous door start beside a container swap. The early checks stay as fast refusals.
+	await underLockOrRelease(lock, async () => {
+		await refuseWhileRunInFlight(deps.runsRoot);
+		refuseWhileImageRequestOutstanding(deps.imageRequestOutstanding);
+	});
 	if (submitsJob(what, options)) {
 		await lock.release();
 		return async () => {};
 	}
 	return () => lock.release();
+}
+
+/** Run `checks` holding `lock`; a refusal releases the lock before it propagates. */
+async function underLockOrRelease(lock: UpdateRunLock, checks: () => Promise<void>): Promise<void> {
+	try {
+		await checks();
+	} catch (error) {
+		await lock.release();
+		throw error;
+	}
 }
 
 /**

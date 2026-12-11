@@ -55,6 +55,7 @@ const OPEN_DEPS: DoorDeps = {
 	runsRoot: '/nonexistent-zz-door-doc',
 	requireBackup: async () => {},
 	acquire: async () => ({ release: async () => {} }) as never,
+	imageRequestOutstanding: () => false,
 };
 
 /** The page's row for `what`: its "Who may run it" cell. */
@@ -110,24 +111,30 @@ describe('the maintenance page’s door table', () => {
 
 /**
  * Every superuser-identity comparison in the maintenance handlers, keyed by
- * `<repo path>: <trimmed line>`, classified. Equal both ways with the scan.
+ * `<repo path>: <trimmed line>` WITH ITS OCCURRENCE COUNT (review F0: a second
+ * identical line in an already-classified file must be red until classified),
+ * classified. Equal both ways with the scan, count for count.
  *   refusal      the line refuses anyone but the superuser — `doors` are the
  *                doors whose handlers reach it; each must refuse a
  *                non-superuser at enterDoor (so the table says "the superuser")
  *   conditional  a per-request root rule on an admin door — `doors` must
  *                declare `superuserWhen` (the table prints the condition)
  *   disclosure   decides what a reader is SHOWN, refuses no door
+ *   door_rule    the door table's OWN rule (door_class.ts) — what every other row is judged by
  */
 type IdentityUse =
-	| { kind: 'refusal' | 'conditional'; doors: string[] }
-	| { kind: 'disclosure'; reason: string };
+	| { count: number; kind: 'refusal' | 'conditional'; doors: string[] }
+	| { count: number; kind: 'disclosure' | 'door_rule'; reason: string };
 
 const IDENTITY_USES: Readonly<Record<string, IdentityUse>> = {
 	'src/core/update/door_class.ts: if (principal.userId !== SUPERUSER_ID) {': {
-		kind: 'refusal',
-		doors: [], // enterDoor's own requireSuperuser — the door IS the rule
+		count: 1,
+		kind: 'door_rule',
+		reason:
+			'requireSuperuser itself: enterDoor (every superuser-class door) and requireDoorSuperuser call it — legs 1/2 and the literal-call leg judge it through the dispatcher',
 	},
 	'src/core/update/preconditions.ts: if (principal.userId !== SUPERUSER_ID) {': {
+		count: 1,
 		kind: 'refusal',
 		doors: [
 			'update_code.update_code',
@@ -138,34 +145,41 @@ const IDENTITY_USES: Readonly<Record<string, IdentityUse>> = {
 		],
 	},
 	'src/core/update/image_update_request.ts: if (principal.userId !== SUPERUSER_ID) {': {
+		count: 1,
 		kind: 'refusal',
 		doors: ['update_code.cancel_image_update_request'],
 	},
 	'src/core/update/status.ts: if (principal.userId !== SUPERUSER_ID) {': {
+		count: 2, // backupFreshCheck + diskSpaceCheck
 		kind: 'disclosure',
 		reason: 'the update panel’s backup_fresh / disk_space lines: unknown for a non-superuser',
 	},
 	"src/core/update/status.ts: check('superuser', principal.userId === SUPERUSER_ID ? 'ok' : 'blocked'),":
 		{
+			count: 1,
 			kind: 'disclosure',
 			reason: 'the update panel’s `superuser` line',
 		},
 	'src/core/area_maintenance/widgets/media_control.ts: is_root: principal.userId === -1,': {
+		count: 1,
 		kind: 'disclosure',
 		reason: 'the widget’s is_root flag (the client hides the mode switch)',
 	},
 	'src/core/area_maintenance/widgets/publication_hosts.ts: const isRoot = principal.userId === SUPERUSER_ID;':
 		{
+			count: 1,
 			kind: 'disclosure',
 			reason: 'get_value carries the drafts only to root',
 		},
 	"src/core/area_maintenance/widgets/reconcile_status.ts: return policy === 'admin' || principal.userId === SUPERUSER_ID;":
 		{
+			count: 1,
 			kind: 'disclosure',
 			reason: 'the listing’s can_apply flag',
 		},
 	'src/core/area_maintenance/widgets/reconcile_status.ts: if (principal.userId === SUPERUSER_ID) return;':
 		{
+			count: 1,
 			kind: 'conditional',
 			doors: ['reconcile_status.run_reconcile'],
 		},
@@ -192,13 +206,15 @@ function scannedSources(): Array<{ file: string; text: string }> {
 }
 
 /** The identity comparisons in code (comment lines skipped), keyed like IDENTITY_USES. */
-function identityUsesInCode(): Set<string> {
-	const found = new Set<string>();
+function identityUsesInCode(): Map<string, number> {
+	const found = new Map<string, number>();
 	for (const { file, text } of scannedSources()) {
 		for (const line of text.split('\n')) {
 			const trimmed = line.trim();
 			if (trimmed.startsWith('*') || trimmed.startsWith('//')) continue;
-			if (IDENTITY_CHECK.test(trimmed)) found.add(`${file}: ${trimmed}`);
+			if (!IDENTITY_CHECK.test(trimmed)) continue;
+			const key = `${file}: ${trimmed}`;
+			found.set(key, (found.get(key) ?? 0) + 1);
 		}
 	}
 	return found;
@@ -214,10 +230,14 @@ function literalDoorCalls(): Set<string> {
 
 describe('4. handler-level superuser rules are the table’s rules (RCY-399)', () => {
 	test('every identity comparison in the handlers is classified, and every class holds', async () => {
-		expect([...identityUsesInCode()].sort()).toEqual(Object.keys(IDENTITY_USES).sort());
+		const counted = (entries: Iterable<[string, number]>) =>
+			[...entries].map(([key, n]) => `${n}× ${key}`).sort();
+		expect(counted(identityUsesInCode())).toEqual(
+			counted(Object.entries(IDENTITY_USES).map(([key, use]) => [key, use.count])),
+		);
 		const wrong: string[] = [];
 		for (const [key, use] of Object.entries(IDENTITY_USES)) {
-			if (use.kind === 'disclosure') continue;
+			if (!('doors' in use)) continue; // disclosure / door_rule: no door to judge
 			for (const door of use.doors) {
 				if (DOOR_CLASSES[door] === undefined) wrong.push(`${key}: unknown door ${door}`);
 				else if (use.kind === 'conditional' && DOOR_CLASSES[door]?.superuserWhen === undefined)
