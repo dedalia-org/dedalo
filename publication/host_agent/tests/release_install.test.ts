@@ -284,6 +284,35 @@ describe('v2 install', () => {
     expect(currentRelease('v2')).toBe(B);
   });
 
+  // Review of f3bf1f3e46 (RCY-104 × RCY-373): the polkit grant names the band only, the sweep runs
+  // on every install. A scratch unit listed OUTSIDE the band (the pre-band agent's ephemeral port,
+  // a failed instance `list-units --all` keeps) used to be stopped, refused by polkit, and every
+  // v2 install and rollback after it refused with scratch_stop_failed.
+  test('a listed scratch unit outside the band (its stop: access denied) never refuses an install or a rollback; it is reported', async () => {
+    host.state.scratchHealthy.add(A).add(B);
+    host.state.liveHealthy.add(A).add(B);
+    const stray = v2ScratchUnit(config.V2_UNIT, 41234);
+    host.state.strayScratch.add(stray);
+    const band = v2ScratchBandOf(host.healthUrl);
+    const leftover = join(apiLayout('v2').releases, C);
+    await mkdir(join(leftover, 'node_modules'), { recursive: true });
+    const orphan = await host.exec.v2ScratchBoot(leftover, band.first);
+
+    await install('v2', A, V2_TREE);
+    await install('v2', B, V2_TREE);
+    await rollbackRelease('v2', 'tester');
+
+    expect(currentRelease('v2')).toBe(A);
+    expect(host.state.refusedStops).toEqual([]); // the sweep never asked polkit for what it refuses
+    expect(host.state.orphanStops).toEqual([{ unit: orphan.unit, dirExisted: true }]); // the band's own: stopped
+    const lines = (await readAudit()).filter(entry => entry.action === 'release.install' || entry.action === 'release.rollback');
+    expect(lines.slice(0, 3).map(entry => [entry.action, entry.outcome, entry.detail?.scratch_left])).toEqual([
+      ['release.rollback', 'ok', [stray]], // newest first
+      ['release.install', 'ok', [stray]],
+      ['release.install', 'ok', [stray]],
+    ]);
+  });
+
   // C6 (Ubuntu 24.04 F1, Debian 13 F1): the database named at init did not exist. The scratch
   // boot answered 503 naming it, then its own rate limit (429): the refusal said "last: HTTP 429".
   test('a scratch boot that names a database it cannot read is refused as that, with the names', async () => {

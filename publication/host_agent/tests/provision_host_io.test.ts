@@ -100,6 +100,8 @@ const stubExec: ProvisionExec = {
   semoduleExtract: () => ({ result: ok, text: null }),
   semoduleInstall: () => ok,
   semoduleRemove: () => ok,
+  scratchInstances: () => ok,
+  clearScratchInstance: () => ok,
   // The real door's checks (exec.ts removeTree), then the removal itself: BSD rm has no --one-file-system.
   removeTree: path => {
     const stats = lstatSync(path);
@@ -427,6 +429,23 @@ describe('hostIo + observeHost on a real tree', () => {
     const groups = observe().accountGroups;
     expect([...groups.keys()].sort()).toEqual(['dedalo-api-v1', 'dedalo-api-v2', 'dedalo-pubhost']);
     expect(groups.get('dedalo-pubhost')).toEqual({ primary: OWN_PRIMARY_GID, all: [OWN_PRIMARY_GID] });
+  });
+
+  test("observeHost lists the v2 scratch template's instances (plan.ts scratch-clear); a failed listing is NOT observed, never 'none'", () => {
+    const asked: string[] = [];
+    const listing = [
+      `${layout.v2.unit}-scratch@41234.service loaded failed failed scratch`,
+      `${layout.v2.unit}-scratch@${layout.v2.port + 1}.service loaded active running scratch`,
+      'sshd.service loaded active running not ours',
+    ].join('\n');
+    const seen = (answer: { code: number; stdout: string; stderr: string }) =>
+      observeHost(layout, { ...stubExec, scratchInstances: unit => (asked.push(unit), answer) }, { trustRoot: SCRATCH, appendOnlyProbe, renderers: SCRATCH_RENDERERS });
+    expect(seen({ code: 0, stdout: listing, stderr: '' }).scratchInstances).toEqual([
+      { unit: `${layout.v2.unit}-scratch@${layout.v2.port + 1}.service`, port: layout.v2.port + 1 },
+      { unit: `${layout.v2.unit}-scratch@41234.service`, port: 41234 },
+    ]);
+    expect(asked).toEqual([layout.v2.unit]);
+    expect('scratchInstances' in seen({ code: 1, stdout: '', stderr: 'Failed to connect to bus' })).toBe(false);
   });
 });
 

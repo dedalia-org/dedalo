@@ -18,7 +18,7 @@
  * holders on a fake clock. Shared by the init gates (P4 act, P1 run integration).
  */
 import { createHash } from 'node:crypto';
-import { accessAsArgv, adminProvisionStatements } from '../../src/exec';
+import { accessAsArgv, adminProvisionStatements, listedScratchInstances } from '../../src/exec';
 import { dirname, join } from 'node:path';
 import type { AccessRequest, AdminProvisionRequest, ExecResult, GrantsRequest, InitExec, PairInvocation, ProvisionExec, PublicProbeRequest, RestoreconTarget, SemanageKind, FapolicydExec } from '../../src/provision/exec_contract';
 import { SELINUX_BOOLEANS } from '../../src/provision/exec_contract';
@@ -111,6 +111,9 @@ export class FakeHost implements ProvisionIo {
   readonly unlistable = new Set<string>();
   protected readonly agentDir: string;
   readonly units = new Map<string, UnitFacts>();
+  /** v2 scratch template instances systemd lists (`list-units --all`), by full unit name. */
+  readonly scratchListed = new Set<string>();
+  protected readonly v2Unit: string;
   /** Files carrying the append-only attribute (chown/chmod on them fail, like the kernel). */
   readonly appendOnlyPaths = new Set<string>();
   /** A call name (as pushed to `calls`) that answers exit 1. */
@@ -150,6 +153,7 @@ export class FakeHost implements ProvisionIo {
 
   constructor(layout: AgentLayout) {
     this.agentDir = layout.agentDir;
+    this.v2Unit = layout.v2.unit;
     for (const path of [
       dirname(layout.configBase),
       dirname(layout.state.root),
@@ -324,6 +328,17 @@ export class FakeHost implements ProvisionIo {
         }
         const index = this.modules.findIndex(m => m.name === SELINUX_MODULE_NAME && m.priority === 400);
         if (index >= 0) this.modules.splice(index, 1);
+        return result;
+      },
+      // 30-31: the v2 scratch template's instances. The listing is a read (not recorded, like unitState).
+      scratchInstances: v2Unit => ({
+        code: 0,
+        stdout: [...this.scratchListed].filter(unit => unit.startsWith(`${v2Unit}-scratch@`)).map(unit => `${unit} loaded failed failed scratch\n`).join(''),
+        stderr: '',
+      }),
+      clearScratchInstance: unit => {
+        const result = this.command(`clear-scratch ${unit}`);
+        if (result.code === 0) this.scratchListed.delete(unit);
         return result;
       },
       restorecon: (targets, dryRun) => this.restorecon(targets, dryRun),
@@ -651,6 +666,7 @@ export class FakeHost implements ProvisionIo {
       units: new Map(this.units),
       accountGroups: new Map(this.accountGroups),
       agentTree: { paths: tree, incomplete },
+      scratchInstances: listedScratchInstances(this.exec.scratchInstances(this.v2Unit).stdout, this.v2Unit),
     };
   }
 

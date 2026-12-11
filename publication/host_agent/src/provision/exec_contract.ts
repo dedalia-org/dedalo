@@ -138,8 +138,9 @@ export interface FapolicydExec {
 }
 
 /**
- * The provisioner's closed set (29 commands, spec §2.4; the 25th is retire.ts's, 26-29 the SELinux
- * policy module's, selinux_module.ts). Synchronous: `provision` is a sync CLI.
+ * The provisioner's closed set (31 commands, spec §2.4; the 25th is retire.ts's, 26-29 the SELinux
+ * policy module's, selinux_module.ts; 30-31 the v2 scratch instances outside the band, plan.ts
+ * `scratch-clear`). Synchronous: `provision` is a sync CLI.
  */
 export interface ProvisionExec {
   userId(name: string): number | null; //               ['id','-u',name]
@@ -183,7 +184,22 @@ export interface ProvisionExec {
   /** The module source (selinux_module.ts selinuxModulePath): a root-owned regular file named `dedalo_publication_host.cil`, not group/other-writable. */
   semoduleInstall(file: string): ExecResult; //          ['semodule','-X','400','-i',file]
   semoduleRemove(): ExecResult; //                       ['semodule','-X','400','-r','dedalo_publication_host']
+  // ── 30-31: the v2 scratch template's instances (plan.ts `scratch-clear`, RCY-104 × RCY-373) ──
+  /** `v2Unit`: a bare unit name (UNIT_NAME_PATTERN). Read-only: what systemd lists of its scratch template, failed ones included. */
+  scratchInstances(v2Unit: string): ExecResult; //       ['systemctl','list-units','--all','--plain','--no-legend','<v2Unit>-scratch@*.service']
+  /**
+   * Only `<unit>-scratch@<port>.service` (SCRATCH_INSTANCE_PATTERN): stop, then reset-failed (a
+   * failed instance stays listed until then; reset-failed's own result is not the step's).
+   */
+  clearScratchInstance(unit: string): ExecResult; //     ['systemctl','stop',unit] + ['systemctl','reset-failed',unit]
 }
+
+/**
+ * An instance of a v2 scratch TEMPLATE (`<v2 unit>-scratch@<port>.service`, layout.ts
+ * V2_SCRATCH_TEMPLATE_SUFFIX): the only name `clearScratchInstance` admits. The port is the polkit
+ * rule's shape (1-5 digits, no leading zero); the unit stem UNIT_NAME_PATTERN's alphabet.
+ */
+export const SCRATCH_INSTANCE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9@._-]{0,63}-scratch@[1-9][0-9]{0,4}\.service$/;
 
 /* ── the two doors of init's last screen (clarity plan P4) ─────────────────────────── */
 

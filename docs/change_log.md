@@ -637,6 +637,19 @@ Merged since the last release; these ship with the next one.
     asks you to remove the hand map yourself, and it never removes a host-map file it did not
     create. See [the troubleshooting entry](./install/publication_host_troubleshooting.md#init-web-nginx-manual-map).
 
+- **Publication host: an old v2 scratch copy no longer blocks every API v2 push.**
+
+    Each API v2 release is tested in a scratch copy of the v2 service, which now runs on one of
+    the instance's four ports above its v2 port. The agent may start and stop scratch copies only
+    on those ports. A scratch copy left on another port, for example by an agent from before this
+    change or after the v2 port was changed, could not be stopped, and every API v2 push and
+    rollback was refused with `scratch_stop_failed`.
+
+    The agent now stops only scratch copies on its own ports. It leaves any other copy running,
+    names it in its journal and in the audit line, and the push goes ahead. `provision apply` now
+    stops, as root, every scratch copy of the instance outside those ports. To clear one at once,
+    run `provision apply` for the instance.
+
 - **A publication API batch with one malformed path now answers that query alone with an error.**
 
     In a `POST /batch` to the public API v2, a sub-query whose path could not be read as an address (for example `//[`) made the whole batch fail with an internal error, its valid sub-queries included. That sub-query now answers its own `400` inside the batch, and the others are served.

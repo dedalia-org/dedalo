@@ -336,13 +336,18 @@ describe('the named commands', () => {
     expect(calls).toEqual([]);
   });
 
-  test('RCX-267 v2ScratchStopOrphans: lists this instance\'s scratch units (unprivileged) and stops exactly those', async () => {
+  test('RCX-267 v2ScratchStopOrphans: lists this instance\'s scratch units (unprivileged), stops exactly its BAND\'s, reports the rest untouched', async () => {
+    // config's V2_HEALTH_URL is port 3100: its band is 3101-3104 (the only ports polkit grants;
+    // the sweep held to the RENDERED rule: tests/scratch_sweep_grant.test.ts).
     const calls: string[][] = [];
     const listing = [
-      'dedalo-v2-test-scratch@3200.service loaded active running Dédalo v2 scratch',
-      'dedalo-v2-test-scratch@41234.service loaded failed failed Dédalo v2 scratch',
-      'dedalo-v2-other-scratch@3300.service loaded active running another instance',
+      'dedalo-v2-test-scratch@3101.service loaded active running Dédalo v2 scratch',
+      'dedalo-v2-test-scratch@3104.service loaded failed failed Dédalo v2 scratch',
+      'dedalo-v2-test-scratch@3200.service loaded active running past the band',
+      'dedalo-v2-test-scratch@41234.service loaded failed failed a pre-band ephemeral port',
+      'dedalo-v2-other-scratch@3102.service loaded active running another instance',
       'dedalo-v2-test-scratch@x.service loaded active running not a port',
+      'dedalo-v2-test-scratch@03102.service loaded active running a leading zero',
       '',
     ].join('\n');
     const spawner = {
@@ -352,11 +357,14 @@ describe('the named commands', () => {
       },
     };
     const x = createExec({ ...config, V2_UNIT: 'dedalo-v2-test' }, spawner);
-    expect(await x.v2ScratchStopOrphans()).toEqual(['dedalo-v2-test-scratch@3200.service', 'dedalo-v2-test-scratch@41234.service']);
+    expect(await x.v2ScratchStopOrphans()).toEqual({
+      stopped: ['dedalo-v2-test-scratch@3101.service', 'dedalo-v2-test-scratch@3104.service'],
+      outOfBand: ['dedalo-v2-test-scratch@3200.service', 'dedalo-v2-test-scratch@41234.service'],
+    });
     expect(calls).toEqual([
       [SYSTEMCTL, 'list-units', '--all', '--plain', '--no-legend', 'dedalo-v2-test-scratch@*.service'],
-      [SYSTEMCTL, 'stop', 'dedalo-v2-test-scratch@3200.service'],
-      [SYSTEMCTL, 'stop', 'dedalo-v2-test-scratch@41234.service'],
+      [SYSTEMCTL, 'stop', 'dedalo-v2-test-scratch@3101.service'],
+      [SYSTEMCTL, 'stop', 'dedalo-v2-test-scratch@3104.service'],
     ]);
     const failing = createExec({ ...config, V2_UNIT: 'dedalo-v2-test' }, {
       async run(argv: readonly string[]) {
@@ -364,6 +372,14 @@ describe('the named commands', () => {
       },
     });
     await expect(failing.v2ScratchStopOrphans()).rejects.toThrow(/scratch/);
+    // a listing that names only units outside the band stops nothing and refuses nothing
+    const strays = createExec({ ...config, V2_UNIT: 'dedalo-v2-test' }, {
+      async run(argv: readonly string[]) {
+        if (argv[1] !== 'list-units') throw new Error('a stop outside the band was asked');
+        return { code: 0, stdout: 'dedalo-v2-test-scratch@41234.service loaded failed failed x\n', stderr: '' };
+      },
+    });
+    expect(await strays.v2ScratchStopOrphans()).toEqual({ stopped: [], outOfBand: ['dedalo-v2-test-scratch@41234.service'] });
   });
 
   test('v2ScratchBoot STARTS THE TEMPLATE UNIT (v2 user, polkit), never release code as the agent', async () => {
@@ -592,7 +608,7 @@ describe('the test override', () => {
       v2Restart: async () => ({ code: 0, stdout: '', stderr: '' }),
       phpLint: async () => ({ code: 0, stdout: '', stderr: '' }),
       v2ScratchBoot: async () => ({ unit: 'stand-in', stop: async () => {} }),
-      v2ScratchStopOrphans: async () => [],
+      v2ScratchStopOrphans: async () => ({ stopped: [], outOfBand: [] }),
       v2PortOwnership: async () => ({ unitUid: null, listenerUids: [] }),
       startHostMap: async () => ({ code: 0, stdout: '', stderr: '' }),
       mediaAccessLists: async () => null,

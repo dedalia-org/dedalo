@@ -86,6 +86,7 @@ import {
   PUBLIC_PROBE_TIMEOUT_MS,
   PUBLIC_PROBE_WRITE_OUT,
   RETIRED_SUFFIX,
+  SCRATCH_INSTANCE_PATTERN,
   SELINUX_BOOLEANS,
   SELINUX_MODULE_FILE,
   SELINUX_MODULE_NAME,
@@ -116,6 +117,34 @@ import {
 /** The contracts are src/provision/exec_contract.ts's (zero-dependency); re-exported for the existing importers. */
 export type { ExecResult, FapolicydExec, InitExec, PairInvocation, ProvisionExec, RestoreconTarget, SemanageKind };
 
+/** What the orphan sweep did: the band units it stopped, and the listed units outside the band it may not touch. */
+export interface ScratchSweep {
+  readonly stopped: readonly string[];
+  readonly outOfBand: readonly string[];
+}
+
+/** One `<v2 unit>-scratch@<port>.service` instance systemd lists. */
+export interface ScratchInstance {
+  readonly unit: string;
+  readonly port: number;
+}
+
+/**
+ * The scratch instances of `v2Unit` in a `systemctl list-units --plain --no-legend` listing (the
+ * first column): the polkit rule's shape — a port of 1-5 digits without a leading zero — unique,
+ * sorted by name. Shared by the agent's sweep and `provision apply`'s observation, so the two
+ * read one listing the same way.
+ */
+export function listedScratchInstances(listing: string, v2Unit: string): ScratchInstance[] {
+  const prefix = `${v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}`;
+  const shape = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([1-9]\\d{0,4})\\.service$`);
+  const units = [...new Set(listing.split('\n').map(line => line.trim().split(/\s+/)[0] ?? ''))].sort();
+  return units.flatMap(unit => {
+    const port = shape.exec(unit)?.[1];
+    return port === undefined ? [] : [{ unit, port: Number(port) }];
+  });
+}
+
 /** A started scratch unit. stop() is idempotent; a failed stop throws (a release must not keep serving unseen). */
 export interface ScratchProcess {
   readonly unit: string;
@@ -129,12 +158,17 @@ export interface Exec {
   phpLint(file: string): Promise<ExecResult>;
   v2ScratchBoot(releaseDir: string, port: number): Promise<ScratchProcess>;
   /**
-   * RCX-267: stop every `<V2_UNIT>-scratch@<port>.service` systemd still lists (an agent killed
-   * between a scratch start and its stop leaves one running from releases/<id>); answers the units
-   * stopped. Read with an unprivileged `systemctl list-units`, stopped through the polkit start/stop
-   * pair. Called before a release dir is swept, so no orphan runs from a removed tree.
+   * RCX-267: stop every `<V2_UNIT>-scratch@<port>.service` systemd still lists ON A PORT OF THIS
+   * INSTANCE'S SCRATCH BAND (an agent killed between a scratch start and its stop leaves one
+   * running from releases/<id>). Read with an unprivileged `systemctl list-units --all`, stopped
+   * through the polkit start/stop pair — which grants the band ONLY (render/polkit.ts), so the
+   * sweep asks for nothing else: a listed unit outside the band (a pre-band agent's ephemeral
+   * port, a re-ported v2.port, a failed instance `--all` keeps) is answered in `outOfBand`,
+   * untouched — root's to clear (`provision apply` does: plan.ts `scratch-clear`), never a
+   * refusal of the install. A failed stop of a band unit throws `scratch_stop_failed`. Called
+   * before a release dir is swept, so no orphan of ours runs from a removed tree.
    */
-  v2ScratchStopOrphans(): Promise<string[]>;
+  v2ScratchStopOrphans(): Promise<ScratchSweep>;
   /**
    * RCY-104: who answers on 127.0.0.1:<port> — the uid `unit` (V2_UNIT or one of its scratch
    * instances) runs as (`systemctl show --property=User --value`, then `id -u`), and the uid of every
@@ -383,22 +417,19 @@ export function createExec(
       return spawner.run([GETFACL, '--absolute-names', '--numeric', '--', ...paths], { env: env() });
     },
     v2ScratchStopOrphans: async () => {
-      const prefix = `${cfg.V2_UNIT}${V2_SCRATCH_TEMPLATE_SUFFIX}`;
-      const listed = await spawner.run(
-        [SYSTEMCTL, 'list-units', '--all', '--plain', '--no-legend', `${prefix}*.service`],
-        { env: env() },
-      );
+      const pattern = `${cfg.V2_UNIT}${V2_SCRATCH_TEMPLATE_SUFFIX}*.service`;
+      const listed = await spawner.run([SYSTEMCTL, 'list-units', '--all', '--plain', '--no-legend', pattern], { env: env() });
       if (listed.code !== 0) {
         throw new HostActionFailedError(
-          `systemctl list-units ${prefix}*.service exited ${listed.code}: ${listed.stderr.split('\n')[0] ?? ''}`,
+          `systemctl list-units ${pattern} exited ${listed.code}: ${listed.stderr.split('\n')[0] ?? ''}`,
           'scratch_stop_failed',
         );
       }
-      const shape = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[1-9]\\d{0,4}\\.service$`);
-      const units = [...new Set(listed.stdout.split('\n').map(line => line.trim().split(/\s+/)[0] ?? ''))]
-        .filter(unit => shape.test(unit))
-        .sort();
-      for (const unit of units) {
+      const { first, last } = band();
+      const instances = listedScratchInstances(listed.stdout, cfg.V2_UNIT);
+      const stopped = instances.filter(({ port }) => port >= first && port <= last).map(({ unit }) => unit);
+      const outOfBand = instances.filter(({ port }) => port < first || port > last).map(({ unit }) => unit);
+      for (const unit of stopped) {
         const result = await spawner.run([SYSTEMCTL, 'stop', unit], { env: env() });
         if (result.code !== 0) {
           throw new HostActionFailedError(
@@ -407,7 +438,7 @@ export function createExec(
           );
         }
       }
-      return units;
+      return { stopped, outOfBand };
     },
     v2PortOwnership: async (unit, port) => {
       if (!isOwnV2Unit(unit) || !Number.isInteger(port) || port < 1 || port > 65535) {
@@ -619,6 +650,14 @@ function provisionUnit(unit: string): string {
     throw new Error(`exec: '${unit}' is not a bare unit name (${UNIT_NAME_PATTERN.source})`);
   }
   return unit.endsWith('.timer') ? unit : `${unit}.service`;
+}
+
+/** A bare unit name that is not a timer and carries no `.service`: a template's stem. */
+function provisionBareUnit(unit: string): string {
+  if (!UNIT_NAME_PATTERN.test(unit) || unit.endsWith('.service') || unit.endsWith('.timer')) {
+    throw new Error(`exec: '${unit}' is not a bare service unit name (${UNIT_NAME_PATTERN.source})`);
+  }
+  return unit;
 }
 
 function provisionAbsolute(label: string, path: string): string {
@@ -866,6 +905,15 @@ export function provisionExec(
       return run(['semodule', '-X', priority, '-i', file], RELABEL_TIMEOUT_MS);
     },
     semoduleRemove: () => run(['semodule', '-X', priority, '-r', SELINUX_MODULE_NAME], RELABEL_TIMEOUT_MS),
+    scratchInstances: (v2Unit: string) =>
+      run(['systemctl', 'list-units', '--all', '--plain', '--no-legend', `${provisionBareUnit(v2Unit)}${V2_SCRATCH_TEMPLATE_SUFFIX}*.service`]),
+    clearScratchInstance(unit: string): ExecResult {
+      if (!SCRATCH_INSTANCE_PATTERN.test(unit)) throw new Error(`exec: '${unit}' is not a v2 scratch instance (${SCRATCH_INSTANCE_PATTERN.source})`);
+      const stopped = run(['systemctl', 'stop', unit], UNIT_JOB_TIMEOUT_MS);
+      if (stopped.code !== 0) return stopped;
+      run(['systemctl', 'reset-failed', unit]);
+      return stopped;
+    },
   });
 }
 

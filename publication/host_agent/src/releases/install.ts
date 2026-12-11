@@ -30,10 +30,12 @@
  * the answer came from the unit itself: every LISTEN socket on the port belongs to the uid that
  * unit runs as (releases/listeners.ts, exec().v2PortOwnership). Otherwise it is unhealthy.
  *
- * EVERY v2 install and rollback first stops every scratch unit systemd still lists (RCX-267,
- * RCY-373): under the per-API lock none is legitimately live, and one can outlive its release
- * dir — an agent killed mid-health, or a failed `systemctl stop` after which the refused
- * release's dir was removed while its unit kept running.
+ * EVERY v2 install and rollback first stops every scratch unit systemd still lists on a port of
+ * the instance's band (RCX-267, RCY-373): under the per-API lock none is legitimately live, and
+ * one can outlive its release dir — an agent killed mid-health, or a failed `systemctl stop` after
+ * which the refused release's dir was removed while its unit kept running. A unit listed OUTSIDE
+ * the band is never asked for (the polkit grant names the band only) and never refuses: it is
+ * named in the journal and the audit line (`scratch_left`) for root, and `provision apply` clears it.
  *   → prune → audit (release.install, outcome ok).
  *
  * A failure before the swap leaves the old release serving. v2 reads only its process environment: its
@@ -206,7 +208,7 @@ async function installLocked(req: InstallRequest): Promise<InstallResult> {
     await discard(req.body);
     throw error;
   }
-  const swept = await sweepInterrupted(api);
+  const { swept, scratchLeft } = await sweepInterrupted(api);
 
   let fresh = false;
   if (releaseExists(api, releaseId)) {
@@ -218,7 +220,7 @@ async function installLocked(req: InstallRequest): Promise<InstallResult> {
         actor: req.actor,
         action: 'release.install',
         outcome: 'ok',
-        detail: { api, from: releaseId, to: releaseId, kind: releaseKind(releaseId), reused: true, sha256: req.sha256, pruned: [], swept },
+        detail: { api, from: releaseId, to: releaseId, kind: releaseKind(releaseId), reused: true, sha256: req.sha256, pruned: [], swept, ...scratchLeftDetail(scratchLeft) },
       });
       return { api, from: releaseId, to: releaseId, reused: true, health: 'ok' };
     }
@@ -237,7 +239,7 @@ async function installLocked(req: InstallRequest): Promise<InstallResult> {
     actor: req.actor,
     action: 'release.install',
     outcome: 'ok',
-    detail: { api, from: swap.from, to: swap.to, kind: releaseKind(swap.to), reused: !fresh, sha256: req.sha256, pruned, swept },
+    detail: { api, from: swap.from, to: swap.to, kind: releaseKind(swap.to), reused: !fresh, sha256: req.sha256, pruned, swept, ...scratchLeftDetail(scratchLeft) },
   });
   return { api, from: swap.from, to: swap.to, reused: !fresh, health: 'ok' };
 }
@@ -288,24 +290,53 @@ function hasRecord(api: ApiName, releaseId: string): boolean {
   return existsSync(join(apiLayout(api).releases, releaseId, BUNDLE_SHA_FILE));
 }
 
+/** What the sweep before an install or rollback did: unrecorded release dirs removed, scratch units it may not stop. */
+interface InterruptedSweep {
+  readonly swept: string[];
+  /** Listed v2 scratch units outside this instance's band (exec.ts v2ScratchStopOrphans `outOfBand`). */
+  readonly scratchLeft: readonly string[];
+}
+
 /**
  * A release dir without its record that is not current can only be an install this agent
  * started and never finished: only commitStaging creates release dirs, the record is written
  * last, and this agent is the only writer (D10). Swept under the per-API lock, reported.
  */
-async function sweepInterrupted(api: ApiName): Promise<string[]> {
+async function sweepInterrupted(api: ApiName): Promise<InterruptedSweep> {
   const current = currentRelease(api);
   const swept: string[] = [];
   const unrecorded = listReleases(api).filter(id => id !== current && !hasRecord(api, id));
   // RCX-267, RCY-373: stop every scratch of this API first, ALWAYS — under the per-API lock none is
   // legitimately live. An agent killed mid scratch-health left one running from an unrecorded dir;
   // a failed scratch stop left one running whose dir is already gone (nothing unrecorded to key on).
-  if (api === 'v2') await exec().v2ScratchStopOrphans();
+  // Only the band's: the polkit grant names no other port; a unit listed outside it is reported.
+  const scratchLeft = api === 'v2' ? (await exec().v2ScratchStopOrphans()).outOfBand : [];
+  reportScratchLeft(scratchLeft);
   for (const id of unrecorded) {
     await rm(join(apiLayout(api).releases, id), { recursive: true, force: true });
     swept.push(id);
   }
-  return swept;
+  return { swept, scratchLeft };
+}
+
+/**
+ * A scratch unit listed outside the band is not ours to stop (the polkit grant is the band only)
+ * and blocks nothing here: our scratch boots on a band port, and every health verdict proves its
+ * listener's uid. It is still a leftover (a pre-band agent's ephemeral port, a re-ported
+ * v2.port): the journal names it and root's two ways to clear it; the audit line carries it.
+ */
+function reportScratchLeft(units: readonly string[]): void {
+  if (units.length === 0) return;
+  console.error(
+    `[host_agent] v2 scratch unit(s) outside this instance's scratch band are still listed: ${units.join(', ')}. ` +
+      'The agent may not stop them (its polkit grant is the band only); the install goes on. ' +
+      'As root: systemctl stop <unit> && systemctl reset-failed <unit> for each, or run provision apply, which clears them.',
+  );
+}
+
+/** The audit detail key for scratchLeft: present only when a unit was left. */
+function scratchLeftDetail(scratchLeft: readonly string[]): { scratch_left?: readonly string[] } {
+  return scratchLeft.length > 0 ? { scratch_left: scratchLeft } : {};
 }
 
 async function verifyRecordedSha(api: ApiName, releaseId: string, declared: string): Promise<void> {
@@ -695,7 +726,7 @@ export async function rollbackRelease(api: ApiName, actor: string): Promise<{ fr
   const release = claim(api, 'rollback');
   try {
     assertServed(api, 'rollback');
-    await sweepInterrupted(api);
+    const { scratchLeft } = await sweepInterrupted(api);
     const from = currentRelease(api);
     if (from === null) {
       throw new ReleaseRefusedError('no_current_release', `${api} has no current release; there is nothing to roll back from`);
@@ -714,7 +745,7 @@ export async function rollbackRelease(api: ApiName, actor: string): Promise<{ fr
     requireFapolicydAdmits(api, to, join(apiLayout(api).releases, to), `the rollback of ${api} to ${to}`);
     await promote(api, to);
     if (api === 'v2') await restartOrRestore(from, to, false, actor);
-    await audit({ actor, action: 'release.rollback', outcome: 'ok', detail: { api, from, to } });
+    await audit({ actor, action: 'release.rollback', outcome: 'ok', detail: { api, from, to, ...scratchLeftDetail(scratchLeft) } });
     return { from, to };
   } catch (raw) {
     const error = fromStore(raw);

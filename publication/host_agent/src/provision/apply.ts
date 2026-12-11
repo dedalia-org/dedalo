@@ -65,7 +65,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { ExecResult, FapolicydExec, ProvisionExec } from '../exec';
-import { fapolicydExec, provisionExec } from '../exec';
+import { fapolicydExec, listedScratchInstances, provisionExec } from '../exec';
 import { probeAppendOnly } from '../instance/roots';
 import { HOST_MAP_FILE, HOST_MAP_RESULT_FILE } from '../rules/host_map';
 import { RELOAD_ACTIVE_POLL } from '../rules/txn';
@@ -623,6 +623,9 @@ function run(action: Action, io: ProvisionIo, written: string[]): void {
       return;
     case 'restart':
       checked(`systemctl restart ${action.unit}`, io.exec.restartUnit(action.unit));
+      return;
+    case 'scratch-clear':
+      checked(`systemctl stop ${action.unit}`, io.exec.clearScratchInstance(action.unit));
       return;
     default: {
       const unreachable: never = action;
@@ -1304,6 +1307,12 @@ export function observedContentPaths(layout: AgentLayout, artifactPaths: readonl
  * S9-S11, §5.9) the systemd version, the SELinux facts, the host-wide directories, the lock files,
  * the contributions, the renderer copy, the siblings' agent uids and the web-reference proof.
  */
+/** The v2 scratch template's instances (plan.ts strayScratchClears); a listing that failed = not observed (no key). */
+function observeScratchInstances(layout: AgentLayout, exec: ProvisionExec): Pick<HostState, 'scratchInstances'> {
+  const listing = exec.scratchInstances(layout.v2.unit);
+  return listing.code === 0 ? { scratchInstances: listedScratchInstances(listing.stdout, layout.v2.unit) } : {};
+}
+
 export function observeHost(
   layout: AgentLayout,
   exec: ProvisionExec = provisionExec(),
@@ -1464,6 +1473,7 @@ export function observeHost(
     auditRotator,
     ...(hostMap === undefined ? {} : { hostMap }),
     ...(fapolicyd === undefined ? {} : { fapolicyd }),
+    ...observeScratchInstances(layout, exec),
     webReference,
   };
 }

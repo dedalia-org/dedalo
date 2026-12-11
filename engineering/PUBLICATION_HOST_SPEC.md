@@ -139,9 +139,17 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    ports right above `v2.port`, below it when that would pass 65535, `render/unit_v2.ts`
    `v2ScratchBand`, never any other loopback port: RCY-104; the `publication/site_builder`
    precedent; RCX-267, RCY-373: EVERY v2 install and rollback first lists its scratch units with
-   an unprivileged `systemctl list-units` and stops each through the same pair, under the per-API
-   lock where none is legitimately live — a scratch the agent died before stopping, or one whose
-   `systemctl stop` failed after its refused release dir was removed, never keeps running) — and,
+   an unprivileged `systemctl list-units --all` and stops each one ON A PORT OF THE BAND through
+   the same pair, under the per-API lock where none is legitimately live — a scratch the agent died
+   before stopping, or one whose `systemctl stop` failed after its refused release dir was removed,
+   never keeps running. A listed instance OUTSIDE the band — a pre-band agent's ephemeral port, the
+   band of a re-ported `v2.port`, a failed instance `--all` keeps — is never asked for (polkit
+   would refuse it, and the sweep must not refuse every install after it): the install goes on,
+   the agent's journal names it with root's command, the audit line carries it (`scratch_left`),
+   and `provision apply` clears it as root (§9.3: `scratch-clear` = `systemctl stop` + `reset-failed`
+   of every listed instance outside the band, never one inside it — that is the agent's, possibly a
+   live install's). The sweep and the rule are gated as one contract against the RENDERED rule:
+   `publication/host_agent/tests/scratch_sweep_grant.test.ts`) — and,
    on an nginx host whose http{} map is provisioned (§9.7), `start` of
    `dedalo-pubhost-map.service`, a root oneshot that takes no argument. fapolicyd adds NO pair
    (§9.11: the releases run by a rule file root wrote at provision time, so the agent asks root
@@ -1219,12 +1227,17 @@ instead of wiping a stage a running init reads (a file of its own, never init's 
 ### 9.3 Command sets
 
 Every spawn stays in `publication/host_agent/src/exec.ts`. `provisionExec()` is the closed set
-of **29** commands the provisioner may run (read-only probes, the web/FPM configtests, the
+of **31** commands the provisioner may run (read-only probes, the web/FPM configtests, the
 SELinux label commands of apply, `rm -rf --one-file-system` of a RETIRED tree — only a
-root-owned 0700 directory named `*.dedalo-provision.retired`, §9.15 — and the four commands of
+root-owned 0700 directory named `*.dedalo-provision.retired`, §9.15 — the four commands of
 the provisioner's own SELinux policy module, §9.8: `semodule --list-modules=full`, `semodule -X
 400 -E dedalo_publication_host` in a fresh root 0700 directory, `semodule -X 400 -i` of its one
-root-owned source file, `semodule -X 400 -r dedalo_publication_host`); none creates an account.
+root-owned source file, `semodule -X 400 -r dedalo_publication_host` — and the two of the v2
+scratch template's instances: `systemctl list-units --all --plain --no-legend <v2
+unit>-scratch@*.service` (read-only, observeHost), and `systemctl stop` then `systemctl
+reset-failed` of ONE `<unit>-scratch@<port>.service` (`SCRATCH_INSTANCE_PATTERN`; the plan's
+`scratch-clear`, only for a listed instance outside the instance's scratch band, §1 item 5)); none
+creates an account.
 Every command of both sets spawns with a finite timeout (SIGKILL, exit 124): `COMMAND_TIMEOUT_MS`,
 `UNIT_JOB_TIMEOUT_MS` for the systemd jobs, `RELABEL_TIMEOUT_MS` for `semanage import` /
 `restorecon` / `semodule -E|-i|-r` / the tree removal — init runs several of

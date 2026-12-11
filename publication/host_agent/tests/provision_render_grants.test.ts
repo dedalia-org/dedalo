@@ -5,6 +5,7 @@ import { grantsHostMap, HOST_MAP_SERVICE, polkitRenderer } from '../src/provisio
 import { sudoersAlias, sudoersRenderer } from '../src/provision/render/sudoers';
 import { tlsDeclaration, unixDeclaration } from './fixtures/provision_declaration';
 import { FIXTURE_FACTS } from './fixtures/provision_facts';
+import { decide } from './support/polkit_decide';
 
 const UNIX = derive(unixDeclaration());
 const TLS = derive(tlsDeclaration());
@@ -65,20 +66,6 @@ describe('sudoers', () => {
     expect(() => sudoersRenderer.render(dotted, FIXTURE_FACTS)).toThrow(/#includedir skips/);
   });
 });
-
-/** Evaluate the rendered rule with a stand-in `polkit` object: the decision, not the text. */
-function decide(body: string, user: string, actionId: string, unit: string, verb: string): string {
-  const holder: { rule?: (action: unknown, subject: unknown) => string } = {};
-  const polkit = {
-    Result: { YES: 'yes', NO: 'no', NOT_HANDLED: 'not_handled' },
-    addRule: (fn: (action: unknown, subject: unknown) => string) => {
-      holder.rule = fn;
-    },
-  };
-  new Function('polkit', body)(polkit);
-  const action = { id: actionId, lookup: (k: string) => (k === 'unit' ? unit : k === 'verb' ? verb : undefined) };
-  return holder.rule!(action, { user });
-}
 
 describe('polkit', () => {
   const body = polkitRenderer.render(UNIX, FIXTURE_FACTS)[0]!.body;

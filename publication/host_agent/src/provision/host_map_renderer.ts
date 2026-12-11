@@ -63,6 +63,7 @@ export const MAP_RENDERER_HISTORY: readonly { readonly revision: number; readonl
   { revision: 1, digest: '46f9405b2eda0ba7c1ce2d4d9823e61556fb872d4b113995bb220d0b6cf15185' },
   { revision: 2, digest: 'e8d41b3b5ebac0c9718cc37aaded4a93fedf64289fca8681f1cd7ae10cb5563b' }, // RCY-104: layout.ts SYSTEMD_FLOOR 249
   { revision: 3, digest: '052b1ede47cff89df57e0b029ddd514b2615d7a0292b0f1ee55d646ff5e11c4c' }, // rules/directives.ts: Apache Alias slash law (RCY-374 twin)
+  { revision: 4, digest: 'b4b531550ae85e0b1283b975b5dedc2496a01a2041a6ccd006c8d0ebade0143c' }, // exec.ts + exec_contract.ts: scratch sweep band-only, provision scratch-clear doors
 ]);
 /** This tree's revision: the last of MAP_RENDERER_HISTORY. */
 export const MAP_RENDERER_REVISION: number = (MAP_RENDERER_HISTORY.at(-1) as { revision: number }).revision;

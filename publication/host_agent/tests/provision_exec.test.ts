@@ -88,10 +88,11 @@ describe('provisionExec', () => {
   });
 });
 
-test('the closed set: exactly these 29 named commands, nothing else (spec §2.4; the 25th is retire.ts\'s removeTree, 26-29 the SELinux policy module\'s)', () => {
+test('the closed set: exactly these 31 named commands, nothing else (spec §2.4; the 25th is retire.ts\'s removeTree, 26-29 the SELinux policy module\'s, 30-31 the v2 scratch instances\')', () => {
   expect(Object.keys(provisionExec()).sort()).toEqual([
     'apacheIncludes',
     'appendOnly',
+    'clearScratchInstance',
     'daemonReload',
     'enableUnit',
     'fpmConfigtest',
@@ -102,6 +103,7 @@ test('the closed set: exactly these 29 named commands, nothing else (spec §2.4;
     'removeTree',
     'restartUnit',
     'restorecon',
+    'scratchInstances',
     'selinuxLabel',
     'selinuxMode',
     'semanageImport',
@@ -238,9 +240,11 @@ describe('provisionExec 14-24 (spec §2.4): argv through the injected spawner', 
       semoduleExtract: () => x.semoduleExtract(),
       semoduleInstall: () => x.semoduleInstall(MODULE),
       semoduleRemove: () => x.semoduleRemove(),
+      scratchInstances: () => x.scratchInstances('dedalo-publication-api-v2'),
+      clearScratchInstance: () => x.clearScratchInstance('dedalo-publication-api-v2-scratch@41234.service'),
     };
     const expected = (argv: readonly string[]): number =>
-      argv[0] === 'systemctl' && ['start', 'restart', 'reload', 'daemon-reload'].includes(argv[1] as string)
+      argv[0] === 'systemctl' && ['start', 'stop', 'restart', 'reload', 'daemon-reload'].includes(argv[1] as string)
         ? UNIT_JOB_TIMEOUT_MS
         : argv[0] === 'restorecon' || argv[0] === 'rm' || (argv[0] === 'semanage' && argv[1] === 'import') || (argv[0] === 'semodule' && argv[1] === '-X')
           ? RELABEL_TIMEOUT_MS
@@ -268,6 +272,37 @@ describe('provisionExec 14-24 (spec §2.4): argv through the injected spawner', 
       'systemctl reset-failed dedalo-publication-host-museum_org.service',
       'systemctl restart dedalo-publication-host-museum_org.service',
     ]);
+  });
+
+  test('the v2 scratch instances (plan.ts scratch-clear): list read-only; clear = stop, then reset-failed, only a scratch instance name', () => {
+    const { spawner, calls } = recording(argv => (argv[1] === 'reset-failed' ? { code: 1, stdout: '', stderr: 'not loaded' } : { code: 0, stdout: '', stderr: '' }));
+    const x = provisionExec(spawner, probeOf({}));
+    x.scratchInstances('dedalo-publication-api-v2-museum_org');
+    expect(x.clearScratchInstance('dedalo-publication-api-v2-museum_org-scratch@41234.service').code).toBe(0); // reset-failed's own result is not the step's
+    expect(calls.map(c => c.argv.join(' '))).toEqual([
+      'systemctl list-units --all --plain --no-legend dedalo-publication-api-v2-museum_org-scratch@*.service',
+      'systemctl stop dedalo-publication-api-v2-museum_org-scratch@41234.service',
+      'systemctl reset-failed dedalo-publication-api-v2-museum_org-scratch@41234.service',
+    ]);
+    // a failed stop is the step's answer; nothing is reset after it
+    const failing = recording(() => ({ code: 1, stdout: '', stderr: 'Job failed' }));
+    expect(provisionExec(failing.spawner, probeOf({})).clearScratchInstance('dedalo-publication-api-v2-scratch@3101.service').code).toBe(1);
+    expect(failing.calls.map(c => c.argv[1])).toEqual(['stop']);
+    calls.length = 0;
+    for (const bad of [
+      'dedalo-publication-api-v2.service', // the v2 unit itself
+      'sshd.service',
+      'dedalo-publication-api-v2-scratch@.service', // the template
+      'dedalo-publication-api-v2-scratch@03101.service',
+      'dedalo-publication-api-v2-scratch@123456.service',
+      'dedalo-publication-api-v2-scratch@3101',
+      '-H host-scratch@3101.service',
+      'dedalo-publication-api-v2-scratch@3101.service --now',
+    ]) {
+      expect(() => x.clearScratchInstance(bad), bad).toThrow(/not a v2 scratch instance/);
+    }
+    for (const bad of ['a;reboot', 'x.service', 'x.timer', '', '-H host']) expect(() => x.scratchInstances(bad), bad).toThrow(/not a bare service unit name/);
+    expect(calls).toEqual([]);
   });
 
   test('restorecon: one call per recursive value, -n only on a dry run, results joined', () => {

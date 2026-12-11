@@ -122,7 +122,7 @@ import type {
 } from './render/types';
 import { ARTIFACT_KINDS, PENDING_FACTS } from './render/types';
 import { agentUnitGroups, agentUnitRenderer } from './render/unit_agent';
-import { v2ScratchUnitRenderer, v2UnitGroups, v2UnitRenderer } from './render/unit_v2';
+import { v2ScratchBand, v2ScratchUnitRenderer, v2UnitGroups, v2UnitRenderer } from './render/unit_v2';
 import { webIncludeRenderer } from './render/web_include';
 import type { RecordedArtifact, RecordedTree } from './retire';
 import {
@@ -310,6 +310,12 @@ export interface HostState {
    * Absent on a fapolicyd layout = not observed: the plan refuses (it cannot judge).
    */
   readonly fapolicyd?: { readonly daemonActive: boolean; readonly gid: number | null; readonly bunDirEntries: readonly string[] | null };
+  /**
+   * The instances of this v2's scratch template systemd lists, failed ones included (exec.ts
+   * listedScratchInstances over `systemctl list-units --all`). Absent = not observed (the listing
+   * failed): the plan then clears none — "not observed" is never "none listed".
+   */
+  readonly scratchInstances?: readonly { readonly unit: string; readonly port: number }[];
 }
 
 /** What observeHost learns of SELinux (spec S9, §5.9). */
@@ -786,6 +792,18 @@ export interface UnitAction {
   readonly op: 'enable' | 'start' | 'restart';
   readonly unit: string;
 }
+/**
+ * RCY-104 × RCY-373: a v2 scratch instance listed OUTSIDE the instance's scratch band — the polkit
+ * rule grants the agent start/stop of the band only, so the agent can never stop it (a pre-band
+ * agent's ephemeral port, a band left by a re-ported v2.port). Root stops it and resets its failed
+ * state, so after apply every listed scratch instance is one the agent's sweep may stop.
+ */
+export interface ScratchClearAction {
+  readonly op: 'scratch-clear';
+  readonly unit: string;
+  /** The band the instance is outside of (for the report line). */
+  readonly band: { readonly first: number; readonly last: number };
+}
 /** `chattr +a` on the audit trail (the audit contract, instance/roots.ts). */
 export interface AppendOnlyAction {
   readonly op: 'append-only';
@@ -924,12 +942,14 @@ export type Action =
   | WebConfigtestAction
   | WebReloadAction
   | UnitAction
+  | ScratchClearAction
   | RemoveTreeAction
   | ProvisionRecordAction;
 
 const FS_OPS = new Set<Action['op']>(['mkdir', 'write', 'chown', 'chmod', 'append-only', 'remove', 'renderer-install']);
 const TAIL_ORDER: readonly Action['op'][] = [
   'daemon-reload',
+  'scratch-clear',
   'selinux-module-install',
   'selinux-import',
   'selinux-module-remove',
@@ -1671,6 +1691,7 @@ export function plan(
     tail.push({ op: 'restart', unit: POLKIT_UNIT });
   }
   if (effects.has('daemon_reload')) tail.push({ op: 'daemon-reload' });
+  tail.push(...strayScratchClears(layout, host));
   if (effects.has('reload_fpm') && layout.site?.v1 != null) {
     const { bin, unit } = layout.site.v1.fpm;
     tail.push({ op: 'fpm-configtest', bin, lock: webLock });
@@ -1724,6 +1745,18 @@ export function plan(
   const actions = [...fsActions, ...metaActions, ...sealActions, ...tail];
   assertPlanIsCoherent(actions, host);
   return actions;
+}
+
+/**
+ * Every listed scratch instance of this v2 OUTSIDE its band (ScratchClearAction): the agent may
+ * not stop it, root does. The band's own are the agent's, under its per-API lock — never root's
+ * (one may be a live install's scratch). Not observed = none planned.
+ */
+export function strayScratchClears(layout: AgentLayout, host: HostState): ScratchClearAction[] {
+  const band = v2ScratchBand(layout.v2.port);
+  return (host.scratchInstances ?? [])
+    .filter(({ port }) => port < band.first || port > band.last)
+    .map(({ unit }) => ({ op: 'scratch-clear', unit, band: { first: band.first, last: band.last } }));
 }
 
 /* ── fapolicyd ────────────────────────────────────────────────────────────────────── */
@@ -2561,6 +2594,8 @@ export function describe(action: Action): string {
     case 'start':
     case 'restart':
       return `systemctl ${action.op} ${action.unit}`;
+    case 'scratch-clear':
+      return `systemctl stop ${action.unit}, then reset-failed (a v2 scratch instance outside this instance's band ${action.band.first}-${action.band.last}: the agent may not stop it)`;
     default: {
       const unreachable: never = action;
       throw new Error(`plan: unknown action ${JSON.stringify(unreachable)}`);
