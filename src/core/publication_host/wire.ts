@@ -194,7 +194,7 @@ export const AGENT_REASON_SENTENCES: Readonly<Record<string, string>> = Object.f
 	map_contribution_foreign:
 		"The publication host found this instance's media map contribution owned by another account. An operator must run 'provision apply' for this instance on that host; nothing was changed.",
 	map_contribution_newer:
-		"Another instance on the publication host contributes a newer media map than the host's map renderer understands, so the shared map was left as it is. An operator must run 'provision apply' for that newer instance on the host.",
+		"The publication host's media map renderer is older than a media map it was given — usually this instance's own, when this instance runs a newer Dédalo than the renderer on that host. That map entry keeps its previous state; the other instances on the host are served as before. An operator must run 'provision apply' on the host for the instance with the newer Dédalo, which upgrades the renderer.",
 	map_envelope_rebind:
 		"The media folders changed since this instance's media map was first accepted on the publication host. The previous map stays in force until an operator runs 'provision apply' for this instance on that host.",
 	map_renderer_missing:

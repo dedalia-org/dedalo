@@ -406,3 +406,17 @@ Gates: `test/unit/publication_host_probe_native.test.ts`,
 `publication_hosts_client_labels.test.ts`, `publication_host_push_wait_client.test.ts`,
 `publication_host_api_reconcile.test.ts`, the agent's `tests/media_probe.test.ts`, the client
 suites `test_publication_hosts.js` / `test_publication_host_setup.js`.
+
+## Addendum 2026-12-11: `map_contribution_newer` is refused per instance (RCY-258, second review of C7b S2 #1)
+
+- Since 1b73a54c10, root's host-map renderer refuses only the instance whose contribution is newer
+  than it understands. That instance's previous map entry is kept and every sibling renders. The
+  agent answers that instance's own `rules.map` with 409 `map_contribution_newer`. An older
+  renderer may still refuse the whole render, naming another instance.
+- The engine-authored sentence (`wire.ts` `AGENT_REASON_SENTENCES.map_contribution_newer`) now
+  says what is true in both cases: the renderer is older than a map it was given, usually this
+  instance's own; that entry keeps its previous state and the other instances are served as before;
+  `provision apply` for the instance with the newer Dédalo upgrades the renderer. The code, status,
+  reason and details are unchanged: only the sentence changed. Gate:
+  `test/unit/publication_host_wire_native.test.ts` ('map_contribution_newer: the sentence tells
+  the instance-scoped refusal').
