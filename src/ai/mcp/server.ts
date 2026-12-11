@@ -53,6 +53,7 @@ import {
 import { readAccountStateById } from '../../core/security/auth.ts';
 import { type Principal, resolvePrincipal } from '../../core/security/permissions.ts';
 import { runWithRequestContext } from '../../core/security/request_context.ts';
+import { registerWriteProcessHooks } from '../../write_process_boot.ts';
 import { asToolResult } from './envelope.ts';
 import { type RegistryGates, registeredTools, runTool } from './registry.ts';
 import { STRUCTURED_OUTPUT_SHAPE, type ToolSpec } from './tool_spec.ts';
@@ -273,9 +274,15 @@ async function resolveServicePrincipal() {
 	return resolvePrincipal(userId);
 }
 
-// Entry point: only run the stdio transport when invoked directly (not on import
-// from a test). Bun sets import.meta.main for the entry module.
-if (import.meta.main) {
+/**
+ * Everything the stdio process does before it connects: the WRITE-PROCESS hooks
+ * first (RCY-239 — the RAG queue, diffusion delete and media-index registrations
+ * every write door fires into; without them an edit made here never reached
+ * the RAG index), then the service principal and the write gates. The entry
+ * point below is this plus the transport, so a gate drives exactly what it runs.
+ */
+export async function prepareStdioMcp(): Promise<McpServer> {
+	await registerWriteProcessHooks();
 	const principal = await resolveServicePrincipal();
 	// Write tools require the explicit opt-in; anything else is read-only.
 	const allowWrite = readEnv('DEDALO_MCP_ALLOW_WRITE') === 'true';
@@ -289,7 +296,12 @@ if (import.meta.main) {
 	// writable). Collapsing the two would silently open every section.
 	const configuredSections = readOptionalList('DEDALO_MCP_WRITE_SECTIONS');
 	const writableSections = configuredSections === null ? undefined : new Set(configuredSections);
-	const server = buildMcpServer(principal, { allowWrite, writableSections });
-	const transport = new StdioServerTransport();
-	await server.connect(transport);
+	return buildMcpServer(principal, { allowWrite, writableSections });
+}
+
+// Entry point: only run the stdio transport when invoked directly (not on import
+// from a test). Bun sets import.meta.main for the entry module.
+if (import.meta.main) {
+	const server = await prepareStdioMcp();
+	await server.connect(new StdioServerTransport());
 }
