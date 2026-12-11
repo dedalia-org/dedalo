@@ -79,12 +79,14 @@ import { describe, expect, test } from 'bun:test';
 import {
 	existsSync,
 	mkdirSync,
+	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
 	writeFileSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import {
 	allowlistCensusConflicts,
@@ -725,10 +727,14 @@ describe('F. the context is not narrowed past what the engine needs', () => {
 	}, 60_000);
 
 	// RCY-379: the archive's drop set is not authoritative — one `export-ignore`
-	// line (nested, or a broad glob) silently removes engine code or the seed
-	// from BOTH the image and the zip while leg F, built on the archive, stays
-	// green. Every export-ignored tracked path is therefore pinned here, equal
-	// both ways: a new export-ignore is a reviewed edit of this list.
+	// line (nested, a DIRECTORY rule, or a broad glob) silently removes engine
+	// code or the seed from BOTH the image and the zip while leg F, built on the
+	// archive, stays green. What the archive drops is therefore pinned here,
+	// equal both ways: a new export-ignore is a reviewed edit of this list.
+	// The dropped set is READ FROM THE ARCHIVE (tracked minus entries), never
+	// from per-file `git check-attr`: a directory rule (`/src/core/update
+	// export-ignore`) drops the whole subtree while every file in it reports
+	// `unspecified` (review AB0).
 	const EXPORT_IGNORED: ReadonlyArray<{ rule: string | RegExp; reason: string }> = [
 		{
 			rule: '.claude',
@@ -744,27 +750,61 @@ describe('F. the context is not narrowed past what the engine needs', () => {
 		},
 	];
 
-	test('the export-ignored tracked paths are exactly the pinned list (both ways)', () => {
-		const ignored = exportIgnoredTrackedPaths(tracked);
+	/** The archive's drops measured against the pinned list: unpinned drops, and exact rules dropping nothing. */
+	function exportIgnoreDrift(dropped: readonly string[]): { unpinned: string[]; idle: string[] } {
 		const ruleOf = (path: string) =>
 			EXPORT_IGNORED.find((one) =>
 				typeof one.rule === 'string' ? one.rule === path : one.rule.test(path),
 			);
-		expect(ignored.filter((path) => ruleOf(path) === undefined)).toEqual([]);
-		const exactMissing = EXPORT_IGNORED.filter(
-			(one) => typeof one.rule === 'string' && !ignored.includes(one.rule),
-		).map((one) => one.rule);
-		expect(exactMissing).toEqual([]);
-	});
+		return {
+			unpinned: dropped.filter((path) => ruleOf(path) === undefined),
+			idle: EXPORT_IGNORED.filter(
+				(one) => typeof one.rule === 'string' && !dropped.includes(one.rule),
+			).map((one) => String(one.rule)),
+		};
+	}
+
+	test('what the release archive drops is exactly the pinned list (both ways)', () => {
+		const headTracked = headTrackedFiles();
+		expect(headTracked.length).toBeGreaterThan(4000);
+		const dropped = archiveDroppedFiles(headTracked, releaseArchiveEntries());
+		expect(exportIgnoreDrift(dropped)).toEqual({ unpinned: [], idle: [] });
+	}, 60_000);
+
+	test('a DIRECTORY-level export-ignore is caught (the subtree drops, per-file check-attr says unspecified)', () => {
+		const scratch = mkdtempSync(join(tmpdir(), 'dd_rcy379_'));
+		try {
+			const attributes = join(scratch, 'attributes');
+			writeFileSync(attributes, '/src/core/update export-ignore\n');
+			const headTracked = headTrackedFiles();
+			const dropped = archiveDroppedFiles(headTracked, archiveEntries(attributes));
+			// precondition: the rule really dropped the subtree from the archive
+			expect(dropped.some((path) => path.startsWith('src/core/update/'))).toBe(true);
+			expect(exportIgnoreDrift(dropped).unpinned).toContain('src/core/update/status.ts');
+		} finally {
+			rmSync(scratch, { recursive: true, force: true });
+		}
+	}, 60_000);
 });
 
 let releaseArchiveCache: Set<string> | null = null;
 
 /** The entry names of `git archive HEAD` — what the image and the zip are built from. */
 function releaseArchiveEntries(): Set<string> {
-	if (releaseArchiveCache !== null) return releaseArchiveCache;
+	if (releaseArchiveCache === null) releaseArchiveCache = archiveEntries();
+	return releaseArchiveCache;
+}
+
+/**
+ * The entry names of `git archive --worktree-attributes HEAD`; `extraAttributes`
+ * names a scratch attributes file read as `core.attributesFile` (the mutation
+ * leg's seam — the checkout's .gitattributes is never edited).
+ */
+function archiveEntries(extraAttributes?: string): Set<string> {
+	const config =
+		extraAttributes === undefined ? [] : ['-c', `core.attributesFile=${extraAttributes}`];
 	const tar = Bun.spawnSync(
-		['git', '-C', ROOT, 'archive', '--worktree-attributes', '--format=tar', 'HEAD'],
+		['git', '-C', ROOT, ...config, 'archive', '--worktree-attributes', '--format=tar', 'HEAD'],
 		{
 			stdout: 'pipe',
 			stderr: 'pipe',
@@ -773,27 +813,25 @@ function releaseArchiveEntries(): Set<string> {
 	expect(tar.exitCode, tar.stderr.toString()).toBe(0);
 	const listing = Bun.spawnSync(['tar', '-tf', '-'], { stdin: tar.stdout, stdout: 'pipe' });
 	expect(listing.exitCode).toBe(0);
-	releaseArchiveCache = new Set(listing.stdout.toString().split('\n'));
-	return releaseArchiveCache;
+	return new Set(listing.stdout.toString().split('\n'));
 }
 
-/** Every tracked path git marks `export-ignore` (git check-attr, the archive's own rule). */
-function exportIgnoredTrackedPaths(tracked: readonly string[]): string[] {
-	const checked = Bun.spawnSync(
-		['git', '-C', ROOT, 'check-attr', '--stdin', '-z', 'export-ignore'],
-		{
-			stdin: Buffer.from(`${tracked.join('\0')}\0`),
-			stdout: 'pipe',
-			stderr: 'pipe',
-		},
-	);
-	expect(checked.exitCode, checked.stderr.toString()).toBe(0);
-	const fields = checked.stdout.toString().split('\0');
-	const ignored: string[] = [];
-	for (let i = 0; i + 2 < fields.length; i += 3) {
-		if (fields[i + 2] === 'set') ignored.push(fields[i] as string);
-	}
-	return ignored;
+/** Every file of HEAD's tree (the archive's source — never the index, which other work may stage). */
+function headTrackedFiles(): string[] {
+	const listed = Bun.spawnSync(['git', '-C', ROOT, 'ls-tree', '-r', '-z', '--name-only', 'HEAD'], {
+		stdout: 'pipe',
+		stderr: 'pipe',
+	});
+	expect(listed.exitCode, listed.stderr.toString()).toBe(0);
+	return listed.stdout
+		.toString()
+		.split('\0')
+		.filter((path) => path.length > 0);
+}
+
+/** The HEAD files an archive does not carry — whatever rule (file, directory, glob) dropped them. */
+function archiveDroppedFiles(headTracked: readonly string[], archived: Set<string>): string[] {
+	return headTracked.filter((path) => !archived.has(path));
 }
 
 // --- G. The second layer: the COPY list -------------------------------------
