@@ -103,3 +103,23 @@ refuses at its charge (outcome) and the derived site census. `request_fanout_lin
 charging sites are linear (N vs 4N) and charged. `client_section_terms_batch` — the graph term
 read is batched. `rqo_scalar_bound_tripwire` — undeclared top-level reads in every spelling; the
 untyped keys are an enumerated, reasoned list.
+
+### Point 7 (review of b9c039b073) — a ddo_map parent is judged as its own ddo is
+
+The configured targets of a client ddo_map parent (what an undeclared grandchild is judged at,
+RCX-016) are built only for a parent its OWN ddo verdict admits: validation, consolidation and
+the read grant on every section it names. A direct child (`parent` = `'self'`, the requested
+source tipo or the element tipo) is judged at the read section. A NESTED parent is judged at its
+own parent's targets, resolved the same way. The targets are then built at each section the
+parent was admitted at. Before this point, a nested parent was first judged at the read section
+(a legal parent was refused and its children dropped). Then it was not judged at all, so one
+portal hop got round the refusal. A parent chain that loops resolves nothing: its grandchildren
+are dropped as unjudgeable. Wire: a grandchild under a nested parent the caller cannot read at
+its real section is dropped (`no read grant`). One under a readable nested parent is judged at
+that parent's targets at its own section, not at the read section's.
+Gates: `request_fanout_linear_native` RCY-003 legs (nested undeclared / declared, the three
+direct-child spellings, built at its own section, loop). The `search.root_key` charge has its own
+outcome leg (memo: 50 leaves cost one key; a budget under the mains refuses before any grant
+read). `request_budget_native` 5e: the memo census is per call site, covers the method doors, and
+has a planted control. `rqo_scalar_bound_tripwire`: untyped keys are found by behaviour (probe
+set), not by wrapper spelling.

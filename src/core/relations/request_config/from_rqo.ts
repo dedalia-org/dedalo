@@ -813,25 +813,27 @@ export const REQUEST_CONFIG_BUILD_UNITS = 1000;
 
 /**
  * The parent-target resolver of ONE client map (RCX-016): the parent ddo is
- * looked up in the same map; its section is its declared plain section, else
- * the read's (`ownerSection`); its targets are its OWN ontology config's
- * (build.ts getElementTargetSectionTipos) — never the client's.
+ * looked up in the same map and JUDGED EXACTLY AS ITS OWN DDO IS
+ * (buildRequestedDdo: validation, consolidation, the read grant on every
+ * section it names — a nested parent's undeclared section being ITS parent's
+ * targets, resolved by this same resolver); its targets are its OWN ontology
+ * config's (build.ts getElementTargetSectionTipos) at each section it was
+ * admitted at — never the client's.
  *
  * RCY-003: it was a `rawMap.find` plus a full, uncached request_config build PER
  * GRANDCHILD (× every target of a component-sourced read), for ANY tipo the map
  * named — even one the actor cannot read. Now: the map is indexed once; a parent
- * that fails validation or the actor's grant at its section resolves NO targets
- * (its grandchildren are unjudgeable and dropped, and no config of an unjudged
- * tipo is built); the build runs once per (parent, section) — per map, and per
- * REQUEST across the targets of one read (memoizedInRequest) — charged
- * REQUEST_CONFIG_BUILD_UNITS before it runs.
+ * its own ddo verdict refuses resolves NO targets (its grandchildren are
+ * unjudgeable and dropped, and no config of an unjudged tipo is built) — a
+ * direct child judged at the read, a nested one at its own parent's targets
+ * (review of b9c039b073: skipping the grant for a nested parent let one portal
+ * hop bypass the refusal; judging it at the read refused a legal one). A parent
+ * chain that loops resolves nothing. The build runs once per (parent, section)
+ * — per map, and per REQUEST across the targets of one read (memoizedInRequest;
+ * principal-independent: the grant is judged before the memo is read) —
+ * charged REQUEST_CONFIG_BUILD_UNITS before it runs.
  */
-function parentTargetsOf(
-	rawMap: readonly unknown[],
-	ownerSection: string,
-	principal: Principal | undefined,
-	verdicts: GrantVerdicts,
-): ParentTargets {
+function parentTargetsOf(rawMap: readonly unknown[], scope: ParentJudgeScope): ParentTargets {
 	const byTipo = new Map<string, Record<string, unknown>>();
 	for (const raw of rawMap) {
 		// the FIRST entry naming a tipo is its parent, as `find` answered
@@ -840,72 +842,86 @@ function parentTargetsOf(
 		}
 	}
 	const resolved = new Map<string, Promise<readonly string[] | null>>();
-	return (parentTipo) => {
-		if (typeof parentTipo !== 'string') return Promise.resolve(null);
+	const resolve = (
+		parentTipo: unknown,
+		chain: ReadonlySet<string>,
+	): Promise<readonly string[] | null> => {
+		// a parent already being resolved on this chain is a loop: unjudgeable
+		if (typeof parentTipo !== 'string' || chain.has(parentTipo)) return Promise.resolve(null);
 		let held = resolved.get(parentTipo);
 		if (held === undefined) {
-			held = judgedParentTargets(
-				byTipo.get(parentTipo),
-				parentTipo,
-				ownerSection,
-				principal,
-				verdicts,
+			const inner = new Set(chain).add(parentTipo);
+			held = judgedParentTargets(byTipo.get(parentTipo), parentTipo, scope, (tipo) =>
+				resolve(tipo, inner),
 			);
 			resolved.set(parentTipo, held);
 		}
 		return held;
 	};
+	return (parentTipo) => resolve(parentTipo, new Set());
 }
 
-/**
- * A parent that passes validation and, for a principal, the read grant at its
- * section — asked only where that section is KNOWN here: a declared plain
- * section, or a direct child of the read (its section is the owner's). A NESTED
- * parent's section is a target of its own parent, resolved later; judged at
- * the owner section it was wrongly refused and its children dropped (review of
- * 34dd5cffad). Its children are still judged at their own sections.
- */
-async function parentAdmitted(
-	parent: Record<string, unknown>,
-	parentTipo: string,
-	grantSection: string | null,
-	principal: Principal | undefined,
-	verdicts: GrantVerdicts,
-): Promise<boolean> {
-	if ('why' in (await validateRequestedDdo(parent))) return false;
-	if (principal === undefined || grantSection === null) return true;
-	return allReadable(principal, [grantSection], parentTipo, verdicts);
-}
-
-/** The section a parent's grant is judged at (see parentAdmitted); null = not knowable here. */
-function parentGrantSection(parent: Record<string, unknown>, ownerSection: string): string | null {
-	const declared = parent.section_tipo;
-	if (typeof declared === 'string' && declared !== 'self') return declared;
-	return parent.parent === 'self' ? ownerSection : null;
+/** What judging a map's parents needs: the read being built and who asks. */
+interface ParentJudgeScope {
+	readonly element: RqoElement;
+	readonly requestedSourceTipo: unknown;
+	readonly principal: Principal | undefined;
+	readonly verdicts: GrantVerdicts;
 }
 
 /** One parent's targets (see parentTargetsOf); `parent` undefined = an orphan. */
 async function judgedParentTargets(
 	parent: Record<string, unknown> | undefined,
 	parentTipo: string,
-	ownerSection: string,
-	principal: Principal | undefined,
-	verdicts: GrantVerdicts,
+	scope: ParentJudgeScope,
+	ownParentTargets: ParentTargets,
 ): Promise<readonly string[] | null> {
 	// an orphan (its parent is not in the map) is never expanded: the element, as ever
-	if (parent === undefined) return [ownerSection];
-	const declared = parent.section_tipo;
-	const parentSection =
-		typeof declared === 'string' && declared !== 'self' ? declared : ownerSection;
-	const grantSection = parentGrantSection(parent, ownerSection);
-	if (!(await parentAdmitted(parent, parentTipo, grantSection, principal, verdicts))) return null;
+	if (parent === undefined) return [scope.element.tipo];
+	const judged = await buildRequestedDdo(
+		parent,
+		scope.requestedSourceTipo,
+		scope.element,
+		scope.principal,
+		scope.verdicts,
+		ownParentTargets,
+	);
+	if ('why' in judged) return null;
+	const targets = new Set<string>();
+	for (const section of await admittedSectionsOf(judged.ddo, scope, ownParentTargets)) {
+		for (const target of await parentTargetsAt(parentTipo, section)) targets.add(target);
+	}
+	return targets.size > 0 ? [...targets] : null;
+}
+
+/** The sections a judged parent ddo stands at (its section_tipo entries, each resolved). */
+async function admittedSectionsOf(
+	ddo: ConsolidatedDdo,
+	scope: ParentJudgeScope,
+	ownParentTargets: ParentTargets,
+): Promise<readonly string[]> {
+	const isDirectChild = isDirectChildParent(ddo.parent, scope.requestedSourceTipo, scope.element);
+	const nested = await nestedTargetsOf(ddo, scope.element, isDirectChild, ownParentTargets);
+	const entries: readonly unknown[] = Array.isArray(ddo.section_tipo)
+		? ddo.section_tipo
+		: [ddo.section_tipo];
+	const sections = new Set<string>();
+	for (const entry of entries) {
+		for (const section of judgedSectionsOf(entry, scope.element, isDirectChild, nested) ?? []) {
+			sections.add(section);
+		}
+	}
+	return [...sections];
+}
+
+/** A parent's configured targets at one section: built once per request, charged first. */
+function parentTargetsAt(parentTipo: string, section: string): Promise<readonly string[]> {
 	return memoizedInRequest(
-		`request_config.parent_targets\u0000${parentTipo}\u0000${parentSection}`,
+		`request_config.parent_targets\u0000${parentTipo}\u0000${section}`,
 		async () => {
 			chargeRequestBudget(REQUEST_CONFIG_BUILD_UNITS, 'request_config.parent_targets');
 			const { getElementTargetSectionTipos } = await import('./build.ts');
-			const targets = await getElementTargetSectionTipos(parentTipo, parentSection, 'list');
-			return targets.length > 0 ? targets : null;
+			return getElementTargetSectionTipos(parentTipo, section, 'list');
 		},
 	);
 }
@@ -991,7 +1007,7 @@ async function buildRequestedMap(
 	const dropped: ReportedDdo[] = [];
 	const clamped: ReportedDdo[] = [];
 	const map = collapseRepeatedDdos(rawMap);
-	const parentTargets = parentTargetsOf(map, element.tipo, principal, verdicts);
+	const parentTargets = parentTargetsOf(map, { element, requestedSourceTipo, principal, verdicts });
 	for (const [index, candidate] of map.entries()) {
 		const { outcome, fresh } = await sharedOrBuiltOutcome(candidate, index, outcomes, () => {
 			chargeRequestBudget(1, 'request_config.ddo_map');

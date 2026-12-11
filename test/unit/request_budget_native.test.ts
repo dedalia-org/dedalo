@@ -499,25 +499,51 @@ describe('request weight budget — E2', () => {
 		// request_budget.ts header: a memoized answer must be one no write inside the
 		// request can change, under a key naming every input. A new memo site is a
 		// claim to review — it adds a row here with that claim.
+		// One row per CALL SITE: file, door (the two wrappers or the RequestBudget
+		// methods), the memo key's literal prefix — and the reason names that prefix.
 		const MEMO_SITES: Record<string, string> = {
-			'src/core/relations/request_config/from_rqo.ts memoizedInRequest':
-				'a parent’s configured targets: ontology-derived (no record write changes them); key = parent tipo + section + principal',
-			'src/core/search/conform.ts memoizedForOwner':
-				'search key verdicts (grants, relation components): ontology + profile derived; owner = the search scope / hop floor object, key = section [+ component]',
+			'src/core/relations/request_config/from_rqo.ts memoizedInRequest request_config.parent_targets':
+				'request_config.parent_targets: a parent’s configured targets, ontology-derived (no record write changes them); key = parent tipo + section, principal-independent (the grant is judged before the memo is read)',
+			'src/core/search/conform.ts memoizedForOwner root':
+				'root: the sections of the search mains granted for a root component (ontology + profile derived); owner = the search scope (fixed mains, one principal), key = component',
+			'src/core/search/conform.ts memoizedForOwner relation':
+				'relation: the relation-component verdict of one section (ontology + profile derived); owner = the scope or hop floor object, key = section',
+			'src/core/search/conform.ts memoizedForOwner explicit':
+				'explicit: a from_component grant (ontology + profile derived); owner = the scope or hop floor object, key = section + component',
 		};
 		const root = join(import.meta.dir, '..', '..');
-		const found = new Set<string>();
+		const found: string[] = [];
 		for (const pattern of ['src/**/*.ts', 'tools/**/*.ts']) {
 			for (const file of new Bun.Glob(pattern).scanSync({ cwd: root })) {
 				if (file === 'src/core/api/request_budget.ts') continue;
-				const code = stripComments(readFileSync(join(root, file), 'utf8'));
-				for (const match of code.matchAll(/\b(memoizedInRequest|memoizedForOwner)\(/g)) {
-					found.add(`${file} ${match[1]}`);
+				for (const site of memoSitesIn(readFileSync(join(root, file), 'utf8'))) {
+					found.push(`${file} ${site}`);
 				}
 			}
 		}
-		expect([...found].sort()).toEqual(Object.keys(MEMO_SITES).sort());
-		for (const reason of Object.values(MEMO_SITES)) expect(reason.length).toBeGreaterThan(40);
+		// every call site counted (a second site of one key is a second row to review)
+		expect(found.sort()).toEqual(Object.keys(MEMO_SITES).sort());
+		for (const [site, reason] of Object.entries(MEMO_SITES)) {
+			expect(reason.length).toBeGreaterThan(40);
+			expect(reason.startsWith(`${site.split(' ').at(-1)}:`)).toBe(true);
+		}
+		// planted control: both wrappers and both methods are seen, a commented-out one is not,
+		// an unreadable key is named as such
+		expect(
+			memoSitesIn(
+				[
+					'memoizedInRequest(`a.b\\u0000${x}`, f);',
+					'memoizedForOwner(o, `c\\u0000${y}`, f);',
+					'budget.memoized(`d`, f); budget.memoizedFor(o, key, f);',
+					'// memoizedInRequest(`hidden`, f);',
+				].join('\n'),
+			).sort(),
+		).toEqual([
+			'.memoized d',
+			'.memoizedFor <unresolved key>',
+			'memoizedForOwner c',
+			'memoizedInRequest a.b',
+		]);
 	});
 
 	test('6. the charging sites are WIRED: the DERIVED census equals the declared set (floor + controls)', () => {
@@ -560,6 +586,20 @@ describe('request weight budget — E2', () => {
 		expect(core.match(/chargeChangedData\(dataPayload\.changed_data, '/g)?.length).toBe(3);
 	});
 });
+
+/** The request-memo call sites in one file's code (comments stripped): `<door> <key prefix>`. */
+function memoSitesIn(source: string): string[] {
+	const code = stripComments(source);
+	const sites: string[] = [];
+	for (const match of code.matchAll(
+		/(\bmemoizedInRequest|\bmemoizedForOwner|\.memoizedFor|\.memoized)\(/g,
+	)) {
+		const after = code.slice((match.index ?? 0) + match[0].length).split(/[;{]/)[0] ?? '';
+		const key = /`([A-Za-z_.]+)(?:\\u0000|\$\{|`)/.exec(after);
+		sites.push(`${match[1]} ${key?.[1] ?? '<unresolved key>'}`);
+	}
+	return sites;
+}
 
 /** The labels of every `chargeRequestBudget(<units>, '<label>')` call in `source` (comments stripped). */
 function chargeSitesIn(source: string): string[] {

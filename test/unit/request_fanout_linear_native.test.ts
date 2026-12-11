@@ -33,6 +33,7 @@ import {
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import * as componentKey from '../../src/core/search/component_key.ts';
 import { applyTemporalLiteralChanges } from '../../src/core/section/record/temporal.ts';
+import * as permissions from '../../src/core/security/permissions.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import {
 	ACL_DENIED_COMPONENT,
@@ -292,22 +293,102 @@ describe('request fan-out is linear (C3 S1 sites)', () => {
 			}
 		});
 
-		test('a NESTED parent is not judged at the read section: its targets still resolve for its children', async () => {
-			// DENIED (test91) is unreadable to the non-admin AT test3 — but as a parent
-			// nested under the portal its section is one of the portal's targets, not
-			// test3: refusing it there dropped every child under it.
+		/**
+		 * getElementTargetSectionTipos calls (`tipo@section`) while staging `map`. The
+		 * non-admin reads only test92 at test3; `alsoReadable` (`section/tipo`) widens
+		 * that for one leg — the PORTAL a nested parent hangs from must be readable,
+		 * or its refusal proves nothing about the parent under it.
+		 */
+		const buildsWhileStaging = async (
+			map: unknown[],
+			principal: Principal,
+			alsoReadable: readonly string[] = [],
+		) => {
 			const spy = spyOn(build, 'getElementTargetSectionTipos');
+			const original = permissions.ddoIsAuthorized;
+			const authorize = spyOn(permissions, 'ddoIsAuthorized').mockImplementation(
+				async (who, section, tipo) =>
+					alsoReadable.includes(`${section}/${tipo}`) || original(who, section, tipo),
+			);
 			try {
-				const map = [
-					{ tipo: PORTAL, parent: 'self', section_tipo: SECTION },
-					{ tipo: DENIED, parent: PORTAL, section_tipo: [SECTION] },
-					{ tipo: GRANTED, parent: DENIED },
-				];
-				await stageOneShow(map, nonAdmin);
-				expect(spy.mock.calls.filter((call) => call[0] === DENIED)).toHaveLength(1);
+				const built = await stageOneShow(map, principal);
+				const calls = spy.mock.calls.map((call) => `${call[0]}@${call[1]}`);
+				return { built, calls };
 			} finally {
 				spy.mockRestore();
+				authorize.mockRestore();
 			}
+		};
+
+		// A parent is judged as its OWN ddo is: a nested parent at its parent's targets
+		// (PORTAL test80 → test3, where the non-admin cannot read DENIED). One portal
+		// hop is no way around the refusal, whatever the nested parent declares.
+		for (const [label, nested] of [
+			['undeclared', { tipo: DENIED, parent: PORTAL }],
+			['declared [test3]', { tipo: DENIED, parent: PORTAL, section_tipo: [SECTION] }],
+		] as const) {
+			test(`a NESTED parent (${label}) unreadable at its real section builds nothing; its children drop`, async () => {
+				const { built, calls } = await buildsWhileStaging(
+					[
+						{ tipo: PORTAL, parent: 'self', section_tipo: SECTION },
+						nested,
+						{ tipo: GRANTED, parent: DENIED },
+					],
+					nonAdmin,
+					[`${SECTION}/${PORTAL}`],
+				);
+				expect(calls.filter((call) => call.startsWith(`${DENIED}@`))).toEqual([]);
+				expect(built.filter((ddo) => ddo.parent === DENIED)).toEqual([]);
+				// controls: the portal (readable) is served; the undeclared parent was judged
+				// at the portal's targets (built), the declared one at its own section
+				expect(built.map((ddo) => ddo.tipo)).toContain(PORTAL);
+				expect(calls.includes(`${PORTAL}@${SECTION}`)).toBe(!('section_tipo' in nested));
+			});
+		}
+
+		// Every spelling of a DIRECT child is judged at the read section.
+		for (const [label, direct] of [
+			["parent 'self', no section", { tipo: DENIED, parent: 'self' }],
+			["parent 'self', section 'self'", { tipo: DENIED, parent: 'self', section_tipo: 'self' }],
+			['parent = the read tipo', { tipo: DENIED, parent: SECTION }],
+		] as const) {
+			test(`a DIRECT parent (${label}) unreadable at the read builds nothing`, async () => {
+				const { built, calls } = await buildsWhileStaging(
+					[direct, { tipo: GRANTED, parent: DENIED }],
+					nonAdmin,
+				);
+				expect(calls.filter((call) => call.startsWith(`${DENIED}@`))).toEqual([]);
+				expect(built.filter((ddo) => ddo.parent === DENIED)).toEqual([]);
+			});
+		}
+
+		test('a NESTED parent is built at ITS section (its parent’s target), never the read section', async () => {
+			// test62 is a portal of test3 targeting test65: a parent nested under it
+			// stands at test65 — built there, and its child survives.
+			const { built, calls } = await buildsWhileStaging(
+				[
+					{ tipo: 'test62', parent: 'self', section_tipo: SECTION },
+					{ tipo: PORTAL, parent: 'test62' },
+					{ tipo: GRANTED, parent: PORTAL },
+				],
+				root,
+			);
+			expect(calls).toContain('test62@test3');
+			expect(calls.filter((call) => call.startsWith(`${PORTAL}@`))).toEqual([`${PORTAL}@test65`]);
+			expect(built.filter((ddo) => ddo.tipo === GRANTED && ddo.parent === PORTAL)).toHaveLength(1);
+		});
+
+		test('a parent chain that LOOPS resolves nothing (and terminates)', async () => {
+			const { built, calls } = await buildsWhileStaging(
+				[
+					{ tipo: PORTAL, parent: 'test62' },
+					{ tipo: 'test62', parent: PORTAL },
+					{ tipo: GRANTED, parent: PORTAL },
+				],
+				root,
+			);
+			expect(calls).toEqual([]);
+			expect(built.filter((ddo) => ddo.tipo === GRANTED)).toEqual([]);
 		});
 
 		test('E2: the parent build is charged ONCE (REQUEST_CONFIG_BUILD_UNITS), before it runs', async () => {
@@ -399,6 +480,48 @@ describe('request fan-out is linear (C3 S1 sites)', () => {
 			} finally {
 				calls.mockRestore();
 			}
+		});
+
+		const rootKeySqo = (leaves: number) => ({
+			section_tipo: [SECTION, 'test1', 'test65'],
+			limit: 10,
+			filter: {
+				$or: Array.from({ length: leaves }, (_, index) => ({
+					q: `v${index}`,
+					path: [{ section_tipo: SECTION, component_tipo: 'test52' }],
+				})),
+			},
+		});
+		const rootKeyCalls = async (leaves: number, budget: RequestBudget) => {
+			const calls = spyOn(componentKey, 'searchComponentReadable');
+			try {
+				const outcome = await runWithRequestBudget(budget, () =>
+					withLangs(() => buildSearchSql(rootKeySqo(leaves) as never, { principal: root })),
+				).then(
+					() => 'built',
+					(error: { code?: string; details?: { bound?: string } }) =>
+						`${error.code}:${error.details?.bound}`,
+				);
+				return { outcome, calls: calls.mock.calls.length };
+			} finally {
+				calls.mockRestore();
+			}
+		};
+
+		test('the ROOT key is asked once per (search, component): 50 leaves cost the grant calls of one', async () => {
+			const one = await rootKeyCalls(1, new RequestBudget());
+			expect(one).toEqual({ outcome: 'built', calls: expect.any(Number) });
+			expect(one.calls).toBeGreaterThan(0);
+			expect((await rootKeyCalls(50, new RequestBudget())).calls).toBe(one.calls);
+		});
+
+		test('E2: the root key charges its mains BEFORE the grant work — a budget under them refuses typed, no grant asked', async () => {
+			expect(await rootKeyCalls(1, new RequestBudget(2))).toEqual({
+				outcome: 'request.budget_exceeded:work',
+				calls: 0,
+			});
+			// control: exactly the mains is enough for one leaf
+			expect((await rootKeyCalls(1, new RequestBudget(3))).outcome).toBe('built');
 		});
 
 		test('E2: every locator × keyed section is charged before the key work — past the budget, refused typed', async () => {

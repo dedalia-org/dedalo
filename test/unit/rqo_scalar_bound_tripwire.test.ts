@@ -451,8 +451,7 @@ describe('rqo scalar bound tripwire (audit 2026-08-26 SEC-21)', () => {
 		// see: each such key names WHY its handler, not the schema, judges it. The
 		// structural walk (request_budget.ts) still bounds its size.
 		const UNTYPED_BY_DESIGN: Record<string, string> = {
-			data:
-				'the save payload bag: its shape is the component model’s, judged by the save door (value_shape / itemGate); the walk bounds its depth and changed_data length',
+			data: 'the save payload bag: its shape is the component model’s, judged by the save door (value_shape / itemGate); the walk bounds its depth and changed_data length',
 			mcp_session_id:
 				'dd_mcp_api answers a non-string (a stale client’s null) with mcp.session_invalid — the literal its auto-recovery matches (request_budget_native 4f)',
 			process_id:
@@ -470,9 +469,13 @@ describe('rqo scalar bound tripwire (audit 2026-08-26 SEC-21)', () => {
 					a: z.unknown().optional(),
 					b: z.any().nullish(),
 					c: z.string().max(1).optional(),
+					d: z.unknown().transform((value) => value),
+					e: z.any().catch(null),
+					f: z.lazy(() => z.unknown()),
+					g: z.union([z.string(), z.number()]).nullish(),
 				}).shape,
 			),
-		).toEqual(['a', 'b']);
+		).toEqual(['a', 'b', 'd', 'e', 'f']);
 	});
 
 	test('POSITIVE CONTROL: the walk flags a planted unbounded string', () => {
@@ -795,16 +798,13 @@ describe('rqo scalar bound tripwire (audit 2026-08-26 SEC-21)', () => {
 
 /** The top-level keys of `shape` whose schema (through optional/nullable wrappers) is z.unknown()/z.any(). */
 function untypedKeys(shape: Record<string, unknown>): string[] {
-	const untyped = (schema: unknown): boolean => {
-		const def = (schema as { def?: { type?: string; innerType?: unknown } }).def;
-		if (def === undefined) return false;
-		if (def.type === 'unknown' || def.type === 'any') return true;
-		return ['optional', 'nullable', 'default', 'readonly'].includes(def.type ?? '')
-			? untyped(def.innerType)
-			: false;
-	};
+	// BY BEHAVIOUR, not by wrapper spelling: a key whose schema accepts a value of
+	// every JSON type is untyped, however it is wrapped (pipe, catch, lazy, transform).
+	const PROBES: unknown[] = [{}, [], 1, 'x', true, null];
+	const acceptsAll = (schema: unknown): boolean =>
+		PROBES.every((probe) => (schema as z.ZodType).safeParse(probe).success);
 	return Object.entries(shape)
-		.filter(([, schema]) => untyped(schema))
+		.filter(([, schema]) => acceptsAll(schema))
 		.map(([key]) => key)
 		.sort();
 }
