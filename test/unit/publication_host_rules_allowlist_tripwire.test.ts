@@ -329,8 +329,28 @@ describe('apache: what the allowlist accepts, Apache reads as listed directives 
 		if ((name === 'alias' && !under(args[1])) || (name === '<directory' && !under(args[0]))) {
 			return `a path outside MEDIA_ROOT in '${name}'`;
 		}
+		// mod_alias appends the URI rest to the path: a slash-ended URL with a path that is not serves a
+		// SIBLING of MEDIA_ROOT (/m/_old/x → ROOT_old/x) — the RCY-374 law's Apache twin
+		if (name === 'alias' && (args[0] ?? '').endsWith('/') && !(args[1] ?? '').endsWith('/')) {
+			return `Alias '${args[0]}' appends the URI rest to '${args[1]}'`;
+		}
+		// The VALUES Apache interprets on the remaining listed directives (second review of C7b, S3 #3:
+		// without these a relaxed value rule — SetHandler proxy:…, AddHandler cgi-script, +ExecCGI —
+		// stayed green over all 10 000 texts).
+		const value = VALUE_LAWS[name];
+		if (value !== undefined && !value(args)) return `${name} ${args.join(' ')}`;
 		return null;
 	}
+
+	/** What each listed directive may say, as Apache splits its words (case-insensitive like Apache). */
+	const VALUE_LAWS: Readonly<Record<string, (args: readonly string[]) => boolean>> = {
+		options: (args) => args.length > 0 && args.every((arg) => /^-[A-Za-z]+$/.test(arg)),
+		sethandler: (args) => args.length === 1 && /^none$/i.test(args[0] ?? ''),
+		addhandler: (args) => args.length > 1 && /^default-handler$/i.test(args[0] ?? ''),
+		allowoverride: (args) => args.length === 1 && /^none$/i.test(args[0] ?? ''),
+		require: (args) => args.length === 2 && /^all$/i.test(args[0] ?? '') && /^(granted|denied)$/i.test(args[1] ?? ''),
+		rewriteengine: (args) => args.length === 1 && /^(on|off)$/i.test(args[0] ?? ''),
+	};
 
 	function offence(text: string): string | null {
 		for (const read of apacheReads(text)) {
@@ -381,7 +401,7 @@ describe('apache: what the allowlist accepts, Apache reads as listed directives 
 		const pick = <T>(list: readonly T[]): T => list[Math.floor(random() * list.length)] as T;
 		const sep = (): string => pick(SEPARATORS);
 		const statement = (): string => {
-			switch (Math.floor(random() * 9)) {
+			switch (Math.floor(random() * 10)) {
 				case 0:
 					return `RewriteRule ^(.*)$${sep()}http://169.254.169.254/$1${sep()}[P]${sep()}-`;
 				case 1:
@@ -403,7 +423,12 @@ describe('apache: what the allowlist accepts, Apache reads as listed directives 
 				case 6:
 					return `Require all${sep()}${pick(['granted', 'denied', '"granted"'])}`;
 				case 7:
-					return `Alias /x${sep()}${pick([`"${ROOT}"`, '"/etc"', `${ROOT}/a`])}`;
+					return `Alias ${pick(['/x', '/x/'])}${sep()}${pick([`"${ROOT}"`, `"${ROOT}/"`, '"/etc"', `${ROOT}/a`])}`;
+				case 8:
+					// the handler directives share one slot (the accepted-text floor stays reachable)
+					if (random() < 0.5)
+						return `SetHandler${sep()}${pick(['none', 'none', 'none', '"none"', 'cgi-script', '"proxy:unix:/run/x.sock|fcgi://localhost"', 'none x'])}`;
+					return `AddHandler${sep()}${pick(['default-handler', 'default-handler', 'default-handler', 'cgi-script', '"default-handler"', 'php-script'])}${sep()}.php${pick(['', ' .phtml'])}`;
 				default:
 					return `Options${sep()}-Indexes${sep()}${pick(['-ExecCGI', '+ExecCGI'])}`;
 			}
