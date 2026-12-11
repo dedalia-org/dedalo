@@ -1,0 +1,364 @@
+/**
+ * THE IDENTIFY DOORS NEVER QUOTE A RECORD OUTSIDE THE CALLER'S PROJECTS —
+ * driven through the PRODUCTION record-scope defaults (RCY-428).
+ *
+ * Every other identify gate injects the scope seam OPEN (`scopeRecords:
+ * async (records) => records`, `filterAccessible: allowOnly(...)`) so its
+ * scoring rules can be tested as pure logic, and the one gate that drives the
+ * real defaults (identify_query_budget_native) builds its whole corpus INSIDE
+ * the reader's project — it counts statements, so a mutant that drops the ACL
+ * probe lowers the count and passes. Nothing asserted the OUTCOME: a record in
+ * the same section but in ANOTHER project is absent from what a non-admin gets.
+ * The pool query's projects filter is not enough on its own (match.ts: shared
+ * vocabulary tables are exempt, and it ignores the section grant), so the
+ * per-record scope is the guarantee, and this is its gate.
+ *
+ * Here the seams the scope does NOT depend on are injected (the profile — no
+ * ontology descriptor may be written; the image encoder and the vector store;
+ * the neighbour finder), and the scope seams are the production ones:
+ *   - find_matches: `runMatches: findMatches` with its default
+ *     `filterAccessible` (`filterReadableRecords`);
+ *   - identify_by_image: `filterAccessible: aclFilterCandidates` on the hits and
+ *     `scopeRecords: scopeRecordHits` on the Type records the answer quotes;
+ *   - get_proposals: `proposeElements` with its default access filter on the
+ *     voting neighbours.
+ * Each leg runs as the synthetic non-admin reader (one project) and as root,
+ * whose answer CONTAINS the out-of-project record — the control that proves
+ * the situation would have shown it.
+ *
+ * Situation: scratch `test3` records (the reader's grants: test3 + test92),
+ * in the reader's project or in project 1, plus one `test2` record (no grant)
+ * in the reader's project — the candidate only the per-record scope refuses —
+ * swept after.
+ */
+
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { proposeElements } from '../../src/ai/identify/propose.ts';
+import type { MultimodalEmbeddingProvider } from '../../src/ai/rag/multimodal_embedding_provider.ts';
+import type { Candidate } from '../../src/ai/rag/types.ts';
+import type { ApiRequestContext } from '../../src/core/api/dispatch.ts';
+import {
+	buildFindMatches,
+	buildGetProposals,
+	buildIdentifyByImage,
+	defaultIdentifyApiDeps,
+	defaultIdentifyByImageDeps,
+	defaultIdentifyProposalsDeps,
+} from '../../src/core/api/handlers/dd_identify_api.ts';
+import type { Rqo } from '../../src/core/concepts/rqo.ts';
+import type { Criterion, IdentificationProfile } from '../../src/core/identify/types.ts';
+import type { Principal } from '../../src/core/security/permissions.ts';
+import {
+	ACL_NON_ADMIN_USER_ID,
+	ACL_PROJECT_ID,
+	installAclIdentityFixture,
+	removeAclIdentityFixture,
+} from '../helpers/acl_identity_fixture.ts';
+import { DB_READY } from '../helpers/db_ready.ts';
+import {
+	cleanScratchRecord,
+	createScratchRecord,
+	ensureCanonicalTest3,
+} from '../helpers/test_data.ts';
+
+const SECTION = 'test3';
+/** The one component the reader may read (acl_identity_fixture grants test3 + test3.test92). */
+const LINK = 'test92';
+const FILTER = 'test101';
+/** A project the reader does not hold. */
+const FOREIGN_PROJECT = 1;
+
+const READER: Principal = {
+	userId: ACL_NON_ADMIN_USER_ID,
+	isGlobalAdmin: false,
+	isDeveloper: false,
+};
+const ROOT: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
+
+// find_matches: a seed and two candidates sharing one nonce value.
+const MATCH_SEED = 946771;
+const MATCH_IN = 946772;
+const MATCH_OUT = 946773;
+const MATCH_NONCE = { section_tipo: 'dd64', section_id: '946799' };
+/**
+ * A candidate the POOL admits and only the record scope refuses: a record of
+ * `test2` — a section the reader holds no grant on — inside the reader's OWN
+ * project (test2's filter is test41). The pool query's projects filter passes it
+ * and says nothing about the section grant (match.ts filterReadableRecords).
+ */
+const OTHER_SECTION = 'test2';
+const OTHER_FILTER = 'test41';
+const MATCH_UNGRANTED = 946781;
+// identify_by_image: two hits; the in-project hit links two Types.
+const IMAGE_HIT_IN = 946774;
+const TYPE_IN = 946775;
+const TYPE_OUT = 946776;
+const IMAGE_HIT_OUT = 946777;
+// get_proposals: a seed with a gap, two neighbours voting different values.
+const PROPOSE_SEED = 946778;
+const PROPOSE_IN = 946779;
+const PROPOSE_OUT = 946780;
+const VOTE_IN = { section_tipo: 'dd64', section_id: '946791' };
+const VOTE_OUT = { section_tipo: 'dd64', section_id: '946792' };
+
+const ALL_IDS = [
+	MATCH_SEED,
+	MATCH_IN,
+	MATCH_OUT,
+	IMAGE_HIT_IN,
+	TYPE_IN,
+	TYPE_OUT,
+	IMAGE_HIT_OUT,
+	PROPOSE_SEED,
+	PROPOSE_IN,
+	PROPOSE_OUT,
+];
+
+function linkCriterion(id: string, path: Criterion['path']): Criterion {
+	return {
+		id,
+		label: id,
+		path,
+		role: 'identifying',
+		weight: 1,
+		mode: 'same_locator',
+		required: false,
+	};
+}
+
+function profile(
+	id: string,
+	criteria: Criterion[],
+	typeSectionTipo: string | null = null,
+): IdentificationProfile {
+	return {
+		id,
+		label: id,
+		sectionTipos: [SECTION],
+		typeSectionTipo,
+		previewComponent: null,
+		criteria,
+		thresholds: { sameType: 0.9, candidate: 0.5 },
+		exactSetIdentity: false,
+	};
+}
+
+const OWN_LINK = [{ section_tipo: SECTION, component_tipo: LINK }];
+const MATCH_PROFILE: IdentificationProfile = {
+	...profile('scope_match', [linkCriterion('link', OWN_LINK)]),
+	sectionTipos: [SECTION, OTHER_SECTION],
+};
+/** A Type is another test3 record, reached through test92 (typeLinkCandidates' rule). */
+const TYPE_PROFILE = profile(
+	'scope_type',
+	[linkCriterion('type', [...OWN_LINK, { section_tipo: SECTION, component_tipo: LINK }])],
+	SECTION,
+);
+const PROPOSE_PROFILE = profile('scope_propose', [linkCriterion('link', OWN_LINK)]);
+
+function projectFilter(projectId: number, filterTipo = FILTER) {
+	return [
+		{
+			id: 1,
+			type: 'dd675',
+			section_id: String(projectId),
+			section_tipo: 'dd153',
+			from_component_tipo: filterTipo,
+		},
+	];
+}
+
+function links(targets: { section_tipo: string; section_id: string }[]) {
+	return targets.map((target, index) => ({
+		id: index + 1,
+		type: 'dd151',
+		...target,
+		from_component_tipo: LINK,
+	}));
+}
+
+async function record(
+	sectionId: number,
+	projectId: number,
+	linked: { section_tipo: string; section_id: string }[] = [],
+): Promise<void> {
+	const relation: Record<string, unknown> = { [FILTER]: projectFilter(projectId) };
+	if (linked.length > 0) relation[LINK] = links(linked);
+	await createScratchRecord(SECTION, sectionId, { relation });
+}
+
+const own = (sectionId: number) => ({ section_tipo: SECTION, section_id: String(sectionId) });
+
+beforeAll(async () => {
+	if (DB_READY) {
+		await ensureCanonicalTest3();
+		await installAclIdentityFixture();
+		for (const id of ALL_IDS) await cleanScratchRecord(SECTION, id);
+		await cleanScratchRecord(OTHER_SECTION, MATCH_UNGRANTED);
+		await createScratchRecord(OTHER_SECTION, MATCH_UNGRANTED, {
+			relation: {
+				[OTHER_FILTER]: projectFilter(ACL_PROJECT_ID, OTHER_FILTER),
+				[LINK]: links([MATCH_NONCE]),
+			},
+		});
+		await record(MATCH_SEED, ACL_PROJECT_ID, [MATCH_NONCE]);
+		await record(MATCH_IN, ACL_PROJECT_ID, [MATCH_NONCE]);
+		await record(MATCH_OUT, FOREIGN_PROJECT, [MATCH_NONCE]);
+		await record(IMAGE_HIT_IN, ACL_PROJECT_ID, [own(TYPE_IN), own(TYPE_OUT)]);
+		await record(TYPE_IN, ACL_PROJECT_ID);
+		await record(TYPE_OUT, FOREIGN_PROJECT);
+		await record(IMAGE_HIT_OUT, FOREIGN_PROJECT);
+		await record(PROPOSE_SEED, ACL_PROJECT_ID);
+		await record(PROPOSE_IN, ACL_PROJECT_ID, [VOTE_IN]);
+		await record(PROPOSE_OUT, FOREIGN_PROJECT, [VOTE_OUT]);
+	}
+}, 60_000);
+
+afterAll(async () => {
+	if (DB_READY) {
+		for (const id of ALL_IDS) await cleanScratchRecord(SECTION, id);
+		await cleanScratchRecord(OTHER_SECTION, MATCH_UNGRANTED);
+		await removeAclIdentityFixture();
+	}
+}, 60_000);
+
+const rqo = (options: Record<string, unknown>): Rqo => ({ options }) as unknown as Rqo;
+const ctx = (principal: Principal): ApiRequestContext =>
+	({
+		requestId: 'identify_scope_native',
+		clientIp: '127.0.0.1',
+		session: null,
+		csrfCandidate: null,
+		principal,
+	}) as ApiRequestContext;
+
+/** The answer's `data`, asserted to be a success first. */
+function dataOf(result: unknown): Record<string, unknown> {
+	const { body } = result as { body: { ok?: boolean; data?: Record<string, unknown> } };
+	expect(body.ok, JSON.stringify(result).slice(0, 400)).toBe(true);
+	return body.data ?? {};
+}
+
+const idsOf = (rows: unknown): number[] =>
+	((rows as { section_id: number }[] | undefined) ?? []).map((row) => Number(row.section_id));
+
+/* ── find_matches ─────────────────────────────────────────────────────────── */
+
+const findMatchesAs = (principal: Principal) =>
+	buildFindMatches({
+		...defaultIdentifyApiDeps(),
+		loadProfile: async () => MATCH_PROFILE,
+		resolveThumbs: async () => new Map(),
+	})(rqo({ section_tipo: SECTION, section_id: MATCH_SEED }), ctx(principal));
+
+/* ── identify_by_image ────────────────────────────────────────────────────── */
+
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]).toString(
+	'base64',
+);
+
+function imageHit(sectionId: number, distance: number): Candidate {
+	return {
+		sectionTipo: SECTION,
+		sectionId,
+		componentTipo: LINK,
+		lang: 'lg-nolan',
+		chunkIndex: 0,
+		sourceText: 'a coin',
+		sourceKind: 'image_visual',
+		modality: 'image',
+		egressClass: 'public',
+		parentKey: `${SECTION}_${sectionId}`,
+		chunkMeta: { contributors: [{ componentTipo: LINK, sectionTipos: [SECTION], gated: [] }] },
+		distance,
+	};
+}
+
+const fakeEncoder: MultimodalEmbeddingProvider = {
+	embedImage: async () => [[1, 0, 0]],
+	embedTextForImageSearch: async () => [],
+	dimension: () => 3,
+	model: () => 'fake-multimodal',
+	provider: () => 'local',
+	isExternal: () => false,
+};
+
+const identifyByImageAs = (principal: Principal) => {
+	const production = defaultIdentifyByImageDeps();
+	return buildIdentifyByImage({
+		...production,
+		ragEnabled: () => true,
+		mediaEnabled: () => true,
+		config: () => ({ ...production.config(), mediaEnabled: true, imageEgressPolicy: 'local_only' }),
+		buildProvider: () => fakeEncoder,
+		queryImagePartition: async () => [imageHit(IMAGE_HIT_IN, 0.1), imageHit(IMAGE_HIT_OUT, 0.2)],
+		labelComponent: async () => null,
+		loadProfile: async () => TYPE_PROFILE,
+		requireToolGrant: async () => {},
+		chargeVision: async () => {},
+	})(rqo({ image: PNG, section_tipo: SECTION }), ctx(principal));
+};
+
+/* ── get_proposals ────────────────────────────────────────────────────────── */
+
+const getProposalsAs = (principal: Principal) =>
+	buildGetProposals({
+		...defaultIdentifyProposalsDeps(),
+		loadProfile: async () => PROPOSE_PROFILE,
+		// The neighbours are handed in (no vector store); their ACCESS is proposeElements'
+		// own default filter — the seam under test.
+		runNeighbourVote: (input) =>
+			proposeElements({
+				...input,
+				findNeighbours: async () => ({
+					source: 'structural',
+					reason: 'injected neighbours (identify_scope_native)',
+					neighbours: [
+						{ sectionTipo: SECTION, sectionId: PROPOSE_IN, weight: 1, thumbUrl: null },
+						{ sectionTipo: SECTION, sectionId: PROPOSE_OUT, weight: 1, thumbUrl: null },
+					],
+				}),
+			}),
+	})(rqo({ section_tipo: SECTION, section_id: PROPOSE_SEED }), ctx(principal));
+
+describe.if(DB_READY)('identify doors: the production record scope (RCY-428)', () => {
+	test('find_matches: an out-of-project candidate and one in an ungranted section are absent for the reader; root sees both', async () => {
+		const reader = dataOf(await findMatchesAs(READER));
+		const root = dataOf(await findMatchesAs(ROOT));
+		// the controls: the situation does put both in front of a caller who may read them
+		expect(idsOf(root.results)).toEqual(expect.arrayContaining([MATCH_OUT, MATCH_UNGRANTED]));
+		expect(idsOf(reader.results)).toContain(MATCH_IN); // the reader does score
+		const body = JSON.stringify(reader);
+		for (const hidden of [MATCH_OUT, MATCH_UNGRANTED]) {
+			expect(idsOf(reader.results)).not.toContain(hidden);
+			expect(body).not.toContain(String(hidden));
+		}
+	}, 30_000);
+
+	test('identify_by_image: neither an out-of-project hit nor an out-of-project Type is quoted', async () => {
+		const reader = dataOf(await identifyByImageAs(READER));
+		const root = dataOf(await identifyByImageAs(ROOT));
+		const typesOf = (data: Record<string, unknown>) =>
+			((data.results as { section_id: number; types: { section_id: number }[] }[]) ?? [])
+				.filter((row) => row.section_id === IMAGE_HIT_IN)
+				.flatMap((row) => row.types.map((type) => type.section_id));
+		// the controls: root gets both hits and both Types
+		expect(idsOf(root.results)).toEqual(expect.arrayContaining([IMAGE_HIT_IN, IMAGE_HIT_OUT]));
+		expect(typesOf(root)).toEqual(expect.arrayContaining([TYPE_IN, TYPE_OUT]));
+		// the reader: the in-project hit and Type only
+		expect(idsOf(reader.results)).toEqual([IMAGE_HIT_IN]);
+		expect(typesOf(reader)).toEqual([TYPE_IN]);
+		const body = JSON.stringify(reader);
+		expect(body).not.toContain(String(IMAGE_HIT_OUT));
+		expect(body).not.toContain(String(TYPE_OUT));
+	}, 30_000);
+
+	test('get_proposals: an out-of-project neighbour casts no vote; root counts it', async () => {
+		const reader = JSON.stringify(dataOf(await getProposalsAs(READER)));
+		const root = JSON.stringify(dataOf(await getProposalsAs(ROOT)));
+		expect(root).toContain(VOTE_OUT.section_id); // the control
+		expect(reader).toContain(VOTE_IN.section_id); // the reader does get a proposal
+		expect(reader).not.toContain(VOTE_OUT.section_id);
+		expect(reader).not.toContain(String(PROPOSE_OUT));
+	}, 30_000);
+});
