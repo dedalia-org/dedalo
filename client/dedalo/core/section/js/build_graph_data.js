@@ -587,6 +587,15 @@ export const fetch_section_datum = async function(self, section_tipo, section_id
 
 
 /**
+* SECTION_TERMS_BATCH
+* Locators per get_section_terms request: the server's MAX_TERM_LOCATORS
+* (src/core/api/handlers/section_terms.ts).
+*/
+const SECTION_TERMS_BATCH = 1000
+
+
+
+/**
 * FETCH_SECTION_TERMS
 * Batch-resolve authoritative display terms for a set of records via the
 * `get_section_terms` API endpoint — one HTTP request for the entire graph.
@@ -637,24 +646,36 @@ export const fetch_section_terms = async function(self, locators) {
 			return {}
 		}
 
-		const rqo = {
-			action		: 'get_section_terms',
-			locators	: ar_locators
-		}
 		// match the displayed data lang when available; server defaults otherwise
 		const lang = self?.lang || self?.rqo?.source?.lang || null
-		if (lang) {
-			rqo.lang = lang
+
+		// One request per SECTION_TERMS_BATCH locators: the server resolves at most
+		// that many per request (section_terms.ts MAX_TERM_LOCATORS) and the parse
+		// door refuses a body past its array bound, so a large graph sent whole was
+		// half-labelled or not labelled at all. Sequential: a big graph must not
+		// flood the server with parallel term reads.
+		const terms = {}
+		for (let start = 0; start < ar_locators.length; start += SECTION_TERMS_BATCH) {
+			const rqo = {
+				action		: 'get_section_terms',
+				locators	: ar_locators.slice(start, start + SECTION_TERMS_BATCH)
+			}
+			if (lang) {
+				rqo.lang = lang
+			}
+
+			const api_response = await data_manager.request({ body : rqo })
+
+			if (SHOW_DEBUG===true && request_failed(api_response)) {
+				console.warn('[build_graph_data.fetch_section_terms] failed:', api_response.error)
+			}
+
+			const result = response_data(api_response)
+			if (result && typeof result === 'object') {
+				Object.assign(terms, result)
+			}
 		}
-
-		const api_response = await data_manager.request({ body : rqo })
-
-		if (SHOW_DEBUG===true && request_failed(api_response)) {
-			console.warn('[build_graph_data.fetch_section_terms] failed:', api_response.error)
-		}
-
-		const result = response_data(api_response)
-		return (result && typeof result === 'object') ? result : {}
+		return terms
 
 	} catch (error) {
 		console.error('[build_graph_data.fetch_section_terms] error:', error)

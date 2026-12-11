@@ -226,8 +226,14 @@ export const OPTIONS_KEY_BUDGETS: Readonly<Record<string, { bytes: number; reaso
 };
 
 /** The serialized ceiling that applies to one key of `options`. */
+/** The budget `key` declares, by OWN property only (never one inherited from Object.prototype). */
+function declaredOptionsBudget(key: string): { bytes: number; reason: string } | undefined {
+	return Object.hasOwn(OPTIONS_KEY_BUDGETS, key) ? OPTIONS_KEY_BUDGETS[key] : undefined;
+}
+
 export function optionsKeyBudget(key: string): number {
-	return OPTIONS_KEY_BUDGETS[key]?.bytes ?? SCALAR_BOUNDS.optionsBytes;
+	// OWN keys only: `constructor`/`toString`/`__proto__` are not declared budgets.
+	return declaredOptionsBudget(key)?.bytes ?? SCALAR_BOUNDS.optionsBytes;
 }
 
 /**
@@ -254,7 +260,7 @@ function optionsBagViolation(bag: Record<string, unknown>): string | null {
 	if (Object.keys(bag).length > SCALAR_BOUNDS.optionsKeys) return 'options: too many keys';
 	const remainder: Record<string, unknown> = {};
 	for (const [key, value] of Object.entries(bag)) {
-		const declared = OPTIONS_KEY_BUDGETS[key];
+		const declared = declaredOptionsBudget(key);
 		if (declared === undefined) {
 			remainder[key] = value;
 			continue;

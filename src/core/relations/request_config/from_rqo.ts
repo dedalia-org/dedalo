@@ -166,6 +166,18 @@
  *    ONE bounded report line, like the drops — 2048 ddos with `limit: 1e9`
  *    make one line, not 2048.
  *
+ * ONE ENTRY PER DDO, AND THE BUILD IS CHARGED (RCY-002/003/004, E2). A client
+ * map that repeats a ddo VERBATIM is collapsed to its first copy BEFORE any work
+ * (collapseRepeatedDdos): an identical copy adds no column, and 2047 copies of
+ * one heavy ddo multiplied every per-row cost under every count. Copies that
+ * differ in anything (a section, a limit, a view) stay distinct entries, judged
+ * one by one as before — their weight is what the request budget bounds. Each
+ * FRESH ddo build charges the request
+ * budget one unit, and a parent component's configured targets (an undeclared
+ * grandchild's judgement, RCX-016) are resolved ONCE per (parent, section) per
+ * request — only for a parent that passes validation and the actor's grant —
+ * at REQUEST_CONFIG_BUILD_UNITS each.
+ *
  * WHAT 'self' NAMES. For a SECTION element PHP resolves it to the section
  * tipo itself — exact port. For a COMPONENT element PHP would write the
  * COMPONENT tipo into section_tipo (`$new_ddo->section_tipo = $this->tipo`),
@@ -175,6 +187,7 @@
  * (`RqoElement.kind`), so this never guesses.
  */
 
+import { chargeRequestBudget, memoizedInRequest } from '../../api/request_budget.ts';
 import type { Ddo } from '../../concepts/ddo.ts';
 import { SCALAR_BOUNDS } from '../../concepts/scalar_bounds.ts';
 import {
@@ -791,24 +804,114 @@ type ParentTargets = (parentTipo: unknown) => Promise<readonly string[] | null>;
 const NO_PARENT_TARGETS: ParentTargets = async () => null;
 
 /**
+ * What one request_config build of an element costs the request budget (E2):
+ * a whole explicit build — sqo section enrichment, every show ddo, possibly an
+ * uncached field_value scan — not a per-item step. 1 000 of them exhaust the
+ * default budget.
+ */
+export const REQUEST_CONFIG_BUILD_UNITS = 1000;
+
+/**
  * The parent-target resolver of ONE client map (RCX-016): the parent ddo is
  * looked up in the same map; its section is its declared plain section, else
  * the read's (`ownerSection`); its targets are its OWN ontology config's
  * (build.ts getElementTargetSectionTipos) — never the client's.
+ *
+ * RCY-003: it was a `rawMap.find` plus a full, uncached request_config build PER
+ * GRANDCHILD (× every target of a component-sourced read), for ANY tipo the map
+ * named — even one the actor cannot read. Now: the map is indexed once; a parent
+ * that fails validation or the actor's grant at its section resolves NO targets
+ * (its grandchildren are unjudgeable and dropped, and no config of an unjudged
+ * tipo is built); the build runs once per (parent, section) — per map, and per
+ * REQUEST across the targets of one read (memoizedInRequest) — charged
+ * REQUEST_CONFIG_BUILD_UNITS before it runs.
  */
-function parentTargetsOf(rawMap: readonly unknown[], ownerSection: string): ParentTargets {
-	return async (parentTipo) => {
-		if (typeof parentTipo !== 'string') return null;
-		const parent = rawMap.find((raw) => isObjectBlock(raw) && raw.tipo === parentTipo);
-		// an orphan (its parent is not in the map) is never expanded: the element, as ever
-		if (parent === undefined) return [ownerSection];
-		const declared = (parent as { section_tipo?: unknown }).section_tipo;
-		const parentSection =
-			typeof declared === 'string' && declared !== 'self' ? declared : ownerSection;
-		const { getElementTargetSectionTipos } = await import('./build.ts');
-		const targets = await getElementTargetSectionTipos(parentTipo, parentSection, 'list');
-		return targets.length > 0 ? targets : null;
+function parentTargetsOf(
+	rawMap: readonly unknown[],
+	ownerSection: string,
+	principal: Principal | undefined,
+	verdicts: GrantVerdicts,
+): ParentTargets {
+	const byTipo = new Map<string, Record<string, unknown>>();
+	for (const raw of rawMap) {
+		// the FIRST entry naming a tipo is its parent, as `find` answered
+		if (isObjectBlock(raw) && typeof raw.tipo === 'string' && !byTipo.has(raw.tipo)) {
+			byTipo.set(raw.tipo, raw);
+		}
+	}
+	const resolved = new Map<string, Promise<readonly string[] | null>>();
+	return (parentTipo) => {
+		if (typeof parentTipo !== 'string') return Promise.resolve(null);
+		let held = resolved.get(parentTipo);
+		if (held === undefined) {
+			held = judgedParentTargets(
+				byTipo.get(parentTipo),
+				parentTipo,
+				ownerSection,
+				principal,
+				verdicts,
+			);
+			resolved.set(parentTipo, held);
+		}
+		return held;
 	};
+}
+
+/** A parent that passes validation and, for a principal, the read grant at its section. */
+async function parentAdmitted(
+	parent: Record<string, unknown>,
+	parentTipo: string,
+	parentSection: string,
+	principal: Principal | undefined,
+	verdicts: GrantVerdicts,
+): Promise<boolean> {
+	if ('why' in (await validateRequestedDdo(parent))) return false;
+	return principal === undefined || allReadable(principal, [parentSection], parentTipo, verdicts);
+}
+
+/** One parent's targets (see parentTargetsOf); `parent` undefined = an orphan. */
+async function judgedParentTargets(
+	parent: Record<string, unknown> | undefined,
+	parentTipo: string,
+	ownerSection: string,
+	principal: Principal | undefined,
+	verdicts: GrantVerdicts,
+): Promise<readonly string[] | null> {
+	// an orphan (its parent is not in the map) is never expanded: the element, as ever
+	if (parent === undefined) return [ownerSection];
+	const declared = parent.section_tipo;
+	const parentSection =
+		typeof declared === 'string' && declared !== 'self' ? declared : ownerSection;
+	if (!(await parentAdmitted(parent, parentTipo, parentSection, principal, verdicts))) return null;
+	return memoizedInRequest(
+		`request_config.parent_targets\u0000${parentTipo}\u0000${parentSection}`,
+		async () => {
+			chargeRequestBudget(REQUEST_CONFIG_BUILD_UNITS, 'request_config.parent_targets');
+			const { getElementTargetSectionTipos } = await import('./build.ts');
+			const targets = await getElementTargetSectionTipos(parentTipo, parentSection, 'list');
+			return targets.length > 0 ? targets : null;
+		},
+	);
+}
+
+/**
+ * ONE ENTRY PER DDO (RCY-002/004): a client map with its VERBATIM repeats
+ * collapsed to their first copy before any work — see the module header.
+ * Linear: one serialization per entry. Deterministic, so the indexes of a
+ * per-target loop's shared outcomes stay aligned across targets.
+ */
+function collapseRepeatedDdos(rawMap: readonly unknown[]): unknown[] {
+	const seen = new Set<string>();
+	const map: unknown[] = [];
+	for (const candidate of rawMap) {
+		const key = isObjectBlock(candidate) ? JSON.stringify(candidate) : null;
+		if (key !== null) {
+			if (seen.has(key)) continue;
+			seen.add(key);
+		}
+		map.push(candidate);
+	}
+	return map;
 }
 
 /**
@@ -871,18 +974,20 @@ async function buildRequestedMap(
 	const built: ConsolidatedDdo[] = [];
 	const dropped: ReportedDdo[] = [];
 	const clamped: ReportedDdo[] = [];
-	const parentTargets = parentTargetsOf(rawMap, element.tipo);
-	for (const [index, candidate] of rawMap.entries()) {
-		const { outcome, fresh } = await sharedOrBuiltOutcome(candidate, index, outcomes, () =>
-			buildRequestedDdo(
+	const map = collapseRepeatedDdos(rawMap);
+	const parentTargets = parentTargetsOf(map, element.tipo, principal, verdicts);
+	for (const [index, candidate] of map.entries()) {
+		const { outcome, fresh } = await sharedOrBuiltOutcome(candidate, index, outcomes, () => {
+			chargeRequestBudget(1, 'request_config.ddo_map');
+			return buildRequestedDdo(
 				candidate,
 				requestedSourceTipo,
 				element,
 				principal,
 				verdicts,
 				parentTargets,
-			),
-		);
+			);
+		});
 		// a shared outcome's drop / clamp was reported by the target that built it
 		if (fresh) noteOutcomeIssue(outcome, candidate, dropped, clamped);
 		if (!('why' in outcome)) built.push(outcome.ddo);

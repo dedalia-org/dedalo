@@ -29,10 +29,10 @@ import {
 	boundedShortName,
 	SCALAR_BOUNDS,
 } from './scalar_bounds.ts';
+import { wireSqoSchema } from './sqo.ts';
 
 /** A language code as the engine names it: `lg-` + a lowercase code (`lg-spa`, `lg-nolan`). */
 export const LANG_CODE_GRAMMAR = /^lg-[a-z]{2,8}$/;
-import { wireSqoSchema } from './sqo.ts';
 
 /**
  * The request target: what model/record/mode the action operates on.
@@ -416,12 +416,20 @@ export const rqoSchema = z
 		 *  - `locators`/`scope`/`lang`: dd_core_api get_section_terms (the graph
 		 *    view's batch term read; build_graph_data.js). `lang` is a language CODE
 		 *    (`lg-` + letters) — anything else is not a language.
-		 *  - `mcp_session_id`: dd_mcp_api's MCP session echo.
+		 *  - `mcp_session_id`: dd_mcp_api's MCP session echo; `process_id` /
+		 *    `update_rate`: the process-status and cancel streams (diffusion
+		 *    actions, api/process_status.ts). Each HANDLER judges these three's
+		 *    type and answers its own contract for a wrong one (mcp.session_invalid
+		 *    for a stale MCP client's null id — what its auto-recovery matches; the
+		 *    terminal SSE chunk for a missing process id), so the schema declares
+		 *    them without a type: their size is the parse door's structural walk's.
 		 */
 		locators: z.array(z.unknown()).max(SCALAR_BOUNDS.listEntries).optional(),
 		scope: boundedIdentifier().nullish(),
 		lang: boundedLang().regex(LANG_CODE_GRAMMAR).optional(),
-		mcp_session_id: boundedLabel().optional(),
+		mcp_session_id: z.unknown().optional(),
+		process_id: z.unknown().optional(),
+		update_rate: z.unknown().optional(),
 	})
 	.passthrough();
 

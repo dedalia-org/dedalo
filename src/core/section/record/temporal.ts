@@ -57,6 +57,7 @@
  * Gate: test/unit/temporal_instance_tripwire.test.ts.
  */
 
+import { chargeRequestBudget } from '../../api/request_budget.ts';
 import type { ApiResult } from '../../api/response.ts';
 import type { Rqo, RqoSource } from '../../concepts/rqo.ts';
 import { isConsultationOnlySection } from '../../concepts/section.ts';
@@ -74,12 +75,7 @@ import {
 	mergeRelationChips,
 	resolveRelationEcho,
 } from './resolve_echo.ts';
-import {
-	type ChangedDataItem,
-	getIdFromKey,
-	isLangSlicedModel,
-	unnamedRemoveRefusal,
-} from './save_component.ts';
+import { type ChangedDataItem, isLangSlicedModel, unnamedRemoveRefusal } from './save_component.ts';
 import { saveRequestLang } from './save_request_lang.ts';
 
 /**
@@ -109,14 +105,42 @@ const TEMPORAL_ACTIONS: ReadonlySet<string> = new Set([
  * (import_scc_tripwire). This module owns the BEHAVIOUR; rqo.ts owns the flag.
  */
 
-/** Next in-memory item id (the engine's counter never runs — nothing persists). */
-function nextItemId(items: unknown[]): number {
-	return (
-		(items as { id?: unknown }[]).reduce(
-			(max, item) => Math.max(max, Number(item?.id ?? 0) || 0),
-			0,
-		) + 1
-	);
+/** The highest in-memory item id held (the engine's counter never runs — nothing persists). */
+function maxItemId(items: readonly { id?: unknown }[]): number {
+	let max = 0;
+	for (const item of items) max = Math.max(max, Number(item?.id ?? 0) || 0);
+	return max;
+}
+
+/**
+ * The shared-id lookup of `getIdFromKey` (save_component.ts — PHP get_id_from_key),
+ * with its lang grouping built ONCE for the whole array instead of once per
+ * id-less item (RCY-013: that was a second O(n²) beside the id max). Same answer:
+ * the first other-language group whose item at `index` carries a positive id;
+ * the group holds the item OBJECTS, so an id minted earlier in the loop is seen,
+ * exactly as the per-call rebuild saw it.
+ */
+function sharedIdAtPosition(
+	items: readonly Record<string, unknown>[],
+	skipLang: string,
+): (index: number) => number | null {
+	const grouped = new Map<string, Record<string, unknown>[]>();
+	for (const item of items) {
+		const itemLang = typeof item.lang === 'string' ? item.lang : null;
+		if (itemLang === null || itemLang === skipLang) continue;
+		const group = grouped.get(itemLang);
+		if (group === undefined) grouped.set(itemLang, [item]);
+		else group.push(item);
+	}
+	return (index) => {
+		for (const group of grouped.values()) {
+			const id = group[index]?.id ?? null;
+			const numeric =
+				typeof id === 'number' ? id : typeof id === 'string' ? Number(id) : Number.NaN;
+			if (Number.isFinite(numeric) && Math.trunc(numeric) > 0) return Math.trunc(numeric);
+		}
+		return null;
+	};
 }
 
 /**
@@ -197,10 +221,16 @@ export function applyTemporalLiteralChanges(
 	// tries the SHARED id at the same position in the sibling languages (PHP
 	// :4110-4126 get_id_from_key), so a first translation reuses its siblings' id
 	// instead of orphaning itself behind a fresh one.
+	//
+	// LINEAR (RCY-013): the running max is computed ONCE and incremented per mint —
+	// it was a full-array reduce per id-less item, O(n²) synchronous on a READ-level
+	// door. A shared id is an existing item's, so it never exceeds the running max.
+	chargeRequestBudget(items.length, 'temporal.literal_mint');
+	let nextId = maxItemId(items);
+	const sharedAt = langSliced ? sharedIdAtPosition(items, effectiveLang) : () => null;
 	items.forEach((item, index) => {
 		if (item.id !== undefined && item.id !== null && item.id !== '') return;
-		const shared = langSliced ? getIdFromKey(items, index, [effectiveLang]) : null;
-		item.id = shared ?? nextItemId(items);
+		item.id = sharedAt(index) ?? ++nextId;
 	});
 
 	return { ok: true, items };

@@ -278,13 +278,53 @@ function collectArrays(schema: unknown, path: string, seen: Set<unknown>): Array
 const arrays = collectArrays(rqoSchema, 'rqo', new Set());
 
 /**
- * Top-level rqo keys a source file reads through a type cast — `(rqo as { k?: … }).k` —
- * the spelling a handler uses for a key the schema does not declare.
+ * Every top-level rqo key a source file READS, whatever the spelling: `rqo.k`,
+ * `rqo?.k`, `rqo['k']`, the inline cast `(rqo as {…}).k`, a cast ALIAS
+ * (`const body = rqo as unknown as {…}; body.k` — the most common spelling of
+ * an undeclared read) and destructuring (`const { k } = rqo`). Comments and
+ * string literals are blanked first, so a `rqo.ts` in prose is not a read.
  */
-function castTopLevelReads(source: string): string[] {
-	return [...source.matchAll(/\(\s*rqo\s+as\s+\{[^}]*\}\s*\)\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)/g)].map(
-		(match) => match[1] as string,
-	);
+function topLevelRqoReads(raw: string): string[] {
+	const source = raw
+		.replace(/\/\*[\s\S]*?\*\//g, ' ')
+		.replace(/(^|[^:\\])\/\/.*$/gm, '$1')
+		.replace(/'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`/g, "''");
+	const names = new Set(['rqo']);
+	for (const match of source.matchAll(
+		/\b(?:const|let)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*rqo\s+as\b/g,
+	)) {
+		names.add(match[1] as string);
+	}
+	const keys: string[] = [];
+	const push = (match: RegExpMatchArray) => keys.push(match[1] as string);
+	for (const name of names) {
+		for (const match of source.matchAll(
+			new RegExp(`(?<![\\w$.])${name}\\s*\\??\\.\\s*([A-Za-z_]\\w*)`, 'g'),
+		))
+			push(match);
+		for (const match of source.matchAll(
+			new RegExp(`(?<![\\w$.])${name}\\s*(?:\\?\\.)?\\[\\s*''\\s*\\]`, 'g'),
+		)) {
+			keys.push(`<computed ${match[0]}>`);
+		}
+		for (const match of source.matchAll(
+			new RegExp(`\\b(?:const|let)\\s*\\{([^}]*)\\}\\s*=\\s*${name}\\b(?!\\s*\\.)`, 'g'),
+		)) {
+			for (const part of (match[1] as string).split(',')) {
+				const key = (part.split(/[:=]/)[0] as string).trim();
+				if (key !== '' && !key.startsWith('...')) keys.push(key);
+			}
+		}
+	}
+	for (const match of source.matchAll(/\(\s*rqo\s+as\s+[^()]*\)\s*\??\.\s*([A-Za-z_]\w*)/g))
+		push(match);
+	return keys;
+}
+
+/** Every tool server source, anchored at the repo root (never the process cwd). */
+function toolServerFiles(): string[] {
+	const root = join(import.meta.dir, '..', '..');
+	return [...new Bun.Glob('tools/*/server/**/*.ts').scanSync({ cwd: root, absolute: true })];
 }
 
 /** A valid, ordinary RQO — the control that must keep parsing. */
@@ -343,7 +383,10 @@ describe('rqo scalar bound tripwire (audit 2026-08-26 SEC-21)', () => {
 
 	test('E2: every ARRAY in the request contract declares a maximum (census + floor)', () => {
 		// Floor: the RQO + SQO + DDO schemas held 14 arrays when this leg was written.
-		expect(arrays.length, `only ${arrays.length} arrays reached — the walk is not reaching the RQO tree`).toBeGreaterThan(10);
+		expect(
+			arrays.length,
+			`only ${arrays.length} arrays reached — the walk is not reaching the RQO tree`,
+		).toBeGreaterThan(10);
 		const paths = arrays.map((node) => node.path);
 		expect(paths.some((path) => path.includes('.sqo.filter'))).toBe(true);
 		expect(paths.some((path) => path.includes('ddo_map'))).toBe(true);
@@ -356,32 +399,51 @@ describe('rqo scalar bound tripwire (audit 2026-08-26 SEC-21)', () => {
 		// POSITIVE CONTROL: a planted unbounded array is found.
 		const planted = z.object({ ok: z.array(z.string().max(1)).max(3), bad: z.array(z.number()) });
 		const found = collectArrays(planted, 'p', new Set());
-		expect(found.filter((node) => node.maximum === null).map((node) => node.path)).toEqual(['p.bad']);
+		expect(found.filter((node) => node.maximum === null).map((node) => node.path)).toEqual([
+			'p.bad',
+		]);
 	});
 
 	test('E2: no source reads an UNDECLARED top-level rqo key through the passthrough hole (RCY-001)', () => {
-		const declared = new Set(Object.keys((rqoSchema as unknown as { shape: Record<string, unknown> }).shape));
+		const declared = new Set(
+			Object.keys((rqoSchema as unknown as { shape: Record<string, unknown> }).shape),
+		);
 		// src/ (the handlers included) + every tool server: wherever an rqo is read.
-		const toolServers = [...new Bun.Glob('tools/*/server/**/*.ts').scanSync({ absolute: true })];
+		const toolServers = toolServerFiles();
+		expect(toolServers.length).toBeGreaterThan(20);
 		const files = [...engineSourceFiles(), ...toolServers];
-		expect(files.length).toBeGreaterThan(100);
 		const undeclared: string[] = [];
-		let castReads = 0;
+		let reads = 0;
 		for (const path of files) {
-			for (const key of castTopLevelReads(readFileSync(path, 'utf8'))) {
-				castReads += 1;
+			for (const key of topLevelRqoReads(readFileSync(path, 'utf8'))) {
+				reads += 1;
 				if (!declared.has(key)) undeclared.push(`${basename(path)}: rqo.${key}`);
 			}
 		}
-		// the census reaches the reads it exists for (get_section_terms, dd_mcp_api)
-		expect(castReads).toBeGreaterThan(3);
+		// the census reaches the engine's rqo reads (hundreds: source, sqo, options…)
+		expect(reads).toBeGreaterThan(200);
 		expect(
 			undeclared,
-			`undeclared top-level rqo key(s) read by a handler — declare each in rqoSchema with a bound: ${undeclared.join(', ')}`,
+			`undeclared top-level rqo key(s) read — declare each in rqoSchema with a bound: ${[...new Set(undeclared)].join(', ')}`,
 		).toEqual([]);
-		// POSITIVE CONTROL
-		expect(castTopLevelReads('const x = (rqo as { flood?: unknown }).flood;')).toEqual(['flood']);
+		// POSITIVE CONTROLS — every spelling of an undeclared read is seen…
+		const planted = [
+			'const x = (rqo as { flood?: unknown }).flood;',
+			'const body = rqo as unknown as { flood?: unknown };\nconst y = body.flood;',
+			'const y = rqo.flood ?? rqo?.flood;',
+			"const z = rqo['flood'];",
+			'const { flood, source } = rqo;',
+		];
+		for (const sample of planted) {
+			const found = topLevelRqoReads(sample);
+			expect(
+				found.some((key) => key === 'flood' || key.startsWith('<computed')),
+				sample,
+			).toBe(true);
+		}
 		expect(declared.has('flood')).toBe(false);
+		// …and prose or a string naming one is not.
+		expect(topLevelRqoReads("// see rqo.flood\nconst m = 'rqo.flood';")).toEqual([]);
 	});
 
 	test('POSITIVE CONTROL: the walk flags a planted unbounded string', () => {

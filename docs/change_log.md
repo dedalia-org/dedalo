@@ -202,7 +202,7 @@ Merged since the last release; these ship with the next one.
 
 - **One oversized API request can no longer freeze or exhaust the server before it is refused.**
 
-    Every API request was limited in size (8 MB for a logged-in user), but not in shape: a request of a few megabytes holding millions of tiny items made the server spend seconds and gigabytes of memory checking it, freezing every other user, before it was refused. Each request is now measured before anything else is done with it — how many values it holds, how deeply they nest, how long its longest list is and how much text it carries — and one past a limit is refused at once with a "request exceeds its budget" message. Each request also has a work budget: what it asks the server to do is counted before it is done, and a request that asks for too much is refused instead of running for minutes. The limits are configuration keys (`SERVER_REQUEST_MAX_NODES`, `SERVER_REQUEST_MAX_DEPTH`, `SERVER_REQUEST_MAX_ARRAY`, `SERVER_REQUEST_MAX_STRING_BYTES`, `SERVER_REQUEST_WORK_UNITS`) far above anything the application sends; an installation with a legitimate need raises the key the message names.
+    Every API request was limited in size (8 MB for a logged-in user), but not in shape: a request of a few megabytes holding millions of tiny items made the server spend seconds and gigabytes of memory checking it, freezing every other user, before it was refused. Each request is now measured before anything else is done with it — how many values it holds, how deeply they nest, how long its longest list is and how much text it carries — and one past a limit is refused at once with a "request exceeds its budget" message. Each request also has a work budget: what it asks the server to do is counted before it is done, and a request that asks for too much is refused instead of running for minutes. The limits are configuration keys (`SERVER_REQUEST_MAX_NODES`, `SERVER_REQUEST_MAX_DEPTH`, `SERVER_REQUEST_MAX_ARRAY`, `SERVER_REQUEST_MAX_STRING_BYTES`, `SERVER_REQUEST_WORK_UNITS`) far above anything the application sends; an installation with a legitimate need raises the key the message names. The values a save carries (a profile's whole permission matrix, a long transcription) are not counted against these shape limits — only their size and the work they cause are. Requests that named the same column many times, or a list of new entries without ids, are now handled in time proportional to their size instead of its square; and the relation graph view now labels graphs of any size (it asked for every label in one request, and past 1000 nodes some or all labels stayed provisional).
 
     Wire contract: `WC-2026-12-11-request-weight-budget`.
 
@@ -529,7 +529,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-publication-api-v2-resolve-paths-and-columns`.
 
-??? note "Wire contract — 24 entries"
+??? note "Wire contract — 25 entries"
 
     - `WC-2026-12-11-ai-usage-billed-total`
     - `WC-2026-12-11-boot-unread-data-version`
@@ -542,6 +542,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-identify-vision-record-egress`
     - `WC-2026-12-11-image-request-run-door`
     - `WC-2026-12-11-media-access-mode-superuser-door`
+    - `WC-2026-12-11-media-served-tree-allowlist`
     - `WC-2026-12-11-media-streams-named-entries`
     - `WC-2026-12-11-publication-agent-media-markers-paged`
     - `WC-2026-12-11-publication-api-v2-batch-stops-inline`

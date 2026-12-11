@@ -10,26 +10,40 @@
  * WHAT THIS GATE MEASURES — outcomes:
  *  1. The SHIPPED defaults are E2's (the catalog, not this machine).
  *  2. The structural walk refuses each bound, names it, and admits a body at
- *     the bound; the `options` per-key carve-out holds (an image attachment's
- *     bytes are its own budget's, never the 4 MiB text budget's).
+ *     the bound. The PAYLOAD bags (`data`, the `options` values) are checked
+ *     for depth only, while the `options` key count/names and the
+ *     `data.changed_data` length stay charged — and the engine's own largest
+ *     bodies pass (a profile's ~12 000-entry permission matrix, a 5 000-child
+ *     save_order, a 5 MiB transcription), which the first cut refused.
  *  3. The walk's COST is the policy's, not the body's: a 4M-element body and a
  *     1M-element body are refused in the same (tiny) time.
  *  4. THE REAL DOOR (`handleRequest`): an 8 MiB authenticated body of 4M
  *     numbers under `$and`, `select` or `filter_by_locators` answers
  *     `request.budget_exceeded`, within a wall-time and RSS bound the old door
  *     broke by orders of magnitude. An ordinary authenticated read still runs.
+ *     A DEAD session's refused body answers auth.not_logged (the relogin
+ *     path), never the budget refusal. And the WORK bound reaches the wire:
+ *     an 8 MiB save value of 4M items passes the walk (payload) and is
+ *     refused by the save door's charge, `bound: 'work'`, before any work.
  *  5. The work budget: charges accumulate per request, past the budget the
  *     typed refusal; two concurrent requests never share a budget or a memo;
- *     outside a request a charge is a no-op; a bad charge is an invariant.
+ *     outside a request a charge is a no-op; a bad charge is an invariant;
+ *     DETACHED work (a job a handler submits) leaves the request's budget.
+ *  6. The charging sites are wired: a census of every declared fan-out site (a
+ *     floor under the outcome legs of request_fanout_linear_native and 4e).
  *
  * MUTATIONS (measured): drop `assertRequestStructure` from server.ts → leg 4
- * red on all three bodies (the `.max()`es alone do not bound a `z.unknown`
- * subtree: the `data` and `options` legs); drop `.max` on `$and` with the walk
- * in place → still green (the walk is the bound; the census in
- * rqo_scalar_bound_tripwire is what reds that).
+ * red (the `.max()`es alone do not bound a `z.unknown` subtree: the `data`
+ * and `props` bodies); drop `.max` on `$and` with the walk in place → still
+ * green (the walk is the bound; the census in rqo_scalar_bound_tripwire is
+ * what reds that); drop the dead-session ternary → 4c red; drop the
+ * `runWithRequestBudget` wrap in server.ts → 4e red; drop the
+ * `runOutsideRequestBudget` in runDetachedFromTransaction → 5c red.
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { SERVER_KEYS as SERVER } from '../../src/config/catalog/server.ts';
 import {
 	assertRequestStructure,
@@ -41,7 +55,19 @@ import {
 	requestStructureLimits,
 	runWithRequestBudget,
 } from '../../src/core/api/request_budget.ts';
-import { createSession, destroySession, SESSION_COOKIE } from '../../src/core/security/session_store.ts';
+import securityAccessSample from '../../src/core/components/component_security_access/samples/api_data.json';
+import {
+	boundedOptionsBag,
+	optionsKeyBudget,
+	SCALAR_BOUNDS,
+} from '../../src/core/concepts/scalar_bounds.ts';
+import { runDetachedFromTransaction } from '../../src/core/db/postgres.ts';
+import {
+	createSession,
+	destroySession,
+	getSession,
+	SESSION_COOKIE,
+} from '../../src/core/security/session_store.ts';
 
 const CTX = { requestId: 'request-budget', startedAt: 0 };
 
@@ -108,7 +134,13 @@ describe('request weight budget — E2', () => {
 			'depth',
 		);
 		// nodes: five arrays of 10 under one object = 1 + 5 + 50 > 50
-		const many = { a: Array(10).fill(1), b: Array(10).fill(1), c: Array(10).fill(1), d: Array(10).fill(1), e: Array(10).fill(1) };
+		const many = {
+			a: Array(10).fill(1),
+			b: Array(10).fill(1),
+			c: Array(10).fill(1),
+			d: Array(10).fill(1),
+			e: Array(10).fill(1),
+		};
 		expect(at(() => assertRequestStructure(many, SMALL))?.bound).toBe('nodes');
 		// string bytes: values AND keys, in UTF-8 (a 2-byte letter counts 2)
 		expect(at(() => assertRequestStructure({ k: 'a'.repeat(99) }, SMALL))).toBeNull();
@@ -123,34 +155,106 @@ describe('request weight budget — E2', () => {
 		);
 	});
 
-	test('2b. the options carve-out: a declared-budget key’s text is its own budget’s, nothing else is', () => {
-		const image = 'A'.repeat(500);
-		// options.image / options.images declare their own budget (OPTIONS_KEY_BUDGETS)
-		expect(refusalOf(() => assertRequestStructure({ options: { image } }, SMALL))).toBeNull();
-		const deeper = { ...SMALL, maxDepth: 5 };
+	test('2b. payload bags: depth only inside `data` and the `options` values; their structural facts charged', () => {
+		const text = 'A'.repeat(500);
+		const wide = Array(11).fill(1);
+		// inside the payload: no string, array or node bound…
+		expect(
+			refusalOf(() => assertRequestStructure({ options: { image: text, other: text } }, SMALL)),
+		).toBeNull();
+		expect(
+			refusalOf(() => assertRequestStructure({ options: { ar_locators: wide } }, SMALL)),
+		).toBeNull();
+		const deep = { ...SMALL, maxDepth: 6 };
 		expect(
 			refusalOf(() =>
-				assertRequestStructure({ options: { images: [{ data_base64: image }] } }, deeper),
+				assertRequestStructure({ data: { changed_data: [{ value: wide, text }] } }, deep),
 			),
 		).toBeNull();
-		// …an undeclared options key, a nested `options`, or `data` are charged
-		expect(refusalOf(() => assertRequestStructure({ options: { other: image } }, SMALL))?.bound).toBe(
-			'string_bytes',
+		expect(refusalOf(() => assertRequestStructure({ data: wide }, SMALL))).toBeNull();
+		// …but DEPTH is (root 1, bag 2: `{data:{a:{b:{c:1}}}}` puts `1` at depth 5)
+		expect(refusalOf(() => assertRequestStructure({ data: { a: { b: 1 } } }, SMALL))).toBeNull();
+		expect(
+			refusalOf(() => assertRequestStructure({ data: { a: { b: { c: 1 } } } }, SMALL))?.bound,
+		).toBe('depth');
+		expect(refusalOf(() => assertRequestStructure({ options: { k: [[[1]]] } }, SMALL))?.bound).toBe(
+			'depth',
+		);
+		// the structural facts stay charged: the options key COUNT and NAMES (zod iterates them)…
+		const manyKeys: Record<string, number> = {};
+		for (let index = 0; index < 11; index += 1) manyKeys[`k${index}`] = index;
+		expect(refusalOf(() => assertRequestStructure({ options: manyKeys }, SMALL))?.bound).toBe(
+			'array',
 		);
 		expect(
-			refusalOf(() => assertRequestStructure({ data: { options: { image } } }, SMALL))?.bound,
+			refusalOf(() => assertRequestStructure({ options: { ['k'.repeat(101)]: 1 } }, SMALL))?.bound,
 		).toBe('string_bytes');
-		// …and the carve-out is for TEXT only: the declared key's width and depth still count
+		// …and the save loop's own fan-out, the changed_data LENGTH
 		expect(
-			refusalOf(() => assertRequestStructure({ options: { images: Array(11).fill(1) } }, SMALL))
-				?.bound,
+			refusalOf(() => assertRequestStructure({ data: { changed_data: wide } }, SMALL))?.bound,
 		).toBe('array');
+		// a payload bag is the ROOT's only: a nested `data`/`options` is structure
+		expect(
+			refusalOf(() => assertRequestStructure({ source: { data: { k: text } } }, SMALL))?.bound,
+		).toBe('string_bytes');
+	});
+
+	test('2c. the engine’s own largest legitimate bodies pass the shipped limits', () => {
+		const limits = requestStructureLimits();
+		// a profile's whole permission matrix (component_security_access set_data)
+		const matrix = (
+			securityAccessSample as { datalist: { tipo: string; section_tipo: string }[] }
+		).datalist.map((entry) => ({ tipo: entry.tipo, section_tipo: entry.section_tipo, value: 2 }));
+		expect(matrix.length).toBeGreaterThan(10_000);
+		const profileSave = {
+			action: 'save',
+			dd_api: 'dd_core_api',
+			source: {
+				tipo: 'dd774',
+				section_tipo: 'dd234',
+				section_id: '1',
+				model: 'component_security_access',
+			},
+			data: { changed_data: [{ action: 'set_data', key: 0, value: matrix }] },
+		};
+		expect(
+			refusalOf(() => assertRequestStructure(JSON.parse(JSON.stringify(profileSave)), limits)),
+		).toBeNull();
+		// a thesaurus parent's every child (dd_ts_api save_order)
+		const children = Array.from({ length: 5000 }, (_, index) => ({
+			section_tipo: 'test52',
+			section_id: String(index + 1),
+		}));
+		const saveOrder = {
+			action: 'save_order',
+			dd_api: 'dd_ts_api',
+			options: { ar_locators: children },
+		};
+		expect(refusalOf(() => assertRequestStructure(saveOrder, limits))).toBeNull();
+		// a long transcription (a text_area value past the 4 MiB string budget)
+		const transcription = {
+			action: 'save',
+			data: { changed_data: [{ action: 'update', key: 0, value: 'x'.repeat(5 * 1024 * 1024) }] },
+		};
+		expect(refusalOf(() => assertRequestStructure(transcription, limits))).toBeNull();
+	});
+
+	test('2d. an options budget is an OWN key: Object.prototype names are ordinary keys', () => {
+		for (const key of ['constructor', 'toString', '__proto__', 'valueOf']) {
+			expect(optionsKeyBudget(key), key).toBe(SCALAR_BOUNDS.optionsBytes);
+		}
+		const bag = JSON.parse(`{"constructor":"${'a'.repeat(SCALAR_BOUNDS.optionsBytes + 1)}"}`);
+		expect(boundedOptionsBag().safeParse(bag).success).toBe(false);
+		expect(optionsKeyBudget('image')).toBeGreaterThan(SCALAR_BOUNDS.optionsBytes);
 	});
 
 	test('3. the walk costs the policy, not the body: 1M and 4M elements are refused alike, at once', () => {
 		const limits = requestStructureLimits();
 		const time = (size: number): number => {
-			const body = { action: 'read', sqo: { section_tipo: 'x', filter: { $and: Array(size).fill(1) } } };
+			const body = {
+				action: 'read',
+				sqo: { section_tipo: 'x', filter: { $and: Array(size).fill(1) } },
+			};
 			const started = performance.now();
 			expect(refusalOf(() => assertRequestStructure(body, limits))?.bound).toBe('array');
 			return performance.now() - started;
@@ -177,6 +281,7 @@ describe('request weight budget — E2', () => {
 			select: `{"action":"read","dd_api":"dd_core_api","sqo":{"section_tipo":"test3","select":[${four}]}}`,
 			pins: `{"action":"read","dd_api":"dd_core_api","sqo":{"section_tipo":"test3","filter_by_locators":[${four}]}}`,
 			// z.unknown subtrees: no schema .max() can reach them — only the walk does
+			// (the changed_data LENGTH is structure: the save loop's own fan-out)
 			data: `{"action":"save","dd_api":"dd_core_api","data":{"changed_data":[${four}]}}`,
 			props: `{"action":"read","dd_api":"dd_core_api","source":{"properties":{"x":[${four}]}}}`,
 		};
@@ -187,7 +292,9 @@ describe('request weight budget — E2', () => {
 			const started = performance.now();
 			const response = await handleRequest(post(body, cookie), CTX);
 			const elapsed = performance.now() - started;
-			const envelope = (await response.json()) as { error?: { code?: string; details?: { bound?: string } } };
+			const envelope = (await response.json()) as {
+				error?: { code?: string; details?: { bound?: string } };
+			};
 			expect(envelope.error?.code, name).toBe('request.budget_exceeded');
 			expect(envelope.error?.details?.bound, name).toBe('array');
 			expect(response.status, name).toBe(400);
@@ -204,6 +311,49 @@ describe('request weight budget — E2', () => {
 			CTX,
 		);
 		expect(response.status).toBe(200);
+	});
+
+	test('4c. a DEAD session’s refused body answers auth.not_logged (the relogin path), never the budget', async () => {
+		const { handleRequest } = await import('../../src/server.ts');
+		const token = createSession(-1, 'root', true);
+		destroySession(token);
+		const and = `[${'1,'.repeat(2000)}1]`;
+		const body = `{"action":"read","dd_api":"dd_core_api","sqo":{"section_tipo":"test3","filter":{"$and":${and}}}}`;
+		const dead = (await (
+			await handleRequest(post(body, `${SESSION_COOKIE}=${token}`), CTX)
+		).json()) as {
+			error?: { code?: string };
+		};
+		expect(dead.error?.code).toBe('auth.not_logged');
+		// control: the same body on a LIVE session is the budget refusal
+		const live = (await (await handleRequest(post(body, liveCookie()), CTX)).json()) as {
+			error?: { code?: string; details?: { bound?: string } };
+		};
+		expect(live.error?.code).toBe('request.budget_exceeded');
+		expect(live.error?.details?.bound).toBe('array');
+	});
+
+	test('4e. the WORK bound reaches the wire: a 4M-item save value passes the walk, the save door refuses it', async () => {
+		const { handleRequest } = await import('../../src/server.ts');
+		const four = `${'1,'.repeat(4_000_000 - 1)}1`;
+		const token = createSession(-1, 'root', true);
+		tokens.push(token);
+		const csrf = getSession(token)?.csrfToken ?? '';
+		// a TEMPORAL source (WC-059): nothing is ever persisted on this path
+		const body =
+			`{"action":"save","dd_api":"dd_core_api","csrf_token":"${csrf}",` +
+			'"source":{"tipo":"test52","section_tipo":"test3",' +
+			`"section_id":"tmp","model":"component_input_text","is_temporal":true},"data":{"changed_data":[{"action":"set_data","key":0,"value":[${four}]}]}}`;
+		expect(body.length).toBeLessThan(8 * 1024 * 1024);
+		const started = performance.now();
+		const response = await handleRequest(post(body, `${SESSION_COOKIE}=${token}`), CTX);
+		const envelope = (await response.json()) as {
+			error?: { code?: string; details?: { bound?: string } };
+		};
+		expect(envelope.error?.code).toBe('request.budget_exceeded');
+		expect(envelope.error?.details?.bound).toBe('work');
+		expect(response.status).toBe(400);
+		expect(performance.now() - started).toBeLessThan(1500);
 	});
 
 	test('5a. the work budget: charges accumulate per request; past it the typed refusal', () => {
@@ -250,5 +400,48 @@ describe('request weight budget — E2', () => {
 		expect(two.spent).toBe(6);
 		// one computation per request, never one shared across them
 		expect(computed).toBe(2);
+	});
+
+	test('5c. DETACHED work (a job a handler submits) leaves the request’s budget and memo', async () => {
+		const budget = new RequestBudget(10);
+		let computed = 0;
+		const compute = async (): Promise<number> => ++computed;
+		const seen = await runWithRequestBudget(budget, async () => {
+			await memoizedInRequest('k', compute);
+			// the one detach door every job and worker uses (db/postgres.ts)
+			return runDetachedFromTransaction(async () => {
+				await Bun.sleep(1);
+				chargeRequestBudget(10 ** 12, 'job'); // no caller to bound: a no-op
+				await memoizedInRequest('k', compute); // recomputed, never the request's answer
+				return currentRequestBudget();
+			});
+		});
+		expect(seen).toBeUndefined();
+		expect(budget.spent).toBe(0);
+		expect(computed).toBe(2);
+	});
+
+	test('6. the charging sites are WIRED: every declared fan-out charges (census, floor)', () => {
+		// Each leg of request_fanout_linear_native / leg 4e measures one site's OUTCOME;
+		// this census is the floor under them: a site whose charge is deleted is red
+		// here even where no outcome leg reaches it. A new charging site adds a row.
+		const SITES: readonly [string, string][] = [
+			['src/core/api/handlers/dd_core_api.ts', 'dd_core_api.${door}.changed_data'],
+			['src/core/section/record/temporal.ts', "'temporal.literal_mint'"],
+			['src/core/relations/request_config/explicit.ts', "'request_config.get_ddo_map'"],
+			['src/core/relations/request_config/from_rqo.ts', "'request_config.ddo_map'"],
+			['src/core/relations/request_config/from_rqo.ts', "'request_config.parent_targets'"],
+		];
+		const root = join(import.meta.dir, '..', '..');
+		for (const [file, site] of SITES) {
+			const source = readFileSync(join(root, file), 'utf8');
+			expect(
+				source.includes(`chargeRequestBudget(`) && source.includes(site),
+				`${file}: ${site}`,
+			).toBe(true);
+		}
+		// the save door charges at all three of its doors (persisted, temporal, non-record)
+		const core = readFileSync(join(root, 'src/core/api/handlers/dd_core_api.ts'), 'utf8');
+		expect(core.match(/chargeChangedData\(dataPayload\.changed_data, '/g)?.length).toBe(3);
 	});
 });

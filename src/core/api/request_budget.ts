@@ -39,13 +39,19 @@
  * 4 MiB of strings, 1 000 000 work units. An installation that legitimately needs
  * more raises the key; the refusal names it.
  *
- * WHAT THE STRUCTURAL WALK DOES NOT CHARGE. The string bytes of an `options` key
- * that declares its own, larger, measured budget (`OPTIONS_KEY_BUDGETS`: the
- * assistant's image attachments, identification-by-photograph). The law of the
- * parse door is that a door's bound is never tighter than the behaviour a
- * handler declares it accepts (`scalar_bounds.ts`); those keys are still bounded
- * by their own budget in the schema, and their nodes, arrays and depth ARE
- * charged here.
+ * WHAT THE STRUCTURAL WALK BOUNDS — the STRUCTURE the schema types, not the
+ * PAYLOAD it carries. The two opaque bags of the RQO, `data` (a save's values)
+ * and the VALUES of `options` (each api class's own parameters), are `z.unknown()`
+ * to zod — no per-element validation cost to protect — and their legitimate
+ * size is the data itself: a profile's whole permission matrix (~12 000 entries,
+ * component_security_access set_data), a thesaurus parent's every child
+ * (dd_ts_api save_order), a long transcription. Charging them against the
+ * structural bounds refused the engine's own client. So inside them only DEPTH
+ * is checked (a zero-allocation walk); their SIZE is bounded by the body byte cap
+ * and the options budgets (`scalar_bounds.ts`), and what a handler DOES with them
+ * by the work budget (a save charges every change and every value item). Two
+ * structural facts about them stay charged: the `options` key count and key
+ * names, and the LENGTH of `data.changed_data` (the save loop's own fan-out).
  *
  * Gates: test/unit/request_budget_native.test.ts (walk + budget + the parse door
  * heap/time leg); test/unit/rqo_scalar_bound_tripwire.test.ts (every array
@@ -54,7 +60,6 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { readNumber } from '../../config/readers.ts';
-import { OPTIONS_KEY_BUDGETS } from '../concepts/scalar_bounds.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 
 /** Which bound a refused request broke (the wire `details.bound`). */
@@ -121,14 +126,10 @@ export function requestBudgetExceeded(
 // 1. THE STRUCTURAL WALK
 // ---------------------------------------------------------------------------
 
-/**
- * One pending value of the walk. `chargeStrings` is false only under an
- * `options` key with its own declared budget (see the header).
- */
+/** One pending value of the walk. */
 interface WalkFrame {
 	readonly value: unknown;
 	readonly depth: number;
-	readonly chargeStrings: boolean;
 }
 
 /** The running tallies of one walk, checked at every step. */
@@ -150,7 +151,7 @@ export function assertRequestStructure(
 	limits: RequestStructureLimits = CONFIGURED_LIMITS,
 ): void {
 	const tally: WalkTally = { nodes: 1, stringBytes: 0 };
-	const stack: WalkFrame[] = [{ value: body, depth: 1, chargeStrings: true }];
+	const stack: WalkFrame[] = [{ value: body, depth: 1 }];
 	while (stack.length > 0) {
 		const frame = stack.pop() as WalkFrame;
 		if (frame.depth > limits.maxDepth) throw requestBudgetExceeded('depth', limits.maxDepth);
@@ -167,7 +168,7 @@ function visitValue(
 ): void {
 	const { value } = frame;
 	if (typeof value === 'string') {
-		if (frame.chargeStrings) chargeString(value, tally, limits);
+		chargeString(value, tally, limits);
 		return;
 	}
 	if (value === null || typeof value !== 'object') return;
@@ -179,8 +180,8 @@ function visitValue(
 }
 
 /**
- * Charge an object's members and push them. The ROOT `options` bag's members
- * are pushed by `pushOptionsMembers` instead: the per-key string carve-out.
+ * Charge an object's members and push them. The ROOT payload bags (`data`, the
+ * `options` values) are not pushed: `chargePayloadBag` checks them (see the header).
  */
 function pushMembers(
 	record: Record<string, unknown>,
@@ -194,32 +195,70 @@ function pushMembers(
 	for (const key of keys) {
 		chargeString(key, tally, limits);
 		const child = record[key];
-		if (frame.depth === 1 && key === 'options' && isPlainObject(child)) {
-			if (2 > limits.maxDepth) throw requestBudgetExceeded('depth', limits.maxDepth);
-			pushOptionsMembers(child, stack, tally, limits);
+		if (frame.depth === 1 && (key === 'options' || key === 'data')) {
+			chargePayloadBag(key, child, tally, limits);
 			continue;
 		}
-		stack.push({ value: child, depth: frame.depth + 1, chargeStrings: frame.chargeStrings });
+		stack.push({ value: child, depth: frame.depth + 1 });
 	}
 }
 
 /**
- * The root `options` bag (depth 2): a member whose key declares its own budget
- * (`OPTIONS_KEY_BUDGETS`) is walked WITHOUT charging its strings — see the
- * header. Its width, nodes and depth are charged like any other.
+ * A root payload bag (depth 2): `options` charges its key count and key names
+ * (zod iterates them), `data` the length of its `changed_data` (the save loop's
+ * fan-out); every value inside is checked for DEPTH only.
  */
-function pushOptionsMembers(
+function chargePayloadBag(
+	key: 'options' | 'data',
+	bag: unknown,
+	tally: WalkTally,
+	limits: RequestStructureLimits,
+): void {
+	if (isPlainObject(bag)) {
+		if (key === 'options') chargeOptionsKeys(bag, tally, limits);
+		else chargeChangedDataLength(bag, tally, limits);
+	}
+	assertPayloadDepth(bag, 2, limits.maxDepth);
+}
+
+/** The `options` bag's key count and key names (zod iterates them). */
+function chargeOptionsKeys(
 	bag: Record<string, unknown>,
-	stack: WalkFrame[],
 	tally: WalkTally,
 	limits: RequestStructureLimits,
 ): void {
 	const keys = Object.keys(bag);
 	chargeWidth(keys.length, tally, limits);
-	for (const key of keys) {
-		chargeString(key, tally, limits);
-		const declared = OPTIONS_KEY_BUDGETS[key] !== undefined;
-		stack.push({ value: bag[key], depth: 3, chargeStrings: !declared });
+	for (const member of keys) chargeString(member, tally, limits);
+}
+
+/** The length of `data.changed_data`: the save loop's own fan-out. */
+function chargeChangedDataLength(
+	bag: Record<string, unknown>,
+	tally: WalkTally,
+	limits: RequestStructureLimits,
+): void {
+	if (Array.isArray(bag.changed_data)) chargeWidth(bag.changed_data.length, tally, limits);
+}
+
+/**
+ * DEPTH of a payload value, nothing else: a recursion bounded by `maxDepth`
+ * (it stops at the first value past it), allocating nothing — O(the payload),
+ * which the body byte cap bounds.
+ */
+function assertPayloadDepth(value: unknown, depth: number, maxDepth: number): void {
+	if (depth > maxDepth) throw requestBudgetExceeded('depth', maxDepth);
+	if (value !== null && typeof value === 'object') assertChildrenDepth(value, depth + 1, maxDepth);
+}
+
+/** A container's children, one level deeper (see assertPayloadDepth). */
+function assertChildrenDepth(container: object, depth: number, maxDepth: number): void {
+	if (Array.isArray(container)) {
+		for (const item of container) assertPayloadDepth(item, depth, maxDepth);
+		return;
+	}
+	for (const member in container) {
+		assertPayloadDepth((container as Record<string, unknown>)[member], depth, maxDepth);
 	}
 }
 
@@ -233,7 +272,7 @@ function pushChildren(
 ): void {
 	chargeWidth(items.length, tally, limits);
 	for (const item of items) {
-		stack.push({ value: item, depth: frame.depth + 1, chargeStrings: frame.chargeStrings });
+		stack.push({ value: item, depth: frame.depth + 1 });
 	}
 }
 
@@ -276,7 +315,16 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  * for derivations a fan-out would otherwise repeat per item (a parent's
  * configured targets, once per (parent, section) instead of once per
  * grandchild × target — RCY-003). Request-scoped by construction: it dies with
- * the request, so it can never serve one caller's answer to another.
+ * the request, so it can never serve one caller's answer to another. It is NOT
+ * invalidated by a write, so it holds only answers a request's own writes
+ * cannot change (ontology/configuration derivations), and its key names every
+ * input the answer depends on.
+ *
+ * DETACHED WORK LEAVES IT. A background job a handler submits outlives the
+ * request; it must not charge (nor read the memo of) a request that has
+ * already answered. The detach door of db/postgres.ts (the one every job and
+ * worker uses) runs its work through `runOutsideRequestBudget`; server-built
+ * work is unbudgeted (see the header).
  */
 export class RequestBudget {
 	#spent = 0;
@@ -320,6 +368,11 @@ const budgetStore = new AsyncLocalStorage<RequestBudget>();
 /** Run `fn` with `budget` as the request's budget (the parse door; gates). */
 export function runWithRequestBudget<T>(budget: RequestBudget, fn: () => T): T {
 	return budgetStore.run(budget, fn);
+}
+
+/** Run `fn` OUTSIDE any request budget — the detach door's half (see RequestBudget). */
+export function runOutsideRequestBudget<T>(fn: () => T): T {
+	return budgetStore.exit(fn);
 }
 
 /** The open request's budget, or undefined outside a request. */
