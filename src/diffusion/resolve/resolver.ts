@@ -64,7 +64,6 @@ import {
 	tipoBelongsToSection,
 } from '../../core/ontology/resolver.ts';
 import { getSectionMapValue } from '../../core/ontology/section_map.ts';
-import { getChildren } from '../../core/relations/children.ts';
 import { pointerIsExistenceOnly } from '../../core/relations/config_children.ts';
 import {
 	componentLocators,
@@ -75,7 +74,7 @@ import {
 	readsComputedLocators,
 	relationIndexQuestion,
 } from '../../core/relations/locator_source.ts';
-import { getParents, getParentsRecursive } from '../../core/relations/parent.ts';
+import { getParentsRecursive } from '../../core/relations/parent.ts';
 import { externalTargetRecord } from '../../core/relations/relation_core.ts';
 import {
 	EmissionContext,
@@ -156,6 +155,7 @@ import type { RewriterEnv } from './rewriters.ts';
 import { buildRewriterFns } from './rewriters.ts';
 import { refuseSecretValuePublication } from './secret_value_refusal.ts';
 import { readMatrixRecords, selectRecordBatches } from './selection.ts';
+import { mapParentToNorder } from './sibling_order.ts';
 import type { ExtraStepFn, FieldTransformSpec, MergeColumnRef } from './transform.ts';
 import { fieldValuesToColumn } from './transform.ts';
 
@@ -357,6 +357,8 @@ export interface RunContext {
 	 * getChildren sibling-orders IN PROCESS (one record read per child) when
 	 * the section_map declares a thesaurus order. */
 	relationChildrenCache: LocatorRunMemo<StoredLocator>;
+	/** `${parent_tipo}|${parent_id}` → its ordered child keys (map_parent_to_norder, RCX-201). */
+	siblingOrderMemo: LocatorRunMemo<string>;
 	/** section_tipo → section_map thesaurus 'model' element tipo (typology). */
 	typologyElementCache: Map<string, { tipo: string; model: string } | null>;
 	/** section_tipo → dd_ontology term translations (section-label hop fn). */
@@ -877,30 +879,6 @@ function infoAtomOf(record: MatrixRecord, componentTipo: string): MetaValueIR {
 }
 
 /**
- * map_parent_to_norder (PHP diffusion_fn :197-258): the record's 0-based
- * position among its parent's ORDERED children (v6 norder column). Uses the
- * shared relations engine (getParents/getChildren) — the same sibling-order
- * pipeline the thesaurus tree renders with. No parent / not found → 0.
- */
-async function mapParentToNorder(record: MatrixRecord): Promise<number> {
-	const parents = await getParents(record.section_id, record.section_tipo);
-	const parent = parents.find(
-		(locator) =>
-			typeof locator?.section_tipo === 'string' &&
-			locator.section_id !== undefined &&
-			locator.section_id !== null,
-	);
-	if (parent === undefined) return 0;
-	const children = await getChildren(parent.section_id, parent.section_tipo);
-	const index = children.findIndex(
-		(child) =>
-			child.section_tipo === record.section_tipo &&
-			Number(child.section_id) === Number(record.section_id),
-	);
-	return index === -1 ? 0 : index;
-}
-
-/**
  * The RUN-STATE a component ddo fn may consult. Narrow on purpose: everything
  * else a fn needs comes from the record and the step, which is what lets this
  * dispatch be exercised without a run (and therefore without a database).
@@ -918,6 +896,11 @@ export interface ComponentFnEnv {
 	 * when the element publishes no table for it.
 	 */
 	targetSectionTableOf: (sectionTipo: string) => string | null;
+	/**
+	 * map_parent_to_norder: the run's per-parent ordered-children memo
+	 * (RunContext.siblingOrderMemo — RCX-201); a bare env gets a throwaway one.
+	 */
+	siblingOrderMemo?: LocatorRunMemo<string>;
 }
 
 /**
@@ -993,6 +976,7 @@ export function componentFnEnvOf(ctx: RunContext): ComponentFnEnv {
 		pairedGeolocationTipo: (textAreaTipo) => pairedGeolocationTipoOf(ctx, textAreaTipo),
 		svgTagPathMemo: ctx.svgTagPathMemo,
 		targetSectionTableOf: (sectionTipo) => targetSectionTableOf(ctx.plan, sectionTipo),
+		siblingOrderMemo: ctx.siblingOrderMemo,
 	};
 }
 
@@ -1031,7 +1015,14 @@ export async function resolveComponentFnAtoms(
 			return [infoAtomOf(record, step.tipo)];
 
 		case 'map_parent_to_norder':
-			return [{ kind: 'scalar', value: await mapParentToNorder(record), lang: null, meta }];
+			return [
+				{
+					kind: 'scalar',
+					value: await mapParentToNorder(record, env.siblingOrderMemo),
+					lang: null,
+					meta,
+				},
+			];
 
 		case 'parse_tag_to_html': {
 			// diffusion_fn::parse_tag_to_html (:367-404): per stored item with a
@@ -3015,6 +3006,7 @@ export async function* resolvePublication(
 		relationIndexConfigCache: new Map(),
 		relationIndexCache: new LocatorRunMemo(),
 		relationChildrenCache: new LocatorRunMemo(),
+		siblingOrderMemo: new LocatorRunMemo(),
 		typologyElementCache: new Map(),
 		sectionLabelCache: new Map(),
 		geoPairCache: new Map(),
