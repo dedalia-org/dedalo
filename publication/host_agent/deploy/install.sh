@@ -1316,6 +1316,38 @@ trusted_chain() {
   done
 }
 
+# as_source_owner <owner> <cmd…>: THE ONE DOOR for every child this root script runs as another
+# account (RCY-260, the RCX-088 class): never in root's session. `setsid --wait` gives it a session of
+# its own with no controlling terminal, stdin is /dev/null and stderr discarded, `env -i` hands it no
+# root environment — so whatever the account can make it run (its git config: an fsmonitor, a clean
+# filter, a hook) can neither read what the operator types nor write to the terminal, nor push input
+# into it (TIOCSTI). It runs as that account, which may run its own code anyway: the door only keeps
+# it out of root's terminal. Its stdout is the caller's (a pipe), never shown unsanitized.
+as_source_owner() {
+  _aso_owner=$1
+  shift
+  setsid --wait runuser -u "$_aso_owner" -- env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/ "$@" </dev/null 2>/dev/null
+}
+
+# source_git_line <owner> <dir>: the one informational line about a git checkout given as --source
+# (its HEAD and how many uncommitted changes), asked of git AS ITS OWNER through as_source_owner, its
+# fsmonitor and hooks switched off and no system/global config read. What comes back is the owner's
+# to write: the line shows a HEAD only when it is 40 or 64 hex digits and a count only when it is
+# digits — never a byte that could drive root's terminal. Nothing when there is no .git or no git.
+# util-linux setsid + runuser (main's tool census): Linux only, like main.
+source_git_line() {
+  [ -d "$2/.git" ] || return 0
+  command -v git >/dev/null 2>&1 || return 0
+  _sgl_git='GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C'
+  # shellcheck disable=SC2086 # _sgl_git is a constant list of words (env assignments, git and its flags)
+  _sgl_head=$(as_source_owner "$1" $_sgl_git "$2" rev-parse HEAD)
+  # shellcheck disable=SC2086
+  _sgl_dirty=$(as_source_owner "$1" $_sgl_git "$2" status --porcelain | wc -l | tr -d ' ')
+  printf '%s\n' "$_sgl_head" | grep -Eqx '[0-9a-f]{40}|[0-9a-f]{64}' || _sgl_head=unknown
+  case "$_sgl_dirty" in '' | *[!0-9]*) _sgl_dirty='?' ;; esac
+  printf 'source %s: git %s, %s uncommitted change(s)\n' "$2" "$_sgl_head" "$_sgl_dirty"
+}
+
 # sh_quote <word>: the word as a shell reads it back unchanged (bare when it holds only safe
 # characters, else single-quoted with each ' written '\'').
 sh_quote() {
@@ -1683,12 +1715,8 @@ main() {
   fi
 
   if [ -n "$SOURCE" ]; then
-    _owner=$(stat -c '%U' "$SOURCE")
-    if [ -d "$SOURCE/.git" ] && command -v git >/dev/null 2>&1; then
-      _head=$(runuser -u "$_owner" -- git -C "$SOURCE" rev-parse HEAD 2>/dev/null)
-      _dirty=$(runuser -u "$_owner" -- git -C "$SOURCE" status --porcelain 2>/dev/null | wc -l | tr -d ' ')
-      printf 'source %s: git %s, %s uncommitted change(s)\n' "$SOURCE" "${_head:-unknown}" "${_dirty:-?}"
-    fi
+    # the checkout's git facts, asked as its owner OUTSIDE root's session (as_source_owner)
+    source_git_line "$(stat -c '%U' "$SOURCE")" "$SOURCE"
     if [ -t 0 ] && [ -t 1 ]; then
       confirm_terminal "Code from $SOURCE (digest $DIGEST) $AS_ROOT. Continue? [y/N] " 'nothing was run' || declined 'nothing was run'
     else

@@ -92,6 +92,15 @@ Merged since the last release; these ship with the next one.
     `AuthLDAPBindPassword`, a systemd `Environment=` line, and request or proxy headers with a
     credential-shaped name such as `X-Api-Key`.
 
+- **Publication host install: the source checkout's git status no longer runs with root's terminal.**
+
+    `install.sh` prints the source checkout's git commit and its number of uncommitted changes.
+    It runs git as the checkout's owner, which is correct, but that child process still shared
+    root's terminal. A checkout configured to run a program from git (an fsmonitor hook, a
+    filter) could type into root's terminal or read from it. Git now runs in its own session
+    with no terminal, no system or user git configuration, no hooks and no fsmonitor. Its
+    output is shown only when it is a plain commit id and a plain count.
+
 - **Publication host: the media include check now closes Apache's word splitting and interpreted values, and an nginx alias that would serve outside the media root.**
 
     The publication host agent checks every media include against a closed list before the web
@@ -350,7 +359,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-update-run-rollback-order-and-previous-tree`.
 
-??? note "Wire contract — 19 entries"
+??? note "Wire contract — 20 entries"
 
     - `WC-2026-12-11-ai-usage-billed-total`
     - `WC-2026-12-11-boot-unread-data-version`
@@ -362,6 +371,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-image-request-run-door`
     - `WC-2026-12-11-media-access-mode-superuser-door`
     - `WC-2026-12-11-media-streams-named-entries`
+    - `WC-2026-12-11-publication-agent-media-markers-paged`
     - `WC-2026-12-11-publication-api-v2-batch-stops-inline`
     - `WC-2026-12-11-publication-api-v2-mcp-compact-text`
     - `WC-2026-12-11-publication-api-v2-public-self-links`
