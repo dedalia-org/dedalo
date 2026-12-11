@@ -15,6 +15,7 @@
 
 import { trimChars } from '../../core/concepts/linear_text.ts';
 import { DedaloError } from '../../core/errors/index.ts';
+import { readProviderJson } from '../provider_body.ts';
 import { billedTokensOf, utf8TokenCeiling } from '../usage_tokens.ts';
 
 /** One grounding passage handed to the LLM (provenance + the text to cite). */
@@ -126,6 +127,14 @@ export function generationTokenCeiling(opts: LlmGenerateOptions): number {
 	);
 }
 
+/** An LLM answer body past the provider ceiling (provider_body.ts). */
+function tooLarge(maxBytes: number): DedaloError {
+	return new DedaloError('rag.generation_failed', {
+		message: 'llm_response_too_large',
+		coordinates: { max_bytes: maxBytes },
+	});
+}
+
 export class HttpLlmProvider implements LlmProvider {
 	private readonly fetchImpl: typeof fetch;
 
@@ -154,27 +163,33 @@ export class HttpLlmProvider implements LlmProvider {
 		const headers: Record<string, string> = { 'Content-Type': 'application/json' };
 		if (this.cfg.apiKey) headers.Authorization = `Bearer ${this.cfg.apiKey}`;
 
+		// The deadline covers the BODY too (RCY-238): `fetch` resolves on the
+		// headers, so the timer stays armed until the capped read settles.
 		const controller = new AbortController();
 		const timeout = setTimeout(() => controller.abort(), this.cfg.timeoutMs ?? 60_000);
-		let response: Response;
+		let decoded: unknown;
 		try {
-			response = await this.fetchImpl(this.cfg.endpoint, {
+			const response = await this.fetchImpl(this.cfg.endpoint, {
 				method: 'POST',
 				headers,
 				body: JSON.stringify(payload),
 				signal: controller.signal,
 			});
+			if (!response.ok) {
+				throw new DedaloError('rag.generation_failed', {
+					message: `llm_http_${response.status}`,
+					coordinates: { status: response.status },
+				});
+			}
+			decoded = await readProviderJson(response, controller.signal, tooLarge);
+		} catch (error) {
+			if (controller.signal.aborted) {
+				throw new DedaloError('rag.generation_failed', { message: 'llm_timeout', cause: error });
+			}
+			throw error;
 		} finally {
 			clearTimeout(timeout);
 		}
-
-		if (!response.ok) {
-			throw new DedaloError('rag.generation_failed', {
-				message: `llm_http_${response.status}`,
-				coordinates: { status: response.status },
-			});
-		}
-		const decoded = (await response.json()) as unknown;
 		const answer = extractOpenAiAnswer(decoded);
 		if (answer === null) {
 			throw new DedaloError('rag.generation_failed', { message: 'llm_bad_response' });

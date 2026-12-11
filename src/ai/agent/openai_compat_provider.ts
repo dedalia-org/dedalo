@@ -18,6 +18,12 @@
  */
 
 import { DedaloError } from '../../core/errors/index.ts';
+import {
+	chargeStreamBytes,
+	providerBodyTooLarge,
+	readProviderErrorDetail,
+	readProviderJson,
+} from '../provider_body.ts';
 import { billedTokensOf } from '../usage_tokens.ts';
 import { assertJudgedTurn } from './egress_door.ts';
 import type {
@@ -85,7 +91,7 @@ export class OpenAiCompatProvider implements AgentLlmProvider {
 				signal: controller.signal,
 			});
 			if (!response.ok) {
-				const detail = await response.text().catch(() => '');
+				const detail = await readProviderErrorDetail(response, controller.signal);
 				throw new DedaloError('ai.provider_failed', {
 					message: `agent_llm_http_${response.status}: ${detail.slice(0, 300)}`,
 					coordinates: { status: response.status },
@@ -95,7 +101,8 @@ export class OpenAiCompatProvider implements AgentLlmProvider {
 				return await this.consumeStream(response.body, onDelta, touch);
 			}
 			touch();
-			const decoded = (await response.json()) as unknown;
+			// Capped (RCY-238); the idle timer stays armed through the read.
+			const decoded = await readProviderJson(response, controller.signal, providerBodyTooLarge);
 			return parseChatCompletion(decoded);
 		} finally {
 			clearTimeout(idleTimer);
@@ -114,11 +121,19 @@ export class OpenAiCompatProvider implements AgentLlmProvider {
 		let finishReason: string | null = null;
 		let usage: AgentTurnUsage | undefined;
 		let buffer = '';
+		let received = 0;
 
 		for (;;) {
 			const { done, value } = await reader.read();
 			if (done) break;
 			touch();
+			// The stream's bytes count against the one provider ceiling (RCY-238).
+			try {
+				received = chargeStreamBytes(received, value, providerBodyTooLarge);
+			} catch (error) {
+				await reader.cancel().catch(() => {});
+				throw error;
+			}
 			buffer += decoder.decode(value, { stream: true });
 			// SSE records are separated by a blank line; process complete lines.
 			const lines = buffer.split('\n');

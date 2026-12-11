@@ -23,6 +23,7 @@
  */
 
 import { trimEndChars } from '../../core/concepts/linear_text.ts';
+import { providerBodyTooLarge, readProviderJson } from '../provider_body.ts';
 
 /** Default LOCAL joint image+text model id. */
 export const DEFAULT_MULTIMODAL_MODEL = 'clip-ViT-B-32';
@@ -200,7 +201,8 @@ export class SidecarMultimodalProvider extends BaseMultimodalProvider {
 				signal: controller.signal,
 			});
 			if (!res.ok) return [];
-			return extractVectors(await res.json());
+			// Capped, under the SAME timer (RCY-238): breach/stall → catch → [].
+			return extractVectors(await readProviderJson(res, controller.signal, providerBodyTooLarge));
 		} catch {
 			return [];
 		} finally {

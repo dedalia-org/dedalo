@@ -105,6 +105,18 @@ export const CLUSTER_NEIGHBOUR_TOP_K_MAX = 50;
 export const CLUSTER_DIAMETER_WORK_MAX = 4_000_000;
 
 /**
+ * The most bytes ONE model-provider response body may carry (RCY-238): the LLM
+ * answer, an embedding batch, a streamed agent turn. Read through
+ * `src/ai/provider_body.ts` under the caller's deadline; past it the read is
+ * cancelled and fails — a runaway or hostile endpoint cannot stream an
+ * unbounded body into memory.
+ */
+export const AI_PROVIDER_RESPONSE_MAX_BYTES = 32 * 1024 * 1024;
+
+/** The most bytes of a provider's ERROR body kept for the diagnostic message. */
+export const AI_PROVIDER_ERROR_DETAIL_MAX_BYTES = 4_096;
+
+/**
  * The most rows ONE vector-store query returns, whatever LIMIT a caller
  * computed (dense or lexical): the floor under every retrieval size.
  */
