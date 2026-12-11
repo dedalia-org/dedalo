@@ -98,8 +98,8 @@ export function normalizeValues(rows: DbRow[]): DbRow[] {
 /**
  * THE STATEMENT TIME LIMIT (RCD-26). The request deadline (middleware/timeout.ts) can only
  * abandon a handler, never cancel it, so without a bound the DATABASE enforces, a slow read
- * (FULLTEXT, an unindexed LIKE, a CAST range) or an MCP tool call — which the race exempts
- * entirely — held its pooled connection for as long as MariaDB cared to run it: anonymous
+ * (FULLTEXT, an unindexed LIKE, a CAST range) or an MCP tool call — whose stream the
+ * response race exempts — held its pooled connection for as long as MariaDB cared to run it: anonymous
  * slow reads, repeated, exhaust the pool.
  *
  * Every statement is therefore sent with a MariaDB `max_statement_time` of the SMALLER of

@@ -175,7 +175,8 @@ const envSchema = z.object({
   REQUEST_TIMEOUT_MS: z.coerce.number().int().min(0).default(10000),
   // The per-STATEMENT bound, enforced by MariaDB itself (max_statement_time): a statement
   // running longer is killed, its connection returns to the pool, the caller gets a 504.
-  // The only bound on the MCP endpoint, which the request deadline exempts. 0 disables it.
+  // Applies under REQUEST_TIMEOUT_MS on every path — MCP tool calls run inside the same
+  // deadline scope (mcp/server.ts mcpDeadline); only the RESPONSE race skips /mcp. 0 disables it.
   DB_STATEMENT_TIMEOUT_MS: z.coerce.number().int().min(0).default(10000),
 
   // Empty means the API is OPEN — see isAuthRequired below. That is the intended state for

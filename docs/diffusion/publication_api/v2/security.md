@@ -112,7 +112,7 @@ buy a fresh one.
 
 `REQUEST_TIMEOUT_MS` races the whole handler: if a request is still running after the deadline it returns `504`. A race can only abandon a handler, not cancel it, so the deadline also reaches the database: every statement is sent with a MariaDB `max_statement_time` of the smaller of `DB_STATEMENT_TIMEOUT_MS` and what is left of the request, and no statement is sent once the deadline has passed. A slow statement (a FULLTEXT search, an unindexed filter) is therefore killed when its client gets the `504`, and its connection returns to the pool. A statement MariaDB kills answers the same `504`.
 
-The MCP streaming endpoint is always exempt from the race, so long-lived agent sessions are not cut off; there `DB_STATEMENT_TIMEOUT_MS` alone bounds each statement a tool sends. Setting either variable to `0` disables that bound; with both at `0` nothing limits a statement.
+The MCP endpoint is exempt from the RESPONSE race only (its reply is an event stream that a race would cut, not bound): every tool call of one `POST` still runs inside that request's deadline scope, so its statements are limited to what is left of `REQUEST_TIMEOUT_MS`, none is sent after it has passed, and `DB_STATEMENT_TIMEOUT_MS` bounds each one under it — exactly as on a REST request. Setting either variable to `0` disables that bound; with both at `0` nothing limits a statement. A variable left empty takes its default (`10000`), never `0`.
 
 ```env
 # ms, bounds the whole request; 0 = disabled

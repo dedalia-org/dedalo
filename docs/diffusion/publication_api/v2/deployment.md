@@ -66,7 +66,7 @@ Every variable below is read by `src/config.ts`. The **Default** column is the v
 | --- | --- | --- | --- |
 | `CACHE_MAX_AGE` | int (s) | `60` | `max-age` for cacheable responses. `0` emits `Cache-Control: no-cache`. Must be ≥ 0. With `API_KEYS` set the directive is `private` instead of `public`, and `Vary` adds `X-API-Key`. |
 | `REQUEST_TIMEOUT_MS` | int (ms) | `10000` | Request-level timeout; a request exceeding it returns `504`, and every statement it sends is limited to the time left, so the database stops too. `0` disables it. Must be ≥ 0. |
-| `DB_STATEMENT_TIMEOUT_MS` | int (ms) | `10000` | Per-statement limit MariaDB enforces (`max_statement_time`); a statement running longer is killed and answers `504`. The only time bound on the MCP endpoint. `0` disables it. Must be ≥ 0. |
+| `DB_STATEMENT_TIMEOUT_MS` | int (ms) | `10000` | Per-statement limit MariaDB enforces (`max_statement_time`); a statement running longer is killed and answers `504`. Applies under `REQUEST_TIMEOUT_MS` on every path, MCP tool calls included. `0` disables it. Must be ≥ 0. |
 
 ### Security
 
@@ -160,7 +160,7 @@ CACHE_MAX_AGE=60
 # Bounds a request end to end (a slow query answers 504 rather than hanging); every
 # statement the request sends is limited to what is left of it, so MariaDB stops too.
 REQUEST_TIMEOUT_MS=10000
-# Per-statement limit MariaDB enforces (max_statement_time); the only bound on /mcp.
+# Per-statement limit MariaDB enforces (max_statement_time), under REQUEST_TIMEOUT_MS (MCP too).
 DB_STATEMENT_TIMEOUT_MS=10000
 
 # Security
