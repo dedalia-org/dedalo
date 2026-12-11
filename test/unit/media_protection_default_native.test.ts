@@ -276,6 +276,7 @@ describe('media protection: the migration notice agrees with what is written (E6
 				kind: 'literal',
 				file: 'config.php',
 				line: 1,
+				conditional: false,
 			};
 			const records = new Map([[record.name, record]]);
 			const planned = planV6Migration(records).planned.find(
