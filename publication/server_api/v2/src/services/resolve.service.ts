@@ -70,7 +70,7 @@ import { validateTableName, validateColumnName } from '../db/query-builder';
 import { parseJsonStrings } from '../utils/parse-json';
 import { RelationResolutionError, ValidationError, isNoSuchTableError, isRequestStop } from '../errors';
 import { COLUMNS, PUBLICATION_SCHEMA_TABLE, PUBLICATION_SCHEMA_ID, MAX_RESOLVE_DEPTH, MAX_RESOLVE_ROWS, MAX_RESOLVE_ROWS_PER_ID, MAX_RESOLVE_KEYS, MAX_RESOLVE_NOTICES, MAX_NOTICE_VALUE_CHARS } from '../constants';
-import { columnIsRecordKey, quotedColumns, tableExists, withTableProjection } from './schema.service';
+import { columnIsRecordKey, quotedColumns, tableExists, tableHasColumn, withTableProjection } from './schema.service';
 import { TTLCache } from '../db/schema-cache';
 import type { DbRow } from '../db/types';
 import { chargeResult, chargeResultCost, estimateResultBytes } from '../security/request-budget';
@@ -399,7 +399,19 @@ async function assertResolveTargets(db: string, map: RelationMap): Promise<void>
     if (target === 'auto') continue;
     const [table, column] = target.split('.', 2);
     await assertCallerTable(db, table, 'resolve_relations');
-    if (column !== undefined) validateColumnName(column);
+    if (column !== undefined) await assertCallerColumn(db, table, column);
+  }
+}
+
+/**
+ * Contract rule 1 for a `table.column` target's COLUMN (RCY-273): its grammar AND its existence.
+ * A grammar-only check let `informant.nosuch` reach the tally, where MariaDB's 1054 became a
+ * logged 500 relation-resolution-failed — a client typo any anonymous caller could mint.
+ */
+async function assertCallerColumn(db: string, table: string, column: string): Promise<void> {
+  validateColumnName(column);
+  if (!(await tableHasColumn(db, table, column))) {
+    throw new ValidationError(`resolve_relations target column "${table}.${column}" does not exist`);
   }
 }
 
@@ -836,12 +848,14 @@ async function fetchLastMatches(
   // keys on its value.
   // 'bounded': one aggregate row per distinct bound id (≤ MAX_RESOLVE_ROWS) — listed, with
   // its reason, in tests/read-declaration-census.test.ts.
-  const tallies = (await dbExecute<DbRow[]>(
+  // `match_value` is the column as STORED (projectedColumn): a DATE column holding a Dédalo
+  // partial date is an Invalid Date to the driver, which threw (TODO-106, RCY-273).
+  const tallies = (await withTableProjection(db, table, (_columns, temporal) => dbExecute<DbRow[]>(
     db,
-    `SELECT ${match} AS match_value, MD5(WEIGHT_STRING(${match})) AS match_key, COUNT(DISTINCT ${key}) AS matches, MAX(${key}) AS kept_section_id FROM \`${table}\` WHERE ${match} IN (${placeholders}) GROUP BY ${match}`,
+    `SELECT ${projectedValue(matchColumn, temporal)} AS match_value, MD5(WEIGHT_STRING(${match})) AS match_key, COUNT(DISTINCT ${key}) AS matches, MAX(${key}) AS kept_section_id FROM \`${table}\` WHERE ${match} IN (${placeholders}) GROUP BY ${match}`,
     params,
     'bounded',
-  )) as {
+  ))) as {
     match_value: string | number;
     match_key: string | null;
     matches: number | bigint;
@@ -870,6 +884,12 @@ async function fetchLastMatches(
     );
   });
   return decodeWeighed(rows as Record<string, unknown>[], costs);
+}
+
+/** A column's value expression, a temporal one as its stored text (TODO-106) — no alias. */
+function projectedValue(column: string, temporal: ReadonlySet<string>): string {
+  const quoted = `\`${column}\``;
+  return temporal.has(column) ? `CAST(${quoted} AS CHAR)` : quoted;
 }
 
 /**

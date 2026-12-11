@@ -244,22 +244,26 @@ async function fetchRecordText(
   // the filter is simply not applied (contrast getRecord, which 400s).
   const hasLang = await tableHasColumn(db, table, COLUMNS.LANG);
 
-  const selectCols = columns.map(col => `\`${col}\``).join(', ');
-  let sql = `SELECT ${selectCols} FROM \`${table}\` WHERE \`${COLUMNS.SECTION_ID}\` = ?`;
+  const projection = [...new Set(columns)];
+  let where = ` FROM \`${table}\` WHERE \`${COLUMNS.SECTION_ID}\` = ?`;
   const params: (string | number)[] = [id];
 
   if (lang && hasLang) {
-    sql += ` AND \`${COLUMNS.LANG}\` = ?`;
+    where += ` AND \`${COLUMNS.LANG}\` = ?`;
     params.push(lang);
   }
   if (hasLang) {
-    sql += ` ORDER BY \`${COLUMNS.LANG}\` ASC`;
+    where += ` ORDER BY \`${COLUMNS.LANG}\` ASC`;
   }
-  sql += ' LIMIT 1';
+  where += ' LIMIT 1';
 
   // LIMIT 1 bounds the ROWS, not the bytes (one 50 MB transcription is one row): probed
-  // like every row read (W7 review 2 #13).
-  const rows = await dbExecute<DbRow[]>(db, sql, params, { columns: [...new Set(columns)] });
+  // like every row read (W7 review 2 #13). Projected through the table's own typed lookup: a
+  // DATE/DATETIME column a client names (?column=) is read as its stored text — a Dédalo
+  // partial date is an Invalid Date to the driver, which threw (TODO-106, RCY-273).
+  const rows = await withTableProjection(db, table, (_all, temporal) =>
+    dbExecute<DbRow[]>(db, `SELECT ${quotedColumns(projection, undefined, temporal)}${where}`, params, { columns: projection }),
+  );
 
   if (rows.length === 0) {
     const langSuffix = lang ? ` (lang: ${lang})` : '';
