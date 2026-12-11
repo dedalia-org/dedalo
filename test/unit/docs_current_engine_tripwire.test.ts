@@ -283,30 +283,6 @@ const LEGACY_ENVELOPE_PATTERNS: readonly RegExp[] = [
 const LEGACY_ENVELOPE_EXCLUDED_FILES: ReadonlySet<string> = new Set(['change_log.md']);
 const LEGACY_ENVELOPE_ALLOWED: readonly { file: string; line: string; reason: string }[] = [
 	{
-		file: 'docs/core/client/index.md',
-		line: 'file of shared rendering **utilities** (e.g. `render_server_response_error`,',
-		reason:
-			'KNOWN DEBT (C11 owns the client docs): render_server_response_error is deleted from the client; the page_error rewrite and this entry go together',
-	},
-	{
-		file: 'docs/core/client/index.md',
-		line: '- guards `page_globals.api_errors` (renders `render_server_response_error`),',
-		reason:
-			'KNOWN DEBT (C11 owns the client docs): the page_error rewrite and this entry go together',
-	},
-	{
-		file: 'docs/core/client/lifecycle.md',
-		line: '1. **Guards** — renders `render_server_response_error` when',
-		reason:
-			'KNOWN DEBT (C11 owns the client docs): the page_error rewrite and this entry go together',
-	},
-	{
-		file: 'docs/core/client/render_and_views.md',
-		line: '`render_server_response_error(...)` (full-page error panel).',
-		reason:
-			'KNOWN DEBT (C11 owns the client docs): the page_error rewrite and this entry go together',
-	},
-	{
 		file: 'docs/install/production.md',
 		line: '{"result":"ok","entity":"<entity>"',
 		reason:
