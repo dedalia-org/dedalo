@@ -52,8 +52,8 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import type { ApiRequestContext } from '../../src/core/api/handler_context.ts';
 import { component3dApiActions } from '../../src/core/api/handlers/dd_component_3d_api.ts';
@@ -91,6 +91,7 @@ import {
 	resolveAuthzIdentities,
 } from '../helpers/authz_door_fixture.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
+import { jpegBytes } from '../helpers/geo_icon_fixture.ts';
 import { resetMediaRoot } from '../helpers/media_scratch_root.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 import { removeScratchDir, scratchDir } from '../helpers/scratch_dir.ts';
@@ -199,6 +200,48 @@ describe('B. the posterframe segment — server-owned raster extension, bytes ve
 			expect(filesUnder(`${ROOT}/3d`)).toEqual([]);
 		});
 	}
+});
+
+describe('B2. a REPLACED posterframe goes to deleted/ (RCY-218, the No-hard-delete law)', () => {
+	const spec3d = mustGet(mediaTypeOf('component_3d'), 'spec component_3d');
+	const ctx = () => ({ spec: spec3d, identity, pathOpts });
+	const ext = mediaSegmentExtension('posterframe');
+
+	test('binding a second posterframe keeps the first one, byte-exact, in deleted/', async () => {
+		resetMediaRoot(ROOT);
+		// a header + the EOI marker the content verifier requires at the end
+		const jpeg = (w: number) => new Uint8Array([...jpegBytes(w, w), 0xff, 0xd9]);
+		const first = jpeg(10);
+		const second = jpeg(20);
+		const target = buildMediaSegmentLocation(
+			spec3d,
+			identity,
+			'posterframe',
+			pathOpts,
+		).absolutePath;
+		for (const [name, bytes] of [
+			[`one.${ext}`, first],
+			[`two.${ext}`, second],
+		] as const) {
+			stage('3d', name, bytes);
+			expect(
+				await moveUploadedToMediaDir({
+					ctx: ctx(),
+					userId: USER,
+					keyDir: '3d',
+					tmpName: name,
+					targetDir: 'posterframe',
+				}),
+			).toBe(true);
+		}
+		expect(new Uint8Array(readFileSync(target))).toEqual(new Uint8Array(second));
+		const deletedDir = `${dirname(target)}/deleted`;
+		const kept = readdirSync(deletedDir);
+		expect(kept).toHaveLength(1);
+		expect(new Uint8Array(readFileSync(`${deletedDir}/${String(kept[0])}`))).toEqual(
+			new Uint8Array(first),
+		);
+	});
 });
 
 // --- C. the master ingest ---------------------------------------------------

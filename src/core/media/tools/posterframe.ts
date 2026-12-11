@@ -22,7 +22,7 @@ import { DedaloError } from '../../errors/dedalo_error.ts';
 import { writeAtomically } from '../atomic.ts';
 import { createPosterframe, isMotionVideo, probeFormat, probeStreams } from '../engine/ffmpeg.ts';
 import { verifyFileContent } from '../engine/verify_content.ts';
-import { moveToDeleted } from '../file_ops.ts';
+import { moveToDeleted, renameOldFiles } from '../file_ops.ts';
 import { type FileInfoEntry, scanFilesInfo } from '../files_info.ts';
 import { sanitizeSegment, stagingDir } from '../ingest/add_file.ts';
 import {
@@ -263,17 +263,28 @@ export async function createAvPosterframe(av: MediaContext, timecode: string): P
 	// failed run left the debris behind. The posterframe is served directly to the
 	// client as `posterframe_url` — it is the one derivative a browser fetches by
 	// name without going through files_info — so a partial file there is visible.
+	//
+	// A REPLACED posterframe goes to deleted/ first (RCY-218, the No-hard-delete
+	// law): the rename used to land over the operator's previous frame choice and
+	// erase it. Backed up in the last synchronous step before the rename, so a
+	// failed extraction backs up nothing.
 	let created = false;
-	await writeAtomically(target, async (temp) => {
-		created = await createPosterframe(source as string, timecode, temp, {
-			width: Number(video.width),
-			height: Number(video.height),
-		});
-		if (!created) {
-			// Nothing to rename into place; the temp is swept by writeAtomically.
-			throw new PosterframeNotCreated();
-		}
-	}).catch((error) => {
+	await writeAtomically(
+		target,
+		async (temp) => {
+			created = await createPosterframe(source as string, timecode, temp, {
+				width: Number(video.width),
+				height: Number(video.height),
+			});
+			if (!created) {
+				// Nothing to rename into place; the temp is swept by writeAtomically.
+				throw new PosterframeNotCreated();
+			}
+		},
+		() => {
+			renameOldFiles(target, new Date(), av.pathOpts.mediaRoot);
+		},
+	).catch((error) => {
 		if (error instanceof PosterframeNotCreated) return '';
 		throw error;
 	});
@@ -550,6 +561,9 @@ export async function moveUploadedToMediaDir(input: {
 	}
 	const target = location.absolutePath;
 	mkdirSync(dirname(target), { recursive: true, mode: 0o750 });
+	// The file being REPLACED goes to deleted/ first (RCY-218, the No-hard-delete
+	// law) — after every refusal above, so a refused upload backs up nothing.
+	renameOldFiles(target, new Date(), ctx.pathOpts.mediaRoot);
 	renameSync(source, target);
 
 	// Regenerate the thumb from a freshly moved posterframe (PHP create_thumb) —

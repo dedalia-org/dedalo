@@ -12,7 +12,7 @@
 // test26 = component_3d, test17 = component_text_area, test80 = component_portal).
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { resolveMagick } from '../../src/core/media/engine/imagemagick.ts';
@@ -200,6 +200,28 @@ describe('component_av posterframe (the tool_posterframe primary path)', () => {
 			expect(outcome.rebuiltThumb).toBe(thumb);
 			expect(existsSync(thumb)).toBe(true);
 			expect(existsSync(posterframeAbsolutePath(av, avIdentity, pathOpts))).toBe(true);
+		},
+	);
+
+	test.if(HAVE_BOTH)(
+		'a REPLACED posterframe goes to deleted/, byte-exact (RCY-218); a failed extraction backs up nothing',
+		async () => {
+			resetMediaRoot(ROOT);
+			await makeAv('test94_test3_8', true);
+			const target = posterframeAbsolutePath(av, avIdentity, pathOpts);
+			const deleted = `${ROOT}/av/posterframe/deleted`;
+			expect(await createAvPosterframe(avCtx(), '00:00:00')).toBe(true);
+			const firstBytes = readFileSync(target);
+			expect(existsSync(deleted)).toBe(false);
+			expect(await createAvPosterframe(avCtx(), '00:00:00.5')).toBe(true);
+			const kept = readdirSync(deleted);
+			expect(kept).toHaveLength(1);
+			expect(readFileSync(`${deleted}/${String(kept[0])}`).equals(firstBytes)).toBe(true);
+			// An audio-only source extracts nothing: the live frame stays, nothing more is moved.
+			await makeAv('test94_test3_8', false);
+			expect(await createAvPosterframe(avCtx(), '00:00:00')).toBe(false);
+			expect(existsSync(target)).toBe(true);
+			expect(readdirSync(deleted)).toHaveLength(1);
 		},
 	);
 
