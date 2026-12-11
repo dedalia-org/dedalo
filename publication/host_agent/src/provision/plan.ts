@@ -74,6 +74,7 @@ import {
   IDENTITIES_FILE,
   MAP_GRAMMAR,
   MAP_RENDERER_FILES,
+  MAP_RENDERER_REVISION,
   parseRendererVersion,
   rendererInstallDecision,
   renderIdentities,
@@ -1559,7 +1560,8 @@ export function plan(
     }
   }
 
-  // 7c. nginx `conf_d` (spec §13.5): root's renderer copy, never downgraded (rendererInstallDecision).
+  // 7c. nginx `conf_d` (spec §13.5): root's renderer copy, never downgraded and never flipped between
+  //     two copies of one revision (rendererInstallDecision, RCY-267; a 'mismatch' is planReport drift).
   if (mapManaged(layout) && host.renderer !== undefined) {
     const own = host.renderer.ownDigest;
     if (own === null) {
@@ -1569,7 +1571,7 @@ export function plan(
       );
     } else {
       const installed = parseRendererVersion(host.renderer.installed);
-      const decision = rendererInstallDecision(installed, { grammar: MAP_GRAMMAR, digest: own });
+      const decision = rendererInstallDecision(installed, { grammar: MAP_GRAMMAR, revision: MAP_RENDERER_REVISION, digest: own });
       if (decision.install) {
         const subdirs = [...new Set(MAP_RENDERER_FILES.flatMap(file => subdirsOf(file)))]
           .sort()
@@ -1581,7 +1583,7 @@ export function plan(
           files: [...MAP_RENDERER_FILES],
           subdirs,
           bun: layout.bunBin,
-          versionBody: renderRendererVersion({ grammar: MAP_GRAMMAR, digest: own, from: layout.instance }),
+          versionBody: renderRendererVersion({ grammar: MAP_GRAMMAR, revision: MAP_RENDERER_REVISION, digest: own, from: layout.instance }),
           why: decision.why,
           uid: rootUid,
           gid: host.groups.get('root') ?? 0,
@@ -2306,7 +2308,21 @@ export function planReport(layout: AgentLayout, host: HostState): PlanReport {
         (result === null ? '; the renderer has not run' : `; last render ${result.outcome}, ${result.contributions.length} contribution(s), ${result.invalid} invalid`),
     );
     const installed = parseRendererVersion(host.renderer?.installed ?? null);
-    if (installed !== null) facts.push(`host map renderer: grammar ${installed.grammar}, digest ${installed.digest.slice(0, 12)}, installed by '${installed.from}'`);
+    if (installed !== null) {
+      facts.push(
+        `host map renderer: grammar ${installed.grammar}, revision ${installed.revision ?? 0}, digest ${installed.digest.slice(0, 12)}, installed by '${installed.from}'`,
+      );
+      const own = host.renderer?.ownDigest ?? null;
+      const decision = own === null ? null : rendererInstallDecision(installed, { grammar: MAP_GRAMMAR, revision: MAP_RENDERER_REVISION, digest: own });
+      if (decision?.why === 'mismatch') {
+        drift.push(
+          `root's host map renderer copy (${layout.host.mapRendererDir}, revision ${MAP_RENDERER_REVISION}, installed by ` +
+            `'${installed.from}') holds other bytes than this agent's revision ${MAP_RENDERER_REVISION} (digest ` +
+            `${installed.digest.slice(0, 12)}, this agent ${own?.slice(0, 12)}): one of the two trees was modified, so apply ` +
+            `does not replace it — reinstall the modified agent, or remove ${layout.host.mapRendererDir}/VERSION to let the next apply install this agent's copy`,
+        );
+      }
+    }
     for (const refusal of result?.refused ?? []) {
       const line = `the host map renderer refused '${refusal.instance}': ${refusal.reason}`;
       if (refusal.reason === 'map_contribution_newer') drift.push(`${line} — run 'provision apply' for that newer instance (it upgrades the renderer)`);

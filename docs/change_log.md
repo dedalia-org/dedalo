@@ -337,6 +337,16 @@ Merged since the last release; these ship with the next one.
     files proposed are the first in name order among the entries read, rather than across the
     whole folder; the panel still checks both files before it saves them.
 
+- **Publication host: an older instance can no longer roll back the host-wide nginx map renderer.**
+
+    On a host where several publication-host instances share the nginx map, root runs one copy of
+    the map renderer, installed by whichever instance's `provision apply` ran last. When two
+    instances ran different agent versions of the same map format, each apply replaced the copy
+    with its own code, so an older instance could undo a renderer fix. Each copy now records a
+    revision, and `apply` replaces it only with a newer one. If two copies claim the same revision
+    but differ, `apply` leaves the installed one in place and `check` reports it. Upgrade every
+    instance on a host together: an agent older than this release still decides the old way.
+
 - **Publication host: one instance can no longer stop the shared nginx media map of the others, and the map renders on hosts whose sites log under a home directory.**
 
     On an nginx publication host that serves several Dédalo instances, the media map they share is

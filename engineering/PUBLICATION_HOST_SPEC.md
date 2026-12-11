@@ -1444,7 +1444,12 @@ map grammar (`parseNginxMap`, `publication/host_agent/src/rules/directives.ts`) 
 its OWN contribution (one envelope) into the sticky store
 `/var/lib/dedalo_publication_host/_host/nginx_map/contrib/`; the ROOT oneshot
 `dedalo-pubhost-map.service` (`publication/host_agent/src/rules/host_map_main.ts`, one
-root-owned code copy per host installed by apply, never downgraded) re-validates every
+root-owned code copy per host installed by apply, never downgraded: ordered by (map grammar,
+`MAP_RENDERER_REVISION`), the revision raised with every change of the closure's bytes and its
+digest pinned in the append-only `MAP_RENDERER_HISTORY` (RCY-267, `publication/host_agent/src/
+provision/host_map_renderer.ts`; gate `tests/provision_host_map_renderer.test.ts`); an older
+agent's apply keeps the installed copy, and one revision with other bytes is never installed over —
+`check` reports it as drift) re-validates every
 contribution against the declared agent uids, merges them (`renderHostMap`), and is the only
 writer of the live map nginx loads through the provisioned include. A contribution of a grammar
 or pin set the installed renderer does not know refuses THAT instance only

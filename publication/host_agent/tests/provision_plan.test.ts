@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { apply } from '../src/provision/apply';
 import { stamp } from '../src/provision/hash';
-import { MAP_GRAMMAR, MAP_RENDERER_FILES } from '../src/provision/host_map_renderer';
+import { MAP_GRAMMAR, MAP_RENDERER_FILES, MAP_RENDERER_REVISION } from '../src/provision/host_map_renderer';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { derive, markerContent, PUBHOST_GROUP } from '../src/provision/layout';
 import type {
@@ -934,9 +934,19 @@ describe('nginx conf_d (spec §13.5, §13.6): identities, the sweep, the rendere
     expect(install).toMatchObject({ dir: l.host.mapRendererDir, sourceDir: l.agentDir, bun: l.bunBin, why: 'absent' });
     expect(install.files).toEqual([...MAP_RENDERER_FILES]);
     expect(install.subdirs).toEqual(['src', 'src/instance', 'src/media', 'src/provision', 'src/rules']);
-    expect(JSON.parse(install.versionBody)).toEqual({ digest, from: 'test', grammar: MAP_GRAMMAR });
+    expect(JSON.parse(install.versionBody)).toEqual({ digest, from: 'test', grammar: MAP_GRAMMAR, revision: MAP_RENDERER_REVISION });
     const newer = JSON.stringify({ digest: 'b'.repeat(64), from: 'other', grammar: MAP_GRAMMAR + 1 });
     expect(plan(l, { ...host.state(), renderer: { installed: newer, ownDigest: digest } }).some(a => a.op === 'renderer-install')).toBe(false);
+    // RCY-267: a sibling on an older agent of the SAME grammar never reverts a newer revision; a copy
+    // from before revisions (none recorded) is upgraded; one revision with other bytes is kept
+    const at = (revision: number | undefined, bytes: string) =>
+      JSON.stringify({ digest: bytes.repeat(64), from: 'other', grammar: MAP_GRAMMAR, ...(revision === undefined ? {} : { revision }) });
+    const installs = (installed: string) =>
+      plan(l, { ...host.state(), renderer: { installed, ownDigest: digest } }).find(a => a.op === 'renderer-install') as RendererInstallAction | undefined;
+    expect(installs(at(MAP_RENDERER_REVISION + 1, 'b'))).toBeUndefined();
+    expect(installs(at(undefined, 'b'))?.why).toBe('newer');
+    expect(installs(at(MAP_RENDERER_REVISION, 'b'))).toBeUndefined();
+    expect(installs(at(MAP_RENDERER_REVISION, 'a'))).toBeUndefined();
     expect(refusalsOf(l, { ...host.state(), renderer: { installed: null, ownDigest: null } }).join('\n')).toContain('could not be read whole');
   });
 
@@ -956,6 +966,17 @@ describe('nginx conf_d (spec §13.5, §13.6): identities, the sweep, the rendere
 });
 
 describe('planReport (spec §5.9 check facts)', () => {
+  test('nginx conf_d: one renderer revision with other bytes than this agent is drift, never replaced (RCY-267)', () => {
+    const l = derive(siteDecl({ web: { server: 'nginx', unit: 'nginx', nginx_map: 'conf_d' } }));
+    const state = new FakeHost(l).state();
+    const installed = JSON.stringify({ digest: 'd'.repeat(64), from: 'other', grammar: MAP_GRAMMAR, revision: MAP_RENDERER_REVISION });
+    const drift = (ownDigest: string) => planReport(l, { ...state, hostMap: { live: true, result: null }, renderer: { installed, ownDigest } }).drift.join('\n');
+    expect(drift('e'.repeat(64))).toContain(
+      `root's host map renderer copy (${l.host.mapRendererDir}, revision ${MAP_RENDERER_REVISION}, installed by 'other') holds other bytes than this agent's revision ${MAP_RENDERER_REVISION}`,
+    );
+    expect(drift('d'.repeat(64))).not.toContain('holds other bytes');
+  });
+
   test('nginx conf_d: the live map, the last render, the renderer copy; a newer-grammar refusal is drift', () => {
     const l = derive(siteDecl({ web: { server: 'nginx', unit: 'nginx', nginx_map: 'conf_d' } }));
     const state = new FakeHost(l).state();
@@ -966,7 +987,7 @@ describe('planReport (spec §5.9 check facts)', () => {
     const installed = JSON.stringify({ digest: 'd'.repeat(64), from: 'test', grammar: 1 });
     const report = planReport(l, { ...state, hostMap: { live: true, result }, renderer: { installed, ownDigest: 'd'.repeat(64) } });
     expect(report.facts).toContain('host map: the live map exists; last render map_contribution_newer, 0 contribution(s), 1 invalid');
-    expect(report.facts).toContain(`host map renderer: grammar 1, digest ${'d'.repeat(12)}, installed by 'test'`);
+    expect(report.facts).toContain(`host map renderer: grammar 1, revision 0, digest ${'d'.repeat(12)}, installed by 'test'`);
     expect(report.facts).toContain("the host map renderer refused 'third': map_envelope_rebind");
     expect(report.drift.join('\n')).toContain("the host map renderer refused 'other': map_contribution_newer — run 'provision apply' for that newer instance");
     expect(planReport(l, { ...state, hostMap: { live: false, result: null } }).facts).toContain(
