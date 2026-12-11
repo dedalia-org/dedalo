@@ -173,6 +173,19 @@ describe('1. totality', () => {
 		}
 	});
 
+	test('a full forced dump (no deadline, the shared maintenance lane) is the superuser’s: an admin is refused at the door and NO job is queued (RCY-226)', async () => {
+		const { mediaJobs } = await import('../../src/core/media/jobs.ts');
+		const before = mediaJobs.laneDepths().maintenance;
+		for (let attempt = 0; attempt < 3; attempt++) {
+			expect(
+				await refusalOf(
+					dispatchWidgetRequest(ADMIN, { model: 'make_backup', action: 'make_psql_backup' }, {}),
+				),
+			).toBe('perm.superuser_required @ make_backup.make_psql_backup');
+		}
+		expect(mediaJobs.laneDepths().maintenance).toEqual(before);
+	});
+
 	test('an unclassified door is refused at runtime', async () => {
 		expect(await codeOf(enterDoor('nowhere.nothing', SUPERUSER, {}))).toBe('internal.invariant');
 	});

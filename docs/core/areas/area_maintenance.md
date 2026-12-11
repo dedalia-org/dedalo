@@ -214,7 +214,7 @@ server applies.
 | `export_hierarchy.sync_hierarchy_active_status` | reversible_admin | a maintenance admin |
 | `legacy_passwords.migrate` | reversible_admin | a maintenance admin |
 | `make_backup.get_dedalo_backup_files` | read | a maintenance admin |
-| `make_backup.make_psql_backup` | reversible_admin | a maintenance admin |
+| `make_backup.make_psql_backup` | reversible_admin | the superuser |
 | `media_control.get_value` | read | a maintenance admin |
 | `media_control.rebuild_media_index` | reversible_admin | a maintenance admin |
 | `media_control.set_media_access_mode` | superuser_state | the superuser |

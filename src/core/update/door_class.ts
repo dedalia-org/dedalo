@@ -175,7 +175,11 @@ export const DOOR_CLASSES: Readonly<Record<string, DoorDeclaration>> = Object.fr
 	'diffusion_server_control.purge_jobs': A,
 	'diffusion_server_control.set_scheduler': A,
 	'diffusion_server_control.retry_pending_deletions': A,
-	'make_backup.make_psql_backup': A,
+	'make_backup.make_psql_backup': {
+		...AS,
+		reason:
+			'a FORCED full pg_dump of the live database with no deadline on the 2-slot maintenance lane: queued without limit by any admin it starved the superuser’s update/backup jobs and filled the backup volume (RCY-226)',
+	},
 	'check_config.set_maintenance_mode': {
 		class: 'superuser_state',
 		reason: 'the switch the destructive class requires; root-only (D5)',

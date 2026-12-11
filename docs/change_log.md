@@ -345,6 +345,17 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-media-access-mode-superuser-door`.
 
+- **Only the superuser can start a database backup from the maintenance panel.**
+
+    "Make backup" in the maintenance panel starts a full copy of the live database that runs
+    until it ends, on the same two-slot queue the updates use. Any delegated maintenance admin
+    could start any number of them, which kept the superuser's update waiting for hours and could
+    fill the backup disk. The button is now the superuser's, like the other operations that use
+    shared resources; other maintenance admins can still see the list of backups. The nightly
+    backup is not affected.
+
+    Wire contract: `WC-2026-12-11-panel-backup-superuser-door`.
+
 #### Fixed
 
 - **A slow or oversized answer from an AI provider can no longer hold a request forever.**
@@ -795,7 +806,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 33 entries"
+??? note "Wire contract — 34 entries"
 
     - `WC-2026-12-11-ai-usage-billed-total`
     - `WC-2026-12-11-boot-unread-data-version`
@@ -813,6 +824,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-media-served-tree-allowlist`
     - `WC-2026-12-11-media-streams-named-entries`
     - `WC-2026-12-11-media-tool-lang-rule`
+    - `WC-2026-12-11-panel-backup-superuser-door`
     - `WC-2026-12-11-posterframe-judge-before-create`
     - `WC-2026-12-11-publication-agent-media-markers-paged`
     - `WC-2026-12-11-publication-api-v2-av-terms-lang`
