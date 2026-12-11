@@ -27,7 +27,15 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmdirSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { SQL } from 'bun';
@@ -42,6 +50,8 @@ import {
 } from '../../src/core/install/pg_exec.ts';
 import { unconfiguredMediaProtectionNotice } from '../../src/core/media/unconfigured_notice.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
+import { writerRootFiles } from '../helpers/marker_law_census.ts';
+import { stripComments } from '../helpers/strip_comments.ts';
 import { suitePsqlConnArgs, suitePsqlEnv } from '../helpers/suite_pg.ts';
 import { ensureSuiteRagDatabase, ragConnectionOptions } from '../helpers/test_rag_database.ts';
 import { connectionTarget } from '../preload/test_database.ts';
@@ -424,4 +434,28 @@ describe('F. C3-65 / RCY-377: a `bun test` RUN leaves no scratch behind', () => 
 		// (ENOTEMPTY names a leftover the three probes above do not know about).
 		expect(() => rmdirSync(tmp)).not.toThrow();
 	}, 60_000);
+
+	// THE CLASS, not only the three sites above: no helper or preload hangs a cleanup on
+	// process 'exit' / 'beforeExit' (dead under `bun test`) — run_end.ts is the ONE door.
+	test('no run-end cleanup outside test/helpers/run_end.ts hangs on process exit (class census)', () => {
+		const EXIT_HOOK =
+			/\bprocess\s*\.\s*(?:on|once|addListener|prependListener|prependOnceListener)\s*\(\s*['"`](?:exit|beforeExit)['"`]/;
+		const files = writerRootFiles();
+		expect(files.length).toBeGreaterThan(150);
+		const offenders = files.filter(
+			(file) =>
+				file !== 'test/helpers/run_end.ts' &&
+				EXIT_HOOK.test(stripComments(readFileSync(resolve(ROOT, file), 'utf8'))),
+		);
+		expect(
+			offenders,
+			"These register cleanup on process 'exit', which `bun test` never emits — use atRunEnd (test/helpers/run_end.ts)",
+		).toEqual([]);
+		// anti-vacuity: the door itself is seen, and the pattern fires on the shape it bans
+		expect(EXIT_HOOK.test(readFileSync(resolve(ROOT, 'test/helpers/run_end.ts'), 'utf8'))).toBe(
+			true,
+		);
+		expect(EXIT_HOOK.test("process.on('beforeExit', () => rmSync(dir))")).toBe(true);
+		expect(EXIT_HOOK.test(stripComments("// process.once('exit', clean)\n"))).toBe(false);
+	});
 });
