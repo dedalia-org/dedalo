@@ -32,6 +32,12 @@
  *      (that removed a public record the run never read), never throwing the
  *      run down. readMatrixRecords itself refuses a non-address.
  *
+ *   4. HOP TARGETS (RCY-242). A hop target the scoped caller cannot read
+ *      projects no value into the owner's row (LAW 4); 5. the iconography hop
+ *      fn's scenes likewise (LAW 5 — the plan's portal field recovered as a
+ *      get_diffusion_iconography field). Ancestors, iri label frames and the
+ *      producer census: diffusion_reached_target_frontier.
+ *
  * The scoped identity is the shared ACL fixture's non-admin user with ONE
  * grant added on the primary section by this file (removed with the fixture).
  */
@@ -169,6 +175,33 @@ async function grantPrimaryToScopedProfile(): Promise<void> {
 			]),
 		],
 	);
+	clearAclIdentityCaches();
+}
+
+/** Grant (or revoke) the scoped profile the LINKED section (LAW 5's term leg). */
+async function setLinkedGrant(on: boolean): Promise<void> {
+	if (on) {
+		await sql.unsafe(
+			`UPDATE matrix_profiles
+			 SET misc = jsonb_set(COALESCE(misc, '{}'::jsonb), '{dd774}', COALESCE(misc->'dd774', '[]'::jsonb) || $2::text::jsonb)
+			 WHERE section_tipo = 'dd234' AND section_id = $1`,
+			[
+				ACL_NON_ADMIN_PROFILE_ID,
+				encodeForJsonb([
+					{ id: 92, tipo: ZZDIF_LINKED_SECTION, section_tipo: ZZDIF_LINKED_SECTION, value: 2 },
+				]),
+			],
+		);
+	} else {
+		await sql.unsafe(
+			`UPDATE matrix_profiles
+			 SET misc = jsonb_set(misc, '{dd774}', COALESCE(
+			   (SELECT jsonb_agg(grant_entry) FROM jsonb_array_elements(misc->'dd774') AS grant_entry
+			    WHERE grant_entry->>'id' IS DISTINCT FROM '92'), '[]'::jsonb))
+			 WHERE section_tipo = 'dd234' AND section_id = $1`,
+			[ACL_NON_ADMIN_PROFILE_ID],
+		);
+	}
 	clearAclIdentityCaches();
 }
 
@@ -328,6 +361,142 @@ describe.if(DB_READY)(
 				).toBe(true);
 			}
 			expect(refusals.some((line) => line.includes(ZZDIF_LINKED_SECTION))).toBe(true);
+		}, 60_000);
+
+		test('LAW 5 — the iconography hop fn: a scene the scoped caller cannot read projects NO value (RCY-242, review S2)', async () => {
+			// The compiled zzdif plan, its portal field turned into a
+			// get_diffusion_iconography field the way prepareFields recovers one:
+			// the compiler's hop-fn warning + the field node's fn ddo options
+			// (scenes = the linked records, inner relation = their dd64 flag
+			// component, so each scene's "term" is the yes/no list term).
+			const portalField = (
+				plan.sections.find((section) => section.sectionTipo === ZZDIF_SECTION)?.fields ?? []
+			).find(
+				(field) => (field.sourceChain[0] as { tipo?: string } | undefined)?.tipo === ZZDIF_PORTAL,
+			);
+			expect(portalField).toBeDefined();
+			const field = portalField as NonNullable<typeof portalField>;
+			// (its runtime parser — get_v6_section_id — is dropped: it reads ids, and
+			// an iconography value is a composed string)
+			const iconPlan: PublicationPlan = {
+				...plan,
+				sections: plan.sections.map((section) => ({
+					...section,
+					fields: section.fields.map((candidate) =>
+						candidate === field ? { ...candidate, transform: [] } : candidate,
+					),
+				})),
+				warnings: [...plan.warnings, `relation-hop-fn:get_diffusion_iconography@${field.id}`],
+			};
+			const iconDdo = { fn: 'get_diffusion_iconography', inner_relation: ZZDIF_LINKED_PUBLICATION };
+			const fnNode = {
+				tipo: field.id,
+				model: 'diffusion_field',
+				properties: {
+					process: {
+						ddo_map: [iconDdo],
+					},
+				},
+			};
+			const iconTree: VirtualDiffusionTree = {
+				...tree,
+				index: {
+					nodeOf: async (tipo: string) =>
+						tipo === field.id ? (fnNode as never) : tree.index.nodeOf(tipo),
+					childTipos: (tipo: string) => tree.index.childTipos(tipo),
+					relatedByModel: (tipo: string, wanted: string) => tree.index.relatedByModel(tipo, wanted),
+					relationTipos: (tipo: string) => tree.index.relationTipos(tipo),
+					resolveAlias: (tipo: string) => tree.index.resolveAlias(tipo),
+				},
+			};
+			const cellsOf = async (principal: Principal) => {
+				const values: string[] = [];
+				for await (const batch of resolvePublication(iconPlan, {
+					sectionTipo: ZZDIF_SECTION,
+					runStartedAt: 1_751_700_000,
+					tree: iconTree,
+					principal,
+					maxLevels: 0,
+					sqo: {
+						section_tipo: ZZDIF_SECTION,
+						filter_by_locators: [
+							{ section_tipo: ZZDIF_SECTION, section_id: String(ZZDIF_PUBLISHABLE_ID) },
+						],
+					},
+				})) {
+					for (const row of batch.rows) {
+						if (Number(row.sectionId) !== ZZDIF_PUBLISHABLE_ID) continue;
+						const value = row.columns[field.columnName];
+						if (value !== null && value !== undefined && value !== '' && value !== '[]') {
+							values.push(String(value));
+						}
+					}
+				}
+				return values;
+			};
+			// Non-degenerate: the ADMIN run publishes the scenes' terms.
+			expect((await cellsOf(ADMIN)).length).toBeGreaterThan(0);
+
+			const refusals: string[] = [];
+			const originalWarn = console.warn;
+			console.warn = (...args: unknown[]) => {
+				const line = args.map(String).join(' ');
+				if (line.includes('[frontier] REFUSED')) refusals.push(line);
+				originalWarn(...args);
+			};
+			let scoped: string[];
+			try {
+				scoped = await cellsOf(SCOPED);
+			} finally {
+				console.warn = originalWarn;
+			}
+			expect(scoped, `the scoped run leaked ${scoped.join(' | ')}`).toEqual([]);
+			expect(refusals.some((line) => line.includes(ZZDIF_LINKED_SECTION))).toBe(true);
+
+			// The TERMS are reached targets too. The scenes are made readable (a grant
+			// on the linked section) and each scene's inner relation names a test3
+			// record — test3 is a thesaurus (section_map term test52) the scoped
+			// profile holds no grant on. The admin run publishes its term
+			// (non-degenerate); the scoped run publishes nothing and the refusal
+			// names test3, not the scenes.
+			const ICON_TERMS = 'zzdif_icon_terms';
+			await sql.unsafe(
+				`UPDATE "${TABLE}" SET relation = jsonb_set(COALESCE(relation, '{}'::jsonb), $3::text[], $4::text::jsonb)
+				 WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
+				[
+					ZZDIF_LINKED_SECTION,
+					[...ZZDIF_LINKED_IDS],
+					`{${ICON_TERMS}}`,
+					encodeForJsonb([{ section_tipo: 'test3', section_id: 1, type: 'dd151' }]),
+				],
+			);
+			iconDdo.inner_relation = ICON_TERMS;
+			await setLinkedGrant(true);
+			const termRefusals: string[] = [];
+			let adminTerms: string[];
+			let scopedWithScenes: string[];
+			try {
+				adminTerms = await cellsOf(ADMIN);
+				console.warn = (...args: unknown[]) => {
+					const line = args.map(String).join(' ');
+					if (line.includes('[frontier] REFUSED')) termRefusals.push(line);
+					originalWarn(...args);
+				};
+				scopedWithScenes = await cellsOf(SCOPED);
+			} finally {
+				console.warn = originalWarn;
+				await setLinkedGrant(false);
+				iconDdo.inner_relation = ZZDIF_LINKED_PUBLICATION;
+				await sql.unsafe(
+					`UPDATE "${TABLE}" SET relation = relation - $3::text
+					 WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
+					[ZZDIF_LINKED_SECTION, [...ZZDIF_LINKED_IDS], ICON_TERMS],
+				);
+			}
+			expect(adminTerms.length).toBeGreaterThan(0);
+			expect(termRefusals.some((line) => line.includes(ZZDIF_LINKED_SECTION))).toBe(false);
+			expect(termRefusals.some((line) => line.includes('test3'))).toBe(true);
+			expect(scopedWithScenes, `the scoped run leaked ${scopedWithScenes.join(' | ')}`).toEqual([]);
 		}, 60_000);
 
 		test('LAW 3 — a non-address locator id is dropped and ledgered: never read as another record, never unpublished, never fatal', async () => {

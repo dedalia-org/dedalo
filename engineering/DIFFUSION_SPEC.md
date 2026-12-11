@@ -929,19 +929,29 @@ gates. The standing rule: no third resolution walker may ever be written.
    same two keys (door `diffusion.frontier`) and is dropped the same way
    (T1-4 review; gate `diffusion_rdf_graph_native`). Since 2026-12-11 the
    same two keys (`frontierTargetAllowed`, per-run memo) also gate every
-   resolveHop TARGET before it is read and the `add_parents` ancestors — a
+   resolveHop TARGET before it is read, the `add_parents` ancestors, the
+   iconography fn's scenes and terms and the iri dd560 label-frame targets — a
    refused target contributes no value, no fallback locator, no queueing
-   (RCY-242; the fn producers that read other records — parse_tag_to_html,
-   v5 references, iconography, info — are not yet behind it). A field that
+   (RCY-242). The value producers that still read another record WITHOUT the
+   frontier are NAMED next to the code with their reason
+   (`resolver.ts FN_PRODUCER_FRONTIER`, `ungated`: the svg glyph media path of
+   parse_tag_to_html / v5 references, the norder ordinal, component_info) and
+   PINNED shrink-only by `diffusion_reached_target_frontier`. A field that
    FAILS to resolve holds its record back like an external outage
    (`ResolvedBatch.skipped`: no row, nothing removed, no published row,
    RCY-091). rdf link inlining is bounded in DEPTH by `maxLevels` and in scan
-   and document size by typed ceilings (RCY-247), and the job's cancel is
+   and document size by typed ceilings (RCY-247); a bound reached is a CUT,
+   not a failure — the bounded document is PUBLISHED and the cut named (a
+   linked record without a subject IRI is a cut too), while an rdf property
+   that threw holds the document back (`rdfRecordOutcome`). The job's cancel is
    asked BETWEEN RECORDS of a batch too (at most once per second; a yes
    discards the batch in flight — `ResolveOptions.shouldStop`). Gate:
    `test/unit/diffusion_frontier_scope_native.test.ts` (the flag ↔ frontier
-   census and the drop-and-ledger law); class gate `frontier_class_native`;
-   cancel: `diffusion_resolver` + `diffusion_runner_native`.
+   census and the drop-and-ledger law, LAW 4 hop target, LAW 5 iconography);
+   `diffusion_reached_target_frontier` (ancestors, iri frames, the producer
+   census); class gate `frontier_class_native`; rdf cut vs hold-back:
+   `diffusion_rdf_link_depth`; cancel: `diffusion_resolver` +
+   `diffusion_runner_native`.
 
 ## 9. Phases & parity gates
 

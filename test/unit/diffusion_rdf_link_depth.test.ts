@@ -15,6 +15,7 @@ import {
 	RDF_LINK_SKIP_CEILING,
 	type RdfGraphEnv,
 } from '../../src/diffusion/resolve/rdf_graph.ts';
+import { rdfRecordOutcome } from '../../src/diffusion/resolve/resolver.ts';
 
 const SECTION = 'test3';
 const LINK = 'test80';
@@ -127,5 +128,127 @@ describe('rdf link inlining: depth-bounded by levels (RCY-247)', () => {
 		expect(errors.map((error) => error.message).join(' ')).toContain(
 			`${RDF_DOCUMENT_RECORD_CEILING} records inlined`,
 		);
+	});
+});
+
+/**
+ * RCY-091 × RCY-247 (review S2): what a built document BECOMES. A bound of the
+ * data (a link past its ceilings, a linked record without a subject IRI) is a
+ * CUT — deterministic, so the bounded document is PUBLISHED and the cut named;
+ * holding it back would keep the record unpublished on every run. A property
+ * whose resolution THREW is a failure — the record is held back (the previous
+ * document stays), because the new one would replace it minus a triple.
+ */
+describe('rdf document outcome: a cut publishes, a failure holds back', () => {
+	const columnOf = (fieldId: string) => `col_${fieldId}`;
+
+	test('a skip-ceiling cut: the bounded document is published, the cut named', async () => {
+		const ids = Array.from({ length: RDF_LINK_SKIP_CEILING * 2 }, (_, i) => 5000 + i);
+		const primary = recordOf(1, ids);
+		const env = envOf((n) => (n === 1 ? primary : null), { items: 2, depth: 2 });
+		const built = await buildRdfRecordGraph(env, section, primary);
+		const outcome = rdfRecordOutcome(primary, built, null, columnOf);
+		expect(outcome.skipped).toBeUndefined();
+		expect(outcome.graph).toBe(built.graph);
+		expect(subjectsOf(built.graph)).toEqual([`${BASE}1`]);
+		expect(outcome.errors.map((line) => line.message).join(' ')).toContain('published WITHOUT it');
+		expect(outcome.errors[0]?.columnName).toBe('col_zzrdl2');
+	});
+
+	test('a document-ceiling cut publishes the bounded document', async () => {
+		const wide = RDF_DOCUMENT_RECORD_CEILING + 5;
+		const primary = recordOf(
+			1,
+			Array.from({ length: wide }, (_, i) => 2 + i),
+		);
+		const env = envOf((n) => (n === 1 ? primary : recordOf(n, [])), { items: wide, depth: 1 });
+		const built = await buildRdfRecordGraph(env, section, primary);
+		const outcome = rdfRecordOutcome(primary, built, null, columnOf);
+		expect(outcome.skipped).toBeUndefined();
+		expect(subjectsOf(outcome.graph as typeof built.graph).length).toBe(
+			RDF_DOCUMENT_RECORD_CEILING,
+		);
+	});
+
+	test('a linked record with no subject IRI is a cut: omitted, the others and the document land', async () => {
+		const VAR = 'zzrdlv';
+		const withVar = {
+			...section,
+			rdfClass: {
+				...section.rdfClass,
+				subject: {
+					...section.rdfClass?.subject,
+					varUri: [{ componentTipo: VAR, model: 'component_section_id' }],
+				},
+			},
+		} as unknown as SectionPlan;
+		const primary = recordOf(1, [2, 3]);
+		const env = envOf((n) => (n === 2 ? recordOf(2, []) : n === 3 ? recordOf(3, []) : null), {
+			items: 5,
+			depth: 1,
+		});
+		env.sectionPlanOfClass = () => withVar;
+		// The subject of record 2 cannot be built; 1 and 3 can.
+		const realLoad = env.loadRecord;
+		env.loadRecord = async (tipo, id) => {
+			const loaded = await realLoad(tipo, id);
+			if (loaded !== null && Number(id) === 2) {
+				(loaded as { section_id: unknown }).section_id = '';
+			}
+			return loaded;
+		};
+		const built = await buildRdfRecordGraph(env, withVar, primary);
+		const outcome = rdfRecordOutcome(primary, built, null, columnOf);
+		expect(built.errors.length).toBeGreaterThan(0);
+		expect(built.errors.every((report) => report.cut === true)).toBe(true);
+		expect(outcome.skipped).toBeUndefined();
+		expect(outcome.graph).not.toBeNull();
+	});
+
+	test('a property whose resolution THREW holds the record back: no graph, skipped names the column', async () => {
+		const withLiteral = {
+			...section,
+			rdfClass: {
+				...section.rdfClass,
+				properties: [
+					...(section.rdfClass?.properties ?? []),
+					{
+						kind: 'literal',
+						nodeTipo: 'zzrdl3',
+						fieldId: 'zzrdl3',
+						predicate: 'http://example.test/ns#name',
+						endDdos: [],
+					},
+				],
+			},
+		} as unknown as SectionPlan;
+		const primary = recordOf(1, []);
+		const env = envOf(() => null, { items: 2, depth: 1 });
+		env.sectionPlanOfClass = () => withLiteral;
+		env.resolveField = async () => {
+			throw new Error('canceling statement due to statement timeout');
+		};
+		const built = await buildRdfRecordGraph(env, withLiteral, primary);
+		expect(built.errors.length).toBe(1);
+		const outcome = rdfRecordOutcome(primary, built, null, columnOf);
+		expect(outcome.graph).toBeNull();
+		expect(outcome.skipped?.reason).toContain('col_zzrdl3');
+		expect(outcome.errors[0]?.message).toContain('previous publication kept');
+	});
+
+	test('an outage with only cuts still holds back (owner C49)', () => {
+		const primary = recordOf(1, []);
+		const built = {
+			graph: { resources: () => [] } as unknown as Parameters<typeof rdfRecordOutcome>[1]['graph'],
+			errors: [{ fieldId: 'zzrdl2', message: 'cut', cut: true as const }],
+		};
+		const outcome = rdfRecordOutcome(
+			primary,
+			built,
+			{ sectionId: 1, reason: 'zenon down' },
+			columnOf,
+		);
+		expect(outcome.graph).toBeNull();
+		expect(outcome.skipped?.reason).toBe('zenon down');
 	});
 });

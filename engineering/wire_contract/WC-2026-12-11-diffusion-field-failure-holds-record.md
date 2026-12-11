@@ -36,3 +36,15 @@ still holds, silently.
 `test/unit/diffusion_resolver.test.ts` "an UNKNOWN parser fn fails LOUD…" — the pinned contract
 moved from "column lands EMPTY, record still publishes" to "no row, record in `skipped`, no
 published row" (deliberate contract edit, this entry). Mutant (hold-back disabled) → red.
+
+## Addendum 2026-12-11 (review-diff) — rdf: a cut publishes, a failure holds back
+
+The rdf half held the document back for EVERY property report, including the deterministic link
+bounds of WC-2026-12-11-rdf-link-depth-bound — a record with a large link set could then never be
+(re)published. `RdfPropertyError.cut` now tells them apart (`rdfRecordOutcome`): a property whose
+resolution threw holds the record back as above; a CUT (a link past its ceilings, a linked record
+without a subject IRI) publishes the bounded document, each cut a report line ending
+`— the document is published WITHOUT it (a bound of the data, not a fault)`. An outage still holds
+back. Gate: `diffusion_rdf_link_depth` "rdf document outcome" (skip-ceiling cut, document-ceiling
+cut, subject-less linked record → published; throwing property → skipped, no graph; outage over
+cuts → held). Mutants: cuts routed into the hold-back → red; hold-back dropped → red.

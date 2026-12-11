@@ -47,6 +47,7 @@ import type { ToolActionContext, ToolResponse } from '../../src/core/tools/modul
 import { EXPORT_DATA_FORMATS } from '../../src/diffusion/export/grid.ts';
 import type { CompileOptions, ParserClassifier } from '../../src/diffusion/plan/compile.ts';
 import { compileElementPlan, PlanCompileError } from '../../src/diffusion/plan/compile.ts';
+import { compileRdfSection } from '../../src/diffusion/plan/rdf_compile.ts';
 import type { ResolveStep } from '../../src/diffusion/plan/types.ts';
 import type {
 	OntologyIndex,
@@ -56,6 +57,7 @@ import type {
 } from '../../src/diffusion/plan/virtual_tree.ts';
 import { createSvgTagPathMemo } from '../../src/diffusion/resolve/ddo_fns.ts';
 import { defaultPublicationValue } from '../../src/diffusion/resolve/default_value.ts';
+import { RdfNamespaceTable } from '../../src/diffusion/resolve/rdf_graph_ir.ts';
 import { resolveComponentFnAtoms } from '../../src/diffusion/resolve/resolver.ts';
 import { readMatrixRecords } from '../../src/diffusion/resolve/selection.ts';
 import { handleRequest } from '../../src/server.ts';
@@ -454,6 +456,56 @@ describe('diffusion publication: a secret value is refused, never published (RCY
 			compileWith('zzsv_c1', 'component_input_text'),
 		);
 		expect(plan.sections[0]?.fields.map((field) => field.columnName)).toContain('password');
+	});
+
+	test('PLAN COMPILE (rdf): a class whose process.var_uri names dd133 (each secret model) does not compile', async () => {
+		// The rdf subject IRI is a published value too: rdf_compile.ts uriSpecOf
+		// refuses a secret var_uri component (RCY-319 review S3 — the sql chain
+		// leg above never reaches this site).
+		const compileClass = async (componentTipo: string, model: string) => {
+			const errors: string[] = [];
+			const plan = await compileRdfSection(
+				{
+					index: {} as never,
+					namespaces: new RdfNamespaceTable([['ex', 'http://example.test/ns#']]),
+					resolveModel: async (tipo) => (tipo === componentTipo ? model : null),
+					compileChain: async () => [],
+					errors,
+					warnings: [],
+				},
+				{
+					tipo: 'zzsv_cls',
+					model: 'owl:Class',
+					label: 'ex:Thing',
+					properties: {
+						process: {
+							type: 'entity_publication_uri',
+							base_uri_entity: { section_tipo: 'dd1010', component_tipo: 'dd1016', title: 'self' },
+							var_uri: { id: componentTipo },
+						},
+					},
+					realTipo: null,
+					isAlias: false,
+					parents: [],
+					children: [],
+					directChildrenTipos: [],
+				} as never,
+				USERS,
+			);
+			return { plan, errors };
+		};
+		expect(secretModels().length).toBeGreaterThan(0);
+		for (const model of secretModels()) {
+			const { plan, errors } = await compileClass(PASSWORD, model);
+			expect(plan).toBeNull();
+			expect(errors.join(' ')).toMatch(/var_uri .*secret value is never published/);
+		}
+		// control: the same class over a non-secret model compiles, var_uri kept
+		const control = await compileClass('zzsv_c1', 'component_input_text');
+		expect(control.errors).toEqual([]);
+		expect(control.plan?.rdfClass?.subject.varUri).toEqual([
+			{ componentTipo: 'zzsv_c1', model: 'component_input_text' },
+		]);
 	});
 
 	test('VALUE DOORS: the stored dd133 row throws at both doors; the hash leaks nowhere', async () => {

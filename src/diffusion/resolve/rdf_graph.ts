@@ -108,16 +108,27 @@ export interface RdfGraphEnv {
  *   RDF_LINK_SKIP_CEILING` locators of one link are examined;
  * - the document: at most RDF_DOCUMENT_RECORD_CEILING records inlined into one
  *   document (breadth^depth grows fast when an operator raises the levels).
- * Reaching either is a LOUD property error naming the link (the record's
- * document is then incomplete, and the resolver says so) — never a silent cut.
+ * Reaching either is a LOUD `cut` naming the link: the document is PUBLISHED
+ * bounded (the run report says it is incomplete) — never a silent cut, and
+ * never a hold-back: the bound is deterministic (data volume), so holding the
+ * record back would keep it unpublished on every run (review S2, RCY-091 ×
+ * RCY-247). The resolver tells a cut from a failure (rdfRecordOutcome).
  */
 export const RDF_LINK_SKIP_CEILING = 1000;
 export const RDF_DOCUMENT_RECORD_CEILING = 10_000;
 
-/** A property-level failure: the triple is missing, the document still lands. */
+/**
+ * A property-level report. A FAILURE (no `cut`) — a property whose resolution
+ * threw — holds the record back (RCY-091: the document would replace the
+ * published one without that triple). A `cut` is a DETERMINISTIC bound of the
+ * data, not a fault — a link past its ceilings (RCY-247), a linked record with
+ * no subject IRI — so the document still lands, bounded, and the report names
+ * what it omits.
+ */
 export interface RdfPropertyError {
 	fieldId: string;
 	message: string;
+	cut?: true;
 }
 
 export interface RdfRecordGraph {
@@ -640,6 +651,7 @@ function linkBoundError(
 	state.errors.push({
 		fieldId: property.nodeTipo,
 		message: `rdf link '${property.nodeTipo}' on ${record.section_tipo}/${record.section_id}: ${bound} — the document is incomplete`,
+		cut: true,
 	});
 }
 
@@ -678,10 +690,12 @@ async function buildLinks(
 		try {
 			await buildClass(env, state, target, target.rdfClass, linked, depth + 1);
 		} catch (error) {
-			// One linked record without a subject IRI: named, the others still build.
+			// One linked record without a subject IRI: named and OMITTED (a cut — its
+			// own data, deterministic), the others still build, the document lands.
 			state.errors.push({
 				fieldId: property.nodeTipo,
 				message: rdfReportSentence(error, `rdf link '${property.nodeTipo}'`),
+				cut: true,
 			});
 		}
 	}
@@ -709,8 +723,9 @@ async function buildClass(
 
 /**
  * The graph of ONE published record. Throws when the record's own subject
- * IRI cannot be built (the record must not be written); property failures
- * are returned as errors beside a graph that still lands.
+ * IRI cannot be built (the record must not be written); property reports are
+ * returned beside the graph — the resolver holds the record back on a failure
+ * and publishes it on cuts alone (rdfRecordOutcome).
  */
 export async function buildRdfRecordGraph(
 	env: RdfGraphEnv,

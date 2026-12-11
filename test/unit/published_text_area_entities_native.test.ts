@@ -434,6 +434,75 @@ describe('plain-text sinks strip like PHP strip_tags (RCY-245)', () => {
 	});
 });
 
+// RCY-245 OUTCOME over the rdf sinks (review S3 #19): the census below only
+// spells the strip call, so an aliased import of the complete-tags-only core
+// stripTags would pass it. This feeds the unterminated escaped opener through
+// buildRdfRecordGraph — a literal property AND a section_id property — and
+// measures the published literals: the text before the opener survives, no
+// '<' and no handler does.
+describe('rdf literal sinks strip an unterminated opener (RCY-245 outcome)', () => {
+	const OPENER = '&lt;img src=x onerror=alert(document.domain)//';
+	const TIPO = 'test17';
+	test('a literal and a section_id property publish "safe", never the opener', async () => {
+		const record: MatrixRecord = {
+			id: 1,
+			section_id: 7,
+			section_tipo: 'test3',
+			columns: { string: { [TIPO]: [{ id: 1, lang: 'lg-eng', value: `safe ${OPENER}` }] } },
+			rawText: {},
+		};
+		const section = {
+			sectionTipo: 'test3',
+			rdfClass: {
+				classTipo: 'zzptae1',
+				typeUri: 'http://example.test/ns#Thing',
+				subject: { baseTitle: 'self', baseComponentTipo: 'zzptaebase' },
+				properties: [
+					{
+						kind: 'literal',
+						nodeTipo: 'zzptae2',
+						predicate: 'http://purl.org/dc/terms/title',
+						fieldId: 'zzptae2',
+						endDdos: [{ tipo: TIPO, id: 'a' }],
+					},
+					{
+						kind: 'section_id',
+						nodeTipo: 'zzptae3',
+						predicate: 'http://example.test/ns#id',
+						fieldId: 'zzptae3',
+					},
+				],
+			},
+		} as unknown as SectionPlan;
+		const env = {
+			plan: { elementTipo: 'zzptae0', langPolicy: { langs: ['lg-eng'], mainLang: 'lg-eng' } },
+			sectionPlanOfClass: () => section,
+			resolveField: async () =>
+				defaultPublicationValue(record, TIPO, 'component_text_area', { tipo: TIPO, sourceId: 'a' }),
+			loadRecord: async () => null,
+			isPublishable: async () => true,
+			linkAllowed: async () => true,
+			iriTitles: async () => new Map<string, string>(),
+			baseMemo: new Map<string, string | null>([['zzptaebase|self', 'https://example.test/id/']]),
+			maxLinkItems: 1,
+			maxLinkDepth: 1,
+		} as unknown as RdfGraphEnv;
+		const { graph, errors } = await buildRdfRecordGraph(env, section, record);
+		expect(errors).toEqual([]);
+		const literals = graph
+			.resources()
+			.flatMap((subject) => [...graph.properties(subject).values()].flat())
+			.filter((term) => term.kind === 'literal')
+			.map((term) => (term as { value: string }).value);
+		// Non-degenerate: BOTH sinks published the text before the opener.
+		expect(literals.filter((value) => value.startsWith('safe')).length).toBe(2);
+		for (const value of literals) {
+			expect(value, `published ${value}`).not.toContain('<');
+			expect(value, `published ${value}`).not.toContain('onerror');
+		}
+	});
+});
+
 // RCY-248 — the markupSafe marker is set by EVERY producer whose value went
 // through decodeHtmlEntities, not only the defaultPublicationValue text_area
 // branch: the fn door's parse_tag_to_html and get_diffusion_v5_references_html

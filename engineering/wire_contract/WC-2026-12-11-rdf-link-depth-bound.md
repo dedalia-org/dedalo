@@ -48,3 +48,11 @@ whose records each cost minutes ran to its end before the cancel was seen.
 Gates: `diffusion_resolver` (in-batch stop, pass-through, throttle) and
 `diffusion_runner_native` (cancel before the first batch now ends through
 this path) — each red against its mutant.
+
+## Addendum 2026-12-11 (review-diff) — a bound reached is a cut: the document lands
+
+"The run report says the document is incomplete" now holds end to end: the same-day field-failure
+hold-back (WC-2026-12-11-diffusion-field-failure-holds-record) had swallowed the bound — the record
+was held back on every run. A bound reached (and a linked record with no subject IRI) is a
+`cut`: the bounded document is published and the cut named in the run report. Gate:
+`diffusion_rdf_link_depth` "rdf document outcome".

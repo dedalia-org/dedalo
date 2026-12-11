@@ -7,9 +7,9 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { MatrixRecord } from '../../src/core/db/matrix.ts';
-import { LocatorRunMemo } from '../../src/diffusion/resolve/locator_memo.ts';
 import {
 	mapParentToNorder,
+	SiblingOrderMemo,
 	type SiblingOrderReads,
 } from '../../src/diffusion/resolve/sibling_order.ts';
 
@@ -42,7 +42,7 @@ describe('map_parent_to_norder: one child-list load per parent per run (RCX-201)
 	test('n siblings → 1 load, every position right', async () => {
 		const n = 60;
 		const engine = reads(n);
-		const memo = new LocatorRunMemo<string>();
+		const memo = new SiblingOrderMemo();
 		const positions: number[] = [];
 		for (let id = 2; id <= n + 1; id++) {
 			positions.push(await mapParentToNorder(record(id), memo, engine));
@@ -54,7 +54,7 @@ describe('map_parent_to_norder: one child-list load per parent per run (RCX-201)
 
 	test('no parent → 0, no child load; a record absent from the list → 0', async () => {
 		const engine = reads(3);
-		const memo = new LocatorRunMemo<string>();
+		const memo = new SiblingOrderMemo();
 		expect(await mapParentToNorder(record(1), memo, engine)).toBe(0);
 		expect(engine.childLoads).toBe(0);
 		expect(await mapParentToNorder(record(99), memo, engine)).toBe(0);
@@ -63,7 +63,7 @@ describe('map_parent_to_norder: one child-list load per parent per run (RCX-201)
 
 	test('the memo is weight-bounded: an evicted parent is reloaded, still right', async () => {
 		const engine = reads(10);
-		const memo = new LocatorRunMemo<string>({ maxEntries: 1 });
+		const memo = new SiblingOrderMemo({ maxEntries: 1 });
 		expect(await mapParentToNorder(record(5), memo, engine)).toBe(6);
 		memo.set('test9|1', ['x']); // another parent takes the single slot
 		expect(await mapParentToNorder(record(5), memo, engine)).toBe(6);

@@ -11,7 +11,9 @@
  * record reads. The ordered child keys are now loaded ONCE per parent per run,
  * held in the run's weight-bounded LocatorRunMemo (entries AND total keys are
  * bounded; an evicted parent is reloaded, never wrong), and a position is a
- * Map lookup.
+ * Map lookup. The position index of each ordered list lives on the SAME run
+ * memo (SiblingOrderMemo.positions — keyed by the list's identity, dropped with
+ * it), never in module state (review S2: module_state_tripwire).
  */
 
 import type { MatrixRecord } from '../../core/db/matrix.ts';
@@ -39,9 +41,18 @@ const ENGINE_READS: SiblingOrderReads = {
 const childKey = (sectionTipo: string, sectionId: number | string): string =>
 	`${sectionTipo}|${Number(sectionId)}`;
 
-/** First position per key of an ordered key list, built once per list. */
-const positionsOf = new WeakMap<string[], Map<string, number>>();
-function positionIndex(order: string[]): Map<string, number> {
+/**
+ * The run's norder memo: the ordered child keys per parent (the bounded
+ * LocatorRunMemo) plus each list's position index, built once per list.
+ * One per RunContext; a bare call gets a throwaway one.
+ */
+export class SiblingOrderMemo extends LocatorRunMemo<string> {
+	readonly positions = new WeakMap<string[], Map<string, number>>();
+}
+
+/** First position per key of an ordered key list, built once per list (per run). */
+function positionIndex(memo: SiblingOrderMemo, order: string[]): Map<string, number> {
+	const positionsOf = memo.positions;
 	let index = positionsOf.get(order);
 	if (index === undefined) {
 		index = new Map();
@@ -56,7 +67,7 @@ function positionIndex(order: string[]): Map<string, number> {
 
 /** The parent's ordered child keys: memo hit, else ONE engine read. */
 async function orderedChildKeys(
-	memo: LocatorRunMemo<string>,
+	memo: SiblingOrderMemo,
 	reads: SiblingOrderReads,
 	parentTipo: string,
 	parentId: number | string,
@@ -73,7 +84,7 @@ async function orderedChildKeys(
 /** `record`'s norder; `memo` is the run's (RunContext) — a bare call gets a throwaway one. */
 export async function mapParentToNorder(
 	record: MatrixRecord,
-	memo: LocatorRunMemo<string> = new LocatorRunMemo(),
+	memo: SiblingOrderMemo = new SiblingOrderMemo(),
 	reads: SiblingOrderReads = ENGINE_READS,
 ): Promise<number> {
 	const parents = await reads.parentsOf(record.section_id, record.section_tipo);
@@ -90,5 +101,5 @@ export async function mapParentToNorder(
 		parent.section_tipo as string,
 		parent.section_id as number | string,
 	);
-	return positionIndex(order).get(childKey(record.section_tipo, record.section_id)) ?? 0;
+	return positionIndex(memo, order).get(childKey(record.section_tipo, record.section_id)) ?? 0;
 }
