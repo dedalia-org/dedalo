@@ -229,12 +229,10 @@ describe('proposeProbePaths (C8 F6): two files the validation accepts, found in 
 		for (let index = 10; index < 40; index++) plantMedia(`${QUALITY}/0/test99_test3_${index}.jpg`);
 		plantMedia(`${QUALITY}/9/${PUB_FILE}`);
 		const bounded = await proposeProbePaths(record(), 8);
-		expect(bounded).toEqual({
-			published: null,
-			unpublished: `${QUALITY}/0/test99_test3_10.jpg`,
-			examined: 8,
-			capped: true,
-		});
+		// 2 entries of the quality folder + 6 of `0/` — WHICH 6 is the filesystem's listing
+		// order (the listing stops at the budget, so only the slice read is sorted: RCY-415).
+		expect(bounded).toMatchObject({ published: null, examined: 8, capped: true });
+		expect(bounded.unpublished).toMatch(/^image\/1\.5MB\/0\/test99_test3_[1-3]\d\.jpg$/);
 		const whole = await proposeProbePaths(record());
 		expect(whole).toMatchObject({ published: `${QUALITY}/9/${PUB_FILE}`, capped: false });
 	});

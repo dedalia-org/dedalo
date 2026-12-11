@@ -193,6 +193,16 @@ Merged since the last release; these ship with the next one.
     on the same terms the sweep deletes by. And when a sweep fails partway through a large table, the
     report now counts the rows already removed beside the error, instead of reporting none.
 
+- **Propose probe files reads at most 5 000 directory entries, however many files a media folder holds.**
+
+    On a publication host's panel, **Propose probe files** looks through the public-quality media
+    folders for one published and one unpublished file. It stopped after 5 000 entries, but it
+    first listed and sorted each folder whole, so a flat folder (a quality with no per-folder
+    item limit) holding hundreds of thousands of files was read in full on every click. Each
+    folder is now read one entry at a time and the reading stops at the 5 000-entry bound. The
+    files proposed are the first in name order among the entries read, rather than across the
+    whole folder; the panel still checks both files before it saves them.
+
 - **Publication host: re-running init no longer drops a declared `audit_retention_months`.**
 
     Before, `install.sh` or `provision init` rewrote the instance declaration without
@@ -255,7 +265,7 @@ Merged since the last release; these ship with the next one.
     The run also checks that no process of the service user is left. If one is, the run halts
     before it changes anything, as it already did for the earlier owners.
 
-??? note "Wire contract — 15 entries"
+??? note "Wire contract — 16 entries"
 
     - `WC-2026-12-11-ai-usage-billed-total`
     - `WC-2026-12-11-boot-unread-data-version`
@@ -268,6 +278,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-media-streams-named-entries`
     - `WC-2026-12-11-publication-api-v2-batch-stops-inline`
     - `WC-2026-12-11-publication-api-v2-mcp-compact-text`
+    - `WC-2026-12-11-publication-api-v2-resolve-paths-and-columns`
     - `WC-2026-12-11-rag-query-bound-and-ask-ceiling`
     - `WC-2026-12-11-rdf-link-depth-bound`
     - `WC-2026-12-11-request-weight-budget`
