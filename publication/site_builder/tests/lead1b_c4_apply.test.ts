@@ -90,6 +90,8 @@ interface FakeHost {
    * Here it fires at the first workspace walk (the earliest it can hurt): the daemon is up again.
    */
   restartPending?: boolean;
+  /** false: the daemon unit is not loaded — `systemctl stop` on it exits 5, as systemd does. */
+  unitLoaded?: boolean;
   /** Workspace walks (`chown -R`, `find`) that ran while the daemon was up — must stay 0. */
   walksWhileLive?: number;
 }
@@ -281,6 +283,7 @@ function makeIo(s: Omit<Synthetic, 'io'>): ProvisionIo {
         if (verb === 'enable' && daemon) host.unitEnabled = true;
         if ((verb === 'start' || verb === 'restart') && daemon) host.unitActive = true;
         if (verb === 'enable' && argv.includes('--now') && daemon) host.unitActive = true;
+        if (verb === 'stop' && daemon && host.unitLoaded === false) return { code: 5, stdout: '', stderr: `Failed to stop ${s.layout.unitName}: Unit ${s.layout.unitName} not loaded.\n` };
         if (verb === 'stop' && daemon) {
           host.unitActive = false;
           host.restartPending = false;
@@ -873,6 +876,25 @@ describe('G18 — provision apply, in the spec §5 order', () => {
     const second = plan(s.layout, s.manifest, observe(s));
     const steps = second.map(action => (action.kind === 'exec' ? action.step : action.kind));
     expect({ walks: steps.filter(step => step === 'normalise_modes'), stops: steps.includes('daemon_stop') }).toEqual({ walks: [], stops: false });
+  });
+
+  // RCY-285 made the quiesce stop UNCONDITIONAL, so on a host where the unit is not loaded systemd
+  // answers 5 — and only `succeedsOn: [0, 5]` keeps that from halting every such apply at
+  // daemon_stop, before any walk (second review of C7b, S3 #5).
+  test('quiesce on a host whose daemon unit is not loaded: stop exits 5, the apply goes on and the walks run', async () => {
+    const { svcModesArgvs } = await import('../src/provision/plan');
+    const s = synthetic(['alpha', 'beta']);
+    svcEraHost(s);
+    s.host.unitLoaded = false;
+    s.host.unitActive = false;
+    const report = apply(plan(s.layout, s.manifest, observe(s)), s.io);
+    const stop = report.outcomes.find(outcome => outcome.action.kind === 'exec' && outcome.action.step === 'daemon_stop');
+    const finds = execs(s).filter(({ op }) => (op.args[0] as string[])[0] === 'find');
+    expect({ ok: report.ok, stop: stop?.status, walks: finds.map(({ op }) => op.args[0]) }).toEqual({
+      ok: true,
+      stop: 'done',
+      walks: svcModesArgvs(SVC),
+    });
   });
 
   test('a live process of the old owner HALTS the upgrade before anything is re-owned: daemon left stopped, nothing chowned, nothing started', () => {
