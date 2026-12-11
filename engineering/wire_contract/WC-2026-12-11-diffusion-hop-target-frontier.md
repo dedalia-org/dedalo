@@ -66,3 +66,16 @@ every `own` component fn is RUN on an in-memory owner with only its pure env sea
 unchanged by a foreign locator. Mutants: label read unarmed, address-less term admitted, term
 guard removed, ancestor wiring open, iri wiring open, own fn touching a record seam / reading a
 foreign locator, frontier gate unnamed / stale → each red.
+
+## Addendum 2026-12-11 (review-diff round 3) — the address-less drop holds for every principal
+
+The address-less term drop is not a scoped-only narrowing: it changes the published cell for a
+global-admin / internal run too. A term whose section_tipo is not a string, or whose section_id is
+neither number nor string, used to publish an EMPTY slot of the join ('A, , B'); a term whose
+section_tipo is the EMPTY STRING used to be asked of the frontier (admitted for an admin) and
+published the locator-string fallback '_<id>' ('A, _5, B'). All three are now absent ('A, B').
+Gate: `diffusion_frontier_scope_native` LAW 5 (b) — an ADMIN run over a valid term next to an
+array id, a '' section_tipo and a missing section_tipo publishes the valid term alone. LAW 5 (d)
+gates the component key of a crossing label on its own: the hidden record readable (section
+grant), its implicit name component ungranted → nothing published, no record refusal. Mutants: ''
+admitted / implicit children opened → red.

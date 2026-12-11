@@ -234,6 +234,31 @@ describe('rdf document outcome: a cut publishes, a failure holds back', () => {
 		expect(outcome.skipped?.reason).toContain('col_zzrdl2');
 	});
 
+	test('a linked class with NO dd1010 base is a definition error, not a cut: held back', async () => {
+		// The linked class's base resolves to nothing (memoized null): every linked
+		// record fails its subject for a DEFINITION reason, not its own data — the
+		// document is held back (a cut would publish it without those links on
+		// every run).
+		const linkedClass = {
+			...section,
+			rdfClass: {
+				...section.rdfClass,
+				subject: { baseTitle: 'missing', baseComponentTipo: 'zzrdlbase' },
+			},
+		} as unknown as SectionPlan;
+		const primary = recordOf(1, [2]);
+		const env = envOf((n) => (n === 2 ? recordOf(2, []) : null), { items: 5, depth: 1 });
+		env.sectionPlanOfClass = () => linkedClass;
+		env.baseMemo.set('zzrdlbase|missing', null);
+		const built = await buildRdfRecordGraph(env, section, primary);
+		expect(built.errors.length).toBe(1);
+		expect(built.errors[0]?.message).toContain("no base IRI titled 'missing'");
+		expect(built.errors[0]?.cut).toBeUndefined();
+		const outcome = rdfRecordOutcome(primary, built, null, columnOf);
+		expect(outcome.graph).toBeNull();
+		expect(outcome.skipped?.reason).toContain('col_zzrdl2');
+	});
+
 	test('a property whose resolution THREW holds the record back: no graph, skipped names the column', async () => {
 		const withLiteral = {
 			...section,

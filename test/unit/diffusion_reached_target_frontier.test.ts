@@ -18,17 +18,21 @@
  *      exist). Each `own` producer of the component-fn dispatch is VERIFIED
  *      own (4): run on an in-memory owner record with an env that exposes
  *      only its pure seams (the two seams that reach other records throw on
- *      touch), it emits a value, and the value is unchanged when the owner also
- *      stores a locator to a foreign record. `map_locator_to_section_label`
+ *      touch; every seam consulted must be a pure one), it emits a value, the
+ *      value is unchanged when a foreign locator is planted WHERE THE FN READS
+ *      (its own slot, the paired geolocation items), and no cross-record reader
+ *      (term reads, matrix record reads — spied) is called. `map_locator_to_section_label`
  *      (a hop fn, reads the target SECTION's ontology label) is argued, not
  *      run here.
  *
  * The iconography hop is gated end to end on the zzdif domain under a scoped
  * principal: diffusion_frontier_scope_native LAW 5.
  */
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import type { MatrixRecord } from '../../src/core/db/matrix.ts';
+import * as matrix from '../../src/core/db/matrix.ts';
+import * as termResolver from '../../src/core/ts_object/term_resolver.ts';
 import type { ResolveStep } from '../../src/diffusion/plan/types.ts';
 import type { ResolvedLink } from '../../src/diffusion/resolve/record_ir.ts';
 import {
@@ -38,6 +42,7 @@ import {
 	iriFrameLabelReader,
 	resolveComponentFnAtoms,
 } from '../../src/diffusion/resolve/resolver.ts';
+import * as selection from '../../src/diffusion/resolve/selection.ts';
 
 const RESOLVER_SOURCE = readFileSync(
 	new URL('../../src/diffusion/resolve/resolver.ts', import.meta.url),
@@ -143,26 +148,90 @@ describe('reached targets pass the frontier (RCY-242 class)', () => {
 	});
 
 	test("every 'own' component fn is computed from the owner record alone", async () => {
-		for (const [fn, build] of Object.entries(OWN_CASES)) {
-			const { step, record } = build();
-			const touched: string[] = [];
-			const env = ownEnv(touched);
-			const atoms = await resolveComponentFnAtoms(env, record, step);
-			expect(atoms.length, `${fn}: the case must emit (non-degenerate)`).toBeGreaterThan(0);
-			// The owner ALSO stores a locator to a foreign record: the value is the same.
-			const withForeign = structuredClone(record);
-			withForeign.columns.relation = {
-				...((withForeign.columns.relation as Record<string, unknown>) ?? {}),
-				zzrtforeign: [{ type: 'dd151', section_tipo: 'zzrt8', section_id: 5 }],
-			};
-			const again = await resolveComponentFnAtoms(ownEnv(touched), withForeign, step);
-			expect(JSON.stringify(again), `${fn}: a foreign locator changed the value`).toBe(
-				JSON.stringify(atoms),
-			);
-			expect(JSON.stringify(atoms)).not.toContain('zzrt8');
+		const reads = spyCrossRecordReads();
+		try {
+			for (const [fn, build] of Object.entries(OWN_CASES)) {
+				const { step, record } = build();
+				const touched: string[] = [];
+				const atoms = await resolveComponentFnAtoms(ownEnv(touched), record, step);
+				expect(atoms.length, `${fn}: the case must emit (non-degenerate)`).toBeGreaterThan(0);
+				// The owner ALSO stores a locator to a foreign record WHERE THE FN READS:
+				// in its own slot (every column) and, for the geo fns, among the paired
+				// geolocation items — after the real item.
+				const withForeign = plantForeign(record, step.tipo);
+				const again = await resolveComponentFnAtoms(ownEnv(touched), withForeign, step);
+				expect(reads.calls(), `${fn}: read another record`).toEqual([]);
+				expect(JSON.stringify(again), `${fn}: a foreign locator changed the value`).toBe(
+					JSON.stringify(atoms),
+				);
+				expect(JSON.stringify(again)).not.toContain(FOREIGN.section_tipo);
+				// Only the env's PURE seams were consulted.
+				for (const key of touched) {
+					expect(PURE_SEAMS.has(key), `${fn}: consulted the env seam '${key}'`).toBe(true);
+				}
+			}
+		} finally {
+			reads.restore();
 		}
 	});
 });
+
+/** The foreign record the own cases plant (never readable, never read). */
+const FOREIGN = { type: 'dd151', section_tipo: 'zzrt8', section_id: 5 };
+const PURE_SEAMS = new Set(['langs', 'pairedGeolocationTipo', 'targetSectionTableOf']);
+
+/** `record` with FOREIGN planted in `tipo`'s slot of every column and in the GEO items. */
+function plantForeign(record: MatrixRecord, tipo: string): MatrixRecord {
+	const planted = structuredClone(record);
+	const columns = planted.columns as Record<string, Record<string, unknown[]> | undefined>;
+	for (const column of ['relation', 'string', 'number', 'misc', 'media', 'iri', 'geo']) {
+		const slots = columns[column] ?? {};
+		slots[tipo] = [...((slots[tipo] as unknown[] | undefined) ?? []), { ...FOREIGN }];
+		columns[column] = slots;
+	}
+	const geo = columns.geo as Record<string, unknown[]>;
+	if (geo[GEO] !== undefined) geo[GEO] = [...geo[GEO], { ...FOREIGN }];
+	return planted;
+}
+
+/**
+ * Spies on the engine's cross-record readers (term reads, matrix record
+ * reads): any call is recorded and answers nothing — an `own` fn calls none.
+ */
+function spyCrossRecordReads(): { calls: () => string[]; restore: () => void } {
+	const calls: string[] = [];
+	const spies = [
+		...(
+			[
+				'getTermByLocator',
+				'getTermTextByLocator',
+				'getTermDataByLocator',
+				'getDdoValueByLocator',
+			] as const
+		).map((name) =>
+			spyOn(termResolver, name).mockImplementation((async (...args: unknown[]) => {
+				calls.push(`${name}(${JSON.stringify(args[0])})`);
+				return null;
+			}) as never),
+		),
+		...(['readMatrixRecord', 'readMatrixRecordBatch'] as const).map((name) =>
+			spyOn(matrix, name).mockImplementation((async (...args: unknown[]) => {
+				calls.push(`${name}(${JSON.stringify(args.slice(0, 3))})`);
+				return null;
+			}) as never),
+		),
+		spyOn(selection, 'readMatrixRecords').mockImplementation((async (...args: unknown[]) => {
+			calls.push(`readMatrixRecords(${JSON.stringify(args.slice(0, 3))})`);
+			return [];
+		}) as never),
+	];
+	return {
+		calls: () => [...calls],
+		restore: () => {
+			for (const spy of spies) spy.mockRestore();
+		},
+	};
+}
 
 const OWN = 'zzrtown';
 const GEO = 'zzrtgeo';

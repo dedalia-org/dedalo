@@ -122,7 +122,8 @@ export const RDF_DOCUMENT_RECORD_CEILING = 10_000;
  * threw — holds the record back (RCY-091: the document would replace the
  * published one without that triple). A `cut` is a DETERMINISTIC bound of the
  * data, not a fault — a link past its ceilings (RCY-247), a linked record with
- * no subject IRI (RdfSubjectError, and ONLY it) — so the document still lands,
+ * no subject IRI from its own var_uri data (RdfSubjectError source `record`,
+ * and ONLY it; a missing dd1010 base is a definition error) — so the document still lands,
  * bounded, and the report names what it omits. Any other throw while building
  * a linked record (a transient read, a timeout) is a failure: retried next run,
  * never published as a smaller document.
@@ -148,14 +149,24 @@ const SERVICE_TYPES_SECTION = 'dd1020';
 /**
  * A subject IRI that cannot be built — refuses the subject, loudly. The
  * definition behind the publication (element, class, dd1010 services) is
- * what must be corrected, hence `ontology.invalid_node`.
+ * what must be corrected, hence `ontology.invalid_node`. `source` says WHERE
+ * the subject failed: `record` = the record's own var_uri data is empty (a
+ * linked record like that is a deterministic CUT of the data); `definition`
+ * = no base IRI in the publication services (dd1010) — a definition error,
+ * so a linked record failing on it is a FAILURE (held back), never a cut.
  */
 class RdfSubjectError extends DedaloError {
 	readonly reportSentence: string;
-	constructor(message: string, coordinates: Record<string, string>) {
+	readonly source: 'record' | 'definition';
+	constructor(
+		message: string,
+		coordinates: Record<string, string>,
+		source: 'record' | 'definition',
+	) {
 		super('ontology.invalid_node', { message, coordinates });
 		this.name = 'RdfSubjectError';
 		this.reportSentence = message;
+		this.source = source;
 	}
 }
 
@@ -265,6 +276,7 @@ async function requireBase(env: RdfGraphEnv, base: RdfBaseRef, where: string): P
 		throw new RdfSubjectError(
 			`${where}: no base IRI titled '${base.baseTitle}' in the publication services (dd1010) of entity ${config.identity.entityId} / service type '${env.plan.rdf?.serviceType ?? ''}'`,
 			{ element: env.plan.elementTipo, title: base.baseTitle },
+			'definition',
 		);
 	}
 	return iri;
@@ -293,6 +305,7 @@ async function subjectIri(
 				throw new RdfSubjectError(
 					`${where}: var_uri component '${componentTipo}' is empty on ${record.section_tipo}:${record.section_id} — no subject IRI`,
 					{ element: env.plan.elementTipo, component: componentTipo },
+					'record',
 				);
 			}
 			part += String(value);
@@ -692,17 +705,19 @@ async function buildLinks(
 		try {
 			await buildClass(env, state, target, target.rdfClass, linked, depth + 1);
 		} catch (error) {
-			// ONLY a linked record without a subject IRI is a cut: named and OMITTED
-			// (its own data, deterministic), the others still build, the document
-			// lands. Any other throw — a database / file failure, a timeout, an
-			// engine fault, a definition error — is a FAILURE (no `cut`): the
+			// ONLY a linked record whose own var_uri data is empty (RdfSubjectError
+			// source `record`) is a cut: named and OMITTED (its own data,
+			// deterministic), the others still build, the document lands. Any other
+			// throw — a database / file failure, a timeout, an engine fault, a
+			// definition error (no dd1010 base for the linked class: source
+			// `definition`) — is a FAILURE (no `cut`): the
 			// document would be incomplete for a reason that is not the data's, so
 			// rdfRecordOutcome holds the record back (round-2 RCY-091 S2).
 			const report: RdfPropertyError = {
 				fieldId: property.nodeTipo,
 				message: rdfReportSentence(error, `rdf link '${property.nodeTipo}'`),
 			};
-			if (error instanceof RdfSubjectError) report.cut = true;
+			if (error instanceof RdfSubjectError && error.source === 'record') report.cut = true;
 			state.errors.push(report);
 		}
 	}

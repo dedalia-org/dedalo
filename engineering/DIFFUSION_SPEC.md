@@ -930,8 +930,8 @@ gates. The standing rule: no third resolution walker may ever be written.
    (T1-4 review; gate `diffusion_rdf_graph_native`). Since 2026-12-11 the
    same two keys (`frontierTargetAllowed`, per-run memo) also gate every
    resolveHop TARGET before it is read, the `add_parents` ancestors, the
-   iconography fn's scenes and terms (a term without a record address is
-   refused, and a term LABEL that crosses into another record carries the
+   iconography fn's scenes and terms (a term without a record address —
+   including an empty section_tipo — is dropped for every principal, and a term LABEL that crosses into another record carries the
    run's frontier — `runCellFrontier`) and the iri dd560 label-frame targets —
    a refused target contributes no value, no fallback locator, no queueing
    (RCY-242). The value producers that still read another record WITHOUT the
@@ -946,8 +946,9 @@ gates. The standing rule: no third resolution walker may ever be written.
    RCY-091). rdf link inlining is bounded in DEPTH by `maxLevels` and in scan
    and document size by typed ceilings (RCY-247); a bound reached is a CUT,
    not a failure — the bounded document is PUBLISHED and the cut named (a
-   linked record without a subject IRI is a cut too — and ONLY it: any other
-   throw while building a linked record is a failure), while an rdf property
+   linked record whose own var_uri data yields no subject IRI is a cut too —
+   and ONLY it: a missing dd1010 base (a definition error) or any other throw
+   while building a linked record is a failure), while an rdf property
    or linked record that threw holds the document back (`rdfRecordOutcome`). The job's cancel is
    asked BETWEEN RECORDS of a batch too (at most once per second; a yes
    discards the batch in flight — `ResolveOptions.shouldStop`). Gate:

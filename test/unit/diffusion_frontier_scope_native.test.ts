@@ -56,6 +56,7 @@ import type { Principal } from '../../src/core/security/permissions.ts';
 import {
 	dropSituation,
 	ensureSituation,
+	residueOf,
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
 import { compileElementPlan } from '../../src/diffusion/plan/compile.ts';
@@ -194,6 +195,7 @@ async function grantPrimaryToScopedProfile(): Promise<void> {
 const GRANT_LINKED = 92;
 const GRANT_TERM = 93;
 const GRANT_CROSS = 94;
+const GRANT_HIDDEN = 95;
 
 /** Add dd774 grants (each `{id, tipo, section_tipo, value}`) to the scoped profile. */
 async function addGrants(entries: { id: number; tipo: string }[]): Promise<void> {
@@ -415,6 +417,9 @@ describe.if(DB_READY)(
 	() => {
 		beforeAll(async () => {
 			await ensureZzdifDomain();
+			// pre-sweep: a killed earlier run's zzdfr rows never survive into this one
+			await dropSituation(REACHED);
+			expect(await residueOf(REACHED)).toBe(0);
 			await ensureSituation(REACHED);
 			await installAclIdentityFixture();
 			await grantPrimaryToScopedProfile();
@@ -425,9 +430,16 @@ describe.if(DB_READY)(
 		}, 180_000);
 
 		afterAll(async () => {
-			await removeAclIdentityFixture();
-			clearAclIdentityCaches();
-			await dropSituation(REACHED);
+			// The situation is dropped whatever the identity teardown does (and the
+			// identity is removed whatever the drop does); its residue asserted 0.
+			let residue: number;
+			try {
+				residue = await dropSituation(REACHED);
+			} finally {
+				await removeAclIdentityFixture();
+				clearAclIdentityCaches();
+			}
+			expect(residue).toBe(0);
 			expect(await dropZzdifDomain()).toBe(0);
 		}, 120_000);
 
@@ -721,6 +733,22 @@ describe.if(DB_READY)(
 			// was admitted, and its label read answered record 1's cached term.)
 			const malformed = await withTerms([termOf(R_TERM, [1])], [], () => cellsOf(SCOPED));
 			expect(malformed, `the malformed term leaked ${malformed.join(' | ')}`).toEqual([]);
+			// …and for EVERY principal: an ADMIN run over a valid term next to an
+			// array id, an EMPTY section_tipo (it used to publish the '_<id>'
+			// locator fallback) and no section_tipo at all publishes the valid term
+			// alone — no empty slot, no '_5' slot (WC addendum, round 3).
+			const adminMalformed = await withTerms(
+				[termOf(R_TERM, 1), termOf(R_TERM, [1]), termOf('', 5), { section_id: 1, type: 'dd151' }],
+				[],
+				() => cellsOf(ADMIN),
+			);
+			expect(adminMalformed.length).toBeGreaterThan(0);
+			for (const cell of adminMalformed) {
+				expect(
+					cell.split(/\s*[|,]\s*/).every((part) => part === TERM_LABEL),
+					`an address-less term left a slot: ${cell}`,
+				).toBe(true);
+			}
 
 			// (c) A term whose LABEL crosses into another record: R_CROSS's term is a
 			// relation into R_HIDDEN. The scoped caller may read the term record
@@ -742,7 +770,31 @@ describe.if(DB_READY)(
 			).toBe(false);
 			expect(crossing.scoped.refusals.some((line) => line.includes(R_HIDDEN))).toBe(true);
 			expect(crossing.scoped.refusals.some((line) => line.includes(R_CROSS))).toBe(false);
-		}, 90_000);
+
+			// (d) THE COMPONENT KEY of the crossing: the scoped caller may now read
+			// the hidden RECORD (a section grant) but holds no grant on its name
+			// component — the implicit child R_CROSS_REL's label reads there. The
+			// admin publishes the name (non-degenerate); the scoped run does not, and
+			// NO record refusal names R_HIDDEN — the component key held, not the
+			// record key.
+			const implicit = await withTerms(
+				[termOf(R_CROSS, 1)],
+				[
+					{ id: GRANT_CROSS, tipo: R_CROSS },
+					{ id: GRANT_HIDDEN, tipo: R_HIDDEN },
+				],
+				async () => ({
+					admin: await cellsOf(ADMIN),
+					scoped: await refusalsOf(() => cellsOf(SCOPED)),
+				}),
+			);
+			expect(implicit.admin.some((cell) => cell.includes(HIDDEN_LABEL))).toBe(true);
+			expect(
+				implicit.scoped.value.some((cell) => cell.includes(HIDDEN_LABEL)),
+				`the ungranted implicit child leaked ${implicit.scoped.value.join(' | ')}`,
+			).toBe(false);
+			expect(implicit.scoped.refusals.some((line) => line.includes(R_HIDDEN))).toBe(false);
+		}, 120_000);
 
 		test('LAW 6 — the production wiring of the ANCESTOR chain and the iri LABEL FRAME: a reached record the caller cannot read lends the row nothing', async () => {
 			const primary = plan.sections.find((section) => section.sectionTipo === ZZDIF_SECTION);

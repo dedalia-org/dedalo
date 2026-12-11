@@ -66,3 +66,12 @@ any other throw is a failure and holds the record back (the previous document st
 `diffusion_rdf_link_depth` "rdf document outcome" — subject-less link → published; a linked
 record whose base read throws → held back. Mutants: no cut for the subject error / every throw a
 cut → each red.
+
+## Addendum 2026-12-11 (review-diff round 3) — a missing base is a definition error
+
+`RdfSubjectError` now carries its `source`: `record` (the linked record's own var_uri data is
+empty — a cut, the document lands) or `definition` (no base IRI titled as the linked class's
+subject in the publication services dd1010 — the definition must be corrected). Only `record` is
+a cut; a linked class with no base holds the document back (the previous one stays) instead of
+publishing it without those links on every run. Gate: `diffusion_rdf_link_depth` "a linked class
+with NO dd1010 base is a definition error, not a cut". Mutant: every subject error a cut → red.
