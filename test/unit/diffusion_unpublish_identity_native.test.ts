@@ -30,8 +30,12 @@
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { readEnv } from '../../src/config/env.ts';
-import { insertMatrixRecordWithCounter } from '../../src/core/db/matrix_write.ts';
+import {
+	insertMatrixRecordWithCounter,
+	insertMatrixRecordWithExplicitId,
+} from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { recordTimeMachine } from '../../src/core/db/time_machine.ts';
 import {
 	dropSituation,
 	ensureSituation,
@@ -49,7 +53,7 @@ process.env.DIFFUSION_ACTIVITY_TABLE = SCRATCH_ACTIVITY_TABLE;
 const ROOT = scratchDir('ts_zzui_unpublish_identity');
 const PRELOAD_FILES_ROOT = process.env.DEDALO_DIFFUSION_FILES_ROOT;
 
-import { recordEpoch } from '../../src/core/db/record_generation.ts';
+import { openEpochIfReborn, recordEpoch } from '../../src/core/db/record_generation.ts';
 import {
 	DECIDED_BY_RUNNER,
 	DIFFUSION_ACTION,
@@ -482,6 +486,58 @@ describe.if(DB_READY)('unpublish identity — one identity, one gate (C6 ledger 
 		expect(await stampOf(older.section_id)).toBeUndefined();
 	});
 
+	test('RCY-099 review: a REAL rebirth (delete + explicit-id re-create) — the default epoch source supersedes the dead row only', async () => {
+		const sectionId = await liveRecord();
+		try {
+			// History at the address, then the record dies and is born again there.
+			await recordTimeMachine(
+				{
+					sectionTipo: SQL_SECTION,
+					sectionId,
+					componentTipo: 'zzui_tm',
+					lang: 'lg-nolan',
+					userId: 1,
+					data: { value: 'dead generation' },
+				},
+				'2026-12-11 10:00:00',
+			);
+			const deadEpoch = await recordEpoch(SQL_SECTION, sectionId);
+			const dead = await pendingRow(SQL_SECTION, sectionId, SQL_ELEMENT_B, { epoch: deadEpoch });
+			await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`, [
+				SQL_SECTION,
+				sectionId,
+			]);
+			await insertMatrixRecordWithExplicitId(TABLE, SQL_SECTION, sectionId, {
+				data: { label: 'zzui unpublish identity: reborn record' },
+			});
+			// What create_record does for an explicit id (the import / restore rebirth door).
+			await openEpochIfReborn(SQL_SECTION, sectionId);
+			const bornEpoch = await recordEpoch(SQL_SECTION, sectionId);
+			expect(bornEpoch).toBeGreaterThan(deadEpoch);
+			const current = await pendingRow(SQL_SECTION, sectionId, SQL_ELEMENT_B, {
+				epoch: bornEpoch,
+			});
+			// No epochOf injected: the production generation read decides.
+			expect(await supersedeOwedUnpublishesOnPublish(SQL_SECTION, [sectionId], SQL_ELEMENT_B)).toBe(
+				1,
+			);
+			const stampOf = async (rowId: number) =>
+				((await ledgerMisc(rowId))[RETRY_STAMP_KEY] as { superseded?: string } | undefined)
+					?.superseded;
+			expect(typeof (await stampOf(dead.section_id))).toBe('string');
+			expect(await stampOf(current.section_id)).toBeUndefined();
+		} finally {
+			await sql.unsafe(
+				'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2',
+				[SQL_SECTION, sectionId],
+			);
+			await sql.unsafe(
+				'DELETE FROM dedalo_ts_record_generation WHERE section_tipo = $1 AND section_id = $2',
+				[SQL_SECTION, sectionId],
+			);
+		}
+	});
+
 	test("RCY-093: the compiled table override (is_publishable: true) keeps a flagless record's copy — nothing removed", async () => {
 		expect(await sectionPublishableOverride(SQL_ELEMENT_A, SQL_SECTION)).toBe(true);
 		const sectionId = await liveRecord();
@@ -511,6 +567,9 @@ describe.if(DB_READY)('unpublish identity — one identity, one gate (C6 ledger 
 		const markerDir = `${markerBase}/dbs/zzui_db/zzui_shared`;
 		mkdirSync(markerDir, { recursive: true });
 		writeFileSync(`${markerDir}/${SQL_SECTION}_${live}`, '');
+		// Positive control in the SAME directory: an absent id IS a marker ghost.
+		const gone = await absentRecord();
+		writeFileSync(`${markerDir}/${SQL_SECTION}_${gone}`, '');
 		const aliasDir = `${ROOT}/xml/${ALIAS_SERVICE}`;
 		mkdirSync(aliasDir, { recursive: true });
 		// zzui1 holds no records: 424242 is absent → a ghost, found only in the ALIAS's directory.
@@ -518,7 +577,12 @@ describe.if(DB_READY)('unpublish identity — one identity, one gate (C6 ledger 
 		overrideMediaIndexBaseForTests(markerBase);
 		try {
 			const scan = await scanPublicTier([SQL_SECTION, FILE_SECTION]);
-			// RCY-093: the flagless record is kept public by zzui7's is_publishable — no marker ghost.
+			// The marker store was read (floor), and the planted absent id was judged a ghost …
+			expect(scan.examined.markers).toBeGreaterThanOrEqual(2);
+			expect(
+				scan.ghosts.filter((ghost) => ghost.store === 'marker' && ghost.section_id === gone),
+			).toHaveLength(1);
+			// … so RCY-093: the flagless record is kept public by zzui7's is_publishable — no marker ghost.
 			expect(
 				scan.ghosts.filter((ghost) => ghost.store === 'marker' && ghost.section_id === live),
 			).toEqual([]);

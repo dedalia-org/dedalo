@@ -71,6 +71,16 @@ const GRANDFATHERED_INTERNAL: Record<string, readonly string[]> = {
 		'diffusion/jobs/scheduler.ts', // boot/stop wiring (boot facade pending)
 		'diffusion/jobs/schema.ts',
 		'diffusion/jobs/queue.ts',
+		// Made VISIBLE 2026-12-11 (the scan went full-text; these split `import(\n'…')`
+		// edges were live and unseen): the boot wiring of the record-delete
+		// unpublish hook and the media-index seam — boot facade pending.
+		'diffusion/targets/mariadb/delete_record.ts',
+		'diffusion/targets/mediastore/media_index.ts',
+	],
+	// Same discovery, same boot wiring in the write process (boot facade pending).
+	'write_process_boot.ts': [
+		'diffusion/targets/mariadb/delete_record.ts',
+		'diffusion/targets/mediastore/media_index.ts',
 	],
 };
 
@@ -86,18 +96,19 @@ interface SeamEdge {
 	target: string; // normalized 'diffusion/...' module path
 }
 
-/** The seam edges of ONE source text (`file` is its ledger key). */
+/**
+ * The seam edges of ONE source text (`file` is its ledger key). FULL-TEXT: `\s*`
+ * spans newlines, so a formatter-split `await import(\n\t'…/diffusion/…')` is an
+ * edge too (review 2026-12-11 — the per-line scan never saw that shape).
+ */
 function seamEdgesOf(file: string, text: string): SeamEdge[] {
 	const edges: SeamEdge[] = [];
 	const specifierRoot = new RegExp(`^.*?((?:${GOVERNED_SUBSYSTEMS.join('|')})/)`);
-	const lines = text.split('\n');
-	for (let index = 0; index < lines.length; index++) {
-		const lineText = lines[index] as string;
-		for (const match of lineText.matchAll(SUBSYSTEM_SPECIFIER)) {
-			const specifier = match[1] as string;
-			const normalized = specifier.replace(/^(?:\.\.?\/)+/, '').replace(specifierRoot, '$1');
-			edges.push({ file, line: index + 1, target: normalized });
-		}
+	for (const match of text.matchAll(SUBSYSTEM_SPECIFIER)) {
+		const specifier = match[1] as string;
+		const normalized = specifier.replace(/^(?:\.\.?\/)+/, '').replace(specifierRoot, '$1');
+		const line = text.slice(0, match.index ?? 0).split('\n').length;
+		edges.push({ file, line, target: normalized });
 	}
 	return edges;
 }
@@ -160,6 +171,13 @@ describe('core→subsystem seams are facade-only (S3-02 tripwire)', () => {
 		const plantedEdge = planted[0] as SeamEdge;
 		expect([...FACADE_PREFIX].some((prefix) => plantedEdge.target.startsWith(prefix))).toBe(false);
 		expect(GRANDFATHERED_INTERNAL[plantedEdge.file]).toBeUndefined();
+		// A formatter-split dynamic import is an edge too (planted).
+		expect(
+			seamEdgesOf(
+				'core/x.ts',
+				"const { f } = await import(\n\t'../../diffusion/resolve/resolver.ts'\n);",
+			).map((edge) => [edge.line, edge.target]),
+		).toEqual([[1, 'diffusion/resolve/resolver.ts']]);
 	});
 
 	test('every governed facade exists (rule sanity)', () => {
