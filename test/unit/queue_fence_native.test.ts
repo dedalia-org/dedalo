@@ -374,3 +374,60 @@ describe('the ADMIN requeue does not re-issue the epoch (ABA)', () => {
 		expect(row?.totals.msg).toBe('OK. Request done');
 	});
 });
+
+/**
+ * RCX-208: ONE ACTIVE RUN PER TARGET holds for the admin requeue too. Reviving a
+ * failed run of element E / section S while a newer run of E/S is queued moves
+ * the row into the partial unique index's set: the refusal is the same typed,
+ * retryable `diffusion.target_busy` enqueue answers — never a raw 23505
+ * (internal.unexpected) — and the failed row is left exactly as it was.
+ */
+describe('the ADMIN requeue of a target another run holds is diffusion.target_busy (RCX-208)', () => {
+	const BUSY_ELEMENT = 'zzfence3';
+	const BUSY_SECTION = 'zzfencesec3';
+
+	test('requeue while a newer run of the same target is queued → target_busy, row untouched; control: freed → requeued', async () => {
+		await sql.unsafe(
+			`DELETE FROM "${DIFFUSION_JOBS_TABLE}" WHERE spec->>'diffusion_element_tipo' = $1`,
+			[BUSY_ELEMENT],
+		);
+		const failedRun = await enqueueDiffusionJob({
+			ownerUserId: OWNER,
+			clientProcessId: `process_diffusion_${OWNER}_${BUSY_ELEMENT}_${BUSY_SECTION}_a`,
+			spec: spec(BUSY_ELEMENT, BUSY_SECTION),
+		});
+		createdJobIds.push(failedRun.job.job_id);
+		await sql.unsafe(`UPDATE "${DIFFUSION_JOBS_TABLE}" SET state = 'failed' WHERE job_id = $1`, [
+			failedRun.job.job_id,
+		]);
+		const newer = await enqueueDiffusionJob({
+			ownerUserId: OWNER,
+			clientProcessId: `process_diffusion_${OWNER}_${BUSY_ELEMENT}_${BUSY_SECTION}_b`,
+			spec: spec(BUSY_ELEMENT, BUSY_SECTION),
+		});
+		expect(newer.attached).toBe(false);
+		createdJobIds.push(newer.job.job_id);
+
+		const before = await rowBytes(failedRun.job.job_id);
+		let caught: unknown;
+		try {
+			await requeueTerminalJob(failedRun.job.job_id);
+		} catch (error) {
+			caught = error;
+		}
+		expect(isDedaloError(caught), `a raw driver error escaped: ${String(caught)}`).toBe(true);
+		expect((caught as DedaloError).code).toBe('diffusion.target_busy');
+		expect((caught as DedaloError).coordinates).toMatchObject({
+			element_tipo: BUSY_ELEMENT,
+			section_tipo: BUSY_SECTION,
+		});
+		expect(await rowBytes(failedRun.job.job_id)).toBe(before);
+
+		// CONTROL: the newer run ends — the same requeue now succeeds.
+		await sql.unsafe(`UPDATE "${DIFFUSION_JOBS_TABLE}" SET state = 'cancelled' WHERE job_id = $1`, [
+			newer.job.job_id,
+		]);
+		const revived = await requeueTerminalJob(failedRun.job.job_id);
+		expect(revived?.state).toBe('queued');
+	});
+});

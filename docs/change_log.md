@@ -139,6 +139,14 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-06-published-text-area-entities`.
 
+- **Requeuing a failed publication while another run of the same target is waiting or running now says the target is busy, instead of a server error.**
+
+    In the *Diffusion engine & queue* maintenance panel, requeuing a failed or cancelled run while a
+    newer run of the same element and section was already queued or running answered with a generic
+    server error. It now answers that the publication target is busy — the same message a new
+    publication gets for that conflict — and the failed run is left as it was; requeue it again once
+    the other run has finished.
+
 - **Retrying pending deletions no longer runs twice beside a publication's own retry, and a publication runner now needs a database pool of at least 3.** *(action needed)*
 
     Pressing *Retry* on the pending deletions (the diffusion tool or the *Diffusion engine & queue*
@@ -241,7 +249,7 @@ Merged since the last release; these ship with the next one.
     The run also checks that no process of the service user is left. If one is, the run halts
     before it changes anything, as it already did for the earlier owners.
 
-??? note "Wire contract — 13 entries"
+??? note "Wire contract — 14 entries"
 
     - `WC-2026-12-11-ai-usage-billed-total`
     - `WC-2026-12-11-boot-unread-data-version`
@@ -252,6 +260,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-image-request-run-door`
     - `WC-2026-12-11-media-access-mode-superuser-door`
     - `WC-2026-12-11-media-streams-named-entries`
+    - `WC-2026-12-11-publication-api-v2-batch-stops-inline`
     - `WC-2026-12-11-publication-api-v2-mcp-compact-text`
     - `WC-2026-12-11-rag-query-bound-and-ask-ceiling`
     - `WC-2026-12-11-request-weight-budget`
