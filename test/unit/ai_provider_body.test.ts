@@ -163,7 +163,10 @@ describe('every model-provider body is bounded in time and size (RCY-238)', () =
 			const flood = floodingFetch();
 			const result = await settle(() => provider.run(flood.fetchImpl));
 			expect(result.outcome).not.toBe('hung');
-			// Cancelled at the ceiling: never read to the end of a 2× body.
+			// Cancelled AT the ceiling: the body was really read up to it (so the cap,
+			// not an earlier unrelated failure, is what refused it) and never to the
+			// end of a 2× body.
+			expect(flood.pulled()).toBeGreaterThanOrEqual(AI_PROVIDER_RESPONSE_MAX_BYTES);
 			expect(flood.pulled()).toBeLessThan(AI_PROVIDER_RESPONSE_MAX_BYTES + 4 * 1024 * 1024);
 			if (provider.failsClosed === 'throws') {
 				expect(result.outcome).toBe('rejected');
