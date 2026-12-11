@@ -83,7 +83,8 @@ export interface SearchThesaurusResult {
 	 * is absent was pruned by the record scope; the hit's own path node may
 	 * also ride past it. The client keeps the level's pager from it, so the
 	 * rest of the level opens through get_children_data at offset `limit`.
-	 * A level shown whole has no entry.
+	 * A level shown whole has no entry — nor has one under an ancestor
+	 * withheld as out of scope (its stored count is not the caller's to know).
 	 */
 	level_pagination: Record<string, LevelPagination>;
 }
@@ -201,8 +202,31 @@ async function expandSiblings(
 		if (!placed) covered = Math.min(covered, sibling.index);
 	}
 	if (known === undefined && covered < children.length) {
-		walk.levelPagination.set(tsParent, { total: children.length, limit: covered, offset: 0 });
+		await describeCutLevel(walk, ancestorTipo, ancestorId, {
+			total: children.length,
+			limit: covered,
+			offset: 0,
+		});
 	}
+}
+
+/**
+ * Record a cut level's page — ONLY under an ancestor the caller may see
+ * (RCY-224 review DE8). The stored count of an ancestor withheld as out of
+ * scope (withheldNodeData, RCX-110) is a fact of a record the caller cannot
+ * read — get_children_data on it refuses — so its level gets no entry; the
+ * answer's `truncated` still says the tree is partial.
+ */
+async function describeCutLevel(
+	walk: SearchWalk,
+	ancestorTipo: string,
+	ancestorId: number,
+	page: LevelPagination,
+): Promise<void> {
+	const address = { section_tipo: ancestorTipo, section_id: ancestorId };
+	await judgeScope(walk, [address]);
+	if (walk.inScope.get(nodeKey(address)) !== true) return;
+	walk.levelPagination.set(`${ancestorTipo}_${ancestorId}`, page);
 }
 
 /**

@@ -60,13 +60,6 @@ Code: `src/core/ts_object/search.ts` (`expandSiblings`, `placeSibling`). Gate:
 CLIENT side NOT in this change (client/dedalo/core/ts_object/js/ts_object.js
 `open_search_branches` is held by another lane): it must set the opened level's
 `pagination` from `level_pagination[ts_id]` instead of `null`, and say `truncated`.
-CLIENT side landed 2026-12-11 (C11): `render_area_thesaurus.js` passes
-`{level_pagination, truncated}` to `parse_search_result`; `open_search_branches` sets the
-opened level's `pagination` from `level_pagination[ts_id]` (else `null`); a `truncated`
-answer publishes a warning (`thesaurus_search_truncated`); "Show more"
-(`view_default_edit_ts_object.js` `render_ts_pagination`) drops a child already held by
-`ts_id` (the hit past the cut comes back on the next page). Gate: `test_ts_object`
-'Cut search level (level_pagination)' (+ a whole-level control).
 
 ## Addendum 2026-12-11 — `level_pagination`: scope rule + gate reconciliation (RCY-224 review DE8/DE9)
 
