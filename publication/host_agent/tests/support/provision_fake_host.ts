@@ -1312,10 +1312,13 @@ export class FakeInitHost extends FakeHost implements InitIo {
   /**
    * The real door's RCY-102 judgement (host_io.ts refuseStranger): an entry of the tree that is not
    * root's, or a directory (the parent included) another account can write — refused WHOLE, first.
+   * `leaf` (a non-directory removeTree unlinks): a root-owned STICKY parent is not judged — the
+   * real door's one exemption (host_io.ts parentProblem; contrib/ at MODES.hostNginxContrib).
    */
-  private strangerIn(verb: string, path: string, tree = true): void {
+  private strangerIn(verb: string, path: string, tree = true, leaf = false): void {
     const parent = this.entries.get(dirname(path));
-    const judged = [...(parent === undefined ? [] : [[dirname(path), parent] as const]), ...(tree ? this.children(path).map(child => [child, this.entries.get(child) as Entry] as const) : [])];
+    const exempt = leaf && parent !== undefined && parent.uid === 0 && (parent.mode & 0o1000) !== 0;
+    const judged = [...(parent === undefined || exempt ? [] : [[dirname(path), parent] as const]), ...(tree ? this.children(path).map(child => [child, this.entries.get(child) as Entry] as const) : [])];
     const bad = judged.find(([, entry]) => entry.uid !== 0 || (entry.type === 'dir' && (entry.mode & 0o022) !== 0));
     if (bad !== undefined) throw new Error(`init io: refusing to ${verb} '${path}': '${bad[0]}' is not root's alone (uid ${bad[1].uid}, mode ${bad[1].mode.toString(8)})`);
   }
@@ -1323,8 +1326,9 @@ export class FakeInitHost extends FakeHost implements InitIo {
   removeTree(path: string, mustBeUnder: string): void {
     this.calls.push(`removeTree ${path}`);
     if (!path.startsWith(`${mustBeUnder}/`)) throw new Error(`init io: refusing to remove '${path}': it is not under '${mustBeUnder}'`);
-    if (!this.entries.has(path)) return;
-    this.strangerIn('remove', path);
+    const entry = this.entries.get(path);
+    if (entry === undefined) return;
+    this.strangerIn('remove', path, true, entry.type !== 'dir');
     for (const child of this.children(path)) this.entries.delete(child);
   }
 

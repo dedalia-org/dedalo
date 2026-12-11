@@ -11,4 +11,6 @@ by walking it by name. Whoever owns a directory in the tree can swap a name for 
 mid-walk and have root delete what the link names. Init now stops before acting when any of
 those names, or the state root, exists and another account owns it, and every tree root removes
 or renames must be root's alone — the tree and the directory it lives in — or it is refused whole,
-nothing removed. See [`code.install`](./install/publication_host_troubleshooting.md#init-code-install).
+nothing removed. A single file of root's in a root-owned sticky directory — the host map's
+`contrib/`, which the publication group writes by design — is still removed: there no other
+account can rename it, so `init --resume` can undo a hand-map seed. See [`code.install`](./install/publication_host_troubleshooting.md#init-code-install).

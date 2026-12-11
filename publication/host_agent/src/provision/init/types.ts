@@ -873,7 +873,7 @@ export interface InitIo extends ProvisionIo {
   writeTempNamed(dir: string, name: string, bytes: Uint8Array, mode: number): string;
   /** Removes a `*.dedalo-init.tmp` file only (`pin`: as writeBytesAtomic's, for a temp beside a pinned write). */
   removeInitTemp(path: string, pin?: PinExpectation): void;
-  /** Removes a tree that lies under `mustBeUnder`, never following a link. */
+  /** Removes a tree that lies under `mustBeUnder`, never following a link; a non-directory is one unlink (host_io.ts refuseStranger: RCY-102 + the sticky-directory leaf exemption). */
   removeTree(path: string, mustBeUnder: string): void;
   renameDir(from: string, to: string): void;
   /** O_APPEND + fsync (the journal). */

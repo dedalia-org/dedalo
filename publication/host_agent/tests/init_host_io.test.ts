@@ -505,6 +505,66 @@ describe('the other doors', () => {
       io.removeTree(paths[0] as string, root);
       expect(lstatFacts(paths[0] as string)).toBeNull();
     });
+
+    // The host map's contrib/ is root:<pubhost> 0o3770 BY DESIGN (MODES.hostNginxContrib): the
+    // pubhost group writes its contributions there. init --resume's undo of a hand-map seed removes
+    // the `_seed.json` it may have written there (act.ts resumeOperatorFile) — a root FILE in a
+    // root-owned STICKY directory, which no other account can rename or unlink: it must go. What
+    // RCY-102 refuses stays refused: a non-sticky writable directory, one not root's, a tree.
+    describe('a root file in a root-owned sticky directory others can write (contrib/)', () => {
+      const contrib = (mode = MODES.hostNginxContrib.mode): string => {
+        const dir = nested('contrib'); // directly under the trust root: only its own judge applies
+        chmodSync(dir, mode);
+        expect(lstatSync(dir).mode & 0o1020).toBe(0o1020 & mode); // sticky + group-write really set
+        return dir;
+      };
+
+      test('goes (the resume undo of a hand-map seed)', () => {
+        const dir = contrib();
+        const seed = join(dir, '_seed.json');
+        writeFileSync(seed, '{}');
+        writeFileSync(join(dir, 'museum.json'), '{}'); // a pubhost contribution beside it: kept
+        io.removeTree(seed, dir);
+        expect(lstatFacts(seed)).toBeNull();
+        expect(readFileSync(join(dir, 'museum.json'), 'utf8')).toBe('{}');
+      });
+
+      test('a NON-sticky directory others can write: still refused (the name could be swapped)', () => {
+        const dir = contrib(0o770);
+        const seed = join(dir, '_seed.json');
+        writeFileSync(seed, '{}');
+        expect(() => io.removeTree(seed, dir)).toThrow(/its directory '\S+\/contrib' is group- or world-writable/);
+        expect(readFileSync(seed, 'utf8')).toBe('{}');
+      });
+
+      test('a sticky directory NOT root\'s: still refused, judged on the directory', () => {
+        const dir = contrib();
+        const seed = join(dir, '_seed.json');
+        writeFileSync(seed, '{}');
+        const strict = initHostIo(exec, { trustRoot: root, rootUid: UID + 1, procRoot: join(root, 'fakeproc') });
+        expect(() => strict.removeTree(seed, dir)).toThrow(`its directory '${dir}' is owned by uid ${UID}, not root`);
+        expect(readFileSync(seed, 'utf8')).toBe('{}');
+      });
+
+      test('a DIRECTORY there (a tree, walked): still refused, nothing removed', () => {
+        const dir = contrib();
+        const tree = join(dir, '_seed.json');
+        mkdirSync(join(tree, 'a'), { recursive: true, mode: 0o755 });
+        writeFileSync(join(tree, 'a', 'f'), 'x');
+        expect(() => io.removeTree(tree, dir)).toThrow(/its directory '\S+\/contrib' is group- or world-writable/);
+        expect(readFileSync(join(tree, 'a', 'f'), 'utf8')).toBe('x');
+      });
+
+      test('a symbolic link there is a leaf: the link goes, never its target', () => {
+        const dir = contrib();
+        const target = join(root, 'precious');
+        writeFileSync(target, 'keep');
+        symlinkSync(target, join(dir, '_seed.json'));
+        io.removeTree(join(dir, '_seed.json'), dir);
+        expect(lstatFacts(join(dir, '_seed.json'))).toBeNull();
+        expect(readFileSync(target, 'utf8')).toBe('keep');
+      });
+    });
   });
 
   test('renameDir moves a real directory onto a free name only', () => {

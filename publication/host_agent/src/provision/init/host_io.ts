@@ -14,7 +14,8 @@
  *
  * Init's additions: `writeBytesAtomic` (temp `<dir>/.<base>.dedalo-init.tmp` → fsync → fchown →
  * fchmod → rename → fsync of the directory), `writeTempNamed`, `removeInitTemp` (that suffix
- * only), `removeTree` (lstat walk, never follows a link, only under `mustBeUnder`),
+ * only), `removeTree` (lstat walk, never follows a link, only under `mustBeUnder`; RCY-102's
+ * judge first — a non-directory is ONE unlink),
  * `renameDir`, `appendSync` (O_APPEND + fsync; the journal), `readOperatorFile` (bytes + owner
  * + mode + sha, one descriptor), `readRootFile`, and `readProcFile` — reads ONLY the /proc
  * paths of a CLOSED allowlist (PROC_ALLOWLIST). Not every /proc read of init goes through it:
@@ -53,6 +54,9 @@ import { ancestorsBelow, trustProblem } from '../plan';
 import type { BackwardRead, InitIo, OperatorFile, StageRead } from './types';
 import { BINARY_READ_CAP_BYTES } from './types';
 import { takeInitHandover, writeRuleKept } from './handover';
+
+/** S_ISVTX (node's fs.constants does not carry it): in a directory, only an entry's owner (or the directory's) may rename or unlink it. */
+const STICKY_BIT = 0o1000;
 
 /** Suffix of every temp init writes. `removeInitTemp` refuses anything else. */
 export const INIT_TEMP_SUFFIX = '.dedalo-init.tmp';
@@ -406,16 +410,27 @@ export function initHostIo(exec: ProvisionExec, options: InitHostIoOptions = {})
     return null;
   };
 
-  /** The directory a name lives in decides who may swap that name (RCY-102). */
-  const parentProblem = (path: string): string | null => {
+  /**
+   * The directory a name lives in decides who may swap that name (RCY-102). ONE exemption, for a
+   * `leaf` (a root-owned non-directory removeTree unlinks, never walks): a root-owned STICKY
+   * directory — the host map's contrib/, root:<pubhost> 0o3770 by design (MODES.hostNginxContrib).
+   * Sticky, only root (the entry's and the directory's owner) may rename or unlink root's entry
+   * there, so the name cannot be swapped under the unlink — the same reason rule 1 lets a write's
+   * immediate parent be writable (safeParent). A tree, a non-sticky directory or one not root's:
+   * judged in full.
+   */
+  const parentProblem = (path: string, leaf = false): string | null => {
     const parent = lstatSync(dirname(path));
-    const problem = trustProblem({ uid: parent.uid, mode: parent.mode & 0o7777 }, rootUid);
+    const mode = parent.mode & 0o7777;
+    const rootSticky = (mode & STICKY_BIT) !== 0 && trustProblem({ uid: parent.uid, mode: 0 }, rootUid) === null;
+    if (leaf && rootSticky) return null;
+    const problem = trustProblem({ uid: parent.uid, mode }, rootUid);
     return problem === null ? null : `its directory '${dirname(path)}' is ${problem}`;
   };
 
-  /** `tree`: the entry and all below it are judged too; false: only the directory it lands in. */
-  const refuseStranger = (verb: string, path: string, tree = true): void => {
-    const problem = parentProblem(path) ?? (tree ? strangerIn(path) : null);
+  /** `tree`: the entry and all below it are judged too; false: only the directory it lands in. `leaf`: parentProblem's exemption. */
+  const refuseStranger = (verb: string, path: string, tree = true, leaf = false): void => {
+    const problem = parentProblem(path, leaf) ?? (tree ? strangerIn(path) : null);
     if (problem !== null) {
       throw new Error(`init io: refusing to ${verb} '${path}': ${problem} — root never removes or renames a tree another account can change; take it out as its owner, then re-run`);
     }
@@ -556,7 +571,15 @@ export function initHostIo(exec: ProvisionExec, options: InitHostIoOptions = {})
         throw new Error(`init io: refusing to remove '${path}': it is not under '${mustBeUnder}'`);
       }
       safeParent(path);
-      if (lstatFacts(path) === null) return;
+      const found = lstatFacts(path);
+      if (found === null) return;
+      if (found.type !== 'dir') {
+        // A leaf: judged (it must be root's; its directory root's alone, or root's and sticky), then
+        // ONE unlink — never a walk, and an unlink removes a link itself, never its target.
+        refuseStranger('remove', path, true, true);
+        unlinkSync(path);
+        return;
+      }
       refuseStranger('remove', path);
       removeWalk(path);
     },
