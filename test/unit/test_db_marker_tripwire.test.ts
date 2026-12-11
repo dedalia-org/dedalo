@@ -23,8 +23,9 @@
  *     what they do) — must ask `assertTestDatabase(` BEFORE its first write (itself,
  *     or through a guarded callee; a guard that may not run, or runs after the write,
  *     guards nothing), or be exempt: BY FILE PER SEAM KIND (`EXEMPT_WRITERS` = the
- *     filesystem seam, `EXEMPT_DB_WRITERS` = the database seam, mechanically held to
- *     reach no Postgres door) or BY DECLARATION (`DECLARATION_EXEMPT`), all exact
+ *     filesystem seam, `EXEMPT_DB_WRITERS` = the database seam, held by the census
+ *     with the exemption LIFTED to reach only SQL text in their own code — see
+ *     dbExemptReach) or BY DECLARATION (`DECLARATION_EXEMPT`), all exact
  *     counts, each with a reason. Entries include code that runs at import (preload
  *     bodies, IIFEs) and declarations exported by list. DERIVED from the sources
  *     (test/helpers/marker_law_census.ts), so a NEW writer that forgets the guard is
@@ -270,6 +271,55 @@ const EXEMPT_DB_WRITERS: Readonly<Record<string, string>> = {
 };
 const EXEMPT_DB_WRITERS_COUNT = 4;
 
+/**
+ * What the db-exempt files (but the marker module, the table's one writer) MAY reach
+ * with their database exemption lifted: SQL TEXT in their own code (the six SQL-keyword
+ * seams — MariaDB provisioning, an analyser's keyword regex), and — the poison preload
+ * only — the ONE engine reference its reason names (it wraps defaultReconcileIO for a
+ * spawned CLI; the writes are the child's). Anything else is a finding:
+ * `file#unit → seam (path)`.
+ */
+const SQL_TEXT_SEAMS: ReadonlySet<string> = new Set(
+	DB_SEAMS.filter((pattern) =>
+		/^\\b(?:INSERT|UPDATE|DELETE|TRUNCATE|\(\?:CREATE|DROP)/.test(pattern.source),
+	).map((pattern) => pattern.source),
+);
+const DB_EXEMPT_ENGINE_REFERENCES: Readonly<Record<string, readonly string[]>> = {
+	'test/helpers/observer_reconcile_poison_preload.ts': [
+		'door src/core/section/record/observer_reconcile.ts#defaultReconcileIO',
+	],
+};
+/** Postgres reached by SPELLING the analyser cannot follow (dynamic import, Bun.SQL, `sql` from bun). */
+const postgresReach =
+	/(?:from\s+|import\s*\(\s*)['"`][^'"`]*(?:src\/core\/db\/|src\/config\/config\.ts|\/db\/postgres)[^'"`]*['"`]|\bnew\s+(?:Bun\s*\.\s*)?SQL\s*\(|import\s*\{[^}]*\b(?:SQL|sql)\b[^}]*\}\s*from\s*['"]bun['"]/;
+function dbExemptReach(overlay: ReadonlyMap<string, string>): string[] {
+	const files = Object.keys(EXEMPT_DB_WRITERS).filter(
+		(file) => file !== 'src/core/test_data/test_database_marker.ts',
+	);
+	const lifted = new Map(EXEMPT_FILE_KINDS);
+	for (const file of files) {
+		lifted.set(file, new Set([...(lifted.get(file) ?? [])].filter((kind) => kind !== 'db')));
+	}
+	const findings: string[] = [];
+	for (const file of files) {
+		if (postgresReach.test(stripComments(overlay.get(file) ?? read(file)))) {
+			findings.push(`${file} → spells a Postgres client`);
+		}
+	}
+	const liftedCensus = markerLawCensus(lifted, new Set(Object.keys(DECLARATION_EXEMPT)), overlay);
+	for (const writer of liftedCensus.unguarded) {
+		const file = writer.key.slice(0, writer.key.indexOf('#'));
+		if (writer.kind !== 'db' || !files.includes(file)) continue;
+		const ownFile = writer.path.every((step) => step.startsWith(`${file}#`));
+		const allowed =
+			ownFile &&
+			(SQL_TEXT_SEAMS.has(writer.seam) ||
+				(DB_EXEMPT_ENGINE_REFERENCES[file] ?? []).includes(writer.seam));
+		if (!allowed) findings.push(`${writer.key} → ${writer.seam} (${writer.path.join(' → ')})`);
+	}
+	return findings;
+}
+
 /** The census's exemption map: file → the seam kinds it is exempt from. */
 const EXEMPT_FILE_KINDS: ReadonlyMap<string, ReadonlySet<SeamKind>> = new Map(
 	[...new Set([...Object.keys(EXEMPT_WRITERS), ...Object.keys(EXEMPT_DB_WRITERS)])].map(
@@ -356,6 +406,19 @@ export async function plantedConditionalGuardedCallee(x: boolean) {
 	if (x) await plantedGuarded();
 	await sql.unsafe('DELETE FROM matrix_test WHERE false');
 }
+export async function plantedCallbackGuard(xs: string[]) {
+	xs.forEach((x) => plantedGuarded(x));
+	await sql.unsafe('DELETE FROM matrix_test WHERE false');
+}
+export async function plantedVoidGuard() {
+	void plantedGuarded();
+	await sql.unsafe('DELETE FROM matrix_test WHERE false');
+}
+export async function plantedUnawaitedGuard() {
+	const pending = plantedGuarded();
+	await sql.unsafe('DELETE FROM matrix_test WHERE false');
+	await pending;
+}
 export async function plantedDeadGuard() {
 	if (Date.now() < 0) await assertTestDatabase('plantedDeadGuard');
 	await sql.unsafe('DELETE FROM matrix_test WHERE false');
@@ -433,19 +496,21 @@ describe('rule 1 — every test-data writer asks the marker', () => {
 		).toEqual([]);
 		expect(Object.keys(EXEMPT_WRITERS).length).toBe(EXEMPT_WRITERS_COUNT);
 		expect(Object.keys(EXEMPT_DB_WRITERS).length).toBe(EXEMPT_DB_WRITERS_COUNT);
-		// …and the reason is CHECKED: a database-exempt file (but the marker module, the
-		// table's one writer) reaches no POSTGRES door — no import of src/core/db/ or of the
-		// config, no Bun SQL client. A Postgres write landing in one goes red here.
-		const postgresReach =
-			/from\s+['"][^'"]*(?:src\/core\/db\/|src\/config\/config\.ts|\/db\/postgres)[^'"]*['"]|\bnew\s+SQL\s*\(|import\s*\{[^}]*\bSQL\b[^}]*\}\s*from\s*['"]bun['"]/;
-		for (const file of Object.keys(EXEMPT_DB_WRITERS)) {
-			if (file === 'src/core/test_data/test_database_marker.ts') continue;
-			expect(
-				postgresReach.test(stripComments(read(file))),
-				`${file}: a db-exempt file reaches Postgres`,
-			).toBe(false);
-		}
+		// …and the reason is CHECKED, by what the files reach (dbExemptReach below): with the
+		// database exemption LIFTED, every write a db-exempt file (but the marker module)
+		// reaches is SQL TEXT in its own code — never an engine door, never another file.
+		expect(SQL_TEXT_SEAMS.size).toBe(6);
+		expect(dbExemptReach(new Map())).toEqual([]);
 		expect(postgresReach.test("import { sql } from '../../src/core/db/postgres.ts';")).toBe(true);
+		expect(postgresReach.test("await import('../../src/core/db/postgres.ts')")).toBe(true);
+		expect(postgresReach.test('const c = new Bun.SQL(url);')).toBe(true);
+		expect(postgresReach.test("import { sql } from 'bun';")).toBe(true);
+		// positive control: an engine door planted in suite_mariadb.ts is red
+		const mariadb = 'test/helpers/suite_mariadb.ts';
+		const plantedDoor = `${read(mariadb)}\nimport { saveComponentData as zzPlantedSave } from '../../src/core/section/record/save_component.ts';\nexport async function zzPlantedEngineWrite(): Promise<void> {\n\tawait zzPlantedSave(undefined as never);\n}\n`;
+		expect(dbExemptReach(new Map([[mariadb, plantedDoor]]))).toContainEqual(
+			expect.stringContaining('zzPlantedEngineWrite'),
+		);
 		for (const [file, reason] of [
 			...Object.entries(EXEMPT_WRITERS),
 			...Object.entries(EXEMPT_DB_WRITERS),
@@ -506,6 +571,10 @@ describe('rule 1 — every test-data writer asks the marker', () => {
 				// a guard that may not run — a conditional guarded call, a dead guard — guards nothing
 				'plantedConditionalGuardedCallee:db',
 				'plantedDeadGuard:db',
+				// …nor one in an expression-bodied callback, a `void` one, an unawaited one
+				'plantedCallbackGuard:db',
+				'plantedVoidGuard:db',
+				'plantedUnawaitedGuard:db',
 			].sort(),
 		);
 		// a private writer nothing reaches is not an entry (no false positive)

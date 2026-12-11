@@ -443,32 +443,47 @@ describe('F. C3-65 / RCY-377: a `bun test` RUN leaves no scratch behind', () => 
 	test('no run-end cleanup outside test/helpers/run_end.ts hangs on process exit (class census)', () => {
 		const EXIT_HOOK =
 			/\bprocess\s*(?:\.\s*|\[\s*['"`])(?:on|once|addListener|prependListener|prependOnceListener)(?:['"`]\s*\])?\s*\(\s*['"`](?:exit|beforeExit)['"`]/;
-		const ALLOWED: Readonly<Record<string, string>> = {
-			'test/helpers/run_end.ts':
-				'THE DOOR: drains the run-end queue on exit too (bun -e / scripts).',
-			'test/fixtures/install_tui_restore_fixture.ts':
-				"a CHILD script (`bun run`), not a test: it records the terminal's raw mode at its own process exit, which `bun run` emits.",
-			'test/unit/install_host_privilege_tripwire.test.ts':
-				'the hook is TEXT it writes into a preload for a spawned `bun run` child (the module-registry dump at that process exit), not a hook of this test process.',
-			'test/unit/test_tooling_socket_native.test.ts':
-				'THIS census: the banned shape appears as its own anti-vacuity string.',
+		// EXACT PER OCCURRENCE: how many hook spellings each allowed file carries — a real
+		// hook added beside the sanctioned text is one more, and red.
+		const ALLOWED: Readonly<Record<string, { count: number; reason: string }>> = {
+			'test/helpers/run_end.ts': {
+				count: 1,
+				reason: 'THE DOOR: drains the run-end queue on exit too (bun -e / scripts).',
+			},
+			'test/fixtures/install_tui_restore_fixture.ts': {
+				count: 1,
+				reason:
+					"a CHILD script (`bun run`), not a test: it records the terminal's raw mode at its own process exit, which `bun run` emits.",
+			},
+			'test/unit/install_host_privilege_tripwire.test.ts': {
+				count: 1,
+				reason:
+					'the hook is TEXT it writes into a preload for a spawned `bun run` child (the module-registry dump at that process exit), not a hook of this test process.',
+			},
+			'test/unit/test_tooling_socket_native.test.ts': {
+				count: 3,
+				reason:
+					'THIS census: the banned shapes appear as its own three anti-vacuity strings (the comment-shaped one is a string, which stripComments keeps).',
+			},
 		};
+		const EVERY_HOOK = new RegExp(EXIT_HOOK.source, 'g');
+		const hooksIn = (file: string): number =>
+			[...stripComments(readFileSync(resolve(ROOT, file), 'utf8')).matchAll(EVERY_HOOK)].length;
 		const files = [
 			...testTreeSourceFiles(),
 			...writerRootFiles().filter((file) => file.startsWith('src/core/test_data/')),
 		];
 		expect(files.length).toBeGreaterThan(1000);
-		const hooked = files.filter((file) =>
-			EXIT_HOOK.test(stripComments(readFileSync(resolve(ROOT, file), 'utf8'))),
-		);
+		const hooked = files.filter((file) => hooksIn(file) > 0);
 		expect(
 			hooked.filter((file) => ALLOWED[file] === undefined),
 			"These register cleanup on process 'exit', which `bun test` never emits — use atRunEnd (test/helpers/run_end.ts)",
 		).toEqual([]);
-		// EXACT: an allowance that no longer hooks is stale
-		expect(hooked.filter((file) => ALLOWED[file] !== undefined).sort()).toEqual(
-			Object.keys(ALLOWED).sort(),
+		// EXACT: an allowance that no longer hooks is stale; one hook more than allowed is red
+		expect(Object.fromEntries(Object.keys(ALLOWED).map((file) => [file, hooksIn(file)]))).toEqual(
+			Object.fromEntries(Object.entries(ALLOWED).map(([file, row]) => [file, row.count])),
 		);
+		for (const row of Object.values(ALLOWED)) expect(row.reason.length).toBeGreaterThan(40);
 		// anti-vacuity: the pattern fires on the banned shapes and not on a comment
 		expect(EXIT_HOOK.test("process.on('beforeExit', () => rmSync(dir))")).toBe(true);
 		expect(EXIT_HOOK.test("process['once']('exit', clean)")).toBe(true);

@@ -45,10 +45,11 @@
  *
  * HONEST LIMITS. Order is TEXTUAL within a unit: a writer closure defined above the
  * guarded closures that call it reads as a write before the guard (fail-closed: define
- * it after them), and a guard inside a BRACED conditional (`if (x) { await guard(); }`)
- * still reads as a guard — the rule-2 rollback probe, which calls EVERY literal guard
- * site's door with dummy arguments, proves by outcome that each one runs and runs
- * first; a unit guarded only through a guarded CALLEE is judged by text order alone.
+ * it after them); a guard inside a BRACED conditional (`if (x) { await guard(); }`), a
+ * block-bodied closure that is never called, or a `try { … } catch {}` that swallows
+ * the refusal still reads as a guard — the rule-2 rollback probe, which calls EVERY
+ * literal guard site's door with dummy arguments, proves by outcome that each one runs
+ * and runs first; a unit guarded only through a guarded CALLEE is judged by text alone.
  * An engine unit's own writes count through the closure only when they reach a matrix
  * primitive; an engine write to a non-matrix table is a seam only by the named doors
  * below.
@@ -254,14 +255,18 @@ function callPattern(target: string): RegExp | null {
 }
 
 /**
- * A guard call that STARTS ITS STATEMENT — after `;`, `{`, `}` or `=>`, optionally
- * behind `await` / `return` / `void` / `const x = [await]` and a `module.` qualifier.
- * `if (x) await guard()`, `x && guard()`, `c ? guard() : …` do not count: a guard that
- * may not run guards nothing. (A guard inside a BRACED `if (…) { … }` still counts —
- * rule 2's dummy-argument probe of every guard site is what proves those by outcome.)
+ * A guard call that STARTS ITS STATEMENT — after `;`, `{` or `}`, optionally behind
+ * `await` / `return` / `const x = await` and a `module.` qualifier. `if (x) await
+ * guard()`, `x && guard()`, `c ? guard() : …`, `void guard()`, an unawaited
+ * `const p = guard()` and an expression-bodied callback `xs.map((x) => guard(x))` do
+ * not count: a guard that may not run, or is not waited for, guards nothing. (Still
+ * counted — the census's limits: a guard inside a BRACED conditional, a block-bodied
+ * closure that is never called, a `try { guard() } catch {}` that swallows the refusal.
+ * Rule 2's dummy-argument probe of every LITERAL guard site is the outcome proof for
+ * the first; the others are judged by text alone.)
  */
 const STATEMENT_START =
-	/(?:[;{}]|=>)\s*(?:(?:await|return|void)\s+|(?:const|let|var)\s+[\w$]+(?:\s*:[^=;]+)?\s*=\s*(?:await\s+)?)?$/;
+	/[;{}]\s*(?:(?:await|return)\s+|(?:const|let|var)\s+[\w$]+(?:\s*:[^=;]+)?\s*=\s*await\s+)?$/;
 
 /** The first match of `pattern` (global) in `body` that starts its statement, or null. */
 function firstUnconditional(body: string, pattern: RegExp | null): number | null {
